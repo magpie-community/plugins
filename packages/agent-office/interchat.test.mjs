@@ -1,5 +1,6 @@
 import { test } from "bun:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { readDsh, toolLine, INTER_MAX } from "./lib/readers.mjs"
 import "./page/model.js"
 
@@ -72,6 +73,17 @@ test("interchat history is bounded to twelve events", () => {
 test("toolLine keeps work identifiers but not answer or goal bodies", () => {
   assert.equal(toolLine("delegate_work", { to: "My Agent", goal: "private goal text" }), "delegate_work · My Agent")
   assert.equal(toolLine("answer_work", { work_id: "W45", answer: "private answer text" }), "answer_work · W45")
+  assert.equal(toolLine("read_file", { file_path: "a.txt", target: "My Agent" }), "read_file · a.txt")
+})
+
+test("panel reset clears the interchat render signature", () => {
+  const app = readFileSync(new URL("./page/app.js", import.meta.url), "utf8")
+  assert.match(app, /delete P\.inter\.dataset\.sig/)
+})
+
+test("the package declares interchat off by default", () => {
+  const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"))
+  assert.equal(pkg.magpie.options.interchat, false)
 })
 
 test("model aggregates peers and keeps the feature off by default", () => {

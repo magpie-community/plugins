@@ -596,6 +596,7 @@
     P.copy.nextElementSibling?.classList.contains("pcopy") && P.copy.nextElementSibling.remove()
     delete P.copy.dataset.value
     msgSig = ""
+    delete P.inter.dataset.sig
   }
   function close() {
     if (!state.open) return
@@ -669,7 +670,8 @@
     const sub = a.sub === "noprog" || a.sub === "stuck" ? label(a)
       : a.status === "waiting" || a.status === "done" || a.status === "error" ? a.error || a.reply || a.step || a.query
         : a.step || a.query
-    set(r.sub, sub + (a.interSummary?.length ? ` · ⇄ ${a.interSummary.length}` : ""))
+    const interNote = a.interSummary?.length ? `⇄ ${a.interSummary.length}` : ""
+    set(r.sub, sub + (interNote ? (sub ? " · " : "") + interNote : ""))
     r.badge.style.setProperty("--c", M.COLORS[M.tone(a)])
     set(r.badge, label(a))
     set(r.dir, a.project)

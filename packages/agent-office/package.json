@@ -77,6 +77,7 @@
       "hideAfter": "6h",
       "text": true,
       "remote": false,
+      "interchat": false,
       "scene": "office",
       "quality": "medium",
       "agents": [],
