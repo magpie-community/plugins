@@ -3425,7 +3425,7 @@ async function campaignMachine(uid, runtime = RUNTIMES.qoder, platform = process
     child.stdin?.on("error", () => {})
     child.stdin?.end(platform === "linux" ? undefined : JSON.stringify({ account: uid }) + "\n")
   }).catch((err) => {
-    const detail = err?.code === "ETIMEDOUT" ? "timed out after 20s" : (err?.message || String(err))
+    const detail = err?.code === "ETIMEDOUT" || (err?.killed && err?.signal === "SIGTERM") ? "timed out after 20s" : (err?.message || String(err))
     throw new Error(`${runtime.name} check-in: could not read device identity (${detail}); restart or update ${runtime.name}, or check ${runtime.override}`)
   })
   try {
