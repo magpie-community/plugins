@@ -1,6 +1,8 @@
 {
   "version": 1,
   "plugins": [
+    { "package": "magpie-plugin-visual-studio", "name": "Visual Studio", "kind": "agent", "icon": "https://raw.githubusercontent.com/SalicylicAcid/magpie-plugin-visual-studio/main/icon.png",
+      "summary": { "en": "Visual Studio 2026 Copilot (BYOK): write Magpie's gateway and model list into Visual Studio's ConfiguredBringYourOwnModel_v2.json, with a reasoning effort picker on Magpie's Agents page and lossless restore on disconnect (keeping models added in Visual Studio). Windows.", "zh": "把 Magpie 网关和模型列表写进 Visual Studio 2026 Copilot 的自带模型（BYOK）配置，在 Magpie Agents 页为 Visual Studio 选择思考强度；断开时无损还原原配置，并保留你在 Visual Studio 里自行添加的模型。仅 Windows。" } },
     { "package": "@magpie-community/agent-freefall", "name": "Freefall", "kind": "agent", "community": true, "icon": "https://raw.githubusercontent.com/walidboulanouar/freefall/main/docs/favicon.svg",
       "summary": { "en": "Pick a vision model for Freefall's screen planner. Restart freefall serve before opening the Mac app. Screenshots may reach the selected provider.", "zh": "在 Magpie 中为 Freefall 屏幕助手选择视觉模型。打开 Mac 应用前请重启 freefall serve。屏幕截图可能会发送给所选模型的服务商。" } },
     { "package": "magpie-squeeze", "name": "Squeeze", "kind": "middleware", "community": true,
