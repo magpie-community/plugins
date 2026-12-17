@@ -782,8 +782,8 @@
       "cloudbase"
     ],
     "summary": {
-      "en": "Unofficial Tencent CloudBase provider. Deploy your own aiProxy cloud function and sign in with that environment's server-side API Key (an environment-admin credential stored locally by Magpie) to use Hunyuan/DeepSeek chat, image input, optional image generation and per-model thinking levels. Requests go through your own CloudBase environment; availability, quota and billing follow Tencent CloudBase rules, and third-party calls may not be eligible for growth-plan gift quota.",
-      "zh": "非官方腾讯云开发 CloudBase 供应商。部署自己的 aiProxy 云函数，并用该环境的服务端 API Key 登录（该 Key 拥有环境管理权限，由 Magpie 本地保存），使用混元/DeepSeek 聊天、图片输入、可选生图和分模型思考档位。请求经过你自己的 CloudBase 环境；模型可用性、额度和计费以腾讯云开发规则为准，第三方调用可能不抵扣成长计划赠送额度。"
+      "en": "Unofficial Tencent CloudBase provider. Deploy your own aiProxy cloud function and sign in with that environment's server-side API Key (an environment-admin credential stored locally by Magpie) to use Hunyuan/DeepSeek chat. Depending on the deployed aiProxy version and plugin options, image input, image generation and per-model thinking levels are available. Requests go through your own CloudBase environment; availability, quota and billing follow Tencent CloudBase rules, and third-party calls may not be eligible for growth-plan gift quota.",
+      "zh": "非官方腾讯云开发 CloudBase 供应商。部署自己的 aiProxy 云函数，并用该环境的服务端 API Key 登录（该 Key 拥有环境管理权限，由 Magpie 本地保存），使用混元/DeepSeek 聊天；图片输入、生图和分模型思考档位取决于已部署的 aiProxy 版本和插件选项。请求经过你自己的 CloudBase 环境；模型可用性、额度和计费以腾讯云开发规则为准，第三方调用可能不抵扣成长计划赠送额度。"
     }
   }
 
