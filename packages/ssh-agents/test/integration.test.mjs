@@ -115,6 +115,26 @@ enabled-reasoning-efforts = ["low", "medium", "high", "max"]
   return []
 }
 
+// The probe script detects agents with `command -v`, so the local test
+// transport must not inherit the host PATH: an installed `dsh`/`codex`/etc.
+// binary on the machine running the tests would otherwise look like an agent
+// on the test server. Expose only the POSIX utilities the scripts use, via
+// small wrappers pointing at the host copies.
+function makeMinimalBin(dir) {
+  const tools = ["base64", "tr", "wc", "tail", "sed", "curl", "id", "whoami", "hostname", "uname", "mkdir", "chmod", "stat", "mv", "cp", "rm"]
+  fs.mkdirSync(dir, { recursive: true })
+  for (const tool of tools) {
+    const found = Bun.which(tool)
+    if (!found) continue
+    const target = process.platform === "win32" && /^[A-Za-z]:[\\/]/.test(found) ? `/${found[0].toLowerCase()}${found.slice(2).replace(/\\/g, "/")}` : found
+    const quoted = `'${target.replace(/'/g, `'\\''`)}'`
+    const file = path.join(dir, tool)
+    fs.writeFileSync(file, `#!/bin/sh\nexec ${quoted} "$@"\n`)
+    fs.chmodSync(file, 0o755)
+  }
+  return dir
+}
+
 let tmp
 let homeDir
 let dataDir
@@ -203,6 +223,7 @@ beforeAll(async () => {
   homeDir = path.join(tmp, "home")
   dataDir = path.join(tmp, "data")
   cfgDir = path.join(tmp, "cfg")
+  const testBin = makeMinimalBin(path.join(tmp, "bin"))
   fs.mkdirSync(homeDir, { recursive: true })
   fs.mkdirSync(cfgDir, { recursive: true })
   fs.writeFileSync(
@@ -256,7 +277,7 @@ beforeAll(async () => {
       dataDir,
       configDir: cfgDir,
       port: 0,
-      transportFactory: () => localTransport(homeDir),
+      transportFactory: () => localTransport(homeDir, { path: testBin }),
       candidateUrls: () => [mockUrl],
       requestAgentConfig: async ({ agent, gateway, key, model }) => {
         calls.push({ agent, gateway, key, model })

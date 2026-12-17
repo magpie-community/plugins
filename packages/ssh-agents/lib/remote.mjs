@@ -141,15 +141,22 @@ export function sshTransport(server, cfg = {}) {
 }
 
 // localTransport is for tests: run sh -s on this computer with HOME set to
-// homeDir (and a few harmless replacements for whoami/hostname).
+// homeDir (and a few harmless replacements for whoami/hostname). Pass
+// `path` to replace the inherited PATH, so agent binaries installed on the
+// test machine cannot leak into probe results.
 export function localTransport(homeDir, cfg = {}) {
   const shBin = cfg.shBin || resolveShBin()
   const home = process.platform === "win32" ? String(homeDir).replace(/\\/g, "/") : String(homeDir)
+  const baseEnv = { ...process.env, HOME: home, USER: process.env.USER || "tester" }
+  if (cfg.path !== undefined) {
+    for (const key of Object.keys(baseEnv)) if (key.toLowerCase() === "path") delete baseEnv[key]
+    baseEnv.PATH = cfg.path
+  }
   return {
     async run(script, opts = {}) {
       return spawnPipe([shBin, "-s"], script, {
         timeoutMs: opts.timeoutMs ?? cfg.timeoutMs ?? 30000,
-        env: { ...process.env, HOME: home, USER: process.env.USER || "tester" },
+        env: baseEnv,
       })
     },
   }
