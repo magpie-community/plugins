@@ -1,8 +1,8 @@
 // Produce docs/light.png and docs/dark.png from a fake OpenCode service, so the
 // screenshots show a realistic wall without exposing anyone's real work.
 import { chromium } from "/Users/sam5440/code/ac.isam.top/node_modules/playwright/index.mjs"
-import { serve } from "/Users/sam5440/code/TempFile/magpie-plugins/packages/live-output/server.mjs"
-import { assistantMessage, sessionRow, startFakeService } from "/Users/sam5440/code/TempFile/magpie-plugins/packages/live-output/test/fake-service.mjs"
+import { serve } from "/Users/sam5440/code/TempFile/projects/magpie-plugins/packages/live-output/server.mjs"
+import { assistantMessage, sessionRow, startFakeService } from "/Users/sam5440/code/TempFile/projects/magpie-plugins/packages/live-output/test/fake-service.mjs"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -111,12 +111,12 @@ const browser = await chromium.launch()
 const page = await browser.newPage({ viewport: { width: 1180, height: 800 }, deviceScaleFactor: 2 })
 await page.goto(base + "/?theme=light&embed=1", { waitUntil: "load" })
 await page.waitForTimeout(2200)
-await page.screenshot({ path: "/Users/sam5440/code/TempFile/magpie-plugins/packages/live-output/docs/light.png" })
+await page.screenshot({ path: "/Users/sam5440/code/TempFile/projects/magpie-plugins/packages/live-output/docs/light.png" })
 
 await page.emulateMedia({ colorScheme: "dark" })
 await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"))
 await page.waitForTimeout(700)
-await page.screenshot({ path: "/Users/sam5440/code/TempFile/magpie-plugins/packages/live-output/docs/dark.png" })
+await page.screenshot({ path: "/Users/sam5440/code/TempFile/projects/magpie-plugins/packages/live-output/docs/dark.png" })
 
 console.log(
   JSON.stringify(
