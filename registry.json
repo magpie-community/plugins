@@ -773,7 +773,19 @@
     }
   },
     { "package": "@magpie-community/opencode-stepfun-studio-auth", "name": "StepFun Studio", "icon": "stepfun-color", "providers": ["stepfun-studio"], "community": true,
-      "summary": {"en": "Unofficial: StepFun Studio (studio.stepfun.com) with your StepFun account's sign-in — the local StepCode Oasis session or a browser cli-login. Serves Studio Playground models (step-5, step-5-preview, step-3.7-flash, step-3.5-flash-2603) and the subscription's 40% Studio creation quota on OpenAI-compatible chat, with a prompt-based local tool bridge for Claude Code/OpenCode/ZCode/Pi. Unlike the StepCode plugin, which calls StepCode's /step_plan/v1 API with its campaign/Step Plan credits, this one uses Studio's web session and /studio/stream for the Studio creation quota.", "zh": "非官方：用 StepFun 账号的登录接入 StepFun Studio（studio.stepfun.com），登录复用本机 StepCode 的 Oasis 会话或浏览器 cli-login。在 OpenAI 兼容对话里提供 Studio Playground 模型（step-5、step-5-preview、step-3.7-flash、step-3.5-flash-2603）与套餐的 40% Studio 专属创作额度，并用提示词桥接支持 Claude Code / OpenCode / ZCode / Pi 的本地工具调用。与 StepCode 插件不同：StepCode 插件调用 StepCode 的 /step_plan/v1 API 并使用活动额度与 Step Plan 额度；本插件用 Studio 网页会话调用 /studio/stream，使用 Studio 创作额度。"} }
+      "summary": {"en": "Unofficial: StepFun Studio (studio.stepfun.com) with your StepFun account's sign-in — the local StepCode Oasis session or a browser cli-login. Serves Studio Playground models (step-5, step-5-preview, step-3.7-flash, step-3.5-flash-2603) and the subscription's 40% Studio creation quota on OpenAI-compatible chat, with a prompt-based local tool bridge for Claude Code/OpenCode/ZCode/Pi. Unlike the StepCode plugin, which calls StepCode's /step_plan/v1 API with its campaign/Step Plan credits, this one uses Studio's web session and /studio/stream for the Studio creation quota.", "zh": "非官方：用 StepFun 账号的登录接入 StepFun Studio（studio.stepfun.com），登录复用本机 StepCode 的 Oasis 会话或浏览器 cli-login。在 OpenAI 兼容对话里提供 Studio Playground 模型（step-5、step-5-preview、step-3.7-flash、step-3.5-flash-2603）与套餐的 40% Studio 专属创作额度，并用提示词桥接支持 Claude Code / OpenCode / ZCode / Pi 的本地工具调用。与 StepCode 插件不同：StepCode 插件调用 StepCode 的 /step_plan/v1 API 并使用活动额度与 Step Plan 额度；本插件用 Studio 网页会话调用 /studio/stream，使用 Studio 创作额度。"} },
+  {
+    "package": "opencode-cloudbase-bridge",
+    "name": "CloudBase Bridge",
+    "icon": "https://raw.githubusercontent.com/DaBinBinah/cloudbase-bridge/main/docs/images/logo.png",
+    "providers": [
+      "cloudbase"
+    ],
+    "summary": {
+      "en": "Unofficial Tencent CloudBase provider. Deploy your own aiProxy cloud function and sign in with that environment's server-side API Key (an environment-admin credential stored locally by Magpie) to use Hunyuan/DeepSeek chat, image input, optional image generation and per-model thinking levels. Requests go through your own CloudBase environment; availability, quota and billing follow Tencent CloudBase rules, and third-party calls may not be eligible for growth-plan gift quota.",
+      "zh": "非官方腾讯云开发 CloudBase 供应商。部署自己的 aiProxy 云函数，并用该环境的服务端 API Key 登录（该 Key 拥有环境管理权限，由 Magpie 本地保存），使用混元/DeepSeek 聊天、图片输入、可选生图和分模型思考档位。请求经过你自己的 CloudBase 环境；模型可用性、额度和计费以腾讯云开发规则为准，第三方调用可能不抵扣成长计划赠送额度。"
+    }
+  }
 
 ]
 }
