@@ -1,15 +1,9 @@
 const weekSeconds = 7 * 24 * 60 * 60
 const chatSDK = "@ai-sdk/openai-compatible"
 const responsesSDK = "@ai-sdk/openai"
-const upstreamSearch = {
-  key: "upstream_web_search",
-  label: "Upstream web search",
-  description: "Pass web search requests directly to the Sub2API server.",
-  labels: { zh: "上游网页搜索" },
-  descriptions: { zh: "把客户端的网页搜索请求交给此 Sub2API 站点处理。" },
-  placement: "top",
-  default: true,
-}
+const id = "sub2api-account"
+const name = "Sub2API 账号订阅"
+const expiredMessage = "Sub2API 登录已过期，请重新登录"
 
 function station(value) {
   const url = new URL(value)
@@ -63,10 +57,11 @@ function tokens(session, now) {
   const lifetime = Number(session.expires_in)
   const expires = jwtExpiry(session.access_token) || (lifetime > 0 ? now + lifetime * 1000 : 0)
   if (expires <= now) throw new Error("Sub2API 登录令牌已过期或没有有效期")
+  const refresh = typeof session.refresh_token === "string" ? session.refresh_token : ""
   return {
     access: session.access_token,
-    refresh: typeof session.refresh_token === "string" ? session.refresh_token : "",
-    expires,
+    refresh,
+    expires: refresh ? expires : 0,
   }
 }
 
@@ -120,14 +115,9 @@ const protocolPrompt = {
 }
 const common = [originPrompt, groupPrompt, keyPrompt, protocolPrompt]
 
-export default async function Sub2APIAccount({ magpie } = {}, {
+export default async function Sub2APIAccount(_input, {
   fetcher = globalThis.fetch,
   now = Date.now,
-  id = "sub2api-account",
-  name = "Sub2API 账号订阅",
-  searches = false,
-  icon,
-  website,
 } = {}) {
   const subscription = async (auth) => selectSubscription(
     await readJSON(fetcher, station(auth.origin), "/api/v1/subscriptions", { token: auth.access }),
@@ -154,14 +144,17 @@ export default async function Sub2APIAccount({ magpie } = {}, {
             groupID,
             apiKey,
             protocol,
-            accountId: new URL(origin).hostname + " · " + groupID,
           }
-          await subscription(auth)
+          const { user_id: userID } = await subscription(auth)
+          if (!Number.isSafeInteger(userID) || userID <= 0) {
+            throw new Error("Sub2API 订阅未返回有效的用户编号")
+          }
           const models = await readJSON(fetcher, origin, "/v1/models", { token: apiKey })
           if (!Array.isArray(models) || !models.some((m) => typeof m?.id === "string")) {
             throw new Error("模型 API Key 未返回可用模型")
           }
-          return { type: "success", ...auth }
+          const accountId = new URL(origin).host + " · " + groupID + " · " + userID
+          return { type: "success", ...auth, accountId }
         } catch (error) {
           return { type: "failed", error: error.message }
         }
@@ -171,21 +164,29 @@ export default async function Sub2APIAccount({ magpie } = {}, {
 
   const auth = {
     provider: id,
-    ...(icon ? { icon } : {}),
-    ...(searches ? { options: [upstreamSearch] } : {}),
     refreshLead: 60000,
     rotating: true,
     async refresh(current) {
-      if (!current?.refresh) return undefined
+      // Temporary credentials saved by the first version may still have a renewal deadline.
+      if (!current?.refresh) return current?.expires > 0 ? { expires: 0 } : undefined
       const origin = station(current.origin)
-      const result = await readJSON(fetcher, origin, "/api/v1/auth/refresh", {
-        body: { refresh_token: current.refresh },
-      })
-      return tokens(result, now())
+      try {
+        const result = await readJSON(fetcher, origin, "/api/v1/auth/refresh", {
+          body: { refresh_token: current.refresh },
+        })
+        return tokens(result, now())
+      } catch (error) {
+        if (error.status === 401 || error.status === 403) {
+          throw Object.assign(error, { message: expiredMessage, signIn: "expired" })
+        }
+        throw error
+      }
     },
     async usage(getAuth) {
       const current = await getAuth()
       if (!current?.access) return { error: "请登录 Sub2API 账号" }
+      const expires = !current.refresh && jwtExpiry(current.access)
+      if (expires && expires <= now()) return { error: expiredMessage, signIn: "expired" }
       try {
         return quota(await subscription(current), now())
       } catch (error) {
@@ -202,8 +203,11 @@ export default async function Sub2APIAccount({ magpie } = {}, {
         { type: "text", key: "email", message: "Sub2API 登录邮箱" },
         { type: "password", key: "password", message: "Sub2API 登录密码" },
       ], async (origin, input) => {
+        const email = input.email?.trim()
+        const password = input.password
+        if (!email || !password?.trim()) throw new Error("请填写 Sub2API 登录邮箱和密码")
         const result = await readJSON(fetcher, origin, "/api/v1/auth/login", {
-          body: { email: input.email.trim(), password: input.password },
+          body: { email, password },
         })
         if (result?.requires_2fa) throw new Error("该站点需要二步验证，请导入独立登录的令牌")
         if (!result?.refresh_token) throw new Error("该站点未签发刷新令牌")
@@ -211,9 +215,11 @@ export default async function Sub2APIAccount({ magpie } = {}, {
       }),
       signIn("导入访问令牌（临时查额度）", [
         { type: "password", key: "access", message: "Sub2API Bearer 登录令牌" },
-      ], async (_origin, input) => ({
-        access_token: input.access.trim().replace(/^Bearer\s+/i, ""),
-      })),
+      ], async (_origin, input) => {
+        const access = input.access?.trim().replace(/^Bearer(?:\s+|$)/i, "")
+        if (!access) throw new Error("请填写 Sub2API Bearer 登录令牌")
+        return { access_token: access }
+      }),
     ],
   }
 
@@ -223,11 +229,7 @@ export default async function Sub2APIAccount({ magpie } = {}, {
       config.provider[id] = {
         name,
         npm: chatSDK,
-        website,
         ...config.provider[id],
-        get searches() {
-          return searches && (magpie?.option?.(id, upstreamSearch.key) ?? true)
-        },
       }
     },
     auth,
