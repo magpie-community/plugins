@@ -643,7 +643,9 @@ the account's credentials.
   CLI's folder).
 - For another installation location, set `QODER_RUNTIME_INFO` to the
   absolute path of Qoder's installed `runtime-info` executable
-  (`runtime-info.exe` on Windows), with its accompanying SDK files.
+  (`runtime-info.exe` on Windows), with its accompanying SDK files. A
+  `.cmd` or `.bat` is run through `cmd.exe`, as Windows has no other
+  way to run one (#2606).
 - With no helper anywhere (a machine that never had Qoder desktop or
   Qoder CLI), the check-in is `ineligible` for the day, with a message
   saying to install one (or set `QODER_RUNTIME_INFO`); magpie asks again
