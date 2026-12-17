@@ -49,3 +49,11 @@ test("a model the app turns off isn't listed though chat has it on", async () =>
   const app = LISTING.app.map((m) => (m.key === "efficient" ? { ...m, enable: false } : m))
   expect(Object.keys(await listed({ chat: LISTING.chat, app }))).not.toContain("efficient")
 })
+
+// "none" is a variant only where thinking can be turned off: dfmodel's
+// thinking_config has disabled, gfmodel's has none (#1483).
+test("\"none\" is a variant where thinking can be turned off, and nowhere else", async () => {
+  const ms = await listed(LISTING)
+  expect(ms.dfmodel.variants.none).toEqual({ reasoningEffort: "none" })
+  expect(Object.keys(ms.gfmodel.variants)).not.toContain("none")
+})
