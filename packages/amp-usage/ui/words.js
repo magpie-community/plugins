@@ -46,6 +46,8 @@ globalThis.AmpUsage = {
           "Amp CLI not found. Install Amp and run amp login, or set ampPath in the plugin options.",
         ampFailed:
           "An Amp command failed. Check amp login and network access in your terminal.",
+        ampSpawnFailed:
+          "Amp could not start. Check that Amp is installed and that ampPath in the plugin options points at it.",
         ampTimeout: "An Amp command timed out. Refresh to try again.",
         ampTooLarge:
           "An Amp thread export was too large to read; it was skipped.",
@@ -124,6 +126,8 @@ globalThis.AmpUsage = {
         ampNotFound:
           "未找到 Amp CLI。请安装 Amp 并运行 amp login，或在插件选项中设置 ampPath。",
         ampFailed: "Amp 命令执行失败。请在终端中检查 amp login 和网络连接。",
+        ampSpawnFailed:
+          "无法启动 Amp。请确认已安装 Amp，且插件选项中的 ampPath 指向它。",
         ampTimeout: "Amp 命令超时，请刷新重试。",
         ampTooLarge: "有一个 Amp 线程导出过大，无法读取，已跳过。",
         ampInvalidJSON: "Amp 返回了无法解析的内容，请更新 Amp。",
