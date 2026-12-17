@@ -249,16 +249,20 @@ test("two silent generations exhaust the shared first-output budget", async () =
   } finally { jest.useRealTimers() }
 })
 
-// Let the mocked HTTP streams drain between retry timers.
+// Let the mocked HTTP streams drain and the retry timer be scheduled before
+// advancing the clock: a single fixed advance races the timer under CI load.
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve))
 async function withBackoff(run) {
   jest.useFakeTimers()
   try {
     const result = run()
-    for (const delay of [3000, 6000, 12000]) {
+    let settled = false
+    result.then(() => (settled = true), () => (settled = true))
+    for (let i = 0; i < 60 && !settled; i++) {
       await nextTurn()
-      jest.advanceTimersByTime(delay)
+      if (!settled) jest.advanceTimersByTime(3_000)
     }
+    if (!settled) throw new Error("withBackoff: the request did not settle within 60 retry steps")
     return await result
   } finally { jest.useRealTimers() }
 }
@@ -337,7 +341,8 @@ for (const [model, text, code] of [
     const result = withBackoff(() => new Session({ fetchImpl: g }).ask("ping", {
       model: KNOWN["gemini-neon"], onUpdate: (r) => seen.push(r),
     }))
-    await expect(result).rejects.toMatchObject({ code, status: 502 })
+    const error = await result.catch((e) => e)
+    expect(error).toMatchObject({ code, status: 502 })
     expect(g.generates()).toHaveLength(4)
     expect(seen).toEqual([])
   })
@@ -355,7 +360,7 @@ test("Hydrogen retries a canned failure before output and stops after four failu
     const g = fakeGoogle({ generate: () => [recover && g.generates().length === 4 ? PONG : reply(PONG, FAILED)] })
     const result = withBackoff(() => new Session({ fetchImpl: g }).ask("ping", { model }))
     if (recover) expect((await result).text).toBe("pong")
-    else await expect(result).rejects.toMatchObject({ code: "gemini_failed", status: 502 })
+    else expect(await result.catch((e) => e)).toMatchObject({ code: "gemini_failed", status: 502 })
     expect(g.generates()).toHaveLength(4)
   }
 })
