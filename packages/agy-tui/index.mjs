@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url"
 import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
+import { agyCandidates, agySpawnSpec } from "./platform.mjs"
 import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep, modelStepStatus } from "./live.mjs"
 import { canSeed, chunks, experimented, mendStores, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, turnLog, writeConversation } from "./seed.mjs"
 import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
@@ -412,21 +413,9 @@ export function settleHome(home) {
 // ---- agy
 
 export function findAgy(env = process.env, platform = process.platform) {
-  const windows = platform === "win32"
-  const paths = windows ? path.win32 : path.posix
-  const home = os.homedir()
-  const names = windows ? ["agy.exe"] : ["agy"]
-  const candidates = env.AGY_PATH ? [env.AGY_PATH] : []
-  for (const dir of (env.PATH || env.Path || "").split(windows ? ";" : ":")) {
-    if (dir) candidates.push(...names.map((n) => paths.join(dir.replace(/^"|"$/g, ""), n)))
-  }
-  const dirs = windows
-    ? [paths.join(env.LOCALAPPDATA || paths.join(home, "AppData", "Local"), "agy", "bin"), paths.join(home, ".local", "bin"), paths.join(home, ".gemini", "bin")]
-    : [paths.join(home, ".local", "bin"), paths.join(home, ".gemini", "bin"), "/usr/local/bin", "/opt/homebrew/bin"]
-  for (const dir of dirs) candidates.push(...names.map((n) => paths.join(dir, n)))
-  // the copy the agy-cli plugin installed, when the machine has no other
-  const data = windows ? (env.LOCALAPPDATA || paths.join(home, "AppData", "Local")) : (env.XDG_DATA_HOME || paths.join(home, ".local", "share"))
-  candidates.push(paths.join(data, "magpie-agy-cli", names[0]))
+  // the same places agy-cli looks in (platform.mjs): on Windows an agy.cmd
+  // or agy.bat, the shims an npm install leaves, is one of them (#2602)
+  const candidates = agyCandidates(env, os.homedir(), platform)
   for (const c of candidates) {
     try {
       fs.accessSync(c, fs.constants.X_OK)
@@ -450,7 +439,10 @@ function run(file, args, { env, timeout = 30_000 } = {}) {
   return new Promise((resolve) => {
     let child
     try {
-      child = spawn(file, args, { env, cwd: os.tmpdir(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
+      // a .cmd on Windows goes through cmd.exe, which refuses to spawn it
+      // directly (EINVAL) (#2602)
+      const spec = agySpawnSpec(file, args, process.platform, env ?? process.env)
+      child = spawn(spec.file, spec.args, { env, cwd: os.tmpdir(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...spec.options })
     } catch (error) {
       resolve({ code: -1, stdout: "", stderr: error.message })
       return
@@ -633,7 +625,9 @@ function probeAcpSession(agy, home, { timeoutMs = 15_000, signal } = {}) {
     }
     try {
       workspace = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-models-"))
-      child = spawn(agy, ["acp"], { env: agyEnv(home), cwd: workspace, stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
+      const env = agyEnv(home)
+      const spec = agySpawnSpec(agy, ["acp"], process.platform, env)
+      child = spawn(spec.file, spec.args, { env, cwd: workspace, stdio: ["pipe", "pipe", "ignore"], windowsHide: true, ...spec.options })
     } catch {
       finish(EMPTY_ACP_PROBE)
       return
@@ -2538,7 +2532,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   if (model) args.push("--model", model)
   if (conversation) args.push("--conversation", conversation)
   const startedAt = Date.now()
-  const child = spawn(helper, ["tui-helper"], { env: { ...agyEnv(ownHome ?? home), ...hookEnv }, cwd: ws, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+  const helperEnv = { ...agyEnv(ownHome ?? home), ...hookEnv }
+  const helperSpec = agySpawnSpec(helper, ["tui-helper"], process.platform, helperEnv)
+  const child = spawn(helperSpec.file, helperSpec.args, { env: helperEnv, cwd: ws, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, ...helperSpec.options })
   // the conversations this agy has open, until it has ended
   const holds = new Map()
   let gone = false

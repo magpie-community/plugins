@@ -7,6 +7,7 @@ import { inAccount, readTokenText } from "./account.mjs"
 import { storeCatalogRows } from "./model-ids.mjs"
 import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
 import { agyRefusal, commandFailure, parseUsageReport, UsageError, VERIFY_ADVICE } from "./usage-report.mjs"
+import { agySpawnSpec } from "./platform.mjs"
 
 // An account's quota, as agy says it: `agy usage --output-format json`
 // (agy 1.5.22 and later), run with the account's home (on a folder of its
@@ -285,7 +286,10 @@ function run(file, args, { cwd, env, timeoutMs }) {
   return new Promise((resolve) => {
     let child
     try {
-      child = spawn(file, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
+      // a .cmd on Windows goes through cmd.exe, which refuses to spawn it
+      // directly (EINVAL) (#2602)
+      const spec = agySpawnSpec(file, args, process.platform, env ?? process.env)
+      child = spawn(spec.file, spec.args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...spec.options })
     } catch (error) {
       resolve({ code: -1, stdout: "", stderr: error.message })
       return
