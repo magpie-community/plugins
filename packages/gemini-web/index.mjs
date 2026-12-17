@@ -1,7 +1,7 @@
 import { neonPage } from "./neon-page.mjs"
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
-import { AUTO_BROWSER, autoOption, browserCandidates, browserName, browserSelectEntries, profileRoot, renew, signIn, validateBrowserExecutable } from "./browser.mjs"
+import { AUTO_BROWSER, autoOption, browserCandidates, browserName, browserSelectEntries, cdpConfig, profileRoot, renew, signIn, validateBrowserExecutable } from "./browser.mjs"
 import { GeminiError, KNOWN, MODELS, Session, safeFetch } from "./gemini.mjs"
 import { checkCredits } from "./credits.mjs"
 import { completion, sse } from "./openai.mjs"
@@ -47,16 +47,6 @@ export function signInFailure(r, minutes = 5) {
 export function loginTimeout(cdpURL, value = process.env.GEMINI_WEB_LOGIN_TIMEOUT_MIN) {
   const minutes = Number.parseInt(String(value ?? ""), 10)
   return (Number.isFinite(minutes) && minutes >= 1 && minutes <= 60 ? minutes : cdpURL ? 20 : 5) * 60_000
-}
-
-function cdpConfig(address) {
-  if (!address) return { cdp: "", instructions: "将打开一个单独的浏览器窗口（独立的配置，不影响你平时的浏览器）。请在其中登录 Google 账号；途中的提示页照常继续，Gemini 打开并认出登录后窗口会自动关闭。" }
-  const u = URL.canParse(address) ? new URL(address) : null
-  if (!u || u.username || u.password || !["http:", "https:", "ws:", "wss:"].includes(u.protocol)) {
-    const error = "GEMINI_WEB_BROWSER_CDP 需要使用 http(s):// 或 ws(s)://，且不能包含用户名或密码。"
-    return { cdp: "", instructions: error, error }
-  }
-  return { cdp: u.href, instructions: "将在已连接的专用 Chromium 浏览器中打开隔离登录标签页。请在该浏览器中完成 Google 账号登录，进入 Gemini 后登录标签页会自动关闭。" }
 }
 
 export function createPlugin({

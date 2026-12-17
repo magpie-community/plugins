@@ -19,6 +19,16 @@ export const SIGN_IN = "https://accounts.google.com/ServiceLogin?continue=" + en
 const GEMINI = "https://gemini.google.com/app", NEED = ["__Secure-1PSID", "__Secure-1PSIDTS"]
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+export function cdpConfig(address) {
+  if (!address) return { cdp: "", instructions: "将打开一个单独的浏览器窗口（独立的配置，不影响你平时的浏览器）。请在其中登录 Google 账号；途中的提示页照常继续，Gemini 打开并认出登录后窗口会自动关闭。" }
+  const u = URL.canParse(address) ? new URL(address) : null
+  if (!u || u.username || u.password || !["http:", "https:", "ws:", "wss:"].includes(u.protocol)) {
+    const error = "GEMINI_WEB_BROWSER_CDP 需要使用 http(s):// 或 ws(s)://，且不能包含用户名或密码。"
+    return { cdp: "", instructions: error, error }
+  }
+  return { cdp: u.href, instructions: "将在已连接的专用 Chromium 浏览器中打开隔离登录标签页。请在该浏览器中完成 Google 账号登录，进入 Gemini 后登录标签页会自动关闭。" }
+}
+
 // The prompt's automatic choice is a sentinel, never an executable path.
 export const autoOption = { label: "自动选择", value: AUTO_BROWSER, hint: "" }
 const hasSession = (c) => NEED.every((n) => c?.[n])

@@ -199,11 +199,12 @@ Keep this browser running independently of the gateway. Reuse the same OS
 user and profile after restarts. Google can still require sign-in. CDP grants
 control of the browser. Never use a personal browsing profile or expose the port.
 
-Each request opens a new tab in this browser's **default profile**, checks the
+The plugin runs one browser request at a time per process. Each request
+opens a new tab in the browser's **default profile**, checks the
 account, enables Temporary Chat and selects Neon. The plugin closes its own tab
 and releases one plain-text update only after response details confirm 4 Neon.
 It fails without a direct retry if verification fails. The UI selectors cover
-Traditional Chinese and English and may break when Google changes the page.
+English, Traditional Chinese and Simplified Chinese. Changes to the page can break them.
 
 ## Settings
 
@@ -220,7 +221,7 @@ Traditional Chinese and English and may break when Google changes the page.
 
 ### 可选的 4 Neon 浏览器生成
 
-设置 `GEMINI_WEB_NEON_CDP=http://127.0.0.1:9223` 可让已登录的 Neon 请求使用独立 Chromium 的默认配置目录。请使用专用的持久化目录，以同一账号登录，保持浏览器独立运行并仅监听回环地址。切勿使用日常浏览器。此选项与 `GEMINI_WEB_BROWSER_CDP` 相互独立。插件在新标签页中开启临时对话，核对回覆详情中的 4 Neon 后才一次性返回纯文本。仅适配繁体中文和英文界面。Google 仍可能要求重新登录。
+设置 `GEMINI_WEB_NEON_CDP=http://127.0.0.1:9223` 可让已登录的 Neon 请求使用独立 Chromium 的默认配置目录。请使用专用的持久化目录，以同一账号登录，保持浏览器独立运行并仅监听回环地址。切勿使用日常浏览器。此选项与 `GEMINI_WEB_BROWSER_CDP` 相互独立。插件在新标签页中开启临时对话，核对回覆详情中的 4 Neon 后才一次性返回纯文本。适配简体中文、繁体中文和英文界面。Google 仍可能要求重新登录。
 
 ### 外部专用 Chromium（Docker / 回环 CDP）
 
