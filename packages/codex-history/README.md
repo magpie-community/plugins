@@ -41,7 +41,6 @@ magpie plugin add @magpie-community/middleware-codex-history
 - `historyFilter: true` 开启过滤；`false`、删除该规则或空配置均为直通。不同会话按各自请求独立处理，可同时过滤多个供应商。
 - `preserveEncryptedInclude: true` 保留客户端对**新响应**中 `reasoning.encrypted_content` 的请求，推荐开启。它不会保留**旧历史**中的密文。省略或设置为 `false` 会移除这一 include 值，不影响其他 include 项。
 - 供应商改名后，旧会话可能仍发送旧前缀；可设置 `"aliases": {"old-demo": "demo"}`。别名同样作用于路由组中实际尝试的供应商 ID，只用于选择过滤规则，不改写请求模型，也不替代 Magpie 自己的路由别名。
-- 对于会把 Responses 历史转发给 Grok 的远端网关，可在该供应商规则内设置 `preserveCustomCallId: true`。过滤时会保留已有的 `custom_tool_call.id`，供下游校验。此选项默认关闭。
 - 无 `供应商/模型` 前缀或非 Responses 协议的请求保持原样。未配置的供应商不会被自动过滤。
 
 保存 Options 后，Magpie 在后续请求加载规则。无需另开网页或重启 Codex；是否成功加载以 Magpie 插件页的错误统计为准。插件页的调用次数统计每次钩子调用：每个 Responses 请求经过 `onRequest`，每次供应商尝试经过 `onProvider`，没有命中规则、原样放行的请求也会计入，它不表示过滤次数。

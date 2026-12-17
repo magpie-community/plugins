@@ -13,7 +13,7 @@ class FilterError extends Error {
   }
 }
 
-function filterResponsesRequest(body, {preserveEncryptedInclude = false, preserveCustomCallId = false} = {}) {
+function filterResponsesRequest(body, {preserveEncryptedInclude = false} = {}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw new FilterError('invalid_request_json', 'Responses request must be a JSON object.');
   }
@@ -35,7 +35,7 @@ function filterResponsesRequest(body, {preserveEncryptedInclude = false, preserv
   let removed = 0, removedItemIds = 0, removedEncryptedContentItems = 0;
   // include controls the NEW response, not the historical ciphertext in input.
   // Some upstreams reject Codex requests when this requested response field is removed.
-  if (body.include) clean.include = preserveEncryptedInclude === true ? [...body.include]
+  if (body.include) clean.include = preserveEncryptedInclude ? [...body.include]
     : body.include.filter(value => value !== 'reasoning.encrypted_content');
   if (Array.isArray(body.input)) {
     clean.input = body.input.filter(item => {
@@ -55,7 +55,7 @@ function filterResponsesRequest(body, {preserveEncryptedInclude = false, preserv
           return portableWebSearch(portable);
         }
         if (PORTABLE_ITEMS.has(item.type) || isMessage) {
-          if (Object.hasOwn(portable, 'id') && !(preserveCustomCallId === true && item.type === 'custom_tool_call')) {
+          if (Object.hasOwn(portable, 'id')) {
             delete portable.id;
             removedItemIds++;
           }
@@ -121,7 +121,7 @@ export function onRequest(body, ctx) {
       ctx.reject(409, 'Codex history filter: encrypted compaction cannot cross resources. Use a text summary and a new session.');
       return;
     }
-    const filtered = filterResponsesRequest(body, rule).body;
+    const filtered = filterResponsesRequest(body, {preserveEncryptedInclude: rule.preserveEncryptedInclude === true}).body;
     // A direct provider/model request is filtered here; its provider tries skip it.
     if (ctx.state && typeof ctx.state === 'object') ctx.state.historyFiltered = true;
     return filtered;
@@ -145,7 +145,7 @@ export function onProvider(body, ctx) {
   const rule = enabledRule(provider.id, ctx.options || {});
   if (!rule) return;
   try {
-    return filterResponsesRequest(body, rule).body;
+    return filterResponsesRequest(body, {preserveEncryptedInclude: rule.preserveEncryptedInclude === true}).body;
   } catch {
     return;
   }
