@@ -165,3 +165,31 @@ test("/api/data with a valid token reads the gateway's quotas", async () => {
     await new Promise((r) => gateway.close(r))
   }
 })
+
+test("frame-ancestors allows Magpie's desktop window on every platform", async () => {
+  const running = await startServer({ port: 0 })
+  try {
+    const csp = (await raw(running)).headers["content-security-policy"]
+    expect(csp).toContain("http://wails.localhost:*")
+    expect(csp).toContain("wails:")
+  } finally {
+    await running.close()
+  }
+})
+
+test("a reused port: close() resolves promptly while the old instance still listens", async () => {
+  const first = await startServer({ port: 0 })
+  const port = first.port
+  const second = await startServer({ port })
+  try {
+    expect(second.reused).toBe(true)
+    expect(second.port).toBe(port)
+    const closed = await Promise.race([
+      second.close().then(() => "closed"),
+      new Promise((r) => setTimeout(() => r("hung"), 2000)),
+    ])
+    expect(closed).toBe("closed")
+  } finally {
+    await first.close()
+  }
+})

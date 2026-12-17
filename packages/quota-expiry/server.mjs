@@ -281,11 +281,12 @@ const MIME = {
   ".png": "image/png",
 }
 
-// 允许被谁嵌入：Magpie 的桌面窗口是 wails://localhost（Windows 上是
-// http://），magpie web 是 127.0.0.1/localhost 上的 http(s) 地址。不再用
-// 宽泛的 *。页面里的 token 只交给这些宿主，HTML 本身不带 CORS 头。
+// 允许被谁嵌入：Magpie 的桌面窗口在 macOS/Linux 上是 wails://localhost，
+// 在 Windows（WebView2）上是 http://wails.localhost；magpie web 是
+// 127.0.0.1/localhost 上的 http(s) 地址。不再用宽泛的 *。页面里的 token
+// 只交给这些宿主，HTML 本身不带 CORS 头。
 function frameAncestors(extraOrigins) {
-  const list = ["'self'", "wails://localhost", "http://127.0.0.1:*", "http://localhost:*", "https://127.0.0.1:*", "https://localhost:*"]
+  const list = ["'self'", "wails:", "http://wails.localhost:*", "http://127.0.0.1:*", "http://localhost:*", "https://127.0.0.1:*", "https://localhost:*"]
   for (const o of extraOrigins) list.push(o)
   return [...new Set(list)].join(" ")
 }
@@ -488,9 +489,23 @@ export async function startServer(options = {}) {
     // 旧实例还占着端口：先复用它，让 Magpie 在加载窗口内成功；后台等它退出
     // 后由本实例接管同一个端口。
     actualPort = port
+    let stopped = false
+    let timer = null
+    let wake = null
+    const pause = (ms) => new Promise((resolve) => {
+      wake = resolve
+      timer = setTimeout(() => { timer = null; wake = null; resolve() }, ms)
+      timer.unref?.()
+    })
+    const stop = () => {
+      stopped = true
+      if (timer) { clearTimeout(timer); timer = null }
+      if (wake) { wake(); wake = null }
+    }
     const takeover = (async () => {
-      for (;;) {
-        await new Promise((r) => setTimeout(r, 1000))
+      while (!stopped) {
+        await pause(1000)
+        if (stopped) return
         try {
           await listen(port)
           actualPort = port
@@ -499,12 +514,13 @@ export async function startServer(options = {}) {
           if (err?.code !== "EADDRINUSE") return
         }
       }
-    })()
+    })().catch(() => {})
     return {
       port,
       reused: true,
       close: async () => {
-        await takeover.catch(() => {})
+        stop()
+        await takeover
         if (server.listening) await new Promise((resolve, reject) => server.close((err) => err ? reject(err) : resolve()))
       },
     }
