@@ -614,12 +614,15 @@
   }
 
   // an agent as magpie names it, with its own icon (page/agents.js)
-  function brand(agent) {
+  function brand(agent, title) {
     const all = globalThis.AgentOfficeAgents || {}
     const id = String(agent || "agent")
     const a = all[id] || all[id.replace(/-cli$/, "")] || null
     const color = a?.color || `hsl(${hash(id) % 360} 55% 45%)`
-    return { id, name: a?.name || id, icon: a?.icon || "", color }
+    const b = { id, name: a?.name || id, icon: a?.icon || "", color }
+    const look = globalThis.AgentOfficeAvatar?.forTitle?.(title)
+    if (look) { b.color = look.color || b.color; b.dsLook = look }
+    return b
   }
 
   // { status, sub }: status one of STATUSES; sub says more (approval, ask,
@@ -778,7 +781,7 @@
       if (c && at <= c && clearable(st, sub)) continue
       const idle = st === "done" && quiet > IDLE_MS
       if (idle && o.showIdle === false) continue
-      const b = brand(s.agent)
+      const b = brand(s.agent, s.title)
       // how long the current step has gone on
       const since = s.pendingSince ? now - s.pendingSince : quiet
       out.push({

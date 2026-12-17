@@ -1,6 +1,8 @@
+import { once } from "node:events"
 import { existsSync } from "node:fs"
+import { mkdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import {
   browserArgs as runtimeArgs,
   browserInstallations,
@@ -9,6 +11,7 @@ import {
   browserCandidatePaths as runtimeCandidatePaths,
   browserCandidates as runtimeCandidates,
   connectCDP,
+  lockProfile,
   openBrowser,
   openIsolatedTab,
 } from "./browser-runtime.mjs"
@@ -20,7 +23,7 @@ const GEMINI = "https://gemini.google.com/app", NEED = ["__Secure-1PSID", "__Sec
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 export function cdpConfig(address) {
-  if (!address) return { cdp: "", instructions: "将打开一个单独的浏览器窗口（独立的配置，不影响你平时的浏览器）。请在其中登录 Google 账号；途中的提示页照常继续，Gemini 打开并认出登录后窗口会自动关闭。" }
+  if (!address) return { cdp: "", instructions: "请在打开的专用浏览器窗口中登录 Google 账号，按提示继续，直到 Gemini 显示已登录。然后完全退出这个浏览器实例（macOS 按 Cmd+Q，仅关闭窗口不够）。退出后，插件会在后台验证此会话。" }
   const u = URL.canParse(address) ? new URL(address) : null
   if (!u || u.username || u.password || !["http:", "https:", "ws:", "wss:"].includes(u.protocol)) {
     const error = "GEMINI_WEB_BROWSER_CDP 需要使用 http(s):// 或 ws(s)://，且不能包含用户名或密码。"
@@ -109,7 +112,7 @@ async function connectCdpSession(endpoint, url, { browserContextId = "", createC
   }
 }
 
-export async function open(profile, url, { headless = false, browser = findBrowser(), args = [] } = {}) {
+function requireBrowser(browser) {
   if (!browser) {
     const configured = process.env.GEMINI_WEB_BROWSER?.trim()
     const msg = configured
@@ -117,6 +120,10 @@ export async function open(profile, url, { headless = false, browser = findBrows
       : "没有找到 Chrome、Edge、Chromium 或 Brave。容器或共享内核部署请配置 GEMINI_WEB_BROWSER_CDP（参考 docker/compose.yaml），本机可安装浏览器或用 GEMINI_WEB_BROWSER 指定路径。"
     throw Object.assign(new Error(msg), { code: "browser_missing" })
   }
+}
+
+export async function open(profile, url, { headless = false, browser = findBrowser(), args = [] } = {}) {
+  requireBrowser(browser)
   const handle = await openBrowser({ browser, profile, transport: "port", headless, url, args })
   return {
     get exited() { return handle.exited },
@@ -130,9 +137,80 @@ export async function open(profile, url, { headless = false, browser = findBrows
 
 export const onGemini = (urls) => (urls ?? []).some((u) => { try { const x = new URL(u); return x.protocol === "https:" && x.hostname === "gemini.google.com" } catch { return false } })
 
-// Wait for both Gemini tab arrival and ready(cookies) because Google sets session cookies on intermediate pages (#1837).
-export async function signIn(profile, { timeout = 5 * 60_000, poll = 1000, settle = 2500, recheck = 5000, ready = async () => true, opener = open, browser, cdpURL = "" } = {}) {
-  const b = cdpURL ? await connectCdpSession(cdpURL, SIGN_IN, { createContext: true }) : await opener(profile, SIGN_IN, { browser })
+async function waitForManualExit(window, timeout, signal) {
+  const { child } = window
+  if (!window.exited) {
+    const deadline = AbortSignal.timeout(timeout)
+    try { await once(child, "exit", { signal: signal ? AbortSignal.any([deadline, signal]) : deadline }) }
+    catch (error) {
+      if (signal?.aborted) return { state: "local_canceled" }
+      if (deadline.aborted) return { state: "local_timeout" }
+      throw error
+    }
+  }
+  if (window.startupError) throw new Error(window.startupError)
+  if (child.exitCode !== 0 || child.signalCode) return { state: "local_crash" }
+  return null
+}
+
+async function signInLocal(profile, { browser = findBrowser(), launch, timeout, ready, signal }) {
+  const canceled = { state: "local_canceled" }
+  if (signal?.aborted) return canceled
+  requireBrowser(browser)
+  await mkdir(dirname(profile), { recursive: true, mode: 0o700 })
+  // Own a fresh profile before launching, so failure cleanup can never remove an existing profile.
+  await mkdir(profile, { mode: 0o700 })
+  let keep = false
+  try {
+    if (signal?.aborted) return canceled
+    const window = await launch({ browser, profile, transport: "none", headless: false, url: SIGN_IN })
+    let failure
+    try { failure = await waitForManualExit(window, timeout, signal) }
+    finally {
+      // On a clean exit close() releases the runtime's lock without signaling Chrome.
+      await window.close()
+    }
+    if (failure) return failure
+    if (signal?.aborted) return canceled
+    const reader = await launch({
+      browser, profile, transport: "port", headless: true, url: "about:blank",
+      args: ["--no-startup-window"], // Suppress restored tabs, including unfinished sign-in pages.
+    })
+    let cookies
+    try {
+      if (signal?.aborted) return canceled
+      cookies = googleCookies(await reader.cookies())
+      if (reader.exited) return { state: "local_crash" }
+    } finally { await reader.close() }
+    if (signal?.aborted) return canceled
+    if (!hasSession(cookies)) return { state: "local_no_session" }
+
+    let result
+    try { result = await ready(cookies, signal) }
+    catch (e) { return signal?.aborted ? canceled : { state: "local_refused", error: String(e?.message ?? e) } }
+    if (signal?.aborted) return canceled
+    if (!result) return { state: "local_refused" }
+    keep = true
+    return { cookies, ready: result }
+  } finally {
+    if (!keep) {
+      // The runtime retains its lock if it cannot stop a process. Preserve that profile.
+      const release = await lockProfile(profile).catch(error => {
+        if (error.code !== "profile_busy") throw error
+        return null
+      })
+      if (release) {
+        try { await rm(profile, { recursive: true, force: true }) } finally { await release() }
+      }
+    }
+  }
+}
+
+export async function signIn(profile, { timeout = 5 * 60_000, poll = 1000, settle = 2500, recheck = 5000, ready = async () => true, launch = openBrowser, browser, cdpURL = "", signal } = {}) {
+  if (!cdpURL) return signInLocal(profile, { browser, launch, timeout, ready, signal })
+
+  // Wait for both Gemini tab arrival and ready(cookies) because Google sets cookies on intermediate pages (#1837).
+  const b = await connectCdpSession(cdpURL, SIGN_IN, { createContext: true })
   let session = null, gemini = false, url = "", error = "", checkedAt = -Infinity, seenPage = false, empty = 0, succeeded = false
   const readCookies = () => b.cookies().catch(() => null)
   const check = async (c) => {

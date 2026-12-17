@@ -322,11 +322,13 @@ async function post(url, contentType, body, headers = {}) {
 
 // refresh refreshes a sign-in's token the way its owner would: kiro-cli's
 // by kiro-cli first.
-async function refresh(c) {
+async function refresh(c, { run = execFile, which = kiroExecutable } = {}) {
   if (c.dbKey) {
-    const bin = kiroExecutable()
+    const bin = which()
     if (bin) {
-      await new Promise((r) => execFile(bin, ["debug", "refresh-auth-token"], { timeout: 20_000 }, () => r()))
+      await new Promise((r) => {
+        try { run(bin, ["debug", "refresh-auth-token"], { timeout: 20_000 }, () => r()) } catch { r() }
+      })
       const n = await readCLI()
       if (n && n.dbKey === c.dbKey && n.access !== c.access && fresh(n)) return n
     }

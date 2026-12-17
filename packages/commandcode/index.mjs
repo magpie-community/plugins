@@ -1724,6 +1724,19 @@ function withoutBillingLine(body) {
 // billingLineGone is the body of a request to a model without Claude Code's
 // billing line (withoutBillingLine), or undefined when it goes as it came:
 // not a model's API, not JSON, or no such line in it.
+// MUSE Responses rejects non-empty tools when tool_choice is "none" (HTTP 400
+// invalid_request_error, e.g. OpenClaw compaction; plugins#2633). Keep
+// tool_choice: "none" and historical input items; drop only tools.
+const MUSE_MODEL = /^meta\/muse-/
+function withoutMuseNoneTools(body) {
+  if (body && typeof body === "object" && body.tool_choice === "none" && Array.isArray(body.tools) && body.tools.length && MUSE_MODEL.test(String(body.model ?? ""))) {
+    const out = { ...body }
+    delete out.tools
+    return out
+  }
+  return body
+}
+
 async function billingLineGone(input, init = {}) {
   const req = input instanceof Request ? input : null
   let path = ""
@@ -1733,14 +1746,17 @@ async function billingLineGone(input, init = {}) {
   if (!MODEL_API.test(path)) return undefined
   let text = init.body ?? (req && req.method !== "GET" && req.method !== "HEAD" ? await req.clone().text() : undefined)
   if (text instanceof ArrayBuffer || ArrayBuffer.isView(text)) text = new TextDecoder().decode(text)
-  if (typeof text !== "string" || !text.includes(BILLING_MARK)) return undefined
+  const responding = /\/responses\/?$/.test(path)
+  const needMuse = responding && typeof text === "string" && text.includes("tool_choice") && text.includes("meta/muse-")
+  if (typeof text !== "string" || (!text.includes(BILLING_MARK) && !needMuse)) return undefined
   let body
   try {
     body = JSON.parse(text)
   } catch {
     return undefined
   }
-  const bare = withoutBillingLine(body)
+  let bare = withoutBillingLine(body)
+  if (responding) bare = withoutMuseNoneTools(bare)
   return bare === body ? undefined : JSON.stringify(bare)
 }
 

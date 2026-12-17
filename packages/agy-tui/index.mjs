@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url"
 import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
+import { agyCandidates, agySpawnSpec } from "./platform.mjs"
 import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep, modelStepStatus } from "./live.mjs"
 import { canSeed, chunks, experimented, mendStores, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, turnLog, writeConversation } from "./seed.mjs"
 import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
@@ -130,10 +131,16 @@ const DEFAULT_TIMEOUT_MS = 15 * 60_000
 // transcript growth, or tool call) before failing with 504 instead of
 // hanging until an upstream proxy (e.g. nginx 600s) drops the connection.
 const DEFAULT_IDLE_TIMEOUT_MS = 4 * 60_000
-// Shorter idle limit once the current step has already started streaming
-// text or thinking, so a stalled stream ends cleanly before downstream
-// stream idle cutoffs (120s-150s).
-const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 110_000
+// The same limit once the current step has already started streaming text
+// or thinking. A step that writes a large tool call (a whole HTML, SVG or
+// code file) or thinks long has nothing in agy's store for minutes at a
+// time, and the 110s it had cut those healthy turns off mid-stream
+// (plugins#2611: 28 such 504s in three hours, against none in 43,000
+// requests before 0.1.77, which gave a step with no output at all the same
+// four minutes). The stream keeps talking while it waits (a ": working"
+// comment every 15s), so a downstream idle cutoff is no reason to fail a
+// live turn sooner.
+const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 4 * 60_000
 // A turn waiting for its call's result keeps its agy, and with it the
 // conversation's id and folders, which agy writes into the model's
 // instructions ahead of the chat. A result that comes after the turn gave
@@ -412,21 +419,9 @@ export function settleHome(home) {
 // ---- agy
 
 export function findAgy(env = process.env, platform = process.platform) {
-  const windows = platform === "win32"
-  const paths = windows ? path.win32 : path.posix
-  const home = os.homedir()
-  const names = windows ? ["agy.exe"] : ["agy"]
-  const candidates = env.AGY_PATH ? [env.AGY_PATH] : []
-  for (const dir of (env.PATH || env.Path || "").split(windows ? ";" : ":")) {
-    if (dir) candidates.push(...names.map((n) => paths.join(dir.replace(/^"|"$/g, ""), n)))
-  }
-  const dirs = windows
-    ? [paths.join(env.LOCALAPPDATA || paths.join(home, "AppData", "Local"), "agy", "bin"), paths.join(home, ".local", "bin"), paths.join(home, ".gemini", "bin")]
-    : [paths.join(home, ".local", "bin"), paths.join(home, ".gemini", "bin"), "/usr/local/bin", "/opt/homebrew/bin"]
-  for (const dir of dirs) candidates.push(...names.map((n) => paths.join(dir, n)))
-  // the copy the agy-cli plugin installed, when the machine has no other
-  const data = windows ? (env.LOCALAPPDATA || paths.join(home, "AppData", "Local")) : (env.XDG_DATA_HOME || paths.join(home, ".local", "share"))
-  candidates.push(paths.join(data, "magpie-agy-cli", names[0]))
+  // the same places agy-cli looks in (platform.mjs): on Windows an agy.cmd
+  // or agy.bat, the shims an npm install leaves, is one of them (#2602)
+  const candidates = agyCandidates(env, os.homedir(), platform)
   for (const c of candidates) {
     try {
       fs.accessSync(c, fs.constants.X_OK)
@@ -450,7 +445,10 @@ function run(file, args, { env, timeout = 30_000 } = {}) {
   return new Promise((resolve) => {
     let child
     try {
-      child = spawn(file, args, { env, cwd: os.tmpdir(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
+      // a .cmd on Windows goes through cmd.exe, which refuses to spawn it
+      // directly (EINVAL) (#2602)
+      const spec = agySpawnSpec(file, args, process.platform, env ?? process.env)
+      child = spawn(spec.file, spec.args, { env, cwd: os.tmpdir(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...spec.options })
     } catch (error) {
       resolve({ code: -1, stdout: "", stderr: error.message })
       return
@@ -633,7 +631,9 @@ function probeAcpSession(agy, home, { timeoutMs = 15_000, signal } = {}) {
     }
     try {
       workspace = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-models-"))
-      child = spawn(agy, ["acp"], { env: agyEnv(home), cwd: workspace, stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
+      const env = agyEnv(home)
+      const spec = agySpawnSpec(agy, ["acp"], process.platform, env)
+      child = spawn(spec.file, spec.args, { env, cwd: workspace, stdio: ["pipe", "pipe", "ignore"], windowsHide: true, ...spec.options })
     } catch {
       finish(EMPTY_ACP_PROBE)
       return
@@ -2538,7 +2538,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   if (model) args.push("--model", model)
   if (conversation) args.push("--conversation", conversation)
   const startedAt = Date.now()
-  const child = spawn(helper, ["tui-helper"], { env: { ...agyEnv(ownHome ?? home), ...hookEnv }, cwd: ws, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+  const helperEnv = { ...agyEnv(ownHome ?? home), ...hookEnv }
+  const helperSpec = agySpawnSpec(helper, ["tui-helper"], process.platform, helperEnv)
+  const child = spawn(helperSpec.file, helperSpec.args, { env: helperEnv, cwd: ws, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, ...helperSpec.options })
   // the conversations this agy has open, until it has ended
   const holds = new Map()
   let gone = false
@@ -2550,6 +2552,11 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   })
   opened(conversation)
   let screen = ""
+  // when agy's screen last changed while it was busy: its spinner, its
+  // "Working…", its thinking timer. What agy draws is what it writes, and a
+  // step that writes a large tool call, or thinks long, has nothing in
+  // agy's store until it is whole (plugins#2611).
+  let drawnAt = 0
   let eligibilitySince = 0
   let ended = null
   let errorLine = ""
@@ -2712,7 +2719,12 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       let o
       try { o = JSON.parse(line) } catch { continue }
       if (typeof o.screen === "string") {
-        screen = o.screen
+        if (o.screen !== screen) {
+          screen = o.screen
+          // agy at work redraws (its spinner, its "Working…", its thinking
+          // timer): that drawing is the turn's last progress (plugins#2611)
+          if (screen.includes(BUSY)) drawnAt = Date.now()
+        }
         // since when agy's eligibility notice has been drawn (ineligible)
         if (!screen.includes(ELIGIBILITY_MARK)) eligibilitySince = 0
         else eligibilitySince ||= Date.now()
@@ -3419,7 +3431,12 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
             return Date.now() - idleSince > (declined.length ? DECLINED_IDLE_MS : IDLE_MS)
           }, () => {
             const idleMs = stepStreamed ? streamIdleTimeout() : idleTimeout()
-            const idleAt = progressAt + idleMs
+            // a step that streamed and whose TUI keeps drawing is at work:
+            // the drawing is the last progress it made (plugins#2611). A
+            // step with nothing in it at all is judged on the progress it
+            // made, not on what agy draws.
+            const since = stepStreamed ? Math.max(progressAt, drawnAt) : progressAt
+            const idleAt = since + idleMs
             if (idleAt < until) return { at: idleAt, what: stepStreamed ? "stream progress" : "progress", secs: Math.round(idleMs / 1000) }
             return { at: until, what: "answer", secs: Math.round(turnTimeout() / 1000) }
           })

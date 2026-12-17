@@ -34,11 +34,20 @@ export function cookiesOf(auth) {
   try { const v = JSON.parse(auth.access); return v?.cookies && typeof v.cookies === "object" ? v.cookies : null } catch { return null }
 }
 
-const signedIn = async (cookies, fetchImpl) => { const t = await new Session({ cookies, fetchImpl }).page(AbortSignal.timeout(20000)); return t.at && t.bl ? t : null }
+const signedIn = async (cookies, fetchImpl, signal) => {
+  const timeout = AbortSignal.timeout(20000)
+  const t = await new Session({ cookies, fetchImpl }).page(signal ? AbortSignal.any([signal, timeout]) : timeout)
+  return t.at && t.bl ? t : null
+}
 const hostOf = (u) => { try { return new URL(u).hostname } catch { return "" } }
 
 export function signInFailure(r, minutes = 5) {
   const why = r?.error ? `（${r.error}）` : ""
+  if (r?.state === "local_timeout") return `${minutes} 分钟内未完全退出专用浏览器。请重新登录，在进入 Gemini 后退出浏览器（macOS 按 Cmd+Q）。`
+  if (r?.state === "local_canceled") return "已取消登录。"
+  if (r?.state === "local_crash") return "专用浏览器意外退出，请重新登录。"
+  if (r?.state === "local_no_session") return "专用浏览器退出后未找到已保存的 Google 登录会话。请重新登录，确认 Gemini 已识别你的账号后再退出浏览器。"
+  if (r?.state === "local_refused") return `Gemini 未接受这次登录会话${why}。请重新登录，确认 Gemini 已识别你的账号后再退出浏览器。如果浏览器和 magpie 走的网络或代理不同，请让它们使用同一个出口。`
   if (r?.state === "away") { const at = hostOf(r.url); return `窗口没有打开 Gemini${at ? `，停在了 ${at}` : ""}${why}。请再试一次，登录后按提示继续，等 Gemini 打开后窗口会自己关闭。` }
   if (r?.state === "refused") return `窗口里已打开 Gemini，但 magpie 用这次登录读 Gemini 时没有被认作已登录${why}。如果浏览器和 magpie 走的网络或代理不同，请让它们走同一个出口后再试。`
   return r?.closed ? "窗口在登录 Google 账号前被关闭了，请再试一次。" : `${minutes} 分钟内没有在窗口里登录 Google 账号，请再试一次。`
@@ -160,7 +169,7 @@ export function createPlugin({
           type: "oauth", label: cdpURL ? "在共享浏览器中登录 Google 账号" : "在单独的浏览器窗口登录 Google 账号", get prompts() { return prompts() },
           authorize: async (inputs) => ({
             url: "", method: "auto", instructions: remote.instructions,
-            callback: async () => {
+            callback: async (_code, { signal } = {}) => {
               if (remote.error) return { type: "failed", error: remote.error }
               const picked = typeof inputs?.browser === "string" ? inputs.browser.trim() : ""
               const explicit = picked && picked !== AUTO_BROWSER ? picked : undefined
@@ -169,7 +178,12 @@ export function createPlugin({
               }
               const profile = remote.cdp ? "" : join(browser.profileRoot(), randomBytes(6).toString("hex"))
               let r
-              try { r = await browser.signIn(profile, { timeout, ready: (cookies) => signedIn(cookies, fetchImpl), browser: explicit, cdpURL: remote.cdp }) }
+              try {
+                r = await browser.signIn(profile, {
+                  timeout, ready: (cookies, validationSignal) => signedIn(cookies, fetchImpl, validationSignal),
+                  browser: explicit, cdpURL: remote.cdp, signal: remote.cdp ? undefined : signal,
+                })
+              }
               catch (e) { return { type: "failed", error: "打开浏览器失败：" + String(e?.message ?? e) } }
               if (!r?.cookies) return { type: "failed", error: signInFailure(r, timeout / 60_000) }
               const who = r.ready.email || "Google 账号"

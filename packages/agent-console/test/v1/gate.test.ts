@@ -2,29 +2,33 @@
 import { describe, expect, it } from "vitest";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { freePort, request } from "./helpers-net.js";
+import { freePort, request, startOnFreePort } from "./helpers-net.js";
 
 const gateUrl = pathToFileURL(join(resolve(__dirname, "..", ".."), "lib", "gate.mjs")).href;
 
 describe("gate (lib/gate.mjs)", () => {
   it("checks Host, refuses any Origin, requires the gate key, and serializes opens", async () => {
     const { createGate } = await import(/* @vite-ignore */ gateUrl);
-    const port = await freePort();
     const daemonPort = await freePort();
     const key = "c".repeat(64);
     const token = "a".repeat(64);
     let calls = 0;
-    const gate = createGate({
-      port,
-      key,
-      token,
-      ensureDaemon: async () => {
-        calls++;
-        await new Promise((r) => setTimeout(r, 50));
-        return { port: daemonPort };
-      },
+    // the gate binds the port it is given: another :0 listener may have
+    // taken it, so the bind is tried again on another port (#2596)
+    const { port, value: gate } = await startOnFreePort(async (port) => {
+      const gate = createGate({
+        port,
+        key,
+        token,
+        ensureDaemon: async () => {
+          calls++;
+          await new Promise((r) => setTimeout(r, 50));
+          return { port: daemonPort };
+        },
+      });
+      await gate.listen();
+      return gate;
     });
-    await gate.listen();
     try {
       expect((await request(port, `/open?k=${key}`, { host: `evil.example:${port}` })).status).toBe(421);
       expect((await request(port, `/open?k=${key}`, { host: `127.0.0.1:${port + 1}` })).status).toBe(421);
@@ -61,20 +65,24 @@ describe("gate (lib/gate.mjs)", () => {
 
   it("answers 503 when the daemon cannot start, and recovers on the next open", async () => {
     const { createGate } = await import(/* @vite-ignore */ gateUrl);
-    const port = await freePort();
     const key = "d".repeat(64);
     const token = "b".repeat(64);
     let fail = true;
-    const gate = createGate({
-      port,
-      key,
-      token,
-      ensureDaemon: async () => {
-        if (fail) throw new Error("spawn ENOENT");
-        return { port: 45678 };
-      },
+    // the gate binds the port it is given: another :0 listener may have
+    // taken it, so the bind is tried again on another port (#2596)
+    const { port, value: gate } = await startOnFreePort(async (port) => {
+      const gate = createGate({
+        port,
+        key,
+        token,
+        ensureDaemon: async () => {
+          if (fail) throw new Error("spawn ENOENT");
+          return { port: 45678 };
+        },
+      });
+      await gate.listen();
+      return gate;
     });
-    await gate.listen();
     try {
       const first = await request(port, `/open?k=${key}`);
       expect(first.status).toBe(503);

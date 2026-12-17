@@ -8,7 +8,7 @@ It needs a magpie with the `usage:day` read and `magpie.image` (see `engines.mag
 
 ## What it reads
 
-Only `usage:day`, the one permission its `package.json` declares (`magpie.permissions`): a day's (or a span's) totals, each agent's and model's, the days before it that had calls, and the agents' and providers' logos. Nothing in it is a key, an account, a session or a prompt.
+Only `usage:day`, the one permission its `package.json` declares (`magpie.permissions`): a day's (or a span's) totals, each agent's and model's, the days before it that had calls, and the agents' and providers' logos. Nothing in it is a key, an account, a session or a prompt. Each agent is drawn as magpie names it, so the card shows the agent magpie counted the calls as: the Codex calls an app such as T3 Code runs are counted as Codex's, and magpie records the app that ran them beside the call in [yetone/magpie#9700](https://github.com/yetone/magpie/issues/9700), when the card will draw them by both.
 
 Like every plugin page, it runs in a sandboxed frame with no network (`connect-src 'none'`) and no inline scripts. The card is drawn on a canvas, the same in a light or dark theme, and its PNG goes to magpie through `_magpie/bridge.js`. In `magpie web` the browser copies or downloads it itself.
 
@@ -27,4 +27,4 @@ Like every plugin page, it runs in a sandboxed frame with no network (`connect-s
 bun test packages/day-card
 ```
 
-中文：在 magpie 窗口里加一个「每日用量卡」页面，把某一天（或最近 7 天、30 天、全部）的用量打印成一张小票（Daily AI Statement）：当天按 API 价计的费用、连续使用天数、请求数、错误数、与此前日均的倍数，每个 Agent 及其模型（带图标和费用），以及输入、输出 token 和缓存命中率。小票底部注明设计灵感来自 [nowdex](https://nowdex.app)。「背景」可以换成 15 种图案、4 张风景照片或自己的图片（选择、拖入或粘贴，角上的 × 可删除），边距可调，照片还可调模糊和压暗。左上角的开关切换「日 / 周 / 月 / 全部」。可以「复制图片」到剪贴板，或「保存 PNG」到下载文件夹。只读取声明过的 `usage:day`，运行在无网络的沙盒 frame 里。
+中文：在 magpie 窗口里加一个「每日用量卡」页面，把某一天（或最近 7 天、30 天、全部）的用量打印成一张小票（Daily AI Statement）：当天按 API 价计的费用、连续使用天数、请求数、错误数、与此前日均的倍数，每个 Agent 及其模型（带图标和费用），以及输入、输出 token 和缓存命中率。小票底部注明设计灵感来自 [nowdex](https://nowdex.app)。「背景」可以换成 15 种图案、4 张风景照片或自己的图片（选择、拖入或粘贴，角上的 × 可删除），边距可调，照片还可调模糊和压暗。左上角的开关切换「日 / 周 / 月 / 全部」。可以「复制图片」到剪贴板，或「保存 PNG」到下载文件夹。只读取声明过的 `usage:day`，运行在无网络的沙盒 frame 里。每个 Agent 以 magpie 记录的名字显示：T3 Code 跑的 Codex 调用在 magpie 里记在 Codex 名下（magpie 会在用量记录里补记是哪个应用在跑的，见 [yetone/magpie#9700](https://github.com/yetone/magpie/issues/9700)），到时卡片会两个名字一起显示。

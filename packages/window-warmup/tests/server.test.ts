@@ -10,6 +10,7 @@ import plugin from "../src/plugin";
 import { alreadyServing, insideDir, loadOrCreateToken, startService, TOKEN_FILE, type ServiceHandle } from "../src/server";
 import { fakeGateway, type FakeGateway } from "./fake-gateway";
 import { pinMagpieDirsForTest } from "./test-env";
+import { startOnFreePort } from "../../../scripts/free-port.mjs";
 
 const restoreMagpieDirs = pinMagpieDirsForTest();
 
@@ -566,14 +567,6 @@ async function until(cond: () => Promise<boolean>, ms = 10_000): Promise<boolean
   return cond();
 }
 
-/** 一个空闲端口：先占后放 */
-function freePort(): number {
-  const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("x") });
-  const port = probe.port!;
-  probe.stop(true);
-  return port;
-}
-
 test("端口探测：已有本插件的服务（带标记头）→ 先返回，不重开数据目录；它松手后接上", async () => {
   const marker = Bun.serve({
     port: 0,
@@ -603,9 +596,10 @@ test("换宿主：上一个宿主还占着端口和锁，它停下后新宿主�
   gateways.push(gw);
   const dir = await mkdtemp(join(tmpdir(), "ww-plugin-handover-"));
   dirs.push(dir);
-  const port = freePort();
+  // 服务绑的是刚拿到的端口：别的 :0 监听可能抢走它，绑不上就换一个
+  // （#2596）
+  const { port, value: old } = await startOnFreePort((port) => startService({ port, dir, base: gw.base }));
   // 上一个宿主：同一端口、同一目录，手上有 service.lock
-  const old = await startService({ port, dir, base: gw.base });
   const restore = withDir(dir);
   try {
     expect(await plugin.server(null, { port })).toEqual({});
@@ -624,14 +618,15 @@ test("换宿主：上一个宿主还占着端口和锁，它停下后新宿主�
 }, 20_000);
 
 test("端口探测：端口空闲 → 照常启动，响应带标记头", async () => {
-  const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("x") });
-  const port = probe.port;
-  probe.stop(true);
   const dir = await mkdtemp(join(tmpdir(), "ww-plugin-run-"));
   dirs.push(dir);
   const restore = withDir(dir);
   try {
-    expect(await plugin.server(null, { port })).toEqual({});
+    // 端口是刚拿到的：别的 :0 监听可能抢走它，抢走了就换一个（#2596）
+    const { port } = await startOnFreePort(async (port) => {
+      expect(await plugin.server(null, { port })).toEqual({});
+      return port;
+    });
     const res = await fetch(`http://127.0.0.1:${port}/`);
     expect(res.headers.get("x-window-warmup")).toBe("1");
   } finally {

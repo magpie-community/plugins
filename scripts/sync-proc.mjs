@@ -10,6 +10,7 @@ const standalone = [
   "packages/agent-console/lib/proc.mjs",
   "packages/agent-office/lib/proc.mjs",
   "packages/agy-cli/proc.mjs",
+  "packages/colab/lib/proc.mjs",
   "packages/deepzora/proc.mjs",
   "packages/gcp-ai/lib/proc.mjs",
   "packages/gumloop/proc.mjs",
