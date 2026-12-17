@@ -63623,6 +63623,62 @@
       "latest": "0.1.2",
       "readme": "# river\n\nRiver ([river.ai](https://river.ai)) with your API key, in\n[OpenCode](https://opencode.ai) and [magpie](https://usemagpie.ai). River serves an\nOpenAI-compatible inference API at `https://api.river.ai/v1`; this plugin signs every\nrequest with your key, so agents reach its models like any other provider —\nmulti-account, fallback, quotas and all.\n\n**Provider id:** `river`\n\n## Sign-in\n\nA River API key, created on the [API Keys](https://console.river.ai/keys) page of the\nRiver Console (`rv_…`). The key is stored as `{ \"type\": \"api\", \"key\": \"rv_…\" }` in\nOpenCode's `auth.json` and magpie's `plugin-auth.json` (permissions 600); a key River\nrefuses marks the account for sign-in again.\n\n## Models\n\nThe models your key can use, listed per account from `GET /v1/models`. Context and\noutput limits come from [River's docs](https://docs.river.ai/guides/inference-models/),\nprices from [River's public pricing endpoint](https://console.river.ai/api/public/pricing)\n(the same rates billing uses), and the documented reasoning efforts\n(`reasoning_effort`) from [API controls](https://docs.river.ai/guides/inference-controls/):\n\n| Model | Efforts |\n| --- | --- |\n| DeepSeek-V4.1-Flash(-1017) | `none` / `low` / `high` / `max` |\n| Kimi-K3 | `none` / `max` |\n| Nemotron-3.5-Super-VL | `none` / `high` |\n| GLM-5.3-Flash | `low` / `high` / `max` (reasoning required) |\n| Qwen3.8-27B-FP8 | `none` / `low` / `medium` / `xhigh` |\n\nEvery inference model streams, reasons and calls tools. Image input is limited to\nthe models the docs list for it (Kimi-K3, DeepSeek ×2, Nemotron, GLM-5.3-Flash,\nQwen3.8-27B-FP8); GLM-5.3 is text-only, and a model the docs don't list yet\ndefaults to text-only rather than being assumed to see images.\n\n## Usage\n\nRiver meters a prepaid balance per request and publishes no endpoint that reads it,\nso the usage card shows the sign-in state and \"Pay as you go\" rather than invented\nnumbers; spend and balance live in the [River Console](https://console.river.ai/).\n\n## Install\n\n```sh\nmagpie plugin add @magpie-community/opencode-river-auth\nmagpie plugin login river\nmagpie provider test river\n```\n\nIn OpenCode, add the same package under `plugin` and sign in with `opencode auth login`.\n\n## Development\n\n```sh\nbun test\nbun scripts/check.mjs river\n```\n\nMIT. Not affiliated with River.\n"
     },
+    "@magpie-community/opencode-sakana-auth": {
+      "versions": {
+        "0.1.1": {
+          "file": "tgz/magpie-community-opencode-sakana-auth-0.1.1.tgz",
+          "integrity": "sha512-9g1o0U72mOGYfGg0eHAuSjyPerKKdXZBHrcSoYzZ0jmMmF7u3pbCcqMA4n/4ppJudHj0DyqqFL9AsFRJRGKuNg==",
+          "time": "2026-12-17T02:33:27.530Z",
+          "manifest": {
+            "name": "@magpie-community/opencode-sakana-auth",
+            "version": "0.1.1",
+            "description": "OpenCode / magpie provider plugin for Sakana AI (chat.sakana.ai: Fugu Max & Namazu): cookie sign-in, NDJSON-to-SSE streaming, reasoning, and <tool_call> tool bridging (unofficial)",
+            "type": "module",
+            "main": "./opencode.mjs",
+            "exports": {
+              ".": "./opencode2.mjs"
+            },
+            "files": [
+              "index.mjs",
+              "opencode.mjs",
+              "opencode2.mjs",
+              "src",
+              "README.md",
+              "LICENSE"
+            ],
+            "keywords": [
+              "opencode",
+              "opencode-plugin",
+              "magpie",
+              "sakana",
+              "sakana-ai",
+              "fugu-max",
+              "namazu"
+            ],
+            "license": "MIT",
+            "scripts": {
+              "test": "bun test"
+            },
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/sakana"
+            },
+            "magpie": {
+              "name": "Sakana AI",
+              "maxConcurrency": 4,
+              "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMwZjE3MmEiLz48cGF0aCBkPSJNMTIgMzJjOC0xMiAyMi0xNCAzNC02IDMgMiA1IDQgNiA2LTEgMi0zIDQtNiA2LTEyIDgtMjYgNi0zNC02eiIgZmlsbD0iI2VmNDQ0NCIvPjxwYXRoIGQ9Ik0xNCAzMmwtNy05djE4eiIgZmlsbD0iI2Y5NzMxNiIvPjxjaXJjbGUgY3g9IjQyIiBjeT0iMjkiIHI9IjIuNiIgZmlsbD0iI2Y4ZmFmYyIvPjxjaXJjbGUgY3g9IjQyLjgiIGN5PSIyOSIgcj0iMS4xIiBmaWxsPSIjMGYxNzJhIi8+PC9zdmc+",
+              "summary": {
+                "en": "Unofficial Sakana AI (chat.sakana.ai) provider using private web endpoints — personal use only, account risk is your own. Cookie sign-in (sakana-chat UUID, Cookie header, or JSON export) with no browser automation, exposing Fugu Max and Namazu (256K context), NDJSON-to-SSE streaming, reasoning, and <tool_call> tool bridging.",
+                "zh": "非官方 Sakana AI（chat.sakana.ai）供应商插件，走网页私有接口，仅供个人自用，账号风险自负。支持粘贴 sakana-chat Cookie（UUID、Cookie 头或扩展导出的 JSON）登录，无需浏览器自动化，提供 Fugu Max 与 Namazu（256K 上下文）、NDJSON 转 SSE 流式响应、思考模式及 <tool_call> 工具调用桥接。"
+              }
+            }
+          }
+        }
+      },
+      "latest": "0.1.1",
+      "readme": "# @magpie-community/opencode-sakana-auth\n\n> **Unofficial / 非官方**：This plugin talks to Sakana AI's (`chat.sakana.ai`) private web endpoints. It is not affiliated with Sakana AI; personal use only, and your account is at your own risk.\n\nProvider plugin for **Sakana AI (`chat.sakana.ai`)** in Magpie and OpenCode, with zero external runtime dependencies and no browser automation.\n\n## Install\n\n```bash\nmagpie plugin add @magpie-community/opencode-sakana-auth\n```\n\n## Sign in\n\n1. Open [https://chat.sakana.ai/](https://chat.sakana.ai/) in your browser and sign in (email or Google).\n2. Open DevTools (`F12`) → **Application** → **Cookies** → `https://chat.sakana.ai` and copy the `sakana-chat` value (a UUID, a full `sakana-chat=...` Cookie header, or a browser extension JSON export).\n3. In Magpie, choose **Sakana AI** → **粘贴 Sakana Cookie 登录（sakana-chat）** and paste the value. The plugin validates the session against `/api/user` and rejects anonymous sessions.\n\n## Models (256K context)\n\n- `sakana/fugu-max` — Fugu Max orchestrator (logged-in session required)\n- `sakana/namazu-v6.3` — Namazu with reasoning enabled (`sakana-namazu`)\n- `sakana/namazu-v6.3-no-thinking` — Namazu with reasoning disabled (`sakana-namazu`)\n\n## Options\n\n- `tool_bridge` (default `true`): Translate OpenAI `tools` into `<tool_call>` instructions and parse streamed JSON / Hermes XML `<tool_call>` blocks back into standard OpenAI `tool_calls`.\n- `web_search` (default `false`): Pass `webSearchEnabled=true` to `chat.sakana.ai`.\n- `auto_cleanup` (default `true`): Best-effort delete temporary Sakana conversations after each completion.\n\n## Tests\n\n```bash\nHOME=$(mktemp -d) bun test packages/sakana\n```\n\n## License\n\nMIT\n"
+    },
     "@magpie-community/opencode-sap-aicore-auth": {
       "versions": {
         "0.3.0": {
