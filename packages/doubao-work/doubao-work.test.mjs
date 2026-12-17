@@ -646,6 +646,21 @@ test("STOP presses the break button a running task shows, the reply's 停止 els
 // openChild is what spawn returns for /usr/bin/open in these tests: it
 // reports the exit status open would, and the stderr it printed. hang is an
 // open that never closes (a launch waiting on Gatekeeper's prompt).
+// The copy chooses the port for its DevTools server itself and writes it
+// into its profile (DevToolsActivePort): the fake copy does the same.
+const COPY_PORT = 4321
+const fakeCopy = (dir, port = COPY_PORT) => {
+  const profile = path.join(dir, "profile")
+  fs.mkdirSync(profile, { recursive: true })
+  fs.writeFileSync(path.join(profile, "DevToolsActivePort"), `${port}\n/devtools/browser/fake\n`)
+}
+
+// a copy that comes up a moment later, as a real one does: it writes the
+// port it took into its profile only once it has one
+const fakeCopySoon = (dir, port, ms) => {
+  setTimeout(() => fakeCopy(dir, port), ms)
+}
+
 const openChild = ({ code = 0, signal = null, err = "", hang = false } = {}) => ({
   stderr: { on: (ev, cb) => { if (ev === "data" && err) queueMicrotask(() => cb(err)) } },
   once: (ev, cb) => { if (!hang && ev === "close") queueMicrotask(() => cb(code, signal)) },
@@ -665,7 +680,7 @@ test("App reuses its own running app and never drives a port someone else took",
         binary: bin,
         dataDir: dir,
         owns,
-        spawn: (...a) => { spawned.push(a); return { unref() {} } },
+        spawn: (...a) => { spawned.push(a); fakeCopy(dir); return { unref() {} } },
         others: () => [],
         fetchImpl: async (url) => Response.json(String(url).includes(":4567/") ? pages : [{ type: "page", url: "doubao://doubao-chat/chat" }]),
       })
@@ -673,7 +688,7 @@ test("App reuses its own running app and never drives a port someone else took",
     expect(spawned.length).toBe(0)
     const port = await mk([{ type: "page", url: "https://example.com" }]).start({ timeout: 2000 })
     expect(port).not.toBe(4567)
-    expect(spawned[0][1]).toEqual([`--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, "profile")}`])
+    expect(spawned[0][1]).toEqual(["--remote-debugging-port=0", `--user-data-dir=${path.join(dir, "profile")}`])
     expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe(String(port))
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
@@ -712,14 +727,14 @@ test("App starts a macOS bundle through LaunchServices, with the profile and por
       owns,
       platform: "darwin",
       others: () => [],
-      spawn: (...a) => { spawned.push(a); return openChild() },
+      spawn: (...a) => { spawned.push(a); fakeCopy(dir); return openChild() },
       fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }]),
     })
     const port = await app.start({ timeout: 2000 })
     expect(spawned[0][0]).toBe("/usr/bin/open")
     expect(spawned[0][1]).toEqual([
       "-n", "-a", bundle,
-      "--args", `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, "profile")}`,
+      "--args", "--remote-debugging-port=0", `--user-data-dir=${path.join(dir, "profile")}`,
     ])
     expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe(String(port))
     expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toBe(`open ${port}`)
@@ -826,7 +841,7 @@ test("App starts a bundle's binary directly where LaunchServices is not there", 
       const mk = (pages) =>
         new App({
           binary: bin, dataDir: dir, owns, platform, others: () => [],
-          spawn: (...a) => { spawned.push(a); return openChild() },
+          spawn: (...a) => { spawned.push(a); fakeCopy(dir); return openChild() },
           fetchImpl: async () => Response.json(pages),
         })
       // a copy already up is reused, with no marker to check
@@ -836,7 +851,7 @@ test("App starts a bundle's binary directly where LaunchServices is not there", 
       fs.rmSync(path.join(dir, "port"), { force: true })
       const port = await mk([{ type: "page", url: "doubao://doubao-chat/chat" }]).start({ timeout: 2000 })
       expect(spawned[0][0]).toBe(bin)
-      expect(spawned[0][1]).toEqual([`--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, "profile")}`])
+      expect(spawned[0][1]).toEqual(["--remote-debugging-port=0", `--user-data-dir=${path.join(dir, "profile")}`])
       expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toBe(`spawn ${port}`)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
@@ -937,6 +952,109 @@ test("App waits for its own copy on that copy's port instead of starting another
     expect(await app.start({ timeout: 5000 })).toBe(4321)
     expect(spawned.length).toBe(0)
     expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe("4321")
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A copy that crashed leaves the port it took behind in the profile
+// (DevToolsActivePort). That port is not the port of the copy that starts
+// next, and the marker must not name it: a marker naming another port
+// makes the next start refuse the plugin's own copy as app_stale (#2596).
+test("App does not let a leftover DevToolsActivePort poison the copy it starts", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bin } = macBundleFixture(dir)
+    const profile = path.join(dir, "profile")
+    fs.mkdirSync(profile, { recursive: true })
+    // a run that crashed: its port is still in the profile, the port file
+    // names a port nothing listens on, and the marker names the old port
+    fs.writeFileSync(path.join(profile, "DevToolsActivePort"), "4321\n/devtools/browser/fake\n")
+    fs.writeFileSync(path.join(dir, "port"), "1111")
+    fs.writeFileSync(path.join(dir, "launched"), "open 4321")
+    const spawned = []
+    const app = new App({
+      binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
+      spawn: (...a) => { spawned.push(a); fakeCopySoon(dir, 5678, 600); return openChild() },
+      fetchImpl: async (url) => {
+        if (!String(url).includes(":5678/")) throw Error("refused")
+        return Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }])
+      },
+    })
+    expect(await app.start({ timeout: 5000 })).toBe(5678)
+    expect(spawned.length).toBe(1)
+    // the marker names the port the copy took, not the one left behind
+    expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toBe("open 5678")
+    expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe("5678")
+    // and the next start finds that copy, instead of refusing it
+    expect(await app.start({ timeout: 5000 })).toBe(5678)
+    expect(spawned.length).toBe(1)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A start that timed out leaves the port file behind, while the copy that
+// is really up took a port of its own and wrote it into the profile. The
+// copy is found on the port it took (#2596).
+test("App finds the copy on the port it took, not on a port file left over", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bin } = macBundleFixture(dir)
+    const profile = path.join(dir, "profile")
+    fs.mkdirSync(profile, { recursive: true })
+    fs.writeFileSync(path.join(profile, "DevToolsActivePort"), "5678\n/devtools/browser/fake\n")
+    // the port file of a run that timed out before it was updated
+    fs.writeFileSync(path.join(dir, "port"), "1111")
+    // this version's copy, its port not read yet
+    fs.writeFileSync(path.join(dir, "launched"), "open 0")
+    const spawned = []
+    const app = new App({
+      binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
+      spawn: (...a) => { spawned.push(a); return openChild() },
+      fetchImpl: async (url) => {
+        if (!String(url).includes(":5678/")) throw Error("refused")
+        return Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }])
+      },
+    })
+    expect(await app.start({ timeout: 2000 })).toBe(5678)
+    expect(spawned.length).toBe(0)
+    // the port the copy took is the port file's too
+    expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe("5678")
+    // and the marker names it
+    expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toBe("open 5678")
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A copy of this profile that chose the port for itself
+// (--remote-debugging-port=0) and is still coming up has no port to be
+// waited on yet: that copy is waited for all the same, not started a
+// second time (#2596).
+test("App waits for its own copy that is still coming up, instead of starting a second one", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bin } = macBundleFixture(dir)
+    const mine = `--user-data-dir=${path.join(dir, "profile")}`
+    const booting = `${bin} --remote-debugging-port=0 ${mine}`
+    // this version's copy, through LaunchServices, its port not read yet
+    fs.writeFileSync(path.join(dir, "launched"), "open 0")
+    const spawned = []
+    const app = new App({
+      binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [booting],
+      spawn: (...a) => { spawned.push(a); return openChild() },
+      fetchImpl: async (url) => {
+        if (!String(url).includes(":5678/")) throw Error("refused")
+        return Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }])
+      },
+    })
+    // the copy comes up on a port of its own choosing, a moment later
+    fakeCopySoon(dir, 5678, 300)
+    expect(await app.start({ timeout: 5000 })).toBe(5678)
+    expect(spawned.length).toBe(0)
+    expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe("5678")
+    expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toBe("open 5678")
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
