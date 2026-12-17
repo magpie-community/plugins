@@ -3891,6 +3891,90 @@ test("a spent OfficeAce daily bonus does not pause credits left in other buckets
   assert.equal(windows.filter((w) => !w.aside).length, 1)
 })
 
+// ---- a spent account is a quota failure, not a dead sign-in (#1329) -------
+
+/** A credential for chats: a Basic pair, an STS triple, the official MaaS base. */
+const oaChatCredential = () => ({
+  access_key_id: "AK-CHAT",
+  secret_access_key: "SK-CHAT",
+  security_token: "ST-CHAT",
+  model_app_key: "app-key",
+  model_app_secret: "app-secret",
+  maas_base_url: "",
+})
+
+/** A subscription body with `used` of `total` spent in one unexpired plan. */
+const oaSpentSubscriptionBody = (used, total) => ({
+  skus: [{
+    sku_code: "officeace_personal_monthly",
+    sku_name: "个人版",
+    quotas: [{ sku_attr_code: "officeace_points", sku_value: total, current_value: used, expired_time: "2031-01-01T00:00:00Z" }],
+  }],
+})
+
+/**
+ * One chat request whose upstream answers 401 APIG.1009, with a renewal that
+ * keeps the pair and a subscription endpoint the test answers as it likes.
+ */
+async function oaRejectedChat(subscription) {
+  const seen = []
+  const fetcher = async (url) => {
+    seen.push(String(url))
+    if (String(url).includes("/v2/chat/completions")) {
+      return Response.json(
+        { error_msg: "AppKey or AppSecret is invalid", error_code: "APIG.1009" },
+        { status: 401 },
+      )
+    }
+    if (String(url).includes("/v1/subscription")) return subscription()
+    throw new Error(`unexpected request: ${url}`)
+  }
+  const credential = oaChatCredential()
+  const res = await oa.officeAceChatFetch({
+    input: "https://api.modelarts-maas.com/v2/chat/completions",
+    init: { body: JSON.stringify({ model: "glm-5.3", messages: [] }) },
+    credential,
+    renew: async () => ({ ...credential }),
+    fetcher,
+  })
+  return { res, seen }
+}
+
+test("a 401 APIG.1009 with a zero balance becomes a 429 quota_exhausted", async () => {
+  const { res, seen } = await oaRejectedChat(() =>
+    Response.json(oaSpentSubscriptionBody(550, 550), { status: 200 }),
+  )
+  assert.equal(res.status, 429)
+  const body = await res.json()
+  assert.equal(body.error.type, "quota_exhausted")
+  assert.match(body.error.message, /0 \/ 550/)
+  assert.match(body.error.message, /积分已用尽/)
+  // One usage read, and only on this path; the pair did not change on renewal,
+  // so the chat itself was sent once.
+  assert.equal(seen.filter((u) => u.includes("/v1/subscription")).length, 1)
+  assert.equal(seen.filter((u) => u.includes("/v2/chat/completions")).length, 1)
+})
+
+test("a 401 APIG.1009 with credit left stays the 401 it was", async () => {
+  const { res, seen } = await oaRejectedChat(() =>
+    Response.json(oaSpentSubscriptionBody(0, 550), { status: 200 }),
+  )
+  assert.equal(res.status, 401)
+  const body = await res.json()
+  assert.equal(body.error.type, "provider_error")
+  assert.equal(body.error.credential_rejected, true)
+  assert.equal(seen.filter((u) => u.includes("/v1/subscription")).length, 1)
+})
+
+test("a 401 APIG.1009 whose usage cannot be read stays the 401 it was", async () => {
+  const { res, seen } = await oaRejectedChat(() => new Response("boom", { status: 500 }))
+  assert.equal(res.status, 401)
+  const body = await res.json()
+  assert.equal(body.error.type, "provider_error")
+  assert.equal(body.error.credential_rejected, true)
+  assert.equal(seen.filter((u) => u.includes("/v1/subscription")).length, 1)
+})
+
 test("the aggregate expires with the soonest funded OfficeAce bonus", async () => {
   const { record } = await officeAceAuthRecord()
   const body = {

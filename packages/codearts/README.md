@@ -285,8 +285,12 @@ in. Names carry the account's multiplier (`GLM-5.3 · x0.18`), and the vendor's 
 SDK's Bearer header, strips the `officeace/` model prefix, and sends the request to the MaaS base
 the account's own credential names (official direct when it names none). A `401` (or a `4xx`
 naming the Basic pair) renews the credential once and sends it again — but only when the renewal
-changed the pair; the same pair would get the same refusal. An account that signed in without
-opening MaaS gets a `400` saying so, not an empty Basic header sent upstream.
+changed the pair; the same pair would get the same refusal. That refusal is also what an account
+with **0 credits** gets (`APIG.1009`), so when the usage's 总积分 window proves zero the chat
+answers `429 quota_exhausted` with the balance instead of the 401 — a quota failure magpie fails
+over on, not a dead sign-in (#1329); with credit left, or an unreadable usage, the 401 stands. An
+account that signed in without opening MaaS gets a `400` saying so, not an empty Basic header sent
+upstream.
 
 **Usage and check-in.** `GET {subscription}/v1/subscription`: the total of all unexpired plan
 buckets (`skus[].quotas`) and activity bonuses (`bonus_skus`) is the one routing window; each
@@ -453,7 +457,10 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   200，真失效由聊天、用量与签到各自的 401 / `signIn: "expired"` 去说。
 - **OfficeAce 的请求**：MaaS 要 `Authorization: Basic base64(appKey:appSecret)`，插件把 SDK 的 Bearer 改写掉，
   去掉 `officeace/` 前缀，发到凭据里自带的 MaaS 地址（为空时用官方直连）。`401`（或 4xx 但报文点名这对 Basic 凭据）
-  会先续期一次再重发，**但只有续期真的换了这对凭据时才重发**。已登录但没开通 MaaS 的账号会得到一条说清原因的 `400`，
+  会先续期一次再重发，**但只有续期真的换了这对凭据时才重发**。积分用尽（0 剩余）的账号收到的也是同一条
+  `APIG.1009`，所以续期没换凭据时插件会读一次用量：若「总积分」确实为 0，就回 `429 quota_exhausted`
+  并在消息里带上余额（这是额度失败，magpie 会换账号，而不是判定登录失效，#1329）；还有余额或用量读不到时
+  仍回原来的 401。已登录但没开通 MaaS 的账号会得到一条说清原因的 `400`，
   不会把空的 Basic 头发给上游。
 - **OfficeAce 的用量与签到**：`/v1/subscription` 中所有未过期套餐桶（`skus[].quotas`）和活动桶（`bonus_skus`）
   汇总成唯一参与路由的「总积分」窗口，各桶只作为 `aside` 明细展示。窗口名不带余额（余额在显示的数值里），
