@@ -12,7 +12,7 @@
 | 账号健康 | `GET /api/providers` → 按 provider 分组，`modelLock_*` / `modelLock___all` / `testStatus` 分类为 正常 / 冷却 / 不可用 / 需重登 |
 | 今日 KPI | `GET /api/usage/stats?period=today` |
 | 用量（今天 / 近 7 天 / 近 30 天） | `GET /api/usage/stats?period=…`（含 `byApiKey`，用来列出按 Key 的用量）、`GET /api/usage/chart?period=…`、`GET /api/usage/dashboard` |
-| 渠道配额 | `GET /api/usage/quotas`（按需触发，30 秒内复用上一次结果） |
+| 渠道配额 | `GET /api/usage/quotas`（按需触发，30 秒内复用上一次结果）；卡片可按「最先重置」排序（10Router 配额页的 Resets first 规则：最早的配额重置/到期时间在前，没有时间的沉底） |
 | 实例信息 | `GET /api/health`、`GET /api/version`、`GET /api/auth/status` |
 
 ## 布局密度
@@ -25,6 +25,14 @@
 实现上用 `.compact-shell` / `.compact-rail` / `.compact-main` / `.usage-cols` 包裹层：紧凑模式启用网格，舒适模式用 `display:contents` 把包裹层摊平回原来的单列顺序（并用 `order` 固定顺序），所以两套布局共用同一份 DOM。
 
 选择保存在本机服务的 `config.json` 的 `layout` 字段（`"comfortable"` / `"compact"`），刷新与重启后保持；同时镜像到 `localStorage`（键 `10r.layout`）避免首屏闪烁。也可以用 URL `?layout=compact` 临时强制（不落盘）。
+
+## 渠道配额的排序
+
+「渠道配额」面板标题栏的沙漏按钮切换卡片顺序，和 10Router 配额页的「Resets first」同一条规则（`earliestQuotaCountdown`）：按卡片抬头/进度条下显示的那个最早的配额重置或到期时间排序，最早的在最前；没有可用时间（只有余额、读取失败、没有配额包）的卡片排在已启用卡片之后。已停用的账号在两种顺序里都排最后。
+
+- 默认顺序：已启用在前，然后按渠道显示名、账号名。
+- 「最先重置」是按时间排序，不改变任何卡片的内容或数字。
+- 选择保存在本机服务 `config.json` 的 `quotaSort` 字段（`"default"` / `"resets"`），刷新与重启后保持；同时镜像到 `localStorage`（键 `10r.quotaSort`）避免首屏顺序跳动。
 
 ## 值守（后台采样与事件记录）
 
@@ -94,10 +102,10 @@ magpie plugin add ./magpie-10router-monitor
 ## 开发与测试
 
 ```sh
-node --test test/            # 用内置 mock 10Router 跑 12 个用例
+node --test test/            # 用内置 mock 10Router 跑 13 个用例
 ```
 
-测试覆盖：未登录报告的降级、登录后快照/用量/配额归一化、错误密码只尝试一次、页面保存配置、per-start key 与 Origin/Host 校验、活跃模型家族归并、面板显示设置持久化、布局密度校验与持久化、按 Key 用量只带名称与掩码、值守事项随实例状态打开和关闭、重启后保留记录并留下采样中断、实例失联只记一项、密码被拒绝后不重复登录。
+测试覆盖：未登录报告的降级、登录后快照/用量/配额归一化、错误密码只尝试一次、页面保存配置、per-start key 与 Origin/Host 校验、活跃模型家族归并、面板显示设置持久化、布局密度校验与持久化、配额排序偏好的默认值/校验/重启保留、按 Key 用量只带名称与掩码、值守事项随实例状态打开和关闭、重启后保留记录并留下采样中断、实例失联只记一项、密码被拒绝后不重复登录。
 
 ## 文件
 

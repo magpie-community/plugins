@@ -24,6 +24,7 @@ This independent package is derived from the Raccoon provider in [magpie-communi
 - 密码仅保存于本机插件选项；Playwright 的 `server` 不嵌账号密码，诊断、趋势 JSON 和公开状态不输出完整认证代理 URL。
 - Chromium 不支持带用户名密码的 SOCKS5。签到及接口请求使用 `SOCKS5` 时，插件按账号认证 URL 缓存一个仅监听 `127.0.0.1` 随机端口的 HTTP 中继，把网页及 HTTPS `CONNECT` 隧道转发到同一认证 SOCKS5 会话。签到浏览器退出后释放自己的连接；接口中继由插件进程缓存复用，不再使用实测会中断握手的 Node SOCKS agent，也不会回退直连。
 - 按 Cliproxy 官方规则，同一 `sid` 只在设定时长内保持出口，到期会自动切换；它不是永久固定 IP。需要长期固定地址时应使用静态 ISP 产品。保存插件选项会重载插件宿主，但不会重启 Magpie 主进程。
+- 余额、日账单、首登和签到等待状态通过跨宿主锁合并后原子写入；更新时保留其他账号的最新记录，不再用旧内存快照覆盖整份文件。
 
 ## 自动签到与香港出口实测
 
@@ -37,6 +38,7 @@ This independent package is derived from the Raccoon provider in [magpie-communi
 bun install
 bun test
 node claim-worker.browser.smoke.mjs
+node points-page.node.smoke.mjs
 node points-page.browser.smoke.mjs
 ```
 

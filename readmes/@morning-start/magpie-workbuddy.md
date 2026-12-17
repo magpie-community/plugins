@@ -18,6 +18,21 @@ reference later fixes come from; [docs/UPSTREAM.md](docs/UPSTREAM.md) says
 where this stands against it, and `node scripts/upstream.mjs` says what
 upstream has that this has not.
 
+## Contents
+
+- [What it signs in to](#what-it-signs-in-to)
+- [How to sign in](#how-to-sign-in)
+- [Requests](#requests)
+- [Models](#models)
+- [Credits in magpie](#credits-in-magpie)
+- [The free model's daily window (both builds)](#the-free-models-daily-window-both-builds)
+- [When free models work but a credit model does not](#when-free-models-work-but-a-credit-model-does-not)
+- [Not here](#not-here)
+- [Daily check-in](#daily-check-in)
+- [Use](#use)
+- [Develop](#develop)
+- [License](#license)
+
 ## What it signs in to
 
 | Provider id | Build | API |
@@ -271,9 +286,47 @@ Each chat carries WorkBuddy's headers:
   SDK it sends through (openai 6.25.0 on Electron 37's Node v22.21.1, a
   1200s timeout, no retries).
 
-Not sent: `X-Device-Token`, which the desktop app gets from Tencent's
-native device SDK before each prompt, and a `traceparent`, which the CLI
-adds only while its server-side tracing is on.
+Measured on 5.13.1, 2026-12-17: WorkBuddy AI answers 400 `11128 request
+illegal` to a chat carrying none of those ids, and `11128 first message is
+not system prompt` when the first message is the user's. The China build
+answers 200 to both, and to a chat carrying a bogus `X-Device-Token`, so the
+check is the AI tenant's alone and nothing in it reads a device signal today.
+The CLI of 5.13.1 has no `Anthropic` and no `official CLI` in it at all —
+the `You are Claude Code, Anthropic's official CLI for Claude.` line older
+builds carried is gone - and a plain system prompt went through on both
+builds.
+
+`X-Device-Token` is sent only when one is given: since 0.3.1 a token in
+`WORKBUDDY_DEVICE_TOKEN` goes on the account API's requests (the meter's,
+the config read's, the plugin API's and `/v2/report`), as the desktop app
+sends the one Tencent's native Turing SDK mints for it, fresh every five
+minutes. What that SDK is bound to is not in the installer either:
+`configure(channelId, productName, productVersion)` takes the channel from
+the remote product config (`config.turingSdk.channelId` of `/v3/config`,
+`WORKBUDDY_TURING_CHANNEL_ID` overriding it), the name and version from that
+config's `applicationName` and `productVersion`, and the SDK variant from
+`isOversea` — `domestic` on the China build, `overseas` on WorkBuddy AI,
+which the app's
+`native/turing-sdk/build/Release/turing-sdk-variant.json` records. Since
+5.13.1 the app also puts a device-risk snapshot on its prompts
+(`conversationDeviceRiskHeaders`, a 1s budget, `X-Device-Token-Error` set to
+a `TURING_LOOKUP_TIMEOUT`-style code when it misses).
+
+`X-Device-Id-List`, whose `qimei36` is Tencent's QIMEI device id, is not sent
+at all, and on 5.13.1 that is what the app does too: the key is
+`config.qimei36AppKey[platform]` of the same `/v3/config`, not a constant.
+The SDK does ship in the installer now (`@tencent/qimei-node`, with
+`main/qimei-helper.js` spawning it and reading the id off its stdout), but
+without a key the app skips minting ("appKey missing, skip") and sends no
+`X-Device-Id-List`. Asked on 2026-12-17, both tenants answered `/v3/config`
+200 with neither `config.qimei36AppKey` nor `config.turingSdk`, so the app
+minted neither signal that day and this plugin's silence was the app's.
+`scripts/device-probe.mjs` asks both tenants for those fields — exit 0 when a
+tenant serves one, 1 when none does, 2 when nothing answered — so a config
+that starts carrying them is visible without unpacking a build.
+
+Not sent either: a `traceparent`, which the CLI adds only while its
+server-side tracing is on.
 
 A WorkBuddy AI chat also carries, in its body, the `extra_vars` its own
 client sends (#691): `initiator: "user"` and `growthEvent`, a JSON string
@@ -808,8 +861,12 @@ that WorkBuddy answers 1001, 1002 or 1003 is `done`, `ineligible` or
 `inactive`. A claim turned away 401 while the account's credits still read
 is `ineligible`: that check-in takes WorkBuddy's own app. A transient
 billing failure is retried twice before the card shows the failure.
-Only WorkBuddy (China) checks in: the AI build has no claim endpoint, and
-its plugin carries no check-in hook.
+Both builds check in: the AI build serves the same meter — measured on
+2026-12-17 with a 5.12.5 account, `/v2/billing/meter/daily-checkin` on
+`www.workbuddy.ai` claimed 25 credits, the activity running to 12/31 with
+milestones at 3, 7 and 14 cumulative days — so its plugin carries the hook
+too. Before 0.3.1 it carried none, on #47's word that the AI build had no
+check-in.
 A request that gets no answer at all leaves the hook as a thrown error, so
 magpie retries it on its 1-minute offline backoff rather than the 30-minute
 one it gives a failed answer (#149).
@@ -850,15 +907,25 @@ docs/                REFUSED.md, UPSTREAM.md
 registry.json        the entry magpie's Plugins page reads
 upstream.json        the base commit and the upstream commits not yet ported
 scripts/             upstream.mjs: what upstream has that this has not
+                     test.mjs: the suite, under a throwaway home
+                     check.mjs: the tarball, registry.json, and a release's tag
 ```
 
 ```sh
-HOME=$(mktemp -d) bun test        # usage.test.mjs refuses to run against a real HOME
+npm test            # the suite, in a throwaway home, on any OS
+npm run test:watch  # the same, re-running on change
+npm run check       # what CI checks: the tarball ships only what loads, registry.json reads whole
+npm run check:release -- --tag=v0.3.1   # plus the repository and tag, before it is pushed
 ```
 
-On Windows, set both `HOME` and `USERPROFILE` to a temporary directory before
-`bun test`. The suite is upstream's plus one file of this repository's own: 507
-tests across 46 files, with `fetch` faked and no network; `tests/testdata/` holds the fixtures.
+The suite is upstream's plus one file of this repository's own: 511 tests across
+46 files, with `fetch` faked and no network; `tests/testdata/` holds the fixtures.
+`tests/usage.test.mjs` refuses to run against a real home, and Bun reads `HOME`
+once at start, so the isolation has to be in the environment of the process that
+runs the tests — `scripts/test.mjs` sets `HOME` and `USERPROFILE` to a temporary
+directory and runs `bun test` there, so nothing has to be exported by hand, on
+any OS. `bun test tests/usage.test.mjs` still works when you have set them
+yourself.
 
 Before committing, turn on the hook that keeps a credential out of this public
 repository (it is per clone; `.githooks/pre-commit` scans what the commit adds

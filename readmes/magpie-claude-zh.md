@@ -8,13 +8,13 @@
 [![Windows](https://img.shields.io/badge/platform-Windows-0078d4)](https://github.com/polang233/claude-desktop-zh#%E5%AE%89%E8%A3%85)
 [![代码 MIT](https://img.shields.io/badge/code-MIT-blue)](https://github.com/polang233/claude-desktop-zh/blob/main/LICENSE)
 
-在喜鹊（magpie）里为 Claude Desktop 的第三方 Gateway 模式启用简体或繁体中文。主窗口和「配置第三方推理」窗口都使用 Claude 官方译文；缺少译文或占位符不匹配的条目沿用英文。继续从原入口启动，使用原来的设置、会话和历史。
+在喜鹊（magpie）里为 Claude Desktop 第三方模式启用简体或繁体中文。主窗口和推理设置窗口优先使用本地兼容词库，资源不足时可使用随包的 javaht 词库。缺少译文或占位符不匹配的条目沿用英文。
 
 **npm 包：[`magpie-claude-zh`](https://www.npmjs.com/package/magpie-claude-zh)** · [最新发布](https://github.com/polang233/claude-desktop-zh/releases/latest) · [全部版本](https://github.com/polang233/claude-desktop-zh/releases) · [反馈问题](https://github.com/polang233/claude-desktop-zh/issues)
 
 ## 安装
 
-准备好 Windows、magpie 和 Node.js 22 或以上版本，Claude 已配置为第三方 Gateway 模式。
+准备好 Windows、magpie 和 Node.js 22 或以上版本。Claude 需已配置第三方推理服务。启动时加载支持 Gateway、Claude API、Bedrock、Mantle、Vertex AI、Foundry、Claude Platform on AWS 和 Claude Models on Google Cloud 的配置识别。
 
 1. 在 magpie 的插件页按 npm 包名 **`magpie-claude-zh`** 添加。也可在「发现 → 非官方插件 · GitHub」中搜索 **claude-desktop-zh**。
 2. 保持插件启用，使用默认简体中文和「启动时自动中文」选项。

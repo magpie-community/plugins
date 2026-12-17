@@ -20,16 +20,20 @@ The page bridge does not request data read permissions. After you provide a loca
 
 v0.1.6 加入可配置的质量观察和五小时用量上限。观察期拦截新业务，以独立失败时间桶去重；上限只管理插件代理的新流量，不改变账号路由优先级。详见[质量观察与五小时上限](STABILITY.md)。
 
-## 目录安装
+## 安装
+
+在 Magpie 的「插件 → 发现」搜索「质量运维」，选择来源为 `github:ssincxv/magpie-quality-ops` 的插件并安装。Bun 会优先复用可用的依赖缓存，缺少对应版本时从配置的 npm 源下载。若旧版卡在连接页，请更新后重新打开。
+
+离线安装可下载 GitHub Release 的 `.tgz`，解压后通过文件夹按钮选择 `package` 目录。该包内置 Playwright Core，HTML 检测会使用本机已安装的兼容浏览器。
 
 账号监测中的「5 小时」和「周额度」显示距离刷新的天、小时和分钟。倒计时右侧的美元金额是按当前窗口已用百分比与 Magpie 本机用量账本中的计价费用，预估额度用到 100% 时的总费用。它不是账单，也不代表实际剩余额度。没有计价数据、用量为零或账本窗口不完整时不显示金额。预估不会发送模型请求，也不会改变调度。
 
-在解开的 package 目录运行以下命令。需要 Bun 和已启动的 Magpie 本机网关。Windows 下也可以用 Magpie 自带的 magpie-bun.exe 执行 Bun 命令。
+从源码开发时，在项目目录运行以下命令。最后一步使用 npm 和本地依赖构建离线安装包。
 
 ```powershell
 bun install --frozen-lockfile --production
 bun scripts/package-check.mjs
-magpie plugin add (Resolve-Path -LiteralPath '.').Path
+bun scripts/pack-local.mjs
 ```
 
 打开 Magpie 的「质量运维」。首次连接时，粘贴已开启本机管理权限的网关密钥，再点「连接」。插件向本机 Magpie 验证权限，成功后将密钥保存到当前用户的系统凭据库。在 Magpie 内打开插件时，引导页通过宿主管理的插件资源路径取得仅在本次后台启动中有效的凭证。运行时凭证放在 Magpie 热重载不扫描的隐藏目录，不会随安装包分发。只要已保存密钥有效，插件后台就会自动连接。直接打开本地插件端口不会获得引导凭证。安装目录不可写、密钥被删除或被网关拒绝时，请在「连接本机插件」窗口粘贴有效密钥。设置页不显示或修改密钥。

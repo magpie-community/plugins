@@ -7,7 +7,7 @@ A community Agent plugin for Magpie. It adds nano-agent to **Agents** so you can
 ## Connect
 
 ```sh
-magpie plugin add github:mizy/magpie-agent-nano-agent
+magpie plugin add npm:magpie-agent-nano-agent
 magpie models nano-agent
 ```
 
@@ -32,4 +32,4 @@ The example targets localhost port 3425. The header selects a route. Enforce acc
 
 With the default nano-agent data directory, Library can install instructions into `~/.nano-agent/AGENTS.md`, skills into `~/.nano-agent/skills/extra` and Claude-format MCP entries into `~/.nano-agent/mcp.json`. Review trusted servers before using `nano-agent mcp tools <server>` or `nano-agent mcp call <server> <tool> [json]`. MCP is opt-in through the CLI.
 
-Run `npm test` with Node 24. No install step is needed. Use `magpie plugin add "$PWD"` to test a checkout. The npm package name is reserved here for packaging purposes only. Install from GitHub.
+Run `npm test` with Node 24. No install step is needed. Use `magpie plugin add "$PWD"` to test a checkout. To install directly from GitHub, run `magpie plugin add github:mizy/magpie-agent-nano-agent`.
