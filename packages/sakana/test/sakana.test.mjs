@@ -8,7 +8,7 @@ import * as opencodeModule from "../opencode.mjs"
 import * as pluginModule from "../index.mjs"
 import { extractSakanaCookie } from "../src/auth.mjs"
 import { PROVIDER_ID, isThinkingModel, resolveModelId, toUpstreamModelId } from "../src/constants.mjs"
-import { fetchWithCloudflareFallback } from "../src/http.mjs"
+import { deleteConversation } from "../src/sakana-client.mjs"
 import { SakanaStreamParser, ThinkTagParser } from "../src/stream-parser.mjs"
 import { StreamingToolParser } from "../src/tool-parser.mjs"
 
@@ -358,32 +358,120 @@ test("8. Fake upstream E2E: stream & non-stream, dynamic option toggle, tool rou
   }
 })
 
-test("9. Cloudflare 403 HTML triggers node:https fallback", async () => {
-  const origFetch = globalThis.fetch
-  let fallbackCalled = false
-  globalThis.fetch = async () =>
-    new Response("<html><title>Just a moment...</title>Cloudflare</html>", {
-      status: 403,
-      headers: { "Content-Type": "text/html; charset=UTF-8" },
-    })
-  try {
-    const res = await fetchWithCloudflareFallback(
-      "https://chat.sakana.ai/api/user",
-      { method: "GET" },
-      {
-        fetchImpl: globalThis.fetch,
-        nodeHttpImpl: async () => {
-          fallbackCalled = true
-          return new Response(JSON.stringify({ ok: true }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          })
+const fakeAccess = "test-only-sakana-account"
+const getAuth = async () => ({ type: "oauth", access: fakeAccess })
+const conversation = () => Response.json({ conversationId: "c1", systemMessageId: "s1" })
+
+async function complete(fetchImpl) {
+  const hooks = await pluginModule.SakanaBridgePlugin({ magpie: { option: () => false } }, { fetchImpl })
+  const loaded = await hooks.auth.loader(getAuth)
+  return loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "fugu-max", messages: [{ role: "user", content: "hi" }], stream: true }),
+  })
+}
+
+test("authenticated requests reject redirects on primary and legacy routes", async () => {
+  const seen = []
+  const fetchImpl = async (url, init) => {
+    const path = new URL(url).pathname
+    seen.push([init.method, path, init.redirect])
+    if (path === "/api/user") return Response.json({ id: "alice" })
+    if (path.startsWith("/api/")) return new Response(null, { status: 404 })
+    if (path === "/conversation") return conversation()
+    return new Response('{"type":"stream","token":"ok"}\n')
+  }
+  const hooks = await pluginModule.SakanaBridgePlugin({}, { fetchImpl })
+  await hooks.auth.usage(getAuth)
+  await (await complete(fetchImpl)).text()
+  await deleteConversation(fakeAccess, "c1", { fetchImpl })
+  assert.deepEqual(seen, [
+    ["GET", "/api/user", "error"],
+    ["POST", "/api/conversation", "error"],
+    ["POST", "/conversation", "error"],
+    ["POST", "/api/conversation/c1", "error"],
+    ["POST", "/conversation/c1", "error"],
+    ["DELETE", "/api/v2/conversations/c1", "error"],
+    ["DELETE", "/conversation/c1", "error"],
+  ])
+})
+
+for (const status of [403, 503]) {
+  test(`Cloudflare ${status} stops without retry or expired-account errors`, async () => {
+    let attempts = 0
+    const challenge = async () => {
+      attempts++
+      return new Response("<html>Cloudflare: Just a moment...</html>", {
+        status, headers: { "Content-Type": "text/html" },
+      })
+    }
+    const hooks = await pluginModule.SakanaBridgePlugin({}, { fetchImpl: challenge })
+    const usage = await hooks.auth.usage(getAuth)
+    assert.equal(usage.signIn, "kept")
+    assert.match(usage.error, new RegExp(`Cloudflare.*${status}`))
+    for (const fetchImpl of [challenge, async url => url.endsWith("/api/conversation") ? conversation() : challenge()]) {
+      const res = await complete(fetchImpl)
+      assert.equal(res.status, status)
+      const { error } = await res.json()
+      assert.match(error.message, new RegExp(`Cloudflare.*${status}`))
+      assert.equal(error.code, "cloudflare_challenge")
+      assert.notEqual(error.type, "authentication_error")
+    }
+    assert.equal(attempts, 3)
+  })
+}
+
+for (const failure of ["status", "coalesced status", "exception"]) {
+  test(`mid-stream ${failure} ends with a single SSE error, not assistant text or success`, async () => {
+    const encoder = new TextEncoder()
+    let first = true
+    const res = await complete(async url => {
+      if (url.endsWith("/api/conversation")) return conversation()
+      const partial = '{"type":"stream","token":"partial"}\n'
+      const message = `interrupted ${fakeAccess}`
+      const errorLine = JSON.stringify({ type: "status", status: "error", statusCode: 503, message }) + "\n"
+      if (failure === "coalesced status") return new Response(partial + errorLine)
+      return new Response(new ReadableStream({
+        pull(controller) {
+          if (first) {
+            first = false
+            controller.enqueue(encoder.encode(partial))
+            return
+          }
+          if (failure === "exception") throw new Error(message)
+          controller.enqueue(encoder.encode(errorLine))
+          controller.close()
         },
-      },
-    )
-    assert.equal(fallbackCalled, true)
+      }))
+    })
     assert.equal(res.status, 200)
+    const text = await res.text()
+    assert.ok(!text.includes(fakeAccess))
+    assert.doesNotMatch(text, /\[DONE\]|"finish_reason":"stop"|"usage"/)
+    const frames = text.trim().split("\n\n").map(line => JSON.parse(line.slice(6)))
+    assert.equal(frames.filter(frame => frame.error).length, 1)
+    assert.equal(frames.at(-1).error.code, failure === "exception" ? "upstream_error" : "service_unavailable")
+    assert.match(frames.at(-1).error.message, /interrupted/)
+    assert.equal(frames.map(frame => frame.choices?.[0].delta.content).join(""), "partial")
+  })
+}
+
+test("usage cache evicts the oldest account at capacity and expires stale entries", async () => {
+  let calls = 0
+  const fetchImpl = async () => Response.json({ id: `user-${++calls}` })
+  const hooks = await pluginModule.SakanaBridgePlugin({}, { fetchImpl })
+  const usage = (i) => hooks.auth.usage(async () => ({ type: "oauth", access: `${fakeAccess}-${i}` }))
+  const now = Date.now
+  try {
+    for (let i = 0; i <= 64; i++) await usage(i)
+    await usage(64)
+    assert.equal(calls, 65)
+    await usage(0)
+    assert.equal(calls, 66)
+    Date.now = () => now() + 31_000
+    await usage(64)
+    assert.equal(calls, 67)
   } finally {
-    globalThis.fetch = origFetch
+    Date.now = now
   }
 })

@@ -1,5 +1,5 @@
 import { DEFAULT_BASE_URL, DEFAULT_USER_AGENT } from "./constants.mjs"
-import { fetchWithCloudflareFallback, isCloudflareChallenge, redactSecrets } from "./http.mjs"
+import { challengeMessage, fetchAuthenticated, isCloudflareChallenge, redactSecrets } from "./http.mjs"
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const COOKIE_PAIR_RE = /(?:^|[;\s])sakana-chat=([^;\s"']+)/i
@@ -63,7 +63,7 @@ export async function getUserInfo(cookieValue, { fetchImpl = globalThis.fetch, b
   }
 
   const root = String(baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, "")
-  const res = await fetchWithCloudflareFallback(
+  const res = await fetchAuthenticated(
     `${root}/api/user`,
     {
       method: "GET",
@@ -76,15 +76,14 @@ export async function getUserInfo(cookieValue, { fetchImpl = globalThis.fetch, b
       },
       signal: signal || AbortSignal.timeout(20_000),
     },
-    { fetchImpl },
+    fetchImpl,
   )
 
-  const ct = res.headers.get("content-type") || ""
   const text = await res.text().catch(() => "")
 
-  if (isCloudflareChallenge(res.status, ct, text)) {
-    const err = new Error("Sakana Chat returned a Cloudflare challenge (403). Check your network/proxy and retry.")
-    err.status = 403
+  if (isCloudflareChallenge(res, text)) {
+    const err = new Error(challengeMessage(res.status))
+    err.status = res.status
     throw err
   }
 

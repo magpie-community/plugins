@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-sakana-auth",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "OpenCode / magpie provider plugin for Sakana AI (chat.sakana.ai: Fugu Max & Namazu): cookie sign-in, NDJSON-to-SSE streaming, reasoning, and <tool_call> tool bridging (unofficial)",
   "type": "module",
   "main": "./opencode.mjs",

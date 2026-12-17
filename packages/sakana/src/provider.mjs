@@ -13,6 +13,7 @@ import { createSakanaFetch } from "./sakana-client.mjs"
 
 const NPM = "@ai-sdk/openai-compatible"
 const USAGE_CACHE_TTL_MS = 30_000
+const USAGE_CACHE_LIMIT = 64
 
 function cookieFromAuth(auth) {
   if (!auth || typeof auth !== "object") return ""
@@ -47,11 +48,15 @@ export function createSakanaProviderHooks(input = {}, options = {}) {
 
   async function fetchCachedUser(cookie) {
     const key = cacheKeyFor(cookie)
-    const hit = userCache.get(key)
-    if (hit && Date.now() - hit.at < USAGE_CACHE_TTL_MS) {
-      return hit.user
+    const now = Date.now()
+    for (const [id, entry] of userCache) {
+      if (now - entry.at >= USAGE_CACHE_TTL_MS) userCache.delete(id)
     }
+    const hit = userCache.get(key)
+    if (hit) return hit.user
     const user = await getUserInfo(cookie, { fetchImpl, baseUrl: resolveBaseUrl() })
+    userCache.delete(key)
+    if (userCache.size >= USAGE_CACHE_LIMIT) userCache.delete(userCache.keys().next().value)
     userCache.set(key, { user, at: Date.now() })
     return user
   }

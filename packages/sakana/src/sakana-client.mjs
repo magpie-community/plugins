@@ -8,7 +8,7 @@ import {
   toUpstreamModelId,
 } from "./constants.mjs"
 import { buildCookieHeader } from "./auth.mjs"
-import { fetchWithCloudflareFallback, isCloudflareChallenge, redactSecrets } from "./http.mjs"
+import { challengeMessage, fetchAuthenticated, isCloudflareChallenge, redactSecrets } from "./http.mjs"
 import { buildSakanaPrompt, estimateTokenCount } from "./prompt-builder.mjs"
 import { SakanaStreamParser, ThinkTagParser } from "./stream-parser.mjs"
 import { StreamingToolParser } from "./tool-parser.mjs"
@@ -33,8 +33,13 @@ function buildMultipartForm(boundary, fields) {
   return parts.join("")
 }
 
-function mapHttpStatusError(status, bodyText, cookieValue) {
-  const safeBody = redactSecrets(String(bodyText || "").slice(0, 300), [cookieValue])
+async function mapHttpStatusError(response, cookieValue) {
+  const { status } = response
+  const bodyText = await response.text().catch(() => "")
+  if (isCloudflareChallenge(response, bodyText)) {
+    return new SakanaApiError(challengeMessage(status), status, "cloudflare_challenge")
+  }
+  const safeBody = redactSecrets(bodyText, [cookieValue]).slice(0, 300)
   if (status === 401 || status === 403) {
     return new SakanaApiError(
       `Sakana authentication failed (${status}): ${safeBody || "invalid or expired sakana-chat cookie"}`,
@@ -75,29 +80,23 @@ function mapStreamStatusError(evt, cookieValue) {
   return new SakanaApiError(msg, codeNum >= 400 && codeNum < 600 ? codeNum : 502, "upstream_error")
 }
 
-export function openAiErrorResponse(err) {
+function errorPayload(err, cookieValue) {
   const status = Number(err?.status) || 500
-  const type =
-    status === 401 || status === 403
-      ? "authentication_error"
-      : status === 429
-        ? "rate_limit_error"
-        : status === 503
-          ? "server_error"
-          : "api_error"
-  return new Response(
-    JSON.stringify({
-      error: {
-        message: redactSecrets(err?.message || "Unknown Sakana error"),
-        type,
-        code: err?.code || type,
-      },
-    }),
-    {
-      status,
-      headers: { "Content-Type": "application/json" },
+  let type = "api_error"
+  if (err?.code === "cloudflare_challenge" || status >= 500) type = "server_error"
+  else if (status === 401 || status === 403) type = "authentication_error"
+  else if (status === 429) type = "rate_limit_error"
+  return {
+    error: {
+      message: redactSecrets(err?.message || "Unknown Sakana error", [cookieValue]),
+      type,
+      code: err?.code || type,
     },
-  )
+  }
+}
+
+export function openAiErrorResponse(err, cookieValue) {
+  return Response.json(errorPayload(err, cookieValue), { status: Number(err?.status) || 500 })
 }
 
 export async function createConversation(
@@ -124,7 +123,7 @@ export async function createConversation(
     "User-Agent": DEFAULT_USER_AGENT,
   }
 
-  let response = await fetchWithCloudflareFallback(
+  let response = await fetchAuthenticated(
     `${root}/api/conversation`,
     {
       method: "POST",
@@ -137,12 +136,12 @@ export async function createConversation(
       }),
       signal: signal || AbortSignal.timeout(60_000),
     },
-    { fetchImpl },
+    fetchImpl,
   )
 
   if (response.status === 404 || response.status === 405) {
     await response.arrayBuffer().catch(() => undefined)
-    response = await fetchWithCloudflareFallback(
+    response = await fetchAuthenticated(
       `${root}/conversation`,
       {
         method: "POST",
@@ -150,18 +149,11 @@ export async function createConversation(
         body: JSON.stringify({ model: upstreamModel }),
         signal: signal || AbortSignal.timeout(60_000),
       },
-      { fetchImpl },
+      fetchImpl,
     )
   }
 
-  const ct = response.headers.get("content-type") || ""
-  if (!response.ok) {
-    const text = await response.text().catch(() => "")
-    if (isCloudflareChallenge(response.status, ct, text)) {
-      throw new SakanaApiError("Sakana returned a Cloudflare challenge (403).", 403, "authentication_error")
-    }
-    throw mapHttpStatusError(response.status, text, cookieValue)
-  }
+  if (!response.ok) throw await mapHttpStatusError(response, cookieValue)
 
   const json = await response.json()
   if (!json?.conversationId || !json?.systemMessageId) {
@@ -220,7 +212,7 @@ export async function sendMessageStream(
     "User-Agent": DEFAULT_USER_AGENT,
   }
 
-  let response = await fetchWithCloudflareFallback(
+  let response = await fetchAuthenticated(
     `${root}/api/conversation/${conversationId}`,
     {
       method: "POST",
@@ -228,12 +220,12 @@ export async function sendMessageStream(
       body: formBody,
       signal,
     },
-    { fetchImpl },
+    fetchImpl,
   )
 
   if (response.status === 404 || response.status === 405) {
     await response.arrayBuffer().catch(() => undefined)
-    response = await fetchWithCloudflareFallback(
+    response = await fetchAuthenticated(
       `${root}/conversation/${conversationId}`,
       {
         method: "POST",
@@ -241,18 +233,11 @@ export async function sendMessageStream(
         body: formBody,
         signal,
       },
-      { fetchImpl },
+      fetchImpl,
     )
   }
 
-  const ct = response.headers.get("content-type") || ""
-  if (!response.ok) {
-    const text = await response.text().catch(() => "")
-    if (isCloudflareChallenge(response.status, ct, text)) {
-      throw new SakanaApiError("Sakana returned a Cloudflare challenge (403).", 403, "authentication_error")
-    }
-    throw mapHttpStatusError(response.status, text, cookieValue)
-  }
+  if (!response.ok) throw await mapHttpStatusError(response, cookieValue)
   if (!response.body) {
     throw new SakanaApiError("Sakana returned an empty stream body", 502, "upstream_error")
   }
@@ -275,17 +260,17 @@ export async function deleteConversation(
     "User-Agent": DEFAULT_USER_AGENT,
   }
   try {
-    let res = await fetchWithCloudflareFallback(
+    let res = await fetchAuthenticated(
       `${root}/api/v2/conversations/${conversationId}`,
       { method: "DELETE", headers, signal: AbortSignal.timeout(15_000) },
-      { fetchImpl },
+      fetchImpl,
     )
     if (res.status === 404 || res.status === 405) {
       await res.arrayBuffer().catch(() => undefined)
-      res = await fetchWithCloudflareFallback(
+      res = await fetchAuthenticated(
         `${root}/conversation/${conversationId}`,
         { method: "DELETE", headers, signal: AbortSignal.timeout(15_000) },
-        { fetchImpl },
+        fetchImpl,
       )
     }
     return res.ok
@@ -308,35 +293,20 @@ function resolveEnableThinking(body, resolvedModel) {
  * return a real HTTP error status instead of 200 OK.
  */
 async function primeUpstreamStream(reader, parser, decoder, cookieValue) {
-  const bufferedEvents = []
   while (true) {
     const { done, value } = await reader.read()
-    if (done) {
-      bufferedEvents.push(...parser.flush())
-      break
-    }
-    const events = parser.parse(decoder.decode(value, { stream: true }))
+    const events = done ? parser.flush() : parser.parse(decoder.decode(value, { stream: true }))
     for (const evt of events) {
       if (evt.kind === "status" && evt.status === "error") {
+        reader.cancel().catch(() => {})
         throw mapStreamStatusError(evt, cookieValue)
       }
-      bufferedEvents.push(evt)
+      // A later error in the same network chunk must follow the partial output.
+      if (evt.kind === "token" || evt.kind === "reasoningToken" || evt.kind === "final" ||
+          (evt.kind === "status" && evt.status === "started")) return events
     }
-    const hasMeaningful = bufferedEvents.some(
-      (e) =>
-        e.kind === "token" ||
-        e.kind === "reasoningToken" ||
-        e.kind === "final" ||
-        (e.kind === "status" && e.status === "started"),
-    )
-    if (hasMeaningful) break
+    if (done) return events
   }
-  for (const evt of bufferedEvents) {
-    if (evt.kind === "status" && evt.status === "error") {
-      throw mapStreamStatusError(evt, cookieValue)
-    }
-  }
-  return bufferedEvents
 }
 
 export function createSakanaFetch({
@@ -637,8 +607,7 @@ export function createSakanaFetch({
 
           const processEvent = (evt) => {
             if (evt.kind === "status" && evt.status === "error") {
-              emitChunk({ content: `\n\n[error: ${redactSecrets(evt.message || "upstream error", [cookieValue])}]` })
-              return "stop"
+              throw mapStreamStatusError(evt, cookieValue)
             }
             if (evt.kind === "reasoningToken" && evt.token) {
               completionTokens += estimateTokenCount(evt.token)
@@ -654,43 +623,22 @@ export function createSakanaFetch({
             } else if (evt.kind === "final" && evt.text) {
               finalFallbackText = evt.text
             }
-            return null
           }
 
           try {
             emitChunk({ role: "assistant", content: "" })
 
-            let earlyStop = false
-            for (const evt of initialEvents) {
-              if (processEvent(evt) === "stop") {
-                earlyStop = true
-                break
-              }
+            for (const evt of initialEvents) processEvent(evt)
+            while (true) {
+              const { done, value } = await reader.read()
+              if (done) break
+              for (const evt of parser.parse(decoder.decode(value, { stream: true }))) processEvent(evt)
             }
-
-            if (!earlyStop) {
-              while (true) {
-                const { done, value } = await reader.read()
-                if (done) break
-                for (const evt of parser.parse(decoder.decode(value, { stream: true }))) {
-                  if (processEvent(evt) === "stop") {
-                    earlyStop = true
-                    break
-                  }
-                }
-                if (earlyStop) break
-              }
-            }
-
-            if (!earlyStop) {
-              for (const evt of parser.flush()) {
-                if (processEvent(evt) === "stop") break
-              }
-              if (!streamedAnyToken && finalFallbackText) {
-                const split = thinkParser.feed(finalFallbackText)
-                if (split.reasoning) emitChunk({ reasoning_content: split.reasoning })
-                if (split.content) handleText(split.content)
-              }
+            for (const evt of parser.flush()) processEvent(evt)
+            if (!streamedAnyToken && finalFallbackText) {
+              const split = thinkParser.feed(finalFallbackText)
+              if (split.reasoning) emitChunk({ reasoning_content: split.reasoning })
+              if (split.content) handleText(split.content)
             }
 
             const flushedThink = thinkParser.flush()
@@ -722,13 +670,13 @@ export function createSakanaFetch({
             controller.enqueue(encoder.encode("data: [DONE]\n\n"))
             controller.close()
           } catch (err) {
+            reader.cancel().catch(() => {})
             try {
-              emitChunk({ content: `\n\n[stream error: ${redactSecrets(err?.message || "unknown", [cookieValue])}]` })
-              emitChunk({}, "stop")
-              controller.enqueue(encoder.encode("data: [DONE]\n\n"))
+              const failure = err instanceof SakanaApiError ? err : new SakanaApiError(err?.message || "Upstream stream failed", 502)
+              writeSse(errorPayload(failure, cookieValue))
               controller.close()
             } catch {
-              // ignore
+              // The downstream reader already cancelled.
             }
           } finally {
             cleanup()
@@ -752,7 +700,7 @@ export function createSakanaFetch({
       if (autoCleanup && conversationId) {
         deleteConversation(cookieValue, conversationId, { baseUrl, fetchImpl }).catch(() => {})
       }
-      return openAiErrorResponse(err)
+      return openAiErrorResponse(err, cookieValue)
     }
   }
 }
