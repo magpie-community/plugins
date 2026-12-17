@@ -13,7 +13,10 @@
 // says the tools were listed; with FAKE_TUI_CALL (a call's name and
 // arguments, JSON) the model writes a line and calls that tool, and the
 // turn waits for its result (FAKE_TUI_RECORD.result) before it answers.
-// FAKE_TUI_NO_TOOLS: a tui-helper from before tools, which refuses them.
+// FAKE_TUI_SPIN_MS: the model wrote its last piece and agy keeps drawing
+// (its spinner) that long before it answers, as it does while it writes a
+// large tool call or thinks long (plugins#2611): the screen moves, the
+// store doesn't grow.
 // Each start is added to FAKE_TUI_RECORD.starts (its pid and when), and the
 // turn names the pid that answered it. Started with --conversation <id>, it
 // carries that conversation on, as agy does: its message and answer are
@@ -658,6 +661,28 @@ rl.on("line", (line) => {
           setTimeout(wait, 10)
         }
         return wait()
+      }
+      // FAKE_TUI_SPIN_MS: the model wrote its last piece and agy keeps
+      // drawing (its spinner) that long before it answers, as it does
+      // while it writes a large tool call or thinks long (plugins#2611):
+      // the screen moves, the store doesn't grow
+      const spin = Number(process.env.FAKE_TUI_SPIN_MS || 0)
+      if (spin > 0) {
+        const spinner = "⣾⣽⣻⢿⡿⣟⣯⣷"
+        let frame = 0
+        const since = Date.now()
+        const draw = () => {
+          if (Date.now() - since >= spin) {
+            genTable(db)
+            db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 2000, read: 4000, write: 100, output: 70, thinking: 20 })])
+            db.close()
+            finish()
+            return
+          }
+          out({ screen: `> ${prompt}\n${text}\n${spinner[frame++ % spinner.length]} Generating...\n  ${BUSY}` })
+          setTimeout(draw, 100)
+        }
+        return draw()
       }
       genTable(db)
       db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 2000, read: 4000, write: 100, output: 70, thinking: 20 })])
