@@ -17,16 +17,19 @@ text. Unofficial: Google can change or stop it at any time.
    following the default configuration and browser. A browser picked from
    the list is saved with the account and used for its renewal. With one
    browser, or none, the window opens or the missing-browser error appears
-   straight away. You sign in there yourself; the
-   plugin never sees your password. The window stays open through the
-   pages Google may show after the password (recovery options, passkeys,
-   consent) until a tab is on gemini.google.com and the profile holds
-   Google's session cookies (`__Secure-1PSID`, `__Secure-1PSIDTS`). The
-   plugin reads the google.com cookies through that browser's DevTools
-   endpoint on 127.0.0.1 (and the tabs' addresses from its target list,
-   attaching to none), reads Gemini's page with them, and closes the window
-   once Gemini takes them as signed in. A window closed early still gets
-   that one read. Your everyday browser is not touched.
+   straight away. Sign in yourself in the dedicated window and follow any
+   Google prompts until Gemini shows you are signed in. Then **quit that
+   browser instance completely** within the sign-in timeout (five minutes
+   by default). On macOS, press **Cmd+Q** in the dedicated browser because
+   closing the last window can leave its process running.
+
+   The manual sign-in runs without a DevTools connection. After the browser
+   exits cleanly, the plugin reopens the same executable and profile headlessly
+   with startup tabs suppressed. It reads the stored Google session cookies
+   through DevTools on `127.0.0.1`, closes the headless browser, and verifies
+   the session with Gemini before saving the account. A timeout, cancellation,
+   browser crash, or missing or rejected session ends the attempt without
+   saving an account.
 
    "不登录使用" needs no account: Google then serves the model it gives
    visitors (3.5 Flash-Lite on 2026-11-19).
@@ -107,11 +110,11 @@ time to start answering.
 
 ## Not tried
 
-- A real Google sign-in through the plugin's window. The flow, the cookie
-  read and the request are tested with Google's real replies; a sign-in
-  itself was not made, and Google may refuse to sign in a browser that
-  has a DevTools port open ("This browser or app may not be secure"). If
-  it does, say so in an issue.
+- A real Google account sign-in through the two-stage local flow. Google can
+  refuse sign-in in a browser controlled by software automation ("This browser
+  or app may not be secure"). Local manual sign-in now runs with DevTools
+  disabled. The warning can still apply to a dedicated external CDP browser.
+  [Google sign-in guidance](https://support.google.com/accounts/answer/7675428)
 - Whether the browser's device-bound sessions (DBSC) stop `RotateCookies`; the
   windowless renewal is there for that case.
 - Thinking output and paid-plan models (4 Carbon, 4 Neon).
@@ -213,14 +216,14 @@ the container. Never expose the CDP port to a public interface.
   ```
 - 每次 CDP 登录都会创建独立的 `BrowserContext`（`Target.createBrowserContext`），绝不读取默认上下文的登录态，且仅跟踪本次创建的登录标签页（关闭即取消，默认等待 20 分钟，可通过 `GEMINI_WEB_LOGIN_TIMEOUT_MIN` 设为 1–60 分钟）。外部 Chromium 重启后原上下文会消失，静默续期会把账号已保存的 Cookie 注入一个新的独立上下文中自动恢复登录，绝不回退读取默认上下文；仅当已保存的会话不再被 Google 接受（已过期，或新上下文无法复用的设备绑定会话）时恢复失败，才需在 Magpie 中重新登录。取消 `GEMINI_WEB_BROWSER_CDP` 后也不会对 CDP 账号误开本地浏览器。
 
-- **登录**：在插件自己的浏览器配置（Chrome / Edge / Chromium / Brave，不影响你平时的浏览器）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。装了两个及以上浏览器时先问用哪个，首项是“自动选择”（继续跟随默认配置和默认浏览器）；选择具体浏览器会随账号保存，并用于该账号的续期。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。
+- **本机登录**：在插件打开的专用浏览器窗口中登录 Google 账号，按提示继续，确认 Gemini 已显示登录状态，然后在默认 5 分钟的登录时限内完全退出这个浏览器实例。macOS 请按 **Cmd+Q**，仅关闭最后一个窗口可能不会结束进程。手动登录阶段不启用 DevTools，插件不接触密码。浏览器正常退出后，插件才使用同一浏览器和同一独立配置无头启动，禁止恢复标签页，通过 `127.0.0.1` 上的 DevTools 读取已保存的 Google 会话 Cookie，并在 Gemini 验证成功后保存账号。超时、取消、浏览器崩溃、找不到会话或验证失败均不会保存账号。装了两个及以上浏览器时可选“自动选择”或指定 Chrome、Edge、Chromium、Brave。指定的浏览器会随账号保存，用于续期。也可使用访客模式（目前是 3.5 Flash-Lite）。
 - **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话；Google 仍会把部分临时对话列进 Gemini 历史（打不开的一条），所以回复结束后插件会用网页自己的删除（`GzXR5e`）删掉这次请求建的那条对话，删除失败不影响请求。边生成边返回。页面令牌读一次后留着，不会每次请求都去取；过了 15 分钟仍照用（最多六小时），同时在后台重新读 `/app`，所以停了一阵后的请求不用等页面；Google 不认的令牌会换新的再发一次。同时需要页面的请求和模型列表共用一次读取。没有本地后端、没有文件上传、没有重试等待。
 - **保持登录**：Google 回复里更新的 Cookie 会存回账号；每十分钟按网页的方式续期；失效时先续期，再无窗口地打开同一个配置让浏览器自己续期，都不行才请你重新登录。登录时选定的浏览器被卸载或不可执行时，续期会指出该路径并要求重新登录，不会改用其他浏览器打开同一个配置。
 - **工具**：4 Neon 在工具循环里会回"本轮可用工具调用次数已耗尽"而不发下一个调用，把客户端的工具当成了网页版自带、有次数限制的工具。提示词里写明这些工具没有次数限制；仍这样回、又没有调用的短回复，会带上纠正再请求一次，不会显示出来。为此带工具的回复前 240 个字符会先留住，确认不是这句再发出。
 - **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。读不到时，插件认识的模型（内置三个和 `gemini-neon`、`gemini-carbon`）照常发给 Google，由 Google 决定；其他模型会被拒绝，并说明列表为什么没读到。
 - **限制**：超过 60 万字符的请求直接返回 413；每个账号同时两个请求；图片和文件不会发出。
 - **出错时**：Gemini 没生成出回答时会用固定文字当回复（如 "I encountered an error doing what you asked. Could you try again?"，HTTP 200），或在回复里带错误码（1030 服务器繁忙、1031 存储已满、1033 需要验证、1037 用量到顶、1052 模型不可用、1060 出口被限、1061 账号不支持该模型）；插件都按 HTTP 错误返回并说明原因，不会当成模型的回答。只有 1037 是用量到顶。
-- **没试过**：用插件的窗口真实登录 Google（Google 可能拒绝开着 DevTools 端口的浏览器登录，遇到请提 issue）；DBSC 是否会挡住续期；思考输出和付费模型。
+- **尚未验证**：通过本机两阶段流程登录真实 Google 账号、DBSC 对续期的影响、思考输出和付费模型。Google 可能拒绝在由软件自动化控制的浏览器中登录（“此浏览器或应用可能不安全”）。本机手动登录阶段已停用 DevTools，外部 CDP 浏览器仍可能遇到此提示。[Google 登录说明](https://support.google.com/accounts/answer/7675428)
 
 ### 每月 Gemini API 抵扣金
 
