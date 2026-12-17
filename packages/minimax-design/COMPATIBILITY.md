@@ -126,11 +126,16 @@ or listening acceptance. Music streaming and voice cloning remain unsupported.
 
 ## Windows
 
-The existing `%APPDATA%\@hilo\desktop\hub-config.json` model path is retained.
+The agent reaches `%APPDATA%\@hilo\desktop\hub-config.json` through the shared
+`~/.minimax-design` junction. Release 0.1.0 named that path directly, so Magpie
+stashed its record under `plugin:minimax-design:%APPDATA%\@hilo\desktop\hub-config.json`;
+the companion copies the record to the shared-entry key on first read rather
+than asking an automatic update's user to disconnect first.
 Release 0.1.0 recorded real Windows 11 / Design 3.0.17 model inference.
 This change tests the Windows descriptor and model conversion, but does not
 claim a new native Windows run or Library support on Design 3.x. Library
-paths follow the observed Design 4.x layout.
+paths follow the observed Design 4.x layout, and the skills projection stays
+macOS only until a Windows user skills directory is verified.
 
 ## Boundaries
 

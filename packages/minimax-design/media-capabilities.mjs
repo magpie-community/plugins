@@ -417,10 +417,6 @@ export function mediaCapability(model) {
       }
     }
     if (tasks.length && capability.videoReferences) capability.params.push(select("task_type", "视频操作", tasks))
-    if (route === "xiaoyunque/Seedance_2.5_draft") {
-      capability.params.push({ key: "draft_task_id", title: "升级原样片 ID（另计费）", type: "string",
-        description: "留空生成样片。填写原始样片任务 ID 时沿用原设置，提示词和生成参数不生效。" })
-    }
   }
   if (model.type === "video" && capability.transport === "generic") {
     capability.defaultMode = ["主体参考", "首尾帧", "首帧", "尾帧"].find(mode => capability.modes.includes(mode))

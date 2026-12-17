@@ -3,7 +3,6 @@ import path from "node:path"
 import { applyMedia, connection, mediaPaths, prepareAgentPath, syncMedia } from "./media-sync.mjs"
 import { syncMcpStore } from "./mcp-store.mjs"
 import { syncSkills } from "./skill-sync.mjs"
-import { draftTool, previewIndexer } from "./sd-drafts.mjs"
 
 const instance = Symbol.for("magpie.minimax-design.media.v1")
 
@@ -17,7 +16,6 @@ export default async function MiniMaxDesignMediaPlugin(_input, options = {}) {
   const status = { path: "pending", skills: "pending", mcp: "pending", media: "pending" }
   let mediaModels = 0
   let config
-  let indexPreviews
   async function run(name, sync) {
     try {
       const result = await sync()
@@ -45,10 +43,7 @@ export default async function MiniMaxDesignMediaPlugin(_input, options = {}) {
       const ready = await run("path", () => {
         const selected = mediaPaths(os.homedir(), process.platform, process.env.APPDATA, options.edition)
         if (!prepareAgentPath(selected)) return false
-        if (paths?.control !== selected.control) {
-          indexPreviews = previewIndexer(selected, () => { lastRefresh = 0 })
-          lastRefresh = 0
-        }
+        if (paths?.control !== selected.control) lastRefresh = 0
         paths = selected
         return true
       })
@@ -56,12 +51,14 @@ export default async function MiniMaxDesignMediaPlugin(_input, options = {}) {
         paths = undefined
         return
       }
-      await run("skills", () => syncSkills({
-        staging: path.join(path.dirname(paths.control), "library-skills"),
-        target: path.join(os.homedir(), "Movies/Hub/skills"),
-      }))
+      // Design on Windows has no verified user skills directory; see COMPATIBILITY.md.
+      if (paths.platform === "darwin") {
+        await run("skills", () => syncSkills({
+          staging: path.join(path.dirname(paths.control), "library-skills"),
+          target: path.join(os.homedir(), "Movies/Hub/skills"),
+        }))
+      } else status.skills = "unsupported"
       await run("mcp", () => syncMcpStore(paths))
-      void run("previews", () => indexPreviews(connection(paths)))
       const current = await run("media", async () => {
         const gateway = JSON.stringify(connection(paths))
         if (gateway === lastConnection && Date.now() - lastRefresh < 60000) return
@@ -94,7 +91,6 @@ export default async function MiniMaxDesignMediaPlugin(_input, options = {}) {
   return {
     config(value) { config = value; lastRefresh = 0 },
     tool: {
-      sd_draft: draftTool(() => paths, connection, () => { lastRefresh = 0 }),
       status: {
         description: "Read MiniMax Design's Magpie media and Library sync status.",
         args: { type: "object", properties: {}, additionalProperties: false },

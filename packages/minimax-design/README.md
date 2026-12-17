@@ -56,9 +56,11 @@ Design becomes a target for **Skills** and **MCP servers**, using the same
 Library controls as other agents:
 
 - Library stages skills in `~/.minimax-design/library-skills`. The companion
-  projects them into `~/Movies/Hub/skills`, with local display metadata and
-  linked original files. It never writes metadata through Library source links.
-  New skills may need enabling in Design; existing permissions are preserved.
+  projects them into `~/Movies/Hub/skills` on macOS, with local display metadata
+  and linked original files. It never writes metadata through Library source
+  links. New skills may need enabling in Design; existing permissions are
+  preserved. Design on Windows has no verified user skills directory, so the
+  projection stays off there and `status.skills` reports `unsupported`.
 - Library stages OpenCode-format MCP definitions in
   `~/.minimax-design/library-mcp.json`. With Design closed, the companion
   saves them into the native encrypted `customMcpVault` in the selected config.
@@ -101,23 +103,6 @@ explicit route replacements, parameter schemas and request mappings.
 Version 0.5 adds route profiles for Ark, Bailian, WorkBuddy, Codex, Gemini,
 12AI, and selected OpenRouter models. Unidentified routes keep provider defaults.
 The status tool reports `remainingMediaSlots`, including space used by other providers.
-
-### SD 2.5 previews and upgrades
-
-Choose `豆包视频 SD 2.5 Draft · 小云雀` for a 480p preview. Leave the saved
-preview selector on `自动`, the manual ID blank and confirmation off. After
-viewing the output, reopen the same model on the same machine or relay.
-`选择原样片（本地时间）` appears after the first successful save and sync.
-The companion reads tagged completion receipts from the two newest local
-Design gateway logs and checks them with the source account. Missing logs
-can prevent registration. Video download proceeds independently.
-Select the timestamp of a preview with confirmation off to view it again.
-Only after reviewing it, enable `已预览，确认升级 1080p（另计费）` and submit
-once. Clear references and leave the mode on automatic. If Design requires a
-prompt, enter `升级样片`. The upgrade inherits the original creation settings.
-Selecting the same saved preview again with confirmation on retrieves its
-existing final task. Manually entered IDs go through gateway routing and can
-incur a charge on every submission. The standard SD 2.5 model creates a new video.
 
 ### Image provider updates
 
@@ -191,7 +176,10 @@ creates the shared entry on its next check.
 When upgrading from 0.4.1 or an older local package, quit Design and disconnect
 the old Agent before updating, then reconnect. Magpie keys its restoration
 record by the configuration path, so the old connection must be restored before
-switching to the shared entry.
+switching to the shared entry. Windows 0.1.0 keyed it by
+`%APPDATA%\@hilo\desktop\hub-config.json`; the companion copies that record to
+the shared entry, so an automatic update keeps both its connection and the
+values Magpie replaced.
 
 ## Native speech models — 0.4.0
 

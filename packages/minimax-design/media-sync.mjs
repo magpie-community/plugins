@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { bundledMediaProfile, mediaCapability, mediaSpec, mergeMediaParameters } from "./media-capabilities.mjs"
 import { mediaProfile } from "./media-profiles.mjs"
 import { speechModel } from "./speech.mjs"
-import { draftControls } from "./sd-drafts.mjs"
+import { processAlive } from "./proc.mjs"
 
 const providerID = "provider-magpiedesign"
 const adapter = fs.readFileSync(new URL("./media.adapter.js", import.meta.url), "utf8")
@@ -39,6 +39,9 @@ export function mediaPaths(home = os.homedir(), platform = process.platform, app
   const configHome = path.isAbsolute(process.env.XDG_CONFIG_HOME ?? "") ? process.env.XDG_CONFIG_HOME : path.join(home, ".config")
   return { platform, control, store: path.join(data, "media-models"),
     stash: path.join(configHome, "magpie", "stash.json"), agentControl: path.join(entry, "hub-config.json"),
+    // 0.1.0 pointed the agent at %APPDATA%\@hilo\desktop, so Magpie stashed its
+    // record under that path. Windows cannot switch editions, so control is it.
+    legacyAgentControl: platform === "win32" ? domestic : null,
     state: path.join(data, ".magpie-media", "ownership.json") }
 }
 
@@ -88,8 +91,15 @@ export function connection(paths) {
   if (candidates.some(([, entry]) => entry.magpieAgent !== "minimax-design")) {
     // Older connectors have no marker. Magpie records their assigned key and the exact paths it owns.
     stash = readJSON(paths.stash)
-    const record = stash?.[`plugin:minimax-design:${paths.agentControl}`]
+    const key = `plugin:minimax-design:${paths.agentControl}`
+    const legacy = paths.legacyAgentControl && `plugin:minimax-design:${paths.legacyAgentControl}`
+    const record = stash?.[key] ?? (legacy ? stash?.[legacy] : undefined)
     if (record) saved = JSON.parse(record)
+    if (legacy && !stash?.[key] && stash?.[legacy]) {
+      // Carry the 0.1.0 record over so Magpie still sees its connection and can
+      // restore the values it replaced.
+      atomic(paths.stash, JSON.stringify({ ...stash, [key]: stash[legacy] }))
+    }
   }
   const managed = candidates.filter(([id, entry]) => entry.magpieAgent === "minimax-design" ||
     (saved?.value === entry.apiKey && Object.hasOwn(saved.had, `config.customModels.${id}`)) ||
@@ -308,6 +318,44 @@ function sdVideoName(model) {
 
 const mediaID = model => `custom-${digest(`${model.type}:${model.ref}`)}`
 
+const LOCK_OWNER = "owner.json"
+const LOCK_UNOWNED_AGE = 60000
+
+function staleLock(lock) {
+  let age
+  try { age = Date.now() - fs.statSync(lock).mtimeMs }
+  catch { return true }
+  let owner = null
+  try { owner = readJSON(path.join(lock, LOCK_OWNER)) }
+  catch { owner = null }
+  return owner ? !processAlive(owner.pid) : age > LOCK_UNOWNED_AGE
+}
+
+// A killed host leaves the directory behind. Claim a stale lock by renaming it
+// first, so two waiting syncs cannot both take it over.
+function acquireLock(lock) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.mkdirSync(lock)
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error
+      if (attempt > 2 || !staleLock(lock)) throw error
+      const claimed = `${lock}.stale-${randomUUID()}`
+      try { fs.renameSync(lock, claimed) }
+      catch (renameError) { if (renameError.code !== "ENOENT") throw renameError }
+      fs.rmSync(claimed, { recursive: true, force: true })
+      continue
+    }
+    try {
+      fs.writeFileSync(path.join(lock, LOCK_OWNER), JSON.stringify({ pid: process.pid, since: Date.now() }))
+    } catch (error) {
+      fs.rmSync(lock, { recursive: true, force: true })
+      throw error
+    }
+    return
+  }
+}
+
 export function applyMedia(paths, gateway, catalogue, { deferOverflow = false } = {}) {
   const state = readJSON(paths.state)
   if (!gateway && !state) return { models: 0, connected: false }
@@ -318,7 +366,7 @@ export function applyMedia(paths, gateway, catalogue, { deferOverflow = false } 
   fs.mkdirSync(paths.store, { recursive: true, mode: 0o700 })
   const config = path.join(paths.store, "config.json")
   const lock = `${config}.lock`
-  fs.mkdirSync(lock)
+  acquireLock(lock)
   try {
     const current = readJSON(config) ?? { version: 1, providers: [], models: [] }
     if (current.version !== 1 || !Array.isArray(current.providers) || !Array.isArray(current.models)) {
@@ -376,7 +424,6 @@ export function applyMedia(paths, gateway, catalogue, { deferOverflow = false } 
       }
       // Keep the gateway route out of the display alias and the cached source projection.
       if (alias) capabilities[index] = { ...capabilities[index], requestModel: model.ref }
-      if (model.type === "video") capabilities[index] = draftControls(paths, gateway, model.ref, capabilities[index])
       return {
         id, name, type: model.type, provider: providerID, upstreamModel,
         spec: { kind: "own" }, adapter: { kind: "own" }, enabled: previous?.enabled ?? !disabled.has(id),
@@ -421,7 +468,7 @@ export function applyMedia(paths, gateway, catalogue, { deferOverflow = false } 
     if (!gateway) fs.rmSync(paths.state)
     else if (pending.ids.length !== kept.size) atomic(paths.state, JSON.stringify({ ...pending, ids: [...kept] }))
     return { models: entries.length, connected: !!gateway, remainingSlots: 200 - modelCount, deferred }
-  } finally { fs.rmdirSync(lock) }
+  } finally { fs.rmSync(lock, { recursive: true, force: true }) }
 }
 
 export async function syncMedia(paths, options = {}, providers = {}) {

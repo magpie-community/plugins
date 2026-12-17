@@ -81,14 +81,6 @@ const layerCapability = mediaCapability({ ref: "codex/gpt-image-2", type: "image
   parameters: { input_references: { type: "range", min: 0, max: 1 } } })
 const layerAdapter = fs.readFileSync(new URL("./media.adapter.js", import.meta.url), "utf8")
   .replace("const capability = null", () => `const capability = ${JSON.stringify(layerCapability)}`)
-const draftRoute = "xiaoyunque/Seedance_2.5_draft"
-const draftFixture = mediaCapability({ ref: draftRoute, type: "video" })
-draftFixture.draft = { scope: "fixture", route: draftRoute, tool: "minimax-design_sd_draft", url: "http://127.0.0.1:3425/mcp/magpie/tools",
-  choices: { "2026-12-12 09:15:10 · abcdef": "fixture-handle" } }
-draftFixture.params.push({ key: "saved_draft", type: "string", title: "选择原样片", enum: ["自动", ...Object.keys(draftFixture.draft.choices)], default: "自动" },
-  { key: "confirm_upgrade", title: "确认升级", type: "boolean", default: false })
-const draftAdapter = fs.readFileSync(new URL("./media.adapter.js", import.meta.url), "utf8")
-  .replace("const capability = null", () => `const capability = ${JSON.stringify(draftFixture)}`)
 const bootstrap = source.lastIndexOf("bootstrap().catch(")
 assert.ok(bootstrap > 0)
 const driver = `
@@ -382,47 +374,6 @@ assert.equal(done.kind, "done");
 assert.equal(done.outputs.length, 1);
 assert.ok(requests.includes("/v1/videos/video_fixture/content"));
 console.log("PASS: Design's actual executor edits an image, submits/polls video and fetches authenticated content");
-const draftSpec = parseMediaSpec(${JSON.stringify(mediaSpec(draftFixture))});
-const selectDraft = draftSpec.params.find(p => p.key === "saved_draft");
-assert.equal(ownParam(selectDraft)[1].widget, "select");
-assert.equal(ownParam(draftSpec.params.find(p => p.key === "confirm_upgrade"))[1].presentation.widget, "switch");
-const draftActions = [];
-const draftOptions = { endpoint, bundle: { source: ${JSON.stringify(draftAdapter)} },
-  lookup: async () => ["93.184.216.34"],
-  fetch: async (url, init) => {
-    const address = new URL(url);
-    if (address.hostname === "example.invalid") {
-      assert.equal(new Headers(init.headers).has("authorization"), false);
-      return new Response(new Uint8Array([0,0,0,20,102,116,121,112,105,115,111,109]), { headers: { "content-type": "video/mp4" } });
-    }
-    assert.equal(new Headers(init.headers).get("authorization"), "Bearer magpie-minimax-design");
-    if (address.pathname === "/v1/videos/video_fixture") return Response.json({ status: "completed", draft_task_id: "original" });
-    if (address.pathname === "/v1/videos/video_fixture/content") return fakeFetch(url, init);
-    assert.equal(address.pathname, "/mcp/magpie/tools");
-    const { action, handle, confirm } = JSON.parse(init.body).params.arguments;
-    draftActions.push(action);
-    if (action !== "save") assert.equal(handle, "fixture-handle");
-    if (action === "upgrade") assert.equal(confirm, true);
-    const response = { save: { saved: true }, preview: { url: "https://example.invalid/preview.mp4" },
-      upgrade: { submitted: true }, result: { status: "done", url: "https://example.invalid/final.mp4" } }[action];
-    return Response.json({ result: { content: [{ text: JSON.stringify(response) }] } });
-  } };
-const saving = await pollOnce({ ...draftOptions, task });
-assert.equal(saving.taskId, "sd-save:fixture:video_fixture");
-assert.equal((await pollOnce({ ...draftOptions, task: { id: saving.taskId } })).kind, "done");
-const draftJob = { type: "video", model: "magpie-video/fixture", prompt: "test", params: { saved_draft: selectDraft.enum[1] }, references: {} };
-assert.equal((await submitOnce({ ...draftOptions, job: draftJob })).kind, "done");
-const upgrade = await submitOnce({ ...draftOptions, job: { ...draftJob, params: { ...draftJob.params, confirm_upgrade: true } } });
-assert.equal(upgrade.taskId, "sd-final:fixture-handle");
-const finalVideo = await pollOnce({ ...draftOptions, task: { id: upgrade.taskId } });
-assert.equal(finalVideo.kind, "done");
-assert.equal(finalVideo.outputs[0].kind, "url");
-assert.equal(finalVideo.outputs[0].url, "https://example.invalid/final.mp4");
-const finalDownload = await fetchAdapterOutput(finalVideo.outputs[0].url, endpoint, draftOptions);
-assert.equal(finalDownload.headers.get("content-type"), "video/mp4");
-assert.equal((await finalDownload.arrayBuffer()).byteLength, 12);
-assert.deepEqual(draftActions, ["preview", "upgrade", "result"]);
-console.log("PASS: Design draft selection, preview, confirmation and final download without gateway headers on the CDN");
 const speechJob = { type: "speech", model: "mlx-audio-tools/mlx-community/Ming-3.0-tts-0.5B-8bit",
   prompt: "native speech fixture", params: { speed: 1.25 }, references: {} };
 const speech = await submitOnce({ bundle: speechBundle, endpoint, fetch: fakeFetch, job: speechJob });

@@ -88,23 +88,6 @@ export function buildSubmit(request) {
     if (request.type === "video" && multimodal && (params.image_mode === "first-last-frame" || (request.images.length && mode !== "主体参考"))) {
       throw new Error("首尾帧不能与参考视频或音频混用，请选择主体参考。")
     }
-    if (capability.draft && (params.saved_draft || params.confirm_upgrade || params.draft_task_id !== undefined)) {
-      if (request.images.length || multimodal || params.task_type || params.image_mode) throw new Error("样片升级请移除参考素材，创作模式保持自动。")
-      if (params.saved_draft && params.draft_task_id !== undefined) throw new Error("请选择样片或填写原始 ID，两者只能选一项。")
-      if (params.saved_draft) {
-        const handle = capability.draft.choices[params.saved_draft]
-        if (!handle) throw new Error("请选择当前来源的原样片。")
-        if (!params.confirm_upgrade) return draftCall("preview", { handle })
-        return draftCall("upgrade", { handle, confirm: true })
-      }
-      if (!params.draft_task_id?.trim()) throw new Error("确认升级前请选择原样片。")
-    }
-    if (params.draft_task_id !== undefined) {
-      if (request.params.confirm_upgrade !== true) throw new Error("请预览并确认另行计费后升级。")
-      const id = params.draft_task_id.trim()
-      if (!id || request.images.length || multimodal || params.task_type) throw new Error("样片升级只需要原始样片任务 ID，请移除参考素材和创作模式。")
-      return { method: "POST", path: "/videos", body: { ...body, draft_task_id: id } }
-    }
     if (capability.creationModes) {
       const modes = capability.creationModes
       const task = params.task_type
@@ -308,24 +291,7 @@ export function buildSubmit(request) {
   return { method: "POST", path: "/videos", body }
 }
 
-function draftCall(action, args) {
-  const { url, tool, route } = capability.draft
-  return { method: "POST", path: url, body: { jsonrpc: "2.0", id: 1, method: "tools/call",
-    params: { name: tool, arguments: { action, route, ...args } } } }
-}
-
-function draftReply(body) {
-  if (!body?.result || body.result.isError) return {}
-  return JSON.parse(body.result.content[0].text)
-}
-
 export function parseSubmit(response, request) {
-  if (capability?.draft && request.params?.saved_draft && request.params.saved_draft !== "自动") {
-    const reply = draftReply(response.body)
-    if (reply.url && !request.params.confirm_upgrade) return { outputs: [{ url: reply.url }] }
-    if (reply.submitted) return { taskId: "sd-final:" + capability.draft.choices[request.params.saved_draft] }
-    return { error: "未取得样片或正片任务。请检查原小云雀账号、团队和任务记录，勿重复提交。" }
-  }
   if (isRefusal(response.body)) {
     const { message, ...refusal } = parseError(response)
     return { error: message, ...refusal }
@@ -363,25 +329,11 @@ export function parseSubmit(response, request) {
 }
 
 export function buildPoll(task) {
-  if (capability?.draft && task.id.startsWith("sd-save:")) {
-    const id = task.id.slice(task.id.lastIndexOf(":") + 1)
-    return { method: "GET", path: `/videos/${encodeURIComponent(id)}/content`, response: "binary" }
-  }
-  if (capability?.draft && task.id.startsWith("sd-final:")) return draftCall("result", { handle: task.id.slice(9) })
   return { method: "GET", path: `/videos/${encodeURIComponent(task.id)}` }
 }
 
 export function parsePoll(response, task) {
   const body = response.body
-  if (capability?.draft && task.id.startsWith("sd-save:")) {
-    return { status: "done", outputs: [{ responseBody: true }] }
-  }
-  if (capability?.draft && task.id.startsWith("sd-final:")) {
-    const result = draftReply(body)
-    if (result.status === "running") return { status: "running" }
-    if (result.status === "done" && result.url) return { status: "done", outputs: [{ url: result.url }] }
-    return { status: "failed", message: "正片查询失败，请查询原小云雀任务，勿重复提交。" }
-  }
   if (isRefusal(body)) {
     const { message, code } = parseError(response)
     return { status: "failed", message, ...(code ? { code } : {}) }
@@ -390,9 +342,6 @@ export function parsePoll(response, task) {
     return { status: "running", ...(typeof body.progress === "number" ? { progress: body.progress / 100 } : {}) }
   }
   if (body?.status === "completed") {
-    if (capability?.draft && body.draft !== false && (body.draft_task_id || body.videos?.[0]?.draftTaskId) && task.id.length <= 1975) {
-      return { status: "running", progress: 0.99, taskId: `sd-save:${capability.draft.scope}:${task.id}` }
-    }
     return { status: "done", outputs: [{ fetch: { method: "GET", path: `/videos/${encodeURIComponent(task.id)}/content` } }] }
   }
   return { status: "failed", message: `Magpie video task status: ${String(body?.status)}.` }

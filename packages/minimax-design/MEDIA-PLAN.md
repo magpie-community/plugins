@@ -11,7 +11,9 @@ Agent switch also owns a Magpie provider in Design's native media store.
    Failed discovery preserves the last successful list.
 3. Incrementally manage `media-models/config.json` and owned model directories.
    Use Design's store lock convention, private atomic writes, stable IDs and
-   a durable ownership record. Preserve unrelated models/providers. Disconnect
+   a durable ownership record. Record the lock holder and take over a lock left
+   by a killed host instead of failing every later sync. Preserve unrelated
+   models/providers. Disconnect
    removes only owned entries. Refuse unsupported store versions/collisions.
 4. Provide Design-native image and video adapters. Images use generation or
    editing and return files; videos submit, poll, and fetch authenticated

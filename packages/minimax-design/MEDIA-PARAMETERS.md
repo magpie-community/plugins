@@ -20,7 +20,7 @@ count above 50 still stops the write.
 | 火山 Agent Plan | Short IDs such as `volcengine/doubao-seedream-5.5` and `volcengine/doubao-seedance-2.5` reuse the Ark Seedream and Seedance profiles. The gateway publishes no parameters for these routes, so the plugin supplies them. |
 | Bailian | HappyHorse T2V takes no image, I2V takes one first frame and R2V takes 1–9 subjects. Wan 3.0 and HappyWan use `audio` and support ordered frames or subjects. |
 | WorkBuddy | Hunyuan image sizes, Kling V3 and H3 duration, resolution, negative prompts and ordered frames. Only Kling has `enable_audio`. |
-| Xiaoyunque | Reads enabled creation modes, seed support, per-kind counts and combined limit. A model reporting only media counts can accept those reference types without offering edit or extend. `edit` and `extend` take one clip. Smart framing follows the clip. Smart duration omits the native default and rejects a different duration. A Draft upgrade uses the original `draft_task_id`, inherits source settings and incurs a separate charge. Leave it blank for a preview. |
+| Xiaoyunque | Reads enabled creation modes, seed support, per-kind counts and combined limit. A model reporting only media counts can accept those reference types without offering edit or extend. `edit` and `extend` take one clip. Smart framing follows the clip. Smart duration omits the native default and rejects a different duration. |
 
 Design displays Xiaoyunque and Ark Seedance routes as `豆包视频 SD` followed
 by the version, variant and provider. The custom model ID remains tied to the
@@ -36,37 +36,6 @@ sends `adaptive` for that explicit choice. `自动` uses the model default.
 The relay exposes fixed ratios only for this model because older source plugins
 cannot encode the original-ratio selection. Models without published ratios
 retain their source defaults. Image byte limits apply before submission.
-
-### SD Draft history in 0.5.2
-
-The two Xiaoyunque Draft routes use Magpie plugin tools for saved previews.
-On completion the adapter fetches the video directly from the gateway.
-Separately, the companion reads the two newest local Design gateway logs
-incrementally. It only indexes tagged SD completion receipts for the current
-connection. It checks the first video through the original provider's read-only
-result tool. Missing diagnostics or a failed lookup can prevent indexing while
-leaving the download intact. Only read-only lookups are retried.
-The selector shows the latest 20 saved previews per connection and source,
-ordered by local creation time. Reopen the model after the next catalogue sync.
-No existing account history is imported. Missing registration leaves the
-selector unchanged. Each machine needs the Xiaoyunque plugin tools enabled.
-The relay uses the configured `remote-magpie` address and credentials.
-
-Select `saved_draft` to replay a preview. Only
-`confirm_upgrade=true` together with the selected preview requests an upgrade.
-The companion checks the original task, team and Draft ID, then passes
-`source_task_id` and video index zero to Xiaoyunque. The original account
-must be enabled. The first upgrade incurs a separate charge. A previously
-submitted upgrade reuses its final task. If submission has an unknown outcome,
-check the original account before taking further action. The local reservation
-blocks repeat submission. A JSON-RPC method-not-found rejection releases the
-reservation and requires new confirmation. Manual `draft_task_id` also requires
-confirmation. It uses the gateway directly and
-does not provide account recovery or duplicate protection.
-
-Private records in `.magpie-media/sd-drafts` retain task identifiers and
-account fingerprints for recovery. They exclude prompts, signed links, media
-and credentials. Changing gateway credentials or relay hides earlier selections.
 
 HappyWan on `bailian-token-plan/happywan` requires a prompt (up to 25,000
 characters) through Magpie. Automatic duration omits `seconds` so Bailian can

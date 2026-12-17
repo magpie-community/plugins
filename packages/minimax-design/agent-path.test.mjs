@@ -14,7 +14,7 @@ test("macOS plugin starts before Design creates a configuration", { skip: proces
     import plugin from "./index.mjs"
     const { tool } = await plugin({})
     assert.equal(tool.status.execute().path, "not_initialized")
-    await assert.rejects(tool.sd_draft.execute({}), /尚未初始化/)
+    assert.deepEqual(Object.keys(tool), ["status"])
   `], { cwd: new URL(".", import.meta.url), env: { ...process.env, HOME: home, XDG_CONFIG_HOME: home } })
 })
 

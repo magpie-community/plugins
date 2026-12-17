@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
@@ -424,6 +425,43 @@ test("busy store fails without changing files; discovery failure preserves the c
     } finally { globalThis.fetch = original }
     assert.equal(connection(paths).key, gateway.key)
   } finally { cleanup() }
+})
+
+test("a media lock left by a killed host is taken over, a live one is not", () => {
+  const { paths, cleanup } = sandbox()
+  try {
+    const lock = path.join(paths.store, "config.json.lock")
+    const pid = Number(String(execFileSync(process.execPath, ["-e", "console.log(process.pid)"])).trim())
+    fs.mkdirSync(lock, { recursive: true })
+    fs.writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ pid, since: Date.now() }))
+    assert.equal(applyMedia(paths, gateway, catalogue).models, 2)
+    assert.equal(fs.existsSync(lock), false)
+    fs.mkdirSync(lock, { recursive: true })
+    fs.writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ pid: process.pid, since: Date.now() }))
+    assert.throws(() => applyMedia(paths, gateway, []), { code: "EEXIST" })
+  } finally { cleanup() }
+})
+
+test("Windows 0.1.0 stash records carry over to the shared data entry", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "minimax-media-legacy-"))
+  try {
+    const appData = path.join(home, "AppData", "Roaming")
+    const paths = mediaPaths(home, "win32", appData)
+    const legacyControl = path.join(appData, "@hilo", "desktop", "hub-config.json")
+    assert.equal(paths.legacyAgentControl, legacyControl)
+    // 0.1.0 wrote an unmarked connector and Magpie stashed it under the APPDATA path.
+    fs.mkdirSync(path.dirname(legacyControl), { recursive: true })
+    fs.writeFileSync(legacyControl, JSON.stringify({ config: { customModels: {
+      "user-custom-magpie": { providerName: "Magpie", baseUrl: gateway.baseURL, apiKey: gateway.key },
+    } } }))
+    fs.mkdirSync(path.dirname(paths.stash), { recursive: true })
+    const record = JSON.stringify({ had: { "config.customModels.user-custom-magpie": "\u0000" }, value: gateway.key })
+    fs.writeFileSync(paths.stash, JSON.stringify({ [`plugin:minimax-design:${legacyControl}`]: record }))
+    assert.deepEqual(connection(paths), { baseURL: gateway.baseURL, key: gateway.key })
+    const stash = JSON.parse(fs.readFileSync(paths.stash, "utf8"))
+    assert.equal(stash[`plugin:minimax-design:${paths.agentControl}`], record)
+    assert.equal(stash[`plugin:minimax-design:${legacyControl}`], record)
+  } finally { fs.rmSync(home, { recursive: true, force: true }) }
 })
 
 test("unsupported stores and provider limits fail without truncation", () => {

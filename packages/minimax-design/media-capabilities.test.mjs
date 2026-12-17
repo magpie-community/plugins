@@ -345,7 +345,6 @@ test("Xiaoyunque applies enabled creation policies and counts mixed references",
   const draft = await configured("xiaoyunque/Seedance_2.5_draft", "video", options)
   assert.throws(() => draft.submit({ seed: 1 }), /不支持参数/)
   assert.throws(() => draft.submit({ task_type: "edit" }, [], { videos: [video] }), /不支持参数/)
-  assert.throws(() => draft.submit({ draft_task_id: " example " }), /确认/)
 })
 
 test("API-key H3 media uses the native gateway mappings", async () => {
