@@ -667,6 +667,18 @@
       }
     },
     {
+      "package": "@magpie-community/opencode-sub2api-account-auth",
+      "name": "Sub2API Account",
+      "providers": [
+        "sub2api-account"
+      ],
+      "community": true,
+      "summary": {
+        "en": "Read day, week and month subscription quotas and reset times from a Sub2API account and refresh its login. Models use the existing API key. Relay Pool reads usage available to the model key.",
+        "zh": "通过 Sub2API 面板账号读取日、周、月订阅额度及重置时间，并自动续期。模型请求沿用现有 API Key。Relay Pool 读取模型 Key 可见的用量。"
+      }
+    },
+    {
       "package": "magpie-relay-pool",
       "name": "Relay Pool",
       "icon": "https://raw.githubusercontent.com/aqiu817/magpie-relay-pool/ca30975a20f995fa46a40c875c610bdf845b3d77/icon.svg",

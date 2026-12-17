@@ -1,0 +1,26 @@
+{
+  "name": "@magpie-community/opencode-sub2api-account-auth",
+  "version": "0.1.0",
+  "description": "Account subscription quota windows for Sub2API in Magpie",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/sub2api-account"
+  },
+  "scripts": {
+    "test": "bun test"
+  }
+}
