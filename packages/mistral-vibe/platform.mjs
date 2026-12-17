@@ -105,3 +105,52 @@ export function findVibeAcp(env = process.env, home = os.homedir(), platform = p
 export function command(file) {
   return /\.m?js$/.test(file) ? { file: process.execPath, args: [file] } : { file, args: [] }
 }
+
+// The cmd.exe escaping algorithm is adapted from node-cross-spawn:
+// https://github.com/moxystudio/node-cross-spawn/blob/master/lib/util/escape.js
+// Copyright (c) 2018 Made With MOXY Lda
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+const cmdMeta = /([()\][%!^"`<>&|;, *?])/g
+
+function cmdArgument(value, doubleEscape) {
+  let argument = String(value)
+  if (/[\0\r\n]/.test(argument)) throw new Error("a Windows command argument contains a line break or NUL")
+  argument = argument.replace(/(?=(\\+?)?)\1"/g, '$1$1\\"')
+  argument = argument.replace(/(?=(\\+?)?)\1$/, "$1$1")
+  argument = `"${argument}"`.replace(cmdMeta, "^$1")
+  // npm's cmd-shim adds a second cmd expansion pass when forwarding %*.
+  return doubleEscape ? argument.replace(cmdMeta, "^$1") : argument
+}
+
+// vibeSpawnSpec is how a vibe-acp is started. A .cmd or a .bat on Windows
+// goes through cmd.exe: Node and Bun refuse to spawn one directly (spawn
+// EINVAL, since the CVE-2024-27980 fix), so a VIBE_ACP_PATH naming one
+// needs the shell to run it. Everywhere else the file is spawned as it is.
+export function vibeSpawnSpec(file, args = [], platform = process.platform, env = process.env) {
+  if (platform !== "win32" || !/\.(?:cmd|bat)$/i.test(file)) return { file, args, options: {} }
+  if (/[\0\r\n]/.test(file)) throw new Error("a Windows command path contains a line break or NUL")
+  const doubleEscape = /node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/i.test(file)
+  const command = [path.win32.normalize(file).replace(cmdMeta, "^$1"), ...args.map(arg => cmdArgument(arg, doubleEscape))].join(" ")
+  return {
+    file: env.ComSpec || env.COMSPEC || env.comspec || "cmd.exe",
+    args: ["/d", "/v:off", "/s", "/c", `"${command}"`],
+    options: { windowsVerbatimArguments: true, windowsHide: true },
+  }
+}

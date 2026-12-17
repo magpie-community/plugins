@@ -10,7 +10,7 @@ import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { command, dataDir, exeName, oldVibeError, ownVibeAcpPath, VIBE_VERSION, vibeAcpCandidates, vibeTooOld } from "./platform.mjs"
+import { command, dataDir, exeName, oldVibeError, ownVibeAcpPath, VIBE_VERSION, vibeAcpCandidates, vibeSpawnSpec, vibeTooOld } from "./platform.mjs"
 
 export const VIBE_MANUAL = "uv tool install mistral-vibe"
 const RELEASES = `https://github.com/mistralai/mistral-vibe/releases/download/v${VIBE_VERSION}/`
@@ -125,7 +125,8 @@ function probe(file, args, { env, timeoutMs }) {
     }
     let child
     try {
-      child = spawn(file, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env })
+      const spec = vibeSpawnSpec(file, args)
+      child = spawn(spec.file, spec.args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env, ...spec.options })
     } catch {
       return finish(-1)
     }
