@@ -559,7 +559,9 @@ test('Responses keeps an incomplete response error in CRLF at a chunk split', as
   assert.equal(await r.text(), `${upstreamText}\ndata: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\r\n\r\n`)
 })
 
-test('Responses malformed completed payload emits one empty_response without throwing', async t => {
+// A payload that did not parse is left out: the stream ends with the error frame, not
+// with an empty completion.
+test('Responses malformed completed payload ends with incomplete_response without throwing', async t => {
   const r = await request(t, new Response('event: response.completed\ndata: oops\n\n', {
     headers: { 'content-type': 'text/event-stream' },
   }), {
@@ -569,10 +571,11 @@ test('Responses malformed completed payload emits one empty_response without thr
   assert.equal(r.status, 200)
   let body
   await assert.doesNotReject(async () => { body = await r.text() })
+  assert.equal(body.includes('response.completed'), false)
   const events = responseEvents(body)
   assert.equal(events.length, 1)
   assert.equal(events[0].type, 'error')
-  assert.equal(events[0].code, 'empty_response')
+  assert.equal(events[0].code, 'incomplete_response')
 })
 
 test('Responses error uses the held LF separator when it crosses a CR chunk', async t => {
@@ -755,6 +758,186 @@ test('Responses reports incomplete_response when EOF has no terminal event', asy
     })
   }
 }
+// The upstream cut a wrapped stream right after the terminal event name. The name never
+// reaches the client: the stream ends on the error frame, and every frame it left can be
+// dispatched by an SSE client.
+test('Responses ends a realistic wrapped stream cut after the terminal event name with incomplete_response', async t => {
+  const upstreamText = [
+    'data: event: response.created\n\n',
+    'data: data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_1","status":"in_progress"}}\n\n',
+    'data: event: response.in_progress\n\n',
+    'data: data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_1","status":"in_progress"}}\n\n',
+    'data: event: response.output_item.added\n\n',
+    'data: data: {"type":"response.output_item.added","sequence_number":2,"item":{"id":"msg_1","type":"message"}}\n\n',
+    'data: event: response.content_part.added\n\n',
+    'data: data: {"type":"response.content_part.added","sequence_number":3,"part":{"type":"output_text","text":""}}\n\n',
+    'data: event: response.output_text.delta\n\n',
+    'data: data: {"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_1","delta":"OK"}\n\n',
+    'data: event: response.output_text.done\n\n',
+    'data: data: {"type":"response.output_text.done","sequence_number":5,"item_id":"msg_1","text":"OK"}\n\n',
+    'data: event: response.content_part.done\n\n',
+    'data: data: {"type":"response.content_part.done","sequence_number":6,"part":{"type":"output_text","text":"OK"}}\n\n',
+    'data: event: response.output_item.done\n\n',
+    'data: data: {"type":"response.output_item.done","sequence_number":7,"item":{"id":"msg_1","type":"message"}}\n\n',
+    'data: event: response.completed\n\n',
+  ].join('')
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  const body = await r.text()
+  assert.ok(
+    body.endsWith('data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n'),
+    body,
+  )
+  for (const frame of body.split('\n\n').filter(text => text.trim())) {
+    const data = frame.split('\n').filter(line => line.startsWith('data:'))
+    // A frame a client can dispatch carries data: an event name on its own names nothing.
+    assert.ok(data.length, `frame without data: ${JSON.stringify(frame)}`)
+    for (const line of data) {
+      let parsed
+      try {
+        parsed = JSON.parse(line.slice(5))
+      } catch (error) {
+        assert.fail(`unparseable frame ${JSON.stringify(frame)}: ${error.message}`)
+      }
+      assert.ok(parsed)
+    }
+  }
+})
+
+// An event name is not a payload: a standard stream whose terminal event carries a name
+// but no data still ends with the error frame.
+test('Responses reports incomplete_response when a standard terminal event has no data', async t => {
+  const upstreamText = [
+    'event: response.output_text.delta\n',
+    'data: {"type":"response.output_text.delta","delta":"OK"}\n\n',
+    'event: response.completed\n\n',
+  ].join('')
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  const body = await r.text()
+  assert.deepEqual(body.split('\n\n').filter(frame => frame.trim()).map(frame => frame.split('\n')), [
+    ['event: response.output_text.delta', 'data: {"type":"response.output_text.delta","delta":"OK"}'],
+    ['event: response.completed'],
+    ['data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}'],
+  ])
+})
+
+// An event name cannot stand in for a payload that never arrived or did not parse: the
+// frame is left out and the stream ends with the error frame.
+{
+  for (const [label, head, tail] of [
+    ['a wrapped name', 'data: event: response.completed\n\n', 'data: data: {"type":"response.completed","sequence_number":2,"resp'],
+    ['a wrapped name and empty data', 'data: event: response.completed\n\n', 'data: data: '],
+    ['a standard name', 'event: response.completed\n', 'data: {"type":"response.completed","sequence_number":2,"resp'],
+  ]) {
+    test(`Responses does not finish on ${label} whose data did not parse`, async t => {
+      const upstreamText = [
+        'data: event: response.output_text.delta\n\n',
+        'data: data: {"type":"response.output_text.delta","delta":"OK"}\n\n',
+        head,
+        tail,
+        '\n\n',
+      ].join('')
+      const r = await request(t, new Response(upstreamText, {
+        headers: { 'content-type': 'text/event-stream' },
+      }), {
+        input: 'https://api-ai.jd.com/v1/responses',
+        payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+      })
+      const body = await r.text()
+      assert.deepEqual(body.split('\n\n').filter(frame => frame.trim()).map(frame => frame.split('\n')), [
+        ['event: response.output_text.delta', 'data: {"type":"response.output_text.delta","delta":"OK"}'],
+        ['data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}'],
+      ])
+    })
+  }
+}
+
+// A terminal event name whose data did not parse cannot end the response: the frame
+// is left out and the stream ends with the error frame.
+{
+  for (const [label, data] of [
+    ['empty data', 'data: \n'],
+    ['data that did not parse', 'data: {"type":"response.completed","resp\n'],
+  ]) {
+    test(`Responses does not end on a completed event name whose ${label}`, async t => {
+      const upstreamText = [
+        'event: response.completed\n',
+        data,
+        '\n',
+      ].join('')
+      const r = await request(t, new Response(upstreamText, {
+        headers: { 'content-type': 'text/event-stream' },
+      }), {
+        input: 'https://api-ai.jd.com/v1/responses',
+        payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+      })
+      const body = await r.text()
+      assert.deepEqual(body.split('\n\n').filter(frame => frame.trim()).map(frame => frame.split('\n')), [
+        ['data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}'],
+      ])
+    })
+  }
+}
+
+// A payload whose type is not a string carries no type of its own: the event name
+// cannot stand in for it.
+test('Responses leaves out a completed event name whose payload type is not a string', async t => {
+  const upstreamText = [
+    'event: response.completed\n',
+    'data: {"type":123}\n',
+    '\n',
+  ].join('')
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  const body = await r.text()
+  assert.deepEqual(body.split('\n\n').filter(frame => frame.trim()).map(frame => frame.split('\n')), [
+    ['data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}'],
+  ])
+})
+// The Anthropic gateway wraps its event names the same way. A name whose data never
+// arrived is left out instead of reaching the client as a bare event line.
+test('Anthropic leaves out a wrapped event name whose data never arrived', async t => {
+  const upstreamText = [
+    'data: event: message_start\n\n',
+    'data: data: {"type":"message_start","message":{"id":"msg_1"}}\n\n',
+    'data: event: message_stop\n\n',
+  ].join('')
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/messages',
+    payload: { model: 'Claude-Opus-5-hq', max_tokens: 8, messages: [{ role: 'user', content: 'OK' }], stream: true },
+  })
+  assert.equal(await r.text(), 'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1"}}\n\n')
+})
+
+test('Anthropic leaves out a wrapped event name that another name replaced', async t => {
+  const upstreamText = [
+    'data: event: message_start\n\n',
+    'data: event: message_stop\n\n',
+    'data: data: {"type":"message_stop"}\n\n',
+  ].join('')
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/messages',
+    payload: { model: 'Claude-Opus-5-hq', max_tokens: 8, messages: [{ role: 'user', content: 'OK' }], stream: true },
+  })
+  assert.equal(await r.text(), 'event: message_stop\ndata: {"type":"message_stop"}\n\n')
+})
 
 {
   const upstreamText = [

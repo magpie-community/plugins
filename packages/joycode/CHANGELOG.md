@@ -1,5 +1,19 @@
 # 更新记录
 
+## 0.2.14
+
+- 复核发现的边界情况：带终止事件名 `response.completed` 的帧，若数据为空或无法解析（`data: ` 或 `data: {"type":"response.completed","resp`），事件名仍会回退成这一帧的类型，于是“空回复”判断先命中，发出 `empty_response` 并把流标记成已终止；现在这类帧按“负载没有解析出来”处理，整帧不再写出，流以 `incomplete_response` 结束。`empty_response` 只在负载自己声明了 `response.completed` 时才发出。
+- 判断类型改用负载自己带的字符串 `type`（`payloadType`）：负载的 `type` 不是字符串时不再拿它判断终止；没有带 `type` 的负载仍然只能靠事件名，而事件名不能结束响应。
+- 注释与行为对齐：`data` 为空的裸 `event: response.completed` 帧仍原样写出（`terminalSeen` 保持 false），随后由 flush 以 `incomplete_response` 收尾；注释改为“负载没有解析出来”。
+- 验证：Bun 149/149、Node 155/155。
+
+## 0.2.13
+
+- Responses 流里带终止事件名、但数据缺失或无法解析的帧，不再算作响应结束。此前这类帧靠事件名回退（`payload?.type || eventName`）被当成终止事件：客户端拿不到 `response.completed` 的数据，也收不到 `incomplete_response` 错误，回复像是正常结束却并不完整。现在只有数据负载自己带的 `type` 能结束响应，事件名不能代替负载；这样的帧不再写出，流以 `incomplete_response` 错误结束。
+- Anthropic 网关同样把事件名多包一层。流在事件名之后断开时，这个名字不再单独发出（没有数据、没有空行的事件客户端无法派发），被后一个事件名取代的名字同样不发。
+- 新增回归测试：真实的 9 事件包装流在终止事件名 `response.completed` 之后被切断时，流以 `incomplete_response` 结束，且不留客户端无法解析的残帧；标准流里只有名字、没有数据的终止事件同样以 `incomplete_response` 结束。
+- 验证：Bun 146/146、Node 152/152。逐项手工回退修复后：Responses 终止判定回退则 3 项失败，事件名代替负载则 1 项失败，Anthropic 裸事件名回退则 2 项失败，截断帧不再剔除则 12 项失败。
+
 ## 0.2.12
 
 - JoyCode 的 Responses 流现在把事件名也多包一层，写成 `data: event: …`，并用一个单独的空行结束。`normalizeResponsesSse` 此前只还原 `data: data: {…}`，事件名那行原样发出，成为一个数据不是 JSON 的事件；官方 OpenAI SDK 读到它的第一帧即报 `JSONDecodeError`（`Expecting value: line 1 column 1 (char 0)`），收不到任何后续事件。现在事件名还原为 `event: …`，并与紧随其后的数据合并为一个标准 SSE 事件；标准 Responses SSE 仍逐字节通过。
