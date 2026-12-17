@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test"
+import { test, expect, jest } from "bun:test"
 import fs from "node:fs"
 import { execFileSync } from "node:child_process"
 import { EventEmitter } from "node:events"
@@ -208,6 +208,197 @@ test("an error code in the reply is an error with its status, even after text", 
       const e = thrown(() => outcome(f))
       expect([e?.status, e?.code]).toEqual([status, type])
     }
+  }
+})
+
+test("Neon retries a silent generation and ignores late output from the canceled attempt", async () => {
+  jest.useFakeTimers()
+  try {
+    const s = new Session(), seen = [], attempts = []
+    s.generate = async (_, { signal, onUpdate }) => {
+      attempts.push({ signal, onUpdate })
+      if (attempts.length === 1) return new Promise(() => {})
+      onUpdate({ text: "pong" })
+      return { text: "pong" }
+    }
+    const result = s.ask("ping", { model: KNOWN["gemini-neon"], onUpdate: (r) => seen.push(r.text) })
+    jest.advanceTimersByTime(90_000)
+    expect((await result).text).toBe("pong")
+    expect(attempts).toHaveLength(2)
+    expect(attempts[0].signal.aborted).toBe(true)
+    attempts[0].onUpdate({ text: "late" })
+    expect(seen).toEqual(["pong"])
+  } finally { jest.useRealTimers() }
+})
+
+test("two silent generations exhaust the shared first-output budget", async () => {
+  jest.useFakeTimers()
+  try {
+    const s = new Session(), attempts = []
+    s.generate = (_, { signal }) => {
+      attempts.push(signal)
+      return new Promise(() => {})
+    }
+    const result = s.ask("ping", { model: KNOWN["gemini-neon"] })
+    jest.advanceTimersByTime(90_000)
+    await Promise.resolve()
+    expect(attempts).toHaveLength(2)
+    jest.advanceTimersByTime(90_000)
+    await expect(result).rejects.toMatchObject({ code: "gemini_first_output_timeout", status: 504 })
+    expect(attempts).toHaveLength(2)
+    expect(attempts.every((signal) => signal.aborted)).toBe(true)
+  } finally { jest.useRealTimers() }
+})
+
+// Let the mocked HTTP streams drain and the retry timer be scheduled before
+// advancing the clock: a single fixed advance races the timer under CI load.
+const nextTurn = () => new Promise((resolve) => setImmediate(resolve))
+async function withBackoff(run) {
+  jest.useFakeTimers()
+  try {
+    const result = run()
+    let settled = false
+    result.then(() => (settled = true), () => (settled = true))
+    for (let i = 0; i < 60 && !settled; i++) {
+      await nextTurn()
+      if (!settled) jest.advanceTimersByTime(3_000)
+    }
+    if (!settled) throw new Error("withBackoff: the request did not settle within 60 retry steps")
+    return await result
+  } finally { jest.useRealTimers() }
+}
+
+// Gemini can return a Hydrogen answer to a Neon request, even with HTTP 200.
+function modelFrame(model, text, reasoning) {
+  const b = []
+  b[42] = model
+  if (text || reasoning) {
+    const c = []
+    c[1] = [text]
+    c[37] = [[reasoning]]
+    b[4] = [c]
+  }
+  return JSON.stringify([["wrb.fr", null, JSON.stringify(b)]]) + "\n"
+}
+
+test("Neon withholds unlabeled text and reasoning and retries Hydrogen before output", async () => {
+  const g = fakeGoogle({ generate: () => g.generates().length === 1
+    ? [modelFrame(null, "wrong", "hidden"), modelFrame("4 Hydrogen High")]
+    : [modelFrame("4 Neon", "one"), modelFrame(null, "one two")] })
+  const seen = []
+  const result = await withBackoff(() => new Session({ fetchImpl: g }).ask("ping", {
+    model: KNOWN["gemini-neon"], onUpdate: (r) => seen.push(r),
+  }))
+  expect(result.model).toBe("4 Neon")
+  expect(g.generates()).toHaveLength(2)
+  expect(seen).toEqual([{ text: "one", reasoning: "" }, { text: "one two", reasoning: "" }])
+})
+
+for (const [label, text, reasoning] of [[null, "pong", ""], [null, "", "thinking"], ["4 Neon", "I", ""]]) {
+  test(`held Neon ${label ? "failure prefix" : text ? "text" : "reasoning"} stops the first-output timer without leaking content`, async () => {
+    jest.useFakeTimers()
+    try {
+      const s = new Session(), seen = [], attempts = []
+      let stream
+      s.retryWithTokens = async (_, { signal }) => {
+        attempts.push(signal)
+        return { res: new Response(new ReadableStream({ start(controller) { stream = controller } })) }
+      }
+      const result = s.ask("ping", { model: KNOWN["gemini-neon"], onUpdate: (r) => seen.push(r) })
+      stream.enqueue(Buffer.from(modelFrame(label, text, reasoning)))
+      await nextTurn()
+      jest.advanceTimersByTime(95_000)
+      expect(seen).toEqual([])
+      expect(attempts[0].aborted).toBe(false)
+      const answer = label ? "I agree" : "pong"
+      stream.enqueue(Buffer.from(modelFrame("4 Neon", !label && text ? undefined : answer)))
+      stream.close()
+      expect((await result).text).toBe(answer)
+      expect(attempts).toHaveLength(1)
+      expect(seen).toEqual([{ text: answer, reasoning }])
+    } finally { jest.useRealTimers() }
+  })
+}
+
+test("a null generation rejection is preserved", async () => {
+  const s = new Session()
+  s.generate = async () => { throw null }
+  await expect(s.ask("ping", { model: KNOWN["gemini-neon"] })).rejects.toBeNull()
+})
+
+test("a direct Neon model mismatch is an upstream error", async () => {
+  const s = new Session({ fetchImpl: fakeGoogle({ generate: () => [modelFrame("4 Hydrogen", "wrong")] }) })
+  await expect(s.generate("ping", { model: KNOWN["gemini-neon"] })).rejects.toMatchObject({ code: "gemini_model_mismatch", status: 502 })
+})
+
+for (const [model, text, code] of [
+  ["4 Hydrogen High", "wrong", "gemini_model_mismatch"],
+  [null, "unverified", "gemini_model_mismatch"],
+  ["4 Neon", FAILED, "gemini_failed"],
+]) {
+  test(`Neon returns 502 with ${code} after four HTTP 200 replies from ${model ?? "an unknown model"}`, async () => {
+    const g = fakeGoogle({ generate: () => [modelFrame(model, text)] })
+    const seen = []
+    const result = withBackoff(() => new Session({ fetchImpl: g }).ask("ping", {
+      model: KNOWN["gemini-neon"], onUpdate: (r) => seen.push(r),
+    }))
+    const error = await result.catch((e) => e)
+    expect(error).toMatchObject({ code, status: 502 })
+    expect(g.generates()).toHaveLength(4)
+    expect(seen).toEqual([])
+  })
+}
+
+test("a real HTTP rejection does not enter the Neon model retry loop", async () => {
+  const g = fakeGoogle({ status: () => 422 })
+  await expect(new Session({ fetchImpl: g }).ask("ping", { model: KNOWN["gemini-neon"] })).rejects.toThrow("StreamGenerate 回复 HTTP 422")
+  expect(g.generates()).toHaveLength(1)
+})
+
+test("Hydrogen retries a canned failure before output and stops after four failures", async () => {
+  const model = { name: "4 Hydrogen" }
+  for (const recover of [true, false]) {
+    const g = fakeGoogle({ generate: () => [recover && g.generates().length === 4 ? PONG : reply(PONG, FAILED)] })
+    const result = withBackoff(() => new Session({ fetchImpl: g }).ask("ping", { model }))
+    if (recover) expect((await result).text).toBe("pong")
+    else expect(await result.catch((e) => e)).toMatchObject({ code: "gemini_failed", status: 502 })
+    expect(g.generates()).toHaveLength(4)
+  }
+})
+
+test("Auto waits before retrying and honors cancellation during backoff", async () => {
+  jest.useFakeTimers()
+  try {
+    const s = new Session(), caller = new AbortController()
+    let calls = 0
+    s.generate = async () => {
+      calls++
+      throw new GeminiError("failed", { code: "gemini_failed" })
+    }
+    const result = s.ask("ping", { model: MODELS["gemini-auto"], signal: caller.signal })
+    await nextTurn()
+    jest.advanceTimersByTime(2999)
+    expect(calls).toBe(1)
+    caller.abort()
+    await expect(result).rejects.toMatchObject({ name: "AbortError" })
+    jest.advanceTimersByTime(1000)
+    expect(calls).toBe(1)
+  } finally { jest.useRealTimers() }
+})
+
+test("Neon never retries after output, caller cancellation or a rate limit", async () => {
+  for (const reason of ["text", "reasoning", "cancel", "rate"]) {
+    const s = new Session(), caller = new AbortController()
+    let calls = 0
+    s.generate = async (_, { onUpdate }) => {
+      calls++
+      if (reason === "cancel") caller.abort()
+      else if (reason === "rate") throw new GeminiError("busy", { status: 429, code: "rate_limited" })
+      else onUpdate({ [reason]: "partial" })
+      throw new GeminiError("failed", { code: "gemini_failed" })
+    }
+    await expect(s.ask("ping", { model: KNOWN["gemini-neon"], signal: caller.signal })).rejects.toThrow()
+    expect(calls).toBe(1)
   }
 })
 
@@ -691,6 +882,18 @@ async function load(g, auth, extra = {}) {
   return { p, l, ask }
 }
 
+test("invalid Neon browser config prevents direct fallback and leaves Auto alone", async () => {
+  const g = fakeGoogle({ models: "<html>500</html>" })
+  const { ask } = await load(g, SIGNED_IN, { neonCdpURL: "http://example.org:9223" })
+  const messages = [{ role: "user", content: "ping" }]
+  const neon = await ask({ model: "gemini-neon", messages })
+  expect(neon.status).toBe(502)
+  expect((await neon.json()).error.message).toContain("loopback")
+  expect(g.generates()).toHaveLength(0)
+  expect((await ask({ model: "gemini-auto", messages })).status).toBe(200)
+  expect(g.generates()).toHaveLength(1)
+})
+
 test("the plugin streams a chat completion", async () => {
   const { ask } = await load(fakeGoogle(), SIGNED_IN)
   const res = await ask({ model: "gemini-3.6-flash", stream: true, messages: [{ role: "user", content: "ping" }] })
@@ -739,7 +942,7 @@ test("a refusal goes back as an HTTP error, not a 200 stream", async () => {
 test("the failure text goes back as an HTTP error, streamed or not (#1968)", async () => {
   for (const stream of [true, false]) {
     const { ask } = await load(fakeGoogle({ generate: () => [reply(PONG, FAILED)] }), SIGNED_IN)
-    const res = await ask({ model: "gemini-auto", stream, messages: [{ role: "user", content: "ping" }] })
+    const res = await withBackoff(() => ask({ model: "gemini-auto", stream, messages: [{ role: "user", content: "ping" }] }))
     expect(res.status).toBe(502)
     const j = await res.json()
     expect(j.error.type).toBe("gemini_failed")
@@ -907,7 +1110,7 @@ const NEON_HEADER =
 test("a list that can't be read lets a model the plugin knows through, as the app picks it (#1968)", async () => {
   const app = JSON.parse(NEON_HEADER)
   for (const broken of [{ models: "<html>500</html>" }, { listStatus: () => 500 }]) {
-    const g = fakeGoogle(broken)
+    const g = fakeGoogle({ ...broken, generate: () => [modelFrame("4 Neon", "pong")] })
     const { ask } = await load(g, SIGNED_IN)
     const res = await ask({ model: "gemini-neon", messages: [{ role: "user", content: "ping" }] })
     expect(res.status).toBe(200)

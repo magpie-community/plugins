@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises"
 import { request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
 
@@ -262,9 +263,9 @@ export function mergeSetCookie(cookies, setCookies = []) {
 const TOKENS_FOR = 15 * 60_000, TOKENS_KEPT = 6 * 60 * 60_000, PAGE_WAIT = 120_000, ROTATE_AFTER = 10 * 60_000
 
 // Detach per-caller abort from a shared in-flight promise so one cancelled request does not abort others.
-const waitFor = (p, signal) => {
+export const waitFor = (p, signal) => {
   if (!signal) return p
-  if (signal.aborted) return Promise.reject(signal.reason)
+  if (signal.aborted) { p.catch(() => {}); return Promise.reject(signal.reason) }
   return new Promise((resolve, reject) => {
     const off = () => reject(signal.reason)
     signal.addEventListener("abort", off, { once: true })
@@ -355,6 +356,41 @@ export class Session {
     })().finally(() => (this.renewing = null)))
   }
   async ask(prompt, { model = {}, signal, onUpdate } = {}) {
+    if (!["gemini-auto", "gemini-neon", "gemini-4-hydrogen"].includes(slug(model.name))) return this.generate(prompt, { model, signal, onUpdate })
+    // An empty StreamGenerate acknowledgement can precede minutes of silence.
+    // Unverified output stops the timer, but only published output prevents retries.
+    let failure
+    const deadline = performance.now() + 180_000
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (failure && failure.code !== "gemini_first_output_timeout") {
+        const pause = 3_000 * 2 ** (attempt - 1)
+        if (deadline - performance.now() < pause + 1_000) break
+        await sleep(pause, undefined, { signal })
+      }
+      const delay = Math.min(90_000, deadline - performance.now())
+      if (failure && delay < 1_000) break
+      signal?.throwIfAborted()
+      const idle = new AbortController()
+      const combined = signal ? AbortSignal.any([signal, idle.signal]) : idle.signal
+      const timer = setTimeout(() => idle.abort(), delay)
+      let published = false
+      const progress = (r) => {
+        if (combined.aborted) return
+        if (r.text || r.reasoning) { published = true; clearTimeout(timer) }
+        onUpdate?.(r)
+      }
+      try {
+        return await waitFor(this.generate(prompt, { model, signal: combined, onUpdate: progress, onActivity: () => clearTimeout(timer) }), combined)
+      } catch (e) {
+        if (signal?.aborted || published) throw e
+        if (idle.signal.aborted) failure = new GeminiError("Gemini Web produced no output in time.", { code: "gemini_first_output_timeout", status: 504 })
+        else if (e?.code === "gemini_failed" || e?.code === "gemini_model_mismatch") failure = e
+        else throw e
+      } finally { clearTimeout(timer) }
+    }
+    throw new GeminiError(failure.message + " Gemini Web retry budget exhausted.", { status: failure.status, code: failure.code })
+  }
+  async generate(prompt, { model, signal, onUpdate, onActivity }) {
     if (prompt.length > MAX_PROMPT)
       throw new GeminiError(`请求有 ${prompt.length} 个字符，超过 Gemini 网页版能可靠读完的 ${MAX_PROMPT}。请压缩上下文（如 /compact）后再试。`, { code: "context_length_exceeded", status: 413 })
     if (this.cookies && !this.renewing && this.now() - this.rotatedAt > ROTATE_AFTER) { this.rotatedAt = this.now(); this.rotate().catch(() => {}) }
@@ -363,16 +399,21 @@ export class Session {
       (tok) => this.rpc(GENERATE, tok, {}, JSON.stringify([null, JSON.stringify(innerRequest(prompt, model))]), { "x-goog-ext-525005358-jspb": JSON.stringify([uuid(), 1]), ...(mh ? { "x-goog-ext-525001261-jspb": mh } : {}) }, signal),
       { signal, renewOnAuth: true },
     )
-    if (res.ok) { const f = new Frames(); try { return await this.read(res, onUpdate, f) } finally { this.forget(f.cid, t) } }
+    if (res.ok) { const f = new Frames(); try { return await this.read(res, onUpdate, f, slug(model.name) === "gemini-neon", onActivity) } finally { this.forget(f.cid, t) } }
     const body = await res.text().catch(() => "")
     if (res.status === 429) throw new GeminiError("Gemini 网页版说请求太多（HTTP 429），过一会儿再试。", { code: "rate_limited", status: 429 })
     throw new GeminiError(`StreamGenerate 回复 HTTP ${res.status}：${body.slice(0, 200)}`, { status: 502 })
   }
-  async read(res, onUpdate, f = new Frames()) {
+  async read(res, onUpdate, f = new Frames(), requireNeon = false, onActivity) {
     this.took(res)
     const dec = new TextDecoder()
     let shown = { text: "", reasoning: "" }
+    // A Neon request can return a complete Hydrogen answer. Wait for the model
+    // label before publishing any content, including reasoning.
+    const confirmed = () => /\bNeon\b/i.test(f.model)
     const update = () => {
+      onActivity?.()
+      if (requireNeon && !confirmed()) return
       // Hold text that could still complete into a canned failure string; stream thinking immediately.
       const text = mayBeFailure(f.text) ? "" : f.text
       if (text === shown.text && f.reasoning === shown.reasoning) return
@@ -381,7 +422,12 @@ export class Session {
     for await (const chunk of res.body) if (f.push(dec.decode(chunk, { stream: true }))) update()
     const tail = f.push(dec.decode())
     if (f.end() || tail) update()
-    return outcome(f)
+    const result = outcome(f)
+    if (requireNeon) {
+      if (!confirmed()) throw new GeminiError("Requested Neon but Gemini reported " + (f.model || "no model") + ".", { code: "gemini_model_mismatch" })
+      update()
+    }
+    return result
   }
   // Delete temporary chats (notably Carbon with slot 49) that still appear in history; never fail the request.
   forget(cid, t) {
