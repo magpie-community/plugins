@@ -379,3 +379,22 @@ test("a free account whose helper can't be read and is offered nothing is inelig
   expect(q.out.outcome).toBe("failed")
   expect(q.out.message).toContain("could not read device identity")
 })
+
+// magpie-community/plugins#2636: the catch in campaignMachine used to
+// discard the original error. Now the message includes the underlying
+// cause so ENOENT, timeout, crash etc. can be told apart.
+test("a helper failure preserves the original error detail in the message", async () => {
+  nativeError = Object.assign(new Error("spawn /fake/runtime-info.exe ENOENT"), { code: "ENOENT" })
+  const p = await checkin(QoderAuthPlugin, () => json(LIST))
+  expect(p.out.outcome).toBe("failed")
+  expect(p.out.message).toContain("could not read device identity")
+  expect(p.out.message).toContain("spawn /fake/runtime-info.exe ENOENT")
+})
+
+test("a helper timeout says so instead of a generic message", async () => {
+  nativeError = Object.assign(new Error("etimedout"), { code: "ETIMEDOUT" })
+  const p = await checkin(QoderAuthPlugin, () => json(LIST))
+  expect(p.out.outcome).toBe("failed")
+  expect(p.out.message).toContain("could not read device identity")
+  expect(p.out.message).toContain("timed out after 20s")
+})
