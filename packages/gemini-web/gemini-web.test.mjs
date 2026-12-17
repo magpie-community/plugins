@@ -858,6 +858,18 @@ async function load(g, auth, extra = {}) {
   return { p, l, ask }
 }
 
+test("invalid Neon browser config prevents direct fallback and leaves Auto alone", async () => {
+  const g = fakeGoogle({ models: "<html>500</html>" })
+  const { ask } = await load(g, SIGNED_IN, { neonCdpURL: "http://example.org:9223" })
+  const messages = [{ role: "user", content: "ping" }]
+  const neon = await ask({ model: "gemini-neon", messages })
+  expect(neon.status).toBe(422)
+  expect((await neon.json()).error.message).toContain("loopback")
+  expect(g.generates()).toHaveLength(0)
+  expect((await ask({ model: "gemini-auto", messages })).status).toBe(200)
+  expect(g.generates()).toHaveLength(1)
+})
+
 test("the plugin streams a chat completion", async () => {
   const { ask } = await load(fakeGoogle(), SIGNED_IN)
   const res = await ask({ model: "gemini-3.6-flash", stream: true, messages: [{ role: "user", content: "ping" }] })

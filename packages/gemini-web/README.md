@@ -181,6 +181,30 @@ the container. Never expose the CDP port to a public interface.
   context cannot reuse). Unsetting `GEMINI_WEB_BROWSER_CDP` never launches a
   local browser for a CDP account.
 
+## Optional browser generation for 4 Neon
+
+If direct requests return generic failures, set `GEMINI_WEB_NEON_CDP=http://127.0.0.1:9223`
+in the plugin host. Leave it unset for the normal request path. This setting
+is separate from `GEMINI_WEB_BROWSER_CDP` and applies only to signed-in Neon requests.
+
+Start a dedicated Chromium with a persistent profile and sign in to Gemini
+with the same account you registered in the plugin. For example, on Linux:
+
+```sh
+chromium --user-data-dir="$HOME/.config/magpie/neon-profile" \
+  --remote-debugging-address=127.0.0.1 --remote-debugging-port=9223
+```
+
+Keep this browser running independently of the gateway. Reuse the same OS
+user and profile after restarts. Google can still require sign-in. CDP grants
+control of the browser. Never use a personal browsing profile or expose the port.
+
+Each request opens a new tab in this browser's **default profile**, checks the
+account, enables Temporary Chat and selects Neon. The plugin closes its own tab
+and releases one plain-text update only after response details confirm 4 Neon.
+It fails without a direct retry if verification fails. The UI selectors cover
+Traditional Chinese and English and may break when Google changes the page.
+
 ## Settings
 
 - `GEMINI_WEB_BROWSER`: explicit browser binary path for local sign-in (an invalid path is reported in the error).
@@ -193,6 +217,10 @@ the container. Never expose the CDP port to a public interface.
 ## 中文
 
 **这不是 Google 的 Gemini API**，而是 Gemini 网页版（gemini.google.com），按网页自己的方式调用。只支持文本，客户端的工具以文本方式调用。非官方，Google 随时可能改动。
+
+### 可选的 4 Neon 浏览器生成
+
+设置 `GEMINI_WEB_NEON_CDP=http://127.0.0.1:9223` 可让已登录的 Neon 请求使用独立 Chromium 的默认配置目录。请使用专用的持久化目录，以同一账号登录，保持浏览器独立运行并仅监听回环地址。切勿使用日常浏览器。此选项与 `GEMINI_WEB_BROWSER_CDP` 相互独立。插件在新标签页中开启临时对话，核对回覆详情中的 4 Neon 后才一次性返回纯文本。仅适配繁体中文和英文界面。Google 仍可能要求重新登录。
 
 ### 外部专用 Chromium（Docker / 回环 CDP）
 

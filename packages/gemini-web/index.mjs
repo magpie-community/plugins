@@ -1,3 +1,4 @@
+import { neonPage } from "./neon-page.mjs"
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
 import { AUTO_BROWSER, autoOption, browserCandidates, browserName, browserSelectEntries, profileRoot, renew, signIn, validateBrowserExecutable } from "./browser.mjs"
@@ -60,6 +61,7 @@ function cdpConfig(address) {
 
 export function createPlugin({
   client, fetchImpl = safeFetch, newId, browser = { signIn, renew, profileRoot }, browserList,
+  neonCdpURL = (process.env.GEMINI_WEB_NEON_CDP || "").trim(),
   cdpURL = (process.env.GEMINI_WEB_BROWSER_CDP || "").trim(),
   defaultBrowser, magpie, credits,
 } = {}) {
@@ -211,7 +213,10 @@ export function createPlugin({
             return json(404, `没有模型 ${model}。${why}：${Object.keys(unknown ? KNOWN : table).join("、")}。`, "model_not_found")
           }
           const prompt = flatten(body), id = "chatcmpl-" + Math.random().toString(36).slice(2), promptTokens = () => Math.ceil(prompt.length / 3)
-          const ask = (text, o) => s.ask(text, { ...o, model: s.signedIn ? m : {} }), tools = toolsOn(body)
+          const tools = toolsOn(body)
+          const ask = model === "gemini-neon" && s.signedIn && neonCdpURL
+            ? (text, o) => neonPage(text, auth.accountId, { ...o, endpoint: neonCdpURL })
+            : (text, o) => s.ask(text, { ...o, model: s.signedIn ? m : {} })
           try {
             if (body.stream) return await sse({ id, model, signal, newId, promptTokens, ask: (onUpdate, sig) => askOnce(ask, prompt, { tools, onUpdate, signal: sig }) })
             return Response.json(completion({ id, model, final: await askOnce(ask, prompt, { tools, signal }), promptTokens: promptTokens(), newId }))
