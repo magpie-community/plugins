@@ -9,6 +9,7 @@ import { createServer as netServer, connect as netConnect } from "node:net"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { LayerfsTools } from "./index.mjs"
+import { startOnFreePort } from "../../scripts/free-port.mjs"
 import {
   DEFAULT_ROOT, IMPORT_MAX_FILES, LEGACY_ROOT, SimBackend, checkSourceDir, createBackend,
   defaultRoot, scanImportTree,
@@ -64,11 +65,10 @@ async function simTools(opts = { exec: true }) {
   // Each instance gets its own service port: the host starts one per
   // LayerfsTools(), and two instances sharing a port would leave the
   // second silently serviceless.
-  const port = await freePort()
   const src = fixture()
   // ctx.directory is magpie's CONFIG directory in the real host — the
   // harness models it as its own temp dir, never the source
-  const { tool } = await LayerfsTools({ directory: mkTmp("magpie-config-") }, { ...opts, pagePort: port })
+  const { port, value: { tool } } = await startService(opts)
   // provision's source is a required argument since 0.7.0: the wrapper
   // passes the fixture explicitly, the way a caller now must
   const call = (name, args) => tool[name].execute(
@@ -77,14 +77,20 @@ async function simTools(opts = { exec: true }) {
   return { call, home, src, tool, port, url: `http://127.0.0.1:${port}/` }
 }
 
-// A port nothing holds right now: bind 0, read it back, let go. The
-// window between release and the service's bind is small, and a test
-// that polls the service fails loudly if it ever loses the race.
-const freePort = () => new Promise((resolve, reject) => {
-  const s = netServer()
-  s.once("error", reject)
-  s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => resolve(p)) })
-})
+// The service binds the port it is given: another :0 listener may take
+// it in between, so the start is tried again on another port and the
+// service is waited for (plugins#2596).
+async function startService(options = {}) {
+  return startOnFreePort(
+    async (port) => {
+      const tools = await LayerfsTools({ directory: mkTmp("magpie-config-") }, { ...options, pagePort: port })
+      // the service must be up: a port taken in between leaves none
+      await serviceData(`http://127.0.0.1:${port}/`, (x) => Array.isArray(x.projects), 2000)
+      return tools
+    },
+    { taken: (error) => /never served/.test(String(error?.message ?? error)) },
+  )
+}
 
 // Poll the service until its embedded trajectory holds the expected
 // state: the service starts off the tool calls' path, so a test that
@@ -810,8 +816,7 @@ test("0.10.2: the service answers with no store — the empty state, nothing wri
   delete process.env.MAGPIE_LAYERFS_PAGE_DIR
   // (a) no store at all: the service still serves the page, with no
   // projects, and builds no backend — nothing appears under the home
-  const portA = await freePort()
-  await LayerfsTools({ directory: mkTmp("magpie-config-") }, { pagePort: portA })
+  const { port: portA } = await startService()
   const a = await serviceData(`http://127.0.0.1:${portA}/`, (x) => Array.isArray(x.projects))
   expect(a.data.projects).toEqual([])
   expect(a.html).toContain('id="empty"')
@@ -822,16 +827,13 @@ test("0.10.2: the service answers with no store — the empty state, nothing wri
   expect((await serviceData(`http://127.0.0.1:${portA}/`, (x) => Array.isArray(x.projects))).data.projects).toEqual([])
   expect(existsSync(join(home, "store"))).toBe(false)
   writeFileSync(join(home, "projects", "not-a-project.txt"), "x")
-  const portB = await freePort()
-  await LayerfsTools({ directory: mkTmp("magpie-config-") }, { pagePort: portB })
+  const { port: portB } = await startService()
   expect((await serviceData(`http://127.0.0.1:${portB}/`, (x) => Array.isArray(x.projects))).data.projects).toEqual([])
   // (c) a real project: one instance provisions it, and a fresh instance
   // on the same home serves it from the factory call, no tool call needed
-  const portD = await freePort()
-  const { tool } = await LayerfsTools({ directory: mkTmp("magpie-config-") }, { pagePort: portD })
+  const { port: portD, value: { tool } } = await startService()
   await tool.provision.execute({ project: "website", source: fixture() }, { agent: "test", abort: AbortSignal.timeout(5000) })
-  const portE = await freePort()
-  await LayerfsTools({ directory: mkTmp("magpie-config-") }, { pagePort: portE })
+  const { port: portE } = await startService()
   const { data } = await serviceData(`http://127.0.0.1:${portE}/`, (x) => !!x.projects.find((p) => p.name === "website"))
   expect(data.projects.at(-1).name).toBe("website")
   // and the service that started with no store serves the new project
