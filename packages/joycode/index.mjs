@@ -530,7 +530,8 @@ function normalizeAnthropicSse(source) {
     }
 
     if (body.startsWith('data: event: ')) {
-      if (heldEvent) controller.enqueue(encoder.encode(heldEvent.text + heldEvent.ending))
+      // A name another name replaced never got its data: it is left out instead of
+      // reaching the client as a bare event line.
       heldEvent = { text: `event: ${body.slice('data: event: '.length)}`, ending }
       return
     }
@@ -563,7 +564,8 @@ function normalizeAnthropicSse(source) {
     flush(controller) {
       pending += decoder.decode()
       if (pending) processLine(pending, controller)
-      if (heldEvent) controller.enqueue(encoder.encode(heldEvent.text + heldEvent.ending))
+      // A wrapped name whose data never arrived names nothing: it is left out instead
+      // of reaching the client as a bare event line.
     },
   }))
 }
@@ -588,6 +590,9 @@ function normalizeResponsesSse(source) {
   let lastLineEnding = '\n'
 
   const nonEmpty = value => typeof value === 'string' && value.length > 0
+  // The event types that end a response. Only a payload that says so counts.
+  const isTerminalType = value => value === 'response.completed' || value === 'response.incomplete'
+    || value === 'response.failed' || value === 'error'
   const nonZeroCode = code => {
     if (typeof code === 'number') return code !== 0
     if (typeof code === 'string') {
@@ -663,6 +668,8 @@ function normalizeResponsesSse(source) {
     if (data.length) {
       try { payload = JSON.parse(data.join('\n')) } catch {}
     }
+    // The type the payload itself carries. An event name cannot stand in for it.
+    const payloadType = typeof payload?.type === 'string' ? payload.type : ''
 
     // A frame not ended by a blank line is where the stream was cut. SSE only hands a
     // client a frame at its blank line, so it is left out and the error flush appends
@@ -686,7 +693,13 @@ function normalizeResponsesSse(source) {
     }
 
     // A name on its own says nothing about the response: only data can end it.
-    const type = payload?.type || (data.length ? eventName : '')
+    const type = payloadType || (data.length ? eventName : '')
+
+    // A terminal event name whose payload did not parse, or did not carry a type of its
+    // own, cannot finish the response: the frame is left out and the flush ends the
+    // stream with the error.
+    if (!payloadType && isTerminalType(type)) return
+
     if (type === 'response.completed') {
       const output = payload?.response?.output ?? payload?.output
       if (!sawOutput && !hasValidOutput(output)) {
@@ -703,7 +716,8 @@ function normalizeResponsesSse(source) {
     }
 
     observeOutput(payload)
-    if (type === 'response.completed' || type === 'response.incomplete' || type === 'response.failed' || type === 'error') {
+    // Only a payload that parsed ends the response.
+    if (isTerminalType(payloadType)) {
       terminalSeen = true
     }
     controller.enqueue(encoder.encode(lines.map(entry => entry.text).join('')))
