@@ -35,6 +35,7 @@ afterEach(() => {
   delete process.env.RACCOON_MAIN_SITE_URL
   delete process.env.RACCOON_BOX_AGENT_CONFIG_DIR
   delete process.env.RACCOON_TOP_BALANCE_FILE
+  delete process.env.RACCOON_DEVICE_ID
   if (topDir) rmSync(topDir, { recursive: true, force: true })
   topDir = null
   _internal.topBalance.clear()
@@ -1330,9 +1331,10 @@ test("vendorSaid masks echoed credentials in JSON failure messages on refresh an
   server = null
 })
 
-test("a chat goes with the desktop client's headers, not the agent's (plugins#2290)", async () => {
+test("a task chat goes with the desktop client's headers and identity, not the agent's (plugins#2290)", async () => {
   const tok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
   let seen = null
+  process.env.RACCOON_DEVICE_ID = "test-device-id-0001"
   startServer({
     "POST /api/web/llm/v2/chat/completions": (req) => {
       seen = Object.fromEntries(req.headers.entries())
@@ -1346,6 +1348,7 @@ test("a chat goes with the desktop client's headers, not the agent's (plugins#22
     refresh: "",
     expires: Date.now() + 3600_000,
     accountId: "Mason",
+    office_identity: "org-test-seat",
   }))
   // what an agent's request reaches the plugin with: its own User-Agent and
   // SDK headers, and the AI SDK's placeholder key
@@ -1375,8 +1378,36 @@ test("a chat goes with the desktop client's headers, not the agent's (plugins#22
   expect(seen.authorization).toBe(`Bearer ${tok}`)
   expect(seen["x-api-key"]).toBeUndefined()
   expect(seen["anthropic-beta"]).toBeUndefined()
-  expect(seen["x-raccoon-call-kind"]).toBe("session_turn")
+  expect(seen["x-client-device-id"]).toBe("test-device-id-0001")
+  expect(seen["x-org-code"]).toBe("org-test-seat")
+  expect(seen["x-raccoon-title"]).toBe("Box-Agent")
+  expect(seen["x-raccoon-call-kind"]).toBeUndefined()
   expect(seen["x-raccoon-session-id"]).toMatch(/^[0-9a-f-]{36}$/)
+})
+
+test("the task device id comes from the desktop identity file, with an explicit override", () => {
+  const dir = mkdtempSync(join(tmpdir(), "raccoon-device-"))
+  try {
+    const profile = join(dir, "office-raccoon")
+    mkdirSync(profile, { recursive: true })
+    writeFileSync(
+      join(profile, "desktop-device-identity.json"),
+      JSON.stringify({ schemaVersion: 1, clientDeviceId: "desktop-device-id-0001", createdAt: "2026-01-01T00:00:00Z" }),
+    )
+    const installed = { home: dir, platform: "win32", env: { APPDATA: dir } }
+    expect(_internal.desktopDeviceId(installed)).toBe("desktop-device-id-0001")
+    expect(_internal.desktopDeviceId({ ...installed, env: { ...installed.env, RACCOON_DEVICE_ID: "host-device-id-0001" } })).toBe(
+      "host-device-id-0001",
+    )
+    expect(_internal.desktopDeviceId({ home: dir, platform: "win32", env: { APPDATA: join(dir, "missing") } })).toBe("")
+    writeFileSync(join(profile, "desktop-device-identity.json"), JSON.stringify({ clientDeviceId: "bad device id" }))
+    expect(_internal.desktopDeviceId(installed)).toBe("")
+    expect(_internal.raccoonOrgCode({ office_identity: "personal" })).toBe("")
+    expect(_internal.raccoonOrgCode({})).toBe("")
+    expect(_internal.raccoonOrgCode({ office_identity: "org-test-seat" })).toBe("org-test-seat")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test("the client's platform and system names are the desktop app's", () => {
@@ -1407,6 +1438,7 @@ test("loader names the conversation and turn as the desktop client does", async 
         session: req.headers.get("x-raccoon-session-id"),
         turn: req.headers.get("x-raccoon-turn-id"),
         kind: req.headers.get("x-raccoon-call-kind"),
+        title: req.headers.get("x-raccoon-title"),
         private: req.headers.get("x-magpie-raccoon-session"),
       })
       return Response.json({ id: "1", choices: [{ message: { content: "ok" } }] })
@@ -1456,7 +1488,8 @@ test("loader names the conversation and turn as the desktop client does", async 
   await send(next)
 
   expect(seen[0].session).toBe("sess-1")
-  expect(seen[0].kind).toBe("session_turn")
+  expect(seen[0].kind).toBe(null)
+  expect(seen[0].title).toBe("Box-Agent")
   expect(seen[0].private).toBe(null)
   expect(seen[0].turn).toMatch(/-turn-\d+$/)
   expect(seen[1].turn).toBe(seen[0].turn)
