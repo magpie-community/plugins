@@ -8,6 +8,7 @@
     const s = document.createElement("span")
     s.className = "mark"
     s.style.width = s.style.height = size + "px"
+    if (brand.dsLook) { s.classList.add("letter"); s.style.background = brand.dsLook.color || brand.color; if (brand.dsLook.clip) s.style.clipPath = brand.dsLook.clip; return s }
     if (brand.icon) {
       const img = document.createElement("img")
       img.src = "icons/" + brand.icon

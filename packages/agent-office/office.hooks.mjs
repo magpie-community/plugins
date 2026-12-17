@@ -140,7 +140,9 @@ export function snapshot(now = Date.now()) {
       sessions.push({ ...g, source: "gateway" })
     }
   }
-  return { v: 2, written: now, text, dropped: tracked ? tracked.dropped : 0, sessions }
+  const avatar = options.avatarEnabled === true && options.avatarMap && typeof options.avatarMap === "object" && !Array.isArray(options.avatarMap)
+    ? { enabled: true, map: options.avatarMap } : null
+  return { v: 2, written: now, text, dropped: tracked ? tracked.dropped : 0, sessions, avatar }
 }
 
 export function write(now = Date.now(), read = false) {
