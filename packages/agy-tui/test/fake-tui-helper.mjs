@@ -679,7 +679,15 @@ rl.on("line", (line) => {
             finish()
             return
           }
-          out({ screen: `> ${prompt}\n${text}\n${spinner[frame++ % spinner.length]} Generating...\n  ${BUSY}` })
+          let labels = [process.env.FAKE_TUI_SPIN_TEXT || "Generating..."]
+          if (process.env.FAKE_TUI_SPIN_TEXTS) {
+            try {
+              const parsed = JSON.parse(process.env.FAKE_TUI_SPIN_TEXTS)
+              if (Array.isArray(parsed) && parsed.length) labels = parsed
+            } catch {}
+          }
+          const idx = frame++
+          out({ screen: `> ${prompt}\n${text}\n${spinner[idx % spinner.length]} ${labels[idx % labels.length]}\n  ${BUSY}` })
           setTimeout(draw, 100)
         }
         return draw()

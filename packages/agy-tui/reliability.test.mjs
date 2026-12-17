@@ -3,8 +3,12 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import {
+  DEFAULT_SLASH_COMMANDS,
+  defuseSlashCommands,
   handle,
   noticeFailure,
+  restoreSlashCommands,
+  retryingDraw,
   screenTail,
   settled,
   textCalls,
@@ -26,6 +30,74 @@ async function readStream(res) {
   }
   return { events, raw: text }
 }
+
+describe("slash command defusal and retry-redraw detection", () => {
+  test("defuseSlashCommands shields built-in commands with U+2060 without touching paths, punctuation, or case variants", () => {
+    expect(DEFAULT_SLASH_COMMANDS).toContain("goal")
+    expect(DEFAULT_SLASH_COMMANDS).toContain("learn")
+    expect(DEFAULT_SLASH_COMMANDS).toContain("plan")
+    const raw = "/goal\nhello /plan and /learn\nkeep /goal. /goal/x /Goal `/goal` /path/to/learn https://a/goal"
+    const defused = defuseSlashCommands(raw)
+    expect(defused).toBe("/\u2060goal\nhello /\u2060plan and /\u2060learn\nkeep /goal. /goal/x /Goal `/goal` /path/to/learn https://a/goal")
+    expect(defuseSlashCommands(defused)).toBe(defused)
+    expect(restoreSlashCommands({ cmd: "/\u2060goal", list: ["a /\u2060plan b"], keep: "/\u2060other" })).toEqual({
+      cmd: "/goal",
+      list: ["a /plan b"],
+      keep: "/\u2060other",
+    })
+  })
+
+  test("retryingDraw detects active retry countdown spinners and ignores normal progress or quoted text", () => {
+    const retrying = [
+      "some prompt text",
+      "⣯ Model unavailable (attempt 4/9), retrying in 17s...",
+      "└ Tip: Use /btw to ask a question without breaking context.",
+      "────────────────────────────────────────────────",
+      ">",
+      "────────────────────────────────────────────────",
+      "  esc to cancel",
+    ].join("\n")
+    expect(retryingDraw(retrying)).toBe(true)
+
+    const goCompoundDuration = [
+      "⣯ Model unavailable (attempt 8/9), retrying in 1m4s...",
+      "└ Tip: Use /btw to ask a question",
+      "  without breaking context.",
+      "▸ steered message",
+      "  second line",
+      "⎿  Sending to agent...",
+      "Press up to edit queued messages",
+      "────────────────────────────────────────────────",
+      ">",
+      "────────────────────────────────────────────────",
+      "  esc to cancel",
+    ].join("\n")
+    expect(retryingDraw(goCompoundDuration)).toBe(true)
+
+    const wrapped = [
+      "⣯ Model unavailable (attempt 3/9),",
+      "  retrying in 1m30s...",
+      "────────────────────────────────────────────────",
+      ">",
+      "────────────────────────────────────────────────",
+      "  esc to cancel",
+    ].join("\n")
+    expect(retryingDraw(wrapped)).toBe(true)
+
+    const quotedThenWorking = [
+      "User quoted: ⣯ Model unavailable (attempt 4/9), retrying in 17s...",
+      "⣾ Generating...",
+      "────────────────────────────────────────────────",
+      ">",
+      "────────────────────────────────────────────────",
+      "  esc to cancel",
+    ].join("\n")
+    expect(retryingDraw(quotedThenWorking)).toBe(false)
+
+    const normal = "⣾ Thinking (42s)...\n  esc to cancel"
+    expect(retryingDraw(normal)).toBe(false)
+  })
+})
 
 describe("toolSummary and agy-stripped arguments", () => {
   test("mcpToolsOf normalizes uppercase Gemini schema types and preserves toolSummary when declared in required", () => {
@@ -470,6 +542,68 @@ describe.skipIf(isWin)("end-to-end reliability against fake-tui-helper", () => {
       const errEv = parsed.find((e) => e.error)
       expect(errEv?.error?.status).toBe(504)
       expect(errEv?.error?.message).toMatch(/no (stream )?progress in 1s/)
+    })
+    // agy stuck retrying ("Model unavailable (attempt 3/9), retrying in 1m4s..."),
+    // even when alternating brief "Working..." frames between retry attempts:
+    // once retrying is seen in a step, drawnAt stays latched until real progress
+    // arrives and the turn is still cut at streamIdleTimeout
+    await withOverrides({
+      FAKE_TUI_STREAM: JSON.stringify(["part 1 "]),
+      FAKE_TUI_SPIN_MS: "20000",
+      FAKE_TUI_SPIN_TEXTS: JSON.stringify([
+        "Model unavailable (attempt 3/9), retrying in 1m4s...",
+        "Working...",
+      ]),
+      AGY_TUI_STREAM_IDLE_TIMEOUT_MS: "1200",
+      AGY_TUI_IDLE_TIMEOUT_MS: "1200",
+      AGY_TUI_TURN_TIMEOUT_MS: "20000",
+    }, async () => {
+      const t0 = Date.now()
+      const res = await post({ stream: true, messages: [{ role: "user", content: "stream then stuck retrying" }] })
+      const { events } = await readStream(res)
+      const elapsed = Date.now() - t0
+      expect(elapsed).toBeLessThan(15_000)
+      const parsed = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e))
+      const errEv = parsed.find((e) => e.error)
+      expect(errEv?.error?.status).toBe(504)
+      expect(errEv?.error?.message).toMatch(/no (stream )?progress in 1s/)
+    })
+  }, 30_000)
+
+  test("slash commands in user prompts are defused with U+2060 before pasting and restored in tool-call arguments", async () => {
+    const prompt = "finish the task\n/goal\nuse /plan and /learn ; keep /path/to/goal and /goal. untouched"
+    await withOverrides({
+      FAKE_TUI_CALL: JSON.stringify({
+        name: "write_note",
+        arguments: { text: `run /\u2060goal then /\u2060plan`, nested: [`/\u2060learn`] },
+      }),
+    }, async () => {
+      const res = await post({
+        messages: [{ role: "user", content: prompt }],
+        tools: [{
+          type: "function",
+          function: {
+            name: "write_note",
+            description: "Write a note",
+            parameters: { type: "object", properties: { text: { type: "string" } } },
+          },
+        }],
+      })
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      const rec = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+      expect(rec.prompt).toContain("/\u2060goal")
+      expect(rec.prompt).toContain("/\u2060plan")
+      expect(rec.prompt).toContain("/\u2060learn")
+      expect(rec.prompt).toContain("/path/to/goal")
+      expect(rec.prompt).toContain("/goal.")
+      expect(rec.prompt).not.toMatch(/(?:^|\s)\/(?:goal|plan|learn)(?=$|\s)/)
+      const tc = body.choices?.[0]?.message?.tool_calls?.[0]
+      expect(tc?.function?.name).toBe("write_note")
+      expect(JSON.parse(tc.function.arguments)).toEqual({
+        text: "run /goal then /plan",
+        nested: ["/learn"],
+      })
     })
   }, 30_000)
 

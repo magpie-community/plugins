@@ -1509,6 +1509,132 @@ function promptHasInput(screen) {
   return lines.slice(prev + 1, last).some((l) => /^>\s*\S/.test(l.trim()))
 }
 
+// Mirrored from packages/agy-cli/cloak.mjs (each plugin package publishes
+// standalone). agy hydrates slash commands in every prompt it is handed: split
+// at Go's unicode.IsSpace, a word that is "/" plus a built-in command name
+// expands that command into the turn (e.g. a client prompt mentioning "/goal"
+// or "/learn" triggers agy's own /goal or /learn inside the TUI, as agy-cli
+// saw in plugins#1294). Putting a word joiner (U+2060) after "/" makes it
+// another word so agy finds no command while the model reads the same text;
+// restoreSlashCommands strips the joiner back out of tool-call arguments.
+// Unlike agy-cli (which also merges session available_commands_update lists),
+// agy-tui defuses the built-in DEFAULT_SLASH_COMMANDS list only.
+export const DEFAULT_SLASH_COMMANDS = [
+  "goal", "compact", "schedule", "browser", "plan", "grill-me", "teamwork", "learn", "boost",
+  "agy-customizations", "antigravity-guide", "run-workflow", "swarm",
+]
+
+const SLASH_SPACE = "[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+const SLASH_SPACE_RE = new RegExp(SLASH_SPACE)
+const SLASH_JOINER = "\u2060"
+const slashReCache = new Map()
+
+function slashCommandRe(commands) {
+  const names = [...new Set(Array.from(commands || [], (c) => (typeof c === "string" ? c : "")).filter((c) => c && !SLASH_SPACE_RE.test(c)))]
+    .sort((a, b) => b.length - a.length)
+  if (!names.length) return null
+  const key = names.join("\0")
+  let re = slashReCache.get(key)
+  if (!re) {
+    const alt = names.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
+    re = {
+      defuse: new RegExp(`(^|${SLASH_SPACE})\\/(${alt})(?=$|${SLASH_SPACE})`, "g"),
+      restore: new RegExp(`(^|${SLASH_SPACE})\\/${SLASH_JOINER}(${alt})(?=$|${SLASH_SPACE})`, "g"),
+    }
+    if (slashReCache.size > 64) slashReCache.clear()
+    slashReCache.set(key, re)
+  }
+  return re
+}
+
+export function defuseSlashCommands(text, commands = DEFAULT_SLASH_COMMANDS) {
+  if (typeof text !== "string" || !text.includes("/")) return text
+  const re = slashCommandRe(commands)?.defuse
+  if (!re) return text
+  re.lastIndex = 0
+  return text.replace(re, `$1/${SLASH_JOINER}$2`)
+}
+
+export function restoreSlashCommands(value, commands = DEFAULT_SLASH_COMMANDS) {
+  const re = slashCommandRe(commands)?.restore
+  if (!re) return value
+  const walk = (v) => {
+    if (typeof v === "string") {
+      if (!v.includes(SLASH_JOINER)) return v
+      re.lastIndex = 0
+      return v.replace(re, "$1/$2")
+    }
+    if (Array.isArray(v)) {
+      let changed = false
+      const out = v.map((item) => {
+        const next = walk(item)
+        if (next !== item) changed = true
+        return next
+      })
+      return changed ? out : v
+    }
+    if (v && typeof v === "object") {
+      let out = null
+      for (const [k, item] of Object.entries(v)) {
+        const next = walk(item)
+        if (next !== item) (out ??= { ...v })[k] = next
+      }
+      return out ?? v
+    }
+    return v
+  }
+  return walk(value)
+}
+
+const SPINNER_PREFIX = /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷]\s/
+const RETRYING_SPINNER = /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷]\s+.*\bretrying in (?:\d+(?:\.\d+)?(?:h|ms|m|s|µs|us|ns))+/i
+
+// retryingDraw is whether agy's active status area right above the prompt box
+// is drawing an upstream retry countdown (e.g. "⣯ Model unavailable (attempt
+// 4/9), retrying in 17s..." or "retrying in 1m4s..."). Its spinner and ticking
+// countdown redraw the screen continuously while BUSY stays on the footer,
+// which must not advance drawnAt as model progress and defeat streamIdleTimeout().
+export function retryingDraw(screen) {
+  const lines = String(screen ?? "").split("\n")
+  let end = lines.length
+  let rules = 0
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (/^[─━]{4,}/.test(lines[i].trim())) {
+      end = i
+      if (++rules === 2) break
+    }
+  }
+  if (rules < 2) {
+    const busyAt = lines.findLastIndex((l) => l.includes(BUSY))
+    if (busyAt >= 0) end = busyAt
+  }
+  let pending = []
+  let scanned = 0
+  for (let i = end - 1; i >= 0 && scanned < 16; i--) {
+    const raw = lines[i]
+    const t = raw.trim()
+    if (!t) {
+      if (pending.length) break
+      continue
+    }
+    scanned++
+    if (/^└\s*Tip:/i.test(t) || t === "Press up to edit queued messages" || /^⎿\s+Sending to agent\.\.\.$/.test(t) || t.startsWith("▸ ")) {
+      pending = []
+      continue
+    }
+    if (SPINNER_PREFIX.test(t)) {
+      const status = pending.length ? `${t} ${pending.join(" ")}` : t
+      return RETRYING_SPINNER.test(status)
+    }
+    if (/^\s{2,}/.test(raw) && pending.length < 4) {
+      pending.unshift(t)
+      continue
+    }
+    return false
+  }
+  return false
+}
+
 // ---- one turn in agy's TUI
 
 const claimed = new Set()
@@ -2557,6 +2683,10 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   // step that writes a large tool call, or thinks long, has nothing in
   // agy's store until it is whole (plugins#2611).
   let drawnAt = 0
+  // latched once this step shows an upstream retry countdown so brief frames
+  // between retry attempts cannot keep advancing drawnAt until real progress
+  // arrives (onProgress / replyAll / turn end)
+  let retryingScreen = false
   let eligibilitySince = 0
   let ended = null
   let errorLine = ""
@@ -2722,8 +2852,17 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         if (o.screen !== screen) {
           screen = o.screen
           // agy at work redraws (its spinner, its "Working…", its thinking
-          // timer): that drawing is the turn's last progress (plugins#2611)
-          if (screen.includes(BUSY)) drawnAt = Date.now()
+          // timer): that drawing is the turn's last progress (plugins#2611).
+          // Upstream retry countdown redraws ("Model unavailable (attempt X/Y),
+          // retrying in Ns...") are not model progress; once seen in a step,
+          // latch retryingScreen until real progress arrives so frames between
+          // retries cannot keep pushing the stream idle deadline to turnTimeout.
+          if (screen.includes(BUSY)) {
+            if (retryingDraw(screen)) retryingScreen = true
+            else if (!retryingScreen) drawnAt = Date.now()
+          } else {
+            retryingScreen = false
+          }
         }
         // since when agy's eligibility notice has been drawn (ineligible)
         if (!screen.includes(ELIGIBILITY_MARK)) eligibilitySince = 0
@@ -2942,7 +3081,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       await pick("question", from, (c) => c.n === choice.n)
       if (!/^Write-in/.test(choice.text)) continue
       await waitFor("question", () => /Your answer:/.test(screen), KEY_MS, true)
-      for (const paste of textPastes(answers[i - 1], ws)) send({ write: paste })
+      for (const paste of textPastes(defuseSlashCommands(answers[i - 1]), ws)) send({ write: paste })
       await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
       send({ write: "\r" })
     }
@@ -3091,6 +3230,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         }
       }
       if (!answering) {
+        prompt = defuseSlashCommands(prompt)
         for (const paste of textPastes(prompt, ws)) send({ write: paste })
         await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
         send({ write: "\r" })
@@ -3112,11 +3252,13 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     let until = Date.now() + turnTimeout()
     let progressAt = Date.now()
     let stepStreamed = false
+    retryingScreen = false
     let lastTranscript = ""
     let liveStat = ""
     let liveReadAt = 0
     onProgress = (streamed) => {
       progressAt = Date.now()
+      retryingScreen = false
       if (streamed) stepStreamed = true
     }
     const liveSig = (id) => {
@@ -3170,6 +3312,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           if (next) args = next
         }
       }
+      args = restoreSlashCommands(args)
       return { ...call, name, arguments: args }
     }
     const toolStop = async (first, parallel) => {
@@ -3244,6 +3387,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         if (!replies.every(({ id }) => pending.has(id))) return false
         until = Date.now() + turnTimeout()
         progressAt = Date.now()
+        retryingScreen = false
         stepStreamed = false
         liveStat = ""
         liveReadAt = 0
@@ -3307,7 +3451,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
                 await waitFor("attachment", () => attached(screen) >= sent, attachTimeout())
               }
             }
-            const safe = pieces[i].includes("\x1b[201~") ? pieces[i].replaceAll("\x1b[201~", "") : pieces[i]
+            const safe = defuseSlashCommands(pieces[i].includes("\x1b[201~") ? pieces[i].replaceAll("\x1b[201~", "") : pieces[i])
             for (const paste of textPastes(safe, ws)) send({ write: paste })
             await waitFor("paste rendered", () => promptHasInput(screen) || !ids.every((id) => pending.has(id)), KEY_MS).catch((error) => {
               if (error?.status !== 504) throw error
@@ -5254,7 +5398,7 @@ function jsonError(status, message, headers = {}, type = "agy_tui_error") {
   })
 }
 
-const toolCallOf = (call, index) => ({ ...(index === undefined ? {} : { index }), id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments ?? {}) } })
+const toolCallOf = (call, index) => ({ ...(index === undefined ? {} : { index }), id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(restoreSlashCommands(call.arguments ?? {})) } })
 
 // since is what of text is new to this response: past what the turn's
 // earlier responses had (`had`, the text's by default), without the break
