@@ -5021,6 +5021,28 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
 const OA_NO_PACKAGE_CODE = "OfficeAce.11020604"
 
 /**
+ * The 总积分 display when the account has nothing left, else `null`.
+ *
+ * A spent account is refused by MaaS with the same `401 APIG.1009` an invalid
+ * Basic pair gets (#1329), so this is what tells the two apart. Only a usage
+ * read that succeeds and proves zero counts: a failed read returns `null`, and
+ * the caller keeps the 401.
+ */
+async function officeAceSpentCredits(cred, fetcher = fetch) {
+  let usage
+  try {
+    usage = await fetchOfficeAceUsage(cred, fetcher)
+  } catch {
+    return null
+  }
+  const total = (Array.isArray(usage?.windows) ? usage.windows : []).find((w) => w?.name === OA_TOTAL_WINDOW)
+  if (!total) return null
+  const display = typeof total.display === "string" ? total.display : ""
+  if (total.used >= 100 || /^0(?:\.0+)?\s*\//.test(display)) return display
+  return null
+}
+
+/**
  * What a user with no package does about it. The plugin never opens the trial
  * itself: OfficeAce's own client opens it only when the user presses its
  * free-plan button on the plan page (the trial's start time is that press, not
@@ -5162,6 +5184,25 @@ async function officeAceChatFetch({ input, init, credential, renew, fetcher = fe
       said = await retry.text().catch(() => "")
     } else {
       renewal = "unchanged"
+    }
+  }
+
+  // A 401/403 whose Basic pair survived the renewal is OfficeAce's
+  // `APIG.1009` — and an account with 0 credits gets exactly that, not a dead
+  // sign-in (#1329). A proven zero balance becomes a 429 (a quota failure the
+  // host fails over on) so sessions are not killed; anything else stays 401.
+  if ((status === 401 || status === 403) && isOfficeAceBasicRejection(status, said) && renewal !== "changed") {
+    const spent = await officeAceSpentCredits(credential, fetcher)
+    if (spent !== null) {
+      return Response.json(
+        {
+          error: {
+            type: "quota_exhausted",
+            message: `OfficeAce 积分已用尽（${spent}），每日签到或充值后恢复`,
+          },
+        },
+        { status: 429 },
+      )
     }
   }
 
