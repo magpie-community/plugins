@@ -73,6 +73,45 @@ The Pro state and the disabled flag are stored only in
 `~/.config/magpie/page-agswitch-tags.json` (`XDG_CONFIG_HOME` when set), keyed
 by email. Usage results are kept in memory until the plugin service restarts.
 
+## 额度自动切换
+
+The row under the account line is the automatic hand-off. It is on by default;
+the button turns it off.
+
+What it reacts to is what the desktop app itself recorded, never a quota query: a
+`SYSTEM_MESSAGE` or `ERROR_MESSAGE` in the app's own conversation transcript
+(`~/.gemini/antigravity/brain/<conversation>/.system_generated/logs/transcript.jsonl`)
+whose text is a `RESOURCE_EXHAUSTED` / `code 429` refusal. Everything that only
+looks like one — `503 No capacity available`, an unexpected EOF, a TLS timeout, a
+reset connection — is left alone. Reading the quota instead would answer "how
+much is left", which is not the same question as "did the app just get refused".
+
+A refusal is acted on only when all of this holds:
+
+- the running app answers `GetUserStatus` right now, and the account it reports is
+  the same one it has reported continuously since before the refusal was written;
+- the refusal is newer than the moment this run first saw that account, so text
+  already sitting in a transcript (another account's, an earlier session's) can
+  never be the reason to move;
+- that account has not already been handled in the last 30 minutes.
+
+Then it waits a random moment between 20 and 250 seconds — inside five minutes —
+and hands the desktop to the **next** account in the list marked **付费 Pro** and
+not marked **已禁用**. Accounts that failed inside the last 30 minutes are skipped
+as targets.
+
+Just before switching it checks again: the account still has to be the one that
+failed (a manual switch during the wait cancels it), and the target still has to
+be 付费 Pro and not 已禁用. Only one switch is ever pending — a second refusal
+while one waits is ignored — and a failed switch is reported once and never
+retried on another account. With no eligible account it says so and does nothing.
+
+The row shows the account being watched, the pending switch with its countdown,
+and the last trigger. State lives in
+`~/.config/magpie/page-agswitch-auto.json` (`XDG_CONFIG_HOME` when set) with a
+lock file beside it so two plugin hosts cannot both switch.
+`AGSWITCH_BRAIN_ROOT` overrides where transcripts are read from.
+
 ## Requirements
 
 - Windows 10/11.
@@ -188,6 +227,8 @@ server/agy.mjs     finding, starting and stopping the agy CLI
 server/usage.mjs   the quota read: command choice, isolation, refusal wording
 server/screenshot.ps1  the 截图 button: window picture into Downloads
 server/browsers.ps1   which browser opens https, and switching it
+server/watch.mjs       reads quota refusals out of the app's own transcripts
+server/auto.mjs        waits, picks the next 付费 Pro account, switches once
 web/index.html     account list and in-page confirmation
 page/              magpie-hosted launcher (sandboxed frame)
 server/switch.ps1  credential swap, app restart and verification
@@ -200,9 +241,15 @@ No build step and no runtime dependencies.
 
 ```powershell
 node test/selftest.mjs                                        # parsing, refusals, version gate
+node test/auto.mjs                                            # the quota watcher's guards
 powershell -NoProfile -ExecutionPolicy Bypass -File test\consent.ps1   # app_storage rewrite
 node test/smoke.mjs [email]                                   # live service, real agy probe
 ```
+
+`test/auto.mjs` drives the watcher against temporary transcripts and a fake clock:
+one refusal schedules exactly one switch, a refusal older than the running account
+is ignored, a missing answer or a changed account cancels, and a failed switch is
+reported instead of walking on to another account.
 
 `smoke.mjs` starts the service on port 3499, so it does not disturb a running
 magpie. It reads a real account's quota; pass an email to choose which. They use
