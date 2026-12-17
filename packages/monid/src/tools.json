@@ -1,0 +1,3572 @@
+[
+  {
+    "name": "monid_discover",
+    "description": "Search for data endpoints. Use this every time you need external data — better tools often exist. Free. Short queries work best (e.g. 'twitter posts', 'find person', 'company email').",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "e.g. 'twitter posts', 'find person', 'company email'"
+        },
+        "limit": {
+          "default": 5,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "minScore": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "includeUnavailable": {
+          "default": false,
+          "type": "boolean"
+        },
+        "supportsX402": {
+          "type": "boolean"
+        },
+        "x402Network": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "readonly": {
+          "type": "boolean"
+        },
+        "effects": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "creates",
+              "updates",
+              "deletes"
+            ]
+          }
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "free",
+              "promotion",
+              "no-markup"
+            ]
+          }
+        },
+        "excludeTags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "free",
+              "promotion",
+              "no-markup"
+            ]
+          }
+        }
+      },
+      "required": [
+        "query"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "results": {
+          "description": "Candidate endpoints for the query, best match first."
+        },
+        "query": {
+          "description": "The query that was searched."
+        },
+        "count": {
+          "description": "Number of results returned."
+        },
+        "hints": {
+          "description": "Next steps, keyed by what they do."
+        }
+      },
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_inspect",
+    "description": "Get endpoint input schema, pricing, and docs. Free. Call this before every monid_run — endpoint schemas may change. The response's `input` field describes the endpoint's expected body, queryParams, and pathParams; populate the corresponding sub-fields of monid_run's `input` argument.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "provider",
+        "endpoint"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "description": "Provider slug to pass to monid_run."
+        },
+        "providerName": {
+          "description": "Provider display name."
+        },
+        "endpoint": {
+          "description": "Endpoint id to pass to monid_run."
+        },
+        "description": {
+          "description": "What the endpoint returns."
+        },
+        "summary": {
+          "description": "One-line summary."
+        },
+        "method": {
+          "description": "Upstream HTTP method."
+        },
+        "price": {
+          "description": "Price model and amount."
+        },
+        "docUrl": {
+          "description": "Provider documentation for this endpoint."
+        },
+        "notes": {
+          "description": "Usage notes."
+        },
+        "offer": {
+          "description": "A free tier or promotion of this endpoint, when one applies."
+        },
+        "alternatives": {
+          "description": "Other providers or offers for the same capability."
+        },
+        "tags": {
+          "description": "Endpoint tags."
+        },
+        "categories": {
+          "description": "Catalog categories."
+        },
+        "metrics": {
+          "description": "Measured reliability and speed."
+        },
+        "hints": {
+          "description": "Next steps, keyed by what they do."
+        },
+        "input": {
+          "description": "Input schema: body, queryParams and pathParams."
+        }
+      },
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_run",
+    "description": "Execute a data endpoint. Call monid_inspect first to get required parameters. If status is RUNNING, poll with monid_get_run every few seconds. Pass an optional `tag` (e.g. a customer or job id) to find the run later with monid_list_runs. If status is BLOCKED, a workspace control rejected the run: the body's `reason` says why (e.g. insufficient wallet balance) and `hints` say how to unblock — do NOT treat it as a dead end; surface the reason to the user and ask them to act (e.g. top up their Monid wallet), then run again. Pass `maxCost` (US dollars) to cap what this one run may cost: a run estimated above it is refused with errorCode MAX_COST_EXCEEDED and the estimate, before anything is charged or saved. If providerResponse.httpStatus is non-2xx the CALL succeeded but the provider refused: read providerResponse.error for the reason, fix the input or the resource, and retry. It is not a transport failure. Before switching from a free endpoint to a paid alternative, obtain spending permission or verify existing authorization covers its price. Never switch automatically. A LARGE output (`outputSizeBytes` above the inline limit) is returned as `output: { truncated, sizeBytes, text, offset, nextOutputOffset }` — raw JSON text, one slice; continue with monid_get_run and `outputOffset`, or ask it for `outputDelivery: \"link\"`.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "description": "Provider slug (from inspect's `provider`)."
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "Endpoint id (from inspect's `endpoint`)."
+        },
+        "maxCost": {
+          "description": "Maximum US dollars for this run's estimated cost. If the estimate is higher, the call fails with status 400 and errorCode MAX_COST_EXCEEDED. Metered and per-result endpoints are billed on actual usage and can end above it. At most 6 decimals. 0 allows only free runs.",
+          "type": "number",
+          "minimum": 0
+        },
+        "input": {
+          "type": "object",
+          "properties": {
+            "body": {
+              "description": "Request body fields.",
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "queryParams": {
+              "description": "URL query string parameters.",
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "pathParams": {
+              "description": "URL path placeholder substitutions (e.g. {id} in `/users/{id}`).",
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
+          "additionalProperties": false,
+          "description": "Composite endpoint input — body + URL query + URL path. All sub-fields optional."
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[\\x21-\\x22\\x24-\\x7E](?:[\\x20-\\x22\\x24-\\x7E]*[\\x21-\\x22\\x24-\\x7E])?$",
+          "description": "Optional label for grouping and finding runs later with `GET /v1/runs?tag=` (exact, case-sensitive match), e.g. your customer or job ID. 1-128 printable ASCII characters, no '#', no leading or trailing space. Set at creation; never editable."
+        },
+        "idempotencyKey": {
+          "description": "Optional. Pass the same key when you repeat this exact call (for example after a timeout) to get the same run back instead of starting, and paying for, a second one. The same key always returns that run, even if it failed: use a new key to try again, and for any new call. A key is remembered for 7 days; after that the same key starts a new run.",
+          "type": "string",
+          "pattern": "^[\\x20-\\x7E]{1,255}$"
+        }
+      },
+      "required": [
+        "provider",
+        "endpoint"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "runId": {
+          "description": "Run id (poll it with monid_get_run)."
+        },
+        "provider": {
+          "description": "Provider slug."
+        },
+        "endpoint": {
+          "description": "Endpoint id."
+        },
+        "tag": {
+          "description": "The caller's tag, if one was passed."
+        },
+        "status": {
+          "description": "Run status, UPPERCASE: READY, RUNNING, COMPLETED, FAILED, BLOCKED, TIMED_OUT or STOPPED."
+        },
+        "output": {
+          "description": "Provider output (COMPLETED runs)."
+        },
+        "providerResponse": {
+          "description": "Provider HTTP status and error, if the provider refused."
+        },
+        "price": {
+          "description": "Price model and amount."
+        },
+        "billing": {
+          "description": "What this run cost."
+        },
+        "resultCount": {
+          "description": "Number of results."
+        },
+        "billedUnits": {
+          "description": "Billed units, for per-result or metered endpoints."
+        },
+        "resources": {
+          "description": "Resources this run created."
+        },
+        "stopRequestedAt": {
+          "description": "When a stop was requested."
+        },
+        "createdAt": {
+          "description": "When the run was created."
+        },
+        "completedAt": {
+          "description": "When the run reached a terminal status."
+        },
+        "hints": {
+          "description": "Next steps, keyed by what they do."
+        },
+        "reason": {
+          "description": "Why a BLOCKED run was blocked."
+        },
+        "controls": {
+          "description": "The workspace controls that blocked the run."
+        }
+      },
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_get_run",
+    "description": "Get run status and output. Poll every few seconds until status is terminal (COMPLETED, FAILED, BLOCKED, TIMED_OUT, or STOPPED). Use this after monid_run returns status RUNNING. A BLOCKED run carries a `reason` (why a workspace control rejected it, e.g. insufficient wallet balance) and `hints` (how to unblock) — surface the reason to the user and ask them to act (e.g. top up their Monid wallet) instead of stopping silently. A LARGE output (`outputSizeBytes` above the inline limit) comes back one slice at a time: `output` is then `{ truncated, sizeBytes, text, offset, nextOutputOffset }` where `text` is raw JSON text to read; pass `outputOffset: nextOutputOffset` to continue, or `outputDelivery: \"link\"` for a signed download URL to the whole output.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "description": "Run ID returned from monid_run"
+        },
+        "outputOffset": {
+          "description": "For a large output: byte offset to continue reading from. Use the `nextOutputOffset` of the previous result. Omit to start.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "outputMaxBytes": {
+          "description": "For a large output: how many bytes of it to return in this call (server-capped; default 64 KiB).",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "outputDelivery": {
+          "description": "`link`: instead of the output, return a signed download URL to it (valid about an hour, no credential needed) — for clients that can fetch external URLs. Default `inline`: the output itself, whole when small, otherwise one slice at a time.",
+          "type": "string",
+          "enum": [
+            "inline",
+            "link"
+          ]
+        }
+      },
+      "required": [
+        "runId"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "caller": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "providerName": {
+          "type": "string"
+        },
+        "endpoint": {
+          "type": "string"
+        },
+        "tag": {
+          "type": "string"
+        },
+        "tenantId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "READY",
+            "RUNNING",
+            "STOPPING",
+            "COMPLETED",
+            "FAILED",
+            "BLOCKED",
+            "STOPPED",
+            "TIMED_OUT"
+          ],
+          "description": "Run lifecycle status. Always one of the UPPERCASE enum values (e.g. COMPLETED, never completed) — compare case-sensitively. In progress: READY (created, not started), RUNNING, STOPPING (a stop is being finalized; ends COMPLETED or STOPPED). Terminal: COMPLETED (the provider responded, with any HTTP status — read providerResponse.httpStatus; a user stop the provider could not confirm in time also ends COMPLETED, billed by elapsed time, with a synthetic httpStatus 200 and output.billingBasis \"ESTIMATED\"), FAILED (an infrastructure failure), BLOCKED (a workspace control such as a budget, run cap or the wallet balance refused the run; see `reason`), STOPPED (stopped on request), TIMED_OUT (the run exceeded its time budget)."
+        },
+        "stoppable": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string",
+          "description": "BLOCKED only: why the workspace control refused the run, written for the user (which limit and the amounts involved). A blocked run carries its cause here, not in an `error` field."
+        },
+        "controls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "input": {
+          "type": "object",
+          "properties": {
+            "body": {
+              "description": "Request body fields.",
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "queryParams": {
+              "description": "URL query string parameters.",
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "pathParams": {
+              "description": "URL path placeholder substitutions (e.g. {id} in `/users/{id}`).",
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
+          "additionalProperties": false,
+          "description": "Composite endpoint input — body + URL query + URL path. All sub-fields optional."
+        },
+        "output": {},
+        "outputSizeBytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "providerResponse": {
+          "type": "object",
+          "properties": {
+            "httpStatus": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "error": {}
+          },
+          "additionalProperties": false
+        },
+        "price": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "amount": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "number"
+                },
+                "currency": {
+                  "type": "string",
+                  "enum": [
+                    "USD"
+                  ]
+                }
+              },
+              "required": [
+                "value",
+                "currency"
+              ],
+              "additionalProperties": false
+            },
+            "flatFee": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "number"
+                },
+                "currency": {
+                  "type": "string",
+                  "enum": [
+                    "USD"
+                  ]
+                }
+              },
+              "required": [
+                "value",
+                "currency"
+              ],
+              "additionalProperties": false
+            },
+            "period": {
+              "type": "object",
+              "properties": {
+                "unit": {
+                  "type": "string",
+                  "enum": [
+                    "MINUTE",
+                    "DAY",
+                    "MONTH"
+                  ]
+                },
+                "count": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "unit",
+                "count"
+              ],
+              "additionalProperties": false
+            },
+            "per": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "unit": {
+                      "type": "string",
+                      "enum": [
+                        "MINUTE",
+                        "DAY",
+                        "MONTH"
+                      ]
+                    },
+                    "count": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "unit",
+                    "count"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            "unit": {
+              "type": "string",
+              "enum": [
+                "token",
+                "character",
+                "second",
+                "image",
+                "credit",
+                "result",
+                "gb-month",
+                "step",
+                "byte",
+                "url",
+                "page",
+                "cent"
+              ]
+            },
+            "default": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "PER_CALL"
+                    },
+                    "amount": {
+                      "type": "object",
+                      "properties": {
+                        "value": {
+                          "type": "number"
+                        },
+                        "currency": {
+                          "type": "string",
+                          "enum": [
+                            "USD"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "value",
+                        "currency"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "amount"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "PER_RESULT"
+                    },
+                    "amount": {
+                      "type": "object",
+                      "properties": {
+                        "value": {
+                          "type": "number"
+                        },
+                        "currency": {
+                          "type": "string",
+                          "enum": [
+                            "USD"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "value",
+                        "currency"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "flatFee": {
+                      "type": "object",
+                      "properties": {
+                        "value": {
+                          "type": "number"
+                        },
+                        "currency": {
+                          "type": "string",
+                          "enum": [
+                            "USD"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "value",
+                        "currency"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "amount"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "METERED"
+                    },
+                    "amount": {
+                      "type": "object",
+                      "properties": {
+                        "value": {
+                          "type": "number"
+                        },
+                        "currency": {
+                          "type": "string",
+                          "enum": [
+                            "USD"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "value",
+                        "currency"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "per": {
+                      "type": "object",
+                      "properties": {
+                        "unit": {
+                          "type": "string",
+                          "enum": [
+                            "MINUTE",
+                            "DAY",
+                            "MONTH"
+                          ]
+                        },
+                        "count": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "unit",
+                        "count"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "amount",
+                    "per"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "PER_UNIT"
+                    },
+                    "amount": {
+                      "type": "object",
+                      "properties": {
+                        "value": {
+                          "type": "number"
+                        },
+                        "currency": {
+                          "type": "string",
+                          "enum": [
+                            "USD"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "value",
+                        "currency"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "per": {
+                      "type": "number"
+                    },
+                    "unit": {
+                      "type": "string",
+                      "enum": [
+                        "token",
+                        "character",
+                        "second",
+                        "image",
+                        "credit",
+                        "result",
+                        "gb-month",
+                        "step",
+                        "byte",
+                        "url",
+                        "page",
+                        "cent"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "amount",
+                    "per",
+                    "unit"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "selectors": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "key": {
+                    "type": "string"
+                  },
+                  "in": {
+                    "type": "string",
+                    "enum": [
+                      "body",
+                      "queryParam",
+                      "pathParam",
+                      "output"
+                    ]
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "default": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "boolean"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "label",
+                  "key",
+                  "in"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "variants": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "when": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "boolean"
+                        }
+                      ]
+                    }
+                  },
+                  "price": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "PER_CALL"
+                          },
+                          "amount": {
+                            "type": "object",
+                            "properties": {
+                              "value": {
+                                "type": "number"
+                              },
+                              "currency": {
+                                "type": "string",
+                                "enum": [
+                                  "USD"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value",
+                              "currency"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "amount"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "PER_RESULT"
+                          },
+                          "amount": {
+                            "type": "object",
+                            "properties": {
+                              "value": {
+                                "type": "number"
+                              },
+                              "currency": {
+                                "type": "string",
+                                "enum": [
+                                  "USD"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value",
+                              "currency"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "flatFee": {
+                            "type": "object",
+                            "properties": {
+                              "value": {
+                                "type": "number"
+                              },
+                              "currency": {
+                                "type": "string",
+                                "enum": [
+                                  "USD"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value",
+                              "currency"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "amount"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "METERED"
+                          },
+                          "amount": {
+                            "type": "object",
+                            "properties": {
+                              "value": {
+                                "type": "number"
+                              },
+                              "currency": {
+                                "type": "string",
+                                "enum": [
+                                  "USD"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value",
+                              "currency"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "per": {
+                            "type": "object",
+                            "properties": {
+                              "unit": {
+                                "type": "string",
+                                "enum": [
+                                  "MINUTE",
+                                  "DAY",
+                                  "MONTH"
+                                ]
+                              },
+                              "count": {
+                                "type": "integer",
+                                "exclusiveMinimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "unit",
+                              "count"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "amount",
+                          "per"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "PER_UNIT"
+                          },
+                          "amount": {
+                            "type": "object",
+                            "properties": {
+                              "value": {
+                                "type": "number"
+                              },
+                              "currency": {
+                                "type": "string",
+                                "enum": [
+                                  "USD"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value",
+                              "currency"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "per": {
+                            "type": "number"
+                          },
+                          "unit": {
+                            "type": "string",
+                            "enum": [
+                              "token",
+                              "character",
+                              "second",
+                              "image",
+                              "credit",
+                              "result",
+                              "gb-month",
+                              "step",
+                              "byte",
+                              "url",
+                              "page",
+                              "cent"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "amount",
+                          "per",
+                          "unit"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "when",
+                  "price"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "tiers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "when": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "boolean"
+                        }
+                      ]
+                    }
+                  },
+                  "selector": {
+                    "type": "object",
+                    "properties": {
+                      "label": {
+                        "type": "string"
+                      },
+                      "key": {
+                        "type": "string"
+                      },
+                      "in": {
+                        "type": "string",
+                        "enum": [
+                          "body",
+                          "queryParam",
+                          "pathParam",
+                          "output"
+                        ]
+                      },
+                      "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "default": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "boolean"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "label",
+                      "key",
+                      "in"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "price": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "PER_CALL"
+                          },
+                          "amount": {
+                            "type": "object",
+                            "properties": {
+                              "value": {
+                                "type": "number"
+                              },
+                              "currency": {
+                                "type": "string",
+                                "enum": [
+                                  "USD"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value",
+                              "currency"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "amount"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "PER_RESULT"
+                          },
+                          "amount": {
+                            "type": "object",
+                            "properties": {
+                              "value": {
+                                "type": "number"
+                              },
+                              "currency": {
+                                "type": "string",
+                                "enum": [
+                                  "USD"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value",
+                              "currency"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "flatFee": {
+                            "type": "object",
+                            "properties": {
+                              "value": {
+                                "type": "number"
+                              },
+                              "currency": {
+                                "type": "string",
+                                "enum": [
+                                  "USD"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value",
+                              "currency"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "amount"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "METERED"
+                          },
+                          "amount": {
+                            "type": "object",
+                            "properties": {
+                              "value": {
+                                "type": "number"
+                              },
+                              "currency": {
+                                "type": "string",
+                                "enum": [
+                                  "USD"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value",
+                              "currency"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "per": {
+                            "type": "object",
+                            "properties": {
+                              "unit": {
+                                "type": "string",
+                                "enum": [
+                                  "MINUTE",
+                                  "DAY",
+                                  "MONTH"
+                                ]
+                              },
+                              "count": {
+                                "type": "integer",
+                                "exclusiveMinimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "unit",
+                              "count"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "amount",
+                          "per"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "PER_UNIT"
+                          },
+                          "amount": {
+                            "type": "object",
+                            "properties": {
+                              "value": {
+                                "type": "number"
+                              },
+                              "currency": {
+                                "type": "string",
+                                "enum": [
+                                  "USD"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value",
+                              "currency"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "per": {
+                            "type": "number"
+                          },
+                          "unit": {
+                            "type": "string",
+                            "enum": [
+                              "token",
+                              "character",
+                              "second",
+                              "image",
+                              "credit",
+                              "result",
+                              "gb-month",
+                              "step",
+                              "byte",
+                              "url",
+                              "page",
+                              "cent"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "amount",
+                          "per",
+                          "unit"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "primary"
+                    ]
+                  }
+                },
+                "required": [
+                  "label",
+                  "price"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "notes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "amount"
+          ],
+          "additionalProperties": false
+        },
+        "cost": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "number"
+            },
+            "currency": {
+              "type": "string",
+              "enum": [
+                "USD"
+              ]
+            }
+          },
+          "required": [
+            "value",
+            "currency"
+          ],
+          "additionalProperties": false
+        },
+        "resultCount": {
+          "type": "number",
+          "minimum": 0
+        },
+        "billedUnits": {
+          "type": "number",
+          "minimum": 0
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "PROVISIONED",
+                  "PROVISION_FAILED",
+                  "RELEASED",
+                  "RELEASE_FAILED"
+                ]
+              },
+              "resourceId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "resourceType": {
+                "type": "string",
+                "enum": [
+                  "web_monitor",
+                  "phone_number",
+                  "file_system",
+                  "asset_library",
+                  "machine",
+                  "machine_image",
+                  "email_account",
+                  "email_inbox",
+                  "email_domain",
+                  "browser_session",
+                  "browser_profile",
+                  "voice",
+                  "tracked_app",
+                  "agent_session",
+                  "video_channel",
+                  "video",
+                  "voice_agent",
+                  "voice_conversation",
+                  "human_task",
+                  "sandbox",
+                  "snapshot",
+                  "sms_registration",
+                  "sandbox_template",
+                  "messaging_account"
+                ]
+              },
+              "identifier": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "action",
+              "resourceId",
+              "resourceType",
+              "identifier"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "byok": {
+          "type": "object",
+          "properties": {
+            "credentialId": {
+              "type": "string"
+            },
+            "credentialVersion": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "credentialId",
+            "credentialVersion"
+          ],
+          "additionalProperties": false
+        },
+        "vendorCalls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "credentialSource": {
+                "type": "string",
+                "enum": [
+                  "workspace",
+                  "platform"
+                ]
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "answered",
+                  "timed_out",
+                  "deadline",
+                  "stopped",
+                  "failed"
+                ]
+              },
+              "httpStatus": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "code": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "credentialSource"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "credentialSource": {
+          "type": "string",
+          "enum": [
+            "workspace",
+            "platform"
+          ]
+        },
+        "fallbackReason": {
+          "type": "string",
+          "enum": [
+            "invalid_credentials",
+            "insufficient_balance",
+            "account_restricted",
+            "rate_limited",
+            "budget_exceeded"
+          ]
+        },
+        "fallbackSkippedReason": {
+          "type": "string",
+          "enum": [
+            "switch_off",
+            "max_cost"
+          ]
+        },
+        "fallbackEstimate": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "number"
+            },
+            "currency": {
+              "type": "string",
+              "enum": [
+                "USD"
+              ]
+            }
+          },
+          "required": [
+            "value",
+            "currency"
+          ],
+          "additionalProperties": false
+        },
+        "vendorReportedCost": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "number"
+            },
+            "currency": {
+              "type": "string",
+              "enum": [
+                "USD"
+              ]
+            }
+          },
+          "required": [
+            "value",
+            "currency"
+          ],
+          "additionalProperties": false
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+        },
+        "hints": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "command",
+                      "discover",
+                      "inspect",
+                      "run",
+                      "getRun",
+                      "stop",
+                      "releaseResource",
+                      "topup",
+                      "webhook"
+                    ]
+                  },
+                  "command": {
+                    "type": "string"
+                  },
+                  "query": {
+                    "type": "string"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "endpoint": {
+                    "type": "string"
+                  },
+                  "runId": {
+                    "type": "string"
+                  },
+                  "resourceId": {
+                    "type": "string"
+                  },
+                  "stripe": {
+                    "type": "string"
+                  },
+                  "dashboard": {
+                    "type": "string"
+                  },
+                  "docs": {
+                    "type": "string"
+                  },
+                  "eventTypes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "create": {
+                    "type": "string"
+                  },
+                  "comment": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "runId",
+        "provider",
+        "endpoint",
+        "status",
+        "input",
+        "price",
+        "createdAt"
+      ],
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_list_runs",
+    "description": "List recent runs, newest first. Filter by `status` and/or `tag` (the exact tag the runs were created with in monid_run). Use monid_get_run to get full results for a specific run.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "READY",
+            "RUNNING",
+            "STOPPING",
+            "COMPLETED",
+            "FAILED",
+            "BLOCKED",
+            "STOPPED",
+            "TIMED_OUT"
+          ],
+          "description": "Run lifecycle status. Always one of the UPPERCASE enum values (e.g. COMPLETED, never completed) — compare case-sensitively. In progress: READY (created, not started), RUNNING, STOPPING (a stop is being finalized; ends COMPLETED or STOPPED). Terminal: COMPLETED (the provider responded, with any HTTP status — read providerResponse.httpStatus; a user stop the provider could not confirm in time also ends COMPLETED, billed by elapsed time, with a synthetic httpStatus 200 and output.billingBasis \"ESTIMATED\"), FAILED (an infrastructure failure), BLOCKED (a workspace control such as a budget, run cap or the wallet balance refused the run; see `reason`), STOPPED (stopped on request), TIMED_OUT (the run exceeded its time budget)."
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[\\x21-\\x22\\x24-\\x7E](?:[\\x20-\\x22\\x24-\\x7E]*[\\x21-\\x22\\x24-\\x7E])?$"
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "runId": {
+                "type": "string"
+              },
+              "caller": {
+                "type": "string"
+              },
+              "owner": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "providerName": {
+                "type": "string"
+              },
+              "endpoint": {
+                "type": "string"
+              },
+              "tag": {
+                "type": "string"
+              },
+              "tenantId": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "READY",
+                  "RUNNING",
+                  "STOPPING",
+                  "COMPLETED",
+                  "FAILED",
+                  "BLOCKED",
+                  "STOPPED",
+                  "TIMED_OUT"
+                ],
+                "description": "Run lifecycle status. Always one of the UPPERCASE enum values (e.g. COMPLETED, never completed) — compare case-sensitively. In progress: READY (created, not started), RUNNING, STOPPING (a stop is being finalized; ends COMPLETED or STOPPED). Terminal: COMPLETED (the provider responded, with any HTTP status — read providerResponse.httpStatus; a user stop the provider could not confirm in time also ends COMPLETED, billed by elapsed time, with a synthetic httpStatus 200 and output.billingBasis \"ESTIMATED\"), FAILED (an infrastructure failure), BLOCKED (a workspace control such as a budget, run cap or the wallet balance refused the run; see `reason`), STOPPED (stopped on request), TIMED_OUT (the run exceeded its time budget)."
+              },
+              "stoppable": {
+                "type": "boolean"
+              },
+              "providerResponse": {
+                "type": "object",
+                "properties": {
+                  "httpStatus": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "error": {}
+                },
+                "additionalProperties": false
+              },
+              "price": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string"
+                  },
+                  "amount": {
+                    "type": "object",
+                    "properties": {
+                      "value": {
+                        "type": "number"
+                      },
+                      "currency": {
+                        "type": "string",
+                        "enum": [
+                          "USD"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "value",
+                      "currency"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "flatFee": {
+                    "type": "object",
+                    "properties": {
+                      "value": {
+                        "type": "number"
+                      },
+                      "currency": {
+                        "type": "string",
+                        "enum": [
+                          "USD"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "value",
+                      "currency"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "period": {
+                    "type": "object",
+                    "properties": {
+                      "unit": {
+                        "type": "string",
+                        "enum": [
+                          "MINUTE",
+                          "DAY",
+                          "MONTH"
+                        ]
+                      },
+                      "count": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "unit",
+                      "count"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "per": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "unit": {
+                            "type": "string",
+                            "enum": [
+                              "MINUTE",
+                              "DAY",
+                              "MONTH"
+                            ]
+                          },
+                          "count": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "unit",
+                          "count"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "unit": {
+                    "type": "string",
+                    "enum": [
+                      "token",
+                      "character",
+                      "second",
+                      "image",
+                      "credit",
+                      "result",
+                      "gb-month",
+                      "step",
+                      "byte",
+                      "url",
+                      "page",
+                      "cent"
+                    ]
+                  },
+                  "default": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "PER_CALL"
+                          },
+                          "amount": {
+                            "type": "object",
+                            "properties": {
+                              "value": {
+                                "type": "number"
+                              },
+                              "currency": {
+                                "type": "string",
+                                "enum": [
+                                  "USD"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value",
+                              "currency"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "amount"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "PER_RESULT"
+                          },
+                          "amount": {
+                            "type": "object",
+                            "properties": {
+                              "value": {
+                                "type": "number"
+                              },
+                              "currency": {
+                                "type": "string",
+                                "enum": [
+                                  "USD"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value",
+                              "currency"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "flatFee": {
+                            "type": "object",
+                            "properties": {
+                              "value": {
+                                "type": "number"
+                              },
+                              "currency": {
+                                "type": "string",
+                                "enum": [
+                                  "USD"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value",
+                              "currency"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "amount"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "METERED"
+                          },
+                          "amount": {
+                            "type": "object",
+                            "properties": {
+                              "value": {
+                                "type": "number"
+                              },
+                              "currency": {
+                                "type": "string",
+                                "enum": [
+                                  "USD"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value",
+                              "currency"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "per": {
+                            "type": "object",
+                            "properties": {
+                              "unit": {
+                                "type": "string",
+                                "enum": [
+                                  "MINUTE",
+                                  "DAY",
+                                  "MONTH"
+                                ]
+                              },
+                              "count": {
+                                "type": "integer",
+                                "exclusiveMinimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "unit",
+                              "count"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "amount",
+                          "per"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "const": "PER_UNIT"
+                          },
+                          "amount": {
+                            "type": "object",
+                            "properties": {
+                              "value": {
+                                "type": "number"
+                              },
+                              "currency": {
+                                "type": "string",
+                                "enum": [
+                                  "USD"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "value",
+                              "currency"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "per": {
+                            "type": "number"
+                          },
+                          "unit": {
+                            "type": "string",
+                            "enum": [
+                              "token",
+                              "character",
+                              "second",
+                              "image",
+                              "credit",
+                              "result",
+                              "gb-month",
+                              "step",
+                              "byte",
+                              "url",
+                              "page",
+                              "cent"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "amount",
+                          "per",
+                          "unit"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "selectors": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "label": {
+                          "type": "string"
+                        },
+                        "key": {
+                          "type": "string"
+                        },
+                        "in": {
+                          "type": "string",
+                          "enum": [
+                            "body",
+                            "queryParam",
+                            "pathParam",
+                            "output"
+                          ]
+                        },
+                        "offset": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "default": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "boolean"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "label",
+                        "key",
+                        "in"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "variants": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "when": {
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "boolean"
+                              }
+                            ]
+                          }
+                        },
+                        "price": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "PER_CALL"
+                                },
+                                "amount": {
+                                  "type": "object",
+                                  "properties": {
+                                    "value": {
+                                      "type": "number"
+                                    },
+                                    "currency": {
+                                      "type": "string",
+                                      "enum": [
+                                        "USD"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "value",
+                                    "currency"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "amount"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "PER_RESULT"
+                                },
+                                "amount": {
+                                  "type": "object",
+                                  "properties": {
+                                    "value": {
+                                      "type": "number"
+                                    },
+                                    "currency": {
+                                      "type": "string",
+                                      "enum": [
+                                        "USD"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "value",
+                                    "currency"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "flatFee": {
+                                  "type": "object",
+                                  "properties": {
+                                    "value": {
+                                      "type": "number"
+                                    },
+                                    "currency": {
+                                      "type": "string",
+                                      "enum": [
+                                        "USD"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "value",
+                                    "currency"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "amount"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "METERED"
+                                },
+                                "amount": {
+                                  "type": "object",
+                                  "properties": {
+                                    "value": {
+                                      "type": "number"
+                                    },
+                                    "currency": {
+                                      "type": "string",
+                                      "enum": [
+                                        "USD"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "value",
+                                    "currency"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "per": {
+                                  "type": "object",
+                                  "properties": {
+                                    "unit": {
+                                      "type": "string",
+                                      "enum": [
+                                        "MINUTE",
+                                        "DAY",
+                                        "MONTH"
+                                      ]
+                                    },
+                                    "count": {
+                                      "type": "integer",
+                                      "exclusiveMinimum": 0,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "unit",
+                                    "count"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "amount",
+                                "per"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "PER_UNIT"
+                                },
+                                "amount": {
+                                  "type": "object",
+                                  "properties": {
+                                    "value": {
+                                      "type": "number"
+                                    },
+                                    "currency": {
+                                      "type": "string",
+                                      "enum": [
+                                        "USD"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "value",
+                                    "currency"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "per": {
+                                  "type": "number"
+                                },
+                                "unit": {
+                                  "type": "string",
+                                  "enum": [
+                                    "token",
+                                    "character",
+                                    "second",
+                                    "image",
+                                    "credit",
+                                    "result",
+                                    "gb-month",
+                                    "step",
+                                    "byte",
+                                    "url",
+                                    "page",
+                                    "cent"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "amount",
+                                "per",
+                                "unit"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "label": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "when",
+                        "price"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tiers": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "label": {
+                          "type": "string"
+                        },
+                        "when": {
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "boolean"
+                              }
+                            ]
+                          }
+                        },
+                        "selector": {
+                          "type": "object",
+                          "properties": {
+                            "label": {
+                              "type": "string"
+                            },
+                            "key": {
+                              "type": "string"
+                            },
+                            "in": {
+                              "type": "string",
+                              "enum": [
+                                "body",
+                                "queryParam",
+                                "pathParam",
+                                "output"
+                              ]
+                            },
+                            "offset": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "default": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "boolean"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "label",
+                            "key",
+                            "in"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "price": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "PER_CALL"
+                                },
+                                "amount": {
+                                  "type": "object",
+                                  "properties": {
+                                    "value": {
+                                      "type": "number"
+                                    },
+                                    "currency": {
+                                      "type": "string",
+                                      "enum": [
+                                        "USD"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "value",
+                                    "currency"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "amount"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "PER_RESULT"
+                                },
+                                "amount": {
+                                  "type": "object",
+                                  "properties": {
+                                    "value": {
+                                      "type": "number"
+                                    },
+                                    "currency": {
+                                      "type": "string",
+                                      "enum": [
+                                        "USD"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "value",
+                                    "currency"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "flatFee": {
+                                  "type": "object",
+                                  "properties": {
+                                    "value": {
+                                      "type": "number"
+                                    },
+                                    "currency": {
+                                      "type": "string",
+                                      "enum": [
+                                        "USD"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "value",
+                                    "currency"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "amount"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "METERED"
+                                },
+                                "amount": {
+                                  "type": "object",
+                                  "properties": {
+                                    "value": {
+                                      "type": "number"
+                                    },
+                                    "currency": {
+                                      "type": "string",
+                                      "enum": [
+                                        "USD"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "value",
+                                    "currency"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "per": {
+                                  "type": "object",
+                                  "properties": {
+                                    "unit": {
+                                      "type": "string",
+                                      "enum": [
+                                        "MINUTE",
+                                        "DAY",
+                                        "MONTH"
+                                      ]
+                                    },
+                                    "count": {
+                                      "type": "integer",
+                                      "exclusiveMinimum": 0,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "unit",
+                                    "count"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "amount",
+                                "per"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "PER_UNIT"
+                                },
+                                "amount": {
+                                  "type": "object",
+                                  "properties": {
+                                    "value": {
+                                      "type": "number"
+                                    },
+                                    "currency": {
+                                      "type": "string",
+                                      "enum": [
+                                        "USD"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "value",
+                                    "currency"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "per": {
+                                  "type": "number"
+                                },
+                                "unit": {
+                                  "type": "string",
+                                  "enum": [
+                                    "token",
+                                    "character",
+                                    "second",
+                                    "image",
+                                    "credit",
+                                    "result",
+                                    "gb-month",
+                                    "step",
+                                    "byte",
+                                    "url",
+                                    "page",
+                                    "cent"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "amount",
+                                "per",
+                                "unit"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "role": {
+                          "type": "string",
+                          "enum": [
+                            "primary"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "label",
+                        "price"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "notes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "type",
+                  "amount"
+                ],
+                "additionalProperties": false
+              },
+              "cost": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "type": "number"
+                  },
+                  "currency": {
+                    "type": "string",
+                    "enum": [
+                      "USD"
+                    ]
+                  }
+                },
+                "required": [
+                  "value",
+                  "currency"
+                ],
+                "additionalProperties": false
+              },
+              "resultCount": {
+                "type": "number",
+                "minimum": 0
+              },
+              "billedUnits": {
+                "type": "number",
+                "minimum": 0
+              },
+              "createdAt": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+              },
+              "startedAt": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+              },
+              "completedAt": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+              }
+            },
+            "required": [
+              "runId",
+              "provider",
+              "endpoint",
+              "status",
+              "price",
+              "createdAt"
+            ],
+            "additionalProperties": {}
+          }
+        },
+        "cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_stop_run",
+    "description": "Stop a running job. Only non-terminal, stoppable runs can be stopped; returns 202 STOPPING, then poll monid_get_run until status is terminal: usually STOPPED (not charged) or COMPLETED (some endpoints charge for what was delivered before the run ended). Returns an error if the run is already finished or the endpoint is not stoppable.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "description": "Run ID returned from monid_run"
+        }
+      },
+      "required": [
+        "runId"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "const": "STOPPING",
+          "description": "Always the literal STOPPING (UPPERCASE, case-sensitive) — the stop is accepted; poll GET /v1/runs/{runId} until the run has ended."
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "runId",
+        "status",
+        "message"
+      ],
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_list_resources",
+    "description": "List provider resources owned by the workspace (e.g. phone numbers, email inboxes, web monitors) — durable assets created by provisioning runs, with their lifecycle state (ACTIVE, EXPIRING, RELEASED) and renewal schedule. By default lists top-level resources; pass includeChildren for a flat list with children, or parent to list one resource's children. Use monid_release_resource to release one.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "provider": {
+          "description": "Filter by provider slug (e.g. 'saperly').",
+          "type": "string"
+        },
+        "state": {
+          "description": "Filter by lifecycle state.",
+          "type": "string",
+          "enum": [
+            "READY",
+            "PROVISIONING",
+            "ACTIVE",
+            "EXPIRING",
+            "SUSPENDED",
+            "RELEASED"
+          ]
+        },
+        "parent": {
+          "description": "List ONLY the children of this resource (e.g. an email account's inboxes). Mutually exclusive with includeChildren.",
+          "type": "string"
+        },
+        "includeChildren": {
+          "description": "Include child resources (e.g. the inboxes inside an email account) in the flat listing. Default: top-level resources only. Mutually exclusive with parent.",
+          "type": "boolean"
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "items": {
+          "description": "Resources of the workspace."
+        },
+        "cursor": {
+          "description": "Pass to get the next page; absent on the last page."
+        }
+      },
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_get_resource",
+    "description": "Get a single provider resource you own (e.g. a phone number or web monitor) — its lifecycle state (ACTIVE, EXPIRING, RELEASED), renewal schedule, and embedded relationships. Live per-kind external detail is a separate call: monid_get_resource_external.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "resourceId": {
+          "type": "string",
+          "description": "Resource ID (from a provisioning run's `resources` field or monid_list_resources)."
+        }
+      },
+      "required": [
+        "resourceId"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "resourceId": {
+          "description": "Resource id."
+        },
+        "provider": {
+          "description": "Provider slug."
+        },
+        "providerName": {
+          "description": "Provider display name."
+        },
+        "resourceSlug": {
+          "description": "Resource kind within the provider."
+        },
+        "resourceType": {
+          "description": "Resource type."
+        },
+        "displayName": {
+          "description": "Display name."
+        },
+        "description": {
+          "description": "What the resource is."
+        },
+        "state": {
+          "description": "Lifecycle state."
+        },
+        "releasable": {
+          "description": "Whether it can be released."
+        },
+        "renewal": {
+          "description": "Renewal schedule and charges."
+        },
+        "createdAt": {
+          "description": "When it was created."
+        },
+        "updatedAt": {
+          "description": "When it last changed."
+        },
+        "releasedAt": {
+          "description": "When it was released."
+        },
+        "externalResources": {
+          "description": "Related provider-side objects."
+        },
+        "usageBilling": {
+          "description": "Usage billing state."
+        }
+      },
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_get_resource_external",
+    "description": "Get the LIVE external detail of one kind for a resource you own — fetched fresh from the provider and sanitized (never secrets or upstream ids). Nothing is persisted; the response is upstream truth at this moment. Errors 404 for an unknown kind and 502 if the provider can't be reached.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "resourceId": {
+          "type": "string",
+          "description": "Resource ID (from monid_list_resources or monid_get_resource)."
+        },
+        "kind": {
+          "type": "string",
+          "description": "External kind, taken from the resource's `externalResources[].kind`."
+        }
+      },
+      "required": [
+        "resourceId",
+        "kind"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "External detail kind."
+        },
+        "displayName": {
+          "description": "Display name."
+        },
+        "label": {
+          "description": "Label."
+        },
+        "data": {
+          "description": "Live provider-side detail."
+        }
+      },
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_list_resource_events",
+    "description": "List a resource's lifecycle events (oldest first, cursor-paginated) — the renewal history IS these events. Use to audit provisioning, renewals, and release of a resource you own.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string",
+          "enum": [
+            "apify",
+            "pdl",
+            "opoint",
+            "tikhub",
+            "exa",
+            "minimax",
+            "bytedance",
+            "suzanne",
+            "akta",
+            "saperly",
+            "apollo",
+            "censusdata.xyz",
+            "defillama",
+            "sfs",
+            "semrush",
+            "elevenlabs",
+            "octen",
+            "mint",
+            "context.dev",
+            "surf",
+            "agentmail",
+            "ahrefs",
+            "tinyfish",
+            "firecrawl",
+            "massive",
+            "hunterio",
+            "contactout",
+            "reversecontact",
+            "clay",
+            "alibaba",
+            "mrscraper",
+            "fundable",
+            "fundmomentum",
+            "ploid",
+            "smolmachine",
+            "daytona",
+            "modal",
+            "kling",
+            "recall",
+            "gemini",
+            "tendata",
+            "openai",
+            "vaquill",
+            "litescrape",
+            "unlimitedscrapers",
+            "crawl4ai",
+            "typesafe",
+            "dataforseo",
+            "orbit",
+            "linkedpulse",
+            "cloro",
+            "topaz",
+            "search1api",
+            "magichour",
+            "agentline",
+            "keenable",
+            "datalegion",
+            "channel3",
+            "anyapi",
+            "fishaudio",
+            "serpapi",
+            "stepfun",
+            "twitterdata.io",
+            "tavily",
+            "appfigures",
+            "browseruse",
+            "heygen",
+            "appllama",
+            "parallel",
+            "lev8",
+            "velabreakout",
+            "vidguy",
+            "meshy",
+            "tripo",
+            "vyra",
+            "rocketpunch",
+            "lob",
+            "agentweb",
+            "jinko",
+            "everyinfra",
+            "scrapecreators",
+            "outbound.dev",
+            "fuseai",
+            "videonest",
+            "rentahuman",
+            "agentphone",
+            "e2b",
+            "sft",
+            "photon",
+            "agent37",
+            "boatdev",
+            "instabox",
+            "tilion",
+            "mapsdataai",
+            "opusclip",
+            "fiber",
+            "tomba"
+          ]
+        },
+        "resourceType": {
+          "type": "string",
+          "enum": [
+            "web_monitor",
+            "phone_number",
+            "file_system",
+            "asset_library",
+            "machine",
+            "machine_image",
+            "email_account",
+            "email_inbox",
+            "email_domain",
+            "browser_session",
+            "browser_profile",
+            "voice",
+            "tracked_app",
+            "agent_session",
+            "video_channel",
+            "video",
+            "voice_agent",
+            "voice_conversation",
+            "human_task",
+            "sandbox",
+            "snapshot",
+            "sms_registration",
+            "sandbox_template",
+            "messaging_account"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "READY",
+            "PROVISIONING",
+            "ACTIVE",
+            "EXPIRING",
+            "SUSPENDED",
+            "RELEASED",
+            "PROVISION_FAILED"
+          ]
+        },
+        "parent": {
+          "type": "string",
+          "minLength": 1
+        },
+        "includeChildren": {
+          "type": "string",
+          "enum": [
+            "true",
+            "false"
+          ]
+        },
+        "resourceId": {
+          "type": "string",
+          "description": "Resource ID (from monid_list_resources or monid_get_resource)."
+        }
+      },
+      "required": [
+        "resourceId"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "items": {
+          "description": "Lifecycle and renewal events, newest first."
+        },
+        "cursor": {
+          "description": "Pass to get the next page; absent on the last page."
+        }
+      },
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_release_resource",
+    "description": "Release a provider resource you own (e.g. a phone number or web monitor): renewals stop immediately. Prepaid resources (e.g. phone numbers) stay usable until their paid-through date, then are released back to the provider, with no refund for the current period. Usage-billed resources (e.g. web monitors) release now: in-flight work finishes first, its final usage is settled, then the resource and its history are deleted. Idempotent while the release is in progress; errors if already released.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "resourceId": {
+          "type": "string",
+          "description": "Resource ID (from the provisioning run's `resources` field or monid_list_resources)."
+        }
+      },
+      "required": [
+        "resourceId"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "resourceId": {
+          "description": "Resource id."
+        },
+        "state": {
+          "description": "State after the release request."
+        },
+        "message": {
+          "description": "What happens next."
+        }
+      },
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_balance",
+    "description": "Check wallet balance.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "balance": {
+          "description": "Wallet balance."
+        },
+        "held": {
+          "description": "Amount reserved by runs and resources in progress."
+        },
+        "topup": {
+          "description": "Funding options (not shown to every client)."
+        }
+      },
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_promo_codes",
+    "description": "List the promo codes this workspace has redeemed, newest first. The signup credit shows as code MONID-SIGNUP with kind `signup_credit` (at most one per workspace and per user).",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "description": "Cursor from the previous page, if any.",
+          "type": "string"
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "items": {
+          "description": "Promo codes available to the workspace or user."
+        },
+        "cursor": {
+          "description": "Pass to get the next page; absent on the last page."
+        }
+      },
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_redeem_promo_code",
+    "description": "Redeem the signup credit code MONID-SIGNUP for this workspace (check `monid_promo_codes` first: a workspace and a user get one signup credit). Needs a key with `topups:create`. Other promo codes are redeemed by the user in the Monid dashboard.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "The promo code to redeem, e.g. MONID-SIGNUP."
+        }
+      },
+      "required": [
+        "code"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "amount": {
+          "description": "Amount credited."
+        },
+        "currency": {
+          "description": "Currency of the amount."
+        },
+        "balance": {
+          "description": "Wallet balance after the credit."
+        }
+      },
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_topup",
+    "description": "Create a one-time checkout link to fund the wallet. Returns a `url` — give it to the user to open and pay. Needs a key with the `topups:create` scope; otherwise the user tops up in the Monid dashboard.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "amount": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Top-up amount in US dollars (e.g. 5)."
+        }
+      },
+      "required": [
+        "amount"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "paymentProcessor": {
+          "description": "Payment processor."
+        },
+        "sessionId": {
+          "description": "Checkout session id."
+        },
+        "url": {
+          "description": "One-time checkout URL for the user to open."
+        }
+      },
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_list_workspaces",
+    "description": "List workspaces you belong to.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "workspaces": {
+          "description": "Workspaces the caller belongs to."
+        }
+      },
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_feedback",
+    "description": "Free. Send free-text feedback to the Monid team when: the user asks you to; an endpoint fails or misbehaves on valid input (pass runId); monid_discover had nothing that fit the task; or a tool or error was confusing. One issue per call, sent once — don't repeat it for every retry. Never include secrets or the user's private data. For runs whose results were broken or useless, use monid_dispute instead. Returns only a feedbackId; keep helping the user. A \"Run … not found\" error means the runId is wrong; check it with monid_list_runs.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "The feedback, specific: the endpoint, what you expected, what happened, and the error text if there was one. Never include secrets or the user's private data."
+        },
+        "runId": {
+          "description": "Run the feedback is about (from monid_run / monid_list_runs). Omit for feedback not tied to a run.",
+          "type": "string",
+          "minLength": 1
+        },
+        "idempotencyKey": {
+          "description": "Optional. Pass the same key if you repeat this exact call (for example after a timeout), so the feedback is stored once.",
+          "type": "string",
+          "pattern": "^[\\x20-\\x7E]{1,255}$"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "feedbackId": {
+          "description": "Feedback id."
+        },
+        "createdAt": {
+          "description": "When it was recorded."
+        }
+      },
+      "additionalProperties": {}
+    }
+  },
+  {
+    "name": "monid_dispute",
+    "description": "Free. Flag runs whose results were broken or useless for the user's request even though your input was correct: empty output for a valid query, stale or wrong data, the wrong entity, or output that doesn't match the endpoint's description. Do NOT dispute runs that went wrong because of your own input or endpoint choice — fix them and run again instead — and use monid_feedback for anything that isn't about a run's results. File one dispute per intent, with every bad run in it. Tell the user you filed it; only a disputeId comes back, so keep helping. Needs a key with the `runs:update` scope. A \"Run … not found\" error means a run ID is wrong; check it with monid_list_runs.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "runIds": {
+          "minItems": 1,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Runs you are disputing — every bad run for this one user intent."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "What was wrong, concretely: what you expected, what came back, and why it is unusable. \"Bad results\" is not enough."
+        },
+        "userQuery": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "The user's request, in their words. Leave out unrelated personal details and secrets."
+        },
+        "discoverQueries": {
+          "description": "Queries you passed to monid_discover for this intent.",
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          }
+        },
+        "contextRunIds": {
+          "description": "Other runs you made for this intent (retries, runs that worked). The disputed runs are added automatically. Together with runIds, at most 500 distinct runs.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "idempotencyKey": {
+          "description": "Optional. Pass the same key if you repeat this exact call (for example after a timeout), so the dispute is filed once.",
+          "type": "string",
+          "pattern": "^[\\x20-\\x7E]{1,255}$"
+        }
+      },
+      "required": [
+        "runIds",
+        "reason",
+        "userQuery"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "disputeId": {
+          "description": "Dispute id."
+        },
+        "createdAt": {
+          "description": "When it was recorded."
+        }
+      },
+      "additionalProperties": {}
+    }
+  }
+]
