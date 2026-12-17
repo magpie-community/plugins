@@ -117,6 +117,14 @@ test("image routes distinguish plugin sizes from Magpie tiers and explicit count
   assert.equal(half.size, "2048x1152")
   assert.equal(half.resolution, undefined)
   assert.equal(half.watermark, false)
+  const wide = seedream.submit({ resolution: "4K", aspect_ratio: "16:9" }).body
+  assert.equal(wide.size, "3840x2160")
+  assert.equal(wide.resolution, undefined)
+  assert.equal(seedream.submit({ resolution: "4K", aspect_ratio: "9:16" }).body.size, "2160x3840")
+  assert.throws(() => seedream.submit({ resolution: "4K", aspect_ratio: "1:1" }), /4K 尺寸/)
+  assert.throws(() => seedream.submit({ resolution: "4K" }), /4K 尺寸/)
+  const pro = await configured("volcengine-ark/doubao-seedream-5-0-pro-260628", "image")
+  assert.throws(() => pro.submit({ resolution: "4K", aspect_ratio: "16:9" }), /不支持参数/)
   const lite = await configured("ai-studio/gemini-3.1-flash-lite-image", "image")
   assert.throws(() => lite.submit({ resolution: "4K" }), /不支持参数/)
   const batch = await configured("example/image", "image", { parameters: { n: { type: "range", min: 3, max: 3 } } })
@@ -147,6 +155,50 @@ test("Ark generations respect per-model duration, resolution and media limits", 
   assert.equal(mini.submit({ duration: "-1" }).body.seconds, "-1")
   const sound = await configured("volcengine-ark/doubao-seed-audio-1-5-261128", "video")
   assert.equal(sound.capability.ark, undefined)
+})
+
+test("Volcengine Agent Plan Seed models share the verified Ark profiles", async () => {
+  const routes = [
+    ["volcengine/doubao-seedream-5.5", "volcengine-ark/doubao-seedream-5-5-261028", "image"],
+    ["volcengine/doubao-seedream-5-0-pro", "volcengine-ark/doubao-seedream-5-0-pro-260628", "image"],
+    ["volcengine/doubao-seedream-5-0-flash", "volcengine-ark/doubao-seedream-5-0-flash-260915", "image"],
+    ["volcengine/doubao-seedance-2.5", "volcengine-ark/doubao-seedance-2-5-260628", "video"],
+    ["volcengine/doubao-seedance-2.5-flash", "volcengine-ark/doubao-seedance-2-5-flash-261115", "video"],
+    ["volcengine/doubao-seedance-2.0", "volcengine-ark/doubao-seedance-2-0-260128", "video"],
+    ["volcengine/doubao-seedance-2.0-fast", "volcengine-ark/doubao-seedance-2-0-fast-260128", "video"],
+    ["volcengine/doubao-seedance-2.0-mini", "volcengine-ark/doubao-seedance-2-0-mini-260615", "video"],
+  ]
+  for (const [plan, ark, type] of routes) {
+    assert.deepEqual(mediaCapability({ ref: plan, type, images: true }), mediaCapability({ ref: ark, type, images: true }))
+  }
+  const seedream = await configured("volcengine/doubao-seedream-5.5", "image")
+  const imageSpec = mediaSpec(seedream.capability)
+  assert.deepEqual(imageSpec.references.image, { min: 0, max: 10 })
+  assert.deepEqual(imageSpec.params.find((parameter) => parameter.key === "resolution").enum, ["自动", "1K", "1.5K", "2K", "4K"])
+  assert.ok(imageSpec.params.some((parameter) => parameter.key === "watermark"))
+  const edit = seedream.submit({ resolution: "1.5K", aspect_ratio: "16:9", background: "transparent", output_format: "png", watermark: false }, [image])
+  assert.equal(edit.path, "/images/edits")
+  assert.deepEqual(edit.body.images, [{ image_url: image.dataUrl }])
+  assert.equal(edit.body.size, "2048x1152")
+  assert.equal(edit.body.background, "transparent")
+  assert.equal(edit.body.output_format, "png")
+  assert.equal(edit.body.watermark, false)
+  const wide = seedream.submit({ resolution: "4K", aspect_ratio: "16:9" }, [image])
+  assert.equal(wide.body.size, "3840x2160")
+  assert.equal(wide.body.resolution, undefined)
+  const proSpec = mediaSpec((await configured("volcengine/doubao-seedream-5-0-pro", "image")).capability)
+  assert.deepEqual(proSpec.params.find((parameter) => parameter.key === "resolution").enum, ["自动", "1K", "1.5K", "2K"])
+  const seedance = await configured("volcengine/doubao-seedance-2.5", "video")
+  const audio = { dataUrl: "data:audio/wav;base64,AA==" }
+  const { body } = seedance.submit({ duration: "10", resolution: "1080p", generate_audio: true, watermark: false }, [image], { audios: [audio] })
+  assert.equal(body.seconds, "10")
+  assert.equal(body.resolution, "1080p")
+  assert.equal(body.generate_audio, true)
+  assert.deepEqual(body.content, [{ type: "audio_url", audio_url: { url: audio.dataUrl }, role: "reference_audio" }])
+  assert.deepEqual(body.reference_images, [image.dataUrl])
+  assert.deepEqual(mediaSpec(seedance.capability).references.audio, { min: 0, max: 10 })
+  const flash = await configured("volcengine/doubao-seedance-2.5-flash", "video")
+  assert.throws(() => flash.submit({ resolution: "1080p" }), /不支持参数/)
 })
 
 test("HappyWan sends supported Token Plan fields and leaves smart duration to Bailian", async () => {

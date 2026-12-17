@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -295,6 +296,53 @@ test("SD video labels preserve provider, relay, picker ID and the exact Magpie r
   fs.writeFileSync(config, JSON.stringify(saved))
   await syncMedia(paths)
   assert.deepEqual(JSON.parse(fs.readFileSync(config)).models, saved.models)
+})
+
+test("Volcengine Agent Plan Seed models sync reference limits and controls", async (t) => {
+  const { paths, cleanup } = sandbox()
+  t.after(cleanup)
+  const data = [
+    { id: "volcengine/doubao-seedream-5.5", kind: "image", magpie_label: "doubao-seedream-5.5",
+      modalities: { input: ["text"], output: ["image"] } },
+    { id: "volcengine/doubao-seedance-2.5", kind: "video", magpie_label: "doubao-seedance-2.5",
+      modalities: { input: ["text", "image"], output: ["video"] } },
+  ]
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data }))
+  await syncMedia(paths)
+  const saved = JSON.parse(fs.readFileSync(path.join(paths.store, "config.json")))
+  const spec = (id) => JSON.parse(fs.readFileSync(path.join(paths.store, "models", id, "spec.json")))
+  const image = spec(saved.models.find((model) => model.type === "image").id)
+  assert.deepEqual(image.references.image, { min: 0, max: 10 })
+  for (const key of ["aspect_ratio", "resolution", "background", "output_format", "watermark"]) {
+    assert.ok(image.params.some((parameter) => parameter.key === key), key)
+  }
+  const video = spec(saved.models.find((model) => model.type === "video").id)
+  assert.deepEqual(video.references.image, { min: 0, max: 16 })
+  assert.deepEqual(video.references.audio, { min: 0, max: 10 })
+  for (const key of ["aspect_ratio", "resolution", "duration", "generate_audio", "seed", "image_mode"]) {
+    assert.ok(video.params.some((parameter) => parameter.key === key), key)
+  }
+})
+
+test("Volcengine Agent Plan routes replace empty projections cached before their profiles existed", async (t) => {
+  const { paths, cleanup } = sandbox()
+  t.after(cleanup)
+  const ref = "volcengine/doubao-seedream-5.5"
+  const data = [{ id: ref, kind: "image", magpie_label: ref, modalities: { input: ["text"], output: ["image"] } }]
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data }))
+  const digest = (value) => createHash("sha256").update(value).digest("hex").slice(0, 24)
+  const cache = path.join(path.dirname(paths.state), "plugin-capabilities.json")
+  await syncMedia(paths)
+  const stale = digest(JSON.stringify([gateway.baseURL, gateway.key, "image", ref, ref, ref,
+    undefined, false, true, undefined, undefined]))
+  fs.writeFileSync(cache, JSON.stringify({ [stale]: { source: "unknown", transport: "generic", params: [],
+    references: { min: 0, max: 0 }, modes: [], defaultMode: "首帧" } }))
+  await syncMedia(paths)
+  const [model] = JSON.parse(fs.readFileSync(path.join(paths.store, "config.json"))).models
+  const spec = JSON.parse(fs.readFileSync(path.join(paths.store, "models", model.id, "spec.json")))
+  assert.deepEqual(spec.references.image, { min: 0, max: 10 })
+  assert.ok(spec.params.some((parameter) => parameter.key === "resolution"))
+  assert.ok(!fs.existsSync(cache) || !fs.readFileSync(cache, "utf8").includes(stale))
 })
 
 test("an empty plugin catalogue keeps the last controls only for the same gateway and listed route", async (t) => {

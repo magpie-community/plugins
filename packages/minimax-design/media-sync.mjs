@@ -253,7 +253,7 @@ export async function discoverMedia(gateway, options = {}, providers = {}) {
         model.sourceCapabilities === undefined && (source || !populated.has(providerIDs.find(id => model.route.startsWith(`${id}/`))))) {
       model.pluginCacheKey = digest(JSON.stringify([gateway.baseURL, gateway.key, model.type, model.ref, ref,
         model.route, model.owner, model.images, model.imageOnly, parameters[ref] ?? parameters[model.route],
-        requests[ref] ?? requests[model.route]]))
+        requests[ref] ?? requests[model.route], mediaProfile(model.type, model.route, ref === model.route) ?? null]))
     }
     if (!source && !model.sourceCapabilities) continue
     const minimum = mediaProfile(model.type, model.route)?.parameters?.input_references?.min

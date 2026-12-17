@@ -9,6 +9,17 @@ const banana = choices(...gemini.values, "1:4", "4:1", "1:8", "8:1")
 const tiers = choices("1K", "2K", "4K")
 const videoRatios = choices("21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
 const seed = count(2147483647)
+// 火山 Agent Plan uses short model IDs; their parameters match the dated Ark models.
+const arkPlanRoutes = new Map([
+  ["volcengine/doubao-seedream-5.5", "volcengine-ark/doubao-seedream-5-5-261028"],
+  ["volcengine/doubao-seedream-5-0-pro", "volcengine-ark/doubao-seedream-5-0-pro-260628"],
+  ["volcengine/doubao-seedream-5-0-flash", "volcengine-ark/doubao-seedream-5-0-flash-260915"],
+  ["volcengine/doubao-seedance-2.5", "volcengine-ark/doubao-seedance-2-5-260628"],
+  ["volcengine/doubao-seedance-2.5-flash", "volcengine-ark/doubao-seedance-2-5-flash-261115"],
+  ["volcengine/doubao-seedance-2.0", "volcengine-ark/doubao-seedance-2-0-260128"],
+  ["volcengine/doubao-seedance-2.0-fast", "volcengine-ark/doubao-seedance-2-0-fast-260128"],
+  ["volcengine/doubao-seedance-2.0-mini", "volcengine-ark/doubao-seedance-2-0-mini-260615"],
+])
 const gpt = {
   size: choices("1024x1024", "1536x1024", "1024x1536", "2048x1152", "1152x2048", "2048x2048", "3840x2160", "2160x3840"),
   quality: choices("low", "medium", "high"), output_format: choices("png", "jpeg", "webp"),
@@ -64,15 +75,17 @@ function imageProfile(route, direct) {
   }
   if (/^volcengine-ark\/doubao-seedream-(?:5-5-261028|5-0-flash-260915|5-0-pro-260628|4-0-20260415|5-0-260128)$/.test(route)) {
     const legacy = route.includes("-4-0-")
-    const parameters = { aspect_ratio: widescreen, resolution: legacy ? tiers : choices("1K", "1.5K", "2K"),
+    const latest = route.includes("-5-5-")
+    const parameters = { aspect_ratio: widescreen, resolution: legacy ? tiers : choices("1K", "1.5K", "2K", ...(latest ? ["4K"] : [])),
       input_references: count(legacy ? 14 : 10) }
     if (!legacy) parameters.output_format = choices("png", "jpeg")
-    if (route.includes("-5-5-")) parameters.background = mai.background
+    if (latest) parameters.background = mai.background
     if (direct) parameters.watermark = flag
     // Magpie accepts only whole tiers in resolution. Ark also accepts exact pixels in size.
     const halfTier = { "1:1": "1536x1536", "4:3": "1792x1344", "3:4": "1344x1792", "16:9": "2048x1152",
       "9:16": "1152x2048", "3:2": "1872x1248", "2:3": "1248x1872", "21:9": "2352x1008" }
-    return { parameters, tier: true, halfTier: legacy ? undefined : halfTier }
+    const pixelTiers = latest ? { "4K": { "16:9": "3840x2160", "9:16": "2160x3840" } } : undefined
+    return { parameters, tier: true, halfTier: legacy ? undefined : halfTier, pixelTiers }
   }
   if (route === "workbuddy/hunyuan-image-alpha") return { parameters: { size: choices("1024x1024", "1280x720", "720x1280", "1152x864", "864x1152") } }
   if (["grok/grok-imagine-image", "grok/grok-imagine-image-quality"].includes(route)) {
@@ -149,6 +162,7 @@ function videoProfile(route) {
 }
 
 export function mediaProfile(type, route, direct) {
+  route = arkPlanRoutes.get(route) ?? route
   if (type === "image") return imageProfile(route, direct)
   if (type === "video") return videoProfile(route)
 }

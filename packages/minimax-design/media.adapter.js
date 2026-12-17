@@ -171,6 +171,9 @@ export function buildSubmit(request) {
       if (capability.halfTier && params.resolution === "1.5K") {
         body.size = params.ratio ? capability.halfTier[params.ratio] : "1.5K"
         if (!body.size) throw new Error("当前比例没有对应的 1.5K 尺寸。")
+      } else if (capability.pixelTiers?.[params.resolution]) {
+        body.size = params.ratio ? capability.pixelTiers[params.resolution][params.ratio] : undefined
+        if (!body.size) throw new Error(`当前比例没有对应的 ${params.resolution} 尺寸。`)
       } else body.resolution = params.resolution
     }
     if (params.negative_prompt) {

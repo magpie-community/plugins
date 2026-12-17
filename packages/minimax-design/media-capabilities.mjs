@@ -306,7 +306,7 @@ export function mediaCapability(model) {
     if (capability.videoFields && metadata.negative_prompt?.type === "string") {
       capability.params.push({ key: "negative_prompt", title: "反向提示词", type: "string" })
     }
-    if (ark || capability.videoFields || (capability.tier && route.startsWith("volcengine-ark/") && ref === route)) {
+    if (ark || capability.videoFields || (capability.tier && /^volcengine(?:-ark)?\//.test(route) && ref === route)) {
       for (const [key, title] of [["watermark", "水印"], ["seed", "随机种子"]]) {
         const parameter = metadata[key]
         if (parameter === undefined) continue
