@@ -202,6 +202,34 @@ test("agents and their models by cost, each with what was left out", () => {
   expect(small.moreAgents).toBe("+4 MORE")
 })
 
+// Each agent is drawn as magpie names it (usageapi.SpanOf): a T3 Code
+// agent is T3 Code and never Codex (#2292). The T3 Code app runs Codex
+// under it, and magpie counts those calls as Codex's own
+// (internal/gateway/gateway.go's codexForHost), so which app ran a Codex
+// turn is not in what the card reads: magpie records it beside the call in
+// its ledger (yetone/magpie#9700), and the card draws it when that lands.
+// Until then the card draws the name magpie gives, and every other agent
+// keeps its own.
+test("each agent is drawn as magpie names it: T3 Code is not Codex (#2292)", () => {
+  const t3 = { id: "t3code", name: "T3 Code", icon: "t3code", calls: 40, cost: 5,
+    models: [{ model: "gpt-5-codex", provider: "openai", icon: "openai", cost: 5 }] }
+  const c = V.card({ ...day, agents: [t3, ...day.agents] }, "en", {}, now)
+  expect(c.agents.map((a) => [a.name, a.icon])).toEqual([
+    ["CLAUDE CODE", "claude-color"],
+    ["T3 CODE", "t3code"],
+    ["CODEX", "openai"],
+    ["NO AGENT NAMED", "generic"],
+  ])
+  // the models of a T3 Code agent are its own, under it
+  expect(c.agents[1].models.map((m) => [m.name, m.value])).toEqual([["GPT-5-CODEX", "$5.00"]])
+  // a T3 Code agent is never drawn as Codex, and Codex keeps its own name
+  expect(c.agents.filter((a) => a.name === "CODEX").map((a) => a.icon)).toEqual(["openai"])
+  // a name magpie gives whole is drawn whole: "T3 Code · Codex", when
+  // magpie tells the two apart (yetone/magpie#9700)
+  const named = V.card({ ...day, agents: [{ id: "t3code", name: "T3 Code · Codex", icon: "t3code", cost: 1, models: [] }] }, "en", {}, now)
+  expect(named.agents[0].name).toBe("T3 CODE · CODEX")
+})
+
 test("streak, and the day against the average day before it", () => {
   expect(V.streak(day.days, "2026-11-09", "2026-11-09")).toBe(4)
   // today with no calls yet keeps yesterday's streak
