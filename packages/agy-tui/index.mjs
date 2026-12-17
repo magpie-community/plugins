@@ -131,10 +131,16 @@ const DEFAULT_TIMEOUT_MS = 15 * 60_000
 // transcript growth, or tool call) before failing with 504 instead of
 // hanging until an upstream proxy (e.g. nginx 600s) drops the connection.
 const DEFAULT_IDLE_TIMEOUT_MS = 4 * 60_000
-// Shorter idle limit once the current step has already started streaming
-// text or thinking, so a stalled stream ends cleanly before downstream
-// stream idle cutoffs (120s-150s).
-const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 110_000
+// The same limit once the current step has already started streaming text
+// or thinking. A step that writes a large tool call (a whole HTML, SVG or
+// code file) or thinks long has nothing in agy's store for minutes at a
+// time, and the 110s it had cut those healthy turns off mid-stream
+// (plugins#2611: 28 such 504s in three hours, against none in 43,000
+// requests before 0.1.77, which gave a step with no output at all the same
+// four minutes). The stream keeps talking while it waits (a ": working"
+// comment every 15s), so a downstream idle cutoff is no reason to fail a
+// live turn sooner.
+const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 4 * 60_000
 // A turn waiting for its call's result keeps its agy, and with it the
 // conversation's id and folders, which agy writes into the model's
 // instructions ahead of the chat. A result that comes after the turn gave
@@ -2546,6 +2552,11 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   })
   opened(conversation)
   let screen = ""
+  // when agy's screen last changed while it was busy: its spinner, its
+  // "Working…", its thinking timer. What agy draws is what it writes, and a
+  // step that writes a large tool call, or thinks long, has nothing in
+  // agy's store until it is whole (plugins#2611).
+  let drawnAt = 0
   let eligibilitySince = 0
   let ended = null
   let errorLine = ""
@@ -2708,7 +2719,12 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       let o
       try { o = JSON.parse(line) } catch { continue }
       if (typeof o.screen === "string") {
-        screen = o.screen
+        if (o.screen !== screen) {
+          screen = o.screen
+          // agy at work redraws (its spinner, its "Working…", its thinking
+          // timer): that drawing is the turn's last progress (plugins#2611)
+          if (screen.includes(BUSY)) drawnAt = Date.now()
+        }
         // since when agy's eligibility notice has been drawn (ineligible)
         if (!screen.includes(ELIGIBILITY_MARK)) eligibilitySince = 0
         else eligibilitySince ||= Date.now()
@@ -3415,7 +3431,12 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
             return Date.now() - idleSince > (declined.length ? DECLINED_IDLE_MS : IDLE_MS)
           }, () => {
             const idleMs = stepStreamed ? streamIdleTimeout() : idleTimeout()
-            const idleAt = progressAt + idleMs
+            // a step that streamed and whose TUI keeps drawing is at work:
+            // the drawing is the last progress it made (plugins#2611). A
+            // step with nothing in it at all is judged on the progress it
+            // made, not on what agy draws.
+            const since = stepStreamed ? Math.max(progressAt, drawnAt) : progressAt
+            const idleAt = since + idleMs
             if (idleAt < until) return { at: idleAt, what: stepStreamed ? "stream progress" : "progress", secs: Math.round(idleMs / 1000) }
             return { at: until, what: "answer", secs: Math.round(turnTimeout() / 1000) }
           })

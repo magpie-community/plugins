@@ -430,6 +430,49 @@ describe.skipIf(isWin)("end-to-end reliability against fake-tui-helper", () => {
     })
   }, 30_000)
 
+  test("a live agy is progress: a turn whose screen keeps drawing while its store stays still is not cut at the stream idle timeout, and a dead one is (#2611)", async () => {
+    // agy at work: it writes a large tool call (or thinks long), so nothing
+    // reaches its store, while its TUI keeps drawing (#2611)
+    await withOverrides({
+      FAKE_TUI_STREAM: JSON.stringify(["part 1 "]),
+      FAKE_TUI_SPIN_MS: "3000",
+      AGY_TUI_STREAM_IDLE_TIMEOUT_MS: "1200",
+      AGY_TUI_IDLE_TIMEOUT_MS: "20000",
+      AGY_TUI_TURN_TIMEOUT_MS: "20000",
+    }, async () => {
+      const t0 = Date.now()
+      const res = await post({ stream: true, messages: [{ role: "user", content: "stream then keep working" }] })
+      const { events } = await readStream(res)
+      const elapsed = Date.now() - t0
+      const parsed = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e))
+      expect(parsed.some((e) => e.choices?.[0]?.delta?.content?.includes("part 1"))).toBe(true)
+      // agy drew all the time: the turn is not cut, and it waits the spin out
+      expect(parsed.find((e) => e.error)).toBeUndefined()
+      expect(elapsed).toBeGreaterThan(2_500)
+    })
+    // agy dead: nothing is drawn any more and its store stays as it was
+    await withOverrides({
+      FAKE_TUI_STREAM: JSON.stringify(["part 1 "]),
+      FAKE_TUI_STREAM_STALL_AT: "1",
+      AGY_TUI_STREAM_IDLE_TIMEOUT_MS: "1200",
+      AGY_TUI_IDLE_TIMEOUT_MS: "1200",
+      AGY_TUI_TURN_TIMEOUT_MS: "20000",
+    }, async () => {
+      const t0 = Date.now()
+      const res = await post({ stream: true, messages: [{ role: "user", content: "stream then go dead" }] })
+      const { events } = await readStream(res)
+      const elapsed = Date.now() - t0
+      // the turn timeout is 20s, so under 15s means the turn was cut by the
+      // idle timeout and not by the turn timeout. The wall clock is left
+      // room: the fake agy boots first, and a loaded runner is slower.
+      expect(elapsed).toBeLessThan(15_000)
+      const parsed = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e))
+      const errEv = parsed.find((e) => e.error)
+      expect(errEv?.error?.status).toBe(504)
+      expect(errEv?.error?.message).toMatch(/no (stream )?progress in 1s/)
+    })
+  }, 30_000)
+
   test("cancelling the response ReadableStream mid-turn closes the underlying agy process immediately", async () => {
     await withOverrides({
       FAKE_TUI_HANG: "1",
