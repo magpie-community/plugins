@@ -34,6 +34,12 @@ test("an unknown shape without a color keeps the ordinary mark", () => {
   assert.equal(A.forTitle("My Agent"), null)
 })
 
+test("prototype keys are not treated as configured titles", () => {
+  A.apply({ enabled: true, map: {} })
+  assert.equal(A.forTitle("toString"), null)
+  assert.equal(A.forTitle("constructor"), null)
+})
+
 test("missing, disabled, array and malformed maps stay off", () => {
   for (const value of [null, {}, { enabled: false, map: { "My Agent": { shape: "star" } } }, { enabled: true }, { enabled: true, map: [] }, { enabled: true, map: "bad" }]) {
     A.apply(value)

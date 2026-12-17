@@ -9,6 +9,7 @@
     "page/agents.js",
     "page/model.js",
     "page/icons.js",
+    "page/avatar.js",
     "page/scene.js",
     "page/app.js",
     "page/icon.svg",

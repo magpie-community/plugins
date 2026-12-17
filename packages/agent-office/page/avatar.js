@@ -43,7 +43,7 @@
   // the look for one session title, or null to keep the ordinary mark
   function forTitle(title) {
     if (mode !== "custom") return null
-    const key = map[title] !== undefined ? title
+    const key = Object.hasOwn(map, title) ? title
       : Object.keys(map).find((k) => normalize(k) === normalize(title))
     if (key === undefined) return null
     const v = map[key] ?? {}
