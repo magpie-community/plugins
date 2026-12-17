@@ -996,6 +996,49 @@ test("stateful cache expires old conversations after the TTL", async () => {
   })
 })
 
+test("a system prompt that triggered CENSORED is moved once and omitted from later stateful turns", async () => {
+  const { login, state, fetchMock } = statefulFixture({
+    onStream: (body, st) => {
+      if (st.streamBodies.length === 1) {
+        return jsonResponse({ biz_code: "CENSORED", message: "input did not pass safety review" }, 400)
+      }
+      return undefined
+    },
+  })
+  await withHooks({ fetch: fetchMock }, async () => {
+    const messages = [
+      { role: "system", content: "SYS CENSORED RULES" },
+      { role: "user", content: "q1" },
+    ]
+    const first = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      messages,
+    })
+    assert.equal(first.status, 200)
+    assert.equal(state.streamBodies.length, 2)
+    assert.match(state.streamBodies[0].chat.system_prompt, /SYS CENSORED RULES/)
+    assert.equal(state.streamBodies[1].chat.system_prompt, undefined)
+    assert.match(state.streamBodies[1].chat.content, /SYS CENSORED RULES/)
+    const successCid = state.streamBodies[1].conversation_id
+
+    const second = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      messages: [
+        ...messages,
+        { role: "assistant", content: "a1" },
+        { role: "user", content: "q2" },
+      ],
+    })
+    assert.equal(second.status, 200)
+    assert.equal(state.streamBodies.length, 3)
+    assert.equal(state.streamBodies[2].conversation_id, successCid)
+    assert.equal(state.streamBodies[2].chat.system_prompt, undefined)
+    assert.equal(state.streamBodies[2].chat.content, "q2")
+  })
+})
+
 test("missing, malformed and non-tool JSON are handled without throwing", () => {
   assert.equal(_internal.parseToolCallBlock("not json", new Set(["Read"])), undefined)
   assert.equal(_internal.parseToolCallBlock('{"name":"Read"}', new Set(["Read"])).name, "Read")

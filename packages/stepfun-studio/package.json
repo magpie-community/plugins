@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-stepfun-studio-auth",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "StepFun Studio (studio.stepfun.com) as an OpenCode/magpie provider: uses your StepFun account session to call Studio's chat stream, list Studio's models, and show the Studio creation quota.",
   "type": "module",
   "main": "./opencode.mjs",

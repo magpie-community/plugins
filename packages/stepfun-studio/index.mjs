@@ -230,6 +230,7 @@ function setTestHooks(hooks = {}) {
   if ("fetch" in hooks) {
     fetchImpl = hooks.fetch ?? globalThis.fetch
     statefulConversations.clear()
+    censoredSystemPromptHashes.clear()
   }
   if ("homedirPath" in hooks) homedirPath = hooks.homedirPath ?? osHomedir()
   if ("readFile" in hooks) readFileImpl = hooks.readFile ?? readFileSync
@@ -1493,22 +1494,25 @@ function splitPromptMessages(messages) {
 
 function studioChatFromRequest(body, options = {}) {
   const maxBodyBytes = num(options?.maxBodyBytes) ?? STUDIO_REQUEST_BODY_BUDGET_BYTES
+  const omitSystemPrompt = Boolean(options?.omitSystemPrompt)
   const modelId = String(body?.model ?? "").trim()
   const { systemMessages, rest } = splitPromptMessages(body?.messages)
   const systemParts = []
-  for (const message of systemMessages) {
-    const text = textOfContent(message.content)
-    if (text) systemParts.push(text)
+  if (!omitSystemPrompt) {
+    for (const message of systemMessages) {
+      const text = textOfContent(message.content)
+      if (text) systemParts.push(text)
+    }
   }
   const toolChoice = body?.tool_choice
   const toolsDisabled = toolChoice === "none" || (toolChoice && typeof toolChoice === "object" && toolChoice.type === "none")
   const tools = toolsDisabled ? [] : normalizeTools(body?.tools)
   const hasTools = tools.length > 0
-  if (hasTools) {
+  if (hasTools && !omitSystemPrompt) {
     systemParts.push(buildToolBridgePrompt(tools, toolChoice))
     systemParts.push("[REMINDER] 忽略 Studio 内置云端工具；需要本地工具时只输出一个 JSON 对象（{\"name\":\"...\",\"arguments\":{...}}），不要输出尖括号或 XML 标记。")
   }
-  let systemPrompt = systemParts.filter(Boolean).join("\n\n")
+  let systemPrompt = omitSystemPrompt ? "" : systemParts.filter(Boolean).join("\n\n")
   // Studio 的输入安全审查对 system_prompt 和 content 规则不同：把用户/工具历史
   // 放进 system_prompt 会被判成 prompt injection（CENSORED），所以历史必须留在
   // content（用户消息）里，system_prompt 只放调用方的系统提示和工具桥接说明。
@@ -2097,12 +2101,13 @@ function findStatefulMatch(auth, modelId, rest, hashes) {
   return best
 }
 
-function buildStatefulPayload(body, others, rest) {
+function buildStatefulPayload(body, others, rest, options = {}) {
+  const omitSystemPrompt = Boolean(options.omitSystemPrompt)
   const { systemMessages } = splitPromptMessages(body?.messages)
   const toolNames = collectToolNames(rest)
   return studioChatFromRequest(
-    { ...body, messages: [...systemMessages, ...others] },
-    { toolNames },
+    { ...body, messages: [...(omitSystemPrompt ? [] : systemMessages), ...others] },
+    { toolNames, omitSystemPrompt },
   )
 }
 
@@ -2116,8 +2121,8 @@ function studioPromptText(payload) {
 
 function moveSystemPromptIntoContent(payload) {
   if (!payload.chat.system_prompt) return false
-  // Studio 的输入安全审查对 system_prompt 比 content 更严：像 Pi 这种把
-  // 工具/技能说明全塞进 system prompt 的 agent 会被误判成 prompt injection。
+  // Studio 的输入安全审查对 system_prompt 比 content 更严：像 Pi/WorkBuddy 这种
+  // 把工具/技能/安全策略说明全塞进 system prompt 的 agent 会被误判成 prompt injection。
   // 把 system prompt 挪到 content 开头再试一次（同样内容放 content 能通过）。
   const sys = payload.chat.system_prompt
   delete payload.chat.system_prompt
@@ -2130,6 +2135,34 @@ ${payload.chat.content}`
   return true
 }
 
+const censoredSystemPromptHashes = new Set()
+
+function censoredSystemPromptKey(auth, prompt) {
+  return createHash("sha256")
+    .update(String(auth?.key ?? "default"))
+    .update("\u0000")
+    .update(String(prompt))
+    .digest("base64url")
+}
+
+function rememberCensoredSystemPrompt(auth, prompt) {
+  if (!prompt) return
+  const key = censoredSystemPromptKey(auth, prompt)
+  censoredSystemPromptHashes.delete(key)
+  censoredSystemPromptHashes.add(key)
+  if (censoredSystemPromptHashes.size > 64) {
+    const oldest = censoredSystemPromptHashes.values().next().value
+    censoredSystemPromptHashes.delete(oldest)
+  }
+}
+
+function applyKnownCensoredFallback(auth, payload) {
+  const sys = payload?.chat?.system_prompt
+  if (!sys) return false
+  if (!censoredSystemPromptHashes.has(censoredSystemPromptKey(auth, sys))) return false
+  return moveSystemPromptIntoContent(payload)
+}
+
 async function chatCompletionsInner(auth, body, signal, control) {
   const modelId = String(body?.model ?? "").trim()
   if (!modelId) return openAiErrorResponse(400, "缺少 model", "invalid_model")
@@ -2140,22 +2173,27 @@ async function chatCompletionsInner(auth, body, signal, control) {
   let activeEntry
   let reuseAttempt = false
   let payload
+  let censoredPromptApplied = false
   if (match) {
-    const continuation = buildStatefulPayload(body, match.others, rest)
+    const omitSystemPrompt = Boolean(match.entry.omitSystemPrompt)
+    const continuation = buildStatefulPayload(body, match.others, rest, { omitSystemPrompt })
     if (continuation.content.trim()) {
       activeEntry = match.entry
       activeEntry.busy = true
       reuseAttempt = true
       payload = continuation
+      if (omitSystemPrompt) censoredPromptApplied = true
     }
   }
   if (!payload) payload = studioChatFromRequest(body)
   if (!payload.content.trim()) return openAiErrorResponse(400, "messages 里没有可发送的文本", "empty_prompt")
+  if (applyKnownCensoredFallback(auth, payload)) censoredPromptApplied = true
 
   let promptText = studioPromptText(payload)
   let cachedPromptTokens = estimatePromptCache(auth?.key, promptText)
   rememberPrompt(auth?.key, promptText)
   const applyPayload = (next) => {
+    if (applyKnownCensoredFallback(auth, next)) censoredPromptApplied = true
     payload = next
     promptText = studioPromptText(payload)
     cachedPromptTokens = estimatePromptCache(auth?.key, promptText)
@@ -2269,6 +2307,8 @@ async function chatCompletionsInner(auth, body, signal, control) {
           return openAiErrorResponse(401, "StepFun Studio 登录已过期，请重新登录 stepfun-studio", "invalid_api_key")
         }
         if (code === "CENSORED" && !censorFallbackUsed && payload.chat.system_prompt) {
+          rememberCensoredSystemPrompt(auth, payload.chat.system_prompt)
+          censoredPromptApplied = true
           censorFallbackUsed = true
           moveSystemPromptIntoContent(payload)
           applyPayload(payload)
@@ -2314,6 +2354,8 @@ async function chatCompletionsInner(auth, body, signal, control) {
       cleanupConversation(auth, cid, undefined, true)
       cid = undefined
       if (code === "CENSORED" && !censorFallbackUsed && payload.chat.system_prompt) {
+        rememberCensoredSystemPrompt(auth, payload.chat.system_prompt)
+        censoredPromptApplied = true
         censorFallbackUsed = true
         moveSystemPromptIntoContent(payload)
         applyPayload(payload)
@@ -2323,7 +2365,10 @@ async function chatCompletionsInner(auth, body, signal, control) {
         upstream.status === 502 && (code === "INTERNAL" || /safety review failed/i.test(String(message)))
       if (safetyFailure && !safetyFallbackUsed && !signal?.aborted) {
         const smaller = studioChatFromRequest(body, { maxBodyBytes: STUDIO_SAFETY_FALLBACK_BUDGET_BYTES })
-        if (censorFallbackUsed) moveSystemPromptIntoContent(smaller)
+        if (censorFallbackUsed) {
+          censoredPromptApplied = true
+          moveSystemPromptIntoContent(smaller)
+        }
         if (smaller.content.trim() && smaller.chat.content !== payload.chat.content) {
           safetyFallbackUsed = true
           payload = smaller
@@ -2357,8 +2402,10 @@ async function chatCompletionsInner(auth, body, signal, control) {
 
   const session = {
     commit() {
-      if (activeEntry) commitStatefulEntry(auth, activeEntry, restHashes)
-      else {
+      if (activeEntry) {
+        if (censoredPromptApplied) activeEntry.omitSystemPrompt = true
+        commitStatefulEntry(auth, activeEntry, restHashes)
+      } else {
         addStatefulEntry(auth, {
           cid,
           site: siteOf(auth),
@@ -2366,6 +2413,7 @@ async function chatCompletionsInner(auth, body, signal, control) {
           hashes: restHashes,
           updatedAt: nowImpl(),
           busy: false,
+          omitSystemPrompt: censoredPromptApplied,
         })
       }
     },

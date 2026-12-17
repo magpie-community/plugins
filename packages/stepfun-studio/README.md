@@ -86,6 +86,7 @@ Studio 的 `/studio/stream` 单次请求体上限实测是 1 MiB，超过会直�
 会话复用的兜底：
 - 如果客户端压缩/编辑了历史、会话过期或被 Studio 删除，前缀匹配失败会删除旧会话并按全量历史新建；全量历史超过 1 MiB 时仍按 UTF-8 字节从最旧消息开始裁剪，并在 `content` 里标注省略条数；单条最新消息过大时保留头尾、截断中间。
 - 遇到 Studio 输入安全审查偶发 `502 INTERNAL: safety review failed` 时，自动把请求体降到 256 KiB 再重试一次。
+- 某些 agent 的 system prompt 本身会触发 Studio 的 `400 CENSORED`（例如 WorkBuddy / CodeBuddy 的 `<content_policy>` 段）。插件会把这类 system prompt 挪到 `content` 重试并记住它；后续复用同一 Studio 会话时不再重复发送 system prompt（第一轮已进入服务端历史），避免每轮重复 token 和重复审查。
 - 会话按账号缓存 24 小时、最多 32 条；淘汰或过期的会话会异步删除。网关进程重启后缓存清空，之前遗留的 Studio 会话不会再被复用，可能在 Studio 侧保留到手动清理。
 
 ## 用量统计
