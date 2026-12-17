@@ -460,6 +460,16 @@
       }
     },
     {
+      "package": "magpie-page-usage-plus",
+      "name": "用量速览Pro",
+      "kind": "page",
+      "icon": "https://raw.githubusercontent.com/caigg188/magpie-page-usage-plus/3a26031147a2fa92d477582826c4578eb91bad2d/page/icon.png",
+      "summary": {
+        "en": "Track token usage, tool calls, estimated costs and remaining quotas across providers, accounts and models in one visual dashboard.",
+        "zh": "用量速览Pro｜多渠道、多账号、多模型统一可视化看板，Token 花在哪、工具用了多少、费用多少、额度还剩多少，一目了然"
+      }
+    },
+    {
       "package": "@magpie-community/agent-reeve",
       "name": "Reeve",
       "kind": "agent",
