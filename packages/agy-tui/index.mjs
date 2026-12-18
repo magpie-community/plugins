@@ -18,6 +18,29 @@ import { agyModelOf, foldModels } from "./efforts.mjs"
 import { readUsage } from "./usage.mjs"
 import { readTokenText, signedIn } from "./account.mjs"
 import { ACCOUNT_DISABLED_REFUSED, agyRefusal as googleRefusal, isEligibilityRefusal, VERIFY_ADVICE, verifyLinkIn, verifyRefused } from "./usage-report.mjs"
+import {
+  cloakUser,
+  DEFAULT_SLASH_COMMANDS,
+  defuseSlashCommands,
+  outgoing,
+  restoreSlashCommands,
+  REWORDED,
+  TURNED_AWAY,
+  turnsAway,
+  USER_TURNED_AWAY,
+} from "./cloak.mjs"
+
+export {
+  cloakUser,
+  DEFAULT_SLASH_COMMANDS,
+  defuseSlashCommands,
+  outgoing,
+  restoreSlashCommands,
+  REWORDED,
+  TURNED_AWAY,
+  turnsAway,
+  USER_TURNED_AWAY,
+}
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
 // request starts the real `agy` TUI in a terminal magpie gives it (`magpie
@@ -1132,18 +1155,21 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
     }
     for (const m of list) {
       if (m?.role === "system" || m?.role === "developer") {
-        const text = partsOf(m?.content, media, { allowPdf: false }).trim()
+        const text = outgoing(partsOf(m?.content, media, { allowPdf: false }).trim()).trim()
         if (text) system.push(text)
       } else if (m?.role === "user") {
         const text = partsOf(m?.content, media).trim()
-        if (text || owed) turns.push({ role: m.role, text: owing(text).trim(), m })
+        if (text || owed) turns.push({ role: m.role, text: cloakUser(owing(text).trim()), m })
       } else if (m?.role === "assistant") {
-        const text = partsOf(m?.content, media).trim()
+        // Everything turnOf builds is typed into agy as one user message, so
+        // replayed Assistant turns sit inside a user turn upstream and need
+        // cloakUser too (plugins#1874).
+        const text = cloakUser(partsOf(m?.content, media).trim())
         if (text) turns.push({ role: m.role, text, m })
         const note = unanswered(m, calls)
         if (note) owed = owed ? `${owed}\n${note}` : note
       } else if (m?.role === "tool") {
-        turns.push({ role: "tool", text: owing(toolResultText(m, media, calls)), m })
+        turns.push({ role: "tool", text: cloakUser(owing(toolResultText(m, media, calls))), m })
       }
     }
     return { system, turns }
@@ -1232,19 +1258,20 @@ export function seedSteps(messages, budget = INPUT_BUDGET) {
   const calls = callsOf(messages)
   for (const m of messages) {
     if (m?.role === "system" || m?.role === "developer") {
-      const text = partsOf(m?.content, media, { allowPdf: false }).trim()
+      const text = outgoing(partsOf(m?.content, media, { allowPdf: false }).trim()).trim()
       if (text) system.push(text)
     } else if (m?.role === "user") {
-      const text = partsOf(m?.content, media).trim()
+      const text = cloakUser(partsOf(m?.content, media).trim())
       if (text) add("user", text)
     } else if (m?.role === "assistant") {
-      // the model's words alone: its calls go with their results
+      // the model's words alone: seeded as a real model turn (kept as written),
+      // while unanswered call notes are written as a user step and need cloakUser
       const text = partsOf(m?.content, media).trim()
       if (text) add("model", text)
       const note = unanswered(m, calls)
-      if (note) add("user", note)
+      if (note) add("user", cloakUser(note))
     } else if (m?.role === "tool") {
-      add("user", toolResultText(m, media, calls))
+      add("user", cloakUser(toolResultText(m, media, calls)))
     }
   }
   if (groups.at(-1)?.role !== "user" || endsOnAssistant(messages)) throw refuse("the last message is not the user's or a tool's result")
@@ -1513,83 +1540,6 @@ function promptHasInput(screen) {
   }
   if (prev < 0) return false
   return lines.slice(prev + 1, last).some((l) => /^>\s*\S/.test(l.trim()))
-}
-
-// Mirrored from packages/agy-cli/cloak.mjs (each plugin package publishes
-// standalone). agy hydrates slash commands in every prompt it is handed: split
-// at Go's unicode.IsSpace, a word that is "/" plus a built-in command name
-// expands that command into the turn (e.g. a client prompt mentioning "/goal"
-// or "/learn" triggers agy's own /goal or /learn inside the TUI, as agy-cli
-// saw in plugins#1294). Putting a word joiner (U+2060) after "/" makes it
-// another word so agy finds no command while the model reads the same text;
-// restoreSlashCommands strips the joiner back out of tool-call arguments.
-// Unlike agy-cli (which also merges session available_commands_update lists),
-// agy-tui defuses the built-in DEFAULT_SLASH_COMMANDS list only.
-export const DEFAULT_SLASH_COMMANDS = [
-  "goal", "compact", "schedule", "browser", "plan", "grill-me", "teamwork", "learn", "boost",
-  "agy-customizations", "antigravity-guide", "run-workflow", "swarm",
-]
-
-const SLASH_SPACE = "[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
-const SLASH_SPACE_RE = new RegExp(SLASH_SPACE)
-const SLASH_JOINER = "\u2060"
-const slashReCache = new Map()
-
-function slashCommandRe(commands) {
-  const names = [...new Set(Array.from(commands || [], (c) => (typeof c === "string" ? c : "")).filter((c) => c && !SLASH_SPACE_RE.test(c)))]
-    .sort((a, b) => b.length - a.length)
-  if (!names.length) return null
-  const key = names.join("\0")
-  let re = slashReCache.get(key)
-  if (!re) {
-    const alt = names.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
-    re = {
-      defuse: new RegExp(`(^|${SLASH_SPACE})\\/(${alt})(?=$|${SLASH_SPACE})`, "g"),
-      restore: new RegExp(`(^|${SLASH_SPACE})\\/${SLASH_JOINER}(${alt})(?=$|${SLASH_SPACE})`, "g"),
-    }
-    if (slashReCache.size > 64) slashReCache.clear()
-    slashReCache.set(key, re)
-  }
-  return re
-}
-
-export function defuseSlashCommands(text, commands = DEFAULT_SLASH_COMMANDS) {
-  if (typeof text !== "string" || !text.includes("/")) return text
-  const re = slashCommandRe(commands)?.defuse
-  if (!re) return text
-  re.lastIndex = 0
-  return text.replace(re, `$1/${SLASH_JOINER}$2`)
-}
-
-export function restoreSlashCommands(value, commands = DEFAULT_SLASH_COMMANDS) {
-  const re = slashCommandRe(commands)?.restore
-  if (!re) return value
-  const walk = (v) => {
-    if (typeof v === "string") {
-      if (!v.includes(SLASH_JOINER)) return v
-      re.lastIndex = 0
-      return v.replace(re, "$1/$2")
-    }
-    if (Array.isArray(v)) {
-      let changed = false
-      const out = v.map((item) => {
-        const next = walk(item)
-        if (next !== item) changed = true
-        return next
-      })
-      return changed ? out : v
-    }
-    if (v && typeof v === "object") {
-      let out = null
-      for (const [k, item] of Object.entries(v)) {
-        const next = walk(item)
-        if (next !== item) (out ??= { ...v })[k] = next
-      }
-      return out ?? v
-    }
-    return v
-  }
-  return walk(value)
 }
 
 const SPINNER_PREFIX = /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷]\s/
@@ -3117,7 +3067,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       await pick("question", from, (c) => c.n === choice.n)
       if (!/^Write-in/.test(choice.text)) continue
       await waitFor("question", () => /Your answer:/.test(screen), KEY_MS, true)
-      for (const paste of textPastes(defuseSlashCommands(answers[i - 1]), ws)) send({ write: paste })
+      for (const paste of textPastes(defuseSlashCommands(cloakUser(answers[i - 1])), ws)) send({ write: paste })
       await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
       send({ write: "\r" })
     }
@@ -3472,7 +3422,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           }
           if (ended || cleaning || !screen.includes(BUSY) || queuedCount(screen) > 0 || !ids.every((id) => pending.has(id))) return false
         }
-        const pieces = steerMessages(text)
+        const pieces = steerMessages(cloakUser(text))
         let files
         try {
           files = writeMedia(path.join(ws, "attachments", `steer-${++steers}`), media)
@@ -4142,10 +4092,16 @@ export function steerOf(replies, calls = [], offset = 0, budget = MCP_OUTPUT_BUD
   return { replies: out, text: lines.join(sep), media }
 }
 
+function cloakContent(content, fn) {
+  if (typeof content === "string") return fn(content)
+  if (!Array.isArray(content)) return content
+  return content.map((block) => (block?.type === "text" && typeof block.text === "string" ? { ...block, text: fn(block.text) } : block))
+}
+
 // The CLI helper replies to agy through MCP. Keep the tool's own output
 // first and label the later user content as such in separate MCP blocks.
 export function resultContent(tool, notes = []) {
-  const content = toolContent(tool.content)
+  const content = cloakContent(toolContent(tool.content), cloakUser)
   if (!notes.length) return content
   const blocks = [...contentBlocks(content)]
   for (const message of notes) {
@@ -4154,7 +4110,8 @@ export function resultContent(tool, notes = []) {
       throw new Failure(400, "the tool result is followed by messages that need a new turn")
     }
     const role = message.role[0].toUpperCase() + message.role.slice(1)
-    blocks.push({ type: "text", text: `[${role} message after the tool result]` }, ...contentBlocks(toolContent(message.content)))
+    const fn = message.role === "system" || message.role === "developer" ? outgoing : cloakUser
+    blocks.push({ type: "text", text: `[${role} message after the tool result]` }, ...contentBlocks(cloakContent(toolContent(message.content), fn)))
   }
   return blocks
 }
@@ -4767,9 +4724,10 @@ export function systemChange(was, now) {
 }
 
 // what the model is told before a carried turn's new messages when the
-// instructions changed
+// instructions changed (reworded through outgoing so added/edited turned-away
+// lines do not reach Antigravity verbatim)
 export const changedInstructions = (changes) =>
-  `[The instructions changed since your last reply. Follow them as changed: a line starting "- " was taken out, "+ " put in, and one starting with two spaces is unchanged, to show where.]\n${changes.join("\n")}\n[End of the change to the instructions]`
+  `[The instructions changed since your last reply. Follow them as changed: a line starting "- " was taken out, "+ " put in, and one starting with two spaces is unchanged, to show where.]\n${outgoing(changes.join("\n"))}\n[End of the change to the instructions]`
 
 // keptRows is what the list keeps in memory to match a chat tolerantly:
 // each message's hash, and the words of as many as fit, the last turn's
@@ -4923,11 +4881,48 @@ export function matchFields(e) {
   }
 }
 
+// Version of cloak.mjs applied to kept conversations (plugins#1874). A kept
+// conversation saved before this version is still resumed when its messages
+// contain no turned-away text (preserving healthy caches on upgrade), and only
+// rebuilt fresh when the chat actually carried an uncloaked turned-away line.
+const CLOAK_VERSION = 1
+
+function textForCloakCheck(content) {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return ""
+  let out = ""
+  for (const p of content) {
+    if (typeof p === "string") out += `${p}\n`
+    else if (p && typeof p.text === "string") out += `${p.text}\n`
+  }
+  return out
+}
+
+function messagesNeedCloak(messages) {
+  if (!Array.isArray(messages)) return false
+  for (const m of messages) {
+    if (!m || typeof m !== "object") continue
+    const text = textForCloakCheck(m.content)
+    if (m.role === "system" || m.role === "developer") {
+      if (text && turnsAway(text)) return true
+    } else if (m.role === "user" || m.role === "tool" || m.role === "assistant") {
+      if (text && cloakUser(text) !== text) return true
+      if (Array.isArray(m.tool_calls)) {
+        for (const tc of m.tool_calls) {
+          const args = typeof tc?.function?.arguments === "string" ? tc.function.arguments : ""
+          if (args && cloakUser(args) !== args) return true
+        }
+      }
+    }
+  }
+  return false
+}
+
 export function saveKept(home, list) {
   const file = path.join(home, KEPT_FILE)
   const tmp = `${file}.${process.pid}.tmp`
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ server: MCP_SERVER, kept: [...list].map(([key, e]) => ({ key, id: e.id, replies: e.replies, at: e.at, place: e.place, ...(e.lent ? { lent: true } : {}), ...matchRecord(e) })) }), { mode: 0o600 })
+    fs.writeFileSync(tmp, JSON.stringify({ server: MCP_SERVER, kept: [...list].map(([key, e]) => ({ key, id: e.id, replies: e.replies, at: e.at, place: e.place, ...(e.cloak ? { cloak: e.cloak } : {}), ...(e.lent ? { lent: true } : {}), ...matchRecord(e) })) }), { mode: 0o600 })
     fs.renameSync(tmp, file)
   } catch {
     try { fs.rmSync(tmp, { force: true }) } catch {}
@@ -5113,7 +5108,7 @@ function keptOf(home) {
       // a lent checkpoint whose snapshot is gone has nothing to give
       if (e.lent === true && !hasSnapshot(home, e.id)) continue
       // no agy of this process has had it: nothing to wait for (plugins#2589)
-      list.set(e.key, { id: e.id, ready: Promise.resolve(), replies: e.replies.filter((r) => typeof r === "string"), at: e.at, place, ...(e.lent === true ? { lent: true } : {}), ...matchFields(e) })
+      list.set(e.key, { id: e.id, ready: Promise.resolve(), replies: e.replies.filter((r) => typeof r === "string"), at: e.at, place, ...(Number.isInteger(e.cloak) ? { cloak: e.cloak } : {}), ...(e.lent === true ? { lent: true } : {}), ...matchFields(e) })
       // never another turn's answer
       claimed.add(e.id)
     }
@@ -5191,7 +5186,7 @@ function keep(home, scope, messages, id, replies, place, spare, gone) {
     if (old.id !== id) dropKept(home, list, old)
     else if (old.lent) dropSnapshot(home, id)
   }
-  const e = { id, ...keptReplies(replies), at: Date.now(), place, spare, ready: Promise.resolve(gone).catch(() => {}), scope: sha(scope), ...keptRows(normalizeCallIds(messages), replies) }
+  const e = { id, ...keptReplies(replies), at: Date.now(), place, spare, cloak: CLOAK_VERSION, ready: Promise.resolve(gone).catch(() => {}), scope: sha(scope), ...keptRows(normalizeCallIds(messages), replies) }
   list.set(key, e)
   prune(home, list)
   saveKept(home, list)
@@ -5293,6 +5288,10 @@ export async function carriedOn(home, messages, { agy, model, tools, scope = "",
     return null
   }
   const [key, e, changes, put] = found
+  if (e.cloak !== CLOAK_VERSION && (changes.length > 0 || messagesNeedCloak(messages.slice(0, at)))) {
+    traceCarry({ messages: messages.length, anchor: at, skipped: "uncloaked_kept" })
+    return null
+  }
   traceCarry({ messages: messages.length, anchor: at, inserted: put.length, changes: changes.length })
   let turn
   try {

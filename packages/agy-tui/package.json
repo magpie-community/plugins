@@ -9,6 +9,7 @@
   },
   "files": [
     "index.mjs",
+    "cloak.mjs",
     "live.mjs",
     "seed.mjs",
     "summary-worker.mjs",
