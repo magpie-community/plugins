@@ -983,11 +983,12 @@ function callFromObject(obj, localTools) {
   return { name, arguments: args }
 }
 
-function parseToolCallBlock(raw, localTools) {
+// options.complete：模型是正常写完的（流以 MESSAGE_STATUS_SUCCESS 结束）。只有这时才会补结尾缺的右括号。
+function parseToolCallBlock(raw, localTools, options = {}) {
   if (typeof raw !== "string") return undefined
   const text = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim()
   if (!text) return undefined
-  return callFromObject(tryParseJsonLoose(text), localTools)
+  return callFromObject(tryParseJsonLoose(text, options), localTools)
 }
 
 const XML_TOOL_START_RE = /<tool_call_([0-9a-z]+)>/i
@@ -1072,6 +1073,8 @@ function looksLikeToolJson(text, localTools) {
 
 function createToolCallStreamParser({ onContent, onToolCall, onMalformed, localToolNames }) {
   const localTools = new Set(Array.isArray(localToolNames) ? localToolNames : [])
+  let completeOutput = false // finish() 时由调用方告知：模型是否正常写完
+  const parseOptions = () => ({ complete: completeOutput })
   let mode = "text"
   let pending = ""
   let markerBuf = ""
@@ -1092,7 +1095,7 @@ function createToolCallStreamParser({ onContent, onToolCall, onMalformed, localT
     if (onMalformed) onMalformed(raw)
   }
   const emitToolFromRaw = (raw, useLocalTools = true) => {
-    const call = parseToolCallBlock(raw, useLocalTools && localTools.size ? localTools : undefined)
+    const call = parseToolCallBlock(raw, useLocalTools && localTools.size ? localTools : undefined, parseOptions())
     if (call) {
       onToolCall(call)
       return true
@@ -1101,7 +1104,7 @@ function createToolCallStreamParser({ onContent, onToolCall, onMalformed, localT
     return false
   }
   const handleJsonCandidate = (candidate) => {
-    const call = parseToolCallBlock(candidate, localTools.size ? localTools : undefined)
+    const call = parseToolCallBlock(candidate, localTools.size ? localTools : undefined, parseOptions())
     if (call) {
       onToolCall(call)
       return
@@ -1304,9 +1307,10 @@ function createToolCallStreamParser({ onContent, onToolCall, onMalformed, localT
       pending += text
       drain()
     },
-    finish() {
+    finish(options = {}) {
       if (closed) return
       closed = true
+      completeOutput = options.complete === true
       if (mode === "marker") {
         const raw = markerBuf + pending
         markerBuf = ""
@@ -1393,7 +1397,7 @@ function sanitizeJsonText(raw) {
   return out
 }
 
-function tryParseJsonLoose(text) {
+function tryParseJsonLoose(text, options = {}) {
   if (typeof text !== "string") return undefined
   const trimmed = text.trim()
   if (!trimmed) return undefined
@@ -1404,15 +1408,235 @@ function tryParseJsonLoose(text) {
     const brace = trimmed.slice(start, end + 1)
     if (brace !== trimmed) candidates.push(brace)
   }
+  const sanitized = []
   for (const candidate of candidates) {
     try {
       return JSON.parse(candidate)
     } catch {}
+    const clean = sanitizeJsonText(candidate)
+    sanitized.push(clean)
     try {
-      return JSON.parse(sanitizeJsonText(candidate))
+      return JSON.parse(clean)
     } catch {}
   }
+  // 前面都失败，才看是不是漏了逗号、多了一个逗号、结尾少了右括号（只动标点，改完要过 JSON.parse）。
+  for (const clean of sanitized) {
+    const repaired = repairJsonPunctuation(clean, options)
+    if (repaired !== undefined) return repaired
+  }
   return undefined
+}
+
+// 模型偶尔把工具调用的 JSON 写出结构上的小错：成员之间漏了逗号、最后一项后面多了一个逗号、
+// 结尾少了右括号。只在扫描器能定位到这些简单标点边界时补上/去掉，改完再用 JSON.parse 严格验证。
+// 只动字符串外面的标点、不动字符串，并用重复键和形状检查排除检测到歧义的情况；这不是通用损坏
+// JSON 修复器，尤其不能保证还原“漏转义引号 + 标点错误”同时出现的输入。检测不到明确修复时不补。
+// 结尾最外层的右括号只在模型正常写完（流以 MESSAGE_STATUS_SUCCESS 结束）时才补：分不清“漏写”和
+// “被长度上限截断”的时候一律不补，见调用方传进来的 complete。补出来的调用带着模型写下的全部参数；
+// 模型要是真的早早收笔、少写了必填参数，由调用方的工具校验拦下。
+const JSON_PUNCTUATION_FIX_LIMIT = 5
+
+function repairJsonPunctuation(text, options = {}) {
+  let candidate = text
+  let fixes = 0
+  let closedBrackets = false
+  while (fixes < JSON_PUNCTUATION_FIX_LIMIT) {
+    const problem = findJsonPunctuationProblem(candidate)
+    if (!problem) break
+    if (problem.kind === "missing-comma") candidate = `${candidate.slice(0, problem.pos)},${candidate.slice(problem.pos)}`
+    else if (problem.kind === "trailing-comma") candidate = candidate.slice(0, problem.pos) + candidate.slice(problem.pos + 1)
+    // 结尾少了右括号：只有确定模型是正常写完的才补（补完一定闭合，不用再往下找）
+    else if (options.complete && problem.closers) {
+      candidate += problem.closers
+      fixes += 1
+      closedBrackets = true
+      break
+    } else {
+      break
+    }
+    fixes += 1
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(candidate)
+  } catch {}
+  if (parsed === undefined) return undefined
+  if (!fixes) return parsed
+  // 真正的漏逗号、多逗号不会造出重复的键；补完出现重复键，多半是某个值里没转义的引号被错当成了成员边界。
+  if (hasDuplicateJsonKeys(candidate)) return undefined
+  // 补了右括号时，“少的是哪一个”必须没有别的可能，见 isCompletableToolCall。
+  return closedBrackets && !isCompletableToolCall(parsed) ? undefined : parsed
+}
+
+const isScalarJson = (value) => value === null || typeof value !== "object"
+
+// 补出来的调用只能是这种形状：参数对象存在、它的成员都是标量，顶层的其余成员也都是标量。
+// 这样整个调用里只有两个容器，少的那一个右括号只可能是最外层的。参数里要是有嵌套的对象或数组，
+// 少的也可能是内层的（后面的成员会被并进那个没闭合的容器里），补最外层会得到另一个调用；截断在
+// "name" 之后、参数还没开始的，补完则是一个没有参数的调用。这些都不补。
+function isCompletableToolCall(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false
+  const args = obj.arguments ?? obj.parameters ?? obj.args ?? obj.input
+  if (!args || typeof args !== "object" || Array.isArray(args)) return false
+  if (!Object.values(args).every(isScalarJson)) return false
+  const name = obj.name ?? obj.tool ?? obj.tool_name
+  if (typeof name !== "string" || !name.trim()) return false
+  return Object.values(obj).every((value) => value === args || isScalarJson(value))
+}
+
+function hasDuplicateJsonKeys(text) {
+  const stack = []
+  let pos = 0
+  const skipWhitespace = () => {
+    while (pos < text.length && " \t\r\n".includes(text[pos])) pos += 1
+  }
+  while (pos < text.length) {
+    skipWhitespace()
+    const ch = text[pos]
+    if (ch === "{") {
+      stack.push(new Set())
+      pos += 1
+    } else if (ch === "}") {
+      stack.pop()
+      pos += 1
+    } else if (ch === '"') {
+      let value
+      for (let index = pos + 1; index < text.length; index += 1) {
+        if (text[index] === "\\") {
+          index += 1
+          continue
+        }
+        if (text[index] !== '"') continue
+        value = JSON.parse(text.slice(pos, index + 1))
+        pos = index + 1
+        break
+      }
+      skipWhitespace()
+      if (text[pos] === ":") {
+        const keys = stack[stack.length - 1]
+        if (keys.has(value)) return true
+        keys.add(value)
+      }
+    } else {
+      pos += 1
+    }
+  }
+  return false
+}
+
+// 按 JSON 语法严格扫一遍。只认能无歧义修掉的标点问题（成员间漏逗号、末尾多逗号）并返回它的位置；
+// 文本停在一个完整的值之后、只剩最外层没闭合时也报告出来（补不补由调用方决定）。
+// 其余任何不合语法的地方（包括文本本身就是合法 JSON 的情况）都返回 undefined。
+function findJsonPunctuationProblem(text) {
+  const length = text.length
+  const stack = []
+  let pos = 0
+  let state = "value" // value：期待一个值；key：期待键或 }；colon：期待 :；after：期待 , 或右括号；done：顶层值已结束
+  let previous = ""
+  let previousPos = -1
+  const skipWhitespace = () => {
+    while (pos < length && " \t\r\n".includes(text[pos])) pos += 1
+  }
+  const readString = () => {
+    for (let index = pos + 1; index < length; index += 1) {
+      if (text[index] === "\\") {
+        index += 1
+        continue
+      }
+      if (text[index] === '"') {
+        pos = index + 1
+        return true
+      }
+    }
+    return false
+  }
+  const startsValue = (ch) => ch === '"' || ch === "{" || ch === "[" || ch === "-" || (ch >= "0" && ch <= "9") || ch === "t" || ch === "f" || ch === "n"
+  const close = (bracket) => {
+    pos += 1
+    previous = bracket
+    previousPos = pos - 1
+    stack.pop()
+    state = stack.length ? "after" : "done"
+  }
+  for (;;) {
+    skipWhitespace()
+    if (pos >= length) {
+      // 参数对象已经写完并闭合，只差最外层那一个右括号：多半是漏写了（补不补由调用方决定）。
+      // 停在更里面——某个值之后、参数对象还没闭合——分不清是漏写还是被截断，截断在这里会丢掉后面的参数，不处理。
+      if (state !== "after" || stack.length !== 1 || stack[0] !== "object") return undefined
+      return { kind: "missing-closers", closers: "}" }
+    }
+    const ch = text[pos]
+    const top = stack[stack.length - 1]
+    if (state === "done") return undefined
+    if (state === "colon") {
+      if (ch !== ":") return undefined
+      pos += 1
+      previous = ":"
+      previousPos = pos - 1
+      state = "value"
+    } else if (state === "after") {
+      if (ch === ",") {
+        pos += 1
+        previous = ","
+        previousPos = pos - 1
+        state = top === "object" ? "key" : "value"
+      } else if (ch === (top === "object" ? "}" : "]")) {
+        close(ch)
+      } else if (top === "object" && ch === '"') {
+        // 值后面直接跟了一个 "键": —— 漏了逗号
+        const keyStart = pos
+        if (readString()) {
+          const afterKey = pos
+          skipWhitespace()
+          if (pos < length && text[pos] === ":") return { kind: "missing-comma", pos: keyStart }
+          pos = afterKey
+        }
+        return undefined
+      } else if (top === "array" && ch !== '"' && startsValue(ch)) {
+        // 数组里两个字符串贴在一起（"a" "b"）分不清是漏了逗号还是前一个字符串里有没转义的引号，不补。
+        return { kind: "missing-comma", pos }
+      } else {
+        return undefined
+      }
+    } else if (state === "key") {
+      if (ch === "}") {
+        if (previous === ",") return { kind: "trailing-comma", pos: previousPos }
+        close(ch)
+      } else if (ch === '"') {
+        if (!readString()) return undefined
+        previous = '"'
+        previousPos = pos - 1
+        state = "colon"
+      } else {
+        return undefined
+      }
+    } else {
+      // state === "value"
+      if (top === "array" && ch === "]") {
+        if (previous === ",") return { kind: "trailing-comma", pos: previousPos }
+        close(ch)
+      } else if (ch === '"') {
+        if (!readString()) return undefined
+        previous = '"'
+        previousPos = pos - 1
+        state = stack.length ? "after" : "done"
+      } else if (ch === "{" || ch === "[") {
+        pos += 1
+        previous = ch
+        previousPos = pos - 1
+        stack.push(ch === "{" ? "object" : "array")
+        state = ch === "{" ? "key" : "value"
+      } else if (startsValue(ch)) {
+        while (pos < length && /[0-9eE+.\-a-z]/.test(text[pos])) pos += 1
+        previous = "0"
+        previousPos = pos - 1
+        state = stack.length ? "after" : "done"
+      } else {
+        return undefined
+      }
+    }
+  }
 }
 
 function mapEffort(value) {
@@ -1447,9 +1671,9 @@ function composeStudioContent(current, transcript, latestIsTool, hasTools, omitt
 // Studio 的请求体上限约 1 MiB，长会话或超大工具结果会先撞上它而不是模型上下文。
 // 这里保留最新消息和尽可能多的最近历史，从最旧的消息开始丢弃；单条最新消息过大时
 // 保留头尾、截断中间。
-function fitStudioContent({ rest, toolNames, latestIsTool, hasTools, maxJsonBytes }) {
+function fitStudioContent({ rest, toolNames, latestIsTool, hasTools, maxJsonBytes, currentText }) {
   const latest = rest[rest.length - 1]
-  let current = messageContentLine(latest, toolNames)
+  let current = typeof currentText === "string" ? currentText : messageContentLine(latest, toolNames)
   const suffix = latestIsTool ? (hasTools ? TOOL_CONTINUE_SUFFIX : TOOL_CONTINUE_SUFFIX_PLAIN) : ""
   const suffixBytes = jsonStringByteLength(suffix)
   if (jsonStringByteLength(current) + suffixBytes > maxJsonBytes) {
@@ -1564,6 +1788,7 @@ function studioChatFromRequest(body, options = {}) {
         latestIsTool: rest[rest.length - 1].role === "tool",
         hasTools,
         maxJsonBytes: Math.max(1, contentBudget),
+        currentText: options?.currentText,
       })
     : ""
   chat.content = content
@@ -1675,6 +1900,15 @@ function studioErrorMessage(body, fallback) {
     if (typeof body.msg === "string" && body.msg) return body.msg
   }
   return fallback
+}
+
+// 流被生成时限的信号打断时，说清楚是模型一直没生成完，而不是一句笼统的超时。
+function streamInterruptedMessage(error, produced) {
+  const message = String(error?.message ?? "").trim()
+  if (!/timed?\s?out/i.test(message) && error?.name !== "TimeoutError") return message || "StepFun Studio 流中断"
+  const size = typeof produced === "string" ? produced.length : produced.reduce((total, part) => total + part.length, 0)
+  const minutes = Math.round(STREAM_TIMEOUT_MS / 60000)
+  return `StepFun Studio 连续生成超过 ${minutes} 分钟仍未结束（已输出约 ${size} 个字符），已中断。可以重试，或把推理强度调低一些。`
 }
 
 function cleanupConversation(auth, cid, messageId, aborted) {
@@ -1856,7 +2090,7 @@ function createOpenAIStream({
               }
             }
           }
-          if (parser && !interceptedNative) parser.finish()
+          if (parser && !interceptedNative) parser.finish({ complete: terminalSeen && finalStatus === "MESSAGE_STATUS_SUCCESS" })
           if (!usage && (emittedToolCall || interceptedNative)) usage = estimateUsage(promptText, completionParts, cachedPromptTokens)
           if (!cancelled) {
             chunk({}, emittedToolCall ? "tool_calls" : finishReasonOf(finalStatus))
@@ -1880,7 +2114,7 @@ function createOpenAIStream({
           if (!cancelled) {
             try {
               send({
-                error: { message: error?.message ?? "StepFun Studio 流中断", type: "api_error" },
+                error: { message: streamInterruptedMessage(error, completionParts), type: "api_error" },
               })
               controller.enqueue(encoder.encode("data: [DONE]\n\n"))
               controller.close()
@@ -2047,7 +2281,7 @@ function commitStatefulEntry(auth, entry, hashes) {
 }
 
 // 客户端的对话历史每轮都会重发；用消息签名定位同一个 Studio 会话，
-// 命中时只发送最后新增的那条 user/tool 消息。
+// 命中时只发送新增的 user/tool 消息。
 function stateMessageSignature(message) {
   const role = String(message?.role ?? "")
   const content = JSON.stringify(message?.content ?? null)
@@ -2070,14 +2304,18 @@ function stateMessageHashes(messages) {
   )
 }
 
+// 新增的消息可以是“若干条 assistant + 最后一条 user/tool”，也可以是 assistant 后面的一组 tool 结果
+// （模型一轮里并行调用多个工具时，每个结果是一条消息）。assistant 的输出已经在 Studio 会话里，不用重发；
+// 一次新增两轮以上的不认，照旧新开对话，免得漏掉中间的 assistant 消息。
 function continuationMessages(newMessages) {
   if (!Array.isArray(newMessages) || !newMessages.length) return undefined
   const last = newMessages[newMessages.length - 1]
   if (!last || (last.role !== "user" && last.role !== "tool")) return undefined
-  for (let index = 0; index < newMessages.length - 1; index += 1) {
-    if (newMessages[index]?.role !== "assistant") return undefined
-  }
-  return [last]
+  let index = 0
+  while (index < newMessages.length - 1 && newMessages[index]?.role === "assistant") index += 1
+  if (index === newMessages.length - 1) return [last]
+  const results = newMessages.slice(index)
+  return results.every((message) => message?.role === "tool") ? results : undefined
 }
 
 function findStatefulMatch(auth, modelId, rest, hashes) {
@@ -2105,10 +2343,17 @@ function buildStatefulPayload(body, others, rest, options = {}) {
   const omitSystemPrompt = Boolean(options.omitSystemPrompt)
   const { systemMessages } = splitPromptMessages(body?.messages)
   const toolNames = collectToolNames(rest)
-  return studioChatFromRequest(
-    { ...body, messages: [...(omitSystemPrompt ? [] : systemMessages), ...others] },
-    { toolNames, omitSystemPrompt },
-  )
+  const previous = omitSystemPrompt ? [] : systemMessages
+  const messages = Array.isArray(others) ? others : [others]
+  // Studio 一轮只收一条消息：并行调用的多个工具结果合成一条（每条结果仍带自己的 [TOOL RESULT: 名字] 标签）。
+  if (messages.length > 1) {
+    const currentText = messages.map((message) => messageContentLine(message, toolNames)).join("\n\n")
+    return studioChatFromRequest(
+      { ...body, messages: [...previous, messages[messages.length - 1]] },
+      { toolNames, omitSystemPrompt, currentText },
+    )
+  }
+  return studioChatFromRequest({ ...body, messages: [...previous, ...messages] }, { toolNames, omitSystemPrompt })
 }
 
 function isFailedFinalStatus(status) {
@@ -2510,9 +2755,10 @@ async function chatCompletionsInner(auth, body, signal, control) {
     } catch (error) {
       session.discard()
       cleanupConversation(auth, cid, messageId, true)
-      return openAiErrorResponse(502, error?.message ?? "StepFun Studio 流中断", "studio_stream_error")
+      return openAiErrorResponse(502, streamInterruptedMessage(error, text + reasoning), "studio_stream_error")
     }
-    if (parser && !interceptedNative) parser.finish()
+    // finalStatus 只在收到 done 事件时才有值
+    if (parser && !interceptedNative) parser.finish({ complete: finalStatus === "MESSAGE_STATUS_SUCCESS" })
     if (!usage && (toolCalls.length || interceptedNative)) {
       usage = estimateUsage(promptText, completionParts, cachedPromptTokens)
     }
@@ -2739,6 +2985,7 @@ export const _internal = {
   openAiErrorResponse,
   studioErrorStatus,
   studioErrorMessage,
+  streamInterruptedMessage,
   rateWindow,
   estimateTokens,
 }

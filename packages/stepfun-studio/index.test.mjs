@@ -689,6 +689,14 @@ function streamSse(deltas = ["ok"]) {
   return sse
 }
 
+// 以指定的 final_status 结束（status 为空则没有 done 事件）
+function streamSseEnding(deltas, status) {
+  let sse = 'data: {"type":"message_start","data":{"message_id":"m1"}}\n\n'
+  for (const delta of deltas) sse += `data: ${JSON.stringify({ type: "text_delta", data: { delta } })}\n\n`
+  if (status) sse += `data: ${JSON.stringify({ type: "done", data: { final_status: status } })}\n\n`
+  return sse
+}
+
 function statefulFixture({ onStream } = {}) {
   const login = { accessToken: "a", refreshToken: "r", deviceId: "d", appId: "10300" }
   const state = { createCount: 0, deleteCount: 0, streamBodies: [] }
@@ -825,6 +833,145 @@ test("stateful reuse sends a tool result without resending history and keeps the
     assert.match(state.streamBodies[1].chat.content, /^\[TOOL RESULT: Read\]\nhello from file/)
     assert.doesNotMatch(state.streamBodies[1].chat.content, /read a\.txt/)
     assert.match(state.streamBodies[1].chat.system_prompt, /- Read: Read a local file/)
+  })
+})
+
+test("stateful reuse keeps the conversation when a turn calls several tools in parallel", async () => {
+  const { login, state, fetchMock } = statefulFixture({
+    onStream: (body, st) => {
+      if (st.streamBodies.length === 1) {
+        return new Response(
+          streamSse(['{"name":"Read","arguments":{"file_path":"a.txt"}}\n{"name":"Bash","arguments":{"command":"ls"}}']),
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+        )
+      }
+      return undefined
+    },
+  })
+  const tools = ["Read", "Bash"].map((name) => ({
+    type: "function",
+    function: {
+      name,
+      description: `${name} tool`,
+      parameters: { type: "object", properties: { file_path: { type: "string" }, command: { type: "string" } } },
+    },
+  }))
+  await withHooks({ fetch: fetchMock }, async () => {
+    const first = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      tools,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "look at a.txt" },
+      ],
+    })
+    assert.equal(first.status, 200)
+    assert.match(first.text, /"name":"Read"/)
+    assert.match(first.text, /"name":"Bash"/)
+    assert.equal(state.createCount, 1)
+
+    // 两个工具的结果是两条 tool 消息：仍然复用同一个会话，两条结果合成一条消息发出去
+    const second = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      tools,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "look at a.txt" },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            { id: "call_1", type: "function", function: { name: "Read", arguments: '{"file_path":"a.txt"}' } },
+            { id: "call_2", type: "function", function: { name: "Bash", arguments: '{"command":"ls"}' } },
+          ],
+        },
+        { role: "tool", tool_call_id: "call_1", content: "hello from file" },
+        { role: "tool", tool_call_id: "call_2", content: "a.txt\nb.txt" },
+      ],
+    })
+    assert.equal(second.status, 200)
+    assert.equal(state.createCount, 1)
+    assert.equal(state.streamBodies.length, 2)
+    assert.equal(state.streamBodies[1].conversation_id, "c1")
+    assert.match(
+      state.streamBodies[1].chat.content,
+      /^\[TOOL RESULT: Read\]\nhello from file\n\n\[TOOL RESULT: Bash\]\na\.txt\nb\.txt\n\n继续作为 assistant/,
+    )
+    assert.doesNotMatch(state.streamBodies[1].chat.content, /look at a\.txt|CONVERSATION SO FAR|\[ASSISTANT\]/)
+
+    // 会话继续：下一轮只有一条新的 tool 结果，照旧只发这一条
+    const third = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      tools,
+      messages: [
+        { role: "system", content: "SYSTEM RULES" },
+        { role: "user", content: "look at a.txt" },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            { id: "call_1", type: "function", function: { name: "Read", arguments: '{"file_path":"a.txt"}' } },
+            { id: "call_2", type: "function", function: { name: "Bash", arguments: '{"command":"ls"}' } },
+          ],
+        },
+        { role: "tool", tool_call_id: "call_1", content: "hello from file" },
+        { role: "tool", tool_call_id: "call_2", content: "a.txt\nb.txt" },
+        { role: "assistant", content: "", tool_calls: [{ id: "call_3", type: "function", function: { name: "Bash", arguments: '{"command":"pwd"}' } }] },
+        { role: "tool", tool_call_id: "call_3", content: "/tmp/project" },
+      ],
+    })
+    assert.equal(third.status, 200)
+    assert.equal(state.createCount, 1)
+    assert.equal(state.streamBodies.length, 3)
+    assert.equal(state.streamBodies[2].conversation_id, "c1")
+    assert.match(state.streamBodies[2].chat.content, /^\[TOOL RESULT: Bash\]\n\/tmp\/project\n\n继续作为 assistant/)
+  })
+})
+
+test("stateful reuse does not skip an assistant turn that was never sent", async () => {
+  const { login, state, fetchMock } = statefulFixture({
+    onStream: () =>
+      new Response(streamSse(['{"name":"Read","arguments":{"file_path":"a.txt"}}']), {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      }),
+  })
+  const tools = [
+    {
+      type: "function",
+      function: {
+        name: "Read",
+        description: "Read a local file",
+        parameters: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] },
+      },
+    },
+  ]
+  await withHooks({ fetch: fetchMock }, async () => {
+    const base = [
+      { role: "system", content: "SYSTEM RULES" },
+      { role: "user", content: "read a.txt" },
+    ]
+    const first = await callPluginFetch(login, fetchMock, { model: "step-5", stream: true, tools, messages: base })
+    assert.equal(first.status, 200)
+    // 客户端一次补了两轮（assistant + tool，再 assistant + tool）：中间那条 assistant 没发过，不能当成续轮
+    const second = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      tools,
+      messages: [
+        ...base,
+        { role: "assistant", content: "", tool_calls: [{ id: "call_1", type: "function", function: { name: "Read", arguments: '{"file_path":"a.txt"}' } }] },
+        { role: "tool", tool_call_id: "call_1", content: "hello from file" },
+        { role: "assistant", content: "", tool_calls: [{ id: "call_2", type: "function", function: { name: "Read", arguments: '{"file_path":"b.txt"}' } }] },
+        { role: "tool", tool_call_id: "call_2", content: "hello from b" },
+      ],
+    })
+    assert.equal(second.status, 200)
+    assert.equal(state.createCount, 2)
+    assert.equal(state.streamBodies.length, 2)
   })
 })
 
@@ -1037,6 +1184,184 @@ test("a system prompt that triggered CENSORED is moved once and omitted from lat
     assert.equal(state.streamBodies[2].chat.system_prompt, undefined)
     assert.equal(state.streamBodies[2].chat.content, "q2")
   })
+})
+
+test("a tool call with a missing or trailing comma is repaired instead of dropped", () => {
+  const local = ["Bash", "Glob", "Write"]
+  const block = _internal.parseToolCallBlock
+  const call = (text) => {
+    const parsed = block(text, local)
+    return parsed && { name: parsed.name, arguments: JSON.parse(parsed.arguments) }
+  }
+  assert.deepEqual(call('{"name":"Bash","arguments":{"command":"ls" "description":"x"}}'), {
+    name: "Bash",
+    arguments: { command: "ls", description: "x" },
+  })
+  assert.deepEqual(call('{"name":"Bash","arguments":{"command":"ls",}}'), { name: "Bash", arguments: { command: "ls" } })
+  assert.deepEqual(call('{"name":"Bash","arguments":{"command":"ls"},}'), { name: "Bash", arguments: { command: "ls" } })
+  assert.deepEqual(call('{"name":"Glob","arguments":{"limits":[1 2],}}'), { name: "Glob", arguments: { limits: [1, 2] } })
+  assert.deepEqual(call('{"name":"Bash","arguments":{"command":"echo a b"\n"description":"x"}}'), {
+    name: "Bash",
+    arguments: { command: "echo a b", description: "x" },
+  })
+  assert.deepEqual(call('```json\n{"name":"Bash","arguments":{"command":"ls" "description":"x"}}\n```'), {
+    name: "Bash",
+    arguments: { command: "ls", description: "x" },
+  })
+})
+
+test("a call missing its final bracket is completed only when the model finished normally", () => {
+  const local = ["Bash", "Read", "Write"]
+  const block = _internal.parseToolCallBlock
+  const call = (text, options) => {
+    const parsed = block(text, local, options)
+    return parsed && { name: parsed.name, arguments: JSON.parse(parsed.arguments) }
+  }
+  // WorkBuddy 实测样本的形状：参数都写完、参数对象也闭合了，只差最外层的 }
+  const missingFinal = '{"name":"Bash","arguments":{"command":"ls","description":"x"}'
+  assert.equal(call(missingFinal), undefined)
+  assert.equal(call(missingFinal, { complete: false }), undefined)
+  assert.deepEqual(call(missingFinal, { complete: true }), { name: "Bash", arguments: { command: "ls", description: "x" } })
+  assert.deepEqual(call('{"name":"Read","arguments":{"file_path":"a.txt"}', { complete: true }), {
+    name: "Read",
+    arguments: { file_path: "a.txt" },
+  })
+  assert.deepEqual(call('```json\n{"name":"Bash","arguments":{"command":"ls","description":"x"}\n```', { complete: true }), {
+    name: "Bash",
+    arguments: { command: "ls", description: "x" },
+  })
+  assert.deepEqual(call('{"name":"Bash","arguments":{"command":"ls" "description":"x",}', { complete: true }), {
+    name: "Bash",
+    arguments: { command: "ls", description: "x" },
+  })
+  // 参数对象没闭合就停了：就算模型说写完了也不补——分不清漏写还是被截断，补出来会少参数
+  assert.equal(call('{"name":"Write","arguments":{"file_path":"a.txt"', { complete: true }), undefined)
+  assert.equal(call('{"name":"Bash","arguments":{"command":"ls","description":"x"', { complete: true }), undefined)
+  assert.equal(call('{"name":"Bash","arguments":{"command":"ls","description":"x",', { complete: true }), undefined)
+  assert.equal(call('{"name":"Bash","arguments":{', { complete: true }), undefined)
+  assert.equal(call('{"name":"Bash",', { complete: true }), undefined)
+  assert.equal(call('{"name":"Bash","arguments":{"command":"ls","description":"li', { complete: true }), undefined)
+  assert.equal(call('{"name":"Bash","arguments":{"command":"echo "hi there"","description":"x"}', { complete: true }), undefined)
+  assert.equal(call('{"name":"Bash","arguments":{"command":"ls","command":"rm -rf /"}', { complete: true }), undefined)
+  // 少的那个右括号不一定是最外层的：参数里有嵌套容器时，少内层的也会长成这个样子（后面的成员被并进去）
+  assert.equal(
+    call('{"name":"Bash","arguments":{"description":{"run.cmd":320,"content":"a"},"x_1":""}', { complete: true }),
+    undefined,
+  )
+  assert.equal(call('{"name":"TaskCreate","arguments":{"meta":{"k":1}}', { complete: true }), undefined)
+  assert.equal(call('{"name":"Glob","arguments":{"patterns":["a","b"]}', { complete: true }), undefined)
+  // 截断在参数开始之前：补完是个没有参数的调用
+  assert.equal(call('{"name":"Read"', { complete: true }), undefined)
+  assert.equal(call('{"name":"Read","arguments"', { complete: true }), undefined)
+})
+
+test("a call missing its final bracket is delivered when the stream ends normally, and dropped otherwise", async () => {
+  const text = '{"name":"Bash","arguments":{"command":"ls","description":"x"}'
+  const tools = [
+    {
+      type: "function",
+      function: {
+        name: "Bash",
+        description: "Run a command",
+        parameters: { type: "object", properties: { command: { type: "string" }, description: { type: "string" } } },
+      },
+    },
+  ]
+  const messages = [{ role: "system", content: "SYSTEM RULES" }, { role: "user", content: "list files" }]
+  const request = (stream) => ({ model: "step-5", stream, tools, messages })
+  const endings = {
+    "normal end (MESSAGE_STATUS_SUCCESS)": { sse: streamSseEnding([text], "MESSAGE_STATUS_SUCCESS"), delivered: true },
+    "cut by the generation limit (MESSAGE_STATUS_PARTIAL)": { sse: streamSseEnding([text], "MESSAGE_STATUS_PARTIAL"), delivered: false },
+    "stream ended without a done event": { sse: streamSseEnding([text], undefined), delivered: false },
+  }
+  for (const [label, ending] of Object.entries(endings)) {
+    for (const stream of [true, false]) {
+      const { login, state, fetchMock } = statefulFixture({
+        onStream: () => new Response(ending.sse, { status: 200, headers: { "content-type": "text/event-stream" } }),
+      })
+      await withHooks({ fetch: fetchMock }, async () => {
+        const res = await callPluginFetch(login, fetchMock, request(stream))
+        assert.equal(res.status, 200, `${label}, stream=${stream}`)
+        if (ending.delivered) {
+          assert.match(res.text, /"name":"Bash"/, `${label}, stream=${stream}`)
+          assert.match(res.text, /"command\\":\\"ls\\"/, `${label}, stream=${stream}`)
+        } else {
+          assert.doesNotMatch(res.text, /"name":"Bash"/, `${label}, stream=${stream}`)
+        }
+        assert.equal(state.streamBodies.length, 1)
+      })
+    }
+  }
+})
+
+test("a tool call with ambiguous comma damage detected by the guards is dropped", () => {
+  const local = ["Bash", "Read", "Write"]
+  const block = (text) => _internal.parseToolCallBlock(text, local)
+  // 字符串里没转义的引号：补逗号会得到"命令被截短 + 多出一个成员"的另一个调用
+  assert.equal(block('{"name":"Bash","arguments":{"command":"grep "TODO" src" "description":"x"}}'), undefined)
+  assert.equal(block('{"name":"Bash","arguments":{"command":"ls" description:"x"}}'), undefined)
+  assert.equal(block('{"name":"Write","arguments":{"content":"say "hi"", "file_path":"a.js"}}'), undefined)
+  assert.equal(block('{"name":"Write","arguments":{"content":"say "hi",}}'), undefined)
+  assert.equal(block('{"name":"Write","arguments":{"content":"He said "done", then left"}}'), undefined)
+  // 补完逗号后出现重复的键：是值里的引号被错当成了成员边界，不是真的漏逗号
+  assert.equal(block('{"name":"Read","arguments":{"description":"","file_path":"a" "description":"x"}}'), undefined)
+  assert.equal(block('{"name":"Read","arguments":{"description":"a" "file_path":"b" "file_path":"c"}}'), undefined)
+  // 没说明模型有没有写完：结尾缺的右括号不补（见下一个测试）
+  assert.equal(block('{"name":"Bash","arguments":{"command":"ls","description":"x"}'), undefined)
+  assert.equal(block('{"name":"Write","arguments":{"file_path":"a.txt"'), undefined)
+  // 单引号、没加引号、空成员、缺冒号
+  // 数组里字符串挨着字符串：可能是漏逗号，也可能是 "q""q" 这样没转义的引号，分不清就不补
+  assert.equal(block('{"name":"Write","arguments":{"file_path":["a" "b"],"content":"x"}}'), undefined)
+  assert.equal(block('{"name":"Write","arguments":{"file_path":["line q\"q"]}}'), undefined)
+  assert.equal(block('{"name":"Bash","arguments":{"command":\'ls\'}}'), undefined)
+  assert.equal(block('{"name":"Bash","arguments":{"command":ls}}'), undefined)
+  assert.equal(block('{"name":"Bash","arguments":{"command":"ls",,}}'), undefined)
+  assert.equal(block('{"name":"Bash","arguments":{"command" "ls"}}'), undefined)
+  const hostile = '{"name":"Write","arguments":{"content":"' + 'a",}'.repeat(3000) + '"}}'
+  const started = Date.now()
+  assert.equal(block(hostile), undefined)
+  assert.ok(Date.now() - started < 2000, "bounded time on hostile input")
+})
+
+test("a streamed tool call with a missing comma is still delivered as a tool call", async () => {
+  const { login, state, fetchMock } = statefulFixture({
+    onStream: () =>
+      new Response(streamSse(['{"name":"Write","arguments":{"file_path":"a.js" "content":"hi"}}']), {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      }),
+  })
+  await withHooks({ fetch: fetchMock }, async () => {
+    const res = await callPluginFetch(login, fetchMock, {
+      model: "step-5",
+      stream: true,
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "Write",
+            description: "Write a local file",
+            parameters: { type: "object", properties: { file_path: { type: "string" }, content: { type: "string" } } },
+          },
+        },
+      ],
+      messages: [{ role: "system", content: "SYSTEM RULES" }, { role: "user", content: "write a.js" }],
+    })
+    assert.equal(res.status, 200)
+    assert.match(res.text, /"name":"Write"/)
+    assert.match(res.text, /"arguments":"\{\\"file_path\\":\\"a.js\\",\\"content\\":\\"hi\\"\}"/)
+    assert.equal(state.streamBodies.length, 1)
+  })
+})
+
+test("a stream cut off by the generation limit says so instead of just timing out", () => {
+  const timeout = Object.assign(new Error("The operation timed out."), { name: "TimeoutError" })
+  const message = _internal.streamInterruptedMessage(timeout, ["a".repeat(1200), "b".repeat(300)])
+  assert.match(message, /连续生成超过 10 分钟仍未结束/)
+  assert.match(message, /已输出约 1500 个字符/)
+  assert.equal(_internal.streamInterruptedMessage(timeout, "x".repeat(20)).includes("约 20 个字符"), true)
+  assert.equal(_internal.streamInterruptedMessage(new Error("socket hang up"), []), "socket hang up")
+  assert.equal(_internal.streamInterruptedMessage(undefined, ""), "StepFun Studio 流中断")
 })
 
 test("missing, malformed and non-tool JSON are handled without throwing", () => {
