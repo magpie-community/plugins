@@ -762,10 +762,13 @@ function saveModelList(home, list, { tier = null, tierName = null } = {}) {
 }
 
 // cachedModels is the account's list: the one kept, unless refresh (or
-// none is kept) asks agy. A refresh that fails gives the kept list.
-export async function cachedModels(agy, home, { refresh = false } = {}) {
+// none is kept) asks agy. When local is true, agy is never spawned: null
+// is returned if no list is kept on disk or in memory. A refresh that
+// fails gives the kept list.
+export async function cachedModels(agy, home, { refresh = false, local = false } = {}) {
   const kept = modelLists.get(home) ?? readModelList(home)
   if (kept && !refresh) return kept.list
+  if (local) return null
   try {
     const got = await listModels(agy, home)
     const tier = got.tier ?? kept?.tier ?? null
@@ -6220,16 +6223,25 @@ export const AgyTuiPlugin = async ({ client } = {}) => {
     provider: {
       id: PROVIDER_ID,
       npm: NPM,
+      localModels: true,
       models: async (_given, ctx) => {
         const home = homeOfAuth(ctx?.auth)
-        const agy = lookForAgy()
+        const local = ctx?.local === true
+        const agy = local ? null : lookForAgy()
         try {
-          if (!home || !agy) return {}
+          if (!home) return {}
+          if (!local && !agy) return {}
+          const list = await cachedModels(agy, home, { refresh: !local && ctx?.refresh === true, local })
+          if (!list) {
+            const out = {}
+            out[Symbol.for("magpie.fellBack")] = true
+            return out
+          }
           const out = {}
-          for (const m of foldModels(await cachedModels(agy, home, { refresh: ctx?.refresh === true })).models) out[m.id] = modelEntry(m)
+          for (const m of foldModels(list).models) out[m.id] = modelEntry(m)
           return out
         } finally {
-          if (home) await rememberAccount(ctx?.auth, home)
+          if (home && !local) await rememberAccount(ctx?.auth, home)
         }
       },
     },
