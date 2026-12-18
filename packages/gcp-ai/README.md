@@ -4,7 +4,7 @@
 - **Inference**: requests speak Gemini's own protocol (`@ai-sdk/google`) to the project's Vertex endpoint, signed with your local gcloud / ADC credentials and billed to your own project.
 - **Credits**: the quota panel can show your Google Cloud promotional credit balance and its expiry date.
 
-You sign in once with your own Google account. No service accounts, no JSON keys, no extra packages: the plugin uses the Chrome you already have.
+You sign in once with your own Google account. No service accounts, no JSON keys, no extra packages: the plugin uses the Chrome, Edge, Chromium or Brave you already have.
 
 ## Token caching and request latency
 
@@ -12,7 +12,7 @@ With an `authorized_user` ADC, the access token is cached per account until 60 s
 
 ## Requirements
 
-- Local Chrome or Chromium (`VERTEX_CHROME_PATH`), or a [dedicated external Chromium](#external-chromium)
+- Google Chrome, Chromium, Microsoft Edge or Brave (set `VERTEX_CHROME_PATH` if it is somewhere unusual), or a [dedicated external Chromium](#external-chromium)
 - Google Cloud CLI (`gcloud`), already working — on Windows the `gcloud.cmd` the installer puts on `PATH` is used
 - A Google Cloud project with Vertex AI enabled
 - To read credits: permission to view the project's billing account (usually `billing.viewer`)
@@ -45,7 +45,7 @@ Then click sign in on the **GCP AI** row, or run:
 magpie plugin login gcp-ai
 ```
 
-By default, one local Chrome window opens. Approve the consent page there and the plugin closes the window itself — never close it yourself.
+The browser you picked (Chrome, Edge, Chromium or Brave) opens one window. Approve the consent page there and the plugin closes the window itself — never close it yourself. Later credit reads for that account use the same browser.
 
 - The first account goes straight to Google's consent page. Adding a second one starts on Google's account picker instead, in the same window.
 - Add another account by clicking sign in again with a different Google account.
@@ -63,13 +63,15 @@ magpie plugin login gcp-ai
 
 Use a trusted HTTP(S) or WS(S) browser endpoint without embedded credentials. Keep the debugging port private. Anyone with access can control the browser. For a new ADC, Chromium must reach gcloud's OAuth callback on `localhost`. Run both in the same network namespace or use an existing ADC or gcloud account.
 
+While `GCP_AI_BROWSER_CDP` is set, no local browser picker appears: sign-in happens in that external browser, so a local pick would have no effect.
+
 Sign in within ten minutes in the new tab. Each login gets an isolated browser context. The plugin leaves the default context untouched. Local accounts keep using their local profiles. An external account requires its original endpoint origin, even after a restart.
 
 By signing in this way, you allow the plugin to save Google session cookies in `<config>/gcp-ai/console/`. These private files contain unencrypted credentials (mode `0600` on Unix). The account record holds only a random reference to the session. After Chromium restarts, the next uncached credits read restores those cookies into a new context. The plugin checks the Google ID against the account's token and the live Console pages before saving the new context ID. If verification fails, it discards the new context. Retry after a temporary outage or sign in again if the session expired. Vertex API requests continue to use gcloud or ADC.
 
 ### 外部 Chromium
 
-在运行 Magpie 或 OpenCode 的环境中设置 `GCP_AI_BROWSER_CDP`，例如 `http://127.0.0.1:9222`。运行 `magpie plugin login gcp-ai`，在新标签页中于十分钟内完成登录。查询额度时也要保留该变量。仅使用可信的专用浏览器，地址支持 HTTP(S) 和 WS(S)，禁止在地址中嵌入用户名或密码。能访问调试端口的人可以控制浏览器，请限制端口访问范围。
+在运行 Magpie 或 OpenCode 的环境中设置 `GCP_AI_BROWSER_CDP`，例如 `http://127.0.0.1:9222`。运行 `magpie plugin login gcp-ai`，在新标签页中于十分钟内完成登录。查询额度时也要保留该变量。仅使用可信的专用浏览器，地址支持 HTTP(S) 和 WS(S)，禁止在地址中嵌入用户名或密码。能访问调试端口的人可以控制浏览器，请限制端口访问范围。设置 `GCP_AI_BROWSER_CDP` 期间不显示本机浏览器选择框：登录在该外部浏览器中进行，本机选择不会生效。
 
 新建 ADC 时，浏览器必须能通过 `localhost` 访问 gcloud 的 OAuth 回调。可以让浏览器和 gcloud 共用网络命名空间，也可以使用已有的 ADC 或 gcloud 账号。
 
@@ -85,7 +87,7 @@ Google has no API for promotional credits, so the balance is read from the Cloud
 
 - **Vertex credentials** are written by gcloud. The plugin obtains access tokens from ADC or gcloud.
 - **ADC directories**: `<config>/gcp-ai/adc-<account>`, one per Google account. The plugin never writes gcloud's own directory. Two addresses that differ only in punctuation would share a directory name, so the second one gets a short hash of its address appended (then a hash of its `sub`). Consent is first written to a private `.adc-pending-*` directory and moved into place only after its `sub` is checked; that check and the move share a cross-process lock. A directory's name is storage only, never proof of whose account it is.
-- **Chrome profile**: `<config>/gcp-auto-profile`.
+- **Browser profile**: `<config>/gcp-auto-profile`.
 - **Cache**: `<cache>/magpie/gcp-ai`.
 
 `<config>` is `$XDG_CONFIG_HOME`, else `%APPDATA%` on Windows, else `~/.config`. `<cache>` is
@@ -93,7 +95,7 @@ Google has no API for promotional credits, so the balance is read from the Cloud
 
 ## FAQ
 
-**Console session expired on the credits card?** For an external account, sign in again with `GCP_AI_BROWSER_CDP` set. For a local account, sign in to Cloud Console with the Chrome profile configured for gcp-ai, then select **Retry credits** on Magpie's Usage page. Vertex requests still use their own gcloud credentials. The credits CLI can retry with `--force`.
+**Console session expired on the credits card?** For an external account, sign in again with `GCP_AI_BROWSER_CDP` set. For a local account, sign in to Cloud Console with the browser profile configured for gcp-ai (the browser you picked at sign-in), then select **Retry credits** on Magpie's Usage page. Vertex requests still use their own gcloud credentials. The credits CLI can retry with `--force`.
 
 **"This browser or app may not be secure"?** If Google refuses the external browser, unset `GCP_AI_BROWSER_CDP` and start a new local sign-in. The local sign-in window has no debugging connection.
 
@@ -133,9 +135,9 @@ A project's entry wins over a row's `billingAccount` and `VERTEX_BILLING_ACCOUNT
 
 A ¥ is never taken for yen on its own, since the Console writes Chinese yuan with the same sign: a ¥ table read as USD names the setting instead. Yen balances show as, for example, `¥8500 JPY`.
 
-**"The Cloud Console page was translated by Chrome" or "columns are not the English ones"?** The table is read by its English column names. Turn off translation for `console.cloud.google.com` in the plugin's Chrome profile (in the translate icon in the address bar: *Never translate this site*), and retry.
+**"The Cloud Console page was translated by the browser" or "columns are not the English ones"?** The table is read by its English column names. Turn off translation for `console.cloud.google.com` in the plugin's browser profile (in the translate icon in the address bar: *Never translate this site*), and retry.
 
-**Several Chrome profiles in the plugin's profile folder?** Chrome opens the profile used last, so whose session a read uses can change when you switch profiles there. Pin the profile directory (its folder name inside the profile, such as `Default` or `Profile 1`), per Google account or for every account:
+**Several browser profiles in the plugin's profile folder?** The browser opens the profile used last, so whose session a read uses can change when you switch profiles there. Pin the profile directory (its folder name inside the profile, such as `Default` or `Profile 1`), per Google account or for every account:
 
 ```json
 { "profileDirectories": { "me@example.com": "Profile 1" }, "profileDirectory": "Default" }
@@ -151,22 +153,22 @@ These go in the `gcp-ai` provider's `options` or the plugin's options (the provi
 | `VERTEX_BILLING_ACCOUNT` | Looked up from the project |
 | `GCP_AI_BROWSER_CDP` | Unset. New sign-ins use local Chrome. |
 | `VERTEX_CHROME_PROFILE` | `~/.config/gcp-auto-profile` |
-| `VERTEX_CHROME_PROFILE_DIRECTORY` | None: Chrome's last-used profile; `profileDirectories` and `profileDirectory` win |
+| `VERTEX_CHROME_PROFILE_DIRECTORY` | None: the browser's last-used profile; `profileDirectories` and `profileDirectory` win |
 | `VERTEX_CHROME_PATH` | Detected |
 | `VERTEX_GCLOUD_ACCOUNT` | The signed-in account |
 | `VERTEX_GCLOUD_AUTH_MODE` | `auto`; also `adc` or `gcloud` |
 | `VERTEX_CHROME_IDLE` | `30` seconds a kept browser waits before closing; `0` closes it right away |
-| `VERTEX_CHROME_GAP` | `0` seconds between one process closing Chrome and the next opening the profile |
+| `VERTEX_CHROME_GAP` | `0` seconds between one process closing the browser and the next opening the profile |
 | `VERTEX_CREDITS_CACHE_TTL` | `300` seconds |
 | `VERTEX_CREDITS_FAILURE_TTL` | `1200` seconds for other errors, also used for expired sessions on hosts without a retry button |
-| `VERTEX_CREDITS_TRANSIENT_TTL` | `900` seconds before retrying a network or Chrome failure, doubling up to four hours by default |
+| `VERTEX_CREDITS_TRANSIENT_TTL` | `900` seconds before retrying a network or browser failure, doubling up to four hours by default |
 | `VERTEX_MODELS_CACHE_TTL` | `21600` seconds (6 hours) |
 
 A machine-wide `CLOUDSDK_CONFIG` is never read. It would point every account at one ADC, and a sign-in there would overwrite credentials the plugin didn't write; the plugin only uses its own `<config>/gcp-ai/adc-<account>` directories.
 
 ## Privacy
 
-The plugin asks Google for your model list with your credentials, sends inference requests to the Vertex endpoint, and reads credits from Cloud Console. Local credits reads use a private pipe. External mode sends session cookies to the configured Chromium instance during recovery.
+The plugin asks Google for your model list with your credentials, sends inference requests to the Vertex endpoint, and reads credits from Cloud Console. Local credits reads use a private pipe and open Console in the browser you selected (reused for that account's later credit reads). External mode sends session cookies to the configured Chromium instance during recovery.
 
 ## Source and history
 

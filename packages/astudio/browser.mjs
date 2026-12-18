@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto"
 import { homedir, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { browserCandidates, connectCDP, openBrowser as launch, openIsolatedTab } from "./browser-runtime.mjs"
+import { browserCandidates, connectCDP, isExecutableFile, openBrowser as launch, openIsolatedTab } from "./browser-runtime.mjs"
 
 const timeoutError = (message) => Object.assign(new Error(message), { name: "TimeoutError" })
 // 超时提示按量级选单位：不足 1 分钟说「45 秒」，别渲染成「0 分钟」。
@@ -30,14 +30,26 @@ export async function removeProfile(profilePath) {
   if (profilePath) await rm(profilePath, { recursive: true, force: true }).catch(() => {})
 }
 
-export function browserExecutable({ env = process.env, platform, defaultBrowser, exists } = {}) {
+export function browserExecutable({ executable, env = process.env, platform, defaultBrowser, exists } = {}) {
+  // A browser picked in the select prompt wins over ASTUDIO_CHROME_PATH and
+  // auto-discovery. Validate it with the shared Runtime's predicate: POSIX
+  // checks X_OK (a file that merely exists would fail only at spawn), Windows
+  // F_OK. Never silently fall back to a different browser (#1432).
+  if (executable) {
+    const file = String(executable).trim().replace(/^"(.*)"$/, "$1")
+    if (!isExecutableFile(file, platform)) {
+      throw new Error(`你选择的浏览器不存在或不可执行：${file}。请换一个，或用 ASTUDIO_CHROME_PATH 指向 Chrome / Edge / Chromium / Brave 的可执行文件`)
+    }
+    return file
+  }
   const [browser] = browserCandidates({ explicit: env.ASTUDIO_CHROME_PATH, env, platform, defaultBrowser, exists })
-  if (!browser) throw new Error("找不到 Chrome/Edge；请安装其中一个，或用 ASTUDIO_CHROME_PATH 指到可执行文件")
+  if (!browser) throw new Error("找不到 Chrome / Edge / Chromium / Brave；请安装其中一个，或用 ASTUDIO_CHROME_PATH 指到可执行文件")
   return browser
 }
 
-export function openBrowser({ headless = false, startUrl = "about:blank", profilePath = freshSigninProfile(), env = process.env, executable, args = [] } = {}) {
+export function openBrowser({ headless = false, startUrl = "about:blank", profilePath = freshSigninProfile(), env = process.env, executable, args = [], runtimeOptions = {} } = {}) {
   return launch({
+    ...runtimeOptions,
     browser: executable ?? browserExecutable({ env }),
     profile: profilePath,
     transport: "pipe",
@@ -137,7 +149,7 @@ async function openRemote(cdpURL, url) {
   }
 }
 
-export function startBrowserHarvest({ deadlineMs = 600_000, startUrl, executable, cdpURL, profilePath = cdpURL ? undefined : freshSigninProfile(), open = openBrowser, removeProfileImpl = removeProfile } = {}) {
+export function startBrowserHarvest({ deadlineMs = 600_000, startUrl, executable, cdpURL, profilePath = cdpURL ? undefined : freshSigninProfile(), open = openBrowser, removeProfileImpl = removeProfile, runtimeOptions = {} } = {}) {
   let aborted = false
   let browser
   let cleaning
@@ -147,7 +159,7 @@ export function startBrowserHarvest({ deadlineMs = 600_000, startUrl, executable
   })()
   const promise = (async () => {
     try {
-      browser = cdpURL ? await openRemote(cdpURL, startUrl) : await open({ executable, startUrl, profilePath })
+      browser = cdpURL ? await openRemote(cdpURL, startUrl) : await open({ executable, startUrl, profilePath, runtimeOptions })
       const deadline = Date.now() + deadlineMs
       while (!aborted) {
         if (browser.exited || (cdpURL && !(await browser.pages()).length)) throw new Error("浏览器被关闭，登录中断")

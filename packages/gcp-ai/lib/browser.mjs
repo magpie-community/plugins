@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promise
 import { homedir, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { browserCandidates, connectCDP, openIsolatedTab, openBrowser as launchBrowser } from "./browser-runtime.mjs"
+import { browserCandidates, connectCDP, isExecutableFile, openIsolatedTab, openBrowser as launchBrowser } from "./browser-runtime.mjs"
+export { browserCandidates }
 import { apart, take, wanted } from "./lock.mjs"
 
 // The user's home as the environment states it. os.homedir() is the fallback,
@@ -89,9 +90,20 @@ export async function safeGoto(page, url, options = { waitUntil: "domcontentload
   }
 }
 
-export async function chromeExecutable() {
+export async function chromeExecutable(chosenBrowser) {
+  // A browser selected at sign-in wins over the environment and discovery.
+  // Validate with the shared Runtime predicate before any process is started:
+  // POSIX checks X_OK, Windows checks F_OK. A bad explicit path must fail with
+  // its own message, never silently fall back to a different browser (#1432).
+  if (chosenBrowser) {
+    const path = String(chosenBrowser).trim().replace(/^"(.*)"$/, "$1")
+    if (!isExecutableFile(path)) {
+      throw new Error(`The browser you chose does not exist or is not executable: ${path}. Pick another, or set VERTEX_CHROME_PATH to a Chrome / Edge / Chromium / Brave executable`)
+    }
+    return path
+  }
   const [browser] = browserCandidates({ explicit: process.env.VERTEX_CHROME_PATH })
-  if (!browser) throw new Error("Chrome not found; set VERTEX_CHROME_PATH to its executable")
+  if (!browser) throw new Error("Chrome / Edge / Chromium / Brave not found; set VERTEX_CHROME_PATH to its executable")
   return browser
 }
 
@@ -227,12 +239,14 @@ async function stepAside(key, entry) {
 // the read is done and the browser stays, so the next account's read is a tab
 // rather than another Chrome — and it is closed once nothing has asked for a
 // while. Reads on one profile take turns; reads on different profiles do not.
-export async function withPage({ profile = defaultProfile(), profileDirectory, headless = true, javaScriptEnabled = true, launchArgs = [] } = {}, use) {
+export async function withPage({ profile = defaultProfile(), profileDirectory, headless = true, javaScriptEnabled = true, launchArgs = [], chosenBrowser, runtimeOptions = {} } = {}, use) {
   const profilePath = expandPath(profile)
   profileDirectory = validateProfileDirectory(profileDirectory)
   // A browser kept for one Chrome profile is never handed to a read that
   // pinned another: it holds the other profile's cookies.
-  const key = JSON.stringify([profilePath, headless, javaScriptEnabled, launchArgs, ...(profileDirectory ? [profileDirectory] : [])])
+  // The executable belongs in the kept-browser key: two accounts on one
+  // profile must never inherit each other's browser choice.
+  const key = JSON.stringify([profilePath, headless, javaScriptEnabled, launchArgs, ...(profileDirectory ? [profileDirectory] : []), ...(chosenBrowser ? [chosenBrowser] : [])])
   return serialize(key, async () => {
     let entry = kept.get(key)
     if (entry) {
@@ -247,7 +261,7 @@ export async function withPage({ profile = defaultProfile(), profileDirectory, h
     }
     if (!entry) {
       const { browser, close, ended } = await launchChrome({
-        profile: profilePath, profileDirectory, transport: "pipe", headless, url: "about:blank", javaScriptEnabled, launchArgs,
+        profile: profilePath, profileDirectory, transport: "pipe", headless, url: "about:blank", javaScriptEnabled, launchArgs, chosenBrowser, runtimeOptions,
       })
       entry = { browser, close, timer: null, watch: null, lockfile: profileLock(profilePath), takenAt: Date.now() }
       kept.set(key, entry)
@@ -267,9 +281,9 @@ export async function withPage({ profile = defaultProfile(), profileDirectory, h
   })
 }
 
-export async function openBrowser({ profile = defaultProfile(), profileDirectory, headless = true, javaScriptEnabled = true, launchArgs = [] } = {}) {
+export async function openBrowser({ profile = defaultProfile(), profileDirectory, headless = true, javaScriptEnabled = true, launchArgs = [], chosenBrowser, runtimeOptions = {} } = {}) {
   const { browser, close } = await launchChrome({
-    profile: expandPath(profile), profileDirectory, transport: "pipe", headless, url: "about:blank", javaScriptEnabled, launchArgs,
+    profile: expandPath(profile), profileDirectory, transport: "pipe", headless, url: "about:blank", javaScriptEnabled, launchArgs, chosenBrowser, runtimeOptions,
   })
   try {
     const page = consolePage(await browser.page(), browser)
@@ -283,7 +297,7 @@ export async function openBrowser({ profile = defaultProfile(), profileDirectory
 // Both launches need the same cookie store without prompting for the system keychain.
 const cookieArgs = process.platform === "darwin" ? ["--use-mock-keychain"] : process.platform === "linux" ? ["--password-store=basic"] : []
 
-async function launchChrome({ profile, profileDirectory, transport, headless, url, javaScriptEnabled, launchArgs }) {
+async function launchChrome({ profile, profileDirectory, transport, headless, url, javaScriptEnabled, launchArgs, chosenBrowser, runtimeOptions = {} }) {
   const pinned = profileDirectoryArgs(profileDirectory)
   await mkdir(profile, { recursive: true, mode: 0o700 })
   // The GCP lock also tells an idle reader to yield and enforces VERTEX_CHROME_GAP.
@@ -295,9 +309,10 @@ async function launchChrome({ profile, profileDirectory, transport, headless, ur
     if (downloadsPath) await rm(downloadsPath, { recursive: true, force: true })
   })()
   try {
-    const executable = await chromeExecutable()
+    const executable = await chromeExecutable(chosenBrowser)
     downloadsPath = await mkdtemp(join(tmpdir(), "vertex-download-"))
     browser = await launchBrowser({
+      ...runtimeOptions,
       browser: executable, profile, transport, headless, url,
       args: [
         ...pinned, ...cookieArgs, "--disable-background-networking",
@@ -329,11 +344,11 @@ async function launchChrome({ profile, profileDirectory, transport, headless, ur
 }
 
 // Local Google sign-in must run in an ordinary window without a debugging transport.
-export async function openSignInWindow({ profile = defaultProfile(), profileDirectory, url, headless = false, cdpURL } = {}) {
+export async function openSignInWindow({ profile = defaultProfile(), profileDirectory, url, headless = false, cdpURL, chosenBrowser, runtimeOptions = {} } = {}) {
   if (cdpURL) return openCdpLogin(cdpURL, url)
   profile = expandPath(profile)
   const { browser, close, ended, executable, pinned } = await launchChrome({
-    profile, profileDirectory, transport: "none", headless, url, javaScriptEnabled: true, launchArgs: [],
+    profile, profileDirectory, transport: "none", headless, url, javaScriptEnabled: true, launchArgs: [], chosenBrowser, runtimeOptions,
   })
   return {
     child: browser.child, profile, ended, close,

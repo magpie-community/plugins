@@ -33,6 +33,7 @@ import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { homedir as osHomedir } from "node:os"
 import * as browserDefault from "./browser.mjs"
+import { browserCandidates, browserInstallations, isExecutableFile } from "./browser-runtime.mjs"
 
 const ID = "astudio"
 
@@ -693,8 +694,45 @@ function reasonOf(error) {
     : "本机没有 AStudio 桌面端登录态"
 }
 
-function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env, homedir = osHomedir(), registryQuery, readFileImpl, sleepImpl, nowMsImpl = () => Date.now(), browserModule = browserDefault } = {}) {
+// A select prompt is shown only when two or more distinct browsers are
+// installed: the host draws one button per option, so a single option would
+// just add a redundant step. Discovery and naming come from the shared
+// Runtime; none of it is duplicated here. The candidate resolver is injected
+// by tests; production uses the shared Runtime with no host probing until
+// the prompt is first read.
+// Prompt candidates: the configured path is preferred, while ordinary
+// discovery still runs, so a custom browser joins the list instead of hiding
+// the others. `exists`/`paths` are test seams; production uses the Runtime.
+export function browserPromptCandidates({ env = process.env, platform = process.platform, exists, paths } = {}) {
+  const visible = exists ? { exists } : {}
+  const explicit = browserCandidates({ explicit: env.ASTUDIO_CHROME_PATH, platform, env, ...visible })
+  const discovered = paths ?? browserCandidates({ platform, env, ...visible })
+  return [...new Set([...explicit, ...discovered])]
+}
+
+function makeBrowserPrompt(candidates) {
+  let cached
+  return () => {
+    if (cached !== undefined) return cached
+    let options = []
+    try {
+      const paths = candidates()
+      options = browserInstallations(paths.filter((path) => isExecutableFile(path))).map(({ path, label }) => ({
+        label, value: path, hint: path,
+      }))
+    } catch {
+      options = []
+    }
+    cached = options.length >= 2
+      ? [{ type: "select", key: "browser", message: "用哪个浏览器打开登录窗口？", options }]
+      : []
+    return cached
+  }
+}
+
+function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env, homedir = osHomedir(), registryQuery, readFileImpl, sleepImpl, nowMsImpl = () => Date.now(), browserModule = browserDefault, browserCandidatesImpl, browserExistsImpl } = {}) {
   const cdpURL = env.ASTUDIO_BROWSER_CDP?.trim()
+  const browserPrompt = makeBrowserPrompt(browserCandidatesImpl ?? (() => browserPromptCandidates({ env, platform: process.platform, exists: browserExistsImpl })))
   const sleep = sleepImpl ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
 
   // 每个模型凭据每进程迁一次；并发的第一批请求共用同一个结果。
@@ -859,10 +897,21 @@ function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env,
       provider: ID,
       methods: [
         {
+          get prompts() { return cdpURL ? undefined : browserPrompt() },
+          // 网页登录：浏览器里登一次，插件收割 Cookie（ssoSessionId/account_id/
+          // token）后换发模型凭据。每次登录用全新 profile，不串票；登录收尾后
+          // 连 profile 一起删掉——会话已存进 metadata.session，浏览器目录只是
+          // 第二份凭据副本，留着只会随每次重登无限堆积。accountId 用 uid——
+          // 同一账号用桌面端登录时也是 uid，宿主因此把两路登录归到同一格。
           type: "oauth",
           label: cdpURL ? "浏览器登录（外部 Chromium，可多账号）" : "浏览器登录（推荐，可多账号）",
-          async authorize(_inputs, { signal } = {}) {
-            const executable = cdpURL ? undefined : await browserModule.browserExecutable?.({ env })
+          async authorize(inputs = {}, { signal } = {}) {
+            // The select prompt's value wins over the environment and automatic
+            // discovery. Resolve once here so an invalid explicit path fails
+            // before any window is opened, and use that executable all the way
+            // down to the shared Runtime's spawn (#1432).
+            const chosen = typeof inputs?.browser === "string" && inputs.browser.trim() ? inputs.browser.trim() : undefined
+            const executable = cdpURL ? undefined : await browserModule.browserExecutable?.({ executable: chosen })
             const harvesting = browserModule.startBrowserHarvest({ executable, cdpURL, deadlineMs: WEB_SIGNIN_WAIT_MS, startUrl: STUDIO_WEB_URL })
             harvesting.promise.catch(() => {})
             let cancellation
@@ -876,7 +925,7 @@ function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env,
             return {
               url: "",
               opened: true, // 浏览器已由本插件弹出，宿主不要再开 url
-              instructions: cdpURL ? "请在外部 Chromium 的独立标签页中登录讯飞账号，登录成功后标签页自动关闭。" : "已弹出专用浏览器窗口：请在里面登录讯飞账号（手机验证码或扫码均可），登录成功后本流程自动继续。",
+              instructions: cdpURL ? "请在外部 Chromium 的独立标签页中登录讯飞账号，登录成功后标签页自动关闭。" : `已弹出专用浏览器窗口（${executable ?? "自动选择的浏览器"}）：请在里面登录讯飞账号（手机验证码或扫码均可），登录成功后本流程自动继续。`,
               method: "auto",
               async callback(_code, { signal: callbackSignal } = {}) {
                 if (callbackSignal?.aborted) onAbort()
@@ -1273,6 +1322,7 @@ function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env,
 export const AStudioPlugin = async ({ client } = {}) => createPlugin({ client })
 export const _internal = {
   createPlugin,
+  browserPromptCandidates,
   rowFromCatalogEntry,
   bootstrapRows,
   readDesktopCredential,

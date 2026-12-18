@@ -733,7 +733,7 @@ function signInUrl(consentUrl, known) {
   return url.href
 }
 
-export async function startLogin(options = {}, openWindow = openSignInWindow) {
+export async function startLogin(options = {}, openWindow = openSignInWindow, chosenBrowser) {
   const wanted = authMode(options)
   const { cdpURL } = options
   const limit = Number(options.loginTimeout) > 0 ? Number(options.loginTimeout) : loginTimeout
@@ -814,9 +814,13 @@ export async function startLogin(options = {}, openWindow = openSignInWindow) {
         await login.done
         throw stopped("gcloud did not provide a consent page; no new account was added. Start the sign-in again")
       }
+      // One undriven Chrome opens directly on AddSession with gcloud's consent
+      // URL. Its window stays open until ADC is saved and read; only then does
+      // this plugin close it. It is closed below, in this block's finally, on
+      // every path out of the sign-in.
       // A fresh context has no previous account to switch away from.
       const url = cdpURL ? consentUrl || consoleUrl(undefined) : signInUrl(consentUrl, registered)
-      window = openWindow({ profile: options.profile, profileDirectory: options.profileDirectory, url, headless: false, ...(cdpURL ? { cdpURL } : {}) })
+      window = openWindow({ profile: options.profile, profileDirectory: options.profileDirectory, url, headless: false, ...(cdpURL ? { cdpURL } : {}), chosenBrowser })
       signing = await window
       await new Promise((resolve, reject) => {
         const expiry = setTimeout(() => reject(stopped(`Google sign-in did not finish within ${Math.round(limit / 60000)} minutes; start the sign-in again and approve the consent page in the window that opens`)), limit)
