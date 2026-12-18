@@ -511,6 +511,9 @@ rl.on("line", (line) => {
     }
     if (process.env.FAKE_TUI_DRIFT_NOTICE) {
       writeTranscript([asked])
+      // FAKE_TUI_DRIFT_LOG: what agy logs in this turn, before it draws the
+      // notice
+      if (process.env.FAKE_TUI_DRIFT_LOG) fs.appendFileSync(logFile, process.env.FAKE_TUI_DRIFT_LOG.replace(/\n?$/, "\n"))
       setTimeout(() => out({ screen: `> ${prompt}\n\n${process.env.FAKE_TUI_DRIFT_NOTICE}\n${"─".repeat(40)} ${BUSY}… ${"─".repeat(30)}` }), 200)
       return
     }

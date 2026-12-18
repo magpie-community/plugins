@@ -2078,8 +2078,13 @@ export function screenTail(screen, n = 8) {
 // and id lines agy-cli counts as agy's ending (its NOTICE_LINK_LINE and
 // NOTICE_ID_LINE).
 const DISABLED_NOTICE = /^⚠\s*(?:PERMISSION_DENIED \(code 403\):\s*)?This service has been disabled in this account for violation of Terms of Service\.\s*Please submit an appeal to continue using this product\.$/
-const NOTICE_LINK_LINE = /^[A-Z][A-Za-z ]{0,40}: https:\/\/\S+$/
+const NOTICE_LINK_LINE = /^[A-Z][A-Za-z0-9 ]{0,40}: https:\/\/\S+$/
+// agy 1.6.0 draws the upgrade link under its quota notice across two lines:
+// "Upgrade to AI Ultra:\nhttps://antigravity.google/g1-upgrade?…"
+const NOTICE_LINK_LABEL = /^[A-Z][A-Za-z0-9 ]{0,40}:$/
+const NOTICE_LINK_URL = /^https:\/\/\S+$/
 const NOTICE_ID_LINE = /^Error ID: [\w-]+$/
+const hasNoticeId = (tail) => String(tail ?? "").split("\n").some((l) => NOTICE_ID_LINE.test(l.trim()))
 // agy's line under a notice of a model call it tried again and gave up on
 // (#2097: "Output retries exhausted after 4 attempts")
 const NOTICE_RETRIES_LINE = /^Output retries exhausted after \d+ attempts?\.?$/
@@ -2095,6 +2100,11 @@ function noticeIn(tail) {
   for (const l of raw) {
     if (linking && LINK_PIECE.test(l) && !noticeEnd(l)) {
       lines[lines.length - 1] += l
+      continue
+    }
+    if (lines.length && NOTICE_LINK_LABEL.test(lines[lines.length - 1]) && NOTICE_LINK_URL.test(l)) {
+      lines[lines.length - 1] += " " + l
+      linking = NOTICE_LINK_LINE.test(lines[lines.length - 1])
       continue
     }
     lines.push(l)
@@ -2132,7 +2142,10 @@ const CONTENT_SAFETY_NOTICE = /^⚠\s*(?:agent executor error:\s*)?(?:generating
 // Resets in 4h46m34s." (yowynn, plugins#2371), names its window, so it is
 // matched by its shape, "⚠ N-hour … usage limit reached", as agy-cli's
 // LIMIT_LINE is.
-const QUOTA_NOTICE = /^⚠ (?:(?:Individual|Third-party) quota|(?:Usage|Quota) limit|\d+-(?:hour|day|week|month) (?:[A-Za-z-]+ ){0,3}usage limit) reached\b/i
+// agy 1.6.0 reworded the plan quota notice to "⚠ You've reached your
+// Google AI Pro quota limit. Resets Dec 20 at 4:34 AM." followed by a
+// two-line "Upgrade to AI Ultra:\nhttps://…" link and an Error ID.
+const QUOTA_NOTICE = /^⚠ (?:(?:Individual|Third-party) quota|(?:Usage|Quota) limit|\d+-(?:hour|day|week|month) (?:[A-Za-z-]+ ){0,3}usage limit) reached\b|^⚠ You(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
 const CREDITS_NOTICE = /^⚠ Your AI credits balance is too low to continue\b/
 const VERIFY_NOTICE = /^⚠ Verification Required\.?$/
 const BUSY_NOTICE = /^⚠ Our servers are experiencing high traffic right now\b/
@@ -2140,14 +2153,51 @@ const AUTH_NOTICE = /^⚠ Authentication expired\. Please log back in\.?$/
 const STATUS_NOTICE = /^⚠ ([A-Z][A-Z0-9_]*) \(code (\d{3})\): ?(.*)$/
 const QUOTA_DETAIL = /QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|code 429\b/i
 const EXECUTOR_PREFIX = /^(?:agent executor error:\s*)?(?:generating and executing:\s*)?/i
-const LOG_QUOTA_SIGNAL = /(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED)[^\n]*(?:code 429|exhausted your capacity|quota will reset|usage limit)|\b(?:5-hour (?:third-party )?usage limit|Individual quota|Third-party quota|Usage limit|Quota limit) reached\b/i
+const LOG_QUOTA_SIGNAL = /(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED)[^\n]*(?:code 429|exhausted your capacity|quota will reset|usage limit)|\b(?:5-hour (?:third-party )?usage limit|Individual quota|Third-party quota|Usage limit|Quota limit) reached\b|\bYou(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
+
+const RESET_MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 }
 
 // resetSeconds is the time a quota notice says the quota is back ("Resets
-// in 4h41m53s", Google's "Your quota will reset after 2h7m3.5s"), in whole
-// seconds, as agy-cli's resetSeconds reads it
-function resetSeconds(notice) {
-  const m = /\b(?:Resets in|reset after) (?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s)?/i.exec(notice || "")
-  return m ? Math.ceil((+m[1] || 0) * 86400 + (+m[2] || 0) * 3600 + (+m[3] || 0) * 60 + (+m[4] || 0)) : 0
+// in 4h41m53s", Google's "Your quota will reset after 2h7m3.5s", or agy
+// 1.6.0's local timestamp "Resets Dec 20 at 4:34 AM."), in whole seconds.
+export function resetSeconds(notice, now = Date.now()) {
+  const text = notice || ""
+  const m = /\b(?:Resets in|reset after) (?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s)?/i.exec(text)
+  if (m && (m[1] || m[2] || m[3] || m[4])) {
+    return Math.ceil((+m[1] || 0) * 86400 + (+m[2] || 0) * 3600 + (+m[3] || 0) * 60 + (+m[4] || 0))
+  }
+  const abs = /\bResets (?:(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* (\d{1,2})(?:,\s*(\d{4}))? |(today|tomorrow) )?at (\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i.exec(text)
+  if (!abs) return 0
+  let hour = Number(abs[5])
+  const minute = Number(abs[6])
+  const ampm = abs[7]?.toUpperCase()
+  if (ampm) {
+    if (hour < 1 || hour > 12) return 0
+    if (ampm === "PM" && hour < 12) hour += 12
+    else if (ampm === "AM" && hour === 12) hour = 0
+  } else if (hour > 23) {
+    return 0
+  }
+  if (minute > 59) return 0
+  const cur = new Date(now)
+  let target
+  if (abs[1]) {
+    const month = RESET_MONTHS[abs[1].slice(0, 3).toLowerCase()]
+    const day = Number(abs[2])
+    const year = abs[3] ? Number(abs[3]) : cur.getFullYear()
+    target = new Date(year, month, day, hour, minute, 0, 0)
+    if (!abs[3] && target.getTime() <= now) {
+      target = new Date(year + 1, month, day, hour, minute, 0, 0)
+    }
+  } else {
+    const dayOffset = abs[4]?.toLowerCase() === "tomorrow" ? 1 : 0
+    target = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + dayOffset, hour, minute, 0, 0)
+    if (!abs[4] && target.getTime() <= now) {
+      target = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + 1, hour, minute, 0, 0)
+    }
+  }
+  const secs = Math.ceil((target.getTime() - now) / 1000)
+  return secs > 0 && secs <= 366 * 86400 ? secs : 0
 }
 
 // failed is a failure of the turn of the kind magpie reads (its error type)
@@ -2276,16 +2326,20 @@ export function noticeFailure(tail) {
   return failed(code >= 400 && code < 600 ? code : 502, kind, `agy stopped the turn because of an error: ${core}${region}`)
 }
 
-// When agy finishes a failed step with a generic screen warning (e.g.
-// "⚠ agent executor error: model stream error ... Output retries exhausted")
-// after retrying a rolling 5-hour quota/capacity error (agy <= 1.5.29),
+// When agy finishes a failed step with a generic or unrecognized screen
+// warning (e.g. "⚠ agent executor error: ... Output retries exhausted" on
+// agy <= 1.5.29, or a future reworded quota banner with an Error ID),
 // inspect agy's turn log so quota exhaustion is still classified as 429.
-function logQuotaFailure(tail, logText) {
+export function logQuotaFailure(tail, logText) {
   const notice = noticeIn(tail)
-  if (!notice.startsWith("⚠")) return null
+  const fallback = !notice && String(tail ?? "").trimStart().startsWith("⚠") && hasNoticeId(tail)
+    ? String(tail ?? "").trimStart().split("\n")[0].trim()
+    : ""
+  const text = notice || fallback
+  if (!text.startsWith("⚠")) return null
   const recent = String(logText ?? "").slice(-16 * 1024)
   if (!LOG_QUOTA_SIGNAL.test(recent)) return null
-  const said = notice.replace(/^⚠\s*/, "")
+  const said = text.replace(/^⚠\s*/, "")
   return limited(`Antigravity quota or rate limit reached: ${said}`, `${tail}\n${recent}`)
 }
 
@@ -3489,6 +3543,22 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         // eligibility refusal ends right away instead of waiting out the
         // idle or turn timeout.
         if (newNotice() || ineligible()) {
+          drifted = true
+          return true
+        }
+        // If agy drew a new ⚠ warning with an Error ID whose wording
+        // noticeFailure doesn't recognize yet (e.g. a future agy banner
+        // change), check agy's turn log once per settled screen so a real
+        // 429/quota error still fails promptly instead of waiting out the
+        // 240s idle timeout. Only what agy logged after the message was
+        // typed counts (logMark, 0.1.87): a spare agy's log holds its
+        // earlier turns' 429s too.
+        if (seen.logQuota === undefined) {
+          const tail = screenTail(screen)
+          const key = noticeKey(tail) || (tail.trimStart().startsWith("⚠") && hasNoticeId(tail) ? tail : "")
+          seen.logQuota = Boolean(key && key !== warnBefore && hasNoticeId(tail) && logQuotaFailure(tail, turnLog(home, ws, logsBefore, 256 * 1024, logMark)))
+        }
+        if (seen.logQuota) {
           drifted = true
           return true
         }
