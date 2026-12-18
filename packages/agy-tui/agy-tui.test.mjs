@@ -2492,7 +2492,7 @@ test("plugins#2371: agy's 5-hour third-party usage limit notice fails the turn a
   const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
   const error = of(LIMIT_SEEN)
   expect(error).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: 17194, headers: { "Retry-After": "17194" } })
-  expect(error.message).toBe("agy-tui: Antigravity quota reached: " + LIMIT_LINE.slice(2))
+  expect(error.message).toBe("agy-tui: Antigravity quota reached: " + LIMIT_LINE.slice(2) + " (third-party quota reached)")
   // wrapped where a narrow terminal wraps it, and another window
   expect(of(LIMIT_LINE.replace(" usage limit", "\nusage limit"))).toMatchObject({ status: 429, retryAfter: 17194 })
   expect(of("⚠ 24-hour usage limit reached. Resets in 6d2h.")).toMatchObject({ status: 429, retryAfter: 6 * 86400 + 2 * 3600 })
@@ -2538,6 +2538,27 @@ test("agy 1.6.0: plan quota limit notice with two-line upgrade link and absolute
   const logLine = "E1218 04:52:58.722683 968 errorreport.go:271] RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 1h30m0s."
   expect(logQuotaFailure(futureTail, logLine)).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: 5400 })
   expect(logQuotaFailure(futureTail, "normal log line with no quota error")).toBeNull()
+})
+
+test("plugins#2678: agy's 5-hour third-party usage limit says third-party quota reached so Claude and GPT rest, and a Gemini individual quota notice is not rewritten into that phrase", () => {
+  const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
+  // the notice from the issue, as agy draws it
+  const notice = "⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h57m56s."
+  const error = of(notice)
+  const reset = 4 * 3600 + 57 * 60 + 56
+  expect(error).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: reset, headers: { "Retry-After": String(reset) } })
+  expect(error.message).toMatch(/third-party quota reached/i)
+  // magpie's own patterns (internal/gateway/routing.go): a Google
+  // sign-in's before 0.1.6659 (antigravityPoolQuota) and a relay's
+  // (agyBridgeQuota) both still rest the model, not the account
+  expect(error.message).toMatch(/\b(?:individual|third-party) quota reached\b/i)
+  expect(error.message).toMatch(/\bagy(?: bridge|-tui): antigravity quota (?:or rate limit )?reached\b/i)
+  expect(error.message).toContain("Switch to Gemini models")
+  expect(error.message).toContain("Resets in 4h57m56s")
+  const gemini = of("⚠ Individual quota reached. Resets in 1h18m40s.")
+  expect(gemini).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: 1 * 3600 + 18 * 60 + 40, headers: { "Retry-After": String(1 * 3600 + 18 * 60 + 40) } })
+  expect(gemini.message).toMatch(/individual quota reached/i)
+  expect(gemini.message).not.toMatch(/third-party quota reached/i)
 })
 
 test("agy asking to approve one of its own tools is told from its screen; a reply's own list isn't", () => {
