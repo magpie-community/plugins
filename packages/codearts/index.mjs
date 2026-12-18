@@ -2305,15 +2305,32 @@ async function signedGet(url, cred, fetcher, extraUnsignedHeaders) {
 
 /** A signed GET's answer whatever its status (`{ ok, status, text }`), undefined when the vendor wasn't reached. */
 async function signedRead(url, cred, fetcher, extraUnsignedHeaders) {
+  const answer = await signedReadOrWhy(url, cred, fetcher, extraUnsignedHeaders)
+  return answer.unreached === undefined ? answer : undefined
+}
+
+/** signedRead, with why the vendor wasn't reached (`{ unreached }`) in place of undefined. */
+async function signedReadOrWhy(url, cred, fetcher, extraUnsignedHeaders) {
   url = onStation(url, cred)
   try {
     const headers = await signFor(cred, "GET", url, new Uint8Array())
     for (const [k, v] of Object.entries(extraUnsignedHeaders ?? {})) headers.set(k, v)
     const res = await fetcher(url, { method: "GET", headers, redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
     return { ok: res.ok, status: res.status, text: await res.text() }
-  } catch {
-    return undefined
+  } catch (e) {
+    return { ok: false, status: 0, text: "", unreached: firstOf(e?.message, String(e)) || "no answer" }
   }
+}
+
+/**
+ * Why the usage read's `statistics/plugin` failed, in CodeArts' own words:
+ * its status, error code and message, or why it wasn't reached. 煮酒 (Discord,
+ * 2026-12-18) had a second 体验版 account's card say only "CodeArts answered
+ * an error" while its check-in worked.
+ */
+function statisticsFailure(answer) {
+  if (answer.unreached !== undefined) return `CodeArts couldn't be reached: ${answer.unreached}`
+  return `CodeArts answered ${describeHttpFailure(answer.status, answer.text)}`
 }
 
 /**
@@ -4230,8 +4247,9 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
         if (identity) noteProviderAccount(PROVIDER, identity)
         try {
           const station = stationOf(cred)
-          const text = await signedGet(SNAP_STATISTICS_URL, cred, fetcher, SNAP_EXTRA_HEADERS)
-          if (text === undefined) return { error: "CodeArts answered an error", windows: [] }
+          const answer = await signedReadOrWhy(SNAP_STATISTICS_URL, cred, fetcher, SNAP_EXTRA_HEADERS)
+          if (!answer.ok) return { error: statisticsFailure(answer), windows: [] }
+          const text = answer.text
           const state = await stateOf(cred)
           // The free pool only once today's benefit is the account's; best
           // effort either way: a credit account without one is normal. A

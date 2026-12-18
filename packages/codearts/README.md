@@ -211,7 +211,8 @@ rate), shown as `DeepSeek-V4.1-Flash-1017`, not folded into `DeepSeek-V4.1-Flash
 
 - Usage: the credit buckets of `snap-manager/v1/statistics/plugin` (only the package total
   pauses the account; the basic / on-demand / bonus buckets are shown aside) and the free daily
-  token pool.
+  token pool. A read that fails shows CodeArts' status, code and message (since 0.3.42), or why it
+  wasn't reached.
 - When each credit batch expires is read from the CodeArts console's own calls
   (`snap-manager/v1/package/credit/page`, `v1/ops/credit/*`); when those can't be read, the
   plugin falls back to a small ledger of the check-ins it claimed,
@@ -425,7 +426,8 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   （取自 CodeArts Agent 26.11.200 的 agent kernel），不再带调用方的：华为的 WAF 对 `magpie/<版本>` 一律回
   `403 TM.00000001`「网络繁忙，请稍后重试」。这个 `403` 拒绝的是请求而不是账号，换算为保留登录的 `503`，
   magpie 改问下一个账号或成员，不再显示成要重新登录。
-- **用量与签到**：总积分决定账号是否可用，其余积分桶只做明细；另有每日免费额度窗口。各批积分的到期
+- **用量与签到**：总积分决定账号是否可用，其余积分桶只做明细；另有每日免费额度窗口。用量读取失败时（0.3.42 起）
+  显示码道返回的状态码、错误码与原文，或连不上的原因。各批积分的到期
   时间读自码道控制台同一批接口，读不到时退回插件的签到账本 `~/.config/magpie/codearts-checkins.json`
   （这部分仍在用更多账号验证，请以控制台为准）。`auth.checkin` 与客户端「限时福利 → 每日领取」一致
   （插件领取后确认失败的，当天记在签到账本里，下次签到时补确认；客户端本就不确认的 `id: null` 领取不会被确认），

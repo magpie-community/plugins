@@ -3291,6 +3291,33 @@ test("a claimed check-in is kept, and the usage card says when those credits run
   assert.equal(bonus.runsOut, 1000)
 })
 
+// 煮酒 (Discord, 2026-12-18): two 体验版 accounts, the second's card said only
+// "暂时无法获取额度：CodeArts answered an error" while its check-in worked.
+// The card now carries what CodeArts said.
+test("a failed usage read says CodeArts' status, code and words, or why it wasn't reached", async () => {
+  const cred = await makeCred()
+  const cases = [
+    ["a 403 with the gateway's code", () => new Response(JSON.stringify({ error_code: "APIG.0302", error_msg: "The IAM user is forbidden" }), { status: 403 }),
+      "CodeArts answered HTTP 403: APIG.0302 The IAM user is forbidden"],
+    ["a 500 with snap-manager's code", () => new Response(JSON.stringify({ code: 10010, message: "用户套餐不存在" }), { status: 500 }),
+      "CodeArts answered HTTP 500: 10010 用户套餐不存在"],
+    ["a 429 with plain text", () => new Response("Too Many Requests", { status: 429 }),
+      "CodeArts answered HTTP 429: Too Many Requests"],
+    ["no answer", () => { throw new TypeError("fetch failed: ECONNRESET") },
+      "CodeArts couldn't be reached: fetch failed: ECONNRESET"],
+  ]
+  for (const [what, answer, said] of cases) {
+    const fetcher = async (url) => {
+      if (String(url).endsWith("/snap-manager/v1/statistics/plugin")) return answer()
+      return new Response("", { status: 404 })
+    }
+    const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, ledgerPath: path.join(ledgerDir, "usage-failure.json") })
+    const usage = await plugin.auth.usage(async () => makeAuth(cred))
+    assert.equal(usage.error, said, what)
+    assert.deepEqual(usage.windows, [], what)
+  }
+})
+
 test("grantExpiry takes the vendor's date when the claim gives one", () => {
   const at = Date.parse("2026-10-21T00:00:00Z")
   assert.equal(x.grantExpiry({}, at), at + 30 * 86_400_000)
