@@ -1,6 +1,8 @@
 {
   "version": 1,
   "plugins": [
+    { "package": "magpie-model-guard", "name": "模型哨兵 Model Guard", "kind": "page", "icon": "https://raw.githubusercontent.com/pette888/magpie-model-guard/d1ab303047a78355a268e41460d284544b184748/boot/icon.svg",
+      "summary": { "en": "Compare providers with live Dubias website rankings in headless Edge. Optional scheduled and usage-triggered monitoring, mismatch alerts and local history. Requires Node.js and Edge. Up to three billable calls per round plus a possible confirmation round.", "zh": "在后台 Edge 读取 Dubias 官网排名，支持跨供应商对比、定时和使用触发巡检、异常提醒和本地历史。需要 Node.js 与 Edge。自动监控默认关闭，每轮最多三次计费调用，异常时可能复测一轮。" } },
     { "package": "magpie-plugin-visual-studio", "name": "Visual Studio", "kind": "agent", "icon": "https://raw.githubusercontent.com/SalicylicAcid/magpie-plugin-visual-studio/main/icon.png",
       "summary": { "en": "Visual Studio 2026 Copilot (BYOK): write Magpie's gateway and model list into Visual Studio's ConfiguredBringYourOwnModel_v2.json, with a reasoning effort picker on Magpie's Agents page and lossless restore on disconnect (keeping models added in Visual Studio). Windows.", "zh": "把 Magpie 网关和模型列表写进 Visual Studio 2026 Copilot 的自带模型（BYOK）配置，在 Magpie Agents 页为 Visual Studio 选择思考强度；断开时无损还原原配置，并保留你在 Visual Studio 里自行添加的模型。仅 Windows。" } },
     { "package": "@magpie-community/agent-freefall", "name": "Freefall", "kind": "agent", "community": true, "icon": "https://raw.githubusercontent.com/walidboulanouar/freefall/main/docs/favicon.svg",
