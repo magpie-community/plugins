@@ -502,6 +502,92 @@ function parseConfigFamilies(b) {
 // CLI's list is.
 const said = new Map()
 
+// COST_TIER is ClientModelConfig.model_cost_tier as protojson spells it.
+// FREE stays 4. A free plan's enabled rows are often LOW (1), which is
+// not free here.
+const COST_TIER = { MODEL_COST_TIER_UNSPECIFIED: 0, MODEL_COST_TIER_LOW: 1, MODEL_COST_TIER_MEDIUM: 2, MODEL_COST_TIER_HIGH: 3, MODEL_COST_TIER_FREE: 4 }
+
+const pick = (obj, ...keys) => {
+  if (!obj || typeof obj !== "object") return undefined
+  for (const k of keys) if (obj[k] !== undefined && obj[k] !== null) return obj[k]
+  return undefined
+}
+
+const intOf = (v) => {
+  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN
+  return Number.isFinite(n) ? Math.trunc(n) : 0
+}
+
+const tierOfJSON = (v) => {
+  if (typeof v === "number" && Number.isFinite(v)) return Math.trunc(v)
+  if (typeof v === "string" && Object.hasOwn(COST_TIER, v)) return COST_TIER[v]
+  if (typeof v === "string" && /^\d+$/.test(v)) return Number(v)
+  return 0
+}
+
+// jsonModelConfigs turns a protojson GetCliModelConfigsResponse into the
+// protobuf parseModelConfigs, parseFree, parsePrices and parseConfigFamilies
+// already read, so a tier, a price and a family are still decided in one
+// place. The server now answers JSON for this call.
+function jsonModelConfigs(msg) {
+  const rows = pick(msg, "clientModelConfigs", "client_model_configs")
+  const out = new PB()
+  if (!Array.isArray(rows)) return out.done()
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue
+    const c = new PB()
+    const label = pick(row, "label")
+    if (typeof label === "string" && label) c.str(1, label)
+    if (pick(row, "supportsImages", "supports_images") === true) c.varint(5, 1)
+    const max = intOf(pick(row, "maxTokens", "max_tokens"))
+    if (max > 0) c.varint(18, max)
+    const uid = pick(row, "modelUid", "model_uid")
+    if (typeof uid === "string" && uid) c.str(22, uid)
+    const info = pick(row, "modelInfo", "model_info")
+    if (info && typeof info === "object") {
+      const m = new PB()
+      const w = intOf(pick(info, "maxTokens", "max_tokens"))
+      if (w > 0) m.varint(4, w)
+      const o = intOf(pick(info, "maxOutputTokens", "max_output_tokens"))
+      if (o > 0) m.varint(13, o)
+      const fam = pick(info, "modelFamilyUid", "model_family_uid")
+      if (typeof fam === "string" && fam) m.str(23, fam)
+      const packed = m.done()
+      if (packed.length) c.bytes(23, packed)
+    }
+    const tier = tierOfJSON(pick(row, "modelCostTier", "model_cost_tier"))
+    if (tier > 0) c.varint(24, tier)
+    const meta = pick(row, "modelFamilyMetadata", "model_family_metadata")
+    const famLabel = meta && typeof meta === "object" ? pick(meta, "modelFamilyLabel", "model_family_label") : undefined
+    if (typeof famLabel === "string" && famLabel) c.bytes(30, new PB().str(1, famLabel).done())
+    const dims = pick(row, "modelDimensions", "model_dimensions")
+    if (Array.isArray(dims)) {
+      for (const d of dims) {
+        if (!d || typeof d !== "object") continue
+        const p = new PB()
+        const lab = pick(d, "label")
+        if (typeof lab === "string" && lab) p.str(1, lab)
+        const value = typeof d.value === "number" ? d.value : typeof d.value === "string" && d.value.trim() ? Number(d.value) : NaN
+        if (Number.isFinite(value)) p.fixed32(2, value)
+        const den = pick(d, "denominator")
+        if (typeof den === "string" && den) p.str(3, den)
+        const packed = p.done()
+        if (packed.length) c.bytes(32, packed)
+      }
+    }
+    out.bytes(1, c.done())
+  }
+  return out.done()
+}
+
+// modelConfigsBytes is a protobuf body for those parsers. '{' is the
+// protojson the server sends now; anything else is the protobuf the tests
+// still return.
+function modelConfigsBytes(raw) {
+  if (raw.length && raw[0] === 0x7b) return jsonModelConfigs(JSON.parse(dec.decode(raw)))
+  return raw
+}
+
 // configsFor is what Devin last said of key's account's models
 // ({images, families}, each null until it has said); with wait false, a
 // first ask isn't waited for. A failed ask keeps what was said before and
@@ -516,12 +602,26 @@ async function configsFor(key, server, wait = true) {
       try {
         const res = await fetch(server + MODEL_CONFIGS_RPC, {
           method: "POST",
-          headers: { "Content-Type": "application/proto", "Connect-Protocol-Version": "1" },
-          body: new PB().bytes(1, metadata(key)).done(),
+          // protojson plus the account token. application/proto with a
+          // hand-rolled body and no Authorization is 400 "cannot parse
+          // invalid wire-format data", so the list stays empty (#2670).
+          // Windsurf's own client is what this call accepts.
+          headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1", Authorization: "Bearer " + key },
+          body: JSON.stringify({
+            metadata: {
+              api_key: key,
+              extension_name: "windsurf",
+              extension_version: "1.48.2",
+              ide_name: "windsurf",
+              ide_version: "1.48.2",
+              locale: "en",
+              os: osName(),
+            },
+          }),
           signal: AbortSignal.timeout(15_000),
         })
         if (!res.ok) throw new Error(`GetCliModelConfigs: ${res.status}`)
-        const b = new Uint8Array(await res.arrayBuffer())
+        const b = modelConfigsBytes(new Uint8Array(await res.arrayBuffer()))
         const images = parseModelConfigs(b)
         if (!images) throw new Error("GetCliModelConfigs: no models")
         const families = parseConfigFamilies(b)
@@ -1114,6 +1214,15 @@ class PB {
     this.uvarint((num << 3) | 1)
     const b = new Uint8Array(8)
     new DataView(b.buffer).setFloat64(0, v, true)
+    this.parts.push(b)
+    return this
+  }
+  // a float as proto writes it (wire 5). protojson gives model_dimensions'
+  // value as a number; parsePrices reads it back as this.
+  fixed32(num, v) {
+    this.uvarint((num << 3) | 5)
+    const b = new Uint8Array(4)
+    new DataView(b.buffer).setFloat32(0, v, true)
     this.parts.push(b)
     return this
   }
