@@ -1,0 +1,38 @@
+{
+  "name": "@magpie-community/opencode-monoize-auth",
+  "version": "0.1.0",
+  "description": "Third-party OpenCode and Magpie adapter for Monoize",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README*.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "monoize"
+  ],
+  "license": "MIT",
+  "magpie": {
+    "icon": "data:image/svg+xml;base64,PHN2ZwogIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIKICB2aWV3Qm94PSIwIDAgNDAwIDQwMCIKICB3aWR0aD0iMTAwJSIKICBoZWlnaHQ9IjEwMCUiCiAgc2hhcGUtcmVuZGVyaW5nPSJnZW9tZXRyaWNQcmVjaXNpb24iCj4KICA8cmVjdCB3aWR0aD0iNDAwIiBoZWlnaHQ9IjQwMCIgZmlsbD0iIzExMTIxNiIgLz4KCiAgPCEtLSBVcHBlciAvIHJpZ2h0IGNvbnRpbnVvdXMgTSBib2R5IC0tPgogIDxwYXRoCiAgICBkPSIKICAgICAgTSA4OCAxMjAKICAgICAgTCAxMTggODgKICAgICAgTCAxOTggMTY1CiAgICAgIEwgMjgyIDg4CiAgICAgIEwgMzEwIDEyMAogICAgICBMIDMxMCAzMTAKICAgICAgTCAyNTYgMzEwCiAgICAgIEwgMjU2IDE3OAogICAgICBMIDE5OSAyMjYKICAgICAgTCAxNzcgMjEyCiAgICAgIFoKICAgICIKICAgIGZpbGw9IiNGMEVERTYiCiAgLz4KCiAgPCEtLSBMb3dlci1sZWZ0IE0gYmxvY2sgLS0+CiAgPHBhdGgKICAgIGQ9IgogICAgICBNIDg4IDI4OQogICAgICBMIDE3NyAyMTIKICAgICAgTCAxNzcgMjcwCiAgICAgIEwgMTI2IDMxMAogICAgICBMIDg4IDMxMAogICAgICBaCiAgICAiCiAgICBmaWxsPSIjRjBFREU2IgogIC8+CgogIDwhLS0gSW5wdXQgYmVhbXMgLS0+CiAgPHBhdGgKICAgIGQ9IgogICAgICBNIDg4IDEyMAogICAgICBMIDg4IDE2OAogICAgICBMIDE3NyAyMTIKICAgICAgWgogICAgIgogICAgZmlsbD0iI0VFMkUzMiIKICAvPgoKICA8cGF0aAogICAgZD0iCiAgICAgIE0gODggMTgyCiAgICAgIEwgODggMjI0CiAgICAgIEwgMTc3IDIxMgogICAgICBaCiAgICAiCiAgICBmaWxsPSIjRjZBNTFBIgogIC8+CgogIDxwYXRoCiAgICBkPSIKICAgICAgTSA4OCAyMzgKICAgICAgTCA4OCAyODkKICAgICAgTCAxNzcgMjEyCiAgICAgIFoKICAgICIKICAgIGZpbGw9IiMyNEIzQ0QiCiAgLz4KCiAgPCEtLSBPdXRwdXQgY2VsZXN0ZSB3ZWRnZSAtLT4KICA8cGF0aAogICAgZD0iCiAgICAgIE0gMjI0IDIyNgogICAgICBMIDI1NiAyMDIKICAgICAgTCAyNTYgMjUwCiAgICAgIFoKICAgICIKICAgIGZpbGw9IiM3RkE4QzQiCiAgLz4KPC9zdmc+Cg==",
+    "name": "Monoize",
+    "summary": {
+      "en": "Third-party adapter for Monoize, a Rust AI API gateway. Connect instances with API keys.",
+      "zh": "Monoize 是用 Rust 编写的 AI API 网关。本第三方适配器使用 API Key 接入 Monoize 实例。"
+    }
+  },
+  "exports": {
+    ".": "./opencode2.mjs",
+    "./server": "./index.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/monoize"
+  }
+}
