@@ -2445,16 +2445,175 @@ function leaveOutUndecodable(parts) {
     : part)
 }
 
+// agy turns a session/prompt away whose images add up to more than it
+// takes inline: "Invalid prompt: prompt[21]: total inline media exceeds 30MB
+// limit" (GoldenLoaf12h on X, a long Codex conversation of screenshots). The
+// sum is of the decoded bytes, against 30 MiB: on agy 1.6.0, 30,402,988
+// decoded bytes in one prompt went and 32,001,208 were turned away, while
+// their base64 (40.5 and 42.7 MB) was over either reading of 30MB. It named
+// the image where the sum went over. A replay into a new session carried
+// every earlier screenshot of the conversation, so once over, each later
+// request was turned away the same.
+const MEDIA_MIB = 1024 * 1024
+// what agy takes, lowered to what a refusal names when that is less
+let promptMediaLimit = 30 * MEDIA_MIB
+// a prompt is kept to this share of it, room for an agy that counts a
+// little more than we do
+const PROMPT_MEDIA_SHARE = 0.8
+// Of the images before the newest message, a prompt carries the newest
+// few again, as agy-tui does (RECENT_MEDIA, RECENT_MEDIA_BYTES): each older
+// one is a line that says it was there.
+const EARLIER_IMAGES = 3
+const EARLIER_IMAGE_BYTES = 4 * MEDIA_MIB
+const EARLIER_IMAGE_NOTE = "[an earlier image, not attached again]"
+const MEDIA_OVER = /\btotal inline media exceeds (\d+)\s*MB limit\b/i
+
+// a prompt's last check before it goes: within the budget, earlier images
+// already chosen (beginTurn) or added since are not counted again
+const UNCAPPED_EARLIER = { recent: Infinity, recentBytes: Infinity }
+
+function promptMediaBudget() {
+  return Math.floor(promptMediaLimit * PROMPT_MEDIA_SHARE)
+}
+
+// decodedBytes is the size of base64 data once decoded, without decoding it
+function decodedBytes(data) {
+  if (typeof data !== "string") return 0
+  const pad = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0
+  return Math.max(0, Math.floor(data.length * 3 / 4) - pad)
+}
+
+function mediaMB(bytes) {
+  return `${(bytes / MEDIA_MIB).toFixed(1)} MB`
+}
+
+// turnImages is the images of the request's newest message (the user's, or
+// the tool results after the last answer), as data → how many times: they
+// always go, every one, where earlier images may be left out
+function turnImages(body) {
+  const images = new Map()
+  const add = (data) => { if (typeof data === "string" && data) images.set(data, (images.get(data) ?? 0) + 1) }
+  for (const message of trailingMessages(body).messages) {
+    if (message?.role !== "user" || !Array.isArray(message.content)) continue
+    for (const block of message.content) {
+      if (block?.type === "image") add(block.source?.data)
+      else if (block?.type === "tool_result" && Array.isArray(block.content)) {
+        for (const part of block.content) if (part?.type === "image") add(part.source?.data)
+      }
+    }
+  }
+  return images
+}
+
+// fitPromptMedia is parts with the images it can't carry as
+// EARLIER_IMAGE_NOTE. The newest message's images (current, from
+// turnImages) are all kept; of the others, from the newest back, at most
+// `recent` within `recentBytes`, and only while the prompt's images stay
+// within the budget; every one older than the first left out is left out
+// too, so a conversation never sees its images out of order.
+function fitPromptMedia(parts, current, { recent = EARLIER_IMAGES, recentBytes = EARLIER_IMAGE_BYTES, budget = promptMediaBudget() } = {}) {
+  if (!Array.isArray(parts) || !parts.some((part) => part?.type === "image")) return parts
+  const left = new Map(current ?? [])
+  const mine = new Set()
+  let total = 0
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts[i]
+    if (part?.type !== "image" || !left.get(part.data)) continue
+    left.set(part.data, left.get(part.data) - 1)
+    mine.add(i)
+    total += decodedBytes(part.data)
+  }
+  let kept = 0
+  let keptBytes = 0
+  let full = false
+  const out = parts.slice()
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts[i]
+    if (part?.type !== "image" || mine.has(i)) continue
+    const size = decodedBytes(part.data)
+    if (!full && kept < recent && keptBytes + size <= recentBytes && total + size <= budget) {
+      kept++
+      keptBytes += size
+      total += size
+      continue
+    }
+    full = true
+    out[i] = { type: "text", text: `\n${EARLIER_IMAGE_NOTE}\n` }
+  }
+  return full ? toPromptParts(out) : parts
+}
+
+// hasEarlierImage is whether parts carry an image fitPromptMedia could leave out
+function hasEarlierImage(parts, current) {
+  const left = new Map(current ?? [])
+  for (let i = (parts?.length ?? 0) - 1; i >= 0; i--) {
+    const part = parts[i]
+    if (part?.type !== "image") continue
+    if (left.get(part.data)) left.set(part.data, left.get(part.data) - 1)
+    else return true
+  }
+  return false
+}
+
+// TurnMediaTooLarge is the request refused before it went: the newest
+// message's own images are more than agy takes in one prompt, and none of
+// them is left out. It names the largest.
+class TurnMediaTooLarge extends Error {
+  constructor(sizes) {
+    const total = sizes.reduce((sum, size) => sum + size, 0)
+    const largest = sizes.indexOf(Math.max(...sizes))
+    super(`agy bridge: this message's images come to ${mediaMB(total)}, more than the ${mediaMB(promptMediaLimit)} agy takes ` +
+      `in one request, so it was not sent. The largest is image ${largest + 1} of ${sizes.length} (${mediaMB(sizes[largest])}). ` +
+      "Send it again with fewer or smaller images")
+    this.statusCode = 400
+    this.noRetry = true
+  }
+}
+
+// turnMediaSizes is the decoded size of each of the newest message's images
+// in parts, in order
+function turnMediaSizes(parts, current) {
+  const left = new Map(current ?? [])
+  const sizes = []
+  for (let i = (parts?.length ?? 0) - 1; i >= 0; i--) {
+    const part = parts[i]
+    if (part?.type !== "image" || !left.get(part.data)) continue
+    left.set(part.data, left.get(part.data) - 1)
+    sizes.unshift(decodedBytes(part.data))
+  }
+  return sizes
+}
+
 // promptRefusal is the error a session/prompt answered with, given parts,
 // the prompt sent: agy's "Invalid prompt" as a 400 invalid_request_error no
 // retry gets past, which magpie reads as the request's fault, not the
 // account's (no rest, no next account asked). The agy is let go, as for
 // any failed prompt: the session never took this one, and a fresh session
 // replays what it should hold. An image agy names as undecodable is left
-// out of every later prompt, and the message says so.
-function promptRefusal(error, parts) {
+// out of every later prompt, and the message says so. Images over what agy
+// takes inline: the limit it names is kept, and when the prompt carried
+// earlier images (not of `current`, turnImages) the next request leaves out
+// more of them; only when it carried none is the conversation itself the
+// problem.
+function promptRefusal(error, parts, current = null) {
   const said = String(error?.acpError?.message ?? "")
   if (!error?.acpError || !INVALID_PROMPT.test(said)) return error
+  const over = MEDIA_OVER.exec(said)
+  if (over) {
+    const named = Number(over[1]) * MEDIA_MIB
+    if (named > 0 && named < promptMediaLimit) promptMediaLimit = named
+    const earlier = hasEarlierImage(parts, current)
+    const refusal = new AgentTurnError(`agy bridge: agy turned this request away as sent (${error.message}). ` + (earlier
+      ? "From the next request on, fewer of the conversation's earlier images are attached again, each a note in its place. " +
+        "Send the request again to go on"
+      : "This message's own images are more than agy takes in one request: send it again with fewer or smaller images, " +
+        "or start a new conversation"),
+    "invalid_request_error")
+    refusal.httpStatus = 400
+    refusal.noRetry = true
+    refusal.keepProcess = false
+    return refusal
+  }
   const named = UNDECODABLE_IMAGE.exec(said)
   let image = null
   if (named) {
@@ -4565,7 +4724,7 @@ class Proc {
     return Math.max(1, estimateInputTokens(body) - this.omittedHistoryTokens)
   }
 
-  startTurn(content, messages, model, selection, seeds = []) {
+  startTurn(content, messages, model, selection, seeds = [], currentImages = null) {
     if (this.dead) throw this.deadError
     if (this.retiring) throw new BusyError("agy bridge: this conversation's process is being retired")
     if (this.turn) throw new BusyError("agy bridge: this conversation still has an unfinished response")
@@ -4574,6 +4733,9 @@ class Proc {
     }
     const turn = new Turn(this, messages)
     turn.model = model
+    // the newest message's images (turnImages): a prompt agy turns away for
+    // its images is told apart by them (promptRefusal)
+    turn.currentImages = currentImages
     // the rows agy holds once this turn's prompt went in, and once each
     // step's results went in (recordToolResults): where a rebase may cut
     // the session (sessionPrefix)
@@ -4601,14 +4763,14 @@ class Proc {
         turn.arm()
         this.sessionPrompts++
         let ended = false
-        const sent = leaveOutUndecodable(userTurnParts(parts, this.slashCommands))
+        const sent = fitPromptMedia(leaveOutUndecodable(userTurnParts(parts, this.slashCommands)), turn.currentImages, UNCAPPED_EARLIER)
         const reply = this.conn.request("session/prompt", { sessionId: this.sessionId, prompt: sent })
         reply.then(() => { ended = true }, () => { ended = true })
         while (!ended) {
           await new Promise((resolve) => setTimeout(resolve, SEED_CANCEL_EVERY_MS))
           if (!ended && !this.dead) this.conn.notify("session/cancel", { sessionId: this.sessionId })
         }
-        await reply.catch((error) => { throw promptRefusal(error, sent) })
+        await reply.catch((error) => { throw promptRefusal(error, sent, turn.currentImages) })
       }
       await new Promise((resolve) => setTimeout(resolve, SEED_SETTLE_MS))
       return !turn.cancelRequested
@@ -4805,7 +4967,9 @@ class Proc {
         // (cloak.mjs, USER_TURNED_AWAY), and
         // reads a command name anywhere in it as the user running that
         // command (cloak.mjs, defuseSlashCommands)
-        promptParts = leaveOutUndecodable(userTurnParts(promptParts, this.slashCommands))
+        // and within what agy takes inline: a cancelled turn's prompt or late
+        // results go in with this one (fitPromptMedia)
+        promptParts = fitPromptMedia(leaveOutUndecodable(userTurnParts(promptParts, this.slashCommands)), turn.currentImages, UNCAPPED_EARLIER)
         const promptNumber = turn.beginPrompt(promptParts, lateCalls)
         turn.promptInFlight = true
         this.sessionPrompts++
@@ -4815,7 +4979,7 @@ class Proc {
         try {
           const sent = promptParts.length ? promptParts : [{ type: "text", text: "" }]
           result = await this.conn.request("session/prompt", { sessionId: this.sessionId, prompt: sent })
-            .catch((error) => { throw promptRefusal(error, sent) })
+            .catch((error) => { throw promptRefusal(error, sent, turn.currentImages) })
           respondedAt = Date.now()
         } finally {
           turn.promptInFlight = false
@@ -13072,7 +13236,19 @@ async function beginTurn(proc, history, body, callerWorkDir, model, selection, a
       throw new ReplayTooLarge(initial.stats, budget, proc.agentVersion)
     }
   }
-  let contentParts = mergePromptParts(baseParts, reminder)
+  // within what agy takes inline (fitPromptMedia): the newest message's
+  // images whole, the newest few earlier ones, a note for each older one.
+  // Before the split, so a replay over several prompts keeps its newest.
+  const current = turnImages(body)
+  let contentParts = fitPromptMedia(mergePromptParts(baseParts, reminder), current)
+  const turnSizes = turnMediaSizes(contentParts, current)
+  if (turnSizes.reduce((sum, size) => sum + size, 0) > promptMediaLimit) {
+    if (isFirstTurn) {
+      dropFromPool(proc)
+      await proc.stop().catch(() => {})
+    }
+    throw new TurnMediaTooLarge(turnSizes)
+  }
   let seeds = []
   // a later turn too: a pasted log over 128 KiB was cut by agy
   if (seedsHistory(proc.agentVersion) && promptTextBytes(contentParts) > maxInitialPromptBytes()) {
@@ -13106,7 +13282,7 @@ async function beginTurn(proc, history, body, callerWorkDir, model, selection, a
       messagesExceedBytes(messages, clipThreshold)
     proc.omittedHistoryTokens = promptClipped ? rawEstimate - sentEstimate : 0
   }
-  return proc.startTurn(contentParts, body.messages, model, selection, seeds)
+  return proc.startTurn(contentParts, body.messages, model, selection, seeds, current)
 }
 
 // Only a threshold is needed here. Stringifying all the history again

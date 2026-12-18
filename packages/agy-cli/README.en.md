@@ -185,7 +185,10 @@ MCP server. The control port listens on loopback only, with a token per process.
 - **Image input**: inline base64 PNG, JPEG, GIF and WebP. This needs agy 1.5.0 or
   newer, because the ACP server has to advertise image support. An image a tool
   returns (a screenshot from `read`) goes to agy as a prompt image too: over MCP,
-  agy would save it to a file the model can't open.
+  agy would save it to a file the model can't open. agy takes at most 30 MiB of
+  images (decoded) in one prompt, so a prompt carries the newest message's
+  images whole and, of the earlier ones, the newest three within 4 MiB, kept
+  under 80% of that; each older one is a line saying it was there (0.1.266).
 - **Video and audio input** (Gemini models): inline base64. agy's ACP prompt
   carries neither, so each is written to `attachments/<sha256>.<ext>` in the
   session's folder and the model is asked to read it with agy's own
@@ -713,6 +716,10 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
   names an image agy can't decode (as "invalid image/jpeg payload"), that image
   is left out of every later prompt, with a note in its place: send the request
   again to go on without it, or send the image again saved as a PNG.
+  When it says "total inline media exceeds 30MB limit", the next request
+  attaches fewer earlier images: send it again to go on. When the message's own
+  images are over the limit, nothing can be left out: send fewer or smaller
+  images (such a request is refused before it is sent, naming the largest).
 - **Documents**: a text document (plain text, base64 text/JSON/XML) goes as
   its text, and a URL document goes as its URL, for the model to fetch with a
   tool. A PDF attached to the message: see PDF input above. A PDF read by a

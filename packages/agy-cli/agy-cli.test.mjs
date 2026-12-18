@@ -57,6 +57,7 @@ for (const [name, mocks] of [
   ["tool-step-retry.mjs", false],
   ["image-bytes.mjs", false],
   ["invalid-prompt.mjs", false],
+  ["media-limit.mjs", false],
   ["dsh-replay-state.mjs", false],
   ["duplicate-result-notice.mjs", false],
   ["image-slim.mjs", false],
