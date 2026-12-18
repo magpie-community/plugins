@@ -41,10 +41,10 @@ There is no custom page. Use **Plugins → Installed → Codex History Fix → O
 
 To restore, set `autoFix` to `false` and `restoreOnce` to `true`, then save. After restoring, saving `autoFix: false` once and then `autoFix: true` re-enables automatic repair.
 
-## Difference from Codex History Filter
-
-`@magpie-community/middleware-codex-history` rewrites outbound Responses history after switching providers and never edits Codex's config. This plugin fixes the other half: the startup/resume wait on remote plugin and MCP lookups. They can be used together.
-
 ## Security
 
 The plugin runs as a magpie gateway hook because an install-time automatic repair cannot be done by a pure MCP tools plugin. It reads one known file, `config.toml`, and edits only the keys above. It never reads credentials.
+
+## License
+
+MIT
