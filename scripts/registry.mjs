@@ -61,13 +61,6 @@ export function registryProblems(source) {
   return problems
 }
 
-// These registry entries explicitly share a channel. A third claimant or a
-// different pair on the same id still conflicts (#2469).
-const sharedChannels = new Map([
-  ["aws-quick", ["magpie-aws-quick", "magpie-aws-quick-native"]],
-  ["scnet", ["magpie-scnet-connect", "magpie-scnet-plus"]],
-])
-
 // One line for each provider id two or more packages claim, whether in
 // registry.json's entries (providers) or among the packages here
 // (declarations: {package, name, providers}, as check.mjs reads each
@@ -101,15 +94,32 @@ export function providerProblems(source, declarations = []) {
     for (const d of declarations) add(d?.package, d?.name, d?.providers)
   }
   return [...owners]
-    .filter(([id, pkgs]) => {
-      if (pkgs.size < 2) return false
-      const shared = sharedChannels.get(id)
-      return !shared || pkgs.size !== shared.length || !shared.every((pkg) => pkgs.has(pkg))
-    })
+    .filter(([, pkgs]) => pkgs.size > 1)
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([id, pkgs]) => {
       const who = [...pkgs].sort().map((pkg) => (labels.get(pkg) === pkg ? pkg : `${labels.get(pkg)} (${pkg})`))
       return `provider id ${JSON.stringify(id)} is claimed by ${who.join(", ")}`    })
+}
+
+// The entries for a package that isn't here. registry.json lists only the
+// packages in packages/: whatever it lists, this repository distributes,
+// and a vendor writes to us about it. magpie-bohr, from its author's own
+// repo, reversed Bohrium's private gateway and forged its execution header,
+// and its rights holder asked us to take it down (d68d7524). A plugin from
+// its author's own repository is listed by its author: the magpie-plugin
+// topic on GitHub puts it on the Plugins page as unreviewed, with no change
+// here. pkgs is each package.json here, parsed.
+export function ownOnlyProblems(source, pkgs) {
+  let r
+  try {
+    r = JSON.parse(source)
+  } catch {
+    return []
+  }
+  const own = new Set(pkgs.map((p) => p?.name))
+  return (Array.isArray(r?.plugins) ? r.plugins : [])
+    .filter((e) => typeof e?.package === "string" && !own.has(e.package))
+    .map((e) => `${e.package} is not a package here: registry.json lists only packages/. Its author lists it by tagging its GitHub repository magpie-plugin`)
 }
 
 // The packages here whose package.json declares an agent (magpie.agent)

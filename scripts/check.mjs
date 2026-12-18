@@ -11,7 +11,7 @@ import { readdirSync, readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync }
 import { tmpdir } from "node:os"
 import { join, posix, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { agentKindProblems, portProblems, providerProblems, registryProblems, sourceFiles, undeclaredPortProblems } from "./registry.mjs"
+import { agentKindProblems, ownOnlyProblems, portProblems, providerProblems, registryProblems, sourceFiles, undeclaredPortProblems } from "./registry.mjs"
 
 const root = resolve(import.meta.dir, "..", "packages")
 const only = process.argv[2]
@@ -28,8 +28,7 @@ const pkgs = readdirSync(root).map((n) => join(root, n, "package.json")).filter(
 // registry entry; two packages may not (providerProblems).
 const declared = []
 {
-  // two packages here on one default port; one from elsewhere is
-  // checked against these by scripts/listed.mjs, which asks npm
+  // two packages here on one default port
   // and a port a package's code sets has to be declared, or the check
   // above can't see it (plugins#1933)
   const undeclared = readdirSync(root)
@@ -155,7 +154,7 @@ for (const name of readdirSync(root)) {
 // registry.json last: providerProblems needs the ids the packages above
 // declared, so it can fail an id one package's entry and another's auth
 // hook both claim (plugins#2469).
-const registryFound = source === null ? ["registry.json is missing"] : [...registryProblems(source), ...agentKindProblems(source, pkgs), ...providerProblems(source, declared)]
+const registryFound = source === null ? ["registry.json is missing"] : [...registryProblems(source), ...ownOnlyProblems(source, pkgs), ...agentKindProblems(source, pkgs), ...providerProblems(source, declared)]
 if (registryFound.length) failed++
 console.log(registryFound.length ? `✗ registry.json\n  ${registryFound.join("\n  ")}` : "✓ registry.json")
 rmSync(scratch, { recursive: true, force: true })

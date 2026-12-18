@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { agentKindProblems, codePorts, declaredPorts, portProblems, providerProblems, registryProblems, ships, sourceFiles, undeclaredPortProblems } from "./registry.mjs"
+import { agentKindProblems, codePorts, ownOnlyProblems, declaredPorts, portProblems, providerProblems, registryProblems, ships, sourceFiles, undeclaredPortProblems } from "./registry.mjs"
 
 const spawnTimeout = 30_000
 
@@ -145,20 +145,46 @@ test("check requires a loader for a quota-only provider", () => {
   expect(result.output).toContain("auth.loader")
 }, spawnTimeout)
 
-test("only the existing pairs sharing a provider channel are allowed", () => {
+// the two pairs once let share a channel (aws-quick, scnet) were packages
+// from elsewhere, gone with the rest: no pair shares one now
+test("no two packages share a provider channel", () => {
   const source = readFileSync(new URL("../registry.json", import.meta.url), "utf8")
   expect(providerProblems(source)).toEqual([])
-  for (const id of ["aws-quick", "scnet"]) {
-    const extra = { package: "third", providers: [id] }
-    expect(providerProblems(source, [extra])).toHaveLength(1)
-    const original = JSON.parse(source).plugins.find((entry) => entry.providers?.includes(id))
-    expect(providerProblems(JSON.stringify({ plugins: [original, extra] }))).toHaveLength(1)
-  }
+  const original = JSON.parse(source).plugins.find((entry) => entry.providers?.length)
+  const extra = { package: "third", providers: [original.providers[0]] }
+  expect(providerProblems(source, [extra])).toHaveLength(1)
+  expect(providerProblems(JSON.stringify({ plugins: [original, extra] }))).toHaveLength(1)
 })
 
 test("check passes this repository's own registry.json", () => {
   expect(registryProblems(readFileSync(new URL("../registry.json", import.meta.url), "utf8"))).toEqual([])
 })
+
+// registry.json lists only the packages here: one from its author's own
+// repository is listed by its author, through the magpie-plugin topic
+// (magpie-bohr, d68d7524)
+test("registry.json lists no package from outside packages/", () => {
+  const entry = (pkg) => ({ package: pkg, name: pkg, kind: "tools", community: true, summary: { en: "T", zh: "T" } })
+  const reg = (...names) => JSON.stringify({ version: 1, plugins: names.map(entry) })
+  const here = [{ name: "@magpie-community/tools-a" }]
+  expect(ownOnlyProblems(reg("@magpie-community/tools-a"), here)).toEqual([])
+  const out = ownOnlyProblems(reg("@magpie-community/tools-a", "magpie-bohr", "@magpie-community/tools-gone"), here)
+  expect(out).toHaveLength(2)
+  expect(out[0]).toContain("magpie-bohr is not a package here")
+  expect(out[0]).toContain("magpie-plugin")
+  expect(out[1]).toContain("@magpie-community/tools-gone")
+  const own = new URL("../packages/", import.meta.url)
+  const pkgs = readdirSync(own).filter((n) => existsSync(new URL(n + "/package.json", own))).map((n) => JSON.parse(readFileSync(new URL(n + "/package.json", own), "utf8")))
+  expect(ownOnlyProblems(readFileSync(new URL("../registry.json", import.meta.url), "utf8"), pkgs)).toEqual([])
+})
+
+test("check fails a registry entry for a package that isn't here", () => {
+  const registry = JSON.stringify({ version: 1, plugins: [...JSON.parse(okRegistry).plugins, { package: "magpie-bohr", name: "Bohrium SciX", community: true, providers: ["bohr"], summary: { en: "B", zh: "B" } }] })
+  const result = check(fine, registry)
+  expect(result.code).toBe(1)
+  expect(result.output).toContain("✗ registry.json")
+  expect(result.output).toContain("magpie-bohr is not a package here")
+}, spawnTimeout)
 
 // a package that adds an agent is listed as one, with a Bun module
 // (main) beside it or not (#737): kimi-desktop and reasonix-desktop have one
