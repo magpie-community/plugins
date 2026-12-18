@@ -3114,6 +3114,17 @@ test("a hook value that is not an http(s) URL reads unset (plugins #2677)", asyn
   }
 })
 
+test("a plugin option dailyClaimHook points the hook at the sidecar (magpie on Android sets no env)", async () => {
+  raccoon2211Server({ claim: claimable(), bills: () => [] })
+  const sidecar = startSidecar(() => Response.json({ ok: true, status: "claimed", granted_points: 300 }))
+  // no RACCOON_DAILY_CLAIM_HOOK: the plugin option is the only way in
+  delete process.env.RACCOON_DAILY_CLAIM_HOOK
+  const hooks = await RaccoonAuthPlugin({ client: {} }, { dailyClaimHook: `http://127.0.0.1:${sidecar.port}/claim` })
+  const r = await hooks.auth.checkin(async () => hookAuth())
+  sidecar.stop(true)
+  expect(r).toMatchObject({ outcome: "claimed", credit: 300 })
+})
+
 test("the hook is never asked on a day that is not claimable (plugins #2677)", async () => {
   const today = _internal.beijingTodayKey()
   let asked = 0

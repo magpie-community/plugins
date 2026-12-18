@@ -1732,8 +1732,15 @@ function setClaimWait(account, day) {
 // The sidecar's own wait is the request's timeout: a full login +
 // claim + slider flow takes minutes, so the default is 480 s
 // (RACCOON_DAILY_CLAIM_HOOK_TIMEOUT_MS, a whole number of ms ≥ 1000).
-function dailyClaimHookUrl() {
-  const raw = String(process.env.RACCOON_DAILY_CLAIM_HOOK ?? "").trim()
+//
+// The hook is also a plugin option (`dailyClaimHook`, and
+// `dailyClaimHookTimeoutMs`), which is how a host that does not let
+// the user set the plugin's environment — magpie on Android — points
+// at its sidecar: magpie plugin options <name> '{"dailyClaimHook":…}'
+// or the Options button in the app. The option wins over the env.
+function dailyClaimHookUrl(options = {}) {
+  const fromOptions = String(options?.dailyClaimHook ?? "").trim()
+  const raw = fromOptions || String(process.env.RACCOON_DAILY_CLAIM_HOOK ?? "").trim()
   if (!raw) return ""
   try {
     const u = new URL(raw)
@@ -1743,8 +1750,8 @@ function dailyClaimHookUrl() {
   }
 }
 
-function dailyClaimHookTimeoutMs() {
-  const ms = Number(process.env.RACCOON_DAILY_CLAIM_HOOK_TIMEOUT_MS)
+function dailyClaimHookTimeoutMs(options = {}) {
+  const ms = Number(options?.dailyClaimHookTimeoutMs ?? process.env.RACCOON_DAILY_CLAIM_HOOK_TIMEOUT_MS)
   return Number.isFinite(ms) && ms >= 1000 ? ms : 480_000
 }
 
@@ -1752,11 +1759,12 @@ function dailyClaimHookTimeoutMs() {
 // It is asked for the account's identity only (the phone is the auth
 // record's own field, and the sidecar keeps its own credentials; this
 // plugin stores no passwords), and waits the flow's full timeout.
-async function claimViaDailyClaimHook(a, today) {
-  const url = dailyClaimHookUrl()
+async function claimViaDailyClaimHook(a, today, options = {}) {
+  const url = dailyClaimHookUrl(options)
   if (!url) return { kind: "unconfigured" }
+  const timeoutMs = dailyClaimHookTimeoutMs(options)
   const ctl = new AbortController()
-  const timer = setTimeout(() => ctl.abort(), dailyClaimHookTimeoutMs())
+  const timer = setTimeout(() => ctl.abort(), timeoutMs)
   let res
   try {
     res = await fetch(url, {
@@ -1773,7 +1781,7 @@ async function claimViaDailyClaimHook(a, today) {
   } catch (e) {
     clearTimeout(timer)
     const aborted = e?.name === "AbortError" || /abort/i.test(String(e?.message ?? ""))
-    const why = aborted ? `sidecar 超时（${dailyClaimHookTimeoutMs()} ms）` : "sidecar 无法连接"
+    const why = aborted ? `sidecar 超时（${timeoutMs} ms）` : "sidecar 无法连接"
     return { kind: "failed", message: `每日积分自动领取失败：${why}（${e?.message ?? String(e)}）` }
   }
   clearTimeout(timer)
@@ -1813,8 +1821,8 @@ async function claimViaDailyClaimHook(a, today) {
 // sidecar's failure reads failed (the host asks again on its cadence
 // until 24:00), and no hook — or the sidecar's manual answer — keeps
 // the manual-claim hint, which the host settles for the day.
-async function claimableViaHook(a, today) {
-  const res = await claimViaDailyClaimHook(a, today)
+async function claimableViaHook(a, today, options = {}) {
+  const res = await claimViaDailyClaimHook(a, today, options)
   if (res.kind === "claimed") return { outcome: "claimed", credit: res.credit, message: res.message }
   if (res.kind === "failed") return { outcome: "failed", message: res.message }
   return { outcome: "captcha", message: DAILY_CLAIM_HINT }
@@ -1846,7 +1854,7 @@ function dailyClaimOf(info) {
 //   - bills that can't be read after the call: failed, tried again later.
 // A before-read that fails leaves only claimed from done untold: a grant
 // today then reads done, never claimed.
-async function performCheckIn(a, save) {
+async function performCheckIn(a, save, options = {}) {
   const token = a.access
   const today = beijingTodayKey()
 
@@ -1895,7 +1903,7 @@ async function performCheckIn(a, save) {
           message: `桌面端首次登录奖励 +${onboardingPts}`,
         }
       }
-      const daily = await claimableViaHook(a, today)
+      const daily = await claimableViaHook(a, today, options)
       if (daily.outcome === "claimed") {
         return {
           outcome: "claimed",
@@ -1915,7 +1923,7 @@ async function performCheckIn(a, save) {
         message: `桌面端首次登录奖励 +${onboardingPts}；${DAILY_CLAIM_HINT}`,
       }
     }
-    if (claim === "claimable") return await claimableViaHook(a, today)
+    if (claim === "claimable") return await claimableViaHook(a, today, options)
     if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
     return {
       outcome: "failed",
@@ -1955,7 +1963,7 @@ async function performCheckIn(a, save) {
         message: `${names.join(" + ") || "今日积分"} +${totalCredit}`,
       }
     }
-    const daily = await claimableViaHook(a, today)
+    const daily = await claimableViaHook(a, today, options)
     if (daily.outcome === "claimed") {
       return {
         outcome: "claimed",
@@ -1975,7 +1983,7 @@ async function performCheckIn(a, save) {
       message: `${names.join(" + ") || "今日积分"} +${totalCredit}；${DAILY_CLAIM_HINT}`,
     }
   }
-  if (claim === "claimable") return await claimableViaHook(a, today)
+  if (claim === "claimable") return await claimableViaHook(a, today, options)
   if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
   if (after.some((item) => String(item?.biz_type ?? "") === "daily_grant")) {
     return {
@@ -2290,7 +2298,7 @@ function turnOf(session, body) {
 
 // ---- Plugin export ----------------------------------------------------------
 
-export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
+export const RaccoonAuthPlugin = async ({ client, magpie } = {}, options = {}) => {
   const saveAuth = async (next) => {
     try {
       await client?.auth?.set?.({ path: { id: PROVIDER_ID }, body: next })
@@ -2529,11 +2537,11 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
         try {
           let { a } = await currentAuth(client, auth, false, { getAuth })
           try {
-            return await performCheckIn(a, saveAuth)
+            return await performCheckIn(a, saveAuth, options)
           } catch (e) {
             if (e?.status === 401 && a.refresh && a.source !== "desktop") {
               ;({ a } = await currentAuth(client, a, true, { getAuth }))
-              return await performCheckIn(a, saveAuth)
+              return await performCheckIn(a, saveAuth, options)
             }
             throw e
           }
