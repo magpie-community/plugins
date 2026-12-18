@@ -21,7 +21,7 @@
 // as for the CLI.
 import { breakRefLoops } from "./ref-loops.mjs"
 import { createServer, STATUS_CODES } from "node:http"
-import { randomBytes, randomUUID } from "node:crypto"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
@@ -953,7 +953,73 @@ async function liveKey(auth) {
 
 // ---- the Go plan: /v1/generate ----------------------------------------------
 
-const session = randomUUID() // one x-session-id for as long as this runs, as one CLI session has
+// Command Code's Provider API takes one session id per conversation, the
+// same on every request of it and new for the next, in
+// CommandCode-Session-Id (commandcode.ai/docs/provider#session-id); from
+// 2026-12-23 a GOAT, Pro or Max request with none is refused (400
+// session_id_required). The CLI sends its session's id as x-session-id
+// on /v1/generate (command-code 1.100.0's buildCommandAuthHeaders).
+const SESSION_ID = "commandcode-session-id"
+// CONVERSATION carries the conversation OpenCode or magpie names a request
+// by (chat.headers' sessionID: magpie's X-Magpie-Conversation) from the
+// chat.headers hook to the loader's fetch. It goes no further.
+const CONVERSATION = "x-magpie-commandcode-session"
+// AGENT_SESSIONS are the headers an agent names its session in when its
+// own headers reach the fetch (OpenCode 2.x, which has no chat.headers):
+// first magpie's, which tells a plugin the session the agent named to it
+// (the list after codehz's, plugins#2696)
+const AGENT_SESSIONS = [
+  "x-magpie-session",
+  "x-opencode-session-id",
+  "x-opencode-session",
+  "x-claude-code-session-id",
+  "x-deepseek-harness-session-id",
+  "x-session-affinity",
+  "x-session-id",
+  "session-id",
+  "session_id",
+  "agent-session-id",
+  "x-conversation-id",
+]
+// SESSION_PLAIN is a session id Command Code takes: printable ASCII, at
+// most 256 characters
+const SESSION_PLAIN = /^[\x20-\x7e]{1,256}$/
+
+// fallbacks are the session of each account's requests that name no
+// conversation: one for as long as this runs, as one CLI session has, and
+// each account its own, so no id is shared by two accounts
+const fallbacks = new Map() // key's hash → UUID
+
+// sessionOf is the session id a request of the account with key is sent
+// with, from the headers it came with (the conversation header taken off):
+// the agent's own session as magpie or the agent names it, else the
+// conversation chat.headers named, as a UUID made of its hash with the
+// account's, so it is the same for every request of the conversation,
+// across restarts too, another account's for the same conversation, and
+// says nothing of the id it was made from. One sent as
+// CommandCode-Session-Id already, in the shape Command Code takes, goes
+// as it came. A request that names none has the account's fallback.
+function sessionOf(h, key = "") {
+  const conv = h.get(CONVERSATION)?.trim() ?? ""
+  h.delete(CONVERSATION)
+  const own = h.get(SESSION_ID)?.trim() ?? ""
+  if (SESSION_PLAIN.test(own)) return own
+  const named = AGENT_SESSIONS.map((k) => h.get(k)?.trim()).find(Boolean) || conv
+  if (named) return uuidOf(named, key)
+  const who = uuidOf("", key)
+  if (!fallbacks.has(who)) fallbacks.set(who, randomUUID())
+  return fallbacks.get(who)
+}
+
+// uuidOf is a version 4 UUID made of the first 16 bytes of the hash of s
+// and the account's key
+function uuidOf(s, key = "") {
+  const b = createHash("sha256").update("commandcode session\0").update(String(key)).update("\0").update(s).digest().subarray(0, 16)
+  b[6] = (b[6] & 0x0f) | 0x40
+  b[8] = (b[8] & 0x3f) | 0x80
+  const x = b.toString("hex")
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`
+}
 
 const EFFORT_RANK = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 
@@ -1271,7 +1337,8 @@ function projectSlug(dir) {
 
 // generateHeaders are the CLI's own (buildCommandAuthHeaders), with its
 // x-cmd-zdr: 1 when ZDR is on; the project slug is the working folder's
-// name, as the CLI's is.
+// name, as the CLI's is, and x-session-id the conversation's (sessionOf),
+// as the CLI's is its session's.
 const generateHeaders = (key, zdr = false, place = {}) => ({
   "Content-Type": "application/json",
   "User-Agent": "cli",
@@ -1280,7 +1347,7 @@ const generateHeaders = (key, zdr = false, place = {}) => ({
   "x-cli-surface": "cli",
   "x-project-slug": projectSlug(place.dir),
   "x-taste-learning": "false",
-  "x-session-id": session,
+  "x-session-id": place.session ?? sessionOf(new Headers(), key),
   Authorization: `Bearer ${key}`,
   ...(zdr ? { [ZDR]: "1" } : {}),
 })
@@ -1762,7 +1829,7 @@ async function billingLineGone(input, init = {}) {
 
 // ---- the plugin ---------------------------------------------------------------
 
-export const _internal = { googleSchema, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH }
+export const _internal = { sessionOf, uuidOf, fallbacks, googleSchema, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH }
 
 export async function CommandCodePlugin({ client, magpie } = {}) {
   // isGo keeps a key as Go's, for its models and endpoint: in the
@@ -1797,6 +1864,9 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
             headers.set("Authorization", `Bearer ${key}`)
             headers.set("x-api-key", key)
             const place = workPlace(headers)
+            // the conversation's session, on every request (sessionOf)
+            place.session = sessionOf(headers, key)
+            headers.set("CommandCode-Session-Id", place.session)
             // Zero Data Retention, as the CLI asks it; a 422
             // cmd_zdr_no_providers (no upstream that keeps nothing serves
             // the model) goes on to the agent as it came
@@ -1898,6 +1968,13 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
         }
         return { ...out, signIn: clean ? "renewed" : "kept" }
       },
+    },
+    // the conversation a request belongs to, for the fetch to name its
+    // session by (sessionOf). Command Code's requests only.
+    "chat.headers": async (input, output) => {
+      const id = input?.model?.providerID ?? input?.provider?.info?.id
+      if (id !== ID || !input?.sessionID || !output?.headers) return
+      output.headers[CONVERSATION] = String(input.sessionID).slice(0, 256)
     },
     async config(config) {
       config.provider ??= {}

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.33
+
+- Every request names its conversation, as Command Code requires from
+  2026-12-23 (commandcode.ai/docs/provider#session-id: a GOAT, Pro or Max
+  request without one is refused, 400 `session_id_required`). The
+  Provider API is sent `CommandCode-Session-Id`, which it wasn't sent
+  before, and Go's `/v1/generate` the same id as `x-session-id`, which was
+  one id for as long as the plugin ran. The id is a UUID made from the
+  hash of the session the agent names (in magpie `x-magpie-session`), else
+  the conversation OpenCode or magpie names the request by
+  (`chat.headers`), with the account's key: the same on every request of a
+  conversation, after a restart too, new for the next, and another on
+  another account. A request that names none has its account's id for as
+  long as the plugin runs. The wider list of agents' session headers, the
+  per-account ids and the check of a caller's own id are codehz's, from
+  #2696 (#2694).
+
 ## 0.1.31
 
 - Command Code now refuses Go keys sent with a CLI older than 1.96.0

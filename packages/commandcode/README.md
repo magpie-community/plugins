@@ -54,6 +54,21 @@ prompt by its prefix, and with that line at the head every turn missed it
 only `cch` changed). The CLI sends no such line. Text after it, and the
 cache marks, stay.
 
+Every request names its conversation, as
+[Command Code asks](https://commandcode.ai/docs/provider#session-id) (from
+2026-12-23 a GOAT, Pro or Max request without one is refused, 400
+`session_id_required`). The Provider API is sent `CommandCode-Session-Id`,
+and Go's `/v1/generate` the same id as `x-session-id`, where the CLI sends
+its session's. The id is the same on every request of a conversation and
+new for the next: a UUID made from the hash of the account's key and the session the agent
+names (in magpie `x-magpie-session`, or OpenCode's and other agents'
+session headers), else the conversation OpenCode or magpie names the
+request by (`chat.headers`). So one conversation on two accounts has an id
+on each, and the session itself never goes to Command Code. A request that
+names none has its account's id for as long as the plugin runs. One already
+sent as `CommandCode-Session-Id` goes as it came, when it is printable ASCII
+of at most 256 characters, as Command Code takes it.
+
 The plan is read from `/v1/billing/subscriptions`. It is cached for 10
 minutes; after a failed read, the plugin tries again after 1 minute.
 When the plan isn't known yet and the Provider API refuses the key with
