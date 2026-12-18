@@ -93,8 +93,8 @@ vendor tier is `advanced`, with no levels until it is measured.
 
 `deepseek-v4.1-flash-eco` is the same model on the low-priority, high-quota
 schedule (the vendor's announcement: 模型效果完全无损), so `models.mjs` gives
-it DeepSeek V4.1 Flash's limits, input kinds and levels; only the quota
-multiplier differs (0.27× against 0.5×).
+it DeepSeek V4.1 Flash's limits, input kinds and levels; its quota multiplier
+is 0.27× (against 0.42× for the current DeepSeek V4.1 Flash 1214).
 
 ### Quota multipliers
 
@@ -102,21 +102,23 @@ multiplier differs (0.27× against 0.5×).
 takes out of the Design Plan allowance — not the catalog's cost word. The
 table in `rates.mjs` is the vendor's published one,
 [模型额度与使用说明](https://open-design.ai/zh/model-credits/) (read
-2026-11-06; Go, Plus, Pro and Max carry the same table):
+2026-12-18; Go, Plus, Pro and Max carry the same table). It applies only to
+Coding Plan allowance; the vendor says the 1214 snapshot's 0.42× rate is a
+limited-time one and may change:
 
 | Model | Rate |
 | --- | --- |
-| DeepSeek V4.1 Flash | 0.5× |
+| DeepSeek V4.1 Flash 1214 | 0.42× |
 | DeepSeek V4.1 Flash Eco | 0.27× |
-| DeepSeek V4 Flash, DeepSeek V4 Flash Vision Exp, DeepSeek V4 Pro, GLM-5.3 Flash, Hy4 Preview, Kimi K2.7 Code, MiMo V2.6 Flash, MiMo V2.6 Pro, MiniMax M3.1 Flash | 1× |
-| Claude Haiku 5.5, GLM-5.3 Flash-X | 2× |
-| GPT-6 Luna | 4× |
+| DeepSeek V4 Flash, DeepSeek V4 Flash Vision Exp, DeepSeek V4 Pro, GLM-5.3 Flash, Hy4 Preview, Hunyuan 4 Flash, Kimi K2.7 Code, MiniMax M3.1 Flash, MiniMax M4 | 1× |
+| Claude Haiku 5.5, GPT-6 Luna, MiMo V2.6 Flash, MiMo V2.6 Pro | 4× |
 
 The catalog's own cost words stay as the fallback for a model the table
-doesn't name yet; they disagree with the plan for most models (Claude Haiku
-5.5 and GPT-6 Luna are "low" there but 2× and 4× here). DeepSeek V4.1
-Flash's 0.25× "限时谷价" row is a time-limited promotional price, not a
-second model id, so the model keeps 0.5×.
+doesn't name; they disagree with the plan for most models (Claude Haiku 5.5,
+GPT-6 Luna and MiMo V2.6 Flash are "low" there but 4× here). The table names
+DeepSeek V4.1 Flash's 1214 snapshot; the unsuffixed `deepseek-v4.1-flash` id
+and `glm-5.3-flashx` are no longer named, so they fall back to their catalog
+words.
 
 ### Video generation
 
