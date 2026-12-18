@@ -1899,6 +1899,73 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
     await expect(list(fresh)).rejects.toThrow(/agy lists no models/)
   })
 
+  test("localModels: true recomputes model capabilities from local magpie-models.json without spawning agy or writing auth metadata", async () => {
+    const mod = await import("./index.mjs?models-local-hit")
+    const writes = []
+    const hooks = await mod.AgyTuiPlugin({ client: { auth: { set: async (req) => { writes.push(req) } } } })
+    expect(hooks.provider.localModels).toBe(true)
+
+    fs.writeFileSync(path.join(home, "magpie-models.json"), JSON.stringify({
+      version: 1,
+      fetchedAt: 1,
+      // a saved tier: a read that isn't local would write it to the auth as its plan
+      tier: "g1-pro-tier",
+      tierName: "Google AI Pro",
+      list: [
+        { id: "gemini-4-carbon-low", name: "Gemini 4 Carbon (Low)" },
+        { id: "gemini-4-carbon-high", name: "Gemini 4 Carbon (High)" },
+        { id: "claude-opus-5-5-low", name: "Claude Opus 5.5 (Low)" },
+        { id: "claude-opus-5-5-high", name: "Claude Opus 5.5 (High)" },
+      ],
+    }))
+    const before = runs()
+    const prevAgy = process.env.AGY_PATH
+    process.env.AGY_PATH = path.join(tmp, "missing-agy-binary")
+    try {
+      const models = await hooks.provider.models(undefined, {
+        auth: { type: "api", key: "k", metadata: { agyHome: id } },
+        local: true,
+        refresh: true, // local takes precedence and must not spawn agy
+      })
+      expect(runs()).toBe(before)
+      expect(writes).toHaveLength(0)
+      expect(models[Symbol.for("magpie.fellBack")]).toBeUndefined()
+      expect(Object.keys(models).sort()).toEqual(["claude-opus-5-5", "gemini-4-carbon"])
+      expect(models["gemini-4-carbon"].capabilities.input.pdf).toBe(true)
+      expect(models["claude-opus-5-5"].capabilities.input.pdf).toBe(false)
+    } finally {
+      process.env.AGY_PATH = prevAgy
+    }
+  })
+
+  test("localModels: true returns magpie.fellBack without spawning agy when no local magpie-models.json exists", async () => {
+    const mod = await import("./index.mjs?models-local-miss")
+    const hooks = await mod.AgyTuiPlugin()
+    const emptyId = "fedcba9876543210"
+    const emptyHome = path.join(state, "agy-tui", "accounts", emptyId)
+    fs.mkdirSync(emptyHome, { recursive: true })
+    const before = runs()
+    const models = await hooks.provider.models(undefined, {
+      auth: { type: "api", key: "k", metadata: { agyHome: emptyId } },
+      local: true,
+    })
+    expect(runs()).toBe(before)
+    expect(models[Symbol.for("magpie.fellBack")]).toBe(true)
+    expect(Object.keys(models)).toEqual([])
+  })
+
+  test("localModels: true returns magpie.fellBack, not an empty list, for an auth with no agy-tui home", async () => {
+    const mod = await import("./index.mjs?models-local-no-home")
+    const hooks = await mod.AgyTuiPlugin()
+    const before = runs()
+    for (const auth of [undefined, { type: "api", key: "not-an-agy-home" }, { type: "oauth", metadata: {} }]) {
+      const models = await hooks.provider.models(undefined, { auth, local: true })
+      expect(models[Symbol.for("magpie.fellBack")]).toBe(true)
+      expect(Object.keys(models)).toEqual([])
+    }
+    expect(runs()).toBe(before)
+  })
+
   test("plugins#2483: when agy models fails with an eligibility refusal, falls back to agy acp when it reports a tier and models", async () => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-acp-models-")))
     const acpState = path.join(dir, "state")
