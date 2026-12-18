@@ -4,7 +4,7 @@
 // this service's own Host. Everything here runs against a fake gateway on a
 // free port, with a temporary config folder; nothing reaches the network.
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { request } from "node:http"
 import { runInNewContext } from "node:vm"
 import { tmpdir } from "node:os"
@@ -595,6 +595,131 @@ test.each(["open", "rename", "delete"])("%s waits for pending writes to the same
     else expect(page.state.messages.map(m => m.content)).toEqual(["original", "unsaved turn"])
   }
   expect(page.warnings).toEqual(action === "delete" ? ["已删除「old」"] : [])
+})
+
+test("a deleted conversation comes back whole through restore, once, and not after it expired", async () => {
+  const h = { ...json, "x-magpie-chat-token": token }
+  const original = JSON.parse((await raw("POST", "/api/conversations", h, {
+    title: "keep me", messages: [{ role: "user", content: "q" }, { role: "assistant", content: "a" }],
+  })).body)
+  expect((await raw("DELETE", "/api/conversations/" + original.id, h)).status).toBe(200)
+  expect((await raw("GET", "/api/conversations/" + original.id, h)).status).toBe(404)
+  const listed = JSON.parse((await raw("GET", "/api/conversations", h)).body).items
+  expect(listed.some(c => c.id === original.id)).toBe(false)
+  // the token guards restore like every other route
+  expect((await raw("POST", `/api/conversations/${original.id}/restore`, { origin: "null" })).status).toBe(403)
+  const back = await raw("POST", `/api/conversations/${original.id}/restore`, h)
+  expect(back.status).toBe(200)
+  // the same record: messages, title and updated (the list's order) as before the delete
+  expect(JSON.parse((await raw("GET", "/api/conversations/" + original.id, h)).body)).toEqual(original)
+  expect((await raw("POST", `/api/conversations/${original.id}/restore`, h)).status).toBe(404)
+  expect((await raw("POST", "/api/conversations/c_never/restore", h)).status).toBe(404)
+  // kept only for a while: past KEEP_DELETED_MS it is gone for good
+  const { KEEP_DELETED_MS } = await import("./lib/server.mjs")
+  expect((await raw("DELETE", "/api/conversations/" + original.id, h)).status).toBe(200)
+  const kept = join(cfg, "magpie-chat", "deleted", original.id + ".json")
+  expect(existsSync(kept)).toBe(true)
+  const past = new Date(Date.now() - KEEP_DELETED_MS - 1000)
+  utimesSync(kept, past, past)
+  expect((await raw("POST", `/api/conversations/${original.id}/restore`, h)).status).toBe(404)
+  expect(existsSync(kept)).toBe(false)
+})
+
+test("the delete toast's 撤销删除 brings the open chat back as it was: messages, title and pin", async () => {
+  const h = { ...json, "x-magpie-chat-token": token }
+  const before = JSON.parse((await raw("GET", "/api/settings", h)).body).pinned
+  const a = JSON.parse((await raw("POST", "/api/conversations", h, {
+    title: "pinned first", messages: [{ role: "user", content: "a" }, { role: "assistant", content: "b" }],
+  })).body)
+  const b = JSON.parse((await raw("POST", "/api/conversations", h, { title: "other", messages: [{ role: "user", content: "x" }] })).body)
+  await raw("POST", "/api/settings", h, { pinned: [a.id, b.id] })
+  const page = attachmentPage(`
+    toast = (message, isError, action) => globalThis.toasts.push({ message, isError, action });
+  `)
+  page.toasts = []
+  page.state.settings.pinned = [a.id, b.id]
+  page.state.convId = a.id
+  page.state.title = a.title
+  page.state.messages = a.messages.map(m => ({ ...m }))
+  try {
+    await page.askDelete(a.id, a.title)
+    expect(page.state.convId).toBe(null)
+    expect((await raw("GET", "/api/conversations/" + a.id, h)).status).toBe(404)
+    const shown = page.toasts.at(-1)
+    expect(shown.message).toBe("已删除「pinned first」")
+    expect(shown.action?.label).toBe("撤销删除")
+    await shown.action.run()
+    expect(JSON.parse((await raw("GET", "/api/conversations/" + a.id, h)).body)).toEqual(a)
+    expect(JSON.parse((await raw("GET", "/api/settings", h)).body).pinned).toEqual([a.id, b.id])
+    expect(page.state.settings.pinned).toEqual([a.id, b.id])
+    // the page was left empty, so the chat opens again where the user was
+    expect(page.state.convId).toBe(a.id)
+    expect(page.state.title).toBe(a.title)
+    expect(page.state.messages.map(m => m.content)).toEqual(["a", "b"])
+    expect(page.state.conversations.slice(0, 2).map(c => c.id)).toEqual([a.id, b.id])
+    // a later save of the brought-back chat is written, not dropped as deleted
+    page.state.messages.push({ role: "user", content: "after undo" })
+    await page.persistConversation()
+    const saved = JSON.parse((await raw("GET", "/api/conversations/" + a.id, h)).body)
+    expect(saved.messages.map(m => m.content)).toEqual(["a", "b", "after undo"])
+    expect(page.toasts.filter(t => t.isError)).toEqual([])
+  } finally {
+    await raw("POST", "/api/settings", h, { pinned: before })
+  }
+})
+
+test("a toast with an action stays while pointed at or focused, and its button runs the action once", () => {
+  const page = chatPage()
+  const node = () => {
+    const on = {}
+    return {
+      hidden: true, textContent: "", on,
+      classList: { set: new Set(), toggle(c, v) { v ? this.set.add(c) : this.set.delete(c) } },
+      addEventListener: (event, fn) => { on[event] = fn },
+      contains: () => false,
+    }
+  }
+  const nodes = { "#toast": node(), "#toastText": node(), "#toastAction": node() }
+  page.document.querySelector = selector => nodes[selector]
+  const timers = new Map()
+  let next = 0
+  page.setTimeout = (fn, ms) => { timers.set(++next, { fn, ms }); return next }
+  page.clearTimeout = id => timers.delete(id)
+  const pending = () => [...timers.values()].map(t => t.ms)
+  const fire = () => { const all = [...timers.values()]; timers.clear(); all.forEach(t => t.fn()) }
+  const box = nodes["#toast"], act = nodes["#toastAction"]
+  let runs = 0
+  page.toast("已删除「x」", false, { label: "撤销删除", run: () => { runs++ } })
+  expect(box.hidden).toBe(false)
+  expect(act.hidden).toBe(false)
+  expect(act.textContent).toBe("撤销删除")
+  expect(box.classList.set.has("has-act")).toBe(true)
+  expect(pending()).toEqual([6000])
+  box.on.pointerenter()
+  expect(pending()).toEqual([])
+  box.on.pointerleave()
+  expect(pending()).toEqual([2000])
+  act.on.focus()
+  expect(pending()).toEqual([])
+  act.on.click()
+  act.on.click()
+  expect(runs).toBe(1)
+  expect(box.hidden).toBe(true)
+  expect(act.hidden).toBe(true)
+  // a plain toast after it has no button, goes in 3s, and pointing at it holds nothing
+  page.toast("已复制")
+  expect(act.hidden).toBe(true)
+  expect(box.classList.set.has("has-act")).toBe(false)
+  expect(pending()).toEqual([3000])
+  box.on.pointerenter()
+  expect(pending()).toEqual([3000])
+  fire()
+  expect(box.hidden).toBe(true)
+  // a newer toast takes the old one's button away
+  page.toast("已删除「y」", false, { label: "撤销删除", run: () => { runs++ } })
+  page.toast("删除失败：x", true)
+  act.on.click()
+  expect(runs).toBe(1)
 })
 
 test("connection errors stay visible after reopening but are not replayed as tool calls", async () => {

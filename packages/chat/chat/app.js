@@ -594,14 +594,65 @@ var state = {
 var EFFORT_LABEL = { none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Xhigh", max: "Max" };
 function effortLabel(name) { return EFFORT_LABEL[name] || String(name); }
 
+/* 提示条。action（{ label, run }）在文字后面放一个能点的按钮（比如「撤销删除」）：
+   这时多留一会儿（6 秒），指针停在上面、键盘焦点在按钮上时不消失，免得点到一半没了；
+   离开后再给 2 秒。新提示顶掉旧的，旧的按钮也跟着失效。 */
 var toastTimer = null;
-function toast(text, isError) {
+var toastAction = null;
+var toastHeld = false;
+var toastBound = false;
+function toast(text, isError, action) {
   var box = $("#toast");
+  var act = $("#toastAction");
   $("#toastText").textContent = text || "";
   box.hidden = !text;
   box.classList.toggle("err", Boolean(isError));
+  toastAction = text && action ? action : null;
+  box.classList.toggle("has-act", Boolean(toastAction));
+  if (act) {
+    act.hidden = !toastAction;
+    act.textContent = toastAction ? toastAction.label : "";
+    if (!toastBound) bindToast(box, act);
+  }
+  if (!toastAction) toastHeld = false;
+  armToast(text ? (isError ? 8000 : toastAction ? 6000 : 3000) : 0);
+}
+
+function hideToast() {
   if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
-  if (text) toastTimer = setTimeout(function () { box.hidden = true; }, isError ? 8000 : 3000);
+  toastAction = null;
+  toastHeld = false;
+  $("#toast").hidden = true;
+  var act = $("#toastAction");
+  if (act) act.hidden = true;
+}
+
+function armToast(ms) {
+  if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+  if (ms && !toastHeld) toastTimer = setTimeout(hideToast, ms);
+}
+
+function bindToast(box, act) {
+  toastBound = true;
+  function hold() {
+    if (!toastAction) return;
+    toastHeld = true;
+    armToast(0);
+  }
+  function release() {
+    if (!toastHeld) return;
+    toastHeld = false;
+    if (!$("#toast").hidden) armToast(2000);
+  }
+  box.addEventListener("pointerenter", hold);
+  box.addEventListener("pointerleave", function () { if (!box.contains(document.activeElement)) release(); });
+  act.addEventListener("focus", hold);
+  act.addEventListener("blur", release);
+  act.addEventListener("click", function () {
+    var action = toastAction;
+    hideToast();
+    if (action) action.run();
+  });
 }
 
 /* ================= HTTP ================= */
@@ -1785,17 +1836,21 @@ function startRename(id, rowEl, oldTitle) {
   input.addEventListener("click", function (e) { e.stopPropagation(); });
 }
 
-/* 删除：点了就删（不弹确认），删掉正在看的那条就回到空态 */
+/* 删除：点了就删（不弹确认），删掉正在看的那条就回到空态。
+   服务把删掉的对话留一会儿（lib/server.mjs 的 KEEP_DELETED_MS），提示条上的
+   「撤销删除」把它原样找回来，置顶的位置也放回去。 */
 function askDelete(id, title) {
   var name = String(title || "这条对话");
   {
     return writeConversation(id, function (queue) {
       return api("api/conversations/" + encodeURIComponent(id), { method: "DELETE" }).then(function () {
         queue.deleted = true;
+        var wasOpen = state.convId === id;
+        var pinAt = (state.settings.pinned || []).indexOf(id);
         // 置顶列表里也把它去掉，免得留下悬空的 id
         var pinned = (state.settings.pinned || []).filter(function (x) { return x !== id; });
         state.settings.pinned = pinned;
-        api("api/settings", { method: "POST", body: { pinned: pinned } }).catch(function () {});
+        var unpinned = api("api/settings", { method: "POST", body: { pinned: pinned } }).catch(function () {});
         if (conversationRequest && conversationRequest.id === id) conversationRequest = null;
         if (state.convId === id) {
           conversationRequest = null;
@@ -1808,12 +1863,44 @@ function askDelete(id, title) {
         } else {
           loadConversations();
         }
-        toast("已删除「" + name.slice(0, 20) + "」");
+        toast("已删除「" + name.slice(0, 20) + "」", false, {
+          label: "撤销删除",
+          run: function () { return restoreConversation(id, pinAt, wasOpen, unpinned); }
+        });
       });
     }).catch(function (err) {
       toast("删除失败：" + err.message, true);
     });
   }
+}
+
+/* 撤销删除：服务把留着的那份挪回来（消息、标题、更新时间都是原来的）；
+   原来置顶的放回原来的位置；删的是正在看的、之后也没开别的，就重新打开它。 */
+function restoreConversation(id, pinAt, wasOpen, unpinned) {
+  return writeConversation(id, function (queue) {
+    return api("api/conversations/" + encodeURIComponent(id) + "/restore", { method: "POST" }).then(function () {
+      queue.deleted = false;
+    });
+  }, true).then(function () {
+    // 打开要等这条对话的写入排完，所以放在写入之外
+    // 删除时那次取消置顶的保存先落地，放回去的这次才不会被它盖掉
+    var settled = Promise.resolve(unpinned);
+    if (pinAt >= 0) {
+      settled = settled.then(function () {
+        var pinned = (state.settings.pinned || []).filter(function (x) { return x !== id; });
+        pinned.splice(Math.min(pinAt, pinned.length), 0, id);
+        state.settings.pinned = pinned;
+        return api("api/settings", { method: "POST", body: { pinned: pinned } }).catch(function () {});
+      });
+    }
+    return settled.then(loadConversations).then(function () {
+      if (wasOpen && !state.convId && !state.messages.length && !state.busy && !conversationRequest) {
+        return openConversation(id);
+      }
+    });
+  }).catch(function (err) {
+    toast("撤销失败：" + err.message, true);
+  });
 }
 
 /* 侧栏收起 / 展开，状态存在设置里，下次打开还是那样 */
@@ -1947,16 +2034,16 @@ function normalizeMessage(m) {
   };
 }
 
-// 同一会话依次写入；删除成功后，丢弃已排队的旧快照。
+// 同一会话依次写入；删除成功后，丢弃已排队的旧快照（撤销删除的那一笔照样写，revive）。
 var conversationWrites = new Map();
-function writeConversation(id, write) {
+function writeConversation(id, write, revive) {
   var queue = conversationWrites.get(id);
   if (!queue) {
     queue = { done: Promise.resolve(), deleted: false };
     conversationWrites.set(id, queue);
   }
   var done = queue.done.catch(function () {}).then(function () {
-    if (!queue.deleted) return write(queue);
+    if (!queue.deleted || revive) return write(queue);
   });
   queue.done = done;
   function clear() {

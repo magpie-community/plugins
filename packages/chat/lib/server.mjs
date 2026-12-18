@@ -4,7 +4,7 @@
 import { selectTools } from "./tool-selection.mjs";
 import { createServer } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, extname, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -124,11 +124,28 @@ async function writeWhole(p, text) {
   }
 }
 
+// 删掉的对话先挪进 deleted/ 留一会儿，页面的「撤销删除」把它原样挪回来：
+// 消息、标题、更新时间（列表顺序）都还是原来的。过了这段时间就真删。
+// 删在服务这边当场发生，页面在撤销窗口里关掉也不会让对话又冒出来。
+export const KEEP_DELETED_MS = 10 * 60 * 1000;
+
 export function createStore(configDirPath) {
   const dir = dataDir(configDirPath);
   const settingsPath = join(dir, "settings.json");
   const convDir = join(dir, "conversations");
+  const deletedDir = join(dir, "deleted");
   if (!existsSync(convDir)) mkdirSync(convDir, { recursive: true });
+  // 挪进去时把修改时间改成删除的那一刻，过期就按它算
+  async function purgeDeleted() {
+    const names = await readdir(deletedDir).catch(() => []);
+    const now = Date.now();
+    for (const n of names) {
+      const p = join(deletedDir, n);
+      const st = await stat(p).catch(() => null);
+      if (st && now - st.mtimeMs >= KEEP_DELETED_MS) await rm(p, { force: true }).catch(() => {});
+    }
+  }
+  purgeDeleted();
 
   const store = {
     dir,
@@ -182,9 +199,35 @@ export function createStore(configDirPath) {
         return b.updated - a.updated;
       }).map((item) => ({ ...item, pinned: rank.has(item.id) }));
     },
+    deletedPath(id) {
+      const p = store.convPath(id);
+      return p ? join(deletedDir, p.slice(convDir.length + 1)) : "";
+    },
     async removeConversation(id) {
       const p = store.convPath(id);
-      if (p) await rm(p, { force: true });
+      if (!p) return;
+      const kept = store.deletedPath(id);
+      try {
+        mkdirSync(deletedDir, { recursive: true });
+        await rename(p, kept);
+        const now = new Date();
+        await utimes(kept, now, now);
+        setTimeout(() => purgeDeleted(), KEEP_DELETED_MS + 1000).unref?.();
+      } catch (err) {
+        // 没有这个文件就是已经删了；挪不动的就直接删，删除不能因为留不下而失败
+        if (err?.code !== "ENOENT") await rm(p, { force: true });
+      }
+      await purgeDeleted();
+    },
+    // 撤销删除：还留着就原样挪回来；过期了、已经有同名对话了，都不覆盖
+    async restoreConversation(id) {
+      const p = store.convPath(id);
+      if (!p) return null;
+      await purgeDeleted();
+      const kept = store.deletedPath(id);
+      if (!existsSync(kept) || existsSync(p)) return null;
+      await rename(kept, p);
+      return readJson(p, null);
     },
   };
   return store;
@@ -849,6 +892,11 @@ export async function startServer({ configDir: dirArg, options = {}, bindTries =
         if (conv && req.method === "GET") {
           const c = await store.getConversation(conv[1]);
           return c ? send(res, 200, c) : send(res, 404, { error: "没有这个对话" });
+        }
+        const restore = /^\/api\/conversations\/([\w-]+)\/restore$/.exec(path);
+        if (restore && req.method === "POST") {
+          const c = await store.restoreConversation(restore[1]);
+          return c ? send(res, 200, c) : send(res, 404, { error: "这个对话已经找不回来了" });
         }
         if (conv && req.method === "DELETE") {
           await store.removeConversation(conv[1]);

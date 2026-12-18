@@ -1502,6 +1502,20 @@ input, textarea { font: inherit; color: inherit; }
 }
 
 .toast.err { border-color: color-mix(in srgb, var(--red) 45%, var(--line)); color: var(--red); }
+/* 带按钮的提示要能点：只有这时才接指针 */
+.toast.has-act { pointer-events: auto; }
+.toast-act {
+  margin: 0 0 0 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.toast-act:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
 
 /* ---------- 窄窗口 ---------- */
 @media (max-width: 760px) {
