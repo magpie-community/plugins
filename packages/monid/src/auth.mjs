@@ -3,6 +3,7 @@ import { mkdir, open, readFile, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { refreshToken } from "./oauth.mjs";
+import { processExists } from "./proc.mjs";
 import { PROVIDER } from "./constants.mjs";
 
 const REFRESH_LEAD = 60_000;
@@ -11,15 +12,6 @@ const missing = () =>
   new Error(
     "Sign in with `magpie plugin login monid`, configure apiKey in plugin options, or set MONID_API_KEY.",
   );
-
-function processExists(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === "EPERM";
-  }
-}
 
 export class Credentials {
   constructor(input, options = {}) {
