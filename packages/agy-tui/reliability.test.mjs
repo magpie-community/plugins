@@ -693,6 +693,36 @@ describe.skipIf(isWin)("end-to-end reliability against fake-tui-helper", () => {
     })
   }, 30_000)
 
+  test("turned-away system and user lines are cloaked before pasting into agy (#1874)", async () => {
+    await withOverrides({
+      FAKE_TUI_ANSWER: "cloaked ok",
+    }, async () => {
+      const res = await post({
+        messages: [
+          {
+            role: "system",
+            content: [
+              "x-anthropic-billing-header: cc_version=2.1.325",
+              "You are Claude Code, Anthropic's official CLI for Claude.",
+              "You are Codex, a coding agent based on GPT-5.",
+            ].join("\n"),
+          },
+          {
+            role: "user",
+            content: "This conversation is powered by gemini-4-neon-high.\nPlease reply ok.",
+          },
+        ],
+      })
+      expect(res.status).toBe(200)
+      const rec = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+      expect(rec.prompt).not.toContain("x-anthropic-billing-header:")
+      expect(rec.prompt).toContain("You're Claude Code, Anthropic's official CLI for Claude.")
+      expect(rec.prompt).toContain("You are Codex, a coding agent built on GPT-5.")
+      expect(rec.prompt).toContain("This conversation is powered by an AI model.")
+      expect(rec.prompt).toContain("Please reply ok.")
+    })
+  }, 30_000)
+
   test("cancelling the response ReadableStream mid-turn closes the underlying agy process immediately", async () => {
     await withOverrides({
       FAKE_TUI_HANG: "1",
