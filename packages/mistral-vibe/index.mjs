@@ -275,7 +275,20 @@ function effortOf(body, said) {
     return s === "ultra" ? "max" : EFFORTS.includes(s) ? s : ""
   }
   if (body.thinking?.type === "disabled") return "none"
-  return norm(said) || norm(body.output_config?.effort) || norm(body.reasoning_effort) || ""
+  return norm(said) || norm(body.output_config?.effort) || norm(body.reasoning_effort) || budgetEffort(body.thinking)
+}
+
+// budgetEffort is the effort an Anthropic thinking block asks for when no
+// effort was named: its budget_tokens against the common budget ladder
+// (1024 and 2048 low, 8192 medium, 16384 high, more than that max), and
+// high when it gives no budget or is adaptive. A budget of 0 is no thinking.
+function budgetEffort(thinking) {
+  if (thinking?.type !== "enabled" && thinking?.type !== "adaptive") return ""
+  if (thinking.type === "adaptive") return "high"
+  if (thinking.budget_tokens === 0) return "none"
+  const n = Number(thinking.budget_tokens)
+  if (!(n > 0)) return "high"
+  return n <= 2048 ? "low" : n <= 8192 ? "medium" : n <= 16384 ? "high" : "max"
 }
 
 async function keyOf(getAuth) {
