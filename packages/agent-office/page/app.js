@@ -36,6 +36,7 @@
     remote: opts.remote === true,
     hideAfter: M.HIDE[opts.hideAfter] !== undefined ? opts.hideAfter : M.DEFAULTS.hideAfter,
     text: opts.text !== false,
+    interchat: opts.interchat === true,
     approvalAfterSec: Number(opts.approvalAfterSec) > 0 ? Number(opts.approvalAfterSec) : M.DEFAULTS.approvalAfterSec,
     showSub: opts.showSub !== false,
     showIdle: opts.showIdle !== false,
@@ -375,6 +376,8 @@
     P.err = el("div", "perr")
     P.reply = el("div", "pr")
     P.ctx = el("div", "pctx")
+    P.interHead = el("div", "inter-head")
+    P.inter = el("div", "inter")
     P.convoHead = el("div", "pconvo-h")
     P.msgs = el("div", "pmsgs")
     const foot = el("div", "pf")
@@ -389,7 +392,7 @@
     P.clear.addEventListener("click", (e) => { e.stopPropagation(); clearAgent(P.clear.dataset.key) })
     foot.append(P.meta, P.jumpWrap, P.copy, P.clear)
     P.src = el("div", "psrc")
-    panel.replaceChildren(head, P.title, P.status, P.query, P.step, P.err, P.reply, P.ctx, P.convoHead, P.msgs, foot, P.src)
+    panel.replaceChildren(head, P.title, P.status, P.query, P.step, P.err, P.reply, P.ctx, P.interHead, P.inter, P.convoHead, P.msgs, foot, P.src)
   })()
   panel.addEventListener("click", (e) => e.stopPropagation())
 
@@ -409,6 +412,20 @@
       if (role !== "tool") row.append(el("span", "mn", m?.name || (role === "assistant" ? t().agent : role === "user" ? t().you : "")))
       row.append(document.createTextNode(String(m?.text || "")))
       if (m?.at) row.append(el("span", "mt", clock(m.at)))
+      return row
+    }))
+  }
+
+  function renderInter(events) {
+    const sig = JSON.stringify(events)
+    if (P.inter.dataset.sig === sig) return
+    P.inter.dataset.sig = sig
+    P.inter.replaceChildren(...events.map((e) => {
+      const row = el("div", "inter-row")
+      row.append(el("span", "inter-dir", e.dir === "out" ? "→" : "←"))
+      row.append(el("span", "inter-peer", e.peer || ""))
+      row.append(el("span", "inter-kind", e.kind || ""))
+      if (e.workRef) row.append(el("span", "inter-ref", e.workRef))
       return row
     }))
   }
@@ -441,6 +458,10 @@
     // context fullness, when the agent's files carry usage
     P.ctx.hidden = !a.ctx
     if (a.ctx) P.ctx.replaceChildren(ctxBar(a.ctx, w.context))
+    const inter = view.interchat && Array.isArray(a.inter) ? a.inter.slice(-3) : []
+    P.interHead.hidden = P.inter.hidden = !inter.length
+    setText(P.interHead, inter.length ? w.interTitle : "")
+    if (inter.length) renderInter(inter)
     // the conversation: only when text is on and the session has messages
     const msgs = state.showText && !a.private && Array.isArray(a.messages) ? a.messages.slice(-8) : []
     P.convoHead.hidden = P.msgs.hidden = !msgs.length
@@ -571,10 +592,11 @@
     for (const b of $("railGroups").querySelectorAll(".rail-row")) b.classList.toggle("on", b.dataset.key === key)
   }
   function clearPanelText() {
-    for (const n of [P.title, P.query, P.step, P.err, P.reply, P.convoHead, P.msgs, P.meta, P.src]) n.replaceChildren()
+    for (const n of [P.title, P.query, P.step, P.err, P.reply, P.interHead, P.inter, P.convoHead, P.msgs, P.meta, P.src]) n.replaceChildren()
     P.copy.nextElementSibling?.classList.contains("pcopy") && P.copy.nextElementSibling.remove()
     delete P.copy.dataset.value
     msgSig = ""
+    delete P.inter.dataset.sig
   }
   function close() {
     if (!state.open) return
@@ -648,7 +670,8 @@
     const sub = a.sub === "noprog" || a.sub === "stuck" ? label(a)
       : a.status === "waiting" || a.status === "done" || a.status === "error" ? a.error || a.reply || a.step || a.query
         : a.step || a.query
-    set(r.sub, sub)
+    const interNote = a.interSummary?.length ? `⇄ ${a.interSummary.length}` : ""
+    set(r.sub, sub + (interNote ? (sub ? " · " : "") + interNote : ""))
     r.badge.style.setProperty("--c", M.COLORS[M.tone(a)])
     set(r.badge, label(a))
     set(r.dir, a.project)
@@ -1113,7 +1136,7 @@
     delete base.jumpRequest
     return {
       ...base, mode: view.mode, dim: view.dim, demo: view.demo, showDone: view.showDone, remote: view.remote, hideAfter: view.hideAfter,
-      text: textOn(), agents: view.agents.slice(), showSub: view.showSub, showIdle: view.showIdle,
+      text: textOn(), agents: view.agents.slice(), showSub: view.showSub, showIdle: view.showIdle, interchat: view.interchat,
       side: view.side, sideV: 2, lang: manualLang, scene: view.scene, quality: view.quality,
       cleared: { ...view.cleared }, preferredJumpHost: view.preferredJumpHost || "",
     }
@@ -1209,6 +1232,7 @@
   $("optDone").checked = view.showDone
   $("optRemote").checked = view.remote
   $("optText").checked = opts.text !== false
+  $("optInter").checked = view.interchat
   $("optSub").checked = view.showSub
   $("optIdle").checked = view.showIdle
   select("optHide", "hide", view.hideAfter)
@@ -1216,6 +1240,7 @@
   $("optDone").addEventListener("change", (e) => { view.showDone = e.target.checked; refresh(); save() })
   $("optRemote").addEventListener("change", (e) => { view.remote = e.target.checked; refresh(); save() })
   $("optText").addEventListener("change", (e) => { view.text = e.target.checked; refresh(); save() })
+  $("optInter").addEventListener("change", (e) => { view.interchat = e.target.checked; refresh(); save() })
   $("optSub").addEventListener("change", (e) => { view.showSub = e.target.checked; agentFilterSig = ""; refresh(); save() })
   $("optIdle").addEventListener("change", (e) => { view.showIdle = e.target.checked; agentFilterSig = ""; refresh(); save() })
   $("optHide").addEventListener("click", (e) => {

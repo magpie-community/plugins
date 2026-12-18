@@ -283,6 +283,20 @@
       unitS: "s", unitM: "min", unitH: "h",
     },
   }
+  TEXT.en.interchat = "Show agent-to-agent activity"
+  TEXT.en.interTitle = "Agent activity"
+  TEXT.en.interEmpty = "No agent-to-agent activity yet."
+  TEXT["zh-CN"].interchat = "显示 Agent 间交流"
+  TEXT["zh-CN"].interTitle = "Agent 交流"
+  TEXT["zh-CN"].interEmpty = "暂时没有 Agent 间交流。"
+  TEXT["zh-TW"].interchat = "顯示 Agent 間交流"
+  TEXT["zh-TW"].interTitle = "Agent 交流"
+  TEXT["zh-TW"].interEmpty = "暫時沒有 Agent 間交流。"
+  for (const v of Object.values(TEXT)) {
+    v.interchat ||= TEXT.en.interchat
+    v.interTitle ||= TEXT.en.interTitle
+    v.interEmpty ||= TEXT.en.interEmpty
+  }
   const EXTRA_TEXT = {
   "en": [
     "Office",
@@ -541,7 +555,7 @@
   const DEFAULTS = {
     mode: "office", dim: "3d", scene: "office", quality: "medium", demo: false, showDone: true,
     hideAfter: "6h", approvalAfterSec: 90, agents: [], showSub: true, showIdle: true, side: false,
-    lang: "auto", progress: true, text: true, cleared: {},
+    lang: "auto", progress: true, text: true, cleared: {}, interchat: false,
   }
   // a turn whose file hasn't moved this long has made no progress
   const NOPROGRESS_MS = 8 * 60e3
@@ -611,6 +625,21 @@
     let h = 2166136261
     for (const c of String(s)) h = Math.imul(h ^ c.codePointAt(0), 16777619)
     return h >>> 0
+  }
+
+  function interSummary(events) {
+    const rows = new Map()
+    for (const e of Array.isArray(events) ? events : []) {
+      const peer = String(e?.peer || "")
+      if (!peer) continue
+      const key = peer.toLowerCase()
+      let row = rows.get(key)
+      if (!row) { row = { peer, in: 0, out: 0, last: e }; rows.set(key, row) }
+      if (e.dir === "in") row.in++
+      else if (e.dir === "out") row.out++
+      if ((e.at || 0) > (row.last?.at || 0)) row.last = e
+    }
+    return [...rows.values()].sort((a, b) => (b.last?.at || 0) - (a.last?.at || 0))
   }
 
   // an agent as magpie names it, with its own icon (page/agents.js)
@@ -799,6 +828,7 @@
         contextWindow: s.contextWindow,
         ctx: context(s),
         messages: Array.isArray(s.messages) ? s.messages : [],
+        ...(o.interchat === true ? { inter: Array.isArray(s.inter) ? s.inter.slice(-12) : [], interSummary: interSummary(s.inter) } : {}),
         private: s.private === true,
         noProgress: sub === "noprog" || sub === "stuck",
         resume: resume(s), target: s.target || null, seed: hash(s.key),
@@ -1107,7 +1137,7 @@
     NOPROGRESS_MS, STUCK_MS, IDLE_MS,
     text, normalizeLang, scriptLang, detectLang, sample, fill, hash, brand,
     state, status, tone, ago, duration, resume,
-    context, fmtTokens, today, agents, counts, sorted, groups,
+    context, fmtTokens, today, agents, counts, sorted, groups, interSummary,
     demo, merge, redact, layoutTags,
     ACTIVITY_KINDS, TOOL_KINDS, toolKind, activity, settleActivity,
   }

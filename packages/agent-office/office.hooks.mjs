@@ -114,6 +114,7 @@ function fromFiles(s, text) {
     tokensToday: Number(s.tokensToday) || 0, turnsToday: Number(s.turnsToday) || 0,
     context: Number(s.context) || 0, contextWindow: Number(s.contextWindow) || 0,
     target: s.target || null,
+    ...(options.interchat === true && Array.isArray(s.inter) ? { inter: s.inter.slice(-12).map((e) => ({ dir: e.dir, kind: e.kind, peer: e.peer, workRef: e.workRef, at: e.at })) } : {}),
   }
 }
 
