@@ -1,10 +1,10 @@
 # magpie-deveco-auth
 
-[![SoftSky 全球 AI 羊毛网](https://img.shields.io/badge/🔥%20SoftSky%20全球羊毛网-6300%2B%20免费%20AI%2F云资源-ff6b00?style=for-the-badge&logo=cloudflare&logoColor=white)](https://wool.softsky.site/?sort=new)
+[![SoftSky 全球 AI 羊毛网](https://img.shields.io/badge/🔥%20SoftSky%20全球羊毛网-19200%2B%20免费%20AI%2F云资源-ff6b00?style=for-the-badge&logo=cloudflare&logoColor=white)](https://wool.softsky.site/?sort=new)
 
 > [!TIP]
 > ### 🔥 站长力荐 · 全球免费 AI & 云资源雷达：[**https://wool.softsky.site/?sort=new**](https://wool.softsky.site/?sort=new)
-> 实时聚合全球 **6,300+** 条有效免费 AI 大模型 API、免绑卡额度、免费生图生视频、永久免费 VPS/GPU、纯净住宅 IP 与域名资源，每 10 分钟自动巡检去重！
+> 实时聚合全球 **19,200+** 条有效免费 AI 大模型 API、免绑卡额度、免费生图生视频、永久免费 VPS/GPU、纯净住宅 IP 与域名资源，每 10 分钟自动巡检去重！
 >
 > 🎁 **本仓库粉丝专属福利 · 免费赠送 10 张「1 小时 VIP 体验卡」（每张可解锁 10 条会员严选，先到先得）**
 > 打开 [**wool.softsky.site**](https://wool.softsky.site/?sort=new) → 登录后点击「兑换码」输入以下任意一张即可激活（每账号限兑 1 次）：

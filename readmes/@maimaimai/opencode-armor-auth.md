@@ -37,7 +37,7 @@ Armor 在 Magpie 和模型服务之间处理请求。它可以改写问题、在
 **先准备好 Magpie 0.1.5918 或更高版本**，并确认你在 Magpie 里已经有能正常对话的模型。Armor 本身不提供模型、账号或免费额度。
 
 > [!NOTE]
-> 请通过 GitHub 仓库安装。npm 上的同名包 `@maimaimai/opencode-armor-auth` 只停留在旧版 **0.1.4**，不含现在的功能。
+> 插件只通过 GitHub 仓库发布，npm 发布已禁用。请使用下面的 GitHub 安装方式。
 
 Plugins → 拉到最下方 → 粘贴 `github:hg552/magpie-armor` → 安装。
 
@@ -307,7 +307,7 @@ Armor is a Magpie provider plugin for studying how request handling affects mode
 
 **Getting started.** You need Magpie 0.1.5918 or later and an existing model account. The [installation section](#安装) covers the graphical interface and terminal options. Your provider supplies the models and sets the quota.
 
-**Install from GitHub.** The npm package of the same name (`@maimaimai/opencode-armor-auth`) only has the old 0.1.4 release and does not include the current features. Install from `github:hg552/magpie-armor` instead.
+**Install from GitHub.** npm publishing is disabled for this package. Install from `github:hg552/magpie-armor`.
 
 **What it does.** Injects per-family prompts and can rewrite a question through another model; retries refusals, empty or truncated replies, with optional fallback models and best-of-N selection; streams responses while keeping a stable prefix for input-cache hits; splits HTTP 429 into rate limiting vs. quota exhaustion; discovers models from the gateway and adds a Magpie page to view, refresh and clear rewrite logs.
 

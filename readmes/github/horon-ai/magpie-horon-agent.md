@@ -33,9 +33,15 @@ from a repository's root only.
 Check that `horon agents --help` lists `set` before using these fields.
 Horon v0.1.31 does not recognize `[subagents.<name>]`.
 
-After choosing Horon's main model, open **Agents → Horon → Settings**.
-Enter a model ID from `magpie models horon` in the field for `default`,
-`plan`, `memory`, `worker`, `reviewer`, `tiny`, `scout` or `security-reviewer`.
+After choosing Horon's main model, open **Agents → Horon → Settings**. Each of
+`default`, `plan`, `memory`, `worker`, `reviewer`, `tiny`, `scout` and
+`security-reviewer` has two fields:
+
+- **Subagent model (`<role>`)**: an ID from `magpie models horon`, or `inherit`
+  for the parent's model.
+- **Subagent effort (`<role>`)**: `none`, `minimal`, `low`, `medium`, `high`,
+  `xhigh` or `max`, or `inherit` for the parent's effort.
+
 The `default` role handles tasks with no matching role. Start a new session
 after changing the settings.
 
@@ -44,14 +50,17 @@ with an ID from your list.
 
 ```sh
 magpie horon subagent-scout group/my-plans
+magpie horon subagent-scout-effort high
 magpie horon subagent-reviewer inherit
 magpie horon subagent-scout default
+magpie horon subagent-scout-effort default
 ```
 
-Each field edits only `model` in `[subagents.<name>]`. `inherit` selects the
-parent's model. Clearing a field or using `default` removes that override so
-Horon can use the role definition and its usual fallback settings. For a
-custom role, use `horon agents set <name> --model <id>`.
+Each model field edits only `model` and each effort field only `effort` in
+`[subagents.<name>]`. Clearing a field or using `default` removes that override
+so Horon can use the role definition and its usual fallback settings. An effort
+the chosen model does not offer moves to the strongest level it does offer. For
+a custom role, use `horon agents set <name> --model <id> --effort <level>`.
 
 These are persistent Horon settings. Disconnecting magpie leaves them in
 place. Clear any magpie-only IDs before switching to a different provider.

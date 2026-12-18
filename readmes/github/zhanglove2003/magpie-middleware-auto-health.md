@@ -35,7 +35,7 @@ Official Magpie seat keys are used:
 
 - **Scoped strictly to `weight-health` groups / 精准作用域**：仅对选用 `auto-health/weight-health` 策略的路由分组生效，不干扰其他分组。
 - **Host quota channel（宿主实时额度通道）**：当 `seat.known === true` 且 `seat.used >= exhaustedThreshold`（默认 `99.5%`），或 `seat.resting === true` 时，该座位被置于队尾（host-blocked）；直到宿主上报额度恢复（`used < exhaustedThreshold` 且不再 `resting`）才重新参与正常排序。宿主额度是权威来源，不会被 `200` 用量行或冷却时间试探清除。
-- **Error channel（报错识别通道）**：通过 `onUsage` 捕获 `HTTP 402` 立即标记耗尽（官方 `rejected` 网关拒绝行会被忽略）。冷却期默认为 `probeCooldownMin`（默认 `60` 分钟），上限为次日 `00:05 (UTC+8)`。冷却到期后仅放行 **1 次半开试探**；只有该试探请求自己的成功 `200` 行（请求开始时间落在试探启动前 2 秒至后 100 毫秒的窗口内）才会恢复座位，迟到、并发或陈旧的用量行不会误恢复。试探失败则重新进入冷却；若此时熔断器也在试探，则直接重开熔断。
+- **Error channel（报错识别通道）**：通过 `onUsage` 捕获 `HTTP 402` 立即标记耗尽（官方 `rejected` 网关拒绝行会被忽略）。冷却期默认为 `probeCooldownMin`（默认 `60` 分钟），上限为次日 `00:05 (UTC+8)`。冷却到期后仅放行 **1 次半开试探**，试探窗口默认 `probeInflightMs`（5 分钟）：只要用量行的**请求开始时间**落在 `[probeStartedAt - 2s, 窗口结束]`，它就是这次试探的结果，无论它多久之后才落地；窗口内一行都没有则算「未试探」，按 `probeCooldownMin` 重排而不升级退避；试探失败则重新进入冷却，若此时熔断器也在试探则直接重开熔断。试探超时后迟到的 `200` 行（开始时间仍在窗口内）依旧会恢复座位（`late-probe-200`）。
 
 ### 2. Stall-Aware Health Scoring / 断流与故障分级评分
 
@@ -58,7 +58,7 @@ Official Magpie seat keys are used:
 ### 3. Temporary Fault Circuit Breaker / 连续故障临时熔断与自恢复
 
 - **Per-seat breaker / 每座位独立熔断**：同一座位连续触发 `circuitThreshold`（默认 `2`）次断流、`5xx`、假成功空包、限流或鉴权错误时，该座位进入冷却并排到健康座位之后；`401/403/402` 立即触发。同因由在 `1.5s` 内的重复上报会去重，不会重复累加退避次数。
-- **Half-open probe / 冷却后半开试探**：冷却时间 `circuitCooldownMin × 2^(trips-1)`（默认 `3m → 6m → 12m`，上限 `15m`）。到期后仅提升该座位为 **1 次试探请求**；只有试探请求自身的成功 `200` 行（同样受请求开始时间窗口约束）才闭合熔断，迟到或并发的成功行不会误恢复；试探失败会重新打开熔断。
+- **Half-open probe / 冷却后半开试探**：冷却时间 `circuitCooldownMin × 2^(trips-1)`（默认 `3m → 6m → 12m`，上限 `15m`）。到期后仅提升该座位为 **1 次试探请求**，窗口默认 `probeInflightMs`（5 分钟）。窗口内只要出现请求开始时间落在 `[probeStartedAt - 2s, 窗口结束]` 的用量行，就由它决定结果：`200` 闭合熔断，失败则重开并按 `trips` 指数退避；窗口内一行都没有（会话亲和把请求留在了会话缓存座位，见 Limitations）则按基础冷却 `circuitCooldownMin` 重排，**不累加 `trips`**。试探超时后迟到的 `200`（开始时间仍在窗口内）同样会闭合熔断（`late-probe-200`）。试探进行中该座位会被**限流置顶**：每隔 `probeRepromoteMs`（默认 15s）最多再放行一次、单窗口最多 `probeRepromoteMax`（默认 3）次，使其在会话亲和之下仍有机会命中，又不会让并发请求一起砸进未恢复座位。
 - **Fail-open when everything is cooling / 全员冷却兜底**：若没有健康或等待中的座位，自动提升最早到期的冷却座位兜底，避免全组锁死；被宿主额度阻塞的座位仍排在最后。
 
 ### 4. EWMA TTFT Weighting & Relative Normalization / 首字速度加权与全员保序
@@ -110,6 +110,9 @@ Then select the routing strategy **`auto-health/weight-health`** (or the registe
 | `ttftBaseMs` | `number` | `4000` | Baseline TTFT in milliseconds for speed weighting / 首字延迟速度调权基准（毫秒） |
 | `circuitThreshold` | `number` | `2` | Consecutive faults before tripping the per-seat circuit breaker (`0` disables) / 连续几次故障触发临时熔断（`0` 为关闭） |
 | `circuitCooldownMin` | `number` | `3` | Initial circuit-breaker cooldown minutes before a single half-open probe (exponentially backs off up to 15m) / 临时熔断初始冷却分钟数（试探仍失败则指数退避，上限 15 分钟） |
+| `probeInflightMs` | `number` | `300000` | How long a half-open probe stays in flight (the window its usage row may start in) / 半开试探窗口时长（毫秒） |
+| `probeRepromoteMs` | `number` | `15000` | Minimum interval between re-promotions of a probing seat / 试探期间再次置顶的最小间隔（毫秒） |
+| `probeRepromoteMax` | `number` | `3` | Maximum promotions of a probing seat per window (the probe decision counts as the first) / 单个试探窗口内最多置顶次数（含首次） |
 
 ---
 
@@ -119,6 +122,7 @@ Then select the routing strategy **`auto-health/weight-health`** (or the registe
 - **`onUsage` delivery is asynchronous** through Magpie's bounded queue; under extreme bursts rows may be dropped, so health updates are best-effort and eventually consistent.
 - **Single-candidate groups** are not routed through the strategy by Magpie, so demotion ordering cannot affect them.
 - **In-memory state** is lost on plugin/runtime restart.
+- **Magpie's session affinity runs after the strategy.** For a warm conversation Magpie keeps the seat that answered last ahead of the order this strategy returns (`internal/gateway/affinity.go`, `session`/`turn`/`cache`), so a demoted seat is not always the one a probe request reaches. The probe therefore matches any usage row that *started* inside its window, is re-promoted on a throttle (see above), and an empty window does not escalate the backoff.
 
 ---
 

@@ -47,8 +47,13 @@
    - `Network.getCookies` → 控制台会话 Cookie（含 HttpOnly）
    - `localStorage['dtmaas_user_info']` → `tenantId`（缺省回退 `userId`）
 5. 助手把 `{tenantId, cookie, email}` POST 回云端 Magpie 的 `/__maas_login/result`；插件的 `callback()`
-   用 `credit/plan/overview` 验证后写入账号 metadata（`consoleCookie` / `tenantId`），
-   `auth.usage` 马上显示 **Credits 剩余**。无痕窗口自动关闭，**不需要手输验证码或粘贴 Cookie**。
+   用 `credit/plan/overview` 验证后写入账号 metadata（`consoleCookie` / `tenantId`），返回 `accountId: tenantId`
+   （Magpie 按 accountId 匹配账号，避免多个账号/重新登录时串号）。`auth.usage` 马上显示 **Credits 剩余**。
+   无痕窗口自动关闭，**不需要手输验证码或粘贴 Cookie**。
+
+> ⚠ 已经用浏览器登录补好 consoleCookie 的账号，不要再用「改用 API 密钥」把同一把 Key 重新提交一遍：
+> 普通 API Key 登录不带 metadata，会把该账号已有的 consoleCookie/tenantId 覆盖掉（显示「还没有控制台会话」）。
+> 如果已经发生，点一次「浏览器登录（在当前电脑的浏览器打开）」即可补回；v0.1.6 起成功结果带 accountId 固定同一账号。
 
 #### 本机登录助手
 

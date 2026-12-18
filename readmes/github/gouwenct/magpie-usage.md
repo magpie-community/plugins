@@ -83,10 +83,10 @@ magpie plugin add github:gouwenct/magpie-usage
 
 启用后从侧栏打开。仓库有新提交时，Magpie 最迟一小时内会在插件页提示，点一下即可更新。
 
-服务只监听 `127.0.0.1:3497`。端口冲突时：
+服务只监听 `127.0.0.1:3537`。端口冲突时：
 
 ```sh
-magpie plugin options magpie-usage '{"port":3498}'
+magpie plugin options magpie-usage '{"port":3538}'
 ```
 
 ## 查看远程账号

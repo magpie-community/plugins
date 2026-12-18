@@ -86,12 +86,17 @@ accio 账号时会自动导入，无需重新登录。导入后旧槽不动，�
   续期、视频接口同理（`accessToken` 也放 body）。
 - **`properties` 只放 `normalized_response`**：多放 `utdid` / `version` / `appKey`
   会让国际版的 GPT / Claude 拒收。`utdid` 只走请求头。
+- **客户端版本跟随官方应用**：macOS 自动读取 `/Applications/Accio.app` 的版本，
+  请求头不再固定上报旧版 `0.34.4`；没有安装客户端时默认使用已核对的 `0.42.1`。
+  可用 `MAGPIE_ACCIO_CLIENT_VERSION` 显式覆盖。
 - **商户空间就是 team**：所有请求带 `x-team-id`，额度类端点还要 `?teamId=`
   （只带头会 406）。空间选择存进账号槽，续期时原样保留。
 - **`refresh_token` 一次性轮换**：进程内去重 + 按 token 指纹加跨进程锁 +
   国内 / 国际两个槽之间同步新凭据，避免并发续期把账号标死。
-- **风控拦截页**：网关回 `401/403 + text/html` 时直接报 `PERMISSION_DENIED`，
-  不续期、不重试。
+- **风控拦截页**：网关回 `200/401/403 + text/html` 时直接报 `PERMISSION_DENIED`
+  （HTTP 403），不续期、不重试，避免拦截页被当成 `502` 后连续重发。
+- **Bun 走 HTTP/2**：magpie 的 Bun 运行时原生 `fetch` 只走 HTTP/1.1，Accio
+  网关会返回风控拦截页；插件在 Bun 下改用 HTTP/2 访问网关（不改请求头或签名）。
 
 ## 隐私
 
@@ -104,6 +109,7 @@ accio 账号时会自动导入，无需重新登录。导入后旧槽不动，�
 | --- | --- |
 | `MAGPIE_ACCIO_STATE_DIR` | 状态目录整体搬家 |
 | `MAGPIE_ACCIO_UTDID` | 直接指定设备指纹 |
+| `MAGPIE_ACCIO_CLIENT_VERSION` | 覆盖上报的官方客户端版本（默认自动读取，兜底 `0.42.1`） |
 | `MAGPIE_ACCIO_VIDEO_WAIT_MS` | 视频任务最长等待时间（默认 600000，即 10 分钟） |
 | `MAGPIE_ACCIO_DEBUG` | 设为 `1` 输出诊断日志 |
 

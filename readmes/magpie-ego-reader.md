@@ -93,6 +93,23 @@ jq -r .pageReader ~/.config/magpie/settings.json   # 应为 magpie-ego-reader:eg
 1. 把 **Read pages with** 改回 Magpie 默认（清掉 `pageReader`）。
 2. `magpie plugin list` 找到插件名后移除（也可在 Plugins → Installed 里移除）。
 
+## 自动发布
+
+`.github/workflows/publish.yml` 在推送 `v*` tag 时运行：先核对 tag 是否等于 `v` + `package.json` 的 version，再 `npm ci`、`npm test`，最后用 npm Trusted Publishing (OIDC) 执行 `npm publish`，不需要长期 token。
+
+首次需要把该 workflow 绑成受信任发布者（在 npmjs.com 的 Trusted Publisher，或在本机执行一次，需 2FA）：
+
+```sh
+npm trust github magpie-ego-reader --file publish.yml --repository CRUDClass/magpie-ego-reader --allow-publish --registry=https://registry.npmjs.org
+```
+
+然后推送 tag 即可：
+
+```sh
+git tag vX.Y.Z
+git push origin vX.Y.Z
+```
+
 ## 插件规范符合性
 
 - 仓库根有 `package.json`；`main` 指向 `index.mjs`，入口只导出默认 async 函数（不导出 helper，helper 在 `src/ego.mjs`，符合“入口的每个导出函数都会被当作插件调用”的规则）。
@@ -104,7 +121,7 @@ jq -r .pageReader ~/.config/magpie/settings.json   # 应为 magpie-ego-reader:eg
 
 ## 实测页面
 
-`EGO_E2E=1` 的测试除了百度百科回归，还真实读取了：example.com、Python.org、RFC 9110 长文（>10 万字符）、Hacker News、中国政府网、httpbin（无 title 页面）、百度首页、MDN `Document.title`、GitHub 仓库页，以及一个本地 JavaScript 渲染 fixture。共 11 项通过。
+`EGO_E2E=1` 的测试除了百度百科回归，还真实读取了：example.com、Python.org、RFC 9110 长文（>10 万字符）、Hacker News、httpbin（无 title 页面）、百度首页、MDN `Document.title`、GitHub 仓库页，以及一个本地 JavaScript 渲染 fixture。共 10 项通过。
 
 ## 开发
 
