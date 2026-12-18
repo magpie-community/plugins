@@ -3550,11 +3550,13 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         // noticeFailure doesn't recognize yet (e.g. a future agy banner
         // change), check agy's turn log once per settled screen so a real
         // 429/quota error still fails promptly instead of waiting out the
-        // 240s idle timeout.
+        // 240s idle timeout. Only what agy logged after the message was
+        // typed counts (logMark, 0.1.87): a spare agy's log holds its
+        // earlier turns' 429s too.
         if (seen.logQuota === undefined) {
           const tail = screenTail(screen)
           const key = noticeKey(tail) || (tail.trimStart().startsWith("⚠") && hasNoticeId(tail) ? tail : "")
-          seen.logQuota = Boolean(key && key !== warnBefore && hasNoticeId(tail) && logQuotaFailure(tail, turnLog(home, ws, logsBefore)))
+          seen.logQuota = Boolean(key && key !== warnBefore && hasNoticeId(tail) && logQuotaFailure(tail, turnLog(home, ws, logsBefore, 256 * 1024, logMark)))
         }
         if (seen.logQuota) {
           drifted = true
