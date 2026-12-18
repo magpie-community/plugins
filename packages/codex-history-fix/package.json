@@ -1,0 +1,46 @@
+{
+  "name": "@magpie-community/gateway-codex-history-fix",
+  "version": "0.1.0",
+  "description": "Automatically fix Codex's config when it runs on magpie: stop history threads waiting on chatgpt.com plugin/app MCP requests",
+  "type": "module",
+  "files": [
+    "hooks.mjs",
+    "lib",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-gateway",
+    "magpie-hooks",
+    "codex",
+    "history",
+    "config"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/codex-history-fix"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "engines": {
+    "bun": ">=1.4.2",
+    "magpie": ">=0.1.1273"
+  },
+  "magpie": {
+    "summary": {
+      "en": "Fix slow Codex history and model loading on magpie: keep chatgpt.com plugin and codex_apps MCP lookups on the local gateway, disable remote apps/plugins, and shorten MCP startup timeouts. Timestamped backup; auto-fix, one-shot restore and codexHome are JSON options.",
+      "zh": "修复 Codex 走 magpie 时历史对话和模型加载卡住：把 ChatGPT 插件与 codex_apps MCP 查询留在本机网关、关闭远程 apps/plugins、缩短 MCP 启动超时。修改前带时间戳备份；Options 里可设 autoFix、restoreOnce 和 codexHome。"
+    },
+    "hooks": "./hooks.mjs",
+    "options": {
+      "autoFix": true,
+      "restoreOnce": false,
+      "codexHome": "",
+      "_help": "autoFix=true 自动修复；restoreOnce=true 恢复一次。恢复时建议同时设置 autoFix=false；重新开启自动修复需先设 false 保存，再设 true。"
+    }
+  }
+}
