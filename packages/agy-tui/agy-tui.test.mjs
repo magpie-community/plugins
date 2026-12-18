@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, setAgyLookup, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { RETRIED, callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -2742,6 +2742,162 @@ const gone = async (file) => {
   for (let i = 0; i < 100 && fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 50))
   return !fs.existsSync(file)
 }
+
+// plugins#2690. The suite's fake agy is a shell script, so that describe is
+// skipped on Windows; this one launches the same fake-tui-helper, through a
+// .cmd there, and never the machine's agy.
+describe("StructuredOutput ends the turn instead of parking agy", () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-terminal-")))
+  const home = path.join(tmp, "home")
+  const record = path.join(tmp, "record.json")
+  const fakeHelper = path.join(import.meta.dir, "test", "fake-tui-helper.mjs")
+  const saved = {}
+  const set = (k, v) => {
+    if (!(k in saved)) saved[k] = process.env[k]
+    if (v === undefined) delete process.env[k]
+    else process.env[k] = v
+  }
+  let restoreLookup
+  const alive = (pid) => {
+    try { process.kill(pid, 0); return true } catch { return false }
+  }
+  const ended = async (pid) => {
+    for (let i = 0; i < 100 && alive(pid); i++) await new Promise((r) => setTimeout(r, 50))
+    return !alive(pid)
+  }
+  const tool = (name, description, arg) => ({
+    type: "function",
+    function: {
+      name,
+      description,
+      parameters: { type: "object", properties: { [arg]: { type: "string" } }, required: [arg] },
+    },
+  })
+  const tools = [
+    tool("StructuredOutput", "Return the final structured response", "value"),
+    tool("bash", "Run a command", "command"),
+  ]
+  const ask = (messages, stream = false) => handle(home, "agy-tui://local/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "gemini-3.1-pro-low", tools, messages, stream }),
+  })
+
+  beforeAll(() => {
+    let helper
+    let agy
+    if (process.platform === "win32") {
+      helper = path.join(tmp, "magpie.cmd")
+      agy = path.join(tmp, "agy.cmd")
+      const quote = (p) => `"${p}"`
+      fs.writeFileSync(helper, `@echo off\r\n${quote(process.execPath)} ${quote(fakeHelper)} %*\r\n`)
+      fs.writeFileSync(agy, [
+        "@echo off",
+        'if "%~1"=="--version" goto version',
+        'if "%~1"=="--help" goto help',
+        "echo the fake agy runs only behind the fake helper 1>&2",
+        "exit /b 1",
+        ":version",
+        "echo 1.5.19",
+        "exit /b 0",
+        ":help",
+        "echo Usage: agy [flags]",
+        "echo       --include-default-customizations   load agy's default customizations (default true)",
+        "exit /b 0",
+        "",
+      ].join("\r\n"))
+    } else {
+      helper = path.join(tmp, "magpie")
+      agy = path.join(tmp, "agy")
+      fs.writeFileSync(helper, `#!/bin/sh\nexec '${process.execPath}' '${fakeHelper}' "$@"\n`, { mode: 0o755 })
+      fs.writeFileSync(agy, [
+        "#!/bin/sh",
+        'case "$1" in',
+        "  --version) echo 1.5.19 ;;",
+        '  --help) echo "Usage: agy [flags]"; echo "      --include-default-customizations   load agy\'s default customizations (default true)" ;;',
+        '  *) echo "the fake agy runs only behind the fake helper" >&2; exit 1 ;;',
+        "esac",
+        "",
+      ].join("\n"), { mode: 0o755 })
+    }
+    fs.mkdirSync(path.dirname(tokenFile(home)), { recursive: true })
+    fs.writeFileSync(tokenFile(home), "")
+    set("MAGPIE_EXE", helper)
+    set("AGY_PATH", agy)
+    set("FAKE_TUI_RECORD", record)
+    set("AGY_TUI_SPARES", "0")
+    restoreLookup = setAgyLookup(() => agy)
+  })
+  afterAll(async () => {
+    await settled()
+    if (restoreLookup) setAgyLookup(restoreLookup)
+    for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+    // Windows keeps a .cmd's directory locked until the process that ran it has exited.
+    for (let i = 0; i < 50; i++) {
+      try {
+        fs.rmSync(tmp, { recursive: true, force: true })
+        return
+      } catch (error) {
+        if (error?.code !== "EBUSY" && error?.code !== "EPERM") throw error
+        await new Promise((r) => setTimeout(r, 100))
+      }
+    }
+    fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  test("a StructuredOutput call is returned to the client and the turn ends, while a bash call still parks agy for its result", async () => {
+    set("AGY_TUI_PARK_TIMEOUT_MS", "60000")
+    try {
+      set("FAKE_TUI_CALL", JSON.stringify({ name: "StructuredOutput", arguments: { value: "done" } }))
+      for (const end of ["", ".result", ".turn", ".starts"]) fs.rmSync(record + end, { force: true })
+      const asked = [{ role: "user", content: "finish the subagent" }]
+      const res = await ask(asked)
+      expect(res.status).toBe(200)
+      const first = (await res.json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      expect(first.message.tool_calls).toEqual([{ id: "call_fake1", type: "function", function: { name: "StructuredOutput", arguments: '{"value":"done"}' } }])
+      const started = JSON.parse(fs.readFileSync(record, "utf8"))
+      const pid = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).pid
+      // Claude Code sends no tool_result. The turn must already be gone, not waiting out the park timeout.
+      expect(await ended(pid)).toBe(true)
+      expect(await gone(started.dir)).toBe(true)
+      delete process.env.FAKE_TUI_CALL
+      fs.rmSync(`${record}.result`, { force: true })
+      // A result that arrives anyway is not delivered to that agy: it has ended.
+      const late = await ask([...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "schema rejected" }])
+      await late.text()
+      expect(alive(pid)).toBe(false)
+      expect(fs.existsSync(`${record}.result`)).toBe(false)
+
+      set("FAKE_TUI_CALL", JSON.stringify({ name: "bash", arguments: { command: "ls" } }))
+      fs.rmSync(`${record}.result`, { force: true })
+      const bashAsked = [{ role: "user", content: "list the folder" }]
+      const bashRes = await ask(bashAsked)
+      expect(bashRes.status).toBe(200)
+      const bash = (await bashRes.json()).choices[0]
+      expect(bash.finish_reason).toBe("tool_calls")
+      expect(bash.message.tool_calls).toEqual([{ id: "call_fake1", type: "function", function: { name: "bash", arguments: '{"command":"ls"}' } }])
+      const bashDir = JSON.parse(fs.readFileSync(record, "utf8")).dir
+      const bashPid = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).pid
+      expect(alive(bashPid)).toBe(true)
+      expect(fs.existsSync(bashDir)).toBe(true)
+      const resumed = await ask([...bashAsked, bash.message, { role: "tool", tool_call_id: "call_fake1", content: "a.txt" }])
+      const resumedBody = await resumed.json()
+      // The parked agy is the one that got the result. Through cmd.exe the
+      // bracketed paste comes back on the screen as key records, so answerOf
+      // can miss the transcript and the text reply is 502; the result file
+      // is the parked turn taking it. A shell helper still returns the text.
+      expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8")).content).toBe("a.txt")
+      if (process.platform !== "win32") {
+        expect(resumed.status).toBe(200)
+        expect(resumedBody.choices[0].message.content).toBe("the fake's answer after the tool")
+      }
+      expect(await ended(bashPid)).toBe(true)
+    } finally {
+      delete process.env.FAKE_TUI_CALL
+      delete process.env.AGY_TUI_PARK_TIMEOUT_MS
+    }
+  }, 60_000)
+})
 
 // agy's default agent, never a custom one: from agy 1.5.17 a session of a
 // custom agent (--agent, .agents/agents/*) costs about four times the quota

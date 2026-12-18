@@ -5407,11 +5407,21 @@ function since(turn, text, had = turn.sent) {
   return text.startsWith(had) ? text.slice(had.length).replace(/^\n+/, "") : ""
 }
 
-// stopped ends a response at a call: the turn waits for its result
+// Claude Code ends a subagent on StructuredOutput and never sends a
+// tool_result. Parking that call holds agy until parkTimeout, an hour
+// (plugins#2690). The call is still the response the client reads.
+const TERMINAL_TOOLS = new Set(["StructuredOutput"])
+
+// stopped ends a response at a call. An ordinary call parks the turn
+// until its result. A terminal call ends the agy turn instead.
 function stopped(turn, calls) {
   turn.watch(null)
   turn.sent = turn.live.text
   turn.thought = turn.live.thinking
+  if (calls.length > 0 && calls.every((call) => TERMINAL_TOOLS.has(bareName(call.name)))) {
+    turn.close()
+    return
+  }
   park(calls, turn)
 }
 
