@@ -1016,6 +1016,114 @@ test("the usage reading names the plan of the tier agy acp named for the account
   }
 })
 
+// plugins#2664 (andrew05060414): Refresh on the Usage card rewrites the
+// quota (Claude & GPT windows appear after an upgrade to Pro) but the plan
+// badge stays on the tier models.json kept ("Antigravity Starter Quota").
+// agy usage names no plan, and a quota refresh does not start agy acp
+// (plugins#1824). A refresh the user asked for asks once when that tier is
+// still free or starter and the reading has a paid pool. magpie's
+// ten-minute poll does not, a tier already paid is not asked, and a free
+// quota is not a disagreement.
+test("a manual refresh reads the plan again when a free tier and a paid quota disagree (#2664)", { timeout: 60_000 }, async () => {
+  const keyring = "go-keyring-base64:" + Buffer.from(JSON.stringify({
+    token: { access_token: "ya29.a", refresh_token: "1//r", expiry: "0001-01-01T00:00:00Z" },
+    auth_method: "consumer", id_token_email: "a@example.com",
+  })).toString("base64") + "\n"
+  const auth = { type: "oauth", key: "agy", metadata: { email: "a@example.com" } }
+  const list = [
+    { id: "gemini-3.8-flash-low", name: "Gemini 3.8 Flash (Low)", effort: "low" },
+    { id: "claude-sonnet-5-5-high", name: "Claude Sonnet 5.5 (High)", effort: "high" },
+  ]
+  const gemini = {
+    name: "Gemini Models",
+    description: "Models within this group: Gemini 3.8 Flash",
+    buckets: [{ id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", reset_time: "2026-11-22T00:00:00Z", remaining_fraction: 0.8 }],
+  }
+  const claude = {
+    name: "Claude and GPT models",
+    description: "Models within this group: Claude Sonnet 5.5",
+    buckets: [{ id: "3p-weekly", name: "Weekly Limit Remaining", window: "weekly", reset_time: "2026-11-22T00:00:00Z", remaining_fraction: 0.4 }],
+  }
+  const usageOf = (groups) => (_file, args) => {
+    if (args[0] === "--version") return { code: 0, stdout: "1.5.27\n" }
+    if (args[0] === "usage" || (args[0] === "-p" && args.includes("/usage"))) {
+      return { code: 0, stdout: JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups } } }) }
+    }
+    return 1
+  }
+  const seed = (shared, agy, tier, tierName) => {
+    const file = path.join(shared, "state", "agy-bridge", "models.json")
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      byAgy: {
+        [agy]: { at: Date.UTC(2026, 10, 4, 12, 0, 0), fetchedAt: Date.UTC(2026, 10, 4, 12, 0, 0), list, tier, tierName },
+      },
+    }) + "\n")
+    return file
+  }
+  const kitOptions = (shared, agy, groups) => {
+    const options = {
+      platform: "darwin",
+      agyPath: agy,
+      env: { XDG_STATE_HOME: path.join(shared, "state") },
+      storedSignIn: keyring,
+      sessionTier: { id: "g1-pro-tier", name: "Google AI Pro" },
+      offeredModels: [["gemini-3.8-flash-low", "Gemini 3.8 Flash (Low)"], ["claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"]],
+      modelsBehavior: { code: 1, stderr: "not called" },
+    }
+    options.onSpawn = usageOf(groups)
+    return options
+  }
+  const probes = (kit) => kit.acpSpawns.length
+  const net = noFetch()
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), "agy-plan-refresh-"))
+  try {
+    const agy = path.join(shared, process.platform === "win32" ? "agy.exe" : "agy")
+    fs.writeFileSync(agy, "#!/bin/sh\nexit 99\n", { mode: 0o755 })
+    const file = seed(shared, agy, "free-tier", "Antigravity Starter Quota")
+    await withKit(kitOptions(shared, agy, [gemini, claude]), async (kit) => {
+      const poll = await kit.plugin.auth.usage(async () => auth, {}, { printOnly: true, usageCmdOnly: true })
+      assert.equal(poll.error, undefined, JSON.stringify(poll))
+      assert.equal(poll.notRead, undefined, JSON.stringify(poll))
+      assert.ok(poll.windows.some(w => w.pool === "Claude & GPT"), "the poll didn't see the paid pool")
+      assert.equal(poll.plan, "Antigravity Starter Quota", "a background poll rewrote the badge")
+      assert.equal(probes(kit), 0, "a background poll asked agy acp")
+      const manual = await kit.plugin.auth.usage(async () => auth, {}, { printOnly: true, asked: true })
+      assert.equal(manual.error, undefined, JSON.stringify(manual))
+      assert.ok(manual.windows.some(w => w.pool === "Claude & GPT"))
+      assert.equal(manual.plan, "Google AI Pro", "the stale badge survived a manual refresh: " + JSON.stringify({ plan: manual.plan }))
+      assert.equal(probes(kit), 1, "a manual refresh didn't ask agy acp once")
+      const again = await kit.plugin.auth.usage(async () => auth, {}, { printOnly: true, asked: true })
+      assert.equal(again.plan, "Google AI Pro")
+      assert.equal(probes(kit), 1, "a tier that now matches a paid plan was asked again")
+      await warmed(kit)
+    })
+    assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).byAgy[agy].tier, "g1-pro-tier")
+
+    seed(shared, agy, "g1-pro-tier", "Google AI Pro")
+    await withKit(kitOptions(shared, agy, [gemini, claude]), async (kit) => {
+      const manual = await kit.plugin.auth.usage(async () => auth, {}, { printOnly: true, asked: true })
+      assert.equal(manual.error, undefined, JSON.stringify(manual))
+      assert.equal(manual.plan, "Google AI Pro")
+      assert.equal(probes(kit), 0, "an already-paid tier was asked")
+      await warmed(kit)
+    })
+
+    seed(shared, agy, "free-tier", "Antigravity Starter Quota")
+    await withKit(kitOptions(shared, agy, [gemini]), async (kit) => {
+      const manual = await kit.plugin.auth.usage(async () => auth, {}, { printOnly: true, asked: true })
+      assert.equal(manual.error, undefined, JSON.stringify(manual))
+      assert.equal(manual.plan, "Antigravity Starter Quota")
+      assert.equal(probes(kit), 0, "a free quota asked agy acp")
+      await warmed(kit)
+    })
+  } finally {
+    fs.rmSync(shared, { recursive: true, force: true })
+    net.restore()
+  }
+})
+
 // kkunkunya, plugins#2258: agy's usage command refuses a g1-ultra-lite-tier
 // account as ineligible while its chats work. magpie's reads stay on that
 // command alone (plugins#1824: no agy acp or TUI for the quota), so the
