@@ -811,7 +811,7 @@
       "package": "magpie-quota-widget",
       "name": "Quota Widget 额度悬浮窗",
       "kind": "page",
-      "icon": "https://raw.githubusercontent.com/nobugd/magpie-quota-widget/v0.1.1/page/icon.svg",
+      "icon": "https://raw.githubusercontent.com/nobugd/magpie-quota-widget/v0.1.2/page/icon.svg",
       "summary": {
         "en": "Windows 10/11 only. A floating glass widget on the desktop: cards, edge strips and rings show each Magpie account's remaining quota, prepaid balance and reset time, with multi-monitor snapping. Click the pin to keep it on top while everything but the pin turns click-through, so apps underneath stay usable. Reads only local Magpie quota data.",
         "zh": "仅支持 Windows 10/11。桌面上的通透悬浮窗：卡片、贴边横条和圆环显示每个 Magpie 账号的剩余额度、充值余额和重置时间，支持多显示器磁吸。点击图钉后置顶并仅保留图钉可点，下层应用照常操作。只读取本机 Magpie 额度数据。"
