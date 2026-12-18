@@ -1,0 +1,34 @@
+{
+  "name": "@magpie-community/agent-dsh-uncensored",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness Uncensored (~/.dsh-uncensored) as a magpie agent: pick one of magpie's models for it on the Agents page",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "dsh-uncensored.agent.js",
+    "index.mjs",
+    "sync.mjs",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-agent",
+    "deepseek-harness",
+    "deepseek-harness-uncensored",
+    "dshu",
+    "llm-gateway"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/agent-dsh-uncensored"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "magpie": {
+    "agent": "./dsh-uncensored.agent.js",
+    "icon": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%230F172A%22%2F%3E%3Cpath%20d%3D%22M14%2037c0-9.5%207.5-16.5%2018-16.5%206.2%200%2011.4%202.4%2014.5%206.2%202.2-1.8%204.8-2.8%207.5-2.7-1.1%203-1.4%205.8-3%208.1.9%201.6%201.3%203.3%201.3%204.9%200%208.2-7.5%2013.5-18.3%2013.5-11.4%200-20-5.3-20-13.5zm27.5-3.2a2.3%202.3%200%201%200%200%204.6%202.3%202.3%200%200%200%200-4.6z%22%20fill%3D%22%23F8FAFC%22%2F%3E%3C%2Fsvg%3E"
+  }
+}

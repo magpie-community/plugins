@@ -360,6 +360,7 @@ it off puts the config back.
 | [freefall](packages/agent-freefall) | [Freefall](https://github.com/walidboulanouar/freefall) screen agent, via the planner in `~/.config/freefall/config.toml`. Start `freefall serve` before opening the Mac app. |
 | [freehand](packages/agent-freehand) | [FreeHand](https://github.com/microsoft/FreeHand): `~/.freehand/config.json` through its `gateway` route; Library gives it instructions and skills; restart freehand after a change |
 | [best-agent](packages/agent-best-agent) | [Best Agent](https://github.com/Simon-He95/best-agent-releases): `~/.best-agent/provider.json` through magpie's OpenAI-compatible gateway, preserving and restoring previous OAuth or API-key settings; restart best-agent after choosing a model |
+| [dsh-uncensored](packages/agent-dsh-uncensored) | [DeepSeek Harness Uncensored](https://github.com/Water-Run/deepseek-harness-uncensored) (`~/.dsh-uncensored`): independent agent alongside built-in DeepSeek Harness, syncing Magpie models (`openai-completions` and `anthropic-messages`) into `profiles/desktop/cordis.patch.yml` plus `.env` and `.credentials.yaml`, with lossless restore on disconnect; restart after changing models |
 
 ```sh
 magpie plugin add @magpie-community/agent-<name>
