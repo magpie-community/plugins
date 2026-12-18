@@ -138,6 +138,12 @@ npx magpie-gemini-desktop wire --unwire             # 随时一键干净撤回�
 
 ---
 
+## 小贴士：关闭副盘 / 非系统盘的「备份失败提醒」
+
+若工作目录放在 macOS 的 `/Volumes/...` 副卷（含内置多 APFS 卷）或 Windows 的 `D:\` / `E:\` 等非系统盘，Gemini 桌面端会在改文件前弹出 `Backup can't be completed`（`"drive that doesn't support backups"`）。插件虽会自动点「继续」，仍建议在 Gemini 桌面端 **设置 → Files and folders** 中关闭 **「备份失败时发出提醒」**（可保留 **「使用按需文件备份」** 开启），以后彻底不被打断。
+
+---
+
 ## 合规与开源传承
 
 - 本项目基于 MIT 协议开源，核心桌面驱动传承自 [Antigravity Turbo](https://github.com/keepliu28/antigravity-turbo)（MIT）与 [hejingzhouai/geminidock](https://github.com/hejingzhouai/geminidock)（MIT），完整版权致谢见 [LICENSE](LICENSE) 与 [NOTICE.md](NOTICE.md)。

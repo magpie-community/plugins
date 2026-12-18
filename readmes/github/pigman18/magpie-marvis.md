@@ -1,4 +1,4 @@
-# 腾讯 Marvis · magpie 供应商插件（0.4.0）
+# 腾讯 Marvis · magpie 供应商插件（0.4.1）
 
 把**腾讯 Marvis**（应用宝 AI 助手）的模型网关接进 [magpie](https://usemagpie.ai) / OpenCode —— 不用粘贴 API key，用你的 **QQ / 微信** 登录。
 
@@ -80,7 +80,7 @@ magpie plugin add pigman18/magpie-marvis
   `qimei36, osVersion, guid, uskey, nonce, reqScene, taskType, clientVersion, clientPlatform, clientPlatformVersion, [subScene], isIoa`
   （不含 `originOpenID`；它只在 `busInfo` 七段里）
 - `clientVersion` / `clientPlatformVersion` 默认取当前客户端版本，也可用环境变量覆盖
-- `Marvis-Model-Level` / `Marvis-Experiment-Id` 支持 `opts` 或环境变量；不再写死
+- `Marvis-Model-Level` 默认**不发送**（参考 facron2004 2026-12-17 线格式抓包核对：官方请求头里没有此头，非本仓库抓包；其注释称多发会被判风控，按风险最低处理）；仅显式 `MARVIS_MODEL_LEVEL` / `opts.modelLevel` 或 `MARVIS_MODEL_ROUTE=1` 路由返回 `model_level` 时才发送；`Marvis-Experiment-Id` 有值才带
 - 每次请求生成新的 `conv_` / `resp_` / `nonce`，uskey 按本次 `busInfo` 现签
 
 ### uskey 模式
@@ -142,6 +142,9 @@ magpie plugin add pigman18/magpie-marvis
 | `MARVIS_OS_VERSION` | `Windows-10-10.0.26200` | `MarvisExt.osVersion` |
 | `MARVIS_LOG_SERVED` | 开 | 设为 `0` 关闭 `[marvis-served]` 响应头日志 |
 | `MARVIS_MODEL_ROUTE` | 关 | 设为 `1` 启用实验性 `/v3/marvis_model_route`（未实测，默认关闭） |
+| `MARVIS_MODEL_LEVEL` | 空（不发送） | 显式设置后请求头才带 `Marvis-Model-Level`；默认不发 |
+| `MARVIS_COOLDOWN_FILE` | 系统临时目录/`magpie-marvis-cooldown.json` | 设备级 4100404 冷却状态文件路径 |
+| `MARVIS_COOLDOWN_DISABLE` | 关 | 设为 `1` 禁用冷却判定与状态写入（仅测试用） |
 
 更多环境变量见 [src/marvis/protocol.mjs](./src/marvis/protocol.mjs) 与 [src/marvis/fingerprint.mjs](./src/marvis/fingerprint.mjs) 顶部注释。
 
@@ -164,6 +167,7 @@ Marvis 免费账号每天 **1000 万计费 token**：
 ## 4100404 / 风控与排错
 
 - `4100404`（插件返回 `403 risk_blocked`）是上游请求风控拦截，**不是登录失效或密钥错误**。插件对 `4100404` fail-fast，不自动重试，避免放大风控。
+- **设备级自动冷却**：首次 4100404 冷却 10 分钟，上一轮结束后再次触发翻倍（20 / 40 / 80，封顶 2 小时；同一轮冷却内的并发重复不升级）；冷却期内同一设备（guid）的所有账号本地直接返回 `403 risk_blocked`、不再向上游发请求；补全请求上游成功（2xx，含流式）后清除冷却。状态文件在系统临时目录 `magpie-marvis-cooldown.json`，可用 `MARVIS_COOLDOWN_FILE` 覆盖，`MARVIS_COOLDOWN_DISABLE=1` 仅测试用。
 - 先确认：**最新版 Marvis 客户端已安装并登录**、`qimei36` 可读取、`MARVIS_USKEY_MODE` 正确；再只发**一次**请求验证，不要连续重试或并发压测。
 - 如果仍然 `4100404`：停用并等待冷却（数分钟到数小时，严重时 1–3 天），先在本机官方客户端确认恢复。
 - 官方客户端当前仍可用原生 Beacon 协议；插件默认用纯 JS 本地 uskey。两者实现不同，真实风控下的放行情况以直连实测为准。
@@ -188,7 +192,7 @@ Marvis 免费账号每天 **1000 万计费 token**：
 
 ```bash
 node scripts/check.mjs      # 合规检查
-node --test                 # 离线语义测试（226 条）
+node --test                 # 离线语义测试（232 条）
 node --test tests/e2e-live.test.mjs  # 真实网关端到端（需有效登录态）
 node scripts/probe-served-model.mjs  # 直连探测实际服务模型（只读账号，不改配置）
 node scripts/modelprint-local.mjs --models ...  # 指纹探针（需要最新 Marvis 客户端）
