@@ -1902,10 +1902,11 @@ function studioErrorMessage(body, fallback) {
   return fallback
 }
 
-// 流被生成时限的信号打断时，说清楚是模型一直没生成完，而不是一句笼统的超时。
+// 流被生成时限的信号打断时，说清楚是模型一直没生成完，而不是一句笼统的超时。只认那个信号的
+// TimeoutError：Studio 自己的 error 事件里写着 timeout 的，照它的原话给出。
 function streamInterruptedMessage(error, produced) {
   const message = String(error?.message ?? "").trim()
-  if (!/timed?\s?out/i.test(message) && error?.name !== "TimeoutError") return message || "StepFun Studio 流中断"
+  if (error?.name !== "TimeoutError") return message || "StepFun Studio 流中断"
   const size = typeof produced === "string" ? produced.length : produced.reduce((total, part) => total + part.length, 0)
   const minutes = Math.round(STREAM_TIMEOUT_MS / 60000)
   return `StepFun Studio 连续生成超过 ${minutes} 分钟仍未结束（已输出约 ${size} 个字符），已中断。可以重试，或把推理强度调低一些。`

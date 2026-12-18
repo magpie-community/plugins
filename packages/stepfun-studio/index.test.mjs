@@ -1361,6 +1361,9 @@ test("a stream cut off by the generation limit says so instead of just timing ou
   assert.match(message, /已输出约 1500 个字符/)
   assert.equal(_internal.streamInterruptedMessage(timeout, "x".repeat(20)).includes("约 20 个字符"), true)
   assert.equal(_internal.streamInterruptedMessage(new Error("socket hang up"), []), "socket hang up")
+  // Studio's own error event that mentions a timeout is passed on in its words, not as the 10-minute limit
+  assert.equal(_internal.streamInterruptedMessage(new Error("upstream model timeout"), "abc"), "upstream model timeout")
+  assert.equal(_internal.streamInterruptedMessage(new Error("Request timed out"), []), "Request timed out")
   assert.equal(_internal.streamInterruptedMessage(undefined, ""), "StepFun Studio 流中断")
 })
 
