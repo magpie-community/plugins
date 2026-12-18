@@ -923,7 +923,11 @@ const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"]
 const EFF5 = ["low", "medium", "high", "xhigh", "max"]
 
 // Qoder's list when the account's can't be asked (as it was on 2026-09-30,
-// with the app's Fast from 2026-10-12).
+// with the app's Fast from 2026-10-12). qmodel_latest is Qwen4-Max since
+// its GA on 2026-11-21: the name Qoder's client gives the key
+// (modelSelector.item.qmodel_latest in its dynamic-texts.json) and the
+// model Qoder's Model Selector docs list (plugins#2704). The account's
+// own listing, once read, names every model itself.
 const MODELS = [
   { id: "ultimate", name: "Ultimate", context: 1_000_000, efforts: EFF5 },
   { id: "fast", name: "Fast", context: 1_000_000 },
@@ -933,7 +937,7 @@ const MODELS = [
   { id: "cmodel", name: "Cantus", context: 180_000, efforts: EFF5 },
   { id: "qmodel_38max", name: "Qwen3.8-Max", context: 180_000, efforts: ["low", "medium", "xhigh"] },
   { id: "qfmodel", name: "Qwen3.8-Flash", context: 180_000, efforts: ["low", "medium", "xhigh"] },
-  { id: "qmodel_latest", name: "Qwen3.7-Max", context: 1_000_000 },
+  { id: "qmodel_latest", name: "Qwen4-Max", context: 1_000_000 },
   { id: "qmodel", name: "Qwen3.7-Plus", context: 1_000_000 },
   { id: "kmodel_latest", name: "Kimi-K3", context: 180_000, efforts: ["low", "high", "max"] },
   { id: "kmodel", name: "Kimi-K2.8-Preview", efforts: ["low", "high", "max"] },

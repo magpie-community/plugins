@@ -49,3 +49,15 @@ test("a model the app turns off isn't listed though chat has it on", async () =>
   const app = LISTING.app.map((m) => (m.key === "efficient" ? { ...m, enable: false } : m))
   expect(Object.keys(await listed({ chat: LISTING.chat, app }))).not.toContain("efficient")
 })
+
+// plugins#2704 (wlxxy1): Qoder's client names qmodel_latest "Qwen4-Max"
+// (modelSelector.item.qmodel_latest in ~/.qoder/.auth/dynamic-texts.json),
+// GA on 2026-11-21. The list magpie declares before an account is read
+// names it so too, and an account's own listing still names it itself.
+test("the declared list names qmodel_latest Qwen4-Max, and the account's listing names its own", async () => {
+  const cfg = { provider: {} }
+  await (await QoderAuthPlugin({ client: { auth: { set: async () => {} } } })).config(cfg)
+  expect(cfg.provider.qoder.models.qmodel_latest.name).toBe("Qwen4-Max")
+  const app = LISTING.app.map((m) => (m.key === "qmodel_latest" ? { ...m, display_name: "Qwen4-Max" } : m))
+  expect((await listed({ chat: LISTING.chat, app })).qmodel_latest.name).toBe("Qwen4-Max")
+})

@@ -327,11 +327,12 @@ there), which is only what a request naming no window gets. A model listed
 with no windows keeps `max_input_tokens`.
 
 The `config` hook declares the list as it was on 2026-09-30, with the
-app's Fast from 2026-10-12:
+app's Fast from 2026-10-12 and `qmodel_latest` named Qwen4-Max (its GA,
+2026-11-21):
 
 - Ultimate, Fast, Performance, Efficient
 - Sonus, Cantus
-- Qwen3.8-Max, Qwen3.8-Flash, Qwen3.7-Max, Qwen3.7-Plus
+- Qwen3.8-Max, Qwen3.8-Flash, Qwen4-Max, Qwen3.7-Plus
 - Kimi-K3, Kimi-K2.8-Preview
 - GLM-5.3, GLM-5.3-Flash
 - DeepSeek-V4-Pro, DeepSeek-Flash
