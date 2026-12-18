@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Gemini Desktop Tools</title>
+<style>
+  :root {
+    --bg: #FBF8F1;
+    --card: #FFFFFF;
+    --ink: #111827;
+    --muted: #4B5563;
+    --border: #E5E0D5;
+    --accent: #4F46E5;
+    --ok: #059669;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    line-height: 1.6;
+  }
+  .wrap { max-width: 820px; margin: 0 auto; }
+  .hero {
+    background: var(--card);
+    border: 2px solid var(--ink);
+    border-radius: 18px;
+    padding: 22px 24px;
+    box-shadow: 4px 4px 0 var(--ink);
+    margin-bottom: 18px;
+  }
+  .hero-top { display: flex; align-items: center; gap: 14px; }
+  .hero-top img { width: 48px; height: 48px; border-radius: 12px; }
+  h1 { margin: 0; font-size: 22px; }
+  .sub { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .pill {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1.5px solid var(--border);
+    background: #F5F2EA;
+  }
+  .pill.ok { border-color: var(--ok); color: var(--ok); background: #ECFDF5; }
+  .card {
+    background: var(--card);
+    border: 1.5px solid var(--border);
+    border-radius: 16px;
+    padding: 18px 20px;
+    margin-bottom: 14px;
+  }
+  h2 { margin: 0 0 10px; font-size: 16px; }
+  .ex {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: #F9F7F2;
+    border: 1px solid var(--border);
+    margin-bottom: 8px;
+    font-size: 14px;
+  }
+  .ex strong { display: block; margin-bottom: 2px; }
+  code {
+    background: #EFECE4;
+    padding: 2px 6px;
+    border-radius: 6px;
+    font-size: 12.5px;
+  }
+  .note { font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <div class="hero-top">
+      <img src="icon.svg" alt="Gemini Desktop Tools" />
+      <div>
+        <h1>Gemini Desktop Tools</h1>
+        <p class="sub">纯 Magpie MCP 工具包（kind: tools · 零反代 · 不改写 Agent 配置 · 无后台自更新 · 无运行时编译）</p>
+      </div>
+    </div>
+    <div class="pills">
+      <span class="pill ok">10 个纯 MCP 工具</span>
+      <span class="pill">Nano Banana 2K 生图</span>
+      <span class="pill">Lyria 3.5 配乐 / TTS</span>
+      <span class="pill">16:9 &amp; 9:16 动效 MP4 / GIF</span>
+      <span class="pill">Google 实时搜索</span>
+      <span class="pill">YouTube 默认关闭防注入</span>
+      <span class="pill">35s 防超时分段盾</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>5 个常用口语示例（直接发给已接入 Magpie 的 Agent）</h2>
+    <div class="ex"><strong>1. 🎨 Nano Banana 2K 生图</strong>帮我画一张 2K 暖纸贴纸风封面图，保存到 ./cover.png</div>
+    <div class="ex"><strong>2. 🎬 16:9 动效 GIF / MP4 &amp; 原创 BGM</strong>帮我做一个 16:9 的产品演示动图 GIF，配一段赛博摇滚 BGM 保存到 ./demo/</div>
+    <div class="ex"><strong>3. 🔍 Google 实时搜索 / 按需开启 YouTube</strong>用 Google 搜索最新 Node.js 24 发布特性并附官方来源链接</div>
+    <div class="ex"><strong>4. ⚡ 4 槽后台异步干重活</strong>后台异步帮我全仓做一次安全审计并补单元测试，你前台继续改 UI</div>
+    <div class="ex"><strong>5. 🛠️ 查看 5 开关 / 槽位状态 / 10 万文件防卡死自愈</strong>查看 Gemini 桌面端当前路由开关与槽位状态</div>
+  </div>
+
+  <div class="card">
+    <h2>前置要求（外部原生辅助程序）</h2>
+    <p class="note">
+      为严格遵守 Magpie 插件安全规范，本包<strong>不包含</strong>运行时源码编译、常驻守护进程或自动下载脚本。
+      使用前请确保本机已安装官方 Google Gemini 桌面端（<code>Gemini.app</code> / <code>Gemini.exe</code>）以及开源原生辅助程序
+      （macOS: <code>gemini-ax-helper</code>；Windows: <code>gemini-uia-helper.exe</code>），或通过环境变量
+      <code>GEMINI_DESKTOP_HELPER_BIN</code> 指定其绝对路径。随时调用 <code>doctor</code> 工具即可检查就绪状态。
+    </p>
+  </div>
+</div>
+</body>
+</html>

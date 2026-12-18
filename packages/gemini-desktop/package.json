@@ -1,0 +1,45 @@
+{
+  "name": "@magpie-community/tools-gemini-desktop",
+  "version": "1.1.0",
+  "type": "module",
+  "description": "Official Google Gemini Desktop App local task & all-media MCP tools for Magpie (zero reverse proxy, no runtime compilation, no self-update).",
+  "license": "MIT",
+  "main": "index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "lib",
+    "page",
+    "templates",
+    "LICENSE",
+    "NOTICE.md",
+    "README.md",
+    "README.en.md"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "node --test gemini-desktop.test.mjs"
+  },
+  "magpie": {
+    "kind": "tools",
+    "name": "Gemini Desktop Tools",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgZmlsbD0ibm9uZSI+CiAgPHJlY3QgeD0iNCIgeT0iNCIgd2lkdGg9IjU2IiBoZWlnaHQ9IjU2IiByeD0iMTYiIGZpbGw9IiNGQkY4RjEiIHN0cm9rZT0iIzExMTgyNyIgc3Ryb2tlLXdpZHRoPSIzIi8+CiAgPHJlY3QgeD0iMTEiIHk9IjEzIiB3aWR0aD0iNDIiIGhlaWdodD0iMzIiIHJ4PSI5IiBmaWxsPSIjMEYxNzJBIi8+CiAgPHBhdGggZD0iTTMyIDE4QzM0LjIgMjUuMiAzOC44IDI5LjggNDYgMzJDMzguOCAzNC4yIDM0LjIgMzguOCAzMiA0NkMyOS44IDM4LjggMjUuMiAzNC4yIDE4IDMyQzI1LjIgMjkuOCAyOS44IDI1LjIgMzIgMThaIiBmaWxsPSJ1cmwoI21nZEdyYWQpIi8+CiAgPGNpcmNsZSBjeD0iNDQiIGN5PSIyMSIgcj0iMy41IiBmaWxsPSIjMTBCOTgxIi8+CiAgPHBhdGggZD0iTTIyIDQ5SDQyIiBzdHJva2U9IiMxMTE4MjciIHN0cm9rZS13aWR0aD0iMy41IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8cGF0aCBkPSJNMjcgNDVWNDlNMzcgNDVWNDkiIHN0cm9rZT0iIzExMTgyNyIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0ibWdkR3JhZCIgeDE9IjE4IiB5MT0iMTgiIHgyPSI0NiIgeTI9IjQ2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMzOEJERjgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIwLjU1IiBzdG9wLWNvbG9yPSIjNjM2NkYxIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI0Y1OUUwQiIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+Cjwvc3ZnPgo=",
+    "page": {
+      "file": "page/index.html",
+      "title": {
+        "zh": "Gemini 桌面算力",
+        "en": "Gemini Desktop"
+      },
+      "icon": "page/icon.svg",
+      "reads": "nothing"
+    },
+    "summary": {
+      "en": "Pure Magpie MCP tools (kind: tools, NOT a reverse proxy) for offloading heavy repo work, Nano Banana 2K images, Lyria 3.5 BGM/TTS, 16:9 & 9:16 motion MP4/GIF, Google live search, and opt-in YouTube summaries to your local official Google Gemini Desktop App (Gemini.app / Gemini.exe) via a pre-installed external native helper binary. Zero cookie extraction, zero Chrome CDP, zero self-update, zero agent-config writes, and zero runtime compilation.",
+      "zh": "官方 Google Gemini 桌面端纯 MCP 工具包（kind: tools，零反代）：通过本机预先安装的外部原生辅助程序驱动官方 Gemini.app / Gemini.exe 任务模式，支持 4 槽异步重活、Nano Banana 2K 生图、Lyria 3.5 配乐/TTS、16:9 & 9:16 动效 MP4/GIF、Google 实时搜索、按需开启的 YouTube 总结与 10 万文件防卡死自动清缓存。不抽 Cookie、不走 Chrome CDP、无后台自更新、不改写任何 Agent 配置、不在运行时编译常驻程序。"
+    }
+  }
+}

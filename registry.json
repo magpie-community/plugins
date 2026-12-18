@@ -806,6 +806,17 @@
       "en": "Unofficial Tencent CloudBase provider. Deploy your own aiProxy cloud function and sign in with that environment's server-side API Key (an environment-admin credential stored locally by Magpie) to use Hunyuan/DeepSeek chat. Depending on the deployed aiProxy version and plugin options, image input, image generation and per-model thinking levels are available. Requests go through your own CloudBase environment; availability, quota and billing follow Tencent CloudBase rules, and third-party calls may not be eligible for growth-plan gift quota.",
       "zh": "非官方腾讯云开发 CloudBase 供应商。部署自己的 aiProxy 云函数，并用该环境的服务端 API Key 登录（该 Key 拥有环境管理权限，由 Magpie 本地保存），使用混元/DeepSeek 聊天；图片输入、生图和分模型思考档位取决于已部署的 aiProxy 版本和插件选项。请求经过你自己的 CloudBase 环境；模型可用性、额度和计费以腾讯云开发规则为准，第三方调用可能不抵扣成长计划赠送额度。"
     }
+  },
+  {
+    "package": "@magpie-community/tools-gemini-desktop",
+    "name": "Gemini Desktop Tools",
+    "kind": "tools",
+    "icon": "gemini-color",
+    "community": true,
+    "summary": {
+      "en": "Pure Magpie MCP tools (kind: tools, NOT a reverse proxy) for offloading heavy repo work, Nano Banana 2K images, Lyria 3.5 BGM/TTS, 16:9 & 9:16 motion MP4/GIF, Google live search, and opt-in YouTube summaries to your local official Google Gemini Desktop App (Gemini.app / Gemini.exe) via a pre-installed external native helper binary. Zero cookie extraction, zero Chrome CDP, zero self-update, zero agent-config writes, and zero runtime compilation.",
+      "zh": "官方 Google Gemini 桌面端纯 MCP 工具包（kind: tools，零反代）：通过本机预先安装的外部原生辅助程序驱动官方 Gemini.app / Gemini.exe 任务模式，支持 4 槽异步重活、Nano Banana 2K 生图、Lyria 3.5 配乐/TTS、16:9 & 9:16 动效 MP4/GIF、Google 实时搜索、按需开启的 YouTube 总结与 10 万文件防卡死自动清缓存。不抽 Cookie、不走 Chrome CDP、无后台自更新、不改写任何 Agent 配置、不在运行时编译常驻程序。"
+    }
   }
 
 ]
