@@ -41,6 +41,18 @@ test('a month-day expiry that has already passed this year is next year, and a p
   const thisDec = Date.parse(`${year}-12-25T23:59:59+08:00`);
   assert.equal(dec, thisDec < Date.now() ? Date.parse(`${year + 1}-12-25T23:59:59+08:00`) : thisDec);
   assert.equal(winExp({ display: '200 智点 · 2026-01-01 到期' }), Date.parse('2026-01-01T23:59:59+08:00'));
+  // a month-day passed only days ago is this year's, and reads as expired,
+  // not as a year away
+  const recent = new Date(Date.now() - 3 * 864e5);
+  const mmdd = (d) => String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  // (in the first days of January three days ago is last year's December,
+  // which the page has no year to tell apart; the case is this year's)
+  if (recent.getFullYear() === year) {
+    const r = winExp({ display: `50 智点 · ${mmdd(recent)} 到期` });
+    assert.ok(r < Date.now(), 'a month-day three days ago is past');
+    assert.ok(r > Date.now() - 5 * 864e5, 'and not a year back');
+    assert.equal(fmtDaysLeft(r), '已过期');
+  }
   assert.equal(fmtDaysLeft(Date.now() - 864e5), '已过期');
   assert.notEqual(fmtDaysLeft(Date.now() - 864e5), '今天到期');
   assert.equal(fmtDaysLeft(Date.now() + 3 * 3600e3), '今天到期');
