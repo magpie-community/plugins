@@ -1,0 +1,61 @@
+{
+  "name": "@magpie-community/page-tidy",
+  "version": "0.3.0",
+  "type": "module",
+  "main": "./index.mjs",
+  "description": "Tidy: what piled up in your agents and in magpie — duplicate, stale and orphaned plugins, skills, MCP servers, instructions and provider secrets, with one-click fixes, and a cleanup list for caches, old versions, stale sessions, worktrees and idle tools.",
+  "license": "MIT",
+  "files": [
+    "index.mjs",
+    "src",
+    "page",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "magpie": ">=0.1.6462"
+  },
+  "keywords": [
+    "magpie-plugin",
+    "magpie-page",
+    "tidy",
+    "cleanup",
+    "audit"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "magpie": {
+    "name": "Tidy",
+    "summary": {
+      "en": "What piled up in your agents: plugins, MCP servers, skills, providers and logs, with the reason each one smells and a one-click way back. The cleanup tab lists caches, old versions, stale sessions, worktrees and idle tools the agents left, each confirmed before anything moves.",
+      "zh": "看看 agent 和 magpie 里堆了什么：插件、MCP、技能、供应商和日志，每条说明为什么脏，能一键收拾。 清理页还能看 agent 留下的缓存、旧版本、旧会话、worktree 和闲置工具，逐条确认再清。"
+    },
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+CiAgPHRleHQgeD0iMzIiIHk9IjM0IiBmb250LXNpemU9IjQ2IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBkb21pbmFudC1iYXNlbGluZT0iY2VudHJhbCIgZm9udC1mYW1pbHk9IkFwcGxlIENvbG9yIEVtb2ppLCBTZWdvZSBVSSBFbW9qaSwgTm90byBDb2xvciBFbW9qaSwgc2Fucy1zZXJpZiI+8J+XgzwvdGV4dD4KPC9zdmc+",
+    "page": {
+      "title": "Tidy",
+      "titles": {
+        "zh": "整理"
+      },
+      "file": "page/index.html",
+      "service": {
+        "port": 3489,
+        "option": "port"
+      },
+      "icon": "page/icon.svg"
+    },
+    "options": {
+      "port": 3489
+    },
+    "permissions": []
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/tidy"
+  },
+  "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/tidy",
+  "bugs": {
+    "url": "https://github.com/magpie-community/plugins/issues"
+  }
+}

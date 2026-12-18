@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>整理</title>
+<!-- tidy styles -->
+</head>
+<body>
+<main class="main">
+  <header class="top">
+    <h1 class="page-h1"><span id="brand">整理</span></h1>
+    <div class="top-right">
+      <div class="seg" role="tablist">
+        <button type="button" role="tab" data-tab="findings" id="tab-findings" class="on">体检</button>
+        <button type="button" role="tab" data-tab="cleanup" id="tab-cleanup">清理<span class="seg-badge" id="badge-cleanup" hidden></span></button>
+        <button type="button" role="tab" data-tab="inventory" id="tab-inventory">清单</button>
+      </div>
+      <button type="button" class="icon-btn" id="rescan" title="重新体检">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 1 1-1.8-4.3"/><path d="M16 4.5v3.2h-3.2"/></svg>
+      </button>
+    </div>
+  </header>
+
+    <section class="panel" id="findings">
+      <header class="hero">
+        <h1 id="headline">—</h1>
+        <p class="meta" id="meta"></p>
+      </header>
+
+      <div class="group-card" id="categories"></div>
+
+      <section class="block">
+        <div class="block-head"><h2 id="writing-title">写法</h2><span id="writing-count"></span></div>
+        <p class="empty" id="none" hidden>没有发现问题，这台机器挺干净。</p>
+        <div class="findings" id="cards"></div>
+      </section>
+    </section>
+
+    <section class="panel" id="cleanup" hidden>
+      <header class="hero">
+        <h1 id="cleanup-head">清理</h1>
+        <p class="meta" id="cleanup-meta"></p>
+      </header>
+      <p class="empty" id="cleanup-none" hidden>没有可清理的东西。</p>
+      <div id="cleanup-list"></div>
+      <div class="pick-bar" id="pick-bar" hidden>
+        <span id="pick-text"></span>
+        <button type="button" class="btn danger" id="pick-go">移到回收站</button>
+      </div>
+    </section>
+
+    <section class="panel" id="inventory" hidden>
+      <header class="hero">
+        <h1 id="inv-head">清单</h1>
+        <p class="meta" id="inv-meta"></p>
+      </header>
+      <section class="block">
+        <div class="block-head"><h2 id="inv-plugins">插件</h2><span class="count" id="count-plugins"></span></div>
+        <ul class="rows" id="rows-plugins"></ul>
+      </section>
+      <section class="block">
+        <div class="block-head"><h2 id="inv-providers">供应商</h2><span class="count" id="count-providers"></span></div>
+        <ul class="rows" id="rows-providers"></ul>
+      </section>
+      <section class="block">
+        <div class="block-head"><h2 id="inv-mcp">MCP</h2><span class="count" id="count-mcp"></span></div>
+        <ul class="rows" id="rows-mcp"></ul>
+      </section>
+      <section class="block">
+        <div class="block-head"><h2 id="inv-skills">技能</h2><span class="count" id="count-skills"></span></div>
+        <ul class="rows" id="rows-skills"></ul>
+      </section>
+      <section class="block">
+        <div class="block-head"><h2 id="inv-disk">磁盘</h2></div>
+        <ul class="rows" id="rows-disk"></ul>
+      </section>
+    </section>
+  </main>
+
+<div class="toast" id="toast" hidden></div>
+<!-- tidy logic -->
+</body>
+</html>
