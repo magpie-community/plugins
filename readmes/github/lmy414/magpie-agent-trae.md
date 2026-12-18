@@ -38,7 +38,7 @@
 
 插件以只读方式扫描 Trae CN 的原生库，再用 AES-256-GCM 编码本地桥接令牌和空 SK。Windows 3.4.33、3.4.37 和 3.4.38 从 `harness.dll` 读取全部参数。旧版 Windows 还使用 `ai_agent.dll`。编码参数仅在运行时读取。
 
-macOS 版 Trae CN 3.4.32 只需 `libharness.dylib`。旧版随附 `libai_agent.dylib` 时，插件会同时检查两个库。
+macOS 版 Trae CN 3.4.32 和 3.4.38 只需 `libharness.dylib`。插件按已安装的 Trae 库识别架构。旧版随附 `libai_agent.dylib` 时，插件会同时检查两个库。
 
 凭据验证分两条通道，二者都会在写入云端之前完成。
 
@@ -62,6 +62,7 @@ macOS 版 Trae CN 3.4.32 只需 `libharness.dylib`。旧版随附 `libai_agent.d
 | macOS 3.4.20 | — | 审阅者验证模型新增和移除，确认客户端文件未改动，应用代码签名仍有效 |
 | macOS 3.4.28 | — | 已核验双 dylib SHA-256、凭据派生、4 个现有模型目录回读及一次对话请求 |
 | macOS 3.4.32 | — | 按 `libharness.dylib` 的 SHA-256 核验构建。自动化测试覆盖单库解析和严格模式下的安装识别 |
+| macOS 3.4.38 | 2.3.119685 | 已核验 Apple Silicon 和 Intel 官方包的库指纹，并与同版 Windows 双向验证桥接标记和空 SK。未在 Mac 上实测登录后的模型菜单和对话 |
 
 macOS 只对标准安装启用原生同步，即 `/Applications/Trae CN.app` 或 `~/Applications/Trae CN.app`。其他位置的 macOS 安装走手动接入。
 
@@ -75,7 +76,7 @@ macOS 只对标准安装启用原生同步，即 `/Applications/Trae CN.app` 或
 
 | 场景 | 行为 |
 | --- | --- |
-| 账户里已有 `ak`，但都无法解密 | 抛出 `trae_credential_key_unverified`，不写入任何模型 |
+| 通用通道需要用已有 `ak` 验证，但都无法解密 | 抛出 `trae_credential_key_unverified`，不写入任何模型 |
 | 双库构建的账户目录为空，且允许临时写入 | 以 `empty_catalog_provisional` 模式写入。首个模型回读成功后记录构建 |
 | 未核验的单库构建缺少已有 `ak`，或双库构建禁止临时写入 | 抛出 `trae_credential_empty_catalog_unverified`，不写入模型 |
 | 通用通道核验通过 | 将构建指纹写入 `~/.config/magpie-trae/verified-builds.json` |
@@ -93,7 +94,7 @@ macOS 只对标准安装启用原生同步，即 `/Applications/Trae CN.app` 或
 先安装并登录 Trae CN，在 Magpie 中配置可用模型，然后从 GitHub Release 安装插件：
 
 ```sh
-magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.6"
+magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.7"
 ```
 
 ### 版本检查与手动升级
@@ -111,9 +112,9 @@ magpie-trae update           # 检查并交给 Magpie 安装最新 Release 标�
 
 | 方式 | 命令 | 用途 |
 | --- | --- | --- |
-| GitHub Release | `magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.6"` | 默认方式，安装正式发布版本 |
+| GitHub Release | `magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.7"` | 默认方式，安装正式发布版本 |
 | 跟踪主分支 | `magpie plugin add "github:lmy414/magpie-agent-trae"` | 跟随 `main` 分支，可配合 `magpie plugin update` 拉取最新提交 |
-| 离线包 | 下载 `magpie-agent-trae-0.4.6.tgz`，校验 SHA-256 后解压，在 `package` 目录运行 `magpie plugin add .` | 无网络环境 |
+| 离线包 | 下载 `magpie-agent-trae-0.4.7.tgz`，校验 SHA-256 后解压，在 `package` 目录运行 `magpie plugin add .` | 无网络环境 |
 
 发布页提供 `.tgz` 和 `SHA256SUMS.txt`：[Releases](https://github.com/lmy414/magpie-agent-trae/releases)
 
@@ -280,6 +281,16 @@ npm pack --dry-run    # 检查发布内容
 ```
 
 `npm test` 覆盖凭据通道、单库和双库扫描、哈希核验、断路器、冷启动、同步日志、撤回、桥接鉴权和更新检查。`npm run acceptance` 使用临时用户目录和本地测试服务，检查 Agent 注册、目录变化、转发和资源库恢复，不调用真实模型账户。
+
+### 在 Windows 上核验 macOS 构建
+
+先安装插件已核验的同版 Windows 客户端。下载官方 macOS 的 arm64 和 x64 压缩包，按官方更新清单校验 SHA-512，分别解压。将两个 `.app` 路径传给下面的脚本。
+
+```sh
+node scripts/verify-macos-build.mjs "arm64/Trae CN.app" "x64/Trae CN.app"
+```
+
+脚本只读应用文件，用公开桥接标记和空 SK 验证两端的编码是否兼容，然后输出构建指纹。脚本不读账号数据。真实的菜单和对话仍需在已登录的 Mac 上验证。
 
 ### 已知问题
 

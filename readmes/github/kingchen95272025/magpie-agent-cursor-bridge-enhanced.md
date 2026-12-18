@@ -2,11 +2,11 @@
 
 **无需 Grok Build（Cursor）订阅也能用**：本插件把 **Magpie** 中配置的模型与路由组接入 Grok Build 的模型菜单，默认隐藏 Grok Build Auto 入口，保留 Grok Build 原有登录与 Tab 补全；也可开启「显示 Grok Build 官方模型」，让官方模型与 Magpie 模型同时可选。
 
-- **当前版本**：`0.2.88`（本地增强版）
+- **当前版本**：`0.2.89`（本地增强版）
 - **适配范围**：Grok Build（Cursor）3.28.x ～ 3.35.4（已适配 3.34.23 / 3.35.4）；控制台会读取本机实际版本，超出范围时标记「未验证」并建议先运行自检
 - **平台支持**：macOS（Apple Silicon 与 Intel x64，LaunchAgent 守护；Intel 引擎从对应 Release 资产按平台下载）、Windows x64（登录自启动用启动文件夹 VBS，被安全软件拦截时自动回退到 `HKCU` Run 注册表项；控制台的「启动 / 重启」经按需计划任务拉起后台，Magpie 更换插件宿主不会影响桥接；0.2.51 起 Agents Window 通过接管开始菜单启动入口注入代理，控制台支持 Windows 运行态诊断；引擎从 win32-x64 Release 资产按平台下载，无需管理员权限即可常驻；首次信任证书需一次管理员确认）与 Linux x64/arm64（systemd 用户单元守护，引擎从 linux-<arch> Release 资产按平台下载；证书写入 Grok Build `argv.json` 与用户 NSS 库，无需 root；无 systemd 用户实例时回退为分离进程）
 - **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.38`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
-- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.88`，也支持本机源码安装
+- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.89`，也支持本机源码安装
 - **变更记录**：[CHANGELOG.md](CHANGELOG.md)
 
 ---
@@ -76,6 +76,7 @@ Grok Build 的 Agent / Composer 默认只认自家订阅与官方后端。通过
 | Grok Build 3.34.23 / 3.35.4 HTTP/1.1 模式 Agent WebSocket 兼容（「正在重新连接…」修复） | ✅ 0.2.86（引擎 0.2.37） |
 | 内嵌控制台「端口设置」改为页内说明（修复 Magpie Windows 点击后空白/返回失败）；`magpie web` 代理访问与访问日志 | ✅ 0.2.87 |
 | Auto-Review Run Mode（官方分类器直通 / 控制台选择 Magpie 模型本地分类；失败按 fail-closed 转手动审批） | ✅ 0.2.88（引擎 0.2.38） |
+| 独立 Agents Window 的 Remote-SSH 经本机 Magpie 推理（反向隧道 + 远端环境同步） | ✅ 0.2.89 |
 | 分层自检（代理 / 证书 / 网关 / 模型） | ✅ 0.2.27 |
 | 模型隐藏 / 搜索 / 单模型测试 | ✅ 0.2.27 |
 | 最近调用接口与错误视图 | ✅ 0.2.28 |
@@ -251,7 +252,7 @@ Grok Build 请求里的 `requested_model.model_id` 是桥接生成的 `model_has
 从 Magpie 插件页安装（推荐）——在 **Magpie → Plugins** 添加固定版本地址：
 
 ```text
-github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.88
+github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.89
 ```
 
 从 Magpie 插件页安装或升级后，插件宿主会在首次安装或版本变化时**自动执行初始化并启动后台服务**，无需先手动点「启动」；未配置供应商模型时原生引擎也会以「等待模型」就绪运行，之后在 Magpie 添加供应商并连接模型即可自动热同步。若自动初始化失败，控制台会显示失败原因，可点「启动」重试。也可以在终端手动运行一次包内初始化：
@@ -405,6 +406,7 @@ bash setup.command uninstall
 |---|---|---|
 | Composer 提示 “Connection stalled” | 协议不兼容（如 3.29+ 的 `data_binary`） | 确认运行版本 ≥ 0.2.3 |
 | Remote-SSH 窗口能选 Magpie 模型，发送后一直等待或报 `ECONNREFUSED 127.0.0.1:<代理端口>` | 远端 Agent Host 访问了服务器自己的回环地址 | 检查 [Remote-SSH 本机路由](#312-remote-ssh-本机路由)，在远程 IDE 窗口运行 `Developer: Reload Window` |
+| 独立 Agents Window 连接 Remote-SSH 后选 Magpie 模型报 `Unknown model ID` / `AI Model Not Found` | 远端智能体主机在服务器上直连 Cursor API，不读取 IDE 的 `remoteInferenceRoute` | 展开控制台「Remote-SSH（独立 Agents Window）」卡片启用对应主机并完全退出重开 Agents Window；详见 [3.13 节](#313-独立-agents-window-的-remote-ssh-本机路由)；密码/2FA 主机可按该节手动配置 |
 | 模型菜单为空 | 目录未同步 / Magpie 网关不可达 | 查 `status.json`、`engine.log`，确认 Magpie 在运行 |
 | 选 Magpie 模型后必然失败：`llm_calls` 是 49–63 ms 的 502（空响应体），Magpie `usage.jsonl` 零记录 | 引擎发往本机 Magpie（`127.0.0.1:3425`）的请求被系统代理（Clash/mihomo 等）劫走；Rust 客户端没有浏览器的隐式 loopback 例外 | 升级到 0.2.66+ 并**重启桥接**（引擎子进程只在启动时读取环境变量），引擎会带上 `NO_PROXY=127.0.0.1,localhost,::1`。仍复现时用 `RUST_LOG=debug` 启动引擎，检查是否出现 `proxy(...) intercepts 'http://127.0.0.1:3425/'` |
 | Grok Build 订阅的 Claude 等官方模型不在菜单里 | 「显示 Grok Build 官方模型」默认关闭，桥接只发布 Magpie 目录 | 控制台 → 可编辑参数 → 接管与集成 → 显示 Grok Build 官方模型 → 开启；引擎重启后**完全退出并重启 Grok Build**（仅重载窗口不够） |
@@ -548,6 +550,63 @@ Windows 的 Grok Build 不会解析登录 shell 环境（日志中的 `resolveSh
 
 此功能依赖编辑器内置的 [AgentService 本机路由](https://forum.cursor.com/t/cant-use-cursor-agent-with-ssh/171811)，不适用于远程 CLI。Private Inference 环境会忽略 `always`。独立 [Agents Window](https://forum.cursor.com/t/stuck-on-reconnecting-your-message-will-send-once-connected-while-connected-to-ssh-or-container/180082) 与 IDE 右侧 Agent 的网络路径可能不同。
 
+独立 Agents Window 的 Remote-SSH 使用另一条网络路径，需要按下一节配置反向隧道接管。
+
+---
+
+### 3.13 独立 Agents Window 的 Remote-SSH 本机路由
+
+独立 Agents Window 连接 Remote-SSH 时，远端智能体主机（agent host daemon）运行在服务器上，并从服务器网络直接访问 Cursor API；它不读取 IDE 的 `settings.json`，也不支持 `cursorAgentHost.remoteInferenceRoute`（该路由目前只在 IDE 右侧 Agent 中生效）。本地模型菜单仍能选到 Magpie 模型，但远端会返回 `AI Model Not Found / Unknown model ID`。Cursor 官方表示正在为独立窗口补齐该能力。
+
+桥接提供可选的反向隧道接管（默认关闭，按主机显式启用）：
+
+- 控制台展开 **Remote-SSH（独立 Agents Window）** 卡片；主机会从本机 `~/.ssh/config`（含 `Include`）和独立 Agents Window 用过的 SSH 主机中列出；
+- 对启用的主机，后台运行独立的 `ssh -N -R 127.0.0.1:<远端端口>:127.0.0.1:<本机代理端口>` 隧道（默认远端端口 18672，可在卡片中修改；仅监听远端回环地址）；
+- 通过本机 `ssh` 把桥接 CA 写入远端 `~/.magpie-cursor-bridge/ca.crt`，并在远端当前生效的 bash 登录 profile（`~/.bash_profile` / `~/.bash_login` / `~/.profile`，均不存在时创建 `~/.bash_profile`）维护带标记的代理环境块；
+- 代理环境块先用 `/dev/tcp` 检查远端隧道端口，只有隧道在线时才导出 `HTTPS_PROXY` / `HTTP_PROXY` / `NODE_USE_ENV_PROXY` / `NODE_EXTRA_CA_CERTS` / `NO_PROXY`，因此桥接关闭或未连接时远端仍直接访问官方模型，不会指向死代理；
+- 停用主机或卸载桥接时，后台会通过 `ssh` 移除远端标记块与 CA（失败会在控制台或卸载输出中提示）。
+
+使用步骤：
+
+1. 确认本机可用无交互 SSH 登录远端（密钥或 ssh-agent）；远端有 bash，`sshd` 允许 TCP 转发（`AllowTcpForwarding yes`，默认开启），且远端端口 18672 未被占用（可在卡片修改）。
+2. 本机桥接处于连接状态。打开控制台「Remote-SSH（独立 Agents Window）」卡片，点目标主机「启用」；数秒内隧道启动并显示「远端环境已同步」。
+3. **完全退出并重开 Agents Window**（或断开重连该 SSH 主机），让远端 daemon 重新读取登录 profile。
+4. 在独立 Agents Window 的 SSH 会话里选带 `MAGPIE` 角标的模型发送消息；本机 `engine.log` 应出现 `routing Cursor Run to BYOK provider` 与 `Run ended outcome=Completed`。
+
+限制与说明：
+
+- 首次配置、修改远端端口、或远端 profile/CA 被修改后，都需要重新连接 Agents Window / 重开 Agents Window；断开桥接不会自动结束已打开的远端 SSE 会话，若桥接停止后远端会话报错，重连主机即可恢复官方直连。
+- 仅启用显式选中的主机；修改远端配置需要本机以密钥/agent 无交互登录远端。使用密码或交互 2FA 的主机请按下方手动方案在远端执行一次。
+- 远端进程以 bash 登录 shell 启动；`sh -l` 回退（无 bash）时不会导出代理变量。远端已有的 `NODE_EXTRA_CA_CERTS` 会被桥接设置覆盖，需要同时信任其他 CA 时请自行合并。
+- 本机代理端口变化时隧道会自动重建，远端端口不变，无需重新同步 profile；远端端口变化会重新同步 profile 并重建隧道。
+- 上游 Cursor 可能在未来版本为独立 Agents Window 实现原生本机路由；若已支持，可在卡片停用/移除本机配置，或改用官方方案。
+
+**手动 / 密码认证主机方案**（与自动方案等价，仅配置一次）：
+
+1. 本机桥接运行中，记下状态里的本机代理端口（默认 `18671`）。在远程服务器上保持一条反向隧道（或在 `~/.ssh/config` 对应 Host 加入 `RemoteForward 127.0.0.1:18672 127.0.0.1:18671` 后重连；后者多个 SSH 连接并存时可能端口占用，失败时保留一条即可）：
+
+   ```sh
+   ssh -N -T -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+     -R 127.0.0.1:18672:127.0.0.1:18671 <你的主机别名>
+   ```
+
+2. 把本机 CA 复制到远端（路径：macOS/Linux `~/.config/magpie-cursor-bridge/data/ca/ca.crt`，Windows `%APPDATA%\magpie-cursor-bridge\data\ca\ca.crt`），保存为远端 `~/.magpie-cursor-bridge/ca.crt`（目录 700、文件 600）。
+3. 在远端当前生效的 bash 登录 profile 末尾追加（保持 `exec 9<>`，不要使用 fd 3；Molten 的连接脚本依赖 fd 3 传递 stdin）：
+
+   ```sh
+   # >>> magpie-cursor-bridge remote >>>
+   if [ -n "${BASH_VERSION:-}" ] && (exec 9<>/dev/tcp/127.0.0.1/18672) 2>/dev/null; then
+     export HTTPS_PROXY="http://127.0.0.1:18672"
+     export HTTP_PROXY="http://127.0.0.1:18672"
+     export NODE_USE_ENV_PROXY=1
+     export NODE_EXTRA_CA_CERTS="$HOME/.magpie-cursor-bridge/ca.crt"
+     export NO_PROXY="127.0.0.1,localhost,::1${NO_PROXY:+,$NO_PROXY}"
+   fi
+   # <<< magpie-cursor-bridge remote <<<
+   ```
+
+4. 完全退出并重开 Agents Window 后使用 Magpie 模型。停用时删除上述标记块、`~/.magpie-cursor-bridge/ca.crt` 并结束隧道进程。
+
 ---
 
 ## 四、如何开发
@@ -575,6 +634,7 @@ Windows 的 Grok Build 不会解析登录 shell 环境（日志中的 `resolveSh
 │   ├── config.js            # connection.json 校验与 Magpie 模型目录拉取
 │   ├── compatibility.js     # Grok Build（Cursor）/ Cursor CLI 已实测范围与版本比较
 │   ├── cursor-agent.js      # Cursor CLI 探测、agent-env 与 cursor-agent-bridge 包装器
+│   ├── remote-ssh.js        # 独立 Agents Window Remote-SSH 反向隧道与远端环境同步
 │   ├── grok-cli.js          # Grok CLI 自定义模型端点注入与撤销
 │   ├── windows-launch.js    # Windows 启动入口：开始菜单快捷方式接管、VBS 启动器与环境注入
 │   ├── bridge-settings.js   # 可编辑参数（运行模式、保留策略、模型显示名/顺序/隐藏）

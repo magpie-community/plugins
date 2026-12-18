@@ -97,3 +97,18 @@ magpie plugin add github:striver8/magpie-dumate-hardened
 
 MIT。原版版权归 [R227BOUT](https://github.com/R227BOUT/magpie-dumate)；加固部分同样以 MIT 发布。
 
+
+## 1.0.102 兼容修复（2026-12-18）
+
+新版百度搭子桌面端 1.0.102 把模型目录迁到了网关的 GET /gateway/apis/v1/models：
+旧模型名（deepseek-v41-flash、glm-53、glm-53-flash、deepseek-v4-*）现在会返回 403 model_access_denied，
+新目录只有 21 个聊天模型（含默认的 glm-5、dm-auto-model/*、kimi-k3/k31、qwen*/doubao*/ernie* 等）。
+
+本次修复：
+- 启动时用桌面端登录态拉取网关 /models（10 分钟缓存），失败回退 opencode.json → snapshot → 内置目录；
+- 过滤内部模型（model-*、tmp*-model-text、embedding/reranker/ocr/llm-mock/dumate-image），保留 glm-5 别名；
+- 从 was.models 中剔除新版网关已拒绝的旧模型，避免 403 模型复活；
+- 聊天请求头同步新版：UA Go-http-client/1.1 ai-sdk/provider-utils/3.0.20 runtime/bun/1.4.5 DumateApp/1.0.102.652，
+  补 X-Dumate-Session-Id、Baggage 的 user.id/dumate.device_id，请求体补 extra_parameters.request_source=qianfan-desk；
+- console 请求同步 dumate-version 1.0.102 / X-Dumate-Client-Type / X-Dumate-Channel。
+

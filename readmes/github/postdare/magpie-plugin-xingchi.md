@@ -24,15 +24,16 @@ magpie plugin add ./magpie-plugin-xingchi
 
 ## 同步星驰模型
 
-插件读取星驰「使用 API 密钥 → OpenCode」的公开模板，为当前 API key 的模型补齐上下文、输出上限和推理档位。
-同步模型只需 API key。升级插件、切换分组或星驰调整模型后，运行：
+通过网页会话登录时（保存了 localStorage 的 access_token），插件按当前 API key 对应的
+「使用 API 密钥 → OpenCode」脚本列出完整模型和上下文/输出上限；只有普通 API key 登录时，
+保持原逻辑，读取 `/v1/models`，并用公开模板补齐规格。升级插件、切换分组或星驰调整模型后，运行：
 
 ```sh
 magpie provider refresh xingchi
 ```
 
 在 OpenCode 的 `/models` 中选择 `magpie/xingchi/…`。刷新会触发下文的工具能力探测。
-要在 Magpie 中一并查看当前 key 未列出的模板型号，可开启 [`includeTemplateModels`](#模型)。
+通过网页会话登录时无需开启额外选项。只用 API key 登录时，如需查看当前 key 未列出的模板型号，可开启 [`includeTemplateModels`](#模型)。
 
 ## 生成 OpenCode 2 直连配置（可选）
 
@@ -70,17 +71,19 @@ node scripts/export-opencode-config.mjs --template
 拿 API key 去调会被判 `INVALID_TOKEN`（实测）。宿主每个北京日为每个已登录账号调一次
 `auth.checkin`，结果显示在账号卡片上。
 
-登录方式：`magpie plugin login xingchi` 选「**Xingchi 网页令牌（可自动签到）**」，填三项：
+登录方式：`magpie plugin login xingchi` 选「**Xingchi 网页令牌（可自动签到）**」。这会保存浏览器
+localStorage 里的网页会话（access_token / refresh_token），用于读取当前 API key 对应的
+「使用 API 密钥 → OpenCode」脚本、显示完整模型和上下文大小，并用于自动签到：
 
 | 字段 | 说明 |
 | --- | --- |
 | 网页 access_token | 浏览器登录 `xingchiapi.com` 后，`localStorage.auth_token` |
 | refresh_token（可选） | `localStorage.refresh_token`，用于自动续期 |
-| API key（必填） | 发网关请求用；签到本身不用它 |
+| API key（必填） | 发网关请求用；也用于匹配对应的使用密钥脚本 |
 
 流程：查状态 → 没签就领取；已签或重复领取按已签处理；站点没开签到活动返回 inactive；
 面板回 401 时用 refresh_token 续期一次并把新令牌写回账号，续不了就提示重新登录。
-只用 API key 登录的账号没有网页令牌，签到直接返回 inactive，不发任何请求。
+只用 API key 登录的账号没有网页会话：模型列表照常读取 `/v1/models`，签到返回 inactive。
 
 关闭自动签到（选项是整包覆盖写，按「选 UA」那节的读 → 改 → 写回改）：
 
@@ -335,9 +338,9 @@ magpie plugin options magpie-plugin-xingchi "$(echo "$opts" | jq -c '.turnGuard 
 
 网关按模型分上游账号池，**池子会变**：
 
-- `/v1/models` 只列出这个账号池现在真能用的模型。清单之外的模型会报
+- `/v1/models` 是网关当前返回的账号模型清单；清单之外的模型可能会报
   `Model "x" is not supported by any configured account in this group`。
-  插件的 `provider.models` 钩子始终以当前 API key 的实时清单决定可用模型。
+  只用 API key 登录时插件以此为准；通过网页会话登录时改用当前 API key 对应的网页 OpenCode 脚本。
 - 插件按模型 ID 匹配官网模板。网关先上线、模板还没有的文本模型也会保留。
 - **能不能带工具调用，取决于该模型当前被路由到哪个上游账号**，也会变。
   同一个 `gpt-6.1-sol`：某天带工具被拒（`requires Responses for tool calls;
@@ -381,11 +384,15 @@ magpie plugin options magpie-plugin-xingchi "$(echo "$opts" | jq -c '.turnGuard 
 ## 模型
 
 星驰网页在浏览器内生成 OpenCode 配置。插件从 `https://xingchiapi.com/` 发现当前页面资源，
-用 Acorn 静态解析「使用 API 密钥 → OpenCode」的 OpenAI 模型表。读取模板时不发送 API key、
-网页令牌或 Cookie，也不执行页面脚本。同步的是网页公布的规格，账号能用哪些模型仍取决于分组。
+用 Acorn 静态解析「使用 API 密钥 → OpenCode」的模型表。通过网页会话登录时，
+先按当前 API key 查询其所属分组，再使用对应 OpenAI 脚本的模型列表和上下文/输出上限。
+网页会话只发给星驰面板 API，不会发给公开模板或 `/v1/models`。
 
-- 默认只列出当前 key 的 `/v1/models` 返回的文本模型，过滤图片等非文本模型。
-- `includeTemplateModels: true` 额外列出官网模板里有、当前 key 未列出的模型，名称标记为「仅模板」。
+- **通过网页会话登录（access_token）**：当前 key 属于 OpenAI 分组时，直接列出「使用 API 密钥 → OpenCode」
+  脚本中的全部文本模型及其上下文/输出上限，不再与 `/v1/models` 取交集；这正是网页配置会显示的模型集合。
+- **只用 API key 登录**：保持原逻辑，只列出当前 key 的 `/v1/models` 返回的文本模型，过滤图片等非文本模型。
+- 网页会话无效、找不到当前 key、当前分组不是 OpenAI，或网页脚本读取失败时，安全退回 `/v1/models`。
+- `includeTemplateModels: true` 在原逻辑下额外列出官网模板里有、当前 key 未列出的模型，名称标记为「仅模板」。
   插件不对这些额外型号发工具探测请求，手动选用时网关仍可能拒绝。
 - 插件在内存中缓存公开模板 15 分钟，宿主显式刷新时重新获取。网站不可用或改版导致解析失败时，
   优先沿用本次运行中上次成功的模板。没有对应规格时使用网关返回的限额；仍未知时采用
