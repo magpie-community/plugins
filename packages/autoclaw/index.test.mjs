@@ -4566,6 +4566,69 @@ test("0.2.30: a round retried after a token refresh never claims the card a seco
   expect(up.cards().length).toBe(1)
 })
 
+// 旧每日签到接口 /autoclaw-proxy/proxy/autoclaw-task-complete 已被上游下线：三个 host
+// 均回 HTTP 404 page not found（2026-12-18 实测），task-list 仍在但任务永远停在 pending。
+// 404 表示旧任务签不了，不是账号签到失败；最终结果由仍可用的 2.6 连续签到卡片决定，
+// 不能再按 failed 让 Magpie 每 30 分钟重试。
+const taskCompleteGone = () => new Response("404 page not found", { status: 404 })
+
+test("0.2.42: a 404 from task-complete retires the old daily task and the streak card decides the day", async () => {
+  const up = cardUpstream({ complete: taskCompleteGone })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("task-404-card"))
+  })
+  expect(r.outcome).toBe("claimed")
+  expect(r.credit).toBe(300)
+  expect(r.message).toContain("连续签到 +300")
+  expect(r.message).not.toContain("签到接口无响应")
+  expect(up.seen.filter((s) => s.path.endsWith("/autoclaw-task-complete")).length).toBe(2)
+})
+
+test("0.2.42: a 404 from task-complete with the card already claimed is done, and a hidden card is inactive", async () => {
+  const upDone = cardUpstream({ complete: taskCompleteGone, card: () => Response.json(visibleCard({ claimed: true })) })
+  const done = await withUpstream(upDone, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("task-404-done"))
+  })
+  expect(done.outcome).toBe("done")
+  expect(done.credit).toBe(300)
+
+  const upHidden = cardUpstream({ complete: taskCompleteGone, card: hiddenCard })
+  const inactive = await withUpstream(upHidden, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("task-404-hidden"))
+  })
+  expect(inactive.outcome).toBe("inactive")
+  expect(inactive.message).toContain("每日签到接口已下线（HTTP 404）")
+})
+
+test("0.2.42: a pending old daily task reads today's streak card in the usage row", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-usage-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  let claimed = true
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith("/wallets")) return Response.json({ code: 0, data: { total_balance: 3000, wallets: [] } })
+    if (url.pathname.endsWith("/autoclaw-task-list")) return pendingTask(400)
+    if (url.pathname === "/asset-operation/api/v1/checkin/card") return Response.json(visibleCard({ claimed }))
+    return Response.json({ code: 0, data: null })
+  }
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    const u = await hooks.auth.usage(async () => claimAuth("usage-card-claimed"))
+    expect(u.windows.find((w) => w.name === "每日签到")?.display).toBe("今日已签 ✓ +300")
+    // unclaimed card: 未签 with the card's own amount (+300), not the retired task's +400
+    claimed = false
+    const u2 = await hooks.auth.usage(async () => claimAuth("usage-card-unclaimed"))
+    expect(u2.windows.find((w) => w.name === "每日签到")?.display).toBe("今日未签（+300）")
+  } finally {
+    globalThis.fetch = realFetch
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // ---------------------------------------------------------------------------
 // 粘贴 accessToken 登录
 // ---------------------------------------------------------------------------

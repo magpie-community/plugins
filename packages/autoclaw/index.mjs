@@ -1973,6 +1973,16 @@ async function checkinCall(hosts, path, init) {
   return { unreachable: true, ...(last ?? {}) };
 }
 
+/** 只读连续签到卡片（不领取）；读不到或无法解析返回 null。供用量卡片显示今日签到状态。 */
+async function readCheckinCard(accessToken, providerId) {
+  const hosts = checkinCardHosts(providerId);
+  const cn = providerId === "autoclaw-cn";
+  const r = await checkinCall(hosts, CHECKIN_CARD_PATH, { method: "GET", headers: () => checkinHeaders(accessToken, cn) });
+  if (!r.env || r.env.code !== 0) return null;
+  const card = r.env.data;
+  return card && typeof card === "object" && typeof card.biz_date === "string" ? card : null;
+}
+
 /** 卡片/领取 envelope 的 data 里的数字字段（非负有限数，否则 undefined）。 */
 function cardNumber(v) {
   const n = Number(v);
@@ -2735,9 +2745,21 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
           if (signin && signin.status !== "completed" && (cfg.signin && cfg.signinOnUsage)) {
             await maybeSignin(token, hosts[0], options, "usage", signinAccountKey(providerId, auth));
           }
-          const signinFinal = signin?.status === "completed"
+          let signinFinal = signin?.status === "completed"
             ? signin
             : (await signinStatus(token, hosts[0]).then((s) => s ?? signinStatus(token, hosts[1] ?? hosts[0])) ?? signin);
+          // 旧 daily_signin 的 task-complete 已被上游下线（三 host 均 HTTP 404），task-list 会一直停在
+          // pending；此时按仍可用的 2.6 连续签到卡片（只读）显示今日状态，避免已领卡片仍显示「今日未签」。
+          if (signinFinal?.status !== "completed") {
+            const card = await readCheckinCard(token, providerId).catch(() => null);
+            if (card?.card_visible === true) {
+              if (card.claim_status === "claimed") {
+                signinFinal = { status: "completed", desc: "", reward: optNumber(card.claimed_amount) ?? signinFinal?.reward };
+              } else if (card.claim_status === "unclaimed") {
+                signinFinal = { ...(signinFinal ?? {}), status: "pending", reward: optNumber(card.daily?.amount) ?? signinFinal?.reward };
+              }
+            }
+          }
           if (!data) return { error: "积分接口无数据（token 可能不属于该 host）", windows: [] };
           // total_balance 为 null/空串/非数时按「未知」处理，不记账：Number(null)===0
           // 会把账号记成整池花光（used 100%），路由也会把它当成已耗尽。
@@ -2975,6 +2997,11 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
             const fail = {};
             const r = await dailySignin(token, hosts[0], (f) => { fail.last = f; }).catch(() => null)
               ?? await dailySignin(token, hosts[1] ?? hosts[0], (f) => { fail.last = f; }).catch(() => null);
+            // 上游已下线 /autoclaw-proxy/proxy/autoclaw-task-complete（三 host 均 404），
+            // 旧每日签到无法再调用；降级为 inactive，只保留仍可用的连续签到卡片，避免 30 分钟重试。
+            if (!r && fail.last?.status === 404) {
+              return { outcome: "inactive", message: "每日签到接口已下线（HTTP 404），由连续签到卡片替代" };
+            }
             return checkinOutcome(r, fail.last, token);
           };
 
