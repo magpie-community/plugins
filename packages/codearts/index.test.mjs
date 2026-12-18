@@ -4273,6 +4273,20 @@ test("checkin tells a claim, a repeat and a real failure apart", async () => {
   assert.match(failed.message, /HTTP 500：boom/)
 })
 
+test("check-in says when the reply body could not be read (#2342)", async () => {
+  const { record } = await officeAceAuthRecord()
+  const { fetcher } = oaFetcher(() => ({
+    ok: false,
+    status: 500,
+    text: async () => { throw new Error("socket hang up") },
+  }))
+  const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
+  const failed = await plugin.auth.checkin(async () => record)
+  assert.equal(failed.outcome, "failed")
+  assert.match(failed.message, /响应读不出来：socket hang up/)
+  assert.doesNotMatch(failed.message, /HTTP 500$/)
+})
+
 // plugins #1682 (WJMA-GIT): a new account that never opened 「个人体验版」.
 // The body is the reporter's, byte for byte.
 const OA_NO_PACKAGE_BODY =

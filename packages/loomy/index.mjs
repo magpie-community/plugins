@@ -478,6 +478,18 @@ async function signedPost(pathname, body) {
   return payload
 }
 
+// readReply is the body, or why it could not be read. "" is a body that
+// arrived empty. A thrown read is not that, and must not be reported as
+// one (plugins#2342).
+async function readReply(res) {
+  try {
+    return { text: await res.text() }
+  } catch (e) {
+    const unread = e instanceof Error && e.message ? e.message : String(e)
+    return { text: "", unread }
+  }
+}
+
 // one request on the integration gateway with the session's double headers
 // (the model and points gateways prefer different header names; the client
 // sends both, and so does this)
@@ -493,9 +505,15 @@ async function tokenRequest(method, path, session, body) {
     init.body = JSON.stringify(body)
   }
   const res = await fetch(integrationBase() + path, init)
+  const { text, unread } = await readReply(res)
+  // a read that threw is not an empty body: reporting "" made a failed
+  // points or models read look like the vendor said nothing (plugins#2342)
+  // A 401/403 that could not be read has no sign-in code either, so it is
+  // still the gateway's refusal, not a lapsed sign-in (deniedText).
+  if (unread && (res.status === 401 || res.status === 403)) throw new Error(deniedText(res.status, `响应读不出来：${unread}`))
+  if (unread) throw new Error(`Loomy 接口返回 HTTP ${res.status}，响应读不出来：${unread}`)
   if (res.status === 401 || res.status === 403) {
     // only a sign-in code says the session ended (deniedStatus)
-    const text = await res.text().catch(() => "")
     let payload = null
     try {
       payload = JSON.parse(text)
@@ -503,7 +521,6 @@ async function tokenRequest(method, path, session, body) {
     if (AUTH_CODES.has(codeOf(payload))) throw expired(messageOf(payload) || `code=${codeOf(payload)}`)
     throw new Error(deniedText(res.status, messageOf(payload) || text))
   }
-  const text = await res.text().catch(() => "")
   let payload = null
   try {
     payload = JSON.parse(text)
@@ -1388,4 +1405,5 @@ export const _internal = {
   loomyVideoBody,
   asOpenAIVideo,
   publicHttps,
+  tokenRequest,
 }

@@ -4673,7 +4673,15 @@ async function officeAceSigned(cred, urlStr, method = "GET", body, fetcher = fet
       ...(body === undefined ? {} : { body }),
       signal: AbortSignal.timeout(OA_TOKEN_TIMEOUT_MS),
     })
-    const text = await res.text().catch(() => "")
+    let text
+    try {
+      text = await res.text()
+    } catch (e) {
+      // a body that could not be read is not an empty one: the check-in
+      // would otherwise say only "HTTP n" (plugins#2342)
+      const why = e instanceof Error && e.message ? e.message : String(e)
+      return { ok: false, status: res.status, text: `响应读不出来：${why}` }
+    }
     return { ok: res.ok, status: res.status, text }
   } catch (e) {
     return { ok: false, status: 0, text: e instanceof Error ? e.message : String(e) }
