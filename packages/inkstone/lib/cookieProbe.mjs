@@ -1,8 +1,10 @@
-// #840/#847：非 Windows 的完成信号——轮询 profile 的 Cookies sqlite。
+// #840/#847/#2674：完成信号之一——轮询 profile 的 Cookies sqlite。
+// Windows 也启用：登录首页的标题已经是控制台名，不能只靠窗口标题。
 //
-// Chrome/Chromium 把 cookie 存在 <profile>/Default/Cookies 的 sqlite 里；
-// name 与 host_key 列是明文（value 才加密），所以判断「控制台会话写进来了」
-// 不需要解密。
+// Chrome/Chromium 旧布局把 cookie 存在 <profile>/Default/Cookies；Windows
+// 上的 Edge（以及较新的 Chrome）写在 <profile>/Default/Network/Cookies。
+// 也有 profile 落在 <profile>/Network/Cookies。name 与 host_key 列是明文
+// （value 才加密），所以判断「控制台会话写进来了」不需要解密。
 //
 // **只认本次启动后新增的行**（#847 blocking 1）：keep_sign_in 默认开着，
 // profile 里留着上次登录的 uaa-token 行；只查「有没有这一行」会让重登
@@ -38,8 +40,13 @@ const rowKey = (r) => `${r.host_key}\u0000${r.creation_utc}\u0000${r.last_update
  * 无库 / 锁住 / 非 sqlite / 无 sqlite 运行时时返回 []——调用方按「还没有」处理。
  */
 export function cookieRows(profile, { sqliteOpen } = {}) {
-  const db = join(profile, "Default", "Cookies")
-  if (!existsSync(db)) return []
+  // Edge 的真实位置在前。只认第一份存在的库：两份都在时 Network 才是当前的。
+  const db = [
+    join(profile, "Default", "Network", "Cookies"),
+    join(profile, "Default", "Cookies"),
+    join(profile, "Network", "Cookies"),
+  ].find((p) => existsSync(p))
+  if (!db) return []
   const open = sqliteOpen ?? defaultSqliteOpen
   let tmp = ""
   try {

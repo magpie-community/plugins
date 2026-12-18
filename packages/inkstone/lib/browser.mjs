@@ -264,15 +264,15 @@ async function closeWindowsLogin(child, log) {
 }
 
 /**
- * 等登录窗口从 SSO 页跳到控制台。
+ * 等登录窗口结束。登录窗没有 CDP（验证码过不了）。
  *
- * 登录窗口没有 CDP（否则阿里的验证码过不了），所以用窗口标题做完成信号：
- * SSO 页是「上海人工智能实验室-用户认证体系」，控制台是「书生·端砚 Intern
- * InkStone」。窗口被用户关掉也算结束（之后直接尝试读 cookie）。
- */
-/**
- * 登录窗口的完成等待。可测试：`platform` 参数让非 Windows 的"只认进程退出"
- * 行为在任何宿主上都能被验证。
+ * Windows 仍读窗口标题，但登录首页的 `<title>` 现在就是「书生·端砚 Intern
+ * InkStone」（#2674）。只凭这个标题会在用户打字前关窗，所以控制台标题要先
+ * 见过「用户认证」或「登录」（sawLogin），并且连续两次，才算完成。
+ * 各平台（含 Windows）在给了 profile 与探针时轮询 Cookies：新的 uaa-token
+ * 同样结束等待。窗口被用户关掉也算结束。
+ *
+ * `platform` 让这些分支在任何宿主上都能测。
  */
 export async function waitForConsoleWindow(
   child,
@@ -284,36 +284,42 @@ export async function waitForConsoleWindow(
     platform = process.platform,
     titleOf = windowTitleOf,
     settleMs = 5000,
-    // #840：非 Windows 的完成信号——轮询 profile 的 Cookies sqlite 找
-    // `uaa-token` 行（name 列明文）。给了 profile 才启用；测试传假实现。
+    // #840/#2674：有 profile 与探针就轮询 Cookies（Windows 也启用，否则
+    // 首页标题误关窗后永远等不到 uaa-token）。测试传假实现。
     profile = "",
     cookieProbe = null,
   } = {},
 ) {
   const deadline = Date.now() + timeoutMs
   const started = Date.now()
-  // Windows 用窗口标题；别的平台加 Cookies 轮询（有 profile 与探针才启用），
-  // 都没有时退回"用户关掉窗口"。
+  // 标题只在 Windows 上读。Cookies 探针所有平台都可用：首页标题已经是
+  // 控制台名，不能单靠标题（#2674）。都没有时退回「用户关掉窗口」。
   const canReadTitle = platform === "win32"
-  const canProbeCookies = platform !== "win32" && Boolean(profile) && typeof cookieProbe === "function"
+  const canProbeCookies = Boolean(profile) && typeof cookieProbe === "function"
   if (canProbeCookies) {
     log("watching the profile's cookie store for the console session (the window can be left open)")
   }
   let hits = 0
+  // 登录首页的标题就是控制台名。没见过认证页之前，这个标题只是外壳。
+  let sawLogin = false
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null) return "closed"
     if (signal?.aborted) return "aborted"
+    if (canProbeCookies && cookieProbe(profile)) {
+      log("the console session is in the profile; closing the window")
+      return "console"
+    }
     if (!canReadTitle) {
-      if (canProbeCookies && cookieProbe(profile)) {
-        log("the console session is in the profile; closing the window")
-        return "console"
-      }
       await sleep(pollMs)
       continue
     }
-    // 只看我们自己的窗口；并且给它至少 5 秒，控制台标题在跳转 SSO 前会闪一下。
+    // 给它至少 5 秒：跳转 SSO 前标题会闪一下，闪的那下不算。
     const title = Date.now() - started >= settleMs ? titleOf(child.pid) : ""
-    if (title && /Intern InkStone|端砚/i.test(title) && !/用户认证|登录/i.test(title)) {
+    if (title && /用户认证|登录/i.test(title)) {
+      sawLogin = true
+      hits = 0
+    } else if (sawLogin && title && /Intern InkStone|端砚/i.test(title) && !/用户认证|登录/i.test(title)) {
+      // 连续两次才认，躲开标题闪一下；没见过认证页则上面不会进这里。
       hits += 1
       if (hits >= 2) return "console"
     } else {
@@ -358,12 +364,14 @@ export async function signInWithBrowser({ browserPath, keepSignIn = true, timeou
               timeoutMs,
               signal,
               log,
-              // #840/#847: off Windows the profile's cookie store is the
-              // completion signal — a row newer than this launch, unexpired,
-              // on the console's domain. The window closes itself, no Cmd+Q
-              // needed (Chrome writes cookies to disk on its own ~30s timer).
-              // loginWait.cookieProbe is the test injection point; production
-              // always uses the real sqlite probe with the launch baseline.
+              // #840/#847/#2674: the profile's cookie store is a completion
+              // signal on every platform, including Windows. The home page's
+              // title is already the console name, so a title alone is not
+              // enough there; a row newer than this launch, unexpired, on
+              // the console's domain closes the window (Chrome/Edge write
+              // cookies on their own ~30s timer). loginWait.cookieProbe is
+              // the test injection point; production always uses the real
+              // sqlite probe with the launch baseline.
               profile: dir,
               cookieProbe: loginWait?.cookieProbe ?? ((probeProfile) =>
                 profileHasNewCookie(probeProfile, "uaa-token", baseline, consoleDomain)),

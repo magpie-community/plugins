@@ -101,6 +101,9 @@ test("headless renewal gets its own argv and the profile is per platform", () =>
   expect(profileDir({ HOME: "/home/u" }, "linux").endsWith(join("magpie", "inkstone-browser"))).toBe(true)
 })
 
+// The stand-in is another bun process. On Windows that spawn can take longer
+// than the runner's 5s default, which kills the child mid-wait and looks like
+// a wrong result. The wait itself is a few hundred milliseconds.
 test('off Windows the login wait ends on process exit, never on a title', async () => {
   const { spawn } = await import('node:child_process')
   // a child that stays alive in a non-Windows run must never be treated as
@@ -115,13 +118,14 @@ test('off Windows the login wait ends on process exit, never on a title', async 
   } finally {
     try { child.kill() } catch {}
   }
-})
+}, 20_000)
 
-test('the window title is read on Windows only, even when it already shows the console (#824)', async () => {
+test('the window title is read on Windows only, and the home title alone is not a finished login (#824, #2674)', async () => {
   const { spawn } = await import('node:child_process')
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore' })
   try {
-    // a title that would end the wait at once, if anything read it
+    // the login URL's document title is already the console name. Reading
+    // that used to return 'console' on the second hit and close the window.
     let reads = 0
     const titleOf = () => {
       reads += 1
@@ -132,16 +136,40 @@ test('the window title is read on Windows only, even when it already shows the c
       expect(await waitForConsoleWindow(child, { platform, titleOf, settleMs: 0, timeoutMs: 200, pollMs: 20 })).toBe('timeout')
       expect(reads).toBe(0)
     }
-    // the same title does end it on Windows, so the check above is not empty
-    // — on the second hit exactly (a build that counts three reads the
-    // window a third time before it answers, and fails here)
     reads = 0
-    expect(await waitForConsoleWindow(child, { platform: 'win32', titleOf, settleMs: 0, timeoutMs: 2000, pollMs: 20 })).toBe('console')
-    expect(reads).toBe(2)
+    expect(await waitForConsoleWindow(child, { platform: 'win32', titleOf, settleMs: 0, timeoutMs: 200, pollMs: 20 })).toBe('timeout')
+    expect(reads).toBeGreaterThan(0)
   } finally {
     try { child.kill() } catch {}
   }
-})
+}, 20_000)
+
+test('on Windows the console title finishes the wait only after a login title (#2674)', async () => {
+  const { spawn } = await import('node:child_process')
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore' })
+  try {
+    // two home titles first: the old rule returned 'console' on that second
+    // hit and never waited for 登录. Then the auth title, then the console
+    // title twice. One console read after login is not enough (a flicker).
+    const script = [
+      '书生·端砚 Intern InkStone',
+      '书生·端砚 Intern InkStone',
+      '上海人工智能实验室-用户认证体系',
+      '书生·端砚 Intern InkStone',
+      '书生·端砚 Intern InkStone',
+    ]
+    let reads = 0
+    const titleOf = () => {
+      const title = script[Math.min(reads, script.length - 1)]
+      reads += 1
+      return title
+    }
+    expect(await waitForConsoleWindow(child, { platform: 'win32', titleOf, settleMs: 0, timeoutMs: 2000, pollMs: 20 })).toBe('console')
+    expect(reads).toBe(5)
+  } finally {
+    try { child.kill() } catch {}
+  }
+}, 20_000)
 
 
 test("the one-off profile sits beside the renewal profile, and neither is created by merely asking for a one-off", () => {

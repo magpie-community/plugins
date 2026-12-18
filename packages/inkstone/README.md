@@ -27,7 +27,7 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 
 | 方式 | 做什么 | 产出 |
 |---|---|---|
-| **浏览器登录（推荐）** | **先选浏览器**：装了两个及以上浏览器时会先问用哪个（Edge、Chrome、Chromium、Brave，Edge 优先）；窗口在**每次新建的一次性干净 profile**里打开（不带任何已登录账号的凭据，登录谁就是谁），你在里面登录（密码 / 短信 / 扫码），登录完成后自动创建 `ink-*` API Key。**所有平台插件都自己判断登录完成并自动关窗**（Windows 读窗口标题；macOS / Linux 轮询 profile 的 cookie 存储，看到控制台会话就关窗——浏览器约每 30 秒才把 cookie 写盘，所以通常在登录完成后**半分钟内**关窗，不必手动关闭，开着也行）。登录完成后这份新 profile 接管静默续期 | 额度 + 模型 |
+| **浏览器登录（推荐）** | **先选浏览器**：装了两个及以上浏览器时会先问用哪个（Edge、Chrome、Chromium、Brave，Edge 优先）；窗口在**每次新建的一次性干净 profile**里打开（不带任何已登录账号的凭据，登录谁就是谁），你在里面登录（密码 / 短信 / 扫码），登录完成后自动创建 `ink-*` API Key。**所有平台插件都自己判断登录完成并自动关窗**（轮询 profile 的 cookie 存储，看到新的 uaa-token 就关窗；Windows 上窗口标题只有在见过登录页之后才算完成——登录首页自己的标题就是控制台名。浏览器约每 30 秒才把 cookie 写盘，所以通常在登录完成后**半分钟内**关窗，不必手动关闭，开着也行）。登录完成后这份新 profile 接管静默续期 | 额度 + 模型 |
 | **浏览器登录 + 复用已有 Key** | 同上，但开窗前会先问一句要不要粘贴现有 Key（留空则新建） | 额度 + 模型 |
 | **仅 API Key** | 只粘贴 Key；`GET /v1/models` 探活 | 只有模型 |
 | **API Key + 控制台 token** | 粘贴 Key，再粘贴 `uaa-token=…` 那一项（DevTools → Application → Cookies，复制整条 `uaa-token=…` 即可，插件只取值）。**没有静默续期**：粘贴的 token 没有浏览器 SSO 会话，到期后重登或再粘 | 额度 + 模型 |
@@ -211,9 +211,11 @@ Unofficial. One console sign-in gives both the ink credits (balance, 5-hour and
 Four sign-in methods produce the same `intern-inkstone` account: a **browser
 sign-in that asks which installed browser to open when two or more of Edge,
 Chrome, Chromium and Brave are present** (one click opens the plugin's own browser profile; the plugin
-watches for the console session — the window title on Windows, the profile's
-cookie store elsewhere, where that browser flushes cookies on a timer, so the window
-closes within about half a minute — and closes it itself, then creates an `ink-*``
+watches for the console session in the profile's cookie store on every
+platform — Windows also accepts the window title, but only after a login page
+has been seen, since the home page's title is already the console name — and
+closes the window itself once that session lands. The browser flushes cookies
+on a timer, so this is usually within about half a minute. The plugin then creates an `ink-*`
 API key), the same browser sign-in with an
 optional pasted key to reuse, API key only (models, no credit card), and API key
 + console token (pasted `uaa-token=…`, models and card). The sign-in window

@@ -3,9 +3,9 @@
 import "./nonet.mjs"
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { afterEach, expect, test } from "bun:test"
-import { chromiumMicros, cookieBaseline, hostMatches, profileHasNewCookie } from "./lib/cookieProbe.mjs"
+import { chromiumMicros, cookieBaseline, cookieRows, hostMatches, profileHasNewCookie } from "./lib/cookieProbe.mjs"
 import { waitForConsoleWindow } from "./lib/browser.mjs"
 
 let dir = ""
@@ -18,12 +18,18 @@ afterEach(() => {
   }
 })
 
-/** 一个真的 sqlite 库：<profile>/Default/Cookies，行由 rows 给出。 */
-function fakeProfileWith(rows) {
+/** 一个真的 sqlite 库。默认 <profile>/Default/Cookies；Edge 在 Default/Network/Cookies。 */
+function fakeProfileWith(rows, rel = ["Default", "Cookies"]) {
   dir = mkdtempSync(join(tmpdir(), "inkstone-probe-profile-"))
-  mkdirSync(join(dir, "Default"), { recursive: true })
+  writeCookieDb(dir, rel, rows)
+  return dir
+}
+
+function writeCookieDb(profile, rel, rows) {
+  const dbPath = join(profile, ...rel)
+  mkdirSync(dirname(dbPath), { recursive: true })
   const { Database } = require("bun:sqlite")
-  const db = new Database(join(dir, "Default", "Cookies"))
+  const db = new Database(dbPath)
   db.query("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, creation_utc INTEGER, last_update_utc INTEGER, expires_utc INTEGER)").run()
   for (const row of rows) {
     db.query("INSERT INTO cookies (host_key, name, value, creation_utc, last_update_utc, expires_utc) VALUES (?, ?, ?, ?, ?, ?)").run(
@@ -36,7 +42,6 @@ function fakeProfileWith(rows) {
     )
   }
   db.close()
-  return dir
 }
 
 const DOMAIN = "intern-ai.org.cn"
@@ -114,6 +119,7 @@ test("hostMatches takes the console root, its dot form and its subdomains", () =
   expect(hostMatches(".other.test", DOMAIN)).toBe(false)
 })
 
+// Same bun stand-in as the browser tests: give the Windows spawn room past 5s.
 test("off Windows the console title is never read, and a new cookie ends the wait", async () => {
   const { spawn } = await import("node:child_process")
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000)"], { stdio: "ignore" })
@@ -149,7 +155,55 @@ test("off Windows the console title is never read, and a new cookie ends the wai
   } finally {
     try { child.kill() } catch {}
   }
+}, 20_000)
+
+test("Edge's Default/Network/Cookies is preferred, and Network/Cookies is a fallback (#2674)", () => {
+  // Windows Edge writes the live store under Default/Network. When that file
+  // exists it wins over a leftover Default/Cookies; the old single path missed it.
+  const profile = fakeProfileWith([{ name: "uaa-token", host_key: ".intern-ai.org.cn" }])
+  writeCookieDb(profile, ["Default", "Network", "Cookies"], [{ name: "uaa-token", host_key: "edge.intern-ai.org.cn" }])
+  // the query reads host_key, not the encrypted value column
+  expect(cookieRows(profile).map((r) => r.host_key)).toEqual(["edge.intern-ai.org.cn"])
+  expect(profileHasNewCookie(profile, "uaa-token", [], DOMAIN)).toBe(true)
+
+  rmSync(dir, { recursive: true, force: true })
+  dir = mkdtempSync(join(tmpdir(), "inkstone-probe-network-"))
+  writeCookieDb(dir, ["Network", "Cookies"], [{ name: "uaa-token" }])
+  expect(cookieRows(dir).some((r) => r.name === "uaa-token")).toBe(true)
+  expect(profileHasNewCookie(dir, "uaa-token", [], DOMAIN)).toBe(true)
 })
+
+test("on Windows a new uaa-token ends the wait while the home title is showing (#2674)", async () => {
+  const { spawn } = await import("node:child_process")
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000)"], { stdio: "ignore" })
+  try {
+    // the home title alone must not finish this; the cookie does, including
+    // when it lives in Edge's Default/Network/Cookies
+    const profile = fakeProfileWith([{ name: "uaa-token" }], ["Default", "Network", "Cookies"])
+    let titles = 0
+    const logs = []
+    const how = await waitForConsoleWindow(child, {
+      platform: "win32",
+      profile,
+      settleMs: 0,
+      titleOf: () => {
+        titles += 1
+        return "书生·端砚 Intern InkStone"
+      },
+      cookieProbe: (p) => profileHasNewCookie(p, "uaa-token", [], DOMAIN),
+      timeoutMs: 5000,
+      pollMs: 20,
+      log: (...args) => logs.push(args.map(String).join(" ")),
+    })
+    expect(how).toBe("console")
+    // the probe answers on the first poll, before a title is required
+    expect(titles).toBe(0)
+    expect(logs.some((l) => l.includes("cookie store"))).toBe(true)
+    expect(logs.some((l) => l.includes("closing the window"))).toBe(true)
+  } finally {
+    try { child.kill() } catch {}
+  }
+}, 20_000)
 
 test("off Windows with no probe the wait still ends only on exit", async () => {
   const { spawn } = await import("node:child_process")
@@ -163,4 +217,4 @@ test("off Windows with no probe the wait still ends only on exit", async () => {
   } finally {
     try { child.kill() } catch {}
   }
-})
+}, 20_000)
