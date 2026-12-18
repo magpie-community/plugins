@@ -76,6 +76,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [zcode](packages/zcode) | ZCode: Z.ai / BigModel (智谱) GLM Coding Plan, team seats, Start Plan, daily claim of its gift plans | `zcode` |
 | [zed](packages/zed) | Zed (Pro, Pro Trial, Student, Business): Anthropic, OpenAI, Google and xAI models hosted by Zed | `zed` |
 | [zen-free](packages/zen-free) | OpenCode Zen free models with the public credential | `opencode-zen-free` |
+| [zeus-api](packages/zeus-api) | Zeus-API (宙斯, zeusnorun.com) with an API key, per-key model discovery, GPT Responses, Claude Messages and wallet usage | `zeus-api` |
 
 Decision providers are used through magpie's classifiers and `/v1/systemone`;
 see their package READMEs for client compatibility.
