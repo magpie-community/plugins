@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.33
+
+- Provider API requests now carry `CommandCode-Session-Id`, one per
+  conversation as Command Code requires from December 23, 2026 (#2694).
+  The value comes from the host's conversation id (the `chat.headers` hook,
+  magpie's `x-magpie-session` or OpenCode's session headers), hashed into
+  a UUID, or from one stable UUID per account when the host names none.
+  System One and Go's `/v1/generate` are unchanged.
+
 ## 0.1.31
 
 - Command Code now refuses Go keys sent with a CLI older than 1.96.0

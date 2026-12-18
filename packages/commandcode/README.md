@@ -31,7 +31,14 @@ on the request's answer). A clean usage read takes the mark off.
 
 - **Every plan but Go** uses the Provider API at
   `https://api.commandcode.ai/provider/v1`. Every request carries the key
-  as both `Authorization: Bearer` and `x-api-key`.
+  as both `Authorization: Bearer` and `x-api-key`, and its
+  `CommandCode-Session-Id`: one per conversation, made from the host's
+  session id (the `chat.headers` hook, magpie's `x-magpie-session` or
+  OpenCode's session headers), or one stable UUID per account when the
+  host names none. Command Code requires it on Provider API message
+  requests from 2026-12-23
+  ([docs](https://commandcode.ai/docs/provider#session-id)); System One
+  and Go's `/v1/generate` don't need one.
   - Claude models speak Anthropic's Messages API.
   - The other models speak chat completions.
 - **Go** has no Provider API access. Its key is only accepted where the CLI

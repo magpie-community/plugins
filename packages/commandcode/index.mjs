@@ -21,7 +21,7 @@
 // as for the CLI.
 import { breakRefLoops } from "./ref-loops.mjs"
 import { createServer, STATUS_CODES } from "node:http"
-import { randomBytes, randomUUID } from "node:crypto"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
@@ -1020,6 +1020,62 @@ function workPlace(h) {
   return place
 }
 
+// Command Code's Provider API requires a session id on every message
+// request (commandcode.ai/docs/provider#session-id): one value per
+// conversation, reused on each of its turns, any printable ASCII up to 256
+// characters. The host names the conversation in the chat.headers hook or on
+// the request (magpie's x-magpie-session, OpenCode's x-opencode-session /
+// x-session-id); sessionIdOf hashes that name into a UUID, so the same
+// conversation keeps one valid id without the agent's own id leaving as it
+// came. Without a host session, each account keeps a UUID of its own.
+const SESSION_HEADER = "CommandCode-Session-Id"
+const HOST_SESSION_HEADERS = [
+  "x-magpie-session",
+  "x-magpie-conversation",
+  "x-opencode-session-id",
+  "x-opencode-session",
+  "x-claude-code-session-id",
+  "x-deepseek-harness-session-id",
+  "x-session-affinity",
+  "x-session-id",
+  "session-id",
+  "session_id",
+  "agent-session-id",
+  "x-conversation-id",
+]
+const SESSION_PLAIN = /^[\x20-\x7e]{1,256}$/
+
+// sessionIdOf is a UUID made from a conversation's name: the same for the
+// same name, and no input string as it came.
+function sessionIdOf(value) {
+  const s = typeof value === "string" ? value.trim() : ""
+  if (!s) return ""
+  const h = createHash("sha256").update("commandcode-session\0" + s).digest("hex")
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${((parseInt(h[16], 16) & 3) | 8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`
+}
+
+// sessionFor is the CommandCode-Session-Id a Provider API request goes
+// with: one already set by chat.headers (or the caller), else one made from
+// the host's session header, else this account's own UUID. Host-internal
+// session headers are consumed here and never go upstream.
+const sessionIds = new Map()
+function sessionFor(headers, auth, key) {
+  const own = headers.get(SESSION_HEADER)
+  let id = own && SESSION_PLAIN.test(own) ? own : ""
+  if (!id) {
+    for (const name of HOST_SESSION_HEADERS) {
+      id = sessionIdOf(headers.get(name))
+      if (id) break
+    }
+  }
+  headers.delete("x-magpie-session")
+  headers.delete("x-magpie-conversation")
+  if (id) return id
+  const who = auth?.metadata?.userId || auth?.metadata?.email || key
+  if (!sessionIds.has(who)) sessionIds.set(who, randomUUID())
+  return sessionIds.get(who)
+}
+
 // googleSchema is a tool's parameters as Command Code's gateway takes them
 // for a Google model. It converts the schema for Google (Vertex) and
 // refuses a $ref to anything but a direct child of the root's $defs or
@@ -1762,7 +1818,7 @@ async function billingLineGone(input, init = {}) {
 
 // ---- the plugin ---------------------------------------------------------------
 
-export const _internal = { googleSchema, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH }
+export const _internal = { googleSchema, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH, sessionIdOf, sessionFor, sessionIds, SESSION_HEADER }
 
 export async function CommandCodePlugin({ client, magpie } = {}) {
   // isGo keeps a key as Go's, for its models and endpoint: in the
@@ -1777,6 +1833,14 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
     } catch {}
   }
   return {
+    // the provider API's session id for a conversation, which the host
+    // gives the loader through this header on each chat request
+    "chat.headers": async (input, output) => {
+      const provider = input?.model?.providerID ?? input?.provider?.info?.id
+      if (provider !== ID || !output?.headers) return
+      const id = sessionIdOf(input?.sessionID)
+      if (id) output.headers[SESSION_HEADER] = id
+    },
     auth: {
       provider: ID,
       async loader(getAuth) {
@@ -1827,6 +1891,10 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
               stripped = chat !== sent
               if ((await planNow(key, saved)) === "Go") return told(key, await generate(key, chat, init.signal, place, zdr))
             }
+            // every Provider API request carries one session id for its
+            // conversation (sessionFor); System One returned above and Go's
+            // /v1/generate carries its own CLI session header
+            headers.set(SESSION_HEADER, sessionFor(headers, auth, key))
             // the Provider API's answer goes on as it came, the account
             // kept, unless it is a 401 for a key whoami refuses (told)
             const method = init.method ?? (input instanceof Request ? input.method : "POST")
