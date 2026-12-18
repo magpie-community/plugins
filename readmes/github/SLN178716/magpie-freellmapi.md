@@ -56,7 +56,8 @@ magpie plugin autoupdate magpie-freellmapi on
 也可以从本地目录安装（适合开发调试）：
 
 ```bash
-magpie plugin add "D:\WorkSpace\Project\OLD\mini-g\magpie-freellmapi"
+# 先克隆本仓库，然后在仓库所在目录执行
+magpie plugin add ./magpie-freellmapi
 ```
 
 登录后重启/刷新 Magpie，FreeLLMAPI 的模型会按类型出现在模型选择器里。

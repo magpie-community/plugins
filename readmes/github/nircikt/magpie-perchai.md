@@ -68,7 +68,7 @@ magpie provider on perchai
   "clientSurface": "cli",
   "manualMonthlyPt": 75000,
   "idleMs": 90000,
-  "maxConcurrency": 4,
+  "maxConcurrency": 1,
   "autoRelogin": false,
   "catalogTtlMs": 600000,
   "extraHeaders": { "x-custom": "value" },
@@ -83,7 +83,7 @@ magpie provider on perchai
 | `lane` / `clientSurface` | `chat` / `cli` | Perch 请求标记 |
 | `manualMonthlyPt` | 不设 | 手工月额度上限（站点不报上限时用来算百分比） |
 | `idleMs` | 90000 | 流式空闲看门狗；首字节后无数据即视为超时 |
-| `maxConcurrency` | 4 | 每账号并发（宿主允许 1–1000） |
+| `maxConcurrency` | 1 | 每账号并发（宿主允许 1–1000；上游稳定后可调大） |
 | `autoRelogin` | false | 开启后从本机浏览器/客户端自动重新导入会话（无公开 refresh 端点，只能这样续） |
 | `catalogTtlMs` | 600000 | 动态目录成功缓存时长 |
 | `extraHeaders` / `extraBody` | 空 | 追加请求头 / model-call body |
@@ -107,9 +107,21 @@ node --check index.mjs
 node scripts/check.mjs                                  # 自检门：manifest / 契约形状 / 编码纪律
 node --test unit.test.mjs protocol.test.mjs integration.test.mjs login.test.mjs selfcheck.test.mjs
 node --test browser-login.e2e.test.mjs                  # 真实浏览器（会短暂开一个隔离窗口）
+node scripts/verify-release.mjs --offline .             # 离线发布门：入口/钩子/工具形状
 ```
 
-当前结果：**44 项单元/契约 + 2 项 e2e 全绿，`check` 652 项断言 0 fail**。
+当前结果：**62 项单元/契约测试 + 2 项 e2e 全绿，`check` 652 项断言 0 fail，离线发布门全过**。
+
+## 0.2.1 修复与边界
+
+- 传输层：`loader.fetch` 最外层兜底；连接重置→502、取消→499；非流式成功正文限额 32 MiB，长回答不再截断。
+- 协议层：SSE 按 content-type + 正文首行双判；`event:` 名参与类型归一；`stream` 缺省按非流式；reasoning-only 不算空答案。
+- 额度：滚动窗口支持 `*Usd` / `*Pt` 与直接百分比；缺侧省略，不编造 0。
+- 模型/目录：动态目录优先于静态表且贯通请求层（optionId 漂移直接生效）；`api.url` 跟随 `baseUrl`；目录读取限 4 MiB、显式 key 防串名、异常小 context 不覆盖。
+- 额度：统一 clamp 0–100、按完整度择优、不猜 USD→PT 汇率、秒级 reset 转毫秒。
+- 缓存：账号/目录缓存按实例隔离，键含鉴权模式 + SHA-256，单飞不互相清任务。
+
+未验证项（无账号，需要真实抓包）：`stream_restart` 的真实重发语义、工具调用完整闭环、`auto` 档工具位、逐模型 `context`/`reasoning` 实测。详见 [KNOWN_ISSUES.md](KNOWN_ISSUES.md)。
 
 ### 自检记录
 

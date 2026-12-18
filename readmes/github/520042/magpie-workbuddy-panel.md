@@ -99,7 +99,7 @@ daemon 写回执与快照（幂等：同一 `id` 只执行一次）。
 ## 开发
 
 ```sh
-node --test test/*.test.mjs     # 54 项单测/集成测试（纯函数 + 插件钩子 + daemon + P4 单写者 + sameAccount/freewindow）
+node --test test/*.test.mjs     # 59 项单测/集成测试（纯函数 + 插件钩子 + daemon + P4 单写者 + sameAccount/freewindow + 401）
 node --check index.mjs          # 语法检查
 ```
 
