@@ -806,6 +806,17 @@
       "en": "Unofficial Tencent CloudBase provider. Deploy your own aiProxy cloud function and sign in with that environment's server-side API Key (an environment-admin credential stored locally by Magpie) to use Hunyuan/DeepSeek chat. Depending on the deployed aiProxy version and plugin options, image input, image generation and per-model thinking levels are available. Requests go through your own CloudBase environment; availability, quota and billing follow Tencent CloudBase rules, and third-party calls may not be eligible for growth-plan gift quota.",
       "zh": "非官方腾讯云开发 CloudBase 供应商。部署自己的 aiProxy 云函数，并用该环境的服务端 API Key 登录（该 Key 拥有环境管理权限，由 Magpie 本地保存），使用混元/DeepSeek 聊天；图片输入、生图和分模型思考档位取决于已部署的 aiProxy 版本和插件选项。请求经过你自己的 CloudBase 环境；模型可用性、额度和计费以腾讯云开发规则为准，第三方调用可能不抵扣成长计划赠送额度。"
     }
+  },
+  {
+    "package": "magpie-flow-image",
+    "name": "Google Flow Image",
+    "icon": "https://raw.githubusercontent.com/rwjxrj/magpie-flow-image/d21fa53b3e1f86492908a8eada9c103b649ae6e5/icon.png",
+    "providers": ["flow-image"],
+    "community": true,
+    "summary": {
+      "en": "Unofficial Google Flow (flow.google.com) image generation provider via an isolated local Chrome profile (CDP 9334): serves /v1/images/generations and /v1/images/edits (up to 3 reference images) with live discovery of Nano Banana models, 14 aspect ratios, 1k/2k resolution, Thinking level (Low/Medium/High), max_credits guard, and Flow credit balance. Visible Chrome opens only for sign-in; normal generation runs silently in --headless=new with 10-minute idle auto-close and cached models/quota when asleep. Personal use only; account risk is your own.",
+      "zh": "非官方 Google Flow（flow.google.com）生图供应商插件：通过独立本地 Chrome 配置（CDP 9334）提供 /v1/images/generations 与 /v1/images/edits（最多 3 张参考图），实时发现 Nano Banana 模型、14 种比例、1k/2k 分辨率、思考深度（Low/Medium/High）、max_credits 额度拦截与积分余额查询。仅首次登录弹窗，平时以 --headless=new 静默后台运行且 10 分钟空闲自动关闭，休眠时模型与额度命中本地缓存不唤醒浏览器。仅供个人自用，账号风险自负。"
+    }
   }
 
 ]
