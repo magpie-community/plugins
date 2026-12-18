@@ -13355,6 +13355,25 @@ function withPlan(result) {
   return plan && result && !result.plan ? { ...result, plan } : result
 }
 
+// paidPools is a reading that names a pool a free plan does not have.
+// agy usage names no plan; Claude & GPT is the pool that shows up when an
+// account moves to Pro or Ultra (plugins#2664).
+function paidPools(result) {
+  if (!result || result.notRead || typeof result.error === "string" || !Array.isArray(result.windows)) return false
+  return result.windows.some(w => typeof w?.pool === "string" && /^claude\s*&\s*gpt$/i.test(w.pool))
+}
+
+// starterTier is a tier saved for the account that is still the free or
+// starter plan, not one TIER_PLANS already calls paid. free-tier (and
+// legacy-tier, the same plan on the Antigravity route) and a name that
+// says Starter or Free ("Antigravity Starter Quota") are that plan.
+function starterTier(tier, name) {
+  if (!tier || Object.hasOwn(TIER_PLANS, tier)) return false
+  if (/(?:^|-)(?:free|legacy|starter)(?:-tier)?$/i.test(tier)) return true
+  const given = tierNameOf(name) ?? ""
+  return /\b(?:starter|free)\b/i.test(given)
+}
+
 // servedIneligible words a usage read's eligibility refusal again for an
 // account agy acp named a tier for (its chats are served): magpie reads
 // its quota only through agy's usage command, never agy acp or agy's TUI
@@ -13419,7 +13438,17 @@ function readUsageOf(home, email = "", printOnly = false, asked = false, renew =
     // windows map its own models even when usage runs before models().
     const agy = findAgy()
     if (agy) useAgyPath(agy)
-    const result = withServedNote(withPlan(await read({ printOnly, asked, renew, usageCmdOnly })))
+    // agy usage names no plan, so the badge is the tier models.json kept.
+    // A quota refresh does not start agy acp (plugins#1824), and an upgrade
+    // to Pro then shows Claude & GPT while the badge stays on the free tier
+    // ("Antigravity Starter Quota", plugins#2664). A refresh the user asked
+    // for asks agy acp once when those disagree. magpie's ten-minute poll
+    // does not, and a tier already paid is not asked.
+    const readResult = await read({ printOnly, asked, renew, usageCmdOnly })
+    if (asked && !usageCmdOnly && agy && starterTier(ms().acpTier, ms().acpTierName) && paidPools(readResult)) {
+      await askOfferOnce(agy)
+    }
+    const result = withServedNote(withPlan(readResult))
     if (email && !result.error && !result.notRead && toldNotHeld.delete(email.toLowerCase()) && result.signIn === "kept") {
       return { ...result, signIn: "renewed" }
     }
