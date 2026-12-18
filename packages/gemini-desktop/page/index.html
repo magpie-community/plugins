@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gemini Desktop Tools</title>
+<script src="_magpie/bridge.js"></script>
+<style>
+  :root {
+    --bg: #fbf8f1;
+    --card: #ffffff;
+    --soft: #f3ede0;
+    --ink: #111827;
+    --muted: #4b5563;
+    --border: #111827;
+    --accent: #0284c7;
+    --ok: #059669;
+    --hi: #fde047;
+    --code-bg: #111827;
+    --code-fg: #f8fafc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c;
+      --card: #1c2128;
+      --soft: #252c35;
+      --ink: #f3f4f6;
+      --muted: #9ca3af;
+      --border: #3b434f;
+      --accent: #38bdf8;
+      --ok: #34d399;
+      --hi: #facc15;
+      --code-bg: #0b0e14;
+      --code-fg: #e2e8f0;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 22px;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+    line-height: 1.6;
+  }
+  .wrap { max-width: 960px; margin: 0 auto; display: grid; gap: 18px; }
+  .hero {
+    background: var(--card);
+    border: 2px solid var(--border);
+    border-radius: 18px;
+    padding: 22px 24px;
+    box-shadow: 4px 4px 0 var(--border);
+  }
+  .hero-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand img { width: 48px; height: 48px; border-radius: 12px; flex-shrink: 0; }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  .pill {
+    font-size: 12px;
+    font-weight: 700;
+    padding: 4px 11px;
+    border-radius: 999px;
+    border: 1.5px solid var(--border);
+    background: var(--soft);
+  }
+  .pill.ok { background: rgba(16,185,129,0.14); border-color: var(--ok); color: var(--ok); }
+  .pill.hi { background: var(--hi); color: #111827; border-color: #111827; }
+  h1 { margin: 0; font-size: 22px; }
+  .sub { margin: 6px 0 0; color: var(--muted); font-size: 14.5px; }
+  .btn-group { display: flex; flex-wrap: wrap; gap: 8px; }
+  .action-btn, .lang-btn {
+    min-height: 40px;
+    padding: 6px 14px;
+    border-radius: 10px;
+    border: 2px solid var(--border);
+    background: var(--hi);
+    color: #111827;
+    font-weight: 700;
+    cursor: pointer;
+    font-size: 13.5px;
+  }
+  .lang-btn { background: var(--card); color: var(--ink); }
+  .action-btn:hover { transform: translate(-1px, -1px); box-shadow: 2px 2px 0 var(--border); }
+  .card {
+    background: var(--card);
+    border: 2px solid var(--border);
+    border-radius: 16px;
+    padding: 20px;
+    box-shadow: 3px 3px 0 var(--border);
+  }
+  .card h2 { margin: 0 0 12px; font-size: 17px; }
+  .examples-grid { display: grid; gap: 10px; }
+  .example-row {
+    background: var(--soft);
+    border: 1.5px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .ex-title { font-weight: 700; font-size: 14px; margin-bottom: 4px; }
+  .ex-speech { font-size: 13.5px; color: var(--ink); }
+  .ex-slash { font-size: 12.5px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; margin-top: 2px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+  .tool-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; font-size: 13.5px; }
+  .tool-list code {
+    background: rgba(2,132,199,0.12);
+    color: var(--accent);
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    font-weight: 700;
+  }
+  .cmd-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--code-bg);
+    color: var(--code-fg);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+  }
+  .cmd-row:last-child { margin-bottom: 0; }
+  .copy-btn {
+    min-height: 38px;
+    min-width: 78px;
+    border: 1.5px solid var(--border);
+    background: var(--card);
+    color: var(--ink);
+    border-radius: 8px;
+    font-weight: 700;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .cmd-row .copy-btn {
+    border-color: var(--accent);
+    background: rgba(56,189,248,0.16);
+    color: #fff;
+  }
+  .copy-btn:hover { background: var(--accent); color: #0f172a; }
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.56);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    z-index: 50;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-box {
+    max-width: 640px;
+    width: 100%;
+    background: var(--card);
+    border: 2.5px solid var(--border);
+    border-radius: 18px;
+    padding: 22px;
+    box-shadow: 6px 6px 0 var(--border);
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="hero">
+    <div class="hero-top">
+      <div class="brand">
+        <img src="icon.svg" alt="Gemini Desktop Tools icon">
+        <div>
+          <h1 data-zh="Gemini 桌面算力工具（Magpie MCP · 零反代）" data-en="Gemini Desktop Tools (Magpie MCP · Zero Proxy)">Gemini 桌面算力工具（Magpie MCP · 零反代）</h1>
+          <div style="font-size:12.5px; color: var(--muted);" data-zh="直接驱动本机官方 Gemini.app / Gemini.exe · 自动分流 · 冒烟自检 · GitHub 自迭代" data-en="Drives official Gemini.app / Gemini.exe locally · Auto-routing · Smoke test · Self-upgrade">直接驱动本机官方 Gemini.app / Gemini.exe · 自动分流 · 冒烟自检 · GitHub 自迭代</div>
+        </div>
+      </div>
+      <div class="btn-group">
+        <button type="button" class="action-btn" id="openGuideBtn" data-zh="忘了怎么用？点我看 5 条示例" data-en="Quick Guide (5 Examples)">忘了怎么用？点我看 5 条示例</button>
+        <button type="button" class="lang-btn" id="langBtn">EN / 中文</button>
+      </div>
+    </div>
+    <div class="badges">
+      <span class="pill ok" data-zh="✓ 零反代 · 零 Cookie · 零本地端口（Reads Nothing）" data-en="✓ Zero Proxy · Zero Cookies · Zero Ports (Reads Nothing)">✓ 零反代 · 零 Cookie · 零本地端口（Reads Nothing）</span>
+      <span class="pill hi" data-zh="Claude · DSH · Codex · Cursor · OpenCode · Antigravity 一键接线" data-en="Claude · DSH · Codex · Cursor · OpenCode · Antigravity 1-Click Wire">Claude · DSH · Codex · Cursor · OpenCode · Antigravity 一键接线</span>
+      <span class="pill" data-zh="Mac AXUIElement + Windows UIAutomation（0 Python）" data-en="Mac AXUIElement + Windows UIAutomation (Zero Python)">Mac AXUIElement + Windows UIAutomation（0 Python）</span>
+    </div>
+    <p class="sub" data-zh="把生图（Nano Banana 2K）、配乐/配音（Lyria 3.5 / TTS）、16:9 动效 MP4/GIF、Google 实时搜索、YouTube 总结与 4 槽重活外包给独立额度，自带 10 万文件防卡死清理与自愈探针。" data-en="Offload Nano Banana 2K images, Lyria 3.5 music/TTS, 16:9 motion MP4/GIF, Google live search, YouTube summary, and 4-slot async coding/audits to your separate Gemini App quota with automatic 100k-file cache guard.">把生图（Nano Banana 2K）、配乐/配音（Lyria 3.5 / TTS）、16:9 动效 MP4/GIF、Google 实时搜索、YouTube 总结与 4 槽重活外包给独立额度，自带 10 万文件防卡死清理与自愈探针。</p>
+  </section>
+
+  <section class="card">
+    <h2 data-zh="怎么用？直接复制这 5 句去 Claude / DSH / Codex / Cursor / Antigravity 里口喷或打 /ga" data-en="How to Use: 5 Copy-Paste Natural Speech & /ga Examples">怎么用？直接复制这 5 句去 Claude / DSH / Codex / Cursor / Antigravity 里口喷或打 /ga</h2>
+    <div class="examples-grid">
+      <div class="example-row">
+        <div>
+          <div class="ex-title" data-zh="1. 🎨 画 2K 封面图 / 架构图（Nano Banana）" data-en="1. 🎨 Generate 2K Image / Cover (Nano Banana)">1. 🎨 画 2K 封面图 / 架构图（Nano Banana）</div>
+          <div class="ex-speech" data-zh="帮我画一张 2K 暖纸贴纸风封面图保存到 ./cover.png" data-en="Draw a 2K warm paper-sticker cover image and save it to ./cover.png">帮我画一张 2K 暖纸贴纸风封面图保存到 ./cover.png</div>
+          <div class="ex-slash">/ga 画一张 2K 暖纸贴纸风封面图保存到 ./cover.png</div>
+        </div>
+        <button type="button" class="copy-btn" data-copy="/ga 画一张 2K 暖纸贴纸风封面图保存到 ./cover.png">复制</button>
+      </div>
+      <div class="example-row">
+        <div>
+          <div class="ex-title" data-zh="2. 🎬 做 16:9 动效 GIF / MP4 & 原创 BGM（Lyria 3.5 + ffmpeg）" data-en="2. 🎬 Animated 16:9 GIF / MP4 & Lyria 3.5 BGM">2. 🎬 做 16:9 动效 GIF / MP4 & 原创 BGM（Lyria 3.5 + ffmpeg）</div>
+          <div class="ex-speech" data-zh="帮我做一个 16:9 的产品演示 GIF 动图，配一段赛博摇滚 BGM" data-en="Create a 16:9 animated GIF showcase with custom indie-rock BGM">帮我做一个 16:9 的产品演示 GIF 动图，配一段赛博摇滚 BGM</div>
+          <div class="ex-slash">/ga 做一个 16:9 产品演示 GIF 动图，配一段轻快 Lo-Fi BGM</div>
+        </div>
+        <button type="button" class="copy-btn" data-copy="/ga 做一个 16:9 产品演示 GIF 动图，配一段轻快 Lo-Fi BGM">复制</button>
+      </div>
+      <div class="example-row">
+        <div>
+          <div class="ex-title" data-zh="3. 🔍 Google 实时搜索 & YouTube 视频总结（默认关·防注入）" data-en="3. 🔍 Google Live Search & Opt-in YouTube Summary">3. 🔍 Google 实时搜索 & YouTube 视频总结（默认关·防注入）</div>
+          <div class="ex-speech" data-zh="用 Google 搜索最新 Node.js 24 发布特性并附官网来源" data-en="Search Google for Node.js 24 highlights with official source citations">用 Google 搜索最新 Node.js 24 发布特性并附官网来源</div>
+          <div class="ex-slash">/ga 开启 youtube 开关  →  /ga 总结这个视频 https://youtu.be/...</div>
+        </div>
+        <button type="button" class="copy-btn" data-copy="用 Google 搜索最新 Node.js 24 发布特性并附官网来源">复制</button>
+      </div>
+      <div class="example-row">
+        <div>
+          <div class="ex-title" data-zh="4. ⚡ 4 槽后台异步干重活（审计 / 单测 / 长 PDF，不卡主窗口）" data-en="4. ⚡ 4-Slot Async Repo Audit / Unit Tests / Long PDFs">4. ⚡ 4 槽后台异步干重活（审计 / 单测 / 长 PDF，不卡主窗口）</div>
+          <div class="ex-speech" data-zh="后台异步帮我全仓做一次安全审计并补单元测试，你前台继续改代码" data-en="Run a full repo security audit and add unit tests asynchronously">后台异步帮我全仓做一次安全审计并补单元测试，你前台继续改代码</div>
+          <div class="ex-slash">/ga 后台异步审计整个仓库安全问题（稍后说：/ga 收结果）</div>
+        </div>
+        <button type="button" class="copy-btn" data-copy="/ga 后台异步审计整个仓库安全问题">复制</button>
+      </div>
+      <div class="example-row">
+        <div>
+          <div class="ex-title" data-zh="5. 🛠️ 一键接线 / 5 开关 / 冒烟自检 / GitHub 升级" data-en="5. 🛠️ Auto-Wire · Switches · Smoke Test · Self-Upgrade">5. 🛠️ 一键接线 / 5 开关 / 冒烟自检 / GitHub 升级</div>
+          <div class="ex-speech" data-zh="/ga 一键接线  |  /ga 查看路由开关  |  /ga 冒烟测试  |  /ga 升级" data-en="/ga wire clients | /ga routing switches | /ga smoke | /ga upgrade">/ga 一键接线  |  /ga 查看路由开关  |  /ga 冒烟测试  |  /ga 升级</div>
+          <div class="ex-slash">npx magpie-gemini-desktop smoke --fix --live</div>
+        </div>
+        <button type="button" class="copy-btn" data-copy="/ga 冒烟测试">复制</button>
+      </div>
+    </div>
+  </section>
+
+  <div class="grid">
+    <section class="card">
+      <h2 data-zh="14 个 MCP 工具 & 5 项路由开关" data-en="14 MCP Tools & 5 Routing Switches">14 个 MCP 工具 & 5 项路由开关</h2>
+      <ul class="tool-list">
+        <li><code>auto</code> — <span data-zh="口喷 / /ga 单一总入口：按内容自动分流 + 自愈探针 + 新版提醒" data-en="Smart speech / /ga router + self-heal probe + update notice">口喷 / /ga 单一总入口：按内容自动分流 + 自愈探针 + 新版提醒</span></li>
+        <li><code>guide</code> — <span data-zh="随时查看 / 弹窗重看 5 条常用示例" data-en="Show / pop up the 5 quickstart examples anytime">随时查看 / 弹窗重看 5 条常用示例</span></li>
+        <li><code>smoke</code> — <span data-zh="6 步跨端冒烟测试与一键自愈（含 --live 真机发单）" data-en="6-step smoke test & auto-fix (--live roundtrip supported)">6 步跨端冒烟测试与一键自愈（含 --live 真机发单）</span></li>
+        <li><code>upgrade</code> — <span data-zh="GitHub 自动检查更新 + 一键拉新重编译 + 冒烟验绿" data-en="Check GitHub updates + 1-click pull, rebuild & smoke test">GitHub 自动检查更新 + 一键拉新重编译 + 冒烟验绿</span></li>
+        <li><code>wire</code> — <span data-zh="自动探测 Claude/Codex/Cursor/OpenCode（支持无 Magpie 时自动切 Stdio）" data-en="Auto-wire Claude/Codex/Cursor/OpenCode (HTTP or standalone stdio)">自动探测 Claude/Codex/Cursor/OpenCode（支持无 Magpie 时自动切 Stdio）</span></li>
+        <li><code>config</code> — <span data-zh="5 开关：image(开) · music(开) · video_gif(开) · google_search(开) · youtube(关)" data-en="5 switches: image(on) · music(on) · video_gif(on) · google_search(on) · youtube(off)">5 开关：image(开) · music(开) · video_gif(开) · google_search(开) · youtube(关)</span></li>
+        <li><code>dispatch_async</code> / <code>collect</code> / <code>dispatch</code> — <span data-zh="4 槽异步与同步外包（缺省档位自动推断）" data-en="4-slot async & sync dispatch (auto profile inference)">4 槽异步与同步外包（缺省档位自动推断）</span></li>
+        <li><code>status</code> / <code>stats</code> / <code>heal</code> / <code>doctor</code> / <code>setup</code> — <span data-zh="槽位 · 省流战报 · 10 万文件自愈 · 引导" data-en="Pool · telemetry · 100k heal · diagnostics · setup">槽位 · 省流战报 · 10 万文件自愈 · 引导</span></li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2 data-zh="30 秒快捷命令（点击一键复制）" data-en="30-Second Quick Commands (1-Click Copy)">30 秒快捷命令（点击一键复制）</h2>
+      <div class="cmd-row">
+        <span>npx magpie-gemini-desktop install</span>
+        <button type="button" class="copy-btn" data-copy="npx magpie-gemini-desktop install">复制</button>
+      </div>
+      <div class="cmd-row">
+        <span>npx magpie-gemini-desktop smoke --fix --live</span>
+        <button type="button" class="copy-btn" data-copy="npx magpie-gemini-desktop smoke --fix --live">复制</button>
+      </div>
+      <div class="cmd-row">
+        <span>npx magpie-gemini-desktop guide --popup</span>
+        <button type="button" class="copy-btn" data-copy="npx magpie-gemini-desktop guide --popup">复制</button>
+      </div>
+      <div class="cmd-row">
+        <span>npx magpie-gemini-desktop upgrade</span>
+        <button type="button" class="copy-btn" data-copy="npx magpie-gemini-desktop upgrade">复制</button>
+      </div>
+      <div class="cmd-row">
+        <span>npx magpie-gemini-desktop config --enable youtube</span>
+        <button type="button" class="copy-btn" data-copy="npx magpie-gemini-desktop config --enable youtube">复制</button>
+      </div>
+    </section>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="guideModal" role="dialog" aria-modal="true">
+  <div class="modal-box">
+    <h2 style="margin-top:0;" data-zh="🎉 5 秒上手：直接口喷或打 /ga" data-en="🎉 5-Second Quick Start: Speak or Type /ga">🎉 5 秒上手：直接口喷或打 /ga</h2>
+    <p class="sub" data-zh="首次装完先运行一次「一键接线 + 冒烟测试」，之后在 Claude Code / Claude Desktop / DeepSeek Harness (DSH) / Codex / Cursor / Antigravity 里说人话就能触发：" data-en="Run install/wire once, then use natural language or /ga directly inside Claude Code / Claude Desktop / DeepSeek Harness (DSH) / Codex / Cursor / Antigravity:">首次装完先运行一次「一键接线 + 冒烟测试」，之后在 Claude Code / Claude Desktop / DeepSeek Harness (DSH) / Codex / Cursor / Antigravity 里说人话就能触发：</p>
+    <ul class="tool-list" style="margin: 14px 0;">
+      <li>🎨 <code>/ga 画一张 2K 封面图保存到 ./cover.png</code></li>
+      <li>🎬 <code>/ga 做一个 16:9 产品演示 GIF 动图，配一段 BGM</code></li>
+      <li>🔍 <code>用 Google 搜索最新 Node.js 24 特性并附官方来源</code></li>
+      <li>⚡ <code>后台异步帮我全仓做一次安全审计并补单测</code></li>
+      <li>🛠️ <code>/ga 冒烟测试</code> · <code>/ga 检查更新</code> · <code>/ga 开启 youtube 开关</code></li>
+    </ul>
+    <div style="display:flex; justify-content:flex-end; gap:10px;">
+      <button type="button" class="action-btn" id="closeGuideBtn" data-zh="知道了，关掉提示" data-en="Got it, close">知道了，关掉提示</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  let lang = (navigator.language || "zh").toLowerCase().startsWith("zh") ? "zh" : "en"
+  function applyLang() {
+    document.querySelectorAll("[data-zh]").forEach((el) => {
+      el.textContent = el.getAttribute("data-" + lang)
+    })
+    document.querySelectorAll(".copy-btn").forEach((btn) => {
+      btn.textContent = lang === "zh" ? "复制" : "Copy"
+    })
+  }
+  document.getElementById("langBtn").addEventListener("click", () => {
+    lang = lang === "zh" ? "en" : "zh"
+    applyLang()
+  })
+  document.querySelectorAll(".copy-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const txt = btn.getAttribute("data-copy") || ""
+      try {
+        await navigator.clipboard.writeText(txt)
+        btn.textContent = lang === "zh" ? "✓ 已复制" : "✓ Copied"
+        setTimeout(() => { btn.textContent = lang === "zh" ? "复制" : "Copy" }, 1200)
+      } catch {}
+    })
+  })
+  const modal = document.getElementById("guideModal")
+  document.getElementById("openGuideBtn").addEventListener("click", () => modal.classList.add("open"))
+  document.getElementById("closeGuideBtn").addEventListener("click", () => modal.classList.remove("open"))
+  modal.addEventListener("click", (e) => { if (e.target === modal) modal.classList.remove("open") })
+  applyLang()
+</script>
+</body>
+</html>

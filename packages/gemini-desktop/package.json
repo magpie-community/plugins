@@ -1,0 +1,82 @@
+{
+  "name": "@magpie-community/tools-gemini-desktop",
+  "version": "1.1.0",
+  "description": "Magpie tools plugin delegating heavy coding, research, Nano Banana 2K image gen, Lyria 3.5 music & TTS to your local official Google Gemini Desktop App (macOS AXUIElement + Windows UIAutomation). Zero reverse proxy, zero cookies, zero Chrome CDP.",
+  "type": "module",
+  "main": "./index.mjs",
+  "bin": {
+    "magpie-gemini-desktop": "./bin/magpie-gemini-desktop.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "VERSION",
+    "install.sh",
+    "install.ps1",
+    "lib",
+    "bin",
+    "core",
+    "templates",
+    "page",
+    "README.md",
+    "README.en.md",
+    "LICENSE",
+    "NOTICE.md"
+  ],
+  "scripts": {
+    "test": "bun test gemini-desktop.test.mjs",
+    "install-clients": "node bin/magpie-gemini-desktop.mjs install",
+    "smoke": "node bin/magpie-gemini-desktop.mjs smoke --fix",
+    "guide": "node bin/magpie-gemini-desktop.mjs guide",
+    "upgrade": "node bin/magpie-gemini-desktop.mjs upgrade",
+    "doctor": "node bin/magpie-gemini-desktop.mjs doctor --compile",
+    "stats": "node bin/magpie-gemini-desktop.mjs stats"
+  },
+  "engines": {
+    "node": ">=18",
+    "magpie": ">=0.1.1340"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-tools",
+    "opencode",
+    "opencode-plugin",
+    "mcp",
+    "gemini",
+    "gemini-desktop",
+    "nano-banana",
+    "lyria",
+    "antigravity-turbo"
+  ],
+  "license": "MIT",
+  "author": "Keep_Liu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/gemini-desktop"
+  },
+  "homepage": "https://github.com/keepliu28/magpie-gemini-desktop#readme",
+  "bugs": {
+    "url": "https://github.com/keepliu28/magpie-gemini-desktop/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "magpie": {
+    "name": "Gemini Desktop Tools",
+    "summary": {
+      "en": "Local official Gemini Desktop App task & all-media offload tools (NOT a reverse proxy). Differs from opencode-gemini-web-auth, gemini-mcp-bridge, and gemini-web-mcp: drives Google's native desktop Gemini.app (macOS AXUIElement) and Gemini.exe (Windows 10/11 UIAutomation) in Task Mode with zero cookie extraction, zero Chrome CDP, and zero public tunnels; operates strictly as local MCP tools (kind: tools) with 1-task-1-blank-sheet isolation and retired-5 sidebar auto-cleanup. Shares your signed-in Google Gemini consumer/AI Pro/Ultra account quota with Gemini Web entries (separate from Antigravity, Claude, Codex, and API-key quotas). Lets any Magpie agent offload 4-slot async repo audits, research, Nano Banana 2K images, Lyria 3.5 BGM, native TTS, 16:9/9:16 motion MP4/GIF, Google search, and opt-in YouTube summaries with automatic age-ordered 100k-file cache cleanup.",
+      "zh": "官方 Google Gemini 桌面端本地算力与全媒体外包工具（零反代）。与 gemini-web、gemini-mcp-bridge、gemini-web-mcp 的本质区别：不抽 Cookie、不调私有接口、不走 Chrome CDP 网页端、无需 Cloudflare 公网隧道，而是通过 macOS 原生 AXUIElement 与 Windows 10/11 原生 UIAutomation 驱动本机官方 Gemini.app / Gemini.exe 任务模式（一任务一白纸隔离 + 退役超 5 自动清理最老会话），仅作为本地工具（kind: tools）而非模型反代。与网页版插件共享同一已登录 Google Gemini 个人/AI Pro/Ultra 账号额度（独立于 Antigravity、Claude、Codex 与 API Key 额度）。支持 4 槽异步重活、Nano Banana 2K 生图、Lyria 3.5 配乐/TTS、16:9 & 9:16 动效 MP4/GIF、Google 实时搜索、按需开启的 YouTube 总结与 10 万文件防卡死自动清缓存。"
+    },
+    "page": {
+      "title": "Gemini Desktop Tools",
+      "titles": {
+        "en": "Gemini Desktop Tools",
+        "zh": "Gemini 桌面算力"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg"
+    },
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgZmlsbD0ibm9uZSI+CiAgPHJlY3QgeD0iNCIgeT0iNCIgd2lkdGg9IjU2IiBoZWlnaHQ9IjU2IiByeD0iMTYiIGZpbGw9IiNGQkY4RjEiIHN0cm9rZT0iIzExMTgyNyIgc3Ryb2tlLXdpZHRoPSIzIi8+CiAgPHJlY3QgeD0iMTEiIHk9IjEzIiB3aWR0aD0iNDIiIGhlaWdodD0iMzIiIHJ4PSI5IiBmaWxsPSIjMEYxNzJBIi8+CiAgPHBhdGggZD0iTTMyIDE4QzM0LjIgMjUuMiAzOC44IDI5LjggNDYgMzJDMzguOCAzNC4yIDM0LjIgMzguOCAzMiA0NkMyOS44IDM4LjggMjUuMiAzNC4yIDE4IDMyQzI1LjIgMjkuOCAyOS44IDI1LjIgMzIgMThaIiBmaWxsPSJ1cmwoI21nZEdyYWQpIi8+CiAgPGNpcmNsZSBjeD0iNDQiIGN5PSIyMSIgcj0iMy41IiBmaWxsPSIjMTBCOTgxIi8+CiAgPHBhdGggZD0iTTIyIDQ5SDQyIiBzdHJva2U9IiMxMTE4MjciIHN0cm9rZS13aWR0aD0iMy41IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8cGF0aCBkPSJNMjcgNDVWNDlNMzcgNDVWNDkiIHN0cm9rZT0iIzExMTgyNyIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0ibWdkR3JhZCIgeDE9IjE4IiB5MT0iMTgiIHgyPSI0NiIgeTI9IjQ2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiMzOEJERjgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIwLjU1IiBzdG9wLWNvbG9yPSIjNjM2NkYxIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI0Y1OUUwQiIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+Cjwvc3ZnPgo="
+  }
+}

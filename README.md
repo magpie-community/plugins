@@ -149,6 +149,7 @@ These give tools to every agent magpie connects. magpie serves them on its MCP s
 | [calc](packages/calc) | `eval` exact arithmetic in fractions, `convert` units (data, time, length, mass, angle, temperature), `date` calendar date math across time zones and DST. No network, no key |
 | [modellens](packages/modellens) | `probe` checks a few named models on request (opt-in, off by default, at most 5, serially): one tiny real completion each on magpie's own local gateway, classified healthy/dead/quota_blocked/auth/error with latency |
 | [memorysql](packages/memorysql) | Cross-agent session archive and project handoff with its own local SQLite knowledge base: local agent conversations are archived by default (`capture: false` opts out), chosen sessions can be imported from a local MemorySQL app database, memory injection to chosen agents is off by default, LLM project summaries and memory tidying with undo, 10 memory/session tools and a MemorySQL page; no separate app |
+| [gemini-desktop](packages/gemini-desktop) | Official local Google Gemini Desktop App (`Gemini.app` macOS AXUIElement / `Gemini.exe` Windows UIAutomation) task & all-media offload tools (`kind: "tools"`, NOT a proxy): 14 MCP tools, 4-slot async pool (1-task-1-blank-sheet + retired-5 sidebar cleanup), Nano Banana 2K, Lyria 3.5/TTS, 16:9 & 9:16 MP4/GIF, Google search, opt-in YouTube summaries, 100k-file cache guard and a static guide page |
 
 ```sh
 magpie plugin add @magpie-community/tools-<name>

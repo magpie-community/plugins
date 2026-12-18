@@ -806,6 +806,17 @@
       "en": "Unofficial Tencent CloudBase provider. Deploy your own aiProxy cloud function and sign in with that environment's server-side API Key (an environment-admin credential stored locally by Magpie) to use Hunyuan/DeepSeek chat. Depending on the deployed aiProxy version and plugin options, image input, image generation and per-model thinking levels are available. Requests go through your own CloudBase environment; availability, quota and billing follow Tencent CloudBase rules, and third-party calls may not be eligible for growth-plan gift quota.",
       "zh": "非官方腾讯云开发 CloudBase 供应商。部署自己的 aiProxy 云函数，并用该环境的服务端 API Key 登录（该 Key 拥有环境管理权限，由 Magpie 本地保存），使用混元/DeepSeek 聊天；图片输入、生图和分模型思考档位取决于已部署的 aiProxy 版本和插件选项。请求经过你自己的 CloudBase 环境；模型可用性、额度和计费以腾讯云开发规则为准，第三方调用可能不抵扣成长计划赠送额度。"
     }
+  },
+  {
+    "package": "@magpie-community/tools-gemini-desktop",
+    "name": "Gemini Desktop Tools",
+    "kind": "tools",
+    "icon": "gemini-color",
+    "community": true,
+    "summary": {
+      "en": "Local official Gemini Desktop App task & all-media offload tools (NOT a reverse proxy). Differs from opencode-gemini-web-auth, gemini-mcp-bridge, and gemini-web-mcp: drives Google's native desktop Gemini.app (macOS AXUIElement) and Gemini.exe (Windows 10/11 UIAutomation) in Task Mode with zero cookie extraction, zero Chrome CDP, and zero public tunnels; operates strictly as local MCP tools (kind: tools) with 1-task-1-blank-sheet isolation and retired-5 sidebar auto-cleanup. Shares your signed-in Google Gemini consumer/AI Pro/Ultra account quota with Gemini Web entries (separate from Antigravity, Claude, Codex, and API-key quotas). Lets any Magpie agent offload 4-slot async repo audits, research, Nano Banana 2K images, Lyria 3.5 BGM, native TTS, 16:9/9:16 motion MP4/GIF, Google search, and opt-in YouTube summaries with automatic age-ordered 100k-file cache cleanup.",
+      "zh": "官方 Google Gemini 桌面端本地算力与全媒体外包工具（零反代）。与 gemini-web、gemini-mcp-bridge、gemini-web-mcp 的本质区别：不抽 Cookie、不调私有接口、不走 Chrome CDP 网页端、无需 Cloudflare 公网隧道，而是通过 macOS 原生 AXUIElement 与 Windows 10/11 原生 UIAutomation 驱动本机官方 Gemini.app / Gemini.exe 任务模式（一任务一白纸隔离 + 退役超 5 自动清理最老会话），仅作为本地工具（kind: tools）而非模型反代。与网页版插件共享同一已登录 Google Gemini 个人/AI Pro/Ultra 账号额度（独立于 Antigravity、Claude、Codex 与 API Key 额度）。支持 4 槽异步重活、Nano Banana 2K 生图、Lyria 3.5 配乐/TTS、16:9 & 9:16 动效 MP4/GIF、Google 实时搜索、按需开启的 YouTube 总结与 10 万文件防卡死自动清缓存。"
+    }
   }
 
 ]
