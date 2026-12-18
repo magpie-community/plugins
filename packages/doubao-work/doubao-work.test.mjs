@@ -533,16 +533,18 @@ test("the plugin answers an agent that acts with an error, whole and streamed, n
 
 // fakeDom is a page's document as READ and STOP read it: receive_message
 // elements carrying their message on a React fiber, and the mode button.
-function fakeDom({ messages = [], mode = "云电脑", sends = 1, sent = [], buttons = [], dialog = [] }) {
+function fakeDom({ messages = [], mode = "云电脑", mode240 = null, sends = 1, sent = [], buttons = [], dialog = [] }) {
   const pressed = []
   const el = (props) => ({ ...props, dispatchEvent(e) { if (e.type === "click") pressed.push(props.name) }, getAttribute: (k) => (k === "class" ? props.cls ?? "" : null) })
   const fiber = (m) => ({ __reactFiber$x: { memoizedProps: {}, return: { memoizedProps: { message: m } } } })
   const received = messages.map((m) => el({ name: "reply", ...fiber(m) }))
-  const modeButton = mode == null ? null : el({ name: "mode", innerText: mode })
+  const modeButton = mode240 == null && mode != null ? el({ name: "mode", innerText: mode }) : null
+  const mode240Button = mode240 == null ? null : el({ name: "mode240", innerText: mode240 })
   const all = {
     "[data-testid=send_message]": Array.from({ length: Math.max(sends, sent.length) }, (_, i) => el({ name: "sent", ...(sent[i] ? fiber(sent[i]) : {}) })),
     "[data-testid=receive_message]": received,
     "[data-testid=chat_input_action_mode]": modeButton ? [modeButton] : [],
+    "[data-testid=config-action-toolbar] button[aria-haspopup=menu]": mode240Button ? [mode240Button] : [],
     "[data-testid=chat_input_local_break_button]": buttons.filter((b) => b.name === "break").map(el),
     "[data-testid=stop_generate]": buttons.filter((b) => b.name === "stop").map(el),
     "[role=dialog] button, [role=alertdialog] button": dialog.map((t) => el({ name: t, innerText: t })),
@@ -574,6 +576,15 @@ test("READ names what the agent did, from every reply of the task, and reads the
   expect(await searching.run(READ)).toMatchObject({ acts: [], reasoning: "hm" })
   // before any reply: still what the mode is
   expect(await fakeDom({ messages: [], mode: "本地电脑", sends: 0 }).run(READ)).toMatchObject({ reply: false, acts: [], mode: "本地电脑" })
+})
+
+test("READ reads Doubao 2.40's mode button, labelled 本地运行 / 云端运行 without the old testid", async () => {
+  const cloud = await fakeDom({ messages: [], mode240: "云端运行", sends: 0 }).run(READ)
+  expect(cloud.mode).toBe("云端运行")
+  expect(local(cloud.mode)).toBe(false)
+  const here = await fakeDom({ messages: [], mode240: "本地运行", sends: 0 }).run(READ)
+  expect(here.mode).toBe("本地运行")
+  expect(local(here.mode)).toBe(true)
 })
 
 // A task's messages carry where it runs as the app's own
@@ -629,6 +640,43 @@ test("CLOUD presses the mode button again when its menu didn't open (#1908: no �
   expect(await dom.run(CLOUD)).toBe("")
   expect(dom.presses()).toBe(2)
   expect(dom.picked()).toBe(true)
+})
+
+// fakeModeDom240 is Doubao 2.40's mode button: no chat_input_action_mode
+// testid, labelled 本地运行 / 云端运行 inside the input's
+// config-action-toolbar, opened on click(), with 在云端运行 / 在本地电脑运行
+// as its menu items.
+function fakeModeDom240({ labels, lost = 0 }) {
+  let reads = 0, open = false, presses = 0, picked = false
+  const shown = () => (picked ? "云端运行" : labels[Math.min(reads++, labels.length - 1)])
+  const button = {
+    get innerText() { return shown() },
+    getAttribute: (k) => (k === "aria-label" ? shown() : null),
+    click() { if (++presses > lost) open = true },
+  }
+  const item = (t, cloud) => ({ innerText: t, dispatchEvent(e) { if (e.type === "pointerdown" && open && cloud) { picked = true; open = false } } })
+  const items = [item("在本地电脑运行", false), item("在云端运行", true)]
+  const all = { "[data-testid=config-action-toolbar] button[aria-haspopup=menu]": [button], "[role=menuitem]": items }
+  const document = { querySelectorAll: (s) => (s === "[role=menuitem]" && !open ? [] : all[s] ?? []), querySelector: (s) => (s === "[role=menuitem]" && !open ? null : (all[s] ?? [])[0] ?? null), body: {} }
+  class MouseEvent { constructor(type) { this.type = type } }
+  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, MouseEvent, PointerEvent: MouseEvent, setTimeout, Promise, JSON, String, Object, Set, Array, location: { href: "" }, performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null } })
+  return { run, presses: () => presses, picked: () => picked }
+}
+
+test("CLOUD switches Doubao 2.40's 本地运行 button to 云端运行 through 在云端运行", async () => {
+  const here = fakeModeDom240({ labels: ["本地运行"] })
+  expect(await here.run(CLOUD)).toBe("")
+  expect(here.presses()).toBe(1)
+  expect(here.picked()).toBe(true)
+  // a task already on 云端运行 is left alone
+  const cloud = fakeModeDom240({ labels: ["云端运行"] })
+  expect(await cloud.run(CLOUD)).toBe("")
+  expect(cloud.presses()).toBe(0)
+  // a click the page lost is tried again
+  const lost = fakeModeDom240({ labels: ["本地运行"], lost: 1 })
+  expect(await lost.run(CLOUD)).toBe("")
+  expect(lost.presses()).toBe(2)
+  expect(lost.picked()).toBe(true)
 })
 
 test("STOP presses the break button a running task shows, the reply's 停止 else, and confirms", async () => {
@@ -2624,4 +2672,101 @@ test("a read the page could not answer is tried again, not the end of the reply"
   }
   const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1 })
   expect((await d.ask("hi")).text).toBe("Hello")
+})
+
+// fakeTrustedPage is Doubao 2.40's page for the node-driven parts: the model
+// menu opens only on a trusted click at the button's centre, hovering a model
+// row opens its card (the 推理强度 row), hovering 推理强度 opens its levels,
+// and a trusted click picks a row or a level. page.eval answers the DOM
+// queries those steps make from that state.
+function fakeTrustedPage({ rows = [{ label: "自动" }, { label: "DeepSeek V4.1 Flash", lines: ["0.65x"] }], model = "自动", effort = "中", targetEffort = "低" } = {}) {
+  const calls = [], keys = []
+  let menuOpen = false, cardOpen = false, subOpen = false
+  let shownModel = model, shownEffort = effort, clickedRow = model
+  const near = (p, x, y) => Math.abs(p.x - x) <= 5 && Math.abs(p.y - y) <= 5
+  const AT = { model: { x: 10, y: 10 }, row: { x: 20, y: 100 }, effortRow: { x: 30, y: 200 }, option: { x: 40, y: 300 } }
+  const close = () => { menuOpen = false; cardOpen = false; subOpen = false }
+  const only = (list) => list.find((r) => (r.label || "").trim())
+  const page = {
+    calls,
+    keys,
+    async eval(expr) {
+      calls.push(expr)
+      if (expr === STOP) return ""
+      if (expr === STATE) return { signedIn: true, name: "yetone", sends: 0 }
+      if (expr === NEW_TASK) return ""
+      if (expr === CLOUD) return ""
+      if (expr === MENU) return { error: "trusted" }
+      if (expr === LIST) return { error: "no list step" }
+      if (expr === SEND) return true
+      if (expr === READ) return { sends: 1, reply: true, text: "ok", reasoning: "", finished: true, reason: "succeed" }
+      if (expr.includes('return "trusted"')) return "trusted"
+      if (expr.includes("return { rows };")) return menuOpen ? { rows: rows.map((r) => ({ lines: [], upgrade: false, ...r })) } : { error: "no model menu" }
+      if (expr.includes("if (!it) return { err:") && expr.includes("const label =")) {
+        const m = /const label = (".*?")/.exec(expr)
+        const label = m ? JSON.parse(m[1]) : ""
+        if (menuOpen && only(rows.filter((r) => r.label === label))) { clickedRow = label; return AT.row }
+        return { err: "no " + label + " in the model menu" }
+      }
+      if (expr.includes("return !!(") && expr.includes('const ms = $$("[role=menu]")')) return menuOpen
+      if (expr.includes('const el = ($("[data-testid=chat_input_action_model]"))')) return AT.model
+      if (expr.includes('const el = (') && expr.includes("推理强度")) return cardOpen ? AT.effortRow : null
+      if (expr.includes('const el = (') && expr.includes('querySelectorAll("svg")')) return menuOpen ? AT.row : null
+      if (expr.includes('const el = ((() =>') && expr.includes('const ms = $$("[role=menu]")')) return subOpen ? AT.option : null
+      if (expr.includes("const LEVELS = ") && expr.includes("chat_input_action_model")) return shownEffort
+      if (expr.includes("chat_input_action_model") && expr.includes('split("\\n")[0]') && !expr.includes("const el =")) return shownModel
+      if (expr.includes("insertContent")) return 10
+      throw Error("unexpected eval: " + expr.slice(0, 120))
+    },
+    async key(k) { keys.push(k); if (k === "Escape") close() },
+    async call(method, params) {
+      calls.push(method)
+      if (method !== "Input.dispatchMouseEvent") return {}
+      if (params.type === "mouseMoved") {
+        if (menuOpen && near(params, AT.row.x, AT.row.y)) cardOpen = true
+        if (cardOpen && near(params, AT.effortRow.x, AT.effortRow.y)) subOpen = true
+      }
+      if (params.type === "mousePressed" && params.button === "left") {
+        if (near(params, AT.model.x, AT.model.y)) { close(); menuOpen = true }
+        else if (menuOpen && subOpen && near(params, AT.option.x, AT.option.y)) { shownEffort = targetEffort; close() }
+        else if (menuOpen && near(params, AT.row.x, AT.row.y)) { shownModel = clickedRow; close() }
+      }
+      return {}
+    },
+  }
+  return page
+}
+
+test("ask drives Doubao 2.40's model menu and 推理强度 card with trusted pointer input", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
+  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({
+    v: 3,
+    at: Date.now(),
+    models: {
+      auto: MODELS.auto,
+      "deepseek-v4.1-flash": { label: "DeepSeek V4.1 Flash", name: "DeepSeek V4.1 Flash", key: "person-deepseek-v4-1-flash-261017", efforts: ["低", "中", "高", "极高", "最高"], effort: "高" },
+    },
+  }))
+  const page = fakeTrustedPage({ rows: [{ label: "自动" }, { label: "DeepSeek V4.1 Flash" }], model: "自动", effort: "中", targetEffort: "低" })
+  const d = new Doubao({ app: { start: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 })
+  try {
+    expect((await d.ask("hi", { model: "deepseek-v4.1-flash", effort: "low" })).text).toBe("ok")
+    expect(page.calls).toContain("Input.dispatchMouseEvent")
+    expect(page.keys.filter((k) => k === "Escape").length).toBeGreaterThan(0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("discover reads Doubao 2.40's model list through the trusted menu", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
+  const page = fakeTrustedPage({ rows: [{ label: "自动" }, { label: "DeepSeek V4.1 Flash", lines: ["0.65x"] }] })
+  const d = new Doubao({ app: { start: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 })
+  try {
+    const table = await d.discover()
+    expect(Object.keys(table)).toEqual(["auto", "deepseek-v4.1-flash"])
+    expect(table["deepseek-v4.1-flash"].rate).toBe(0.65)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

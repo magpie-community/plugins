@@ -32,7 +32,11 @@ same, works too:
    `/Volumes/*`.
 2. Each request opens a new 工作任务, switches it from 本地电脑 to 云电脑,
    picks the model, and writes the whole request (system prompt, tools,
-   every turn) into the input as one message.
+   every turn) into the input as one message. Doubao Work 2.40 renamed the
+   mode button to 本地运行 / 云端运行 and moved 推理强度 into a card shown
+   when a model row is hovered; 0.1.30 opens that model menu and its card
+   with trusted pointer input through DevTools, while older builds keep the
+   page-script path.
 3. It reads the reply from the message Doubao renders, as it streams: the
    raw markdown, and the thinking as `reasoning_content`.
 4. The client's tools are asked for as text, `<tool_call>{"name": …,
