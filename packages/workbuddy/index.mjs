@@ -112,17 +112,35 @@ const SITES = {
     authID: "workbuddy-desktop-ai",
     platform: "workbuddy-ai",
     ai: true,
-    // WorkBuddy AI 5.12.4.46031840, its update feed's current build on
-    // 2026-12-11 (plugins#2312): the same CLI version as the China build's
-    // 5.12.3 (2.181.0, the same OpenAI SDK chunk byte for byte), its
-    // product.json applicationName workbuddy-ai, and the same Electron
-    // (37.10.3); its desktop puts agentRuntime local-agent in the prompt
-    // meta as the China build's does. Its version isn't read off this
-    // Mac's app, and WORKBUDDY_AI_APP_VERSION / WORKBUDDY_AI_CLI_VERSION
-    // override it.
-    app: "5.12.4",
+    // WorkBuddy AI 5.12.5.46571376, its update feed's current build on
+    // 2026-12-19 for darwin-arm64, darwin-x64 and win32-x64-user alike
+    // (plugins#2732; 5.12.4.46031840 before, plugins#2312): the same CLI
+    // as 5.12.4's (@genie/agent-cli 2.181.0), its product.json
+    // applicationName workbuddy-ai, and the same Electron (37.10.3); its
+    // desktop puts agentRuntime local-agent in the prompt meta as the
+    // China build's does. Its version isn't read off this Mac's app, and
+    // WORKBUDDY_AI_APP_VERSION / WORKBUDDY_AI_CLI_VERSION override it.
+    app: "5.12.5",
     cli: "2.181.0",
     appName: "workbuddy-ai",
+    // the build the app version above is: cli/product.json's commit and
+    // date in each installer the feed names (the date differs by
+    // platform), which its CLI reports as commit and releaseDate (see
+    // buildOf). Read from the three 5.12.5 installers on 2026-12-19, each
+    // matching the feed's sha256.
+    build: {
+      app: "5.12.5",
+      commit: "fa32a818e8923b79bf4e17240ef9391f9ed128cb",
+      dates: { "darwin-arm64": "2026-12-14T16:38:33.020Z", "darwin-x64": "2026-12-14T16:38:57.550Z", "win32-x64": "2026-12-14T16:40:20.316Z" },
+    },
+    // the Electron its desktop is (Chrome 138.0.7204.251, Electron
+    // 37.10.3 in both 5.12.5 binaries) and the name Electron puts in its
+    // user agent: productName "WorkBuddy AI" with the space taken out
+    // (see checkinAgent)
+    electron: { name: "WorkBuddyAI", chrome: "138.0.7204.251", version: "37.10.3" },
+    // the language its desktop asks the credit reads in when the app's
+    // own locale names none: en on the oversea build (see meterAsked)
+    billingLanguage: "en",
     runtime: "local-agent",
     keys: "https://www.workbuddy.ai/profile/keys",
     models: AI_MODELS,
@@ -135,8 +153,8 @@ const SITES = {
 // CLIENT_VERSIONS is the app and CLI version each build asks as, read
 // before anything is sent. WorkBuddy 5.13.1 (CLI 2.185.0) is the China
 // build's current app, read from /Applications/WorkBuddy.app on 2026-12-15;
-// WorkBuddy AI 5.12.4 (CLI 2.181.0) is the last one its update feed named
-// (2026-12-11). The China build's app is read off this Mac where one is
+// WorkBuddy AI 5.12.5 (CLI 2.181.0) is the last one its update feed named
+// (2026-12-19). The China build's app is read off this Mac where one is
 // installed, so a newer WorkBuddy than this plugin knows asks as the one
 // installed. The AI build's isn't: APP_BUNDLE is the China build's app.
 //
@@ -206,6 +224,53 @@ const CLIENT_VERSIONS = {
 }
 const appOf = (site) => CLIENT_VERSIONS[site.id]?.app ?? site.app
 const cliOf = (site) => CLIENT_VERSIONS[site.id]?.cli ?? site.cli
+
+// buildOf is the commit and release date (ms) of the build site's
+// requests ask as, for this computer's platform: cli/product.json's commit
+// and Date.parse of its date, which the client's CLI reports. The date is
+// the installer's for the platform (darwin-arm64, darwin-x64; anything
+// else asks as the Windows build, the only other one WorkBuddy AI ships).
+// An app version other than the build's (WORKBUDDY_AI_APP_VERSION) has no
+// known build: "" and 0, as before.
+function buildOf(site, platform = process.platform, cpu = process.arch) {
+  const b = site.build
+  if (!b || appOf(site) !== b.app) return { commit: "", releaseDate: 0 }
+  const key = platform === "darwin" ? (cpu === "x64" ? "darwin-x64" : "darwin-arm64") : "win32-x64"
+  return { commit: b.commit, releaseDate: Date.parse(b.dates[key]) }
+}
+
+// CHECKIN_PATHS are the check-in's two meter calls. From 5.12.0 the
+// desktop sends them with its Electron app's own user agent
+// (resolveCheckinClientUserAgent, 5.12.5's AuthService.buildCheckinHeaders:
+// app.userAgentFallback, captured as WORKBUDDY_CLIENT_USER_AGENT at start),
+// not the WorkBuddy/<app> its other credit reads carry.
+const CHECKIN_PATHS = new Set(["/v2/billing/meter/checkin-activity-status", "/v2/billing/meter/daily-checkin"])
+
+// checkinAgent is that user agent for site, or "" where the plugin has no
+// Electron for it (the China build: not read from its installer) or the
+// app asked as is before 5.12.0. Electron 37's own: Chromium's
+// "Mozilla/5.0 (<os>) AppleWebKit/537.36 (KHTML, like Gecko) <product>
+// Safari/537.36" around "<name>/<app> Chrome/<chrome> Electron/<electron>"
+// (application_info.cc GetApplicationUserAgent: the app's name with its
+// spaces taken out), into which the desktop puts "<applicationName>/<app>"
+// before Chrome/ (ensureApplicationUserAgentToken). <os> is Chromium's
+// fixed one for a Mac, Intel or not, else Windows'.
+function checkinAgent(site, platform = process.platform) {
+  const e = site.electron
+  const app = appOf(site)
+  if (!e || newerVersion("5.12.0", app)) return ""
+  const os = platform === "darwin" ? "Macintosh; Intel Mac OS X 10_15_7" : "Windows NT 10.0; Win64; x64"
+  return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) ${e.name}/${app} ${site.appName}/${app} Chrome/${e.chrome} Electron/${e.version} Safari/537.36`
+}
+
+// RESOURCE_PATHS are the credit reads the desktop asks with an
+// Accept-Language (getPersonalUsage: the summary, paid and free packages),
+// the app's locale's zh or en, else en on the oversea build.
+const RESOURCE_PATHS = new Set([
+  "/billing/meter/get-user-resource-summary",
+  "/billing/meter/get-user-resource-paid-packages",
+  "/billing/meter/get-user-resource-free-packages",
+])
 
 // A model's context is its config's maxInputTokens, on both sites. 0.2.7
 // capped deepseek-v4.1-flash at 100000 on copilot.tencent.com from one
@@ -2636,8 +2701,13 @@ function machineOf() {
 }
 
 // reportBase is the fields every event carries (the capture's common set).
+// The client's CLI sends them: extName and extVersion are the desktop it
+// runs in (PLUGIN_NAME workbuddy-desktop, PLUGIN_VERSION the app's
+// version, buildWorkbuddyClientInfoEnv), commit and releaseDate its build
+// (buildOf).
 function reportBase(site, a, code) {
   const cpu = cpus()
+  const build = buildOf(site)
   return {
     eventCode: code,
     buddyId: "",
@@ -2647,21 +2717,21 @@ function reportBase(site, a, code) {
     username: a.name ?? "",
     userNickname: a.name ?? "",
     product: "SaaS",
-    commit: "",
+    commit: build.commit,
     ideName: "WorkBuddy",
     ideType: "WorkBuddy",
     ideVersion: appOf(site),
     machineId: machineOf(),
     sessionId: reportSession,
-    extName: site.appName,
-    extVersion: cliOf(site),
+    extName: "workbuddy-desktop",
+    extVersion: appOf(site),
     os: process.platform,
     arch: arch(),
     osVersion: release(),
     cpuModel: cpu[0]?.model ?? "",
     timestamp: Date.now(),
     reportDelay: 0,
-    releaseDate: 0,
+    releaseDate: build.releaseDate,
     cpuCores: cpu.length,
     memorySize: totalmem(),
   }
@@ -4123,12 +4193,16 @@ const STATUS_TEXT = {
 const statusText = (n) => STATUS_TEXT[n] || `HTTP ${n}`
 
 // meterAsked is the billing API's reply to path, asked with a's sign-in.
+// The check-in's calls carry the desktop's check-in user agent, and its
+// credit reads the language it asks them in, where the site has them.
 function meterAsked(site, a, path, body = {}, signal = AbortSignal.timeout(20000)) {
+  const agent = (CHECKIN_PATHS.has(path) && checkinAgent(site)) || "WorkBuddy/" + appOf(site)
+  const lang = RESOURCE_PATHS.has(path) && site.billingLanguage ? { "Accept-Language": site.billingLanguage } : {}
   return fetch(endpointOf(site, a) + path, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": "WorkBuddy/" + appOf(site),
+    headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": agent,
       Authorization: "Bearer " + a.access, "X-User-Id": a.uid ?? "", "X-Domain": domainOf(site, a), "X-Product": "SaaS",
-      "X-IDE-Type": "WorkBuddy", ...enterpriseHeaders(a) },
+      "X-IDE-Type": "WorkBuddy", ...lang, ...enterpriseHeaders(a) },
     body: JSON.stringify(body),
     signal,
   })
@@ -7872,4 +7946,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, appOf, cliOf, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }

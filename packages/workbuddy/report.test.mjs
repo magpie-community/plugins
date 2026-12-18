@@ -58,6 +58,13 @@ test("a user's send answered to its end is reported as the client reports it", a
   expect(first.headers.get("x-user-id")).toBe(uid)
   expect(first.headers.get("x-product")).toBe("SaaS")
   const msg = first.body[0]
+  // the common fields are the 5.12.5 desktop's CLI's (plugins#2732): the
+  // desktop it runs in, and its build's commit and date for this platform
+  expect(first.headers.get("user-agent")).toBe("WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0")
+  expect([msg.ideName, msg.ideType, msg.ideVersion, msg.extName, msg.extVersion, msg.product]).toEqual(["WorkBuddy", "WorkBuddy", "5.12.5", "workbuddy-desktop", "5.12.5", "SaaS"])
+  expect(msg.commit).toBe("fa32a818e8923b79bf4e17240ef9391f9ed128cb")
+  const date = process.platform === "darwin" ? (process.arch === "x64" ? 1797266337550 : 1797266313020) : 1797266420316
+  expect(msg.releaseDate).toBe(date)
   expect(msg.userId).toBe(uid)
   expect(msg.username).toBe("小明")
   expect(msg.machineId).toMatch(/^[0-9a-f]{64}$/)

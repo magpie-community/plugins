@@ -50,6 +50,9 @@ test("China asks the activity status, then claims through /v2", async () => {
   expect(c.headers.get("authorization")).toBe("Bearer at")
   expect(c.headers.get("x-user-id")).toBe("u")
   expect(c.headers.get("user-agent")).toBe("WorkBuddy/5.13.1")
+  // the China build's check-in isn't read from its installer here: it asks
+  // as it did
+  expect(calls[0].headers.get("user-agent")).toBe("WorkBuddy/5.13.1")
 })
 
 test("the activity status already claimed is done without another claim", async () => {
@@ -253,7 +256,12 @@ test("WorkBuddy AI checks in through its own /v2 meter, as China does", async ()
   expect(c.init.body).toBe("{}")
   expect(c.headers.get("authorization")).toBe("Bearer at")
   expect(c.headers.get("x-user-id")).toBe("u")
-  expect(c.headers.get("user-agent")).toBe("WorkBuddy/" + _internal.SITES["workbuddy-ai"].app)
+  // from 5.12.0 both check-in calls carry the desktop's Electron user
+  // agent (plugins#2732), not the WorkBuddy/<app> of its credit reads
+  const electron = (os) => `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.12.5 workbuddy-ai/5.12.5 Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36`
+  const agent = electron(process.platform === "darwin" ? "Macintosh; Intel Mac OS X 10_15_7" : "Windows NT 10.0; Win64; x64")
+  expect(calls.map((c) => c.headers.get("user-agent"))).toEqual([agent, agent])
+  expect(c.headers.get("accept-language")).toBe(null)
 
   // a day already in is done, with no claim
   const again = serve({ "/v2/billing/meter/checkin-activity-status": () => ok({ active: true, today_checked_in: true, today_credit: 25 }) })
@@ -261,12 +269,16 @@ test("WorkBuddy AI checks in through its own /v2 meter, as China does", async ()
   expect(again).toHaveLength(1)
 
   // a claim turned away 401 while the credits read names the AI build
-  serve({
+  const refused = serve({
     "/v2/billing/meter/checkin-activity-status": () => ok({ active: true, todayCheckedIn: false }),
     "/v2/billing/meter/daily-checkin": () => new Response("", { status: 401 }),
     "/billing/meter/get-user-resource-summary": () => ok({}),
   })
   expect(await checkinOf(WorkBuddyAIAuthPlugin, auth)).toEqual({ outcome: "ineligible", message: "WorkBuddy AI's check-in takes WorkBuddy AI's own app" })
+  // the credits read is the desktop's: WorkBuddy/<app>, in English
+  const read = refused.find((c) => c.url.pathname === "/billing/meter/get-user-resource-summary")
+  expect(read.headers.get("user-agent")).toBe("WorkBuddy/5.12.5")
+  expect(read.headers.get("accept-language")).toBe("en")
 })
 
 test("a WorkBuddy AI API key is ineligible, and nothing is asked", async () => {

@@ -60,6 +60,8 @@ test("a paid WorkBuddy account's credits", async () => {
       "x-ide-type": "WorkBuddy", "user-agent": "WorkBuddy/5.13.1" })
   // the client's usage call carries no X-Private-Data (plugins#2313)
   expect(c.headers.get("x-private-data")).toBe(null)
+  // nor a language: the China build's isn't read from its installer here
+  expect(c.headers.get("accept-language")).toBe(null)
 })
 
 test("a free WorkBuddy AI account, at its own site and domain", async () => {
@@ -68,6 +70,10 @@ test("a free WorkBuddy AI account, at its own site and domain", async () => {
   const auth = { type: "oauth", access: "ai-access", expires: later(), uid: "ai2", domain: "www.codebuddy.ai" }
   expect(await usageOf(WorkBuddyAIAuthPlugin, auth)).toEqual({ signIn: "kept", plan: "Free plan", windows: [{ name: "Credits", used: 10, display: "100 / 1000", amount: 100, limit: 1000, unit: "credits" }] })
   expect(calls[0].url.origin).toBe("https://www.workbuddy.ai")
+  // WorkBuddy AI's desktop asks its credit reads in English (plugins#2732)
+  // with the WorkBuddy/<app> it asks every credit read with
+  expect(calls[0].headers.get("accept-language")).toBe("en")
+  expect(calls[0].headers.get("user-agent")).toBe("WorkBuddy/5.12.5")
   expect(calls[0].headers.get("x-domain")).toBe("www.codebuddy.ai")
 })
 
@@ -319,7 +325,7 @@ test("the credits that run out soonest, for routing to spend first (cdredfox on 
   const YEARS = 10, later10 = (d) => ({ ...d, Accounts: d.Accounts.map((p) => ({ ...p, DeductionEndTime: p.DeductionEndTime + Date.UTC(2036, 9, 1) - Date.UTC(2026, 9, 1),
     CycleEndTime: String(Number(p.CycleEndTime.slice(0, 4)) + YEARS) + p.CycleEndTime.slice(4) })) })
   const bodies = {}
-  serve({
+  const calls = serve({
     "/billing/meter/get-user-resource-summary": () => ok(AI_SUMMARY),
     "/billing/meter/get-user-resource-paid-packages": (init) => ((bodies.paid = JSON.parse(init.body)), ok(later10(AI_PAID))),
     "/billing/meter/get-user-resource-free-packages": (init) => ((bodies.free = JSON.parse(init.body)), ok(later10(AI_FREE))),
@@ -338,6 +344,10 @@ test("the credits that run out soonest, for routing to spend first (cdredfox on 
   expect(bodies.paid.PackageCodes).toContain("TCACA_code_002_AkiJS3ZHF5")
   expect(bodies.free.PackageCodes).toContain(BONUS)
   expect(bodies.free.SlicePeriodStartTime).toMatch(/^\d{4}-\d{2}-\d{2} 00:00:00$/)
+  // all three in English, as WorkBuddy AI's desktop asks them (plugins#2732)
+  const read = calls.filter((c) => /get-user-resource-(summary|paid-packages|free-packages)$/.test(c.url.pathname))
+  expect(new Set(read.map((c) => c.url.pathname)).size).toBe(3)
+  expect(read.map((c) => c.headers.get("accept-language"))).toEqual(read.map(() => "en"))
 })
 
 test("runsOutOf: soonest end of credits left, by the summary's packages, never the daily slice", () => {
@@ -540,12 +550,15 @@ test("split, the plan's window keeps its cycle and each says what lapses", async
   // CN_FREE's lists a year on, so the cycle is still to come
   const on = (d) => ({ ...d, Accounts: d.Accounts.map((p) => ({ ...p, DeductionEndTime: p.DeductionEndTime + Date.UTC(2036, 9, 1) - Date.UTC(2026, 9, 1),
     CycleStartTime: "2036" + p.CycleStartTime.slice(4), CycleEndTime: "2036" + p.CycleEndTime.slice(4) })) })
-  serve({
+  const calls = serve({
     "/billing/meter/get-user-resource-summary": () => ok(CN_FREE_SUMMARY),
     "/billing/meter/get-user-resource-paid-packages": () => ok({ TotalCount: 0, Accounts: [] }),
     "/billing/meter/get-user-resource-free-packages": () => ok(on(CN_FREE)),
   })
   const u = await usageOf(WorkBuddyAuthPlugin, { type: "oauth", access: "a", refresh: "r", expires: later(), uid: "u" })
+  // the China build's reads carry no language (not read from its installer)
+  expect(calls.length).toBeGreaterThan(2)
+  expect(calls.map((c) => c.headers.get("accept-language"))).toEqual(calls.map(() => null))
   const [credits, extra, total] = u.windows
   expect(credits.name).toBe("Credits")
   expect(credits.display).toBe("0 / 500")

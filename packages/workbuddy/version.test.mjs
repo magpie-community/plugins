@@ -10,7 +10,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { _internal } from "./index.mjs"
 
-const { installedClient, clientVersionOf, SITES, appOf, cliOf } = _internal
+const { installedClient, clientVersionOf, SITES, appOf, cliOf, buildOf, checkinAgent } = _internal
 
 // appAt writes a WorkBuddy.app's Info.plist and its bundled CLI's
 // package.json under a temporary root.
@@ -38,12 +38,12 @@ function appAt({ app, cli, name = "@genie/agent-cli", plist = true, cliFile = tr
 test("the defaults are the current WorkBuddy and WorkBuddy AI clients", () => {
   expect(SITES.workbuddy.app).toBe("5.13.1")
   expect(SITES.workbuddy.cli).toBe("2.185.0")
-  expect(SITES["workbuddy-ai"].app).toBe("5.12.4")
+  expect(SITES["workbuddy-ai"].app).toBe("5.12.5")
   expect(SITES["workbuddy-ai"].cli).toBe("2.181.0")
   // a test run reads no app: the defaults are what it asks as
   expect(appOf(SITES.workbuddy)).toBe("5.13.1")
   expect(cliOf(SITES.workbuddy)).toBe("2.185.0")
-  expect(appOf(SITES["workbuddy-ai"])).toBe("5.12.4")
+  expect(appOf(SITES["workbuddy-ai"])).toBe("5.12.5")
 })
 
 test("an installed app's version and its bundled CLI's are read from the bundle", () => {
@@ -129,11 +129,40 @@ test("an installed newer app or CLI is taken, and an explicit version can force 
 
 test("WorkBuddy AI has its own pair and never reads the China app's version", () => {
   const ai = SITES["workbuddy-ai"]
-  expect(clientVersionOf(ai, {}, { app: "6.0.1", cli: "3.1.4" })).toEqual({ app: "5.12.4", cli: "2.181.0" })
+  expect(clientVersionOf(ai, {}, { app: "6.0.1", cli: "3.1.4" })).toEqual({ app: "5.12.5", cli: "2.181.0" })
   expect(clientVersionOf(ai, { WORKBUDDY_AI_APP_VERSION: "6.1.0", WORKBUDDY_AI_CLI_VERSION: "3.2.0" }, { app: "6.0.1", cli: "3.1.4" })).toEqual({
     app: "6.1.0",
     cli: "3.2.0",
   })
   // the China build's names leave the AI build alone
-  expect(clientVersionOf(ai, { WORKBUDDY_APP_VERSION: "7.2.3", WORKBUDDY_CLI_VERSION: "4.5.6" }, {})).toEqual({ app: "5.12.4", cli: "2.181.0" })
+  expect(clientVersionOf(ai, { WORKBUDDY_APP_VERSION: "7.2.3", WORKBUDDY_CLI_VERSION: "4.5.6" }, {})).toEqual({ app: "5.12.5", cli: "2.181.0" })
+})
+
+test("WorkBuddy AI 5.12.5's build, by each installer's product.json", () => {
+  // plugins#2732: cli/product.json in the darwin-arm64, darwin-x64 and
+  // win32-x64-user installers of 5.12.5.46571376, each the feed's sha256
+  const ai = SITES["workbuddy-ai"]
+  expect(buildOf(ai, "darwin", "arm64")).toEqual({ commit: "fa32a818e8923b79bf4e17240ef9391f9ed128cb", releaseDate: Date.parse("2026-12-14T16:38:33.020Z") })
+  expect(buildOf(ai, "darwin", "x64").releaseDate).toBe(1797266337550)
+  expect(buildOf(ai, "win32", "x64").releaseDate).toBe(1797266420316)
+  // no Linux build: it asks as the Windows one
+  expect(buildOf(ai, "linux", "x64").releaseDate).toBe(1797266420316)
+  // the China build's isn't known
+  expect(buildOf(SITES.workbuddy, "darwin", "arm64")).toEqual({ commit: "", releaseDate: 0 })
+  // an app asked as another version has no known build
+  expect(buildOf({ ...ai, build: { ...ai.build, app: "5.12.4" } }, "darwin", "arm64")).toEqual({ commit: "", releaseDate: 0 })
+})
+
+test("WorkBuddy AI's check-in user agent is its Electron app's", () => {
+  const ai = SITES["workbuddy-ai"]
+  expect(checkinAgent(ai, "darwin")).toBe(
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.12.5 workbuddy-ai/5.12.5 Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36",
+  )
+  expect(checkinAgent(ai, "win32")).toBe(
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.12.5 workbuddy-ai/5.12.5 Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36",
+  )
+  // an app before 5.12.0 sends its meter user agent on the check-in too
+  expect(checkinAgent({ ...ai, id: "older", app: "5.11.9" }, "darwin")).toBe("")
+  // the China build has none here: its meter user agent stays
+  expect(checkinAgent(SITES.workbuddy, "darwin")).toBe("")
 })

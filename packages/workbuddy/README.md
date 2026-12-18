@@ -260,9 +260,9 @@ Each chat carries WorkBuddy's headers:
 - `Authorization`, `X-User-Id`, `X-Domain`, `X-Product: SaaS`, `X-IDE-Type: WorkBuddy`;
 - the desktop CLI's `User-Agent`, `WorkBuddy/<app> <appName>/<app> CLI/<cli>`:
   `WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0` on the China build and
-  `WorkBuddy/5.12.4 workbuddy-ai/5.12.4 CLI/2.181.0` on WorkBuddy AI, each
+  `WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0` on WorkBuddy AI, each
   build's current app (the China build read from this Mac's WorkBuddy.app on
-  2026-12-15, the AI build's from its update feed on 2026-12-11);
+  2026-12-15, the AI build's from its 5.12.5 installers on 2026-12-19);
   `X-IDE-Version` is the app's version. A User-Agent not starting
   `WorkBuddy/<version>` is answered error 10085. On a Mac, the China build's
   requests ask as the WorkBuddy in `/Applications/WorkBuddy.app` when one is
@@ -325,8 +325,11 @@ message opened the step, and `chat_request_response` last when the step
 ends the turn), then `agent_task_completed` and `chat_response_complete`
 for a step that ends it. They carry the chat's ids, model, token counts and
 finish reason, and the client's common fields: the account's id and name,
-WorkBuddy's version, this computer's OS, CPU and memory, and a machine id
-that is a hash of the host's and user's names. Only the user's own chats
+WorkBuddy's version, the desktop the CLI runs in (`extName:
+"workbuddy-desktop"`, `extVersion` the app's version), its build's
+`commit` and `releaseDate` (5.12.5's product.json, for this computer's
+platform), this computer's OS, CPU and memory, and a machine id that is a
+hash of the host's and user's names. Only the user's own chats
 are reported, never a message of the plugin's own; a reply cut off, a
 refusal, a key account and the China build send none, and a report that
 fails is dropped. Whether the daily credit reads these reports is not
@@ -856,7 +859,16 @@ is `ineligible`: that check-in takes WorkBuddy's own app. A transient
 billing failure is retried twice before the card shows the failure.
 Both builds check in. WorkBuddy AI added the same check-in in its 5.12.5
 (2026-12-15): its desktop asks the same `/v2` paths on www.workbuddy.ai,
-and the plugin does too (#2538).
+and the plugin does too (#2538). From 5.12.0 its desktop sends both
+check-in calls with its Electron app's own user agent (`Mozilla/5.0 (…)
+AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.12.5
+workbuddy-ai/5.12.5 Chrome/138.0.7204.251 Electron/37.10.3
+Safari/537.36`, the Mac's or Windows' platform text), and its credit reads
+(the summary and the paid and free package lists) with `Accept-Language:
+en`; the plugin does the same on WorkBuddy AI (#2732). Its desktop's
+Turing device token (`X-Device-Token`) can't be made outside the app and
+isn't sent. The China build's check-in and credit reads keep
+`WorkBuddy/<app>` and no language: they weren't read from its installer.
 A request that gets no answer at all leaves the hook as a thrown error, so
 magpie retries it on its 1-minute offline backoff rather than the 30-minute
 one it gives a failed answer (#149).
