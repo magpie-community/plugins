@@ -3413,6 +3413,20 @@ function runtimeSpawnSpec(file, args, platform = process.platform, env = process
   }
 }
 
+// helperFailure says why the runtime-info helper failed, on one short line
+// (#2636): a timeout as one (execFile's own kill is killed + SIGTERM with
+// code null), an exit code with what the helper wrote to stderr, else the
+// error's own message. execFile's "Command failed: <command>" repeats the
+// whole cmd.exe line before stderr, so an exit names stderr instead, and
+// everything is flattened and cut at 240 characters.
+function helperFailure(err) {
+  if (err?.code === "ETIMEDOUT" || (err?.killed && err?.signal === "SIGTERM")) return "timed out after 20s"
+  const stderr = String(err?.stderr ?? "").trim()
+  const said = typeof err?.code === "number" ? `exit ${err.code}${stderr ? `: ${stderr}` : ""}` : String(err?.message || err)
+  const flat = said.replace(/\s+/g, " ").trim()
+  return flat.length > 240 ? flat.slice(0, 240).trimEnd() + "…" : flat
+}
+
 // Read the SDK identity as Qoder does: environment 3 is international, 0
 // Qoder CN; on Windows and macOS the uid goes over stdin, never into the
 // command line.
@@ -3428,8 +3442,8 @@ async function campaignMachine(uid, runtime = RUNTIMES.qoder, platform = process
     })
     child.stdin?.on("error", () => {})
     child.stdin?.end(platform === "linux" ? undefined : JSON.stringify({ account: uid }) + "\n")
-  }).catch(() => {
-    throw new Error(`${runtime.name} check-in: could not read device identity; restart or update ${runtime.name}, or check ${runtime.override}`)
+  }).catch((err) => {
+    throw new Error(`${runtime.name} check-in: could not read device identity (${helperFailure(err)}); restart or update ${runtime.name}, or check ${runtime.override}`)
   })
   try {
     const identity = JSON.parse(text.trim().split(/\r?\n/, 1)[0])
