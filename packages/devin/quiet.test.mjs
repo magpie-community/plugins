@@ -71,6 +71,8 @@ test("frames that keep coming inside the wait are never given up", async () => {
           await new Promise((r) => setTimeout(r, 50))
           if (++n < 12) return c.enqueue(thinkingFrame())
           c.enqueue(_internal.frame(new Uint8Array([0x1a, 0x02, 0x68, 0x69]))) // text "hi"
+          // a usage frame, so the EndStream is a finish (#2685), not a cut
+          c.enqueue(_internal.frame(new _internal.PB().bytes(7, new _internal.PB().varint(2, 3).varint(3, 1)).done()))
           const end = new TextEncoder().encode("{}")
           const f = new Uint8Array(5 + end.length)
           f[0] = 2

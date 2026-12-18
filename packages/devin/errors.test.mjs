@@ -103,7 +103,9 @@ test("a metadata-only answer fails and keeps the account signed in", async () =>
 })
 
 // #2086: Devin's Connect end frame is what confirms the reply, including
-// when the model already sent its own finish reason.
+// when the model already sent its own finish reason. #2685: that end
+// without a usage frame is a cut, the same as a missing end; the finish
+// below carries its usage.
 const firstPart = "Here is the first part."
 const textFrame = frame(new PB().str(3, firstPart).done())
 const stopFrame = frame(new PB().varint(5, 1).done())
@@ -132,10 +134,100 @@ test("Chat marks a reply that sent only reasoning as cut short", async () => {
 })
 
 test("Chat finishes a reply with its Connect end normally", async () => {
-  const chunks = chunksOf(await ask(() => new Response(join(textFrame, stopFrame, end({}))), true))
+  const usage = frame(new PB().bytes(7, new PB().varint(2, 9).varint(3, 6).done()).done())
+  const chunks = chunksOf(await ask(() => new Response(join(textFrame, stopFrame, usage, end({}))), true))
   expect(chunks.map((c) => c.choices?.[0]?.delta.content ?? "").join("")).toBe(firstPart)
   expect(chunks.at(-2)?.choices?.[0]?.finish_reason).toBe("stop")
+  expect(chunks.at(-2)?.usage?.prompt_tokens).toBe(9)
+  expect(chunks.at(-2)?.usage?.completion_tokens).toBe(6)
   expect(chunks.at(-1)).toBe("[DONE]")
+})
+
+// #2685: events() reads Connect frames as {end, data}. An EndStream
+// (end: true) with HTTP 200 and no field 7 used to leave the loop and
+// invent completion_tokens = floor((said + 3) / 4), prompt_tokens 0,
+// finish_reason "stop". A stop reason in the stream does not make that
+// a real finish; a usage frame does.
+const take = async (gen) => {
+  const got = []
+  for await (const e of gen) got.push(e)
+  return got
+}
+
+test("an EndStream with no usage frame is a cut reply, not a made-up stop (#2685)", async () => {
+  const text = "Hello wor"
+  const madeUp = Math.floor((enc.encode(text).length + 3) / 4)
+  async function* cut() {
+    yield { data: new PB().str(3, text).varint(5, 1).done() }
+    yield { end: true, data: enc.encode("{}") }
+  }
+  const last = (await take(_internal.events(cut()))).at(-1)
+  expect(last.stop).toBeUndefined()
+  expect(last.usage?.prompt_tokens).not.toBe(0)
+  expect(last.usage?.completion_tokens).not.toBe(madeUp)
+  expect(last.cutShort).toBe(true)
+  expect(last.wrote).toBe(true)
+  expect(last.error).toEqual({ status: 502, message: "the reply broke off: ended without usage" })
+
+  async function* think() {
+    yield { data: new PB().str(9, "half a thought").done() }
+    yield { end: true, data: enc.encode("{}") }
+  }
+  const thought = (await take(_internal.events(think()))).at(-1)
+  expect(thought.stop).toBeUndefined()
+  expect(thought.cutShort).toBe(true)
+  expect(thought.wrote).toBe(false)
+
+  async function* call() {
+    yield { data: new PB().bytes(6, new PB().str(1, "call_1").str(2, "lookup").str(3, "{}").done()).varint(5, 10).done() }
+    yield { end: true, data: enc.encode("{}") }
+  }
+  const tool = (await take(_internal.events(call()))).at(-1)
+  expect(tool.stop).not.toBe("tool_calls")
+  expect(tool.usage).toBeUndefined()
+  expect(tool.cutShort).toBeUndefined()
+  expect(tool.error).toEqual({ status: 502, message: "the reply broke off: ended without usage" })
+})
+
+test("Chat marks an EndStream with no usage as cut short (#2685)", async () => {
+  const chunks = chunksOf(await ask(() => new Response(join(textFrame, stopFrame, end({}))), true))
+  expect(chunks[1].choices[0].delta.content).toBe(firstPart)
+  expect(chunks.at(-3)?.choices?.[0]?.delta.content).toMatch(/^\n\n\(The reply was cut short\b/)
+  expect(chunks.at(-2)?.usage).toBeUndefined()
+  expect(chunks.at(-2)?.choices?.[0]?.finish_reason).toBe("stop")
+  expect(chunks.at(-1)).toBe("[DONE]")
+})
+
+test("a nonstreaming EndStream with no usage is a broken-off reply (#2685)", async () => {
+  for (const complete of [_internal.complete, _internal.completeMessages]) {
+    const r = await ask(() => new Response(join(textFrame, stopFrame, end({}))), false, complete)
+    expect(r.status).toBe(502)
+    expect(errOf(r)).toBe("the reply broke off: ended without usage")
+  }
+})
+
+test("a Messages stream whose EndStream has no usage closes with its protocol error (#2685)", async () => {
+  const r = await ask(() => new Response(join(textFrame, end({}))), true, _internal.completeMessages)
+  expect(r.body).toContain("event: error\n")
+  expect(r.body).toContain("ended without usage")
+  expect(r.body).not.toContain("event: message_stop\n")
+})
+
+test("an EndStream after a usage frame still ends as stop, length or tool_calls", async () => {
+  for (const [reason, stop] of [
+    [1, "stop"],
+    [3, "length"],
+    [10, "tool_calls"],
+  ]) {
+    async function* it() {
+      yield { data: new PB().str(3, "Hello.").varint(5, reason).bytes(7, new PB().varint(2, 11).varint(3, 4).done()).done() }
+      yield { end: true, data: enc.encode("{}") }
+    }
+    const last = (await take(_internal.events(it()))).at(-1)
+    expect(last.stop).toBe(stop)
+    expect(last.usage.prompt_tokens).toBe(11)
+    expect(last.usage.completion_tokens).toBe(4)
+  }
 })
 
 test("EOF before the Connect end fails a tool call even after text", async () => {

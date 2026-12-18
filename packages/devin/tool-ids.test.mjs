@@ -34,7 +34,7 @@ const dec = new TextDecoder()
 
 const reply = (raw) => {
   const call = new PB().str(1, raw).str(2, "Bash").str(3, ARGS).done()
-  const msg = new PB().bytes(6, call).varint(5, 10).done()
+  const msg = new PB().bytes(6, call).varint(5, 10).bytes(7, new PB().varint(2, 8).varint(3, 4)).done()
   const end = enc.encode("{}")
   const tail = new Uint8Array(5 + end.length)
   tail[0] = 2

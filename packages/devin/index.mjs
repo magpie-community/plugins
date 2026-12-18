@@ -2127,6 +2127,15 @@ async function* events(it, uid = "") {
   // a Gemini reply's thought signature, to go back with it (thoughts)
   const own = { calls: [], text: "", signature: "", type: "" }
   const usage = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }
+  // field 7. A truncated Gemini reply's EndStream arrives without it (#2685).
+  let sawUsage = false
+  // A reply that broke off. A Chat stream can keep its partial text if no
+  // tool needs the missing end frame to confirm its arguments (#2086).
+  const cut = (why) => {
+    const error = { status: 502, message: "the reply broke off: " + why }
+    if (said && tools < 0 && stop !== 10) return { error, cutShort: true, wrote: !!own.text }
+    return { error }
+  }
   for (;;) {
     let r
     try {
@@ -2136,11 +2145,7 @@ async function* events(it, uid = "") {
       return
     }
     if (r.done) {
-      const error = { status: 502, message: "the reply broke off: EOF" }
-      // A Chat stream can keep its partial text if no tool needs the
-      // missing end frame to confirm its arguments (#2086).
-      if (said && tools < 0 && stop !== 10) yield { error, cutShort: true, wrote: !!own.text }
-      else yield { error }
+      yield cut("EOF")
       return
     }
     const f = r.value
@@ -2148,6 +2153,16 @@ async function* events(it, uid = "") {
       const e = failure(200, dec.decode(f.data))
       if (e.status >= 300) {
         yield { error: e }
+        return
+      }
+      // Devin closes a truncated Gemini reply with HTTP 200 and an EndStream
+      // that carries no usage (#2685). Falling through estimated
+      // completion_tokens as floor((said + 3) / 4) and said "stop" with
+      // prompt_tokens 0, so the client and magpie could not tell the reply
+      // was cut. A usage frame, even one whose output is 0, is still
+      // today's finish. Nothing said at all stays the empty-reply error.
+      if (!sawUsage && (said || tools >= 0)) {
+        yield cut("ended without usage")
         return
       }
       break
@@ -2190,6 +2205,7 @@ async function* events(it, uid = "") {
         if (args && tools >= 0) yield { args: { index: tools, text: args } }
       } else if (x.num === 5 && x.wire === 0) stop = x.n
       else if (x.num === 7 && x.wire === 2) {
+        sawUsage = true
         for (const g of fields(x.data)) {
           if (g.wire !== 0 || !g.n) continue
           if (g.num === 2) usage.input = g.n
