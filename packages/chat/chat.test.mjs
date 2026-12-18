@@ -1084,6 +1084,8 @@ test("a turn whose page goes away runs to its end at the gateway, and its reply 
     expect(reply).toMatchObject({ role: "assistant", content: "想好了：甲乙丙", model: "fake/model", turn: "c_gone" })
     expect(reply.running).toBeUndefined()
     expect((await read()).messages[0]).toMatchObject({ role: "user", content: "帮我想三个名字" })
+    // the reply is written before the turn leaves the running list (turn.end), so wait for it
+    await waitFor(async () => !JSON.parse((await raw("GET", "/api/chat/running", h)).body).items.length)
     expect(JSON.parse((await raw("GET", "/api/chat/running", h)).body).items).toEqual([])
     expect((await raw("GET", "/api/chat/attach?id=c_gone", h)).status).toBe(404)
   } finally {
