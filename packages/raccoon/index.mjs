@@ -1703,6 +1703,123 @@ function setClaimWait(account, day) {
   } catch {}
 }
 
+// RACCOON_DAILY_CLAIM_HOOK is the opt-in external daily-claim hook
+// (plugins #2677, #2496): an http(s) URL of a sidecar that completes
+// Raccoon's own page flow in a real browser. It exists because the
+// Aliyun captcha's answer (captcha_param) cannot be called out of
+// that page's session — detached it reads POINTS_DAILY_CLAIM_CAPTCHA_
+// INVALID, and the risk control watches the device fingerprint, so a
+// human-looking browser that walks the official flow is what claims.
+// Unset by default, so a claim stays manual: the plugin says where to
+// press 「领取积分」. A value that is not an http(s) URL reads unset:
+// a misconfigured hook is not a failure to be retried.
+//
+// The plugin POSTs one JSON body, and the sidecar answers one JSON
+// object — its fields are untrusted data, only these are read:
+//   request  { "phone": "138…", "account": "74350b…", "day": "2026-12-18",
+//              "source": "raccoon-plugin" }
+//   { "ok": true, "status": "claimed", "granted_points": 300 }
+//       the claim completed; granted_points (a positive number) is the
+//       credit the check-in reports, 0 when the sidecar says none
+//   { "ok": false, "manual": true, "reason": "no credentials" }
+//       or status "manual"/"captcha": the sidecar holds no credentials
+//       for this account, the claim stays manual and is not retried
+//       that day — as with no hook
+//   { "ok": false, "reason": "slider failed" }
+//       a retryable failure: the check-in's failed asks the host again
+//       on its own cadence until 24:00 (plugins #2677: a failed claim
+//       must not come back captcha, which the host settles for the day)
+// The sidecar's own wait is the request's timeout: a full login +
+// claim + slider flow takes minutes, so the default is 480 s
+// (RACCOON_DAILY_CLAIM_HOOK_TIMEOUT_MS, a whole number of ms ≥ 1000).
+function dailyClaimHookUrl() {
+  const raw = String(process.env.RACCOON_DAILY_CLAIM_HOOK ?? "").trim()
+  if (!raw) return ""
+  try {
+    const u = new URL(raw)
+    return u.protocol === "http:" || u.protocol === "https:" ? raw : ""
+  } catch {
+    return ""
+  }
+}
+
+function dailyClaimHookTimeoutMs() {
+  const ms = Number(process.env.RACCOON_DAILY_CLAIM_HOOK_TIMEOUT_MS)
+  return Number.isFinite(ms) && ms >= 1000 ? ms : 480_000
+}
+
+// claimViaDailyClaimHook hands a claimable day's claim to the sidecar.
+// It is asked for the account's identity only (the phone is the auth
+// record's own field, and the sidecar keeps its own credentials; this
+// plugin stores no passwords), and waits the flow's full timeout.
+async function claimViaDailyClaimHook(a, today) {
+  const url = dailyClaimHookUrl()
+  if (!url) return { kind: "unconfigured" }
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), dailyClaimHookTimeoutMs())
+  let res
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        phone: a?.phone ?? "",
+        account: a?.accountId ?? a?.uid ?? a?.name ?? "",
+        day: today,
+        source: "raccoon-plugin",
+      }),
+      signal: ctl.signal,
+    })
+  } catch (e) {
+    clearTimeout(timer)
+    const aborted = e?.name === "AbortError" || /abort/i.test(String(e?.message ?? ""))
+    const why = aborted ? `sidecar 超时（${dailyClaimHookTimeoutMs()} ms）` : "sidecar 无法连接"
+    return { kind: "failed", message: `每日积分自动领取失败：${why}（${e?.message ?? String(e)}）` }
+  }
+  clearTimeout(timer)
+  let data = {}
+  try {
+    data = await res.json()
+  } catch {}
+  if (typeof data !== "object" || data === null || Array.isArray(data)) data = {}
+  if (!res.ok) {
+    const reason = String(data?.reason ?? "")
+    return {
+      kind: "failed",
+      message: `每日积分自动领取失败：sidecar 返回 HTTP ${res.status}${reason ? `（${reason}）` : ""}`,
+    }
+  }
+  const status = String(data?.status ?? (data?.ok === true ? "claimed" : ""))
+  if (data?.ok === true) {
+    // the credits are no longer waiting: the card's claim button clears
+    setClaimWait(usageAccount(a), "")
+    const granted = Math.floor(Number(data?.granted_points) || 0)
+    return {
+      kind: "claimed",
+      credit: granted > 0 ? granted : 0,
+      message: granted > 0 ? `每日积分已由 sidecar 自动领取 +${granted}` : "每日积分已由 sidecar 自动领取",
+    }
+  }
+  if (data?.manual === true || status === "manual" || status === "captcha") {
+    // the sidecar has no credentials for this account: the claim stays
+    // manual, not retried that day
+    return { kind: "manual", reason: String(data?.reason ?? "") }
+  }
+  return { kind: "failed", message: `每日积分自动领取失败：${String(data?.reason ?? "") || "sidecar 未返回成功"}` }
+}
+
+// claimableViaHook settles a claimable day through the hook when one is
+// configured: a sidecar's claim reads claimed with its points, a
+// sidecar's failure reads failed (the host asks again on its cadence
+// until 24:00), and no hook — or the sidecar's manual answer — keeps
+// the manual-claim hint, which the host settles for the day.
+async function claimableViaHook(a, today) {
+  const res = await claimViaDailyClaimHook(a, today)
+  if (res.kind === "claimed") return { outcome: "claimed", credit: res.credit, message: res.message }
+  if (res.kind === "failed") return { outcome: "failed", message: res.message }
+  return { outcome: "captcha", message: DAILY_CLAIM_HINT }
+}
+
 // dailyClaimOf is the day's claim as setting_info says it
 // (daily_point_claim, which client 1.3.0 reads to open its claim popup):
 // "claimable" (waits to be claimed), "claimed", or "" when the account's
@@ -1771,13 +1888,34 @@ async function performCheckIn(a, save) {
     if (e?.status === 401) throw e
     // the onboarding grant answered for itself; the day's grant is unknown
     if (onboardingPts > 0) {
+      if (claim !== "claimable") {
+        return {
+          outcome: "claimed",
+          credit: onboardingPts,
+          message: `桌面端首次登录奖励 +${onboardingPts}`,
+        }
+      }
+      const daily = await claimableViaHook(a, today)
+      if (daily.outcome === "claimed") {
+        return {
+          outcome: "claimed",
+          credit: onboardingPts + daily.credit,
+          message: `桌面端首次登录奖励 +${onboardingPts}；${daily.message}`,
+        }
+      }
+      if (daily.outcome === "failed") {
+        return {
+          outcome: "failed",
+          message: `桌面端首次登录奖励 +${onboardingPts} 已领取；${daily.message}（稍后重试）`,
+        }
+      }
       return {
         outcome: "claimed",
         credit: onboardingPts,
-        message: `桌面端首次登录奖励 +${onboardingPts}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
+        message: `桌面端首次登录奖励 +${onboardingPts}；${DAILY_CLAIM_HINT}`,
       }
     }
-    if (claim === "claimable") return { outcome: "captcha", message: DAILY_CLAIM_HINT }
+    if (claim === "claimable") return await claimableViaHook(a, today)
     if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
     return {
       outcome: "failed",
@@ -1809,14 +1947,35 @@ async function performCheckIn(a, save) {
 
   const totalCredit = newlyGranted
   if (totalCredit > 0) {
+    if (claim !== "claimable") {
+      return {
+        outcome: "claimed",
+        credit: totalCredit,
+        // the onboarding grant came, and the day's credits still wait
+        message: `${names.join(" + ") || "今日积分"} +${totalCredit}`,
+      }
+    }
+    const daily = await claimableViaHook(a, today)
+    if (daily.outcome === "claimed") {
+      return {
+        outcome: "claimed",
+        credit: totalCredit + daily.credit,
+        message: `${names.join(" + ") || "今日积分"} +${totalCredit}；${daily.message}`,
+      }
+    }
+    if (daily.outcome === "failed") {
+      return {
+        outcome: "failed",
+        message: `${names.join(" + ") || "今日积分"} +${totalCredit} 已入账；${daily.message}（稍后重试）`,
+      }
+    }
     return {
       outcome: "claimed",
       credit: totalCredit,
-      // the onboarding grant came, and the day's credits still wait
-      message: `${names.join(" + ") || "今日积分"} +${totalCredit}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
+      message: `${names.join(" + ") || "今日积分"} +${totalCredit}；${DAILY_CLAIM_HINT}`,
     }
   }
-  if (claim === "claimable") return { outcome: "captcha", message: DAILY_CLAIM_HINT }
+  if (claim === "claimable") return await claimableViaHook(a, today)
   if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
   if (after.some((item) => String(item?.biz_type ?? "") === "daily_grant")) {
     return {
@@ -2456,6 +2615,9 @@ export const _internal = {
   beijingTodayKey,
   billKey,
   dailyClaimOf,
+  dailyClaimHookUrl,
+  claimViaDailyClaimHook,
+  claimableViaHook,
   claimWaiting,
   CLAIM_ACTION,
   CLAIM_PAGE,

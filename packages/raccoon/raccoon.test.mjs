@@ -35,6 +35,8 @@ afterEach(() => {
   delete process.env.RACCOON_MAIN_SITE_URL
   delete process.env.RACCOON_BOX_AGENT_CONFIG_DIR
   delete process.env.RACCOON_TOP_BALANCE_FILE
+  delete process.env.RACCOON_DAILY_CLAIM_HOOK
+  delete process.env.RACCOON_DAILY_CLAIM_HOOK_TIMEOUT_MS
   if (topDir) rmSync(topDir, { recursive: true, force: true })
   topDir = null
   _internal.topBalance.clear()
@@ -3000,6 +3002,149 @@ test("credits waiting to be claimed put a button on the card that opens Raccoon'
   _internal.claimWaiting.clear()
   expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toBeUndefined()
   expect(calls.claimAsked).toEqual([])
+})
+
+// The opt-in external daily-claim hook (plugins #2677, #2496):
+// RACCOON_DAILY_CLAIM_HOOK points at a sidecar that completes Raccoon's own
+// page flow in a real browser — the Aliyun captcha's answer can't be called
+// out of that page's session, so only a browser walking the official flow
+// claims. The sidecar keeps the accounts' credentials; the plugin stores
+// none and asks for the identity only (phone, account, day).
+function startSidecar(handler) {
+  const port = nextFakePort()
+  const sidecar = Bun.serve({ port, hostname: "127.0.0.1", fetch: handler })
+  process.env.RACCOON_DAILY_CLAIM_HOOK = `http://127.0.0.1:${sidecar.port}/claim`
+  return sidecar
+}
+
+const hookAuth = (phone) => ({ ...raccoonAuth1809(), ...(phone ? { phone, cardName: phone } : {}) })
+
+test("a configured hook claims a claimable day through the sidecar (plugins #2677)", async () => {
+  const today = _internal.beijingTodayKey()
+  const calls = raccoon2211Server({ claim: claimable(), bills: () => [] })
+  const bodies = []
+  const sidecar = startSidecar(async (req) => {
+    bodies.push(JSON.parse(await req.text()))
+    return Response.json({ ok: true, status: "claimed", granted_points: 300, available_points: 100 })
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => hookAuth("13800001234"))
+  sidecar.stop(true)
+  expect(r).toMatchObject({ outcome: "claimed", credit: 300 })
+  expect(r.message).toContain("sidecar")
+  // one request, the identity only: no credential travels from the plugin
+  expect(bodies).toHaveLength(1)
+  expect(bodies[0]).toMatchObject({ phone: "13800001234", day: today, source: "raccoon-plugin" })
+  // the plugin itself never claims: no prepare, no daily-claim call
+  expect(calls.claimAsked).toEqual([])
+})
+
+test("a sidecar failure reads failed, so the host retries on its cadence (plugins #2677)", async () => {
+  raccoon2211Server({ claim: claimable(), bills: () => [] })
+  const sidecar = startSidecar(() =>
+    Response.json({ ok: false, reason: "滑块未通过" }, { status: 200 }),
+  )
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => hookAuth())
+  sidecar.stop(true)
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("滑块未通过")
+})
+
+test("a sidecar with no credentials for the account keeps the claim manual, not retried (plugins #2677)", async () => {
+  raccoon2211Server({ claim: claimable(), bills: () => [] })
+  const sidecar = startSidecar(() =>
+    Response.json({ ok: false, manual: true, reason: "该账号未保存凭据" }),
+  )
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => hookAuth())
+  sidecar.stop(true)
+  expect(r.outcome).toBe("captcha")
+  expect(r.message).toContain("待领取")
+})
+
+test("an unreachable sidecar reads failed, not captcha (plugins #2677)", async () => {
+  raccoon2211Server({ claim: claimable(), bills: () => [] })
+  process.env.RACCOON_DAILY_CLAIM_HOOK = "http://127.0.0.1:9/claim"
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => hookAuth())
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("无法连接")
+})
+
+test("a sidecar that takes longer than the hook's timeout reads failed (plugins #2677)", async () => {
+  raccoon2211Server({ claim: claimable(), bills: () => [] })
+  const sidecar = startSidecar(async () => {
+    await new Promise((s) => setTimeout(s, 3000))
+    return Response.json({ ok: true, granted_points: 300 })
+  })
+  // the hook's timeout floors at 1000 ms: ask for exactly that, and make
+  // the sidecar's full login + claim + slider flow take longer than it
+  process.env.RACCOON_DAILY_CLAIM_HOOK_TIMEOUT_MS = "1000"
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => hookAuth())
+  sidecar.stop(true)
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("超时")
+})
+
+test("a sidecar's non-2xx answer reads failed with its status (plugins #2677)", async () => {
+  raccoon2211Server({ claim: claimable(), bills: () => [] })
+  const sidecar = startSidecar(() =>
+    new Response(JSON.stringify({ reason: "登录失败" }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" },
+    }),
+  )
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => hookAuth())
+  sidecar.stop(true)
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("HTTP 500")
+  expect(r.message).toContain("登录失败")
+})
+
+test("a hook value that is not an http(s) URL reads unset (plugins #2677)", async () => {
+  raccoon2211Server({ claim: claimable(), bills: () => [] })
+  for (const bogus of ["file:///nope", "my-sidecar --claim", "://nope"]) {
+    process.env.RACCOON_DAILY_CLAIM_HOOK = bogus
+    const hooks = await RaccoonAuthPlugin({ client: {} })
+    expect((await hooks.auth.checkin(async () => hookAuth())).outcome).toBe("captcha")
+    delete process.env.RACCOON_DAILY_CLAIM_HOOK
+  }
+})
+
+test("the hook is never asked on a day that is not claimable (plugins #2677)", async () => {
+  const today = _internal.beijingTodayKey()
+  let asked = 0
+  const sidecar = startSidecar(() => (asked += 1) === 1 &&
+    Response.json({ ok: true, granted_points: 300 }))
+  raccoon2211Server({ claim: { enabled: true, status: "claimed" }, bills: () => [dailyGrant("d-t", today)] })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  expect(await hooks.auth.checkin(async () => hookAuth())).toMatchObject({ outcome: "done" })
+  sidecar.stop(true)
+  expect(asked).toBe(0)
+})
+
+test("a hook's claim sums with the day's grant that lands in the bills (plugins #2677)", async () => {
+  const today = _internal.beijingTodayKey()
+  // the day's grant lands between the before-snapshot and the after-read,
+  // so the bills sum it, and the sidecar's own claim adds to it
+  let seen = 0
+  raccoon2211Server({
+    claim: claimable(),
+    bills: () => {
+      seen += 1
+      return seen > 1
+        ? [dailyGrant("d-t", today), dailyGrant("d-t2", today)]
+        : [dailyGrant("d-t", today)]
+    },
+  })
+  const sidecar = startSidecar(() => Response.json({ ok: true, granted_points: 300 }))
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => hookAuth())
+  sidecar.stop(true)
+  expect(r).toMatchObject({ outcome: "claimed", credit: 600 })
 })
 
 test("no claim button for a magpie without card buttons, credits claimed, or a day gone by (plugins #2290)", async () => {
