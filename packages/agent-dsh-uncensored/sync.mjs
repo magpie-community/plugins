@@ -41,8 +41,24 @@ function readJsonSafe(filePath) {
 function writeTextAtomic(filePath, content) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
   const tmp = `${filePath}.magpie-tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
-  fs.writeFileSync(tmp, content, "utf8")
-  fs.renameSync(tmp, filePath)
+  try {
+    fs.writeFileSync(tmp, content, "utf8")
+    try {
+      fs.renameSync(tmp, filePath)
+    } catch (err) {
+      if (err && (err.code === "EPERM" || err.code === "EBUSY" || err.code === "EACCES")) {
+        fs.writeFileSync(filePath, content, "utf8")
+      } else {
+        throw err
+      }
+    }
+  } finally {
+    if (fs.existsSync(tmp)) {
+      try {
+        fs.unlinkSync(tmp)
+      } catch {}
+    }
+  }
 }
 
 export function isAnthropicModel(m) {
