@@ -1,3 +1,5 @@
+import { accountButtons, addOfficial } from "./official.mjs"
+
 const id = "zeus-api"
 const name = "Zeus-API 宙斯"
 const origin = "https://zeusnorun.com"
@@ -121,7 +123,8 @@ function zeusFetch(key) {
   }
 }
 
-export async function ZeusAuthPlugin() {
+export async function ZeusAuthPlugin({ magpie } = {}) {
+  const canAdd = magpie?.cardActions === true
   return {
     async config(config) {
       config.provider ??= {}
@@ -156,11 +159,16 @@ export async function ZeusAuthPlugin() {
         const key = apiKey(await getAuth())
         if (!key) return { windows: [], error: "请先填写 Zeus API Key。" }
         try {
-          return usageCard(await readZeus("/usage", key))
+          const card = usageCard(await readZeus("/usage", key))
+          if (canAdd) card.actions = accountButtons()
+          return card
         } catch (error) {
           return { windows: [], error: error.message, ...(error.signIn ? { signIn: error.signIn } : {}) }
         }
       },
+      // Only a confirmed card action may initiate an official sign-in.
+      // Neither the Zeus account nor a vendor credential enters this path.
+      ...(canAdd ? { action: (_getAuth, _provider, action) => addOfficial(action) } : {}),
     },
     provider: {
       id,

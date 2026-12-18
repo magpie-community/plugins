@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>宙斯账号中心 · magpie-zeus</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="_magpie/bridge.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icon.svg" alt="" width="43" height="43">
+      <div><p class="brand">magpie-zeus</p><h1>添加账号</h1></div>
+    </header>
+    <div id="modes" role="group" aria-label="选择账号类型">
+      <button type="button" id="zeus" aria-pressed="true">宙斯密钥</button>
+      <button type="button" id="official" aria-pressed="false">官方账号</button>
+    </div>
+    <div id="providers" role="group" aria-label="选择官方服务" hidden></div>
+    <section aria-labelledby="heading">
+      <div class="title"><h2 id="heading"></h2><code id="prefix"></code></div>
+      <p id="detail"></p>
+      <div id="steps"></div>
+      <p id="next"></p>
+      <div class="status">
+        <button type="button" id="check">检查供应商列表</button>
+        <span id="state" role="status"></span>
+      </div>
+    </section>
+    <p id="notice" role="status"></p>
+    <details>
+      <summary>还有哪些添加方式？</summary>
+      <p>已添加宙斯密钥时，打开「用量」中的 Zeus 卡片，可直接选择 ChatGPT、Claude、Gemini 或 Copilot 登录。</p>
+      <p>使用本地安装包时，Windows 用户可双击 <code>Accounts.cmd</code>，macOS 和 Linux 用户可在解压目录运行 <code>sh accounts.sh</code>。无需先添加宙斯密钥。</p>
+    </details>
+    <footer>官方账号由 Magpie 管理。请只在厂商页面授权，切勿把官方密码、授权码或 API Key 填入宙斯。</footer>
+  </main>
+</body>
+</html>

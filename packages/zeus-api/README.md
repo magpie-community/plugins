@@ -1,41 +1,57 @@
 # magpie-zeus
 
-用 [Zeus-API](https://zeusnorun.com) 的模型密钥连接 Magpie。插件会按密钥读取可用模型，为 GPT 和 Claude 选择对应接口，并在供应商卡片显示余额与今日用量。无需填写服务器地址、分组编号或网站密码。
+在 Magpie 里添加宙斯中转密钥和自己的官方订阅。**只用官方账号时，无需注册 Zeus 或填写 Zeus 密钥。** 两种渠道可同时保留，选择模型时决定使用哪份额度。
 
-## 在 Magpie 中使用
+## 在 Magpie 里安装
 
-1. 打开「插件」并添加 **magpie-zeus**。使用本地包时，请先解压到固定目录，再选择含有 `package.json` 的文件夹。Magpie 会直接读取该目录，请保留它。
-2. 在「供应商」里找到 **Zeus-API 宙斯**，点击登录，粘贴 Zeus 控制台签发的 API Key。登录时会校验密钥是否有可用的对话模型。
-3. 登录后点击「获取模型」。如果 GPT 和 Claude 使用不同的密钥，再添加一个账号，分别输入对应密钥。每次新增密钥或更改分组后，再点一次「获取模型」或运行 `magpie provider refresh zeus-api`。
-4. 在 Codex、Claude Code 等智能体的模型列表中选择 `zeus-api/` 开头的模型。已有自定义供应商和智能体的默认模型保持原样。
+在「插件」里添加 **magpie-zeus**。已安装的用户请在「插件 → 已安装」查看更新。使用本地安装时，选择含有 `package.json` 的插件目录并保留它。
 
-在本地插件目录中也可用终端完成安装。请在交互提示中粘贴密钥。
+## 添加官方账号
+
+1. 打开 Magpie 侧栏「宙斯账号中心 → 官方账号」，选择厂商。点击「复制命令」，在本机终端粘贴并执行。如果复制受限，可选中文本手动复制。
+2. 在浏览器中核对厂商网址，按提示授权。需要设备码时，只在厂商指定的官方页面输入。回到 Magpie 的「供应商」页确认登录结果。
+3. 打开「Agent」，为要使用的工具选择对应前缀的模型，然后开启新会话。
+
+**已登录宙斯的用户**也可打开「用量」里的 Zeus 卡片。点击「添加 ChatGPT」等按钮并确认后，插件会尝试打开本机终端，让 Magpie 发起登录。若按钮未显示或终端未打开，使用账号中心或下表里的命令即可。打开终端后仍需本人授权。
+
+| 账号 | 在本机终端执行 | 模型前缀 | 使用条件 |
+| --- | --- | --- | --- |
+| ChatGPT | `magpie accounts add codex` | `codex/` | Plus、Pro 或 Business |
+| Claude | `magpie accounts add claude` | `claude/` | Pro、Max 或 Team，需保留本机 Claude Code |
+| Gemini Code Assist | `magpie accounts add gemini` | `gemini/` | Standard 或 Enterprise，需有自己的 Google Cloud 项目 |
+| GitHub Copilot | `magpie accounts add copilot` | `copilot/` | 按 GitHub 提示完成设备授权 |
+
+**Grok** 用户在账号中心查看独立 Grok 插件详情，确认后自行安装。使用 SuperGrok 或 X Premium+ 需 Grok Build CLI。**DeepSeek** 用户在「供应商 → ＋ 添加供应商」选 DeepSeek 预设，填写 DeepSeek 开放平台签发的 API Key。
+
+## 添加宙斯密钥
+
+打开「供应商 → Zeus-API 宙斯」，点「登录」，粘贴 [Zeus 控制台](https://zeusnorun.com) 签发的 API Key，点「获取模型」。一把密钥能用多个模型时只需登录一次。如果分组各用一把密钥，保留之前的登录，在同一个供应商下再次登录并输入下一把密钥。每次新增密钥或更改分组后都要刷新模型。
+
+也可在「宙斯账号中心 → 宙斯密钥」复制下面两条命令，在终端依次运行。只在提示时输入宙斯密钥。
 
 ```sh
-magpie plugin add .
 magpie plugin login zeus-api
 magpie provider refresh zeus-api
-magpie quota zeus-api
 ```
 
-再次运行登录和刷新命令可添加另一把密钥。运行 `magpie provider test zeus-api` 会发起真实的模型请求，可能产生费用。退出所有 Zeus 插件账号可运行 `magpie plugin logout zeus-api`。
+在「Agent」中选择 `zeus-api/` 开头的模型会消耗 Zeus 额度。要优先用官方订阅，请选择上表中对应的前缀。插件保留原有默认模型和备用设置。若希望官方额度耗尽后使用 Zeus，请自行在「备用」中选择宙斯模型。只想使用官方额度时，请检查备用设置和路由组。
 
-## 模型、用量与隐私
+## 本地安装包的账号菜单
 
-| 功能 | 行为 |
-| --- | --- |
-| 可用模型 | 通过 `GET /v1/models` 按密钥读取，过滤常见的嵌入、语音、图像生成等非对话模型。模型随分组变化。 |
-| 协议 | GPT-5 及后续系列、o 系列与 Codex 使用 Responses，Claude 使用 Messages，其余对话模型默认使用 Chat Completions。支持流式回复。 |
-| 额度 | 通过 `GET /v1/usage` 读取剩余额度、今日请求数和实际费用。有多个密钥共享一个钱包时，余额不能相加。今日统计以 Zeus 返回的时间范围为准。 |
-| 访问范围 | 插件仅向 `https://zeusnorun.com/v1` 发送密钥和相应请求，不跟随重定向。使用模型时，消息、代码、附件及工具内容会随请求经由 Zeus 处理。 |
-| 本地保存 | Magpie 管理密钥，默认存放在 `~/.config/magpie/plugin-auth.json`。插件不另存凭据，不读取其它供应商的密钥，无额外遥测。 |
+Windows 双击 `Accounts.cmd`，macOS 和 Linux 在解压目录运行 `sh accounts.sh`。按 `1` 添加宙斯密钥并刷新模型，按 `2` 添加 ChatGPT，`3` 添加 Claude，`4` 添加 Gemini Code Assist，`5` 添加 GitHub Copilot。完成后可继续选择，按 `0` 退出。菜单和登录命令都需要先安装 Magpie 命令行。
 
-如果登录失败，请核对密钥是否有效、所在分组能否使用对话模型以及访问限制。HTTP 429 表示请求过于频繁，请稍后重试。网络故障时，Magpie 可保留上次成功读取的模型列表。若额度接口没有返回数值，插件不会假设余额为零。
+## 账号、费用与权限
+
+- 账号中心是本地静态页面。只有点击「检查供应商列表」时才使用 `providers:list` 读取供应商标识和名称。看到供应商名称后，仍需到「供应商」页核对登录状态。
+- 官方账号由 Magpie 管理。插件不会读取厂商的访问令牌，也不会把官方凭据发给 Zeus。请勿将官方密码、授权码或官方 API Key 填入宙斯登录框。
+- Magpie 默认在本机 `~/.config/magpie/plugin-auth.json` 管理宙斯密钥。插件只将选中的宙斯密钥和对应的模型请求发往 `https://zeusnorun.com/v1`，不跟随重定向。请求可能包含消息、代码、附件和工具内容。
+- 宙斯通过 `/v1/models` 按密钥获取对话模型。GPT-5 及后续系列、o 系列与 Codex 使用 Responses，Claude 使用 Messages，其余对话模型默认使用 Chat Completions，需要对应分组支持。
+- 在「用量」或运行 `magpie quota zeus-api` 查看 `/v1/usage` 返回的余额、今日请求数和实际费用。同一钱包的余额请勿相加。真实调用和模型测试可能产生费用。
 
 ## English
 
-Install **magpie-zeus** in Magpie, then sign in to **Zeus-API 宙斯** with an API key from [zeusnorun.com](https://zeusnorun.com). Repeat sign-in for each key and run `magpie provider refresh zeus-api` after adding keys or changing groups. Select a `zeus-api/` model in your agent. Keep a local installation in place while using it.
+Install **magpie-zeus** from the Magpie Plugins page. Open **Zeus Accounts → 官方账号**. Choose a service, copy the command shown on the page, run it in your local terminal and complete sign-in on the vendor's site. No Zeus key is required. If your Zeus usage card is available, you can also confirm a sign-in button there to launch Magpie in a terminal. Check Providers for the result. Claude requires Claude Code. Gemini requires Code Assist Standard or Enterprise with your own Google Cloud project. Grok uses its own plugin and the Grok Build CLI. For DeepSeek, add the official API key under the DeepSeek provider preset.
 
-The provider reads each key's models from `/v1/models`. It routes GPT-5 and later, o-series and Codex to Responses, Claude to Messages, and other chat models to Chat Completions. Magpie shows the wallet and daily figures from `/v1/usage`. Keys linked to the same wallet share its balance, including when used through a custom provider or Relay Pool. This integration fixes the Zeus origin and selects the protocol per model without a dashboard login.
+For the relay, sign in to **Zeus-API 宙斯** with a key from [Zeus](https://zeusnorun.com). Repeat for each key and run `magpie provider refresh zeus-api` after each change. With a local package, run `Accounts.cmd` on Windows or `sh accounts.sh` on macOS or Linux to select either kind of account.
 
-Magpie stores keys in its plugin authentication file. OpenCode uses its own credential store. The plugin sends the selected key and model requests, including any messages, tool content and attachments, only to the Zeus HTTPS API. It has no runtime dependencies or telemetry. Inference requests, including provider tests, may incur charges.
+Choose `codex/`, `claude/`, `gemini/` or `copilot/` for the corresponding subscription, or `zeus-api/` for the relay. Configure fallbacks yourself. Zeus receives the selected relay key and request content, and charges may apply. Shared wallet balances should not be added together. Magpie handles official sign-in separately. The page can read provider IDs and names on request using `providers:list`. It cannot read credentials or confirm login status.

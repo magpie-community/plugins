@@ -1,11 +1,11 @@
 {
   "name": "@magpie-community/opencode-zeus-api-auth",
-  "version": "0.1.1",
-  "description": "Zeus-API for Magpie and OpenCode with per-key model discovery, native GPT and Claude requests and usage reporting",
+  "version": "0.2.0",
+  "description": "Zeus relay and native subscription sign-in shortcuts for Magpie, with per-key models and usage reporting",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": { ".": "./opencode2.mjs", "./server": "./opencode.mjs" },
-  "files": ["opencode.mjs", "opencode2.mjs", "README.md", "LICENSE"],
+  "files": ["opencode.mjs", "opencode2.mjs", "official.mjs", "page", "Accounts.cmd", "accounts.sh", "Install-Zeus.cmd", "README.md", "LICENSE"],
   "keywords": ["opencode", "opencode-plugin", "auth", "provider", "magpie-plugin", "magpie-zeus", "zeus-api", "zeus", "宙斯"],
   "license": "MIT",
   "repository": {
@@ -15,10 +15,16 @@
   },
   "magpie": {
     "name": "magpie-zeus",
+    "page": {
+      "title": "Zeus Accounts",
+      "titles": { "zh": "宙斯账号中心", "zh-TW": "宙斯帳號中心" },
+      "file": "page/index.html", "icon": "page/icon.svg"
+    },
+    "permissions": ["providers:list"],
     "icon": "https://zeusnorun.com/logo.png",
     "summary": {
-      "zh": "填入 Zeus API Key，按密钥发现 GPT 和 Claude 模型，查看余额与今日用量。",
-      "en": "Use a Zeus API key to discover GPT and Claude models, check the balance and see today's usage."
+      "zh": "添加宙斯密钥、按分组获取模型和用量。可从用量卡片启动 Magpie 的 ChatGPT、Claude、Gemini Code Assist 和 Copilot 官方登录。",
+      "en": "Use Zeus relay keys and start Magpie's native ChatGPT, Claude, Gemini Code Assist or Copilot sign-in from the Zeus usage card."
     }
   },
   "scripts": { "test": "bun test" }
