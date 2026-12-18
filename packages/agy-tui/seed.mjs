@@ -504,8 +504,16 @@ export function experimented(home, ws, before) {
 // turnLog is the text of agy's own log of the turn started in ws (as
 // experimented finds it), its last `max` characters, or "": what agy said while
 // it ran, its renewal of the sign-in among it (plugins#2305)
-export function turnLog(home, ws, before, max = 256 * 1024) {
-  return ownLogs(home, ws, before, { max }).map((text) => text.length > max ? text.slice(-max) : text).join("\n")
+// With since (logMarks'), only what agy added after it: a spare agy's log
+// holds its earlier turns too.
+export function turnLog(home, ws, before, max = 256 * 1024, since = null) {
+  return ownLogs(home, ws, before, { max, since }).map((text) => text.length > max ? text.slice(-max) : text).join("\n")
+}
+
+// logMarks is how far each of agy's own logs (as turnLog finds them)
+// reaches now, by name, for turnLog's since
+export function logMarks(home, ws, before) {
+  return new Map(ownLogs(home, ws, before, { sizes: true }).map(({ name, size }) => [name, size]))
 }
 
 // ownLogs is the text of each log agy, started in ws, wrote: one not among
@@ -513,7 +521,7 @@ export function turnLog(home, ws, before, max = 256 * 1024) {
 // so polling experimented() under concurrent turns never re-reads other
 // terminals' multi-megabyte logs on every tick. When `match` is given, returns
 // a boolean and caches positive matches so repeated calls stay idempotent.
-function ownLogs(home, ws, before, { max = Infinity, match = null } = {}) {
+function ownLogs(home, ws, before, { max = Infinity, match = null, since = null, sizes = false } = {}) {
   const dir = path.join(home, ".gemini", "antigravity-cli", "log")
   const base = ws.split(/[\\/]/).pop().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   const named = new RegExp(`workspaceDirs=\\[(?:[^\\]\\n]*[\\\\/])?${base}\\]`)
@@ -563,8 +571,16 @@ function ownLogs(home, ws, before, { max = Infinity, match = null } = {}) {
       seen?.set(cacheKey, entry)
     }
     if (match && entry.checkedSize === st.size) continue
+    if (sizes) {
+      out.push({ name, size: st.size })
+      continue
+    }
+    const from = since ? Math.min(st.size, since.get(name) ?? 0) : 0
     let text
-    if (head !== null && headFull && st.size <= max) {
+    if (from > 0) {
+      const start = Math.max(from, st.size - max)
+      try { text = readSlice(file, start, st.size - start) } catch { continue }
+    } else if (head !== null && headFull && st.size <= max) {
       text = head
     } else if (Number.isFinite(max) && st.size > max) {
       try { text = readSlice(file, Math.max(0, st.size - max), max) } catch { continue }

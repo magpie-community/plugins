@@ -9,7 +9,7 @@ import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
 import { agyCandidates, agySpawnSpec } from "./platform.mjs"
 import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep, modelStepStatus } from "./live.mjs"
-import { canSeed, chunks, experimented, mendStores, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, turnLog, writeConversation } from "./seed.mjs"
+import { canSeed, chunks, experimented, logMarks, mendStores, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, turnLog, writeConversation } from "./seed.mjs"
 import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
 import { MAX_SNAPSHOTS, dropSnapshot, dropStage, hasSnapshot, putBack, stageSnapshot, stageSnapshotOffThread, sweepSnapshots, takeSnapshot, takeSnapshotOffThread } from "./snapshot.mjs"
 import { mcpToolsOf, unfit } from "./tools.mjs"
@@ -117,6 +117,9 @@ const DECLINED_IDLE_MS = 1_000
 const STILL_MS = 10_000
 // how often a running turn's reply is read from agy's store (live.mjs)
 const LIVE_POLL_MS = 100
+// how often a running turn reads what agy added to its log, for a try
+// Antigravity refused with its 429 that agy is retrying (retryQuotaFailure)
+const RETRY_LOG_POLL_MS = Math.max(50, Number(process.env.AGY_TUI_RETRY_LOG_POLL_MS) || 1000)
 // how many LIVE_POLL_MS a turn that starts with a conversation waits for
 // agy's log to say whether it took it
 const RESUME_TRIES = 20
@@ -2333,6 +2336,36 @@ function logQuotaFailure(tail, logText) {
   return limited(`Antigravity quota or rate limit reached: ${said}`, `${tail}\n${recent}`)
 }
 
+// agy's log line for a try of the model call that failed and that agy
+// tries again: "Run: attempt 1 failed (RESOURCE_EXHAUSTED (code 429):
+// Resource has been exhausted (e.g. check quota).), retrying in 4s", as
+// agy-cli's agentErrorsIn reads it
+const RETRY_ATTEMPT = /\] (?:Run|CallWithRetry): attempt \d+ failed \((.+)\), retrying in /
+// a glog line's head, "E1214 14:29:10.000 1 client.go:1] "
+const LOG_HEAD = /^[IWEF]\d{4} [\d:.]+ +\d+ [^\]]*\] /
+
+// retryQuotaFailure is how a turn agy is still retrying fails, given what
+// agy added to its log in the turn: a try Antigravity answered with its
+// 429 (a quota spent, its rate limit, or the bare 429), or, while agy draws
+// its retry countdown ("Model unavailable (attempt 3/9), retrying in 17s"),
+// the 429 in any line it logged. agy retries it for minutes with nothing
+// drawn but the countdown, and the turn waited out its idle timeout (4
+// minutes): the client gave up first, and magpie asked no other account
+// for a model the account had no quota left for (CNYellowMaster on X,
+// Gemini through agy-tui 0.1.86: 499s, and a 504 after 248s). agy-cli
+// ends its turn on the same log line (#watchRetries). Or null.
+export function retryQuotaFailure(logText, retrying = false) {
+  const lines = String(logText ?? "").split("\n")
+  let detail = ""
+  for (const line of lines) {
+    const m = RETRY_ATTEMPT.exec(line)
+    if (m && QUOTA_DETAIL.test(m[1])) detail = m[1]
+  }
+  if (!detail && retrying) detail = lines.findLast((line) => LOG_QUOTA_SIGNAL.test(line))?.replace(LOG_HEAD, "") ?? ""
+  detail = detail.trim().slice(0, 1000)
+  return detail ? limited(`Antigravity quota or rate limit reached: ${detail}`, detail) : null
+}
+
 // The magpie each part of this plugin needs: tui-helper (and MAGPIE_EXE)
 // came in 0.1.5027, its tools line in 0.1.5217 (package.json's
 // engines.magpie). A magpie isn't updated with its plugins everywhere: a
@@ -3178,6 +3211,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     }
     const noticeKey = (tail) => noticeIn(tail) || (ELIGIBILITY_NOTICE.test(tail.trimStart().split("\n")[0].trim()) ? eligibilityText(tail) : "")
     let warnBefore = noticeKey(screenTail(screen))
+    // how far agy's log reached before the message: what it logs past that
+    // is this turn's (retryQuotaFailure)
+    const logMark = logMarks(home, ws, logsBefore)
     try {
       // agy that Google's eligibility check refused as it started draws
       // the refusal above its prompt (eligibilityFailure) and takes no
@@ -3519,6 +3555,10 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         // back at its prompt with nothing in the transcript for a while:
         // the turn failed, and what agy drew says why (a quota, a refusal)
         let idleSince = 0
+        // a try agy retries that Antigravity refused with its 429
+        // (retryQuotaFailure), read from agy's log every RETRY_LOG_POLL_MS
+        let retryEnding = null
+        let retryReadAt = Date.now()
         // agy stopping at a prompt of its own would wait out the turn's
         // timeout, so waitFor ends the wait at once: an approval of one of
         // agy's own tools is declined and the turn goes on, its reply
@@ -3553,6 +3593,11 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
                     }
                   }
                 }
+              }
+              if (Date.now() - retryReadAt >= RETRY_LOG_POLL_MS) {
+                retryReadAt = Date.now()
+                retryEnding = retryQuotaFailure(turnLog(home, ws, logsBefore, 64 * 1024, logMark), retryingScreen)
+                if (retryEnding) return true
               }
               // a screen that never shows agy back at its prompt, though
               // its transcript says the turn is over (plugins#2234)
@@ -3597,6 +3642,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           break
         }
         look()
+        if (retryEnding && !found?.answer) throw retryEnding
         const tail = screenTail(screen)
         const needEnding = !found?.answer && !declined.length && !asked
         const logText = needEnding ? turnLog(home, ws, logsBefore) : ""

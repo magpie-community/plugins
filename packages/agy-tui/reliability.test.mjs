@@ -8,6 +8,7 @@ import {
   handle,
   noticeFailure,
   restoreSlashCommands,
+  retryQuotaFailure,
   retryingDraw,
   screenTail,
   settled,
@@ -16,7 +17,7 @@ import {
 } from "./index.mjs"
 import { mcpToolsOf } from "./tools.mjs"
 import * as snapshotMod from "./snapshot.mjs"
-import { experimented, turnLog } from "./seed.mjs"
+import { experimented, logMarks, turnLog } from "./seed.mjs"
 
 const isWin = process.platform === "win32"
 
@@ -215,6 +216,36 @@ describe("noticeFailure for agy 1.5.29/1.5.30 quota and executor errors", () => 
   })
 })
 
+describe("retryQuotaFailure: a 429 agy retries in the turn", () => {
+  const attempt = (detail) => `E1218 10:00:00.000 1 run.go:88] Run: attempt 1 failed (${detail}), retrying in 17s`
+  test("a try Antigravity answered with its 429 fails the turn as a 429 with the reset it names", () => {
+    expect(retryQuotaFailure(attempt("RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 45m0s."))).toMatchObject({
+      status: 429,
+      kind: "rate_limit_error",
+      retryAfter: 45 * 60,
+      message: "agy-tui: Antigravity quota or rate limit reached: RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 45m0s.",
+    })
+    // the bare 429, no reset named
+    const bare = retryQuotaFailure(`I something else\n${attempt("RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).")}`)
+    expect(bare).toMatchObject({ status: 429, kind: "rate_limit_error" })
+    expect(bare.retryAfter).toBeUndefined()
+  })
+  test("a try that failed otherwise, or no try, fails nothing", () => {
+    expect(retryQuotaFailure(attempt("transport error (Unavailable, HTTP 503): No capacity available for model gemini-3.1-pro on the server"))).toBeNull()
+    expect(retryQuotaFailure("")).toBeNull()
+    expect(retryQuotaFailure(undefined, true)).toBeNull()
+    // a 429 line agy logged outside a try counts only while agy draws its
+    // retry countdown
+    const line = "E1218 10:00:00.000 1 client.go:1] RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 2h."
+    expect(retryQuotaFailure(line)).toBeNull()
+    expect(retryQuotaFailure(line, true)).toMatchObject({
+      status: 429,
+      retryAfter: 7200,
+      message: "agy-tui: Antigravity quota or rate limit reached: RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 2h.",
+    })
+  })
+})
+
 describe("snapshot off-thread helpers", () => {
   test("exports takeSnapshotOffThread and stageSnapshotOffThread", () => {
     expect(typeof snapshotMod.takeSnapshotOffThread).toBe("function")
@@ -245,6 +276,12 @@ describe("seed log scanning", () => {
       expect(experimented(dir, wsA, before)).toBe(true)
       expect(experimented(dir, wsA, before)).toBe(true)
       expect(turnLog(dir, wsA, before)).toContain("Experiments refreshed after login")
+      // since a mark, only what agy added after it
+      const mark = logMarks(dir, wsA, before)
+      expect(mark.get("cli-a.log")).toBe(fs.statSync(logA).size)
+      expect(turnLog(dir, wsA, before, 256 * 1024, mark)).toBe("")
+      fs.appendFileSync(logA, "E later line\n")
+      expect(turnLog(dir, wsA, before, 256 * 1024, mark)).toBe("E later line\n")
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
@@ -477,6 +514,55 @@ describe.skipIf(isWin)("end-to-end reliability against fake-tui-helper", () => {
       const { events } = await readStream(res)
       const elapsed = Date.now() - t0
       expect(elapsed).toBeLessThan(6_000)
+      const errEv = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e)).find((e) => e.error)
+      expect(errEv?.error?.status).toBe(504)
+    })
+  }, 30_000)
+
+  // CNYellowMaster on X (agy-tui 0.1.86): Gemini's quota spent, agy
+  // retried Antigravity's 429 drawing only "Model unavailable (attempt
+  // X/9), retrying in …", and the turn waited out its 4-minute idle
+  // timeout: clients gave up (499) and one got a 504 after 248s. The try
+  // agy logs ends the turn with the 429 at once, so magpie asks another
+  // account.
+  const QUOTA_TRY = "E1218 10:00:00.000 1 run.go:88] Run: attempt 1 failed (RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 45m0s.), retrying in 17s"
+  test("a 429 agy retries ends the turn with the 429 in seconds, not at the idle timeout", async () => {
+    await withOverrides({
+      FAKE_TUI_RETRYING: "1",
+      FAKE_TUI_RETRY_LOG: JSON.stringify([QUOTA_TRY]),
+      AGY_TUI_IDLE_TIMEOUT_MS: "25000",
+      AGY_TUI_STREAM_IDLE_TIMEOUT_MS: "25000",
+      AGY_TUI_TURN_TIMEOUT_MS: "60000",
+    }, async () => {
+      const t0 = Date.now()
+      const res = await post({ stream: true, messages: [{ role: "user", content: "gemini with its quota spent" }] })
+      const { events } = await readStream(res)
+      const elapsed = Date.now() - t0
+      // the idle timeout is 25s: well under it is the log's try, with room
+      // for the fake agy's start on a loaded runner
+      expect(elapsed).toBeLessThan(15_000)
+      const errEv = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e)).find((e) => e.error)
+      expect(errEv?.error).toMatchObject({ type: "rate_limit_error", status: 429, resets_in_seconds: 45 * 60 })
+      expect(errEv.error.message).toContain("exhausted your capacity on this model")
+
+      const t1 = Date.now()
+      const plain = await post({ messages: [{ role: "user", content: "gemini with its quota spent, not streamed" }] })
+      expect(Date.now() - t1).toBeLessThan(15_000)
+      expect(plain.status).toBe(429)
+      expect(plain.headers.get("retry-after")).toBe(String(45 * 60))
+    })
+  }, 60_000)
+
+  test("a 429 agy logged before the message isn't the turn's: the turn still ends at its idle timeout", async () => {
+    await withOverrides({
+      FAKE_TUI_RETRYING: "1",
+      FAKE_TUI_LOG: QUOTA_TRY,
+      AGY_TUI_IDLE_TIMEOUT_MS: "3000",
+      AGY_TUI_STREAM_IDLE_TIMEOUT_MS: "3000",
+      AGY_TUI_TURN_TIMEOUT_MS: "30000",
+    }, async () => {
+      const res = await post({ stream: true, messages: [{ role: "user", content: "an old 429 in the log" }] })
+      const { events } = await readStream(res)
       const errEv = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e)).find((e) => e.error)
       expect(errEv?.error?.status).toBe(504)
     })

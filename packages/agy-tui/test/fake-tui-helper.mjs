@@ -127,6 +127,8 @@ const genTable = (db) => db.run("CREATE TABLE IF NOT EXISTS gen_metadata (idx in
 
 let tools = null
 let waiting = null
+// agy's log, once it started
+let logFile = null
 // agy cleared its eligibility block (FAKE_TUI_INELIGIBLE_CLEARS_MS)
 let cleared = false
 const rl = readline.createInterface({ input: process.stdin })
@@ -176,7 +178,7 @@ rl.on("line", (line) => {
     }))
     fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.starts`, JSON.stringify({ pid: process.pid, at: Date.now(), args: m.start.args }) + "\n")
     const logs = path.join(process.env.HOME, ".gemini", "antigravity-cli", "log")
-    const logFile = path.join(logs, `cli-fake-${process.pid}.log`)
+    logFile = path.join(logs, `cli-fake-${process.pid}.log`)
     fs.mkdirSync(logs, { recursive: true })
     fs.appendFileSync(logFile, `I Creating CLI server backend: product=antigravity workspaceDirs=[${dir}]\n`)
     // FAKE_TUI_LOG: more of agy's log, as it writes it while starting (its
@@ -510,6 +512,26 @@ rl.on("line", (line) => {
     if (process.env.FAKE_TUI_DRIFT_NOTICE) {
       writeTranscript([asked])
       setTimeout(() => out({ screen: `> ${prompt}\n\n${process.env.FAKE_TUI_DRIFT_NOTICE}\n${"─".repeat(40)} ${BUSY}… ${"─".repeat(30)}` }), 200)
+      return
+    }
+    // FAKE_TUI_RETRYING: a model call Antigravity refuses, which agy
+    // tries again for minutes, drawing only its countdown ("Model
+    // unavailable (attempt 1/9), retrying in 17s...") and logging each try
+    // that failed: FAKE_TUI_RETRY_LOG (its lines, JSON), one a second
+    if (process.env.FAKE_TUI_RETRYING) {
+      writeTranscript([asked])
+      const spinner = "⣾⣽⣻⢿⡿⣟⣯⣷"
+      const tries = process.env.FAKE_TUI_RETRY_LOG ? JSON.parse(process.env.FAKE_TUI_RETRY_LOG) : []
+      let n = 0
+      let logged = 0
+      const spin = () => {
+        const attempt = Math.min(9, 1 + Math.floor(n / 10))
+        out({ screen: `> ${prompt}\n${spinner[n % spinner.length]} Model unavailable (attempt ${attempt}/9), retrying in ${17 - (n % 10)}s...\n  ${BUSY}` })
+        if (n % 10 === 5 && logged < tries.length) fs.appendFileSync(logFile, tries[logged++].replace(/\n?$/, "\n"))
+        n++
+        setTimeout(spin, 100)
+      }
+      setTimeout(spin, 100)
       return
     }
     if (process.env.FAKE_TUI_HANG) {
