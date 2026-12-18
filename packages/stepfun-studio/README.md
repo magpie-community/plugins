@@ -65,7 +65,7 @@ magpie quota stepfun-studio
 Studio 的接口本身不接收调用方传入的工具定义，插件用**提示词桥接**补上这一步：
 
 - 把请求里的 `tools` 定义写进 `system_prompt`，要求模型只输出一个 JSON 对象 `{"name":"…","arguments":{…}}` 调用本地工具；历史对话（含之前的工具调用与 `[TOOL RESULT: …]`）放在 `content` 顶部的 CONVERSATION SO FAR 参考区（Studio 的输入安全审查会把 `system_prompt` 里的用户内容判成 CENSORED，所以历史必须留在 `content` 里），`content` 结尾是当前消息或工具结果；
-- 插件把 JSON 对象（也兼容旧 `<<<TOOL_CALL>>>` 标记、代码围栏和 Studio 模型偶尔吐出的 `<tool_call_…><function=name>…<parameter=arguments>…` XML 风格调用）转成 OpenAI `tool_calls`，并做宽松解析：容许少写尖括号、加 `*` 等杂字符、Windows 路径里忘转义的单反斜杠、裸换行与代码围栏；
+- 插件把 JSON 对象（也兼容旧 `<<<TOOL_CALL>>>` 标记、代码围栏和 Studio 模型偶尔吐出的 `<tool_call_…><function=name>…<parameter=arguments>…` XML 风格调用）转成 OpenAI `tool_calls`，并做宽松解析：容许少写尖括号、加 `*` 等杂字符、Windows 路径里忘转义的单反斜杠、裸换行与代码围栏；v0.5.3 起还会修复几种没有歧义的标点错误——成员之间漏了逗号、最后一项后面多了一个逗号、结尾少了最外层的 `}`（只动字符串外面的标点，改完必须通过严格的 `JSON.parse`；补完出现重复键、数组里两个字符串贴在一起、或参数里有嵌套的对象/数组时不补。结尾的 `}` 只在流以 `MESSAGE_STATUS_SUCCESS` 正常结束时才补，被截断的不补）；
 - 如果模型绕过提示词直接用 Studio 原生 tool call 调 `Read`、`Bash` 等本地工具，插件会把这类原生调用事件也拦截下来转成 `tool_calls`，不等 Studio 的 `tool_unavailable`；
 - Studio 的输入安全审查对 `system_prompt` 比对 `content` 更严：像 Pi 这类把工具/技能/项目说明全放进 system prompt 的 agent 会被误判成 `CENSORED`。v0.4.2 起遇到 400 `CENSORED` 且带 system prompt 时，自动把 system prompt 移到 content 开头再重试一次；同时清掉模型偶尔多写的 `</parameter>`、`</function>`、`</tool_call_…>` 等残留 XML 闭合标签。
 
@@ -81,7 +81,7 @@ Studio 套餐的并发上限是 12 个请求。Claude Code / ZCode 同时跑多�
 
 ## 请求体上限与会话复用
 
-Studio 的 `/studio/stream` 单次请求体上限实测是 1 MiB，超过会直接返回 400 `INVALID_REQUEST: invalid request body`（插件此前按 502 显示）。v0.5.0 起默认走**会话复用**：首轮把完整历史折叠进 `content` 发给 Studio，后续轮次复用同一个 `conversation_id`，只发送新增的一条 user/tool 消息；Server 端保存历史，请求体通常只有 `system_prompt`（系统提示 + 工具桥接）加当前消息，长对话不会再撞 1 MiB 限制。模型上下文窗口按原生能力标注（step-5 / step-5-preview 1,024,000 tokens，flash 262,144 tokens）。
+Studio 的 `/studio/stream` 单次请求体上限实测是 1 MiB，超过会直接返回 400 `INVALID_REQUEST: invalid request body`（插件此前按 502 显示）。v0.5.0 起默认走**会话复用**：首轮把完整历史折叠进 `content` 发给 Studio，后续轮次复用同一个 `conversation_id`，只发送新增的 user/tool 消息（v0.5.3 起，模型一轮里并行调用多个工具时新增的是一组 tool 结果，这些结果合成一条消息发出，会话照样复用；以前这种轮次匹配不上，只能新开对话把全部历史重发一遍）；Server 端保存历史，请求体通常只有 `system_prompt`（系统提示 + 工具桥接）加当前消息，长对话不会再撞 1 MiB 限制。模型上下文窗口按原生能力标注（step-5 / step-5-preview 1,024,000 tokens，flash 262,144 tokens）。
 
 会话复用的兜底：
 - 如果客户端压缩/编辑了历史、会话过期或被 Studio 删除，前缀匹配失败会删除旧会话并按全量历史新建；全量历史超过 1 MiB 时仍按 UTF-8 字节从最旧消息开始裁剪，并在 `content` 里标注省略条数；单条最新消息过大时保留头尾、截断中间。
