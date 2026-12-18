@@ -1420,6 +1420,95 @@ test("a content refusal is never resent, and the same history again is a new tur
   }
 })
 
+// plugins#1868's remaining case (a probe against magpie's gateway): CodeArts
+// reasons first and refuses after, so the head peek hands the stream over on
+// the reasoning chunk. These are the bytes as they come: reasoning, then the
+// raw 81011 event, then the stream's end.
+const refusedMidStream =
+  'data: {"id":"c1","object":"chat.completion.chunk","model":"deepseek-v4.1-flash-1017","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"用户想要"},"finish_reason":null}]}\n\n' +
+  'data: {"id":"c1","object":"chat.completion.chunk","model":"deepseek-v4.1-flash-1017","choices":[{"index":0,"delta":{"reasoning_content":"一张 banner 的设计"},"finish_reason":null}]}\n\n' +
+  'data: {"error_code":"InferHub.ModelArts.81011.403","error_msg":"抱歉，我无法提供关于您提问内容的建议。作为 AI 编程助手，我更擅长协助您处理代码编写、代码调试、架构设计或技术实现。请告诉我您的项目中遇到了什么具体难题，我们继续讨论技术方案吧。"}\n\n'
+
+// the bytes cut every `size` bytes, as a server's writes may fall
+const cutResponse = (text, size) => {
+  const b = new TextEncoder().encode(text)
+  return new Response(new ReadableStream({
+    start(c) {
+      for (let i = 0; i < b.length; i += size) c.enqueue(b.slice(i, i + size))
+      c.close()
+    },
+  }), { status: 200, headers: { "content-type": "text/event-stream" } })
+}
+
+test("a content refusal after reasoning began ends the stream with the content_filter error, sent once, the turn forgotten", async () => {
+  const cred = await makeCred()
+  const sends = []
+  let size = 0
+  const fetch = async (url, init) => {
+    const headers = new Headers(init.headers)
+    sends.push({ msg: headers.get("user-msg-id"), trace: headers.get("x-ot-trace-id") })
+    return size ? cutResponse(refusedMidStream, size) : sseResponse(refusedMidStream)
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const messages = [{ role: "user", content: "做一张 banner" }]
+  for (const cut of [0, 7, 1]) {
+    size = cut
+    for (const stream of [true, false]) {
+      const how = `stream ${stream}, cut ${cut || "none"}`
+      sends.length = 0
+      const ask = () => loaded.fetch(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1017", messages, stream }))
+      const res = await ask()
+      if (stream) {
+        // the reasoning already went out, so the refusal is the stream's last event
+        assert.equal(res.status, 200, how)
+        const text = await res.text()
+        assert.ok(text.startsWith(refusedMidStream.split("\n\n")[0] + "\n\n"), `${how}: the reasoning as it came`)
+        assert.ok(!text.includes("error_code"), `${how}: not CodeArts' raw event`)
+        const events = x.parseSseEvents(text)
+        assert.equal(events.length, 3, how)
+        const last = events.at(-1)
+        // what magpie's policyRefusal reads as the safety filter refusing
+        assert.equal(last.error.type, "content_filter", how)
+        assert.equal(last.error.code, "content_filter", how)
+        assert.match(last.error.message, /^抱歉，我无法提供关于您提问内容的建议/, how)
+        assert.match(last.error.message, /\(InferHub\.ModelArts\.81011\.403\)$/, how)
+        assert.ok(text.endsWith("\n\n"), how)
+      } else {
+        assert.equal(res.status, 400, how)
+        assert.equal(res.headers.get("X-Magpie-Sign-In"), "kept", how)
+        const body = await res.json()
+        assert.equal(body.error.type, "content_filter", how)
+        assert.equal(body.error.code, "content_filter", how)
+        assert.match(body.error.message, /\(InferHub\.ModelArts\.81011\.403\)$/, how)
+      }
+      assert.equal(sends.length, 1, `${how}: refused, not sent again`)
+      // the same history again is a new turn, judged again
+      await (await ask()).text()
+      assert.equal(sends.length, 2, how)
+      assert.notEqual(sends[1].msg, sends[0].msg, `${how}: a new user-msg-id`)
+      assert.notEqual(sends[1].trace, sends[0].trace, `${how}: a new x-ot-trace-id`)
+    }
+  }
+})
+
+test("an answer quoting the 81011 code is an answer, byte for byte", async () => {
+  const cred = await makeCred()
+  const quoting = sse(
+    { id: "c1", model: "GLM-5.2", choices: [{ index: 0, delta: { role: "assistant", reasoning_content: "查一下" } }] },
+    { id: "c1", choices: [{ index: 0, delta: { content: '{"error_code":"InferHub.ModelArts.81011.403"} 是内容审核的拒绝' } }] },
+    { id: "c1", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+    "[DONE]",
+  )
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: async () => cutResponse(quoting, 5) })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
+  assert.equal(res.status, 200)
+  assert.equal(await res.text(), quoting)
+  const folded = await (await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [] }))).json()
+  assert.match(folded.choices[0].message.content, /81011/)
+})
+
 test("the five models CodeArts' kernel calls multimodal take images; the rest say text alone", async () => {
   const plugin = await CodeArtsAuthPlugin({ client: {} }, {})
   const config = {}

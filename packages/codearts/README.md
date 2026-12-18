@@ -185,7 +185,9 @@ rate), shown as `DeepSeek-V4.1-Flash-1017`, not folded into `DeepSeek-V4.1-Flash
   member and rests nothing. Its `.403` never renews or marks the sign-in. A refused request is
   never sent again, and since 0.3.43 the same history sent again is a new turn (a new `user-msg-id`
   and `x-ot-trace-id`), so CodeArts' content review judges it again (0.3.41 and 0.3.42 sent it once
-  more as the same turn).
+  more as the same turn). Since 0.3.45 a refusal that comes after the reply's reasoning has begun is
+  caught too: a stream ends with that same `content_filter` error as its last event, and a caller
+  that asked for JSON gets the `400` (before, CodeArts' raw event passed on as it came).
 - Every request goes out with the user-agent CodeArts Agent's own chats carry,
   `ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4` (its agent kernel, CodeArts Agent 26.11.200),
   never the caller's. Since 0.3.32 (#1900): Huawei's WAF answers `magpie/<version>` with `403`
@@ -413,6 +415,8 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   `content_filter` 的 `400`（附码道原话和错误码），magpie 会交给路由组的下一个成员，不让账号休息；
   其中的 `.403` 不会触发续期，也不会把登录标为过期。被拒的请求不会重发；0.3.43 起，同样的对话再次
   发送会作为新的一轮（新的 `user-msg-id` 与 `x-ot-trace-id`），由码道的内容审核重新判断（0.3.41、0.3.42 曾以同一轮重发一次）。
+  0.3.45 起，回答已开始思考之后才出现的拒绝也一样处理：流式回答以同样的 `content_filter` 错误作为最后一个事件结束，
+  要 JSON 的请求得到那个 `400`（之前码道的原始错误事件会原样传出去）。
 - **403 不都是登录失效**：只有码道客户端自己当作 token 缺失或过期的错误码
   `APIG.0613`、`DEV.00000001`～`DEV.00000003` 会把登录标为失效；其他普通 403
   （鉴权、免费时长、无项目，例如 `TM.00001005`、`TM.00001021`、`TM.00020025`、
