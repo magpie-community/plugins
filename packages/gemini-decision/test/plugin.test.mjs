@@ -47,12 +47,106 @@ test('model 剥 provider 前缀并归一到 gemini-decision-1', () => {
   assert.equal(parsed.model, 'gemini-decision-1')
 })
 
-test('model 是未知裸值（非 gemini-decision 开头）-> 强制 gemini-decision-1', () => {
+test('model 是未知裸值（非 gemini-decision 开头）-> 归一到默认 gemini-decision-1', () => {
   const { body } = _internal.normalizeDecisionBody(
     enc({ state: 'x', questions: {}, model: 'some-random-model' }),
   )
   const parsed = JSON.parse(typeof body === 'string' ? body : new TextDecoder().decode(body))
   assert.equal(parsed.model, 'gemini-decision-1')
+})
+
+test('normalizeDecisionBody 的 defaultModel 参数决定未知模型的去向', () => {
+  const { body } = _internal.normalizeDecisionBody(
+    enc({ state: 'x', questions: {}, model: 'some-random-model' }),
+    'gemini-decision-7',
+  )
+  const parsed = JSON.parse(typeof body === 'string' ? body : new TextDecoder().decode(body))
+  assert.equal(parsed.model, 'gemini-decision-7')
+})
+
+// ---- 默认模型：包选项 > 插件开关 > 1 ----
+
+test('latestDecisionModel 取数字最大的 gemini-decision-<n>', () => {
+  assert.equal(_internal.latestDecisionModel({ 'gemini-decision-1': {}, 'gemini-decision-2': {}, 'gemini-decision-10': {}, 'x': {} }), 'gemini-decision-10')
+  assert.equal(_internal.latestDecisionModel({ 'gemini-2.5-flash': {} }), '')
+  assert.equal(_internal.latestDecisionModel(undefined), '')
+})
+
+test('defaultDecisionModel：开关关 -> gemini-decision-1；开 -> 列表里最新的，没列表时兜底 -2', () => {
+  const on = { magpie: { option: (p, k) => p === 'gemini-decision' && k === 'use_latest_decision' } }
+  assert.equal(_internal.defaultDecisionModel({}, {}, { latestModel: 'gemini-decision-3' }), 'gemini-decision-1')
+  assert.equal(_internal.defaultDecisionModel(on, {}, {}), 'gemini-decision-2')
+  assert.equal(_internal.defaultDecisionModel(on, {}, { latestModel: 'gemini-decision-3' }), 'gemini-decision-3')
+  // 老宿主没有 input.magpie.option（对象形态 / 缺省）时按开关关处理
+  assert.equal(_internal.defaultDecisionModel({ magpie: { option: { baseURL: 'http://x' } } }, {}, {}), 'gemini-decision-1')
+})
+
+test('defaultDecisionModel：包选项 defaultModel 覆盖开关；非法值忽略并退回开关', () => {
+  const on = { magpie: { option: (p, k) => k === 'use_latest_decision' } }
+  assert.equal(_internal.defaultDecisionModel(on, { defaultModel: 'gemini-decision-1' }, { latestModel: 'gemini-decision-3' }), 'gemini-decision-1')
+  assert.equal(_internal.defaultDecisionModel({}, { defaultModel: 'gemini-decision-3' }, {}), 'gemini-decision-3')
+  assert.equal(_internal.defaultDecisionModel(on, { defaultModel: 'not-a-decision-model' }, { latestModel: 'gemini-decision-3' }), 'gemini-decision-3')
+  assert.equal(_internal.defaultDecisionModel({}, { defaultModel: '  ' }, {}), 'gemini-decision-1')
+})
+
+test('端到端：开关打开 -> 没指定模型的请求发给模型列表里最新的（拉到 -2 后）', async () => {
+  const mock = await startMockUpstream({ validKey: 'k' })
+  try {
+    const hooks = await plugin({ magpie: { option: (p, k) => k === 'use_latest_decision' } }, { baseURL: mock.url })
+    // 先拉一次模型列表（mock 里有 -1 和 -2）
+    await hooks.provider.models({}, { auth: async () => ({ key: 'k' }) })
+    const loader = await hooks.auth.loader(async () => ({ key: 'k' }), {})
+    const res = await loader.fetch(`${mock.url}/systemone`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: enc({ state: 'x', questions: { a: { type: 'noul', instructions: 'i' } }, model: 'unknown-model' }),
+    })
+    assert.equal(res.status, 200)
+    const sent = JSON.parse(mock.requests.filter((r) => r.url.endsWith('/decisions')).pop().body)
+    assert.equal(sent.model, 'gemini-decision-2')
+  } finally {
+    await mock.close()
+  }
+})
+
+test('端到端：包选项 defaultModel 覆盖开关，显式模型名又覆盖两者', async () => {
+  const mock = await startMockUpstream({ validKey: 'k' })
+  try {
+    const hooks = await plugin({ magpie: { option: (p, k) => k === 'use_latest_decision' } }, { baseURL: mock.url, defaultModel: 'gemini-decision-1' })
+    const loader = await hooks.auth.loader(async () => ({ key: 'k' }), {})
+    await loader.fetch(`${mock.url}/systemone`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: enc({ state: 'x', questions: {}, model: 'whatever' }),
+    })
+    let sent = JSON.parse(mock.requests.filter((r) => r.url.endsWith('/decisions')).pop().body)
+    assert.equal(sent.model, 'gemini-decision-1')
+    await loader.fetch(`${mock.url}/systemone`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: enc({ state: 'x', questions: {}, model: 'gemini-decision/gemini-decision-2' }),
+    })
+    sent = JSON.parse(mock.requests.filter((r) => r.url.endsWith('/decisions')).pop().body)
+    assert.equal(sent.model, 'gemini-decision-2')
+  } finally {
+    await mock.close()
+  }
+})
+
+test('gemini-decision-2 带前缀时剥前缀原样透传', () => {
+  const { body } = _internal.normalizeDecisionBody(
+    enc({ state: 'x', questions: {}, model: 'gemini-decision/gemini-decision-2' }),
+  )
+  const parsed = JSON.parse(typeof body === 'string' ? body : new TextDecoder().decode(body))
+  assert.equal(parsed.model, 'gemini-decision-2')
+})
+
+test('models/gemini-decision-2 剥 models/ 前缀后发裸 id', () => {
+  const { body } = _internal.normalizeDecisionBody(
+    enc({ state: 'x', questions: {}, model: 'gemini-decision/models/gemini-decision-2' }),
+  )
+  const parsed = JSON.parse(typeof body === 'string' ? body : new TextDecoder().decode(body))
+  assert.equal(parsed.model, 'gemini-decision-2')
 })
 
 // ---- noul criteria 键名映射 ----
@@ -294,6 +388,15 @@ test('config hook 注册 gemini-decision provider 且 decide=true', async () => 
   hooks.config(cfg)
   assert.equal(cfg.provider['gemini-decision'].decide, true)
   assert.equal(cfg.provider['gemini-decision'].models['gemini-decision-1'].decides, true)
+  assert.equal(cfg.provider['gemini-decision'].models['gemini-decision-2'].decides, true)
+})
+
+test('auth 钩子声明 use_latest_decision 开关', async () => {
+  const hooks = await plugin({}, {})
+  const opt = hooks.auth.options.find((o) => o.key === 'use_latest_decision')
+  assert.ok(opt, '应声明 use_latest_decision 开关')
+  assert.equal(opt.placement, 'top')
+  assert.ok(opt.label && opt.labels && opt.labels.zh)
 })
 
 // ---- 端到端：mock 上游 ----

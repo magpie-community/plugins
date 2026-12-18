@@ -2,7 +2,7 @@
  * magpie plugin —— Google Gemini Decision 决策模型 provider。
  *
  * 设计要点（详见 README.md）：
- *  1. provider id 固定为 `gemini-decision`，带 `decide: true`；`gemini-decision-1` 模型带
+ *  1. provider id 固定为 `gemini-decision`，带 `decide: true`；`gemini-decision-2` / `gemini-decision-1` 模型带
  *     `decides: true`，于是 magpie 会把决策请求以 `POST {baseURL}/systemone` 经 loader 的
  *     fetch 发出来，本插件再转成谷歌的 `POST /v1beta/decisions`。
  *  2. loader 的 fetch 只做三件事：统一鉴权、按路径分流、把上游 status/headers/body 原样回传
@@ -19,10 +19,14 @@
 const PROVIDER_ID = 'gemini-decision';
 const PROVIDER_NAME = 'Gemini Decision';
 const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
-/** chat 兼容层请求里拿不到模型名时使用的兜底决策模型。 */
+/** 请求没写明 gemini-decision-* 模型、插件开关也没打开时发的模型。 */
 const DEFAULT_DECISION_MODEL = 'gemini-decision-1';
+/** 插件开关打开、但模型列表还没拉到任何 gemini-decision-<n> 时，「最新」的兜底。 */
+const LATEST_DECISION_FALLBACK = 'gemini-decision-2';
+/** magpie 插件开关（provider 编辑页 Plugin options）：打开 = 用最新的 Decision 模型。 */
+const USE_LATEST_OPTION = 'use_latest_decision';
 /** 静态登记的决策模型。 */
-const DECISION_MODEL_IDS = Object.freeze(['gemini-decision-1']);
+const DECISION_MODEL_IDS = Object.freeze(['gemini-decision-2', 'gemini-decision-1']);
 /** 决策模型上下文窗口 262144（Google 文档口径）。 */
 const MODEL_LIMIT = Object.freeze({ context: 262144, output: 2048 });
 /** 每百万输入 token $0.10，输出免费（决策返回原生概率，无输出 token）。 */
@@ -162,6 +166,7 @@ function baseDecisionModel(id, name) {
  */
 function staticModels(api) {
   const models = {};
+  models['gemini-decision-2'] = baseDecisionModel('gemini-decision-2', 'Gemini Decision 2');
   models['gemini-decision-1'] = baseDecisionModel('gemini-decision-1', 'Gemini Decision 1');
   return models;
 }
@@ -236,6 +241,44 @@ function resolveBaseURL(input, options) {
     if (typeof candidate === 'string' && candidate.trim()) return trimTrailingSlash(candidate.trim());
   }
   return DEFAULT_BASE_URL;
+}
+
+/**
+ * 模型表里数字最大的 gemini-decision-<n>（-10 > -2 > -1）；一个都没有时返回空串。
+ *
+ * @param {unknown} models 模型表（record，key = 模型 id）。
+ * @returns {string} 最新的决策模型 id，或空串。
+ */
+function latestDecisionModel(models) {
+  let best = '';
+  let bestN = -1;
+  for (const id of Object.keys(isPlainObject(models) ? models : {})) {
+    const m = /^gemini-decision-(\d+)$/.exec(id);
+    if (!m) continue;
+    const n = Number(m[1]);
+    if (n > bestN) { bestN = n; best = id; }
+  }
+  return best;
+}
+
+/**
+ * 请求没写明 gemini-decision-* 模型时发哪个，按优先级：
+ *  1. 包选项 `defaultModel`（plugins.json 的 options / `magpie plugin options`），须是 gemini-decision-* 才采用
+ *  2. 插件开关 `use_latest_decision` 打开 -> 模型列表里数字最大的 gemini-decision-<n>（没拉过列表时兜底 -2）
+ *  3. 否则 gemini-decision-1
+ *
+ * @param {unknown} input 插件入口的 input（取 input.magpie.option）。
+ * @param {unknown} options plugins.json 中该条目的 options。
+ * @param {{latestModel?: string}} shared 插件级共享配置（modelsHook 写入 latestModel）。
+ * @returns {string} 默认决策模型 id。
+ */
+function defaultDecisionModel(input, options, shared) {
+  const set = isPlainObject(options) && typeof options.defaultModel === 'string' ? options.defaultModel.trim() : '';
+  if (set && /^gemini-decision-[A-Za-z0-9._-]+$/.test(set)) return set;
+  const option = isPlainObject(input) && isPlainObject(input.magpie) ? input.magpie.option : undefined;
+  const useLatest = typeof option === 'function' ? option(PROVIDER_ID, USE_LATEST_OPTION) === true : false;
+  if (useLatest) return (isPlainObject(shared) && typeof shared.latestModel === 'string' && shared.latestModel) || LATEST_DECISION_FALLBACK;
+  return DEFAULT_DECISION_MODEL;
 }
 
 /**
@@ -571,16 +614,17 @@ function parseAssets(assets) {
 /**
  * 把 System One（OpenRouter Decisions schema）决策请求体改写成谷歌 Gemini Decisions API 的形状：
  * `state` → `input`（含 content block 转换与 assets 展开）、model 剥 provider 前缀并归一到
- * `gemini-decision-1`、noul criteria 键名映射、question id 按谷歌字符集清洗。
+ * 默认决策模型（gemini-decision-2）、noul criteria 键名映射、question id 按谷歌字符集清洗。
  *
  * 入参的 body 形态一律先归一成字符串再判断（`Uint8Array` / `ArrayBuffer` / `ArrayBufferView`
  * 用 `TextDecoder` 解码），处理完后再按**原形态**回填。非 JSON 体原样返回（`changed === false`）。
  *
  * @param {unknown} rawBody 原始请求体（字符串或字节形态）。
+ * @param {string} [defaultModel] 请求没写明决策模型时发哪个（见 defaultDecisionModel）。
  * @returns {{body: unknown, changed: boolean, idMap: Record<string, string>|null}} 处理后的 body、
  *   是否发生变化，以及清洗后 id → 原始 id 的映射（无清洗时为 null）。
  */
-function normalizeDecisionBody(rawBody) {
+function normalizeDecisionBody(rawBody, defaultModel) {
   const empty = { body: rawBody, changed: false, idMap: null };
   const text = decodeBodyText(rawBody);
   if (text === null || !text.trim()) return empty;
@@ -594,15 +638,18 @@ function normalizeDecisionBody(rawBody) {
 
   // Gemini Decisions API 协议改写（OpenRouter System One → Gemini）：
   //   1. state          -> input（字符串原样；对象/数组序列化为 text 块）
-  //   2. model 剥 provider 前缀后强制为 gemini-decision-1（谷歌目前只有这一个决策模型）
+  //   2. model 剥 provider 前缀；gemini-decision-* 原样透传（-2 / -1），其它一律归一到默认的 gemini-decision-2
   //   3. noul criteria 键名映射：System One 的 {true,false} -> 谷歌的 {true_description,false_description}
   const out = { ...parsed };
 
-  // model：剥掉 `<providerId>/` 前缀；无论剥完是什么都归一到 gemini-decision-1
+  // model：剥掉 `<providerId>/` 前缀；不是 gemini-decision-* 的归一到 DEFAULT_DECISION_MODEL
   const model = typeof out.model === 'string' ? out.model.trim() : '';
   const prefix = `${PROVIDER_ID}/`;
-  const bare = model.startsWith(prefix) ? model.slice(prefix.length).trim() : model;
-  out.model = bare.startsWith('gemini-decision') ? bare : DEFAULT_DECISION_MODEL;
+  const stripped = model.startsWith(prefix) ? model.slice(prefix.length).trim() : model;
+  // AI Studio 的模型列表写作 models/gemini-decision-<n>，Decisions API 只认裸 id
+  const bare = stripped.replace(/^models\//, '');
+  const fallbackModel = typeof defaultModel === 'string' && defaultModel.trim() ? defaultModel.trim() : DEFAULT_DECISION_MODEL;
+  out.model = bare.startsWith('gemini-decision') ? bare : fallbackModel;
 
   // assets：解析成 block 表并从顶层删除（谷歌没有这个字段）
   const assetBlocks = parseAssets(out.assets);
@@ -847,7 +894,7 @@ function createGatewayFetch(config) {
     const target = classifyTarget(request.url);
 
     if (target.kind === 'systemone') {
-      const normalized = normalizeDecisionBody(request.body);
+      const normalized = normalizeDecisionBody(request.body, typeof config.defaultModel === 'function' ? config.defaultModel() : undefined);
       const forwarded = { ...request, method: 'POST', body: normalized.body };
       const upstream = await callUpstream(`${config.baseURL}/decisions`, forwarded, config.apiKey);
       // usage 总是要从谷歌的蛇形键映射成 magpie 读的 input_tokens/output_tokens，
@@ -938,7 +985,7 @@ function configHook(cfg, shared) {
  */
 async function loaderHook(getAuth, provider, shared) {
   const apiKey = await resolveApiKey(getAuth);
-  const result = { baseURL: shared.baseURL, fetch: createGatewayFetch({ baseURL: shared.baseURL, apiKey }) };
+  const result = { baseURL: shared.baseURL, fetch: createGatewayFetch({ baseURL: shared.baseURL, apiKey, defaultModel: shared.defaultModel }) };
   if (apiKey) result.apiKey = apiKey;
   return result;
 }
@@ -1021,6 +1068,8 @@ async function modelsHook(provider, ctx, shared) {
   }
 
   forceDecides(merged);
+  const latest = latestDecisionModel(merged);
+  if (latest) shared.latestModel = latest;
   return merged;
 }
 
@@ -1041,11 +1090,23 @@ export default async function geminiDecisionPlugin(input, options) {
   if (isPlainObject(options) && Number.isFinite(options.modelsTimeoutMs) && options.modelsTimeoutMs > 0) {
     shared.modelsTimeoutMs = options.modelsTimeoutMs;
   }
+  // 每次请求时现算（开关与包选项都可能中途改），见 defaultDecisionModel。
+  shared.defaultModel = () => defaultDecisionModel(input, options, shared);
 
   return {
     config: (cfg) => configHook(cfg, shared),
     auth: {
       provider: PROVIDER_ID,
+      options: [
+        {
+          key: USE_LATEST_OPTION,
+          label: 'Use the latest Decision model',
+          labels: { zh: '使用最新 Decision 模型' },
+          description: 'On: requests that name no model go to the newest gemini-decision-<n> in the fetched model list (Decision 2 until a list is fetched). Off: gemini-decision-1. A defaultModel in the plugin options overrides this switch.',
+          descriptions: { zh: '打开：没指定模型的请求发给模型列表里最新的 gemini-decision-<n>（还没拉过列表时用 Decision 2）。关闭：发给 gemini-decision-1。在插件包选项里设了 defaultModel 时以它为准。' },
+          placement: 'top',
+        },
+      ],
       methods: [
         {
           type: 'api',
@@ -1073,6 +1134,8 @@ export const _internal = {
   PROVIDER_NAME,
   DEFAULT_BASE_URL,
   DEFAULT_DECISION_MODEL,
+  LATEST_DECISION_FALLBACK,
+  USE_LATEST_OPTION,
   DECISION_MODEL_IDS,
   MODEL_LIMIT,
   MODEL_COST,
@@ -1087,6 +1150,8 @@ export const _internal = {
   staticModels,
   normalizeModels,
   forceDecides,
+  latestDecisionModel,
+  defaultDecisionModel,
   resolveBaseURL,
   resolveApiKey,
   normalizeRequest,
