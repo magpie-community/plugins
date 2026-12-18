@@ -292,28 +292,33 @@ export async function waitForConsoleWindow(
 ) {
   const deadline = Date.now() + timeoutMs
   const started = Date.now()
-  // Windows 用窗口标题；别的平台加 Cookies 轮询（有 profile 与探针才启用），
-  // 都没有时退回"用户关掉窗口"。
+  // Windows 读窗口标题；每个平台都轮询 Cookies（有 profile 与探针才启用，
+  // Windows 的库在 Default/Network/Cookies，#2674），都没有时退回"用户关掉窗口"。
   const canReadTitle = platform === "win32"
-  const canProbeCookies = platform !== "win32" && Boolean(profile) && typeof cookieProbe === "function"
+  const canProbeCookies = Boolean(profile) && typeof cookieProbe === "function"
   if (canProbeCookies) {
     log("watching the profile's cookie store for the console session (the window can be left open)")
   }
   let hits = 0
+  // 登录入口本身就叫「书生·端砚 Intern InkStone」（#2674：token-plan/home 现在
+  // 直接回一个这个标题的 SPA 外壳，要 5 秒以上才跳到统一认证），所以控制台
+  // 标题只在窗口先到过登录/认证页之后才算登录完成。
+  let sawLogin = false
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null) return "closed"
     if (signal?.aborted) return "aborted"
+    if (canProbeCookies && cookieProbe(profile)) {
+      log("the console session is in the profile; closing the window")
+      return "console"
+    }
     if (!canReadTitle) {
-      if (canProbeCookies && cookieProbe(profile)) {
-        log("the console session is in the profile; closing the window")
-        return "console"
-      }
       await sleep(pollMs)
       continue
     }
-    // 只看我们自己的窗口；并且给它至少 5 秒，控制台标题在跳转 SSO 前会闪一下。
+    // 只看我们自己的窗口；并且给它至少 5 秒。
     const title = Date.now() - started >= settleMs ? titleOf(child.pid) : ""
-    if (title && /Intern InkStone|端砚/i.test(title) && !/用户认证|登录/i.test(title)) {
+    if (title && /用户认证|登录/i.test(title)) sawLogin = true
+    if (sawLogin && title && /Intern InkStone|端砚/i.test(title) && !/用户认证|登录/i.test(title)) {
       hits += 1
       if (hits >= 2) return "console"
     } else {
@@ -358,7 +363,7 @@ export async function signInWithBrowser({ browserPath, keepSignIn = true, timeou
               timeoutMs,
               signal,
               log,
-              // #840/#847: off Windows the profile's cookie store is the
+              // #840/#847/#2674: on every system the profile's cookie store is a
               // completion signal — a row newer than this launch, unexpired,
               // on the console's domain. The window closes itself, no Cmd+Q
               // needed (Chrome writes cookies to disk on its own ~30s timer).

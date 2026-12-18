@@ -37,9 +37,13 @@ const rowKey = (r) => `${r.host_key}\u0000${r.creation_utc}\u0000${r.last_update
  * 只读地读出 profile 的 Cookies 里所有行（拷贝一份再查，避免 Chrome 的写锁）。
  * 无库 / 锁住 / 非 sqlite / 无 sqlite 运行时时返回 []——调用方按「还没有」处理。
  */
+// 库的位置：Windows 上的 Edge/Chrome（Chromium 96 起）在 Default/Network/Cookies
+// （#2674 nnljl2003 实测 Edge），macOS/Linux 的 Chrome 仍在 Default/Cookies。
+export const COOKIE_DBS = [["Default", "Network", "Cookies"], ["Default", "Cookies"], ["Network", "Cookies"]]
+
 export function cookieRows(profile, { sqliteOpen } = {}) {
-  const db = join(profile, "Default", "Cookies")
-  if (!existsSync(db)) return []
+  const db = COOKIE_DBS.map((p) => join(profile, ...p)).find((p) => existsSync(p))
+  if (!db) return []
   const open = sqliteOpen ?? defaultSqliteOpen
   let tmp = ""
   try {

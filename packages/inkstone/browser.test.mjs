@@ -132,12 +132,14 @@ test('the window title is read on Windows only, even when it already shows the c
       expect(await waitForConsoleWindow(child, { platform, titleOf, settleMs: 0, timeoutMs: 200, pollMs: 20 })).toBe('timeout')
       expect(reads).toBe(0)
     }
-    // the same title does end it on Windows, so the check above is not empty
-    // — on the second hit exactly (a build that counts three reads the
-    // window a third time before it answers, and fails here)
+    // the same title does end it on Windows once the sign-in page was seen,
+    // so the check above is not empty — on the second hit exactly (a build
+    // that counts three reads the window a third time before it answers,
+    // and fails here)
     reads = 0
-    expect(await waitForConsoleWindow(child, { platform: 'win32', titleOf, settleMs: 0, timeoutMs: 2000, pollMs: 20 })).toBe('console')
-    expect(reads).toBe(2)
+    const after = () => (++reads === 1 ? '用户认证' : '书生·端砚 Intern InkStone')
+    expect(await waitForConsoleWindow(child, { platform: 'win32', titleOf: after, settleMs: 0, timeoutMs: 2000, pollMs: 20 })).toBe('console')
+    expect(reads).toBe(3)
   } finally {
     try { child.kill() } catch {}
   }
@@ -302,3 +304,30 @@ test.skipIf(!chromium)("InkStone reads the console's HTTP-only cookie after reop
     rmSync(profile, { recursive: true, force: true })
   }
 }, 30_000)
+
+// #2674 (nnljl2003): the sign-in entry, token-plan/home, is now a SPA shell
+// titled 书生·端砚 Intern InkStone (curl: <title>书生·端砚 Intern InkStone</title>)
+// for longer than the 5s settle, so two reads of it closed the window 7-8s
+// in, before the user could type. The console title counts only after the
+// sign-in page was seen.
+test('the entry page, titled as the console, is not a finished sign-in (#2674)', async () => {
+  const { spawn } = await import('node:child_process')
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore' })
+  try {
+    const titleOf = () => '书生·端砚 Intern InkStone'
+    expect(await waitForConsoleWindow(child, { platform: 'win32', titleOf, settleMs: 0, timeoutMs: 300, pollMs: 20 })).toBe('timeout')
+    // entry → 统一认证 → back on the console: finished
+    const seq = ['书生·端砚 Intern InkStone', '书生·端砚 Intern InkStone', '用户认证 - 书生', '书生·端砚 Intern InkStone', '书生·端砚 Intern InkStone']
+    let i = 0
+    expect(await waitForConsoleWindow(child, { platform: 'win32', titleOf: () => seq[Math.min(i++, seq.length - 1)], settleMs: 0, timeoutMs: 2000, pollMs: 20 })).toBe('console')
+    expect(i).toBe(5)
+    // Windows watches the cookie store too: the session's cookie ends it
+    // with the title still the entry page's
+    let probes = 0
+    const cookieProbe = () => ++probes >= 3
+    expect(await waitForConsoleWindow(child, { platform: 'win32', titleOf, profile: 'p', cookieProbe, settleMs: 0, timeoutMs: 2000, pollMs: 20 })).toBe('console')
+    expect(probes).toBe(3)
+  } finally {
+    try { child.kill() } catch {}
+  }
+})
