@@ -1990,6 +1990,16 @@ async function checkinCall(hosts, path, init) {
   return { unreachable: true, ...(last ?? {}) };
 }
 
+/** 只读连续签到卡片（不领取）；读不到或无法解析返回 null。供用量卡片显示今日签到状态（#2688）。 */
+async function readCheckinCard(accessToken, providerId) {
+  const hosts = checkinCardHosts(providerId);
+  const cn = providerId === "autoclaw-cn";
+  const r = await checkinCall(hosts, CHECKIN_CARD_PATH, { method: "GET", headers: () => checkinHeaders(accessToken, cn) });
+  if (!r.env || r.env.code !== 0) return null;
+  const card = r.env.data;
+  return card && typeof card === "object" && typeof card.biz_date === "string" ? card : null;
+}
+
 /** 卡片/领取 envelope 的 data 里的数字字段（非负有限数，否则 undefined）。 */
 function cardNumber(v) {
   const n = Number(v);
@@ -2755,9 +2765,20 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
           if (signin && signin.status !== "completed" && (cfg.signin && cfg.signinOnUsage)) {
             await maybeSignin(token, hosts[0], options, "usage", signinAccountKey(providerId, auth));
           }
-          const signinFinal = signin?.status === "completed"
+          let signinFinal = signin?.status === "completed"
             ? signin
             : (await signinStatus(token, hosts[0]).then((s) => s ?? signinStatus(token, hosts[1] ?? hosts[0])) ?? signin);
+          // 旧 daily_signin 任务已下线（国内 task 路由 404；海外 task-complete 404，task-list
+          // 停在 pending），今天签没签看 2.6 连续签到卡片（只读，不领取；#2688）。已领的卡片
+          // 不要求 card_visible（#2706 的卡片原文没有这一项），未领的要卡片可见才算。
+          if (signinFinal?.status !== "completed") {
+            const card = await readCheckinCard(token, providerId).catch(() => null);
+            if (card?.claim_status === "claimed") {
+              signinFinal = { status: "completed", desc: "", reward: optNumber(card.claimed_amount) ?? signinFinal?.reward };
+            } else if (card?.card_visible === true && card.claim_status === "unclaimed") {
+              signinFinal = { ...(signinFinal ?? {}), status: "pending", reward: optNumber(card.daily?.amount) ?? signinFinal?.reward };
+            }
+          }
           if (!data) {
             // 本区网关的积分接口拒绝了这个 token：说成登录被拒、请重新登录，
             // 而不是含糊的「无数据」（煮酒 12-18：「积分无数据」，同一账号签到

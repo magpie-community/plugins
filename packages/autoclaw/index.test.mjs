@@ -4928,3 +4928,41 @@ test("0.2.43: usage says the home gateway refused the sign-in instead of no data
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// #2688 (554254015): the old daily task stays pending on the overseas gateway
+// (task-complete is 404 there), and is gone on the CN one, so the usage row
+// read 「今日未签（+400）」 on a day the 2.6 card had paid out. The row now reads
+// today's card (a GET, never a claim).
+test("0.2.44: the usage row reads today's streak card when the old daily task is pending or gone (#2688)", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-usage-card-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  let card = () => Response.json(visibleCard({ claimed: true }))
+  let tasks = () => pendingTask(400)
+  const claims = []
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith("/wallets")) return Response.json({ code: 0, data: { total_balance: 3000, wallets: [] } })
+    if (url.pathname.endsWith("/autoclaw-task-list")) return tasks()
+    if (url.pathname === "/asset-operation/api/v1/checkin/card") return card()
+    if (url.pathname === "/asset-operation/api/v1/checkin/claim") claims.push(url.host)
+    return Response.json({ code: 0, data: null })
+  }
+  const row = (u) => u.windows.find((w) => w.name === "每日签到")?.display
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    expect(row(await hooks.auth.usage(async () => claimAuth("usage-card-claimed")))).toBe("今日已签 ✓ +300")
+    // unclaimed: 未签 with the card's own amount, not the retired task's +400
+    card = () => Response.json(visibleCard({ claimed: false }))
+    expect(row(await hooks.auth.usage(async () => claimAuth("usage-card-unclaimed")))).toBe("今日未签（+300）")
+    // CN: the task routes are gone, and wowbbs's claimed card has no card_visible
+    tasks = () => ROUTE_GONE()
+    card = () => new Response(CARD_2706, { headers: { "Content-Type": "application/json" } })
+    const cn = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    expect(row(await cn.auth.usage(async () => claimAuth("usage-card-cn")))).toBe("今日已签 ✓ +1,100")
+    expect(claims).toEqual([])
+  } finally {
+    globalThis.fetch = realFetch
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
