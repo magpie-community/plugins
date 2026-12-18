@@ -354,6 +354,96 @@ test("an unlimited seat pool says so rather than showing the console's sentinel"
   expect(u.windows).toEqual([creditsWindow])
 })
 
+// #2659 (canfeng11): the console shows the seat (¥43.38 / ¥100) and an
+// overage allowance of ¥400. paygo_currency_quota is that allowance.
+// get_personal_core_data's PayAsYouGoTotal is 0 on the same account, so it
+// is not the limit; PayAsYouGoUsed is the spend, and the seat's model cost
+// is not. 9999999999 is the no-limit sentinel and must not become a card.
+test("an enterprise pay-as-you-go quota is a window beside the seat (#2659)", async () => {
+  f = fakeTrae()
+  // the reporter's get_personal_quota user_model_quota
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_quota", () => quota({
+    seat_pool_currency_quota: 100,
+    paygo_currency_quota: 400,
+    seat_pool_token_quota: 5000,
+    paygo_token_quota: 9999999999,
+    has_user_quota: true,
+    paygo_model_quota_list: null,
+  }))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_user_model_usage", () => spent([43.38]))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_core_data", () => core({ PayAsYouGoUsed: 0, PayAsYouGoTotal: 0 }))
+  f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => page())
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => signedIn({ host: ENT }))
+  expect(u.error).toBeUndefined()
+  expect(u.balance).toBeUndefined()
+  expect(u.windows.map((w) => w.name)).toEqual(["Seat Usage", "Pay-as-you-go", "Credits"])
+  expect(u.windows[0].limit).toBe(100)
+  expect(u.windows[0].amount).toBe(43.38)
+  expect(u.windows[0].display).toBe("¥43.38 / ¥100.00")
+  const pay = u.windows[1]
+  expect(pay).toEqual({
+    name: "Pay-as-you-go",
+    used: 0,
+    display: "¥0.00 / ¥400.00",
+    amount: 0,
+    limit: 400,
+    unit: "CNY",
+    resetsAt: new Date(RESET).toISOString(),
+  })
+})
+
+// the spend is the core page's figure when it is a number. A missing, null
+// or non-numeric figure is unknown, not 0 and not the seat's model cost:
+// the window still shows the allowance, with "?" for what was spent.
+test("a pay-as-you-go window spends PayAsYouGoUsed, else says it is unknown (#2659)", async () => {
+  f = fakeTrae()
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_quota", () => quota({ seat_pool_currency_quota: 100, paygo_currency_quota: 400 }))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_user_model_usage", () => spent([43.38]))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_core_data", () => core({ PayAsYouGoUsed: 12.5, PayAsYouGoTotal: 0 }))
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => signedIn({ host: ENT }))
+  expect(u.windows[1].amount).toBe(12.5)
+  expect(u.windows[1].used).toBe(3.13)
+  expect(u.windows[1].display).toBe("¥12.50 / ¥400.00")
+  expect(u.windows[1].limit).toBe(400)
+  f.close()
+  f = fakeTrae()
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_quota", () => quota({ seat_pool_currency_quota: 100, paygo_currency_quota: 400 }))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_user_model_usage", () => spent([43.38]))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_core_data", () => core({ PayAsYouGoUsed: null, PayAsYouGoTotal: 0 }))
+  const hooks2 = await TraeCNAuthPlugin({ client: {} })
+  const v = await hooks2.auth.usage(async () => signedIn({ host: ENT }))
+  expect(v.windows[1].name).toBe("Pay-as-you-go")
+  expect(v.windows[1].amount).toBeUndefined()
+  expect(v.windows[1].used).toBeNull()
+  expect(v.windows[1].display).toBe("? / ¥400.00")
+  expect(v.windows[1].limit).toBe(400)
+  for (const used of [undefined, "", "n/a"]) {
+    expect(_internal.paygoSpentOf({ Data: { PayAsYouGoUsed: used } })).toBeNull()
+  }
+  expect(_internal.paygoSpentOf(undefined)).toBeNull()
+  expect(_internal.paygoSpentOf({ Data: { PayAsYouGoUsed: "7.5" } })).toBe(7.5)
+  expect(_internal.paygoSpentOf({ Data: { PayAsYouGoUsed: 0 } })).toBe(0)
+})
+
+for (const [how, over] of [
+  ["the no-limit sentinel", { paygo_currency_quota: 9999999999 }],
+  ["null", { paygo_currency_quota: null }],
+  ["missing", { paygo_currency_quota: undefined }],
+]) {
+  test(`a pay-as-you-go quota that is ${how} does not add a window (#2659)`, async () => {
+    f = fakeTrae()
+    f.route("POST /trae/gtm/tob/api/v1/config/get_personal_quota", () => quota({ seat_pool_currency_quota: 100, ...over }))
+    f.route("POST /trae/gtm/tob/api/v1/config/get_user_model_usage", () => spent([43.38]))
+    f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => page())
+    const hooks = await TraeCNAuthPlugin({ client: {} })
+    const u = await hooks.auth.usage(async () => signedIn({ host: ENT }))
+    expect(u.windows.map((w) => w.name)).toEqual(["Seat Usage", "Credits"])
+    expect(u.windows[0].limit).toBe(100)
+  })
+}
+
 // #1989 (shufenl): a token-metered enterprise seat. The console's personal
 // page counts such a tenant's seat pool in tokens, not yuan: which one is
 // the tenant's product (GetUserInfo's Data.TenantInfoBase.ProductType;

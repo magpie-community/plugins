@@ -181,6 +181,30 @@ test("an international token-metered seat shows its pool in tokens (#1989)", asy
   expect(u.windows).toEqual([{ name: "Seat Usage", used: 25, display: "5,000,000 / 20,000,000", amount: 5000000, limit: 20000000, unit: "tokens" }])
 })
 
+// #2659 on the international console: a real paygo_currency_quota is a
+// dollar window beside the seat, and keeps a seat pool of nothing from
+// reading as an error. NOT VERIFIED against a real account, as above.
+test("an international pay-as-you-go quota is a dollar window beside the seat (#2659)", async () => {
+  f = fakeTrae("trae-global")
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_quota", () => json({ code: 0, message: "success", user_model_quota: { user_id: "u-1", seat_pool_currency_quota: 100, paygo_currency_quota: 50, has_user_quota: true } }))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_user_model_usage", () => json({ code: 0, message: "success", user_usage_list: [{ user_id: "u-1", in_seat_detail: { chat_usage_details: [{ total_cost_currency: 20 }] } }] }))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_core_data", () => json({ code: 0, message: "", Data: { ResetTime: 1796054400000, PayAsYouGoUsed: 5 } }))
+  const hooks = await TraeGlobalAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => signedIn({ host: "https://console.enterprise.trae.ai" }))
+  const resetsAt = new Date(1796054400000).toISOString()
+  expect(u.windows).toEqual([
+    { name: "Seat Usage", used: 20, display: "$20.00 / $100.00", amount: 20, limit: 100, unit: "usd", resetsAt },
+    { name: "Pay-as-you-go", used: 10, display: "$5.00 / $50.00", amount: 5, limit: 50, unit: "usd", resetsAt },
+  ])
+  f.close()
+  f = fakeTrae("trae-global")
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_quota", () => json({ code: 0, message: "success", user_model_quota: { user_id: "u-1", seat_pool_currency_quota: 0, paygo_currency_quota: 50, has_user_quota: true } }))
+  const hooks2 = await TraeGlobalAuthPlugin({ client: {} })
+  const v = await hooks2.auth.usage(async () => signedIn({ host: "https://console.enterprise.trae.ai" }))
+  expect(v.error).toBeUndefined()
+  expect(v.windows.map((w) => [w.name, w.display])).toEqual([["Pay-as-you-go", "? / $50.00"]])
+})
+
 test("an international seat pool of nothing is an error, not a blank card (#1143)", async () => {
   f = fakeTrae("trae-global")
   f.route("POST /trae/gtm/tob/api/v1/config/get_personal_quota", () => json({ code: 0, message: "success", user_model_quota: { user_id: "u-1", seat_pool_currency_quota: 0, has_user_quota: true } }))

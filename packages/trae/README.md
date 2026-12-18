@@ -700,18 +700,24 @@ as its console's with no new sign-in (plugins#1516):
 - **Source:** `console.enterprise.trae.cn/trae/gtm/tob/api/v1/config/get_personal_quota`
   for the allowance and `…/get_user_model_usage` for the spend, both POST
   with an empty body; `…/get_personal_core_data` for the period's
-  `ResetTime`; and the consumer credits page above for the second row.
+  `ResetTime` and, when the pay-as-you-go quota is a real one,
+  `PayAsYouGoUsed`; and the consumer credits page above for the credits row.
 - **What it adds up:** the seat pool in yuan (`seat_pool_currency_quota`;
   the console's pay-as-you-go sentinel is no limit), and the models' own
-  `total_cost_currency` summed — the console gives no total of its own. The
-  console answers an empty body with the current period's spend, which is
-  what the pool resets on; a real account's sum matches its usage page. Only
-  the account's own seat is counted: an administrator's answer carries every
-  seat in the tenant.
+  `total_cost_currency` summed — the console gives no total of its own. A
+  `paygo_currency_quota` below that sentinel is a second allowance (the
+  core page's `PayAsYouGoTotal` stays 0 and is not the limit); what was
+  spent of it is `PayAsYouGoUsed`. The console answers an empty body with
+  the current period's spend, which is what the pool resets on; a real
+  account's sum matches its usage page. Only the account's own seat is
+  counted: an administrator's answer carries every seat in the tenant.
 - **What it shows:** a Seat Usage window, `¥used / ¥total` and the share,
-  resetting when the console says the period does, then a Credits window of
-  the consumer page's allowance, marked `aside`. A spend page that fails
-  leaves the row saying `? / ¥total` rather than reading as nothing spent.
+  resetting when the console says the period does, then a Pay-as-you-go
+  window when that quota is a real one, then a Credits window of the
+  consumer page's allowance, marked `aside`. A spend page that fails
+  leaves the seat row saying `? / ¥total` rather than reading as nothing
+  spent; a pay-as-you-go figure the core page does not give says
+  `? / ¥total` the same way.
 - **Which accounts:** the sign-in named `console.enterprise.trae.cn` as the
   account's host. A personal account, and any account whose usage pages
   answer nothing, is read as before.
@@ -745,8 +751,9 @@ deployment's own enterprise console, which bills in dollars:
   console's pay-as-you-go sentinel is no limit) and the models' own
   `total_cost_currency` summed.
 - **What it shows:** one Seat Usage window, `$used / $total` and the share,
-  resetting when the console says the period does. The international realm
-  has no consumer credits page, so there is no second row.
+  resetting when the console says the period does, and a Pay-as-you-go
+  window when that quota is a real one, as on Trae CN. The international
+  realm has no consumer credits page, so there is no credits row.
 - **Which accounts:** the sign-in named `console.enterprise.trae.ai` as the
   account's host. Any other account is read as before.
 
