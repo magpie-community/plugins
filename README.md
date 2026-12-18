@@ -123,6 +123,7 @@ A gateway plugin can also add routings: how one pool is ordered for a request, w
 | Package | Routings |
 |---|---|
 | [reserve](packages/reserve) | `reserve/ceiling`: fill accounts in order up to a share of their allowance (80% by default), then the next; `reserve/accounts-first`: subscriptions before API keys, keys by weight |
+| [auto-health](https://github.com/zhanglove2003/magpie-middleware-auto-health) | `auto-health/weight-health`: demote exhausted (402 or host quota), stalled, rate-limited or failing seats until cooled-down probes see them recover, then order seats by TTFT-weighted random with half-life decay |
 
 ```sh
 magpie plugin add @magpie-community/middleware-<name>

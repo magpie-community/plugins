@@ -806,6 +806,17 @@
       "en": "Unofficial Tencent CloudBase provider. Deploy your own aiProxy cloud function and sign in with that environment's server-side API Key (an environment-admin credential stored locally by Magpie) to use Hunyuan/DeepSeek chat. Depending on the deployed aiProxy version and plugin options, image input, image generation and per-model thinking levels are available. Requests go through your own CloudBase environment; availability, quota and billing follow Tencent CloudBase rules, and third-party calls may not be eligible for growth-plan gift quota.",
       "zh": "非官方腾讯云开发 CloudBase 供应商。部署自己的 aiProxy 云函数，并用该环境的服务端 API Key 登录（该 Key 拥有环境管理权限，由 Magpie 本地保存），使用混元/DeepSeek 聊天；图片输入、生图和分模型思考档位取决于已部署的 aiProxy 版本和插件选项。请求经过你自己的 CloudBase 环境；模型可用性、额度和计费以腾讯云开发规则为准，第三方调用可能不抵扣成长计划赠送额度。"
     }
+  },
+  {
+    "package": "middleware-auto-health",
+    "name": "Auto Health",
+    "kind": "middleware",
+    "community": true,
+    "icon": "https://raw.githubusercontent.com/zhanglove2003/magpie-middleware-auto-health/main/auto-health.svg",
+    "summary": {
+      "en": "Per-seat health routing (auto-health/weight-health): demote exhausted (402 or host quota), stalled, rate-limited or failing seats and bring them back through cooled-down probes; graded stall/5xx penalties with half-life decay, per-seat circuit breaker, and EWMA TTFT-weighted ordering; records per-seat telemetry through onUsage.",
+      "zh": "按座位隔离的健康路由（auto-health/weight-health）：自动降级无余额（402 或宿主额度）、断流、限流或故障的座位，冷却后经半开试探恢复；带分级惩罚与半衰期衰减、每座位熔断、首字延迟（TTFT）加权排序，并用 onUsage 记录每座位遥测。"
+    }
   }
 
 ]
