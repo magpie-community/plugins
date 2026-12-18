@@ -270,6 +270,7 @@ test("the plan's multipliers are the vendor's own table, not the catalog's cost 
     "deepseek-v4-flash": 1,
     "deepseek-v4-flash-vision-exp": 1,
     "deepseek-v4-pro": 1,
+    "deepseek-v4.1-flash": 0.42,
     "deepseek-v4.1-flash-1214": 0.42,
     "deepseek-v4.1-flash-eco": 0.27,
     "glm-5.3-flash": 1,
@@ -283,8 +284,8 @@ test("the plan's multipliers are the vendor's own table, not the catalog's cost 
     "minimax-m4": 1,
   })
   // each model the table names is rated by it; a model it doesn't name keeps
-  // the catalog's word (the unsuffixed DeepSeek V4.1 Flash, GLM-5.3 FlashX
-  // and brand-new-9 below)
+  // the catalog's word (GLM-5.3 FlashX and brand-new-9 below); the
+  // unsuffixed DeepSeek V4.1 Flash is the 1214 version the table names
   const WORD = {
     "claude-haiku-5.5": ["low", "x4"],
     "gpt-6-luna": ["low", "x4"],
@@ -292,7 +293,7 @@ test("the plan's multipliers are the vendor's own table, not the catalog's cost 
     "glm-5.3-flashx": ["medium", "x1"],
     "deepseek-v4-pro": ["high", "x1"],
     "deepseek-v4-flash": ["low", "x1"],
-    "deepseek-v4.1-flash": ["low", "x0.5"],
+    "deepseek-v4.1-flash": ["low", "x0.42"],
     "deepseek-v4.1-flash-1214": ["medium", "x0.42"],
     "deepseek-v4.1-flash-eco": ["low", "x0.27"],
     "hy4-flash": ["low", "x1"],
@@ -442,7 +443,7 @@ test("the plugin declares the provider and answers its methods", async () => {
     tool_call: true,
     reasoning: true,
     variants: { low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" }, max: { reasoningEffort: "max" } },
-    rate: "x0.5",
+    rate: "x0.42",
     limit: { context: 1048000, output: 232000 },
     modalities: { input: ["text", "image"], output: ["text"] },
   })

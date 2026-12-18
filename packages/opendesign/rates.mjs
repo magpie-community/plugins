@@ -12,10 +12,13 @@
 // below wins, and only a model it doesn't name (a new one, or one the table
 // stopped naming) falls back to its catalog word.
 //
-// The table names DeepSeek V4.1 Flash's 1214 snapshot (0.42×, a limited-time
-// rate the vendor may change), not the unsuffixed id. The unsuffixed id and
-// GLM-5.3 FlashX are no longer named, so they fall back to their catalog
-// words. DeepSeek V4.1 Flash Eco is the same model on the low-priority,
+// The table names DeepSeek V4.1 Flash 1214 (0.42×, a limited-time rate the
+// vendor may change). The page says DeepSeek V4.1 Flash itself was upgraded to
+// that 1214 version, and the pricing page lists the unsuffixed id
+// (data-model-id="deepseek-v4-1-flash") under the name "DeepSeek V4.1 Flash
+// 1214", so both ids are 0.42×. Its "限时谷价" row (0.21×) is a time-limited
+// promotional price, not a model id. GLM-5.3 FlashX is no longer named, so it
+// falls back to its catalog word. DeepSeek V4.1 Flash Eco is the same model on the low-priority,
 // high-quota schedule (the vendor's announcement: 模型效果完全无损), charged
 // 0.27×.
 export const RATES = {
@@ -23,6 +26,7 @@ export const RATES = {
   "deepseek-v4-flash": 1,
   "deepseek-v4-flash-vision-exp": 1,
   "deepseek-v4-pro": 1,
+  "deepseek-v4.1-flash": 0.42,
   "deepseek-v4.1-flash-1214": 0.42,
   "deepseek-v4.1-flash-eco": 0.27,
   "glm-5.3-flash": 1,

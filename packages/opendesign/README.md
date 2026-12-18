@@ -108,17 +108,18 @@ limited-time one and may change:
 
 | Model | Rate |
 | --- | --- |
-| DeepSeek V4.1 Flash 1214 | 0.42× |
+| DeepSeek V4.1 Flash 1214 (`deepseek-v4.1-flash`, `deepseek-v4.1-flash-1214`) | 0.42× |
 | DeepSeek V4.1 Flash Eco | 0.27× |
 | DeepSeek V4 Flash, DeepSeek V4 Flash Vision Exp, DeepSeek V4 Pro, GLM-5.3 Flash, Hy4 Preview, Hunyuan 4 Flash, Kimi K2.7 Code, MiniMax M3.1 Flash, MiniMax M4 | 1× |
 | Claude Haiku 5.5, GPT-6 Luna, MiMo V2.6 Flash, MiMo V2.6 Pro | 4× |
 
 The catalog's own cost words stay as the fallback for a model the table
 doesn't name; they disagree with the plan for most models (Claude Haiku 5.5,
-GPT-6 Luna and MiMo V2.6 Flash are "low" there but 4× here). The table names
-DeepSeek V4.1 Flash's 1214 snapshot; the unsuffixed `deepseek-v4.1-flash` id
-and `glm-5.3-flashx` are no longer named, so they fall back to their catalog
-words.
+GPT-6 Luna and MiMo V2.6 Flash are "low" there but 4× here). DeepSeek V4.1
+Flash was upgraded to the 1214 version, and the vendor's pricing page lists
+the unsuffixed id under that name, so `deepseek-v4.1-flash` is 0.42× too; its
+"限时谷价" row is a time-limited promotional price, not a model id.
+`glm-5.3-flashx` is no longer named, so it falls back to its catalog word.
 
 ### Video generation
 
