@@ -354,6 +354,7 @@ const T = {
     tomorrow:'明天',
     expToday:'今天到期',
     expTomorrow:'明天到期',
+    expPast:'已过期',
     voidInPre:'',
     voidInSuf:'天作废',
     voidDatePre:'',
@@ -526,6 +527,7 @@ const T = {
     tomorrow:'Tomorrow',
     expToday:'Expires today',
     expTomorrow:'Expires tomorrow',
+    expPast:'Expired',
     voidInPre:'Void in ',
     voidInSuf:'d',
     voidDatePre:'expires ',
@@ -815,7 +817,17 @@ function winExp(w){
   const d=w.display||'';let m;
   if((m=d.match(/最早\s*(\d{4}-\d{2}-\d{2})/))||(m=d.match(/(\d{4}-\d{2}-\d{2})\s*作废/)))return Date.parse(m[1]+'T23:59:59+08:00');
   if((m=d.match(/(\d{4}-\d{2}-\d{2})\s*到期/)))return Date.parse(m[1]+'T23:59:59+08:00');
-  if((m=d.match(/(\d{2}-\d{2})\s*到期/)))return Date.parse(new Date().getFullYear()+'-'+m[1]+'T23:59:59+08:00');
+  if((m=d.match(/(\d{2}-\d{2})\s*到期/))){
+    // 没有年份的 MM-DD 先补今年。补完早已过去（超过 30 天）的是明年：12 月里的
+    // 「01-01 到期」是次年元旦，不是去年元旦。补成去年会把还没到期的临时积分选成
+    // 最早的一条，再被显示成「今天到期」（plugins#2665）。刚过去不久的（昨天的
+    // 「12-16 到期」、或本地时区已过了北京时间的当天）仍是今年，显示「已过期」，
+    // 而不是一年后。
+    const y=new Date().getFullYear();
+    let ts=Date.parse(y+'-'+m[1]+'T23:59:59+08:00');
+    if(Number.isFinite(ts)&&ts<Date.now()-30*864e5)ts=Date.parse((y+1)+'-'+m[1]+'T23:59:59+08:00');
+    return ts;
+  }
   // 重置时间也算到期：每日/5h 窗口未用完的额度在重置时作废，否则英文命名窗口（Daily grant、
   // General Pool · 5h window）会整个漏掉、排到垫底区。超过 1h 的过去时间视为陈旧数据忽略。
   if(w.resetsAt){const t=Date.parse(w.resetsAt);if(Number.isFinite(t)&&t>Date.now()-36e5)return t;}
@@ -904,6 +916,7 @@ function pointTotal(q,wins){
 function fmtDaysLeft(ts){
   // 用原始剩余时长判断，不用 ceil(天)：剩 6 小时不能显示「明天到期」，要和角标的「今天」一致
   const d=(ts-Date.now())/864e5;
+  if(d<0)return t('expPast');
   if(d<1)return t('expToday');
   if(d<2)return t('expTomorrow');
   if(d<=7)return t('voidInPre')+Math.ceil(d)+t('voidInSuf');
@@ -979,7 +992,7 @@ function quotaCard(q){
   const hue=[...nameStr].reduce((s,c)=>(s*31+c.charCodeAt(0))>>>0,7)%360;
   const initial=[...nameStr].find(c=>c.trim())||'?';
   const days=expWin?(expT-Date.now()):null;
-  const badge=days!=null?`<i class="q2days" style="background:${expColor(days/864e5)}">${days<864e5?t('today'):days<2*864e5?t('tomorrow'):Math.ceil(days/864e5)+t('dayUnit')}</i>`:'';
+  const badge=days!=null?`<i class="q2days" style="background:${expColor(days/864e5)}">${days<0?t('expPast'):days<864e5?t('today'):days<2*864e5?t('tomorrow'):Math.ceil(days/864e5)+t('dayUnit')}</i>`:'';
   const iconFile=brandIcon(q);
   const logo=iconFile
     ?`<div class="q2logo" style="--h:${hue}">${esc(initial)}<img src="${esc(iconFile.replace(/^\//,''))}" onerror="this.remove()">${badge}</div>`
