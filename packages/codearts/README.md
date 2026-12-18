@@ -182,9 +182,10 @@ rate), shown as `DeepSeek-V4.1-Flash-1017`, not folded into `DeepSeek-V4.1-Flash
   编程助手…") turns a request away for what it asks, not for the account: the same account answers
   the next request. Since 0.3.30 it comes back, inside a `200` or with any status, as a `400` whose
   error is `content_filter`, with CodeArts' words and code, so magpie asks the routing group's next
-  member and rests nothing. Its `.403` never renews or marks the sign-in. Since 0.3.41 a refused
-  request is first sent once more as the same turn (same `user-msg-id` and `x-ot-trace-id`): from
-  DeepSeek Harness, "写一个冒泡排序" was refused on each turn's first try and answered on the retry.
+  member and rests nothing. Its `.403` never renews or marks the sign-in. A refused request is
+  never sent again, and since 0.3.43 the same history sent again is a new turn (a new `user-msg-id`
+  and `x-ot-trace-id`), so CodeArts' content review judges it again (0.3.41 and 0.3.42 sent it once
+  more as the same turn).
 - Every request goes out with the user-agent CodeArts Agent's own chats carry,
   `ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4` (its agent kernel, CodeArts Agent 26.11.200),
   never the caller's. Since 0.3.32 (#1900): Huawei's WAF answers `magpie/<version>` with `403`
@@ -410,8 +411,8 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   码道的内容审核（`InferHub.ModelArts.81011.403`「抱歉，我无法提供关于您提问内容的建议…」）拒绝的是这一轮请求的内容，
   不是账号，同一账号下一次请求照常回答。0.3.30 起它不论放在 200 里还是带别的状态码，都换算为错误类型
   `content_filter` 的 `400`（附码道原话和错误码），magpie 会交给路由组的下一个成员，不让账号休息；
-  其中的 `.403` 不会触发续期，也不会把登录标为过期。0.3.41 起，被拒的请求会先以同一轮（同一
-  `user-msg-id` 与 `x-ot-trace-id`）再发一次：从 DeepSeek Harness 发出的「写一个冒泡排序」每轮第一次被拒、重试即可回答。
+  其中的 `.403` 不会触发续期，也不会把登录标为过期。被拒的请求不会重发；0.3.43 起，同样的对话再次
+  发送会作为新的一轮（新的 `user-msg-id` 与 `x-ot-trace-id`），由码道的内容审核重新判断（0.3.41、0.3.42 曾以同一轮重发一次）。
 - **403 不都是登录失效**：只有码道客户端自己当作 token 缺失或过期的错误码
   `APIG.0613`、`DEV.00000001`～`DEV.00000003` 会把登录标为失效；其他普通 403
   （鉴权、免费时长、无项目，例如 `TM.00001005`、`TM.00001021`、`TM.00020025`、

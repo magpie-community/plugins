@@ -1371,7 +1371,7 @@ test("CodeArts' content refusal (81011) is a content_filter 400 for magpie's nex
       const what = `${how}, stream ${stream}`
       assert.equal(res.status, 400, what)
       assert.notEqual(res.headers.get("X-Magpie-Sign-In"), "expired", what)
-      assert.equal(sent, 2, `${what}: asked once more, then handed on`)
+      assert.equal(sent, 1, `${what}: asked once, not again`)
       const body = await res.json()
       // what magpie's policyRefusal reads as the safety filter refusing
       assert.equal(body.error.code, "content_filter", what)
@@ -1383,19 +1383,15 @@ test("CodeArts' content refusal (81011) is a content_filter 400 for magpie's nex
 })
 
 // Karono (Discord, 2026-12-18): DeepSeek Harness on deepseek-v4.1-flash-1017,
-// "写一个冒泡排序" refused on the first try and answered on the retry, then the
-// next prompt the same. The fake refuses the first request of each turn
-// (user-msg-id) and answers the rest, as the reporter's tries went.
-test("a content refusal is sent once more as the same turn before it is handed on", async () => {
+// "写一个冒泡排序" refused, then answered when DSH sent the same history again
+// under the refused turn's ids. A refusal is never sent again by the plugin,
+// and the same history sent again is a new turn, judged again.
+test("a content refusal is never resent, and the same history again is a new turn", async () => {
   const cred = await makeCred()
   const sends = []
-  const firstOfTurn = new Set()
   const fetch = async (url, init) => {
     const headers = new Headers(init.headers)
-    const msg = headers.get("user-msg-id")
-    sends.push({ msg, trace: headers.get("x-ot-trace-id"), session: headers.get("x-ot-session-id"), auth: headers.get("authorization"), body: init.body })
-    if (firstOfTurn.has(msg)) return sseResponse(sse({ choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }] }, "[DONE]"))
-    firstOfTurn.add(msg)
+    sends.push({ msg: headers.get("user-msg-id"), trace: headers.get("x-ot-trace-id") })
     return new Response(JSON.stringify(contentRefused), { status: 400, headers: { "content-type": "application/json" } })
   }
   const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch })
@@ -1410,19 +1406,16 @@ test("a content refusal is sent once more as the same turn before it is handed o
   for (const [what, messages] of turns) {
     for (const stream of [true, false]) {
       sends.length = 0
-      firstOfTurn.clear()
-      const res = await loaded.fetch(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1017", reasoning_effort: "high", messages, stream }))
       const how = `${what}, stream ${stream}`
-      assert.equal(res.status, 200, how)
-      assert.match(await res.text(), /ok/, how)
-      assert.equal(sends.length, 2, `${how}: refused once, asked once more`)
+      const once = await loaded.fetch(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1017", reasoning_effort: "high", messages, stream }))
+      assert.equal(once.status, 400, how)
+      assert.equal(sends.length, 1, `${how}: refused, not sent again`)
+      const again = await loaded.fetch(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1017", reasoning_effort: "high", messages, stream }))
+      assert.equal(again.status, 400, how)
+      assert.equal(sends.length, 2, how)
       const [a, b] = sends
-      // the same turn, signed again, with the same body
-      assert.equal(b.msg, a.msg, how)
-      assert.equal(b.trace, a.trace, how)
-      assert.equal(b.session, a.session, how)
-      assert.deepEqual(new Uint8Array(b.body), new Uint8Array(a.body), how)
-      assert.ok(b.auth?.startsWith("SDK-HMAC-SHA256"), how)
+      assert.notEqual(b.msg, a.msg, `${how}: a new user-msg-id`)
+      assert.notEqual(b.trace, a.trace, `${how}: a new x-ot-trace-id`)
     }
   }
 })

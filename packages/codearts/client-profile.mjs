@@ -223,6 +223,12 @@ export function createTurnState(namespace, { now = Date.now, ttl = 6 * 60 * 60 *
       while (turns.size > max) turns.delete(turns.keys().next().value)
       return turn
     },
+    // A turn CodeArts' content review refused: the same history sent again
+    // starts a new turn, judged again, never one its ids let through.
+    forget(turn) {
+      // by its id: a turn found again is stored as a fresh copy
+      for (const [key, held] of turns) if (held.messageId === turn?.messageId) turns.delete(key)
+    },
   }
 }
 
