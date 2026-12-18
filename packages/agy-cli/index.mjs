@@ -6694,7 +6694,8 @@ function takeParked(convKey, opts, miss = {}) {
   // The old host can finish parking a turn after this host has loaded the index.
   const entries = readStateFile().filter(validEntry)
   loadParked(entries)
-  const lookupKeys = opts.legacyConvKey ? [convKey, opts.legacyConvKey] : [convKey]
+  const legacyKey = !convKey.includes("#") && opts.legacyConvKey ? opts.legacyConvKey : ""
+  const lookupKeys = legacyKey ? [convKey, legacyKey] : [convKey]
   for (const entry of entries) {
     if (!lookupKeys.includes(entry.key) || unparked.has(entry.key)) continue
     const cached = parked.get(entry.key)
@@ -6702,8 +6703,8 @@ function takeParked(convKey, opts, miss = {}) {
   }
   let key = convKey
   let legacy = false
-  if (!parked.has(key) && opts.legacyConvKey && parked.has(opts.legacyConvKey)) {
-    key = opts.legacyConvKey
+  if (!parked.has(key) && legacyKey && parked.has(legacyKey)) {
+    key = legacyKey
     legacy = true
   }
   const entry = parked.get(key)
@@ -7001,6 +7002,112 @@ async function withAcquireLocks(keys, fn) {
   return run(0)
 }
 
+// Compatibility check for reusing an idle process on this request without
+// mutating it. Returns the matched history metadata, or null if incompatible.
+function procMatchForOpts(proc, opts, isFreshConversation) {
+  if (!proc || proc.dead || proc.retiring || proc.turn) return null
+  if (!sameAccount(proc) || proc.bridgeEpoch !== bridgeEpoch ||
+    proc.workDir !== opts.workDir || proc.media !== opts.media ||
+    proc.search !== !!opts.search || proc.orchestrator !== !!opts.orchestrator ||
+    !sameInstructions(proc.instructions, opts.instructions)) return null
+  let matchedHistory = opts.history
+  if (proc.unsentPrompt && Array.isArray(opts.messages) && Array.isArray(proc.expectedMessages)) {
+    const k = proc.expectedMessages.length
+    if (k > matchedHistory.length && k <= opts.messages.length &&
+      proc.matchesHistory(opts.messages.slice(0, k))) {
+      matchedHistory = opts.messages.slice(0, k)
+    }
+  }
+  const continuedFresh = isFreshConversation && proc.hasSentFirstTurn &&
+    isContinuedOpening(proc, Array.isArray(opts.messages) ? opts.messages[0] : null)
+  const retriedOpening = isFreshConversation && proc.failedOpening
+  const historyMatch = historyMatchKind(proc, matchedHistory)
+  if (!(Boolean(historyMatch) || continuedFresh)) return null
+  if (isFreshConversation && proc.hasSentFirstTurn && !continuedFresh && !retriedOpening) return null
+  return { matchedHistory, continuedFresh, historyMatch }
+}
+
+// Find the most recently used idle sibling process forked from `convKey`
+// (`${convKey}#...`) whose history matches this follow-up request.
+function findMatchingForkProc(convKey, opts, isFreshConversation) {
+  if (isFreshConversation) return null
+  const prefix = `${convKey}#`
+  let best = null
+  for (const [key, proc] of pool) {
+    if (!key.startsWith(prefix)) continue
+    if (!procMatchForOpts(proc, opts, false)) continue
+    if (!best || proc.lastUsed > best.lastUsed) best = proc
+  }
+  return best
+}
+
+function sameMessagesAsTurn(expected, actual) {
+  if (!Array.isArray(expected) || !Array.isArray(actual)) return false
+  return sameHistory(expected, actual) || sameHistoryUpToMasking(expected, actual)
+}
+
+function turnCarriesCall(turn, messages) {
+  const ids = new Set((turn?.calls || []).map((call) => call.id).filter(Boolean))
+  if (!ids.size || !Array.isArray(messages)) return false
+  return messages.some((message) => Array.isArray(message?.content) && message.content.some((block) =>
+    (block?.type === "tool_use" && ids.has(block.id)) ||
+    (block?.type === "tool_result" && ids.has(block.tool_use_id))))
+}
+
+// True when `opts` is a resend of `turn`, references a tool call emitted by
+// `turn`, or continues past `turn`'s starting prompt before `turn` finishes.
+// False when `opts` is an independent branch forked from a shared prefix.
+function isSameOrDependentTurn(proc, turn, opts) {
+  const messages = opts.messages
+  if (!Array.isArray(messages) || !messages.length) return true
+  const marks = Array.isArray(turn.rowMarks) ? turn.rowMarks : []
+  for (const mark of marks) {
+    if (sameMessagesAsTurn(mark, messages)) return true
+  }
+  if (Array.isArray(proc.expectedMessages) && sameMessagesAsTurn(proc.expectedMessages, messages)) return true
+  if (turnCarriesCall(turn, messages)) return true
+  const turnStart = marks[0]
+  if (Array.isArray(turnStart) && turnStart.length > 0) {
+    if (messages.length >= turnStart.length &&
+      sameMessagesAsTurn(turnStart, messages.slice(0, turnStart.length))) {
+      return true
+    }
+    const history = opts.history
+    if (Array.isArray(history) && history.length >= turnStart.length &&
+      sameMessagesAsTurn(turnStart, history.slice(0, turnStart.length))) {
+      return true
+    }
+  }
+  return false
+}
+
+// Find any live forked sibling (`${convKey}#...`) currently running the same
+// or a dependent turn, so resends of a forked turn are still rejected as busy.
+function findActiveDuplicateSibling(convKey, opts, isFreshConversation) {
+  const prefix = `${convKey}#`
+  for (const [key, proc] of pool) {
+    if (!key.startsWith(prefix) || !proc || proc.dead || !proc.turn) continue
+    if (staleTurnVerdict(proc, proc.turn).stale) continue
+    if (isFreshConversation && proc.turn.model !== opts.model) continue
+    if (isSameOrDependentTurn(proc, proc.turn, opts)) return proc
+  }
+  return null
+}
+
+async function tryReuseSibling(sibling, opts) {
+  const match = procMatchForOpts(sibling, opts, false)
+  if (!match) return null
+  await sibling.updateTools(opts.tools, opts.hostedTools)
+  if (sibling.toolsListed()) {
+    if (match.historyMatch === "fold") sibling.noteFoldReuse()
+    return { proc: sibling, history: match.matchedHistory }
+  }
+  sibling.retiring = true
+  dropFromPool(sibling)
+  await sibling.stop().catch(() => {})
+  return null
+}
+
 // begin, when given, starts the turn inside the same locks, so a request that
 // waits on them sees this one's turn and is never handed a process about to be busy.
 async function acquireProc(agyPath, convKey, opts, isFreshConversation, forceNew = false, begin = null) {
@@ -7024,13 +7131,33 @@ async function acquireProc(agyPath, convKey, opts, isFreshConversation, forceNew
     const keys = extra && extra !== convKey ? [convKey, extra] : [convKey]
     const outcome = await withAcquireLocks(keys, async () => {
       const locked = new Set(keys)
-      if (!forceNew && !pool.get(convKey)) {
-        const candidate = (isFreshConversation ? findLiveContinuedProc(opts) : findRemaskedProc(convKey, opts)) ??
-          findStatelessDonor(opts, launch) ?? (isFreshConversation ? findIdleDonor(opts, idleLaunch) : null)
-        const needed = candidate?.convKey
-        if (needed && !locked.has(needed) && attempt < 2) return { retry: needed }
+      if (!forceNew) {
+        const dupSibling = !opts.hasToolResults ? findActiveDuplicateSibling(convKey, opts, isFreshConversation) : null
+        if (dupSibling) {
+          if (!dupSibling.turn.attached && dupSibling.turn.hasPendingMcp() &&
+            !locked.has(dupSibling.convKey) && attempt < 2) {
+            return { retry: dupSibling.convKey }
+          }
+        } else {
+          const primary = pool.get(convKey)
+          if (!primary) {
+            const candidate = findMatchingForkProc(convKey, opts, isFreshConversation) ??
+              (isFreshConversation ? findLiveContinuedProc(opts) : findRemaskedProc(convKey, opts)) ??
+              findStatelessDonor(opts, launch) ?? (isFreshConversation ? findIdleDonor(opts, idleLaunch) : null)
+            const needed = candidate?.convKey
+            if (needed && !locked.has(needed) && attempt < 2) return { retry: needed }
+          } else if (!opts.hasToolResults && !procMatchForOpts(primary, opts, isFreshConversation)) {
+            const sibling = findMatchingForkProc(convKey, opts, isFreshConversation)
+            const needed = sibling?.convKey
+            if (needed && !locked.has(needed) && attempt < 2) return { retry: needed }
+          }
+        }
       }
       const value = await acquireProcLocked(agyPath, convKey, opts, isFreshConversation, forceNew, locked, launch, idleLaunch)
+      if (value?.retry) {
+        if (attempt < 2) return { retry: value.retry }
+        throw new BusyError("agy bridge: this conversation still has an unfinished response")
+      }
       return { value: begin ? { ...value, turn: await begin(value.proc, value.history) } : value }
     })
     if (outcome.retry) {
@@ -7059,7 +7186,56 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
     await reclaimStaleTurn(existing, orphan)
     existing = null
   }
-  if (existing && !existing.dead && existing.turn) {
+  // Handle a matching active forked sibling before touching primary: recover
+  // detached pending-MCP siblings with the same lineage transitions as primary
+  // (dropped -> keepDroppedTurn, fork/answered -> reclaimStaleTurn, conflict -> 400),
+  // and reject still-active resends with 503 even if primary has finished or gone idle.
+  let reclaimedSibling = false
+  let keptSibling = null
+  if (!forceNew && !opts.hasToolResults) {
+    for (;;) {
+      const dupSibling = findActiveDuplicateSibling(convKey, opts, isFreshConversation)
+      if (!dupSibling) break
+      if (dupSibling.turn.cancelRequested) {
+        await Promise.race([dupSibling.turn.settled, new Promise((resolve) => setTimeout(resolve, CANCEL_SETTLE_MS))])
+        if (dupSibling.dead || !dupSibling.turn || staleTurnVerdict(dupSibling, dupSibling.turn).stale) continue
+      }
+      let lineage = lineageVerdict(dupSibling, dupSibling.turn, opts)
+      if (lineage === "dropped" || lineage === "fork" || lineage === "answered") {
+        if (!lockedKeys.has(dupSibling.convKey)) return { retry: dupSibling.convKey }
+        const held = dupSibling.turn
+        if (lineage === "dropped") {
+          const kept = await keepDroppedTurn(dupSibling, held, opts)
+          logBridgeEvent(dupSibling, held, kept ? "kept" : "keep_failed", "lineage_dropped", opts)
+          if (kept) {
+            keptSibling = dupSibling
+            break
+          }
+          lineage = "fork"
+        }
+        if (dupSibling.turn === held) {
+          logBridgeEvent(dupSibling, held, "superseded", lineage === "fork" ? "lineage_fork" : "lineage_answered", opts,
+            { superseded_turn_id: held.turnId })
+          await reclaimStaleTurn(dupSibling, held, SUPERSEDED_NOTE)
+        } else {
+          dupSibling.historyInvalid = true
+          dropFromPool(dupSibling)
+          await dupSibling.stop().catch(() => {})
+        }
+        reclaimedSibling = true
+        continue
+      }
+      if (lineage === "conflict") {
+        throw new ConflictError("agy bridge: this request carries the pending tool call but no matching result. Stop resending it; send the tool result or continue from the last self-consistent message.", "tool_state_conflict")
+      }
+      throw new BusyError("agy bridge: this conversation still has an unfinished response")
+    }
+  }
+  if (keptSibling && existing && !existing.dead) {
+    const reused = await tryReuseSibling(keptSibling, opts)
+    if (reused) return reused
+  }
+  if (existing && !existing.dead && existing.turn && !reclaimedSibling && !keptSibling) {
     let lineage = lineageVerdict(existing, existing.turn, opts)
     if (lineage === "dropped") {
       const held = existing.turn
@@ -7076,6 +7252,12 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
     } else if (lineage === "conflict") {
       throw new ConflictError("agy bridge: this request carries the pending tool call but no matching result. Stop resending it; send the tool result or continue from the last self-consistent message.", "tool_state_conflict")
     }
+  }
+  // If the primary slot is empty, reclaim an idle compatible sibling fork so
+  // its follow-ups keep their warm session under the canonical key.
+  if (!existing && !forceNew && !isFreshConversation) {
+    const candidate = findMatchingForkProc(convKey, opts, false)
+    if (candidate && lockedKeys.has(candidate.convKey)) existing = rekeyProc(candidate, convKey)
   }
   // A flattened, growing first message changes conversationKey, so the live
   // session is under the previous key. Reuse it when the new opening continues
@@ -7095,7 +7277,8 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
   let key = convKey
   let siblings = null
   if (existing && !existing.dead && existing.turn && isFreshConversation && !forceNew &&
-    !opts.hasToolResults && !existing.turn.cancelRequested && existing.turn.model !== opts.model) {
+    !opts.hasToolResults && !existing.turn.cancelRequested && !existing.turn.steering &&
+    existing.turn.model !== opts.model) {
     // A new conversation that opens as a running one did (one system prompt and
     // one first message), for another model, is a conversation of its own, not
     // a resend of the running one: magpie's Test models sends every model the
@@ -7105,10 +7288,37 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
     key = `${convKey}#${opts.reqId || randomBytes(4).toString("hex")}`
     existing = null
     why = "concurrent_opening"
+  } else if (existing && !existing.dead && existing.turn && !existing.retiring && !forceNew &&
+    !opts.hasToolResults && !existing.turn.cancelRequested && !existing.turn.steering &&
+    (existing.turn.attached || !existing.turn.hasPendingMcp() || reclaimedSibling || Boolean(keptSibling)) &&
+    !isSameOrDependentTurn(existing, existing.turn, opts)) {
+    // A distinct branch sharing this conversationKey (a user follow-up arriving
+    // beside a post-turn background task, or a side chat opened while the main
+    // turn streams, plugins#1471) runs in an isolated process without killing
+    // the active turn. Exact/masked resends and continuations of the running
+    // turn are still rejected with 503 above/below.
+    const sibling = findMatchingForkProc(convKey, opts, isFreshConversation)
+    if (sibling && lockedKeys.has(sibling.convKey)) {
+      const reused = await tryReuseSibling(sibling, opts)
+      if (reused) return reused
+    }
+    key = `${convKey}#${opts.reqId || randomBytes(4).toString("hex")}`
+    existing = null
+    why = "concurrent_fork"
   }
   if (existing) {
     if (!existing.dead && existing.turn) {
       throw new BusyError("agy bridge: this conversation still has an unfinished response")
+    }
+    if (!forceNew && !opts.hasToolResults && !isFreshConversation &&
+      !procMatchForOpts(existing, opts, false)) {
+      // Another branch finished on `existing`, while an idle sibling fork holds
+      // this branch's exact history: continue on that warm sibling in place.
+      const sibling = findMatchingForkProc(convKey, opts, false)
+      if (sibling && lockedKeys.has(sibling.convKey)) {
+        const reused = await tryReuseSibling(sibling, opts)
+        if (reused) return reused
+      }
     }
     let matchedHistory = opts.history
     if (!forceNew && !existing.dead && !existing.retiring && existing.unsentPrompt &&
@@ -7220,7 +7430,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
   // on in the session parked at its step (parkStep)
   // or the live session it left, parked for a rebase (parkRebase)
   const parkMiss = { reason: isFreshConversation ? null : forceNew && !opts.resumeStep && !opts.rebase ? "forced" : null }
-  let resume = isFreshConversation || (forceNew && !opts.resumeStep && !opts.rebase) ? null : takeParked(convKey, opts, parkMiss)
+  let resume = isFreshConversation || key !== convKey || (forceNew && !opts.resumeStep && !opts.rebase) ? null : takeParked(convKey, opts, parkMiss)
   // never two agy in one session: the one that parked it may still be
   // stopping, in this host or another (rebaseHolderGone)
   if (resume?.rebase && !(await rebaseHolderGone(resume))) {
@@ -14044,6 +14254,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
               // tools the steered prompt names as callable now (grown mid-turn)
               let grownTools = null
               const begin = (proc, history) => beginTurn(proc, history, body, callerWorkDir, model, selection, answeredIds, grownTools)
+              let acquireKey = convKey
               const retryFresh = () => inAccount(home, async () => {
                 forgetStoredSignIn()
                 const fresh = await storedSignIn({ fresh: true })
@@ -14053,7 +14264,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                 if (spare) await spare.stop().catch(() => {})
                 return acquireProc(
                   agy,
-                  convKey,
+                  acquireKey,
                   { ...acquireOpts, dropReason: "auth_retry" },
                   isFresh,
                   true,
@@ -14076,6 +14287,8 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                   if (proc.turn !== turn) return jsonError(409, "agy bridge: the tool response has already completed")
                   if (turn.attached) throw new BusyError("agy bridge: this conversation already has an active response")
                   if (turn.steering) throw new BusyError("agy bridge: this conversation is already steering this tool turn")
+                  acquireKey = proc.convKey
+                  if (acquireKey !== convKey) acquireOpts.legacyConvKey = ""
                   // Notices appended by inspectToolTurn belong in call.result for
                   // agy, while duplicate checks compare the raw tool_result (#1475).
                   const rawResults = matches.map(({ block, match }) => {
@@ -14166,7 +14379,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                   // message in its place (plugins#1644): cancelled, the session
                   // goes on.
                   const droppedStep = !prefillAfterResults && !historyMatches
-                    ? await keepDroppedStep({ convKey, proc, turn, messages: body.messages, acquireOpts })
+                    ? await keepDroppedStep({ convKey: proc.convKey, proc, turn, messages: body.messages, acquireOpts })
                     : null
                   if (droppedStep === "kept") {
                     keptSession = true
@@ -14221,7 +14434,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                     // the same session, resumed at the rows it shares with
                     // the client, instead of a new one (parkRebase)
                     const rebaseRows = dropReason === "prefill" ? null
-                      : parkRebase(proc, turn, body.messages, dropHistory, acquireOpts, convKey)
+                      : parkRebase(proc, turn, body.messages, dropHistory, acquireOpts, proc.convKey)
                     dropFromPool(proc)
                     if (rebaseRows) {
                       acquireOpts.rebase = true
@@ -14255,11 +14468,11 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                     return streamResponse(proc, turn, body, init.signal, toolResultStep, retryFresh)
                   }
                 }
-                const held = pool.get(convKey)
+                const held = pool.get(acquireKey)
                 // results under ids the client renamed reach no live call, the
                 // step it dropped after them included (plugins#1644)
                 const droppedStep = !found.length && !prefillAfterResults && held?.turn && !held.turn.cancelRequested
-                  ? await keepDroppedStep({ convKey, proc: held, turn: held.turn, messages: body.messages, acquireOpts })
+                  ? await keepDroppedStep({ convKey: acquireKey, proc: held, turn: held.turn, messages: body.messages, acquireOpts })
                   : null
                 if (droppedStep === "kept") {
                   keptSession = true
@@ -14291,7 +14504,11 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                   }
                   const recovery = await recoverStaleTurn({ agy, convKey, proc: held, turn: held.turn,
                     body, resultBlocks, acquireOpts, isFresh, begin })
-                  if (recovery.kind === "replayed") return streamResponse(recovery.proc, recovery.turn, body, init.signal, null, retryFresh)
+                  if (recovery.kind === "replayed") {
+                    acquireKey = recovery.proc.convKey
+                    if (acquireKey !== convKey) acquireOpts.legacyConvKey = ""
+                    return streamResponse(recovery.proc, recovery.turn, body, init.signal, null, retryFresh)
+                  }
                   if (recovery.kind === "active") {
                     throw new BusyError(recovery.reason === "steering"
                       ? "agy bridge: this conversation is already steering this tool turn"
@@ -14312,12 +14529,14 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
               acquireOpts.resumeStep = resultBlocks.length > 0 && !keptSession && !acquireOpts.dropReason
               const { proc, turn } = await acquireProc(
                 agy,
-                convKey,
+                acquireKey,
                 acquireOpts,
                 isFresh,
                 resultBlocks.length > 0 && !keptSession,
                 begin,
               )
+              acquireKey = proc.convKey
+              if (acquireKey !== convKey) acquireOpts.legacyConvKey = ""
               return streamResponse(proc, turn, body, init.signal, null, retryFresh)
             } catch (error) {
               return jsonError(error.statusCode ?? 502, error.message, error.code, { noRetry: error.noRetry })
