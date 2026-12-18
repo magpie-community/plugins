@@ -688,6 +688,60 @@ test("the model and its thinking level are set on the session", async () => {
   expect(Object.keys(models["mistral-medium-3.5"].variants).sort()).toEqual(["high", "none"])
 })
 
+// converse sends asks as one conversation, each turn continuing the last in
+// the same session, so a level is only seen if the turn itself set it.
+async function converse(model, tag, asks) {
+  let messages = []
+  for (const [i, [extra, headers]] of asks.entries()) {
+    messages = [...messages, { role: "user", content: `SAY ${i}` }]
+    const r = await send({ model, stream: true, system: `${SYSTEM} ${tag}`, ...extra, messages }, { headers })
+    expect(r.status).toBe(200)
+    await r.text()
+    messages = [...messages, { role: "assistant", content: [{ type: "text", text: String(i) }] }]
+  }
+}
+const thinkingSet = () => stubLog()
+  .filter((e) => e.kind === "in" && e.method === "session/set_config_option" && e.params.configId === "thinking")
+  .map((e) => e.params.value)
+
+test("an Anthropic thinking budget alone sets the session's thinking level", async () => {
+  const think = (t) => [{ thinking: t }, {}]
+  const large = [
+    // the default budget ladder: 1024 and 2048 low, 8192 medium, 16384 high, more max
+    [think({ type: "enabled", budget_tokens: 1024 }), "low"],
+    [think({ type: "enabled", budget_tokens: 8192 }), "medium"],
+    // max on a model whose levels end at high is high
+    [think({ type: "enabled", budget_tokens: 32000 }), "high"],
+    [think({ type: "enabled", budget_tokens: 2048 }), "low"],
+    [think({ type: "adaptive" }), "high"],
+    [think({ type: "enabled", budget_tokens: 1024 }), "low"],
+    [think({ type: "enabled", budget_tokens: 16384 }), "high"],
+    [think({ type: "enabled", budget_tokens: 1024 }), "low"],
+    // xhigh is max, and max on a model whose levels end at high is high
+    [[{}, { "x-magpie-effort": "xhigh" }], "high"],
+  ]
+  const medium = [
+    [think({ type: "disabled" }), "off"],
+    // thinking asked for never lands on off when the model can think
+    [think({ type: "enabled", budget_tokens: 1024 }), "high"],
+    // a budget of 0 is no thinking
+    [think({ type: "enabled", budget_tokens: 0 }), "off"],
+    // an enabled block with no budget is high
+    [think({ type: "enabled" }), "high"],
+  ]
+  await converse("mistral-large-4-0", "budget large", large.map(([ask]) => ask))
+  await converse("mistral-medium-3.5", "budget medium", medium.map(([ask]) => ask))
+  const prompts = stubLog().filter((e) => e.kind === "prompt")
+  expect(prompts.map((p) => [p.model, p.thinking])).toEqual([
+    ...large.map(([, level]) => ["mistral-large-4-0", level]),
+    ...medium.map(([, level]) => ["mistral-medium-3.5", level]),
+  ])
+  // one session per conversation: every level was set by its own turn
+  expect(new Set(prompts.slice(0, large.length).map((p) => p.sessionId)).size).toBe(1)
+  expect(new Set(prompts.slice(large.length).map((p) => p.sessionId)).size).toBe(1)
+  expect(thinkingSet()).toEqual(["low", "medium", "high", "low", "high", "low", "high", "low", "high", "off", "high", "off", "high"])
+})
+
 test("a model Vibe doesn't offer is a 400, not retried", async () => {
   const res = await send({ model: "gpt-5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SAY hi" }] })
   expect(res.status).toBe(400)
@@ -733,6 +787,31 @@ test("modelList preserves the native effort order", async () => {
     expect(Object.keys(models[model.id].variants)).toEqual(["none", "low", "high", "max"])
   })
 })
+
+test("a catalog model that offers off and max is given low, high and max", async () => {
+  // vibe-acp 3.2.0's catalog: DeepSeek V4.1 Flash thinks off, low, high, max
+  const file = path.join(tmp, "catalog-off-max.json")
+  const payload = JSON.parse(fs.readFileSync(CATALOG_FILE, "utf8"))
+  payload.models.find((m) => m.id === "deepseek-v4-1-flash-1017").parameters.reasoning = ["off", "low", "high", "max"]
+  fs.writeFileSync(file, JSON.stringify(payload))
+  await withCatalog({ VIBE_BRIDGE_STUB_CATALOG: file, VIBE_BRIDGE_STUB_CATALOG_MS: "0", VIBE_BRIDGE_CATALOG_WAIT_MS: "8000" }, async () => {
+    const asks = [
+      [{ thinking: { type: "enabled", budget_tokens: 2048 } }, {}, "low"],
+      [{ thinking: { type: "enabled", budget_tokens: 16384 } }, {}, "high"],
+      [{ thinking: { type: "enabled", budget_tokens: 32768 } }, {}, "max"],
+      [{ thinking: { type: "enabled", budget_tokens: 2048 } }, {}, "low"],
+      [{}, { "x-magpie-effort": "max" }, "max"],
+      [{ output_config: { effort: "medium" } }, {}, "high"],
+      [{}, { "x-magpie-effort": "xhigh" }, "max"],
+      [{ thinking: { type: "disabled" } }, {}, "off"],
+    ]
+    await converse("deepseek-v4-1-flash-1017", "off-max", asks.map(([extra, headers]) => [extra, headers]))
+    const prompts = stubLog().filter((e) => e.kind === "prompt")
+    expect(prompts.map((p) => [p.model, p.thinking])).toEqual(asks.map(([, , level]) => ["deepseek-v4-1-flash-1017", level]))
+    expect(new Set(prompts.map((p) => p.sessionId)).size).toBe(1)
+    expect(thinkingSet()).toEqual(asks.map(([, , level]) => level))
+  })
+}, 20_000)
 
 test("the account's catalog, downloaded after the first session, is listed and served", async () => {
   await withCatalog({ VIBE_BRIDGE_STUB_CATALOG_MS: "100" }, async (cache) => {

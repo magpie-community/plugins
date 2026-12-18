@@ -718,18 +718,20 @@ class Conv {
   }
 
   // thinkingFor is the session's thinking level nearest an effort, of the
-  // levels the model offers.
+  // levels the model offers. An effort that asks for thinking lands on off
+  // only when the model offers nothing else.
   thinkingFor(effort) {
     const o = this.option("thinking")
     const offered = (o?.options ?? []).map((x) => x.value)
     if (!effort || !offered.length) return null
-    const order = ["off", "low", "medium", "high"]
-    const want = order.indexOf(effort === "none" || effort === "minimal" ? "off" : effort === "xhigh" || effort === "max" ? "high" : effort)
+    const order = ["off", "low", "medium", "high", "max"]
+    const want = order.indexOf(effort === "none" || effort === "minimal" ? "off" : effort === "xhigh" ? "max" : effort)
     if (want < 0) return null
+    const thinks = want > 0 && offered.some((v) => order.indexOf(v) > 0)
     let best = null
     for (const v of offered) {
       const at = order.indexOf(v)
-      if (at < 0) continue
+      if (at < 0 || (thinks && at === 0)) continue
       const d = Math.abs(at - want)
       if (best === null || d < best.d || (d === best.d && at > best.at)) best = { v, d, at }
     }
