@@ -503,6 +503,22 @@ describe.skipIf(isWin)("end-to-end reliability against fake-tui-helper", () => {
     })
   }, 30_000)
 
+  test("drifted screen with an unrecognized future quota notice falls back to turn log and fails promptly with 429", async () => {
+    await withOverrides({
+      FAKE_TUI_DRIFT_NOTICE: "⚠ Brand new future plan limit banner.\nLearn more in settings\nError ID: drift-future-429",
+      FAKE_TUI_LOG: "E1218 04:52:58.722683 968 errorreport.go:271] RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h15m0s.",
+      AGY_TUI_STILL_MS: "500",
+      AGY_TUI_TURN_TIMEOUT_MS: "20000",
+    }, async () => {
+      const t0 = Date.now()
+      const res = await post({ stream: true, messages: [{ role: "user", content: "hi" }] })
+      const { events } = await readStream(res)
+      expect(Date.now() - t0).toBeLessThan(5_000)
+      const errEv = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e)).find((e) => e.error)
+      expect(errEv?.error).toMatchObject({ type: "rate_limit_error", status: 429, resets_in_seconds: 2 * 3600 + 15 * 60 })
+    })
+  }, 30_000)
+
   test("turn stuck with zero progress hits AGY_TUI_IDLE_TIMEOUT_MS with status 504 before turnTimeout", async () => {
     await withOverrides({
       FAKE_TUI_HANG: "1",

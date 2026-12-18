@@ -2084,6 +2084,7 @@ const NOTICE_LINK_LINE = /^[A-Z][A-Za-z0-9 ]{0,40}: https:\/\/\S+$/
 const NOTICE_LINK_LABEL = /^[A-Z][A-Za-z0-9 ]{0,40}:$/
 const NOTICE_LINK_URL = /^https:\/\/\S+$/
 const NOTICE_ID_LINE = /^Error ID: [\w-]+$/
+const hasNoticeId = (tail) => String(tail ?? "").split("\n").some((l) => NOTICE_ID_LINE.test(l.trim()))
 // agy's line under a notice of a model call it tried again and gave up on
 // (#2097: "Output retries exhausted after 4 attempts")
 const NOTICE_RETRIES_LINE = /^Output retries exhausted after \d+ attempts?\.?$/
@@ -2325,16 +2326,20 @@ export function noticeFailure(tail) {
   return failed(code >= 400 && code < 600 ? code : 502, kind, `agy stopped the turn because of an error: ${core}${region}`)
 }
 
-// When agy finishes a failed step with a generic screen warning (e.g.
-// "⚠ agent executor error: model stream error ... Output retries exhausted")
-// after retrying a rolling 5-hour quota/capacity error (agy <= 1.5.29),
+// When agy finishes a failed step with a generic or unrecognized screen
+// warning (e.g. "⚠ agent executor error: ... Output retries exhausted" on
+// agy <= 1.5.29, or a future reworded quota banner with an Error ID),
 // inspect agy's turn log so quota exhaustion is still classified as 429.
-function logQuotaFailure(tail, logText) {
+export function logQuotaFailure(tail, logText) {
   const notice = noticeIn(tail)
-  if (!notice.startsWith("⚠")) return null
+  const fallback = !notice && String(tail ?? "").trimStart().startsWith("⚠") && hasNoticeId(tail)
+    ? String(tail ?? "").trimStart().split("\n")[0].trim()
+    : ""
+  const text = notice || fallback
+  if (!text.startsWith("⚠")) return null
   const recent = String(logText ?? "").slice(-16 * 1024)
   if (!LOG_QUOTA_SIGNAL.test(recent)) return null
-  const said = notice.replace(/^⚠\s*/, "")
+  const said = text.replace(/^⚠\s*/, "")
   return limited(`Antigravity quota or rate limit reached: ${said}`, `${tail}\n${recent}`)
 }
 
@@ -3538,6 +3543,20 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         // eligibility refusal ends right away instead of waiting out the
         // idle or turn timeout.
         if (newNotice() || ineligible()) {
+          drifted = true
+          return true
+        }
+        // If agy drew a new ⚠ warning with an Error ID whose wording
+        // noticeFailure doesn't recognize yet (e.g. a future agy banner
+        // change), check agy's turn log once per settled screen so a real
+        // 429/quota error still fails promptly instead of waiting out the
+        // 240s idle timeout.
+        if (seen.logQuota === undefined) {
+          const tail = screenTail(screen)
+          const key = noticeKey(tail) || (tail.trimStart().startsWith("⚠") && hasNoticeId(tail) ? tail : "")
+          seen.logQuota = Boolean(key && key !== warnBefore && hasNoticeId(tail) && logQuotaFailure(tail, turnLog(home, ws, logsBefore)))
+        }
+        if (seen.logQuota) {
           drifted = true
           return true
         }

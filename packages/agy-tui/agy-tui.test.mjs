@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { RETRIED, callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -2487,6 +2487,12 @@ test("agy 1.6.0: plan quota limit notice with two-line upgrade link and absolute
   expect(resetSeconds("Resets Jan 2 at 4:34 AM.", dec30)).toBe(Math.ceil((new Date(2027, 0, 2, 4, 34, 0, 0).getTime() - dec30) / 1000))
   expect(resetSeconds("Resets at 4:34 AM.", dec30)).toBe(Math.ceil((new Date(2026, 11, 31, 4, 34, 0, 0).getTime() - dec30) / 1000))
   expect(resetSeconds("Resets at 4:34 PM.", dec30)).toBe(Math.ceil((new Date(2026, 11, 30, 16, 34, 0, 0).getTime() - dec30) / 1000))
+  // logQuotaFailure falls back to the first ⚠ line when an Error ID is present
+  // even if future TUI copy includes unrecognized lines around the Error ID
+  const futureTail = "⚠ Future quota banner\nError ID: future-1\nSome new footer CTA"
+  const logLine = "E1218 04:52:58.722683 968 errorreport.go:271] RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 1h30m0s."
+  expect(logQuotaFailure(futureTail, logLine)).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: 5400 })
+  expect(logQuotaFailure(futureTail, "normal log line with no quota error")).toBeNull()
 })
 
 test("agy asking to approve one of its own tools is told from its screen; a reply's own list isn't", () => {
