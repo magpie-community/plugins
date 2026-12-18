@@ -48,6 +48,7 @@ for (const [name, mocks] of [
   ["bridge-heal.mjs", false],
   ["slash-commands.mjs", false],
   ["concurrent-convs.mjs", false],
+  ["concurrent-fork.mjs", false],
   ["masking-drift.mjs", false],
   ["spilled-output.mjs", false],
   ["web-search.mjs", false],
