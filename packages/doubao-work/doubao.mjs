@@ -466,44 +466,113 @@ export const NEW_TASK = js(`
 // since a press on a button being replaced is lost ("no 云电脑 in the mode
 // menu", #1908).
 export const CLOUD = js(`
-  const label = () => { const b = $("[data-testid=chat_input_action_mode]"); return b && b.isConnected !== false ? b.innerText.trim() : null; };
+  // Doubao 2.40 renamed the mode button (本地运行 / 云端运行, no testid, in
+  // the input's config-action-toolbar) and its menu items (在云端运行 /
+  // 在本地电脑运行). It opens on click(), where the old one opened on
+  // pointerdown; the old testid and words are still read when they are there.
+  const MODE = /^(本地运行|云端运行|本地电脑|云电脑)$/;
+  const modeBtn = () => $("[data-testid=chat_input_action_mode]") || $$("[data-testid=config-action-toolbar] button[aria-haspopup=menu]").find((b) => MODE.test((b.innerText || "").trim()) || MODE.test((b.getAttribute("aria-label") || "").trim()));
+  const label = () => { const b = modeBtn(); return b && b.isConnected !== false ? ((b.innerText || "").trim() || (b.getAttribute("aria-label") || "").trim()) : null; };
+  const cloud = (t) => t === "云电脑" || t === "云端运行";
   const settled = async (want) => {
     let last, same = 0;
     for (let i = 0; i < 30; i++) {
       const now = label();
       same = now === last ? same + 1 : 0;
       last = now;
-      if (same >= 2 && now !== null && (!want || now === want)) return now;
+      if (same >= 2 && now !== null && (!want || (want === "cloud" ? cloud(now) : now === want))) return now;
       await wait(100);
     }
     return last;
   };
   const now = await settled();
   if (now === null) return "no mode button";
-  if (now === "云电脑") return "";
-  const find = () => $$("[role=menuitem]").find((e) => e.innerText.includes("云电脑"));
+  if (cloud(now)) return "";
+  const find = () => $$("[role=menuitem]").find((e) => /云电脑|云端运行/.test(e.innerText));
   let it;
   for (let i = 0; i < 50 && !it; i++) {
-    const b = $("[data-testid=chat_input_action_mode]");
-    if (i % 10 === 0 && b && !$$("[role=menuitem]").length) press(b);
+    const b = modeBtn();
+    if (i % 10 === 0 && b && !$$("[role=menuitem]").length) { if ($("[data-testid=chat_input_action_mode]")) press(b); else b.click(); }
     await wait(100);
     it = find();
   }
   if (!it) return "no 云电脑 in the mode menu";
   press(it);
-  const after = await settled("云电脑");
-  return after === "云电脑" ? "" : "the mode stayed " + (after ?? "");
+  const after = await settled("cloud");
+  return after !== null && cloud(after) ? "" : "the mode stayed " + (after ?? "");
 `)
+
+// Pointer input at the DevTools level (Input.dispatchMouseEvent). Doubao
+// 2.40's model menu opens only on trusted pointer input, and opens a model's
+// card (推理强度, 上下文窗口) when its row is hovered; page-side dispatchEvent
+// can do neither. A real click works on older builds as well.
+const pointerClick = async (page, x, y) => {
+  await page.call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y })
+  await sleep(100)
+  await page.call("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 })
+  await sleep(60)
+  await page.call("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 })
+  await sleep(80)
+}
+const pointerHover = async (page, x, y) => {
+  await page.call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y })
+  await sleep(250)
+  await page.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: x + 2, y: y + 1 })
+  await sleep(250)
+  await page.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: x - 1, y })
+  await sleep(500)
+}
+const escapeMenus = async (page) => {
+  await page.key("Escape", { keyCode: 27 })
+  await sleep(120)
+  await page.key("Escape", { keyCode: 27 })
+  await sleep(200)
+}
+// MAIN_MENU is the widest visible [role=menu] that has rows: the model list
+// sits at the top level; a model's submenu (推理强度, 上下文窗口) is narrower.
+const MAIN_MENU = '(() => { const ms = $$("[role=menu]").filter((m) => { const r = m.getBoundingClientRect(); return r.width > 0 && r.height > 0 && $$("[role=menuitem]", m).length; }); return ms.reduce((a, b) => (!a || b.getBoundingClientRect().width > a.getBoundingClientRect().width ? b : a), null); })()'
+const EFFORT_ROW = '(() => { const ms = $$("[role=menu]").filter((m) => { const r = m.getBoundingClientRect(); return r.width > 0 && r.height > 0 && $$("[role=menuitem]", m).length; }); for (const m of ms) { const it = $$("[role=menuitem]", m).find((e) => e.innerText.includes("推理强度")); if (it) return it; } return null; })()'
+const levelExpr = (name) => `(() => { const ms = $$("[role=menu]").filter((m) => { const r = m.getBoundingClientRect(); return r.width > 0 && r.height > 0 && $$("[role=menuitem]", m).length; }); for (const m of ms) { const it = $$("[role=menuitem]", m).find((e) => (e.innerText.split("\\n")[0] || "").trim() === ${JSON.stringify(name)}); if (it) return it; } return null; })()`
+// centre gives the point in the page to click or hover for the element expr
+// finds; with scroll the element is first scrolled into view (a long model
+// list scrolls inside its own popup).
+const centre = (page, expr, scroll = false) =>
+  page.eval(js(`
+  const el = (${expr});
+  if (!el) return null;
+  if (${scroll}) { el.scrollIntoView({ block: "center" }); await wait(150); }
+  const r = el.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return null;
+  return { x: r.x + Math.min(r.width / 2, 60), y: r.y + r.height / 2 };
+`))
+// openModelMenu opens the model button's menu with a real click at its
+// centre; "" when the menu is open, else why not.
+const openModelMenu = async (page) => {
+  await escapeMenus(page)
+  const at = await centre(page, `$("[data-testid=chat_input_action_model]")`)
+  if (!at) return "no model button"
+  await pointerClick(page, at.x, at.y)
+  for (let i = 0; i < 30; i++) {
+    await sleep(100)
+    if (await page.eval(js(`return !!(${MAIN_MENU});`))) return ""
+  }
+  await escapeMenus(page)
+  return "no model menu"
+}
 
 // pickModel picks the model whose menu row is label. A row's first line
 // is the model's name, maybe followed by a badge ("限时优惠", "0.01x"): a
 // row is taken by its exact name first, then by the name and a badge, never
 // by a longer name ("Kimi K3.1 Pro" is not "Kimi K3.1 Pro 高速").
+// Builds before 2.40 press the model button and read its menu. Doubao 2.40
+// opens the menu only on trusted pointer input, which a page script cannot
+// make: such a page answers "trusted" here and pickModelAt below drives it.
 export const pickModel = (label) =>
   js(`
   const label = ${JSON.stringify(label)};
   const b = $("[data-testid=chat_input_action_model]");
   if (!b) return "no model button";
+  if (!$("[data-testid=chat_input_action_mode]") && $("[data-testid=config-action-toolbar] button[aria-haspopup=menu]")) return "trusted";
   if (b.innerText.split("\\n")[0].trim() === label) return "";
   const esc = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   const first = (e) => e.innerText.split("\\n")[0].trim();
@@ -522,16 +591,54 @@ export const pickModel = (label) =>
   return "";
 `)
 
+// pickModelAt is pickModel for Doubao 2.40: every row is a submenu trigger
+// (hover shows the model's card and 推理强度), the menu opens only on
+// trusted pointer input, and a real click on the row picks the model.
+const pickModelAt = async (page, label) => {
+  const shown = () => page.eval(js(`const b = $("[data-testid=chat_input_action_model]"); return b ? (b.innerText.split("\\n")[0] || "").trim() : null;`))
+  if ((await shown()) === label) return ""
+  const opened = await openModelMenu(page)
+  if (opened) return opened
+  const row = await page.eval(js(`
+    const label = ${JSON.stringify(label)};
+    const menu = ${MAIN_MENU};
+    if (!menu) return { err: "no model menu" };
+    const rows = $$("[role=menuitem]", menu);
+    const first = (e) => (e.innerText.split("\\n")[0] || "").trim();
+    const badge = (t) => t.startsWith(label + " ") && /^(限时|优惠|小额|免费|新|热|推荐|hot|new|beta|[\\d.]+\\s*[x×倍]|[x×]\\s*[\\d.]+)/i.test(t.slice(label.length + 1).trim());
+    const it = rows.find((e) => first(e) === label) || rows.find((e) => badge(first(e)));
+    if (!it) return { err: "no " + label + " in the model menu" };
+    if (it.innerText.includes("升级")) return { upgrade: true };
+    it.scrollIntoView({ block: "center" });
+    await wait(150);
+    const r = it.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return { err: "no " + label + " in the model menu" };
+    return { x: r.x + Math.min(r.width / 2, 60), y: r.y + r.height / 2 };
+  `))
+  if (row?.err) { await escapeMenus(page); return row.err }
+  if (row?.upgrade) { await escapeMenus(page); return "upgrade" }
+  await pointerClick(page, row.x, row.y)
+  for (let i = 0; i < 15; i++) {
+    await sleep(100)
+    if ((await shown()) === label) return ""
+  }
+  await escapeMenus(page)
+  return "the model stayed " + ((await shown()) ?? "")
+}
+
 // EFFORT sets the 推理强度 of the model picked: the model button shows it
 // under the model's name (``自动`` then ``中``), or — as Doubao now does — the
 // level alone (``高``), with the model's name gone from the button; otherwise
 // the model menu's 推理强度 row opens a submenu (hovered, then ArrowRight, as
 // Radix opens one) and the level is pressed there.
+// Doubao 2.40's 推理强度 lives in the model card and needs trusted pointer
+// input: such a page answers "trusted" here and effortAt below drives it.
 export const EFFORT = (name) =>
   js(`
   const name = ${JSON.stringify(name)};
   const b = $("[data-testid=chat_input_action_model]");
   if (!b) return "no model button";
+  if (!$("[data-testid=chat_input_action_mode]") && $("[data-testid=config-action-toolbar] button[aria-haspopup=menu]")) return "trusted";
   // the level is the line that names one, whichever of the button's layouts
   // Doubao uses: reading the second line alone said "stayed " and failed
   // every request once the model's name left the button
@@ -554,13 +661,55 @@ export const EFFORT = (name) =>
   return now() === name ? "" : "推理强度 stayed " + now();
 `)
 
+// effortAt is EFFORT for Doubao 2.40: 推理强度 sits in the hovered model
+// row's own card and opens its levels on hover; the level is clicked there.
+const effortAt = async (page, name) => {
+  const levelOf = () => page.eval(js(`
+    const b = $("[data-testid=chat_input_action_model]");
+    if (!b) return null;
+    const LEVELS = ${JSON.stringify(EFFORTS.map(([n]) => n))};
+    return b.innerText.split("\\n").map((x) => x.trim()).filter(Boolean).find((x) => LEVELS.includes(x)) || "";
+  `))
+  const now = await levelOf()
+  if (now === null) return "no model button"
+  if (now === name) return ""
+  const opened = await openModelMenu(page)
+  if (opened) return opened
+  let rowAt = await centre(page, EFFORT_ROW)
+  if (!rowAt) {
+    const model = await page.eval(js(`const b = $("[data-testid=chat_input_action_model]"); return b ? (b.innerText.split("\\n")[0] || "").trim() : "";`))
+    const cur = await centre(page, `(() => { const menu = ${MAIN_MENU}; if (!menu) return null; const rows = $$("[role=menuitem]", menu); const first = (e) => (e.innerText.split("\\n")[0] || "").trim(); return rows.find((e) => first(e) === ${JSON.stringify(model)}) || rows.find((e) => e.querySelectorAll("svg").length > 1); })()`, true)
+    if (!cur) { await escapeMenus(page); return "no 推理强度 in the model menu" }
+    await pointerHover(page, cur.x, cur.y)
+    for (let i = 0; i < 20 && !rowAt; i++) {
+      await sleep(100)
+      rowAt = await centre(page, EFFORT_ROW)
+    }
+  }
+  if (!rowAt) { await escapeMenus(page); return "no 推理强度 in the model menu" }
+  await pointerHover(page, rowAt.x, rowAt.y)
+  let opt
+  for (let i = 0; i < 20 && !opt; i++) {
+    await sleep(100)
+    opt = await centre(page, levelExpr(name))
+  }
+  if (!opt) { await escapeMenus(page); return "no " + name + " under 推理强度" }
+  await pointerClick(page, opt.x, opt.y)
+  for (let i = 0; i < 15 && (await levelOf()) !== name; i++) await sleep(100)
+  await escapeMenus(page)
+  return (await levelOf()) === name ? "" : "推理强度 stayed " + (await levelOf())
+}
+
 // MENU reads the model list off the app's own menu: press the model button,
 // wait for the menu that has rows, and take the first line of each row.
 // Rows that open a submenu ("推理强度", a "more models" entry) are not
-// models and are left out. The menu is closed again with Escape.
+// models and are left out. The menu is closed again with Escape. Doubao 2.40
+// needs trusted pointer input (see pickModel): it answers { error: "trusted" }
+// here and readMenuAt below reads it.
 export const MENU = js(`
   const b = $("[data-testid=chat_input_action_model]");
   if (!b) return { error: "no model button" };
+  if (!$("[data-testid=chat_input_action_mode]") && $("[data-testid=config-action-toolbar] button[aria-haspopup=menu]")) return { error: "trusted" };
   press(b);
   let menu;
   for (let i = 0; i < 30 && !menu; i++) {
@@ -576,6 +725,27 @@ export const MENU = js(`
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   return { rows };
 `)
+
+// readMenuAt is MENU for Doubao 2.40: opens the model button's menu with a
+// trusted click, waits for the menu that has rows, and takes the first line
+// of each row. Rows that are not models are left out. The menu is closed
+// again with Escape.
+const readMenuAt = async (page) => {
+  const opened = await openModelMenu(page)
+  if (opened) return { error: opened === "no model menu" ? "no model menu" : opened }
+  const read = await page.eval(js(`
+    const menu = ${MAIN_MENU};
+    if (!menu) return { error: "no model menu" };
+    await wait(250);
+    const rows = $$("[role=menuitem]", menu)
+      .filter((e) => { const l = (e.innerText.split("\\n")[0] || "").trim(); return l && !/^(推理强度|上下文窗口|更多|查看更多)/.test(l); })
+      .map((e) => { const l = e.innerText.split("\\n").map((x) => x.trim()).filter(Boolean); return { label: l[0] || "", lines: l.slice(1), upgrade: e.innerText.includes("升级") }; })
+      .filter((r) => r.label);
+    return { rows };
+  `))
+  await escapeMenus(page)
+  return read
+}
 
 // fill puts the prompt in the editor, one paragraph a line: that is how
 // Doubao sends newlines (a hard break is dropped).
@@ -724,8 +894,11 @@ export const READ = js(`
         }
     }
   }
-  const mb = $("[data-testid=chat_input_action_mode]");
-  const mode = mb ? mb.innerText.trim() : "";
+  // 2.40 renamed the mode button's label to 本地运行 / 云端运行 and dropped
+  // its testid; local() still tells them apart by the 云 in 云端运行.
+  const MODE = /^(本地运行|云端运行|本地电脑|云电脑)$/;
+  const mb = $("[data-testid=chat_input_action_mode]") || $$("[data-testid=config-action-toolbar] button[aria-haspopup=menu]").find((b) => MODE.test((b.innerText || "").trim()) || MODE.test((b.getAttribute("aria-label") || "").trim()));
+  const mode = mb ? ((mb.innerText || "").trim() || (mb.getAttribute("aria-label") || "").trim()) : "";
   // where the task runs (RUNTIME), from its sent message and its replies:
   // "local" when one says this computer, "cloud" when they say the cloud,
   // "" when none says
@@ -1477,7 +1650,8 @@ export class Doubao {
         const why = await page.eval(NEW_TASK)
         if (why) throw new DoubaoError("豆包读取模型列表失败：" + why, "doubao_ui")
       }
-      const read = await page.eval(MENU)
+      const listed = await page.eval(MENU)
+      const read = listed?.error === "trusted" ? await readMenuAt(page) : listed
       if (read?.error && !rows) throw new DoubaoError("豆包读取模型列表失败：" + read.error, "doubao_ui")
       menu = read?.rows ?? null
     }
@@ -1765,21 +1939,29 @@ export class Doubao {
     const table = this.modelList()
     const m = lookup(table, model) ?? table.auto ?? MODELS.auto
     const label = m.label
-    let picked = await page.eval(pickModel(label))
+    const pick = async () => {
+      const picked = await page.eval(pickModel(label))
+      return picked === "trusted" ? pickModelAt(page, label) : picked
+    }
+    let picked = await pick()
     if (/^no .* in the model menu$/.test(picked)) {
       // the list has it and the menu doesn't: the menu is the one the page
       // loaded with, older than the list. Load the page again, once.
       await this.#reload(page, signal)
       await step(NEW_TASK, "新建任务")
       await step(CLOUD, "切换到云电脑")
-      picked = await page.eval(pickModel(label))
+      picked = await pick()
     }
     if (picked === "upgrade") throw new DoubaoError(`${label} 需要升级豆包会员。`, "doubao_upgrade", { status: 403 })
     if (picked) throw new DoubaoError(`豆包选择模型失败：${picked}`, "doubao_ui")
     // no effort asked: the model's own default, not the level the last
     // request left the app on (the app keeps that)
     const level = effortFor(effort, m.efforts) || (m.efforts?.includes(m.effort) ? m.effort : "")
-    if (level) await step(EFFORT(level), "设置推理强度")
+    if (level) {
+      const why = await page.eval(EFFORT(level))
+      const failed = why === "trusted" ? await effortAt(page, level) : why
+      if (failed) throw new DoubaoError(`豆包设置推理强度失败：${failed}`, "doubao_ui")
+    }
     const n = await page.eval(fill(prompt))
     if (n < 0) throw new DoubaoError("豆包的输入框没有找到。", "doubao_ui")
     signal?.throwIfAborted()
