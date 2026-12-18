@@ -82,7 +82,7 @@ test("an account's list without the CLI takes what Devin says of images now", as
   withoutCli()
   const asked = []
   globalThis.fetch = async (url, init) => {
-    asked.push({ url: String(url), headers: init.headers, body: new Uint8Array(init.body) })
+    asked.push({ url: String(url), headers: init.headers, body: init.body })
     return new Response(configs({ "swe-2-high": true, "swe-2-medium": true, "swe-2-max": true, "glm-5-2": false, "deepseek-v4-flash-high": true, "deepseek-v4-flash-max": true }))
   }
   const hooks = await DevinAuthPlugin()
@@ -96,8 +96,8 @@ test("an account's list without the CLI takes what Devin says of images now", as
   given["not-devins"] = { id: "not-devins", capabilities: { attachment: false, input: { text: true, image: false } } }
   const got = await hooks.provider.models({ models: given }, { auth: { type: "api", key: "devin-key" } })
   expect(asked[0].url).toBe("https://server.codeium.com/exa.api_server_pb.ApiServerService/GetCliModelConfigs")
-  expect(asked[0].headers).toEqual({ "Content-Type": "application/proto", "Connect-Protocol-Version": "1" })
-  expect(new TextDecoder().decode(asked[0].body)).toContain("devin-key")
+  expect(asked[0].headers).toEqual({ "Content-Type": "application/json", "Connect-Protocol-Version": "1", Authorization: "Bearer devin-key" })
+  expect(JSON.parse(asked[0].body).metadata.api_key).toBe("devin-key")
   expect(got["swe-2"].capabilities).toMatchObject({ attachment: true, input: { text: true, image: true } })
   // Devin's word now over the snapshot's
   expect(got["deepseek-v4-flash"].capabilities.input.image).toBe(true)
