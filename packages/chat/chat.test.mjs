@@ -1016,6 +1016,11 @@ function heldReply() {
   return held
 }
 
+// the gateway has the turn's request: the page's stream begins before the
+// service asks the gateway (it reads settings and MCP first), so a page that
+// goes, or a Stop, before this cuts nothing at the gateway (plugins#2722)
+const reached = (before) => waitFor(() => seen.length > before)
+
 // a chat request whose page can go away: resolves once its stream has begun
 function openChat(body) {
   return new Promise((resolve, reject) => {
@@ -1042,7 +1047,9 @@ function attach(id) {
   })
 }
 
-const waitFor = async (fn, ms = 5000) => {
+// gives up before bun's 5000ms per-test timeout: a slow wait fails at its own
+// expect, and the test's finally runs before the next test starts (plugins#2722)
+const waitFor = async (fn, ms = 4000) => {
   const end = Date.now() + ms
   for (;;) {
     const v = await fn()
@@ -1108,10 +1115,12 @@ test("a page that comes back gets the turn from its start, and its Stop still en
   const held2 = heldReply()
   try {
     const { conv, read, h } = await keptChat("c_stop")
+    const before = seen.length
     const { req } = await openChat({ ...chatBody, clientId: "c_stop", convId: conv.id })
     req.destroy()
     const attached = await attach("c_stop")
     expect(attached.status).toBe(200)
+    expect(await reached(before)).toBe(true)
     expect(JSON.parse((await raw("POST", "/api/chat/stop", h, { clientId: "c_stop" })).body).ok).toBe(true)
     expect(await waitFor(() => held2.aborted)).toBe(true)
     expect(await attached.body).toContain('"stopped":true')
@@ -1125,7 +1134,9 @@ test("a page that comes back gets the turn from its start, and its Stop still en
 test("a turn with nowhere to keep its reply (no chat id) still ends when its page goes", async () => {
   const held = heldReply()
   try {
+    const before = seen.length
     const { req } = await openChat({ ...chatBody, clientId: "c_nochat" })
+    expect(await reached(before)).toBe(true)
     req.destroy()
     expect(await waitFor(() => held.aborted)).toBe(true)
   } finally {
