@@ -646,7 +646,7 @@ IDE may therefore ask you to sign in again after magpie renews.
 | code 4008 / 1005 / 4011 (quota, plan, rate limit; both) | 429 |
 | Trae CN's 4011, on every request of an account for 30 minutes with nothing answered between, or on its first request after 30 minutes with none asked (0.2.72) | 429 saying how long, that it isn't a short rate limit, and what others found (the app works, a new sign-in doesn't help; plugins#2409), with `Retry-After: 1800`; before that, Trae's words and `(code 4011)` |
 | code 1005 naming a plan (`extra` `{"plan":2}`), from any function | 403 "the model … is not available to this account's plan", naming the account's plan, the plans the model is on, up to six models the plan has, the code, the model and the functions tried; the model is left out of that account's list |
-| Anything else | Trae's message and code, as a 502 or Trae's own status |
+| Anything else | Trae's message and code, as a 502 or Trae's own status. A chat's refusal with no message but an `extra` names the `extra` instead (its first 300 characters, 0.2.77, #2701): a code the plugin doesn't know (Trae CN enterprise's 4227) is an error, not a reason to move the seat onto the gateway |
 
 ### Seeing what is sent
 

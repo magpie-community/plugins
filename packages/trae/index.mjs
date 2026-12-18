@@ -748,6 +748,21 @@ function errorOf(v) {
   return { code, message: String(message || "") }
 }
 
+// chatError is errorOf for a chat's refusal: one with no words of its own
+// (#1127's {"code":4245,"message":"","extra":null}, #2701's 4227) names
+// what Trae put in its extra, which is all a reader of the error has to
+// tell an unknown code apart by. Nothing in extra leaves the message empty.
+const EXTRA_SHOWN = 300
+function chatError(v) {
+  const e = errorOf(v)
+  if (e.message) return e
+  const d = parseJSON(v)
+  const x = d?.extra ?? d?.error?.extra
+  if (x == null || x === "" || (typeof x === "object" && !Object.keys(x).length)) return e
+  const s = typeof x === "string" ? x : JSON.stringify(x)
+  return { ...e, message: `no message, extra: ${s.length > EXTRA_SHOWN ? s.slice(0, EXTRA_SHOWN) + "…" : s}` }
+}
+
 // lapsed: Trae turned the token away. 1001 is its "not signed in".
 // The realms differ in which codes they send: the international deployment
 // also answers 20101 for a token it no longer takes.
@@ -4077,7 +4092,7 @@ async function* parts(events, tools = []) {
         }
       }
       if (name === "error" || (name !== "output" && d.code && d.message && !d.response && !d.content)) {
-        const e = errorOf(d)
+        const e = chatError(d)
         // the realm answering is named by the caller, which knows it; a bare
         // word here reads as neither realm's
         yield { error: e.message || "Trae returned an error", code: e.code, extra: d.extra ?? null, plan: planOf(d) }
@@ -6074,7 +6089,7 @@ const makePlugin = (site) => async ({ client }) => {
                 if (!ct.includes("event-stream") && ct.includes("json")) {
                   // an answer that isn't a stream is an error in a 200
                   const body = await res.text()
-                  const e = errorOf(body)
+                  const e = chatError(body)
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused code=${e.code} message=${JSON.stringify(e.message)}`)
                   why = keptRefusal(why, { status: 502, code: e.code, message: e.message, host, plan: planOfText(body) })
                   last = failure(site, why.status, why.code, why.message)

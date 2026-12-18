@@ -242,6 +242,40 @@ test("a 4245 from the gateway itself is an error, not a mark", async () => {
   expect(saved).toEqual([])
 })
 
+// #2701 (YingqinFu): every model of a Trae CN enterprise seat came back as
+// "Trae returned an error (code 4227); model DeepSeek-V4.1-Flash-1214 asked
+// through chat_v3 on console.enterprise.trae.cn". A code the plugin doesn't
+// know is not read as the console turning chats away, so the seat isn't
+// moved onto the login's own credits on a guess; what Trae put beside the
+// code is passed on, so the error says what there is to tell 4227 by.
+for (const [how, refusal] of [
+  ["as a stream's error", (extra) => sse([["error", { code: 4227, message: "", extra }]])],
+  ["in a 200", (extra) => json({ code: 4227, message: "", extra })],
+]) {
+  test(`a console's wordless 4227 (${how}) names Trae's extra and marks nothing (#2701)`, async () => {
+    const { saved, client } = consoleApart()
+    const extra = { reason: "seat_no_chat", tenant_status: 2 }
+    f.route("POST /console/api/agent/v3/llm_utils_chat", () => refusal(extra))
+    f.route("POST /api/agent/v3/llm_utils_chat", ok)
+    const res = await chat(client, signedIn({ api: ENT, host: ENT }))
+    expect(res.status).toBe(502)
+    const text = await res.text()
+    expect(text).toContain("(code 4227)")
+    expect(text).toContain(`extra: ${JSON.stringify(extra).replace(/"/g, '\\"')}`)
+    expect(chats()).toEqual(["/console/api/agent/v3/llm_utils_chat"])
+    expect(saved).toEqual([])
+  })
+}
+
+test("a console's 4227 with a null extra reads as #2701's did (#2701)", async () => {
+  const { saved, client } = consoleApart()
+  f.route("POST /console/api/agent/v3/llm_utils_chat", () => sse([["error", { code: 4227, message: "", extra: null }]]))
+  const res = await chat(client, signedIn({ api: ENT, host: ENT }))
+  expect(res.status).toBe(502)
+  expect(JSON.parse(await res.text()).error.message).toStartWith("Trae CN: Trae returned an error (code 4227); model glm-5 asked through chat_v3 on ")
+  expect(saved).toEqual([])
+})
+
 test("a personal sign-in is as before", async () => {
   f = fakeTrae()
   const got = await signIn({ UserID: "u-1", ScreenName: "Ann", Region: "CN", Host: "https://api.trae.cn" })
