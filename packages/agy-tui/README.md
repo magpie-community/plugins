@@ -59,6 +59,7 @@ agy 一步里的多个调用是一个一个执行的，所以客户端拿到一�
 - `AGY_TUI_IDLE_TIMEOUT_MS`：某一步长时间没有任何模型进展（无文本、无思考输出、无 transcript 增长或工具调用）时的超时上限，默认 4 分钟（超时返回 504）。
 - `AGY_TUI_STREAM_IDLE_TIMEOUT_MS`：当前步骤已开始流式输出文本或思考后，流中途停滞的超时上限，默认 4 分钟（超时返回 504）；活跃重绘可延长等待，但上游重试倒计时（如 `Model unavailable ... retrying in ...`）不计为模型进展（0.1.86 起）。
 - `AGY_TUI_PARK_TIMEOUT_MS`：等待工具调用结果的时间上限，默认 1 小时。
+- `AGY_TUI_FINAL_GRACE_MS`：一轮停下时的调用全是 `StructuredOutput` 时的等待时间，默认 30 秒（0.1.91 起；plugins#2690）。Claude Code 的子 agent 调用 `StructuredOutput` 且通过 schema 校验后就直接结束，不会回传结果，以前这样的一轮会让闲置的 agy 白占一整个小时；没通过校验时结果会马上回来，仍在同一个 agy 里继续。不会超过 `AGY_TUI_PARK_TIMEOUT_MS`。
 - `AGY_TUI_MAX_PARKED`：所有账号加起来同时等待工具调用结果的轮数上限，默认 32；每一轮占着一个闲置的 agy（约 110 MB）。不是正整数时用默认值。
 - `AGY_TUI_TRACE_RESUME=1`：记录请求 ID、续接结果，以及 agy 会话 ID 或回放原因。
 - `AGY_TUI_REQUIRE_CALLER=1`：共享服务要求 Magpie 网关提供已认证的调用者 ID。每个用户使用独立的网关密钥，每个会话使用独立且稳定的 `X-Magpie-Session`。已认证请求未提供会话标识时，使用网关根据开场消息生成的对话 ID。网关版本须支持从认证身份生成 `X-Magpie-Caller-ID`；目前还没有 Magpie 版本发送这个请求头，开启后每个请求都会被拒绝。

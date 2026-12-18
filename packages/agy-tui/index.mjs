@@ -212,6 +212,26 @@ export function parkTimeout() {
   return Number.isFinite(n) && n > 0 ? n : PARK_DEFAULT_MS
 }
 
+// A call the client takes as the caller's answer and never sends a result
+// for: Claude Code ends a sub-agent on a StructuredOutput that passes its
+// schema, so a turn parked on it held an idle agy for the whole hour
+// (plugins#2690). One that fails the schema does get a result, at once, so
+// such a turn still waits, for FINAL_GRACE_MS, as magpie's own Claude
+// subscription does (finalGrace, finalTools). AGY_TUI_FINAL_GRACE_MS sets
+// it; anything but a positive number is the default.
+const FINAL_TOOLS = new Set(["StructuredOutput"])
+const FINAL_GRACE_MS = 30_000
+export function finalGrace() {
+  const n = Number(process.env.AGY_TUI_FINAL_GRACE_MS)
+  return Number.isFinite(n) && n > 0 ? n : FINAL_GRACE_MS
+}
+// how long a turn parked on these calls waits: the grace when every one
+// ends the caller's turn, never longer than parkTimeout
+export function parkWait(calls) {
+  const wait = parkTimeout()
+  return calls.length && calls.every((call) => FINAL_TOOLS.has(call?.name)) ? Math.min(finalGrace(), wait) : wait
+}
+
 // how long agy waits for a call of the caller's tool (its MCP
 // timeoutSeconds): longer than the turn waits for its result, however
 // long that is set to, so a result the turn still waits for is never one
@@ -3743,7 +3763,7 @@ export function park(calls, turn) {
     if (parked.get(key)?.turn !== turn) return
     takeParked(key)
     turn.close()
-  }, parkTimeout())
+  }, parkWait(calls))
   timer.unref?.()
   parked.set(key, { turn, timer, ids, calls })
   turn.parkedKey = key

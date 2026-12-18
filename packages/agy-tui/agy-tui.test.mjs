@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { RETRIED, callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -75,6 +75,51 @@ test("at AGY_TUI_MAX_PARKED, park closes the oldest waiting turn, and a stale wa
       }
     }
   })
+})
+
+// plugins#2690: Claude Code ends a sub-agent on a StructuredOutput that
+// passes its schema and never sends its result, so a turn parked on it
+// waits the grace, not the hour; one that fails the schema gets its result
+// at once and resumes within it
+test("a turn parked only on StructuredOutput ends after AGY_TUI_FINAL_GRACE_MS; any other call keeps the park timeout", async () => {
+  withEnv({ AGY_TUI_FINAL_GRACE_MS: undefined, AGY_TUI_PARK_TIMEOUT_MS: undefined }, () => {
+    expect(finalGrace()).toBe(30_000)
+    expect(parkWait([{ id: "a", name: "StructuredOutput" }])).toBe(30_000)
+    expect(parkWait([{ id: "a", name: "StructuredOutput" }, { id: "b", name: "StructuredOutput" }])).toBe(30_000)
+    expect(parkWait([{ id: "a", name: "Read" }])).toBe(parkTimeout())
+    expect(parkWait([{ id: "a", name: "StructuredOutput" }, { id: "b", name: "Read" }])).toBe(parkTimeout())
+    expect(parkWait([{ id: "a", name: "structuredoutput" }])).toBe(parkTimeout())
+    expect(parkWait([])).toBe(parkTimeout())
+  })
+  for (const v of ["", "0", "-1", "x"]) withEnv({ AGY_TUI_FINAL_GRACE_MS: v }, () => expect(finalGrace()).toBe(30_000))
+  // never longer than the park timeout itself
+  withEnv({ AGY_TUI_FINAL_GRACE_MS: "90000", AGY_TUI_PARK_TIMEOUT_MS: "60000" }, () => expect(parkWait([{ id: "a", name: "StructuredOutput" }])).toBe(60_000))
+
+  const closed = []
+  const makeTurn = (name) => ({ home: "/tmp/h2690", scope: "s", close() { closed.push(name) } })
+  const final = makeTurn("final")
+  const other = makeTurn("other")
+  const resumed = makeTurn("resumed")
+  try {
+    withEnv({ AGY_TUI_FINAL_GRACE_MS: "50", AGY_TUI_PARK_TIMEOUT_MS: "60000" }, () => {
+      park([{ id: "so1", name: "StructuredOutput" }], final)
+      park([{ id: "r1", name: "Read" }], other)
+      park([{ id: "so2", name: "StructuredOutput" }], resumed)
+    })
+    // a schema error's result comes at once: the turn is taken before its grace ends
+    const p = takeParked(resumed.parkedKey)
+    expect(p?.turn).toBe(resumed)
+    const deadline = Date.now() + 3_000
+    while (final.parkedKey !== undefined && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10))
+    expect(final.parkedKey).toBeUndefined()
+    expect(closed).toEqual(["final"])
+    // the other call still waits, and the resumed turn was never closed by its timer
+    await new Promise((r) => setTimeout(r, 100))
+    expect(other.parkedKey).toBeDefined()
+    expect(closed).toEqual(["final"])
+  } finally {
+    for (const t of [final, other, resumed]) if (t.parkedKey) takeParked(t.parkedKey)
+  }
 })
 
 test("findParkedByCall resumes unnamed Gemini tool calls with rotated synthetic ids, enforces isolation and refuses ambiguity", () => {
