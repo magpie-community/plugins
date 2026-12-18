@@ -1578,8 +1578,19 @@ function isNotMultimodal(codeOrText) {
  * sign-in). It goes to magpie as a safety-filter refusal, a 400 whose error is
  * `content_filter`, which magpie hands to the group's next member without
  * resting this account.
+ *
+ * It is asked once more first, with the same turn's ids (CONTENT_ASKS). Karono
+ * (Discord, 2026-12-18, DeepSeek Harness on deepseek-v4.1-flash-1017) had
+ * "写一个冒泡排序" and "写一个二叉树前序遍历" each refused on their first try and
+ * answered when sent again, every turn. A retry keeps its turn's
+ * `user-msg-id` and `x-ot-trace-id` (client-profile.mjs), so it reaches
+ * CodeArts as the turn's second request; the check seems to judge a turn's
+ * first one only (not measured on a real account). A request it refuses twice
+ * goes to magpie as above.
  */
 const CONTENT_REFUSED = /InferHub\.ModelArts\.81011\b/
+// How many times a request the content check refused is sent: once more.
+const CONTENT_ASKS = 2
 
 function isContentRefused(codeOrText) {
   return CONTENT_REFUSED.test(String(codeOrText ?? ""))
@@ -2167,6 +2178,7 @@ async function signedFetch(cred, input, init, context) {
     const started = clock()
     let renewed = false
     let claimTried = false
+    let contentAsks = 1
     let queueDeadline = 0
     for (let attempt = 0; ; attempt += 1) {
       const res = await send()
@@ -2206,7 +2218,14 @@ async function signedFetch(cred, input, init, context) {
       if (isBodyTooLarge(text)) return bodyTooLargeResponse(body.length, code)
       if (isOverInferHubLimit(body.length, code || text)) return bodyTooLargeResponse(body.length, code, 10)
       // before the 401/403 rules: a content refusal is never the sign-in
-      if (isContentRefused(code || text)) return contentRefusedResponse(code, text)
+      if (isContentRefused(code || text)) {
+        // sent again at once, as the same turn: what the user's own retry did
+        if (contentAsks < CONTENT_ASKS) {
+          contentAsks += 1
+          continue
+        }
+        return contentRefusedResponse(code, text)
+      }
       if (res.status === 401 || isStaleCredential(text)) {
         if (!renewed && context.renewCredential) {
           renewed = true

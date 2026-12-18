@@ -1371,13 +1371,58 @@ test("CodeArts' content refusal (81011) is a content_filter 400 for magpie's nex
       const what = `${how}, stream ${stream}`
       assert.equal(res.status, 400, what)
       assert.notEqual(res.headers.get("X-Magpie-Sign-In"), "expired", what)
-      assert.equal(sent, 1, `${what}: asked once, not again`)
+      assert.equal(sent, 2, `${what}: asked once more, then handed on`)
       const body = await res.json()
       // what magpie's policyRefusal reads as the safety filter refusing
       assert.equal(body.error.code, "content_filter", what)
       assert.equal(body.error.type, "content_filter", what)
       assert.match(body.error.message, /^抱歉，我无法提供关于您提问内容的建议/, what)
       assert.match(body.error.message, /\(InferHub\.ModelArts\.81011\.403\)$/, what)
+    }
+  }
+})
+
+// Karono (Discord, 2026-12-18): DeepSeek Harness on deepseek-v4.1-flash-1017,
+// "写一个冒泡排序" refused on the first try and answered on the retry, then the
+// next prompt the same. The fake refuses the first request of each turn
+// (user-msg-id) and answers the rest, as the reporter's tries went.
+test("a content refusal is sent once more as the same turn before it is handed on", async () => {
+  const cred = await makeCred()
+  const sends = []
+  const firstOfTurn = new Set()
+  const fetch = async (url, init) => {
+    const headers = new Headers(init.headers)
+    const msg = headers.get("user-msg-id")
+    sends.push({ msg, trace: headers.get("x-ot-trace-id"), session: headers.get("x-ot-session-id"), auth: headers.get("authorization"), body: init.body })
+    if (firstOfTurn.has(msg)) return sseResponse(sse({ choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }] }, "[DONE]"))
+    firstOfTurn.add(msg)
+    return new Response(JSON.stringify(contentRefused), { status: 400, headers: { "content-type": "application/json" } })
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const system = { role: "system", content: "You are DeepSeek Harness." }
+  const first = { role: "user", content: "写一个冒泡排序" }
+  const second = { role: "user", content: "写一个二叉树前序遍历" }
+  const turns = [
+    ["the first prompt", [system, first]],
+    ["the next prompt", [system, first, { role: "assistant", content: "ok" }, second]],
+  ]
+  for (const [what, messages] of turns) {
+    for (const stream of [true, false]) {
+      sends.length = 0
+      firstOfTurn.clear()
+      const res = await loaded.fetch(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1017", reasoning_effort: "high", messages, stream }))
+      const how = `${what}, stream ${stream}`
+      assert.equal(res.status, 200, how)
+      assert.match(await res.text(), /ok/, how)
+      assert.equal(sends.length, 2, `${how}: refused once, asked once more`)
+      const [a, b] = sends
+      // the same turn, signed again, with the same body
+      assert.equal(b.msg, a.msg, how)
+      assert.equal(b.trace, a.trace, how)
+      assert.equal(b.session, a.session, how)
+      assert.deepEqual(new Uint8Array(b.body), new Uint8Array(a.body), how)
+      assert.ok(b.auth?.startsWith("SDK-HMAC-SHA256"), how)
     }
   }
 })
