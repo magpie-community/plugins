@@ -1134,6 +1134,39 @@ describe("usage", () => {
   })
 })
 
+describe("unreadable body (#2342)", () => {
+  test("a body that cannot be read is not reported as empty", async () => {
+    const real = globalThis.fetch
+    globalThis.fetch = async () => ({
+      status: 500,
+      ok: false,
+      text: async () => { throw new Error("socket hang up") },
+    })
+    try {
+      await expect(_internal.tokenRequest("GET", "/api/v1/models", "sess")).rejects.toThrow(/响应读不出来：socket hang up/)
+    } finally {
+      globalThis.fetch = real
+    }
+  })
+
+  test("an empty body is still just the status", async () => {
+    const real = globalThis.fetch
+    globalThis.fetch = async () => new Response("", { status: 500 })
+    try {
+      let caught
+      try {
+        await _internal.tokenRequest("GET", "/api/v1/models", "sess")
+      } catch (e) {
+        caught = e
+      }
+      expect(String(caught?.message ?? "")).toMatch(/HTTP 500/)
+      expect(String(caught?.message ?? "")).not.toContain("读不出来")
+    } finally {
+      globalThis.fetch = real
+    }
+  })
+})
+
 describe("signature", () => {
   test("the 9-part HMAC string matches the client's shape", () => {
     const headers = _internal.signHeaders("POST", "/login/phone/sendMsgCode", '{"a":1}')
