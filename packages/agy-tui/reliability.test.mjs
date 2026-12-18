@@ -4,10 +4,18 @@ import os from "node:os"
 import path from "node:path"
 import {
   DEFAULT_SLASH_COMMANDS,
+  checkPoisonedRequest,
   defuseSlashCommands,
   handle,
+  maybeTripPoisonedRequest,
   noticeFailure,
+  poisonAccounts,
+  poisonKey,
+  poisonedRequestError,
+  recordHealthyTurn,
+  resetPoisonState,
   restoreSlashCommands,
+  retryAbortFailure,
   retryQuotaFailure,
   retryingDraw,
   screenTail,
@@ -225,10 +233,25 @@ describe("retryQuotaFailure: a 429 agy retries in the turn", () => {
       retryAfter: 45 * 60,
       message: "agy-tui: Antigravity quota or rate limit reached: RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 45m0s.",
     })
-    // the bare 429, no reset named
+    // the bare 429, no reset named: routed through bareRateLimited() without
+    // "quota" wording so magpie classifies it as failRate (short rest), not a
+    // 15-minute failQuota rest, even though upstream's text says "(e.g. check quota)"
     const bare = retryQuotaFailure(`I something else\n${attempt("RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).")}`)
-    expect(bare).toMatchObject({ status: 429, kind: "rate_limit_error" })
+    expect(bare).toMatchObject({ status: 429, kind: "rate_limit_error", bare429: true })
     expect(bare.retryAfter).toBeUndefined()
+    expect(bare.message).not.toMatch(/quota|usage.?limit|limit.?reached/i)
+
+    // a retrying bare 429 logged outside a Run: attempt line also uses bareRateLimited()
+    const bareLog = retryQuotaFailure("E1218 10:00:00.000 1 client.go:1] RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).", true)
+    expect(bareLog).toMatchObject({ status: 429, kind: "rate_limit_error", bare429: true })
+    expect(bareLog.retryAfter).toBeUndefined()
+    expect(bareLog.message).not.toMatch(/quota|usage.?limit|limit.?reached/i)
+
+    // capacity exhaustion without a reset stays quota wording (not bare429)
+    const capNoReset = retryQuotaFailure(attempt("RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model."))
+    expect(capNoReset).toMatchObject({ status: 429, kind: "rate_limit_error" })
+    expect(capNoReset.bare429).toBeUndefined()
+    expect(capNoReset.message).toContain("quota or rate limit reached")
   })
   test("a try that failed otherwise, or no try, fails nothing", () => {
     expect(retryQuotaFailure(attempt("transport error (Unavailable, HTTP 503): No capacity available for model gemini-3.1-pro on the server"))).toBeNull()
@@ -763,4 +786,321 @@ describe.skipIf(isWin)("end-to-end reliability against fake-tui-helper", () => {
       })
     })
   }, 30_000)
+
+  test("pre-first-byte retry countdown uses bare429 wording, falls back to AGY_TUI_RETRY_TIMEOUT_MS on 503, recovers cleanly on silent thinking, and does not cut already-streamed steps", async () => {
+    resetPoisonState()
+    // 1. Pre-first-byte retry loop with bare RESOURCE_EXHAUSTED in turn log -> fast-fails with bare 429 (failRate wording, no "quota")
+    await withOverrides({
+      FAKE_TUI_PRE_SPIN_MS: "20000",
+      FAKE_TUI_PRE_SPIN_TEXTS: JSON.stringify([
+        "Model unavailable (attempt 2/9), retrying in 17s...",
+        "Working...",
+      ]),
+      FAKE_TUI_TURN_LOG: "E1218 04:25:55.000 1 client.go:1] RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).",
+      AGY_TUI_RETRY_TIMEOUT_MS: "1000",
+      AGY_TUI_IDLE_TIMEOUT_MS: "20000",
+      AGY_TUI_TURN_TIMEOUT_MS: "20000",
+    }, async () => {
+      const t0 = Date.now()
+      const res = await post({ stream: true, messages: [{ role: "user", content: "pre-first-byte retry fastfail 429" }] })
+      const { events } = await readStream(res)
+      const elapsed = Date.now() - t0
+      expect(elapsed).toBeLessThan(8_000)
+      const errEv = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e)).find((e) => e.error)
+      expect(errEv?.error).toMatchObject({
+        type: "rate_limit_error",
+        status: 429,
+      })
+      expect(errEv?.error?.resets_in_seconds).toBeUndefined()
+      expect(errEv?.error?.message).not.toMatch(/quota|usage.?limit|limit.?reached/i)
+    })
+
+    // 2. Pre-first-byte retry loop without 429 in log (e.g. 503 capacity error) -> retryTimeout fallback aborts early with 503 overloaded_error
+    await withOverrides({
+      FAKE_TUI_PRE_SPIN_MS: "20000",
+      FAKE_TUI_PRE_SPIN_TEXTS: JSON.stringify(["Model unavailable (attempt 3/9), retrying in 17s..."]),
+      FAKE_TUI_TURN_LOG: "E1218 04:25:55.000 1 run.go:88] Run: attempt 1 failed (transport error (Unavailable, HTTP 503): No capacity available), retrying in 17s",
+      AGY_TUI_RETRY_TIMEOUT_MS: "1000",
+      AGY_TUI_IDLE_TIMEOUT_MS: "20000",
+      AGY_TUI_TURN_TIMEOUT_MS: "20000",
+    }, async () => {
+      const t0 = Date.now()
+      const res = await post({ stream: true, messages: [{ role: "user", content: "pre-first-byte retry fastfail 503" }] })
+      const { events } = await readStream(res)
+      const elapsed = Date.now() - t0
+      expect(elapsed).toBeLessThan(8_000)
+      const errEv = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e)).find((e) => e.error)
+      expect(errEv?.error).toMatchObject({
+        type: "overloaded_error",
+        status: 503,
+      })
+    })
+
+    // 3. Brief retry countdown that recovers into silent Thinking... longer than retryTimeout -> MUST succeed (never kills high/xhigh thinking)
+    await withOverrides({
+      FAKE_TUI_PRE_SPIN_MS: "400",
+      FAKE_TUI_PRE_SPIN_TEXTS: JSON.stringify(["Model unavailable (attempt 1/9), retrying in 1s..."]),
+      FAKE_TUI_PRE_RECOVER_MS: "1800",
+      FAKE_TUI_ANSWER: "thought deeply and succeeded",
+      AGY_TUI_RETRY_TIMEOUT_MS: "1000",
+      AGY_TUI_IDLE_TIMEOUT_MS: "20000",
+      AGY_TUI_TURN_TIMEOUT_MS: "20000",
+    }, async () => {
+      const res = await post({ stream: false, messages: [{ role: "user", content: "brief retry then silent think" }] })
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(body.choices?.[0]?.message?.content).toContain("thought deeply and succeeded")
+    })
+
+    // 4. Already-streamed step hitting retry countdown is NOT aborted at retryTimeout (waits for streamIdleTimeout to avoid truncating replies)
+    await withOverrides({
+      FAKE_TUI_STREAM: JSON.stringify(["part 1 "]),
+      FAKE_TUI_SPIN_MS: "2200",
+      FAKE_TUI_SPIN_TEXTS: JSON.stringify(["Model unavailable (attempt 2/9), retrying in 17s..."]),
+      AGY_TUI_RETRY_TIMEOUT_MS: "600",
+      AGY_TUI_STREAM_IDLE_TIMEOUT_MS: "20000",
+      AGY_TUI_IDLE_TIMEOUT_MS: "20000",
+      AGY_TUI_TURN_TIMEOUT_MS: "20000",
+    }, async () => {
+      const res = await post({ stream: true, messages: [{ role: "user", content: "mid-stream retry waits streamIdleTimeout" }] })
+      const { events } = await readStream(res)
+      const parsed = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e))
+      expect(parsed.find((e) => e.error)).toBeUndefined()
+    })
+  }, 45_000)
+
+  test("cross-account bare-429 poison breaker (opt-in) trips via retryQuotaFailure, stays stable across turns, and rejects pre-flight in 0ms", async () => {
+    resetPoisonState()
+    const home2 = path.join(state, "agy-tui", "accounts", "1111111111111111")
+    const home3 = path.join(state, "agy-tui", "accounts", "2222222222222222")
+    for (const h of [home2, home3]) {
+      fs.mkdirSync(path.dirname(tokenFile(h)), { recursive: true })
+      fs.writeFileSync(tokenFile(h), "")
+    }
+    const postTo = (h, body) =>
+      handle(h, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "gemini-3.1-pro-low", ...body }),
+      })
+    const poisonMsgs = [
+      { role: "system", content: "sys-identity-for-poison-test" },
+      { role: "user", content: "poisoned conversation opening" },
+    ]
+    const bareTry = "E1218 04:25:55.000 1 run.go:88] Run: attempt 1 failed (RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).), retrying in 17s"
+    await withOverrides({
+      FAKE_TUI_RETRYING: "1",
+      FAKE_TUI_RETRY_LOG: JSON.stringify([bareTry]),
+      AGY_TUI_RETRY_TIMEOUT_MS: "20000",
+      AGY_TUI_IDLE_TIMEOUT_MS: "20000",
+      AGY_TUI_TURN_TIMEOUT_MS: "20000",
+      AGY_TUI_POISON_ACCOUNTS: "2",
+      AGY_TUI_POISON_TTL_MS: "60000",
+    }, async () => {
+      // Account 1 -> bare 429 via retryQuotaFailure (first probe)
+      const r1 = await postTo(home, { stream: true, messages: poisonMsgs })
+      const ev1 = (await readStream(r1)).events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e)).find((e) => e.error)
+      expect(ev1?.error).toMatchObject({ status: 429, type: "rate_limit_error" })
+      expect(ev1?.error?.message).not.toMatch(/quota|usage.?limit|limit.?reached/i)
+    })
+
+    // Another user succeeds on the SAME model AFTER Account 1's bare 429 (positive pool-health evidence)
+    await withOverrides({
+      FAKE_TUI_ANSWER: "healthy user ok",
+    }, async () => {
+      const okRes = await postTo(home3, { stream: false, messages: [{ role: "user", content: "healthy concurrent user" }] })
+      expect(okRes.status).toBe(200)
+    })
+
+    await withOverrides({
+      FAKE_TUI_RETRYING: "1",
+      FAKE_TUI_RETRY_LOG: JSON.stringify([bareTry]),
+      AGY_TUI_RETRY_TIMEOUT_MS: "20000",
+      AGY_TUI_IDLE_TIMEOUT_MS: "20000",
+      AGY_TUI_TURN_TIMEOUT_MS: "20000",
+      AGY_TUI_POISON_ACCOUNTS: "2",
+      AGY_TUI_POISON_TTL_MS: "60000",
+    }, async () => {
+      // Account 2 -> bare 429 on 2nd distinct account with positive same-model health -> trips 400 prompt_turned_away
+      const r2 = await postTo(home2, { stream: true, messages: poisonMsgs })
+      const ev2 = (await readStream(r2)).events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e)).find((e) => e.error)
+      expect(ev2?.error).toMatchObject({ status: 400, type: "prompt_turned_away", noRetry: true })
+      expect(ev2?.error?.message).not.toMatch(/quota|exhausted|rate limit|limit reached|exceeded|429/i)
+
+      // Account 3 (stream: false, follow-up turn in the same poisoned conversation) -> 0ms 400 without spawning agy
+      const startsBefore = fs.existsSync(`${record}.starts`) ? fs.readFileSync(`${record}.starts`, "utf8").trim().split("\n").length : 0
+      const followUpMsgs = [...poisonMsgs, { role: "assistant", content: "prev" }, { role: "user", content: "continue" }]
+      const r3 = await postTo(home3, { stream: false, messages: followUpMsgs })
+      expect(r3.status).toBe(400)
+      expect(r3.headers.get("x-should-retry")).toBe("false")
+      const body3 = await r3.json()
+      expect(body3?.error?.type).toBe("prompt_turned_away")
+      const startsAfter = fs.existsSync(`${record}.starts`) ? fs.readFileSync(`${record}.starts`, "utf8").trim().split("\n").length : 0
+      expect(startsAfter).toBe(startsBefore)
+    })
+    resetPoisonState()
+  }, 45_000)
+})
+
+describe("retry abort classification and bare-429 poison circuit breaker", () => {
+  test("retryAbortFailure distinguishes bare 429 (failRate wording), timed 429, and ignores non-notice screen text", () => {
+    const bare = retryAbortFailure("⣯ Model unavailable (attempt 3/9), retrying in 17s...", "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).", 20)
+    expect(bare.status).toBe(429)
+    expect(bare.kind).toBe("rate_limit_error")
+    expect(bare.bare429).toBe(true)
+    expect(bare.retryAfter).toBeUndefined()
+    expect(bare.message).not.toMatch(/quota|usage.?limit|limit.?reached/i)
+
+    const timed = retryAbortFailure("", "RESOURCE_EXHAUSTED (code 429): Your quota will reset after 45m0s.", 20)
+    expect(timed.status).toBe(429)
+    expect(timed.bare429).toBeUndefined()
+    expect(timed.retryAfter).toBe(45 * 60)
+
+    // Screen text mentioning "code 429" without a ⚠ notice or log signal must NOT be misclassified as 429
+    const screenChatter = retryAbortFailure("Model output: let us debug code 429 and RESOURCE_EXHAUSTED\n⣯ Model unavailable (attempt 3/9), retrying in 17s...", "I server busy", 20)
+    expect(screenChatter.status).toBe(503)
+    expect(screenChatter.kind).toBe("overloaded_error")
+  })
+
+  test("noticeFailure uses failRate wording without quota for bare RESOURCE_EXHAUSTED, and never tags CREDITS_NOTICE, timed QUOTA_NOTICE, or QUOTA_EXHAUSTED/MODEL_CAPACITY_EXHAUSTED", () => {
+    const bare = noticeFailure("⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).")
+    expect(bare?.status).toBe(429)
+    expect(bare?.bare429).toBe(true)
+    expect(bare?.message).not.toMatch(/quota|usage.?limit|limit.?reached/i)
+
+    const cap = noticeFailure("⚠ MODEL_CAPACITY_EXHAUSTED (code 429): No capacity available.")
+    expect(cap?.status).toBe(429)
+    expect(cap?.bare429).toBeUndefined()
+
+    const qEx = noticeFailure("⚠ QUOTA_EXHAUSTED (code 429): Quota exhausted.")
+    expect(qEx?.status).toBe(429)
+    expect(qEx?.bare429).toBeUndefined()
+
+    const capExhausted = noticeFailure("⚠ RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model.")
+    expect(capExhausted?.status).toBe(429)
+    expect(capExhausted?.bare429).toBeUndefined()
+
+    const credits = noticeFailure("⚠ Your AI credits balance is too low to continue.")
+    expect(credits?.status).toBe(429)
+    expect(credits?.bare429).toBeUndefined()
+
+    const timed = noticeFailure("⚠ Individual quota reached. Resets in 73h33m24s.")
+    expect(timed?.status).toBe(429)
+    expect(timed?.bare429).toBeUndefined()
+    expect(timed?.retryAfter).toBeGreaterThan(0)
+  })
+
+  test("poisonKey distinguishes different sessions sharing >5KB boilerplate prefix and skips binary image payloads", () => {
+    const sharedPrefix = `<system-reminder>${"CLAUDE.md project rules ".repeat(300)}</system-reminder>\n`
+    const s1 = [
+      { role: "system", content: "shared system prompt" },
+      { role: "user", content: [{ type: "text", text: sharedPrefix + "fix bug A" }, { type: "image_url", image_url: { url: "data:image/png;base64," + "A".repeat(10_000) } }] },
+    ]
+    const s2 = [
+      { role: "system", content: "shared system prompt" },
+      { role: "user", content: [{ type: "text", text: sharedPrefix + "fix bug B" }, { type: "image_url", image_url: { url: "data:image/png;base64," + "B".repeat(10_000) } }] },
+    ]
+    const s1FollowUp = [...s1, { role: "assistant", content: "working" }, { role: "developer", content: "mid-turn injected notice" }, { role: "user", content: "continue" }]
+    expect(poisonKey("gemini-4-neon", s1)).not.toBe(poisonKey("gemini-4-neon", s2))
+    expect(poisonKey("gemini-4-neon", s1FollowUp)).toBe(poisonKey("gemini-4-neon", s1))
+  })
+
+  test("logMarks and turnLog(..., since) read incremental bytes past 256KB without leaking earlier steps", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-biglog-"))
+    try {
+      const ws = path.join(dir, "ws-big")
+      const logDir = path.join(dir, ".gemini", "antigravity-cli", "log")
+      fs.mkdirSync(logDir, { recursive: true })
+      const logFile = path.join(logDir, "cli-big.log")
+      const before = new Set()
+      fs.writeFileSync(logFile, `I workspaceDirs=[${ws}]\nE old step RESOURCE_EXHAUSTED (code 429)\n` + "I padding line\n".repeat(22_000))
+      const mark = logMarks(dir, ws, before)
+      expect(turnLog(dir, ws, before, 256 * 1024, mark)).toBe("")
+      fs.appendFileSync(logFile, "E1218 05:00:00.000 1 client.go:1] RESOURCE_EXHAUSTED (code 429): step 2 failure\n")
+      const delta = turnLog(dir, ws, before, 256 * 1024, mark)
+      expect(delta).toContain("step 2 failure")
+      expect(delta).not.toContain("old step")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("the poison breaker is off unless AGY_TUI_POISON_ACCOUNTS turns it on", () => {
+    const prev = process.env.AGY_TUI_POISON_ACCOUNTS
+    try {
+      for (const v of [undefined, "", "0", "1", "x", "2.5"]) {
+        if (v === undefined) delete process.env.AGY_TUI_POISON_ACCOUNTS
+        else process.env.AGY_TUI_POISON_ACCOUNTS = v
+        expect(poisonAccounts()).toBe(0)
+      }
+      process.env.AGY_TUI_POISON_ACCOUNTS = "3"
+      expect(poisonAccounts()).toBe(3)
+
+      delete process.env.AGY_TUI_POISON_ACCOUNTS
+      resetPoisonState()
+      const msgs = [{ role: "system", content: "sys" }, { role: "user", content: "off by default" }]
+      const key = poisonKey("gemini-4-neon", msgs)
+      const bare429 = { status: 429, kind: "rate_limit_error", bare429: true, message: "bare 429" }
+      expect(maybeTripPoisonedRequest(key, "gemini-4-neon", "acc1", bare429, 10_000).status).toBe(429)
+      recordHealthyTurn("gemini-4-neon", 13_000)
+      expect(maybeTripPoisonedRequest(key, "gemini-4-neon", "acc2", bare429, 14_000).status).toBe(429)
+      expect(maybeTripPoisonedRequest(key, "gemini-4-neon", "acc3", bare429, 15_000).status).toBe(429)
+      expect(checkPoisonedRequest("gemini-4-neon", msgs, 16_000)).toBeNull()
+    } finally {
+      if (prev === undefined) delete process.env.AGY_TUI_POISON_ACCOUNTS
+      else process.env.AGY_TUI_POISON_ACCOUNTS = prev
+      resetPoisonState()
+    }
+  })
+
+  test("poison breaker requires positive same-model post-firstAt health, ignores credits/timed 429, keeps session key stable across turns, and resets on new chat or TTL", () => {
+    const prevAccounts = process.env.AGY_TUI_POISON_ACCOUNTS
+    process.env.AGY_TUI_POISON_ACCOUNTS = "2"
+    try {
+      resetPoisonState()
+      const msgsA1 = [{ role: "system", content: "sys" }, { role: "user", content: "poison A" }]
+      const msgsA2 = [...msgsA1, { role: "assistant", content: "ok" }, { role: "user", content: "follow-up" }]
+      const msgsNew = [{ role: "system", content: "sys" }, { role: "user", content: "# Resuming from a compaction\nnew summary" }]
+      const keyA = poisonKey("gemini-4-neon", msgsA1)
+      expect(poisonKey("gemini-4-neon", msgsA2)).toBe(keyA)
+      expect(poisonKey("gemini-4-neon", msgsNew)).not.toBe(keyA)
+
+      const bare429 = { status: 429, kind: "rate_limit_error", bare429: true, message: "bare 429" }
+      const credits429 = { status: 429, kind: "rate_limit_error", message: "credits low" }
+      const timed429 = { status: 429, kind: "rate_limit_error", bare429: true, retryAfter: 3600, message: "timed 429" }
+
+      // Non-bare (credits) and timed 429 never trip
+      expect(maybeTripPoisonedRequest(keyA, "gemini-4-neon", "acc1", credits429, 1_000).status).toBe(429)
+      expect(maybeTripPoisonedRequest(keyA, "gemini-4-neon", "acc2", credits429, 2_000).status).toBe(429)
+      expect(maybeTripPoisonedRequest(keyA, "gemini-4-neon", "acc1", timed429, 3_000).status).toBe(429)
+      expect(maybeTripPoisonedRequest(keyA, "gemini-4-neon", "acc2", timed429, 4_000).status).toBe(429)
+
+      // Single-user global outage (no healthy turn started after firstAt) must NOT trip 400
+      expect(maybeTripPoisonedRequest(keyA, "gemini-4-neon", "acc1", bare429, 10_000).status).toBe(429)
+      // Healthy turn on DIFFERENT model does NOT count
+      recordHealthyTurn("gemini-4-carbon", 11_000)
+      // Healthy turn on SAME model that STARTED BEFORE firstAt (9_000 < 10_000) does NOT count
+      recordHealthyTurn("gemini-4-neon", 9_000)
+      expect(maybeTripPoisonedRequest(keyA, "gemini-4-neon", "acc2", bare429, 12_000).status).toBe(429)
+      expect(checkPoisonedRequest("gemini-4-neon", msgsA1, 12_500)).toBeNull()
+
+      // Positive evidence: same-model turn STARTED AFTER firstAt (13_000 > 10_000) succeeds -> now trips 400!
+      recordHealthyTurn("gemini-4-neon", 13_000)
+      const tripped = maybeTripPoisonedRequest(keyA, "gemini-4-neon", "acc2", bare429, 14_000)
+      expect(tripped.status).toBe(400)
+      expect(tripped.kind).toBe("prompt_turned_away")
+      expect(tripped.noRetry).toBe(true)
+      expect(tripped.headers?.["x-should-retry"]).toBe("false")
+      expect(tripped.message).not.toMatch(/quota|exhausted|rate limit|limit reached|exceeded|429/i)
+
+      // Pre-flight blocks same session (even next turn) within TTL, lets compacted/new chat through, and expires after TTL
+      expect(checkPoisonedRequest("gemini-4-neon", msgsA2, 20_000)?.status).toBe(400)
+      expect(checkPoisonedRequest("gemini-4-neon", msgsNew, 20_000)).toBeNull()
+      expect(checkPoisonedRequest("gemini-4-neon", msgsA1, 20_000 + 6 * 60_000)).toBeNull()
+      expect(poisonedRequestError(2).status).toBe(400)
+    } finally {
+      resetPoisonState()
+      if (prevAccounts === undefined) delete process.env.AGY_TUI_POISON_ACCOUNTS
+      else process.env.AGY_TUI_POISON_ACCOUNTS = prevAccounts
+    }
+  })
 })

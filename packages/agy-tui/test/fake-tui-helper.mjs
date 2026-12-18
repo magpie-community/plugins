@@ -545,6 +545,44 @@ rl.on("line", (line) => {
       setTimeout(spin, 100)
       return
     }
+    const preSpinMs = Number(process.env.FAKE_TUI_PRE_SPIN_MS || 0)
+    if (preSpinMs > 0) {
+      writeTranscript([asked])
+      if (process.env.FAKE_TUI_TURN_LOG && logFile) {
+        fs.appendFileSync(logFile, process.env.FAKE_TUI_TURN_LOG.replace(/\n?$/, "\n"))
+      }
+      const spinner = "⣾⣽⣻⢿⡿⣟⣯⣷"
+      let labels = [process.env.FAKE_TUI_SPIN_TEXT || "Generating..."]
+      if (process.env.FAKE_TUI_PRE_SPIN_TEXTS) {
+        try {
+          const parsed = JSON.parse(process.env.FAKE_TUI_PRE_SPIN_TEXTS)
+          if (Array.isArray(parsed) && parsed.length) labels = parsed
+        } catch {}
+      }
+      const recoverMs = Number(process.env.FAKE_TUI_PRE_RECOVER_MS || 0)
+      const startedAt = Date.now()
+      let frame = 0
+      const drawPre = () => {
+        const elapsed = Date.now() - startedAt
+        if (recoverMs > 0 && elapsed >= preSpinMs + recoverMs) {
+          const ans = process.env.FAKE_TUI_ANSWER || "recovered after brief retry"
+          writeTranscript([asked, { type: "PLANNER_RESPONSE", content: ans }])
+          setTimeout(() => out({ screen: `> ${prompt}\n${ans}\n  ${READY}` }), 100)
+          return
+        }
+        if (recoverMs === 0 && elapsed >= preSpinMs) {
+          const ans = process.env.FAKE_TUI_ANSWER || "finished pre-spin"
+          writeTranscript([asked, { type: "PLANNER_RESPONSE", content: ans }])
+          setTimeout(() => out({ screen: `> ${prompt}\n${ans}\n  ${READY}` }), 100)
+          return
+        }
+        const label = recoverMs > 0 && elapsed >= preSpinMs ? "Thinking..." : labels[frame % labels.length]
+        out({ screen: `> ${prompt}\n${spinner[frame++ % spinner.length]} ${label}\n  ${BUSY}` })
+        setTimeout(drawPre, 100)
+      }
+      setTimeout(drawPre, 100)
+      return
+    }
     const call = process.env.FAKE_TUI_CALL ? JSON.parse(process.env.FAKE_TUI_CALL) : null
     if (call) {
       const calls = (Array.isArray(call) ? call : [call]).map((item, i) => ({ ...item, id: `call_fake${i + 1}` }))
