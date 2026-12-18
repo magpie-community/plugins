@@ -172,9 +172,10 @@ test("refresh-only OAuth 不会被 usage/checkin 的账号 key 误判为未登�
   assert.match(checkin.message, /登录已失效|Meoo/)
 })
 
-test("auth.usage 接入 SWR，并给无旧值读取设置上限", () => {
+test("auth.usage 等刷新结束再返回，不把过期余额交给后台", () => {
   const source = readFileSync(new URL("../index.mjs", import.meta.url), "utf8")
-  assert.match(source, /usageCache\.readSWR\(String\(usageKey\), \(\) => fetchUsage\(auth, http\), \{ timeoutMs: 10_000 \}\)/)
+  assert.match(source, /usageCache\.read\(String\(usageKey\), \(\) => fetchUsage\(auth, http\)\)/)
+  assert.doesNotMatch(source, /usageCache\.readSWR\(/)
 })
 
 test("auth.checkin 按账号走 single-flight，且不回放成功结果", () => {

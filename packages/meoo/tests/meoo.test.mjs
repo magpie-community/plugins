@@ -237,6 +237,58 @@ test("usage：积分是钱包型余额（无上限窗口）", async () => {
   assert.ok(!JSON.stringify(u).includes("meoo_ak_test"), "AK 不出现在 usage 返回里")
 })
 
+test("usage() 过期余额要等刷新落地再返回，宿主拆掉调用后看到的已是新值", async () => {
+  // #2663：TTL 过后 readSWR 会立刻交回旧余额，刷新丢到后台。Agent2API 在钩子
+  // 返回后关掉 script.http，后台请求死掉，于是一直停在「5500 积分」。
+  let pointsCalls = 0
+  let closed = false
+  let releaseRefresh
+  const refreshGate = new Promise((resolve) => {
+    releaseRefresh = resolve
+  })
+  const net = serve([
+    ["/open/v1/cli-compat/account/points", async () => {
+      pointsCalls += 1
+      const available = pointsCalls === 1 ? 5500 : -34
+      if (pointsCalls > 1) {
+        await refreshGate
+        if (closed) throw new Error("script.http closed")
+      }
+      return Response.json({ success: true, data: { account: { availableBalance: available } } })
+    }],
+    ["/open/v1/cli-compat/account/identity", () =>
+      Response.json({ success: true, data: { userId: "u-1", username: "tester" } })],
+  ])
+  const realNow = Date.now
+  let clock = realNow()
+  Date.now = () => clock
+  try {
+    const plugin = await MeooAuthPlugin({}, { fetchImpl: net.fetch })
+    const getAuth = async () => ({ type: "oauth", access: snapshot() })
+    const first = await plugin.auth.usage(getAuth, { id: "meoo" })
+    assert.equal(first.windows[0].balance, 5500)
+    assert.equal(pointsCalls, 1)
+
+    clock += 60_001
+    let settled = false
+    const second = plugin.auth.usage(getAuth, { id: "meoo" }).then((value) => {
+      settled = true
+      return value
+    })
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(settled, false, "刷新还在飞时 usage() 不能先返回旧余额")
+    releaseRefresh()
+    const fresh = await second
+    // 宿主会在钩子返回之后才拆掉这次调用的 http。
+    closed = true
+    assert.equal(fresh.balance, "-34 积分")
+    assert.equal(fresh.windows[0].balance, -34)
+    assert.equal(pointsCalls, 2)
+  } finally {
+    Date.now = realNow
+  }
+})
+
 test("ensureProjectAk：已有可用项目直接复用（不建新的）", async () => {
   const net = serve([
     ["/open/v1/cli-compat/projects?page=1", () =>

@@ -556,7 +556,10 @@ export const MeooAuthPlugin = async (_ctx, _options = {}) => {
 
       let u
       try {
-        u = await usageCache.readSWR(String(usageKey), () => fetchUsage(auth, http), { timeoutMs: 10_000 })
+        // 宿主在钩子返回后会 cleanup()，关掉这次 RPC 的 script.http（Agent2API）。
+        // readSWR 过期后立刻交回旧余额并把刷新丢到后台，那次请求被拆掉；失败只记 5 秒，
+        // 之后每次查询都停在旧值。必须等这次刷新结束再返回（#2663）。
+        u = await usageCache.read(String(usageKey), () => fetchUsage(auth, http))
       } catch (e) {
         // 上游失败 → 让卡片显示原因。抛出去 magpie 只会记成「读取失败」，用户看不到原因。
         return { error: String(e?.message ?? e), windows: [] }
