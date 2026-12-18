@@ -2808,9 +2808,11 @@ test("checkin: a second 401 right after a successful renewal degrades to a retry
 })
 
 // 0.2.15 遗留 P1-4：混合 host 失败必须保住 expired 标记。两种顺序都测：
-// ① 401 在前、网络错在后（401 自带标记）；② 网络错在前、401 在后
-// （标记只能靠 expiredErr 单独保存——这是它的存在意义）。
-test("checkin: a mixed host failure keeps the expired marker and refreshes, in both orders", async () => {
+// ① 主 host 401、备用 host 网络错：标记保住，刷新一次；② 主 host 网络错、
+// 备用 host 401：0.2.42 起备用 host 是另一个区，它的 401 是跨区噪音（#2706：
+// 海外网关对国内 token 回 401 {"error":"Invalid token"}），不花 refresh token，
+// 这一轮记 failed，30 分钟后再问主 host。
+test("checkin: only the home host's 401 in a mixed host failure refreshes", async () => {
   const realFetch = globalThis.fetch
   for (const order of ["expired-first", "network-first"]) {
     const auth = campAuth(`mixedfail-${order}`)
@@ -2836,8 +2838,12 @@ test("checkin: a mixed host failure keeps the expired marker and refreshes, in b
       const hooks = await campHooks()
       let threw
       try { await hooks.auth.checkin(async () => auth) } catch (e) { threw = e }
-      expect(refreshes).toBe(1) // expired 标记没丢 → 刷新发生了
-      expect(threw?.message ?? "").not.toBeUndefined()
+      if (order === "expired-first") {
+        expect(refreshes).toBe(1) // 主 host 的 expired 标记没丢 → 刷新发生了
+        expect(threw?.message ?? "").not.toBeUndefined()
+      } else {
+        expect(refreshes).toBe(0) // 备用 host 的跨区 401 不算登录失效
+      }
     } finally {
       _internal.clearRefreshGates()
       campCleanup(realFetch, typeof dir !== "undefined" ? dir : undefined)
@@ -4810,4 +4816,87 @@ test("paste login: a profile naming a user cannot outweigh every credit host ref
     expect(threw).toBeInstanceOf(Error)
     expect(threw.message).toContain("已被上游拒绝")
   } finally { up.restore() }
+})
+
+// ── 0.2.42: 任务路由下线 + 跨区 401（plugins#2706 wowbbs、#2692 qaz1qazlol2）──
+// 回包是 wowbbs 12-18 对线上网关实测的原文：国内网关 task-list/complete 回 Go 路由层的
+// 「404 page not found」，海外网关对国内签发的 token 回 401 {"error":"Invalid token"}，
+// 签到卡片今日已领（claim_status "claimed"，claimed_amount 1100）。
+const ROUTE_GONE = () => new Response("404 page not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } })
+const CROSS_REGION_401 = () => new Response('{"error":"Invalid token"}', { status: 401, headers: { "Content-Type": "application/json" } })
+const CARD_2706 = '{"code":0,"data":{"biz_date":"2026-12-18","claim_status":"claimed","claimed_amount":1100,"items":[{"title":"每日签到","amount":300},{"title":"连签5天奖励","amount":800}]}}'
+
+test("0.2.42 (#2706): CN with the task routes gone and the overseas gateway's 401 is done from the card, no refresh", async () => {
+  const up = cardUpstream({
+    task: (url) => url.host === "autoglm-api.zhipuai.cn" ? ROUTE_GONE() : CROSS_REGION_401(),
+    complete: (url) => url.host === "autoglm-api.zhipuai.cn" ? ROUTE_GONE() : CROSS_REGION_401(),
+    card: () => new Response(CARD_2706, { headers: { "Content-Type": "application/json" } }),
+  })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("route-gone-cn"))
+  })
+  expect(r.outcome).toBe("done")
+  expect(r.credit).toBe(1100)
+  expect(r.message ?? "").not.toContain("续期后仍被拒")
+  expect(up.seen.some((s) => s.path.includes("refresh"))).toBe(false)
+  expect(up.claims().length).toBe(0)
+  expect(up.seen.some((s) => s.path.endsWith("/autoclaw-task-complete"))).toBe(false)
+})
+
+test("0.2.42 (#2706): the overseas gateway's 401 alone is not an expired sign-in for a CN account", async () => {
+  // 主 host 这次没答上来（5xx），备用 host 跨区 401：这一套 failed，绝不花 refresh token。
+  const up = cardUpstream({
+    task: (url) => url.host === "autoglm-api.zhipuai.cn" ? new Response("bad gateway", { status: 502 }) : CROSS_REGION_401(),
+  })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("cross-region-401"))
+  })
+  expect(r.outcome).toBe("failed")
+  expect(r.message).not.toContain("续期后仍被拒")
+  expect(r.message).toContain("连续签到 +300")
+  expect(up.seen.some((s) => s.path.includes("refresh"))).toBe(false)
+})
+
+test("0.2.42: the home gateway's own 401 still renews once", async () => {
+  let renewed = 0
+  const up = cardUpstream({ task: () => CROSS_REGION_401() })
+  const inner = up.fetch
+  up.fetch = async (input, init) => {
+    if (String(input).includes("refresh")) {
+      renewed++
+      return Response.json({ code: 0, data: { access_token: "at-new", refresh_token: claimJwt("rt-new"), expires_in: 3600 } })
+    }
+    return inner(input, init)
+  }
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("home-401"))
+  }).catch((e) => ({ threw: e }))
+  expect(renewed).toBeGreaterThan(0)
+  expect(String(r.threw?.message ?? r.message)).toContain("续期后仍被拒")
+})
+
+test("0.2.42 (intl, 泠夜Soul 12-18): task-complete 404 on the home gateway is the retired route, the card's claim stands", async () => {
+  const up = cardUpstream({ complete: () => ROUTE_GONE() })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("route-gone-intl"))
+  })
+  expect(r.outcome).toBe("claimed")
+  expect(r.message).toContain("连续签到 +300")
+  expect(r.message).not.toContain("签到接口无响应")
+  // 主 host 已说路由没了，不再去问另一个区的网关
+  expect(up.seen.filter((s) => s.path.endsWith("/autoclaw-task-complete")).map((s) => s.host)).toEqual(["autoglm-api.autoglm.ai"])
+})
+
+test("0.2.42: with the task routes gone and the card hidden, the day is inactive, not failed", async () => {
+  const up = cardUpstream({ task: () => ROUTE_GONE(), card: () => Response.json({ code: 0, data: { biz_date: "2026-12-18", card_visible: false, claim_status: "unclaimed" } }) })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("route-gone-hidden"))
+  })
+  expect(r.outcome).toBe("inactive")
+  expect(r.message).toContain("每日签到任务接口已下线")
 })

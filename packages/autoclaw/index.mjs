@@ -1822,7 +1822,14 @@ async function dailySignin(accessToken, host, onFail) {
   }
 }
 
-/** 查任务列表；401/403 throw（登录失效），HTTP 其他失败/非 envelope 返回 null，网络错误 throw。 */
+/** taskList 的「这个网关没有任务路由」：Go 路由层的 404 page not found。2026-12-18
+ * 起国内网关撤掉了 autoclaw-task-list/complete（签到改走 2.6 的签到卡片，
+ * plugins#2706），海外网关的 task-complete 也回 404。与 5xx/非 envelope 的「这次
+ * 没答上来」不同：路由没了，重试也不会有。 */
+const TASKS_GONE = Object.freeze({ gone: true });
+
+/** 查任务列表；401/403 throw（登录失效），404 返回 TASKS_GONE（路由已撤），
+ * HTTP 其他失败/非 envelope 返回 null，网络错误 throw。 */
 async function taskList(accessToken, host) {
   const res = await fetch(`${host}/autoclaw-proxy/proxy/autoclaw-task-list`, {
     method: "GET",
@@ -1845,6 +1852,10 @@ async function taskList(accessToken, host) {
     // 也让 magpie 不再把过期账号当成普通失败重试一整天。
     throw Object.assign(new Error(`登录已失效（HTTP ${res.status}）`), { signIn: "expired" });
   }
+  if (res.status === 404) {
+    await res.text().catch(() => "");
+    return TASKS_GONE;
+  }
   if (!res.ok) return null;
   const env = await res.json().catch(() => null);
   return Array.isArray(env?.data) ? env.data : null;
@@ -1854,13 +1865,16 @@ async function taskList(accessToken, host) {
 async function signinStatus(accessToken, host) {
   try {
     const tasks = await taskList(accessToken, host);
-    if (!tasks) return null;
+    if (!Array.isArray(tasks)) return null;
     const t = tasks.find((x) => x?.task_id === "daily_signin");
     return t ? { status: String(t.status ?? ""), desc: String(t.status_description ?? ""), reward: Number(t.reward_points ?? 0) } : null;
   } catch {
     return null;
   }
 }
+
+/** 任务那一套签到下线时这一套的文案（只在卡片也没结果时上卡）。 */
+const DAILY_TASK_GONE = "每日签到任务接口已下线";
 
 /** 可选数字：>0 才返回，否则 undefined（checkin 的 credit/streak 允许缺省）。 */
 function optNumber(v) {
@@ -2010,11 +2024,13 @@ async function checkinCard(accessToken, providerId) {
   if (!card || typeof card.biz_date !== "string" || !card.biz_date) {
     return { outcome: "failed", message: "连续签到卡片无法解析" };
   }
-  if (card.card_visible !== true) return { outcome: "inactive" };
   const streakBefore = card.daily?.streak;
+  // 今天已领就是已签到，不论卡片是否对该账号展示：任务那一套下线后（plugins#2706）
+  // 这是当天签到唯一的凭据，不能因为缺了 card_visible 报成「没有签到活动」。
   if (card.claim_status === "claimed") {
     return { outcome: "done", credit: optNumber(card.claimed_amount), streak: cardStreak(streakBefore) };
   }
+  if (card.card_visible !== true) return { outcome: "inactive" };
   if (card.claim_status === "processing") return { outcome: "failed", message: "连续签到奖励发放中，稍后再查" };
 
   const key = randomUUID();
@@ -2947,14 +2963,26 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
             let lastErr = null;
             let expiredErr = null;
             let answered = 0;
-            for (const h of hosts) {
+            let homeGone = false;
+            for (const [i, h] of hosts.entries()) {
               try {
                 const tasks = await taskList(token, h);
+                if (tasks === TASKS_GONE) {
+                  // 主 host 撤了任务路由：这一套签到在本区已下线（plugins#2706）。
+                  if (i === 0) homeGone = true;
+                  continue;
+                }
                 if (!Array.isArray(tasks)) continue; // 本 host 无响应（5xx/非 envelope）
                 answered++;
                 const t = tasks.find((x) => x?.task_id === "daily_signin") ?? null;
                 if (t) { task = t; break; }
               } catch (e) {
+                // 备用 host 是另一个区：国内签发的 token 海外网关不认（401
+                // {"error":"Invalid token"}），反之亦然。那里的 401 是跨区噪音，
+                // 不是本账号登录失效；当成 expired 会白白花掉一次 refresh token，
+                // 续期后照样 401，报「续期后仍被拒」（plugins#2706、#2692）。
+                // 登录失效只由主 host 判定。
+                if (i > 0 && e?.signIn === "expired") continue;
                 lastErr = lastErr ?? e;
                 // 混合失败时保住 expired 标记：主 host 401、备用 host 网络抖动，
                 // 丢了标记就永远不会 refresh（账号被误标失败一整天）。
@@ -2963,6 +2991,7 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
               }
             }
             if (!task && expiredErr) throw expiredErr;
+            if (!task && homeGone) return { outcome: "inactive", message: DAILY_TASK_GONE };
             if (!task && answered === 0) throw lastErr ?? new Error("AutoClaw task-list 双 host 无响应");
             if (!task) return { outcome: "inactive", message: "当前没有签到活动" };
             if (String(task.status ?? "") === "completed") {
@@ -2972,10 +3001,15 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
             // 对一切失败一律返回 null（封禁/失效的判定在 taskList，先于此处发生），
             // 两个 host 都拿不到结果 → checkinOutcome(null) → failed，30 分钟后重试。
             // fail 收下最后一次失败回复，失败文案才能带上状态与它的原话。
+            // 主 host 的 task-complete 回 404：路由已撤（海外网关也撤了，泠夜Soul
+            // 12-18「签到接口无响应（HTTP 404：404 page not found）」），这一套已下线，
+            // 不再每 30 分钟报失败；签到由卡片那一套完成。备用 host 是另一个区，
+            // 它的回复不替主 host 下结论，失败文案也优先带主 host 的原话。
             const fail = {};
-            const r = await dailySignin(token, hosts[0], (f) => { fail.last = f; }).catch(() => null)
-              ?? await dailySignin(token, hosts[1] ?? hosts[0], (f) => { fail.last = f; }).catch(() => null);
-            return checkinOutcome(r, fail.last, token);
+            let r = await dailySignin(token, hosts[0], (f) => { fail.last = f; fail.home = f; }).catch(() => null);
+            if (!r && fail.home?.status === 404) return { outcome: "inactive", message: DAILY_TASK_GONE };
+            r = r ?? await dailySignin(token, hosts[1] ?? hosts[0], (f) => { fail.last = f; }).catch(() => null);
+            return checkinOutcome(r, fail.home ?? fail.last, token);
           };
 
           // 每日签到的封禁/额度用尽/登录失效照旧抛出（账号问题、续期重试）；

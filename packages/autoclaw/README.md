@@ -100,6 +100,8 @@ magpie 在另一台服务器上时，再从你的电脑开一条隧道：`ssh -L
 
 **两套签到，原生签到都领**（0.2.30 起）：账上的「每日签到 +400」来自任务接口（`task-list` → `task-complete` 的 `daily_signin`）；「每日签到奖励 +300」来自 AutoClaw 2.6 客户端的**连续签到卡片**（连签 1/7、7×300、有效期 7 天），走 identity_gateway 的 `GET /asset-operation/api/v1/checkin/card` 与 `POST /asset-operation/api/v1/checkin/claim`（`{client_request_id: <uuid>}`，服务端按日防重），国内在 `autoglm-acceleration-api.zhipuai.cn`（`autoglm-api.zhipuai.cn` 备用），海外在 `autoglm-api.autoglm.ai`，请求头照官方 2.6 客户端（`X-Channel: official`、`X-Version` 2.6.0/2.6.1、`X-Request-ID`）。卡片已领 → done，不再领；卡片对该账号隐藏（实验组）→ 只算任务那一套；不可领（650301）不算失败。两套结果合成一张卡：`credit` 是两套今日到账之和；任一套失败（无响应、未登录 410000、处理中、部分到账）整次记 failed、30 分钟后重试，消息里两套各自的结果都保留，已领的那套下次读到即 done，不会重复领。
 
+**任务那一套已下线**（0.2.42 起，plugins#2706）：2026-12-18 起国内网关撤掉了 `autoclaw-task-list` / `autoclaw-task-complete`（回 `404 page not found`），海外网关的 `task-complete` 也回 404；本区网关回 404 时这一套记「已下线」，不算失败，当天签到由卡片那一套完成（卡片今日已领 → done）。登录失效只由本区网关判定：另一个区的网关对本区 token 回 401（`{"error":"Invalid token"}`）是跨区噪音，不再触发续期、不再花掉一次性的 refresh token。
+
 > **「登录领积分」类活动奖励**：服务端只为带整套官方桌面端业务头（`X-Channel: AutoClaw20`、`X-Version: 2.2.0`、UA `AutoClaw/2.2.0 (win-x64)`、`X-Tm: win-x64`、`X-Product` 等；所有平台都按这套 Windows 指纹上报）的 `POST /userapi/v1/user-info` 记录 `autoclaw_user_active` 活跃事件——没有这次调用，这类活动就领不到（yetone/magpie#3681）。本次实测到账：国际「AutoClaw Weekly Perks」+4000、国内「AutoClaw 用户登录奖励」+5000。
 >
 > **只有 ① 原生签到链路会调用 `user-info`**：用当前 access token 直接请求，access token 被上游拒绝时才刷新重试；`user-info` 本身不完成每日签到，每日签到仍由 `task-complete` 完成，两者相互独立。② 旧链路补签与不执行 `checkin` 钩子的宿主（OpenCode 1.x/2.x）不会领取活动奖励。
