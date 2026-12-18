@@ -1,0 +1,38 @@
+{
+  "name": "@magpie-community/opencode-antdigital-auth",
+  "version": "0.1.0",
+  "description": "Ant Digital MaaS with your API key in OpenCode and magpie: the default OpenAI-compatible endpoint and 100-item model pagination",
+  "homepage": "https://maas.antdigital.com/docs",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "antdigital",
+    "ant-digital",
+    "maas"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/antdigital"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "magpie": {
+    "icon": "https://mdn.alipayobjects.com/huamei_vkzm6g/afts/img/GIDPQ6_WJz8AAAAAQCAAAAgADqvUAQFr/original"
+  }
+}
