@@ -258,9 +258,12 @@ DeepSeek-Flash.
 The plugin appends the enabled `organization` entries in `byok_enterprise`
 to `app` and `chat`, which can both be empty. A key already in either scene
 keeps that scene's settings. Each request uses the selected key, source and
-format, plus `enterprise_model_id` when the entry supplies it. An empty
-list clears old picks from the catalog; a failed read keeps the last list
-for that sign-in when available.
+format, plus `enterprise_model_id` when the entry supplies it. On an
+organization's sign-in an empty list clears old picks from the catalog; a
+personal sign-in with nothing on (a Free account whose credits are spent)
+lists the plugin's declared models, named, as before 0.2.104 (since
+0.2.108, #2704). A failed read keeps the last list for that sign-in when
+available.
 
 Device and PAT sign-ins keep the organization ID and name from user info
 to separate cached catalogs. Existing sign-ins pick them up at the next

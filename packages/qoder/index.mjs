@@ -4156,6 +4156,14 @@ const makePlugin = (site) => async (input) => {
   // A public and a VPC account can name the same uid. On qoder.com keep
   // organizations apart, even on older sign-ins (one machineId per login).
   const listings = new Map()
+  // the sign-ins (by listingKey) whose listing has named an organization's
+  // model: an empty catalog is theirs (plugins#2704)
+  const organizations = new Set()
+  // an empty catalog is the account's own only on an organization's seat,
+  // whose models are in byok_enterprise: a personal sign-in with nothing
+  // on (every model off once its credits are spent, the scenes empty)
+  // lists the declared models, named, as up to 0.2.103 (plugins#2704)
+  const emptyIsOwn = (cred) => !!site.enterpriseModels && !!(cred.orgId || cred.orgName || organizations.has(listingKey(cred)))
   const listingKey = (cred) => {
     const account = accountKey(cred)
     return site.enterpriseModels ? `${account}\0${cred.machineId}\0${cred.orgId || cred.orgName || ""}` : account
@@ -4169,7 +4177,10 @@ const makePlugin = (site) => async (input) => {
     for (const k of ["orgId", "orgName"]) {
       if ((org[k] ?? "") !== (cred[k] ?? "")) fields[k] = org[k] ?? ""
     }
-    if (listingKey(cred) !== listingKey({ ...cred, ...fields })) listings.delete(listingKey(cred))
+    if (listingKey(cred) !== listingKey({ ...cred, ...fields })) {
+      listings.delete(listingKey(cred))
+      organizations.delete(listingKey(cred))
+    }
     return fields
   }
 
@@ -4371,6 +4382,7 @@ const makePlugin = (site) => async (input) => {
     // "auto" and "default" route inside Qoder and aren't one model.
     const entries = catalogEntries(listing, s).filter((m) => !["", "auto", "default"].includes(String(m?.key ?? "").trim()))
     const personal = s.enterpriseModels ? entries.filter((m) => m.source !== "organization") : entries
+    if (personal.length < entries.length) organizations.add(listingKey(cred))
     // QwenWork's qwork scene carries its whole catalog, disabled too.
     const l = entries.filter((m) => s.listAllModels || m.enable).map((m) => modelInfo(m, s))
     // A missing personal key (e.g. a saved pick from the bundled list)
@@ -5262,7 +5274,7 @@ const makePlugin = (site) => async (input) => {
           if (!ms) return provider.models
           fellBack = true
         }
-        if (!ms.length && !site.enterpriseModels) return provider.models
+        if (!ms.length && !emptyIsOwn(cred)) return provider.models
         const s = siteOf(site, cred)
         const out = Object.fromEntries(
           ms.map((m) => [m.key, runtimeModel(s, { id: m.key, name: m.name, context: m.context, images: m.images, efforts: m.thinks ? m.efforts : [], free: m.free, rate: m.rate, rateWas: m.rateWas })]),

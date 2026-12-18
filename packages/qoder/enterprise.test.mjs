@@ -427,3 +427,41 @@ test("the normal renewal fills in an old account's organization and notices a ch
   f.listing = { app: [personal] }
   expect((await f.ask(flash.key)).status).toBe(400)
 })
+
+// plugins#2704 (wlxxy1): two Free qoder.com accounts with no credits left
+// listed "0 models from Qoder" on 0.2.107, and the ids still picked showed
+// no name. Since 0.2.104 an empty catalog was taken as the account's for
+// every qoder.com sign-in, while only an organization's seat lists its
+// models in byok_enterprise and can mean none. A personal sign-in whose
+// listing has nothing on (every model off, the scenes empty) lists the
+// declared models again, named, as it did up to 0.2.103; a request for
+// one then meets the account's spent credits (plugins#880).
+test("a personal sign-in whose listing has nothing on lists the declared models, named (#2704)", async () => {
+  const spent = [
+    { key: "qmodel_latest", display_name: "Qwen4-Max", enable: false, source: "system", price_factor: 0.4 },
+    { key: "dfmodel", display_name: "DeepSeek-Flash", enable: false, source: "system", price_factor: 0.2 },
+  ]
+  for (const personalListing of [{ app: spent, chat: spent }, { app: [], chat: [] }]) {
+    const f = await fixture()
+    f.user = { id: user.id, email: user.email }
+    f.listing = personalListing
+    const ms = await f.list()
+    expect(Object.keys(ms)).toContain("qmodel_latest")
+    expect(ms.qmodel_latest.name).toBe("Qwen4-Max")
+    expect(ms.qmodel.name).toBe("Qwen3.7-Plus")
+    expect(ms[Symbol.for("magpie.fellBack")]).toBeUndefined()
+  }
+})
+
+test("an organization's sign-in still takes an empty catalog as its own (#2704)", async () => {
+  // the organization on the sign-in, before any listing named one
+  const f = await fixture()
+  f.auth.orgId = user.organization_id
+  f.listing = { app: [], chat: [], byok_enterprise: [] }
+  expect(await f.list()).toEqual({})
+  // and a sign-in that recorded none, whose listing named the organization's models before
+  const g = await fixture()
+  await g.list()
+  g.listing = { app: [], chat: [], byok_enterprise: [] }
+  expect(await g.list()).toEqual({})
+})
