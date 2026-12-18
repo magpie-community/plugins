@@ -2515,7 +2515,7 @@ test("agy 1.6.0: plan quota limit notice with two-line upgrade link and absolute
   const seen = `⚠ You've reached your Google AI Pro quota limit. Resets ${stamp}.\nUpgrade to AI Ultra:\nhttps://antigravity.google/g1-upgrade?utm_campaign=argon_cli_limit\nError ID: bcbe885c-18e2-47cb-8a92-920500447403-56`
   const error = of(seen)
   expect(error).toMatchObject({ status: 429, kind: "rate_limit_error" })
-  expect(error.message).toBe(`agy-tui: Antigravity quota reached: You've reached your Google AI Pro quota limit. Resets ${stamp}.`)
+  expect(error.message).toBe(`agy-tui: Antigravity quota reached: You've reached your Google AI Pro quota limit. Resets ${stamp}. (individual quota reached)`)
   expect(error.message).not.toMatch(/Upgrade to AI Ultra|antigravity\.google|Error ID/)
   expect(error.retryAfter).toBeGreaterThan(24 * 3600)
   expect(error.retryAfter).toBeLessThan(28 * 3600)
@@ -2559,6 +2559,41 @@ test("plugins#2678: agy's 5-hour third-party usage limit says third-party quota 
   expect(gemini).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: 1 * 3600 + 18 * 60 + 40, headers: { "Retry-After": String(1 * 3600 + 18 * 60 + 40) } })
   expect(gemini.message).toMatch(/individual quota reached/i)
   expect(gemini.message).not.toMatch(/third-party quota reached/i)
+})
+
+test("plugins#2728: agy 1.6.0's same-day reset without \"at\" has its Retry-After, and its plan banner rests the model, not the sign-in", () => {
+  const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
+  // the notices from the issue, as agy 1.6.0 draws them
+  // local clock times, a day ahead by the calendar (a DST night is not 24h)
+  const at = (h, m, day = 0) => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + day, h, m, 0, 0) }
+  const soon = new Date(Date.now() + 3 * 3600 * 1000)
+  soon.setSeconds(0, 0)
+  const h12 = soon.getHours() % 12 || 12
+  const ampm = soon.getHours() >= 12 ? "PM" : "AM"
+  const clock = `${h12}:${String(soon.getMinutes()).padStart(2, "0")} ${ampm}`
+  const seen = `⚠ You've reached your Google AI Ultra quota limit. Resets ${clock}.\nAdd AI credits:\nhttps://antigravity.google/g1-credits?utm_source=antigravity_cli&email=user%40example.com\nError ID: 0f3c-redacted`
+  const error = of(seen)
+  expect(error).toMatchObject({ status: 429, kind: "rate_limit_error" })
+  // three hours on, give or take a DST shift in between
+  expect(error.retryAfter).toBeGreaterThan(1.9 * 3600)
+  expect(error.retryAfter).toBeLessThanOrEqual(4 * 3600)
+  expect(error.headers).toEqual({ "Retry-After": String(error.retryAfter) })
+  // magpie before 0.1.6659 (antigravityPoolQuota) rests the model on these
+  // words, and a relay's (agyBridgeQuota) still reads the framing
+  expect(error.message).toBe(`agy-tui: Antigravity quota reached: You've reached your Google AI Ultra quota limit. Resets ${clock}. (individual quota reached)`)
+  expect(error.message).toMatch(/\b(?:individual|third-party) quota reached\b/i)
+  expect(error.message).toMatch(/\bagy(?: bridge|-tui): antigravity quota (?:or rate limit )?reached\b/i)
+  // the clock times from the issue, and the forms with "at", still read
+  const noon = at(12, 0).getTime()
+  expect(resetSeconds("Resets 4:26 AM.", noon)).toBe(Math.ceil((at(4, 26, 1).getTime() - noon) / 1000))
+  expect(resetSeconds("Resets 5:33 PM.", noon)).toBe(Math.ceil((at(17, 33).getTime() - noon) / 1000))
+  expect(resetSeconds("Resets 7:36 PM.", noon)).toBe(Math.ceil((at(19, 36).getTime() - noon) / 1000))
+  expect(resetSeconds("Resets at 7:36 PM.", noon)).toBe(Math.ceil((at(19, 36).getTime() - noon) / 1000))
+  expect(resetSeconds("Resets tomorrow at 9:51 PM.", noon)).toBe(Math.ceil((at(21, 51, 1).getTime() - noon) / 1000))
+  expect(resetSeconds("Resets 13:61.", noon)).toBe(0)
+  // the third-party pool's own notice keeps its phrase, and Gemini's is untouched
+  expect(of("⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h57m56s.").message).not.toMatch(/individual quota reached/i)
+  expect(of("⚠ Individual quota reached. Resets in 1h18m40s.").message).toBe("agy-tui: Antigravity quota reached: Individual quota reached. Resets in 1h18m40s.")
 })
 
 test("agy asking to approve one of its own tools is told from its screen; a reply's own list isn't", () => {

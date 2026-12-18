@@ -2180,13 +2180,15 @@ const RESET_MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, a
 // resetSeconds is the time a quota notice says the quota is back ("Resets
 // in 4h41m53s", Google's "Your quota will reset after 2h7m3.5s", or agy
 // 1.6.0's local timestamp "Resets Dec 20 at 4:34 AM."), in whole seconds.
+// A reset later the same day drops the "at": "Resets 4:26 AM." (sinsoul,
+// plugins#2728).
 export function resetSeconds(notice, now = Date.now()) {
   const text = notice || ""
   const m = /\b(?:Resets in|reset after) (?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s)?/i.exec(text)
   if (m && (m[1] || m[2] || m[3] || m[4])) {
     return Math.ceil((+m[1] || 0) * 86400 + (+m[2] || 0) * 3600 + (+m[3] || 0) * 60 + (+m[4] || 0))
   }
-  const abs = /\bResets (?:(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* (\d{1,2})(?:,\s*(\d{4}))? |(today|tomorrow) )?at (\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i.exec(text)
+  const abs = /\bResets (?:(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* (\d{1,2})(?:,\s*(\d{4}))? |(today|tomorrow) )?(?:at )?(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i.exec(text)
   if (!abs) return 0
   let hour = Number(abs[5])
   const minute = Number(abs[6])
@@ -2250,10 +2252,20 @@ function limited(why, notice) {
 // reached:": magpie hosts before 0.1.6659 rest only the model on "third-
 // party quota reached" (antigravityPoolQuota), and a relay's magpie
 // (agyBridgeQuota) wants "agy-tui: Antigravity quota reached".
+//
+// agy 1.6.0's plan banner, "You've reached your Google AI Ultra quota
+// limit. Resets …", is drawn for either pool: sinsoul saw it with only
+// the Claude pool spent and Gemini left (plugins#2728). Its words name no
+// pool, so a magpie before 0.1.6659 rested the whole sign-in on it and
+// Gemini waited out the Claude reset, up to days. It is named "individual
+// quota reached" (the model's own pool), which magpie from 0.1.6659 reads
+// the same as the bare banner: the model rests, the other pool is asked.
+const PLAN_BANNER = /\bYou(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
 function thirdPartyWhy(why, notice) {
   if (/\bthird-party quota reached\b/i.test(why)) return why
   const text = `${why}\n${notice ?? ""}`
   const pool = /\b5-hour third-party usage limit\b/i.test(text) || /\bthird-party quota\b/i.test(text) || /\bswitch to gemini models\b/i.test(text)
+  if (!pool && PLAN_BANNER.test(text) && !/\bindividual quota reached\b/i.test(text)) return `${why} (individual quota reached)`
   if (!pool || (/\bindividual quota reached\b/i.test(text) && !/\bthird-party\b/i.test(text))) return why
   return `${why} (third-party quota reached)`
 }
