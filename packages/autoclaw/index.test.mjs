@@ -4900,3 +4900,31 @@ test("0.2.42: with the task routes gone and the card hidden, the day is inactive
   expect(r.outcome).toBe("inactive")
   expect(r.message).toContain("每日签到任务接口已下线")
 })
+
+// 煮酒 12-18（#2706 同一批）：「autoclaw插件失效，积分无数据」。本区网关的积分接口
+// 拒绝 token 时，卡片要说是登录被拒、请重新登录；另一个区的 401（{"error":"Invalid
+// token"}）不算，仍是原来的「无数据」。
+test("0.2.43: usage says the home gateway refused the sign-in instead of no data, and ignores the other region's 401", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-usage-refused-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  try {
+    for (const [homeWallets, want] of [
+      [() => new Response('{"code":410000,"msg":"用户未登录，请重新登录"}', { status: 401 }), "积分接口拒绝了当前登录（HTTP 401），请重新登录该账号"],
+      [() => ROUTE_GONE(), "积分接口无数据（token 可能不属于该 host）"],
+    ]) {
+      globalThis.fetch = async (input) => {
+        const url = new URL(String(input))
+        if (url.pathname.endsWith("/autoclaw-task-list")) return ROUTE_GONE()
+        if (url.pathname.endsWith("/wallets")) return url.host === "autoglm-api.zhipuai.cn" ? homeWallets() : CROSS_REGION_401()
+        return Response.json({ code: 0, data: null })
+      }
+      const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } })
+      const u = await hooks.auth.usage(async () => ({ type: "oauth", access: "a-refused", refresh: "r-refused" }))
+      expect(u.error).toBe(want)
+    }
+  } finally {
+    globalThis.fetch = realFetch
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

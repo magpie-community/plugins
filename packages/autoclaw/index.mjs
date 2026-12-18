@@ -1459,7 +1459,9 @@ function balanceObserve(key, total) {
   return { peak, used, daySpent, dayGained };
 }
 
-async function fetchWallets(accessToken, hosts) {
+/** 积分余额：依次问各 host，第一份 code 0 的 data；都拿不到返回 null。refused
+ * 收下每个 host 的 401/403（非封禁）状态，让「无数据」能说清是登录被拒。 */
+async function fetchWallets(accessToken, hosts, refused) {
   for (const host of dedupe(hosts)) {
     let payload;
     try {
@@ -1473,6 +1475,7 @@ async function fetchWallets(accessToken, hosts) {
         // a banned account is so on every host: say it instead of "no data"
         const banned = (res.status === 401 || res.status === 403) ? bannedText(await res.text().catch(() => "")) : "";
         if (banned) throw Object.assign(new Error(`AutoClaw: ${banned}`), { banned: true });
+        if (res.status === 401 || res.status === 403) refused?.push({ host, status: res.status });
         continue;
       }
       payload = await res.json();
@@ -2743,8 +2746,9 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
         const token = bareToken(auth.access);
         const cfg = signinConfig(options);
         try {
+          const refused = [];
           const [data, signin] = await Promise.all([
-            fetchWallets(token, hosts),
+            fetchWallets(token, hosts, refused),
             signinStatus(token, hosts[0]).then((s) => s ?? signinStatus(token, hosts[1] ?? hosts[0])),
           ]);
           // 旧链路自动补签（默认关，需 signinOnUsage=true）：查额度且未签才触发。
@@ -2754,7 +2758,14 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
           const signinFinal = signin?.status === "completed"
             ? signin
             : (await signinStatus(token, hosts[0]).then((s) => s ?? signinStatus(token, hosts[1] ?? hosts[0])) ?? signin);
-          if (!data) return { error: "积分接口无数据（token 可能不属于该 host）", windows: [] };
+          if (!data) {
+            // 本区网关的积分接口拒绝了这个 token：说成登录被拒、请重新登录，
+            // 而不是含糊的「无数据」（煮酒 12-18：「积分无数据」，同一账号签到
+            // 报过「续期后仍被拒」）。另一个区的 401 是跨区噪音，不算（#2706）。
+            const home = refused.find((r) => r.host === hosts[0]);
+            if (home) return { error: `积分接口拒绝了当前登录（HTTP ${home.status}），请重新登录该账号`, windows: [] };
+            return { error: "积分接口无数据（token 可能不属于该 host）", windows: [] };
+          }
           // total_balance 为 null/空串/非数时按「未知」处理，不记账：Number(null)===0
           // 会把账号记成整池花光（used 100%），路由也会把它当成已耗尽。
           const raw = data.total_balance;
