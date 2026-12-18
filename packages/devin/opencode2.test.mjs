@@ -263,7 +263,7 @@ test("doStream fails a tool turn cut off before the Connect end", async () => {
 })
 
 test("doStream finishes a stream that ends with no stop frame", async () => {
-  stubFetch(reply(text("t")))
+  stubFetch(reply(text("t"), use(5, 1)))
   const { stream } = await language().doStream({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }] })
   const evts = await drain(stream)
   expect(evts.at(-1).type).toBe("finish")

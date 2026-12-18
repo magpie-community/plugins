@@ -2088,9 +2088,10 @@ const QUOTA_WORDS = /quota|limit|usage|credit|exceed|exhaust|balance/
 function failure(status, text) {
   let msg = String(text ?? "").trim()
   let code = ""
+  let named = false // the body is an error object, whatever its code says
   try {
     const e = JSON.parse(text)
-    if (e?.error && typeof e.error === "object") [code, msg] = [e.error.code ?? "", e.error.message ?? ""]
+    if (e?.error && typeof e.error === "object") [code, msg, named] = [e.error.code ?? "", e.error.message ?? "", true]
     else if (e?.code) [code, msg] = [e.code, e.message ?? ""]
     msg ||= code
   } catch {}
@@ -2114,6 +2115,9 @@ function failure(status, text) {
   if (code === "invalid_argument") return { status: 400, message: msg, code }
   if (code === "unavailable") return { status: 503, message: msg }
   if (code) return { status: 502, message: msg }
+  // an end frame's {"error": {...}} with no code is still a failure, never
+  // the reply's clean end (#2685)
+  if (named && status < 300) return { status: 502, message: msg }
   return { status, message: msg }
 }
 
@@ -2127,6 +2131,7 @@ async function* events(it, uid = "") {
   // a Gemini reply's thought signature, to go back with it (thoughts)
   const own = { calls: [], text: "", signature: "", type: "" }
   const usage = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }
+  let counted = false // a usage frame with a count came
   for (;;) {
     let r
     try {
@@ -2135,12 +2140,14 @@ async function* events(it, uid = "") {
       yield { error: { status: e instanceof Quiet ? 504 : 502, message: "the reply broke off: " + e.message } }
       return
     }
+    // A Chat stream can keep its partial text if no tool needs the
+    // missing end to confirm its arguments (#2086).
+    const brokeOff = (message) => {
+      const error = { status: 502, message: "the reply broke off: " + message }
+      return said && tools < 0 && stop !== 10 ? { error, cutShort: true, wrote: !!own.text } : { error }
+    }
     if (r.done) {
-      const error = { status: 502, message: "the reply broke off: EOF" }
-      // A Chat stream can keep its partial text if no tool needs the
-      // missing end frame to confirm its arguments (#2086).
-      if (said && tools < 0 && stop !== 10) yield { error, cutShort: true, wrote: !!own.text }
-      else yield { error }
+      yield brokeOff("EOF")
       return
     }
     const f = r.value
@@ -2148,6 +2155,14 @@ async function* events(it, uid = "") {
       const e = failure(200, dec.decode(f.data))
       if (e.status >= 300) {
         yield { error: e }
+        return
+      }
+      // A whole reply's last frame counts its tokens (field 7 with the
+      // input, testdata/*.bin). Devin also closes a Gemini reply it cut
+      // off mid-sentence with a clean Connect end and no count (#2685):
+      // that is a reply broken off, not one that stopped.
+      if (!counted && (said || tools >= 0)) {
+        yield brokeOff("Devin ended the stream without the reply's token count")
         return
       }
       break
@@ -2197,6 +2212,7 @@ async function* events(it, uid = "") {
           else if (g.num === 4) usage.cacheWrite = g.n
           else if (g.num === 5) usage.cacheRead = g.n
         }
+        counted ||= usage.input + usage.output + usage.cacheWrite + usage.cacheRead > 0
       }
     }
   }
