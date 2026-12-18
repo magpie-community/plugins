@@ -35,7 +35,7 @@
 
 - **常驻桌面、不抢焦点**：`WS_EX_NOACTIVATE` 窗口，点击、拖动、右键菜单全程不打断当前输入；点击不进任务栏，位置自动记忆并在多屏拔插时夹回可见区域。
 - **双样式、可调透明度**：Win11 系统级 Acrylic 毛玻璃 + 进度条 + 重置倒计时（玻璃），或超紧凑百分比列表（极简数值）；透明度滑杆只调背景着色层，保留系统实时模糊不降级。
-- **只读缓存，不打扰厂商**：后台轮询 **只请求** `GET /v1/magpie/quotas?kept=1`；只有手动点「立即刷新」才触发一次实时查询 `GET /v1/magpie/quotas`。
+- **只读缓存，不打扰厂商**：后台轮询 **只请求** `GET /v1/magpie/quotas?kept=1`；只有手动点「立即刷新」才对每个不同提供方调用 Magpie 的卡片刷新接口 `POST /v1/magpie/quotas/refresh?provider=...`（包括 agy-cli / agy-tui 等仅在用户要求时读取的卡片），完成后读取最新缓存。
 - **诚实展示边界状态**：错误显示「无法读取额度 / 未知」，不伪造 0%；旧数据标注「旧」药丸；`$0.00` 用中性色；`text` / `balance` / `unlimited` / `credits` 窗口如实呈现。
 
 ## 功能特性
@@ -117,7 +117,7 @@ magpie plugin list
 
 | 菜单项 | 说明 |
 | --- | --- |
-| 立即刷新 | 调用实时接口 `GET /v1/magpie/quotas`（带并发锁；刷新中显示「正在刷新…」并禁用） |
+| 立即刷新 | 对每个不同提供方并发调用 Magpie 卡片刷新接口 `POST /v1/magpie/quotas/refresh?provider=...`（含 agy-tui 等仅在要求时读取的卡片）后读取最新缓存（带并发锁；刷新中显示「正在刷新…」并禁用） |
 | 切换为极简数值样式 / 切换为玻璃样式 | 临时覆写样式，与设置页选项独立保存 |
 | 透明度 ▸ | `100%（深沉）` / `85%（推荐）` / `65%（通透）` / `45%（极透）` |
 | 账号显隐与排序 ▸ | 「跟随 Magpie 托盘面板」开关、各账号显示复选、显示全部账号、重置账号顺序 |
@@ -156,7 +156,7 @@ magpie plugin list
 
 - **仅本机回环**：只访问 `127.0.0.1` 上的 Magpie 本地网关，不发起任何外部网络请求，无遥测、无账号上传。
 - **不碰 Magpie 配置**：对 `~/.config/magpie/settings.json` 只读取 `lang` / `theme` / `accent` / `quotaLeft` / `port` / `trayUsageEvery` / `usageOrder` / `panelUsageHidden`，对 `gateway.json` 只读取 `addr`，从不改写。
-- **缓存与实时严格分离**：后台自动轮询 100% 走 `GET /v1/magpie/quotas?kept=1`；仅手动「立即刷新」触发无参 `GET /v1/magpie/quotas`。每次请求都写入状态目录的 `requests.jsonl`，可随时审计。
+- **缓存与实时严格分离**：后台自动轮询 100% 走 `GET /v1/magpie/quotas?kept=1`；仅手动「立即刷新」对每个不同提供方调用 `POST /v1/magpie/quotas/refresh?provider=...` 单卡刷新后再读取缓存。每次请求都写入状态目录的 `requests.jsonl`，可随时审计。
 - **零凭据**：不读取、不保存任何邮箱、API Key 或登录令牌；同步给设置页的 `accounts-index.json` / `knownAccounts` 只包含展示用账号摘要。
 - **本地状态目录**：默认 `%LOCALAPPDATA%\magpie-perch`（可用环境变量 `MAGPIE_PERCH_STATE_DIR` 覆盖）：
   - `config.json` — 插件壳写入的声明式偏好（热更新给 helper）；其中 `providerLogos` 为从 Magpie `providers:list` 缓存的图标 data URL（单图与总量均 ≤256 KiB、最多 32 个，仅接受 svg/png/jpeg/gif/ico）

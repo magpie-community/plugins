@@ -34,7 +34,7 @@ Official Magpie seat keys are used:
 ### 1. Zero-Balance & Exhausted Quota Eviction / 无余额与额度耗尽自动降级
 
 - **Scoped strictly to `weight-health` groups / 精准作用域**：仅对选用 `auto-health/weight-health` 策略的路由分组生效，不干扰其他分组。
-- **Host quota channel（宿主实时额度通道）**：当 `seat.known === true` 且 `seat.used >= exhaustedThreshold`（默认 `99.5%`），或 `seat.resting === true` 时，该座位被置于队尾（host-blocked）；直到宿主上报额度恢复（`used < exhaustedThreshold` 且不再 `resting`）才重新参与正常排序。宿主额度是权威来源，不会被 `200` 用量行或冷却时间试探清除。
+- **Host quota channel（宿主实时额度通道）**：当 `seat.known === true` 且 `seat.used >= exhaustedThreshold`（默认 `99.5%`），或 `seat.resting === true` 时，该座位被置于队尾（host-blocked）。下次复核时间 `until = min(seat.soon, now + balanceProbeMin)`（`balanceProbeMin` 默认 15 分钟），不再钉死到可能几天后的 `seat.soon`：到点放行 **1 次真实请求（balance probe）**；**只有这次试探测到结果的 402/429 才退避**（`balanceProbeMin × 2^tries`：15m → 30m → 60m → 120m 封顶），冷却期内其它请求的 402（在途旧请求、会话亲和放行的并发请求）不改变等待时间；窗口内没有行则不退避、按原档重排。宿主上报额度恢复（`used < exhaustedThreshold` 且不再 `resting`）会立即清除；`resting === false && known === false`（宿主既不再 resting 也没有读数）时，quota 来源的 exhausted 记录也会被清除（error 来源保留）。宿主额度仍是权威来源，但它的读数是**轮询**得来的（`provider.Allowances`，不是这次响应的即时结果）：balance probe 收到窗口内的 `200`（`probe 200` / `late-probe-200`）后，该座位在 `probePassGraceMs`（默认 5 分钟）宽限窗内照常参与排序，不会被过期读数立刻再次驱逐；宽限期内出现同因失败（如 `402`）立即结束宽限重新降级，宽限期满宿主仍报额度用尽则重新降级。
 - **Error channel（报错识别通道）**：通过 `onUsage` 捕获 `HTTP 402` 立即标记耗尽（官方 `rejected` 网关拒绝行会被忽略）。冷却期默认为 `probeCooldownMin`（默认 `60` 分钟），上限为次日 `00:05 (UTC+8)`。冷却到期后仅放行 **1 次半开试探**，试探窗口默认 `probeInflightMs`（5 分钟）：只要用量行的**请求开始时间**落在 `[probeStartedAt - 2s, 窗口结束]`，它就是这次试探的结果，无论它多久之后才落地；窗口内一行都没有则算「未试探」，按 `probeCooldownMin` 重排而不升级退避；试探失败则重新进入冷却，若此时熔断器也在试探则直接重开熔断。试探超时后迟到的 `200` 行（开始时间仍在窗口内）依旧会恢复座位（`late-probe-200`）。
 
 ### 2. Stall-Aware Health Scoring / 断流与故障分级评分
@@ -110,6 +110,10 @@ Then select the routing strategy **`auto-health/weight-health`** (or the registe
 | `ttftBaseMs` | `number` | `4000` | Baseline TTFT in milliseconds for speed weighting / 首字延迟速度调权基准（毫秒） |
 | `circuitThreshold` | `number` | `2` | Consecutive faults before tripping the per-seat circuit breaker (`0` disables) / 连续几次故障触发临时熔断（`0` 为关闭） |
 | `circuitCooldownMin` | `number` | `3` | Initial circuit-breaker cooldown minutes before a single half-open probe (exponentially backs off up to 15m) / 临时熔断初始冷却分钟数（试探仍失败则指数退避，上限 15 分钟） |
+| `balanceProbeMin` | `number` | `15` | Minutes between balance probes for a host-quota-evicted seat (doubles on a failed probe up to 120 min) / 宿主额度降级座位的复核试探间隔（分钟），试探仍失败则翻倍，上限 120 分钟 |
+| `balanceProbeMs` | `number` | `900000` | Same as `balanceProbeMin` in milliseconds (takes precedence) / 同上，毫秒单位（优先生效） |
+| `probePassGraceMin` | `number` | `5` | Minutes a host-quota seat keeps serving after its balance probe answered 200, while the host's polled quota reading catches up / balance probe 成功后被宿主过期读数再次驱逐的宽限分钟数 |
+| `probePassGraceMs` | `number` | `300000` | Same as `probePassGraceMin` in milliseconds (takes precedence) / 同上，毫秒单位（优先生效） |
 | `probeInflightMs` | `number` | `300000` | How long a half-open probe stays in flight (the window its usage row may start in) / 半开试探窗口时长（毫秒） |
 | `probeRepromoteMs` | `number` | `15000` | Minimum interval between re-promotions of a probing seat / 试探期间再次置顶的最小间隔（毫秒） |
 | `probeRepromoteMax` | `number` | `3` | Maximum promotions of a probing seat per window (the probe decision counts as the first) / 单个试探窗口内最多置顶次数（含首次） |

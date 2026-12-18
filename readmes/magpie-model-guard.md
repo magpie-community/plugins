@@ -4,17 +4,15 @@
 
 ## 安装
 
-需要喜鹊桌面版（验证版本 0.1.6555）、Node.js 22 或更新版本、npm 和 Microsoft Edge。确保 magpie 和 node 都在系统 PATH 中。Windows 已验证，其他系统待测。
+需要喜鹊桌面版（验证版本 0.1.6555）、Node.js 22 或更新版本、npm 和 Microsoft Edge。请将 node 加入 PATH。插件优先使用喜鹊提供的 MAGPIE_EXE 和 MAGPIE_ADDR，缺省时从 PATH 查找 magpie，并读取喜鹊配置目录中的 gateway.json。支持 XDG_CONFIG_HOME，网关请求仅发往本机回环地址。Windows 已验证，其他系统待测。
 
-从 [喜鹊插件详情](https://usemagpie.ai/p/github/pette888/magpie-model-guard) 安装，或在终端执行以下命令。
+在终端中从 npm 安装。
 
 ```sh
-magpie plugin add github:pette888/magpie-model-guard
+magpie plugin add npm:magpie-model-guard
 ```
 
-### 从本地文件安装
-
-解压源码包到固定目录，进入含有 package.json 的文件夹。预编译入口与页面已随包附上。
+也可以解压源码包到固定目录，进入含有 package.json 的文件夹。预编译入口与页面已随包附上。
 
 ```powershell
 npm ci --ignore-scripts
@@ -49,7 +47,7 @@ magpie plugin add .
 
 ## 数据与权限
 
-本机服务绑定 127.0.0.1，默认端口 3486，插件选项 port 可修改。页面通过每次启动重新生成的令牌调用。数据库 guard.sqlite 和用户导出存放在喜鹊配置目录下的 plugin-data/model-guard。历史长期保存。
+本机服务绑定 127.0.0.1，默认端口 43876，避开喜鹊社区插件常见的 3486 端口冲突。可在插件选项修改端口。宿主启动时会短暂等待端口释放，并在端口持续占用时给出明确提示。页面通过每次启动重新生成的令牌调用。数据库 guard.sqlite 和用户导出存放在喜鹊配置目录下的 plugin-data/model-guard。历史长期保存。
 
 插件读取 magpie models、gateway.json 和 usage.jsonl 的新增记录。每轮用 magpie gateway-key issue 签发有效期 10 分钟且绑定单个模型的临时密钥，结束撤销。浏览器只看到占位凭据，Node 子进程转发官网题目至回环网关，将回答文本交给网页。模型请求经喜鹊转到所选供应商。日志与导出仅包含检测记录。官网脚本、参考资料及页面均需联网，网页结构改变时可能暂停出分。
 

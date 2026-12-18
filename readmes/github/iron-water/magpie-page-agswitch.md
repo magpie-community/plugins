@@ -22,8 +22,11 @@ sidebar.
 
 The toolbar has a browser picker and three buttons:
 
-- **浏览器** — a list of the browsers installed here (Edge, Chrome, Firefox, …)
-  with the one that opens https links right now selected. Pick another and it is
+- **浏览器** — a list of the browsers installed here (Edge, Chrome, Firefox, Brave, …)
+  with the one that opens https links right now selected. Each entry carries a
+  coloured tag saying which browser it is: **firefox purple**, **edge green**,
+  **chrome yellow**, **brave red** (read off the ProgId, the name and the exe, so
+  a browser installed anywhere is still tagged). Pick another and it is
   asked to take the job over. Windows has not let a program set this
   association silently since Windows 8 (the choice sits in `UserChoice` behind a
   signature only the shell can make — Chrome's, Edge's and Firefox's own "make
@@ -68,8 +71,12 @@ Each account row has:
   Click to switch the account between free and paid. This is your manual label,
   not a value read from Google.
 - **已禁用** — click to mark an account disabled; click again to clear it.
+- **来自哪个浏览器** — a coloured tag per account saying which browser it came
+  from: firefox purple, edge green, chrome yellow, brave red (the same four the
+  browser picker uses). Click to cycle 未设置 → firefox → edge → chrome → brave →
+  未设置.
 
-The Pro state and the disabled flag are stored only in
+The Pro state, the disabled flag and the browser tag are stored only in
 `~/.config/magpie/page-agswitch-tags.json` (`XDG_CONFIG_HOME` when set), keyed
 by email. Usage results are kept in memory until the plugin service restarts.
 
