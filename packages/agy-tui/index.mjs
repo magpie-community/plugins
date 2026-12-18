@@ -6228,15 +6228,18 @@ export const AgyTuiPlugin = async ({ client } = {}) => {
         const home = homeOfAuth(ctx?.auth)
         const local = ctx?.local === true
         const agy = local ? null : lookForAgy()
+        // a local read that has nothing to read says it fell back, so the
+        // host keeps the list it has instead of taking an empty one
+        const fellBack = () => {
+          const out = {}
+          out[Symbol.for("magpie.fellBack")] = true
+          return out
+        }
         try {
-          if (!home) return {}
+          if (!home) return local ? fellBack() : {}
           if (!local && !agy) return {}
           const list = await cachedModels(agy, home, { refresh: !local && ctx?.refresh === true, local })
-          if (!list) {
-            const out = {}
-            out[Symbol.for("magpie.fellBack")] = true
-            return out
-          }
+          if (!list) return fellBack()
           const out = {}
           for (const m of foldModels(list).models) out[m.id] = modelEntry(m)
           return out

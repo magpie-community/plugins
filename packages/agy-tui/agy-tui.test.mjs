@@ -1908,6 +1908,9 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
     fs.writeFileSync(path.join(home, "magpie-models.json"), JSON.stringify({
       version: 1,
       fetchedAt: 1,
+      // a saved tier: a read that isn't local would write it to the auth as its plan
+      tier: "g1-pro-tier",
+      tierName: "Google AI Pro",
       list: [
         { id: "gemini-4-carbon-low", name: "Gemini 4 Carbon (Low)" },
         { id: "gemini-4-carbon-high", name: "Gemini 4 Carbon (High)" },
@@ -1949,6 +1952,18 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
     expect(runs()).toBe(before)
     expect(models[Symbol.for("magpie.fellBack")]).toBe(true)
     expect(Object.keys(models)).toEqual([])
+  })
+
+  test("localModels: true returns magpie.fellBack, not an empty list, for an auth with no agy-tui home", async () => {
+    const mod = await import("./index.mjs?models-local-no-home")
+    const hooks = await mod.AgyTuiPlugin()
+    const before = runs()
+    for (const auth of [undefined, { type: "api", key: "not-an-agy-home" }, { type: "oauth", metadata: {} }]) {
+      const models = await hooks.provider.models(undefined, { auth, local: true })
+      expect(models[Symbol.for("magpie.fellBack")]).toBe(true)
+      expect(Object.keys(models)).toEqual([])
+    }
+    expect(runs()).toBe(before)
   })
 
   test("plugins#2483: when agy models fails with an eligibility refusal, falls back to agy acp when it reports a tier and models", async () => {
