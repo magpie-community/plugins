@@ -72,10 +72,14 @@ After Chromium restarts, the next usage check or daily check-in restores that ac
 | `xopdeepseekv4pro0813` | DeepSeek-V4-Pro | 1M | |
 | `xopdsv4flash0731in` | DeepSeek-V4-Flash | 1M | |
 | `xdeepseek-flash-in` | DeepSeek-V4.1-Flash | 1M | 目录接口未返回，插件内补位 |
+| `zhipu/glm-5.4` | GLM-5.4 | 1M（暂定） | 智谱，经 AStudio 网关转发；目录接口未返回，插件内补位 |
+| `zhipu/glm-5.3` | GLM-5.3 | 1M（暂定） | 智谱，同上 |
+| `zhipu/glm-5.3-flash` | GLM-5.3-Flash | 1M（暂定） | 智谱，同上 |
+| `moonshot/kimi-k2.8-preview` | Kimi-K2.8-Preview | 1M（暂定） | 月之暗面，同上 |
 
 思考档位（none / high / max，随模型）映射为 magpie 的推理档位；上游字段变化以实时目录为准。
 
-目录接口会滞后于桌面端自己的目录：网关已经能调、目录还没列出来的模型，由插件内置的补位表（`EXTRA_CATALOG`）补上，当前即 `xdeepseek-flash-in`（2026-11-13 直调 `/model-gateway/v1/responses` 返 200，同刻目录仍只给 7 个）。目录一旦列出同名 slug 就改用目录那一行；目录把它标成 `hidden` 或 `supported_in_api: false` 视为下架，补位表不复活它。
+目录接口会滞后于桌面端自己的目录：网关已经能调、目录还没列出来的模型，由插件内置的补位表（`EXTRA_CATALOG`）补上，当前即 `xdeepseek-flash-in`（2026-11-13 直调 `/model-gateway/v1/responses` 返 200，同刻目录仍只给 7 个），以及带厂商前缀的 4 个第三方 id（2026-12-19 目录只给 6 个、桌面端列 11 个，这 4 个直调网关返 200，none / high / max 三档都收；plugins#2734）。第三方 id 由智谱、月之暗面经 AStudio 网关转发，扣通用积分；它们的窗口（1M）与输出上限（100000）是按同族模型填的暂定值，上游目录给出真值后改。目录一旦列出同名 slug 就改用目录那一行；目录把它标成 `hidden` 或 `supported_in_api: false` 视为下架，补位表不复活它。
 
 ## 每日签到（每日登录积分）
 

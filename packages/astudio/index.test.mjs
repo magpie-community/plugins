@@ -34,6 +34,7 @@ const {
   OFFICIAL_SITE,
   DESKTOP_WAIT_MS,
   BOOTSTRAP,
+  EXTRA_CATALOG,
   sparkModelIds,
   ID,
 } = _internal
@@ -101,7 +102,7 @@ test("rowFromCatalogEntry degrades safely on sparse entries", () => {
 
 test("bootstrap table covers the observed catalog", () => {
   const rows = bootstrapRows()
-  assert.equal(Object.keys(rows).length, 8)
+  assert.equal(Object.keys(rows).length, 12)
   for (const id of ["astronclaw-auto", "spark-x2.6", "spark-x2.6-4b", "xopglm52", "xopdeepseekv4pro0813"]) {
     assert.ok(rows[id], `missing ${id}`)
   }
@@ -109,6 +110,8 @@ test("bootstrap table covers the observed catalog", () => {
   assert.equal(rows["xopglm52"].limit.context, 1048576)
   // 目录接口尚未上、网关已接受的模型：目录读不到时也要能选到。
   assert.equal(rows["xdeepseek-flash-in"].name, "DeepSeek-V4.1-Flash")
+  // 与 EXTRA_CATALOG 同步（plugins#2734）：补位表的每个 slug 启动表里都有。
+  for (const m of EXTRA_CATALOG) assert.equal(rows[m.slug]?.name, m.display_name, `bootstrap missing ${m.slug}`)
 })
 
 test("readAcodeConfigToken parses the astron-spark section", () => {
@@ -439,7 +442,15 @@ test("models hook maps the live catalog and keeps the old list on network failur
     },
   })
   const rows = await plugin.provider.models({ models: {} }, { auth: { type: "api", key: "k" } })
-  assert.deepEqual(Object.keys(rows), ["spark-x2.6-4b", "xopglm52", "xdeepseek-flash-in"])
+  assert.deepEqual(Object.keys(rows), [
+    "spark-x2.6-4b",
+    "xopglm52",
+    "xdeepseek-flash-in",
+    "zhipu/glm-5.4",
+    "zhipu/glm-5.3",
+    "zhipu/glm-5.3-flash",
+    "moonshot/kimi-k2.8-preview",
+  ])
   assert.equal(rows["spark-x2.6-4b"].free, true)
   // 目录没上的模型由 EXTRA_CATALOG 补位，形状与目录行一致（context/推理档位都在）。
   assert.equal(rows["xdeepseek-flash-in"].name, "DeepSeek-V4.1-Flash")
@@ -461,6 +472,43 @@ test("models hook maps the live catalog and keeps the old list on network failur
 
   const malformed = createPlugin({ fetchImpl: async () => okRes({ data: {} }) })
   await assert.rejects(malformed.provider.models({ models: {} }, { auth: { type: "api", key: "k" } }))
+})
+
+// plugins#2734（bibibiu-84）：2026-12-19 目录只给这 6 个，桌面端列 11 个；差的是
+// xdeepseek-flash-in 和智谱、月之暗面经网关转发的 4 个第三方 id。
+const REPORTED_CATALOG = ["xopglm52", "astronclaw-auto", "xopdsv4flash0731in", "xopdeepseekv4pro0813", "spark-x2.6", "spark-x2.6-4b"]
+const THIRD_PARTY = ["zhipu/glm-5.4", "zhipu/glm-5.3", "zhipu/glm-5.3-flash", "moonshot/kimi-k2.8-preview"]
+const catalogRow = (slug) => ({ slug, display_name: `${slug}（目录）`, context_window: 4096, max_output_tokens: 512, input_modalities: ["text"], visibility: "list", supported_in_api: true, supported_reasoning_levels: [{ effort: "high" }] })
+
+test("the reporter's 6-model catalog lists the desktop's 11, the third-party ids included (#2734)", async () => {
+  const plugin = createPlugin({
+    fetchImpl: async () => okRes({ code: 0, data: { models: REPORTED_CATALOG.map(catalogRow) } }),
+  })
+  const rows = await plugin.provider.models({ models: {} }, { auth: { type: "api", key: "k" } })
+  assert.deepEqual(Object.keys(rows), [...REPORTED_CATALOG, "xdeepseek-flash-in", ...THIRD_PARTY])
+  const names = { "zhipu/glm-5.4": "GLM-5.4", "zhipu/glm-5.3": "GLM-5.3", "zhipu/glm-5.3-flash": "GLM-5.3-Flash", "moonshot/kimi-k2.8-preview": "Kimi-K2.8-Preview" }
+  for (const id of THIRD_PARTY) {
+    assert.equal(rows[id].id, id)
+    assert.equal(rows[id].name, names[id])
+    assert.equal(rows[id].reasoning, true)
+    // 档位只放报告人实测网关收下的三档。
+    assert.deepEqual(Object.keys(rows[id].variants), ["none", "high", "max"])
+    assert.deepEqual(rows[id].limit, { context: 1048576, output: 100000 })
+  }
+})
+
+test("a third-party id the catalog returns is listed once, from the catalog's row (#2734)", async () => {
+  const plugin = createPlugin({
+    fetchImpl: async () => okRes({ code: 0, data: { models: [...REPORTED_CATALOG, "zhipu/glm-5.4"].map(catalogRow) } }),
+  })
+  const rows = await plugin.provider.models({ models: {} }, { auth: { type: "api", key: "k" } })
+  const ids = Object.keys(rows)
+  assert.equal(ids.filter((id) => id === "zhipu/glm-5.4").length, 1)
+  assert.equal(ids.length, new Set(ids).size)
+  assert.equal(ids.length, 11)
+  assert.equal(rows["zhipu/glm-5.4"].name, "zhipu/glm-5.4（目录）")
+  assert.equal(rows["zhipu/glm-5.4"].limit.context, 4096)
+  assert.equal(rows["zhipu/glm-5.3"].name, "GLM-5.3")
 })
 
 test("catalog rows win over EXTRA_CATALOG for the same slug", async () => {
@@ -487,7 +535,8 @@ test("EXTRA_CATALOG does not revive a slug the catalog delisted", async () => {
     }),
   })
   const rows = await plugin.provider.models({ models: {} }, { auth: { type: "api", key: "k" } })
-  assert.deepEqual(Object.keys(rows), ["xopglm52"])
+  // 目录没提过的第三方 id 照常补位，被标 hidden 的那个不补。
+  assert.deepEqual(Object.keys(rows), ["xopglm52", ...THIRD_PARTY])
 })
 
 test("an empty catalog is still an error, EXTRA_CATALOG does not mask it", async () => {

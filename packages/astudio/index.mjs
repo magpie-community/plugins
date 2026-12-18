@@ -87,11 +87,33 @@ const BOOTSTRAP = [
   { id: "xopdsv4flash0731in", name: "DeepSeek-V4-Flash", context: 1048576, output: 32768 },
   // 与 EXTRA_CATALOG 同步：目录接口没上这个模型时，网络故障分支也要能列出来。
   { id: "xdeepseek-flash-in", name: "DeepSeek-V4.1-Flash", context: 1048576, output: 100000 },
+  // 窗口与输出上限是暂定值（同族模型的数，plugins#2734），上游目录给出真值后改。
+  { id: "zhipu/glm-5.4", name: "GLM-5.4", context: 1048576, output: 100000 },
+  { id: "zhipu/glm-5.3", name: "GLM-5.3", context: 1048576, output: 100000 },
+  { id: "zhipu/glm-5.3-flash", name: "GLM-5.3-Flash", context: 1048576, output: 100000 },
+  { id: "moonshot/kimi-k2.8-preview", name: "Kimi-K2.8-Preview", context: 1048576, output: 100000 },
 ]
 
 // 目录接口（model-manager/models）滞后于桌面端目录时，网关已接受、目录里还没露面的模型在
 // 此补位。2026-11-13 实测：xdeepseek-flash-in 直调 /model-gateway/v1/responses 返 200，
 // 同一时刻目录只给 7 个（桌面端自己的 catalog 已有 8 个）。上游补齐后删掉对应条目即可。
+// 2026-12-19 实测（plugins#2734）：目录只给 6 个，桌面端列 11 个；智谱、月之暗面经
+// AStudio 网关转发的 4 个第三方 id 直调网关都返 200，reasoning.effort 的 none/high/max
+// 都收。它们的 context_window / max_output_tokens 是暂定值（同族模型的数），不是上游给的。
+const thirdParty = (slug, display_name) => ({
+  slug,
+  display_name,
+  context_window: 1048576,
+  max_output_tokens: 100000,
+  input_modalities: ["text"],
+  supported_in_api: true,
+  visibility: "list",
+  supported_reasoning_levels: [
+    { effort: "none", description: "关闭思考" },
+    { effort: "high", description: "高强度思考" },
+    { effort: "max", description: "最大强度思考" },
+  ],
+})
 const EXTRA_CATALOG = [
   {
     slug: "xdeepseek-flash-in",
@@ -107,6 +129,10 @@ const EXTRA_CATALOG = [
       { effort: "max", description: "最大强度思考" },
     ],
   },
+  thirdParty("zhipu/glm-5.4", "GLM-5.4"),
+  thirdParty("zhipu/glm-5.3", "GLM-5.3"),
+  thirdParty("zhipu/glm-5.3-flash", "GLM-5.3-Flash"),
+  thirdParty("moonshot/kimi-k2.8-preview", "Kimi-K2.8-Preview"),
 ]
 
 // 星火系列模型：目录 id 以 spark- 打头（启动表 Spark-X2.6 / Spark-X2.6-Lite /
@@ -1302,6 +1328,7 @@ export const _internal = {
   DESKTOP_WAIT_MS,
   WEB_SIGNIN_WAIT_MS,
   BOOTSTRAP,
+  EXTRA_CATALOG,
   sparkModelIds,
   ID,
 }
