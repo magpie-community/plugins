@@ -2447,7 +2447,7 @@ test("plugins#2371: agy's 5-hour third-party usage limit notice fails the turn a
   const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
   const error = of(LIMIT_SEEN)
   expect(error).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: 17194, headers: { "Retry-After": "17194" } })
-  expect(error.message).toBe("agy-tui: Antigravity quota reached: " + LIMIT_LINE.slice(2))
+  expect(error.message).toBe("agy-tui: Antigravity third-party quota reached: " + LIMIT_LINE.slice(2))
   // wrapped where a narrow terminal wraps it, and another window
   expect(of(LIMIT_LINE.replace(" usage limit", "\nusage limit"))).toMatchObject({ status: 429, retryAfter: 17194 })
   expect(of("⚠ 24-hour usage limit reached. Resets in 6d2h.")).toMatchObject({ status: 429, retryAfter: 6 * 86400 + 2 * 3600 })
@@ -2456,6 +2456,22 @@ test("plugins#2371: agy's 5-hour third-party usage limit notice fails the turn a
   // the notice with its Error ID, and an answer drawn after it, as for #2093
   expect(of(`${LIMIT_SEEN.split("\n").slice(0, 2).join("\n")}\nand then the model went on`)).toBeNull()
   expect(of("⚠ 5-hours of work left before the usage limit reached")).toBeNull()
+})
+
+test("plugins#2678: agy's 5-hour third-party usage limit says third-party quota reached so Claude and GPT rest, and a Gemini individual quota notice is not rewritten into that phrase", () => {
+  const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
+  // the notice from the issue, as agy draws it
+  const notice = "⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h57m56s."
+  const error = of(notice)
+  const reset = 4 * 3600 + 57 * 60 + 56
+  expect(error).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: reset, headers: { "Retry-After": String(reset) } })
+  expect(error.message).toMatch(/third-party quota reached/i)
+  expect(error.message).toContain("Switch to Gemini models")
+  expect(error.message).toContain("Resets in 4h57m56s")
+  const gemini = of("⚠ Individual quota reached. Resets in 1h18m40s.")
+  expect(gemini).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: 1 * 3600 + 18 * 60 + 40, headers: { "Retry-After": String(1 * 3600 + 18 * 60 + 40) } })
+  expect(gemini.message).toMatch(/individual quota reached/i)
+  expect(gemini.message).not.toMatch(/third-party quota reached/i)
 })
 
 test("agy asking to approve one of its own tools is told from its screen; a reply's own list isn't", () => {

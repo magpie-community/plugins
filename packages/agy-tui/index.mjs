@@ -2157,12 +2157,33 @@ function failed(status, kind, why) {
 
 // limited is a 429 with the reset the notice names: Retry-After, and
 // resets_in_seconds on a stream's error, so magpie rests the account until
-// then and asks the next one
+// then and asks the next one. Magpie rests one model of a Google sign-in,
+// not the account, only when the body says "third-party quota reached" or
+// "individual quota reached". agy's "5-hour third-party usage limit
+// reached. Switch to Gemini models…" is the Claude and GPT pool, and
+// those words say neither, so the whole account rested and Gemini was
+// blocked for the reset (plugins#2678). The phrase is named beside that
+// notice.
+// The notice stays, so "Switch to Gemini models" and "Resets in …" are
+// still there. A Gemini "Individual quota reached" notice is left as it is.
 function limited(why, notice) {
-  const error = failed(429, "rate_limit_error", why)
+  const error = failed(429, "rate_limit_error", thirdPartyWhy(why, notice))
   const reset = resetSeconds(notice)
   if (reset) Object.assign(error, { retryAfter: reset, headers: { "Retry-After": String(reset) } })
   return error
+}
+
+// thirdPartyWhy is why, with "third-party quota reached" named when the
+// notice is the Claude and GPT pool and doesn't already say it. Gemini's
+// "Individual quota reached" is not that pool, and is not rewritten.
+function thirdPartyWhy(why, notice) {
+  if (/\bthird-party quota reached\b/i.test(why)) return why
+  const text = `${why}\n${notice ?? ""}`
+  const pool = /\b5-hour third-party usage limit\b/i.test(text) || /\bthird-party quota\b/i.test(text) || /\bswitch to gemini models\b/i.test(text)
+  if (!pool || (/\bindividual quota reached\b/i.test(text) && !/\bthird-party\b/i.test(text))) return why
+  const prefix = "Antigravity quota reached:"
+  if (why.startsWith(prefix)) return `Antigravity third-party quota reached:${why.slice(prefix.length)}`
+  return `${why} (third-party quota reached)`
 }
 
 // agy's eligibility notice (agy 1.5.29, char1es_lu on X): agy asks Google
