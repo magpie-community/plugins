@@ -1,140 +1,123 @@
-// Only fixed commands are displayed. This page never accepts credentials.
+// Render local instructions. Native Magpie owns login, storage and routing.
 (() => {
   const $ = id => document.getElementById(id)
+  const panel = document.body.classList.contains('panel')
   const bridge = window.magpie
   const grokPackage = '@magpie-community/opencode-grok-auth'
+  const safety = $('safety').textContent
   const choices = [
-    { id: 'zeus-api', title: 'Zeus-API 宙斯',
-      detail: '在「供应商 → Zeus-API 宙斯」点「登录」，输入宙斯密钥，再点「获取模型」。每把密钥登录一次。' },
     { id: 'codex', title: 'ChatGPT',
-      detail: '支持 Plus、Pro 和 Business。使用自己的 OpenAI 账号在浏览器中登录。' },
+      detail: 'Plus、Pro 或 Business 会员请选择「ChatGPT」。另一张「ChatGPT API」卡片单独计费。' },
     { id: 'claude', title: 'Claude',
-      detail: '支持 Pro、Max 和 Team。请先安装并保留 Claude Code，官方订阅通过它发起请求。' },
-    { id: 'gemini', title: 'Gemini',
-      detail: '需要 Code Assist Standard 或 Enterprise 账号及自己的 Google Cloud 项目。普通 Gemini 会员不包含此入口。' },
+      detail: 'Magpie 提示 Claude 订阅有封号风险。请先阅读风险提示，无法接受时请勿继续。Pro、Max 或 Team 需保留 Claude Code。' },
+    { id: 'gemini', title: 'Gemini CLI',
+      detail: '仅适用于 Code Assist Standard 或 Enterprise，并需自己的 Google Cloud 项目。普通 Gemini 会员不适用。' },
     { id: 'copilot', title: 'Copilot',
-      detail: '使用 GitHub Copilot 订阅。请按 Magpie 提示，在 GitHub 授权页输入设备码。' },
+      detail: '使用 GitHub Copilot 订阅。仅在 GitHub 官网输入本次登录显示的设备码。' },
     { id: 'grok', title: 'Grok',
-      detail: 'SuperGrok 和 X Premium+ 需要 Grok Build CLI 和独立的 Grok 插件。查看详情后，请自行确认安装。' },
+      detail: 'SuperGrok 或 X Premium+ 需要 Grok Build CLI 和独立的 Grok 插件。安装前请核对发布者和权限。',
+      steps: ['在「插件 → 发现」查看 Grok。确认信任后再安装。', '按「供应商 → Grok」中的提示登录，再在「Agent」中选择 Grok 模型。'] },
     { id: 'deepseek', title: 'DeepSeek',
-      detail: '准备 DeepSeek 开放平台的 API Key。在「供应商 → ＋ 添加供应商」选择 DeepSeek 厂商预设。' },
+      detail: 'DeepSeek 开放平台使用 API Key，按平台规则单独计费。',
+      steps: ['在「供应商 → ＋ 添加供应商」选择 DeepSeek 厂商预设。', '核对官方地址后，仅在该预设中填写 DeepSeek API Key。', '保存后，在「Agent」中选择 DeepSeek 提供的模型。'] },
   ]
-  let selected = choices[0]
-  let lastOfficial = choices[1]
-  let viewId = 0
+  const zeus = { id: 'zeus-api', title: '宙斯中转',
+    detail: '一把密钥可以使用多个模型。只有不同分组各用一把密钥时，才需要再次登录。',
+    steps: ['打开「供应商 → Zeus-API 宙斯」。首次使用可在「＋ 添加供应商 → 来自插件」找到它。', '点「登录」或「添加另一个密钥」，只填 zeusnorun.com 签发的密钥。', '点「获取模型」或「重新获取模型」。在「Agent」中选 zeus-api/ 开头的模型，请求会发往宙斯并使用宙斯额度。'] }
+  let last = choices[0]
 
-  function button(label, action) {
-    const el = document.createElement('button')
-    el.type = 'button'
-    el.textContent = label
-    el.addEventListener('click', action)
-    return el
+  function element(tag, text) {
+    const node = document.createElement(tag)
+    node.textContent = text
+    return node
   }
 
-  async function copy(code, isPackage) {
-    const view = viewId
-    try {
-      await navigator.clipboard.writeText(code.textContent)
-      if (view === viewId) $('notice').textContent = isPackage
-        ? '包名已复制，可粘贴到「插件 → 发现」底部安装框。'
-        : '命令已复制，请在本机终端粘贴并执行。'
-    } catch {
-      if (view !== viewId) return
-      const range = document.createRange()
-      range.selectNodeContents(code)
-      const selection = window.getSelection()
-      selection?.removeAllRanges()
-      selection?.addRange(range)
-      $('notice').textContent = '请按 Ctrl+C 或 ⌘C 复制选中文字，也可长按复制。'
-    }
+  function button(text, run) {
+    const node = element('button', text)
+    node.type = 'button'
+    node.addEventListener('click', run)
+    return node
   }
 
-  function command(label, value, isPackage = false) {
-    const hint = document.createElement('p')
-    hint.textContent = label
+  // Copy a constant command only after a click. Never read clipboard contents.
+  function alternative(value) {
+    const more = document.createElement('details')
     const row = document.createElement('div')
     row.className = 'command'
-    const code = document.createElement('code')
-    code.textContent = value
-    const copyButton = button(isPackage ? '复制包名' : '复制命令', () => copy(code, isPackage))
-    copyButton.setAttribute('aria-label', '复制 ' + value)
-    row.append(code, copyButton)
-    $('steps').append(hint, row)
+    const code = element('code', value)
+    const status = element('p', '')
+    status.setAttribute('role', 'status')
+    const copy = button('复制命令', async () => {
+      try {
+        await navigator.clipboard.writeText(value)
+        status.textContent = '已复制。请在本机终端执行，并在厂商官网授权。'
+      } catch {
+        if (!code.isConnected) return
+        const range = document.createRange()
+        range.selectNodeContents(code)
+        const selection = window.getSelection()
+        selection?.removeAllRanges()
+        selection?.addRange(range)
+        status.textContent = '请按 Ctrl+C 或 ⌘C 复制选中文字，在本机终端执行。'
+      }
+    })
+    row.append(code, copy)
+    more.append(element('summary', '也可以用本机终端添加'), row, status)
+    $('extra').append(more)
   }
 
-  function showGrok() {
+  function grok() {
+    const hint = element('p', '插件包名 ')
+    hint.append(element('code', grokPackage))
     if (typeof bridge?.openPlugin === 'function') {
-      const view = viewId
       const open = button('查看 Grok 插件详情', async () => {
         open.disabled = true
         try {
           await bridge.ready
-          if (view === viewId) await bridge.openPlugin(grokPackage)
+          if (open.isConnected) await bridge.openPlugin(grokPackage)
         } catch {
-          if (view === viewId) $('notice').textContent = '详情暂时无法打开，请复制包名手动安装。'
+          open.textContent = '请到「插件 → 发现」查看 Grok'
         } finally { open.disabled = false }
       })
-      open.className = 'primary'
-      $('steps').append(open)
+      $('extra').append(open)
     }
-    command('手动安装时，将包名粘贴到「插件 → 发现」页底部。', grokPackage, true)
+    $('extra').append(hint)
   }
 
   function show(item) {
-    viewId++
-    selected = item
-    const isZeus = item === choices[0]
-    if (!isZeus) lastOfficial = item
-    $('zeus').setAttribute('aria-pressed', String(isZeus))
-    $('official').setAttribute('aria-pressed', String(!isZeus))
-    $('providers').hidden = isZeus
-    for (const el of $('providers').children) el.setAttribute('aria-pressed', String(el.dataset.id === item.id))
-    $('heading').textContent = item.title
-    $('detail').textContent = item.detail
-    $('prefix').textContent = item.id + '/'
-    $('steps').replaceChildren()
-    $('next').textContent = '完成后，在「Agent」里选择 ' + item.id + '/ 开头的模型，开启新会话。'
-    $('notice').textContent = ''
-    $('state').textContent = ''
-    $('check').disabled = false
-    if (isZeus) {
-      command('也可在本机终端登录，只在提示时输入宙斯密钥。', 'magpie plugin login zeus-api')
-      command('登录后刷新模型。', 'magpie provider refresh zeus-api')
-    } else if (item.id === 'grok') {
-      showGrok()
-      $('next').textContent = '安装后，在「供应商 → Grok」登录，再到「Agent」里选择 Grok 模型。'
-    } else if (item.id === 'deepseek') {
-      $('next').textContent = '只在 DeepSeek 预设中填写官方密钥。保存后，到「Agent」里选择 DeepSeek 提供的模型。'
-    } else {
-      command('在本机终端执行，按 Magpie 提示完成官方授权。', 'magpie accounts add ' + item.id)
+    const relay = item === zeus
+    if (!relay) last = item
+    if (!panel) {
+      $('official').setAttribute('aria-pressed', String(!relay))
+      $('zeus').setAttribute('aria-pressed', String(relay))
     }
+    $('providers').hidden = relay
+    for (const node of $('providers').children) node.setAttribute('aria-pressed', String(node.dataset.id === item.id))
+    $('heading').textContent = item.title + (relay ? '密钥' : item.id === 'deepseek' ? ' API' : ' 订阅')
+    $('detail').textContent = item.detail
+    $('detail').classList.toggle('warning', item.id === 'claude')
+    $('prefix').hidden = !!item.steps && !relay
+    $('prefix').textContent = $('prefix').hidden ? '' : item.id + '/'
+    const steps = item.steps ?? [
+      (panel ? '返回「供应商」，点「＋ 添加供应商」。' : '打开「供应商 → ＋ 添加供应商」。'),
+      '在「订阅」中点「' + item.title + '」，按 Magpie 提示到厂商官网授权。',
+      '在「Agent」中选择 ' + item.id + '/ 开头的模型，开启新会话。',
+    ]
+    $('steps').replaceChildren(...steps.map(step => element('li', step)))
+    $('extra').replaceChildren()
+    // Claude's native risk prompt must remain on the normal sign-in path.
+    if (!item.steps && item.id !== 'claude') alternative('magpie accounts add ' + item.id)
+    if (item.id === 'grok') grok()
+    $('safety').textContent = relay ? '通用密钥前缀无法证明签发方。请核对密钥来源，勿粘贴官方凭据。' : safety
   }
 
-  $('zeus').addEventListener('click', () => show(choices[0]))
-  $('official').addEventListener('click', () => show(lastOfficial))
-  for (const item of choices.slice(1)) {
-    const el = button(item.title, () => show(item))
-    el.dataset.id = item.id
-    $('providers').append(el)
+  for (const item of choices) {
+    const node = button(item.title, () => show(item))
+    node.dataset.id = item.id
+    node.setAttribute('aria-label', '查看 ' + item.title + ' 添加步骤')
+    $('providers').append(node)
   }
-  $('check').addEventListener('click', async () => {
-    const view = viewId
-    $('check').disabled = true
-    $('state').textContent = '正在检查…'
-    try {
-      await bridge.ready
-      const data = await bridge.read('providers:list', {})
-      if (view !== viewId) return
-      const providers = Array.isArray(data) ? data : data?.providers
-      if (!Array.isArray(providers)) throw new Error()
-      $('state').textContent = providers.some(p => p?.id === selected.id)
-        ? '已列出该供应商。登录状态请在「供应商」页确认。'
-        : '列表中暂未找到该供应商。可前往「供应商」页核对。'
-    } catch {
-      if (view === viewId) $('state').textContent = '无法读取列表，请在 Magpie「供应商」页查看。'
-    } finally {
-      if (view === viewId) $('check').disabled = false
-    }
-  })
-  show(selected)
+  $('official')?.addEventListener('click', () => show(last))
+  $('zeus')?.addEventListener('click', () => show(zeus))
+  show(last)
 })()

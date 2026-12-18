@@ -1,11 +1,11 @@
 {
   "name": "@magpie-community/opencode-zeus-api-auth",
-  "version": "0.2.0",
-  "description": "Zeus relay and native subscription sign-in shortcuts for Magpie, with per-key models and usage reporting",
+  "version": "0.3.0",
+  "description": "Zeus relay with per-key models, usage and a local guide to adding separate subscriptions through Magpie",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": { ".": "./opencode2.mjs", "./server": "./opencode.mjs" },
-  "files": ["opencode.mjs", "opencode2.mjs", "official.mjs", "page", "Accounts.cmd", "accounts.sh", "Install-Zeus.cmd", "README.md", "LICENSE"],
+  "files": ["opencode.mjs", "opencode2.mjs", "page", "README.md", "LICENSE"],
   "keywords": ["opencode", "opencode-plugin", "auth", "provider", "magpie-plugin", "magpie-zeus", "zeus-api", "zeus", "宙斯"],
   "license": "MIT",
   "repository": {
@@ -16,15 +16,19 @@
   "magpie": {
     "name": "magpie-zeus",
     "page": {
-      "title": "Zeus Accounts",
-      "titles": { "zh": "宙斯账号中心", "zh-TW": "宙斯帳號中心" },
+      "title": "Zeus · Add account",
+      "titles": { "zh": "宙斯 · 添加账号", "zh-TW": "宙斯 · 新增帳號" },
       "file": "page/index.html", "icon": "page/icon.svg"
     },
-    "permissions": ["providers:list"],
-    "icon": "https://zeusnorun.com/logo.png",
+    "panels": [{
+      "slot": "provider", "file": "page/provider.html",
+      "title": "Add an official account",
+      "titles": { "zh": "添加官方账号", "zh-TW": "新增官方帳號" }
+    }],
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0MCA0MCIgZmlsbD0ibm9uZSI+CiAgPHJlY3QgeD0iMSIgeT0iMSIgd2lkdGg9IjM4IiBoZWlnaHQ9IjM4IiByeD0iMTEiIGZpbGw9IiMzMzQ2QjAiLz4KICA8cGF0aCBkPSJNMTAgMTBoMjBsLTkgMTBoLTZsNS01SDlsMS01WiIgZmlsbD0iI0ZGRiIvPgogIDxwYXRoIGQ9Ik0yNSAyMCAyMCAyNWgxMWwtMSA1SDEwbDktMTBoNloiIGZpbGw9IiM4N0Y1REYiLz4KICA8cGF0aCBkPSJNMjcgNSAxNCAyM2g1bC02IDEyIDE0LTE4aC02bDYtMTJaIiBmaWxsPSIjRkZGIi8+Cjwvc3ZnPgo=",
     "summary": {
-      "zh": "添加宙斯密钥、按分组获取模型和用量。可从用量卡片启动 Magpie 的 ChatGPT、Claude、Gemini Code Assist 和 Copilot 官方登录。",
-      "en": "Use Zeus relay keys and start Magpie's native ChatGPT, Claude, Gemini Code Assist or Copilot sign-in from the Zeus usage card."
+      "zh": "用宙斯密钥获取模型和用量。在宙斯供应商页查看添加官方账号的步骤，通过 Magpie 独立授权。",
+      "en": "Zeus relay keys, per-key models and usage. Set up official accounts alongside Zeus using Magpie's own sign-in."
     }
   },
   "scripts": { "test": "bun test" }

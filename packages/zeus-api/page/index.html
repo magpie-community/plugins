@@ -3,39 +3,37 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>宙斯账号中心 · magpie-zeus</title>
+  <title>宙斯 · 添加账号</title>
   <link rel="stylesheet" href="style.css">
   <script src="_magpie/bridge.js"></script>
   <script src="app.js" defer></script>
 </head>
-<body>
+<body class="page">
   <main>
     <header>
-      <img src="icon.svg" alt="" width="43" height="43">
+      <img src="icon.svg" alt="" width="42" height="42">
       <div><p class="brand">magpie-zeus</p><h1>添加账号</h1></div>
     </header>
     <div id="modes" role="group" aria-label="选择账号类型">
-      <button type="button" id="zeus" aria-pressed="true">宙斯密钥</button>
-      <button type="button" id="official" aria-pressed="false">官方账号</button>
+      <button type="button" id="official" aria-pressed="true">添加官方账号</button>
+      <button type="button" id="zeus" aria-pressed="false">添加宙斯密钥</button>
     </div>
-    <div id="providers" role="group" aria-label="选择官方服务" hidden></div>
-    <section aria-labelledby="heading">
+    <div id="providers" role="group" aria-label="选择服务，查看添加步骤"></div>
+    <section aria-live="polite" aria-atomic="true">
       <div class="title"><h2 id="heading"></h2><code id="prefix"></code></div>
       <p id="detail"></p>
-      <div id="steps"></div>
-      <p id="next"></p>
-      <div class="status">
-        <button type="button" id="check">检查供应商列表</button>
-        <span id="state" role="status"></span>
-      </div>
+      <ol id="steps"></ol>
+      <div id="extra"></div>
     </section>
-    <p id="notice" role="status"></p>
-    <details>
-      <summary>还有哪些添加方式？</summary>
-      <p>已添加宙斯密钥时，打开「用量」中的 Zeus 卡片，可直接选择 ChatGPT、Claude、Gemini 或 Copilot 登录。</p>
-      <p>使用本地安装包时，Windows 用户可双击 <code>Accounts.cmd</code>，macOS 和 Linux 用户可在解压目录运行 <code>sh accounts.sh</code>。无需先添加宙斯密钥。</p>
+    <footer>
+      <svg width="16" height="17" viewBox="0 0 20 22" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><path d="M10 2 2 5v5q0 6 8 10 8-4 8-10V5Z"/><path d="m6 10 3 3 5-6"/></svg>
+      <p id="safety">只在厂商官网授权。请勿把官方密码、验证码或密钥填入宙斯。</p>
+    </footer>
+    <details class="routing">
+      <summary>怎样确保会话只用官方账号？</summary>
+      <p>在「Agent」中直接选对应官方前缀的模型，核对「备用」中没有中转模型。避开 <code>auto/</code> 和 <code>group/</code> 路由组，然后开启新会话。</p>
+      <p><code>zeus-api/</code> 使用宙斯余额，请求正文会发往宙斯，可能包含代码、附件和工具结果。</p>
     </details>
-    <footer>官方账号由 Magpie 管理。请只在厂商页面授权，切勿把官方密码、授权码或 API Key 填入宙斯。</footer>
   </main>
 </body>
 </html>

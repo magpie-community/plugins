@@ -1,57 +1,42 @@
 # magpie-zeus
 
-在 Magpie 里添加宙斯中转密钥和自己的官方订阅。**只用官方账号时，无需注册 Zeus 或填写 Zeus 密钥。** 两种渠道可同时保留，选择模型时决定使用哪份额度。
+用宙斯密钥获取模型、查看余额，同时保留自己开通的官方订阅。已有宙斯密钥的用户，直接打开侧栏的 **宙斯 · 添加账号**，默认就能看到官方账号的添加步骤。用量页只显示用量和余额。
 
 ## 在 Magpie 里安装
 
-在「插件」里添加 **magpie-zeus**。已安装的用户请在「插件 → 已安装」查看更新。使用本地安装时，选择含有 `package.json` 的插件目录并保留它。
+在「插件」中添加 **magpie-zeus**。已安装的用户在「插件 → 已安装」查看更新。使用本地文件夹安装时，请保留包含 package.json 的目录。
 
-## 添加官方账号
+## 在宙斯中转之外添加官方账号
 
-1. 打开 Magpie 侧栏「宙斯账号中心 → 官方账号」，选择厂商。点击「复制命令」，在本机终端粘贴并执行。如果复制受限，可选中文本手动复制。
-2. 在浏览器中核对厂商网址，按提示授权。需要设备码时，只在厂商指定的官方页面输入。回到 Magpie 的「供应商」页确认登录结果。
-3. 打开「Agent」，为要使用的工具选择对应前缀的模型，然后开启新会话。
+1. 从侧栏进入「宙斯 · 添加账号」。也可在「供应商 → Zeus-API 宙斯」编辑页的「高级」上方找到「添加官方账号」。点选服务可查看步骤和限制，不会立即打开浏览器。
+2. 回到 **供应商 → ＋ 添加供应商**，在「订阅」里选对应卡片，核对网址后在厂商官网授权。若已由 Magpie 识别本机账号，先看「供应商」中是否已有所需订阅。需要第二个 ChatGPT 或 Claude 账号时，再点一次对应的订阅卡片。
+3. 在「Agent」中选择对应前缀的模型并开启新会话。原来的宙斯密钥继续有效。若只允许发往指定官方渠道，请检查「备用」，避开 `auto/` 和 `group/` 等可能跨渠道的路由组。
 
-**已登录宙斯的用户**也可打开「用量」里的 Zeus 卡片。点击「添加 ChatGPT」等按钮并确认后，插件会尝试打开本机终端，让 Magpie 发起登录。若按钮未显示或终端未打开，使用账号中心或下表里的命令即可。打开终端后仍需本人授权。
+| 服务 | 添加位置 | 选模型时看这里 |
+| --- | --- | --- |
+| ChatGPT Plus、Pro 或 Business | 订阅里的「ChatGPT」。另一张「ChatGPT API」单独计费 | `codex/` |
+| Claude Pro、Max 或 Team | 订阅里的「Claude」。**Magpie 提示有封号风险**，请先阅读警告，不能接受时停止。需保留本机 Claude Code | `claude/` |
+| Gemini Code Assist | 「Gemini CLI」。需 Standard 或 Enterprise 账号和自己的 Google Cloud 项目 | `gemini/` |
+| GitHub Copilot | 「Copilot」。只在 GitHub 官网输入本次授权的设备码 | `copilot/` |
+| Grok | 另装独立的 Grok 插件并核对权限。SuperGrok 和 X Premium+ 需 Grok Build CLI | 选择该插件提供的模型 |
+| DeepSeek | 选择 DeepSeek 厂商预设，核对地址后填官方开放平台密钥 | 选择该预设提供的模型 |
 
-| 账号 | 在本机终端执行 | 模型前缀 | 使用条件 |
-| --- | --- | --- | --- |
-| ChatGPT | `magpie accounts add codex` | `codex/` | Plus、Pro 或 Business |
-| Claude | `magpie accounts add claude` | `claude/` | Pro、Max 或 Team，需保留本机 Claude Code |
-| Gemini Code Assist | `magpie accounts add gemini` | `gemini/` | Standard 或 Enterprise，需有自己的 Google Cloud 项目 |
-| GitHub Copilot | `magpie accounts add copilot` | `copilot/` | 按 GitHub 提示完成设备授权 |
+Magpie 的[页面接口](https://usemagpie.ai/docs/zh/plugins)目前不支持从面板直接启动原生订阅授权。面板展示本机指引，登录由 [Magpie 的订阅流程](https://usemagpie.ai/docs/zh/subscriptions)处理。部分服务提供可手动执行的命令。插件不自动启动终端，也不检查登录状态。
 
-**Grok** 用户在账号中心查看独立 Grok 插件详情，确认后自行安装。使用 SuperGrok 或 X Premium+ 需 Grok Build CLI。**DeepSeek** 用户在「供应商 → ＋ 添加供应商」选 DeepSeek 预设，填写 DeepSeek 开放平台签发的 API Key。
+## 添加一把或多把宙斯密钥
 
-## 添加宙斯密钥
+在「供应商 → ＋ 添加供应商 → 来自插件」中选「Zeus-API 宙斯」，点「登录」，仅输入 [zeusnorun.com](https://zeusnorun.com) 签发的密钥，点「获取模型」。如果已有一把密钥，打开这个供应商，点「添加另一个密钥」再点「重新获取模型」。
 
-打开「供应商 → Zeus-API 宙斯」，点「登录」，粘贴 [Zeus 控制台](https://zeusnorun.com) 签发的 API Key，点「获取模型」。一把密钥能用多个模型时只需登录一次。如果分组各用一把密钥，保留之前的登录，在同一个供应商下再次登录并输入下一把密钥。每次新增密钥或更改分组后都要刷新模型。
+同一把密钥支持 GPT、Claude、Gemini、Grok 或 DeepSeek 时，只需添加一次。分组各有密钥时才分别添加。模型列表由每把密钥的分组决定，选 `zeus-api/` 开头的模型会使用宙斯额度。GPT-5 及之后的系列、o 系列和 Codex 使用 Responses，Claude 使用 Messages，其他对话模型默认使用 Chat Completions。共享钱包的余额请勿相加。
 
-也可在「宙斯账号中心 → 宙斯密钥」复制下面两条命令，在终端依次运行。只在提示时输入宙斯密钥。
+## 账号与数据安全
 
-```sh
-magpie plugin login zeus-api
-magpie provider refresh zeus-api
-```
-
-在「Agent」中选择 `zeus-api/` 开头的模型会消耗 Zeus 额度。要优先用官方订阅，请选择上表中对应的前缀。插件保留原有默认模型和备用设置。若希望官方额度耗尽后使用 Zeus，请自行在「备用」中选择宙斯模型。只想使用官方额度时，请检查备用设置和路由组。
-
-## 本地安装包的账号菜单
-
-Windows 双击 `Accounts.cmd`，macOS 和 Linux 在解压目录运行 `sh accounts.sh`。按 `1` 添加宙斯密钥并刷新模型，按 `2` 添加 ChatGPT，`3` 添加 Claude，`4` 添加 Gemini Code Assist，`5` 添加 GitHub Copilot。完成后可继续选择，按 `0` 退出。菜单和登录命令都需要先安装 Magpie 命令行。
-
-## 账号、费用与权限
-
-- 账号中心是本地静态页面。只有点击「检查供应商列表」时才使用 `providers:list` 读取供应商标识和名称。看到供应商名称后，仍需到「供应商」页核对登录状态。
-- 官方账号由 Magpie 管理。插件不会读取厂商的访问令牌，也不会把官方凭据发给 Zeus。请勿将官方密码、授权码或官方 API Key 填入宙斯登录框。
-- Magpie 默认在本机 `~/.config/magpie/plugin-auth.json` 管理宙斯密钥。插件只将选中的宙斯密钥和对应的模型请求发往 `https://zeusnorun.com/v1`，不跟随重定向。请求可能包含消息、代码、附件和工具内容。
-- 宙斯通过 `/v1/models` 按密钥获取对话模型。GPT-5 及后续系列、o 系列与 Codex 使用 Responses，Claude 使用 Messages，其余对话模型默认使用 Chat Completions，需要对应分组支持。
-- 在「用量」或运行 `magpie quota zeus-api` 查看 `/v1/usage` 返回的余额、今日请求数和实际费用。同一钱包的余额请勿相加。真实调用和模型测试可能产生费用。
+- 页面和面板只使用本地文件，不申请供应商列表读取权限，不设账号输入框，不读取剪贴板。复制命令及打开独立 Grok 插件详情都需要用户主动点击。
+- 订阅授权由 Magpie 和厂商处理。插件不接收、保存或转发官方登录令牌，不改动默认模型、备用或路由设置。请勿将官方密码、验证码、Cookie 或官方 API Key 粘贴到宙斯。部分常见凭据格式会在本机被拦截，通用的 `sk-` 前缀无法判断签发方。
+- 宙斯密钥由 Magpie 在本机管理，默认位置是 `~/.config/magpie/plugin-auth.json`。请保护该文件，不要分享配置或带密钥的截图。宙斯插件只向 `https://zeusnorun.com/v1` 的指定接口发送所选宙斯密钥，不跟随重定向。模型请求仅保留必要协议头。选择宙斯或路由回退到宙斯时，请求内容可能包括消息、代码、附件及工具结果，真实调用可能扣费。
 
 ## English
 
-Install **magpie-zeus** from the Magpie Plugins page. Open **Zeus Accounts → 官方账号**. Choose a service, copy the command shown on the page, run it in your local terminal and complete sign-in on the vendor's site. No Zeus key is required. If your Zeus usage card is available, you can also confirm a sign-in button there to launch Magpie in a terminal. Check Providers for the result. Claude requires Claude Code. Gemini requires Code Assist Standard or Enterprise with your own Google Cloud project. Grok uses its own plugin and the Grok Build CLI. For DeepSeek, add the official API key under the DeepSeek provider preset.
+Open **Zeus · Add account** in the sidebar or **Add an official account** in the Zeus provider editor. Select a service for local instructions. Use **Providers → Add provider** for native sign-in. Select the ChatGPT subscription card for Plus, Pro or Business. Claude users should review Magpie’s account restriction warning before proceeding. Gemini CLI requires Code Assist Standard or Enterprise with a Google Cloud project. Grok uses a separate plugin. DeepSeek uses its own API preset.
 
-For the relay, sign in to **Zeus-API 宙斯** with a key from [Zeus](https://zeusnorun.com). Repeat for each key and run `magpie provider refresh zeus-api` after each change. With a local package, run `Accounts.cmd` on Windows or `sh accounts.sh` on macOS or Linux to select either kind of account.
-
-Choose `codex/`, `claude/`, `gemini/` or `copilot/` for the corresponding subscription, or `zeus-api/` for the relay. Configure fallbacks yourself. Zeus receives the selected relay key and request content, and charges may apply. Shared wallet balances should not be added together. Magpie handles official sign-in separately. The page can read provider IDs and names on request using `providers:list`. It cannot read credentials or confirm login status.
+Only enter keys issued by zeusnorun.com in Zeus. Magpie stores those keys locally. Zeus receives the selected relay key and request content for `zeus-api/` calls. Use the official model prefix and check your fallback and group settings to keep a conversation on one provider. The local guides do not request provider-list access or collect subscription credentials.

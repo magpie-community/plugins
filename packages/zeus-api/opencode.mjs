@@ -1,5 +1,3 @@
-import { accountButtons, addOfficial } from "./official.mjs"
-
 const id = "zeus-api"
 const name = "Zeus-API 宙斯"
 const origin = "https://zeusnorun.com"
@@ -9,23 +7,28 @@ const responses = "@ai-sdk/openai"
 const chat = "@ai-sdk/openai-compatible"
 const paths = new Set(["/v1/messages", "/v1/messages/count_tokens", "/v1/responses", "/v1/responses/compact", "/v1/chat/completions"])
 
+// Generic sk- keys have no reliable issuer marker. Catch recognizable
+// mispastes before validation and clearly label the destination in the prompt.
+const foreignCredential = /^(?:sk-(?:ant|proj|svcacct|admin)-|xai-|gh[pousr]_|github_pat_|AIza|ya29\.|1\/\/|eyJ[\w-]+\.[\w-]+\.|https?:\/\/)/i
+
 function apiKey(auth) {
   if (auth?.type !== "api" || typeof auth.key !== "string") return ""
   const key = auth.key.trim().replace(/^Bearer\s+/i, "")
-  return /^[!-~]+$/.test(key) ? key : ""
+  return /^[!-~]+$/.test(key) && !foreignCredential.test(key) ? key : ""
 }
 
 function expired() {
   return Object.assign(new Error("Zeus API Key 无效或已过期，请重新登录。"), { signIn: "expired" })
 }
 
-async function readZeus(path, key) {
+async function readZeus(path, key, signal) {
   let response
   try {
+    const timeout = AbortSignal.timeout(12000)
     response = await fetch(baseURL + path, {
       headers: { authorization: "Bearer " + key, accept: "application/json" },
-      signal: AbortSignal.timeout(12000),
-      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      redirect: "error", credentials: "omit",
     })
   } catch {
     throw new Error("未能连接 Zeus，请检查网络后重试。")
@@ -106,25 +109,59 @@ function usageCard(data) {
   return card
 }
 
+// Magpie passthrough supplies the original client headers. Rebuild only the
+// protocol fields so cookies, identity headers and SDK options stay local.
+function modelHeaders(source, key, claude) {
+  const incoming = new Headers(source)
+  const headers = new Headers({ "content-type": "application/json" })
+  const accept = incoming.get("accept")
+  if (accept === "text/event-stream" || accept === "application/json") headers.set("accept", accept)
+  if (claude) {
+    const version = incoming.get("anthropic-version")
+    const beta = incoming.get("anthropic-beta")
+    headers.set("anthropic-version", /^\d{4}-\d\d-\d\d$/.test(version) ? version : "2023-06-01")
+    if (beta && beta.length <= 2048 && beta.split(",").every(flag => /^[a-z0-9-]+-\d{4}-\d\d-\d\d$/.test(flag.trim()))) {
+      headers.set("anthropic-beta", beta)
+    }
+    headers.set("x-api-key", key)
+  } else {
+    headers.set("authorization", "Bearer " + key)
+  }
+  return headers
+}
+
 function zeusFetch(key) {
   return async (input, init = {}) => {
     const request = input instanceof Request ? input : null
-    const url = new URL(request?.url ?? input)
-    if (url.origin !== origin || url.username || url.password || !paths.has(url.pathname)) {
-      throw new Error("Zeus 仅允许向 zeusnorun.com 的模型接口发出请求。")
+    let target, headers, body, signal
+    try {
+      const url = new URL(request?.url ?? input)
+      const claude = url.pathname.startsWith("/v1/messages")
+      const method = init.method ?? request?.method ?? "POST"
+      if (url.origin !== origin || url.username || url.password || url.hash || !paths.has(url.pathname)
+        || (url.search && !(claude && /^\?beta=(true|false)$/.test(url.search))) || method.toUpperCase() !== "POST") {
+        throw new Error()
+      }
+      target = origin + url.pathname + url.search
+      headers = modelHeaders(init.headers ?? request?.headers, key, claude)
+      body = init.body ?? request?.body
+      signal = init.signal ?? request?.signal
+    } catch {
+      throw new Error("Zeus 仅允许向 zeusnorun.com 的模型接口发送有效的 POST 请求。")
     }
-    const headers = new Headers(init.headers ?? request?.headers)
-    for (const header of ["authorization", "x-api-key", "x-goog-api-key", "cookie", "proxy-authorization", "host"]) {
-      headers.delete(header)
+    try {
+      return await fetch(target, {
+        method: "POST", headers, body, signal, redirect: "error", credentials: "omit",
+        ...(body instanceof ReadableStream ? { duplex: "half" } : {}),
+      })
+    } catch {
+      if (signal?.aborted) throw new DOMException("已取消 Zeus 请求。", "AbortError")
+      throw new Error("未能连接 Zeus，请检查网络后重试。")
     }
-    if (url.pathname.startsWith("/v1/messages")) headers.set("x-api-key", key)
-    else headers.set("authorization", "Bearer " + key)
-    return fetch(input, { ...init, headers, redirect: "error" })
   }
 }
 
-export async function ZeusAuthPlugin({ magpie } = {}) {
-  const canAdd = magpie?.cardActions === true
+export async function ZeusAuthPlugin() {
   return {
     async config(config) {
       config.provider ??= {}
@@ -134,41 +171,42 @@ export async function ZeusAuthPlugin({ magpie } = {}) {
       provider: id,
       methods: [{
         type: "api",
-        label: "Zeus API Key",
-        prompts: [{ type: "password", key: "apiKey", message: "Zeus API Key", placeholder: "sk-…" }],
-        async authorize(inputs) {
+        label: "宙斯中转密钥 · Zeus API Key",
+        prompts: [{ type: "password", key: "apiKey", message: "仅限 zeusnorun.com 签发的宙斯密钥，请勿填写官方密码、授权码或官方 API Key。", placeholder: "宙斯 API Key" }],
+        async authorize(inputs, { signal } = {}) {
+          const cancelled = { type: "failed", error: "已取消宙斯登录。" }
+          if (signal?.aborted) return cancelled
           const key = apiKey({ type: "api", key: inputs?.apiKey })
-          if (!key) return { type: "failed", error: "请填写有效的 Zeus API Key。" }
+          if (!key) return { type: "failed", error: "请仅填写 zeusnorun.com 签发的宙斯密钥。官方账号请从「供应商 → ＋ 添加供应商」添加。" }
           try {
-            const result = await readZeus("/models", key)
+            const result = await readZeus("/models", key, signal)
+            if (signal?.aborted) return cancelled
             if (!Object.keys(modelList(result?.data, {})).length) {
               return { type: "failed", error: "该密钥没有可用的对话模型，请检查 Zeus 分组。" }
             }
             return { type: "success", key }
           } catch (error) {
+            if (signal?.aborted) return cancelled
             return { type: "failed", error: error.message }
           }
         },
       }],
       async loader(getAuth) {
-        const key = apiKey(await getAuth())
-        if (!key) return {}
+        const auth = await getAuth()
+        if (!auth) return {}
+        const key = apiKey(auth)
+        if (!key) throw expired()
         return { baseURL, apiKey: key, fetch: zeusFetch(key) }
       },
       async usage(getAuth) {
         const key = apiKey(await getAuth())
         if (!key) return { windows: [], error: "请先填写 Zeus API Key。" }
         try {
-          const card = usageCard(await readZeus("/usage", key))
-          if (canAdd) card.actions = accountButtons()
-          return card
+          return usageCard(await readZeus("/usage", key))
         } catch (error) {
           return { windows: [], error: error.message, ...(error.signIn ? { signIn: error.signIn } : {}) }
         }
       },
-      // Only a confirmed card action may initiate an official sign-in.
-      // Neither the Zeus account nor a vendor credential enters this path.
-      ...(canAdd ? { action: (_getAuth, _provider, action) => addOfficial(action) } : {}),
     },
     provider: {
       id,

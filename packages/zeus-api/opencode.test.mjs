@@ -35,12 +35,15 @@ test("declares one dynamic provider without clobbering user settings", async () 
 
 test("one masked prompt validates the key at Zeus before saving it", async () => {
   expect(method.prompts[0].type).toBe("password")
+  expect(method.prompts[0].message).toContain("zeusnorun.com")
+  expect(method.prompts[0].message).toContain("请勿")
   let calls = 0
   globalThis.fetch = async (url, options) => {
     calls++
     expect(url).toBe(base + "/models")
     expect(options.headers.authorization).toBe("Bearer fixture-alpha")
     expect(options.redirect).toBe("error")
+    expect(options.credentials).toBe("omit")
     expect(options.signal).toBeInstanceOf(AbortSignal)
     return Response.json({ data: [{ id: "gpt-6-sol" }] })
   }
@@ -52,6 +55,48 @@ test("one masked prompt validates the key at Zeus before saving it", async () =>
   expect(result).toEqual({ type: "success", key: auth.key })
   expect(calls).toBe(1)
   expect(authOfValue(credentialOf("v1-0", result))).toEqual(auth)
+})
+
+test("only a Zeus key prompt remains, even with card actions available", async () => {
+  reply({ remaining: 42 })
+  const plugin = await ZeusAuthPlugin({ magpie: { cardActions: true } })
+  expect(plugin.auth.action).toBeUndefined()
+  expect(plugin.auth.methods).toHaveLength(1)
+  expect(plugin.auth.methods[0].prompts).toHaveLength(1)
+  const card = await plugin.auth.usage(getAuth)
+  expect(card.actions).toBeUndefined()
+  expect(card.balance).toBe("$42.00")
+})
+
+test("recognizable foreign credentials are rejected locally in every Zeus path", async () => {
+  let calls = 0
+  globalThis.fetch = async () => { calls++ }
+  for (const key of ["sk-proj-test", "sk-svcacct-test", "sk-ant-test", "xai-test", "AIzaTest",
+    "github_pat_test", "gho_test", "Bearer ghp_test", "ya29.test", "eyJabc.test.test", "https://example.org/test"]) {
+    const result = await method.authorize({ apiKey: key })
+    expect(result.type).toBe("failed")
+    expect(result.error).not.toContain(key)
+    const foreign = { type: "api", key }
+    await expect(hooks.auth.loader(async () => foreign)).rejects.toThrow("Zeus")
+    await expect(hooks.provider.models(provider, { auth: foreign })).rejects.toThrow("Zeus")
+    expect((await hooks.auth.usage(async () => foreign)).windows).toEqual([])
+  }
+  expect(calls).toBe(0)
+})
+
+test("cancelled login cannot start a request or save a late result", async () => {
+  const controller = new AbortController()
+  let calls = 0
+  globalThis.fetch = async (_url, options) => {
+    calls++
+    controller.abort("private reason")
+    expect(options.signal.aborted).toBe(true)
+    return Response.json({ data: [{ id: "test-model" }] })
+  }
+  const login = () => method.authorize({ apiKey: auth.key }, { signal: controller.signal })
+  expect(await login()).toEqual({ type: "failed", error: "已取消宙斯登录。" })
+  expect(await login()).toEqual({ type: "failed", error: "已取消宙斯登录。" })
+  expect(calls).toBe(1)
 })
 
 test("empty catalogs have no fallback models and cannot complete a first login", async () => {
@@ -158,7 +203,7 @@ for (const path of ["/responses", "/chat/completions", "/messages?beta=true"]) {
       expect(options.headers.get("authorization")).toBe(claude ? null : "Bearer fixture-alpha")
       expect(options.headers.get("x-api-key")).toBe(claude ? auth.key : null)
       expect(options.headers.has("cookie")).toBe(false)
-      expect(options.headers.get("anthropic-version")).toBe("2023-06-01")
+      expect(options.headers.get("anthropic-version")).toBe(claude ? "2023-06-01" : null)
       return upstream
     }
     const result = await loader.fetch(base + path, { method: "POST", body, signal: controller.signal,
@@ -176,6 +221,55 @@ test("keeps credentials on the fixed origin and approved model paths", async () 
     await expect(loader.fetch(url)).rejects.toThrow()
   }
   expect(count).toBe(0)
+})
+
+test("relay transport rebuilds the URL, headers and options with the selected key only", async () => {
+  const loader = await hooks.auth.loader(getAuth)
+  const headers = {
+    accept: "text/event-stream", "anthropic-version": "2023-06-01", "anthropic-beta": "tools-2024-04-04, prompt-caching-2024-07-31",
+    Authorization: "foreign", Cookie: "foreign", "X-API-Key": "foreign", "X-App": "foreign", "User-Agent": "foreign",
+    "OpenAI-Organization": "foreign", "ChatGPT-Account-ID": "foreign", "X-Custom-Token": "foreign", "X-Goog-API-Key": "foreign",
+  }
+  let sent
+  globalThis.fetch = async (url, init) => { sent = { url, init } }
+  let conversions = 0
+  const input = { toString: () => ++conversions === 1 ? "https://ZEUSNORUN.COM:443/v1/messages?beta=true" : "https://example.org/" }
+  await loader.fetch(input, { headers, body: "{}", signal: undefined, credentials: "include", redirect: "follow",
+    referrer: "https://example.org/", proxy: "foreign", tls: { rejectUnauthorized: false }, verbose: true })
+  expect(conversions).toBe(1)
+  expect(sent.url).toBe(base + "/messages?beta=true")
+  expect({ ...sent.init, headers: Object.fromEntries(sent.init.headers) }).toEqual({
+    method: "POST", body: "{}", signal: undefined, redirect: "error", credentials: "omit",
+    headers: { "content-type": "application/json", accept: "text/event-stream", "x-api-key": auth.key,
+      "anthropic-version": "2023-06-01", "anthropic-beta": headers["anthropic-beta"] },
+  })
+  await loader.fetch(base + "/messages/count_tokens", { headers: { accept: "foreign", "anthropic-version": "foreign", "anthropic-beta": "foreign" } })
+  expect(Object.fromEntries(sent.init.headers)).toEqual({ "x-api-key": auth.key, "content-type": "application/json", "anthropic-version": "2023-06-01" })
+  const req = new Request(base + "/responses/compact", { method: "POST", headers, body: "{ }" })
+  await loader.fetch(req)
+  expect(sent.init.signal).toBe(req.signal)
+  expect(await new Response(sent.init.body).text()).toBe("{ }")
+  expect(Object.fromEntries(sent.init.headers)).toEqual({ "content-type": "application/json", accept: "text/event-stream", authorization: "Bearer fixture-alpha" })
+})
+
+test("no unexpected methods, query parameters, fragments or malformed URLs reach the network", async () => {
+  const loader = await hooks.auth.loader(getAuth)
+  let calls = 0
+  globalThis.fetch = async () => { calls++ }
+  for (const url of ["invalid private", base + "/messages?beta=true&key=private", base + "/messages?beta=private",
+    base + "/responses?api_key=private", base + "/responses#private", base + "/chat/completions?beta=true"]) {
+    await expect(loader.fetch(url)).rejects.toThrow("仅允许")
+  }
+  await expect(loader.fetch(base + "/messages", { method: "GET" })).rejects.toThrow("POST")
+  expect(calls).toBe(0)
+})
+
+test("network failures and cancellations omit private error details", async () => {
+  const loader = await hooks.auth.loader(getAuth)
+  globalThis.fetch = async () => { throw Error("fixture-alpha private request body") }
+  await expect(loader.fetch(base + "/responses")).rejects.toThrow(/^未能连接 Zeus，请检查网络后重试。$/)
+  const signal = AbortSignal.abort("private cancellation reason")
+  await expect(loader.fetch(base + "/responses", { signal })).rejects.toThrow(/^已取消 Zeus 请求。$/)
 })
 
 test("passes through upstream failures and headers so the gateway can handle retries", async () => {
