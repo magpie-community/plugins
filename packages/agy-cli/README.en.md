@@ -57,6 +57,11 @@ folded on every turn). Message-reducing folds mid tool turn, rebase resumes
 across a fold, and back-to-back folds on consecutive turns (e.g. a client with
 a lower custom threshold) also start a new session instead of looping, while
 in-place tool-result clearing (#2205) still keeps the live session (0.1.260).
+A fold also opens a new session when the session is past 65,536 tokens and
+the transcript the client kept is under half of it, whatever window the
+client has: Pi at a 400k window compacted to 28,702 tokens and the kept
+session read 198,994 from the cache on the next answer, where Gemini 4
+Hydrogen's half is 491,520 (0.1.265, plugins#2699).
 
 ## What it is
 

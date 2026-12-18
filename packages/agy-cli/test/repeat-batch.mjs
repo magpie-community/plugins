@@ -3735,7 +3735,7 @@ const NEON = "agy-cli/gemini-4-neon"
 const SHINNAMU_USAGE = { inputTokens: 11_554, cachedReadTokens: 435_089, outputTokens: 900, totalTokens: 11_554 + 435_089 + 900 }
 const SMALL_USAGE = { inputTokens: 2_100, cachedReadTokens: 38_000, outputTokens: 900, totalTokens: 2_100 + 38_000 + 900 }
 
-async function foldAfterWindow(usage, tail, label) {
+async function foldAfterWindow(usage, tail, label, { model = NEON, second = "second question" } = {}) {
   const stderr = captureStderr()
   let opened
   let last
@@ -3754,7 +3754,7 @@ async function foldAfterWindow(usage, tail, label) {
         return { stopReason: "end_turn", usage }
       }
       const meta = { user_id: `fold-full-${label}` }
-      const body = (messages) => baseBody({ model: NEON, metadata: meta, messages })
+      const body = (messages) => baseBody({ model, metadata: meta, messages })
       let messages = [{ role: "user", content: "TOOL read" }]
       let parsed = await readSse(await kit.request(body(messages)))
       const call = parsed.content.find((block) => block.type === "tool_use")
@@ -3763,7 +3763,7 @@ async function foldAfterWindow(usage, tail, label) {
       parsed = await readSse(await kit.request(body(messages)))
       assert.equal(parsed.stopReason, "end_turn")
       messages = [...messages, { role: "assistant", content: parsed.content.filter((block) => block.type === "text") },
-        { role: "user", content: "second question" }]
+        { role: "user", content: second }]
       parsed = await readSse(await kit.request(body(messages)))
       assert.equal(parsed.stopReason, "end_turn")
       // the window the client reads before it folds
@@ -3814,6 +3814,38 @@ test("a fold whose tail does not match is a new session at any window, not a ful
     assert.deepEqual(rows.map((row) => row.reason), ["no_live", "history"], label)
     assert.equal(rows[1].fold_full, undefined, label)
   }
+})
+
+// plugins#2699, xiangsam (agy-cli 0.1.263, Pi 1.10.0 at contextWindow
+// 400,000 on Gemini 4 Hydrogen): the session's answer before Pi compacted
+// was 5,056 new and 193,940 read from the cache (#74). Pi compacted 76
+// messages to 20, 28,702 tokens, and the session kept through the fold read
+// 198,994 from the cache on the next answer (#76): nothing was freed.
+// foldOverfull's half of Hydrogen's own window (491,520) is past anything a
+// 400k client reaches, so the rule that catches it can't rest on a window.
+const HYDROGEN = "agy-cli/gemini-4-hydrogen"
+const XIANGSAM_USAGE = { inputTokens: 5_056, cachedReadTokens: 193_940, outputTokens: 265, totalTokens: 5_056 + 193_940 + 265 }
+
+test("a client fold that leaves under half the live window starts a new session, on a 1M model too (plugins#2699)", async () => {
+  const { opened, last, rows } = await foldAfterWindow(XIANGSAM_USAGE, "matches", "xiangsam", { model: HYDROGEN })
+  assert.equal(opened, 2, "the fold went to a new session")
+  assert.deepEqual(rows.map((row) => row.reason), ["no_live", "history"])
+  assert.equal(rows[1].fold_full.window, 198_996)
+  assert.equal(rows[1].fold_full.limit, undefined, "not over half of Hydrogen's window")
+  assert.ok(rows[1].fold_full.transcript * 2 < 198_996, JSON.stringify(rows[1].fold_full))
+  assert.ok(last.includes("<conversation_history>"), "the new session gets the folded history")
+  assert.ok(last.includes("[Compressed conversation section]"), "with the client's summary")
+})
+
+test("a client fold that keeps half the live window or more keeps the session (plugins#1401, plugins#2699)", async () => {
+  // the tail the fold keeps holds 30,000 estimated tokens, 45,000 on the
+  // scale the session learned (1.5: a 70,000 window over a request
+  // estimated at about 30,000), of a 70,000 window
+  const usage = { inputTokens: 2_000, cachedReadTokens: 68_000, outputTokens: 400, totalTokens: 70_400 }
+  const second = "second question " + "word ".repeat(24_000)
+  const { opened, rows } = await foldAfterWindow(usage, "matches", "kept half", { model: HYDROGEN, second })
+  assert.equal(opened, 1, "the fold kept the session")
+  assert.deepEqual(rows.map((row) => row.reason), ["no_live"])
 })
 
 // plugins#2205, nohzafk (gemini-4-neon): one generation made two calls,

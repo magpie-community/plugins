@@ -160,6 +160,11 @@ const PING_INTERVAL_MS = 15_000
 // agy commits a model call to its conversation store just after the call ends.
 const STEP_USAGE_WAIT_MS = 1_000
 const STEP_USAGE_SAME_GEN_WAIT_MS = 75
+// The live window under which a client's fold keeps the session whatever the
+// fold left (foldShrunk): a session this small costs little to keep, and a
+// client with a window of 128k or more compacts above it (Pi at 128k, from
+// 111,616: its reserveTokens is 16,384).
+const FOLD_SHRUNK_FLOOR = 65_536
 const STEP_USAGE_POLL_MS = 25
 // agy reports an upstream failure as an ordinary message chunk followed by end_turn.
 // 1.5.8 words a connection that failed every retry, and a spent credit
@@ -4646,8 +4651,27 @@ class Proc {
       this.turnSeq - this.foldReusedAtTurn <= 1
   }
 
-  canReuseAcrossFold() {
-    return !this.foldOverfull() && !this.foldLooping()
+  // A client's fold that leaves its transcript (`messages`, with the
+  // session's instructions) under half the live window, on a session past
+  // FOLD_SHRUNK_FLOOR: the client compacted to free room the kept session
+  // would hand straight back, whatever window the client itself has. Pi at
+  // a 400k window compacted 76 messages to 28,702 tokens, and the session
+  // kept through the fold read 198,994 from the cache on the next answer
+  // (plugins#2699): foldOverfull's half of Gemini 4 Hydrogen's own window,
+  // 491,520, is past anything a 400k client can reach. The transcript is
+  // the estimate on the session's learned scale (inputTokenScale). null
+  // when the session is under the floor or the transcript is half or more.
+  foldShrunk(messages) {
+    const window = this.sessionWindow()
+    if (!Array.isArray(messages) || window < FOLD_SHRUNK_FLOOR) return null
+    const scale = Number.isFinite(this.inputTokenScale) ? Math.max(0.5, Math.min(1.5, this.inputTokenScale)) : 1
+    const transcript = tokenCount(estimateInputTokens({ system: this.instructions, messages }) * scale)
+    return transcript * 2 < window ? { window, transcript } : null
+  }
+
+  // `messages` is the folded history; without it only the window rules apply.
+  canReuseAcrossFold(messages) {
+    return !this.foldOverfull() && !this.foldLooping() && !this.foldShrunk(messages)
   }
 
   noteFoldReuse() {
@@ -6467,7 +6491,7 @@ function parkRebase(proc, turn, messages, history, opts, convKey) {
   // Do not rebase onto an overfull or looping session when the client folded
   // earlier history to free context (plugins#2490): resuming the same ACP
   // session keeps every folded turn in agy and repeats the compaction loop.
-  if (!proc.canReuseAcrossFold() && isClientFoldForRebase(proc, history, turn)) return null
+  if (isClientFoldForRebase(proc, history, turn) && !proc.canReuseAcrossFold(history)) return null
   // the rows may reach into the request's own last messages (the results
   // agy already took), never all of them: something must follow
   const rows = sessionPrefix(proc, turn, messages, messages.length - 1)
@@ -7749,8 +7773,9 @@ function historyMatchKind(proc, messages) {
   // already near the window, or folding on consecutive turns, goes on
   // reporting its old context and traps auto-compacting clients in a loop
   // (plugins#2490). That one starts over from the folded history instead.
-  const canReuse = typeof proc.canReuseAcrossFold === "function" ? proc.canReuseAcrossFold() : true
-  return compactedEarlierHistory(proc.expectedMessages, messages) && canReuse ? "fold" : null
+  if (!compactedEarlierHistory(proc.expectedMessages, messages)) return null
+  const canReuse = typeof proc.canReuseAcrossFold === "function" ? proc.canReuseAcrossFold(messages) : true
+  return canReuse ? "fold" : null
 }
 
 function pendingTurnBefore(proc, turn, history) {
@@ -7795,7 +7820,7 @@ function pendingTurnHistoryMatch(proc, turn, history) {
   const cut = cutEarlierHistoryKind(before.expectedBefore, before.actualBefore)
   if (cut === "cleared") return "cleared"
   if (cut === "cut" || compactedEarlierHistory(before.expectedBefore, before.actualBefore)) {
-    const canReuse = typeof proc.canReuseAcrossFold === "function" ? proc.canReuseAcrossFold() : true
+    const canReuse = typeof proc.canReuseAcrossFold === "function" ? proc.canReuseAcrossFold(history) : true
     return canReuse ? "fold" : null
   }
   return null
@@ -7818,10 +7843,12 @@ function isMatchedClientFold(proc, actual, turn = null) {
 }
 
 // The window and limit of a session `actual` folds that was too full to keep
-// through the fold (foldOverfull), for the log rows; null otherwise.
+// through the fold (foldOverfull), or its window and the folded transcript
+// when the fold left under half of it (foldShrunk), for the log rows; null
+// otherwise.
 function foldedOverfull(proc, actual, turn = null) {
   if (!isMatchedClientFold(proc, actual, turn)) return null
-  return proc.foldOverfull()
+  return proc.foldOverfull() || (typeof proc.foldShrunk === "function" ? proc.foldShrunk(actual) : null)
 }
 
 // Whether `actual` is a client fold or compaction that parkRebase must not
