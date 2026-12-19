@@ -1296,3 +1296,110 @@ describe("a 400 that says the content is too long", () => {
     expect(_internal.retryableRefusal(500, vendor)).toBeNull()
   })
 })
+
+describe("JSON import and JSON paste sign-in (yetone/magpie#10795)", () => {
+  test("auth.same matches accounts by userId/uid or identical session token", () => {
+    expect(plugin.auth.same({ access: "a", userId: "u1" }, { access: "b", uid: "u1" })).toBe(true)
+    expect(plugin.auth.same({ access: "same-tok" }, { access: "same-tok", accountId: "138****8000" })).toBe(true)
+    expect(plugin.auth.same({ access: "tok1", userId: "u1" }, { access: "tok1", userId: "u2" })).toBe(false)
+    expect(plugin.auth.same({ access: "tok1" }, { access: "tok2" })).toBe(false)
+  })
+
+  test("auth.import accepts Loomy desktop auth-session.json, dsh-connect-loomy bundles, and plugin-auth.json", async () => {
+    expect(typeof plugin.auth.import).toBe("function")
+    expect(plugin.auth.importFrom).toContain("auth-session.json")
+    expect(plugin.auth.importFroms.zh).toContain("dsh-connect-loomy")
+
+    const desktopJson = JSON.stringify({
+      session: fake.state.session,
+      userid: "u-desktop",
+      phone: "13800138000",
+      updatedAt: 1765000000000,
+    })
+    const res1 = await plugin.auth.import([desktopJson])
+    expect(res1).toHaveLength(1)
+    expect(res1[0]).toMatchObject({
+      type: "success",
+      access: fake.state.session,
+      accountId: "138****8000",
+      uid: "u-desktop",
+      userId: "u-desktop",
+      signedInAt: 1765000000000,
+      source: "import",
+    })
+
+    // dsh-connect-loomy / dsh-connect-desktop bundle with one valid and one expired account
+    const bundleJson = JSON.stringify({
+      bundle: {
+        version: 1,
+        accounts: [
+          { id: "a1", material: fake.state.session, phone: "13900139000", userId: "u-dsh", addedAt: 1765100000000, webSession: "ws-dsh" },
+          { id: "a2", material: "expired-session-token", label: "old-account", userId: "u-old" },
+        ],
+      },
+    })
+    const res2 = await plugin.auth.import([bundleJson])
+    expect(res2).toHaveLength(2)
+    expect(res2[0]).toMatchObject({
+      type: "success",
+      access: fake.state.session,
+      accountId: "139****9000",
+      uid: "u-dsh",
+      webSession: "ws-dsh",
+    })
+    expect(res2[1].type).toBe("failed")
+    expect(res2[1].accountId).toBe("old-account")
+    expect(res2[1].error).toContain("失效")
+
+    // plugin-auth.json map imports only loomy entries and ignores other providers
+    const pluginAuth = JSON.stringify({
+      loomy: { type: "oauth", access: fake.state.session, accountId: "138****8000", uid: "u-map", webSession: "ws-map" },
+      claude: { type: "oauth", access: "never-import-other-provider" },
+    })
+    const res3 = await plugin.auth.import([pluginAuth])
+    expect(res3).toHaveLength(1)
+    expect(res3[0]).toMatchObject({ type: "success", access: fake.state.session, uid: "u-map", webSession: "ws-map" })
+  })
+
+  test("auth.import rejects malformed or unrecognized JSON cleanly", async () => {
+    const bad = await plugin.auth.import(["{not valid json", JSON.stringify({ foo: "bar" })])
+    expect(bad).toHaveLength(2)
+    expect(bad[0].type).toBe("failed")
+    expect(bad[0].error).toContain("JSON 解析失败")
+    expect(bad[1].type).toBe("failed")
+    expect(bad[1].error).toContain("没有从 JSON 中识别出")
+  })
+
+  test("Paste token / JSON accepts a single-account JSON and directs multi-account JSON to file import", async () => {
+    const paste = plugin.auth.methods.find((m) => m.label.includes("Paste"))
+    const one = await (
+      await paste.authorize({
+        session: JSON.stringify({ session: fake.state.session, phone: "13800138000", userid: "u-json" }),
+        webSession: "ws-pasted",
+      })
+    ).callback()
+    expect(one).toMatchObject({
+      type: "success",
+      access: fake.state.session,
+      accountId: "138****8000",
+      uid: "u-json",
+      webSession: "ws-pasted",
+      source: "json",
+    })
+
+    // Re-signing in with the same session preserves existing webSession when blank
+    const kept = await (
+      await paste.authorize(
+        { session: fake.state.session, webSession: "" },
+        { account: { type: "oauth", access: fake.state.session, webSession: "ws-kept" } },
+      )
+    ).callback()
+    expect(kept.webSession).toBe("ws-kept")
+
+    const multi = await paste.authorize({
+      session: JSON.stringify({ accounts: [{ material: "tok1" }, { material: "tok2" }] }),
+    })
+    expect(multi.type).toBe("failed")
+    expect(multi.error).toContain("从文件导入账号")
+  })
+})

@@ -496,12 +496,13 @@ async function readReply(res) {
 // one request on the integration gateway with the session's double headers
 // (the model and points gateways prefer different header names; the client
 // sends both, and so does this)
-async function tokenRequest(method, path, session, body) {
+async function tokenRequest(method, path, session, body, signal) {
   if (!session?.trim()) throw new SignedOut("Loomy 账号缺少 session")
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT)
   const init = {
     method,
     headers: { token: session, Authorization: `Bearer ${session}` },
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT),
+    signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
   }
   if (body !== undefined) {
     init.headers["Content-Type"] = "application/json"
@@ -559,6 +560,122 @@ function normalizePhone(raw) {
   if (digits.length === 13 && digits.startsWith("86")) digits = digits.slice(2)
   if (/^1[3-9]\d{9}$/.test(digits)) return digits
   return null
+}
+
+function maskPhone(phone) {
+  return `${phone.slice(0, 3)}****${phone.slice(-4)}`
+}
+
+// ── JSON import & account matching (yetone/magpie#10795) ───────────────────
+
+function epochMs(v) {
+  if (typeof v === "number" && Number.isFinite(v) && v > 0) return v < 1e11 ? Math.round(v * 1000) : Math.round(v)
+  if (typeof v === "string" && v.trim()) {
+    const n = Number(v.trim())
+    if (Number.isFinite(n) && n > 0) return n < 1e11 ? Math.round(n * 1000) : Math.round(n)
+    const t = Date.parse(v.trim())
+    if (Number.isFinite(t) && t > 0) return t
+  }
+  return 0
+}
+
+function firstStr(obj, keys) {
+  for (const k of keys) {
+    const v = obj?.[k]
+    if (typeof v === "string" && v.trim()) return v.trim()
+  }
+  return ""
+}
+
+// parseLoomyEntry normalizes one JSON object (Loomy desktop auth-session.json,
+// dsh-connect-loomy / dsh-connect-desktop export record, magpie plugin-auth
+// record, or a custom account JSON), returning null when it carries no session.
+function parseLoomyEntry(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const session = firstStr(raw, ["session", "access", "material", "token", "access_token", "accessToken"])
+  if (!session) return null
+  const userId = firstStr(raw, ["userId", "userid", "uid"])
+  const phoneRaw = firstStr(raw, ["phone"])
+  const phone = phoneRaw ? normalizePhone(phoneRaw) : null
+  const label = firstStr(raw, ["accountId", "label", "name"])
+  const accountId = phone ? maskPhone(phone) : label || phoneRaw || pastedName(session)
+  const webRaw = firstStr(raw, ["webSession", "loomy_web_session", "web_session"])
+  const webSession = webRaw ? webSessionOf(webRaw) : ""
+  const signedInAt = epochMs(raw.signedInAt) || epochMs(raw.loginAt) || epochMs(raw.updatedAt) || epochMs(raw.addedAt)
+  const expires = epochMs(raw.expires) || (signedInAt ? signedInAt + SESSION_TTL : 0)
+  return { session, userId, accountId, webSession, signedInAt, expires }
+}
+
+// parseLoomyImportText accepts single account objects, arrays, {accounts:[…]},
+// {bundle:{accounts:[…]}} (dsh-connect-loomy / dsh-connect-desktop), or a
+// magpie plugin-auth.json map (taking only "loomy" and "loomy#…" entries).
+function parseLoomyImportText(text) {
+  const raw = String(text ?? "").trim()
+  if (!raw) return { error: "JSON 内容为空" }
+  let doc
+  try {
+    doc = JSON.parse(raw)
+  } catch (e) {
+    return { error: `JSON 解析失败：${e?.message ?? e}` }
+  }
+  const entries = []
+  const collect = (node) => {
+    if (!node || typeof node !== "object") return
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        const e = parseLoomyEntry(item)
+        if (e) entries.push(e)
+      }
+      return
+    }
+    if (node.bundle && typeof node.bundle === "object") {
+      collect(node.bundle)
+      return
+    }
+    if (Array.isArray(node.accounts)) {
+      collect(node.accounts)
+      return
+    }
+    const single = parseLoomyEntry(node)
+    if (single) {
+      entries.push(single)
+      return
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (k !== ID && !k.startsWith(`${ID}#`)) continue
+      const e = parseLoomyEntry(v)
+      if (e) entries.push(e)
+    }
+  }
+  collect(doc)
+  if (!entries.length) {
+    return {
+      error: "没有从 JSON 中识别出 Loomy 账号（支持 Loomy 桌面端 auth-session.json、dsh-connect-loomy 导出的账号 JSON、单个或数组形式的 {session/access/material/token}）",
+    }
+  }
+  return { entries }
+}
+
+const IMPORT_FROM = {
+  en: "Loomy desktop auth-session.json, dsh-connect-loomy exported JSON, or Loomy account JSON (object, array, or {accounts: [...]})",
+  froms: {
+    zh: "Loomy 桌面端 auth-session.json、dsh-connect-loomy 导出的账号 JSON，或自定义 Loomy 账号 JSON（单个对象、数组或 {accounts: [...]}）",
+    "zh-TW": "Loomy 桌面端 auth-session.json、dsh-connect-loomy 匯出的帳號 JSON，或自訂 Loomy 帳號 JSON（單一物件、陣列或 {accounts: [...]}）",
+  },
+}
+
+// sameAccount tells magpie's host when two Loomy records are the same account
+// (matched by userId/uid, or by identical gateway session token) so pasting or
+// re-importing a session updates the existing account in place instead of
+// creating a duplicate under pastedName.
+function sameAccount(a, b) {
+  if (!a || !b) return false
+  const uidA = String(a.userId || a.uid || "").trim()
+  const uidB = String(b.userId || b.uid || "").trim()
+  if (uidA && uidB) return uidA === uidB
+  const tokA = String(a.access || "").trim()
+  const tokB = String(b.access || "").trim()
+  return !!tokA && tokA === tokB
 }
 
 // ── chat body adaptation ───────────────────────────────────────────────────
@@ -956,31 +1073,58 @@ export async function LoomyAuthPlugin({ client } = {}) {
   })
   methods.push({
     type: "oauth",
-    label: "手动粘贴 session（Paste token）",
-    prompts: [{ type: "text", key: "session", message: "session（token 头的值，14 天有效）", validate: (v) => (v && v.trim() ? undefined : "必填") }, WEB_SESSION_PROMPT],
+    label: "手动粘贴 session 或 JSON（Paste token / JSON）",
+    prompts: [
+      {
+        type: "text",
+        key: "session",
+        message: "session（token 头的值，14 天有效）或单个账号 JSON（auth-session.json / dsh-connect-loomy）",
+        validate: (v) => (v && v.trim() ? undefined : "必填"),
+      },
+      WEB_SESSION_PROMPT,
+    ],
     // an oauth authorize() hands back {url, method, instructions, callback}
     // and the host finishes the sign-in by calling callback() — returning
     // the account directly leaves the host on a callback that doesn't exist
-    authorize: async (inputs) => {
-      const session = String(inputs?.session ?? "").trim()
-      if (!session) return { type: "failed", error: "session 必填" }
+    authorize: async (inputs, ctx) => {
+      const raw = String(inputs?.session ?? "").trim()
+      if (!raw) return { type: "failed", error: "session 必填" }
       const web = webSessionInput(inputs)
       if (web.error) return { type: "failed", error: web.error }
+      let parsed = null
+      if (raw.startsWith("{") || raw.startsWith("[")) {
+        const got = parseLoomyImportText(raw)
+        if (got.error) return { type: "failed", error: got.error }
+        if (got.entries.length > 1) {
+          return {
+            type: "failed",
+            error: `这段 JSON 包含 ${got.entries.length} 个账号，请使用「从文件导入账号…」一次批量导入`,
+          }
+        }
+        parsed = got.entries[0]
+      }
+      const session = parsed ? parsed.session : raw
+      const was = ctx?.account
+      const keepWeb = !web.session && !parsed?.webSession && was?.webSession && sameAccount(was, { access: session, userId: parsed?.userId }) ? was.webSession : ""
+      const webSession = web.session || parsed?.webSession || keepWeb
       return {
         url: "",
-        instructions: "已取到粘贴的 session，确认即完成登录。",
+        instructions: parsed ? `已解析账号 JSON（${parsed.accountId}），确认即完成登录。` : "已取到粘贴的 session，确认即完成登录。",
         method: "auto",
         // each pasted session its own name: magpie's host keeps one account
         // per name, so one name for every paste put a second pasted account
-        // over the first, and signing one in again dropped another
+        // over the first, and signing one in again dropped another; auth.same
+        // matches an existing account by userId or identical session token
         callback: async () => ({
           type: "success",
           refresh: "",
           access: session,
-          expires: 0,
-          accountId: pastedName(session),
-          source: "manual",
-          ...(web.session ? { webSession: web.session } : {}),
+          expires: parsed?.expires || 0,
+          ...(parsed?.signedInAt ? { signedInAt: parsed.signedInAt } : {}),
+          accountId: parsed ? parsed.accountId : pastedName(session),
+          ...(parsed?.userId ? { uid: parsed.userId, userId: parsed.userId } : {}),
+          source: parsed ? "json" : "manual",
+          ...(webSession ? { webSession } : {}),
         }),
       }
     },
@@ -1345,6 +1489,53 @@ export async function LoomyAuthPlugin({ client } = {}) {
           ...(typeof day.resetsAt === "string" && day.resetsAt ? { until: day.resetsAt } : {}),
         }
       },
+      same: sameAccount,
+      importFrom: IMPORT_FROM.en,
+      importFroms: IMPORT_FROM.froms,
+      async import(texts, { signal } = {}) {
+        const files = Array.isArray(texts) ? texts : [texts]
+        const results = []
+        const seenSessions = new Set()
+        for (const text of files) {
+          const parsed = parseLoomyImportText(text)
+          if (parsed.error) {
+            results.push({ type: "failed", error: parsed.error })
+            continue
+          }
+          for (const entry of parsed.entries) {
+            if (seenSessions.has(entry.session)) continue
+            seenSessions.add(entry.session)
+            try {
+              const payload = await tokenRequest("GET", "/api/v1/models", entry.session, undefined, signal)
+              const code = codeOf(payload)
+              if (AUTH_CODES.has(code)) {
+                results.push({ type: "failed", accountId: entry.accountId, error: `Loomy 登录态已失效（${messageOf(payload) || `code=${code}`}）` })
+                continue
+              }
+              if (code && code !== OK) {
+                results.push({ type: "failed", accountId: entry.accountId, error: `Loomy 校验失败（${messageOf(payload) || `code=${code}`}）` })
+                continue
+              }
+            } catch (e) {
+              if (signal?.aborted) throw e
+              results.push({ type: "failed", accountId: entry.accountId, error: String(e?.message ?? e) })
+              continue
+            }
+            results.push({
+              type: "success",
+              refresh: "",
+              access: entry.session,
+              expires: entry.expires,
+              ...(entry.signedInAt ? { signedInAt: entry.signedInAt } : {}),
+              accountId: entry.accountId,
+              ...(entry.userId ? { uid: entry.userId, userId: entry.userId } : {}),
+              source: "import",
+              ...(entry.webSession ? { webSession: entry.webSession } : {}),
+            })
+          }
+        }
+        return results
+      },
       methods,
     },
     async config(config) {
@@ -1435,4 +1626,6 @@ export const _internal = {
   asOpenAIVideo,
   publicHttps,
   tokenRequest,
+  parseLoomyImportText,
+  sameAccount,
 }
