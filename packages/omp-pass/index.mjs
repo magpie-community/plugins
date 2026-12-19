@@ -499,6 +499,26 @@ export function usageOf(body, user = "") {
   return out
 }
 
+// held is a fresh usage card with each window Cloud read as unused and
+// undated, while the account's last card had it used and still running,
+// put back as that last card had it (plugins#2778): a window doesn't reset
+// before its own resetsAt, and right after the 5-hour window rolls over
+// Cloud answers the weekly one as 0% with no reset until the next request.
+// Spending a banked reset (fewer left), another plan, or the window's time
+// passing takes the new reading as it is.
+export function held(out, last, now) {
+  if (!last || last.plan !== out.plan || (out.resets?.count ?? 0) < (last.resets?.count ?? 0)) return out
+  let changed = false
+  const windows = out.windows.map((w) => {
+    if (w.used !== 0 || w.resetsAt || w.display) return w
+    const was = last.windows.find((x) => x.name === w.name && !x.display)
+    if (!was || !(was.used > 0) || !(was.resetsAt > now)) return w
+    changed = true
+    return { ...w, used: was.used, resetsAt: was.resetsAt }
+  })
+  return changed ? { ...out, windows } : out
+}
+
 // ---- the plugin --------------------------------------------------------------
 
 // OmpPassAuthPlugin is the plugin as OpenCode and magpie call it: the
@@ -513,8 +533,11 @@ export async function OmpPassAuthPlugin(input = {}, options = {}) {
 export async function createPlugin({ client } = {}, deps = {}) {
   const auth = createAuth(client, deps)
   const request = deps.request ?? ((...a) => fetch(...a))
+  const now = deps.now ?? (() => Date.now())
   // the last /v1/usage answer per credential, for If-None-Match
   const etags = new Map()
+  // the last usage card per account, which held() reads a window back from
+  const cards = new Map()
 
   async function signedFetch(getAuth, input, init) {
     const req = new Request(input, init)
@@ -598,6 +621,10 @@ export async function createPlugin({ client } = {}, deps = {}) {
     try { body = await r.json() } catch { return { error: `${NAME}: usage unreadable.`, windows: [], ...signIn } }
     let out
     try { out = usageOf(body, text(a.email) || (a.type === "oauth" ? text(a.accountId) : "")) } catch (e) { return { error: e.message, windows: [], ...signIn } }
+    // keyed by the account, not the token, which renewal changes
+    const who = sha(a.type === "oauth" ? text(a.accountId) || text(a.email) || bearerOf(a) : bearerOf(a))
+    out = held(out, cards.get(who), now())
+    cards.set(who, out)
     const etag = r.headers.get("etag")
     if (etag) etags.set(k, { etag, usage: out })
     else etags.delete(k)

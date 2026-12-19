@@ -312,3 +312,44 @@ test("the package's entry points export the plugin only", async () => {
   expect(Object.keys(oc)).toEqual(["OmpPassAuthPlugin"])
   expect(typeof oc.OmpPassAuthPlugin).toBe("function")
 })
+
+// plugins#2778: right after the 5-hour window rolls over, Cloud answered
+// the weekly window as 0% with no reset until the next request, while it
+// still had 49% used and six days to go
+test("a window Cloud reads as unused before its own reset keeps its last reading", async () => {
+  const weekEnds = NOW + 6 * 86400e3
+  const before = { ...USAGE, resets: { available: 2, credits: [] }, windows: {
+    rolling5h: { usedFraction: 0.3, resetsAt: NOW - 60e3, state: "ok" },
+    weekly7d: { usedFraction: 0.49, resetsAt: weekEnds, state: "ok" } } }
+  const rolled = { ...before, windows: { rolling5h: { usedFraction: 0, state: "ok" }, weekly7d: { usedFraction: 0, state: "ok" } } }
+  const answers = [before, rolled, rolled]
+  const { p, s } = await plugin(oauth(), (r) => (r.url.endsWith("/oauth/token")
+    ? json({ access_token: "acc-2", refresh_token: "ref-2", expires_in: 3600 }) : json(answers.shift())))
+  await p.auth.usage(s.get, {})
+  const u = await p.auth.usage(s.get, {})
+  // the 5-hour window's time passed: it reset; the weekly one's didn't
+  expect(u.windows).toEqual([
+    { name: "5 Hour", used: 0, span: 18000 },
+    { name: "Weekly", used: 49, span: 604800, resetsAt: weekEnds },
+  ])
+  // held again on the next poll, and not by the token: a renewed one is the same account
+  const again = await p.auth.usage(async () => oauth({ access: "acc-9" }), {})
+  expect(again.windows[1]).toEqual({ name: "Weekly", used: 49, span: 604800, resetsAt: weekEnds })
+})
+
+test("a spent reset, another plan or a passed reset time takes Cloud's 0% as it is", () => {
+  const last = { plan: "OMP Pass Pro", resets: { count: 2, each: [] }, windows: [{ name: "Weekly", used: 49, span: 604800, resetsAt: NOW + 3600e3 }] }
+  const zero = { plan: "OMP Pass Pro", resets: { count: 2, each: [] }, windows: [{ name: "Weekly", used: 0, span: 604800 }] }
+  expect(mod.held(zero, last, NOW).windows[0].used).toBe(49)
+  expect(mod.held({ ...zero, resets: { count: 1, each: [] } }, last, NOW)).toEqual({ ...zero, resets: { count: 1, each: [] } })
+  const { resets, ...noResets } = zero
+  expect(mod.held(noResets, last, NOW)).toEqual(noResets)
+  expect(mod.held({ ...zero, plan: "OMP Pass" }, last, NOW).windows[0].used).toBe(0)
+  expect(mod.held(zero, last, NOW + 3600e3)).toEqual(zero)
+  // a reading with a reset time, or above 0, is Cloud's own
+  const dated = { ...zero, windows: [{ name: "Weekly", used: 0, span: 604800, resetsAt: NOW + 7 * 86400e3 }] }
+  expect(mod.held(dated, last, NOW)).toEqual(dated)
+  const some = { ...zero, windows: [{ name: "Weekly", used: 3, span: 604800 }] }
+  expect(mod.held(some, last, NOW)).toEqual(some)
+  expect(mod.held(zero, undefined, NOW)).toEqual(zero)
+})
