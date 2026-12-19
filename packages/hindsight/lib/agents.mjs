@@ -10,7 +10,12 @@ const KNOWN = {
   opencode: ["OpenCode", ".config/opencode"], pi: ["Pi", ".pi"],
   gemini: ["Gemini CLI", ".gemini"], agy: ["Antigravity CLI", ".antigravity"],
   cursor: ["Cursor", ".cursor"], copilot: ["GitHub Copilot", ".copilot"],
-  codebuddy: ["CodeBuddy", ".codebuddy"], goose: ["Goose", ".config/goose"]
+  codebuddy: ["CodeBuddy", ".codebuddy"], goose: ["Goose", ".config/goose"],
+  mimocode: ["MiMoCode", ".config/mimocode"], workbuddy: ["WorkBuddy", ".workbuddy"],
+  tianshu: ["TianShu", "AppData/Local/.rivet"], qoder: ["Qoder", ".qoder"],
+  "qoder-cn": ["Qoder CN", ".qoder-cn"], zcode: ["ZCode", ".zcode"],
+  kimi: ["Kimi", ".kimi"], openclaw: ["OpenClaw", ".openclaw"],
+  openmausbot: ["OpenMausBot", ".openmausbot"]
 };
 const empty = Object.freeze({ agents: [], native: {} });
 const unknown = { recall: "unknown", capture: "unknown", evidence: "unknown" };

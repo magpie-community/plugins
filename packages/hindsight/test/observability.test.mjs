@@ -176,3 +176,24 @@ test("pending retain is marked completed only after polling the operation", { sk
   assert.equal(summary.rows.find(row => row.code === "completed").n, 1);
   assert.doesNotMatch(JSON.stringify(summary), /private|59cbb852/);
 });
+
+test("inventory labels additional gateway agents from KNOWN", async () => {
+  const home = await mkdtemp(join(tmpdir(), "magpie-hindsight-known-agents-"));
+  const configDir = join(home, ".config", "magpie");
+  await mkdir(configDir, { recursive: true });
+  const expected = {
+    mimocode: "MiMoCode", workbuddy: "WorkBuddy", tianshu: "TianShu",
+    qoder: "Qoder", "qoder-cn": "Qoder CN", zcode: "ZCode",
+    kimi: "Kimi", openclaw: "OpenClaw", openmausbot: "OpenMausBot"
+  };
+  await writeFile(join(configDir, "applied.json"), JSON.stringify(
+    Object.fromEntries(Object.keys(expected).map(id => [id, {}]))
+  ));
+  const data = await discoverAgents({ home, configDir, env: {} });
+  for (const [id, label] of Object.entries(expected)) {
+    const row = data.agents.find(agent => agent.id === id);
+    assert.ok(row, `missing agent ${id}`);
+    assert.equal(row.name, label);
+    assert.equal(row.connected, true);
+  }
+});
