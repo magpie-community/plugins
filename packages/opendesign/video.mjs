@@ -1,9 +1,23 @@
 import { randomUUID } from "node:crypto"
+let dnsLookup
+let netModule
+let httpsRequest
+try {
+  const [dns, netImport, https] = await Promise.all([import("node:dns/promises"), import("node:net"), import("node:https")])
+  dnsLookup = dns.lookup
+  netModule = netImport
+  httpsRequest = https.request
+} catch {}
+
 
 const ORIGIN = "https://amr-link.open-design.ai"
 const MEDIA = `${ORIGIN}/api/v1/media`
 const CHAT = `${ORIGIN}/v1`
 const MAX_UPLOAD = 50 * 1024 * 1024
+const MAX_VIDEO_ITEM = 8_000_000
+const MAX_VIDEO_TOTAL = 16_000_000
+const REFERENCE_VIDEO_MODEL = "doubao-seedance-2-6-261215"
+const isIP = (value) => netModule?.isIP?.(value) ?? 0
 const MAX_IMAGES = 5
 const IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/webp"])
 const ROLES = new Set(["first_frame", "last_frame", "reference"])
@@ -15,6 +29,7 @@ const MAX_REDIRECTS = 5
 const NOT_AN_IMAGE = "reference image must be a data: URL, an uploaded file or an asset_id"
 
 export const VIDEO_MODELS = Object.freeze({
+  [REFERENCE_VIDEO_MODEL]: { name: "Seedance 2.6", min: 4, max: 30, resolutions: ["720p", "1080p", "4K"], ratios: ["adaptive", "16:9", "4:3", "1:1", "3:4", "9:16", "21:9"], images: 1, referenceVideos: true },
   "doubao-seedance-2-5-260628": { name: "Seedance 2.5", min: 4, max: 30, seconds: 5, resolutions: ["480p", "720p", "1080p"], ratios: ["adaptive", "16:9", "4:3", "1:1", "3:4", "9:16", "21:9"], images: 1 },
   "doubao-seedance-2-5-flash-261115": { name: "Seedance 2.5 Flash", min: 4, max: 30, seconds: 5, resolutions: ["480p", "720p"], ratios: ["adaptive", "16:9", "4:3", "1:1", "3:4", "9:16", "21:9"], images: 1 },
   "doubao-seedance-2-0-260128": { name: "Seedance 2.0", min: 4, max: 30, seconds: 5, resolutions: ["480p", "720p", "1080p", "4k"], ratios: ["16:9", "9:16", "1:1"], images: 1 },
@@ -89,7 +104,7 @@ export function videoConfigModels() {
     reasoning: false,
     limit: { context: 0, output: 0 },
     cost: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
-    modalities: { input: ["text", "image"], output: ["video"] },
+    modalities: { input: spec.referenceVideos ? ["text", "image", "video"] : ["text", "image"], output: ["video"] },
     variants: {},
   }]))
 }
@@ -109,7 +124,7 @@ function videoServed(id, name) {
       reasoning: false,
       attachment: true,
       toolcall: false,
-      input: { text: true, image: true, audio: false, video: false, pdf: false },
+      input: { text: true, image: true, audio: false, video: id === REFERENCE_VIDEO_MODEL, pdf: false },
       output: { text: false, image: false, audio: false, video: true, pdf: false },
       interleaved: false,
     },
@@ -229,6 +244,96 @@ function dataImage(url) {
   return imageBytes(bytes, found[1])
 }
 
+
+function videoBytes(bytes, declared) {
+  const value = Buffer.from(bytes ?? [])
+  if (!value.length) throw fail(400, "reference video must contain at least 1 byte")
+  if (value.length > MAX_VIDEO_ITEM) throw fail(400, `reference video must be no larger than ${MAX_VIDEO_ITEM} bytes`)
+  const mime = String(declared ?? "").split(";")[0].trim() || "application/octet-stream"
+  return { bytes: value, mime }
+}
+
+function dataVideo(url) {
+  const found = /^data:([^,]*),(.*)$/is.exec(url)
+  if (!found) throw fail(400, "reference video data: URL is malformed")
+  let bytes
+  try {
+    if (/;base64(?:;|$)/i.test(found[1])) {
+      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(found[2]) || found[2].replace(/=/g, "").length % 4 === 1) throw new Error("invalid base64")
+      bytes = Buffer.from(found[2], "base64")
+    } else bytes = Buffer.from(decodeURIComponent(found[2]))
+  } catch { throw fail(400, "reference video data: URL is malformed") }
+  return videoBytes(bytes, found[1])
+}
+
+function videoReferenceOf(value) {
+  if (Buffer.isBuffer(value?.bytes) || value?.bytes instanceof Uint8Array) return { bytes: Buffer.from(value.bytes), mime: value.mime }
+  if (typeof value === "string") return { source: value.trim() }
+  const item = record(value)
+  const nested = item.video_url ?? item.videoUrl ?? item.media ?? item.input
+  const source = item.asset_id ?? item.assetId ?? item.url ?? (typeof nested === "string" ? nested : nested?.url) ?? item.data ?? item.base64
+  if (typeof source === "string") return { source: source.trim(), mime: item.mime ?? item.mime_type ?? nested?.mime }
+  throw fail(400, "reference video must be a data: URL, an HTTPS URL, an uploaded file or an asset_id")
+}
+
+function videoSources(body) {
+  if (body.videos === undefined) return []
+  if (!Array.isArray(body.videos) || !body.videos.length || body.videos.length > 10) throw fail(400, "videos must contain between 1 and 10 items")
+  return body.videos.map(videoReferenceOf)
+}
+
+function addressAllowed(address) {
+  const family = isIP(address)
+  if (family === 4) {
+    const p = address.split(".").map(Number)
+    return !(p[0] === 0 || p[0] === 10 || p[0] === 127 || p[0] >= 224 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && (p[1] === 168 || (p[1] === 0 && p[2] <= 2) || (p[1] === 88 && p[2] === 99) || p[1] === 18)) || (p[0] === 198 && p[1] >= 18 && p[1] <= 19) || (p[0] === 203 && p[1] === 0 && p[2] === 113))
+  }
+  if (family !== 6) return false
+  const normalized = address.toLowerCase()
+  if (normalized === "::" || normalized === "::1" || normalized.startsWith("ff") || normalized.startsWith("fe8") || normalized.startsWith("fe9") || normalized.startsWith("fea") || normalized.startsWith("feb") || normalized.startsWith("fc") || normalized.startsWith("fd") || normalized.startsWith("2001:db8") || normalized.startsWith("2001:10") || normalized.startsWith("2001:2") || normalized.startsWith("2001:20") || normalized.startsWith("3fff:")) return false
+  if (normalized.startsWith("::ffff:")) return addressAllowed(normalized.slice(7))
+  return true
+}
+
+async function fetchPinnedVideo(url, { lookup = dnsLookup, timeout = 15_000 } = {}) {
+  let parsed
+  try { parsed = new URL(url) } catch { throw fail(400, "reference video URL is malformed") }
+  if (parsed.protocol !== "https:") throw fail(400, "reference video URLs must use HTTPS")
+  if (typeof lookup !== "function" || typeof httpsRequest !== "function") throw fail(400, "reference video URLs are unavailable in this runtime")
+  let resolved
+  try { resolved = await lookup(parsed.hostname, { all: true }) } catch (error) { throw fail(400, `reference video URL DNS lookup failed: ${error.message}`) }
+  const addresses = (Array.isArray(resolved) ? resolved : [resolved]).map((entry) => typeof entry === "string" ? { address: entry, family: isIP(entry) } : entry).filter((entry) => entry?.address)
+  const checked = addresses.find((entry) => addressAllowed(entry.address))
+  if (!checked || addresses.some((entry) => !addressAllowed(entry.address))) throw fail(400, "reference video URL resolves to a disallowed address")
+  return await new Promise((resolve, reject) => {
+    let settled = false
+    const failOnce = (error) => { if (!settled) { settled = true; reject(error) } }
+    const req = httpsRequest({ hostname: parsed.hostname, port: 443, path: `${parsed.pathname}${parsed.search}`, method: "GET", servername: parsed.hostname, lookup: (_host, _opts, callback) => callback(null, checked.address, checked.family), timeout }, (res) => {
+      if (res.statusCode < 200 || res.statusCode >= 300) { res.resume(); return failOnce(fail(400, `reference video URL returned HTTP ${res.statusCode}`)) }
+      const chunks = []
+      let total = 0
+      res.on("data", (chunk) => {
+        total += chunk.length
+        if (total > MAX_VIDEO_ITEM) { res.destroy(); failOnce(fail(400, `reference video must be no larger than ${MAX_VIDEO_ITEM} bytes`)); return }
+        chunks.push(chunk)
+      })
+      res.on("end", () => { if (!settled) { settled = true; resolve(videoBytes(Buffer.concat(chunks), res.headers["content-type"])) } })
+      res.on("error", failOnce)
+    })
+    req.on("timeout", () => { req.destroy(); failOnce(fail(400, "reference video URL timed out")) })
+    req.on("error", failOnce)
+    req.end()
+  })
+}
+
+async function resolveVideo(source) {
+  if (source.bytes) return videoBytes(source.bytes, source.mime)
+  if (/^data:/i.test(source.source)) return dataVideo(source.source)
+  if (/^https:\/\//i.test(source.source)) return fetchPinnedVideo(source.source)
+  if (/^[a-z][a-z0-9+.-]*:/i.test(source.source) || /[\\/\s]/.test(source.source) || !source.source || /^\.+$/.test(source.source)) throw fail(400, "reference video must be a data: URL, an HTTPS URL, an uploaded file or an asset_id")
+  return { asset: source.source }
+}
+
 function referenceOf(value, role) {
   if (Buffer.isBuffer(value?.bytes)) return { bytes: value.bytes, mime: value.mime, role }
   if (typeof value === "string") return { source: value.trim(), role }
@@ -282,17 +387,22 @@ async function assetOf(ref, send) {
   return uploadBytes(ref.bytes, ref.mime, send)
 }
 
-async function uploadBytes(bytes, mime, send) {
-  const created = await send("POST", "/uploads", { body: { mime_type: mime, size_bytes: bytes.length }, label: "reference image upload" })
-  if (!created.ok) throw await upstreamError(created, "reference image upload")
+async function videoAssetOf(video, send) {
+  if (video.asset) return video.asset
+  return uploadBytes(video.bytes, video.mime, send, "reference video")
+}
+
+async function uploadBytes(bytes, mime, send, kind = "reference image") {
+  const created = await send("POST", "/uploads", { body: { mime_type: mime, size_bytes: bytes.length }, label: `${kind} upload` })
+  if (!created.ok) throw await upstreamError(created, `${kind} upload`)
   const body = await responseJSON(created)
   const id = text(body?.asset_id ?? body?.assetId ?? body?.id ?? body?.data?.asset_id)
   const target = text(body?.upload_url ?? body?.uploadUrl ?? body?.data?.upload_url)
   if (!id || !/^https:\/\//i.test(target)) throw fail(502, "Open Design upload returned no HTTPS upload_url and asset_id")
-  const put = await send("PUT", target, { body: bytes, contentType: mime, label: "reference image bytes upload", accept: "*/*" })
-  if (!put.ok) throw fail(502, `Open Design reference image bytes upload: HTTP ${put.status}`)
-  const committed = await send("POST", `/uploads/${encodeURIComponent(id)}/commit`, { body: {}, label: "reference image commit" })
-  if (!committed.ok) throw await upstreamError(committed, "reference image commit")
+  const put = await send("PUT", target, { body: bytes, contentType: mime, label: `${kind} bytes upload`, accept: "*/*" })
+  if (!put.ok) throw fail(502, `Open Design ${kind} bytes upload: HTTP ${put.status}`)
+  const committed = await send("POST", `/uploads/${encodeURIComponent(id)}/commit`, { body: {}, label: `${kind} commit` })
+  if (!committed.ok) throw await upstreamError(committed, `${kind} commit`)
   return id
 }
 
@@ -303,7 +413,7 @@ async function formInput(form) {
   for (const [name, value] of form.entries()) {
     const field = name.replace(/\[\]$/, "")
     const item = typeof value === "string" ? value : { bytes: Buffer.from(await value.arrayBuffer()), mime: value.type }
-    if (field === "reference_images" || field === "images") (out[field] ??= []).push(item)
+    if (field === "reference_images" || field === "images" || field === "videos") (out[field] ??= []).push(item)
     else out[field] ??= item
   }
   return out
@@ -492,8 +602,20 @@ function planVideo(body) {
   if (!model) throw fail(400, "model is required")
   const prompt = text(body.prompt)
   if (!prompt) throw fail(400, "prompt is required")
-  const spec = VIDEO_MODELS[model]
+  const hasReferenceVideos = model === REFERENCE_VIDEO_MODEL && body.videos !== undefined
+  const sources = hasReferenceVideos ? videoSources(body) : []
+  const videos = sources.map((source) => /^data:/i.test(source.source ?? "") ? dataVideo(source.source) : source.bytes ? videoBytes(source.bytes, source.mime) : source)
+  const totalBytes = videos.reduce((total, video) => total + (video.bytes?.length ?? 0), 0)
+  if (totalBytes > MAX_VIDEO_TOTAL) throw fail(400, `reference videos must total no more than ${MAX_VIDEO_TOTAL} bytes`)
+  const spec = model === REFERENCE_VIDEO_MODEL ? (hasReferenceVideos ? VIDEO_MODELS[model] : undefined) : VIDEO_MODELS[model]
   const payload = { model, prompt }
+  if (videos.length === 1 && !/@Video 1(?![0-9])/.test(prompt)) payload.prompt = `${prompt} @Video 1`
+  if (videos.length > 1 && !/@Video (?:[1-9]|10)(?![0-9])/.test(prompt)) throw fail(400, "prompt must reference the input videos with @Video N")
+  if (hasReferenceVideos && given(body.omni_reference_task_type)) {
+    const taskType = text(body.omni_reference_task_type).toLowerCase()
+    if (!["auto", "reference", "edit", "extend"].includes(taskType)) throw fail(400, "omni_reference_task_type must be auto, reference, edit or extend")
+    payload.omni_reference_task_type = taskType
+  } else if (hasReferenceVideos) payload.omni_reference_task_type = "reference"
   const seconds = duration(body, model, spec)
   if (seconds !== undefined) payload.duration = seconds
   const sized = sizeOf(body.size)
@@ -511,11 +633,23 @@ function planVideo(body) {
   const refs = allReferences(body)
   for (const ref of refs) checkRole(ref)
   checkCounts(model, spec, refs)
-  return { model, payload, references: refs.map(checkSource) }
+  return { model, payload, references: refs.map(checkSource), videos }
 }
 
 async function createVideo(body, send, idempotencyKey, options) {
-  const { model, payload, references } = planVideo(body)
+  const { model, payload, references, videos } = planVideo(body)
+  if (videos.length) {
+    const resolved = []
+    let total = 0
+    for (const source of videos) {
+      const video = await resolveVideo(source)
+      if (video.bytes) total += video.bytes.length
+      if (total > MAX_VIDEO_TOTAL) throw fail(400, `reference videos must total no more than ${MAX_VIDEO_TOTAL} bytes`)
+      resolved.push(video)
+    }
+    payload.videos = []
+    for (const video of resolved) payload.videos.push({ asset_id: await videoAssetOf(video, send) })
+  }
   if (references.length) {
     payload.images = []
     for (const ref of references) payload.images.push({ asset_id: await assetOf(ref, send), role: ref.role })
@@ -587,4 +721,4 @@ export async function handleVideoFetch(url, { method = "GET", body, headers, sig
   }
 }
 
-export const _videoInternal = { allReferences, dataImage, decodeId, duration, encodeId, nearestRatio, planVideo, sizeOf, statusOf, transport }
+export const _videoInternal = { addressAllowed, allReferences, dataImage, dataVideo, decodeId, duration, encodeId, fetchPinnedVideo, nearestRatio, planVideo, sizeOf, statusOf, videoBytes, transport }

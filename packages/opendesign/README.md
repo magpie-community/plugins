@@ -188,6 +188,14 @@ later without maintaining local state.
 The account's key goes to `amr-link.open-design.ai` only: the presigned
 upload URL and a download redirected to storage never receive it.
 
+### Seedance 2.6 reference videos
+
+`doubao-seedance-2-6-261215` accepts a JSON `videos` array with one to ten data URLs, HTTPS URLs, or already committed asset IDs. Data and remote bytes are uploaded in order through `POST /uploads`, the presigned PUT, and `/commit`, then the task uses `videos: [{"asset_id":"…"}]`. Existing `input_reference`, `last_frame`, and `reference_images` fields remain valid alongside videos.
+
+A missing `@Video 1` marker is appended for one video. Requests with multiple videos need a valid `@Video N` marker, where `N` is 1 through 10. `omni_reference_task_type` accepts `auto`, `reference`, `edit`, or `extend` and defaults to `reference` when videos are present. Declared video MIME types are passed through without a local allowlist.
+
+Decoded video bytes are capped at 8,000,000 per item and 16,000,000 in total. Direct HTTPS URLs use DNS resolution and a pinned TLS connection, reject private or reserved addresses and redirects, omit the Open Design bearer, and enforce the per-item cap while streaming. Inline video values require Magpie redaction to be disabled because they are carried in `Extra`.
+
 ### Image generation and edits
 
 The nine image models are native magpie image models, not chat models. They
