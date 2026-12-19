@@ -23,7 +23,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [cline](packages/cline) | Cline (cline.bot): usage-billed models, ClinePass's and Cline's free ones, with Cline's device sign-in or an API key | `cline` |
 | [colab](packages/colab) | Open-weight models on your own Google Colab runtime via official google-colab-cli: isolated ADC profiles, a localhost-only OpenAI-compatible /v1 tunnel, prebuilt llama-cpp-python wheels from abetlen's index and preset GGUFs from Hugging Face | `colab` |
 | [codearts](packages/codearts) | Huawei Cloud CodeArts (码道) coding plans (Trial, personal and enterprise credits), with Huawei Cloud OAuth sign-in (unofficial) | `codearts` |
-| [comate](packages/comate) | Baidu Comate (文心快码, comate.baidu.com), with device sign-in, local Comate license reuse or pasted License/Cookie: live models with multipliers, session reuse, XML/MCP tool calls, images and points card (unofficial) | `comate` |
+| [comate](packages/comate) | Baidu Comate (文心快码, comate.baidu.com), with device sign-in, local Comate license reuse or pasted License/Cookie: live models with multipliers, session reuse, XML/MCP tool calls, images and points card (unofficial), by [DaBinBinah](https://github.com/DaBinBinah) | `comate` |
 | [commandcode](packages/commandcode) | Command Code plans (Pro, GOAT, Max, Ultra, Go, Teams Pro) | `commandcode-plan` |
 | [copilot](packages/copilot) | GitHub Copilot on GitHub.com or GitHub Enterprise, with premium request or credit quotas | `github-copilot` |
 | [cursor](packages/cursor) | Cursor subscriptions (Pro, Pro+, Ultra, Teams), on the API cursor-agent talks to | `cursor` |
@@ -61,7 +61,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [qwen-token-plan-cookie](packages/qwen-token-plan-cookie) | Qwen Token Plan (Cookie): read-only usage from a user-pasted console Cookie instead of the built-in CLI device authorization, beside API-key text models on Chat and Anthropic Messages; it does not take over the built-in provider or select models | `qwen-token-plan-cookie` |
 | [raccoon](packages/raccoon) | SenseTime Raccoon (商汤小浣熊, xiaohuanxiong.com): account credits and daily check-in, with browser sign-in or Raccoon desktop's sign-in | `raccoon` |
 | [river](packages/river) | River (river.ai) pay-as-you-go inference, with your API key: per-account models, documented reasoning efforts and live prices | `river` |
-| [sakana](packages/sakana) | Sakana AI (Fugu Max and Namazu) via its private chat website, with streaming and reasoning (unofficial; account risk is yours) | `sakana` |
+| [sakana](packages/sakana) | Sakana AI (Fugu Max and Namazu) via its private chat website, with streaming and reasoning (unofficial; account risk is yours), by [DaBinBinah](https://github.com/DaBinBinah) | `sakana` |
 | [sap-aicore](packages/sap-aicore) | SAP AI Core deployments for account-scoped GPT Responses and Claude Messages models | `sap-aicore` |
 | [sensenova](packages/sensenova) | SenseNova (商汤日日新) Token Plan: browser or password sign-in gives the credit pools, windows and grants, and the plan's models — the browser sign-in reuses or creates a Token Plan API key for you | `sensenova-token-plan` |
 | [stepcode](packages/stepcode) | StepCode's StepFun account: the desktop's own login on this machine or a browser sign-in on the Chinese or international site, live Step Plan models, the 5-hour and 7-day windows, monthly credits, and the pay-as-you-go balance (unofficial) | `stepcode` |
