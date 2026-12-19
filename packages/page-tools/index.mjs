@@ -28,6 +28,7 @@ const plugin = {
             port,
             configDir,
             magpieLocalUrl: stringOption("magpieLocalUrl"),
+            publicUrl: stringOption("publicUrl"),
           }),
         )
         .then((service) => {
