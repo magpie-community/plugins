@@ -6250,7 +6250,13 @@ const makePlugin = (site) => async ({ client }) => {
                 // long as the record may settle
                 const bill = (usage) => turnBilling(a, site, sent.session_id, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body })
                 const out = await openai(req, cut ? continued(got, sent.max_tokens || 0, cut, more, req.model) : got, () => ac.abort(), site, sent.max_tokens || 0, cut, bill)
-                out.headers.set("X-Magpie-Sign-In", signIn)
+                // a working reply proves the sign-in (even when the refresh
+                // fell back to the token already held and signIn is "kept",
+                // plugins#2749); a non-200 keeps what openai already said
+                // (e.g. "expired" on a mid-stream 1001)
+                if (!out.headers.has("X-Magpie-Sign-In")) {
+                  out.headers.set("X-Magpie-Sign-In", out.ok ? "renewed" : signIn)
+                }
                 return out
                 }
               }

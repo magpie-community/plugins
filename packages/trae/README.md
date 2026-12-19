@@ -780,9 +780,12 @@ an empty answer.
 A read with no error was made with the token requests send, so it says the
 sign-in works (`signIn: "renewed"`): a "sign in again" mark magpie set
 before, from a request's 401, goes (0.2.79; before, the account stayed
-signed out in magpie while its usage read fine). A failed read leaves the
-mark as it is, and so does an enterprise read where one of the console's
-other pages, or the credits page, turned the token away.
+signed out in magpie while its usage read fine). A working chat reply on
+Trae's own endpoint says `X-Magpie-Sign-In: renewed` as well (0.2.80,
+plugins#2749); a failed reply, or a direct enterprise-model endpoint using
+its own key, leaves the mark as it is. A failed read leaves the mark as it
+is, and so does an enterprise read where one of the console's other pages,
+or the credits page, turned the token away.
 
 ## Daily check-in
 

@@ -319,7 +319,7 @@ test("a stream: text, reasoning, a tool block split across events, a native call
   const res = await ask({ model: "glm-5", stream: true, tools: TOOLS, messages: [{ role: "user", content: "hi" }] })
   expect(res.status).toBe(200)
   expect(res.headers.get("content-type")).toBe("text/event-stream")
-  expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
+  expect(res.headers.get("X-Magpie-Sign-In")).toBe("renewed")
   const c = await chunks(res)
   const deltas = c.filter((x) => x !== "[DONE]" && x.choices?.length).map((x) => x.choices[0].delta)
   expect(deltas.map((d) => d.content ?? "").join("")).toBe("Let me look. ")
@@ -330,6 +330,42 @@ test("a stream: text, reasoning, a tool block split across events, a native call
   expect(c.at(-3).choices[0].finish_reason).toBe("tool_calls")
   expect(c.at(-2).usage).toEqual({ prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, magpie_cache_unknown: true })
   expect(c.at(-1)).toBe("[DONE]")
+})
+
+// A working chat reply on Trae's endpoint proves the account JWT works, so
+// it says X-Magpie-Sign-In: renewed even when the token did not just refresh
+// (plugins#2749). A non-streaming mid-stream error keeps expired (1001) or
+// kept (other failures) instead of saying renewed or overwriting expired.
+test("a working chat reply says renewed, while a mid-stream error keeps its sign-in state (#2749)", async () => {
+  f = fakeTrae()
+  f.route("POST /api/agent/v3/llm_utils_chat", () => sse([
+    ["output", { response: "ok" }],
+    ["done", { finish_reason: "stop" }],
+  ]))
+  const streamed = await ask({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] })
+  expect(streamed.status).toBe(200)
+  expect(streamed.headers.get("X-Magpie-Sign-In")).toBe("renewed")
+
+  const whole = await ask({ model: "glm-5", stream: false, messages: [{ role: "user", content: "hi" }] })
+  expect(whole.status).toBe(200)
+  expect(whole.headers.get("X-Magpie-Sign-In")).toBe("renewed")
+
+  // non-streaming mid-stream 1001 arrives after an initial output event
+  f.route("POST /api/agent/v3/llm_utils_chat", () => sse([
+    ["output", { response: "partial" }],
+    ["error", { code: 1001, message: "not login" }],
+  ]))
+  const lapsed = await ask({ model: "glm-5", stream: false, messages: [{ role: "user", content: "hi" }] })
+  expect(lapsed.status).toBe(401)
+  expect(lapsed.headers.get("X-Magpie-Sign-In")).toBe("expired")
+
+  f.route("POST /api/agent/v3/llm_utils_chat", () => sse([
+    ["output", { response: "partial" }],
+    ["error", { code: 5000, message: "backend hiccup" }],
+  ]))
+  const failed = await ask({ model: "glm-5", stream: false, messages: [{ role: "user", content: "hi" }] })
+  expect(failed.status).toBe(502)
+  expect(failed.headers.get("X-Magpie-Sign-In")).toBe("kept")
 })
 
 test("a native call streamed over several events goes on whole (#799)", async () => {
