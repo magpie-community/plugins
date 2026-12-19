@@ -87,6 +87,35 @@ export function peek(now = Date.now()) {
 // them, no prompt, reply or command is written
 let options = { text: false }
 
+// Image-backed avatars are read from their own local source, never from Bot state.
+// Cache by path + mtime + size; a failed read leaves the ordinary colour fallback.
+const avatarImageCache = new Map()
+function avatarMapWithImages(map) {
+  const out = {}
+  for (const [title, entry] of Object.entries(map)) {
+    const imgPath = typeof entry?.imgPath === "string" ? entry.imgPath : ""
+    if (!imgPath) { out[title] = entry; continue }
+    try {
+      const info = statSync(imgPath)
+      if (!info.isFile()) { out[title] = entry; continue }
+      const cached = avatarImageCache.get(imgPath)
+      if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+        out[title] = { ...entry, img: cached.img }
+        continue
+      }
+      const bytes = readFileSync(imgPath)
+      if (bytes.length > 120 * 1024 || bytes.length < 24 || bytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") {
+        out[title] = entry
+        continue
+      }
+      const img = "data:image/png;base64," + bytes.toString("base64")
+      avatarImageCache.set(imgPath, { mtimeMs: info.mtimeMs, size: info.size, img })
+      out[title] = { ...entry, img }
+    } catch { out[title] = entry }
+  }
+  return out
+}
+
 function track(opts) {
   const o = { text: opts?.text !== false, remote: opts?.remote === true }
   if (tracker && tracker.options.text === o.text && tracker.options.remote === o.remote) return tracker
@@ -142,7 +171,7 @@ export function snapshot(now = Date.now()) {
     }
   }
   const avatar = options.avatarEnabled === true && options.avatarMap && typeof options.avatarMap === "object" && !Array.isArray(options.avatarMap)
-    ? { enabled: true, map: options.avatarMap } : null
+    ? { enabled: true, map: avatarMapWithImages(options.avatarMap) } : null
   return { v: 2, written: now, text, dropped: tracked ? tracked.dropped : 0, sessions, avatar }
 }
 

@@ -108,7 +108,8 @@
     if (sig === lastLegend) return
     lastLegend = sig
     $("brandLegend").replaceChildren(...ids.map((id) => {
-      const b = M.brand(id)
+      const source = state.list.find((a) => a.agent === id)
+      const b = source?.brand ?? M.brand(id, source?.title)
       const e = el("span", "lg")
       e.append(I.mark(b, 18), document.createTextNode(b.name))
       return e
@@ -789,7 +790,9 @@
     const agents = Object.values(data.byAgent).sort((a, b) => b.turns - a.turns || b.tokens - a.tokens)
     for (const a of agents) {
       const row = el("div", "today-row")
-      row.append(I.mark(M.brand(a.agent), 16), el("span", "trn", a.name), el("span", "n", `${a.turns} ${w.turnsL} · ${M.fmtTokens(a.tokens)}`))
+      const source = state.list.find((x) => x.agent === a.agent)
+      const b = source?.brand ?? M.brand(a.agent, source?.title)
+      row.append(I.mark(b, 16), el("span", "trn", a.name), el("span", "n", `${a.turns} ${w.turnsL} · ${M.fmtTokens(a.tokens)}`))
       kids.push(row)
     }
     if (data.projects.length) {
@@ -828,7 +831,8 @@
     allRow.append(allBox, el("span", "afn", t().allAgents))
     kids.push(allRow)
     for (const id of ids) {
-      const b = M.brand(id)
+      const source = state.all.find((a) => a.agent === id)
+      const b = source?.brand ?? M.brand(id, source?.title)
       const row = el("label", "af")
       const cbox = document.createElement("input")
       cbox.type = "checkbox"

@@ -8,7 +8,26 @@
     const s = document.createElement("span")
     s.className = "mark"
     s.style.width = s.style.height = size + "px"
-    if (brand.dsLook) { s.classList.add("letter"); s.style.background = brand.dsLook.color || brand.color; if (brand.dsLook.clip) s.style.clipPath = brand.dsLook.clip; return s }
+    if (brand.dsLook) {
+      const look = brand.dsLook
+      if (look.img || look.svg) {
+        s.style.overflow = "visible"
+        s.style.borderRadius = "0"
+        const img = document.createElement("img")
+        img.src = look.img || "data:image/svg+xml," + encodeURIComponent(look.svg.split("#010203").join(look.color || brand.color))
+        img.alt = ""
+        img.width = img.height = size
+        img.decoding = "async"
+        img.draggable = false
+        img.onerror = () => { img.remove(); letter(s, brand, size) }
+        s.append(img)
+      } else {
+        s.classList.add("letter")
+        s.style.background = look.color || brand.color
+        if (look.clip) s.style.clipPath = look.clip
+      }
+      return s
+    }
     if (brand.icon) {
       const img = document.createElement("img")
       img.src = "icons/" + brand.icon
