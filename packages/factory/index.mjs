@@ -82,6 +82,14 @@ const E4 = ["low", "medium", "high", "xhigh"]
 // Gpt63AstraFast flags and not in its EU region, as 6.2 Astra. Left out:
 // Amazon Ergo 1.0, Responses on Amazon Bedrock (x-api-provider
 // bedrock_openai), an upstream the plugin has never sent a request to.
+// Since droid 1.35.0 the registry is compiled in as bytecode only, so it is
+// read by running scripts/droid-models.mjs in droid's own process; droid
+// 1.38.0's (testdata/droid-1.38.0-models.json) adds Gemini Helium, Inkling
+// 2 Small, Mistral 5 Flash, Mistral 5 Nano and GLM-5.4, each behind a
+// feature flag of Factory's, and all but Inkling 2 Small not in its US
+// region. scripts/droid-diff.mjs holds this table to such a dump
+// (droid-diff.test.mjs), and keeps the picker's models left out with why
+// (LEFT_OUT).
 const MODELS = [
   ["claude-fable-5.1", "Fable 5.1", ANTHROPIC, "anthropic", 867000, 128000, E5, true, 4],
   ["claude-fable-5", "Fable 5", ANTHROPIC, "anthropic", 867000, 128000, E5, true, 4],
@@ -151,6 +159,13 @@ const MODELS = [
   ["muse-spark-open", "Muse Spark Open", CHAT, "baseten", 1040000, 131072, E5, true, 0.5],
   // droid 1.32.4's, after the rest for the same reason
   ["gpt-6.3-astra", "GPT-6.3 Astra", RESPONSES, "openai", 1050000, 128000, E5, true, 3.2],
+  // droid 1.38.0's (testdata/droid-1.38.0-models.json), after the rest for
+  // the same reason, in droid's picker order
+  ["gemini-helium", "Gemini Helium", GEMINI, "google", 1048576, 65536, ["minimal", "low", "medium", "high", "xhigh"], true, 0.6],
+  ["inkling-2-small", "Inkling 2 Small", CHAT, "fireworks", 1040000, 32768, ["minimal", "low", "medium", "high", "xhigh", "max"], true, 0.12],
+  ["mistral-5-flash", "Mistral 5 Flash", CHAT, "mistral", 524288, 64000, ["low", "high", "max"], true, 0.084],
+  ["mistral-5-nano", "Mistral 5 Nano", CHAT, "mistral", 524288, 64000, ["low", "high", "max"], true, 0.042],
+  ["glm-5.4", "GLM-5.4", CHAT, "baseten", 1040000, 131072, ["low", "high", "max"], true, 0.56],
   // The Fast Mode models come last: magpie shows a provider with no models
   // picked only the first 24 of its list, and placed beside their base
   // models in 0.1.27 they pushed GPT-5.3-Codex, Grok 4.7, Grok 4.6, GLM-5.3
@@ -913,7 +928,8 @@ const GEMINI_ORDER = ["model", "contents", "systemInstruction", "tools", "genera
 // 1.7.1 (testdata/droid-0.241.1-gemini.txt, droid-1.7.1-carbon.txt), and
 // went out with a client's until droid's own table was read beside this one
 // (testdata/droid-1.38.0-models.json, scripts/droid-diff.mjs).
-const NO_SAMPLING = new Set(["gemini-4-neon", "gemini-4-argon", "gemini-4-carbon"])
+// Gemini Helium (droid 1.38.0) is asked so too.
+const NO_SAMPLING = new Set(["gemini-4-neon", "gemini-4-argon", "gemini-4-carbon", "gemini-helium"])
 function geminiBody(model, body) {
   const text = bodyText(body)
   if (text == null) return body

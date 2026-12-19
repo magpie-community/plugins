@@ -13,7 +13,7 @@
 //     equals)
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
-import { _internal } from "./index.mjs"
+import { FactoryAuthPlugin, _internal } from "./index.mjs"
 import { diff, LEFT_OUT, report, wireOf } from "./scripts/droid-diff.mjs"
 import { entry, pickerIds } from "./scripts/droid-models.mjs"
 
@@ -21,19 +21,83 @@ const dump = (v) => JSON.parse(readFileSync(new URL(`./testdata/droid-${v}-model
 const D1380 = dump("1.38.0")
 const D1340 = dump("1.34.0")
 
+const NEW_1380 = ["gemini-helium", "inkling-2-small", "mistral-5-flash", "mistral-5-nano", "glm-5.4"]
+
+async function models() {
+  const hooks = await FactoryAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const cfg = { provider: {} }
+  await hooks.config(cfg)
+  return cfg.provider.factory.models
+}
+
 // the check's time: droid 1.38.0 was LATEST on 2026-12-20
 const AT = { now: Date.parse("2026-12-20T12:00:00Z") }
 
 const lines = (found) => found.map((f) => `${f.id} ${f.kind}: ${f.text}`)
 
 test("the model table is droid 1.38.0's", () => {
-  expect(lines(diff(D1380, _internal, AT))).toEqual([
+  expect(diff(D1380, _internal, AT)).toEqual([])
+})
+
+test("an older droid's dump is told apart: 1.34.0 has none of 1.38.0's new models", () => {
+  expect(lines(diff(D1340, _internal, AT))).toEqual(NEW_1380.map((id) => `${id} gone: offered, and not in droid's picker`))
+})
+
+test("the table before droid 1.38.0's models reports each of them", () => {
+  const before = _internal.MODELS.filter((r) => !NEW_1380.includes(r.id))
+  expect(lines(diff(D1380, { ..._internal, MODELS: before }, AT))).toEqual([
     "gemini-helium new: new in droid's picker: Gemini Helium",
     "inkling-2-small new: new in droid's picker: Inkling 2 Small",
     "mistral-5-flash new: new in droid's picker: Mistral 5 Flash",
     "mistral-5-nano new: new in droid's picker: Mistral 5 Nano",
     "glm-5.4 new: new in droid's picker: GLM-5.4",
   ])
+})
+
+test("droid 1.38.0's new models are offered as droid has them", async () => {
+  const got = await models()
+  const hooks = await FactoryAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const listed = await hooks.provider.models({ id: "factory" }, {})
+  const npm = { chat: "@ai-sdk/openai-compatible", gemini: "@ai-sdk/google" }
+  for (const id of NEW_1380) {
+    const e = D1380.models[id]
+    const row = _internal.MODELS.find((r) => r.id === id)
+    // each behind a feature flag of Factory's
+    expect(e.featureFlag).toBeString()
+    expect(e.unreleased).toBeUndefined()
+    expect(e.optIn).toBeUndefined()
+    for (const m of [got[id], listed[id]]) {
+      expect(m.name).toBe(e.name)
+      expect(m.rate).toBe(e.rate)
+      expect(m.provider?.npm ?? m.api?.npm).toBe(npm[wireOf(e)])
+      expect(Object.keys(m.variants)).toEqual(e.efforts.filter((x) => x !== "off"))
+      expect(m.limit.output).toBe(e.output)
+    }
+    expect(got[id].attachment).toBe(e.images)
+    expect(row.upstream).toBe(e.apiProviders[0])
+    // Droid Core's windows count the core pool
+    expect(_internal.CORE.includes(id)).toBe(e.billingPool === "core")
+  }
+  // limits as their line's: Inkling's and GLM-5.3's input and output
+  // together, Mistral Large 4's input, Gemini 4 Neon's together
+  const limit = (id) => got[id].limit.context
+  expect(limit("inkling-2-small")).toBe(limit("inkling"))
+  expect(limit("glm-5.4")).toBe(limit("glm-5.3"))
+  expect(limit("mistral-5-flash")).toBe(limit("mistral-large-4"))
+  expect(limit("mistral-5-nano")).toBe(limit("mistral-large-4"))
+  expect(limit("gemini-helium")).toBe(limit("gemini-4-neon"))
+  // Gemini Helium is asked each effort as droid asks it, with no sampling
+  // parameters
+  expect(got["gemini-helium"].variants.xhigh).toEqual({ thinkingConfig: { includeThoughts: true, thinkingLevel: "xhigh" } })
+  expect(got["gemini-helium"].variants.minimal).toEqual({ thinkingConfig: { includeThoughts: true, thinkingLevel: "minimal" } })
+  expect(_internal.NO_SAMPLING.has("gemini-helium")).toBe(true)
+  // after the non-Fast models, in droid's picker order, so magpie's first 24
+  // stay as they were (#119); the Fast Mode models still come last
+  const ids = Object.keys(got)
+  expect(ids.slice(ids.indexOf("gpt-6.3-astra") + 1, ids.indexOf("gpt-6.3-astra") + 6)).toEqual(NEW_1380)
+  expect(NEW_1380).toEqual(D1380.picker.filter((id) => NEW_1380.includes(id)))
+  expect(ids.at(-1)).toBe("gpt-6.3-astra-fast")
+  expect(ids.slice(0, 24)).not.toContain("gemini-helium")
 })
 
 test("a model droid changes is reported, field by field", () => {
@@ -98,7 +162,8 @@ test("the wire is read from droid's provider fields", () => {
 })
 
 test("the report names each difference and carries droid's entries", () => {
-  const found = diff(D1380, _internal, AT)
+  const before = _internal.MODELS.filter((r) => !NEW_1380.includes(r.id))
+  const found = diff(D1380, { ..._internal, MODELS: before }, AT)
   expect(found.length).toBe(5)
   const text = report(found, "1.38.0")
   expect(text).toStartWith("droid 1.38.0's /model picker differs")
