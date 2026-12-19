@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join, dirname, isAbsolute } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -84,9 +84,44 @@ export async function inspectWeb() {
   };
 }
 
-async function installWeb() {
+function cleanError(error) {
+  const raw = [error?.stderr, error?.stdout, error?.message].filter(Boolean).join("\n")
+    .replace(/\x1b\[[0-9;]*m/g, "")
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => line && !/^WARNING:\s+Ignoring invalid distribution/i.test(line));
+  const preferred = raw.find(line => /(?:error|exception|failed|locked|permission|timeout|requires|winerror)/i.test(line)) || raw.at(-1) || "";
+  return preferred.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 260);
+}
+
+function isLockError(text) {
+  return /(?:WinError\s+(?:5|32)|EBUSY|being used by another process|Access is denied|PermissionError)/i.test(text || "");
+}
+
+function emitProgress(onProgress, step, total, label, detail = "") {
+  onProgress?.({ step, total, label, detail });
+}
+
+export async function latestVersions(fetcher = fetch) {
+  const pick = async (url, select) => {
+    try {
+      const response = await fetcher(url, { signal: AbortSignal.timeout(6000), headers: { accept: "application/json" } });
+      if (!response.ok) return "";
+      const value = select(await response.json());
+      return typeof value === "string" && /^\d+(\.\d+)+([.-][a-z0-9]+)*$/i.test(value) ? value : "";
+    } catch { return ""; }
+  };
+  const [api, web] = await Promise.all([
+    pick("https://pypi.org/pypi/hindsight-api/json", data => data?.info?.version),
+    pick("https://registry.npmjs.org/@vectorize-io/hindsight-control-plane/latest", data => data?.version)
+  ]);
+  return { api, web };
+}
+
+async function installWeb(onProgress) {
   const npm = join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
   const staging = join(directory, "pending-" + Date.now());
+  emitProgress(onProgress, 5, 5, "安装 Web 控制台", "正在从 npm 下载 @vectorize-io/hindsight-control-plane@latest…");
   await run(process.execPath, [npm, "install", "--prefix", staging,
     "--no-audit", "--no-fund", "--ignore-scripts", "--registry=https://registry.npmjs.org", packageName + "@latest"],
     { windowsHide: true, timeout: 180000 });
@@ -148,18 +183,39 @@ export async function apiInstallation() {
   const root = await serverDirectory();
   if (!root) return;
   const python = join(root, ".venv", "Scripts", "python.exe");
-  const packages = await files(join(root, ".venv", "Lib", "site-packages"));
+  const sitePackages = join(root, ".venv", "Lib", "site-packages");
+  const packages = await files(sitePackages);
   const version = packages.map(n => /^hindsight_api-([\d.]+)\.dist-info$/i.exec(n)?.[1]).find(Boolean);
-  if (version && existsSync(python)) return { python, version };
+  const broken = packages.filter(n => /^~indsight/i.test(n));
+  if (version && existsSync(python)) return { root, python, sitePackages, version, broken };
 }
 
-export async function upgradeApi(python, execute = run, dryRun = false) {
+export async function checkApiLock(root) {
+  const executables = ["hindsight-api.exe", "hindsight-api-slim.exe"]
+    .map(name => join(root, ".venv", "Scripts", name))
+    .filter(existsSync);
+  for (const exe of executables) {
+    let handle;
+    try {
+      handle = await open(exe, "r+");
+    } catch (error) {
+      if (["EBUSY", "EPERM", "EACCES"].includes(error?.code)) return exe;
+    } finally {
+      await handle?.close().catch(() => {});
+    }
+  }
+  return "";
+}
+
+export async function upgradeApi(python, execute = run, dryRun = false, onProgress) {
   const pip = (...args) => execute(python, ["-I", "-X", "utf8", "-m", "pip", "--isolated", "--disable-pip-version-check",
     "--no-input", ...args], { windowsHide: true, timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
   const args = ["install", "--upgrade", "--only-binary=:all:", "--index-url", "https://pypi.org/simple"];
+  emitProgress(onProgress, 2, 5, "查询 PyPI 更新计划", "正在解析 hindsight-api 依赖，通常需要 20–90 秒…");
   const { stdout } = await pip(...args, "--quiet", "--dry-run", "--report", "-", "hindsight-api");
   const changes = JSON.parse(stdout).install;
   if (!changes.length) return { changed: false };
+  emitProgress(onProgress, 3, 5, "校验依赖安全性", "检测到 " + changes.length + " 个变更包，正在核对是否仅含纯 Python 依赖…");
   const normalize = name => name.toLowerCase().replace(/[-_.]+/g, "-");
   const installed = new Set(JSON.parse((await pip("list", "--format=json")).stdout).map(p => normalize(p.name)));
   // Only add new pure Python dependencies. Don't replace the machine's GPU
@@ -171,25 +227,45 @@ export async function upgradeApi(python, execute = run, dryRun = false) {
       (!installed.has(name) && /-none-any\.whl$/i.test(download_info?.url));
   });
   if (!safe)
-    return { error: "dependency-change" };
+    return { error: "dependency-change", detail: changes.map(c => c.metadata.name + "==" + c.metadata.version).join(", ").slice(0, 220) };
   const pins = changes.map(({ metadata: p }) => p.name + "==" + p.version);
   if (dryRun) return { changed: false, pins };
+  emitProgress(onProgress, 4, 5, "安装 API 并校验环境", pins.join(" · "));
   await pip(...args, "--no-deps", ...pins);
   await pip("check");
-  return { changed: true };
+  return { changed: true, pins };
 }
 
-async function update() {
+async function update(onProgress) {
+  emitProgress(onProgress, 1, 5, "检查本机环境与文件锁", "正在核对 Hindsight_Server 虚拟环境是否可写…");
   const api = await apiInstallation();
   if (!api) return { error: "api-missing" };
-  const result = await upgradeApi(api.python).catch(() => ({ error: "api-update" }));
+  if (api.broken.length) {
+    return { error: "api-corrupted", detail: "检测到上次中断留下的目录：" + api.broken.join(", ") };
+  }
+  const locked = await checkApiLock(api.root);
+  if (locked) {
+    return { error: "api-running", detail: "文件被运行中的服务占用：" + locked };
+  }
+  const result = await upgradeApi(api.python, run, false, onProgress).catch(error => {
+    const detail = cleanError(error);
+    if (isLockError(detail)) return { error: "api-running", detail };
+    if (error?.killed || /timed? ?out/i.test(error?.message || "")) return { error: "api-timeout", detail };
+    return { error: "api-update", detail };
+  });
   if (result.error) return result;
-  try { return { ...result, web: await installWeb() }; }
-  catch { return { ...result, error: "web-update" }; }
+  emitProgress(onProgress, 5, 5, "检查 Web 控制台版本", "正在查询 npm 最新版本…");
+  const [installed, latest] = await Promise.all([webPackage(), latestVersions()]);
+  if (installed?.version && latest.web && installed.version === latest.web) {
+    return { ...result, web: installed.version, webSkipped: true };
+  }
+  try { return { ...result, web: await installWeb(onProgress) }; }
+  catch (error) { return { ...result, error: "web-update", detail: cleanError(error) }; }
 }
 
-async function command(action) {
+async function command(action, onProgress) {
   if (action === "status") return inspectWeb();
+  if (action === "latest") return latestVersions();
   if (action === "open") {
     const web = await inspectWeb();
     if (!web.online || !ports.includes(web.port)) return { error: "offline" };
@@ -198,7 +274,11 @@ async function command(action) {
       { windowsHide: true, timeout: 8000 });
     return {};
   }
-  if (action === "version") return { version: (await apiInstallation())?.version };
+  if (action === "version") {
+    const api = await apiInstallation();
+    const locked = api ? await checkApiLock(api.root) : "";
+    return { version: api?.version, root: api?.root, locked: Boolean(locked), broken: api?.broken ?? [] };
+  }
   await mkdir(directory, { recursive: true });
   const lock = join(directory, "operation.lock");
   try { await writeFile(lock, String(process.pid), { flag: "wx" }); }
@@ -212,14 +292,23 @@ async function command(action) {
     await writeFile(lock, String(process.pid), { flag: "wx" });
   }
   try {
-    if (action === "start") return await startWeb();
-    if (action === "stop") return await stopWeb();
-    if (action === "update") return await update();
+    if (action === "start") {
+      emitProgress(onProgress, 1, 2, "检查端口与安装包", "正在准备本机 Web 控制台…");
+      return await startWeb();
+    }
+    if (action === "stop") {
+      emitProgress(onProgress, 1, 1, "正在停止 Web 控制台", "等待进程释放端口…");
+      return await stopWeb();
+    }
+    if (action === "update") return await update(onProgress);
     return { error: "invalid-action" };
   } finally { await rm(lock, { force: true }); }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const result = await command(process.argv[2]).catch(() => ({ error: "local-failed" }));
-  console.log(JSON.stringify(result));
+  const action = process.argv[2];
+  const stream = process.argv.includes("--stream");
+  const onProgress = stream ? event => console.log(JSON.stringify({ type: "progress", ...event })) : undefined;
+  const result = await command(action, onProgress).catch(error => ({ error: "local-failed", detail: cleanError(error) }));
+  console.log(JSON.stringify(stream ? { type: "result", result } : result));
 }

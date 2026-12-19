@@ -16,7 +16,7 @@
       </div>
       <div class="controls">
         <button id="check" type="button" class="secondary">检查连接</button>
-        <button id="update" type="button" disabled>一键更新 Hindsight</button>
+        <button id="update" type="button" disabled>检查并更新</button>
       </div>
     </header>
 
@@ -39,10 +39,23 @@
         </div>
       </div>
       <small id="versions"></small>
+      <div id="local-hint" class="inline-note" hidden>
+        <span id="local-hint-text"></span>
+        <div class="hint-actions">
+          <button id="copy-maint" type="button" class="secondary compact" hidden>复制维护命令</button>
+          <button id="recheck-lock" type="button" class="secondary compact" hidden>重新检查</button>
+        </div>
+      </div>
+      <div id="local-progress" class="job-progress" hidden>
+        <div class="job-head"><strong id="job-label"></strong><span id="job-meta"></span></div>
+        <progress id="job-bar" max="5" value="0"></progress>
+        <small id="job-detail"></small>
+      </div>
       <p id="local-result" role="status" hidden></p>
     </section>
     <nav class="tabs" aria-label="工作台页面">
       <button type="button" data-panel="agents" aria-current="page">Agents <span id="agent-count"></span></button>
+      <button type="button" data-panel="memories">记忆库</button>
       <button type="button" data-panel="activity">活动与统计</button>
       <button type="button" data-panel="connection">连接与高级设置</button>
     </nav>
@@ -56,20 +69,23 @@
         <button type="button" class="secondary" data-filter="gateway" aria-pressed="false"><strong id="count-gateway">—</strong><span>网关负责</span></button>
         <button type="button" class="secondary" data-filter="native" aria-pressed="false"><strong id="count-native">—</strong><span>原生负责</span></button>
         <button type="button" class="secondary" data-filter="pending" aria-pressed="false"><strong id="count-pending">—</strong><span>待确认</span></button>
-        <button type="button" class="secondary" data-filter="unsupported" aria-pressed="false"><strong id="count-unsupported">—</strong><span>检测未覆盖</span></button>
+        <button type="button" class="secondary" data-filter="unsupported" aria-pressed="false" title="尚无原生配置检测适配；未使用的工具可忽略，需要网关召回可手动改策略"><strong id="count-unsupported">—</strong><span>检测未覆盖</span></button>
         <button type="button" class="secondary" data-filter="conflict" aria-pressed="false"><strong id="count-conflict">—</strong><span>可能重复</span></button>
       </div>
-      <div class="controls">
-        <label class="inline-label">策略模式
-          <select id="agent_mode"><option value="auto">自动识别</option><option value="manual">手动选择</option><option value="legacy">兼容旧名单</option></select>
-        </label>
-        <label class="toggle"><input id="capture" type="checkbox"> 允许网关写入记忆</label>
+      <div class="policy-toolbar">
+        <div class="controls">
+          <label class="inline-label">策略模式
+            <select id="agent_mode"><option value="auto">自动识别</option><option value="manual">手动选择</option><option value="legacy">兼容旧名单</option></select>
+          </label>
+          <label class="toggle"><input id="capture" type="checkbox"> 允许网关写入记忆</label>
+        </div>
+        <div class="bank-inline">
+          <span>默认共享库</span> <strong id="shared-bank">hermes</strong>
+          <small id="bank-coverage">按需为 Agent 选择已有记忆库</small>
+          <button id="manage-banks" type="button" class="secondary">管理记忆库</button>
+        </div>
       </div>
-      <p id="mode-help" class="callout">正在读取策略…</p>
-      <div class="bank-banner">
-        <div><span>默认共享库</span> <strong id="shared-bank">hermes</strong><small id="bank-coverage">按需为 Agent 选择已有记忆库</small></div>
-        <button id="manage-banks" type="button" class="secondary">管理记忆库</button>
-      </div>
+      <p id="mode-help" class="mode-caption">正在读取策略…</p>
       <div class="controls filters">
         <input id="filter-agent" type="search" placeholder="搜索 Agent" aria-label="搜索 Agent">
         <select id="filter-policy" aria-label="筛选 Agent 状态">
@@ -83,6 +99,50 @@
           <thead><tr><th scope="col">Agent</th><th scope="col">召回</th><th scope="col">写入</th><th scope="col">记忆库</th><th scope="col">网关活动 · 24h</th></tr></thead>
           <tbody id="agent-rows"></tbody>
         </table>
+      </div>
+      <details id="unsupported-group" class="collapsed-agents" hidden>
+        <summary id="unsupported-summary">检测未覆盖且无活动</summary>
+        <p class="mode-caption">这些工具暂未接入原生配置检测；若不使用可忽略，需要网关接管可直接在此改为“网关处理”。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">Agent</th><th scope="col">召回</th><th scope="col">写入</th><th scope="col">记忆库</th><th scope="col">网关活动 · 24h</th></tr></thead>
+            <tbody id="unsupported-rows"></tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+
+    <section id="panel-memories" class="panel" hidden>
+      <div class="section-head">
+        <div><h2>记忆库浏览器</h2><p id="mem-summary">只读查看当前记忆库统计、检索记忆单元或预览语义召回效果。</p></div>
+        <div class="controls">
+          <select id="mem-bank" aria-label="选择记忆库"></select>
+          <button id="mem-refresh" type="button" class="secondary">刷新</button>
+          <button id="mem-goto-conn" type="button" class="secondary">连接设置</button>
+        </div>
+      </div>
+      <div id="mem-stats" class="metric-grid"></div>
+      <form id="mem-form" class="controls filters memory-bar">
+        <select id="mem-mode" aria-label="浏览模式">
+          <option value="list">关键词列表</option>
+          <option value="recall">语义召回预览</option>
+          <option value="documents">最近文档</option>
+        </select>
+        <select id="mem-type" aria-label="记忆类型">
+          <option value="">全部类型</option>
+          <option value="observation">观察总结</option>
+          <option value="world">世界知识</option>
+          <option value="experience">经验事实</option>
+        </select>
+        <input id="mem-query" type="search" placeholder="输入关键词或测试召回问题…" aria-label="搜索记忆或测试召回">
+        <button id="mem-search" type="submit">查询</button>
+      </form>
+      <p id="mem-status" class="mode-caption" role="status"></p>
+      <div id="mem-list" class="memory-list"></div>
+      <div id="mem-pager" class="pager" hidden>
+        <button id="mem-prev" type="button" class="secondary compact">上一页</button>
+        <span id="mem-page-info"></span>
+        <button id="mem-next" type="button" class="secondary compact">下一页</button>
       </div>
     </section>
 
@@ -169,12 +229,14 @@
   </main>
 
   <dialog id="update-dialog">
-    <h2>更新本机 Hindsight？</h2>
-    <p>从 PyPI 更新本机虚拟环境的 Hindsight API，按需新增纯 Python 依赖，并从 npm 安装新版 Web。若需替换其他现有依赖，预检会停止更新。</p>
-    <p>更新不会重启 8888 或修改记忆库。完成后需分别重启服务才能使用新版。</p>
+    <h2>更新本机 Hindsight</h2>
+    <p id="update-plan">从 PyPI 更新本机虚拟环境的 Hindsight API，按需新增纯 Python 依赖，并按需更新 Web 控制台。</p>
+    <p id="update-warning" class="dialog-warn" hidden></p>
+    <p>若需替换其他现有依赖或 8888 服务正在锁定文件，预检会自动停止，不会改动现有环境。</p>
     <div class="controls">
+      <button id="dialog-copy-maint" type="button" class="secondary" hidden>复制维护命令</button>
       <button id="cancel-update" type="button" class="secondary">取消</button>
-      <button id="confirm-update" type="button">确认更新</button>
+      <button id="confirm-update" type="button">开始更新</button>
     </div>
   </dialog>
   <dialog id="agent-dialog">

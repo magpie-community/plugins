@@ -3,7 +3,7 @@ import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { createWorkbenchPlugin } from "../page/service.mjs";
 import { createManagement } from "../page/management.mjs";
-import { probe, upgradeApi } from "../page/local.mjs";
+import { probe, upgradeApi, latestVersions } from "../page/local.mjs";
 
 test("a handoff returns before the old listener exits and retries without another server call", async () => {
   let occupied = true, closed = 0, attempts = 0;
@@ -50,6 +50,7 @@ test("management refuses arbitrary arguments, other platforms, concurrent starts
     calls.push(action);
     if (action === "start") return new Promise(resolve => { finish = resolve; });
     if (action === "version") return { version: "1.2.3" };
+    if (action === "latest") return { api: "1.3.3", web: "1.3.3" };
     return { online: true };
   };
   const manage = createManagement(run, "win32");
@@ -65,7 +66,7 @@ test("management refuses arbitrary arguments, other platforms, concurrent starts
   const status = await manage({ action: "status" }, {});
   assert.equal(status.apiVersion, "1.2.3");
   assert.equal(status.job.running, false);
-  assert.deepEqual(calls, ["start", "version", "status"]);
+  assert.deepEqual(calls, ["start", "version", "latest", "status"]);
 });
 
 function pipFixture(dependency, existing, suffix = "none-any") {
@@ -85,7 +86,7 @@ function pipFixture(dependency, existing, suffix = "none-any") {
 
 test("update pins the preflight plan and checks the environment after installation", async () => {
   const { calls, run } = pipFixture("azure-core", ["torch"]);
-  assert.deepEqual(await upgradeApi("python", run), { changed: true });
+  assert.deepEqual(await upgradeApi("python", run), { changed: true, pins: ["hindsight-api==1.3.3", "azure-core==1.0.0"] });
   assert.deepEqual(calls[2].slice(-3), ["--no-deps", "hindsight-api==1.3.3", "azure-core==1.0.0"]);
   assert.equal(calls[3].at(-1), "check");
 });
@@ -98,4 +99,44 @@ test("dry runs, dependency replacements and new binary dependencies never instal
     assert.equal((await upgradeApi("python", fixture.run)).error, "dependency-change");
     assert.equal(fixture.calls.length, 2);
   }
+});
+
+test("update emits ordered progress steps and preserves error details", async () => {
+  const steps = [];
+  const { run } = pipFixture("azure-core", ["torch"]);
+  const result = await upgradeApi("python", run, false, event => steps.push(event.step));
+  assert.equal(result.changed, true);
+  assert.deepEqual(steps, [2, 3, 4]);
+
+  let finish;
+  const manage = createManagement(async (action, onProgress) => {
+    if (action === "update") {
+      onProgress({ step: 2, total: 5, label: "查询 PyPI 更新计划", detail: "dry-run" });
+      return new Promise(resolve => { finish = resolve; });
+    }
+    if (action === "version") return { version: "1.3.1", locked: true };
+    if (action === "latest") return { api: "1.3.3", web: "1.3.3" };
+    return { online: true };
+  }, "win32");
+  const started = await manage({ action: "update" }, {});
+  assert.equal(started.job.running, true);
+  const mid = await manage({ action: "status" }, {});
+  assert.equal(mid.job.step, 2);
+  assert.equal(mid.job.label, "查询 PyPI 更新计划");
+  assert.equal(mid.apiLocked, true);
+  finish({ error: "api-running", detail: "locked hindsight-api.exe" });
+  await wait(0);
+  const done = await manage({ action: "status" }, {});
+  assert.equal(done.job.running, false);
+  assert.equal(done.job.error, "api-running");
+  assert.equal(done.job.detail, "locked hindsight-api.exe");
+});
+
+test("latestVersions extracts valid versions and fails softly", async () => {
+  const ok = await latestVersions(async url => url.includes("pypi")
+    ? Response.json({ info: { version: "1.3.3" } })
+    : Response.json({ version: "1.3.4" }));
+  assert.deepEqual(ok, { api: "1.3.3", web: "1.3.4" });
+  const bad = await latestVersions(async () => { throw Error("offline"); });
+  assert.deepEqual(bad, { api: "", web: "" });
 });

@@ -133,6 +133,11 @@
       else button.removeAttribute("aria-current");
     }
     if (id === "activity") void refreshStats();
+    if (id === "memories") {
+      syncMemoryBanks();
+      void loadMemoryStats();
+      if (!memLoaded) void loadMemories(0);
+    }
   }
 
   function buttons() {
@@ -236,8 +241,8 @@
       show("hook-state", "已在请求中生效", "good");
       show("hook-detail", "最近一次 " + time(last.last));
     } else {
-      show("hook-state", snapshot.invalid ? "配置无效" : last ? "等待新配置生效" : "尚未观测到请求", "warn");
-      show("hook-detail", last ? "上次请求 " + time(last.last) : "通过所选 Agent 发起请求后更新");
+      show("hook-state", snapshot.invalid ? "配置无效" : last ? "新配置待验证" : "尚未观测到请求", "warn");
+      show("hook-detail", last ? "上次请求 " + time(last.last) + " · 下次请求确认" : "通过所选 Agent 发起请求后更新");
     }
     const rows = snapshot.activity?.rows ?? [];
     const hits = sum(rows, "recall", new Set(["hit"]));
@@ -334,11 +339,14 @@
     const keyword = $("filter-agent").value.trim().toLowerCase();
     const filter = $("filter-policy").value;
     const tbody = $("agent-rows");
+    const unsupBody = $("unsupported-rows");
+    const unsupGroup = $("unsupported-group");
     const focused = document.activeElement?.dataset;
     const rank = agent => hasPolicy(agent, "conflict") ? 0 : hasPolicy(agent, "gateway") ? 1 : hasPolicy(agent, "native") ? 2 : agent.connected ? 3 : 4;
     const selected = agents.filter(agent => (!keyword || (agent.name + " " + agent.id).toLowerCase().includes(keyword)) &&
       (filter === "all" || hasPolicy(agent, filter))).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
     tbody.replaceChildren();
+    unsupBody.replaceChildren();
     show("agent-count", fmt(agents.length));
     const when = snapshot.discoveredAt ? "最近识别 " + time(snapshot.discoveredAt) : "等待识别结果";
     show("discovery", when + " · 来源含本机配置、Magpie 用量与网关实际请求");
@@ -351,9 +359,8 @@
     const overrides = gateways.filter(agent => agent.bankOverride).length;
     show("shared-bank", (dirty ? $("bank").value : saved?.bank ?? snapshot.defaultBank) || defaults.bank);
     show("bank-coverage", fmt(gateways.length - overrides) + " 个网关 Agent 继承 · " + fmt(overrides) + " 个单独指定");
-    if (!selected.length) messageRow(tbody, agents.length ? "没有符合筛选条件的 Agent。" : "暂无识别结果，可重新识别或添加自定义 Agent。", 5);
     const rows = snapshot.activity?.rows ?? [];
-    for (const agent of selected) {
+    const buildRow = agent => {
       const tr = node("tr");
       tr.dataset.conflict = String(hasPolicy(agent, "conflict"));
       const identity = node("td");
@@ -376,10 +383,23 @@
         runtime.append(node("small", "最近 " + time(Math.max(...agentRows.map(row => row.last || 0)))));
       }
       tr.append(identity, policyCell(agent, "recall"), policyCell(agent, "capture"), bank, runtime);
-      tbody.append(tr);
+      return tr;
+    };
+    const shouldFold = filter === "all" && !keyword;
+    let primaryCount = 0, foldedCount = 0;
+    for (const agent of selected) {
+      const hasActivity = rows.some(row => row.agent === agent.id) || agent.fromUsage;
+      const isNoise = shouldFold && hasPolicy(agent, "unsupported") && !hasActivity && !draftRules[agent.id];
+      if (isNoise) { unsupBody.append(buildRow(agent)); foldedCount++; }
+      else { tbody.append(buildRow(agent)); primaryCount++; }
     }
+    if (!primaryCount) {
+      messageRow(tbody, agents.length ? (foldedCount ? "主列表暂无使用中或需关注的 Agent，可展开下方折叠分组。" : "没有符合筛选条件的 Agent。") : "暂无识别结果，可重新识别或添加自定义 Agent。", 5);
+    }
+    unsupGroup.hidden = foldedCount === 0;
+    show("unsupported-summary", "检测未覆盖且无活动（" + fmt(foldedCount) + "）· 点击展开");
     if (focused?.agent) {
-      [...tbody.querySelectorAll("select")].find(input => input.dataset.agent === focused.agent && input.dataset.action === focused.action)?.focus({ preventScroll: true });
+      [...$("panel-agents").querySelectorAll("select")].find(input => input.dataset.agent === focused.agent && input.dataset.action === focused.action)?.focus({ preventScroll: true });
     }
 
     const agentFilter = $("stats-agent");
@@ -667,7 +687,118 @@
   $("period").addEventListener("change", () => void refreshStats());
   $("stats-agent").addEventListener("change", renderActivity);
   $("stats-bank").addEventListener("change", renderActivity);
-  $("manage-banks").addEventListener("click", () => panels("connection"));
+  $("manage-banks").addEventListener("click", () => panels("memories"));
+  $("mem-goto-conn").addEventListener("click", () => panels("connection"));
+  const factLabels = { observation: "观察总结", world: "世界知识", experience: "经验事实", document: "源文档" };
+  let memLoaded = false, memOffset = 0, memTotal = 0, memSeq = 0;
+  const memLimit = 15;
+  function syncMemoryBanks() {
+    const select = $("mem-bank");
+    const shared = saved?.bank ?? snapshot.defaultBank ?? defaults.bank;
+    const prev = select.value || shared;
+    const ids = new Set([shared, ...bankCatalog.map(b => b.id), ...currentRows().map(a => a.gatewayBank)].filter(Boolean));
+    select.replaceChildren(...[...ids].map(id => new Option(id, id)));
+    select.value = ids.has(prev) ? prev : shared;
+  }
+  async function loadMemoryStats() {
+    syncMemoryBanks();
+    const bank = $("mem-bank").value || defaults.bank;
+    const box = $("mem-stats");
+    try {
+      const data = await api("memories", { mode: "stats", bank });
+      if (data.error || !data.stats) throw Error(data.error || "unavailable");
+      const s = data.stats;
+      const cards = [
+        ["记忆单元", fmt(s.totalNodes), s.byType ? `世界 ${fmt(s.byType.world)} · 经验 ${fmt(s.byType.experience)}` : ""],
+        ["源文档", fmt(s.totalDocuments), `关联边 ${fmt(s.totalLinks)}`],
+        ["观察总结", fmt(s.totalObservations), s.lastConsolidatedAt ? "最近整理 " + time(Date.parse(s.lastConsolidatedAt)) : ""],
+        ["待处理 / 失败", `${fmt(s.pendingOperations)} / ${fmt(s.failedOperations)}`, s.lastWriteAt ? "最近写入 " + time(Date.parse(s.lastWriteAt)) : ""]
+      ];
+      box.replaceChildren(...cards.map(([label, value, sub]) => {
+        const art = node("article");
+        art.append(node("h3", label), node("p", value));
+        if (sub) art.append(node("small", sub));
+        return art;
+      }));
+    } catch {
+      box.replaceChildren(node("p", "暂时无法读取记忆库统计，请确认 Hindsight API 可达。", "callout"));
+    }
+  }
+  async function loadMemories(offset = 0) {
+    syncMemoryBanks();
+    memLoaded = true;
+    memOffset = Math.max(0, offset);
+    const seq = ++memSeq;
+    const mode = $("mem-mode").value;
+    const bank = $("mem-bank").value || defaults.bank;
+    const q = $("mem-query").value.trim();
+    const type = $("mem-type").value;
+    $("mem-type").hidden = mode !== "list";
+    $("mem-search").disabled = true;
+    show("mem-status", mode === "recall" ? "正在执行语义召回预览…" : "正在读取记忆库…");
+    try {
+      if (mode === "recall" && !q) {
+        $("mem-list").replaceChildren(node("p", "请输入一个问题（例如“用户偏好什么语言”），预览 Agent 实际会召回哪些记忆。", "callout"));
+        $("mem-pager").hidden = true;
+        show("mem-status", "");
+        return;
+      }
+      const data = await api("memories", { mode, bank, q, type, limit: memLimit, offset: memOffset });
+      if (seq !== memSeq) return;
+      if (data.error) throw Error(data.error);
+      memTotal = data.total || 0;
+      const items = data.items ?? [];
+      show("mem-status", (mode === "recall" ? "语义召回返回 " : mode === "documents" ? "共 " : "共匹配 ") +
+        fmt(memTotal) + (mode === "documents" ? " 篇文档" : " 条记录") + " · " + fmt(data.ms) + " ms");
+      const list = $("mem-list");
+      list.replaceChildren();
+      if (!items.length) {
+        list.append(node("p", "当前条件没有找到记忆记录。", "callout"));
+        $("mem-pager").hidden = true;
+        return;
+      }
+      for (const item of items) {
+        const card = node("article", undefined, "memory-card");
+        const kind = mode === "documents" ? "document" : (item.type || "observation");
+        card.dataset.type = kind;
+        const meta = node("div", undefined, "memory-meta");
+        meta.append(node("span", factLabels[kind] || kind, "fact-pill"));
+        if (item.at) meta.append(node("span", time(Date.parse(item.at))));
+        if (mode === "documents") meta.append(node("span", fmt(item.memoryCount) + " 个记忆单元 · " + fmt(item.textLength) + " 字符"));
+        else if (item.proofCount) meta.append(node("span", "引用 " + fmt(item.proofCount)));
+        for (const tag of (item.tags ?? [])) meta.append(node("span", tag, "tag-pill"));
+        card.append(meta);
+        if (mode === "documents") {
+          card.append(node("p", item.context || ("文档 ID：" + item.id), "memory-text"));
+        } else {
+          card.append(node("p", item.text, "memory-text"));
+          if (item.context) card.append(node("small", item.context));
+        }
+        list.append(card);
+      }
+      const showPager = mode !== "recall" && memTotal > memLimit;
+      $("mem-pager").hidden = !showPager;
+      if (showPager) {
+        $("mem-prev").disabled = memOffset <= 0;
+        $("mem-next").disabled = memOffset + memLimit >= memTotal;
+        show("mem-page-info", `${fmt(Math.floor(memOffset / memLimit) + 1)} / ${fmt(Math.ceil(memTotal / memLimit))} 页`);
+      }
+    } catch (error) {
+      if (seq !== memSeq) return;
+      show("mem-status", "读取失败：" + (optionsText[error.message] || error.message), "error");
+      $("mem-list").replaceChildren();
+      $("mem-pager").hidden = true;
+    } finally {
+      if (seq === memSeq) $("mem-search").disabled = false;
+    }
+  }
+  $("mem-form").addEventListener("submit", event => { event.preventDefault(); void loadMemories(0); });
+  $("mem-mode").addEventListener("change", () => { $("mem-type").hidden = $("mem-mode").value !== "list"; void loadMemories(0); });
+  $("mem-type").addEventListener("change", () => void loadMemories(0));
+  $("mem-bank").addEventListener("change", () => { void loadMemoryStats(); void loadMemories(0); });
+  $("mem-refresh").addEventListener("click", () => { void loadMemoryStats(); void loadMemories(memOffset); });
+  $("mem-prev").addEventListener("click", () => void loadMemories(Math.max(0, memOffset - memLimit)));
+  $("mem-next").addEventListener("click", () => void loadMemories(memOffset + memLimit));
   $("read-banks").addEventListener("click", () => void loadBanks(true));
   $("refresh-agents").addEventListener("click", async () => {
     $("refresh-agents").disabled = true;
@@ -680,17 +811,56 @@
     "start-failed": "启动未就绪，请检查端口和 Node.js 环境。",
     "stop-failed": "停止超时，请重新检查状态。",
     "api-missing": "未找到 Hindsight_Server 对应的 Python 虚拟环境。",
+    "api-running": "Hindsight API (8888) 正在运行并锁定 hindsight-api.exe，请先停止 8888 服务后再更新，避免损坏虚拟环境。",
+    "api-corrupted": "检测到上次中断留下的残留目录，已暂停更新以免扩大损坏。",
+    "api-timeout": "PyPI 查询或安装超时，请检查网络或代理设置后重试。",
     "api-update": "API 更新或校验失败，请检查 PyPI 连接和 Python 环境。",
     "dependency-change": "更新需要更换其他 Python 依赖，已暂停。请在维护时段手动更新。",
     "web-update": "Web 下载失败，请检查 npm 连接。现有 Web 仍可用。",
     "not-local": "仅支持更新本机 8888 服务。",
     "offline": "Web 未运行。",
+    "local-failed": "本机管理脚本异常退出。",
     busy: "另一项操作正在进行。",
     unsupported: "本机服务管理仅支持 Windows。"
   };
   const progress = { start: "正在启动 Web，首次安装可能需要几分钟…", stop: "正在停止 Web…",
-    update: "正在检查依赖并更新本机服务…", open: "正在打开浏览器…" };
+    update: "正在准备更新本机服务…", open: "正在打开浏览器…" };
   let web, localTimer, localSeq = 0;
+  function formatElapsed(startedAt) {
+    if (!startedAt) return "";
+    const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    return seconds < 60 ? seconds + " 秒" : Math.floor(seconds / 60) + " 分 " + (seconds % 60) + " 秒";
+  }
+  function renderUpdateDialog() {
+    const apiCur = web?.apiVersion || "未知";
+    const apiNew = web?.latest?.api;
+    const webCur = web?.installed || web?.version || "未安装";
+    const webNew = web?.latest?.web;
+    const planParts = [];
+    if (apiNew && apiNew !== apiCur) planParts.push("API：" + apiCur + " → " + apiNew);
+    else if (apiNew) planParts.push("API：" + apiCur + "（已是最新）");
+    else planParts.push("API：当前 " + apiCur + "（更新时向 PyPI 查询最新版）");
+    if (webNew && webNew !== webCur) planParts.push("Web：" + webCur + " → " + webNew);
+    else if (webNew) planParts.push("Web：" + webCur + "（已是最新，将跳过下载）");
+    else planParts.push("Web：当前 " + webCur);
+    show("update-plan", planParts.join(" · ") + "。");
+    const warn = $("update-warning");
+    if (web?.apiBroken?.length) {
+      warn.textContent = "检测到残留目录：" + web.apiBroken.join(", ") + "。请先修复虚拟环境再更新。";
+      warn.hidden = false;
+      $("confirm-update").disabled = true;
+      $("dialog-copy-maint").hidden = true;
+    } else if (web?.apiLocked) {
+      warn.textContent = "检测到本机 8888 服务正在运行并占用 hindsight-api.exe。直接更新会损坏虚拟环境，请先在管理员 PowerShell 中运行维护命令（停止 → 安全更新 → 重启 → 校验）。";
+      warn.hidden = false;
+      $("confirm-update").disabled = true;
+      $("dialog-copy-maint").hidden = !web.maintenanceCommand;
+    } else {
+      warn.hidden = true;
+      $("confirm-update").disabled = false;
+      $("dialog-copy-maint").hidden = true;
+    }
+  }
   async function local(action = "status") {
     if (pendingReconnect || stale || (action === "status" && !visible)) return;
     const seq = ++localSeq;
@@ -701,9 +871,26 @@
       $("local-result").hidden = !text;
       show("local-result", text, tone);
     };
+    const renderProgress = job => {
+      const box = $("local-progress");
+      if (!job?.running) { box.hidden = true; return; }
+      box.hidden = false;
+      const total = job.total || 1;
+      const step = Math.min(total, Math.max(0, job.step || 0));
+      $("job-bar").max = total;
+      $("job-bar").value = step || 0.2;
+      show("job-label", job.label || progress[job.action] || "正在执行…");
+      const meta = [];
+      if (job.total > 1) meta.push("步骤 " + step + "/" + total);
+      const elapsed = formatElapsed(job.startedAt);
+      if (elapsed) meta.push(elapsed);
+      show("job-meta", meta.join(" · "));
+      show("job-detail", job.detail || "");
+    };
     if (action !== "status") {
       for (const id of buttons) $(id).disabled = true;
-      message(progress[action]);
+      message("");
+      renderProgress({ action, running: true, startedAt: Date.now(), step: 0, total: action === "update" ? 5 : 1, label: progress[action] });
     }
     try {
       const state = await api("local", { action });
@@ -714,10 +901,10 @@
         return;
       }
       web = state;
-      const { online, managed, connected, port, job } = web;
+      const { online, managed, connected, port, job, latest } = web;
       const external = online && !managed;
       const busy = !!job?.running;
-      if (busy) delay = 1500;
+      if (busy) delay = 1000;
       show("web-state", online ? (connected ? "运行中 · API 已连接" : "运行中 · API 未连接") :
         managed ? "进程运行中 · 页面未就绪" : "已停止", online && connected ? "good" : "warn");
       const primary = web.primary === "EACCES" ? "系统拒绝绑定 9999" : "9999 已占用或不可用";
@@ -726,31 +913,75 @@
         !port ? (web.available === 9999 ? "启动端口 9999" : primary + (web.available ? "，将使用 19999" : "，备用端口也不可用")) : "",
         external ? "由外部启动，请在原启动器中停止" : "",
         !web.localApi ? "本机 Web 独立连接 8888" : ""].filter(Boolean).join(" · "));
-      show("versions", "本机 API 8888 " + (web.apiVersion || "版本未知") + " · Web " +
-        (web.version || (external ? "外部运行" : web.installed || "首次启动时安装")) +
-        (web.version && web.installed !== web.version ? " · 已安装 " + web.installed : ""));
+      const apiHasUpdate = Boolean(latest?.api && web.apiVersion && latest.api !== web.apiVersion);
+      const webCur = web.version || web.installed || "";
+      const webHasUpdate = Boolean(latest?.web && web.installed && latest.web !== web.installed);
+      const apiLabel = "本机 API 8888 " + (web.apiVersion || "版本未知") +
+        (apiHasUpdate ? "（可更新至 " + latest.api + "）" : latest?.api && web.apiVersion ? "（最新）" : "");
+      const webLabel = "Web " + (web.version || (external ? "外部运行" : web.installed || "首次启动时安装")) +
+        (web.version && web.installed && web.installed !== web.version ? " · 已安装 " + web.installed : "") +
+        (webHasUpdate ? "（可更新至 " + latest.web + "）" : latest?.web && webCur ? "（最新）" : "");
+      show("versions", apiLabel + " · " + webLabel);
+      const hint = $("local-hint");
+      if (web.apiBroken?.length) {
+        show("local-hint-text", "检测到虚拟环境残留目录（" + web.apiBroken.join(", ") + "），可能是上次更新中断导致。");
+        $("copy-maint").hidden = true;
+        $("recheck-lock").hidden = false;
+        hint.hidden = false;
+      } else if (web.apiLocked && apiHasUpdate) {
+        show("local-hint-text", "API " + latest.api + " 可用；8888 正在运行并锁定 hindsight-api.exe，请在管理员 PowerShell 执行维护命令（停服 → 更新 → 重启）。");
+        $("copy-maint").hidden = !web.maintenanceCommand;
+        $("recheck-lock").hidden = false;
+        hint.hidden = false;
+      } else {
+        hint.hidden = true;
+      }
       show("web-toggle", managed ? "停止 Web" : "启动 Web");
       $("web-toggle").disabled = busy || external || (!managed && !web.available);
       $("web-open").disabled = busy || !online;
       $("update").disabled = busy || !web.localApi || !web.apiVersion;
-      if (busy) message(progress[job.action]);
-      else if (job?.error) message((job.changed ? "API 已更新，待重启。" : "") +
-        (localErrors[job.error] || "本机操作失败，请检查 Node.js、npm 和服务配置。"), "error");
-      else if (job?.action === "update") message((job.changed ? "API 已更新，需重启 8888。" : "API 已是最新。") +
-        "Web " + job.web + " 已安装，下次启动生效。", "good");
-      else message("");
+      show("update", busy && job.action === "update" ? "更新中 " + (job.step || 0) + "/" + (job.total || 5) + "…"
+        : apiHasUpdate ? "更新 API → " + latest.api
+        : webHasUpdate ? "更新 Web → " + latest.web
+        : latest?.api && latest?.web ? "检查更新（最新）"
+        : "检查并更新");
+      renderProgress(job);
+      if (busy) message("");
+      else if (job?.error) {
+        const text = (job.changed ? "API 已更新，待重启。" : "") +
+          (localErrors[job.error] || "本机操作失败，请检查 Node.js、npm 和服务配置。") +
+          (job.detail ? " 详情：" + job.detail : "");
+        message(text, "error");
+      } else if (job?.action === "update") {
+        const webPart = job.webSkipped ? "Web " + job.web + " 已是最新。" : "Web " + job.web + " 已安装，下次启动生效。";
+        message((job.changed ? "API 已更新，需重启 8888。" : "API 已是最新。") + webPart, "good");
+      } else message("");
     } catch (error) {
       if (seq !== localSeq) return;
       for (const id of buttons) $(id).disabled = true;
+      $("local-progress").hidden = true;
       show("web-state", "状态待确认", "warn");
       message(localErrors[error.message] || "本机管理不可用，请检查 Node.js 或重新打开工作台。", "error");
     } finally {
       if (seq === localSeq && !stale) localTimer = setTimeout(() => void local(), delay);
     }
   }
+  async function copyMaintenance() {
+    const cmd = web?.maintenanceCommand;
+    if (!cmd) return;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      show("status", "已复制维护命令，请在管理员 PowerShell 中运行。", "good");
+    } catch {
+      window.prompt("请复制以下命令并在管理员 PowerShell 中运行：", cmd);
+    }
+  }
+  $("copy-maint").addEventListener("click", () => void copyMaintenance());
+  $("dialog-copy-maint").addEventListener("click", () => void copyMaintenance());
+  $("recheck-lock").addEventListener("click", () => void local());
   $("web-toggle").addEventListener("click", () => void local(web?.managed ? "stop" : "start"));
   $("web-open").addEventListener("click", () => void local("open"));
-  $("update").addEventListener("click", () => $("update-dialog").showModal());
+  $("update").addEventListener("click", () => { renderUpdateDialog(); $("update-dialog").showModal(); });
   $("cancel-update").addEventListener("click", () => $("update-dialog").close());
   $("confirm-update").addEventListener("click", () => {
     $("update-dialog").close();

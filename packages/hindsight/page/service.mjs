@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { activity } from "../lib/activity.mjs";
 import { discoveredNative, inventory } from "../lib/agents.mjs";
 import { listBanks } from "../lib/banks.mjs";
+import { browseMemories } from "../lib/memories.mjs";
 import { agentId, agentPolicy, configuration, DEFAULTS, gatewayBank, gatewayBanks } from "../lib/config.mjs";
 import { hash } from "../lib/turns.mjs";
 import { testConnection } from "./probe.mjs";
@@ -112,7 +113,7 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
     const url = new URL(req.url);
     const path = url.pathname;
     if (req.method === "GET" && ["/", "/workbench", "/test"].includes(path)) return page();
-    if (!["/ready", "/api/local", "/api/status", "/api/preview", "/api/check", "/api/banks", "/test"].includes(path)) return new Response("Not found", { status: 404 });
+    if (!["/ready", "/api/local", "/api/status", "/api/preview", "/api/check", "/api/banks", "/api/memories", "/test"].includes(path)) return new Response("Not found", { status: 404 });
     const origin = req.headers.get("origin");
     if (origin !== null && origin !== "null" && !hosts.some(host => origin === "http://" + host))
       return new Response("Forbidden", { status: 403 });
@@ -150,6 +151,13 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
       if (path === "/api/local") return reply(await manage(input, options));
       if (path === "/api/banks") {
         return reply(await listBanks(configuration(input.options ?? options), { fetcher }));
+      }
+      if (path === "/api/memories") {
+        try {
+          return reply(await browseMemories(configuration(options), input, { fetcher }));
+        } catch (error) {
+          return reply({ error: error.code || "unavailable" });
+        }
       }
       if (path === "/api/check" || path === "/test") {
         const candidate = input.options ?? options;
