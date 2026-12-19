@@ -91,12 +91,24 @@ const efforts = (list) => (list ?? []).filter((e) => e !== "off" && e !== "none"
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
-// diff lists how rows (MODELS) differ from a droid dump ({picker, models}):
-// a picker model neither offered nor left out for a reason, a reason for a
-// model droid no longer has, an offered model droid no longer offers, and an
-// offered model whose name, limits, efforts, images, price, upstream, wire
-// or sampling isn't droid's. noSampling is index.mjs's NO_SAMPLING.
-export function diff(dump, rows, noSampling, leftOut = LEFT_OUT) {
+// offers are a model's promotions that haven't ended at now, as text that
+// compares by value: "50% 2026-10-13T16:00:00.000Z to 2026-12-01T08:00:00.000Z".
+function offers(list, now) {
+  const at = (t) => (t == null ? null : new Date(t).toISOString())
+  return (list ?? [])
+    .filter((p) => p.to == null || Date.parse(p.to) > now)
+    .map((p) => `${Math.round(p.discount * 100)}% ${at(p.from)} to ${at(p.to) ?? "no end"}`)
+    .sort()
+}
+
+// diff lists how the plugin's table differs from a droid dump ({picker,
+// models}): a picker model neither offered nor left out for a reason, a
+// reason for a model droid no longer has, an offered model droid no longer
+// offers, and an offered model whose name, limits, efforts, images, price,
+// promotions not ended at now, upstream, wire or sampling isn't droid's.
+// plugin is index.mjs's _internal (MODELS, NO_SAMPLING, PROMOTIONS).
+export function diff(dump, plugin, { now = Date.now(), leftOut = LEFT_OUT } = {}) {
+  const rows = plugin.MODELS, noSampling = plugin.NO_SAMPLING
   const out = []
   const offered = new Map(rows.map((r) => [r.id, r]))
   const picker = new Set(dump.picker)
@@ -127,6 +139,9 @@ export function diff(dump, rows, noSampling, leftOut = LEFT_OUT) {
     if (!same(efforts(row.efforts), efforts(e.efforts))) why.push(`efforts ${row.efforts.join(" ")}, droid's ${(e.efforts ?? []).join(" ")}`)
     if (row.images !== e.images) why.push(`images ${row.images}, droid's ${e.images}`)
     if (row.rate !== e.rate) why.push(`rate ${row.rate}, droid's ${e.rate}`)
+    const ours = offers(plugin.PROMOTIONS.filter((p) => p.id === row.id), now)
+    const theirs = offers(e.promotions, now)
+    if (!same(ours, theirs)) why.push(`promotions ${ours.join(", ") || "none"}, droid's ${theirs.join(", ") || "none"}`)
     if (row.upstream !== e.apiProviders?.[0]) why.push(`upstream ${row.upstream}, droid's ${e.apiProviders?.[0]}`)
     if (rowWire(row) !== wireOf(e)) why.push(`wire ${rowWire(row)}, droid's ${wireOf(e)}`)
     if (Boolean(e.noSampling) !== noSampling.has(row.id)) why.push(`sampling parameters ${noSampling.has(row.id) ? "left out" : "sent"}, droid's ${e.noSampling ? "left out" : "sent"}`)
@@ -150,7 +165,7 @@ export function report(found, version) {
     lines.push(JSON.stringify(Object.fromEntries(entries.map((f) => [f.id, f.entry])), null, 1))
     lines.push("```")
   }
-  lines.push("", "Offer each new model in MODELS, or name it in LEFT_OUT (packages/factory/scripts/droid-diff.mjs) with why, and record the dump as packages/factory/testdata/droid-<version>-models.json.")
+  lines.push("", "Offer each new model in MODELS (a promotion in PROMOTIONS), or name it in LEFT_OUT (packages/factory/scripts/droid-diff.mjs) with why, and record the dump as packages/factory/testdata/droid-<version>-models.json.")
   return lines.join("\n") + "\n"
 }
 
@@ -161,7 +176,7 @@ if (import.meta.main) {
     process.exit(2)
   }
   const { _internal } = await import("../index.mjs")
-  const found = diff(JSON.parse(readFileSync(file, "utf8")), _internal.MODELS, _internal.NO_SAMPLING)
+  const found = diff(JSON.parse(readFileSync(file, "utf8")), _internal)
   process.stdout.write(report(found, version))
   process.exit(found.length ? 1 : 0)
 }

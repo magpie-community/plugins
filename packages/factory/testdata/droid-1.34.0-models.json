@@ -708,6 +708,13 @@
    ],
    "images": true,
    "rate": 4,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    }
+   ],
    "billingPool": "standard"
   },
   "gpt-6-astra-ultrafast": {
@@ -912,6 +919,18 @@
    ],
    "images": true,
    "rate": 2,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    },
+    {
+     "discount": 0.2,
+     "from": "2026-08-22T00:00:00.000Z",
+     "to": "2026-11-22T00:00:00.000Z"
+    }
+   ],
    "billingPool": "standard"
   },
   "gpt-5.6-sol-fast": {
@@ -933,6 +952,18 @@
    ],
    "images": true,
    "rate": 4,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    },
+    {
+     "discount": 0.2,
+     "from": "2026-08-22T00:00:00.000Z",
+     "to": "2026-11-22T00:00:00.000Z"
+    }
+   ],
    "baseVariant": "gpt-5.6-sol",
    "unreleased": true,
    "serviceTier": "priority",
@@ -957,6 +988,13 @@
    ],
    "images": true,
    "rate": 2,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    }
+   ],
    "billingPool": "standard"
   },
   "gpt-5.5-fast": {
@@ -976,6 +1014,13 @@
    ],
    "images": true,
    "rate": 5,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    }
+   ],
    "baseVariant": "gpt-5.5",
    "serviceTier": "priority",
    "billingPool": "standard"
@@ -995,6 +1040,13 @@
    ],
    "images": true,
    "rate": 12,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    }
+   ],
    "billingPool": "standard"
   },
   "gpt-5.4": {
@@ -1016,6 +1068,13 @@
    ],
    "images": true,
    "rate": 1,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    }
+   ],
    "billingPool": "standard"
   },
   "gpt-5.4-fast": {
@@ -1035,6 +1094,13 @@
    ],
    "images": true,
    "rate": 2,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    }
+   ],
    "baseVariant": "gpt-5.4",
    "serviceTier": "priority",
    "billingPool": "standard"
@@ -1056,6 +1122,13 @@
    ],
    "images": true,
    "rate": 0.7,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    }
+   ],
    "billingPool": "standard"
   },
   "gpt-5.3-codex-fast": {
@@ -1074,6 +1147,13 @@
    ],
    "images": true,
    "rate": 1.4,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    }
+   ],
    "baseVariant": "gpt-5.3-codex",
    "serviceTier": "priority",
    "billingPool": "standard"
@@ -1096,6 +1176,13 @@
    ],
    "images": true,
    "rate": 0.7,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    }
+   ],
    "billingPool": "standard"
   },
   "gpt-5.2-codex": {
@@ -1178,6 +1265,13 @@
    ],
    "images": true,
    "rate": 0.8,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    }
+   ],
    "billingPool": "standard"
   },
   "gpt-6-luna": {
@@ -1247,6 +1341,13 @@
    ],
    "images": true,
    "rate": 0.08,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    }
+   ],
    "billingPool": "standard"
   },
   "gpt-5.4-mini": {
@@ -1266,6 +1367,13 @@
    ],
    "images": true,
    "rate": 0.3,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    }
+   ],
    "billingPool": "standard"
   },
   "gpt-5.4-mini-fast": {
@@ -1285,6 +1393,13 @@
    ],
    "images": true,
    "rate": 0.6,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    }
+   ],
    "baseVariant": "gpt-5.4-mini",
    "serviceTier": "priority",
    "billingPool": "standard"
@@ -1324,6 +1439,13 @@
    ],
    "images": true,
    "rate": 1.2,
+   "promotions": [
+    {
+     "discount": 0.3,
+     "from": "2026-11-30T23:00:00.000Z",
+     "to": "2026-12-07T08:00:00.000Z"
+    }
+   ],
    "featureFlag": "gemini_4_neon",
    "noSampling": true,
    "billingPool": "standard"
@@ -1343,6 +1465,13 @@
    ],
    "images": true,
    "rate": 1.6,
+   "promotions": [
+    {
+     "discount": 0.5,
+     "from": "2026-11-10T16:00:00.000Z",
+     "to": "2026-12-01T08:00:00.000Z"
+    }
+   ],
    "featureFlag": "gemini_4_carbon",
    "noSampling": true,
    "billingPool": "standard"
@@ -1362,6 +1491,13 @@
    ],
    "images": true,
    "rate": 1.6,
+   "promotions": [
+    {
+     "discount": 0.5,
+     "from": "2026-10-13T16:00:00.000Z",
+     "to": "2026-12-01T08:00:00.000Z"
+    }
+   ],
    "featureFlag": "gemini_4_argon",
    "noSampling": true,
    "billingPool": "standard"
@@ -1417,6 +1553,13 @@
    ],
    "images": true,
    "rate": 0.6,
+   "promotions": [
+    {
+     "discount": 0.5,
+     "from": "2026-08-17T21:10:19.000Z",
+     "to": "2027-01-01T08:00:00.000Z"
+    }
+   ],
    "billingPool": "standard"
   },
   "gemini-3.7-flash": {
@@ -1434,6 +1577,13 @@
    ],
    "images": true,
    "rate": 0.6,
+   "promotions": [
+    {
+     "discount": 0.5,
+     "from": "2026-08-17T21:10:19.000Z",
+     "to": "2027-01-01T08:00:00.000Z"
+    }
+   ],
    "billingPool": "standard"
   },
   "gemini-3.6-flash": {
@@ -1526,6 +1676,13 @@
    ],
    "images": true,
    "rate": 0.544,
+   "promotions": [
+    {
+     "discount": 0.5,
+     "from": "2026-10-06T00:00:00.000Z",
+     "to": "2026-10-20T00:00:00.000Z"
+    }
+   ],
    "featureFlag": "mistral_large_4",
    "billingPool": "core"
   },
@@ -2018,6 +2175,13 @@
    ],
    "images": true,
    "rate": 0.8,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    }
+   ],
    "billingPool": "standard"
   },
   "grok-4.5": {
@@ -2035,6 +2199,13 @@
    ],
    "images": true,
    "rate": 0.8,
+   "promotions": [
+    {
+     "discount": 0.6,
+     "from": "2026-08-29T04:00:00.000Z",
+     "to": "2026-09-05T02:00:00.000Z"
+    }
+   ],
    "billingPool": "standard"
   },
   "beam-1.0": {

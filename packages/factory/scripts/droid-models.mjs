@@ -53,6 +53,13 @@ function call(f, ...args) {
   try { return f(...args) } catch { return undefined }
 }
 
+// iso is a time droid keeps as a Date, or as its text.
+function iso(t) {
+  if (t == null) return undefined
+  const d = new Date(t)
+  return Number.isNaN(d.getTime()) ? String(t) : d.toISOString()
+}
+
 // entry is one registry entry, as the plugin's table and its tests read it.
 export function entry(e) {
   const limits = call(e.contextLimits) ?? {}
@@ -71,6 +78,9 @@ export function entry(e) {
     // droid takes images unless an entry says images: false
     images: e.images !== false,
     rate: e.cost?.tokenMultiplier,
+    // Factory's price offers on it: a discount off the multiplier from a
+    // time, to a time or for good
+    promotions: e.cost?.promotions?.map((p) => ({ discount: p.discount, from: iso(p.startsAt), to: iso(p.expiresAt) ?? null })),
     baseVariant: e.baseVariant,
     featureFlag: e.featureFlag?.statsigName,
     // terms the user accepts before droid offers the model (high_cost,
@@ -83,6 +93,7 @@ export function entry(e) {
     billingPool: e.billingPool,
   }
   if (!out.optIn.length) delete out.optIn
+  if (!out.promotions?.length) delete out.promotions
   return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined))
 }
 

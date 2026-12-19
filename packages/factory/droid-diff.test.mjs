@@ -21,10 +21,13 @@ const dump = (v) => JSON.parse(readFileSync(new URL(`./testdata/droid-${v}-model
 const D1380 = dump("1.38.0")
 const D1340 = dump("1.34.0")
 
+// the check's time: droid 1.38.0 was LATEST on 2026-12-20
+const AT = { now: Date.parse("2026-12-20T12:00:00Z") }
+
 const lines = (found) => found.map((f) => `${f.id} ${f.kind}: ${f.text}`)
 
 test("the model table is droid 1.38.0's", () => {
-  expect(lines(diff(D1380, _internal.MODELS, _internal.NO_SAMPLING))).toEqual([
+  expect(lines(diff(D1380, _internal, AT))).toEqual([
     "gemini-helium new: new in droid's picker: Gemini Helium",
     "inkling-2-small new: new in droid's picker: Inkling 2 Small",
     "mistral-5-flash new: new in droid's picker: Mistral 5 Flash",
@@ -40,16 +43,29 @@ test("a model droid changes is reported, field by field", () => {
   m.output = 64000
   m.efforts = ["low", "high"]
   m.apiProviders = ["bedrock_anthropic"]
-  const found = diff(d, _internal.MODELS, _internal.NO_SAMPLING).filter((f) => f.id === "claude-opus-5-5")
+  const found = diff(d, _internal, AT).filter((f) => f.id === "claude-opus-5-5")
   expect(lines(found)).toEqual([
     "claude-opus-5-5 changed: output 128000, droid's 64000; efforts low medium high xhigh max, droid's low high; rate 1.6, droid's 1.2; upstream anthropic, droid's bedrock_anthropic",
   ])
 })
 
+test("a promotion droid runs, or one it ended early, is reported until the plugin has it", () => {
+  // Gemini 4 Neon's 30% (2026-11-30 to 12-07) is droid 1.38.0's and was never
+  // in PROMOTIONS: while it ran the check said so, and once it ended it
+  // doesn't matter
+  const changed = (found) => lines(found.filter((f) => f.kind === "changed"))
+  const during = changed(diff(D1380, _internal, { now: Date.parse("2026-12-01T00:00:00Z") }))
+  expect(during).toEqual(["gemini-4-neon changed: promotions none, droid's 30% 2026-11-30T23:00:00.000Z to 2026-12-07T08:00:00.000Z"])
+  // one droid ends before the plugin's does
+  const d = structuredClone(D1380)
+  d.models["gemini-3.8-flash"].promotions[0].to = "2026-12-10T00:00:00.000Z"
+  expect(changed(diff(d, _internal, AT))).toEqual(["gemini-3.8-flash changed: promotions 50% 2026-08-17T21:10:19.000Z to 2027-01-01T08:00:00.000Z, droid's none"])
+})
+
 test("a model droid drops, or one left out it no longer has, is reported", () => {
   const d = structuredClone(D1380)
   d.picker = d.picker.filter((id) => id !== "gpt-5.4" && id !== "glm-4.7")
-  const found = lines(diff(d, _internal.MODELS, _internal.NO_SAMPLING))
+  const found = lines(diff(d, _internal, AT))
   expect(found).toContain("glm-4.7 gone: left out for a reason, and not in droid's picker")
   expect(found).toContain("gpt-5.4 gone: offered, and not in droid's picker")
 })
@@ -82,7 +98,8 @@ test("the wire is read from droid's provider fields", () => {
 })
 
 test("the report names each difference and carries droid's entries", () => {
-  const found = diff(D1380, _internal.MODELS, _internal.NO_SAMPLING)
+  const found = diff(D1380, _internal, AT)
+  expect(found.length).toBe(5)
   const text = report(found, "1.38.0")
   expect(text).toStartWith("droid 1.38.0's /model picker differs")
   for (const f of found) expect(text).toContain(`\`${f.id}\``)
@@ -96,6 +113,9 @@ test("the reader takes both forms of droid's opt-in terms and flattens the picke
   expect(entry({ ...base, explicitOptInRequirement: { kind: "high_cost" } }).optIn).toEqual(["high_cost"])
   expect(entry({ ...base, explicitOptInRequirements: [{ kind: "high_cost" }, { kind: "data_retention" }] }).optIn).toEqual(["high_cost", "data_retention"])
   expect(entry(base).optIn).toBeUndefined()
+  expect(entry(base).promotions).toBeUndefined()
+  const promo = { discount: 0.5, startsAt: new Date("2026-10-13T16:00:00Z"), label: "50% off" }
+  expect(entry({ ...base, cost: { tokenMultiplier: 2, promotions: [promo] } }).promotions).toEqual([{ discount: 0.5, from: "2026-10-13T16:00:00.000Z", to: null }])
   const e = entry({
     ...base,
     images: false,
