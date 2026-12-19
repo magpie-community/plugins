@@ -841,7 +841,7 @@ async function requestWindows(token) {
     granted += Math.max(remaining, Number(g.requestCreditsGranted) || 0)
   }
   if (granted > 0) windows.push({ name: "Bonus credits", used: 100 * (granted - bonus) / granted, display: `${bonus}/${granted} credits left`, aside: true })
-  return { windows }
+  return { windows, user: Boolean(user) }
 }
 
 // ---- chat completions in, Warp's Request out ------------------------------------
@@ -1376,7 +1376,15 @@ async function createPlugin({ client }, { readUser = warpUser, post = h2post } =
         if (!auth || (!auth.access && !auth.refresh && !auth.key)) return { error: "Warp isn't signed in", windows: [], signIn: "kept" }
         try {
           const token = (await live(auth, { getAuth })).access
-          return { ...(await requestWindows(token)), signIn: "kept" }
+          // GetRequestLimitInfo answered just now with the account, read
+          // with the token requests send (live()), so the sign-in works:
+          // "renewed" takes off a lapse magpie marked before (a request's
+          // 401, a refresh turned away), as agy-cli (plugins#2309) and
+          // agy-tui (0.1.96) do. "kept" left the account signed out in
+          // magpie while its allowance read fine. No user in the answer
+          // proves nothing, so it stays "kept", as does every failure.
+          const { user, ...read } = await requestWindows(token)
+          return { ...read, signIn: user ? "renewed" : "kept" }
         } catch (e) {
           return { error: e.message, windows: [], signIn: e.signIn || "kept" }
         }
