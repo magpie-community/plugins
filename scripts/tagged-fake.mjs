@@ -67,7 +67,8 @@ export function manyTagged(starred, zero) {
 
 // with TAGGED_FAKE set, fetch is the fake's: the search over manyTagged's
 // topic, a middleware package.json (and its file) for each of plugins, a
-// search named in down refused with a 422, and nothing on npm or for READMEs
+// search named in down refused with a 422, and no READMEs. names supplies
+// magpie.name by repository, npm the latest manifest by package name.
 if (process.env.TAGGED_FAKE) {
   const c = JSON.parse(process.env.TAGGED_FAKE)
   const plugins = new Set(c.plugins ?? [])
@@ -78,11 +79,16 @@ if (process.env.TAGGED_FAKE) {
     if (u.host === "raw.githubusercontent.com") {
       const [, owner, repo, , ...file] = u.pathname.split("/")
       const full = `${owner}/${repo}`
-      if (plugins.has(full) && file.join("/") === "package.json") return Response.json({ name: `${owner}-${repo}`, version: "1.0.0", magpie: { middleware: "mw.js" } })
+      if (plugins.has(full) && file.join("/") === "package.json") {
+        return Response.json({ name: `${owner}-${repo}`, version: "1.0.0", magpie: { middleware: "mw.js", name: c.names?.[full] } })
+      }
       if (plugins.has(full) && file.join("/") === "mw.js") return new Response("export default {}")
       return new Response("", { status: 404 })
     }
-    if (u.host === "registry.npmjs.org") return new Response("", { status: 404 })
+    if (u.host === "registry.npmjs.org") {
+      const latest = c.npm?.[decodeURIComponent(u.pathname.split("/")[1])]
+      return latest ? Response.json(latest) : new Response("", { status: 404 })
+    }
     throw new Error(`the fake GitHub has no ${u.host}`)
   }
 }

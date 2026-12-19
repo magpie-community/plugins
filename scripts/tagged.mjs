@@ -64,6 +64,13 @@ const ownIcon = (said) => {
   const l = ic.toLowerCase()
   return l.startsWith("https://") || l.startsWith("data:image/") ? ic : ""
 }
+// Match ownName in magpie's internal/plugin/market.go. Reject format
+// characters before trim (it strips U+FEFF) and trim U+0085 as Go does.
+const ownName = (said) => {
+  if (typeof said !== "string" || /[\p{Cf}\p{Cs}]/u.test(said)) return ""
+  const name = said.replaceAll("\u0085", "\n").trim()
+  return Buffer.byteLength(name) <= 80 && !/\p{Cc}/u.test(name) ? name : ""
+}
 const repoOf = (v) => {
   let s = typeof v === "string" ? v : (v?.url ?? "")
   s = s.replace(/^git\+/, "").replace(/\.git$/, "").replace("git://", "https://").replace("ssh://git@", "https://")
@@ -94,6 +101,7 @@ async function read(it) {
   t.version = pj.version ?? ""
   const icon = ownIcon(pj.magpie?.icon)
   if (icon) t.icon = icon
+  let name = ownName(pj.magpie?.name)
   const kind = kindOf(pj)
   if (kind) t.kind = kind
   // published to npm from this repository: npm's copy is installed
@@ -103,6 +111,7 @@ async function read(it) {
     if (l.version && repoOf(l.repository).toLowerCase() === it.full_name.toLowerCase()) {
       t.spec = pj.name
       t.version = l.version
+      name = ownName(l.magpie?.name) || name
       npmNames = !!l.main || named(l.exports)
     }
   } catch (e) {
@@ -121,6 +130,7 @@ async function read(it) {
       }
     }
   }
+  if (name) t.name = name
   return t
 }
 
