@@ -1432,6 +1432,97 @@ describe("a call after prose (aaron0x10 on X, 0.2.7)", () => {
   })
 })
 
+describe("a broken payload is still a call (0.2.9, the ARUN BOT turn)", () => {
+  // What stopped a Codex turn in the wild: two exec_command calls with an
+  // extra bracket after the array. The strict reader rejects the reply whole,
+  // so the JSON went to the agent as the answer, the agent ran nothing and
+  // the turn ended — the same shape aaron0x10 reported for 0.2.7, one layer
+  // closer to the outside.
+  const exec = {
+    type: "function",
+    function: {
+      name: "exec_command",
+      description: "Run a shell command",
+      parameters: {
+        type: "object",
+        properties: { cmd: { type: "string" }, workdir: { type: "string" }, yield_time_ms: { type: "number" }, max_output_tokens: { type: "number" } },
+        required: ["cmd"],
+      },
+    },
+  }
+  const tools = [exec]
+  const call = (a, b) =>
+    `{"name":"exec_command","arguments":{"cmd":"sed -n '${a},${b}p' calc_v23.py","workdir":"/Users/aaron/Desktop/aaron/arunbot","yield_time_ms":15000,"max_output_tokens":10000}}`
+  const payload = `{"tool_calls":[${call(120, 280)},${call(280, 470)}]}`
+  const ask = async (body) => {
+    const loader = await plugin.auth.loader(getAuth)
+    return loader.fetch(`${fake.url}/api/agent/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "longcat-2.0", messages: [{ role: "user", content: "read calc_v23.py" }], tools, ...body }),
+    })
+  }
+  const growing = (text, cuts) => [
+    ...cuts.map((n) => ({ message: { type: "assistant", status: 1, content: [{ type: "text", text: text.slice(0, n) }] } })),
+    { message: { type: "assistant", status: 1, content: [{ type: "text", text }] }, finished: true },
+  ]
+  const sseOf = (text) => {
+    const chunks = text.split("\n\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+    const content = chunks.map((c) => c.choices?.[0]?.delta?.content ?? "").join("")
+    const calls = []
+    for (const c of chunks) {
+      for (const t of c.choices?.[0]?.delta?.tool_calls ?? []) {
+        calls[t.index] ??= { id: t.id, name: "", arguments: "" }
+        if (t.function?.name) calls[t.index].name = t.function.name
+        calls[t.index].arguments += t.function?.arguments ?? ""
+      }
+    }
+    const finish = chunks.map((c) => c.choices?.[0]?.finish_reason).filter(Boolean)
+    return { content, calls, finish }
+  }
+
+  for (const [label, reply] of [
+    ["an extra bracket after the array", `${payload}]}`],
+    ["the payload wrapped in an array", `[${payload}]`],
+    ["the array left unclosed", payload.slice(0, -1)],
+    ["the last call cut off mid-string", `${payload.slice(0, payload.length - 40)}`],
+    ["the whole thing on the line after prose", `I'll read those lines.\n${payload}]}`],
+    ["prose and payload on the same line", `I'll read those lines. ${payload}]}`],
+  ]) {
+    test(`buffered: ${label} is still the two calls`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, [20])]
+      const body = await (await ask({})).json()
+      expect(body.choices[0].finish_reason).toBe("tool_calls")
+      expect(body.choices[0].message.tool_calls).toHaveLength(2)
+      expect(body.choices[0].message.tool_calls[0].function.name).toBe("exec_command")
+      expect(JSON.parse(body.choices[0].message.tool_calls[1].function.arguments).cmd).toContain("280,470p")
+    })
+
+    test(`stream: ${label} is still the two calls`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, [20, Math.floor(reply.length / 2)])]
+      const { calls, finish } = sseOf(await (await ask({ stream: true })).text())
+      expect(calls).toHaveLength(2)
+      expect(calls[0].name).toBe("exec_command")
+      expect(finish).toEqual(["tool_calls"])
+    })
+  }
+
+  test("a payload quoted inside a sentence stays text", async () => {
+    const reply = `例如 ${payload} 这样的格式。`
+    fake.state.turnFramesQueue = [growing(reply, [12])]
+    const body = await (await ask({})).json()
+    expect(body.choices[0].message.tool_calls).toBeUndefined()
+    expect(body.choices[0].message.content).toBe(reply)
+  })
+
+  test("a cut-off head with no arguments at all stays text", async () => {
+    const reply = '{"tool_calls":[{"name":"exec_command"'
+    fake.state.turnFramesQueue = [growing(reply, [18])]
+    const body = await (await ask({})).json()
+    expect(body.choices[0].message.tool_calls).toBeUndefined()
+    expect(body.choices[0].message.content).toBe(reply)
+  })
+})
+
 describe("helpers", () => {
   test("model type mapping", () => {
     expect(_internal.modelTypeOf("longcat-2.0")).toBe(77)
