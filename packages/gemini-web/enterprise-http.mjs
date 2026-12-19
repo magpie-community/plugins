@@ -33,13 +33,18 @@ export function sapisidHash(cookies, origin = ORIGIN, now = Date.now()) {
   return out.join(" ")
 }
 
-function authHeaders(cookies, extra = {}) {
+function authHeaders(cookies, extra = {}, serverToken = "") {
   return {
     "user-agent": UA,
+    "accept-language": "en-US,en;q=0.9",
+    "sec-ch-ua": '"Chromium";v="154", "Google Chrome";v="154", "Not A(Brand";v="99"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
     origin: ORIGIN,
     referer: ORIGIN + "/",
     "x-goog-authuser": "0",
     "x-goog-api-client": API_CLIENT,
+    ...(serverToken ? { "x-server-token": serverToken } : {}),
     cookie: cookieHeader(cookies),
     authorization: sapisidHash(cookies),
     ...extra,
@@ -161,6 +166,22 @@ export function parseStream(buf) {
   return frame
 }
 
+// WebChannel errors arrive as a { __sm__: { status: [...] } } payload instead of a data frame.
+export function webChannelError(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null
+  const sm = payload.__sm__
+  if (!sm || !Array.isArray(sm.status)) return null
+  for (const item of sm.status) {
+    for (const entry of Array.isArray(item) ? item : [item]) {
+      if (entry && typeof entry === "object" && entry.error && typeof entry.error === "object") {
+        const code = typeof entry.error.code === "number" ? entry.error.code : null
+        return { code, message: String(entry.error.message ?? entry.error.status ?? "") }
+      }
+    }
+  }
+  return null
+}
+
 // ---------- agent lookup ----------
 const agentCache = new Map()
 
@@ -176,7 +197,10 @@ export async function enterpriseAgent({ cookies, project, fetchImpl = fetch, sig
     body: JSON.stringify({ filter: 'agent_type=LONG_RUNNING_AGENT AND metadata.agent_type = "default_agent"', pageSize: 10 }),
     signal,
   })
-  if (!res.ok) throw fail(`Gemini Enterprise 的 agent 列表回复 HTTP ${res.status}。`, "gemini_enterprise_agent", res.status === 401 || res.status === 403 ? 401 : 502)
+  if (!res.ok) {
+    if (res.status === 401 || res.status === 403) throw signedOut("Gemini Enterprise 会话被拒绝，需要重新登录 Gemini 网页版。")
+    throw fail(`Gemini Enterprise 的 agent 列表回复 HTTP ${res.status}。`, "gemini_enterprise_agent", 502)
+  }
   const data = await res.json().catch(() => null)
   const view = (data?.agentViews ?? []).find((v) => typeof v?.name === "string" && v.name.includes("/agents/"))
   if (!view) throw fail("Gemini Enterprise 的 agent 列表里没有默认 agent。", "gemini_enterprise_agent")
@@ -186,24 +210,59 @@ export async function enterpriseAgent({ cookies, project, fetchImpl = fetch, sig
 }
 
 // ---------- the turn ----------
-let active = null
+const signedOut = (message) => new GeminiError(message, { code: "gemini_signed_out", status: 401, signIn: true })
 
-export async function enterpriseChat(prompt, { cookies, project, model = "gemini-auto", effort = "high", signal, onUpdate, fetchImpl = fetch, timezone } = {}) {
-  if (!cookies?.SAPISID) throw fail("Gemini Enterprise 账号缺少 cookies。", "gemini_enterprise_auth", 401)
-  if (prompt.length > MAX_PROMPT) throw fail("Prompt exceeds Gemini Web limit.", "context_length_exceeded", 413)
-  signal?.throwIfAborted()
-  while (active) await waitFor(active, signal)
-  signal?.throwIfAborted()
-  const task = run(prompt, { cookies, project, model, effort, signal, onUpdate, fetchImpl, timezone })
-  active = task.then(() => {}, () => {})
-  try { return await task } finally { active = null }
+// One turn at a time per account (the lane key is the account's project). After a turn settles the
+// lane waits a short gap before the next one starts, so a fast agent loop does not fire back-to-back.
+const lanes = new Map()
+const pause = (ms) => new Promise((r) => setTimeout(r, ms))
+const MIN_GAP_MS = () => { const v = Number(process.env.GEMINI_WEB_ENTERPRISE_MIN_GAP_MS ?? 1000); return Number.isFinite(v) && v >= 0 ? v : 1000 }
+const retryBackoffs = () => (process.env.GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS ?? "1500,4000").split(",").map(Number).filter((n) => Number.isFinite(n) && n >= 0)
+
+async function acquireSlot(key, signal) {
+  const lane = lanes.get(key) ?? { tail: Promise.resolve(), last: 0 }
+  lanes.set(key, lane)
+  const prev = lane.tail
+  let release
+  lane.tail = new Promise((r) => { release = r })
+  try {
+    await waitFor(prev, signal)
+    signal?.throwIfAborted()
+    const gap = lane.last + MIN_GAP_MS() - Date.now()
+    if (gap > 0) await waitFor(pause(gap), signal)
+    signal?.throwIfAborted()
+  } catch (err) { release(); throw err }
+  return () => { lane.last = Date.now(); release() }
 }
 
-async function run(prompt, { cookies, project, model, effort, signal, onUpdate, fetchImpl, timezone }) {
+// Retried only when nothing has been shown to the caller yet (no answer/thought sent downstream).
+const retryable = (e) => e?.retryable === true
+
+export async function enterpriseChat(prompt, { cookies, project, model = "gemini-auto", effort = "high", signal, onUpdate, fetchImpl = fetch, timezone, archive = true, serverToken = "" } = {}) {
+  if (!cookies?.SAPISID) throw signedOut("Gemini Enterprise 账号缺少 cookies。")
+  if (prompt.length > MAX_PROMPT) throw fail("Prompt exceeds Gemini Web limit.", "context_length_exceeded", 413)
+  signal?.throwIfAborted()
+  const release = await acquireSlot(project || "enterprise", signal)
+  try {
+    let emitted = false
+    const track = (u) => { if (u && (u.text || u.reasoning)) emitted = true; onUpdate?.(u) }
+    let lastError
+    const backoffs = retryBackoffs()
+    for (let attempt = 0; attempt < 1 + backoffs.length; attempt++) {
+      if (attempt) await waitFor(pause(backoffs[attempt - 1]), signal)
+      try { return await run(prompt, { cookies, project, model, effort, signal, onUpdate: track, fetchImpl, timezone, archive, serverToken }) }
+      catch (err) { lastError = err; if (emitted || !retryable(err)) throw err; debug("retry", attempt + 1, err?.message) }
+    }
+    throw lastError
+  } finally { release() }
+}
+
+async function run(prompt, { cookies, project, model, effort, signal, onUpdate, fetchImpl, timezone, archive, serverToken }) {
   const deadline = Date.now() + ANSWER_WAIT
+  const h = (extra) => authHeaders(cookies, extra, serverToken)
   const timeout = (ms) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms))
   const tz = timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
-  let gsessionid = "", sid = "", rid = 10000 + Math.floor(Math.random() * 80000)
+  let gsessionid = "", sid = "", rid = 10000 + Math.floor(Math.random() * 80000), taskName = ""
   try {
     const agentName = await enterpriseAgent({ cookies, project, fetchImpl, signal: timeout(30_000) })
     debug("agent", agentName)
@@ -213,7 +272,7 @@ async function run(prompt, { cookies, project, model, effort, signal, onUpdate, 
       const qs = new URLSearchParams({ VER: "8", RID: String(rid), CVER: "22", "X-HTTP-Session-Id": "gsessionid", zx: zx(), t: "1" })
       const res = await fetchImpl(`${BIDI}?${qs}`, {
         method: "POST", signal: timeout(30_000), body: "count=0",
-        headers: authHeaders(cookies, { "content-type": "application/x-www-form-urlencoded", "x-webchannel-content-type": "application/x-protobuf", "accept-encoding": "identity" }),
+        headers: h({ "content-type": "application/x-www-form-urlencoded", "x-webchannel-content-type": "application/x-protobuf", "accept-encoding": "identity" }),
       })
       if (!res.ok) throw httpFail(res.status)
       gsessionid = (res.headers.get("x-http-session-id") ?? "").trim()
@@ -234,7 +293,7 @@ async function run(prompt, { cookies, project, model, effort, signal, onUpdate, 
       const body = new URLSearchParams({ count: "1", ofs: "0", req0___data__: Buffer.from(proto).toString("base64") }).toString()
       const res = await fetchImpl(`${BIDI}?${qs}`, {
         method: "POST", signal: timeout(30_000), body,
-        headers: authHeaders(cookies, { "content-type": "application/x-www-form-urlencoded", "accept-encoding": "identity" }),
+        headers: h({ "content-type": "application/x-www-form-urlencoded", "accept-encoding": "identity" }),
       })
       if (!res.ok) throw httpFail(res.status)
       await res.text().catch(() => "")
@@ -245,13 +304,22 @@ async function run(prompt, { cookies, project, model, effort, signal, onUpdate, 
     // 3. long-poll GET streams the task events until the task settles
     {
       const qs = new URLSearchParams({ gsessionid, VER: "8", RID: "rpc", SID: sid, AID: "0", CI: "0", TYPE: "xmlhttp", zx: zx(), t: "1" })
-      const res = await fetchImpl(`${BIDI}?${qs}`, { method: "GET", signal: timeout(Math.max(1000, deadline - Date.now())), headers: authHeaders(cookies, { "accept-encoding": "gzip" }) })
+      const res = await fetchImpl(`${BIDI}?${qs}`, { method: "GET", signal: timeout(Math.max(1000, deadline - Date.now())), headers: h({ "accept-encoding": "gzip" }) })
       if (!res.ok) throw httpFail(res.status)
       const reader = res.body.getReader()
       const parser = new FrameParser()
       const decoder = new TextDecoder()
       let answer = "", thought = "", sawRunning = false, done = false, succeeded = false, usage = null
       const consume = (payload) => {
+        if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+          const we = webChannelError(payload)
+          if (we) {
+            const err = fail(`Gemini Enterprise 的 WebChannel 错误：${we.message || we.code}`, "gemini_enterprise_stream", we.code === 429 ? 429 : 502)
+            err.retryable = we.code === 429 || we.code >= 500
+            throw err
+          }
+          return
+        }
         // A WebChannel payload is an array: ["noop"], ["<base64 proto>"], ["stop"], ...
         const first = Array.isArray(payload) ? payload[0] : payload
         debug("payload", String(first).slice(0, 80))
@@ -259,7 +327,8 @@ async function run(prompt, { cookies, project, model, effort, signal, onUpdate, 
         if (first === "noop" || first === "c") return
         if (typeof first === "string") {
           const frame = parseStream(Buffer.from(first, "base64"))
-          debug("frame", JSON.stringify({ state: frame.taskState, role: frame.role, text: frame.text.slice(0, 60), thought: frame.thought.slice(0, 40), total: frame.usage?.total_tokens, narration: frame.isNarration }))
+          if (frame.taskName) taskName = frame.taskName
+          debug("frame", JSON.stringify({ state: frame.taskState, role: frame.role, text: frame.text.slice(0, 60), thought: frame.thought.slice(0, 40), total: frame.usage?.total_tokens, narration: frame.isNarration, task: frame.taskName?.split("/").pop() }))
           if (frame.taskState === 2) sawRunning = true
           else if (frame.taskState !== null && frame.taskState !== 0 && frame.taskState !== 1) throw fail(`Gemini Enterprise 的 task 状态异常：${frame.taskState}`, "gemini_enterprise_task")
           if (frame.thought && frame.thought !== thought) { thought = frame.thought; onUpdate?.({ text: answer, reasoning: thought }) }
@@ -278,7 +347,7 @@ async function run(prompt, { cookies, project, model, effort, signal, onUpdate, 
           for (const payload of parser.feed(decoder.decode(value, { stream: true }))) consume(payload)
         }
       } finally { await reader.cancel().catch(() => {}) }
-      if (!succeeded) throw fail("Gemini Enterprise 的流在任务完成前结束了。", "gemini_enterprise_stream")
+      if (!succeeded) { const err = fail("Gemini Enterprise 的流在任务完成前结束了。", "gemini_enterprise_stream"); err.retryable = true; throw err }
       if (!answer.trim()) throw fail("Gemini Enterprise 返回了空答案。", "gemini_enterprise_stream")
       debug("answer", answer.length, "chars, usage", JSON.stringify(usage))
       return { text: answer, reasoning: thought }
@@ -287,23 +356,40 @@ async function run(prompt, { cookies, project, model, effort, signal, onUpdate, 
     signal?.throwIfAborted()
     if (error?.name === "TimeoutError" || error?.name === "AbortError") throw fail("Gemini Enterprise 回复超时。", "gemini_timeout", 504)
     if (error instanceof GeminiError) throw error
-    throw fail("Gemini Enterprise 请求失败：" + String(error?.message ?? error).slice(0, 200))
+    const e = fail("Gemini Enterprise 请求失败：" + String(error?.message ?? error).slice(0, 200))
+    e.retryable = true // network / parse failures are worth a retry when nothing was shown yet
+    throw e
   } finally {
-    if (gsessionid && sid) terminate({ cookies, gsessionid, sid, rid, fetchImpl }).catch(() => {})
+    if (gsessionid && sid) terminate({ cookies, gsessionid, sid, rid, fetchImpl, serverToken }).catch(() => {})
+    if (archive && taskName) archiveTask({ cookies, taskName, fetchImpl, serverToken }).catch(() => {})
   }
 }
 
 function httpFail(status) {
-  if (status === 401 || status === 403) return fail("Gemini Enterprise 会话被拒绝，需要重新登录 Gemini 网页版。", "gemini_signed_out", 401)
-  return fail(`Gemini Enterprise 的接口回复 HTTP ${status}。`, "gemini_enterprise_http", 502)
+  if (status === 401 || status === 403) return signedOut("Gemini Enterprise 会话被拒绝，需要重新登录 Gemini 网页版。")
+  const e = fail(`Gemini Enterprise 的接口回复 HTTP ${status}。`, status === 429 ? "gemini_rate_limited" : "gemini_enterprise_http", status === 429 ? 429 : 502)
+  e.retryable = status === 429 || status >= 500
+  return e
+}
+
+// Best-effort: archive the task this turn created, so it does not pile up in the Enterprise history.
+function archiveTask({ cookies, taskName, fetchImpl = fetch, serverToken = "" }) {
+  if (!/^projects\/[^/]+\/locations\/[^/]+\/agents\/[^/]+\/tasks\/[^/]+$/.test(taskName)) return Promise.resolve()
+  const url = `https://aiplatform.clients6.google.com/v1beta1/${taskName}?updateMask=labels.archived`
+  return fetchImpl(url, {
+    method: "PATCH",
+    headers: authHeaders(cookies, { "content-type": "application/json" }, serverToken),
+    body: JSON.stringify({ name: taskName, labels: { archived: "true" } }),
+    signal: AbortSignal.timeout(5000),
+  }).then((r) => { debug("archive", r.status); return r.text() }).catch(() => {})
 }
 
 // Best-effort: close the WebChannel session the way the page does.
-function terminate({ cookies, gsessionid, sid, rid, fetchImpl = fetch }) {
+function terminate({ cookies, gsessionid, sid, rid, fetchImpl = fetch, serverToken = "" }) {
   const qs = new URLSearchParams({ VER: "8", gsessionid, SID: sid, RID: String(rid), TYPE: "terminate", zx: zx() })
   return fetchImpl(`${BIDI}?${qs}`, {
     method: "POST", body: "",
-    headers: authHeaders(cookies, { "content-type": "application/x-www-form-urlencoded;charset=utf-8", "accept-encoding": "identity" }),
+    headers: authHeaders(cookies, { "content-type": "application/x-www-form-urlencoded;charset=utf-8", "accept-encoding": "identity" }, serverToken),
     signal: AbortSignal.timeout(5000),
   }).then((r) => r.text()).catch(() => {})
 }

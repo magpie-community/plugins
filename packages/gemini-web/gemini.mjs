@@ -298,7 +298,8 @@ function pageModelTable(html) {
 export const pageTokens = (html) => {
   const g = (k) => html.match(new RegExp(`"${k}":"([^"]*)"`))?.[1] ?? ""
   const project = html.match(/projectNumber\\?"\s*:\s*\\?"(\d+)/)?.[1] ?? ""
-  return { at: g("SNlM0e"), bl: g("cfb2h"), sid: g("FdrFJe"), email: g("oPEP7c"), project, models: pageModelTable(html) }
+  const serverToken = html.match(/"iklPnb":"([^"]*)"/)?.[1] ?? ""
+  return { at: g("SNlM0e"), bl: g("cfb2h"), sid: g("FdrFJe"), email: g("oPEP7c"), project, models: pageModelTable(html), serverToken }
 }
 export const cookieHeader = (cookies) => Object.entries(cookies ?? {}).map(([k, v]) => `${k}=${v}`).join("; ")
 

@@ -1,5 +1,8 @@
 import { test, expect } from "bun:test"
-import { encodeCreateTask, enterpriseChat, fields, FrameParser, parseStream, sapisidHash } from "./enterprise-http.mjs"
+import { encodeCreateTask, enterpriseChat, fields, FrameParser, parseStream, sapisidHash, webChannelError } from "./enterprise-http.mjs"
+
+process.env.GEMINI_WEB_ENTERPRISE_MIN_GAP_MS = "0"
+process.env.GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS = "0,0"
 
 const ACCOUNT = "yybemybest1314520@nthlan.com"
 const AGENT = "projects/316939334561/locations/global/agents/i7ljmy3a-102426147079865891493"
@@ -12,6 +15,7 @@ const H8 = "GroBYghDQUVZQ2pBQlAGCmtiaRJgUl4aXEdvbGQgbGVhdmVzIGRyaWZ0IHRvIGVhcnRo
 const H9 = "GhliCENBRVlEVEFCUAcSAggBWPOm3Pm54JgD"
 const T6 = "GlxiCENBRVlCakFCUAQKEGIOEgVSAxoBNAoFbW9kZWxqDUgAONkVWAGAAQAw2hVYn+D91LngmANCJDUzMmJjN2ZlLTBkNGEtNDMxMC1iMjc0LWFiYmIzOGFiZWM5OA=="
 const T7 = "GhliCENBRVlDVEFCUAUSAggBWOjrktW54JgD"
+const TASKN = "OoQBYWdlbnRzLmdsb2JhbC5vcmctOTQyMDkzNDg2OTQzLnN5c3RlbS5pZC5nb29nL3Jlc291cmNlcy9haXBsYXRmb3JtL3Byb2plY3RzLzMxNjkzOTMzNDU2MS9sb2NhdGlvbnMvZ2xvYmFsL2FnZW50cy80OTI4NTA5NDc3OTI3MjU2MDY0CpgBEi50YXNrLWJpZGktYWQyYmUxZWItY2RiYS00MGU3LWE5NWItNTczMzgwZGNjNjU1CmZwcm9qZWN0cy8zMTY5MzkzMzQ1NjEvbG9jYXRpb25zL2dsb2JhbC9hZ2VudHMvaTdsam15M2EtMTAyNDI2MTQ3MDc5ODY1ODkxNDkzL3Rhc2tzLzU4OTM2MzQyNTA0ODEwNzQxNzY="
 
 const frame = (item) => { const json = JSON.stringify([item]); return json.length + "\n" + json }
 
@@ -80,8 +84,9 @@ test("enterpriseChat runs handshake -> CreateTask -> stream over HTTP and return
     if (init.method === "POST" && init.body === "count=0") return new Response(frame([0, ["c", "SID123", "", 8, 15, 30000]]), { headers: { "x-http-session-id": "GSES1" } })
     if (init.method === "POST" && String(init.body).includes("req0___data__")) return new Response("[0,0,7]")
     if (init.method === "POST" && u.includes("TYPE=terminate")) return new Response("")
+    if (init.method === "PATCH" && u.includes("updateMask=labels.archived")) return new Response("{}")
     if (init.method === "GET" && u.includes("RID=rpc")) {
-      const text = frame([1, ["noop"]]) + frame([2, [T6]]) + frame([3, [T7]])
+      const text = frame([1, ["noop"]]) + frame([2, [TASKN]]) + frame([3, [T6]]) + frame([4, [T7]])
       const bytes = enc.encode(text)
       const body = new ReadableStream({ start(c) { c.enqueue(bytes.slice(0, 40)); c.enqueue(bytes.slice(40)); c.close() } })
       return new Response(body, { status: 200, headers: { "content-type": "text/plain" } })
@@ -101,4 +106,55 @@ test("enterpriseChat runs handshake -> CreateTask -> stream over HTTP and return
   expect(forward.url).toContain("gsessionid=GSES1")
   expect(calls.some((c) => c.init.method === "GET" && c.url.includes("RID=rpc"))).toBe(true)
   expect(calls.some((c) => c.url.includes("TYPE=terminate"))).toBe(true)
+  const archive = calls.find((c) => c.init.method === "PATCH")
+  expect(archive.url).toContain("updateMask=labels.archived")
+  expect(archive.url).toContain("tasks/5893634250481074176")
+  expect(JSON.parse(archive.init.body)).toEqual({ name: "projects/316939334561/locations/global/agents/i7ljmy3a-102426147079865891493/tasks/5893634250481074176", labels: { archived: "true" } })
+})
+
+const AGENT_VIEWS = { agentViews: [{ name: "projects/316939334561/locations/global/collections/default_collection/engines/global-gemini-enterprise/assistants/default_assistant/agents/i7ljmy3a-102426147079865891493" }] }
+
+test("a 401 is surfaced as a signed-out error with signIn so the app can ask to log in again", async () => {
+  const fetchImpl = async (url) => {
+    if (String(url).includes("listAvailableAgentViews")) return Response.json(AGENT_VIEWS)
+    return new Response("no", { status: 401 })
+  }
+  let err
+  try { await enterpriseChat("hi", { cookies: COOKIES, project: "316939334561", fetchImpl }) } catch (e) { err = e }
+  expect(err?.signIn).toBe(true)
+  expect(err?.status).toBe(401)
+  expect(err?.code).toBe("gemini_signed_out")
+})
+
+test("a 429 before any output is retried with backoff and the next attempt answers", async () => {
+  let fails = 1
+  const calls = []
+  const enc = new TextEncoder()
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), init })
+    const u = String(url)
+    if (u.includes("listAvailableAgentViews")) return Response.json(AGENT_VIEWS)
+    if (init.method === "POST" && init.body === "count=0") {
+      if (fails-- > 0) return new Response("rate", { status: 429 })
+      return new Response(frame([0, ["c", "SID123", "", 8, 15, 30000]]), { headers: { "x-http-session-id": "GSES1" } })
+    }
+    if (init.method === "POST" && String(init.body).includes("req0___data__")) return new Response("[0,0,7]")
+    if (init.method === "POST" && u.includes("TYPE=terminate")) return new Response("")
+    if (init.method === "PATCH") return new Response("{}")
+    if (init.method === "GET" && u.includes("RID=rpc")) {
+      const bytes = enc.encode(frame([1, ["noop"]]) + frame([2, [T6]]) + frame([3, [T7]]))
+      return new Response(new ReadableStream({ start(c) { c.enqueue(bytes); c.close() } }))
+    }
+    throw new Error("unexpected fetch " + u)
+  }
+  const r = await enterpriseChat("hi", { cookies: COOKIES, project: "316939334561", fetchImpl })
+  expect(r.text).toBe("4")
+  expect(calls.filter((c) => c.init.body === "count=0").length).toBe(2)
+})
+
+test("webChannelError reads a __sm__ error payload and ignores normal frames", () => {
+  const w = webChannelError({ __sm__: { status: [[{ error: { code: 429, message: "Too many requests" } }]] } })
+  expect(w).toEqual({ code: 429, message: "Too many requests" })
+  expect(webChannelError(["noop"])).toBe(null)
+  expect(webChannelError({ other: 1 })).toBe(null)
 })

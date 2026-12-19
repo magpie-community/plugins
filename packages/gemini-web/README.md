@@ -104,15 +104,21 @@ payloads hold the thought, narration and answer text until the task settles.
 The default agent id comes from the assistant's `listAvailableAgentViews`.
 No browser is opened for a reply. Consequences:
 
-- one request at a time per account (serialised in the plugin), same
-  600,000-character prompt cap;
-- the task is not deleted afterwards: the Enterprise app keeps the exchange
-  in its history, as it does for the page;
+- one request at a time per account (serialised per account lane), with a
+  short gap between turns (`GEMINI_WEB_ENTERPRISE_MIN_GAP_MS`, default 1000);
+  same 600,000-character prompt cap;
+- a 429/5xx before any text is shown is retried at most twice with backoff
+  (`GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS`, default `1500,4000`); a 401/403
+  is a signed-out error (`signIn`) so the app can ask to sign in again;
+- after a successful turn the task is archived (`labels.archived = "true"`,
+  best-effort) so it does not pile up in the Enterprise history;
+- requests carry the page's `x-server-token` (read from the page HTML) and
+  the browser's client hints; the page's environment skill/catalog blobs in
+  CreateTask are not sent (the server accepts the request without them);
 - frames the task sends as narration (role `model`, usage all zero) are not
   the answer; only real answer text is returned;
 - the model list is normally read from the page HTML; the `enterpriseModels`
   picker menu read stays only as a fallback.
-  (its `aria-busy` state, not the wording of the thinking placeholder).
 
 ## Why it is faster than going through a local backend
 
@@ -260,8 +266,10 @@ Google Workspace 账号登录后，Google 会把 `gemini.google.com/app` 以 302
 
 Enterprise 的回答不走消费版的 `StreamGenerate` 表单 POST，而是 `aiplatform.clients6.google.com` 的 `TaskService/CreateTaskBidiStream`（Google WebChannel v8 双向流）。插件用该账号自己的 cookies，照页面的 headers 加 SAPISIDHASH 签名，直接说这套协议：`count=0` 握手拿到 WebChannel 会话，`CreateTask` protobuf 里放压平的提示词、所选模型、effort 和时区，`GET RID=rpc` 长轮询持续推回 task 事件，其 base64 protobuf 里是思考、说明和回答文本，直到 task 结束。默认 agent 的 id 从 assistant 的 `listAvailableAgentViews` 取得。回答不需要开浏览器。因此：
 
-- 每个账号同时只处理一个请求（插件内串行），提示词同样 60 万字符上限；
-- 回复结束后不做删除：Enterprise 会把这次对话作为任务留在其历史里（和页面发一样）；
+- 每个账号同时只处理一个请求（按账号车道串行），两轮之间留最小间隔（`GEMINI_WEB_ENTERPRISE_MIN_GAP_MS`，默认 1000）；提示词同样 60 万字符上限；
+- 还没有任何文本输出时遇到 429/5xx 最多重试两次并退避（`GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS`，默认 `1500,4000`）；401/403 是带 `signIn` 的未登录错误，应用可以引导重新登录；
+- 成功后把这次 task 归档（`labels.archived = "true"`，尽力而为），不留在 Enterprise 历史里堆着；
+- 请求带上页面 HTML 里的 `x-server-token` 和浏览器的 client hints；页面 CreateTask 里的环境 skill/catalog 块不发（服务端接受不带它们的请求）；
 - 带 role `model` 但 usage 全为 0 的帧是说明（narration），不是答案；只返回真正的回答文本；
 - 模型列表正常从页面 HTML 读；`enterpriseModels` 读选择器菜单只留作回退。
 ### 可选的 4 Neon 浏览器生成
