@@ -13,7 +13,10 @@ import {
   scrubSecrets,
   type RuntimeEnv,
 } from "./config.ts";
+import { createGeminiApiServerDef, getGeminiApiStatus, installGeminiApiBinary } from "./gemini-api/index.ts";
+import { createImageServerDef, fetchImageModels } from "./image/index.ts";
 import { ActivityLog, McpHttpHandler } from "./mcp-http.ts";
+import { serveFile } from "./media-store.ts";
 import { createSearchServerDef, unifiedWebSearch } from "./search/index.ts";
 import { callMagpieWebSearch } from "./search/tier4-magpie.ts";
 import { SkillCatalog } from "./skills/catalog.ts";
@@ -141,6 +144,8 @@ export function createToolsApp(opts?: {
   configDir?: string;
   port?: number;
   magpieLocalUrl?: string;
+  publicUrl?: string;
+  geminiApiPath?: string;
 }): ToolsServiceContext {
   const pageToken = opts?.pageToken || crypto.randomBytes(32).toString("hex");
 
@@ -152,6 +157,8 @@ export function createToolsApp(opts?: {
         port: ctx.boundPort ?? opts?.port,
         configDir: opts?.configDir,
         magpieLocalUrl: opts?.magpieLocalUrl,
+        publicUrl: opts?.publicUrl,
+        geminiApiPath: opts?.geminiApiPath,
       }),
     handleRequest: async () => new Response("Not Ready", { status: 503 }),
   };
@@ -161,6 +168,8 @@ export function createToolsApp(opts?: {
   const searchHandler = new McpHttpHandler(createSearchServerDef(getEnv), activity, getEnv);
   const skillsCatalog = new SkillCatalog(() => getEnv().skillsDir);
   const skillsHandler = new McpHttpHandler(createSkillsServerDef(skillsCatalog), activity, getEnv);
+  const imageHandler = new McpHttpHandler(createImageServerDef(getEnv), activity, getEnv);
+  const geminiHandler = new McpHttpHandler(createGeminiApiServerDef(getEnv), activity, getEnv);
 
   ctx.handleRequest = async (req: Request, isTrustedLocal: boolean): Promise<Response> => {
     const url = new URL(req.url);
@@ -187,7 +196,7 @@ export function createToolsApp(opts?: {
     }
 
     // MCP endpoints: loopback only + Bearer token.
-    if (p === "/mcp/search" || p === "/mcp/skills") {
+    if (p === "/mcp/search" || p === "/mcp/skills" || p === "/mcp/image" || p === "/mcp/gemini-api") {
       if (!isTrustedLocal) return jsonResponse({ error: "Forbidden (loopback only)" }, 403);
       if (req.method !== "POST") return jsonResponse({ error: "Method Not Allowed" }, 405);
       const token = curEnv.mcpToken;
@@ -196,7 +205,15 @@ export function createToolsApp(opts?: {
         return jsonResponse({ error: "Unauthorized" }, 401);
       }
       if (p === "/mcp/search") return searchHandler.handleHttp(req);
-      return skillsHandler.handleHttp(req);
+      if (p === "/mcp/skills") return skillsHandler.handleHttp(req);
+      if (p === "/mcp/image") return imageHandler.handleHttp(req);
+      return geminiHandler.handleHttp(req);
+    }
+
+    // Signed media files: Host check already applied above; signature/expiry
+    // enforced inside serveFile.
+    if (p.startsWith("/files/") && req.method === "GET") {
+      return serveFile(p, url.searchParams, curEnv.dataDir);
     }
 
     // UI API: loopback + per-start X-Page-Token + JSON Content-Type for mutations.
@@ -279,7 +296,7 @@ function serveStatic(pathname: string, pageDir: string, pageToken: string): Resp
   return new Response(fs.readFileSync(filePath), { status: 200, headers });
 }
 
-function buildUiState(
+async function buildUiState(
   curEnv: RuntimeEnv,
   skillsCatalog: SkillCatalog,
   activity: ActivityLog,
@@ -288,14 +305,18 @@ function buildUiState(
   const cfg = loadSettings(curEnv.dataDir);
   const modelKeys = readModelKeys(curEnv.modelKeysFile);
   const skillsList = skillsCatalog.listWithMeta();
+  const geminiStatus = await getGeminiApiStatus(curEnv).catch(() => null);
   return {
     port: boundPort ?? curEnv.port,
     publicUrl: curEnv.publicUrl,
-    config: sanitizeConfigForUi(cfg, modelKeys, curEnv.modelDevice),
+    config: sanitizeConfigForUi(cfg, modelKeys, curEnv.modelDevice, Boolean(curEnv.configDir)),
     mcps: {
       search: { tools: 4 },
       skills: { tools: 3 },
+      image: { tools: 3 },
+      "gemini-api": { tools: Object.values(cfg.geminiApi.tools).filter(Boolean).length },
     },
+    geminiApi: geminiStatus,
     skills: {
       dir: curEnv.skillsDir,
       count: skillsList.length,
@@ -335,7 +356,7 @@ async function handleUiApi(
   const ui = { "Access-Control-Allow-Origin": "*" };
 
   if (p === "/api/ui/state" && req.method === "GET") {
-    return jsonResponse(buildUiState(curEnv, skillsCatalog, activity, boundPort), 200, ui);
+    return jsonResponse(await buildUiState(curEnv, skillsCatalog, activity, boundPort), 200, ui);
   }
 
   if (p === "/api/ui/config" && (req.method === "POST" || req.method === "PUT")) {
@@ -345,7 +366,26 @@ async function handleUiApi(
     } catch (err) {
       return jsonResponse({ error: scrubSecrets(err instanceof Error ? err.message : String(err), [], curEnv) }, 400, ui);
     }
-    return jsonResponse(buildUiState(curEnv, skillsCatalog, activity, boundPort), 200, ui);
+    return jsonResponse(await buildUiState(curEnv, skillsCatalog, activity, boundPort), 200, ui);
+  }
+
+  if (p === "/api/ui/image/models" && req.method === "GET") {
+    try {
+      const cfg = loadSettings(dd);
+      const models = await fetchImageModels(curEnv, cfg, { force: url.searchParams.get("refresh") === "1" });
+      return jsonResponse({ ok: true, models, defaultModel: cfg.image.defaultModel }, 200, ui);
+    } catch (err) {
+      return jsonResponse({ error: scrubSecrets(err instanceof Error ? err.message : String(err), [], curEnv) }, 200, ui);
+    }
+  }
+
+  if (p === "/api/ui/gemini-api/install" && req.method === "POST") {
+    try {
+      const result = await installGeminiApiBinary(curEnv);
+      return jsonResponse({ ok: true, ...result }, 200, ui);
+    } catch (err) {
+      return jsonResponse({ error: scrubSecrets(err instanceof Error ? err.message : String(err), [], curEnv) }, 200, ui);
+    }
   }
 
   if (p === "/api/ui/test/search" && req.method === "POST") {
@@ -410,12 +450,16 @@ export async function startToolsServer(opts?: {
   port?: number;
   configDir?: string;
   magpieLocalUrl?: string;
+  publicUrl?: string;
+  geminiApiPath?: string;
 }): Promise<{ port: number; pageToken: string; close: () => Promise<void> }> {
   const requestedPort = opts?.port ?? DEFAULT_PORT;
   const app = createToolsApp({
     port: requestedPort,
     configDir: opts?.configDir,
     magpieLocalUrl: opts?.magpieLocalUrl,
+    publicUrl: opts?.publicUrl,
+    geminiApiPath: opts?.geminiApiPath,
   });
   const env = app.getEnv();
   fs.mkdirSync(env.dataDir, { recursive: true, mode: 0o700 });
