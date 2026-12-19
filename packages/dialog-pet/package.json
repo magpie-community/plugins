@@ -1,0 +1,10 @@
+{
+  "name": "@magpie-community/tools-dialog-pet",
+  "version": "0.1.0",
+  "description": "A chibi pet that sits on Alma's chat input box: typing animation while agents work, click/drag interactions, reaction tools for every coding agent, through magpie's MCP server (Windows)",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": ["index.mjs", "pet/", "README.md", "LICENSE"],
+  "keywords": ["magpie", "magpie-tools", "mcp", "opencode", "opencode-plugin", "alma", "pet", "windows"],
+  "license": "MIT"
+}
