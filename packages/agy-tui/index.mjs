@@ -440,6 +440,12 @@ export function agyEnv(home, parent = process.env, platform = process.platform) 
   const env = { ...own, ...toolHomes(parent, platform), HOME: home, SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", TERM: "xterm-256color" }
   if (platform === "win32") env.USERPROFILE = home
   if (!Object.keys(parent).some((k) => k.toUpperCase() === "AGY_CLI_DISABLE_AUTO_UPDATE")) env.AGY_CLI_DISABLE_AUTO_UPDATE = "true"
+  // agy's server-default auto-compaction fires early (256K on Claude 5.5,
+  // 512K on Gemini 4), compacting behind 1M clients and busting prompt caches.
+  // 100% scales safely to each model's raw capacity (agy 1.5.15+; MIN_AGY_VERSION
+  // is 1.5.19) while keeping any user-set value, including "" for agy's default
+  // (plugins#2761).
+  if (!Object.keys(parent).some((k) => k.toUpperCase() === "AGY_CLI_AUTO_COMPACT_OVERRIDE")) env.AGY_CLI_AUTO_COMPACT_OVERRIDE = "100%"
   return env
 }
 
@@ -1099,15 +1105,20 @@ export const INPUT_BUDGET = 180_000
 // turn whole, so the window is the model's, not one message's (64K until
 // 0.1.16; baranwang on X).
 export const CONTEXT = 1_048_576
-export function contextOf(id) {
+function compactOverride(env = process.env) {
+  const key = Object.keys(env || {}).find((k) => k.toUpperCase() === "AGY_CLI_AUTO_COMPACT_OVERRIDE")
+  return key === undefined ? "100%" : String(env[key] ?? "").trim()
+}
+export function contextOf(id, env = process.env) {
   const family = String(id ?? "").replace(/-(?:minimal|low|medium|high|xhigh|max)$/i, "")
   if (/^claude-(?:opus|sonnet)-4-6(?:-thinking)?$/i.test(family)) return 250_000
   if (/^claude-/i.test(family)) return 1_000_000
   if (/^gpt-oss-120b$/i.test(family)) return 131_072
-  // Gemini 4 Neon takes 512K in agy (agy-cli's table since #2359). Said
-  // as 1M, an agent let a chat run to 555K before compacting it, past
-  // what agy holds, and those calls read nothing from the cache (#2576)
-  if (/^gemini-4-neon$/i.test(family)) return 524_288
+  // Gemini 4 Neon's server-default auto-compaction in agy is 512K (#2576),
+  // while its raw window is 1M when AGY_CLI_AUTO_COMPACT_OVERRIDE is active
+  // (default "100%" in agyEnv, plugins#2761). If the user explicitly clears
+  // AGY_CLI_AUTO_COMPACT_OVERRIDE="", keep 512K so clients compact before agy.
+  if (/^gemini-4-neon$/i.test(family) && !compactOverride(env)) return 524_288
   return CONTEXT
 }
 const bytes = (s) => Buffer.byteLength(s)
@@ -6220,7 +6231,7 @@ export async function handle(home, input, init = {}) {
 // (former), so magpie keeps a pick, group or agent setting of one as the
 // model's and still sends it here under that id. A variant sends its level
 // as reasoning_effort, for OpenCode, which says no X-Magpie-Effort.
-export function modelEntry(m) {
+export function modelEntry(m, env = process.env) {
   const caps = {
     // a model with levels says it thinks in its capabilities, where the
     // host reads a models hook's: reasoning beside the variants alone read
@@ -6236,7 +6247,7 @@ export function modelEntry(m) {
     name: m.name,
     npm: NPM,
     api: { id: m.id, url: "agy-tui://local", npm: NPM },
-    limit: { context: contextOf(m.id), output: 65_536 },
+    limit: { context: contextOf(m.id, env), output: 65_536 },
     ...(m.variants?.length ? { reasoning: true, variants: Object.fromEntries(m.variants.map((e) => [e, { reasoningEffort: e }])), former: m.former ?? [] } : {}),
     ...(Object.keys(caps).length ? { capabilities: caps } : {}),
   }
