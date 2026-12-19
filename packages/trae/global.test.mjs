@@ -104,7 +104,7 @@ test("the usage page is the dollar billing's, and the allowance rides the window
   expect(f.seen[0].headers.get("authorization")).toBe("Cloud-IDE-JWT jwt-1")
   expect(u.plan).toBe("Free plan")
   expect(u.user).toBe("Ann")
-  expect(u.signIn).toBe("kept")
+  expect(u.signIn).toBe("renewed")
   // the dollar allowance rides the window: $0.01692 of $1 used
   expect(u.windows).toEqual([{ name: "Dollar Usage", used: 1.69, amount: 0.02, limit: 1, unit: "usd", resetsAt: new Date(1793491199 * 1000).toISOString() }])
 })
@@ -163,7 +163,7 @@ test("an international enterprise account reads the console's seat pool, in doll
   ])
   expect(u.plan).toBe("Enterprise")
   expect(u.user).toBe("Ann")
-  expect(u.signIn).toBe("kept")
+  expect(u.signIn).toBe("renewed")
   // the realm has no consumer credits page, so the card is the pool alone
   expect(u.windows).toEqual([{ name: "Seat Usage", used: 20, display: "$20.00 / $100.00", amount: 20, limit: 100, unit: "usd", resetsAt: new Date(1796054400000).toISOString() }])
 })

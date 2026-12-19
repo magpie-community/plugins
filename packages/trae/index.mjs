@@ -5546,7 +5546,7 @@ const makePlugin = (site) => async ({ client }) => {
       // every one of that realm's enterprise accounts expired, and signing in
       // again would not clear it.
       if (r.status === 401 || lapsedCode(e.code, site)) {
-        return site.consoleTakesIdeToken ? { gone: true } : { error: e.message || statusLine(r.status) }
+        return site.consoleTakesIdeToken ? { gone: true } : { error: e.message || statusLine(r.status), refused: true }
       }
       if (r.status !== 200 || (e.code && String(e.code) !== "0")) return { error: e.message || statusLine(r.status) }
       return { v: r.v }
@@ -5563,10 +5563,17 @@ const makePlugin = (site) => async ({ client }) => {
     // allowance is still worth showing but the spend is unknown, and the
     // window says so (used: null) rather than reading as nothing spent — a
     // failed read is not a spend of zero
+    // whether a read beside the quota turned the token away (a 401 or the
+    // realm's lapsed code): the card stands, but a token one page refused
+    // isn't shown to work, so the read says nothing new of the sign-in
+    // (cleanRead). A page that failed otherwise (a 500, no answer) is that
+    // page's trouble, as the card already takes it.
+    let refused = false
     let spent = { v: {} }
     try {
       const got = await ask(ent.spent.path)
       if (!got.gone && !got.error) spent = got
+      if (got.gone || got.refused) refused = true
     } catch {}
     // the console's own period, for the date the pool refills: a failure
     // there costs the card its reset date and nothing else
@@ -5574,6 +5581,7 @@ const makePlugin = (site) => async ({ client }) => {
     try {
       const got = await ask(ent.core.path)
       if (!got.gone && !got.error) core = got
+      if (got.gone || got.refused) refused = true
     } catch {}
     // the tenant's product, for whether the seat pool is counted in tokens:
     // a failure leaves it unknown, and the pool is read in money, as before
@@ -5582,6 +5590,7 @@ const makePlugin = (site) => async ({ client }) => {
       try {
         const got = await ask(ent.user.path)
         if (!got.gone && !got.error) user = got
+        if (got.gone || got.refused) refused = true
       } catch {}
     }
     // the credits page is the card's second row, never the count: a failure
@@ -5593,10 +5602,21 @@ const makePlugin = (site) => async ({ client }) => {
         const r = await post(a, site.usage.host(site, a) + site.usage.path, site.usage.body)
         const e = errorOf(r.v)
         if (r.status === 200 && (!e.code || String(e.code) === "0")) page = r.v
+        else if (r.status === 401 || lapsedCode(e.code, site)) refused = true
       } catch {}
     }
-    return ent.read({ quota: quota.v, spent: spent.v, core: core.v, user: user.v, credits: page }, a, signIn, { credits, round })
+    const out = ent.read({ quota: quota.v, spent: spent.v, core: core.v, user: user.v, credits: page }, a, signIn, { credits, round })
+    return refused ? out : cleanRead(out)
   }
+
+  // cleanRead says "renewed" of a usage read that answered with no error:
+  // it was made just now with the token requests send (fresh()), so
+  // the sign-in works, and "renewed" takes off a lapse magpie marked before
+  // (a request's 401), as agy-cli (plugins#2309) and agy-tui (0.1.96) do.
+  // "kept" left the account signed out in magpie while its usage read fine.
+  // A read with an error, or one where a page turned the token away, still
+  // says "kept".
+  const cleanRead = (out) => (out && !out.error && out.signIn === "kept" ? { ...out, signIn: "renewed" } : out)
 
   const usage = async (getAuth) => {
     let a
@@ -5618,7 +5638,7 @@ const makePlugin = (site) => async ({ client }) => {
     const e = errorOf(r.v)
     if (r.status === 401 || lapsedCode(e.code, site)) return { error: `${a.name || a.uid}: ${site.realm}'s sign-in has expired — sign in again`, signIn: "expired" }
     if (r.status !== 200 || (e.code && String(e.code) !== "0")) return { error: `${site.realm} ${site.usage.label}: ${e.message || statusLine(r.status)}`, signIn, user: a.name }
-    return site.usage.read(r.v, a, signIn, { credits: (v, now) => credits(v, now, site.plans), round, statusLine })
+    return cleanRead(site.usage.read(r.v, a, signIn, { credits: (v, now) => credits(v, now, site.plans), round, statusLine }))
   }
 
   // batchLists is every chat function's model list in one ask, as TRAE

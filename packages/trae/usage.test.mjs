@@ -21,9 +21,33 @@ test("credits are the packs' limits and what they used", async () => {
   expect(f.seen[0].headers.get("authorization")).toBe("Cloud-IDE-JWT jwt-1")
   expect(u.plan).toBe("Free")
   expect(u.user).toBe("Ann")
-  expect(u.signIn).toBe("kept")
+  expect(u.signIn).toBe("renewed")
   expect(u.balance).toBeUndefined() // the window carries the count (yetone/magpie#694)
   expect(u.windows).toEqual([{ name: "Credits", used: 25, amount: 100, limit: 400, unit: "credits", resetsAt: new Date(4102444800 * 1000).toISOString(), runsOutAt: new Date(4102444800 * 1000).toISOString(), runsOut: 225 }])
+})
+
+// A clean usage read is the token requests send working now, so it says
+// "renewed" and takes off a lapse magpie marked before (a request's 401), as
+// agy-cli (plugins#2309) and agy-tui (0.1.96) do. It said "kept" unless the
+// read had renewed the token, which leaves magpie's mark as it is: the
+// account stayed signed out while its credits read fine. A failed read, or a
+// 200 carrying an error code, keeps it.
+test("a clean usage read says renewed, so magpie's signed-out mark goes; a failed one keeps it", async () => {
+  f = fakeTrae()
+  let answer = () => json({ is_credits_billing: true, user_entitlement_pack_list: [
+    { entitlement_base_info: { quota: { credits_limit: 300 }, end_time: 4102444800 }, usage: { credits_amount: 75 } },
+  ] })
+  f.route("POST /trae/api/v2/pay/ide_user_ent_usage", () => answer())
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  const clean = await hooks.auth.usage(async () => signedIn())
+  expect(clean.error).toBeUndefined()
+  expect(clean.signIn).toBe("renewed")
+  for (const failed of [() => json({ message: "busy" }, 503), () => json({ code: 4008, message: "quota exceeded" })]) {
+    answer = failed
+    const u = await hooks.auth.usage(async () => signedIn())
+    expect(u.error).toBeTruthy()
+    expect(u.signIn).toBe("kept")
+  }
 })
 
 test("unlimited packs say so", () => {

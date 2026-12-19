@@ -326,7 +326,7 @@ test("an enterprise account's usage is its console's seat pool, in yuan", async 
   expect(f.seen[0].headers.get("authorization")).toBe("Cloud-IDE-JWT jwt-1")
   expect(u.plan).toBe("Enterprise")
   expect(u.user).toBe("Ann")
-  expect(u.signIn).toBe("kept")
+  expect(u.signIn).toBe("renewed")
   expect(u.balance).toBeUndefined() // the window carries the count
   expect(u.windows).toEqual([seatWindow(), creditsWindow])
 })
@@ -584,7 +584,7 @@ test("an enterprise account whose period page fails still shows the pool", async
   const hooks = await TraeCNAuthPlugin({ client: {} })
   const u = await hooks.auth.usage(async () => signedIn({ host: ENT }))
   expect(u.error).toBeUndefined()
-  expect(u.signIn).toBe("kept")
+  expect(u.signIn).toBe("renewed")
   expect(u.windows[0].resetsAt).toBeUndefined()
 })
 

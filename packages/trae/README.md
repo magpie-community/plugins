@@ -777,6 +777,13 @@ clear it.
 A 200 carrying an error code is shown as Trae's own message rather than as
 an empty answer.
 
+A read with no error was made with the token requests send, so it says the
+sign-in works (`signIn: "renewed"`): a "sign in again" mark magpie set
+before, from a request's 401, goes (0.2.79; before, the account stayed
+signed out in magpie while its usage read fine). A failed read leaves the
+mark as it is, and so does an enterprise read where one of the console's
+other pages, or the credits page, turned the token away.
+
 ## Daily check-in
 
 Trae CN gives credits for a daily check-in (每日签到); Trae Global has no
