@@ -547,7 +547,7 @@ function createChinaPlugin({ fetchImpl = globalThis.fetch } = {}) {
           plan: "API key",
           ...(balance ? { balance } : {}),
           windows: [],
-          signIn: "kept",
+          signIn: keyRead(subscription, used) ? "renewed" : "kept",
         }
       },
     },
@@ -562,6 +562,19 @@ function createChinaPlugin({ fetchImpl = globalThis.fetch } = {}) {
       },
     },
   }
+}
+
+// keyRead says the key's two billing routes both answered just now, each
+// with its own figure and no error, so the key requests send (the loader's
+// apiKey) works: "renewed" takes off a lapse magpie marked before (a
+// request's 401), as agy-cli (plugins#2309) and agy-tui (0.1.96) do. Usage
+// said "kept" whatever the routes did, which left the account signed out in
+// magpie while its key read fine. billing() gives null for a 401, any other
+// failure, or a body that isn't JSON, and New API can answer 200 with an
+// error body, so none of those is a read: they still say "kept".
+function keyRead(subscription, used) {
+  const read = (body, field) => !!body && !body.error && number(body[field]) !== null && body[field] >= 0
+  return read(subscription, "hard_limit_usd") && read(used, "total_usage")
 }
 
 // keyBalanceText is what is left on a New API key or account: the total its

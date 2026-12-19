@@ -163,7 +163,11 @@ backend, so a China key is refused there. 0.1.3 sent keys to it.)
   API's OpenAI-style billing routes (`/v1/dashboard/billing/subscription`
   less `/v1/dashboard/billing/usage`). The routes don't name a currency, so
   none is shown; an unlimited key shows no amount. When they can't be read,
-  the card shows the plan alone, without an error.
+  the card shows the plan alone, without an error. When both answered, the
+  key requests send works, so a "sign in again" mark magpie set before, from
+  a request's 401, goes (0.1.9; before, the account stayed signed out in
+  magpie while its key read fine). A 401 there, or any read that failed,
+  leaves the mark as it is.
 
 ```sh
 magpie plugin add @magpie-community/opencode-agnes-auth
