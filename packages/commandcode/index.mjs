@@ -365,8 +365,8 @@ function withJev(out) {
 // of pictures: a model takes them as the default list or the CLI's table (GO_MODELS)
 // says, and every Claude model does; of any other nothing is said, and
 // magpie answers from models.dev. A model of SEARCH_TOOL served on the API
-// it searches on is marked searchTool, with that API as also when it isn't
-// its first; under Zero Data Retention none is, as Command Code refuses
+// it searches on is marked searchTool (that API is its own or one of its
+// also); under Zero Data Retention none is, as Command Code refuses
 // every built-in tool then (cmd_zdr_unsupported_tool) and magpie's own
 // search stands in (zdr, read at each listing: magpie lists again when
 // the switch changes).
@@ -383,10 +383,17 @@ async function liveModels(key, zdr = false) {
     let images = Array.isArray(m.modalities?.input) ? m.modalities.input.includes("image") : undefined
     if (images === undefined) images = k?.images ?? table[m.id]?.images ?? (isClaude(m.id) || undefined)
     const eps = (m.supported_endpoints ?? []).map((e) => String(e).replace(/\/$/, "").replace(/^\/v1/, ""))
-    let npm = isClaude(m.id) ? MESSAGES : CHAT
-    // the first of the APIs it is served on, in magpie's order (chat
-    // completions, Responses, Messages), as the built-in picks it
-    if (eps.length) npm = eps.includes("/chat/completions") ? CHAT : eps.includes("/responses") ? RESPONSES : eps.includes("/messages") ? MESSAGES : CHAT
+    // every API it is served on, in magpie's order (chat completions,
+    // Responses, Messages), as the key-based Command Code provider takes
+    // supported_endpoints: the first is its own (npm), the others also,
+    // where magpie relays a client's request on them as it was sent. A
+    // model on chat completions and Responses was said to be on chat
+    // completions alone, so Codex's Responses requests were translated
+    // to chat (L on magpie's Discord), where the key-based one sends them
+    // as they are.
+    const apis = [CHAT, RESPONSES, MESSAGES].filter((n) => eps.some((e) => NPM_OF[e] === n))
+    const npm = apis[0] ?? (eps.length || !isClaude(m.id) ? CHAT : MESSAGES)
+    const also = apis.slice(1)
     const ctx = Number(m.context_length)
     const on = SEARCH_TOOL[m.id]
     const searches = !zdr && !!on && (eps.length ? eps.includes(on) : NPM_OF[on] === npm)
@@ -397,7 +404,8 @@ async function liveModels(key, zdr = false) {
       images,
       npm,
       ...(THINK_OFF.has(m.id) ? { efforts: OFF_EFFORTS } : {}),
-      ...(searches ? { searchTool: true, ...(NPM_OF[on] !== npm ? { also: [NPM_OF[on]] } : {}) } : {}),
+      ...(also.length ? { also } : {}),
+      ...(searches ? { searchTool: true } : {}),
     })
   }
   if (!out.length) throw new Error("models: an empty list")
@@ -1789,8 +1797,9 @@ function withoutBillingLine(body) {
 }
 
 // billingLineGone is the body of a request to a model without Claude Code's
-// billing line (withoutBillingLine), or undefined when it goes as it came:
-// not a model's API, not JSON, or no such line in it.
+// billing line (withoutBillingLine), and a Responses one as responsesBody
+// and withoutMuseNoneTools have it, or undefined when it goes as it came:
+// not a model's API, not JSON, or nothing to change in it.
 // MUSE Responses rejects non-empty tools when tool_choice is "none" (HTTP 400
 // invalid_request_error, e.g. OpenClaw compaction; plugins#2633). Keep
 // tool_choice: "none" and historical input items; drop only tools.
@@ -1804,6 +1813,43 @@ function withoutMuseNoneTools(body) {
   return body
 }
 
+// responsesBody is a Responses request as the Provider API is sent it,
+// the chat completion's rules (providerBody) on Responses' fields: off,
+// magpie's none or a client's "off" (reasoning.effort), is "off" for a
+// model that turns thinking off (THINK_OFF) and left out for any other,
+// and a function tool's parameters have a Google model's $refs written
+// out (googleSchema) and every model's surrogate patterns left out
+// (noSurrogatePatterns). Before 0.1.34 a model on chat completions and
+// Responses was listed on chat completions alone, so Codex's requests
+// reached providerBody translated; they come here as they were sent now.
+// The same object when nothing changes.
+function responsesBody(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return body
+  let out = body
+  const model = String(body.model ?? "")
+  const e = body.reasoning?.effort
+  if ((e === "none" || e === "off") && !(e === "off" && THINK_OFF.has(model))) {
+    const reasoning = { ...body.reasoning }
+    if (THINK_OFF.has(model)) reasoning.effort = "off"
+    else delete reasoning.effort
+    out = { ...out, reasoning }
+  }
+  if (Array.isArray(body.tools)) {
+    const google = isGoogle(model)
+    let changed = false
+    const tools = body.tools.map((t) => {
+      if (t?.type !== "function") return t
+      const p = t.parameters
+      const g = noSurrogatePatterns(google ? googleSchema(p) : p)
+      if (g === p) return t
+      changed = true
+      return { ...t, parameters: g }
+    })
+    if (changed) out = { ...out, tools }
+  }
+  return out
+}
+
 async function billingLineGone(input, init = {}) {
   const req = input instanceof Request ? input : null
   let path = ""
@@ -1814,8 +1860,7 @@ async function billingLineGone(input, init = {}) {
   let text = init.body ?? (req && req.method !== "GET" && req.method !== "HEAD" ? await req.clone().text() : undefined)
   if (text instanceof ArrayBuffer || ArrayBuffer.isView(text)) text = new TextDecoder().decode(text)
   const responding = /\/responses\/?$/.test(path)
-  const needMuse = responding && typeof text === "string" && text.includes("tool_choice") && text.includes("meta/muse-")
-  if (typeof text !== "string" || (!text.includes(BILLING_MARK) && !needMuse)) return undefined
+  if (typeof text !== "string" || (!responding && !text.includes(BILLING_MARK))) return undefined
   let body
   try {
     body = JSON.parse(text)
@@ -1823,7 +1868,7 @@ async function billingLineGone(input, init = {}) {
     return undefined
   }
   let bare = withoutBillingLine(body)
-  if (responding) bare = withoutMuseNoneTools(bare)
+  if (responding) bare = responsesBody(withoutMuseNoneTools(bare))
   return bare === body ? undefined : JSON.stringify(bare)
 }
 

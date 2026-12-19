@@ -64,11 +64,13 @@ test("the models Command Code runs a web search tool for are marked, on the API 
     expect(ms[id].api.npm).toBe("@ai-sdk/openai-compatible")
     expect(ms[id].also).toEqual(["@ai-sdk/openai"])
   }
-  // the rest are as they were
+  // the rest aren't marked, and are on the APIs they are served on
+  // (responses-native.test.mjs)
   for (const id of ["claude-opus-5-5", "gpt-6-sol", "deepseek/deepseek-v4-pro", "google/gemini-3.8-flash", _internal.JEV]) {
     expect(ms[id].searchTool).toBeUndefined()
-    expect(ms[id].also).toBeUndefined()
   }
+  for (const id of ["claude-opus-5-5", _internal.JEV]) expect(ms[id].also).toBeUndefined()
+  for (const id of ["gpt-6-sol", "deepseek/deepseek-v4-pro", "google/gemini-3.8-flash"]) expect(ms[id].also).toEqual(["@ai-sdk/openai"])
 })
 
 test("a model not served on the API it searches on isn't marked", async () => {
@@ -84,7 +86,9 @@ test("a model not served on the API it searches on isn't marked", async () => {
 test("under Zero Data Retention no model is marked: Command Code refuses the tool then", async () => {
   const ms = await listed({ zdr: true })
   expect(marked(ms)).toEqual([])
-  for (const id of RESPONSES) expect(ms[id].also).toBeUndefined()
+  // still served on Responses: a Responses client's request goes as it
+  // was sent, with magpie's search in place of the tool
+  for (const id of RESPONSES) expect(ms[id].also).toEqual(["@ai-sdk/openai"])
 })
 
 test("a Go account's models aren't marked: every one goes to /v1/generate", async () => {

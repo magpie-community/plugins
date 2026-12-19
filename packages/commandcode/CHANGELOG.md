@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.34
+
+- A model Command Code serves on chat completions and Responses (68 of
+  them, DeepSeek, Kimi, GPT, Gemini and Grok among them) is listed on
+  both, chat completions first, as magpie's key-based Command Code
+  provider takes `supported_endpoints`. Before, it was listed on chat
+  completions alone, so magpie translated every Responses request to it
+  (Codex's, DeepSeek Harness's: "Responses → Chat" in the request log).
+  A Responses client's request now goes as it was sent, and a chat
+  client's stays on chat completions. Go's `/v1/generate` models stay on
+  chat completions alone.
+- A Responses request gets what a chat completion did: magpie's off
+  level (`reasoning.effort` "none" or "off") is "off" for a model that
+  turns thinking off and no level for any other, a Google model's tool
+  `$ref`s are written out, and patterns that name a surrogate are left
+  out.
+
 ## 0.1.33
 
 - Every request names its conversation, as Command Code requires from
