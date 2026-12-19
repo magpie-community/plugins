@@ -2346,7 +2346,14 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             // own claim page (plugins #2290); a magpie that shows card
             // buttons says so, an older one and OpenCode ignore the field
             ...(magpie?.cardActions && claimWaitsToday(usageAccount(a)) ? { actions: [CLAIM_ACTION] } : {}),
-            signIn: didRenew ? "renewed" : "kept",
+            // the balance was just read with the token requests use (a 401 or
+            // 200001/200003 throws), so this sign-in works now: "renewed"
+            // takes off a lapse magpie marked before (a request's 401, a
+            // refresh that failed), as agy-cli (plugins#2309) and agy-tui
+            // (0.1.96) do. "kept" unless it had just refreshed left the
+            // account signed out in magpie while its credits read fine. A
+            // failed read below still says "kept", or "expired".
+            signIn: "renewed",
           }
         } catch (e) {
           return {

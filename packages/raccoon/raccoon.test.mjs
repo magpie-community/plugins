@@ -798,6 +798,39 @@ test("a readable balance asks setting_info nothing (plugins #520)", async () => 
   expect(asked).toBe(0)
 })
 
+// A clean read is the token requests use working now, so it says "renewed"
+// and takes off a lapse magpie marked before (a request's 401, a refresh
+// that failed), as agy-cli (plugins#2309) and agy-tui (0.1.96) do. It said
+// "kept" unless it had just refreshed, which leaves magpie's mark as it is:
+// the account stayed signed out while its credits read fine.
+test("a clean read with an unexpired token says renewed, so magpie's signed-out mark goes; a failed one keeps it", async () => {
+  const validTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  let balance = () => Response.json({ code: 0, data: { available_points: 500 } })
+  let refreshed = 0
+  startServer({
+    "GET /api/web/points/v1/balance": () => balance(),
+    "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
+    "GET /api/web/office/v3/setting_info": () => Response.json({ code: 0, data: { theme: "light" } }),
+    "GET /api/web/points/v1/bills": () => Response.json({ code: 0, data: { items: [] } }),
+    "POST /api/web/auth/v1/refresh": () => {
+      refreshed++
+      return new Response("no", { status: 500 })
+    },
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const auth = async () => ({ type: "oauth", access: validTok, refresh: "rt1", expires: Date.now() + 3600_000 })
+  const u = await hooks.auth.usage(auth)
+  expect(u.error).toBeUndefined()
+  expect(u.balance).toBe("500 credits")
+  expect(refreshed).toBe(0)
+  expect(u.signIn).toBe("renewed")
+  // the balance unreadable: kept, as before
+  balance = () => new Response("busy", { status: 503 })
+  const failed = await hooks.auth.usage(auth)
+  expect(failed.error).toBeDefined()
+  expect(failed.signIn).toBe("kept")
+})
+
 test("with neither balance read, usage says the error, not 0 credits (plugins #520)", async () => {
   const validTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
   startServer({
@@ -1584,7 +1617,7 @@ test("a desktop seat keeps its own account after the app switches to another", a
   const client = { auth: { set: async ({ body }) => { stored = body } } }
   const hooks2 = await RaccoonAuthPlugin({ client })
   const u = await hooks2.auth.usage(async () => ({ ...stored, type: "oauth" }))
-  expect(u.signIn).toBe("kept")
+  expect(u.signIn).toBe("renewed")
   expect(u.user).toBe("AccountA")
   expect(u.balance).toBe("300 credits")
 
@@ -1674,7 +1707,7 @@ test("a uid-less desktop seat takes the app's newer token for the same account (
     "GET /api/web/points/v1/bills": () => Response.json({ code: 0, data: { items: [] } }),
   })
   const u = await hooks.auth.usage(async () => ({ ...seat, type: "oauth" }))
-  expect(u.signIn).toBe("kept")
+  expect(u.signIn).toBe("renewed")
   expect(u.balance).toBe("321 credits")
 })
 
@@ -1697,7 +1730,7 @@ test("a desktop seat never takes the app's account when its own uid is unknown",
     "GET /api/web/points/v1/bills": () => Response.json({ code: 0, data: { items: [] } }),
   })
   const u = await hooks.auth.usage(async () => ({ ...seat, type: "oauth" }))
-  expect(u.signIn).toBe("kept")
+  expect(u.signIn).toBe("renewed")
   expect(u.user).toBe("NoUid")
   expect(u.balance).toBe("123 credits")
 })
@@ -1730,7 +1763,7 @@ test("a desktop seat with a uid is not handed a uid-less app token", async () =>
     },
   })
   const u = await hooks.auth.usage(async () => ({ ...seat, type: "oauth" }))
-  expect(u.signIn).toBe("kept")
+  expect(u.signIn).toBe("renewed")
   expect(u.user).toBe("AccountA")
   expect(u.balance).toBe("77 credits")
 
