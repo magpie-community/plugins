@@ -7,6 +7,15 @@ export const DEFAULT_PORT = 3432;
 
 export type SearchTierId = "codex" | "perplexity" | "magpie";
 
+export type GeminiToolName =
+  | "generate" | "image" | "tts" | "music" | "video" | "analyze" | "decide"
+  | "transcribe" | "agent" | "files" | "models" | "voices" | "manage";
+
+export const GEMINI_TOOL_NAMES: GeminiToolName[] = [
+  "generate", "image", "tts", "music", "video", "analyze", "decide",
+  "transcribe", "agent", "files", "models", "voices", "manage",
+];
+
 export interface ToolsConfig {
   image: {
     apiKey: string;
@@ -14,6 +23,14 @@ export interface ToolsConfig {
     defaultSize: string;
     defaultQuality: string;
     timeoutMs: number;
+  };
+  geminiApi: {
+    keySource: "magpie" | "manual";
+    magpieProvider: string;
+    apiKeys: string[];
+    defaultModel: string;
+    timeoutMs: number;
+    tools: Record<GeminiToolName, boolean>;
   };
   search: {
     order: SearchTierId[];
@@ -46,6 +63,7 @@ export interface RuntimeEnv {
   port: number;
   dataDir: string;
   configDir?: string;
+  geminiApiPath?: string;
   skillsDir: string;
   pageDir: string;
   publicUrl: string;
@@ -60,6 +78,7 @@ export interface RuntimeEnvOverrides {
   configDir?: string;
   magpieLocalUrl?: string;
   publicUrl?: string;
+  geminiApiPath?: string;
 }
 
 export function resolveDefaultDataDir(configDir?: string): string {
@@ -144,6 +163,14 @@ export function loadRuntimeEnv(overrides?: RuntimeEnvOverrides): RuntimeEnv {
       : (process.env.MODEL_KEYS_FILE || path.join(dataDir, "model-keys.json")),
     modelDevice: envOr("TOOLS_MODEL_DEVICE").trim(),
     mcpToken,
+    geminiApiPath: (() => {
+      const p = (overrides?.geminiApiPath || "").trim();
+      if (!p || !path.isAbsolute(p)) return undefined;
+      try {
+        if (fs.statSync(p).isFile()) return p;
+      } catch {}
+      return undefined;
+    })(),
   };
 }
 
@@ -190,6 +217,12 @@ export function pickInheritedModelKey(mk: ModelKeysConfig | null, preferredDevic
   return first || "";
 }
 
+export function defaultGeminiTools(): Record<GeminiToolName, boolean> {
+  const out = {} as Record<GeminiToolName, boolean>;
+  for (const t of GEMINI_TOOL_NAMES) out[t] = t !== "manage";
+  return out;
+}
+
 export function defaultConfig(): ToolsConfig {
   return {
     image: {
@@ -198,6 +231,14 @@ export function defaultConfig(): ToolsConfig {
       defaultSize: "auto",
       defaultQuality: "auto",
       timeoutMs: 180000,
+    },
+    geminiApi: {
+      keySource: "magpie",
+      magpieProvider: "",
+      apiKeys: [],
+      defaultModel: "",
+      timeoutMs: 300000,
+      tools: defaultGeminiTools(),
     },
     search: {
       order: ["codex", "perplexity", "magpie"],
@@ -292,6 +333,22 @@ export function normalizeConfig(raw: unknown): ToolsConfig {
     defaultQuality: str(im.defaultQuality, d.image.defaultQuality),
     timeoutMs: num(im.timeoutMs, d.image.timeoutMs, 5000),
   };
+  const ga = isPlainObject(src.geminiApi) ? src.geminiApi : {};
+  const keySource = str(ga.keySource, d.geminiApi.keySource);
+  const tools = defaultGeminiTools();
+  if (isPlainObject(ga.tools)) {
+    for (const t of GEMINI_TOOL_NAMES) {
+      if (typeof ga.tools[t] === "boolean") tools[t] = ga.tools[t];
+    }
+  }
+  d.geminiApi = {
+    keySource: keySource === "manual" ? "manual" : "magpie",
+    magpieProvider: str(ga.magpieProvider, d.geminiApi.magpieProvider),
+    apiKeys: Array.isArray(ga.apiKeys) ? ga.apiKeys.filter((x): x is string => typeof x === "string" && Boolean(x.trim())).map((x) => x.trim()) : [],
+    defaultModel: str(ga.defaultModel, d.geminiApi.defaultModel),
+    timeoutMs: num(ga.timeoutMs, d.geminiApi.timeoutMs, 5000),
+    tools,
+  };
   return d;
 }
 
@@ -321,7 +378,8 @@ function isSecretField(fieldPath: string): boolean {
   return (
     fieldPath === "search.codex.apiKey" ||
     fieldPath === "search.perplexity.apiKey" ||
-    fieldPath === "image.apiKey"
+    fieldPath === "image.apiKey" ||
+    fieldPath === "geminiApi.apiKeys"
   );
 }
 
@@ -335,7 +393,9 @@ function mergePatchInto(existing: ToolsConfig, patch: unknown): ToolsConfig {
       if (v === undefined) continue;
       if (isSecretField(fp)) {
         if (v === null) continue;
-        if (typeof v === "string") {
+        if (fp === "geminiApi.apiKeys" && Array.isArray(v)) {
+          target[k] = v.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean);
+        } else if (typeof v === "string") {
           target[k] = v;
         }
         continue;
@@ -391,6 +451,14 @@ export function sanitizeConfigForUi(
       defaultQuality: cfg.image.defaultQuality,
       timeoutMs: cfg.image.timeoutMs,
       ...previewKey(cfg.image.apiKey),
+    },
+    geminiApi: {
+      keySource: cfg.geminiApi.keySource,
+      magpieProvider: cfg.geminiApi.magpieProvider,
+      manualKeyCount: cfg.geminiApi.apiKeys.length,
+      defaultModel: cfg.geminiApi.defaultModel,
+      timeoutMs: cfg.geminiApi.timeoutMs,
+      tools: { ...cfg.geminiApi.tools },
     },
     search: {
       order: cfg.search.order,
@@ -460,7 +528,7 @@ export function collectConfiguredKeyLiterals(cfg?: ToolsConfig, env?: RuntimeEnv
   const literals: string[] = [];
   const c = cfg || (env ? loadSettings(env.dataDir) : null);
   if (c) {
-    for (const k of [c.search.codex.apiKey, c.search.perplexity.apiKey, c.image.apiKey]) {
+    for (const k of [c.search.codex.apiKey, c.search.perplexity.apiKey, c.image.apiKey, ...c.geminiApi.apiKeys]) {
       if (k && k.length >= 6) literals.push(k);
     }
   }

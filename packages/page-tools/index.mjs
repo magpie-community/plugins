@@ -29,6 +29,7 @@ const plugin = {
             configDir,
             magpieLocalUrl: stringOption("magpieLocalUrl"),
             publicUrl: stringOption("publicUrl"),
+            geminiApiPath: stringOption("geminiApiPath"),
           }),
         )
         .then((service) => {
