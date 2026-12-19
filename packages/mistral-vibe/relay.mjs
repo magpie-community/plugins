@@ -751,7 +751,7 @@ function watch(turn, writer, signal) {
 }
 
 export class Bridge {
-  constructor({ findAcp, onVersion, vibeHome, version = "0.1.0", extraEnv = {}, maxProcs, idleMs, keepMs, toolWaitMs, batchMs, catalogWaitMs, onOffered } = {}) {
+  constructor({ findAcp, onVersion, vibeHome, version = "0.1.0", extraEnv = {}, maxProcs, idleMs, keepMs, toolWaitMs, reclaimMs, batchMs, catalogWaitMs, onOffered } = {}) {
     this.findAcp = findAcp
     this.onVersion = onVersion
     this.vibeHome = vibeHome
@@ -766,6 +766,9 @@ export class Bridge {
     // (CyberCaius on Discord: 40.1K in, 7.97% read)
     this.keepMs = Math.max(this.idleMs, num(keepMs, 60 * 60_000))
     this.toolWaitMs = num(toolWaitMs, 30 * 60_000)
+    // how long a request at the cap waits before it takes the vibe-acp of
+    // a turn that waits on the client's tool results (#room)
+    this.reclaimMs = num(reclaimMs, 5_000)
     this.batchMs = num(batchMs, 150)
     // Vibe gives its catalog download 15s (MODEL_CATALOG_FETCH_TIMEOUT_S)
     this.catalogWaitMs = num(catalogWaitMs, 15_000)
@@ -812,18 +815,52 @@ export class Bridge {
     }
   }
 
-  // room makes room for one more vibe-acp: of the idle ones, an ask made
-  // once goes before an agent's conversation, and that before one that
-  // went on; the one idle longest of them. A client's side asks (titles,
-  // suggestions: two a turn) never push its conversation out.
-  #room() {
-    const live = [...this.convs.values()].filter((c) => c.proc)
-    if (live.length < this.maxProcs) return
-    const idle = live.filter((c) => !c.turn).sort((a, b) => a.lasting() - b.lasting() || a.used - b.used)
-    if (idle[0]) idle[0].kill()
+  // room makes room for conv's vibe-acp, and maxProcs
+  // (VIBE_BRIDGE_MAX_PROCS) caps how many run, those starting included
+  // (Fei on Discord, 12-19: on a 2 GB server, concurrent conversations
+  // each started one, ~200-250 MB, and ran it out of memory). Of the idle
+  // ones, an ask made once goes before an agent's conversation, and that
+  // before one that went on; the one idle longest of them. A client's side
+  // asks (titles, suggestions: two a turn) never push its conversation
+  // out. With none idle, after reclaimMs, one whose turn waits for the
+  // client's tool results goes (a subagent's request while its main agent
+  // waits on it, at a cap of 1): the results start that conversation over
+  // from its history when they come. With every one answering, the
+  // request waits for one to end.
+  async #room(conv, signal) {
+    const since = Date.now()
+    conv.queued = true
+    try {
+      for (;;) {
+        const live = [...this.convs.values()].filter((c) => c !== conv && (c.proc || (c.turn instanceof Starting && !c.queued)))
+        if (live.length < this.maxProcs) return
+        const idle = live.filter((c) => c.proc && !c.turn).sort((a, b) => a.lasting() - b.lasting() || a.used - b.used)
+        if (idle[0]) {
+          idle[0].kill()
+          continue
+        }
+        if (Date.now() - since >= this.reclaimMs) {
+          const waiting = live.filter((c) => c.proc && c.turn?.waiting).sort((a, b) => a.lasting() - b.lasting() || a.used - b.used)
+          if (waiting[0]) {
+            waiting[0].turn.cancel("another conversation needed its vibe-acp (VIBE_BRIDGE_MAX_PROCS)")
+            waiting[0].kill()
+            continue
+          }
+        }
+        if (signal?.aborted || this.closed) {
+          const e = new Error("the request ended while it waited for a free vibe-acp (VIBE_BRIDGE_MAX_PROCS)")
+          e.status = 499
+          throw e
+        }
+        await new Promise((r) => setTimeout(r, 100))
+      }
+    } finally {
+      conv.queued = false
+    }
   }
 
   close() {
+    this.closed = true
     clearInterval(this.reaper)
     for (const c of this.convs.values()) {
       c.turn?.cancel("the plugin is closing")
@@ -941,7 +978,7 @@ export class Bridge {
     try {
       if (conv.proc && (conv.proc.tools !== tools.fingerprint || conv.proc.keyHash !== keyHash)) conv.kill()
       if (!conv.proc) {
-        this.#room()
+        await this.#room(conv, signal)
         await conv.spawn(apiKey, tools, signal)
       }
       // the session goes on from what it answered, or from what it had

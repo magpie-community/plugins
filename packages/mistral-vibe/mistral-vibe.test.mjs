@@ -1136,6 +1136,76 @@ test("at the cap, an ask made once goes before a conversation that went on", asy
   }
 }, STARTS_MS)
 
+// Fei on Discord (12-19): a 2 GB server ran out of memory when
+// concurrent conversations each started a vibe-acp, VIBE_BRIDGE_MAX_PROCS
+// only putting idle ones away. The cap holds while every one is busy: a
+// request waits for a turn to end, or takes the vibe-acp of a turn that
+// waits on the client's tool results.
+test("at the cap, a request waits while every vibe-acp answers, then starts one", async () => {
+  const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome: path.join(tmp, "home-cap-busy"), maxProcs: 1, reclaimMs: 100 })
+  try {
+    const ac = new AbortController()
+    const slow = await bridge.handle({ model: "mistral-medium-3.5", stream: true, system: "ONE", messages: [{ role: "user", content: "SLOW" }] }, { apiKey: "k", signal: ac.signal })
+    const slowText = slow.text()
+    let answered = false
+    const next = bridge.handle({ model: "mistral-medium-3.5", stream: true, system: "TWO", messages: [{ role: "user", content: "SAY two" }] }, { apiKey: "k" })
+      .then(async (r) => { answered = true; return streamed(events(await r.text())).text })
+    // longer than reclaimMs: a turn that answers is never taken
+    await new Promise((r) => setTimeout(r, 600))
+    expect(answered).toBe(false)
+    expect(stubLog().filter((e) => e.kind === "start").length).toBe(1)
+    expect([...bridge.convs.values()].filter((c) => c.proc).length).toBe(1)
+    ac.abort()
+    await slowText.catch(() => {})
+    expect(await next).toBe("two")
+    expect(stubLog().filter((e) => e.kind === "start").length).toBe(2)
+    expect([...bridge.convs.values()].filter((c) => c.proc).length).toBe(1)
+  } finally {
+    bridge.close()
+  }
+}, STARTS_MS)
+
+test("at the cap, a turn waiting on the client's tool results gives its vibe-acp up", async () => {
+  const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome: path.join(tmp, "home-cap-wait"), maxProcs: 1, reclaimMs: 100 })
+  try {
+    const schema = { type: "object", properties: { text: { type: "string" } } }
+    const tools = [{ name: "lookup", description: "Look up text", input_schema: schema }]
+    const first = streamed(events(await (await bridge.handle({ model: "mistral-medium-3.5", stream: true, system: "MAIN", tools, messages: [{ role: "user", content: 'TOOL lookup {"text":"a"}' }] }, { apiKey: "k" })).text()))
+    expect(first.stop).toBe("tool_use")
+    const main = [...bridge.convs.values()].find((c) => c.turn)
+    expect(main.turn.waiting).toBe(true)
+    // the subagent the main agent waits on
+    const sub = await bridge.handle({ model: "mistral-medium-3.5", stream: true, system: "SUB", messages: [{ role: "user", content: "SAY sub" }] }, { apiKey: "k" })
+    expect(streamed(events(await sub.text())).text).toBe("sub")
+    expect(main.proc).toBe(null)
+    expect(bridge.byToolUse.size).toBe(0)
+    expect([...bridge.convs.values()].filter((c) => c.proc).length).toBe(1)
+  } finally {
+    bridge.close()
+  }
+}, STARTS_MS)
+
+test("a request that ends while it waits at the cap starts nothing", async () => {
+  const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome: path.join(tmp, "home-cap-gone"), maxProcs: 1, reclaimMs: 100 })
+  try {
+    const ac = new AbortController()
+    const slow = await bridge.handle({ model: "mistral-medium-3.5", stream: true, system: "ONE", messages: [{ role: "user", content: "SLOW" }] }, { apiKey: "k", signal: ac.signal })
+    const slowText = slow.text()
+    const gone = new AbortController()
+    const next = bridge.handle({ model: "mistral-medium-3.5", stream: false, system: "TWO", messages: [{ role: "user", content: "SAY two" }] }, { apiKey: "k", signal: gone.signal })
+    await new Promise((r) => setTimeout(r, 300))
+    gone.abort()
+    const res = await next
+    expect(res.status).toBe(499)
+    expect((await res.json()).error.message).toContain("VIBE_BRIDGE_MAX_PROCS")
+    expect(stubLog().filter((e) => e.kind === "start").length).toBe(1)
+    ac.abort()
+    await slowText.catch(() => {})
+  } finally {
+    bridge.close()
+  }
+}, STARTS_MS)
+
 // #2116: a vibe-acp that exits while its conversation is held for it to
 // start reached onExit's turn.fail on a placeholder with no fail(), which
 // threw out of the child's exit handler before the process was let go
