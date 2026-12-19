@@ -78,6 +78,41 @@ test("recurses into nested objects, array items and unions", () => {
   expect(params.anyOf[0].required).toEqual([])
 })
 
+test("recurses into additionalProperties and patternProperties", () => {
+  const body = {
+    tools: [
+      {
+        type: "function",
+        function: {
+          name: "ask",
+          parameters: {
+            type: "object",
+            properties: {
+              byName: {
+                type: "object",
+                additionalProperties: { type: "object", properties: { label: { type: "string" } } },
+              },
+              byPattern: {
+                type: "object",
+                patternProperties: { "^x": { type: "object", properties: { value: { type: "string" } } } },
+              },
+              freeform: { type: "object", additionalProperties: true },
+            },
+          },
+        },
+      },
+    ],
+  }
+  const out = onRequest(clone(body))
+  const params = out.tools[0].function.parameters
+  expect(params.required).toEqual([])
+  // Objects without a `properties` key get no `required` themselves (same as
+  // elsewhere in fill()), but the object schemas nested under them do.
+  expect(params.properties.byName.additionalProperties.required).toEqual([])
+  expect(params.properties.byPattern.patternProperties["^x"].required).toEqual([])
+  expect(params.properties.freeform.additionalProperties).toBe(true)
+})
+
 test("handles OpenAI Responses flat function tools", () => {
   const body = {
     tools: [

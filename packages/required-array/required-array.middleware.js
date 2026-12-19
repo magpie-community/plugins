@@ -8,11 +8,12 @@
 function fill(schema, depth) {
   if (!schema || typeof schema !== "object" || Array.isArray(schema) || depth > 12) return
   if (schema.type === "object" && schema.properties && schema.required === undefined) schema.required = []
-  for (const key of ["properties", "$defs"]) {
+  for (const key of ["properties", "$defs", "patternProperties"]) {
     const group = schema[key]
     if (group && typeof group === "object") for (const name in group) fill(group[name], depth + 1)
   }
   if (schema.items) fill(schema.items, depth + 1)
+  if (schema.additionalProperties) fill(schema.additionalProperties, depth + 1)
   for (const key of ["oneOf", "anyOf", "allOf"]) {
     if (Array.isArray(schema[key])) for (const branch of schema[key]) fill(branch, depth + 1)
   }
