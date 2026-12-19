@@ -873,6 +873,37 @@ describe("the earlier turns' images, typed into a new agy", () => {
   test("a chat of few images is attached as before", () => {
     expect(seedSteps(loop(4)).media.map(named)).toEqual(["shot 0", "shot 1", "shot 2", "shot 3"])
   })
+  // GoldenLoaf12h on X, right after Codex compacted the conversation: no
+  // answer in the chat, only the user messages Codex kept (with their
+  // screenshots), its summary and the new message, one user message as
+  // magpie hands them over, each joined one a blank line after the last
+  // (internal/gateway buildChat). Every kept screenshot went again, 17
+  // images of 32 MB.
+  const SUMMARY = "Another language model started to solve this problem and produced a summary of its thinking process. You also have access to the state of the tools that were used by that language model. Use this to build on the work that has already been done and avoid duplicating work. Here is the summary produced by the other language model, use the information in this summary to assist with your own analysis:"
+  const img = (i) => ({ type: "image_url", image_url: { url: `data:image/png;base64,${shot(i).toString("base64")}` } })
+  const compacted = (n, newest = [img(100)]) => [{ role: "user", content: [
+    { type: "text", text: "<environment_context>\n  <cwd>C:\\work</cwd>\n</environment_context>" },
+    ...Array.from({ length: n }, (_, i) => [{ type: "text", text: `\n\nscreenshot ${i}` }, img(i)]).flat(),
+    { type: "text", text: `\n\n${SUMMARY}\nWe were fixing the login page.` },
+    { type: "text", text: "\n\nand now this one?" },
+    ...newest,
+  ] }]
+  test("after a Codex compaction the kept screenshots are earlier ones: the newest few go again, the rest a line each", () => {
+    const { prompt, media } = turnOf(compacted(17))
+    expect(media.map(named)).toEqual(["shot 14", "shot 15", "shot 16", "shot 100"])
+    expect(prompt.split(LINE).length - 1).toBe(14)
+    expect(prompt).toContain("We were fixing the login page.")
+  })
+  test("after a Codex compaction the new message's images are every one", () => {
+    const { media } = turnOf(compacted(2, Array.from({ length: 5 }, (_, i) => img(100 + i))))
+    expect(media.map(named)).toEqual(["shot 0", "shot 1", "shot 100", "shot 101", "shot 102", "shot 103", "shot 104"])
+  })
+  test("a compaction summary as its own message, and an answer after it, are read as before", () => {
+    const own = [{ role: "user", content: [{ type: "text", text: "first" }, img(0), img(1), img(2), img(3)] }, { role: "user", content: `${SUMMARY}\nsummary` }, { role: "user", content: [{ type: "text", text: "now" }, img(100)] }]
+    expect(turnOf(own).media.map(named)).toEqual(["shot 1", "shot 2", "shot 3", "shot 100"])
+    const answered = [...compacted(5), { role: "assistant", content: "Looked." }, { role: "user", content: [{ type: "text", text: "again" }, img(200)] }]
+    expect(turnOf(answered).media.map(named)).toEqual(["shot 3", "shot 4", "shot 100", "shot 200"])
+  })
 })
 
 describe("a tool result's images, for the agy that waits on the call", () => {

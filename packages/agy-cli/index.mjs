@@ -2628,16 +2628,38 @@ function mediaMB(bytes) {
   return `${(bytes / MEDIA_MIB).toFixed(1)} MB`
 }
 
+// A Codex compaction's summary starts with this, Codex's own words
+// (codex-rs SUMMARY_PREFIX, and magpie's codexsummary.Prefix for the
+// compactions it answers)
+const COMPACTION_SUMMARY = "Another language model started to solve this problem and produced a summary of its thinking process."
+
+// isCompactionSummary is whether a user block or message's text is a Codex
+// compaction's summary
+function isCompactionSummary(value) {
+  const text = typeof value === "string" ? value : value?.type === "text" ? value.text : ""
+  return typeof text === "string" && text.trimStart().startsWith(COMPACTION_SUMMARY)
+}
+
 // turnImages is the images of the request's newest message (the user's, or
 // the tool results after the last answer), as data → how many times: they
-// always go, every one, where earlier images may be left out
+// always go, every one, where earlier images may be left out.
+//
+// After a Codex compaction the request has no answer at all: the user
+// messages Codex kept, with their images, then the summary, then the new
+// message, which magpie hands over as one user message. Only what comes
+// after the summary is the newest message's; what came before it is
+// earlier. Counting it all as this message's turned the next turn away
+// with 17 images of 32 MB (GoldenLoaf12h on X).
 function turnImages(body) {
   const images = new Map()
   const add = (data) => { if (typeof data === "string" && data) images.set(data, (images.get(data) ?? 0) + 1) }
   for (const message of trailingMessages(body).messages) {
-    if (message?.role !== "user" || !Array.isArray(message.content)) continue
+    if (message?.role !== "user") continue
+    if (isCompactionSummary(message.content)) images.clear()
+    if (!Array.isArray(message.content)) continue
     for (const block of message.content) {
-      if (block?.type === "image") add(block.source?.data)
+      if (isCompactionSummary(block)) images.clear()
+      else if (block?.type === "image") add(block.source?.data)
       else if (block?.type === "tool_result" && Array.isArray(block.content)) {
         for (const part of block.content) if (part?.type === "image") add(part.source?.data)
       }

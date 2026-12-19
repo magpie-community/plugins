@@ -156,6 +156,54 @@ test("the turn's own images over 30 MiB: refused before anything goes, naming th
   })
 })
 
+// GoldenLoaf12h again, right after Codex compacted the conversation: the
+// request has no answer in it, only the user messages Codex kept (with
+// their screenshots), its summary and the new message, all one user
+// message as magpie hands them over (internal/gateway mergeTurns). It was
+// refused before it went, "this message's images come to 32.0 MB … image
+// 1 of 17 (13.8 MB)", and Codex asked again five times.
+const SUMMARY = "Another language model started to solve this problem and produced a summary of its thinking process. You also have access to the state of the tools that were used by that language model. Use this to build on the work that has already been done and avoid duplicating work. Here is the summary produced by the other language model, use the information in this summary to assist with your own analysis:"
+
+function compacted(kept, current) {
+  const content = [text("<environment_context>\n  <cwd>C:\\work</cwd>\n</environment_context>")]
+  kept.forEach((shot, n) => content.push(text(`screenshot ${n + 1}`), image(shot)))
+  content.push(text(`${SUMMARY}\nWe were fixing the login page; screenshots 1 to ${kept.length} showed it.`))
+  content.push(text("and now this one?"), ...current.map(image))
+  return [{ role: "user", content }]
+}
+
+test("after a Codex compaction the kept screenshots are earlier ones, and the turn goes", { timeout: TEST_TIMEOUT }, async () => {
+  await withKit({}, async (kit) => {
+    agy(kit)
+    // the reporter's 17 images: 13.8 MiB first, 32 MiB in all
+    const kept = [png(Math.round(13.8 * MiB)), ...Array.from({ length: 15 }, () => png(Math.round(1.1 * MiB)))]
+    const mine = png(Math.round(1.7 * MiB))
+    const body = baseBody({ stream: false, metadata: { user_id: "media-limit-compacted" }, messages: compacted(kept, [mine]) })
+    const response = await kit.request(body)
+    const json = await response.json()
+    assert.equal(response.status, 200, JSON.stringify(json).slice(0, 2000))
+    const prompt = promptsSent(kit)[0]
+    // the new message's image, and the newest kept ones within 4 MiB
+    assert.deepEqual(imagesIn(prompt), [kept[13], kept[14], kept[15], mine])
+    assert.equal(textOf(prompt).split(NOTE).length - 1, 13, "a note for each screenshot left out")
+    assert.ok(textOf(prompt).includes("We were fixing the login page"), "the summary goes")
+    assert.ok(mediaOf(prompt) <= 24 * MiB, `${mediaOf(prompt)} bytes of images`)
+  })
+})
+
+test("after a Codex compaction the new message's own images over 30 MiB are still refused before anything goes", { timeout: TEST_TIMEOUT }, async () => {
+  await withKit({}, async (kit) => {
+    agy(kit)
+    const mine = [png(12 * MiB), png(12 * MiB), png(8 * MiB)]
+    const body = baseBody({ stream: false, metadata: { user_id: "media-limit-compacted-own" }, messages: compacted([png(MiB)], mine) })
+    const response = await kit.request(body)
+    const json = await response.json()
+    assert.equal(response.status, 400, JSON.stringify(json).slice(0, 2000))
+    assert.match(json.error.message, /image 1 of 3 \(12\.0 MB\)/)
+    assert.equal(promptsSent(kit).length, 0, "nothing sent to agy")
+  })
+})
+
 // The two below lower the limit the bridge keeps for this process: they
 // come last.
 

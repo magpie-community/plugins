@@ -973,21 +973,51 @@ export const RECENT_MEDIA = 3
 export const RECENT_MEDIA_BYTES = 4 * MB
 const EARLIER_MEDIA = (kind) => `[an earlier ${kind}, not attached again]`
 
+// A Codex compaction's summary starts with this, Codex's own words
+// (codex-rs SUMMARY_PREFIX, and magpie's codexsummary.Prefix for the
+// compactions it answers)
+const COMPACTION_SUMMARY = "Another language model started to solve this problem and produced a summary of its thinking process."
+
+// isCompactionSummary is whether a user message's text, or one of its
+// parts, is a Codex compaction's summary
+function isCompactionSummary(value) {
+  const text = typeof value === "string" ? value : value?.type === "text" ? value.text : ""
+  return typeof text === "string" && text.trimStart().startsWith(COMPACTION_SUMMARY)
+}
+
 // earlierMedia is the parts of the chat's media that go as EARLIER_MEDIA:
 // before the newest message, past the newest RECENT_MEDIA or
 // RECENT_MEDIA_BYTES, and every one older than the first that doesn't fit.
 // Each is the part's kind by the part itself. One that can't be read is
 // left to partsOf to refuse while it would be attached, and goes as a line
 // past that.
+//
+// After a Codex compaction the chat has no answer at all: the user messages
+// Codex kept, with their media, then its summary, then the new message,
+// which magpie hands over as one user message. What comes before the
+// summary is earlier too; with no answer to count back from, every kept
+// screenshot went again, 17 images of 32 MB (GoldenLoaf12h on X).
 export function earlierMedia(messages) {
   const skip = new Map()
-  const last = messages.findLastIndex((m) => m?.role === "assistant")
+  let last = messages.findLastIndex((m) => m?.role === "assistant")
+  // the parts of messages[last] before `end` are earlier ones
+  let end = Infinity
+  for (let i = messages.length - 1; i > last; i--) {
+    const content = messages[i]?.role === "user" ? messages[i].content : null
+    const at = typeof content === "string" ? (isCompactionSummary(content) ? 0 : -1)
+      : Array.isArray(content) ? content.findLastIndex(isCompactionSummary) : -1
+    if (at >= 0) {
+      last = i
+      end = at
+      break
+    }
+  }
   let n = 0
   let size = 0
   let full = false
   for (let i = last; i >= 0; i--) {
     const parts = Array.isArray(messages[i]?.content) ? messages[i].content : []
-    for (let j = parts.length - 1; j >= 0; j--) {
+    for (let j = Math.min(parts.length, i === last ? end : Infinity) - 1; j >= 0; j--) {
       // Older turns' PDFs are always skipped by metadata alone (never decoded
       // or re-staged), so a malformed, oversized, or URL-only PDF in an
       // earlier turn never poisons later turns and read_file stays least-privilege.
