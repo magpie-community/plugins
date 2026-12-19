@@ -582,19 +582,33 @@ test("video byte limits reject before any Open Design call", async () => {
   expect(api.sent).toHaveLength(0)
 })
 
-test("direct video URLs are pinned and private resolutions fail before transport", async () => {
-  expect(I.addressAllowed("127.0.0.1")).toBeFalse()
-  expect(I.addressAllowed("10.0.0.1")).toBeFalse()
-  expect(I.addressAllowed("169.254.1.1")).toBeFalse()
-  expect(I.addressAllowed("::1")).toBeFalse()
-  expect(I.addressAllowed("2001:db8::1")).toBeFalse()
-  expect(I.addressAllowed("0:0:0:0:0:0:0:1")).toBeFalse()
-  expect(I.addressAllowed("198.51.100.1")).toBeFalse()
-  expect(I.addressAllowed("2001:4860:4860::8888")).toBeTrue()
-  expect(I.addressAllowed("2002:7f00:101::1")).toBeFalse()
-  await expect(I.fetchPinnedVideo("https://video.example/clip.mp4", {
-    lookup: async () => [{ address: "127.0.0.1", family: 4 }],
-  })).rejects.toThrow(/cannot be pinned/)
+test("all caller URL video shapes are refused before any upstream call", async () => {
+  const api = fakeVideoApi(() => reply({ task_id: "never" }, 202))
+  const cases = [
+    "https://example.test/a.mp4",
+    "http://example.test/a.mp4",
+    "https//example.test/a.mp4",
+    "http:/example.test/a.mp4",
+    "ftp://example.test/a.mp4",
+    { url: "https://example.test/a.mp4" },
+    { video_url: { url: "https://example.test/a.mp4" } },
+    { type: "url", url: "https://example.test/a.mp4" },
+    { media: { url: "http://localhost/a.mp4" } },
+    { input: { url: "https://localhost/a.mp4" } },
+  ]
+  for (const video of cases) {
+    const res = await submit(api.fetch, { model: "doubao-seedance-2-6-261215", prompt: "@Video 1", videos: [video] })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toBe("reference video URLs are unsupported; send a data URL or asset_id")
+  }
+  expect(api.sent).toHaveLength(0)
+})
+
+test("video.mjs has no caller URL network client", async () => {
+  const source = await Bun.file(new URL("./video.mjs", import.meta.url)).text()
+  expect(source).not.toMatch(/node:(?:dns|net|tls|https)/)
+  expect(source).not.toContain("fetchPinnedVideo")
+  expect(source).not.toContain("addressAllowed")
 })
 
 test("video total decoded bytes are capped independently of the per-item cap", () => {

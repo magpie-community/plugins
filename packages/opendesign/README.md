@@ -190,11 +190,13 @@ upload URL and a download redirected to storage never receive it.
 
 ### Seedance 2.6 reference videos
 
-`doubao-seedance-2-6-261215` accepts a JSON `videos` array with one to ten data URLs, HTTPS URLs, or already committed asset IDs. Data and remote bytes are uploaded in order through `POST /uploads`, the presigned PUT, and `/commit`, then the task uses `videos: [{"asset_id":"…"}]`. Existing `input_reference`, `last_frame`, and `reference_images` fields remain valid alongside videos.
+`doubao-seedance-2-6-261215` accepts a JSON `videos` array with one to ten data URLs, direct-plugin byte/file values, or already committed asset IDs. Data and direct bytes are uploaded in order through `POST /uploads`, the presigned PUT, and `/commit`, then the task uses `videos: [{"asset_id":"…"}]`. Existing `input_reference`, `last_frame`, and `reference_images` fields remain valid alongside videos.
+
+Caller-supplied URL values are never fetched. A URL string or URL envelope is rejected before any upstream call with `reference video URLs are unsupported; send a data URL or asset_id`. Magpie does not deliver multipart video files. Toonflow's canvas path sends base64 workspace bytes instead.
 
 A missing `@Video 1` marker is appended for one video. Requests with multiple videos need a valid `@Video N` marker, where `N` is 1 through 10. `omni_reference_task_type` accepts `auto`, `reference`, `edit`, or `extend` and defaults to `reference` when videos are present. Declared video MIME types are passed through without a local allowlist.
 
-Decoded video bytes are capped at 8,000,000 per item and 16,000,000 in total. Direct HTTPS URLs use DNS resolution and a pinned TLS connection, reject private or reserved addresses and redirects, omit the Open Design bearer, and enforce the per-item cap while streaming. If the runtime cannot provide DNS, TCP, and TLS pinning, URL input is rejected. Inline video values require Magpie redaction to be disabled because they are carried in `Extra`.
+Decoded video bytes are capped at 8,000,000 per item and 16,000,000 in total. Inline video values require Magpie redaction to be disabled because they are carried in `Extra`.
 
 ### Image generation and edits
 

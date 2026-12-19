@@ -1,15 +1,4 @@
 import { randomUUID } from "node:crypto"
-let dnsLookup
-let netModule
-let tlsConnect
-try {
-  const [dns, netImport, tls] = await Promise.all([import("node:dns/promises"), import("node:net"), import("node:tls")])
-  dnsLookup = dns.lookup
-  netModule = netImport
-  tlsConnect = tls.connect
-} catch {}
-
-
 const ORIGIN = "https://amr-link.open-design.ai"
 const MEDIA = `${ORIGIN}/api/v1/media`
 const CHAT = `${ORIGIN}/v1`
@@ -266,130 +255,34 @@ function dataVideo(url) {
   return videoBytes(bytes, found[1])
 }
 
+const UNSUPPORTED_VIDEO_URL = "reference video URLs are unsupported; send a data URL or asset_id"
+
 function videoReferenceOf(value) {
+  const rejectUrl = () => { throw fail(400, UNSUPPORTED_VIDEO_URL) }
   if (Buffer.isBuffer(value?.bytes) || value?.bytes instanceof Uint8Array) return { bytes: Buffer.from(value.bytes), mime: value.mime }
-  if (typeof value === "string") return { source: value.trim() }
+  if (typeof value === "string") {
+    if (/^https?:/i.test(value.trim()) || /^[a-z][a-z0-9+.-]*:\/\//i.test(value.trim())) rejectUrl()
+    return { source: value.trim() }
+  }
   const item = record(value)
+  if (item.type === "url" || item.url !== undefined) rejectUrl()
   const nested = item.video_url ?? item.videoUrl ?? item.media ?? item.input
-  const source = item.asset_id ?? item.assetId ?? item.url ?? (typeof nested === "string" ? nested : nested?.url) ?? item.data ?? item.base64
-  if (typeof source === "string") return { source: source.trim(), mime: item.mime ?? item.mime_type ?? nested?.mime }
-  throw fail(400, "reference video must be a data: URL, an HTTPS URL, an uploaded file or an asset_id")
+  if (nested !== undefined) {
+    if (typeof nested === "string" && (/^https?:/i.test(nested.trim()) || /^[a-z][a-z0-9+.-]*:\/\//i.test(nested.trim()))) rejectUrl()
+    if (record(nested).url !== undefined || record(nested).type === "url") rejectUrl()
+  }
+  const source = item.asset_id ?? item.assetId ?? (typeof nested === "string" ? nested : nested?.asset_id ?? nested?.assetId ?? nested?.data ?? nested?.base64) ?? item.data ?? item.base64
+  if (typeof source === "string") {
+    if (/^https?:/i.test(source.trim()) || /^[a-z][a-z0-9+.-]*:\/\//i.test(source.trim())) rejectUrl()
+    return { source: source.trim(), mime: item.mime ?? item.mime_type ?? nested?.mime }
+  }
+  throw fail(400, "reference video must be a data: URL, an uploaded file or an asset_id")
 }
 
 function videoSources(body) {
   if (body.videos === undefined) return []
   if (!Array.isArray(body.videos) || !body.videos.length || body.videos.length > 10) throw fail(400, "videos must contain between 1 and 10 items")
   return body.videos.map(videoReferenceOf)
-}
-
-function ipv6Parts(address) {
-  const value = address.toLowerCase().split("%")[0]
-  if (!value || value.split("::").length > 2) return null
-  const halves = value.split("::")
-  const left = halves[0] ? halves[0].split(":") : []
-  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : []
-  if (left.some((part) => !/^[0-9a-f]{1,4}$/.test(part)) || right.some((part) => !/^[0-9a-f]{1,4}$/.test(part))) return null
-  if (halves.length === 1 && left.length !== 8) return null
-  if (halves.length === 2 && left.length + right.length >= 8) return null
-  return [...left.map((part) => Number.parseInt(part, 16)), ...Array(8 - left.length - right.length).fill(0), ...right.map((part) => Number.parseInt(part, 16))]
-}
-
-function addressAllowed(address) {
-  const family = isIP(address)
-  if (family === 4) {
-    const p = address.split(".").map(Number)
-    return !(p[0] === 0 || p[0] === 10 || p[0] === 127 || p[0] >= 224 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && (p[1] === 0 || p[1] === 168)) || (p[0] === 198 && (p[1] >= 18 && p[1] <= 19 || p[1] === 51 && p[2] === 100)) || (p[0] === 203 && p[1] === 0 && p[2] === 113))
-  }
-  if (family !== 6) return false
-  const parts = ipv6Parts(address)
-  if (!parts) return false
-  const first = parts[0]
-  const allZero = parts.every((part) => part === 0)
-  const loopback = allZero || (parts.slice(0, 7).every((part) => part === 0) && parts[7] === 1)
-  if (loopback || first >= 0xfc00 && first <= 0xfdff || first >= 0xfe80 && first <= 0xfebf || first >= 0xff00) return false
-  if (first === 0x2001 && parts[1] === 0x0db8) return false
-  if (first === 0x2001 && parts[1] === 0x0000) return false
-  if (first === 0x2001 && parts[1] === 0x0002 && parts[2] === 0) return false
-  if (first === 0x2001 && parts[1] >= 0x0010 && parts[1] <= 0x001f) return false
-  if (first === 0x2001 && parts[1] >= 0x0020 && parts[1] <= 0x002f) return false
-  if (first === 0x2002) {
-    const embedded = `${parts[1] >> 8}.${parts[1] & 255}.${parts[2] >> 8}.${parts[2] & 255}`
-    if (!addressAllowed(embedded)) return false
-  }
-  if (first === 0 && parts[1] === 0xffff) {
-    const embedded = `${parts[6] >> 8}.${parts[6] & 255}.${parts[7] >> 8}.${parts[7] & 255}`
-    if (!addressAllowed(embedded)) return false
-  }
-  return true
-}
-
-async function fetchPinnedVideo(url, { lookup = dnsLookup, timeout = 15_000 } = {}) {
-  let parsed
-  try { parsed = new URL(url) } catch { throw fail(400, "reference video URL is malformed") }
-  if (parsed.protocol !== "https:") throw fail(400, "reference video URLs must use HTTPS")
-  if (typeof lookup !== "function" || typeof tlsConnect !== "function" || typeof netModule?.isIP !== "function") throw fail(400, "reference video URLs are unavailable in this runtime")
-  let resolved
-  try { resolved = await lookup(parsed.hostname, { all: true }) } catch (error) { throw fail(400, `reference video URL DNS lookup failed: ${error.message}`) }
-  const addresses = (Array.isArray(resolved) ? resolved : [resolved]).map((entry) => typeof entry === "string" ? { address: entry, family: isIP(entry) } : entry).filter((entry) => entry?.address)
-  if (!addresses.length || addresses.some((entry) => !addressAllowed(entry.address))) throw fail(400, "reference video URL cannot be pinned to a public address")
-  const checked = addresses[0]
-  const port = parsed.port ? Number(parsed.port) : 443
-  return await new Promise((resolve, reject) => {
-    let settled = false
-    const failOnce = (error) => { if (!settled) { settled = true; reject(error) } }
-    const socket = tlsConnect({ host: checked.address, port, servername: parsed.hostname, rejectUnauthorized: true })
-    socket.setTimeout(timeout, () => { socket.destroy(); failOnce(fail(400, "reference video URL timed out")) })
-    socket.once("secureConnect", () => {
-      const host = parsed.host
-      socket.write(`GET ${parsed.pathname}${parsed.search} HTTP/1.1\r\nHost: ${host}\r\nAccept: video/*, */*;q=0.8\r\nConnection: close\r\n\r\n`)
-    })
-    const chunks = []
-    let total = 0
-    socket.on("data", (chunk) => {
-      total += chunk.length
-      if (total > MAX_VIDEO_ITEM + 64 * 1024) { socket.destroy(); failOnce(fail(400, `reference video must be no larger than ${MAX_VIDEO_ITEM} bytes`)); return }
-      chunks.push(chunk)
-    })
-    socket.once("error", failOnce)
-    socket.once("close", () => {
-      if (settled) return
-      const raw = Buffer.concat(chunks)
-      const split = raw.indexOf(Buffer.from("\r\n\r\n"))
-      if (split < 0) return failOnce(fail(400, "reference video URL returned an invalid response"))
-      const head = raw.subarray(0, split).toString("latin1")
-      const lines = head.split("\r\n")
-      const status = Number(lines[0]?.split(" ")[1])
-      const headers = {}
-      for (const line of lines.slice(1)) { const at = line.indexOf(":"); if (at > 0) headers[line.slice(0, at).toLowerCase()] = line.slice(at + 1).trim() }
-      if (!Number.isInteger(status) || status < 200 || status >= 300) return failOnce(fail(400, `reference video URL returned HTTP ${status || "invalid"}`))
-      let body = raw.subarray(split + 4)
-      if (/chunked/i.test(headers["transfer-encoding"] ?? "")) {
-        const parts = []
-        let at = 0
-        while (at < body.length) {
-          const end = body.indexOf(Buffer.from("\r\n"), at)
-          if (end < 0) return failOnce(fail(400, "reference video URL returned an invalid response"))
-          const length = Number.parseInt(body.subarray(at, end).toString("ascii"), 16)
-          if (!Number.isFinite(length)) return failOnce(fail(400, "reference video URL returned an invalid response"))
-          at = end + 2
-          if (!length) break
-          parts.push(body.subarray(at, at + length)); at += length + 2
-        }
-        body = Buffer.concat(parts)
-      }
-      if (body.length > MAX_VIDEO_ITEM) return failOnce(fail(400, `reference video must be no larger than ${MAX_VIDEO_ITEM} bytes`))
-      settled = true
-      resolve(videoBytes(body, headers["content-type"]))
-    })
-  })
-}
-
-async function resolveVideo(source) {
-  if (source.bytes) return videoBytes(source.bytes, source.mime)
-  if (/^data:/i.test(source.source)) return dataVideo(source.source)
-  if (/^https:\/\//i.test(source.source)) return fetchPinnedVideo(source.source)
-  if (/^[a-z][a-z0-9+.-]*:/i.test(source.source) || /[\\/\s]/.test(source.source) || !source.source || /^\.+$/.test(source.source)) throw fail(400, "reference video must be a data: URL, an HTTPS URL, an uploaded file or an asset_id")
-  return { asset: source.source }
 }
 
 function referenceOf(value, role) {
@@ -429,6 +322,7 @@ function checkCounts(model, spec, refs) {
   if (spec?.images === 1 && refs.some((ref) => ref.role !== "first_frame")) throw fail(400, `${model} accepts only a first_frame image (input_reference)`)
 }
 
+
 // checkSource never fetches an image URL: a request could name an address on
 // this computer's own network, and its answer would be uploaded to Open Design.
 function checkSource(ref) {
@@ -465,6 +359,14 @@ async function uploadBytes(bytes, mime, send, kind = "reference image") {
 }
 
 // ---- request bodies ----------------------------------------------------------------
+
+async function resolveVideo(source) {
+  if (source.bytes) return videoBytes(source.bytes, source.mime)
+  if (/^data:/i.test(source.source)) return dataVideo(source.source)
+  if (/^https?:/i.test(source.source) || /^https?/i.test(source.source) || /^[a-z][a-z0-9+.-]*:\/\//i.test(source.source)) throw fail(400, UNSUPPORTED_VIDEO_URL)
+  if (/^[a-z][a-z0-9+.-]*:/i.test(source.source) || /[\/\s]/.test(source.source) || !source.source || /^\.+$/.test(source.source)) throw fail(400, "reference video must be a data: URL, an uploaded file or an asset_id")
+  return { asset: source.source }
+}
 
 async function formInput(form) {
   const out = {}
@@ -779,4 +681,4 @@ export async function handleVideoFetch(url, { method = "GET", body, headers, sig
   }
 }
 
-export const _videoInternal = { addressAllowed, allReferences, dataImage, dataVideo, decodeId, duration, encodeId, fetchPinnedVideo, nearestRatio, planVideo, sizeOf, statusOf, videoBytes, transport }
+export const _videoInternal = { allReferences, dataImage, dataVideo, decodeId, duration, encodeId, nearestRatio, planVideo, sizeOf, statusOf, videoBytes, transport }
