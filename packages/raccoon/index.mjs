@@ -382,6 +382,35 @@ function appDataDir(home, platform, env) {
   return String(env.XDG_CONFIG_HOME ?? "").trim() || join(home, ".config")
 }
 
+// ---- Task request identity --------------------------------------------------
+//
+// The desktop client also sends task requests (titled "Box-Agent") through the
+// same chat completions endpoint. Those carry the installation's device id and,
+// for an organization seat, its org code. The device id is read from the same
+// identity file the desktop app writes and is never invented or cached: on a
+// new install the file appears only once the app has created it.
+const RACCOON_TASK_TITLE = "Box-Agent"
+const DEVICE_ID_RE = /^[!-~]{8,128}$/
+const ORG_CODE_RE = /^[ -~]{1,256}$/
+
+function desktopDeviceId({ home = homedir(), platform = process.platform, env = process.env } = {}) {
+  const supplied = typeof env.RACCOON_DEVICE_ID === "string" ? env.RACCOON_DEVICE_ID.trim() : ""
+  if (DEVICE_ID_RE.test(supplied)) return supplied
+  try {
+    const file = join(appDataDir(home, platform, env), "office-raccoon", "desktop-device-identity.json")
+    const saved = JSON.parse(readFileSync(file, "utf8"))
+    const id = typeof saved?.clientDeviceId === "string" ? saved.clientDeviceId.trim() : ""
+    if (DEVICE_ID_RE.test(id)) return id
+  } catch {}
+  return ""
+}
+
+function raccoonOrgCode(credential) {
+  const raw = typeof credential?.office_identity === "string" ? credential.office_identity.trim() : ""
+  if (!raw || raw === "personal" || !ORG_CODE_RE.test(raw)) return ""
+  return raw
+}
+
 function desktopAuthCandidates(home = homedir(), platform = process.platform, env = process.env) {
   for (const envKey of ["RACCOON_BOX_AGENT_CONFIG_DIR", "BOX_AGENT_CONFIG_DIR"]) {
     const v = String(env[envKey] ?? "").trim()
@@ -425,6 +454,7 @@ function readDesktopAuth() {
       uid,
       name: name || (uid ? `Raccoon-${uid}` : PROVIDER_NAME),
       source: "desktop",
+      ...(typeof raw?.office_identity === "string" && raw.office_identity ? { office_identity: raw.office_identity } : {}),
     }
   } catch {
     return null
@@ -2031,6 +2061,7 @@ function desktopSignIn() {
         accountId: d.name || PROVIDER_NAME,
         ...(phone ? { phone, cardName: phone } : {}),
         uid: d.uid || "",
+        ...(d.office_identity ? { office_identity: d.office_identity } : {}),
       }
     },
   }
@@ -2287,7 +2318,11 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               const session = sessionFor(new Headers(init?.headers ?? req?.headers), parsedBody, cred?.uid || cred?.accountId || "")
               const headers = new Headers(clientChatHeaders())
               headers.set("Authorization", "Bearer " + cred.access)
-              headers.set("X-RACCOON-Call-Kind", "session_turn")
+              const deviceId = desktopDeviceId()
+              if (deviceId) headers.set("x-client-device-id", deviceId)
+              const orgCode = raccoonOrgCode(cred)
+              if (orgCode) headers.set("X-Org-Code", orgCode)
+              headers.set("X-RACCOON-Title", RACCOON_TASK_TITLE)
               if (session) {
                 headers.set("X-RACCOON-Session-ID", session)
                 const turn = turnOf(session, parsedBody)
@@ -2463,6 +2498,8 @@ export const _internal = {
   desktopPlatform,
   clientChatHeaders,
   clientPlatform,
+  desktopDeviceId,
+  raccoonOrgCode,
   desktopOnboardingSettled,
   maskSaid,
   replySaid,
