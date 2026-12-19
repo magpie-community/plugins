@@ -10,22 +10,26 @@
     s.style.width = s.style.height = size + "px"
     if (brand.dsLook) {
       const look = brand.dsLook
-      if (look.img || look.svg) {
+      // a broken image falls back to the same colour+shape drawing as #2634,
+      // never to the letter mark while colour/shape information exists
+      const drawColourShape = () => {
+        s.style.background = look.color || brand.color
+        if (look.clip) s.style.clipPath = look.clip
+      }
+      if (look.img) {
         s.style.overflow = "visible"
         s.style.borderRadius = "0"
         const img = document.createElement("img")
-        img.src = look.img || "data:image/svg+xml," + encodeURIComponent(look.svg.split("#010203").join(look.color || brand.color))
+        img.src = look.img
         img.alt = ""
         img.width = img.height = size
         img.decoding = "async"
         img.draggable = false
-        img.onerror = () => { img.remove(); letter(s, brand, size) }
+        img.onerror = () => { img.remove(); drawColourShape() }
         s.append(img)
-      } else {
-        s.classList.add("letter")
-        s.style.background = look.color || brand.color
-        if (look.clip) s.style.clipPath = look.clip
+        return s
       }
+      drawColourShape()
       return s
     }
     if (brand.icon) {

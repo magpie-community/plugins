@@ -151,9 +151,11 @@ bun bin/agent-office.mjs --json   # 一次性快照，适合让 Agent 在聊天�
 ```json
 {
   "avatarEnabled": true,
+  "avatarImageRoots": ["/absolute/path/to/avatars"],
   "avatarMap": {
     "Alpha": { "color": "#2563EB", "shape": "bloom" },
-    "Beta": { "color": "#F43F85", "shape": "star", "imgPath": "/absolute/path/to/beta.png" }
+    "Beta": { "color": "#F43F85", "shape": "star", "imgPath": "/absolute/path/to/avatars/beta.png" },
+    "Gamma": { "img": "data:image/png;base64,…" }
   }
 }
 ```
@@ -163,10 +165,11 @@ bun bin/agent-office.mjs --json   # 一次性快照，适合让 Agent 在聊天�
 | `avatarEnabled` | 头像映射总开关（默认 `false`） |
 | `avatarMap` | { Agent 显示名: 映射 }；键名与 Agent 会话标题精确匹配 |
 | `color` / `shape` | 颜色与形状（办公室小人绘制用） |
-| `imgPath` | 该 Agent 头像图片的本地 PNG 绝对路径；插件宿主读取后转为 data URL 注入页面 |
-| `img` | 也可以直接内联 data URL（`data:image/png;base64,…`），省去本地路径 |
+| `avatarImageRoots` | 允许 `imgPath` 读取的目录白名单（绝对路径数组）。**默认空数组＝`imgPath` 禁用**；路径必须位于白名单目录内（realpath 包含关系，符号链接逃逸会被拒绝） |
+| `imgPath` | 头像图片的本地 PNG 绝对路径；仅 PNG（魔数校验）、单图 24B–120KB；宿主读取后转 data URL，页面不接触本地路径 |
+| `img` | 也可以直接内联 data URL，省去本地路径；接受 png/jpeg/webp/gif，单张 ≤160K base64 字符（约 120KB 解码后） |
 
-图片规则：仅 PNG、大小 24B–120KB；宿主按 mtime+size 缓存，文件变更自动重读；读取失败静默回落颜色＋形状。列表、图例与办公室场景统一使用映射后的头像。
+图片规则：最多 16 条映射携带图片（超出条目回落颜色形状）；宿主按 realpath+mtime+size 缓存，文件变更自动重读；读取失败、非法内容或超出白名单一律静默回落颜色＋形状。列表、图例与办公室场景统一使用映射后的头像。
 
 ## 独立 CLI
 
