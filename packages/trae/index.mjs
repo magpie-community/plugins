@@ -2126,6 +2126,19 @@ function chatBody(req, fn, modelName, most = 0, max = null, session = "", sees =
     // each turn takes its share of it (turnBilling).
     session_id: session || randomUUID(),
   }
+  // conversation_id is the IDE's conversation id, which its own client sends
+  // with every llm_utils_chat request: the field table of Trae CN 3.4.38's
+  // agent (libharness) names it beside session_id, access_type, metadata,
+  // scene_params, usage, queue_id, request_seq and is_remote_req. Trae's
+  // support asks a reporter for it by name when it looks for a request in
+  // its logs, and a request that names no conversation is one it cannot see
+  // as part of any conversation — it is booked as a nameless one-off, which
+  // is what the usage detail shows for a request that carries no id of its
+  // own. It is the very conversation the session_id above names, so it is
+  // taken from there: a second id of its own would make Trae read one
+  // conversation as two (as it would with the account's own id, which is
+  // salted per account on purpose, conversationID).
+  body.conversation_id = body.session_id
   const effort = effortOf(levels, req.reasoning_effort ?? req.reasoningEffort)
   if (effort) body.reasoning_effort = effort
   // the reply limit is always sent when the list gives the model one, as
