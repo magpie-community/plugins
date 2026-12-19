@@ -112,6 +112,7 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `protocol` | `responses`、`chat` 或 `anthropic` |
 | `baseURL` | API 根地址，可为单个或数组 |
 | `key` | 密钥、多账号或密钥池 |
+| `headers` | 固定上游请求头，全局 < 模板 < 供应商按名称覆盖 |
 | `models` | 模型列表与别名；省略时从上游获取 |
 | `maxMessages` | 超过该消息数时压缩，`0` 关闭 |
 | `contextWindowPrompt` | 节约上下文提示词，`{n}` 替换为 `maxMessages` |

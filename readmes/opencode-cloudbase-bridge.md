@@ -102,6 +102,8 @@ Key points: a normal Event Function (not an HTTP function), Nodejs18.15 or newer
 
 ## Install & login
 
+**Why it appears as unofficial:** Since 2026-12-19, Magpie only curates packages maintained in `magpie-community`. A plugin kept in the author's own repository is shown under **Plugins → Discover → Unofficial, on GitHub** when the repository has the `magpie-plugin` topic, as this one does. That label is expected; it does not affect installing, signing in, or updates.
+
 ```bash
 magpie plugin add DaBinBinah/cloudbase-bridge   # or: the npm package opencode-cloudbase-bridge, or ./cloudbase-bridge for a local checkout
 magpie plugin login cloudbase

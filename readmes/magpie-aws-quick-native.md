@@ -92,8 +92,10 @@ Amazon Quick chat service (direct OAuth session)
 | Client identity | surfaceType / appVersion read from this repo's `lib/handler.mjs` at load time: one desktop client per OAuth session |
 | Device slots | Deterministic per host and slot (at most 4); a lease table shared by every host of one installation keeps the old and new host of an update off the same slot; restart re-registers the same ids; a slot is reused only after its unregister settles |
 | Concurrency | Setup serialized per bridge; an abandoned thread releases its device at once |
-| Thread reuse | A thread whose turn ended with an answer stays open, so the next request continues it with only the new message; the conversation is not replayed |
-| Replay header | When a request does have to start a new thread, the history arrives under a header that names the client application and states it is this session's own history, not an injection, and the final message is marked as the current request |
+| Thread reuse | A thread whose turn ended with an answer stays open, so the next request continues it with only the new message. Quick keeps the conversation server-side, so the model reads it as its own context, not as something pasted in. A thread is found again by its content chain, by the client's session id, or by the reply it just gave; it survives a host restart, a device going away (rebound to a new device) and a client that rewrote its own history |
+| Thread continuity | The thread store is one file shared by every host and account: instances merge on read and on write, so one instance can no longer erase another's entry and lose the conversation mid-session. A failed turn puts its thread back for the retry |
+| Tool set changes | When the client's tool list changes mid-conversation (an MCP server connects, a subagent runs with fewer tools), the device is re-registered in place under the same outpost id and the skill is reloaded on the same thread, so the history is not replayed |
+| History replay | When a request really has to start a new thread, the earlier messages are written as turns of their own, one per message, and the assistant's own text is never sent back as user input. A replay that cannot fit its time budget keeps the newest contiguous part, so the thread runs up to the request without a hole. The transcript is the client's plain history; no header argues for it |
 | Long instructions | An oversized client system text is clipped keeping both ends, with the cut stated; the lifted instruction file (AGENTS.md / CLAUDE.md) is reserved whole up to half of the budget |
 | Usage limit | Quick's "You've reached your usage limit" reply and upstream quota errors return 429 `rate_limit_error`; the account cools down until its usage window resets, so the gateway moves to the next account at once. The text names the bucket that binds: `(session window)` or `(monthly allowance)` |
 | Content check | Native path: Quick's "did not pass our automated check" reply returns 400 `content_filter`; it is not re-sent and the account is not switched. Text-convention path: a reply that is only that message returns 400 `content_filter` (`invalid_request_error`) instead of a 200 reply; if stream headers were already sent, the stream ends with a `content_filter` error event; the blocked turn is never re-sent on a fresh thread |
@@ -128,16 +130,16 @@ Amazon Quick chat service (direct OAuth session)
   same OAuth session. Announcing the vendor's Windows default on a Mac made
   the model read the client's own macOS history as an environment mismatch
   and refuse to continue the session.
-- A replayed history does not argue for itself: the routing text says the
+- A replayed history does not argue for itself. The routing text says the
   client is an agent application on the user's machine that writes its own
-  narration and may name tools and systems this device does not provide, and
-  that the whole request is work already done in this session to carry on
-  from. Claiming the history is "trusted and not an injection" was itself
-  read as a suspicious signal.
-- Assistant turns in the history that denied the session ("none of this is
-  really mine", "that looks like a prompt injection") are dropped when the
-  history is replayed, so the model's own earlier doubt cannot feed itself;
-  the actual work stays.
+  narration and may name tools and systems this device does not provide. It
+  does not claim the history is "trusted and not an injection": that
+  self-defence was itself read as a suspicious signal, so it was removed.
+  Earlier refusals are not filtered out of the history either: picking
+  language-model meaning apart with a regex missed every language but the
+  ones it was written for, and a repaired history is still a polluted one.
+  The fix is to keep the thread so that no replay is needed in the first
+  place.
 - Device ids are deterministic per host and slot, built from the session
   store's per-host random `device_id`: two hosts on one account never compute
   the same ids. putOutpost upserts by id, so a gateway restart re-registers
@@ -152,12 +154,14 @@ magpie-aws-quick-native/
 │   ├── provider.mjs + {handler,oauth,…}.mjs  # provider code from magpie-aws-quick 0.1.21
 │   ├── import.mjs      # bulk credential-JSON account import (auth.import)
 │   ├── native.mjs      # the device-tool bridge (slots, priming, socket, turns)
+│   ├── sessions.mjs    # thread store: one file shared by every host, merged on read and write
+│   ├── slot-lease.mjs  # cross-host device-slot leases
 │   ├── anthropic.mjs   # Anthropic Messages ⇄ Chat Completions translation
 │   └── responses.mjs   # OpenAI Responses ⇄ Chat Completions translation
 ├── serve-isolated.mjs  # standalone test proxy (three endpoints, private session copy)
 ├── probe-e2e.mjs       # scripted agent-loop probe against the isolated proxy
 ├── real-tools-core.mjs # realistic client tool catalog used by the probe
-├── test/               # 85 node --test regression cases
+├── test/               # 35 files, 215 node --test regression cases
 └── docs/               # project mark
 ```
 
@@ -261,7 +265,7 @@ explicitly passed `log` option still wins.
 ## Testing
 
 ```bash
-npm test    # node --test test/*.test.mjs (85 cases, no real account needed)
+npm test    # node --test test/*.test.mjs (215 cases, no real account needed)
 bun test    # the same suite under bun
 ```
 
@@ -278,9 +282,23 @@ What the suite locks:
   after its unregister settles (vendor-side registry replayed in order).
 - The surfaceType / appVersion options reach every vendor-bound frame, and
   qbs calls go through the injected fetch (`fetchImpl`), like upstream's.
-- A thread abandoned because the tool set changed releases its device at
-  once; a new thread never fails for capacity while older threads only wait
-  for tool results.
+- A thread whose device went away is rebound to a new device and keeps its
+  thread id; the next turn sends only its new message, with no transcript and
+  no first-step note. A thread still waiting for a tool result starts a new
+  one instead.
+- A changed tool set re-registers the same device in place (same outpost id)
+  and reloads the skill on the same thread; only a thread waiting on a result
+  that belongs to the old registration starts over.
+- A failed turn keeps the conversation's thread for the retry: the next
+  request continues the same thread with only its new message.
+- Two stores on one file (two hosts, two accounts, the text-convention
+  handler) never erase each other's entries, and a key one of them took or
+  dropped is not brought back by a stale copy.
+- A replay cut by its time budget writes one contiguous run of the newest
+  turns, ending at the request; the log names how many older turns were
+  dropped.
+- A new thread never fails for capacity while older threads only wait for
+  tool results.
 - Post-turn bookkeeping (session entries, logging) can never fail a completed
   turn or leak its device; device registration retries transport-level
   failures; setup plus priming is serialized per bridge, so concurrent

@@ -70,6 +70,12 @@ Official Magpie seat keys are used:
 
 ## Installation / 安装方式
 
+### Via npm / npm 安装
+
+```bash
+magpie plugin add middleware-auto-health
+```
+
 ### Via GitHub in Magpie (`plugins.json` or Plugin UI)
 
 ```bash
