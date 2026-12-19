@@ -159,6 +159,17 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     its `session_id` when magpie restarts the plugin (on any update). If that
     file can't be read or made, each run of the plugin has a salt of its own,
     as before 0.2.32. `request_id` is the request's own, fresh on every one.
+  - `conversation_id` is that same conversation, under the name the IDE's own
+    client sends it by: Trae CN 3.4.38's agent (libharness) names it beside
+    `session_id`, `access_type`, `metadata`, `scene_params`, `usage`,
+    `queue_id`, `request_seq` and `is_remote_req` in the request it puts to
+    `llm_utils_chat`. Trae's support asks a reporter for it by name when it
+    looks for a request in its logs, and a request that names no conversation
+    is one it cannot see as part of any conversation — it is booked as a
+    nameless one-off, which is what the usage detail shows for it. It is the
+    very conversation the `session_id` above names, so it is that id and not a
+    second one of its own (a second would make Trae read one conversation as
+    two).
 - **Headers:** TRAE SOLO CN 0.1.69's (`x-ide-version`/`x-app-version`
   0.1.69, version code 20260917; Trae offers a model only to clients new
   enough for it): `Authorization: Cloud-IDE-JWT …`, `X-Cloudide-Token`,

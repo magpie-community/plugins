@@ -59,6 +59,28 @@ test("one send's steps carry one session_id; each request still has its own", as
   for (const x of [first, called, answered]) expect(x.sent.headers.get(SESSION)).toBe(null)
 })
 
+test("every request names its conversation, as the IDE's own client does", async () => {
+  serve()
+  const named = await ask(chat(user("hi")), { session: "ses_1" })
+  // the IDE sends both ids, and they are one conversation
+  expect(named.sent.json.conversation_id).toBe(named.sent.json.session_id)
+  // a request that names no conversation still carries one id of its own, and
+  // that id is its conversation's: the chat's first user message names it
+  // (as it names the session_id, above), so the same words are one
+  // conversation and other words another
+  const one = await ask(chat(user("fix the bug")))
+  const two = await ask(chat(user("fix the bug")))
+  const other = await ask(chat(user("something else")))
+  expect(one.sent.json.conversation_id).toBe(one.sent.json.session_id)
+  expect(two.sent.json.conversation_id).toBe(two.sent.json.session_id)
+  expect(one.sent.json.conversation_id).toBe(two.sent.json.conversation_id)
+  expect(one.sent.json.conversation_id).not.toBe(other.sent.json.conversation_id)
+  // two accounts of one conversation are two conversations to Trae, and each
+  // names its own
+  const onOther = await ask(chat(user("fix the bug")), { auth: signedIn({ uid: "u-2", accountId: "Bob" }) })
+  expect(onOther.sent.json.conversation_id).not.toBe(one.sent.json.conversation_id)
+})
+
 test("the next user message and another conversation are other sessions", async () => {
   serve()
   const first = await ask(chat(user("fix the bug")))
