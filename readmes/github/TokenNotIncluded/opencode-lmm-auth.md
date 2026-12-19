@@ -26,20 +26,12 @@ application verification in this round is **NOT_RUN**.
 
 ## Install in Magpie
 
-Install the package from npm, or use the tagged GitHub repository directly:
-
-```sh
-magpie plugin add @tokennotincluded/opencode-lmm-auth
-magpie plugin login lmm
-magpie provider test lmm
-```
-
-The repository is tagged `magpie-plugin` and keeps the built entry at its root,
-so a GitHub install is also available when a local npm registry policy blocks
-the package:
+Install the plugin from GitHub:
 
 ```sh
 magpie plugin add github:TokenNotIncluded/opencode-lmm-auth
+magpie plugin login lmm
+magpie provider test lmm
 ```
 
 Magpie stores the OAuth grant in its private `plugin-auth.json`; no API key is
@@ -48,10 +40,18 @@ agents as `lmm/<model>`. Each model keeps the LMM catalog's protocol, limits,
 capabilities and configured price. The same package can be installed from
 Settings → Plugins.
 
+If Magpie detects more LMM models than Codex shows, check **Providers → LMM →
+Models**. Magpie can default to exposing only the first 24 detected models.
+Clear the search, select the available models you want to expose, and save.
+Also check any model filtering on the Codex row in **Agents**, then reopen
+Codex. These settings do not add authorization for missing LMM groups.
+
 ## Install in official OpenCode 2.1.4
 
-Use a reviewed, built package directory (for example, the directory installed
-from its reviewed npm tarball), and merge this into `opencode.json`:
+Use a reviewed, built package directory. Download the versioned `.tgz` from
+[GitHub Releases](https://github.com/TokenNotIncluded/opencode-lmm-auth/releases),
+verify it against the release's `SHA256SUMS.txt`, and extract it. Point the following
+entry in `opencode.json` to the extracted `package` directory:
 
 ```jsonc
 {
@@ -183,7 +183,7 @@ OPENCODE_BIN=/path/to/opencode-1.18.34 npm run test:integration
 # Magpie loading check in an isolated home (no real credentials are touched):
 sb=$(mktemp -d)
 env HOME="$sb" XDG_CONFIG_HOME="$sb/.config" XDG_CACHE_HOME="$sb/.cache" \
-  magpie plugin add @tokennotincluded/opencode-lmm-auth
+  magpie plugin add github:TokenNotIncluded/opencode-lmm-auth
 env HOME="$sb" XDG_CONFIG_HOME="$sb/.config" XDG_CACHE_HOME="$sb/.cache" \
   magpie plugin --json
 ```

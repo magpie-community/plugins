@@ -17,7 +17,19 @@ magpie plugin add opencode-aigis-auth
 magpie plugin login aigis
 ```
 
-在提供商中选择「神盾 Aigis」，依次输入网关地址和 Key。用 `magpie quota aigis --json` 核对用量。Pace 需要有效的窗口起止时间。到期提醒需要在 Magpie 设置提前量，提示金额按先偿债后的净额估算。重叠套餐和多维限额供展示，实际准入由 Aigis 判断。Gemini 经 Magpie 的 CodeAssist 适配。
+在提供商中选择「神盾 Aigis」，依次输入网关地址和 Key。用 `magpie quota aigis --json` 核对用量。Pace 需要有效的窗口起止时间。到期提醒需要在 Magpie 设置提前量，提示金额按先偿债后的净额估算。重叠套餐和多维限额供展示，实际准入由 Aigis 判断。
+
+#### Gemini 原生协议
+
+从插件 0.2.2 起，Magpie 和 OpenCode 只为 Gemini 模型使用原生协议。网关目录未确认原生路由可达时，插件会隐藏该模型。其他模型的协议保持不变。
+
+更新后执行 `magpie provider refresh aigis`。Magpie 0.1.6755 的插件菜单不显示 Gemini 选项，请保留「自动」。此时 Chat、Responses（包括 Codex）和 Messages 请求都经 Magpie 的 CodeAssist 适配后发往 Aigis 的 `/v1beta/models/…:streamGenerateContent`。如果之前手动指定了兼容协议，插件会在本地拒绝该请求。将模型协议改回「自动」并保存即可。可在 Aigis 请求详情中核对入站协议。
+
+#### Codex 和 T3 Code 的思考模式
+
+GPT-6.3 Astra 以原生 Responses 为主协议、启用推理且支持 `xhigh` 和 `max` 时，插件为 Magpie 补充 Ultra 和 Persistent（持续）。刷新后运行 `magpie model spec aigis/gpt-6.3-astra` 查看档位，再刷新 T3 Code 的 Codex 模型目录。
+
+Ultra 由 Codex 选择多智能体工作方式。在 Codex 0.179.0 中，官方目录的 `multi_agent_reasoning_effort` 为 `xhigh`，Magpie 生成目录时从运行 Magpie 的电脑上读取 Codex 模型缓存。缓存缺少该模型时，Codex 会以 `max` 发送 Ultra 请求。可用 `codex debug models --bundled` 对照官方目录。Persistent 由 Codex 发送 `disabled` 并附加持续模式指令和时间预算。
 
 #### Magpie 额度重置卡
 
@@ -69,9 +81,13 @@ magpie plugin login aigis
 
 This package discovers the models available to your Aigis API key. Use a gateway with `/v1/agent-config/models` and `/v1/quota`. Each key can read the shared account balance and the usage of plans covering its visible models. Enter secrets through the host password prompt or the client environment.
 
-- **Magpie**. Install with `magpie plugin add opencode-aigis-auth` or point the command at a local build directory. Run `magpie plugin login aigis` and enter the gateway URL and key. Check `magpie quota aigis --json`. Enable reminders in Magpie to receive expiry notifications. The expiring amount accounts for outstanding debt. Aigis makes the final admission decision. Gemini goes through Magpie's CodeAssist adapter.
+- **Magpie**. Install with `magpie plugin add opencode-aigis-auth` or point the command at a local build directory. Run `magpie plugin login aigis` and enter the gateway URL and key. Check `magpie quota aigis --json`. Enable reminders in Magpie to receive expiry notifications. The expiring amount accounts for outstanding debt. Aigis makes the final admission decision.
 - **OpenCode 2.2.5**. Use the `plugins` example above. Run `opencode auth login aigis` and `opencode models`. For a local build, specify the absolute plugin directory.
 - **OpenCode 1.19.6**. Use the `plugin` and `provider` example above. Set `AIG_BASE_URL` and `AIG_API_KEY` for discovery at startup, then run `opencode models aigis`. Interactive login alone requires preconfigured models. On older gateways, use the static OpenCode configuration from the Aigis portal.
+
+### Gemini routing
+
+Starting with plugin 0.2.2, Magpie and OpenCode use only the native Gemini protocol for Gemini models. The plugin hides Gemini models without a confirmed native route. Run `magpie provider refresh aigis` after updating. Leave the model on Auto even if Magpie omits Gemini from the menu. Magpie 0.1.6755 then converts Chat, Responses (including Codex) and Messages requests through CodeAssist. If a manual protocol override triggers a local error, switch the model back to Auto and save.
 
 ### Reset cards in Magpie
 
