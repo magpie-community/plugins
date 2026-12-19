@@ -31,6 +31,15 @@ Credentials are stored by Magpie / OpenCode's own auth store; this plugin does n
 - **Tool calling & images**: XML tool-call streaming bridge (plus optional virtual MCP mode via `mcp_tool_mode`), native `FUNCTION_CALL_*` normalization, and inline base64 image uploads.
 - **Points balance card**: displays seat, addon, gift, and standalone pack points when signed in with cookies.
 
+## Author
+
+Made with ❤️ by **DaBin**. Questions, bug reports and ideas are all welcome — say hi anytime!
+
+- GitHub: [@DaBinBinah](https://github.com/DaBinBinah)
+- X (Twitter): [@yedabinbinah](https://x.com/yedabinbinah)
+
+作者 **DaBin**，欢迎在 GitHub 或 X（推特）上找我反馈问题、交流想法，我会持续更新。
+
 ## License
 
 MIT
