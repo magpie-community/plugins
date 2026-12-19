@@ -1965,7 +1965,10 @@ function failure(status, text) {
     const n = Number(queue?.retryAfterSeconds)
     const wait = Number.isFinite(n) && n > 0 ? Math.ceil(n) : BUSY_WAIT
     const model = queue?.modelKey ? ` for ${queue.modelKey}` : ""
-    const ahead = Number(queue?.queueCount) > 0 ? `, ${Math.floor(Number(queue.queueCount))} ahead` : ""
+    // queueCount counts the request itself (1 = this request alone, nothing
+    // ahead of it; see stuckKey). Say the number ahead, not the queue length.
+    const queued = Number(queue?.queueCount)
+    const ahead = Number.isFinite(queued) && queued > 1 ? `, ${Math.floor(queued) - 1} ahead` : ""
     const tier = queue?.queueType ? ` (this plan's queue: ${queue.queueType}${ahead})` : ahead ? ` (${ahead.slice(2)})` : ""
     const what = queue?.isQueued === true ? "queued the request" : "is busy"
     return { status: 503, message: `Qoder ${what}${model}${tier}; try again in ${wait}s`, retryAfter: wait, signIn: "", queue: queue ?? {} }
