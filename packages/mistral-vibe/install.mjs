@@ -47,10 +47,27 @@ function run(file, args, signal) {
   })
 }
 
+// readAll reads a download whole, telling progress(done, total) how far it
+// is (total 0 when the server doesn't say), so magpie's sign-in can show it.
+async function readAll(res, progress) {
+  const tell = typeof progress === "function" ? progress : null
+  if (!tell || !res.body) return Buffer.from(await res.arrayBuffer())
+  const total = Number(res.headers.get("content-length")) || 0
+  const parts = []
+  let done = 0
+  try { tell(0, total) } catch {}
+  for await (const chunk of res.body) {
+    parts.push(chunk)
+    done += chunk.length
+    try { tell(done, total) } catch {}
+  }
+  return Buffer.concat(parts)
+}
+
 // installVibeAcp downloads, checks and unpacks vibe-acp; the path of the
 // one it installed. The archive is unpacked beside its final folder and
 // renamed over it, so a half-unpacked copy is never run.
-export async function installVibeAcp({ signal, env = process.env, home = os.homedir() } = {}) {
+export async function installVibeAcp({ signal, env = process.env, home = os.homedir(), progress } = {}) {
   const asset = assetFor()
   if (!asset) throw new Error(`Mistral builds no vibe-acp for ${process.platform} ${process.arch}: run \`${VIBE_MANUAL}\` instead`)
   const url = releaseBase(env) + asset.name
@@ -62,7 +79,7 @@ export async function installVibeAcp({ signal, env = process.env, home = os.home
     throw new Error(`couldn't download vibe-acp: ${error?.message || error}`)
   }
   if (!res.ok) throw new Error(`downloading vibe-acp answered ${res.status}`)
-  const bytes = Buffer.from(await res.arrayBuffer())
+  const bytes = await readAll(res, progress)
   const sum = createHash("sha256").update(bytes).digest("hex")
   if (sum !== asset.sha256) throw new Error("the vibe-acp download isn't the release Mistral published (its SHA-256 differs): nothing was installed")
   const root = dataDir(env, home)

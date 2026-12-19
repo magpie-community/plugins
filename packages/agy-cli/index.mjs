@@ -14133,12 +14133,12 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
           const agy = findAgy()
           return agy !== null && !(await outdatedAgy(agy))
         },
-        install: async ({ signal } = {}) => {
+        install: async ({ signal, progress } = {}) => {
           const found = findAgy()
           if (found) {
-            await freshenAgy(found, { signal, copy: !namedAgy(found) })
+            await freshenAgy(found, { signal, copy: !namedAgy(found), progress })
           } else {
-            await installAgy({ signal })
+            await installAgy({ signal, progress })
           }
           if (!findAgy()) throw new Error("agy was installed, but the plugin can't run it")
         },

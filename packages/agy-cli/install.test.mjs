@@ -159,6 +159,17 @@ test.if(unix)("installs the manifest's agy, checked and runnable, leaving nothin
   expect(fs.readdirSync(path.dirname(bin)).sort()).toEqual(["agy", "agy.version"])
 })
 
+test.if(unix)("an install says how far its download is (tmr11235 on X)", async () => {
+  release("1.5.19")
+  const seen = []
+  const bin = path.join(root, "agy")
+  await installAgy({ bin, platform: "linux_amd64", progress: (done, total) => seen.push([done, total]) })
+  const size = files.get("/r/1.5.19.tar.gz").length
+  expect(seen[0]).toEqual([0, size])
+  expect(seen.at(-1)).toEqual([size, size])
+  expect(seen.every(([d], i) => i === 0 || d >= seen[i - 1][0])).toBe(true)
+})
+
 test.if(unix)("a download that isn't the manifest's is never installed", async () => {
   release("1.5.19")
   manifest.sha512 = sha(Buffer.from("something else"))

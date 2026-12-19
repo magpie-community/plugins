@@ -416,7 +416,7 @@ export const MistralVibePlugin = async () => ({
       name: "Mistral Vibe",
       manual: VIBE_MANUAL,
       installed: async () => (await resolveVibeAcp()).file !== null,
-      install: async ({ signal } = {}) => {
+      install: async ({ signal, progress } = {}) => {
         const found = await resolveVibeAcp()
         if (found.file) return
         if (found.explicit) {
@@ -424,7 +424,7 @@ export const MistralVibePlugin = async () => ({
             ? oldVibeError(found.outdated.version, found.outdated.file, "update it or unset VIBE_ACP_PATH")
             : `VIBE_ACP_PATH (${found.given}) isn't runnable`)
         }
-        await installVibeAcp({ signal })
+        await installVibeAcp({ signal, progress })
         if (!(await resolveVibeAcp()).file) throw new Error("vibe-acp was installed, but the plugin can't run it")
       },
     },

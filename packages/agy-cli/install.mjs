@@ -5,7 +5,7 @@
 // one the exe itself. magpie's sign-in runs it (auth.cli) when agy isn't
 // there, so a magpie in a container, which has no shell to run the
 // installer in, gets agy too (niuniu_8964 on X). It goes into the plugin's
-// own folder (ownAgyPath), which only this file writes, and keepAgyCurrent
+// own folder (ownAgyPath), which only this file and agy-tui's copy write, and keepAgyCurrent
 // keeps that copy at the manifest's version. Not done: `agy install`, which
 // the official installer runs to put agy on the user's PATH; the plugin
 // finds its copy itself.
@@ -103,14 +103,22 @@ async function withOutput(file, mode, fill) {
 }
 
 // download writes url to file, hashing as it goes, and returns the sha512.
-async function download(url, file, signal) {
+// progress(done, total) hears how far it is (total 0 when the server
+// didn't say): magpie's sign-in shows it beside "Installing…".
+async function download(url, file, signal, progress) {
   const res = await fetch(url, { signal })
   if (!res.ok || !res.body) throw new Error(`downloading agy failed: ${res.status}`)
   const hash = createHash("sha512")
+  const total = Number(res.headers.get("content-length")) || 0
+  let done = 0
+  const tell = typeof progress === "function" ? progress : () => {}
+  tell(0, total)
   await withOutput(file, 0o600, async (write) => {
     for await (const chunk of res.body) {
       hash.update(chunk)
       await write(chunk)
+      done += chunk.length
+      try { tell(done, total) } catch {}
     }
   })
   return hash.digest("hex")
@@ -244,7 +252,7 @@ async function renameWithRetry(from, to, { rename = fs.renameSync, retries = 8, 
 // sha512, taken out of its archive, run once with --version, then renamed
 // over the old copy, so a running agy and a second install racing this one
 // each see a whole binary. It returns the version installed.
-export async function installAgy({ signal, bin = ownPath(), platform = agyPlatform(), manifest, rename = fs.renameSync, renameRetries = 8, renameDelayMs = 150 } = {}) {
+export async function installAgy({ signal, bin = ownPath(), platform = agyPlatform(), manifest, rename = fs.renameSync, renameRetries = 8, renameDelayMs = 150, progress } = {}) {
   const m = manifest || (await readManifest(platform, { signal }))
   if (manifest) checkReleaseVersion(m.version)
   const windows = (platform || "").startsWith("windows_")
@@ -257,7 +265,7 @@ export async function installAgy({ signal, bin = ownPath(), platform = agyPlatfo
   let backup = null
   let installed = false
   try {
-    const sum = await download(m.url, payload, signal)
+    const sum = await download(m.url, payload, signal, progress)
     if (sum !== m.sha512) throw new Error("the agy download doesn't match the checksum Antigravity's manifest gives; nothing was installed")
     if (/\.tar\.gz(?:$|\?)/.test(m.url)) {
       if (!(await untarMember(payload, "antigravity", staged))) throw new Error("the agy download has no agy in it")
@@ -461,7 +469,7 @@ export function pickAgy(found, own = ownPath()) {
 // a copy of the plugin's own (installAgy), which pickAgy uses in its place
 // (not copy: the agy the user named in AGY_PATH is never swapped). It says
 // which agy, what it needs and what to run when neither worked.
-export async function freshenAgy(found, { signal, own = ownPath(), platform = agyPlatform(), env = process.env, updateMs = UPDATE_TIMEOUT_MS, copy = true } = {}) {
+export async function freshenAgy(found, { signal, own = ownPath(), platform = agyPlatform(), env = process.env, updateMs = UPDATE_TIMEOUT_MS, copy = true, progress } = {}) {
   const old = await outdatedAgy(found)
   if (!old) return "current"
   const tried = []
@@ -475,7 +483,7 @@ export async function freshenAgy(found, { signal, own = ownPath(), platform = ag
   }
   if (!copy) throw new Error(oldAgyError(old.version, found, tried.join("; ")))
   try {
-    await installAgy({ signal, bin: own, platform })
+    await installAgy({ signal, bin: own, platform, progress })
     if (fs.existsSync(own) && !(await outdatedAgy(own))) return "installed"
   } catch (error) {
     if (signal?.aborted) throw error

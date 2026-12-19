@@ -1256,6 +1256,17 @@ test("an install whose download isn't Mistral's release installs nothing", async
   expect(findVibeAcp(noPath, tmp)).toBeNull()
 })
 
+test("an install says how far its download is (tmr11235 on X)", async () => {
+  if (!assetFor()) return
+  const body = Buffer.alloc(200_000, 7)
+  const base = await serve((req, res) => res.writeHead(200, { "content-length": body.length }).end(body))
+  const env = { ...process.env, VIBE_BRIDGE_INSTALL_BASE: base + "/" }
+  const seen = []
+  await expect(installVibeAcp({ env, progress: (done, total) => seen.push([done, total]) })).rejects.toThrow("SHA-256")
+  expect(seen[0]).toEqual([0, body.length])
+  expect(seen.at(-1)).toEqual([body.length, body.length])
+})
+
 test("the plugin is what magpie's host loads", async () => {
   expect(plugin.default.id).toBe("mistral-vibe")
   const hooks = await plugin.default.server({})
