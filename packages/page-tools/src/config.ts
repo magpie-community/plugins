@@ -8,6 +8,13 @@ export const DEFAULT_PORT = 3432;
 export type SearchTierId = "codex" | "perplexity" | "magpie";
 
 export interface ToolsConfig {
+  image: {
+    apiKey: string;
+    defaultModel: string;
+    defaultSize: string;
+    defaultQuality: string;
+    timeoutMs: number;
+  };
   search: {
     order: SearchTierId[];
     codex: {
@@ -38,6 +45,7 @@ export interface ToolsConfig {
 export interface RuntimeEnv {
   port: number;
   dataDir: string;
+  configDir?: string;
   skillsDir: string;
   pageDir: string;
   publicUrl: string;
@@ -51,6 +59,7 @@ export interface RuntimeEnvOverrides {
   port?: number;
   configDir?: string;
   magpieLocalUrl?: string;
+  publicUrl?: string;
 }
 
 export function resolveDefaultDataDir(configDir?: string): string {
@@ -81,6 +90,11 @@ export function ensureMcpToken(tokenFile: string): string {
 
 export function loadRuntimeEnv(overrides?: RuntimeEnvOverrides): RuntimeEnv {
   const defaultPageDir = path.resolve(import.meta.dir, "../static");
+  // When bound to a Magpie config directory, environment overrides for
+  // tokens, page dir, magpie URL, device and API keys are ignored so one
+  // Magpie instance cannot leak into another's configuration.
+  const bound = Boolean(overrides?.configDir);
+  const envOr = (name: string): string => (bound ? "" : (process.env[name] || ""));
   const dataDir = overrides?.configDir
     ? resolveDefaultDataDir(overrides.configDir)
     : (process.env.TOOLS_DATA_DIR || resolveDefaultDataDir());
@@ -90,7 +104,7 @@ export function loadRuntimeEnv(overrides?: RuntimeEnvOverrides): RuntimeEnv {
   const tokenFile = overrides?.configDir
     ? path.join(dataDir, "tools-mcp-token")
     : (process.env.TOOLS_MCP_TOKEN_FILE || path.join(dataDir, "tools-mcp-token"));
-  let mcpToken = (process.env.TOOLS_MCP_TOKEN || "").trim();
+  let mcpToken = envOr("TOOLS_MCP_TOKEN").trim();
   if (!mcpToken) {
     try {
       mcpToken = fs.readFileSync(tokenFile, "utf8").trim();
@@ -101,20 +115,34 @@ export function loadRuntimeEnv(overrides?: RuntimeEnvOverrides): RuntimeEnv {
     const cleaned = (value || "").trim().replace(/\/+$/, "");
     return cleaned || fallback;
   };
-  const publicUrl = overrides?.port !== undefined
-    ? `http://127.0.0.1:${port}`
-    : cleanUrl(process.env.TOOLS_PUBLIC_URL, `http://127.0.0.1:${port}`);
+  const validPublicUrl = (value: string | undefined): string => {
+    const cleaned = (value || "").trim().replace(/\/+$/, "");
+    if (!cleaned) return "";
+    try {
+      const u = new URL(cleaned);
+      if ((u.protocol === "http:" || u.protocol === "https:") && !u.search && !u.hash) {
+        return cleaned;
+      }
+    } catch {}
+    return "";
+  };
+  const publicUrl =
+    validPublicUrl(overrides?.publicUrl) ||
+    (overrides?.port !== undefined
+      ? `http://127.0.0.1:${port}`
+      : validPublicUrl(envOr("TOOLS_PUBLIC_URL")) || `http://127.0.0.1:${port}`);
   return {
     port,
     dataDir,
+    configDir: overrides?.configDir,
     skillsDir,
-    pageDir: process.env.TOOLS_PAGE_DIR || defaultPageDir,
+    pageDir: envOr("TOOLS_PAGE_DIR") || defaultPageDir,
     publicUrl,
-    magpieLocalUrl: cleanUrl(overrides?.magpieLocalUrl || process.env.MAGPIE_LOCAL_URL, "http://127.0.0.1:3425"),
+    magpieLocalUrl: cleanUrl(overrides?.magpieLocalUrl || envOr("MAGPIE_LOCAL_URL"), "http://127.0.0.1:3425"),
     modelKeysFile: overrides?.configDir
       ? path.join(dataDir, "model-keys.json")
       : (process.env.MODEL_KEYS_FILE || path.join(dataDir, "model-keys.json")),
-    modelDevice: (process.env.TOOLS_MODEL_DEVICE || "").trim(),
+    modelDevice: envOr("TOOLS_MODEL_DEVICE").trim(),
     mcpToken,
   };
 }
@@ -164,6 +192,13 @@ export function pickInheritedModelKey(mk: ModelKeysConfig | null, preferredDevic
 
 export function defaultConfig(): ToolsConfig {
   return {
+    image: {
+      apiKey: "",
+      defaultModel: "",
+      defaultSize: "auto",
+      defaultQuality: "auto",
+      timeoutMs: 180000,
+    },
     search: {
       order: ["codex", "perplexity", "magpie"],
       codex: {
@@ -249,6 +284,14 @@ export function normalizeConfig(raw: unknown): ToolsConfig {
     useRemoteFallback: bool(mg.useRemoteFallback, d.search.magpie.useRemoteFallback),
     timeoutMs: num(mg.timeoutMs, d.search.magpie.timeoutMs, 5000),
   };
+  const im = isPlainObject(src.image) ? src.image : {};
+  d.image = {
+    apiKey: str(im.apiKey, d.image.apiKey),
+    defaultModel: str(im.defaultModel, d.image.defaultModel),
+    defaultSize: str(im.defaultSize, d.image.defaultSize),
+    defaultQuality: str(im.defaultQuality, d.image.defaultQuality),
+    timeoutMs: num(im.timeoutMs, d.image.timeoutMs, 5000),
+  };
   return d;
 }
 
@@ -275,7 +318,11 @@ function atomicWrite0600(file: string, content: string): void {
 }
 
 function isSecretField(fieldPath: string): boolean {
-  return fieldPath === "search.codex.apiKey" || fieldPath === "search.perplexity.apiKey";
+  return (
+    fieldPath === "search.codex.apiKey" ||
+    fieldPath === "search.perplexity.apiKey" ||
+    fieldPath === "image.apiKey"
+  );
 }
 
 function mergePatchInto(existing: ToolsConfig, patch: unknown): ToolsConfig {
@@ -333,10 +380,18 @@ export function sanitizeConfigForUi(
   cfg: ToolsConfig,
   modelKeys: ModelKeysConfig | null,
   modelDevice = "",
+  envBound = false,
 ) {
   const inheritedKey = pickInheritedModelKey(modelKeys, modelDevice);
   const codexKey = cfg.search.codex.apiKey;
   return {
+    image: {
+      defaultModel: cfg.image.defaultModel,
+      defaultSize: cfg.image.defaultSize,
+      defaultQuality: cfg.image.defaultQuality,
+      timeoutMs: cfg.image.timeoutMs,
+      ...previewKey(cfg.image.apiKey),
+    },
     search: {
       order: cfg.search.order,
       codex: {
@@ -356,7 +411,7 @@ export function sanitizeConfigForUi(
         defaultMaxResults: cfg.search.perplexity.defaultMaxResults,
         timeoutMs: cfg.search.perplexity.timeoutMs,
         ...previewKey(cfg.search.perplexity.apiKey),
-        inheritedFromEnv: !cfg.search.perplexity.apiKey && Boolean(process.env.PERPLEXITY_API_KEY),
+        inheritedFromEnv: !envBound && !cfg.search.perplexity.apiKey && Boolean(process.env.PERPLEXITY_API_KEY),
       },
       magpie: { ...cfg.search.magpie },
     },
@@ -405,7 +460,7 @@ export function collectConfiguredKeyLiterals(cfg?: ToolsConfig, env?: RuntimeEnv
   const literals: string[] = [];
   const c = cfg || (env ? loadSettings(env.dataDir) : null);
   if (c) {
-    for (const k of [c.search.codex.apiKey, c.search.perplexity.apiKey]) {
+    for (const k of [c.search.codex.apiKey, c.search.perplexity.apiKey, c.image.apiKey]) {
       if (k && k.length >= 6) literals.push(k);
     }
   }

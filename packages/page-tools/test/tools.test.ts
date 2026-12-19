@@ -290,12 +290,13 @@ describe("access control, configDir isolation, and ephemeral port binding", () =
     expect(okState.status).toBe(200);
     expect(okState.headers.get("access-control-allow-origin")).toBe("*");
     const state = (await okState.json()) as any;
-    expect(Object.keys(state.mcps).sort()).toEqual(["search", "skills"]);
+    expect(Object.keys(state.mcps).sort()).toEqual(["image", "search", "skills"]);
 
-    // Removed endpoints (/mcp/image, /mcp/gemini-api, /files/*) return 404
-    expect((await app.handleRequest(req("/mcp/image", { method: "POST" }), true)).status).toBe(404);
+    // /mcp/image and /mcp/gemini-api enforce the same Bearer auth as /mcp/search
+    expect((await app.handleRequest(req("/mcp/image", { method: "POST" }), true)).status).toBe(401);
     expect((await app.handleRequest(req("/mcp/gemini-api", { method: "POST" }), true)).status).toBe(404);
-    expect((await app.handleRequest(req("/files/test.png"), true)).status).toBe(404);
+    // /files/* requires a valid signature query (403 without one)
+    expect((await app.handleRequest(req("/files/abcdefgh.png"), true)).status).toBe(403);
 
     // /mcp/search enforces Bearer + loopback
     const mcpBody = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
@@ -518,5 +519,10 @@ if (touched.length > 0) { console.error("unexpected reads:", touched); process.e
     expect(js).toContain('u.protocol === "http:" || u.protocol === "https:"');
     expect(js).toContain("I18N");
     expect(js).toContain("MCP 工具箱");
+  });
+
+  test("package README is the package readme, not the repository root one", () => {
+    const readme = fs.readFileSync(path.resolve(import.meta.dir, "../README.md"), "utf8");
+    expect(readme.startsWith("# @magpie-community/page-tools")).toBe(true);
   });
 });

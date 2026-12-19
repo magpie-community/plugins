@@ -72,6 +72,14 @@
       ctxLow: "low",
       ctxMedium: "medium",
       ctxHigh: "high",
+      tabImage: "Image",
+      imgModels: "Image models in Magpie",
+      imgDefault: "Default model",
+      imgSize: "Size",
+      imgQuality: "Quality",
+      imgKey: "Gateway key (optional)",
+      imgNone: "No image model enabled in Magpie",
+      imgRefresh: "Refresh models",
     },
     zh: {
       title: "MCP 工具箱",
@@ -136,8 +144,17 @@
       ctxLow: "低",
       ctxMedium: "中",
       ctxHigh: "高",
+      tabImage: "图像生成",
+      imgModels: "Magpie 中的图像模型",
+      imgDefault: "默认模型",
+      imgSize: "尺寸",
+      imgQuality: "质量",
+      imgKey: "网关密钥（可选）",
+      imgNone: "Magpie 未启用任何图像模型",
+      imgRefresh: "刷新模型列表",
     },
   };
+
 
   function detectLang(raw) {
     return String(raw || "").toLowerCase().startsWith("zh") ? "zh" : "en";
@@ -153,6 +170,7 @@
     $("page-title").textContent = t("title");
     $("refresh-btn").textContent = t("refresh");
     $("tab-search").textContent = t("tabSearch");
+    $("tab-image").textContent = t("tabImage");
     $("tab-skills").textContent = t("tabSkills");
     $("tab-activity").textContent = t("tabActivity");
     $("test-query").placeholder = t("queryPlaceholder");
@@ -414,11 +432,55 @@
       : `<div class="empty">${esc(t("noActivity"))}</div>`;
   }
 
+  let imageModelsCache = null;
+
+  async function loadImageModels(refresh) {
+    try {
+      const r = await api("api/ui/image/models" + (refresh ? "?refresh=1" : ""));
+      imageModelsCache = r.error ? { error: r.error, models: [] } : r;
+    } catch (err) {
+      imageModelsCache = { error: err.message, models: [] };
+    }
+    renderImage();
+  }
+
+  function renderImage() {
+    const panel = $("image-panel");
+    if (!panel || !state) return;
+    const im = state.config.image;
+    const cache = imageModelsCache;
+    let modelsHtml = `<span class="muted">…</span>`;
+    if (cache) {
+      if (cache.error) {
+        modelsHtml = `<span class="pill err">${esc(cache.error.slice(0, 120))}</span>`;
+      } else if (!cache.models || cache.models.length === 0) {
+        modelsHtml = `<span class="muted">${esc(t("imgNone"))}</span>`;
+      } else {
+        modelsHtml = `<div class="seg" role="radiogroup" aria-label="${esc(t("imgDefault"))}">
+          ${cache.models.map((m) => `<button type="button" class="seg-btn ${im.defaultModel === m.id ? "active" : ""}" role="radio" aria-checked="${im.defaultModel === m.id}" data-img-model="${esc(m.id)}" title="${esc(m.id)}">${esc(m.label)}</button>`).join("")}
+        </div>`;
+      }
+    }
+    panel.innerHTML = `
+      <div class="tier-card">
+        <div class="tier-head"><div class="tier-title"><span>${esc(t("imgModels"))}</span></div>
+          <div class="btn-row"><button type="button" class="btn sm" id="img-refresh-btn">${esc(t("imgRefresh"))}</button></div>
+        </div>
+        <div class="field-grid">
+          <div class="field full"><label>${esc(t("imgDefault"))}</label>${modelsHtml}</div>
+          <div class="field"><label>${esc(t("imgSize"))}</label><input class="mono-input" data-cfg="image.defaultSize" value="${esc(im.defaultSize)}" placeholder="auto"></div>
+          <div class="field"><label>${esc(t("imgQuality"))}</label><input class="mono-input" data-cfg="image.defaultQuality" value="${esc(im.defaultQuality)}" placeholder="auto"></div>
+          <div class="field full"><label>${esc(t("imgKey"))}</label>${keyInputHtml("image.apiKey", im.hasApiKey, im.preview, false)}</div>
+        </div>
+      </div>`;
+  }
+
   function renderAll() {
     if (!state) return;
     renderTiers();
     renderSkills();
     renderActivity();
+    renderImage();
   }
 
   function showResult(el, html) {
@@ -456,9 +518,10 @@
       tab.addEventListener("click", () => {
         activeTab = tab.dataset.tab;
         document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x === tab));
-        for (const [panel, name] of [["panel-search", "search"], ["panel-skills", "skills"], ["panel-activity", "activity"]]) {
+        for (const [panel, name] of [["panel-search", "search"], ["panel-image", "image"], ["panel-skills", "skills"], ["panel-activity", "activity"]]) {
           $(panel).hidden = name !== activeTab;
         }
+        if (activeTab === "image" && !imageModelsCache) loadImageModels(false);
       });
     });
 
@@ -530,6 +593,10 @@
         }
         cur[parts[parts.length - 1]] = "";
         saveConfig(patch).catch((err) => toast(err.message, true));
+      } else if (el.dataset.imgModel) {
+        saveConfig({ image: { defaultModel: el.dataset.imgModel } }).catch((err) => toast(err.message, true));
+      } else if (el.id === "img-refresh-btn") {
+        loadImageModels(true);
       } else if (el.id === "test-fetch-btn") {
         const url = document.getElementById("magpie-fetch-url")?.value.trim();
         if (!url) return;
