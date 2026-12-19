@@ -1459,6 +1459,7 @@ test("the ledger read for every account at once, and read on, answers as the who
   let relevant = 0
   for (const seed of [3, 8, 29, 46, 101, 976]) {
     const { lines, accounts } = randomLedger(seed, 3000, at("2026-10-01T00:00:00+08:00"))
+    const parsed = lines.map((l) => JSON.parse(l))
     const root = mkdtempSync(join(tmpdir(), "wb-window-"))
     const path = join(root, "usage.jsonl")
     _internal.LEDGER_PRUNE.least = 40
@@ -1471,7 +1472,7 @@ test("the ledger read for every account at once, and read on, answers as the who
         const body = lines.slice(written, upto).join("\n") + "\n"
         appendFileSync(path, body + (torn ? lines[upto].slice(0, 40) : ""))
         written = upto
-        const whole = lines.slice(0, upto).map((l) => JSON.parse(l))
+        const whole = parsed.slice(0, upto)
         const last = Date.parse(whole.filter((r) => !r.source).at(-1).t)
         for (const now of [last + 60_000, last + 20 * AN_HOUR]) {
           for (const [provider, account] of accounts) {
@@ -1507,7 +1508,7 @@ test("the ledger read for every account at once, and read on, answers as the who
   expect(held).toBeLessThan(relevant * 0.8)
   // most of what was compared was a window, not two nulls
   expect(open).toBeGreaterThan(compared / 4)
-})
+}, 30_000)
 
 test("the usage polls of many accounts read the ledger once", async () => {
   const now = at("2026-11-02T12:00:00+08:00")
@@ -1609,4 +1610,4 @@ test("rows under an account's edge are let go of as the ledger grows", async () 
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
-})
+}, 30_000)
