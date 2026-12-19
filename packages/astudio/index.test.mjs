@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { AStudioPlugin, _internal } from "./index.mjs"
 import * as astroBrowser from "./browser.mjs"
 import { browserArgs, browserCandidates, windowsBrowserPath } from "./browser-runtime.mjs"
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -2116,4 +2116,9 @@ test("AStudio reads HttpOnly cookies from the login window and removes its profi
     server.close()
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test("package.json declares AStudio ban risk for magpie", async () => {
+  const pkg = JSON.parse(await readFile(new URL("./package.json", import.meta.url), "utf8"))
+  assert.equal(pkg.magpie?.providers?.astudio?.risk, true)
 })

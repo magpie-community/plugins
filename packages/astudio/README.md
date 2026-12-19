@@ -2,6 +2,8 @@
 
 把 **AStudio（科大讯飞 Astron Studio）** 的账号额度接入 [magpie](https://usemagpie.ai/) 与 [OpenCode](https://opencode.ai/)：浏览器登录或复用桌面端登录态，直连云端模型网关（OpenAI Responses 协议），agent 以 `astudio/<model>` 使用它的模型；支持每日登录积分自动签到、积分余额与到期时间显示，每个账号各占账号池一格。
 
+> **封号风险提示 / Ban risk:** 已有用户反馈通过第三方客户端/代理使用 AStudio 后账号被封禁（网关返回 `401`：`你的账号因违反平台使用规范已被封禁` / `Your account has been disabled for violating our user policies`）。本插件已在 `package.json`（`magpie.providers.astudio.risk`）声明封号风险，magpie 会在添加与首次登录前提示；请仅使用可承受封禁风险的账号。
+
 ## 与 Providers Hub 的 `hub-astudio` 的区别
 
 AStudio 在 registry 里有两个入口，都保留（[#614](https://github.com/magpie-community/plugins/issues/614)）：
