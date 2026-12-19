@@ -328,6 +328,10 @@ The usage card shows:
   isn't held as used up; with no credits left it is.
 
 These are read the way MiniMax Code reads them, with its signed account API.
+A read with no error says the sign-in works (`signIn: "renewed"`), so a
+"sign in again" mark magpie set before, from a request's 401 or a refresh
+that failed, goes (0.2.24; before, the account stayed signed out in magpie
+while its credits read fine). A read with an error leaves the mark as it is.
 
 ## Reset cards
 

@@ -1671,7 +1671,16 @@ function makePlugin(site) {
               ...(resets && magpie?.cardActions ? { actions: [RESET_ACTION] } : {}),
               ...(error ? { error } : {}),
               user: who.email || who.name || who.realUserID,
-              signIn: did ? "renewed" : "kept",
+              // MiniMax's account API took this sign-in just now (membership
+              // read the workspace with it; a 401/403 or 1000048 throws), so
+              // a read with no error says "renewed": it takes off a lapse
+              // magpie marked before (a request's 401, a refresh that
+              // failed), as agy-cli (plugins#2309) and agy-tui (0.1.96) do.
+              // "kept" left the account signed out in magpie while its
+              // credits read fine. A read with an error, or a plan neither
+              // endpoint knows (the international site's 404s, #666), proves
+              // nothing more and still says "kept" unless it renewed.
+              signIn: did || (!error && !m.unknown) ? "renewed" : "kept",
             }
           } catch (e) {
             return { error: e?.message ?? String(e), signIn: "kept" }

@@ -146,7 +146,7 @@ test("a free account shows its credits", async () => {
   account(f)
   const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
   const u = await hooks.auth.usage(async () => auth)
-  expect(u).toEqual({ plan: "Free", balance: "1200 credits", windows: [], user: "a@example.com", signIn: "kept" })
+  expect(u).toEqual({ plan: "Free", balance: "1200 credits", windows: [], user: "a@example.com", signIn: "renewed" })
   // its own workspace's membership was asked for, signed, with its user id
   const m = f.seen.find((r) => r.path === "/matrix/api/v1/commerce/get_membership_info")
   expect(m.json).toEqual({ workspace_id: 7 })
@@ -169,6 +169,32 @@ test("an M Plan shows its tier, its end and its windows", async () => {
   const q = f.seen.find((r) => r.path === "/v1/api/openplatform/coding_plan/remains")
   expect(q.headers.get("x-group-id")).toBe("grp-7")
   expect(q.headers.get("authorization")).toBe("Bearer tok")
+})
+
+// A clean read is this sign-in working now, so it says "renewed" and takes
+// off a lapse magpie marked before (a request's 401, a refresh that
+// failed), as agy-cli (plugins#2309) and agy-tui (0.1.96) do. It said
+// "kept" unless it had just refreshed, which leaves magpie's mark as it
+// is: the account stayed signed out while its credits read fine.
+test("a clean read with an unexpired token says renewed, so magpie's signed-out mark goes; a failed one keeps it", async () => {
+  f = fakeMiniMax()
+  account(f, { plan: true })
+  const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => auth)
+  expect(u.error).toBeUndefined()
+  expect(u.windows.length).toBeGreaterThan(0)
+  expect(f.seen.some((r) => r.path === "/oauth2/token")).toBe(false) // nothing renewed
+  expect(u.signIn).toBe("renewed")
+  // the plan's windows failing: the read isn't clean, the mark stays
+  f.route("GET /v1/api/openplatform/coding_plan/remains", () => json({ error: "busy" }, 503))
+  const partial = await hooks.auth.usage(async () => auth)
+  expect(partial.error).toBeDefined()
+  expect(partial.signIn).toBe("kept")
+  // the account API refusing: kept, as before
+  f.route("GET /v1/api/user/info", () => json({ statusInfo: { code: 1000048, message: "login expired" } }))
+  f.route("POST /matrix/api/v1/user/get_user_extra_info", () => json({ error: "no" }, 401))
+  const refused = await hooks.auth.usage(async () => ({ ...auth, realUserID: undefined }))
+  expect(refused.signIn).toBe("kept")
 })
 
 test("the account refused says so, the sign-in kept", async () => {
