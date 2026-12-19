@@ -1,4 +1,3 @@
-import { setTimeout as sleep } from "node:timers/promises"
 import { request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
 
@@ -24,6 +23,20 @@ function abortReason(signal) {
   const error = new Error(typeof reason === "string" ? reason : "This operation was aborted")
   error.name = reason?.name || "AbortError"
   return error
+}
+
+// The pause between retries. It waits on the global setTimeout, not
+// node:timers/promises': a test's fake clock drives the global one on every
+// Bun, and Bun 1.5.0's no longer drives timers/promises (every retry test
+// waited on a real 3s pause and failed). An abort rejects with the
+// caller's reason, as this file's other waits do.
+function pauseFor(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(abortReason(signal))
+    const onAbort = () => { clearTimeout(timer); reject(abortReason(signal)) }
+    const timer = setTimeout(() => { signal?.removeEventListener("abort", onAbort); resolve() }, ms)
+    signal?.addEventListener("abort", onAbort, { once: true })
+  })
 }
 
 function nodeRequestFetch(input, init = {}) {
@@ -365,7 +378,7 @@ export class Session {
       if (failure && failure.code !== "gemini_first_output_timeout") {
         const pause = 3_000 * 2 ** (attempt - 1)
         if (deadline - performance.now() < pause + 1_000) break
-        await sleep(pause, undefined, { signal })
+        await pauseFor(pause, signal)
       }
       const delay = Math.min(90_000, deadline - performance.now())
       if (failure && delay < 1_000) break
