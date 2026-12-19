@@ -6,7 +6,6 @@ const MAX_UPLOAD = 50 * 1024 * 1024
 const MAX_VIDEO_ITEM = 8_000_000
 const MAX_VIDEO_TOTAL = 16_000_000
 const REFERENCE_VIDEO_MODEL = "doubao-seedance-2-6-261215"
-const isIP = (value) => netModule?.isIP?.(value) ?? 0
 const MAX_IMAGES = 5
 const IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/webp"])
 const ROLES = new Set(["first_frame", "last_frame", "reference"])
