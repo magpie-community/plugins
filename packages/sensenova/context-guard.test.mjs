@@ -808,7 +808,7 @@ test("wire responses: input string/items and instructions are counted", () => {
   expect(estimateNeed({ model: "m", input: [items[3]] })).toEqual(bare);
 });
 
-// --- the estimate the setting chooses (context_guard_under_estimate) ---
+// --- built-in low estimate (the high one stays available for calibration) ---
 
 test("the default never judges before sending, even far over the window", async () => {
   let called = 0;

@@ -3,17 +3,17 @@
  * before it is sent: every response that is not a 400, and every 400 that is
  * not the vendor's generic text, is returned untouched (HTTP 200 included).
  *
- * One classification runs after the vendor's generic 400, with one of two
- * estimates chosen by the setting:
+ * One classification runs after the vendor's generic 400, using the
+ * deliberately low under-count estimate by default (the generous estimate
+ * remains available for calibration/tests):
  *
- * - Low (default): the deliberately low, under-count estimate. Character
- *   ratios are not a mathematical lower bound for arbitrary input, so a
- *   false positive remains possible; it re-labels only a 400 whose prompt
- *   already reaches the window by that estimate.
+ * - Low (built-in default): the deliberately low, under-count estimate.
+ *   Character ratios are not a mathematical lower bound for arbitrary input,
+ *   so a false positive remains possible; it re-labels only a 400 whose
+ *   prompt already reaches the window by that estimate.
  *
  * The #7668 reasoning rewrite is a separate pre-send wrapper
- * (`reasoningAliasFetch`), with its own switch (default on). It is independent
- * of this guard: turning the guard off does not turn the rewrite off.
+ * (`reasoningAliasFetch`), also built-in. It is independent of this guard.
  *
  * Ratios are from API measurements (tests and PR discussion):
  * English/code 4-5 bytes/token (count 6), CJK 1 token per 2 chars for short
@@ -389,14 +389,15 @@ export function reasoningAliasFetch(next) {
  * One classification, after the vendor's generic 400, with one of two
  * estimates:
  *
- * - Generous (`generousEstimate` true, opt-in): the deliberately generous,
- *   recall-oriented estimate. It is an empirical heuristic, not a tokenizer
- *   or a mathematical upper bound; a false positive may cause an extra
- *   compaction/retry upstream, but never blocks a request already served.
- * - Low (default): the deliberately low, under-count estimate. It is not a
- *   mathematical lower bound either, so a false positive remains possible;
- *   it re-labels only a 400 whose prompt already reaches the window by that
- *   estimate, which is the reviewer's requested default.
+ * - Generous (`generousEstimate` true, calibration/tests only): the
+ *   deliberately generous, recall-oriented estimate. It is an empirical
+ *   heuristic, not a tokenizer or a mathematical upper bound; a false positive
+ *   may cause an extra compaction/retry upstream, but never blocks a request
+ *   already served.
+ * - Low (built-in default): the deliberately low, under-count estimate. It is
+ *   not a mathematical lower bound either, so a false positive remains
+ *   possible; it re-labels only a 400 whose prompt already reaches the window
+ *   by that estimate.
  *
  * Nothing is judged before sending: a request the vendor serves is never
  * blocked locally. The #7668 reasoning rewrite is a separate wrapper

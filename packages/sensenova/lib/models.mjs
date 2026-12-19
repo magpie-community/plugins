@@ -8,9 +8,14 @@
  * 两者不一致时，**能力以文档为准、上限以接口为准**。原因很具体：
  *   - `/v1/models` 对 `deepseek-flash` 只写 text，但官网明确它支持图片和视频（视频仅 Chat）；
  *   - `/v1/models` 对 `kimi-k3` 只写 text，但官网说它有原生视觉能力；
- *   - `/v1/models` 还会多出 `deepseek-v4.1-flash` 这种实际 403 的杂项。
+ *   - `/v1/models` 还会多出不属于 Token Plan 的杂项 id（用 `businesses` 字段过滤；
+ *     官方说明见 docs 的 List Models 章节，字段只有 id/created/input_modalities/
+ *     output_modalities/context_length/max_output_length/businesses）。
  *
  * 所以内置清单不是“兜底占位”，而是目录的骨架；接口只用来覆盖上限/价格/描述。
+ * 推理与工具能力不在活接口的字段里（没有 `supported_features`，2026-12 五账号实测）：
+ * 走 capabilitiesFor()——内置清单里写明的以清单为准，未知的按聊天模型默认值
+ * （可推理、可工具、通用档位），新模型上线不用改代码也能用。
  */
 
 export const NPM = "@ai-sdk/openai-compatible";
@@ -29,11 +34,24 @@ const DEFAULT_OUTPUT = 65_536;
  */
 export const MEASURED_OUTPUT_LIMITS = {
   "deepseek-flash": { value: 393_216, measuredAt: "2026-10-29", evidence: "[1, 393216]" },
-  "deepseek-v4-flash": { value: 384_000, measuredAt: "2026-10-29", evidence: "[1, 384000]" },
 };
 
-/** 官网模型表里能走 Chat Completions 的模型。 */
+/** 官网模型表里能走 Chat Completions 的模型（2026-12 对照官方文档核对）。 */
 export const CHAT_MODELS = [
+  {
+    id: "sensenova-6.9-flash",
+    name: "SenseNova 6.9 Flash",
+    contextLength: 1_048_576,
+    maxCompletionTokens: 393_216,
+    inputModalities: ["text", "image"],
+    outputModalities: ["text"],
+    supportsTools: true,
+    reasoning: true,
+    // 官网参数表：原生 low/high/max，minimal→low、medium/xhigh→high，none 关思考。
+    efforts: ["none", "low", "high", "max"],
+    description:
+      "SenseNova 6.9 Flash is the latest high-performance multimodal agent model, built for real-world business applications and visual creation including 3D and video.",
+  },
   {
     id: "sensenova-6.8-flash-lite",
     name: "SenseNova 6.8 Flash Lite",
@@ -48,17 +66,18 @@ export const CHAT_MODELS = [
       "SenseNova 6.8 Flash-Lite is a lightweight multimodal agent model designed for real-world workflows, supporting text conversation and image input understanding.",
   },
   {
-    id: "deepseek-v4-flash",
-    name: "DeepSeek V4 Flash",
+    // 文档没有独立章节；上下文/输出取活接口返回值，能力按聊天模型默认值。
+    id: "sensenova-6.8-flash",
+    name: "SenseNova 6.8 Flash",
     contextLength: 1_048_576,
-    maxCompletionTokens: 384_000,
-    inputModalities: ["text"],
+    maxCompletionTokens: 131_072,
+    inputModalities: ["text", "image"],
     outputModalities: ["text"],
     supportsTools: true,
     reasoning: true,
     efforts: ["none", "low", "high", "max"],
     description:
-      "DeepSeek V4 Flash is a high-performance conversational model by DeepSeek, supporting thinking/non-thinking modes, 1M context window, and tool calling.",
+      "SenseNova 6.8 Flash is a high-performance multimodal model supporting text conversation, image input understanding, and tool calling.",
   },
   {
     id: "deepseek-flash",
@@ -75,50 +94,42 @@ export const CHAT_MODELS = [
       "DeepSeek V4.1 Flash is a high-performance conversational model by DeepSeek, supporting thinking/non-thinking modes, 1M context window, image/video input (video on Chat), and tool calling.",
   },
   {
-    id: "glm-5.2",
-    name: "GLM-5.2",
+    id: "glm-5.3",
+    name: "GLM-5.3",
     contextLength: 1_048_576,
     maxCompletionTokens: 131_072,
     inputModalities: ["text"],
     outputModalities: ["text"],
     supportsTools: true,
     reasoning: true,
-    efforts: ["none", "low", "high", "max"],
+    // 官网：始终开启思考，reasoning_effort 只能是 low/high/max，关思考会失败。
+    efforts: ["low", "high", "max"],
     description:
-      "GLM-5.2 is the flagship model for the era of long-horizon tasks, with a 1M context window and thinking/non-thinking modes.",
+      "GLM-5.3 is the flagship model for long-horizon tasks, with a 1M context window, always-on thinking, and tool calling.",
   },
   {
     id: "kimi-k3",
     name: "Kimi K3",
     contextLength: 1_048_576,
-    maxCompletionTokens: 65_536,
+    maxCompletionTokens: 131_072,
     // 官网：原生视觉能力；/v1/models 只写 text，以文档为准。
     inputModalities: ["text", "image"],
     outputModalities: ["text"],
     supportsTools: true,
     reasoning: true,
-    efforts: ["none", "low", "high", "max"],
+    // 官网参数表：可选 low/medium/high/max，没有 none 档。
+    efforts: ["low", "medium", "high", "max"],
     description:
       "Kimi K3 is a high-performance native multimodal agent model by Kimi, with visual understanding, a 1M context window, and tool calling.",
   },
 ];
 
-/** 图像生成模型：不进入 Chat 目录（magpie 的 chat provider 不服务 /v1/images/*）。 */
+/** 图像生成模型：不进入 Chat 目录（magpie 的 chat provider 不服务 /v1/images/*）。
+ * 上下文/输出上限取不到活接口值（u1.6-lite 那行没有这两个字段），只作兜底占位。 */
 export const IMAGE_MODELS = [
   {
-    id: "sensenova-u1.5-lite",
-    name: "SenseNova U1.5 Lite",
-    contextLength: 262_144,
-    maxCompletionTokens: 65_536,
-    inputModalities: ["text", "image"],
-    outputModalities: ["image"],
-    supportsTools: false,
-    reasoning: false,
-    efforts: [],
-  },
-  {
-    id: "sensenova-u1.5-fast",
-    name: "SenseNova U1.5 Fast",
+    id: "sensenova-u1.6-lite",
+    name: "SenseNova U1.6 Lite",
     contextLength: 262_144,
     maxCompletionTokens: 65_536,
     inputModalities: ["text", "image"],
@@ -135,6 +146,20 @@ export const STRAY_MODEL_IDS = ["deepseek-v4.1-flash"];
 /** 兜底清单（登录前 / 拉取失败时）。也叫“骨架清单”。 */
 export const FALLBACK_MODELS = [...CHAT_MODELS, ...IMAGE_MODELS];
 
+/**
+ * 未知聊天模型的默认推理档位：文档里各模型要么原生支持这一组，要么把
+ * minimal/medium/xhigh 映射进来，所以默认不带 medium 是最稳的交集。
+ */
+export const DEFAULT_EFFORTS = ["none", "low", "high", "max"];
+
+/** Responses 接口当前支持的模型（官方文档 Responses 章节的模型表，其余不列）。 */
+export const RESPONSES_MODEL_IDS = new Set([
+  "sensenova-6.9-flash",
+  "sensenova-6.8-flash-lite",
+  "deepseek-flash",
+  "kimi-k3",
+]);
+
 const positive = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : undefined);
 const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : undefined);
@@ -145,6 +170,39 @@ const OUTPUT_KINDS = ["text", "image", "audio", "video", "pdf"];
 
 const known = (id) => CHAT_MODELS.find((m) => m.id === id);
 const imageModel = (id) => IMAGE_MODELS.find((m) => m.id === id);
+
+/**
+ * 一个模型实际具备的能力：推理、工具、推理档位、文档写明的输入模态。
+ *
+ * 活接口不返回能力字段（2026-12 五账号实测 `/v1/models` 只有
+ * id/created/input_modalities/output_modalities/context_length/
+ * max_output_length/businesses）。所以内置清单写明的以清单为准；清单里
+ * 没有的新模型：接口若给了 supported_features 就用它，否则按聊天模型
+ * 默认值（可推理、可工具、DEFAULT_EFFORTS）——新模型上线不用改代码，
+ * 最坏情况是选了不存在的档位时被厂商 400，而不是整张清单没档位。
+ */
+export function capabilitiesFor(id, features = []) {
+  const c = known(id) ?? imageModel(id);
+  if (c) {
+    return {
+      reasoning: c.reasoning === true,
+      tools: c.supportsTools === true,
+      efforts: [...(c.efforts ?? [])],
+      inputModalities: [...(c.inputModalities ?? [])],
+    };
+  }
+  const feats = Array.isArray(features) ? features : [];
+  if (feats.length) {
+    const reasoning = feats.includes("reasoning");
+    return {
+      reasoning,
+      tools: feats.includes("tools"),
+      efforts: reasoning ? [...DEFAULT_EFFORTS] : [],
+      inputModalities: [],
+    };
+  }
+  return { reasoning: true, tools: true, efforts: [...DEFAULT_EFFORTS], inputModalities: [] };
+}
 
 /** 归一化一条模型记录（兼容 snake_case / camelCase 两种拼写）。 */
 export function normalizeModel(raw) {
@@ -162,22 +220,19 @@ export function normalizeModel(raw) {
   const inputModalities = unique([...(curated?.inputModalities ?? image?.inputModalities ?? []), ...(liveInput ?? [])]);
   const outputModalities = unique([...(curated?.outputModalities ?? image?.outputModalities ?? []), ...(liveOutput ?? [])]);
 
+  const caps = capabilitiesFor(id, features);
   const supportsTools =
     bool(raw.supports_tools) ??
     bool(raw.supportsTool) ??
     bool(raw.tool_call) ??
-    (features.includes("tools") ? true : undefined) ??
-    curated?.supportsTools ??
-    false;
+    caps.tools;
 
   const reasoning =
     bool(raw.reasoning) ??
     bool(raw.supports_reasoning) ??
-    (features.includes("reasoning") ? true : undefined) ??
-    curated?.reasoning ??
-    false;
+    caps.reasoning;
 
-  const efforts = reasoning ? (curated?.efforts ?? ["none", "low", "high", "max"]) : [];
+  const efforts = reasoning ? (caps.efforts.length ? caps.efforts : DEFAULT_EFFORTS) : [];
 
   const created = positive(raw.created);
   // created 是 unix 秒；毫秒级时间戳或超大值会算出离谱年份甚至 Invalid Date，
@@ -211,6 +266,7 @@ export function normalizeModel(raw) {
     supportsTools,
     reasoning,
     efforts,
+    businesses: list(raw.businesses) ?? [],
     description: text(raw.description) ?? curated?.description ?? "",
     released,
   };
@@ -237,10 +293,17 @@ export function extractModels(payload) {
     .filter(Boolean);
 }
 
+/** 活接口带 businesses 的行：只列 Token Plan 提供的（没带该字段的老行不拦）。 */
+function servesTokenPlan(m) {
+  const b = Array.isArray(m?.businesses) ? m.businesses : [];
+  return !b.length || b.includes("tokenplan");
+}
+
 /** 只保留能走 Chat Completions 的模型：有文本输出、不是图像模型、不是杂项 id。 */
 export function isChatModel(m) {
   if (!m || typeof m !== "object") return false;
   if (STRAY_MODEL_IDS.includes(m.id)) return false;
+  if (!servesTokenPlan(m)) return false;
   const outputs = m.outputModalities ?? ["text"];
   return outputs.includes("text");
 }
@@ -260,10 +323,13 @@ export function isImageModel(m) {
  * provider.models / config 的目录：聊天 +（宿主支持时）图像，杂项 id 仍过滤。
  * OpenCode 的 provider 不列 image-only 模型（上游惯例），magpie 的 Drawers 需要它们。
  */
-export function catalogModels(models, { images = true } = {}) {
-  return (models ?? []).filter(
-    (m) => !STRAY_MODEL_IDS.includes(m?.id) && (isChatModel(m) || (images && isImageModel(m))),
-  );
+export function catalogModels(models, { images = true, protocol } = {}) {
+  return (models ?? []).filter((m) => {
+    if (!m || STRAY_MODEL_IDS.includes(m.id) || !servesTokenPlan(m)) return false;
+    // Responses 只支持官方文档列出的那几个模型；Anthropic 与 Chat 同表（视频已按协议裁掉）。
+    if (protocol === "responses" && !RESPONSES_MODEL_IDS.has(m.id)) return false;
+    return isChatModel(m) || (images && isImageModel(m));
+  });
 }
 
 /**
@@ -302,6 +368,16 @@ export function createCatalog({ baseURL = DEFAULT_BASE_URL, timeoutMs = 15_000, 
     baseURL: root,
     /** 最近一次任意账号成功列表（没有则 null）；只用于登录前的 config 播种。 */
     peek: () => lastCached,
+    /** 丢掉全部缓存（模型下线 404 后调用）：下次列模型重新拉活接口，不再挂着已下线的 id。 */
+    invalidate() {
+      for (const b of buckets.values()) {
+        b.cached = null;
+        b.fetchedAt = 0;
+        b.emptyAt = 0;
+        delete b.raw;
+      }
+      lastCached = null;
+    },
     async raw(apiKey) {
       await this.load(apiKey);
       const b = bucketFor(apiKey);
@@ -371,24 +447,22 @@ function modalityFlags(modalities) {
 }
 
 /**
- * 官方文档逐个模型写明的 reasoning effort 取值（muran_91096 在 Discord 上贴的
- * SenseNova 文档，2026-11-10）。表里的模型就给文档写的这些档；不在表里的仍是
- * 刻意收窄的通用三档 none/low/high——多给一档会在任务中途冒出 400。
+ * 官方文档逐个模型写明的 reasoning_effort 取值（platform.sensenova.cn/docs
+ * 各模型章节的参数表，2026-12 核对），与内置清单同源导出，避免两处手抄
+ * 漂移：清单里每个模型的 efforts 就是文档写明的档位。
  */
-export const DOC_EFFORTS = {
-  "glm-5.3": ["low", "high", "max"],
-  "deepseek-flash": ["none", "low", "high", "max"],
-  "deepseek-v4-flash": ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
-  "kimi-k3": ["low", "medium", "high", "max"],
-};
+export const DOC_EFFORTS = Object.fromEntries(
+  CHAT_MODELS.filter((m) => m.efforts?.length).map((m) => [m.id, [...m.efforts]]),
+);
 
-const COMMON_EFFORTS = ["none", "low", "high"];
-
-/** 一个模型能给的档位：文档写明的，否则是它声明的档里属于通用三档的。 */
+/** 一个模型能给的档位：行上带的（如内置清单/normalizeModel 的结果）优先，
+ * 其次文档表，再次内置清单，最后通用默认值。 */
 function effortsOf(m) {
+  if (Array.isArray(m.efforts) && m.efforts.length) return m.efforts;
   if (DOC_EFFORTS[m.id]) return DOC_EFFORTS[m.id];
-  const efforts = Array.isArray(m.efforts) && m.efforts.length ? m.efforts : COMMON_EFFORTS;
-  return efforts.filter((x) => COMMON_EFFORTS.includes(x));
+  const c = known(m.id);
+  if (c?.efforts?.length) return c.efforts;
+  return DEFAULT_EFFORTS;
 }
 
 /**
@@ -478,16 +552,26 @@ export function fellBack(map) {
 
 /**
  * A catalogue row as the provider lists it (the shape api.test.mjs reads).
- * The reasoning tiers are the catalogue's own supported_features gate: a model
- * that stops reasoning stops offering tiers. A model whose tiers SenseNova's
- * docs list (DOC_EFFORTS) gets those; any other the deliberately narrow common
- * three (none/low/high): a wrong tier is answered with a 400 mid-task.
+ * Capabilities come from capabilitiesFor(): the curated table for models it
+ * knows (the live catalogue carries no capability fields), a row's own
+ * supported_features when present, else the chat-model defaults. An explicit
+ * `reasoning` / `supportsTools` on the row still wins over all of that.
  */
 export function modelOf(row) {
   const r = row ?? {};
   const features = Array.isArray(r.supported_features) ? r.supported_features : [];
-  const reasoning = r.reasoning !== undefined ? r.reasoning === true : features.includes("reasoning");
-  const image = Array.isArray(r.input_modalities) ? r.input_modalities.includes("image") : false;
+  const caps = capabilitiesFor(r.id, features);
+  const reasoning = r.reasoning !== undefined ? r.reasoning === true : caps.reasoning;
+  const tools = r.supportsTools !== undefined ? r.supportsTools === true : caps.tools;
+  const image = Array.isArray(r.input_modalities)
+    ? r.input_modalities.includes("image") || caps.inputModalities.includes("image")
+    : caps.inputModalities.includes("image");
+  // Video input is Chat-Completions only (docs per-model limits); the caller
+  // passes video:false for the other wires, which then list no video.
+  const video =
+    r.video !== false &&
+    ((Array.isArray(r.input_modalities) && r.input_modalities.includes("video")) ||
+      caps.inputModalities.includes("video"));
   // What it gives, as the catalogue row says: sensenova-u1.6-lite's is
   // ["image"], and a record that said text listed a drawing model as a chat
   // model (plugins#2595). A row that says nothing gives text, as before.
@@ -499,19 +583,22 @@ export function modelOf(row) {
     name: r.name || r.id,
     limit: { context: r.context ?? 0, output: r.output ?? 0 },
     reasoning,
-    tool_call: draws ? false : features.includes("tools"),
-    modalities: { input: image ? ["text", "image"] : ["text"], output: outputs },
+    tool_call: draws ? false : tools,
+    modalities: {
+      input: ["text", ...(image ? ["image"] : []), ...(video ? ["video"] : [])],
+      output: outputs,
+    },
     capabilities: {
       reasoning,
       // a drawing model is asked at the images API, which takes no tools
-      toolcall: !draws,
-      attachment: image,
-      input: { text: true, image },
+      toolcall: draws ? false : tools,
+      attachment: image || video,
+      input: { text: true, image, ...(video ? { video: true } : {}) },
       // each kind said, text's yes or no always: {text: true} for a chat
       // model as before, {text: false, image: true} for a drawing one
       output: { text: !draws, ...Object.fromEntries(outputs.filter((k) => k !== "text").map((k) => [k, true])) },
     },
-    ...(reasoning ? { variants: variantsOf({ id: r.id, reasoning: true }) } : {}),
+    ...(reasoning ? { variants: variantsOf({ id: r.id, reasoning: true, efforts: r.efforts ?? caps.efforts }) } : {}),
   };
   return out;
 }
