@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-gemini-acp-auth",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Google AI Ultra (OpenCode) provider plugin for Magpie and OpenCode bridging local OpenCode CLI over ACP (opencode acp)",
   "type": "module",
   "main": "./opencode.mjs",
@@ -18,8 +18,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/anthropic.test.mjs test/accounts.test.mjs test/opencode-cli.test.mjs test/opencode2.test.mjs test/mcp-server.test.mjs test/mcp-http.test.mjs test/acp-session.test.mjs test/bridge-mock.test.mjs test/tool-schema.test.mjs test/media.test.mjs test/history.test.mjs test/session-ledger.test.mjs",
-    "test:unit": "node --test test/anthropic.test.mjs test/accounts.test.mjs test/opencode-cli.test.mjs test/opencode2.test.mjs test/mcp-http.test.mjs test/tool-schema.test.mjs test/media.test.mjs test/history.test.mjs test/session-ledger.test.mjs",
+    "test": "node --test test/install.test.mjs test/anthropic.test.mjs test/accounts.test.mjs test/opencode-cli.test.mjs test/opencode2.test.mjs test/mcp-server.test.mjs test/mcp-http.test.mjs test/acp-session.test.mjs test/bridge-mock.test.mjs test/tool-schema.test.mjs test/media.test.mjs test/history.test.mjs test/session-ledger.test.mjs",
+    "test:unit": "node --test test/install.test.mjs test/anthropic.test.mjs test/accounts.test.mjs test/opencode-cli.test.mjs test/opencode2.test.mjs test/mcp-http.test.mjs test/tool-schema.test.mjs test/media.test.mjs test/history.test.mjs test/session-ledger.test.mjs",
     "test:integration": "node --test test/mcp-server.test.mjs test/acp-session.test.mjs test/bridge-mock.test.mjs",
     "test:coverage": "node --test --experimental-test-coverage test/anthropic.test.mjs test/accounts.test.mjs test/opencode-cli.test.mjs test/opencode2.test.mjs test/mcp-server.test.mjs test/mcp-http.test.mjs test/acp-session.test.mjs test/bridge-mock.test.mjs test/tool-schema.test.mjs test/media.test.mjs test/history.test.mjs test/session-ledger.test.mjs",
     "test:stress": "node test/stress.mjs",

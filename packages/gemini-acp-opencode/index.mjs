@@ -69,6 +69,26 @@ import {
   warmWinSystemProxy,
   writeCachedCatalog,
 } from "./lib/opencode-cli.mjs"
+import { installOpencode, OPENCODE_MANUAL } from "./lib/install.mjs"
+
+// opencodeOrInstall is the opencode to run. On a machine with none (magpie
+// in Docker, tmr11235 on X) it installs OpenCode first, into the plugin's
+// own folder (lib/install.mjs), as magpie's sign-in does through auth.cli:
+// a sign-in from OpenCode or an older magpie, an import, and an account
+// synced or imported to such a machine get it too. Calls that meet none at
+// once share one install. { cliPath: null, why } when it couldn't.
+export async function opencodeOrInstall({ signal } = {}) {
+  const found = findOpencodeCli()
+  if (found) return { cliPath: found, why: "" }
+  try {
+    await installOpencode({ signal })
+  } catch (error) {
+    return { cliPath: null, why: `opencode CLI not found on this machine, and installing it failed (${error?.message || error}). Install OpenCode yourself: ${OPENCODE_MANUAL}` }
+  }
+  invalidateOpencodeCliCache()
+  const cliPath = findOpencodeCli()
+  return { cliPath, why: cliPath ? "" : `OpenCode was installed, but the plugin can't find it. Install OpenCode yourself: ${OPENCODE_MANUAL}` }
+}
 
 export const PROVIDER_ID = "google-ai-plan"
 export const PROVIDER_NAME = "Google AI Ultra (OpenCode)"
@@ -900,11 +920,11 @@ async function importExportedAccounts(texts, { signal } = {}) {
       error: "No Google AI plan credentials found. Run `opencode auth export google-ai-plan` to export valid JSON.",
     }
   }
-  const cliPath = findOpencodeCli()
+  const { cliPath, why: noCli } = await opencodeOrInstall({ signal })
   if (!cliPath) {
     return {
       type: "failed",
-      error: "opencode CLI not found. Install OpenCode first.",
+      error: noCli,
     }
   }
 
@@ -1104,9 +1124,20 @@ export async function OpencodeAcpBridgePlugin() {
       importFrom: IMPORT_FROM_EN,
       importFroms: IMPORT_FROM_LOCALES,
       import: (texts, opts = {}) => importExportedAccounts(texts, { signal: opts?.signal }),
+      // Magpie's hook for the CLI a plugin runs through (OpenCode ignores
+      // it): a sign-in on a machine without opencode (magpie in Docker,
+      // tmr11235 on X) installs it first, into the plugin's own folder
+      // (lib/install.mjs), and the sign-in shows it installing.
       cli: {
-        name: "opencode",
+        name: "OpenCode",
+        manual: OPENCODE_MANUAL,
         installed: () => !!findOpencodeCli(),
+        install: async ({ signal, progress } = {}) => {
+          if (findOpencodeCli()) return
+          await installOpencode({ signal, progress })
+          invalidateOpencodeCliCache()
+          if (!findOpencodeCli()) throw new Error("OpenCode was installed, but the plugin can't find it")
+        },
       },
       methods: [
         {
@@ -1123,9 +1154,9 @@ export async function OpencodeAcpBridgePlugin() {
               return failAutoLogin("Sign-in cancelled.")
             }
 
-            const cliPath = findOpencodeCli()
+            const { cliPath, why } = await opencodeOrInstall({ signal })
             if (!cliPath) {
-              return failAutoLogin("opencode CLI not found. Install OpenCode first.")
+              return failAutoLogin(why)
             }
             return inAccount(null, async () => {
               invalidateDefaultAuthCache()
@@ -1249,9 +1280,9 @@ export async function OpencodeAcpBridgePlugin() {
             ja: "ブラウザで別の Google AI プランアカウントを追加",
           },
           authorize: async (_inputs, opts = {}) => {
-            const cliPath = findOpencodeCli()
+            const { cliPath, why } = await opencodeOrInstall({ signal: opts?.signal })
             if (!cliPath) {
-              return failAutoLogin("opencode CLI not found. Install OpenCode first.")
+              return failAutoLogin(why)
             }
             return startBrowserOAuthFlow(cliPath, {
               isolate: true,
@@ -1290,9 +1321,9 @@ export async function OpencodeAcpBridgePlugin() {
               }
             }
 
-            const cliPath = findOpencodeCli()
+            const { cliPath, why } = await opencodeOrInstall({ signal: init?.signal })
             if (!cliPath) {
-              return jsonError(503, "opencode CLI not found on this machine", "cli_not_found")
+              return jsonError(503, why, "cli_not_found")
             }
             const resolved = await resolveEffectiveAccount(cliPath, savedAccount, { allowStale: true })
             if (!resolved.ok) {
@@ -1700,7 +1731,7 @@ export async function OpencodeAcpBridgePlugin() {
         if (!cliPath || catalog.isFallback) {
           out[Symbol.for("magpie.fellBack")] = true
           out[Symbol.for("magpie.fellBackWhy")] = !cliPath
-            ? "opencode CLI not found on PATH"
+            ? "opencode CLI not found on this machine; the next sign-in or request installs it"
             : (state.lastCatalogError || "discovering Google AI plan models from opencode acp")
         }
         for (const model of catalog.models) {

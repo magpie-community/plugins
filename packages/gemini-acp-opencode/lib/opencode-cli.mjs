@@ -1,4 +1,5 @@
 import { forgetMadeSession, recordMadeSession, winCmdSpawnSpec } from "./session-ledger.mjs"
+import { ownOpencodePath } from "./install.mjs"
 import { workDirNote } from "./history.mjs"
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
@@ -165,6 +166,8 @@ function cliCacheKey() {
     process.env.PATH || process.env.Path || "",
     process.env.LOCALAPPDATA || "",
     process.env.APPDATA || "",
+    process.env.XDG_DATA_HOME || "",
+    os.homedir(),
   ].join("\0")
 }
 
@@ -274,6 +277,9 @@ export function findOpencodeCli() {
       path.join(localAppData, "pnpm", "opencode.cmd"),
       path.join(appData, "npm", "opencode.cmd"),
       path.join(localAppData, "Programs", "opencode", "opencode.exe"),
+      // the copy the plugin installed itself (install.mjs), last: an
+      // opencode the user installed wins
+      ownOpencodePath(),
     )
   } else {
     try {
@@ -294,6 +300,8 @@ export function findOpencodeCli() {
       path.join(home, ".local", "share", "pnpm", "opencode"),
       "/usr/local/bin/opencode",
       "/opt/homebrew/bin/opencode",
+      // the copy the plugin installed itself (install.mjs), last
+      ownOpencodePath(),
     )
   }
 
