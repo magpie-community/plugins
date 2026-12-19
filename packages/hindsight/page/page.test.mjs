@@ -97,7 +97,10 @@ test("workbench response has scoped CSP, a nonce and no unresolved assets", asyn
   assert.doesNotMatch(csp, /unsafe-inline/);
   const html = await response.text();
   assert.doesNotMatch(html, /%%/);
-  for (const id of ["bank-state", "agent-rows", "activity-totals", "check-draft", "mode-help", "save", "web-toggle", "web-open", "update", "confirm-update"]) assert.ok(html.includes('id="' + id + '"'));
+  for (const id of ["bank-state", "agent-rows", "unsupported-rows", "activity-totals", "check-draft", "mode-help", "save", "web-toggle", "web-open", "update", "confirm-update", "local-maint-cmd", "local-copy-status", "dialog-maint-box", "dialog-maint-cmd", "dialog-copy-maint", "dialog-copy-status", "mem-tag", "mem-filter-chips", "memory-dialog", "refresh-activity", "event-summary"]) {
+    assert.ok(html.includes('id="' + id + '"'), "missing id " + id);
+  }
+  assert.doesNotMatch(html, /window\.prompt\s*\(/);
   assert.doesNotThrow(() => new Script(html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1]));
 });
 
@@ -304,4 +307,102 @@ test("service startup binds loopback and can recover from an unavailable port", 
   assert.equal(typeof run.close, "function");
   run.close();
   assert.equal(stopCalls, 1);
+});
+
+test("workbench UI removes window.prompt, uses multi-tier copy fallback, inline command boxes and modal CSS", async () => {
+  const html = await load("workbench.html");
+  const css = await load("style.css");
+  const js = await load("workbench.js");
+  assert.doesNotMatch(js, /window\.prompt/);
+  assert.match(js, /navigator\?\.clipboard\?\.writeText/);
+  assert.match(js, /document\.execCommand\?\.\("copy"\)/);
+  assert.match(js, /serverCopyAction:\s*"copy-maintenance"/);
+  assert.match(js, /自动复制受限，已选中命令，请按 Ctrl\+C 复制。/);
+  assert.match(js, /已复制 ✓/);
+  assert.match(js, /beforeunload/);
+  assert.match(html, /<textarea id="local-maint-cmd" class="command-text" readonly rows="1"/);
+  assert.match(html, /<textarea id="dialog-maint-cmd" class="command-text" readonly rows="1"/);
+  assert.match(css, /min-height:\s*40px/);
+  assert.match(js, /已是最新则不会停止服务/);
+  assert.match(css, /width:\s*min\(560px,\s*calc\(100vw - 24px\)\)/);
+  assert.match(css, /max-height:\s*calc\(100dvh - 32px\)/);
+  assert.match(css, /overflow-y:\s*auto/);
+  assert.match(css, /dialog\[open\]\s*\{\s*display:\s*grid;\s*gap:\s*12px;/);
+  assert.match(css, /justify-content:\s*flex-end/);
+});
+
+test("workbench copyText falls back to server copy-maintenance and manual Ctrl+C warning without failing", async () => {
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const localCalls = [];
+  const workbench = createService({
+    manage: async input => {
+      localCalls.push(input);
+      if (input.action === "copy-maintenance") return { copied: true };
+      return {
+        online: false, connected: false, managed: false, localApi: true,
+        apiVersion: "1.3.3", apiLocked: true, apiBroken: [],
+        maintenanceCommand: "& 'E:\\nodejs\\node.exe' 'F:\\magpie-hindsight\\page\\local.mjs' maintain",
+        latest: { api: "1.3.3", web: "1.3.3" }
+      };
+    },
+    fetcher: async url => backend(url),
+    readInventory: async () => ({ agents: [], native: {}, checkedAt: 1, nativeLogs: false }),
+    stats: { summary: async () => ({ rows: [], recent: [], updatedAt: Date.now() }), poll: async () => {} }
+  });
+  const handle = (path, args = {}) => workbench.handle(new Request(base + path, {
+    ...args, headers: { host: "127.0.0.1:" + fixturePort, ...args.headers }
+  }), { port: fixturePort });
+  const html = await (await handle("/workbench?panel=memories")).text();
+  const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1];
+  const token = html.match(/name="hindsight-token" content="([a-f0-9]+)"/)[1];
+  const elements = new Map();
+  function element(tag) {
+    return {
+      tag, dataset: {}, style: {}, children: [], events: {}, value: "", textContent: "",
+      append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; },
+      querySelectorAll() { return []; },
+      add(child) { this.append(child); },
+      focus() {}, select() {}, setSelectionRange() {}, remove() {},
+      setAttribute() {}, removeAttribute() {}, showModal() { this.open = true; }, close() { this.open = false; },
+      addEventListener(name, callback) { this.events[name] = callback; }
+    };
+  }
+  const field = id => {
+    if (!elements.has(id)) {
+      const el = element(id);
+      Object.defineProperty(el, "valueAsNumber", { get() { return Number(el.value); } });
+      elements.set(id, el);
+    }
+    return elements.get(id);
+  };
+  field("filter-policy").value = "all";
+  field("mem-mode").value = "list";
+  const window = element("window");
+  new Script(script).runInNewContext({
+    window, parent: window, URL, URLSearchParams, AbortSignal, structuredClone,
+    navigator: { clipboard: { writeText: async () => { throw Error("blocked"); } } },
+    setTimeout() {}, clearTimeout() {}, setInterval() {},
+    Option: class { constructor(label, value) { Object.assign(this, { label, value }); } },
+    document: {
+      body: element("body"), execCommand: () => false,
+      getElementById: field, createElement: element, querySelectorAll: () => [],
+      querySelector: () => ({ content: token })
+    },
+    location: { href: base + "/workbench?panel=memories", search: "?panel=memories", replace() {} },
+    fetch: async (url, init) => handle(url.pathname + url.search, init)
+  });
+  await tick();
+  assert.equal(field("local-maint-box").hidden, true);
+  assert.equal(field("local-maint-cmd").value, "");
+  await field("update").events.click();
+  await tick();
+  assert.match(field("update-warning").textContent, /已是最新则不会停止服务/);
+  assert.equal(field("dialog-maint-box").hidden, false);
+  assert.equal(field("dialog-maint-cmd").value, "& 'E:\\nodejs\\node.exe' 'F:\\magpie-hindsight\\page\\local.mjs' maintain");
+  await field("dialog-copy-maint").events.click();
+  await tick();
+  assert.ok(localCalls.some(c => c.action === "copy-maintenance"));
+  assert.equal(field("dialog-copy-maint").textContent, "已复制 ✓");
+  assert.equal(field("dialog-copy-status").dataset.tone, "good");
 });

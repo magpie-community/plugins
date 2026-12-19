@@ -18,9 +18,15 @@ Use an existing Hindsight bank. The default is `hermes` on `http://127.0.0.1:888
 
 ### Local Web controls on Windows
 
-The workbench (3482) and Hindsight API (8888) stay available when you stop the Web console. **Start Web** prefers 9999 and falls back to 19999 if Windows reserves the port or another app uses it. **Open Web** opens the live dashboard. Only the console started by this plugin can be stopped here.
+The workbench (3482) and Hindsight API (8888) stay available when you stop the Web console. **Start Web** prefers 9999 and falls back to 19999 if Windows reserves the port or another app uses it. On Windows machines whose TCP dynamic port range was lowered to include 9999 (for example `1024–15000`), WinNAT/Hyper-V can reserve `9925–10024`; reset both IPv4 and IPv6 dynamic ranges to `49152–65535` (`netsh int ipv4 set dynamicport tcp start=49152 num=16384`, same for `ipv6`, then restart `winnat`) in an Administrator shell to reclaim 9999 persistently while keeping the 19999 fallback. **Open Web** opens the live dashboard. Only the console started by this plugin can be stopped here.
 
 Local controls require Node.js with npm. The plugin reuses the installed control plane or an npx cache and can install it under `%LOCALAPPDATA%\Magpie\hindsight-runtime`. The update button looks for the API virtual environment next to the `Hindsight_Server` task's `start-hidden.vbs`, or in `HINDSIGHT_SERVER_DIR\.venv`. After confirmation it checks PyPI, permits new pure Python dependencies, refuses replacement of unrelated packages, and installs the Web package from npm. Restart each service separately to activate new versions.
+
+When `hindsight-api.exe` is locked by a running local API service (or an interrupted update left `~indsight*` directories), the workbench displays a compact single-line PowerShell command box with inline copy feedback. Copying falls back cleanly from the browser Clipboard API to `execCommand("copy")`, then to a loopback server-side copy of only the server-computed command (or selects the text for `Ctrl+C`). The one-line `maintain` command (`& '<node.exe>' '<local.mjs>' maintain`, with `--port <n>` only for non-`8888` local ports) prints human-readable progress and a summary box without raw JSON, checks whether the API is already up to date before stopping anything, handles scheduled-task state and `/version` + `/health` readiness checks, and restores `Hindsight_Server` in `finally`.
+
+### Memory Explorer (read-only)
+
+The **Memories** tab provides read-only browsing over any configured or discovered bank: live stats, keyword list with fact-type and tag filters, document-to-memory drill-down, semantic recall preview with relevance score breakdown, tag autocomplete (`tags` mode), full-text inspection dialogs, and one-click copy. No write, edit, or delete operations are exposed.
 
 ### Choose what happens for each agent
 
@@ -36,7 +42,7 @@ Gateway agents inherit the default shared bank unless you select an existing ban
 
 The workbench combines Magpie usage and the local applied-agent list, known local configuration directories, agents observed by the hook, saved choices, and manually added IDs. Native detection reads supported integration wiring for Hermes, DSH, Claude Code, Codex, OpenCode and Pi. Per-project, per-profile, custom, or unrecognized installations can remain unverified. Native tool and retrieval counts are bounded samples of locally available Hindsight Coding Agents logs. Gateway counts come from the hook. Bank totals are shared-bank totals.
 
-On Windows, detection checks Hermes Desktop's data directory and recognizes custom Hindsight prompt hooks registered by Codex. If Hermes CLI and Desktop disagree, the affected action waits for a choice. A DSH dependency by itself is shown as installed with activation unverified. The workbench keeps the current page open during service restarts after saving. Activity distinguishes gateway requests with no recall attempt from completed recalls that returned no results.
+On Windows, detection checks Hermes Desktop's data directory and recognizes custom Hindsight prompt hooks registered by Codex. If Hermes CLI and Desktop disagree, the affected action waits for a choice. A DSH dependency by itself is shown as installed with activation unverified. Agents without native detection adapters and with no activity or saved override are folded into a collapsed **unsupported** group below the main table (expandable at any time, or searchable/filterable directly). The workbench keeps the current page open during service restarts after saving. Activity distinguishes gateway requests with no recall attempt from completed recalls that returned no results.
 
 Example explicit policy:
 
@@ -90,9 +96,15 @@ Hindsight Memory 是 Magpie 的异步网关插件。它在模型回答前从 Hin
 
 ### Windows 本机 Web 控制台
 
-工作台默认使用 3482，API 使用 8888。点击「启动 Web」优先使用 9999，如果 Windows 保留了该端口或已有其他程序占用，就改用 19999。「打开 Web」会在默认浏览器打开仪表盘。插件只允许停止自己启动的 Web，停止后工作台和 API 仍可用。
+工作台默认使用 3482，API 使用 8888。点击「启动 Web」优先使用 9999，如果 Windows 保留了该端口或已有其他程序占用，就改用 19999。若 Windows 的动态端口范围被改低并覆盖了 9999（例如 `1024–15000`），WinNAT/Hyper-V 会保留 `9925–10024`；可在管理员 PowerShell 将 IPv4/IPv6 动态端口恢复为 `49152–65535`（`netsh int ipv4 set dynamicport tcp start=49152 num=16384`，IPv6 同理，再重启 `winnat`）以持久恢复 9999，插件内的 19999 兜底仍保留。「打开 Web」会在默认浏览器打开仪表盘。插件只允许停止自己启动的 Web，停止后工作台和 API 仍可用。
 
 本机管理需要 Node.js 和 npm。插件优先使用已安装的控制台或 npx 缓存，缺少时安装到 `%LOCALAPPDATA%\Magpie\hindsight-runtime`。「一键更新 Hindsight」通过 `Hindsight_Server` 计划任务的 `start-hidden.vbs` 所在目录或 `HINDSIGHT_SERVER_DIR` 定位 `.venv`。确认后从 PyPI 检查并更新 API，可新增纯 Python 依赖，遇到需要替换其他已有依赖的情况会停止。Web 从 npm 安装。新版需分别重启对应服务后生效。
+
+当运行中的本机服务锁定 `hindsight-api.exe`（或上次中断更新留下 `~indsight*` 残留目录）时，工作台会在顶部提示栏与更新弹窗内提供紧凑的一行 PowerShell 命令框和就地复制反馈。复制按顺序尝试浏览器剪贴板 API、`execCommand("copy")`，以及仅限服务端计算命令的本机回环写入回退；若均受限则自动选中文本提示按 `Ctrl+C` 复制。单行 `maintain` 命令（`& '<node.exe>' '<local.mjs>' maintain`，仅在非 `8888` 本机端口时附带 `--port <n>`）输出可读进度与结果汇总（不泄漏原始 NDJSON），停服前先检查版本、核对计划任务状态、在 `finally` 中恢复 `Hindsight_Server`，并同时校验 `/version` 与 `/health`。
+
+### 记忆库浏览器（只读）
+
+**记忆库**标签页提供只读查看能力：记忆库统计、按类型/标签过滤的关键词列表、文档到关联记忆的下钻、带分数分解的语义召回预览、标签补全（`tags` 模式）、全文详情弹窗以及单条复制。浏览器不提供写入、编辑或删除接口。
 
 ### Agent 如何选择
 
@@ -106,7 +118,7 @@ Hindsight Memory 是 Magpie 的异步网关插件。它在模型回答前从 Hin
 
 默认所有网关 Agent 继承共享库 `hermes`。自动或手动模式下，可以在 Agent 行选择已有的独立库，网关召回与写入一起使用它。已有库由 Hindsight 提供，保存前验证新选择。原生集成保留自己的库配置。活动页支持按 Agent 和记忆库筛选。
 
-Agent 列表来自 Magpie 用量、已应用的本机配置、已知配置目录、实际网关请求、已有策略和手动补录。原生检测覆盖可识别的 Hermes、DSH、Claude Code、Codex、OpenCode 和 Pi 接入。个别 profile、项目级覆盖和自定义接入可能显示待确认。原生日志样本、网关活动和共享库总量各自有独立的统计口径。
+Agent 列表来自 Magpie 用量、已应用的本机配置、已知配置目录、实际网关请求、已有策略和手动补录。原生检测覆盖可识别的 Hermes、DSH、Claude Code、Codex、OpenCode 和 Pi 接入。个别 profile、项目级覆盖和自定义接入可能显示待确认。尚无原生检测适配且无活动、无自定义规则的 Agent 会自动收纳在主表格下方的「检测未覆盖且无活动」折叠分组中（可随时展开或通过搜索/筛选直达）。原生日志样本、网关活动和共享库总量各自有独立的统计口径。
 
 ### 连接与运行状态
 

@@ -41,9 +41,13 @@
       <small id="versions"></small>
       <div id="local-hint" class="inline-note" hidden>
         <span id="local-hint-text"></span>
-        <div class="hint-actions">
-          <button id="copy-maint" type="button" class="secondary compact" hidden>复制维护命令</button>
-          <button id="recheck-lock" type="button" class="secondary compact" hidden>重新检查</button>
+        <div id="local-maint-box" class="command-panel" hidden>
+          <textarea id="local-maint-cmd" class="command-text" readonly rows="1" aria-label="维护命令"></textarea>
+          <div class="command-actions">
+            <button id="copy-maint" type="button" class="secondary compact" hidden>复制维护命令</button>
+            <button id="recheck-lock" type="button" class="secondary compact" hidden>重新检查</button>
+            <span id="local-copy-status" class="copy-status" role="status" aria-live="polite"></span>
+          </div>
         </div>
       </div>
       <div id="local-progress" class="job-progress" hidden>
@@ -51,7 +55,10 @@
         <progress id="job-bar" max="5" value="0"></progress>
         <small id="job-detail"></small>
       </div>
-      <p id="local-result" role="status" hidden></p>
+      <div id="local-result" class="local-result" role="status" hidden>
+        <span id="local-result-text"></span>
+        <button id="local-result-dismiss" type="button" class="secondary compact" aria-label="关闭提示">关闭</button>
+      </div>
     </section>
     <nav class="tabs" aria-label="工作台页面">
       <button type="button" data-panel="agents" aria-current="page">Agents <span id="agent-count"></span></button>
@@ -134,9 +141,12 @@
           <option value="world">世界知识</option>
           <option value="experience">经验事实</option>
         </select>
-        <input id="mem-query" type="search" placeholder="输入关键词或测试召回问题…" aria-label="搜索记忆或测试召回">
+        <input id="mem-tag" type="text" maxlength="80" placeholder="按标签过滤（可选）" list="mem-tag-options" aria-label="按标签过滤">
+        <datalist id="mem-tag-options"></datalist>
+        <input id="mem-query" type="search" placeholder="输入关键词搜索记忆…" aria-label="搜索记忆或测试召回">
         <button id="mem-search" type="submit">查询</button>
       </form>
+      <div id="mem-filter-chips" class="filter-chips" hidden></div>
       <p id="mem-status" class="mode-caption" role="status"></p>
       <div id="mem-list" class="memory-list"></div>
       <div id="mem-pager" class="pager" hidden>
@@ -153,10 +163,12 @@
           <select id="period" aria-label="统计时间"><option value="24">24 小时</option><option value="168">7 天</option><option value="720">30 天</option></select>
           <select id="stats-agent" aria-label="统计 Agent"><option value="">全部 Agent</option></select>
           <select id="stats-bank" aria-label="统计 Bank"><option value="">全部记忆库</option></select>
+          <button id="refresh-activity" type="button" class="secondary">刷新</button>
         </div>
       </div>
       <div id="activity-totals" class="metric-grid"></div>
       <p id="stats-callout" class="callout" hidden></p>
+      <p id="event-summary" class="mode-caption"></p>
       <div class="table-wrap">
         <table>
           <thead><tr><th scope="col">时间</th><th scope="col">Agent</th><th scope="col">动作</th><th scope="col">结果</th><th scope="col">Bank</th></tr></thead>
@@ -232,11 +244,29 @@
     <h2>更新本机 Hindsight</h2>
     <p id="update-plan">从 PyPI 更新本机虚拟环境的 Hindsight API，按需新增纯 Python 依赖，并按需更新 Web 控制台。</p>
     <p id="update-warning" class="dialog-warn" hidden></p>
+    <div id="dialog-maint-box" class="command-panel" hidden>
+      <textarea id="dialog-maint-cmd" class="command-text" readonly rows="1" aria-label="维护命令"></textarea>
+      <div class="command-actions">
+        <button id="dialog-copy-maint" type="button" class="secondary compact">复制维护命令</button>
+        <span id="dialog-copy-status" class="copy-status" role="status" aria-live="polite"></span>
+      </div>
+    </div>
     <p>若需替换其他现有依赖或 8888 服务正在锁定文件，预检会自动停止，不会改动现有环境。</p>
     <div class="controls">
-      <button id="dialog-copy-maint" type="button" class="secondary" hidden>复制维护命令</button>
       <button id="cancel-update" type="button" class="secondary">取消</button>
       <button id="confirm-update" type="button">开始更新</button>
+    </div>
+  </dialog>
+  <dialog id="memory-dialog">
+    <h2 id="memory-dialog-title">记忆详情</h2>
+    <div id="memory-dialog-meta" class="memory-meta"></div>
+    <pre id="memory-dialog-text" class="memory-full-text"></pre>
+    <div id="memory-dialog-extra" class="memory-dialog-extra"></div>
+    <div class="controls memory-dialog-controls">
+      <span id="memory-dialog-copy-status" class="copy-status" role="status" aria-live="polite"></span>
+      <button id="memory-dialog-doc" type="button" class="secondary" hidden>查看关联记忆</button>
+      <button id="memory-dialog-copy" type="button" class="secondary">复制全文</button>
+      <button id="memory-dialog-close" type="button">关闭</button>
     </div>
   </dialog>
   <dialog id="agent-dialog">

@@ -46,6 +46,8 @@
   const phases = { recall: "召回", capture: "写入", policy: "策略" };
   const failures = new Set(["timeout", "unavailable", "rate-limited", "unauthorized", "not-found", "invalid", "budget", "bank-unverified"]);
   const queryOutcomes = new Set(["hit", "empty", ...failures].filter(code => code !== "budget"));
+  const hardRecallFailures = [...failures].filter(code => code !== "budget");
+  const skippedRecallCodes = ["cooldown", "busy", "cancelled", "budget"];
   const date = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
   const number = new Intl.NumberFormat("zh-CN");
   const fmt = n => Number.isFinite(n) ? number.format(n) : "—";
@@ -53,6 +55,7 @@
   const waiting = new Map();
   let counter = 1000;
   let host, saved, dirty = false, busy = false, visible = true, stale = false;
+  let baselineSnapshot = "";
   let snapshot = { agents: [], activity: { rows: [], recent: [] } };
   let stats = snapshot.activity;
   let hints = [];
@@ -63,6 +66,7 @@
   let activePanel = "agents";
   let bankCatalog = [];
   let pendingReconnect;
+  const copyResetTimers = new WeakMap();
 
   function show(id, text, tone = "") {
     const node = $(id);
@@ -136,6 +140,7 @@
     if (id === "memories") {
       syncMemoryBanks();
       void loadMemoryStats();
+      void loadMemoryTags();
       if (!memLoaded) void loadMemories(0);
     }
   }
@@ -146,8 +151,41 @@
     $("check-draft").disabled = !saved || busy;
     $("agent_mode").disabled = !saved || busy;
     for (const id of [...Object.keys(defaults), "recall_tags"]) $(id).disabled = !saved || busy;
-    for (const menu of $("agent-rows").querySelectorAll("select")) menu.disabled = !saved || busy;
+    for (const menu of [
+      ...$("panel-agents").querySelectorAll("select"),
+      ...$("agent-rows").querySelectorAll("select"),
+      ...$("unsupported-rows").querySelectorAll("select")
+    ]) {
+      if (menu.dataset?.agent) menu.disabled = !saved || busy;
+    }
+    for (const btn of $("panel-agents").querySelectorAll("button")) {
+      if (btn.dataset?.removeAgent) btn.disabled = !saved || busy;
+    }
     $("add-agent").disabled = !saved || busy || $("agent_mode").value === "legacy";
+  }
+
+  function normalizedDraft(data) {
+    const mode = data.agent_mode ?? (Object.hasOwn(data, "agents") ? "legacy" : "auto");
+    const policies = {};
+    for (const [key, policy] of Object.entries(data.agent_policies ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+      const id = agentId(key);
+      if (!id || !policy || typeof policy !== "object") continue;
+      const entry = { recall: policy.recall ?? "auto", capture: policy.capture ?? "auto" };
+      if (policy.bank) entry.bank = policy.bank;
+      policies[id] = entry;
+    }
+    const tags = Array.isArray(data.recall_tags)
+      ? [...new Set(data.recall_tags.map(v => String(v).trim()).filter(Boolean))]
+      : [];
+    const out = {};
+    for (const key of Object.keys(defaults)) {
+      out[key] = checks.includes(key) ? data[key] === true
+        : numeric.includes(key) ? (Number(data[key] ?? defaults[key]) || 0) : String(data[key] ?? defaults[key]).trim();
+    }
+    out.agent_mode = mode;
+    out.agent_policies = policies;
+    out.recall_tags = tags;
+    return JSON.stringify(out);
   }
 
   function fill(options) {
@@ -161,9 +199,10 @@
     draftRules = Object.create(null);
     for (const [name, policy] of Object.entries(options.agent_policies ?? {})) {
       const id = agentId(name);
-      if (id) draftRules[id] = policy;
+      if (id) draftRules[id] = { ...policy };
     }
     $("draft-result").hidden = true;
+    baselineSnapshot = normalizedDraft(values());
     dirty = false;
     previewRows = undefined;
     previewSeq++;
@@ -195,13 +234,29 @@
   }
 
   function changed() {
-    dirty = true;
+    const nextDirty = normalizedDraft(values()) !== baselineSnapshot;
+    dirty = nextDirty;
     buttons();
     renderMode();
+    if (!dirty) {
+      previewRows = undefined;
+      previewSeq++;
+      clearTimeout(previewTimer);
+      renderAgents();
+      show("status", "与已保存配置一致。");
+      return;
+    }
     show("status", "有未保存的更改。表格显示当前表单的策略预览。");
     clearTimeout(previewTimer);
     previewTimer = setTimeout(() => void preview(), 160);
   }
+
+  window.addEventListener("beforeunload", event => {
+    if (dirty && !pendingReconnect) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
 
   async function preview() {
     const seq = ++previewSeq;
@@ -310,6 +365,7 @@
       const available = new Set([...bankCatalog.map(bank => bank.id), shared, picked].filter(Boolean));
       for (const id of available) selector.add(new Option(id, id));
       selector.value = picked;
+      selector.title = picked || ("继承 " + shared);
       selector.disabled = busy;
       selector.addEventListener("change", () => {
         if (busy) return;
@@ -317,6 +373,7 @@
         const rule = { recall: fallback, capture: fallback, ...(draftRules[agent.id] ?? {}) };
         if (selector.value) rule.bank = selector.value;
         else delete rule.bank;
+        selector.title = selector.value || ("继承 " + shared);
         draftRules[agent.id] = rule;
         changed();
       });
@@ -368,6 +425,21 @@
       const agentRows = rows.filter(row => row.agent === agent.id);
       identity.append(node("small", (agent.name === agent.id ? "" : agent.id + " · ") +
         (agentRows.length || agent.fromUsage ? "有网关请求" : agent.connected ? "Magpie 已配置" : agent.installed ? "检测到本机配置" : "等待网关请求")));
+      if ($("agent_mode").value !== "legacy" && saved && agent.id !== "unknown" && Object.hasOwn(draftRules, agent.id)) {
+        const isCustom = !agent.installed && !agent.connected && !agent.fromUsage && !agent.activity && !agentRows.length;
+        const actionBtn = node("button", isCustom ? "移除" : "重置", "secondary compact row-action");
+        actionBtn.type = "button";
+        actionBtn.dataset.removeAgent = agent.id;
+        actionBtn.setAttribute("aria-label", (isCustom ? "移除自定义 Agent " : "重置策略 ") + agent.name);
+        actionBtn.disabled = busy;
+        actionBtn.addEventListener("click", () => {
+          if (busy) return;
+          delete draftRules[agent.id];
+          changed();
+          show("status", (isCustom ? "已移除自定义 Agent「" : "已重置 Agent「") + agent.name + "」" + (dirty ? "（未保存）" : "。"));
+        });
+        identity.append(actionBtn);
+      }
       const bank = bankCell(agent, hasPolicy(agent, "gateway"));
       const queries = sum(agentRows, "recall", queryOutcomes);
       const requests = sum(agentRows, "request", new Set(["seen"]));
@@ -431,7 +503,9 @@
       ["跳过/待确认", "policy", ["policy-off", "legacy-excluded", "native-unsupported", "native-unknown",
         "native-profile-unknown", "native-installed-unverified", "native-history-only", "bank-unverified"]],
       ["召回命中", "recall", ["hit"]], ["召回空结果", "recall", ["empty"]],
-      ["召回失败", "recall", [...failures]], ["记忆已注入", "injection", ["applied"]],
+      ["召回失败", "recall", hardRecallFailures],
+      ["召回跳过/冷却", "recall", skippedRecallCodes],
+      ["记忆已注入", "injection", ["applied"]],
       ["同轮复用", "recall", ["reused"]], ["写入已提交", "capture", ["submitted"]],
       ["写入已入库", "capture", ["completed"]], ["写入失败", "capture", ["failed", ...failures]],
       ["写入状态待确认", "capture", ["unconfirmed", "unknown"]]
@@ -444,7 +518,11 @@
       target.append(article);
     }
     const callout = $("stats-callout");
-    if (requests && !attempted) {
+    const nativeAll = (snapshot.agents ?? []).filter(agent => agent.activity && (!filter || agent.id === filter));
+    if (filter && !rows.length && nativeAll.length) {
+      callout.textContent = "该 Agent 在此时段无网关记录，请查看下方原生活动。";
+      callout.hidden = false;
+    } else if (requests && !attempted) {
       const parts = ["本时段 " + fmt(requests) + " 个网关请求未发起网关召回"];
       if (nativeHandled) parts.push(fmt(nativeHandled) + " 次交给原生");
       if (skippedPolicy) parts.push(fmt(skippedPolicy) + " 次跳过或待确认");
@@ -454,25 +532,31 @@
     } else {
       callout.hidden = true;
     }
-    show("stats-source", stats.source === "local"
+    const updatedLabel = stats.updatedAt ? " · 更新于 " + time(stats.updatedAt) : "";
+    show("stats-source", (stats.source === "local"
       ? "保存在本机的运行计数 · 统计按小时汇总 · 事件表仅记录状态变化与真实召回/写入"
-      : "当前进程的活动样本 · 重启后重新累计");
+      : "当前进程的活动样本 · 重启后重新累计") + updatedLabel);
     const entries = (stats.recent ?? []).filter(matches);
+    const shownEntries = entries.slice(0, 60);
+    show("event-summary", entries.length ? "显示最近 " + fmt(shownEntries.length) + " 条（共 " + fmt(entries.length) + " 条样本）" : "当前范围暂无事件样本");
     const tbody = $("event-rows");
     tbody.replaceChildren();
-    if (!entries.length) messageRow(tbody, "该范围暂无事件。", 5);
-    for (const event of entries.slice(0, 24)) {
+    if (!shownEntries.length) messageRow(tbody, "该范围暂无事件。", 5);
+    for (const event of shownEntries) {
       const tr = node("tr");
-      const result = (codes[event.code] || event.code) + (event.ms ? " · " + fmt(event.ms) + " ms" : "");
+      const sizePart = (event.action === "injection" || event.action === "capture") && event.bytes > 0
+        ? " · " + fmt(event.bytes) + " B" : "";
+      const result = (codes[event.code] || event.code) + (event.ms ? " · " + fmt(event.ms) + " ms" : "") + sizePart;
       for (const value of [time(event.ts), event.agent, phases[event.action] ?? event.action, result, event.bank || "—"]) tr.append(node("td", value));
       tbody.append(tr);
     }
     const native = $("native-activity");
     native.replaceChildren();
-    const nativeAll = (snapshot.agents ?? []).filter(agent => agent.activity && (!filter || agent.id === filter));
     const agents = nativeAll.filter(agent => !bankFilter.value || agent.native?.bank === bankFilter.value);
     if (!agents.length) {
-      native.append(node("p", nativeAll.length && bankFilter.value
+      native.append(node("p", snapshot.nativeLogs === false
+        ? "未检测到本机 Hindsight Coding Agents 日志文件（~/.hindsight/coding-agents-logs）。"
+        : nativeAll.length && bankFilter.value
         ? "当前记忆库筛选隐藏了按项目分库的原生记录，切回“全部记忆库”可查看。"
         : "暂无可用的原生活动记录。", "callout"));
     }
@@ -489,14 +573,17 @@
     }
   }
 
-  async function refreshStats() {
+  async function refreshStats(force = false) {
     const hours = Number($("period").value);
+    const refreshBtn = $("refresh-activity");
+    if (force) refreshBtn.disabled = true;
     try {
-      const result = hours === 24 ? snapshot : await api("status", { hours, hints });
+      const result = !force && hours === 24 ? snapshot : await api("status", { hours, hints });
       if (Number($("period").value) !== hours) return;
       if (result.activity) stats = result.activity;
       renderActivity();
     } catch { show("stats-source", "暂时无法读取活动。", "warn"); }
+    finally { if (force) refreshBtn.disabled = false; }
   }
 
   let refreshing;
@@ -541,6 +628,7 @@
       }));
       show("bank-catalog-note", "可选择 " + fmt(bankCatalog.length) + " 个可见记忆库" +
         (result.partial ? " · 也可输入已知的完整 ID" : "") + "。保存会验证新选择。");
+      syncMemoryBanks();
       renderAgents();
     } catch {
       show("bank-catalog-note", "读取库目录失败。检查 API 地址与权限后重试。", "warn");
@@ -588,6 +676,11 @@
       const result = await api("preview", { options: candidate, hints, verifyBanks: true });
       if (result.error) {
         if (result.error === "bank-unverified") {
+          if (result.missing.includes(edits.bank)) {
+            panels("connection");
+            $("bank").setAttribute("aria-invalid", "true");
+            invalidField = $("bank");
+          }
           return show("status", "无法在 Hindsight 核实以下记忆库：" + result.missing.join("、") + "。请选择已有库。", "error");
         }
         if (result.error === "bank-directory-unavailable") return show("status", "无法读取 Hindsight 库目录，请检查 API 与权限后重试。", "error");
@@ -685,13 +778,63 @@
     });
   }
   $("period").addEventListener("change", () => void refreshStats());
+  $("refresh-activity").addEventListener("click", () => void refreshStats(true));
   $("stats-agent").addEventListener("change", renderActivity);
   $("stats-bank").addEventListener("change", renderActivity);
   $("manage-banks").addEventListener("click", () => panels("memories"));
   $("mem-goto-conn").addEventListener("click", () => panels("connection"));
   const factLabels = { observation: "观察总结", world: "世界知识", experience: "经验事实", document: "源文档" };
-  let memLoaded = false, memOffset = 0, memTotal = 0, memSeq = 0;
+  const queryPlaceholders = {
+    list: "输入关键词搜索记忆…",
+    recall: "输入问题测试语义召回（如：用户偏好什么语言）…",
+    documents: "输入关键词搜索源文档…"
+  };
+  let memLoaded = false, memOffset = 0, memTotal = 0, memSeq = 0, memStatsSeq = 0, memTagSeq = 0;
+  let memDocFilter = "";
+  let memDialogCopyText = "";
+  let memDialogDocId = "";
   const memLimit = 15;
+  function updateQueryPlaceholder() {
+    const mode = $("mem-mode").value;
+    $("mem-query").placeholder = queryPlaceholders[mode] || queryPlaceholders.list;
+    $("mem-type").hidden = mode !== "list";
+  }
+  function activeTagFilters() {
+    const raw = $("mem-tag").value.trim();
+    return raw ? raw.split(/[,，]/).map(t => t.trim()).filter(Boolean).slice(0, 8) : [];
+  }
+  function renderMemoryFilterChips() {
+    const box = $("mem-filter-chips");
+    const chips = [];
+    for (const tag of activeTagFilters()) {
+      const chip = node("span", "标签：" + tag, "filter-chip");
+      const btn = node("button", "×");
+      btn.type = "button";
+      btn.setAttribute("aria-label", "移除标签过滤 " + tag);
+      btn.addEventListener("click", () => {
+        const rest = activeTagFilters().filter(t => t !== tag);
+        $("mem-tag").value = rest.join(", ");
+        void loadMemories(0);
+      });
+      chip.append(btn);
+      chips.push(chip);
+    }
+    if (memDocFilter) {
+      const chip = node("span", "文档：" + memDocFilter.slice(0, 12) + (memDocFilter.length > 12 ? "…" : ""), "filter-chip");
+      chip.title = memDocFilter;
+      const btn = node("button", "×");
+      btn.type = "button";
+      btn.setAttribute("aria-label", "清除文档过滤");
+      btn.addEventListener("click", () => {
+        memDocFilter = "";
+        void loadMemories(0);
+      });
+      chip.append(btn);
+      chips.push(chip);
+    }
+    box.hidden = chips.length === 0;
+    box.replaceChildren(...chips);
+  }
   function syncMemoryBanks() {
     const select = $("mem-bank");
     const shared = saved?.bank ?? snapshot.defaultBank ?? defaults.bank;
@@ -700,12 +843,28 @@
     select.replaceChildren(...[...ids].map(id => new Option(id, id)));
     select.value = ids.has(prev) ? prev : shared;
   }
+  async function loadMemoryTags() {
+    syncMemoryBanks();
+    const bank = $("mem-bank").value || defaults.bank;
+    const seq = ++memTagSeq;
+    try {
+      const data = await api("memories", { mode: "tags", bank, limit: 50, offset: 0 });
+      if (seq !== memTagSeq || data.error || !Array.isArray(data.items)) return;
+      $("mem-tag-options").replaceChildren(...data.items.map(entry => {
+        const opt = new Option(entry.tag + " (" + fmt(entry.count) + ")", entry.tag);
+        return opt;
+      }));
+    } catch { /* Autocomplete list is optional; manual tag input still works. */ }
+  }
   async function loadMemoryStats() {
     syncMemoryBanks();
     const bank = $("mem-bank").value || defaults.bank;
     const box = $("mem-stats");
+    const seq = ++memStatsSeq;
+    box.replaceChildren(node("p", "正在读取记忆库统计…", "callout"));
     try {
       const data = await api("memories", { mode: "stats", bank });
+      if (seq !== memStatsSeq) return;
       if (data.error || !data.stats) throw Error(data.error || "unavailable");
       const s = data.stats;
       const cards = [
@@ -721,11 +880,77 @@
         return art;
       }));
     } catch {
+      if (seq !== memStatsSeq) return;
       box.replaceChildren(node("p", "暂时无法读取记忆库统计，请确认 Hindsight API 可达。", "callout"));
+    }
+  }
+  function formatScores(scores) {
+    if (!scores || typeof scores !== "object") return "";
+    const parts = [];
+    if (Number.isFinite(scores.final)) parts.push("综合 " + scores.final.toFixed(2));
+    if (Number.isFinite(scores.reranker)) parts.push("重排 " + scores.reranker.toFixed(2));
+    if (Number.isFinite(scores.semantic)) parts.push("语义 " + scores.semantic.toFixed(2));
+    if (Number.isFinite(scores.keyword)) parts.push("关键词 " + scores.keyword.toFixed(2));
+    return parts.join(" · ");
+  }
+  async function openMemoryDetail(kind, id, fallbackText = "") {
+    if (!id) return;
+    const bank = $("mem-bank").value || defaults.bank;
+    const dialog = $("memory-dialog");
+    memDialogCopyText = fallbackText;
+    memDialogDocId = kind === "document" ? id : "";
+    show("memory-dialog-title", kind === "document" ? "文档详情" : "记忆详情");
+    $("memory-dialog-meta").replaceChildren();
+    show("memory-dialog-text", "正在读取完整内容…");
+    $("memory-dialog-extra").replaceChildren();
+    $("memory-dialog-doc").hidden = kind !== "document";
+    show("memory-dialog-copy-status", "");
+    dialog.showModal();
+    try {
+      const data = await api("memories", { mode: kind === "document" ? "document" : "memory", bank, id });
+      if (data.error) throw Error(data.error);
+      const meta = $("memory-dialog-meta");
+      const extra = $("memory-dialog-extra");
+      if (kind === "document" && data.document) {
+        const d = data.document;
+        memDialogCopyText = d.originalText || d.context || "";
+        memDialogDocId = d.id;
+        meta.append(node("span", factLabels.document, "fact-pill"));
+        if (d.createdAt) meta.append(node("span", time(Date.parse(d.createdAt))));
+        meta.append(node("span", fmt(d.memoryUnitCount) + " 个记忆单元"));
+        for (const tag of d.tags ?? []) meta.append(node("span", tag, "tag-pill"));
+        show("memory-dialog-text", d.originalText || "（无原文）");
+        if (d.context) extra.append(node("small", "上下文：" + d.context));
+        if (d.truncated) extra.append(node("small", "内容过长，已截断至 20,000 字符。"));
+        extra.append(node("small", "文档 ID：" + d.id));
+        $("memory-dialog-doc").hidden = false;
+      } else if (data.memory) {
+        const m = data.memory;
+        memDialogCopyText = m.text || "";
+        memDialogDocId = m.documentId || "";
+        meta.append(node("span", factLabels[m.type] || m.type || "记忆", "fact-pill"));
+        if (m.state && m.state !== "valid") meta.append(node("span", m.state, "state-pill"));
+        if (m.at) meta.append(node("span", time(Date.parse(m.at))));
+        for (const tag of m.tags ?? []) meta.append(node("span", tag, "tag-pill"));
+        show("memory-dialog-text", m.text || "（无正文）");
+        if (m.context) extra.append(node("small", "上下文：" + m.context));
+        if (m.invalidationReason) extra.append(node("small", "失效原因：" + m.invalidationReason));
+        if (m.entities?.length) extra.append(node("small", "实体：" + m.entities.join("、")));
+        if (m.editedAt) extra.append(node("small", "编辑于：" + time(Date.parse(m.editedAt))));
+        if (m.consolidatedAt) extra.append(node("small", "整理于：" + time(Date.parse(m.consolidatedAt))));
+        if (m.truncated) extra.append(node("small", "内容过长，已截断至 20,000 字符。"));
+        if (m.sourceMemoryIds?.length) extra.append(node("small", "来源记忆：" + m.sourceMemoryIds.slice(0, 6).join(", ")));
+        extra.append(node("small", "记忆 ID：" + m.id + (m.documentId ? " · 文档 ID：" + m.documentId : "")));
+        $("memory-dialog-doc").hidden = !m.documentId;
+      }
+    } catch (error) {
+      show("memory-dialog-text", "读取失败：" + (optionsText[error.message] || error.message));
     }
   }
   async function loadMemories(offset = 0) {
     syncMemoryBanks();
+    updateQueryPlaceholder();
+    renderMemoryFilterChips();
     memLoaded = true;
     memOffset = Math.max(0, offset);
     const seq = ++memSeq;
@@ -733,7 +958,7 @@
     const bank = $("mem-bank").value || defaults.bank;
     const q = $("mem-query").value.trim();
     const type = $("mem-type").value;
-    $("mem-type").hidden = mode !== "list";
+    const tags = activeTagFilters();
     $("mem-search").disabled = true;
     show("mem-status", mode === "recall" ? "正在执行语义召回预览…" : "正在读取记忆库…");
     try {
@@ -743,13 +968,24 @@
         show("mem-status", "");
         return;
       }
-      const data = await api("memories", { mode, bank, q, type, limit: memLimit, offset: memOffset });
+      const payload = { mode, bank, q, type, limit: memLimit, offset: memOffset };
+      if (tags.length) payload.tags = tags;
+      if (mode === "list" && memDocFilter) payload.document_id = memDocFilter;
+      const data = await api("memories", payload);
       if (seq !== memSeq) return;
       if (data.error) throw Error(data.error);
       memTotal = data.total || 0;
       const items = data.items ?? [];
-      show("mem-status", (mode === "recall" ? "语义召回返回 " : mode === "documents" ? "共 " : "共匹配 ") +
-        fmt(memTotal) + (mode === "documents" ? " 篇文档" : " 条记录") + " · " + fmt(data.ms) + " ms");
+      let statusMsg = (mode === "recall" ? "语义召回返回 " : mode === "documents" ? "共 " : "共匹配 ") +
+        fmt(memTotal) + (mode === "documents" ? " 篇文档" : " 条记录") + " · " + fmt(data.ms) + " ms";
+      if (mode === "recall" && Array.isArray(saved?.recall_tags) && saved.recall_tags.length) {
+        const savedKey = [...saved.recall_tags].sort().join(",");
+        const activeKey = [...tags].sort().join(",");
+        if (savedKey !== activeKey) {
+          statusMsg += "（提示：网关已配置召回标签 " + saved.recall_tags.join(", ") + "，与当前浏览器筛选不同）";
+        }
+      }
+      show("mem-status", statusMsg);
       const list = $("mem-list");
       list.replaceChildren();
       if (!items.length) {
@@ -763,10 +999,25 @@
         card.dataset.type = kind;
         const meta = node("div", undefined, "memory-meta");
         meta.append(node("span", factLabels[kind] || kind, "fact-pill"));
+        if (mode !== "documents" && item.state && item.state !== "valid") meta.append(node("span", item.state, "state-pill"));
         if (item.at) meta.append(node("span", time(Date.parse(item.at))));
         if (mode === "documents") meta.append(node("span", fmt(item.memoryCount) + " 个记忆单元 · " + fmt(item.textLength) + " 字符"));
         else if (item.proofCount) meta.append(node("span", "引用 " + fmt(item.proofCount)));
-        for (const tag of (item.tags ?? [])) meta.append(node("span", tag, "tag-pill"));
+        if (mode === "recall") {
+          const scoreSummary = formatScores(item.scores);
+          if (scoreSummary) meta.append(node("span", scoreSummary));
+          else if (Number.isFinite(item.score)) meta.append(node("span", "分数 " + item.score.toFixed(2)));
+        }
+        for (const tag of (item.tags ?? [])) {
+          const pill = node("button", tag, "tag-pill");
+          pill.type = "button";
+          pill.title = "按标签筛选：" + tag;
+          pill.addEventListener("click", () => {
+            $("mem-tag").value = tag;
+            void loadMemories(0);
+          });
+          meta.append(pill);
+        }
         card.append(meta);
         if (mode === "documents") {
           card.append(node("p", item.context || ("文档 ID：" + item.id), "memory-text"));
@@ -774,6 +1025,37 @@
           card.append(node("p", item.text, "memory-text"));
           if (item.context) card.append(node("small", item.context));
         }
+        const actions = node("div", undefined, "memory-actions");
+        if (item.id) {
+          const detailBtn = node("button", "展开全文", "secondary compact");
+          detailBtn.type = "button";
+          detailBtn.addEventListener("click", () => void openMemoryDetail(mode === "documents" ? "document" : "memory", item.id, mode === "documents" ? item.context : item.text));
+          actions.append(detailBtn);
+        }
+        if (mode === "documents" && item.id) {
+          const drillBtn = node("button", "查看关联记忆", "secondary compact");
+          drillBtn.type = "button";
+          drillBtn.addEventListener("click", () => {
+            memDocFilter = item.id;
+            $("mem-mode").value = "list";
+            updateQueryPlaceholder();
+            void loadMemories(0);
+          });
+          actions.append(drillBtn);
+        }
+        if (mode !== "documents" && item.text) {
+          const copyBtn = node("button", "复制", "secondary compact");
+          copyBtn.type = "button";
+          const copyStatus = node("span", "", "copy-status");
+          copyStatus.setAttribute("role", "status");
+          copyBtn.addEventListener("click", () => void copyText(item.text, {
+            button: copyBtn,
+            statusEl: copyStatus,
+            successText: "已复制。"
+          }));
+          actions.append(copyBtn, copyStatus);
+        }
+        if (actions.children.length) card.append(actions);
         list.append(card);
       }
       const showPager = mode !== "recall" && memTotal > memLimit;
@@ -793,12 +1075,27 @@
     }
   }
   $("mem-form").addEventListener("submit", event => { event.preventDefault(); void loadMemories(0); });
-  $("mem-mode").addEventListener("change", () => { $("mem-type").hidden = $("mem-mode").value !== "list"; void loadMemories(0); });
+  $("mem-mode").addEventListener("change", () => { updateQueryPlaceholder(); void loadMemories(0); });
   $("mem-type").addEventListener("change", () => void loadMemories(0));
-  $("mem-bank").addEventListener("change", () => { void loadMemoryStats(); void loadMemories(0); });
-  $("mem-refresh").addEventListener("click", () => { void loadMemoryStats(); void loadMemories(memOffset); });
+  $("mem-tag").addEventListener("change", () => void loadMemories(0));
+  $("mem-bank").addEventListener("change", () => { memDocFilter = ""; void loadMemoryStats(); void loadMemoryTags(); void loadMemories(0); });
+  $("mem-refresh").addEventListener("click", () => { void loadMemoryStats(); void loadMemoryTags(); void loadMemories(memOffset); });
   $("mem-prev").addEventListener("click", () => void loadMemories(Math.max(0, memOffset - memLimit)));
   $("mem-next").addEventListener("click", () => void loadMemories(memOffset + memLimit));
+  $("memory-dialog-close").addEventListener("click", () => $("memory-dialog").close());
+  $("memory-dialog-copy").addEventListener("click", () => void copyText(memDialogCopyText, {
+    button: $("memory-dialog-copy"),
+    statusEl: $("memory-dialog-copy-status"),
+    successText: "已复制全文。"
+  }));
+  $("memory-dialog-doc").addEventListener("click", () => {
+    if (!memDialogDocId) return;
+    $("memory-dialog").close();
+    memDocFilter = memDialogDocId;
+    $("mem-mode").value = "list";
+    updateQueryPlaceholder();
+    void loadMemories(0);
+  });
   $("read-banks").addEventListener("click", () => void loadBanks(true));
   $("refresh-agents").addEventListener("click", async () => {
     $("refresh-agents").disabled = true;
@@ -825,11 +1122,16 @@
   };
   const progress = { start: "正在启动 Web，首次安装可能需要几分钟…", stop: "正在停止 Web…",
     update: "正在准备更新本机服务…", open: "正在打开浏览器…" };
-  let web, localTimer, localSeq = 0;
+  let web, localTimer, localSeq = 0, localDismissedKey = "";
   function formatElapsed(startedAt) {
     if (!startedAt) return "";
     const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
     return seconds < 60 ? seconds + " 秒" : Math.floor(seconds / 60) + " 分 " + (seconds % 60) + " 秒";
+  }
+  function activeMaintenanceCommand() {
+    if (web?.apiBroken?.length) return web.diagnosticCommand || "";
+    if (web?.apiLocked) return web.maintenanceCommand || "";
+    return "";
   }
   function renderUpdateDialog() {
     const apiCur = web?.apiVersion || "未知";
@@ -845,20 +1147,47 @@
     else planParts.push("Web：当前 " + webCur);
     show("update-plan", planParts.join(" · ") + "。");
     const warn = $("update-warning");
+    const box = $("dialog-maint-box");
+    const cmdInput = $("dialog-maint-cmd");
+    const copyBtn = $("dialog-copy-maint");
     if (web?.apiBroken?.length) {
-      warn.textContent = "检测到残留目录：" + web.apiBroken.join(", ") + "。请先修复虚拟环境再更新。";
+      warn.textContent = "检测到残留目录：" + web.apiBroken.join(", ") + "。请先在 PowerShell 中检查残留目录并修复虚拟环境再更新。";
       warn.hidden = false;
       $("confirm-update").disabled = true;
-      $("dialog-copy-maint").hidden = true;
+      const diag = web.diagnosticCommand || "";
+      box.hidden = !diag;
+      cmdInput.value = diag;
+      copyBtn.textContent = "复制检查命令";
+      copyBtn.dataset.origLabel = "复制检查命令";
     } else if (web?.apiLocked) {
-      warn.textContent = "检测到本机 8888 服务正在运行并占用 hindsight-api.exe。直接更新会损坏虚拟环境，请先在管理员 PowerShell 中运行维护命令（停止 → 安全更新 → 重启 → 校验）。";
+      const apiHasUpdate = Boolean(apiNew && apiNew !== apiCur);
+      warn.textContent = apiHasUpdate
+        ? "检测到本机服务正在运行并占用 hindsight-api.exe。请在管理员 PowerShell 运行下方一行维护命令（自动停服升级、重启并校验 /health，无原始 JSON 输出）。"
+        : "检测到本机服务正在运行并占用 hindsight-api.exe。当前 API 已是最新或待核对；运行下方一行维护命令时会先检查版本，已是最新则不会停止服务。";
       warn.hidden = false;
       $("confirm-update").disabled = true;
-      $("dialog-copy-maint").hidden = !web.maintenanceCommand;
+      const cmd = web.maintenanceCommand || "";
+      box.hidden = !cmd;
+      cmdInput.value = cmd;
+      copyBtn.textContent = "复制维护命令";
+      copyBtn.dataset.origLabel = "复制维护命令";
+    } else if (web && !web.localApi) {
+      warn.textContent = "当前配置使用远端 Hindsight API，仅支持更新本机 8888 服务。";
+      warn.hidden = false;
+      $("confirm-update").disabled = true;
+      box.hidden = true;
+      cmdInput.value = "";
+    } else if (web && !web.apiVersion) {
+      warn.textContent = "未检测到 Hindsight_Server 虚拟环境，无法自动更新 API。";
+      warn.hidden = false;
+      $("confirm-update").disabled = true;
+      box.hidden = true;
+      cmdInput.value = "";
     } else {
       warn.hidden = true;
       $("confirm-update").disabled = false;
-      $("dialog-copy-maint").hidden = true;
+      box.hidden = true;
+      cmdInput.value = "";
     }
   }
   async function local(action = "status") {
@@ -867,9 +1196,16 @@
     clearTimeout(localTimer);
     let delay = 15000;
     const buttons = ["web-open", "web-toggle", "update"];
-    const message = (text, tone = "") => {
-      $("local-result").hidden = !text;
-      show("local-result", text, tone);
+    const message = (text, tone = "", key = "") => {
+      if (!text || (key && key === localDismissedKey)) {
+        $("local-result").hidden = true;
+        show("local-result-text", "");
+        return;
+      }
+      $("local-result").hidden = false;
+      $("local-result").dataset.tone = tone;
+      show("local-result-text", text, tone);
+      $("local-result").dataset.jobKey = key;
     };
     const renderProgress = job => {
       const box = $("local-progress");
@@ -888,9 +1224,10 @@
       show("job-detail", job.detail || "");
     };
     if (action !== "status") {
+      localDismissedKey = "";
       for (const id of buttons) $(id).disabled = true;
       message("");
-      renderProgress({ action, running: true, startedAt: Date.now(), step: 0, total: action === "update" ? 5 : 1, label: progress[action] });
+      renderProgress({ action, running: true, startedAt: Date.now(), step: 0, total: action === "update" ? 5 : action === "start" ? 2 : 1, label: progress[action] });
     }
     try {
       const state = await api("local", { action });
@@ -905,6 +1242,7 @@
       const external = online && !managed;
       const busy = !!job?.running;
       if (busy) delay = 1000;
+      else if (!latest?.api && !latest?.web) delay = 3000;
       show("web-state", online ? (connected ? "运行中 · API 已连接" : "运行中 · API 未连接") :
         managed ? "进程运行中 · 页面未就绪" : "已停止", online && connected ? "good" : "warn");
       const primary = web.primary === "EACCES" ? "系统拒绝绑定 9999" : "9999 已占用或不可用";
@@ -916,24 +1254,42 @@
       const apiHasUpdate = Boolean(latest?.api && web.apiVersion && latest.api !== web.apiVersion);
       const webCur = web.version || web.installed || "";
       const webHasUpdate = Boolean(latest?.web && web.installed && latest.web !== web.installed);
-      const apiLabel = "本机 API 8888 " + (web.apiVersion || "版本未知") +
-        (apiHasUpdate ? "（可更新至 " + latest.api + "）" : latest?.api && web.apiVersion ? "（最新）" : "");
+      const apiLabel = web.localApi && !web.apiVersion
+        ? "未检测到 Hindsight_Server 虚拟环境"
+        : "本机 API 8888 " + (web.apiVersion || "版本未知") +
+          (apiHasUpdate ? "（可更新至 " + latest.api + "）" : latest?.api && web.apiVersion ? "（最新）" : "");
       const webLabel = "Web " + (web.version || (external ? "外部运行" : web.installed || "首次启动时安装")) +
         (web.version && web.installed && web.installed !== web.version ? " · 已安装 " + web.installed : "") +
         (webHasUpdate ? "（可更新至 " + latest.web + "）" : latest?.web && webCur ? "（最新）" : "");
       show("versions", apiLabel + " · " + webLabel);
       const hint = $("local-hint");
+      const maintBox = $("local-maint-box");
+      const maintCmd = $("local-maint-cmd");
       if (web.apiBroken?.length) {
-        show("local-hint-text", "检测到虚拟环境残留目录（" + web.apiBroken.join(", ") + "），可能是上次更新中断导致。");
-        $("copy-maint").hidden = true;
+        const diag = web.diagnosticCommand || "";
+        show("local-hint-text", "检测到虚拟环境残留目录（" + web.apiBroken.join(", ") + "），可能是上次更新中断导致。可运行下方只读命令检查残留位置。");
+        maintCmd.value = diag;
+        maintCmd.hidden = !diag;
+        $("copy-maint").textContent = "复制检查命令";
+        $("copy-maint").dataset.origLabel = "复制检查命令";
+        $("copy-maint").hidden = !diag;
         $("recheck-lock").hidden = false;
+        maintBox.hidden = false;
         hint.hidden = false;
       } else if (web.apiLocked && apiHasUpdate) {
-        show("local-hint-text", "API " + latest.api + " 可用；8888 正在运行并锁定 hindsight-api.exe，请在管理员 PowerShell 执行维护命令（停服 → 更新 → 重启）。");
-        $("copy-maint").hidden = !web.maintenanceCommand;
+        const cmd = web.maintenanceCommand || "";
+        show("local-hint-text", "API " + latest.api + " 可用；本机服务正在运行并锁定 hindsight-api.exe，请在管理员 PowerShell 运行下方一行维护命令（停服 → 更新 → 重启 → 校验）。");
+        maintCmd.value = cmd;
+        maintCmd.hidden = !cmd;
+        $("copy-maint").textContent = "复制维护命令";
+        $("copy-maint").dataset.origLabel = "复制维护命令";
+        $("copy-maint").hidden = !cmd;
         $("recheck-lock").hidden = false;
+        maintBox.hidden = false;
         hint.hidden = false;
       } else {
+        maintCmd.value = "";
+        maintBox.hidden = true;
         hint.hidden = true;
       }
       show("web-toggle", managed ? "停止 Web" : "启动 Web");
@@ -945,19 +1301,29 @@
         : webHasUpdate ? "更新 Web → " + latest.web
         : latest?.api && latest?.web ? "检查更新（最新）"
         : "检查并更新");
+      if ($("update-dialog").open) renderUpdateDialog();
       renderProgress(job);
+      const jobKey = job ? job.action + ":" + (job.finishedAt || job.startedAt || 0) + ":" + (job.error || "ok") : "";
       if (busy) message("");
       else if (job?.error) {
         const text = (job.changed ? "API 已更新，待重启。" : "") +
           (localErrors[job.error] || "本机操作失败，请检查 Node.js、npm 和服务配置。") +
           (job.detail ? " 详情：" + job.detail : "");
-        message(text, "error");
+        message(text, "error", jobKey);
       } else if (job?.action === "update") {
-        const webPart = job.webSkipped ? "Web " + job.web + " 已是最新。" : "Web " + job.web + " 已安装，下次启动生效。";
-        message((job.changed ? "API 已更新，需重启 8888。" : "API 已是最新。") + webPart, "good");
+        const webPart = job.webSkipped && web.version && web.version !== job.web
+          ? "已安装 " + job.web + "，重启 Web 生效。"
+          : job.webSkipped ? "Web " + job.web + " 已是最新。"
+          : "Web " + job.web + " 已安装，下次启动生效。";
+        message((job.changed ? "API 已更新，需重启 8888。" : "API 已是最新。") + webPart, "good", jobKey);
       } else message("");
     } catch (error) {
       if (seq !== localSeq) return;
+      delay = 3000;
+      if (error.message === "busy") {
+        message(localErrors.busy, "warn");
+        return;
+      }
       for (const id of buttons) $(id).disabled = true;
       $("local-progress").hidden = true;
       show("web-state", "状态待确认", "warn");
@@ -966,22 +1332,108 @@
       if (seq === localSeq && !stale) localTimer = setTimeout(() => void local(), delay);
     }
   }
-  async function copyMaintenance() {
-    const cmd = web?.maintenanceCommand;
-    if (!cmd) return;
-    try {
-      await navigator.clipboard.writeText(cmd);
-      show("status", "已复制维护命令，请在管理员 PowerShell 中运行。", "good");
-    } catch {
-      window.prompt("请复制以下命令并在管理员 PowerShell 中运行：", cmd);
+  async function copyText(text, { button, statusEl, textarea, serverCopyAction, successText = "已复制。" } = {}) {
+    const setStatus = (msg, tone = "") => {
+      if (!statusEl) return;
+      statusEl.textContent = msg;
+      statusEl.dataset.tone = tone;
+    };
+    const markButton = () => {
+      if (!button) return;
+      const orig = button.dataset.origLabel || button.textContent;
+      button.dataset.origLabel = orig;
+      button.textContent = "已复制 ✓";
+      clearTimeout(copyResetTimers.get(button));
+      copyResetTimers.set(button, setTimeout(() => { button.textContent = orig; }, 2000));
+    };
+    if (!text) {
+      setStatus("暂无可复制内容", "warn");
+      return false;
     }
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        markButton();
+        setStatus(successText, "good");
+        return true;
+      }
+    } catch { /* Fall through to execCommand / server copy fallback. */ }
+    let temp;
+    try {
+      const target = textarea && !textarea.hidden ? textarea : (temp = document.createElement("textarea"));
+      if (temp) {
+        temp.value = text;
+        temp.setAttribute("readonly", "");
+        temp.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0;";
+        const hostEl = button?.closest?.("dialog[open]") || statusEl?.closest?.("dialog[open]") || document.body;
+        hostEl.append(temp);
+      }
+      target.focus?.();
+      target.select?.();
+      target.setSelectionRange?.(0, text.length);
+      if (document.execCommand?.("copy") === true) {
+        markButton();
+        setStatus(successText, "good");
+        return true;
+      }
+    } catch { /* Fall through to server-side fallback or manual selection. */ }
+    finally {
+      temp?.remove?.();
+    }
+    if (serverCopyAction) {
+      try {
+        const res = await api("local", { action: serverCopyAction });
+        if (res?.copied === true) {
+          markButton();
+          setStatus(successText, "good");
+          return true;
+        }
+      } catch { /* Fall through to manual copy instruction. */ }
+    }
+    if (textarea) {
+      textarea.focus?.();
+      textarea.select?.();
+      textarea.setSelectionRange?.(0, text.length);
+    }
+    setStatus("自动复制受限，已选中命令，请按 Ctrl+C 复制。", "warn");
+    return false;
   }
-  $("copy-maint").addEventListener("click", () => void copyMaintenance());
-  $("dialog-copy-maint").addEventListener("click", () => void copyMaintenance());
+  function bindAutoSelect(id) {
+    const el = $(id);
+    const selectAll = () => { el.select?.(); el.setSelectionRange?.(0, el.value.length); };
+    el.addEventListener("click", selectAll);
+    el.addEventListener("focus", selectAll);
+  }
+  bindAutoSelect("local-maint-cmd");
+  bindAutoSelect("dialog-maint-cmd");
+  $("local-result-dismiss").addEventListener("click", () => {
+    localDismissedKey = $("local-result").dataset.jobKey || "";
+    $("local-result").hidden = true;
+    show("local-result-text", "");
+  });
+  $("copy-maint").addEventListener("click", () => void copyText(activeMaintenanceCommand(), {
+    button: $("copy-maint"),
+    statusEl: $("local-copy-status"),
+    textarea: $("local-maint-cmd"),
+    serverCopyAction: "copy-maintenance",
+    successText: web?.apiBroken?.length ? "已复制检查命令，请在 PowerShell 中运行。" : "已复制，请在管理员 PowerShell 中运行。"
+  }));
+  $("dialog-copy-maint").addEventListener("click", () => void copyText(activeMaintenanceCommand(), {
+    button: $("dialog-copy-maint"),
+    statusEl: $("dialog-copy-status"),
+    textarea: $("dialog-maint-cmd"),
+    serverCopyAction: "copy-maintenance",
+    successText: web?.apiBroken?.length ? "已复制检查命令，请在 PowerShell 中运行。" : "已复制，请在管理员 PowerShell 中运行。"
+  }));
   $("recheck-lock").addEventListener("click", () => void local());
   $("web-toggle").addEventListener("click", () => void local(web?.managed ? "stop" : "start"));
   $("web-open").addEventListener("click", () => void local("open"));
-  $("update").addEventListener("click", () => { renderUpdateDialog(); $("update-dialog").showModal(); });
+  $("update").addEventListener("click", () => {
+    show("dialog-copy-status", "");
+    renderUpdateDialog();
+    $("update-dialog").showModal();
+    void local();
+  });
   $("cancel-update").addEventListener("click", () => $("update-dialog").close());
   $("confirm-update").addEventListener("click", () => {
     $("update-dialog").close();
@@ -1008,6 +1460,7 @@
     $("manual-id").focus();
   });
   $("close-dialog").addEventListener("click", () => $("agent-dialog").close());
+  $("manual-id").addEventListener("input", () => show("dialog-error", ""));
   $("confirm-agent").addEventListener("click", () => {
     if (!saved || busy) return;
     const id = agentId($("manual-id").value);
@@ -1016,7 +1469,11 @@
     const policy = $("agent_mode").value === "auto" ? "auto" : "off";
     draftRules[id] = { recall: policy, capture: policy };
     $("agent-dialog").close();
+    const keyword = $("filter-agent").value.trim().toLowerCase();
+    if (keyword && !id.includes(keyword)) $("filter-agent").value = "";
+    if ($("filter-policy").value !== "all") $("filter-policy").value = "all";
     changed();
+    show("status", "已添加 Agent「" + id + "」（未保存）");
   });
   $("manual-id").addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.isComposing) $("confirm-agent").click();
@@ -1042,7 +1499,7 @@
       show("status", "本地预览模式。从 Magpie 打开可编辑策略。");
     }
     const panel = new URLSearchParams(location.search).get("panel");
-    if (["activity", "connection"].includes(panel)) panels(panel);
+    if (["activity", "connection", "memories"].includes(panel)) panels(panel);
     await refresh();
     void loadBanks();
     function checkIfDue() {

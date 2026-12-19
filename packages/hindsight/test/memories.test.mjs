@@ -63,5 +63,88 @@ test("browseMemories reads stats, list, documents and semantic recall cleanly", 
 });
 
 test("browseMemories rejects invalid bank names", async () => {
-  await assert.rejects(() => browseMemories(cfg, { mode: "stats", bank: "../etc" }, { fetcher: async () => new Response() }));
+  for (const bank of ["../etc", ".", "..", "bad\nbank", "a/b"]) {
+    await assert.rejects(() => browseMemories(cfg, { mode: "stats", bank }, { fetcher: async () => new Response() }));
+  }
+});
+
+test("browseMemories supports read-only memory, document, tags, document_id/tags filters and scores", async () => {
+  const seen = [];
+  const fetcher = async (url, init) => {
+    seen.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined });
+    if (url.includes("/memories/list")) {
+      return Response.json({
+        total: 1,
+        items: [{
+          id: "m1", text: "fact one", fact_type: "observation", document_id: "doc-1",
+          entities: "Alice, Bob", tags: ["project:x"], state: "valid"
+        }]
+      });
+    }
+    if (url.includes("/memories/mem-1")) {
+      return Response.json({
+        id: "mem-1", text: "x".repeat(20500) + "\0", type: "observation", state: "invalidated",
+        invalidation_reason: "superseded", entities: ["Alice"], tags: ["t1"], document_id: "doc-1",
+        source_memory_ids: ["src-1"], metadata: { source: "test" }
+      });
+    }
+    if (url.includes("/documents/doc-1")) {
+      return Response.json({
+        id: "doc-1", original_text: "y".repeat(20100), retain_params: { context: "ctx" },
+        tags: ["src"], memory_unit_count: 5, nodes_by_fact_type: { world: 2, experience: 2, observation: 1 },
+        document_metadata: { origin: "chat" }
+      });
+    }
+    if (url.includes("/tags?")) {
+      return Response.json({ total: 2, items: [{ tag: "project:x", count: 9 }, { tag: "shared", count: 3 }] });
+    }
+    if (url.endsWith("/memories/recall")) {
+      return Response.json({
+        results: [
+          { id: "r1", text: "matched recall", type: "observation", document_id: "doc-1", entities: ["Alice"], tags: ["project:x"], scores: { final: 0.99, reranker: 0.93, semantic: 0.45 } },
+          { id: "r2", text: "   ", type: "world" }
+        ]
+      });
+    }
+    throw Error("unexpected " + url);
+  };
+
+  const list = await browseMemories(cfg, { mode: "list", document_id: "doc-1", tags: ["project:x"] }, { fetcher });
+  assert.ok(seen[0].url.includes("document_id=doc-1"));
+  assert.ok(seen[0].url.includes("tags=project%3Ax"));
+  assert.ok(seen[0].url.includes("tags_match=any_strict"));
+  assert.equal(list.items[0].documentId, "doc-1");
+  assert.deepEqual(list.items[0].entities, ["Alice", "Bob"]);
+
+  const detail = await browseMemories(cfg, { mode: "memory", id: "mem-1" }, { fetcher });
+  assert.equal(seen[1].method, "GET");
+  assert.equal(detail.memory.text.length, 20000);
+  assert.equal(detail.memory.truncated, true);
+  assert.equal(detail.memory.state, "invalidated");
+  assert.equal(detail.memory.invalidationReason, "superseded");
+  assert.deepEqual(detail.memory.sourceMemoryIds, ["src-1"]);
+
+  const doc = await browseMemories(cfg, { mode: "document", id: "doc-1" }, { fetcher });
+  assert.equal(seen[2].method, "GET");
+  assert.equal(doc.document.originalText.length, 20000);
+  assert.equal(doc.document.truncated, true);
+  assert.equal(doc.document.memoryUnitCount, 5);
+  assert.equal(doc.document.metadata.origin, "chat");
+
+  const tags = await browseMemories(cfg, { mode: "tags", q: "proj" }, { fetcher });
+  assert.equal(seen[3].method, "GET");
+  assert.equal(tags.total, 2);
+  assert.equal(tags.items[0].tag, "project:x");
+
+  const recall = await browseMemories(cfg, { mode: "recall", q: "what?", tags: ["project:x"] }, { fetcher });
+  assert.equal(recall.total, 1);
+  assert.equal(recall.items[0].documentId, "doc-1");
+  assert.deepEqual(recall.items[0].scores, { final: 0.99, reranker: 0.93, semantic: 0.45 });
+  assert.deepEqual(seen[4].body.tags, ["project:x"]);
+  assert.equal(seen[4].body.tags_match, "any_strict");
+
+  for (const badId of ["../etc", ".", "..", "a/b", "id with spaces"]) {
+    await assert.rejects(() => browseMemories(cfg, { mode: "memory", id: badId }, { fetcher }));
+    await assert.rejects(() => browseMemories(cfg, { mode: "document", id: badId }, { fetcher }));
+  }
 });

@@ -39,7 +39,7 @@ function integer(value, min, max, field) {
   return value;
 }
 
-function bankId(value, field) {
+export function bankId(value, field) {
   if (typeof value !== "string" || !value || value !== value.trim() || value.length > 128 ||
     value === "." || value === ".." || /[/?#\x00-\x1f\x7f]/.test(value)) invalid(field);
   return value;
