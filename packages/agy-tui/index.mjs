@@ -5564,11 +5564,22 @@ async function restored(home, list, key, e, signal = null) {
 
 // ---- OpenAI chat completions
 
-function jsonError(status, message, headers = {}, type = "agy_tui_error") {
-  return new Response(JSON.stringify({ error: { message, type } }), {
+function jsonError(status, message, headers = {}, type = "agy_tui_error", more = {}) {
+  return new Response(JSON.stringify({ error: { message, type, ...more } }), {
     status,
     headers: { "Content-Type": "application/json", ...headers },
   })
+}
+
+// failureResponse is a turn's failure as a reply that isn't a stream: its
+// status, headers and kind, and a quota's reset (limited) as
+// resets_in_seconds in the error too, as a stream's error has it. magpie
+// trusts a Retry-After an hour at most and reads the reset from the body
+// for as long as it says, so with the header alone a model whose quota
+// was out till tomorrow was rested an hour, and the account first in the
+// order was asked for it again every hour (CNYellowMaster on X).
+function failureResponse(error) {
+  return jsonError(error.status ?? 502, error.message, error.headers, error.kind, error.retryAfter ? { resets_in_seconds: error.retryAfter } : {})
 }
 
 const toolCallOf = (call, index) => ({ ...(index === undefined ? {} : { index }), id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(restoreSlashCommands(call.arguments ?? {})) } })
@@ -5912,7 +5923,7 @@ function respond(id, model, turn, body) {
   if (body.stream) return new Response(streamOf(id, model, turn, parallel, offered, summarized), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
   return answered(id, model, turn, parallel, offered, summarized).then(
     (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }),
-    (error) => jsonError(error.status ?? 502, error.message, error.headers, error.kind),
+    (error) => failureResponse(error),
   )
 }
 
@@ -6164,7 +6175,7 @@ export async function handle(home, input, init = {}) {
     // a conversation taken for a turn that never began is in a state
     // nothing knows
     if (carried) forget(brainOf(home), carried.id)
-    return jsonError(error.status ?? 502, error.message, error.headers, error.kind)
+    return failureResponse(error)
   } finally {
     // its agy has it open now, or never will
     release?.()

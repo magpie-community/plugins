@@ -3242,6 +3242,9 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         expect(res.headers.get("retry-after")).toBe(String(reset))
         const { error } = await res.json()
         expect(error.type).toBe("rate_limit_error")
+        // the reset in the body too: magpie trusts a Retry-After an hour
+        // at most (CNYellowMaster on X)
+        expect(error.resets_in_seconds).toBe(reset)
         expect(error.message).toContain(notice.split("\n")[0].slice(2))
         expect(error.message).not.toMatch(/How's the CLI|\[1\] Good|Error ID/)
         clearRecords()
@@ -3252,6 +3255,28 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       } finally {
         delete process.env.FAKE_TUI_NOTICE
       }
+    }
+  }, 60_000)
+
+  // CNYellowMaster on X: agy 1.6.0's plan banner, its reset tomorrow, as
+  // the reporter's agy drew it. Not a stream, the reply said the reset in
+  // Retry-After alone, which magpie trusts an hour at most: the model
+  // rested an hour and the account first in the order was asked for it
+  // again, its quota still out till the next morning.
+  test("CNYellowMaster: the plan banner's reset tomorrow is in a non-stream reply's body as well as its Retry-After", async () => {
+    set("FAKE_TUI_NOTICE", "⚠ You've reached your Google AI Pro quota limit.\nResets tomorrow at 10:00 AM.")
+    try {
+      clearRecords()
+      const res = await chatOn(resumes, [hello])
+      expect(res.status).toBe(429)
+      const reset = Number(res.headers.get("retry-after"))
+      expect(reset).toBeGreaterThan(0)
+      expect(reset).toBeLessThanOrEqual(2 * 86400)
+      const { error } = await res.json()
+      expect(error).toMatchObject({ type: "rate_limit_error", resets_in_seconds: reset })
+      expect(error.message).toContain("You've reached your Google AI Pro quota limit. Resets tomorrow at 10:00 AM. (individual quota reached)")
+    } finally {
+      delete process.env.FAKE_TUI_NOTICE
     }
   }, 60_000)
 
