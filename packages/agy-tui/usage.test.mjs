@@ -149,7 +149,7 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
     expect(cwd).not.toBe(homeOf(id))
     expect(fs.existsSync(cwd)).toBe(false) // its folder is gone after
     expect(u.error).toBeUndefined()
-    expect(u.signIn).toBe("kept")
+    expect(u.signIn).toBe("renewed")
     const pools = u.windows.filter((w) => !w.model)
     expect(pools.map((w) => [w.pool, w.name, w.used])).toEqual([
       ["Gemini", "7 days", 0], ["Gemini", "5 hours", 0], ["Claude & GPT", "7 days", 66.394961], ["Claude & GPT", "5 hours", 0],
@@ -327,6 +327,27 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
       expect(u.error).toMatch(/the renewal didn't reach Google/)
       expect(u.error).not.toMatch(/oauth2|Bad Gateway|expiry/)
     }
+  })
+
+  // CNYellowMaster on X (agy-tui 0.1.95): agy's renewal once failed on
+  // the network (EOF), agy then renewed by itself, and `agy usage` and
+  // magpie's quota read were fine, but the account stayed signed out in
+  // magpie: a clean read said "kept", which leaves magpie's mark as it
+  // is. A clean read is agy using the sign-in now, so it says "renewed"
+  // and the mark goes (agy-cli's plugins#2309). A reading kept from
+  // before, read while nobody waited, still says "kept".
+  test("CNYellowMaster: after a renewal that failed on the network, the next clean read says renewed, so magpie's mark goes", async () => {
+    // the EOF line is agy-cli's #2304 form with EOF, not the reporter's bytes
+    said({ stderr: `${glog(["keyringAuth: loaded token, expiry=... expired=true", 'token refresh failed: Post "https://oauth2.googleapis.com/token": EOF'])}\nError: Authentication required. Please log in.`, code: 1 })
+    expect(await usage()).toMatchObject({ windows: [], signIn: "kept", error: expect.stringMatching(/the renewal didn't reach Google/) })
+    said({ stdout: JSON.stringify(REPORT) })
+    const u = await usage()
+    expect(u.error).toBeUndefined()
+    expect(u.windows.length).toBeGreaterThan(0)
+    expect(u.signIn).toBe("renewed")
+    // a failure after it still keeps or ends it as before
+    said({ stderr: "Error: connection reset" })
+    expect(await usage()).toMatchObject({ windows: [], signIn: "kept" })
   })
 
   test("plugins#2305: Google's refusal beside a stalled renewal, or a sign-in with nothing to renew it, still ends it", async () => {

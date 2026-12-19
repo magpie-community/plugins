@@ -165,9 +165,15 @@ async function fetchUsage(agy, home, { env, list, timeoutMs }) {
     try {
       // as agy-cli's fetchUsage: a report agy says it made, or output
       // that isn't one, read as a report; an empty stdout (agy 1.5.22
-      // prints a failed request to stderr alone) is what stderr says
-      if (result.code === 0 && report?.status === "SUCCESS") return { ...parsed(report), signIn: "kept" }
-      if (result.code === 0 && !report?.status && result.stdout.trim()) return { ...parsed(result.stdout), signIn: "kept" }
+      // prints a failed request to stderr alone) is what stderr says.
+      // A clean read is agy using this sign-in now, so it says "renewed",
+      // as agy-cli's does (plugins#2309): a lapse magpie marked before
+      // (a renewal that failed on the network, a request's 401) is taken
+      // off by it. "kept" left the account signed out in magpie while
+      // `agy usage` and its quota read fine (CNYellowMaster on X). A
+      // reading kept from before (readUsage's late) still says "kept".
+      if (result.code === 0 && report?.status === "SUCCESS") return { ...parsed(report), signIn: "renewed" }
+      if (result.code === 0 && !report?.status && result.stdout.trim()) return { ...parsed(result.stdout), signIn: "renewed" }
       said = report?.status && report.status !== "SUCCESS"
         ? String(report.error || report.response || "").trim()
         : result.stderr + "\n" + result.stdout
