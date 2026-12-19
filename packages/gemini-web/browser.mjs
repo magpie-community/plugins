@@ -206,7 +206,7 @@ async function signInLocal(profile, { browser = findBrowser(), launch, timeout, 
   }
 }
 
-export async function signIn(profile, { timeout = 5 * 60_000, poll = 1000, settle = 2500, recheck = 5000, ready = async () => true, launch = openBrowser, browser, cdpURL = "", signal } = {}) {
+export async function signIn(profile, { timeout = 8 * 60_000, poll = 1000, settle = 2500, recheck = 5000, ready = async () => true, launch = openBrowser, browser, cdpURL = "", signal } = {}) {
   if (!cdpURL) return signInLocal(profile, { browser, launch, timeout, ready, signal })
 
   // Wait for both Gemini tab arrival and ready(cookies) because Google sets cookies on intermediate pages (#1837).

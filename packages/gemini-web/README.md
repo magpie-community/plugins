@@ -19,7 +19,7 @@ text. Unofficial: Google can change or stop it at any time.
    browser, or none, the window opens or the missing-browser error appears
    straight away. Sign in yourself in the dedicated window and follow any
    Google prompts until Gemini shows you are signed in. Then **quit that
-   browser instance completely** within the sign-in timeout (five minutes
+   browser instance completely** within the sign-in timeout (eight minutes
    by default). On macOS, press **Cmd+Q** in the dedicated browser because
    closing the last window can leave its process running.
 
@@ -214,7 +214,7 @@ English, Traditional Chinese and Simplified Chinese. Changes to the page can bre
 - `GEMINI_WEB_BROWSER`: explicit browser binary path for local sign-in (an invalid path is reported in the error).
 - `GEMINI_WEB_PROFILE`: directory where the plugin keeps local browser profiles.
 - `GEMINI_WEB_BROWSER_CDP`: loopback/external CDP endpoint (`http(s)://` or `ws(s)://`, without embedded credentials) of a user-managed Chromium instance.
-- `GEMINI_WEB_LOGIN_TIMEOUT_MIN`: minutes the sign-in waits for the account (1 to 60; 20 with CDP, 5 locally).
+- `GEMINI_WEB_LOGIN_TIMEOUT_MIN`: minutes the sign-in waits for the account (1 to 60; 20 with CDP, 8 locally).
 
 ---
 
@@ -245,7 +245,7 @@ English, Traditional Chinese and Simplified Chinese. Changes to the page can bre
   ```
 - 每次 CDP 登录都会创建独立的 `BrowserContext`（`Target.createBrowserContext`），绝不读取默认上下文的登录态，且仅跟踪本次创建的登录标签页（关闭即取消，默认等待 20 分钟，可通过 `GEMINI_WEB_LOGIN_TIMEOUT_MIN` 设为 1–60 分钟）。外部 Chromium 重启后原上下文会消失，静默续期会把账号已保存的 Cookie 注入一个新的独立上下文中自动恢复登录，绝不回退读取默认上下文；仅当已保存的会话不再被 Google 接受（已过期，或新上下文无法复用的设备绑定会话）时恢复失败，才需在 Magpie 中重新登录。取消 `GEMINI_WEB_BROWSER_CDP` 后也不会对 CDP 账号误开本地浏览器。
 
-- **本机登录**：在插件打开的专用浏览器窗口中登录 Google 账号，按提示继续，确认 Gemini 已显示登录状态，然后在默认 5 分钟的登录时限内完全退出这个浏览器实例。macOS 请按 **Cmd+Q**，仅关闭最后一个窗口可能不会结束进程。手动登录阶段不启用 DevTools，插件不接触密码。浏览器正常退出后，插件才使用同一浏览器和同一独立配置无头启动，禁止恢复标签页，通过 `127.0.0.1` 上的 DevTools 读取已保存的 Google 会话 Cookie，并在 Gemini 验证成功后保存账号。超时、取消、浏览器崩溃、找不到会话或验证失败均不会保存账号。装了两个及以上浏览器时可选“自动选择”或指定 Chrome、Edge、Chromium、Brave。指定的浏览器会随账号保存，用于续期。也可使用访客模式（目前是 3.5 Flash-Lite）。
+- **本机登录**：在插件打开的专用浏览器窗口中登录 Google 账号，按提示继续，确认 Gemini 已显示登录状态，然后在默认 8 分钟的登录时限内完全退出这个浏览器实例。macOS 请按 **Cmd+Q**，仅关闭最后一个窗口可能不会结束进程。手动登录阶段不启用 DevTools，插件不接触密码。浏览器正常退出后，插件才使用同一浏览器和同一独立配置无头启动，禁止恢复标签页，通过 `127.0.0.1` 上的 DevTools 读取已保存的 Google 会话 Cookie，并在 Gemini 验证成功后保存账号。超时、取消、浏览器崩溃、找不到会话或验证失败均不会保存账号。装了两个及以上浏览器时可选“自动选择”或指定 Chrome、Edge、Chromium、Brave。指定的浏览器会随账号保存，用于续期。也可使用访客模式（目前是 3.5 Flash-Lite）。
 - **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话；Google 仍会把部分临时对话列进 Gemini 历史（打不开的一条），所以回复结束后插件会用网页自己的删除（`GzXR5e`）删掉这次请求建的那条对话，删除失败不影响请求。边生成边返回。页面令牌读一次后留着，不会每次请求都去取；过了 15 分钟仍照用（最多六小时），同时在后台重新读 `/app`，所以停了一阵后的请求不用等页面；Google 不认的令牌会换新的再发一次。同时需要页面的请求和模型列表共用一次读取。没有本地后端、没有文件上传、没有重试等待。
 - **保持登录**：Google 回复里更新的 Cookie 会存回账号；每十分钟按网页的方式续期；失效时先续期，再无窗口地打开同一个配置让浏览器自己续期，都不行才请你重新登录。登录时选定的浏览器被卸载或不可执行时，续期会指出该路径并要求重新登录，不会改用其他浏览器打开同一个配置。
 - **工具**：4 Neon 在工具循环里会回"本轮可用工具调用次数已耗尽"而不发下一个调用，把客户端的工具当成了网页版自带、有次数限制的工具。提示词里写明这些工具没有次数限制；仍这样回、又没有调用的短回复，会带上纠正再请求一次，不会显示出来。为此带工具的回复前 240 个字符会先留住，确认不是这句再发出。

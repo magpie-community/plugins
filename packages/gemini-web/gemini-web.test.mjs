@@ -1497,14 +1497,14 @@ test("only GEMINI_WEB_* env vars are read for browser discovery", () => {
   expect(browserCandidates("linux", { GEMINI_WEB_BROWSER: "/custom/chrome" }, { exists: (p) => p === "/custom/chrome" })).toEqual(["/custom/chrome"])
 })
 
-test("GEMINI_WEB_LOGIN_TIMEOUT_MIN sets the sign-in window (20 min remote, 5 min local, 1-60 override)", () => {
+test("GEMINI_WEB_LOGIN_TIMEOUT_MIN sets the sign-in window (20 min remote, 8 min local, 1-60 override)", () => {
   expect(I.loginTimeout("http://127.0.0.1:9222", "")).toBe(20 * 60_000)
-  expect(I.loginTimeout("", "")).toBe(5 * 60_000)
+  expect(I.loginTimeout("", "")).toBe(8 * 60_000)
   expect(I.loginTimeout("http://127.0.0.1:9222", "30")).toBe(30 * 60_000)
   expect(I.loginTimeout("", "2")).toBe(2 * 60_000)
   expect(I.loginTimeout("http://127.0.0.1:9222", "0")).toBe(20 * 60_000)
-  expect(I.loginTimeout("", "61")).toBe(5 * 60_000)
-  expect(I.loginTimeout("", "soon")).toBe(5 * 60_000)
+  expect(I.loginTimeout("", "61")).toBe(8 * 60_000)
+  expect(I.loginTimeout("", "soon")).toBe(8 * 60_000)
   expect(signInFailure({ state: "none", closed: false }, 20)).toContain("20 分钟")
   expect(signInFailure({ state: "none", closed: false }, 5)).toContain("5 分钟")
 })
