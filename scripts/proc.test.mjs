@@ -100,6 +100,7 @@ test("runtime proc copies match the canonical implementation", () => {
     gumloop: ["gumloop.mjs"],
     goanyapi: ["src/auth.ts"],
     "kimi-desktop": ["adapter.mjs"],
+    "minimax-design": ["media-sync.mjs"],
     nanobot: ["runtime.mjs", "bridge.mjs"],
     "nowledge-mem-agent": ["lib/files.mjs"],
     "page-harnessweight": ["harnessweight.hooks.mjs"],
