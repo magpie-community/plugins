@@ -252,10 +252,99 @@ function limitHead(line) {
     at = space + 1
   }
 }
+// agy 1.6.0's plan quota ending, as its binary words it ("You've reached
+// your %s quota limit. Resets %s.", the plan's name and the reset each
+// left out when agy has none): "⚠ You've reached your Google AI Ultra
+// quota limit. Resets 4:26 AM." (a reset later the same day) or "⚠ You've
+// reached your Google AI Pro quota limit. Resets Dec 20 at 4:34 AM."
+// (plugins#2730, agy-tui's QUOTA_NOTICE since 0.1.90). agy may write its
+// "Add AI credits:" or "Upgrade to AI Ultra:" link and an Error ID under
+// it (planTail). Like LIMIT_LINE it is matched by its shape, at the start
+// of a line of its own (planEnding).
+const PLAN_LINE = /^⚠ You(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
+const PLAN_BANNER = /\bYou(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
+// the longest start of one held while it streams: "⚠ You have reached your
+// ", six words of a plan's name and "usage limi"
+const PLAN_HOLD_MAX = 160
+const PLAN_STARTS = ["⚠ You've reached your ", "⚠ You have reached your "]
+const PLAN_WORDS = ["quota limit", "usage limit"]
+// What of that ending's start a line has so far: "full" once it reads
+// "⚠ You've reached your … quota limit", "partial" while the line is a
+// start of one, else null.
+function planHead(line) {
+  if (PLAN_LINE.test(line)) return "full"
+  if (line.includes("\n") || line.length > PLAN_HOLD_MAX) return null
+  const start = PLAN_STARTS.find((start) => line.toLowerCase().startsWith(start.toLowerCase()))
+  if (!start) return PLAN_STARTS.some((start) => start.toLowerCase().startsWith(line.toLowerCase())) ? "partial" : null
+  const rest = line.slice(start.length).toLowerCase()
+  for (let at = 0, words = 0; ; words++) {
+    if (PLAN_WORDS.some((end) => end.startsWith(rest.slice(at)))) return "partial"
+    const space = rest.indexOf(" ", at)
+    if (words === 6) return null
+    // a word of the plan's name still streaming ("Google AI Ult")
+    if (space < 0) return /^[a-z0-9.+_-]+$/.test(rest.slice(at)) ? "partial" : null
+    if (!/^[a-z0-9.+_-]+$/.test(rest.slice(at, space))) return null
+    at = space + 1
+  }
+}
+// What agy may write under its plan ending: the notice's links ("Add AI
+// credits: https://…", or the label and its link on two lines, as agy-tui
+// sees them drawn), an Error ID, and a reset agy put on a line of its own.
+// partial: the last line may be one still streaming.
+const PLAN_LABEL_LINE = /^[A-Z][A-Za-z0-9 ]{0,40}:$/
+const PLAN_RESET_LINE = /^Resets \S.*$/
+function planTail(rest, partial = false) {
+  const lines = rest.split("\n").map((line) => line.trim())
+  if (lines[0]) return false
+  const last = lines.length - 1
+  // whether lines[i] is still streaming, so may be a start of what it will be
+  const open = (i) => partial && i === last && !rest.endsWith("\n")
+  // a link on a line of its own, under its label
+  const url = (i) => /^https:\/\/\S+$/.test(lines[i] ?? "") || (open(i) && ("https://".startsWith(lines[i]) || /^https:\/\/\S*$/.test(lines[i])))
+  return lines.every((line, i) => !line || NOTICE_LINK_LINE.test(line) || NOTICE_ID_LINE.test(line) ||
+    (i === 1 && PLAN_RESET_LINE.test(line)) ||
+    (PLAN_LABEL_LINE.test(line) && (open(i) || (i < last && url(i + 1)))) ||
+    (i > 0 && PLAN_LABEL_LINE.test(lines[i - 1]) && url(i)) ||
+    (open(i) && NOTICE_LINK_START.test(line)))
+}
+// planNotice is a plan ending's words without "⚠ ", its links and Error
+// ID: the banner, and its reset when agy wrote that on the next line.
+function planNotice(ending) {
+  const lines = ending.trim().split("\n").map((line) => line.trim())
+  const words = [lines[0].replace(/^⚠ /, "")]
+  if (PLAN_RESET_LINE.test(lines[1] ?? "")) words.push(lines[1])
+  return words.join(" ")
+}
 const quotaReached = (detail) =>
-  /\b(?:(?:individual|third-party) quota|\d+-(?:hour|day|week|month) (?:[a-z-]+ ){0,3}usage limit) reached\b/i.test(detail || "")
+  /\b(?:(?:individual|third-party) quota|\d+-(?:hour|day|week|month) (?:[a-z-]+ ){0,3}usage limit) reached\b/i.test(detail || "") ||
+  PLAN_BANNER.test(detail || "")
 const QUOTA_DETAIL_RE = /QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|code 429\b/i
-const QUOTA_RESET_RE = /Resets in [0-9hms]+|Your quota will reset after [0-9hms]+/i
+// a reset agy's notices name: "Resets in 4h41m53s", Google's "Your quota
+// will reset after 2h7m3.5s", and agy 1.6.0's local clock time, "Resets
+// 4:26 AM.", "Resets Dec 20 at 4:34 AM.", "Resets tomorrow at 9:51 PM."
+const QUOTA_RESET_RE = /Resets in [0-9hms]+|Your quota will reset after [0-9hms]+|\bResets (?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}(?:,\s*\d{4})? |today |tomorrow )?(?:at )?\d{1,2}:\d{2}(?:\s*[AP]M)?/i
+// thirdPartyWhy is why, with the words a magpie before 0.1.6659 rests one
+// model of a Google sign-in on (antigravityPoolQuota: "individual|third-
+// party quota reached") named after it when the notice doesn't say them,
+// as agy-tui's thirdPartyWhy does (plugins#2678, #2728). magpie from
+// 0.1.6659 rests the model on "Antigravity quota reached:" alone; an older
+// one rested the whole sign-in, so Gemini waited out a Claude reset.
+// - agy's "5-hour third-party usage limit reached. Switch to Gemini
+//   models…" is the Claude and GPT pool: "(third-party quota reached)".
+// - agy 1.6.0's plan banner is drawn for either pool (sinsoul saw it with
+//   only the Claude pool spent, plugins#2728) and names none: "(individual
+//   quota reached)", the model's own pool.
+// The words are added, never swapped in for "Antigravity quota reached:",
+// which a relay's magpie reads (agyBridgeQuota). Gemini's "Individual
+// quota reached" and "Third-party quota reached" are left as they are.
+function thirdPartyWhy(why, notice) {
+  if (/\bthird-party quota reached\b/i.test(why)) return why
+  const text = `${why}\n${notice ?? ""}`
+  const pool = /\b5-hour third-party usage limit\b/i.test(text) || /\bthird-party quota\b/i.test(text) || /\bswitch to gemini models\b/i.test(text)
+  if (!pool && PLAN_BANNER.test(text) && !/\bindividual quota reached\b/i.test(text)) return `${why} (individual quota reached)`
+  if (!pool || (/\bindividual quota reached\b/i.test(text) && !/\bthird-party\b/i.test(text))) return why
+  return `${why} (third-party quota reached)`
+}
 // Google's content safety refusal of a model call, as agy logs it
 // ("agent executor error: generating and executing: A response attempt was
 // blocked by content safety filters: …", plugins#2097)
@@ -390,7 +479,7 @@ const LINE_CORES = [...AGENT_ERROR_CORES, BUSY_CORE, ...AUTH_CORES, ATTEMPT_CORE
 const HOLD_MAX = Math.max(
   ...AGENT_ERROR_MARKERS.map((marker) => marker.length), CAP_MARKER.length, CAP_TAIL_CORE.length,
   ...QUOTA_MARKERS.map((marker) => marker.length), BUSY_MARKER.length, ...AUTH_MARKERS.map((marker) => marker.length),
-  LIMIT_HOLD_MAX + 1,
+  LIMIT_HOLD_MAX + 1, PLAN_HOLD_MAX + 1,
 ) - 1
 // AGY_BRIDGE_MINIMAL_AGENT=1 once ran a custom agent with
 // excludeDefaultComponents, which dropped agy's own prompt components. Every
@@ -1642,8 +1731,7 @@ async function searchAsAccount(query, count, email, abort) {
         // asks the next one, as it does a key. Only agy's notice, a line of
         // its own that starts with "⚠ " and ends the reply, is read: the
         // model's own answer about an error is not one
-        const last = said.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1)
-        const notice = last?.startsWith("⚠ ") ? last : null
+        const notice = endingNotice(said)
         const refused = how === "ended" && !output && notice ? classifyAgyFailure(notice) : null
         if (refused?.status === 401) throw await signInRefusal(refused.message)
         if (refused) throw new SearchStatusError(refused.status, refused.message, resetSeconds(notice))
@@ -1663,13 +1751,66 @@ async function searchAsAccount(query, count, email, abort) {
   }
 }
 
+const RESET_MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 }
+
 // resetSeconds is the time agy's quota notice says the quota is back
 // ("Resets in 1h18m40s", "Resets in 6d2h", Google's 429 "Your quota will
-// reset after 2h7m3.5s"), in whole seconds, as magpie reads a retryAfter
-function resetSeconds(notice) {
-  const m = /\b(?:Resets in|reset after) (?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s)?/i.exec(notice || "")
-  const seconds = m ? Math.ceil((+m[1] || 0) * 86400 + (+m[2] || 0) * 3600 + (+m[3] || 0) * 60 + (+m[4] || 0)) : 0
-  return seconds ? String(seconds) : undefined
+// reset after 2h7m3.5s"), in whole seconds, as magpie reads a retryAfter.
+// agy 1.6.0 says a local clock time instead: "Resets Dec 20 at 4:34 AM.",
+// "Resets tomorrow at 9:51 PM.", and a reset later the same day without
+// "at", "Resets 4:26 AM." (plugins#2730), read as agy-tui's resetSeconds
+// reads them: a time already past today is tomorrow's, a date already
+// past this year is next year's.
+export function resetSeconds(notice, now = Date.now()) {
+  const text = notice || ""
+  const m = /\b(?:Resets in|reset after) (?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s)?/i.exec(text)
+  if (m && (m[1] || m[2] || m[3] || m[4])) {
+    return String(Math.ceil((+m[1] || 0) * 86400 + (+m[2] || 0) * 3600 + (+m[3] || 0) * 60 + (+m[4] || 0)))
+  }
+  const abs = /\bResets (?:(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* (\d{1,2})(?:,\s*(\d{4}))? |(today|tomorrow) )?(?:at )?(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i.exec(text)
+  if (!abs) return undefined
+  let hour = Number(abs[5])
+  const minute = Number(abs[6])
+  const ampm = abs[7]?.toUpperCase()
+  if (ampm) {
+    if (hour < 1 || hour > 12) return undefined
+    if (ampm === "PM" && hour < 12) hour += 12
+    else if (ampm === "AM" && hour === 12) hour = 0
+  } else if (hour > 23) {
+    return undefined
+  }
+  if (minute > 59) return undefined
+  const cur = new Date(now)
+  let target
+  if (abs[1]) {
+    const month = RESET_MONTHS[abs[1].slice(0, 3).toLowerCase()]
+    const day = Number(abs[2])
+    const year = abs[3] ? Number(abs[3]) : cur.getFullYear()
+    target = new Date(year, month, day, hour, minute, 0, 0)
+    if (!abs[3] && target.getTime() <= now) target = new Date(year + 1, month, day, hour, minute, 0, 0)
+  } else {
+    const dayOffset = abs[4]?.toLowerCase() === "tomorrow" ? 1 : 0
+    target = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + dayOffset, hour, minute, 0, 0)
+    if (!abs[4] && target.getTime() <= now) target = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + 1, hour, minute, 0, 0)
+  }
+  const secs = Math.ceil((target.getTime() - now) / 1000)
+  return secs > 0 && secs <= 366 * 86400 ? String(secs) : undefined
+}
+
+// endingNotice is agy's notice that ends a reply, without its links and
+// Error ID: its last line, when that starts with "⚠ ", or agy 1.6.0's
+// plan ending with what agy writes under it (planTail, plugins#2730).
+// The model's own answer about an error is not one.
+function endingNotice(said) {
+  const lines = String(said ?? "").split(/\r?\n/).map((l) => l.trim())
+  const last = lines.filter(Boolean).at(-1)
+  if (last?.startsWith("⚠ ")) return last
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].startsWith("⚠ ")) continue
+    if (!PLAN_LINE.test(lines[i])) return null
+    return planTail("\n" + lines.slice(i + 1).join("\n")) ? planNotice(lines.slice(i).join("\n")) : null
+  }
+  return null
 }
 
 // withReset gives a rate limit the reset its notice names, if it names
@@ -3472,7 +3613,7 @@ class Turn {
       const marker = text.lastIndexOf(core)
       if (marker >= 0 && noticeTail(text.slice(marker + core.length), true)) return this.lineFrom(text, marker)
     }
-    const quota = this.quotaEnding(text)
+    const quota = this.quotaEnding(text, undefined, true)
     const ending = Math.max(
       quota,
       this.quotaEnding(text, BUSY_CORE),
@@ -3490,7 +3631,8 @@ class Turn {
       const startsLine = this.startsLine(text, at)
       this.heldQuota = QUOTA_MARKERS.some((marker) => marker.startsWith(tail)) ||
         (startsLine && QUOTA_CORES.some((core) => core.startsWith(tail))) ||
-        (tail[0] === "\n" && limitHead(tail.slice(1)) === "partial") || (startsLine && limitHead(tail) === "partial")
+        (tail[0] === "\n" && limitHead(tail.slice(1)) === "partial") || (startsLine && limitHead(tail) === "partial") ||
+        (tail[0] === "\n" && planHead(tail.slice(1)) === "partial") || (startsLine && planHead(tail) === "partial")
       if (this.heldQuota || AGENT_ERROR_MARKERS.some((marker) => marker.startsWith(tail)) ||
         BUSY_MARKER.startsWith(tail) || AUTH_MARKERS.some((marker) => marker.startsWith(tail)) ||
         (keep > 1 && (RETRY_MARKER.startsWith(tail) || ATTEMPT_MARKER.startsWith(tail) ||
@@ -3524,13 +3666,15 @@ class Turn {
     return at > 0 && text[at - 1] === "\n" && !this.cuts.includes(at) ? at - 1 : at
   }
 
-  // Where agy's quota ending (either of QUOTA_CORES, or LIMIT_LINE's
-  // shape), or another ending matched by its start (BUSY_CORE), starts in
-  // text, with the newline before it: a line of its own that only
-  // whitespace follows, so far. -1 when there is none; one more text
-  // follows was the model quoting it.
-  quotaEnding(text, core) {
-    if (!core) return Math.max(this.limitEnding(text), ...QUOTA_CORES.map((quota) => this.quotaEnding(text, quota)))
+  // Where agy's quota ending (either of QUOTA_CORES, LIMIT_LINE's shape,
+  // or agy 1.6.0's plan ending, PLAN_LINE), or another ending matched by
+  // its start (BUSY_CORE), starts in text, with the newline before it: a
+  // line of its own that only whitespace follows, so far (the plan
+  // ending's links and Error ID too, planTail, a link still streaming
+  // with `partial`). -1 when there is none; one more text follows was the
+  // model quoting it.
+  quotaEnding(text, core, partial = false) {
+    if (!core) return Math.max(this.limitEnding(text), this.planEnding(text, partial), ...QUOTA_CORES.map((quota) => this.quotaEnding(text, quota)))
     const at = text.lastIndexOf(core)
     if (at < 0) return -1
     if (!this.startsLine(text, at) || text.slice(at).trimEnd().includes("\n")) return -1
@@ -3547,6 +3691,23 @@ class Turn {
     const line = text.slice(at, end)
     if (line.includes("\n") || !this.startsLine(text, at) || !LIMIT_LINE.test(line)) return -1
     return this.lineFrom(text, at)
+  }
+
+  // Where agy 1.6.0's plan ending (PLAN_LINE) starts in text, with the
+  // newline before it: the start of a line that only the notice's own
+  // lines (planTail) follow, so far. -1 when there is none, as
+  // quotaEnding's: the model quoting it mid-line, or with its own words
+  // after, is the model's.
+  planEnding(text, partial = false) {
+    for (let at = text.lastIndexOf("⚠"); at >= 0; at = at > 0 ? text.lastIndexOf("⚠", at - 1) : -1) {
+      if (!this.startsLine(text, at)) continue
+      const nl = text.indexOf("\n", at)
+      const line = nl < 0 ? text.slice(at) : text.slice(at, nl)
+      if (!PLAN_LINE.test(line)) return -1
+      if (nl >= 0 && !planTail(text.slice(nl), partial)) return -1
+      return this.lineFrom(text, at)
+    }
+    return -1
   }
 
   // Where agy's status notice (STATUS_LINE) starts in text, with the newline
@@ -3658,7 +3819,8 @@ class Turn {
     } else if (this.quotaEnding(this.heldText) >= 0) {
       this.agentError = true
       this.agentErrorCore = QUOTA_CORE
-      this.quotaNotice = this.heldText.trim().replace(/^⚠ /, "")
+      const plan = this.planEnding(this.heldText)
+      this.quotaNotice = plan >= 0 ? planNotice(this.heldText.slice(plan)) : this.heldText.trim().replace(/^⚠ /, "")
       this.heldText = ""
     } else if (this.quotaEnding(this.heldText, BUSY_CORE) >= 0) {
       this.agentError = true
@@ -5096,7 +5258,7 @@ class Proc {
     if (core === QUOTA_CORE) {
       // Google's own words, the reset with them: magpie rests the account
       // until then and asks the next one
-      return withReset(new AgentTurnError(`agy bridge: Antigravity quota reached: ${turn.quotaNotice}`, "rate_limit_error"), turn.quotaNotice)
+      return withReset(new AgentTurnError(thirdPartyWhy(`agy bridge: Antigravity quota reached: ${turn.quotaNotice}`, turn.quotaNotice), "rate_limit_error"), turn.quotaNotice)
     }
     if (core === STATUS_CORE) return this.#statusError(turn.quotaNotice)
     if (core === BUSY_CORE) {
@@ -5179,7 +5341,7 @@ class Proc {
     }
     if (QUOTA_DETAIL_RE.test(detail) || quotaReached(detail)) {
       return withReset(new AgentTurnError(
-        `agy bridge: Antigravity quota or rate limit reached${detail ? ": " + detail : ""}${refused429(detail) ? " — Antigravity answers this same bare 429 to a system prompt it turns away whatever quota is left, so if quota is left it is not a quota and waiting won't help: something in this agent's system prompt is being matched" : ""}`,
+        `${thirdPartyWhy(`agy bridge: Antigravity quota or rate limit reached${detail ? ": " + detail : ""}`, detail)}${refused429(detail) ? " — Antigravity answers this same bare 429 to a system prompt it turns away whatever quota is left, so if quota is left it is not a quota and waiting won't help: something in this agent's system prompt is being matched" : ""}`,
         "rate_limit_error",
       ), detail)
     }
@@ -5262,7 +5424,7 @@ class Proc {
       if (!fallback || closing || this.turn !== turn || turn.done || turn.cancelRequested) return
       if (process.env.AGY_BRIDGE_PRECHECK_CANCEL === "0") return
       // Let ACP confirm a held quota ending so the existing error can carry its reset.
-      const quota = turn.quotaEnding(turn.heldText)
+      const quota = turn.quotaEnding(turn.heldText, undefined, true)
       if (quota >= 0 && QUOTA_RESET_RE.test(turn.heldText.slice(quota))) return
       // An incomplete ending gets until the next update or the prompt response.
       // shortcut: the fallback waits for one more ACP update only, so a quota notice split into three or more chunks may lose its reset time; wait until the held text resolves if agy is seen splitting it that way
@@ -14716,7 +14878,7 @@ function classifyAgyFailure(detail) {
     )
     const resetMatch = QUOTA_RESET_RE.exec(text)?.[0]
     const msg = line
-      ? `agy bridge: Antigravity quota reached: ${line}`
+      ? thirdPartyWhy(`agy bridge: Antigravity quota reached: ${line}`, line)
       : resetMatch
         ? `agy bridge: Antigravity quota or rate limit reached (${resetMatch})`
         : "agy bridge: Antigravity quota or rate limit reached (429)"

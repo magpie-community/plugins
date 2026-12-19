@@ -2045,7 +2045,9 @@ test("plugins#2371: agy's 5-hour third-party usage limit ending fails the turn a
       const text = await response.text()
       const error = sseError(text)
       assert.equal(error?.type, "rate_limit_error", text)
-      assert.equal(error.message, "agy bridge: Antigravity quota reached: " + LIMIT_LINE.replace(/^⚠ /, ""))
+      // the Claude and GPT pool's words, for a magpie before 0.1.6659
+      // (plugins#2678, as agy-tui names it)
+      assert.equal(error.message, "agy bridge: Antigravity quota reached: " + LIMIT_LINE.replace(/^⚠ /, "") + " (third-party quota reached)")
       assert.equal(error.resets_in_seconds, LIMIT_RESET)
       assert.ok(!text.includes("⚠"), "no banner reaches the client")
       assert.ok(!text.includes("text_delta"), "nothing of it went as the reply")
@@ -2058,7 +2060,7 @@ test("plugins#2371: agy's 5-hour third-party usage limit ending fails the turn a
       messages: [{ role: "user", content: "hello" }] }))).text()
     assert.equal(replyText(await readSse(new Response(text))), "Let me look")
     assert.equal(sseError(text)?.type, "rate_limit_error", text)
-    assert.match(sseError(text).message, /Resets in 4h46m34s\.$/)
+    assert.match(sseError(text).message, /Resets in 4h46m34s\. \(third-party quota reached\)$/)
   })
 })
 
@@ -2077,7 +2079,7 @@ test("plugins#2371: agy's quota endings, old wordings and new, fail a non-stream
       const body = await response.json()
       assert.equal(response.status, 429, JSON.stringify(body))
       assert.equal(body.error.type, "rate_limit_error")
-      assert.equal(body.error.message, "agy bridge: Antigravity quota reached: " + line.replace(/^⚠ /, ""))
+      assert.equal(body.error.message, "agy bridge: Antigravity quota reached: " + line.replace(/^⚠ /, "") + (line === LIMIT_LINE ? " (third-party quota reached)" : ""))
       assert.equal(response.headers.get("retry-after"), String(reset))
       assert.equal(body.error.resets_in_seconds, reset)
     })
@@ -2101,6 +2103,137 @@ test("plugins#2371: model text that mentions a usage limit is the model's, not a
         messages: [{ role: "user", content: "what about the limit?" }] })))
       assert.equal(parsed.error, null, JSON.stringify(chunks))
       assert.equal(replyText(parsed), chunks.join(""))
+    })
+  }
+})
+
+// plugins#2730 (sinsoul's banners from #2728, agy 1.6.0): agy reworded
+// the plan quota ending, and words a reset later the same day without
+// "at". agy-cli knew neither, so the ending went out as the reply, a 200.
+const PLAN_SAME_DAY = "⚠ You've reached your Google AI Ultra quota limit. Resets 4:26 AM."
+const PLAN_DATED = "⚠ You've reached your Google AI Pro quota limit. Resets Dec 20 at 4:34 AM."
+// what magpie reads a model's pool refusal by: before 0.1.6659 only the
+// first (antigravityPoolQuota), a relay's the second (agyBridgeQuota)
+const OLD_POOL_QUOTA = /\b(?:individual|third-party) quota reached\b/i
+const BRIDGE_QUOTA = /\bagy(?: bridge|-tui): antigravity quota (?:or rate limit )?reached\b/i
+// the seconds from now to a local clock time, the calendar's way (a DST
+// night is not 24h): the next one, or that date's
+function localReset(now, hour, minute, month, day) {
+  const cur = new Date(now)
+  if (month !== undefined) {
+    let target = new Date(cur.getFullYear(), month, day, hour, minute, 0, 0)
+    if (target.getTime() <= now) target = new Date(cur.getFullYear() + 1, month, day, hour, minute, 0, 0)
+    return Math.ceil((target.getTime() - now) / 1000)
+  }
+  let target = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate(), hour, minute, 0, 0)
+  if (target.getTime() <= now) target = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + 1, hour, minute, 0, 0)
+  return Math.ceil((target.getTime() - now) / 1000)
+}
+
+test("plugins#2730: agy 1.6.0's plan quota ending fails the turn as a rate limit with its reset, and rests the model", async () => {
+  for (const [line, reset] of [
+    [PLAN_SAME_DAY, (now) => localReset(now, 4, 26)],
+    [PLAN_DATED, (now) => localReset(now, 4, 34, 11, 20)],
+  ]) {
+    const whole = "\n" + line + "\n"
+    for (const chunks of [
+      [whole],
+      [line],
+      // split in its opening, in the plan's name and in "quota limit"
+      [whole.slice(0, 4), whole.slice(4, 14), whole.slice(14, 36), whole.slice(36, 50), whole.slice(50)],
+      // what agy writes under it, as agy-tui sees it drawn: the link's
+      // label and link on two lines, and an Error ID
+      [whole, "Add AI credits:\nhttps://antigravity.google/g1-credits?utm_source=antigravity_cli&email=user%40example.com\n", "Error ID: 0f3c-redacted\n"],
+      // the label and link on one line, as agy writes its appeal link
+      [whole, "Upgrade to AI Ultra: https://antigravity.google/g1-upgrade?utm_campaign=argon_cli_limit\nError ID: bcbe885c-18e2-47cb-8a92-920500447403-56"],
+    ]) {
+      await withKit({}, async (kit) => {
+        markerAgent(kit, chunks)
+        const response = await kit.request(baseBody({ metadata: { user_id: "plan-end" },
+          messages: [{ role: "user", content: "hello" }] }))
+        const text = await response.text()
+        const error = sseError(text)
+        assert.equal(error?.type, "rate_limit_error", text)
+        assert.equal(error.message, "agy bridge: Antigravity quota reached: " + line.replace(/^⚠ /, "") + " (individual quota reached)")
+        assert.match(error.message, OLD_POOL_QUOTA)
+        assert.match(error.message, BRIDGE_QUOTA)
+        assert.doesNotMatch(error.message, /Add AI credits|Upgrade to AI Ultra|antigravity\.google|Error ID/)
+        assert.equal(error.resets_in_seconds, reset(kit.clock.now()), JSON.stringify(chunks))
+        assert.ok(!text.includes("⚠"), "no banner reaches the client")
+        assert.ok(!text.includes("text_delta"), "nothing of it went as the reply")
+      })
+    }
+    // not a stream: an HTTP 429, its reset as Retry-After and in the body
+    await withKit({}, async (kit) => {
+      markerAgent(kit, [whole])
+      const response = await kit.request(baseBody({ metadata: { user_id: "plan-json" },
+        messages: [{ role: "user", content: "hello" }], stream: false }))
+      const body = await response.json()
+      assert.equal(response.status, 429, JSON.stringify(body))
+      assert.equal(body.error.type, "rate_limit_error")
+      assert.equal(body.error.message, "agy bridge: Antigravity quota reached: " + line.replace(/^⚠ /, "") + " (individual quota reached)")
+      assert.equal(response.headers.get("retry-after"), String(reset(kit.clock.now())))
+      assert.equal(body.error.resets_in_seconds, reset(kit.clock.now()))
+    })
+  }
+  // after words the model wrote: they stay, the turn fails
+  await withKit({}, async (kit) => {
+    const whole = "\n" + PLAN_SAME_DAY + "\n"
+    markerAgent(kit, ["Let me look", whole.slice(0, 25), whole.slice(25)])
+    const text = await (await kit.request(baseBody({ metadata: { user_id: "plan-partial" },
+      messages: [{ role: "user", content: "hello" }] }))).text()
+    assert.equal(replyText(await readSse(new Response(text))), "Let me look")
+    assert.equal(sseError(text)?.type, "rate_limit_error", text)
+    assert.match(sseError(text).message, /Resets 4:26 AM\. \(individual quota reached\)$/)
+  })
+})
+
+test("plugins#2730: model text that quotes the plan quota ending is the model's", async () => {
+  for (const chunks of [
+    // mid-line, in the model's own sentence
+    ["agy 1.6.0 says ⚠ You've reached your Google AI Ultra", " quota limit. Resets 4:26 AM. when it is out."],
+    // on a line of its own, with the model's words after it
+    ["agy said\n⚠ You've reached your Google AI Pro quota", " limit. Resets Dec 20 at 4:34 AM.\nThat line is agy's, not mine."],
+    // a ⚠ line of the model's that starts like one and isn't
+    ["Note:\n⚠ You've reached your", " goal for today."],
+  ]) {
+    await withKit({}, async (kit) => {
+      markerAgent(kit, chunks)
+      const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "plan-quoted" },
+        messages: [{ role: "user", content: "what did agy print?" }] })))
+      assert.equal(parsed.error, null, JSON.stringify(chunks))
+      assert.equal(replyText(parsed), chunks.join(""))
+    })
+  }
+})
+
+test("plugins#2730: agy 1.6.0's resets read as agy-tui reads them, and the other notices keep their words", async () => {
+  await withKit({}, async (kit) => {
+    const { resetSeconds } = kit.module
+    const at = (h, m, day = 0) => { const d = new Date(2026, 11, 19); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + day, h, m, 0, 0) }
+    const noon = at(12, 0).getTime()
+    const secs = (target) => String(Math.ceil((target.getTime() - noon) / 1000))
+    // the issue's clock times, a same-day one past already is tomorrow's
+    assert.equal(resetSeconds("You've reached your Google AI Ultra quota limit. Resets 4:26 AM.", noon), secs(at(4, 26, 1)))
+    assert.equal(resetSeconds("Resets 5:33 PM.", noon), secs(at(17, 33)))
+    assert.equal(resetSeconds("Resets 7:36 PM.", noon), secs(at(19, 36)))
+    assert.equal(resetSeconds("You've reached your Google AI Pro quota limit. Resets Dec 20 at 4:34 AM.", noon), secs(at(4, 34, 1)))
+    assert.equal(resetSeconds("Resets at 7:36 PM.", noon), secs(at(19, 36)))
+    assert.equal(resetSeconds("Resets tomorrow at 9:51 PM.", noon), secs(at(21, 51, 1)))
+    assert.equal(resetSeconds("Resets 13:61.", noon), undefined)
+    assert.equal(resetSeconds("Resets 13:05 PM.", noon), undefined)
+    assert.equal(resetSeconds("Resets in 1h18m40s.", noon), String(3600 + 18 * 60 + 40))
+  })
+  // the third-party pool's notice keeps its own words, Gemini's is untouched
+  for (const [line, message] of [
+    [THIRD_PARTY_LINE, "agy bridge: Antigravity quota reached: " + THIRD_PARTY_LINE.replace(/^⚠ /, "")],
+    [QUOTA_LINE, "agy bridge: Antigravity quota reached: " + QUOTA_LINE.replace(/^⚠ /, "")],
+  ]) {
+    await withKit({}, async (kit) => {
+      markerAgent(kit, ["\n" + line + "\n"])
+      const text = await (await kit.request(baseBody({ metadata: { user_id: "plan-others" },
+        messages: [{ role: "user", content: "hello" }] }))).text()
+      assert.equal(sseError(text)?.message, message, text)
     })
   }
 })

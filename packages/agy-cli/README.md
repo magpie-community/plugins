@@ -504,6 +504,12 @@ URL、`/learn.`、`/Learn`、`` `/learn` `` 和 `/skill:learn` 在 agy 看来不
   or wait for your limit to reset. Resets in 4h46m34s."，同样结束本轮（0.1.253 起，plugins#2371，
   yowynn 报告）。窗口长度可能变，所以按 "⚠ N-hour … usage limit reached" 这个形状认，而且必须
   单独成行、后面没有别的内容；模型自己的话里提到 usage limit 不算。
+  agy 1.6.0 的套餐额度结尾 "⚠ You've reached your Google AI Ultra quota limit. Resets 4:26 AM."
+  和 "⚠ You've reached your Google AI Pro quota limit. Resets Dec 20 at 4:34 AM." 也一样结束本轮
+  （0.1.269 起，plugins#2730）：重置时间按本机时间读，当天已过的钟点算明天；下面跟着的
+  "Add AI credits:" 链接和 Error ID 不进报错。和 agy-tui 一样，报错末尾带上
+  "(individual quota reached)"（5 小时结尾带 "(third-party quota reached)"），0.1.6659 之前的
+  magpie 据此只让这个模型歇着，而不是整个 Google 账号。
   结尾是 "⚠ Our servers are experiencing high traffic right now …"（Google 这个模型暂时没有
   余量，agy 的重试也都碰上了 503）时，按 `overloaded_error`（非流式为 HTTP 503）结束本轮，
   不让账号歇着，magpie 会再试或改问别处。（由 ifccod 发现并移植自他的补丁。）

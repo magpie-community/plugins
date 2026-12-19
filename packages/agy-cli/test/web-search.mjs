@@ -144,6 +144,28 @@ test("a turn that ended on agy's 5-hour third-party usage limit notice is a 429 
   })
 })
 
+// plugins#2730: agy 1.6.0's plan quota ending, the issue's words, with
+// the link and Error ID agy may write under it: the same 429 with its reset
+test("a turn that ended on agy 1.6.0's plan quota notice is a 429 with its reset", async () => {
+  for (const tail of ["", "Add AI credits:\nhttps://antigravity.google/g1-credits?utm_source=antigravity_cli\nError ID: 0f3c-redacted\n"]) {
+    await withKit(async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        await agent.text("\n⚠ You've reached your Google AI Ultra quota limit. Resets 4:26 AM.\n" + tail)
+        return { stopReason: "end_turn" }
+      }
+      const error = await kit.plugin.search.agy.execute({ query: "x" }, {}).then(() => null, (e) => e)
+      assert.equal(error?.status, 429, String(error?.message))
+      assert.match(error.message, /You've reached your Google AI Ultra quota limit\. Resets 4:26 AM\. \(individual quota reached\)/)
+      assert.doesNotMatch(error.message, /Add AI credits|Error ID/)
+      const now = kit.clock.now()
+      const cur = new Date(now)
+      let target = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate(), 4, 26, 0, 0)
+      if (target.getTime() <= now) target = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + 1, 4, 26, 0, 0)
+      assert.equal(error.retryAfter, String(Math.ceil((target.getTime() - now) / 1000)))
+    })
+  }
+})
+
 // The model answering the query itself, about an error, is not agy's
 // notice: only a line of its own that starts with "⚠ " and ends the reply is
 test("a turn whose answer is about signing in or quota is still \"didn't search\"", async () => {
