@@ -898,6 +898,37 @@ describe("sign-in keeps the website session (plugins#2489)", () => {
     expect((await (await paste.authorize({ session: "s", webSession: "w2" })).callback()).webSession).toBe("w2")
     expect(await paste.authorize({ session: "s", webSession: "a b; c" })).toMatchObject({ type: "failed" })
   })
+
+  // plugins#2764: an account signed in already gets a web session without a
+  // new sign-in: magpie hands a sign-in again its saved sign-in
+  // (ctx.account), and this keeps all of it but the web session
+  test("Web session only keeps the account and its sign-in, the web session new", async () => {
+    const web = plugin.auth.methods.find((m) => m.label.includes("Web session only"))
+    expect(web.type).toBe("oauth")
+    expect(web.prompts.map((p) => p.key)).toEqual(["webSession"])
+    expect(web.prompts[0].required).toBe(true)
+    expect(web.prompts[0].validate("")).toBeString()
+    expect(web.prompts[0].validate("loomy_web_session=w9")).toBeUndefined()
+    const account = { type: "oauth", refresh: "", access: "gw-1", expires: 1, signedInAt: 2, accountId: "138****8000", uid: "u7", userId: "u7", source: "sms", webSession: "old" }
+    const flow = await web.authorize({ webSession: "loomy_web_session=w9; Path=/" }, { account: structuredClone(account) })
+    expect(flow.method).toBe("auto")
+    expect(await flow.callback()).toEqual({ ...account, type: "success", webSession: "w9" })
+    // a new account, or a magpie that hands no account, is told where it goes
+    for (const ctx of [undefined, {}, { account: { type: "api", key: "k" } }]) {
+      const r = await web.authorize({ webSession: "w9" }, ctx)
+      expect(r.type).toBe("failed")
+      expect(r.error).toContain("⋯ › 重新登录")
+    }
+    expect(await web.authorize({ webSession: "" }, { account })).toMatchObject({ type: "failed" })
+    expect(await web.authorize({ webSession: "a b; c" }, { account })).toMatchObject({ type: "failed" })
+  })
+
+  test("a check-in without a web session, or with a stale one, names Web session only", async () => {
+    const getAuth = async () => ({ ...saved, webSession: undefined })
+    const none = await plugin.auth.checkin(getAuth)
+    expect(none.outcome).toBe("failed")
+    expect(none.message).toContain("只更新网页会话")
+  })
 })
 
 describe("models", () => {

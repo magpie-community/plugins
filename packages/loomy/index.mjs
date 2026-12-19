@@ -175,8 +175,11 @@ function webSaid(payload, text) {
   return said.length > 200 ? said.slice(0, 200).trimEnd() + "…" : said
 }
 
+// where a web session goes in for an account signed in already: its row's
+// ⋯ › 重新登录 in magpie, the web session only, the sign-in kept (#2764)
+const WEB_ONLY_WAY = "在 magpie 这个账号那一行的 ⋯ › 重新登录 里选「只更新网页会话」填入，账号和登录不变"
 const NO_WEB_SESSION =
-  "未签到：Loomy 的每日签到要用网页会话 loomy_web_session，这个账号没有。请在 loomy.xunfei.cn 网页登录，从浏览器 Cookie 复制 loomy_web_session 的值，重新登录这个账号时填入（客户端登录的 session 不能代替它）"
+  `未签到：Loomy 的每日签到要用网页会话 loomy_web_session，这个账号没有。请在 loomy.xunfei.cn 网页登录，从浏览器 Cookie 复制 loomy_web_session 的值，${WEB_ONLY_WAY}（客户端登录的 session 不能代替它）`
 
 // totalOf is the account's whole credits as the window routing reads: the
 // daily wallet (spent of its limit when the vendor tells the pair, else only
@@ -983,6 +986,32 @@ export async function LoomyAuthPlugin({ client } = {}) {
     },
   })
 
+  // the web session alone, for an account signed in already (#2764): its
+  // web session goes stale on its own while the gateway session chat runs
+  // on still works, and the only way in was a whole new sign-in by SMS.
+  // magpie hands a sign-in again its account's saved sign-in (ctx.account,
+  // magpie's own field); this keeps every field of it and puts the new web
+  // session in, so the account stays the same one
+  methods.push({
+    type: "oauth",
+    label: "只更新网页会话（Web session only）",
+    prompts: [{ ...WEB_SESSION_PROMPT, message: "网页会话 loomy_web_session（loomy.xunfei.cn 网页登录后从浏览器 Cookie 复制）", required: true, validate: (v) => (webSessionOf(v) ? undefined : "这不像 loomy_web_session 的值：只填 Cookie 里它的值") }],
+    authorize: async (inputs, ctx) => {
+      const web = webSessionInput(inputs)
+      if (web.error || !web.session) return { type: "failed", error: web.error || "请填写网页会话 loomy_web_session" }
+      const was = ctx?.account
+      if (was?.type !== "oauth" || !was.access)
+        return { type: "failed", error: "这个方式只给已登录的 Loomy 账号换网页会话：请在 magpie 这个账号那一行的 ⋯ › 重新登录 里选它（magpie 太旧没有这一项时先更新 magpie）；新账号请用短信或粘贴 session 登录" }
+      const { type: _type, ...kept } = was
+      return {
+        url: "",
+        instructions: "已取到新的网页会话，确认即保存到这个账号。",
+        method: "auto",
+        callback: async () => ({ ...kept, type: "success", webSession: web.session }),
+      }
+    },
+  })
+
   return {
     auth: {
       provider: ID,
@@ -1303,7 +1332,7 @@ export async function LoomyAuthPlugin({ client } = {}) {
         if (res.status === 401 || (res.status >= 300 && res.status < 400))
           return {
             outcome: "failed",
-            message: `未签到：Loomy 网页签到返回 HTTP ${res.status}，网页会话 loomy_web_session 多半已失效，请在网页重新登录后，重新登录这个账号时填入新的值${said ? `（${said}）` : ""}`,
+            message: `未签到：Loomy 网页签到返回 HTTP ${res.status}，网页会话 loomy_web_session 多半已失效，请在网页重新登录后复制新的值，${WEB_ONLY_WAY}${said ? `（${said}）` : ""}`,
           }
         if (!res.ok) return { outcome: "failed", message: `未签到：Loomy 网页签到返回 HTTP ${res.status}${said ? `：${said}` : ""}` }
         const day = payload?.data?.dailyCheckIn
