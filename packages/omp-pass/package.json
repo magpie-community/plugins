@@ -1,0 +1,13 @@
+{
+  "name": "@magpie-community/opencode-omp-pass-auth",
+  "version": "0.1.0",
+  "description": "OMP Pass (Stencil Cloud, oh-my-pi's subscription) with browser or API key sign-in, token renewal and usage in OpenCode and magpie",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": { ".": "./opencode2.mjs" },
+  "files": ["index.mjs", "opencode.mjs", "opencode2.mjs", "README.md"],
+  "keywords": ["opencode", "opencode-plugin", "magpie", "omp-pass", "stencil", "oh-my-pi"],
+  "license": "MIT",
+  "magpie": { "options": { "callbackPort": 54547 } },
+  "repository": { "type": "git", "url": "git+https://github.com/magpie-community/plugins.git", "directory": "packages/omp-pass" }
+}

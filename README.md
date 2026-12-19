@@ -52,6 +52,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [mimo](packages/mimo) | Xiaomi MiMo, with a Xiaomi account | `mimo-app` |
 | [mistral-vibe](packages/mistral-vibe) | A Mistral Le Chat plan's Vibe allowance, through Mistral's own Vibe over ACP (`vibe-acp`), with Vibe's browser sign-in or a Vibe key, and the plan's Vibe month on the card | `mistral-vibe` |
 | [nous](packages/nous) | Nous Portal models, with Nous Portal's device sign-in | `nous-portal` |
+| [omp-pass](packages/omp-pass) | OMP Pass (oh-my-pi's Stencil Cloud subscription), with browser or `sk-omp-` key sign-in, each model on its own protocol, and the 5-hour and weekly windows | `omp-pass` |
 | [openai-decisions](packages/openai-decisions) | OpenAI's native Decisions API as System One for magpie's classifiers and decision groups, with standard API-key sign-in and per-question refusal handling | `openai-decisions` |
 | [opendesign](packages/opendesign) | Open Design Cloud (open-design.ai), with device sign-in, chat models and native Seedance / Wan / MAGI video generation | `opendesign` |
 | [qoder](packages/qoder) | Qoder personal and Enterprise models (qoder.com), with device or PAT sign-in | `qoder` |
