@@ -7,11 +7,11 @@
 // Plan or team request goes as the agent sent it, but for that device id,
 // which ZCode puts on every request (#387). The requests go to a
 // local Bun.serve that records them; nothing reaches z.ai or bigmodel.
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { arch, homedir, release, tmpdir } from "node:os"
-import { basename } from "node:path"
-import { realpathSync } from "node:fs"
+import { basename, join } from "node:path"
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs"
 
 let ZCodeAuthPlugin, PROMPT, _internal
 let server
@@ -19,6 +19,8 @@ const got = []
 let answer = null // what the fake answers instead, when set
 beforeAll(async () => {
   if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  // the suspension file goes under the sandbox HOME, whatever the shell set
+  process.env.XDG_STATE_HOME = join(homedir(), ".local", "state")
   ;({ ZCodeAuthPlugin, _internal } = await import("./index.mjs"))
   PROMPT = (await import("./prompt.mjs")).default
   server = Bun.serve({
@@ -62,7 +64,16 @@ afterEach(() => {
   _internal.startGate.narrow.clear()
   _internal.startGate.now = () => Date.now()
   _internal.startGate.address = ADDRESS_SLOTS
+  clearSuspensions()
 })
+// a suspension a test armed is not the next one's, nor another file's
+// (the suspension tests below)
+function clearSuspensions() {
+  _internal.suspension.map.clear()
+  _internal.suspension.loaded = true
+  rmSync(_internal.suspendFile(), { force: true })
+}
+beforeEach(clearSuspensions)
 
 const sha = (s) => createHash("sha256").update(s, "utf8").digest("hex").slice(0, 16)
 const jwt = ["{}", JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })].map((s) => Buffer.from(s).toString("base64url")).join(".") + ".sig"
@@ -613,6 +624,131 @@ test("the Start Plan's 3012 says ZCode blocked the account, and a block page the
   r = await ask({ type: "api", key: "one.secret", metadata: { site: "zai" } })
   expect(r.status).toBe(405)
   expect(r.text).toBe("request has been blocked")
+})
+
+// ZCode's suspension of an account's Start Plan (suspendedReply). Fallen
+// Snow (Discord, 12-19): three ZCode accounts signed in on one computer,
+// and one was refused with these words, as the agent showed them — "405
+// code 3012 你的start plan 因违规使用（例如将其代理到非zcode客户端）". Only
+// that much of the body is known, so the fixture is that much. #7774's
+// English reply, from its routing log, says the same.
+const SUSPENDED_ZH = "你的start plan 因违规使用（例如将其代理到非zcode客户端）"
+const SUSPENDED_EN = "Your account has been suspended for misusing the Start Plan, such as proxying it to non-ZCode clients. Please contact support if you believe this is a mistake."
+const startAs = (uid, token) => {
+  const s = { site: "zai", device: DEVICE, jwt: token, plan: "Start Plan" }
+  return { type: "oauth", access: token, refresh: JSON.stringify(s), expires: 0, uid, accountId: uid + "@example.com" }
+}
+const tokenOf = (n) => ["{}", JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600, n })].map((s) => Buffer.from(s).toString("base64url")).join(".") + ".sig"
+async function askAs(auth, url = "https://api.z.ai/api/anthropic/v1/messages") {
+  routeToFake()
+  const hooks = await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const opts = await hooks.auth.loader(async () => auth, { id: "zcode" })
+  const res = await opts.fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-api-key": "zcode" }, body: agentText })
+  return { status: res.status, text: await res.text(), headers: res.headers }
+}
+
+for (const [name, said] of [["Fallen Snow's", SUSPENDED_ZH], ["#7774's", SUSPENDED_EN]]) {
+  test(`${name} suspension holds the account and this computer's other Start Plan accounts off zcode.z.ai, across a restart`, async () => {
+    const messages = () => got.filter((r) => r.path.endsWith("/messages")).length
+    const [one, two, three] = [startAs("u1", tokenOf(1)), startAs("u2", tokenOf(2)), startAs("u3", tokenOf(3))]
+    answer = () => Response.json({ code: 3012, msg: said }, { status: 405 })
+    const before = Date.now()
+    let r = await askAs(one)
+    expect(r.status).toBe(405)
+    let e = JSON.parse(r.text).error
+    expect(e.type).toBe("permission_error")
+    // ZCode's words first, then why, and magpie's ZCodeRestrictedHint last
+    // (magpie rests the account as restricted)
+    expect(e.message).toStartWith(`${said} (405, code 3012) — ZCode suspended this account's Start Plan for misuse; magpie can't lift that, only ZCode support can`)
+    expect(e.message).toEndWith(". " + START_RESTRICTED)
+    expect(messages()).toBe(1)
+    const hold = _internal.suspension.map.get("u1")
+    expect(hold.until).toBeGreaterThanOrEqual(before + _internal.SUSPEND_HOLD)
+    expect(hold.until).toBeLessThanOrEqual(Date.now() + _internal.SUSPEND_HOLD)
+    // held: ZCode would serve it now, and nothing is sent; the same answer
+    answer = () => Response.json({ type: "message", content: [] })
+    r = await askAs(one)
+    expect(r.status).toBe(405)
+    expect(JSON.parse(r.text).error.message).toBe(e.message)
+    // the other two accounts are not sent either: a 429 magpie rests them
+    // for, marked as the hold's own
+    for (const other of [two, three]) {
+      r = await askAs(other)
+      expect(r.status).toBe(429)
+      expect(Number(r.headers.get("retry-after"))).toBeGreaterThan(23 * 3600)
+      expect(r.headers.get("x-magpie-busy-hold")).toBe("1")
+      e = JSON.parse(r.text).error
+      expect(e.type).toBe("rate_limit_error")
+      expect(e.message).toStartWith(`ZCode suspended another ZCode account signed in on this computer for misusing the Start Plan (${said} (405, code 3012))`)
+      expect(e.message).not.toContain(START_RESTRICTED)
+    }
+    expect(messages()).toBe(1)
+    // a GLM Coding Plan key, on api.z.ai, is served
+    r = await askAs({ type: "api", key: "one.secret", metadata: { site: "zai" } })
+    expect(r.status).toBe(200)
+    expect(messages()).toBe(2)
+    // kept in the state file, the session as a hash: a restart holds on
+    const file = readFileSync(_internal.suspendFile(), "utf8")
+    expect(JSON.parse(file).u1.until).toBe(hold.until)
+    expect(file).not.toContain(tokenOf(1))
+    _internal.suspension.map.clear()
+    _internal.suspension.loaded = false
+    r = await askAs(two)
+    expect(r.status).toBe(429)
+    r = await askAs(one)
+    expect(r.status).toBe(405)
+    expect(messages()).toBe(2)
+    // a held account's check-in asks nothing
+    got.length = 0
+    routeToFake()
+    const hooks = await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const c = await hooks.auth.checkin(async () => one, { id: "zcode" })
+    expect(c.outcome).toBe("failed")
+    expect(c.message).toStartWith(`${said} (405, code 3012) — ZCode suspended`)
+    expect(Date.parse(c.until)).toBe(hold.until)
+    expect(got).toHaveLength(0)
+    // signed in again (another session): its hold is lifted, and with it
+    // the others'
+    r = await askAs(startAs("u1", tokenOf(11)))
+    expect(r.status).toBe(200)
+    expect(_internal.suspension.map.size).toBe(0)
+    expect(existsSync(_internal.suspendFile()) && JSON.parse(readFileSync(_internal.suspendFile(), "utf8"))).toEqual({})
+    r = await askAs(two)
+    expect(r.status).toBe(200)
+  })
+}
+
+test("a suspension ends after SUSPEND_HOLD, and a file that doesn't read holds nothing", async () => {
+  answer = () => Response.json({ code: 3012, msg: SUSPENDED_ZH }, { status: 405 })
+  expect((await askAs(startAs("u1", tokenOf(1)))).status).toBe(405)
+  answer = () => Response.json({ type: "message", content: [] })
+  expect((await askAs(startAs("u2", tokenOf(2)))).status).toBe(429)
+  _internal.suspension.map.get("u1").until = Date.now() - 1
+  expect((await askAs(startAs("u2", tokenOf(2)))).status).toBe(200)
+  expect((await askAs(startAs("u1", tokenOf(1)))).status).toBe(200)
+  await Bun.write(_internal.suspendFile(), '{"u1": {"jwt": "')
+  _internal.suspension.loaded = false
+  expect((await askAs(startAs("u2", tokenOf(2)))).status).toBe(200)
+})
+
+// what is no suspension: plugins#348's 3012 (ZCode's app was served again
+// a moment later), suspension-like words under another code, and a block
+// page — each answered as before, and holding no account
+test("only code 3012 in suspension words is a suspension", async () => {
+  for (const [res, status] of [
+    [() => Response.json({ code: 3012, msg: "request has been blocked due to unusual activity." }, { status: 405 }), 405],
+    [() => Response.json({ code: 1211, msg: "该模型已停用" }, { status: 400 }), 400],
+    [() => new Response("", { status: 405 }), 405],
+  ]) {
+    answer = res
+    const r = await askAs(startAs("u1", tokenOf(1)))
+    expect(r.status).toBe(status)
+    expect(r.text).not.toContain("ZCode suspended")
+    expect(_internal.suspension.map.size).toBe(0)
+  }
+  expect(_internal.suspendedReply(405, '<html>suspended 3012 errors.aliyun.com</html>')).toBe(false)
+  expect(_internal.suspendedReply(405, JSON.stringify({ error: { code: "3012", message: SUSPENDED_EN } }))).toBe(true)
+  expect(_internal.suspendedReply(200, JSON.stringify({ code: 3012, msg: SUSPENDED_ZH }))).toBe(false)
 })
 
 // 11-06: two days' logs show a burst of 3008 concurrency caps is the edge

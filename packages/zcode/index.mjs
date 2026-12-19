@@ -18,10 +18,10 @@
 
 import { createDecipheriv, createHash } from "node:crypto"
 import { execFileSync, execSync } from "node:child_process"
-import { existsSync, readFileSync, readdirSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { arch, homedir, release, userInfo } from "node:os"
-import { isAbsolute, join } from "node:path"
+import { dirname, isAbsolute, join } from "node:path"
 import PROMPT from "./prompt.mjs"
 
 const PROVIDER = "zcode"
@@ -1043,6 +1043,9 @@ export function resetRateWait(expire = false) {
 // all of them. The jwt tells them apart; a renewed token starting its own
 // wait is fine.
 const holdKey = (s) => s.key || s.jwt
+// gateKeyOf names the account a Start Plan slot or suspension belongs to:
+// its user id, which a renewed session keeps, before the key or session
+const gateKeyOf = (auth, s) => String(auth?.uid || auth?.accountId || holdKey(s))
 // retryAfterMs is a Retry-After header, in seconds or as an HTTP date, in
 // ms; 0 when there is none or it doesn't read.
 function retryAfterMs(res) {
@@ -3481,13 +3484,11 @@ function edgeHeldAnswer() {
   return new Response(JSON.stringify({ type: "error", error }), { status: 405, statusText: STATUS_TEXT[405], headers: { "content-type": "application/json" } })
 }
 
-// startBlocked is the refusal's answer: what the vendor said (its status
-// for a block page), then what it means. A block page is the network's;
-// anything else, ZCode's JSON 3012 or a bare 405, the account's.
-function startBlocked(res, text) {
-  const page = EDGE_PAGE.test(text)
+// startSaid is a Start Plan refusal in ZCode's own words, with its status
+// and code; the status alone when its body says nothing.
+function startSaid(res, text) {
   let said = ""
-  if (!page) {
+  if (!EDGE_PAGE.test(text)) {
     try {
       const v = JSON.parse(text)
       said = first(v?.error?.message, typeof v?.error === "string" ? v.error : "", v?.message, v?.msg)
@@ -3495,11 +3496,147 @@ function startBlocked(res, text) {
       if (said && code != null && !String(said).includes(String(code))) said = `${said} (${res.status}, code ${code})`
     } catch {}
   }
-  said ||= `${res.status} ${STATUS_TEXT[res.status] ?? res.statusText}`.trim()
+  return said || `${res.status} ${STATUS_TEXT[res.status] ?? res.statusText}`.trim()
+}
+
+// startBlocked is the refusal's answer: what the vendor said (its status
+// for a block page), then what it means. A block page is the network's;
+// anything else, ZCode's JSON 3012 or a bare 405, the account's.
+function startBlocked(res, text) {
+  const page = EDGE_PAGE.test(text)
+  const said = startSaid(res, text)
   const h = new Headers(res.headers)
   h.set("content-type", "application/json")
   const error = { type: "permission_error", message: `${said} — ${page ? START_EDGE : START_RESTRICTED}` }
   return new Response(JSON.stringify({ type: "error", error }), { status: res.status, statusText: res.statusText, headers: h })
+}
+
+// ---- suspension ----------------------------------------------------------------
+//
+// ZCode suspends an account's Start Plan for misuse, and says so in the
+// 405's 3012 body. Two replies are known, neither with a time it ends:
+//   #7774 (ArmedHelicopter's routing log, 11-25): "Your account has been
+//   suspended for misusing the Start Plan, such as proxying it to non-ZCode
+//   clients. Please contact support if you believe this is a mistake."
+//   (405, code 3012) — still so from 08:47 to 18:16, asked about hourly;
+//   Fallen Snow (Discord, 12-19), three accounts on one computer, shown by
+//   the agent as "405 code 3012 你的start plan 因违规使用（例如将其代理到非
+//   zcode客户端）".
+// ZCode 4.2.0's own client has no code or words of its own for it (3012 is
+// "invalid_request" in its chatErrorAttributionEvidence.ts). The "request
+// has been blocked due to unusual activity" 3012 (plugins#348) is not one:
+// ZCode's app was served again on such an account a moment later (Can4ry_),
+// so it holds nothing, as before. Only code 3012 with suspension words is.
+const SUSPEND_WORDS = /\bsuspended\b|misus|non-zcode client|违规|停用|封禁|代理到非\s*zcode/i
+function suspendedReply(status, text) {
+  if (status < 400 || EDGE_PAGE.test(text) || !SUSPEND_WORDS.test(text)) return false
+  try {
+    const v = JSON.parse(text)
+    return String(v?.code ?? v?.error?.code ?? "") === "3012"
+  } catch {
+    return /"code"\s*:\s*"?3012\b/.test(text)
+  }
+}
+
+// SUSPEND_HOLD is how long a suspension keeps the account, and this
+// computer's other accounts, off zcode.z.ai: ZCode says no end, #7774's
+// lasted past nine hours, and asking a suspended account again only adds to
+// what ZCode counts against it. A new sign-in of the account (another
+// session token) lifts its hold at once: the way back after an appeal.
+const SUSPEND_HOLD = 24 * 60 * 60_000
+// suspension holds gateKey -> { jwt (a hash of the session it was said
+// to), until, said }, kept in the plugin's state file so a restart of
+// magpie does not knock again. A file that doesn't read is no hold; a
+// write that fails keeps the hold in memory.
+const suspension = { map: new Map(), loaded: false }
+const suspendFile = () => join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "opencode-zcode-auth", "suspended.json")
+const sessionMark = (jwt) => createHash("sha256").update(String(jwt ?? "")).digest("hex").slice(0, 16)
+
+function suspensions() {
+  if (!suspension.loaded) {
+    suspension.loaded = true
+    const v = readJSON(suspendFile())
+    if (v && typeof v === "object")
+      for (const [k, e] of Object.entries(v))
+        if (e && Number.isFinite(e.until) && typeof e.jwt === "string") suspension.map.set(k, { jwt: e.jwt, until: e.until, said: String(e.said ?? "") })
+  }
+  let gone = false
+  for (const [k, e] of suspension.map) if (Date.now() >= e.until) (suspension.map.delete(k), (gone = true))
+  if (gone) saveSuspensions()
+  return suspension.map
+}
+
+function saveSuspensions() {
+  try {
+    const path = suspendFile()
+    mkdirSync(dirname(path), { recursive: true })
+    const tmp = `${path}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify(Object.fromEntries(suspension.map)))
+    renameSync(tmp, path)
+  } catch {}
+}
+
+function suspend(gateKey, jwt, said) {
+  suspensions().set(gateKey, { jwt: sessionMark(jwt), until: Date.now() + SUSPEND_HOLD, said })
+  saveSuspensions()
+}
+
+// suspendedOf is the account's own hold, while it lasts and the account is
+// signed in with the session it was said to.
+function suspendedOf(gateKey, jwt) {
+  const e = suspensions().get(gateKey)
+  if (!e) return null
+  if (jwt && e.jwt !== sessionMark(jwt)) {
+    suspension.map.delete(gateKey)
+    saveSuspensions()
+    return null
+  }
+  return e
+}
+
+// suspendedOther is the latest hold of another account of this computer:
+// its suspension came from requests like these, so the others are not sent
+// on (Fallen Snow's three accounts).
+function suspendedOther(gateKey) {
+  let held = null
+  for (const [k, e] of suspensions()) if (k !== gateKey && (!held || e.until > held.until)) held = e
+  return held
+}
+
+const suspendedAny = () => suspensions().size > 0
+
+function whenSaid(t) {
+  const d = new Date(t)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${hhmm(t).slice(0, 5)}`
+}
+
+// SUSPENDED_WHY is what a suspension means, after ZCode's words: magpie
+// can't lift it, and asking on would only count against the account.
+const suspendedWhy = (until) =>
+  `ZCode suspended this account's Start Plan for misuse; magpie can't lift that, only ZCode support can, so contact ZCode support to appeal. magpie asks ZCode nothing more for it until ${whenSaid(until)} (or until it is signed in again), and holds this computer's other ZCode accounts off the Start Plan until then, so they are not flagged the same way`
+
+// suspendedAnswer is the account's answer while it is held, and its first
+// one: the status ZCode gave, its words, why, and START_RESTRICTED last,
+// so magpie rests the account as restricted (provider.ZCodeRestrictedHint).
+function suspendedAnswer(hold, status = 405) {
+  const error = { type: "permission_error", message: `${hold.said} — ${suspendedWhy(hold.until)}. ${START_RESTRICTED}` }
+  return new Response(JSON.stringify({ type: "error", error }), { status, statusText: STATUS_TEXT[status], headers: { "content-type": "application/json" } })
+}
+
+// suspendHeldAnswer is another account's answer while one of this
+// computer's is suspended: a 429 with Retry-After, so magpie rests it a
+// while and asks the group's next provider, marked as the hold's own
+// (BUSY_HOLD_MARK) so a gift path reads no quota spent from it.
+function suspendHeldAnswer(hold) {
+  const wait = Math.max(1, Math.ceil((hold.until - Date.now()) / 1000))
+  const error = {
+    type: "rate_limit_error",
+    message: `ZCode suspended another ZCode account signed in on this computer for misusing the Start Plan (${hold.said}). So that this account is not flagged the same way, magpie sends no Start Plan requests from this computer until ${whenSaid(hold.until)}; its GLM Coding Plan, if it has one, is still served`,
+  }
+  return new Response(JSON.stringify({ type: "error", error }), {
+    status: 429, statusText: STATUS_TEXT[429],
+    headers: { "content-type": "application/json", "retry-after": String(wait), [BUSY_HOLD_MARK]: "1" },
+  })
 }
 
 const osVersion = (computer) => (computer ? `${computer.platform} ${computer.osVersion} ${computer.arch}` : `${process.platform} ${release()} ${arch()}`)
@@ -4086,7 +4223,7 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
             if (!s) throw new Error("not signed in to ZCode")
             // the account a Start Plan slot belongs to: its user id, which a
             // renewed session keeps, before the key or session itself
-            const gateKey = String(auth?.uid || auth?.accountId || holdKey(s))
+            const gateKey = gateKeyOf(auth, s)
             let url = input instanceof Request ? input.url : String(input)
             const opts = input instanceof Request ? { method: input.method, headers: input.headers, body: input.body, signal: input.signal, duplex: "half", ...init } : { ...init }
             const { start: alone, gift: known } = await plansOf(s)
@@ -4141,7 +4278,7 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
                 m = raw
                 forcedGift = true
                 giftName = giftID(raw)
-              } else if (!alone && !edgeHeld() && !busyHeld() && !startFull(gateKey) && !startFull(ADDRESS) && freeFirst(provider?.options) && s.jwt && known && giftUsable(s, known, m) && !giftSidelined(s, m)) {
+              } else if (!alone && !edgeHeld() && !busyHeld() && !suspendedAny() && !startFull(gateKey) && !startFull(ADDRESS) && freeFirst(provider?.options) && s.jwt && known && giftUsable(s, known, m) && !giftSidelined(s, m)) {
                 // free first: the plain model spends the account's own live
                 // gift before it spends the coding plan, under the name the
                 // gift lists. The gift is the route's cache alone (a failed
@@ -4247,11 +4384,26 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
             // already left the gift for the plan. Checked before the busy
             // hold: an IP the firewall already refused keeps that behavior
             // (the 405 magpie reads as the network's), hold or no hold.
-            if (start && edgeHeld()) return kept(edgeHeldAnswer())
-            // a run of busy caps held this computer off zcode.z.ai before the
-            // edge firewall could block the IP: a held request is answered
-            // here, with a 429 magpie still reads as a rate limit
-            if (start && busyHeld()) return kept(busyHeldAnswer())
+            //
+            // Before both: a suspension (suspendedReply). The account's own
+            // answers its hold's 405 again, never asking ZCode; another
+            // account of this computer answers a 429 until it ends.
+            const heldHere = () => {
+              const mine = suspendedOf(gateKey, s.jwt)
+              if (mine) return suspendedAnswer(mine)
+              const other = suspendedOther(gateKey)
+              if (other) return suspendHeldAnswer(other)
+              if (edgeHeld()) return edgeHeldAnswer()
+              // a run of busy caps held this computer off zcode.z.ai before
+              // the edge firewall could block the IP: a held request is
+              // answered here, with a 429 magpie still reads as a rate limit
+              if (busyHeld()) return busyHeldAnswer()
+              return null
+            }
+            if (start) {
+              const held = heldHere()
+              if (held) return kept(held)
+            }
             // the account's Start Plan slots (startGate): a request past them
             // waits here for one rather than being sent to be refused
             if (start) {
@@ -4260,8 +4412,8 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
               if (!got.release) return kept(startQueueAnswer(got.key))
               own.slot = got
               // a hold may have armed while it waited
-              if (edgeHeld()) return kept(edgeHeldAnswer())
-              if (busyHeld()) return kept(busyHeldAnswer())
+              const held = heldHere()
+              if (held) return kept(held)
             }
             if (start) {
               if (jwtExpired(s.jwt)) throw new Error(EXPIRED)
@@ -4325,8 +4477,8 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
                 const got = await startSlots(gateKey, opts.signal, { wait: until - Date.now(), front: true })
                 if (!got.release) return kept(startQueueAnswer(got.key, { refused: true }))
                 own.slot = got
-                if (edgeHeld()) return kept(edgeHeldAnswer())
-                if (busyHeld()) return kept(busyHeldAnswer())
+                const held = heldHere()
+                if (held) return kept(held)
                 res = await askBusy(url, opts, h, () => busyCap(gateKey))
               }
             } catch (e) {
@@ -4349,11 +4501,17 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
                 // coding plan that is there after all is used (#369)
                 // a block page holds every request off zcode.z.ai a while
                 if (EDGE_PAGE.test(text)) edge.until = Date.now() + EDGE_HOLD
+                // a suspension holds the account, and this computer's
+                // others, off zcode.z.ai (SUSPEND_HOLD); free first's gift
+                // is replayed on the plan below, as any refusal is
+                const suspended = suspendedReply(res.status, text)
+                if (suspended) suspend(gateKey, s.jwt, startSaid(res, text))
                 if (freeGift) {
                   restModel(false)
                   return done(kept(await spentSaid(await replayOnPlan())))
                 }
                 if (s.key && !forcedGift) routes.delete(s.key + "\0" + s.jwt)
+                if (suspended) return kept(suspendedAnswer(suspendedOf(gateKey, s.jwt), res.status))
                 return kept(startBlocked(res, text))
               }
               res = new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })
@@ -4505,7 +4663,13 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
       // right away. See claimDaily.
       async checkin(getAuth) {
         try {
-          return await claimDaily(stateOf(await getAuth()))
+          const auth = await getAuth()
+          const s = stateOf(auth)
+          // a suspended account claims nothing while it is held: the claim
+          // is a request to zcode.z.ai too
+          const hold = s?.jwt ? suspendedOf(gateKeyOf(auth, s), s.jwt) : null
+          if (hold) return { outcome: "failed", message: `${hold.said} — ${suspendedWhy(hold.until)}`, until: new Date(hold.until).toISOString() }
+          return await claimDaily(s)
         } catch (e) {
           return { outcome: "failed", message: e?.message ?? String(e) }
         }
@@ -4558,4 +4722,4 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
 // config sets what zcodeConfig has read, for tests: null is ZCode's config
 // out of reach, undefined forgets it
 const config = (cfg) => (cfgCache = cfg === undefined ? null : { cfg, at: Date.now() })
-export const _internal = { wallAnswer, copyRefused, projectToken, CODING_PLAN_SCENE, unreached, planFull, notePlan, planFullUntil, locatedKeys, lastKeys, edge, EDGE_HOLD, busyHold, startGate, NARROW_FOR, limitOf, BUSY_N, BUSY_WINDOW, BUSY_HOLD, busyCap, busyHeld, config, entry, limitWindows, termOf, startUsage, routes, blocked, sidelined, plansOf, giftOf, dualUsage, claimHint, unclaimed, unclaimedSeen, aloneGift, aloneSeen, aloneNames, claimDaily, spentUp, spentSaid, refusedEnvelope, cardFailed, noPlan, noPlanHeld, noPlanKeyOf, noPlanAgain, noPlanRefusal, NO_PLAN_TRUST, spelled, versionRefused, APP_VERSION, FALLBACK_APP_VERSION, appVersion, installedAppVersion, giftServes, modelOf, teamKeys, ownSignIn, stateOf, giftSignIn, osKeys, located, dress, queryOf, PROMPT, marked, keyDevice, sessionOf, busy, BUSY_WAITS, DEFAULT_CONCURRENCY, ADDRESS, startSlots }
+export const _internal = { suspension, SUSPEND_HOLD, suspendFile, suspendedReply, wallAnswer, copyRefused, projectToken, CODING_PLAN_SCENE, unreached, planFull, notePlan, planFullUntil, locatedKeys, lastKeys, edge, EDGE_HOLD, busyHold, startGate, NARROW_FOR, limitOf, BUSY_N, BUSY_WINDOW, BUSY_HOLD, busyCap, busyHeld, config, entry, limitWindows, termOf, startUsage, routes, blocked, sidelined, plansOf, giftOf, dualUsage, claimHint, unclaimed, unclaimedSeen, aloneGift, aloneSeen, aloneNames, claimDaily, spentUp, spentSaid, refusedEnvelope, cardFailed, noPlan, noPlanHeld, noPlanKeyOf, noPlanAgain, noPlanRefusal, NO_PLAN_TRUST, spelled, versionRefused, APP_VERSION, FALLBACK_APP_VERSION, appVersion, installedAppVersion, giftServes, modelOf, teamKeys, ownSignIn, stateOf, giftSignIn, osKeys, located, dress, queryOf, PROMPT, marked, keyDevice, sessionOf, busy, BUSY_WAITS, DEFAULT_CONCURRENCY, ADDRESS, startSlots }

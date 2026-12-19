@@ -58,7 +58,18 @@ over Anthropic's Messages API. Provider id: `zcode`.
     same 405 and words, so magpie still uses the group's other providers,
     and free first keeps a dual account on its coding plan. The first
     request after the three minutes asks again. A GLM Coding Plan key, on
-    api.z.ai, is never held.
+    api.z.ai, is never held. Since 0.1.85 a 3012 that says the account's
+    Start Plan was suspended for misuse ("Your account has been suspended
+    for misusing the Start Plan…", "你的start plan 因违规使用…") holds that
+    account off zcode.z.ai for 24 hours, kept in
+    `$XDG_STATE_HOME/opencode-zcode-auth/suspended.json` (or
+    `~/.local/state/…`) across restarts: its requests are answered with
+    the same 405, what it means and the restricted words above, and its
+    daily check-in asks nothing. The plugin's other ZCode accounts send no
+    Start Plan or gift requests until then either, so they are not
+    flagged the same way: they answer a 429 with Retry-After, and free
+    first keeps dual accounts on their coding plan. Signing the suspended
+    account in again lifts both holds.
   - The Start Plan's token can't be refreshed. When it runs out, sign in
     again.
   - Every request, on any plan, names its conversation in `x-session-id`,
