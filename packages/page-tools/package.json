@@ -1,7 +1,7 @@
 {
   "name": "@magpie-community/page-tools",
-  "version": "0.2.0",
-  "description": "MCP Toolbox control panel and local MCP sidecar for Magpie: 3-tier priority web search, image generation via Magpie's enabled image models, and hot-reloading SEP-2640 skills distribution.",
+  "version": "0.3.0",
+  "description": "MCP Toolbox control panel and local MCP sidecar for Magpie: 3-tier priority web search, image generation via Magpie's enabled image models, the official gemini-api CLI routed through Magpie's native Google gateway, and hot-reloading SEP-2640 skills distribution.",
   "type": "module",
   "main": "./index.mjs",
   "files": [
@@ -26,7 +26,8 @@
     "mcp",
     "web-search",
     "skills",
-    "image-generation"
+    "image-generation",
+    "gemini"
   ],
   "author": "ClickPM",
   "license": "MIT",
@@ -42,8 +43,8 @@
   "magpie": {
     "name": "MCP Tools",
     "summary": {
-      "en": "Local MCP Toolbox and bilingual control panel inside Magpie: exposes three loopback Streamable HTTP MCP servers — /mcp/search (3-tier priority web search across Codex Responses, Perplexity /search, and Magpie keyless websearch), /mcp/skills (hot-reloading SEP-2640 skill manuals), and /mcp/image (image generation/editing through the image models enabled in the local Magpie, with live model selection). Binds strictly to 127.0.0.1 (port 3432 by default) with per-start page token, Host checks, and JSON-only UI mutations.",
-      "zh": "内置于 Magpie 的本地 MCP 工具箱与双语控制面板：在回环地址提供三个 Streamable HTTP MCP 服务——/mcp/search（三梯队优先级联网搜索：Codex Responses / Perplexity /search / Magpie 免 Key 搜索）、/mcp/skills（热更新 SEP-2640 技能手册分发）、/mcp/image（通过本机 Magpie 已启用的图像模型生成/编辑图像，支持在线模型选择）。固定监听 127.0.0.1（默认端口 3432），由每次启动随机生成的页面口令、Host 校验与仅限 JSON 的写请求保护。"
+      "en": "Local MCP Toolbox and bilingual control panel inside Magpie: exposes four loopback Streamable HTTP MCP servers — /mcp/search (3-tier priority web search across Codex Responses, Perplexity /search, and Magpie keyless websearch), /mcp/skills (hot-reloading SEP-2640 skill manuals), /mcp/image (image generation/editing through the image models enabled in the local Magpie, with live model selection), and /mcp/gemini-api (the official google-gemini/gemini-api CLI v0.8.0, pinned SHA-256, installed only on explicit click, routed through Magpie's /v1/magpie/native/google gateway by default with optional manual keys and per-tool toggles). Binds strictly to 127.0.0.1 (port 3432 by default) with per-start page token, Host checks, and JSON-only UI mutations.",
+      "zh": "内置于 Magpie 的本地 MCP 工具箱与双语控制面板：在回环地址提供四个 Streamable HTTP MCP 服务——/mcp/search（三梯队优先级联网搜索：Codex Responses / Perplexity /search / Magpie 免 Key 搜索）、/mcp/skills（热更新 SEP-2640 技能手册分发）、/mcp/image（通过本机 Magpie 已启用的图像模型生成/编辑图像，支持在线模型选择）、/mcp/gemini-api（官方 google-gemini/gemini-api CLI v0.8.0，SHA-256 锁定，仅点击后安装，默认经 Magpie /v1/magpie/native/google 原生通道转发并支持可选手动密钥与按工具开关）。固定监听 127.0.0.1（默认端口 3432），由每次启动随机生成的页面口令、Host 校验与仅限 JSON 的写请求保护。"
     },
     "page": {
       "title": "MCP Tools",
@@ -62,7 +63,8 @@
     "options": {
       "port": 3432,
       "magpieLocalUrl": "http://127.0.0.1:3425",
-      "publicUrl": ""
+      "publicUrl": "",
+      "geminiApiPath": ""
     }
   }
 }
