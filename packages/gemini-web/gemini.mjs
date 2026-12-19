@@ -468,7 +468,6 @@ export class Session {
     return this.ent
   }
   async models({ signal } = {}) {
-    if (this.ent || (await this.isEnterprise({ signal }))) return { "gemini-auto": MODELS["gemini-auto"] }
     const { res } = await this.retryWithTokens((tok) => this.rpc(BATCH, tok, { rpcids: "otAQ7b", "source-path": "/app" }, JSON.stringify([[["otAQ7b", "[]", null, "generic"]]]), {}, signal), { signal })
     if (!res.ok) throw new GeminiError(`otAQ7b 回复 HTTP ${res.status}`)
     const raw = await res.text(), out = parseModels(raw)

@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test"
 import { Session, MODELS } from "./gemini.mjs"
-import { enterprisePage } from "./enterprise-page.mjs"
+import { enterpriseModels, enterprisePage } from "./enterprise-page.mjs"
 import { _internal as I, cookiesOf } from "./index.mjs"
 
 const COOKIES = { "__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts1", NID: "nid" }
@@ -33,10 +33,18 @@ test("a Workspace account's /app redirect is followed to enterprise.gemini.googl
   expect(await s.isEnterprise()).toBe(true)
 })
 
-test("an enterprise account lists only gemini-auto and never calls the consumer batchexecute", async () => {
+test("an enterprise account's model list is read from its Enterprise picker, not from otAQ7b", async () => {
   const g = enterpriseFetch()
-  const s = new Session({ cookies: COOKIES, fetchImpl: g })
-  expect(Object.keys(await s.models())).toEqual(["gemini-auto"])
+  const seen = []
+  const workspace = {
+    models: async (options) => { seen.push(options); return { "gemini-auto": { name: "Auto" }, "gemini-helium": { name: "Helium" } } },
+    page: async () => { throw new Error("not called") },
+  }
+  const p = I.createPlugin({ fetchImpl: g, browser: { profileRoot: () => "/root", signIn: async () => null, renew: async () => null }, workspace })
+  const out = await p.provider.models(undefined, { auth: { access: JSON.stringify({ cookies: COOKIES }), refresh: "/root/p", accountId: ACCOUNT } })
+  expect(Object.keys(out)).toEqual(["gemini-auto", "gemini-helium"])
+  expect(out["gemini-helium"].name).toBe("Helium")
+  expect(seen[0]).toMatchObject({ account: ACCOUNT, profile: "/root/p" })
   expect(g.calls.some((c) => c.path.endsWith("/batchexecute") || c.path.endsWith("/StreamGenerate"))).toBe(false)
 })
 
@@ -65,11 +73,59 @@ test("the sign-in method succeeds for an enterprise account and names it by its 
   expect(cookiesOf(ok)).toEqual(COOKIES)
 })
 
-test("provider.models returns gemini-auto for an enterprise auth", async () => {
-  const g = enterpriseFetch()
-  const p = I.createPlugin({ fetchImpl: g, browser: { profileRoot: () => "/root", signIn: async () => null, renew: async () => null } })
-  const out = await p.provider.models(undefined, { auth: { access: JSON.stringify({ cookies: COOKIES }), refresh: "/root/p", accountId: ACCOUNT } })
-  expect(Object.keys(out)).toEqual(["gemini-auto"])
+test("enterpriseModels reads the picker menu and names each model by its own id", async () => {
+  const events = []
+  const page = {
+    async goto(url) { events.push("goto") },
+    async evaluate(fn) {
+      if (fn.name === "openModelMenu") return true
+      if (fn.name === "modelItems") return [
+        { id: "Auto", label: "Auto", checked: true },
+        { id: "gemini-helium", label: "Gemini Helium", checked: false },
+        { id: "gemini-4-neon", label: "Gemini Neon", checked: false },
+        { id: "gemini-4-hydrogen-fast", label: "Gemini Hydrogen", checked: false },
+        { id: "gemini-4-carbon", label: "Gemini Carbon", checked: false },
+      ]
+      throw new Error("unexpected evaluate " + fn.name)
+    },
+    async send() {},
+    async close() { events.push("page closed") },
+  }
+  const launch = async () => ({ newPage: async () => page, close: async () => { events.push("browser closed") } })
+  const table = await enterpriseModels({ account: ACCOUNT, profile: "/root/p", browser: "/opt/chrome", launch, wait: async () => {} })
+  expect(Object.keys(table)).toEqual(["gemini-auto", "gemini-helium", "gemini-4-neon", "gemini-4-hydrogen-fast", "gemini-4-carbon"])
+  expect(table["gemini-helium"].name).toBe("Helium")
+  expect(table["gemini-auto"].name).toBe("Auto")
+  expect(events).toContain("page closed")
+})
+
+test("enterprisePage picks the requested model in the Enterprise picker before sending", async () => {
+  const prompt = "hi"
+  const events = []
+  let chosen = null, polls = 0
+  const page = {
+    async goto() { events.push("goto") },
+    async evaluate(fn, arg) {
+      switch (fn.name) {
+        case "focusComposer": return true
+        case "openModelMenu": events.push("open menu"); return true
+        case "modelItems": return [{ id: "Auto", label: "Auto", checked: false }, { id: "gemini-4-hydrogen-fast", label: "Gemini Hydrogen", checked: true }]
+        case "chooseModel": chosen = arg; events.push("choose " + arg); return "Gemini Hydrogen"
+        case "modelButton": return "Switch model: Gemini Hydrogen"
+        case "composerState": return events.some((e) => e.startsWith("insert ")) ? { present: true, length: prompt.length, head: prompt } : { present: true, length: 0, head: "" }
+        case "turns": return 1
+        case "answer": polls++; return { text: "4", busy: false, thinking: false }
+        default: throw new Error("unexpected evaluate " + fn.name)
+      }
+    },
+    async send(method, params) { if (method === "Input.insertText") events.push("insert " + params.text) },
+    async close() {},
+  }
+  const launch = async () => ({ newPage: async () => page, close: async () => {} })
+  const result = await enterprisePage(prompt, { account: ACCOUNT, profile: "/root/p", browser: "/opt/chrome", model: "gemini-4-hydrogen-fast", launch, wait: async () => {} })
+  expect(result.text).toBe("4")
+  expect(chosen).toBe("gemini-4-hydrogen-fast")
+  expect(events.indexOf("choose gemini-4-hydrogen-fast")).toBeLessThan(events.findIndex((e) => e.startsWith("insert ")))
 })
 
 test("enterprisePage: types the prompt into the composer, sends it and reads the streamed answer", async () => {

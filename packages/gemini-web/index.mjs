@@ -1,4 +1,4 @@
-import { enterprisePage } from "./enterprise-page.mjs"
+import { enterpriseModels, enterprisePage } from "./enterprise-page.mjs"
 import { neonPage } from "./neon-page.mjs"
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
@@ -67,6 +67,7 @@ export function createPlugin({
   neonCdpURL = (process.env.GEMINI_WEB_NEON_CDP || "").trim(),
   cdpURL = (process.env.GEMINI_WEB_BROWSER_CDP || "").trim(),
   defaultBrowser, magpie, credits,
+  workspace = { page: enterprisePage, models: enterpriseModels },
 } = {}) {
   const sessions = new Map(), tables = new Map(), unread = new Map(), listing = new Map()
   const remote = cdpConfig(cdpURL), timeout = loginTimeout(cdpURL)
@@ -134,14 +135,25 @@ export function createPlugin({
     return { key, s }
   }
 
+  const enterpriseFor = (auth, signal) => ({ account: auth.accountId, profile: auth.refresh, browser: auth.metadata?.browser || defaultBrowser || findBrowser(), signal })
+  const ENTERPRISE_FALLBACK = { "gemini-auto": MODELS["gemini-auto"] }
+
   const listFor = async (auth) => {
     const { key, s } = sessionFor(auth)
     if (!s.signedIn) return { table: VISITOR, read: true }
     if (!listing.has(key)) {
       listing.set(key, (async () => {
-        try { const read = await s.models({ signal: AbortSignal.timeout(20000) }); tables.set(key, read); unread.delete(key); return { table: read, read: true } }
+        let enterpriseAccount = false
+        try {
+          enterpriseAccount = await s.isEnterprise({ signal: AbortSignal.timeout(20000) })
+          // Workspace accounts list their models on the Enterprise picker; there is no otAQ7b list to read.
+          const read = enterpriseAccount
+            ? await workspace.models(enterpriseFor(auth, AbortSignal.timeout(120_000)))
+            : await s.models({ signal: AbortSignal.timeout(20000) })
+          tables.set(key, read); unread.delete(key); return { table: read, read: true }
+        }
         catch (e) { if (!tables.has(key)) unread.set(key, String(e?.message ?? e)) }
-        return { table: tables.get(key) ?? MODELS, read: tables.has(key) }
+        return { table: tables.get(key) ?? (enterpriseAccount ? ENTERPRISE_FALLBACK : MODELS), read: tables.has(key) }
       })().finally(() => listing.delete(key)))
     }
     return listing.get(key)
@@ -217,7 +229,7 @@ export function createPlugin({
           let enterprise = false
           if (s.signedIn) { try { enterprise = await s.isEnterprise({ signal }) } catch {} }
           if (enterprise && !tables.has(key)) await listFor(auth)
-          let table = s.signedIn ? (tables.get(key) ?? (enterprise ? { "gemini-auto": MODELS["gemini-auto"] } : MODELS)) : VISITOR
+          let table = s.signedIn ? (tables.get(key) ?? (enterprise ? ENTERPRISE_FALLBACK : MODELS)) : VISITOR
           if (!table[model] && s.signedIn && !tables.has(key)) table = (await listFor(auth)).table
           const unknown = s.signedIn && !tables.has(key) && !enterprise, m = table[model] ?? (unknown ? KNOWN[model] : undefined)
           if (!m) {
@@ -229,7 +241,7 @@ export function createPlugin({
           const ask = model === "gemini-neon" && s.signedIn && neonCdpURL
             ? (text, o) => neonPage(text, auth.accountId, { ...o, endpoint: neonCdpURL })
             : enterprise
-              ? (text, o) => enterprisePage(text, { account: auth.accountId, profile: auth.refresh, browser: auth.metadata?.browser || defaultBrowser || findBrowser(), signal: o.signal, onUpdate: o.onUpdate })
+              ? (text, o) => workspace.page(text, { ...enterpriseFor(auth, o.signal), model, onUpdate: o.onUpdate })
               : (text, o) => s.ask(text, { ...o, model: s.signedIn ? m : {} })
           try {
             if (body.stream) return await sse({ id, model, signal, newId, promptTokens, ask: (onUpdate, sig) => askOnce(ask, prompt, { tools, onUpdate, signal: sig }) })
