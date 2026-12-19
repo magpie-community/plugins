@@ -153,7 +153,7 @@ async function siteFetch(site, url, init = {}, what = site.name) {
 // quarter of the way in. Every boundary probe used max_tokens 16, so
 // whether max_tokens counts against the input cap is not established.
 const VERIFIED_LIMITS = {
-  "MiniMax-M3.1-Flash": { context: 1048576, output: 524288 },
+  "MiniMax-M3.1-Flash": { context: 1000000, output: 524288 },
   "MiniMax-M3.1-Flash-Preview": { context: 1048576, output: 524288 },
   "MiniMax-M3": { context: 1048576, output: 524288 },
   "MiniMax-M4": { context: 1048536, output: 262144 },
