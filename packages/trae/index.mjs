@@ -263,6 +263,11 @@ const SITES = {
           const w = { name: "Credits", used: Math.max(0, Math.min(100, (c.used / c.limit) * 100)), amount: round(c.used), limit: round(c.limit), unit: "credits" }
           if (c.until) w.resetsAt = new Date(c.until).toISOString()
           if (c.until && c.lapsing > 0) Object.assign(w, { runsOutAt: new Date(c.until).toISOString(), runsOut: round(c.lapsing) })
+          // no pack with credits left: they can come again with the next
+          // day's check-in, so the window turns over then (OUT), and a
+          // reading after a check-in or a pack bought, its reset later,
+          // shows it started again
+          if (drainedOf(c)) w.resetsAt = new Date(nextCheckIn(Date.now())).toISOString()
           // credits given for nothing are left: magpie spends this account
           // first in a group that spends free quota first, whatever its plan
           if (c.free) w.free = true
@@ -835,12 +840,32 @@ function refusedLong(site, message, run, now) {
 }
 const quotaWords = /quota|credit|insufficient|exceed|limit|额度|积分|次数|上限|用完/i
 
-// errorResponse is an OpenAI-style error, as the agent reads one
-const errorResponse = (status, message, signIn, more = {}) => {
+// errorResponse is an OpenAI-style error, as the agent reads one; said
+// goes on the error beside its message (resets_at, as ChatGPT's own)
+const errorResponse = (status, message, signIn, more = {}, said = {}) => {
   const headers = { "content-type": "application/json", ...more }
   if (signIn) headers["X-Magpie-Sign-In"] = signIn
-  return new Response(JSON.stringify({ error: { message, type: status === 429 ? "rate_limit_error" : "api_error", code: null } }), { status, headers })
+  return new Response(JSON.stringify({ error: { message, type: status === 429 ? "rate_limit_error" : "api_error", code: null, ...said } }), { status, headers })
 }
+
+// Trae CN's 4008, "Your requests have exceeded the quota.", is the
+// account out of credits (plugins#2765: an account that spent its last
+// pack was answered 4008 on all of 106 requests that day). magpie read it
+// as out of quota with no time said and asked the account again every 15
+// minutes, each a refusal before the request went on to another account.
+// Once the account's own credits page, read the same Beijing day, has no
+// pack with credits left (drained), the 4008 says resets_at: the next
+// 00:00 Beijing time, when the day's check-in can give credits again
+// (Trae's daily packs end then too, #718). A reading that finds credits
+// before then (a pack bought, a check-in) has magpie ask the account
+// again at once; a 4008 with credits left on the page, or none read
+// today, is passed on as before.
+const OUT = [4008, "4008"]
+const BEIJING = 8 * 3600_000
+// nextCheckIn is the first 00:00 Beijing time after now
+const nextCheckIn = (now) => Math.floor((now + BEIJING) / DAY + 1) * DAY - BEIJING
+// sameBeijingDay is whether a and b fall on one Beijing date
+const sameBeijingDay = (a, b) => Math.floor((a + BEIJING) / DAY) === Math.floor((b + BEIJING) / DAY)
 
 // ---- tokens -----------------------------------------------------------------------
 
@@ -4706,6 +4731,8 @@ function credits(v, now = Date.now(), plans = []) {
   let soonest = 0
   let lapsing = 0
   let free = false
+  // a pack with credits left that hasn't ended (one naming no end counts)
+  let live = false
   const paid = new Set((Array.isArray(plans) ? plans : []).filter(([, id]) => id !== 0).map(([type]) => type))
   for (const p of v?.user_entitlement_pack_list ?? []) {
     const bi = p?.entitlement_base_info ?? {}
@@ -4717,6 +4744,7 @@ function credits(v, now = Date.now(), plans = []) {
     if (u > 0) used += u
     const end = whenOf(bi.end_time ?? bi.expire_time ?? p.end_time)
     const left = l === -1 || (l > 0 && u < l)
+    if (left && !(end && end <= now)) live = true
     if (!(end && end > now && left)) continue
     if (l > 0 && bi.charge_amount !== undefined && bi.charge_amount !== null && Number(bi.charge_amount) === 0 && !paid.has(Number(bi.product_type))) free = true
     // what a finite pack has left is lost at its end, whether or not a
@@ -4727,8 +4755,12 @@ function credits(v, now = Date.now(), plans = []) {
     if (!soonest || end < soonest) (soonest = end), (lapsing = rest)
     else if (end === soonest) lapsing += rest
   }
-  return { limit, used, unlimited, until: soonest, lapsing, free }
+  return { limit, used, unlimited, until: soonest, lapsing, free, live }
 }
+
+// drainedOf is whether a credits page has packs and none with credits left
+// (OUT)
+const drainedOf = (c) => !c.unlimited && c.limit > 0 && !c.live
 
 const round = (n) => Math.round(n * 100) / 100
 
@@ -4980,6 +5012,9 @@ const makePlugin = (site) => async ({ client }) => {
   // nothing had been asked before the first of them (refusedLong)
   const askedAt = new Map()
   const refusals = new Map()
+  // when each Trae CN account's credits page was last read with no pack
+  // holding credits (drainedOf), for its 4008 (OUT)
+  const drainedAt = new Map()
   // a 16/32 auth whose derived device has answered a chat (shaped) is
   // asked as that device from then on. One whose derived device was
   // answered 1001 is not asked that way again (shapeNo).
@@ -5651,6 +5686,11 @@ const makePlugin = (site) => async ({ client }) => {
     const e = errorOf(r.v)
     if (r.status === 401 || lapsedCode(e.code, site)) return { error: `${a.name || a.uid}: ${site.realm}'s sign-in has expired — sign in again`, signIn: "expired" }
     if (r.status !== 200 || (e.code && String(e.code) !== "0")) return { error: `${site.realm} ${site.usage.label}: ${e.message || statusLine(r.status)}`, signIn, user: a.name }
+    if (site.usage.kind === "credits") {
+      const who = a.uid || a.name || String(site.id)
+      if (drainedOf(credits(r.v, Date.now(), site.plans))) drainedAt.set(who, Date.now())
+      else drainedAt.delete(who)
+    }
     return cleanRead(site.usage.read(r.v, a, signIn, { credits: (v, now) => credits(v, now, site.plans), round, statusLine }))
   }
 
@@ -6291,6 +6331,12 @@ const makePlugin = (site) => async ({ client }) => {
               last = errorResponse(403, `${site.realm}: the model ${req.model} is not available to this account's plan${planSays(owner, base, entry, identity)} (code ${why.code}, plan ${why.plan}); ${await askedOf(a, base, entry, [...new Set(tried)], why.host)}`)
             }
             else if (why && last.status !== 401 && last.status !== 429) last = failure(site, why.status, why.code, why.message, await askedOf(a, base, entry, [...new Set(tried)], why.host))
+            else if (why && last.status === 429 && site.usage.kind === "credits" && OUT.includes(why.code) && drainedAt.has(who) && sameBeijingDay(drainedAt.get(who), Date.now())) {
+              // out of credits, as today's reading of its packs said: back
+              // with the next day's check-in, not in a quarter of an hour
+              const next = nextCheckIn(Date.now())
+              last = errorResponse(429, `${site.realm}: ${why.message || statusLine(why.status)} (code ${why.code}); none of this account's packs has credits left, so it waits for the next check-in day, 00:00 Beijing time, or until credits are added`, null, {}, { resets_at: Math.floor(next / 1000) })
+            }
             else if (why && last.status === 429 && site.id === "trae-cn" && REFUSED.includes(why.code)) {
               // Trae CN's 4011: Trae's words and its code, until the run
               // of them shows it isn't a short limit (refusedLong)
@@ -6329,4 +6375,4 @@ export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 // refused token after them (plugins#1909).
 const SETTLE_MS = [250, 500, 750]
 
-export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, paygoSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, BILLING_WAIT, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet }
+export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, nextCheckIn, drainedOf, dollarUsageOf, seatPoolOf, seatSpentOf, paygoSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, BILLING_WAIT, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet }
