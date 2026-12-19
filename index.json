@@ -88803,10 +88803,83 @@
               }
             }
           }
+        },
+        "0.2.0": {
+          "file": "tgz/magpie-community-page-tools-0.2.0.tgz",
+          "integrity": "sha512-mjVL210H1MCI33x0Z4BTd/6lFHPc2yRPFgScPANRgMKAVsGQIVtVqlxYr7Otx/vCm7+tlv7ZUvXjucG7NnehSA==",
+          "time": "2026-12-19T11:10:21.280Z",
+          "manifest": {
+            "name": "@magpie-community/page-tools",
+            "version": "0.2.0",
+            "description": "MCP Toolbox control panel and local MCP sidecar for Magpie: 3-tier priority web search, image generation via Magpie's enabled image models, and hot-reloading SEP-2640 skills distribution.",
+            "type": "module",
+            "main": "./index.mjs",
+            "files": [
+              "index.mjs",
+              "src",
+              "page",
+              "static",
+              "README.md",
+              "LICENSE"
+            ],
+            "scripts": {
+              "start": "bun run index.mjs",
+              "test": "bun test test/"
+            },
+            "engines": {
+              "magpie": ">=0.1.1340"
+            },
+            "keywords": [
+              "magpie",
+              "magpie-page",
+              "magpie-plugin",
+              "mcp",
+              "web-search",
+              "skills",
+              "image-generation"
+            ],
+            "author": "ClickPM",
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/page-tools"
+            },
+            "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/page-tools",
+            "bugs": {
+              "url": "https://github.com/magpie-community/plugins/issues"
+            },
+            "magpie": {
+              "name": "MCP Tools",
+              "summary": {
+                "en": "Local MCP Toolbox and bilingual control panel inside Magpie: exposes three loopback Streamable HTTP MCP servers — /mcp/search (3-tier priority web search across Codex Responses, Perplexity /search, and Magpie keyless websearch), /mcp/skills (hot-reloading SEP-2640 skill manuals), and /mcp/image (image generation/editing through the image models enabled in the local Magpie, with live model selection). Binds strictly to 127.0.0.1 (port 3432 by default) with per-start page token, Host checks, and JSON-only UI mutations.",
+                "zh": "内置于 Magpie 的本地 MCP 工具箱与双语控制面板：在回环地址提供三个 Streamable HTTP MCP 服务——/mcp/search（三梯队优先级联网搜索：Codex Responses / Perplexity /search / Magpie 免 Key 搜索）、/mcp/skills（热更新 SEP-2640 技能手册分发）、/mcp/image（通过本机 Magpie 已启用的图像模型生成/编辑图像，支持在线模型选择）。固定监听 127.0.0.1（默认端口 3432），由每次启动随机生成的页面口令、Host 校验与仅限 JSON 的写请求保护。"
+              },
+              "page": {
+                "title": "MCP Tools",
+                "titles": {
+                  "zh": "MCP 工具箱",
+                  "zh-TW": "MCP 工具箱"
+                },
+                "file": "page/index.html",
+                "icon": "page/icon.svg",
+                "service": {
+                  "port": 3432,
+                  "option": "port"
+                }
+              },
+              "permissions": [],
+              "options": {
+                "port": 3432,
+                "magpieLocalUrl": "http://127.0.0.1:3425",
+                "publicUrl": ""
+              }
+            }
+          }
         }
       },
-      "latest": "0.1.0",
-      "readme": "# @magpie-community/page-tools\n\n**MCP Tools（MCP 工具箱）** — a local-first Magpie sidebar page plugin and zero-dependency Bun MCP sidecar exposing two loopback Streamable HTTP MCP servers with a bilingual (`en` / `zh`) control panel:\n\n- **`/mcp/search` (`web-search`, 4 tools)**: 3-tier priority web search (`codex` Responses API → Perplexity `/search` API → local/remote Magpie keyless websearch), structured `perplexity_search`, keyless `web_fetch` (via Magpie), and `search_status`.\n- **`/mcp/skills` (`skills`, 3 tools + SEP-2640)**: Serves MCP usage manuals (`SKILL.md` + supporting files) from `<dataDir>/skills` with hot reload via atomic symlink swaps and `.generation` watching.\n\nZero third-party binaries are downloaded or executed at runtime.\n\n## Installation\n\n```sh\nmagpie plugin add @magpie-community/page-tools\n```\n\nOnce installed, Magpie starts the local service automatically on `127.0.0.1:3432` (configurable via plugin option `port`) and adds **MCP Tools / MCP 工具箱** to the sidebar.\n\nTo expose the MCP servers through Magpie's Library, register either or both loopback endpoints (`http://127.0.0.1:<port>/mcp/search`, `http://127.0.0.1:<port>/mcp/skills`) with `Authorization: Bearer <token>` using the generated token at `<magpie-config-dir>/plugin-data/page-tools/tools-mcp-token`.\n\n## Plugin Options\n\n- `port` (default `3432`): Loopback TCP port for the local control panel and MCP endpoints.\n- `magpieLocalUrl` (default `http://127.0.0.1:3425`): Local Magpie base URL used when the `magpie` search tier or `web_fetch` calls Magpie's local `/mcp/magpie/web-search` endpoint.\n\n## Security, Storage & Credential Destinations\n\n- **Loopback only**: Binds strictly to `127.0.0.1` and verifies the `Host` header (`127.0.0.1`, `localhost`, `[::1]`) and bound port on every route to prevent DNS rebinding.\n- **Per-start page token**: Every start generates an in-memory 32-byte random token embedded in `<meta name=\"magpie-page-token\">` of `index.html` (`Cache-Control: no-store`, no `Access-Control-Allow-Origin`). All `/api/ui/*` requests require `X-Page-Token` (verified via `timingSafeEqual`) and `Content-Type: application/json` for mutations; unauthenticated requests return `403` with no CORS headers.\n- **MCP authentication**: `/mcp/search` and `/mcp/skills` require a loopback peer IP plus the 32-byte random Bearer token stored at mode `0600`.\n- **Storage**: All data lives strictly under `<magpie-config-dir>/plugin-data/page-tools/` (`0700`):\n  - `config.json` (`0600`): Plaintext search configuration and any API keys you explicitly enter (Codex gateway key, Perplexity API key).\n  - `tools-mcp-token` (`0600`): Generated Bearer token for local MCP clients.\n  - `model-keys.json` (optional, read-only): Optional gateway base/key file inherited by the Codex tier or remote Magpie fallback.\n  - `skills/` (read-only): Directory scanned by `/mcp/skills`.\n  - Never reads or writes Magpie's own config files, and always honors Magpie's `input.directory` (`configDir`).\n- **Remote hosts & credentials**: Outbound requests occur only when you call a search/fetch tool or click Test in the panel:\n  - `codex` tier sends your configured `search.codex.apiKey` (or `model-keys.json` key) as `Authorization: Bearer` to `${base}/v1/responses`.\n  - `perplexity` tier sends `search.perplexity.apiKey` (or `PERPLEXITY_API_KEY`) as `Authorization: Bearer` to `${search.perplexity.baseUrl}/search` (`https://api.perplexity.ai/search` by default).\n  - `magpie` tier / `web_fetch` calls `${magpieLocalUrl}/mcp/magpie/web-search` with no API key; only if you explicitly enable `useRemoteFallback` does it send the `model-keys.json` key to `${remoteBase}/mcp/magpie/web-search`.\n\n## Tests\n\n```sh\nbun test test/\n```\n"
+      "latest": "0.2.0",
+      "readme": "# @magpie-community/page-tools\n\n**MCP Tools（MCP 工具箱）** — a local-first Magpie sidebar page plugin and zero-dependency Bun MCP sidecar exposing three loopback Streamable HTTP MCP servers with a bilingual (`en` / `zh`) control panel:\n\n- **`/mcp/search` (`web-search`, 4 tools)**: 3-tier priority web search (`codex` Responses API → Perplexity `/search` API → local/remote Magpie keyless websearch), structured `perplexity_search`, keyless `web_fetch` (via Magpie), and `search_status`.\n- **`/mcp/skills` (`skills`, 3 tools + SEP-2640)**: Serves MCP usage manuals (`SKILL.md` + supporting files) from `<dataDir>/skills` with hot reload via atomic symlink swaps and `.generation` watching.\n- **`/mcp/image` (`image-gen`, 3 tools)**: `generate_image` / `edit_image` / `image_status` through the image models enabled in the **local Magpie gateway** — the panel lists the live models (from `GET /v1/models?kind=image`) as segmented radio buttons and saves your default. Results return inline image content plus signed `/files/*` download links.\n## Installation\n\n```sh\nmagpie plugin add @magpie-community/page-tools\n```\n\nOnce installed, Magpie starts the local service automatically on `127.0.0.1:3432` (configurable via plugin option `port`) and adds **MCP Tools / MCP 工具箱** to the sidebar.\n\nTo expose the MCP servers through Magpie's Library, register the loopback endpoints (`http://127.0.0.1:<port>/mcp/search`, `/mcp/skills`, `/mcp/image`) with `Authorization: Bearer <token>` using the generated token at `<magpie-config-dir>/plugin-data/page-tools/tools-mcp-token`.\n\n## Plugin Options\n\n- `port` (default `3432`): Loopback TCP port for the local control panel and MCP endpoints.\n- `magpieLocalUrl` (default `http://127.0.0.1:3425`): Local Magpie base URL used for the `magpie` search tier, `web_fetch`, image model listing and image generation/edits.\n- `publicUrl` (optional, empty by default): Public `http(s)` base URL used **only** to build `/files/*` download links (e.g. `https://api.example.com/page-tools` when a reverse proxy forwards those paths). Empty means `http://127.0.0.1:<actual bound port>`.\n\n## Security, Storage & Credential Destinations\n\n- **Loopback only**: Binds strictly to `127.0.0.1` and verifies the `Host` header (`127.0.0.1`, `localhost`, `[::1]`) and bound port on every route to prevent DNS rebinding.\n- **Per-start page token**: Every start generates an in-memory 32-byte random token embedded in `<meta name=\"magpie-page-token\">` of `index.html` (`Cache-Control: no-store`, no `Access-Control-Allow-Origin`). All `/api/ui/*` requests require `X-Page-Token` (verified via `timingSafeEqual`) and `Content-Type: application/json` for mutations; unauthenticated requests return `403` with no CORS headers.\n- **MCP authentication**: All `/mcp/*` endpoints require a loopback peer IP plus the 32-byte random Bearer token stored at mode `0600`.\n- **Signed media files**: `/files/*` links are HMAC-SHA256 signed with a random per-install secret, expire after 1 hour, and are capped at 256 MiB on disk with eviction. Signature, expiry and `Host` are verified on every download.\n- **SSRF guard**: Every outbound fetch of a model-supplied URL (image reference inputs, image result URLs, gemini-api media inputs) resolves DNS and rejects private/loopback/link-local addresses — including IPv4-mapped IPv6 forms and redirect chains re-checked per hop. The single exception is the `magpieLocalUrl` origin itself, which is loopback by design.\n- **Storage**: All data lives strictly under `<magpie-config-dir>/plugin-data/page-tools/` (`0700`):\n  - `config.json` (`0600`): Plaintext configuration and any API keys you explicitly enter (Codex gateway key, Perplexity API key, optional image gateway key).\n  - `tools-mcp-token` (`0600`): Generated Bearer token for local MCP clients.\n  - `media-secret` (`0600`) + `files/`: HMAC key and stored media.\n  - `model-keys.json` (optional, read-only): Optional gateway base/key file inherited by the Codex tier or remote Magpie fallback.\n  - `skills/` (read-only): Directory scanned by `/mcp/skills`.\n  - Magpie's own config files are never written; the service always honors Magpie's `input.directory` (`configDir`).\n- **Remote hosts & credentials**: Outbound requests occur only when you call a tool or click Test/Install in the panel:\n  - `codex` search tier sends your configured `search.codex.apiKey` (or `model-keys.json` key) as `Authorization: Bearer` to `${base}/v1/responses`.\n  - `perplexity` tier sends `search.perplexity.apiKey` (or `PERPLEXITY_API_KEY`) as `Authorization: Bearer` to `${search.perplexity.baseUrl}/search` (`https://api.perplexity.ai/search` by default).\n  - `magpie` search tier / `web_fetch` send the search query or fetch URL to Magpie's local `/mcp/magpie/web-search` at `magpieLocalUrl` with no API key; only if you explicitly enable `useRemoteFallback` does it send the `model-keys.json` key to `${remoteBase}/mcp/magpie/web-search`.\n  - `image-gen` sends prompts, sizes and reference images to `${magpieLocalUrl}/v1/images/generations` (or `/v1/images/edits`). The optional `image.apiKey` gateway key is sent as `Authorization: Bearer` **only** to the `magpieLocalUrl` origin — never to result-URL hosts, which are fetched keyless through the SSRF guard.\n\n## Tests\n\n```sh\nbun test test/\n```\n"
     },
     "@magpie-community/page-ua-switcher": {
       "versions": {
