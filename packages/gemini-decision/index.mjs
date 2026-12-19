@@ -614,7 +614,7 @@ function parseAssets(assets) {
 /**
  * 把 System One（OpenRouter Decisions schema）决策请求体改写成谷歌 Gemini Decisions API 的形状：
  * `state` → `input`（含 content block 转换与 assets 展开）、model 剥 provider 前缀并归一到
- * 默认决策模型（gemini-decision-2）、noul criteria 键名映射、question id 按谷歌字符集清洗。
+ * 默认模型（defaultModel 参数，见 defaultDecisionModel：开关关为 gemini-decision-1，开为列表里最新的）、noul criteria 键名映射、question id 按谷歌字符集清洗。
  *
  * 入参的 body 形态一律先归一成字符串再判断（`Uint8Array` / `ArrayBuffer` / `ArrayBufferView`
  * 用 `TextDecoder` 解码），处理完后再按**原形态**回填。非 JSON 体原样返回（`changed === false`）。
@@ -638,7 +638,7 @@ function normalizeDecisionBody(rawBody, defaultModel) {
 
   // Gemini Decisions API 协议改写（OpenRouter System One → Gemini）：
   //   1. state          -> input（字符串原样；对象/数组序列化为 text 块）
-  //   2. model 剥 provider 前缀；gemini-decision-* 原样透传（-2 / -1），其它一律归一到默认的 gemini-decision-2
+  //   2. model 剥 provider 前缀；gemini-decision-* 原样透传（-2 / -1），其它一律归一到 defaultModel（开关关为 gemini-decision-1，开为列表里最新的）
   //   3. noul criteria 键名映射：System One 的 {true,false} -> 谷歌的 {true_description,false_description}
   const out = { ...parsed };
 
