@@ -1113,8 +1113,11 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 			)
 			let me = null
 			let lastErr = null
+			let meRead = false
+			let balanceRead = false
 			try {
 				me = await clineApi(`${API}/users/me`, { headers: authz })
+				meRead = true
 			} catch (e) {
 				if (e?.expired) throw e
 				lastErr = e
@@ -1124,6 +1127,7 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 			for (const id of ids) {
 				try {
 					balance = await clineApi(`${API}/users/${encodeURIComponent(id)}/balance`, { headers: authz })
+					balanceRead = true
 					break
 				} catch (e) {
 					lastErr = e
@@ -1137,7 +1141,15 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 				const why = String(lim.e?.message ?? lim.e).replace(/^Cline(?: request failed)?:?\s*/, "")
 				out.error = "ClinePass limits couldn't be read" + (why.startsWith("(") ? " " : ": ") + why
 			}
-			return { ...out, user: firstOf(cred.accountId, cred.email, cred.uid, ids[0]), signIn: renewed(cred) ? "renewed" : "kept" }
+			// users/me, the balance and the limits (or ClinePass's 404) all
+			// answered just now for the bearer requests send (fresh()), so the
+			// sign-in works: "renewed" takes off a lapse magpie marked before
+			// (a request's 401), as agy-cli (plugins#2309) and agy-tui (0.1.96)
+			// do. "kept" left the account signed out in magpie while it read
+			// fine. A read that failed in part still says "kept", unless this
+			// read renewed the token.
+			const clean = meRead && balanceRead && !lim.e
+			return { ...out, user: firstOf(cred.accountId, cred.email, cred.uid, ids[0]), signIn: clean || renewed(cred) ? "renewed" : "kept" }
 		} catch (e) {
 			return { windows: [], error: e?.message ?? String(e), signIn: e?.expired ? "expired" : "kept" }
 		}

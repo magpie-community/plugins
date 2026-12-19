@@ -61,6 +61,11 @@ weekly and monthly limits from `/api/v1/users/me/plan/usage-limits`
 subscription page shows). An account without ClinePass (a 404 there) has
 none; limits that fail to read for any other reason say so on the card beside
 the balance, and limits read are kept when the balance can't be.
+A read where all three answered says the sign-in works (`signIn:
+"renewed"`), since it was made with the token requests send: a "sign in
+again" mark magpie set before, from a request's 401, goes (0.1.19; before,
+the account stayed signed out in magpie while it read fine). A read that
+failed in part leaves the mark as it is.
 
 ### Upstream pinning and Cline's routing policy
 
