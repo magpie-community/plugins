@@ -2770,3 +2770,109 @@ test("discover reads Doubao 2.40's model list through the trusted menu", async (
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// ---- incremental reads (READ delta) ----
+
+// streamDom builds a page whose one reply carries `text`, sharing one window
+// across calls so READ's cursor (window.__magpieRead) survives between polls,
+// as it does in the real page.
+function streamDom(windowRef, text, id = 7) {
+  const el = (props) => ({ ...props, dispatchEvent() {}, getAttribute: () => null })
+  const fiber = (m) => ({ __reactFiber$z: { memoizedProps: {}, return: { memoizedProps: { message: m } } } })
+  const msg = { message_id: id, content_blocks_v2: [{ block_type: 10000, block_id: "t", content: { text_block: { text } } }], ext: {} }
+  const all = {
+    "[data-testid=send_message]": [el({ ...fiber(msg) })],
+    "[data-testid=receive_message]": [el({ ...fiber(msg) })],
+    "[data-testid=chat_input_action_mode]": [el({ innerText: "云电脑" })],
+    "[data-testid=config-action-toolbar] button[aria-haspopup=menu]": [],
+  }
+  const document = { querySelectorAll: (s) => all[s] ?? [], querySelector: (s) => (all[s] ?? [])[0] ?? null, body: {} }
+  class MouseEvent { constructor(t) { this.type = t } }
+  return vm.runInNewContext(READ, { document, window: windowRef, MouseEvent, PointerEvent: MouseEvent, setTimeout, Promise, JSON, String, Object, Set, Array, location: { href: "" }, performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null } })
+}
+
+test("READ sends the whole reply first, then only the text that grew", async () => {
+  const win = {}
+  expect(await streamDom(win, "Hello")).toMatchObject({ text: "Hello", delta: false })
+  // grown: only the new tail
+  expect(await streamDom(win, "Hello world")).toMatchObject({ text: " world", delta: true })
+  // unchanged: nothing
+  expect(await streamDom(win, "Hello world")).toMatchObject({ text: "", delta: true })
+  // rewritten (not a prefix of what was shown): whole again
+  expect(await streamDom(win, "Hell")).toMatchObject({ text: "Hell", delta: false })
+  // a new task (a different message id): whole again
+  expect(await streamDom(win, "Another", 8)).toMatchObject({ text: "Another", delta: false })
+})
+
+test("follow rebuilds the whole reply from READ deltas and hands the full text on", async () => {
+  const seen = []
+  const page = fakePage([
+    { sends: 1, reply: true, text: "Hel", reasoning: "", delta: false, id: "m1", finished: false },
+    { sends: 1, reply: true, text: "lo", reasoning: "", delta: true, id: "m1", finished: false },
+    { sends: 1, reply: true, text: " world", reasoning: "", delta: true, id: "m1", finished: true, reason: "succeed" },
+  ])
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1 })
+  const r = await d.ask("x", { onUpdate: (v) => seen.push(v.text) })
+  expect(seen).toEqual(["Hel", "Hello", "Hello world"])
+  expect(r.text).toBe("Hello world")
+})
+
+test("follow keeps a read that is already whole untouched (a reader with no delta)", async () => {
+  const seen = []
+  const page = fakePage([
+    { sends: 1, reply: true, text: "a", reasoning: "", finished: false },
+    { sends: 1, reply: true, text: "ab", reasoning: "", finished: true, reason: "succeed" },
+  ])
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1 })
+  const r = await d.ask("x", { onUpdate: (v) => seen.push(v.text) })
+  expect(seen).toEqual(["a", "ab"])
+  expect(r.text).toBe("ab")
+})
+
+// ---- push reader (Page.wake / Runtime.bindingCalled) ----
+
+class EventWS {
+  constructor(url) { this.url = url; this.sent = []; queueMicrotask(() => this.onopen?.()) }
+  send(s) { const m = JSON.parse(s); this.sent.push(m); queueMicrotask(() => this.onmessage({ data: JSON.stringify({ id: m.id, result: { result: { value: null } } }) })) }
+  emit(method, params) { this.onmessage({ data: JSON.stringify({ method, params }) }) }
+  close() { this.onclose?.() }
+}
+
+test("Page wakes on a bound call, on its timeout, and ignores another binding", async () => {
+  const page = await Page.open(1, (t) => t.url.includes("chat"), {
+    fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat", webSocketDebuggerUrl: "ws://x" }]),
+    WebSocketImpl: EventWS,
+  })
+  await page.bind("__magpieWake")
+  expect(page.ws.sent.some((m) => m.method === "Runtime.addBinding" && m.params.name === "__magpieWake")).toBe(true)
+
+  const woke = page.wake(3000)
+  setTimeout(() => page.ws.emit("Runtime.bindingCalled", { name: "__magpieWake" }), 10)
+  const t0 = performance.now()
+  await woke
+  expect(performance.now() - t0).toBeLessThan(800)
+
+  const t1 = performance.now()
+  await page.wake(120)
+  expect(performance.now() - t1).toBeGreaterThanOrEqual(100)
+
+  const t2 = performance.now()
+  const other = page.wake(200)
+  setTimeout(() => page.ws.emit("Runtime.bindingCalled", { name: "other" }), 5)
+  await other
+  expect(performance.now() - t2).toBeGreaterThanOrEqual(150)
+  page.close()
+})
+
+test("follow reads on a page's wake when it has one", async () => {
+  let wakes = 0
+  const page = fakePage([
+    { sends: 1, reply: true, text: "a", reasoning: "", finished: false },
+    { sends: 1, reply: true, text: "ab", reasoning: "", finished: true, reason: "succeed" },
+  ])
+  page.wake = async () => { wakes++ }
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1 })
+  const r = await d.ask("x")
+  expect(r.text).toBe("ab")
+  expect(wakes).toBeGreaterThan(0)
+})
