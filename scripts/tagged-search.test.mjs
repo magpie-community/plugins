@@ -125,21 +125,55 @@ test("a rate-limit refusal is waited out once when it lifts within 65s", async (
 
 // tagged.mjs itself, run against the fake GitHub (tagged-fake.mjs, preloaded
 // in place of fetch): what it writes to tagged.json.
-function runTagged(fake, last) {
+function runTagged(fake, last, read = READ) {
   const dir = mkdtempSync(join(tmpdir(), "tagged-"))
   try {
-    if (last) writeFileSync(join(dir, "tagged.json"), JSON.stringify({ version: 1, read: READ, generated: "2026-12-18T23:31:00Z", plugins: last }))
+    if (last) writeFileSync(join(dir, "tagged.json"), JSON.stringify({ version: 1, read, generated: "2026-12-18T23:31:00Z", plugins: last }))
     const here = dirname(fileURLToPath(import.meta.url))
     const r = Bun.spawnSync([process.execPath, "--preload", join(here, "tagged-fake.mjs"), join(here, "tagged.mjs"), dir], {
       env: { ...process.env, TAGGED_FAKE: JSON.stringify(fake), GITHUB_TOKEN: "" },
     })
     const err = r.stderr.toString()
     if (r.exitCode !== 0) throw new Error(`tagged.mjs: ${r.exitCode}: ${err}`)
-    return { repos: JSON.parse(readFileSync(join(dir, "tagged.json"), "utf8")).plugins.map((t) => t.repo), err }
+    const entries = JSON.parse(readFileSync(join(dir, "tagged.json"), "utf8")).plugins
+    return { entries, repos: entries.map((t) => t.repo), err }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 }
+
+test("tagged.mjs takes the display name from the installed copy without changing what it installs", () => {
+  const names = { "star0/p": "开发版", "star1/p": "本地工具", "star2/p": "  用量速览Pro\n", "star3/p": "插件" }
+  const npm = {
+    "star0-p": { version: "1.2.0", main: "index.js", repository: "github:star0/p", magpie: { name: "正式版" } },
+    "star1-p": { version: "1.2.0", main: "index.js", repository: "github:other/p", magpie: { name: "Other" } },
+    "star3-p": { version: "1.2.0", main: "index.js", repository: "github:star3/p", magpie: { name: "bad\u202ename" } },
+  }
+  const { entries } = runTagged({ starred: 4, zero: 1, plugins: Object.keys(names), names, npm })
+  expect(entries.map((t) => [t.name, t.spec, t.package])).toEqual([
+    ["正式版", "star0-p", "star0-p"],
+    ["本地工具", "github:star1/p", "star1-p"],
+    ["用量速览Pro", "github:star2/p", "star2-p"],
+    ["插件", "star3-p", "star3-p"],
+  ])
+})
+
+test("tagged.mjs omits invalid names and counts UTF-8 bytes after trimming", () => {
+  const limit = "字".repeat(26) + "ab"
+  const values = [" \u0085" + limit + " ", limit + "a", "two\nlines", "zero\u200bwidth", "\ufeffhidden", "\ud800", " ", 42, null, undefined]
+  const names = Object.fromEntries(values.map((name, i) => [`star${i}/p`, name]))
+  const { entries } = runTagged({ starred: values.length, zero: 1, plugins: Object.keys(names), names })
+  expect(entries).toHaveLength(values.length)
+  expect(entries[0].name).toBe(limit)
+  for (const t of entries.slice(1)) expect(t).not.toHaveProperty("name")
+})
+
+test("a read-4 entry gets its name without another push", () => {
+  const repo = "star0/p"
+  const last = [{ repo, spec: "github:" + repo, package: "star0-p", pushed: manyTagged(1, 1)[0].pushed_at }]
+  const { entries } = runTagged({ starred: 1, zero: 1, plugins: [repo], names: { [repo]: "工具" } }, last, 4)
+  expect(entries[0].name).toBe("工具")
+})
 
 const lastHad = [["star200/p", 50], ["gone/p", 3]].map(([repo, stars]) => ({
   spec: "github:" + repo, repo, url: "https://github.com/" + repo, owner: repo.split("/")[0], ownerAvatar: "", description: "",

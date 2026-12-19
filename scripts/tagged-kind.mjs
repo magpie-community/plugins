@@ -10,7 +10,8 @@
 // magpie-page; a page without its own module remains a page as before.
 // 4: a local masking model (magpie.privacyModels) without a module of its
 // own is kind "privacy".
-export const READ = 4
+// 5: carry the package's own display name (magpie.name).
+export const READ = 5
 
 export const named = (e) => !!e && (typeof e !== "object" || Object.keys(e).length > 0)
 
