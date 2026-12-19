@@ -45,6 +45,9 @@ const ROWS = [
   ["gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"],
   ["gemini-3.8-flash-low", "Gemini 3.8 Flash (Low)"],
   ["gemini-pro-orchestrator-g1-pro", "Orchestrator (Argon)"],
+  // CNYellowMaster on X: listed, though no group of the report names it
+  ["gemini-4-neon-high", "Gemini 4 Neon (High)"],
+  ["gemini-4-neon-low", "Gemini 4 Neon (Low)"],
   ["claude-opus-5-5-low", "Claude Opus 5.5 (Low)"],
   ["claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"],
   ["claude-opus-5-5-high", "Claude Opus 5.5 (High)"],
@@ -160,6 +163,16 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
     expect(u.windows.find((w) => w.model === "gemini-3.8-flash").models).toEqual(["gemini-3.8-flash", "gemini-3.8-flash-high", "gemini-3.8-flash-low"])
     // Orchestrator, which agy-tui doesn't serve, gets no window
     expect(u.windows.some((w) => /orchestrator/.test(w.model ?? ""))).toBe(false)
+    // CNYellowMaster on X: "Gemini Models" names Hydrogen and Flash, not
+    // Neon. Neon is in the one listed pool of Gemini models, at its most
+    // used bucket, so routing weighs each account's Gemini share for it
+    // instead of reading it as not known on every account.
+    const neon = u.windows.find((w) => w.model === "gemini-4-neon")
+    expect(neon).toMatchObject({ name: "Gemini 4 Neon", family: "Gemini", pool: "Gemini", used: 0, span: 7 * 24 * 60 * 60 })
+    expect(neon.aside).toBeUndefined()
+    expect(neon.models).toEqual(["gemini-4-neon", "gemini-4-neon-high", "gemini-4-neon-low"])
+    expect(pools.filter((w) => w.pool === "Gemini").every((w) => w.models.includes("gemini-4-neon-high"))).toBe(true)
+    expect(pools.filter((w) => w.pool !== "Gemini").some((w) => w.models.includes("gemini-4-neon"))).toBe(false)
   })
 
   test("an account with no list kept still reads its pools; one account's list never names another's windows", async () => {

@@ -160,6 +160,48 @@ test("each model family a group names has its own window in the pool, at the poo
   assert.ok(!parseUsageReport(structuredClone(LIVE_REPORT)).windows.some(w => w.model))
 })
 
+// CNYellowMaster on X: agy's "Gemini Models" names Gemini 4 Hydrogen and
+// Gemini 3.8 Flash, not Gemini 4 Neon, which the catalog serves. Neon got
+// no window, so routing read both accounts' share of it as not known and
+// asked the first in the order, its Gemini week spent, before the one
+// with Gemini left.
+test("a family the catalog serves and no group names is in its vendor's pool, when one listed group has that vendor's models", () => {
+  const NEON = [
+    { id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)", effort: "high" },
+    { id: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)", effort: "low" },
+  ]
+  storeCatalogRows([...LIVE_MODEL_ROWS, ...NEON])
+  const spent = structuredClone(LIVE_REPORT)
+  spent.command.data.groups[0].buckets[0].remaining_fraction = 0
+  const result = parseUsageReport(spent)
+  const neon = result.windows.find(w => w.model === "gemini-4-neon")
+  assert.ok(neon, "Gemini 4 Neon has a window of its own")
+  assert.deepEqual([neon.name, neon.family, neon.pool, neon.used, neon.span, neon.aside], ["Gemini 4 Neon", "Gemini", "Gemini", 100, 604800, undefined])
+  assert.deepEqual(neon.models, ["gemini-4-neon", "gemini-4-neon-high", "gemini-4-neon-low"])
+  // the pool's windows name it too, so a cap on the pool holds it
+  assert.ok(result.windows.filter(w => !w.model && w.pool === "Gemini").every(w => w.models.includes("gemini-4-neon-high")))
+  // not Argon's pool, whose description lists no models, nor Claude & GPT's
+  assert.ok(!result.windows.some(w => w.pool !== "Gemini" && w.models?.includes("gemini-4-neon")))
+  // the Orchestrator still gets none (#1891's rule, kept)
+  assert.ok(!result.windows.some(w => w.models?.includes("gemini-pro-orchestrator-g1-pro")))
+  // every other window is as before
+  storeCatalogRows(LIVE_MODEL_ROWS)
+  const before = parseUsageReport(structuredClone(spent)).windows
+  storeCatalogRows([...LIVE_MODEL_ROWS, ...NEON])
+  const strip = ws => ws.filter(w => w.model !== "gemini-4-neon").map(w => ({ ...w, models: w.models?.filter(id => !id.startsWith("gemini-4-neon")) }))
+  assert.deepEqual(strip(parseUsageReport(structuredClone(spent)).windows), before)
+
+  // two listed groups with Gemini models: which pool is Neon's is not
+  // known, so it gets no window, not a guess
+  const twice = structuredClone(spent)
+  twice.command.data.groups[2].description = "Models within this group: Gemini 4 Argon"
+  assert.ok(!parseUsageReport(twice).windows.some(w => w.models?.includes("gemini-4-neon")))
+  // a family of a vendor no listed group has: none either
+  storeCatalogRows([...LIVE_MODEL_ROWS, { id: "veo-4", name: "Veo 4" }])
+  assert.ok(!parseUsageReport(structuredClone(spent)).windows.some(w => w.models?.includes("veo-4")))
+  storeCatalogRows(null)
+})
+
 test("ids on windows follow the catalog, and names agy adds match nothing until it lists them", () => {
   storeCatalogRows(LIVE_MODEL_ROWS)
   // A renamed model: the description keeps the old name, the catalog the new.
@@ -1697,9 +1739,12 @@ test("Orchestrator is kept in catalog rows and included in Gemini usage windows 
       assert.ok(result.windows.some(w => /orchestrator/i.test(w.name) || orchestrator(w.model ?? "")), JSON.stringify(result.windows.map(w => w.name)))
       assert.ok(result.windows.some(w => (w.models ?? []).some(orchestrator)))
     }
+    // Gemini 4 Argon, which this report gives no group of its own, draws
+    // on the Gemini pool, as the statusLine reads an account with no Argon
+    // bucket (above)
     assert.deepEqual(
       named.windows.filter(w => w.model).map(w => w.name),
-      ["Gemini 3.8 Flash", "Gemini 4 Hydrogen", "Orchestrator (Argon)", "Orchestrator (Carbon)", "Orchestrator (Neon)"],
+      ["Gemini 3.8 Flash", "Gemini 4 Argon", "Gemini 4 Hydrogen", "Orchestrator (Argon)", "Orchestrator (Carbon)", "Orchestrator (Neon)"],
     )
   } finally {
     storeCatalogRows(null)

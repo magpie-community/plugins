@@ -110,6 +110,22 @@ export function familiesInGroup(group) {
   return [...found.values()].map(e => ({ id: e.family, name: e.name, ids: [...e.ids].sort() }))
 }
 
+// catalogFamilies answers every model family the catalog serves under a
+// display name of its own, each { id, name, ids } as familiesInGroup gives
+// them.
+export function catalogFamilies() {
+  const seen = new Map()
+  for (const e of nameIndex().values()) if (!seen.has(e.family)) seen.set(e.family, e)
+  return [...seen.values()].map(e => ({ id: e.family, name: e.name, ids: [...e.ids].sort() }))
+}
+
+// listsModels says a usage group's description names its models ("Models
+// within this group: …"), as Argon's ("For paid Pro plans, Argon quota is
+// separate…") doesn't.
+export function listsModels(group) {
+  return listedNames(group?.description) !== null
+}
+
 // modelsInGroup answers the ids to put on a usage window: every id of
 // every family the group covers (familiesInGroup).
 export function modelsInGroup(group) {

@@ -3,7 +3,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { agySpawnSpec, childEnv as agyChildEnv } from "./platform.mjs"
-import { familiesInGroup, nameIndex } from "./model-ids.mjs"
+import { catalogFamilies, familiesInGroup, isOrchestrator, listsModels, nameIndex } from "./model-ids.mjs"
 import { cannotSignIn, isDead, noteDead, renewalStalled, storedSignIn } from "./signin.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION } from "./agy-version.mjs"
@@ -272,13 +272,31 @@ export function parseUsageReport(value) {
   if (report?.status !== "SUCCESS" || report?.command?.name !== "usage") {
     throw commandFailure(text(report?.error) || text(report?.response))
   }
-  const groups = report.command.data?.groups
+  const groups = Array.isArray(report.command.data?.groups) ? report.command.data.groups : []
+  const named = groups.map(group => familiesInGroup(group))
+  // A family the catalog serves that no group names is in the pool of its
+  // vendor's models (Gemini, Claude, GPT-OSS), when one group that lists
+  // its models has that vendor's, as the statusLine's buckets are read
+  // (parseStatusLineQuota). agy's "Gemini Models" names Gemini 4 Hydrogen
+  // and Gemini 3.8 Flash, not Gemini 4 Neon, so Neon had no window:
+  // routing read every account's share of it as not known, and the first
+  // in the order was asked for it with Gemini's week spent there and
+  // refused, the next account's Gemini left (CNYellowMaster on X). An
+  // Orchestrator, a group that lists none (Argon's), or two that could hold
+  // it, and it is left without one, not guessed.
+  const covered = new Set(named.flat().map(f => f.id))
+  for (const f of catalogFamilies()) {
+    if (covered.has(f.id) || isOrchestrator({ id: f.id, name: f.name })) continue
+    const vendor = vendorOf(f.id, f.name)
+    const homes = groups.flatMap((group, i) => listsModels(group) && named[i].some(g => vendorOf(g.id, g.name) === vendor) ? [i] : [])
+    if (homes.length === 1) named[homes[0]].push(f)
+  }
   const windows = []
   const models = new Map() // family id -> its window
-  for (const group of Array.isArray(groups) ? groups : []) {
+  for (const [at, group] of groups.entries()) {
     const pool = (text(field(group, "displayName", "display_name")) || text(group?.name) || "Quota")
       .replace(/\s+models$/i, "").replace(/\s+and\s+/gi, " & ")
-    const families = familiesInGroup(group)
+    const families = named[at]
     const ids = [...new Set(families.flatMap(f => f.ids))].sort()
     let tightest
     for (const bucket of Array.isArray(group?.buckets) ? group.buckets : []) {
