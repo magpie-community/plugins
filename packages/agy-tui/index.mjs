@@ -8,6 +8,7 @@ import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
 import { agyCandidates, agySpawnSpec } from "./platform.mjs"
+import { AGY_MANUAL as AGY_INSTALL, freshenAgy, installAgy, keepAgyCurrent, outdatedAgy, pickAgy } from "./install.mjs"
 import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep, modelStepStatus } from "./live.mjs"
 import { canSeed, chunks, experimented, logMarks, mendStores, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, turnLog, writeConversation } from "./seed.mjs"
 import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
@@ -70,7 +71,6 @@ const PROVIDER_NAME = "Antigravity (agy TUI)"
 const NPM = "@ai-sdk/openai-compatible"
 // what the session's AGENTS.md says; its tool gate allows nothing
 const INSTRUCTIONS = "Answer in text. Every tool is turned off in this session."
-const AGY_MANUAL = "https://antigravity.google/docs/cli"
 // with the caller's tools: agy's own stay off, and the caller's come as
 // functions agy names mcp_tools_<name> (its MCP server's name and the
 // tool's), each the tool the conversation calls <name>. This text goes to
@@ -486,11 +486,49 @@ export function findAgy(env = process.env, platform = process.platform) {
 // What the plugin's hooks call to find agy. A test swaps it so the
 // machine's own agy, which findAgy would find on PATH or in /usr/local/bin,
 // is never run (#2581).
-let lookForAgy = () => findAgy()
+let lookForAgy = () => usableAgy()
+// installOnNeed: a hook that finds no agy installs one (agyOrInstall). Off
+// while a test's lookup stands in, so no test downloads agy by accident.
+let installOnNeed = true
 export function setAgyLookup(fn) {
   const was = lookForAgy
-  lookForAgy = fn || (() => findAgy())
+  lookForAgy = fn || (() => usableAgy())
+  installOnNeed = !fn
   return was
+}
+
+// usableAgy is the agy findAgy found, or the plugin's own copy in its place
+// when the one found is too old for this plugin and the copy isn't
+// (pickAgy, install.mjs). The agy the user named in AGY_PATH is never
+// swapped.
+function usableAgy() {
+  const found = findAgy()
+  return namedAgy(found) ? found : pickAgy(found)
+}
+
+function namedAgy(file) {
+  return Boolean(file && process.env.AGY_PATH && path.resolve(file) === path.resolve(process.env.AGY_PATH))
+}
+
+// agyOrInstall is the agy to run. On a machine with none (magpie in
+// Docker, tmr11235 on X) it installs Antigravity CLI first, from
+// Antigravity's own release manifest into the plugin's own folder
+// (install.mjs), as magpie's sign-in does through auth.cli: an account
+// synced or imported to such a machine, or a sign-in from OpenCode, which
+// has no auth.cli, gets it too. Calls that meet no agy at once share one
+// install. null with why when it couldn't.
+let installing = null
+async function agyOrInstall() {
+  const found = lookForAgy()
+  if (found || !installOnNeed) return { agy: found, why: found ? "" : `agy CLI not found on this machine. Install Antigravity CLI: ${AGY_INSTALL}` }
+  installing ??= installAgy({}).finally(() => { installing = null })
+  try {
+    await installing
+  } catch (error) {
+    return { agy: null, why: `agy CLI not found on this machine, and installing it failed (${error?.message || error}). Install Antigravity CLI yourself: ${AGY_INSTALL}` }
+  }
+  const agy = lookForAgy()
+  return { agy, why: agy ? "" : `agy was installed, but the plugin can't find it. Install Antigravity CLI yourself: ${AGY_INSTALL}` }
 }
 
 function run(file, args, { env, timeout = 30_000 } = {}) {
@@ -6146,8 +6184,8 @@ export async function handle(home, input, init = {}) {
     }
     waiting?.close()
   }
-  const agy = lookForAgy()
-  if (!agy) return jsonError(503, `agy CLI not found on this machine: ${AGY_MANUAL}`)
+  const { agy, why: noAgy } = await agyOrInstall()
+  if (!agy) return jsonError(503, noAgy)
   const refusal = await agyRefusal(agy)
   if (refusal) return jsonError(503, refusal)
   let turn
@@ -6293,6 +6331,9 @@ function signIn(agy) {
 }
 
 export const AgyTuiPlugin = async ({ client } = {}) => {
+  // the copy of agy the plugin installed (agyOrInstall, auth.cli) stays at
+  // the version Antigravity's manifest names, as agy-cli's does
+  if (installOnNeed) keepAgyCurrent(() => lookForAgy())
   // Backfill local account metadata into plugin-auth.json without asking
   // Google: email from tokenFile(home) (accounts before 0.1.72) and plan
   // from the tier last saved in magpie-models.json (0.1.82+).
@@ -6324,6 +6365,26 @@ export const AgyTuiPlugin = async ({ client } = {}) => {
         const eb = emailOfAuth(b)
         return ea && eb ? ea.toLowerCase() === eb.toLowerCase() : undefined
       },
+      // Magpie's hook for the CLI a plugin runs through (OpenCode ignores
+      // it): a sign-in on a machine without agy (magpie in Docker,
+      // tmr11235 on X) installs it first, into the plugin's own folder
+      // (install.mjs), and the sign-in shows it installing. An agy too old
+      // for the plugin counts as not installed: the install brings it up
+      // (freshenAgy), as agy-cli's does.
+      cli: {
+        name: "Antigravity CLI",
+        manual: AGY_INSTALL,
+        installed: async () => {
+          const agy = lookForAgy()
+          return agy !== null && !(await outdatedAgy(agy))
+        },
+        install: async ({ signal, progress } = {}) => {
+          const found = lookForAgy()
+          if (found) await freshenAgy(found, { signal, copy: !namedAgy(found), progress })
+          else await installAgy({ signal, progress })
+          if (!lookForAgy()) throw new Error("agy was installed, but the plugin can't run it")
+        },
+      },
       methods: [
         {
           // agy's own Google sign-in (`agy acp --login`), in the account's
@@ -6332,8 +6393,8 @@ export const AgyTuiPlugin = async ({ client } = {}) => {
           label: "Sign in with Google",
           labels: { zh: "使用 Google 登录", "zh-TW": "使用 Google 登入", ja: "Google でサインイン" },
           authorize: async () => {
-            const agy = lookForAgy()
-            if (!agy) return { type: "failed", error: `agy CLI not found. Install Antigravity CLI: ${AGY_MANUAL}` }
+            const { agy, why } = await agyOrInstall()
+            if (!agy) return { type: "failed", error: why }
             // an agy too old for this plugin (one before 1.5.0 has no
             // `agy acp --login`) says what to run, not agy's own complaint
             // about the arguments (wangmaoning on X)
@@ -6351,8 +6412,8 @@ export const AgyTuiPlugin = async ({ client } = {}) => {
         const home = homeOfAuth(auth)
         if (!home || !signedIn(home)) return { windows: [], error: "agy-tui: the account's agy is signed out; sign in again", signIn: "expired" }
         await rememberAccount(auth, home)
-        const agy = lookForAgy()
-        if (!agy) return { windows: [], error: `agy CLI not found on this machine: ${AGY_MANUAL}`, signIn: "kept" }
+        const { agy, why } = await agyOrInstall()
+        if (!agy) return { windows: [], error: why, signIn: "kept" }
         const version = await agyVersion(agy)
         if (!agyHasUsageSubcommand(version)) {
           return { windows: [], error: `${version ? `agy ${version}` : "this agy"} has no \`agy usage\`, which came in agy ${USAGE_SUBCOMMAND_AGY_VERSION} and is how the quota is read: update agy (agy update)`, signIn: "kept" }
