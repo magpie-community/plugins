@@ -592,3 +592,12 @@ test("direct video URLs are pinned and private resolutions fail before transport
     lookup: async () => [{ address: "127.0.0.1", family: 4 }],
   })).rejects.toThrow(/disallowed address/)
 })
+
+test("video total decoded bytes are capped independently of the per-item cap", () => {
+  const video = { bytes: Buffer.alloc(8_000_000), mime: "video/custom" }
+  expect(() => I.planVideo({
+    model: "doubao-seedance-2-6-261215",
+    prompt: "@Video 1",
+    videos: [video, video, { bytes: Buffer.from("x"), mime: "video/custom" }],
+  })).toThrow(/total no more than 16000000/)
+})
