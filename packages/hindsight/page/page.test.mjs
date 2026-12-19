@@ -12,6 +12,7 @@ const base = "http://127.0.0.1:" + fixturePort;
 function server(call) {
   const used = [];
   const factory = createService({
+    manage: async input => ({ online: true, connected: true, managed: true, port: 19999, localApi: true, apiVersion: "1.3.1", action: input.action }),
     fetcher: async (url, init) => {
       used.push({ url, init });
       return await call?.(url, init) ?? backend(url);
@@ -55,7 +56,11 @@ test("settings launcher keeps a sandbox-safe options bridge and port recovery", 
   let options = { bank: "hermes", agents: ["claude"], unrelated: true };
   const magpie = { ready: Promise.resolve(), service: base, options: { get: async () => options, set: async next => { options = next; } } };
   new Script(script).runInNewContext({
-    document: { getElementById: field }, window: { magpie }, magpie,
+    document: { getElementById: field }, window: { magpie }, magpie, AbortSignal,
+    fetch: async url => {
+      assert.equal(url, "http://127.0.0.1:4382/ready");
+      return server().handle("/ready", { headers: { origin: "null" } });
+    },
     URL, URLSearchParams, location: { search: "?recovery=1", assign: url => opened.push(url) }
   });
   await new Promise(resolve => setImmediate(resolve));
@@ -64,6 +69,23 @@ test("settings launcher keeps a sandbox-safe options bridge and port recovery", 
   assert.deepEqual(opened, ["http://127.0.0.1:4382/workbench"]);
   assert.equal(options.port, 4382);
   assert.equal(options.unrelated, true);
+});
+
+test("a launcher that blocks fetch can navigate to the declared Magpie service", async () => {
+  const opened = [], events = {};
+  const magpie = { ready: Promise.resolve(), service: base, options: { get: async () => ({}) } };
+  new Script(await load("settings.js")).runInNewContext({
+    document: { getElementById: () => ({ addEventListener() {} }) },
+    window: { magpie, addEventListener(name, fn) { events[name] = fn; } },
+    magpie, AbortSignal, URLSearchParams, setTimeout: fn => fn(),
+    location: { search: "", assign: url => opened.push(url) },
+    fetch: async () => {
+      events.securitypolicyviolation({ effectiveDirective: "connect-src" });
+      throw new TypeError("blocked");
+    }
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(opened, [base + "/workbench"]);
 });
 
 test("workbench response has scoped CSP, a nonce and no unresolved assets", async () => {
@@ -75,7 +97,7 @@ test("workbench response has scoped CSP, a nonce and no unresolved assets", asyn
   assert.doesNotMatch(csp, /unsafe-inline/);
   const html = await response.text();
   assert.doesNotMatch(html, /%%/);
-  for (const id of ["bank-state", "agent-rows", "activity-totals", "check-draft", "mode-help", "save"]) assert.ok(html.includes('id="' + id + '"'));
+  for (const id of ["bank-state", "agent-rows", "activity-totals", "check-draft", "mode-help", "save", "web-toggle", "web-open", "update", "confirm-update"]) assert.ok(html.includes('id="' + id + '"'));
   assert.doesNotThrow(() => new Script(html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1]));
 });
 
@@ -141,6 +163,9 @@ test("workbench loads alias rules and saves only the verified snapshot before sw
     }
   });
   await tick();
+  assert.equal(field("web-toggle").textContent, "停止 Web");
+  assert.equal(field("web-open").disabled, false);
+  assert.equal(field("update").disabled, false);
   const control = action => field("agent-rows").querySelectorAll("select").find(menu => menu.dataset.agent === "claude" && menu.dataset.action === action);
   assert.equal(control("recall").value, "gateway");
   assert.equal(control("bank").value, "fixture-existing");
@@ -248,6 +273,10 @@ test("sandboxed pages can wait for the saved revision without reusing a service 
 test("loopback bridge denies foreign sites, stale tokens and arbitrary URLs", async () => {
   const { handle, used } = server();
   const token = await tokenFor(handle);
+  for (const headers of [{}, { origin: "https://foreign.example", "x-hindsight-token": token }]) {
+    const denied = await handle("/api/local", { method: "POST", headers, body: '{"action":"update"}' });
+    assert.equal(denied.status, 403);
+  }
   const post = (headers, input) => handle("/api/check", { method: "POST", headers, body: JSON.stringify(input ?? {}) });
   assert.equal((await post({ origin: "https://foreign.example", "x-hindsight-token": token })).status, 403);
   assert.equal((await post({ origin: "null", "x-hindsight-token": "invalid" })).status, 403);

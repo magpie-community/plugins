@@ -14,16 +14,33 @@
         <h1>Hindsight Memory</h1>
         <p>查看记忆连接，决定每个 Agent 如何召回和写入。</p>
       </div>
-      <button id="check" type="button" class="secondary">检查连接</button>
+      <div class="controls">
+        <button id="check" type="button" class="secondary">检查连接</button>
+        <button id="update" type="button" disabled>一键更新 Hindsight</button>
+      </div>
     </header>
 
     <section class="health-grid" aria-label="连接与运行状态">
-      <article><h2>Hindsight API</h2><p id="api-state">等待检查</p><small id="api-detail">—</small></article>
+      <article><h2 id="api-label">Hindsight API</h2><p id="api-state">等待检查</p><small id="api-detail">—</small></article>
       <article><h2>默认共享库</h2><p id="bank-state">等待检查</p><small id="bank-detail">—</small></article>
       <article><h2>网关配置</h2><p id="hook-state">正在读取</p><small id="hook-detail">—</small></article>
       <article><h2>最近 24 小时召回</h2><p id="recall-state">—</p><meter id="hit-meter" min="0" max="1" value="0" aria-label="网关召回命中率" hidden></meter><small id="recall-detail">网关命中 / 实际查询</small></article>
     </section>
 
+    <section class="web-panel" aria-labelledby="web-title">
+      <div class="section-head">
+        <div>
+          <h2 id="web-title">本机 Web 控制台 <span id="web-state" role="status">正在检查…</span></h2>
+          <p id="web-detail">默认端口 9999 · 连接本机 API 8888</p>
+        </div>
+        <div class="controls">
+          <button id="web-toggle" type="button" class="secondary" disabled>启动 Web</button>
+          <button id="web-open" type="button" disabled>打开 Web ↗</button>
+        </div>
+      </div>
+      <small id="versions"></small>
+      <p id="local-result" role="status" hidden></p>
+    </section>
     <nav class="tabs" aria-label="工作台页面">
       <button type="button" data-panel="agents" aria-current="page">Agents <span id="agent-count"></span></button>
       <button type="button" data-panel="activity">活动与统计</button>
@@ -79,6 +96,7 @@
         </div>
       </div>
       <div id="activity-totals" class="metric-grid"></div>
+      <p id="stats-callout" class="callout" hidden></p>
       <div class="table-wrap">
         <table>
           <thead><tr><th scope="col">时间</th><th scope="col">Agent</th><th scope="col">动作</th><th scope="col">结果</th><th scope="col">Bank</th></tr></thead>
@@ -150,6 +168,15 @@
     </footer>
   </main>
 
+  <dialog id="update-dialog">
+    <h2>更新本机 Hindsight？</h2>
+    <p>从 PyPI 更新本机虚拟环境的 Hindsight API，按需新增纯 Python 依赖，并从 npm 安装新版 Web。若需替换其他现有依赖，预检会停止更新。</p>
+    <p>更新不会重启 8888 或修改记忆库。完成后需分别重启服务才能使用新版。</p>
+    <div class="controls">
+      <button id="cancel-update" type="button" class="secondary">取消</button>
+      <button id="confirm-update" type="button">确认更新</button>
+    </div>
+  </dialog>
   <dialog id="agent-dialog">
     <h2>添加自定义 Agent</h2>
     <p>输入 Magpie 网关记录的 Agent ID。等待网关收到它的请求后，活动会出现在这一行。</p>

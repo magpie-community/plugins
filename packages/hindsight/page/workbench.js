@@ -44,7 +44,7 @@
     ...explanations
   };
   const phases = { recall: "召回", capture: "写入", policy: "策略" };
-  const failures = new Set(["timeout", "unavailable", "rate-limited", "unauthorized", "not-found", "invalid", "budget"]);
+  const failures = new Set(["timeout", "unavailable", "rate-limited", "unauthorized", "not-found", "invalid", "budget", "bank-unverified"]);
   const queryOutcomes = new Set(["hit", "empty", ...failures].filter(code => code !== "budget"));
   const date = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
   const number = new Intl.NumberFormat("zh-CN");
@@ -97,7 +97,7 @@
     if (message.event === "theme") return theme(message.data);
     if (message.event === "visibility") {
       visible = message.data?.visible !== false;
-      if (visible) void refresh();
+      if (visible) { void refresh(); void local(); }
       return;
     }
     const entry = waiting.get(message.id);
@@ -114,7 +114,12 @@
       headers: { "x-hindsight-token": token, "content-type": "application/json" },
       body: JSON.stringify(data ?? {}), signal: AbortSignal.timeout(12000)
     });
-    if (response.status === 403) stale = true;
+    if (response.status === 403 && !stale) {
+      stale = true;
+      // A replacement host issues a fresh token. Preserve unsaved edits.
+      if (!pendingReconnect && !busy && !dirty) location.reload();
+      else if (!pendingReconnect) show("status", "工作台已重载。草稿仍在，请先记录改动再重新打开。", "warn");
+    }
     if (!response.ok) throw new Error("local-service");
     return response.json();
   }
@@ -395,7 +400,16 @@
     bankFilter.value = known.has(selectedBank) ? selectedBank : "";
     const matches = row => (!filter || row.agent === filter) && (!bankFilter.value || row.bank === bankFilter.value);
     const rows = (stats.rows ?? []).filter(matches);
+    const nativeHandled = sum(rows, "policy", new Set(["native-active", "manual-native"]));
+    const skippedPolicy = sum(rows, "policy", new Set(["policy-off", "legacy-excluded", "native-unsupported", "native-unknown",
+      "native-profile-unknown", "native-installed-unverified", "native-history-only", "bank-unverified"]));
+    const requests = sum(rows, "request", new Set(["seen"]));
+    const attempted = sum(rows, "recall", queryOutcomes);
     const metricRows = [
+      ["网关请求", "request", ["seen"]],
+      ["交给原生", "policy", ["native-active", "manual-native"]],
+      ["跳过/待确认", "policy", ["policy-off", "legacy-excluded", "native-unsupported", "native-unknown",
+        "native-profile-unknown", "native-installed-unverified", "native-history-only", "bank-unverified"]],
       ["召回命中", "recall", ["hit"]], ["召回空结果", "recall", ["empty"]],
       ["召回失败", "recall", [...failures]], ["记忆已注入", "injection", ["applied"]],
       ["同轮复用", "recall", ["reused"]], ["写入已提交", "capture", ["submitted"]],
@@ -409,8 +423,19 @@
       article.append(node("h3", label), node("p", rows.length ? fmt(sum(rows, action, new Set(selectedCodes))) : "—"));
       target.append(article);
     }
+    const callout = $("stats-callout");
+    if (requests && !attempted) {
+      const parts = ["本时段 " + fmt(requests) + " 个网关请求未发起网关召回"];
+      if (nativeHandled) parts.push(fmt(nativeHandled) + " 次交给原生");
+      if (skippedPolicy) parts.push(fmt(skippedPolicy) + " 次跳过或待确认");
+      if (!saved?.capture) parts.push("网关写入总开关已关闭");
+      callout.textContent = parts.join(" · ") + "。";
+      callout.hidden = false;
+    } else {
+      callout.hidden = true;
+    }
     show("stats-source", stats.source === "local"
-      ? "保存在本机的运行计数 · 统计按小时汇总"
+      ? "保存在本机的运行计数 · 统计按小时汇总 · 事件表仅记录状态变化与真实召回/写入"
       : "当前进程的活动样本 · 重启后重新累计");
     const entries = (stats.recent ?? []).filter(matches);
     const tbody = $("event-rows");
@@ -424,15 +449,22 @@
     }
     const native = $("native-activity");
     native.replaceChildren();
-    const agents = (snapshot.agents ?? []).filter(agent => agent.activity && (!filter || agent.id === filter) &&
-      (!bankFilter.value || agent.native?.bank === bankFilter.value));
-    if (!agents.length) native.append(node("p", "暂无可用的原生活动记录。", "callout"));
+    const nativeAll = (snapshot.agents ?? []).filter(agent => agent.activity && (!filter || agent.id === filter));
+    const agents = nativeAll.filter(agent => !bankFilter.value || agent.native?.bank === bankFilter.value);
+    if (!agents.length) {
+      native.append(node("p", nativeAll.length && bankFilter.value
+        ? "当前记忆库筛选隐藏了按项目分库的原生记录，切回“全部记忆库”可查看。"
+        : "暂无可用的原生活动记录。", "callout"));
+    }
     for (const item of agents) {
       const line = node("div", undefined, "native-row");
       const info = item.activity;
-      line.append(node("strong", item.name), node("small", "工具调用 " + fmt(info.tools)),
-        node("small", "检索事件 " + fmt(info.retrievals)), node("small", "检索失败 " + fmt(info.errors)),
-        node("small", "最近 " + time(info.last)));
+      const items = [];
+      if (info.sessions) items.push("会话 " + fmt(info.sessions));
+      items.push("工具调用 " + fmt(info.tools), "检索事件 " + fmt(info.retrievals), "检索失败 " + fmt(info.errors));
+      if (info.writes || info.writeErrors) items.push("原生写入 " + fmt(info.writes) + (info.writeErrors ? " / 失败 " + fmt(info.writeErrors) : ""));
+      items.push("最近 " + time(info.last));
+      line.append(node("strong", item.name), ...items.map(text => node("small", text)));
       native.append(line);
     }
   }
@@ -495,18 +527,18 @@
     } finally { $("read-banks").disabled = false; }
   }
 
-  async function check(draft = false) {
+  async function check(draft = false, background = false) {
     const button = $(draft ? "check-draft" : "check");
     button.disabled = true;
     if (draft) {
       $("draft-result").hidden = false;
       show("draft-result", "正在检查当前表单…");
-    } else show("api-state", "正在检查…");
+    } else if (!background) show("api-state", "正在检查…");
     try {
       const result = await api("check", draft ? { options: { ...saved, ...values() } } : {});
       if (result.error) {
         if (draft) show("draft-result", "正在处理另一项检查，请稍后重试。", "warn");
-        else show("api-state", "检查进行中", "warn");
+        else if (!background) show("api-state", "检查进行中", "warn");
         return;
       }
       if (draft) {
@@ -642,7 +674,89 @@
     try { await getUsageHint(); await refresh(true); }
     finally { $("refresh-agents").disabled = false; }
   });
-  $("check").addEventListener("click", () => void check());
+  const localErrors = {
+    "no-port": "端口 9999 和 19999 均不可用。",
+    "not-managed": "外部启动的 Web 请在原启动器中停止。",
+    "start-failed": "启动未就绪，请检查端口和 Node.js 环境。",
+    "stop-failed": "停止超时，请重新检查状态。",
+    "api-missing": "未找到 Hindsight_Server 对应的 Python 虚拟环境。",
+    "api-update": "API 更新或校验失败，请检查 PyPI 连接和 Python 环境。",
+    "dependency-change": "更新需要更换其他 Python 依赖，已暂停。请在维护时段手动更新。",
+    "web-update": "Web 下载失败，请检查 npm 连接。现有 Web 仍可用。",
+    "not-local": "仅支持更新本机 8888 服务。",
+    "offline": "Web 未运行。",
+    busy: "另一项操作正在进行。",
+    unsupported: "本机服务管理仅支持 Windows。"
+  };
+  const progress = { start: "正在启动 Web，首次安装可能需要几分钟…", stop: "正在停止 Web…",
+    update: "正在检查依赖并更新本机服务…", open: "正在打开浏览器…" };
+  let web, localTimer, localSeq = 0;
+  async function local(action = "status") {
+    if (pendingReconnect || stale || (action === "status" && !visible)) return;
+    const seq = ++localSeq;
+    clearTimeout(localTimer);
+    let delay = 15000;
+    const buttons = ["web-open", "web-toggle", "update"];
+    const message = (text, tone = "") => {
+      $("local-result").hidden = !text;
+      show("local-result", text, tone);
+    };
+    if (action !== "status") {
+      for (const id of buttons) $(id).disabled = true;
+      message(progress[action]);
+    }
+    try {
+      const state = await api("local", { action });
+      if (seq !== localSeq) return;
+      if (state.error) throw Error(state.error);
+      if (action !== "status") {
+        delay = 500;
+        return;
+      }
+      web = state;
+      const { online, managed, connected, port, job } = web;
+      const external = online && !managed;
+      const busy = !!job?.running;
+      if (busy) delay = 1500;
+      show("web-state", online ? (connected ? "运行中 · API 已连接" : "运行中 · API 未连接") :
+        managed ? "进程运行中 · 页面未就绪" : "已停止", online && connected ? "good" : "warn");
+      const primary = web.primary === "EACCES" ? "系统拒绝绑定 9999" : "9999 已占用或不可用";
+      const address = port ? "http://127.0.0.1:" + port + "/dashboard" : "";
+      show("web-detail", [address, port === 19999 ? primary : "",
+        !port ? (web.available === 9999 ? "启动端口 9999" : primary + (web.available ? "，将使用 19999" : "，备用端口也不可用")) : "",
+        external ? "由外部启动，请在原启动器中停止" : "",
+        !web.localApi ? "本机 Web 独立连接 8888" : ""].filter(Boolean).join(" · "));
+      show("versions", "本机 API 8888 " + (web.apiVersion || "版本未知") + " · Web " +
+        (web.version || (external ? "外部运行" : web.installed || "首次启动时安装")) +
+        (web.version && web.installed !== web.version ? " · 已安装 " + web.installed : ""));
+      show("web-toggle", managed ? "停止 Web" : "启动 Web");
+      $("web-toggle").disabled = busy || external || (!managed && !web.available);
+      $("web-open").disabled = busy || !online;
+      $("update").disabled = busy || !web.localApi || !web.apiVersion;
+      if (busy) message(progress[job.action]);
+      else if (job?.error) message((job.changed ? "API 已更新，待重启。" : "") +
+        (localErrors[job.error] || "本机操作失败，请检查 Node.js、npm 和服务配置。"), "error");
+      else if (job?.action === "update") message((job.changed ? "API 已更新，需重启 8888。" : "API 已是最新。") +
+        "Web " + job.web + " 已安装，下次启动生效。", "good");
+      else message("");
+    } catch (error) {
+      if (seq !== localSeq) return;
+      for (const id of buttons) $(id).disabled = true;
+      show("web-state", "状态待确认", "warn");
+      message(localErrors[error.message] || "本机管理不可用，请检查 Node.js 或重新打开工作台。", "error");
+    } finally {
+      if (seq === localSeq && !stale) localTimer = setTimeout(() => void local(), delay);
+    }
+  }
+  $("web-toggle").addEventListener("click", () => void local(web?.managed ? "stop" : "start"));
+  $("web-open").addEventListener("click", () => void local("open"));
+  $("update").addEventListener("click", () => $("update-dialog").showModal());
+  $("cancel-update").addEventListener("click", () => $("update-dialog").close());
+  $("confirm-update").addEventListener("click", () => {
+    $("update-dialog").close();
+    void local("update");
+  });
+  $("check").addEventListener("click", () => { void check(); void local(); });
   $("check-draft").addEventListener("click", () => void check(true));
   $("save").addEventListener("click", () => void save());
   $("reconnect").addEventListener("click", () => void reconnect());
@@ -679,6 +793,7 @@
 
   void (async () => {
     buttons();
+    void local();
     if (parent !== window) {
       try {
         const hello = await call("hello");
@@ -699,7 +814,13 @@
     if (["activity", "connection"].includes(panel)) panels(panel);
     await refresh();
     void loadBanks();
-    if (!snapshot.connection) void check();
-    setInterval(() => { if (visible && !stale) void refresh(); }, 15000);
+    function checkIfDue() {
+      if (visible && !stale && !pendingReconnect && !$("check").disabled &&
+          Date.now() - (snapshot.connection?.checkedAt || 0) >= 60000) void check(false, true);
+    }
+    checkIfDue();
+    setInterval(() => {
+      if (visible && !stale && !pendingReconnect) void refresh().then(checkIfDue);
+    }, 15000);
   })();
 })();

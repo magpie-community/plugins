@@ -16,6 +16,12 @@ magpie plugin add /path/to/plugins/packages/hindsight
 
 Use an existing Hindsight bank. The default is `hermes` on `http://127.0.0.1:8888`. The workbench requires Magpie's plugin-page and local-service bridge. The Windows integration test uses Magpie 0.1.4572 and Bun 1.4.5. The package requires Bun 1.3.8 or newer.
 
+### Local Web controls on Windows
+
+The workbench (3482) and Hindsight API (8888) stay available when you stop the Web console. **Start Web** prefers 9999 and falls back to 19999 if Windows reserves the port or another app uses it. **Open Web** opens the live dashboard. Only the console started by this plugin can be stopped here.
+
+Local controls require Node.js with npm. The plugin reuses the installed control plane or an npx cache and can install it under `%LOCALAPPDATA%\Magpie\hindsight-runtime`. The update button looks for the API virtual environment next to the `Hindsight_Server` task's `start-hidden.vbs`, or in `HINDSIGHT_SERVER_DIR\.venv`. After confirmation it checks PyPI, permits new pure Python dependencies, refuses replacement of unrelated packages, and installs the Web package from npm. Restart each service separately to activate new versions.
+
 ### Choose what happens for each agent
 
 | Mode | Behavior |
@@ -81,6 +87,12 @@ Hindsight Memory 是 Magpie 的异步网关插件。它在模型回答前从 Hin
 ### 安装与打开
 
 在 Magpie 打开 **插件 → Hindsight Memory**。从源码检出安装时，运行上方的 `magpie plugin add` 命令。默认连接本机 8888 端口上已有的 `hermes` 记忆库。工作台依赖 Magpie 插件页面和本地服务桥接。Windows 集成验证使用 Magpie 0.1.4572 和 Bun 1.4.5。
+
+### Windows 本机 Web 控制台
+
+工作台默认使用 3482，API 使用 8888。点击「启动 Web」优先使用 9999，如果 Windows 保留了该端口或已有其他程序占用，就改用 19999。「打开 Web」会在默认浏览器打开仪表盘。插件只允许停止自己启动的 Web，停止后工作台和 API 仍可用。
+
+本机管理需要 Node.js 和 npm。插件优先使用已安装的控制台或 npx 缓存，缺少时安装到 `%LOCALAPPDATA%\Magpie\hindsight-runtime`。「一键更新 Hindsight」通过 `Hindsight_Server` 计划任务的 `start-hidden.vbs` 所在目录或 `HINDSIGHT_SERVER_DIR` 定位 `.venv`。确认后从 PyPI 检查并更新 API，可新增纯 Python 依赖，遇到需要替换其他已有依赖的情况会停止。Web 从 npm 安装。新版需分别重启对应服务后生效。
 
 ### Agent 如何选择
 

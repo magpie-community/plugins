@@ -30,6 +30,7 @@ export function createActivity({ dir = process.env.MAGPIE_HINDSIGHT_STATE_DIR ||
   let fallback = [];
   const queue = [];
   const ids = new Set();
+  const lastPolicy = new Map();
 
   async function openDatabase() {
     if (!globalThis.Bun) return null;
@@ -88,7 +89,16 @@ export function createActivity({ dir = process.env.MAGPIE_HINDSIGHT_STATE_DIR ||
       for (const event of events) {
         const { ts, agent, bank, protocol, action, code, ms, bytes, operation } = event;
         hourly.run(Math.floor(ts / HOUR) * HOUR, agent, bank, action, code, ms, bytes, ts);
-        if (action !== "request" && (action !== "injection" || code !== "applied"))
+        let recordEvent = action !== "request" && (action !== "injection" || code !== "applied");
+        if (recordEvent && action === "policy") {
+          const policyKey = agent + "\0" + bank;
+          if (lastPolicy.get(policyKey) === code) recordEvent = false;
+          else {
+            if (lastPolicy.size > 256) lastPolicy.clear();
+            lastPolicy.set(policyKey, code);
+          }
+        }
+        if (recordEvent)
           recent.run(ts, agent, bank, protocol, action, code, ms, bytes);
         if (event.revision) revision.run(event.revision, ts);
         if (operation) pending.run(operation.id, operation.connection, bank, agent, ts, ts + 2000, code);

@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { discoverAgents } from "../lib/agents.mjs";
+import { discoverAgents, discoveredNative } from "../lib/agents.mjs";
 import { createActivity } from "../lib/activity.mjs";
 import { agentPolicy, configuration } from "../lib/config.mjs";
 
@@ -102,6 +102,55 @@ test("inventory distinguishes Windows Hermes, custom Codex hooks, OpenCode JSONC
   const installed = (await discoverAgents({ home, configDir, env: {} })).native.dsh;
   assert.equal(installed.evidence, "installed-profile");
   assert.equal(installed.recall, "unknown");
+});
+
+test("discovery handles dsh bundles, claude variants, mimocode JSONC, cold start and diag write/session counts", async () => {
+  const home = await mkdtemp(join(tmpdir(), "magpie-hindsight-extended-"));
+  const configDir = join(home, ".config", "magpie");
+  const now = new Date().toISOString();
+  const fixture = {
+    ".config/magpie/applied.json": { dsh: {}, "claude#mom": {}, mimocode: {} },
+    ".dsh/profiles/desktop/package.json": { dsh: { profile: { bundles: ["@vectorize-io/hindsight-coding-agents"] } } },
+    ".claude-mom/settings.json": { hooks: {} },
+    ".config/mimocode/mimocode.jsonc": '{ /* mcp only */ "mcp": { "hindsight": { "enabled": true } }, }',
+    ".hindsight/coding-agents-logs/diag.jsonl": [
+      JSON.stringify({ ts: now, harness: "pi", event: "session_start" }),
+      JSON.stringify({ ts: now, harness: "pi", event: "retain_ok" }),
+      JSON.stringify({ ts: now, harness: "pi", event: "retain_failed" })
+    ].join("\n") + "\n"
+  };
+  for (const [name, content] of Object.entries(fixture)) {
+    const path = join(home, name);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, typeof content === "string" ? content : JSON.stringify(content));
+  }
+  assert.equal(discoveredNative({ native: {} }, "codex").evidence, "unknown");
+  assert.equal(discoveredNative({ native: {}, checkedAt: 1 }, "custom").evidence, "unsupported");
+  const data = await discoverAgents({ home, configDir, env: {} });
+  assert.equal(data.native.dsh.evidence, "wired");
+  assert.equal(data.native.dsh.recall, "active");
+  assert.equal(data.native["claude#mom"].evidence, "no-supported-integration");
+  assert.equal(data.native["claude#mom"].recall, "inactive");
+  assert.equal(data.native.mimocode.evidence, "no-supported-integration");
+  assert.equal(data.native.mimocode.recall, "inactive");
+  const pi = data.agents.find(agent => agent.id === "pi").activity;
+  assert.equal(pi.sessions, 1);
+  assert.equal(pi.writes, 1);
+  assert.equal(pi.writeErrors, 1);
+});
+
+test("repeated identical policy events increment hourly totals without flooding recent events", { skip: !globalThis.Bun }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "magpie-hindsight-policy-dedup-"));
+  const time = new Date("2026-12-18T12:00:00Z").getTime();
+  const events = createActivity({ dir, clock: () => time });
+  events.observe({ agent: "codex", action: "policy", code: "native-active", bank: "hermes" });
+  events.observe({ agent: "codex", action: "policy", code: "native-active", bank: "hermes" });
+  events.observe({ agent: "codex", action: "policy", code: "native-unsupported", bank: "hermes" });
+  events.observe({ agent: "codex", action: "policy", code: "native-active", bank: "hermes" });
+  const summary = await events.summary(24);
+  assert.equal(summary.rows.find(row => row.code === "native-active").n, 3);
+  assert.equal(summary.rows.find(row => row.code === "native-unsupported").n, 1);
+  assert.equal(summary.recent.length, 3);
 });
 
 test("pending retain is marked completed only after polling the operation", { skip: !globalThis.Bun }, async () => {

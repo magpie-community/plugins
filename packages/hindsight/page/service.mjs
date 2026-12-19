@@ -6,6 +6,7 @@ import { listBanks } from "../lib/banks.mjs";
 import { agentId, agentPolicy, configuration, DEFAULTS, gatewayBank, gatewayBanks } from "../lib/config.mjs";
 import { hash } from "../lib/turns.mjs";
 import { testConnection } from "./probe.mjs";
+import { createManagement } from "./management.mjs";
 
 const TOKEN_HEADER = "x-hindsight-token";
 const MAX_BODY = 32768;
@@ -53,7 +54,7 @@ function configView(options, snapshot, rows, hints) {
   return { agents: data, defaultBank: config.bank, mode: config.agent_mode, revision: hash(config).slice(0, 12) };
 }
 
-export function createService({ fetcher = fetch, readInventory = inventory, stats = activity } = {}) {
+export function createService({ fetcher = fetch, readInventory = inventory, stats = activity, manage = createManagement() } = {}) {
   const token = randomBytes(32).toString("hex");
   const nonce = randomBytes(24).toString("base64");
   let templates;
@@ -111,7 +112,7 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
     const url = new URL(req.url);
     const path = url.pathname;
     if (req.method === "GET" && ["/", "/workbench", "/test"].includes(path)) return page();
-    if (!["/ready", "/api/status", "/api/preview", "/api/check", "/api/banks", "/test"].includes(path)) return new Response("Not found", { status: 404 });
+    if (!["/ready", "/api/local", "/api/status", "/api/preview", "/api/check", "/api/banks", "/test"].includes(path)) return new Response("Not found", { status: 404 });
     const origin = req.headers.get("origin");
     if (origin !== null && origin !== "null" && !hosts.some(host => origin === "http://" + host))
       return new Response("Forbidden", { status: 403 });
@@ -124,6 +125,11 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
     }
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers });
     if (path === "/ready" && req.method === "GET") {
+      if (!url.searchParams.has("revision")) {
+        headers["X-Hindsight-Workbench"] = "ready";
+        headers["Access-Control-Expose-Headers"] = "X-Hindsight-Workbench";
+        return new Response(null, { status: 204, headers });
+      }
       // A sandboxed page can wait for the replacement service without using
       // its expired token. The probe discloses no configuration or stats.
       let ready = false;
@@ -141,6 +147,7 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
     }
     const reply = data => Response.json(data, { headers });
     try {
+      if (path === "/api/local") return reply(await manage(input, options));
       if (path === "/api/banks") {
         return reply(await listBanks(configuration(input.options ?? options), { fetcher }));
       }
@@ -199,10 +206,9 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
   };
 }
 
-export function createWorkbenchPlugin(serve = options => Bun.serve(options)) {
+export function createWorkbenchPlugin(serve = options => Bun.serve(options), retryMs = 350) {
   const service = createService();
   let running;
-  let timer;
   return {
     id: "magpie-hindsight",
     async server(_input, options) {
@@ -212,24 +218,38 @@ export function createWorkbenchPlugin(serve = options => Bun.serve(options)) {
         service.options(options);
         return {};
       }
-      let server;
-      try { server = serve({ hostname: "127.0.0.1", port, fetch: service.handle }); }
-      catch {
-        console.warn("[magpie-hindsight] Workbench could not listen on its local port.");
-        return {};
-      }
+      // Host replacement can wait for server() to return before releasing
+      // the previous process. Never block that handoff on the old listener.
+      running?.close();
       service.options(options);
-      running?.stop(true);
-      clearInterval(timer);
-      running = server;
-      timer = setInterval(service.poll, 15000);
-      timer.unref?.();
-      return { close() {
-        if (running !== server) return;
-        clearInterval(timer);
-        server.stop(true);
+      let server, timer, retry, attempts = 0;
+      const instance = { port, close() {
+        if (running !== instance) return;
         running = undefined;
+        clearTimeout(retry);
+        clearInterval(timer);
+        server?.stop(true);
       } };
+      running = instance;
+      function listen() {
+        if (running !== instance) return;
+        try {
+          server = serve({ hostname: "127.0.0.1", port, fetch: service.handle });
+          timer = setInterval(service.poll, 15000);
+          timer.unref?.();
+        } catch (error) {
+          if (error.code === "EADDRINUSE") {
+            retry = setTimeout(listen, ++attempts < 30 ? retryMs : 10000);
+            retry.unref?.();
+            if (attempts === 30) console.warn(`[magpie-hindsight] Port ${port} still busy, retrying in background.`);
+            return;
+          }
+          console.warn(`[magpie-hindsight] Workbench could not listen on 127.0.0.1:${port} (${error.code ?? "unknown"}).`);
+          instance.close();
+        }
+      }
+      listen();
+      return running ? { close: instance.close } : {};
     }
   };
 }

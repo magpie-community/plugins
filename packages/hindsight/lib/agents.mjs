@@ -89,6 +89,11 @@ function dshPlugin(text) {
   return /(?:^\s*-\s*id:\s*["']?hindsight\b|^\s*# HINDSIGHT_CODING_AGENTS_DSH_START\s*$|^\s*(?:name|plugin):[^\r\n]*hindsight-coding-agents)/im.test(text);
 }
 
+function dshBundleEnabled(text) {
+  const bundles = json(text).dsh?.profile?.bundles;
+  return Array.isArray(bundles) && bundles.includes("@vectorize-io/hindsight-coding-agents");
+}
+
 function opencodePlugin(config) {
   return Array.isArray(config?.plugin) && config.plugin.some(value =>
     typeof value === "string" && /(?:@vectorize-io[\\/]|[\\/]\.?hindsight[\\/]).*coding-agents|hindsight.*opencode\.js/i.test(value));
@@ -133,11 +138,16 @@ function counts(source) {
     const id = agentId(row.harness);
     const time = Date.parse(row.ts);
     if (!id || !Number.isFinite(time) || time < Date.now() - 30 * 86400000) return;
-    const agent = byAgent[id] ?? (byAgent[id] = { last: 0, turns: 0, tools: 0, retrievals: 0, errors: 0 });
+    const agent = byAgent[id] ?? (byAgent[id] = { last: 0, turns: 0, tools: 0, retrievals: 0, errors: 0, writes: 0, writeErrors: 0, sessions: 0 });
     agent.last = Math.max(time, agent.last);
     if (kind === "usage") {
       agent.turns++;
       agent.tools += Array.isArray(row.calls) ? Math.min(row.calls.length, 100) : 0;
+    } else if (row.event === "session_start") {
+      agent.sessions++;
+    } else if (/^retain_/.test(row.event ?? "")) {
+      if (/(?:_failed|_error)$/.test(row.event)) agent.writeErrors++;
+      else if (row.event === "retain_ok") agent.writes++;
     } else if (/^(?:reflect|inject_|pages_|prefetch)/.test(row.event ?? "")) {
       if (/(?:_failed|_error)$/.test(row.event)) agent.errors++;
       else agent.retrievals++;
@@ -160,6 +170,7 @@ export async function discoverAgents({ home = homedir(), env = process.env, conf
   const dshPaths = dshProfiles.filter(entry => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules")
     .slice(0, 32).map(entry => join(dsh, "profiles", entry.name));
   const ocRoot = env.OPENCODE_CONFIG_DIR || join(configRoot, "opencode");
+  const mimoRoot = join(configRoot, "mimocode");
   const knownHooks = {
     agy: [".gemini/antigravity-cli/settings.json", ".antigravity/settings.json"],
     codebuddy: [".codebuddy/settings.json"],
@@ -168,7 +179,7 @@ export async function discoverAgents({ home = homedir(), env = process.env, conf
     copilot: [".copilot/hooks/hindsight-coding-agents.json"]
   };
   const [applied, hermesYaml, hermesConfig, desktopYaml, desktopConfig, dshRoot, dshSettings, profiles, dshPackages, coding, claude,
-    codexHooks, codexSettings, oc, occ, pi, hookConfigs, usage, diag, ...local] = await Promise.all([
+    codexHooks, codexSettings, oc, occ, mimoJson, mimoJsonc, pi, hookConfigs, usage, diag, ...local] = await Promise.all([
     read(join(configDir, "applied.json")), read(join(hermes, "config.yaml")), read(join(hermes, "hindsight", "config.json")),
     read(join(desktopHermes, "config.yaml")), read(join(desktopHermes, "hindsight", "config.json")),
     read(join(dsh, "cordis.patch.yml")), read(join(dsh, "settings.yaml")),
@@ -178,10 +189,11 @@ export async function discoverAgents({ home = homedir(), env = process.env, conf
     read(join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "settings.json")), read(join(codex, "hooks.json")),
     read(join(codex, "config.toml")),
     read(env.OPENCODE_CONFIG || join(ocRoot, "opencode.json")), read(join(ocRoot, "opencode.jsonc")),
+    read(join(mimoRoot, "mimocode.json")), read(join(mimoRoot, "mimocode.jsonc")),
     read(join(home, ".pi", "agent", "settings.json")),
     Promise.all(Object.values(knownHooks).map(paths => Promise.all(paths.map(path => read(join(home, path)))))),
-    nativeLogs ? file(env.HINDSIGHT_USAGE_FILE || join(nativeLogDir, "usage.jsonl"), 256 * 1024, true) : "",
-    nativeLogs ? file(env.HINDSIGHT_DIAG_FILE || join(nativeLogDir, "diag.jsonl"), 256 * 1024, true) : "",
+    nativeLogs ? file(env.HINDSIGHT_USAGE_FILE || join(nativeLogDir, "usage.jsonl"), 512 * 1024, true) : "",
+    nativeLogs ? file(env.HINDSIGHT_DIAG_FILE || join(nativeLogDir, "diag.jsonl"), 1024 * 1024, true) : "",
     ...Object.entries(KNOWN).map(async ([id, [, dir]]) => {
       const path = { hermes, dsh, codex, opencode: ocRoot }[id] || join(home, dir);
       try { await access(path); return id; } catch { return ""; }
@@ -200,11 +212,13 @@ export async function discoverAgents({ home = homedir(), env = process.env, conf
   const codexCustom = codexWiring.recall && !/codex-hook\.js/i.test(codexHooks);
   const primaryProvider = hermesProvider(hermesYaml);
   const desktopProvider = hermesProvider(desktopYaml);
-  const dshWired = [dshRoot, dshSettings, ...profiles].some(dshPlugin);
+  const dshWired = [dshRoot, dshSettings, ...profiles].some(dshPlugin) || dshPackages.some(dshBundleEnabled);
   const dshInstalled = dshPackages.some(text =>
     Object.hasOwn(json(text).dependencies ?? {}, "@vectorize-io/hindsight-coding-agents"));
   const ocSettings = [jsonConfig(oc), jsonConfig(occ)];
   const ocWired = ocSettings.some(opencodePlugin);
+  const mimoSettings = [jsonConfig(mimoJson), jsonConfig(mimoJsonc)].filter(Boolean);
+  const mimoWired = mimoSettings.some(opencodePlugin);
   const piSettings = jsonConfig(pi);
   const piWired = Array.isArray(piSettings?.extensions) &&
     piSettings.extensions.some(entry => typeof entry === "string" && /hindsight.*[\\/]pi\.js/i.test(entry));
@@ -221,7 +235,8 @@ export async function discoverAgents({ home = homedir(), env = process.env, conf
       : codexCustom ? { recall: "active", capture: codexWiring.capture ? "active" : "unknown", evidence: "custom-hook" }
       : codingPolicy("codex", nativeStats.codex, codexWiring, cfg, Boolean(codexData)),
     opencode: codingPolicy("opencode", nativeStats.opencode, { recall: ocWired, capture: ocWired }, cfg, ocSettings.some(Boolean)),
-    pi: codingPolicy("pi", nativeStats.pi, { recall: piWired, capture: piWired }, cfg, Boolean(piSettings))
+    pi: codingPolicy("pi", nativeStats.pi, { recall: piWired, capture: piWired }, cfg, Boolean(piSettings)),
+    ...(mimoSettings.length ? { mimocode: codingPolicy("mimocode", nativeStats.mimocode, { recall: mimoWired, capture: mimoWired }, cfg, true) } : {})
   };
   Object.keys(knownHooks).forEach((id, index) => {
     const configs = hookConfigs[index].map(jsonConfig).filter(Boolean);
@@ -234,6 +249,15 @@ export async function discoverAgents({ home = homedir(), env = process.env, conf
   });
   const ids = new Set([...connected, ...discovered, ...Object.keys(nativeStats)]);
   if (primaryProvider || desktopProvider) ids.add("hermes");
+  const claudeVariants = [...ids].filter(id => /^claude#[a-z0-9_-]+$/i.test(id));
+  await Promise.all(claudeVariants.map(async id => {
+    const variant = id.slice("claude#".length);
+    const data = jsonConfig(await read(join(home, ".claude-" + variant, "settings.json")));
+    if (!data) return;
+    native[id] = data.disableAllHooks
+      ? { recall: "inactive", capture: "inactive", evidence: "disabled" }
+      : codingPolicy("claude-code", nativeStats[id], hooked(data, standard), cfg, true);
+  }));
   for (const id of ids) {
     const base = native[id.split("#")[0]];
     native[id] ??= nativeStats[id] ? { ...unknown, evidence: "observed" }
@@ -272,5 +296,5 @@ export function nativePolicy(id) {
 }
 
 export function discoveredNative(data, id) {
-  return Object.hasOwn(data.native, id) ? data.native[id] : (id ? unsupported : unknown);
+  return Object.hasOwn(data.native, id) ? data.native[id] : !id || !data.checkedAt ? unknown : unsupported;
 }
