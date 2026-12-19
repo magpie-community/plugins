@@ -86,6 +86,8 @@ const AUTH_REFRESH_SKEW_MS = 30_000;
 // magpie renews a sign-in this long before its end (auth.refresh)
 const REFRESH_LEAD_MS = 5 * 60 * 1000;
 const USAGE_BUDGET_MS = 18_000;
+/** Wait before the one retry of a lone (non-credential) 403, poll and gateway. */
+const STATUS_FORBIDDEN_BACKOFF_MS = 1_500;
 
 /**
  * Build the plugin.
@@ -107,6 +109,13 @@ export async function AtomCodePlugin(input = {}, options = {}) {
   /** Options that were rejected while reading; reported once `log` exists. */
   const optionWarnings = [];
   const warnInvalid = (name) => optionWarnings.push({ key: "optionInvalid", name });
+  /** An integer ≥ 0, or `fallback` when the value is anything else. */
+  const nonNegativeInteger = (name, value, fallback, max = Number.MAX_SAFE_INTEGER) => {
+    const parsed = Number(value);
+    if (Number.isInteger(parsed) && parsed >= 0 && parsed <= max) return parsed;
+    if (value !== undefined) warnInvalid(name, value);
+    return fallback;
+  };
   const positiveInteger = (name, value, fallback, max = Number.MAX_SAFE_INTEGER) => {
     const parsed = Number(value);
     if (Number.isInteger(parsed) && parsed > 0 && parsed <= max) return parsed;
@@ -195,6 +204,13 @@ export async function AtomCodePlugin(input = {}, options = {}) {
       options.maxOutputTokens,
       32_768,
       1_000_000,
+    ),
+    // 0 是合法值：测试用它跳过退避 sleep（非负整数，与 positiveInteger 不同）。
+    statusForbiddenBackoffMs: nonNegativeInteger(
+      "statusForbiddenBackoffMs",
+      options.statusForbiddenBackoffMs,
+      STATUS_FORBIDDEN_BACKOFF_MS,
+      10_000,
     ),
     diagnosticsPort: selectedDiagnosticsPort,
   };
@@ -1174,6 +1190,25 @@ export async function AtomCodePlugin(input = {}, options = {}) {
                 );
               }
             }
+            // A lone plain 403 (no credential or entitlement words in the body,
+            // e.g. the gateway's empty-body policy rejection) gets one short
+            // backoff retry on the same credentials: the request never reached
+            // a model, so resending it cannot double-bill. This is where the
+            // diagnostics page's bare "forbidden · HTTP 403" line comes from.
+            const signal = init?.signal ?? (isRequest ? input.signal : undefined);
+            if (
+              response.status === 403 &&
+              failure.category === FAILURE.FORBIDDEN &&
+              opts.statusForbiddenBackoffMs > 0 &&
+              !(signal?.aborted ?? false)
+            ) {
+              await response.body?.cancel().catch(() => {});
+              await sleep(opts.statusForbiddenBackoffMs);
+              if (!(signal?.aborted ?? false)) {
+                response = await dispatch(credentials, normalized);
+                failure = await classifyGatewayResponse(response);
+              }
+            }
             if (
               [401, 403, 429].includes(response.status) ||
               response.status >= 500
@@ -1231,17 +1266,31 @@ export async function AtomCodePlugin(input = {}, options = {}) {
           try {
             status = await readStatus(credentials, 7_000);
           } catch (error) {
-            if (!isCredentialFailure(error) || !credentials.refresh) {
+            if (isCredentialFailure(error) && credentials.refresh) {
+              const retry = await currentCredentials(raw, { forceRefresh: true, deadline, getAuth });
+              if (!retry.credentials?.access || retry.credentials.access === credentials.access) {
+                throw error;
+              }
+              ({ raw, credentials } = retry);
+              user = userLabel(raw);
+              cacheKey = credentials.uid ?? credentials.access;
+              status = await readStatus(credentials, 7_000);
+            } else if (
+              error?.status === 403 &&
+              opts.statusForbiddenBackoffMs > 0 &&
+              classifyError(error, { stage: "usage" }).category === FAILURE.FORBIDDEN &&
+              (remainingMs(deadline) ?? Infinity) > opts.statusForbiddenBackoffMs + 1_000
+            ) {
+              // A lone plain 403 (no credential or entitlement words): one
+              // short backoff retry settles a transient policy probe inside
+              // this poll instead of leaving a "forbidden · HTTP 403" line
+              // on an otherwise green diagnostics page. A configured backoff
+              // of 0 skips the retry entirely, not just the wait.
+              await sleep(opts.statusForbiddenBackoffMs);
+              status = await readStatus(credentials, 7_000);
+            } else {
               throw error;
             }
-            const retry = await currentCredentials(raw, { forceRefresh: true, deadline, getAuth });
-            if (!retry.credentials?.access || retry.credentials.access === credentials.access) {
-              throw error;
-            }
-            ({ raw, credentials } = retry);
-            user = userLabel(raw);
-            cacheKey = credentials.uid ?? credentials.access;
-            status = await readStatus(credentials, 7_000);
           }
           // 签到语义：套餐缺失/到期 → 自动重领一次，成功后重取状态再映射。
           if (await ensurePlan(credentials, { status, deadline })) {

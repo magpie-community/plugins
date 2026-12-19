@@ -104,7 +104,13 @@ async function request(
       `CodingPlan returned HTTP ${res.status}${message ? `: ${message}` : ""}`,
     );
     error.status = res.status;
-    const failure = classifyError(error);
+    // Classify by the upstream body's own message only — an empty body as
+    // `""`: the "CodingPlan" prefix of the wrapper text would otherwise trip
+    // the entitlement word list (coding[\s_-]*plan) and turn every 403 into
+    // entitlement_forbidden, hiding real policy refusals as quota problems.
+    const failure = classifyError(
+      Object.assign(new Error(message), { status: res.status }),
+    );
     error.category = failure.category;
     if (failure.signInExpired) error.signIn = "expired";
     throw error;
