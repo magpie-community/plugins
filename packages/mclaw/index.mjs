@@ -90,11 +90,24 @@ const HOSTS = {
 }
 const APP_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) AIModeHome MCloudApp/13.2.5 iPhone AppLanguage/zh-CN'
 
-// 每进程稳定的伪设备标识（App 侧头，服务端用来路由，内容不敏感）
-const TID = randomUUID()
-const DEVICE_ID = randomUUID()
-const CLIENT_INFO = `||2|13.2.5||iPhone|${DEVICE_ID}||ios 18.7|||||`
-const DEVICE_INFO = `||36|13.2.5||iPhone|${DEVICE_ID}||ios 18.7|||||`
+// 伪设备标识（App 侧头）。真 App 的设备号随安装不变，所以按账号固定：由 Basic 票里的
+// 完整手机号算出，重启、更新插件都不变，同一 magpie 里的两个账号也不共用一台「iPhone」
+// （magpie-community/plugins#2776）。解不出手机号的票才用本进程的随机值。
+const PROCESS_TID = randomUUID()
+const PROCESS_DEVICE = randomUUID()
+
+/** A UUID-shaped id fixed by what (a label) and phone. */
+function stableId(what, phone) {
+  const h = createHash('sha256').update(`mclaw:${what}:${phone}`).digest('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${((parseInt(h[16], 16) & 3) | 8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`
+}
+
+/** The device id and tid the App headers carry for appAuth's account. */
+function deviceOf(appAuth) {
+  const phone = phoneFromAppAuth(appAuth ?? '')
+  if (!phone) return { device: PROCESS_DEVICE, tid: PROCESS_TID }
+  return { device: stableId('device', phone), tid: stableId('tid', phone) }
+}
 
 // 模型目录（2026-11-04 config/get 抓包快照；配置了 App 凭证后由账号实际目录覆盖）。
 // rate = tokenRatio（积分倍率，App 计费口径，非美元价）。
@@ -189,15 +202,16 @@ const fmt = (value) => new Intl.NumberFormat('en-US', { maximumFractionDigits: 0
 
 /** App 侧（openclaw）公共请求头。 */
 function appHeaders(appAuth) {
+  const { device, tid } = deviceOf(appAuth)
   return {
     'content-type': 'application/json',
     accept: '*/*',
     authorization: appAuth,
     'x-yun-app-channel': '101',
     'x-yun-api-version': 'v1',
-    'x-yun-client-info': CLIENT_INFO,
-    'x-deviceinfo': DEVICE_INFO,
-    'x-yun-tid': TID,
+    'x-yun-client-info': `||2|13.2.5||iPhone|${device}||ios 18.7|||||`,
+    'x-deviceinfo': `||36|13.2.5||iPhone|${device}||ios 18.7|||||`,
+    'x-yun-tid': tid,
     origin: 'mcloudlocal://yun.139.com',
     'user-agent': APP_UA,
   }
@@ -1215,7 +1229,7 @@ const promptDiscoveryCount = Symbol.for('mclaw.promptDiscoveryCount')
 export const _internal = {
   browserName, browserSelectEntries, discoverBrowsers, AUTO_BROWSER,
   promptDiscoveryCount: (plugin) => plugin?.[promptDiscoveryCount],
-  MODELS, appHeaders, visionByCode, nameFromAppAuth, phoneFromAppAuth, endTimeMs, basicExpiryMs,
+  MODELS, appHeaders, deviceOf, visionByCode, nameFromAppAuth, phoneFromAppAuth, endTimeMs, basicExpiryMs,
   appAuthOf, llmChannelId, cycleStartMs, normalizeChatResponse, accountModels, HOSTS,
   resetSsoState, resetModelCache,
 }
