@@ -16,6 +16,15 @@ magpie plugin add @magpie-community/opencode-sakana-auth
 2. Open DevTools (`F12`) → **Application** → **Cookies** → `https://chat.sakana.ai` and copy the `sakana-chat` value (a UUID, a full `sakana-chat=...` Cookie header, or a browser extension JSON export).
 3. In Magpie, choose **Sakana AI** → **粘贴 Sakana Cookie 登录（sakana-chat）** and paste the value. The plugin validates the session against `/api/user` and rejects anonymous sessions.
 
+## Usage
+
+The usage card reads `/api/user` with the same cookie requests send, kept
+for 30 seconds. A fresh read as a signed-in user says the sign-in works
+(`signIn: "renewed"`), so a "sign in again" mark magpie set before, from a
+request's 401, goes (0.1.2; before, the account stayed signed out in magpie
+while it read fine). A cached read or a failed one leaves the mark as it is;
+a 401/403 or an anonymous session says to sign in again.
+
 ## Models (256K context)
 
 - `sakana/fugu-max` — Fugu Max orchestrator (logged-in session required)

@@ -475,3 +475,28 @@ test("usage cache evicts the oldest account at capacity and expires stale entrie
     Date.now = now
   }
 })
+
+// A fresh /api/user read is the cookie requests send working now, so it says
+// "renewed" and takes off a lapse magpie marked before (a request's 401), as
+// agy-cli (plugins#2309) and agy-tui (0.1.96) do. It said "kept", which
+// leaves magpie's mark as it is: the account stayed signed out while it read
+// fine. A user read before (the 30-second cache) still says "kept", as does
+// a failed read.
+test("a fresh usage read says renewed, so magpie's signed-out mark goes; a cached or failed one keeps it", async () => {
+  let answer = () => Response.json({ id: "u1", email: "a@sakana.test", isAnonymous: false })
+  let calls = 0
+  const fetchImpl = async () => (calls++, answer())
+  const hooks = await pluginModule.SakanaBridgePlugin({}, { fetchImpl })
+  const auth = (access) => async () => ({ type: "oauth", access })
+  const first = await hooks.auth.usage(auth(`${fakeAccess}-fresh`))
+  assert.equal(first.error, undefined)
+  assert.equal(first.user, "a@sakana.test")
+  assert.equal(first.signIn, "renewed")
+  const cached = await hooks.auth.usage(auth(`${fakeAccess}-fresh`))
+  assert.equal(calls, 1)
+  assert.equal(cached.signIn, "kept")
+  answer = () => new Response("busy", { status: 502 })
+  const failed = await hooks.auth.usage(auth(`${fakeAccess}-other`))
+  assert.match(failed.error, /502/)
+  assert.equal(failed.signIn, "kept")
+})

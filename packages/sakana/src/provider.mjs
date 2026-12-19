@@ -53,12 +53,12 @@ export function createSakanaProviderHooks(input = {}, options = {}) {
       if (now - entry.at >= USAGE_CACHE_TTL_MS) userCache.delete(id)
     }
     const hit = userCache.get(key)
-    if (hit) return hit.user
+    if (hit) return { user: hit.user, fresh: false }
     const user = await getUserInfo(cookie, { fetchImpl, baseUrl: resolveBaseUrl() })
     userCache.delete(key)
     if (userCache.size >= USAGE_CACHE_LIMIT) userCache.delete(userCache.keys().next().value)
     userCache.set(key, { user, at: Date.now() })
-    return user
+    return { user, fresh: true }
   }
 
   return {
@@ -142,7 +142,7 @@ export function createSakanaProviderHooks(input = {}, options = {}) {
           return { error: "not signed in", signIn: "kept" }
         }
         try {
-          const user = await fetchCachedUser(cookie)
+          const { user, fresh } = await fetchCachedUser(cookie)
           if (user.isAnonymous) {
             return {
               error: "Anonymous Sakana session — sign in on chat.sakana.ai and paste a logged-in cookie.",
@@ -152,7 +152,14 @@ export function createSakanaProviderHooks(input = {}, options = {}) {
           return {
             user: user.email || user.username || auth.accountId || user.id || "Sakana User",
             plan: "Sakana Chat (Fugu Max / Namazu)",
-            signIn: "kept",
+            // /api/user answered just now for the cookie requests send, as a
+            // signed-in user (a 401/403 or an anonymous session says
+            // "expired"), so the sign-in works: "renewed" takes off a lapse
+            // magpie marked before (a request's 401), as agy-cli
+            // (plugins#2309) and agy-tui (0.1.96) do. "kept" left the account
+            // signed out in magpie while it read fine. A user read before
+            // (the 30-second cache) is a reading from earlier: "kept".
+            signIn: fresh ? "renewed" : "kept",
           }
         } catch (err) {
           return {
