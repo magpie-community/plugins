@@ -1,0 +1,40 @@
+{
+  "name": "@magpie-community/opencode-mimo-desktop-auth",
+  "version": "0.1.0",
+  "description": "MiMo Desktop free channel for Magpie: Xiaomi account sign-in, domestic MiMo endpoint, streaming and non-streaming chat completions",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "models.mjs",
+    "upstream.mjs",
+    "session.mjs",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "opencode",
+    "opencode-plugin",
+    "xiaomi",
+    "mimo",
+    "mimo-desktop"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/mimo-desktop"
+  },
+  "magpie": {
+    "name": "MiMo Desktop",
+    "summary": {
+      "en": "The domestic MiMo Desktop free channel with your Xiaomi account.",
+      "zh": "用小米账号使用国内 MiMo 桌面版的免费通道。"
+    }
+  }
+}
