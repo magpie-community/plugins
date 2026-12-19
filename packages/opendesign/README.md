@@ -194,7 +194,7 @@ upload URL and a download redirected to storage never receive it.
 
 A missing `@Video 1` marker is appended for one video. Requests with multiple videos need a valid `@Video N` marker, where `N` is 1 through 10. `omni_reference_task_type` accepts `auto`, `reference`, `edit`, or `extend` and defaults to `reference` when videos are present. Declared video MIME types are passed through without a local allowlist.
 
-Decoded video bytes are capped at 8,000,000 per item and 16,000,000 in total. Direct HTTPS URLs use DNS resolution and a pinned TLS connection, reject private or reserved addresses and redirects, omit the Open Design bearer, and enforce the per-item cap while streaming. Inline video values require Magpie redaction to be disabled because they are carried in `Extra`.
+Decoded video bytes are capped at 8,000,000 per item and 16,000,000 in total. Direct HTTPS URLs use DNS resolution and a pinned TLS connection, reject private or reserved addresses and redirects, omit the Open Design bearer, and enforce the per-item cap while streaming. If the runtime cannot provide DNS, TCP, and TLS pinning, URL input is rejected. Inline video values require Magpie redaction to be disabled because they are carried in `Extra`.
 
 ### Image generation and edits
 

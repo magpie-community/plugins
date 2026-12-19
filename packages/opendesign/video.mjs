@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto"
 let dnsLookup
 let netModule
-let httpsRequest
+let tlsConnect
 try {
-  const [dns, netImport, https] = await Promise.all([import("node:dns/promises"), import("node:net"), import("node:https")])
+  const [dns, netImport, tls] = await Promise.all([import("node:dns/promises"), import("node:net"), import("node:tls")])
   dnsLookup = dns.lookup
   netModule = netImport
-  httpsRequest = https.request
+  tlsConnect = tls.connect
 } catch {}
 
 
@@ -282,16 +282,44 @@ function videoSources(body) {
   return body.videos.map(videoReferenceOf)
 }
 
+function ipv6Parts(address) {
+  const value = address.toLowerCase().split("%")[0]
+  if (!value || value.split("::").length > 2) return null
+  const halves = value.split("::")
+  const left = halves[0] ? halves[0].split(":") : []
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : []
+  if (left.some((part) => !/^[0-9a-f]{1,4}$/.test(part)) || right.some((part) => !/^[0-9a-f]{1,4}$/.test(part))) return null
+  if (halves.length === 1 && left.length !== 8) return null
+  if (halves.length === 2 && left.length + right.length >= 8) return null
+  return [...left.map((part) => Number.parseInt(part, 16)), ...Array(8 - left.length - right.length).fill(0), ...right.map((part) => Number.parseInt(part, 16))]
+}
+
 function addressAllowed(address) {
   const family = isIP(address)
   if (family === 4) {
     const p = address.split(".").map(Number)
-    return !(p[0] === 0 || p[0] === 10 || p[0] === 127 || p[0] >= 224 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && (p[1] === 168 || (p[1] === 0 && p[2] <= 2) || (p[1] === 88 && p[2] === 99) || p[1] === 18)) || (p[0] === 198 && p[1] >= 18 && p[1] <= 19) || (p[0] === 203 && p[1] === 0 && p[2] === 113))
+    return !(p[0] === 0 || p[0] === 10 || p[0] === 127 || p[0] >= 224 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && (p[1] === 0 || p[1] === 168)) || (p[0] === 198 && (p[1] >= 18 && p[1] <= 19 || p[1] === 51 && p[2] === 100)) || (p[0] === 203 && p[1] === 0 && p[2] === 113))
   }
   if (family !== 6) return false
-  const normalized = address.toLowerCase()
-  if (normalized === "::" || normalized === "::1" || normalized.startsWith("ff") || normalized.startsWith("fe8") || normalized.startsWith("fe9") || normalized.startsWith("fea") || normalized.startsWith("feb") || normalized.startsWith("fc") || normalized.startsWith("fd") || normalized.startsWith("2001:db8") || normalized.startsWith("2001:10") || normalized.startsWith("2001:2") || normalized.startsWith("2001:20") || normalized.startsWith("3fff:")) return false
-  if (normalized.startsWith("::ffff:")) return addressAllowed(normalized.slice(7))
+  const parts = ipv6Parts(address)
+  if (!parts) return false
+  const first = parts[0]
+  const allZero = parts.every((part) => part === 0)
+  const loopback = allZero || (parts.slice(0, 7).every((part) => part === 0) && parts[7] === 1)
+  if (loopback || first >= 0xfc00 && first <= 0xfdff || first >= 0xfe80 && first <= 0xfebf || first >= 0xff00) return false
+  if (first === 0x2001 && parts[1] === 0x0db8) return false
+  if (first === 0x2001 && parts[1] === 0x0000) return false
+  if (first === 0x2001 && parts[1] === 0x0002 && parts[2] === 0) return false
+  if (first === 0x2001 && parts[1] >= 0x0010 && parts[1] <= 0x001f) return false
+  if (first === 0x2001 && parts[1] >= 0x0020 && parts[1] <= 0x002f) return false
+  if (first === 0x2002) {
+    const embedded = `${parts[1] >> 8}.${parts[1] & 255}.${parts[2] >> 8}.${parts[2] & 255}`
+    if (!addressAllowed(embedded)) return false
+  }
+  if (first === 0 && parts[1] === 0xffff) {
+    const embedded = `${parts[6] >> 8}.${parts[6] & 255}.${parts[7] >> 8}.${parts[7] & 255}`
+    if (!addressAllowed(embedded)) return false
+  }
   return true
 }
 
@@ -299,30 +327,60 @@ async function fetchPinnedVideo(url, { lookup = dnsLookup, timeout = 15_000 } = 
   let parsed
   try { parsed = new URL(url) } catch { throw fail(400, "reference video URL is malformed") }
   if (parsed.protocol !== "https:") throw fail(400, "reference video URLs must use HTTPS")
-  if (typeof lookup !== "function" || typeof httpsRequest !== "function") throw fail(400, "reference video URLs are unavailable in this runtime")
+  if (typeof lookup !== "function" || typeof tlsConnect !== "function" || typeof netModule?.isIP !== "function") throw fail(400, "reference video URLs are unavailable in this runtime")
   let resolved
   try { resolved = await lookup(parsed.hostname, { all: true }) } catch (error) { throw fail(400, `reference video URL DNS lookup failed: ${error.message}`) }
   const addresses = (Array.isArray(resolved) ? resolved : [resolved]).map((entry) => typeof entry === "string" ? { address: entry, family: isIP(entry) } : entry).filter((entry) => entry?.address)
-  const checked = addresses.find((entry) => addressAllowed(entry.address))
-  if (!checked || addresses.some((entry) => !addressAllowed(entry.address))) throw fail(400, "reference video URL resolves to a disallowed address")
+  if (!addresses.length || addresses.some((entry) => !addressAllowed(entry.address))) throw fail(400, "reference video URL cannot be pinned to a public address")
+  const checked = addresses[0]
+  const port = parsed.port ? Number(parsed.port) : 443
   return await new Promise((resolve, reject) => {
     let settled = false
     const failOnce = (error) => { if (!settled) { settled = true; reject(error) } }
-    const req = httpsRequest({ hostname: parsed.hostname, port: 443, path: `${parsed.pathname}${parsed.search}`, method: "GET", servername: parsed.hostname, lookup: (_host, _opts, callback) => callback(null, checked.address, checked.family), timeout }, (res) => {
-      if (res.statusCode < 200 || res.statusCode >= 300) { res.resume(); return failOnce(fail(400, `reference video URL returned HTTP ${res.statusCode}`)) }
-      const chunks = []
-      let total = 0
-      res.on("data", (chunk) => {
-        total += chunk.length
-        if (total > MAX_VIDEO_ITEM) { res.destroy(); failOnce(fail(400, `reference video must be no larger than ${MAX_VIDEO_ITEM} bytes`)); return }
-        chunks.push(chunk)
-      })
-      res.on("end", () => { if (!settled) { settled = true; resolve(videoBytes(Buffer.concat(chunks), res.headers["content-type"])) } })
-      res.on("error", failOnce)
+    const socket = tlsConnect({ host: checked.address, port, servername: parsed.hostname, rejectUnauthorized: true })
+    socket.setTimeout(timeout, () => { socket.destroy(); failOnce(fail(400, "reference video URL timed out")) })
+    socket.once("secureConnect", () => {
+      const host = parsed.host
+      socket.write(`GET ${parsed.pathname}${parsed.search} HTTP/1.1\r\nHost: ${host}\r\nAccept: video/*, */*;q=0.8\r\nConnection: close\r\n\r\n`)
     })
-    req.on("timeout", () => { req.destroy(); failOnce(fail(400, "reference video URL timed out")) })
-    req.on("error", failOnce)
-    req.end()
+    const chunks = []
+    let total = 0
+    socket.on("data", (chunk) => {
+      total += chunk.length
+      if (total > MAX_VIDEO_ITEM + 64 * 1024) { socket.destroy(); failOnce(fail(400, `reference video must be no larger than ${MAX_VIDEO_ITEM} bytes`)); return }
+      chunks.push(chunk)
+    })
+    socket.once("error", failOnce)
+    socket.once("close", () => {
+      if (settled) return
+      const raw = Buffer.concat(chunks)
+      const split = raw.indexOf(Buffer.from("\r\n\r\n"))
+      if (split < 0) return failOnce(fail(400, "reference video URL returned an invalid response"))
+      const head = raw.subarray(0, split).toString("latin1")
+      const lines = head.split("\r\n")
+      const status = Number(lines[0]?.split(" ")[1])
+      const headers = {}
+      for (const line of lines.slice(1)) { const at = line.indexOf(":"); if (at > 0) headers[line.slice(0, at).toLowerCase()] = line.slice(at + 1).trim() }
+      if (!Number.isInteger(status) || status < 200 || status >= 300) return failOnce(fail(400, `reference video URL returned HTTP ${status || "invalid"}`))
+      let body = raw.subarray(split + 4)
+      if (/chunked/i.test(headers["transfer-encoding"] ?? "")) {
+        const parts = []
+        let at = 0
+        while (at < body.length) {
+          const end = body.indexOf(Buffer.from("\r\n"), at)
+          if (end < 0) return failOnce(fail(400, "reference video URL returned an invalid response"))
+          const length = Number.parseInt(body.subarray(at, end).toString("ascii"), 16)
+          if (!Number.isFinite(length)) return failOnce(fail(400, "reference video URL returned an invalid response"))
+          at = end + 2
+          if (!length) break
+          parts.push(body.subarray(at, at + length)); at += length + 2
+        }
+        body = Buffer.concat(parts)
+      }
+      if (body.length > MAX_VIDEO_ITEM) return failOnce(fail(400, `reference video must be no larger than ${MAX_VIDEO_ITEM} bytes`))
+      settled = true
+      resolve(videoBytes(body, headers["content-type"]))
+    })
   })
 }
 
@@ -632,7 +690,7 @@ function planVideo(body) {
   }
   const refs = allReferences(body)
   for (const ref of refs) checkRole(ref)
-  checkCounts(model, spec, refs)
+  checkCounts(model, hasReferenceVideos ? undefined : spec, refs)
   return { model, payload, references: refs.map(checkSource), videos }
 }
 

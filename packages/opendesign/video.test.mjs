@@ -588,9 +588,13 @@ test("direct video URLs are pinned and private resolutions fail before transport
   expect(I.addressAllowed("169.254.1.1")).toBeFalse()
   expect(I.addressAllowed("::1")).toBeFalse()
   expect(I.addressAllowed("2001:db8::1")).toBeFalse()
+  expect(I.addressAllowed("0:0:0:0:0:0:0:1")).toBeFalse()
+  expect(I.addressAllowed("198.51.100.1")).toBeFalse()
+  expect(I.addressAllowed("2001:4860:4860::8888")).toBeTrue()
+  expect(I.addressAllowed("2002:7f00:101::1")).toBeFalse()
   await expect(I.fetchPinnedVideo("https://video.example/clip.mp4", {
     lookup: async () => [{ address: "127.0.0.1", family: 4 }],
-  })).rejects.toThrow(/disallowed address/)
+  })).rejects.toThrow(/cannot be pinned/)
 })
 
 test("video total decoded bytes are capped independently of the per-item cap", () => {
@@ -600,4 +604,36 @@ test("video total decoded bytes are capped independently of the per-item cap", (
     prompt: "@Video 1",
     videos: [video, video, { bytes: Buffer.from("x"), mime: "video/custom" }],
   })).toThrow(/total no more than 16000000/)
+})
+
+test("reference videos retain existing last-frame and reference-image roles", async () => {
+  const api = fakeVideoApi(() => reply({ task_id: "mixed-roles" }, 202))
+  const res = await submit(api.fetch, {
+    model: "doubao-seedance-2-6-261215",
+    prompt: "@Video 1",
+    videos: [{ asset_id: "video_asset" }],
+    last_frame: "last_asset",
+    reference_images: ["reference_asset"],
+  })
+  expect(res.status).toBe(200)
+  expect(api.sent[0].body.images).toEqual([
+    { asset_id: "reference_asset", role: "reference" },
+    { asset_id: "last_asset", role: "last_frame" },
+  ])
+})
+
+test("other models ignore a videos field", async () => {
+  const withVideos = fakeVideoApi(() => reply({ task_id: "plain" }, 202))
+  const withoutVideos = fakeVideoApi(() => reply({ task_id: "plain" }, 202))
+  const base = { model: "magi-2", prompt: "plain", seconds: 4 }
+  expect((await submit(withVideos.fetch, { ...base, videos: [{ asset_id: "ignored" }] })).status).toBe(200)
+  expect((await submit(withoutVideos.fetch, base)).status).toBe(200)
+  expect(withVideos.sent[0].body).toEqual(withoutVideos.sent[0].body)
+})
+
+test("the host config keeps Seedance 2.6 video input metadata", async () => {
+  const cfg = {}
+  await (await OpenDesignAuthPlugin({})).config(cfg)
+  expect(cfg.provider.opendesign.models["doubao-seedance-2-6-261215"].modalities.input).toEqual(["text", "image", "video"])
+  expect(cfg.provider.opendesign.models["doubao-seedance-2-5-260628"].modalities.input).toEqual(["text", "image"])
 })
