@@ -14,6 +14,14 @@ import {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Cookies from `cookies()` → Storage.setCookies 条目：点号域保持 domain（不能扩宽
+ *  host-only cookie），普通域改写成 url；缺 name/domain 的丢弃；不改传入对象。 */
+export function seedCookies(cookies) {
+  return (Array.isArray(cookies) ? cookies : [])
+    .filter((c) => c?.name && c?.domain)
+    .map(({ domain, ...c }) => (domain.startsWith(".") ? { ...c, domain } : { ...c, url: `https://${domain}/` }));
+}
+
 /** 默认只拦官方控制台域名的请求（自测时可用本地域名复现同一流程）。 */
 const DEFAULT_CALLBACK_HOST = "platform.sensenova.cn";
 
@@ -245,7 +253,7 @@ export async function startCdpCapture({ cdpURL, browserContextId, cookies, autho
       // A Domain attribute would widen host-only cookies and invalidate __Host- cookies.
       await conn.send("Storage.setCookies", {
         browserContextId: tab.browserContextId,
-        cookies: cookies.map(({ domain, ...c }) => domain.startsWith(".") ? { ...c, domain } : { ...c, url: `https://${domain}/` }),
+        cookies: seedCookies(cookies),
       });
     }
     const page = await cdpPage(conn, tab);
@@ -275,10 +283,14 @@ export async function startCdpCapture({ cdpURL, browserContextId, cookies, autho
  * @param {boolean} [o.headless] 无头（自测用；真实登录必须有头，用户要能看见并操作）
  * @param {string} [o.browserPath] 指定浏览器可执行文件
  * @param {string} [o.cdpURL] 已连接的专用 Chromium；设置后不启动本机浏览器
+ * @param {Array<object>} [o.cookies] 要先种进本机一次性 profile 的 cookie
+ *   （恢复登录用，形状同 Storage.setCookies 的条目；带 domain 的按
+ *   startCdpCapture 同样映射）。不传则不种。
  * @param {(msg: string) => void} [o.log] 诊断日志
- * @returns {Promise<{result: Promise<{code: string, state: string, redirectUrl: string}>, close: (o?: {keepContext?: boolean}) => Promise<void>}>}
+ * @returns {Promise<{result: Promise<{code: string, state: string, redirectUrl: string}>, close: (o?: {keepContext?: boolean}) => Promise<void>, cookies: () => Promise<Array<object>>}>
  *   result 在抓到 code 时兑现；窗口被关 / 用户拒绝 / 超时会拒绝。
  *   close() 关浏览器 + 删临时 profile（幂等；失败路径也会自动收尾）。
+ *   cookies() 读当前 profile 的全部 cookie（登录成功后存恢复材料用）。
  *   keepContext 只对 CDP 有意义：登录成功时保留该账号的隔离上下文。
  */
 export async function startLoginCapture({
@@ -289,6 +301,7 @@ export async function startLoginCapture({
   headless = false,
   browserPath,
   cdpURL = "",
+  cookies,
   log = () => {},
 }) {
   if (cdpURL) return startCdpCapture({ cdpURL, authorizeUrl, expectedState, callbackHost, timeoutMs, log });
@@ -315,6 +328,10 @@ export async function startLoginCapture({
         ],
       });
       page = await handle.page();
+      if (cookies?.length) {
+        const seed = seedCookies(cookies);
+        if (seed.length) await handle.send("Storage.setCookies", { cookies: seed });
+      }
       break;
     } catch (error) {
       await handle?.close();
@@ -339,5 +356,5 @@ export async function startLoginCapture({
   // The host may abandon the callback when the user cancels sign-in.
   result.catch(() => {});
   void page.goto(authorizeUrl).catch((e) => log("授权页面导航未完成: " + (e?.message ?? e)));
-  return { result, close, navigate: page.goto, profileDir };
+  return { result, close, navigate: page.goto, profileDir, cookies: () => handle.cookies() };
 }

@@ -127,3 +127,16 @@ test("SenseNova prefers its own configured browser over system browsers", () => 
   const available = browserCandidates(undefined, { env })
   expect(available[0]).toBe(process.execPath)
 })
+
+test("插件构造不探查本机浏览器，读 prompts 时只探查一次并缓存", async () => {
+  let calls = 0
+  const p = await SenseNovaAuthPlugin(
+    { client: { auth: { set: async () => {} } } },
+    { browserCandidates: () => (calls++, ["/usr/bin/brave-browser"]) },
+  )
+  expect(calls).toBe(0)
+  expect(p.auth.methods[0].prompts).toEqual([])
+  expect(calls).toBe(1)
+  expect(p.auth.methods[0].prompts).toEqual([])
+  expect(calls).toBe(1)
+})
