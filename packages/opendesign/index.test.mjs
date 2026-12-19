@@ -263,7 +263,7 @@ test("the seed gives the eco schedule the model V4.1 Flash is", () => {
 })
 
 // the plan's deduction multipliers, "额度扣除倍率", published at
-// https://open-design.ai/zh/model-credits/ (read 2026-12-18)
+// https://open-design.ai/zh/model-credits/ (read 2026-12-18, re-checked 2026-12-19)
 test("the plan's multipliers are the vendor's own table, not the catalog's cost words", () => {
   expect(RATES).toEqual({
     "claude-haiku-5.5": 4,
@@ -273,6 +273,7 @@ test("the plan's multipliers are the vendor's own table, not the catalog's cost 
     "deepseek-v4.1-flash": 0.42,
     "deepseek-v4.1-flash-1214": 0.42,
     "deepseek-v4.1-flash-eco": 0.27,
+    "deepseek-v4.1-flash-eco-1214": 0.27,
     "glm-5.3-flash": 1,
     "gpt-6-luna": 4,
     "hy4-flash": 1,
@@ -296,6 +297,7 @@ test("the plan's multipliers are the vendor's own table, not the catalog's cost 
     "deepseek-v4.1-flash": ["low", "x0.42"],
     "deepseek-v4.1-flash-1214": ["medium", "x0.42"],
     "deepseek-v4.1-flash-eco": ["low", "x0.27"],
+    "deepseek-v4.1-flash-eco-1214": ["low", "x0.27"],
     "hy4-flash": ["low", "x1"],
     "mimo-v2.6-flash": ["low", "x4"],
     "mimo-v2.6-pro": ["medium", "x4"],

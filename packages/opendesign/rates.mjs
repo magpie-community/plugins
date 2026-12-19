@@ -1,5 +1,5 @@
 // The Design Plan's own deduction multipliers — the "额度扣除倍率" table that
-// https://open-design.ai/zh/model-credits/ publishes (read 2026-12-18; Go,
+// https://open-design.ai/zh/model-credits/ publishes (read 2026-12-18, re-checked 2026-12-19; Go,
 // Plus, Pro and Max show the same table). They apply only to Coding Plan
 // allowance. A rate is what one dollar of model spend takes out of that
 // allowance: 0.27× is cheaper than 1×, 4× is four times dearer.
@@ -20,7 +20,10 @@
 // promotional price, not a model id. GLM-5.3 FlashX is no longer named, so it
 // falls back to its catalog word. DeepSeek V4.1 Flash Eco is the same model on the low-priority,
 // high-quota schedule (the vendor's announcement: 模型效果完全无损), charged
-// 0.27×.
+// 0.27×. The live catalog also lists the 1214 eco id
+// (deepseek-v4.1-flash-eco-1214); the vendor's official X gives the current
+// Eco rate as 0.27×, so it is 0.27× too. Left unnamed it falls back to its
+// catalog word low → 0.5×.
 export const RATES = {
   "claude-haiku-5.5": 4,
   "deepseek-v4-flash": 1,
@@ -29,6 +32,7 @@ export const RATES = {
   "deepseek-v4.1-flash": 0.42,
   "deepseek-v4.1-flash-1214": 0.42,
   "deepseek-v4.1-flash-eco": 0.27,
+  "deepseek-v4.1-flash-eco-1214": 0.27,
   "glm-5.3-flash": 1,
   "gpt-6-luna": 4,
   "hy4-flash": 1,
