@@ -1941,7 +1941,7 @@ export const OpenDesignAuthPlugin = async (input) => {
           continue
         }
         if (videos[id]) {
-          models[id] = { ...videos[id], ...m, id, tool_call: false, reasoning: false, variants: {}, modalities: { input: ["text", "image"], output: ["video"] }, limit: { context: 0, output: 0 } }
+          models[id] = { ...videos[id], ...m, id, tool_call: false, reasoning: false, variants: {}, modalities: { input: videos[id]?.modalities?.input ?? ["text", "image"], output: ["video"] }, limit: { context: 0, output: 0 } }
           delete models[id].also
           continue
         }

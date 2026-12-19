@@ -434,7 +434,7 @@ test("the plugin declares the provider and answers its methods", async () => {
     api: "https://amr-link.open-design.ai/v1",
   })
   // the seed models.mjs carries, which a signed-in account's list replaces
-  expect(Object.keys(cfg.provider.opendesign.models)).toHaveLength(26)
+  expect(Object.keys(cfg.provider.opendesign.models)).toHaveLength(27)
   expect(cfg.provider.opendesign.models["deepseek-v4.1-flash"]).toEqual({
     id: "deepseek-v4.1-flash",
     name: "DeepSeek V4.1 Flash",
