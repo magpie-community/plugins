@@ -89,7 +89,8 @@ const E4 = ["low", "medium", "high", "xhigh"]
 // feature flag of Factory's, and all but Inkling 2 Small not in its US
 // region. scripts/droid-diff.mjs holds this table to such a dump
 // (droid-diff.test.mjs), and keeps the picker's models left out with why
-// (LEFT_OUT).
+// (LEFT_OUT); the droid-models workflow runs it on each day's newest droid
+// and opens an issue for what differs.
 const MODELS = [
   ["claude-fable-5.1", "Fable 5.1", ANTHROPIC, "anthropic", 867000, 128000, E5, true, 4],
   ["claude-fable-5", "Fable 5", ANTHROPIC, "anthropic", 867000, 128000, E5, true, 4],

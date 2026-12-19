@@ -121,8 +121,16 @@ Inkling 2 Small, Mistral 5 Flash, Mistral 5 Nano and GLM-5.4, each behind a
 Factory feature flag; Factory doesn't serve any of them but Inkling 2 Small
 in its US region. Gemini Helium, like Gemini 4 Neon, Argon and Carbon, goes
 without sampling parameters. Muse Spark 1.2 takes images, as droid gives it
-them now. Refreshing the model list in magpie reads this list again; a model
-droid adds reaches it with a new plugin version.
+them now.
+
+Each day the repository's `droid-models` workflow reads droid's newest
+release the same way (`scripts/droid-check.sh`: the release is checked
+against Factory's SHA-256 and run offline) and opens an issue when its
+picker differs from the plugin's list, so a new model is noticed without
+anyone reporting it. The workflow only files the issue: the list is
+changed, reviewed and published as any other change. Refreshing the model
+list in magpie reads this list again; a model droid adds reaches it with a
+new plugin version.
 
 DeepSeek V4.1 Flash 1017 (`deepseek-v4.1-flash-1017`) is a separate model
 entry, with droid 0.251.0's 1,040,000-token context, 131,072-token output,

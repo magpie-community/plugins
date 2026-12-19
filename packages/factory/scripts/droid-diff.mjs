@@ -4,9 +4,10 @@
 //   bun packages/factory/scripts/droid-diff.mjs out.json [version]
 //
 // prints a report in Markdown and exits 1 when they differ, 0 when the table
-// is droid's. The tests hold the table to testdata/droid-<version>-models.json
-// with the same diff, and the scheduled droid-models workflow runs it on each
-// new droid release (scripts/droid-check.sh).
+// is droid's, 2 when the file isn't such a dump. The tests hold the table to
+// testdata/droid-<version>-models.json with the same diff, and the scheduled
+// droid-models workflow runs it on each new droid release
+// (scripts/droid-check.sh).
 import { readFileSync } from "node:fs"
 
 // LEFT_OUT are the picker's models the plugin doesn't offer, each with why.
@@ -175,8 +176,17 @@ if (import.meta.main) {
     console.error("usage: bun droid-diff.mjs <droid-models.mjs output> [droid version]")
     process.exit(2)
   }
+  // 1 is kept for "differs": a dump that can't be read is 2
+  let dump
+  try {
+    dump = JSON.parse(readFileSync(file, "utf8"))
+    if (!Array.isArray(dump.picker) || !dump.picker.length || !dump.models) throw new Error("no picker in it")
+  } catch (err) {
+    console.error(`droid-diff: ${file}: ${err.message}`)
+    process.exit(2)
+  }
   const { _internal } = await import("../index.mjs")
-  const found = diff(JSON.parse(readFileSync(file, "utf8")), _internal)
+  const found = diff(dump, _internal)
   process.stdout.write(report(found, version))
   process.exit(found.length ? 1 : 0)
 }

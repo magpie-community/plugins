@@ -1,0 +1,110 @@
+# Each day: does the factory plugin still offer what droid's /model picker
+# does? droid has no endpoint that lists models; its list is compiled into
+# each release. The check job downloads droid's newest release, checks it
+# against Factory's published SHA-256, reads its models out of it offline
+# (packages/factory/scripts/droid-check.sh, the same reader and diff the
+# tests use) and compares them with the plugin's table. When they differ the
+# issue job opens one issue per droid release, with the differences, droid's
+# entries and the run's dump, so a new model is noticed without anyone
+# reporting it.
+#
+# It only reports. It never changes a file, bumps a version or publishes:
+# the table is changed in a reviewed commit like any other, and only
+# publish.yml on main publishes. droid runs in the check job alone, with a
+# read-only token that is never written to disk and no network; the job
+# with the issues permission never runs droid or the repository's code.
+name: droid-models
+
+on:
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "droid release to check (empty: Factory's LATEST)"
+        required: false
+        default: ""
+      open_issue:
+        description: "open an issue when it differs"
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency: droid-models
+
+jobs:
+  check:
+    if: github.repository == 'magpie-community/plugins'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      differs: ${{ steps.check.outputs.differs }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - id: check
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          out="$RUNNER_TEMP/droid-check"
+          set +e
+          bash packages/factory/scripts/droid-check.sh "$VERSION" "$out"
+          rc=$?
+          set -e
+          if [ $rc -gt 1 ]; then
+            echo "droid-check failed ($rc)"
+            exit 1
+          fi
+          echo "version=$(cat "$out/version")" >>"$GITHUB_OUTPUT"
+          if [ $rc -eq 1 ]; then echo "differs=true" >>"$GITHUB_OUTPUT"; else echo "differs=false" >>"$GITHUB_OUTPUT"; fi
+          cat "$out/report.md" >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: droid-check
+          path: ${{ runner.temp }}/droid-check
+          if-no-files-found: ignore
+          retention-days: 30
+
+  issue:
+    needs: check
+    if: needs.check.outputs.differs == 'true' && (github.event_name == 'schedule' || inputs.open_issue)
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: droid-check
+          path: droid-check
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a droid version: $VERSION"; exit 1; }
+          title="factory: droid $VERSION's models differ from the plugin's"
+          # one issue per release: an open or closed one for it is enough
+          seen=$(gh issue list --state all --limit 100 --search "droid $VERSION in:title" --json number,title |
+            jq -r --arg t "$title" '.[] | select(.title == $t) | .number' | head -1)
+          if [ -n "$seen" ]; then
+            echo "#$seen already reports droid $VERSION"
+            exit 0
+          fi
+          report=droid-check/report.md
+          # an issue body holds 65,536 characters; droid's entries are in
+          # the run's dump too
+          if [ "$(wc -c <"$report")" -gt 60000 ]; then
+            sed '/^droid.s registry entries for them:/,$d' "$report" >body.md
+            echo "droid's entries are too long for an issue; they are in the run's dump." >>body.md
+          else
+            cp "$report" body.md
+          fi
+          printf '\nRead by %s, from droid %s for linux x64. Its dump, droid-%s-models.json, is in the run'"'"'s droid-check artifact; it goes in packages/factory/testdata.\n' "$RUN" "$VERSION" "$VERSION" >>body.md
+          gh issue create --title "$title" --body-file body.md
