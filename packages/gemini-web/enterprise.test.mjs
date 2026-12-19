@@ -84,7 +84,7 @@ test("enterprisePage: types the prompt into the composer, sends it and reads the
       if (fn.name === "composerState") return events.some((e) => e.startsWith("insert ")) ? { present: true, length: prompt.length, head: prompt.slice(0, 60) } : { present: true, length: 0, head: "" }
       if (fn.name === "turns") return sent ? 1 : 0
       if (fn.name === "submit") { sent = true; events.push("submit"); return true }
-      if (fn.name === "answer") { polls++; return polls < 2 ? { text: "", busy: true, thinking: false } : polls < 4 ? { text: "4", busy: false, thinking: false } : { text: "4", busy: false, thinking: false } }
+      if (fn.name === "answer") { polls++; return polls < 2 ? { text: "", busy: true, thinking: false } : polls < 3 ? { text: "Working through that problem...", busy: true, thinking: true } : { text: "4", busy: false, thinking: false } }
       throw new Error("unexpected evaluate " + fn.name)
     },
     async send(method, params) { if (method === "Input.insertText") { events.push("insert " + params.text); } },
@@ -96,6 +96,7 @@ test("enterprisePage: types the prompt into the composer, sends it and reads the
   expect(result).toEqual({ text: "4", reasoning: "" })
   expect(events).toEqual(["launch /root/p", "goto https://enterprise.gemini.google.com/", "insert " + prompt, "submit", "page closed", "browser closed"])
   expect(updates).toContain("4")
+  expect(updates.some((u) => u.includes("Working through"))).toBe(false)
 })
 
 test("enterprisePage refuses missing identity and oversized prompts before launching anything", async () => {

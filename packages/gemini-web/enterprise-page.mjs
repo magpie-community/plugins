@@ -39,9 +39,11 @@ function turns() {
 function answer() {
   const all = [...document.querySelectorAll("app-chat-turns-agent")]
   const last = all[all.length - 1]
-  const text = (last?.querySelector(".agent-response")?.innerText ?? "").trim()
-  const busy = !!last?.querySelector('[aria-busy="true"]') || [...document.querySelectorAll("button")].some(el => /^stop$/i.test((el.getAttribute("aria-label") ?? "").trim()))
-  return { text, busy, thinking: /^(Thinking it through…?|Thinking…|正在思考…?|思考中…?)$/i.test(text) }
+  // .msg-text is the answer itself; the surrounding .agent-response also holds the action bar.
+  const text = (last?.querySelector(".agent-response .msg-text")?.innerText ?? "").trim()
+  // While a reply is being produced the page shows a "Stop response" button and aria-busy may already read false.
+  const busy = !!last?.querySelector('[aria-busy="true"]') || [...document.querySelectorAll("button")].some(el => /^(stop response|stop|停止回答|停止回复)$/i.test((el.getAttribute("aria-label") ?? "").trim()))
+  return { text, busy, thinking: /^(Thinking it through|Working through that problem|正在思考|思考中|正在处理)/i.test(text) }
 }
 
 let active = null
@@ -112,9 +114,9 @@ async function run(prompt, { account, profile, browser, signal, onUpdate, launch
       let s
       try { s = await page.evaluate(answer) } catch { continue }
       if (!s) continue
-      if (s.text && !s.thinking && s.text !== shown) { shown = s.text; onUpdate?.({ text: s.text, reasoning: "" }) }
-      if (s.busy || !s.text || s.thinking) stable = 0
-      else if (++stable >= 2) { debug("answer after", Math.round(ANSWER_WAIT - (end - Date.now())), "ms"); return { text: s.text, reasoning: "" } }
+      if (s.busy || !s.text || s.thinking) { stable = 0; continue }
+      if (s.text !== shown) { shown = s.text; stable = 1; onUpdate?.({ text: s.text, reasoning: "" }); continue }
+      if (++stable >= 2) { debug("answer after", Math.round(ANSWER_WAIT - (end - Date.now())), "ms"); return { text: s.text, reasoning: "" } }
     }
     throw fail("Gemini Enterprise 回复超时。", "gemini_timeout", 504)
   } catch (error) {
