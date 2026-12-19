@@ -458,7 +458,10 @@ function parsePrices(b) {
 // all but two of its 319 configs (2026-11-27: swe-2-1's is 262144). A config that
 // names no family is a family of its own under its label, as the CLI makes
 // MODEL_PRIVATE_11 "Claude Haiku 4.5". The aliases are the CLI's own, so
-// they are taken from SNAPSHOT's family of the same id.
+// they are taken from SNAPSHOT's family of the same id. A config the
+// account's plan doesn't serve says disabled (4), with why in
+// disabled_reason (33: "Upgrade to Pro to access this model"); its model
+// is kept with off: true, and usable leaves it out.
 function parseConfigFamilies(b) {
   const fams = new Map()
   for (const f of fields(b)) {
@@ -470,9 +473,11 @@ function parseConfigFamilies(b) {
     let output = 0
     let fam = ""
     let famLabel = ""
+    let off = false
     for (const g of fields(f.data)) {
       if (g.num === 22 && g.wire === 2) uid = dec.decode(g.data)
       else if (g.num === 1 && g.wire === 2) name = dec.decode(g.data)
+      else if (g.num === 4 && g.wire === 0) off = g.n !== 0
       else if (g.num === 18 && g.wire === 0) context = g.n
       else if (g.num === 23 && g.wire === 2) {
         for (const h of fields(g.data)) {
@@ -493,9 +498,28 @@ function parseConfigFamilies(b) {
       const known = SNAPSHOT.find(([u]) => u === id)
       fams.set(id, (e = { uid: id, label: famLabel || name || id, aliases: known ? known[2] : [], models: [] }))
     }
-    e.models.push(limitsFrom({ id: uid, name: name || uid, context: context || window, output }))
+    e.models.push({ ...limitsFrom({ id: uid, name: name || uid, context: context || window, output }), ...(off ? { off } : {}) })
   }
   return [...fams.values()]
+}
+
+// usable is families as the account may use them: the variants its plan
+// serves, and only the families with one. Devin's reply lists every model
+// for every account and says which the plan doesn't serve (disabled): on
+// 2026-12-19 an account without Pro was served two of 350
+// (swe-2-flash-medium and swe-1-6-slow, as #2741's 333 of 335, every other
+// "Upgrade to Pro to access this model"). The CLI's list says nothing of
+// disabled, and Devin answers a disabled one "This model is no longer
+// available for your account", so a family's efforts are those of its
+// served variants (SWE-2 Flash: medium) and a family with none isn't
+// offered.
+function usable(families) {
+  const out = []
+  for (const f of families) {
+    const models = f.models.filter((m) => !m.off)
+    if (models.length) out.push(models.length === f.models.length ? f : { ...f, models })
+  }
+  return out
 }
 
 // Each account's word on images and its list, kept and asked again as the
@@ -510,7 +534,7 @@ const said = new Map()
 // say why (usage shows it too).
 async function configsFor(key, server, wait = true) {
   let c = said.get(key)
-  if (!c) said.set(key, (c = { images: null, families: null, free: new Set(), prices: new Map(), at: 0, failed: 0, error: "", asking: null }))
+  if (!c) said.set(key, (c = { images: null, families: null, off: new Set(), free: new Set(), prices: new Map(), at: 0, failed: 0, error: "", asking: null }))
   const ask = () =>
     (c.asking ??= (async () => {
       try {
@@ -524,8 +548,12 @@ async function configsFor(key, server, wait = true) {
         const b = new Uint8Array(await res.arrayBuffer())
         const images = parseModelConfigs(b)
         if (!images) throw new Error("GetCliModelConfigs: no models")
-        const families = parseConfigFamilies(b)
-        Object.assign(c, { images, families: families.length ? families : null, free: parseFree(b), prices: parsePrices(b), at: Date.now(), failed: 0, error: "" })
+        // a reply whose every model is disabled is a list the account can
+        // use none of ([]), not one unread (null), which would fall back to
+        // the CLI's or SNAPSHOT's
+        const all = parseConfigFamilies(b)
+        const off = new Set(all.flatMap((f) => f.models.filter((m) => m.off).map((m) => m.id)))
+        Object.assign(c, { images, families: all.length ? usable(all) : null, off, free: parseFree(b), prices: parsePrices(b), at: Date.now(), failed: 0, error: "" })
       } catch (e) {
         const why = e?.message || String(e)
         if (!c.error) console.error(`devin: GetCliModelConfigs failed (${why}); ${c.images ? "the last list is kept" : "the free models and the account's own list are unknown"}, asked again every ${RETRY / 1000}s`)
@@ -3817,17 +3845,20 @@ export async function DevinAuthPlugin({ client, magpie } = {}, options = {}) {
         if (auth?.type !== "api" || !auth.key) return provider.models
         const { key, server } = await live(auth)
         const images = await imagesFor(key, server)
-        const { free, prices } = await configsFor(key, server)
+        const { free, prices, off } = await configsFor(key, server)
         const families = await ownFamilies(key, server)
         // neither Devin nor the CLI named the account's models: the list
         // is the snapshot's, so magpie keeps the account's last good list
         // (and the models the user picked from it) over this one
         if (!families) return fellBack(withImages(provider.models, listed(familiesOf(SNAPSHOT), Object.keys(provider?.models ?? {}), images)))
-        return Object.fromEntries(listed(families, Object.keys(provider?.models ?? {}), images, free, prices).map((m) => [m.id, runtimeModel(m)]))
+        // a variant the user picked stays, unless Devin says the account's
+        // plan doesn't serve it
+        const keep = Object.keys(provider?.models ?? {}).filter((id) => !off?.has(id))
+        return Object.fromEntries(listed(families, keep, images, free, prices).map((m) => [m.id, runtimeModel(m)]))
       },
     },
   }
 }
 
 // for tests
-export const _internal = { describedTool, quietFor: (ms) => (QUIET = ms ?? 5 * 60_000), imageType, estimate, windowOf, TOO_LONG_AT, sigTypeOf, forgetSigTypes: () => sigTypes.clear(), forgetThoughts: () => thoughts.clear(), thoughtFor, keepaliveKey, keepaliveSettings, keepalivePing, scheduleKeepalive, warm, sentOf, stopKeepalive, stopAllKeepalive, keeping: () => [...keeps.keys()], useTimers: (t) => (timers = t ?? realTimers), KEEPALIVE, buildMessages, completeMessages, anthropicEffort, encodeMsg, parseFree, parsePrices, geminiSchema, freeIDs, outID, inID, dxOf, pruneIDs, idsWritten: () => Promise.all([...idWrites]), forgetIDs: () => (idCache.clear(), (idWriteWarned = false)), objectRoot, seesImages, imagesFor, forgetSaid: () => said.clear(), parseModelConfigs, parseConfigFamilies, SNAPSHOT_IMAGES, withImages, forgetImages: () => (seen = null), effortOf, runtimeModel, configModel, live, build, failure, complete, parseFamilies, listed, variantFor, familiesOf, SNAPSHOT, parseStatus, readsHome, tierName, whoOfStatus, whoByKey, success, familiesFor, readCredentials, credentials, fields, frame, PB, events, frames, v2Chat, v2ToolParts, v2FileData, v2Effort, v2ResponseFormat, v2Usage, v2Auth, v2Credential, v2Models, devinLanguage, v2Setup, connKey }
+export const _internal = { describedTool, quietFor: (ms) => (QUIET = ms ?? 5 * 60_000), imageType, estimate, windowOf, TOO_LONG_AT, sigTypeOf, forgetSigTypes: () => sigTypes.clear(), forgetThoughts: () => thoughts.clear(), thoughtFor, keepaliveKey, keepaliveSettings, keepalivePing, scheduleKeepalive, warm, sentOf, stopKeepalive, stopAllKeepalive, keeping: () => [...keeps.keys()], useTimers: (t) => (timers = t ?? realTimers), KEEPALIVE, buildMessages, completeMessages, anthropicEffort, encodeMsg, parseFree, parsePrices, geminiSchema, freeIDs, outID, inID, dxOf, pruneIDs, idsWritten: () => Promise.all([...idWrites]), forgetIDs: () => (idCache.clear(), (idWriteWarned = false)), objectRoot, seesImages, imagesFor, forgetSaid: () => said.clear(), parseModelConfigs, parseConfigFamilies, usable, configsFor, SNAPSHOT_IMAGES, withImages, forgetImages: () => (seen = null), effortOf, runtimeModel, configModel, live, build, failure, complete, parseFamilies, listed, variantFor, familiesOf, SNAPSHOT, parseStatus, readsHome, tierName, whoOfStatus, whoByKey, success, familiesFor, readCredentials, credentials, fields, frame, PB, events, frames, v2Chat, v2ToolParts, v2FileData, v2Effort, v2ResponseFormat, v2Usage, v2Auth, v2Credential, v2Models, devinLanguage, v2Setup, connKey }

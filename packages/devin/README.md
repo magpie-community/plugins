@@ -229,7 +229,11 @@ The `config` hook declares Devin's list as of 2026-11-05 (94 models).
 Once signed in, the `provider.models` hook replaces it with the account's
 own: what Devin tells the CLI's model picker for the account's token
 (`GetCliModelConfigs`, the list `devin models list` prints), with or
-without the CLI and on every system. When Devin can't be asked, the list
+without the CLI and on every system. Devin names every model to every
+account and says which the account's plan doesn't serve (`disabled`), so
+the list has the variants it serves: without Pro, SWE-2 Flash is at
+medium alone, and a family with no variant it serves isn't listed, nor is
+one picked before (since 0.1.57). When Devin can't be asked, the list
 is the CLI's `devin models list`, if the CLI names the account Devin names
 the token's (on Windows it reads its own sign-in whatever folder it is
 given, so it answers only for that account); else the declared list. The
