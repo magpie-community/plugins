@@ -130,8 +130,9 @@ monthly on the free plan), and any bonus credits left beside it.
 A clean read is made with the token requests send, so it says the sign-in
 works (`signIn: "renewed"`): a "sign in again" mark magpie set before, from
 a request's 401 or a refresh turned away, goes (0.1.3; before, the account
-stayed signed out in magpie while its allowance read fine). A failed read
-leaves the mark as it is.
+stayed signed out in magpie while its allowance read fine). A 401 from the
+account query marks the sign-in expired (`signIn: "expired"`, 0.1.4,
+plugins#2749); other failed reads leave the mark as it is.
 
 ## Not included
 

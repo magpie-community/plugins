@@ -766,7 +766,12 @@ async function gql(token, op, query, variables) {
     body: JSON.stringify({ query, variables, operationName: op }),
     signal: AbortSignal.timeout(20_000),
   })
-  if (!res.ok) throw new Error(`Warp's ${op} answered ${res.status}`)
+  if (!res.ok) {
+    const err = new Error(`Warp's ${op} answered ${res.status}`)
+    err.status = res.status
+    if (res.status === 401) err.signIn = "expired"
+    throw err
+  }
   const body = await res.json()
   const user = body?.data?.user
   const err = user?.error?.message

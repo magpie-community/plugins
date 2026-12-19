@@ -72,3 +72,12 @@ test("a clean usage read says renewed, so magpie's signed-out mark goes; no user
   expect(failed.error).toMatch(/503/)
   expect(failed.signIn).toBe("kept")
 })
+
+test("a 401 from Warp's GraphQL account query marks the sign-in expired (#2749)", async () => {
+  globalThis.fetch = async () => new Response("unauthorized", { status: 401 })
+  const p = await w.createPlugin({ client: { auth: { set: async () => {} } } }, { readUser: async () => { throw new Error("unexpected credential read") } })
+  const expired = await p.auth.usage(async () => ({ type: "oauth", access: "fake", refresh: "fake", expires: Date.now() + 3600_000 }))
+  expect(expired.error).toMatch(/401/)
+  expect(expired.windows).toEqual([])
+  expect(expired.signIn).toBe("expired")
+})
