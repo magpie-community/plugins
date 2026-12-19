@@ -8,7 +8,30 @@
     const s = document.createElement("span")
     s.className = "mark"
     s.style.width = s.style.height = size + "px"
-    if (brand.dsLook) { s.classList.add("letter"); s.style.background = brand.dsLook.color || brand.color; if (brand.dsLook.clip) s.style.clipPath = brand.dsLook.clip; return s }
+    if (brand.dsLook) {
+      const look = brand.dsLook
+      // a broken image falls back to the same colour+shape drawing as #2634,
+      // never to the letter mark while colour/shape information exists
+      const drawColourShape = () => {
+        s.style.background = look.color || brand.color
+        if (look.clip) s.style.clipPath = look.clip
+      }
+      if (look.img) {
+        s.style.overflow = "visible"
+        s.style.borderRadius = "0"
+        const img = document.createElement("img")
+        img.src = look.img
+        img.alt = ""
+        img.width = img.height = size
+        img.decoding = "async"
+        img.draggable = false
+        img.onerror = () => { img.remove(); drawColourShape() }
+        s.append(img)
+        return s
+      }
+      drawColourShape()
+      return s
+    }
     if (brand.icon) {
       const img = document.createElement("img")
       img.src = "icons/" + brand.icon

@@ -1,7 +1,8 @@
 // Per-agent avatar overrides. Off by default: the host only puts an "avatar"
 // object into live.js when this install's options say so (plugins.json options:
 //   "avatarEnabled": true,
-//   "avatarMap": { "<agent title>": { "color": "#hex", "shape": "<preset>" } })
+//   "avatarMap": { "<agent title>": { "color": "#hex", "shape": "<preset>",
+//     "imgPath": "…" } })
 // "shape" is one of the built-in preset keys below; unknown names fall back
 // to the agent's ordinary mark. A classic script: it sets
 // globalThis.AgentOfficeAvatar.
@@ -50,8 +51,11 @@
     const shape = typeof v.shape === "string" ? (Object.hasOwn(ALIASES, v.shape) ? ALIASES[v.shape] : v.shape) : ""
     const clip = Object.hasOwn(CLIPS, shape) ? CLIPS[shape] : undefined
     const color = typeof v.color === "string" && v.color.trim() ? v.color.trim() : ""
-    if (!clip && !color) return null
-    return { color, clip: clip ?? "", shape }
+    // the host has already turned every image into a page file under
+    // avatars/; the page accepts only that shape, never a path or a data URL
+    const img = typeof v.img === "string" && /^avatars\/[a-f0-9]{64}\.(?:png|jpg|webp|gif)$/.test(v.img) ? v.img : ""
+    if (!img && !clip && !color) return null
+    return { color, clip: clip ?? "", shape, ...(img ? { img } : {}) }
   }
 
   globalThis.AgentOfficeAvatar = { apply, forTitle, CLIPS }

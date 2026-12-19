@@ -19,12 +19,13 @@
 // nobody reads live.js the files are read once in five minutes only
 // (lib/watch.mjs).
 import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createTracker } from "./lib/track.mjs"
 import { createScanner } from "./lib/scan.mjs"
 import { createJumper, judgeJump } from "./lib/jump.mjs"
 import { createReadWatch, due } from "./lib/watch.mjs"
+import { materializeAvatarImages } from "./lib/avatar-images.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
 // the page's folder, where live.js goes; a test points this elsewhere so it
@@ -142,7 +143,7 @@ export function snapshot(now = Date.now()) {
     }
   }
   const avatar = options.avatarEnabled === true && options.avatarMap && typeof options.avatarMap === "object" && !Array.isArray(options.avatarMap)
-    ? { enabled: true, map: options.avatarMap } : null
+    ? { enabled: true, map: materializeAvatarImages(options.avatarMap, options.avatarImageRoots, PAGE) } : null
   return { v: 2, written: now, text, dropped: tracked ? tracked.dropped : 0, sessions, avatar }
 }
 

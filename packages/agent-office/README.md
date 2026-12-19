@@ -144,6 +144,33 @@ bun bin/agent-office.mjs --json   # 一次性快照，适合让 Agent 在聊天�
 | `remote` | 网关部分也记录其他电脑和网关密钥的请求（也可在页面右上角 **设置** 里直接勾选） |
 | `approvalAfterSec` | 只有网关记录时，工具运行多久算等你批准（90） |
 
+### Agent 头像
+
+每个 Agent 可以映射一个专属头像；未映射的 Agent 回落到颜色＋形状绘制或首字母。默认关闭：
+
+```json
+{
+  "avatarEnabled": true,
+  "avatarImageRoots": ["/absolute/path/to/avatars"],
+  "avatarMap": {
+    "Alpha": { "color": "#2563EB", "shape": "bloom" },
+    "Beta": { "color": "#F43F85", "shape": "star", "imgPath": "/absolute/path/to/avatars/beta.png" },
+    "Gamma": { "img": "data:image/png;base64,…" }
+  }
+}
+```
+
+| Key | |
+|---|---|
+| `avatarEnabled` | 头像映射总开关（默认 `false`） |
+| `avatarMap` | { Agent 显示名: 映射 }；键名与 Agent 会话标题精确匹配 |
+| `color` / `shape` | 颜色与形状（办公室小人绘制用） |
+| `avatarImageRoots` | 允许 `imgPath` 读取的目录白名单（绝对路径数组）。**默认空数组＝`imgPath` 禁用**；路径必须位于白名单目录内（realpath 包含关系，符号链接逃逸会被拒绝） |
+| `imgPath` | 头像图片的本地 PNG 绝对路径；仅 PNG（魔数校验）、单图 24B–120KB；宿主校验后把图片写成 `page/avatars/<sha256>.png`，live.js 只携带文件名，页面不接触本地路径 |
+| `img` | 也可以直接内联 data URL，省去本地路径；接受 png/jpeg/webp/gif（按真实字节判定），单张 ≤160K base64 字符（约 120KB 解码后）；与 `imgPath` 一样落盘成 `page/avatars/` 下的文件 |
+
+图片规则：最多 16 条映射携带图片，**第 16 条之后的图片被静默丢弃**（条目回落颜色＋形状，没有任何提示）；宿主按 realpath+mtime+size 缓存，文件变更自动重读；读取失败、非法内容或超出白名单一律静默回落颜色＋形状。不再使用的图片文件（一小时后）由宿主清理。映射头像出现在办公室、会话列表、面板与标题标记；图例、今日与筛选按 Agent 程序显示原版图标，不跟随某个会话的映射。
+
 ## 独立 CLI
 
 ```sh
