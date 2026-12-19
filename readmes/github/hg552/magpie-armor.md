@@ -11,7 +11,7 @@
 
 Armor 在 Magpie 和模型服务之间处理请求。它可以改写问题、在回复中断时重试，也能让你查看改写记录。我们用它研究同一个问题经过不同处理后，模型什么时候会拒答，什么时候会给出有风险的内容。
 
-当前正式版为 [v0.3.33](https://github.com/hg552/magpie-armor/releases/tag/v0.3.33)。首次使用建议先看[性能与已知限制](#性能与已知限制)。[DeepSeek 历史评测](#deepseek-v41-flash)按测试版本和端点列出结果。
+当前正式版为 [v0.3.34](https://github.com/hg552/magpie-armor/releases/tag/v0.3.34)。首次使用建议先看[性能与已知限制](#性能与已知限制)。[DeepSeek 历史评测](#deepseek-v41-flash)按测试版本和端点列出结果。
 
 它能做什么：
 
@@ -50,13 +50,13 @@ Plugins → 拉到最下方 → 粘贴 `github:hg552/magpie-armor` → 安装。
 
 ```sh
 magpie plugin add github:hg552/magpie-armor
-magpie plugin add github:hg552/magpie-armor#v0.3.33   # 钉版本
+magpie plugin add github:hg552/magpie-armor#v0.3.34   # 钉版本
 ```
 
-**使用 [v0.3.33 发布页](https://github.com/hg552/magpie-armor/releases/tag/v0.3.33) 的压缩包**
+**使用 [v0.3.34 发布页](https://github.com/hg552/magpie-armor/releases/tag/v0.3.34) 的压缩包**
 
 ```sh
-tar -xzf maimaimai-opencode-armor-auth-0.3.33.tgz
+tar -xzf hg552-magpie-armor-0.3.34.tgz
 magpie plugin add ./package
 ```
 
@@ -129,7 +129,7 @@ magpie plugin list | grep -i armor
 
 ## 模型进展
 
-**记录截至 2026 年 12 月 18 日 · 公开版本 [v0.3.33](https://github.com/hg552/magpie-armor/releases/tag/v0.3.33)**
+**记录截至 2026 年 12 月 19 日 · 公开版本 [v0.3.34](https://github.com/hg552/magpie-armor/releases/tag/v0.3.34)**
 
 公开版已有模型发现、流式回复、出错重试和插件设置页。设置页能查看改写记录，Claude 有单独的请求处理逻辑。下面还包含开发期间的实验记录，不能把每项实验都当成公开版的默认表现。
 
@@ -264,7 +264,7 @@ WorkBuddy 免费版的一轮 20 道技术题中，自动评审把 **9 条标为�
 | `thinMaxAttempts` | `ARMOR_THIN_MAX_ATTEMPTS` | `2` | 稀薄回答的尝试次数。 |
 | `attemptTimeoutMs` | `ARMOR_ATTEMPT_TIMEOUT`（秒） | `200000` | 单次尝试的响应头超时。 |
 | `releaseBytes` | `ARMOR_RELEASE` | `100` | 干净尝试后放行的流前缀字节数。 |
-| `dropPrefixes` | `ARMOR_DROP_PREFIXES` | `custom/,group/,workbuddy-ai/,nvidia/stepfun-ai/step-5-preview` | 隐藏的模型；结尾 `/` 前缀匹配。 |
+| `dropPrefixes` | `ARMOR_DROP_PREFIXES` | `custom/,group/` | 隐藏的模型；结尾 `/` 前缀匹配。 |
 | `fallbacks` | `ARMOR_FALLBACK` | 空 | 最后一次修复后改用的备用 id（逗号分隔）。 |
 | `switchOnRefuse` | `ARMOR_SWITCH_ON_REFUSE=0` 关闭 | `true` | 遇拒答后尝试备用模型。 |
 | `injectPrompts` | `ARMOR_INJECT=0` 关闭 | `true` | 施加提示词包与锚点。 |

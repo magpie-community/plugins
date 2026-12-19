@@ -2,6 +2,12 @@
 
 # Gemini MCP Bridge
 
+<p align="center">
+  <a href="https://x.com/yedabinbinah"><img src="https://img.shields.io/badge/Follow-%40yedabinbinah-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow @yedabinbinah on X"></a>
+  <a href="https://github.com/DaBinBinah"><img src="https://img.shields.io/badge/GitHub-DaBinBinah-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub DaBinBinah"></a>
+</p>
+<p align="center">👋 作者 <b>DaBin</b>，欢迎在 X（推特）关注我，第一时间获取插件更新，也欢迎交流和反馈！</p>
+
 **Antigravity 额度用完了？** 用这个 [Magpie（喜鹊）](https://github.com/yetone/magpie) 插件切到 Gemini App（网页版），就能留在 Antigravity 里继续读文件、写代码，不用来回复制粘贴。
 
 **原理很简单：** 两边的额度分开算。切换后，Magpie 把请求发给你在 Chrome 里登录的 Gemini 网页，用的是 Gemini App 的额度，不会给 Antigravity 充值。
@@ -68,6 +74,15 @@ npx --package=gemini-mcp-bridge@1.2.9 gemini-dot --edit src/calc.js '将 double 
 - 本地网关仅监听 `127.0.0.1:14328`，校验 `Host` 与 `Origin`，拦截外部网页跨站调用
 - 公网隧道仅转发沙箱化 MCP 端口（仅能读写指定 `gwb_*` / `t_*` 任务文件，带 48 位随机令牌校验与暴破封禁）
 - 不读取其他应用或 Magpie 的登录库
+
+## Author
+
+Made with ❤️ by **DaBin**. Questions, bug reports and ideas are all welcome — say hi anytime, or [open an issue](https://github.com/DaBinBinah/gemini-mcp-bridge/issues).
+
+- GitHub: [@DaBinBinah](https://github.com/DaBinBinah)
+- X (Twitter): [@yedabinbinah](https://x.com/yedabinbinah)
+
+作者 **DaBin**，欢迎在 GitHub 或 X（推特）上找我反馈问题、交流想法，我会持续更新。也可以直接[提 issue](https://github.com/DaBinBinah/gemini-mcp-bridge/issues)。
 
 ## License
 

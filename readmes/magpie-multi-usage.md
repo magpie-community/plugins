@@ -23,8 +23,6 @@ Hover over a time point or focus it with the keyboard to see totals and per-mode
 
 ## Installation
 
-`magpie-multi-usage` is registered in the official [Magpie plugin registry](https://github.com/magpie-community/plugins) and published on npm.
-
 - **Magpie Desktop / `magpie web` (Recommended)**: Open **Plugins → Discover**, search for **Multi-Device Usage** (`magpie-multi-usage`), and click **Install**.
 - **Magpie CLI**:
 

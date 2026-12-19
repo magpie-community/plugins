@@ -1,5 +1,11 @@
 # Musicbuddy-bridge
 
+<p align="center">
+  <a href="https://x.com/yedabinbinah"><img src="https://img.shields.io/badge/Follow-%40yedabinbinah-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow @yedabinbinah on X"></a>
+  <a href="https://github.com/DaBinBinah"><img src="https://img.shields.io/badge/GitHub-DaBinBinah-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub DaBinBinah"></a>
+</p>
+<p align="center">👋 作者 <b>DaBin</b>，欢迎在 X（推特）关注我，第一时间获取插件更新，也欢迎交流和反馈！</p>
+
 [MusicBuddy](https://www.musicbuddy.cn/)（腾讯音乐人 AI 音乐创作平台）的 **Magpie / OpenCode Provider 插件**，将 MusicBuddy 网页端 **AG-UI** 协议反代为标准 OpenAI 兼容接口（`/v1/chat/completions` 与 `/v1/audio/speech`）。
 
 > 非官方社区插件，走 MusicBuddy 网页端私有协议，使用需自备已开通内测资格的 MusicBuddy 账号，账号风险自负。
@@ -66,6 +72,15 @@ npm test
 - **Sign-in methods**: WeChat QR (local HTTP page), isolated Chromium browser sign-in (QQ/WeChat/Phone), or manual token paste.
 - **Usage & daily points**: Displays available/frozen/expiring points and automatically triggers daily login bootstrap once per Asia/Shanghai business day.
 - **Disclaimer**: Unofficial private-protocol integration; use at your own account risk.
+
+## Author
+
+Made with ❤️ by **DaBin**. Questions, bug reports and ideas are all welcome — say hi anytime, or [open an issue](https://github.com/DaBinBinah/Musicbuddy-bridge/issues).
+
+- GitHub: [@DaBinBinah](https://github.com/DaBinBinah)
+- X (Twitter): [@yedabinbinah](https://x.com/yedabinbinah)
+
+作者 **DaBin**，欢迎在 GitHub 或 X（推特）上找我反馈问题、交流想法，我会持续更新。也可以直接[提 issue](https://github.com/DaBinBinah/Musicbuddy-bridge/issues)。
 
 ## License
 

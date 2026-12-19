@@ -1,97 +1,63 @@
 # magpie-keyhub
 
-**Hierarchical Virtual Key Tree (`kh_...`) on top of a single Magpie Root Key — built as a zero-dependency Magpie Page Plugin + CLI.**
+Group native [Magpie](https://usemagpie.ai) Gateway Keys by project and environment. The Magpie sidebar shows a searchable tree, a dated usage snapshot and a command builder. Run the commands on the Magpie host to manage real keys.
 
-[Live Interactive Demo (GitHub Pages)](https://correctroadh.github.io/magpie-keyhub/) · [Interactive Demo Fullscreen](https://correctroadh.github.io/magpie-keyhub/demo/) · [Magpie](https://usemagpie.ai)
+[Interactive demo](https://correctroadh.github.io/magpie-keyhub/demo/) · [Project site](https://correctroadh.github.io/magpie-keyhub/) · [npm](https://www.npmjs.com/package/magpie-keyhub)
 
----
-
-## Why `magpie-keyhub`?
-
-[Magpie](https://github.com/yetone/magpie) already handles multi-provider AI accounts, routing pools, usage dashboards, and request logs cleanly. The missing piece for teams and multi-project setups is **structured API key management**:
-
-- Creating 20+ flat Magpie Gateway Keys clutters Magpie's UI and has no group hierarchy.
-- Magpie's built-in Native Issuer is capped at a 1-level parent-child tree and a 30-day maximum TTL.
-- Putting a heavyweight gateway (like LiteLLM) in front of Magpie duplicates providers, databases, and UI.
-
-**`magpie-keyhub` v0.2 takes the cleanest possible architecture**:
-
-```text
-Client / Service / Eval (Bearer kh_...)
-   │
-   ▼  KeyHub loopback proxy (/v1/*, /v1beta/*)
-      • Validates Virtual Key Tree (Root → Group → Sub-group → Key)
-      • Enforces hierarchical budgets, model allowlists, aliases, TTL & concurrency
-      • Swaps auth header to the single upstream Magpie Root Key ("keyhub")
-      • Zero-copy streams SSE/JSON without altering messages (preserves KV Cache)
-      • Appends immutable billing record to ledger.jsonl
-   ▼
-Magpie (127.0.0.1:3425)  ← only 1 clean Gateway Key ("keyhub") in Magpie!
-```
-
-## Features
-
-- **Single Upstream Magpie Root Key**: Create one dedicated `keyhub` key in Magpie (or bind any existing Magpie Gateway Key as a Root) so Magpie stays completely clean.
-- **Arbitrary-Depth Virtual Key Tree**: Organize `Root → Group → Sub-group → Virtual Key (kh_...)` with Magpie-native expandable `.list`/`.row` tree UI — no duplicate Overview, flat Keys, Requests, or Pools tabs that Magpie already has.
-- **Hierarchical Policy & Budget Inheritance**: Model allowlists intersect down the tree, aliases override cleanly, concurrency takes the strictest bound, pausing any ancestor group immediately pauses all descendants, and budgets are checked at every level (`key → parent groups → root`).
-- **Permanent or TTL Keys + Custom Secret Import**: Issue fresh `kh_...` keys with permanent validity or TTL (`24h`, `7d`, `90d`), rotate in place, or optionally import a custom secret during migration.
-- **Immutable Billing Ledger (`ledger.jsonl`)**: Every request stamps `{ keyId, groupIds, rootId, owner, purpose }` at call time, so moving a key between groups never rewrites historical spend.
-- **Zero-Copy Streaming Proxy**: Supports OpenAI (`Authorization: Bearer`), Anthropic (`x-api-key`), and Gemini (`x-goog-api-key` / `?key=`) paths under `/v1/*` and `/v1beta/*` with zero payload mutation when no alias rewrite is triggered.
-- **Zero Dependencies & Auto Auth Reuse**: Pure Node.js >= 20 / Bun standard library. Automatically reuses Magpie's own Admin Key and Root Key from `<configDir>/caller-keys.json` server-side — no duplicate credentials required.
-
-## Install in Magpie
+## Install
 
 ```sh
 magpie plugin add magpie-keyhub
 ```
 
-Works in both **Magpie Desktop** and **`magpie web`** (including K3s deployments — Magpie automatically reverse-proxies the plugin's UI under its own auth via `window.magpie.service`).
+Open **KeyHub** in Magpie Desktop or Magpie Web. The static page follows Magpie’s language and theme. It starts no process and listens on no port. Your applications continue to call Magpie directly, using their existing Gateway Keys and base URLs.
 
-By default, KeyHub binds to `127.0.0.1:3517`. To accept `/v1/*` inference traffic from LAN / K3s pods while keeping the `/api/*` control plane strictly loopback-only, enable `listenLan: true` in the plugin options (or pass `--lan` to `serve`).
-
-## Local Preview (Mock Mode)
-
-Try it locally without a running Magpie instance:
+The page can prepare commands immediately. To show an existing tree, run the following on the machine running Magpie, with Node.js 20+ and `magpie` on PATH.
 
 ```sh
-npx magpie-keyhub serve --mock
-# Open http://127.0.0.1:3517/
+npx magpie-keyhub sync --period 30d
 ```
 
-## CLI Usage
+Click **Reload snapshot**. Select a group to fill in the destination for a new key or subgroup. Select a key to prepare a move. **Copy command** puts a POSIX shell command on your clipboard. Review it and run it on the Magpie host. Key creation, rotation, toggling and deletion only happen when you invoke the CLI.
+
+## Groups and keys
 
 ```sh
-# 1. Check status (auto-discovers Magpie Admin Key from caller-keys.json when run locally)
-magpie-keyhub status
-
-# 2. Initialize the dedicated "keyhub" Root Key in Magpie
-magpie-keyhub root init --name keyhub
-
-# 3. Create nested groups with shared budgets & model allowlists
-magpie-keyhub groups create "Reader" --slug reader --models codex/gpt-6.3-astra --budget 100 --period week
-magpie-keyhub groups create "Eval" --slug reader-eval --parent reader --purpose eval --budget 20 --period week
-
-# 4. Create a virtual key (kh_...) and write directly to .env (never prints plaintext secret to stdout)
-magpie-keyhub keys create reader-k3s --group reader --purpose prod --write-env ~/Code/reader/.env
-magpie-keyhub keys create bench-1 --group reader-eval --ttl 24h --write-env .env
-
-# 5. Rotate, pause, or resume keys & groups
-magpie-keyhub keys rotate <key-id>
-magpie-keyhub groups off reader-eval
-magpie-keyhub groups on reader-eval
-
-# 6. Run standalone proxy + UI (optional --lan exposes /v1/* only; /api/* stays 127.0.0.1-only)
-magpie-keyhub serve --port 3517 --lan
+npx magpie-keyhub status
+npx magpie-keyhub groups create Reader --slug reader --models 'openai/*' --budget 100 --period week
+npx magpie-keyhub groups create Production --slug reader-prod --parent reader
+npx magpie-keyhub keys create reader-worker --group reader-prod --write-env ./reader/.env
+npx magpie-keyhub keys list
+npx magpie-keyhub keys move <key-id> --group reader-prod
+npx magpie-keyhub keys rotate <key-id> --write-env ./reader/.env
+npx magpie-keyhub groups off reader-prod
+npx magpie-keyhub groups on reader-prod
+npx magpie-keyhub sync
 ```
 
-## Development & Testing
+Use group IDs or slugs. A child inherits its parent's defaults unless it supplies its own value. Alias maps merge down the tree. Templates can specify models, aliases, accounts, cost and token budgets, concurrency and sessions. Editing a template affects future creations. If Magpie rejects a setting, the CLI attempts to pause the new key and reports its ID and status. Removing a group moves its children and assignments up one level and preserves the native keys.
+
+With `--write-env`, creation writes `OPENAI_BASE_URL` and `OPENAI_API_KEY`, and rotation replaces the key. Without that flag, creation and rotation print the new secret once. Keep terminal output private.
+
+## Snapshot and access
+
+- `snapshot` prints the display data as JSON for inspection. `sync` publishes the same projection through `magpie plugin options magpie-keyhub`. The page reads this snapshot through Magpie's built-in bridge. Run sync again after changing groups or keys or to refresh spending. Periods are `today`, `7d`, `30d` (default) and `all`.
+- People who can open the plugin page can see names, IDs, grouping, template summaries, key status and aggregate usage. The CLI omits secret fields, masked keys, admin keys, account lists, notes and connection settings. Keep secrets out of names and model labels. Sync refuses to replace unrelated plugin options.
+- The CLI reads the active Magpie profile under `$XDG_CONFIG_HOME/magpie` or `~/.config/magpie`. The v3 tree stays in `keyhub/tree.json`. The CLI still reads existing `keyhub/settings.json` overrides. Other commands accept `--config-dir` or `MAGPIE_CONFIG_DIR`. For sync, use the same active profile as Magpie.
+- By default the CLI uses Magpie's local gateway and an enabled local Admin Gateway Key from `caller-keys.json`. Without an admin key, local snapshots can still show names and groups, with usage marked unavailable. For another gateway set `MAGPIE_GATEWAY` and `MAGPIE_ADMIN_KEY` in your shell. Set `MAGPIE_PUBLIC_URL` to override the client URL written to an env file.
+
+## Upgrading from 0.3
+
+The plugin no longer provides a local HTTP service, the `serve` command or browser-side key writes. No tree migration or key rotation is needed. If you previously stored connection details in **plugin options**, move those values to the CLI environment and back up the options before clearing them in Magpie. Run `sync` to populate the new view.
+
+## Development
 
 ```sh
-npm test              # Run unit, Tree/Ledger, streaming proxy, CORS/CSP & CLI tests
-npm run start:mock    # Launch local UI with seeded mock tree
-npm run build:pages   # Sync static UI to docs/demo/ for GitHub Pages
+npm test
+npm run build:pages
+npm publish --dry-run
 ```
 
-## License
+Open `docs/demo/index.html` after building to try the page with synthetic data. The demo is generated from `page/`. See [the page and CLI contract](https://github.com/CorrectRoadH/magpie-keyhub/blob/main/docs/page-plugin.md) for the runtime and data boundaries.
 
 MIT

@@ -1,4 +1,4 @@
-# 腾讯 Marvis · magpie 供应商插件（0.4.1）
+# 腾讯 Marvis · magpie 供应商插件
 
 把**腾讯 Marvis**（应用宝 AI 助手）的模型网关接进 [magpie](https://usemagpie.ai) / OpenCode —— 不用粘贴 API key，用你的 **QQ / 微信** 登录。
 

@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-在 Trae CN 的模型菜单中使用 Magpie 配置的模型和路由组。自动同步的条目带有“· Magpie”后缀。本文适用于插件 0.5.3，涵盖用量分页、凭据轮换判定、批量写入退避和遗留条目清理。
+在 Trae CN 的模型菜单中使用 Magpie 配置的模型和路由组。自动同步的条目带有“· Magpie”后缀。本文适用于插件 0.5.4，涵盖流式终止保护、用量分页、凭据轮换判定、批量写入退避和遗留条目清理。
 
 本项目基于 [`lmy414/magpie-agent-trae`](https://github.com/lmy414/magpie-agent-trae) v0.4.1（commit `52c9f5b`）修改。用量统计、会话归因、诊断命令、版本适配和文档改动由本项目维护；原项目作者、贡献者和第三方说明见 [`NOTICE.md`](NOTICE.md)。
 
@@ -18,7 +18,7 @@
 | Windows 3.4.25（构建 2.3.108162） | 已核验安装支持自动同步 | 4 个现有模型的后台同步和 Trae 账户目录回读已验证。 |
 | Windows 3.4.28 | 已核验构建支持自动同步 | 原生布局与凭据扫描单元测试通过；未进行该版本客户端实测。 |
 | Windows 3.4.33 | 单 `harness.dll` 自动同步 | 安装发现、原生库哈希与只读凭据适配已验证；模型目录写入回归尚未完成。 |
-| Windows 3.4.36 | 单 `harness.dll` 自动同步 | 真实目录凭据验证、8 模型写入回读和供应商增删同步测试已通过。 |
+| Windows 3.4.36 | 单 `harness.dll` 自动同步 | 真实目录凭据验证、8 模型写入回读、临时模型增改删烟测和供应商增删同步测试已通过。 |
 | macOS 3.4.20 | 标准安装支持自动同步 | 已验证模型新增和移除，确认客户端文件未改动且应用代码签名有效。 |
 | macOS 3.4.28、3.4.32 | 标准安装支持自动同步 | 仅通过布局单元测试；未进行 macOS 真机验证。 |
 | 其他版本或构建（包括 macOS 3.4.24 和 3.4.25） | 手动接入 | 自动同步未经验证。 |
@@ -118,7 +118,7 @@ Trae 要求按原生格式编码本地令牌和空 SK（Secret Key，秘密密�
 
 TraeWork 仍由 Trae 云端编排会话。模型请求通过 Trae 原生反向隧道到达本地桥接，再由 Magpie 按供应商和路由配置调用上游。
 
-桥接默认监听 `127.0.0.1:3498`，只接受来自回环地址的请求。它拒绝带浏览器 `Origin` 的请求，并检查本地 `Host`、本地令牌和所选模型 ID。转发时使用 Magpie 网关密钥，保留消息体和响应流。流式请求会补上 `stream_options.include_usage: true`，让上游返回 token 用量；响应字节本身不改写。下游连接提前关闭时，桥接会关闭对应的上游请求。[`bridge.mjs`](bridge.mjs)
+桥接默认监听 `127.0.0.1:3498`，只接受来自回环地址的请求。它拒绝带浏览器 `Origin` 的请求，并检查本地 `Host`、本地令牌和所选模型 ID。转发时使用 Magpie 网关密钥，保留消息体和响应流。流式请求会补上 `stream_options.include_usage: true`，让上游返回 token 用量。正常 SSE 分片按原字节转发；只有成功流缺少标准结束帧时，桥接才根据明确的结束证据补齐 `finish_reason` 或 `[DONE]`。下游连接提前关闭时，桥接会关闭对应的上游请求。[`bridge.mjs`](bridge.mjs)
 
 ### 同步与撤回
 
@@ -179,6 +179,8 @@ magpie-trae usage 30d --all
 
 请求完成后，可用 `node cli.mjs status` 查看最近一次请求的 `lastRequest.sessionHeader`、`lastRequest.sessionSource` 和 `lastRequest.usage`。`sessionHeader` 显示识别到的请求头名称，自动归因时为 `null`；`sessionSource` 为 `header`、`body`、`first-user`、`continuation` 或 `none`。
 
+`/health` 还提供 `streamRepair` 汇总和 `lastRequest.streamRepair`。后者只包含状态、布尔值和计数，不含响应正文。它用于判断 Trae 的流结束错误是否与上游缺少 `finish_reason` 或 `[DONE]` 同时出现。
+
 ## 诊断
 
 运行 `magpie-trae status` 查看桥接与同步状态，运行 `magpie-trae sync` 立即对账，运行 `magpie-trae cleanup` 预览遗留回环条目，运行 `magpie-trae models` 查看桥接提供的模型，运行 `magpie-trae usage 30d` 查看 Magpie 用量页中的 Trae 记录。在源码目录可改用对应的 `node cli.mjs` 子命令。
@@ -198,9 +200,9 @@ magpie-trae usage 30d --all
 
 运行测试需要 Node.js 20 或更高版本，无需安装 npm 依赖。用 `npm test` 运行测试，用 `npm pack` 检查安装包。`magpie-trae sessions list` 和 `magpie-trae sessions explain <session-id>` 提供只读会话诊断。
 
-`npm run acceptance` 需要已安装的 Magpie 与 Bun 宿主。脚本使用临时用户目录和本地测试服务，检查 Agent 注册、目录变化、转发、显式与会话自动归集、流式 token 用量、用量分页和资源库恢复。测试夹具只在收到 `include_usage` 时返回 usage，因此能验证桥接补字段是否真的让 Magpie 记账；测试不调用真实模型账户。
+`npm run acceptance` 需要已安装的 Magpie 与 Bun 宿主。脚本使用临时用户目录和本地测试服务，检查 Agent 注册、目录变化、转发、显式与会话自动归集、流式 token 用量、缺失 SSE 终止帧修复、用量分页和资源库恢复。测试夹具只在收到 `include_usage` 时返回 usage，因此能验证桥接补字段是否真的让 Magpie 记账；测试不调用真实模型账户。
 
-长会话的 `3003 / SSE finish` 错误仍在排查。排查中观察到提交工具结果后续接失败，以及 Trae 云端返回 HTTP 500。根因仍未确认。
+`3003` 对应 Trae 的 `MODEL_FAIL`，`SSE finish` 表示流结束失败。桥接现在会修复成功 Chat SSE 流中缺失的标准结束帧，并通过真实 Magpie 隔离验收覆盖完整工具调用后的断尾场景。该修复针对的是上游缺少结束帧这一类问题；Trae 云端返回 HTTP 500、工具结果续接失败以及真实 Trae 长会话中的剩余根因仍未完全确认。
 
 ## 许可与来源
 

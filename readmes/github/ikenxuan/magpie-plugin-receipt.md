@@ -7,12 +7,14 @@
 - 通过 Magpie 的 usage:day 权限读取日、周、月、全部历史数据。
 - 支持指定日期和自定义日期区间，统计区间按用户当前时区计算。
 - 实时监听 Magpie 的 usage.jsonl 变化，并以 30 秒轮询作为兜底。
-- 费用总额作为主信息，Token、调用数、缓存、模型、应用和每日趋势可以单独启用、禁用、改名和排序。
+- 费用总额作为主信息，Token、调用数、缓存、模型、应用、每日趋势、自定义备注、条码和落款都可以从组件库添加或移除，并能即时改名、上下移动、拖拽排序或使用键盘调整顺序。
 - 票面底部提供可调高度的 Code 39 仿条形码。条码数据由当前日期和调用次数生成。
 - 支持暖白纸张、纯色、自定义 PNG/JPEG/WebP 图片和透明背景。
-- 支持上传 WOFF2、WOFF、TTF、OTF 字体。字体会保存为插件资源并在预览和导出时加载。
+- 内置 8 款字体，分为现代无衬线、编辑衬线、打印小票和像素复古四类，覆盖 Instrument Sans、Instrument Serif、IBM Plex Mono、Courier Prime、Space Mono、Press Start 2P、Silkscreen 和 VT323。
+- 票面的店面名称、小票标题、周期与时间、费用总额、模块标题、明细正文、明细数值、条码与落款共 8 个区域可以分别指定字体或跟随默认字体。
+- 最多上传 12 个自定义 WOFF2、WOFF、TTF、OTF 字体，支持预览、移除与自动回退；字体会保存为插件资源并在预览和导出时加载。
 - 支持 PNG、JPEG、WebP 和 SVG 导出。票面以 720 px 固定排版，1×、2×、3×、4× 分别导出 720、1440、2160、2880 px 宽度，所有文字、间距与条码等比例放大。
-- 手机优先显示筛选和小票，设置默认收起。票面使用 Instrument Sans 与 IBM Plex Mono，通过大字号金额、字重与留白形成层级，预览随屏幕等比例缩放。
+- 设置面板按导出、内容、字体、外观、模块五类组织，支持键盘切换；手机优先显示筛选和小票，设置默认收起，预览随屏幕等比例缩放。
 - 相同模型 ID 跨供应商、跨应用合并费用、调用次数与 Token，模型分项只显示模型 ID。
 - 默认小票标题会随日、周、月、全部和自定义区间变化，填写其他标题时保留用户文案。
 
@@ -109,7 +111,7 @@ npm run build
 
 ## 页面服务和数据存储
 
-插件的 PageService 在 index.mjs 中启动本地服务。服务读取 Magpie 配置目录中的 usage.jsonl，并将上传的字体与背景放入该目录下的 magpie-plugin-receipt/fonts 和 magpie-plugin-receipt/backgrounds。资源以内容哈希命名，设置只保存资源 ID，不会把字体或图片的 Base64 内容写入 Magpie 的页面选项。
+插件的 PageService 在 index.mjs 中启动本地服务。服务读取 Magpie 配置目录中的 usage.jsonl，并将上传的字体与背景放入该目录下的 magpie-plugin-receipt/fonts 和 magpie-plugin-receipt/backgrounds。资源以内容哈希命名，设置只保存资源 ID，不会把字体或图片的 Base64 内容写入 Magpie 的页面选项。旧版本保存的单个自定义字体会在首次读取设置时迁移到资源目录。
 
 服务接口使用页面会话令牌保护。字体、背景和导出的文件会校验扩展名与文件签名，导出文件写入当前用户的 Downloads 目录。页面服务只接受本机回环请求或 Magpie 页面允许的 Origin。
 
@@ -141,4 +143,4 @@ scripts/check.mjs         发行文件检查
 
 ## 许可
 
-本项目使用 MIT License。随插件分发的 Instrument Serif、Instrument Sans 和 IBM Plex Mono 字体保留各自的 OFL 许可证，许可证文件位于对应的 page/fonts/* 目录。
+本项目使用 MIT License。随插件分发的 Instrument Serif、Instrument Sans、IBM Plex Mono、Courier Prime、Space Mono、Press Start 2P、Silkscreen 和 VT323 字体保留各自的 OFL 许可证，许可证文件位于对应的 page/fonts/* 目录。

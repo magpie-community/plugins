@@ -1,5 +1,11 @@
 # bohrium-bridge
 
+<p align="center">
+  <a href="https://x.com/yedabinbinah"><img src="https://img.shields.io/badge/Follow-%40yedabinbinah-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow @yedabinbinah on X"></a>
+  <a href="https://github.com/DaBinBinah"><img src="https://img.shields.io/badge/GitHub-DaBinBinah-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub DaBinBinah"></a>
+</p>
+<p align="center">👋 作者 <b>DaBin</b>，欢迎在 X（推特）关注我，第一时间获取插件更新，也欢迎交流和反馈！</p>
+
 将玻尔科学空间的模型网关接入 Magpie / OpenCode。供应商 ID 为 `bohrium`，模型调用使用个人 AccessKey，计费由玻尔按该密钥的付费方式结算。Magpie 每日任务使用独立的 Chrome 网页登录。
 
 ## 如何选择玻尔插件
@@ -91,3 +97,12 @@ Chrome 自行管理该目录下的网页登录，首次请确认选择了正确�
 Choose `bohrium-bridge` for the AccessKey-based Model Gateway, a per-key model catalog and native Chat Completions, Responses and Messages. The key's payment settings apply. [magpie-bohr](https://github.com/aqiu817/magpie-bohr) uses a Bohrium sign-in for the Sigma desktop channel. Both plugins can draw on the same account's photon balance and share its community task progress.
 
 Run `magpie plugin add npm:bohrium-bridge` and `magpie plugin login bohrium`. Choose a personal AccessKey from the [Bohrium Model Gateway](https://token.bohrium.com). The host stores the key. Select a model listed under `bohrium/`. For daily tasks, install Chrome and run `magpie quota action bohrium run_daily` to sign in to a dedicated browser profile. Tasks submit real web questions, writing requests and an optional user-provided PDF, which can consume photons. Turn on the plugin's daily check-in in Magpie to schedule subsequent runs.
+
+## Author
+
+Made with ❤️ by **DaBin**. Questions, bug reports and ideas are all welcome — say hi anytime, or [open an issue](https://github.com/DaBinBinah/bohrium-bridge/issues).
+
+- GitHub: [@DaBinBinah](https://github.com/DaBinBinah)
+- X (Twitter): [@yedabinbinah](https://x.com/yedabinbinah)
+
+作者 **DaBin**，欢迎在 GitHub 或 X（推特）上找我反馈问题、交流想法，我会持续更新。也可以直接[提 issue](https://github.com/DaBinBinah/bohrium-bridge/issues)。

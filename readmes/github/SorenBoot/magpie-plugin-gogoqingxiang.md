@@ -11,11 +11,11 @@ magpie plugin add github:SorenBoot/magpie-plugin-gogoqingxiang
 magpie plugin login gogoqingxiang
 ```
 
-本地源码安装可在本项目目录执行 `magpie plugin add .`，也可在 Magpie 插件页添加目录。登录成功后，模型显示为 `gogoqingxiang/<站点实际模型 ID>`。
+本地源码安装可在本项目目录执行 `magpie plugin add .`，也可在 Magpie 插件页添加目录。已有网页登录账号升级后，请在 Magpie 中手动刷新一次轻享AI的模型列表。
 
 ## GitHub 仓库与发现
 
-仓库为 [SorenBoot/magpie-plugin-gogoqingxiang](https://github.com/SorenBoot/magpie-plugin-gogoqingxiang)，版本为 `0.1.2`，是独立维护的第三方插件。
+仓库为 [SorenBoot/magpie-plugin-gogoqingxiang](https://github.com/SorenBoot/magpie-plugin-gogoqingxiang)，版本为 `0.1.6`，是独立维护的第三方插件。
 
 Topics 为 `daily-checkin`、`magpie`、`magpie-plugin`、`openai-responses`、`opencode-plugin`、`gogoqingxiang`、`codex`、`claude-code`、`anthropic`。其中 `magpie-plugin` 用于 Magpie 的非官方 GitHub 插件发现，显示时间受 GitHub 索引和目录缓存刷新影响。
 
@@ -25,13 +25,13 @@ Topics 为 `daily-checkin`、`magpie`、`magpie-plugin`、`openai-responses`、`
 
 | 登录方式 | 模型调用 | 签到 |
 | --- | --- | --- |
-| 浏览器登录 | 读取 OpenAI、Anthropic 分组的现有 Key | 支持 |
+| 浏览器登录 | 读取全部分组，缺少 Key 时自动创建 | 支持 |
 | API Key | 选择 Key 所属的 OpenAI / Codex 或 Anthropic / Claude Code 分组 | 需要网页登录 |
-| 网页令牌 | 读取当前账号各分组的现有 Key，可指定一个 Key | 支持 |
+| 网页令牌 | 读取全部分组，缺少 Key 时自动创建 | 支持 |
 
 浏览器登录会打开独立 Chrome / Edge 窗口。用户在网站自行登录；插件读取同源页面的 `auth_token`、`refresh_token`、`token_expires_at`，不读取密码。每次创建空白临时 profile，完成或取消后清理本次目录。不同邮箱分别保存，重复登录同一邮箱更新账号。
 
-请先在网站创建需要使用的 OpenAI 或 Anthropic 分组 Key。插件只复用已有 Key，不创建密钥。API Key 登录必须选择与站点分组一致的协议；不能仅根据模型名称判断协议。
+浏览器或网页令牌登录会读取当前账号可用的全部分组。每个分组优先复用第一个启用中的 Key；某个分组没有可用 Key 时，插件会创建名为 `Magpie · 分组名` 的专用 Key。已有 Key 不会被修改或删除。自动创建使用站点请求幂等键，并按服务端 `409 IDEMPOTENCY_IN_PROGRESS` 的重试提示重新读取或复用首个请求的结果。站点重放已删除 Key 的创建结果时，插件会用返回的 Key 值继续生成下一次稳定请求，恢复该分组；任何目标分组恢复失败都会明确报错，不会静默遗漏模型。单独使用 API Key 登录时必须选择与站点分组一致的协议；不能仅根据模型名称判断协议。
 
 网页登录后，也可以在该站点开发者工具控制台复制会话 JSON，粘贴至网页令牌入口：
 
@@ -46,6 +46,12 @@ copy(JSON.stringify({
 `refresh_token` 可选，缺少时需要在会话过期后重新登录。会话续期通过 Magpie 保存回对应账号。模型使用 API Key，签到使用网页令牌，两种凭据分别保存。
 
 浏览器可通过 `GOGOQINGXIANG_BROWSER` 指定可执行文件，临时目录父目录可通过 `GOGOQINGXIANG_PROFILE` 指定。默认位于用户数据目录下的 `magpie/gogoqingxiang-browser`。
+
+## 选择分组和思考等级
+
+浏览器或网页令牌登录后，模型名称保持原来的 `模型原名 · 分组名 · 分组倍率×` 格式，模型 ID 保持网站原始 ID，和 0.1.3 的列表一致。多个分组返回同名模型时，列表按网站分组顺序保留第一次出现的模型，并使用该分组的 Key，后续同 ID 结果不覆盖旧版名称和模型 ID。单独使用 API Key 登录时同样保留网站的原始模型 ID。
+
+思考等级优先使用网站模型目录，并按分组上限筛选。第 34 组的 `gpt-6.3-astra` 在目录仅列出 `none` 或未列出档位时，补充已实测的 `low`、`medium`、`high`、`xhigh`、`max`。其他分组不套用这项设置。
 
 ## Codex 与 Claude Code
 
@@ -62,7 +68,7 @@ Anthropic 分组使用 Messages 协议。请求注入 Claude Code User-Agent、`
 }
 ```
 
-模型来源于站点实时目录；手动刷新会重新读取网页登录账号的现有分组和 Key。模型上下文与输出默认配置为 128,000 / 32,768，这是客户端配置，未经本站完整窗口验证。插件不处理长会话封装、轮次限制或自动续接。
+模型来源于站点实时目录；手动刷新会重新读取网页登录账号的全部分组，并复用或补齐各分组 Key。旧版网页账号升级后需刷新一次模型列表，以补齐本次新增的分组 Key 和路由。模型上下文与输出默认配置为 128,000 / 32,768，这是客户端配置，未经本站完整窗口验证。插件不处理长会话封装、轮次限制或自动续接。
 
 普通响应和流式响应直接透传，不解析或重放模型输出。模型凭据仅注入配置网关的同源请求，不跟随重定向。
 
@@ -82,7 +88,7 @@ Anthropic 分组使用 Messages 协议。请求注入 Claude Code User-Agent、`
 | --- | --- |
 | 网页账号 | `GET /api/v1/auth/me` |
 | 会话续期 | `POST /api/v1/auth/refresh` |
-| 分组、已有 Key | `GET /api/v1/groups/available`、`GET /api/v1/keys` |
+| 分组、Key 获取与自动创建 | `GET /api/v1/groups/available`、`GET /api/v1/keys`、`POST /api/v1/keys` |
 | Codex 模型 | `GET /v1/models?client_version=0.158.0` |
 | Anthropic 模型 | `GET /v1/models` |
 | 余额与今日用量 | `GET /v1/usage?timezone=Asia%2FShanghai` |
@@ -104,6 +110,6 @@ $env:MAGPIE_BUN = '<Magpie Bun 可执行文件>'
 npm test
 ```
 
-2026-12-08 已通过本地接口测试、真实 Edge 登录隔离与清理测试，以及真实 Magpie 宿主加载、双协议模型识别、账号保存和重启恢复测试。2026-12-09 已使用真实账号验证当日签到、签到状态与余额查询；真实模型调用尚未验证。
+2026-12-08 已通过本地接口测试、真实 Edge 登录隔离与清理测试，以及真实 Magpie 宿主加载、双协议模型识别、账号保存和重启恢复测试。2026-12-09 已使用真实账号验证当日签到、签到状态与余额查询。2026-12-19 实测 GPT-6.3 Astra 回传五档思考参数，GPT-6.1 Sol 回传 `high`。Claude Opus 5.5 的默认请求和 `high` 请求均返回 502，尚未确认可用档位。
 
 安装包只包含运行文件、说明和许可证。`.local/` 为本地测试文件目录，不进入安装包。

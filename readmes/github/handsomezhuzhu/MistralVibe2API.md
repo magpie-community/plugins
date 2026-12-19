@@ -263,6 +263,21 @@ magpie provider test mistral-vibe
 
 > 首次添加插件时 magpie 会自动下载 Bun 运行时（约 110MB），之后所有插件都跑在它上面。
 
+### 版本与更新（不发布 npm，只认 Git tag）
+
+本项目**不发布到 npm**，`package.json` 里的 `name` 只用于缠包和本地安装，直接 `npm publish` 会被拒（这个包名属于别人）。分发只走 Git：
+
+| 要什么 | 怎么做 |
+| --- | --- |
+| 看有哪些版本 | `git tag -l 'v*'`，或 GitHub 的 Tags 页面 |
+| 装某个固定版本 | `magpie plugin add github:handsomezhuzhu/MistralVibe2API#v0.1.1` |
+| 装最新的 master | `magpie plugin add github:handsomezhuzhu/MistralVibe2API` |
+| 更新已装的插件 | `magpie plugin update mistral-vibe`（拉最新提交），或先改成指向某个 tag |
+| 本地验证某个 tag | `git checkout v0.1.1 && npm test` |
+
+当前版本对应 `package.json` 的 `version`，和 Git tag 一一对应（tag `v0.1.1` = 0.1.1）。
+
+
 插件选项（`magpie plugin options mistral-vibe '<json>'`）：
 
 | 选项 | 说明 |
@@ -275,6 +290,82 @@ magpie provider test mistral-vibe
 | `usageUrl` | 可选用量查询地址，返回 `{plan, used, limit}`；Mistral 没有公开的按 key 用量 API，默认不查 |
 | `attribution` | 计费池开关（默认 `true`）：`true` = 请求带 Vibe 归属块，**流量记 Vibe 池（$300）**；`false` = 不带，流量记 API 池（$30）。实测对 Vibe key 和 API key 都生效——归属块才是计费开关，key 类型只管模型门控 |
 | `keyPreference` | **已废弃**（2026-12 实测推翻其前提：计费池由归属块决定，与 key 类型无关）。仍被接受但无任何效果；旧配置里删掉即可 |
+| `maxImages` | **图片上限开关，默认关闭**。开启后按模型的实际上限裁剪（见下方「图片数量上限」一节），超出的旧图替换成官方 CLI 的原句；关闭则原样透传 |
+| `imageLimits` | **按模型覆盖上限**的 JSON，如 `{"deepseek-v4-1-flash-1017": 16, "mistral-large-4-0": 0}`；写多少用多少，`0` 表示该模型不裁剪。在 Plugins → Installed 的 Options 里填 |
+
+### 图片数量上限（默认关闭，插件设置页有对应开关）
+
+Mistral 对**每个模型**限制了单次请求能携带的图片数，超过就直接拒绝整条请求（`Total number of images exceeds the maximum allowed of N.`，`code 3051`），agent 这一轮就断了。2026-12 实测各模型的上限：
+
+| 模型 | 单次请求图片上限 | 备注 |
+| --- | --- | --- |
+| `deepseek-v4-1-flash-1017` | **20** | Issue [#2](https://github.com/handsomezhuzhu/MistralVibe2API/issues/2) 报告的正是这个 |
+| `mistral-medium-latest` / `mistral-vibe-cli-latest` / `mistral-vibe-cli-with-tools` | **8** | 官方 CLI 硬编码 8 就是按最严的模型定的 |
+| `mistral-vibe-cli-fast` | **8** | `mistral-small-2603` 的别名 |
+| `mistral-large-4-0` | **100** | |
+| `zai-glm-5-3-flash` / `zai-glm-5-3-flash-vibe-free` | **100** | |
+| `zai-glm-5-3` | 不接受图片 | 返回「Image input is not enabled for this model」，因此不设上限 |
+
+**行为与官方 Vibe CLI 一致**（`adapters/mistral.py` 的 `_keep_recent_images`）：从最新的消息往前数，**保留最近的 N 张**，更旧的图片**原地替换成一行文本**，位置不变、历史不乱。替换的文本就是官方 CLI 的原句（`_DROPPED_IMAGE_TEXT`），一字不差：
+
+```
+[Image removed: only the 20 most recent images are sent]
+```
+
+之所以用英文原文而不是中文：这是发给模型看的，内容要和官方 CLI 发出的请求完全一致，不给上游任何「不像官方客户端」的信号。
+
+- 计数是**跨整条请求**的（不同消息里的图一起算）
+- 会话里的图片本身不会被删除，只在上行那一刻替换
+- 开关关闭（默认）时完全不改动请求，`VIBE_MAX_IMAGES`（独立代理）同理
+
+独立代理里用环境变量开启：`VIBE_MAX_IMAGES=20`（不设或 `off` 即关闭）。
+
+#### 按模型手动配置上限
+
+上表的数字可以**逐个模型覆盖**，不用等发版。三种写法都认，按顺序后者覆盖前者：**实测表 → 你给的覆盖表 → 全局默认值**。
+
+**① magpie 插件：Options JSON 编辑器**（推荐，最灵活）
+
+位置：**Plugins → Installed → Mistral Vibe 那一行的 Options**，或命令行：
+
+```bash
+magpie plugin options mistral-vibe '{
+  "maxImages": 20,
+  "imageLimits": {
+    "deepseek-v4-1-flash-1017": 16,
+    "mistral-large-4-0": 0
+  }
+}'
+```
+
+- `maxImages`：总开关，数字即开启（0 或删掉即关闭）
+- `imageLimits`：按模型 id 写上限，**写多少用多少**，`0` 表示这个模型不裁剪
+- 没在 `imageLimits` 里出现的模型，用实测表；实测表也没有的，用 `maxImages` 的值
+- 新增一个模型（比如以后上了新模型）直接照 id 加进去就行
+
+**② 插件设置页的开关**
+
+位置：**Add provider → From plugins → Mistral Vibe → 编辑 → Models 下面 → Plugin options → 限制单次请求的图片数量**，拨到 On 再 Save。
+
+它只是**总开关**（magpie 的这种开关只有开/关，没有数字输入框），打开后用实测表；想改具体数字，用 ① 的 JSON。
+
+**③ 独立代理：环境变量**
+
+```bash
+VIBE_MAX_IMAGES=20                                          # 总开关
+VIBE_IMAGE_LIMITS='{"deepseek-v4-1-flash-1017": 16}'        # 按模型覆盖
+```
+
+#### 在 magpie 下运行时：与 magpie 内置图片裁剪的关系
+
+本插件声明的上游地址是 `https://api.mistral.ai/v1`，因此 `yetone/magpie` 会把本插件识别为 Mistral 供应商，并在**把请求交给本插件 `fetch` 之前**先执行内置的 `mistralImageLimit`（见 magpie `internal/gateway/mistral_images.go`）：
+
+- **上限与步长**：硬编码上限 `20`、步长 `10`，超过 20 张时按 10 张一批把最旧的图片原地替换成 `[An earlier image is left out of this request.]`（即第 21–30 张保留 11–20 张，第 31–40 张保留 11–20 张）。
+- **为什么不是一直留 20 张**：这是 magpie 专门做的 **Prompt Prefix Cache 保护**（如果每多 1 张就踢掉 1 张，每轮都会改动靠前的历史前缀，导致长对话每轮缓存失效；10 张一批可让中间 9 轮前缀字节级一致）。所以看到 token 在第 21、31 轮呈锯齿状回落是正常现象，不是 bug。
+- **与本插件开关的叠加效果**：
+  - **上限 ≥ 20 的模型**（DeepSeek V4.1 Flash 20 张、Large 4 / GLM 5.3 Flash 100 张）：在 magpie 下请求到达本插件前就已被压到 11–20 张，因此 DeepSeek 默认已受 magpie 保护，Large 4 / GLM 5.3 Flash 在 magpie 里也无法超过 20 张（想放开到 100 张需走独立反代）。
+  - **上限 < 20 的模型**（Medium 3.5 / `mistral-vibe-cli-*` 的 8 张，或手动把 `imageLimits` 调到 `< 20`）以及**独立反代模式**：magpie 不会提前截到 8 张以下，此时由本插件的 `maxImages` 接管，严格保留最新 N 张并替换为官方 CLI 原句。
+
 
 ## Key 类型识别与计费归属
 
@@ -346,6 +437,8 @@ MISTRAL_API_KEY=你的Vibekey node src/server.mjs
 | `VIBE_USER_AGENT` | `speakeasy-sdk/python 3.5.0 2.935.1 1.0.0 mistralai` | 伪装的 UA |
 | `VIBE_CLI_VERSION` | `3.2.4` | 归属块里报的 CLI 版本（`version`/`agent_version`/`client_version`） |
 | `VIBE_SESSION_ID` | 无 | 归属块里报的会话 ID；默认按对话派生 UUID |
+| `VIBE_MAX_IMAGES` | `off` | 图片上限开关：设成数字（如 `20`）即按模型实际上限裁剪，不设或 `off` 原样透传 |
+| `VIBE_IMAGE_LIMITS` | 无 | 按模型覆盖上限的 JSON，如 `{"deepseek-v4-1-flash-1017":16}`；`0` 表示该模型不裁剪 |
 | `VIBE_EXTRA_HEADERS` | 无 | JSON，额外上游头 |
 | `MODEL_MAP` | 无 | JSON，模型别名，如 `{"fast":"mistral-small-latest"}` |
 | `QUIET` | 关 | 置 `1` 关闭请求日志 |

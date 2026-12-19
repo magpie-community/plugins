@@ -1,5 +1,11 @@
 # DuMate-bridge
 
+<p align="center">
+  <a href="https://x.com/yedabinbinah"><img src="https://img.shields.io/badge/Follow-%40yedabinbinah-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow @yedabinbinah on X"></a>
+  <a href="https://github.com/DaBinBinah"><img src="https://img.shields.io/badge/GitHub-DaBinBinah-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub DaBinBinah"></a>
+</p>
+<p align="center">👋 作者 <b>DaBin</b>，欢迎在 X（推特）关注我，第一时间获取插件更新，也欢迎交流和反馈！</p>
+
 **GitHub 源码仓库 · <https://github.com/DaBinBinah/DuMate-bridge>**
 
 DuMate-bridge 是 Magpie 的供应商插件。它把 Magpie 发来的 OpenAI Chat Completions 请求转换为百度搭子 DuMate Agent API 的会话与事件，再把回复转换回 Magpie 可用的格式。
@@ -57,3 +63,12 @@ DUMATE_API_KEY='你的密钥' node scripts/tool-smoke.mjs
 插件无运行时 npm 依赖。若所在网络要求显式代理，Node 24 可加 `--use-env-proxy`；Magpie 自身按账号代理设置运行插件。
 
 实现依据：[Magpie 插件规则](https://usemagpie.ai/docs/zh/plugins)、[DuMate API 快速开始](https://aca.bce.baidu.com/doc/Dumate/s/8mwc0j8yi)。模型目录的持久化与数据隔离参考了 MIT 项目 [magpie-dumate](https://github.com/R227BOUT/magpie-dumate) 和 [dumate-rance](https://github.com/RanceLee233/dumate-rance)，版权说明见 [NOTICE.md](NOTICE.md)。这两个项目使用桌面登录态和个人积分网关；其设备头、桌面文件路径等修复不适用于本插件的 Agent API Key 接口。
+
+## Author
+
+Made with ❤️ by **DaBin**. Questions, bug reports and ideas are all welcome — say hi anytime, or [open an issue](https://github.com/DaBinBinah/DuMate-bridge/issues).
+
+- GitHub: [@DaBinBinah](https://github.com/DaBinBinah)
+- X (Twitter): [@yedabinbinah](https://x.com/yedabinbinah)
+
+作者 **DaBin**，欢迎在 GitHub 或 X（推特）上找我反馈问题、交流想法，我会持续更新。也可以直接[提 issue](https://github.com/DaBinBinah/DuMate-bridge/issues)。

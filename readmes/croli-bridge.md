@@ -2,6 +2,12 @@
 
 # croli-bridge
 
+<p align="center">
+  <a href="https://x.com/yedabinbinah"><img src="https://img.shields.io/badge/Follow-%40yedabinbinah-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow @yedabinbinah on X"></a>
+  <a href="https://github.com/DaBinBinah"><img src="https://img.shields.io/badge/GitHub-DaBinBinah-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub DaBinBinah"></a>
+</p>
+<p align="center">👋 作者 <b>DaBin</b>，欢迎在 X（推特）关注我，第一时间获取插件更新，也欢迎交流和反馈！</p>
+
 **GitHub：[DaBinBinah/croli-bridge](https://github.com/DaBinBinah/croli-bridge)**
 
 这是鳄鱼头 Croli Ai 的反代喜鹊 Magpie 插件，支持 MacOS、Windows、Linux，不用下载客户端，就能代理 token 到 DeepSeekHarness、hermes、Claude Code、CodeX 等终端中使用，并且有每日自动签到。
@@ -97,3 +103,12 @@ bun test tests/
 ## 致谢
 
 MIT 许可。基于 [quinn929/magpie-croli-free](https://github.com/quinn929/magpie-croli-free)（上游 [GYSoaring/magpie-croli-local](https://github.com/GYSoaring/magpie-croli-local)），参考了 [MYCF711/magpie-croli](https://github.com/MYCF711/magpie-croli)。见 [NOTICE.md](./NOTICE.md)。
+
+## Author
+
+Made with ❤️ by **DaBin**. Questions, bug reports and ideas are all welcome — say hi anytime, or [open an issue](https://github.com/DaBinBinah/croli-bridge/issues).
+
+- GitHub: [@DaBinBinah](https://github.com/DaBinBinah)
+- X (Twitter): [@yedabinbinah](https://x.com/yedabinbinah)
+
+作者 **DaBin**，欢迎在 GitHub 或 X（推特）上找我反馈问题、交流想法，我会持续更新。也可以直接[提 issue](https://github.com/DaBinBinah/croli-bridge/issues)。

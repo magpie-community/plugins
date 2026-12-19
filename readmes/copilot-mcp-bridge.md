@@ -2,6 +2,12 @@
 
 # Copilot MCP Bridge (`copilot-mcp-bridge`)
 
+<p align="center">
+  <a href="https://x.com/yedabinbinah"><img src="https://img.shields.io/badge/Follow-%40yedabinbinah-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow @yedabinbinah on X"></a>
+  <a href="https://github.com/DaBinBinah"><img src="https://img.shields.io/badge/GitHub-DaBinBinah-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub DaBinBinah"></a>
+</p>
+<p align="center">👋 作者 <b>DaBin</b>，欢迎在 X（推特）关注我，第一时间获取插件更新，也欢迎交流和反馈！</p>
+
 非官方 [Magpie（喜鹊）](https://github.com/yetone/magpie) 插件，将 **Microsoft 365 Copilot 网页版**（`https://copilot.cloud.microsoft/chat/`）通过真实浏览器 CDP 桥接为本地 OpenAI / Anthropic 兼容供应商，并内置参考 [Coding Tools MCP Desktop](https://coding-tools-mcp.github.io/docs/zh-CN/desktop/) 设计的本地工作区 MCP 服务与 Cloudflare 隧道控制台。
 
 > 非官方插件，与 Microsoft 无关，账号风险自负。对话内容会通过你的浏览器发送至 Microsoft 365 Copilot，请勿发送密钥或敏感凭据。
@@ -46,6 +52,15 @@
 ```bash
 npm test
 ```
+
+## Author
+
+Made with ❤️ by **DaBin**. Questions, bug reports and ideas are all welcome — say hi anytime, or [open an issue](https://github.com/DaBinBinah/Copilot-MCP-bridge/issues).
+
+- GitHub: [@DaBinBinah](https://github.com/DaBinBinah)
+- X (Twitter): [@yedabinbinah](https://x.com/yedabinbinah)
+
+作者 **DaBin**，欢迎在 GitHub 或 X（推特）上找我反馈问题、交流想法，我会持续更新。也可以直接[提 issue](https://github.com/DaBinBinah/Copilot-MCP-bridge/issues)。
 
 ## License
 
