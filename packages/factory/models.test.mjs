@@ -303,6 +303,22 @@ test("Gemini 4 Neon goes without sampling parameters, as droid sends it", () => 
   expect(hydrogen.generationConfig).toEqual({ temperature: 0.7, topP: 0.9, topK: 40, maxOutputTokens: 512 })
 })
 
+test("Gemini 4 Argon and Carbon go without sampling parameters, as droid sends them", () => {
+  const argon = readFileSync(new URL("./testdata/droid-0.241.1-gemini.txt", import.meta.url), "utf8")
+  const carbon = readFileSync(new URL("./testdata/droid-1.7.1-carbon.txt", import.meta.url), "utf8")
+  const line = (text, id) => text.split("\n").find((l) => l.startsWith(`"${id}":{id:"${id}",`))
+  expect(line(argon, "gemini-4-argon")).toContain("omitSamplingParameters:!0")
+  expect(line(carbon, "gemini-4-carbon")).toContain("omitSamplingParameters:!0")
+  const body = () => JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }], generationConfig: { temperature: 0.7, top_p: 0.9, topK: 40, maxOutputTokens: 512 } })
+  for (const id of ["gemini-4-argon", "gemini-4-carbon"]) {
+    expect(JSON.parse(_internal.geminiBody(id, body())).generationConfig).toEqual({ maxOutputTokens: 512 })
+  }
+  // droid 1.38.0 still asks them so, and asks no other Gemini model so but
+  // Neon and Gemini Helium
+  const d = JSON.parse(readFileSync(new URL("./testdata/droid-1.38.0-models.json", import.meta.url), "utf8"))
+  expect(Object.keys(d.models).filter((id) => d.models[id].noSampling).sort()).toEqual(["gemini-4-argon", "gemini-4-carbon", "gemini-4-neon", "gemini-helium"])
+})
+
 test("Droid Core's windows count droid 1.21.1's core pool, not Muse Spark Open", () => {
   expect(DROID_1211).toContain('Wr={billingPool:"standard",usesUSBasedInference:!1}')
   for (const id of NEW_1211) {

@@ -907,7 +907,11 @@ const GEMINI_ORDER = ["model", "contents", "systemInstruction", "tools", "genera
 // (omitSamplingParameters in its apiRequest): it sends every other one
 // temperature 1, topP 0.95 and topK 64, these none
 // (testdata/droid-1.21.1-models.txt). geminiBody leaves a client's out too.
-const NO_SAMPLING = new Set(["gemini-4-neon"])
+// Gemini 4 Argon and Carbon have been asked so since droid 0.241.1 and
+// 1.7.1 (testdata/droid-0.241.1-gemini.txt, droid-1.7.1-carbon.txt), and
+// went out with a client's until droid's own table was read beside this one
+// (testdata/droid-1.38.0-models.json, scripts/droid-diff.mjs).
+const NO_SAMPLING = new Set(["gemini-4-neon", "gemini-4-argon", "gemini-4-carbon"])
 function geminiBody(model, body) {
   const text = bodyText(body)
   if (text == null) return body
