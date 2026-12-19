@@ -549,8 +549,12 @@ otherwise is asked again a minute later, not ten.
 
 The models are the ones ZCode offers for the account's plan. They come
 from ZCode's provider config: the release zcode.z.ai names, or an
-installed ZCode's copy if that one is newer. The list is kept for 10
-minutes. When the config can't be read, the plugin falls back to this list
+installed ZCode's copy if that one is newer (since **0.1.86**, each
+model's `inputFormat` flags — `supportsImage`, `supportsVideo`,
+`supportsAudio`, `supportsPdf` — are carried into `capabilities.input` and
+`modalities.input`, so multimodal models such as `GLM-5.4` and
+`GLM-5.3-Flash` accept video and PDF input in magpie). The list is kept for
+10 minutes. When the config can't be read, the plugin falls back to this list
 (and magpie keeps the list it was told last, unless the account's gift
 plans add `-Trial` entries, which are told as read):
 

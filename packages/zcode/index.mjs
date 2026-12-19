@@ -37,7 +37,7 @@ const START_BASE = ZCODE + "/api/v1/zcode-plan/anthropic"
 // ZCode's models before its config is read; the Start Plan has all but GLM-5.3.
 const MODELS = [
   { id: "GLM-5.3", context: 1_000_000, output: 128_000, efforts: ["low", "high", "max"] },
-  { id: "GLM-5.3-Flash", context: 1_000_000, output: 128_000, efforts: ["low", "high", "max"] },
+  { id: "GLM-5.3-Flash", context: 1_000_000, output: 128_000, efforts: ["low", "high", "max"], image: true, video: true, pdf: true },
   { id: "GLM-5.2", context: 1_000_000, output: 128_000, efforts: ["none", "high", "max"] },
   { id: "GLM-5-Turbo", context: 200_000, output: 64_000, efforts: ["none", "high"] },
 ]
@@ -2837,7 +2837,11 @@ function modelsOf(cfg, plan) {
       const x = r.config ?? {}
       if (x.properties?.contextWindow > 0) m.context = x.properties.contextWindow
       if (x.optionSpecs?.maxOutputTokens?.max > 0) m.output = x.optionSpecs.maxOutputTokens.max
-      if (typeof x.properties?.inputFormat?.supportsImage === "boolean") m.image = x.properties.inputFormat.supportsImage
+      const fmt = x.properties?.inputFormat
+      if (typeof fmt?.supportsImage === "boolean") m.image = fmt.supportsImage
+      if (typeof fmt?.supportsVideo === "boolean") m.video = fmt.supportsVideo
+      if (typeof fmt?.supportsAudio === "boolean") m.audio = fmt.supportsAudio
+      if (typeof fmt?.supportsPdf === "boolean") m.pdf = fmt.supportsPdf
       if (x.optionSpecs?.reasoningLevel?.values?.length) m.efforts = efforts(x.optionSpecs.reasoningLevel.values)
     }
     out.push(m)
@@ -2925,14 +2929,22 @@ function variants(es) {
   return out
 }
 
+const inputModalities = (m) => [
+  "text",
+  ...(m.image ? ["image"] : []),
+  ...(m.video ? ["video"] : []),
+  ...(m.audio ? ["audio"] : []),
+  ...(m.pdf ? ["pdf"] : []),
+]
+
 // entry is a model as a config hook declares it.
 const entry = (m) => ({
   id: m.id,
   name: m.id,
   reasoning: m.efforts.some((e) => e !== "none"),
   tool_call: true,
-  attachment: !!m.image,
-  modalities: { input: m.image ? ["text", "image"] : ["text"], output: ["text"] },
+  attachment: !!(m.image || m.video || m.audio || m.pdf),
+  modalities: { input: inputModalities(m), output: ["text"] },
   // what ZCode's config names, else 0 (unknown), as magpie's built-in
   limit: { context: m.context || 0, output: m.output || 0 },
   cost: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
@@ -3420,7 +3432,7 @@ function model(m, url) {
       reasoning: e.reasoning,
       attachment: e.attachment,
       toolcall: true,
-      input: { text: true, image: !!m.image, audio: false, video: false, pdf: false },
+      input: { text: true, image: !!m.image, audio: !!m.audio, video: !!m.video, pdf: !!m.pdf },
       output: { text: true, image: false, audio: false, video: false, pdf: false },
       interleaved: false,
     },
