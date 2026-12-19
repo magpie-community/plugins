@@ -345,21 +345,55 @@ test("no background is the first choice, and the card fits the room it has", () 
 })
 
 test("a saved backdrop is made sound before it is drawn", () => {
-  expect(B.norm(null)).toEqual({ bg: "teal", pad: 76, blur: 0, dim: 0, image: "" })
-  expect(B.norm({ bg: "seigaiha", pad: 500, blur: -3, dim: "40" })).toEqual({ bg: "seigaiha", pad: 160, blur: 0, dim: 40, image: "" })
+  expect(B.norm(null)).toEqual({ bg: "teal", pad: 76, blur: 0, dim: 0, image: "", from: "#1dd8d1", to: "#92ecc6" })
+  expect(B.norm({ bg: "seigaiha", pad: 500, blur: -3, dim: "40" })).toEqual({ bg: "seigaiha", pad: 160, blur: 0, dim: 40, image: "", from: "#1dd8d1", to: "#92ecc6" })
   expect(B.norm({ bg: "nope", pad: "x" })).toMatchObject({ bg: "teal", pad: 76 })
   // a custom backdrop needs its picture, and only a picture as data:
   expect(B.norm({ bg: "custom" }).bg).toBe("teal")
   expect(B.norm({ bg: "custom", image: "https://example.com/a.jpg" })).toMatchObject({ bg: "teal", image: "" })
-  expect(B.norm({ bg: "custom", image: "data:image/jpeg;base64,AAAA", pad: 24 })).toEqual({ bg: "custom", pad: 24, blur: 0, dim: 0, image: "data:image/jpeg;base64,AAAA" })
+  expect(B.norm({ bg: "custom", image: "data:image/jpeg;base64,AAAA", pad: 24 })).toEqual({ bg: "custom", pad: 24, blur: 0, dim: 0, image: "data:image/jpeg;base64,AAAA", from: "#1dd8d1", to: "#92ecc6" })
   expect(B.meta("custom").photo).toBe(true)
   expect(B.meta("nope").id).toBe("teal")
+})
+
+test("teal's two colours are the reader's to pick, and go back to its own (cxzlw on Discord)", () => {
+  // what a colour input gives is kept, in lower case; anything else is teal's own
+  expect(B.norm({ bg: "teal", from: "#FF0080", to: "#123abc" })).toMatchObject({ from: "#ff0080", to: "#123abc" })
+  for (const bad of ["red", "#fff", "#12345g", 7, null, "url(x)"]) expect(B.norm({ from: bad }).from).toBe(B.TEAL.from)
+  // the gradient is drawn in them
+  const stops = []
+  const ctx = { save() {}, restore() {}, fillRect() {}, createLinearGradient: () => ({ addColorStop: (at, c) => stops.push([at, c]) }) }
+  B.paint(ctx, 440, 900, 2, B.norm({ bg: "teal", from: "#ff0080", to: "#123abc" }), null)
+  expect(stops.slice(0, 2)).toEqual([[0, "#ff0080"], [1, "#123abc"]])
+  stops.length = 0
+  B.paint(ctx, 440, 900, 2, B.norm({ bg: "teal" }), null)
+  expect(stops.slice(0, 2)).toEqual([[0, "#1dd8d1"], [1, "#92ecc6"]])
+  // the paper's shadow: teal's own in its own colours, a darkened mean in the reader's
+  expect(B.tinted(B.norm({ bg: "teal" }))).toBe(false)
+  expect(B.shadow(B.norm({ bg: "teal" }))).toBe(B.meta("teal").shadow)
+  expect(B.shadow(B.norm({ bg: "teal", from: "#ff0000", to: "#0000ff" }))).toBe("rgba(38, 0, 38, .3)")
+  // the colours belong to teal: another backdrop keeps its own shadow and isn't "tinted"
+  const kraft = B.norm({ bg: "kraft", from: "#ff0000" })
+  expect(B.tinted(kraft)).toBe(false)
+  expect(B.shadow(kraft)).toBe(B.meta("kraft").shadow)
+  // the picker: two colour inputs shown with teal only, and a way back once changed
+  const html = read("index.html"), css = read("style.css"), app = read("app.js")
+  expect(html).toMatch(/class="slider teal-only"[^]*id="from"[^]*id="to"[^]*id="tint-reset"/)
+  expect(css).toContain("#bg-pop:not(.teal) .teal-only { display: none; }")
+  expect(app).toContain('pop.classList.toggle("teal", bg.bg === "teal")')
+  expect(app).toContain('$("tint-reset").hidden = !B.tinted(bg)')
+  expect(app).toContain("tint({ ...B.TEAL })")
+  expect(app).toContain("B.shadow(bg)")
+  for (const lang of ["en", "zh-CN", "zh-TW", "ja", "de"]) {
+    const t = V.text(lang)
+    for (const k of ["colors", "fromColor", "toColor", "resetColors"]) expect(t[k]).toBeTruthy()
+  }
 })
 
 test("a picture of the reader's own can be removed, and a card drawn on it goes back to teal (netube99 on X)", () => {
   const mine = B.norm({ bg: "custom", image: "data:image/jpeg;base64,AAAA", pad: 40, blur: 6 })
   // app.js's dropPicture is pick({ image: "" }): the saved options lose the picture
-  expect(B.norm({ ...mine, image: "" })).toEqual({ bg: "teal", pad: 40, blur: 6, dim: 0, image: "" })
+  expect(B.norm({ ...mine, image: "" })).toEqual({ bg: "teal", pad: 40, blur: 6, dim: 0, image: "", from: "#1dd8d1", to: "#92ecc6" })
   // a picture not in use goes, and the backdrop picked stays
   expect(B.norm({ ...mine, bg: "kraft", image: "" })).toMatchObject({ bg: "kraft", image: "" })
   const app = read("app.js")

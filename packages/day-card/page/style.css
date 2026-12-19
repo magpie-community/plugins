@@ -73,6 +73,14 @@ main.zoomed #card.held { cursor: grabbing; }
 .sw-del:hover:not(:disabled) { border-color: var(--bg); }
 .slider { display: grid; grid-template-columns: 5.5em 1fr; align-items: center; gap: 10px; padding: 0 2px; color: var(--muted); }
 .slider input { width: 100%; margin: 0; accent-color: var(--fg); }
-#bg-pop:not(.photo) .photo-only, #bg-pop.none .pad-only { display: none; }
+#bg-pop:not(.photo) .photo-only, #bg-pop.none .pad-only, #bg-pop:not(.teal) .teal-only { display: none; }
+.tints { display: flex; align-items: center; gap: 8px; }
+.tints input { width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%; background: none; box-shadow: inset 0 0 0 1px var(--line); -webkit-appearance: none; appearance: none; }
+.tints input::-webkit-color-swatch-wrapper { padding: 0; }
+.tints input::-webkit-color-swatch { border: 0; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12); }
+.tints input::-moz-color-swatch { border: 0; border-radius: 50%; }
+#tint-reset { width: 26px; height: 26px; padding: 0; display: grid; place-items: center; color: var(--muted); background: transparent; border: 0; }
+#tint-reset[hidden] { display: none; }
+#tint-reset svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 main.drop canvas { outline: 2px dashed var(--muted); outline-offset: 4px; }
 @media (prefers-reduced-motion: reduce) { #bg-pop.closing, #bg-pop.opening, .sw-del { transform: none; } }

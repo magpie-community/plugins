@@ -30,6 +30,11 @@
   const BY = new Map(LIST.map((b) => [b.id, b]));
   const CUSTOM = { id: "custom", photo: true, shadow: "rgba(0, 0, 0, .45)" };
 
+  // teal is a gradient whose two colours the reader may change (cxzlw on
+  // Discord); these are its own
+  const TEAL = { from: "#1dd8d1", to: "#92ecc6" };
+  const hex = (v, d) => (typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : d);
+
   const PAD = { min: 24, max: 160, step: 4, def: 76 };
   const BLUR = { min: 0, max: 20, def: 0 };
   const DIM = { min: 0, max: 60, def: 0 };
@@ -45,9 +50,18 @@
     const image = typeof o.image === "string" && /^data:image\/(jpeg|png|webp);base64,/.test(o.image) ? o.image : "";
     let bg = typeof o.bg === "string" ? o.bg : "teal";
     if (bg === "custom" ? !image : !BY.has(bg)) bg = "teal";
-    return { bg, pad: num(o.pad, PAD), blur: num(o.blur, BLUR), dim: num(o.dim, DIM), image };
+    return { bg, pad: num(o.pad, PAD), blur: num(o.blur, BLUR), dim: num(o.dim, DIM), image, from: hex(o.from, TEAL.from), to: hex(o.to, TEAL.to) };
   }
   const meta = (id) => (id === "custom" ? CUSTOM : BY.get(id) || BY.get("teal"));
+  const tinted = (o) => o.bg === "teal" && (o.from !== TEAL.from || o.to !== TEAL.to);
+  // the paper's shadow on settings o: teal in the reader's colours casts a
+  // shadow of their mean, darkened, the way teal's own is
+  function shadow(o) {
+    if (!tinted(o)) return meta(o.bg).shadow;
+    const c = (h, i) => parseInt(h.slice(1 + i * 2, 3 + i * 2), 16);
+    const [r, g, b] = [0, 1, 2].map((i) => Math.round((c(o.from, i) + c(o.to, i)) / 2 * 0.3));
+    return `rgba(${r}, ${g}, ${b}, .3)`;
+  }
 
   // ---- patterns: a tile drawn once at the canvas's scale, then repeated ----
   function tile(scale, w, h, draw) {
@@ -69,10 +83,10 @@
   const ground = (ctx, W, H, c) => { ctx.fillStyle = c; ctx.fillRect(0, 0, W, H); };
 
   const PATTERNS = {
-    teal(ctx, W, H) {
+    teal(ctx, W, H, s, o) {
       const g = ctx.createLinearGradient(0, 0, W * 0.35, H);
-      g.addColorStop(0, "#1dd8d1");
-      g.addColorStop(1, "#92ecc6");
+      g.addColorStop(0, hex(o?.from, TEAL.from));
+      g.addColorStop(1, hex(o?.to, TEAL.to));
       ground(ctx, W, H, g);
       const g2 = ctx.createLinearGradient(0, 0, W, 0);
       g2.addColorStop(0, "rgba(255, 255, 255, 0)");
@@ -223,7 +237,7 @@
     const m = meta(o.bg);
     if (o.bg === "none") ctx.clearRect(0, 0, W, H);
     else if (m.photo && img) photo(ctx, W, H, scale, img, o.blur, o.dim);
-    else (PATTERNS[o.bg] || PATTERNS.teal)(ctx, W, H, scale);
+    else (PATTERNS[o.bg] || PATTERNS.teal)(ctx, W, H, scale, o);
     ctx.restore();
   }
 
@@ -235,5 +249,5 @@
     return Math.max(Math.min(min, availW), Math.floor(Number.isFinite(w) ? w : max));
   }
 
-  globalThis.DayBackgrounds = { list: LIST, meta, norm, paint, fit, PAD, BLUR, DIM };
+  globalThis.DayBackgrounds = { list: LIST, meta, norm, paint, fit, shadow, tinted, TEAL, PAD, BLUR, DIM };
 })();

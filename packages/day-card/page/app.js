@@ -399,7 +399,7 @@
       paper.lineTo(i * tw, ph - TOOTH);
     }
     paper.closePath();
-    ctx.shadowColor = none ? "transparent" : B.meta(bg.bg).shadow;
+    ctx.shadowColor = none ? "transparent" : B.shadow(bg);
     ctx.shadowBlur = 36;
     ctx.shadowOffsetY = 12;
     ctx.fillStyle = PAPER;
@@ -757,6 +757,10 @@
     $("dim").value = bg.dim;
     pop.classList.toggle("photo", B.meta(bg.bg).photo === true);
     pop.classList.toggle("none", bg.bg === "none");
+    pop.classList.toggle("teal", bg.bg === "teal");
+    $("from").value = bg.from;
+    $("to").value = bg.to;
+    $("tint-reset").hidden = !B.tinted(bg);
     paintChip();
   }
   async function paintChip() {
@@ -808,6 +812,14 @@
     else pick({ bg: b.dataset.bg });
   });
   for (const id of ["pad", "blur", "dim"]) $(id).addEventListener("input", (e) => pick({ [id]: e.target.value }));
+  // teal's two colours: its swatch is drawn again in them
+  function tint(o) {
+    pick(o);
+    const sw = grid.querySelector('.sw[data-bg="teal"]');
+    if (sw) sw.replaceChildren(patternCanvas("teal", 60));
+  }
+  for (const id of ["from", "to"]) $(id).addEventListener("input", (e) => tint({ [id]: e.target.value }));
+  $("tint-reset").addEventListener("click", () => tint({ ...B.TEAL }));
   document.addEventListener("click", (e) => { if (!e.target.closest(".bgpick")) closePop(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePop(); });
 
