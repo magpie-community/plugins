@@ -196,9 +196,9 @@ table, the build and verification steps, and why the darwin builds are not
 signed are in
 [CONTRIBUTING](https://github.com/MisonL/magpie-plugin-codar/blob/main/CONTRIBUTING.md#the-native-proxy-binaries).
 
-Something looks wrong? [Open an issue](https://github.com/MisonL/magpie-plugin-codar/issues/new/choose) — the form asks for the two version numbers and the platform. If it could leak a credential, do not file it publicly: [SECURITY.md](SECURITY.md) says where it goes.
+Something looks wrong? [Open an issue](https://github.com/MisonL/magpie-plugin-codar/issues/new/choose) — the form asks for the two version numbers and the platform. If it could leak a credential, do not file it publicly: [SECURITY.md](https://github.com/MisonL/magpie-plugin-codar/blob/main/SECURITY.md) says where it goes (the file is not shipped in the npm package, so the link goes to the repository).
 
-Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html); [CHANGELOG.md](CHANGELOG.md) records every release, and the release process is in [CONTRIBUTING.md](CONTRIBUTING.md).
+Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html); [CHANGELOG.md](CHANGELOG.md) records every release, and the release process is in [CONTRIBUTING.md](https://github.com/MisonL/magpie-plugin-codar/blob/main/CONTRIBUTING.md).
 
 ## Licence
 

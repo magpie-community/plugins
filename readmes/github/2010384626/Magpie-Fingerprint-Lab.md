@@ -13,9 +13,9 @@
   Compare model fingerprints from three number samples, and see every route's results on one board.
 </p>
 
-<p align="center" style="text-align: center;"><a href="https://www.npmjs.com/package/magpie-fingerprint-lab"><img src="https://img.shields.io/badge/npm-v0.1.4-8c9eff?labelColor=1f2328" alt="npm"></a> <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/magpie-%E2%89%A50.1.1340-8c9eff?labelColor=1f2328" alt="magpie"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8c9eff?labelColor=1f2328" alt="license"></a></p>
+<p align="center" style="text-align: center;"><a href="https://www.npmjs.com/package/magpie-fingerprint-lab"><img src="https://img.shields.io/badge/npm-v0.1.5-8c9eff?labelColor=1f2328" alt="npm"></a> <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/magpie-%E2%89%A50.1.1340-8c9eff?labelColor=1f2328" alt="magpie"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8c9eff?labelColor=1f2328" alt="license"></a></p>
 
-<p align="center" style="text-align: center;"><a href="#quick-start"><b>Install</b></a> · <a href="#features">Preview</a> · <a href="#test-a-provider-or-a-routing-group">Start testing</a> · <a href="#reading-the-results">Reading results</a> · <a href="#privacy--usage">Privacy &amp; usage</a> · <b>English</b> · <a href="README_zh.md">简体中文</a></p>
+<p align="center" style="text-align: center;"><a href="#quick-start"><b>Install</b></a> · <a href="#features">Preview</a> · <a href="#test-a-provider-or-a-routing-group">Start testing</a> · <a href="#capability-tests">Capability tests</a> · <a href="#reading-the-results">Reading results</a> · <a href="#privacy--usage">Privacy &amp; usage</a> · <b>English</b> · <a href="README_zh.md">简体中文</a></p>
 
 <p align="center" style="text-align: center;">
   <img src="docs/images/en/detect.png" width="900" alt="Detect page: three samples are drawn in parallel and the number distribution takes shape live">
@@ -28,6 +28,7 @@ Relays, aggregators and pools of API keys make models easy to get, and make it h
 - **Test a provider or a routing group**: a routing group is tested member by member, so you can point to the route that is off.
 - **See everything on one board**: the latest verdicts for every provider and model on a single grid.
 - **History and trends**: every run is saved in full, so you can see when a model started to change.
+- **Capability tests**: eight hands-on tests (tool calling, streaming, images, max output, long context and more) show whether a relay serves the full model.
 - **Scheduled checks**: automatic checks at an interval, with random jitter, active hours and a daily cap.
 - **Overrides**: pin a few settings for a provider or a family of models; they take precedence over presets.
 - **Notifications**: send results to the desktop, the browser, a webhook, QQ, WeCom, DingTalk, Feishu or Telegram when a check finishes.
@@ -90,6 +91,31 @@ Every run saves its prompts, replies, scores, request URL and header names. Filt
 Pick one model (or one member of a routing group) and the trend view lays out each run's confidence and verdict over time, and counts problems by hour of day. Whether it has been stable all along, gets swapped now and then, or switched to another model from a certain day, it shows.
 
 <img src="docs/images/en/history.png" width="900" alt="Trend: gpt-6.2-sol on 星河中转 mismatched in 3 of its last 28 runs, including the latest">
+
+### Capability tests
+
+Fingerprinting answers "is this the model it claims to be?"; capability tests answer "is it the full model?". The **Capabilities** page in the sidebar uses the same target and configuration panels as the Detect page and has the model do real work, to catch routes that are cut down, truncated or quietly reconfigured:
+
+| Test | What it checks |
+| :-- | :-- |
+| **Tool calling** | Calls a tool with valid arguments, uses the tool result, and makes parallel calls |
+| **Streaming** | Time to first token, speed, usage in the stream, a clean end; spots fake streaming |
+| **Image input** | Reads a random 4-digit number from an image; spots dropped images or disabled vision |
+| **Max output** | Has the model count past the limit: does the output reach it, is the stop reason honest; spots a lowered output cap |
+| **Questions** | Asks questions from the library and checks them against the reference answers |
+| **Drawing** | Has the model draw in SVG or HTML, to compare in the gallery with other models |
+| **Context capacity** | Grows the input to find the largest size accepted, and checks whether the input gets truncated |
+| **Needle in a haystack** | Hides a sentence near the start, middle and end of a long text and asks the model to find all three |
+
+<img src="docs/images/en/caps-start.png" width="900" alt="Run page: pick targets, tick the eight tests and their options, then run; results appear below">
+
+You can add several targets at once; how many run together follows the concurrency setting in "Settings › Runtime & storage", and the timeout runs from connecting to the first byte. Context capacity and needle in a haystack are heavy and run manually only; the other six can go into a schedule and send notifications too. Test records have their own **Records** tab, filterable by time, provider, model, routing group, result, test and origin.
+
+<img src="docs/images/en/caps-run.png" width="900" alt="Record details: all eight tests pass for claude-opus-5.5, with the key numbers for each">
+
+The **Gallery** puts drawings from the same prompt side by side across models and over time. Filter by time, provider, model, origin and prompt, click to enlarge, or tick and delete. HTML written by a model runs in a sandbox with no network access. Each drawing is stored once, in the drawing folder set in "Settings › Runtime & storage" (your Downloads folder by default, one folder per day); change the folder and existing drawings move with it. Questions and drawing prompts in the **Library** can be added, edited, deleted and reordered by dragging.
+
+<img src="docs/images/en/caps-gallery.png" width="900" alt="Gallery: drawings from 8 models for the same pelican-on-a-bicycle prompt">
 
 ### Scheduled checks
 
@@ -162,19 +188,21 @@ A verdict is a relative ranking within the reference bank. Models outside the ba
 | Item | Details |
 | :-- | :-- |
 | **Port** | Plugin option `port`, default `3497` |
-| **Proxy** | Uses `HTTPS_PROXY` / `HTTP_PROXY` first; targets in `NO_PROXY` and loopback addresses connect directly. Without an environment proxy, Windows uses the system proxy. HTTP and HTTPS proxies are supported |
+| **Detection proxy** | Chosen in "Settings › Runtime & storage": follow system (default; uses `HTTPS_PROXY` / `HTTP_PROXY` first, targets in `NO_PROXY` and loopback addresses connect directly, and Windows falls back to the system proxy), a custom address (HTTP or HTTPS proxy, credentials allowed) or off, with a connection test. Applies to every direct provider; requests through magpie's gateway follow magpie |
 | **Timeout** | 120 seconds by default, counted from connecting to the first streamed byte (the full reply when not streaming); adjustable in presets or overrides |
 | **Auto retry** | Off by default; set 1–3 retries in "Settings › Runtime & storage". Applies to manual runs, checkups and schedules |
 | **Record retention** | Keeps the latest 2,000 runs by default; change it in "Settings › Runtime & storage" |
+| **Drawing folder** | Where capability-test drawings are kept; your Downloads folder by default, changed in "Settings › Runtime & storage" |
 
 All data stays on your machine under `<magpie config dir>/fingerprint-lab/` (the magpie config dir is usually `~/.config/magpie`). Uninstalling the plugin doesn't delete it; remove it by hand when you no longer need it:
 
 | Path | Contents |
 | :-- | :-- |
-| `state.json` | Settings, provider list (without keys), presets, overrides, schedules, client presets, notification settings |
+| `state.json` | Settings, provider list (without keys), presets, overrides, schedules, client presets, notification settings, the capability test library |
 | `secrets.json` | The keys and sensitive headers of providers added by hand in this plugin, plus notification channel secrets (webhook URLs, bot tokens and the like) |
 | `runs/<id>.json` | The full record of each run |
 | `runs-index.json` | Run summaries read by the board, the list and the trends |
+| `caps.json` | Capability test records (the drawings themselves live in the drawing folder) |
 | `bank/` | Reference bank |
 | `sdk/` | A newer detector SDK, once downloaded (the bundled `vendor/lmfpd-sdk` is used otherwise) |
 | `service.lock` | The service instance that currently owns the folder (process id, port, start time) |
@@ -191,6 +219,7 @@ The plugin only contacts the API addresses of the providers you test (or magpie'
 | :-- | :-- |
 | **Per round** | 3 requests, each asking for about 300 numbers; reasoning models use more |
 | **Batches and schedules** | Checkups and scheduled checks multiply usage, so set intervals and daily caps with care |
+| **Capability tests** | A few requests per test; max output, context capacity and needle in a haystack generate or send many tokens (context capacity uses up to 2 million tokens in total by default), so pick limits with your quota in mind |
 | **Client presets** | For requests through magpie's gateway, the gateway rewrites the headers, so presets have no effect on those targets. Check that a preset fits the provider's terms of use before using it |
 
 ## Local development

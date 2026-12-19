@@ -49,7 +49,15 @@ magpie plugin login openai-codex-legacy
 - Magpie 通过 `auth.refresh` 串行刷新并保存轮换后的 refresh token。
   `invalid_grant` 才标记登录失效；网络和服务错误不等于账户被撤销。
 - 登录后从该账户的 `/backend-api/codex/models` 获取模型，不宣称固定模型一定可用。
-  模型列表请求的 `client_version=0.161.1` 是协议兼容参数，后续需随服务变化验证。
+  模型列表请求的 `client_version=0.173.0` 对齐本机 Codex CLI，是协议兼容参数；
+  后端会按客户端版本隐藏更新的模型（旧版 `0.161.1` 只列出 8 个，`0.170.0`
+  起才列出 `gpt-6.2-sol`、`gpt-6.2-astra`），后续需随 Codex CLI 和服务的
+  变化重新验证。
+- 未登录时，`config` hook 用一份与当前后端可见列表一致的静态 models 兜底
+  （过滤 `visibility=hide` 的模型）；登录后账号列表取到即替换为线上结果，
+  列表请求失败则报错，不静默退回静态列表。
+  后端现在把 `max_output_tokens` 返回为 `null`，插件不发布 0 这个假限制，
+  而是留空让 Magpie 采用 models.dev 的输出上限。
 - 推理只使用 `https://chatgpt.com/backend-api/codex/responses`。
   `@ai-sdk/openai` 告诉 Magpie 使用 Responses 协议，其他客户端协议由网关转换。
 - 设置 `store: false`、`stream: true`，补充缺失的 instructions，并删除订阅端点
@@ -69,8 +77,9 @@ MAGPIE_REPO=/path/to/magpie npm test
 ```
 
 测试全部离线，覆盖 PKCE/state、过期和重复回调、device pending/slow_down/超时、
-refresh token 轮换、账户隔离、Responses 流式和非流式转换，以及真实 Bun Magpie
-宿主加载本地插件并发起浏览器授权。没有 Bun 或 Magpie 源码时宿主测试会跳过；
+refresh token 轮换、账户隔离、Responses 流式和非流式转换、静态模型兜底与线上
+模型替换（含 `visibility=hide` 过滤和 `max_output_tokens=null`），以及真实 Bun
+Magpie 宿主加载本地插件、列出静态模型并发起浏览器授权。没有 Bun 或 Magpie 源码时宿主测试会跳过；
 默认寻找同级 `../magpie` 仓库，也可用 `MAGPIE_REPO` 指定源码目录、`BUN_BIN` 指定 Bun 路径。
 
 **未验证：真实 OpenAI 账户登录、实际设备码批准、真实模型列表与推理，以及完整 Go/GUI

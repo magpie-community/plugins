@@ -6,7 +6,7 @@
 
 Resume an agent session later, or wait until quota is available.
 
-Version baseline: **0.0.1**.
+Current version: **0.0.2**.
 
 **[English](#installation)** · **[简体中文](#计划恢复)**
 
@@ -24,6 +24,8 @@ magpie plugin on magpie-schedule-resume
 Open **Schedule resume** in Magpie's plugins. You can also find it under **Discover → Unofficial plugins · GitHub**; new versions and icons may take time to appear in the discovery list.
 
 To install a local checkout instead, run `magpie plugin add "$(pwd)"` from this repository's directory.
+
+In Magpie Web, the page uses the host-provided service proxy. Styles, scripts, icons, and API requests retain its path prefix. Sessions come from the machine and account running Magpie, not the browser's computer.
 
 Browse sessions by agent or search their titles, combine a countdown or a specific time with a quota wait, and resume the original session or hand it to another available agent. The plan list shows what is waiting, what started, and what needs attention.
 
@@ -50,6 +52,7 @@ For example, if the five-hour window is empty but the weekly window has quota le
 ## Things to know
 
 - Keep Magpie running and your computer awake. On macOS, the agent opens in Terminal. “Terminal opened” means it was launched, not that it finished the task.
+- A Windows browser can access Magpie Web running on another machine; execution happens on that host. Native Windows execution is not currently supported: non-macOS hosts use `sh` without an interactive terminal, and extra arguments reject backslashes and quoted paths containing spaces. Installing Git Bash alone does not establish Windows compatibility.
 - After restarting Magpie, plans waiting for a time or quota continue waiting. If a plan was already launching, it is marked failed to avoid launching it twice; check the terminal before scheduling it again.
 - If saving fails, use **Retry save**. Saved plans are validated and dispatched automatically after appearing in the list; connection failures retry through polling. Previously saved plans awaiting activation also continue automatically when you reopen the page. A closed page cannot confirm that a new plan was displayed, so reopen it to finish dispatch. Validation failures appear on the plan. After a connection error, check the list before creating another plan.
 - After Magpie restarts, an old page may reload automatically. Unsaved edits will be lost.
@@ -75,7 +78,7 @@ Logs for launched, failed, or cancelled plans are cleared 24 hours after the pla
 
 让 Agent 会话到点继续，或等额度恢复后再运行。
 
-版本基线：**0.0.1**。
+当前版本：**0.0.2**。
 
 **[English](#installation)** · **[简体中文](#计划恢复)**
 
@@ -93,6 +96,8 @@ magpie plugin on magpie-schedule-resume
 然后在 Magpie 的插件中打开 **「计划恢复」**。也可在 **「发现 → 非官方插件 · GitHub」** 中查找；新版与图标可能需要等待发现列表刷新。
 
 如需安装本地副本，在本仓库目录运行 `magpie plugin add "$(pwd)"`。
+
+在 Magpie Web 中，页面使用宿主提供的服务代理，样式、脚本、图标与 API 请求均保留代理路径前缀。会话来自运行 Magpie 的机器与账户，而不是浏览器所在电脑。
 
 按 Agent 浏览会话或搜索标题，把倒计时、指定时刻与额度等待组合使用，再恢复原会话或交给其他可用 Agent。计划列表会显示哪些仍在等待、哪些已经启动、哪些需要处理。
 
@@ -119,6 +124,7 @@ magpie plugin on magpie-schedule-resume
 ## 使用时留意
 
 - 保持 Magpie 运行，电脑不要休眠。macOS 会在 Terminal 中打开 Agent。「已打开终端」只表示启动了，不代表任务已经做完。
+- Windows 浏览器可以访问其他机器上的 Magpie Web，计划在宿主机器执行。目前不支持原生 Windows 执行：非 macOS 宿主依赖 `sh` 且没有交互终端，附加参数也拒绝反斜杠和带引号的含空格路径。仅安装 Git Bash 不能视为完成 Windows 适配。
 - 重启 Magpie 后，等待时间或额度的计划会继续等待。如果重启时正在启动 Agent，计划会标为失败，避免重复打开；重新排入前，先检查终端是否已启动。
 - 保存失败可点「重试保存」。保存后，列表显示计划，再自动校验与调度；连接失败会随轮询自动重试，旧版遗留的待启用计划也会自动继续。若提前关闭页面，重新打开即可补完显示确认；校验失败会显示在计划上。连接出错后，先查看列表，避免另建重复计划。
 - Magpie 重启后，旧页面可能自动刷新，未保存的修改会丢失。

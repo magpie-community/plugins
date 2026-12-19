@@ -1,20 +1,23 @@
-# Magpie · Kettu用量额度同步 0.5.26
+# Magpie · Kettu用量额度同步 0.5.28
 
 在 Magpie 中选择数据源，Kettu 桌面端在原有图表中显示额度和用量。
 
+0.5.28 将 Magpie 导出的客户端请求纳入用量对照。在 Windows Kettu 0.1.84 上，需要更新一次接入才能让原生桌面图表也读取这些请求。旧版接入和 Android 仍沿用原来的网关范围。
+
 ## Windows Kettu 兼容范围
 
-支持 **0.1.65、0.1.67–0.1.78 和 0.1.80–0.1.83** 的指定构建。0.1.66 与 0.1.79 未验证。插件按原版 `app.asar` 的[完整 SHA-256](adapter/archive.mjs) 识别构建。同版本重新打包的文件也需要单独验证。
+支持 **0.1.65、0.1.67–0.1.78 和 0.1.80–0.1.84** 的指定构建。0.1.66 与 0.1.79 未验证。插件按原版 `app.asar` 的[完整 SHA-256](adapter/archive.mjs) 识别构建。同版本重新打包的文件也需要单独验证。
 
 | 功能 | 已验证的 Windows Kettu 版本 |
 | --- | --- |
-| 套餐额度 | 0.1.65、0.1.67–0.1.78、0.1.80–0.1.83 |
-| 桌面用量图表 | 0.1.67–0.1.78、0.1.80–0.1.83 |
-| 远程用量对照、可调同步间隔、Android 用量同步 | 0.1.68–0.1.78、0.1.80–0.1.83 |
-| Android 补充匹配到的本机和远端项目目录名 | 0.1.69–0.1.78、0.1.80–0.1.83 |
-| Android 顶部今日 Token 与下方今日总量同步 | 0.1.71–0.1.78、0.1.80–0.1.83 |
-| 桌面套餐限额浮窗、桌面与 Android 聊天栏额度 | 0.1.75–0.1.78、0.1.80–0.1.83 |
-| 桌面侧栏「用量」今日 Token 和费用跟随图表数据源 | 0.1.76–0.1.78、0.1.80–0.1.83 |
+| 套餐额度 | 0.1.65、0.1.67–0.1.78、0.1.80–0.1.84 |
+| 桌面用量图表 | 0.1.67–0.1.78、0.1.80–0.1.84 |
+| 桌面图表纳入 Magpie 客户端导出 | 0.1.84 |
+| 远程用量对照、可调同步间隔、Android 用量同步 | 0.1.68–0.1.78、0.1.80–0.1.84 |
+| Android 补充匹配到的本机和远端项目目录名 | 0.1.69–0.1.78、0.1.80–0.1.84 |
+| Android 顶部今日 Token 与下方今日总量同步 | 0.1.71–0.1.78、0.1.80–0.1.84 |
+| 桌面套餐限额浮窗、桌面与 Android 聊天栏额度 | 0.1.75–0.1.78、0.1.80–0.1.84 |
+| 桌面侧栏「用量」今日 Token 和费用跟随图表数据源 | 0.1.76–0.1.78、0.1.80–0.1.84 |
 
 **新版自动检查兼容性**　对于更高的正式版，插件在 Kettu 运行时先只读检查可接入范围。「可接入功能」仍需本机授权。「待插件更新」的项目保留原生显示。若整包完整性、公共接口或所有可选模块均未通过检查，插件不写入 Kettu，Magpie 内仍可查看本机额度和用量预览。
 
@@ -42,13 +45,13 @@
 
 ## 今日与模型汇总
 
-「用量同步」默认选中「今日」。点击旁边的「昨日」，按本地时间显示昨天零点至今天零点前的用量和每小时趋势。远程电脑的昨日原生汇总需要重新接入本版的 Windows Kettu 0.1.76–0.1.78 或 0.1.80–0.1.83。没有对应汇总时，只显示已取得的数据。
+「用量同步」默认选中「今日」。点击旁边的「昨日」，按本地时间显示昨天零点至今天零点前的用量和每小时趋势。远程电脑的昨日原生汇总需要重新接入本版的 Windows Kettu 0.1.76–0.1.78 或 0.1.80–0.1.84。没有对应汇总时，只显示已取得的数据。
 
 「仅 Kettu」按轮次结束时间统计，「仅 Magpie」按网关请求时间统计。跨午夜时，智能合并会将同一会话和模型前一天尚未匹配的请求与次日首轮核对。只有输入、输出、缓存读取和两类缓存写入逐项吻合，才按请求原来的日期分摊。两个原始视图保留各自的计数。
 
 插件只读用量库同目录的 `running-sessions.json` 和 `sessions.json`，在内存中核对本机运行会话和请求来源。「进行中」表示已计入智能合并、尚未收到 Kettu 轮次记录的网关用量。轮次结束后重新核对。状态文件缺失时仍正常统计，不显示进行中标记。不会把会话正文或原始标识写入快照。
 
-「用量同步」默认显示今日，从本机零点起按小时统计。切换范围不影响 Kettu 的日期筛选。Magpie 页对照本机 Kettu 与完整网关日志，远程去重在 Kettu 按所选电脑执行。同名模型跨供应商合并为一行，输入、输出和缓存分别累加。费用统一按模型价格表估算，未计入各供应商折扣。Kettu 原图表仍按模型汇总。
+「用量同步」默认显示今日，从本机零点起按小时统计。切换范围不影响 Kettu 的日期筛选。Magpie 页对照本机 Kettu、网关和客户端导出，远程去重在 Kettu 按所选电脑执行。同名模型跨供应商合并为一行，输入、输出和缓存分别累加。费用统一按模型价格表估算，未计入各供应商折扣。Kettu 原图表仍按模型汇总。
 
 ## 额度同步状态
 
@@ -70,9 +73,9 @@
 
 ## 侧栏和会话额度
 
-Windows Kettu 0.1.76–0.1.78 和 0.1.80–0.1.83 支持此功能（旧版接入升级至本版后需重新接入）。侧栏「用量」按全局电脑范围显示今天的 Token 或估算费用，沿用用量页的数据源和去重规则。对比时在用量页选择今天、相同电脑范围和全部智能体，并清除项目及模型筛选。用量页单独切换日期或电脑不会改变侧栏范围。快照过期或数据无法核对时，侧栏回退到 Kettu 原生读数。
+Windows Kettu 0.1.76–0.1.78 和 0.1.80–0.1.84 支持此功能（旧版接入升级至本版后需重新接入）。侧栏「用量」按全局电脑范围显示今天的 Token 或估算费用，沿用用量页的数据源和去重规则。对比时在用量页选择今天、相同电脑范围和全部智能体，并清除项目及模型筛选。用量页单独切换日期或电脑不会改变侧栏范围。快照过期或数据无法核对时，侧栏回退到 Kettu 原生读数。
 
-在 0.1.83 的全局电脑菜单中，「在线电脑」只计入能归到本机或在线远端的网关调用，「全部电脑」还包含未归属调用。即使所有电脑都在线，两个范围的今日数值也可能不同。用量页的电脑筛选与这个菜单相互独立。
+在 0.1.83–0.1.84 的全局电脑菜单中，「在线电脑」只计入能归到本机或在线远端的网关调用，「全部电脑」还包含未归属调用。即使所有电脑都在线，两个范围的今日数值也可能不同。用量页的电脑筛选与这个菜单相互独立。
 
 Windows Kettu 0.1.75 从旧版插件升级后需要重新接入。侧栏的「套餐限额」浮窗在包含本机的视图中补充 Magpie 卡片，沿用原生的已用、剩余切换和账号去重规则。聊天栏保留上下文百分比，套餐额度单独显示，遵循 Kettu 的额度指示器显示设置。
 
@@ -92,7 +95,7 @@ Android 需开启「同步套餐额度」。手机按智能体读取额度，无
 
 ## 从旧版升级
 
-**从插件 0.5.25 升级到 0.5.26，且 Kettu 0.1.83 只接入了套餐卡时**，请保留该构建的原版备份，不必先还原。新插件会识别旧接入，待你完全退出 Kettu 并在 Windows 确认后，从备份重新生成完整接入。退出可能中断正在运行的会话，请先保存工作。重新打开后，除了「用量 → 套餐限额」，也请检查左下角的小环、展开浮窗，以及聊天输入栏的套餐额度和上下文百分比。
+**从旧版部分接入升级（例如 0.5.25 仅接入 Kettu 0.1.83 套餐卡，或 0.5.26 仅接入 Kettu 0.1.84 套餐卡与 Android 额度）时**，请保留对应构建的原版备份，不必先还原。新插件会识别旧接入，待你完全退出 Kettu 并在 Windows 确认后，从备份重新生成完整接入。退出可能中断正在运行的会话，请先保存工作。重新打开后，除了「用量 → 套餐限额」，也请检查左下角的小环、展开浮窗，以及聊天输入栏的套餐额度和上下文百分比。
 
 1. 在 Magpie 插件管理中停用旧插件，保留 Kettu 原版备份。解压本包到新目录，添加该目录并启用。
 2. 若已显示「已接入」，直接跳至第 4 步。否则保存工作，保持 Magpie 运行，从系统托盘完全退出 Kettu。核对 Windows 确认窗口中的版本和路径后决定是否允许接入。没有提示时点击插件页的「重新接入」。不要点「还原kettu原生用量页」，它会还原未接入额度卡片的原版。
@@ -107,14 +110,19 @@ Android 需开启「同步套餐额度」。手机按智能体读取额度，无
 - **指定远程电脑** 只合并该机的 Kettu 统计与能对应到该机的网关调用。使用 Kettu 桌面已加载的会话摘要及本机配对地址，不额外查询远端聊天或数据库。
 - **全部电脑** 使用完整网关数据一次，合并本机及实际返回的远程 Kettu 统计。未归属或归属冲突的调用保留在总览。远程离线时无法加入该机独有记录。智能合并遇到 Kettu 外部日志时可能暂停补入。项目筛选和仅看 Kettu 会话保留原生用量。
 - 远端返回汇总，缺少逐笔请求编号。远端去重只处理能唯一匹配远程电脑的调用，按电脑、智能体、模型总量和本地日期用量限制扣减，输入、输出、缓存读写分别计算，保留远端原生记录和网关超出部分。属于估算，未加载的历史会话、跨日、不同步的筛选时间段及同一会话切换供应商时可能漏配或误配。
-- Windows Kettu 0.1.68–0.1.78、0.1.80–0.1.83 和通过它们取数的 Android 用量图表，按已匹配的 Kettu 轮次及网关记录的客户端区分 Codex、Claude Code 等智能体。只有客户端和会话均无法识别的调用才归入「未识别客户端」。同一模型可以由多个智能体使用，不按模型名或供应商推断客户端。0.1.67 仍沿用原先的 Magpie 分组。
+- Windows Kettu 0.1.68–0.1.78、0.1.80–0.1.84 和通过它们取数的 Android 用量图表，按已匹配的 Kettu 轮次及网关记录的客户端区分 Codex、Claude Code 等智能体。只有客户端和会话均无法识别的调用才归入「未识别客户端」。同一模型可以由多个智能体使用，不按模型名或供应商推断客户端。0.1.67 仍沿用原先的 Magpie 分组。
 - 重新接入后，打开 Kettu，在手机用量页刷新。单选未接入的远程主机时，手机仍由该主机直接提供统计。
-- Windows Kettu 0.1.68–0.1.78、0.1.80–0.1.83 的「明细 → 项目」保留原生项目。替换记录按对应轮次归类，其他调用按唯一匹配的会话归类。远程调用使用桌面已加载的远程会话，仅匹配到电脑或模型时仍显示「无项目」。同一模型可以计入不同项目。网关分组只保存本机项目的截短 SHA-256 摘要。Android 优先保留原生项目。支持补充目录名的构建会在内存中把已加载的会话与当次快照匹配，补充项目目录名，不另传完整路径、主机编号或会话标识。未匹配的历史记录、临时会话、名称不安全或快照不同步的调用可能显示「无项目」。不同位置的同名目录在手机上可能合并。0.1.68 仍仅匹配原生响应已有的项目。
+- Windows Kettu 0.1.68–0.1.78、0.1.80–0.1.84 的「明细 → 项目」保留原生项目。替换记录按对应轮次归类，其他调用按唯一匹配的会话归类。远程调用使用桌面已加载的远程会话，仅匹配到电脑或模型时仍显示「无项目」。同一模型可以计入不同项目。网关分组只保存本机项目的截短 SHA-256 摘要。Android 优先保留原生项目。支持补充目录名的构建会在内存中把已加载的会话与当次快照匹配，补充项目目录名，不另传完整路径、主机编号或会话标识。未匹配的历史记录、临时会话、名称不安全或快照不同步的调用可能显示「无项目」。不同位置的同名目录在手机上可能合并。0.1.68 仍仅匹配原生响应已有的项目。
 - Kettu 图表中的请求数会合计原生记录数与补入的 API 次数，二者粒度不同。在插件页可分别查看。Kettu 用量页导出可能包含所选统计。不会创建智能体、修改路由或写入 Kettu 用量数据库。
 
 ## 统计规则
 
-- **仅 Kettu** 读取本机 Kettu 会话记录，排除其他电脑和外部日志。Kettu 如果选择了其他范围，总数可能不同。**仅 Magpie** 统计本机全部账号成功、有用量且未转交的 API 调用，包含辅助调用。两种请求计数分开显示。
+- Windows 插件在后台通过 Magpie 自带的 `usage --csv` 读取客户端统计，只补入 `source=log` 中有用量的成功记录。启动后先读取今日，再补齐近 90 天。今日随同步周期检查，导出间隔至少 30 秒，历史约每 6 小时更新，跨日后重新补齐。需要在系统 PATH 中找到同目录的 `magpie.com` 和 `magpie.exe`。导出不可用时保留网关与 Kettu 统计，并提示客户端数据未更新。
+- 按会话、智能体、模型和时间核对客户端请求。优先用输入、输出和缓存完全一致的连续请求匹配轮次。未完全匹配时，结束时间接近且计数差不超过该轮 20% 的多次请求可按整轮结算。其他相近记录按输入、输出和缓存分别抵扣，保留未覆盖的部分。时间差过大或缺少会话标识时保留独立调用，可能高估。若网关已经替换该轮，则按已采用的网关用量核对客户端记录。已结算的部分沿用 Kettu 轮次，客户端独有请求可补入合并值。进行中用量在下一轮读取到结算时重新计算，所以总数可能随结算调整。不同账号各自保留，同模型最终合并展示。缓存命中率按缓存读取除以普通输入与缓存读取之和计算。
+- 「这台电脑」含本机客户端记录。「全部电脑」还包括未归属的网关调用和已核对的远程用量。远程对照可以识别本机网关中的配对电脑请求，按远端会话或唯一匹配的账号估算重叠。只有地址、同一模型又有多个候选账号时保留两边的记录，可能高估。远端机器自身的独立客户端日志若未提供给本机，不能从 Kettu 模型总量反推出其 Magpie 读数。远程快照过期时保留同一份对照并标记时间。
+- 插件不读取客户端对话正文，不保存原始 CSV。客户端导出最多保留 12 万条请求，数据量超出图表容量时优先保留网关和较新的客户端统计，并在插件页提示。客户端按时间和模型生成的桌面统计独立保存在本机图表快照中，不加入 Android 的网关同步。原始数据库和客户端记录保持只读。
+
+- **仅 Kettu** 读取本机 Kettu 会话记录，排除其他电脑和外部日志。Kettu 如果选择了其他范围，总数可能不同。**仅 Magpie** 统计全部成功、有用量且未转交的网关调用（含辅助调用），以及 Magpie 导出的客户端请求。两种请求计数分开显示。
 - **智能合并** 在本地日期、会话标识和模型相同时，按相邻两条 Kettu 记录的结束时间划分轮次，按请求开始时间匹配 Magpie 调用。能逐项匹配用量，或在该轮找到同会话、同模型的主调用时，采用 Magpie 的实际调用记录，排除该轮 Kettu 记录。其他轮次和独立会话照常保留。审核、图像等独有模型仍参与统计，套餐限额仍优先采用 Kettu 原生读数。
 - 网关按供应商、模型和响应编号去重。缺少响应编号时用时间与路由标识。不同供应商返回相同响应编号会分别记录。Kettu 数据库没有逐次供应商信息，不能根据当前配置反推历史。供应商明确但会话不明的网关调用不会只因同名模型而扣除。
 - 用量明细按模型展示采用的 Kettu 和 Magpie Token，网关用量按 API 调用发生时间计入。项目筛选保留 Kettu 原生数据。若已覆盖的本机分组与当前图表无法对应，图表回退到原生数据。
@@ -127,9 +135,9 @@ Android 需开启「同步套餐额度」。手机按智能体读取额度，无
 
 **账号与权限**　本项目是带本机服务的 Magpie 页面插件，采用 OpenCode 插件入口格式，仅在 Magpie 中启动。不提供模型、登录入口或供应商，不接管请求和路由。请先在 Magpie 中登录需要查看的账号，登录凭据仍由 Magpie 和相应的供应商插件管理。页面不调用 `magpie.read`，无需申请桥接读取权限。后台服务使用本机 Magpie 额度接口。插件不保存登录令牌或网关密钥。
 
-**Windows integration notice**　This unofficial plugin recognizes verified Windows Kettu hashes. Newer stable releases get an automatic read-only compatibility check. After passing archive integrity and shared IPC checks, it evaluates each feature group separately and offers to adapt only the compatible subset, leaving changed features on Kettu's native UI until the plugin updates. If archive integrity fails or no feature group matches, no file is modified while Magpie's local quota and usage preview stays available. A dedicated Windows prompt lists the exact scope and asks for permission to adapt that build once. It defaults to denial and never saves approval. Unknown same-version repacks, older versions and prereleases are skipped. Both paths require Kettu to be closed and explicit local confirmation before the plugin can back up and modify the matching `resources/app.asar`, including the device session module when compatible. Desktop comparisons read local usage and summaries from online paired computers. Both Android sync options are off by default and reset once when upgrading from 0.5.2 or earlier. Users must opt in separately to share quota cards or whole-gateway usage summaries with all paired Kettu App (Android) clients. Usage includes remote and unattributed calls. On Windows Kettu 0.1.69–0.1.78 and 0.1.80–0.1.83 the same usage option also shares matched local and remote project folder names, including for users who already enabled usage sync. Email addresses are masked but aliases may remain visible. To restore the backup, quit Kettu and choose **还原kettu原生用量页** on the plugin page before uninstalling.
+**Windows integration notice**　This unofficial plugin recognizes verified Windows Kettu hashes. Newer stable releases get an automatic read-only compatibility check. After passing archive integrity and shared IPC checks, it evaluates each feature group separately and offers to adapt only the compatible subset, leaving changed features on Kettu's native UI until the plugin updates. If archive integrity fails or no feature group matches, no file is modified while Magpie's local quota and usage preview stays available. A dedicated Windows prompt lists the exact scope and asks for permission to adapt that build once. It defaults to denial and never saves approval. Unknown same-version repacks, older versions and prereleases are skipped. Both paths require Kettu to be closed and explicit local confirmation before the plugin can back up and modify the matching `resources/app.asar`, including the device session module when compatible. Desktop comparisons read local gateway logs, Magpie client usage exports, Kettu usage and summaries from online paired computers. Both Android sync options are off by default and reset once when upgrading from 0.5.2 or earlier. Users must opt in separately to share quota cards or whole-gateway usage summaries with all paired Kettu App (Android) clients. Usage includes remote and unattributed calls. On Windows Kettu 0.1.69–0.1.78 and 0.1.80–0.1.84 the same usage option also shares matched local and remote project folder names, including for users who already enabled usage sync. Email addresses are masked but aliases may remain visible. To restore the backup, quit Kettu and choose **还原kettu原生用量页** on the plugin page before uninstalling.
 
-1. 在 Magpie 插件管理中停用旧条目，避免端口冲突。将修复版 ZIP 解压到单独目录，在「插件 → 添加插件」中选择含 `package.json` 的本地目录。启用后确认页面显示「v0.5.26」。
+1. 在 Magpie 插件管理中停用旧条目，避免端口冲突。将修复版 ZIP 解压到单独目录，在「插件 → 添加插件」中选择含 `package.json` 的本地目录。启用后确认页面显示「v0.5.28」。
 2. 已显示「已接入」时无需重启。需要接入时，请保存工作并从系统托盘完全退出一次，保持 Magpie 运行。插件每 5 秒检查一次，不会强制关闭 Kettu。
 3. 核对 Windows 弹窗中的版本和安装路径，决定是否允许本次修改。取消后本次运行不会自动再次询问，可在插件页手动接入。在 Magpie 的「Magpie · Kettu用量额度同步」看到 **已接入** 或 **已部分接入** 后打开 Kettu，进入「用量 → 套餐限额」，选择「剩余」。
 
@@ -158,9 +166,9 @@ Android 需开启「同步套餐额度」。手机按智能体读取额度，无
 
 插件只在当前配对会话的内存中保留这次 `usage.summary` 最后一天的合计，最多 30 秒，供紧随其后且日期边界一致的 `usage.total` 使用一次。中间的小时图查询不会改写该合计。读取时重新检查授权、快照有效期和统计模式。未授权、无对应汇总或校验失败时返回 Kettu 原有结果。
 
-在 Windows Kettu 0.1.83 上，等待项目目录名时若撤销用量同步或快照失效，本次查询会回退到原生结果。连接中断时，手机顶部不会沿用未发送的合并日表。重连后请重新刷新用量页。
+在 Windows Kettu 0.1.83–0.1.84 上，等待项目目录名时若撤销用量同步或快照失效，本次查询会回退到原生结果。连接中断时，手机顶部不会沿用未发送的合并日表。重连后请重新刷新用量页。
 
-从试验版 13 或之前的 0.5.2 测试包升级，需完全退出 Kettu 0.1.68 并确认更新接入，显示「已接入」后重新打开。手机用量已对 Windows Kettu 0.1.68–0.1.78 和 0.1.80–0.1.83 指定构建进行响应模拟测试，兼容接入仍需实测。先选择「智能合并」或「仅 Magpie」，再到「连接」勾选「Kettu App (Android) → 同步用量」。这个开关与额度同步相互独立，两项均默认关闭。请确认所有已配对的 Android 设备都可信。
+从试验版 13 或之前的 0.5.2 测试包升级，需完全退出 Kettu 0.1.68 并确认更新接入，显示「已接入」后重新打开。手机用量已对 Windows Kettu 0.1.68–0.1.78 和 0.1.80–0.1.84 指定构建进行响应模拟测试，兼容接入仍需实测。先选择「智能合并」或「仅 Magpie」，再到「连接」勾选「Kettu App (Android) → 同步用量」。这个开关与额度同步相互独立，两项均默认关闭。请确认所有已配对的 Android 设备都可信。
 
 在手机用量页选择这台电脑、电脑统计范围和全部智能体，然后刷新。插件在 Kettu 已有配对连接的 `usage.summary` 响应中提供本机模型、时间段、Token、请求、缓存和费用统计。不会发送网关密钥、原始调用记录或会话标识。手机切到全部电脑时，由客户端合并各主机响应。开启用量同步后固定采用全部网关范围。
 
@@ -213,7 +221,7 @@ Android 需开启「同步套餐额度」。手机按智能体读取额度，无
 
 发行包不含 Kettu 本体、账号快照或用户配置。`adapter/archive.mjs` 保留已验证构建的 SHA-256 作为回归校验。结构分析使用随包分发的 Acorn 8.15.0（MIT，见 `adapter/vendor/acorn/LICENSE`），无需联网安装依赖。改动涉及主进程、预加载脚本、套餐卡片、用量页与设备会话模块。不会修改 Kettu.exe、模型路由或用量数据库。
 
-使用 `npm test` 或 `bun test test/` 运行模拟网关测试。前两条组件测试命令适用于兼容表中所有已验证构建的原版资源。第三条命令用已验证的 0.1.68–0.1.78 和 0.1.80–0.1.83 原版副本模拟未知构建。最后一条只读检查正式支持清单。这些命令仅供开发验证，读取原件后在内存或临时目录操作，无需启动 Kettu。
+使用 `npm test` 或 `bun test test/` 运行模拟网关测试。前两条组件测试命令适用于兼容表中所有已验证构建的原版资源。第三条命令用已验证的 0.1.68–0.1.78 和 0.1.80–0.1.84 原版副本模拟未知构建。最后一条只读检查正式支持清单。这些命令仅供开发验证，读取原件后在内存或临时目录操作，无需启动 Kettu。
 
 ```powershell
 node scripts/verify.mjs "D:\Kettu\resources\app.asar"

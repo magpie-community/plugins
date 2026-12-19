@@ -6,15 +6,22 @@ An offline [Magpie](https://github.com/yetone/magpie) plugin that identifies Chi
 
 ## Install or update
 
-1. In **Plugins → Discover**, search for `magpie-privacy-cn`, then install and enable **Silencer**. If already installed, go to **Plugins → Installed**, check for updates and click **Update**.
+1. In **Plugins → Discover**, search for `magpie-privacy-cn`, then install and enable it. If already installed, go to **Plugins → Installed**, check for updates and click **Update**.
 2. Open **Settings → Privacy**. Turn on **Mask personal data**. For credentials, also enable **Mask secrets**.
-3. Look for a **Silencer** group under **Mask personal data**. **If absent, use A. If visible, use B.**
+3. Under **Silencer**, turn on individual categories such as **Resident ID number** or **Vehicle plate**, or use the group switch to enable all of them. Categories start off.
 
-If the plugin is missing from Discover, install it with `magpie plugin add magpie-privacy-cn`.
+With [Magpie v0.1.6690 or later](https://github.com/yetone/magpie/issues/10262#issuecomment-7853236495) and plugin v0.2.0 or later, you can keep your local model and skip path setup. Turn on your categories even if you used the older model. If Discover shows no results, run `magpie plugin add magpie-privacy-cn`.
 
-### A · Before rule packs ship, select the local model
+## Verify and read masking records
 
-Magpie v0.1.4753 and later support local model plugins. Selecting this plugin replaces the current local model.
+- **Preview** — Enable **Vehicle plate** and enter `车辆 粤B12345` in **Settings → Privacy → Try it**. The preview replaces the plate without creating a masking record.
+- **Inspect a request** — Open **Insights → Masking → By request**. A row shows up to three kinds. `+N` means N more. Open the row to see each match and its source.
+- **Check the source** — In Magpie v0.1.6723, **Resident ID number** appears as **ID numbers**. This count can include both built-in and plugin hits. [Track category names in masking records](https://github.com/yetone/magpie/issues/10700).
+- **Find a switch** — With plugin v0.2.2 or later, search **Settings** for a code from the record. For example, `PLATE` finds **Vehicle plate** and `OTP` finds **Verification code**.
+
+## Older Magpie releases (v0.1.4753 through v0.1.6689)
+
+These releases load the plugin in place of the selected local model. Model filters may discard some matches.
 
 1. Open **Settings → About → Config folder**. Navigate to `plugins/node_modules/magpie-privacy-cn/weights` and copy the folder's full path. This directory comes with the plugin.
 2. Open **Plugins → Installed → Silencer → Options**. Replace the example `path` with the path you copied. Keep the double quotes, use forward slashes on Windows and click **Save**.
@@ -35,18 +42,7 @@ Magpie v0.1.4753 and later support local model plugins. Selecting this plugin re
 
 On Windows, a typical path is `C:/Users/alex/.config/magpie/plugins/node_modules/magpie-privacy-cn/weights`. If the plugin is missing from the model list, check that `path` points to an existing `weights` directory using an absolute path.
 
-### B · After rule packs ship, use the switches
-
-Once you upgrade **Magpie** to a build with [privacyRules](https://github.com/yetone/magpie/issues/10262), skip the path setup in A. Under **Settings → Privacy → Mask personal data**, choose one option.
-
-- Turn on **Silencer** to enable all rules.
-- Turn on individual switches such as **Vehicle plate** or **API keys and tokens** to enable just those rules.
-
-**Upgrading from A?** Enable your categories manually. If the old model shows as unavailable, select another model or turn off **Find with a local model**.
-
-## Verify
-
-Under **Settings → Privacy → Try it**, enter `车辆 粤B12345`. The preview should replace the plate. In B, enable **Vehicle plate** first. To check that masking stops, try a fresh plate because Magpie may remember earlier values.
+After upgrading, if the old model shows as unavailable, select another model or turn off **Find with a local model**.
 
 ## What it detects
 
@@ -58,7 +54,7 @@ Under **Settings → Privacy → Try it**, enter `车辆 粤B12345`. The preview
 | Verification and payment | One-time codes, card security codes (CVV/CVC) |
 | API keys and tokens | Common GitHub, Sub2API, GitLab, npm, OpenAI, Anthropic, OpenRouter, DeepSeek, Google, Hugging Face and Stripe formats |
 
-Sub2API detection covers default and admin keys. For custom keys, include the field name, as in `SUB2API_API_KEY=…`. Magpie's built-in rules may also match the same key. In A, Magpie's model filters can discard some matches.
+Sub2API detection covers default and admin keys. For custom keys, include the field name, as in `SUB2API_API_KEY=…`. Magpie's built-in rules may also match the same key.
 
 ## Why does Magpie list seven program files?
 
