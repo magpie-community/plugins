@@ -9,7 +9,16 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 const BOOTSTRAP = join(import.meta.dir, "../lib/bootstrap.py")
-const PYTHON = Bun.which("python3")
+// Resolve the real interpreter once: a pyenv/asdf shim is a #!/usr/bin/env bash
+// script, which fails with exit 127 when bootstrap() runs with PATH set to the
+// fake bin directory alone (plugins#2773).
+const PYTHON = (() => {
+  const py = Bun.which("python3")
+  if (!py) return py
+  const out = Bun.spawnSync([py, "-c", "import sys; print(sys.executable)"])
+  const resolved = out.exitCode === 0 ? out.stdout.toString().trim() : ""
+  return resolved || py
+})()
 
 // A /v1/models server that answers once and exits, as llama_cpp.server and
 // ollama would answer the bootstrap's readiness check.
