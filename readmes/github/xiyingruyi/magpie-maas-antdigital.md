@@ -12,9 +12,11 @@ OpenCode / Magpie 供应商插件：为 **AntDigital MaaS（蚂蚁数科 DTMaaS�
 ## 功能
 
 - 登录一次（API Key + 控制台登录态）即可同时用于聊天模型推理与额度查询；支持 **系统默认浏览器登录（推荐）** 与 **手动粘贴 Cookie（备用）** 两种登录方式。
-- **智能默认浏览器适配**：
-  - 当系统默认浏览器为支持 CDP 的 Chromium 系浏览器（如 Edge、Chrome、Chromium、Brave、Vivaldi、Opera）时，使用**你的系统默认浏览器**弹出临时隔离窗口自动读取 Cookie 并关闭窗口。
-  - 当系统默认浏览器为非 Chromium 浏览器（如 **Safari、Firefox、Arc、Zen、Orion** 等）时，**绝不强行启动 Google Chrome**，而是直接通过系统默认浏览器打开控制台页面，复用已有会话或登录后复制 Cookie 粘贴即可完成校验。
+- **智能默认浏览器适配（全内核自动读取 Cookie，零 Chrome 强依赖）**：
+  - **Chromium 系默认浏览器**（Edge / Chrome / Chromium / Brave / Vivaldi / Opera / **ego lite** 及其他任意 Chromium 衍生浏览器）：自动识别内核并使用你的系统默认浏览器弹出临时隔离窗口，通过 CDP 自动读取 Cookie 并关闭窗口。
+  - **Firefox 系默认浏览器**（Firefox / Zen / LibreWolf / Waterfox 及其他任意 Gecko 衍生浏览器）：使用你的系统默认浏览器弹出临时隔离窗口，通过 W3C WebDriver BiDi（`storage.getCookies`）自动读取 Cookie 并关闭窗口。
+  - **macOS Safari / Safari Technology Preview / Orion**：通过 macOS 系统自带 `WKWebView`（与 Safari 同源 WebKit 内核、纯内存无痕会话）弹出原生登录窗口，通过 `WKHTTPCookieStore` 自动读取包含 `HttpOnly` 在内的控制台 Cookie 并自动关闭窗口；**不需要启动 Google Chrome，也不需要 `safaridriver --enable`**。
+  - **其他不支持自动隔离捕获的浏览器**（如 Arc / Dia 等）：直接调用系统默认浏览器打开控制台并引导粘贴 Cookie，绝不强行切到 Google Chrome。
 - Magpie「额度」页显示 **Credits** 窗口（已用百分比、已用/总额、剩余、最早到期时间）与 **Balance** 窗口（按量付费余额）。
 - 模型列表自动从 MaaS 接口拉取并过滤非对话模型（embedding / rerank / tts / asr / 图像 / 视频等）。
 - 聊天走 OpenAI 兼容 Chat Completions（`@ai-sdk/openai-compatible`）。
@@ -26,11 +28,11 @@ OpenCode / Magpie 供应商插件：为 **AntDigital MaaS（蚂蚁数科 DTMaaS�
 **GitHub 安装（推荐）**：
 
 ```bash
-magpie plugin add github:xiyingruyi/maas-antdigital
+magpie plugin add github:xiyingruyi/magpie-maas-antdigital
 ```
 
-- 仓库：`https://github.com/xiyingruyi/maas-antdigital`
-- Magpie 插件页分享链接：`https://usemagpie.ai/p/github/xiyingruyi/maas-antdigital`
+- 仓库：`https://github.com/xiyingruyi/magpie-maas-antdigital`
+- Magpie 插件页分享链接：`https://usemagpie.ai/p/github/xiyingruyi/magpie-maas-antdigital`
 - 也可以 `git clone` 后从本地文件夹安装：`magpie plugin add ./maas-antdigital`（或直接给绝对路径）。
 - 仓库带有 `magpie-plugin` topic，可在 Magpie「插件 → 发现 → 非官方插件 · GitHub」中搜索或通过上方链接直接打开详情。
 
@@ -44,17 +46,19 @@ magpie plugin add github:xiyingruyi/maas-antdigital
 
 1. 到控制台 **API Key** 页面复制一把 API Key（推理用），记为 `<apiKey>`。
 2. 在 Magpie 界面登录 `Maas AntDigital`，或执行 `magpie plugin login maas-antdigital`，选择 **“API Key + 默认浏览器登录控制台（推荐）”**，按提示粘贴 `<apiKey>`。
-3. 插件会自动检测你当前系统的默认浏览器：
-   - **默认浏览器为 Chromium 系（Edge / Chrome / Chromium / Brave / Vivaldi / Opera）**：使用你的系统默认浏览器打开一个**临时隔离窗口**前往 `https://maas.antdigital.com/console/apiKey`。完成登录（支付宝扫码 / 账号密码 / 短信均可）后，插件通过浏览器调试协议自动读取 `antdigital.com` 域下的 Cookie，校验 `tenantId` 与额度可用后自动关闭窗口并清理临时配置。
-   - **默认浏览器为 Safari / Firefox / Arc 等非 Chromium 浏览器**：直接调用你的**系统默认浏览器**打开 `https://maas.antdigital.com/console/apiKey`（不会强行弹出 Chrome）。在默认浏览器中完成登录（已登录可直接复用），打开开发者工具 → 网络（Network）复制任意控制台请求的完整 `Cookie` 请求头并粘贴到 Magpie 输入框，自动校验后保存。
+3. 插件会自动检测你当前系统的默认浏览器并匹配对应登录引擎：
+   - **默认浏览器为 Chromium 系（Edge / Chrome / Chromium / Brave / Vivaldi / Opera / ego lite 及其他 Chromium 内核浏览器）**：使用你的系统默认浏览器打开临时隔离窗口前往 `https://maas.antdigital.com/console/apiKey`，登录后通过 CDP 自动读取 `antdigital.com` 域下 Cookie、校验 `tenantId` 与额度可用后自动关闭窗口并清理临时配置。
+   - **默认浏览器为 Firefox 系（Firefox / Zen / LibreWolf / Waterfox，需 Firefox 124+ 内核）**：使用你的系统默认浏览器打开临时隔离窗口，登录后通过 W3C WebDriver BiDi 自动读取 Cookie、校验后自动关闭窗口并清理临时配置。
+   - **默认浏览器为 macOS Safari / Safari Technology Preview / Orion**：弹出 macOS 原生 WebKit 无痕登录窗口（与 Safari 同源内核，纯内存会话，不启动 Chrome），登录后通过 `WKHTTPCookieStore` 自动读取 Cookie（含 `HttpOnly`）并自动关闭窗口。
+   - **其他不支持自动隔离捕获的默认浏览器（如 Arc / Dia）**：直接调用你的系统默认浏览器打开 `https://maas.antdigital.com/console/apiKey`，在默认浏览器中登录并复制完整 `Cookie` 请求头粘贴到 Magpie 输入框完成校验。
 4. 登录后查看额度卡片：
 
 ```bash
 magpie quota
 ```
 
-- 只读 Cookie、不读账号密码；使用 Chromium 自动捕获时，临时 profile 在结束后删除，不读取日常浏览器数据；使用非 Chromium 默认浏览器时，不越权访问浏览器本地数据库。
-- Chromium 自动捕获窗口最长等待 5 分钟；中途关窗或超时会失败，重试即可。
+- 只读 `antdigital.com` 域下 Cookie、不读账号密码；Chromium/Firefox 临时 profile 在结束后删除，macOS WebKit 使用纯内存 `nonPersistentDataStore`（零磁盘写入），绝不读取日常浏览器数据。
+- 自动捕获窗口最长等待 5 分钟；中途关窗或超时会失败，重试即可。
 
 ### 方式 B（备用）：API Key + 手动粘贴 Cookie
 
@@ -67,9 +71,9 @@ magpie quota
 
 ## 数据与隐私
 
-- 凭据只保存在本机 Magpie 的 `plugin-auth.json`（`~/.config/magpie/plugin-auth.json`，权限 600），由 Magpie 负责读写：`key` 字段存 API Key，`metadata` 保存 `cookie`、`tenantId` 及可选的掩码用户名。
-- 使用 Chromium 默认浏览器自动捕获时，仅使用位于系统临时目录的一次性临时 profile，不会读取你日常浏览器的数据，也不读取账号密码；登录成功/失败/取消后都会关闭浏览器并尽力删除该临时 profile。
-- 使用 Safari / Firefox 等非 Chromium 默认浏览器时，仅打开官方控制台 URL，绝不读取浏览器本地 Cookie 数据库或系统钥匙串。
+- 凭据只保存在本机 Magpie 的 `plugin-auth.json`（`~/.config/magpie/plugin-auth.json`，权限 600），由 Magpie 负责读写：`key` 字段存 API Key，`accountId` 与 `metadata.email` 保存脱敏后的账号显示名（让 Magpie 显示账号名而非 API Key），`uid` 保存 `tenantId`（同一账号重新登录时自动替换），`metadata` 保存 `cookie`、`tenantId` 及可选的掩码用户名。
+- 使用 Chromium / Firefox 默认浏览器自动捕获时，仅使用位于系统临时目录的一次性临时 profile，不会读取你日常浏览器的数据，也不读取账号密码；登录成功/失败/取消后都会关闭浏览器并尽力删除该临时 profile。
+- 使用 macOS Safari 默认浏览器时，通过系统自带 `WKWebView` 的纯内存无痕会话（`nonPersistentDataStore`）完成登录，不写临时文件、绝不读取日常 Safari Cookie 数据库或系统钥匙串。
 - **Cookie 只发往 `maas.antdigital.com`**（控制台站点接口）；`maas-api.antdigital.com` 的请求只携带 API Key，绝不携带 Cookie。
 - 图标为蚂蚁集团（AntGroup）官方 SVG 内嵌 data URI（无外部图片请求）；商标与图形版权归蚂蚁集团/蚂蚁数科所有。
 - 插件不发送遥测、不写日志文件、不调用任何第三方域名；错误信息会对 Cookie / API Key / tenantId 做脱敏并截断。
@@ -103,7 +107,9 @@ magpie quota
 
 ## 故障排查
 
-- **默认浏览器是 Safari / Firefox 时为什么需要复制 Cookie**：Safari 和 Firefox 不支持 Chromium CDP 自动抓取 Cookie，为了不越权读取系统 Cookie 数据库、也不强制启动 Google Chrome，插件直接用你的默认浏览器打开控制台，复制粘贴一次完整 Cookie 即可。
+- **默认浏览器是 Arc / Dia 等为什么需要复制 Cookie**：这类浏览器不支持独立的临时 profile 调试端口，为了不越权读取日常浏览器数据、也不强制启动 Google Chrome，插件会直接用你的默认浏览器打开控制台，复制粘贴一次完整 Cookie 即可。
+- **macOS Safari 自动登录窗口无法弹出**：确认 `/usr/bin/osascript` 可正常执行，或改用“手动粘贴 Cookie”（方式 B）。
+- **Firefox 自动登录提示未开启调试端口**：WebDriver BiDi `storage.getCookies` 需要 Firefox 124 及以上版本；旧版 Firefox 请升级或改用方式 B。
 - **浏览器登录窗口被关闭 / 超时（5 分钟）**：重新登录并重试，或改用“手动粘贴 Cookie”（方式 B）。
 - **浏览器登录后显示未取得有效登录态**：确认在浏览器里已登录成功并能看到控制台 API Key 页面，再重试。
 - **Cookie 过期/失效**：控制台返回 403（`errorCode: 10002`、`Forbidden`、`verifyUserSession failed`）时，额度卡片会提示登录失效（`signIn: "expired"`）。重新在默认浏览器登录 `maas.antdigital.com` 并更新登录即可。

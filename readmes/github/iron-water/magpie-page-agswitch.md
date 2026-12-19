@@ -280,4 +280,4 @@ read (default 60000).
 
 ## License
 
-MIT © 2026 iron-water
+APACHE2.0NC-1.0 © 2026 iron-water — see [LICENSE](LICENSE) (https://github.com/tacticodotai/apache2.0nc)

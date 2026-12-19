@@ -4,6 +4,8 @@
 
 > 非官方插件，与腾讯无关。Marvis 是腾讯的产品，本插件只是把本机已登录的 Marvis 会话接到 magpie。
 > 许可与第三方署名见 [LICENSE](./LICENSE)、[NOTICE.md](./NOTICE.md)、[THIRD-PARTY.md](./THIRD-PARTY.md)。
+>
+> **维护状态：正常维护。** 上游若改协议，本仓库会跟着修；问题请提 issue。
 
 ---
 
@@ -33,6 +35,14 @@
 ---
 
 ## 安装
+
+从 npm 安装：
+
+```bash
+magpie plugin add @pigman18/magpie-marvis
+```
+
+或直接从 GitHub 安装：
 
 ```bash
 magpie plugin add pigman18/magpie-marvis

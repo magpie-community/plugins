@@ -163,8 +163,9 @@ cd native && out=$(gofmt -l .) && test -z "$out" && go vet ./... && go test ./..
 
 The suite needs no credential and talks to no vendor host. `CODAR_OFFLINE=1`
 skips its one ask to `registry.npmjs.org`; the local-registry preflight
-(`scripts/tarball.mjs`) still runs, and the packed install reads no registry
-at all. A checkout without `native/bin` simply uses the ordinary fetch. `test/style.test.mjs` pins the formatting in `.editorconfig` across
+(`scripts/tarball.mjs`) still runs, and `scripts/check-packed-install.mjs`
+needs no registry — npm may still ask one for the optional platform packages,
+but the install succeeds without it. A checkout without `native/bin` simply uses the ordinary fetch. `test/style.test.mjs` pins the formatting in `.editorconfig` across
 `.mjs`, `.md`, `.json`, `.yml` and `.yaml` files, and holds a few rules a bug already
 paid for — [CONTRIBUTING](https://github.com/MisonL/magpie-plugin-codar/blob/main/CONTRIBUTING.md)
 lists them, along with the gate chain, the release steps and the CI layout.

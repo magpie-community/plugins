@@ -1,6 +1,6 @@
 # magpie-openbot-failover-guard
 
-Zero-dependency Magpie JS gateway middleware that replaces `@korioinc/pi-openbot-failover-guard` at the gateway layer across all agent harnesses (Pi, Claude Code, Codex, and custom callers). It prevents OpenBot from misclassifying Magpie, Codex Pooler, and proxy quota or rate-limit errors as permanent prepaid-credit exhaustion, caps remaining reset holds at `6h`, and stops agent clients from burning retry attempts on far quota exhaustion.
+Zero-dependency Magpie JS gateway middleware for OpenBot failover handling across all agent harnesses (Pi, Claude Code, Codex, and custom callers). It prevents OpenBot from misclassifying Magpie, Codex Pooler, and proxy quota or rate-limit errors as permanent prepaid-credit exhaustion, caps remaining reset holds at `6h`, and stops agent clients from burning retry attempts on far quota exhaustion.
 
 ## Problem
 
@@ -54,10 +54,10 @@ This plugin exports only `events = ["error", "response.failed"]`, `onResponse`, 
    - Fails open (returns `undefined` without throwing) on malformed options or non-object inputs.
    - Handles both whole JSON error responses (`onResponse`) and SSE error frames (`onEvent` for `error` and `response.failed`).
 
-## Differences from `pi-openbot-failover-guard`
+## Limitations
 
-- **Advantage**: Runs inside Magpie's gateway for **all** OpenBot turns across Pi, Claude Code, Codex, and custom callers—including extension-less internal turns such as channel routing and profile generation (`pi --no-extensions`)—without requiring per-client extensions.
-- **Limitation**: Magpie's `onResponse` middleware does not receive HTTP response headers (`Retry-After`, `X-Magpie-Limit-Reset`, `X-Should-Retry`), so reset extraction uses the response body and embedded text. Magpie's gateway-key budget limiter (`keyLimited`) executes outside `serveAgent` middleware (its refusal wording does not trigger OpenBot's balance diagnostic check).
+- Magpie's `onResponse` middleware does not receive HTTP response headers (`Retry-After`, `X-Magpie-Limit-Reset`, `X-Should-Retry`), so reset extraction uses the response body and embedded text.
+- Magpie's gateway-key budget limiter (`keyLimited`) executes outside `serveAgent` middleware (its refusal wording does not trigger OpenBot's balance diagnostic check).
 
 ## Options
 

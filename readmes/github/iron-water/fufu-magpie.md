@@ -77,3 +77,7 @@ node --test
 ```
 
 The package is self-contained and has no npm dependencies.
+
+## License
+
+APACHE2.0NC-1.0 — see [LICENSE](LICENSE) (https://github.com/tacticodotai/apache2.0nc).
