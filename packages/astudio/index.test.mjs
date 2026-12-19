@@ -1394,6 +1394,42 @@ test("paste login method stores key plus cookie session inputs", async () => {
   assert.match(missing.error, /必填/)
 })
 
+// plugins#2745: magpie names an account by usage's user. The paste sign-in
+// asks for 「账号 uid（可选，用于显示…）」, so what was typed there is the
+// name, not membership.uid (the reporter's row read their accountId).
+test("a pasted account is named by the optional display value it was given", async () => {
+  const membershipUid = "22150598376"
+  const plugin = createPlugin({
+    fetchImpl: async (input) => {
+      const url = String(input)
+      if (url.includes("points/balance")) return jsonRes({ flag: true, code: 0, data: { totalBalance: 1300, sparkTotalBalance: 0 } })
+      if (url.includes("membership/me")) return jsonRes({ flag: true, code: 0, data: { uid: Number(membershipUid), active: true, planCode: "TRIAL", planName: "体验版" } })
+      if (url.includes("points/details")) return jsonRes({ flag: true, code: 0, data: { total: 0, items: [] } })
+      if (url === MODEL_MANAGER_URL) return jsonRes({ data: [CATALOG_ENTRY] })
+      throw new Error(`unexpected ${url}`)
+    },
+  })
+  const signIn = await pasteMethod(plugin).authorize({ modelBearerToken: "tok-p", uid: " 主号 ", sessionToken: "tok-36", accountId: membershipUid, ssoSessionId: "sso-7" })
+  const stored = { type: "api", key: signIn.key, metadata: signIn.metadata }
+  const out = await plugin.auth.usage(async () => stored)
+  assert.equal(out.plan, "体验版")
+  assert.equal(out.user, "主号")
+
+  // no cookie session: still named by it
+  const bare = await pasteMethod(plugin).authorize({ modelBearerToken: "tok-p", uid: "主号" })
+  const bareOut = await plugin.auth.usage(async () => ({ type: "api", key: bare.key, metadata: bare.metadata }))
+  assert.equal(bareOut.user, "主号")
+
+  // left empty, the account's own uid names it, as before
+  const blank = await pasteMethod(plugin).authorize({ modelBearerToken: "tok-p", sessionToken: "tok-36", accountId: membershipUid })
+  const blankOut = await plugin.auth.usage(async () => ({ type: "api", key: blank.key, metadata: blank.metadata }))
+  assert.equal(blankOut.user, membershipUid)
+
+  // a desktop sign-in's uid is read from the account: membership.uid stays
+  const desktop = await plugin.auth.usage(async () => ({ type: "api", key: "k", metadata: { uid: "u9", method: "desktop", session: { token: "T", ssoSessionId: "S", accountId: membershipUid } } }))
+  assert.equal(desktop.user, membershipUid)
+})
+
 test("fallback discovery honors the injected homedir", () => {
   const cred = readDesktopCredential({
     env: {},

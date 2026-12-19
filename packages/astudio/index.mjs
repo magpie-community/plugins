@@ -1071,6 +1071,12 @@ function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env,
         if (auth?.type !== "api" || !auth.key) return {}
         const session = await sessionFor(auth, getAuth)
         if (session === null) return { error: mismatchedSession, signIn: "expired", windows: [] }
+        // magpie 把 usage 的 user 当账号的显示名（盖过存下的名字）。粘贴登录问的
+        // 「账号 uid（可选，用于显示…）」就是用户要看到的名字：填了就用它，不再被
+        // membership.uid 盖掉（plugins#2745）。桌面端/浏览器登录的 uid 读自账号，
+        // 仍以 membership.uid 为准。
+        const shown = auth.metadata?.method === "paste" ? String(auth.metadata?.uid ?? "").trim() : ""
+        const named = shown ? { user: shown } : {}
         // 账号面鉴权只需 ssoSessionId + account_id（2026-11-06 实测，token 可缺）；
         // account_id 是三种登录方式都有的最小标识。
         if (!session?.accountId) {
@@ -1084,7 +1090,7 @@ function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env,
             return { error: `AStudio 拒绝了这份凭据（HTTP ${res.status}），请重新登录`, signIn: "expired", windows: [] }
           }
           if (!res.ok) return { error: `AStudio 返回 HTTP ${res.status}`, windows: [] }
-          return { plan: "AStudio", windows: [] }
+          return { plan: "AStudio", ...named, windows: [] }
         }
         // 单项失败不塌方（一边挂了另一边还能显示），但登录态过期必须透传，
         // 不能折叠成「账号信息读取失败」。
@@ -1133,7 +1139,7 @@ function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env,
         }
         return {
           ...(membership?.planName ? { plan: membership.planName } : { plan: "AStudio" }),
-          ...(membership?.uid != null ? { user: String(membership.uid) } : {}),
+          ...(shown ? named : membership?.uid != null ? { user: String(membership.uid) } : {}),
           ...(membership?.endTime ? { until: membership.endTime } : {}),
           windows,
         }
