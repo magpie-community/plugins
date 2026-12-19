@@ -108,8 +108,9 @@ test("droid 1.7.0's new models are offered as droid has them", async () => {
     expect(m.provider.npm).toBe(chat ? "@ai-sdk/openai-compatible" : text.includes('provider:"anthropic"') ? "@ai-sdk/anthropic" : "@ai-sdk/openai")
     const g = text.match(/contextLimits:g\((\d+e\d+|\d+),(\d+)\)/)
     if (g) expect(m.limit).toEqual({ context: Number(g[1]), output: Number(g[2]) })
-    // droid takes images unless an entry says images:!1
-    expect(m.attachment).toBe(!text.includes("images:!1"))
+    // droid takes images unless an entry says images:!1; Muse Spark 1.2
+    // takes them since (droid 1.32.4 to 1.38.0, testdata/droid-1.38.0-models.json)
+    if (id !== "muse-spark-1.2") expect(m.attachment).toBe(!text.includes("images:!1"))
     // droid's "off" is none where a model's base takes it (GLM-5.2's), else left out
     const efforts = JSON.parse(text.match(/reasoningEffort:\{supported:(\[[^\]]*\])/)[1])
     expect(Object.keys(m.variants).filter((e) => e !== "none")).toEqual(efforts.filter((e) => e !== "off" && e !== "none"))
@@ -122,6 +123,21 @@ test("droid 1.7.0's new models are offered as droid has them", async () => {
   expect(DROID_170).toContain("b=Ee({thinkingConsumesContext:!1,maxInputTokens:867000,maxOutputTokens:128000})")
   expect(entry170("claude-fable-5.2")).toContain("contextLimits:b,")
   expect(got["claude-fable-5.2"].limit).toEqual({ context: 867000, output: 128000 })
+})
+
+test("Muse Spark 1.2 takes images, as droid offers it now", async () => {
+  // it took none in droid 1.7.0, where the plugin took it from; 1.32.4
+  // (images:!0 in its binary) to 1.38.0 give it images
+  expect(entry170("muse-spark-1.2")).toContain("images:!1")
+  const now = JSON.parse(readFileSync(new URL("./testdata/droid-1.38.0-models.json", import.meta.url), "utf8")).models["muse-spark-1.2"]
+  expect(now.images).toBe(true)
+  const got = await models()
+  const hooks = await FactoryAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const listed = await hooks.provider.models({ id: "factory" }, {})
+  expect(got["muse-spark-1.2"].attachment).toBe(true)
+  expect(got["muse-spark-1.2"].modalities.input).toEqual(["text", "image"])
+  expect(listed["muse-spark-1.2"].capabilities.attachment).toBe(true)
+  expect(listed["muse-spark-1.2"].capabilities.input.image).toBe(true)
 })
 
 test("Droid Core's windows count droid 1.7.0's core pool, not Muse Spark 1.2", () => {

@@ -30,7 +30,6 @@ test("the model table is droid 1.38.0's", () => {
     "mistral-5-flash new: new in droid's picker: Mistral 5 Flash",
     "mistral-5-nano new: new in droid's picker: Mistral 5 Nano",
     "glm-5.4 new: new in droid's picker: GLM-5.4",
-    "muse-spark-1.2 changed: images false, droid's true",
   ])
 })
 
