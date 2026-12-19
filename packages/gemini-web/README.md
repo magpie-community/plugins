@@ -87,30 +87,31 @@ Google decides what is served: on a free account Auto was served as
 A Google Workspace account is not served by `gemini.google.com/app`: after
 sign-in Google answers `/app` with a 302 to `enterprise.gemini.google.com`
 (the Gemini Enterprise app). The plugin follows that redirect when it reads
-the page's tokens, so sign-in is accepted for these accounts as well.
+the page's tokens, so sign-in is accepted for these accounts as well. That
+page HTML also carries the account's `projectNumber` and its model list
+(`modelConfigInfo.resolvedModels`): on a Teams account `gemini-auto` (Auto),
+`gemini-helium`, `gemini-4-neon`, `gemini-4-hydrogen-fast` and
+`gemini-4-carbon`. No `otAQ7b` list is fetched for these accounts.
 
-Their model list is the Enterprise picker's menu, read by opening that menu:
-on a Teams account `gemini-auto` (Auto), `gemini-helium`, `gemini-4-neon`,
-`gemini-4-hydrogen-fast` and `gemini-4-carbon`; the ids are the app's own
-(`Auto` is spelled `Auto` in the menu's jslog). The list is read once per
-account like `otAQ7b` is for the consumer app.
+Enterprise replies are not the consumer `StreamGenerate` POST. The app uses
+`aiplatform.clients6.google.com` `TaskService/CreateTaskBidiStream`, a Google
+WebChannel v8 bidi stream. The plugin speaks it directly with the account's
+cookies, signed with SAPISIDHASH and carrying the same headers the page
+sends: a `count=0` handshake returns a WebChannel session, the `CreateTask`
+protobuf carries the flattened prompt, the chosen model, effort and timezone,
+and a long-poll `GET RID=rpc` streams task events whose base64 protobuf
+payloads hold the thought, narration and answer text until the task settles.
+The default agent id comes from the assistant's `listAvailableAgentViews`.
+No browser is opened for a reply. Consequences:
 
-Enterprise replies are not the `StreamGenerate` POST the consumer app uses.
-For these accounts each request opens the account's own profile headlessly
-with the same browser, opens `https://enterprise.gemini.google.com/`, picks
-the requested model in the composer's model menu, types the flattened prompt
-into the composer, sends it, and reads the answer from the conversation DOM
-(`app-chat-turns-agent .agent-response .msg-text`) as it grows. The browser is
-closed when the reply ends. Consequences:
-
-- one request at a time per account; the prompt is inserted as text (same
-  600,000-character cap);
-- picking a model stays in the profile (`cowork:rootModelName:<id>` in its
-  localStorage), so the request sets the menu itself rather than trusting
-  the last pick;
-- nothing is deleted afterwards: the Enterprise app keeps the exchange as a
-  task in its history;
-- the Enterprise page is the source of truth for when an answer is complete
+- one request at a time per account (serialised in the plugin), same
+  600,000-character prompt cap;
+- the task is not deleted afterwards: the Enterprise app keeps the exchange
+  in its history, as it does for the page;
+- frames the task sends as narration (role `model`, usage all zero) are not
+  the answer; only real answer text is returned;
+- the model list is normally read from the page HTML; the `enterpriseModels`
+  picker menu read stays only as a fallback.
   (its `aria-busy` state, not the wording of the thinking placeholder).
 
 ## Why it is faster than going through a local backend
@@ -255,16 +256,14 @@ English, Traditional Chinese and Simplified Chinese. Changes to the page can bre
 
 ### Google Workspace 账号（enterprise.gemini.google.com）
 
-Google Workspace 账号登录后，Google 会把 `gemini.google.com/app` 以 302 跳到 `enterprise.gemini.google.com`（Gemini Enterprise 应用），而不是消费版页面。插件在读取页面令牌时会跟随这个跳转，所以这类账号也能完成登录。
+Google Workspace 账号登录后，Google 会把 `gemini.google.com/app` 以 302 跳到 `enterprise.gemini.google.com`（Gemini Enterprise 应用），而不是消费版页面。插件在读取页面令牌时会跟随这个跳转，所以这类账号也能完成登录。同一个页面 HTML 里还带着该账号的 `projectNumber` 和模型列表（`modelConfigInfo.resolvedModels`）：Teams 账号上是 `gemini-auto`（Auto）、`gemini-helium`、`gemini-4-neon`、`gemini-4-hydrogen-fast`、`gemini-4-carbon`。这类账号不读消费版的 `otAQ7b`。
 
-它们的模型列表就是 Enterprise 页面的模型选择器菜单：Teams 账号上是 `gemini-auto`（Auto）、`gemini-helium`、`gemini-4-neon`、`gemini-4-hydrogen-fast`、`gemini-4-carbon`（id 是页面自己的，菜单里 Auto 写作 `Auto`）。和消费版读 `otAQ7b` 一样，每个账号读一次。
+Enterprise 的回答不走消费版的 `StreamGenerate` 表单 POST，而是 `aiplatform.clients6.google.com` 的 `TaskService/CreateTaskBidiStream`（Google WebChannel v8 双向流）。插件用该账号自己的 cookies，照页面的 headers 加 SAPISIDHASH 签名，直接说这套协议：`count=0` 握手拿到 WebChannel 会话，`CreateTask` protobuf 里放压平的提示词、所选模型、effort 和时区，`GET RID=rpc` 长轮询持续推回 task 事件，其 base64 protobuf 里是思考、说明和回答文本，直到 task 结束。默认 agent 的 id 从 assistant 的 `listAvailableAgentViews` 取得。回答不需要开浏览器。因此：
 
-Enterprise 的回答不走消费版的 `StreamGenerate` 表单 POST。这类账号的每个请求都会用该账号自己的配置无头打开同一浏览器，进入 `https://enterprise.gemini.google.com/`，先在 composer 的模型菜单里选中请求的模型，再把压平的提示词输入 composer 并发送，从对话 DOM（`app-chat-turns-agent .agent-response .msg-text`）里边生成边读回答；回复结束即关闭浏览器。因此：
-
-- 每个账号同时只处理一个请求；提示词以文本方式输入（同样 60 万字符上限）；
-- 选的模型会留在 profile 里（localStorage 的 `cowork:rootModelName:<id>`），所以每个请求都自己设菜单，不依赖上一次的选择；
-- 回复结束后不做删除：Enterprise 会把这次对话作为任务留在其历史里；
-- 什么时候算回答完由 Enterprise 页面说了算（看 `aria-busy`，不看思考中占位文字的措辞）。
+- 每个账号同时只处理一个请求（插件内串行），提示词同样 60 万字符上限；
+- 回复结束后不做删除：Enterprise 会把这次对话作为任务留在其历史里（和页面发一样）；
+- 带 role `model` 但 usage 全为 0 的帧是说明（narration），不是答案；只返回真正的回答文本；
+- 模型列表正常从页面 HTML 读；`enterpriseModels` 读选择器菜单只留作回退。
 ### 可选的 4 Neon 浏览器生成
 
 设置 `GEMINI_WEB_NEON_CDP=http://127.0.0.1:9223` 可让已登录的 Neon 请求使用独立 Chromium 的默认配置目录。请使用专用的持久化目录，以同一账号登录，保持浏览器独立运行并仅监听回环地址。切勿使用日常浏览器。此选项与 `GEMINI_WEB_BROWSER_CDP` 相互独立。插件在新标签页中开启临时对话，核对回覆详情中的 4 Neon 后才一次性返回纯文本。适配简体中文、繁体中文和英文界面。Google 仍可能要求重新登录。

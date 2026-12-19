@@ -656,7 +656,7 @@ test("a prompt past what the app reads is refused before it is sent", async () =
 // ---- the sign-in ----
 
 test("pageTokens reads SNlM0e, cfb2h, FdrFJe and the account's email", () => {
-  expect(pageTokens(PAGE())).toEqual({ at: "AJvLN6Mtoken", bl: "boq_assistant-bard-web-server_20261117.06_p0", sid: "-4096", email: "someone@example.com" })
+  expect(pageTokens(PAGE())).toMatchObject({ at: "AJvLN6Mtoken", bl: "boq_assistant-bard-web-server_20261117.06_p0", sid: "-4096", email: "someone@example.com", project: "", models: null })
   expect(pageTokens("<html></html>").at).toBe("")
 })
 

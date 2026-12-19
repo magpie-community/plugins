@@ -257,9 +257,48 @@ export class Frames {
   }
 }
 
+// The Enterprise page carries its own model list (modelConfigInfo.resolvedModels) in the HTML;
+// read it there so listing models never needs a browser.
+function pageModelTable(html) {
+  try {
+    const at = html.indexOf("resolvedModels")
+    if (at < 0) return null
+    const norm = html.replace(/\\"/g, '"')
+    const start = norm.indexOf("[", norm.indexOf("resolvedModels"))
+    let depth = 0, str = false, esc = false, end = -1
+    for (let i = start; i < norm.length; i++) {
+      const c = norm[i]
+      if (str) { if (esc) esc = false; else if (c === "\\") esc = true; else if (c === '"') str = false }
+      else if (c === '"') str = true
+      else if (c === "[") depth++
+      else if (c === "]" && --depth === 0) { end = i; break }
+    }
+    if (end < 0) return null
+    const raw = norm.slice(start, end + 1)
+    let out = "", inStr = false, e = false
+    for (let i = 0; i < raw.length; i++) {
+      const c = raw[i]
+      if (inStr) { out += c; if (e) e = false; else if (c === "\\") e = true; else if (c === '"') inStr = false }
+      else if (c === '"') { inStr = true; out += c }
+      else if (c === "\\" && /[ntr]/.test(raw[i + 1] ?? "")) { out += " "; i++ }
+      else out += c
+    }
+    const list = JSON.parse(out)
+    const table = {}
+    for (const m of list) {
+      const id = m?.modelId
+      const slug = id ? String(id) : /^auto$/i.test(m?.displayName ?? "") ? "gemini-auto" : ""
+      if (!slug) continue
+      table[slug] = { name: id ? String(m.displayName ?? m.label ?? id).replace(/^Gemini\s+/i, "") : "Auto" }
+    }
+    return Object.keys(table).length ? table : null
+  } catch (e) { if (process.env.GEMINI_WEB_ENTERPRISE_DEBUG) console.error("[pageModelTable]", e.message); return null }
+}
+
 export const pageTokens = (html) => {
   const g = (k) => html.match(new RegExp(`"${k}":"([^"]*)"`))?.[1] ?? ""
-  return { at: g("SNlM0e"), bl: g("cfb2h"), sid: g("FdrFJe"), email: g("oPEP7c") }
+  const project = html.match(/projectNumber\\?"\s*:\s*\\?"(\d+)/)?.[1] ?? ""
+  return { at: g("SNlM0e"), bl: g("cfb2h"), sid: g("FdrFJe"), email: g("oPEP7c"), project, models: pageModelTable(html) }
 }
 export const cookieHeader = (cookies) => Object.entries(cookies ?? {}).map(([k, v]) => `${k}=${v}`).join("; ")
 

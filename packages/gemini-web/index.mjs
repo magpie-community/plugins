@@ -1,4 +1,5 @@
 import { enterpriseModels, enterprisePage } from "./enterprise-page.mjs"
+import { enterpriseChat } from "./enterprise-http.mjs"
 import { neonPage } from "./neon-page.mjs"
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
@@ -67,7 +68,7 @@ export function createPlugin({
   neonCdpURL = (process.env.GEMINI_WEB_NEON_CDP || "").trim(),
   cdpURL = (process.env.GEMINI_WEB_BROWSER_CDP || "").trim(),
   defaultBrowser, magpie, credits,
-  workspace = { page: enterprisePage, models: enterpriseModels },
+  workspace = { page: enterprisePage, models: enterpriseModels, chat: enterpriseChat },
 } = {}) {
   const sessions = new Map(), tables = new Map(), unread = new Map(), listing = new Map()
   const remote = cdpConfig(cdpURL), timeout = loginTimeout(cdpURL)
@@ -146,10 +147,13 @@ export function createPlugin({
         let enterpriseAccount = false
         try {
           enterpriseAccount = await s.isEnterprise({ signal: AbortSignal.timeout(20000) })
-          // Workspace accounts list their models on the Enterprise picker; there is no otAQ7b list to read.
-          const read = enterpriseAccount
-            ? await workspace.models(enterpriseFor(auth, AbortSignal.timeout(120_000)))
-            : await s.models({ signal: AbortSignal.timeout(20000) })
+          // Workspace accounts carry their model list in the Enterprise page HTML (resolvedModels);
+          // the picker menu is the fallback. There is no otAQ7b list to read for them.
+          let read
+          if (enterpriseAccount) {
+            const t = await s.tokens({ signal: AbortSignal.timeout(20000) }).catch(() => null)
+            read = t?.models ?? await workspace.models(enterpriseFor(auth, AbortSignal.timeout(120_000)))
+          } else read = await s.models({ signal: AbortSignal.timeout(20000) })
           tables.set(key, read); unread.delete(key); return { table: read, read: true }
         }
         catch (e) { if (!tables.has(key)) unread.set(key, String(e?.message ?? e)) }
@@ -225,7 +229,7 @@ export function createPlugin({
           try { body = JSON.parse(request ? await request.text() : typeof init.body === "string" ? init.body : await new Response(init.body).text()) }
           catch { return json(400, "请求不是 JSON。", "invalid_request_error") }
           const auth = await getAuth(), { key, s } = sessionFor(auth), model = String(body.model ?? "gemini-auto").replace(/^gemini-web\//, "")
-          // Workspace accounts are sent to enterprise.gemini.google.com; that app answers through its own page.
+          // Workspace accounts are sent to enterprise.gemini.google.com; its replies come from the TaskService BidiStream over direct HTTP.
           let enterprise = false
           if (s.signedIn) { try { enterprise = await s.isEnterprise({ signal }) } catch {} }
           if (enterprise && !tables.has(key)) await listFor(auth)
@@ -241,7 +245,7 @@ export function createPlugin({
           const ask = model === "gemini-neon" && s.signedIn && neonCdpURL
             ? (text, o) => neonPage(text, auth.accountId, { ...o, endpoint: neonCdpURL })
             : enterprise
-              ? (text, o) => workspace.page(text, { ...enterpriseFor(auth, o.signal), model, onUpdate: o.onUpdate })
+              ? (text, o) => workspace.chat(text, { cookies: s.cookies, project: s.tok?.project ?? "", model, signal: o.signal, onUpdate: o.onUpdate, fetchImpl })
               : (text, o) => s.ask(text, { ...o, model: s.signedIn ? m : {} })
           try {
             if (body.stream) return await sse({ id, model, signal, newId, promptTokens, ask: (onUpdate, sig) => askOnce(ask, prompt, { tools, onUpdate, signal: sig }) })

@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test"
-import { Session, MODELS } from "./gemini.mjs"
+import { Session, MODELS, pageTokens } from "./gemini.mjs"
 import { enterpriseModels, enterprisePage } from "./enterprise-page.mjs"
 import { _internal as I, cookiesOf } from "./index.mjs"
 
@@ -158,4 +158,25 @@ test("enterprisePage: types the prompt into the composer, sends it and reads the
 test("enterprisePage refuses missing identity and oversized prompts before launching anything", async () => {
   await expect(enterprisePage("ping", { profile: "/root/p", launch: () => { throw new Error("must not launch") } })).rejects.toThrow("identity")
   await expect(enterprisePage("x".repeat(600_001), { account: ACCOUNT, profile: "/root/p", launch: () => { throw new Error("must not launch") } })).rejects.toMatchObject({ code: "context_length_exceeded" })
+})
+
+test("an Enterprise page's HTML yields the projectNumber and the resolvedModels list without a browser", () => {
+  const data = {
+    engineResourceDetails: { projectNumber: "316939334561" },
+    modelConfigInfo: {
+      resolvedModels: [
+        { displayName: "Auto", label: "Auto" },
+        { modelId: "gemini-helium", displayName: "Gemini Helium", label: "Helium" },
+        { modelId: "gemini-4-neon", displayName: "Gemini Neon", label: "Neon" },
+        { modelId: "gemini-4-hydrogen-fast", displayName: "Gemini Hydrogen", label: "Hydrogen" },
+        { modelId: "gemini-4-carbon", displayName: "Gemini Carbon", label: "Carbon" },
+      ],
+    },
+  }
+  const html = "<html>WIZ_global_data = " + JSON.stringify(data).replaceAll('"', '\\"').replaceAll(",", ",\\n") + "</html>"
+  const t = pageTokens(html)
+  expect(t.project).toBe("316939334561")
+  expect(Object.keys(t.models)).toEqual(["gemini-auto", "gemini-helium", "gemini-4-neon", "gemini-4-hydrogen-fast", "gemini-4-carbon"])
+  expect(t.models["gemini-helium"].name).toBe("Helium")
+  expect(t.models["gemini-auto"].name).toBe("Auto")
 })
