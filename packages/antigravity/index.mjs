@@ -1931,7 +1931,14 @@ async function usage(auth) {
   try {
     summary = await call(s, DAILY, "retrieveUserQuotaSummary", { project: l.project.id })
   } catch {}
-  const out = { plan: l.project.plan || undefined, signIn: "kept", windows: [...ws, ...(summary ? pools(summary, ws) : [])] }
+  // fetchAvailableModels answered with this sign-in just now (modelInfo's
+  // fresh read never hands back a list read before), so it works: "renewed"
+  // takes off a lapse magpie marked before (a request's 401, a refresh that
+  // failed), as agy-cli (plugins#2309) and agy-tui (0.1.96) do. "kept" left
+  // the account signed out in magpie while its quota read fine. A failed
+  // read above still says "kept", or "expired" when Google refused the
+  // refresh.
+  const out = { plan: l.project.plan || undefined, signIn: "renewed", windows: [...ws, ...(summary ? pools(summary, ws) : [])] }
   return out
 }
 

@@ -28,7 +28,7 @@ test("each model's window, with its family", async () => {
     "claude-sonnet-4-6":{"quotaInfo":{"remainingFraction":0.9}},
     "gpt-oss-120b-medium":{"displayName":"GPT-OSS 120B (Medium)","quotaInfo":{"remainingFraction":1}},
     "tab_flash_lite_preview":{"quotaInfo":{"remainingFraction":1}}}}`))
-  expect(u.signIn).toBe("kept")
+  expect(u.signIn).toBe("renewed")
   expect(u.windows.map((w) => `${w.model}|${w.name}|${w.family}|${Math.round(w.used)}`)).toEqual([
     "claude-opus-4-6-thinking|Claude Opus 4.6 (Thinking)|Claude|25",
     "claude-sonnet-4-6|claude-sonnet-4-6|Claude|10",
@@ -185,4 +185,27 @@ test("a refresh Google refuses is a sign-in to do again", async () => {
   const p = await AntigravityAuthPlugin({})
   const u = await p.auth.usage(async () => ({ ...auth(), expires: 0 }))
   expect(u.signIn).toBe("expired")
+})
+
+// A clean read is this sign-in working now, so it says "renewed" and takes
+// off a lapse magpie marked before (a refresh refused, a request's 401), as
+// agy-cli (plugins#2309) and agy-tui (0.1.96) do. It said "kept", which
+// leaves magpie's mark as it is, so the account stayed signed out while its
+// quota read fine. A read that fails still keeps the sign-in as it is.
+test("after a refresh Google refused, the next clean read says renewed, so magpie's mark goes", async () => {
+  const p = await AntigravityAuthPlugin({})
+  fake({ token: () => new Response('{"error":"invalid_grant"}', { status: 400 }) })
+  expect((await p.auth.usage(async () => ({ ...auth(), expires: 0 }))).signIn).toBe("expired")
+  reset()
+  fake({ fetchAvailableModels: { models: { "gemini-3-flash": { quotaInfo: { remainingFraction: 0.5 } } } } })
+  const u = await p.auth.usage(async () => ({ ...auth(), expires: 0 }))
+  expect(u.error).toBeUndefined()
+  expect(u.windows.length).toBeGreaterThan(0)
+  expect(u.signIn).toBe("renewed")
+  // a read that fails after it leaves the mark alone
+  reset()
+  fake({ fetchAvailableModels: () => new Response("busy", { status: 503 }) })
+  const failed = await p.auth.usage(async () => auth())
+  expect(failed.error).toBeDefined()
+  expect(failed.signIn).toBe("kept")
 })

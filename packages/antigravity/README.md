@@ -179,6 +179,11 @@ pool it reads from:
   group's windows;
 - else a pool of its own, named for the model, when it reads otherwise.
 
+A read that works says the sign-in works (`signIn: "renewed"`), so a
+"sign in again" mark magpie set before, from a request's 401 or a refresh
+that failed, goes (0.2.8; before, the account stayed signed out in magpie
+while its quota read fine). A read that fails leaves the mark as it is.
+
 ## Web Search
 
 The plugin registers a magpie `search` hook (`antigravity:antigravity`)
