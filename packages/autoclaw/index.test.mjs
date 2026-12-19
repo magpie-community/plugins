@@ -5040,6 +5040,56 @@ test("0.2.45: a credits read that can't reach the home host says which host and 
   expect(u.windows).toEqual([])
 })
 
+// 煮酒 12-19 on 0.2.45: a z.ai account reads 「已登录」 while usage says
+// 「积分接口拒绝了当前登录（410000「用户未登录，请重新登录」），请重新登录该账号」,
+// and signing in again doesn't change it. Overseas, only autoglm-api.z.ai says
+// those Chinese words (autoglm.ai says "Please log in to continue."), so the
+// refusal was z.ai's: 0.2.45 asks it for credits with the autoglm.ai token
+// the plugin signs in for, which it was never shown to take. A sign-in
+// autoglm.ai doesn't refuse is not called refused, and z.ai's 410000 is only
+// one host's reason.
+test("0.2.46: z.ai's 410000 to an autoglm.ai sign-in is not the sign-in refused when autoglm.ai itself didn't refuse it (煮酒)", async () => {
+  const { u, sent } = await usageWith(AutoclawAuthPlugin, (url) => {
+    if (url.host === "autoglm-api.autoglm.ai") return new Response("<html>502 Bad Gateway</html>", { status: 502 })
+    if (url.host === "autoglm-api.z.ai") return SIGNED_OUT_CN()
+    return CROSS_REGION_401()
+  }, "zai-fresh")
+  expect(sent.map((r) => r.host)).toContain("autoglm-api.z.ai")
+  expect(u.error).not.toContain("重新登录")
+  expect(u.error).not.toContain("拒绝了当前登录")
+  expect(u.error).toContain("autoglm-api.autoglm.ai HTTP 502")
+  expect(u.error).toContain("autoglm-api.z.ai 不认这个登录（code 410000）")
+  expect(u.error).toContain("不是余额为 0")
+  expect(u.windows).toEqual([])
+  // autoglm.ai's own refusal still is the sign-in refused, in its own words
+  const { u: own } = await usageWith(AutoclawAuthPlugin, (url) => url.host === "autoglm-api.autoglm.ai" ? SIGNED_OUT_GLOBAL() : SIGNED_OUT_CN(), "zai-dead")
+  expect(own.error).toBe("积分接口拒绝了当前登录（410000「Please log in to continue.」），请重新登录该账号")
+})
+
+// The read the plugin had before 0.2.45 (autoglm.ai overseas,
+// autoglm-api.zhipuai.cn in CN, the old headers) still gives the credits
+// when the official client's gateway answers 410000 for the same sign-in.
+test("0.2.46: a gateway's 410000 falls back to the host the sign-in came from, which gives the credits", async () => {
+  for (const [Plugin, gateway, old] of [
+    [AutoclawAuthPlugin, "autoglm-api.z.ai", "autoglm-api.autoglm.ai"],
+    [AutoclawCnAuthPlugin, "autoglm-acceleration-api.zhipuai.cn", "autoglm-api.zhipuai.cn"],
+  ]) {
+    const { u, sent } = await usageWith(Plugin, (url) => url.host === old ? WALLETS_LIVE() : SIGNED_OUT_CN(), `fallback-${gateway}`)
+    expect(u.error).toBeUndefined()
+    expect(u.windows.find((w) => w.name === "积分余额")?.balance).toBe(5300)
+    expect(sent.some((r) => r.host === old && r.headers.get("Authorization") === `Bearer at-fallback-${gateway}`)).toBe(true)
+  }
+  // overseas, autoglm.ai with credits only on v1, z.ai refusing
+  const { u } = await usageWith(AutoclawAuthPlugin, (url) => {
+    if (url.host !== "autoglm-api.autoglm.ai") return SIGNED_OUT_CN()
+    return url.pathname.endsWith("/wallet-instances")
+      ? Response.json({ code: 0, msg: "ok", data: { total_balance: 640, wallet_instances: [] } })
+      : Response.json({ code: 0, msg: "ok", data: {} })
+  }, "fallback-v1")
+  expect(u.error).toBeUndefined()
+  expect(u.windows.find((w) => w.name === "积分余额")?.balance).toBe(640)
+})
+
 test("0.2.45: signInHolds reads an HTTP 200 + 410000 as refused, so a sign-in every route refuses is false", async () => {
   const realFetch = globalThis.fetch
   let answers = []

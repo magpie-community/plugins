@@ -1485,22 +1485,31 @@ const SIGNED_OUT_CODE = 410000;
  * walletRoutes 是读积分要问的地方，按顺序：本区先问官方客户端的
  * identity_gateway（2.6 请求头），再问插件一直在用的那个 host（旧请求头）；
  * 另一个区排最后，它的拒绝只是跨区噪音（home: false）。
+ *
+ * signIn 标出确知收这份登录的 host：它说 410000/401/403 才是登录被拒。国内两个
+ * host 都是（对话走加速域名，登录和续期在 autoglm-api.zhipuai.cn）；海外只有
+ * autoglm.ai，插件的 z.ai/Google 登录和续期都在那里。autoglm-api.z.ai 是海外
+ * 2.8.3 客户端的 identity_gateway，但它从没被证实收 autoglm.ai 发的 token：
+ * 煮酒 12-19（0.2.45）的 z.ai 账号重新登录后仍是「积分接口拒绝了当前登录（410000
+ * 「用户未登录，请重新登录」）」，海外本区 host 里这句中文只有 z.ai 会说（autoglm.ai 说的是
+ * "Please log in to continue."），说明 autoglm.ai 没拒，是 z.ai 不收。它的拒绝
+ * 只是一条读不到的原因，不能说成登录失效、叫人重新登录。
  */
 function walletRoutes(providerId) {
   const cn = providerId === "autoclaw-cn";
-  const official = (host) => ({ host, home: true, headers: (t) => checkinHeaders(t, cn) });
-  const legacy = (host, home) => ({ host, home, headers: (t) => bizHeaders(t) });
+  const official = (host, signIn) => ({ host, home: true, signIn, headers: (t) => checkinHeaders(t, cn) });
+  const legacy = (host, home) => ({ host, home, signIn: home, headers: (t) => bizHeaders(t) });
   return cn
-    ? [official(MANAGED_HOST), legacy(CN_HOST, true), legacy(GLOBAL_HOST, false)]
-    : [legacy(GLOBAL_HOST, true), official(ZAI_HOST), legacy(CN_HOST, false)];
+    ? [official(MANAGED_HOST, true), legacy(CN_HOST, true), legacy(GLOBAL_HOST, false)]
+    : [legacy(GLOBAL_HOST, true), official(ZAI_HOST, false), legacy(CN_HOST, false)];
 }
 
-/** asRoutes takes routes, or bare hosts (read the old way, every one home). */
+/** asRoutes takes routes, or bare hosts (read the old way, every one home and signed in there). */
 function asRoutes(routes) {
   const out = [];
   const seen = new Set();
   for (const r of routes ?? []) {
-    const route = typeof r === "string" ? { host: r, home: true, headers: (t) => bizHeaders(t) } : r;
+    const route = typeof r === "string" ? { host: r, home: true, signIn: true, headers: (t) => bizHeaders(t) } : r;
     if (!route?.host || seen.has(route.host)) continue;
     seen.add(route.host);
     out.push(route);
@@ -1581,6 +1590,8 @@ function walletTrySaid(t) {
   const host = new URL(t.route.host).host;
   if (t.why) return `${host} ${t.why}`;
   const words = t.said ? `：${t.said}` : "";
+  // a refusal from a host not known to take this sign-in (walletRoutes' signIn)
+  if (t.refused) return `${host} 不认这个登录（${t.code === SIGNED_OUT_CODE ? `code ${SIGNED_OUT_CODE}` : `HTTP ${t.status}`}）`;
   if (t.gone) return `${host} HTTP 404（没有这条路由）${words}`;
   if (t.code !== undefined && t.code !== null && t.status === 200) return `${host} code ${t.code}${words}`;
   return `${host} HTTP ${t.status}${words}`;
@@ -1589,10 +1600,11 @@ function walletTrySaid(t) {
 /** walletsError is the usage row's error when no route gave the credits. */
 function walletsError(tries) {
   const home = tries.filter((t) => t.route.home);
-  const refused = home.find((t) => t.refused);
+  const refused = home.find((t) => t.refused && t.route.signIn !== false);
   if (refused) {
-    // 本区网关说这个 token 没登录：说成登录被拒、请重新登录。另一个区的拒绝
-    // 是跨区噪音，不算（#2706）。
+    // 收这份登录的本区 host 说这个 token 没登录：说成登录被拒、请重新登录。另一个
+    // 区的拒绝是跨区噪音，不算（#2706）；z.ai 不收 autoglm.ai 的登录，它的拒绝
+    // 也不算，重新登录改变不了它（煮酒 12-19）。
     const what = refused.code === SIGNED_OUT_CODE
       ? `${SIGNED_OUT_CODE}${refused.said ? `「${refused.said}」` : ""}`
       : `HTTP ${refused.status}`;
