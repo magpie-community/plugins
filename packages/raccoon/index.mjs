@@ -805,6 +805,27 @@ function levelForEffort(effort, thinking) {
   return ordered[index]?.value ?? null
 }
 
+// objectParams gives every Chat Completions function tool whose parameters
+// schema says no type the type a tool's arguments always have, an object, and
+// an empty properties map when it has none. SenseTime answers a tool with
+// `"parameters": {}` (what dsh sends for list_agents) with 400 "tools.N.
+// function.parameters must be a JSON Schema of type object" (plugins#2768),
+// so one argument-less tool fails the whole turn. A schema that names a type
+// goes as given, and nothing below the root is touched. Returns whether the
+// body changed.
+function objectParams(body) {
+  if (!body || typeof body !== "object" || !Array.isArray(body.tools)) return false
+  let changed = false
+  for (const tool of body.tools) {
+    const fn = tool && typeof tool === "object" ? tool.function : null
+    const p = fn && typeof fn === "object" ? fn.parameters : undefined
+    if (!p || typeof p !== "object" || Array.isArray(p) || "type" in p) continue
+    fn.parameters = { type: "object", ...p, ...(p.properties ? {} : { properties: {} }) }
+    changed = true
+  }
+  return changed
+}
+
 // applyThinkingLevel rewrites a request body for the vendor: the level is set for
 // the effort asked for, and the effort name never goes out — the vendor reads it
 // as a different knob and thinks measurably less when it sees one, so once the
@@ -2247,6 +2268,10 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
                 parsedBody = JSON.parse(bodyText)
               }
             }
+            if (chatPath && objectParams(parsedBody)) {
+              bodyText = JSON.stringify(parsedBody)
+              parsedBody = JSON.parse(bodyText)
+            }
 
             let a
             let didRenew = false
@@ -2456,6 +2481,7 @@ export const _internal = {
   normalizeRaccoonThinking,
   levelForEffort,
   applyThinkingLevel,
+  objectParams,
   variantsFor,
   thinkingOf,
   parseCallbackInput,

@@ -474,3 +474,47 @@ test("a catalog read that failed is not tried again on the next request", async 
     else process.env.RACCOON_MAIN_SITE_URL = prev
   }
 })
+
+// plugins#2768: dsh sends an argument-less tool as `"parameters": {}`, and
+// SenseTime answers the whole request with 400 "tools.11.function.parameters
+// must be a JSON Schema of type object".
+test("the loader gives an argument-less tool's schema the object type the vendor requires", async () => {
+  await withFakeVendor(async (seen) => {
+    const loaded = await loaderFor()
+    const withArgs = {
+      type: "function",
+      function: {
+        name: "read_file",
+        parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+      },
+    }
+    await loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({
+        model: "sn-qwen4-max",
+        messages: [{ role: "user", content: "hi" }],
+        tools: [
+          withArgs,
+          { type: "function", function: { name: "list_agents", description: "List agents", parameters: {} } },
+          { type: "function", function: { name: "untyped", parameters: { properties: { q: { type: "string" } } } } },
+          { type: "function", function: { name: "no_params" } },
+        ],
+      }),
+    })
+    const tools = seen[0].tools
+    expect(tools[0]).toEqual(withArgs)
+    expect(tools[1].function).toEqual({ name: "list_agents", description: "List agents", parameters: { type: "object", properties: {} } })
+    expect(tools[2].function.parameters).toEqual({ type: "object", properties: { q: { type: "string" } } })
+    expect(tools[3].function).toEqual({ name: "no_params" })
+  })
+})
+
+test("objectParams leaves a body whose tools all name a type as it was", () => {
+  const { objectParams } = _internal
+  const body = { tools: [{ type: "function", function: { name: "a", parameters: { type: "object", properties: {} } } }] }
+  const before = JSON.stringify(body)
+  expect(objectParams(body)).toBe(false)
+  expect(JSON.stringify(body)).toBe(before)
+  expect(objectParams({ messages: [] })).toBe(false)
+  expect(objectParams(null)).toBe(false)
+})
