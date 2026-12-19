@@ -403,6 +403,11 @@ export class Session {
       return t
     })().finally(() => (this.reading = null)))
   }
+  // The consumer generate() kicks off periodic cookie rotation here; enterprise turns do not go
+  // through generate(), so the loader calls this before an Enterprise request too.
+  rotateIfDue() {
+    if (this.cookies && !this.renewing && this.now() - this.rotatedAt > ROTATE_AFTER) { this.rotatedAt = this.now(); this.rotate().catch(() => {}) }
+  }
   async rotate(signal) {
     if (!this.cookies?.["__Secure-1PSID"]) return false
     const pair = { "__Secure-1PSID": this.cookies["__Secure-1PSID"], ...(this.cookies["__Secure-1PSIDTS"] ? { "__Secure-1PSIDTS": this.cookies["__Secure-1PSIDTS"] } : {}) }
@@ -459,7 +464,7 @@ export class Session {
   async generate(prompt, { model, signal, onUpdate, onActivity }) {
     if (prompt.length > MAX_PROMPT)
       throw new GeminiError(`请求有 ${prompt.length} 个字符，超过 Gemini 网页版能可靠读完的 ${MAX_PROMPT}。请压缩上下文（如 /compact）后再试。`, { code: "context_length_exceeded", status: 413 })
-    if (this.cookies && !this.renewing && this.now() - this.rotatedAt > ROTATE_AFTER) { this.rotatedAt = this.now(); this.rotate().catch(() => {}) }
+    this.rotateIfDue()
     const mh = modelHeader(model)
     const { res, t } = await this.retryWithTokens(
       (tok) => this.rpc(GENERATE, tok, {}, JSON.stringify([null, JSON.stringify(innerRequest(prompt, model))]), { "x-goog-ext-525005358-jspb": JSON.stringify([uuid(), 1]), ...(mh ? { "x-goog-ext-525001261-jspb": mh } : {}) }, signal),

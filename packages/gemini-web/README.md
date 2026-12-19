@@ -112,6 +112,8 @@ No browser is opened for a reply. Consequences:
   is a signed-out error (`signIn`) so the app can ask to sign in again;
 - after a successful turn the task is archived (`labels.archived = "true"`,
   best-effort) so it does not pile up in the Enterprise history;
+- the cookies rotate through `RotateCookies` every 10 minutes (the same call
+  the consumer path makes inside `generate()`);
 - requests carry the page's `x-server-token` (read from the page HTML) and
   the browser's client hints; the page's environment skill/catalog blobs in
   CreateTask are not sent (the server accepts the request without them);
@@ -269,6 +271,7 @@ Enterprise 的回答不走消费版的 `StreamGenerate` 表单 POST，而是 `ai
 - 每个账号同时只处理一个请求（按账号车道串行），两轮之间留最小间隔（`GEMINI_WEB_ENTERPRISE_MIN_GAP_MS`，默认 1000）；提示词同样 60 万字符上限；
 - 还没有任何文本输出时遇到 429/5xx 最多重试两次并退避（`GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS`，默认 `1500,4000`）；401/403 是带 `signIn` 的未登录错误，应用可以引导重新登录；
 - 成功后把这次 task 归档（`labels.archived = "true"`，尽力而为），不留在 Enterprise 历史里堆着；
+- cookies 每 10 分钟经 `RotateCookies` 轮换一次（和消费版 `generate()` 里的调用一样）；
 - 请求带上页面 HTML 里的 `x-server-token` 和浏览器的 client hints；页面 CreateTask 里的环境 skill/catalog 块不发（服务端接受不带它们的请求）；
 - 带 role `model` 但 usage 全为 0 的帧是说明（narration），不是答案；只返回真正的回答文本；
 - 模型列表正常从页面 HTML 读；`enterpriseModels` 读选择器菜单只留作回退。
