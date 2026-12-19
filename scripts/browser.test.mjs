@@ -180,6 +180,27 @@ test('MClaw 0.5.8 locks protect live owners and no longer block renewal after a 
   await release()
 })
 
+// plugins#2769: on Windows Chrome's DevToolsActivePort answers a read with
+// EBUSY while Chrome writes it. Here it is unreadable (EACCES) instead,
+// which takes the same path: the launch waits for the port, not fails
+test('a DevToolsActivePort that cannot be read yet is waited for, not a failed launch', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const dir = profileDir()
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const chrome = join(dir, 'chromium')
+  writeFileSync(chrome, '')
+  const profile = join(dir, 'profile')
+  const spawnProcess = () => {
+    const child = Object.assign(new EventEmitter(), { pid: 0, exitCode: null, signalCode: null, stdio: [], kill: () => true })
+    writeFileSync(join(profile, 'DevToolsActivePort'), '9222\n/devtools/browser/x\n', { mode: 0o000 })
+    queueMicrotask(() => child.emit('spawn'))
+    return child
+  }
+  await assert.rejects(
+    openBrowser({ browser: chrome, profile, transport: 'port', timeout: 400, spawnProcess, lockRoot: join(dir, 'locks') }),
+    error => error.code === 'cdp_timeout' && /debugging port/.test(error.message),
+  )
+})
+
 test('a browser that cannot start fails at once instead of waiting for a page', async (t) => {
   const profile = profileDir()
   t.after(() => rmSync(profile, { recursive: true, force: true }))

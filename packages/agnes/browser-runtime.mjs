@@ -422,10 +422,14 @@ async function localPage(cdp, targetId) {
   }
 }
 
+const PORT_NOT_YET = new Set(['ENOENT', 'EBUSY', 'EPERM', 'EACCES'])
+
 async function portClient(file, child, timeout) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
-    const text = await readFile(file, 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error })
+    // Windows answers a read while Chrome still writes the file with EBUSY
+    // (or EPERM/EACCES): like ENOENT, it isn't there yet (plugins#2769)
+    const text = await readFile(file, 'utf8').catch(error => { if (!PORT_NOT_YET.has(error.code)) throw error })
     const [port, path] = text?.trim().split(/\r?\n/) ?? []
     if (/^\d+$/.test(port) && /^\/devtools\/browser\/[\w-]+$/.test(path))
       return socketClient(new URL(`ws://127.0.0.1:${port}${path}`), timeout)
@@ -484,7 +488,9 @@ export async function openBrowser({ browser, profile, transport = 'port', headle
   })()
   try {
     const file = join(profile, 'DevToolsActivePort')
-    if (transport === 'port') await rm(file, { force: true })
+    // a Chrome that is still letting go of the profile holds it on Windows
+    // (EBUSY); rm tries again on that (plugins#2769)
+    if (transport === 'port') await rm(file, { force: true, maxRetries: 10, retryDelay: 100 })
     const stdio = ['ignore', 'ignore', 'pipe']
     if (transport === 'pipe') stdio.push('pipe', 'pipe')
     child = spawnProcess(browser, command, { stdio, detached: process.platform !== 'win32', env })
