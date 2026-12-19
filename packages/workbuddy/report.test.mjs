@@ -68,6 +68,9 @@ test("a user's send answered to its end is reported as the client reports it", a
   expect(msg.userId).toBe(uid)
   expect(msg.username).toBe("小明")
   expect(msg.machineId).toMatch(/^[0-9a-f]{64}$/)
+  // whole GiB, as WorkBuddy's own OSEventProcessor sends it, never bytes (plugins#2776)
+  expect(msg.memorySize).toBe(Math.round(require("node:os").totalmem() / 1024 / 1024 / 1024))
+  expect(msg.memorySize).toBeLessThan(1 << 20)
   expect(msg.conversationId).toMatch(/^[0-9a-f]{32}$/)
   const req = second.body[0]
   expect(req.inputLength).toBe(3)
@@ -100,6 +103,15 @@ test("the reply passes through unchanged", async () => {
 test("replyFacts reads the last usage and finish reason; stepOf counts the turn's steps", () => {
   expect(replyFacts('{"choices":[{"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2}}')).toEqual({ finish: "stop", input: 3, output: 2, total: 5, cached: 0 })
   expect(replyFacts("")).toEqual({ finish: "", input: 0, output: 0, total: 0, cached: 0 })
+  // plugins#2776: the cache read is the first positive count of the fields
+  // WorkBuddy's own getCacheReadTokens reads, in its order
+  const cachedOf = (usage) => replyFacts(`{"usage":${JSON.stringify(usage)}}`).cached
+  expect(cachedOf({ cache_read_input_tokens: 40 })).toBe(40)
+  expect(cachedOf({ cacheReadInputTokens: 41 })).toBe(41)
+  expect(cachedOf({ prompt_tokens_details: { cached_tokens: 42 } })).toBe(42)
+  expect(cachedOf({ prompt_cache_hit_tokens: 43 })).toBe(43)
+  expect(cachedOf({ cache_read_input_tokens: 0, prompt_cache_hit_tokens: 44 })).toBe(44)
+  expect(cachedOf({ cache_read_input_tokens: 45, prompt_tokens_details: { cached_tokens: 9 } })).toBe(45)
   const s = stepOf({ model: "m", messages: [{ role: "user", content: "ab" }, call, { role: "tool", content: "x" }, call, { role: "tool", content: "y" }] })
   expect(s).toMatchObject({ model: "m", input: 2, userSend: false, step: 3, toolCalls: 2 })
   expect(stepOf(send).userSend).toBe(true)

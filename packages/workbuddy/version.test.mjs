@@ -127,15 +127,25 @@ test("an installed newer app or CLI is taken, and an explicit version can force 
   })
 })
 
-test("WorkBuddy AI has its own pair and never reads the China app's version", () => {
+test("WorkBuddy AI follows its own installed app, never the China build's", () => {
   const ai = SITES["workbuddy-ai"]
-  expect(clientVersionOf(ai, {}, { app: "6.0.1", cli: "3.1.4" })).toEqual({ app: "5.12.5", cli: "2.181.0" })
+  // plugins#2776: the AI build installed here, when newer, is what it asks as
+  expect(clientVersionOf(ai, {}, { app: "6.0.1", cli: "3.1.4" })).toEqual({ app: "6.0.1", cli: "3.1.4" })
+  // an older one, or none, keeps the version this plugin knows
+  expect(clientVersionOf(ai, {}, { app: "5.6.2", cli: "0.0.0" })).toEqual({ app: "5.12.5", cli: "2.181.0" })
+  expect(clientVersionOf(ai, {}, {})).toEqual({ app: "5.12.5", cli: "2.181.0" })
   expect(clientVersionOf(ai, { WORKBUDDY_AI_APP_VERSION: "6.1.0", WORKBUDDY_AI_CLI_VERSION: "3.2.0" }, { app: "6.0.1", cli: "3.1.4" })).toEqual({
     app: "6.1.0",
     cli: "3.2.0",
   })
   // the China build's names leave the AI build alone
   expect(clientVersionOf(ai, { WORKBUDDY_APP_VERSION: "7.2.3", WORKBUDDY_CLI_VERSION: "4.5.6" }, {})).toEqual({ app: "5.12.5", cli: "2.181.0" })
+  // each build reads its own bundle
+  expect(_internal.APP_BUNDLE).toBe("/Applications/WorkBuddy.app")
+  expect(_internal.APP_BUNDLE_AI).toBe("/Applications/WorkBuddy AI.app")
+  const src = require("node:fs").readFileSync(join(import.meta.dir, "index.mjs"), "utf8")
+  expect(src).toMatch(/"workbuddy-ai": clientVersionOf\(SITES\["workbuddy-ai"\], process\.env, LOCAL_CLIENT_AI\)/)
+  expect(src).toMatch(/LOCAL_CLIENT_AI = [^\n]*installedClient\(APP_BUNDLE_AI\)/)
 })
 
 test("WorkBuddy AI 5.12.5's build, by each installer's product.json", () => {

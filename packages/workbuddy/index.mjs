@@ -154,9 +154,10 @@ const SITES = {
 // before anything is sent. WorkBuddy 5.13.1 (CLI 2.185.0) is the China
 // build's current app, read from /Applications/WorkBuddy.app on 2026-12-15;
 // WorkBuddy AI 5.12.5 (CLI 2.181.0) is the last one its update feed named
-// (2026-12-19). The China build's app is read off this Mac where one is
-// installed, so a newer WorkBuddy than this plugin knows asks as the one
-// installed. The AI build's isn't: APP_BUNDLE is the China build's app.
+// (2026-12-19). Each build's app is read off this Mac where one is
+// installed (APP_BUNDLE, APP_BUNDLE_AI), so a newer WorkBuddy than this
+// plugin knows asks as the one installed (the AI build's too since
+// plugins#2776).
 //
 // WORKBUDDY_APP_VERSION and WORKBUDDY_CLI_VERSION override the China
 // build's, WORKBUDDY_AI_APP_VERSION and WORKBUDDY_AI_CLI_VERSION the AI
@@ -165,6 +166,7 @@ const SITES = {
 // its versions are the defaults wherever it runs.
 const VERSION_TEXT = /^\d+\.\d+\.\d+$/
 const APP_BUNDLE = "/Applications/WorkBuddy.app"
+const APP_BUNDLE_AI = "/Applications/WorkBuddy AI.app"
 
 // newerVersion says candidate is a strictly newer three-part numeric
 // version than fallback: each part compared as a number, never as text
@@ -199,16 +201,16 @@ function installedClient(root = APP_BUNDLE, platform = process.platform) {
 }
 
 // clientVersionOf is site's app and CLI version: its own explicit override
-// first, then the WorkBuddy installed here (the China build's) when it is
-// newer than the version the site names, else the version the site names.
-// The AI build has no local probe.
+// first, then the same build installed here (local: installedClient of
+// its own bundle) when it is newer than the version the site names, else
+// the version the site names.
 function clientVersionOf(site, env = process.env, local = installedClient()) {
   const ai = site.id === "workbuddy-ai"
   const names = ai ? ["WORKBUDDY_AI_APP_VERSION", "WORKBUDDY_AI_CLI_VERSION"] : ["WORKBUDDY_APP_VERSION", "WORKBUDDY_CLI_VERSION"]
   const picked = (name, fallback, key) => {
     const forced = typeof env[name] === "string" ? env[name].trim() : ""
     if (VERSION_TEXT.test(forced)) return forced
-    const installed = !ai ? local[key] : ""
+    const installed = local?.[key] ?? ""
     // only a newer installed app is taken: an older one would ask as a
     // client WorkBuddy has moved past (before 5.8.0 it even hides the
     // enterprise WeChat sign-in)
@@ -218,9 +220,10 @@ function clientVersionOf(site, env = process.env, local = installedClient()) {
 }
 
 const LOCAL_CLIENT = process.env.NODE_ENV === "test" ? {} : installedClient()
+const LOCAL_CLIENT_AI = process.env.NODE_ENV === "test" ? {} : installedClient(APP_BUNDLE_AI)
 const CLIENT_VERSIONS = {
   workbuddy: clientVersionOf(SITES.workbuddy, process.env, LOCAL_CLIENT),
-  "workbuddy-ai": clientVersionOf(SITES["workbuddy-ai"], process.env, {}),
+  "workbuddy-ai": clientVersionOf(SITES["workbuddy-ai"], process.env, LOCAL_CLIENT_AI),
 }
 const appOf = (site) => CLIENT_VERSIONS[site.id]?.app ?? site.app
 const cliOf = (site) => CLIENT_VERSIONS[site.id]?.cli ?? site.cli
@@ -2733,7 +2736,9 @@ function reportBase(site, a, code) {
     reportDelay: 0,
     releaseDate: build.releaseDate,
     cpuCores: cpu.length,
-    memorySize: totalmem(),
+    // WorkBuddy's own OSEventProcessor sends whole GiB
+    // (Math.round(totalmem()/1024/1024/1024)), not bytes (plugins#2776)
+    memorySize: Math.round(totalmem() / 1024 / 1024 / 1024),
   }
 }
 
@@ -2751,7 +2756,9 @@ function replyFacts(tail) {
   out.input = num("prompt_tokens")
   out.output = num("completion_tokens")
   out.total = num("total_tokens") || out.input + out.output
-  out.cached = num("cached_tokens")
+  // WorkBuddy's own UsageUtils.getCacheReadTokens takes the first positive
+  // count of these (plugins#2776); the last usage object's, like the rest
+  out.cached = ["cache_read_input_tokens", "cacheReadInputTokens", "cached_tokens", "prompt_cache_hit_tokens"].map(num).find((n) => n > 0) ?? 0
   return out
 }
 
@@ -7946,4 +7953,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
