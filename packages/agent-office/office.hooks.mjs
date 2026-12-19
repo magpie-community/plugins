@@ -25,6 +25,7 @@ import { createTracker } from "./lib/track.mjs"
 import { createScanner } from "./lib/scan.mjs"
 import { createJumper, judgeJump } from "./lib/jump.mjs"
 import { createReadWatch, due } from "./lib/watch.mjs"
+import { materializeAvatarImages } from "./lib/avatar-images.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
 // the page's folder, where live.js goes; a test points this elsewhere so it
@@ -87,99 +88,6 @@ export function peek(now = Date.now()) {
 // them, no prompt, reply or command is written
 let options = { text: false }
 
-// Image-backed avatars are read only from config-declared directories, never
-// from Bot state. avatarImageRoots (options) allow-lists directories: empty or
-// absent disables imgPath entirely; realpath containment blocks symlink
-// escapes. Inline data URLs in the map are validated (MIME + size) and capped.
-// A failed read leaves the ordinary colour/shape entry. The host reads the PNG
-// bytes; the page only receives a data URL.
-const AVATAR_IMG_MIN_BYTES = 24
-const AVATAR_IMG_MAX_BYTES = 120 * 1024
-const AVATAR_IMG_MAX_INLINE_CHARS = 160 * 1024
-const AVATAR_IMG_MAX_ENTRIES = 16
-const AVATAR_IMG_CACHE_MAX = 32
-const PNG_MAGIC_HEX = "89504e470d0a1a0a"
-const AVATAR_INLINE_MIME = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/
-const avatarImageCache = new Map() // realpath -> { mtimeMs, size, img }
-
-function resolveContainedPath(roots, imgPath) {
-  if (!Array.isArray(roots) || roots.length === 0 || typeof imgPath !== "string" || !isAbsolute(imgPath)) return null
-  for (const rootRaw of roots) {
-    if (typeof rootRaw !== "string" || !isAbsolute(rootRaw)) continue
-    let root
-    let target
-    try {
-      root = realpathSync(rootRaw)
-      target = realpathSync(imgPath)
-    } catch { continue }
-    const rel = relative(root, target)
-    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) continue
-    return target
-  }
-  return null
-}
-
-function readAvatarImageBytes(file) {
-  let info
-  try { info = statSync(file) } catch { return null }
-  if (!info.isFile() || info.size < AVATAR_IMG_MIN_BYTES || info.size > AVATAR_IMG_MAX_BYTES) return null
-  let bytes
-  try { bytes = readFileSync(file) } catch { return null }
-  if (bytes.length < AVATAR_IMG_MIN_BYTES || bytes.length > AVATAR_IMG_MAX_BYTES) return null
-  let after
-  try { after = statSync(file) } catch { after = null }
-  if (after && (after.size !== bytes.length || after.mtimeMs !== info.mtimeMs)) return null // rewritten mid-read; retry next run
-  if (bytes.subarray(0, 8).toString("hex") !== PNG_MAGIC_HEX) return null
-  return { bytes, info: after ?? info }
-}
-
-function inlineAvatarImg(value) {
-  if (typeof value !== "string" || value.length === 0 || value.length > AVATAR_IMG_MAX_INLINE_CHARS) return null
-  return AVATAR_INLINE_MIME.test(value) ? value : null
-}
-
-export function materializeAvatarImages(map, roots) {
-  const out = {}
-  let images = 0
-  for (const [title, entry] of Object.entries(map)) {
-    const base = entry && typeof entry === "object" ? entry : {}
-    let img = inlineAvatarImg(base.img)
-    if (!img) {
-      const file = resolveContainedPath(roots, typeof base.imgPath === "string" ? base.imgPath : "")
-      if (file) {
-        let info
-        try { info = statSync(file) } catch { info = null }
-        const cached = info ? avatarImageCache.get(file) : undefined
-        if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
-          img = cached.img
-        } else {
-          const read = readAvatarImageBytes(file)
-          if (read) {
-            img = "data:image/png;base64," + read.bytes.toString("base64")
-            avatarImageCache.set(file, { mtimeMs: read.info.mtimeMs, size: read.info.size, img })
-            if (avatarImageCache.size > AVATAR_IMG_CACHE_MAX) {
-              avatarImageCache.delete(avatarImageCache.keys().next().value)
-            }
-          }
-        }
-      }
-    }
-    if (img) {
-      if (images >= AVATAR_IMG_MAX_ENTRIES) {
-        out[title] = { ...base, img: undefined }
-        continue
-      }
-      images++
-      out[title] = { ...base, img }
-    } else if ("img" in base) {
-      out[title] = { ...base, img: undefined } // invalid or oversized inline image: strip, keep colour/shape
-    } else {
-      out[title] = base
-    }
-  }
-  return out
-}
-
 function track(opts) {
   const o = { text: opts?.text !== false, remote: opts?.remote === true }
   if (tracker && tracker.options.text === o.text && tracker.options.remote === o.remote) return tracker
@@ -235,7 +143,7 @@ export function snapshot(now = Date.now()) {
     }
   }
   const avatar = options.avatarEnabled === true && options.avatarMap && typeof options.avatarMap === "object" && !Array.isArray(options.avatarMap)
-    ? { enabled: true, map: materializeAvatarImages(options.avatarMap, options.avatarImageRoots) } : null
+    ? { enabled: true, map: materializeAvatarImages(options.avatarMap, options.avatarImageRoots, PAGE) } : null
   return { v: 2, written: now, text, dropped: tracked ? tracked.dropped : 0, sessions, avatar }
 }
 
