@@ -3252,7 +3252,13 @@ function usageFromStatistics(raw, benefitRaw, { batches, grants, benefitIds, now
   const benefit = benefitRaw ? benefitWindow(benefitRaw, benefitIds) : undefined
   if (benefit) windows.push(benefit)
 
-  if (windows.length > 0) return { plan: plan || undefined, signIn: "kept", windows }
+  // The usage hook reads statistics/plugin fresh each time, signed with the
+  // credential requests use, so an answer with windows is that credential
+  // working now: "renewed" takes off a lapse magpie marked before (a
+  // request's 401, a renewal that failed), as agy-cli (plugins#2309) and
+  // agy-tui (0.1.96) do. "kept" left the account signed out in magpie while
+  // its credits read fine. A failed read says no sign-in at all, as before.
+  if (windows.length > 0) return { plan: plan || undefined, signIn: "renewed", windows }
   return { plan: plan || undefined, windows, error: pkg.is_token_package === true ? "该账号无 token 额度" : "该账号无积分额度" }
 }
 

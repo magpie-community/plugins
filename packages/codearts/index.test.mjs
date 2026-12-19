@@ -489,6 +489,32 @@ test("usage names an account by the phone its credential carries", async () => {
   assert.equal(usage.windows.length > 0, true, "the phone must not replace the windows")
 })
 
+// A clean read is the credential requests use working now, so it says
+// "renewed" and takes off a lapse magpie marked before (a request's 401, a
+// renewal that failed), as agy-cli (plugins#2309) and agy-tui (0.1.96) do.
+// It said "kept", which leaves magpie's mark as it is: the account stayed
+// signed out while its credits read fine. A failed read still says nothing
+// of the sign-in.
+test("a clean usage read says renewed, so magpie's signed-out mark goes; a failed one doesn't", async () => {
+  const cred = await makeCred()
+  let answer = () => new Response(JSON.stringify({ metrics: [
+    { name: "usageTotalPackageCredit", package_credit_amount: 500, package_credit_remain: 400 },
+  ] }), { status: 200 })
+  const fetcher = async (url) => {
+    if (String(url).endsWith("/snap-manager/v1/statistics/plugin")) return answer()
+    return new Response("", { status: 404 })
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, ledgerPath: path.join(ledgerDir, "usage-renewed.json") })
+  const read = await plugin.auth.usage(async () => makeAuth(cred))
+  assert.equal(read.error, undefined)
+  assert.equal(read.windows.length > 0, true)
+  assert.equal(read.signIn, "renewed")
+  answer = () => new Response("Service Unavailable", { status: 503 })
+  const failed = await plugin.auth.usage(async () => makeAuth(cred))
+  assert.match(failed.error, /503/)
+  assert.notEqual(failed.signIn, "renewed")
+})
+
 test("a renewal keeps the account's name and its uid, with the phone in the credential", async () => {
   const saved = []
   const client = { auth: { set: async ({ body }) => { saved.push(body) } } }
@@ -607,7 +633,7 @@ test("usageFromStatistics maps credit metrics to windows with real numbers", () 
     ],
   })
   assert.equal(usage.plan, "企业版")
-  assert.equal(usage.signIn, "kept")
+  assert.equal(usage.signIn, "renewed")
   // The buckets are listed first, then the package total, all with display
   // numbers; only the total may pause the account, the buckets are aside.
   assert.deepEqual(usage.windows, [
@@ -5592,7 +5618,7 @@ const intlStatistics = {
 test("usageFromStatistics: a token package is a token window, used of package_token_amount, to end_date", () => {
   const u = x.usageFromStatistics(intlStatistics, undefined, { station: x.STATIONS.international, batches: [] })
   assert.equal(u.plan, "Free")
-  assert.equal(u.signIn, "kept")
+  assert.equal(u.signIn, "renewed")
   assert.equal(u.error, undefined)
   assert.equal(u.windows.length, 1)
   const [w] = u.windows
