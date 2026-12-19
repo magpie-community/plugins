@@ -743,15 +743,21 @@ function refusalWords(text) {
   return { code, message };
 }
 
-/** signInHolds is true when a host's wallets route takes the token, false when every answer refused it, null when unknown. */
-async function signInHolds(accessToken, hosts) {
+/**
+ * signInHolds is true when a credits route takes the token, false when every
+ * one refused it, null when unknown. Refused is a 401/403 or code 410000,
+ * which these routes answer with HTTP 200 (a 200 + 410000 was unknown
+ * before, the same gap as the usage row's). Routes are walletRoutes', or
+ * bare hosts read the old way.
+ */
+async function signInHolds(accessToken, routes) {
   let refused = 0;
-  const uniqueHosts = dedupe(hosts);
-  for (const host of uniqueHosts) {
+  const all = asRoutes(routes);
+  for (const route of all) {
     try {
-      const res = await fetch(host + WALLETS_PATH, {
+      const res = await fetch(route.host + WALLETS_PATH, {
         method: "GET",
-        headers: bizHeaders(accessToken),
+        headers: route.headers(accessToken),
         redirect: "error",
         signal: AbortSignal.timeout(10_000),
       });
@@ -766,9 +772,10 @@ async function signInHolds(accessToken, hosts) {
       }
       const payload = await res.json().catch(() => null);
       if (payload && payload.code === 0) return true;
+      if (payload && payload.code === SIGNED_OUT_CODE) refused++;
     } catch {}
   }
-  return refused === uniqueHosts.length ? false : null;
+  return refused === all.length ? false : null;
 }
 
 /**
@@ -777,8 +784,8 @@ async function signInHolds(accessToken, hosts) {
  * sizes and counts, no content) for the next report, and the sign-in kept;
  * or null.
  */
-async function keptRefusal(status, text, accessToken, hosts, sentBody) {
-  if ((await signInHolds(accessToken, hosts)) !== true) return null;
+async function keptRefusal(status, text, accessToken, routes, sentBody) {
+  if ((await signInHolds(accessToken, routes)) !== true) return null;
   const { code, message: words } = refusalWords(text);
   const message = `AutoClaw: the chat gateway answered ${status} ${words ? `"${words}"` : "with no message"}, while the credits route takes the same sign-in, so the account is not signed out.${sentBody ? ` ${shapeSaid(requestShape(sentBody))}` : ""}`;
   return new Response(JSON.stringify({ error: { message, type: status === 401 ? "authentication_error" : "permission_error", code } }), {
@@ -1459,34 +1466,141 @@ function balanceObserve(key, total) {
   return { peak, used, daySpent, dayGained };
 }
 
-/** 积分余额：依次问各 host，第一份 code 0 的 data；都拿不到返回 null。refused
- * 收下每个 host 的 401/403（非封禁）状态，让「无数据」能说清是登录被拒。 */
-async function fetchWallets(accessToken, hosts, refused) {
-  for (const host of dedupe(hosts)) {
-    let payload;
-    try {
-      const res = await fetch(host + WALLETS_PATH, {
-        method: "GET",
-        headers: bizHeaders(accessToken),
-        redirect: "error",
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (!res.ok) {
-        // a banned account is so on every host: say it instead of "no data"
-        const banned = (res.status === 401 || res.status === 403) ? bannedText(await res.text().catch(() => "")) : "";
-        if (banned) throw Object.assign(new Error(`AutoClaw: ${banned}`), { banned: true });
-        if (res.status === 401 || res.status === 403) refused?.push({ host, status: res.status });
-        continue;
-      }
-      payload = await res.json();
-    } catch (e) {
-      if (e?.banned) throw e;
-      continue;
-    }
-    if (!payload || payload.code !== 0 || !payload.data) continue;
-    return payload.data;
+// 积分余额读法照官方客户端（AutoClaw 2.9.0 国内版、2.8.3 海外版的 EV 类）：
+// 先 GET /agent-assetmgr/api/v2/wallets?biz_app_id=autoclaw，data 里没有
+// wallets 列表就退回 GET /agent-assetmgr/api/v1/wallet-instances?wallet_type=all
+// &wallet_scope=all。两条都走 identity_gateway，也就是该版本的 httpOrigin：国内
+// 是加速域名 autoglm-acceleration-api.zhipuai.cn（对话本来就走这里），海外 2.8.3
+// 是 autoglm-api.z.ai。
+//
+// 登录被拒在这些路由上**不是 401**：无效、过期或被顶掉的 token 一律是 HTTP 200
+// {"code":410000,"msg":"用户未登录，请重新登录"}（2026-12-19 用假 token 实测四个
+// host 都是如此）。以前只认 401/403，410000 落进「无数据（token 可能不属于该
+// host）」（煮酒 12-19：「3个账号有2个都是这样的报错」）。
+const WALLETS_V1_PATH = "/agent-assetmgr/api/v1/wallet-instances?wallet_type=all&wallet_scope=all";
+const ZAI_HOST = "https://autoglm-api.z.ai";
+const SIGNED_OUT_CODE = 410000;
+
+/**
+ * walletRoutes 是读积分要问的地方，按顺序：本区先问官方客户端的
+ * identity_gateway（2.6 请求头），再问插件一直在用的那个 host（旧请求头）；
+ * 另一个区排最后，它的拒绝只是跨区噪音（home: false）。
+ */
+function walletRoutes(providerId) {
+  const cn = providerId === "autoclaw-cn";
+  const official = (host) => ({ host, home: true, headers: (t) => checkinHeaders(t, cn) });
+  const legacy = (host, home) => ({ host, home, headers: (t) => bizHeaders(t) });
+  return cn
+    ? [official(MANAGED_HOST), legacy(CN_HOST, true), legacy(GLOBAL_HOST, false)]
+    : [legacy(GLOBAL_HOST, true), official(ZAI_HOST), legacy(CN_HOST, false)];
+}
+
+/** asRoutes takes routes, or bare hosts (read the old way, every one home). */
+function asRoutes(routes) {
+  const out = [];
+  const seen = new Set();
+  for (const r of routes ?? []) {
+    const route = typeof r === "string" ? { host: r, home: true, headers: (t) => bizHeaders(t) } : r;
+    if (!route?.host || seen.has(route.host)) continue;
+    seen.add(route.host);
+    out.push(route);
   }
-  return null;
+  return out;
+}
+
+const numeric = (v) => v != null && v !== "" && Number.isFinite(Number(v));
+
+/**
+ * walletRead is one GET of a credits route: {data} when it answered code 0,
+ * else what it said: {refused} (401/403 or code 410000), {gone} (404), or
+ * {status, code, said, why}. A ban is thrown: it is the account's on every
+ * host.
+ */
+async function walletRead(route, path, accessToken) {
+  let res;
+  try {
+    res = await fetch(route.host + path, {
+      method: "GET",
+      headers: route.headers(accessToken),
+      redirect: "error",
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch (e) {
+    const timeout = e?.name === "TimeoutError" || e?.name === "AbortError";
+    return { why: timeout ? "20 秒没有回复" : `连不上（${e?.cause?.code ?? e?.cause?.message ?? e?.message ?? e}）` };
+  }
+  const read = await replyText(res);
+  const status = res.status;
+  let payload = null;
+  if (read.text !== undefined) {
+    try { payload = JSON.parse(read.text); } catch {}
+  }
+  const said = replySaid(read, accessToken);
+  if (status === 401 || status === 403) {
+    const banned = payload ? bannedSaid(payload) : "";
+    if (banned) throw Object.assign(new Error(`AutoClaw: ${banned}`), { banned: true });
+  }
+  const code = payload && typeof payload === "object" ? payload.code : undefined;
+  if (status === 401 || status === 403 || code === SIGNED_OUT_CODE) return { refused: true, status, code, said };
+  if (status === 404) return { gone: true, status, said };
+  if (!res.ok) return { status, said };
+  if (!payload || typeof payload !== "object") return { status, said: said ? `不是 JSON：${said}` : "回复是空的" };
+  if (code !== 0) return { status, code, said };
+  if (!payload.data || typeof payload.data !== "object") return { status, code, said: "code 0 但没有 data" };
+  return { data: payload.data };
+}
+
+/**
+ * fetchWallets reads the credits as the official client does, route by
+ * route: v2 wallets, then the v1 wallet instances when v2 has no total,
+ * never a total that isn't there (the official client reads a missing one
+ * as 0; that would say a pool is spent). It is {data} with a
+ * numeric total_balance, or {data: null, tries} with each route's answer for
+ * the message.
+ */
+async function fetchWallets(accessToken, routes) {
+  const tries = [];
+  for (const route of asRoutes(routes)) {
+    const v2 = await walletRead(route, WALLETS_PATH, accessToken);
+    if (v2.data && numeric(v2.data.total_balance)) return { data: v2.data, tries };
+    // a refused token or a host that didn't answer: v1 is the same gateway
+    if (v2.refused || v2.why) { tries.push({ route, ...v2 }); continue; }
+    const v1 = await walletRead(route, WALLETS_V1_PATH, accessToken);
+    if (v1.data && numeric(v1.data.total_balance)) {
+      return { data: { total_balance: v1.data.total_balance, wallets: Array.isArray(v2.data?.wallets) ? v2.data.wallets : [] }, tries };
+    }
+    // v2 answered without a total and v1 had none either
+    if (v2.data) tries.push({ route, status: 200, code: 0, said: "回复里没有积分余额（total_balance）" });
+    else tries.push({ route, ...v2, v1 });
+  }
+  return { data: null, tries };
+}
+
+/** walletTrySaid is one route's failed read, in words for the usage row. */
+function walletTrySaid(t) {
+  const host = new URL(t.route.host).host;
+  if (t.why) return `${host} ${t.why}`;
+  const words = t.said ? `：${t.said}` : "";
+  if (t.gone) return `${host} HTTP 404（没有这条路由）${words}`;
+  if (t.code !== undefined && t.code !== null && t.status === 200) return `${host} code ${t.code}${words}`;
+  return `${host} HTTP ${t.status}${words}`;
+}
+
+/** walletsError is the usage row's error when no route gave the credits. */
+function walletsError(tries) {
+  const home = tries.filter((t) => t.route.home);
+  const refused = home.find((t) => t.refused);
+  if (refused) {
+    // 本区网关说这个 token 没登录：说成登录被拒、请重新登录。另一个区的拒绝
+    // 是跨区噪音，不算（#2706）。
+    const what = refused.code === SIGNED_OUT_CODE
+      ? `${SIGNED_OUT_CODE}${refused.said ? `「${refused.said}」` : ""}`
+      : `HTTP ${refused.status}`;
+    return `积分接口拒绝了当前登录（${what}），请重新登录该账号`;
+  }
+  const said = (home.length ? home : tries).map(walletTrySaid).join("；");
+  const text = `积分读不到（${said || "没有可问的 host"}），不是余额为 0；会自动再读，一直如此请把这行报给插件`;
+  return text.length > 600 ? text.slice(0, 600) + "…" : text;
 }
 
 // ---------------------------------------------------------------------------
@@ -2625,6 +2739,8 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
         if (auth?.type !== "oauth" || !auth.access) return {};
         const accessToken = bareToken(auth.access);
         const hosts = providerId === "autoclaw-cn" ? [CN_HOST, GLOBAL_HOST] : [GLOBAL_HOST, CN_HOST];
+        // 登录还在不在，问的是积分路由，问法同 usage（官方客户端的 host 在先）
+        const credits = walletRoutes(providerId);
         // 按模型记账的键：**只**用 signinAccountKey（uid，没 uid 按 refresh 哈希），
         // 与余额账本同一把。不用 magpie.account()：它读的是宿主的 AsyncLocalStorage
         // 作用域，而 loader.fetch 是在作用域之外被调用的（宿主缓存了 loader 的结果），
@@ -2683,7 +2799,7 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
               const fingerprint = fingerprint2 ?? fingerprint1;
               if (fingerprint && (res2.status === 401 || res2.status === 403)) {
                 try { res2.body?.cancel?.(); } catch {}
-                const holds = await signInHolds(accessToken, hosts);
+                const holds = await signInHolds(accessToken, credits);
                 if (holds === true) {
                   return new Response(JSON.stringify({ error: {
                     message: "AutoClaw: forbidden — 上游拒绝了当前客户端指纹，登录仍然有效",
@@ -2710,8 +2826,8 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
               if (res2.status === 401 || res2.status === 403) {
                 const said2 = await res2.text().catch(() => "");
                 const kept = refusalWords(said1).message
-                  ? await keptRefusal(res1.status, said1, accessToken, hosts, nextBody)
-                  : await keptRefusal(res2.status, said2, accessToken, hosts, nextBody);
+                  ? await keptRefusal(res1.status, said1, accessToken, credits, nextBody)
+                  : await keptRefusal(res2.status, said2, accessToken, credits, nextBody);
                 if (kept) return kept;
                 return new Response(JSON.stringify({ error: { message: "AutoClaw 登录已失效（两个 host 均拒绝该 token）", type: "invalid_request_error" } }), {
                   status: 401,
@@ -2739,7 +2855,7 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
             }
             const spent = await refusedNotSignIn(res, { accountKey, model, providerId });
             if (spent) return spent;
-            const kept = await keptRefusal(res.status, await res.text().catch(() => ""), accessToken, hosts, sentBody);
+            const kept = await keptRefusal(res.status, await res.text().catch(() => ""), accessToken, credits, sentBody);
             if (kept) return kept;
             return new Response(JSON.stringify({ error: { message: "AutoClaw 登录已失效", type: "invalid_request_error" } }), {
               status: 401,
@@ -2756,9 +2872,8 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
         const token = bareToken(auth.access);
         const cfg = signinConfig(options);
         try {
-          const refused = [];
-          const [data, signin] = await Promise.all([
-            fetchWallets(token, hosts, refused),
+          const [{ data, tries }, signin] = await Promise.all([
+            fetchWallets(token, walletRoutes(providerId)),
             signinStatus(token, hosts[0]).then((s) => s ?? signinStatus(token, hosts[1] ?? hosts[0])),
           ]);
           // 旧链路自动补签（默认关，需 signinOnUsage=true）：查额度且未签才触发。
@@ -2779,21 +2894,13 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
               signinFinal = { ...(signinFinal ?? {}), status: "pending", reward: optNumber(card.daily?.amount) ?? signinFinal?.reward };
             }
           }
-          if (!data) {
-            // 本区网关的积分接口拒绝了这个 token：说成登录被拒、请重新登录，
-            // 而不是含糊的「无数据」（煮酒 12-18：「积分无数据」，同一账号签到
-            // 报过「续期后仍被拒」）。另一个区的 401 是跨区噪音，不算（#2706）。
-            const home = refused.find((r) => r.host === hosts[0]);
-            if (home) return { error: `积分接口拒绝了当前登录（HTTP ${home.status}），请重新登录该账号`, windows: [] };
-            return { error: "积分接口无数据（token 可能不属于该 host）", windows: [] };
-          }
-          // total_balance 为 null/空串/非数时按「未知」处理，不记账：Number(null)===0
-          // 会把账号记成整池花光（used 100%），路由也会把它当成已耗尽。
-          const raw = data.total_balance;
-          if (raw == null || raw === "" || !Number.isFinite(Number(raw))) {
-            return { error: "积分响应异常", windows: [] };
-          }
-          const total = Number(raw);
+          // 读不到就说哪里、怎么读不到：本区网关拒绝了这个 token（401/403 或
+          // 200 + 410000）说成登录被拒、请重新登录；其余说出每个本区 host 的
+          // 状态和原话，不再是含糊的「无数据（token 可能不属于该 host）」
+          // （煮酒 12-18、12-19）。total_balance 为 null/空串/非数的回复不算读到：
+          // Number(null)===0 会把账号记成整池花光，路由也会当它已耗尽。
+          if (!data) return { error: walletsError(tries), windows: [] };
+          const total = Number(data.total_balance);
 
           const rows = Array.isArray(data.wallets) ? data.wallets : [];
           const named = rows
@@ -3578,7 +3685,7 @@ export const AutoclawCnAuthPlugin = makeAutoclawPlugin({
 export const _internal = {
   settleMs: SETTLE_MS, unsavedRenewals,
   quotaRefusal, accountRefusal, fingerprintRefusal, bannedSaid,
-  signInHolds, refusalWords,
+  signInHolds, refusalWords, walletRoutes, fetchWallets, walletsError,
   makePluginForTest: makeAutoclawPlugin,
   catalogModels, catalogEntry, catalogHeaders, catalogUrl, gatedOut, autoclawModels,
   catalogQuotaFacts, catalogFactsOf, noticeResetSeconds, beijingClock,

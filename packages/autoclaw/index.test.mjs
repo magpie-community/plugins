@@ -1514,9 +1514,9 @@ test("overseas chat: a spent quota on the first host isn't asked of the second, 
     const dead = await loader.fetch("x", { method: "POST", body })
     expect(dead.status).toBe(401)
     expect(dead.headers.get("X-Magpie-Sign-In")).toBe("expired")
-    // both chat hosts, then the credits route, refusing it too (plugins#891)
+    // both chat hosts, then the credits routes (autoglm.ai, z.ai, CN), refusing it too (plugins#891)
     expect(urls.filter((u) => !u.includes("/wallets")).length).toBe(2)
-    expect(urls.filter((u) => u.includes("/wallets")).length).toBe(2)
+    expect(urls.filter((u) => u.includes("/wallets")).length).toBe(3)
   } finally {
     globalThis.fetch = realFetch
   }
@@ -1539,8 +1539,8 @@ test("overseas chat: only an exact uncoded forbidden enters the fingerprint path
       const expired = await loader.fetch("x", { method: "POST", body })
       expect(expired.status).toBe(401)
       expect(expired.headers.get("X-Magpie-Sign-In")).toBe("expired")
-      // both chat hosts, then the credits route on both, refused alike (plugins#891)
-      expect(calls).toBe(4)
+      // both chat hosts, then the three credits routes, refused alike (plugins#891)
+      expect(calls).toBe(5)
     }
   } finally {
     globalThis.fetch = realFetch
@@ -1592,7 +1592,7 @@ test("overseas chat: bare forbidden expires when wallets refuses the token", asy
     const expired = await loader.fetch("x", { method: "POST", body })
     expect(expired.status).toBe(401)
     expect(expired.headers.get("X-Magpie-Sign-In")).toBe("expired")
-    expect(calls).toBe(4)
+    expect(calls).toBe(5)
   } finally {
     globalThis.fetch = realFetch
   }
@@ -1614,7 +1614,7 @@ test("overseas chat: bare forbidden stays unknown when wallets cannot check the 
     expect(unknown.status).toBe(403)
     expect(unknown.headers.get("X-Magpie-Sign-In")).toBeNull()
     expect(await unknown.json()).toEqual({ message: "forbidden" })
-    expect(calls).toBe(4)
+    expect(calls).toBe(5)
   } finally {
     globalThis.fetch = realFetch
   }
@@ -1685,9 +1685,9 @@ test("overseas chat: a banned account is a 403 with the vendor's words, the sign
     const dead = await loader.fetch("x", { method: "POST", body })
     expect(dead.status).toBe(401)
     expect(dead.headers.get("X-Magpie-Sign-In")).toBe("expired")
-    // both chat hosts, then the credits route, refusing it too (plugins#891)
+    // both chat hosts, then the credits routes (autoglm.ai, z.ai, CN), refusing it too (plugins#891)
     expect(urls.filter((u) => !u.includes("/wallets")).length).toBe(2)
-    expect(urls.filter((u) => u.includes("/wallets")).length).toBe(2)
+    expect(urls.filter((u) => u.includes("/wallets")).length).toBe(3)
   } finally {
     globalThis.fetch = realFetch
   }
@@ -2487,7 +2487,8 @@ test("usage: an unreadable total_balance is unknown, not a drained pool", async 
     const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } })
     const auth = { type: "oauth", access: "a1", refresh: "r1", uid: "null-1" }
     const bad = await hooks.auth.usage(async () => auth)
-    expect(bad.error).toBe("积分响应异常")
+    expect(bad.error).toContain("没有积分余额（total_balance）")
+    expect(bad.error).toContain("不是余额为 0")
     expect(bad.windows).toEqual([])
     // the ledger never saw the null: the next good read is a fresh sight
     balance = 990
@@ -4903,29 +4904,156 @@ test("0.2.42: with the task routes gone and the card hidden, the day is inactive
 
 // 煮酒 12-18（#2706 同一批）：「autoclaw插件失效，积分无数据」。本区网关的积分接口
 // 拒绝 token 时，卡片要说是登录被拒、请重新登录；另一个区的 401（{"error":"Invalid
-// token"}）不算，仍是原来的「无数据」。
+// token"}）不算。
 test("0.2.43: usage says the home gateway refused the sign-in instead of no data, and ignores the other region's 401", async () => {
   const realFetch = globalThis.fetch
   const dir = mkdtempSync(join(tmpdir(), "autoclaw-usage-refused-"))
   _internal.setUsageStatePath(join(dir, ".usage-state.json"))
   try {
     for (const [homeWallets, want] of [
-      [() => new Response('{"code":410000,"msg":"用户未登录，请重新登录"}', { status: 401 }), "积分接口拒绝了当前登录（HTTP 401），请重新登录该账号"],
-      [() => ROUTE_GONE(), "积分接口无数据（token 可能不属于该 host）"],
+      [() => new Response('{"code":401,"message":"token invalid"}', { status: 401 }), "积分接口拒绝了当前登录（HTTP 401），请重新登录该账号"],
+      [() => ROUTE_GONE(), "HTTP 404（没有这条路由）"],
     ]) {
       globalThis.fetch = async (input) => {
         const url = new URL(String(input))
         if (url.pathname.endsWith("/autoclaw-task-list")) return ROUTE_GONE()
-        if (url.pathname.endsWith("/wallets")) return url.host === "autoglm-api.zhipuai.cn" ? homeWallets() : CROSS_REGION_401()
+        if (url.pathname.startsWith("/agent-assetmgr/api/")) return url.host.endsWith("zhipuai.cn") ? homeWallets() : CROSS_REGION_401()
         return Response.json({ code: 0, data: null })
       }
       const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } })
       const u = await hooks.auth.usage(async () => ({ type: "oauth", access: "a-refused", refresh: "r-refused" }))
-      expect(u.error).toBe(want)
+      expect(u.error).toContain(want)
+      expect(u.windows).toEqual([])
     }
   } finally {
     globalThis.fetch = realFetch
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// 煮酒 12-19（0.2.44 刚发）：「暂时无法获取额度：积分接口无数据（token 可能不属于该
+// host）。3个账号有2个都是这样的报错」。积分路由对被拒的 token 回的是 HTTP 200 +
+// 410000，不是 401：这是 2026-12-19 用假 token 实测各 host 的原始回复（四个 host、
+// v2 wallets 与 v1 wallet-instances、旧请求头与 2.6 请求头都一样，正文末尾带换行）。
+// 只认 401/403 的旧代码把它说成「无数据」。
+const SIGNED_OUT_CN = () => new Response('{"code":410000,"msg":"用户未登录，请重新登录","time":1797636060874,"trace":"e7016fbf-a3d0-4c3f-acce-a2867b1f0539"}\n', { status: 200, headers: { "Content-Type": "application/json" } })
+const SIGNED_OUT_GLOBAL = () => new Response('{"code":410000,"msg":"Please log in to continue.","time":1797636198410,"trace":"545b296d81ba9965a44097b2d675ec30"}\n', { status: 200, headers: { "Content-Type": "application/json" } })
+// 官方客户端 2.9.0 的 readWallets 读的字段：wallets[]（display、priority、balance）和 total_balance
+const WALLETS_LIVE = () => Response.json({ code: 0, msg: "ok", data: { total_balance: 5300, wallets: [
+  { wallet_type: "earned", public_wallet_type: "reward", display_name: "赠送积分", display: true, priority: 1, balance: 5000 },
+  { wallet_type: "paid", public_wallet_type: "paid", display_name: "购买积分", display: true, priority: 2, balance: 300 },
+] } })
+
+function walletsUpstream(answer) {
+  const realFetch = globalThis.fetch
+  const sent = []
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input))
+    if (url.pathname.startsWith("/agent-assetmgr/api/v2/wallets") || url.pathname === "/agent-assetmgr/api/v1/wallet-instances") {
+      sent.push({ host: url.host, path: url.pathname, headers: new Headers(init?.headers) })
+      return answer(url)
+    }
+    if (url.pathname.endsWith("/autoclaw-task-list")) return ROUTE_GONE()
+    return Response.json({ code: 0, data: null })
+  }
+  return { sent, restore: () => { globalThis.fetch = realFetch } }
+}
+
+async function usageWith(Plugin, answer, who) {
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-usage-410000-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  const up = walletsUpstream(answer)
+  try {
+    const hooks = await Plugin({ client: { auth: { set: async () => {} } } }, {})
+    const u = await hooks.auth.usage(async () => ({ type: "oauth", access: `at-${who}`, refresh: `rt-${who}`, uid: who }))
+    return { u, sent: up.sent }
+  } finally {
+    up.restore()
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test("0.2.45: a home gateway's HTTP 200 + 410000 is the sign-in refused, said so, never \"no data\" or 0 credits (煮酒)", async () => {
+  for (const [Plugin, signedOut, words] of [
+    [AutoclawCnAuthPlugin, SIGNED_OUT_CN, "用户未登录，请重新登录"],
+    [AutoclawAuthPlugin, SIGNED_OUT_GLOBAL, "Please log in to continue."],
+  ]) {
+    const { u } = await usageWith(Plugin, () => signedOut(), "signed-out")
+    expect(u.error).toBe(`积分接口拒绝了当前登录（410000「${words}」），请重新登录该账号`)
+    expect(u.windows).toEqual([])
+    expect(u.balance).toBeUndefined()
+  }
+  // the other region's 410000 is noise: the home host's own answer is said
+  const { u } = await usageWith(AutoclawCnAuthPlugin, (url) => url.host === "autoglm-api.autoglm.ai" ? SIGNED_OUT_GLOBAL() : new Response("upstream connect error", { status: 503 }), "cross-region")
+  expect(u.error).not.toContain("重新登录")
+  expect(u.error).toContain("autoglm-acceleration-api.zhipuai.cn HTTP 503：upstream connect error")
+  expect(u.error).toContain("autoglm-api.zhipuai.cn HTTP 503")
+  expect(u.error).toContain("不是余额为 0")
+})
+
+// The official CN client (2.9.0) reads its credits from its identity_gateway,
+// the acceleration host its chat already goes to, with the 2.6 headers. A
+// token that host takes shows its credits even when autoglm-api.zhipuai.cn
+// answers 410000 for it.
+test("0.2.45: CN credits are read where the official client reads them, the acceleration host first", async () => {
+  const { u, sent } = await usageWith(AutoclawCnAuthPlugin, (url) => url.host === "autoglm-acceleration-api.zhipuai.cn" ? WALLETS_LIVE() : SIGNED_OUT_CN(), "managed")
+  expect(u.error).toBeUndefined()
+  expect(u.windows.find((w) => w.name === "积分余额")?.balance).toBe(5300)
+  expect(sent[0].host).toBe("autoglm-acceleration-api.zhipuai.cn")
+  expect(sent[0].path).toBe("/agent-assetmgr/api/v2/wallets")
+  expect(sent[0].headers.get("Authorization")).toBe("Bearer at-managed")
+  expect(sent[0].headers.get("X-Version")).toBe(_internal.checkinHeaders("t", true)["X-Version"])
+  expect(sent.length).toBe(1)
+})
+
+// The official reader falls back to v1 wallet-instances when v2 gives no
+// wallets; magpie does when v2 gives no total, and takes v1's total_balance,
+// never a sum it makes up or a 0.
+test("0.2.45: no total on v2 wallets falls back to v1 wallet-instances, as the official client does", async () => {
+  let v1 = () => Response.json({ code: 0, msg: "ok", data: { total_balance: 812, wallet_instances: [
+    { wallet_id: "wlt_a", wallet_scope: "WALLET_SCOPE_CAMPAIGN", status: "active", display: true, balance: 812 },
+  ] } })
+  const answer = (url) => url.pathname.endsWith("/wallet-instances") ? v1() : Response.json({ code: 0, msg: "ok", data: { total_balance: null } })
+  let { u, sent } = await usageWith(AutoclawCnAuthPlugin, answer, "legacy")
+  expect(u.error).toBeUndefined()
+  expect(u.windows.find((w) => w.name === "积分余额")?.balance).toBe(812)
+  expect(sent.map((r) => r.path)).toEqual(["/agent-assetmgr/api/v2/wallets", "/agent-assetmgr/api/v1/wallet-instances"])
+  // v1 without a total either: unknown, not 0
+  v1 = () => Response.json({ code: 0, msg: "ok", data: { wallet_instances: [] } })
+  ;({ u } = await usageWith(AutoclawCnAuthPlugin, answer, "legacy-none"))
+  expect(u.windows).toEqual([])
+  expect(u.error).toContain("没有积分余额")
+  expect(u.error).toContain("不是余额为 0")
+})
+
+test("0.2.45: a credits read that can't reach the home host says which host and why", async () => {
+  const { u } = await usageWith(AutoclawAuthPlugin, (url) => {
+    if (url.host === "autoglm-api.autoglm.ai") throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } })
+    if (url.host === "autoglm-api.z.ai") return ROUTE_GONE()
+    return CROSS_REGION_401()
+  }, "unreachable")
+  expect(u.error).toContain("autoglm-api.autoglm.ai 连不上（ECONNRESET）")
+  expect(u.error).toContain("autoglm-api.z.ai HTTP 404（没有这条路由）：404 page not found")
+  // the other region's refusal is not the user's to act on
+  expect(u.error).not.toContain("Invalid token")
+  expect(u.error).not.toContain("重新登录")
+  expect(u.windows).toEqual([])
+})
+
+test("0.2.45: signInHolds reads an HTTP 200 + 410000 as refused, so a sign-in every route refuses is false", async () => {
+  const realFetch = globalThis.fetch
+  let answers = []
+  globalThis.fetch = async () => answers.shift()()
+  try {
+    const hosts = ["https://a.example", "https://b.example"]
+    answers = [SIGNED_OUT_CN, SIGNED_OUT_GLOBAL]
+    expect(await _internal.signInHolds("t", hosts)).toBe(false)
+    answers = [SIGNED_OUT_CN, () => new Response("<html>", { status: 502 })]
+    expect(await _internal.signInHolds("t", hosts)).toBe(null)
+    answers = [SIGNED_OUT_CN, () => new Response(WALLETS_OK)]
+    expect(await _internal.signInHolds("t", hosts)).toBe(true)
+  } finally {
+    globalThis.fetch = realFetch
   }
 })
 
