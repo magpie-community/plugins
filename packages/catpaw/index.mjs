@@ -33,13 +33,22 @@ function refreshAt(v) {
 }
 
 // creditWindow is the balance as magpie's window. The vendor gives what is
-// left, not what was spent or the plan's size, so `used` stays 0 (a
-// difference of balances would be made up). With the refresh time known it
-// is the window's reset, and Smart routing spends the account whose credits
-// refresh first (plugins#867); without it the window stays aside, as
+// left, not what was spent or the plan's size, so there is no percentage to
+// report: magpie's `balance` window means exactly "what is left of a wallet
+// with no total". `used: 0` used to stand in for "unknown", which magpie
+// drew as 100% remaining — wrong for a zero balance. With the refresh time
+// known it is the window's reset, and Smart routing spends the account whose
+// credits refresh first (plugins#867); without it the window stays aside, as
 // nothing about it can rank the account.
 function creditWindow(credit, nextRefreshTime) {
-  const w = { name: "可用积分", used: 0, display: `${credit} credit` }
+  const amount = Number(credit)
+  const w = {
+    name: "可用积分",
+    // a wallet with no total: magpie's `balance`, not a percent. Keeping
+    // `used` out matters — `used: 0` reads as "nothing spent", i.e. 100% left.
+    ...(Number.isFinite(amount) ? { balance: amount, unit: "credit" } : {}),
+    display: `${credit} credit`,
+  }
   const at = refreshAt(nextRefreshTime)
   return at ? { ...w, resetsAt: at.toISOString() } : { ...w, aside: true }
 }
