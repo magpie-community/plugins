@@ -81,6 +81,43 @@ Chromium 重启后，插件在下次查询未缓存的额度时将 Cookie 恢复
 
 Google has no API for promotional credits, so the balance is read from the Cloud Console page. The row opens a browser when it needs a balance, and only then. Balances are cached for five minutes.
 
+### External credits bridge
+
+If you keep your signed-in Console session in a browser or tool of your own, set `GCP_AI_CREDITS_BRIDGE_CMD` to a command that reads the credits table there. It is off when unset or blank. The plugin then launches no Chrome to read credits and receives no cookies; signing in to the plugin is unchanged, and an account signed in through `GCP_AI_BROWSER_CDP` keeps using that browser while the variable is set.
+
+The value is one executable's path, or a JSON array of the program and its arguments, such as `["node", "/path/to/bridge.mjs"]`. No shell is involved, so on Windows name the program that runs a script (`.cmd` and `.bat` files can't be started).
+
+The command gets one JSON object on stdin. Fields that aren't known are left out; `currency` comes with `billingAccount`.
+
+```json
+{ "account": "me@example.com", "consoleAccount": "me@example.com", "project": "my-project", "billingAccount": "AAAAAA-BBBBBB-CCCCCC", "currency": "USD" }
+```
+
+It prints one JSON object, and nothing else, on stdout (log to stderr):
+
+```json
+{ "ok": true, "billingAccount": "AAAAAA-BBBBBB-CCCCCC", "consoleAccount": "me@example.com", "source": "optional page URL",
+  "tables": [{ "headers": ["Credit name", "Status", "Remaining value", "Original value", "Credit ID", "End date"],
+               "rows": [["Trial", "Available", "$12.00", "$20.00", "credit-1", "January 2, 2030"]] }] }
+```
+
+- `tables` is the text of the tables on `/billing/<billing account>/credits/all?hl=en`, every page of them, under the Console's English column names.
+- `billingAccount` is required, and must be the requested one if there is one. When the request names a `consoleAccount`, the reply must name the same email: check it on the page you read, don't echo the request.
+- On failure print `{ "ok": false, "error": "…" }`. Add `"code": "CONSOLE_SIGN_IN_REQUIRED"` when the person has to sign in or pass 2-step verification (paused like an expired Console session), or `"code": "TRANSIENT"` to retry with the network-failure delay. The message is cached and shown on the card, so keep secrets out of it.
+- The command is stopped after 120 seconds.
+
+Only point the variable at a local program you trust: it runs with your user's rights and environment, and what it prints is reported as your balance.
+
+### 外部额度读取命令
+
+如果你把已登录的 Cloud Console 会话放在自己的浏览器或工具里，可以把 `GCP_AI_CREDITS_BRIDGE_CMD` 设为一个读取额度表的命令；不设置或留空即关闭。启用后，插件读取额度时不启动 Chrome，也不接触任何 Cookie；插件本身的登录流程不变，通过 `GCP_AI_BROWSER_CDP` 登录的账号在该变量保留时仍使用那个浏览器。
+
+值是一个可执行文件路径，或程序与参数组成的 JSON 数组，例如 `["node", "/path/to/bridge.mjs"]`。命令不经过 shell，Windows 上请写明运行脚本的程序（无法启动 `.cmd`、`.bat`）。
+
+插件从 stdin 传入一个 JSON 对象 `{ account, consoleAccount, project, billingAccount, currency }`（未知字段省略）。命令在 stdout 只输出一个 JSON 对象，日志写到 stderr，格式见上。`tables` 是额度页所有分页的表格文本，列名须为英文。`billingAccount` 必填且要与请求一致；请求带 `consoleAccount` 时，回复必须给出从页面上核实到的同一邮箱。失败时输出 `{ "ok": false, "error": "…" }`，需要重新登录或两步验证时加 `"code": "CONSOLE_SIGN_IN_REQUIRED"`，临时故障加 `"code": "TRANSIENT"`。错误信息会写入缓存并显示在卡片上，请勿包含机密。超时 120 秒。
+
+只把该变量指向你信任的本机程序：它以你的用户权限和环境变量运行，输出会直接作为余额显示。
+
 ## What it keeps where
 
 - **Vertex credentials** are written by gcloud. The plugin obtains access tokens from ADC or gcloud.
@@ -150,6 +187,7 @@ These go in the `gcp-ai` provider's `options` or the plugin's options (the provi
 | `GOOGLE_VERTEX_LOCATION` | `global` |
 | `VERTEX_BILLING_ACCOUNT` | Looked up from the project |
 | `GCP_AI_BROWSER_CDP` | Unset. New sign-ins use local Chrome. |
+| `GCP_AI_CREDITS_BRIDGE_CMD` | Unset. A trusted command that reads the credits table (see [External credits bridge](#external-credits-bridge)). |
 | `VERTEX_CHROME_PROFILE` | `~/.config/gcp-auto-profile` |
 | `VERTEX_CHROME_PROFILE_DIRECTORY` | None: Chrome's last-used profile; `profileDirectories` and `profileDirectory` win |
 | `VERTEX_CHROME_PATH` | Detected |

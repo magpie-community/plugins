@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -292,9 +293,83 @@ async function readPage(page, options) {
   throw new Error("Credits table exceeded 100 pages; refusing an incomplete balance")
 }
 
+// An opt-in command that reads the Console somewhere else (a browser the
+// person signs in and keeps outside this plugin), so no cookie reaches it. It
+// is run without a shell: a value starting with "[" is a JSON argv, anything
+// else is one executable's path, spaces and all.
+function bridgeCommand(value = process.env.GCP_AI_CREDITS_BRIDGE_CMD) {
+  const text = value?.trim()
+  if (!text) return undefined
+  if (!text.startsWith("[")) return [text]
+  let argv
+  try { argv = JSON.parse(text) } catch {}
+  if (!Array.isArray(argv) || !argv[0] || !argv.every((arg) => typeof arg === "string")) {
+    throw new Error('GCP_AI_CREDITS_BRIDGE_CMD must be an executable path or a JSON array of strings such as ["node", "/path/to/bridge.mjs"]')
+  }
+  return argv
+}
+
+// One JSON request on stdin, one JSON object on stdout. stderr is left out of
+// errors: they are cached and shown, and a bridge's logs may hold anything.
+function runBridge([file, ...args], request, timeout) {
+  return new Promise((resolve, reject) => {
+    const fail = (message, extra) => reject(Object.assign(new Error(`Credits bridge ${message}`), extra))
+    const done = (error, stdout) => {
+      if (error?.killed && error.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return fail(`timed out after ${timeout}ms`, { retryDelay: 0 })
+      let reply
+      try { reply = JSON.parse(stdout) } catch {}
+      // The bridge's own account of the failure wins over its exit status.
+      if (reply?.ok === false) {
+        const message = normalize(reply.error).slice(0, 500) || "failed without saying why"
+        return fail(`error: ${message}`, reply.code === CONSOLE_SIGN_IN_REQUIRED ? { code: CONSOLE_SIGN_IN_REQUIRED }
+          : reply.code === "TRANSIENT" ? { retryDelay: 0 } : undefined)
+      }
+      if (error) return fail(typeof error.code === "number" ? `exited with code ${error.code}` : `failed (${error.code ?? error.signal})`)
+      if (reply?.ok !== true) return fail('did not print a JSON object with "ok" on stdout')
+      resolve(reply)
+    }
+    let child
+    try {
+      child = execFile(file, args, { timeout, killSignal: "SIGKILL", maxBuffer: 10 * 1024 * 1024, windowsHide: true }, done)
+    } catch (error) { return fail(`failed (${error.code})`) }
+    // A bridge may exit without reading its input.
+    child.stdin.on("error", () => {})
+    child.stdin.end(JSON.stringify(request))
+  })
+}
+
+const isTable = (table) => Array.isArray(table?.headers) && table.headers.every((h) => typeof h === "string")
+  && Array.isArray(table.rows) && table.rows.every((row) => Array.isArray(row) && row.every((cell) => typeof cell === "string"))
+
+async function readBridge(options) {
+  const { account, consoleAccount, project, billingAccount } = options
+  const currencies = options.currencies
+  const reply = await runBridge(options.bridge, {
+    account, consoleAccount, project, billingAccount,
+    ...(billingAccount ? { currency: currencyOf(currencies, billingAccount) } : {}),
+  }, Number(options.bridgeTimeout) > 0 ? Number(options.bridgeTimeout) : 120000)
+  // As with a page this plugin reads itself: a balance that may be another
+  // billing account's or another person's is worse than no balance.
+  let read
+  try { read = validateBillingAccount(reply.billingAccount).toUpperCase() } catch {
+    throw new Error("Credits bridge did not say which billing account it read")
+  }
+  if (billingAccount && read !== billingAccount.toUpperCase()) throw new Error(`Credits bridge read billing account ${read}, not ${billingAccount}`)
+  if (consoleAccount && String(reply.consoleAccount ?? "").toLowerCase() !== consoleAccount.toLowerCase()) {
+    throw new Error(`Credits bridge did not confirm it read the Console as ${consoleAccount}`)
+  }
+  if (!Array.isArray(reply.tables) || !reply.tables.every(isTable)) throw new Error("Credits bridge returned malformed tables")
+  const id = billingAccount ?? read
+  return {
+    ...parseCreditTables(reply.tables, { currency: currencyOf(currencies, id), billingAccount: id }), billingAccount: id,
+    source: typeof reply.source === "string" ? reply.source : `https://console.cloud.google.com/billing/${id}/credits/all?hl=en`,
+  }
+}
+
 async function scrape(options) {
   if (options.endpoint) return withCdpPage(options, page => readPage(page, options))
   if (options.browser) return readPage(options.browser.page, options)
+  if (options.bridge) return readBridge(options)
   return withPage({ profile: options.profile, profileDirectory: options.profileDirectory, headless: options.headless ?? true }, (page) => readPage(page, options))
 }
 
@@ -316,6 +391,8 @@ export async function fetchCredits(options = {}) {
     endpoint: options.cdpSession === undefined ? "" : cdpEndpoint(),
   }
   if (options.cdpSession !== undefined && !settings.endpoint) throw new Error("Set GCP_AI_BROWSER_CDP to the external browser used at sign-in")
+  // An external Console sign-in and a caller's own page are read as before.
+  settings.bridge = settings.endpoint || options.browser ? undefined : bridgeCommand()
   if (settings.billingAccount) validateBillingAccount(settings.billingAccount)
   else {
     settings.project = await resolveProject(settings, undefined, await effectiveAuthMode(settings))
@@ -347,6 +424,8 @@ export async function fetchCredits(options = {}) {
   // only when set, so the caches of reads that set neither are kept.
   if (settings.profileDirectory) identityParts.push({ profileDirectory: settings.profileDirectory })
   if (currencies.size) identityParts.push({ currencies: [...currencies].sort(([a], [b]) => a.localeCompare(b)) })
+  // A bridge is another reader: a sign-in Chrome is waiting for must not hold it.
+  if (settings.bridge) identityParts.push({ creditsBridge: settings.bridge })
   const identity = JSON.stringify(identityParts)
   const digest = createHash("sha256").update(identity).digest("hex").slice(0, 24)
   const file = join(cacheRoot(), "magpie", "gcp-ai", `credits-${digest}.json`)
