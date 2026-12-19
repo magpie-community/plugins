@@ -87,14 +87,35 @@ const SITES = {
     ai: false,
     // the desktop app the requests are WorkBuddy's own client's of: its
     // version, its bundled CLI's (@genie/agent-cli), and the CLI's
-    // product.json applicationName. Read from WorkBuddy 5.13.1 (CLI
-    // 2.185.0, product.json applicationName WorkBuddy) installed on
-    // 2026-12-15; the version installed on this Mac is read at start where
+    // product.json applicationName. WorkBuddy 5.13.2.46730741, its update
+    // feed's current build on 2026-12-20 for darwin-arm64, darwin-x64 and
+    // win32-x64-user alike (plugins#2735; 5.13.1 before): the same CLI as
+    // 5.13.1's (@genie/agent-cli 2.185.0), product.json applicationName
+    // WorkBuddy. The version installed on this Mac is read at start where
     // there is one (installedClient), and WORKBUDDY_APP_VERSION /
     // WORKBUDDY_CLI_VERSION override both.
-    app: "5.13.1",
+    app: "5.13.2",
     cli: "2.185.0",
     appName: "WorkBuddy",
+    // the build the app version above is (see buildOf): cli/product.json's
+    // commit and date in each 5.13.2 installer, as Barrierml read them
+    // (plugins#2735). The feed checked here on 2026-12-20 names each
+    // installer's sha256 as they gave it, and its file names end in the
+    // commit's first eight (-396a5079); the dates weren't read again here.
+    build: {
+      app: "5.13.2",
+      commit: "396a5079cb16c7d9d49ab5d5883f41eebff8c92c",
+      dates: { "darwin-arm64": "2026-12-16T12:58:57.652Z", "darwin-x64": "2026-12-16T12:58:51.010Z", "win32-x64": "2026-12-16T13:08:03.995Z" },
+    },
+    // its Electron (Chrome 138.0.7204.251, Electron 37.10.3, as in 5.5.6
+    // and WorkBuddy AI 5.12.5) and the name Electron puts in its user
+    // agent: productName WorkBuddy, which is its applicationName too, so
+    // the token appears once (see checkinAgent)
+    electron: { name: "WorkBuddy", chrome: "138.0.7204.251", version: "37.10.3" },
+    // the credit reads' language: the China build's getPersonalUsage asks
+    // in zh unless the app's locale names English (resolveAcceptLanguage:
+    // not oversea, zh), and its users' locale is zh (see meterAsked)
+    billingLanguage: "zh",
     // 5.9's CLI says on each chat where the agent runs; the desktop's own
     // is "local-agent" (X-Agent-Runtime, absent in 5.8)
     runtime: "local-agent",
@@ -151,8 +172,8 @@ const SITES = {
 }
 
 // CLIENT_VERSIONS is the app and CLI version each build asks as, read
-// before anything is sent. WorkBuddy 5.13.1 (CLI 2.185.0) is the China
-// build's current app, read from /Applications/WorkBuddy.app on 2026-12-15;
+// before anything is sent. WorkBuddy 5.13.2 (CLI 2.185.0) is the last one
+// the China build's update feed named (2026-12-20, plugins#2735);
 // WorkBuddy AI 5.12.5 (CLI 2.181.0) is the last one its update feed named
 // (2026-12-19). Each build's app is read off this Mac where one is
 // installed (APP_BUNDLE, APP_BUNDLE_AI), so a newer WorkBuddy than this
@@ -250,20 +271,23 @@ function buildOf(site, platform = process.platform, cpu = process.arch) {
 const CHECKIN_PATHS = new Set(["/v2/billing/meter/checkin-activity-status", "/v2/billing/meter/daily-checkin"])
 
 // checkinAgent is that user agent for site, or "" where the plugin has no
-// Electron for it (the China build: not read from its installer) or the
-// app asked as is before 5.12.0. Electron 37's own: Chromium's
+// Electron for it or the app asked as is before 5.12.0. Electron 37's own: Chromium's
 // "Mozilla/5.0 (<os>) AppleWebKit/537.36 (KHTML, like Gecko) <product>
 // Safari/537.36" around "<name>/<app> Chrome/<chrome> Electron/<electron>"
 // (application_info.cc GetApplicationUserAgent: the app's name with its
 // spaces taken out), into which the desktop puts "<applicationName>/<app>"
-// before Chrome/ (ensureApplicationUserAgentToken). <os> is Chromium's
-// fixed one for a Mac, Intel or not, else Windows'.
+// before Chrome/ (ensureApplicationUserAgentToken) unless the user agent
+// has "<applicationName>/" already, matched without case: the China
+// build's Electron name and applicationName are both WorkBuddy, so its
+// token is there once. <os> is Chromium's fixed one for a Mac, Intel or
+// not, else Windows'.
 function checkinAgent(site, platform = process.platform) {
   const e = site.electron
   const app = appOf(site)
   if (!e || newerVersion("5.12.0", app)) return ""
   const os = platform === "darwin" ? "Macintosh; Intel Mac OS X 10_15_7" : "Windows NT 10.0; Win64; x64"
-  return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) ${e.name}/${app} ${site.appName}/${app} Chrome/${e.chrome} Electron/${e.version} Safari/537.36`
+  const names = e.name.toLowerCase() === site.appName.toLowerCase() ? `${e.name}/${app}` : `${e.name}/${app} ${site.appName}/${app}`
+  return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) ${names} Chrome/${e.chrome} Electron/${e.version} Safari/537.36`
 }
 
 // RESOURCE_PATHS are the credit reads the desktop asks with an

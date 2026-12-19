@@ -57,11 +57,11 @@ test("a paid WorkBuddy account's credits", async () => {
   expect(c.init.body).toBe("{}")
   expect(Object.fromEntries(["authorization", "x-user-id", "x-domain", "x-product", "x-ide-type", "user-agent"].map((h) => [h, c.headers.get(h)])))
     .toEqual({ authorization: "Bearer two-access", "x-user-id": "u2", "x-domain": "copilot.tencent.com", "x-product": "SaaS",
-      "x-ide-type": "WorkBuddy", "user-agent": "WorkBuddy/5.13.1" })
+      "x-ide-type": "WorkBuddy", "user-agent": "WorkBuddy/5.13.2" })
   // the client's usage call carries no X-Private-Data (plugins#2313)
   expect(c.headers.get("x-private-data")).toBe(null)
-  // nor a language: the China build's isn't read from its installer here
-  expect(c.headers.get("accept-language")).toBe(null)
+  // in Chinese, as the China desktop asks its credit reads (plugins#2735)
+  expect(c.headers.get("accept-language")).toBe("zh")
 })
 
 test("a free WorkBuddy AI account, at its own site and domain", async () => {
@@ -556,9 +556,12 @@ test("split, the plan's window keeps its cycle and each says what lapses", async
     "/billing/meter/get-user-resource-free-packages": () => ok(on(CN_FREE)),
   })
   const u = await usageOf(WorkBuddyAuthPlugin, { type: "oauth", access: "a", refresh: "r", expires: later(), uid: "u" })
-  // the China build's reads carry no language (not read from its installer)
-  expect(calls.length).toBeGreaterThan(2)
-  expect(calls.map((c) => c.headers.get("accept-language"))).toEqual(calls.map(() => null))
+  // the China build's three credit reads ask in Chinese, as its desktop
+  // does (plugins#2735); its other calls carry no language
+  const read = calls.filter((c) => /get-user-resource-(summary|paid-packages|free-packages)$/.test(c.url.pathname))
+  expect(new Set(read.map((c) => c.url.pathname)).size).toBe(3)
+  expect(read.map((c) => c.headers.get("accept-language"))).toEqual(read.map(() => "zh"))
+  expect(calls.filter((c) => !read.includes(c)).map((c) => c.headers.get("accept-language"))).toEqual(calls.filter((c) => !read.includes(c)).map(() => null))
   const [credits, extra, total] = u.windows
   expect(credits.name).toBe("Credits")
   expect(credits.display).toBe("0 / 500")

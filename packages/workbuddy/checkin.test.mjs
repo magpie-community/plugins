@@ -49,10 +49,12 @@ test("China asks the activity status, then claims through /v2", async () => {
   expect(c.init.body).toBe("{}")
   expect(c.headers.get("authorization")).toBe("Bearer at")
   expect(c.headers.get("x-user-id")).toBe("u")
-  expect(c.headers.get("user-agent")).toBe("WorkBuddy/5.13.1")
-  // the China build's check-in isn't read from its installer here: it asks
-  // as it did
-  expect(calls[0].headers.get("user-agent")).toBe("WorkBuddy/5.13.1")
+  // both calls carry the China desktop's Electron user agent, its
+  // WorkBuddy/<app> once (plugins#2735)
+  const agent = _internal.checkinAgent(_internal.SITES.workbuddy)
+  expect(agent).toMatch(/\) WorkBuddy\/5\.13\.2 Chrome\/138\.0\.7204\.251 Electron\/37\.10\.3 Safari/)
+  expect(c.headers.get("user-agent")).toBe(agent)
+  expect(calls[0].headers.get("user-agent")).toBe(agent)
 })
 
 test("the activity status already claimed is done without another claim", async () => {

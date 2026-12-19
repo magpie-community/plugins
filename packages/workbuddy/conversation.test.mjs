@@ -122,7 +122,7 @@ test("WorkBuddy AI takes the ids too, with its client's headers", async () => {
 })
 
 // What WorkBuddy's desktop CLI sends with a chat, read from each build's
-// current app (5.13.1 and WorkBuddy AI 5.12.5, CLI 2.185.0 and 2.181.0):
+// current app (5.13.2 and WorkBuddy AI 5.12.5, CLI 2.185.0 and 2.181.0):
 // UserAgentHttpInterceptor's User-Agent, the app's version as the IDE's, X-Agent-Type on both builds, 5.9's X-Agent-Runtime, and the
 // OpenAI SDK's headers its fetch passes on.
 test("each build's chat carries its desktop client's headers", async () => {
@@ -137,7 +137,7 @@ test("each build's chat carries its desktop client's headers", async () => {
     "x-stainless-timeout": "1200",
   }
   const want = {
-    workbuddy: [WorkBuddyAuthPlugin, { ...sdk, "user-agent": "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0", "x-ide-version": "5.13.1", "x-agent-runtime": "local-agent" }],
+    workbuddy: [WorkBuddyAuthPlugin, { ...sdk, "user-agent": "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0", "x-ide-version": "5.13.2", "x-agent-runtime": "local-agent" }],
     "workbuddy-ai": [WorkBuddyAIAuthPlugin, { ...sdk, "user-agent": "WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0", "x-ide-version": "5.12.5", "x-agent-runtime": "local-agent" }],
   }
   for (const [provider, [plugin, heads]] of Object.entries(want)) {
