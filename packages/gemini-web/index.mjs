@@ -1,7 +1,8 @@
+import { enterprisePage } from "./enterprise-page.mjs"
 import { neonPage } from "./neon-page.mjs"
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
-import { AUTO_BROWSER, autoOption, browserCandidates, browserName, browserSelectEntries, cdpConfig, profileRoot, renew, signIn, validateBrowserExecutable } from "./browser.mjs"
+import { AUTO_BROWSER, autoOption, browserCandidates, browserName, browserSelectEntries, cdpConfig, findBrowser, profileRoot, renew, signIn, validateBrowserExecutable } from "./browser.mjs"
 import { GeminiError, KNOWN, MODELS, Session, safeFetch } from "./gemini.mjs"
 import { checkCredits } from "./credits.mjs"
 import { completion, sse } from "./openai.mjs"
@@ -212,9 +213,13 @@ export function createPlugin({
           try { body = JSON.parse(request ? await request.text() : typeof init.body === "string" ? init.body : await new Response(init.body).text()) }
           catch { return json(400, "请求不是 JSON。", "invalid_request_error") }
           const auth = await getAuth(), { key, s } = sessionFor(auth), model = String(body.model ?? "gemini-auto").replace(/^gemini-web\//, "")
-          let table = s.signedIn ? (tables.get(key) ?? MODELS) : VISITOR
+          // Workspace accounts are sent to enterprise.gemini.google.com; that app answers through its own page.
+          let enterprise = false
+          if (s.signedIn) { try { enterprise = await s.isEnterprise({ signal }) } catch {} }
+          if (enterprise && !tables.has(key)) await listFor(auth)
+          let table = s.signedIn ? (tables.get(key) ?? (enterprise ? { "gemini-auto": MODELS["gemini-auto"] } : MODELS)) : VISITOR
           if (!table[model] && s.signedIn && !tables.has(key)) table = (await listFor(auth)).table
-          const unknown = s.signedIn && !tables.has(key), m = table[model] ?? (unknown ? KNOWN[model] : undefined)
+          const unknown = s.signedIn && !tables.has(key) && !enterprise, m = table[model] ?? (unknown ? KNOWN[model] : undefined)
           if (!m) {
             const why = unknown && unread.has(key) ? `没能读到这个账号的模型列表：${unread.get(key)}。插件知道的模型有` : "这个账号的 Gemini 网页版模型有"
             return json(404, `没有模型 ${model}。${why}：${Object.keys(unknown ? KNOWN : table).join("、")}。`, "model_not_found")
@@ -223,7 +228,9 @@ export function createPlugin({
           const tools = toolsOn(body)
           const ask = model === "gemini-neon" && s.signedIn && neonCdpURL
             ? (text, o) => neonPage(text, auth.accountId, { ...o, endpoint: neonCdpURL })
-            : (text, o) => s.ask(text, { ...o, model: s.signedIn ? m : {} })
+            : enterprise
+              ? (text, o) => enterprisePage(text, { account: auth.accountId, profile: auth.refresh, browser: auth.metadata?.browser || defaultBrowser || findBrowser(), signal: o.signal, onUpdate: o.onUpdate })
+              : (text, o) => s.ask(text, { ...o, model: s.signedIn ? m : {} })
           try {
             if (body.stream) return await sse({ id, model, signal, newId, promptTokens, ask: (onUpdate, sig) => askOnce(ask, prompt, { tools, onUpdate, signal: sig }) })
             return Response.json(completion({ id, model, final: await askOnce(ask, prompt, { tools, signal }), promptTokens: promptTokens(), newId }))

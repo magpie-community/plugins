@@ -82,6 +82,28 @@ model is refused with why the list wasn't read. A visitor gets
 Google decides what is served: on a free account Auto was served as
 "4 Hydrogen" whichever model was asked for.
 
+## Workspace accounts (enterprise.gemini.google.com)
+
+A Google Workspace account is not served by `gemini.google.com/app`: after
+sign-in Google answers `/app` with a 302 to `enterprise.gemini.google.com`
+(the Gemini Enterprise app). The plugin follows that redirect when it reads
+the page's tokens, so sign-in is accepted for these accounts as well; they
+list one model, `gemini-auto` (the Enterprise picker's Auto).
+
+Enterprise replies are not the `StreamGenerate` POST the consumer app uses.
+For these accounts each request opens the account's own profile headlessly
+with the same browser, opens `https://enterprise.gemini.google.com/`, types
+the flattened prompt into the composer, sends it, and reads the answer from
+the conversation DOM (`app-chat-turns-agent .agent-response`) as it grows.
+The browser is closed when the reply ends. Consequences:
+
+- one request at a time per account; the prompt is inserted as text (same
+  600,000-character cap);
+- nothing is deleted afterwards: the Enterprise app keeps the exchange as a
+  task in its history;
+- the Enterprise page is the source of truth for when an answer is complete
+  (its `aria-busy` state, not the wording of the thinking placeholder).
+
 ## Why it is faster than going through a local backend
 
 There is no second process, no file upload and no retry sleep: one HTTPS
@@ -222,6 +244,15 @@ English, Traditional Chinese and Simplified Chinese. Changes to the page can bre
 
 **这不是 Google 的 Gemini API**，而是 Gemini 网页版（gemini.google.com），按网页自己的方式调用。只支持文本，客户端的工具以文本方式调用。非官方，Google 随时可能改动。
 
+### Google Workspace 账号（enterprise.gemini.google.com）
+
+Google Workspace 账号登录后，Google 会把 `gemini.google.com/app` 以 302 跳到 `enterprise.gemini.google.com`（Gemini Enterprise 应用），而不是消费版页面。插件在读取页面令牌时会跟随这个跳转，所以这类账号也能完成登录；模型只列 `gemini-auto`（Enterprise 选择器里的 Auto）。
+
+Enterprise 的回答不走消费版的 `StreamGenerate` 表单 POST。这类账号的每个请求都会用该账号自己的配置无头打开同一浏览器，进入 `https://enterprise.gemini.google.com/`，把压平的提示词输入 composer 并发送，再从对话 DOM（`app-chat-turns-agent .agent-response`）里边生成边读回答；回复结束即关闭浏览器。因此：
+
+- 每个账号同时只处理一个请求；提示词以文本方式输入（同样 60 万字符上限）；
+- 回复结束后不做删除：Enterprise 会把这次对话作为任务留在其历史里；
+- 什么时候算回答完由 Enterprise 页面说了算（看 `aria-busy`，不看思考中占位文字的措辞）。
 ### 可选的 4 Neon 浏览器生成
 
 设置 `GEMINI_WEB_NEON_CDP=http://127.0.0.1:9223` 可让已登录的 Neon 请求使用独立 Chromium 的默认配置目录。请使用专用的持久化目录，以同一账号登录，保持浏览器独立运行并仅监听回环地址。切勿使用日常浏览器。此选项与 `GEMINI_WEB_BROWSER_CDP` 相互独立。插件在新标签页中开启临时对话，核对回覆详情中的 4 Neon 后才一次性返回纯文本。适配简体中文、繁体中文和英文界面。Google 仍可能要求重新登录。

@@ -2,6 +2,9 @@ import { request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
 
 export const APP = "https://gemini.google.com"
+// Workspace accounts are redirected here from gemini.google.com/app.
+export const ENTERPRISE = "https://enterprise.gemini.google.com"
+const onEnterprise = (url) => { try { return new URL(url).hostname === "enterprise.gemini.google.com" } catch { return false } }
 const GENERATE = APP + "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
 const BATCH = APP + "/_/BardChatUi/data/batchexecute"
 const ROTATE = "https://accounts.google.com/RotateCookies"
@@ -288,7 +291,7 @@ export const waitFor = (p, signal) => {
 
 export class Session {
   constructor({ cookies = null, fetchImpl = safeFetch, renew = null, onCookies = null, now = Date.now, platform = process.platform } = {}) {
-    Object.assign(this, { cookies: cookies ? { ...cookies } : null, fetch: fetchImpl, renewProfile: renew, onCookies, now, ua: userAgent(platform), tok: null, tokAt: 0, reading: null, rotatedAt: now(), renewing: null, forgetting: new Set() })
+    Object.assign(this, { cookies: cookies ? { ...cookies } : null, fetch: fetchImpl, renewProfile: renew, onCookies, now, ua: userAgent(platform), tok: null, tokAt: 0, reading: null, rotatedAt: now(), renewing: null, forgetting: new Set(), ent: false })
   }
   get signedIn() { return !!this.cookies }
   headers(extra = {}) { return { "user-agent": this.ua, "accept-language": "en-US,en;q=0.9", accept: "*/*", ...(this.cookies ? { cookie: cookieHeader(this.cookies) } : {}), ...extra } }
@@ -323,9 +326,19 @@ export class Session {
     if (res.status >= 300 && res.status < 400) {
       const to = res.headers.get("location") ?? ""
       if (/\/sorry\//.test(to)) throw new GeminiError("Google 把这个网络出口当成了自动流量（/sorry）。换个网络或代理再试。", { code: "gemini_blocked", status: 503 })
+      if (onEnterprise(to)) return this.enterprisePage(signal)
       return { at: "", bl: "", sid: "", email: "", moved: to }
     }
     if (!res.ok) throw new GeminiError(`gemini.google.com/app 回复 HTTP ${res.status}`, { status: 502 })
+    return pageTokens(await res.text())
+  }
+  // Gemini sends Workspace accounts to enterprise.gemini.google.com instead of the consumer app.
+  // That page carries the same SNlM0e/cfb2h/FdrFJe tokens; enterprise replies are read by enterprise-page.mjs.
+  async enterprisePage(signal) {
+    const res = await this.fetch(ENTERPRISE + "/", { headers: this.headers({ accept: "text/html" }), redirect: "follow", signal })
+    this.took(res)
+    if (!res.ok) throw new GeminiError(`enterprise.gemini.google.com 回复 HTTP ${res.status}`, { status: 502 })
+    this.ent = true
     return pageTokens(await res.text())
   }
   async tokens({ signal, force = false, refused = null } = {}) {
@@ -450,7 +463,12 @@ export class Session {
     this.forgetting.add(p); p.finally(() => this.forgetting.delete(p))
   }
   forgotten() { return Promise.all([...this.forgetting]) }
+  async isEnterprise({ signal } = {}) {
+    await this.tokens({ signal })
+    return this.ent
+  }
   async models({ signal } = {}) {
+    if (this.ent || (await this.isEnterprise({ signal }))) return { "gemini-auto": MODELS["gemini-auto"] }
     const { res } = await this.retryWithTokens((tok) => this.rpc(BATCH, tok, { rpcids: "otAQ7b", "source-path": "/app" }, JSON.stringify([[["otAQ7b", "[]", null, "generic"]]]), {}, signal), { signal })
     if (!res.ok) throw new GeminiError(`otAQ7b 回复 HTTP ${res.status}`)
     const raw = await res.text(), out = parseModels(raw)
