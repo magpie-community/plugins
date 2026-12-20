@@ -1078,3 +1078,26 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(store.state()).toEqual({ sessions: 0, pendingIds: 0 })
   })
 })
+
+describe("local rewrite: native-first pruning with many small task groups", () => {
+  test("prunes thousands of old groups via bounded dry serializations, retaining newest group and marker", () => {
+    const messages = []
+    for (let i = 0; i < 2500; i++) {
+      messages.push({ role: "user", content: `TASK-${i} ` + "u".repeat(700) })
+      messages.push({ role: "assistant", content: `ANSWER-${i} ` + "a".repeat(700) })
+    }
+    messages.push({ role: "user", content: "LATEST-TASK-MUST-STAY" })
+    const started = performance.now()
+    const built = buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages, tools: [], modelType: 77 })
+    const elapsed = performance.now() - started
+    expect(built.omittedGroups).toBeGreaterThan(1000)
+    const serialized = JSON.stringify(built.roundBody)
+    expect(Buffer.byteLength(serialized)).toBeLessThanOrEqual(1_000_000)
+    expect(serialized).toContain("LATEST-TASK-MUST-STAY")
+    expect(serialized).not.toContain("TASK-0 ")
+    expect(serialized).toContain("Earlier conversation history omitted")
+    // Binary search should be roughly O(log n) serializations. This bound is
+    // deliberately loose for slow CI but rejects the previous per-group rescan.
+    expect(elapsed).toBeLessThan(5000)
+  })
+})

@@ -399,14 +399,22 @@ export function buildNativeRound({ conversationId, turnRequestId, messages, tool
   // omission visible to the model.
   if (maxBytes() > targetBytes) {
     const groups = nativeHistoryGroups(round.messages)
-    while (groups.length > 1 && maxBytes() > targetBytes) {
-      groups.shift()
-      omittedGroups += 1
-      round.messages = groups.flat()
-      turn.message = round.messages[round.messages.length - 1]
+    if (groups.length > 1) {
+      // Dropping complete old groups is monotonic in serialized size. Binary
+      // search the smallest prefix to omit instead of re-stringifying nearly
+      // the whole history once per group (O(n²) for many small user tasks).
+      let lo = 0, hi = groups.length - 1
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2)
+        round.messages = groups.slice(mid).flat()
+        turn.message = round.messages[round.messages.length - 1]
+        if (maxBytes() > targetBytes) lo = mid + 1
+        else hi = mid
+      }
+      omittedGroups = lo
     }
     if (omittedGroups > 0) {
-      round.messages = nativeHistoryOmissionMarker(groups.flat())
+      round.messages = nativeHistoryOmissionMarker(groups.slice(omittedGroups).flat())
       turn.message = round.messages[round.messages.length - 1]
     }
   }

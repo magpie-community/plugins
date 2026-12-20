@@ -82,7 +82,9 @@ magpie plugin options catpaw '{"nativeTools":true}'
   native round/turn 时按完整任务组从最旧开始省略（tool_use 与对应 tool_result 永不拆开），
   默认压到 ≤650 KB 稳态目标（`CATPAW_NATIVE_HISTORY_BUDGET` 可调，最高 1 MB 硬上限）；
   保留最近任务与全部保留组内文，并在首条保留 user 中明确写入
-  `[Earlier conversation history omitted …]`。单组本身超硬预算则预检失败回落文本。
+  `[Earlier conversation history omitted …]`。按序列化大小随组数单调下降，二分搜索需省略的最旧
+  完整组前缀（O(log n) 次真实 dry 序列化，不再每丢一组重序列化整段历史），再一次性加
+  omission marker。单组本身超硬预算则预检失败回落文本。
 - **官方 `contextInfo` token 阈值保护（本地 fork 新增）**：解析每个 native turn 最终 SSE 帧的
   `contextInfo`，校验整数/比例字段并保留 `contextWindowTokens/maxOutputTokens/maxTokens/
   compactThresholdTokens/totalUsageTokens/compactRatio`。按官方同款公式计算阈值：现代模式
