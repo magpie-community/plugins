@@ -130,6 +130,17 @@
     if (bodyBound) return;
     bodyBound = true;
     paintCopy(rawLang);
+    // Open the Contributor Cards deck inside the plugin iframe so it works
+    // inside Magpie's sandbox="allow-scripts" frame (chen 2026-12-21-B11),
+    // while keeping href="https://usemagpie.ai/cards?..." for right-click copy.
+    const cardsLink = document.getElementById("cardsLink");
+    if (cardsLink) {
+      cardsLink.addEventListener("click", (ev) => {
+        if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+        ev.preventDefault();
+        location.assign(new URL("cards/" + (location.search || ""), location.href).href);
+      });
+    }
     const btn = document.getElementById("refreshBtn");
     const lbl = document.getElementById("refreshLabel");
     if (btn) {

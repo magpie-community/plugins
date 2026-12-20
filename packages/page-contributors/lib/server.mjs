@@ -31,6 +31,11 @@ const STATIC_FILES = new Set([
   "contributors-music.js",
   "wall.js",
   "magpie-small.svg",
+  "cards/index.html",
+  "cards/cards-boot.js",
+  "cards/deck.css",
+  "cards/deck.js",
+  "cards/card.js",
 ]);
 
 function defaultCacheDir() {
@@ -157,6 +162,8 @@ export function createCache({ cacheDir, siteUrl, fetchImpl = fetch, ttlMs = CACH
       get("replay", "/contributors/replay.json", { force: true }),
       get("wall", "/contributors/wall.json", { force: true }),
     ]);
+    // Best-effort refresh of the card deck cache alongside replay & wall.
+    get("deck", "/contributors/deck.json", { force: true }).catch(() => {});
     return { updatedAt: Math.max(replay.fetchedAt, wall.fetchedAt) };
   }
 
@@ -168,6 +175,19 @@ export function createHandler({ cacheDir = defaultCacheDir(), siteUrl = DEFAULT_
   const cache = createCache({ cacheDir, siteUrl: origin, fetchImpl });
 
   return async function handle(req, res) {
+    // Magpie renders plugin pages inside a sandbox="allow-scripts" iframe
+    // (opaque "null" origin), so even same-address fetches and ES module
+    // scripts are cross-origin and require CORS headers (chen 2026-12-21-B9).
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, {
+        "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "content-type",
+      });
+      res.end();
+      return;
+    }
+
     const u = new URL(req.url || "/", "http://127.0.0.1");
     const pathname = u.pathname;
 
@@ -195,8 +215,16 @@ export function createHandler({ cacheDir = defaultCacheDir(), siteUrl = DEFAULT_
       return;
     }
 
-    if (pathname === "/contributors/replay.json" || pathname === "/contributors/wall.json") {
-      const key = pathname.endsWith("replay.json") ? "replay" : "wall";
+    if (
+      pathname === "/contributors/replay.json" ||
+      pathname === "/contributors/wall.json" ||
+      pathname === "/contributors/deck.json"
+    ) {
+      const key = pathname.endsWith("replay.json")
+        ? "replay"
+        : pathname.endsWith("deck.json")
+          ? "deck"
+          : "wall";
       try {
         const entry = await cache.get(key, pathname);
         res.writeHead(200, {
@@ -234,8 +262,19 @@ export function createHandler({ cacheDir = defaultCacheDir(), siteUrl = DEFAULT_
       return;
     }
 
+    if (pathname === "/cards") {
+      res.writeHead(302, { location: "cards/" + (u.search || "") });
+      res.end();
+      return;
+    }
+
     // Static UI assets
-    const rel = pathname === "/" || pathname === "" ? "index.html" : pathname.replace(/^\/+/, "");
+    const rel =
+      pathname === "/" || pathname === ""
+        ? "index.html"
+        : pathname === "/cards/"
+          ? "cards/index.html"
+          : pathname.replace(/^\/+/, "");
     if (!STATIC_FILES.has(rel)) {
       res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
       res.end("not found");

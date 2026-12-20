@@ -38,6 +38,8 @@
   const LANG = (wrap.dataset.lang || document.documentElement.lang || "en").slice(0, 2);
   const CARD = { zh: "贡献卡", ja: "カード" }[LANG] || "Card";
   const BIRD = { zh: "鸟里的位置", ja: "鳥の中の位置" }[LANG] || "In the bird";
+  const LOAD_FAIL = { zh: "加载贡献墙失败，请检查网络连接后重试。", ja: "コントリビューター一覧を読み込めませんでした。" }[LANG] || "Failed to load Contributors Wall.";
+  const RETRY_LBL = { zh: "重试", ja: "再試行" }[LANG] || "Retry";
   const MORE_TPL = wrap.dataset.more || ({ zh: "还有 {n} 项", ja: "ほか {n} 件" }[LANG] || "{n} more");
   const COUNT_ONE = wrap.dataset.c1 || ({ zh: "1 项改动", ja: "1 件の変更" }[LANG] || "1 change");
   const COUNT_MANY = wrap.dataset.cm || ({ zh: "{n} 项改动", ja: "{n} 件の変更" }[LANG] || "{n} changes");
@@ -61,16 +63,18 @@
       tr.dataset.card = "1";
       const a = document.createElement("a");
       a.className = "cw-card";
-      a.href = "https://usemagpie.ai/c/" + encodeURIComponent(tr.id); a.target = "_blank"; a.rel = "noopener";
+      a.href = "https://usemagpie.ai/c/" + encodeURIComponent(tr.id);
+      a.dataset.cardId = tr.id;
       a.textContent = CARD;
       via.after(a);
     }
     if (withBird) { tr.dataset.bird = "1"; inBird(tr); }
   }
-  // "In the bird": the replay above (contributors-replay.js, window.magpieBird)
-  // jumps to its end and makes the row's face glow; a click on the row's
-  // empty space does the same once a name has been searched for
+  // "In the bird": the replay beside the list (contributors-replay.js,
+  // window.magpieBird) jumps to its end and makes the row's face glow;
+  // clicking any contributor row's empty space highlights them in the bird.
   const bird = () => window.magpieBird;
+  let onSelectRow = null;
   function inBird(tr) {
     if (tr.querySelector(".cw-bird") || !bird() || !bird().has(tr.id)) return;
     const b = document.createElement("button");
@@ -91,13 +95,24 @@
     if (onRowHeightChange) onRowHeightChange(tr);
   }));
   wrap.addEventListener("click", (e) => {
+    const cardA = e.target && e.target.closest && e.target.closest("a.cw-card");
+    if (cardA && cardA.dataset.cardId && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      location.assign(new URL("cards/" + (location.search || "") + "#" + encodeURIComponent(cardA.dataset.cardId), location.href).href);
+      return;
+    }
     const tr = rowOf(e);
-    if (!tr || !tr.id || !bird()) return;
-    if (e.target.closest(".cw-bird")) { bird().show(tr.id); return; }
-    if (!norm(input.value) || e.target.closest("a, button, summary, details, input")) return;
+    if (!tr || !tr.id) return;
+    if (e.target.closest(".cw-bird")) {
+      if (onSelectRow) onSelectRow(tr.id);
+      if (bird()) bird().show(tr.id);
+      return;
+    }
+    if (e.target.closest("a, button, summary, details, input")) return;
     const sel = getSelection();
     if (sel && !sel.isCollapsed) return;
-    if (bird().has(tr.id)) bird().show(tr.id);
+    if (onSelectRow) onSelectRow(tr.id);
+    if (bird() && bird().has(tr.id)) bird().show(tr.id);
   });
   const rowOf = (e) => e.target && e.target.closest && e.target.closest(".cw-wrap tbody tr");
   wrap.addEventListener("pointerover", (e) => card(rowOf(e)));
@@ -134,7 +149,9 @@
       const p = document.createElement("p");
       p.className = "cw-more-link";
       const a = document.createElement("a");
-      a.href = "https://usemagpie.ai/c/" + encodeURIComponent(id); a.target = "_blank"; a.rel = "noopener";
+      a.className = "cw-card";
+      a.href = "https://usemagpie.ai/c/" + encodeURIComponent(id);
+      a.dataset.cardId = id;
       a.textContent = CARD + " →";
       p.append(a);
       details.append(p);
@@ -334,6 +351,11 @@
     let spTopPx = -1, spBotPx = -1;
     let lastEl = null;
 
+    const isPaneScroll = () => {
+      const ov = getComputedStyle(wrap).overflowY;
+      return (ov === "auto" || ov === "scroll") && wrap.clientHeight > 0 && wrap.clientHeight < (window.innerHeight || 800) - 8;
+    };
+
     function setSpacers(topH, botH) {
       const t = Math.max(0, Math.round(topH));
       const b = Math.max(0, Math.round(botH));
@@ -452,16 +474,17 @@
         setSpacers(0, 0);
         return;
       }
+      const pane = isPaneScroll();
       const rect = wrap.getBoundingClientRect();
-      const vh = window.innerHeight || 800;
-      const y0 = scrollPad();
+      const vh = pane ? wrap.clientHeight : (window.innerHeight || 800);
+      const y0 = pane ? rect.top + headH : scrollPad();
       const overscan = Math.max(900, Math.round(vh * 1.1));
       let start, end;
       if (forceCenterIdx != null) {
         start = Math.max(0, forceCenterIdx - 8);
         end = Math.min(M, forceCenterIdx + 18);
       } else {
-        const relTop = -rect.top - headH;
+        const relTop = pane ? wrap.scrollTop - headH : -rect.top - headH;
         const relBot = relTop + vh;
         start = Math.max(0, Math.min(M - 1, findBit(Math.max(0, relTop - overscan))));
         end = Math.min(M, findBit(Math.max(0, relBot + overscan)) + 1);
@@ -476,7 +499,7 @@
       // upward scroll height refinements keep the exact pixel on screen in
       // both Chromium and WebKit without double-correcting.
       let anchorTr = null, anchorBefore = 0;
-      if (allowAnchor && !window.__magpieScrollingTop && curEnd > curStart) {
+      if (allowAnchor && !window.__magpieScrollingTop && !focusAnimRaf && curEnd > curStart) {
         const lo = Math.max(start, curStart), hi = Math.min(end, curEnd);
         for (let k = lo; k < hi; k++) {
           const tr = mounted.get(k);
@@ -566,7 +589,11 @@
       }
       if (anchorTr && anchorTr.isConnected) {
         const delta = anchorTr.getBoundingClientRect().top - anchorBefore;
-        if (Math.abs(delta) >= 0.5) { window.__magpieAnchorDelta = (window.__magpieAnchorDelta || 0) + delta; window.scrollBy(0, delta); }
+        if (Math.abs(delta) >= 0.5) {
+          window.__magpieAnchorDelta = (window.__magpieAnchorDelta || 0) + delta;
+          if (pane) wrap.scrollTop += delta;
+          else window.scrollBy(0, delta);
+        }
       }
     }
 
@@ -633,11 +660,18 @@
       sync(false);
     }
 
+    let focusAnimRaf = 0;
+    const cancelFocusAnim = () => {
+      if (focusAnimRaf) { cancelAnimationFrame(focusAnimRaf); focusAnimRaf = 0; }
+      window.__magpieWallFocusing = false;
+    };
+
     let lastGestureAt = -1e9;
-    const markGesture = () => { lastGestureAt = performance.now(); };
+    const markGesture = () => { lastGestureAt = performance.now(); cancelFocusAnim(); };
     addEventListener("wheel", markGesture, { passive: true });
     addEventListener("touchstart", markGesture, { passive: true });
     addEventListener("touchmove", markGesture, { passive: true });
+    wrap.addEventListener("pointerdown", cancelFocusAnim, { passive: true });
     addEventListener("keydown", (e) => {
       if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "PageUp" || e.key === "PageDown" || e.key === "Home" || e.key === "End" || e.key === " ") {
         markGesture();
@@ -647,13 +681,13 @@
     let raf = 0;
     const flushScroll = () => {
       raf = 0;
-      sync(performance.now() - lastGestureAt < 400);
+      sync(!focusAnimRaf && performance.now() - lastGestureAt < 400);
     };
     const onScroll = () => {
       if (wrap.hidden || M === 0) return;
-      const rect = wrap.getBoundingClientRect();
-      const vh = window.innerHeight || 800;
-      const relTop = -rect.top - headH;
+      const pane = isPaneScroll();
+      const vh = pane ? wrap.clientHeight : (window.innerHeight || 800);
+      const relTop = pane ? wrap.scrollTop - headH : -wrap.getBoundingClientRect().top - headH;
       const relBot = relTop + vh;
       if (curEnd <= curStart || relTop < mountedTop || relBot > mountedBot) {
         if (raf) { cancelAnimationFrame(raf); raf = 0; }
@@ -663,6 +697,7 @@
       if (!raf) raf = requestAnimationFrame(flushScroll);
     };
     addEventListener("scroll", onScroll, { passive: true });
+    wrap.addEventListener("scroll", onScroll, { passive: true });
     if (window.ResizeObserver) {
       new ResizeObserver(() => {
         const w = wrap.clientWidth;
@@ -677,12 +712,19 @@
     }
 
     let prevTarget = null;
-    function markTarget(id) {
+    function markTarget(id, flash) {
       targetId = id;
-      if (prevTarget && prevTarget.isConnected) prevTarget.classList.remove("cw-target");
+      if (prevTarget && prevTarget.isConnected) {
+        prevTarget.classList.remove("cw-target", "cw-flash");
+      }
       const el = id ? document.getElementById(id) : null;
       if (el && el.closest(".cw-wrap") === wrap) {
         el.classList.add("cw-target");
+        if (flash) {
+          el.classList.remove("cw-flash");
+          void el.offsetWidth;
+          el.classList.add("cw-flash");
+        }
         card(el, true);
         prevTarget = el;
       } else {
@@ -691,24 +733,20 @@
       return el;
     }
 
-    function land() {
-      let h;
-      try { h = decodeURIComponent(location.hash.slice(1)); } catch { return; }
-      if (h === "_cw_") return;
-      if (!h) { markTarget(""); return; }
-      let idx = idToIdx.get(h);
+    onSelectRow = (id) => { markTarget(id, false); };
+
+    // Smoothly scroll the left list (or window on narrow viewports) to contributor
+    // `rawId` within <=2.2s using natural cubic ease-in-out (chen 2026-12-21-B10).
+    function focusContributor(rawId, opts) {
+      const smooth = !opts || opts.smooth !== false;
+      const syncBird = !!(opts && opts.syncBird);
+      let idx = idToIdx.get(rawId);
       if (idx === undefined) {
-        const hit = exactKeyToIdx.get(norm(h));
-        if (hit !== undefined) {
-          const canon = rows[hit][0];
-          if (canon !== h) { location.replace("#" + encodeURIComponent(canon)); return; }
-          idx = hit;
-        } else {
-          return;
-        }
+        const hit = exactKeyToIdx.get(norm(rawId));
+        if (hit === undefined) return false;
+        idx = hit;
       }
-      // If a filter hid the row, restore the whole list (and blur the input so
-      // WebKit doesn't scroll the focused field back into view after layout).
+      cancelFocusAnim();
       let viewPos = view === allIndices ? idx : view.indexOf(idx);
       if (viewPos < 0) {
         input.value = "";
@@ -718,24 +756,81 @@
       }
       const id = rows[idx][0];
       targetId = id;
-      const pad = scrollPad();
-      sync(false, viewPos);
-      const el = markTarget(id);
-      if (el) {
-        // Flush layout after unhiding .cw-wrap / updating spacers so WebKit
-        // doesn't clamp scrollTo to the previous shorter scrollHeight.
-        void document.documentElement.scrollHeight;
-        // Ensure CSS :target matches dynamically mounted rows in WebKit/Chromium
-        // without scrolling to top (#_cw_ is non-existent, so no jump).
-        if (!el.matches(":target")) {
-          const enc = "#" + encodeURIComponent(id);
-          location.replace("#_cw_");
-          location.replace(enc);
+      const pane = isPaneScroll();
+      const vh = pane ? wrap.clientHeight : (window.innerHeight || 800);
+      const wrapTopDoc = pane ? 0 : (wrap.getBoundingClientRect().top + window.scrollY);
+      const desiredOffset = Math.max(headH + 16, Math.round(vh * 0.28));
+      const computeTargetScroll = () => {
+        const rowTop = headH + prefixBit(viewPos);
+        const maxScroll = pane
+          ? Math.max(0, wrap.scrollHeight - wrap.clientHeight)
+          : Math.max(0, document.documentElement.scrollHeight - (window.innerHeight || 800));
+        return Math.max(0, Math.min(maxScroll, Math.round(wrapTopDoc + rowTop - desiredOffset)));
+      };
+
+      const finish = () => {
+        sync(false, viewPos);
+        const el = markTarget(id, true);
+        if (el) {
+          if (pane) {
+            const er = el.getBoundingClientRect();
+            const wr = wrap.getBoundingClientRect();
+            const d = er.top - (wr.top + desiredOffset);
+            if (Math.abs(d) >= 2) wrap.scrollTop += d;
+          } else {
+            const d = el.getBoundingClientRect().top - scrollPad();
+            if (Math.abs(d) >= 2) window.scrollBy(0, d);
+          }
         }
-        el.scrollIntoView({ block: "start", behavior: "instant" });
-        const d = el.getBoundingClientRect().top - pad;
-        if (Math.abs(d) >= 1) window.scrollBy(0, d);
+        if (syncBird) {
+          if (bird() && bird().has(id)) bird().show(id);
+          else document.addEventListener("magpie:bird", () => { if (bird() && bird().has(id)) bird().show(id); }, { once: true });
+        }
+      };
+
+      const startY = pane ? wrap.scrollTop : window.scrollY;
+      const endY0 = computeTargetScroll();
+      const dist = Math.abs(endY0 - startY);
+      const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!smooth || reduced || dist < 12) {
+        if (pane) wrap.scrollTop = endY0;
+        else window.scrollTo({ top: endY0, behavior: "instant" });
+        finish();
+        return true;
       }
+
+      // Natural ease-in-out cubic bounded strictly under 3s (0.36s – 2.2s)
+      const dur = Math.min(2200, Math.max(360, Math.round(Math.sqrt(dist) * 5.5)));
+      const t0 = performance.now();
+      const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+      window.__magpieWallFocusing = true;
+      const step = (now) => {
+        const p = Math.min(1, (now - t0) / dur);
+        const targetY = computeTargetScroll();
+        const curY = startY + (targetY - startY) * easeInOutCubic(p);
+        if (pane) wrap.scrollTop = curY;
+        else window.scrollTo({ top: curY, behavior: "instant" });
+        if (p < 1) {
+          sync(false);
+          focusAnimRaf = requestAnimationFrame(step);
+        } else {
+          focusAnimRaf = 0;
+          window.__magpieWallFocusing = false;
+          finish();
+        }
+      };
+      focusAnimRaf = requestAnimationFrame(step);
+      return true;
+    }
+    window.__magpieWallFocus = focusContributor;
+
+    function land() {
+      let h;
+      try { h = decodeURIComponent(location.hash.slice(1)); } catch { return; }
+      if (h === "_cw_") return;
+      if (!h) { markTarget("", false); return; }
+      focusContributor(h, { smooth: true, syncBird: true });
     }
 
     input.oninput = run;
@@ -823,6 +918,19 @@
     land();
   }
 
+  function showLoadError() {
+    const td = wrap.querySelector("#loadingText, td.loading");
+    if (!td) return false;
+    td.textContent = LOAD_FAIL;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "cw-err-retry";
+    btn.textContent = RETRY_LBL;
+    btn.addEventListener("click", () => location.reload());
+    td.append(btn);
+    return true;
+  }
+
   // Show the finder immediately; fetch wall.json when in lean head mode.
   box.hidden = false;
   const wallUrl = wrap.dataset.wall;
@@ -836,9 +944,9 @@
         if (d && Array.isArray(d.r) && d.r.length) {
           upgraded = startVirtual(d);
         }
-        if (!upgraded) startStatic();
+        if (!upgraded && !showLoadError()) startStatic();
       })
-      .catch(() => { if (!upgraded) startStatic(); });
+      .catch(() => { if (!upgraded && !showLoadError()) startStatic(); });
   } else {
     startStatic();
   }

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN" class="dk-page">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>贡献卡组 · Contributor Deck</title>
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0b0c">
+<link rel="stylesheet" href="deck.css">
+<script src="cards-boot.js"></script>
+</head>
+<body>
+<canvas id="dk-gl" tabindex="-1" aria-hidden="true"></canvas>
+<header class="dk-bar">
+  <a id="dkBack" class="dk-home" href="../">
+    <svg class="dk-back-ic" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 3.5 6 8l4.5 4.5"/></svg>
+    <img src="../magpie-small.svg" alt="" width="20" height="20">
+    <span id="dkBackLabel">返回贡献墙</span>
+  </a>
+  <div class="dk-modes" role="group" aria-label="贡献卡组" hidden>
+    <span class="dk-pill" aria-hidden="true"></span>
+    <button type="button" data-m="book" aria-pressed="true">翻阅</button>
+    <button type="button" data-m="wheel" aria-pressed="false">卡夹</button>
+    <button type="button" data-m="spread" aria-pressed="false">铺开</button>
+    <button type="button" data-m="sky" aria-pressed="false">星河</button>
+  </div>
+  <label class="dk-find" hidden>
+    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><path d="M10.6 10.6 14 14"/></svg>
+    <input id="dkFind" type="search" placeholder="找一个人" aria-label="找一个人" autocomplete="off" spellcheck="false">
+  </label>
+</header>
+<h1 class="dk-title" id="dkTitle">magpie 贡献者卡组</h1>
+<p class="dk-none"><a id="dkNoneLink" href="../">这个页面需要 WebGL，这个浏览器把它关掉了。点此返回贡献墙。</a></p>
+<div class="dk-read" aria-live="polite"><span class="dk-no"></span><span class="dk-name"></span><span class="dk-n"></span></div>
+<div class="dk-acts">
+  <button id="dkTurn" class="dk-ghost" type="button" data-a="turn">翻面</button>
+  <a id="dkOpen" class="dk-main" href="../">在贡献墙中查看</a>
+  <button id="dkDown" class="dk-ghost" type="button" data-a="down">放回</button>
+</div>
+<script type="application/json" id="dk-data">{"lang":"zh","contributor":"贡献者","built":"我为 magpie 做的","since":"始于","releases":"版本","more":"还有 {n} 项","builds":["1 个版本","{n} 个版本"],"none":"这个页面需要 WebGL，这个浏览器把它关掉了。点此返回贡献墙。"}</script>
+<script>window.__magpieCardsInit && window.__magpieCardsInit();</script>
+<script src="card.js" defer></script>
+<script type="module" src="deck.js"></script>
+</body>
+</html>

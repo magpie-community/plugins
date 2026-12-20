@@ -30,6 +30,13 @@ describe("page-contributors server", () => {
           headers: { "content-type": "application/json", etag: '"w1"' },
         });
       }
+      if (url.endsWith("/contributors/deck.json")) {
+        if (init.headers?.["if-none-match"] === '"d1"') return new Response(null, { status: 304, headers: { etag: '"d1"' } });
+        return new Response(JSON.stringify([{ id: "alice", no: 1, name: "Alice", n: 1, t: ["Builder"] }]), {
+          status: 200,
+          headers: { "content-type": "application/json", etag: '"d1"' },
+        });
+      }
       if (url.endsWith("/contributors/c/alice.json")) {
         return new Response(JSON.stringify({ id: "alice", items: [] }), {
           status: 200,
@@ -47,31 +54,77 @@ describe("page-contributors server", () => {
       const ping = await (await fetch(`${base}/api/ping`)).json();
       expect(ping.ok).toBe(true);
 
-      // Static HTML + relative asset links (required for Docker magpie web _service/ proxy)
-      const html = await (await fetch(`${base}/`)).text();
+      // Static HTML + relative asset links + split layout (B10)
+      const rootRes = await fetch(`${base}/`, { headers: { origin: "null" } });
+      expect(rootRes.headers.get("access-control-allow-origin")).toBe("*");
+      const html = await rootRes.text();
       expect(html).toContain('data-wall="contributors/wall.json"');
+      expect(html).toContain('class="cw-split"');
+      expect(html).toContain('class="bird-sec"');
       expect(html).toContain('src="contributors-replay.js"');
       expect(html).not.toContain('src="/contributors-replay.js"');
 
-      // Replay & Wall JSON fetched & cached
-      const r1 = await (await fetch(`${base}/contributors/replay.json`)).json();
+      // CORS preflight OPTIONS works for opaque sandbox iframe origin (B9)
+      const opt = await fetch(`${base}/api/refresh`, { method: "OPTIONS", headers: { origin: "null" } });
+      expect(opt.status).toBe(204);
+      expect(opt.headers.get("access-control-allow-origin")).toBe("*");
+      expect(opt.headers.get("access-control-allow-methods")).toContain("POST");
+      expect(opt.headers.get("access-control-allow-headers")).toContain("content-type");
+
+      // Replay, Wall & Deck JSON fetched with CORS headers & cached (B9 + B11)
+      const r1Res = await fetch(`${base}/contributors/replay.json`, { headers: { origin: "null" } });
+      expect(r1Res.headers.get("access-control-allow-origin")).toBe("*");
+      const r1 = await r1Res.json();
       expect(r1.p[0][0]).toBe("Alice");
       const r2 = await (await fetch(`${base}/contributors/replay.json`)).json();
       expect(r2.p[0][0]).toBe("Alice");
       // Second request served from fresh cache without refetching
       expect(calls.filter((c) => c.url.endsWith("replay.json")).length).toBe(1);
 
-      // Contributor detail works for safe ID and rejects traversal
-      const cOk = await fetch(`${base}/contributors/c/alice.json`);
+      const wRes = await fetch(`${base}/contributors/wall.json`, { headers: { origin: "null" } });
+      expect(wRes.headers.get("access-control-allow-origin")).toBe("*");
+
+      const dRes = await fetch(`${base}/contributors/deck.json`, { headers: { origin: "null" } });
+      expect(dRes.status).toBe(200);
+      expect(dRes.headers.get("access-control-allow-origin")).toBe("*");
+      const deckData = await dRes.json();
+      expect(deckData[0].id).toBe("alice");
+
+      // Embedded /cards/ page & module assets (B11)
+      const cardsRedir = await fetch(`${base}/cards?lang=zh&wall=1`, { redirect: "manual" });
+      expect(cardsRedir.status).toBe(302);
+      expect(cardsRedir.headers.get("location")).toBe("cards/?lang=zh&wall=1");
+
+      const cardsPage = await fetch(`${base}/cards/?lang=zh`, { headers: { origin: "null" } });
+      expect(cardsPage.status).toBe(200);
+      expect(cardsPage.headers.get("access-control-allow-origin")).toBe("*");
+      const cardsHtml = await cardsPage.text();
+      expect(cardsHtml).toContain('id="dkBack"');
+      expect(cardsHtml).toContain('src="deck.js"');
+      expect(cardsHtml).toContain('href="../"');
+
+      const deckJsRes = await fetch(`${base}/cards/deck.js`, { headers: { origin: "null" } });
+      expect(deckJsRes.status).toBe(200);
+      expect(deckJsRes.headers.get("access-control-allow-origin")).toBe("*");
+      const deckJs = await deckJsRes.text();
+      expect(deckJs).toContain("../contributors/deck.json");
+      expect(deckJs).toContain("../magpie-small.svg");
+      expect(deckJs).not.toContain('fetch("/contributors/deck.json")');
+      expect(deckJs).not.toContain('load("/img/magpie-small.svg")');
+
+      // Contributor detail works with CORS for safe ID and rejects traversal
+      const cOk = await fetch(`${base}/contributors/c/alice.json`, { headers: { origin: "null" } });
       expect(cOk.status).toBe(200);
+      expect(cOk.headers.get("access-control-allow-origin")).toBe("*");
       const cBad1 = await fetch(`${base}/contributors/c/..%2F..%2Fetc%2Fpasswd.json`);
       expect(cBad1.status).toBe(400);
       const cBad2 = await fetch(`${base}/contributors/c/a%2Fb.json`);
       expect(cBad2.status).toBe(400);
 
-      // Force refresh sends If-None-Match ETag and keeps cached body on 304
-      const ref = await fetch(`${base}/api/refresh`, { method: "POST" });
+      // Force refresh sends If-None-Match ETag, includes CORS header, and keeps cached body on 304
+      const ref = await fetch(`${base}/api/refresh`, { method: "POST", headers: { origin: "null" } });
       expect(ref.status).toBe(200);
+      expect(ref.headers.get("access-control-allow-origin")).toBe("*");
       expect(calls.some((c) => c.url.endsWith("replay.json") && c.inm === '"r1"')).toBe(true);
 
       // Disk cache survives a fresh cache instance even if upstream fails

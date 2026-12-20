@@ -1,0 +1,219 @@
+// End-to-end verification of B9 (CORS in sandbox="allow-scripts" iframe),
+// B10 (left contributors list + right centered bird canvas + smooth <=3s
+// bidirectional navigation + fullscreen), and B11 (in-frame /cards/ deck +
+// Back button returning to main page) in real Chromium & WebKit browsers.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { startServer } from "../lib/server.mjs";
+
+const { chromium, webkit } = createRequire(import.meta.url)("playwright");
+
+// Build realistic multi-hundred-row wall/replay/deck payloads (deterministic, offline)
+const N = 420;
+const rows = [];
+const people = [];
+const events = [];
+const deck = [];
+for (let i = 0; i < N; i++) {
+  const id = `dev_${String(i).padStart(4, "0")}`;
+  const name = i === 0 ? "Alice" : i === 320 ? "ZedTarget" : `Contributor ${i}`;
+  rows.push([
+    id, name, "", "", "", 1, 3 + (i % 4), 0, id,
+    [["0.1." + (1000 + i), `fix something meaningful for contributor ${i}`]],
+  ]);
+  people.push([name, "", id]);
+  events.push([i % 12, i]);
+  deck.push({
+    id, no: i + 1, name, n: 3 + (i % 4),
+    since: { v: "v0.1.1000", t: 1790221746 },
+    lines: [{ v: "v0.1.1000", t: `built feature for ${i}` }],
+    count: 3 + (i % 4),
+    t: ["Builder", "贡献者", "貢献者"],
+  });
+}
+const wallPayload = JSON.stringify({
+  r: rows,
+  v: ["", "Discord"],
+  t: [["Builder"], ["贡献者"], ["貢献者"]],
+  p: {},
+});
+const replayPayload = JSON.stringify({
+  t0: 1750000000,
+  v: Array.from({ length: 12 }, (_, k) => `0.1.${1000 + k}`),
+  t: Array.from({ length: 12 }, (_, k) => k * 60),
+  p: people,
+  e: events,
+});
+const deckPayload = JSON.stringify(deck);
+
+const fakeFetch = async (url) => {
+  if (url.endsWith("/contributors/wall.json")) return new Response(wallPayload, { status: 200, headers: { "content-type": "application/json", etag: '"w"' } });
+  if (url.endsWith("/contributors/replay.json")) return new Response(replayPayload, { status: 200, headers: { "content-type": "application/json", etag: '"r"' } });
+  if (url.endsWith("/contributors/deck.json")) return new Response(deckPayload, { status: 200, headers: { "content-type": "application/json", etag: '"d"' } });
+  if (url.includes("/contributors/c/")) return new Response(JSON.stringify({ id: "dev_0000", lines: [{ v: "v0.1.1000", href: "https://example.test", t: "extra" }] }), { status: 200, headers: { "content-type": "application/json" } });
+  return new Response("not found", { status: 404 });
+};
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "page-contrib-e2e-"));
+const pluginSrv = await startServer({ cacheDir: tmp, options: { port: 0, siteUrl: "https://example.test" }, fetchImpl: fakeFetch });
+
+// Simulate Magpie Web host with sandbox="allow-scripts" iframe and /_magpie/plugin/tok/_magpie/service/ reverse proxy
+const PREFIX = "/_magpie/plugin/testtok/_magpie/service";
+const hostSrv = http.createServer((req, res) => {
+  const u = new URL(req.url || "/", "http://127.0.0.1");
+  if (u.pathname === "/") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(`<!doctype html><html><body style="margin:0;height:100vh;overflow:hidden">
+      <iframe id="pf" sandbox="allow-scripts" referrerpolicy="no-referrer" style="border:0;width:100vw;height:100vh"
+        src="${PREFIX}/?theme=dark&lang=zh&wall=1"></iframe>
+    </body></html>`);
+    return;
+  }
+  if (u.pathname.startsWith(PREFIX)) {
+    const rest = u.pathname.slice(PREFIX.length) || "/";
+    const prox = http.request({
+      host: "127.0.0.1",
+      port: pluginSrv.port,
+      method: req.method,
+      path: rest + u.search,
+      headers: { ...req.headers, host: `127.0.0.1:${pluginSrv.port}` },
+    }, (up) => {
+      const hdrs = { ...up.headers, "content-security-policy": "sandbox allow-scripts; frame-ancestors 'self'" };
+      res.writeHead(up.statusCode || 502, hdrs);
+      up.pipe(res);
+    });
+    prox.on("error", (e) => { res.writeHead(502); res.end(e.message); });
+    req.pipe(prox);
+    return;
+  }
+  res.writeHead(404);
+  res.end("not found");
+});
+await new Promise((ok) => hostSrv.listen(0, "127.0.0.1", ok));
+const hostBase = `http://127.0.0.1:${hostSrv.address().port}`;
+
+try {
+  for (const [ename, engine] of [["chromium", chromium], ["webkit", webkit]]) {
+    const browser = await (ename === "webkit" ? engine.launch() : engine.launch({ channel: "chromium" }));
+    try {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const page = await ctx.newPage();
+      const errors = [];
+      const consoleErrors = [];
+      page.on("pageerror", (e) => errors.push(String(e)));
+      page.on("console", (m) => { if (m.type() === "error") consoleErrors.push(m.text()); });
+
+      await page.goto(hostBase + "/", { waitUntil: "load" });
+      const frame = page.frameLocator("#pf");
+
+      // B9: sandbox iframe has opaque origin "null", yet wall.json & replay.json load cleanly via CORS
+      await frame.locator(".cw-virt .cw-list tbody tr").first().waitFor({ timeout: 10000 });
+      await frame.locator("#replay:not([hidden]) canvas.rp-fx").waitFor({ timeout: 10000 });
+
+      const pf = page.frames().find((f) => f !== page.mainFrame());
+      assert.ok(pf, `${ename}: plugin iframe not found`);
+      const initInfo = await pf.evaluate(() => {
+        const wall = document.querySelector(".wall-sec").getBoundingClientRect();
+        const bird = document.querySelector(".bird-sec").getBoundingClientRect();
+        const replay = document.querySelector("#replay").getBoundingClientRect();
+        return {
+          origin: window.origin,
+          loadingGone: !document.getElementById("loadingText"),
+          rows: document.querySelectorAll(".cw-list tbody tr").length,
+          wall, bird, replay,
+          hasBirdApi: !!window.magpieBird,
+          hasFocusApi: typeof window.__magpieWallFocus === "function",
+        };
+      });
+      assert.equal(initInfo.origin, "null", `${ename}: expected opaque sandbox origin`);
+      assert.equal(initInfo.loadingGone, true, `${ename}: loadingText still present`);
+      assert.ok(initInfo.rows > 0, `${ename}: no virtualized rows mounted`);
+      assert.equal(initInfo.hasBirdApi, true, `${ename}: window.magpieBird missing`);
+      assert.equal(initInfo.hasFocusApi, true, `${ename}: window.__magpieWallFocus missing`);
+
+      // B10 layout: left list on left, right bird canvas on right & vertically centered
+      assert.ok(initInfo.wall.right <= initInfo.bird.left + 2, `${ename}: list not left of bird: wall=${JSON.stringify(initInfo.wall)} bird=${JSON.stringify(initInfo.bird)}`);
+      const birdMid = initInfo.replay.top + initInfo.replay.height / 2;
+      const paneMid = initInfo.bird.top + initInfo.bird.height / 2;
+      assert.ok(Math.abs(birdMid - paneMid) < 40, `${ename}: bird not vertically centered: birdMid=${birdMid} paneMid=${paneMid}`);
+
+      // B10 bidirectional: bird -> left list smooth animated scroll within <= 3s
+      const t0 = Date.now();
+      const focused = await pf.evaluate(() => window.__magpieWallFocus("dev_0320", { smooth: true }));
+      assert.equal(focused, true, `${ename}: __magpieWallFocus returned false`);
+      await pf.waitForFunction(() => {
+        if (window.__magpieWallFocusing) return false;
+        const tr = document.getElementById("dev_0320");
+        if (!tr || !tr.classList.contains("cw-target")) return false;
+        const head = document.querySelector(".cw-head").getBoundingClientRect();
+        const wrap = document.getElementById("wallWrap").getBoundingClientRect();
+        const r = tr.getBoundingClientRect();
+        return r.top >= head.bottom - 1 && r.bottom <= wrap.bottom + 80;
+      }, null, { timeout: 3500 });
+      const elapsed = Date.now() - t0;
+      assert.ok(elapsed >= 250 && elapsed < 3000, `${ename}: smooth scroll duration out of range (${elapsed}ms)`);
+
+      // B10 bidirectional: left list row click -> right bird immediately highlights face without scrolling window
+      await frame.locator("#dev_0320").click({ position: { x: 20, y: 15 } });
+      await pf.waitForFunction(() => {
+        const w = window.magpieBird && window.magpieBird.where();
+        return w && Number.isFinite(w.x) && Number.isFinite(w.y);
+      }, null, { timeout: 5000 });
+      const winY = await pf.evaluate(() => window.scrollY);
+      assert.equal(winY, 0, `${ename}: window scrolled unexpectedly on split-pane list click`);
+
+      // B10 fullscreen toggle & Escape exit
+      await frame.locator("#replay .rp-full").click();
+      await pf.waitForFunction(() => document.getElementById("replay").classList.contains("rp-big"));
+      await pf.locator("#replay .rp-full").press("Escape");
+      await pf.waitForFunction(() => !document.getElementById("replay").classList.contains("rp-big"));
+
+      // B11: Clicking「贡献卡组」opens in-frame /cards/ with visible Back button + WebGL deck, and Back returns to wall with query params intact
+      await frame.locator("#cardsLink").click();
+      await pf.waitForURL(/\/cards\//, { timeout: 8000 });
+      await frame.locator("#dkBack").waitFor({ state: "visible", timeout: 8000 });
+      await frame.locator(".dk-modes:not([hidden])").waitFor({ state: "visible", timeout: 10000 });
+      const cardsInfo = await pf.evaluate(() => ({
+        url: location.href,
+        origin: window.origin,
+        dkOn: document.documentElement.classList.contains("dk-on"),
+        backText: document.getElementById("dkBackLabel")?.textContent?.trim(),
+        backHref: document.getElementById("dkBack")?.getAttribute("href"),
+        modes: [...document.querySelectorAll(".dk-modes button")].map((b) => b.textContent.trim()),
+      }));
+      assert.equal(cardsInfo.origin, "null", `${ename}: cards expected opaque sandbox origin`);
+      assert.equal(cardsInfo.dkOn, true, `${ename}: deck WebGL did not initialize`);
+      assert.equal(cardsInfo.backText, "返回贡献墙", `${ename}: unexpected back button label: ${cardsInfo.backText}`);
+      assert.deepEqual(cardsInfo.modes, ["翻阅", "卡夹", "铺开", "星河"]);
+      assert.ok(cardsInfo.backHref.includes("theme=dark") && cardsInfo.backHref.includes("lang=zh") && cardsInfo.backHref.includes("wall=1"),
+        `${ename}: back link lost query params: ${cardsInfo.backHref}`);
+
+      // Click Back button -> returns to Contributors Wall main page and reloads wall + bird cleanly
+      await frame.locator("#dkBack").click();
+      await pf.waitForURL((u) => !u.pathname.includes("/cards/"), { timeout: 8000 });
+      await frame.locator(".cw-virt .cw-list tbody tr").first().waitFor({ timeout: 10000 });
+      await frame.locator("#replay:not([hidden])").waitFor({ timeout: 10000 });
+      const backUrl = pf.url();
+      assert.ok(backUrl.includes("theme=dark") && backUrl.includes("lang=zh") && backUrl.includes("wall=1"),
+        `${ename}: returned URL lost params: ${backUrl}`);
+
+      // Verify zero page errors and zero CORS/sandbox console errors
+      assert.deepEqual(errors, [], `${ename}: pageerrors: ${errors.join("; ")}`);
+      const badConsole = consoleErrors.filter((t) => /cors|sandbox|allow-popups|failed to fetch/i.test(t));
+      assert.deepEqual(badConsole, [], `${ename}: CORS/sandbox console errors: ${badConsole.join("; ")}`);
+
+      console.log(`PASS ${ename}: B9 CORS + B10 split-pane (${elapsed}ms smooth jump, bird+list bidirectional, fullscreen) + B11 in-frame /cards/ + Back`);
+      await ctx.close();
+    } finally {
+      await browser.close();
+    }
+  }
+} finally {
+  hostSrv.close();
+  await pluginSrv.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+}

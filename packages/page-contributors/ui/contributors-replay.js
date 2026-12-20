@@ -65,9 +65,13 @@
   const day = new Intl.DateTimeFormat(lang, { year: "numeric", month: "short", day: "numeric" });
   const still = matchMedia("(prefers-reduced-motion: reduce)");
 
-  // the bird's outline, for the places; without it, a round lattice
+  // the bird's outline, for the places; without it, a round lattice.
+  // crossOrigin="anonymous" is required inside Magpie's sandbox="allow-scripts"
+  // iframe (opaque "null" origin) so birdOf's getImageData() doesn't throw
+  // SecurityError on a tainted canvas (chen 2026-12-21-B10).
   const outline = new Promise((ok) => {
     const img = new Image();
+    img.crossOrigin = "anonymous";
     img.onload = () => ok(img);
     img.onerror = () => ok(null);
     img.src = "magpie-small.svg";
@@ -1252,7 +1256,19 @@
       const u = under(e);
       if (u.i < 0) { showTip(-1); if (found >= 0) { found = -1; wake(); } return; }
       if (e.pointerType !== "mouse" && u.i !== tipFor) { showTip(u.i, u.mx, u.my); return; }
-      if (d.p[u.i][2]) location.hash = encodeURIComponent(d.p[u.i][2]);
+      const id = d.p[u.i][2];
+      if (!id) return;
+      if (full) setFull(false);
+      // Keep the clicked face glowing in the bird alongside the focused row
+      loadFirst(u.i);
+      found = u.i; foundAt = 0; foundAsked = performance.now(); foundY = NaN; foundStill = 0; hovering = false;
+      tipFor = -1;
+      wake();
+      if (typeof window.__magpieWallFocus === "function") {
+        window.__magpieWallFocus(id, { smooth: true });
+      } else {
+        location.hash = encodeURIComponent(id);
+      }
     });
 
     // --- the list's "In the bird" (wall.js): the bird, with that face glowing ---
@@ -1273,7 +1289,13 @@
         // a reader's own view goes to the face, at their zoom
         const n = slot[i];
         if (own && n >= 0 && n < cells.length) glide = { at: now, c: cam, x: panX, y: panY, to: held(cam, cells[n].x, cells[n].y) };
-        if (!full) root.scrollIntoView({ block: "center", behavior: still.matches ? "instant" : "smooth" });
+        if (!full) {
+          const rb = root.getBoundingClientRect();
+          const vh = window.innerHeight || 800;
+          if (rb.top < 0 || rb.bottom > vh) {
+            root.scrollIntoView({ block: "center", behavior: still.matches ? "instant" : "smooth" });
+          }
+        }
         wake();
         return true;
       },

@@ -24,28 +24,32 @@
     </div>
   </header>
 
-  <div id="replay" class="replay" data-no-record hidden></div>
+  <div class="cw-split">
+    <section class="wall-sec">
+      <div id="wallFind" class="cw-find" hidden data-one="1 位贡献者" data-many="{n} 位贡献者">
+        <input id="wallSearch" type="search" placeholder="按名字搜索贡献者…" autocomplete="off" spellcheck="false" aria-label="按名字搜索贡献者">
+        <span class="cw-n" aria-live="polite"></span>
+      </div>
+      <div id="wallWrap" class="table-wrap cw-wrap" data-wall="contributors/wall.json">
+        <table class="cw">
+          <colgroup><col class="cw-c1"><col></colgroup>
+          <thead>
+            <tr>
+              <th id="thName">贡献者</th>
+              <th id="thChanges">版本与改动</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td colspan="2" class="loading" id="loadingText">正在加载贡献墙…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
 
-  <section class="wall-sec">
-    <div id="wallFind" class="cw-find" hidden data-one="1 位贡献者" data-many="{n} 位贡献者">
-      <input id="wallSearch" type="search" placeholder="按名字搜索贡献者…" autocomplete="off" spellcheck="false" aria-label="按名字搜索贡献者">
-      <span class="cw-n" aria-live="polite"></span>
-    </div>
-    <div id="wallWrap" class="table-wrap cw-wrap" data-wall="contributors/wall.json">
-      <table class="cw">
-        <colgroup><col class="cw-c1"><col></colgroup>
-        <thead>
-          <tr>
-            <th id="thName">贡献者</th>
-            <th id="thChanges">版本与改动</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr><td colspan="2" class="loading" id="loadingText">正在加载贡献墙…</td></tr>
-        </tbody>
-      </table>
-    </div>
-  </section>
+    <aside class="bird-sec">
+      <div id="replay" class="replay" data-no-record hidden></div>
+    </aside>
+  </div>
 </main>
 <script>window.__magpieContribInitBody && window.__magpieContribInitBody();</script>
 <script src="contributors-replay.js"></script>

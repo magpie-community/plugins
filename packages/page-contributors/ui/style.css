@@ -83,9 +83,86 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 code, .mono { font-family: var(--mono); font-size: 12px; }
 
 .wrap {
-  max-width: 1120px;
+  max-width: 1480px;
   margin: 0 auto;
-  padding: 18px 20px 44px;
+  padding: 16px 20px 36px;
+}
+
+/* Split layout: left contributors list + right vertically centered bird canvas (chen 2026-12-21-B10) */
+.cw-split {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.bird-sec {
+  order: -1;
+  min-width: 0;
+}
+.wall-sec {
+  min-width: 0;
+}
+
+@media (min-width: 900px) {
+  html, body { height: 100%; overflow: hidden; }
+  .wrap {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    padding: 14px 20px 16px;
+  }
+  .head { flex: none; margin-bottom: 12px; }
+  .cw-split {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(400px, 1.05fr) minmax(380px, 1fr);
+    gap: 18px;
+    align-items: stretch;
+  }
+  .wall-sec {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    order: 0;
+  }
+  .cw-find { flex: none; margin: 0 0 10px; }
+  .table-wrap {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: auto;
+    position: relative;
+  }
+  .cw-virt .cw-head {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: var(--pane);
+    box-shadow: 0 1px 0 var(--line);
+  }
+  .bird-sec {
+    order: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-height: 0;
+  }
+  .bird-sec .replay {
+    width: 100%;
+    margin: 0;
+    max-height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  .bird-sec .rp-stage {
+    height: clamp(360px, 68vh, 660px);
+  }
+  .bird-sec .replay.rp-big {
+    max-height: none;
+  }
+  .bird-sec .replay.rp-big .rp-stage {
+    height: auto;
+  }
 }
 
 .head {
@@ -270,7 +347,26 @@ html.rp-locked { overflow: hidden; }
 .cw-virt .cw-list { contain: layout style; }
 .cw-virt .cw-list tr:last-child td { border-bottom: 1px solid var(--line); }
 .cw-virt .cw-list tr.cw-last td { border-bottom: 0; }
-.cw tr:target > td, .cw tr.cw-target > td { background: color-mix(in srgb, var(--accent-soft) 55%, transparent); }
+.cw-list tbody tr { cursor: pointer; transition: background-color .16s ease; }
+.cw-list tbody tr:hover > td { background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.cw tr:target > td, .cw tr.cw-target > td { background: color-mix(in srgb, var(--accent-soft) 62%, transparent); }
+.cw tr.cw-flash > td { animation: cwFlash 1.2s ease-out; }
+@keyframes cwFlash {
+  0% { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+  100% { background: color-mix(in srgb, var(--accent-soft) 62%, transparent); }
+}
+.cw-err-retry {
+  margin-left: 10px;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--pane);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cw-err-retry:hover { border-color: var(--ink3); }
 .cw-who { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
 .cw-who > div { min-width: 0; }
 .cw-av {
@@ -290,7 +386,7 @@ html.rp-locked { overflow: hidden; }
 .cw-alone::before { content: none; }
 .cw-bird { padding: 0; border: 0; background: none; font: inherit; font-size: 11.5px; font-weight: 500; line-height: inherit; cursor: pointer; }
 .cw-more-link { margin: 6px 0 0; font-size: 12.5px; }
-.cw tr { scroll-margin-top: 24px; }
+.cw tr { scroll-margin-top: 56px; }
 
 /* Wallpaper mode: transparent page canvas, translucent --pane cards matching built-in pages */
 html[data-magpie-wall],
@@ -301,6 +397,11 @@ html[data-magpie-wall] .replay.rp-big {
   background: color-mix(in srgb, var(--bg) 92%, transparent);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
+}
+html[data-magpie-wall] .cw-virt .cw-head {
+  background: color-mix(in srgb, var(--card) 72%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 html[data-magpie-wall] .cw th {
   background: color-mix(in srgb, var(--card) 30%, transparent);
