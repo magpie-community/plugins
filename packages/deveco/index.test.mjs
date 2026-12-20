@@ -377,6 +377,14 @@ describe("chat", () => {
     for (const k of ["Session-Id", "x-deveco-session", "x-deveco-task"]) expect(sent.get(k).length).toBeLessThanOrEqual(32)
   })
 
+  test("x-session-id maps to a stable Session-Id and is stripped before forwarding", async () => {
+    const h1 = await chatOnce({ "x-session-id": "client-sess-42" })
+    const h2 = await chatOnce({ "x-session-id": "client-sess-42" })
+    expect(h1.get("Session-Id")).toBe(idFrom("ses", "client-sess-42"))
+    expect(h2.get("Session-Id")).toBe(h1.get("Session-Id"))
+    expect(h1.get("x-session-id")).toBeNull()
+  })
+
   test("one conversation keeps one session; long ids are hashed, not cut into the same one", async () => {
     const a = "session-0f7d9c2e-4b1a-4c3e-9d2f-8a6b5c4d3e2f"
     const b = "session-0f7d9c2e-4b1a-4c3e-9d2f-8a6b5c4d3e30"
@@ -488,13 +496,49 @@ describe("chat refusals", () => {
   }
 
   test("a body that names its status is answered with that status", async () => {
-    const refused = { error: { message: "New session request rate exceeded. Please retry later.", type: "UserSessionLimitExceeded", code: "403" } }
+    const refused = { error: { message: "Model access forbidden.", type: "Forbidden", code: "403" } }
     const studio = fakeStudio({ "POST /sse/codeGenie/maas/v2/no-stream/chat/completions": () => json(200, refused) })
     const res = await sent(studio, { model: "deepseek-v4", stream: false, messages: [] })
     expect(res.status).toBe(403)
     expect(await res.json()).toEqual(refused)
     // the call's turn is over either way: DevEco Code leaves the queue on a refusal too
     expect(studio.calls.some((c) => c.url.pathname.endsWith("/exitSessionQueue"))).toBe(true)
+  })
+
+  test("UserSessionLimitExceeded is mapped to 429 in 200 JSON, SSE first frame, and direct 403 responses (plugins#2784)", async () => {
+    const wrapped = { error: { message: "New session request rate exceeded. Please retry later.", type: "UserSessionLimitExceeded", code: "403" } }
+    const s1 = fakeStudio({ "POST /sse/codeGenie/maas/v2/no-stream/chat/completions": () => json(200, wrapped) })
+    const r1 = await sent(s1, { model: "deepseek-v4", stream: false, messages: [] })
+    expect(r1.status).toBe(429)
+    expect(await r1.json()).toEqual(wrapped)
+    expect(s1.calls.some((c) => c.url.pathname.endsWith("/exitSessionQueue"))).toBe(true)
+
+    const s2 = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/chat/completions": () =>
+        new Response(`data: ${JSON.stringify(wrapped)}\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } }),
+    })
+    const r2 = await sent(s2, { model: "deepseek-v4", stream: true, messages: [] })
+    expect(r2.status).toBe(429)
+    expect(await r2.json()).toEqual(wrapped)
+    expect(s2.calls.some((c) => c.url.pathname.endsWith("/exitSessionQueue"))).toBe(true)
+
+    const flat = { message: "New session request rate exceeded. Please retry later.", type: "UserSessionLimitExceeded", code: "403" }
+    const s3 = fakeStudio({
+      "POST /sse/codeGenie/maas/v2/chat/completions": () =>
+        new Response(JSON.stringify(flat), { status: 403, headers: { "content-type": "application/json", "retry-after": "5" } }),
+    })
+    const r3 = await sent(s3, { model: "deepseek-v4", stream: true, messages: [] })
+    expect(r3.status).toBe(429)
+    expect(r3.headers.get("retry-after")).toBe("5")
+    expect(await r3.json()).toEqual(flat)
+    expect(s3.calls.some((c) => c.url.pathname.endsWith("/exitSessionQueue"))).toBe(true)
+
+    // Non-rate-limit HTTP 403 stays 403
+    const other403 = { error: { message: "Forbidden", type: "Forbidden" } }
+    const s4 = fakeStudio({ "POST /sse/codeGenie/maas/v2/chat/completions": () => json(403, other403) })
+    const r4 = await sent(s4, { model: "deepseek-v4", stream: true, messages: [] })
+    expect(r4.status).toBe(403)
+    expect(await r4.json()).toEqual(other403)
   })
 
   test("a streamed call refused with JSON is answered with that status", async () => {

@@ -473,12 +473,32 @@ function endsThen(res, done) {
 // as it was, a caller reads the 200 and an empty reply as a model with nothing
 // to say, the queue never leaves, and nothing retries.
 //
+// UserSessionLimitExceeded is Huawei's rate limit on new session creation,
+// even when Huawei reports it with HTTP/code 403 (plugins#2784). Mapping it to
+// 429 lets magpie's gateway retry with backoff and fall back across accounts
+// or models in a routing group instead of failing the turn as a 403 denial.
+const isRateLimit = (body) =>
+  body?.error?.type === "UserSessionLimitExceeded" || body?.type === "UserSessionLimitExceeded"
+
+const refusalStatus = (body) => {
+  if (isRateLimit(body)) return 429
+  const code = Number(body?.error?.code)
+  return Number.isInteger(code) && code >= 400 && code <= 599 ? code : 0
+}
+
+const refusalHeaders = (res) => {
+  const headers = { "content-type": "application/json" }
+  const retryAfter = res?.headers?.get("retry-after")
+  if (retryAfter) headers["retry-after"] = retryAfter
+  return headers
+}
+
 // The status the body names is the call's status; the body stays the vendor's
 // words, in the shape the caller was given. {refused} is that reply, {pass} the
 // one to hand on: the same answer, its body read and put back.
 export async function refusalOf(res) {
   const pass = () => ({ pass: res })
-  if (!res.ok) return pass()
+  if (!res.ok && res.status !== 403) return pass()
   if (!/application\/json/i.test(res.headers.get("content-type") ?? "")) return pass()
   let text
   try {
@@ -492,15 +512,15 @@ export async function refusalOf(res) {
   } catch {
     body = undefined
   }
-  const code = Number(body?.error?.code)
-  if (Number.isInteger(code) && code >= 400 && code <= 599) {
-    return {
-      refused: new Response(text, {
-        status: code,
-        statusText: "",
-        headers: { "content-type": "application/json" },
-      }),
+  if (!res.ok) {
+    if (isRateLimit(body)) {
+      return { refused: new Response(text, { status: 429, statusText: "", headers: refusalHeaders(res) }) }
     }
+    return { pass: new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers }) }
+  }
+  const status = refusalStatus(body)
+  if (status) {
+    return { refused: new Response(text, { status, statusText: "", headers: refusalHeaders(res) }) }
   }
   return { pass: new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers }) }
 }
@@ -537,10 +557,10 @@ const frameRefusal = (frame) => {
     } catch {
       continue
     }
-    const code = Number(body?.error?.code)
-    if (!Number.isInteger(code) || code < 400 || code > 599) continue
+    const status = refusalStatus(body)
+    if (!status) continue
     const text = JSON.stringify(body)
-    return new Response(text, { status: code, statusText: "", headers: { "content-type": "application/json" } })
+    return new Response(text, { status, statusText: "", headers: { "content-type": "application/json" } })
   }
   return null
 }
@@ -693,7 +713,7 @@ export function createPlugin({
 
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
     const headers = headersOf(init)
-    const session = sessionOf(headers.get("x-deveco-session") || headers.get("x-magpie-session") || headers.get("x-session-affinity"))
+    const session = sessionOf(headers.get("x-deveco-session") || headers.get("x-magpie-session") || headers.get("x-session-affinity") || headers.get("x-session-id"))
     // DevEco Code sends its session as x-deveco-session and Session-Id only.
     for (const k of ["x-session-affinity", "x-session-id", "x-parent-session-id"]) headers.delete(k)
     let chatId = chatIds.get(session)
