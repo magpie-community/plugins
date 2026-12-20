@@ -98,6 +98,15 @@ SSO 号池按账号身份（同邮箱）聚合展示，每个账号一行：
   3. `POST https://console.x.ai/v1/responses`：带 `Authorization: DPoP <token>`、`DPoP` proof（`jti/htm/htu/iat/ath`）、`x-apikey`、`x-cluster: https://us-east-1.api.x.ai`、SSO cookies，按 grok2api `console/normalize.go` 规范化请求（`store=false`、清理有状态字段、`response_format`→`text.format`、input content 类型、reasoning effort、tools/tool_choice、grok-4.5 去除 search tools、强制 `include: reasoning.encrypted_content`），SSE/JSON 原样转发给 Magpie。
 - Magpie 侧配置为 `@ai-sdk/openai` / Responses API，因此 OpenAI Responses、Chat Completions、Anthropic Messages 入口都由 Magpie 网关转换后到达本插件。
 
+
+## v0.2.2 correctness fixes
+
+- SSO upserts are serialized per provider and duplicate imports return the existing key without replacing a later token.
+- Build OAuth allocation is serialized globally, rechecks existing Build email under the lock, and never overwrites an existing `grok` / `grok#…` credential.
+- Identity aggregation accepts only normalized email addresses or stable user IDs; missing/invalid email accounts remain separate.
+- Console Chromium contexts recover after eviction/helper restart; expired Console SSO is checked by the usage hook.
+- Active page jobs are recorded in a 0600 state file; after a host restart they return an explicit interrupted error instead of pretending the task is absent.
+
 ## 安全与存储
 
 - SSO 存在 Magpie 的 `plugin-auth.json`（文件 0600，Magpie 自己的安全存储）对应账号的 `metadata.sso` 中；页面 API 只返回邮箱、key、channel、tier、状态、Build 关联等，不返回 token。
