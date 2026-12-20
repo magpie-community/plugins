@@ -37,6 +37,15 @@ export const runs = (pj) => !!pj.main || named(pj.exports)
 
 const said = (v) => String(v ?? "").trim() !== ""
 
+// a local masking model (magpie.privacyModels) or a rule pack
+// (magpie.privacyRules) runs its own launcher in magpie, with no JS host
+// entry. A rule pack beside the model is what decides, so one that is
+// declared but has no command or categories leaves the package a
+// provider. Matches privacyModelsPresent and privacyRulesPresent in
+// magpie's internal/plugin/privacy.go (#10170).
+const privacyModels = (mg) => said(mg.privacyModels?.command) && mg.privacyRules == null
+const privacyRules = (rules) => !!rules && typeof rules === "object" && said(rules.command) && Array.isArray(rules.categories) && rules.categories.length > 0
+
 // kindOf is the kind magpie shows, or "" for a provider
 export function kindOf(pj) {
   const mg = pj.magpie ?? {}
@@ -47,7 +56,7 @@ export function kindOf(pj) {
   if (said(mg.agent)) return "agent"
   if (said(mg.page?.file) && (!r || (Array.isArray(pj.keywords) && pj.keywords.some((k) => typeof k === "string" && k.trim().toLowerCase() === "magpie-page")))) return "page"
   if (!r && said(mg.hooks)) return "hooks"
-  if (!r && said(mg.privacyModels?.command)) return "privacy"
+  if (!r && (privacyModels(mg) || privacyRules(mg.privacyRules))) return "privacy"
   return ""
 }
 
