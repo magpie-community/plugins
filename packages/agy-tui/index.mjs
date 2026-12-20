@@ -828,7 +828,12 @@ function readModelList(home) {
     const read = { list, fetchedAt: Number.isFinite(saved.fetchedAt) ? saved.fetchedAt : 0, ...(tier ? { tier, ...(tierName ? { tierName } : {}) } : {}) }
     modelLists.set(home, read)
     return read
-  } catch {
+  } catch (error) {
+    // gone from the account's folder: no list, as after a restart
+    if (error?.code === "ENOENT") {
+      modelLists.delete(home)
+      return null
+    }
     return modelLists.get(home) ?? null
   }
 }
@@ -2554,6 +2559,67 @@ function refused(why) {
   return Object.assign(new Failure(403, `agy-tui: ${why}`, { "x-should-retry": "false" }), { kind: "permission_error", noRetry: true })
 }
 
+// ---- a model the account doesn't have
+//
+// agy started on a model (--model) it can't run for the account runs
+// another, and says so only on its screen and in its log: a model it
+// doesn't know ("⎿ model X is not recognized as a known model or custom
+// model in settings. Using "Y" instead." drawn above its prompt, "Failed to
+// resolve model flag X" logged; agy 1.6.1, tried), and one the account's
+// plan doesn't serve ("Static model X is unavailable; falling back to
+// default model Y", "Inherited model …" for a chat carried on; agy 1.6.1's
+// strings). Its reply is the other model's and a 200 (CNYellowMaster on X:
+// a free and a Pro trial account tested Claude and Neon green, answered by
+// Gemini). So a model missing from the account's own list (`agy models`,
+// kept per account) is turned away before agy starts, and a turn whose agy
+// says it swapped the model fails, in the words magpie takes for a model
+// this account doesn't serve (provider.ModelUnserved): that model is
+// rested on this account alone and the request goes to another.
+//
+// Each is read where agy itself writes it: the screen's as agy's own
+// notice (⎿), the log's after its line's head (LOG_HEAD), so a message
+// that quotes them, on the screen or in the log, is not taken for agy's
+// word.
+const MODEL_UNRECOGNIZED = /⎿ model (\S+) is not recognized as a known model or custom model in settings\. Using "([^"]+)" instead/
+const MODEL_UNAVAILABLE = new RegExp(`${LOG_HEAD.source}((?:Static|Inherited) model (.+?) is unavailable; falling back to default model ([^\\n]+))`, "m")
+const MODEL_FLAG_UNRESOLVED = new RegExp(`${LOG_HEAD.source}(Failed to resolve model flag (\\S+?):[^\\n]*)`, "m")
+// the model agy settles on, by its name, once it has the account's models
+// (agy 1.6.1, a known model and an unknown one alike)
+const MODEL_SETTLED = new RegExp(`${LOG_HEAD.source}Propagating selected model override to backend: label="([^"\\n]+)"`, "gm")
+const sameName = (a, b) => String(a ?? "").replace(/\s+/g, " ").trim().toLowerCase() === String(b ?? "").replace(/\s+/g, " ").trim().toLowerCase()
+
+// modelSwapOf is what agy, started on a model whose name (in the account's
+// list) is name, says it runs instead: { asked, used, said } or null. The
+// screen's line is read with its wrapping undone. A log's warning is let
+// go when agy's last word on the model, later in the log, is the model
+// asked for: what agy logs before it has the account's models is not
+// what it runs.
+export function modelSwapOf(screen, log, name = "") {
+  const drawn = MODEL_UNRECOGNIZED.exec(String(screen ?? "").replace(/\s+/g, " "))
+  if (drawn) return { asked: drawn[1], used: drawn[2], said: drawn[0].slice(2) }
+  const text = String(log ?? "")
+  const gone = MODEL_UNAVAILABLE.exec(text) ?? MODEL_FLAG_UNRESOLVED.exec(text)
+  if (!gone) return null
+  const settled = [...text.slice(gone.index).matchAll(MODEL_SETTLED)].at(-1)?.[1] ?? ""
+  if (settled && name && sameName(settled, name)) return null
+  return { asked: gone[2].trim(), used: (gone[3] ?? settled).trim(), said: gone[1].trim() }
+}
+
+// modelUnserved is the 400 for a model this account doesn't have: why is
+// what says so
+export function modelUnserved(model, why) {
+  return Object.assign(new Failure(400, `agy-tui: model ${model} is not available to this agy account: ${why}`), { kind: "invalid_request_error" })
+}
+
+// unlistedModel is why the account's kept list (cachedModels) rules out
+// agy's model for the request, or "": a list kept and not naming it. With
+// no list kept, agy is asked.
+export function unlistedModel(agyModel, kept) {
+  const list = Array.isArray(kept?.list) ? kept.list : null
+  if (!agyModel || !list?.length || list.some((m) => m?.id === agyModel)) return ""
+  return `this account's models (agy models) don't include it; fetch the account's models again if that has changed`
+}
+
 // sessionHome makes dir the HOME of one turn that has the caller's tools:
 // the account's home linked in, entry by entry, but for .gemini/config,
 // which is the turn's own, so the MCP server in its mcp_config.json (which
@@ -3276,6 +3342,16 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     return asked.join("\n")
   }
 
+  // swapped is the failure of a turn whose agy says it runs another model
+  // than `model` (modelSwapOf), or null; its screen is read only before
+  // the message is typed (onScreen), when nothing on it is the chat's
+  const swapped = (onScreen) => {
+    if (!model) return null
+    const name = (modelLists.get(home) ?? readModelList(home))?.list?.find((m) => m.id === model)?.name ?? ""
+    const swap = modelSwapOf(onScreen ? screen : "", turnLog(home, ws, logsBefore), name)
+    return swap ? modelUnserved(model, `agy runs ${swap.used ? `"${swap.used}"` : "its default model"} instead (agy: ${swap.said})`) : null
+  }
+
   // begin types a request into this agy, its files and then its message,
   // and resolves with the turn once agy has it
   const begin = async (req) => {
@@ -3368,6 +3444,10 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       }
       const kept = ineligible()
       if (kept) throw kept
+      // agy that runs another model than the one it was started on says so
+      // as it starts: nothing is typed then (modelSwapOf)
+      const swappedFirst = swapped(!conversation)
+      if (swappedFirst) throw swappedFirst
       let files
       try {
         // the images and videos, in the turn's folder: agy copies each one
@@ -3800,6 +3880,10 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         }
         look()
         if (retryEnding && !found?.answer) throw retryEnding
+        // or says it only once it has the account's models: the answer is
+        // that other model's, not the one asked for
+        const swappedLate = swapped(false)
+        if (swappedLate) throw swappedLate
         const tail = screenTail(screen)
         const needEnding = !found?.answer && !declined.length && !asked
         const logText = needEnding ? turnLog(home, ws, logsBefore) : ""
@@ -6032,7 +6116,13 @@ export async function handle(home, input, init = {}) {
   // the level of a model listed with its levels as variants, as the
   // agent asked (efforts.mjs); a level's own id is run as it is
   const said = headers.get("x-magpie-effort") ?? ""
-  const agyModel = agyModelOf(model, (modelLists.get(home) ?? readModelList(home))?.list, body, said)
+  const kept = modelLists.get(home) ?? readModelList(home)
+  const agyModel = agyModelOf(model, kept?.list, body, said)
+  // a model the account's own list doesn't have is one agy would swap for
+  // its default and answer with (modelSwapOf); the list as its file has it
+  // now, so a list taken away is no reason to refuse
+  const unlisted = kept && unlistedModel(agyModel, readModelList(home))
+  if (unlisted) return failureResponse(modelUnserved(model, unlisted))
   // Chat translation can put a user message immediately after a tool result.
   let fallback = null
   const hasParked = (results, at) => {

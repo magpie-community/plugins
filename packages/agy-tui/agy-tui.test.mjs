@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, unlistedModel, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, modelSwapOf, modelUnserved, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { RETRIED, callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -3365,6 +3365,98 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     }
   }, 60_000)
 
+  // CNYellowMaster on X: a free and a Pro trial account tested Claude and
+  // Neon models green through agy-tui, each answered by Gemini. agy
+  // 1.6.1, started with a --model it can't run, draws and logs that it
+  // runs another, and answers 200 from that one (tried with agy 1.6.1
+  // against a fake Gemini, no account). The turn fails instead, with the
+  // words magpie rests that model alone on this account for.
+  const UNRECOGNIZED_NOTICE = '  ⎿  model claude-opus-4-6 is not recognized as a known model or custom model in\n     settings. Using "Gemini 3.1 Pro (Low)" instead.'
+  const SWAP_LOG = [
+    "I1219 19:45:30.143309       1 model_resolver.go:107] Resolving model claude-opus-4-6",
+    "W1219 19:45:30.186828     455 model_config_manager.go:107] Failed to resolve model flag claude-opus-4-6: model claude-opus-4-6 is not recognized as a known model or custom model in settings",
+    'I1219 19:45:30.186857     455 model_config_manager.go:410] Propagating selected model override to backend: label="Gemini 3.1 Pro (Low)"',
+  ].join("\n")
+  const unservedBody = async (res) => {
+    expect(res.status).toBe(400)
+    const { error } = await res.json()
+    expect(error.type).toBe("invalid_request_error")
+    // magpie's provider.ModelUnserved, and none of its sign-in words
+    expect(error.message).toMatch(/model.{0,80}not available/i)
+    expect(error.message).not.toMatch(/token|api.?key|credential|sign.?in|log.?in|expired|session/i)
+    return error.message
+  }
+
+  test("CNYellowMaster: agy drawing that it runs another model than the one asked fails the turn as a model this account doesn't have, nothing typed, a stream asked for or not", async () => {
+    set("FAKE_TUI_BOOT_NOTICE", UNRECOGNIZED_NOTICE)
+    try {
+      for (const stream of [false, true]) {
+        clearRecords()
+        fs.rmSync(record + ".typed", { force: true })
+        const message = await unservedBody(await chatOn(resumes, [hello], stream))
+        expect(message).toContain('agy runs "Gemini 3.1 Pro (Low)" instead')
+        expect(fs.existsSync(record + ".turn")).toBe(false)
+      }
+    } finally {
+      delete process.env.FAKE_TUI_BOOT_NOTICE
+    }
+  }, 60_000)
+
+  test("CNYellowMaster: agy logging that it swapped the model, as it starts or once the message is typed, fails the turn the same way", async () => {
+    for (const env of ["FAKE_TUI_LOG", "FAKE_TUI_TURN_LOG"]) {
+      set(env, SWAP_LOG)
+      try {
+        clearRecords()
+        const message = await unservedBody(await chatOn(resumes, [hello]))
+        expect(message).toContain("Failed to resolve model flag claude-opus-4-6")
+        // logged as it starts: failed before the message was typed
+        expect(fs.existsSync(record + ".turn")).toBe(env === "FAKE_TUI_TURN_LOG")
+      } finally {
+        delete process.env[env]
+      }
+    }
+  }, 60_000)
+
+  test("CNYellowMaster: what agy logs of the model before it has the account's models, the model then run, answers as before", async () => {
+    // agy 1.6.1 for a model it runs: the early override line, then the
+    // model it settles on is the one asked
+    set("FAKE_TUI_LOG", [
+      "E1219 19:46:13.871212       1 common.go:373] failed to apply model override: failed to resolve model: model gemini-3.1-pro-low is not recognized as a known model or custom model in settings",
+      'I1219 19:46:13.883644     435 model_config_manager.go:410] Propagating selected model override to backend: label="Gemini 3.1 Pro (Low)"',
+    ].join("\n"))
+    try {
+      clearRecords()
+      const res = await chatOn(resumes, [hello])
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].message.content).toBe("the fake's answer")
+    } finally {
+      delete process.env.FAKE_TUI_LOG
+    }
+  }, 60_000)
+
+  test("CNYellowMaster: a model the account's own list (agy models) doesn't have is turned away before agy starts; one it has runs", async () => {
+    const mine = path.join(state, "agy-tui", "accounts", "2468ace013579bdf")
+    fs.mkdirSync(path.dirname(tokenFile(mine)), { recursive: true })
+    fs.writeFileSync(tokenFile(mine), "")
+    // a free account's list: Gemini only, each level by its own id
+    fs.writeFileSync(path.join(mine, "magpie-models.json"), JSON.stringify({ version: 1, fetchedAt: 1, list: [{ id: "gemini-3.1-pro-low", name: "Gemini 3.1 Pro (Low)" }, { id: "gemini-3.1-pro-high", name: "Gemini 3.1 Pro (High)" }] }))
+    set("AGY_PATH", resumes)
+    const ask = (model) => handle(mine, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model, messages: [hello] }) })
+    for (const model of ["claude-opus-4-6", "gemini-4-neon"]) {
+      clearRecords()
+      const message = await unservedBody(await ask(model))
+      expect(message).toContain(`model ${model} is not available to this agy account`)
+      expect(fs.existsSync(record + ".starts")).toBe(false)
+    }
+    // the family id of a model it lists at levels, and a level's own id
+    for (const model of ["gemini-3.1-pro", "gemini-3.1-pro-low"]) {
+      clearRecords()
+      const res = await ask(model)
+      expect(res.status).toBe(200)
+      expect(JSON.parse(fs.readFileSync(record, "utf8")).args.join(" ")).toContain("gemini-3.1-pro-")
+    }
+  }, 60_000)
+
   // slideslide (plugins#2483), agy 1.5.30 on Windows, an account agy
   // serves (Google AI Pro) whose `agy usage` is refused: agy's TUI "does
   // briefly render the ⚠ Eligibility Check banner with the exact same
@@ -4756,7 +4848,9 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       ["a tool added", {}, { tools: [READ, WRITE] }, "gemini-3.1-pro-low", undefined],
       ["the tools gone", {}, { tools: [] }, "gemini-3.1-pro-low", undefined],
     ]
-    fs.writeFileSync(path.join(home, "magpie-models.json"), JSON.stringify({ version: 1, fetchedAt: 1, list: parseModels(AGY_MODELS) }))
+    // the account lists every model the cases ask (one it doesn't list is
+    // refused before agy starts)
+    fs.writeFileSync(path.join(home, "magpie-models.json"), JSON.stringify({ version: 1, fetchedAt: 1, list: parseModels(`${AGY_MODELS}gemini-3.1-pro-low  Gemini 3.1 Pro (Low)\ngemini-3.1-pro-high  Gemini 3.1 Pro (High)\n`) }))
     try {
       for (const [, before, after, agyModel, headers] of cases) {
         await withCall(async () => {
@@ -7997,5 +8091,54 @@ describe("disk cleanup: periodic orphan sweep, log pruning, and conversation_sum
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
     }
+  })
+})
+
+// CNYellowMaster on X: what agy 1.6.1 draws and logs when it runs another
+// model than the --model it was started with, as agy wrote it (tried
+// against a fake Gemini, no account), and what it writes when it runs the
+// one asked
+describe("a model agy swapped", () => {
+  const HEAD = (n) => `W1219 19:45:30.18682${n}     455 model_config_manager.go:107] `
+  const SETTLED = (label) => `I1219 19:45:30.186857     455 model_config_manager.go:410] Propagating selected model override to backend: label="${label}"`
+
+  test("agy's notice above its prompt, wrapped as drawn, names the model asked and the one run", () => {
+    const screen = 'agy\n  ⎿  model claude-opus-4-6 is not recognized as a known model or custom model in\n     settings. Using "Gemini 3.1 Pro (Low)" instead.\n────\n>\n────\n  ? for shortcuts'
+    expect(modelSwapOf(screen, "", "")).toMatchObject({ asked: "claude-opus-4-6", used: "Gemini 3.1 Pro (Low)" })
+  })
+
+  test("the log's unresolved model flag, and its plan's static or inherited model unavailable, are a swap", () => {
+    const flag = `${HEAD(8)}Failed to resolve model flag claude-opus-4-6: model claude-opus-4-6 is not recognized as a known model or custom model in settings\n${SETTLED("Gemini 3.1 Pro (Low)")}`
+    expect(modelSwapOf("", flag, "Claude Opus 4.6")).toMatchObject({ asked: "claude-opus-4-6", used: "Gemini 3.1 Pro (Low)" })
+    // no list kept, so no name known: the warning is taken as it is
+    expect(modelSwapOf("", flag, "")).toMatchObject({ asked: "claude-opus-4-6" })
+    for (const kind of ["Static", "Inherited"]) {
+      const log = `${HEAD(1)}${kind} model claude-opus-4-6-thinking is unavailable; falling back to default model gemini-3.8-flash-high`
+      expect(modelSwapOf("", log, "Claude Opus 4.6 (Thinking)")).toMatchObject({ asked: "claude-opus-4-6-thinking", used: "gemini-3.8-flash-high" })
+    }
+  })
+
+  test("the early override line agy logs for every model, and a warning the model asked then settles past, are not a swap", () => {
+    const early = "E1219 19:46:13.871212       1 common.go:373] failed to apply model override: failed to resolve model: model gemini-4-neon-high is not recognized as a known model or custom model in settings"
+    expect(modelSwapOf("", `${early}\n${SETTLED("Gemini 4 Neon (High)")}`, "Gemini 4 Neon (High)")).toBeNull()
+    const flag = `${HEAD(8)}Failed to resolve model flag gemini-4-neon-high: retrying\n${SETTLED("Gemini 4 Neon  (High)")}`
+    expect(modelSwapOf("", flag, "gemini 4 neon (high)")).toBeNull()
+  })
+
+  test("words that quote agy's, in the chat on the screen or in a logged message, are not agy's", () => {
+    const quoted = 'Static model x is unavailable; falling back to default model y. model a is not recognized as a known model or custom model in settings. Using "b" instead'
+    expect(modelSwapOf(`> ${quoted}`, `I1219 10:00:00.000001 9 chat.go:1] user said: ${quoted}\nFailed to resolve model flag z: no`, "")).toBeNull()
+  })
+
+  test("a model the kept list doesn't name is ruled out; one it names, or no list kept, is left to agy", () => {
+    const kept = { list: [{ id: "gemini-3.1-pro-low", name: "Gemini 3.1 Pro (Low)" }] }
+    expect(unlistedModel("claude-opus-4-6", kept)).toContain("agy models")
+    expect(unlistedModel("gemini-3.1-pro-low", kept)).toBe("")
+    expect(unlistedModel("claude-opus-4-6", null)).toBe("")
+    expect(unlistedModel("claude-opus-4-6", { list: [] })).toBe("")
+    expect(unlistedModel("", kept)).toBe("")
+    const failure = modelUnserved("claude-opus-4-6", "why")
+    expect(failure.status).toBe(400)
+    expect(failure.kind).toBe("invalid_request_error")
   })
 })

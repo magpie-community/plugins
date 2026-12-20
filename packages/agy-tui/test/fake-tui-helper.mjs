@@ -287,6 +287,14 @@ rl.on("line", (line) => {
       }
       return
     }
+    // FAKE_TUI_BOOT_NOTICE: what agy 1.6.1 draws above its prompt as it
+    // starts, its notice for a --model it doesn't know ("  ⎿  model X is
+    // not recognized … Using "Y" instead."), and goes on to its prompt; a
+    // message typed then is answered (by the other model) as any other
+    if (process.env.FAKE_TUI_BOOT_NOTICE) {
+      out({ screen: `agy\n${process.env.FAKE_TUI_BOOT_NOTICE}\n────\n>\n────\n  ${READY}` })
+      return
+    }
     out({ screen: `agy\n────\n>\n────\n  ${READY}` })
   } else if (typeof m.write === "string" && dialog) {
     // agy's own prompt takes the keys: arrows move, enter picks; a
@@ -348,6 +356,10 @@ rl.on("line", (line) => {
     const attachments = media.splice(0)
     fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media: attachments, pid: process.pid, conversation: carried, experiments }))
     out({ screen: `> ${prompt}\n  ${BUSY}` })
+    // FAKE_TUI_TURN_LOG: what agy logs once the message is typed, before
+    // it answers (agy 1.6.1 settles its model when it has the account's
+    // models, which can be after its prompt is drawn)
+    if (process.env.FAKE_TUI_TURN_LOG) fs.appendFileSync(logFile, process.env.FAKE_TUI_TURN_LOG.replace(/\n?$/, "\n"))
     // FAKE_TUI_ASK: agy asks to approve one of its own tools, as agy 1.5.23
     // draws it when a call gets no decision, and waits there, answering nothing
     const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
