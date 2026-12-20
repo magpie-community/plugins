@@ -83,9 +83,11 @@ access token, `lang: en`, a `Chat-Id` kept per session, `Session-Id` and `x-deve
 `X-DevEco-Improvement-Enabled: false`. Huawei turns away a `Session-Id` or `x-deveco-task` over
 32 characters, so both have DevEco Code's own 30-character shape (`ses_`/`msg_`, 12 hex digits,
 14 base62). The session is the caller's (`x-deveco-session`, magpie's `X-Magpie-Session`, else
-`x-session-affinity`): one of DevEco Code's own ids goes as it came, any other always maps to
-the same `ses_` id (a hash, so two long ids that start alike stay apart), and a call that names
-none gets a new one. `x-deveco-task` is the turn's: the same for every tool step of one user
+`x-session-affinity`, `x-session-id`): one of DevEco Code's own ids goes as it came, any other
+always maps to the same `ses_` id (a hash, so two long ids that start alike stay apart). A call
+that names none is named by its conversation's opening (the messages up to the first user
+message) and the account, so every step of one conversation keeps one session; with no user
+message it gets a new one. `x-deveco-task` is the turn's: the same for every tool step of one user
 message, new with the next. A reasoning model gets `thinking: { type: "enabled" }`. A call that
 isn't streamed goes to `/no-stream/chat/completions` with `Accept: application/json`, a streamed
 one with `Accept: text/event-stream`, whatever the caller asked (each answers 406 to the other).
@@ -108,6 +110,7 @@ MaaS（华为云 CodeArts / OfficeAce 请用 `@magpie-community/opencode-codeart
 > **非官方**，与华为及 DevEco Code 无关，按 DevEco Code 的方式调用其接口，可能不符合华为的条款，接口也可能随时变化，
 > 风险自负。所有请求读自 DevEco Code 的 MIT 源码（0.2.6，对话请求头按 0.3.1-stable），在模拟服务器上测试过。
 0.1.1 起 `Session-Id` 和 `x-deveco-task` 都是 DevEco Code 自己的 30 字符格式，不再报 “X-DevEco-Task is too long”。
+0.1.6 起没带会话的请求按对话开头认会话，同一段对话的每一步不再各开一个新会话（UserSessionLimitExceeded）。
 > 遇到问题请带上报错开 issue。
 
 使用条件与 DevEco Code 相同：中国大陆华为账号、已完成实名认证、已在本机的 DevEco Code 里同意产品协议（或运行

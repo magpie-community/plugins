@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DevEcoCodePlugin, _internal } from "./index.mjs"
 
-const { createPlugin, idFrom, freshId, sessionOf, taskOf, modelsOf, agreementsAccepted, europeanTimezone, decodeJwt, listenLoopback, ENDPOINTS, CLIENT_VERSION } = _internal
+const { createPlugin, idFrom, freshId, sessionOf, openingOf, taskOf, modelsOf, agreementsAccepted, europeanTimezone, decodeJwt, listenLoopback, ENDPOINTS, CLIENT_VERSION } = _internal
 const STUDIO = ENDPOINTS.studio
 const MAAS = `${STUDIO}/sse/codeGenie/maas/v2`
 
@@ -395,6 +395,38 @@ describe("chat", () => {
     expect(sessionOf(a)).toBe(first)
     // no session from the caller: a new one each call, as no conversation is named
     expect(sessionOf("")).not.toBe(sessionOf(""))
+  })
+
+  test("a conversation that names no session keeps one, by its opening", async () => {
+    const opening = [{ role: "system", content: "You are a helper." }, { role: "user", content: "fix the build" }]
+    const step1 = await chatOnce({}, opening)
+    const step2 = await chatOnce({}, [...opening, { role: "assistant", tool_calls: [{ id: "c1" }] }, { role: "tool", content: "ok" }])
+    const step3 = await chatOnce({}, [...opening, { role: "assistant", content: "done" }, { role: "user", content: "thanks" }])
+    expect(step1.get("Session-Id")).toMatch(SHAPE("ses"))
+    expect(step2.get("Session-Id")).toBe(step1.get("Session-Id"))
+    expect(step3.get("Session-Id")).toBe(step1.get("Session-Id"))
+    expect(step3.get("x-deveco-task")).not.toBe(step1.get("x-deveco-task"))
+    // another conversation, or another account, is another session
+    expect((await chatOnce({}, [opening[0], { role: "user", content: "write a test" }])).get("Session-Id")).not.toBe(step1.get("Session-Id"))
+    expect(sessionOf(openingOf(opening, "other-jwt"))).not.toBe(step1.get("Session-Id"))
+    // nothing to keep: no user message is a new session each call
+    expect(openingOf([{ role: "system", content: "x" }], JWT)).toBe("")
+    expect(openingOf(undefined, JWT)).toBe("")
+    // a session the caller names still wins over the opening
+    expect((await chatOnce({ "x-magpie-session": "s" }, opening)).get("Session-Id")).toBe(sessionOf("s"))
+  })
+
+  test("one plugin keeps one Chat-Id for a conversation that names no session", async () => {
+    const studio = fakeStudio()
+    const p = plugin(studio)
+    const loaded = await p.auth.loader(async () => auth)
+    const turn = [{ role: "user", content: "hi" }]
+    for (const messages of [turn, [...turn, { role: "assistant", content: "yo" }, { role: "user", content: "more" }]]) {
+      await loaded.fetch(`${MAAS}/chat/completions`, { method: "POST", headers: {}, body: JSON.stringify({ model: "m", stream: true, messages }) })
+    }
+    const ids = studio.calls.filter((c) => c.url.pathname.endsWith("/chat/completions")).map((c) => c.headers.get("Chat-Id"))
+    expect(ids.length).toBe(2)
+    expect(ids[1]).toBe(ids[0])
   })
 
   test("x-deveco-task is one per user message, kept across that turn's tool steps", async () => {

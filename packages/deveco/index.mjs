@@ -121,6 +121,19 @@ export function freshId(prefix, ms = Date.now()) {
   return `${prefix}_${n.toString(16).padStart(12, "0")}${base62(randomBytes(14))}`
 }
 
+// openingOf names a conversation that names no session: its messages up to
+// and with the first user message, and the account. Every step of one agent
+// turn sends that same opening, so they keep one Session-Id, and another
+// conversation gets another. A new ses_ id on every call opened a new session
+// at Huawei for each tool step, which trips UserSessionLimitExceeded
+// (plugins#2784).
+export function openingOf(messages, account) {
+  if (!Array.isArray(messages)) return ""
+  const first = messages.findIndex((m) => m?.role === "user")
+  if (first < 0) return ""
+  return `opening\n${account ?? ""}\n${JSON.stringify(messages.slice(0, first + 1).map((m) => [m?.role, m?.content ?? ""]))}`
+}
+
 // sessionOf is the ses_ id a caller's session goes to Huawei as: one of
 // DevEco Code's own as it came, any other (OpenCode's x-session-affinity,
 // magpie's X-Magpie-Session, DSH's session-<uuid>) the id it maps to, and
@@ -713,7 +726,15 @@ export function createPlugin({
 
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
     const headers = headersOf(init)
-    const session = sessionOf(headers.get("x-deveco-session") || headers.get("x-magpie-session") || headers.get("x-session-affinity") || headers.get("x-session-id"))
+    let body = init?.body
+    let json
+    if (typeof body === "string" && /\/chat\/completions\/?$/.test(url.pathname)) {
+      try {
+        json = JSON.parse(body)
+      } catch {}
+    }
+    const named = headers.get("x-deveco-session") || headers.get("x-magpie-session") || headers.get("x-session-affinity") || headers.get("x-session-id")
+    const session = sessionOf(named || openingOf(json?.messages, auth.refresh))
     // DevEco Code sends its session as x-deveco-session and Session-Id only.
     for (const k of ["x-session-affinity", "x-session-id", "x-parent-session-id"]) headers.delete(k)
     let chatId = chatIds.get(session)
@@ -733,11 +754,9 @@ export function createPlugin({
     // DevEco Code's "help improve" switch, off unless the user turns it on there.
     headers.set("X-DevEco-Improvement-Enabled", "false")
 
-    let body = init?.body
     let model = ""
-    if (typeof body === "string" && /\/chat\/completions\/?$/.test(url.pathname)) {
+    if (json && typeof json === "object") {
       try {
-        const json = JSON.parse(body)
         model = typeof json.model === "string" ? json.model : ""
         const row = known[model]
         if (row?.reasoning) {
@@ -960,4 +979,4 @@ export function createPlugin({
 
 export const DevEcoCodePlugin = async () => createPlugin()
 
-export const _internal = { createPlugin, idFrom, freshId, sessionOf, taskOf, modelsOf, checkJwt, jwtFor, signedIn, waitForCallback, listenLoopback, agreementsAccepted, europeanTimezone, decodeJwt, ENDPOINTS, PORTS, CLIENT_VERSION }
+export const _internal = { createPlugin, idFrom, freshId, sessionOf, openingOf, taskOf, modelsOf, checkJwt, jwtFor, signedIn, waitForCallback, listenLoopback, agreementsAccepted, europeanTimezone, decodeJwt, ENDPOINTS, PORTS, CLIENT_VERSION }
