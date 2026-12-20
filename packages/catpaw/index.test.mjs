@@ -2127,3 +2127,49 @@ describe("contextInfo.usage passthrough", () => {
     })
   })
 })
+
+describe("upstream 1 MiB body budget", () => {
+  const tools = [{ type: "function", function: { name: "read", description: "read a file", parameters: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] } } }]
+  const promptBody = (messages) => _internal.buildPrompt(messages)
+  const flat = (messages) => _internal.messagesWithToolInstruction(messages, tools, "auto")
+
+  test("a small conversations prompt is untouched", () => {
+    const base = flat([{ role: "user", content: "hello" }])
+    expect(_internal.boundedPrompt(base, 77)).toBe(promptBody(base))
+    expect(_internal.lastBudgetStats().mode).toBe("passthrough")
+  })
+
+  test("a long tool-heavy history is bounded and keeps every user instruction and the latest turn", () => {
+    const raw = [{ role: "user", content: "ORIGINAL TASK: remember this requirement " + "A".repeat(2000) }]
+    for (let i = 0; i < 90; i++) {
+      raw.push({ role: "assistant", content: "", tool_calls: [{ id: "call_" + i, type: "function", function: { name: "read", arguments: JSON.stringify({ file_path: "file-" + i + ".txt" }) } }] })
+      raw.push({ role: "tool", tool_call_id: "call_" + i, content: "RESULT-" + i + " " + "x".repeat(22000) })
+      if (i % 7 === 0) raw.push({ role: "user", content: "USER REMINDER " + i + " keep going" })
+    }
+    raw.push({ role: "user", content: "LATEST QUESTION must survive" })
+    const base = flat(raw)
+    const full = promptBody(base)
+    expect(_internal.upstreamBodyBytes(full, 77)).toBeGreaterThan(_internal.UPSTREAM_BODY_BUDGET)
+    const bounded = _internal.boundedPrompt(base, 77)
+    expect(_internal.upstreamBodyBytes(bounded, 77)).toBeLessThanOrEqual(_internal.UPSTREAM_BODY_BUDGET)
+    const userMessages = base.filter((m) => m.role === "user" && m.content.startsWith("[User]\n"))
+    for (const message of userMessages) expect(bounded.includes(message.content)).toBe(true)
+    expect(bounded.includes("LATEST QUESTION must survive")).toBe(true)
+    const stats = _internal.lastBudgetStats()
+    expect(stats.mode).toBe("priority")
+    expect(stats.byKind.user.omitted).toBe(0)
+    expect(stats.byKind.user.clippedOrNoted).toBe(0)
+    expect(stats.byKind.tool_result.clippedOrNoted).toBeGreaterThan(0)
+    expect(bounded.includes("clipped locally to fit the upstream 1 MiB request limit")).toBe(true)
+  })
+
+  test("even a multi-megabyte history fits the exact measured body limit", () => {
+    const raw = [{ role: "user", content: "anchor " + "A".repeat(15000) }]
+    for (let i = 0; i < 260; i++) raw.push({ role: i % 2 ? "user" : "assistant", content: "message-" + i + " " + "z".repeat(18000) })
+    raw.push({ role: "user", content: "LAST-MESSAGE-SURVIVES" })
+    const base = flat(raw)
+    const bounded = _internal.boundedPrompt(base, 77)
+    expect(_internal.upstreamBodyBytes(bounded, 77)).toBeLessThanOrEqual(_internal.UPSTREAM_BODY_BUDGET)
+    expect(bounded.includes("LAST-MESSAGE-SURVIVES")).toBe(true)
+  })
+})
