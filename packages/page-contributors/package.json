@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/page-contributors",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "在 magpie 窗口里直接打开官方「贡献墙」：把会飞的喜鹊与按版本生长的头像鸟搬进 magpie 内，支持搜索贡献者、在鸟里定位、MacBook 触控板双指自由平移与捏合缩放，按需安装不占核心内存。Contributors Wall inside Magpie's window: interactive magpie bird replay and searchable contributors list, installed on demand.",
   "type": "module",
   "main": "./index.mjs",

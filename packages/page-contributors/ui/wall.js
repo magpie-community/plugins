@@ -189,10 +189,10 @@
       if (onRowHeightChange) onRowHeightChange(tr);
       return;
     }
-    // B19-2 + B19-5: only the latest 1 item is shown by default; remaining items
-    // already in wall.json (items[1..]) render synchronously on click without a
+    // B19-2 + B19-5: only the latest 2 items are shown by default; remaining items
+    // already in wall.json (items[2..]) render synchronously on click without a
     // network round-trip, and contributors with >items.length entries fetch the
-    // full c/<id>.json (slicing from index 1 instead of 3).
+    // full c/<id>.json (slicing from index 2 instead of 3).
     const inline = getInlineMore ? getInlineMore(id) : null;
     if (inline && !inline.needsFetch) {
       moreCache.set(id, inline.lines);
@@ -209,7 +209,7 @@
     details.dataset.loading = "1";
     const req = cached || fetch("contributors/c/" + encodeURIComponent(id) + ".json")
       .then((r) => (r.ok ? r.json() : null))
-      .then((c) => (c && Array.isArray(c.lines) ? c.lines.slice(1) : null))
+      .then((c) => (c && Array.isArray(c.lines) ? c.lines.slice(2) : null))
       .catch(() => null);
     moreCache.set(id, req);
     req.then((lines) => {
@@ -290,7 +290,7 @@
       const r = rows[ri];
       const n = r[6] || 0;
       const items = r[9] || [];
-      const lines = items.slice(1).map((it) => {
+      const lines = items.slice(2).map((it) => {
         const mk = markRelease(it[0], plugins);
         return { href: mk.href, v: mk.text, t: it[1] };
       });
@@ -354,7 +354,7 @@
       for (let i = 0; i < s.length; i++) w += s.charCodeAt(i) > 0x2e7f ? 1.8 : 1;
       return w;
     };
-    // Calibrated to B19 layout: 1 shown item by default (+ collapsed <details> when n > 1),
+    // Calibrated to B19 layout: 2 shown items by default (+ collapsed <details> when n > 2),
     // flush-left title/via under avatar, 10.2em col1, 8px 11px cell padding.
     const estH = (rowIdx) => {
       const r = rows[rowIdx];
@@ -371,12 +371,13 @@
       const rightPx = Math.max(140, w - c1Px - 26);
       const rightCols = Math.max(18, rightPx / 7.4);
       let rightH = 0;
-      if (items.length) {
-        const ver = items[0][0] || "", txt = items[0][1] || "";
+      const shown = Math.min(2, items.length);
+      for (let j = 0; j < shown; j++) {
+        const ver = items[j][0] || "", txt = items[j][1] || "";
         const lines = Math.max(1, Math.ceil((ver.length + 3 + visCols(txt)) / rightCols));
-        rightH += lines * 20;
+        rightH += lines * 20 + (j ? 4 : 0);
       }
-      if (Math.max(n, items.length) > 1) rightH += 22;
+      if (Math.max(n, items.length) > 2) rightH += 22;
       return Math.round(17 + Math.max(leftH, rightH));
     };
     const rowH = (rowIdx) => heights[rowIdx] || estH(rowIdx);
@@ -522,10 +523,10 @@
       }
       td0.append(who);
 
-      // B19-2: show only the latest 1 contribution by default; collapse the rest
+      // B19-2: show only the latest 2 contributions by default; collapse the rest
       const td1 = document.createElement("td");
       const ul = document.createElement("ul");
-      const shownCount = Math.min(1, items.length);
+      const shownCount = Math.min(2, items.length);
       for (let j = 0; j < shownCount; j++) {
         const mk = markRelease(items[j][0], plugins);
         ul.append(buildLineLi(mk.href, mk.text, items[j][1]));
@@ -630,9 +631,11 @@
       if (anchorTr && anchorTr.isConnected) {
         const delta = anchorTr.getBoundingClientRect().top - anchorBefore;
         if (Math.abs(delta) >= 0.5) {
+          const step = Math.round(delta);
           ownAt = performance.now();
-          if (pane) scrollEl.scrollTop += delta;
-          else window.scrollBy(0, delta);
+          if (pane) scrollEl.scrollTop += step;
+          else window.scrollBy(0, step);
+          lastScrollPos = pane ? scrollEl.scrollTop : window.scrollY;
         }
       }
       updateThumb();
@@ -702,8 +705,12 @@
       if (railDragging) return;
       if (pressed || held !== null) { pressed = false; letGo(); }
     }, { capture: true, passive: true });
+    let lastPtrX = NaN, lastPtrY = NaN;
     addEventListener("pointermove", (e) => {
-      if (!railDragging && !pressed && held !== null && (e.buttons & 1) === 0) letGo();
+      const moved = !Number.isNaN(lastPtrX) && (e.clientX !== lastPtrX || e.clientY !== lastPtrY);
+      lastPtrX = e.clientX;
+      lastPtrY = e.clientY;
+      if (!railDragging && !pressed && held !== null && (e.buttons & 1) === 0 && moved && e.clientX < doc.clientWidth - 20) letGo();
     }, { capture: true, passive: true });
 
     function sync(allowAnchor, forceCenterIdx) {

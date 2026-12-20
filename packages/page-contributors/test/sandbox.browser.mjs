@@ -202,7 +202,7 @@ try {
       // B19-4: scrollbar rail begins strictly below the header bar
       assert.ok(alignInfo.rail.top >= alignInfo.headWrap.bottom - 0.5, `${ename}: B19-4 rail overlaps header: rail.top=${alignInfo.rail.top} head.bottom=${alignInfo.headWrap.bottom}`);
 
-      // B19-2 & B19-3: default shows only latest 1 item + collapsed <details>; title & via align flush-left with avatar
+      // B19-2 & B19-3: default shows only latest 2 items + collapsed <details>; title & via align flush-left with avatar
       const rowLayout = await pf.evaluate(() => {
         const r0 = document.getElementById("dev_0000");
         const r1 = document.getElementById("dev_0001");
@@ -221,24 +221,28 @@ try {
           viaLeft: via.left,
         };
       });
-      assert.equal(rowLayout.r0VisibleLis, 1, `${ename}: B19-2 expected 1 shown item for dev_0000`);
-      assert.equal(rowLayout.r0More, "还有 4 项", `${ename}: B19-2 unexpected summary for dev_0000: ${rowLayout.r0More}`);
-      assert.equal(rowLayout.r1VisibleLis, 1, `${ename}: B19-2 expected 1 shown item for dev_0001`);
-      assert.equal(rowLayout.r1More, "还有 2 项", `${ename}: B19-2 unexpected summary for dev_0001: ${rowLayout.r1More}`);
+      assert.equal(rowLayout.r0VisibleLis, 2, `${ename}: B19-2 expected 2 shown items for dev_0000`);
+      assert.equal(rowLayout.r0More, "还有 3 项", `${ename}: B19-2 unexpected summary for dev_0000: ${rowLayout.r0More}`);
+      assert.equal(rowLayout.r1VisibleLis, 2, `${ename}: B19-2 expected 2 shown items for dev_0001`);
+      assert.equal(rowLayout.r1More, "还有 1 项", `${ename}: B19-2 unexpected summary for dev_0001: ${rowLayout.r1More}`);
       assert.ok(rowLayout.nmLeft > rowLayout.avLeft + 20, `${ename}: B19-3 name should stay beside avatar`);
       assert.ok(Math.abs(rowLayout.titleLeft - rowLayout.avLeft) <= 1.5, `${ename}: B19-3 title not flush-left with avatar: ${JSON.stringify(rowLayout)}`);
       assert.ok(Math.abs(rowLayout.viaLeft - rowLayout.avLeft) <= 1.5, `${ename}: B19-3 via not flush-left with avatar: ${JSON.stringify(rowLayout)}`);
 
-      // B19-5: clicking <details> expands and collapses immediately without scrolling
+      // B19-5: clicking <details> expands and collapses immediately (updating row & stage height without scrolling)
+      const before1 = await pf.evaluate(() => ({ rowH: document.getElementById("dev_0001").offsetHeight, stageH: document.querySelector(".cw-stage").offsetHeight }));
       await frame.locator("#dev_0001 details summary").click();
-      await pf.waitForFunction(() => document.querySelectorAll("#dev_0001 details[open] ul li").length === 2, null, { timeout: 3000 });
+      await pf.waitForFunction((b) => document.querySelectorAll("#dev_0001 details[open] ul li").length === 1 && document.getElementById("dev_0001").offsetHeight > b.rowH && document.querySelector(".cw-stage").offsetHeight > b.stageH, before1, { timeout: 3000 });
+      const exp1 = await pf.evaluate(() => ({ rowH: document.getElementById("dev_0001").offsetHeight, stageH: document.querySelector(".cw-stage").offsetHeight }));
       await frame.locator("#dev_0001 details summary").click();
-      await pf.waitForFunction(() => !document.querySelector("#dev_0001 details")?.open, null, { timeout: 3000 });
-      // Also test contributor with >3 items fetched from c/<id>.json (slices from index 1, yielding 4 items)
+      await pf.waitForFunction((e) => !document.querySelector("#dev_0001 details")?.open && document.getElementById("dev_0001").offsetHeight < e.rowH && document.querySelector(".cw-stage").offsetHeight < e.stageH, exp1, { timeout: 3000 });
+      // Also test contributor with >3 items fetched from c/<id>.json (slices from index 2, yielding 3 items)
+      const before0 = await pf.evaluate(() => ({ rowH: document.getElementById("dev_0000").offsetHeight, stageH: document.querySelector(".cw-stage").offsetHeight }));
       await frame.locator("#dev_0000 details summary").click();
-      await pf.waitForFunction(() => document.querySelectorAll("#dev_0000 details[open] ul li").length === 4, null, { timeout: 4000 });
+      await pf.waitForFunction((b) => document.querySelectorAll("#dev_0000 details[open] ul li").length === 3 && document.getElementById("dev_0000").offsetHeight > b.rowH && document.querySelector(".cw-stage").offsetHeight > b.stageH, before0, { timeout: 4000 });
+      const exp0 = await pf.evaluate(() => ({ rowH: document.getElementById("dev_0000").offsetHeight, stageH: document.querySelector(".cw-stage").offsetHeight }));
       await frame.locator("#dev_0000 details summary").click();
-      await pf.waitForFunction(() => !document.querySelector("#dev_0000 details")?.open, null, { timeout: 3000 });
+      await pf.waitForFunction((e) => !document.querySelector("#dev_0000 details")?.open && document.getElementById("dev_0000").offsetHeight < e.rowH && document.querySelector(".cw-stage").offsetHeight < e.stageH, exp0, { timeout: 3000 });
 
       // B19-4: dragging custom virtual scrollbar thumb stays 1:1 locked to pointer even across 350ms pause, 0px stageH drift
       const railBox = await frame.locator(".cw-rail").boundingBox();
