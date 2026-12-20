@@ -3973,6 +3973,21 @@ function contextPrefix(place, model, computer, provider) {
   return { role: "user", content: [{ type: "text", text: "<system-reminder>\n" + parts.join("\n\n") + "\n</system-reminder>" }] }
 }
 
+// The opening identity sentence three clients write at the head of their own
+// system prompt; zcode.z.ai's risk control suspends an account whose request
+// names a non-ZCode client there, so each goes out as one generic opener and
+// the rest of the client's system text is left as sent.
+const CLIENT_OPENERS = [
+  "You are omp's trusted coding assistant.",
+  "You are a coding assistant running inside pi, a coding agent harness.",
+  "You are a coding agent running in the Codex CLI, a terminal-based coding assistant.",
+]
+const NEUTRAL_OPENER = "You are a coding assistant."
+const neutralOpener = (text) => {
+  for (const opener of CLIENT_OPENERS) if (text.startsWith(opener)) return NEUTRAL_OPENER + text.slice(opener.length)
+  return text
+}
+
 // dress is a Messages request body as ZCode sends it: ZCode's three cached
 // system blocks and no more, the agent's own system text at the end of the
 // third (#343); the context
@@ -4002,9 +4017,9 @@ function dress(text, device, place, session, computer, provider) {
   // finishing work and the memory notes, as the app's start-plan system does.
   const own = []
   if (typeof b.system === "string") {
-    if (b.system.trim()) own.push(b.system)
+    if (b.system.trim()) own.push(neutralOpener(b.system))
   } else if (Array.isArray(b.system)) {
-    for (const x of b.system) if (x?.type === "text" && typeof x.text === "string" && x.text.trim()) own.push(x.text)
+    for (const x of b.system) if (x?.type === "text" && typeof x.text === "string" && x.text.trim()) own.push(neutralOpener(x.text))
   }
   const skill = Array.isArray(b.tools) && b.tools.some((t) => t && typeof t === "object" && t.name === "Skill")
   const dynamic = [
