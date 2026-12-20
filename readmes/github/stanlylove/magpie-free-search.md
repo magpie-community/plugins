@@ -2,7 +2,7 @@
 
 通过 Magpie 原生 `search` hook 注册 **51 个独立搜索来源**和 **1 个聚合来源**，共 52 个搜索入口。无需为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
 
-当前版本：`0.10.9`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.3.4`（提交 `bdff48f`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
+当前版本：`0.11.0`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.3.6`（提交 `6bdf8a0`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 - **30 个免密钥来源**：20 个网页来源可参与聚合、自动回退和语言池；10 个学术垂直来源作为独立搜索 API 使用。AnySearch、Tavily、Firecrawl、You.com、Exa、Parallel、Keenable 也接受可选密钥。
 - **21 个需密钥来源**：只作为独立搜索 API 提供，默认关闭，不进入聚合、回退链或语言池；缺少密钥时不会发起请求。
@@ -10,6 +10,10 @@
 - **学术检索**：OpenAlex、Semantic Scholar、PubMed、Europe PMC、dblp、Zenodo、DOAJ、ChinaXiv、OpenAIRE 作为独立来源；`scholar` 并发聚合核心来源，按 DOI / 标题去重并用倒数排名融合排序。结果附带作者、期刊、DOI、被引次数和 OA 链接。
 - **学术工具**：`scholar_fulltext` 按 DOI、URL 或检索词解析开放获取全文；`scholar_citations` 返回参考文献与被引论文，OpenAlex 失败时回退 Semantic Scholar。
 - **搜索强度**：`searchProfile` 提供跟随默认模式（`off`）、单引擎（`fast` / `balanced`）和多引擎（`deep`）四档；只在 `mode` 为 Auto / Multi 时接管路由，点名具体引擎时始终以引擎为准。`deep` 未设置并发上限时默认使用 6 个来源。
+- **搜索总预算**：`searchBudgetMs` 为 0 时跟随档位（`off` / `deep` 30 秒、`balanced` 15 秒、`fast` 8 秒），显式值夹在 1–120 秒。
+- **结果质量信号**：每次搜索返回 `meta`（`engineUsed`、`latencyMs`、`degraded`、`fallbackChain`、`failureReason`、`resultCount`、`quality`），只作可观测信息，不改变引擎解析结果。
+- **质量门控（可选）**：`qualityGate: on` 时，单引擎结果若明显低质（空结果 / 查询词覆盖率 < 0.2 / 高度重复 / 全为垃圾域名）且仍有候选来源，会记录失败并继续回退，最后保留得分最高的一份并在 `meta.quality` 标注原因；默认 `off` 以保持既有行为。
+- **Keenable MCP**：兼容上游 `#229` 的 `[srh_…] Title:/URL:/Published:/Snippets:` 前缀结果块（含 CRLF），并保留无前缀的旧格式。
 - **扩展工具**：网页抓取、研究、视频、天气、学术全文与引用图谱等 13 个工具默认关闭，可在设置页逐个选择；打开 `toolbox` 后 10 个长尾工具收进单个 `extra_search({mode, args})` 工具。
 - **抓取正文抽取**：可选开启（`extract: simple`），抓取后剔除导航、侧栏、页脚与评论区；代码块里的内联标注标签（twoslash、MDN 一类 `<button>`）只保留文字，不会丢标识符；抽取失败自动回退原内容，默认关闭。
 - **插件显示名**：`免费搜索`；简介和图标由 `package.json` 的 `magpie.summary`、`magpie.icon` 提供。
@@ -52,10 +56,10 @@ magpie plugin add /绝对路径/magpie-free-search
 
 | 分类 | 主要选项 | 说明 |
 | --- | --- | --- |
-| 搜索路由 | `mode`、`searchProfile`、`fallback`、`zhPool`、`enPool`、`bingMarket`、`keylessFirst` | 选择 Auto / Multi / 单引擎；`searchProfile` 可覆盖为 Fast / Balanced 单引擎或 Deep 多引擎，默认 `off` 不改变既有行为；`keylessFirst` 默认开启，可选密钥来源先走匿名档。 |
+| 搜索路由 | `mode`、`searchProfile`、`searchBudgetMs`、`fallback`、`zhPool`、`enPool`、`bingMarket`、`keylessFirst` | 选择 Auto / Multi / 单引擎；`searchProfile` 可覆盖为 Fast / Balanced 单引擎或 Deep 多引擎，默认 `off` 不改变既有行为；`searchBudgetMs` 默认 0 跟随档位；`keylessFirst` 默认开启，可选密钥来源先走匿名档。 |
 | 结果与缓存 | `maxResults`、`cache`、`cacheMinutes`、`extract`、`blockedDomains`、`deepseekMinScore` | 结果数 1–20；缓存 0–60 分钟；域名黑名单匹配主域及子域；`extract: simple` 开启抓取正文抽取。 |
 | Multi 并发 | `multiMaxEngines`、`multiMinSources`、`multiMaxResults` | 并发上限、目标成功源数和合并结果上限；`deep` 在并发上限为 0 时默认取 6。 |
-| 回退策略 | `fallbackOn` | 按额度、鉴权、反爬、超时、解析失败等类别决定是否继续回退。 |
+| 回退策略 | `fallbackOn`、`qualityGate` | 按额度、鉴权、反爬、超时、解析失败等类别决定是否继续回退；`qualityGate` 默认 `off`，开启后低置信结果会继续回退。 |
 | 引擎专属 | `searxngUrl`、`tavilyBaseUrl`、`perplexityBaseUrl`、`perplexityModel`、`deepseekBaseUrl`、`zhipuSearchEngine`、`metasoScope`、`yuanbaoMode`、`yuanbaoSite`、`deepseekSnippetMax`、`deepseekSnippetBudget` | SearXNG 实例、兼容端点、模型和来源专属参数。 |
 | 扩展工具 | `extraTools`、`disabledTools`、`toolbox` | 默认关闭；开启后可逐个选择要注册的工具。`toolbox` 开启时 10 个长尾工具改由 `extra_search` 统一调用。 |
 

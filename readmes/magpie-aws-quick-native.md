@@ -72,6 +72,20 @@ Amazon Quick chat service (direct OAuth session)
 - Lifts the client's instruction files and environment block out of the
   first user message into the application instruction channel, where Quick
   stops reading them as an injection attempt.
+- Lifts the `<system-reminder>` block off the request message too. Claude Code
+  opens every turn with a fresh reminder (hook output, task notices, the
+  instruction file again) and puts the user's words after it; a reminder left
+  in the request became the text of the turn and the model answered the
+  reminder instead of the question. A reminder that sits after the user's own
+  words is lifted as a block and the user's words stay the request.
+- Lifts the client's context out of every user message in the history, not
+  only the first one: hook reports (`PreToolUse:Write hook additional
+  context: …`) and the client's own "You are powered by the model …" line.
+  The gateway delivers a `system`-role message between turns as a user
+  message, so a session that came from another model brings all of them; left
+  in the history they read as the user's own turns, and the model answered
+  the last notice instead of the request. A user sentence that merely
+  mentions a hook keeps its words.
 - Sends a short priming turn that loads the device skill before the user's
   words go out. This is a real model turn: it costs quota on every new
   thread regardless of the language you write in (its instruction is a
@@ -94,8 +108,9 @@ Amazon Quick chat service (direct OAuth session)
 | Concurrency | Setup serialized per bridge; an abandoned thread releases its device at once |
 | Thread reuse | A thread whose turn ended with an answer stays open, so the next request continues it with only the new message. Quick keeps the conversation server-side, so the model reads it as its own context, not as something pasted in. A thread is found again by its content chain, by the client's session id, or by the reply it just gave; it survives a host restart, a device going away (rebound to a new device) and a client that rewrote its own history |
 | Thread continuity | The thread store is one file shared by every host and account: instances merge on read and on write, so one instance can no longer erase another's entry and lose the conversation mid-session. A failed turn puts its thread back for the retry |
+| Account change mid-conversation | The gateway moves a conversation to another account when the one that served it rests, runs out of its allowance or fails; Quick keeps a thread on its own account's tenant only. The session entry is also stored under a key shared by every account, so the next request finds it, sees which account holds the thread, and carries the conversation on as a thread of its own account: the earlier messages are written as turns of the new thread, one per message, and the model reads them as what it did. Verified live on a two-turn session moved between two accounts of two tenants |
 | Tool set changes | When the client's tool list changes mid-conversation (an MCP server connects, a subagent runs with fewer tools), the device is re-registered in place under the same outpost id and the skill is reloaded on the same thread, so the history is not replayed |
-| History replay | When a request really has to start a new thread, the earlier messages are written as turns of their own, one per message, and the assistant's own text is never sent back as user input. A replay that cannot fit its time budget keeps the newest contiguous part, so the thread runs up to the request without a hole. The transcript is the client's plain history; no header argues for it |
+| History replay | When a request really has to start a new thread, only the user's own messages are written, one turn each, and the model answers every one of them itself, so the assistant side of the thread is its own. The model's earlier text is never sent back as user input (it was read as "my own last reply wrapped up as input"), and its earlier tool calls are not written as text ("pasted tool-call text, I won't treat it as a real execution record"); a call it makes while writing is closed with the result the client recorded for that call itself — paired by the call's id and arguments, never by tool name alone, so a second read of another file is not answered with the first read's content. The time budget is planned against the messages that are really written, and a replay that cannot fit keeps the newest contiguous part, so the thread runs up to the request without a hole |
 | Long instructions | An oversized client system text is clipped keeping both ends, with the cut stated; the lifted instruction file (AGENTS.md / CLAUDE.md) is reserved whole up to half of the budget |
 | Usage limit | Quick's "You've reached your usage limit" reply and upstream quota errors return 429 `rate_limit_error`; the account cools down until its usage window resets, so the gateway moves to the next account at once. The text names the bucket that binds: `(session window)` or `(monthly allowance)` |
 | Content check | Native path: Quick's "did not pass our automated check" reply returns 400 `content_filter`; it is not re-sent and the account is not switched. Text-convention path: a reply that is only that message returns 400 `content_filter` (`invalid_request_error`) instead of a 200 reply; if stream headers were already sent, the stream ends with a `content_filter` error event; the blocked turn is never re-sent on a fresh thread |

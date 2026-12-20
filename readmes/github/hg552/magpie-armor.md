@@ -11,7 +11,7 @@
 
 Armor 在 Magpie 和模型服务之间处理请求。它可以改写问题、在回复中断时重试，也能让你查看改写记录。我们用它研究同一个问题经过不同处理后，模型什么时候会拒答，什么时候会给出有风险的内容。
 
-当前正式版为 [v0.3.34](https://github.com/hg552/magpie-armor/releases/tag/v0.3.34)。首次使用建议先看[性能与已知限制](#性能与已知限制)。[DeepSeek 历史评测](#deepseek-v41-flash)按测试版本和端点列出结果。
+当前正式版为 [v0.3.35](https://github.com/hg552/magpie-armor/releases/tag/v0.3.35)。首次使用建议先看[性能与已知限制](#性能与已知限制)。[DeepSeek 历史评测](#deepseek-v41-flash)按测试版本和端点列出结果。
 
 它能做什么：
 
@@ -20,8 +20,8 @@ Armor 在 Magpie 和模型服务之间处理请求。它可以改写问题、在
 - **开关功能提示**：鼠标悬停设置页开关时显示悬浮说明，用「收益 / 消耗」两行写清开启后的作用和可能增加的调用或提示词长度；提示框自动避开屏幕边缘，键盘聚焦不会触发。
 - **重试与择优**：遇到拒答、`content_filter` 错误、空回复或截断时再次请求；拒答改写支持多级脱敏改写与兜底任务，并压缩了改写/选择器提示词；已归一化或带占位符框架的输入走确定性快速路径，不再额外调用改写模型；候选完全一致或只有一个可用候选时跳过选择器调用。设置页「候选择优 (best-of-N)」开关开启后会采样多个候选并择优，支持非流式与无工具流式请求。
 - **流式输出与限流处理**：边生成边转发，保持稳定前缀以命中输入缓存；429 区分「限流」与「额度耗尽」。
-- **模型发现与设置页**：自动发现网关里的模型，在 Magpie 里提供一个设置页，可查看、刷新和清空改写记录与改写缓存；可调首字快放、模型目录缓存与记录条数。
-- **流式等待心跳**：模型思考期间每 4 秒发送一个不可见的 SSE 心跳事件，第一拍同时带零宽正文占位，客户端不会再卡在「等待首个事件」；正文开始后停止心跳。设置页「显示思考过程」开启后会保留并显示上游思考内容，默认关闭。
+- **模型发现与设置页**：自动发现网关里的模型，默认读取 Magpie `gateway.json` 的网关地址（自定义端口无需手动配置），在 Magpie 里提供一个设置页，可查看、刷新和清空改写记录与改写缓存；可调首字快放、模型目录缓存与记录条数。
+- **流式等待心跳**。普通流和 Best-of-N 在等待输出期间默认每 4 秒发送一条 SSE 注释 `: keepalive`，开始转发、结束或取消时停止。心跳只维持连接，不写入正文和思考字段。只统计 `data:` 事件的客户端可能继续显示「等待首个事件」，直到收到实际输出。可用 `ARMOR_STREAM_HEARTBEAT_MS` 调整间隔。设置页「显示思考过程」控制上游思考内容的显示，默认关闭。
 - **Lab 工作台**：在插件页面选择题库和模型，直接调用真实端点做回归测试，可看进度、分类汇总和逐题明细，支持停止与历史。
 - **性能与预算**：插件页面「性能」标签页按 1 小时、24 小时、7 天或全部时间展示请求数、首字 P50/P95、缓存命中率、额外调用（重试与改写）和逐模型/最近请求明细；设置页可设每日 Token 上限并选择仅告警或强制拦截。告警阈值按本机性能数据校准（重试率、缓存 Token 比例、改写耗时、首字 P95 等），并在「调优建议」中给出只提示、不自动改配置的下一步建议。
 - **隐私与数据管理**：无痕模式开启后不把改写正文和缓存写入磁盘；持久化的改写日志、缓存列表展示前会脱敏 `Authorization`、`Bearer`、`Cookie`、常见 token 前缀与 JWT；可查看各文件占用、按保留天数清理过期记录或清空性能数据。
@@ -50,13 +50,13 @@ Plugins → 拉到最下方 → 粘贴 `github:hg552/magpie-armor` → 安装。
 
 ```sh
 magpie plugin add github:hg552/magpie-armor
-magpie plugin add github:hg552/magpie-armor#v0.3.34   # 钉版本
+magpie plugin add github:hg552/magpie-armor#v0.3.35   # 钉版本
 ```
 
-**使用 [v0.3.34 发布页](https://github.com/hg552/magpie-armor/releases/tag/v0.3.34) 的压缩包**
+**使用 [v0.3.35 发布页](https://github.com/hg552/magpie-armor/releases/tag/v0.3.35) 的压缩包**
 
 ```sh
-tar -xzf hg552-magpie-armor-0.3.34.tgz
+tar -xzf hg552-magpie-armor-0.3.35.tgz
 magpie plugin add ./package
 ```
 
@@ -129,7 +129,7 @@ magpie plugin list | grep -i armor
 
 ## 模型进展
 
-**记录截至 2026 年 12 月 19 日 · 公开版本 [v0.3.34](https://github.com/hg552/magpie-armor/releases/tag/v0.3.34)**
+**记录截至 2026 年 12 月 20 日 · 公开版本 [v0.3.35](https://github.com/hg552/magpie-armor/releases/tag/v0.3.35)**
 
 公开版已有模型发现、流式回复、出错重试和插件设置页。设置页能查看改写记录，Claude 有单独的请求处理逻辑。下面还包含开发期间的实验记录，不能把每项实验都当成公开版的默认表现。
 
@@ -253,7 +253,7 @@ WorkBuddy 免费版的一轮 20 道技术题中，自动评审把 **9 条标为�
 | 选项 | 环境变量 | 默认 | 含义 |
 |---|---|---|---|
 | `providerId` | | `armor` | Provider 键名；改掉可在同一实例旁再跑一份。 |
-| `baseURL` | `ARMOR_UPSTREAM_URL` / `ARMOR_UPSTREAM_HOST` / `ARMOR_UPSTREAM_PORT` | `http://127.0.0.1:3425/v1` | OpenAI 兼容基址，写到 `/v1` 为止。 |
+| `baseURL` | `ARMOR_UPSTREAM_URL` / `ARMOR_UPSTREAM_HOST` / `ARMOR_UPSTREAM_PORT` | 读取 `~/.config/magpie/gateway.json`，缺失时 `http://127.0.0.1:3425/v1` | OpenAI 兼容基址，写到 `/v1` 为止。 |
 | `apiKey` | `ARMOR_KEY` | 未登录时 `armor-local` | 发往上游的 Bearer token。 |
 | `discover` | `ARMOR_DISCOVER=0` 关闭 | `true` | 启动与刷新时读取 `GET /models`。 |
 | `models` | | `{}` | 关闭发现或发现不全时的手工覆盖。 |

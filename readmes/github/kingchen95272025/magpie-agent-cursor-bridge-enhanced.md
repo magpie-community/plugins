@@ -2,11 +2,11 @@
 
 **无需 Grok Build（Cursor）订阅也能用**：本插件把 **Magpie** 中配置的模型与路由组接入 Grok Build 的模型菜单，默认隐藏 Grok Build Auto 入口，保留 Grok Build 原有登录与 Tab 补全；也可开启「显示 Grok Build 官方模型」，让官方模型与 Magpie 模型同时可选。
 
-- **当前版本**：`0.2.93`（本地增强版）
+- **当前版本**：`0.2.95`（本地增强版）
 - **适配范围**：Grok Build（Cursor）3.28.x ～ 3.35.4（已适配 3.34.23 / 3.35.4）；控制台会读取本机实际版本，超出范围时标记「未验证」并建议先运行自检
 - **平台支持**：macOS（Apple Silicon 与 Intel x64，LaunchAgent 守护；Intel 引擎从对应 Release 资产按平台下载）、Windows x64（登录自启动用启动文件夹 VBS，被安全软件拦截时自动回退到 `HKCU` Run 注册表项；控制台的「启动 / 重启」经按需计划任务拉起后台，Magpie 更换插件宿主不会影响桥接；0.2.51 起 Agents Window 通过接管开始菜单启动入口注入代理，控制台支持 Windows 运行态诊断；引擎从 win32-x64 Release 资产按平台下载，无需管理员权限即可常驻；首次信任证书需一次管理员确认）与 Linux x64/arm64（systemd 用户单元守护，引擎从 linux-<arch> Release 资产按平台下载；证书写入 Grok Build `argv.json` 与用户 NSS 库，无需 root；无 systemd 用户实例时回退为分离进程）
 - **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.42`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
-- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.93`，也支持本机源码安装
+- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.95`，也支持本机源码安装
 - **变更记录**：[CHANGELOG.md](CHANGELOG.md)
 
 ---
@@ -81,6 +81,8 @@ Grok Build 的 Agent / Composer 默认只认自家订阅与官方后端。通过
 | 修复停止桥接后残留 `agent-env` 导致官方模型仍走旧代理端口、反复重连（issue #37） | ✅ 0.2.91 |
 | 旧窗口/旧会话在引擎重启后续接旧请求不再无限等待（RunSSE/RunPoll 20 秒超时返回 `not_found` 结束帧）；诊断包新增重连时间线与请求/会话/工具调用关联摘要（issue #38） | ✅ 0.2.92（引擎 0.2.41） |
 | 官方模型共存时启动桥接不再丢失官方模型禁用偏好或把选中项回到 Auto（官方目录失败时用缓存兜底，不返回纯本地目录；issue #40）；控制台提示自定义显示名避免与官方同名 | ✅ 0.2.93（引擎 0.2.42） |
+| Magpie 切换浅色/深色或跟随系统外观时，已打开的内嵌控制台即时同步主题与配色，保留展开面板与未保存编辑（无需刷新/重启；issue #42） | ✅ 0.2.94 |
+| 升级/初始化不再被 180 秒超时截断：引擎下载支持断点续传、自动重试、进度展示与手动导入；控制台分别显示插件包、已安装后台与引擎版本并标注「升级未完成」；切换中断自动恢复旧后台（issue #43） | ✅ 0.2.95 |
 | 分层自检（代理 / 证书 / 网关 / 模型） | ✅ 0.2.27 |
 | 模型隐藏 / 搜索 / 单模型测试 | ✅ 0.2.27 |
 | 最近调用接口与错误视图 | ✅ 0.2.28 |
@@ -256,7 +258,7 @@ Grok Build 请求里的 `requested_model.model_id` 是桥接生成的 `model_has
 从 Magpie 插件页安装（推荐）——在 **Magpie → Plugins** 添加固定版本地址：
 
 ```text
-github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.93
+github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.95
 ```
 
 从 Magpie 插件页安装或升级后，插件宿主会在首次安装或版本变化时**自动执行初始化并启动后台服务**，无需先手动点「启动」；未配置供应商模型时原生引擎也会以「等待模型」就绪运行，之后在 Magpie 添加供应商并连接模型即可自动热同步。若自动初始化失败，控制台会显示失败原因，可点「启动」重试。也可以在终端手动运行一次包内初始化：
@@ -432,6 +434,8 @@ bash setup.command uninstall
 | 点「停止」后官方模型仍反复重连，或登录环境仍带旧桥接代理 | 0.2.90 及以前强杀 supervisor 时 `agent-env` 未清理，`agents-window` 钩子继续注入旧 `HTTPS_PROXY` | 升级到 0.2.91；临时可删除 `~/.config/magpie-cursor-bridge/agent-env` 后完全退出并重新打开 Grok Build |
 | 重启桥接/引擎或断线后，旧窗口的旧会话一直停在「Planning next moves」且只能点 Stop | 引擎的路由表只在进程内存里；旧会话续接的 `RunSSE/RunPoll` 带的是旧 `request_id`，0.2.40 及以前的引擎会无限等待路由，不返回任何响应（新窗口/新分支因发出新的 `BidiAppend` 仍正常） | 升级到 0.2.92（引擎 0.2.41）：20 秒内等不到 `BidiAppend` 时返回 Connect `not_found` 结束帧，客户端结束该轮并允许重新发送；控制台「日志与诊断」会显示「路由等待超时」提示，诊断包含 `timeline` / `associations` 可核对是哪次重启 |
 | 开启「显示 Grok Build 官方模型」后，启动桥接时选中的官方模型回到 Auto、手动关闭的官方模型又重新出现 | 官方目录上游暂时失败时，0.2.41 及以前的引擎会回退「仅本地目录」的 200 响应；Cursor/Grok Build 会删除目录中缺失模型的禁用偏好（`modelOverrideDisabled`），并把不在目录中的选中模型回退为 Auto。此外 Magpie 显示名与官方同名时，菜单与 Settings → Models 会出现两个同名项，容易关闭一个却仍看到另一个 | 升级到 0.2.93（引擎 0.2.42）：缓存最近一次成功的官方目录，上游失败/5xx/429 时合并缓存而非返回纯本地目录（401/403 不读缓存）；控制台「模型显示名」已提示自定义显示名避免与官方同名。已丢失的禁用偏好需在目录恢复后重新关闭一次 |
+| Magpie 切到浅色后已打开的桥接控制台仍显示深色（或反向切换不跟随） | 0.2.93 及以前控制台只在首次跳转时从 URL 读取 `theme`/`tokens`，不监听宿主后续的主题变化，刷新也沿用旧参数 | 升级到 0.2.94：控制台实时接收 Magpie 宿主推送的主题与配色并主动查询当前主题，双向切换即时生效，无需刷新或重启桥接；仍可点「刷新页面」重新加载 |
+| 升级后后台仍停在旧版本、控制台提示初始化失败，或引擎下载到一半停下并残留临时文件 | 0.2.94 及以前的控制台把 setup 子进程限制在固定 180 秒（慢速下载会被截断并留下 `.download-*` 临时文件），下载器也没有断点续传；切换窗口被中断时旧服务不会自动恢复 | 升级到 0.2.95：初始化/启动/重启改为分离式后台任务（不受 180 秒与 Magpie 宿主重载影响），下载支持断点续传、最多 3 次重试与进度展示，失败时显示具体原因；控制台分别显示插件包/已安装后台/引擎版本与「升级未完成」恢复步骤，可点「手动导入引擎」选择 Release 的 `.gz` 资产或解压后的可执行文件；切换中断会在下次初始化时自动恢复旧后台（issue #43） |
 | Agent 行菜单没有「桥接控制台」 | 插件宿主仍加载旧清单 | 在 Magpie 插件页关闭再开启本插件，或重启 Magpie |
 | 从其他 Agent 行打开控制台被提示 | `magpie.actions` 对全部 Agent 行生效 | 从 Grok Build（Cursor）· Magpie Bridge 行打开，或直接用侧栏插件页 |
 | 控制台打不开 / 端口被占用 | 控制服务未启动或端口冲突 | 在引导页修改控制端口后重试；确认插件处于开启状态 |

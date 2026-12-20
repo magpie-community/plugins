@@ -1,112 +1,102 @@
-# Hindsight Memory
+# Hindsight Memory (magpie-hindsight)
 
-[English](#english) · [中文](#中文) · Apache-2.0
+[中文](#中文) · [English](#english) · v0.2.0 · Apache-2.0
 
-## English
-
-Hindsight Memory is an asynchronous [Magpie](https://github.com/yetone/magpie) gateway hook for [Hindsight](https://github.com/vectorize-io/hindsight). It recalls relevant memories before inference and attaches them to the current user message. When enabled, it submits the final user/assistant turn for retention. Gateway writes are **off by default**.
-
-### Install and open
-
-Open **Plugins → Hindsight Memory** in Magpie. For a source checkout:
-
-```sh
-magpie plugin add /path/to/magpie-hindsight
-```
-
-Use an existing Hindsight bank. The default is `hermes` on `http://127.0.0.1:8888`. The workbench requires Magpie's plugin-page and local-service bridge. The Windows integration test uses Magpie 0.1.4572 and Bun 1.4.5. The package requires Bun 1.3.8 or newer.
-
-### Choose what happens for each agent
-
-| Mode | Behavior |
-| --- | --- |
-| Automatic (new installs) | A supported native integration remains responsible for the actions it already performs. A confirmed disabled native action can be handled by the gateway. Agents with insufficient evidence wait for a choice. |
-| Manual | Set recall and capture separately for each agent. New agents default to gateway off. Each action can still use automatic selection. |
-| Legacy | Existing options containing `agents` use the same exact allow-list until you save a new mode. An explicitly empty legacy list retains the old Hermes/DSH name exclusions. |
-
-The four per-action choices are automatic, gateway, native, and gateway off. Explicit gateway selection displays a conflict when an active native integration is detected. The global gateway capture switch must also be enabled for a gateway write. Switching from a legacy list to manual mode preselects the currently discovered legacy choices for review before saving.
-
-Gateway agents inherit the default shared bank unless you select an existing bank for a specific agent. Both gateway actions then use that override. Native integrations keep their own bank settings. The workbench verifies new selections and never creates a bank. Activity can be filtered by agent and bank.
-
-The workbench combines Magpie usage and the local applied-agent list, known local configuration directories, agents observed by the hook, saved choices, and manually added IDs. Native detection reads supported integration wiring for Hermes, DSH, Claude Code, Codex, OpenCode and Pi. Per-project, per-profile, custom, or unrecognized installations can remain unverified. Native tool and retrieval counts are bounded samples of locally available Hindsight Coding Agents logs. Gateway counts come from the hook. Bank totals are shared-bank totals.
-
-On Windows, detection checks Hermes Desktop's data directory and recognizes custom Hindsight prompt hooks registered by Codex. If Hermes CLI and Desktop disagree, the affected action waits for a choice. A DSH dependency by itself is shown as installed with activation unverified. The workbench keeps the current page open during service restarts after saving. Activity distinguishes gateway requests with no recall attempt from completed recalls that returned no results.
-
-Example explicit policy:
-
-```json
-{
-  "hindsight_api": "http://127.0.0.1:8888",
-  "bank": "hermes",
-  "agent_mode": "manual",
-  "agent_policies": {
-    "claude": { "recall": "gateway", "capture": "off" },
-    "dsh": { "recall": "native", "capture": "native" }
-  },
-  "capture": false
-}
-```
-
-### Connection and advanced options
-
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `hindsight_api` | `http://127.0.0.1:8888` | Service root URL. The plugin appends API paths. |
-| `bank` | `hermes` | Existing bank ID used for gateway recall and capture. |
-| `agent_policies.<id>.bank` | Inherit | Optional existing bank for an individual agent in automatic or manual mode. |
-| `recall_max_tokens` | `1024` | Per-query Hindsight budget. Range 1–16384. |
-| `injection_max_bytes` | `16384` | Total UTF-8 bytes newly appended by the hook per request, including history replay. Range 1024–131072. |
-| `gatewayTimeoutMs` | `5000` | Host hook limit. Bank verification and recall share the remaining budget after a 200 ms margin, capped at 8000 ms. At or below 200 ms recall is skipped. |
-| `recall_tags` | `[]` | Optional strict match on any selected tag. Gateway captures receive the same tags. Untagged entries do not match when tags are set. |
-| `allowRemote` | `false` | Permit a non-loopback Hindsight URL. |
-| `allowInsecureHttp` | `false` | Also required for non-loopback plain HTTP. |
-| `port` | `3482` | Local workbench service port. The launcher can recover from a port conflict. |
-
-“Check connection” uses saved options. “Test current form” uses the draft without saving. The check reads health, the exact bank entry and bank statistics. It does not perform recall or retain. The gateway configuration indicator confirms a revision only after the hook sees a matching real request.
-
-### Runtime, data and failure behavior
-
-- Supports the Chat Completions, Anthropic Messages, OpenAI Responses and Gemini request formats. The hook handles the host's `local` and `magpie-key` origins.
-- The latest query is capped at 8192 UTF-8 bytes. Same-turn recalls are shared when the request has a stable identity. Concurrent callers can cancel their own wait independently. A tool-only continuation without a cached result moves on without repeating the query.
-- New blocks use a whole-request allowance. Older blocks are replayed when they fit. The in-memory cache is also byte-bounded. A timeout or connection failure leaves inference available. Repeated failures trigger a short cooldown.
-- Capture submits a final user/assistant turn asynchronously. Tool-only and unsuccessful responses are skipped. A stable operation ID suppresses duplicate submissions on servers that support it. The workbench displays **submitted** and **completed** separately. An unacknowledged write is checked by operation ID where possible. The plugin never blindly requeues a retain after an uncertain outcome.
-- The host's response observer is best effort. A host shutdown before the callback or submission can lose a capture. When both turn and reply IDs are unavailable, the plugin reports the skip.
-- Activity contains bounded local counts, timestamps, status codes, Agent IDs and pending operation identifiers. Prompts, responses, memory text and credentials are excluded from the statistics. The SQLite file is in the local cache at `magpie/hindsight/activity.sqlite`; set `MAGPIE_HINDSIGHT_STATE_DIR` to override the directory. Rollups are kept for about 31 days. The UI can fall back to in-process samples when storage is unavailable.
-- An enabled remote API receives user query text and, when capture is enabled, the final assistant reply. The plugin does not add Hindsight authentication headers. Recalled text is passed as untrusted historical context.
+---
 
 ## 中文
 
-Hindsight Memory 是 Magpie 的异步网关插件。它在模型回答前从 Hindsight 召回相关记忆，并附到当前用户消息。有需要时可将完整用户轮次提交给 Hindsight。**网关写入默认关闭。**
+### 这是干什么用的？
 
-### 安装与打开
+**一句话说清楚**：只要你的 AI 工具（Claude Code、Codex、OpenCode、Cursor、MiMoCode 等）流量走了 [Magpie](https://github.com/yetone/magpie) 网关，这个插件就能在**你每次提问前，自动从 [Hindsight](https://github.com/vectorize-io/hindsight) 找回相关历史记忆塞给模型**；如果你愿意，还能在**模型回答完后自动把对话存进记忆库**（写入默认关闭，需要你手动开）。
 
-在 Magpie 打开 **插件 → Hindsight Memory**。从源码检出安装时，运行上方的 `magpie plugin add` 命令。默认连接本机 8888 端口上已有的 `hermes` 记忆库。工作台依赖 Magpie 插件页面和本地服务桥接。Windows 集成验证使用 Magpie 0.1.4572 和 Bun 1.4.5。
+你为什么需要它？
 
-### Agent 如何选择
+- **不用给每个 AI 工具单独折腾记忆插件**：很多新工具根本没有官方 Hindsight 插件，走网关一次配好，所有工具共享同一份长期记忆。
+- **不会和原生 Hindsight 打架**：自动识别 Hermes、DSH、Claude Code、Codex、OpenCode、Pi 等本机原生插件，原生已经接管的，网关会自动退让，避免重复塞记忆。
+- **自带可视化工作台**：不用改 JSON，打开插件页就能配策略、做实测、看命中率和耗时图表、浏览记忆库全貌（包括心智模型、行为指令、知识页面和后台任务）。
 
-| 模式 | 行为 |
+---
+
+### 快速上手（3 步）
+
+**前提**：本机（或局域网/远端）已经跑着一个 Hindsight 服务，默认地址 `http://127.0.0.1:8888`，并且至少有一个现成的记忆库（默认用 `hermes`）。
+
+1. **安装插件**
+   在 Magpie 的插件市场安装，或者本地源码安装：
+   ```sh
+   magpie plugin add /path/to/magpie-hindsight
+   ```
+2. **打开工作台**
+   在 Magpie 里点 **插件 → Hindsight Memory**，顶部先点一下 **「检查连接」**，确认 Hindsight 服务和记忆库都通了。
+3. **选哪些工具走网关 & 顺手测一把**
+   在 **Agents** 页给需要的工具把「召回」设为 **网关处理**（如果它已经装了原生插件，保持「自动」即可）。
+   点开页面下方的 **「网关全链路实测」**，随便输入一句问题点「模拟召回」——不调大模型、不写库，当场就能看到网关耗时和实际会塞给模型的记忆内容。
+
+---
+
+### 主要功能
+
+| 模块 | 能做什么 |
 | --- | --- |
-| 自动识别（新装默认） | 检测到原生启用的动作交给原生。确认原生关闭的动作可以交给网关。状态证据不足时显示「待确认」。 |
-| 手动选择 | 分别设定召回和写入。新发现的 Agent 默认关闭网关处理，单个动作可以设回自动。 |
-| 兼容旧名单 | 已保存的 `agents` 名单按原规则生效。显式空名单沿用旧版 Hermes / DSH 排除规则，直到保存新模式。 |
+| **自动记忆召回** | 支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini 四种协议。同轮工具循环自动复用缓存，不重复查库；超时或断连直接放行，绝不拖死对话。 |
+| **按需写入记忆** | 默认关闭。打开总开关后，只在模型给出完整最终回答时异步提交给 Hindsight，自带幂等去重，后台追踪入库结果。 |
+| **与原生 Hindsight 对齐** | 支持配置召回深度（`low`/`mid`/`high`）、事实类型过滤（观察总结/世界知识/经验事实）、标签匹配策略（`any_strict`/`all_strict`/`any`/`all`/`exact`）、优先观察总结（`prefer_observations`）及写入整理范围（`observation_scopes`）。 |
+| **多 Agent 策略与分库** | 支持自动识别、手动指定和兼容旧名单三种模式；支持给每个 Agent 单独指定不同的已有记忆库；自动标注已装 Hindsight MCP 的工具。 |
+| **记忆库浏览器（只读）** | 直接在工作台里查记忆列表、语义召回打分预览、**反思问答（Reflect）**、源文档下钻、**心智模型**、**行为指令**、**知识页面**与**后台任务队列**。 |
+| **可视化活动统计** | 24 小时 / 7 天 / 30 天时间趋势图、各 Agent 命中率与平均耗时对比、累计注入体积、事件流水筛选。统计存本地 SQLite，**不保存任何对话正文**。 |
+| **Windows 本机服务助手** | 一键启停本机 Hindsight Web 控制台（优先 9999，被占用自动切 19999）、检查并更新本机 API/Web，文件被锁时直接给出单行维护命令。 |
 
-每项可选「自动」「网关处理」「交给原生」「关闭网关」。手动选网关时，如果检测到原生动作已经启用，界面会标出冲突。网关写入还需要打开总开关。将旧名单转为手动时，工作台会预选已识别的旧策略供核对，再由用户保存。
+---
 
-默认所有网关 Agent 继承共享库 `hermes`。自动或手动模式下，可以在 Agent 行选择已有的独立库，网关召回与写入一起使用它。已有库由 Hindsight 提供，保存前验证新选择。原生集成保留自己的库配置。活动页支持按 Agent 和记忆库筛选。
+### 常用配置项
 
-Agent 列表来自 Magpie 用量、已应用的本机配置、已知配置目录、实际网关请求、已有策略和手动补录。原生检测覆盖可识别的 Hermes、DSH、Claude Code、Codex、OpenCode 和 Pi 接入。个别 profile、项目级覆盖和自定义接入可能显示待确认。原生日志样本、网关活动和共享库总量各自有独立的统计口径。
+工作台里都能直接点选，下面是对应的底层字段说明：
 
-### 连接与运行状态
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `hindsight_api` | `http://127.0.0.1:8888` | Hindsight 服务根地址（不要带 `/v1`）。 |
+| `bank` | `hermes` | 默认共享记忆库 ID（必须已存在，插件不会私自建库）。 |
+| `agent_mode` | `auto` | `auto`（自动防重复）/ `manual`（全手动）/ `legacy`（兼容旧版 `agents` 名单）。 |
+| `capture` | `false` | 网关自动写入总开关，默认关闭。 |
+| `recall_max_tokens` | `1024` | 单次召回 Token 预算（`1–16384`）。 |
+| `recall_budget` | `low` | 召回深度：`low`（快）/ `mid`（均衡）/ `high`（深度）。 |
+| `recall_types` | `[]` | 限定召回的事实类型，留空为全部；可选 `observation`、`world`、`experience`。 |
+| `recall_prefer_observations` | `false` | 为 `true` 时优先用整理后的观察总结，自动剔除已被总结覆盖的原始事实。 |
+| `recall_tags` | `[]` | 可选标签过滤；填了之后，网关写入的新记忆也会自动带上这些标签。 |
+| `recall_tags_match` | `any_strict` | 标签匹配方式：`any_strict` / `all_strict` / `any` / `all` / `exact`。 |
+| `retain_observation_scopes` | `""` | 写入整理范围：留空跟随库默认，或选 `combined` / `per_tag` / `shared`。 |
+| `injection_max_bytes` | `16384` | 单次请求允许附加的总记忆字节数（含历史轮次重放，`1024–131072`）。 |
+| `gatewayTimeoutMs` | `5000` | 宿主给钩子的总等待时间（预留 200ms 给宿主，实际召回上限最多 8000ms）。 |
+| `allowRemote` / `allowInsecureHttp` | `false` | 连接非本机地址需显式开启；远端明文 HTTP 需再开第二项。 |
+| `port` | `3482` | 本地工作台服务端口，冲突时可在启动页直接换端口恢复。 |
 
-- **检查连接**使用已保存的设置。**测试当前表单**可在保存前检查 API、数据库状态和目标记忆库。检查只读健康状态、记忆库目录和统计。
-- **网关配置**以实际请求看到的配置版本为准。刚保存且还没有匹配请求时，显示等待生效。
-- `recall_max_tokens` 是单次 Hindsight 检索预算。总注入上限 `injection_max_bytes` 按 UTF-8 字节计入当前轮和重放的历史记忆。同轮工具续接尽量复用同一份记忆。
-- 远端 Hindsight 需要显式允许。远端明文 HTTP 需要额外开启。召回会发送最多 8192 字节的用户查询。开启写入会发送该轮的最终回答。
-- 可选标签为空时召回整个 bank 的相关记忆。填写时按任一标签严格匹配，网关采集也会加上这些标签。
-- 采集显示「已提交」「处理中」「已入库」等状态。网关响应回调为尽力交付，宿主提前退出时可能少一次采集。没有稳定轮次和回复标识时会报告跳过。
-- 24 小时、7 天和 30 天统计保存在本机缓存。统计不记录对话或记忆正文。工作台端口冲突时，从启动页的「工作台打不开」恢复。
+<details>
+<summary>常见问题与排障（Windows 端口 / 文件锁定 / 缓存与隐私）</summary>
 
-### Development / 开发验证
+- **为什么请求走了网关，但没触发记忆召回？**
+  去 **Agents** 页看该工具的「召回」列：如果它显示「原生已启用，网关自动退让」，说明你本机装了原生 Hindsight 插件，网关故意不重复塞；如果显示「待确认」或「暂未接入原生检测」，手动改成「网关处理」并保存即可。
+- **为什么 9999 端口起不来，跳到了 19999？**
+  Windows 开启 Hyper-V / WinNAT 后经常会把 `9925–10024` 划成系统保留端口。用 19999 完全正常；想拿回 9999，可在管理员 PowerShell 重置动态端口范围：
+  ```powershell
+  netsh int ipv4 set dynamicport tcp start=49152 num=16384
+  netsh int ipv6 set dynamicport tcp start=49152 num=16384
+  net stop winnat; net start winnat
+  ```
+- **更新本机 Hindsight API 时提示 `hindsight-api.exe` 被锁定？**
+  因为 8888 服务正在运行，Windows 不允许覆盖正在运行的 exe。工作台会自动生成一行 `maintain` 命令，复制后贴进管理员 PowerShell 跑一遍即可（会自动先查版本、停服、更新、重启并校验 `/health`）。
+- **统计数据存哪？会泄露对话内容吗？**
+  只存计数、耗时、字节数、状态码和 Agent/Bank ID，**绝不存对话和记忆正文**。SQLite 位于 `~/.cache/magpie/hindsight/activity.sqlite`（可用 `MAGPIE_HINDSIGHT_STATE_DIR` 改目录），自动保留约 31 天。
+- **Hindsight 挂了会影响正常聊天吗？**
+  不会。单次超时直接放行原始请求；连续失败 3 次（或触发 429 限流）自动进入 15 秒熔断冷却，期间不再等待。
+
+</details>
+
+---
+
+### 本地开发与测试
+
+需要 Node.js >= 22（SQLite 持久化测试需 Bun >= 1.3.8）：
 
 ```sh
 npm test
@@ -114,14 +104,56 @@ npm run check
 bun test test/observability.test.mjs
 ```
 
-The Node test suite uses fixtures and skips the Bun-only SQLite test. The Bun command verifies persistence and async operation completion. Gateway integration tests use a separate Magpie instance with a synthetic provider and Hindsight service. They do not evaluate real-model answer quality.
+---
 
-Node 测试使用模拟数据，SQLite 验证由 Bun 单独运行。网关集成使用隔离的 Magpie 实例和模拟服务，生产模型的召回质量需要单独评估。
+## English
 
-### AI disclosure / AI 参与声明
+### What is this?
 
-This plugin was developed with AI assistance. Review the settings, data handling, and test scope before using it with sensitive conversations.
+**Hindsight Memory (`magpie-hindsight`)** connects any AI coding tool routed through the [Magpie](https://github.com/yetone/magpie) gateway to your [Hindsight](https://github.com/vectorize-io/hindsight) long-term memory server.
 
-本项目在 AI 协助下开发。处理敏感对话前，请核对设置、数据传输范围和验证覆盖。
+Before each prompt reaches the model, it recalls relevant memories and attaches them cleanly to the user turn. If you opt in (`capture: true`, **off by default**), it asynchronously saves completed turns back to Hindsight. It also ships a local visual workbench for per-agent routing, live gateway simulation, memory exploration, and usage analytics.
+
+### Why use it?
+
+- **One setup for every tool**: Give long-term memory to tools that don't have a native Hindsight integration.
+- **No double-injection**: Auto-detects native integrations (Hermes, DSH, Claude Code, Codex, OpenCode, Pi, etc.) and steps aside when native hooks are active.
+- **Full Hindsight 1.3 visibility**: Inspect memories, semantic recall scores, Reflect synthesis, source documents, mental models, directives, knowledge pages, and background operations right inside Magpie.
+
+### Quick Start
+
+Make sure a Hindsight server is running (default `http://127.0.0.1:8888`) with an existing bank (default `hermes`).
+
+1. Install from Magpie's plugin marketplace, or from a local checkout:
+   ```sh
+   magpie plugin add /path/to/magpie-hindsight
+   ```
+2. Open **Plugins → Hindsight Memory** in Magpie and click **Check connection**.
+3. Pick which agents should use the gateway in the **Agents** tab, and use the built-in **Gateway Simulator** to test a live recall without calling an LLM or writing to your bank.
+
+### Key Capabilities
+
+- **4 wire formats**: OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini.
+- **Safe & fast runtime**: Per-turn LRU cache with tool-loop replay, byte-bounded injection, short failure cooldown (circuit breaker), and fail-open behavior so Hindsight outages never block chat.
+- **Native parameter parity**: Supports `recall_budget` (`low`/`mid`/`high`), `recall_types` (`observation`/`world`/`experience`), `recall_prefer_observations`, `recall_tags` + `recall_tags_match` (`any_strict`/`all_strict`/`any`/`all`/`exact`), and `retain_observation_scopes` (`combined`/`per_tag`/`shared`).
+- **Visual analytics**: 24h / 7d / 30d trend chart, per-agent hit rate and average latency breakdown, injected byte totals, and filterable event logs stored locally in SQLite (counts & metadata only—never conversation text).
+- **Read-only Memory Explorer**: Browse memories, semantic recall preview, Reflect Q&A, documents, mental models, directives, knowledge pages, and async operations queue.
+- **Windows local service controls**: Start/stop the Hindsight Web console (port 9999 with automatic 19999 fallback) and run safe preflighted updates with one-line maintenance fallback when `hindsight-api.exe` is locked.
+
+### Development
+
+Requires Node.js >= 22 and Bun >= 1.3.8 (for `bun:sqlite` persistence tests):
+
+```sh
+npm test
+npm run check
+bun test test/observability.test.mjs
+```
+
+### AI Disclosure / AI 参与声明
+
+This plugin was developed with AI assistance. Review settings and data flow before enabling remote Hindsight URLs or conversation capture on sensitive chats.
+
+本项目在 AI 协助下开发与迭代。开启远端服务地址或对话写入前，请确认相关隐私与安全选项。
 
 [Apache-2.0](LICENSE) · © 2024-2026 Sam-Dancing™
