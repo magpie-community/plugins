@@ -2074,7 +2074,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
     }
   }
   const toolScopeMatches = (session, toolNames, toolHash) => {
-    if (typeof toolHash === "string" && typeof session.toolHash === "string") return toolHash === session.toolHash
+    if (typeof toolHash === "string") return typeof session.toolHash === "string" && toolHash === session.toolHash
     return !Array.isArray(toolNames) || (toolNames.length === session.state.availableTools.length && toolNames.every((n, i) => n === session.state.availableTools[i]))
   }
   const serializedState = (state) => ({
