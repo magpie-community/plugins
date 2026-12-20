@@ -87,7 +87,10 @@ export function nativeChoice(value) {
   return "auto"
 }
 
-const MAX_IMAGE_URL_BYTES = 8 * 1024 * 1024
+// Pre-compression source bound. The surrounding native eligibility check still
+// caps the whole messages JSON at 32 MiB; Bun.Image turns large source PNGs
+// into a much smaller inline JPEG before the 1 MB native request is built.
+const MAX_IMAGE_URL_BYTES = 32 * 1024 * 1024
 const IMAGE_DATA_PREFIXES = new Set(["data:image/png;base64", "data:image/jpeg;base64", "data:image/jpg;base64", "data:image/webp;base64"])
 
 function validNativeImageUrl(url) {
@@ -177,7 +180,13 @@ export async function prepareNativeImages(messages, options = {}) {
       if (/^data:/i.test(url)) {
         codec ??= await import("./native_image_codec.mjs")
         let compressed
-        try { compressed = await codec.compressNativeImageDataUrl(url, options) } catch (e) { throw invalid(String(e?.message ?? e)) }
+        try {
+          compressed = await codec.compressNativeImageDataUrl(url, {
+            targetBytes: codec.INLINE_IMAGE_TARGET_BYTES,
+            hardMaxBytes: codec.INLINE_IMAGE_TARGET_BYTES,
+            ...options,
+          })
+        } catch (e) { throw invalid(String(e?.message ?? e)) }
         if (compressed.originalBytes !== null && compressed.originalBytes !== undefined) {
           stats.originalBytes += compressed.originalBytes
           stats.finalBytes += compressed.bytes

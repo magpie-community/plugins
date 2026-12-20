@@ -5,7 +5,7 @@ import path from "node:path"
 import { deflateSync } from "node:zlib"
 import { CatPawAuthPlugin, _internal as I } from "./index.mjs"
 import { buildNativeRound, prepareNativeImages, NativeConversation, nativeContextBudget, NativeSummaryStream } from "./native_proto.mjs"
-import { compressNativeImageDataUrl, clearNativeImageCompressionCache, OFFICIAL_IMAGE_TARGET_BYTES, OFFICIAL_IMAGE_HARD_BYTES } from "./native_image_codec.mjs"
+import { compressNativeImageDataUrl, clearNativeImageCompressionCache, OFFICIAL_IMAGE_TARGET_BYTES, OFFICIAL_IMAGE_HARD_BYTES, INLINE_IMAGE_TARGET_BYTES } from "./native_image_codec.mjs"
 import { fakeCatPaw } from "./fake.mjs"
 import { createNativeSessionPersistence } from "./native_session_persistence.mjs"
 
@@ -232,6 +232,25 @@ describe("local rewrite: official-style inline image compression", () => {
     const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 24)
     const png = makePng(200, 200, () => [rnd(), rnd(), rnd(), 255])
     await expect(compressNativeImageDataUrl(pngDataUrl(png), { targetBytes: 100, hardMaxBytes: 200 })).rejects.toThrow("hard limit")
+  })
+
+  test("large compressible PNG over the old 8MiB URL bound is downscaled inline to fit the 1MB body", async () => {
+    clearNativeImageCompressionCache()
+    let seed = 0x13579bdf
+    const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24)
+    const png = makePng(1800, 1400, () => [rnd(), rnd(), rnd(), 255])
+    const url = pngDataUrl(png)
+    expect(Buffer.byteLength(url)).toBeGreaterThan(8 * 1024 * 1024)
+    const messages = [{ role: "user", content: [{ type: "text", text: "read large image" }, { type: "image_url", image_url: { url, detail: "high" } }] }]
+    const prepared = await prepareNativeImages(messages)
+    expect(prepared.stats.compressed).toBe(1)
+    expect(prepared.stats.finalBytes).toBeLessThanOrEqual(INLINE_IMAGE_TARGET_BYTES)
+    const block = prepared.messages[0].content[1]
+    expect(block.imageUrl.url.startsWith("data:image/jpeg;base64,")).toBe(true)
+    expect(Buffer.byteLength(block.imageUrl.url)).toBeLessThan(1_000_000)
+    const built = buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: prepared.messages, tools: [], modelType: 77 })
+    expect(Buffer.byteLength(JSON.stringify(built.roundBody))).toBeLessThanOrEqual(1_000_000)
+    expect(messages[0].content[1].image_url.url).toBe(url)
   })
 
   test("pipeline sends compressed JPEG native imageUrl and keeps original successful answer text", async () => {

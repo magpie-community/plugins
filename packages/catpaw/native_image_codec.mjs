@@ -13,6 +13,12 @@
 
 export const OFFICIAL_IMAGE_TARGET_BYTES = 1_048_576
 export const OFFICIAL_IMAGE_HARD_BYTES = 3_145_728
+// The vendor's 1 MiB target accompanies an S3-upload flow. This fork sends
+// transformed data URLs inline in a 1,000,000-byte native request, so inline
+// output uses a smaller decoded-image target that keeps base64 + the rest of
+// the request inside that hard transport budget. Direct codec callers retain
+// the official three-megabyte hard limit fallback unless they opt in.
+export const INLINE_IMAGE_TARGET_BYTES = 640 * 1024
 export const OFFICIAL_IMAGE_DIMENSION_STEPS = [2000, 1600, 1280, 1024, 800, 640]
 export const OFFICIAL_IMAGE_QUALITY_STEPS = [85, 75, 65, 50, 35, 25]
 const MAX_DIMENSION_WITHOUT_RESIZE = 2000

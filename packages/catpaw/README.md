@@ -94,12 +94,16 @@ magpie plugin options catpaw '{"nativeTools":true}'
     不额外启动回落 round。阈值决策只使用服务端真实 usage，不用自估 tokenizer 伪造。
 - **原生视觉**：`nativeTools:true` 同时启用官方 `image_url → imageUrl{url,detail}` 结构化图片
   （默认可用，`nativeImages:false` 可单独关闭）。支持内联 PNG/JPEG/WebP data URL 与合规 HTTPS；
-  图片只在 user 消息，URL ≤8 MiB，校验字符集/detail/角色。模型仅对官方列表 `supportImage:true`
+  图片只在 user 消息，**压缩前源 URL ≤32 MiB**（整个原始 messages JSON 仍 ≤32 MiB），校验字符集/detail/角色。模型仅对官方列表 `supportImage:true`
   的模型声明 image modality。视觉历史保留已验证的 1 MB 原生预算：超限时按时间省略最旧图片并
   写中性占位，始终保留最新图片与全部文字/工具记录；最新单图都放不下则明确拒绝。
-- **官方同款内联图片压缩阶梯**（Bun `Bun.Image`）：小图（原始 ≤1 MiB 且宽高 ≤2000）原样保留；
-  其余按官方维度阶梯 `2000/1600/1280/1024/800/640` × JPEG 质量 `85/75/65/50/35/25` 缩放转码，
-  取首个 ≤1,048,576 B；仍无则取 ≤3,145,728 B fallback，仍放不下则明确失败。输入为 data URL
+- **官方同款内联图片压缩阶梯**（Bun `Bun.Image`）：维度阶梯 `2000/1600/1280/1024/800/640`
+  × JPEG 质量 `85/75/65/50/35/25`。直接调用 codec 的默认仍是官方 target `1,048,576 B` / hard
+  `3,145,728 B`（为将来 S3 上传路径保留）；**插件内联发送路径**没有 S3，为把 base64 加其它请求
+  内容放进 1 MB 原生 body，采用解码目标/硬上限 `640 KiB`（`INLINE_IMAGE_TARGET_BYTES`）：
+  原始 ≤640 KiB 且宽高 ≤2000 才 byte-for-byte 原样，其余逐级缩放的 JPEG 必须 ≤640 KiB，
+  不能达标则明确失败，不再接受可能撑爆 body 的 3 MB fallback。大源 PNG（甚至旧 8 MiB URL
+  上限以上、仍 ≤32 MiB）先由 codec 解压再缩到内联预算；超出新源上限仍拒绝。输入为 data URL
   时压缩结果仍在本地；同图在后续轮次命中进程内 LRU，不重复转码。远端 HTTPS URL 不下载/不转码；
   无 `Bun.Image` 的运行环境保持原行为（不因无法压缩而使图片不可用）。
 - 流式调用会先等 `round` / `event`（新会话）被接受且最终 `turn` 返回 HTTP 200 响应头，
