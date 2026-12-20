@@ -626,6 +626,10 @@ function resolveToolName(rawName, tools) {
   const declared = tools.map(toolNameOf).filter(Boolean)
   const exact = declared.find((n) => n.toLowerCase() === wanted)
   if (exact) return exact
+  // separator drift: todo_write for todowrite (LongCat-2.5)
+  const compact = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "")
+  const sameCompact = declared.filter((n) => compact(n) === compact(wanted))
+  if (sameCompact.length === 1) return sameCompact[0]
   const matches = declared.filter((n) => {
     const l = n.toLowerCase()
     return l.startsWith(wanted) || wanted.startsWith(l)
@@ -653,6 +657,63 @@ function argsObject(args, name, tools) {
     return only ? { [only]: args } : { value: args }
   }
   return args && typeof args === "object" && !Array.isArray(args) ? args : {}
+}
+
+// LongCat-2.5 sometimes writes Claude Code's multi_edit shape
+// ({path, edits:[{old_string,new_string}]}) against a client that only
+// declares edit. Each edit is exactly an edit call; only when edit is
+// declared and every edit has both strings (never guess a partial one).
+function multiEditCalls(call, rawName, tools, choice) {
+  if (String(rawName ?? "").toLowerCase().replace(/[^a-z0-9]/g, "") !== "multiedit") return []
+  const editName = tools.map(toolNameOf).find((n) => n && n.toLowerCase() === "edit")
+  if (!editName || (choice.mode === "named" && choice.name !== editName)) return []
+  const args = argsObject(call?.arguments ?? call?.input ?? call?.parameters ?? call?.function?.arguments ?? {}, editName, tools)
+  const path = args.path ?? args.file_path ?? args.filePath
+  const edits = Array.isArray(args.edits) ? args.edits : Array.isArray(args.changes) ? args.changes : null
+  if (typeof path !== "string" || !edits || !edits.length) return []
+  const out = []
+  for (const e of edits) {
+    const oldString = e?.oldString ?? e?.old_string
+    const newString = e?.newString ?? e?.new_string
+    if (typeof oldString !== "string" || typeof newString !== "string") return []
+    out.push({ id: callId(), type: "function", function: { name: editName, arguments: JSON.stringify({ path, oldString, newString }) } })
+  }
+  return out
+}
+
+// LongCat-2.5 puts an argument next to "arguments" instead of inside it
+// (`{"name":"edit","arguments":{…},"path":…}`), or spells the key its own
+// way (contents for content, file_path for path). Only keys the declared
+// schema names are filled, and only when the call's own arguments lack them
+const CALL_KEYS = new Set(["name", "tool", "function", "arguments", "input", "parameters", "id", "type"])
+function withStrayArgs(call, args) {
+  const out = { ...args }
+  if (!call || typeof call !== "object" || Array.isArray(call)) return out
+  for (const [k, v] of Object.entries(call)) {
+    if (CALL_KEYS.has(k) || out[k] !== undefined || v === undefined) continue
+    out[k] = v
+  }
+  return out
+}
+const ARG_ALIASES = [
+  ["content", ["contents"]],
+  ["path", ["file_path", "filePath", "file"]],
+  ["oldString", ["old_string"]],
+  ["newString", ["new_string"]],
+]
+function aliasArgs(args, name, tools) {
+  const schema = toolParamsOf(tools.find((t) => toolNameOf(t) === name))
+  const props = schema?.properties && typeof schema.properties === "object" ? schema.properties : null
+  if (!props) return args
+  let out = args
+  for (const [canon, aliases] of ARG_ALIASES) {
+    if (!(canon in props) || out[canon] !== undefined) continue
+    const hit = aliases.find((a) => out[a] !== undefined)
+    if (hit === undefined) continue
+    if (out === args) out = { ...args }
+    out[canon] = out[hit]
+  }
+  return out
 }
 
 // one parsed payload → OpenAI tool_calls: {"tool_calls":[…]}, {"tool_uses":
@@ -695,9 +756,13 @@ function callsOfPayload(parsed, tools, toolChoice, strict = false) {
   for (const call of items) {
     const rawName = call?.name || call?.tool || call?.function?.name || ""
     const name = resolveToolName(rawName, tools)
-    if (!name) continue
+    if (!name) {
+      const expanded = multiEditCalls(call, rawName, tools, choice)
+      if (expanded.length) out.push(...expanded)
+      continue
+    }
     if (choice.mode === "named" && name !== choice.name) continue
-    const args = argsObject(call?.arguments ?? call?.input ?? call?.parameters ?? call?.function?.arguments ?? {}, name, tools)
+    const args = aliasArgs(withStrayArgs(call, argsObject(call?.arguments ?? call?.input ?? call?.parameters ?? call?.function?.arguments ?? {}, name, tools)), name, tools)
     if (missesRequired(rawName, name, args, tools, strict)) continue
     out.push({ id: callId(), type: "function", function: { name, arguments: JSON.stringify(args) } })
   }
@@ -793,14 +858,15 @@ function* lineStarts(text, from) {
 // shape aaron0x10 reported for 0.2.7, still seen in 0.2.9).
 const CALL_MARKER = /"?tool_(?:calls|uses)"?\s*:\s*\[/
 
-// the objects inside the array that opens at from, tolerant of a cut-off or
-// over-closed tail: each object that starts is read to its own end, and a
-// last one still open is returned as-is for closeOpen to finish
-function callObjects(text, from) {
+// each `{` outside a string that opens a call object (the head is
+// {"name":"…","arguments":…}). A depth count cannot find the starts once a
+// call's own `}` is missing or the array closes too early — LongCat-2.5
+// drops the call's closing brace between two calls, or puts `timeout` after
+// the array closed — so every such `{` after a delimiter starts a call
+function callStarts(text, from) {
   const out = []
-  let depth = 0
   let inString = false
-  let start = -1
+  let last = ""
   for (let i = from; i < text.length; i++) {
     const ch = text[i]
     if (inString) {
@@ -808,20 +874,160 @@ function callObjects(text, from) {
       else if (ch === '"') inString = false
       continue
     }
-    if (ch === '"') inString = true
-    else if (ch === "{") {
-      if (start === -1) start = i
-      depth++
-    } else if (ch === "}") {
-      depth--
-      if (depth === 0 && start !== -1) {
-        out.push(text.slice(start, i + 1))
-        start = -1
-      }
-    } else if (ch === "]" && depth === 0) break
+    if (ch === '"') {
+      // a stray quote right before a call head: LongCat writes `},"{"name"…`
+      if ((last === "," || last === "}" || last === "]" || last === "[") && /^\s*\{\s*"(?:name|tool)"\s*:/.test(text.slice(i + 1, i + 161))) continue
+      inString = true
+      continue
+    }
+    if (/\s/.test(ch)) continue
+    if (ch === "{" && (last === "" || last === "," || last === "[" || last === "}" || last === "]")) {
+      const head = text.slice(i, i + 160)
+      if (/^\{\s*"(?:name|tool)"\s*:\s*"/.test(head) || /^\{\s*"function"\s*:\s*\{/.test(head)) out.push(i)
+    }
+    last = ch
   }
-  if (start !== -1) out.push(text.slice(start))
   return out
+}
+
+// LongCat-2.5 closes a call's brackets in the wrong order (`}]}}` for `}}]}`).
+// A closer of the wrong kind is dropped, leaving the object's own `}` to end it
+function repairBrackets(s) {
+  let out = ""
+  let inString = false
+  const stack = []
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]
+    if (inString) {
+      out += ch
+      if (ch === "\\" && i + 1 < s.length) out += s[++i]
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') { inString = true; out += ch; continue }
+    if (ch === "{") { stack.push("}"); out += ch; continue }
+    if (ch === "[") { stack.push("]"); out += ch; continue }
+    if (ch === "}" || ch === "]") {
+      if (stack.length && stack[stack.length - 1] !== ch) continue
+      stack.pop()
+    }
+    out += ch
+  }
+  return out
+}
+
+// escapes JSON does not accept, as a regex written straight into the string:
+// \. \{ \- … — the backslash is literal, so it must be doubled; a literal
+// newline or tab inside a string is escaped as JSON expects
+function repairEscapes(s) {
+  let out = ""
+  let inString = false
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]
+    if (!inString) {
+      if (ch === '"') inString = true
+      out += ch
+      continue
+    }
+    if (ch === '"') { inString = false; out += ch; continue }
+    if (ch === "\n") { out += "\\n"; continue }
+    if (ch === "\r") { out += "\\r"; continue }
+    if (ch === "\t") { out += "\\t"; continue }
+    if (ch === "\\") {
+      const next = s[i + 1]
+      if (next === undefined) { out += "\\\\"; continue }
+      if ('"\\/bfnrt'.includes(next) || (next === "u" && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 2, i + 6)))) {
+        out += ch + next
+        i++
+      } else {
+        out += "\\\\" + next
+        i++
+      }
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
+const looksLikeCall = (p) =>
+  p && typeof p === "object" && !Array.isArray(p) &&
+  (p.name || p.tool || p.function?.name) &&
+  (p.arguments !== undefined || p.input !== undefined || p.parameters !== undefined || p.function?.arguments !== undefined)
+
+// one call object cut out of a broken array: its own balanced end when it has
+// one (a trailing `]}` or closing tag after it is not part of it), else the
+// cut fragment closed by parseFragment. Bracket order and bad escapes are
+// repaired only as fallbacks, so a clean object always parses as written
+function parseCallAt(seg) {
+  const variants = [seg, repairBrackets(seg), repairEscapes(seg), repairEscapes(repairBrackets(seg)), repairBrackets(repairEscapes(seg))]
+  for (const v of variants) {
+    const end = objectEnd(v, 0)
+    if (end === -1) continue
+    const p = parsePayload(v.slice(0, end + 1))
+    if (looksLikeCall(p)) return p
+  }
+  for (const v of variants) {
+    const p = parseFragment(v)
+    if (looksLikeCall(p)) return p
+  }
+  return null
+}
+
+// the calls written around a marker, salvaged from JSON the strict reader
+// will not take whole. null when there is no marker at all, so the caller
+// keeps its own answer
+function salvageCalls(text, tools, toolChoice) {
+  const raw = String(text ?? "")
+  const none = { calls: [], prose: raw }
+  if (normalizeToolChoice(toolChoice).mode === "none") return none
+  if (!Array.isArray(tools) || tools.length === 0) return none
+  const re = new RegExp(CALL_MARKER.source, "g")
+  let m
+  while ((m = re.exec(raw))) {
+    const open = raw.indexOf("[", m.index + m[0].length - 1)
+    if (open === -1) continue
+    const starts = callStarts(raw, open + 1)
+    const items = []
+    for (let k = 0; k < starts.length; k++) {
+      const seg = raw.slice(starts[k], k + 1 < starts.length ? starts[k + 1] : raw.length)
+      const parsed = parseCallAt(seg)
+      if (!parsed || typeof parsed !== "object") continue
+      // a call carries its arguments; {"name":"Bash" alone is a cut-off head,
+      // not a call (same rule callsOfPayload applies to a bare object)
+      const carries = parsed.arguments ?? parsed.input ?? parsed.parameters ?? parsed.function?.arguments
+      if (carries === undefined) continue
+      items.push(parsed)
+    }
+    const calls = callsOfPayload({ tool_calls: items }, tools, toolChoice, true)
+    if (!calls.length) continue
+    const start = Math.max(0, raw.lastIndexOf("{", open))
+    const close = objectEnd(raw, start)
+    // a payload that starts the reply is the reply even with trailing
+    // artifacts (`Assistant tool call:`, `</longcat_tool_call>`); one after
+    // prose still has to stand on its own line without letters after it
+    const before = raw.slice(0, start).trim()
+    const after = close === -1 ? "" : raw.slice(close + 1, (() => {
+      const nl = raw.indexOf("\n", close + 1)
+      return nl === -1 ? raw.length : nl
+    })())
+    const stray = after.replace(/(?:<\s*\/[^>]*>\s*)+$/g, "")
+    if (before && !/^[\s\]\[}{)(,;:"'`]*$/.test(stray)) continue
+    // the call's own line: prose before the object on it stays, the payload
+    // and whatever follows it on that line go
+    const stop = close === -1 ? raw.length : (() => {
+      const nl = raw.indexOf("\n", close + 1)
+      return nl === -1 ? raw.length : nl
+    })()
+    const prose = `${raw.slice(0, start)}${raw.slice(stop)}`
+      .split("\n")
+      .filter((l) => !/^\s*<\s*\/?[A-Za-z_][\w.-]*\s*>\s*$/.test(l))
+      .join("\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+    return { calls, prose }
+  }
+  return none
 }
 
 // what closes the brackets a cut-off fragment left open
@@ -858,52 +1064,6 @@ function parseFragment(s) {
     cur = cur.slice(0, cut)
   }
   return null
-}
-
-// the calls written around a marker, salvaged from JSON the strict reader
-// will not take whole. null when there is no marker at all, so the caller
-// keeps its own answer
-function salvageCalls(text, tools, toolChoice) {
-  const raw = String(text ?? "")
-  const none = { calls: [], prose: raw }
-  if (normalizeToolChoice(toolChoice).mode === "none") return none
-  if (!Array.isArray(tools) || tools.length === 0) return none
-  const re = new RegExp(CALL_MARKER.source, "g")
-  let m
-  while ((m = re.exec(raw))) {
-    const open = raw.indexOf("[", m.index + m[0].length - 1)
-    if (open === -1) continue
-    const items = []
-    for (const o of callObjects(raw, open + 1)) {
-      const parsed = parseFragment(o)
-      if (!parsed || typeof parsed !== "object") continue
-      // a call carries its arguments; {"name":"Bash" alone is a cut-off head,
-      // not a call (same rule callsOfPayload applies to a bare object)
-      const carries = parsed.arguments ?? parsed.input ?? parsed.parameters ?? parsed.function?.arguments
-      if (carries === undefined) continue
-      items.push(parsed)
-    }
-    const calls = callsOfPayload({ tool_calls: items }, tools, toolChoice, true)
-    if (!calls.length) continue
-    const start = Math.max(0, raw.lastIndexOf("{", open))
-    const close = objectEnd(raw, start)
-    // what follows the payload on its line decides whether it is a call or an
-    // example quoted in a sentence: "例如 {…} 这样的格式。" stays text
-    const after = close === -1 ? "" : raw.slice(close + 1, (() => {
-      const nl = raw.indexOf("\n", close + 1)
-      return nl === -1 ? raw.length : nl
-    })())
-    if (!/^[\s\]\[}{)(,;:"'`]*$/.test(after)) continue
-    // the call's own line: prose before the object on it stays, the payload
-    // and whatever follows it on that line go
-    const stop = close === -1 ? raw.length : (() => {
-      const nl = raw.indexOf("\n", close + 1)
-      return nl === -1 ? raw.length : nl
-    })()
-    const prose = `${raw.slice(0, start)}${raw.slice(stop)}`.replace(/\n{3,}/g, "\n\n").trim()
-    return { calls, prose }
-  }
-  return none
 }
 
 // the reply text → its tool calls and the prose around them. The whole

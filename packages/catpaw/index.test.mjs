@@ -1523,6 +1523,61 @@ describe("a broken payload is still a call (0.2.9, the ARUN BOT turn)", () => {
   })
 })
 
+describe("LongCat-2.5 broken tool payloads (0.2.10)", () => {
+  const tool = (name, required = []) => ({
+    type: "function",
+    function: { name, parameters: { type: "object", properties: Object.fromEntries(required.map((k) => [k, { type: "string" }])), required } },
+  })
+  const tools = [
+    tool("shell", ["command"]),
+    tool("edit", ["path", "oldString", "newString"]),
+    tool("write", ["path", "content"]),
+    tool("todowrite", ["todos"]),
+  ]
+  const split = (text) => _internal.splitReply(text, tools, "auto")
+
+  test("a closing longcat tag after the call is dropped, not kept as prose", () => {
+    const r = split('{"tool_calls":[{"name":"shell","arguments":{"command":"ls"}}]}</longcat_tool_call>')
+    expect(r.calls.map((c) => c.function.name)).toEqual(["shell"])
+    expect(r.prose).toBe("")
+  })
+
+  test("a call whose ] closes before its } is still a call", () => {
+    const r = split('{"tool_calls":[{"name":"shell","arguments":{"command":"a"}},{"name":"shell","arguments":{"command":"b"}]}}')
+    expect(r.calls.map((c) => JSON.parse(c.function.arguments).command)).toEqual(["a", "b"])
+  })
+
+  test("regex escapes JSON does not allow (\\. \\{) are doubled and the call survives", () => {
+    const reply = String.raw`{"tool_calls":[{"name":"shell","arguments":{"command":"grep -o 'worker_done.\{0,300\}' f"}},{"name":"shell","arguments":{"command":"grep -E 'a\.b' f"}}]}`
+    const r = split(reply)
+    expect(r.calls).toHaveLength(2)
+    expect(JSON.parse(r.calls[0].function.arguments).command).toContain("worker_done.\\{0,300\\}")
+  })
+
+  test("a stray quote before the next call (}}, \"{name) does not hide it", () => {
+    const reply = '{"tool_calls":[{"name":"write","arguments":{"path":"a","content":"x"}},"{"name":"write","arguments":{"path":"b","content":"y"}}]}'
+    const r = split(reply)
+    expect(r.calls.map((c) => JSON.parse(c.function.arguments).path)).toEqual(["a", "b"])
+  })
+
+  test("multi_edit becomes one edit call per edit", () => {
+    const reply = '{"tool_calls":[{"name":"multi_edit","arguments":{"file_path":"/tmp/a","edits":[{"old_string":"a","new_string":"b"},{"old_string":"c","new_string":"d"}]}}]}'
+    const r = split(reply)
+    expect(r.calls.map((c) => c.function.name)).toEqual(["edit", "edit"])
+    expect(JSON.parse(r.calls[0].function.arguments)).toEqual({ path: "/tmp/a", oldString: "a", newString: "b" })
+    expect(JSON.parse(r.calls[1].function.arguments)).toEqual({ path: "/tmp/a", oldString: "c", newString: "d" })
+  })
+
+  test("todo_write finds todowrite and an argument parked beside arguments is folded in", () => {
+    const a = split('{"tool_calls":[{"name":"todo_write","arguments":{"merge":false,"todos":[{"id":"a","content":"x","status":"pending"}]}},{"name":"shell","arguments":{"command":"ls"}}]}')
+    expect(a.calls.map((c) => c.function.name)).toEqual(["todowrite", "shell"])
+    const b = split('{"tool_calls":[{"name":"edit","arguments":{"newString":"n"},"path":"/tmp/a","oldString":"o"}]}')
+    expect(JSON.parse(b.calls[0].function.arguments)).toEqual({ path: "/tmp/a", oldString: "o", newString: "n" })
+    const c = split('{"tool_calls":[{"name":"write","arguments":{"path":"/tmp/a","contents":"hi"}}]}')
+    expect(JSON.parse(c.calls[0].function.arguments).content).toBe("hi")
+  })
+})
+
 describe("helpers", () => {
   test("model type mapping", () => {
     expect(_internal.modelTypeOf("longcat-2.0")).toBe(77)
