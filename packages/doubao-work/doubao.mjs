@@ -1039,7 +1039,7 @@ export const ALICE = (path, body) => js(`
     const t = await r.text();
     let j = null;
     try { j = JSON.parse(t); } catch {}
-    return { status: r.status, body: j, text: t };
+    return { status: r.status, body: j, text: t, logId: (r.headers && typeof r.headers.get === "function" ? r.headers.get("x-tt-logid") : "") || "" };
   } catch (e) { return { error: String(e && e.message || e) }; }
 `)
 
@@ -1100,7 +1100,7 @@ export const replayOf = (session, fetchImpl = fetch) => async (path, body = {}) 
     try {
       j = JSON.parse(t, (_, value) => typeof value === "string" ? mask(value) : value)
     } catch {}
-    return { status: r.status, body: j, text: mask(t) }
+    return { status: r.status, body: j, text: mask(t), logId: (r.headers && typeof r.headers.get === "function" ? r.headers.get("x-tt-logid") : "") || "" }
   } catch (e) { return { error: String(e && e.message || e) }; }
 }
 
@@ -1177,7 +1177,7 @@ function saidBody(b) {
 
 // refusal is a reply that isn't Doubao's yes, as magpie's outcome: codes 0
 // and 200 (or none) are the page's yes, but only on a 2xx.
-function refusal(read, what) {
+function refusal(read, what, { complete = true } = {}) {
   if (read?.error) throw new DoubaoError(`${what}没有回复：${read.error}`, "doubao_network")
   if (read?.status === 401 || read?.status === 403) return { outcome: "failed", message: "豆包登录已过期，请重新登录豆包工作窗口。" }
   const b = read?.body
@@ -1191,11 +1191,20 @@ function refusal(read, what) {
     return { outcome: "failed", message: `${what}失败：HTTP ${read.status}${said ? `：${said}` : ""}` }
   }
   if (b.code != null && !["0", "200"].includes(String(b.code))) {
-    // the app's own query missing is Doubao's 系统错误: said as what it is,
-    // not as the account having nothing
-    if (Number(b.code) === NOT_QUERY_CODE)
-      return { outcome: "failed", message: `${what}失败：豆包没有认这次请求（系统错误）。请在豆包工作窗口打开后重试。` }
-    return { outcome: "failed", message: `${what}失败：${b.msg || b.message || "code " + b.code}` }
+    const logId = String(b.log_id || b.logId || read?.logId || "").trim()
+    const tag = logId ? `（code ${b.code}，logId ${logId}）` : `（code ${b.code}）`
+    if (Number(b.code) === NOT_QUERY_CODE) {
+      // Only blame a missing app query / unopened window when the plugin
+      // actually lacked the app's own query (complete === false). When the
+      // complete query was sent and Doubao still answered 710010702 系统错误
+      // (as Doubao's own app does during server errors, plugins#2799), report
+      // it as Doubao's server error with code/logId instead.
+      if (!complete) {
+        return { outcome: "failed", message: `${what}失败：豆包没有认这次请求（系统错误，code ${b.code}）。请在豆包工作窗口打开后重试。` }
+      }
+      return { outcome: "failed", message: `${what}失败：豆包服务端返回系统错误${tag}，请稍后重试。` }
+    }
+    return { outcome: "failed", message: `${what}失败：${b.msg || b.message || "code " + b.code}${logId ? `（logId ${logId}）` : ""}` }
   }
   return null
 }
@@ -1273,7 +1282,7 @@ function awaitOr(p, signal) {
 // out only for a landing page's press: `report` is false for the campaign's
 // own 每日签到, which is not a landing page and whose press the app reports, if
 // at all, through the campaign's own calls.
-async function pressCheckIn(call, newId, { card, report = true } = {}) {
+async function pressCheckIn(call, newId, { card, report = true, complete = true } = {}) {
   // the page reports the press beside the check-in and doesn't wait for it
   const pressed = report
     ? bounded(call(REPORT, { event_type: "user_operate", biz_event_name: "check_in", ...(card ? { card_event: { ...card, event_id: newId() } } : {}) }), REPORT_GRACE).catch(() => {})
@@ -1284,7 +1293,7 @@ async function pressCheckIn(call, newId, { card, report = true } = {}) {
   } finally {
     await pressed
   }
-  const refused = refusal(got, "豆包签到")
+  const refused = refusal(got, "豆包签到", { complete })
   if (refused) return refused
   const r = got.body.data ?? {}
   if (!r.checked_in) return { outcome: "failed", message: got.body.msg || got.body.message || "豆包没有完成签到" }
@@ -1317,7 +1326,7 @@ export async function checkinOf(call, { newId = randomUUID, complete = true, tim
   // the app's own 每日签到 task first: one read says whether Doubao gives this
   // account one today and whether it is already in
   const detail = await ask(DETAIL, { campaign_group_code: CHECKIN_GROUP })
-  const trouble = refusal(detail, "读取豆包签到")
+  const trouble = refusal(detail, "读取豆包签到", { complete })
   const signin = trouble ? null : signinOf(detail)
   if (signin) {
     const streak = Number(signin.continuous_days) > 0 ? Number(signin.continuous_days) : 0
@@ -1331,7 +1340,7 @@ export async function checkinOf(call, { newId = randomUUID, complete = true, tim
         message: "今日已签到" + (said.length ? `（${said.join("，")}）` : ""),
       }
     }
-    const got = await pressCheckIn(ask, newId, { report: false })
+    const got = await pressCheckIn(ask, newId, { report: false, complete })
     // the reply of a press that landed names no amount when Doubao already
     // handed the day's reward out: the task's own reward is the day's
     if (got.outcome === "claimed") {
@@ -1342,7 +1351,7 @@ export async function checkinOf(call, { newId = randomUUID, complete = true, tim
   }
   // the accounts Doubao still shows the growth campaign's landing page to
   const landing = await ask(LANDING, {})
-  const no = refusal(landing, "读取豆包签到")
+  const no = refusal(landing, "读取豆包签到", { complete })
   if (no) return no
   const d = landing.body.data ?? {}
   if (Number(d.chosen_type) === CHECKED_IN) return { outcome: "done", ...(words(d.complete_page_info) ? { message: words(d.complete_page_info) } : {}) }
@@ -1356,7 +1365,7 @@ export async function checkinOf(call, { newId = randomUUID, complete = true, tim
     if (!complete) return { outcome: "failed", message: "豆包工作的页面还没有发出自己的请求，这次读到的可能不是这个账号的活动：稍后再试。" }
     return { outcome: "inactive", message: "豆包今天没有给这个账号签到入口（签到由豆包按账号推送）。" }
   }
-  const got = await pressCheckIn(ask, newId, { card: offer.card })
+  const got = await pressCheckIn(ask, newId, { card: offer.card, complete })
   if (got.outcome === "claimed" && !got.message && words(d.complete_page_info)) got.message = words(d.complete_page_info)
   return got
 }

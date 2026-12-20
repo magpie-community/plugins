@@ -2770,3 +2770,24 @@ test("discover reads Doubao 2.40's model list through the trusted menu", async (
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// plugins#2799 (AlanOpsLab): 710010702 系统错误 with a complete app query
+// reports a Doubao server error with code & logId instead of falsely blaming
+// a closed window; only an incomplete query keeps the window hint.
+test("710010702 with complete query reports Doubao server error and logId, not closed window", async () => {
+  const callComplete = async (p) => (p === DETAIL
+    ? { status: 200, body: { code: 0, data: { tasks: [{ campaign_code: "daily_signin", daily_checkin: { checked_in_today: false, continuous_days: 4, reward: { reward_amount: 200 } } }] } } }
+    : { status: 200, body: { code: 710010702, msg: "系统错误" }, logId: "20261220091908375B058D395F315421C4" })
+  const r1 = await checkinOf(callComplete, { complete: true })
+  expect(r1.outcome).toBe("failed")
+  expect(r1.message).toContain("豆包服务端返回系统错误")
+  expect(r1.message).toContain("710010702")
+  expect(r1.message).toContain("20261220091908375B058D395F315421C4")
+  expect(r1.message).not.toContain("窗口打开后重试")
+
+  const r2 = await checkinOf(callComplete, { complete: false })
+  expect(r2.outcome).toBe("failed")
+  expect(r2.message).toContain("豆包没有认这次请求")
+  expect(r2.message).toContain("710010702")
+  expect(r2.message).toContain("窗口打开后重试")
+})
