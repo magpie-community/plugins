@@ -260,6 +260,46 @@ test("an agent's system goes out as the shape zcode.z.ai lets through (plugins#3
   }
 })
 
+// The opening identity sentence of omp, pi and codex names the client to
+// zcode.z.ai's risk control; a Start Plan request sends a generic opener in
+// that sentence's place and leaves the rest of the client's text as sent.
+test("a client's opening identity sentence goes out as the generic opener", async () => {
+  const cases = [
+    ["You are omp's trusted coding assistant.", "You are omp's trusted coding assistant.\n\n# Engineering\n\nOther omp instances use omp://x", false],
+    ["You are a coding assistant running inside pi, a coding agent harness.", "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\npi tools", false],
+    [
+      "You are a coding agent running in the Codex CLI, a terminal-based coding assistant.",
+      "You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI. You are expected to be precise, safe, and helpful.",
+      true,
+    ],
+  ]
+  for (const [opener, text, asString] of cases) {
+    got.length = 0
+    const system = asString ? text : [{ type: "text", text }]
+    const r = await send(start("zai"), JSON.stringify({ model: "GLM-5.3", max_tokens: 8, system, messages: [{ role: "user", content: "hi" }] }))
+    const b = JSON.parse(r.body)
+    const expected = "You are a coding assistant." + text.slice(opener.length)
+    expect(b.system.length).toBe(3)
+    expect(b.system).toEqual(zcodeSystem([expected]))
+    expect(b.system[2].text.endsWith(PROMPT.memoryNotes + "\n\n" + expected)).toBe(true)
+  }
+})
+
+test("a client system text without a known opener goes out unchanged", async () => {
+  const cases = [
+    "You are opencode, an agent.",
+    "You are an interactive agent that helps users with software engineering tasks.",
+    "Mention: You are omp's trusted coding assistant.",
+    "You are omp's trusted coding assistant",
+  ]
+  for (const text of cases) {
+    got.length = 0
+    const r = await send(start("zai"), JSON.stringify({ model: "GLM-5.3", max_tokens: 8, system: text, messages: [{ role: "user", content: "hi" }] }))
+    const b = JSON.parse(r.body)
+    expect(b.system).toEqual(zcodeSystem([text]))
+  }
+})
+
 test("the prompt texts are the plugin's, byte for byte", () => {
   expect(sha(PROMPT.cliPrefix)).toBe("7779642ea44a4696")
   expect(PROMPT.cliPrefix).toBe("You are ZCode, an interactive agent")
