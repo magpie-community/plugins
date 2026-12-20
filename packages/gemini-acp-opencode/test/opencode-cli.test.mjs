@@ -492,4 +492,27 @@ describe("lib/opencode-cli.mjs & opencode.mjs", () => {
       assert.equal(linuxWildcard.no_proxy, "*")
     })
   })
+
+  it("skips fixed system paths when OPENCODE_ACP_NO_SYSTEM_BIN=1", { skip: process.platform === "win32" }, async () => {
+    await withTempDir("oc-nosys-", async dir => {
+      const xdg = path.join(dir, "xdg")
+      const ownBin = path.join(xdg, "magpie-opencode", "opencode")
+      await withEnv({
+        HOME: dir,
+        XDG_DATA_HOME: xdg,
+        PATH: "/usr/bin:/bin",
+        OPENCODE_ACP_BIN: undefined,
+        OPENCODE_BIN: undefined,
+        OPENCODE_ACP_NO_SYSTEM_BIN: "1",
+      }, () => {
+        invalidateOpencodeCliCache()
+        assert.equal(findOpencodeCli(), null)
+        fs.mkdirSync(path.dirname(ownBin), { recursive: true })
+        fs.writeFileSync(ownBin, "#!/bin/sh\n", { mode: 0o755 })
+        invalidateOpencodeCliCache()
+        assert.equal(findOpencodeCli(), ownBin)
+      })
+      invalidateOpencodeCliCache()
+    })
+  })
 })

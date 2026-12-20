@@ -160,7 +160,7 @@ const out = await (async () => { ${body} })()
 console.log(JSON.stringify(out))
 process.exit(0)
 `)
-  const childEnv = { ...process.env, HOME: home, USERPROFILE: home, XDG_DATA_HOME: path.join(home, ".local", "share"), OPENCODE_ACP_STATE_DIR: path.join(home, "state"), PATH: "/usr/bin:/bin", OPENCODE_BRIDGE_INSTALL_BASE: base, ...env }
+  const childEnv = { ...process.env, HOME: home, USERPROFILE: home, XDG_DATA_HOME: path.join(home, ".local", "share"), OPENCODE_ACP_STATE_DIR: path.join(home, "state"), PATH: "/usr/bin:/bin", OPENCODE_ACP_NO_SYSTEM_BIN: "1", OPENCODE_BRIDGE_INSTALL_BASE: base, ...env }
   delete childEnv.OPENCODE_ACP_BIN
   delete childEnv.OPENCODE_BIN
   return new Promise((resolve, reject) => {

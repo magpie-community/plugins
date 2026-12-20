@@ -163,6 +163,7 @@ function cliCacheKey() {
     process.platform,
     process.env.OPENCODE_ACP_BIN || "",
     process.env.OPENCODE_BIN || "",
+    process.env.OPENCODE_ACP_NO_SYSTEM_BIN || "",
     process.env.PATH || process.env.Path || "",
     process.env.LOCALAPPDATA || "",
     process.env.APPDATA || "",
@@ -298,11 +299,12 @@ export function findOpencodeCli() {
       path.join(home, ".opencode", "bin", "opencode"),
       path.join(home, ".local", "bin", "opencode"),
       path.join(home, ".local", "share", "pnpm", "opencode"),
-      "/usr/local/bin/opencode",
-      "/opt/homebrew/bin/opencode",
-      // the copy the plugin installed itself (install.mjs), last
-      ownOpencodePath(),
     )
+    if (process.env.OPENCODE_ACP_NO_SYSTEM_BIN !== "1") {
+      candidates.push("/usr/local/bin/opencode", "/opt/homebrew/bin/opencode")
+    }
+    // the copy the plugin installed itself (install.mjs), last
+    candidates.push(ownOpencodePath())
   }
 
   const found = pickResolvedCandidate(candidates)
