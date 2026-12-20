@@ -75,9 +75,11 @@ export function createNativeSessionPersistence(directory) {
   const lease = acquireLease(resolved)
   if (!lease) return null
   const file = path.join(resolved, FILE_NAME)
+  let active = true
   return {
     file,
     load() {
+      if (!active) return []
       try {
         const parsed = JSON.parse(fs.readFileSync(file, "utf8"))
         if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.sessions)) return []
@@ -85,6 +87,7 @@ export function createNativeSessionPersistence(directory) {
       } catch { return [] }
     },
     save(sessions) {
+      if (!active || registry.get(resolved)?.token !== lease.token) return false
       try {
         fs.mkdirSync(resolved, { recursive: true })
         const tmp = `${file}.${process.pid}.tmp`
@@ -94,6 +97,10 @@ export function createNativeSessionPersistence(directory) {
         return true
       } catch { return false }
     },
-    release() { return releaseLease(resolved, lease.token) },
+    release() {
+      if (!active) return false
+      active = false
+      return releaseLease(resolved, lease.token)
+    },
   }
 }
