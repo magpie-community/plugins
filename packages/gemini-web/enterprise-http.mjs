@@ -253,7 +253,7 @@ export async function enterpriseAgent({ cookies, project, fetchImpl = fetch, sig
 
 const API_REST = "https://aiplatform.clients6.google.com/v1beta1"
 const scopeCache = new Map()
-const SCOPE_TTL = 30 * 60_000
+const SCOPE_TTL = 6 * 60 * 60_000
 
 const scopeOfTask = (task) => {
   const sc = task?.spec?.scope
@@ -297,7 +297,7 @@ const signedOut = (message) => new GeminiError(message, { code: "gemini_signed_o
 // lane waits a short gap before the next one starts, so a fast agent loop does not fire back-to-back.
 const lanes = new Map()
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
-const MIN_GAP_MS = () => { const v = Number(process.env.GEMINI_WEB_ENTERPRISE_MIN_GAP_MS ?? 1000); return Number.isFinite(v) && v >= 0 ? v : 1000 }
+const MIN_GAP_MS = () => { const v = Number(process.env.GEMINI_WEB_ENTERPRISE_MIN_GAP_MS ?? 250); return Number.isFinite(v) && v >= 0 ? v : 250 }
 const retryBackoffs = () => (process.env.GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS ?? "1500,4000").split(",").map(Number).filter((n) => Number.isFinite(n) && n >= 0)
 
 async function acquireSlot(key, signal) {
