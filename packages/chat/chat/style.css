@@ -1515,8 +1515,14 @@ html[data-magpie-wall] {
   --pill: color-mix(in srgb, var(--fg) 10%, transparent);
   --pill-hover: color-mix(in srgb, var(--fg) 18%, transparent);
 }
-html[data-magpie-wall] :is(.sessions, .main, .settings-panel) {
+html[data-magpie-wall] :is(.sessions, .settings-panel) {
   background: var(--pane, color-mix(in srgb, var(--card) 40%, transparent));
+}
+/* 对话区读的是成段的字，40% 的 pane 下面的背景图太花，字发虚：这里给更实的底色，
+   图仍隐约透出来；对话列表和设置栏照旧（chen on Discord, 2026-12-21-B5）。框里的
+   页面不能对窗口的背景图做 backdrop-filter，只能靠不透明度。 */
+html[data-magpie-wall] .main {
+  background: color-mix(in srgb, var(--card) 84%, transparent);
 }
 html[data-magpie-wall] :is(.sessions-title, .empty-state, .empty-state p, .hint, .conv-title, .set-title, .sess-empty, .pill-k) {
   color: color-mix(in srgb, var(--fg) 74%, transparent);
