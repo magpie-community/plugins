@@ -8,17 +8,20 @@
 // its in-memory table (and the normal stateless round fallback).
 //
 // A live process takes an exclusive lock before enabling disk persistence.
-// This makes the state table a single-writer record even when two workers
-// accidentally point at one directory: later workers stay in memory only.
-// Same-process persistence users share the process-wide directory lease so the
-// sequential plugin instances used during graceful reload do not freeze each
-// other out. A clean exit releases the lease; a dead PID's lock is recovered.
+// The lock is published only after its complete JSON was written to a private
+// temp file (atomic hard-link, EEXIST fails the second writer), so a crash can
+// never leave an empty half-written visible lock. A dead-PID or old corrupt
+// lock is reclaimed under a short-lived exclusive mkdir guard: only the guard
+// owner may delete a stale lock and publish the replacement. Another starter
+// that loses the guard stays memory-only instead of unlinking a fresh lock.
 import fs from "node:fs"
 import path from "node:path"
 import { randomUUID } from "node:crypto"
 
 const FILE_NAME = ".catpaw-native-sessions.json"
 const LOCK_NAME = ".catpaw-native-sessions.lock"
+const RECLAIM_GUARD_NAME = ".catpaw-native-sessions.reclaim.d"
+const RECLAIM_GRACE_MS = 5000
 const registry = (globalThis.__dshCatpawNativeSessionLocks ??= new Map())
 
 function pidAlive(pid) {
@@ -38,35 +41,95 @@ function releaseLease(directory, token) {
   return true
 }
 
+function readLock(lockFile) {
+  let text
+  try { text = fs.readFileSync(lockFile, "utf8") } catch (e) { return e?.code === "ENOENT" ? { state: "absent" } : { state: "corrupt", old: false } }
+  try {
+    const value = JSON.parse(text)
+    if (!value || !Number.isInteger(value.pid) || typeof value.token !== "string" || !value.token) return { state: "corrupt", old: lockAgeOld(lockFile) }
+    return { state: "ok", value }
+  } catch { return { state: "corrupt", old: lockAgeOld(lockFile) } }
+}
+
+function lockAgeOld(lockFile) {
+  try { return Date.now() - fs.statSync(lockFile).mtimeMs >= RECLAIM_GRACE_MS } catch { return false }
+}
+
+function publishLock(lockFile, payload) {
+  const tmp = `${lockFile}.${process.pid}.${randomUUID()}.tmp`
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(payload), { encoding: "utf8", mode: 0o600 })
+    try { fs.chmodSync(tmp, 0o600) } catch {}
+    try { fs.linkSync(tmp, lockFile); return true } catch (e) {
+      if (e?.code === "EEXIST") return false
+      // Filesystems without hard-link support: exclusive create is still
+      // safe for the common path; the temp file publishes no partial lock.
+      try {
+        const fd = fs.openSync(lockFile, "wx", 0o600)
+        try { fs.writeFileSync(fd, JSON.stringify(payload), "utf8") } finally { fs.closeSync(fd) }
+        return true
+      } catch { return false }
+    }
+  } catch { return false } finally { try { fs.unlinkSync(tmp) } catch {} }
+}
+
+function acquireReclaimGuard(directory) {
+  const guard = path.join(directory, RECLAIM_GUARD_NAME)
+  try { fs.mkdirSync(guard); return guard } catch (e) {
+    if (e?.code !== "EEXIST") return null
+  }
+  try {
+    if (Date.now() - fs.statSync(guard).mtimeMs < RECLAIM_GRACE_MS) return null
+    fs.rmdirSync(guard)
+    fs.mkdirSync(guard)
+    return guard
+  } catch { return null }
+}
+
+function releaseReclaimGuard(guard) {
+  if (!guard) return
+  try { fs.rmdirSync(guard) } catch {}
+}
+
 function acquireLease(directory) {
-  const prior = registry.get(directory)
   // Another live persistence user in this same process already owns the
   // directory. Returning null (memory-only for the second user) is safer than
   // letting two stores overwrite each other's snapshots.
-  if (prior) return null
+  if (registry.get(directory)) return null
   const lockFile = path.join(directory, LOCK_NAME)
   try { fs.mkdirSync(directory, { recursive: true }) } catch { return null }
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const token = randomUUID()
-    try {
-      const fd = fs.openSync(lockFile, "wx", 0o600)
-      try { fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }), "utf8") } finally { fs.closeSync(fd) }
-      try { fs.chmodSync(lockFile, 0o600) } catch {}
-      const lease = { pid: process.pid, token }
-      registry.set(directory, lease)
-      process.once("exit", () => { releaseLease(directory, token) })
-      return lease
-    } catch (e) {
-      if (e?.code !== "EEXIST") return null
-      let existing
-      try { existing = JSON.parse(fs.readFileSync(lockFile, "utf8")) } catch { return null }
-      let alive = false
-      try { alive = pidAlive(existing?.pid) } catch { alive = false }
-      if (alive) return null
+  const token = randomUUID()
+  const payload = { pid: process.pid, token, createdAt: Date.now() }
+  const install = () => {
+    if (!publishLock(lockFile, payload)) return null
+    const lease = { pid: process.pid, token }
+    registry.set(directory, lease)
+    process.once("exit", () => { releaseLease(directory, token) })
+    return lease
+  }
+  const direct = install()
+  if (direct) return direct
+  const existing = readLock(lockFile)
+  if (existing.state === "absent") return null // another starter won the race; do not steal it
+  if (existing.state === "ok") {
+    if (pidAlive(existing.value.pid)) return null
+  } else if (!existing.old) return null // a just-crashed/malformed lock: stay memory-only for now
+
+  const guard = acquireReclaimGuard(directory)
+  if (!guard) return null // another starter is recovering; never unlink without the guard
+  try {
+    // Re-read under the guard: the lock may have been replaced since our first
+    // read. Never unconditionally unlink at this point (that caused two live
+    // writers to both believe they owned a stale lock).
+    const again = readLock(lockFile)
+    if (again.state === "absent") return install()
+    if (again.state === "ok" && pidAlive(again.value.pid)) return null
+    if (again.state === "corrupt" && !again.old) return null
+    if (again.state === "ok" || again.state === "corrupt") {
       try { fs.unlinkSync(lockFile) } catch { return null }
     }
-  }
-  return null
+    return install()
+  } finally { releaseReclaimGuard(guard) }
 }
 
 export function createNativeSessionPersistence(directory) {

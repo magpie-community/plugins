@@ -165,11 +165,14 @@ export async function prepareNativeImages(messages, options = {}) {
   let codec = null
   const result = []
   const stats = { images: 0, compressed: 0, originalBytes: 0, finalBytes: 0 }
+  const perMessage = []
   for (const msg of messages) {
     if (!msg || typeof msg !== "object" || msg.role !== "user" || !Array.isArray(msg.content)) {
       result.push(msg)
+      perMessage.push({ images: 0, compressed: 0, originalBytes: 0, finalBytes: 0 })
       continue
     }
+    const before = { ...stats }
     const content = []
     let changed = false
     for (const part of msg.content) {
@@ -203,8 +206,9 @@ export async function prepareNativeImages(messages, options = {}) {
       changed = true
     }
     result.push(changed ? { ...msg, content } : msg)
+    perMessage.push({ images: stats.images - before.images, compressed: stats.compressed - before.compressed, originalBytes: stats.originalBytes - before.originalBytes, finalBytes: stats.finalBytes - before.finalBytes })
   }
-  return { messages: result, stats }
+  return { messages: result, stats, perMessage }
 }
 
 /**
@@ -218,8 +222,38 @@ export async function prepareNativeImages(messages, options = {}) {
 export async function prepareNativeRoundInput(messages, tools, modelType, options = {}) {
   const targets = [undefined, 512 * 1024, 384 * 1024, 256 * 1024, 128 * 1024, 64 * 1024]
   let lastBudgetError = null
+  // Only the newest image survives a hard image-budget overflow. We first
+  // prepare all images at the normal target, then lower only the newest
+  // image-bearing message. An older image with a higher size floor must not
+  // abort retries: it will be omitted by buildNativeRound anyway.
+  let newestImageMessage = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]
+    if (msg?.role === "user" && Array.isArray(msg.content) && msg.content.some((part) => part?.type === "image_url")) { newestImageMessage = i; break }
+  }
+  let basePrepared = null
   for (const target of targets) {
-    const prepared = await prepareNativeImages(messages, target === undefined ? options : { ...options, targetBytes: target, hardMaxBytes: target })
+    let prepared
+    if (target === undefined) {
+      prepared = await prepareNativeImages(messages, options)
+      basePrepared = prepared
+    } else {
+      if (newestImageMessage < 0 || !basePrepared) break
+      let newest
+      try { newest = await prepareNativeImages([messages[newestImageMessage]], { ...options, targetBytes: target, hardMaxBytes: target }) }
+      catch (e) { if (e instanceof NativeValidationError) continue; throw e }
+      if (!newest.stats.compressed && newest.stats.images === 0) continue
+      const merged = basePrepared.messages.slice()
+      merged[newestImageMessage] = newest.messages[0]
+      const old = basePrepared.perMessage[newestImageMessage]
+      const stats = { ...basePrepared.stats }
+      stats.compressed = stats.compressed - old.compressed + newest.stats.compressed
+      stats.originalBytes = stats.originalBytes - old.originalBytes + newest.stats.originalBytes
+      stats.finalBytes = stats.finalBytes - old.finalBytes + newest.stats.finalBytes
+      const perMessage = basePrepared.perMessage.slice()
+      perMessage[newestImageMessage] = newest.stats
+      prepared = { messages: merged, stats, perMessage }
+    }
     try {
       buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: prepared.messages, tools, toolChoice: "auto", modelType })
       return prepared

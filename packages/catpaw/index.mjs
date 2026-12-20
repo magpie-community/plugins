@@ -2161,7 +2161,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       if (trailing.some((m) => !expected.has(m.tool_call_id) || pending.get(m.tool_call_id) !== session)) return null
       const assistant = messages[start - 1]
       const historyCalls = Array.isArray(assistant?.tool_calls) ? assistant.tool_calls : []
-      if (assistant?.role !== "assistant" || historyCalls.length !== ids.length || historyCalls.some((c) => !expected.has(c?.id))) return null
+      if (assistant?.role !== "assistant" || historyCalls.length !== ids.length || new Set(historyCalls.map((c) => c?.id)).size !== ids.length || historyCalls.some((c) => !expected.has(c?.id))) return null
       for (const historyCall of historyCalls) {
         const original = state.pendingCalls.find((c) => c.id === historyCall.id)
         if (!original || historyCall.type !== "function" || historyCall.function?.name !== original.name || historyCall.function?.arguments !== original.arguments) return null

@@ -272,6 +272,22 @@ describe("local rewrite: official-style inline image compression", () => {
     const fitted = buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: adjusted.messages, tools: nativeTools, modelType: 77 })
     expect(Buffer.byteLength(JSON.stringify(fitted.roundBody))).toBeLessThanOrEqual(1_000_000)
     expect(messages[0].content[1].image_url.url).toBe(url)
+    // Lower targets must apply only to the newest image. An older image whose
+    // quality floor is >512 KiB will be omitted by the round compactor; it must
+    // not throw during the retry before that omission can happen.
+    let seed2 = 0x2468ace0
+    const rnd2 = () => ((seed2 = (Math.imul(seed2, 1664525) + 1013904223) >>> 0) >>> 24)
+    const newerPng = makePng(900, 700, () => [rnd2(), rnd2(), rnd2(), 255])
+    const newerMessages = [
+      { role: "user", content: [{ type: "text", text: "old screenshot" }, { type: "image_url", image_url: { url, detail: "high" } }] },
+      { role: "assistant", content: "old answer" },
+      { role: "user", content: [{ type: "text", text: "latest instructions and notes ".repeat(12000) }, { type: "image_url", image_url: { url: pngDataUrl(newerPng), detail: "high" } }] },
+    ]
+    const twoImageAdjusted = await prepareNativeRoundInput(newerMessages, nativeTools, 77)
+    const twoImageBuilt = buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: twoImageAdjusted.messages, tools: nativeTools, modelType: 77 })
+    expect(Buffer.byteLength(JSON.stringify(twoImageBuilt.roundBody))).toBeLessThanOrEqual(1_000_000)
+    expect(twoImageBuilt.omittedImages).toBeGreaterThanOrEqual(1)
+    expect(JSON.stringify(twoImageBuilt.roundBody)).toContain("latest instructions and notes")
   })
 
   test("pipeline sends compressed JPEG native imageUrl and keeps original successful answer text", async () => {
@@ -739,6 +755,29 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.roundBodies[1].messages[1].content.find((b) => b.type === "tool_use").toolParams).toBe('{"command":"whoami"}')
   })
 
+  test("duplicate history call ids cannot bypass one-to-one pending call argument binding", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "dup-orig", finished: true, content: [use("dup-a", "pwsh", '{"command":"pwd"}'), use("dup-b", "read", '{"file_path":"b.txt"}')] })],
+      [nativeFrame({ id: "dup-fallback", finished: true, content: [text("FRESH-AFTER-DUPLICATE-IDS")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "two calls" }] })
+    expect((await first.json()).choices[0].message.tool_calls.map((c) => c.id)).toEqual(["dup-a", "dup-b"])
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "two calls" },
+      { role: "assistant", content: null, tool_calls: [
+        { id: "dup-a", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } },
+        { id: "dup-a", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } },
+      ] },
+      { role: "tool", tool_call_id: "dup-a", name: "pwsh", content: "/a" },
+      { role: "tool", tool_call_id: "dup-b", name: "read", content: "B" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("FRESH-AFTER-DUPLICATE-IDS")
+    expect(fake.state.rounds).toBe(2)
+    expect(fake.state.turnBodies.filter((b) => b.action !== "summary_stream")).toHaveLength(2)
+  })
+
   test("continuation is rejected for the same tool names when their full schema changed", async () => {
     const loader = await loaderFor()
     fake.state.turnFramesQueue = [
@@ -1148,5 +1187,40 @@ describe("local rewrite: single-writer persistence lease", () => {
     const next = createNativeSessionPersistence(dir)
     expect(next).not.toBeNull()
     expect(next.release()).toBe(true)
+  })
+
+  test("recent malformed or half-written lock is never stolen; an old corrupt lock is reclaimable", () => {
+    const recentDir = path.join(tmp, "persistence-corrupt-recent")
+    fs.mkdirSync(recentDir, { recursive: true })
+    const recentLock = path.join(recentDir, ".catpaw-native-sessions.lock")
+    fs.writeFileSync(recentLock, "{half")
+    expect(createNativeSessionPersistence(recentDir)).toBeNull()
+    expect(fs.readFileSync(recentLock, "utf8")).toBe("{half") // a live starter may still be publishing; leave it alone
+    const oldDir = path.join(tmp, "persistence-corrupt-old")
+    fs.mkdirSync(oldDir, { recursive: true })
+    const oldLock = path.join(oldDir, ".catpaw-native-sessions.lock")
+    fs.writeFileSync(oldLock, "{half")
+    const oldTime = new Date(Date.now() - 30_000)
+    fs.utimesSync(oldLock, oldTime, oldTime)
+    const recovered = createNativeSessionPersistence(oldDir)
+    expect(recovered).not.toBeNull()
+    expect(JSON.parse(fs.readFileSync(oldLock, "utf8")).pid).toBe(process.pid)
+    recovered.release()
+  })
+
+  test("a live reclaim-guard owner prevents stale-lock deletion; only guard owner may replace it", () => {
+    const dir = path.join(tmp, "persistence-reclaim-guard")
+    fs.mkdirSync(dir, { recursive: true })
+    const lockFile = path.join(dir, ".catpaw-native-sessions.lock")
+    const guard = path.join(dir, ".catpaw-native-sessions.reclaim.d")
+    fs.writeFileSync(lockFile, JSON.stringify({ pid: 2147483646, token: "dead-owner", createdAt: Date.now() - 1000 }))
+    fs.mkdirSync(guard)
+    expect(createNativeSessionPersistence(dir)).toBeNull()
+    expect(JSON.parse(fs.readFileSync(lockFile, "utf8")).token).toBe("dead-owner")
+    fs.rmdirSync(guard)
+    const recovered = createNativeSessionPersistence(dir)
+    expect(recovered).not.toBeNull()
+    expect(JSON.parse(fs.readFileSync(lockFile, "utf8")).pid).toBe(process.pid)
+    recovered.release()
   })
 })
