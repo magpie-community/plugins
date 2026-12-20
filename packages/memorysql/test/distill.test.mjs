@@ -228,8 +228,11 @@ async function fakeGateway({ models = [], reply = () => ({}) } = {}) {
           /* ignore malformed test request */
         }
         requests.push(body)
-        res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(JSON.stringify(reply(body)))
+        const out = reply(body, requests.length)
+        const status = out && typeof out === 'object' && Number.isInteger(out.status) ? out.status : 200
+        const payload = out && typeof out === 'object' && 'body' in out ? out.body : out
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end(typeof payload === 'string' ? payload : JSON.stringify(payload))
         return
       }
       res.writeHead(404).end()
@@ -341,4 +344,54 @@ test('整理记忆：reasoningEffort / jsonMaxTokens 选项覆盖默认；非推
   assert.equal(state.dreamError, '')
   assert.equal('reasoning_effort' in gateway.requests[1], false)
   assert.equal(gateway.requests[1].max_tokens, 4096)
+})
+
+test('LLM：剥除 <think> 思考块 + reasoning_effort 被服务商拒绝时自动降级重试一次', async (t) => {
+  const gateway = await fakeGateway({
+    models: [{ id: 'thinking-model', reasoning: true, reasoning_levels: ['low', 'high'] }],
+    reply: (body) => {
+      if ('reasoning_effort' in body) {
+        return {
+          status: 400,
+          body: { error: { message: 'Unrecognized request argument supplied: reasoning_effort' } }
+        }
+      }
+      return gatewayReply(
+        '<think>先想一下，这两条可以合并成 pitfall</think>\n{"merge":[{"ids":[1,2],"text":"Windows 路径必须用正斜杠拼接链接","kind":"pitfall"}],"archive":[]}'
+      )
+    }
+  })
+  const backend = await createEmbeddedBackend({ memory: true, gateway: gateway.base })
+  t.after(async () => {
+    backend.close()
+    await gateway.close()
+  })
+  await backend.call('memory_write', { kind: 'pitfall', content: 'Windows 路径链接别用反斜杠' })
+  await backend.call('memory_write', { kind: 'fact', content: '文件链接用正斜杠' })
+  await backend.ui.setDistill({ model: 'thinking-model' })
+
+  backend.ui.runDream()
+  const state = await waitIdle(backend)
+  assert.equal(state.dreamError, '')
+  assert.equal(gateway.requests.length, 2, '第一次带 reasoning_effort 报 400，第二次自动去掉重发')
+  assert.equal(gateway.requests[0].reasoning_effort, 'low')
+  assert.equal('reasoning_effort' in gateway.requests[1], false)
+
+  const active = backend.ui.listMemories({ status: 'active' }).memories
+  assert.equal(active.length, 1)
+  assert.equal(active[0].kind, 'pitfall')
+  assert.equal(active[0].text, 'Windows 路径必须用正斜杠拼接链接')
+
+  // 被合并的旧行记录了 superseded_by；撤销后应清空 superseded_by 并恢复
+  const archived = backend.ui.listMemories({ status: 'archived' }).memories
+  assert.equal(archived.length, 2)
+  assert.ok(archived.every((m) => m.supersededBy === active[0].id))
+
+  const undone = backend.ui.undoDream()
+  assert.equal(undone.ok, true)
+  assert.equal(undone.restored, 2)
+  assert.equal(undone.removed, 1)
+  const restored = backend.ui.listMemories({ status: 'active' }).memories
+  assert.equal(restored.length, 2)
+  assert.ok(restored.every((m) => m.supersededBy == null))
 })
