@@ -8,7 +8,7 @@
 // was given taken.
 import { expect, test } from "bun:test";
 import net from "node:net";
-import { freePort, listenFree, startOnFreePort } from "./free-port.mjs";
+import { freePort, freePorts, listenFree, startOnFreePort } from "./free-port.mjs";
 
 test("a port a fake bound is not free for someone else", async () => {
   const fake = net.createServer();
@@ -70,4 +70,22 @@ test("freePort gives a port on the loopback, and it is free when it is handed ou
     server.listen(port, "127.0.0.1", () => resolve(undefined));
   });
   await new Promise((resolve) => server.close(() => resolve(undefined)));
+});
+
+test("freePorts never hands out one port twice, and each is free when handed out", async () => {
+  for (let round = 0; round < 50; round++) {
+    const ports = await freePorts(3);
+    expect(new Set(ports).size).toBe(3);
+    const servers = ports.map(() => net.createServer());
+    try {
+      for (const [i, server] of servers.entries()) {
+        await new Promise((resolve, reject) => {
+          server.once("error", reject);
+          server.listen(ports[i], "127.0.0.1", () => resolve(undefined));
+        });
+      }
+    } finally {
+      await Promise.all(servers.map((server) => new Promise((resolve) => server.close(() => resolve(undefined)))));
+    }
+  }
 });

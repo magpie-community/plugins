@@ -3,6 +3,7 @@
 import type { Server } from "node:net";
 
 export declare function freePort(host?: string): Promise<number>;
+export declare function freePorts(count: number, host?: string): Promise<number[]>;
 export declare function listenFree(server: Server, host?: string): Promise<number>;
 export declare function startOnFreePort<T>(
   start: (port: number) => T | Promise<T>,

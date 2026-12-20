@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { KimiAdapter } from './adapter.mjs';
 import KimiDesktop from './index.mjs';
 import { startSettingsServer, TOKEN_HEADER } from './settings.mjs';
-import { freePort, listenFree, startOnPort } from '../../scripts/free-port.mjs';
+import { freePort, freePorts, listenFree, startOnPort } from '../../scripts/free-port.mjs';
 
 const key = Symbol.for('magpie.kimi-desktop.adapter.v1');
 const state = () => ({ enabled: true, primaryModel: 'example/main', secondaryModel: '',
@@ -108,7 +108,8 @@ test('the same configured port reuses its service across initialization and norm
 
 test('overlapping initialization and tick share one pending port replacement', async () => {
   const f = await fixture();
-  const first = await freePort(), second = await freePort();
+  // held together, so second is never first (plugins#2786)
+  const [first, second] = await freePorts(2);
   const entered = deferred(), release = deferred();
   const pending = [];
   try {
@@ -136,7 +137,8 @@ test('overlapping initialization and tick share one pending port replacement', a
 
 test('a newer configured port wins while the first bind awaits its real page file', async () => {
   const f = await fixture();
-  const first = await freePort(), second = await freePort();
+  // held together, so second is never first (plugins#2786)
+  const [first, second] = await freePorts(2);
   const pending = [];
   try {
     pending.push(f.init(first));
@@ -153,7 +155,8 @@ test('a newer configured port wins while the first bind awaits its real page fil
 
 test('stop awaits a pending initialization blocked on the old service stop', async () => {
   const f = await fixture();
-  const first = await freePort(), second = await freePort();
+  // held together, so second is never first (plugins#2786)
+  const [first, second] = await freePorts(2);
   const entered = deferred(), release = deferred();
   const pending = [];
   try {

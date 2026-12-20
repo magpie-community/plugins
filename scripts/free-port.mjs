@@ -32,6 +32,28 @@ export async function freePort(host = "127.0.0.1") {
   return port;
 }
 
+// freePorts gives back `count` ports that were all held at the same moment,
+// so no two of them are the same. Two freePort calls in a row can be handed
+// one port twice: the first is let go before the second is asked for, and
+// the kernel may pick it again (plugins#2786). Nothing keeps these ports
+// either.
+export async function freePorts(count, host = "127.0.0.1") {
+  const servers = [];
+  try {
+    for (let i = 0; i < count; i++) {
+      const server = net.createServer();
+      servers.push(server);
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, host, () => resolve(undefined));
+      });
+    }
+    return servers.map((server) => server.address().port);
+  } finally {
+    await Promise.all(servers.map((server) => new Promise((resolve) => server.close(() => resolve(undefined)))));
+  }
+}
+
 // listenFree binds a server the test made on a port the kernel gives it, and
 // gives back that port. The port belongs to that socket from the first
 // moment: there is no window in which another :0 listener can take it.
