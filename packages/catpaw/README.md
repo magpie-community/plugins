@@ -60,7 +60,9 @@ magpie plugin options catpaw '{"nativeTools":true}'
   不重发 round/event/旧历史。匹配使用先前客户端历史的 SHA-256 和最终文本；历史被编辑、缺失、
   变化、多条新消息或任何错误都不猜，直接回落新 round。工具续接再次返回调用会反复重新挂起。
 - 会话表只存在当前 worker 内存，默认 TTL 60 分钟、最多 64 个会话 / 512 个待续接调用 id；
-  绑定 token SHA-256 指纹、`modelType` 和工具名清单；工具续接同步原子领取；completed 新用户
+  绑定 token SHA-256 指纹、`modelType` 和**完整工具定义 JSON 的 SHA-256**（不只比名称）；工具续接
+  还要求历史 assistant 重放的每个调用 `name`/原始 `arguments` 与该会话 pending 调用逐字一致，
+  否则不续接，避免用旧 toolConfigs/另一组参数继续。工具续接同步原子领取；completed 新用户
   匹配需要先算历史 SHA-256，异步等待后会再次确认 session 仍在表、仍 completed 且 token/phase
   未变才消费，因此同一新任务的并发 HTTP 请求恰有一个续接，其余安全新 round。匹配不消费之前
   先验证全部结果、调用表、尾随角色及完整历史 hash 与最终文本。worker 重启、
@@ -73,7 +75,9 @@ magpie plugin options catpaw '{"nativeTools":true}'
   不保存正在流式传输的状态**。新 worker/插件实例启动后自动校验并恢复；损坏、版本不符、字段
   不完整或过期的项忽略，读写失败只退回内存表/无状态新 round，不影响请求。没有 `directory`
   或权限不足时不启用持久化。可显式 `persistNativeSessions:false` 或环境变量
-  `CATPAW_PERSIST_NATIVE_SESSIONS=0` 关闭落盘。
+  `CATPAW_PERSIST_NATIVE_SESSIONS=0` 关闭落盘。**持久化假设单一 writer/worker 独占该数据目录**：
+  没有跨进程文件锁；不要让多个同时存活的 worker 共享同一 directory，否则可能重复领取或旧快照
+  回写复活已消费状态；需要横向扩容时应换分布式状态或显式关闭持久化。
 - **原生优先的长历史预算**：纯文本长会话不再因超过旧 700 KB 就退回扁平 prompt。构建实际
   native round/turn 时按完整任务组从最旧开始省略（tool_use 与对应 tool_result 永不拆开），
   默认压到 ≤650 KB 稳态目标（`CATPAW_NATIVE_HISTORY_BUDGET` 可调，最高 1 MB 硬上限）；
@@ -111,6 +115,10 @@ magpie plugin options catpaw '{"nativeTools":true}'
   之后才提交 HTTP 200 SSE；续接只等该 `/turn`。401 登录失效、402 余额不足、429 限流及其
   `Retry-After` 等错误保持与默认路径相同的分类。响应已开始后的协议/读取错误只能以 SSE
   error chunk 报出。
+- **原生流下游取消**：客户端取消失去 SSE consumer 时，底层 `ReadableStream.cancel` 会立即
+  `state.cancel()`、`store.discard()` 并 abort 本请求上游 signal；读循环因 abort 失败而不会
+  settle/arm pending 或 completed 状态，也不再消耗上游生成。摘要途中调用方 abort 同样先
+  discard 已领取状态再传播取消，不会残留到 TTL。
 - `tool_use` 的 `toolParams` 在流式快照中可能只是 JSON 前缀；只向客户端转发增量，
   累计的 reasoning/正文/参数必须只增长不能改写；结束快照必须完整、消息必须 finished、
   SSE 必须带 `[DONE]` 且正常 EOF，否则明确报错。

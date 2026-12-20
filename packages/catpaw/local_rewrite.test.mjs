@@ -703,6 +703,74 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.turnBodies.filter((b) => b.message?.content?.[0]?.text === "same concurrent follow-up")).toHaveLength(2)
   })
 
+  test("pending continuation is rejected if the assistant replay changes original tool-call arguments", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "args-orig", finished: true, content: [use("args-call", "pwsh", '{"command":"pwd"}')] })],
+      [nativeFrame({ id: "args-fallback", finished: true, content: [text("FRESH-AFTER-ARG-TAMPER")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "no tamper" }] })
+    expect((await first.json()).choices[0].message.tool_calls[0].id).toBe("args-call")
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "no tamper" },
+      { role: "assistant", content: null, tool_calls: [{ id: "args-call", type: "function", function: { name: "pwsh", arguments: '{"command":"whoami"}' } }] },
+      { role: "tool", tool_call_id: "args-call", name: "pwsh", content: "REAL-RESULT" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("FRESH-AFTER-ARG-TAMPER")
+    expect(fake.state.rounds).toBe(2)
+    expect(fake.state.turnBodies.filter((b) => b.action !== "summary_stream")).toHaveLength(2)
+    expect(fake.state.roundBodies[1].messages.map((m) => m.type)).toEqual(["user", "assistant", "tool", "user"])
+    expect(fake.state.roundBodies[1].messages[1].content.find((b) => b.type === "tool_use").toolParams).toBe('{"command":"whoami"}')
+  })
+
+  test("continuation is rejected for the same tool names when their full schema changed", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "schema-orig", finished: true, content: [use("schema-call", "pwsh", '{"command":"pwd"}')] })],
+      [nativeFrame({ id: "schema-fallback", finished: true, content: [text("FRESH-AFTER-SCHEMA-CHANGE")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "schema one" }] })
+    expect(first.status).toBe(200)
+    const changedTools = nativeTools.map((t) => t.function.name === "pwsh"
+      ? { ...t, function: { ...t.function, description: "changed shell semantics", parameters: { type: "object", properties: { command: { type: "string" }, timeout: { type: "number" } }, required: ["command"] } } }
+      : t)
+    const second = await chat(loader, { tools: changedTools, messages: [
+      { role: "user", content: "schema one" },
+      { role: "assistant", content: null, tool_calls: [{ id: "schema-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "schema-call", name: "pwsh", content: "/old-schema" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("FRESH-AFTER-SCHEMA-CHANGE")
+    expect(fake.state.rounds).toBe(2)
+    const newRound = fake.state.roundBodies[1]
+    const newTurn = fake.state.turnBodies.find((b) => b.conversationId === newRound.conversationId)
+    expect(newTurn.toolConfigs.find((t) => t.name === "pwsh").description).toBe("changed shell semantics")
+    expect(fake.state.turnBodies.filter((b) => b.action !== "summary_stream")).toHaveLength(2)
+  })
+
+  test("cancelling a native SSE consumer aborts upstream work and discards, never settles, the session", async () => {
+    const state = new NativeConversation({ idFactory: () => crypto.randomUUID() })
+    state.beginRound({ messages: [{ role: "user", content: "cancel native" }], tools: nativeTools, modelType: 77 })
+    let aborted = false, discarded = 0, rejectRead
+    const opened = {
+      state, session: { sentinel: true }, store: { discard(value) { expect(value).toBe(opened); discarded += 1 } },
+      abort() { aborted = true; rejectRead(new Error("native downstream cancelled")) },
+      transport: { readTurn() { return new Promise((resolve, reject) => { rejectRead = reject }) } },
+    }
+    const res = I.nativeToolStreamingResponse({ id: "cancel-meta", created: 1, model: "longcat-2.0" }, opened)
+    const reader = res.body.getReader()
+    const first = await reader.read()
+    expect(new TextDecoder().decode(first.value)).toContain('"role":"assistant"')
+    await reader.cancel("client went away")
+    expect(aborted).toBe(true)
+    expect(discarded).toBeGreaterThanOrEqual(1)
+    expect(state.phase).toBe("cancelled")
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(discarded).toBeGreaterThanOrEqual(1)
+    expect(state.phase).toBe("cancelled")
+  })
+
   test("official context threshold runs summary_stream, continues the SAME tool conversation, and re-arms after another tool call", async () => {
     const loader = await loaderFor()
     const nearLimit = { contextWindowTokens: 204800, maxOutputTokens: 32768, maxTokens: 184800, compactThresholdTokens: 171800, totalUsageTokens: 171800 }
