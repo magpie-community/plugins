@@ -2180,7 +2180,12 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         if (assistant?.role !== "assistant" || nextUser?.role !== "user") continue
         const text = typeof assistant.content === "string" ? assistant.content : Array.isArray(assistant.content) ? assistant.content.map((b) => typeof b === "string" ? b : b?.type === "text" ? b.text || "" : "").join("") : ""
         if (text.trim() !== String(session.finalText ?? "").trim()) continue
-        if (await nativeMessagesFingerprint(messages.slice(0, session.clientLength)) !== session.clientHash) continue
+        const prefixHash = await nativeMessagesFingerprint(messages.slice(0, session.clientLength))
+        // Hashing tens of KB is async. A concurrent request for the same next
+        // user task may have consumed this completed session while we awaited;
+        // re-check ownership atomically before mutating or returning it.
+        if (!sessions.has(session) || !session.completed || session.tokenHash !== tokenHash || state.phase !== "complete") continue
+        if (prefixHash !== session.clientHash) continue
         const needsSummary = nativeContextTight(session.contextInfo)
         session.completed = false
         session.expiresAt = now() + ttlMs

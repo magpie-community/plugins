@@ -617,6 +617,41 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.roundBodies[1].messages.map((m) => m.type)).toEqual(["user", "assistant", "user"])
   })
 
+  test("two concurrent copies of the next user task cannot both claim the completed conversation", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "race-base", finished: true, content: [text("RACE-BASE")] })],
+      [nativeFrame({ id: "race-same-turn", finished: true, content: [text("SAME-TURN-OK")] })],
+      [nativeFrame({ id: "race-new-round", finished: true, content: [text("NEW-ROUND-OK")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "race first" }] })
+    expect((await first.json()).choices[0].message.content).toBe("RACE-BASE")
+    const nextHistory = [
+      { role: "user", content: "race first" },
+      { role: "assistant", content: "RACE-BASE" },
+      { role: "user", content: "same concurrent follow-up" },
+    ]
+    const results = await Promise.all([
+      chat(loader, { tools: nativeTools, messages: nextHistory }),
+      chat(loader, { tools: nativeTools, messages: nextHistory }),
+    ])
+    expect(results.map((r) => r.status)).toEqual([200, 200])
+    const texts = (await Promise.all(results.map((r) => r.json()))).map((b) => b.choices[0].message.content).sort()
+    expect(texts).toEqual(["NEW-ROUND-OK", "SAME-TURN-OK"].sort())
+    // Exactly one request continues the original conversation with /turn;
+    // the other safely starts one fresh round instead of double-continuing.
+    expect(fake.state.rounds).toBe(2)
+    expect(fake.state.events).toBe(2)
+    expect(fake.state.turns).toBe(3)
+    expect(fake.state.roundBodies).toHaveLength(2)
+    const original = fake.state.roundBodies[0].conversationId
+    const fresh = fake.state.roundBodies[1].conversationId
+    expect(fresh).not.toBe(original)
+    expect(fake.state.turnBodies.filter((b) => b.conversationId === original)).toHaveLength(2)
+    expect(fake.state.turnBodies.filter((b) => b.conversationId === fresh)).toHaveLength(1)
+    expect(fake.state.turnBodies.filter((b) => b.message?.content?.[0]?.text === "same concurrent follow-up")).toHaveLength(2)
+  })
+
   test("official context threshold runs summary_stream, then continues the SAME tool conversation", async () => {
     const loader = await loaderFor()
     const nearLimit = { contextWindowTokens: 204800, maxOutputTokens: 32768, maxTokens: 184800, compactThresholdTokens: 171800, totalUsageTokens: 171800 }
@@ -781,6 +816,34 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(typeof restarted.hydrate).toBe("function")
     restarted.hydrate(NativeConversation)
     expect(restarted.state()).toEqual({ sessions: 0, pendingIds: 0 })
+  })
+
+  test("pending tool claim is removed from disk before network continuation, so a crash cannot reuse it twice", () => {
+    const dir = path.join(tmp, "persisted-atomic-claim")
+    const persistence = createNativeSessionPersistence(dir)
+    const store = I.createNativeSessionStore({ persistence })
+    store.hydrate(NativeConversation)
+    const conv = new NativeConversation({ idFactory: () => crypto.randomUUID() })
+    conv.beginRound({ messages: [{ role: "user", content: "claim once" }], tools: nativeTools, modelType: 77 })
+    conv.observeSnapshot({ id: "once-msg", finished: true, content: [{ type: "text", text: "" }, use("once-call", "pwsh", '{"command":"pwd"}')] })
+    conv.settleTurn({ doneObserved: true, eofObserved: true })
+    const session = store.create(conv, "token-A")
+    store.settle({ session, state: conv }, { calls: conv.pendingCalls.map((c) => ({ id: c.id })) })
+    expect(persistence.load()).toHaveLength(1)
+    const history = [
+      { role: "user", content: "claim once" },
+      { role: "assistant", content: null, tool_calls: [{ id: "once-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "once-call", name: "pwsh", content: "/once" },
+    ]
+    const claimed = store.claim(history, { tokenHash: "token-A", modelType: 77, toolNames: ["pwsh", "read"] })
+    expect(claimed.results).toEqual([{ toolCallId: "once-call", content: "/once" }])
+    // The synchronous claim already persisted an empty idle set. A worker
+    // killed before the continuation response cannot replay tool results.
+    expect(persistence.load()).toEqual([])
+    const afterCrash = I.createNativeSessionStore({ persistence })
+    afterCrash.hydrate(NativeConversation)
+    expect(afterCrash.state()).toEqual({ sessions: 0, pendingIds: 0 })
+    expect(afterCrash.claim(history, { tokenHash: "token-A", modelType: 77, toolNames: ["pwsh", "read"] })).toBeNull()
   })
 
   test("context budget mirrors official modern/legacy formulas and fails safe on missing usage", () => {
