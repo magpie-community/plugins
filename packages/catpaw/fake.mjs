@@ -27,7 +27,10 @@ export function fakeCatPaw() {
     turnRaw: null,
     // bare statuses the real gateway answers with an empty body (429, 401)
     roundStatus: 0,
+    eventStatus: 0,
     turnStatus: 0,
+    // optional HTTP-200 business refusal body for the round step
+    roundRefusal: null,
     // per-turn delay before the SSE starts (the keep-alive teardown test
     // uses it to keep the stream open while the agent cancels)
     turnDelayMs: 0,
@@ -61,7 +64,9 @@ export function fakeCatPaw() {
       state.turnFramesQueue = []
       state.turnRaw = null
       state.roundStatus = 0
+      state.eventStatus = 0
       state.turnStatus = 0
+      state.roundRefusal = null
       state.turnDelayMs = 0
       state.disabledSources = new Set(["CatPawCLI"])
       state.turnBodies = []
@@ -140,6 +145,7 @@ export function fakeCatPaw() {
         state.rounds++
         state.roundBodies.push(body)
         if (state.roundStatus) return new Response("", { status: state.roundStatus })
+        if (state.roundRefusal) return json(200, state.roundRefusal)
         if (state.disabledSources.has(body.source)) return json(200, { code: 400, msg: `source 不存在或未启用: ${body.source}` })
         if (body.source !== "CatX" || body.mode !== "CATX_APP") return json(400, { code: 400, msg: `source/mode wrong: ${body.source}/${body.mode}` })
         state.conversations.push({ id: body.conversationId, modelType: body.modelType, prompt: body.message?.content?.[0]?.text ?? "", token: (req.headers.get("cookie") ?? "").match(/X-Passport-Token=([^;]+)/)?.[1] ?? "", permissionMode: body.permissionMode, source: body.source, mode: body.mode })
@@ -148,6 +154,7 @@ export function fakeCatPaw() {
 
       if (url.pathname === "/api/agent/conversation/event") {
         state.events++
+        if (state.eventStatus) return new Response("event refused", { status: state.eventStatus })
         if (body.conversationId !== state.conversations.at(-1)?.id) return json(400, { code: 400, msg: "event for unknown conversation" })
         return json(200, { code: 0 })
       }

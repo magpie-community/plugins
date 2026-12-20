@@ -2388,25 +2388,112 @@ describe("optional native tool transport", () => {
     expect(fake.state.turnBodies[0].toolConfigs ?? []).toEqual([])
   })
 
-  test("option-on native failures are explicit: upstream round 504 and missing DONE are never reported as success", async () => {
+  test("option-on native preflight rejections fall back to the hardened text path instead of 502", async () => {
     const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
     const loader = await native.auth.loader(getAuth)
-    fake.state.roundStatus = 504
-    const streamed = await request(loader, { model: "longcat-2.0", stream: true, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
-    expect(streamed.status).toBe(200)
-    const errorFrame = parseSSE(await streamed.text()).find((f) => f.error)
-    expect(errorFrame.error.message).toContain("native tool transport failed")
-    expect(errorFrame.error.message).toContain("native /api/agent/conversation/round HTTP 504")
-    expect(fake.state.turns).toBe(0)
+    const validInput = [{ role: "user", content: "hello" }]
+    const strictTool = (extra = {}) => ({ type: "function", function: { name: "strict_tool", description: "a tool", parameters: { type: "object", properties: {} }, ...extra } })
+    const cases = [
+      { name: "strict:true", body: { tools: [strictTool({ strict: true })], messages: validInput } },
+      { name: "description >8000", body: { tools: [strictTool({ description: "d".repeat(8001) })], messages: validInput } },
+      { name: "invalid native tool name", body: { tools: [strictTool({ name: "bad name" })], messages: validInput } },
+      { name: "duplicate native tool name", body: { tools: [strictTool(), strictTool()], messages: validInput } },
+      { name: "empty system directive", body: { tools: [strictTool()], messages: [{ role: "system", content: "   " }, ...validInput] } },
+      { name: "empty user content", body: { tools: [strictTool()], messages: [{ role: "user", content: "" }] } },
+      { name: "zero-arg tool call with empty arguments", body: { tools: [strictTool({ name: "ping" })], messages: [
+        { role: "user", content: "ping it" },
+        { role: "assistant", content: "", tool_calls: [{ id: "zero", type: "function", function: { name: "ping", arguments: "" } }] },
+        { role: "tool", tool_call_id: "zero", content: "pong" },
+      ] } },
+    ]
+    for (const c of cases) {
+      fake.state.reset()
+      const res = await request(loader, { model: "longcat-2.0", stream: false, tools: nativeTools, tool_choice: "auto", ...c.body })
+      expect(`${c.name}:${res.status}`).toBe(`${c.name}:200`)
+      const body = await res.json()
+      expect(`${c.name}:${Boolean(body.error)}`).toBe(`${c.name}:false`)
+      // Fake default is plain prose. Text execution happens exactly once and
+      // its turn carries an empty toolConfigs list (native would carry 2).
+      expect(`${c.name}:rounds=${fake.state.rounds}`).toBe(`${c.name}:rounds=1`)
+      expect(`${c.name}:turns=${fake.state.turns}`).toBe(`${c.name}:turns=1`)
+      expect(`${c.name}:nativeTools=${(fake.state.turnBodies[0].toolConfigs ?? []).length}`).toBe(`${c.name}:nativeTools=0`)
+    }
+  })
 
-    const nonstream = await request(loader, { model: "longcat-2.0", stream: false, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
-    expect(nonstream.status).toBe(502)
-    expect((await nonstream.json()).error.message).toContain("native tool transport failed")
+  test("option-on native HTTP refusals propagate 401/402/429/5xx before any streaming 200 is committed", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    const loader = await native.auth.loader(getAuth)
+    const cases = [
+      { stage: "round", status: 401, expected: 401, type: "authentication_error" },
+      { stage: "round", status: 402, expected: 402, type: "insufficient_quota" },
+      { stage: "round", status: 429, expected: 429, type: "rate_limit_error" },
+      { stage: "event", status: 401, expected: 401, type: "authentication_error" },
+      { stage: "event", status: 402, expected: 402, type: "insufficient_quota" },
+      { stage: "event", status: 429, expected: 429, type: "rate_limit_error" },
+      { stage: "turn", status: 401, expected: 401, type: "authentication_error" },
+      { stage: "turn", status: 402, expected: 402, type: "insufficient_quota" },
+      { stage: "turn", status: 429, expected: 429, type: "rate_limit_error" },
+    ]
+    for (const c of cases) {
+      for (const stream of [false, true]) {
+        fake.state.reset()
+        fake.state[`${c.stage}Status`] = c.status
+        const res = await request(loader, { model: "longcat-2.0", stream, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
+        const label = `${c.stage}/${c.status}/stream=${stream}`
+        expect(`${label}:status=${res.status}`).toBe(`${label}:status=${c.expected}`)
+        expect(res.headers.get("content-type")).toContain("application/json")
+        const body = await res.json()
+        expect(`${label}:type=${body.error.type}`).toBe(`${label}:type=${c.type}`)
+        expect(body.error.message.length).toBeGreaterThan(0)
+        if (c.status === 429) expect(res.headers.get("retry-after")).toBe("45")
+      }
+    }
+    // The default path maps a plain upstream 5xx through failResponse to 502
+    // (not an SSE 200). Native reuses that same classification.
+    for (const stream of [false, true]) {
+      fake.state.reset()
+      fake.state.roundStatus = 504
+      const res = await request(loader, { model: "longcat-2.0", stream, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
+      expect(res.status).toBe(502)
+      expect(res.headers.get("content-type")).toContain("application/json")
+      expect((await res.json()).error.message).toContain("504")
+      expect(fake.state.turns).toBe(0)
+    }
+  })
 
-    fake.state.roundStatus = 0
+  test("option-on native business refusals keep credit/sign-in classification", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    const loader = await native.auth.loader(getAuth)
+    const cases = [
+      { refusal: { code: 4010, msg: "passport token expired" }, expected: 401, type: "authentication_error" },
+      { refusal: { code: 500, msg: "当前余额不足，请充值" }, expected: 402, type: "insufficient_quota" },
+      { refusal: { code: 500, msg: "broker exploded" }, expected: 502, type: undefined },
+    ]
+    for (const c of cases) {
+      for (const stream of [false, true]) {
+        fake.state.reset()
+        fake.state.roundRefusal = c.refusal
+        const res = await request(loader, { model: "longcat-2.0", stream, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
+        const body = await res.json()
+        expect(`${c.expected}/${stream}:status=${res.status}`).toBe(`${c.expected}/${stream}:status=${c.expected}`)
+        expect(`${c.expected}/${stream}:type=${body.error.type}`).toBe(`${c.expected}/${stream}:type=${c.type}`)
+        expect(fake.state.turns).toBe(0)
+      }
+    }
+  })
+
+  test("option-on failures after an accepted HTTP 200 turn remain visible SSE errors", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    const loader = await native.auth.loader(getAuth)
     fake.state.turnRaw = `data: ${JSON.stringify(nativeFrame({ id: "unfinished-m", finished: true, content: [text("late")] }))}\n\n`
     const incomplete = await request(loader, { model: "longcat-2.0", stream: true, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
+    expect(incomplete.status).toBe(200)
     const missingDone = parseSSE(await incomplete.text()).find((f) => f.error)
     expect(missingDone.error.message).toContain("missing the protocol DONE")
+    expect(missingDone.error.message).toContain("native tool transport failed")
+
+    const buffered = await request(loader, { model: "longcat-2.0", stream: false, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
+    expect(buffered.status).toBe(502)
+    expect((await buffered.json()).error.message).toContain("missing the protocol DONE")
   })
 })
