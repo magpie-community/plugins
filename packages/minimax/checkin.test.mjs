@@ -463,3 +463,39 @@ test("Global other 500 and China 500/1406011050 stay failed without probing the 
   expect(cnOut.message).toContain("1406011050")
   expect(f.seen.filter((r) => r.path === "/v1/api/openplatform/coding_plan/remains")).toHaveLength(0)
 })
+
+// plugins#2800 (AlanOpsLab): MiniMax Code (Global) answers HTTP 200 with
+// base_resp.status_code 1406010471 ("Daily check-in Credits are currently
+// unavailable for this account.") — must report ineligible instead of
+// failing and retrying every 30 minutes all day.
+test("Global 200 + base_resp 1406010471 is ineligible without probing plan or claiming", async () => {
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => json({
+    base_resp: { status_code: 1406010471, status_msg: "Daily check-in Credits are currently unavailable for this account." },
+  }))
+  const plugin = await MiniMaxCodeGlobalAuthPlugin({ client: { auth: { set: async () => true } } })
+  const out = await plugin.auth.checkin(async () => auth)
+  expect(out).toEqual({
+    outcome: "ineligible",
+    message: "Daily check-in Credits are currently unavailable for this account (code 1406010471)",
+  })
+  expect(f.seen.filter((r) => r.path === CLAIM)).toHaveLength(0)
+  expect(f.seen.filter((r) => r.path === "/v1/api/openplatform/coding_plan/remains")).toHaveLength(0)
+})
+
+test("China 200 + base_resp 1406010471 and Global other base_resp errors stay failed", async () => {
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => json({
+    base_resp: { status_code: 1406010471, status_msg: "Daily check-in Credits are currently unavailable for this account." },
+  }))
+  const cnOut = await checkin()
+  expect(cnOut.outcome).toBe("failed")
+
+  f.close()
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => json({ base_resp: { status_code: 1009, status_msg: "temporary error" } }))
+  const plugin = await MiniMaxCodeGlobalAuthPlugin({ client: { auth: { set: async () => true } } })
+  const gOut = await plugin.auth.checkin(async () => auth)
+  expect(gOut.outcome).toBe("failed")
+  expect(gOut.message).toContain("temporary error")
+})

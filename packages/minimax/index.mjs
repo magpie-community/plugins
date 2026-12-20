@@ -529,10 +529,18 @@ function checked(env, what) {
   const si = obj(env.statusInfo)
   if (typeof si?.code === "number" && si.code !== 0) {
     if (si.code === 1000048) throw new AccountRefused(`${what}: the sign-in was refused`)
-    throw new Error(`${what}: ${str(si, "message") ?? str(si, "msg") ?? "status " + si.code}`)
+    throw Object.assign(new Error(`${what}: ${str(si, "message") ?? str(si, "msg") ?? "status " + si.code}`), {
+      status: 200,
+      codes: new Set([String(si.code)]),
+    })
   }
   const br = obj(env.base_resp)
-  if (typeof br?.status_code === "number" && br.status_code !== 0) throw new Error(`${what}: ${str(br, "status_msg") ?? "status " + br.status_code}`)
+  if (typeof br?.status_code === "number" && br.status_code !== 0) {
+    throw Object.assign(new Error(`${what}: ${str(br, "status_msg") ?? "status " + br.status_code}`), {
+      status: 200,
+      codes: new Set([String(br.status_code)]),
+    })
+  }
   return env
 }
 
@@ -1116,6 +1124,11 @@ async function checkinCall(site, access, userID, path, body, what) {
 // for accounts without an active paid plan (plugins#2450, #2326).
 const GLOBAL_CHECKIN_PAID_CODE = "1406011050"
 const GLOBAL_CHECKIN_PAID_MSG = "MiniMax Code (Global) daily check-in requires an active paid plan (code 1406011050)"
+// MiniMax Code (Global) also answers HTTP 200 + base_resp 1406010471
+// ("Daily check-in Credits are currently unavailable for this account.",
+// plugins#2800): explicit per-account ineligibility, not a transient failure.
+const GLOBAL_CHECKIN_UNAVAILABLE_CODE = "1406010471"
+const GLOBAL_CHECKIN_UNAVAILABLE_MSG = "Daily check-in Credits are currently unavailable for this account (code 1406010471)"
 
 // hasPaidPlan asks coding_plan/remains whether the account holds an active
 // Token Plan: true when active model_remains come back, false on 2062 (no
@@ -1148,6 +1161,9 @@ async function checkinOf(site, access, userID) {
   try {
     panel = await checkinCall(site, access, userID, "/minimax-cloud/api/v1/signin/status", undefined, "check-in status")
   } catch (e) {
+    if (site.id === "minimax-code-global" && e?.codes?.has(GLOBAL_CHECKIN_UNAVAILABLE_CODE)) {
+      return { outcome: "ineligible", message: GLOBAL_CHECKIN_UNAVAILABLE_MSG }
+    }
     if (site.id === "minimax-code-global" && e?.status === 500 && e?.codes?.has(GLOBAL_CHECKIN_PAID_CODE)) {
       if ((await hasPaidPlan(site, access)) !== true) {
         return { outcome: "ineligible", message: GLOBAL_CHECKIN_PAID_MSG }
