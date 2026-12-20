@@ -9,6 +9,9 @@
 // (MIT), providers/loomy, rewritten for magpie's plugin API.
 
 import { createHash, createHmac, randomUUID } from "node:crypto"
+import { readFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
 
 const ID = "loomy"
 const NAME = "Loomy（讯飞）"
@@ -110,12 +113,44 @@ const makeBase = () => ({
 // TurnId (which the service adds a turn's points up by) and the install's
 // X-Loomy-Device-ID, `desktop-<uuid>` (official-provider-headers.js,
 // device-id-store.js); a draw names its purpose (images/provider.js). The
-// plugin had none of these (#1970). The device id here is one per account,
+// plugin had none of these (#1970). The device id is the Loomy install's own
+// (~/.loomy/device-id) when this computer has one, so the plugin's requests
+// come from the same device as the client's (#2779); else one per account,
 // made from its user id, so an account always looks like the same install.
+//
+// Loomy 2.0.2 also names the conversation and the reply on a chat (#2779,
+// read from the reporter's LOOMY_LLM_DEBUG_PROXY log): chatid, the same for
+// every turn of a conversation, and msgid, new for each reply. chatid here is
+// made from the conversation magpie or the agent names (x-magpie-session),
+// hashed with the account, so it says nothing of the id it came from.
+//
+// Not sent: X-Loomy-Device-Token and X-Loomy-Risk-Authorized. The token is
+// the client's device evidence, made by a risk-check SDK in a browser window
+// for that install; a plugin can't have one, and claiming it was checked
+// without one would be a false statement to Loomy's risk control.
 const CLIENT_VERSION = "2.0.0"
 const KERNEL = "pi/1.4.0"
 const hex = (n) => randomUUID().replaceAll("-", "").slice(0, n)
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+// installDevice is the Loomy client's device id on this computer, read again
+// at most once a minute; a file that is missing, unreadable or not an id
+// counts as none, and the per-account id is sent
+let install = { at: -Infinity, id: null }
+function installDevice() {
+  const now = Date.now()
+  if (now - install.at < 60e3) return install.id
+  let id = null
+  try {
+    const raw = readFileSync(join(process.env.HOME || process.env.USERPROFILE || homedir(), ".loomy", "device-id"), "utf8").trim()
+    const bare = raw.replace(/^desktop-/i, "")
+    if (UUID.test(bare)) id = `desktop-${bare.toLowerCase()}`
+  } catch {}
+  install = { at: now, id }
+  return id
+}
 function deviceId(a) {
+  const own = installDevice()
+  if (own) return own
   const who = String(a?.userId || a?.uid || a?.accountId || "").trim()
   if (!who) return null
   const h = createHash("sha256").update(`loomy-device:${who}`).digest("hex")
@@ -132,6 +167,40 @@ function clientHeaders(a, { kernel = true, purpose } = {}) {
     traceparent: `00-${hex(32)}-${hex(16)}-01`,
     TurnId: randomUUID(),
     ...(device ? { "X-Loomy-Device-ID": device } : {}),
+  }
+}
+
+// the headers an agent or magpie names its conversation in, first magpie's
+const CONVERSATIONS = ["x-magpie-session", "x-magpie-conversation", "x-session-id", "x-session-affinity"]
+// chats of each account that name no conversation share one chatid for as
+// long as this runs, as one open conversation in the client does
+const loneChats = new Map() // account → UUID
+// uuidOf is a version 4 UUID made of the hash of s and the account
+function uuidOf(s, who) {
+  const b = createHash("sha256").update("loomy chat\0").update(String(who)).update("\0").update(String(s)).digest().subarray(0, 16)
+  b[6] = (b[6] & 0x0f) | 0x40
+  b[8] = (b[8] & 0x3f) | 0x80
+  const x = b.toString("hex")
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`
+}
+// chatHeaders are chatid and msgid for a chat of account a that came with
+// headers h (a Headers)
+function chatHeaders(a, h) {
+  const who = String(a?.userId || a?.uid || a?.accountId || a?.access || "")
+  const named = CONVERSATIONS.map((k) => h?.get(k)?.trim()).find(Boolean)
+  let chatid
+  if (named) chatid = uuidOf(named, who)
+  else {
+    if (!loneChats.has(who)) loneChats.set(who, randomUUID())
+    chatid = loneChats.get(who)
+  }
+  return { chatid, msgid: randomUUID() }
+}
+function headersOf(input, init) {
+  try {
+    return new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+  } catch {
+    return new Headers()
   }
 }
 
@@ -1345,6 +1414,7 @@ export async function LoomyAuthPlugin({ client } = {}) {
                   token: session,
                   Authorization: `Bearer ${session}`,
                   ...clientHeaders(now),
+                  ...chatHeaders(now, headersOf(input, init)),
                 },
                 body,
                 signal: init.signal,
@@ -1620,6 +1690,9 @@ export const _internal = {
   totalOf,
   deviceId,
   clientHeaders,
+  chatHeaders,
+  installDevice,
+  resetInstallDevice: () => (install = { at: -Infinity, id: null }),
   modalitiesOf,
   listedModel,
   loomyVideoBody,

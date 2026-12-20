@@ -218,6 +218,80 @@ describe("chat", () => {
     expect(one["content-type"]).toBe("application/json;charset=utf-8")
   })
 
+  test("a chat names its conversation and its reply as Loomy 2.0.2's client does (#2779)", async () => {
+    saved = { ...saved, userId: "u-42" }
+    const loader = await plugin.auth.loader(getAuth)
+    const send = (headers) =>
+      loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ model: "spark-x", stream: true, messages: [{ role: "user", content: "hi" }] }),
+      })
+    expect((await send({ "x-magpie-session": "conv-a" })).status).toBe(200)
+    expect((await send({ "x-magpie-session": "conv-a" })).status).toBe(200)
+    expect((await send({ "x-magpie-session": "conv-b" })).status).toBe(200)
+    expect((await send()).status).toBe(200)
+    expect((await send()).status).toBe(200)
+    const [a1, a2, b, lone1, lone2] = fake.state.chatCalls.map((c) => c.headers)
+    const v4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    // one conversation, one chatid; another conversation, another
+    expect(a1.chatid).toMatch(v4)
+    expect(a2.chatid).toBe(a1.chatid)
+    expect(b.chatid).not.toBe(a1.chatid)
+    // it says nothing of the id it was made from, and another account's differs
+    expect(a1.chatid).not.toContain("conv-a")
+    expect(_internal.chatHeaders({ userId: "u-43" }, new Headers({ "x-magpie-session": "conv-a" })).chatid).not.toBe(a1.chatid)
+    // chats that name no conversation share the account's one
+    expect(lone1.chatid).toMatch(v4)
+    expect(lone2.chatid).toBe(lone1.chatid)
+    // a new msgid for every reply
+    const msgids = [a1, a2, b, lone1, lone2].map((h) => h.msgid)
+    for (const m of msgids) expect(m).toMatch(v4)
+    expect(new Set(msgids).size).toBe(5)
+    // never the device evidence a plugin can't have
+    expect(a1["x-loomy-device-token"]).toBeUndefined()
+    expect(a1["x-loomy-risk-authorized"]).toBeUndefined()
+  })
+
+  test("the Loomy install's own device id is sent when this computer has one (#2779)", () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = require("node:fs")
+    const { tmpdir } = require("node:os")
+    const { join } = require("node:path")
+    const home = mkdtempSync(join(tmpdir(), "loomy-home-"))
+    const was = process.env.HOME
+    const wasProfile = process.env.USERPROFILE
+    process.env.HOME = home
+    process.env.USERPROFILE = home
+    try {
+      _internal.resetInstallDevice()
+      // none: one per account
+      const own = _internal.deviceId({ userId: "u-42" })
+      expect(own).toMatch(/^desktop-/)
+      mkdirSync(join(home, ".loomy"))
+      for (const [file, sent] of [
+        ["desktop-0F8A6C1E-1B2C-4D3E-8F40-5A6B7C8D9E0F\n", "desktop-0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f"],
+        ["0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f", "desktop-0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f"],
+        ["not an id", own],
+        ["", own],
+      ]) {
+        writeFileSync(join(home, ".loomy", "device-id"), file)
+        _internal.resetInstallDevice()
+        expect(_internal.deviceId({ userId: "u-42" })).toBe(sent)
+      }
+      // the install's id is every account's on this computer, as in the client
+      writeFileSync(join(home, ".loomy", "device-id"), "desktop-0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f")
+      _internal.resetInstallDevice()
+      expect(_internal.deviceId({ userId: "u-43" })).toBe("desktop-0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f")
+      expect(_internal.clientHeaders({})["X-Loomy-Device-ID"]).toBe("desktop-0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f")
+    } finally {
+      process.env.HOME = was
+      if (wasProfile === undefined) delete process.env.USERPROFILE
+      else process.env.USERPROFILE = wasProfile
+      _internal.resetInstallDevice()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   test("an account with no id sends no device id", () => {
     expect(_internal.deviceId({})).toBeNull()
     expect(_internal.clientHeaders({})["X-Loomy-Device-ID"]).toBeUndefined()
