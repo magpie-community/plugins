@@ -2023,6 +2023,11 @@ async function nativeTokenFingerprint(token) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")
 }
 
+async function nativeMessagesFingerprint(messages) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(messages)))
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")
+}
+
 /**
  * In-process mapping from the tool call ids returned by a native turn to that
  * live NativeConversation. The next HTTP request from the same authenticated
@@ -2045,9 +2050,16 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
     const t = now()
     for (const s of [...sessions]) if (s.expiresAt <= t) remove(s)
   }
+  const trim = () => {
+    while (sessions.size > maxSessions) {
+      let oldest = null
+      for (const s of sessions) if (!oldest || s.expiresAt < oldest.expiresAt) oldest = s
+      remove(oldest)
+    }
+  }
   return {
     create(state, tokenHash) {
-      const session = { state, tokenHash, pendingIds: [], expiresAt: now() + ttlMs }
+      const session = { state, tokenHash, pendingIds: [], completed: false, expiresAt: now() + ttlMs }
       sessions.add(session)
       prune()
       return session
@@ -2081,22 +2093,49 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       session.expiresAt = now() + ttlMs
       return { session, state, results }
     },
+    async claimNextUser(messages, { tokenHash, modelType, toolNames }) {
+      prune()
+      if (!Array.isArray(messages) || messages.length < 2) return null
+      for (const session of [...sessions]) {
+        if (!session.completed || session.tokenHash !== tokenHash) continue
+        const state = session.state
+        if (state.phase !== "complete" || state.modelType !== modelType) continue
+        if (Array.isArray(toolNames) && (toolNames.length !== state.availableTools.length || toolNames.some((n, i) => n !== state.availableTools[i]))) continue
+        if (messages.length !== session.clientLength + 2) continue
+        const assistant = messages[session.clientLength], nextUser = messages[session.clientLength + 1]
+        if (assistant?.role !== "assistant" || nextUser?.role !== "user") continue
+        const text = typeof assistant.content === "string" ? assistant.content : Array.isArray(assistant.content) ? assistant.content.map((b) => typeof b === "string" ? b : b?.type === "text" ? b.text || "" : "").join("") : ""
+        if (text.trim() !== String(session.finalText ?? "").trim()) continue
+        if (await nativeMessagesFingerprint(messages.slice(0, session.clientLength)) !== session.clientHash) continue
+        session.completed = false
+        session.expiresAt = now() + ttlMs
+        return { session, state, message: nextUser }
+      }
+      return null
+    },
     settle(opened, result) {
       const session = opened.session
       if (!session) return
       remove(session)
-      if (!result.calls.length) return
-      const ids = opened.state.pendingCalls.map((c) => c.id)
-      if (!ids.length || ids.length > maxPendingIds) return
-      session.pendingIds = ids
       session.expiresAt = now() + ttlMs
-      sessions.add(session)
-      for (const id of ids) pending.set(id, session)
-      while (sessions.size > maxSessions) {
-        let oldest = null
-        for (const s of sessions) if (!oldest || s.expiresAt < oldest.expiresAt) oldest = s
-        remove(oldest)
+      if (result.calls.length) {
+        const ids = opened.state.pendingCalls.map((c) => c.id)
+        if (!ids.length || ids.length > maxPendingIds) return
+        session.pendingIds = ids
+        sessions.add(session)
+        for (const id of ids) pending.set(id, session)
+      } else {
+        // A clean final answer stays reusable for the next new user task.
+        // Match is by SHA-256 of the complete prior client history plus the
+        // exact assistant text, scoped to the same token/model/tools.
+        if (!opened.clientHash || !Number.isInteger(opened.clientLength)) return
+        session.completed = true
+        session.clientHash = opened.clientHash
+        session.clientLength = opened.clientLength
+        session.finalText = result.text
+        sessions.add(session)
       }
+      trim()
     },
     discard(opened) {
       remove(opened?.session)
@@ -2123,18 +2162,31 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
   const timeout = signal ?? AbortSignal.timeout(15 * 60e3)
   const modelType = spec?.type ?? modelTypeOf(chat.model)
   const transport = new proto.NativeHTTPTransport({ origin: ORIGIN, headers: gatewayHeaders(token), fetchImpl: fetch })
+  const tokenHash = await nativeTokenFingerprint(token)
+  const clientLength = input.length
+  const clientHash = await nativeMessagesFingerprint(input)
   if (store) {
-    const tokenHash = await nativeTokenFingerprint(token)
     const toolNames = Array.isArray(chat.tools) ? chat.tools.map((t) => t?.function?.name) : []
     const claimed = store.claim(input, { tokenHash, modelType, toolNames })
     if (claimed) {
       try {
         const response = await transport.continueWithToolResults(claimed.state, claimed.results, timeout)
-        return { state: claimed.state, transport, response, session: claimed.session, store }
+        return { state: claimed.state, transport, response, session: claimed.session, store, clientLength, clientHash }
       } catch (e) {
         store.discard({ session: claimed.session })
         // Only a shape/size rejection before the turn is sent may fall back to
         // a full fresh round. HTTP refusals keep their gateway classification.
+        if (!(e instanceof proto.NativeValidationError)) throw e
+      }
+    }
+    const next = await store.claimNextUser(input, { tokenHash, modelType, toolNames })
+    if (next) {
+      try {
+        const prepared = await proto.prepareNativeImages([next.message])
+        const response = await transport.continueWithUserMessage(next.state, prepared.messages[0], timeout)
+        return { state: next.state, transport, response, session: next.session, store, clientLength, clientHash }
+      } catch (e) {
+        store.discard({ session: next.session })
         if (!(e instanceof proto.NativeValidationError)) throw e
       }
     }
@@ -2156,7 +2208,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
     if (e instanceof proto.NativeValidationError) return null
     throw e
   }
-  return { state, transport, response, session: store?.create(state, await nativeTokenFingerprint(token)), store }
+  return { state, transport, response, session: store?.create(state, tokenHash), store, clientLength, clientHash }
 }
 
 function nativeToolResult(result) {

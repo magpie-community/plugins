@@ -160,6 +160,14 @@ describe("native snapshots and transaction state", () => {
     conv.observeSnapshot({ id: "native-message-2", finished: true, content: [textBlock("approved", "done")] })
     expect(conv.settleTurn({ doneObserved: true, eofObserved: true })).toMatchObject({ status: "stop", text: "approved", reasoning: "done", revision: 2 })
     expect(conv.phase).toBe("complete")
+    const followUp = conv.continueWithUserMessage({ role: "user", content: "next task" })
+    expect(followUp).toMatchObject({ mode: "user_continuation", conversationId: start.conversationId })
+    expect(followUp.turnRequestId).not.toBe(continued.turnRequestId)
+    expect(followUp.roundBody).toBeNull()
+    expect(followUp.turnBody.message).toMatchObject({ type: "user", finished: true, content: [{ type: "text", text: "next task" }] })
+    expect(followUp.turnBody.toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
+    conv.observeSnapshot({ id: "native-message-3", finished: true, content: [textBlock("second answer")] })
+    expect(conv.settleTurn({ doneObserved: true, eofObserved: true })).toMatchObject({ status: "stop", text: "second answer", revision: 3 })
     expect(conv.cancel("late cancel")).toBe(false)
     const stopped = new NativeConversation({ idFactory })
     stopped.beginRound({ messages: [{ role: "user", content: "plain answer" }], tools })
@@ -238,7 +246,7 @@ describe("native HTTP transport", () => {
       if (path === "/api/agent/conversation/round") return new Response(JSON.stringify({ code: 0, data: { accepted: true } }), { status: 200, headers: { "content-type": "application/json" } })
       if (path === "/api/agent/conversation/event") return new Response(JSON.stringify({ code: 0 }), { status: 200, headers: { "content-type": "application/json" } })
       if (path === "/api/agent/conversation/turn") {
-        const wire = body.message.type === "tool"
+        const wire = body.message.type === "tool" || body.message.content?.[0]?.text === "second task"
           ? sse({ message: { id: "mock-2", finished: true, content: [textBlock("approved:MOCK_OK", "done")] }, usage: { prompt_tokens: 30, completion_tokens: 7, total_tokens: 37 } }) + "data: [DONE]\n\n"
           : sse({ data: { message: { id: "mock-1", finished: true, content: [textBlock("", "native"), toolUse("mock-call-1", "pwsh", '{"command":"echo NATIVE_MOCK"}')] } }, usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 } }) + "data: [DONE]\r\n\r\n"
         return new Response(wire, { status: 200, headers: { "content-type": "text/event-stream" } })
@@ -302,6 +310,21 @@ describe("native HTTP transport", () => {
     expect(nextTurn.message.content).toEqual([{ type: "tool_result", toolCallId: "mock-call-1", toolName: "pwsh", toolResult: "NATIVE_MOCK\n" }])
     expect(nextTurn.toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
     expect(nextTurn.messages).toBeUndefined()
+
+    const nextRes = await transport.continueWithUserMessage(first, { role: "user", content: "second task" })
+    const r3 = await transport.readTurn(nextRes, first)
+    expect(r3).toMatchObject({ status: "stop", text: "approved:MOCK_OK" })
+    expect(first.phase).toBe("complete")
+    expect(mock.calls.map((c) => c.path)).toEqual([
+      "/api/agent/conversation/round", "/api/agent/conversation/event", "/api/agent/conversation/turn",
+      "/api/agent/conversation/turn", "/api/agent/conversation/turn",
+    ])
+    const followTurn = mock.calls[4].body
+    expect(followTurn.conversationId).toBe(mock.calls[0].body.conversationId)
+    expect(followTurn.turnRequestId).not.toBe(nextTurn.turnRequestId)
+    expect(followTurn.message.type).toBe("user")
+    expect(followTurn.message.content).toEqual([{ type: "text", text: "second task" }])
+    expect(followTurn.messages).toBeUndefined()
   })
 
   test("HTTP refusals keep structured step/status/body; business and turn errors are classifiable", async () => {

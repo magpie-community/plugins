@@ -567,6 +567,34 @@ export class NativeConversation {
     return { mode: "tool_continuation", conversationId: this.conversationId, turnRequestId: this.turnRequestId, roundBody: null, turnBody }
   }
 
+  /**
+   * Official long-lived conversation: after a clean final answer, the next
+   * real user task is sent as a further `/turn` on the same conversationId.
+   * No history is replayed; the server already owns prior turns.
+   */
+  continueWithUserMessage(message) {
+    if (this.phase !== "complete") throw this._fail(`cannot continue with a user message in phase ${this.phase}`)
+    if (!message || typeof message !== "object" || message.role !== "user") throw this._fail("a continued user turn needs a user message")
+    const content = nativeContentBlocks(message.content, "user")
+    if (!content.length || content.every((b) => b.type === "text" && !String(b.text ?? "").trim())) throw this._fail("user message content cannot be empty")
+    const last = { type: "user", messageId: this.newId(), content, finished: true }
+    const directives = {}
+    if (this.systemPromptContext) directives.systemPromptContext = { systemPromptOverride: this.systemPromptContext }
+    if (this.rulesMessage) directives.rulesMessage = this.rulesMessage
+    const turnBody = {
+      conversationId: this.conversationId, turnRequestId: this.newId(), source: "CatX", action: "turn", message: last,
+      modelType: this.modelType, mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
+      toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives,
+    }
+    if (Buffer.byteLength(JSON.stringify(turnBody)) > NATIVE_BODY_BUDGET) throw this._fail("native user continuation exceeds the upstream body budget")
+    this.pendingCalls = []
+    this.lastSnapshot = null
+    this.lastTurn = null
+    this.turnRequestId = turnBody.turnRequestId
+    this.phase = "streaming"
+    return { mode: "user_continuation", conversationId: this.conversationId, turnRequestId: this.turnRequestId, roundBody: null, turnBody }
+  }
+
   /** Client cancellation: the native turn can no longer be resumed as if it completed. */
   cancel(reason = "client cancelled") {
     if (this.phase === "streaming" || this.phase === "awaiting_tools") {
@@ -923,6 +951,11 @@ export class NativeHTTPTransport {
    */
   async continueWithToolResults(state, results, signal) {
     const envelope = state.continueWithToolResults(results)
+    return this._openTurnResponse(state, envelope.turnBody, signal)
+  }
+
+  async continueWithUserMessage(state, message, signal) {
+    const envelope = state.continueWithUserMessage(message)
     return this._openTurnResponse(state, envelope.turnBody, signal)
   }
 

@@ -561,6 +561,61 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.roundBodies[0].messages.map((m) => m.type)).toEqual(["user", "assistant", "tool", "user"])
   })
 
+  test("a clean final answer arms the next new user task for the SAME conversation with only /turn", async () => {
+    const nativePlugin = await CatPawAuthPlugin({ client: {} }, { nativeTools: true })
+    const loader = await nativePlugin.auth.loader(getAuth)
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "follow-1", finished: true, content: [text("FIRST-ANSWER")] })],
+      [nativeFrame({ id: "follow-2", finished: true, content: [text("SECOND-ANSWER")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "first question" }] })
+    expect(first.status).toBe(200)
+    expect((await first.json()).choices[0].message.content).toBe("FIRST-ANSWER")
+    const secondHistory = [
+      { role: "user", content: "first question" },
+      { role: "assistant", content: "FIRST-ANSWER", reasoning_content: "private thought not hashed" },
+      { role: "user", content: "second question" },
+    ]
+    const loaderAgain = await nativePlugin.auth.loader(getAuth)
+    const second = await chat(loaderAgain, { tools: nativeTools, messages: secondHistory })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("SECOND-ANSWER")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.events).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.roundBodies).toHaveLength(1)
+    const followTurn = fake.state.turnBodies[1]
+    expect(followTurn.conversationId).toBe(fake.state.turnBodies[0].conversationId)
+    expect(followTurn.turnRequestId).not.toBe(fake.state.turnBodies[0].turnRequestId)
+    expect(followTurn.message.type).toBe("user")
+    expect(followTurn.message.content).toEqual([{ type: "text", text: "second question" }])
+    expect(followTurn.messages).toBeUndefined()
+    expect(JSON.stringify(followTurn)).not.toContain("first question")
+    expect(followTurn.toolConfigs).toHaveLength(2)
+  })
+
+  test("changed prior assistant text does not reuse the completed conversation; falls back to a fresh round", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "changed-1", finished: true, content: [text("ORIGINAL-ANSWER")] })],
+      [nativeFrame({ id: "changed-2", finished: true, content: [text("SAFE-NEW-ROUND")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "first" }] })
+    expect((await first.json()).choices[0].message.content).toBe("ORIGINAL-ANSWER")
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "first" },
+      { role: "assistant", content: "EDITED-OR-STALE-ANSWER" },
+      { role: "user", content: "second" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("SAFE-NEW-ROUND")
+    expect(fake.state.rounds).toBe(2)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.roundBodies).toHaveLength(2)
+    expect(fake.state.roundBodies[1].conversationId).not.toBe(fake.state.roundBodies[0].conversationId)
+    expect(fake.state.roundBodies[1].messages.map((m) => m.type)).toEqual(["user", "assistant", "user"])
+  })
+
   test("session store scopes by token/model/tools, consumes atomically and expires", () => {
     let clock = 1000
     const store = I.createNativeSessionStore({ ttlMs: 100, now: () => clock })

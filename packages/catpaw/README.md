@@ -48,18 +48,22 @@ magpie plugin options catpaw '{"nativeTools":true}'
   空 system/developer、空 user、空字符串零参工具参数等不可原生无损表示的形状，由发送前预检
   无副作用回落到加固文本路径，不返回 502。**本地 fork 兼容旧生产的 `.native-tools-enabled`
   文件 / `CATPAW_NATIVE_TOOLS` 门控；显式布尔插件选项优先。**
-- **官方同款同会话工具续接（本地 fork 新增）**：新任务首次进入 native 时发
+- **官方同款长期同会话续接（本地 fork 新增）**：新任务首次进入 native 时发
   `round → event → turn`，`turn` 带 `toolConfigs` / `availableTools`。若本轮返回工具调用，
   worker 的进程内会话表以返回的 `tool_call_id` 为键记住这个原生 conversation；下一 HTTP
   请求携带该 assistant `tool_calls` 和全部对应 `tool` 结果时，插件**复用同一 `conversationId`
   且只发一次 `/turn`**（带原生 `tool_result` 块，按原调用顺序排列，不重发 `/round`、`event`
   或完整历史，也不补 synthetic user 提示）。多个并行调用乱序返回也会重排到原生调用顺序。
-  最终无调用的回答/错误后立即移除映射；后续新的 user 任务重新走新 round。
+  正常无调用的最终回答后保留 completed 状态：下一 HTTP 请求若携带
+  `先前完整消息历史 + 该 assistant 最终文本 + 恰好一条新 user 消息`，并以同一 token/model/
+  工具清单请求，则**再次复用同一 `conversationId`，只发一次 `/turn`（message.type=user）**，
+  不重发 round/event/旧历史。匹配使用先前客户端历史的 SHA-256 和最终文本；历史被编辑、缺失、
+  变化、多条新消息或任何错误都不猜，直接回落新 round。工具续接再次返回调用会反复重新挂起。
 - 会话表只存在当前 worker 内存，默认 TTL 60 分钟、最多 64 个会话 / 512 个待续接调用 id；
-  绑定 token SHA-256 指纹、`modelType` 和工具名清单，匹配不消费之前先验证全部结果、调用表
-  和尾随角色。原子领取，因此同一工具结果不会并发续接两次。worker 重启、账户/模型/工具变更、
-  部分结果、TTL 过期或客户端停止后均安全退回“全新 native round + 完整历史 + 短 user 续跑
-  提示”的无状态路径，不会串号或重复执行。续接失败（如 429）丢弃该会话，客户端重试安全开新轮。
+  绑定 token SHA-256 指纹、`modelType` 和工具名清单；工具续接原子领取，匹配不消费之前先验证
+  全部结果、调用表、尾随角色及（最终回答后续接时）完整历史 hash 与最终文本。worker 重启、
+  账户/模型/工具变更、部分结果、历史变化、TTL 过期或任何错误后均安全退回“全新 native round +
+  完整历史”的无状态路径，不会串号或重复执行。续接失败（如 429）丢弃该会话，客户端重试安全开新轮。
 - **原生优先的长历史预算**：纯文本长会话不再因超过旧 700 KB 就退回扁平 prompt。构建实际
   native round/turn 时按完整任务组从最旧开始省略（tool_use 与对应 tool_result 永不拆开），
   默认压到 ≤650 KB 稳态目标（`CATPAW_NATIVE_HISTORY_BUDGET` 可调，最高 1 MB 硬上限）；
