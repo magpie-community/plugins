@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { deflateSync } from "node:zlib"
 import { CatPawAuthPlugin, _internal as I } from "./index.mjs"
-import { buildNativeRound, prepareNativeImages, NativeConversation, nativeContextBudget, NativeSummaryStream } from "./native_proto.mjs"
+import { buildNativeRound, prepareNativeImages, prepareNativeRoundInput, NativeConversation, nativeContextBudget, NativeSummaryStream } from "./native_proto.mjs"
 import { compressNativeImageDataUrl, clearNativeImageCompressionCache, nativeImageCompressionCacheStats, OFFICIAL_IMAGE_TARGET_BYTES, OFFICIAL_IMAGE_HARD_BYTES, INLINE_IMAGE_TARGET_BYTES } from "./native_image_codec.mjs"
 import { fakeCatPaw } from "./fake.mjs"
 import { createNativeSessionPersistence } from "./native_session_persistence.mjs"
@@ -256,6 +256,20 @@ describe("local rewrite: official-style inline image compression", () => {
     expect(Buffer.byteLength(block.imageUrl.url)).toBeLessThan(1_000_000)
     const built = buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: prepared.messages, tools: [], modelType: 77 })
     expect(Buffer.byteLength(JSON.stringify(built.roundBody))).toBeLessThanOrEqual(1_000_000)
+    expect(messages[0].content[1].image_url.url).toBe(url)
+    // A large text/system load leaves too little room under the 640 KiB target.
+    // The budget-aware preparation retries lower image targets instead of
+    // returning HTTP 400 for an otherwise valid picture+prompt.
+    const heavyText = "contextual instructions and notes ".repeat(7000) // ~245 KB
+    const heavyMessages = [{ ...prepared.messages[0], content: [{ type: "text", text: heavyText }, prepared.messages[0].content[1]] }]
+    let firstTryOverflowed = false
+    try { buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: heavyMessages, tools: nativeTools, modelType: 77 }) } catch (e) { firstTryOverflowed = e.message.includes("newest image") }
+    expect(firstTryOverflowed).toBe(true)
+    const adjusted = await prepareNativeRoundInput(heavyMessages, nativeTools, 77)
+    expect(adjusted.stats.finalBytes).toBeLessThanOrEqual(INLINE_IMAGE_TARGET_BYTES)
+    expect(adjusted.stats.finalBytes).toBeLessThan(prepared.stats.finalBytes)
+    const fitted = buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: adjusted.messages, tools: nativeTools, modelType: 77 })
+    expect(Buffer.byteLength(JSON.stringify(fitted.roundBody))).toBeLessThanOrEqual(1_000_000)
     expect(messages[0].content[1].image_url.url).toBe(url)
   })
 

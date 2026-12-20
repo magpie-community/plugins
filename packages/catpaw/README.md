@@ -106,7 +106,10 @@ magpie plugin options catpaw '{"nativeTools":true}'
   `3,145,728 B`（为将来 S3 上传路径保留）；**插件内联发送路径**没有 S3，为把 base64 加其它请求
   内容放进 1 MB 原生 body，采用解码目标/硬上限 `640 KiB`（`INLINE_IMAGE_TARGET_BYTES`）：
   原始 ≤640 KiB 且宽高 ≤2000 才 byte-for-byte 原样，其余逐级缩放的 JPEG 必须 ≤640 KiB，
-  不能达标则明确失败，不再接受可能撑爆 body 的 3 MB fallback。大源 PNG（甚至旧 8 MiB URL
+    不能达标则明确失败，不再接受可能撑爆 body 的 3 MB fallback。640 KiB 压缩图若叠加很长
+    system/tools/正文仍会超 body，新 round 的 `prepareNativeRoundInput` 会先 dry-build 真实
+    payload，若报“仅最新图仍超预算”，依次用 512/384/256/128/64 KiB 更低目标重压并再验证，
+    只有 roundBody 实测 ≤1,000,000B 才发送；仍不能 fit 才明确预检失败回落。大源 PNG（甚至旧 8 MiB URL
   上限以上、仍 ≤32 MiB）先由 codec 解压再缩到内联预算；超出新源上限仍拒绝。输入为 data URL
   时压缩结果仍在本地；同图在后续轮次命中进程内 48 项 LRU，不重复转码；缓存键仅为 URL 的
   SHA-256 摘要，绝不长期保留多 MB 原始 data URL。远端 HTTPS URL 不下载/不转码；

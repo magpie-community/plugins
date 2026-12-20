@@ -207,6 +207,30 @@ export async function prepareNativeImages(messages, options = {}) {
   return { messages: result, stats }
 }
 
+/**
+ * Compress inline images for a fresh native round and dry-build the complete
+ * request body. A fixed 640 KiB decoded target is usually enough, but large
+ * tool definitions/system text or an image at the quality-25 floor can leave
+ * too little room for base64 expansion. In that case retry the documented
+ * lower ladder targets until the actual serialized body fits; never send a
+ * request known to exceed the hard budget.
+ */
+export async function prepareNativeRoundInput(messages, tools, modelType, options = {}) {
+  const targets = [undefined, 512 * 1024, 384 * 1024, 256 * 1024, 128 * 1024, 64 * 1024]
+  let lastBudgetError = null
+  for (const target of targets) {
+    const prepared = await prepareNativeImages(messages, target === undefined ? options : { ...options, targetBytes: target, hardMaxBytes: target })
+    try {
+      buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: prepared.messages, tools, toolChoice: "auto", modelType })
+      return prepared
+    } catch (e) {
+      if (e instanceof NativeValidationError && String(e.message).includes("exceeds budget even with only its newest image")) { lastBudgetError = e; continue }
+      throw e
+    }
+  }
+  throw lastBudgetError || invalid("native image could not fit the upstream body budget")
+}
+
 function nativeToolArguments(value) {
   let raw = value
   if (raw && typeof raw === "object") raw = JSON.stringify(raw)

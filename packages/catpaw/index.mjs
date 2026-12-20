@@ -2329,7 +2329,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
   const state = new proto.NativeConversation()
   let response
   try {
-    const prepared = await proto.prepareNativeImages(input)
+    const prepared = await proto.prepareNativeRoundInput(input, chat.tools, modelType)
     response = await transport.openRound(state, {
       messages: prepared.messages,
       tools: chat.tools,
