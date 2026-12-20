@@ -2356,7 +2356,7 @@ describe("optional native tool transport", () => {
     expect(fake.state.turnBodies[0].toolConfigs).toHaveLength(2)
   })
 
-  test("second client request carrying assistant tool_calls + tool result maps back to native tool_use/tool_result", async () => {
+  test("second client request carrying tool result continues the SAME native conversation with only /turn", async () => {
     const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
     fake.state.turnFramesQueue = [[
       nativeFrame({ id: "round1-m", finished: true, content: [use("native-call-1", "pwsh", '{"command":"pwd"}')] }),
@@ -2376,21 +2376,21 @@ describe("optional native tool transport", () => {
     ] })
     expect(second.status).toBe(200)
     expect((await second.json()).choices[0].message.content).toBe("done:NATIVE_WORK")
-    expect(fake.state.rounds).toBe(2)
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.events).toBe(1)
     expect(fake.state.turns).toBe(2)
     const nextTurn = fake.state.turnBodies[1]
-    const nextRound = fake.state.roundBodies[1]
-    expect(nextRound.messages.map((m) => m.type)).toEqual(["user", "assistant", "tool", "user"])
-    expect(nextRound.messages[1].content.filter((b) => b.type === "tool_use")).toEqual([{ type: "tool_use", toolCallId: "native-call-1", toolName: "pwsh", toolParams: '{"command":"pwd"}' }])
-    expect(nextRound.messages[2].content).toEqual([{ type: "tool_result", toolCallId: "native-call-1", toolName: "pwsh", toolResult: "NATIVE_WORK\n" }])
-    // This stateless plugin starts a fresh native round per client request;
-    // when history ends in a tool result it appends a short user continuation
-    // nudge so the turn has a normal user tail (proven live behavior).
-    expect(nextRound.messages[3].type).toBe("user")
-    expect(nextTurn.message.type).toBe("user")
-    expect(nextTurn.message.content[0].text).toContain("real results")
+    expect(fake.state.roundBodies).toHaveLength(1)
+    expect(fake.state.conversations).toHaveLength(1)
+    expect(nextTurn.conversationId).toBe(fake.state.roundBodies[0].conversationId)
+    expect(nextTurn.turnRequestId).not.toBe(fake.state.turnBodies[0].turnRequestId)
+    expect(nextTurn.message.type).toBe("tool")
+    expect(nextTurn.message.content).toEqual([{ type: "tool_result", toolCallId: "native-call-1", toolName: "pwsh", toolResult: "NATIVE_WORK\n" }])
+    // Only the incremental tool result is uploaded on continuation, not the
+    // full original conversation or a synthetic user nudge.
+    expect(nextTurn.messages).toBeUndefined()
+    expect(JSON.stringify(nextTurn)).not.toContain("get cwd")
     expect(nextTurn.toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
-    expect(nextRound.conversationId).not.toBe(fake.state.roundBodies[0].conversationId)
   })
 
   test("option-on requests outside native eligibility fall back to the hardened text path", async () => {

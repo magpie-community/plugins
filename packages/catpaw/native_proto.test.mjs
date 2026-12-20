@@ -126,7 +126,7 @@ describe("native snapshots and transaction state", () => {
     expect(() => parseNativeSnapshot({ content: [toolUse("c1", "pwsh", '{"command":')], finished: true })).toThrow("incomplete toolParams")
   })
 
-  test("new round → streaming → awaiting_tools is terminal for this stateless request; stop completes", () => {
+  test("new round → tool calls → same-conversation turn with ordered tool results → stop", () => {
     const conv = new NativeConversation({ idFactory })
     const start = conv.beginRound({ messages: [{ role: "user", content: "check both" }], tools, toolChoice: "auto", modelType: 77 })
     expect(start.mode).toBe("new_round")
@@ -143,12 +143,24 @@ describe("native snapshots and transaction state", () => {
     expect(final.calls.map((c) => c.partial)).toEqual([false, false])
     expect(conv.settleTurn({ doneObserved: true, eofObserved: true })).toMatchObject({ status: "tool_calls", text: "Checking", reasoning: "working" })
     expect(conv.phase).toBe("awaiting_tools")
-    // There is no hidden conversation cache: tool results come back in the
-    // next client request, which starts a new conversation. This object is
-    // only cancelled when the client stops without continuing.
-    expect(typeof conv.continueWithToolResults).toBe("undefined")
     expect(() => conv.beginRound({ messages: [{ role: "user", content: "again" }], tools })).toThrow("cannot begin a round in phase awaiting_tools")
-    expect(conv.cancel("client ended this request")).toBe(true)
+    expect(() => conv.continueWithToolResults([{ toolCallId: "native-call-1", content: "hi" }])).toThrow("count does not match")
+    const continued = conv.continueWithToolResults([{ toolCallId: "native-call-2", content: "a-file" }, { toolCallId: "native-call-1", content: "hi\n" }])
+    expect(continued).toMatchObject({ mode: "tool_continuation", conversationId: start.conversationId })
+    expect(continued.turnRequestId).not.toBe(start.turnRequestId)
+    expect(continued.roundBody).toBeNull()
+    expect(continued.turnBody.action).toBe("turn")
+    expect(continued.turnBody.message.type).toBe("tool")
+    expect(continued.turnBody.message.content).toEqual([
+      { type: "tool_result", toolCallId: "native-call-1", toolName: "pwsh", toolResult: "hi\n" },
+      { type: "tool_result", toolCallId: "native-call-2", toolName: "read", toolResult: "a-file" },
+    ])
+    expect(continued.turnBody.toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
+    expect(conv.phase).toBe("streaming")
+    conv.observeSnapshot({ id: "native-message-2", finished: true, content: [textBlock("approved", "done")] })
+    expect(conv.settleTurn({ doneObserved: true, eofObserved: true })).toMatchObject({ status: "stop", text: "approved", reasoning: "done", revision: 2 })
+    expect(conv.phase).toBe("complete")
+    expect(conv.cancel("late cancel")).toBe(false)
     const stopped = new NativeConversation({ idFactory })
     stopped.beginRound({ messages: [{ role: "user", content: "plain answer" }], tools })
     stopped.observeSnapshot({ id: "native-stop-message", finished: true, content: [textBlock("approved", "done")] })
@@ -264,7 +276,7 @@ describe("native HTTP transport", () => {
     expect(mock.calls).toHaveLength(3) // readTurn added no HTTP request
   })
 
-  test("a later client request is a fresh round carrying tool_use/tool_result history", async () => {
+  test("tool results continue the SAME conversation with only one /turn and no replayed history", async () => {
     const mock = makeMock()
     const transport = new NativeHTTPTransport({ origin: "https://mock.catpaw.local", headers: {}, fetchImpl: mock.fetchImpl })
     const first = new NativeConversation({ idFactory })
@@ -272,30 +284,24 @@ describe("native HTTP transport", () => {
     const r1 = await transport.readTurn(opened, first)
     expect(r1.calls[0].id).toBe("mock-call-1")
 
-    // There is no continuation method on the transport/state. The next HTTP
-    // request starts a NEW round and replays native tool history.
-    expect(typeof transport.continueWithToolResults).toBe("undefined")
-    expect(typeof first.continueWithToolResults).toBe("undefined")
-    const second = new NativeConversation({ idFactory })
-    const r2 = await transport.beginRound(second, { messages: [
-      { role: "user", content: "get pwd" },
-      { role: "assistant", content: "", tool_calls: [{ id: "mock-call-1", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
-      { role: "tool", tool_call_id: "mock-call-1", name: "pwsh", content: "NATIVE_MOCK\n" },
-    ], tools, modelType: 77 })
+    expect(typeof transport.continueWithToolResults).toBe("function")
+    expect(typeof first.continueWithToolResults).toBe("function")
+    const res2 = await transport.continueWithToolResults(first, [{ toolCallId: "mock-call-1", content: "NATIVE_MOCK\n" }])
+    expect(res2.status).toBe(200)
+    const r2 = await transport.readTurn(res2, first)
     expect(r2).toMatchObject({ status: "stop", text: "approved:MOCK_OK", usage: { prompt_tokens: 30, completion_tokens: 7, total_tokens: 37 } })
-    expect(second.phase).toBe("complete")
+    expect(first.phase).toBe("complete")
     expect(mock.calls.map((c) => c.path)).toEqual([
       "/api/agent/conversation/round", "/api/agent/conversation/event", "/api/agent/conversation/turn",
-      "/api/agent/conversation/round", "/api/agent/conversation/event", "/api/agent/conversation/turn",
+      "/api/agent/conversation/turn",
     ])
-    const nextRound = mock.calls[3].body
-    const nextTurn = mock.calls[5].body
-    expect(nextRound.conversationId).not.toBe(mock.calls[0].body.conversationId)
-    expect(nextRound.messages.map((m) => m.type)).toEqual(["user", "assistant", "tool"])
-    expect(nextRound.messages[1].content.filter((b) => b.type === "tool_use")).toEqual([{ type: "tool_use", toolCallId: "mock-call-1", toolName: "pwsh", toolParams: '{"command":"pwd"}' }])
-    expect(nextRound.messages[2].content).toEqual([{ type: "tool_result", toolCallId: "mock-call-1", toolName: "pwsh", toolResult: "NATIVE_MOCK\n" }])
+    const nextTurn = mock.calls[3].body
+    expect(nextTurn.conversationId).toBe(mock.calls[0].body.conversationId)
+    expect(nextTurn.turnRequestId).not.toBe(mock.calls[2].body.turnRequestId)
     expect(nextTurn.message.type).toBe("tool")
+    expect(nextTurn.message.content).toEqual([{ type: "tool_result", toolCallId: "mock-call-1", toolName: "pwsh", toolResult: "NATIVE_MOCK\n" }])
     expect(nextTurn.toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
+    expect(nextTurn.messages).toBeUndefined()
   })
 
   test("HTTP refusals keep structured step/status/body; business and turn errors are classifiable", async () => {

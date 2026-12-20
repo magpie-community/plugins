@@ -216,6 +216,11 @@ function nativeToolResult(content) {
   throw invalid("tool result contains unsupported non-text blocks")
 }
 
+function validateResultText(text) {
+  if (Buffer.byteLength(text, "utf8") > 1024 * 1024) throw invalid("native tool result exceeds 1 MiB")
+  return text
+}
+
 /**
  * Convert OpenAI chat history to CatPaw's native structured message records.
  * System/developer instructions are separated into systemPromptContext /
@@ -439,6 +444,14 @@ export class NativeConversation {
     this.lastSnapshot = null
     this.lastTurn = null
     this.error = null
+    // Retained only for an in-process stateful continuation on the official
+    // same-conversation protocol. None of this is serialized twice.
+    this.pendingCalls = []
+    this.modelType = 77
+    this.systemPromptContext = ""
+    this.rulesMessage = ""
+    this.toolConfigs = []
+    this.availableTools = []
   }
 
   _fail(message) {
@@ -461,6 +474,12 @@ export class NativeConversation {
     this.lastSnapshot = null
     this.lastTurn = null
     this.error = null
+    this.pendingCalls = []
+    this.modelType = modelType
+    this.systemPromptContext = built.requestContext.system_prompt
+    this.rulesMessage = built.requestContext.rules_message
+    this.toolConfigs = built.toolState.configs
+    this.availableTools = built.toolState.available
     return { mode: "new_round", conversationId, turnRequestId, roundBody: built.roundBody, turnBody: built.turnBody }
   }
 
@@ -497,11 +516,55 @@ export class NativeConversation {
     this.lastTurn = { requestId: this.turnRequestId, text: this.lastSnapshot.text, reasoning: this.lastSnapshot.reasoning, calls }
     if (calls.some((c) => c.partial)) throw this._fail("native turn ended with incomplete tool parameters")
     if (calls.length) {
+      this.pendingCalls = calls.map((c) => ({ id: c.id, name: c.function.name, arguments: c.function.arguments }))
       this.phase = "awaiting_tools"
       return { status: "tool_calls", calls, text: this.lastSnapshot.text, reasoning: this.lastSnapshot.reasoning, revision: this.revision }
     }
+    this.pendingCalls = []
     this.phase = "complete"
     return { status: "stop", text: this.lastSnapshot.text, reasoning: this.lastSnapshot.reasoning, revision: this.revision }
+  }
+
+  /**
+   * Official same-conversation tool continuation: add one native tool message
+   * carrying every result for the pending calls and issue only `/turn`, with
+   * no second `/round`. Results are reordered into the assistant's native
+   * tool_use order regardless of the client's completion order.
+   */
+  continueWithToolResults(results) {
+    if (this.phase !== "awaiting_tools") throw this._fail(`cannot continue with tool results in phase ${this.phase}`)
+    if (!Array.isArray(results) || results.length !== this.pendingCalls.length) throw this._fail("tool result count does not match pending native calls")
+    const byId = new Map()
+    for (const result of results) {
+      if (!result || typeof result.toolCallId !== "string" || !result.toolCallId) throw this._fail("tool result missing toolCallId")
+      if (byId.has(result.toolCallId)) throw this._fail("duplicate tool result for one native call")
+      const pending = this.pendingCalls.find((c) => c.id === result.toolCallId)
+      if (!pending) throw this._fail("tool result id does not belong to a pending native call")
+      const text = validateResultText(nativeToolResult(result.content))
+      byId.set(result.toolCallId, { pending, text })
+    }
+    if (byId.size !== this.pendingCalls.length) throw this._fail("not every pending native call has a real result")
+    const blocks = []
+    for (const pending of this.pendingCalls) {
+      const got = byId.get(pending.id)
+      blocks.push({ type: "tool_result", toolCallId: pending.id, toolName: pending.name, toolResult: got.text })
+    }
+    const last = { type: "tool", messageId: this.newId(), finished: true, content: blocks }
+    const directives = {}
+    if (this.systemPromptContext) directives.systemPromptContext = { systemPromptOverride: this.systemPromptContext }
+    if (this.rulesMessage) directives.rulesMessage = this.rulesMessage
+    const turnBody = {
+      conversationId: this.conversationId, turnRequestId: this.newId(), source: "CatX", action: "turn", message: last,
+      modelType: this.modelType, mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
+      toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives,
+    }
+    if (Buffer.byteLength(JSON.stringify(turnBody)) > NATIVE_BODY_BUDGET) throw this._fail("native tool continuation exceeds the upstream body budget")
+    this.pendingCalls = []
+    this.lastSnapshot = null
+    this.lastTurn = null
+    this.turnRequestId = turnBody.turnRequestId
+    this.phase = "streaming"
+    return { mode: "tool_continuation", conversationId: this.conversationId, turnRequestId: this.turnRequestId, roundBody: null, turnBody }
   }
 
   /** Client cancellation: the native turn can no longer be resumed as if it completed. */
@@ -509,6 +572,7 @@ export class NativeConversation {
     if (this.phase === "streaming" || this.phase === "awaiting_tools") {
       this.phase = "cancelled"
       this.error = reason
+      this.pendingCalls = []
       this.lastSnapshot = null
       return true
     }
@@ -805,6 +869,10 @@ export class NativeHTTPTransport {
       state.error = String(e?.message ?? e)
       throw e
     }
+    return this._openTurnResponse(state, envelope.turnBody, signal)
+  }
+
+  async _openTurnResponse(state, turnBody, signal) {
     let res
     try {
       res = await this.fetchImpl(this.origin + "/api/agent/conversation/turn", {
@@ -813,10 +881,10 @@ export class NativeHTTPTransport {
           "content-type": "application/json", accept: "text/event-stream", enableheartbeat: "true",
           "m-spanid": "0.4.1", "m-spanname": "conversation.turn",
         }),
-        body: JSON.stringify(envelope.turnBody), signal,
+        body: JSON.stringify(turnBody), signal,
       })
     } catch (e) {
-      state.error = `native turn network failure after round accepted: ${String(e?.message ?? e)}`
+      state.error = `native turn network failure: ${String(e?.message ?? e)}`
       throw new NativeHTTPError(state.error, { step: "turn" })
     }
     if (res.status !== 200) {
@@ -845,6 +913,17 @@ export class NativeHTTPTransport {
     }
     if (!res.body || typeof res.body.getReader !== "function") throw new Error("native turn response has no readable body")
     return res
+  }
+
+  /**
+   * Continue an existing native conversation with real tool results: no new
+   * round/event, only the official `/turn` on the same conversationId. Header
+   * and status validation are shared with a fresh round, so errors retain the
+   * gateway classifications and streaming commits only after acceptance.
+   */
+  async continueWithToolResults(state, results, signal) {
+    const envelope = state.continueWithToolResults(results)
+    return this._openTurnResponse(state, envelope.turnBody, signal)
   }
 
   /** Consume a turn already accepted by openRound, settling only on clean EOF + DONE. */

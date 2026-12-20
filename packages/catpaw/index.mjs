@@ -2014,21 +2014,135 @@ async function legacyNativeToolsEnabled(directory) {
   } catch { return false }
 }
 
+const NATIVE_SESSION_TTL_MS = 60 * 60 * 1000
+const NATIVE_SESSION_MAX = 64
+const NATIVE_PENDING_MAX_IDS = 512
+
+async function nativeTokenFingerprint(token) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(token)))
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")
+}
+
+/**
+ * In-process mapping from the tool call ids returned by a native turn to that
+ * live NativeConversation. The next HTTP request from the same authenticated
+ * account that carries only those tool results continues the SAME conversation
+ * with one `/turn` (no repeated `/round`, no history re-upload). States are
+ * never shared across tokens/models/tool sets, expire, and are dropped on
+ * completion/error; after a worker restart the next request safely starts a
+ * fresh native round from the full history.
+ */
+function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions = NATIVE_SESSION_MAX, maxPendingIds = NATIVE_PENDING_MAX_IDS, now = Date.now } = {}) {
+  const sessions = new Set()
+  const pending = new Map()
+  const remove = (session) => {
+    if (!session) return
+    for (const id of session.pendingIds || []) if (pending.get(id) === session) pending.delete(id)
+    session.pendingIds = []
+    sessions.delete(session)
+  }
+  const prune = () => {
+    const t = now()
+    for (const s of [...sessions]) if (s.expiresAt <= t) remove(s)
+  }
+  return {
+    create(state, tokenHash) {
+      const session = { state, tokenHash, pendingIds: [], expiresAt: now() + ttlMs }
+      sessions.add(session)
+      prune()
+      return session
+    },
+    claim(messages, { tokenHash, modelType, toolNames }) {
+      prune()
+      if (!Array.isArray(messages) || !messages.length) return null
+      let start = messages.length
+      while (start > 0 && messages[start - 1]?.role === "tool") start -= 1
+      const trailing = messages.slice(start)
+      if (!trailing.length) return null
+      const firstId = trailing[0]?.tool_call_id
+      const session = pending.get(firstId)
+      if (!session || session.tokenHash !== tokenHash) return null
+      const state = session.state
+      if (state.phase !== "awaiting_tools") return null
+      if (state.modelType !== modelType) return null
+      const ids = session.pendingIds
+      if (trailing.length !== ids.length) return null
+      const expected = new Set(ids)
+      if (trailing.some((m) => !expected.has(m.tool_call_id) || pending.get(m.tool_call_id) !== session)) return null
+      const assistant = messages[start - 1]
+      const historyCalls = Array.isArray(assistant?.tool_calls) ? assistant.tool_calls : []
+      if (assistant?.role !== "assistant" || historyCalls.length !== ids.length || historyCalls.some((c) => !expected.has(c?.id))) return null
+      if (Array.isArray(toolNames) && (toolNames.length !== state.availableTools.length || toolNames.some((n, i) => n !== state.availableTools[i]))) return null
+      const byId = new Map(trailing.map((m) => [m.tool_call_id, m]))
+      if (byId.size !== ids.length) return null
+      const results = ids.map((id) => ({ toolCallId: id, content: byId.get(id).content }))
+      for (const id of ids) pending.delete(id)
+      session.pendingIds = []
+      session.expiresAt = now() + ttlMs
+      return { session, state, results }
+    },
+    settle(opened, result) {
+      const session = opened.session
+      if (!session) return
+      remove(session)
+      if (!result.calls.length) return
+      const ids = opened.state.pendingCalls.map((c) => c.id)
+      if (!ids.length || ids.length > maxPendingIds) return
+      session.pendingIds = ids
+      session.expiresAt = now() + ttlMs
+      sessions.add(session)
+      for (const id of ids) pending.set(id, session)
+      while (sessions.size > maxSessions) {
+        let oldest = null
+        for (const s of sessions) if (!oldest || s.expiresAt < oldest.expiresAt) oldest = s
+        remove(oldest)
+      }
+    },
+    discard(opened) {
+      remove(opened?.session)
+    },
+    state() {
+      prune()
+      return { sessions: sessions.size, pendingIds: pending.size }
+    },
+  }
+}
+
 /**
  * Prepare a native round and wait until round, event and turn were accepted.
+ * A matching pending tool-call continuation reuses its live conversation and
+ * sends only `/turn` with the new tool results.
  * Shape validation happens before the first request is sent; a validation
  * rejection returns null so the caller transparently uses the default text
  * path instead. Network/upstream refusals are thrown and keep their status.
  */
-async function openNativeToolChat({ token, chat, spec, signal }) {
+async function openNativeToolChat({ token, chat, spec, signal, store }) {
   const proto = await import("./native_proto.mjs")
   const input = Array.isArray(chat.messages) ? chat.messages.slice() : []
   if (!input.length) return null
+  const timeout = signal ?? AbortSignal.timeout(15 * 60e3)
+  const modelType = spec?.type ?? modelTypeOf(chat.model)
+  const transport = new proto.NativeHTTPTransport({ origin: ORIGIN, headers: gatewayHeaders(token), fetchImpl: fetch })
+  if (store) {
+    const tokenHash = await nativeTokenFingerprint(token)
+    const toolNames = Array.isArray(chat.tools) ? chat.tools.map((t) => t?.function?.name) : []
+    const claimed = store.claim(input, { tokenHash, modelType, toolNames })
+    if (claimed) {
+      try {
+        const response = await transport.continueWithToolResults(claimed.state, claimed.results, timeout)
+        return { state: claimed.state, transport, response, session: claimed.session, store }
+      } catch (e) {
+        store.discard({ session: claimed.session })
+        // Only a shape/size rejection before the turn is sent may fall back to
+        // a full fresh round. HTTP refusals keep their gateway classification.
+        if (!(e instanceof proto.NativeValidationError)) throw e
+      }
+    }
+  }
   const lastRole = input[input.length - 1]?.role
   if (lastRole === "tool") input.push({ role: "user", content: NATIVE_CONTINUE_AFTER_TOOL, _nativeContinuation: true })
   else if (lastRole !== "user") return null
   const state = new proto.NativeConversation()
-  const transport = new proto.NativeHTTPTransport({ origin: ORIGIN, headers: gatewayHeaders(token), fetchImpl: fetch })
   let response
   try {
     const prepared = await proto.prepareNativeImages(input)
@@ -2036,13 +2150,13 @@ async function openNativeToolChat({ token, chat, spec, signal }) {
       messages: prepared.messages,
       tools: chat.tools,
       toolChoice: "auto",
-      modelType: spec?.type ?? modelTypeOf(chat.model),
-    }, signal ?? AbortSignal.timeout(15 * 60e3))
+      modelType,
+    }, timeout)
   } catch (e) {
     if (e instanceof proto.NativeValidationError) return null
     throw e
   }
-  return { state, transport, response }
+  return { state, transport, response, session: store?.create(state, await nativeTokenFingerprint(token)), store }
 }
 
 function nativeToolResult(result) {
@@ -2054,7 +2168,14 @@ function nativeToolResult(result) {
 }
 
 async function finishNativeToolChat(opened, onSnapshot = null) {
-  return nativeToolResult(await opened.transport.readTurn(opened.response, opened.state, onSnapshot))
+  try {
+    const result = nativeToolResult(await opened.transport.readTurn(opened.response, opened.state, onSnapshot))
+    opened.store?.settle(opened, result)
+    return result
+  } catch (e) {
+    opened.store?.discard(opened)
+    throw e
+  }
 }
 
 // Preserve the same HTTP classifications as the default path: 401 -> login
@@ -2199,6 +2320,9 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
   // Vision is part of the native protocol. It is enabled with native mode
   // unless explicitly disabled; the text-only fallback still refuses images.
   const nativeImagesEnabled = nativeToolsEnabled && options?.nativeImages !== false
+  // Per-plugin-instance native conversation continuity. Pending states are
+  // scoped to token fingerprint, model, tool list and returned call ids.
+  const nativeSessionStore = nativeToolsEnabled ? createNativeSessionStore() : null
   return {
     auth: {
       provider: ID,
@@ -2288,7 +2412,7 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
                 // Shape validation happens before round/event/turn are sent;
                 // null means this request is not natively representable and
                 // must fall through to the default path, not become a 502.
-                opened = await openNativeToolChat({ token, chat, spec, signal: init.signal })
+                opened = await openNativeToolChat({ token, chat, spec, signal: init.signal, store: nativeSessionStore })
               } catch (e) {
                 return nativeFailureResponse(e)
               }
@@ -2926,4 +3050,4 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
 }
 
 // for tests
-export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, boundedPrompt, messagesWithToolInstruction, flattenMessagesForPrompt, upstreamBodyBytes, clipUtf8Middle, UPSTREAM_BODY_BUDGET, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, repairJson, callsOfBody, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage, callsOfReply, containsLeakedToolTemplate, sanitizeAssistantHistory, isEmptyToolReply, nativeToolsEligible }
+export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, boundedPrompt, messagesWithToolInstruction, flattenMessagesForPrompt, upstreamBodyBytes, clipUtf8Middle, UPSTREAM_BODY_BUDGET, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, repairJson, callsOfBody, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage, callsOfReply, containsLeakedToolTemplate, sanitizeAssistantHistory, isEmptyToolReply, nativeToolsEligible, createNativeSessionStore }

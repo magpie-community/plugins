@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { deflateSync } from "node:zlib"
 import { CatPawAuthPlugin, _internal as I } from "./index.mjs"
-import { buildNativeRound, prepareNativeImages } from "./native_proto.mjs"
+import { buildNativeRound, prepareNativeImages, NativeConversation } from "./native_proto.mjs"
 import { compressNativeImageDataUrl, clearNativeImageCompressionCache, OFFICIAL_IMAGE_TARGET_BYTES, OFFICIAL_IMAGE_HARD_BYTES } from "./native_image_codec.mjs"
 import { fakeCatPaw } from "./fake.mjs"
 
@@ -417,5 +417,171 @@ describe("local rewrite: calls-only output invariant at the pipeline", () => {
       const answer = await (await chat(loader, { stream, tools: nativeTools, messages: [{ role: "user", content: "answer" }] })).text()
       expect(answer).toContain("NATIVE FINAL ANSWER")
     }
+  })
+})
+
+describe("local rewrite: official-style stateful native continuation", () => {
+  test("streaming tool call → next HTTP request with its result sends only /turn on the same conversation", async () => {
+    const nativePlugin = await CatPawAuthPlugin({ client: {} }, { nativeTools: true })
+    const loader = await nativePlugin.auth.loader(getAuth)
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "cont-turn-1", finished: true, content: [use("cont-call-1", "pwsh", '{"command":"pwd"}')] })],
+      [nativeFrame({ id: "cont-turn-2", finished: true, content: [text("CONTINUED-OK", "done")] })],
+    ]
+    const first = await chat(loader, { stream: true, tools: nativeTools, messages: [{ role: "user", content: "where am I?" }] })
+    expect(first.status).toBe(200)
+    expect(await first.text()).toContain("cont-call-1")
+    // Magpie asks the plugin for a loader on each HTTP request. Continuity is
+    // shared by the plugin instance, not tied to one returned loader object.
+    const loaderAgain = await nativePlugin.auth.loader(getAuth)
+    const second = await chat(loaderAgain, { stream: true, tools: nativeTools, messages: [
+      { role: "user", content: "where am I?" },
+      { role: "assistant", content: null, tool_calls: [{ id: "cont-call-1", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "cont-call-1", name: "pwsh", content: "/work" },
+    ] })
+    expect(second.status).toBe(200)
+    const raw = await second.text()
+    expect(raw).toContain("CONTINUED-OK")
+    expect(raw).toContain('"finish_reason":"stop"')
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.events).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.roundBodies).toHaveLength(1)
+    expect(fake.state.conversations).toHaveLength(1)
+    const nextTurn = fake.state.turnBodies[1]
+    expect(nextTurn.conversationId).toBe(fake.state.turnBodies[0].conversationId)
+    expect(nextTurn.turnRequestId).not.toBe(fake.state.turnBodies[0].turnRequestId)
+    expect(nextTurn.message).toEqual({ type: "tool", messageId: expect.any(String), finished: true, content: [{ type: "tool_result", toolCallId: "cont-call-1", toolName: "pwsh", toolResult: "/work" }] })
+    expect(nextTurn.messages).toBeUndefined()
+    expect(JSON.stringify(nextTurn)).not.toContain("where am I")
+    expect(nextTurn.toolConfigs).toHaveLength(2)
+  })
+
+  test("parallel calls with results returned in reverse order continue once and send results in native call order", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "par-1", finished: true, content: [use("par-c1", "pwsh", '{"command":"echo one"}'), use("par-c2", "read", '{"file_path":"two.txt"}')] })],
+      [nativeFrame({ id: "par-2", finished: true, content: [text("PARALLEL-DONE")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "both" }] })
+    expect(first.status).toBe(200)
+    const result = await first.json()
+    expect(result.choices[0].message.tool_calls.map((c) => c.id)).toEqual(["par-c1", "par-c2"])
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "both" },
+      { role: "assistant", content: null, tool_calls: result.choices[0].message.tool_calls },
+      { role: "tool", tool_call_id: "par-c2", name: "read", content: "TWO-RESULT" },
+      { role: "tool", tool_call_id: "par-c1", name: "pwsh", content: "ONE-RESULT" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("PARALLEL-DONE")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.turnBodies[1].message.content).toEqual([
+      { type: "tool_result", toolCallId: "par-c1", toolName: "pwsh", toolResult: "ONE-RESULT" },
+      { type: "tool_result", toolCallId: "par-c2", toolName: "read", toolResult: "TWO-RESULT" },
+    ])
+  })
+
+  test("a continuation that itself returns another tool call re-arms the same conversation for a third request", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "multi-1", finished: true, content: [use("multi-c1", "pwsh", '{"command":"pwd"}')] })],
+      [nativeFrame({ id: "multi-2", finished: true, content: [use("multi-c2", "read", '{"file_path":"/now"}')] })],
+      [nativeFrame({ id: "multi-3", finished: true, content: [text("MULTI-STEP-OK")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "two steps" }] })
+    expect((await first.json()).choices[0].message.tool_calls[0].id).toBe("multi-c1")
+    const history = [
+      { role: "user", content: "two steps" },
+      { role: "assistant", content: null, tool_calls: [{ id: "multi-c1", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "multi-c1", name: "pwsh", content: "/now" },
+    ]
+    const second = await chat(loader, { tools: nativeTools, messages: history })
+    const secondBody = await second.json()
+    expect(secondBody.choices[0].finish_reason).toBe("tool_calls")
+    expect(secondBody.choices[0].message.tool_calls[0].id).toBe("multi-c2")
+    history.push({ role: "assistant", content: null, tool_calls: secondBody.choices[0].message.tool_calls })
+    history.push({ role: "tool", tool_call_id: "multi-c2", name: "read", content: "FILE-CONTENT" })
+    const third = await chat(loader, { tools: nativeTools, messages: history })
+    expect(third.status).toBe(200)
+    expect((await third.json()).choices[0].message.content).toBe("MULTI-STEP-OK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.events).toBe(1)
+    expect(fake.state.turns).toBe(3)
+    expect(fake.state.roundBodies).toHaveLength(1)
+    const continuationTurns = fake.state.turnBodies.slice(1)
+    expect(continuationTurns.map((t) => t.message.content[0].toolCallId)).toEqual(["multi-c1", "multi-c2"])
+    expect(continuationTurns.every((t) => t.conversationId === fake.state.turnBodies[0].conversationId)).toBe(true)
+    expect(new Set(fake.state.turnBodies.map((t) => t.turnRequestId)).size).toBe(3)
+  })
+
+  test("missing pending state after restart safely starts a fresh native round with full history", async () => {
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "orphan-final", finished: true, content: [text("FRESH-ROUND-OK")] })]]
+    const freshPlugin = await loaderFor()
+    const res = await chat(freshPlugin, { tools: nativeTools, messages: [
+      { role: "user", content: "old task" },
+      { role: "assistant", content: null, tool_calls: [{ id: "orphan-call", type: "function", function: { name: "read", arguments: '{"file_path":"old.txt"}' } }] },
+      { role: "tool", tool_call_id: "orphan-call", name: "read", content: "OLD-RESULT" },
+    ] })
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("FRESH-ROUND-OK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(1)
+    expect(fake.state.roundBodies[0].messages.map((m) => m.type)).toEqual(["user", "assistant", "tool", "user"])
+    const round = JSON.stringify(fake.state.roundBodies[0])
+    expect(round).toContain("orphan-call")
+    expect(round).toContain("OLD-RESULT")
+    expect(round).toContain("real results")
+  })
+
+  test("an HTTP refusal on continuation discards pending state; the client's retry safely starts a fresh round", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "retry-first", finished: true, content: [use("retry-c1", "pwsh", '{"command":"pwd"}')] })]]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "pwd" }] })
+    expect(first.status).toBe(200)
+    const history = [
+      { role: "user", content: "pwd" },
+      { role: "assistant", content: null, tool_calls: [{ id: "retry-c1", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "retry-c1", name: "pwsh", content: "/now" },
+    ]
+    fake.state.turnStatus = 429
+    const failed = await chat(loader, { tools: nativeTools, messages: history })
+    expect(failed.status).toBe(429)
+    expect(failed.headers.get("retry-after")).toBe("45")
+    expect(fake.state.rounds).toBe(1)
+    // Reset simulates the upstream refusing and the client retrying later;
+    // the revoked pending mapping must not be reused.
+    fake.state.reset()
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "retry-fresh", finished: true, content: [text("RETRY-FRESH-OK")] })]]
+    const retried = await chat(loader, { tools: nativeTools, messages: history })
+    expect(retried.status).toBe(200)
+    expect((await retried.json()).choices[0].message.content).toBe("RETRY-FRESH-OK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.roundBodies[0].messages.map((m) => m.type)).toEqual(["user", "assistant", "tool", "user"])
+  })
+
+  test("session store scopes by token/model/tools, consumes atomically and expires", () => {
+    let clock = 1000
+    const store = I.createNativeSessionStore({ ttlMs: 100, now: () => clock })
+    const conv = new NativeConversation({ idFactory: () => crypto.randomUUID() })
+    conv.beginRound({ messages: [{ role: "user", content: "go" }], tools: nativeTools, modelType: 77 })
+    conv.observeSnapshot({ id: "scope-msg", finished: true, content: [{ type: "text", text: "" }, use("scope-c1", "pwsh", '{"command":"pwd"}')] })
+    expect(conv.settleTurn({ doneObserved: true, eofObserved: true }).status).toBe("tool_calls")
+    const session = store.create(conv, "token-A")
+    store.settle({ session, state: conv }, { calls: conv.pendingCalls.map((c) => ({ id: c.id })) })
+    const history = [
+      { role: "user", content: "go" },
+      { role: "assistant", content: "", tool_calls: [{ id: "scope-c1", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "scope-c1", name: "pwsh", content: "/w" },
+    ]
+    const scope = { tokenHash: "token-A", modelType: 77, toolNames: ["pwsh", "read"] }
+    expect(store.claim(history, { ...scope, tokenHash: "token-B" })).toBeNull()
+    expect(store.claim(history, { ...scope, modelType: 120 })).toBeNull()
+    expect(store.claim(history, { ...scope, toolNames: ["pwsh", "other"] })).toBeNull()
+    expect(store.claim(history, scope).results).toEqual([{ toolCallId: "scope-c1", content: "/w" }])
+    expect(store.claim(history, scope)).toBeNull() // atomic consume: concurrent second request cannot reuse it
+    clock = 1200
+    expect(store.state()).toEqual({ sessions: 0, pendingIds: 0 })
   })
 })
