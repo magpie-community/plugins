@@ -1,7 +1,9 @@
+import { enterpriseModels, enterprisePage } from "./enterprise-page.mjs"
+import { enterpriseChat } from "./enterprise-http.mjs"
 import { neonPage } from "./neon-page.mjs"
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
-import { AUTO_BROWSER, autoOption, browserCandidates, browserName, browserSelectEntries, cdpConfig, profileRoot, renew, signIn, validateBrowserExecutable } from "./browser.mjs"
+import { AUTO_BROWSER, autoOption, browserCandidates, browserName, browserSelectEntries, cdpConfig, findBrowser, profileRoot, renew, signIn, validateBrowserExecutable } from "./browser.mjs"
 import { GeminiError, KNOWN, MODELS, Session, safeFetch } from "./gemini.mjs"
 import { checkCredits } from "./credits.mjs"
 import { completion, sse } from "./openai.mjs"
@@ -66,6 +68,7 @@ export function createPlugin({
   neonCdpURL = (process.env.GEMINI_WEB_NEON_CDP || "").trim(),
   cdpURL = (process.env.GEMINI_WEB_BROWSER_CDP || "").trim(),
   defaultBrowser, magpie, credits,
+  workspace = { page: enterprisePage, models: enterpriseModels, chat: enterpriseChat },
 } = {}) {
   const sessions = new Map(), tables = new Map(), unread = new Map(), listing = new Map()
   const remote = cdpConfig(cdpURL), timeout = loginTimeout(cdpURL)
@@ -133,14 +136,28 @@ export function createPlugin({
     return { key, s }
   }
 
+  const enterpriseFor = (auth, signal) => ({ account: auth.accountId, profile: auth.refresh, browser: auth.metadata?.browser || defaultBrowser || findBrowser(), signal })
+  const ENTERPRISE_FALLBACK = { "gemini-auto": MODELS["gemini-auto"] }
+
   const listFor = async (auth) => {
     const { key, s } = sessionFor(auth)
     if (!s.signedIn) return { table: VISITOR, read: true }
     if (!listing.has(key)) {
       listing.set(key, (async () => {
-        try { const read = await s.models({ signal: AbortSignal.timeout(20000) }); tables.set(key, read); unread.delete(key); return { table: read, read: true } }
+        let enterpriseAccount = false
+        try {
+          enterpriseAccount = await s.isEnterprise({ signal: AbortSignal.timeout(20000) })
+          // Workspace accounts carry their model list in the Enterprise page HTML (resolvedModels);
+          // the picker menu is the fallback. There is no otAQ7b list to read for them.
+          let read
+          if (enterpriseAccount) {
+            const t = await s.tokens({ signal: AbortSignal.timeout(20000) }).catch(() => null)
+            read = t?.models ?? await workspace.models(enterpriseFor(auth, AbortSignal.timeout(120_000)))
+          } else read = await s.models({ signal: AbortSignal.timeout(20000) })
+          tables.set(key, read); unread.delete(key); return { table: read, read: true }
+        }
         catch (e) { if (!tables.has(key)) unread.set(key, String(e?.message ?? e)) }
-        return { table: tables.get(key) ?? MODELS, read: tables.has(key) }
+        return { table: tables.get(key) ?? (enterpriseAccount ? ENTERPRISE_FALLBACK : MODELS), read: tables.has(key) }
       })().finally(() => listing.delete(key)))
     }
     return listing.get(key)
@@ -212,9 +229,19 @@ export function createPlugin({
           try { body = JSON.parse(request ? await request.text() : typeof init.body === "string" ? init.body : await new Response(init.body).text()) }
           catch { return json(400, "请求不是 JSON。", "invalid_request_error") }
           const auth = await getAuth(), { key, s } = sessionFor(auth), model = String(body.model ?? "gemini-auto").replace(/^gemini-web\//, "")
-          let table = s.signedIn ? (tables.get(key) ?? MODELS) : VISITOR
+          // Workspace accounts are sent to enterprise.gemini.google.com; its replies come from the TaskService BidiStream over direct HTTP.
+          let enterprise = false
+          if (s.signedIn) {
+            try { enterprise = await s.isEnterprise({ signal }) }
+            catch (err) {
+              if (err?.signIn) throw Object.assign(new Error(err.message), { signIn: "expired" })
+              if (err?.name === "AbortError" || err?.name === "TimeoutError" || err?.code === "gemini_blocked") throw err
+            }
+          }
+          if (enterprise && !tables.has(key)) await listFor(auth)
+          let table = s.signedIn ? (tables.get(key) ?? (enterprise ? ENTERPRISE_FALLBACK : MODELS)) : VISITOR
           if (!table[model] && s.signedIn && !tables.has(key)) table = (await listFor(auth)).table
-          const unknown = s.signedIn && !tables.has(key), m = table[model] ?? (unknown ? KNOWN[model] : undefined)
+          const unknown = s.signedIn && !tables.has(key) && !enterprise, m = table[model] ?? (unknown ? KNOWN[model] : undefined)
           if (!m) {
             const why = unknown && unread.has(key) ? `没能读到这个账号的模型列表：${unread.get(key)}。插件知道的模型有` : "这个账号的 Gemini 网页版模型有"
             return json(404, `没有模型 ${model}。${why}：${Object.keys(unknown ? KNOWN : table).join("、")}。`, "model_not_found")
@@ -223,7 +250,20 @@ export function createPlugin({
           const tools = toolsOn(body)
           const ask = model === "gemini-neon" && s.signedIn && neonCdpURL
             ? (text, o) => neonPage(text, auth.accountId, { ...o, endpoint: neonCdpURL })
-            : (text, o) => s.ask(text, { ...o, model: s.signedIn ? m : {} })
+            : enterprise
+              ? async (text, o) => {
+                s.rotateIfDue?.()
+                const call = () => workspace.chat(text, { cookies: s.cookies, project: s.tok?.project ?? "", serverToken: s.tok?.serverToken ?? "", model, signal: o.signal, onUpdate: o.onUpdate, fetchImpl })
+                try { return await call() }
+                catch (err) {
+                  if (!err?.signIn || o.signal?.aborted) throw err
+                  // Workspace cookies refresh like the consumer path: renew, re-read the page tokens, retry once.
+                  await s.renew?.(o.signal).catch(() => {})
+                  await s.tokens({ signal: o.signal, force: true }).catch(() => {})
+                  return await call()
+                }
+              }
+              : (text, o) => s.ask(text, { ...o, model: s.signedIn ? m : {} })
           try {
             if (body.stream) return await sse({ id, model, signal, newId, promptTokens, ask: (onUpdate, sig) => askOnce(ask, prompt, { tools, onUpdate, signal: sig }) })
             return Response.json(completion({ id, model, final: await askOnce(ask, prompt, { tools, signal }), promptTokens: promptTokens(), newId }))

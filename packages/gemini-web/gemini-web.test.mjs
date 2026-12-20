@@ -14,6 +14,16 @@ import { TOOL_LIMIT_CORRECTION, flatten } from "./prompt.mjs"
 import { claimsToolLimit } from "./tool-calls.mjs"
 import plugin from "./opencode.mjs"
 
+// Creating a file symlink on Windows needs Developer Mode or Administrator. Probe once: the three
+// realpath-dedupe tests are skipped where the OS refuses it, and still run everywhere else.
+const symlinkAllowed = (() => {
+  const dir = mkdtempSync(join(tmpdir(), "gemini-symlink-probe-"))
+  try { writeFileSync(join(dir, "a"), ""); symlinkSync(join(dir, "a"), join(dir, "b")); return true }
+  catch { return false }
+  finally { rmSync(dir, { recursive: true, force: true }) }
+})()
+const symlinkTest = symlinkAllowed ? test : (name, fn) => test.skip(name, fn)
+
 const executable = (dir, name) => {
   const file = join(dir, name)
   writeFileSync(file, "", { mode: 0o755 })
@@ -656,7 +666,7 @@ test("a prompt past what the app reads is refused before it is sent", async () =
 // ---- the sign-in ----
 
 test("pageTokens reads SNlM0e, cfb2h, FdrFJe and the account's email", () => {
-  expect(pageTokens(PAGE())).toEqual({ at: "AJvLN6Mtoken", bl: "boq_assistant-bard-web-server_20261117.06_p0", sid: "-4096", email: "someone@example.com" })
+  expect(pageTokens(PAGE())).toMatchObject({ at: "AJvLN6Mtoken", bl: "boq_assistant-bard-web-server_20261117.06_p0", sid: "-4096", email: "someone@example.com", project: "", models: null })
   expect(pageTokens("<html></html>").at).toBe("")
 })
 
@@ -1673,7 +1683,7 @@ test("the package's default export is the plugin", async () => {
   expect(cfg.provider["gemini-web"].api).toBe(I.BASE)
 })
 
-test("browser select deduplicates alternatives and suffixes same-name entries", async () => {
+symlinkTest("browser select deduplicates alternatives and suffixes same-name entries", async () => {
   const dirA = mkdtempSync(join(tmpdir(), "browser-a-"))
   const dirB = mkdtempSync(join(tmpdir(), "browser-b-"))
   try {
@@ -1695,7 +1705,7 @@ test("browser select deduplicates alternatives and suffixes same-name entries", 
   }
 })
 
-test("browser select resolves two names of one real binary to the first candidate", async () => {
+symlinkTest("browser select resolves two names of one real binary to the first candidate", async () => {
   const dir = mkdtempSync(join(tmpdir(), "browser-realpath-"))
   const other = mkdtempSync(join(tmpdir(), "browser-other-"))
   try {
@@ -1874,7 +1884,7 @@ test("the browser select asks only when the installed browsers are two or more, 
   }
 })
 
-test("two symlinks to one Brave binary count as one browser, so no prompt", () => {
+symlinkTest("two symlinks to one Brave binary count as one browser, so no prompt", () => {
   const d = mkdtempSync(join(tmpdir(), "brave-"))
   try {
     const brave = executable(d, "brave")

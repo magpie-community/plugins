@@ -2,6 +2,9 @@ import { request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
 
 export const APP = "https://gemini.google.com"
+// Workspace accounts are redirected here from gemini.google.com/app.
+export const ENTERPRISE = "https://enterprise.gemini.google.com"
+const onEnterprise = (url) => { try { return new URL(url).hostname === "enterprise.gemini.google.com" } catch { return false } }
 const GENERATE = APP + "/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
 const BATCH = APP + "/_/BardChatUi/data/batchexecute"
 const ROTATE = "https://accounts.google.com/RotateCookies"
@@ -254,9 +257,49 @@ export class Frames {
   }
 }
 
+// The Enterprise page carries its own model list (modelConfigInfo.resolvedModels) in the HTML;
+// read it there so listing models never needs a browser.
+function pageModelTable(html) {
+  try {
+    const at = html.indexOf("resolvedModels")
+    if (at < 0) return null
+    const norm = html.replace(/\\"/g, '"')
+    const start = norm.indexOf("[", norm.indexOf("resolvedModels"))
+    let depth = 0, str = false, esc = false, end = -1
+    for (let i = start; i < norm.length; i++) {
+      const c = norm[i]
+      if (str) { if (esc) esc = false; else if (c === "\\") esc = true; else if (c === '"') str = false }
+      else if (c === '"') str = true
+      else if (c === "[") depth++
+      else if (c === "]" && --depth === 0) { end = i; break }
+    }
+    if (end < 0) return null
+    const raw = norm.slice(start, end + 1)
+    let out = "", inStr = false, e = false
+    for (let i = 0; i < raw.length; i++) {
+      const c = raw[i]
+      if (inStr) { out += c; if (e) e = false; else if (c === "\\") e = true; else if (c === '"') inStr = false }
+      else if (c === '"') { inStr = true; out += c }
+      else if (c === "\\" && /[ntr]/.test(raw[i + 1] ?? "")) { out += " "; i++ }
+      else out += c
+    }
+    const list = JSON.parse(out)
+    const table = {}
+    for (const m of list) {
+      const id = m?.modelId
+      const slug = id ? String(id) : /^auto$/i.test(m?.displayName ?? "") ? "gemini-auto" : ""
+      if (!slug) continue
+      table[slug] = { name: id ? String(m.displayName ?? m.label ?? id).replace(/^Gemini\s+/i, "") : "Auto" }
+    }
+    return Object.keys(table).length ? table : null
+  } catch (e) { if (process.env.GEMINI_WEB_ENTERPRISE_DEBUG) console.error("[pageModelTable]", e.message); return null }
+}
+
 export const pageTokens = (html) => {
   const g = (k) => html.match(new RegExp(`"${k}":"([^"]*)"`))?.[1] ?? ""
-  return { at: g("SNlM0e"), bl: g("cfb2h"), sid: g("FdrFJe"), email: g("oPEP7c") }
+  const project = html.match(/projectNumber\\?"\s*:\s*\\?"(\d+)/)?.[1] ?? ""
+  const serverToken = html.match(/"iklPnb":"([^"]*)"/)?.[1] ?? ""
+  return { at: g("SNlM0e"), bl: g("cfb2h"), sid: g("FdrFJe"), email: g("oPEP7c"), project, models: pageModelTable(html), serverToken }
 }
 export const cookieHeader = (cookies) => Object.entries(cookies ?? {}).map(([k, v]) => `${k}=${v}`).join("; ")
 
@@ -288,7 +331,7 @@ export const waitFor = (p, signal) => {
 
 export class Session {
   constructor({ cookies = null, fetchImpl = safeFetch, renew = null, onCookies = null, now = Date.now, platform = process.platform } = {}) {
-    Object.assign(this, { cookies: cookies ? { ...cookies } : null, fetch: fetchImpl, renewProfile: renew, onCookies, now, ua: userAgent(platform), tok: null, tokAt: 0, reading: null, rotatedAt: now(), renewing: null, forgetting: new Set() })
+    Object.assign(this, { cookies: cookies ? { ...cookies } : null, fetch: fetchImpl, renewProfile: renew, onCookies, now, ua: userAgent(platform), tok: null, tokAt: 0, reading: null, rotatedAt: now(), renewing: null, forgetting: new Set(), ent: false })
   }
   get signedIn() { return !!this.cookies }
   headers(extra = {}) { return { "user-agent": this.ua, "accept-language": "en-US,en;q=0.9", accept: "*/*", ...(this.cookies ? { cookie: cookieHeader(this.cookies) } : {}), ...extra } }
@@ -323,10 +366,32 @@ export class Session {
     if (res.status >= 300 && res.status < 400) {
       const to = res.headers.get("location") ?? ""
       if (/\/sorry\//.test(to)) throw new GeminiError("Google 把这个网络出口当成了自动流量（/sorry）。换个网络或代理再试。", { code: "gemini_blocked", status: 503 })
+      if (onEnterprise(to)) return this.enterprisePage(signal)
       return { at: "", bl: "", sid: "", email: "", moved: to }
     }
     if (!res.ok) throw new GeminiError(`gemini.google.com/app 回复 HTTP ${res.status}`, { status: 502 })
     return pageTokens(await res.text())
+  }
+  // Gemini sends Workspace accounts to enterprise.gemini.google.com instead of the consumer app.
+  // That page carries the same SNlM0e/cfb2h/FdrFJe tokens; enterprise replies are read by enterprise-page.mjs.
+  async enterprisePage(signal) {
+    let url = ENTERPRISE + "/"
+    for (let hop = 0; hop < 5; hop++) {
+      const res = await this.fetch(url, { headers: this.headers({ accept: "text/html" }), redirect: "manual", signal })
+      this.took(res)
+      if (res.status >= 300 && res.status < 400) {
+        const next = new URL(res.headers.get("location") ?? "", url).href
+        if (/\/sorry\//.test(next)) throw new GeminiError("Google 把这个网络出口当成了自动流量（/sorry）。换个网络或代理再试。", { code: "gemini_blocked", status: 503 })
+        // an expired Workspace session lands on accounts.google.com: return moved so readTokens() runs renew()
+        if (!onEnterprise(next)) return { at: "", bl: "", sid: "", email: "", moved: next }
+        url = next
+        continue
+      }
+      if (!res.ok) throw new GeminiError(`enterprise.gemini.google.com 回复 HTTP ${res.status}`, { status: 502 })
+      this.ent = true
+      return pageTokens(await res.text())
+    }
+    throw new GeminiError("enterprise.gemini.google.com 重定向次数太多。", { code: "gemini_page_changed", status: 502 })
   }
   async tokens({ signal, force = false, refused = null } = {}) {
     if (force && this.reading) return waitFor(this.reading, signal)
@@ -349,6 +414,11 @@ export class Session {
       this.tok = t; this.tokAt = this.now()
       return t
     })().finally(() => (this.reading = null)))
+  }
+  // The consumer generate() kicks off periodic cookie rotation here; enterprise turns do not go
+  // through generate(), so the loader calls this before an Enterprise request too.
+  rotateIfDue() {
+    if (this.cookies && !this.renewing && this.now() - this.rotatedAt > ROTATE_AFTER) { this.rotatedAt = this.now(); this.rotate().catch(() => {}) }
   }
   async rotate(signal) {
     if (!this.cookies?.["__Secure-1PSID"]) return false
@@ -406,7 +476,7 @@ export class Session {
   async generate(prompt, { model, signal, onUpdate, onActivity }) {
     if (prompt.length > MAX_PROMPT)
       throw new GeminiError(`请求有 ${prompt.length} 个字符，超过 Gemini 网页版能可靠读完的 ${MAX_PROMPT}。请压缩上下文（如 /compact）后再试。`, { code: "context_length_exceeded", status: 413 })
-    if (this.cookies && !this.renewing && this.now() - this.rotatedAt > ROTATE_AFTER) { this.rotatedAt = this.now(); this.rotate().catch(() => {}) }
+    this.rotateIfDue()
     const mh = modelHeader(model)
     const { res, t } = await this.retryWithTokens(
       (tok) => this.rpc(GENERATE, tok, {}, JSON.stringify([null, JSON.stringify(innerRequest(prompt, model))]), { "x-goog-ext-525005358-jspb": JSON.stringify([uuid(), 1]), ...(mh ? { "x-goog-ext-525001261-jspb": mh } : {}) }, signal),
@@ -450,6 +520,10 @@ export class Session {
     this.forgetting.add(p); p.finally(() => this.forgetting.delete(p))
   }
   forgotten() { return Promise.all([...this.forgetting]) }
+  async isEnterprise({ signal } = {}) {
+    await this.tokens({ signal })
+    return this.ent
+  }
   async models({ signal } = {}) {
     const { res } = await this.retryWithTokens((tok) => this.rpc(BATCH, tok, { rpcids: "otAQ7b", "source-path": "/app" }, JSON.stringify([[["otAQ7b", "[]", null, "generic"]]]), {}, signal), { signal })
     if (!res.ok) throw new GeminiError(`otAQ7b 回复 HTTP ${res.status}`)

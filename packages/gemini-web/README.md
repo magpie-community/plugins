@@ -82,6 +82,47 @@ model is refused with why the list wasn't read. A visitor gets
 Google decides what is served: on a free account Auto was served as
 "4 Hydrogen" whichever model was asked for.
 
+## Workspace accounts (enterprise.gemini.google.com)
+
+A Google Workspace account is not served by `gemini.google.com/app`: after
+sign-in Google answers `/app` with a 302 to `enterprise.gemini.google.com`
+(the Gemini Enterprise app). The plugin follows that redirect when it reads
+the page's tokens, so sign-in is accepted for these accounts as well. That
+page HTML also carries the account's `projectNumber` and its model list
+(`modelConfigInfo.resolvedModels`): on a Teams account `gemini-auto` (Auto),
+`gemini-helium`, `gemini-4-neon`, `gemini-4-hydrogen-fast` and
+`gemini-4-carbon`. No `otAQ7b` list is fetched for these accounts.
+
+Enterprise replies are not the consumer `StreamGenerate` POST. The app uses
+`aiplatform.clients6.google.com` `TaskService/CreateTaskBidiStream`, a Google
+WebChannel v8 bidi stream. The plugin speaks it directly with the account's
+cookies, signed with SAPISIDHASH and carrying the same headers the page
+sends: a `count=0` handshake returns a WebChannel session, the `CreateTask`
+protobuf carries the flattened prompt, the chosen model, effort and timezone,
+and a long-poll `GET RID=rpc` streams task events whose base64 protobuf
+payloads hold the thought, narration and answer text until the task settles.
+The default agent id comes from the assistant's `listAvailableAgentViews`.
+No browser is opened for a reply. Consequences:
+
+- one request at a time per account (serialised per account lane), with a
+  short gap between turns (`GEMINI_WEB_ENTERPRISE_MIN_GAP_MS`, default 250);
+  same 600,000-character prompt cap;
+- a 429/5xx before any text is shown is retried at most twice with backoff
+  (`GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS`, default `1500,4000`); a 401/403
+  is a signed-out error (`signIn`) so the app can ask to sign in again;
+- after a successful turn the task is archived (`labels.archived = "true"`,
+  best-effort) so it does not pile up in the Enterprise history;
+- the cookies rotate through `RotateCookies` every 10 minutes (the same call
+  the consumer path makes inside `generate()`);
+- requests carry the page's `x-server-token` (read from the page HTML) and
+  the browser's client hints; CreateTask also sends the workspace environment
+  (skill sources, unauthorized tools) and the a2ui catalog list, read from an
+  older page-created task's `spec.scope` and cached for 6 hours;
+- frames the task sends as narration (role `model`, usage all zero) are not
+  the answer; only real answer text is returned;
+- the model list is normally read from the page HTML; the `enterpriseModels`
+  picker menu read stays only as a fallback.
+
 ## Why it is faster than going through a local backend
 
 There is no second process, no file upload and no retry sleep: one HTTPS
@@ -222,6 +263,19 @@ English, Traditional Chinese and Simplified Chinese. Changes to the page can bre
 
 **这不是 Google 的 Gemini API**，而是 Gemini 网页版（gemini.google.com），按网页自己的方式调用。只支持文本，客户端的工具以文本方式调用。非官方，Google 随时可能改动。
 
+### Google Workspace 账号（enterprise.gemini.google.com）
+
+Google Workspace 账号登录后，Google 会把 `gemini.google.com/app` 以 302 跳到 `enterprise.gemini.google.com`（Gemini Enterprise 应用），而不是消费版页面。插件在读取页面令牌时会跟随这个跳转，所以这类账号也能完成登录。同一个页面 HTML 里还带着该账号的 `projectNumber` 和模型列表（`modelConfigInfo.resolvedModels`）：Teams 账号上是 `gemini-auto`（Auto）、`gemini-helium`、`gemini-4-neon`、`gemini-4-hydrogen-fast`、`gemini-4-carbon`。这类账号不读消费版的 `otAQ7b`。
+
+Enterprise 的回答不走消费版的 `StreamGenerate` 表单 POST，而是 `aiplatform.clients6.google.com` 的 `TaskService/CreateTaskBidiStream`（Google WebChannel v8 双向流）。插件用该账号自己的 cookies，照页面的 headers 加 SAPISIDHASH 签名，直接说这套协议：`count=0` 握手拿到 WebChannel 会话，`CreateTask` protobuf 里放压平的提示词、所选模型、effort 和时区，`GET RID=rpc` 长轮询持续推回 task 事件，其 base64 protobuf 里是思考、说明和回答文本，直到 task 结束。默认 agent 的 id 从 assistant 的 `listAvailableAgentViews` 取得。回答不需要开浏览器。因此：
+
+- 每个账号同时只处理一个请求（按账号车道串行），两轮之间留最小间隔（`GEMINI_WEB_ENTERPRISE_MIN_GAP_MS`，默认 250）；提示词同样 60 万字符上限；
+- 还没有任何文本输出时遇到 429/5xx 最多重试两次并退避（`GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS`，默认 `1500,4000`）；401/403 是带 `signIn` 的未登录错误，应用可以引导重新登录；
+- 成功后把这次 task 归档（`labels.archived = "true"`，尽力而为），不留在 Enterprise 历史里堆着；
+- cookies 每 10 分钟经 `RotateCookies` 轮换一次（和消费版 `generate()` 里的调用一样）；
+- 请求带上页面 HTML 里的 `x-server-token` 和浏览器的 client hints；CreateTask 也会带上工作区环境（skill 源、unauthorizedTools）和 a2ui catalog 列表，来自一个较早的页面创建的 task 的 `spec.scope`（缓存 6 小时）；
+- 带 role `model` 但 usage 全为 0 的帧是说明（narration），不是答案；只返回真正的回答文本；
+- 模型列表正常从页面 HTML 读；`enterpriseModels` 读选择器菜单只留作回退。
 ### 可选的 4 Neon 浏览器生成
 
 设置 `GEMINI_WEB_NEON_CDP=http://127.0.0.1:9223` 可让已登录的 Neon 请求使用独立 Chromium 的默认配置目录。请使用专用的持久化目录，以同一账号登录，保持浏览器独立运行并仅监听回环地址。切勿使用日常浏览器。此选项与 `GEMINI_WEB_BROWSER_CDP` 相互独立。插件在新标签页中开启临时对话，核对回覆详情中的 4 Neon 后才一次性返回纯文本。适配简体中文、繁体中文和英文界面。Google 仍可能要求重新登录。
