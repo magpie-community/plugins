@@ -152,6 +152,12 @@ MCP server. The control port listens on loopback only, with a token per process.
   1.5.19 or later and asks you to update if the handshake reports an older version.
 - The private `nc` applies only to the agy processes the plugin starts, but for
   those it stands in for every `nc` agy runs.
+- agy 1.6 starts the tool server once per process, at its first session, and
+  waits up to 15s for it. When it doesn't answer in time agy logs `Failed to
+  preload the ide-tools MCP server` and that agy never gets the client's tools.
+  On that line (or after `AGY_BRIDGE_TOOL_LIST_WAIT_MS`, 20s by default) the
+  plugin opens the session again in a new agy, up to two more times, before it
+  fails with 502 `tools_not_loaded` and says why.
 - Every client tool is listed with `_meta: {"antigravity/alwaysLoad": true}`.
   Without it agy loads larger tools on demand, out of the model's function
   list, and the model cannot reach them (#989).

@@ -33,6 +33,11 @@ export const INDEX_FILE = process.env.AGY_BRIDGE_TEST_INDEX || path.join(REPO_DI
 // agy-acp.log in plugins#2297: the preload, then, 5s later, its failure
 export const SESSION_MCP_PRELOAD_LINE = "I1210 09:18:41.330000     712 session_handlers.go:681] Preloading 1 MCP servers of the session"
 export const SESSION_MCP_FAILED_LINE = "E1210 09:18:46.330000     712 session_handlers.go:685] Failed to preload the session's MCP servers: context deadline exceeded"
+// What agy 1.6.1 logs of the ide-tools MCP server at a process's first
+// session/new, and 15s later when the server hadn't answered (measured with
+// a server whose initialize answer was held back 60s; GoldenLoaf12h on X)
+export const IDE_TOOLS_PRELOAD_LINE = "I1219 19:10:40.940136      28 launcher.go:332] Preloading the ide-tools MCP server on port 45999"
+export const IDE_TOOLS_FAILED_LINE = "W1219 19:10:55.945668     270 launcher.go:337] Failed to preload the ide-tools MCP server: context deadline exceeded"
 export const USAGE_FILE = path.join(REPO_DIR, "usage.mjs")
 export const MODEL_IDS_FILE = path.join(REPO_DIR, "model-ids.mjs")
 export const PLATFORM_FILE = path.join(REPO_DIR, "platform.mjs")
@@ -247,7 +252,7 @@ class FakeAgy {
     // Whether this agy reaches the bridge's MCP server and lists the tools;
     // listTools(env) false stands in for an `nc` agy never runs (nc.cmd
     // under agy 1.5 on Windows, plugins#1239).
-    this.listsTools = () => typeof kit.listTools === "function" ? kit.listTools(this.env) : kit.listTools !== false
+    this.listsTools = () => !this.ideToolsGaveUp && (typeof kit.listTools === "function" ? kit.listTools(this.env) : kit.listTools !== false)
     // agy starts its --log-file afresh, and says there, seconds after a
     // session opens, that it is loading the session's MCP servers, and if
     // they missed its 5s, that they did (plugins#2297; kit.sessionMcp)
@@ -331,6 +336,29 @@ class FakeAgy {
     })
   }
 
+  // agy 1.6 starts the ide-tools MCP server once, at the process's first
+  // session/new: kit.ideTools({ spawn }) gives { failMs } (the 15s it gave
+  // up after, scaled; null: it listed them) or null (agy 1.5: no line).
+  // One that gave up lists no tool again.
+  preloadIdeTools() {
+    if (this.ideToolsStarted || !this.logFile || typeof this.kit.ideTools !== "function") return
+    this.ideToolsStarted = true
+    const plan = this.kit.ideTools({ spawn: this.spawnIndex })
+    if (!plan) return
+    const append = (line) => {
+      try { fs.appendFileSync(this.logFile, `${line}\n`); return true } catch { return false }
+    }
+    append(IDE_TOOLS_PRELOAD_LINE)
+    if (plan.failMs == null) return
+    this.ideToolsGaveUp = true
+    const timer = setTimeout(() => {
+      this.sessionMcpTimers.delete(timer)
+      if (!this.child.closed) append(IDE_TOOLS_FAILED_LINE)
+    }, plan.failMs)
+    timer.unref?.()
+    this.sessionMcpTimers.add(timer)
+  }
+
   onMessage(message) {
     const { id, method, params } = message
     this.kit.acpLog.push({ method, params, sessionId: this.sessionId, spawn: this.spawnIndex })
@@ -381,6 +409,7 @@ class FakeAgy {
         try { fs.appendFileSync(this.logFile, this.kit.sessionNewLog) } catch {}
       }
       this.sessionId = `fake-session-${++this.kit.sessionSerial}`
+      if (this.token) this.preloadIdeTools()
       // Only the bridge's own processes carry a control token; the catalog's
       // model probe runs agy without one, as real agy does without --ide-mcp-port.
       if (this.token && this.listsTools()) this.listAndWatch()
@@ -672,6 +701,7 @@ export async function createBridgeKit(options = {}) {
     appendable: options.appendable ?? false,
     listTools: options.listTools ?? true,
     watchTools: options.watchTools ?? true,
+    ideTools: options.ideTools ?? null,
     listings: [],
     agentVersion: options.agentVersion ?? "1.5.19",
     setModels: [],

@@ -150,6 +150,17 @@ const SESSION_MCP_FAILED = "Failed to preload the session's MCP servers"
 const SESSION_MCP_MS = positiveTimeout(process.env.AGY_BRIDGE_SESSION_MCP_MS, 6_000)
 const SESSION_MCP_POLL_MS = 50
 const SESSION_MCP_RETRIES = 2
+// agy 1.6 starts the ide-tools MCP server once, when a process's first
+// session/new boots its backend ("launcher.go:332] Preloading the ide-tools
+// MCP server on port N"), gives it 15s, and on a miss says
+// "launcher.go:337] Failed to preload the ide-tools MCP server: context
+// deadline exceeded" and closes it: measured with agy 1.6.1 and a server
+// whose initialize answer was held back 60s, it never started it again.
+// That agy lists no client tool after it, so a session waiting for them
+// stops at the line instead of the rest of TOOL_LIST_WAIT_MS, and opens
+// again in a new agy, as for SESSION_MCP_FAILED (GoldenLoaf12h on X).
+const IDE_TOOLS_PRELOAD = "Preloading the ide-tools MCP server"
+const IDE_TOOLS_FAILED = "Failed to preload the ide-tools MCP server"
 const STDERR_TAIL = 32 * 1024
 const CONTROL_LINE_LIMIT = 16 * 1024 * 1024
 const ACP_LINE_LIMIT = 64 * 1024 * 1024
@@ -2403,14 +2414,23 @@ class BusyError extends Error {
 // agy never listed the client's tools from the bridge's ide-tools MCP
 // server, so a turn would have the model see none of them, only agy's own
 // manage_task (plugins#1239). It names the cause where one is known.
-function toolsUnlistedError(count, diagnosis = "") {
+//
+// Unless nc.exe couldn't be built, which another agy can't mend, it is
+// tried again in a new agy (freshAgy): agy gave up on the server in its
+// own 15s (gaveUp, IDE_TOOLS_FAILED), or never listed within
+// TOOL_LIST_WAIT_MS, once, on a busy computer, and a new agy starts it
+// again (GoldenLoaf12h on X).
+function toolsUnlistedError(count, diagnosis = "", gaveUp = false) {
   const windows = process.platform === "win32" && shimDirOwned
   const why = windows
     ? `nc.exe, the program agy runs to reach them, could not be built (${ncBuildFailure || "unknown reason"}), and agy doesn't run the nc.cmd used instead`
-    : `the bridge's MCP server, which agy starts through this plugin's own \`nc\` shim (not a netcat installed on this computer), didn't answer within ${Math.round(TOOL_LIST_WAIT_MS / 1000)}s`
+    : gaveUp
+      ? `agy gave up on the bridge's MCP server, which it starts through this plugin's own \`nc\` shim (not a netcat installed on this computer), before it answered ("${IDE_TOOLS_FAILED}" in agy's log)`
+      : `the bridge's MCP server, which agy starts through this plugin's own \`nc\` shim (not a netcat installed on this computer), didn't answer within ${Math.round(TOOL_LIST_WAIT_MS / 1000)}s`
   const error = new Error(`agy bridge: agy never loaded the request's ${count} tool${count === 1 ? "" : "s"}: ${why}. The model would have seen none of them${diagnosis ? ` (${diagnosis})` : ""}`)
   error.statusCode = 502
   error.code = "tools_not_loaded"
+  error.freshAgy = !windows
   return error
 }
 
@@ -2449,6 +2469,7 @@ async function toolsUnlistedDiagnosis(proc) {
   const stderr = String(proc?.stderrTail || "").trim().replace(/\s+/g, " ").slice(-300)
   logSessionEvent(proc, "tools_not_loaded", {
     shim, runtime, server, control_listening: listening, moved, healed,
+    ...proc?.ideToolsFailed ? { ide_tools_failed: true } : {},
   }, "tools_not_loaded")
   return [
     `nc shim: ${shim}`,
@@ -4127,6 +4148,11 @@ class Proc {
     // has read its log
     this.sessionMcpKnown = false
     this.sessionMcpRead = 0
+    // whether agy said it gave up on the ide-tools MCP server
+    // (IDE_TOOLS_FAILED) with no new start of it since, and how far
+    // #readIdeTools has read its log
+    this.ideToolsFailed = false
+    this.ideToolsRead = 0
     this.listWaiters = []
     this.watchers = new Set()
     this.deniedPermissions = 0
@@ -4292,6 +4318,8 @@ class Proc {
     // agy starts its log afresh: what it says is this agy's own
     this.sessionMcpKnown = false
     this.sessionMcpRead = 0
+    this.ideToolsFailed = false
+    this.ideToolsRead = 0
 
     const args = [
       "acp",
@@ -4481,7 +4509,7 @@ class Proc {
     if (this.model) await this.#setModel(this.model, this.selection, this.resumed)
     this.phases.set_model_ms = Date.now() - configured
     if (this.tools.length) await this.#waitForToolList(this.toolsVersion)
-    if (!this.toolsListed()) throw toolsUnlistedError(this.tools.length, await toolsUnlistedDiagnosis(this).catch(() => ""))
+    if (!this.toolsListed()) throw toolsUnlistedError(this.tools.length, await toolsUnlistedDiagnosis(this).catch(() => ""), this.ideToolsFailed)
     // agy loads the session's MCP servers seconds after it opened the
     // session; a prompt sent to one that failed to goes without the
     // client's tools (plugins#2297)
@@ -4625,16 +4653,63 @@ class Proc {
     this.currentSelectionKey = selectionKey
   }
 
-  #waitForToolList(version) {
-    if (this.listedVersion >= version || this.dead) return Promise.resolve()
-    return new Promise((resolve) => {
+  // Until agy lists the catalog of that version, TOOL_LIST_WAIT_MS goes
+  // by, or agy says it gave up on the ide-tools MCP server
+  // (IDE_TOOLS_FAILED): it lists none after that.
+  async #waitForToolList(version) {
+    if (this.listedVersion >= version || this.dead) return
+    await this.#readIdeTools()
+    if (this.ideToolsFailed || this.listedVersion >= version) return
+    let watching = true
+    await new Promise((resolve) => {
       const waiter = { version, resolve, timer: null }
-      waiter.timer = setTimeout(() => {
+      const done = () => {
+        watching = false
+        clearTimeout(waiter.timer)
         this.listWaiters = this.listWaiters.filter((item) => item !== waiter)
         resolve()
-      }, TOOL_LIST_WAIT_MS)
+      }
+      waiter.resolve = done
+      waiter.timer = setTimeout(done, TOOL_LIST_WAIT_MS)
       this.listWaiters.push(waiter)
+      const watch = async () => {
+        while (watching && !this.dead) {
+          await new Promise((next) => setTimeout(next, SESSION_MCP_POLL_MS))
+          if (!watching) return
+          await this.#readIdeTools()
+          if (this.ideToolsFailed) return done()
+        }
+        if (watching) done()
+      }
+      watch().catch(() => {})
     })
+  }
+
+  // what agy's log says of the ide-tools MCP server since the last read: a
+  // new start of it clears a failure before it (IDE_TOOLS_PRELOAD); a line
+  // cut by the read is read whole next time
+  async #readIdeTools() {
+    if (!this.logPath) return
+    let handle
+    try {
+      handle = await fs.promises.open(this.logPath, "r")
+      const { size } = await handle.stat()
+      if (size < this.ideToolsRead) this.ideToolsRead = 0
+      if (size <= this.ideToolsRead) return
+      const buffer = Buffer.alloc(size - this.ideToolsRead)
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, this.ideToolsRead)
+      const bytes = buffer.subarray(0, bytesRead)
+      const end = bytes.lastIndexOf(0x0a) + 1
+      this.ideToolsRead += end
+      for (const line of bytes.subarray(0, end).toString("utf8").split("\n")) {
+        if (line.includes(IDE_TOOLS_FAILED)) this.ideToolsFailed = true
+        else if (line.includes(IDE_TOOLS_PRELOAD)) this.ideToolsFailed = false
+      }
+    } catch {
+      // unread, it says nothing
+    } finally {
+      await handle?.close().catch(() => {})
+    }
   }
 
   // The client's name of a tool agy names: its own, or the one agyToolName
@@ -7576,7 +7651,8 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
         existing.model === opts.model && existing.instructions === opts.instructions &&
         existing.toolsSignature === JSON.stringify(opts.tools ?? []) &&
         opts.replayLaunch && existing.launchKey === opts.replayLaunch) {
-        return await replaceSession(existing, key, opts, "history_replay")
+        const replaced = await replaceSession(existing, key, opts, "history_replay")
+        if (replaced) return replaced
       }
       // An idle session that went on past rows the client never kept (a
       // side question answered after a step's results, then left out of
@@ -7591,7 +7667,8 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
       ? statelessDonor(existing, launch, opts.userId || "", opts.sessionScope || "", opts.workDir)
       : why === "fresh_after_first" && sameOpeningDonor(existing, launch, opts))) {
       // the same stateless request again: its agy answers it in a new session
-      return await replaceSession(existing, key, opts, why, siblings)
+      const replaced = await replaceSession(existing, key, opts, why, siblings)
+      if (replaced) return replaced
     }
     existing.retiring = true
     dropFromPool(existing)
@@ -7599,7 +7676,10 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
   }
   if (!forceNew && isFreshConversation && launch && statelessRequest(opts)) {
     const donor = findStatelessDonor(opts, launch)
-    if (donor && lockedKeys.has(donor.convKey) && key === convKey) return await replaceSession(donor, key, opts, "stateless_reuse")
+    if (donor && lockedKeys.has(donor.convKey) && key === convKey) {
+      const replaced = await replaceSession(donor, key, opts, "stateless_reuse")
+      if (replaced) return replaced
+    }
   }
   // a new conversation takes the agy of one gone quiet, before a spare: its
   // backend is up, so the session opens in milliseconds
@@ -7636,7 +7716,8 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
   let proc = spare ?? new Proc(agyPath, key, { ...opts, resume })
   // an agy that couldn't load the session's MCP servers (the client's
   // tools) is stopped, and the session opens again in a new one: stopped
-  // first, so a resumed session is never held by two (plugins#2297)
+  // first, so a resumed session is never held by two (plugins#2297). So
+  // is one that never listed them (toolsUnlistedError's freshAgy).
   let sessionMcpRetries = 0
   for (;;) {
     try {
@@ -7645,7 +7726,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
       break
     } catch (error) {
       await proc.stop().catch(() => {})
-      if (error?.code !== "session_mcp_missing" || sessionMcpRetries >= SESSION_MCP_RETRIES) throw error
+      if (!toolsRetryable(error) || sessionMcpRetries >= SESSION_MCP_RETRIES) throw error
       sessionMcpRetries++
       proc = new Proc(agyPath, key, { ...opts, resume })
     }
@@ -7675,12 +7756,20 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
   return { proc, history: proc.resumedStep || proc.resumedRebase ? resume.expectedMessages : opts.history }
 }
 
+// Whether a session's open failed for the client's tools in a way a new
+// agy may not: its session's MCP servers not loaded (plugins#2297), or
+// the tools never listed (toolsUnlistedError's freshAgy).
+function toolsRetryable(error) {
+  return error?.code === "session_mcp_missing" || (error?.code === "tools_not_loaded" && error.freshAgy === true)
+}
+
 // Open this request's session in an idle agy that answered one
 // (findStatelessDonor), or in the agy whose history the client rewrote,
 // instead of starting another: agy's first session/new boots its backend and
 // takes seconds, a later one milliseconds. The donor's conversation keeps no
 // live session: a follow-up to it replays its history, as after any lost
-// session.
+// session. Null when the donor's agy couldn't take the client's tools
+// (toolsRetryable): it is stopped, and the session opens in a new one.
 async function replaceSession(donor, key, opts, why, siblings = null) {
   const previousKey = donor.convKey
   dropFromPool(donor)
@@ -7691,6 +7780,7 @@ async function replaceSession(donor, key, opts, why, siblings = null) {
   } catch (error) {
     donor.retiring = true
     await donor.stop().catch(() => {})
+    if (toolsRetryable(error)) return null
     throw error
   }
   pool.set(key, donor)
