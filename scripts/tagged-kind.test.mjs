@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { entryOf, kindOf } from "./tagged-kind.mjs"
+import { dirOf, entryOf, kindOf } from "./tagged-kind.mjs"
 
 // The manifests #1200 lists from dist/tagged.json, cut to what decides.
 test("an agent plugin that keeps a module of its own is an agent (#1200)", () => {
@@ -46,4 +46,21 @@ test("a privacy model without a module is kind privacy and needs no JS entry", (
   expect(entryOf(priv, "privacy", true)).toBe("")
   expect(entryOf(priv, "privacy", false)).toBe("")
   expect(kindOf({ main: "index.mjs", magpie: priv.magpie })).toBe("")
+})
+
+// as magpie's pluginDir reads it (internal/plugin/github_dir_test.go TestPluginDir)
+test("magpie-plugin.json names a folder inside the repository (#2727)", () => {
+  const good = {
+    "extensions/magpie": "extensions/magpie",
+    "extensions/magpie/": "extensions/magpie",
+    "extensions/magpie/package.json": "extensions/magpie",
+    " ./a/./b ": "a/b",
+    "a/../b": "b",
+    "@scope/pkg+x_y-z.1": "@scope/pkg+x_y-z.1",
+    ".": "",
+    "package.json": "",
+  }
+  for (const [path, want] of Object.entries(good)) expect(dirOf({ path })).toBe(want)
+  for (const path of ["", "/etc", "..", "../x", "a/../../x", "a b", "a\\b", "a?b", "a#b", "a%2fb", "a".repeat(201), 1, null]) expect(dirOf({ path })).toBeNull()
+  for (const said of [{}, [], null, "x", 1]) expect(dirOf(said)).toBeNull()
 })

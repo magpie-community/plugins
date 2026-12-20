@@ -68,7 +68,8 @@ export function manyTagged(starred, zero) {
 // with TAGGED_FAKE set, fetch is the fake's: the search over manyTagged's
 // topic, a middleware package.json (and its file) for each of plugins, a
 // search named in down refused with a 422, and no READMEs. names supplies
-// magpie.name by repository, npm the latest manifest by package name.
+// magpie.name by repository, npm the latest manifest by package name, files
+// a repository's other files by path ({"owner/repo": {"path": "body"}}).
 if (process.env.TAGGED_FAKE) {
   const c = JSON.parse(process.env.TAGGED_FAKE)
   const plugins = new Set(c.plugins ?? [])
@@ -79,6 +80,8 @@ if (process.env.TAGGED_FAKE) {
     if (u.host === "raw.githubusercontent.com") {
       const [, owner, repo, , ...file] = u.pathname.split("/")
       const full = `${owner}/${repo}`
+      const own = c.files?.[full]?.[file.join("/")]
+      if (own !== undefined) return new Response(own)
       if (plugins.has(full) && file.join("/") === "package.json") {
         return Response.json({ name: `${owner}-${repo}`, version: "1.0.0", magpie: { middleware: "mw.js", name: c.names?.[full] } })
       }

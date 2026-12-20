@@ -1,3 +1,5 @@
+import { posix } from "node:path"
+
 // What a tagged repository is, and the file it loads, as magpie reads them
 // (internal/plugin/github.go readTagged). Kept apart from tagged.mjs, which
 // reaches GitHub when loaded, so they can be tested.
@@ -62,4 +64,29 @@ export function entryOf(pj, kind, git) {
     if (kind === "privacy") return ""
   }
   return git ? pkgEntry(pj.exports, pj.main) : pkgEntry(null, "")
+}
+
+// PLUGIN_FILE, at a repository's root, names the folder its plugin is in,
+// for a repository that keeps the plugin beside other packages:
+// {"path": "extensions/magpie"}. The package.json there is the plugin's,
+// read in place of the root's. Bun can't install a folder of a repository,
+// so such a plugin is listed only when npm has it from that repository
+// (#2727). Matches PluginFile and pluginDir in magpie's
+// internal/plugin/github.go.
+export const PLUGIN_FILE = "magpie-plugin.json"
+const dirPath = /^[A-Za-z0-9._@+-]+(\/[A-Za-z0-9._@+-]+)*$/
+
+// dirOf is the folder a PLUGIN_FILE's contents name, "" for the root, or
+// null when they name none: a relative path inside the repository, the
+// folder or its package.json, of letters, digits and . _ @ + - only.
+export function dirOf(said) {
+  if (!said || typeof said !== "object" || Array.isArray(said) || typeof said.path !== "string") return null
+  let p = said.path.trim()
+  if (p === "package.json") p = "."
+  if (p.endsWith("/package.json")) p = p.slice(0, -"/package.json".length)
+  if (!p || p.length > 200 || p.startsWith("/")) return null
+  const c = posix.normalize(p).replace(/\/+$/, "") || "."
+  if (c === ".") return ""
+  if (c === ".." || c.startsWith("../") || !dirPath.test(c)) return null
+  return c
 }

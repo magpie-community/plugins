@@ -194,3 +194,44 @@ test("tagged.mjs keeps the last file's plugins a slice that didn't answer may ho
   expect(repos).toEqual(["star0/p", "star200/p", "gone/p", "liuarui/magpie-privacy-cn", "zero700/p"])
   expect(err).toContain("answered in part")
 })
+
+// A repository that keeps its plugin in a folder names it in
+// magpie-plugin.json, and the package.json there is the plugin's (#2727).
+test("tagged.mjs reads a plugin from the folder magpie-plugin.json names, from npm only", () => {
+  const pj = (name) => JSON.stringify({ name, version: "0.3.0", main: "index.js" })
+  const files = {
+    // the root's package.json is another package's, and stays unread
+    "star0/p": { "magpie-plugin.json": `{"path":"extensions/magpie"}`, "package.json": pj("dsh-deja"), "extensions/magpie/package.json": pj("magpie-deja"), "extensions/magpie/README.md": "# deja for magpie", "README.md": "# deja" },
+    "star1/p": { "magpie-plugin.json": `{"path":"./examples/memory/package.json"}`, "examples/memory/package.json": pj("viking-memory") },
+    // not on npm: Bun can't install a folder of a repository
+    "star2/p": { "magpie-plugin.json": `{"path":"magpie"}`, "magpie/package.json": pj("star2-only-here"), "magpie/index.js": "export default {}" },
+    // a file that names no folder inside the repository is no plugin
+    "star3/p": { "magpie-plugin.json": `{"path":"../x"}` },
+    "star4/p": { "magpie-plugin.json": `{"path":` },
+    // "." is the root, as with no file at all
+    "star5/p": { "magpie-plugin.json": `{"path":"."}` },
+  }
+  const npm = {
+    "magpie-deja": { version: "0.3.1", main: "index.js", repository: { type: "git", url: "git+https://github.com/star0/p.git", directory: "extensions/magpie" } },
+    "viking-memory": { version: "1.0.2", main: "index.js", repository: "github:star1/p" },
+  }
+  const dir = mkdtempSync(join(tmpdir(), "tagged-"))
+  try {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const fake = { starred: 6, zero: 1, plugins: ["star3/p", "star4/p", "star5/p"], files, npm }
+    const r = Bun.spawnSync([process.execPath, "--preload", join(here, "tagged-fake.mjs"), join(here, "tagged.mjs"), dir], {
+      env: { ...process.env, TAGGED_FAKE: JSON.stringify(fake), GITHUB_TOKEN: "" },
+    })
+    if (r.exitCode !== 0) throw new Error(`tagged.mjs: ${r.exitCode}: ${r.stderr}`)
+    const entries = JSON.parse(readFileSync(join(dir, "tagged.json"), "utf8")).plugins
+    expect(entries.map((t) => [t.repo, t.spec, t.package, t.version, t.dir, t.url])).toEqual([
+      ["star0/p", "magpie-deja", "magpie-deja", "0.3.1", "extensions/magpie", "https://github.com/star0/p/tree/main/extensions/magpie"],
+      ["star1/p", "viking-memory", "viking-memory", "1.0.2", "examples/memory", "https://github.com/star1/p/tree/main/examples/memory"],
+      ["star5/p", "github:star5/p", "star5-p", "1.0.0", undefined, "https://github.com/star5/p"],
+    ])
+    // the folder's README, not the repository's
+    expect(readFileSync(join(dir, "readmes", "magpie-deja.md"), "utf8")).toBe("# deja for magpie")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
