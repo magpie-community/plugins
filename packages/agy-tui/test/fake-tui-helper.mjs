@@ -132,9 +132,19 @@ let logFile = null
 // agy cleared its eligibility block (FAKE_TUI_INELIGIBLE_CLEARS_MS)
 let cleared = false
 const rl = readline.createInterface({ input: process.stdin })
+// held stopped ({"pause": true}), as magpie's tui-helper holds agy: the
+// next line of any other kind lets it run first. FAKE_TUI_RECORD.paused
+// says each change, "pause" or "run"
+let paused = false
+const pausedSays = (what) => { if (process.env.FAKE_TUI_RECORD) fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.paused`, what + "\n") }
 rl.on("line", (line) => {
   let m
   try { m = JSON.parse(line) } catch { return }
+  if (m.pause) {
+    if (!paused) { paused = true; pausedSays("pause"); out({ paused: true }) }
+    return
+  }
+  if (paused) { paused = false; pausedSays("run"); out({ paused: false }) }
   if (m.tools) {
     if (process.env.FAKE_TUI_NO_TOOLS) {
       out({ error: 'the first line is {"start": {"path": …}}' })

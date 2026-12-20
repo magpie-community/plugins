@@ -206,6 +206,22 @@ const USAGE_TRIES = 15
 // is a count such a relay keeps as it is; magpie books one cached token.
 const handoffUsage = () => ({ prompt_tokens: 1, completion_tokens: 0, total_tokens: 1, prompt_tokens_details: { cached_tokens: 1 } })
 
+// How long a parked turn's agy runs before it is held stopped. agy waiting
+// on a call's result still redraws its spinner, ~2% of a core, and
+// magpie's tui-helper ~0.6% reading it: 12 parked turns spent about 30%
+// of a core waiting. Held stopped (tui-helper's pause, SIGSTOP; nothing on
+// Windows or with a tui-helper before it), neither spends anything; the
+// next line the turn sends (the result, a steer, its stop) lets agy run
+// again first. A few seconds first, so a call answered at once costs no
+// signals. AGY_TUI_PAUSE_AFTER_MS sets it, 0 never holds it; anything else
+// but a number is the default.
+const PAUSE_AFTER_MS = 5_000
+export function pauseAfter() {
+  const v = process.env.AGY_TUI_PAUSE_AFTER_MS
+  const n = Number(v)
+  return v !== undefined && v !== "" && Number.isFinite(n) && n >= 0 ? n : PAUSE_AFTER_MS
+}
+
 // how long a turn waits for the request with a call's result
 export function parkTimeout() {
   const n = Number(process.env.AGY_TUI_PARK_TIMEOUT_MS)
@@ -3139,7 +3155,12 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   child.stdin.on("error", () => {})
   const closed = new Promise((resolve) => child.on("close", () => { ended ??= { code: -1, error: errorLine || lastLine(stderr) || "the terminal ended" }; poke(); resolve() }))
   child.on("error", (e) => { errorLine = e.message })
-  const send = (v) => { try { child.stdin.write(JSON.stringify(v) + "\n") } catch {} }
+  // whether agy is held stopped (pause): any other line lets it run again
+  let held = false
+  const send = (v) => {
+    held = !!v.pause
+    try { child.stdin.write(JSON.stringify(v) + "\n") } catch {}
+  }
   let cleaning
   const cleanup = () => cleaning ??= (async () => {
     send({ stop: true })
@@ -3680,6 +3701,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       // closes this agy and replays as before.
       steer: async (text, media, ids) => {
         if (ended || cleaning || ready() || !ids.every((id) => pending.has(id))) return false
+        // a held agy draws nothing: it runs again before its screen is waited on
+        if (held) send({ write: "" })
         // Right after a previous steered step, agy's screen can briefly keep
         // the old "Sending to agent..." frame (without BUSY) before redrawing.
         if (!screen.includes(BUSY) || queuedCount(screen) > 0) {
@@ -3726,6 +3749,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       watch,
       conversation: () => found?.id,
       close: () => cleanup(),
+      // holds agy stopped while the turn waits for a call's result
+      // (park): any line sent after lets it run again
+      pause: () => { if (!cleaning) send({ pause: true }) },
     }
 
     ;(async () => {
@@ -3963,7 +3989,12 @@ export function park(calls, turn) {
     turn.close()
   }, parkWait(calls))
   timer.unref?.()
-  parked.set(key, { turn, timer, ids, calls })
+  const after = pauseAfter()
+  const hold = after > 0 && turn.pause ? setTimeout(() => {
+    if (parked.get(key)?.turn === turn) turn.pause()
+  }, after) : null
+  hold?.unref?.()
+  parked.set(key, { turn, timer, hold, ids, calls })
   turn.parkedKey = key
 }
 
@@ -4252,6 +4283,7 @@ export function takeParked(key) {
   if (!p) return null
   parked.delete(key)
   clearTimeout(p.timer)
+  clearTimeout(p.hold)
   delete p.turn.parkedKey
   return p
 }

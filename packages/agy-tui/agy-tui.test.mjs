@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, unlistedModel, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, modelSwapOf, modelUnserved, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, unlistedModel, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, modelSwapOf, modelUnserved, noToolsHelper, oldMagpie, maxParked, park, parkTimeout, pauseAfter, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { RETRIED, callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -39,6 +39,32 @@ test("a model step's deadline defaults to 15 minutes, and a tool's wait to an ho
   })
   for (const v of ["", "0", "-1", "1.5", "x"]) withEnv({ AGY_TUI_MAX_PARKED: v }, () => expect(maxParked()).toBe(32))
   withEnv({ AGY_TUI_MAX_PARKED: "4" }, () => expect(maxParked()).toBe(4))
+})
+
+// agy waiting on a call's result redraws its spinner (~2% of a core, and
+// ~0.6% for tui-helper reading it) for as long as the result takes: a
+// parked turn holds it stopped once it has waited AGY_TUI_PAUSE_AFTER_MS,
+// and a turn answered or closed before then is never held
+test("a parked turn holds its agy stopped after AGY_TUI_PAUSE_AFTER_MS, unless it was taken before", async () => {
+  for (const v of ["", "-1", "x"]) withEnv({ AGY_TUI_PAUSE_AFTER_MS: v }, () => expect(pauseAfter()).toBe(5000))
+  withEnv({ AGY_TUI_PAUSE_AFTER_MS: "0" }, () => expect(pauseAfter()).toBe(0))
+  const paused = []
+  const makeTurn = (name) => ({ home: "/tmp/h", scope: "hold", close() {}, pause() { paused.push(name) } })
+  const waiting = makeTurn("waiting")
+  const answered = makeTurn("answered")
+  const never = makeTurn("never")
+  try {
+    withEnv({ AGY_TUI_PAUSE_AFTER_MS: "30", AGY_TUI_PARK_TIMEOUT_MS: "60000" }, () => {
+      park([{ id: "h1" }], waiting)
+      park([{ id: "h2" }], answered)
+    })
+    withEnv({ AGY_TUI_PAUSE_AFTER_MS: "0", AGY_TUI_PARK_TIMEOUT_MS: "60000" }, () => park([{ id: "h3" }], never))
+    takeParked(answered.parkedKey)
+    await new Promise((r) => setTimeout(r, 150))
+    expect(paused).toEqual(["waiting"])
+  } finally {
+    for (const t of [waiting, answered, never]) if (t.parkedKey) takeParked(t.parkedKey)
+  }
 })
 
 // plugins#2281 (ghostg00's test): a turn parks only once its step is
@@ -4992,6 +5018,31 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       const steer = fs.readFileSync(`${record}.steer`, "utf8").trim().split("\n").map((l) => JSON.parse(l))
       expect(steer).toEqual([{ prompt: "[From the result of read (tool call call_fake1):] [Image 1]", media: [{ name: "image-1.png", base64: PNG.toString("base64") }], pid: starts[0].pid }])
       expect(fs.existsSync(`${record}.queued`)).toBe(false)
+    })
+  }, 30_000)
+
+  // a parked turn's agy is held stopped (pause) once it waited
+  // AGY_TUI_PAUSE_AFTER_MS, and runs again before the turn sends it the
+  // result or a message that joins its turn (steer), which waits on what
+  // it draws
+  test("a turn parked past AGY_TUI_PAUSE_AFTER_MS holds its agy stopped, and lets it run before its result and steer", async () => {
+    await withCall(async () => {
+      set("AGY_TUI_PAUSE_AFTER_MS", "50")
+      fs.rmSync(`${record}.paused`, { force: true })
+      fs.rmSync(`${record}.steer`, { force: true })
+      const first = (await (await call({ messages: asked })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      const deadline = Date.now() + 10_000
+      while (!fs.existsSync(`${record}.paused`) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20))
+      expect(fs.readFileSync(`${record}.paused`, "utf8")).toBe("pause\n")
+      delete process.env.FAKE_TUI_CALL
+      const res = await call({ messages: [...asked, first.message, ...images[0][1]] })
+      expect(res.status).toBe(200)
+      const answer = (await res.json()).choices[0]
+      expect(answer.message.content).toBe("the fake's answer after the tool")
+      expect(fs.readFileSync(`${record}.paused`, "utf8")).toBe("pause\nrun\n")
+      expect(fs.readFileSync(`${record}.steer`, "utf8")).toContain("[Image 1]")
+      set("AGY_TUI_PAUSE_AFTER_MS", "0")
     })
   }, 30_000)
 
