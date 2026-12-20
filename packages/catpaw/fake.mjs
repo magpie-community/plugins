@@ -44,6 +44,7 @@ export function fakeCatPaw() {
     summaryResponses: [],
     summaryBodies: [],
     summaryCalls: 0,
+    summaryDelayMs: 0,
     balanceCalls: 0,
     balancePlan: null, // extra userPlan fields a test sets (nextRefreshTime)
     // POST /api/agent/maas/model-types, the list the desktop client asks for
@@ -78,6 +79,7 @@ export function fakeCatPaw() {
       state.summaryResponses = []
       state.summaryBodies = []
       state.summaryCalls = 0
+      state.summaryDelayMs = 0
       state.balanceCalls = 0
       state.balancePlan = null
       state.modelTypes = defaultModelTypes()
@@ -183,6 +185,7 @@ export function fakeCatPaw() {
                 { message: { type: "user", messageId: "summary-msg-1", finished: true, content: [{ type: "text", text: "Compacted conversation summary" }] }, retainedMessageIds: ["retained-msg-1"] },
                 { contextInfo: { contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 4000 } },
               ]
+          if (state.summaryDelayMs) await new Promise((resolve) => setTimeout(resolve, state.summaryDelayMs))
           return new Response(summaryFrames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
         }
         if (state.turnStatus) return new Response("", { status: state.turnStatus })

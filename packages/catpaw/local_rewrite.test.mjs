@@ -757,6 +757,32 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.roundBodies[1].messages.at(-1).content[0].text).toBe("must survive")
   })
 
+  test("client cancellation during summary_stream does not launch a fallback round for an already-gone request", async () => {
+    const loader = await loaderFor()
+    const nearLimit = { contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 180000 }
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "abort-base", finished: true, content: [text("ABORT-BASE")] }, { contextInfo: nearLimit })]]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "abort base" }] })
+    expect((await first.json()).choices[0].message.content).toBe("ABORT-BASE")
+    fake.state.summaryDelayMs = 250
+    const controller = new AbortController()
+    const pending = loader.fetch("https://ai.catpaw.meituan.com/v1/chat/completions", {
+      method: "POST", signal: controller.signal,
+      body: JSON.stringify({ model: "longcat-2.0", stream: false, tools: nativeTools, messages: [
+        { role: "user", content: "abort base" }, { role: "assistant", content: "ABORT-BASE" }, { role: "user", content: "will cancel during summary" },
+      ] }),
+    })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    controller.abort()
+    const cancelled = await pending
+    expect(cancelled.status).not.toBe(200)
+    // Let the fake delayed handler finish writing before the next test resets it.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(fake.state.summaryCalls).toBe(1)
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.roundBodies).toHaveLength(1)
+    expect(fake.state.events).toBe(1)
+  })
+
   test("pending tools and then a completed answer survive plugin/worker recreation through the atomic state file", async () => {
     const dir = path.join(tmp, "persisted-native-plugin")
     const file = path.join(dir, ".catpaw-native-sessions.json")

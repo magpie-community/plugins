@@ -90,7 +90,8 @@ magpie plugin options catpaw '{"nativeTools":true}'
     `retainedMessageIds`（真实“等待工具结果”时数组可含 null 空洞，按官方 schema 过滤，只保留
     非空字符串）、最终 `contextInfo`，必须干净 `[DONE]`。成功后更新会话预算并继续原来的
     工具/新用户 `/turn`，不丢失请求；摘要失败/格式不完整则安全改走全新 native round，由既有按
-    任务组字节预算裁剪旧历史。阈值决策只使用服务端真实 usage，不用自估 tokenizer 伪造。
+    任务组字节预算裁剪旧历史。若调用方 signal 已取消（摘要途中客户端断开），不把取消当摘要失败，
+    不额外启动回落 round。阈值决策只使用服务端真实 usage，不用自估 tokenizer 伪造。
 - **原生视觉**：`nativeTools:true` 同时启用官方 `image_url → imageUrl{url,detail}` 结构化图片
   （默认可用，`nativeImages:false` 可单独关闭）。支持内联 PNG/JPEG/WebP data URL 与合规 HTTPS；
   图片只在 user 消息，URL ≤8 MiB，校验字符集/detail/角色。模型仅对官方列表 `supportImage:true`

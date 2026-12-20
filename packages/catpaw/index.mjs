@@ -2260,7 +2260,10 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
           const packed = await transport.summaryStream(claimed.state, timeout)
           claimed.session.contextInfo = packed.contextInfo || null
           claimed.session.compacted = true
-        } catch {
+        } catch (e) {
+          // A caller cancellation is not an upstream summary refusal. Do not
+          // start extra work (a fresh round) for a request that is already gone.
+          if (timeout.aborted) throw e
           // Official auto-compact falls through to the next turn when summary
           // fails. Here an untrusted/failed summary instead renews a fresh
           // byte-budgeted round; the user request itself is never lost.
@@ -2288,7 +2291,8 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
           const packed = await transport.summaryStream(next.state, timeout)
           next.session.contextInfo = packed.contextInfo || null
           next.session.compacted = true
-        } catch {
+        } catch (e) {
+          if (timeout.aborted) throw e
           ready = false
           store.discard({ session: next.session })
         }
