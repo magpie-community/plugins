@@ -141,6 +141,23 @@
         location.assign(new URL("cards/" + (location.search || ""), location.href).href);
       });
     }
+    // External links (<a target="_blank">) are blocked inside Magpie's
+    // sandbox="allow-scripts" iframe (chen 2026-12-21-B17). Forward plain
+    // left-clicks on http(s) links to Magpie's url.open bridge when framed;
+    // standalone tabs keep native navigation.
+    let openSeq = 0;
+    document.addEventListener("click", (ev) => {
+      if (window.parent === window) return;
+      if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+      const a = ev.target && ev.target.closest && ev.target.closest("a[href]");
+      if (!a || String(a.target || "").toLowerCase() !== "_blank") return;
+      const raw = (a.getAttribute("href") || "").trim();
+      if (!/^https?:\/\//i.test(raw)) return;
+      ev.preventDefault();
+      try {
+        window.parent.postMessage({ magpie: 1, id: "open-" + (++openSeq), method: "url.open", params: { url: a.href } }, "*");
+      } catch { /* standalone */ }
+    });
     const btn = document.getElementById("refreshBtn");
     const lbl = document.getElementById("refreshLabel");
     if (btn) {

@@ -21,8 +21,9 @@ const deck = [];
 for (let i = 0; i < N; i++) {
   const id = `dev_${String(i).padStart(4, "0")}`;
   const name = i === 0 ? "Alice" : i === 320 ? "ZedTarget" : `Contributor ${i}`;
+  const gh = i === 320 ? "zedtarget" : "";
   rows.push([
-    id, name, "", "", "", 1, 3 + (i % 4), 0, id,
+    id, name, gh, "", "", 1, 3 + (i % 4), 0, id,
     [["0.1." + (1000 + i), `fix something meaningful for contributor ${i}`]],
   ]);
   people.push([name, "", id]);
@@ -122,6 +123,8 @@ try {
       const consoleErrors = [];
       page.on("pageerror", (e) => errors.push(String(e)));
       page.on("console", (m) => { if (m.type() === "error") consoleErrors.push(m.text()); });
+      const TINY_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+      await ctx.route("https://avatars.githubusercontent.com/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: TINY_PNG }));
 
       await page.goto(hostBase + "/", { waitUntil: "load" });
       const frame = page.frameLocator("#pf");
@@ -205,6 +208,25 @@ try {
       await pf.waitForFunction(() => document.getElementById("replay").classList.contains("rp-big"));
       await pf.locator("#replay .rp-full").press("Escape");
       await pf.waitForFunction(() => !document.getElementById("replay").classList.contains("rp-big"));
+
+      // B17: Clicking a contributor's GitHub/X name link inside sandbox="allow-scripts"
+      // forwards url.open to the Magpie parent window instead of being silently dropped.
+      const extLink = frame.locator("#dev_0320 .cw-who a[target='_blank']");
+      const expectedHref = await extLink.getAttribute("href");
+      assert.equal(expectedHref, "https://github.com/zedtarget",
+        `${ename}: expected GitHub profile link, got ${expectedHref}`);
+      const urlOpenPromise = page.evaluate(() => new Promise((resolve) => {
+        const onMsg = (ev) => {
+          if (ev.data && ev.data.magpie === 1 && ev.data.method === "url.open") {
+            window.removeEventListener("message", onMsg);
+            resolve(ev.data.params?.url || "");
+          }
+        };
+        window.addEventListener("message", onMsg);
+      }));
+      await extLink.click();
+      const openedUrl = await urlOpenPromise;
+      assert.equal(openedUrl, expectedHref, `${ename}: url.open payload mismatch`);
 
       // B11: Clicking「贡献卡组」opens in-frame /cards/ with visible Back button + WebGL deck, and Back returns to wall with query params intact
       await frame.locator("#cardsLink").click();
