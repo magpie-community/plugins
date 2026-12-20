@@ -2,6 +2,11 @@ export const DEFAULTS = Object.freeze({
   hindsight_api: "http://127.0.0.1:8888",
   bank: "hermes",
   recall_max_tokens: 1024,
+  recall_budget: "low",
+  recall_types: Object.freeze([]),
+  recall_tags_match: "any_strict",
+  recall_prefer_observations: false,
+  retain_observation_scopes: "",
   injection_max_bytes: 16384,
   capture: false,
   agents: Object.freeze([]),
@@ -13,6 +18,10 @@ export const DEFAULTS = Object.freeze({
 
 const modes = new Set(["legacy", "auto", "manual"]);
 const owners = new Set(["auto", "gateway", "native", "off"]);
+const budgets = new Set(["low", "mid", "high"]);
+const factTypes = new Set(["world", "experience", "observation"]);
+const tagsMatches = new Set(["any_strict", "all_strict", "any", "all", "exact"]);
+const observationScopes = new Set(["", "combined", "per_tag", "shared"]);
 const legacyNativeAgents = new Set(["hermes", "dsh"]);
 // Also embedded in the workbench, so keep this function self-contained.
 export function agentId(value) {
@@ -88,10 +97,32 @@ export function configuration(options = {}) {
     recall_tags.some(tag => typeof tag !== "string" || !tag.trim() || tag !== tag.trim() ||
       tag.length > 80 || /[\x00-\x1f\x7f]/.test(tag))) invalid("recall_tags");
 
+  const recall_budget = options.recall_budget ?? DEFAULTS.recall_budget;
+  if (typeof recall_budget !== "string" || !budgets.has(recall_budget)) invalid("recall_budget");
+
+  const recall_types = options.recall_types ?? DEFAULTS.recall_types;
+  if (!Array.isArray(recall_types) || recall_types.length > 3 ||
+    recall_types.some(type => typeof type !== "string" || !factTypes.has(type))) invalid("recall_types");
+
+  const recall_tags_match = options.recall_tags_match ?? DEFAULTS.recall_tags_match;
+  if (typeof recall_tags_match !== "string" || !tagsMatches.has(recall_tags_match)) invalid("recall_tags_match");
+
+  const recall_prefer_observations = options.recall_prefer_observations ?? DEFAULTS.recall_prefer_observations;
+  if (typeof recall_prefer_observations !== "boolean") invalid("recall_prefer_observations");
+
+  const retain_observation_scopes = options.retain_observation_scopes ?? DEFAULTS.retain_observation_scopes;
+  if (typeof retain_observation_scopes !== "string" || !observationScopes.has(retain_observation_scopes))
+    invalid("retain_observation_scopes");
+
   return {
     hindsight_api: url.toString().replace(/\/$/, ""),
     bank,
     recall_max_tokens: integer(options.recall_max_tokens ?? DEFAULTS.recall_max_tokens, 1, 16384, "recall_max_tokens"),
+    recall_budget,
+    recall_types: [...new Set(recall_types)],
+    recall_tags_match,
+    recall_prefer_observations,
+    retain_observation_scopes,
     injection_max_bytes: integer(options.injection_max_bytes ?? DEFAULTS.injection_max_bytes, 1024, 131072, "injection_max_bytes"),
     capture,
     agents: [...new Set(agents.map(a => a.toLowerCase()))],

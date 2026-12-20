@@ -40,8 +40,14 @@ export function continuesTools(input, tools) {
 }
 
 export function utf8Prefix(text, limit) {
-  const bytes = Buffer.from(text.slice(0, limit + 1));
-  if (bytes.length <= limit) return text;
+  if (typeof text !== "string" || !text || limit <= 0) return "";
+  let slice = text.slice(0, limit + 1);
+  if (slice.length > 0) {
+    const lastCode = slice.charCodeAt(slice.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) slice = slice.slice(0, -1);
+  }
+  const bytes = Buffer.from(slice, "utf8");
+  if (bytes.length <= limit) return slice;
   let end = limit;
   while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
   return bytes.toString("utf8", 0, end);
@@ -51,6 +57,7 @@ export function memoryBlock(memories, maxTokens, maxBytes = 65536) {
   const start = OPEN + "\n" + NOTICE + "\n\n";
   const end = "\n" + CLOSE;
   let remaining = Math.min(maxBytes, 65536, Math.max(2048, maxTokens * 8)) - Buffer.byteLength(start + end);
+  if (remaining <= 0) return "";
   const selected = [];
   for (const memory of memories) {
     const clean = sanitize(memory);

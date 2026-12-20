@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { createPlugin } from "../lib/plugin.mjs";
 import { agentPolicy, configuration } from "../lib/config.mjs";
 import { bankVerifier } from "../lib/banks.mjs";
-import { OPEN } from "../lib/protocol.mjs";
+import { CLOSE, OPEN, utf8Prefix } from "../lib/protocol.mjs";
+import { createConversationStore, injected, userText } from "../lib/turns.mjs";
 
 const request = text => ({ messages: [{ role: "user", content: text }] });
 const answer = { id: "chatcmpl-fixture", choices: [{ finish_reason: "stop", message: { content: "Final answer" } }] };
@@ -220,4 +221,84 @@ test("slow verification of an override respects the recall budget and leaves the
     finishVerification(true);
     assert.equal(recalls, 0);
   } finally { clearTimeout(keepAlive); }
+});
+
+test("native recall and retain parity parameters pass through and bust cache on change", async () => {
+  const { plugin, calls } = stub();
+  const baseOpts = {
+    agents: ["claude"], capture: true,
+    recall_budget: "mid",
+    recall_types: ["observation", "experience"],
+    recall_prefer_observations: true,
+    recall_tags: ["proj:a"],
+    recall_tags_match: "all_strict",
+    retain_observation_scopes: "shared"
+  };
+  const run = context({ options: baseOpts });
+  await plugin.onRequest(request("parity check"), run);
+  await plugin.onResponse(answer, run);
+  assert.equal(calls[0].budget, "mid");
+  assert.deepEqual(calls[0].types, ["observation", "experience"]);
+  assert.equal(calls[0].prefer_observations, true);
+  assert.deepEqual(calls[0].tags, ["proj:a"]);
+  assert.equal(calls[0].tags_match, "all_strict");
+  assert.equal(calls[1].items[0].observation_scopes, "shared");
+  assert.ok(typeof calls[1].items[0].timestamp === "string" && calls[1].items[0].timestamp.includes("T"));
+
+  // Changing recall_budget must not reuse the previous turn cache.
+  await plugin.onRequest(request("parity check"), context({ options: { ...baseOpts, recall_budget: "high" } }));
+  assert.equal(calls.filter(c => c.query === "parity check").length, 2);
+  assert.equal(calls[2].budget, "high");
+});
+
+test("edge cases: null body, utf8Prefix bounds/surrogates, trailing-text injection, and transient bankVerifier", async () => {
+  const { plugin } = stub();
+  assert.equal(await plugin.onRequest(null, context()), undefined);
+  assert.equal(await plugin.onRequest([], context()), undefined);
+
+  // utf8Prefix handles <= 0 and emoji surrogate pairs without producing replacement characters.
+  assert.equal(utf8Prefix("hello", 0), "");
+  assert.equal(utf8Prefix("hello", -10), "");
+  const emojis = "😀😃😄😁😆";
+  const cut = utf8Prefix(emojis, 6);
+  assert.equal(cut, "😀");
+  assert.ok(!cut.includes("\uFFFD"));
+
+  // userText / injected detects wrapped blocks even when trailing text is appended after </hindsight-memories>.
+  const wrapped = `Hello\n\n${OPEN}\n[1] fact\n${CLOSE}\n\n[trailing plugin note]`;
+  assert.equal(injected({ text: wrapped }), true);
+  assert.equal(userText(wrapped), "Hello\n\n[trailing plugin note]");
+
+  // Transient bankVerifier failure must not poison negative cache.
+  let attempts = 0;
+  const verify = bankVerifier({
+    fetcher: async () => {
+      attempts++;
+      if (attempts === 1) throw new Error("network blip");
+      return Response.json({ banks: [{ bank_id: "hermes" }], total: 1 });
+    }
+  });
+  const cfg = configuration();
+  assert.equal(await verify(cfg), false);
+  assert.equal(await verify(cfg), true);
+  assert.equal(attempts, 2);
+});
+
+test("conversation cache sweeps expired entries and preserves the active conversation under pressure", () => {
+  let now = 1000;
+  const store = createConversationStore({ maxBytes: 1200, clock: () => now });
+  const cfg = configuration();
+  const c1 = store({ session: "s1" }, cfg);
+  c1.set("k1", { query: "q1", text: "a".repeat(500) }, 500);
+  // Advance past expiry; c2 should sweep expired c1 cleanly.
+  now += 1000;
+  const c2 = store({ session: "s2" }, cfg);
+  c2.set("k2", { query: "q2", text: "b".repeat(500) }, 5000);
+  assert.equal(c1.get("k1"), undefined);
+  assert.equal(c2.get("k2")?.query, "q2");
+
+  // Single conversation exceeding maxBytes sheds older entries inside itself instead of self-evicting its own handle.
+  c2.set("k3", { query: "q3", text: "c".repeat(600) }, 5000);
+  assert.equal(c2.get("k3")?.query, "q3");
+  assert.equal(c2.get("k2"), undefined);
 });

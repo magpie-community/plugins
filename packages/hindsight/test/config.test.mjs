@@ -66,7 +66,27 @@ test("invalid options fail closed", () => {
     { agents: "all" },
     { agents: [""] },
     { gatewayTimeoutMs: 50 },
-    { gatewayTimeoutMs: 10001 }
+    { gatewayTimeoutMs: 10001 },
+    { recall_budget: "ultra" },
+    { recall_types: ["invalid"] },
+    { recall_tags_match: "fuzzy" },
+    { recall_prefer_observations: "yes" },
+    { retain_observation_scopes: "invalid" }
   ];
   for (const options of bad) assert.throws(() => configuration(options));
+});
+
+test("native Hindsight parity options validate and normalize cleanly", () => {
+  const cfg = configuration({
+    recall_budget: "mid",
+    recall_types: ["observation", "world", "observation"],
+    recall_tags_match: "all_strict",
+    recall_prefer_observations: true,
+    retain_observation_scopes: "shared"
+  });
+  assert.equal(cfg.recall_budget, "mid");
+  assert.deepEqual(cfg.recall_types, ["observation", "world"]);
+  assert.equal(cfg.recall_tags_match, "all_strict");
+  assert.equal(cfg.recall_prefer_observations, true);
+  assert.equal(cfg.retain_observation_scopes, "shared");
 });

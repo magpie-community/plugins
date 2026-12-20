@@ -146,5 +146,75 @@ test("browseMemories supports read-only memory, document, tags, document_id/tags
   for (const badId of ["../etc", ".", "..", "a/b", "id with spaces"]) {
     await assert.rejects(() => browseMemories(cfg, { mode: "memory", id: badId }, { fetcher }));
     await assert.rejects(() => browseMemories(cfg, { mode: "document", id: badId }, { fetcher }));
+    await assert.rejects(() => browseMemories(cfg, { mode: "page", id: badId }, { fetcher }));
   }
+});
+
+test("browseMemories supports reflect, mental-models, directives, pages, operations, profile and recall parity options", async () => {
+  const seen = [];
+  const fetcher = async (url, init) => {
+    seen.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined });
+    if (url.endsWith("/config")) {
+      return Response.json({ bank_id: "hermes", config: { reflect_mission: "be exact", disposition_skepticism: 4, enable_reranking: true } });
+    }
+    if (url.endsWith("/mental-models")) {
+      return Response.json({ items: [{ id: "mm-1", name: "Rules", source_query: "rules?", content: "Always verify.", tags: ["core"], is_stale: false }] });
+    }
+    if (url.endsWith("/directives")) {
+      return Response.json({ items: [{ id: "dir-1", name: "no-guess", content: "Do not guess.", priority: 100, is_active: true }] });
+    }
+    if (url.endsWith("/pages/tree")) {
+      return Response.json({ roots: [{ id: "f1", kind: "folder", name: "Ops", children: [{ id: "kp-1", kind: "page", name: "Lessons", description: "ops notes", is_stale: true }] }] });
+    }
+    if (url.endsWith("/pages/kp-1")) {
+      return Response.json({ id: "kp-1", name: "Lessons", description: "ops notes", body: "# Lessons\nTest first." });
+    }
+    if (url.includes("/operations?")) {
+      return Response.json({ total: 1, operations: [{ id: "op-1", operation_type: "retain", status: "completed", items_count: 2 }] });
+    }
+    if (url.endsWith("/reflect")) {
+      return Response.json({ text: "Synthesized answer.", abstained: false, based_on: { memories: [{}], mental_models: [{}], directives: [] } });
+    }
+    if (url.endsWith("/memories/recall")) {
+      return Response.json({ results: [{ id: "r1", text: "obs match", type: "observation" }] });
+    }
+    throw Error("unexpected " + url);
+  };
+
+  const prof = await browseMemories(cfg, { mode: "profile" }, { fetcher });
+  assert.equal(prof.profile.mission, "be exact");
+  assert.equal(prof.profile.skepticism, 4);
+
+  const mm = await browseMemories(cfg, { mode: "mental-models" }, { fetcher });
+  assert.equal(mm.total, 1);
+  assert.equal(mm.items[0].name, "Rules");
+
+  const dirs = await browseMemories(cfg, { mode: "directives" }, { fetcher });
+  assert.equal(dirs.items[0].priority, 100);
+  assert.equal(dirs.items[0].isActive, true);
+
+  const pages = await browseMemories(cfg, { mode: "pages", q: "lessons" }, { fetcher });
+  assert.equal(pages.total, 1);
+  assert.equal(pages.items[0].path, "Ops / Lessons");
+  assert.equal(pages.items[0].isStale, true);
+
+  const page = await browseMemories(cfg, { mode: "page", id: "kp-1" }, { fetcher });
+  assert.match(page.page.text, /Test first/);
+
+  const ops = await browseMemories(cfg, { mode: "operations", limit: 10 }, { fetcher });
+  assert.equal(ops.total, 1);
+  assert.equal(ops.items[0].type, "retain");
+
+  const ref = await browseMemories(cfg, { mode: "reflect", q: "summary?", budget: "mid" }, { fetcher });
+  assert.equal(ref.text, "Synthesized answer.");
+  assert.equal(ref.basedOn.memories, 1);
+  assert.equal(seen.find(s => s.url.endsWith("/reflect")).body.budget, "mid");
+
+  const rec = await browseMemories(cfg, { mode: "recall", q: "test", budget: "high", types: ["observation"], prefer_observations: true, tags: ["a"], tags_match: "all_strict" }, { fetcher });
+  const recBody = seen.find(s => s.url.endsWith("/memories/recall")).body;
+  assert.equal(rec.budget, "high");
+  assert.equal(recBody.budget, "high");
+  assert.deepEqual(recBody.types, ["observation"]);
+  assert.equal(recBody.prefer_observations, true);
+  assert.equal(recBody.tags_match, "all_strict");
 });

@@ -45,6 +45,7 @@ test("gateway activity reports counts and config revision without submitting con
   assert.equal(data.runtime.revision, "346789bc4321");
   assert.equal(data.rows.find(row => row.code === "hit").n, 1);
   assert.equal(data.rows.find(row => row.code === "hit").bytes, 300);
+  assert.ok(Array.isArray(data.series) && data.series.length >= 2);
 });
 
 test("inventory distinguishes Windows Hermes, custom Codex hooks, OpenCode JSONC and DSH profiles", async () => {
@@ -196,4 +197,19 @@ test("inventory labels additional gateway agents from KNOWN", async () => {
     assert.equal(row.name, label);
     assert.equal(row.connected, true);
   }
+});
+
+test("inventory detects Hindsight MCP config without suppressing gateway policy", async () => {
+  const home = await mkdtemp(join(tmpdir(), "magpie-hindsight-mcp-"));
+  const configDir = join(home, ".config", "magpie");
+  await mkdir(join(home, ".gemini", "antigravity"), { recursive: true });
+  await mkdir(configDir, { recursive: true });
+  await writeFile(join(configDir, "applied.json"), JSON.stringify({ agy: {} }));
+  await writeFile(join(home, ".gemini", "antigravity", "mcp_config.json"), JSON.stringify({
+    mcpServers: { hindsight: { serverUrl: "http://127.0.0.1:8888/mcp/hermes/" } }
+  }));
+  const data = await discoverAgents({ home, configDir, env: {} });
+  const agy = data.agents.find(a => a.id === "agy");
+  assert.equal(agy?.mcp, true);
+  assert.notEqual(agy?.native?.recall, "active");
 });

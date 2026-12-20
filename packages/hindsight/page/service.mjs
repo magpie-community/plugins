@@ -5,6 +5,8 @@ import { discoveredNative, inventory } from "../lib/agents.mjs";
 import { listBanks } from "../lib/banks.mjs";
 import { browseMemories } from "../lib/memories.mjs";
 import { agentId, agentPolicy, configuration, DEFAULTS, gatewayBank, gatewayBanks } from "../lib/config.mjs";
+import { ApiError, Hindsight, recallTimeout } from "../lib/hindsight.mjs";
+import { memoryBlock, utf8Prefix } from "../lib/protocol.mjs";
 import { hash } from "../lib/turns.mjs";
 import { testConnection } from "./probe.mjs";
 import { createManagement } from "./management.mjs";
@@ -113,7 +115,7 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
     const url = new URL(req.url);
     const path = url.pathname;
     if (req.method === "GET" && ["/", "/workbench", "/test"].includes(path)) return page();
-    if (!["/ready", "/api/local", "/api/status", "/api/preview", "/api/check", "/api/banks", "/api/memories", "/test"].includes(path)) return new Response("Not found", { status: 404 });
+    if (!["/ready", "/api/local", "/api/status", "/api/preview", "/api/check", "/api/banks", "/api/memories", "/api/simulate", "/test"].includes(path)) return new Response("Not found", { status: 404 });
     const origin = req.headers.get("origin");
     if (origin !== null && origin !== "null" && !hosts.some(host => origin === "http://" + host))
       return new Response("Forbidden", { status: 403 });
@@ -159,14 +161,58 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
           return reply({ error: error.code || "unavailable" });
         }
       }
+      if (path === "/api/simulate") {
+        const candidate = configuration(input.options ?? options);
+        const query = utf8Prefix(typeof input.query === "string" ? input.query.trim() : "", 8192);
+        if (!query) return reply({ error: "empty-query" });
+        const agent = agentId(typeof input.agent === "string" ? input.agent : "") || "claude";
+        const native = await readInventory(false);
+        const policy = agentPolicy(candidate, agent, discoveredNative(native, agent));
+        const bank = gatewayBank(candidate, agent);
+        const bankConfig = { ...candidate, bank };
+        const shouldRecall = policy.recall.owner === "gateway";
+        const forceGateway = input.forceGateway === true;
+        if (!shouldRecall && !forceGateway) {
+          return reply({
+            agent, bank, policy, executed: false, forced: false,
+            ms: 0, count: 0, bytes: 0, block: "", memories: []
+          });
+        }
+        const budgetMs = recallTimeout(bankConfig.gatewayTimeoutMs);
+        if (!budgetMs) return reply({ agent, bank, policy, executed: false, error: "budget" });
+        const started = Date.now();
+        try {
+          const client = new Hindsight(bankConfig, fetcher);
+          const memories = await client.recall(query, budgetMs);
+          const block = memoryBlock(memories, bankConfig.recall_max_tokens, bankConfig.injection_max_bytes - 2);
+          return reply({
+            agent, bank, policy, executed: true, forced: !shouldRecall && forceGateway,
+            ms: Date.now() - started,
+            count: memories.length,
+            bytes: Buffer.byteLength(block),
+            block,
+            memories: memories.slice(0, 12).map(m => String(m).slice(0, 600))
+          });
+        } catch (error) {
+          return reply({
+            agent, bank, policy, executed: true, forced: !shouldRecall && forceGateway,
+            ms: Date.now() - started,
+            error: error instanceof ApiError ? error.code : "unavailable"
+          });
+        }
+      }
       if (path === "/api/check" || path === "/test") {
         const candidate = input.options ?? options;
-        if (probe || Date.now() - lastProbeAt < 1000) return reply({ error: "check-busy" });
         const saved = input.options === undefined;
+        if (probe && saved && probe.saved) {
+          return reply(await probe.promise);
+        }
+        if (probe || Date.now() - lastProbeAt < 1000) return reply({ error: "check-busy" });
         lastProbeAt = Date.now();
-        probe = testConnection(candidate, fetcher);
+        const promise = testConnection(candidate, fetcher);
+        probe = { saved, promise };
         try {
-          const result = await probe;
+          const result = await promise;
           if (saved && candidate === options) checked = result;
           return reply(result);
         } finally { probe = undefined; }

@@ -2,7 +2,12 @@ import { ApiError, Hindsight } from "./hindsight.mjs";
 import { bankId } from "./config.mjs";
 
 const TYPES = new Set(["world", "experience", "observation"]);
-const MODES = new Set(["stats", "list", "documents", "recall", "memory", "document", "tags"]);
+const BUDGETS = new Set(["low", "mid", "high"]);
+const TAGS_MATCH = new Set(["any_strict", "all_strict", "any", "all", "exact"]);
+const MODES = new Set([
+  "stats", "list", "documents", "recall", "reflect", "memory", "document",
+  "tags", "mental-models", "directives", "pages", "page", "operations", "profile"
+]);
 const MAX_LIMIT = 30;
 const MAX_TEXT = 600;
 const MAX_FULL_TEXT = 20000;
@@ -114,6 +119,34 @@ function cleanDocumentFilter(value) {
   return validEntityId(value);
 }
 
+function cleanTypesFilter(value) {
+  const list = Array.isArray(value) ? value : typeof value === "string" ? value.split(/[,，]/) : [];
+  return [...new Set(list.map(v => String(v).trim()).filter(v => TYPES.has(v)))];
+}
+
+function flattenPages(nodes, prefix = "", out = []) {
+  if (!Array.isArray(nodes)) return out;
+  for (const node of nodes) {
+    if (!node || typeof node !== "object" || out.length >= 200) continue;
+    const name = clip(node.name || node.id, 120);
+    const path = prefix ? prefix + " / " + name : name;
+    if (node.kind === "page") {
+      out.push({
+        id: typeof node.id === "string" ? node.id : "",
+        name,
+        path,
+        description: clip(node.description || "", 240),
+        tags: cleanTags(node.tags),
+        isStale: node.is_stale === true,
+        mentalModelId: typeof node.mental_model_id === "string" ? node.mental_model_id : "",
+        at: typeof node.timestamp === "string" ? node.timestamp : ""
+      });
+    }
+    if (Array.isArray(node.children) && node.children.length) flattenPages(node.children, path, out);
+  }
+  return out;
+}
+
 export async function browseMemories(config, input = {}, { fetcher = fetch } = {}) {
   const mode = MODES.has(input.mode) ? input.mode : "list";
   const bank = validBank(input.bank, config.bank);
@@ -140,6 +173,103 @@ export async function browseMemories(config, input = {}, { fetcher = fetch } = {
         lastWriteAt: typeof data?.last_memory_write_at === "string" ? data.last_memory_write_at : "",
         lastConsolidatedAt: typeof data?.last_consolidated_at === "string" ? data.last_consolidated_at : ""
       }
+    };
+  }
+
+  if (mode === "profile") {
+    const data = await client.request(base + "/config", undefined, { timeoutMs: 4000 });
+    const cfg = data?.config && typeof data.config === "object" ? data.config : {};
+    return {
+      mode, bank, ms: Date.now() - started,
+      profile: {
+        mission: clip(cfg.reflect_mission || "", 800),
+        skepticism: Number.isFinite(cfg.disposition_skepticism) ? cfg.disposition_skepticism : null,
+        literalism: Number.isFinite(cfg.disposition_literalism) ? cfg.disposition_literalism : null,
+        empathy: Number.isFinite(cfg.disposition_empathy) ? cfg.disposition_empathy : null,
+        reranking: typeof cfg.enable_reranking === "boolean" ? cfg.enable_reranking : null,
+        graphRetrieval: typeof cfg.enable_graph_retrieval === "boolean" ? cfg.enable_graph_retrieval : null
+      }
+    };
+  }
+
+  if (mode === "mental-models") {
+    const data = await client.request(base + "/mental-models", undefined, { timeoutMs: 5000 });
+    const raw = Array.isArray(data?.items) ? data.items : [];
+    const items = raw.slice(0, 100).map(item => ({
+      id: typeof item?.id === "string" ? item.id : "",
+      name: clip(item?.name || item?.id || "", 120),
+      sourceQuery: clip(item?.source_query || "", 240),
+      content: clip(item?.content || "", MAX_TEXT),
+      tags: cleanTags(item?.tags),
+      isStale: item?.is_stale === true,
+      isPage: item?.is_page === true || item?.is_knowledge_page === true,
+      at: typeof item?.last_refreshed_at === "string" ? item.last_refreshed_at : (typeof item?.created_at === "string" ? item.created_at : "")
+    }));
+    return { mode, bank, ms: Date.now() - started, total: items.length, items };
+  }
+
+  if (mode === "directives") {
+    const data = await client.request(base + "/directives", undefined, { timeoutMs: 5000 });
+    const raw = Array.isArray(data?.items) ? data.items : [];
+    const items = raw.slice(0, 100).map(item => ({
+      id: typeof item?.id === "string" ? item.id : "",
+      name: clip(item?.name || item?.id || "", 120),
+      content: clip(item?.content || "", MAX_TEXT),
+      priority: Number.isFinite(item?.priority) ? item.priority : 0,
+      isActive: item?.is_active !== false,
+      tags: cleanTags(item?.tags),
+      at: typeof item?.updated_at === "string" ? item.updated_at : (typeof item?.created_at === "string" ? item.created_at : "")
+    }));
+    return { mode, bank, ms: Date.now() - started, total: items.length, items };
+  }
+
+  if (mode === "pages") {
+    const data = await client.request(base + "/pages/tree", undefined, { timeoutMs: 5000 });
+    const all = flattenPages(data?.roots);
+    const qLower = typeof input.q === "string" ? input.q.trim().toLowerCase() : "";
+    const filtered = qLower
+      ? all.filter(p => (p.name + " " + p.path + " " + p.description).toLowerCase().includes(qLower))
+      : all;
+    return { mode, bank, ms: Date.now() - started, total: filtered.length, items: filtered };
+  }
+
+  if (mode === "page") {
+    const id = validEntityId(input.id);
+    const data = await client.request(base + "/pages/" + encodeURIComponent(id), undefined, { timeoutMs: 5000 });
+    const full = clipFull(data?.body ?? data?.markdown ?? "");
+    return {
+      mode, bank, ms: Date.now() - started,
+      page: {
+        id: typeof data?.id === "string" ? data.id : id,
+        name: clip(data?.name || id, 160),
+        description: clip(data?.description || "", 400),
+        text: full.text,
+        truncated: full.truncated,
+        tags: cleanTags(data?.tags),
+        at: typeof data?.timestamp === "string" ? data.timestamp : ""
+      }
+    };
+  }
+
+  if (mode === "operations") {
+    const opLimit = Math.min(MAX_LIMIT, Math.max(1, Number.isInteger(input.limit) ? input.limit : 15));
+    const opOffset = Math.min(5000, Math.max(0, Number.isInteger(input.offset) ? input.offset : 0));
+    const params = new URLSearchParams({ limit: String(opLimit), offset: String(opOffset) });
+    const data = await client.request(base + "/operations?" + params, undefined, { timeoutMs: 5000 });
+    const raw = Array.isArray(data?.operations) ? data.operations : (Array.isArray(data?.items) ? data.items : []);
+    const items = raw.map(op => ({
+      id: typeof op?.id === "string" ? op.id : (typeof op?.operation_id === "string" ? op.operation_id : ""),
+      type: typeof op?.operation_type === "string" ? op.operation_type : (typeof op?.task_type === "string" ? op.task_type : ""),
+      status: typeof op?.status === "string" ? op.status : "",
+      itemsCount: Number(op?.items_count) || 0,
+      documentId: typeof op?.document_id === "string" ? op.document_id : "",
+      mentalModelId: typeof op?.mental_model_id === "string" ? op.mental_model_id : "",
+      error: clip(op?.error_message || op?.error || "", 240),
+      at: typeof op?.updated_at === "string" ? op.updated_at : (typeof op?.created_at === "string" ? op.created_at : "")
+    }));
+    return {
+      mode, bank, ms: Date.now() - started,
+      total: Number(data?.total) || items.length, offset: opOffset, limit: opLimit, items
     };
   }
 
@@ -215,13 +345,19 @@ export async function browseMemories(config, input = {}, { fetcher = fetch } = {
 
   if (mode === "recall") {
     if (!q) return { mode, bank, ms: 0, total: 0, items: [] };
+    const budget = BUDGETS.has(input.budget) ? input.budget : (config.recall_budget || "low");
+    const types = cleanTypesFilter(input.types ?? (TYPES.has(input.type) ? [input.type] : []));
+    const tagsMatch = TAGS_MATCH.has(input.tags_match) ? input.tags_match : (config.recall_tags_match || "any_strict");
+    const preferObservations = input.prefer_observations === true;
     const data = await client.request(base + "/memories/recall", {
       query: q,
       max_tokens: Math.min(4096, Math.max(128, config.recall_max_tokens || 1024)),
-      budget: "low",
+      budget,
       include: { entities: null, chunks: null, source_facts: null },
-      ...(tags.length ? { tags, tags_match: "any_strict" } : {})
-    }, { timeoutMs: 8000 });
+      ...(types.length ? { types } : {}),
+      ...(preferObservations ? { prefer_observations: true } : {}),
+      ...(tags.length ? { tags, tags_match: tagsMatch } : tagsMatch === "exact" ? { tags_match: "exact" } : {})
+    }, { timeoutMs: 10000 });
     const raw = Array.isArray(data?.results) ? data.results : [];
     const items = raw.slice(0, limit).map(item => ({
       id: typeof item?.id === "string" ? item.id : "",
@@ -235,7 +371,31 @@ export async function browseMemories(config, input = {}, { fetcher = fetch } = {
       score: typeof item?.score === "number" && Number.isFinite(item.score) ? item.score : null,
       scores: cleanScores(item?.scores)
     })).filter(item => item.text);
-    return { mode, bank, ms: Date.now() - started, total: items.length, items };
+    return { mode, bank, budget, ms: Date.now() - started, total: items.length, items };
+  }
+
+  if (mode === "reflect") {
+    if (!q) return { mode, bank, ms: 0, text: "", abstained: false, basedOn: null };
+    const budget = input.budget === "mid" ? "mid" : "low";
+    const tagsMatch = TAGS_MATCH.has(input.tags_match) ? input.tags_match : (config.recall_tags_match || "any_strict");
+    const data = await client.request(base + "/reflect", {
+      query: q,
+      budget,
+      max_tokens: Math.min(2048, Math.max(256, config.recall_max_tokens || 1024)),
+      ...(tags.length ? { tags, tags_match: tagsMatch } : {})
+    }, { timeoutMs: 30000 });
+    const full = clipFull(data?.text || "");
+    const basedOn = data?.based_on && typeof data.based_on === "object" ? {
+      memories: Array.isArray(data.based_on.memories) ? data.based_on.memories.length : 0,
+      mentalModels: Array.isArray(data.based_on.mental_models) ? data.based_on.mental_models.length : 0,
+      directives: Array.isArray(data.based_on.directives) ? data.based_on.directives.length : 0
+    } : null;
+    return {
+      mode, bank, budget, ms: Date.now() - started,
+      text: full.text, truncated: full.truncated,
+      abstained: data?.abstained === true,
+      basedOn
+    };
   }
 
   if (mode === "documents") {

@@ -21,6 +21,7 @@ export function createActivity({ dir = process.env.MAGPIE_HINDSIGHT_STATE_DIR ||
   fetcher = fetch,
   clock = Date.now } = {}) {
   let database;
+  let dbRetryAfter = 0;
   let timer;
   let flushing;
   let lastCleanup = 0;
@@ -46,8 +47,28 @@ export function createActivity({ dir = process.env.MAGPIE_HINDSIGHT_STATE_DIR ||
         "CREATE INDEX IF NOT EXISTS operations_due ON operations(connection,due);" +
         "CREATE TABLE IF NOT EXISTS runtime (id INTEGER PRIMARY KEY CHECK(id=1), revision TEXT, last INTEGER);"
       );
+      // Seed policy dedup map from recent events so restarts do not re-emit identical policy rows.
+      const prevPolicies = db.query("SELECT agent, bank, code FROM events WHERE action='policy' ORDER BY id DESC LIMIT 100").all();
+      for (const item of prevPolicies) {
+        const key = item.agent + "\0" + item.bank;
+        if (!lastPolicy.has(key)) lastPolicy.set(key, item.code);
+      }
       return db;
-    } catch { return null; }
+    } catch {
+      dbRetryAfter = clock() + 30000;
+      return null;
+    }
+  }
+
+  async function getDatabase() {
+    if (!globalThis.Bun) return null;
+    if (database) {
+      const db = await database;
+      if (db) return db;
+      if (clock() < dbRetryAfter) return null;
+    }
+    database = openDatabase();
+    return database;
   }
 
   function row(event) {
@@ -116,8 +137,7 @@ export function createActivity({ dir = process.env.MAGPIE_HINDSIGHT_STATE_DIR ||
   async function flush() {
     if (flushing) return flushing;
     flushing = (async () => {
-      database ??= openDatabase();
-      const db = await database;
+      const db = await getDatabase();
       const batch = queue.splice(0);
       if (!batch.length) return;
       try {
@@ -137,7 +157,7 @@ export function createActivity({ dir = process.env.MAGPIE_HINDSIGHT_STATE_DIR ||
     const timer = setTimeout(async () => {
       try {
         await poll(config);
-        const db = await database;
+        const db = await getDatabase();
         if (db?.query("SELECT 1 FROM operations WHERE connection=? AND due<? LIMIT 1").get(key, Number.MAX_SAFE_INTEGER)) {
           schedulePoll(config, key);
           return;
@@ -154,7 +174,7 @@ export function createActivity({ dir = process.env.MAGPIE_HINDSIGHT_STATE_DIR ||
     const key = connection(config);
     if (polling.has(key)) return polling.get(key);
     await flush();
-    const db = await database;
+    const db = await getDatabase();
     if (!db || polling.has(key)) return polling.get(key);
     const now = clock();
     const pending = db.query("SELECT * FROM operations WHERE connection=? AND due<=? LIMIT 8").all(key, now);
@@ -162,11 +182,17 @@ export function createActivity({ dir = process.env.MAGPIE_HINDSIGHT_STATE_DIR ||
     const client = new Hindsight(config, fetcher);
     const running = Promise.allSettled(pending.map(async operation => {
       let status;
+      let missing = false;
       try {
         const result = await client.operation(operation.id);
         if (OUTCOMES.has(result?.status)) status = result.status;
-      } catch { /* A missing or temporarily unavailable acknowledgement stays uncertain. */ }
-      if (now - operation.created > 24 * HOUR && !["completed", "failed", "cancelled"].includes(status)) status = "unknown";
+      } catch (error) {
+        if (error?.code === "not-found") missing = true;
+      }
+      if ((missing && now - operation.created > 10 * 60000) ||
+          (now - operation.created > 24 * HOUR && !["completed", "failed", "cancelled"].includes(status))) {
+        status = "unknown";
+      }
       const complete = ["completed", "failed", "cancelled", "unknown"].includes(status);
       const due = complete ? Number.MAX_SAFE_INTEGER : now + Math.min(5 * 60000, Math.max(5000, (now - operation.created) / 2));
       const saved = db.query("UPDATE operations SET due=?,status=? WHERE id=? AND connection=? AND due=?")
@@ -181,19 +207,31 @@ export function createActivity({ dir = process.env.MAGPIE_HINDSIGHT_STATE_DIR ||
 
   async function summary(hours = 24) {
     await flush();
-    const db = await database;
+    const db = await getDatabase();
     const since = Math.floor((clock() - hours * HOUR) / HOUR) * HOUR;
     if (!db) {
       const recent = fallback.filter(item => item.ts >= since).map(({ operation, revision, ...item }) => item);
+      const buckets = new Map();
+      for (const item of recent) {
+        const hour = Math.floor(item.ts / HOUR) * HOUR;
+        const key = `${hour}\0${item.agent}\0${item.bank}\0${item.action}\0${item.code}`;
+        const prev = buckets.get(key) ?? { hour, agent: item.agent, bank: item.bank, action: item.action, code: item.code, n: 0, ms: 0, bytes: 0 };
+        prev.n++;
+        prev.ms += item.ms;
+        prev.bytes += item.bytes;
+        buckets.set(key, prev);
+      }
       return {
         source: "session", rows: recent.map(item => ({ ...item, last: item.ts, n: 1 })),
+        series: [...buckets.values()].sort((a, b) => a.hour - b.hour),
         recent: recent.slice(-60).reverse(), runtime, updatedAt: clock(), since
       };
     }
     const rows = db.query("SELECT agent,bank,action,code,SUM(n) AS n,SUM(ms) AS ms,SUM(bytes) AS bytes,MAX(last) AS last FROM hourly WHERE hour>=? GROUP BY agent,bank,action,code").all(since);
+    const series = db.query("SELECT hour,agent,bank,action,code,n,ms,bytes FROM hourly WHERE hour>=? ORDER BY hour ASC").all(since);
     const recent = db.query("SELECT ts,agent,bank,protocol,action,code,ms,bytes FROM events WHERE ts>=? ORDER BY id DESC LIMIT 60").all(since);
     const observed = db.query("SELECT revision,last FROM runtime WHERE id=1").get();
-    return { source: "local", rows, recent, runtime: observed ?? runtime, updatedAt: clock(), since };
+    return { source: "local", rows, series, recent, runtime: observed ?? runtime, updatedAt: clock(), since };
   }
 
   return { observe, summary, poll, flush };

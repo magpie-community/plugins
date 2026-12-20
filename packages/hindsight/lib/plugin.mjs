@@ -31,7 +31,29 @@ function operationId(hash) {
 export function createPlugin({ fetcher = fetch, nativePolicy = () => ({}), observe = () => {}, checkBank } = {}) {
   const conversation = createConversationStore();
   const health = new Map();
+  const parsedConfigs = new Map();
   let pendingRecalls = 0;
+
+  function parseOptions(raw) {
+    let serialized = "";
+    try { serialized = JSON.stringify(raw ?? {}); } catch { serialized = ""; }
+    if (serialized && serialized.length <= 16384) {
+      const cached = parsedConfigs.get(serialized);
+      if (cached) {
+        parsedConfigs.delete(serialized);
+        parsedConfigs.set(serialized, cached);
+        return cached;
+      }
+      const config = configuration(raw);
+      const revision = hash(config).slice(0, 12);
+      const entry = { config, revision };
+      parsedConfigs.set(serialized, entry);
+      if (parsedConfigs.size > 16) parsedConfigs.delete(parsedConfigs.keys().next().value);
+      return entry;
+    }
+    const config = configuration(raw);
+    return { config, revision: hash(config).slice(0, 12) };
+  }
 
   function record(ctx, config, action, code, extras = {}) {
     try {
@@ -63,7 +85,7 @@ export function createPlugin({ fetcher = fetch, nativePolicy = () => ({}), obser
       const client = new Hindsight(config, fetcher);
       if (override && checkBank) {
         const deadline = AbortSignal.timeout(budget);
-        const valid = await stopWaiting(Promise.resolve().then(() => checkBank(config)), deadline).catch(() => false);
+        const valid = await stopWaiting(Promise.resolve().then(() => checkBank(config, budget)), deadline).catch(() => false);
         if (deadline.aborted) throw new ApiError("timeout");
         if (!valid) throw new ApiError("bank-unverified");
       }
@@ -80,6 +102,10 @@ export function createPlugin({ fetcher = fetch, nativePolicy = () => ({}), obser
       if (code === "bank-unverified") record(ctx, config, "policy", code);
       if (RETRYABLE.has(code) && (++healthEntry.failures >= 3 || code === "rate-limited")) {
         healthEntry.until = Date.now() + BANK_COOLDOWN_MS;
+      } else if (!RETRYABLE.has(code) && healthEntry.probing) {
+        // Non-retryable response proves the server is reachable; exit half-open cooldown.
+        healthEntry.failures = 0;
+        healthEntry.until = 0;
       }
       record(ctx, config, "recall", code, { ms: Date.now() - start });
       throw error;
@@ -95,17 +121,20 @@ export function createPlugin({ fetcher = fetch, nativePolicy = () => ({}), obser
         report(ctx, "skipped");
         return undefined;
       }
-      let config;
-      try { config = configuration(ctx.options); }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        report(ctx, "skipped");
+        return undefined;
+      }
+      let baseConfig, revision;
+      try { ({ config: baseConfig, revision } = parseOptions(ctx.options)); }
       catch { report(ctx, "invalid"); record(ctx, null, "policy", "invalid"); return undefined; }
       if (ctx.state) delete ctx.state.hindsight;
       const agent = callerAgent(ctx);
       const identity = agentId(agent);
-      const policy = agentPolicy(config, agent, nativePolicy(identity));
-      const revision = hash(config).slice(0, 12);
-      const bank = gatewayBank(config, agent);
-      const override = bank !== config.bank;
-      config = { ...config, bank };
+      const policy = agentPolicy(baseConfig, agent, nativePolicy(identity));
+      const bank = gatewayBank(baseConfig, agent);
+      const override = bank !== baseConfig.bank;
+      const config = override ? { ...baseConfig, bank } : baseConfig;
       const shouldRecall = policy.recall.owner === "gateway";
       const shouldCapture = policy.capture.owner === "gateway";
       record(ctx, config, "request", "seen", { revision });
