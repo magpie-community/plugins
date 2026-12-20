@@ -60,7 +60,7 @@ magpie plugin login splash
 
 不要在 args 中重复 model、host、port、max-context、idle-release、api-key 等插件管理的选项。启动使用参数数组，不执行 shell 命令。
 
-模型列表读取 Splash selection 链接及其 `model.json`，检查记录的文件路径和大小，跳过旧 package、断链和缺失文件。刷新只读取磁盘，不启动模型或访问网络；不校验整份权重哈希，最终兼容性由 Splash 启动检查。同一模型 ID 的多个安装只列一个。外部模式的上下文和图片能力必须与服务实际配置一致。输出上限是 `min(32768, context / 4)`。
+模型列表读取 Splash selection 链接及其 `model.json`，检查记录的文件路径和大小，跳过旧 package、断链和缺失文件。刷新只读取磁盘，不启动模型或访问网络；不校验整份权重哈希，最终兼容性由 Splash 启动检查。同一模型 ID 的多个安装只列一个。仅显示带模型名的安装；与模型名启动参数、图片能力及上下文相同的绝对路径仍可用于旧请求，纯本地绝对路径不会列出。外部模式的上下文和图片能力必须与服务实际配置一致。输出上限是 `min(32768, context / 4)`。
 
 ## 连接已经运行的 Splash
 

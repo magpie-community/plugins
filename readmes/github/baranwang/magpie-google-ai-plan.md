@@ -25,9 +25,10 @@ magpie plugin add github:baranwang/magpie-google-ai-plan
 
 ## 支持的模型
 
-- Gemini 4 Hydrogen · `gemini-4-hydrogen`
-- Gemini 4 Neon · `gemini-4-neon`
-- Gemini 4 Carbon · `gemini-4-carbon`
+- Gemini Helium · `gemini-helium`
+- Gemini Hydrogen · `gemini-4-hydrogen`
+- Gemini Neon · `gemini-4-neon`
+- Gemini Carbon · `gemini-4-carbon`
 - Gemini 3.5 Flash-Lite · `gemini-3.5-flash-lite`
 
 模型共用 Google AI 的第三方月额度。额度耗尽时，Google 提供的重置时间会显示在错误提示中。

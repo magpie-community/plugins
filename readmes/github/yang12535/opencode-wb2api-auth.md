@@ -1,0 +1,76 @@
+# wb2api 自建网关 · Magpie 插件
+
+[在 Magpie 打开](https://usemagpie.ai/p/github/yang12535/opencode-wb2api-auth) · [使用说明](#快速开始) · [MIT](LICENSE)
+
+Connect a self-hosted wb2api gateway to Magpie. Discover chat models, track CN and Global credits separately, and optionally prioritize expiring grants.
+
+把你已部署的 [workbuddy2api-panel](https://github.com/misakano7545/workbuddy2api-panel) 接入 [Magpie](https://usemagpie.ai/)。一个 Magpie 账号对应一个网关。插件从网关获取聊天模型、分区余额和最近到期的积分。WorkBuddy 登录、令牌刷新和账号调度继续由网关处理。
+
+如果你想直接登录 WorkBuddy，可以使用社区插件 `@magpie-community/opencode-workbuddy-auth`。本插件需要一个可访问的 wb2api 实例和它的 API key。
+
+## 快速开始
+
+在 Magpie 的「插件 → 发现 → 非官方插件 · GitHub」中搜索 `wb2api`，安装后在供应商列表选择「wb2api 自建网关」。也可以在终端执行以下命令。
+
+```bash
+magpie plugin add github:yang12535/opencode-wb2api-auth
+magpie plugin login wb2api
+```
+
+1. 填写网关根地址或以 `/v1` 结尾的地址。本机默认 `http://127.0.0.1:7863/v1`，远程可用 `https://gateway.example.com/v1`。请填写实际端口。
+2. 填写网关对外服务的 API key。若部署时设置了 `WB2A_API_KEY`，请使用该配置实际生效的值。
+3. 用 `magpie models` 查找 `wb2api/` 开头的模型，执行 `magpie quota wb2api --json` 查看积分。这两步无需发起模型生成请求。
+
+**登录报重定向错误时**，请检查端口、HTTP 或 HTTPS 以及反向代理的目标路径。插件读取模型和用量时拒绝跟随跳转。请直接填写最终地址，确保站点根目录下的 `/healthz`、`/v1/models` 和 `/status` 都由 wb2api 提供。
+
+## 模型
+
+模型名保持 `cn:` / `global:` 前缀。插件读取上下文和输出限制、视觉与工具能力、推理档位及 `credits` 倍率，过滤生图和视频模型。生图、视频等能力仍可接 wb2api 自己的 `/mcp`，本版本不把它们注册成聊天模型。
+
+Magpie 默认向客户端展示前 24 个模型。可以在供应商页面调整勾选，或用 `magpie provider models wb2api +<model>` 加入目录中的模型。
+
+## 积分到期和自动路由
+
+用量卡从 `GET /status` 读取总余额和 CN、Global 各自最近到期的积分。Magpie 用 `runsOutAt` 和 `runsOut` 显示期限及分值。要看原始时间，可执行 `magpie quota wb2api --json`，带 Z 的时间为 UTC。卡片按设备时区显示。积分到期不会重置整个余额。
+
+- 默认按 `cn:` 和 `global:` 分开计算。Smart 在其他排序条件相同时可参考到期时间。直接选择固定模型的请求仍发给该模型。
+- 若确认临期积分都是赠送的，可在供应商的插件选项中开启 **24 小时内到期的赠分优先**。该选项影响本机所有 wb2api 实例。用量刷新时，只有未来 24 小时内到期且可调度的那一区会得到 `free` 标记。使用“免费额度按到期时间优先”（`expiring`）分组才有明确的赠分优先顺序。
+- wb2api 没有在到期批次里标明赠送或购买。混合付费积分时建议保持关闭。标记作用于整个区域，到期批次用完与下一次刷新之间可能继续消耗其他积分。Magpie 根据已有请求选路，不会自动发请求消耗积分。
+- 分组需包含两区候选，且允许请求在两区间切换。下面以 Hy4 为例，先确认两个模型都已添加，分组名尚未使用。第三条命令创建新组，只在客户端选中 `group/wb-hy4-expiry` 时生效。
+
+```bash
+magpie plugin options wb2api '{"expiring-free":true}'
+magpie quota refresh wb2api --json
+magpie group add wb-hy4-expiry models=wb2api/cn:hy4std,wb2api/global:hy4std routing=expiring stays=off
+```
+
+关闭赠分标记可执行 `magpie plugin options wb2api '{"expiring-free":false}'`，再刷新用量。分组仍然保留。Magpie 负责选模型和区域，wb2api 负责选账号。后端的 `pool.prefer_expiring` 可以给临期账号加权。插件不会改动服务器配置。
+
+### 到期数据的口径
+
+优先使用 `accounts[].credits_expiry_buckets`。wb2api 按账号、北京时间自然日汇总，时间取当天最早截止点，分值为该日合计。同区域、相同截止时间的记录合并，分值不超过剩余余额。估算日期及当时无法调度的记录只展示提示。禁用账号、已过期和零余额批次跳过。
+
+旧版只有 `credits_earliest_expiry` 和 `credits_earliest_remaining` 时使用这两个字段。只有总余额时保留总余额显示，不猜测到期时间。详见 [Magpie 用量字段](https://usemagpie.ai/docs/zh/plugins) 和 [wb2api 账号状态](https://github.com/misakano7545/workbuddy2api-panel/blob/409d86f89a7e5399d44593e3273da36e6b45273c/internal/pool/entry.go)。
+
+## 安全与限制
+
+- 只连接你信任的网关。插件读取模型和积分时会向所填地址发送 API key。网关会收到所选模型的请求内容。Magpie 在本机插件登录配置中保存网关地址与密钥，插件不另建凭据文件。
+- 推荐使用 HTTPS。回环、私有地址、Tailscale 和部分本地域名允许 HTTP。地址检查基于主机名，不验证 DNS 解析结果。请自行确认网络可信。
+- 地址与 key 按 Magpie 账号保存，可登录多个 wb2api 实例。不要在 Magpie 里重复导入 wb2api 池内的底层 WorkBuddy 账号，否则会变成双层账号池。
+- 模型目录请求失败时抛错，让 Magpie 保留上一次列表；成功返回空列表时会如实显示空列表。
+- 上游固定走 Chat Completions。Claude Code 的 Messages、Codex 的 Responses 等客户端协议由 Magpie 转成 Chat，插件不增加第二条上游协议路径。
+
+## 本地开发
+
+需要 [Bun](https://bun.sh/)。仓库根目录包含可直接加载的 `index.mjs`，无需构建，也没有运行时依赖。在仓库目录执行以下命令。
+
+```bash
+bun test
+magpie plugin add "$PWD"
+```
+
+用量卡、临期优先和插件选项依赖 Magpie 的宿主接口。测试基于 Magpie 0.1.6872。单元测试使用模拟数据，不需要真实账号或密钥。
+
+## 许可
+
+本插件使用 [MIT 许可证](LICENSE)。这是独立开发的非官方插件。

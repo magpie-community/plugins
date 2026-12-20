@@ -31,6 +31,10 @@ GPT-6.3 Astra 以原生 Responses 为主协议、启用推理且支持 `xhigh` �
 
 Ultra 由 Codex 选择多智能体工作方式。在 Codex 0.179.0 中，官方目录的 `multi_agent_reasoning_effort` 为 `xhigh`，Magpie 生成目录时从运行 Magpie 的电脑上读取 Codex 模型缓存。缓存缺少该模型时，Codex 会以 `max` 发送 Ultra 请求。可用 `codex debug models --bundled` 对照官方目录。Persistent 由 Codex 发送 `disabled` 并附加持续模式指令和时间预算。
 
+#### Codex 远程压缩
+
+插件供应商已声明 `compaction: true`。使用支持该字段的 Magpie 版本，刷新「神盾 Aigis」提供商后，在 Codex 配置中启用 `remote_compaction = "v2"`，原生 Responses 模型的 `/compact` 会把压缩请求交给 Aigis。Responses 转 Chat 的模型继续使用 Codex 本地压缩。`seals` 暂未声明，等待 Aigis OAuth 号池会话亲和性验证完成。
+
 #### Magpie 额度重置卡
 
 插件 0.2.0 配合 Aigis 2.39.0 起支持手动用卡。旧版网关可继续查询普通额度。
@@ -88,6 +92,10 @@ This package discovers the models available to your Aigis API key. Use a gateway
 ### Gemini routing
 
 Starting with plugin 0.2.2, Magpie and OpenCode use only the native Gemini protocol for Gemini models. The plugin hides Gemini models without a confirmed native route. Run `magpie provider refresh aigis` after updating. Leave the model on Auto even if Magpie omits Gemini from the menu. Magpie 0.1.6755 then converts Chat, Responses (including Codex) and Messages requests through CodeAssist. If a manual protocol override triggers a local error, switch the model back to Auto and save.
+
+### Codex remote compaction
+
+The plugin provider declares `compaction: true`. With a Magpie version that supports this capability, refresh the Aigis provider and enable `remote_compaction = "v2"` in Codex. Native Responses models send `/compact` through Aigis. Responses-to-Chat models continue to use Codex local compaction. `seals` remains undeclared until Aigis OAuth session affinity has been verified.
 
 ### Reset cards in Magpie
 

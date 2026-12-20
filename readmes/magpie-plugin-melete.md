@@ -77,4 +77,4 @@ Shares the full 8-civilization Melete interface with DSH and Antigravity, suppor
 
 Run `npm test` for automated tests. `node test/real-runtime.mjs dsh` and `node test/real-runtime.mjs codex` use synthetic histories but call real agents and models and consume quota.
 
-Code: Apache-2.0. The bundled Melete Lens: CC BY 4.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). This is an early version; community listing is pending.
+Code: starting from v0.4.0, Melete author-owned code switched from Apache-2.0 to **MITNC-1.0** (custom source-available license, `LicenseRef-MITNC-1.0`, see [LICENSE](LICENSE)). Prior external contributions (`Clever530`) remain under Apache-2.0 (see [LICENSE-APACHE-2.0](LICENSE-APACHE-2.0) and [NOTICE](NOTICE)), and prior Apache-2.0 releases (`<= v0.3.8`) retain their original authorization. The bundled Melete Lens remains CC BY 4.0; see [NOTICE](NOTICE) for bundled React (MIT) and background photo attributions. This is an early version; community listing is pending.

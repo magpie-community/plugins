@@ -2,11 +2,11 @@
 
 **无需 Grok Build（Cursor）订阅也能用**：本插件把 **Magpie** 中配置的模型与路由组接入 Grok Build 的模型菜单，默认隐藏 Grok Build Auto 入口，保留 Grok Build 原有登录与 Tab 补全；也可开启「显示 Grok Build 官方模型」，让官方模型与 Magpie 模型同时可选。
 
-- **当前版本**：`0.2.95`（本地增强版）
+- **当前版本**：`0.2.97`（本地增强版）
 - **适配范围**：Grok Build（Cursor）3.28.x ～ 3.35.4（已适配 3.34.23 / 3.35.4）；控制台会读取本机实际版本，超出范围时标记「未验证」并建议先运行自检
 - **平台支持**：macOS（Apple Silicon 与 Intel x64，LaunchAgent 守护；Intel 引擎从对应 Release 资产按平台下载）、Windows x64（登录自启动用启动文件夹 VBS，被安全软件拦截时自动回退到 `HKCU` Run 注册表项；控制台的「启动 / 重启」经按需计划任务拉起后台，Magpie 更换插件宿主不会影响桥接；0.2.51 起 Agents Window 通过接管开始菜单启动入口注入代理，控制台支持 Windows 运行态诊断；引擎从 win32-x64 Release 资产按平台下载，无需管理员权限即可常驻；首次信任证书需一次管理员确认）与 Linux x64/arm64（systemd 用户单元守护，引擎从 linux-<arch> Release 资产按平台下载；证书写入 Grok Build `argv.json` 与用户 NSS 库，无需 root；无 systemd 用户实例时回退为分离进程）
-- **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.42`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
-- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.95`，也支持本机源码安装
+- **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.44`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
+- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.97`，也支持本机源码安装
 - **变更记录**：[CHANGELOG.md](CHANGELOG.md)
 
 ---
@@ -83,6 +83,8 @@ Grok Build 的 Agent / Composer 默认只认自家订阅与官方后端。通过
 | 官方模型共存时启动桥接不再丢失官方模型禁用偏好或把选中项回到 Auto（官方目录失败时用缓存兜底，不返回纯本地目录；issue #40）；控制台提示自定义显示名避免与官方同名 | ✅ 0.2.93（引擎 0.2.42） |
 | Magpie 切换浅色/深色或跟随系统外观时，已打开的内嵌控制台即时同步主题与配色，保留展开面板与未保存编辑（无需刷新/重启；issue #42） | ✅ 0.2.94 |
 | 升级/初始化不再被 180 秒超时截断：引擎下载支持断点续传、自动重试、进度展示与手动导入；控制台分别显示插件包、已安装后台与引擎版本并标注「升级未完成」；切换中断自动恢复旧后台（issue #43） | ✅ 0.2.95 |
+| Auto-Review 分类器容错：官方 / Magpie 超时可配置（默认 15 秒，可设 30 秒）；瞬时失败重试一次；显式启用的备用 Magpie 审核（仅无结论失败时复核，明确结论不覆盖）；失败转手动审批时写明分类来源、原因类型与耗时（issue #44） | ✅ 0.2.96（引擎 0.2.43） |
+| Auto-Review 恢复重放复用审批决定（会话恢复时同一 pending 调用不再重复分类/二次超时）；审批下发与恢复重放日志；控制台新增「普通手动审批兼容（实验）」开关（分类失败时按普通手动审批下发，不带分类原因，用于排查客户端审批按钮不显示；issue #44 补充反馈） | ✅ 0.2.97（引擎 0.2.44） |
 | 分层自检（代理 / 证书 / 网关 / 模型） | ✅ 0.2.27 |
 | 模型隐藏 / 搜索 / 单模型测试 | ✅ 0.2.27 |
 | 最近调用接口与错误视图 | ✅ 0.2.28 |
@@ -258,7 +260,7 @@ Grok Build 请求里的 `requested_model.model_id` 是桥接生成的 `model_has
 从 Magpie 插件页安装（推荐）——在 **Magpie → Plugins** 添加固定版本地址：
 
 ```text
-github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.95
+github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.97
 ```
 
 从 Magpie 插件页安装或升级后，插件宿主会在首次安装或版本变化时**自动执行初始化并启动后台服务**，无需先手动点「启动」；未配置供应商模型时原生引擎也会以「等待模型」就绪运行，之后在 Magpie 添加供应商并连接模型即可自动热同步。若自动初始化失败，控制台会显示失败原因，可点「启动」重试。也可以在终端手动运行一次包内初始化：
@@ -423,7 +425,9 @@ bash setup.command uninstall
 | 关闭官方模型后 Auto 消失 | 桥接目录模式会隐藏 Grok Build 内置 Auto | 属预期；需要 Auto 时开启「显示 Grok Build 官方模型」 |
 | 控制台点「保存」没有任何反应（尤其是在 Magpie 内嵌页中） | Magpie 用 `sandbox="allow-scripts"`（不含 `allow-forms`）承载插件页面，浏览器会跳过表单提交、`submit` 事件不触发；0.2.40 及更早的保存按钮依赖表单提交 | 升级到 0.2.41+ 并刷新控制台页面（旧页面仍是旧按钮）；按钮已改为普通点击事件，回车也可保存 |
 | 在 Magpie 内嵌控制台点「端口设置」后页面空白/连接失败；在独立浏览器里点它只返回上一页 | Magpie 插件页是 sandbox iframe，跳到 `127.0.0.1` 后在 Windows 变成跨源 OOPIF，`history.back()` 返回 `wails.localhost` 的插件页会走网络并报 `ERR_CONNECTION_REFUSED`；独立浏览器没有上一条插件页历史 | 升级到 0.2.87+：「端口设置」改为页内弹窗说明，在 Magpie 的插件选项/插件页的端口设置卡片中修改 `controlPort`；临时可直接用浏览器打开 `http://127.0.0.1:3580/` |
-| Run Mode 选择 Auto-Review 后所有动作都要求手动审批（未订阅 / 官方分类器不可用） | 默认使用 Cursor 官方分类器，未订阅 / 401 / 超时会按 fail-closed 转手动审批，不会自动放行 | 在控制台「Auto-Review」卡片把分类器来源改为「Magpie 模型」并选择模型后保存，引擎自动重启生效 |
+| Run Mode 选择 Auto-Review 后所有动作都要求手动审批（未订阅 / 官方分类器不可用） | 默认使用 Cursor 官方分类器，未订阅 / 401 / 超时会按 fail-closed 转手动审批，不会自动放行 | 先看手动审批卡片上的原因（分类来源 / 超时 / 鉴权失败等）与耗时；在控制台「Auto-Review」卡片可调高分类超时（如 30 秒）、开启备用 Magpie 审核，或把分类器来源改为「Magpie 模型」并选择模型后保存，引擎自动重启生效 |
+| Auto-Review 官方分类器偶尔超时后转手动审批，分不清是超时、鉴权失败还是被拒绝 | 0.2.95 及以前官方分类器固定 10 秒超时（发送与读响应各算一次）、失败不重试，任何失败都显示同一句通用英文文案 | 升级到 0.2.96（引擎 0.2.43）：控制台「Auto-Review」卡片可设官方 / Magpie 分类超时（默认 15 秒，5–120 秒）、瞬时失败重试一次（默认开启），并可显式启用备用 Magpie 模型复核（仅在官方超时 / 网络 / 5xx / 空响应等未给出结论时触发，明确放行或拒绝不覆盖）；失败的手动审批原因会写明分类来源、失败类型与耗时（issue #44） |
+| Auto-Review 超时转手动审批后聊天面板停在「Taking longer than expected…」看不到批准/拒绝按钮；会话恢复后同一命令又被重新审核并再次超时 | 0.2.96 及以前：手动审批请求已送达客户端并登记为阻塞待决策（无障碍提示「Agent needs your approval to run…」），但按钮显示受客户端渲染与会话恢复状态影响；会话恢复（Resume）时引擎会重新执行整轮 pending 工具调用，再次调用分类器并可能再次超时、对同一 tool_call_id 重发审批请求 | 升级到 0.2.97（引擎 0.2.44）：恢复重放同一 pending 调用时复用原审批决定（不再重复分类 / 二次超时），并新增「恢复重放」「审批请求已下发」日志；控制台「Auto-Review」卡片的「普通手动审批兼容（实验）」开启后，分类失败转手动审批时不再附带分类原因（不写 smart_mode_approval），可用于与客户端对证按钮是否显示；若仍不显示，请附客户端日志到 issue #44 |
 | Magpie 内打开桥接控制台空白，但浏览器打开 `http://127.0.0.1:3580/` 正常 | 控制服务正常，问题在 Magpie 插件页 iframe 的加载/渲染；可能是首次打开等待插件宿主、WebView2 profile/环境变量异常，或点过「端口设置」后返回失败 | 先等 10 秒看是否出现「页面停止工作」；完全退出重开 Magpie；确认没有异常的 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`；升级 0.2.87+ 后在 `app.log` 搜索 `[cursor-bridge-control] console page requested` 确认内嵌页是否请求到控制服务；临时直接用浏览器控制台 |
 | Windows：保存时提示「文件正被其他程序占用」 | 后台每 2 秒轮询设置文件，杀毒扫描或句柄滞留会让替换瞬间失败 | 0.2.41+ 已自动重试；仍失败时稍后重试，或把安装目录加入杀毒软件排除项 |
 | 切换「显示 Grok Build 官方模型」后短暂断流 | 切换会就地重启引擎（约 3–4 秒），进行中的对话可能中断一次 | 属预期；等状态卡片「模型目录」不再显示「切换中」后继续对话 |
@@ -673,8 +677,8 @@ Windows 的 Grok Build 不会解析登录 shell 环境（日志中的 `resolveSh
 `scripts/build-native.sh` 做的事：
 
 ```text
-1. git clone --branch engine-0.2.42 --depth 1 kingchen95272025/cursor-byok-enhanced
-2. 校验 HEAD == 0c78d07273e442e04f97608df00afc392c2e4b7e
+1. git clone --branch engine-0.2.44 --depth 1 kingchen95272025/cursor-byok-enhanced
+2. 校验 HEAD == a8a5db9b02a317a87a636ee95a17f8d47dbecce2
 3. cargo build --release --locked -p cursor-server --bin cursor-magpie-bridge
 4. 复制到 bin/，校验 --version 与 integrity.json 的 engineVersion 一致
 5. 重写 integrity.json（version + engine + platforms.darwin-arm64 + engineAssets.darwin-arm64）

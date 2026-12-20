@@ -1,6 +1,6 @@
 # OpenKodo Magpie Plugin
 
-Provider plugin that puts [OpenKodo](https://openkodo.dev) into Magpie and
+Provider plugin that puts [OpenKodo](https://openkodo.ai) into Magpie and
 OpenCode: your plan, usage windows, and the live model catalog.
 Provider id: `openkodo`.
 
@@ -14,7 +14,7 @@ Provider id: `openkodo`.
   `limit.input`; there is no artificial 200k cap
 - Thinking levels for every model that declares them, taken from the
   authenticated `GET /v1/models` descriptor
-- The live catalog from [`/api/public/models`](https://api.openkodo.dev/api/public/models)
+- The live catalog from [`/api/public/models`](https://api.openkodo.ai/api/public/models)
 
 ## How the windows work
 
@@ -41,12 +41,12 @@ pnpm add openkodo
 
 Paste an OpenKodo API key from **Console → API keys**. Keys start with
 `ok_live_`. The plugin validates the key against
-`https://api.openkodo.dev/api/plugin/usage`; it never stores anything except
+`https://api.openkodo.ai/api/plugin/usage`; it never stores anything except
 the key itself, and it never creates keys, changes plans, or spends credits.
 
 ## Provider
 
-- Base URL: `https://api.openkodo.dev/v1`
+- Base URL: `https://api.openkodo.ai/v1`
 - SDK: `@ai-sdk/openai-compatible`
 - Models: fetched live, with a bundled fallback for offline starts
 
