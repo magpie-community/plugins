@@ -28,7 +28,8 @@
   },
   "magpie": {
     "options": {
-      "nativeTools": false
+      "nativeTools": false,
+      "nativeImages": true
     }
   }
 }

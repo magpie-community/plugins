@@ -156,6 +156,74 @@ describe("local rewrite: native image history budget", () => {
   })
 })
 
+describe("local rewrite: native-first long-history compaction", () => {
+  const group = (i, size = 200_000) => [
+    { role: "user", content: `TASK-${i} ` + "u".repeat(size) },
+    { role: "assistant", content: "", tool_calls: [{ id: `group-call-${i}`, type: "function", function: { name: "read", arguments: JSON.stringify({ file_path: `f${i}` }) } }] },
+    { role: "tool", tool_call_id: `group-call-${i}`, name: "read", content: `RESULT-${i} ` + "r".repeat(1000) },
+  ]
+
+  test("text-only history above the old 700 KB native limit is pruned by whole task groups to the steady target", () => {
+    const built = buildNativeRound({ conversationId: "conv-prune", turnRequestId: "turn-prune", tools: nativeTools, toolChoice: "auto", modelType: 77, messages: [...group(0), ...group(1), ...group(2), ...group(3)] })
+    expect(built.omittedGroups).toBeGreaterThan(0)
+    expect(built.omittedImages).toBe(0)
+    const roundBytes = Buffer.byteLength(JSON.stringify(built.roundBody))
+    expect(roundBytes).toBeLessThanOrEqual(650_000)
+    expect(built.messages[0].content[0]).toEqual({ type: "text", text: expect.stringContaining("Earlier conversation history omitted") })
+    const serialized = JSON.stringify(built.messages)
+    expect(serialized).not.toContain("TASK-0")
+    expect(serialized).not.toContain("group-call-0")
+    expect(serialized).not.toContain("RESULT-0")
+    expect(serialized).toContain("TASK-3")
+    expect(serialized).toContain("RESULT-3")
+    // Every retained tool_use still has its own immediately following tool_result.
+    const uses = [], results = []
+    built.messages.forEach((m, i) => {
+      for (const b of m.content) {
+        if (b.type === "tool_use") uses.push({ id: b.toolCallId, next: built.messages[i + 1] })
+        if (b.type === "tool_result") results.push(b.toolCallId)
+      }
+    })
+    expect(uses.length).toBeGreaterThan(0)
+    for (const use of uses) {
+      expect(use.next.type).toBe("tool")
+      expect(use.next.content.some((b) => b.type === "tool_result" && b.toolCallId === use.id)).toBe(true)
+    }
+    expect(results.sort()).toEqual(uses.map((u) => u.id).sort())
+  })
+
+  test("pipeline: a 760 KB real-style history enters native (not text fallback), keeps latest tool result pair and marks omission", async () => {
+    const oldUser = "OLD_TASK " + "x".repeat(760_000)
+    const messages = [
+      { role: "user", content: oldUser },
+      { role: "assistant", content: "", tool_calls: [{ id: "old-call", type: "function", function: { name: "read", arguments: '{"file_path":"old.txt"}' } }] },
+      { role: "tool", tool_call_id: "old-call", name: "read", content: "OLD_RESULT" },
+      { role: "user", content: "CURRENT_TASK " + "y".repeat(1000) },
+      { role: "assistant", content: "", tool_calls: [{ id: "current-call", type: "function", function: { name: "read", arguments: '{"file_path":"now.txt"}' } }] },
+      { role: "tool", tool_call_id: "current-call", name: "read", content: "CURRENT_RESULT" },
+    ]
+    expect(Buffer.byteLength(JSON.stringify(messages))).toBeGreaterThan(700_000)
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "prune-final", finished: true, content: [text("NATIVE-FIRST-OK", "done")] })]]
+    const loader = await loaderFor()
+    const res = await chat(loader, { stream: false, messages, tools: nativeTools })
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("NATIVE-FIRST-OK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.roundBodies).toHaveLength(1)
+    const round = fake.state.roundBodies[0]
+    expect(round.messages.map((m) => m.type)).toEqual(["user", "assistant", "tool", "user"])
+    const serialized = JSON.stringify(round)
+    expect(serialized).toContain("Earlier conversation history omitted")
+    expect(serialized).toContain("CURRENT_TASK")
+    expect(serialized).toContain("CURRENT_RESULT")
+    expect(serialized).not.toContain("OLD_TASK")
+    expect(serialized).not.toContain("OLD_RESULT")
+    expect(serialized).not.toContain("old-call")
+    expect(Buffer.byteLength(serialized)).toBeLessThanOrEqual(650_000)
+    expect(fake.state.turnBodies[0].toolConfigs).toHaveLength(2)
+  })
+})
+
 describe("local rewrite: transcript/DSML and mixed-call hardening", () => {
   test("observed [User]/Tool-result echo beside a real call is suppressed, real call kept", () => {
     const leak = "[User]\nTool result for call_26618142bdf34ba6974cebe9:\nSuccess. Updated the following files:\nM E:\\linux-ios17\\tmp\\sub_bn549_551_frontier.md"

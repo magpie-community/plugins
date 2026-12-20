@@ -1987,11 +1987,13 @@ function nativeToolsEligible(chat) {
     }
   }
   try {
-    // Text-only history keeps the measured safe native threshold. Image-bearing
-    // history may be larger: native_proto drops the oldest images (with a
-    // neutral placeholder) until the actual round/turn fits its 1 MB budget.
+    // Native-first: large histories may enter preflight; native_proto prunes
+    // old whole task groups to a steady-state byte target (and, if still
+    // needed, oldest images) before serializing. Only absurdly large input is
+    // rejected here; a single oversized indivisible group fails preflight and
+    // transparently uses the bounded text path.
     const messageBytes = Buffer.byteLength(JSON.stringify(chat.messages), "utf8")
-    if (hasImages ? messageBytes > 32 * 1024 * 1024 : messageBytes > 700_000) return false
+    if (messageBytes > 32 * 1024 * 1024) return false
     if (hasTools && Buffer.byteLength(JSON.stringify(chat.tools), "utf8") > 120_000) return false
   } catch { return false }
   return hasTools || hasImages
@@ -2023,7 +2025,7 @@ async function openNativeToolChat({ token, chat, spec, signal }) {
   const input = Array.isArray(chat.messages) ? chat.messages.slice() : []
   if (!input.length) return null
   const lastRole = input[input.length - 1]?.role
-  if (lastRole === "tool") input.push({ role: "user", content: NATIVE_CONTINUE_AFTER_TOOL })
+  if (lastRole === "tool") input.push({ role: "user", content: NATIVE_CONTINUE_AFTER_TOOL, _nativeContinuation: true })
   else if (lastRole !== "user") return null
   const state = new proto.NativeConversation()
   const transport = new proto.NativeHTTPTransport({ origin: ORIGIN, headers: gatewayHeaders(token), fetchImpl: fetch })

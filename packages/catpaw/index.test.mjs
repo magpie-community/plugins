@@ -2402,14 +2402,16 @@ describe("optional native tool transport", () => {
     expect((await res.json()).choices[0].message.content).toBe("你好，收到")
     expect(fake.state.turnBodies[0].toolConfigs ?? []).toEqual([])
 
-    // >700 KB messages are outside native eligibility and use the bounded text tool path instead.
+    // A single indivisible message over the native 1 MB hard budget cannot be
+    // pruned without losing the current task, so preflight falls back to the
+    // bounded text tool path instead.
     fake.state.reset()
     const callText = JSON.stringify({ tool_calls: [{ name: "read", arguments: { file_path: "big.txt" } }] })
     fake.state.turnFramesQueue = [[
       { message: { content: [{ type: "text", text: callText }] } },
       { message: { content: [{ type: "text", text: callText }] }, finished: true },
     ]]
-    const big = await request(loader, { model: "longcat-2.0", stream: false, messages: [{ role: "user", content: "x".repeat(705_000) }], tools: nativeTools, tool_choice: "auto" })
+    const big = await request(loader, { model: "longcat-2.0", stream: false, messages: [{ role: "user", content: "x".repeat(1_100_000) }], tools: nativeTools, tool_choice: "auto" })
     expect(big.status).toBe(200)
     expect((await big.json()).choices[0].message.tool_calls[0].function.name).toBe("read")
     expect(fake.state.turnBodies[0].toolConfigs ?? []).toEqual([])

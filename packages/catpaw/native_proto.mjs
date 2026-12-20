@@ -10,6 +10,11 @@ const MAX_DESCRIPTION_CHARS = 8000
 // measured ~1 MiB ingress limit. Older images are the lowest-priority history.
 const NATIVE_BODY_BUDGET = 1_000_000
 const NATIVE_IMAGE_OMITTED = "[Earlier image omitted to keep the context window within limits; transcript text remains.]"
+// Native rounds around 760 KB were seen hitting the upstream OpenResty timeout.
+// Keep a steady-state margin; the hard serializer budget above remains the
+// final guard. Tunable for tests/diagnosis without changing plugin code.
+const NATIVE_HISTORY_TARGET_BYTES = Math.min(Number(process.env.CATPAW_NATIVE_HISTORY_BUDGET) || 650_000, NATIVE_BODY_BUDGET)
+const NATIVE_HISTORY_OMITTED = "[Earlier conversation history omitted to keep this native request within upstream limits; retained messages follow.]"
 
 /** A request-shape rejection raised before any native round is sent. */
 export class NativeValidationError extends TypeError {}
@@ -208,7 +213,12 @@ export function buildNativeHistory(messages, idFactory = () => crypto.randomUUID
       }
     } else if (msg.role === "user" && (content.length === 0 || content.every((b) => b.type === "text" && !String(b.text ?? "").trim())))
       throw invalid("user message content cannot be empty")
-    out.push({ type: msg.role, messageId, content, finished })
+    const record = { type: msg.role, messageId, content, finished }
+    // Internal-only marker: the next user message is a continuation nudge for
+    // this unresolved tool group, not a new user task. WeakSet keeps it out of
+    // every serialized native body.
+    if (msg._nativeContinuation === true) nativeContinuationMessages.add(record)
+    out.push(record)
   }
   // The native protocol rejects adjacent `tool` messages ("tool 消息后面只能
   // 是 user 或 assistant"). OpenAI emits one tool message per result, so merge
@@ -233,6 +243,32 @@ export function buildNativeHistory(messages, idFactory = () => crypto.randomUUID
   return { messages: merged, system_prompt: system.length ? system.join("\n\n") : null, rules_message: rules.length ? rules.join("\n\n") : null }
 }
 
+// One native "turn group" is a user task and everything the assistant/tool
+// exchange did for it, up to the next user task. A user continuation appended
+// after tool results belongs to the preceding group. Groups are atomic so
+// pruning can never leave a tool_result without its tool_use (or vice versa).
+const nativeContinuationMessages = new WeakSet()
+
+function nativeHistoryGroups(messages) {
+  const groups = []
+  for (const message of messages) {
+    const prev = groups[groups.length - 1]
+    if (!prev || (message.type === "user" && !nativeContinuationMessages.has(message))) groups.push([message])
+    else prev.push(message)
+  }
+  return groups
+}
+
+function nativeHistoryOmissionMarker(messages) {
+  const note = { type: "text", text: NATIVE_HISTORY_OMITTED }
+  const first = messages[0]
+  if (first?.type === "user" && Array.isArray(first.content)) {
+    first.content = [note, ...first.content]
+    return messages
+  }
+  return [{ type: "user", messageId: crypto.randomUUID(), content: [note], finished: true }, ...messages]
+}
+
 /** Build the two native request bodies for a new native tool round. */
 export function buildNativeRound({ conversationId, turnRequestId, messages, tools = [], toolChoice, modelType, systemPromptContext, rulesMessage }) {
   if (!conversationId || !turnRequestId || conversationId === turnRequestId) throw invalid("conversationId and distinct turnRequestId are required")
@@ -249,12 +285,16 @@ export function buildNativeRound({ conversationId, turnRequestId, messages, tool
   if (rules) directives.rulesMessage = rules
   const round = { conversationId, source: identity.source, messages: normalized.messages, modelType, mode: identity.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", ...directives }
   const turn = { conversationId, turnRequestId, source: identity.source, action: "turn", message: last, modelType, mode: identity.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", toolConfigs: toolState.configs, availableTools: toolState.available, ...directives }
+  const maxBytes = () => Math.max(Buffer.byteLength(JSON.stringify(round)), Buffer.byteLength(JSON.stringify(turn)))
   let omittedImages = 0
-  const oversized = () => Math.max(Buffer.byteLength(JSON.stringify(round)), Buffer.byteLength(JSON.stringify(turn))) > NATIVE_BODY_BUDGET
-  while (oversized()) {
-    const totalImages = round.messages.reduce((n, m) => n + (m.content || []).filter((b) => b.type === "image_url").length, 0)
-    if (totalImages === 0) throw invalid("native request exceeds the upstream body budget")
-    if (totalImages <= 1) throw invalid("native request exceeds budget even with only its newest image")
+  let omittedGroups = 0
+  const totalImages = () => round.messages.reduce((n, m) => n + (m.content || []).filter((b) => b.type === "image_url").length, 0)
+  // Mixed/vision history keeps the proven 1 MB hard budget so up to three
+  // screenshots survive; text-only long sessions prune to the steadier timeout
+  // margin. (Observed image rounds near 900 KB succeeded; pure-text rounds at
+  // ~785 KB hit OpenResty 504.)
+  const targetBytes = totalImages() > 0 ? NATIVE_BODY_BUDGET : NATIVE_HISTORY_TARGET_BYTES
+  while (maxBytes() > targetBytes && totalImages() > 1) {
     let removed = false
     for (const m of round.messages) {
       if (m.type !== "user" || !Array.isArray(m.content)) continue
@@ -268,7 +308,27 @@ export function buildNativeRound({ conversationId, turnRequestId, messages, tool
     }
     if (!removed) throw invalid("native request exceeds budget with no removable image")
   }
-  return { roundBody: round, turnBody: turn, requestContext: { system_prompt: sys || "", rules_message: rules || "" }, toolState, messages: normalized.messages, omittedImages }
+  // Native-first for long text sessions: drop the oldest complete task groups,
+  // never partial tool pairs. Latest task(s) stay full; the marker makes the
+  // omission visible to the model.
+  if (maxBytes() > targetBytes) {
+    const groups = nativeHistoryGroups(round.messages)
+    while (groups.length > 1 && maxBytes() > targetBytes) {
+      groups.shift()
+      omittedGroups += 1
+      round.messages = groups.flat()
+      turn.message = round.messages[round.messages.length - 1]
+    }
+    if (omittedGroups > 0) {
+      round.messages = nativeHistoryOmissionMarker(groups.flat())
+      turn.message = round.messages[round.messages.length - 1]
+    }
+  }
+  if (maxBytes() > NATIVE_BODY_BUDGET) {
+    if (totalImages() === 0) throw invalid("native request exceeds the upstream body budget")
+    throw invalid("native request exceeds budget even with only its newest image")
+  }
+  return { roundBody: round, turnBody: turn, requestContext: { system_prompt: sys || "", rules_message: rules || "" }, toolState, messages: round.messages, omittedImages, omittedGroups }
 }
 
 /** Parse one cumulative native snapshot's message into text/reasoning/tool calls. */
