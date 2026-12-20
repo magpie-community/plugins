@@ -226,9 +226,40 @@ try {
       assert.ok(cardsInfo.backHref.includes("theme=dark") && cardsInfo.backHref.includes("lang=zh") && cardsInfo.backHref.includes("wall=1"),
         `${ename}: back link lost query params: ${cardsInfo.backHref}`);
 
+      // B16: wait for initial book layout to settle, then verify book -> sky blooms radially from exact centre (0, 0)
+      await pf.waitForFunction(() => {
+        const d = window.__deck;
+        if (!d || !d.S) return false;
+        let vis = 0;
+        for (let i = 0; i < d.S.length; i++) if (d.S[i] > 0.03) vis++;
+        return vis > 0 && vis <= 45;
+      }, null, { timeout: 8000 });
+      const bookToSky = await pf.evaluate(() => new Promise((resolve) => {
+        const d = window.__deck;
+        const btn = document.querySelector('.dk-modes button[data-m="sky"]');
+        const samples = [];
+        const t0 = performance.now();
+        btn.click();
+        function step() {
+          const dt = performance.now() - t0;
+          let sx = 0, sz = 0, cnt = 0;
+          for (let i = 0; i < d.S.length; i++) {
+            if (d.S[i] > 0.03) { sx += d.P[i].x; sz += d.P[i].z; cnt++; }
+          }
+          if (cnt >= 50 && cnt <= d.S.length - 30) {
+            samples.push({ t: Math.round(dt), cnt, meanX: +(sx / cnt).toFixed(3), meanZ: +(sz / cnt).toFixed(3) });
+          }
+          if (dt < 1700) requestAnimationFrame(step);
+          else resolve({ samples, finalVisible: cnt });
+        }
+        requestAnimationFrame(step);
+      }));
+      assert.ok(bookToSky.samples.length >= 2, `${ename}: expected mid-bloom samples, got ${JSON.stringify(bookToSky)}`);
+      const maxSkyX = Math.max(...bookToSky.samples.map((s) => Math.abs(s.meanX)));
+      assert.ok(bookToSky.finalVisible > 100, `${ename}: sky cards did not appear: ${JSON.stringify(bookToSky)}`);
+      assert.ok(maxSkyX < 0.1, `${ename}: book->sky expanded off-centre (max|meanX|=${maxSkyX}): ${JSON.stringify(bookToSky.samples)}`);
+
       // B12: sky -> book transition inside embedded /cards/ runs smoothly without stalling
-      await frame.locator('.dk-modes button[data-m="sky"]').click();
-      await page.waitForTimeout(400);
       const skyToBook = await pf.evaluate(() => new Promise((resolve) => {
         const btn = document.querySelector('.dk-modes button[data-m="book"]');
         const dts = [];
@@ -260,7 +291,7 @@ try {
       const badConsole = consoleErrors.filter((t) => /cors|sandbox|allow-popups|failed to fetch/i.test(t));
       assert.deepEqual(badConsole, [], `${ename}: CORS/sandbox console errors: ${badConsole.join("; ")}`);
 
-      console.log(`PASS ${ename}: B9 CORS + B10 split-pane (${elapsed}ms smooth jump) + B11 /cards/ + Back + B12 sky->book (${skyToBook.frames}f, max ${skyToBook.maxMs}ms) + B13 opaque avatar (${avInfo.bg})`);
+      console.log(`PASS ${ename}: B9 CORS + B10 split-pane (${elapsed}ms smooth jump) + B11 /cards/ + Back + B12 sky->book (${skyToBook.frames}f, max ${skyToBook.maxMs}ms) + B13 opaque avatar (${avInfo.bg}) + B16 book->sky center (${bookToSky.samples.length}s, max|x|=${maxSkyX})`);
       await ctx.close();
     } finally {
       await browser.close();
