@@ -30,6 +30,12 @@ export function clearNativeImageCompressionCache() {
   cache.clear()
 }
 
+export function nativeImageCompressionCacheStats() {
+  let keyChars = 0, valueUrlChars = 0
+  for (const [key, value] of cache) { keyChars += key.length; valueUrlChars += typeof value?.url === "string" ? value.url.length : 0 }
+  return { entries: cache.size, keyChars, valueUrlChars }
+}
+
 function encodeBase64(buf) {
   return Buffer.from(buf).toString("base64")
 }
@@ -48,7 +54,11 @@ export async function compressNativeImageDataUrl(url, {
     return { url, compressed: false, originalBytes: null, bytes: null, width: null, height: null, skipped: "no-image-codec" }
   }
   if (typeof url !== "string" || !/^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(url)) throw new TypeError("image compression accepts inline PNG/JPEG/WebP data URLs only")
-  const key = `${targetBytes}:${hardMaxBytes}:${url}`
+  // Never retain a multi-megabyte source data URL as a Map key. Keep only a
+  // fixed-size content digest; the cached value for a compressed image is the
+  // much smaller replacement URL.
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url))
+  const key = `${targetBytes}:${hardMaxBytes}:${[...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")}`
   const hit = cache.get(key)
   if (hit) return { ...hit }
   const comma = url.indexOf(",")

@@ -5,7 +5,7 @@ import path from "node:path"
 import { deflateSync } from "node:zlib"
 import { CatPawAuthPlugin, _internal as I } from "./index.mjs"
 import { buildNativeRound, prepareNativeImages, NativeConversation, nativeContextBudget, NativeSummaryStream } from "./native_proto.mjs"
-import { compressNativeImageDataUrl, clearNativeImageCompressionCache, OFFICIAL_IMAGE_TARGET_BYTES, OFFICIAL_IMAGE_HARD_BYTES, INLINE_IMAGE_TARGET_BYTES } from "./native_image_codec.mjs"
+import { compressNativeImageDataUrl, clearNativeImageCompressionCache, nativeImageCompressionCacheStats, OFFICIAL_IMAGE_TARGET_BYTES, OFFICIAL_IMAGE_HARD_BYTES, INLINE_IMAGE_TARGET_BYTES } from "./native_image_codec.mjs"
 import { fakeCatPaw } from "./fake.mjs"
 import { createNativeSessionPersistence } from "./native_session_persistence.mjs"
 
@@ -245,6 +245,10 @@ describe("local rewrite: official-style inline image compression", () => {
     const prepared = await prepareNativeImages(messages)
     expect(prepared.stats.compressed).toBe(1)
     expect(prepared.stats.finalBytes).toBeLessThanOrEqual(INLINE_IMAGE_TARGET_BYTES)
+    const cacheStats = nativeImageCompressionCacheStats()
+    expect(cacheStats.entries).toBe(1)
+    expect(cacheStats.keyChars).toBeLessThan(512) // SHA-256 key, never the 10MB source data URL
+    expect(cacheStats.valueUrlChars).toBeLessThan(1_000_000)
     const block = prepared.messages[0].content[1]
     expect(block.imageUrl.url.startsWith("data:image/jpeg;base64,")).toBe(true)
     expect(Buffer.byteLength(block.imageUrl.url)).toBeLessThan(1_000_000)

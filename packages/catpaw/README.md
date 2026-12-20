@@ -104,7 +104,8 @@ magpie plugin options catpaw '{"nativeTools":true}'
   原始 ≤640 KiB 且宽高 ≤2000 才 byte-for-byte 原样，其余逐级缩放的 JPEG 必须 ≤640 KiB，
   不能达标则明确失败，不再接受可能撑爆 body 的 3 MB fallback。大源 PNG（甚至旧 8 MiB URL
   上限以上、仍 ≤32 MiB）先由 codec 解压再缩到内联预算；超出新源上限仍拒绝。输入为 data URL
-  时压缩结果仍在本地；同图在后续轮次命中进程内 LRU，不重复转码。远端 HTTPS URL 不下载/不转码；
+  时压缩结果仍在本地；同图在后续轮次命中进程内 48 项 LRU，不重复转码；缓存键仅为 URL 的
+  SHA-256 摘要，绝不长期保留多 MB 原始 data URL。远端 HTTPS URL 不下载/不转码；
   无 `Bun.Image` 的运行环境保持原行为（不因无法压缩而使图片不可用）。
 - 流式调用会先等 `round` / `event`（新会话）被接受且最终 `turn` 返回 HTTP 200 响应头，
   之后才提交 HTTP 200 SSE；续接只等该 `/turn`。401 登录失效、402 余额不足、429 限流及其
