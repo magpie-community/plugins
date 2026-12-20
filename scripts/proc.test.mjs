@@ -99,6 +99,7 @@ test("runtime proc copies match the canonical implementation", () => {
     "gcp-ai": ["lib/lock.mjs"],
     gumloop: ["gumloop.mjs"],
     goanyapi: ["src/auth.ts"],
+    hindsight: ["page/local.mjs"],
     "kimi-desktop": ["adapter.mjs"],
     nanobot: ["runtime.mjs", "bridge.mjs"],
     "nowledge-mem-agent": ["lib/files.mjs"],

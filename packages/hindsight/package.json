@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/gateway-hindsight",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Automatic Hindsight memory recall and opt-in conversation capture for Magpie asynchronous gateway hooks.",
   "type": "module",
   "license": "Apache-2.0",

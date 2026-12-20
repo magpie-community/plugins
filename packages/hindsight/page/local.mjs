@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { mkdir, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join, dirname, isAbsolute, basename } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { processStatus } from "./proc.mjs";
 
 const run = promisify(execFile);
 const directory = join(process.env.LOCALAPPDATA || ".", "Magpie", "hindsight-runtime");
@@ -36,11 +37,15 @@ async function managed() {
     try {
       const info = await json(marker);
       if (!ports.includes(info.port) || !Number.isSafeInteger(info.pid) || info.pid <= 0) continue;
-      process.kill(info.pid, 0); // Existence check only.
-      live ??= { ...info, marker };
-    } catch (error) {
-      // Windows can terminate the plugin's process tree without exit hooks.
-      if (error.code === "ESRCH") await rm(marker, { force: true }).catch(() => {});
+      const status = processStatus(info.pid);
+      if (status.state === "dead") {
+        // Windows can terminate the plugin's process tree without exit hooks.
+        await rm(marker, { force: true }).catch(() => {});
+        continue;
+      }
+      if (status.state === "alive" || status.state === "permission") live ??= { ...info, marker };
+    } catch {
+      /* Ignore unreadable marker files. */
     }
   }
   return live;
@@ -266,8 +271,9 @@ async function acquireOperationLock() {
     if (error.code !== "EEXIST") throw error;
     const pid = Number(await readFile(lock, "utf8"));
     if (!Number.isSafeInteger(pid) || pid <= 0) return null;
-    try { process.kill(pid, 0); return null; }
-    catch (err) { if (err.code !== "ESRCH") throw err; }
+    const status = processStatus(pid);
+    if (status.state === "alive" || status.state === "permission") return null;
+    if (status.state === "unknown") throw status.error;
     await rm(lock);
     await writeFile(lock, String(process.pid), { flag: "wx" });
     return lock;

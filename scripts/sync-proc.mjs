@@ -15,6 +15,7 @@ const standalone = [
   "packages/gcp-ai/lib/proc.mjs",
   "packages/gumloop/proc.mjs",
   "packages/goanyapi/src/proc.mjs",
+  "packages/hindsight/page/proc.mjs",
   "packages/kimi-desktop/proc.mjs",
   "packages/nanobot/proc.mjs",
   "packages/nowledge-mem-agent/lib/proc.mjs",
