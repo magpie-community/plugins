@@ -1016,7 +1016,6 @@ export class NativeSummaryStream {
     if (message === undefined) return
     if (typeof message !== "object" || Array.isArray(message) || message.type !== "user") throw invalid("native summary expected a user summary message snapshot")
     if (typeof message.finished !== "boolean") throw invalid("native summary message needs boolean finished")
-    if (this.summaryMessage) throw invalid("native summary emitted a message after the finished summary")
     let text = "", reasoning = ""
     if (message.content !== undefined) {
       if (!Array.isArray(message.content)) throw invalid("native summary snapshot content must be blocks")
@@ -1029,17 +1028,29 @@ export class NativeSummaryStream {
         }
       }
     }
-    if (text.length < this.lastText.length || !text.startsWith(this.lastText)) throw invalid("native summary text regressed or changed while streaming")
-    if (reasoning.length < this.lastReasoning.length || !reasoning.startsWith(this.lastReasoning)) throw invalid("native summary reasoning regressed or changed while streaming")
-    this.lastText = text
-    this.lastReasoning = reasoning
     if (message.finished) {
       if (!Array.isArray(message.content)) throw invalid("native summary final message needs content blocks")
       for (const block of message.content) {
         if (!block || block.type !== "text" || typeof block.text !== "string") throw invalid("native summary final message contains unsupported content")
       }
       if (message.id !== undefined && typeof message.id !== "string") throw invalid("native summary message id must be a string")
+      if (this.summaryMessage && message.id !== undefined && this.summaryMessage.id !== undefined && message.id !== this.summaryMessage.id) throw invalid("native summary message identity changed after finished")
+      // Real summary_stream sends two finished snapshots with the same message
+      // id: first the raw analysis/summary, then the post-processed continuation
+      // summary carrying retainedMessageIds. Official CLI overwrites its
+      // summaryMessage on every finished user snapshot, so the last finished
+      // snapshot is authoritative and may legitimately differ from earlier raw
+      // text. Unfinished snapshots after it are still rejected below.
       this.summaryMessage = message
+    } else {
+      // Real summary_stream can repeat the final cumulative snapshot (for
+      // example once with retainedMessageIds), but an unfinished snapshot
+      // after a finished one is still a protocol regression.
+      if (this.summaryMessage) throw invalid("native summary emitted an unfinished snapshot after the finished summary")
+      if (text.length < this.lastText.length || !text.startsWith(this.lastText)) throw invalid("native summary text regressed or changed while streaming")
+      if (reasoning.length < this.lastReasoning.length || !reasoning.startsWith(this.lastReasoning)) throw invalid("native summary reasoning regressed or changed while streaming")
+      this.lastText = text
+      this.lastReasoning = reasoning
     }
   }
 
