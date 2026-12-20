@@ -151,6 +151,145 @@ test("browser select resolves two names of one real binary to the first candidat
 })
 
 
+test("a local browser sign-in keeps the console cookies for recovery", async () => {
+  // the local capture now exposes cookies(); the sign-in seals the platform
+  // ones (other hosts' cookies stay out) so a later dead refresh can recover
+  f = fakeSenseNova()
+  f.route("POST " + TOKEN_PATH, consoleToken)
+  _internal.browserAvailable = () => true
+  _internal.startLoginCapture = async ({ authorizeUrl, expectedState }) => {
+    const state = new URL(authorizeUrl).searchParams.get("state")
+    expect(expectedState).toBe(state)
+    return {
+      result: Promise.resolve({ code: "c-cookie", state, redirectUrl: "" }),
+      close: async () => {},
+      cookies: async () => [
+        { name: "sso", value: "v1", domain: "127.0.0.1", path: "/", expires: 1893456000, httpOnly: true, secure: true },
+        { name: "other", value: "x", domain: "example.com", path: "/" },
+      ],
+    }
+  }
+  const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } }, { create_key: false })
+  const out = await (await p.auth.methods[0].authorize({})).callback()
+  expect(out.type).toBe("success")
+  expect(out.browserSession).toBeTruthy()
+  const savedCookies = JSON.parse(await unseal(out.browserSession))
+  expect(savedCookies.map((c) => c.name)).toEqual(["sso"])
+})
+
+test("a dead refresh token recovers through the local browser's saved cookies", async () => {
+  f = fakeSenseNova()
+  f.route("POST " + TOKEN_PATH, (r) => {
+    if (r.form?.grant_type === "refresh_token") {
+      return json({ error: "invalid_grant", error_description: "dead" }, 400)
+    }
+    expect(r.form?.grant_type).toBe("authorization_code")
+    expect(r.form?.state).toBeTruthy()
+    return json({
+      access_token: jwtOf({ ext: { username: "nova-user" }, sub: "uid-1" }),
+      refresh_token: "r-new",
+      expires_in: 10800,
+    })
+  })
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", () =>
+    json({
+      pools: [
+        {
+          name: "通用积分池",
+          pool_type: "default",
+          model_ids: ["glm-5.3"],
+          window_5h: { limit: "120000", used: "0", remaining: "120000", reset_at: "1893456000" },
+          window_7d: { limit: "1200000", used: "0", remaining: "1200000", reset_at: "1893456000" },
+        },
+      ],
+    }),
+  )
+  _internal.browserAvailable = () => true
+  let seeded
+  _internal.startLoginCapture = async (opts) => {
+    seeded = opts
+    const state = new URL(opts.authorizeUrl).searchParams.get("state")
+    return {
+      result: Promise.resolve({ code: "c-recover", state, redirectUrl: "" }),
+      close: async () => {},
+      cookies: async () => [
+        { name: "sso", value: "v2", domain: "127.0.0.1", path: "/", expires: 1893456000 },
+      ],
+    }
+  }
+  const savedRenewals = []
+  const p = await SenseNovaAuthPlugin({
+    client: {
+      auth: {
+        set: async ({ body }) => {
+          savedRenewals.push(body)
+          return {}
+        },
+      },
+    },
+  })
+  const browserSession = await _internal.seal(
+    JSON.stringify([{ name: "sso", value: "v1", domain: "127.0.0.1", path: "/", expires: 1893456000 }]),
+  )
+  const stored = {
+    type: "oauth",
+    access: "old-a",
+    refresh: "dead-r",
+    expires: Date.now() + 1000,
+    tokenHost: "browser",
+    browserSession,
+    uid: "uid-1",
+    username: "nova-user",
+    accountId: "nova-user",
+  }
+  const renewed = await p.auth.refresh(stored)
+  expect(seeded.headless).toBe(true)
+  expect(seeded.cookies?.[0]?.name).toBe("sso")
+  expect(seeded.authorizeUrl).not.toContain("prompt=login")
+  expect(await unseal(renewed.access)).toContain("e30")
+  expect(await unseal(renewed.refresh)).toBe("r-new")
+  expect(savedRenewals.length).toBeGreaterThan(0)
+  const rotated = JSON.parse(await unseal(renewed.browserSession))
+  expect(rotated[0].value).toBe("v2")
+})
+
+test("local browser renewal tries the refresh token before any headless recovery", async () => {
+  // a live refresh token renews at once; the saved session cookies are only
+  // for a dead one, so no browser is launched on the normal path
+  f = fakeSenseNova()
+  f.route("POST " + TOKEN_PATH, (r) => {
+    expect(r.form?.grant_type).toBe("refresh_token")
+    return json({
+      access_token: jwtOf({ ext: { username: "nova-user" }, sub: "uid-1" }),
+      refresh_token: "r-live-2",
+      expires_in: 10800,
+    })
+  })
+  _internal.browserAvailable = () => true
+  let launches = 0
+  _internal.startLoginCapture = async () => {
+    launches++
+    throw new Error("headless recovery must not run")
+  }
+  const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const browserSession = await _internal.seal(
+    JSON.stringify([{ name: "sso", value: "v1", domain: "127.0.0.1", path: "/", expires: 1893456000 }]),
+  )
+  const renewed = await p.auth.refresh({
+    type: "oauth",
+    access: "old-a",
+    refresh: "r-live-1",
+    expires: Date.now() + 1000,
+    tokenHost: "browser",
+    browserSession,
+    uid: "uid-1",
+    username: "nova-user",
+    accountId: "nova-user",
+  })
+  expect(launches).toBe(0)
+  expect(await unseal(renewed.refresh)).toBe("r-live-2")
+})
+
 const chromium = process.env.BROWSER_TEST
 test.skipIf(!chromium)("SenseNova lets another state pass but captures this sign-in before Chromium sends the callback", async () => {
   const browser = ["1", "true"].includes(chromium) ? findBrowser() : chromium

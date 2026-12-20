@@ -419,19 +419,40 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
 
   const recovering = new Map();
   const recoverBrowserSession = async (stored) => {
-    const contextId = stored.metadata.browserContextId;
-    const cookies = platformSession(JSON.parse(await unseal(stored.browserSession)));
+    let cookies;
+    try {
+      cookies = platformSession(JSON.parse(await unseal(stored.browserSession)));
+    } catch {
+      return null;
+    }
     if (!cookies.length) return null;
     const pkce = createPkce();
-    const session = await startCdpCapture({
-      cdpURL: remote.cdp,
-      browserContextId: contextId,
-      cookies,
-      authorizeUrl: buildAuthorizeUrl({ ...pkce, prompt: "" }),
-      expectedState: pkce.state,
-      timeoutMs: Math.min(loginTimeoutMs, RECOVERY_TIMEOUT_MS),
-      log: (message) => log("info", `sensenova: ${message}`),
-    });
+    const recoveryTimeoutMs = Math.min(loginTimeoutMs, RECOVERY_TIMEOUT_MS);
+    let session;
+    try {
+      session = remote.cdp
+        ? await startCdpCapture({
+            cdpURL: remote.cdp,
+            browserContextId: stored.metadata?.browserContextId,
+            cookies,
+            authorizeUrl: buildAuthorizeUrl({ ...pkce, prompt: "" }),
+            expectedState: pkce.state,
+            timeoutMs: recoveryTimeoutMs,
+            log: (message) => log("info", `sensenova: ${message}`),
+          })
+        : await _internal.startLoginCapture({
+            authorizeUrl: buildAuthorizeUrl({ ...pkce, prompt: "" }),
+            expectedState: pkce.state,
+            timeoutMs: recoveryTimeoutMs,
+            headless: true,
+            browserPath: browserPathOf(undefined),
+            cookies,
+            log: (message) => log("info", `sensenova: ${message}`),
+          });
+    } catch (e) {
+      log("warn", `sensenova: browser recovery failed (${cleanDetail(e?.message ?? e)}); using the saved tokens`);
+      return null;
+    }
     if (!session) return null;
     let keep = false;
     try {
@@ -449,9 +470,11 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         access: await seal(tokens.access_token, { log }),
         refresh: await seal(tokens.refresh_token || (await unseal(stored.refresh)), { log }),
         expires: Date.now() + lifetimeOf(tokens.expires_in),
-        metadata: { ...stored.metadata, browserContextId: session.browserContextId },
+        ...(remote.cdp ? { metadata: { ...stored.metadata, browserContextId: session.browserContextId } } : {}),
       };
-      const rotated = platformSession(await session.cookies());
+      const rotated = platformSession(
+        typeof session.cookies === "function" ? await session.cookies().catch(() => []) : [],
+      );
       if (rotated.length) next.browserSession = await seal(JSON.stringify(rotated), { log });
       if (!(await save(next))) throw new Error("the recovered session could not be saved");
       keep = true;
@@ -461,7 +484,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         access: next.access,
         refresh: next.refresh,
         expires: next.expires,
-        metadata: next.metadata,
+        ...(remote.cdp ? { metadata: next.metadata } : {}),
         ...(next.browserSession ? { browserSession: next.browserSession } : {}),
       };
     } catch (e) {
@@ -728,7 +751,9 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
                       log,
                     });
                   }
-                  const material = remote.cdp ? platformSession(await session.cookies()) : [];
+                  const rawCookies =
+                    typeof session.cookies === "function" ? await session.cookies().catch(() => []) : [];
+                  const material = platformSession(Array.isArray(rawCookies) ? rawCookies : []);
                   const browserSession = material.length ? await seal(JSON.stringify(material), { log }) : "";
                   const metadata = remote.cdp && session.browserContextId
                     ? { browserContextId: session.browserContextId }
@@ -912,17 +937,34 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
           unsaved.delete(stored.refresh);
           return { access: kept.access, refresh: kept.refresh, expires: kept.expires };
         }
-        let recovered;
-        if (remote.cdp && stored.tokenHost === "browser" && stored.metadata?.browserContextId && stored.browserSession) {
-          const scope = JSON.stringify([stored.metadata.browserContextId, stored.uid, stored.accountId, stored.refresh]);
+        const tryRecover = async () => {
+          const scope = JSON.stringify([
+            remote.cdp ? stored.metadata.browserContextId : "local",
+            stored.uid,
+            stored.accountId,
+            stored.refresh,
+          ]);
           if (!recovering.has(scope)) {
             recovering.set(scope, recoverBrowserSession(stored).catch(() => null).finally(() => recovering.delete(scope)));
           }
-          recovered = await recovering.get(scope);
-        }
-        if (recovered) {
-          unsaved.delete(stored.refresh);
-          return recovered;
+          return recovering.get(scope);
+        };
+        // External Chromium (CDP): a still-live BrowserContext is the sign-in
+        // itself, so recovery keeps its original first place. A local browser
+        // sign-in has no such context: the refresh token is tried first (it
+        // is the normal path), and only its failure falls back to the saved
+        // session cookies — a headless pass must not stall every renewal.
+        const cdpRecoverable =
+          remote.cdp &&
+          stored.tokenHost === "browser" &&
+          Boolean(stored.metadata?.browserContextId) &&
+          Boolean(stored.browserSession);
+        if (cdpRecoverable) {
+          const recovered = await tryRecover();
+          if (recovered) {
+            unsaved.delete(stored.refresh);
+            return recovered;
+          }
         }
         const auth = kept?.refresh ? { ...stored, ...kept } : stored;
         let refreshToken = "";
@@ -942,6 +984,13 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             expires: Date.now() + lifetimeOf(t.expires_in),
           };
         } catch (e) {
+          if (!remote.cdp && stored.tokenHost === "browser" && stored.browserSession) {
+            const recovered = await tryRecover().catch(() => null);
+            if (recovered) {
+              unsaved.delete(stored.refresh);
+              return recovered;
+            }
+          }
           const error = new Error(`refresh failed: ${cleanDetail(e?.message ?? e)}`);
           error.dead = Boolean(e?.invalidGrant);
           if (e?.invalidGrant) error.signIn = "expired";
@@ -970,6 +1019,7 @@ export const _internal = {
   usageOf,
   toUsage,
   poolsOf,
+  platformSession,
 };
 
 export default SenseNovaAuthPlugin;

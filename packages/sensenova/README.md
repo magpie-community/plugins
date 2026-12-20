@@ -25,7 +25,9 @@ SenseNova（商汤日日新）**Token Plan** 的积分额度与模型，接进 O
 登录时把该上下文里平台域名下的会话 cookie 密封保存；外部 Chromium 重启、
 上下文丢失后，下一次续期用这份会话材料静默重新授权——只有恢复出的身份与
 本账号一致、并且平台用它读过一次额度，才保存新的 `browserContextId`。任何
-一步失败都销毁新上下文，回到原来的刷新令牌流程。
+一步失败都销毁新上下文，回到原来的刷新令牌流程。本机浏览器登录同样保存
+平台 cookie；刷新令牌被平台吊销时，下一次续期用无头浏览器带着这份会话
+材料静默重新授权，身份与额度校验通过才采用新令牌，失败仍回到原来的流程。
 
 浏览器登录创建的 Key 名为 `magpie-<host>-<账号哈希>-…`：**另一台机器的、
 或另一个 SenseNova 账号的 Key 都不会被复用或删除。** 同一个账号保存了两次时，
@@ -113,7 +115,10 @@ restarts and the context is gone, the next renewal silently re-authorizes from
 that saved session: a new `browserContextId` is saved only after the recovered
 identity matches this account and the platform serves a request with the
 recovered token. Any failure disposes the new context and falls back to the
-refresh token.
+refresh token. A local browser sign-in saves the same platform cookies; when
+the platform revokes the refresh token, the next renewal re-authorizes
+silently in a headless browser carrying that session, and the new tokens are
+used only after identity and quota checks pass.
 
 Browser-created keys are named `magpie-<host>-<account-hash>-…`. Another machine's
 or another SenseNova account's keys are never reused or pruned; two saved sign-ins of
