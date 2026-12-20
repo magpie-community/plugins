@@ -41,6 +41,7 @@ import {
   fellBack,
   filterByPlan,
   modelOf,
+  normalizeModel,
   toConfigModel,
 } from "./lib/models.mjs";
 
@@ -114,7 +115,7 @@ export function optionEnabled(magpie, options, key, fallback = false) {
  * disambiguation and only risks mislabelling an error — it stays off for
  * those models.
  */
-export function guardCovers(modelId, enabled) {
+export function guardCovers(modelId, enabled = true) {
   if (!enabled || !modelId) return false;
   // only the vendor whose 400 is ambiguous
   const id = String(modelId).split("/").pop() || String(modelId);
@@ -268,11 +269,16 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
   };
 
   const bootModels = () =>
-    Object.fromEntries(chatModels(FALLBACK_MODELS).map((m) => [m.id, toConfigModel(m, wire)]));
+    Object.fromEntries(
+      catalogModels(FALLBACK_MODELS, { images: false, protocol: wire.protocol }).map((m) => [
+        m.id,
+        toConfigModel(m, wire),
+      ]),
+    );
 
   const declareModels = () =>
     Object.fromEntries(
-      catalogModels(catalog.peek() ?? FALLBACK_MODELS, { images: hostIsMagpie }).map((m) => [
+      catalogModels(catalog.peek() ?? FALLBACK_MODELS, { images: hostIsMagpie, protocol: wire.protocol }).map((m) => [
         m.id,
         toConfigModel(m, wire),
       ]),
@@ -516,22 +522,14 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
           if (covered && !covered.size) return {};
           // the listing reads the catalogue raw: the live row is the authority
           // for what a model takes (curated knowledge stays in the bootstrap
-          // config, where nothing live has answered yet)
+          // config, where nothing live has answered yet). Live rows no longer
+          // carry supported_features, so normalizeModel fills capabilities
+          // from the curated table (else chat-model defaults).
           const rawRows = await catalog.raw(apiKey);
-          const live = catalogModels(
-            rawRows.map((r) => ({
-              id: r.id,
-              name: r.name,
-              contextLength: r.context_length,
-              maxCompletionTokens: r.max_output_length,
-              inputModalities: r.input_modalities,
-              outputModalities: r.output_modalities,
-              reasoning: (r.supported_features ?? []).includes("reasoning"),
-              supportsTools: (r.supported_features ?? []).includes("tools"),
-              efforts: [],
-            })),
-            { images: hostIsMagpie },
-          );
+          const live = catalogModels(rawRows.map((r) => normalizeModel(r)).filter(Boolean), {
+            images: hostIsMagpie,
+            protocol: wire.protocol,
+          });
           if (!live.length) return fellBack(declared);
           const filtered = covered ? filterByPlan(live, covered) : live;
           if (!filtered.length) return {};
@@ -547,16 +545,24 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
                 // what it gives, as the row says: an image model is listed
                 // as one (plugins#2595)
                 output_modalities: m.outputModalities,
-                supported_features: m.supportsTools ? ["tools"] : [],
+                // keep what normalizeModel decided: an explicit no-reasoning
+                // or no-tools row must not fall back to chat defaults here,
+                // and video/variants follow this wire's protocol
                 reasoning: m.reasoning,
+                supportsTools: m.supportsTools,
+                efforts: m.efforts,
+                video: wire.video,
+                protocol: wire.protocol,
               }),
             ]),
           );
         } catch (e) {
           // The user's own pins survive a failed listing untouched.
           if (e?.planFailed && provider?.models && Object.keys(provider.models).length) return provider.models;
-          // A 401/403 says this key is refused: advertising models would be a lie.
-          if (e?.status === 401 || e?.status === 403) return {};
+          // A 401 says this key is refused: advertising models would be a lie.
+          // A 403 (the request was refused, e.g. a plan read against a model the
+          // key cannot use) keeps the declared models rather than clearing them.
+          if (e?.status === 401) return {};
           log("warn", `sensenova: keeping the declared models (${e?.message ?? e})`);
           return fellBack(declared);
         }
@@ -870,6 +876,12 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         // that loads/changes after the loader is cached is still seen.
         const liveModels = () => chatModels(catalog.peek() ?? FALLBACK_MODELS);
         let fetch = globalThis.fetch;
+        const rawFetch = fetch;
+        fetch = async (...args) => {
+          const res = await rawFetch(...args);
+          if (res?.status === 404) catalog.invalidate();
+          return res;
+        };
         fetch = guardOn
           ? guardFetch(fetch, liveModels,
             (modelId) => guardCovers(modelId, guardOn), protocol,
