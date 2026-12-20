@@ -2053,6 +2053,7 @@ function nativeContextTight(info) {
 function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions = NATIVE_SESSION_MAX, maxPendingIds = NATIVE_PENDING_MAX_IDS, now = Date.now, persistence = null } = {}) {
   const sessions = new Set()
   const pending = new Map()
+  let persistenceEnabled = Boolean(persistence)
   const loaded = persistence?.load?.() || []
   let hydrated = false
   const remove = (session) => {
@@ -2082,7 +2083,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
     rulesMessage: state.rulesMessage, toolConfigs: state.toolConfigs, availableTools: state.availableTools,
   })
   const persist = () => {
-    if (!persistence || !hydrated) return
+    if (!persistence || !persistenceEnabled || !hydrated) return
     const rows = [...sessions].filter((s) => s.completed || (s.pendingIds?.length || 0) > 0).map((s) => ({
       stateData: serializedState(s.state), tokenHash: s.tokenHash, pendingIds: [...s.pendingIds], completed: s.completed === true,
       expiresAt: s.expiresAt, clientHash: s.clientHash, clientLength: s.clientLength, finalText: s.finalText, contextInfo: s.contextInfo, toolHash: s.toolHash,
@@ -2090,6 +2091,10 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
     persistence.save(rows)
   }
   return {
+    close() {
+      persistenceEnabled = false
+      try { persistence?.release?.() } catch {}
+    },
     hydrate(StateClass) {
       if (hydrated) return
       hydrated = true
@@ -3244,6 +3249,10 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
         models: { ...Object.fromEntries(Object.entries(MODELS).map(([id, m]) => [id, configModel(id, m, nativeImagesEnabled)])), ...(was.models ?? {}) },
       }
     },
+    // Graceful worker shutdown/test handoff: disable further disk writes and
+    // release this process's single-writer lease. Memory continuity is intact
+    // for the remaining lifetime if a caller still uses this instance.
+    closeNativeSessions() { nativeSessionStore?.close?.() },
   }
 }
 

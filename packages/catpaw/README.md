@@ -75,9 +75,13 @@ magpie plugin options catpaw '{"nativeTools":true}'
   不保存正在流式传输的状态**。新 worker/插件实例启动后自动校验并恢复；损坏、版本不符、字段
   不完整或过期的项忽略，读写失败只退回内存表/无状态新 round，不影响请求。没有 `directory`
   或权限不足时不启用持久化。可显式 `persistNativeSessions:false` 或环境变量
-  `CATPAW_PERSIST_NATIVE_SESSIONS=0` 关闭落盘。**持久化假设单一 writer/worker 独占该数据目录**：
-  没有跨进程文件锁；不要让多个同时存活的 worker 共享同一 directory，否则可能重复领取或旧快照
-  回写复活已消费状态；需要横向扩容时应换分布式状态或显式关闭持久化。
+  `CATPAW_PERSIST_NATIVE_SESSIONS=0` 关闭落盘。**磁盘状态是单 writer 租约**：启用时原子创建
+  `<directory>/.catpaw-native-sessions.lock`（exclusive-create，记录 pid/随机 token，0600）。
+  另一存活进程已持锁时，本 worker 自动退回纯内存表，不读不写共享状态；同进程第二个持久化
+  所有者同样被拒绝。进程正常退出释放并删除自己的 token 对应锁；发现已死 PID 的陈旧锁可恢复。
+  这防止多 worker 重复领取或旧快照回写复活；它仍是本机文件租约，不是分布式CAS，横向扩容
+  多主机/共享文件系统应显式关闭落盘或换共享状态服务。`closeNativeSessions()` 可显式禁写并释放
+  该实例租约（正常退出也会自动处理）。
 - **原生优先的长历史预算**：纯文本长会话不再因超过旧 700 KB 就退回扁平 prompt。构建实际
   native round/turn 时按完整任务组从最旧开始省略（tool_use 与对应 tool_result 永不拆开），
   默认压到 ≤650 KB 稳态目标（`CATPAW_NATIVE_HISTORY_BUDGET` 可调，最高 1 MB 硬上限）；

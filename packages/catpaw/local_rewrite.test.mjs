@@ -3,6 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { deflateSync } from "node:zlib"
+import { spawn } from "node:child_process"
 import { CatPawAuthPlugin, _internal as I } from "./index.mjs"
 import { buildNativeRound, prepareNativeImages, prepareNativeRoundInput, NativeConversation, nativeContextBudget, NativeSummaryStream } from "./native_proto.mjs"
 import { compressNativeImageDataUrl, clearNativeImageCompressionCache, nativeImageCompressionCacheStats, OFFICIAL_IMAGE_TARGET_BYTES, OFFICIAL_IMAGE_HARD_BYTES, INLINE_IMAGE_TARGET_BYTES } from "./native_image_codec.mjs"
@@ -929,6 +930,7 @@ describe("local rewrite: official-style stateful native continuation", () => {
 
     // A brand-new plugin object simulates a worker/process restart. It must
     // rehydrate the pending NativeConversation and continue without a round.
+    plugin1.closeNativeSessions() // graceful previous-owner exit releases the single-writer lease
     const plugin2 = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true })
     const history = [
       { role: "user", content: "persistent task" },
@@ -947,6 +949,7 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(savedComplete.sessions[0].completed).toBe(true)
     expect(savedComplete.sessions[0].finalText).toBe("RESTART-CONTINUED")
 
+    plugin2.closeNativeSessions()
     const plugin3 = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true })
     const third = await chat(await plugin3.auth.loader(getAuth), { tools: nativeTools, messages: [
       ...history,
@@ -958,6 +961,7 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.turns).toBe(3)
     expect(fake.state.turnBodies[2].message).toMatchObject({ type: "user", content: [{ type: "text", text: "new request after restart" }] })
     expect(fake.state.turnBodies[2].conversationId).toBe(fake.state.roundBodies[0].conversationId)
+    plugin3.closeNativeSessions()
   })
 
   test("persistNativeSessions:false disables disk state even when a data directory is present", async () => {
@@ -1099,5 +1103,46 @@ describe("local rewrite: native-first pruning with many small task groups", () =
     // Binary search should be roughly O(log n) serializations. This bound is
     // deliberately loose for slow CI but rejects the previous per-group rescan.
     expect(elapsed).toBeLessThan(5000)
+  })
+})
+
+describe("local rewrite: single-writer persistence lease", () => {
+  test("a live other process owning the directory disables disk persistence; dead-owner lock is recovered", async () => {
+    const dir = path.join(tmp, "persistence-other-process")
+    fs.mkdirSync(dir, { recursive: true })
+    const lockFile = path.join(dir, ".catpaw-native-sessions.lock")
+    const child = spawn(process.execPath, ["-e", "setInterval(()=>{}, 1000)"], { stdio: "ignore" })
+    try {
+      expect(Number.isInteger(child.pid)).toBe(true)
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: child.pid, token: "other-process-owner", createdAt: Date.now() }), { mode: 0o600 })
+      expect(createNativeSessionPersistence(dir)).toBeNull()
+      fake.state.turnFramesQueue = [[nativeFrame({ id: "locked-1", finished: true, content: [text("LOCKED-MEMORY-ONLY")] })]]
+      const plugin = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true })
+      const res = await chat(await plugin.auth.loader(getAuth), { tools: nativeTools, messages: [{ role: "user", content: "memory only" }] })
+      expect((await res.json()).choices[0].message.content).toBe("LOCKED-MEMORY-ONLY")
+      expect(fs.existsSync(path.join(dir, ".catpaw-native-sessions.json"))).toBe(false)
+      expect(JSON.parse(fs.readFileSync(lockFile, "utf8")).token).toBe("other-process-owner")
+      plugin.closeNativeSessions()
+    } finally {
+      if (child.exitCode === null) {
+        await new Promise((resolve) => { child.once("exit", resolve); child.kill() })
+      }
+    }
+    const recovered = createNativeSessionPersistence(dir)
+    expect(recovered).not.toBeNull()
+    expect(JSON.parse(fs.readFileSync(lockFile, "utf8")).pid).toBe(process.pid)
+    recovered.release()
+    expect(fs.existsSync(lockFile)).toBe(false)
+  })
+
+  test("a second persistence owner in the same process is memory-only until the first releases", () => {
+    const dir = path.join(tmp, "persistence-same-process")
+    const first = createNativeSessionPersistence(dir)
+    expect(first).not.toBeNull()
+    expect(createNativeSessionPersistence(dir)).toBeNull()
+    expect(first.release()).toBe(true)
+    const next = createNativeSessionPersistence(dir)
+    expect(next).not.toBeNull()
+    expect(next.release()).toBe(true)
   })
 })
