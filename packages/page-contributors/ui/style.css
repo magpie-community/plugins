@@ -14,10 +14,10 @@
   --ink: var(--fg);
   --ink2: var(--fg-2);
   --ink3: var(--muted);
-  --code: var(--bg2);
+  --av-bg: var(--bg2);
   --shadow: 0 12px 32px rgba(20, 22, 30, .14), 0 2px 8px rgba(20, 22, 30, .06);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", system-ui, sans-serif;
-  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --mono: var(--code, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -371,9 +371,14 @@ html.rp-locked { overflow: hidden; }
 .cw-who > div { min-width: 0; }
 .cw-av {
   flex: none; width: 24px; height: 24px; border-radius: 50%;
-  background: var(--code); box-shadow: inset 0 0 0 1px var(--line);
+  /* Opaque avatar backing: Magpie host sends --code as a monospace font stack,
+     so never use --code as a background color; keep letter avatars solid over
+     wallpapers too (chen 2026-12-21-B13). */
+  background: var(--av-bg);
+  background: color-mix(in srgb, var(--card) 84%, var(--fg) 16%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 18%, transparent);
   display: inline-grid; place-items: center;
-  font-size: 11px; font-weight: 600; color: var(--ink3);
+  font-size: 11px; font-weight: 600; color: var(--ink2);
   object-fit: cover; margin-top: -1px;
 }
 .cw-t { color: var(--ink2); font-size: 12px; font-weight: 500; }

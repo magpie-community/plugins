@@ -61,7 +61,23 @@ const fakeFetch = async (url) => {
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "page-contrib-e2e-"));
 const pluginSrv = await startServer({ cacheDir: tmp, options: { port: 0, siteUrl: "https://example.test" }, fetchImpl: fakeFetch });
 
-// Simulate Magpie Web host with sandbox="allow-scripts" iframe and /_magpie/plugin/tok/_magpie/service/ reverse proxy
+// Simulate Magpie Web host with sandbox="allow-scripts" iframe and /_magpie/plugin/tok/_magpie/service/ reverse proxy.
+// Include Magpie's real wallpaper tokens (notably `code` = monospace font stack,
+// which previously clobbered --code and made letter avatars transparent: B13).
+const HOST_TOKENS = Buffer.from(JSON.stringify({
+  bg: "#1a1a1e",
+  card: "#232327",
+  pane: "color-mix(in srgb, rgb(35, 35, 39) 40%, transparent)",
+  fg: "#ededf1",
+  "fg-2": "#b9b9c1",
+  muted: "#9c9ca6",
+  faint: "#90909a",
+  line: "rgba(255, 255, 255, 0.12)",
+  accent: "#a5b4fc",
+  "accent-soft": "#2b2c47",
+  font: '-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif',
+  code: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
+})).toString("base64");
 const PREFIX = "/_magpie/plugin/testtok/_magpie/service";
 const hostSrv = http.createServer((req, res) => {
   const u = new URL(req.url || "/", "http://127.0.0.1");
@@ -69,7 +85,7 @@ const hostSrv = http.createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(`<!doctype html><html><body style="margin:0;height:100vh;overflow:hidden">
       <iframe id="pf" sandbox="allow-scripts" referrerpolicy="no-referrer" style="border:0;width:100vw;height:100vh"
-        src="${PREFIX}/?theme=dark&lang=zh&wall=1"></iframe>
+        src="${PREFIX}/?theme=dark&lang=zh&wall=1&tokens=${encodeURIComponent(HOST_TOKENS)}"></iframe>
     </body></html>`);
     return;
   }
@@ -135,6 +151,24 @@ try {
       assert.equal(initInfo.hasBirdApi, true, `${ename}: window.magpieBird missing`);
       assert.equal(initInfo.hasFocusApi, true, `${ename}: window.__magpieWallFocus missing`);
 
+      // B13: letter avatars (span.cw-av) must stay opaque even under wallpaper mode with Magpie's --code font token
+      const avInfo = await pf.evaluate(() => {
+        const av = document.querySelector("span.cw-av");
+        if (!av) return null;
+        const st = getComputedStyle(av);
+        const bg = st.backgroundColor;
+        // Parse rgb()/rgba()/color(srgb r g b / a)
+        let alpha = 1;
+        const mRgba = bg.match(/^rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)$/);
+        const mSlash = bg.match(/\/\s*([\d.]+)\s*\)$/);
+        if (mRgba) alpha = Number(mRgba[1]);
+        else if (mSlash) alpha = Number(mSlash[1]);
+        return { text: av.textContent.trim(), bg, alpha, color: st.color };
+      });
+      assert.ok(avInfo && avInfo.text.length > 0, `${ename}: letter avatar span.cw-av missing`);
+      assert.equal(avInfo.alpha, 1, `${ename}: letter avatar background is transparent under wallpaper mode: ${JSON.stringify(avInfo)}`);
+      assert.notEqual(avInfo.bg, "rgba(0, 0, 0, 0)", `${ename}: letter avatar background fell back to transparent`);
+
       // B10 layout: left list on left, right bird canvas on right & vertically centered
       assert.ok(initInfo.wall.right <= initInfo.bird.left + 2, `${ename}: list not left of bird: wall=${JSON.stringify(initInfo.wall)} bird=${JSON.stringify(initInfo.bird)}`);
       const birdMid = initInfo.replay.top + initInfo.replay.height / 2;
@@ -192,6 +226,26 @@ try {
       assert.ok(cardsInfo.backHref.includes("theme=dark") && cardsInfo.backHref.includes("lang=zh") && cardsInfo.backHref.includes("wall=1"),
         `${ename}: back link lost query params: ${cardsInfo.backHref}`);
 
+      // B12: sky -> book transition inside embedded /cards/ runs smoothly without stalling
+      await frame.locator('.dk-modes button[data-m="sky"]').click();
+      await page.waitForTimeout(400);
+      const skyToBook = await pf.evaluate(() => new Promise((resolve) => {
+        const btn = document.querySelector('.dk-modes button[data-m="book"]');
+        const dts = [];
+        let last = performance.now();
+        const start = last;
+        btn.click();
+        function step(now) {
+          dts.push(now - last);
+          last = now;
+          if (now - start < 900) requestAnimationFrame(step);
+          else resolve({ frames: dts.length, maxMs: Math.round(Math.max(...dts) * 10) / 10 });
+        }
+        requestAnimationFrame(step);
+      }));
+      assert.ok(skyToBook.frames >= 10 && skyToBook.maxMs < 250,
+        `${ename}: sky->book transition stalled: ${JSON.stringify(skyToBook)}`);
+
       // Click Back button -> returns to Contributors Wall main page and reloads wall + bird cleanly
       await frame.locator("#dkBack").click();
       await pf.waitForURL((u) => !u.pathname.includes("/cards/"), { timeout: 8000 });
@@ -206,7 +260,7 @@ try {
       const badConsole = consoleErrors.filter((t) => /cors|sandbox|allow-popups|failed to fetch/i.test(t));
       assert.deepEqual(badConsole, [], `${ename}: CORS/sandbox console errors: ${badConsole.join("; ")}`);
 
-      console.log(`PASS ${ename}: B9 CORS + B10 split-pane (${elapsed}ms smooth jump, bird+list bidirectional, fullscreen) + B11 in-frame /cards/ + Back`);
+      console.log(`PASS ${ename}: B9 CORS + B10 split-pane (${elapsed}ms smooth jump) + B11 /cards/ + Back + B12 sky->book (${skyToBook.frames}f, max ${skyToBook.maxMs}ms) + B13 opaque avatar (${avInfo.bg})`);
       await ctx.close();
     } finally {
       await browser.close();

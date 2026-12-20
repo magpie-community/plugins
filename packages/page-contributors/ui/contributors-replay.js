@@ -283,7 +283,7 @@
     const colours = () => {
       const s = getComputedStyle(document.documentElement);
       const v = (k) => s.getPropertyValue(k).trim();
-      C = { ink: v("--ink"), ink2: v("--ink2"), ink3: v("--ink3"), line: v("--line"), code: v("--code"), card: v("--card"), find: v("--find") || "#007aff" };
+      C = { ink: v("--ink"), ink2: v("--ink2"), ink3: v("--ink3"), line: v("--line"), code: v("--av-bg") || v("--bg2"), card: v("--card"), find: v("--find") || "#007aff" };
     };
     colours();
 
@@ -1310,7 +1310,7 @@
     // --- size, theme, and starting when seen ---
     new ResizeObserver(() => { stageRect = null; layout(); if (own) hold(); else if (!glide) { cam = target(); [panX, panY] = aim(); } unkept(); histAt = -1; wake(); }).observe(stage);
     const recolour = () => { colours(); unkept(); histAt = -1; wake(); };
-    new MutationObserver(recolour).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "class"] });
+    new MutationObserver(recolour).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "class", "style", "data-magpie-wall"] });
     matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", recolour);
     layout();
     let loaded = document.readyState === "complete", near = false;
