@@ -2128,6 +2128,15 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
             if (ids.length !== rawIds.length || ids.some((id) => !session.pendingIds.includes(id))) continue
             session.pendingIds = ids
           }
+          if (session.pendingIds.length) {
+            const clash = session.pendingIds.find((id) => pending.has(id))
+            if (clash !== undefined) {
+              // Ambiguous reused ids: drop both the old owner and this new
+              // owner so neither conversation can be cross-wired.
+              for (const id of session.pendingIds) { const old = pending.get(id); if (old) remove(old) }
+              continue
+            }
+          }
           sessions.add(session)
           for (const id of session.pendingIds) pending.set(id, session)
         } catch { /* ignore a damaged saved entry, keep loading others */ }
@@ -2216,6 +2225,17 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       if (result.calls.length) {
         const ids = opened.state.pendingCalls.map((c) => c.id)
         if (!ids.length || ids.length > maxPendingIds) { persist(); return }
+        if (new Set(ids).size !== ids.length) { persist(); return }
+        // tool_call_id is the only join key the client gives us on the next
+        // HTTP request. If two live conversations ever return the same id,
+        // neither can be resumed safely: discard the old owner and leave this
+        // one unarmed, so both next requests fall back to a fresh round.
+        const conflicts = ids.filter((id) => pending.has(id))
+        if (conflicts.length) {
+          for (const id of conflicts) { const old = pending.get(id); if (old) remove(old) }
+          persist()
+          return
+        }
         session.pendingIds = ids
         sessions.add(session)
         for (const id of ids) pending.set(id, session)

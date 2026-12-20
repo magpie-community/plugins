@@ -14,6 +14,10 @@
 // lock is reclaimed under a short-lived exclusive mkdir guard: only the guard
 // owner may delete a stale lock and publish the replacement. Another starter
 // that loses the guard stays memory-only instead of unlinking a fresh lock.
+// The guard is intentionally never stolen by age: a descheduled owner could
+// otherwise lose it mid-reclaim and later delete the new owner's lock. A crash
+// inside that tiny sync section therefore fails closed (memory-only) until an
+// operator removes the stale `.reclaim.d` directory.
 import fs from "node:fs"
 import path from "node:path"
 import { randomUUID } from "node:crypto"
@@ -75,15 +79,7 @@ function publishLock(lockFile, payload) {
 
 function acquireReclaimGuard(directory) {
   const guard = path.join(directory, RECLAIM_GUARD_NAME)
-  try { fs.mkdirSync(guard); return guard } catch (e) {
-    if (e?.code !== "EEXIST") return null
-  }
-  try {
-    if (Date.now() - fs.statSync(guard).mtimeMs < RECLAIM_GRACE_MS) return null
-    fs.rmdirSync(guard)
-    fs.mkdirSync(guard)
-    return guard
-  } catch { return null }
+  try { fs.mkdirSync(guard); return guard } catch { return null }
 }
 
 function releaseReclaimGuard(guard) {

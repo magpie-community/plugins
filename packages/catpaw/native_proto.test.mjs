@@ -189,6 +189,20 @@ describe("native snapshots and transaction state", () => {
     expect(live.phase).toBe("cancelled")
     expect(() => live.observeSnapshot({ id: "late", finished: true, content: [textBlock("late")] })).toThrow("cannot observe a snapshot")
   })
+
+  test("buffered callers cannot settle a snapshot whose assistant text or reasoning regressed", () => {
+    const textConv = new NativeConversation({ idFactory })
+    textConv.beginRound({ messages: [{ role: "user", content: "x" }], tools })
+    textConv.observeSnapshot({ id: "m", finished: false, content: [textBlock("FULL TEXT", "long thought")] })
+    expect(() => textConv.observeSnapshot({ id: "m", finished: true, content: [textBlock("FULL", "long thought")] })).toThrow("assistant text regressed")
+    // The rejected final snapshot was never accepted; the last valid snapshot
+    // is still unfinished, so this turn cannot settle as a success.
+    expect(() => textConv.settleTurn({ doneObserved: true, eofObserved: true })).toThrow("not finished")
+    const reasoningConv = new NativeConversation({ idFactory })
+    reasoningConv.beginRound({ messages: [{ role: "user", content: "x" }], tools })
+    reasoningConv.observeSnapshot({ id: "m", finished: false, content: [textBlock("ok", "long thought")] })
+    expect(() => reasoningConv.observeSnapshot({ id: "m", finished: true, content: [textBlock("ok", "short")] })).toThrow("reasoning regressed")
+  })
 })
 
 describe("native SSE and incremental streaming", () => {

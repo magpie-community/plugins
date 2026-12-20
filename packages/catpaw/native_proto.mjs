@@ -567,6 +567,8 @@ export class NativeConversation {
     if (this.lastSnapshot) {
       if (message.id !== undefined && this.lastSnapshot.messageId !== undefined && message.id !== this.lastSnapshot.messageId) throw this._fail("native message identity changed within one turn")
       if (!message.finished && this.lastSnapshot.finished) throw this._fail("finished native message was reopened")
+      if (parsed.text.length < this.lastSnapshot.text.length || !parsed.text.startsWith(this.lastSnapshot.text)) throw this._fail("native assistant text regressed or changed while streaming")
+      if (parsed.reasoning.length < this.lastSnapshot.reasoning.length || !parsed.reasoning.startsWith(this.lastSnapshot.reasoning)) throw this._fail("native reasoning regressed or changed while streaming")
       if (parsed.calls.length < this.lastSnapshot.calls.length) throw this._fail("native tool call list regressed")
       for (let i = 0; i < this.lastSnapshot.calls.length; i++) {
         if (!sameCallShape(parsed.calls[i], this.lastSnapshot.calls[i])) throw this._fail("an earlier native tool call changed while streaming")
@@ -969,6 +971,9 @@ export class NativeSummaryStream {
     this.contextInfo = null
     this.summaryMessage = null
     this.retainedMessageIds = []
+    this.retainedSeen = false
+    this.lastText = ""
+    this.lastReasoning = ""
   }
 
   _event(event) {
@@ -1003,6 +1008,7 @@ export class NativeSummaryStream {
       // summary_stream while a tool call is pending includes null holes.
       if (!Array.isArray(retained) || retained.length > 100000 || retained.some((id) => id !== null && id !== undefined && typeof id !== "string")) throw invalid("native summary retainedMessageIds must be an array of strings or nullish holes")
       this.retainedMessageIds = retained.filter((id) => typeof id === "string" && id.length > 0)
+      this.retainedSeen = true
     }
     const candidates = [payload.message, payload.data && typeof payload.data === "object" ? payload.data.message : undefined, payload.result && typeof payload.result === "object" ? payload.result.message : undefined].filter((m) => m !== undefined && m !== null)
     if (candidates.length > 1 && candidates.some((x) => JSON.stringify(x) !== JSON.stringify(candidates[0]))) throw invalid("native summary message envelopes conflict")
@@ -1010,6 +1016,23 @@ export class NativeSummaryStream {
     if (message === undefined) return
     if (typeof message !== "object" || Array.isArray(message) || message.type !== "user") throw invalid("native summary expected a user summary message snapshot")
     if (typeof message.finished !== "boolean") throw invalid("native summary message needs boolean finished")
+    if (this.summaryMessage) throw invalid("native summary emitted a message after the finished summary")
+    let text = "", reasoning = ""
+    if (message.content !== undefined) {
+      if (!Array.isArray(message.content)) throw invalid("native summary snapshot content must be blocks")
+      for (const block of message.content) {
+        if (!block || typeof block !== "object" || typeof block.text !== "string") throw invalid("native summary snapshot contains an unsupported content block")
+        text += block.text
+        if (block.reasoningContent !== undefined && block.reasoningContent !== null) {
+          if (typeof block.reasoningContent !== "string") throw invalid("native summary reasoningContent must be a string")
+          reasoning += block.reasoningContent
+        }
+      }
+    }
+    if (text.length < this.lastText.length || !text.startsWith(this.lastText)) throw invalid("native summary text regressed or changed while streaming")
+    if (reasoning.length < this.lastReasoning.length || !reasoning.startsWith(this.lastReasoning)) throw invalid("native summary reasoning regressed or changed while streaming")
+    this.lastText = text
+    this.lastReasoning = reasoning
     if (message.finished) {
       if (!Array.isArray(message.content)) throw invalid("native summary final message needs content blocks")
       for (const block of message.content) {
@@ -1026,6 +1049,8 @@ export class NativeSummaryStream {
     this.reader.finish((event) => this._event(event))
     if (!this.done) throw invalid("native summary stream is missing DONE")
     if (!this.summaryMessage) throw invalid("native summary stream has no finished user summary")
+    if (!this.contextInfo) throw invalid("native summary finished without final contextInfo")
+    if (!this.retainedSeen) throw invalid("native summary finished without retainedMessageIds")
     return { summaryMessage: this.summaryMessage, retainedMessageIds: [...this.retainedMessageIds], contextInfo: this.contextInfo }
   }
 }

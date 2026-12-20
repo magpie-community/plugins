@@ -1073,6 +1073,30 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(nativeContextBudget(null)).toEqual({ tight: false, used: null, threshold: null })
   })
 
+  test("colliding pending tool-call ids in two conversations disarm both instead of cross-wiring results", () => {
+    const makePending = () => {
+      const conv = new NativeConversation({ idFactory: () => crypto.randomUUID() })
+      conv.beginRound({ messages: [{ role: "user", content: "work" }], tools: nativeTools, modelType: 77 })
+      conv.observeSnapshot({ id: `msg-${crypto.randomUUID()}`, finished: true, content: [{ type: "text", text: "" }, use("same-reused-call-id", "pwsh", '{"command":"pwd"}')] })
+      expect(conv.settleTurn({ doneObserved: true, eofObserved: true }).status).toBe("tool_calls")
+      return conv
+    }
+    const store = I.createNativeSessionStore({ now: () => 1000 })
+    const convA = makePending(), convB = makePending()
+    for (const conv of [convA, convB]) {
+      const session = store.create(conv, "token-A")
+      store.settle({ session, state: conv }, { calls: conv.pendingCalls.map((c) => ({ id: c.id })) })
+    }
+    expect(convA.conversationId).not.toBe(convB.conversationId)
+    expect(store.state()).toEqual({ sessions: 0, pendingIds: 0 })
+    const history = [
+      { role: "user", content: "work" },
+      { role: "assistant", content: null, tool_calls: [{ id: "same-reused-call-id", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "same-reused-call-id", name: "pwsh", content: "/result" },
+    ]
+    expect(store.claim(history, { tokenHash: "token-A", modelType: 77, toolNames: ["pwsh", "read"] })).toBeNull()
+  })
+
   test("official summary_stream parser requires finished user summary, retained ids, contextInfo and DONE", () => {
     const s = new NativeSummaryStream()
     s.push(`data: ${JSON.stringify({ message: { type: "user", messageId: "sum-1", finished: false, content: [{ type: "text", text: "Com" }] } })}\n\n`)
@@ -1091,10 +1115,22 @@ describe("local rewrite: official-style stateful native continuation", () => {
     // Real summary_stream during an awaiting-tools turn can return null holes;
     // official schema is array(string|nullish) with non-empty strings retained.
     const holes = new NativeSummaryStream()
-    holes.push(`data: ${JSON.stringify({ message: { type: "user", finished: true, content: [{ type: "text", text: "Pending-tool summary" }] }, retainedMessageIds: ["keep-1", null, "", null, "keep-2"] })}\n\ndata: [DONE]\n\n`)
+    holes.push(`data: ${JSON.stringify({ message: { type: "user", finished: true, content: [{ type: "text", text: "Pending-tool summary" }] }, retainedMessageIds: ["keep-1", null, "", null, "keep-2"] })}\n\ndata: ${JSON.stringify({ contextInfo: { contextWindowTokens: 204800, maxOutputTokens: 32768 } })}\n\ndata: [DONE]\n\n`)
     expect(holes.finish().retainedMessageIds).toEqual(["keep-1", "keep-2"])
     const badRetained = new NativeSummaryStream()
     expect(() => badRetained.push(`data: ${JSON.stringify({ message: { type: "user", finished: true, content: [{ type: "text", text: "x" }] }, retainedMessageIds: ["ok", 42] })}\n\n`)).toThrow("strings or nullish holes")
+    const regressed = new NativeSummaryStream()
+    regressed.push(`data: ${JSON.stringify({ message: { type: "user", finished: false, content: [{ type: "text", text: "FULL TEXT" }] } })}\n\n`)
+    expect(() => regressed.push(`data: ${JSON.stringify({ message: { type: "user", finished: false, content: [{ type: "text", text: "FULL" }] } })}\n\n`)).toThrow("summary text regressed")
+    const afterFinal = new NativeSummaryStream()
+    afterFinal.push(`data: ${JSON.stringify({ message: { type: "user", finished: true, content: [{ type: "text", text: "GOOD" }] }, retainedMessageIds: ["k"] })}\n\n`)
+    expect(() => afterFinal.push(`data: ${JSON.stringify({ message: { type: "user", finished: false, content: [{ type: "text", text: "REGRESSED" }] } })}\n\n`)).toThrow("after the finished summary")
+    const noContext = new NativeSummaryStream()
+    noContext.push(`data: ${JSON.stringify({ message: { type: "user", finished: true, content: [{ type: "text", text: "x" }] }, retainedMessageIds: ["k"] })}\n\ndata: [DONE]\n\n`)
+    expect(() => noContext.finish()).toThrow("without final contextInfo")
+    const noRetained = new NativeSummaryStream()
+    noRetained.push(`data: ${JSON.stringify({ message: { type: "user", finished: true, content: [{ type: "text", text: "x" }] } })}\n\ndata: ${JSON.stringify({ contextInfo: { contextWindowTokens: 204800 } })}\n\ndata: [DONE]\n\n`)
+    expect(() => noRetained.finish()).toThrow("without retainedMessageIds")
   })
 
   test("session store scopes by token/model/tools, consumes atomically and expires", () => {
@@ -1208,13 +1244,15 @@ describe("local rewrite: single-writer persistence lease", () => {
     recovered.release()
   })
 
-  test("a live reclaim-guard owner prevents stale-lock deletion; only guard owner may replace it", () => {
+  test("a reclaim guard is never stolen by age; only its owner may replace a stale lock", () => {
     const dir = path.join(tmp, "persistence-reclaim-guard")
     fs.mkdirSync(dir, { recursive: true })
     const lockFile = path.join(dir, ".catpaw-native-sessions.lock")
     const guard = path.join(dir, ".catpaw-native-sessions.reclaim.d")
     fs.writeFileSync(lockFile, JSON.stringify({ pid: 2147483646, token: "dead-owner", createdAt: Date.now() - 1000 }))
     fs.mkdirSync(guard)
+    const longAgo = new Date(Date.now() - 60_000)
+    fs.utimesSync(guard, longAgo, longAgo)
     expect(createNativeSessionPersistence(dir)).toBeNull()
     expect(JSON.parse(fs.readFileSync(lockFile, "utf8")).token).toBe("dead-owner")
     fs.rmdirSync(guard)

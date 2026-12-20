@@ -81,7 +81,9 @@ magpie plugin options catpaw '{"nativeTools":true}'
   另一存活进程已持锁时，本 worker 自动退回纯内存表，不读不写共享状态；同进程第二个持久化
   所有者同样被拒绝。进程正常退出释放并删除自己的 token 对应锁；发现已死 PID 的陈旧锁会在
   exclusive `mkdir` reclaim guard 内重读确认后才删除/接管，避免两个回收者互相 unlink 新锁；
-  5秒内损坏锁不抢、更旧 corrupt lock 可恢复。
+  5秒内损坏锁不抢、更旧 corrupt lock 可恢复。**reclaim guard 绝不按年龄抢占**：它只在同步
+  极短临界区持有；若进程恰好崩在其中，后续 worker 保守地只走内存，需人工确认无活 owner 后
+  删除 `<directory>/.catpaw-native-sessions.reclaim.d` 才能恢复落盘。
   这防止多 worker 重复领取或旧快照回写复活；它仍是本机文件租约，不是分布式CAS，横向扩容
   多主机/共享文件系统应显式关闭落盘或换共享状态服务。`closeNativeSessions()` 可显式禁写并释放
   该实例租约（正常退出也会自动处理）。
