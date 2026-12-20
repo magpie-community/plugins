@@ -1395,4 +1395,34 @@ describe("local rewrite: official native context length tiers", () => {
     expect(begun.roundBody.requestContext).toEqual(tier("512000"))
     expect(begun.turnBody.requestContext).toEqual(tier("512000"))
   })
+
+  test("DSH contextWindow header selects the tier per request and overrides the manual fallback", async () => {
+    const loader = await loaderFor({ nativeTools: true, nativeContextLength: "200K" })
+    const send = (textValue, headerValue) => loader.fetch("https://ai.catpaw.meituan.com/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(headerValue === undefined ? {} : { "x-dsh-model-context-window": String(headerValue) }) },
+      body: JSON.stringify({ model: "longcat-2.0", stream: false, tools: nativeTools, messages: [{ role: "user", content: textValue }] }),
+    })
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "dsh-auto-a", finished: true, content: [text("DSH-AUTO-1M")] })],
+      [nativeFrame({ id: "dsh-auto-b", finished: true, content: [text("DSH-AUTO-500K")] })],
+    ]
+    const first = await send("dsh says one million", 1000000)
+    expect(first.status).toBe(200)
+    expect((await first.json()).choices[0].message.content).toBe("DSH-AUTO-1M")
+    const second = await send("dsh says five hundred K", 512000)
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("DSH-AUTO-500K")
+    expect(fake.state.roundBodies).toHaveLength(2)
+    expect(fake.state.roundBodies[0].requestContext).toEqual(tier("1024000"))
+    expect(fake.state.roundBodies[1].requestContext).toEqual(tier("512000"))
+    expect(fake.state.turnBodies[0].requestContext).toEqual(tier("1024000"))
+    expect(fake.state.turnBodies[1].requestContext).toEqual(tier("512000"))
+    // Invalid/missing bridge value keeps the configured fallback (200K here).
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "dsh-auto-c", finished: true, content: [text("DSH-FALLBACK-200K")] })]]
+    const third = await send("invalid header falls back", "not-a-number")
+    expect(third.status).toBe(200)
+    expect((await third.json()).choices[0].message.content).toBe("DSH-FALLBACK-200K")
+    expect(fake.state.roundBodies[2].requestContext).toEqual(tier("204800"))
+  })
 })

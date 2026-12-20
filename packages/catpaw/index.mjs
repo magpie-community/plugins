@@ -2035,6 +2035,22 @@ function normalizeNativeContextLength(value) {
   return canonical
 }
 
+// DSH's own contextWindow setting is the source of truth for our provider
+// path. Its Host bridge carries the effective budget per request. Official
+// CatPaw exposes discrete tiers, so choose the nearest one for that value.
+const NATIVE_CONTEXT_TIERS = Object.freeze([204800, 512000, 1024000])
+
+function nativeContextFromDshHeaders(headers) {
+  let raw
+  try { raw = new Headers(headers || {}).get("x-dsh-model-context-window") } catch { return null }
+  if (raw === null || raw.trim() === "") return null
+  const requested = Number(raw)
+  if (!Number.isFinite(requested) || requested <= 0) return null
+  let best = NATIVE_CONTEXT_TIERS[0]
+  for (const tier of NATIVE_CONTEXT_TIERS) if (Math.abs(tier - requested) < Math.abs(best - requested)) best = tier
+  return String(best)
+}
+
 // Precedence mirrors nativeTools: explicit plugin option wins; otherwise an
 // environment override; otherwise the legacy production file gate. No value
 // means omit requestContext entirely and keep the server's previous default.
@@ -2696,7 +2712,8 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
                 // Shape validation happens before round/event/turn are sent;
                 // null means this request is not natively representable and
                 // must fall through to the default path, not become a 502.
-        opened = await openNativeToolChat({ token, chat, spec, signal: init.signal, store: nativeSessionStore, contextLength: nativeContextLength })
+        const requestContextLength = nativeContextFromDshHeaders(init.headers) ?? nativeContextLength
+        opened = await openNativeToolChat({ token, chat, spec, signal: init.signal, store: nativeSessionStore, contextLength: requestContextLength })
               } catch (e) {
                 return nativeFailureResponse(e)
               }
