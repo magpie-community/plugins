@@ -34,13 +34,14 @@ magpie plugin login catpaw     # 选「网页登录」/「妙手桌面端登录�
 - **注意**：上表是**聊天网关**的头；**余额接口**（`catx.nocode.cn`）改用 `X-Auth-Token`（见上）。
 - turn SSE 总超时：15 分钟（带工具循环的长回答全程在推流，更短会把长回答掐断）。
 
-## 环境变量（测试 / 镜像用）
+## 环境变量（运行 / 测试 / 镜像用）
 
 | 变量 | 默认 |
 |---|---|
 | `CATPAW_AUTH_PATH` | `~/.meituan-catpaw/auth.json`（妙手桌面端登录态） |
 | `CATPAW_BALANCE_URL` | `https://catx.nocode.cn/api/gateway/credit/balance`（余额接口，测试用） |
 | `CATPAW_PASSPORT_BASE` | `https://catx.nocode.cn`（网页登录的 passport 域，测试用） |
+| `CATPAW_UPSTREAM_BODY_BUDGET` | `1000000`（单次 round/turn JSON 的 UTF-8 字节预算；超过时仅压缩发给上游的历史视图，完整会话仍留在客户端） |
 
 ## 测试
 

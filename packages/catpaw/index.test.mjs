@@ -2127,3 +2127,109 @@ describe("contextInfo.usage passthrough", () => {
     })
   })
 })
+
+describe("upstream 1 MiB body budget", () => {
+  const tools = [{ type: "function", function: { name: "read", description: "read a file", parameters: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] } } }]
+  const promptBody = (messages) => _internal.buildPrompt(messages)
+  const flat = (messages) => _internal.messagesWithToolInstruction(messages, tools, "auto")
+  const fits = (prompt) => _internal.upstreamBodyBytes(prompt, 77) <= _internal.UPSTREAM_BODY_BUDGET
+
+  test("a small conversation's prompt is untouched", () => {
+    const base = flat([{ role: "user", content: "hello" }])
+    expect(_internal.boundedPrompt(base, 77)).toBe(promptBody(base))
+  })
+
+  test("a long tool-heavy history keeps every actual user message and the latest turn", () => {
+    const raw = [{ role: "user", content: "ORIGINAL TASK: remember this requirement " + "A".repeat(2000) }]
+    for (let i = 0; i < 90; i++) {
+      raw.push({ role: "assistant", content: "", tool_calls: [{ id: "call_" + i, type: "function", function: { name: "read", arguments: JSON.stringify({ file_path: "file-" + i + ".txt" }) } }] })
+      raw.push({ role: "tool", tool_call_id: "call_" + i, content: "RESULT-" + i + " " + "x".repeat(22000) })
+      if (i % 7 === 0) raw.push({ role: "user", content: "USER REMINDER " + i + " keep going" })
+    }
+    raw.push({ role: "user", content: "LATEST QUESTION must survive" })
+    const base = flat(raw)
+    const full = promptBody(base)
+    expect(_internal.upstreamBodyBytes(full, 77)).toBeGreaterThan(_internal.UPSTREAM_BODY_BUDGET)
+    const bounded = _internal.boundedPrompt(base, 77)
+    expect(_internal.upstreamBodyBytes(bounded, 77)).toBeLessThanOrEqual(_internal.UPSTREAM_BODY_BUDGET)
+    const userMessages = base.filter((m) => m._catpaw?.kind === "user")
+    expect(userMessages.length).toBeGreaterThan(10)
+    for (const message of userMessages) expect(bounded.includes(`[User]\n${message.content}`)).toBe(true)
+    expect(bounded.includes("LATEST QUESTION must survive")).toBe(true)
+    expect(bounded.includes("shortened to fit the context window")).toBe(true)
+    expect(bounded.includes("CatPaw")).toBe(false)
+    expect(bounded.includes("1 MiB")).toBe(false)
+  })
+
+  test("a multi-megabyte mixed history fits and keeps the newest user turn", () => {
+    const raw = [{ role: "user", content: "anchor " + "A".repeat(15000) }]
+    for (let i = 0; i < 260; i++) raw.push({ role: i % 2 ? "user" : "assistant", content: "message-" + i + " " + "z".repeat(18000) })
+    raw.push({ role: "user", content: "LAST-MESSAGE-SURVIVES" })
+    const base = flat(raw)
+    const bounded = _internal.boundedPrompt(base, 77)
+    expect(fits(bounded)).toBe(true)
+    expect(bounded.includes("LAST-MESSAGE-SURVIVES")).toBe(true)
+  })
+
+  test("more than 700 messages accounts for the 4-byte JSON newline separator and never drops the newest user turn", () => {
+    // Regression for the old two-byte separator underestimate: with >700
+    // messages the accounting was short by >1400 bytes and the reverse trim
+    // removed the newest message. Keep the exact reviewer-shaped input.
+    const raw = []
+    for (let i = 0; i < 1200; i++) raw.push({ role: i % 2 ? "user" : "assistant", content: `m${i} ` + "x".repeat(830) })
+    raw.push({ role: "user", content: "LATEST_CRITICAL_QUESTION_MUST_SURVIVE" })
+    const base = flat(raw)
+    expect(_internal.upstreamBodyBytes(promptBody(base), 77)).toBeGreaterThan(_internal.UPSTREAM_BODY_BUDGET)
+    const bounded = _internal.boundedPrompt(base, 77)
+    expect(fits(bounded)).toBe(true)
+    expect(bounded.includes("LATEST_CRITICAL_QUESTION_MUST_SURVIVE")).toBe(true)
+  })
+
+  test("a newest user message larger than the whole budget is clipped from both ends, never dropped", () => {
+    const raw = [{ role: "user", content: "HUGE-HEAD-MARKER " + "q".repeat(1_200_000) + " HUGE-TAIL-MARKER" }]
+    const base = flat(raw)
+    expect(fits(promptBody(base))).toBe(false)
+    const bounded = _internal.boundedPrompt(base, 77)
+    expect(fits(bounded)).toBe(true)
+    expect(bounded.includes("HUGE-HEAD-MARKER")).toBe(true)
+    expect(bounded.includes("HUGE-TAIL-MARKER")).toBe(true)
+    expect(bounded.includes("current message shortened to fit the context window")).toBe(true)
+  })
+
+  test("middle clipping never leaves a lone UTF-16 surrogate for emoji or astral text", () => {
+    const text = "prefix-" + "a😀𠀀é".repeat(120) + "-suffix"
+    const lone = /(?:[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF])/
+    for (let budget = 0; budget < 420; budget++) {
+      const clipped = _internal.clipUtf8Middle(text, budget, "message")
+      expect(clipped.length === 0 || Buffer.byteLength(clipped, "utf8") <= budget).toBe(true)
+      expect(lone.test(clipped)).toBe(false)
+    }
+  })
+})
+
+test("budget: chooseClipped never records an empty snippet or emits a blank slot when room is too small", async () => {
+  // Scale down the budget so the reviewer's 120-tool-call fuzz shape stays
+  // fast in CI. This exact shape reaches the small-remaining-room branch and
+  // emitted `\n\n\n\n` before chooseClipped rejected an empty clip.
+  const previous = process.env.CATPAW_UPSTREAM_BODY_BUDGET
+  process.env.CATPAW_UPSTREAM_BODY_BUDGET = "50000"
+  let small
+  try {
+    small = await import(`./index.mjs?clipguard=${Date.now()}`)
+  } finally {
+    if (previous === undefined) delete process.env.CATPAW_UPSTREAM_BODY_BUDGET
+    else process.env.CATPAW_UPSTREAM_BODY_BUDGET = previous
+  }
+  const I = small._internal
+  const tools = [{ type: "function", function: { name: "read", description: "Read a file", parameters: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] } } }]
+  const raw = [{ role: "user", content: "Start " + "s".repeat(100) }]
+  for (let i = 0; i < 120; i++) {
+    raw.push({ role: "assistant", content: "", tool_calls: [{ id: "call_" + i, type: "function", function: { name: "read", arguments: JSON.stringify({ file_path: "file-" + i }) } }] })
+    raw.push({ role: "tool", tool_call_id: "call_" + i, content: "FILE-" + i + " " + "x".repeat(240) })
+  }
+  raw.push({ role: "user", content: "FINAL-4409 " + "z".repeat(4409) })
+  const prompt = I.boundedPrompt(I.messagesWithToolInstruction(raw, tools, "auto"), 77)
+  expect(I.UPSTREAM_BODY_BUDGET).toBe(50000)
+  expect(prompt).not.toContain("\n\n\n\n")
+  expect(I.upstreamBodyBytes(prompt, 77)).toBeLessThanOrEqual(50000)
+})
