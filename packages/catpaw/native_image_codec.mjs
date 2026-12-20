@@ -62,7 +62,12 @@ export async function compressNativeImageDataUrl(url, {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url))
   const key = `${targetBytes}:${hardMaxBytes}:${dimensionSteps.join(",")}:${qualitySteps.join(",")}:${[...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")}`
   const hit = cache.get(key)
-  if (hit) return { ...hit }
+  if (hit) {
+    // Refresh recency so this is a real LRU (Map preserves insertion order).
+    cache.delete(key)
+    cache.set(key, hit)
+    return { ...hit }
+  }
   const comma = url.indexOf(",")
   const raw = Buffer.from(url.slice(comma + 1), "base64")
   if (!raw.length) throw new TypeError("image data URL has no decodable bytes")
