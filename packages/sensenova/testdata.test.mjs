@@ -27,9 +27,9 @@ test("the real pools become one window per pool per span, with the models each c
     "Flash-Lite积分池 · 7 days",
   ])
   // the default pool leads, so its meters show whatever groups by model
-  expect(u.windows[0].models).toContain("glm-5.2")
-  expect(u.windows[0].models.length).toBe(18)
-  expect(u.windows[2].models).toEqual(["sensenova-6.7-flash-lite", "sensenova-6.8-flash-lite"])
+  expect(u.windows[0].models).toContain("glm-5.3")
+  expect(u.windows[0].models.length).toBe(7)
+  expect(u.windows[2].models).toEqual(["sensenova-6.8-flash-lite"])
   // the counts are the console's, the share is computed from them
   expect(u.windows[0].display).toBe("120000 / 120000")
   expect(u.windows[0].used).toBe(100)
@@ -47,19 +47,18 @@ test("the real catalogue is filtered to what this account's plan can chat with",
   const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
   const models = await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth })
   // the catalogue serves seven, all of them marked "tokenplan"; the plan's
-  // pools cover six of those, and one of the six only draws images
+  // pools cover all seven, and one of them only draws images
   expect(MODELS.data.length).toBe(7)
   expect(Object.keys(models).sort()).toEqual([
     "deepseek-flash",
-    "deepseek-v4-flash",
-    "glm-5.2",
+    "glm-5.3",
     "kimi-k3",
+    "sensenova-6.8-flash",
     "sensenova-6.8-flash-lite",
+    "sensenova-6.9-flash",
   ])
-  // the one the plan doesn't cover is left out: the vendor answers 403 to it
-  expect(models["deepseek-v4.1-flash"]).toBeUndefined()
   // the one that draws is left out: a chat endpoint answers 404 to it
-  expect(models["sensenova-u1.5-lite"]).toBeUndefined()
+  expect(models["sensenova-u1.6-lite"]).toBeUndefined()
 })
 
 test("the real catalogue's own fields are what the models declare", async () => {
@@ -69,24 +68,31 @@ test("the real catalogue's own fields are what the models declare", async () => 
   const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
   const models = await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth })
   const byId = Object.fromEntries(MODELS.data.map((m) => [m.id, m]))
-  // deepseek output limits are the measured max_tokens bounds, not the
+  // deepseek output limit is the measured max_tokens bound, not the
   // catalogue's conservative max_output_length (2026-10-29, a real account:
-  // [1, 393216] / [1, 384000]); the catalogue's own numbers would cut an
-  // agent's output to a sixth
-  const MEASURED = { "deepseek-flash": 393216, "deepseek-v4-flash": 384000 };
+  // [1, 393216]); the catalogue's own number would cut an agent's output
+  const MEASURED = { "deepseek-flash": 393216 };
   for (const id of Object.keys(models)) {
     expect(models[id].limit).toEqual({
       context: byId[id].context_length,
       output: MEASURED[id] ?? byId[id].max_output_length,
     })
-    const takesImage = byId[id].input_modalities.includes("image")
+    // kimi-k3: the live row says text only, the docs say native visual —
+    // the docs win, as they did when this override was introduced.
+    // deepseek-flash: video input is Chat-only per the docs; the live row
+    // omits it, the curated table carries it.
+    const takesImage = byId[id].input_modalities.includes("image") || id === "kimi-k3"
     expect(models[id].capabilities.input.image).toBe(takesImage)
-    expect(models[id].modalities.input).toEqual(takesImage ? ["text", "image"] : ["text"])
+    expect(models[id].modalities.input).toEqual([
+      "text",
+      ...(takesImage ? ["image"] : []),
+      ...(id === "deepseek-flash" ? ["video"] : []),
+    ])
   }
   // the model that only draws is left out of a chat provider's listing (the
   // browser host would list it for magpie's Drawers; this plugin instance has
   // no magpie input, so the chat convention holds)
-  expect(models["sensenova-u1.5-lite"]).toBeUndefined()
+  expect(models["sensenova-u1.6-lite"]).toBeUndefined()
 })
 
 test("the bootstrap list is a subset of what the plan and catalogue agree on", async () => {

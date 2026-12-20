@@ -14,15 +14,17 @@ afterEach(() => f?.close())
 // API key (kept beside it) for the models and chat
 const auth = { type: "oauth", access: "tok", refresh: "r", expires: Date.now() + 3600_000, accountId: "yiheng13", apiKey: "sk-test" }
 
-// the catalogue the key is served: two models the plan covers and chat
-// answers, one the plan doesn't cover (the vendor 403s it), one that draws
-// (a chat endpoint 404s it)
+// the catalogue the key is served, in the shape the live /v1/models actually
+// returns (2026-12: id/created/input_modalities/output_modalities/
+// context_length/max_output_length/businesses — no name, no capability
+// fields): two models the plan covers and chat answers, one the plan doesn't
+// cover (the vendor 403s it), one that draws (a chat endpoint 404s it)
 const CATALOGUE = {
   data: [
-    { id: "glm-5.2", name: "glm-5.2", context_length: 1048576, max_output_length: 131072, input_modalities: ["text"], output_modalities: ["text"], supported_features: ["tools", "json_mode", "reasoning"] },
-    { id: "sensenova-6.8-flash-lite", name: "sensenova-6.8-flash-lite", context_length: 262144, max_output_length: 65536, input_modalities: ["text", "image"], output_modalities: ["text"], supported_features: ["tools", "json_mode", "reasoning"] },
-    { id: "deepseek-v4.1-flash", name: "deepseek-v4.1-flash", context_length: 1048576, max_output_length: 65536, input_modalities: ["text"], output_modalities: ["text"], supported_features: ["reasoning"] },
-    { id: "sensenova-u1.5-lite", name: "sensenova-u1.5-lite", context_length: 262144, max_output_length: 65536, input_modalities: ["text"], output_modalities: ["image"], supported_features: ["tools"] },
+    { id: "glm-5.3", created: 1793721600, context_length: 1048576, max_output_length: 131072, input_modalities: ["text"], output_modalities: ["text"], businesses: ["tokenplan"] },
+    { id: "sensenova-6.8-flash-lite", created: 1786377600, context_length: 262144, max_output_length: 65536, input_modalities: ["text", "image"], output_modalities: ["text"], businesses: ["tokenplan", "metered"] },
+    { id: "deepseek-v4.1-flash", created: 1792512000, context_length: 1048576, max_output_length: 65536, input_modalities: ["text"], output_modalities: ["text"], businesses: ["tokenplan"] },
+    { id: "sensenova-u1.6-lite", created: 1795449600, input_modalities: ["text", "image"], output_modalities: ["image"], businesses: ["tokenplan", "metered"] },
   ],
 }
 
@@ -31,7 +33,7 @@ const PLAN = (ids) => ({ plan: { name: "Free Plan" }, pools: [{ name: "通用积
 
 // routes for a listing: the pools the console shows and the catalogue the key
 // is served. Both are counted so a test can say what was asked for.
-function serve(list = CATALOGUE, planIds = ["glm-5.2", "sensenova-6.8-flash-lite", "sensenova-u1.5-lite"]) {
+function serve(list = CATALOGUE, planIds = ["glm-5.3", "sensenova-6.8-flash-lite", "sensenova-u1.6-lite"]) {
   f.route("GET /models", (r) => {
     expect(r.headers.get("authorization")).toBe("Bearer sk-test")
     return json(list)
@@ -57,8 +59,41 @@ test("a cold listing gives the plan's models, not the raw catalogue", async () =
   const p = await plugin()
   const models = await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth })
   // deepseek-v4.1-flash is in the catalogue but not the plan (403 from the
-  // vendor); sensenova-u1.5-lite is in the plan but draws (404 at chat)
-  expect(Object.keys(models).sort()).toEqual(["glm-5.2", "sensenova-6.8-flash-lite"])
+  // vendor); sensenova-u1.6-lite is in the plan but draws (404 at chat)
+  expect(Object.keys(models).sort()).toEqual(["glm-5.3", "sensenova-6.8-flash-lite"])
+})
+
+test("a catalogue row the Token Plan doesn't serve is left out", async () => {
+  // live rows carry businesses; a metered-only row must not be advertised to
+  // a Token Plan account even when the plan read names it
+  f = fakeSenseNova()
+  const meteredOnly = {
+    id: "metered-only-model",
+    created: 1793721600,
+    context_length: 1000,
+    max_output_length: 100,
+    input_modalities: ["text"],
+    output_modalities: ["text"],
+    businesses: ["metered"],
+  }
+  serve({ data: [...CATALOGUE.data, meteredOnly] }, ["glm-5.3", "metered-only-model"])
+  const p = await plugin()
+  const models = await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth })
+  expect(Object.keys(models)).toEqual(["glm-5.3"])
+})
+
+test("the responses protocol lists only the models its endpoint serves", async () => {
+  // docs' Responses table: 6.9 Flash, 6.8 Flash Lite, DeepSeek V4.1 Flash,
+  // Kimi K3 — glm-5.3 and 6.8 Flash are not served there
+  const p = await plugin({ protocol: "responses" })
+  const cfg = {}
+  await p.config(cfg)
+  expect(Object.keys(cfg.provider["sensenova-token-plan"].models).sort()).toEqual([
+    "deepseek-flash",
+    "kimi-k3",
+    "sensenova-6.8-flash-lite",
+    "sensenova-6.9-flash",
+  ])
 })
 
 test("the listing carries each model's limits, input kinds and effort tiers", async () => {
@@ -66,13 +101,52 @@ test("the listing carries each model's limits, input kinds and effort tiers", as
   serve()
   const p = await plugin()
   const models = await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth })
-  expect(models["glm-5.2"].limit).toEqual({ context: 1048576, output: 131072 })
-  // a model SenseNova's docs give no tiers for gets the common three
-  expect(Object.keys(models["glm-5.2"].variants)).toEqual(["none", "low", "high"])
-  expect(Object.keys(models["sensenova-6.8-flash-lite"].variants)).toEqual(["none", "low", "high"])
+  expect(models["glm-5.3"].limit).toEqual({ context: 1048576, output: 131072 })
+  // tiers are the docs' per-model lists, even though the live rows carry no
+  // capability fields at all: glm-5.3 takes no "none", 6.8 Flash-Lite has five
+  expect(Object.keys(models["glm-5.3"].variants)).toEqual(["low", "high", "max"])
+  expect(Object.keys(models["sensenova-6.8-flash-lite"].variants)).toEqual(["none", "low", "medium", "high", "max"])
   // what is claimed is checkable from the reply itself: whether it takes images
   expect(models["sensenova-6.8-flash-lite"].capabilities.input.image).toBe(true)
-  expect(models["glm-5.2"].capabilities.input.image).toBe(false)
+  expect(models["glm-5.3"].capabilities.input.image).toBe(false)
+})
+
+test("the listing keeps each row's normalized capabilities and follows the wire protocol", async () => {
+  // provider.models must hand modelOf what normalizeModel decided (an explicit
+  // no-reasoning row stays no-reasoning) and this wire's protocol (video is
+  // Chat-only, and variants take each wire's own shape)
+  f = fakeSenseNova()
+  const row = {
+    id: "deepseek-flash",
+    created: 1795449600,
+    input_modalities: ["text", "image", "video"],
+    output_modalities: ["text"],
+    businesses: ["tokenplan", "metered"],
+    reasoning: false,
+    supports_tools: false,
+  }
+  f.route("GET /models", () => json({ data: [row] }))
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", () => json(PLAN(["deepseek-flash"])))
+  const chat = await (await plugin()).provider.models({ id: "sensenova-token-plan", models: {} }, { auth })
+  expect(chat["deepseek-flash"].reasoning).toBe(false)
+  expect(chat["deepseek-flash"].capabilities.reasoning).toBe(false)
+  expect(chat["deepseek-flash"].tool_call).toBe(false)
+  expect(chat["deepseek-flash"].capabilities.toolcall).toBe(false)
+  expect(chat["deepseek-flash"].modalities.input).toContain("video")
+  for (const protocol of ["anthropic", "responses"]) {
+    const p = await plugin({ protocol })
+    f.route("GET /models", () => json({ data: [{ ...row, reasoning: true, supports_tools: true }] }))
+    const models = await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth })
+    expect(models["deepseek-flash"].modalities.input).not.toContain("video")
+    expect(models["deepseek-flash"].capabilities.input.video).toBeUndefined()
+    if (protocol === "anthropic") {
+      expect(models["deepseek-flash"].variants.none).toEqual({ thinking: { type: "disabled" } })
+      expect(models["deepseek-flash"].variants.low.thinking).toEqual({ type: "enabled" })
+    } else {
+      expect(Object.keys(models["deepseek-flash"].variants)).toEqual(["none"])
+      expect(models["deepseek-flash"].variants.none).toEqual({ reasoningEffort: "none" })
+    }
+  }
 })
 
 // plugins#2595 (cybergy0162): the row SenseNova's live catalogue gives for its
@@ -89,7 +163,7 @@ async function magpiePlugin() {
 
 test("an image model is listed in magpie as giving images, not text (plugins#2595)", async () => {
   f = fakeSenseNova()
-  serve({ data: [...CATALOGUE.data, U16_ROW] }, ["glm-5.2", "sensenova-6.8-flash-lite", "sensenova-u1.6-lite"])
+  serve({ data: [...CATALOGUE.data, U16_ROW] }, ["glm-5.3", "sensenova-6.8-flash-lite", "sensenova-u1.6-lite"])
   const p = await magpiePlugin()
   const models = await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth })
   const u = models["sensenova-u1.6-lite"]
@@ -107,19 +181,20 @@ test("an image model is listed in magpie as giving images, not text (plugins#259
 
 test("a chat model's record is what it was before plugins#2595", async () => {
   f = fakeSenseNova()
-  serve({ data: [...CATALOGUE.data, U16_ROW] }, ["glm-5.2", "sensenova-6.8-flash-lite", "sensenova-u1.6-lite"])
+  serve({ data: [...CATALOGUE.data, U16_ROW] }, ["glm-5.3", "sensenova-6.8-flash-lite", "sensenova-u1.6-lite"])
   const p = await magpiePlugin()
   const models = await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth })
-  // the whole record, as 0.3.3 gave it
-  expect(models["glm-5.2"]).toEqual({
-    id: "glm-5.2",
-    name: "glm-5.2",
+  // the whole record, as 0.3.3 gave it for a chat model (name/tiers now come
+  // from the curated docs table, since the live row carries neither)
+  expect(models["glm-5.3"]).toEqual({
+    id: "glm-5.3",
+    name: "GLM-5.3",
     limit: { context: 1048576, output: 131072 },
     reasoning: true,
     tool_call: true,
     modalities: { input: ["text"], output: ["text"] },
     capabilities: { reasoning: true, toolcall: true, attachment: false, input: { text: true, image: false }, output: { text: true } },
-    variants: { none: { reasoningEffort: "none" }, low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" } },
+    variants: { low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" }, max: { reasoningEffort: "max" } },
   })
   expect(models["sensenova-6.8-flash-lite"].modalities).toEqual({ input: ["text", "image"], output: ["text"] })
   expect(models["sensenova-6.8-flash-lite"].capabilities.output).toEqual({ text: true })
@@ -143,27 +218,50 @@ test("modelOf gives what the row says it gives, text when it says nothing", () =
   expect(both.tool_call).toBe(true)
 })
 
+test("an unknown image-only model gets no reasoning or variants", () => {
+  // not in IMAGE_MODELS: capabilitiesFor defaults it to a reasoning chat
+  // model, but the images API takes neither tiers nor tools
+  const m = _internal.modelOf({ id: "brand-new-draw", input_modalities: ["text"], output_modalities: ["image"] })
+  expect(m.modalities.output).toEqual(["image"])
+  expect(m.reasoning).toBe(false)
+  expect(m.capabilities.reasoning).toBe(false)
+  expect(m.variants).toBeUndefined()
+  expect(m.tool_call).toBe(false)
+  expect(m.capabilities.toolcall).toBe(false)
+})
+
+test("a video-capable model lists video input only on the chat wire", () => {
+  // docs: video input is Chat Completions only (deepseek-flash); the other
+  // wires pass video:false and list no video modality
+  const row = { id: "deepseek-flash", input_modalities: ["text", "image", "video"], output_modalities: ["text"] }
+  expect(_internal.modelOf(row).modalities.input).toEqual(["text", "image", "video"])
+  expect(_internal.modelOf(row).capabilities.input).toEqual({ text: true, image: true, video: true })
+  expect(_internal.modelOf({ ...row, video: false }).modalities.input).toEqual(["text", "image"])
+})
+
 test("a model the catalogue says doesn't reason gets no effort tiers", () => {
-  // the gate is the catalogue's own supported_features, not a hand-kept table:
-  // a model that stops reasoning stops offering tiers, with nothing to update
+  // an explicit reasoning:false on the row still wins over the defaults: a
+  // model that stops reasoning stops offering tiers, with nothing to update
   const flat = _internal.modelOf({ id: "x", name: "x", context: 1000, output: 100, reasoning: false })
   expect(flat.reasoning).toBe(false)
   expect(flat.variants).toBeUndefined()
   const deep = _internal.modelOf({ id: "y", name: "y", context: 1000, output: 100, reasoning: true })
-  expect(Object.keys(deep.variants)).toEqual(["none", "low", "high"])
+  expect(Object.keys(deep.variants)).toEqual(["none", "low", "high", "max"])
 })
 
 test("a model whose tiers SenseNova's docs list gets exactly those", () => {
-  // muran_91096 on Discord, from the docs: kimi-k3 and glm-5.3 take no "none",
-  // deepseek-flash goes to max, deepseek-v4-flash has seven
+  // from the docs' per-model parameter tables: kimi-k3 and glm-5.3 take no
+  // "none", 6.9 Flash maps medium/xhigh to high so its native set is four,
+  // 6.8 Flash-Lite natively has five
   const tiers = (id) => Object.keys(_internal.modelOf({ id, name: id, context: 1, output: 1, reasoning: true }).variants)
   expect(tiers("kimi-k3")).toEqual(["low", "medium", "high", "max"])
   expect(tiers("glm-5.3")).toEqual(["low", "high", "max"])
   expect(tiers("deepseek-flash")).toEqual(["none", "low", "high", "max"])
-  expect(tiers("deepseek-v4-flash")).toEqual(["none", "minimal", "low", "medium", "high", "xhigh", "max"])
+  expect(tiers("sensenova-6.9-flash")).toEqual(["none", "low", "high", "max"])
+  expect(tiers("sensenova-6.8-flash-lite")).toEqual(["none", "low", "medium", "high", "max"])
   expect(_internal.modelOf({ id: "kimi-k3", name: "k", context: 1, output: 1, reasoning: true }).variants.max).toEqual({ reasoningEffort: "max" })
-  // a model the docs don't list keeps the common three
-  expect(tiers("glm-5.2")).toEqual(["none", "low", "high"])
+  // a model the docs don't list yet gets the chat-model defaults, no update needed
+  expect(tiers("some-future-model")).toEqual(["none", "low", "high", "max"])
 })
 
 test("two accounts on different plans list different models", async () => {
@@ -179,14 +277,14 @@ test("two accounts on different plans list different models", async () => {
   })
   f.route("GET /lite/console/v1/tokenplan/pool-usage", (r) => {
     const ids = r.headers.get("authorization") === "Bearer tok-wide"
-      ? ["glm-5.2", "sensenova-6.8-flash-lite"]
-      : ["glm-5.2"]
+      ? ["glm-5.3", "sensenova-6.8-flash-lite"]
+      : ["glm-5.3"]
     return json(PLAN(ids))
   })
   const a = await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth: wide })
   const b = await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth: narrow })
-  expect(Object.keys(a).sort()).toEqual(["glm-5.2", "sensenova-6.8-flash-lite"])
-  expect(Object.keys(b)).toEqual(["glm-5.2"])
+  expect(Object.keys(a).sort()).toEqual(["glm-5.3", "sensenova-6.8-flash-lite"])
+  expect(Object.keys(b)).toEqual(["glm-5.3"])
 })
 
 test("a plan read that fails keeps the bootstrap list rather than the catalogue", async () => {
@@ -210,6 +308,19 @@ test("a key the platform has refused lists nothing, not the bootstrap set", asyn
   const p = await plugin()
   const given = { "glm-5.2": {} }
   expect(await p.provider.models({ id: "sensenova-token-plan", models: given }, { auth })).toEqual({})
+})
+
+test("a catalogue that refuses with 403 keeps the declared models, not an empty list", async () => {
+  // 403 from /models is the catalogue's permission_denied (or a WAF), not a
+  // dead key: clearing the list would hide every model for a transient refusal
+  f = fakeSenseNova()
+  serve()
+  f.route("GET /models", () => json({ error: "language unsupported" }, 403))
+  const p = await plugin()
+  const given = { "glm-5.2": {} }
+  const models = await p.provider.models({ id: "sensenova-token-plan", models: given }, { auth })
+  expect(models["glm-5.2"]).toEqual({})
+  expect(models[Symbol.for("magpie.fellBack")]).toBe(true)
 })
 
 test("a 200 that carries no pools is a failed read, so the bootstrap list stands", async () => {
@@ -244,8 +355,9 @@ test("the loader serves the models with the key, at the platform's base URL", as
   expect(loader.apiKey).toBe("sk-test")
   expect(loader.baseURL).toBe(f.origin)
   // The loader supplies a plugin-local context guard (context-guard.mjs). It
-  // sends first and re-labels only a generic 400; context_guard_under_estimate
-  // picks the low estimate instead of the default generous one.
+  // sends first and re-labels only a generic 400 with the low estimate
+  // (context_guard is on by default; context_guard_under_estimate reaches it
+  // too, and off keeps the vendor's error untouched — see below).
   expect(typeof loader.fetch).toBe("function")
   f.route("POST /chat/completions", () =>
     json({ error: { message: "inference request is invalid", type: "invalid_request_error" } }, 400),
@@ -262,21 +374,54 @@ test("the loader serves the models with the key, at the platform's base URL", as
   expect(f.seen.filter((r) => r.path === "/chat/completions").length).toBe(1)
 })
 
-test("guard off still keeps the reasoning repair wrapper (independent switches)", async () => {
+test("a model gone upstream (404) drops the catalogue cache", async () => {
+  // the catalogue is cached for hours; a chat 404 (docs: not_found_error for a
+  // retired model id) must force the next listing to re-read the live list
+  // instead of re-advertising the dead id until the TTL runs out
+  f = fakeSenseNova()
+  let calls = 0
+  f.route("GET /models", () => {
+    calls++
+    return json(CATALOGUE)
+  })
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", () => json(PLAN(["glm-5.3"])))
+  f.route("POST /chat/completions", () =>
+    json({ error: { message: "model not found", type: "not_found_error" } }, 404),
+  )
+  const p = await plugin()
+  await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth })
+  expect(calls).toBe(1)
+  const loader = await p.auth.loader(async () => auth)
+  const res = await loader.fetch(`${f.origin}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "glm-5.3", messages: [{ role: "user", content: "hi" }] }),
+  })
+  expect(res.status).toBe(404)
+  await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth })
+  expect(calls).toBe(2)
+})
+
+test("context_guard off still keeps the reasoning repair wrapper (independent switches)", async () => {
   f = fakeSenseNova()
   const p = await plugin({ context_guard: false })
   const loader = await p.auth.loader(async () => auth)
-  // The context guard is off but the #7668 repair has its own switch: the
-  // fetch is still wrapped, and the reasoning alias is still dropped.
-  expect(loader.fetch).not.toBe(globalThis.fetch)
+  // context_guard off: no guard wrapper, so an over-window request keeps the
+  // vendor's generic 400 -- but the #7668 reasoning-alias repair (its own
+  // switch, default on) still drops `reasoning` before sending.
   const assistant = { role: "assistant", content: "", reasoning: "look up", reasoning_content: "look up" }
   let seen
-  f.route("POST /chat/completions", (req) => { seen = req.json; return json({ choices: [] }) })
-  await loader.fetch(`${f.origin}/chat/completions`, {
+  f.route("POST /chat/completions", (req) => {
+    seen = req.json
+    return json({ error: { message: "inference request is invalid", type: "invalid_request_error" } }, 400)
+  })
+  const res = await loader.fetch(`${f.origin}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: "sensenova-6.8-flash-lite", stream: true, messages: [assistant] }),
   })
+  expect(res.status).toBe(400)
+  expect((await res.json()).error.type).toBe("invalid_request_error")
   expect(seen.messages[0].reasoning).toBeUndefined()
   expect(seen.messages[0].reasoning_content).toEqual("look up")
 })
@@ -428,12 +573,12 @@ test("create_key defaults on outside magpie, where the host has no option", () =
 test("a key-only account lists what its key serves, with no plan read (plugins#1158)", async () => {
   // a key-only sign-in keeps no console token, so the pools can't be read;
   // the key's own /models is the only live word on what it can call, and the
-  // static fallback (a free plan's models, no glm-5.3) must not stand in for it
+  // static fallback must not stand in for it (the live output bound wins)
   f = fakeSenseNova()
   const listed = {
     data: [
-      { id: "glm-5.3", name: "glm-5.3", context_length: 1048576, max_output_length: 131072, input_modalities: ["text"], output_modalities: ["text"], supported_features: ["tools", "reasoning"] },
-      ...CATALOGUE.data,
+      { id: "glm-5.3", created: 1793721600, context_length: 1048576, max_output_length: 424242, input_modalities: ["text"], output_modalities: ["text"], businesses: ["tokenplan"] },
+      ...CATALOGUE.data.slice(1),
     ],
   }
   let poolReads = 0
@@ -449,9 +594,9 @@ test("a key-only account lists what its key serves, with no plan read (plugins#1
   const keyOnly = { type: "api", key: "sk-test" }
   const models = await p.provider.models({ id: "sensenova-token-plan", models: { "glm-5.2": {} } }, { auth: keyOnly })
   expect(Object.keys(models)).toContain("glm-5.3")
-  expect(models["glm-5.3"].limit).toEqual({ context: 1048576, output: 131072 })
+  expect(models["glm-5.3"].limit).toEqual({ context: 1048576, output: 424242 })
   // the image-output model still draws, key-only or not
-  expect(Object.keys(models)).not.toContain("sensenova-u1.5-lite")
+  expect(Object.keys(models)).not.toContain("sensenova-u1.6-lite")
   // the model every key 403s stays out too
   expect(Object.keys(models)).not.toContain("deepseek-v4.1-flash")
   expect(poolReads).toBe(0)
@@ -459,22 +604,17 @@ test("a key-only account lists what its key serves, with no plan read (plugins#1
 
 
 test("guard scope: only the ambiguous vendor is covered, and off disables it", async () => {
-  // guardCovers is what the loader hands the guard; assert its wiring, not just
-  // optionEnabled in isolation (claimed != tested otherwise).
+  // guardCovers is what the loader hands the guard; context_guard (on by
+  // default) gates it.
   const { guardCovers } = await import("./index.mjs")
-  expect(guardCovers("sensenova-6.8-flash-lite", true)).toBe(true)
-  expect(guardCovers("deepseek-flash", true)).toBe(false)
+  expect(guardCovers("sensenova-6.8-flash-lite")).toBe(true)
+  expect(guardCovers("deepseek-flash")).toBe(false)
   expect(guardCovers("sensenova-6.8-flash-lite", false)).toBe(false)
-  // outside magpie, the fallback decides: guard on
-  const on = optionEnabled(undefined, {}, "context_guard", true)
-  expect(on).toBe(true)
-  expect(guardCovers("deepseek-flash", on)).toBe(false)
-  // the host value overrides the plugin's fallback
-  expect(optionEnabled({ option: () => false }, { context_guard: true }, "context_guard", true)).toBe(false)
+  expect(guardCovers("deepseek-flash", true)).toBe(false)
 })
 
 
-test("context_guard_under_estimate reaches the loader: the low estimate classifies", async () => {
+test("the low estimate reaches the loader and classifies", async () => {
   f = fakeSenseNova()
   const p = await plugin({ context_guard_under_estimate: true })
   const loader = await p.auth.loader(async () => auth)

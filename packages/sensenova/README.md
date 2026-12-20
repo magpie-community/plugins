@@ -58,13 +58,37 @@ Flash-Lite。
 ## 模型
 
 模型列表是**账号目录 ∩ 计划覆盖**：计划不覆盖的模型（平台会回 403）不会列出。
-DeepSeek 系列的输出上限用实测值（393,216 / 384,000，2026-10-29 在真实账号上
+目录请求返回 403 时保留已声明的模型（401 才算登录失效、清空）。DeepSeek 系列的输出上限用实测值（393,216 / 384,000，2026-10-29 在真实账号上
 测到），而不是目录里偏保守的 `max_output_length`。没有 API Key 的账号不列
 模型；被平台拒绝的 key 也不列。官方文档逐个写明档位的模型给文档里的档位
-（`kimi-k3` low/medium/high/max，`glm-5.3` low/high/max，`deepseek-flash`
-none/low/high/max，`deepseek-v4-flash` none/minimal/low/medium/high/xhigh/max）；
-其余会推理的模型给出 `none` / `low` / `high` 三档——这是一套**刻意收窄的通用值**：
-多给一档会在任务中途冒出 400，少给一档只是少一个选项。
+（`sensenova-6.9-flash` none/low/high/max，`sensenova-6.8-flash-lite` none/low/medium/high/max，`sensenova-6.8-flash` none/low/high/max，`deepseek-flash`
+none/low/high/max，`glm-5.3` low/high/max，`kimi-k3` low/medium/high/max）；
+其余会推理的模型给出 `none` / `low` / `high` / `max` 四档。目录接口已不再给出
+推理档位字段，插件以内置清单为准、并与实时目录取并集；只列 `businesses` 含
+`tokenplan` 的模型，Responses 协议只列其端点支持的四个模型。视频输入只有 Chat 协议支持（deepseek-flash）。
+
+## 限流与推荐设置
+
+实测（单账号、单模型）：RPM 允许一次连发 5 次，之后约每 12 秒回 1 次；TPM 约
+100 万非缓存 token/分钟（`cache_read` 不计）；失败的尝试同样占一次 RPM。
+免费计划的 5 个账号还共用一个资源池，池被占满时会直接返回
+`resource pool tpm exhausted` / `resource pool instance tpm exhausted`，与账号
+自己的用量无关。DeepSeek Flash 的请求常有几十万 token，一次就能占掉池子的大半；
+`glm-5.3` 每次只有几千 token，所以体感上稳得多。
+
+插件不在本地模拟限流桶，也不提前拒绝请求；这些交给 magpie 自带的设置：
+
+    magpie provider rpm sensenova-token-plan 5
+    magpie provider queue sensenova-token-plan refuse
+    magpie provider rest-cap sensenova-token-plan 1m
+    magpie provider retry-in-place sensenova-token-plan no
+    magpie provider retries sensenova-token-plan count=1
+    magpie provider set sensenova-token-plan patience=2m
+
+`limitRestOff` 保持 `true`：共享池的 429 不是某个账号的错，让 5 个账号各自休息
+只会一起锁死；快速失败、换下一个成员或等池恢复即可。大上下文（如 200k token
+以上）建议在路由组里加一条 `tokens=` 规则，先走更稳的成员，不要直接压在
+SenseNova 的 DeepSeek 上。
 
 ## OpenCode 2.x
 
@@ -175,6 +199,29 @@ credentials) the value is stored in plaintext with a logged reason, and the othe
 platforms store plaintext too (the 0.1.x behaviour). An external sign-in's session
 cookies are sealed the same way in `browserSession`; `metadata` holds only
 `browserContextId`, never a credential.
+
+Rate limits, measured per account and model: 5 requests may burst at once, then
+about 1 every 12 seconds; TPM is about 1M uncached tokens a minute (`cache_read`
+is not counted); failed attempts still spend an RPM token. The free plan's five
+accounts also share one resource pool, which returns `resource pool tpm
+exhausted` / `resource pool instance tpm exhausted` when full regardless of this
+account's own usage. DeepSeek Flash requests are often hundreds of thousands of
+tokens and take most of the pool in one call, while `glm-5.3` stays in the
+thousands. The plugin does not simulate buckets or reject requests ahead of
+time; use magpie's own settings:
+
+    magpie provider rpm sensenova-token-plan 5
+    magpie provider queue sensenova-token-plan refuse
+    magpie provider rest-cap sensenova-token-plan 1m
+    magpie provider retry-in-place sensenova-token-plan no
+    magpie provider retries sensenova-token-plan count=1
+    magpie provider set sensenova-token-plan patience=2m
+
+Keep `limitRestOff` true: a shared-pool 429 is not one account's fault, and
+resting all five accounts locks them out together; fail fast and let routing
+move on or wait for the pool. For large contexts (200k tokens and up) add a
+`tokens=` rule to the routing group so a steadier member goes first instead of
+SenseNova's DeepSeek.
 
 ## 许可证
 
