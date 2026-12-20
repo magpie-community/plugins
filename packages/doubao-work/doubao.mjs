@@ -440,6 +440,25 @@ export const STATE = js(`
     input: !!($(".ProseMirror") && $(".ProseMirror").editor), sends: $$("[data-testid=send_message]").length };
 `)
 
+// WATCH installs a MutationObserver that calls the bound __magpieWake when the
+// page changes, so a read happens when the reply grows instead of on a fixed
+// clock. Wakes are throttled to the poll floor so they are never more frequent
+// than polling would be; a quiet page wakes the reader only at its timeout.
+export const WATCH = js(`
+  if (window.__magpieWakeOn) return "";
+  window.__magpieWakeOn = true;
+  const gap = 150;
+  let last = 0, timer = null;
+  const fire = () => {
+    const now = Date.now();
+    if (now - last >= gap) { last = now; try { window.__magpieWake(""); } catch (e) {} return; }
+    if (!timer) timer = setTimeout(() => { timer = null; last = Date.now(); try { window.__magpieWake(""); } catch (e) {} }, gap - (now - last));
+  };
+  try { new MutationObserver(fire).observe(document.body, { childList: true, subtree: true, characterData: true }); }
+  catch (e) { return "no MutationObserver"; }
+  return "";
+`)
+
 export const NEW_TASK = js(`
   const b = $("[data-testid=create_office_task_button] [role=button]") || $("[data-testid=create_office_task_button]");
   if (!b) return "no new-task button";
@@ -849,17 +868,24 @@ export function drawPrompt({ prompt, n = 1, size = "" }) {
 }
 
 export const READ = js(`
-  const sends = $$("[data-testid=send_message]");
   const ACTS = ${JSON.stringify(ACTS)};
-  // every reply of the task: each request opens a task of its own, and an
-  // agent's steps can come as messages before the one that answers
-  const acts = [];
-  // the pictures the task drew, from every reply too: the agent's image
-  // tool (gen_image_block, 10010) and a creation (creation_block, 2074, or
-  // a rich media layout's, 10084), each at the full size the app's own
-  // viewer and download use (FULL_SIZE). One Doubao refused (banned 3,
-  // failed 4) is counted, not kept.
   const FULL = ${JSON.stringify(FULL_SIZE)};
+  const RUNTIME = ${JSON.stringify(RUNTIME)};
+  const sendEls = $$("[data-testid=send_message]");
+  const recvEls = $$("[data-testid=receive_message]");
+  // one React-fiber walk per element: the first ancestor frame carrying a
+  // message (content blocks and/or ext). Acts, pictures, where the task runs
+  // and the reply are read off that single pass, instead of walking the same
+  // chain two or three times each poll.
+  const msgOf = (el) => {
+    const k = el && Object.keys(el).find((k) => k.startsWith("__reactFiber"));
+    let f = k && el[k];
+    for (let d = 0; f && d < 40; d++, f = f.return) {
+      const m = f.memoizedProps && f.memoizedProps.message;
+      if (m && m.message_id !== undefined && (m.content_blocks_v2 || (m.ext && typeof m.ext === "object"))) return m;
+    }
+    return null;
+  };
   const at = (o, keys) => {
     for (const k of keys) {
       let v = o;
@@ -868,6 +894,13 @@ export const READ = js(`
     }
     return "";
   };
+  // every reply of the task: each request opens a task of its own, and an
+  // agent's steps can come as messages before the one that answers. Pictures
+  // too, from every reply: the agent's image tool (gen_image_block, 10010) and
+  // a creation (creation_block, 2074, or a rich media layout's, 10084), at the
+  // full size the app's own viewer and download use (FULL_SIZE). One Doubao
+  // refused (banned 3, failed 4) is counted, not kept.
+  const acts = [];
   const images = [];
   let refused = 0;
   const add = (u) => { if (u && /^https?:\\/\\//.test(u) && !images.includes(u)) images.push(u); };
@@ -876,50 +909,46 @@ export const READ = js(`
     if (im.status === 3 || im.status === 4) { refused++; return; }
     add(at(im, FULL));
   };
-  for (const el of $$("[data-testid=receive_message]")) {
-    const m = message(el);
-    for (const b of (m && m.content_blocks_v2) || []) {
-      const a = ACTS[b && b.block_type];
-      if (a && !acts.includes(a)) acts.push(a);
-      const c = (b && b.content) || {};
-      if (b && b.block_type === 10010)
-        for (const im of (c.gen_image_block && c.gen_image_block.images) || [])
-          add(im && ((im.full_size_url && im.full_size_url[0]) || im.main_site_url || im.thumb_url));
-      else if (b && b.block_type === 2074)
-        for (const cr of (c.creation_block && c.creation_block.creations) || []) { if (cr && Number(cr.type) === 1) creation(cr.image); }
-      else if (b && b.block_type === 10084)
-        for (const md of (c.rich_media_layout_block && c.rich_media_layout_block.media) || []) {
-          const cr = md && Number(md.type) === 6 && (md.creation || md.creationItem);
-          if (cr) creation(cr.image);
-        }
-    }
-  }
+  // where the task runs (RUNTIME), from its sent message and its replies:
+  // "local" when one says this computer, "cloud" when they say the cloud,
+  // "" when none says
+  const places = [];
+  let r = null;
+  const scan = (el, withBlocks, isLastReply) => {
+    const m = msgOf(el);
+    if (!m) return;
+    const blocks = m.content_blocks_v2;
+    if (withBlocks)
+      for (const b of blocks || []) {
+        const a = ACTS[b && b.block_type];
+        if (a && !acts.includes(a)) acts.push(a);
+        const c = (b && b.content) || {};
+        if (b && b.block_type === 10010)
+          for (const im of (c.gen_image_block && c.gen_image_block.images) || [])
+            add(im && ((im.full_size_url && im.full_size_url[0]) || im.main_site_url || im.thumb_url));
+        else if (b && b.block_type === 2074)
+          for (const cr of (c.creation_block && c.creation_block.creations) || []) { if (cr && Number(cr.type) === 1) creation(cr.image); }
+        else if (b && b.block_type === 10084)
+          for (const md of (c.rich_media_layout_block && c.rich_media_layout_block.media) || []) {
+            const cr = md && Number(md.type) === 6 && (md.creation || md.creationItem);
+            if (cr) creation(cr.image);
+          }
+      }
+    let p = m.ext && typeof m.ext === "object" ? m.ext.general_task_param : null;
+    if (typeof p === "string") { try { p = JSON.parse(p); } catch (e) { p = null; } }
+    const place = p && typeof p === "object" ? RUNTIME[Number(p.runtime_type)] : "";
+    if (place) places.push(place);
+    if (isLastReply && blocks) r = m;
+  };
+  for (const el of sendEls) scan(el, false, false);
+  for (let i = 0; i < recvEls.length; i++) scan(recvEls[i], true, i === recvEls.length - 1);
   // 2.40 renamed the mode button's label to 本地运行 / 云端运行 and dropped
   // its testid; local() still tells them apart by the 云 in 云端运行.
   const MODE = /^(本地运行|云端运行|本地电脑|云电脑)$/;
   const mb = $("[data-testid=chat_input_action_mode]") || $$("[data-testid=config-action-toolbar] button[aria-haspopup=menu]").find((b) => MODE.test((b.innerText || "").trim()) || MODE.test((b.getAttribute("aria-label") || "").trim()));
   const mode = mb ? ((mb.innerText || "").trim() || (mb.getAttribute("aria-label") || "").trim()) : "";
-  // where the task runs (RUNTIME), from its sent message and its replies:
-  // "local" when one says this computer, "cloud" when they say the cloud,
-  // "" when none says
-  const RUNTIME = ${JSON.stringify(RUNTIME)};
-  const said = (el) => {
-    const k = el && Object.keys(el).find((k) => k.startsWith("__reactFiber"));
-    let f = k && el[k];
-    for (let d = 0; f && d < 40; d++, f = f.return) { const m = f.memoizedProps && f.memoizedProps.message; if (m && m.ext && typeof m.ext === "object") return m; }
-    return null;
-  };
-  const places = [];
-  for (const el of [...sends, ...$$("[data-testid=receive_message]")]) {
-    const m = said(el);
-    let p = m && m.ext.general_task_param;
-    if (typeof p === "string") { try { p = JSON.parse(p); } catch (e) { p = null; } }
-    const at = p && typeof p === "object" ? RUNTIME[Number(p.runtime_type)] : "";
-    if (at) places.push(at);
-  }
   const runtime = places.includes("local") ? "local" : places.length ? "cloud" : "";
-  const r = message($$("[data-testid=receive_message]").pop());
-  if (!r) return { sends: sends.length, reply: false, acts, mode, runtime, images, refused };
+  if (!r) return { sends: sendEls.length, reply: false, acts, mode, runtime, images, refused };
   const blocks = r.content_blocks_v2 || [];
   const thinking = new Set(blocks.filter((b) => b.block_type === 10040).map((b) => b.block_id));
   let text = "", reasoning = "";
@@ -929,8 +958,23 @@ export const READ = js(`
     if (b.parent_id && thinking.has(b.parent_id)) reasoning += t.text;
     else text += t.text;
   }
+  // Incremental reads: the page keeps the last reply it handed over in
+  // window.__magpieRead and sends only the text grown since then. A reply that
+  // rewrote itself (not a prefix of the last) is sent whole again. The first
+  // read of a session, or of a new task, is whole. Each poll's payload is then
+  // O(new text), not O(the whole reply so far).
+  const W = typeof window !== "undefined" && window ? window : (typeof globalThis !== "undefined" ? globalThis : {});
+  const c = W.__magpieRead || (W.__magpieRead = {});
+  const id = String(r.message_id || r.unique_id || "");
+  let textOut = text, reasoningOut = reasoning, delta = false;
+  if (c.id === id && typeof c.text === "string" && typeof c.reason === "string" && text.startsWith(c.text) && reasoning.startsWith(c.reason)) {
+    textOut = text.slice(c.text.length);
+    reasoningOut = reasoning.slice(c.reason.length);
+    delta = true;
+  }
+  c.id = id; c.text = text; c.reason = reasoning;
   const ext = r.ext || {};
-  return { sends: sends.length, reply: true, acts, mode, runtime, images, refused, id: String(r.message_id || r.unique_id || ""), text, reasoning,
+  return { sends: sendEls.length, reply: true, acts, mode, runtime, images, refused, id, text: textOut, reasoning: reasoningOut, delta,
     finished: ext.is_finish === "1" || !!(r.final_status && r.final_status.session),
     status: (r.final_status && r.final_status.session) || "", reason: ext.finish_reason_chat || "",
     usage: ext.context_window_usage || "", error: r.error_details ? JSON.stringify(r.error_details) : "" };
@@ -1583,6 +1627,7 @@ export class Doubao {
     this.table = null
     this.tableAt = 0
     this.page = null
+    this.watchedPage = null
     this.queue = Promise.resolve()
   }
 
@@ -1869,6 +1914,13 @@ export class Doubao {
     }
     this.page = await this.openPage(port, (t) => isChat(t.url))
     if (!this.page) throw new DoubaoError("豆包的对话窗口没有打开。请在豆包里打开一个对话窗口后再试。", "doubao_no_window")
+    // install the change watcher once per connection: the reply is then read
+    // when the page changes, not only on the poll clock. A page that can't
+    // push (no MutationObserver) simply keeps the timeout.
+    if (this.watchedPage !== this.page && typeof this.page.bind === "function" && typeof this.page.wake === "function") {
+      try { await this.page.bind("__magpieWake") } catch {}
+      try { await this.page.eval(WATCH); this.watchedPage = this.page } catch {}
+    }
     return this.page
   }
 
@@ -2000,8 +2052,27 @@ export class Doubao {
     // tried again — with the reply's own deadlines still counting, and with a
     // slower poll while it keeps failing, so a reloading page is not hammered
     let wait = this.poll
+    // READ sends only the text grown since the last poll (a delta); the whole
+    // reply is rebuilt here. A read without a delta is already whole — the
+    // first read, a reply that rewrote itself, or a reader that sends it whole.
+    let acc = { id: null, text: "", reasoning: "" }
+    const absorb = (r) => {
+      if (!r || typeof r !== "object") return r
+      if (!r.delta) {
+        if (r.id != null) acc = { id: r.id, text: r.text || "", reasoning: r.reasoning || "" }
+        return r
+      }
+      if (acc.id !== r.id) acc = { id: r.id, text: "", reasoning: "" }
+      acc.text += r.text || ""
+      acc.reasoning += r.reasoning || ""
+      return { ...r, text: acc.text, reasoning: acc.reasoning, delta: false }
+    }
     for (let sent = false; ; ) {
-      await sleep(wait, signal)
+      // wait for the page to change (the watcher wakes this on a mutation) or
+      // for the poll timeout, whichever is first; a page that can't push keeps
+      // the plain sleep
+      if (typeof page.wake === "function") await page.wake(wait, signal)
+      else await sleep(wait, signal)
       let r
       try {
         r = await page.eval(READ, { signal, timeout: this.evalTimeout })
@@ -2018,6 +2089,8 @@ export class Doubao {
         if (Date.now() - start > this.total) throw new DoubaoError("豆包的回复超过了 15 分钟。", "doubao_timeout", { status: 504 })
         continue
       }
+      // rebuild the whole reply from this poll's delta before using its text
+      r = absorb(r)
       const runtime = r.runtime || ""
       if (runtime || !sent || !local(r.mode)) away = 0
       else away ||= Date.now()

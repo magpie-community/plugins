@@ -390,6 +390,9 @@ export class Page {
     this.target = target
     this.id = 0
     this.pending = new Map()
+    // events are DevTools messages with no id (Runtime.bindingCalled,
+    // Page.*, …); they are handed to whoever listens for that method.
+    this.events = new Map()
     this.closed = false
     this.ws = new WebSocketImpl(target.webSocketDebuggerUrl)
     this.ready = new Promise((resolve, reject) => {
@@ -400,7 +403,10 @@ export class Page {
       let d
       try { d = JSON.parse(typeof m.data === "string" ? m.data : String(m.data)) } catch { return }
       const p = this.pending.get(d.id)
-      if (!p) return
+      if (!p) {
+        if (d.method) for (const fn of this.events.get(d.method) ?? []) { try { fn(d.params) } catch {} }
+        return
+      }
       this.pending.delete(d.id)
       if (d.error) p.reject(Error(`${p.method}: ${d.error.message}`))
       else p.resolve(d.result)
@@ -409,7 +415,47 @@ export class Page {
       this.closed = true
       for (const p of this.pending.values()) p.reject(Error("DevTools connection closed"))
       this.pending.clear()
+      for (const fn of this.events.get("__closed") ?? []) { try { fn() } catch {} }
     }
+  }
+
+  // on listens for a DevTools event; it returns a function that stops the
+  // listening.
+  on(method, fn) {
+    if (!this.events.has(method)) this.events.set(method, new Set())
+    this.events.get(method).add(fn)
+    return () => this.events.get(method)?.delete(fn)
+  }
+
+  // bind makes a page global of that name that pushes back to this session
+  // (Runtime.addBinding). The page calls it; each call arrives as a
+  // Runtime.bindingCalled event.
+  async bind(name) {
+    await this.call("Runtime.addBinding", { name })
+  }
+
+  // wake resolves when the page calls its bound __magpieWake (a change it
+  // saw), or after ms, whichever is first: the reply is read on a change
+  // instead of on a fixed clock. A page that never binds simply waits ms.
+  wake(ms, signal) {
+    if (signal?.aborted) return Promise.reject(signal.reason ?? Error("aborted"))
+    return new Promise((resolve, reject) => {
+      let done = false
+      const finish = (fn, v) => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        off?.()
+        offClosed?.()
+        signal?.removeEventListener("abort", onAbort)
+        fn(v)
+      }
+      const onAbort = () => finish(reject, signal.reason ?? Error("aborted"))
+      const timer = setTimeout(() => finish(resolve), ms)
+      const off = this.on("Runtime.bindingCalled", (p) => { if (p?.name === "__magpieWake") finish(resolve) })
+      const offClosed = this.on("__closed", () => finish(reject, Error("DevTools connection closed")))
+      signal?.addEventListener("abort", onAbort, { once: true })
+    })
   }
 
   // call sends one DevTools command and gives back its answer. It gives up at
