@@ -7,8 +7,9 @@
 const TOOL_NAME = /^[A-Za-z0-9_.-]{1,128}$/
 const MAX_DESCRIPTION_CHARS = 8000
 // Keep the actual native round/turn JSON below our safe budget under the
-// measured ~1 MiB ingress limit.
+// measured ~1 MiB ingress limit. Older images are the lowest-priority history.
 const NATIVE_BODY_BUDGET = 1_000_000
+const NATIVE_IMAGE_OMITTED = "[Earlier image omitted to keep the context window within limits; transcript text remains.]"
 
 /** A request-shape rejection raised before any native round is sent. */
 export class NativeValidationError extends TypeError {}
@@ -81,8 +82,50 @@ export function nativeChoice(value) {
   return "auto"
 }
 
-/** Convert OpenAI text content to native text blocks; images stay on the refusing text path. */
-export function nativeContentBlocks(content) {
+const MAX_IMAGE_URL_BYTES = 8 * 1024 * 1024
+const IMAGE_DATA_PREFIXES = new Set(["data:image/png;base64", "data:image/jpeg;base64", "data:image/jpg;base64", "data:image/webp;base64"])
+
+function validNativeImageUrl(url) {
+  if (typeof url !== "string" || !url || Buffer.byteLength(url, "utf8") > MAX_IMAGE_URL_BYTES) return false
+  if (/[\x00-\x1f\x7f]/.test(url)) return false
+  const comma = url.indexOf(",")
+  if (comma >= 0) {
+    const prefix = url.slice(0, comma), body = url.slice(comma + 1)
+    return IMAGE_DATA_PREFIXES.has(prefix) && body.length > 0 && /^[A-Za-z0-9+/=]+$/.test(body)
+  }
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === "https:" && (parsed.port === "" || parsed.port === "443") && !parsed.username && !parsed.password && !parsed.hash
+  } catch { return false }
+}
+
+/**
+ * OpenAI image_url → native user-image block:
+ * { type: "image_url", imageUrl: { url, detail } }. Only user messages and
+ * inline PNG/JPEG/WebP or public HTTPS URLs are accepted; nothing is dropped.
+ */
+export function nativeImageBlock(part) {
+  if (!part || typeof part !== "object" || part.type !== "image_url") throw invalid("native image block must have type=image_url")
+  const hasSnake = Object.prototype.hasOwnProperty.call(part, "image_url")
+  const hasCamel = Object.prototype.hasOwnProperty.call(part, "imageUrl")
+  if (hasSnake && hasCamel) throw invalid("native image block must not provide both image_url and imageUrl")
+  const source = hasSnake ? part.image_url : hasCamel ? part.imageUrl : undefined
+  if (source === undefined || source === null) throw invalid("native image block needs image_url")
+  let url, detail = "auto"
+  if (typeof source === "string") url = source
+  else if (source && typeof source === "object" && !Array.isArray(source)) {
+    url = source.url
+    if (source.detail !== undefined) {
+      if (!["auto", "low", "high"].includes(source.detail)) throw invalid("native image detail must be auto, low or high")
+      detail = source.detail
+    }
+  } else throw invalid("native image_url must be a string or {url, detail} object")
+  if (!validNativeImageUrl(url)) throw invalid("native image needs inline PNG/JPEG/WebP data or a public HTTPS URL")
+  return { type: "image_url", imageUrl: { url, detail } }
+}
+
+/** Convert OpenAI content to native blocks; valid user images are kept, never dropped. */
+export function nativeContentBlocks(content, role = "user") {
   if (content === undefined || content === null) return []
   if (typeof content === "string") return [{ type: "text", text: content }]
   if (!Array.isArray(content) || content.length > 256) throw invalid("content must be text or <=256 blocks")
@@ -90,6 +133,12 @@ export function nativeContentBlocks(content) {
   for (const part of content) {
     if (typeof part === "string") { out.push({ type: "text", text: part }); continue }
     if (!part || typeof part !== "object") throw invalid("content block must be an object or string")
+    if (part.type === "image_url") {
+      if (role !== "user") throw invalid("native images are accepted only in user messages")
+      out.push(nativeImageBlock(part))
+      continue
+    }
+    if (["input_image", "image"].includes(part.type)) throw invalid("native images support the OpenAI image_url block shape only")
     if (part.type !== "text" && part.type !== "output_text") throw invalid(`unsupported content block type: ${String(part.type)}`)
     out.push({ type: "text", text: String(part.text ?? "") })
   }
@@ -128,7 +177,7 @@ export function buildNativeHistory(messages, idFactory = () => crypto.randomUUID
   for (const msg of messages) {
     if (!msg || typeof msg !== "object") throw invalid("message must be an object")
     if (msg.role === "system" || msg.role === "developer") {
-      const text = nativeContentBlocks(msg.content).map((b) => b.text).join("\n")
+      const text = nativeContentBlocks(msg.content, "system").map((b) => b.text).join("\n")
       if (!text.trim()) throw invalid("directive must contain text")
       ;(msg.role === "system" ? system : rules).push(text)
       continue
@@ -144,7 +193,7 @@ export function buildNativeHistory(messages, idFactory = () => crypto.randomUUID
       out.push({ type: "tool", messageId, content: [block], finished })
       continue
     }
-    const content = nativeContentBlocks(msg.content)
+    const content = nativeContentBlocks(msg.content, msg.role)
     if (msg.role === "assistant") {
       if (typeof msg.reasoning_content === "string" && msg.reasoning_content) {
         if (content.length) content[0].reasoningContent = msg.reasoning_content
@@ -200,9 +249,26 @@ export function buildNativeRound({ conversationId, turnRequestId, messages, tool
   if (rules) directives.rulesMessage = rules
   const round = { conversationId, source: identity.source, messages: normalized.messages, modelType, mode: identity.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", ...directives }
   const turn = { conversationId, turnRequestId, source: identity.source, action: "turn", message: last, modelType, mode: identity.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", toolConfigs: toolState.configs, availableTools: toolState.available, ...directives }
-  if (Math.max(Buffer.byteLength(JSON.stringify(round)), Buffer.byteLength(JSON.stringify(turn))) > NATIVE_BODY_BUDGET)
-    throw invalid("native request exceeds the upstream body budget")
-  return { roundBody: round, turnBody: turn, requestContext: { system_prompt: sys || "", rules_message: rules || "" }, toolState, messages: normalized.messages }
+  let omittedImages = 0
+  const oversized = () => Math.max(Buffer.byteLength(JSON.stringify(round)), Buffer.byteLength(JSON.stringify(turn))) > NATIVE_BODY_BUDGET
+  while (oversized()) {
+    const totalImages = round.messages.reduce((n, m) => n + (m.content || []).filter((b) => b.type === "image_url").length, 0)
+    if (totalImages === 0) throw invalid("native request exceeds the upstream body budget")
+    if (totalImages <= 1) throw invalid("native request exceeds budget even with only its newest image")
+    let removed = false
+    for (const m of round.messages) {
+      if (m.type !== "user" || !Array.isArray(m.content)) continue
+      const i = m.content.findIndex((b) => b.type === "image_url")
+      if (i < 0) continue
+      // Oldest image first; retain the newest and every text/tool exchange.
+      m.content.splice(i, 1, { type: "text", text: NATIVE_IMAGE_OMITTED })
+      omittedImages += 1
+      removed = true
+      break
+    }
+    if (!removed) throw invalid("native request exceeds budget with no removable image")
+  }
+  return { roundBody: round, turnBody: turn, requestContext: { system_prompt: sys || "", rules_message: rules || "" }, toolState, messages: normalized.messages, omittedImages }
 }
 
 /** Parse one cumulative native snapshot's message into text/reasoning/tool calls. */

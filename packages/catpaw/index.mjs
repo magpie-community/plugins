@@ -170,9 +170,9 @@ async function specOf(token, id, signal) {
 // magpie then sends this plugin images it refuses. No `limit` (the client
 // publishes no per-model context or output window; an invented number
 // would lie to the agent sizing its prompts)
-const configModel = (id, m) => ({
+const configModel = (id, m, includeImages = false) => ({
   name: m.name,
-  modalities: { input: ["text"], output: ["text"] },
+  modalities: { input: includeImages && m.image ? ["text", "image"] : ["text"], output: ["text"] },
   // magpie's own: the credit multiplier and the free mark, as the client shows them
   ...(m.rate !== undefined ? { rate: m.rate } : {}),
   ...(m.free ? { free: true } : {}),
@@ -557,7 +557,7 @@ function boundedPrompt(messages, modelType = 77) {
 
   const items = messages.map((msg, i) => {
     const role = msg.role || "user"
-    const content = textOfContent(msg.content)
+    const content = sanitizeAssistantHistory(textOfContent(msg.content), role)
     const meta = msg._catpaw || {}
     let kind = meta.kind
     if (!kind) {
@@ -893,7 +893,7 @@ function flattenMessagesForPrompt(messages) {
     }
     const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : []
     if (calls.length) {
-      const content = textOfContent(msg.content)
+      const content = sanitizeAssistantHistory(textOfContent(msg.content), msg.role)
       // in the very shape the instruction asks for: the model copies what
       // it sees itself do, and "Tool call requested: Bash {…}" taught it to
       // answer with that line, which no parser reads as a call
@@ -914,7 +914,7 @@ function flattenMessagesForPrompt(messages) {
       continue
     }
     const role = msg.role || "user"
-    out.push(tagged({ role, content: textOfContent(msg.content) }, {
+    out.push(tagged({ role, content: sanitizeAssistantHistory(textOfContent(msg.content), role) }, {
       kind: role === "assistant" ? "assistant_text" : role === "user" ? "user" : role === "system" ? "system" : "other",
     }))
   }
@@ -1573,10 +1573,155 @@ function streamStep(text, from, tools, toolChoice, memo) {
 // a whole reply → its calls and the text left to say: native tool_use
 // blocks win, and a text call beside them is the same call written out, so
 // it leaves the text either way
+function dedupeCalls(calls) {
+  const out = []
+  const seen = new Set()
+  for (const call of calls) {
+    const key = `${call.function?.name}\u0000${call.function?.arguments}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(call)
+  }
+  return out
+}
+
+// LongCat occasionally hallucinates a rendered transcript fragment alongside
+// a real tool call: DeepSeek-style DSML tokens (`<｜｜DSML｜｜ calls>`, `<...
+// parameter name="...">`) and/or the internal flattened-prompt headers
+// `[User]`, `[Assistant]`, `[System Instructions]` / `Tool result for …:`.
+// splitReply correctly extracts the real call but reports that residue as
+// prose. It is never assistant text to show the user.
+function containsLeakedToolTemplate(text) {
+  const s = String(text ?? "")
+  if (/<\s*\/?\s*[｜|]{1,2}\s*DSML\s*[｜|]{1,2}/i.test(s)) return true
+  // Internal role headers only exist in the flattened prompt. Detect them
+  // when the model emits one as its own line (including the bare `[User]`
+  // fragment observed streaming before a valid call) or directly before a
+  // transcript row. An inline mention such as "the marker [User]" is fine.
+  if (/(?:^|\n)[ \t]*\[(?:User|Assistant|System Instructions)\][ \t]*(?=\n|$)/.test(s)) return true
+  if (/^\s*\[(?:User|Assistant|System Instructions)\][ \t]+(?:Tool result|Tool call|\[)/.test(s)) return true
+  if (/(?:^|\n)[ \t]*Tool result for [^\n:]{1,200}:(?:\s|$)/.test(s)) return true
+  return false
+}
+
+// DSH keeps an assistant reply that leaked in its durable history. Sending
+// that polluted text back as an `[Assistant]` few-shot example teaches the
+// model to repeat it. Drop a startup transcript echo from assistant history
+// before building text prompts; real prose and the structured tool_calls are
+// untouched. User-authored text is never rewritten.
+function sanitizeAssistantHistory(text, role) {
+  const s = String(text ?? "")
+  if (role !== "assistant") return s
+  const startsAsTranscript = /^\s*(?:\[(?:User|Assistant|System Instructions)\]|<\s*\/?\s*[｜|]{1,2}\s*DSML\s*[｜|]{1,2}|Tool result for [^\n:]{1,200}:)/i.test(s)
+  return startsAsTranscript && containsLeakedToolTemplate(s) ? "" : s
+}
+
+// Salvage the complete call-shaped objects from a malformed mixed envelope.
+// Upstream's strict/mended parsers are tried first; this is the last resort
+// for a native reply that also carries a broken text tool_calls envelope
+// (a native subset must not silently discard text-only calls, and its raw
+// envelope must never become assistant prose).
+function recoverCallObjects(src, tools, toolChoice) {
+  const found = []
+  let at = 0
+  while (at < src.length) {
+    let start = -1
+    for (let i = src.indexOf("{", at); i >= 0; i = src.indexOf("{", i + 1)) {
+      if (/^\{\s*"(?:name|tool|function)"\s*:/.test(src.slice(i, i + 48))) {
+        start = i
+        break
+      }
+    }
+    if (start < 0) break
+    let depth = 0
+    let inString = false
+    let escaped = false
+    let end = -1
+    for (let i = start; i < src.length; i++) {
+      const ch = src[i]
+      if (inString) {
+        if (escaped) escaped = false
+        else if (ch === "\\") escaped = true
+        else if (ch === '"') inString = false
+        continue
+      }
+      if (ch === '"') inString = true
+      else if (ch === "{") depth++
+      else if (ch === "}") {
+        depth--
+        if (depth === 0) {
+          end = i
+          break
+        }
+      }
+    }
+    if (end < 0) break
+    const candidate = parsePayload(src.slice(start, end + 1))
+    if (candidate && typeof candidate === "object" && !Array.isArray(candidate))
+      found.push(...callsOfPayload(candidate, tools, toolChoice, true))
+    at = end + 1
+  }
+  return found
+}
+
+// Native tool_use and a text envelope may coexist in one LongCat reply. Keep
+// both, de-duplicating exact repeats, instead of letting the native subset
+// discard text-only calls. If the alongside text is the malformed mixed
+// envelope upstream reports as broken, recover its complete call objects;
+// never emit that envelope as ordinary assistant prose.
 function callsOfReply(uses, text, chat) {
   const native = toolCallsFromUses(uses, chat.tools, chat.tool_choice)
   const { calls, prose, broken } = splitReply(text, chat.tools, chat.tool_choice)
-  return { calls: native.length ? native : calls, text: prose, broken: native.length || calls.length ? null : broken }
+  const leakedTemplate = containsLeakedToolTemplate(prose)
+  if (!native.length) {
+    if (leakedTemplate) {
+      // A parsed real call beside the residue: keep the call, drop all of the
+      // template text. With no real call, ask once more instead of showing it.
+      return calls.length ? { calls, text: "", broken: null } : { calls: [], text: "", broken: broken || "unreadable" }
+    }
+    return { calls, text: prose, broken: calls.length ? null : broken }
+  }
+  let merged = dedupeCalls([...native, ...calls])
+  if (broken || leakedTemplate) {
+    const recovered = recoverCallObjects(text, chat.tools, chat.tool_choice)
+    if (recovered.length) merged = dedupeCalls([...merged, ...recovered])
+    return { calls: merged, text: "", broken: null }
+  }
+  return { calls: merged, text: prose, broken: null }
+}
+
+function looksLikeToolCallEnvelope(text) {
+  let whole = String(text ?? "").trim()
+  if (!whole) return false
+  const fenced = whole.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
+  if (fenced) whole = fenced[1].trim()
+  if (!whole.startsWith("{")) return false
+  return /^\{\s*"(?:tool_calls|tool_uses)"\s*:/.test(whole)
+}
+
+function malformedToolRetryMessage() {
+  return [
+    "Your previous reply looked like a JSON tool call, but it was not valid strict JSON, so no tool was executed.",
+    "Return the intended tool call(s) again as ONE valid JSON object and nothing else.",
+    "Escape every quote and newline inside strings; balance every brace and bracket; do not omit or duplicate closing braces; do not truncate the payload.",
+    'The required shape is {"tool_calls":[{"name":"ToolName","arguments":{"arg":"value"}}]}.',
+    "If you did not actually intend to call a tool, reply again as plain text without a JSON tool-call envelope.",
+  ].join("\n")
+}
+
+// With tools on the table, reasoning alone followed by an empty assistant
+// message made no progress. Retry once, then fail explicitly rather than
+// returning an empty successful stop.
+function isEmptyToolReply(text) {
+  return String(text ?? "").trim() === ""
+}
+
+function emptyToolRetryMessage() {
+  return [
+    "Your previous reply produced no visible assistant text and no tool call. Internal reasoning alone did not execute anything.",
+    'Continue the task now. If any tool is needed, return ONLY one strict JSON tool_calls object like {"tool_calls":[{"name":"ToolName","arguments":{"arg":"value"}}]}.',
+    "Do not just restate the plan in reasoning: emit the actual tool_calls payload. If the task is truly finished, give the final answer as plain text.",
+  ].join("\n")
 }
 
 // the reply text → OpenAI tool_calls (splitReply's calls)
@@ -1820,12 +1965,19 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
 function nativeToolsEligible(chat) {
   if (normalizeToolChoice(chat.tool_choice).mode !== "auto") return false
   if (!Array.isArray(chat.messages) || chat.messages.length === 0) return false
-  if (!Array.isArray(chat.tools) || chat.tools.length === 0) return false
+  const hasTools = Array.isArray(chat.tools) && chat.tools.length > 0
+  let hasImages = false
   for (const m of chat.messages) {
     if (!m || typeof m !== "object") return false
     if (Array.isArray(m.content)) {
       for (const c of m.content) {
         if (!c || typeof c !== "object") return false
+        if (c.type === "image_url") {
+          if (m.role !== "user") return false
+          hasImages = true
+          continue
+        }
+        if (c.type === "input_image" || c.type === "image") return false
         if (c.type !== "text" && c.type !== "output_text") return false
         if (typeof c.text === "string" && c.text.startsWith("data:image/")) return false
       }
@@ -1835,15 +1987,30 @@ function nativeToolsEligible(chat) {
     }
   }
   try {
-    // Above this the bounded text path's priority compactor is safer: large
-    // native round bodies were observed hitting the upstream OpenResty timeout.
-    if (Buffer.byteLength(JSON.stringify(chat.messages), "utf8") > 700_000) return false
-    if (Buffer.byteLength(JSON.stringify(chat.tools), "utf8") > 120_000) return false
+    // Text-only history keeps the measured safe native threshold. Image-bearing
+    // history may be larger: native_proto drops the oldest images (with a
+    // neutral placeholder) until the actual round/turn fits its 1 MB budget.
+    const messageBytes = Buffer.byteLength(JSON.stringify(chat.messages), "utf8")
+    if (hasImages ? messageBytes > 32 * 1024 * 1024 : messageBytes > 700_000) return false
+    if (hasTools && Buffer.byteLength(JSON.stringify(chat.tools), "utf8") > 120_000) return false
   } catch { return false }
-  return true
+  return hasTools || hasImages
 }
 
 const NATIVE_CONTINUE_AFTER_TOOL = "Tool results were returned above. Continue the original task using those real results. If another tool call is genuinely needed, call it; otherwise answer the user. Do not repeat an identical tool call whose result is already present."
+
+// Compatibility with this fork's pre-option production gate. New deployments
+// should use the discoverable plugin option; an explicit boolean option wins.
+async function legacyNativeToolsEnabled(directory) {
+  const v = String(process.env.CATPAW_NATIVE_TOOLS ?? "").trim().toLowerCase()
+  if (["1", "true", "on", "yes"].includes(v)) return true
+  if (["0", "false", "off", "no"].includes(v)) return false
+  if (!directory) return false
+  try {
+    const [{ existsSync }, { join }] = await Promise.all([import("node:fs"), import("node:path")])
+    return existsSync(join(directory, ".native-tools-enabled"))
+  } catch { return false }
+}
 
 /**
  * Prepare a native round and wait until round, event and turn were accepted.
@@ -1902,11 +2069,13 @@ function nativeFailureResponse(e) {
 
 function nativeToolResponse(result, { id, created, model }) {
   const calls = Array.isArray(result.calls) ? result.calls : []
+  // Tool-bearing turns carry tool_calls only. Model prose beside a call may
+  // be hallucinated flattened-history residue rather than an answer.
   return new Response(JSON.stringify({
     id, object: "chat.completion", created, model,
     choices: [{ index: 0, message: {
       role: "assistant",
-      content: calls.length ? (result.text?.trim() || null) : result.text,
+      content: calls.length ? null : result.text,
       ...(result.reasoning ? { reasoning_content: result.reasoning } : {}),
       ...(calls.length ? { tool_calls: calls } : {}),
     }, finish_reason: calls.length ? "tool_calls" : "stop" }],
@@ -1951,7 +2120,7 @@ function nativeToolStreamingResponse(meta, opened, signal) {
       frame({ role: "assistant" })
       keepalive = setInterval(() => { if (!push(": ka\n\n")) stop() }, 3000)
       let sentReasoning = ""
-      let sentText = ""
+      let latestText = ""
       const sentCalls = []
       const publish = (snap) => {
         if (closed || !snap) return
@@ -1962,11 +2131,12 @@ function nativeToolStreamingResponse(meta, opened, signal) {
           sentReasoning = reasoning
         }
         const text = typeof snap.text === "string" ? snap.text : ""
-        if (text.length < sentText.length || !text.startsWith(sentText)) throw new Error("native assistant text changed while streaming")
-        if (text.length > sentText.length) {
-          frame({ content: text.slice(sentText.length) })
-          sentText = text
-        }
+        // Hold assistant text for the whole turn. It is emitted only if the
+        // final result has no tool call; this structurally prevents arbitrary
+        // transcript echoes beside calls from reaching the user. Reasoning
+        // and tool argument deltas still stream and keep the client alive.
+        if (text.length < latestText.length || !text.startsWith(latestText)) throw new Error("native assistant text changed while streaming")
+        latestText = text
         const calls = Array.isArray(snap.calls) ? snap.calls : []
         calls.forEach((call, index) => {
           let previous = sentCalls[index]
@@ -1992,6 +2162,7 @@ function nativeToolStreamingResponse(meta, opened, signal) {
         if (keepalive) clearInterval(keepalive)
         keepalive = null
         const calls = Array.isArray(result.calls) ? result.calls : []
+        if (!calls.length && typeof result.text === "string" && result.text) frame({ content: result.text })
         frame({}, calls.length ? "tool_calls" : "stop")
         if (result.usage) push(`data: ${JSON.stringify({ ...meta, object: "chat.completion.chunk", choices: [], usage: result.usage })}\n\n`)
         push("data: [DONE]\n\n")
@@ -2017,10 +2188,14 @@ function nativeToolStreamingResponse(meta, opened, signal) {
 
 // ── the plugin ─────────────────────────────────────────────────────────────
 
-export async function CatPawAuthPlugin({ client } = {}, options = {}) {
-  // Native toolConfigs/tool_use is opt-in only. Unknown shapes and every
-  // request with this option off stay on the hardened text-tool path.
-  const nativeToolsEnabled = options?.nativeTools === true
+export async function CatPawAuthPlugin({ client, directory } = {}, options = {}) {
+  // Native toolConfigs/tool_use is opt-in only. The explicit boolean plugin
+  // option wins; when omitted, this local fork still honours the previous
+  // production file/env gate so upgrading does not silently disable it.
+  const nativeToolsEnabled = typeof options?.nativeTools === "boolean" ? options.nativeTools : await legacyNativeToolsEnabled(directory)
+  // Vision is part of the native protocol. It is enabled with native mode
+  // unless explicitly disabled; the text-only fallback still refuses images.
+  const nativeImagesEnabled = nativeToolsEnabled && options?.nativeImages !== false
   return {
     auth: {
       provider: ID,
@@ -2055,9 +2230,9 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
             const hasToolParts = chat.messages.some((m) => m.role === "tool" || (Array.isArray(m.content) && m.content.some((c) => c?.type === "tool_call" || c?.type === "tool_use" || c?.type === "tool_result")))
             // image_url is what @ai-sdk/openai-compatible actually sends
             // ({"type":"image_url","image_url":{…}}); input_image is the
-            // responses-API shape some clients carry over
-            if (chat.messages.some((m) => Array.isArray(m.content) && m.content.some((c) => c?.type === "image" || c?.type === "image_url" || c?.type === "input_image" || (typeof c?.text === "string" && c.text.startsWith("data:image/")))))
-              return errorResponse(400, "this provider cannot take images through the text-only conversation prompt (refused rather than silently dropped)")
+            // responses-API shape some clients carry over. Native vision can
+            // carry user images; every other path still refuses explicitly.
+            const hasImageInput = chat.messages.some((m) => Array.isArray(m.content) && m.content.some((c) => c?.type === "image" || c?.type === "image_url" || c?.type === "input_image" || (typeof c?.text === "string" && c.text.startsWith("data:image/"))))
 
             // the token: only the desktop method's credentials live in the
             // client's auth.json — a web sign-in or a paste carries its own
@@ -2097,11 +2272,13 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
             const model = chat.model || "longcat-2.0"
             const id = `chatcmpl-${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`
             const created = Math.floor(Date.now() / 1000)
+            if (hasImageInput && nativeImagesEnabled && nativeToolsEligible(chat) && spec?.image === false)
+              return errorResponse(400, `model "${model}" does not support image input`)
 
             // Optional native toolConfigs/tool_use transport. Enabled only by
-            // the plugin option above; eligibility is deliberately narrow
-            // (auto tools, text-only, bounded history). Anything else falls
-            // through to the hardened text-tool path unchanged.
+            // the gate above; eligibility is deliberately narrow (auto mode,
+            // tools and/or user images, bounded history). Other request shapes
+            // fall through to the hardened text path unchanged.
             if (nativeToolsEnabled && nativeToolsEligible(chat)) {
               let opened
               try {
@@ -2126,6 +2303,9 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
                 }
               }
             }
+
+            if (hasImageInput)
+              return errorResponse(400, "this provider cannot take images through the text-only conversation prompt (refused rather than silently dropped)")
 
             // tools: inject the instruction, run the conversation, parse the
             // reply back into tool_calls. Streaming holds the reply back only
@@ -2173,14 +2353,20 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
                     // path stays as the fallback
                     let broken
                     ;({ calls, text: answer, broken } = callsOfReply(out.toolUses, text, chat))
-                    if (!calls.length && (broken || isToolChoiceRequired(chat.tool_choice))) {
+                    let malformedReply = false
+                    let emptyReply = false
+                    if (!calls.length && !broken) {
+                      malformedReply = looksLikeToolCallEnvelope(answer)
+                      emptyReply = !malformedReply && isEmptyToolReply(answer)
+                    }
+                    if (!calls.length && (broken || isToolChoiceRequired(chat.tool_choice) || malformedReply || emptyReply)) {
                       // one explicit retry: the failed reply rides along as
                       // an assistant turn, since the retry line alone refers
                       // to something the model cannot see
                       const retried = await runTurn([
                         ...baseMessages,
                         { role: "assistant", content: text },
-                        { role: "user", content: broken ? brokenToolRetryMessage(chat.tool_choice, broken, chat.tools) : forcedToolRetryMessage(chat.tool_choice) },
+                        { role: "user", content: broken ? brokenToolRetryMessage(chat.tool_choice, broken, chat.tools) : isToolChoiceRequired(chat.tool_choice) ? forcedToolRetryMessage(chat.tool_choice) : malformedReply ? malformedToolRetryMessage() : emptyToolRetryMessage() },
                       ])
                       text = retried.text
                       reasoning = retried.reasoning
@@ -2190,17 +2376,23 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
                     // a call it meant to write and couldn't, twice: an
                     // error the gateway asks again on, never the call's
                     // text as the answer (aaron0x10 on X, 0.2.9)
+                    const unknownToolReply = broken === "unknown"
                     if (broken === "unknown") broken = null
                     if (broken) return errorResponse(502, brokenCallMessage(broken), { type: "api_error" })
+                    if (!unknownToolReply && looksLikeToolCallEnvelope(answer))
+                      return errorResponse(502, malformedToolRetryMessage(), { type: "api_error" })
+                    if (!calls.length && isEmptyToolReply(answer))
+                      return errorResponse(502, emptyToolRetryMessage(), { type: "api_error" })
                     text = answer
                   }
                 } catch (e) {
                   return failResponse(e)
                 }
-                // with calls, content is the prose said around them, if any
+                // Tool-bearing turns carry tool_calls only; model prose beside
+                // a call is not delivered. The final no-call answer has text.
                 const message = {
                   role: "assistant",
-                  content: calls.length ? text.trim() || null : text,
+                  content: calls.length ? null : text,
                   ...(calls.length ? { tool_calls: calls } : {}),
                   ...(reasoning ? { reasoning_content: reasoning } : {}),
                 }
@@ -2223,6 +2415,7 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
               // and prose flushes and streams live. The hold matters because
               // a tool call split into content deltas can't be un-sent.
               const forced = wantsTools && isToolChoiceRequired(chat.tool_choice)
+              const holdWhole = wantsTools
               let events
               try {
                 events = await primed(runConversation(token, { ...chat, messages: baseMessages }, init.signal, spec?.type))
@@ -2308,8 +2501,9 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
                         else if (committed) {
                           live += ev.delta
                           goLive()
-                        } else if (forced) {
-                          // held whole: the promised retry must stay possible
+                        } else if (holdWhole) {
+                          // Hold every tool-bearing reply: retries stay possible
+                          // and a call turn later emits no assistant prose.
                           pending += ev.delta
                         } else {
                           pending += ev.delta
@@ -2337,8 +2531,11 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
                     // lines, and that went out as text before (aaron0x10,
                     // 0.2.7). The retry needs the reply held, so it stays
                     // for a forced choice, where nothing went out
-                    let rest = "" // held text that still goes out
+                    let rest = "" // held text that still goes out (no-call final answers only)
                     let broken = null
+                    let malformedReply = false
+                    let emptyReply = false
+                    let unknownToolReply = false
                     if (wantsTools) {
                       const native = toolCallsFromUses(nativeUses, chat.tools, chat.tool_choice)
                       if (committed) {
@@ -2353,7 +2550,11 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
                         if (!calls.length) broken = liveBroken ?? tail.broken
                       } else {
                         ;({ calls, text: rest, broken } = callsOfReply(nativeUses, fullText, chat))
-                        if (!calls.length && (broken || forced)) {
+                        if (!calls.length && !broken) {
+                          malformedReply = looksLikeToolCallEnvelope(rest)
+                          emptyReply = !malformedReply && isEmptyToolReply(rest)
+                        }
+                        if (!calls.length && (broken || forced || malformedReply || emptyReply)) {
                           // nothing streamed yet, so a retry is invisible to
                           // the agent; the failed reply rides along as an
                           // assistant turn, since the retry line alone refers
@@ -2361,10 +2562,11 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
                           const retried = await runTurn([
                             ...baseMessages,
                             { role: "assistant", content: fullText },
-                            { role: "user", content: broken ? brokenToolRetryMessage(chat.tool_choice, broken, chat.tools) : forcedToolRetryMessage(chat.tool_choice) },
+                            { role: "user", content: broken ? brokenToolRetryMessage(chat.tool_choice, broken, chat.tools) : forced ? forcedToolRetryMessage(chat.tool_choice) : malformedReply ? malformedToolRetryMessage() : emptyToolRetryMessage() },
                           ])
                           usage = addUsage(usage, retried.usage)
                           ;({ calls, text: rest, broken } = callsOfReply(retried.toolUses, retried.text, chat))
+                          unknownToolReply = broken === "unknown"
                         }
                       }
                     }
@@ -2374,10 +2576,12 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
                     // the agent runs nothing (aaron0x10 on X, 0.2.9)
                     if (broken === "unknown") broken = null
                     if (broken) throw new Error(brokenCallMessage(broken))
-                    // prose that was held (it started JSON-shaped but never
-                    // parsed, or sat around a call) still goes out —
-                    // answering beats silence
-                    if (calls.length ? rest.trim() : rest) push(sse(calls.length ? rest.trim() : rest))
+                    if (wantsTools && !unknownToolReply && looksLikeToolCallEnvelope(rest))
+                      throw new Error(malformedToolRetryMessage())
+                    if (wantsTools && !calls.length && isEmptyToolReply(rest))
+                      throw new Error(emptyToolRetryMessage())
+                    // Tool-bearing turns emit only structured tool_calls.
+                    if (!calls.length && rest) push(sse(rest))
                     if (calls.length) {
                       calls.forEach((call, index) => {
                         push(toolChunk({ index, id: call.id, type: "function", function: { name: call.function.name, arguments: "" } }))
@@ -2693,7 +2897,7 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
         const live = await liveListFor(token)
         if (!live) return provider?.models ?? {}
         const have = provider?.models ?? {}
-        const extra = Object.fromEntries(Object.entries(live).filter(([id]) => !(id in have)).map(([id, m]) => [id, configModel(id, m)]))
+        const extra = Object.fromEntries(Object.entries(live).filter(([id]) => !(id in have)).map(([id, m]) => [id, configModel(id, m, nativeImagesEnabled)]))
         // a table model gets the list's multiplier and free mark unless the
         // user's own config already set one
         const known = Object.fromEntries(Object.entries(have).map(([id, m]) => {
@@ -2712,11 +2916,11 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
         npm: "@ai-sdk/openai-compatible",
         api: ORIGIN,
         ...was,
-        models: { ...Object.fromEntries(Object.entries(MODELS).map(([id, m]) => [id, configModel(id, m)])), ...(was.models ?? {}) },
+        models: { ...Object.fromEntries(Object.entries(MODELS).map(([id, m]) => [id, configModel(id, m, nativeImagesEnabled)])), ...(was.models ?? {}) },
       }
     },
   }
 }
 
 // for tests
-export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, boundedPrompt, messagesWithToolInstruction, flattenMessagesForPrompt, upstreamBodyBytes, clipUtf8Middle, UPSTREAM_BODY_BUDGET, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, repairJson, callsOfBody, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage }
+export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, boundedPrompt, messagesWithToolInstruction, flattenMessagesForPrompt, upstreamBodyBytes, clipUtf8Middle, UPSTREAM_BODY_BUDGET, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, repairJson, callsOfBody, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage, callsOfReply, containsLeakedToolTemplate, sanitizeAssistantHistory, isEmptyToolReply, nativeToolsEligible }

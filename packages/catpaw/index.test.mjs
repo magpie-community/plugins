@@ -1235,14 +1235,14 @@ describe("native tool_use frames (kimi-k3.1-pro)", () => {
     expect(_internal.toolCallsFromUses(uses, [tool, read], "auto")).toHaveLength(1)
   })
 
-  test("a native call after prose that already streamed still reaches the agent (stream)", async () => {
+  test("a native call after prose still reaches the agent; the prose is withheld (stream)", async () => {
     fake.state.turnFramesQueue = [[
       { message: { content: [{ type: "text", text: "Let me look." }] } },
       { message: { content: [{ type: "text", text: "Let me look." }, { type: "tool_use", toolCallId: "call_1", toolName: "Bash", toolParams: '{"command": "ls"}' }] }, finished: true },
     ]]
     const res = await ask({ tools: [tool], stream: true })
     const text = await res.text()
-    expect(text).toContain("Let me look.")
+    expect(text).not.toContain("Let me look.")
     expect(text).toContain('"tool_calls"')
     expect(text).toContain('"finish_reason":"tool_calls"')
   })
@@ -1300,17 +1300,17 @@ describe("a call after prose (aaron0x10 on X, 0.2.7)", () => {
     ["a ```json fence", "I'll list the files first.\n\n```json\n" + lsCall + "\n```"],
     ["a bare ``` fence", "I'll list the files first.\n```\n" + lsCall + "\n```\n"],
   ]) {
-    test(`buffered: ${label} after prose is a call, and the prose stays the content`, async () => {
+    test(`buffered: ${label} after prose is a call; tool-bearing turns carry no prose`, async () => {
       fake.state.turnFramesQueue = [growing(reply, [10])]
       const body = await (await ask({})).json()
       expect(body.choices[0].finish_reason).toBe("tool_calls")
       expect(body.choices[0].message.tool_calls).toHaveLength(1)
       expect(body.choices[0].message.tool_calls[0].function.name).toBe("shell")
       expect(JSON.parse(body.choices[0].message.tool_calls[0].function.arguments)).toEqual({ command: ["ls", "-la"] })
-      expect(body.choices[0].message.content).toBe("I'll list the files first.")
+      expect(body.choices[0].message.content).toBeNull()
     })
 
-    test(`stream: ${label} after prose is a call; the prose streams, the JSON never does`, async () => {
+    test(`stream: ${label} after prose is a call; neither prose nor JSON leaks`, async () => {
       // cut inside the prose, at the payload's first character, and
       // mid-JSON, so every hold is crossed
       const at = reply.indexOf("\n")
@@ -1322,7 +1322,7 @@ describe("a call after prose (aaron0x10 on X, 0.2.7)", () => {
       expect(calls).toHaveLength(1)
       expect(calls[0].name).toBe("shell")
       expect(JSON.parse(calls[0].arguments)).toEqual({ command: ["ls", "-la"] })
-      expect(content).toContain("I'll list the files first.")
+      expect(content).toBe("")
       expect(content).not.toContain("tool_calls")
       expect(content).not.toContain("```")
       expect(raw.endsWith("data: [DONE]\n\n")).toBe(true)
@@ -1339,7 +1339,7 @@ describe("a call after prose (aaron0x10 on X, 0.2.7)", () => {
     expect(finish).toEqual(["tool_calls"])
     expect(calls).toHaveLength(1)
     expect(JSON.parse(calls[0].arguments)).toEqual(args)
-    expect(content).toBe("Running it.\n\nDone.")
+    expect(content).toBe("")
   })
 
   test("stream: prose after the call goes out too, and so do two calls with ids of their own", async () => {
@@ -1350,9 +1350,7 @@ describe("a call after prose (aaron0x10 on X, 0.2.7)", () => {
     expect(finish).toEqual(["tool_calls"])
     expect(calls.map((c) => JSON.parse(c.arguments).command)).toEqual([["ls", "-la"], ["pwd"]])
     expect(new Set(calls.map((c) => c.id)).size).toBe(2)
-    expect(content).toContain("Two things to check.")
-    expect(content).toContain("and where I am:")
-    expect(content).toContain("Then I'll read them.")
+    expect(content).toBe("")
     expect(content).not.toContain('"command"')
   })
 
@@ -1361,7 +1359,7 @@ describe("a call after prose (aaron0x10 on X, 0.2.7)", () => {
     fake.state.turnFramesQueue = [growing(`First:\n${lsCall}\nThen:\n${pwdCall}`, [])]
     const body = await (await ask({})).json()
     expect(body.choices[0].message.tool_calls.map((c) => JSON.parse(c.function.arguments).command)).toEqual([["ls", "-la"], ["pwd"]])
-    expect(body.choices[0].message.content).toBe("First:\n\nThen:")
+    expect(body.choices[0].message.content).toBeNull()
   })
 
   test("a call written with literal newlines inside a string (kimi) after prose is still a call", async () => {
@@ -1417,18 +1415,19 @@ describe("a call after prose (aaron0x10 on X, 0.2.7)", () => {
     expect(content).toBe(reply)
   })
 
-  test("stream: a call's fence cut short after prose ends with the cut-short error (aaron0x10 on X, 0.2.9)", async () => {
-    // the prose went out already, so the plugin can't ask again unseen;
-    // the error tells the gateway to (it did end as text, finish stop)
+  test("stream: a cut-short call after prose is retried unseen; the final plain answer goes out", async () => {
+    // Tool-bearing text is now held whole, so the failed reply can be retried
+    // without the user ever seeing its prose or partial envelope.
     const reply = "Partial:\n```json\n" + lsCall.slice(0, 25)
     fake.state.turnFramesQueue = [growing(reply, [4, 15])]
     const raw = await (await ask({ stream: true })).text()
     const { content, calls, finish } = sseOf(raw)
     expect(calls).toHaveLength(0)
-    expect(finish).toEqual([])
-    expect(content).toBe("Partial:\n")
-    expect(raw).toContain("was cut short; it is not sent on as the answer")
-    expect(fake.state.turns).toBe(1)
+    expect(finish).toEqual(["stop"])
+    expect(content).toBe("你好，收到")
+    expect(raw).not.toContain("was cut short")
+    expect(raw).not.toContain("Partial:")
+    expect(fake.state.turns).toBe(2)
   })
 
   test("tool_choice none: a call after prose stays text", async () => {
@@ -1540,26 +1539,24 @@ describe("a call written almost right (aaron0x10 on X, 0.2.9)", () => {
     ["a call with its last brace left out", "Listing the files.\n" + ls.slice(0, -1)],
     ["a call with an escape JSON doesn't have", "Listing the files.\n" + call("grep", { pattern: "PLACEHOLDER" }).replace("PLACEHOLDER", String.raw`\w+`) + "\nThen I'll read them."],
   ]) {
-    test(`stream: ${label} after prose is a call; the prose streams, tags and JSON never do`, async () => {
+    test(`stream: ${label} after prose is a call; neither prose, tags nor JSON leaks`, async () => {
       const at = reply.indexOf("\n")
       fake.state.turnFramesQueue = [growing(reply, [5, at + 1, at + 2, at + 12, at + 30, reply.length - 4])]
       const { content, calls, finish, error } = sseOf(await (await ask({ stream: true })).text())
       expect(error).toBeNull()
       expect(finish).toEqual(["tool_calls"])
       expect(calls).toHaveLength(1)
-      expect(content).toContain("Listing the files.")
+      expect(content).toBe("")
       expect(content).not.toContain("tool_call")
       expect(content).not.toContain("{")
-      if (reply.endsWith("read them.")) expect(content).toContain("Then I'll read them.")
     })
 
-    test(`buffered: ${label} after prose is a call, and the prose stays the content`, async () => {
+    test(`buffered: ${label} after prose is a call; tool-bearing turns carry no prose`, async () => {
       fake.state.turnFramesQueue = [growing(reply, [5])]
       const body = await (await ask({})).json()
       expect(body.choices[0].finish_reason).toBe("tool_calls")
       expect(body.choices[0].message.tool_calls).toHaveLength(1)
-      expect(body.choices[0].message.content).toStartWith("Listing the files.")
-      expect(body.choices[0].message.content).not.toContain("tool_call")
+      expect(body.choices[0].message.content).toBeNull()
     })
   }
 
@@ -1568,7 +1565,7 @@ describe("a call written almost right (aaron0x10 on X, 0.2.9)", () => {
     fake.state.turnFramesQueue = [growing(reply, Array.from({ length: reply.length - 1 }, (_, i) => i + 1))]
     const { content, calls } = sseOf(await (await ask({ stream: true })).text())
     expect(calls).toHaveLength(1)
-    expect(content.replace(/\n+/g, "\n")).toBe("Reading.\nDone.")
+    expect(content).toBe("")
   })
 
   test("a closing tag in the answer's own XML, with no call before it, goes out as written", async () => {
@@ -1661,21 +1658,31 @@ describe("a call written almost right (aaron0x10 on X, 0.2.9)", () => {
     })
   }
 
-  test("stream: a call after prose that can't be read ends with the error; the prose went out and isn't asked again", async () => {
+  test("stream: a call after prose that can't be read is retried unseen; its prose never goes out", async () => {
     const reply = 'Let me look.\n{"tool_calls":[{"name":"shell","arguments":{"command":["ls" "-la"]}}]}\n'
     fake.state.turnFramesQueue = [growing(reply, [4, 13, 40])]
     const { content, calls, finish, error } = sseOf(await (await ask({ stream: true })).text())
-    expect(content.trim()).toBe("Let me look.")
+    expect(content).toBe("你好，收到")
+    expect(calls).toHaveLength(0)
+    expect(finish).toEqual(["stop"])
+    expect(error).toBeNull()
+    expect(fake.state.turns).toBe(2)
+  })
+
+  test("stream: a malformed call twice ends with the error and emits none of the held prose", async () => {
+    const reply = 'Let me look.\n{"tool_calls":[{"name":"shell","arguments":{"command":["ls" "-la"]}}]}\n'
+    fake.state.turnFramesQueue = [growing(reply, [4, 13, 40]), growing(reply, [4, 13, 40])]
+    const { content, calls, finish, error } = sseOf(await (await ask({ stream: true })).text())
+    expect(content).toBe("")
     expect(calls).toHaveLength(0)
     expect(finish).toEqual([])
     expect(error).toContain(UNREADABLE)
-    expect(fake.state.turns).toBe(1)
+    expect(fake.state.turns).toBe(2)
   })
 
   for (const [label, reply] of [
     ["prose with braces and backslashes", "Match it with \\d+ and wrap it in {braces}.\n{not json}\nThat's all."],
     ["a JSON example that is no call", 'The config looks like:\n{"name": "demo", "port": 8080}}\nEdit it.'],
-    ["an empty reply", ""],
   ]) {
     test(`${label} with no tool-call wrapper still goes out as text, asked once`, async () => {
       fake.state.turnFramesQueue = [growing(reply, [3]), growing(reply, [3])]
@@ -1687,6 +1694,26 @@ describe("a call written almost right (aaron0x10 on X, 0.2.9)", () => {
       const body = await (await ask({})).json()
       expect(body.choices[0].finish_reason).toBe("stop")
       expect(body.choices[0].message.content).toBe(reply)
+      expect(fake.state.turns).toBe(2)
+    })
+  }
+
+  for (const stream of [false, true]) {
+    test(`${stream ? "stream" : "buffered"}: a reasoning-only empty reply is retried once then fails explicitly`, async () => {
+      // Hold-whole makes an auto tool turn retryable too; a second empty stop
+      // is not reported as a successful blank answer.
+      fake.state.turnFramesQueue = [growing("", [3]), growing("", [3])]
+      const res = await ask(stream ? { stream: true } : {})
+      if (stream) {
+        const got = sseOf(await res.text())
+        expect(got.content).toBe("")
+        expect(got.calls).toEqual([])
+        expect(got.finish).toEqual([])
+        expect(got.error).toContain("no visible assistant text")
+      } else {
+        expect(res.status).toBe(502)
+        expect((await res.json()).error.message).toContain("no visible assistant text")
+      }
       expect(fake.state.turns).toBe(2)
     })
   }
@@ -1736,21 +1763,21 @@ describe("a call written almost right, from plugins#2153 (AaronWong1999, aaron0x
     ["the payload wrapped in an array", `[${payload}]`, ""],
     ["prose and payload on the same line", `I'll read those lines. ${payload}]}`, "I'll read those lines."],
   ]) {
-    test(`buffered: ${label} is the two calls`, async () => {
+    test(`buffered: ${label} is the two calls; tool-bearing content is null`, async () => {
       fake.state.turnFramesQueue = [growing(reply, [20])]
       const body = await (await ask({})).json()
       expect(body.choices[0].finish_reason).toBe("tool_calls")
       expect(body.choices[0].message.tool_calls.map((c) => JSON.parse(c.function.arguments).cmd)).toEqual(["sed -n '120,280p' calc_v23.py", "sed -n '280,470p' calc_v23.py"])
-      expect(body.choices[0].message.content ?? "").toBe(prose)
+      expect(body.choices[0].message.content).toBeNull()
       expect(fake.state.turns).toBe(1)
     })
 
-    test(`stream: ${label} is the two calls`, async () => {
+    test(`stream: ${label} is the two calls; no prose delta is emitted`, async () => {
       fake.state.turnFramesQueue = [growing(reply, [3, 20, Math.floor(reply.length / 2)])]
       const { content, calls, finish } = sseOf(await (await ask({ stream: true })).text())
       expect(calls.map((c) => JSON.parse(c.arguments).cmd)).toEqual(["sed -n '120,280p' calc_v23.py", "sed -n '280,470p' calc_v23.py"])
       expect(finish).toEqual(["tool_calls"])
-      expect(content.trim()).toBe(prose)
+      expect(content).toBe("")
       expect(content).not.toContain("tool_calls")
     })
   }
@@ -2267,7 +2294,7 @@ describe("optional native tool transport", () => {
     const body = await res.json()
     expect(body.object).toBe("chat.completion")
     expect(body.choices[0].finish_reason).toBe("tool_calls")
-    expect(body.choices[0].message).toMatchObject({ role: "assistant", content: "Checking", reasoning_content: "plan done" })
+    expect(body.choices[0].message).toMatchObject({ role: "assistant", content: null, reasoning_content: "plan done" })
     expect(body.choices[0].message.tool_calls).toHaveLength(1)
     expect(body.choices[0].message.tool_calls[0]).toMatchObject({ id: "native-c1", type: "function", function: { name: "pwsh" } })
     expect(JSON.parse(body.choices[0].message.tool_calls[0].function.arguments)).toEqual({ command: "echo NATIVE" })
@@ -2282,7 +2309,7 @@ describe("optional native tool transport", () => {
     expect(fake.state.conversations[0].modelType).toBe(77)
   })
 
-  test("native stream relays cumulative snapshots as growing OpenAI reasoning/content/tool argument deltas", async () => {
+  test("native stream relays reasoning/tool argument deltas and withholds prose on tool-bearing turns", async () => {
     const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
     fake.state.turnFramesQueue = [[
       nativeFrame({ id: "stream-m1", finished: false, content: [text("Look", "think"), use("stream-c1", "pwsh", '{"command":"echo ')] }),
@@ -2314,7 +2341,7 @@ describe("optional native tool transport", () => {
       }
       if (choice.finish_reason) finish = choice.finish_reason
     }
-    expect(content).toBe("Looking now")
+    expect(content).toBe("")
     expect(reasoning).toBe("thinking done")
     expect(finish).toBe("tool_calls")
     expect(usage).toEqual({ prompt_tokens: 100, completion_tokens: 23, total_tokens: 123 })
@@ -2324,7 +2351,7 @@ describe("optional native tool transport", () => {
     ])
     // Delta growth, not repeated cumulative prefixes: each frame carries only the suffix.
     expect(frames.filter((f) => f.choices?.[0]?.delta.reasoning_content).map((f) => f.choices[0].delta.reasoning_content)).toEqual(["think", "ing", " done"])
-    expect(frames.filter((f) => f.choices?.[0]?.delta.content).map((f) => f.choices[0].delta.content)).toEqual(["Look", "ing", " now"])
+    expect(frames.filter((f) => f.choices?.[0]?.delta.content)).toEqual([])
     expect(fake.state.turnBodies[0].modelType).toBe(120)
     expect(fake.state.turnBodies[0].toolConfigs).toHaveLength(2)
   })

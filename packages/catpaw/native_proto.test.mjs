@@ -85,11 +85,11 @@ describe("native history and round bodies", () => {
     expect(built.requestContext).toEqual({ system_prompt: "You are a careful coding agent.", rules_message: "Keep the answer short." })
   })
 
-  test("images, unsupported blocks and non-text tool results are refused, never dropped", () => {
-    expect(() => nativeContentBlocks([{ type: "image_url", image_url: { url: "https://example.test/a.png" } }])).toThrow("unsupported content block type")
-    expect(() => nativeContentBlocks([{ type: "input_image", image_url: "x" }])).toThrow("unsupported content block type")
+  test("user images map to native imageUrl blocks; unsupported image shapes and non-text tool results are refused", () => {
+    expect(nativeContentBlocks([{ type: "image_url", image_url: { url: "https://example.test/a.png", detail: "high" } }], "user")).toEqual([{ type: "image_url", imageUrl: { url: "https://example.test/a.png", detail: "high" } }])
+    expect(() => nativeContentBlocks([{ type: "input_image", image_url: "x" }], "user")).toThrow("image_url block shape only")
     expect(() => buildNativeHistory([{ role: "tool", tool_call_id: "c", content: [{ type: "image_url", image_url: "x" }] }])).toThrow("unsupported non-text blocks")
-    expect(() => buildNativeHistory([{ role: "assistant", content: [{ type: "image_url", image_url: "x" }] }])).toThrow("unsupported content block type")
+    expect(() => buildNativeHistory([{ role: "assistant", content: [{ type: "image_url", image_url: "x" }] }])).toThrow("native images are accepted only in user messages")
     expect(() => buildNativeHistory([{ role: "user", content: "" }])).toThrow("user message content cannot be empty")
     expect(() => buildNativeHistory([{ role: "user", content: null }])).toThrow("user message content cannot be empty")
     expect(() => buildNativeHistory([{ role: "user", content: "   " }])).toThrow("user message content cannot be empty")
