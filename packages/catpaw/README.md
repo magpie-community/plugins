@@ -87,7 +87,8 @@ magpie plugin options catpaw '{"nativeTools":true}'
     工具结果或 completed 新用户任务之前，先向**同一活会话**发官方 `action:"summary_stream"`：
     带同 conversationId/source/modelType/mode/toolVersion/toolConfigs/权限等，不带重复历史或
     transcriptPath；解析 SSE 的累计 `type:user` 摘要快照、最终 finished user 摘要、
-    `retainedMessageIds`、最终 `contextInfo`，必须干净 `[DONE]`。成功后更新会话预算并继续原来的
+    `retainedMessageIds`（真实“等待工具结果”时数组可含 null 空洞，按官方 schema 过滤，只保留
+    非空字符串）、最终 `contextInfo`，必须干净 `[DONE]`。成功后更新会话预算并继续原来的
     工具/新用户 `/turn`，不丢失请求；摘要失败/格式不完整则安全改走全新 native round，由既有按
     任务组字节预算裁剪旧历史。阈值决策只使用服务端真实 usage，不用自估 tokenizer 伪造。
 - **原生视觉**：`nativeTools:true` 同时启用官方 `image_url → imageUrl{url,detail}` 结构化图片

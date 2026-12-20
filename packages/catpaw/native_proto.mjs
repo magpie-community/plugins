@@ -924,8 +924,10 @@ export class NativeSummaryStream {
     if (contextInfo) this.contextInfo = contextInfo
     const retained = parsed.retainedMessageIds ?? payload.retainedMessageIds
     if (retained !== undefined) {
-      if (!Array.isArray(retained) || retained.length > 100000 || retained.some((id) => typeof id !== "string" || !id)) throw invalid("native summary retainedMessageIds must be an array of non-empty strings")
-      this.retainedMessageIds = [...retained]
+      // Official schema is array(string|nullish) followed by filtering. Real
+      // summary_stream while a tool call is pending includes null holes.
+      if (!Array.isArray(retained) || retained.length > 100000 || retained.some((id) => id !== null && id !== undefined && typeof id !== "string")) throw invalid("native summary retainedMessageIds must be an array of strings or nullish holes")
+      this.retainedMessageIds = retained.filter((id) => typeof id === "string" && id.length > 0)
     }
     const candidates = [payload.message, payload.data && typeof payload.data === "object" ? payload.data.message : undefined, payload.result && typeof payload.result === "object" ? payload.result.message : undefined].filter((m) => m !== undefined && m !== null)
     if (candidates.length > 1 && candidates.some((x) => JSON.stringify(x) !== JSON.stringify(candidates[0]))) throw invalid("native summary message envelopes conflict")

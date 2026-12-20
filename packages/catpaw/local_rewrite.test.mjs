@@ -896,6 +896,13 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(() => noDone.finish()).toThrow("missing DONE")
     const err = new NativeSummaryStream()
     expect(() => err.push(`data: ${JSON.stringify({ error: { code: 500, message: "summary broke" } })}\n\n`)).toThrow("summary broke")
+    // Real summary_stream during an awaiting-tools turn can return null holes;
+    // official schema is array(string|nullish) with non-empty strings retained.
+    const holes = new NativeSummaryStream()
+    holes.push(`data: ${JSON.stringify({ message: { type: "user", finished: true, content: [{ type: "text", text: "Pending-tool summary" }] }, retainedMessageIds: ["keep-1", null, "", null, "keep-2"] })}\n\ndata: [DONE]\n\n`)
+    expect(holes.finish().retainedMessageIds).toEqual(["keep-1", "keep-2"])
+    const badRetained = new NativeSummaryStream()
+    expect(() => badRetained.push(`data: ${JSON.stringify({ message: { type: "user", finished: true, content: [{ type: "text", text: "x" }] }, retainedMessageIds: ["ok", 42] })}\n\n`)).toThrow("strings or nullish holes")
   })
 
   test("session store scopes by token/model/tools, consumes atomically and expires", () => {
