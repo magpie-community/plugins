@@ -50,6 +50,8 @@ export async function compressNativeImageDataUrl(url, {
   qualitySteps = OFFICIAL_IMAGE_QUALITY_STEPS,
 } = {}) {
   if (!Number.isInteger(targetBytes) || !Number.isInteger(hardMaxBytes) || targetBytes <= 0 || hardMaxBytes < targetBytes) throw new TypeError("invalid image compression byte limits")
+  if (!Array.isArray(dimensionSteps) || !dimensionSteps.length || dimensionSteps.some((n) => !Number.isInteger(n) || n <= 0)) throw new TypeError("invalid image dimension ladder")
+  if (!Array.isArray(qualitySteps) || !qualitySteps.length || qualitySteps.some((n) => !Number.isInteger(n) || n < 1 || n > 100)) throw new TypeError("invalid image quality ladder")
   if (typeof Bun === "undefined" || typeof Bun.Image !== "function") {
     return { url, compressed: false, originalBytes: null, bytes: null, width: null, height: null, skipped: "no-image-codec" }
   }
@@ -58,7 +60,7 @@ export async function compressNativeImageDataUrl(url, {
   // fixed-size content digest; the cached value for a compressed image is the
   // much smaller replacement URL.
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url))
-  const key = `${targetBytes}:${hardMaxBytes}:${[...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")}`
+  const key = `${targetBytes}:${hardMaxBytes}:${dimensionSteps.join(",")}:${qualitySteps.join(",")}:${[...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")}`
   const hit = cache.get(key)
   if (hit) return { ...hit }
   const comma = url.indexOf(",")

@@ -174,9 +174,11 @@ describe("local rewrite: native image history budget", () => {
 })
 
 describe("local rewrite: official-style inline image compression", () => {
-  test("constants mirror the vendor CLI ladder", () => {
+  test("constants mirror the vendor CLI ladder", async () => {
     expect(OFFICIAL_IMAGE_TARGET_BYTES).toBe(1_048_576)
     expect(OFFICIAL_IMAGE_HARD_BYTES).toBe(3_145_728)
+    await expect(compressNativeImageDataUrl(PNG, { dimensionSteps: [] })).rejects.toThrow("dimension ladder")
+    await expect(compressNativeImageDataUrl(PNG, { qualitySteps: [101] })).rejects.toThrow("quality ladder")
   })
 
   test("already-small image passes through byte-for-byte", async () => {
