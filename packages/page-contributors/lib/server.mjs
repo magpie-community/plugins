@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -12,7 +13,11 @@ export const DEFAULT_PORT = 3498;
 export const DEFAULT_SITE_URL = "https://usemagpie.ai";
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 20_000;
-const SAFE_ID = /^[A-Za-z0-9._-]{1,128}$/;
+// Contributor ids may contain Unicode characters (e.g. CJK Discord names);
+// reject path separators, URL control/meta chars, and traversal segments.
+function isSafeContributorId(id) {
+  return typeof id === "string" && id.length >= 1 && id.length <= 128 && id !== "." && id !== ".." && !/[\\/\x00-\x1f\x7f?#%]/.test(id);
+}
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -66,7 +71,10 @@ export function createCache({ cacheDir, siteUrl, fetchImpl = fetch, ttlMs = CACH
   const mem = new Map(); // key -> { body: Buffer, etag: string, fetchedAt: number, inflight?: Promise }
 
   function diskPaths(key) {
-    const safe = key.replace(/[^A-Za-z0-9._-]/g, "_");
+    const clean = key.replace(/[^A-Za-z0-9._-]/g, "_");
+    const safe = clean === key
+      ? clean
+      : `${clean.slice(0, 48)}_${crypto.createHash("sha256").update(key).digest("hex").slice(0, 16)}`;
     return {
       body: path.join(cacheDir, safe + ".json"),
       meta: path.join(cacheDir, safe + ".meta.json"),
@@ -244,7 +252,7 @@ export function createHandler({ cacheDir = defaultCacheDir(), siteUrl = DEFAULT_
       const rawId = pathname.slice("/contributors/c/".length, -".json".length);
       let id = "";
       try { id = decodeURIComponent(rawId); } catch { id = ""; }
-      if (!SAFE_ID.test(id) || id === "." || id === "..") {
+      if (!isSafeContributorId(id)) {
         res.writeHead(400, { "content-type": MIME[".json"] });
         res.end(JSON.stringify({ error: "invalid contributor id" }));
         return;

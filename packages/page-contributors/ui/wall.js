@@ -40,6 +40,7 @@
   const BIRD = { zh: "鸟里的位置", ja: "鳥の中の位置" }[LANG] || "In the bird";
   const LOAD_FAIL = { zh: "加载贡献墙失败，请检查网络连接后重试。", ja: "コントリビューター一覧を読み込めませんでした。" }[LANG] || "Failed to load Contributors Wall.";
   const RETRY_LBL = { zh: "重试", ja: "再試行" }[LANG] || "Retry";
+  const LOADING_MORE = { zh: "正在加载更多…", ja: "読み込み中…" }[LANG] || "Loading…";
   const MORE_TPL = wrap.dataset.more || ({ zh: "还有 {n} 项", ja: "ほか {n} 件" }[LANG] || "{n} more");
   const COUNT_ONE = wrap.dataset.c1 || ({ zh: "1 项改动", ja: "1 件の変更" }[LANG] || "1 change");
   const COUNT_MANY = wrap.dataset.cm || ({ zh: "{n} 项改动", ja: "{n} 件の変更" }[LANG] || "{n} changes");
@@ -83,11 +84,23 @@
     b.textContent = BIRD;
     const a = tr.querySelector(".cw-card") || tr.querySelector(".cw-via");
     if (a) { a.after(b); return; }
-    // a row with no platform line has no card link either: its own line
-    const info = tr.querySelector(".cw-who > div");
-    if (!info) return;
+    // a row with no platform line has no card link either: place flush-left under avatar (B19-3)
+    const who = tr.querySelector(".cw-who");
+    if (!who) return;
+    let meta = who.querySelector(".cw-who-meta");
+    if (!meta) {
+      meta = document.createElement("div");
+      meta.className = "cw-who-meta";
+      who.append(meta);
+    }
+    let mr = meta.querySelector(".cw-meta-row");
+    if (!mr) {
+      mr = document.createElement("div");
+      mr.className = "cw-meta-row";
+      meta.append(mr);
+    }
     b.classList.add("cw-alone");
-    info.append(document.createElement("br"), b);
+    mr.append(b);
   }
   // the replay can be ready after the rows that want it were drawn
   document.addEventListener("magpie:bird", () => wrap.querySelectorAll("tr[data-bird]").forEach((tr) => {
@@ -118,10 +131,11 @@
   wrap.addEventListener("pointerover", (e) => card(rowOf(e)));
   wrap.addEventListener("focusin", (e) => card(rowOf(e)));
 
-  // Lazy-load collapsed <details> items from /contributors/c/<id>.json on toggle.
+  // Lazy-load collapsed <details> items from inline wall.json / contributors/c/<id>.json on toggle.
   const moreCache = new Map();
   const expanded = new Set();
   let onRowHeightChange = null;
+  let getInlineMore = null;
 
   function buildLineLi(href, codeText, text) {
     const li = document.createElement("li");
@@ -134,18 +148,25 @@
     return li;
   }
 
-  function populateDetails(details, id, lines) {
+  function populateDetails(details, id, lines, loadingMore) {
     const ns = details.querySelector("noscript");
     if (ns) ns.remove();
-    const old = details.querySelector("ul, .cw-more-link");
-    if (old) old.remove();
+    for (const old of details.querySelectorAll("ul, .cw-more-link, .cw-loading-more")) old.remove();
     if (lines && lines.length) {
       const ul = document.createElement("ul");
       const frag = document.createDocumentFragment();
       for (const l of lines) frag.append(buildLineLi(l.href, l.v, l.t));
       ul.append(frag);
       details.append(ul);
-    } else {
+    }
+    if (loadingMore) {
+      const p = document.createElement("p");
+      p.className = "cw-loading-more";
+      p.textContent = LOADING_MORE;
+      details.append(p);
+      return;
+    }
+    if (!lines || !lines.length) {
       const p = document.createElement("p");
       p.className = "cw-more-link";
       const a = document.createElement("a");
@@ -164,22 +185,40 @@
     if (!id || details.dataset.loaded || details.dataset.loading) return;
     const cached = moreCache.get(id);
     if (Array.isArray(cached)) {
-      populateDetails(details, id, cached);
+      populateDetails(details, id, cached, false);
       if (onRowHeightChange) onRowHeightChange(tr);
       return;
+    }
+    // B19-2 + B19-5: only the latest 1 item is shown by default; remaining items
+    // already in wall.json (items[1..]) render synchronously on click without a
+    // network round-trip, and contributors with >items.length entries fetch the
+    // full c/<id>.json (slicing from index 1 instead of 3).
+    const inline = getInlineMore ? getInlineMore(id) : null;
+    if (inline && !inline.needsFetch) {
+      moreCache.set(id, inline.lines);
+      populateDetails(details, id, inline.lines, false);
+      if (onRowHeightChange) onRowHeightChange(tr);
+      return;
+    }
+    if (inline && inline.lines.length) {
+      populateDetails(details, id, inline.lines, true);
+      if (onRowHeightChange) onRowHeightChange(tr);
+    } else {
+      populateDetails(details, id, null, true);
     }
     details.dataset.loading = "1";
     const req = cached || fetch("contributors/c/" + encodeURIComponent(id) + ".json")
       .then((r) => (r.ok ? r.json() : null))
-      .then((c) => (c && Array.isArray(c.lines) ? c.lines.slice(3) : null))
+      .then((c) => (c && Array.isArray(c.lines) ? c.lines.slice(1) : null))
       .catch(() => null);
     moreCache.set(id, req);
     req.then((lines) => {
-      if (lines) moreCache.set(id, lines);
+      const resolved = lines && lines.length ? lines : (inline && inline.lines.length ? inline.lines : null);
+      if (lines && lines.length) moreCache.set(id, lines);
       else moreCache.delete(id);
       delete details.dataset.loading;
       if (!details.isConnected) return;
-      populateDetails(details, id, lines);
+      populateDetails(details, id, resolved, false);
       if (onRowHeightChange) onRowHeightChange(tr);
     });
   }
@@ -245,35 +284,67 @@
     const th0 = origThs[0] ? origThs[0].textContent : "";
     const th1 = origThs[1] ? origThs[1].textContent : "";
 
+    getInlineMore = (id) => {
+      const ri = idToIdx.get(id);
+      if (ri === undefined) return null;
+      const r = rows[ri];
+      const n = r[6] || 0;
+      const items = r[9] || [];
+      const lines = items.slice(1).map((it) => {
+        const mk = markRelease(it[0], plugins);
+        return { href: mk.href, v: mk.text, t: it[1] };
+      });
+      return { lines, needsFetch: n > items.length };
+    };
+
     wrap.classList.add("cw-virt");
     wrap.textContent = "";
 
+    // B19-4: separate fixed header bar from the scrollable body so the scrollbar
+    // track begins strictly below the column headers, never over them.
+    const headWrap = document.createElement("div");
+    headWrap.className = "cw-head-wrap";
     const headTable = document.createElement("table");
     headTable.className = "cw cw-head";
     headTable.innerHTML = '<colgroup><col class="cw-c1"><col></colgroup><thead><tr><th></th><th></th></tr></thead>';
     headTable.querySelectorAll("th")[0].textContent = th0;
     headTable.querySelectorAll("th")[1].textContent = th1;
+    headWrap.append(headTable);
 
-    const spTop = document.createElement("div");
-    spTop.className = "cw-sp cw-sp-top";
-    spTop.setAttribute("aria-hidden", "true");
+    const bodyBox = document.createElement("div");
+    bodyBox.className = "cw-body";
+
+    const scrollEl = document.createElement("div");
+    scrollEl.className = "cw-scroll";
+
+    const stage = document.createElement("div");
+    stage.className = "cw-stage";
 
     const listTable = document.createElement("table");
     listTable.className = "cw cw-list";
     listTable.innerHTML = '<colgroup><col class="cw-c1"><col></colgroup><tbody></tbody>';
     const tbody = listTable.tBodies[0];
 
-    const spBot = document.createElement("div");
-    spBot.className = "cw-sp cw-sp-bot";
-    spBot.setAttribute("aria-hidden", "true");
+    stage.append(listTable);
+    scrollEl.append(stage);
 
-    wrap.append(headTable, spTop, listTable, spBot);
+    const rail = document.createElement("div");
+    rail.className = "cw-rail";
+    rail.setAttribute("role", "scrollbar");
+    rail.setAttribute("aria-orientation", "vertical");
+    rail.hidden = true;
+    const thumb = document.createElement("div");
+    thumb.className = "cw-thumb";
+    rail.append(thumb);
+
+    bodyBox.append(scrollEl, rail);
+    wrap.append(headWrap, bodyBox);
 
     let view = allIndices;
     let M = N;
     let narrow = wrap.clientWidth > 0 && wrap.clientWidth <= 600;
-    let curW = wrap.clientWidth || 0;
-    let headH = headTable.offsetHeight || 42;
+    let curW = scrollEl.clientWidth || wrap.clientWidth || 0;
+    let headH = headWrap.offsetHeight || 36;
     const heights = new Float32Array(N); // 0 = unmeasured at curW
     const dirtyRows = new Set();
 
@@ -283,25 +354,30 @@
       for (let i = 0; i < s.length; i++) w += s.charCodeAt(i) > 0x2e7f ? 1.8 : 1;
       return w;
     };
+    // Calibrated to B19 layout: 1 shown item by default (+ collapsed <details> when n > 1),
+    // flush-left title/via under avatar, 10.2em col1, 8px 11px cell padding.
     const estH = (rowIdx) => {
       const r = rows[rowIdx];
       const name = r[1] || "", viaIdx = r[5], n = r[6], ti = r[7], items = r[9] || [];
       const title = ti >= 0 ? (titles[ti] || "") : "";
-      const w = curW || (narrow ? 360 : 820);
-      const leftCols = narrow ? 10 : 16;
-      let leftLines = Math.max(1, Math.ceil((visCols(name) + (n ? String(n).length + 2 : 0)) / leftCols));
-      if (title) leftLines += Math.max(1, Math.ceil(visCols(title) / (leftCols + 2)));
-      const leftH = leftLines * 22.5 + (viaIdx > 0 ? 21 : 0);
-      const rightPx = Math.max(140, w - (narrow ? 148 : 210));
-      const rightCols = Math.max(16, rightPx / 7.8);
+      const w = curW || (narrow ? 360 : 620);
+      const c1Px = narrow ? 110 : 133;
+      const nameCols = Math.max(6, (c1Px - 52) / 7.4);
+      const metaCols = Math.max(9, (c1Px - 22) / 7.0);
+      const nameLines = Math.max(1, Math.ceil((visCols(name) + (n ? String(n).length + 2 : 0)) / nameCols));
+      let leftH = Math.max(24, nameLines * 18);
+      if (title) leftH += 3 + Math.max(1, Math.ceil(visCols(title) / metaCols)) * 18;
+      if (viaIdx > 0) leftH += 18;
+      const rightPx = Math.max(140, w - c1Px - 26);
+      const rightCols = Math.max(18, rightPx / 7.4);
       let rightH = 0;
-      for (let j = 0; j < items.length; j++) {
-        const ver = items[j][0] || "", txt = items[j][1] || "";
+      if (items.length) {
+        const ver = items[0][0] || "", txt = items[0][1] || "";
         const lines = Math.max(1, Math.ceil((ver.length + 3 + visCols(txt)) / rightCols));
-        rightH += lines * 22.5 + 4;
+        rightH += lines * 20;
       }
-      if (n > items.length) rightH += 25;
-      return Math.round(25 + Math.max(leftH, rightH));
+      if (Math.max(n, items.length) > 1) rightH += 22;
+      return Math.round(17 + Math.max(leftH, rightH));
     };
     const rowH = (rowIdx) => heights[rowIdx] || estH(rowIdx);
 
@@ -348,24 +424,26 @@
     let mounted = new Map(); // viewPos -> tr
     let curStart = 0, curEnd = 0;
     let mountedTop = 0, mountedBot = 0;
-    let spTopPx = -1, spBotPx = -1;
+    let stageHPx = -1, listTopPx = -1;
     let lastEl = null;
 
     const isPaneScroll = () => {
-      const ov = getComputedStyle(wrap).overflowY;
-      return (ov === "auto" || ov === "scroll") && wrap.clientHeight > 0 && wrap.clientHeight < (window.innerHeight || 800) - 8;
+      const ov = getComputedStyle(scrollEl).overflowY;
+      return (ov === "auto" || ov === "scroll") && scrollEl.clientHeight > 0 && scrollEl.clientHeight < (window.innerHeight || 800) - 8;
     };
 
-    function setSpacers(topH, botH) {
+    // Exact-pixel stage sizing: scrollHeight equals stageH regardless of whether
+    // currently mounted rows differ from estimates (zero drift during drag).
+    function setStage(stageH, topH) {
+      const h = Math.max(0, Math.round(stageH));
       const t = Math.max(0, Math.round(topH));
-      const b = Math.max(0, Math.round(botH));
-      if (t !== spTopPx) { spTopPx = t; spTop.style.height = t + "px"; }
-      if (b !== spBotPx) { spBotPx = b; spBot.style.height = b + "px"; }
+      if (h !== stageHPx) { stageHPx = h; stage.style.height = h + "px"; }
+      if (t !== listTopPx) { listTopPx = t; listTable.style.top = t + "px"; }
     }
 
     function buildTr(rowIdx, isLast, showCard) {
       const r = rows[rowIdx];
-      const id = r[0], name = r[1], gh = r[2], x = r[3], xpic = r[4], viaIdx = r[5], n = r[6], ti = r[7], keys = r[8], items = r[9];
+      const id = r[0], name = r[1], gh = r[2], x = r[3], xpic = r[4], viaIdx = r[5], n = r[6], ti = r[7], keys = r[8], items = r[9] || [];
       const tr = document.createElement("tr");
       tr.id = id;
       if (keys) tr.dataset.k = keys;
@@ -375,6 +453,8 @@
       const td0 = document.createElement("td");
       const who = document.createElement("div");
       who.className = "cw-who";
+      const topRow = document.createElement("div");
+      topRow.className = "cw-who-top";
       const src = avatar48(gh, xpic);
       let pic;
       if (src && !badPics.has(src)) {
@@ -395,7 +475,8 @@
         pic.textContent = initial(name);
       }
 
-      const info = document.createElement("div");
+      const nameBox = document.createElement("div");
+      nameBox.className = "cw-who-name";
       const b = document.createElement("b");
       if (gh || x) {
         const a = document.createElement("a");
@@ -405,40 +486,54 @@
       } else {
         b.textContent = name;
       }
-      info.append(b);
+      nameBox.append(b);
       if (n) {
         const sp = document.createElement("span");
         sp.className = "cw-count";
         sp.title = n === 1 ? COUNT_ONE : COUNT_MANY.replace("{n}", String(n));
         sp.textContent = String(n);
-        info.append(" ", sp);
+        nameBox.append(" ", sp);
       }
+      topRow.append(pic, nameBox);
+      who.append(topRow);
+
+      // B19-3: title & source flush-left aligned with avatar left edge
       const title = ti >= 0 ? titles[ti] : "";
-      if (title) {
-        const st = document.createElement("span");
-        st.className = "cw-t";
-        st.textContent = title;
-        info.append(document.createElement("br"), st);
-      }
       const viaText = vias[viaIdx] || "";
-      if (viaText) {
-        const sv = document.createElement("span");
-        sv.className = "cw-via";
-        sv.textContent = viaText;
-        info.append(document.createElement("br"), sv);
+      if (title || viaText) {
+        const meta = document.createElement("div");
+        meta.className = "cw-who-meta";
+        if (title) {
+          const st = document.createElement("span");
+          st.className = "cw-t";
+          st.textContent = title;
+          meta.append(st);
+        }
+        if (viaText) {
+          const mr = document.createElement("div");
+          mr.className = "cw-meta-row";
+          const sv = document.createElement("span");
+          sv.className = "cw-via";
+          sv.textContent = viaText;
+          mr.append(sv);
+          meta.append(mr);
+        }
+        who.append(meta);
       }
-      who.append(pic, info);
       td0.append(who);
 
+      // B19-2: show only the latest 1 contribution by default; collapse the rest
       const td1 = document.createElement("td");
       const ul = document.createElement("ul");
-      for (let j = 0; j < items.length; j++) {
+      const shownCount = Math.min(1, items.length);
+      for (let j = 0; j < shownCount; j++) {
         const mk = markRelease(items[j][0], plugins);
         ul.append(buildLineLi(mk.href, mk.text, items[j][1]));
       }
       td1.append(ul);
-      if (n > items.length) {
-        const restN = n - items.length;
+      const totalCount = Math.max(n, items.length);
+      if (totalCount > shownCount) {
+        const restN = totalCount - shownCount;
         const det = document.createElement("details");
         det.dataset.more = String(restN);
         const sum = document.createElement("summary");
@@ -447,7 +542,7 @@
         if (expanded.has(id)) {
           det.open = true;
           const cached = moreCache.get(id);
-          if (Array.isArray(cached)) populateDetails(det, id, cached);
+          if (Array.isArray(cached)) populateDetails(det, id, cached, false);
           else loadMore(det, tr);
         }
         td1.append(det);
@@ -468,81 +563,188 @@
       lastEl = null;
     }
 
-    // The scroll bar's thumb held (chen on Discord: dragged, it didn't stay
-    // under the pointer). The page is the list's estimated height until a
-    // row is measured, so measuring rows as the thumb pulls them in grew or
-    // shrank the page under it (by 10,000px and more over the whole list),
-    // and the thumb drifted off the pointer. While it is held the page keeps
-    // its height (the bottom spacer takes the difference) and no row is
-    // anchored, so the place under the pointer is where the thumb puts it;
-    // let go, the bottom spacer is the list's own again, below the screen.
-    // held: the page's height when the thumb was taken, null when it isn't.
+    // Zero-drift virtual scrollbar & height lock (chen B19-4):
+    // While dragging the rail thumb (or native window scrollbar on narrow
+    // viewports), stageH stays strictly frozen at `held` and row offsetHeight
+    // reflows are skipped so scrubbing across thousands of rows stays 120fps
+    // and 1:1 locked to the pointer. Releasing measures mounted rows once and
+    // keeps the top visible row anchored to the exact pixel.
     let held = null;
-    const below = (endH) => Math.max(0, (held === null ? totalH : held) - endH);
-    const take = () => { if (held === null) held = totalH; };
-    const letGo = () => { if (held === null) return; held = null; sync(false); };
+    let railDragging = false;
+    let railGrabOffset = 0;
+    let railThumbY = 0;
+    let railThumbH = 32;
+    let lastWheelAt = -1e9, lastWheelDelta = 0, lastScrollPos = 0;
+    let ownAt = -1e9, pressed = false;
     const doc = document.documentElement;
-    // Chromium and Firefox say when a press lands on a scroll bar, the
-    // page's (on <html>) or the list's pane (.cw-wrap), past the element's
-    // client box; WebKit doesn't, so a scroll no hand
-    // moved (no wheel, key or touch just before it, and not the list's own
-    // scrollBy) holds the height too, until the scrolling stops.
-    let ownAt = -1e9, touched = false, pressed = false, quiet = 0;
-    addEventListener("pointerdown", (e) => {
-      let bar = e.target === doc && (e.clientX >= doc.clientWidth || e.clientY >= doc.clientHeight);
-      if (!bar && e.target === wrap && isPaneScroll()) {
-        const b = wrap.getBoundingClientRect();
-        bar = e.clientX - b.left - wrap.clientLeft >= wrap.clientWidth;
+
+    const curStageH = () => (held === null ? totalH : held);
+
+    function updateThumb(forceThumbY) {
+      if (wrap.hidden || M === 0 || !isPaneScroll()) {
+        rail.hidden = true;
+        return;
       }
+      const vh = scrollEl.clientHeight;
+      const sh = curStageH();
+      if (sh <= vh + 1) {
+        rail.hidden = true;
+        return;
+      }
+      rail.hidden = false;
+      const railH = rail.clientHeight || Math.max(1, vh - 8);
+      railThumbH = Math.max(32, Math.min(Math.round(railH * 0.8), Math.round((vh / sh) * railH)));
+      const travel = Math.max(1, railH - railThumbH);
+      if (typeof forceThumbY === "number") {
+        railThumbY = Math.max(0, Math.min(travel, forceThumbY));
+      } else {
+        const maxScroll = Math.max(1, sh - vh);
+        const ratio = Math.max(0, Math.min(1, scrollEl.scrollTop / maxScroll));
+        railThumbY = ratio * travel;
+      }
+      thumb.style.height = railThumbH + "px";
+      thumb.style.transform = "translate3d(0," + railThumbY.toFixed(2) + "px,0)";
+      rail.setAttribute("aria-valuenow", String(Math.round((railThumbY / travel) * 100)));
+    }
+
+    const take = () => {
+      if (held === null) {
+        held = totalH;
+        stage.classList.add("cw-dragging");
+      }
+    };
+    const letGo = () => {
+      if (held === null) return;
+      const pane = isPaneScroll();
+      const y0 = pane ? scrollEl.getBoundingClientRect().top : scrollPad();
+      let anchorTr = null, anchorBefore = 0;
+      for (let k = curStart; k < curEnd; k++) {
+        const tr = mounted.get(k);
+        if (!tr) continue;
+        const r = tr.getBoundingClientRect();
+        if (r.bottom > y0) { anchorTr = tr; anchorBefore = r.top; break; }
+      }
+      held = null;
+      stage.classList.remove("cw-dragging");
+      sync(false);
+      if (anchorTr && anchorTr.isConnected) {
+        const delta = anchorTr.getBoundingClientRect().top - anchorBefore;
+        if (Math.abs(delta) >= 0.5) {
+          ownAt = performance.now();
+          if (pane) scrollEl.scrollTop += delta;
+          else window.scrollBy(0, delta);
+        }
+      }
+      updateThumb();
+    };
+
+    // High-precision pointer-captured drag on .cw-rail / .cw-thumb (B19-4)
+    const scrubRailTo = (clientY) => {
+      const rr = rail.getBoundingClientRect();
+      const vh = scrollEl.clientHeight;
+      const sh = curStageH();
+      const railH = rr.height || Math.max(1, vh - 8);
+      railThumbH = Math.max(32, Math.min(Math.round(railH * 0.8), Math.round((vh / Math.max(sh, vh)) * railH)));
+      const travel = Math.max(1, railH - railThumbH);
+      const y = Math.max(0, Math.min(travel, clientY - rr.top - railGrabOffset));
+      updateThumb(y);
+      const ratio = y / travel;
+      const maxScroll = Math.max(0, sh - vh);
+      ownAt = performance.now();
+      scrollEl.scrollTop = Math.round(ratio * maxScroll);
+      lastScrollPos = scrollEl.scrollTop;
+      sync(false);
+    };
+
+    rail.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancelFocusAnim();
+      railDragging = true;
+      pressed = true;
+      take();
+      rail.classList.add("dragging");
+      try { rail.setPointerCapture(e.pointerId); } catch {}
+      const tr = thumb.getBoundingClientRect();
+      if (e.target === thumb || (e.clientY >= tr.top && e.clientY <= tr.bottom)) {
+        railGrabOffset = e.clientY - tr.top;
+      } else {
+        railGrabOffset = railThumbH / 2;
+        scrubRailTo(e.clientY);
+      }
+    });
+    rail.addEventListener("pointermove", (e) => {
+      if (!railDragging) return;
+      e.preventDefault();
+      scrubRailTo(e.clientY);
+    });
+    const endRailDrag = (e) => {
+      if (!railDragging) return;
+      railDragging = false;
+      pressed = false;
+      rail.classList.remove("dragging");
+      if (e && e.pointerId != null) {
+        try { rail.releasePointerCapture(e.pointerId); } catch {}
+      }
+      letGo();
+    };
+    rail.addEventListener("pointerup", endRailDrag);
+    rail.addEventListener("pointercancel", endRailDrag);
+
+    // Native window scrollbar fallback (narrow viewports < 900px)
+    addEventListener("pointerdown", (e) => {
+      if (railDragging || isPaneScroll()) return;
+      const bar = e.target === doc && (e.clientX >= doc.clientWidth || (window.innerWidth - e.clientX <= 20));
       if (bar) { pressed = true; take(); }
     }, { capture: true, passive: true });
-    for (const ev of ["pointerup", "pointercancel", "blur"]) addEventListener(ev, () => {
-      if (!pressed) return;
-      pressed = false;
-      if (!quiet) letGo();
+    for (const ev of ["pointerup", "mouseup", "pointercancel", "blur"]) addEventListener(ev, () => {
+      if (railDragging) return;
+      if (pressed || held !== null) { pressed = false; letGo(); }
     }, { capture: true, passive: true });
-    addEventListener("touchstart", () => { touched = true; }, { capture: true, passive: true });
-    const freeScroll = () => {
-      const now = performance.now();
-      if (pressed || touched || focusAnimRaf || window.__magpieScrollingTop || now - lastGestureAt < 400 || now - ownAt < 100) return;
-      take();
-      clearTimeout(quiet);
-      quiet = setTimeout(() => { quiet = 0; letGo(); }, 250);
-    };
+    addEventListener("pointermove", (e) => {
+      if (!railDragging && !pressed && held !== null && (e.buttons & 1) === 0) letGo();
+    }, { capture: true, passive: true });
 
     function sync(allowAnchor, forceCenterIdx) {
       if (wrap.hidden || M === 0) {
         clearMounted();
-        setSpacers(0, 0);
+        setStage(0, 0);
+        updateThumb();
         return;
       }
       const pane = isPaneScroll();
-      const rect = wrap.getBoundingClientRect();
-      const vh = pane ? wrap.clientHeight : (window.innerHeight || 800);
-      const y0 = pane ? rect.top + headH : scrollPad();
-      const overscan = Math.max(900, Math.round(vh * 1.1));
+      const stageRect = stage.getBoundingClientRect();
+      const vh = pane ? scrollEl.clientHeight : (window.innerHeight || 800);
+      const y0 = pane ? scrollEl.getBoundingClientRect().top : scrollPad();
+      const overscan = held !== null ? Math.max(400, Math.round(vh * 0.6)) : Math.max(900, Math.round(vh * 1.1));
+      const stageH = curStageH();
       let start, end;
+      let atDragBottom = false;
       if (forceCenterIdx != null) {
         start = Math.max(0, forceCenterIdx - 8);
         end = Math.min(M, forceCenterIdx + 18);
       } else {
-        const relTop = pane ? wrap.scrollTop - headH : -rect.top - headH;
+        const relTop = pane ? scrollEl.scrollTop : -stageRect.top;
         const relBot = relTop + vh;
-        // at the list's end the height is the list's own again: held, the
-        // rows measured on the way could leave the last ones past the page
-        if (held !== null && relBot >= held - 1) held = null;
-        start = Math.max(0, Math.min(M - 1, findBit(Math.max(0, relTop - overscan))));
-        end = Math.min(M, findBit(Math.max(0, relBot + overscan)) + 1);
-        if (relBot + overscan >= totalH) {
+        // During a frozen drag, map scroll ratio proportionally across totalH so
+        // 0% always shows row 0 and 100% always lands cleanly on the last row.
+        const mapTop = held !== null && stageH > vh && totalH > vh
+          ? Math.max(0, Math.min(1, relTop / (stageH - vh))) * (totalH - vh)
+          : relTop;
+        const mapBot = mapTop + vh;
+        atDragBottom = held !== null && relBot >= stageH - 2;
+        start = Math.max(0, Math.min(M - 1, findBit(Math.max(0, mapTop - overscan))));
+        end = Math.min(M, findBit(Math.max(0, mapBot + overscan)) + 1);
+        if (mapBot + overscan >= totalH || atDragBottom) {
           end = M;
-          if (start > M - 10) start = Math.max(0, M - 10);
+          if (start > M - 12) start = Math.max(0, M - 12);
         }
         if (end <= start) end = Math.min(M, start + 1);
       }
 
-      // Capture an already-mounted visible row before mutating DOM/spacers so
-      // upward scroll height refinements keep the exact pixel on screen in
-      // both Chromium and WebKit without double-correcting.
+      // Capture an already-mounted visible row before mutating DOM so upward
+      // wheel scroll height refinements keep the exact pixel on screen.
       let anchorTr = null, anchorBefore = 0;
       if (allowAnchor && !window.__magpieScrollingTop && !focusAnimRaf && held === null && curEnd > curStart) {
         const lo = Math.max(start, curStart), hi = Math.min(end, curEnd);
@@ -602,11 +804,31 @@
         lastEl = wantLast;
       }
 
-      const topH = prefixBit(start);
-      const endH = prefixBit(end);
-      mountedTop = topH;
-      mountedBot = endH;
-      setSpacers(topH, below(endH));
+      const rawTop = prefixBit(start);
+      const rawEnd = prefixBit(end);
+      if (held !== null) {
+        // Frozen drag: position mounted rows proportionally inside fixed stageH
+        // with zero forced offsetHeight reflows.
+        const relTop = pane ? scrollEl.scrollTop : -stageRect.top;
+        let topPx;
+        if (atDragBottom) {
+          topPx = Math.max(0, stageH - (rawEnd - rawTop));
+        } else if (stageH > vh && totalH > vh) {
+          const ratio = Math.max(0, Math.min(1, relTop / (stageH - vh)));
+          const mapTop = ratio * (totalH - vh);
+          topPx = Math.max(0, Math.min(Math.max(0, stageH - vh), relTop - (mapTop - rawTop)));
+        } else {
+          topPx = rawTop;
+        }
+        mountedTop = topPx;
+        mountedBot = topPx + (rawEnd - rawTop);
+        setStage(stageH, topPx);
+        return;
+      }
+
+      mountedTop = rawTop;
+      mountedBot = rawEnd;
+      setStage(totalH, rawTop);
 
       // Single batched height read pass for newly mounted / dirty rows
       let changed = false;
@@ -630,17 +852,18 @@
       if (changed) {
         mountedTop = prefixBit(start);
         mountedBot = prefixBit(end);
-        setSpacers(mountedTop, below(mountedBot));
+        setStage(totalH, mountedTop);
       }
       if (anchorTr && anchorTr.isConnected) {
         const delta = anchorTr.getBoundingClientRect().top - anchorBefore;
         if (Math.abs(delta) >= 0.5) {
           window.__magpieAnchorDelta = (window.__magpieAnchorDelta || 0) + delta;
           ownAt = performance.now();
-          if (pane) wrap.scrollTop += delta;
+          if (pane) scrollEl.scrollTop += delta;
           else window.scrollBy(0, delta);
         }
       }
+      if (!railDragging) updateThumb();
     }
 
     const applyRowHeight = (tr) => {
@@ -659,21 +882,27 @@
           addBit(vp, diff);
           mountedTop = prefixBit(curStart);
           mountedBot = prefixBit(curEnd);
-          setSpacers(mountedTop, below(mountedBot));
+          setStage(curStageH(), mountedTop);
         }
       }
     };
 
+    // B19-5: immediately re-sync visible rows & scrollbar thumb when <details>
+    // expands or collapses so rows below appear/reposition without needing a scroll.
     onRowHeightChange = (tr) => {
       if (!tr || !tr.id) return;
       const ri = idToIdx.get(tr.id);
       if (ri === undefined) return;
       dirtyRows.add(ri);
       applyRowHeight(tr);
+      sync(false);
+      updateThumb();
       requestAnimationFrame(() => {
-        if (tr.isConnected) applyRowHeight(tr);
-        else if (dirtyRows.has(ri)) {
-          // Row scrolled out before rAF after collapsing <details>: restore estimate
+        if (tr.isConnected) {
+          applyRowHeight(tr);
+          sync(false);
+          updateThumb();
+        } else if (dirtyRows.has(ri)) {
           const prev = heights[ri] || estH(ri);
           const next = estH(ri);
           heights[ri] = 0;
@@ -683,7 +912,9 @@
             addBit(vp, next - prev);
             mountedTop = prefixBit(curStart);
             mountedBot = prefixBit(curEnd);
-            setSpacers(mountedTop, below(mountedBot));
+            setStage(curStageH(), mountedTop);
+            sync(false);
+            updateThumb();
           }
         }
       });
@@ -701,9 +932,13 @@
       M = view.length;
       wrap.hidden = M === 0;
       count.textContent = q ? (M === 1 ? box.dataset.one : box.dataset.many.replace("{n}", String(M))) : "";
+      held = null;
+      stage.classList.remove("cw-dragging");
       clearMounted();
       rebuildBit();
+      if (isPaneScroll()) scrollEl.scrollTop = 0;
       sync(false);
+      updateThumb();
     }
 
     let focusAnimRaf = 0;
@@ -712,49 +947,65 @@
       window.__magpieWallFocusing = false;
     };
 
-    let lastGestureAt = -1e9;
-    const markGesture = () => { lastGestureAt = performance.now(); cancelFocusAnim(); };
-    addEventListener("wheel", markGesture, { passive: true });
-    addEventListener("touchstart", markGesture, { passive: true });
-    addEventListener("touchmove", markGesture, { passive: true });
+    const markGesture = (delta) => {
+      lastWheelAt = performance.now();
+      lastWheelDelta = Math.max(0, Math.abs(delta || 0));
+      cancelFocusAnim();
+      if (!railDragging && held !== null) letGo();
+    };
+    addEventListener("wheel", (e) => markGesture(e.deltaY), { passive: true });
+    addEventListener("touchstart", () => markGesture(120), { passive: true });
+    addEventListener("touchmove", () => markGesture(120), { passive: true });
     wrap.addEventListener("pointerdown", cancelFocusAnim, { passive: true });
     addEventListener("keydown", (e) => {
       if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "PageUp" || e.key === "PageDown" || e.key === "Home" || e.key === "End" || e.key === " ") {
-        markGesture();
+        markGesture(300);
       }
     }, { passive: true });
 
     let raf = 0;
-    const flushScroll = () => {
+    const flushScroll = (allowAnchor) => {
       raf = 0;
-      sync(!focusAnimRaf && performance.now() - lastGestureAt < 400);
+      sync(allowAnchor);
     };
     const onScroll = () => {
-      freeScroll();
-      if (wrap.hidden || M === 0) return;
+      if (railDragging || wrap.hidden || M === 0) return;
       const pane = isPaneScroll();
-      const vh = pane ? wrap.clientHeight : (window.innerHeight || 800);
-      const relTop = pane ? wrap.scrollTop - headH : -wrap.getBoundingClientRect().top - headH;
+      const now = performance.now();
+      const pos = pane ? scrollEl.scrollTop : window.scrollY;
+      const deltaPos = Math.abs(pos - lastScrollPos);
+      lastScrollPos = pos;
+      const isWheelGesture = now - lastWheelAt < 140 && deltaPos <= Math.max(360, lastWheelDelta * 3);
+      if (!pane && !pressed && !focusAnimRaf && !window.__magpieScrollingTop && now - ownAt >= 100 && !isWheelGesture) {
+        take();
+      }
+      const vh = pane ? scrollEl.clientHeight : (window.innerHeight || 800);
+      const relTop = pane ? scrollEl.scrollTop : -stage.getBoundingClientRect().top;
       const relBot = relTop + vh;
+      if (pane) updateThumb();
       if (curEnd <= curStart || relTop < mountedTop || relBot > mountedBot) {
         if (raf) { cancelAnimationFrame(raf); raf = 0; }
-        flushScroll();
+        flushScroll(!focusAnimRaf && isWheelGesture && held === null);
         return;
       }
-      if (!raf) raf = requestAnimationFrame(flushScroll);
+      if (!raf) raf = requestAnimationFrame(() => flushScroll(!focusAnimRaf && isWheelGesture && held === null));
     };
     addEventListener("scroll", onScroll, { passive: true });
-    wrap.addEventListener("scroll", onScroll, { passive: true });
+    scrollEl.addEventListener("scroll", onScroll, { passive: true });
     if (window.ResizeObserver) {
       new ResizeObserver(() => {
-        const w = wrap.clientWidth;
-        if (!w || Math.abs(w - curW) < 1) return;
-        curW = w;
-        narrow = w <= 600;
-        headH = headTable.offsetHeight || 42;
-        heights.fill(0);
-        rebuildBit();
-        sync(true);
+        const w = scrollEl.clientWidth || wrap.clientWidth;
+        if (!w) return;
+        const widthChanged = Math.abs(w - curW) >= 1;
+        headH = headWrap.offsetHeight || 36;
+        if (widthChanged) {
+          curW = w;
+          narrow = w <= 600;
+          heights.fill(0);
+          rebuildBit();
+          sync(true);
+        }
+        updateThumb();
       }).observe(wrap);
     }
 
@@ -803,16 +1054,17 @@
       }
       const id = rows[idx][0];
       targetId = id;
+      if (held !== null) letGo();
       const pane = isPaneScroll();
-      const vh = pane ? wrap.clientHeight : (window.innerHeight || 800);
-      const wrapTopDoc = pane ? 0 : (wrap.getBoundingClientRect().top + window.scrollY);
-      const desiredOffset = Math.max(headH + 16, Math.round(vh * 0.28));
+      const vh = pane ? scrollEl.clientHeight : (window.innerHeight || 800);
+      const stageTopDoc = pane ? 0 : (stage.getBoundingClientRect().top + window.scrollY);
+      const desiredOffset = pane ? Math.max(16, Math.round(vh * 0.25)) : Math.max(headH + 16, Math.round(vh * 0.28));
       const computeTargetScroll = () => {
-        const rowTop = headH + prefixBit(viewPos);
+        const rowTop = prefixBit(viewPos);
         const maxScroll = pane
-          ? Math.max(0, wrap.scrollHeight - wrap.clientHeight)
+          ? Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight)
           : Math.max(0, document.documentElement.scrollHeight - (window.innerHeight || 800));
-        return Math.max(0, Math.min(maxScroll, Math.round(wrapTopDoc + rowTop - desiredOffset)));
+        return Math.max(0, Math.min(maxScroll, Math.round(stageTopDoc + rowTop - desiredOffset)));
       };
 
       const finish = () => {
@@ -822,27 +1074,28 @@
         if (el) {
           if (pane) {
             const er = el.getBoundingClientRect();
-            const wr = wrap.getBoundingClientRect();
-            const d = er.top - (wr.top + desiredOffset);
-            if (Math.abs(d) >= 2) wrap.scrollTop += d;
+            const sr = scrollEl.getBoundingClientRect();
+            const d = er.top - (sr.top + desiredOffset);
+            if (Math.abs(d) >= 2) scrollEl.scrollTop += d;
           } else {
             const d = el.getBoundingClientRect().top - scrollPad();
             if (Math.abs(d) >= 2) window.scrollBy(0, d);
           }
         }
+        updateThumb();
         if (syncBird) {
           if (bird() && bird().has(id)) bird().show(id);
           else document.addEventListener("magpie:bird", () => { if (bird() && bird().has(id)) bird().show(id); }, { once: true });
         }
       };
 
-      const startY = pane ? wrap.scrollTop : window.scrollY;
+      const startY = pane ? scrollEl.scrollTop : window.scrollY;
       const endY0 = computeTargetScroll();
       const dist = Math.abs(endY0 - startY);
       const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (!smooth || reduced || dist < 12) {
         ownAt = performance.now();
-        if (pane) wrap.scrollTop = endY0;
+        if (pane) scrollEl.scrollTop = endY0;
         else window.scrollTo({ top: endY0, behavior: "instant" });
         finish();
         return true;
@@ -858,10 +1111,12 @@
         const p = Math.min(1, (now - t0) / dur);
         const targetY = computeTargetScroll();
         const curY = startY + (targetY - startY) * easeInOutCubic(p);
-        if (pane) wrap.scrollTop = curY;
+        ownAt = performance.now();
+        if (pane) scrollEl.scrollTop = curY;
         else window.scrollTo({ top: curY, behavior: "instant" });
         if (p < 1) {
           sync(false);
+          updateThumb();
           focusAnimRaf = requestAnimationFrame(step);
         } else {
           focusAnimRaf = 0;

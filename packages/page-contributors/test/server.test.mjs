@@ -43,6 +43,18 @@ describe("page-contributors server", () => {
           headers: { "content-type": "application/json", etag: '"c1"' },
         });
       }
+      if (url.endsWith("/contributors/c/" + encodeURIComponent("煮酒") + ".json")) {
+        return new Response(JSON.stringify({ id: "煮酒", lines: [{ v: "v0.1.1", href: "https://example.test", t: "zhujiu" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json", etag: '"c-zj"' },
+        });
+      }
+      if (url.endsWith("/contributors/c/" + encodeURIComponent("蓝猫") + ".json")) {
+        return new Response(JSON.stringify({ id: "蓝猫", lines: [{ v: "v0.1.2", href: "https://example.test", t: "lanmao" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json", etag: '"c-lm"' },
+        });
+      }
       return new Response("not found", { status: 404 });
     };
 
@@ -120,6 +132,13 @@ describe("page-contributors server", () => {
       expect(cBad1.status).toBe(400);
       const cBad2 = await fetch(`${base}/contributors/c/a%2Fb.json`);
       expect(cBad2.status).toBe(400);
+      // Unicode (CJK) contributor IDs succeed and do not collide in disk cache (B19-5)
+      const cZh1 = await fetch(`${base}/contributors/c/${encodeURIComponent("煮酒")}.json`, { headers: { origin: "null" } });
+      expect(cZh1.status).toBe(200);
+      expect((await cZh1.json()).lines[0].t).toBe("zhujiu");
+      const cZh2 = await fetch(`${base}/contributors/c/${encodeURIComponent("蓝猫")}.json`, { headers: { origin: "null" } });
+      expect(cZh2.status).toBe(200);
+      expect((await cZh2.json()).lines[0].t).toBe("lanmao");
 
       // Force refresh sends If-None-Match ETag, includes CORS header, and keeps cached body on 304
       const ref = await fetch(`${base}/api/refresh`, { method: "POST", headers: { origin: "null" } });

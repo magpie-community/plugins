@@ -24,12 +24,13 @@
     </div>
   </header>
 
+  <div id="wallFind" class="cw-find" hidden data-one="1 位贡献者" data-many="{n} 位贡献者">
+    <input id="wallSearch" type="search" placeholder="按名字搜索贡献者…" autocomplete="off" spellcheck="false" aria-label="按名字搜索贡献者">
+    <span class="cw-n" aria-live="polite"></span>
+  </div>
+
   <div class="cw-split">
     <section class="wall-sec">
-      <div id="wallFind" class="cw-find" hidden data-one="1 位贡献者" data-many="{n} 位贡献者">
-        <input id="wallSearch" type="search" placeholder="按名字搜索贡献者…" autocomplete="off" spellcheck="false" aria-label="按名字搜索贡献者">
-        <span class="cw-n" aria-live="polite"></span>
-      </div>
       <div id="wallWrap" class="table-wrap cw-wrap" data-wall="contributors/wall.json">
         <table class="cw">
           <colgroup><col class="cw-c1"><col></colgroup>

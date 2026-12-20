@@ -22,9 +22,15 @@ for (let i = 0; i < N; i++) {
   const id = `dev_${String(i).padStart(4, "0")}`;
   const name = i === 0 ? "Alice" : i === 320 ? "ZedTarget" : `Contributor ${i}`;
   const gh = i === 320 ? "zedtarget" : "";
+  const count = i === 0 ? 5 : i === 1 ? 3 : 2 + (i % 4);
+  const inlineItems = [
+    ["0.1." + (1000 + i), `latest change for contributor ${i}`],
+    ["0.1." + (999 + i), `older change 2 for contributor ${i}`],
+  ];
+  if (count >= 3) inlineItems.push(["0.1." + (998 + i), `older change 3 for contributor ${i}`]);
   rows.push([
-    id, name, gh, "", "", 1, 3 + (i % 4), 0, id,
-    [["0.1." + (1000 + i), `fix something meaningful for contributor ${i}`]],
+    id, name, gh, "", "", 1, count, 0, id,
+    inlineItems,
   ]);
   people.push([name, "", id]);
   events.push([i % 12, i]);
@@ -55,7 +61,18 @@ const fakeFetch = async (url) => {
   if (url.endsWith("/contributors/wall.json")) return new Response(wallPayload, { status: 200, headers: { "content-type": "application/json", etag: '"w"' } });
   if (url.endsWith("/contributors/replay.json")) return new Response(replayPayload, { status: 200, headers: { "content-type": "application/json", etag: '"r"' } });
   if (url.endsWith("/contributors/deck.json")) return new Response(deckPayload, { status: 200, headers: { "content-type": "application/json", etag: '"d"' } });
-  if (url.includes("/contributors/c/")) return new Response(JSON.stringify({ id: "dev_0000", lines: [{ v: "v0.1.1000", href: "https://example.test", t: "extra" }] }), { status: 200, headers: { "content-type": "application/json" } });
+  if (url.includes("/contributors/c/")) {
+    return new Response(JSON.stringify({
+      id: "dev_0000",
+      lines: [
+        { v: "v0.1.1000", href: "https://example.test", t: "latest change for contributor 0" },
+        { v: "v0.1.999", href: "https://example.test", t: "older change 2 for contributor 0" },
+        { v: "v0.1.998", href: "https://example.test", t: "older change 3 for contributor 0" },
+        { v: "v0.1.997", href: "https://example.test", t: "older change 4 for contributor 0" },
+        { v: "v0.1.996", href: "https://example.test", t: "older change 5 for contributor 0" },
+      ],
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  }
   return new Response("not found", { status: 404 });
 };
 
@@ -172,11 +189,82 @@ try {
       assert.equal(avInfo.alpha, 1, `${ename}: letter avatar background is transparent under wallpaper mode: ${JSON.stringify(avInfo)}`);
       assert.notEqual(avInfo.bg, "rgba(0, 0, 0, 0)", `${ename}: letter avatar background fell back to transparent`);
 
-      // B10 layout: left list on left, right bird canvas on right & vertically centered
+      // B10 + B19-1 layout: left list card and right bird card share exact top & bottom edges
+      const alignInfo = await pf.evaluate(() => ({
+        table: document.getElementById("wallWrap").getBoundingClientRect().toJSON(),
+        replay: document.getElementById("replay").getBoundingClientRect().toJSON(),
+        headWrap: document.querySelector(".cw-head-wrap").getBoundingClientRect().toJSON(),
+        rail: document.querySelector(".cw-rail").getBoundingClientRect().toJSON(),
+      }));
       assert.ok(initInfo.wall.right <= initInfo.bird.left + 2, `${ename}: list not left of bird: wall=${JSON.stringify(initInfo.wall)} bird=${JSON.stringify(initInfo.bird)}`);
-      const birdMid = initInfo.replay.top + initInfo.replay.height / 2;
-      const paneMid = initInfo.bird.top + initInfo.bird.height / 2;
-      assert.ok(Math.abs(birdMid - paneMid) < 40, `${ename}: bird not vertically centered: birdMid=${birdMid} paneMid=${paneMid}`);
+      assert.ok(Math.abs(alignInfo.table.top - alignInfo.replay.top) <= 1.5, `${ename}: B19-1 top edges not aligned: table=${alignInfo.table.top} replay=${alignInfo.replay.top}`);
+      assert.ok(Math.abs(alignInfo.table.bottom - alignInfo.replay.bottom) <= 1.5, `${ename}: B19-1 bottom edges not aligned: table=${alignInfo.table.bottom} replay=${alignInfo.replay.bottom}`);
+      // B19-4: scrollbar rail begins strictly below the header bar
+      assert.ok(alignInfo.rail.top >= alignInfo.headWrap.bottom - 0.5, `${ename}: B19-4 rail overlaps header: rail.top=${alignInfo.rail.top} head.bottom=${alignInfo.headWrap.bottom}`);
+
+      // B19-2 & B19-3: default shows only latest 1 item + collapsed <details>; title & via align flush-left with avatar
+      const rowLayout = await pf.evaluate(() => {
+        const r0 = document.getElementById("dev_0000");
+        const r1 = document.getElementById("dev_0001");
+        const av = r0.querySelector(".cw-av").getBoundingClientRect();
+        const nm = r0.querySelector(".cw-who-name").getBoundingClientRect();
+        const title = r0.querySelector(".cw-t").getBoundingClientRect();
+        const via = r0.querySelector(".cw-via").getBoundingClientRect();
+        return {
+          r0VisibleLis: r0.querySelectorAll("td:nth-child(2) > ul > li").length,
+          r0More: r0.querySelector("details summary")?.textContent?.trim(),
+          r1VisibleLis: r1.querySelectorAll("td:nth-child(2) > ul > li").length,
+          r1More: r1.querySelector("details summary")?.textContent?.trim(),
+          avLeft: av.left,
+          nmLeft: nm.left,
+          titleLeft: title.left,
+          viaLeft: via.left,
+        };
+      });
+      assert.equal(rowLayout.r0VisibleLis, 1, `${ename}: B19-2 expected 1 shown item for dev_0000`);
+      assert.equal(rowLayout.r0More, "还有 4 项", `${ename}: B19-2 unexpected summary for dev_0000: ${rowLayout.r0More}`);
+      assert.equal(rowLayout.r1VisibleLis, 1, `${ename}: B19-2 expected 1 shown item for dev_0001`);
+      assert.equal(rowLayout.r1More, "还有 2 项", `${ename}: B19-2 unexpected summary for dev_0001: ${rowLayout.r1More}`);
+      assert.ok(rowLayout.nmLeft > rowLayout.avLeft + 20, `${ename}: B19-3 name should stay beside avatar`);
+      assert.ok(Math.abs(rowLayout.titleLeft - rowLayout.avLeft) <= 1.5, `${ename}: B19-3 title not flush-left with avatar: ${JSON.stringify(rowLayout)}`);
+      assert.ok(Math.abs(rowLayout.viaLeft - rowLayout.avLeft) <= 1.5, `${ename}: B19-3 via not flush-left with avatar: ${JSON.stringify(rowLayout)}`);
+
+      // B19-5: clicking <details> expands and collapses immediately without scrolling
+      await frame.locator("#dev_0001 details summary").click();
+      await pf.waitForFunction(() => document.querySelectorAll("#dev_0001 details[open] ul li").length === 2, null, { timeout: 3000 });
+      await frame.locator("#dev_0001 details summary").click();
+      await pf.waitForFunction(() => !document.querySelector("#dev_0001 details")?.open, null, { timeout: 3000 });
+      // Also test contributor with >3 items fetched from c/<id>.json (slices from index 1, yielding 4 items)
+      await frame.locator("#dev_0000 details summary").click();
+      await pf.waitForFunction(() => document.querySelectorAll("#dev_0000 details[open] ul li").length === 4, null, { timeout: 4000 });
+      await frame.locator("#dev_0000 details summary").click();
+      await pf.waitForFunction(() => !document.querySelector("#dev_0000 details")?.open, null, { timeout: 3000 });
+
+      // B19-4: dragging custom virtual scrollbar thumb stays 1:1 locked to pointer even across 350ms pause, 0px stageH drift
+      const railBox = await frame.locator(".cw-rail").boundingBox();
+      const thumbBox = await frame.locator(".cw-thumb").boundingBox();
+      const initStageH = await pf.evaluate(() => document.querySelector(".cw-stage").offsetHeight);
+      const startX = thumbBox.x + thumbBox.width / 2;
+      const startY = thumbBox.y + thumbBox.height / 2;
+      await page.mouse.move(startX, startY);
+      await page.mouse.down();
+      const dragChecks = [];
+      for (const frac of [0.25, 0.55, 0.85]) {
+        const py = railBox.y + thumbBox.height / 2 + frac * (railBox.height - thumbBox.height);
+        await page.mouse.move(startX, py);
+        await page.waitForTimeout(frac === 0.55 ? 350 : 40);
+        const tb = await frame.locator(".cw-thumb").boundingBox();
+        const curStageH = await pf.evaluate(() => document.querySelector(".cw-stage").offsetHeight);
+        dragChecks.push({ frac, diffPx: +(tb.y + tb.height / 2 - py).toFixed(1), stageDelta: curStageH - initStageH });
+      }
+      await page.mouse.up();
+      for (const c of dragChecks) {
+        assert.ok(Math.abs(c.diffPx) <= 1.5, `${ename}: B19-4 thumb detached from pointer: ${JSON.stringify(dragChecks)}`);
+        assert.equal(c.stageDelta, 0, `${ename}: B19-4 stage height drifted during drag: ${JSON.stringify(dragChecks)}`);
+      }
+      // Return to top for B10 focus animation test
+      await pf.evaluate(() => { document.querySelector(".cw-scroll").scrollTop = 0; });
+      await page.waitForTimeout(100);
 
       // B10 bidirectional: bird -> left list smooth animated scroll within <= 3s
       const t0 = Date.now();
@@ -186,10 +274,10 @@ try {
         if (window.__magpieWallFocusing) return false;
         const tr = document.getElementById("dev_0320");
         if (!tr || !tr.classList.contains("cw-target")) return false;
-        const head = document.querySelector(".cw-head").getBoundingClientRect();
-        const wrap = document.getElementById("wallWrap").getBoundingClientRect();
+        const head = document.querySelector(".cw-head-wrap").getBoundingClientRect();
+        const sc = document.querySelector(".cw-scroll").getBoundingClientRect();
         const r = tr.getBoundingClientRect();
-        return r.top >= head.bottom - 1 && r.bottom <= wrap.bottom + 80;
+        return r.top >= head.bottom - 1 && r.bottom <= sc.bottom + 80;
       }, null, { timeout: 3500 });
       const elapsed = Date.now() - t0;
       assert.ok(elapsed >= 250 && elapsed < 3000, `${ename}: smooth scroll duration out of range (${elapsed}ms)`);
