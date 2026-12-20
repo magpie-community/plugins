@@ -57,8 +57,15 @@ export function turnKeys(all, previousResponse) {
 }
 
 export function userText(text) {
+  if (typeof text !== "string") return "";
   const start = text.lastIndexOf(OPEN);
-  return start !== -1 && text.trimEnd().endsWith(CLOSE) ? text.slice(0, start).trimEnd() : text;
+  if (start === -1) return text;
+  const closeAt = text.indexOf(CLOSE, start + OPEN.length);
+  if (closeAt === -1) return text;
+  const before = text.slice(0, start).trimEnd();
+  const after = text.slice(closeAt + CLOSE.length).trimStart();
+  if (!after) return before;
+  return before ? before + "\n\n" + after : after;
 }
 
 export const injected = turn => userText(turn.text) !== turn.text;
@@ -67,20 +74,38 @@ export const hash = value => createHash("sha256").update(JSON.stringify(value)).
 export function conversationIdentity(ctx, config) {
   return hash([ctx.origin, ctx.protocol, ctx.caller?.agent, ctx.caller?.name, ctx.agent,
     ctx.session, ctx.kind, ctx.cwd, config.hindsight_api, config.bank,
-    config.recall_max_tokens, config.injection_max_bytes, config.recall_tags]);
+    config.recall_max_tokens, config.recall_budget, config.recall_types,
+    config.recall_tags_match, config.recall_prefer_observations,
+    config.injection_max_bytes, config.recall_tags]);
+}
+
+function estimateEntrySize(value) {
+  if (!value || typeof value !== "object") return 256;
+  let size = Buffer.byteLength(value.query ?? "") + Buffer.byteLength(value.text ?? "") + 256;
+  if (Array.isArray(value.tools)) size += value.tools.length * 128;
+  return size;
 }
 
 // Keep both access patterns bounded. An expiry check also covers idle sessions
 // where the hook host stays alive while its cache receives no traffic.
-export function createConversationStore({ maxBytes = 8 * 1024 * 1024 } = {}) {
+export function createConversationStore({ maxBytes = 8 * 1024 * 1024, clock = Date.now } = {}) {
   const conversations = new Map();
   let bytes = 0;
 
   function remove(cache, id) {
     const entry = cache.get(id);
     if (!entry) return;
-    bytes -= entry.size;
+    bytes = Math.max(0, bytes - entry.size);
     cache.delete(id);
+  }
+
+  function sweepExpired(now) {
+    for (const [convKey, conv] of conversations) {
+      for (const [id, entry] of conv) {
+        if (entry.expires <= now) remove(conv, id);
+      }
+      if (conv.size === 0 && conversations.size > 1) conversations.delete(convKey);
+    }
   }
 
   return (ctx, config) => {
@@ -89,29 +114,60 @@ export function createConversationStore({ maxBytes = 8 * 1024 * 1024 } = {}) {
     conversations.delete(key);
     conversations.set(key, cache);
 
-    function evict() {
-      while (cache.size > 200) remove(cache, cache.keys().next().value);
+    function evict(protectId) {
+      const now = clock();
+      if (bytes > maxBytes || conversations.size > 64 || cache.size > 200) sweepExpired(now);
+      while (cache.size > 200) {
+        const oldest = cache.keys().next().value;
+        if (oldest === protectId) break;
+        remove(cache, oldest);
+      }
       while (bytes > maxBytes || conversations.size > 64) {
-        const [oldKey, old] = conversations.entries().next().value;
-        for (const id of old.keys()) remove(old, id);
-        conversations.delete(oldKey);
+        let evicted = false;
+        for (const [oldKey, old] of conversations) {
+          if (oldKey === key) continue;
+          for (const id of old.keys()) remove(old, id);
+          conversations.delete(oldKey);
+          evicted = true;
+          break;
+        }
+        if (!evicted) {
+          // Only the current conversation remains: shed oldest entries inside it first.
+          let shed = false;
+          for (const id of cache.keys()) {
+            if (id === protectId) continue;
+            remove(cache, id);
+            shed = true;
+            break;
+          }
+          if (!shed) break;
+        }
       }
     }
     evict();
     return {
       get(id) {
         const entry = cache.get(id);
-        if (entry && entry.expires > Date.now()) return entry.value;
+        if (!entry) return undefined;
+        if (entry.expires > clock()) {
+          // Refresh LRU order on read.
+          cache.delete(id);
+          cache.set(id, entry);
+          return entry.value;
+        }
         remove(cache, id);
+        return undefined;
       },
       delete(id) { remove(cache, id); },
       set(id, value, ttl = 30 * 60 * 1000) {
-        if (conversations.get(key) !== cache) return;
+        if (conversations.get(key) !== cache) {
+          conversations.set(key, cache);
+        }
         remove(cache, id);
-        const size = Buffer.byteLength(value.query ?? "") + Buffer.byteLength(value.text ?? "") + 256;
-        cache.set(id, { value, size, expires: Date.now() + ttl });
+        const size = estimateEntrySize(value);
+        cache.set(id, { value, size, expires: clock() + ttl });
         bytes += size;
-        evict();
+        evict(id);
       }
     };
   };

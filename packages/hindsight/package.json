@@ -1,7 +1,7 @@
 {
   "name": "@magpie-community/gateway-hindsight",
-  "version": "0.1.1",
-  "description": "Automatic Hindsight memory recall and opt-in conversation capture for Magpie asynchronous gateway hooks.",
+  "version": "0.2.0",
+  "description": "Magpie gateway plugin for Hindsight long-term memory — automatic pre-turn recall, opt-in turn capture, and a visual workbench.",
   "type": "module",
   "license": "Apache-2.0",
   "author": "Sam-dancing-nu1",
@@ -47,7 +47,9 @@
       "gatewayTimeoutMs": 5000,
       "port": 3482
     },
-    "permissions": ["usage:day"],
+    "permissions": [
+      "usage:day"
+    ],
     "page": {
       "title": "Hindsight Memory",
       "file": "page/settings.html",

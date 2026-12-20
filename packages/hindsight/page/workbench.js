@@ -3,55 +3,66 @@
   const token = document.querySelector('meta[name="hindsight-token"]').content;
   const defaults = {
     hindsight_api: "http://127.0.0.1:8888", bank: "hermes", recall_max_tokens: 1024,
-    injection_max_bytes: 16384, gatewayTimeoutMs: 5000, capture: false, port: 3482,
+    recall_budget: "low", recall_tags_match: "any_strict", retain_observation_scopes: "",
+    injection_max_bytes: 16384, gatewayTimeoutMs: 5000, capture: false,
+    recall_prefer_observations: false, port: 3482,
     allowRemote: false, allowInsecureHttp: false
   };
   const numeric = ["recall_max_tokens", "injection_max_bytes", "gatewayTimeoutMs", "port"];
-  const checks = ["capture", "allowRemote", "allowInsecureHttp"];
+  const checks = ["capture", "recall_prefer_observations", "allowRemote", "allowInsecureHttp"];
+  const recallTypeBoxes = [
+    ["observation", "recall_type_observation"],
+    ["world", "recall_type_world"],
+    ["experience", "recall_type_experience"]
+  ];
   const owners = { auto: "自动", gateway: "网关处理", native: "交给原生", off: "关闭网关" };
   const optionsText = {
-    connected: "可达", unavailable: "服务不可用", timeout: "请求超时", unauthorized: "访问被拒绝", "rate-limited": "服务限流",
-    invalid: "响应无法识别", "invalid-options": "配置无效", "not-found": "接口不存在",
-    unverified: "待验证", "not-listed": "目录中未找到", accessible: "可访问", listed: "已列出"
+    connected: "已连接", unavailable: "服务不可用", timeout: "请求超时", unauthorized: "鉴权被拒", "rate-limited": "触发限流",
+    conflict: "操作冲突", invalid: "返回无法识别", "invalid-options": "配置无效", "not-found": "接口不存在",
+    unverified: "待验证", "not-listed": "未找到该记忆库", accessible: "可正常访问", listed: "已找到"
   };
   const explanations = {
-    "native-active": "检测到原生启用", "manual-native": "已手动交给原生", "policy-off": "策略已关闭",
-    "capture-off": "网关写入总开关关闭", "legacy-selected": "旧配置已选中", "legacy-excluded": "旧策略未选中",
-    "native-unknown": "原生状态待确认", "native-unsupported": "暂无原生检测适配",
-    "native-history-only": "有历史活动，当前接线待确认",
-    "native-installed-unverified": "已安装，启用待确认",
-    "native-profile-unknown": "当前配置档案待确认",
-    "gateway-enabled": "由网关处理", "gateway-fallback": "已检查原生配置，由网关处理", "native-conflict": "原生与网关均启用"
+    "native-active": "原生已启用，网关自动退让", "manual-native": "已手动指定由原生处理", "policy-off": "已手动关闭",
+    "capture-off": "网关写入总开关未开启", "legacy-selected": "沿用旧名单（网关处理）", "legacy-excluded": "旧名单未包含",
+    "native-unknown": "原生状态尚未确认", "native-unsupported": "暂未接入原生检测",
+    "native-history-only": "有原生日志，但未找到当前配置",
+    "native-installed-unverified": "已安装插件，启用状态待确认",
+    "native-profile-unknown": "存在多套配置，建议手动确认",
+    "gateway-enabled": "由网关接管", "gateway-fallback": "原生未启用，由网关接管", "native-conflict": "警告：原生与网关同时启用"
   };
   const evidence = {
-    disabled: "原生集成已关闭", wired: "检测到原生接入", scoped: "检测到原生接入，随项目变化",
-    "other-provider": "Hermes 使用其他记忆提供方", "hermes-provider": "Hermes Hindsight 提供方",
-    "no-supported-integration": "检查了已支持的配置位置",
-    "custom-hook": "检测到自定义召回 Hook",
-    "installed-profile": "配置档案内有 Hindsight 插件",
-    "multiple-profiles": "有多套原生配置",
-    "separate-profile": "有独立配置档案",
-    unsupported: "可手动设置召回来源",
-    observed: "仅有原生活动记录", unknown: "未核实当前接线"
+    disabled: "原生插件已关闭", wired: "已检测到原生插件", scoped: "已检测到原生插件（按项目生效）",
+    "other-provider": "Hermes 当前使用其他记忆后端", "hermes-provider": "Hermes 原生 Hindsight 后端",
+    "no-supported-integration": "已检查常见配置目录，未装原生插件",
+    "custom-hook": "已检测到自定义召回 Hook",
+    "installed-profile": "配置目录里有 Hindsight 插件",
+    "multiple-profiles": "存在多套本机配置",
+    "separate-profile": "使用独立配置目录",
+    unsupported: "暂不支持自动检测，可手动切换",
+    observed: "仅有历史原生日志", unknown: "暂未核实本机配置"
   };
   const codes = {
-    hit: "命中", empty: "空结果", reused: "复用本轮结果", timeout: "超时", unavailable: "服务不可用",
-    "rate-limited": "限流", "not-found": "接口不存在", budget: "等待预算不足", cooldown: "故障冷却中", busy: "达到并发限制",
-    cancelled: "取消", unauthorized: "鉴权失败", invalid: "响应或配置无效", continuation: "工具续接", skipped: "跳过",
-    submitted: "已提交", processing: "处理中", completed: "已入库", failed: "入库失败", duplicate: "已去重",
-    unconfirmed: "待确认是否提交", unidentified: "缺少稳定轮次身份", pending: "排队中", unknown: "最终状态未知",
-    "bank-unverified": "目标记忆库未验证",
+    hit: "命中", empty: "无相关记忆", reused: "复用本轮缓存", timeout: "超时", unavailable: "服务不可用",
+    "rate-limited": "触发限流", conflict: "操作冲突", "not-found": "接口不存在", budget: "等待时间不足", cooldown: "故障冷却中", busy: "达到并发上限",
+    cancelled: "请求已取消", unauthorized: "鉴权失败", invalid: "配置或响应无效", continuation: "工具续接跳过", skipped: "跳过",
+    submitted: "已提交", processing: "整理中", completed: "已入库", failed: "入库失败", duplicate: "已去重",
+    unconfirmed: "待确认提交结果", unidentified: "缺少轮次标识", pending: "排队中", unknown: "状态未知",
+    "bank-unverified": "目标记忆库不存在",
     ...explanations
   };
   const phases = { recall: "召回", capture: "写入", policy: "策略" };
-  const failures = new Set(["timeout", "unavailable", "rate-limited", "unauthorized", "not-found", "invalid", "budget", "bank-unverified"]);
+  const failures = new Set(["timeout", "unavailable", "rate-limited", "unauthorized", "not-found", "conflict", "invalid", "budget", "bank-unverified"]);
   const queryOutcomes = new Set(["hit", "empty", ...failures].filter(code => code !== "budget"));
   const hardRecallFailures = [...failures].filter(code => code !== "budget");
   const skippedRecallCodes = ["cooldown", "busy", "cancelled", "budget"];
   const date = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  const shortHour = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  const shortDay = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit" });
   const number = new Intl.NumberFormat("zh-CN");
   const fmt = n => Number.isFinite(n) ? number.format(n) : "—";
+  const fmtBytes = b => !Number.isFinite(b) || b <= 0 ? "0 B" : b < 1024 ? b + " B" : (b / 1024).toFixed(b < 10240 ? 1 : 0) + " KB";
   const time = n => n ? date.format(n) : "—";
+  let eventActionFilter = "all";
   const waiting = new Map();
   let counter = 1000;
   let host, saved, dirty = false, busy = false, visible = true, stale = false;
@@ -140,6 +151,7 @@
     if (id === "memories") {
       syncMemoryBanks();
       void loadMemoryStats();
+      void loadMemoryProfile();
       void loadMemoryTags();
       if (!memLoaded) void loadMemories(0);
     }
@@ -150,7 +162,7 @@
     $("discard").disabled = !saved || !dirty || busy;
     $("check-draft").disabled = !saved || busy;
     $("agent_mode").disabled = !saved || busy;
-    for (const id of [...Object.keys(defaults), "recall_tags"]) $(id).disabled = !saved || busy;
+    for (const id of [...Object.keys(defaults), "recall_tags", ...recallTypeBoxes.map(([, boxId]) => boxId)]) $(id).disabled = !saved || busy;
     for (const menu of [
       ...$("panel-agents").querySelectorAll("select"),
       ...$("agent-rows").querySelectorAll("select"),
@@ -177,6 +189,9 @@
     const tags = Array.isArray(data.recall_tags)
       ? [...new Set(data.recall_tags.map(v => String(v).trim()).filter(Boolean))]
       : [];
+    const types = Array.isArray(data.recall_types)
+      ? [...new Set(data.recall_types.map(v => String(v).trim()).filter(Boolean))].sort()
+      : [];
     const out = {};
     for (const key of Object.keys(defaults)) {
       out[key] = checks.includes(key) ? data[key] === true
@@ -185,6 +200,7 @@
     out.agent_mode = mode;
     out.agent_policies = policies;
     out.recall_tags = tags;
+    out.recall_types = types;
     return JSON.stringify(out);
   }
 
@@ -194,6 +210,8 @@
       else $(id).value = options[id] ?? fallback;
       $(id).removeAttribute("aria-invalid");
     }
+    const selectedTypes = new Set(Array.isArray(options.recall_types) ? options.recall_types : []);
+    for (const [type, boxId] of recallTypeBoxes) $(boxId).checked = selectedTypes.has(type);
     $("recall_tags").value = Array.isArray(options.recall_tags) ? options.recall_tags.join(", ") : "";
     $("agent_mode").value = options.agent_mode ?? (Object.hasOwn(options, "agents") ? "legacy" : "auto");
     draftRules = Object.create(null);
@@ -219,18 +237,19 @@
     next.agent_mode = $("agent_mode").value;
     next.agent_policies = structuredClone(draftRules);
     next.recall_tags = $("recall_tags").value.split(/[,，]/).map(value => value.trim()).filter(Boolean);
+    next.recall_types = recallTypeBoxes.filter(([, boxId]) => $(boxId).checked).map(([type]) => type);
     return next;
   }
 
   function renderMode() {
     const help = {
-      legacy: "沿用旧选择。要调整单个 Agent 的召回、写入或记忆库，请切换到手动或自动。旧名单为空时沿用旧版排除规则。",
-      auto: "检测到原生启用时交给原生，确认原生关闭时交给网关。证据不足的 Agent 标为待确认，可手动选择。",
-      manual: "按下表逐项设置。新发现的 Agent 默认关闭网关处理，也可把单个动作设为自动。"
+      legacy: "兼容旧版名单。想单独控制每个 Agent 的召回、写入或记忆库，建议切到「自动识别」或「手动选择」。",
+      auto: "自动防重复：装了原生插件的交给原生，没装的交给网关，无法确定的标为「待确认」等你决定。",
+      manual: "完全手动控制。新出现的 Agent 默认不走网关，需要哪个就自己开哪个。"
     };
-    show("mode-help", help[$("agent_mode").value] || "等待从 Magpie 读取策略。");
+    show("mode-help", help[$("agent_mode").value] || "正在读取策略…");
     const timeout = Math.max(0, Math.min(8000, ($("gatewayTimeoutMs").valueAsNumber || 0) - 200));
-    show("timeout-help", timeout ? "单次召回最多等待 " + timeout + " 毫秒，已预留宿主处理时间。" : "当前等待上限不足，网关跳过召回。");
+    show("timeout-help", timeout ? "单次召回最多等 " + timeout + " 毫秒（已预留 200 毫秒给 Magpie）。" : "等待上限太短，网关会自动跳过召回。");
   }
 
   function changed() {
@@ -276,35 +295,48 @@
     return previewRows ?? snapshot.agents ?? [];
   }
 
+  function sumField(rows, field, action, codeSet) {
+    return rows.reduce((n, row) => n + (row.action === action && (!codeSet || codeSet.has(row.code)) ? (Number(row[field]) || 0) : 0), 0);
+  }
+
   function renderOverview() {
     const connection = snapshot.connection;
     if (connection?.api) {
       show("api-state", optionsText[connection.api] || connection.api, connection.api === "connected" ? "good" : "error");
-      show("api-detail", "数据库 " + (optionsText[connection.database] || "待校验") + " · " + fmt(connection.ms) + " ms");
+      show("api-detail", "数据库 " + (optionsText[connection.database] || "待校验") + " · 探活 " + fmt(connection.ms) + " ms");
       show("bank-state", connection.bank ?? $("bank").value, connection.bankStatus === "accessible" ? "good" : "warn");
+      const memories = connection.stats?.memories;
       const documents = connection.stats?.documents;
-      show("bank-detail", (optionsText[connection.bankStatus] || "校验结果未知") +
-        (Number.isFinite(documents) ? " · " + fmt(documents) + " 篇全库文档" : "") + " · " + time(connection.checkedAt));
+      const countPart = Number.isFinite(memories)
+        ? " · " + fmt(memories) + " 条记忆" + (Number.isFinite(documents) ? " / " + fmt(documents) + " 文档" : "")
+        : Number.isFinite(documents) ? " · " + fmt(documents) + " 篇文档" : "";
+      show("bank-detail", (optionsText[connection.bankStatus] || "状态未知") + countPart);
     } else {
       show("api-state", "等待检查");
-      show("api-detail", "检查 API 与数据库");
+      show("api-detail", "点右上角「检查连接」验证服务");
       show("bank-state", saved?.bank ?? defaults.bank);
-      show("bank-detail", "等待检查记忆库权限");
+      show("bank-detail", "等待检查记忆库状态");
     }
     const last = snapshot.activity?.runtime;
     if (last?.revision && snapshot.revision === last.revision) {
-      show("hook-state", "已在请求中生效", "good");
-      show("hook-detail", "最近一次 " + time(last.last));
+      show("hook-state", "已生效", "good");
+      show("hook-detail", "最近请求 " + time(last.last));
     } else {
-      show("hook-state", snapshot.invalid ? "配置无效" : last ? "新配置待验证" : "尚未观测到请求", "warn");
-      show("hook-detail", last ? "上次请求 " + time(last.last) + " · 下次请求确认" : "通过所选 Agent 发起请求后更新");
+      show("hook-state", snapshot.invalid ? "配置有误" : last ? "等待下次请求确认" : "尚未收到请求", "warn");
+      show("hook-detail", last ? "上次请求 " + time(last.last) + " · 新配置待触发" : "用任意接了 Magpie 的工具发一条消息后更新");
     }
     const rows = snapshot.activity?.rows ?? [];
     const hits = sum(rows, "recall", new Set(["hit"]));
     const attempted = sum(rows, "recall", queryOutcomes);
-    show("recall-state", attempted ? fmt(hits) + " / " + fmt(attempted) : rows.length ? "未发起召回" : "—");
-    show("recall-detail", attempted ? fmt(sum(rows, "recall", new Set(["reused"]))) + " 次复用 · 不计入查询量"
-      : rows.length ? fmt(sum(rows, "request", new Set(["seen"]))) + " 个网关请求" : "等待网关活动");
+    const totalMs = sumField(rows, "ms", "recall", queryOutcomes);
+    const avgMs = attempted ? Math.round(totalMs / attempted) : 0;
+    const injectedBytes = sumField(rows, "bytes", "injection", new Set(["applied"]));
+    const reused = sum(rows, "recall", new Set(["reused"]));
+    const hitRate = attempted ? Math.round((hits / attempted) * 100) : 0;
+    show("recall-state", attempted ? `${fmt(hits)} / ${fmt(attempted)}（${hitRate}%）` : rows.length ? "暂无网关召回" : "—");
+    show("recall-detail", attempted
+      ? `均耗时 ${fmt(avgMs)} ms · 注入 ${fmtBytes(injectedBytes)}` + (reused ? ` · 复用 ${fmt(reused)} 次` : "")
+      : rows.length ? `收到 ${fmt(sum(rows, "request", new Set(["seen"])))} 个请求（当前均由原生处理或跳过）` : "等待网关请求");
     $("hit-meter").hidden = !attempted;
     $("hit-meter").value = attempted ? hits / attempted : 0;
   }
@@ -405,8 +437,8 @@
     tbody.replaceChildren();
     unsupBody.replaceChildren();
     show("agent-count", fmt(agents.length));
-    const when = snapshot.discoveredAt ? "最近识别 " + time(snapshot.discoveredAt) : "等待识别结果";
-    show("discovery", when + " · 来源含本机配置、Magpie 用量与网关实际请求");
+    const when = snapshot.discoveredAt ? "最近扫描 " + time(snapshot.discoveredAt) : "正在扫描…";
+    show("discovery", when + " · 自动汇总本机已装工具、Magpie 接入记录与网关流量");
     for (const button of document.querySelectorAll("[data-filter]")) {
       const key = button.dataset.filter;
       button.setAttribute("aria-pressed", String(key === filter));
@@ -421,10 +453,12 @@
       const tr = node("tr");
       tr.dataset.conflict = String(hasPolicy(agent, "conflict"));
       const identity = node("td");
-      identity.append(node("span", agent.name, "agent-name"));
+      const titleSpan = node("span", agent.name, "agent-name");
+      if (agent.mcp) titleSpan.append(node("span", "已装 MCP", "mcp-pill"));
+      identity.append(titleSpan);
       const agentRows = rows.filter(row => row.agent === agent.id);
       identity.append(node("small", (agent.name === agent.id ? "" : agent.id + " · ") +
-        (agentRows.length || agent.fromUsage ? "有网关请求" : agent.connected ? "Magpie 已配置" : agent.installed ? "检测到本机配置" : "等待网关请求")));
+        (agentRows.length || agent.fromUsage ? "有网关请求" : agent.connected ? "已在 Magpie 接入" : agent.installed ? "本机已安装" : "等待网关请求")));
       if ($("agent_mode").value !== "legacy" && saved && agent.id !== "unknown" && Object.hasOwn(draftRules, agent.id)) {
         const isCustom = !agent.installed && !agent.connected && !agent.fromUsage && !agent.activity && !agentRows.length;
         const actionBtn = node("button", isCustom ? "移除" : "重置", "secondary compact row-action");
@@ -444,13 +478,14 @@
       const queries = sum(agentRows, "recall", queryOutcomes);
       const requests = sum(agentRows, "request", new Set(["seen"]));
       const hits = sum(agentRows, "recall", new Set(["hit"]));
-      const runtime = node("td", queries ? fmt(hits) + " 命中 / " + fmt(queries) + " 次召回"
-        : requests ? "未发起网关召回" : "未观察到");
+      const avgMs = queries ? Math.round(sumField(agentRows, "ms", "recall", queryOutcomes) / queries) : 0;
+      const runtime = node("td", queries ? `${fmt(hits)} 命中 / ${fmt(queries)} 查询`
+        : requests ? "未触发网关召回" : "暂无请求");
       if (agentRows.length) {
         const injected = sum(agentRows, "injection", new Set(["applied"]));
         const retained = sum(agentRows, "capture", new Set(["completed"]));
-        if (queries || injected || retained) runtime.append(node("small", "注入 " + fmt(injected) + " · 已入库 " + fmt(retained)));
-        else if (agent.policy?.recall.owner === "native") runtime.append(node("small", "当前交给原生召回"));
+        if (queries || injected || retained) runtime.append(node("small", (avgMs ? `均 ${fmt(avgMs)} ms · ` : "") + "注入 " + fmt(injected) + " · 入库 " + fmt(retained)));
+        else if (agent.policy?.recall.owner === "native") runtime.append(node("small", fmt(requests) + " 个请求（已交给原生）"));
         else if (requests) runtime.append(node("small", fmt(requests) + " 个网关请求"));
         runtime.append(node("small", "最近 " + time(Math.max(...agentRows.map(row => row.last || 0)))));
       }
@@ -479,6 +514,127 @@
     agentFilter.replaceChildren(new Option("全部 Agent", ""));
     for (const agent of agents) agentFilter.add(new Option(agent.name, agent.id));
     agentFilter.value = agents.some(agent => agent.id === savedFilter) ? savedFilter : "";
+
+    const simAgent = $("sim-agent");
+    if (simAgent) {
+      const prevSim = simAgent.value;
+      simAgent.replaceChildren();
+      const simList = agents.filter(agent => agent.id !== "unknown");
+      if (!simList.length) simAgent.add(new Option("Claude Code (claude)", "claude"));
+      for (const agent of simList) simAgent.add(new Option(agent.name + (agent.name === agent.id ? "" : " (" + agent.id + ")"), agent.id));
+      simAgent.value = simList.some(agent => agent.id === prevSim) ? prevSim : (simList[0]?.id || "claude");
+    }
+  }
+
+  function svgEl(tag, attrs = {}, text) {
+    const el = document.createElementNS ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+
+  function renderTrendChart(series, hours) {
+    const box = $("activity-chart");
+    if (!box) return;
+    box.replaceChildren();
+    if (!series.length) {
+      box.append(node("p", "此时段暂无趋势数据。", "callout"));
+      return;
+    }
+    const bucketMs = hours <= 24 ? 3600000 : hours <= 168 ? 6 * 3600000 : 24 * 3600000;
+    const map = new Map();
+    for (const row of series) {
+      const slot = Math.floor(row.hour / bucketMs) * bucketMs;
+      const entry = map.get(slot) ?? { slot, req: 0, hit: 0, miss: 0 };
+      if (row.action === "request" && row.code === "seen") entry.req += row.n;
+      else if (row.action === "recall" && row.code === "hit") entry.hit += row.n;
+      else if (row.action === "recall" && (row.code === "empty" || failures.has(row.code))) entry.miss += row.n;
+      map.set(slot, entry);
+    }
+    const points = [...map.values()].sort((a, b) => a.slot - b.slot).slice(-24);
+    const maxVal = Math.max(1, ...points.map(p => Math.max(p.req, p.hit + p.miss)));
+    const width = 520, height = 148, padL = 28, padR = 8, padT = 10, padB = 24;
+    const plotW = width - padL - padR, plotH = height - padT - padB;
+    const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, class: "trend-svg", role: "img", "aria-label": "请求与召回时间趋势图" });
+    for (const frac of [0, 0.5, 1]) {
+      const y = Math.round(padT + plotH * (1 - frac));
+      svg.append(svgEl("line", { x1: padL, y1: y, x2: width - padR, y2: y, class: "trend-grid" }));
+      svg.append(svgEl("text", { x: padL - 4, y: y + 3, "text-anchor": "end", class: "trend-label" }, fmt(Math.round(maxVal * frac))));
+    }
+    const step = plotW / Math.max(1, points.length);
+    const barW = Math.max(4, Math.min(18, step * 0.62));
+    const labelEvery = Math.max(1, Math.ceil(points.length / 6));
+    points.forEach((p, idx) => {
+      const cx = padL + idx * step + step / 2;
+      const x = cx - barW / 2;
+      const reqH = Math.round((p.req / maxVal) * plotH);
+      const hitH = Math.round((p.hit / maxVal) * plotH);
+      const missH = Math.round((p.miss / maxVal) * plotH);
+      const label = hours <= 24 ? shortHour.format(p.slot) : shortDay.format(p.slot);
+      const tip = `${time(p.slot)} · 请求 ${fmt(p.req)} · 命中 ${fmt(p.hit)} · 空/失败 ${fmt(p.miss)}`;
+      if (reqH > 0) {
+        const r = svgEl("rect", { x: x.toFixed(1), y: (padT + plotH - reqH).toFixed(1), width: barW.toFixed(1), height: reqH, rx: 2, class: "trend-bar-req" });
+        r.append(svgEl("title", {}, tip));
+        svg.append(r);
+      }
+      if (hitH > 0) {
+        const r = svgEl("rect", { x: x.toFixed(1), y: (padT + plotH - hitH).toFixed(1), width: barW.toFixed(1), height: hitH, rx: 2, class: "trend-bar-hit" });
+        r.append(svgEl("title", {}, tip));
+        svg.append(r);
+      }
+      if (missH > 0) {
+        const r = svgEl("rect", { x: x.toFixed(1), y: (padT + plotH - hitH - missH).toFixed(1), width: barW.toFixed(1), height: missH, rx: 2, class: "trend-bar-miss" });
+        r.append(svgEl("title", {}, tip));
+        svg.append(r);
+      }
+      if (idx % labelEvery === 0 || idx === points.length - 1) {
+        svg.append(svgEl("text", { x: cx.toFixed(1), y: height - 6, "text-anchor": "middle", class: "trend-label" }, label));
+      }
+    });
+    box.append(svg);
+  }
+
+  function renderAgentBreakdown(rows) {
+    const box = $("agent-breakdown");
+    if (!box) return;
+    box.replaceChildren();
+    const byAgent = new Map();
+    for (const row of rows) {
+      const entry = byAgent.get(row.agent) ?? { id: row.agent, req: 0, hit: 0, attempted: 0, ms: 0, bytes: 0, completed: 0 };
+      if (row.action === "request" && row.code === "seen") entry.req += row.n;
+      if (row.action === "recall" && queryOutcomes.has(row.code)) {
+        entry.attempted += row.n;
+        entry.ms += Number(row.ms) || 0;
+        if (row.code === "hit") entry.hit += row.n;
+      }
+      if (row.action === "injection" && row.code === "applied") entry.bytes += Number(row.bytes) || 0;
+      if (row.action === "capture" && row.code === "completed") entry.completed += row.n;
+      byAgent.set(row.agent, entry);
+    }
+    const list = [...byAgent.values()].sort((a, b) => (b.attempted - a.attempted) || (b.req - a.req)).slice(0, 8);
+    if (!list.length) {
+      box.append(node("p", "此时段暂无各 Agent 网关记录。", "callout"));
+      return;
+    }
+    const maxReq = Math.max(1, ...list.map(x => x.req || x.attempted));
+    const nameMap = new Map(currentRows().map(a => [a.id, a.name]));
+    for (const item of list) {
+      const rowEl = node("div", undefined, "breakdown-row");
+      const top = node("div", undefined, "breakdown-top");
+      top.append(node("strong", nameMap.get(item.id) || item.id));
+      const avg = item.attempted ? Math.round(item.ms / item.attempted) : 0;
+      const rate = item.attempted ? Math.round((item.hit / item.attempted) * 100) + "% 命中" : "未走网关召回";
+      top.append(node("small", `${fmt(item.req)} 请求 · ${rate}`));
+      const meter = node("meter");
+      meter.setAttribute("min", "0");
+      meter.setAttribute("max", String(item.attempted ? item.attempted : maxReq));
+      meter.setAttribute("value", String(item.attempted ? item.hit : item.req));
+      const detail = item.attempted
+        ? `命中 ${fmt(item.hit)}/${fmt(item.attempted)} · 均耗时 ${fmt(avg)} ms · 注入 ${fmtBytes(item.bytes)}` + (item.completed ? ` · 入库 ${fmt(item.completed)}` : "")
+        : `收到 ${fmt(item.req)} 次请求（由原生接管或当前策略跳过）`;
+      rowEl.append(top, meter, node("small", detail));
+      box.append(rowEl);
+    }
   }
 
   function renderActivity() {
@@ -492,62 +648,71 @@
     bankFilter.value = known.has(selectedBank) ? selectedBank : "";
     const matches = row => (!filter || row.agent === filter) && (!bankFilter.value || row.bank === bankFilter.value);
     const rows = (stats.rows ?? []).filter(matches);
+    const series = (stats.series ?? []).filter(matches);
     const nativeHandled = sum(rows, "policy", new Set(["native-active", "manual-native"]));
     const skippedPolicy = sum(rows, "policy", new Set(["policy-off", "legacy-excluded", "native-unsupported", "native-unknown",
       "native-profile-unknown", "native-installed-unverified", "native-history-only", "bank-unverified"]));
     const requests = sum(rows, "request", new Set(["seen"]));
     const attempted = sum(rows, "recall", queryOutcomes);
+    const recallMs = sumField(rows, "ms", "recall", queryOutcomes);
+    const avgLatency = attempted ? Math.round(recallMs / attempted) : null;
+    const totalInjectedBytes = sumField(rows, "bytes", "injection", new Set(["applied"]));
     const metricRows = [
-      ["网关请求", "request", ["seen"]],
-      ["交给原生", "policy", ["native-active", "manual-native"]],
-      ["跳过/待确认", "policy", ["policy-off", "legacy-excluded", "native-unsupported", "native-unknown",
-        "native-profile-unknown", "native-installed-unverified", "native-history-only", "bank-unverified"]],
-      ["召回命中", "recall", ["hit"]], ["召回空结果", "recall", ["empty"]],
-      ["召回失败", "recall", hardRecallFailures],
-      ["召回跳过/冷却", "recall", skippedRecallCodes],
-      ["记忆已注入", "injection", ["applied"]],
-      ["同轮复用", "recall", ["reused"]], ["写入已提交", "capture", ["submitted"]],
-      ["写入已入库", "capture", ["completed"]], ["写入失败", "capture", ["failed", ...failures]],
-      ["写入状态待确认", "capture", ["unconfirmed", "unknown"]]
+      ["网关总请求", rows.length ? fmt(requests) : "—"],
+      ["交给原生", rows.length ? fmt(nativeHandled) : "—"],
+      ["跳过 / 待确认", rows.length ? fmt(skippedPolicy) : "—"],
+      ["召回命中", rows.length ? fmt(sum(rows, "recall", new Set(["hit"]))) : "—"],
+      ["召回无结果", rows.length ? fmt(sum(rows, "recall", new Set(["empty"]))) : "—"],
+      ["召回失败", rows.length ? fmt(sum(rows, "recall", new Set(hardRecallFailures))) : "—"],
+      ["平均召回耗时", avgLatency !== null ? fmt(avgLatency) + " ms" : "—"],
+      ["累计注入体积", rows.length ? fmtBytes(totalInjectedBytes) : "—"],
+      ["记忆注入次数", rows.length ? fmt(sum(rows, "injection", new Set(["applied"]))) : "—"],
+      ["同轮缓存复用", rows.length ? fmt(sum(rows, "recall", new Set(["reused"]))) : "—"],
+      ["写入已提交", rows.length ? fmt(sum(rows, "capture", new Set(["submitted"]))) : "—"],
+      ["写入已入库", rows.length ? fmt(sum(rows, "capture", new Set(["completed"]))) : "—"],
+      ["写入失败 / 冷却", rows.length ? fmt(sum(rows, "capture", new Set(["failed", ...failures])) + sum(rows, "recall", new Set(skippedRecallCodes))) : "—"],
+      ["写入待确认", rows.length ? fmt(sum(rows, "capture", new Set(["unconfirmed", "unknown"]))) : "—"]
     ];
     const target = $("activity-totals");
     target.replaceChildren();
-    for (const [label, action, selectedCodes] of metricRows) {
+    for (const [label, value] of metricRows) {
       const article = node("article");
-      article.append(node("h3", label), node("p", rows.length ? fmt(sum(rows, action, new Set(selectedCodes))) : "—"));
+      article.append(node("h3", label), node("p", value));
       target.append(article);
     }
+    renderTrendChart(series, Number($("period").value) || 24);
+    renderAgentBreakdown(rows);
     const callout = $("stats-callout");
     const nativeAll = (snapshot.agents ?? []).filter(agent => agent.activity && (!filter || agent.id === filter));
     if (filter && !rows.length && nativeAll.length) {
-      callout.textContent = "该 Agent 在此时段无网关记录，请查看下方原生活动。";
+      callout.textContent = "该 Agent 在此时段没有网关记录，请查看下方「原生 Hindsight 活动样本」。";
       callout.hidden = false;
     } else if (requests && !attempted) {
-      const parts = ["本时段 " + fmt(requests) + " 个网关请求未发起网关召回"];
-      if (nativeHandled) parts.push(fmt(nativeHandled) + " 次交给原生");
-      if (skippedPolicy) parts.push(fmt(skippedPolicy) + " 次跳过或待确认");
-      if (!saved?.capture) parts.push("网关写入总开关已关闭");
-      callout.textContent = parts.join(" · ") + "。";
+      const parts = ["此时段收到 " + fmt(requests) + " 个网关请求，但都没有触发网关召回"];
+      if (nativeHandled) parts.push(fmt(nativeHandled) + " 次已交给原生插件");
+      if (skippedPolicy) parts.push(fmt(skippedPolicy) + " 次被策略跳过或待确认");
+      if (!saved?.capture) parts.push("网关写入总开关当前关闭");
+      callout.textContent = parts.join(" · ") + "。如需测试网关效果，可切回 Agents 页展开「网关全链路实测」。";
       callout.hidden = false;
     } else {
       callout.hidden = true;
     }
     const updatedLabel = stats.updatedAt ? " · 更新于 " + time(stats.updatedAt) : "";
     show("stats-source", (stats.source === "local"
-      ? "保存在本机的运行计数 · 统计按小时汇总 · 事件表仅记录状态变化与真实召回/写入"
-      : "当前进程的活动样本 · 重启后重新累计") + updatedLabel);
-    const entries = (stats.recent ?? []).filter(matches);
+      ? "本地 SQLite 持久统计（按小时汇总，保留约 31 天，不含对话正文）"
+      : "内存临时样本（重启后重置，不含对话正文）") + updatedLabel);
+    const entries = (stats.recent ?? []).filter(event => matches(event) && (eventActionFilter === "all" || event.action === eventActionFilter));
     const shownEntries = entries.slice(0, 60);
-    show("event-summary", entries.length ? "显示最近 " + fmt(shownEntries.length) + " 条（共 " + fmt(entries.length) + " 条样本）" : "当前范围暂无事件样本");
+    show("event-summary", entries.length ? "显示最近 " + fmt(shownEntries.length) + " 条（匹配共 " + fmt(entries.length) + " 条）" : "当前筛选范围暂无事件");
     const tbody = $("event-rows");
     tbody.replaceChildren();
-    if (!shownEntries.length) messageRow(tbody, "该范围暂无事件。", 5);
+    if (!shownEntries.length) messageRow(tbody, "该范围暂无事件。", 6);
     for (const event of shownEntries) {
       const tr = node("tr");
-      const sizePart = (event.action === "injection" || event.action === "capture") && event.bytes > 0
-        ? " · " + fmt(event.bytes) + " B" : "";
+      const sizePart = (event.action === "injection" || event.action === "capture" || event.action === "recall") && event.bytes > 0
+        ? " · " + fmtBytes(event.bytes) : "";
       const result = (codes[event.code] || event.code) + (event.ms ? " · " + fmt(event.ms) + " ms" : "") + sizePart;
-      for (const value of [time(event.ts), event.agent, phases[event.action] ?? event.action, result, event.bank || "—"]) tr.append(node("td", value));
+      for (const value of [time(event.ts), event.agent, phases[event.action] ?? event.action, result, event.protocol || "—", event.bank || "—"]) tr.append(node("td", value));
       tbody.append(tr);
     }
     const native = $("native-activity");
@@ -745,12 +910,20 @@
   for (const button of document.querySelectorAll("[data-panel]")) {
     button.addEventListener("click", () => panels(button.dataset.panel));
   }
-  for (const id of [...Object.keys(defaults), "recall_tags"]) {
-    $(id).addEventListener("input", () => {
+  for (const id of [...Object.keys(defaults), "recall_tags", ...recallTypeBoxes.map(([, boxId]) => boxId)]) {
+    const evt = $(id).tagName === "SELECT" ? "change" : "input";
+    $(id).addEventListener(evt, () => {
       if (!saved || busy) return;
       $(id).removeAttribute("aria-invalid");
       changed();
     });
+    if (evt === "input") {
+      $(id).addEventListener("change", () => {
+        if (!saved || busy) return;
+        $(id).removeAttribute("aria-invalid");
+        changed();
+      });
+    }
   }
   $("agent_mode").addEventListener("change", () => {
     if (!saved || busy) return;
@@ -781,15 +954,83 @@
   $("refresh-activity").addEventListener("click", () => void refreshStats(true));
   $("stats-agent").addEventListener("change", renderActivity);
   $("stats-bank").addEventListener("change", renderActivity);
+  for (const btn of document.querySelectorAll("[data-event-action]")) {
+    btn.addEventListener("click", () => {
+      eventActionFilter = btn.dataset.eventAction || "all";
+      for (const b of document.querySelectorAll("[data-event-action]")) {
+        b.setAttribute("aria-pressed", String(b.dataset.eventAction === eventActionFilter));
+      }
+      renderActivity();
+    });
+  }
+  $("sim-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const query = $("sim-query").value.trim();
+    const agent = $("sim-agent").value || "claude";
+    const forceGateway = $("sim-force").checked;
+    const box = $("sim-result");
+    const meta = $("sim-meta");
+    if (!query) {
+      box.hidden = false;
+      meta.replaceChildren(node("span", "请输入一句测试问题。", "state-pill"));
+      show("sim-block", "");
+      return;
+    }
+    $("sim-run").disabled = true;
+    box.hidden = false;
+    meta.replaceChildren(node("span", "正在走网关链路测试召回…"));
+    show("sim-block", "请稍候…");
+    try {
+      const payload = { agent, query, forceGateway };
+      if (dirty && saved) payload.options = { ...saved, ...values() };
+      const res = await api("simulate", payload);
+      meta.replaceChildren();
+      if (res.error) {
+        meta.append(node("span", "失败：" + (optionsText[res.error] || codes[res.error] || res.error), "state-pill"));
+        if (res.bank) meta.append(node("span", "目标库：" + res.bank));
+        if (res.ms) meta.append(node("span", fmt(res.ms) + " ms"));
+        show("sim-block", "本次模拟未能返回记忆。请检查 Hindsight 服务状态、超时上限或目标记忆库是否存在。");
+        return;
+      }
+      const ownerLabel = { gateway: "网关负责", native: "交给原生", off: "已关闭", pending: "待确认" }[res.policy?.recall?.owner] || "未知";
+      meta.append(node("span", "策略：" + ownerLabel, "fact-pill"));
+      if (res.policy?.recall?.reason) meta.append(node("span", explanations[res.policy.recall.reason] || res.policy.recall.reason));
+      meta.append(node("span", "记忆库：" + res.bank));
+      if (!res.executed) {
+        show("sim-block", "当前策略下，该 Agent 的请求不会走网关召回。勾选「强制预览网关召回」可忽略当前策略直接预览召回效果。");
+        return;
+      }
+      if (res.forced) meta.append(node("span", "已强制预览", "state-pill"));
+      meta.append(node("span", "耗时 " + fmt(res.ms) + " ms"));
+      meta.append(node("span", "命中 " + fmt(res.count) + " 条"));
+      meta.append(node("span", "注入 " + fmtBytes(res.bytes)));
+      show("sim-block", res.block || "（查询成功，但没有匹配到相关记忆，实际请求不会被修改。）");
+    } catch {
+      meta.replaceChildren(node("span", "模拟请求失败，请检查工作台服务是否在线。", "state-pill"));
+      show("sim-block", "");
+    } finally {
+      $("sim-run").disabled = false;
+    }
+  });
   $("manage-banks").addEventListener("click", () => panels("memories"));
   $("mem-goto-conn").addEventListener("click", () => panels("connection"));
-  const factLabels = { observation: "观察总结", world: "世界知识", experience: "经验事实", document: "源文档" };
+  const factLabels = {
+    observation: "观察总结", world: "世界知识", experience: "经验事实",
+    document: "源文档", "mental-model": "心智模型", directive: "行为指令",
+    page: "知识页面", operation: "后台任务", reflect: "反思问答"
+  };
+  const opStatusLabels = { pending: "排队中", processing: "执行中", completed: "已完成", failed: "失败", cancelled: "已取消" };
   const queryPlaceholders = {
     list: "输入关键词搜索记忆…",
-    recall: "输入问题测试语义召回（如：用户偏好什么语言）…",
-    documents: "输入关键词搜索源文档…"
+    recall: "输入问题测试语义召回（如：我平时偏好什么语言）…",
+    reflect: "输入问题让 Hindsight 综合反思（会调用后端模型，需数秒）…",
+    documents: "输入关键词搜索源文档…",
+    "mental-models": "查看当前库的心智模型（无需关键词）",
+    directives: "查看当前库的行为指令（无需关键词）",
+    pages: "输入关键词过滤知识页面…",
+    operations: "查看最近后台任务（无需关键词）"
   };
-  let memLoaded = false, memOffset = 0, memTotal = 0, memSeq = 0, memStatsSeq = 0, memTagSeq = 0;
+  let memLoaded = false, memOffset = 0, memTotal = 0, memSeq = 0, memStatsSeq = 0, memTagSeq = 0, memProfSeq = 0;
   let memDocFilter = "";
   let memDialogCopyText = "";
   let memDialogDocId = "";
@@ -797,7 +1038,11 @@
   function updateQueryPlaceholder() {
     const mode = $("mem-mode").value;
     $("mem-query").placeholder = queryPlaceholders[mode] || queryPlaceholders.list;
-    $("mem-type").hidden = mode !== "list";
+    $("mem-type").hidden = mode !== "list" && mode !== "recall";
+    $("mem-budget").hidden = mode !== "recall" && mode !== "reflect";
+    $("mem-prefer-obs-wrap").hidden = mode !== "recall";
+    $("mem-tag").hidden = !["list", "recall", "reflect", "documents"].includes(mode);
+    $("mem-query").hidden = ["mental-models", "directives", "operations"].includes(mode);
   }
   function activeTagFilters() {
     const raw = $("mem-tag").value.trim();
@@ -856,6 +1101,33 @@
       }));
     } catch { /* Autocomplete list is optional; manual tag input still works. */ }
   }
+  async function loadMemoryProfile() {
+    syncMemoryBanks();
+    const bank = $("mem-bank").value || defaults.bank;
+    const box = $("mem-profile");
+    const seq = ++memProfSeq;
+    try {
+      const data = await api("memories", { mode: "profile", bank });
+      if (seq !== memProfSeq) return;
+      const p = data?.profile;
+      if (!p || data.error) { box.hidden = true; return; }
+      const parts = [];
+      if (p.mission) parts.push("记忆库准则：" + p.mission);
+      const traits = [];
+      if (Number.isFinite(p.skepticism)) traits.push("审慎 " + p.skepticism);
+      if (Number.isFinite(p.literalism)) traits.push("字面 " + p.literalism);
+      if (Number.isFinite(p.empathy)) traits.push("共情 " + p.empathy);
+      if (traits.length) parts.push("性格参数：" + traits.join(" / "));
+      if (parts.length) {
+        box.textContent = parts.join(" · ");
+        box.hidden = false;
+      } else {
+        box.hidden = true;
+      }
+    } catch {
+      if (seq === memProfSeq) box.hidden = true;
+    }
+  }
   async function loadMemoryStats() {
     syncMemoryBanks();
     const bank = $("mem-bank").value || defaults.bank;
@@ -899,7 +1171,7 @@
     const dialog = $("memory-dialog");
     memDialogCopyText = fallbackText;
     memDialogDocId = kind === "document" ? id : "";
-    show("memory-dialog-title", kind === "document" ? "文档详情" : "记忆详情");
+    show("memory-dialog-title", kind === "document" ? "文档详情" : kind === "page" ? "知识页面" : "记忆详情");
     $("memory-dialog-meta").replaceChildren();
     show("memory-dialog-text", "正在读取完整内容…");
     $("memory-dialog-extra").replaceChildren();
@@ -907,11 +1179,25 @@
     show("memory-dialog-copy-status", "");
     dialog.showModal();
     try {
-      const data = await api("memories", { mode: kind === "document" ? "document" : "memory", bank, id });
+      const mode = kind === "document" ? "document" : kind === "page" ? "page" : "memory";
+      const data = await api("memories", { mode, bank, id });
       if (data.error) throw Error(data.error);
       const meta = $("memory-dialog-meta");
       const extra = $("memory-dialog-extra");
-      if (kind === "document" && data.document) {
+      if (kind === "page" && data.page) {
+        const p = data.page;
+        memDialogCopyText = p.text || "";
+        memDialogDocId = "";
+        show("memory-dialog-title", p.name || "知识页面");
+        meta.append(node("span", factLabels.page, "fact-pill"));
+        if (p.at) meta.append(node("span", time(Date.parse(p.at))));
+        for (const tag of p.tags ?? []) meta.append(node("span", tag, "tag-pill"));
+        show("memory-dialog-text", p.text || "（页面暂无内容）");
+        if (p.description) extra.append(node("small", "说明：" + p.description));
+        if (p.truncated) extra.append(node("small", "内容过长，已截断至 20,000 字符。"));
+        extra.append(node("small", "页面 ID：" + p.id));
+        $("memory-dialog-doc").hidden = true;
+      } else if (kind === "document" && data.document) {
         const d = data.document;
         memDialogCopyText = d.originalText || d.context || "";
         memDialogDocId = d.id;
@@ -960,10 +1246,14 @@
     const type = $("mem-type").value;
     const tags = activeTagFilters();
     $("mem-search").disabled = true;
-    show("mem-status", mode === "recall" ? "正在执行语义召回预览…" : "正在读取记忆库…");
+    show("mem-status", mode === "recall" ? "正在执行语义召回预览…"
+      : mode === "reflect" ? "正在调用 Hindsight 反思问答（需几秒到十几秒）…"
+      : "正在读取记忆库…");
     try {
-      if (mode === "recall" && !q) {
-        $("mem-list").replaceChildren(node("p", "请输入一个问题（例如“用户偏好什么语言”），预览 Agent 实际会召回哪些记忆。", "callout"));
+      if ((mode === "recall" || mode === "reflect") && !q) {
+        $("mem-list").replaceChildren(node("p", mode === "reflect"
+          ? "请输入一个问题（例如“总结我最近的项目决策”），Hindsight 会结合记忆、心智模型与行为指令生成综合回答。"
+          : "请输入一个问题（例如“我平时偏好什么语言”），预览 Agent 实际会召回哪些记忆。", "callout"));
         $("mem-pager").hidden = true;
         show("mem-status", "");
         return;
@@ -971,13 +1261,49 @@
       const payload = { mode, bank, q, type, limit: memLimit, offset: memOffset };
       if (tags.length) payload.tags = tags;
       if (mode === "list" && memDocFilter) payload.document_id = memDocFilter;
+      if (mode === "recall" || mode === "reflect") {
+        payload.budget = $("mem-budget").value || "low";
+        if (mode === "recall" && $("mem-prefer-obs").checked) payload.prefer_observations = true;
+      }
       const data = await api("memories", payload);
       if (seq !== memSeq) return;
       if (data.error) throw Error(data.error);
+      const list = $("mem-list");
+      list.replaceChildren();
+
+      if (mode === "reflect") {
+        const card = node("article", undefined, "memory-card");
+        card.dataset.type = "reflect";
+        const meta = node("div", undefined, "memory-meta");
+        meta.append(node("span", factLabels.reflect, "fact-pill"));
+        meta.append(node("span", "深度 " + (data.budget || "low")));
+        if (data.abstained) meta.append(node("span", "无足够依据（已拒答）", "state-pill"));
+        if (data.basedOn) {
+          meta.append(node("span", `引用：记忆 ${fmt(data.basedOn.memories)} · 心智模型 ${fmt(data.basedOn.mentalModels)} · 指令 ${fmt(data.basedOn.directives)}`));
+        }
+        card.append(meta, node("p", data.text || "（无返回内容）", "memory-text"));
+        if (data.text) {
+          const actions = node("div", undefined, "memory-actions");
+          const copyBtn = node("button", "复制回答", "secondary compact");
+          copyBtn.type = "button";
+          const copyStatus = node("span", "", "copy-status");
+          copyBtn.addEventListener("click", () => void copyText(data.text, { button: copyBtn, statusEl: copyStatus, successText: "已复制。" }));
+          actions.append(copyBtn, copyStatus);
+          card.append(actions);
+        }
+        list.append(card);
+        show("mem-status", `反思完成 · 耗时 ${fmt(data.ms)} ms`);
+        $("mem-pager").hidden = true;
+        return;
+      }
+
       memTotal = data.total || 0;
       const items = data.items ?? [];
-      let statusMsg = (mode === "recall" ? "语义召回返回 " : mode === "documents" ? "共 " : "共匹配 ") +
-        fmt(memTotal) + (mode === "documents" ? " 篇文档" : " 条记录") + " · " + fmt(data.ms) + " ms";
+      const unitLabel = mode === "documents" ? "篇文档" : mode === "mental-models" ? "个心智模型"
+        : mode === "directives" ? "条行为指令" : mode === "pages" ? "个知识页面"
+        : mode === "operations" ? "条后台任务" : "条记录";
+      let statusMsg = (mode === "recall" ? "语义召回返回 " : "共 ") +
+        fmt(memTotal) + " " + unitLabel + " · " + fmt(data.ms) + " ms";
       if (mode === "recall" && Array.isArray(saved?.recall_tags) && saved.recall_tags.length) {
         const savedKey = [...saved.recall_tags].sort().join(",");
         const activeKey = [...tags].sort().join(",");
@@ -986,20 +1312,35 @@
         }
       }
       show("mem-status", statusMsg);
-      const list = $("mem-list");
-      list.replaceChildren();
       if (!items.length) {
-        list.append(node("p", "当前条件没有找到记忆记录。", "callout"));
+        list.append(node("p", "当前条件下暂无记录。", "callout"));
         $("mem-pager").hidden = true;
         return;
       }
       for (const item of items) {
         const card = node("article", undefined, "memory-card");
-        const kind = mode === "documents" ? "document" : (item.type || "observation");
+        const kind = mode === "documents" ? "document" : mode === "mental-models" ? "mental-model"
+          : mode === "directives" ? "directive" : mode === "pages" ? "page"
+          : mode === "operations" ? "operation" : (item.type || "observation");
         card.dataset.type = kind;
         const meta = node("div", undefined, "memory-meta");
         meta.append(node("span", factLabels[kind] || kind, "fact-pill"));
-        if (mode !== "documents" && item.state && item.state !== "valid") meta.append(node("span", item.state, "state-pill"));
+        if (mode === "mental-models") {
+          if (item.isStale) meta.append(node("span", "待刷新", "state-pill"));
+          if (item.isPage) meta.append(node("span", "知识页", "tag-pill"));
+        } else if (mode === "directives") {
+          meta.append(node("span", item.isActive ? "生效中" : "已停用", item.isActive ? "tag-pill" : "state-pill"));
+          if (item.priority) meta.append(node("span", "优先级 " + fmt(item.priority)));
+        } else if (mode === "pages") {
+          if (item.isStale) meta.append(node("span", "待刷新", "state-pill"));
+          if (item.path && item.path !== item.name) meta.append(node("span", item.path));
+        } else if (mode === "operations") {
+          meta.append(node("span", opStatusLabels[item.status] || item.status || "未知", item.status === "failed" ? "state-pill" : "tag-pill"));
+          if (item.type) meta.append(node("span", item.type));
+          if (item.itemsCount) meta.append(node("span", fmt(item.itemsCount) + " 项"));
+        } else if (mode !== "documents" && item.state && item.state !== "valid") {
+          meta.append(node("span", item.state, "state-pill"));
+        }
         if (item.at) meta.append(node("span", time(Date.parse(item.at))));
         if (mode === "documents") meta.append(node("span", fmt(item.memoryCount) + " 个记忆单元 · " + fmt(item.textLength) + " 字符"));
         else if (item.proofCount) meta.append(node("span", "引用 " + fmt(item.proofCount)));
@@ -1014,6 +1355,7 @@
           pill.title = "按标签筛选：" + tag;
           pill.addEventListener("click", () => {
             $("mem-tag").value = tag;
+            if (!["list", "recall", "documents"].includes($("mem-mode").value)) $("mem-mode").value = "list";
             void loadMemories(0);
           });
           meta.append(pill);
@@ -1021,15 +1363,27 @@
         card.append(meta);
         if (mode === "documents") {
           card.append(node("p", item.context || ("文档 ID：" + item.id), "memory-text"));
+        } else if (mode === "mental-models") {
+          card.append(node("p", item.name + (item.content ? "\n" + item.content : ""), "memory-text"));
+          if (item.sourceQuery) card.append(node("small", "源查询：" + item.sourceQuery));
+        } else if (mode === "directives") {
+          card.append(node("p", (item.name ? `【${item.name}】` : "") + item.content, "memory-text"));
+        } else if (mode === "pages") {
+          card.append(node("p", item.name, "memory-text"));
+          if (item.description) card.append(node("small", item.description));
+        } else if (mode === "operations") {
+          card.append(node("p", `任务 ${item.id || "—"}` + (item.documentId ? ` · 文档 ${item.documentId}` : "") + (item.mentalModelId ? ` · 模型 ${item.mentalModelId}` : ""), "memory-text"));
+          if (item.error) card.append(node("small", "错误：" + item.error));
         } else {
           card.append(node("p", item.text, "memory-text"));
           if (item.context) card.append(node("small", item.context));
         }
         const actions = node("div", undefined, "memory-actions");
-        if (item.id) {
+        if (item.id && ["list", "recall", "documents", "pages"].includes(mode)) {
           const detailBtn = node("button", "展开全文", "secondary compact");
           detailBtn.type = "button";
-          detailBtn.addEventListener("click", () => void openMemoryDetail(mode === "documents" ? "document" : "memory", item.id, mode === "documents" ? item.context : item.text));
+          const detailKind = mode === "documents" ? "document" : mode === "pages" ? "page" : "memory";
+          detailBtn.addEventListener("click", () => void openMemoryDetail(detailKind, item.id, mode === "documents" ? item.context : (item.text || item.name)));
           actions.append(detailBtn);
         }
         if (mode === "documents" && item.id) {
@@ -1043,12 +1397,13 @@
           });
           actions.append(drillBtn);
         }
-        if (mode !== "documents" && item.text) {
+        const copySource = item.text || item.content || "";
+        if (!["documents", "pages", "operations"].includes(mode) && copySource) {
           const copyBtn = node("button", "复制", "secondary compact");
           copyBtn.type = "button";
           const copyStatus = node("span", "", "copy-status");
           copyStatus.setAttribute("role", "status");
-          copyBtn.addEventListener("click", () => void copyText(item.text, {
+          copyBtn.addEventListener("click", () => void copyText(copySource, {
             button: copyBtn,
             statusEl: copyStatus,
             successText: "已复制。"
@@ -1058,7 +1413,7 @@
         if (actions.children.length) card.append(actions);
         list.append(card);
       }
-      const showPager = mode !== "recall" && memTotal > memLimit;
+      const showPager = ["list", "documents", "operations"].includes(mode) && memTotal > memLimit;
       $("mem-pager").hidden = !showPager;
       if (showPager) {
         $("mem-prev").disabled = memOffset <= 0;
@@ -1077,9 +1432,11 @@
   $("mem-form").addEventListener("submit", event => { event.preventDefault(); void loadMemories(0); });
   $("mem-mode").addEventListener("change", () => { updateQueryPlaceholder(); void loadMemories(0); });
   $("mem-type").addEventListener("change", () => void loadMemories(0));
+  $("mem-budget").addEventListener("change", () => { if ($("mem-query").value.trim()) void loadMemories(0); });
+  $("mem-prefer-obs").addEventListener("change", () => { if ($("mem-query").value.trim()) void loadMemories(0); });
   $("mem-tag").addEventListener("change", () => void loadMemories(0));
-  $("mem-bank").addEventListener("change", () => { memDocFilter = ""; void loadMemoryStats(); void loadMemoryTags(); void loadMemories(0); });
-  $("mem-refresh").addEventListener("click", () => { void loadMemoryStats(); void loadMemoryTags(); void loadMemories(memOffset); });
+  $("mem-bank").addEventListener("change", () => { memDocFilter = ""; void loadMemoryStats(); void loadMemoryProfile(); void loadMemoryTags(); void loadMemories(0); });
+  $("mem-refresh").addEventListener("click", () => { void loadMemoryStats(); void loadMemoryProfile(); void loadMemoryTags(); void loadMemories(memOffset); });
   $("mem-prev").addEventListener("click", () => void loadMemories(Math.max(0, memOffset - memLimit)));
   $("mem-next").addEventListener("click", () => void loadMemories(memOffset + memLimit));
   $("memory-dialog-close").addEventListener("click", () => $("memory-dialog").close());

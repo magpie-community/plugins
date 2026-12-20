@@ -22,6 +22,7 @@ export function recallTimeout(gatewayTimeoutMs) {
 export function statusCode(status) {
   if ([401, 403].includes(status)) return "unauthorized";
   if (status === 404) return "not-found";
+  if (status === 409) return "conflict";
   if (status === 429) return "rate-limited";
   return status >= 500 ? "unavailable" : "invalid";
 }
@@ -63,35 +64,43 @@ export class Hindsight {
   }
 
   async recall(query, timeoutMs = recallTimeout(this.config.gatewayTimeoutMs)) {
-    const tags = this.config.recall_tags;
-    const data = await this.request(this.bankPath("/memories/recall"), {
+    const tags = this.config.recall_tags ?? [];
+    const types = this.config.recall_types ?? [];
+    const tagsMatch = this.config.recall_tags_match || "any_strict";
+    const payload = {
       query,
       max_tokens: this.config.recall_max_tokens,
-      budget: "low",
+      budget: this.config.recall_budget || "low",
       include: { entities: null, chunks: null, source_facts: null },
-      ...(tags.length ? { tags, tags_match: "any_strict" } : {})
-    }, { timeoutMs });
+      ...(types.length ? { types } : {}),
+      ...(this.config.recall_prefer_observations ? { prefer_observations: true } : {}),
+      ...(tags.length ? { tags, tags_match: tagsMatch } : tagsMatch === "exact" ? { tags_match: "exact" } : {})
+    };
+    const data = await this.request(this.bankPath("/memories/recall"), payload, { timeoutMs });
     if (!Array.isArray(data?.results)) throw new ApiError("invalid");
     return data.results.flatMap(result => typeof result?.text === "string" && result.text.trim() ? [result.text] : []);
   }
 
   async retain({ query, answer, documentId, operationId, agent, protocol }, signal) {
-    const tags = this.config.recall_tags;
+    const tags = this.config.recall_tags ?? [];
+    const scopes = this.config.retain_observation_scopes;
     return this.request(this.bankPath("/memories"), {
       items: [{
         content: "User:\n" + query + "\n\nAssistant:\n" + answer,
         context: "Magpie gateway conversation turn. Assistant replies may contain proposals or unverified claims.",
+        timestamp: new Date().toISOString(),
         document_id: documentId,
         metadata: {
           source: "magpie-hindsight",
           agent: String(agent || "unknown").slice(0, 80),
           protocol: String(protocol || "unknown").slice(0, 32)
         },
-        ...(tags.length ? { tags } : {})
+        ...(tags.length ? { tags } : {}),
+        ...(scopes ? { observation_scopes: scopes } : {})
       }],
       async: true,
       operation_id: operationId
-    }, { signal, timeoutMs: Math.max(100, this.config.gatewayTimeoutMs - 200) });
+    }, { signal, timeoutMs: Math.max(1500, Math.min(8000, this.config.gatewayTimeoutMs - 200)) });
   }
 
   operation(id, signal) {

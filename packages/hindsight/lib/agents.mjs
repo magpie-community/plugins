@@ -183,8 +183,23 @@ export async function discoverAgents({ home = homedir(), env = process.env, conf
     cursor: [".cursor/hooks.json"],
     copilot: [".copilot/hooks/hindsight-coding-agents.json"]
   };
+  const mcpFiles = {
+    agy: [".gemini/config/mcp_config.json", ".gemini/antigravity/mcp_config.json"],
+    claude: [".claude.json"],
+    cursor: [".cursor/mcp.json"],
+    gemini: [".gemini/settings.json"]
+  };
+  const hasHindsightMcp = text => {
+    const parsed = jsonConfig(text);
+    const servers = parsed?.mcpServers ?? parsed?.mcp?.servers ?? parsed?.mcp ?? null;
+    if (!servers || typeof servers !== "object") return false;
+    return Object.entries(servers).some(([name, cfg]) => {
+      if (!cfg || typeof cfg !== "object" || cfg.disabled === true || cfg.enabled === false) return false;
+      return /hindsight/i.test(name) || /hindsight/i.test(String(cfg.url || cfg.serverUrl || cfg.command || ""));
+    });
+  };
   const [applied, hermesYaml, hermesConfig, desktopYaml, desktopConfig, dshRoot, dshSettings, profiles, dshPackages, coding, claude,
-    codexHooks, codexSettings, oc, occ, mimoJson, mimoJsonc, pi, hookConfigs, usage, diag, ...local] = await Promise.all([
+    codexHooks, codexSettings, oc, occ, mimoJson, mimoJsonc, pi, hookConfigs, mcpConfigs, usage, diag, ...local] = await Promise.all([
     read(join(configDir, "applied.json")), read(join(hermes, "config.yaml")), read(join(hermes, "hindsight", "config.json")),
     read(join(desktopHermes, "config.yaml")), read(join(desktopHermes, "hindsight", "config.json")),
     read(join(dsh, "cordis.patch.yml")), read(join(dsh, "settings.yaml")),
@@ -197,6 +212,7 @@ export async function discoverAgents({ home = homedir(), env = process.env, conf
     read(join(mimoRoot, "mimocode.json")), read(join(mimoRoot, "mimocode.jsonc")),
     read(join(home, ".pi", "agent", "settings.json")),
     Promise.all(Object.values(knownHooks).map(paths => Promise.all(paths.map(path => read(join(home, path)))))),
+    Promise.all(Object.values(mcpFiles).map(paths => Promise.all(paths.map(path => read(join(home, path)))))),
     nativeLogs ? file(env.HINDSIGHT_USAGE_FILE || join(nativeLogDir, "usage.jsonl"), 512 * 1024, true) : "",
     nativeLogs ? file(env.HINDSIGHT_DIAG_FILE || join(nativeLogDir, "diag.jsonl"), 1024 * 1024, true) : "",
     ...Object.entries(KNOWN).map(async ([id, [, dir]]) => {
@@ -204,6 +220,13 @@ export async function discoverAgents({ home = homedir(), env = process.env, conf
       try { await access(path); return id; } catch { return ""; }
     })
   ]);
+  const mcpWired = new Set();
+  Object.keys(mcpFiles).forEach((id, index) => {
+    if (mcpConfigs[index].some(hasHindsightMcp)) mcpWired.add(id);
+  });
+  if (/\[mcp_servers\.[^\]]*hindsight[^\]]*\]/i.test(codexSettings)) mcpWired.add("codex");
+  if (hasHindsightMcp(mimoJson) || hasHindsightMcp(mimoJsonc)) mcpWired.add("mimocode");
+  if (hasHindsightMcp(oc) || hasHindsightMcp(occ)) mcpWired.add("opencode");
   const connected = new Set(Object.keys(json(applied)).map(agentId).filter(Boolean));
   const discovered = new Set(local.filter(Boolean));
   const nativeStats = counts({ usage, diag });
@@ -274,6 +297,7 @@ export async function discoverAgents({ home = homedir(), env = process.env, conf
       return {
         id, name: KNOWN[id]?.[0] ?? id,
         connected: connected.has(id), installed: discovered.has(id),
+        mcp: mcpWired.has(id),
         native: item, activity: nativeStats[id] ?? null
       };
     }),

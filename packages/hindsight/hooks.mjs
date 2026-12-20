@@ -1,7 +1,10 @@
 import { activity } from "./lib/activity.mjs";
-import { nativePolicy } from "./lib/agents.mjs";
+import { inventory, nativePolicy } from "./lib/agents.mjs";
 import { bankVerifier } from "./lib/banks.mjs";
 import { createPlugin } from "./lib/plugin.mjs";
+
+// Warm local native-agent inventory at startup to avoid cold-start "native-unknown".
+void inventory();
 
 const plugin = createPlugin({ nativePolicy, observe: activity.observe, checkBank: bankVerifier() });
 

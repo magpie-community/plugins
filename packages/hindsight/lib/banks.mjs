@@ -3,13 +3,13 @@ import { hash } from "./turns.mjs";
 
 const pageSize = 100;
 
-export async function listBanks(config, { query = "", fetcher = fetch, maxPages = 3 } = {}) {
+export async function listBanks(config, { query = "", fetcher = fetch, maxPages = 3, timeoutMs = 1500 } = {}) {
   const client = new Hindsight(config, fetcher);
   const banks = new Map();
   for (let page = 0; page < maxPages; page++) {
     const params = new URLSearchParams({ limit: pageSize, offset: page * pageSize });
     if (query) params.set("q", query);
-    const data = await client.request("/v1/default/banks?" + params, undefined, { timeoutMs: 1500 });
+    const data = await client.request("/v1/default/banks?" + params, undefined, { timeoutMs });
     if (!Array.isArray(data?.banks)) throw new ApiError("invalid");
     for (const entry of data.banks) {
       const id = entry?.bank_id;
@@ -25,16 +25,21 @@ export async function listBanks(config, { query = "", fetcher = fetch, maxPages 
 
 export function bankVerifier({ fetcher = fetch, clock = Date.now } = {}) {
   const checks = new Map();
-  return config => {
+  return (config, timeoutMs = 1500) => {
     const key = hash([config.hindsight_api, config.bank]);
     const current = checks.get(key);
     if (current && current.until > clock()) return current.promise;
     const entry = { until: clock() + 10000 };
-    entry.promise = listBanks(config, { query: config.bank, fetcher }).then(result => {
+    const effectiveTimeout = Math.max(200, Math.min(2500, Number(timeoutMs) || 1500));
+    entry.promise = listBanks(config, { query: config.bank, fetcher, timeoutMs: effectiveTimeout }).then(result => {
       const found = result.banks.some(bank => bank.id === config.bank);
       entry.until = clock() + (found ? 120000 : 10000);
       return found;
-    }, () => false);
+    }, () => {
+      // Do not poison the negative cache on transient network/timeout errors.
+      if (checks.get(key) === entry) checks.delete(key);
+      return false;
+    });
     checks.delete(key);
     checks.set(key, entry);
     if (checks.size > 128) checks.delete(checks.keys().next().value);

@@ -97,7 +97,7 @@ test("workbench response has scoped CSP, a nonce and no unresolved assets", asyn
   assert.doesNotMatch(csp, /unsafe-inline/);
   const html = await response.text();
   assert.doesNotMatch(html, /%%/);
-  for (const id of ["bank-state", "agent-rows", "unsupported-rows", "activity-totals", "check-draft", "mode-help", "save", "web-toggle", "web-open", "update", "confirm-update", "local-maint-cmd", "local-copy-status", "dialog-maint-box", "dialog-maint-cmd", "dialog-copy-maint", "dialog-copy-status", "mem-tag", "mem-filter-chips", "memory-dialog", "refresh-activity", "event-summary"]) {
+  for (const id of ["bank-state", "agent-rows", "unsupported-rows", "activity-totals", "activity-chart", "agent-breakdown", "sim-form", "sim-panel", "check-draft", "mode-help", "save", "web-toggle", "web-open", "update", "confirm-update", "local-maint-cmd", "local-copy-status", "dialog-maint-box", "dialog-maint-cmd", "dialog-copy-maint", "dialog-copy-status", "mem-tag", "mem-budget", "mem-profile", "mem-filter-chips", "memory-dialog", "refresh-activity", "event-summary", "recall_budget", "recall_tags_match", "retain_observation_scopes"]) {
     assert.ok(html.includes('id="' + id + '"'), "missing id " + id);
   }
   assert.doesNotMatch(html, /window\.prompt\s*\(/);
@@ -405,4 +405,58 @@ test("workbench copyText falls back to server copy-maintenance and manual Ctrl+C
   assert.ok(localCalls.some(c => c.action === "copy-maintenance"));
   assert.equal(field("dialog-copy-maint").textContent, "已复制 ✓");
   assert.equal(field("dialog-copy-status").dataset.tone, "good");
+});
+
+test("gateway simulator respects policy, supports forceGateway preview, and check coalesces concurrent saved probes", async () => {
+  let healthCalls = 0;
+  let releaseHealth;
+  const { options, handle } = server((url, init) => {
+    if (url.endsWith("/memories/recall")) {
+      return Response.json({ results: [{ text: "simulated-memory-hit" }] });
+    }
+    if (url.endsWith("/health")) {
+      healthCalls++;
+      return new Promise(resolve => {
+        releaseHealth = () => resolve(Response.json({ status: "healthy", database: "connected" }));
+      });
+    }
+  });
+  options({
+    bank: "hermes",
+    agent_mode: "manual",
+    agent_policies: {
+      claude: { recall: "gateway", capture: "off" },
+      dsh: { recall: "native", capture: "native" }
+    }
+  });
+  const token = await tokenFor(handle);
+  const post = (path, input = {}) => handle(path, {
+    method: "POST",
+    headers: { "x-hindsight-token": token, origin: "null" },
+    body: JSON.stringify(input)
+  }).then(r => r.json());
+
+  const gw = await post("/api/simulate", { agent: "claude", query: "test question" });
+  assert.equal(gw.executed, true);
+  assert.equal(gw.forced, false);
+  assert.equal(gw.count, 1);
+  assert.match(gw.block, /simulated-memory-hit/);
+
+  const skipped = await post("/api/simulate", { agent: "dsh", query: "test question" });
+  assert.equal(skipped.executed, false);
+  assert.equal(skipped.policy.recall.owner, "native");
+
+  const forced = await post("/api/simulate", { agent: "dsh", query: "test question", forceGateway: true });
+  assert.equal(forced.executed, true);
+  assert.equal(forced.forced, true);
+  assert.equal(forced.count, 1);
+
+  const p1 = post("/api/check");
+  const p2 = post("/api/check");
+  await new Promise(r => setImmediate(r));
+  releaseHealth();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(healthCalls, 1);
+  assert.equal(r1.api, "connected");
+  assert.equal(r2.api, "connected");
 });
