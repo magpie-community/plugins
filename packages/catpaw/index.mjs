@@ -2100,14 +2100,15 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       if (Array.isArray(toolNames) && (toolNames.length !== state.availableTools.length || toolNames.some((n, i) => n !== state.availableTools[i]))) return null
       const byId = new Map(trailing.map((m) => [m.tool_call_id, m]))
       if (byId.size !== ids.length) return null
-      // Never extend a conversation that reached the official context
-      // threshold. A fresh byte-budgeted round trims old task groups instead.
-      if (nativeContextTight(session.contextInfo)) { remove(session); return null }
+      // At the official threshold the caller first requests summary_stream on
+      // this live conversation. If compaction cannot be proven successful it
+      // falls back to a fresh byte-budgeted round.
+      const needsSummary = nativeContextTight(session.contextInfo)
       const results = ids.map((id) => ({ toolCallId: id, content: byId.get(id).content }))
       for (const id of ids) pending.delete(id)
       session.pendingIds = []
       session.expiresAt = now() + ttlMs
-      return { session, state, results }
+      return { session, state, results, needsSummary }
     },
     async claimNextUser(messages, { tokenHash, modelType, toolNames }) {
       prune()
@@ -2122,11 +2123,11 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         if (assistant?.role !== "assistant" || nextUser?.role !== "user") continue
         const text = typeof assistant.content === "string" ? assistant.content : Array.isArray(assistant.content) ? assistant.content.map((b) => typeof b === "string" ? b : b?.type === "text" ? b.text || "" : "").join("") : ""
         if (text.trim() !== String(session.finalText ?? "").trim()) continue
-        if (nativeContextTight(session.contextInfo)) { remove(session); continue }
         if (await nativeMessagesFingerprint(messages.slice(0, session.clientLength)) !== session.clientHash) continue
+        const needsSummary = nativeContextTight(session.contextInfo)
         session.completed = false
         session.expiresAt = now() + ttlMs
-        return { session, state, message: nextUser }
+        return { session, state, message: nextUser, needsSummary }
       }
       return null
     },
@@ -2187,25 +2188,54 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
     const toolNames = Array.isArray(chat.tools) ? chat.tools.map((t) => t?.function?.name) : []
     const claimed = store.claim(input, { tokenHash, modelType, toolNames })
     if (claimed) {
-      try {
-        const response = await transport.continueWithToolResults(claimed.state, claimed.results, timeout)
-        return { state: claimed.state, transport, response, session: claimed.session, store, clientLength, clientHash }
-      } catch (e) {
-        store.discard({ session: claimed.session })
-        // Only a shape/size rejection before the turn is sent may fall back to
-        // a full fresh round. HTTP refusals keep their gateway classification.
-        if (!(e instanceof proto.NativeValidationError)) throw e
+      let ready = true
+      if (claimed.needsSummary) {
+        try {
+          const packed = await transport.summaryStream(claimed.state, timeout)
+          claimed.session.contextInfo = packed.contextInfo || null
+          claimed.session.compacted = true
+        } catch {
+          // Official auto-compact falls through to the next turn when summary
+          // fails. Here an untrusted/failed summary instead renews a fresh
+          // byte-budgeted round; the user request itself is never lost.
+          ready = false
+          store.discard({ session: claimed.session })
+        }
+      }
+      if (ready) {
+        try {
+          const response = await transport.continueWithToolResults(claimed.state, claimed.results, timeout)
+          return { state: claimed.state, transport, response, session: claimed.session, store, clientLength, clientHash }
+        } catch (e) {
+          store.discard({ session: claimed.session })
+          // Only a shape/size rejection before the turn is sent may fall back to
+          // a full fresh round. HTTP refusals keep their gateway classification.
+          if (!(e instanceof proto.NativeValidationError)) throw e
+        }
       }
     }
     const next = await store.claimNextUser(input, { tokenHash, modelType, toolNames })
     if (next) {
-      try {
-        const prepared = await proto.prepareNativeImages([next.message])
-        const response = await transport.continueWithUserMessage(next.state, prepared.messages[0], timeout)
-        return { state: next.state, transport, response, session: next.session, store, clientLength, clientHash }
-      } catch (e) {
-        store.discard({ session: next.session })
-        if (!(e instanceof proto.NativeValidationError)) throw e
+      let ready = true
+      if (next.needsSummary) {
+        try {
+          const packed = await transport.summaryStream(next.state, timeout)
+          next.session.contextInfo = packed.contextInfo || null
+          next.session.compacted = true
+        } catch {
+          ready = false
+          store.discard({ session: next.session })
+        }
+      }
+      if (ready) {
+        try {
+          const prepared = await proto.prepareNativeImages([next.message])
+          const response = await transport.continueWithUserMessage(next.state, prepared.messages[0], timeout)
+          return { state: next.state, transport, response, session: next.session, store, clientLength, clientHash }
+        } catch (e) {
+          store.discard({ session: next.session })
+          if (!(e instanceof proto.NativeValidationError)) throw e
+        }
       }
     }
   }

@@ -882,6 +882,78 @@ export class NativeTurnStream {
 }
 
 /**
+ * Official `summary_stream` uses the same SSE transport but emits cumulative
+ * `type:"user"` snapshots, a final user summary message and optionally
+ * retainedMessageIds. It is a protocol transaction of its own and never feeds
+ * the main conversation snapshot state machine.
+ */
+export class NativeSummaryStream {
+  constructor() {
+    this.reader = new NativeSSEReader()
+    this.done = false
+    this.contextInfo = null
+    this.summaryMessage = null
+    this.retainedMessageIds = []
+  }
+
+  _event(event) {
+    if (typeof event.name === "string" && event.name.toLowerCase() === "error") throw invalid("native summary sent a named error event")
+    if (!event.complete) throw invalid("native summary SSE event is incomplete at EOF")
+    if (event.name !== undefined && event.name !== "" && event.name !== "message") throw invalid(`unsupported native summary SSE event name: ${event.name}`)
+    const raw = event.data.trim()
+    if (raw === "[DONE]") {
+      if (this.done) throw invalid("native summary DONE repeated")
+      if (!this.summaryMessage) throw invalid("native summary DONE arrived before the finished summary message")
+      this.done = true
+      return
+    }
+    if (this.done) throw invalid("native summary carried data after DONE")
+    if (!raw) throw invalid("native summary SSE event has no data")
+    let parsed
+    try { parsed = JSON.parse(raw) } catch { throw invalid("native summary SSE data is not complete JSON") }
+    const err = nativeFrameError(parsed)
+    if (err) {
+      const code = Number.isInteger(parsed?.code) ? parsed.code : Number.isInteger(parsed?.data?.code) ? parsed.data.code : null
+      const said = String(parsed?.msg ?? parsed?.message ?? parsed?.error?.message ?? parsed?.data?.msg ?? "")
+      throw new NativeHTTPError(err, { step: "summary", code, said: said || err })
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw invalid("native summary event envelope must be an object")
+    const payload = parsed.data !== undefined ? parsed.data : parsed
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw invalid("native summary event data must be an object")
+    const contextInfo = nativeContextInfoFromEvent(parsed, payload, payload.message)
+    if (contextInfo) this.contextInfo = contextInfo
+    const retained = parsed.retainedMessageIds ?? payload.retainedMessageIds
+    if (retained !== undefined) {
+      if (!Array.isArray(retained) || retained.length > 100000 || retained.some((id) => typeof id !== "string" || !id)) throw invalid("native summary retainedMessageIds must be an array of non-empty strings")
+      this.retainedMessageIds = [...retained]
+    }
+    const candidates = [payload.message, payload.data && typeof payload.data === "object" ? payload.data.message : undefined, payload.result && typeof payload.result === "object" ? payload.result.message : undefined].filter((m) => m !== undefined && m !== null)
+    if (candidates.length > 1 && candidates.some((x) => JSON.stringify(x) !== JSON.stringify(candidates[0]))) throw invalid("native summary message envelopes conflict")
+    const message = candidates[0]
+    if (message === undefined) return
+    if (typeof message !== "object" || Array.isArray(message) || message.type !== "user") throw invalid("native summary expected a user summary message snapshot")
+    if (typeof message.finished !== "boolean") throw invalid("native summary message needs boolean finished")
+    if (message.finished) {
+      if (!Array.isArray(message.content)) throw invalid("native summary final message needs content blocks")
+      for (const block of message.content) {
+        if (!block || block.type !== "text" || typeof block.text !== "string") throw invalid("native summary final message contains unsupported content")
+      }
+      if (message.id !== undefined && typeof message.id !== "string") throw invalid("native summary message id must be a string")
+      this.summaryMessage = message
+    }
+  }
+
+  push(text) { return this.reader.push(text, (event) => this._event(event)) }
+
+  finish() {
+    this.reader.finish((event) => this._event(event))
+    if (!this.done) throw invalid("native summary stream is missing DONE")
+    if (!this.summaryMessage) throw invalid("native summary stream has no finished user summary")
+    return { summaryMessage: this.summaryMessage, retainedMessageIds: [...this.retainedMessageIds], contextInfo: this.contextInfo }
+  }
+}
+
+/**
  * Transport adapter for the optional native path. It is injectable and
  * never chooses the upstream host by itself: credentials and headers come from
  * the already-authenticated official plugin. No retry or resend is performed —
@@ -1011,6 +1083,61 @@ export class NativeHTTPTransport {
   async continueWithUserMessage(state, message, signal) {
     const envelope = state.continueWithUserMessage(message)
     return this._openTurnResponse(state, envelope.turnBody, signal)
+  }
+
+  /**
+   * Ask the official backend to summarize/compact this live conversation.
+   * Tested protocol: the conversation already owns its messages, so no
+   * transcriptPath/message is needed; a summary request uses the same source,
+   * modelType, tool version/configs and permission mode as the round. The
+   * response must carry a finished type=user summary and native DONE.
+   */
+  async summaryStream(state, signal) {
+    if (!state.conversationId) throw invalid("cannot summarize before a native conversation exists")
+    const directives = {}
+    if (state.systemPromptContext) directives.systemPromptContext = { systemPromptOverride: state.systemPromptContext }
+    if (state.rulesMessage) directives.rulesMessage = state.rulesMessage
+    const body = {
+      conversationId: state.conversationId, turnRequestId: crypto.randomUUID(), source: "CatX", action: "summary_stream",
+      modelType: state.modelType, mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
+      toolConfigs: state.toolConfigs, availableTools: state.availableTools, ...directives,
+    }
+    if (Buffer.byteLength(JSON.stringify(body)) > NATIVE_BODY_BUDGET) throw invalid("native summary request exceeds the upstream body budget")
+    let res
+    try {
+      res = await this.fetchImpl(this.origin + "/api/agent/conversation/turn", {
+        method: "POST", headers: this._headers({ "content-type": "application/json", accept: "text/event-stream", enableheartbeat: "true", "m-spanid": "0.4.1", "m-spanname": "conversation.turn" }),
+        body: JSON.stringify(body), signal,
+      })
+    } catch (e) { throw new NativeHTTPError(`native summary network failure: ${String(e?.message ?? e)}`, { step: "summary" }) }
+    if (res.status !== 200) {
+      let text = ""
+      try { text = await res.text() } catch {}
+      throw new NativeHTTPError(`native summary HTTP ${res.status}: ${text.slice(0, 240)}`, { step: "summary", status: res.status, headers: res.headers, body: text })
+    }
+    const ct = String(res.headers?.get?.("content-type") || "")
+    if (!ct.toLowerCase().includes("text/event-stream")) {
+      let text = ""
+      try { text = await res.text() } catch {}
+      throw new NativeHTTPError(`native summary returned ${ct || "no content-type"}, expected text/event-stream: ${text.slice(0, 240)}`, { step: "summary", body: text })
+    }
+    const reader = res.body?.getReader?.()
+    if (!reader) throw invalid("native summary response has no readable body")
+    const stream = new NativeSummaryStream(), decoder = new TextDecoder()
+    let bytes = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        bytes += value.byteLength
+        if (bytes > MAX_WIRE_BYTES) throw new Error("native summary response exceeds 1 GiB wire sanity limit")
+        const text = decoder.decode(value, { stream: true })
+        if (text) stream.push(text)
+      }
+      const tail = decoder.decode()
+      if (tail) stream.push(tail)
+      return stream.finish()
+    } finally { try { reader.releaseLock?.() } catch {} }
   }
 
   /** Consume a turn already accepted by openRound, settling only on clean EOF + DONE. */

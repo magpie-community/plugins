@@ -73,10 +73,13 @@ magpie plugin options catpaw '{"nativeTools":true}'
   `contextInfo`，校验整数/比例字段并保留 `contextWindowTokens/maxOutputTokens/maxTokens/
   compactThresholdTokens/totalUsageTokens/compactRatio`。按官方同款公式计算阈值：现代模式
   `window - min(maxOutput,20000) - 13000`，legacy `maxTokens - 13000`，仅在前两者缺失时使用
-  服务端显式 `compactThresholdTokens`；当 `totalUsageTokens >= threshold` 时不再扩展
-  pending 工具续接或 completed 新用户任务（删除旧映射），改为全新 native round，让既有按任务组
-  字节预算裁掉旧历史以重置服务端上下文。**这不是官方 `summary_stream` 摘要**：本地 fork 尚未
-  实现服务端摘要+retainedMessageIds；阈值决策只使用服务端真实 usage，不用自估 tokenizer 伪造。
+    服务端显式 `compactThresholdTokens`；当 `totalUsageTokens >= threshold` 时，在继续 pending
+    工具结果或 completed 新用户任务之前，先向**同一活会话**发官方 `action:"summary_stream"`：
+    带同 conversationId/source/modelType/mode/toolVersion/toolConfigs/权限等，不带重复历史或
+    transcriptPath；解析 SSE 的累计 `type:user` 摘要快照、最终 finished user 摘要、
+    `retainedMessageIds`、最终 `contextInfo`，必须干净 `[DONE]`。成功后更新会话预算并继续原来的
+    工具/新用户 `/turn`，不丢失请求；摘要失败/格式不完整则安全改走全新 native round，由既有按
+    任务组字节预算裁剪旧历史。阈值决策只使用服务端真实 usage，不用自估 tokenizer 伪造。
 - **原生视觉**：`nativeTools:true` 同时启用官方 `image_url → imageUrl{url,detail}` 结构化图片
   （默认可用，`nativeImages:false` 可单独关闭）。支持内联 PNG/JPEG/WebP data URL 与合规 HTTPS；
   图片只在 user 消息，URL ≤8 MiB，校验字符集/detail/角色。模型仅对官方列表 `supportImage:true`

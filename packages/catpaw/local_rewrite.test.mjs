@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { deflateSync } from "node:zlib"
 import { CatPawAuthPlugin, _internal as I } from "./index.mjs"
-import { buildNativeRound, prepareNativeImages, NativeConversation, nativeContextBudget } from "./native_proto.mjs"
+import { buildNativeRound, prepareNativeImages, NativeConversation, nativeContextBudget, NativeSummaryStream } from "./native_proto.mjs"
 import { compressNativeImageDataUrl, clearNativeImageCompressionCache, OFFICIAL_IMAGE_TARGET_BYTES, OFFICIAL_IMAGE_HARD_BYTES } from "./native_image_codec.mjs"
 import { fakeCatPaw } from "./fake.mjs"
 
@@ -616,7 +616,7 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.roundBodies[1].messages.map((m) => m.type)).toEqual(["user", "assistant", "user"])
   })
 
-  test("official context threshold stops tool-continuation and renews a fresh byte-budgeted round", async () => {
+  test("official context threshold runs summary_stream, then continues the SAME tool conversation", async () => {
     const loader = await loaderFor()
     const nearLimit = { contextWindowTokens: 204800, maxOutputTokens: 32768, maxTokens: 184800, compactThresholdTokens: 171800, totalUsageTokens: 171800 }
     fake.state.turnFramesQueue = [
@@ -632,15 +632,22 @@ describe("local rewrite: official-style stateful native continuation", () => {
     ] })
     expect(second.status).toBe(200)
     expect((await second.json()).choices[0].message.content).toBe("RENEWED-AFTER-TOOL")
-    expect(fake.state.rounds).toBe(2)
-    expect(fake.state.events).toBe(2)
-    expect(fake.state.turns).toBe(2)
-    expect(fake.state.roundBodies[1].conversationId).not.toBe(fake.state.roundBodies[0].conversationId)
-    expect(fake.state.roundBodies[1].messages.map((m) => m.type)).toEqual(["user", "assistant", "tool", "user"])
-    expect(fake.state.turnBodies[1].conversationId).toBe(fake.state.roundBodies[1].conversationId)
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.events).toBe(1)
+    expect(fake.state.summaryCalls).toBe(1)
+    expect(fake.state.turns).toBe(3) // initial turn + summary request + continued tool turn
+    expect(fake.state.roundBodies).toHaveLength(1)
+    expect(fake.state.turnBodies[1].action).toBe("summary_stream")
+    expect(fake.state.turnBodies[1].conversationId).toBe(fake.state.roundBodies[0].conversationId)
+    expect(fake.state.turnBodies[1].message).toBeUndefined()
+    expect(fake.state.turnBodies[1].toolVersion).toBe("2.0.2")
+    expect(fake.state.turnBodies[2].action).toBe("turn")
+    expect(fake.state.turnBodies[2].message.type).toBe("tool")
+    expect(fake.state.turnBodies[2].message.content[0].toolCallId).toBe("ctx-tool-call")
+    expect(fake.state.turnBodies[2].conversationId).toBe(fake.state.roundBodies[0].conversationId)
   })
 
-  test("official context threshold stops next-user reuse; edited/old conversation is not extended", async () => {
+  test("official context threshold summarizes before continuing SAME conversation for next new user task", async () => {
     const loader = await loaderFor()
     const nearLimit = { totalUsageTokens: 180000, contextWindowTokens: 204800, maxOutputTokens: 32768 }
     fake.state.turnFramesQueue = [
@@ -656,11 +663,36 @@ describe("local rewrite: official-style stateful native continuation", () => {
     ] })
     expect(second.status).toBe(200)
     expect((await second.json()).choices[0].message.content).toBe("RENEWED-NEXT-USER")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.summaryCalls).toBe(1)
+    expect(fake.state.turns).toBe(3)
+    expect(fake.state.roundBodies).toHaveLength(1)
+    expect(fake.state.turnBodies[1].action).toBe("summary_stream")
+    expect(fake.state.turnBodies[2].action).toBe("turn")
+    expect(fake.state.turnBodies[2].message).toMatchObject({ type: "user", content: [{ type: "text", text: "next task needs fresh context" }] })
+    expect(fake.state.turnBodies.every((b) => b.conversationId === fake.state.roundBodies[0].conversationId)).toBe(true)
+  })
+
+  test("summary_stream failure falls back to a fresh byte-budgeted round without losing the user request", async () => {
+    const loader = await loaderFor()
+    const nearLimit = { contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 180000 }
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "sumfail-1", finished: true, content: [text("FIRST")] }, { contextInfo: nearLimit })],
+      [nativeFrame({ id: "sumfail-2", finished: true, content: [text("FRESH-AFTER-SUMMARY-FAIL")] })],
+    ]
+    fake.state.summaryResponses = [[{ error: { code: 500, message: "summary failed" } }]]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "first" }] })
+    expect((await first.json()).choices[0].message.content).toBe("FIRST")
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "first" }, { role: "assistant", content: "FIRST" }, { role: "user", content: "must survive" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("FRESH-AFTER-SUMMARY-FAIL")
+    expect(fake.state.summaryCalls).toBe(1)
     expect(fake.state.rounds).toBe(2)
-    expect(fake.state.turns).toBe(2)
-    expect(fake.state.roundBodies).toHaveLength(2)
     expect(fake.state.roundBodies[1].conversationId).not.toBe(fake.state.roundBodies[0].conversationId)
     expect(fake.state.roundBodies[1].messages.map((m) => m.type)).toEqual(["user", "assistant", "user"])
+    expect(fake.state.roundBodies[1].messages.at(-1).content[0].text).toBe("must survive")
   })
 
   test("context budget mirrors official modern/legacy formulas and fails safe on missing usage", () => {
@@ -670,6 +702,23 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(nativeContextBudget({ compactThresholdTokens: 1000, totalUsageTokens: 999 })).toEqual({ tight: false, used: 999, threshold: 1000 })
     expect(nativeContextBudget({ contextWindowTokens: 204800, maxOutputTokens: 32768 })).toEqual({ tight: false, used: null, threshold: 171800 })
     expect(nativeContextBudget(null)).toEqual({ tight: false, used: null, threshold: null })
+  })
+
+  test("official summary_stream parser requires finished user summary, retained ids, contextInfo and DONE", () => {
+    const s = new NativeSummaryStream()
+    s.push(`data: ${JSON.stringify({ message: { type: "user", messageId: "sum-1", finished: false, content: [{ type: "text", text: "Com" }] } })}\n\n`)
+    s.push(`data: ${JSON.stringify({ message: { type: "user", messageId: "sum-1", finished: true, content: [{ type: "text", text: "Compacted summary" }] }, retainedMessageIds: ["keep-1", "keep-2"] })}\n\n`)
+    s.push(`data: ${JSON.stringify({ contextInfo: { contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 4000 } })}\n\ndata: [DONE]\n\n`)
+    const got = s.finish()
+    expect(got.retainedMessageIds).toEqual(["keep-1", "keep-2"])
+    expect(got.summaryMessage.finished).toBe(true)
+    expect(got.summaryMessage.content[0].text).toBe("Compacted summary")
+    expect(got.contextInfo).toEqual({ contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 4000 })
+    const noDone = new NativeSummaryStream()
+    noDone.push(`data: ${JSON.stringify({ message: { type: "user", finished: true, content: [{ type: "text", text: "x" }] } })}\n\n`)
+    expect(() => noDone.finish()).toThrow("missing DONE")
+    const err = new NativeSummaryStream()
+    expect(() => err.push(`data: ${JSON.stringify({ error: { code: 500, message: "summary broke" } })}\n\n`)).toThrow("summary broke")
   })
 
   test("session store scopes by token/model/tools, consumes atomically and expires", () => {
