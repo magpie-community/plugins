@@ -62,14 +62,14 @@ The function returns one complete result; the plugin reshapes it into OpenAI Cha
 | --- | --- | --- |
 | `hy4-flash` | 1M | yes |
 | `hy4` | 1M | yes |
-| `hy4-preview` | 1M | not in the official list; images are forwarded (retired 2026-12-07, then served as `hy4`) |
-| `hy3` | 256K | no |
+| `hy4-preview` | 1M | not in the official list; images are forwarded. Marked retired in growth-plan phase 2 (then served as `hy4`); still answered on 2026-12-20 and may stop at any time |
+| `hy3` | 256K | no. Marked retired in growth-plan phase 2; still answered on 2026-12-20 and may stop at any time |
 | `deepseek-v4.1-flash` | 1M | yes |
 | `deepseek-v4.1-flash-1017` | 1M | yes |
 
 Image input follows the [official model list](https://docs.cloudbase.net/ai/available-models) and needs aiProxy 1.3.0 or later. Images go in user messages as OpenAI `image_url` parts (an `http(s)` link or a `data:image/...;base64` URL) and count toward the 6 MiB request size.
 
-Availability and billing depend on the environment. Under the [official source restrictions](https://docs.cloudbase.net/ai/ai-inspire-plan-usage-governance), third-party calls from Magpie, including calls via cloud functions, are not eligible for the growth-plan text or image gift quota. They may use a paid plan or fail.
+Availability and billing depend on the environment. Tested in December 2026: calls through this plugin were deducted from the growth-plan gift tokens. Tencent's [official source restrictions](https://docs.cloudbase.net/ai/ai-inspire-plan-usage-governance) still say third-party calls are not guaranteed to use the gift quota, and the policy may change, so check the actual charges in the CloudBase console.
 
 **DSH image generation (off by default, plugin 0.2.9+):** Chat-only users, including those on 0.2.4, don't need to change anything.
 
@@ -149,17 +149,21 @@ m plugin options cloudbase-bridge '{"gatewayBaseUrl":"http://127.0.0.1:8787"}'
 | `timeoutMs` | how long one function invocation may take | 150000 |
 | `maxConcurrency` | chat requests sent to the function at once per environment (image generation has its own lane). Keep 1 for new accounts | 1 |
 | `queueTimeoutMs` | how long a request may wait for a free slot before failing fast with `429 LOCAL_QUEUE_BUSY` instead of spinning; `0` means no limit | 90000 |
+| `rate_limit_fallback` | after two 429s, retry on another version of the same model: `deepseek-v4.1-flash-1017` ⇄ `deepseek-v4.1-flash`, `hy4` ⇄ `hy4-flash`, `hy4-preview` → `hy4` (`hy3` never switches, and nothing crosses families). It follows the models the function serves, not the ones ticked in Magpie; CloudBase gives each model its own resource pool. Also the **Switch model when rate-limited** toggle in the plugin panel | on |
+| `historyImages` | how many screenshots the agent read back through tools stay in the history; older ones become a one-line note. Images you attach yourself are always kept; `0` keeps them all | 2 |
 | `gatewayBaseUrl` | testing-only gateway URL override | unset |
 
 ## When something goes wrong
 
 Errors come back as OpenAI-style `{ error: { message, code } }`, and the message usually says what happened. The common ones: `FUNCTIONS_NOT_FOUND` (function not deployed, or wrong environment), `AI_CHANNEL_NOT_ALLOWED` (the function must call the model via the Node SDK), `AI_MODEL_NOT_SUPPORTED` (model not available in your environment), 401 `PERMISSION_DENIED` (wrong or wrong-type API Key), timeouts, and `EXCEED_TOKEN_QUOTA_LIMIT` (quota spent or expired). Fixes for each are in [`docs/troubleshooting.md`](docs/troubleshooting.md).
 
-Transient `429` responses use upstream `Retry-After` or, without it, local backoff. A 60-second hint is returned immediately; a client retry one second later gets a local `429` with about 59 seconds left, without another model call. Cooldowns apply to the same model and environment in one plugin process, not across Magpie instances. Local cooldown memory is bounded to 24 hours. The suggested concurrency for new accounts is `1`; this does not change the upstream limit. Rate-limit protection only needs a plugin update. Deploy `aiProxy` 1.3.3 separately for the DeepSeek text-recovery fixes.
+Transient `429` responses use upstream `Retry-After` or, without it, local backoff (from 0.2.21: about 1, 2, 4 and 8 s, up to 4 retries; in testing most of these 429s cleared within a second or two). A 60-second hint is returned immediately; a client retry one second later gets a local `429` with about 59 seconds left, without another model call. Cooldowns apply to the same model and environment in one plugin process, not across Magpie instances. Local cooldown memory is bounded to 24 hours. The suggested concurrency for new accounts is `1`; this does not change the upstream limit. Rate-limit protection only needs a plugin update. Deploy `aiProxy` 1.3.3 separately for the DeepSeek text-recovery fixes.
 
 ## Known limitations
 
 - No true streaming: the upstream reply is one-shot, SSE is synthesized locally, so the first token only arrives when generation finishes. Long conversations wait longer (median about 17 s once a request exceeds 1 MB); compact the context or start a new session when it feels slow;
+- bigger requests are rate-limited more often (one long DSH session: about 37 % of attempts under 500 KB, 64 % above 800 KB); compact the conversation or start a new session past about 100k tokens;
+- agent loops multiply that wait: drawing an SVG and screenshotting it to self-check waits for a full reply at every step. The plugin sends only the 2 newest tool screenshots by default (`historyImages`), but the biggest saving is still to ask for a single pass ("no screenshot self-check") and lower the reasoning level;
 - tool calling needs aiProxy 1.1.0 or later — redeploy the function (`tcb fn deploy aiProxy --force`) after upgrading the plugin from 0.2.4 or earlier;
 - image input needs aiProxy 1.3.0 or later, on user messages only; `hy3` takes text only, and video / file input is not forwarded;
 - very long outputs can hit the function's 120 s timeout;

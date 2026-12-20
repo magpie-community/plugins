@@ -2,7 +2,7 @@
 
 面向[蚂蚁数科 DTMaaS](https://maas.antdigital.com)（`maas-api.antdigital.com/v1`）的轻量 [Magpie](https://usemagpie.ai) 供应商插件（供应商 ID：`dtmaas`）。
 
-[在 Magpie 中打开](https://usemagpie.ai/p/github/ikashana/magpie-dtmaas-auth) · [获取 DTMaaS API Key](https://maas.antdigital.com/console/api-key) · [Feedback](https://github.com/ikashana/magpie-dtmaas-auth/issues)
+[在 Magpie 中打开](https://usemagpie.ai/p/magpie-dtmaas-auth) · [npm](https://www.npmjs.com/package/magpie-dtmaas-auth) · [获取 DTMaaS API Key](https://maas.antdigital.com/console/api-key) · [Feedback](https://github.com/ikashana/magpie-dtmaas-auth/issues)
 
 ## 功能介绍
 
@@ -22,12 +22,15 @@
 
 ### 安装
 
-- **方式一（Magpie 界面发现）**：打开 Magpie「插件 → 发现 → 非官方插件 · GitHub」，搜索 `dtmaas` 或 `蚂蚁数科 DTMaaS` 安装（GitHub 索引可能存在数分钟延迟）。
-- **方式二（分享链接）**：在浏览器打开 [usemagpie.ai/p/github/ikashana/magpie-dtmaas-auth](https://usemagpie.ai/p/github/ikashana/magpie-dtmaas-auth)。
+- **方式一（Magpie 界面搜索，推荐）**：打开 Magpie「插件 → 发现 → npm 上的插件」，搜索 `magpie-dtmaas-auth` 或 `dtmaas` 一键安装。
+- **方式二（分享链接）**：在浏览器打开 [usemagpie.ai/p/magpie-dtmaas-auth](https://usemagpie.ai/p/magpie-dtmaas-auth)。
 - **方式三（命令行）**：
 
 ```powershell
-# 从 GitHub 安装
+# 从 npm 安装（推荐）
+magpie plugin add magpie-dtmaas-auth
+
+# 或从 GitHub 安装
 magpie plugin add github:ikashana/magpie-dtmaas-auth
 
 # 登录（按提示选择方式 1 / 2 / 3）
@@ -68,7 +71,7 @@ node --test test.mjs
 
 A lightweight [Magpie](https://usemagpie.ai) provider plugin for [Ant Digital DTMaaS](https://maas.antdigital.com) (`maas-api.antdigital.com/v1`), exposed under provider ID `dtmaas`.
 
-[Open in Magpie](https://usemagpie.ai/p/github/ikashana/magpie-dtmaas-auth) · [Get API Key](https://maas.antdigital.com/console/api-key) · [Issues](https://github.com/ikashana/magpie-dtmaas-auth/issues)
+[Open in Magpie](https://usemagpie.ai/p/magpie-dtmaas-auth) · [npm](https://www.npmjs.com/package/magpie-dtmaas-auth) · [Get API Key](https://maas.antdigital.com/console/api-key) · [Issues](https://github.com/ikashana/magpie-dtmaas-auth/issues)
 
 ## Features
 
@@ -84,10 +87,13 @@ A lightweight [Magpie](https://usemagpie.ai) provider plugin for [Ant Digital DT
 ## Installation & Removal
 
 ```powershell
-# Install from GitHub
+# Install from npm (recommended)
+magpie plugin add magpie-dtmaas-auth
+
+# Or install from GitHub
 magpie plugin add github:ikashana/magpie-dtmaas-auth
 
-# Or search "dtmaas" in Magpie -> Plugins -> Discover -> Unofficial plugins (GitHub)
+# Or search "magpie-dtmaas-auth" / "dtmaas" in Magpie -> Plugins -> Discover -> npm
 magpie plugin login dtmaas
 magpie plugin list
 magpie quota refresh dtmaas

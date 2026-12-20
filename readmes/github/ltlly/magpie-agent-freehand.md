@@ -66,6 +66,6 @@ bun test freehand.test.mjs
 
 ## Attribution & License
 
-- Plugin code: MIT License.
+- Plugin code: [MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE) (`LicenseRef-MITNC-1.0`).
 - `icon.svg`: Freehand mark from [microsoft/FreeHand](https://github.com/microsoft/FreeHand) (MIT License).
 - Unofficial community integration; not affiliated with or endorsed by Microsoft.

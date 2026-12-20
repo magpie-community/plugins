@@ -1,12 +1,12 @@
 # Melete for Magpie
 
-**Melete 2026.12.20 · 明辨 Plus**
+**Melete 2026.12.20 · Prisma Pro**
 
 [简体中文](README.zh-CN.md) · English · [Español](README.es.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Русский](README.ru.md) · [Português](README.pt.md)
 
 Reflect on how you work with AI. After installing, open Melete Debrief in the Magpie sidebar.
 
-The interface and in-app changelog are available in nine languages, including Korean (한국어).
+The interface and in-app changelog are available in nine languages.
 
 **In your AI agent chat, say**
 
