@@ -652,7 +652,23 @@ export class NativeHTTPTransport {
       throw new NativeHTTPError(state.error, { step: "turn", status: res.status, headers: res.headers, body: text })
     }
     const ct = String(res.headers?.get?.("content-type") || "")
-    if (ct && !ct.toLowerCase().includes("text/event-stream")) throw new Error(`native turn returned ${ct}, expected text/event-stream`)
+    if (ct && !ct.toLowerCase().includes("text/event-stream")) {
+      let text = ""
+      try { text = await res.text() } catch {}
+      try {
+        const parsed = JSON.parse(text)
+        const err = nativeFrameError(parsed)
+        if (err) {
+          const code = Number.isInteger(parsed?.code) ? parsed.code : Number.isInteger(parsed?.data?.code) ? parsed.data.code : null
+          const said = String(parsed?.msg ?? parsed?.message ?? parsed?.error?.message ?? parsed?.data?.msg ?? "")
+          state.error = `/api/agent/conversation/turn: ${err}`
+          throw new NativeHTTPError(state.error, { step: "turn", code, said: said || err })
+        }
+      } catch (e) {
+        if (e instanceof NativeHTTPError) throw e
+      }
+      throw new Error(`native turn returned ${ct}, expected text/event-stream`)
+    }
     if (!res.body || typeof res.body.getReader !== "function") throw new Error("native turn response has no readable body")
     return res
   }

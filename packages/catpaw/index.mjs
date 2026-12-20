@@ -1856,7 +1856,8 @@ async function openNativeToolChat({ token, chat, spec, signal }) {
   const input = Array.isArray(chat.messages) ? chat.messages.slice() : []
   if (!input.length) return null
   const lastRole = input[input.length - 1]?.role
-  if (lastRole !== "user") input.push({ role: "user", content: NATIVE_CONTINUE_AFTER_TOOL })
+  if (lastRole === "tool") input.push({ role: "user", content: NATIVE_CONTINUE_AFTER_TOOL })
+  else if (lastRole !== "user") return null
   const state = new proto.NativeConversation()
   const transport = new proto.NativeHTTPTransport({ origin: ORIGIN, headers: gatewayHeaders(token), fetchImpl: fetch })
   let response
@@ -1918,10 +1919,15 @@ function nativeToolResponse(result, { id, created, model }) {
 // reasoning/content/tool-call chunks, not on SSE comments (`: ka`). The
 // caller only gets here after openNativeToolChat has awaited the accepted
 // round/event/turn headers, so refusals before that keep their HTTP status.
-function nativeToolStreamingResponse(meta, opened) {
+function nativeToolStreamingResponse(meta, opened, signal) {
   const encoder = new TextEncoder()
   let closed = false
   let keepalive = null
+  let onAbort = null
+  const abortUpstream = () => {
+    opened.state?.cancel?.("client cancelled")
+    try { opened.response?.body?.cancel?.().catch?.(() => {}) } catch {}
+  }
   const body = new ReadableStream({
     start(controller) {
       const push = (text) => {
@@ -1929,10 +1935,14 @@ function nativeToolStreamingResponse(meta, opened) {
         try { controller.enqueue(encoder.encode(text)); return true } catch { closed = true; return false }
       }
       const stop = () => {
-        if (keepalive) clearInterval(keepalive)
+        clearInterval(keepalive)
         keepalive = null
+        if (onAbort) { signal?.removeEventListener?.("abort", onAbort); onAbort = null }
         if (!closed) { closed = true; try { controller.close() } catch {} }
       }
+      onAbort = () => { abortUpstream(); stop() }
+      if (signal?.aborted) { onAbort(); return }
+      signal?.addEventListener?.("abort", onAbort, { once: true })
       const frame = (delta, finish = null) => {
         if (!push(`data: ${JSON.stringify({ ...meta, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`)) return false
         return true
@@ -1996,8 +2006,10 @@ function nativeToolStreamingResponse(meta, opened) {
     },
     cancel() {
       closed = true
-      if (keepalive) clearInterval(keepalive)
+      clearInterval(keepalive)
       keepalive = null
+      if (onAbort) { signal?.removeEventListener?.("abort", onAbort); onAbort = null }
+      abortUpstream()
     },
   })
   return new Response(body, { status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } })
@@ -2104,7 +2116,7 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
                 // round, event and turn were accepted with HTTP 200; only now
                 // is it safe to commit to a 200 SSE response. Later read or
                 // protocol failures are reported as an SSE error chunk.
-                return nativeToolStreamingResponse({ id, created, model }, opened)
+                return nativeToolStreamingResponse({ id, created, model }, opened, init.signal)
               }
               if (opened) {
                 try {

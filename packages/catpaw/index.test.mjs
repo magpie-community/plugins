@@ -2496,4 +2496,51 @@ describe("optional native tool transport", () => {
     expect(buffered.status).toBe(502)
     expect((await buffered.json()).error.message).toContain("missing the protocol DONE")
   })
+
+  test("option-on assistant-tail prefill falls back to the text path without injecting tool-result nudge", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    const loader = await native.auth.loader(getAuth)
+    fake.state.reset()
+    const res = await request(loader, {
+      model: "longcat-2.0",
+      stream: false,
+      messages: [
+        { role: "user", content: "hello" },
+        { role: "assistant", content: "prefill" },
+      ],
+      tools: nativeTools,
+      tool_choice: "auto",
+    })
+    expect(res.status).toBe(200)
+    expect(fake.state.turnBodies[0].toolConfigs ?? []).toEqual([])
+  })
+
+  test("option-on HTTP 200 JSON refusal on /turn preserves 401/402 classification", async () => {
+    const proto = await import("./native_proto.mjs")
+    for (const [body, wantCode] of [
+      [{ code: 4010, msg: "passport expired" }, 4010],
+      [{ code: 500, msg: "当前余额不足" }, 500],
+    ]) {
+      const state = new proto.NativeConversation()
+      const transport = new proto.NativeHTTPTransport({
+        origin: "https://ai.catpaw.meituan.com",
+        headers: {},
+        fetchImpl: async (url) => {
+          if (String(url).endsWith("/turn")) {
+            return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
+          }
+          return new Response(JSON.stringify({ code: 0 }), { status: 200, headers: { "content-type": "application/json" } })
+        },
+      })
+      let err = null
+      try {
+        await transport.openRound(state, { messages: [{ role: "user", content: "hi" }], tools: nativeTools, toolChoice: "auto", modelType: 77 })
+      } catch (e) {
+        err = e
+      }
+      expect(err).toBeInstanceOf(proto.NativeHTTPError)
+      expect(err.step).toBe("turn")
+      expect(err.code).toBe(wantCode)
+    }
+  })
 })
