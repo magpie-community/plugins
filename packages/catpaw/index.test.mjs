@@ -439,13 +439,16 @@ describe("chat", () => {
     expect(second).toContain("did not include a valid tool call")
   })
 
-  test("a truncated JSON head in streaming still flushes as content", async () => {
-    fake.state.turnFramesQueue = [
-      [
-        { message: { content: [{ type: "text", text: '{"tool_calls":[{"name":"Bash"' }] } },
-        { message: { content: [{ type: "text", text: '{"tool_calls":[{"name":"Bash"' }] }, finished: true },
-      ],
+  // up to 0.2.9 a call cut short went to the agent as text with finish
+  // stop, so the agent ran nothing and the turn ended (aaron0x10 on X).
+  // Now it is asked again once, and cut again it ends with the plugins'
+  // cut-short error, which magpie asks again on
+  test("a truncated JSON head in streaming ends with the cut-short error, not as text", async () => {
+    const cut = [
+      { message: { content: [{ type: "text", text: '{"tool_calls":[{"name":"Bash"' }] } },
+      { message: { content: [{ type: "text", text: '{"tool_calls":[{"name":"Bash"' }] }, finished: true },
     ]
+    fake.state.turnFramesQueue = [cut, cut]
     const loader = await plugin.auth.loader(getAuth)
     const res = await loader.fetch(`${fake.url}/api/agent/chat/completions`, {
       method: "POST",
@@ -458,8 +461,12 @@ describe("chat", () => {
     })
     const text = await res.text()
     expect(res.status).toBe(200)
-    expect(text).toContain('"finish_reason":"stop"')
+    expect(text).toContain("the model's tool call, written as text, was cut short; it is not sent on as the answer")
+    expect(text).not.toContain('"finish_reason":"stop"')
     expect(text).not.toContain('"finish_reason":"tool_calls"')
+    expect(text).not.toContain('\\"tool_calls')
+    expect(text.endsWith("data: [DONE]\n\n")).toBe(true)
+    expect(fake.state.turns).toBe(2)
   })
 
   test("multiple calls in one reply all come out", async () => {
@@ -1400,13 +1407,27 @@ describe("a call after prose (aaron0x10 on X, 0.2.7)", () => {
     expect(content).toBe(reply)
   })
 
-  test("stream: a fence never closed still goes out as text at the end", async () => {
-    const reply = "Partial:\n```json\n" + lsCall.slice(0, 25)
+  test("stream: a JSON fence never closed that is no call still goes out as text at the end", async () => {
+    const reply = 'Partial:\n```json\n{"files": ["a", "b"'
     fake.state.turnFramesQueue = [growing(reply, [4, 15])]
     const { content, calls, finish } = sseOf(await (await ask({ stream: true })).text())
     expect(calls).toHaveLength(0)
     expect(finish).toEqual(["stop"])
     expect(content).toBe(reply)
+  })
+
+  test("stream: a call's fence cut short after prose ends with the cut-short error (aaron0x10 on X, 0.2.9)", async () => {
+    // the prose went out already, so the plugin can't ask again unseen;
+    // the error tells the gateway to (it did end as text, finish stop)
+    const reply = "Partial:\n```json\n" + lsCall.slice(0, 25)
+    fake.state.turnFramesQueue = [growing(reply, [4, 15])]
+    const raw = await (await ask({ stream: true })).text()
+    const { content, calls, finish } = sseOf(raw)
+    expect(calls).toHaveLength(0)
+    expect(finish).toEqual([])
+    expect(content).toBe("Partial:\n")
+    expect(raw).toContain("was cut short; it is not sent on as the answer")
+    expect(fake.state.turns).toBe(1)
   })
 
   test("tool_choice none: a call after prose stays text", async () => {
@@ -1430,6 +1451,244 @@ describe("a call after prose (aaron0x10 on X, 0.2.7)", () => {
     expect(prompt).toContain('{"tool_calls":[{"name":"shell","arguments":{"command":["ls"]}}]}')
     expect(prompt).not.toContain("Tool call requested")
   })
+})
+
+describe("a call written almost right (aaron0x10 on X, 0.2.9)", () => {
+  // longcat-2.5 writes the instructed {"tool_calls":[…]} wrong now and
+  // then: 94 of 1980 calls in a day went to the agent as text with finish
+  // stop, and the agent ran nothing. The reporter named a bracket too many
+  // or too few, a closing tag's leftovers and escapes JSON doesn't have.
+  // These replies are built from the instructed shape with each fault put
+  // in by hand, not captured from the model.
+  const shell = { type: "function", function: { name: "shell", parameters: { type: "object", properties: { command: { type: "array", items: { type: "string" } }, workdir: { type: "string" } }, required: ["command"] } } }
+  const grep = { type: "function", function: { name: "grep", parameters: { type: "object", properties: { pattern: { type: "string" }, path: { type: "string" } }, required: ["pattern"] } } }
+  const tools = [shell, grep]
+  const call = (name, args) => JSON.stringify({ tool_calls: [{ name, arguments: args }] })
+  const ls = call("shell", { command: ["ls", "-la"] })
+  const lsArgs = { command: ["ls", "-la"] }
+  const CUT = "the model's tool call, written as text, was cut short; it is not sent on as the answer"
+  const UNREADABLE = "the model's tool call, written as text, can't be read; it is not sent on as the answer"
+  const ask = async (body) => {
+    const loader = await plugin.auth.loader(getAuth)
+    return loader.fetch(`${fake.url}/api/agent/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "longcat-2.5", messages: [{ role: "user", content: "list the files" }], tools, ...body }),
+    })
+  }
+  const growing = (text, cuts) => [
+    ...cuts.filter((n) => n > 0 && n < text.length).map((n) => ({ message: { type: "assistant", status: 1, content: [{ type: "text", text: text.slice(0, n) }] } })),
+    { message: { type: "assistant", status: 1, content: [{ type: "text", text }] }, finished: true },
+  ]
+  const sseOf = (text) => {
+    const chunks = text.split("\n\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+    const content = chunks.map((c) => c.choices?.[0]?.delta?.content ?? "").join("")
+    const calls = []
+    for (const c of chunks) {
+      for (const t of c.choices?.[0]?.delta?.tool_calls ?? []) {
+        calls[t.index] ??= { id: t.id, name: "", arguments: "" }
+        if (t.function?.name) calls[t.index].name = t.function.name
+        calls[t.index].arguments += t.function?.arguments ?? ""
+      }
+    }
+    const finish = chunks.map((c) => c.choices?.[0]?.finish_reason).filter(Boolean)
+    const error = chunks.find((c) => c.error)?.error?.message ?? null
+    return { content, calls, finish, error }
+  }
+  // every cut a stream can have: inside the head, mid-JSON, near the end
+  const cutsOf = (text) => [1, 2, 5, Math.floor(text.length / 2), text.length - 2, text.length - 1]
+
+  const mended = [
+    ["a closing brace too many", ls + "}", lsArgs],
+    ["closing brackets too many", ls + "]}", lsArgs],
+    ["the last brace left out", ls.slice(0, -1), lsArgs],
+    ["a brace left out before a bracket", ls.replace("]}}]}", "]}]}"), lsArgs],
+    ["a <longcat_tool_call> tag around it", `<longcat_tool_call>${ls}</longcat_tool_call>`, lsArgs],
+    ["tags on lines of their own", `<tool_call>\n${ls}\n</tool_call>`, lsArgs],
+    ["a <|tool_call_begin|> pair around it", `<|tool_call_begin|>${ls}<|tool_call_end|>`, lsArgs],
+    ["a closing tag cut short after it", `${ls}</longcat_tool_ca`, lsArgs],
+    ["a closing tag's tail after it", `${ls}call>`, lsArgs],
+    ["a brace too many and a closing tag", `<longcat_tool_call>${ls}}</longcat_tool_call>`, lsArgs],
+    // \d, \. and \U are no JSON escapes: the backslash stands for itself
+    ["escapes JSON doesn't have", String.raw`{"tool_calls":[{"name":"grep","arguments":{"pattern":"\d+\.mjs$","path":"C:\Users\dev"}}]}`, { pattern: String.raw`\d+\.mjs$`, path: String.raw`C:\Users\dev` }],
+  ]
+  for (const [label, reply, args] of mended) {
+    test(`buffered: ${label} is read as the call`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, [3])]
+      const body = await (await ask({})).json()
+      expect(body.choices[0].finish_reason).toBe("tool_calls")
+      expect(body.choices[0].message.tool_calls).toHaveLength(1)
+      expect(JSON.parse(body.choices[0].message.tool_calls[0].function.arguments)).toEqual(args)
+      expect(body.choices[0].message.content).toBeNull()
+      expect(fake.state.turns).toBe(1)
+    })
+
+    test(`stream: ${label} is read as the call, and none of it goes out as text`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, cutsOf(reply))]
+      const { content, calls, finish, error } = sseOf(await (await ask({ stream: true })).text())
+      expect(error).toBeNull()
+      expect(finish).toEqual(["tool_calls"])
+      expect(calls).toHaveLength(1)
+      expect(JSON.parse(calls[0].arguments)).toEqual(args)
+      expect(content).toBe("")
+      expect(fake.state.turns).toBe(1)
+    })
+  }
+
+  for (const [label, reply] of [
+    ["a tagged call with a brace too many", "Listing the files.\n<longcat_tool_call>\n" + ls + "}\n</longcat_tool_call>\nThen I'll read them."],
+    ["a call with its last brace left out", "Listing the files.\n" + ls.slice(0, -1)],
+    ["a call with an escape JSON doesn't have", "Listing the files.\n" + call("grep", { pattern: "PLACEHOLDER" }).replace("PLACEHOLDER", String.raw`\w+`) + "\nThen I'll read them."],
+  ]) {
+    test(`stream: ${label} after prose is a call; the prose streams, tags and JSON never do`, async () => {
+      const at = reply.indexOf("\n")
+      fake.state.turnFramesQueue = [growing(reply, [5, at + 1, at + 2, at + 12, at + 30, reply.length - 4])]
+      const { content, calls, finish, error } = sseOf(await (await ask({ stream: true })).text())
+      expect(error).toBeNull()
+      expect(finish).toEqual(["tool_calls"])
+      expect(calls).toHaveLength(1)
+      expect(content).toContain("Listing the files.")
+      expect(content).not.toContain("tool_call")
+      expect(content).not.toContain("{")
+      if (reply.endsWith("read them.")) expect(content).toContain("Then I'll read them.")
+    })
+
+    test(`buffered: ${label} after prose is a call, and the prose stays the content`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, [5])]
+      const body = await (await ask({})).json()
+      expect(body.choices[0].finish_reason).toBe("tool_calls")
+      expect(body.choices[0].message.tool_calls).toHaveLength(1)
+      expect(body.choices[0].message.content).toStartWith("Listing the files.")
+      expect(body.choices[0].message.content).not.toContain("tool_call")
+    })
+  }
+
+  test("a closing tag on its own line, streamed a character at a time, never goes out", async () => {
+    const reply = `Reading.\n<tool_call>\n${ls}\n</tool_call>\nDone.`
+    fake.state.turnFramesQueue = [growing(reply, Array.from({ length: reply.length - 1 }, (_, i) => i + 1))]
+    const { content, calls } = sseOf(await (await ask({ stream: true })).text())
+    expect(calls).toHaveLength(1)
+    expect(content.replace(/\n+/g, "\n")).toBe("Reading.\nDone.")
+  })
+
+  test("a closing tag in the answer's own XML, with no call before it, goes out as written", async () => {
+    const reply = "The plugin's manifest:\n<tool>\n  <name>shell</name>\n</tool>\n</function>\nThat's all."
+    for (const stream of [false, true]) {
+      fake.state.turnFramesQueue = [growing(reply, stream ? Array.from({ length: reply.length - 1 }, (_, i) => i + 1) : [3])]
+      const res = await ask(stream ? { stream: true } : {})
+      if (stream) {
+        const { content, calls, error } = sseOf(await res.text())
+        expect(error).toBeNull()
+        expect(calls).toHaveLength(0)
+        expect(content).toBe(reply)
+      } else {
+        const body = await res.json()
+        expect(body.choices[0].finish_reason).toBe("stop")
+        expect(body.choices[0].message.content).toBe(reply)
+      }
+    }
+  })
+
+  test("many closing tags after a call are read at once, not tried every way", async () => {
+    // each piece of the tail reads one way only: a tail that isn't junk
+    // fails at once however long (a tail read two ways per tag took 2^n)
+    const reply = ls + "</tool_call>".repeat(400)
+    const bad = ls + "<a>".repeat(400) + " and words"
+    const t0 = performance.now()
+    expect(_internal.splitReply(reply, tools, "auto").calls).toHaveLength(1)
+    expect(_internal.splitReply(bad, tools, "auto").calls).toHaveLength(0)
+    expect(performance.now() - t0).toBeLessThan(1000)
+  })
+
+  // what is never made up: a mended call must name a tool the request
+  // declared, carry an object for its arguments and every one its tool
+  // requires. Each reply here has the instructed wrapper, so it is no
+  // answer either: asked again once, and failing again it ends with the
+  // plugins' error, never as text with finish stop
+  const refused = [
+    ["a tool the request didn't declare", call("rm_rf", { path: "/" }) + "}", UNREADABLE],
+    ["arguments that aren't an object", '{"tool_calls":[{"name":"shell","arguments":"ls -la"}]}}', UNREADABLE],
+    ["a required argument left out", call("shell", { workdir: "/tmp" }) + "}", UNREADABLE],
+    ["a comma left out (nothing to mend)", '{"tool_calls":[{"name":"shell","arguments":{"command":["ls" "-la"]}}]}', UNREADABLE],
+    ["a reply cut inside a string", ls.slice(0, 50), CUT],
+    ["a reply cut after a key", '{"tool_calls":[{"name":"shell","arguments":{"command":', CUT],
+    ["a reply cut after a comma", '{"tool_calls":[{"name":"shell","arguments":{"command":["ls",', CUT],
+    // closing it there would run rm on /tmp/a alone
+    ["a reply cut after a whole value inside the arguments", '{"tool_calls":[{"name":"shell","arguments":{"command":["rm","-rf","/tmp/a"', CUT],
+    ["a reply cut after the name, before any arguments", '{"tool_calls":[{"name":"shell"', CUT],
+    ["a reply cut on an escape's backslash", '{"tool_calls":[{"name":"shell","arguments":{"command":["ls\\', CUT],
+    ["a call tag and nothing after it", "<longcat_tool_call>", CUT],
+  ]
+  for (const [label, reply, said] of refused) {
+    test(`buffered: ${label} is no call, and twice over it is a 502 the gateway asks again on`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, [3]), growing(reply, [3])]
+      const res = await ask({})
+      expect(res.status).toBe(502)
+      const body = await res.json()
+      expect(body.error.message).toContain(said)
+      expect(body.error.message).not.toMatch(/invalid|malformed|overloaded|rate/i)
+      expect(fake.state.turns).toBe(2)
+    })
+
+    test(`stream: ${label} ends with the error event, nothing of it sent as text`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, cutsOf(reply)), growing(reply, cutsOf(reply))]
+      const raw = await (await ask({ stream: true })).text()
+      const { content, calls, finish, error } = sseOf(raw)
+      expect(error).toContain(said)
+      expect(calls).toHaveLength(0)
+      expect(finish).toEqual([])
+      expect(content).toBe("")
+      expect(raw.endsWith("data: [DONE]\n\n")).toBe(true)
+      expect(fake.state.turns).toBe(2)
+    })
+  }
+
+  for (const stream of [false, true]) {
+    test(`${stream ? "stream" : "buffered"}: a call that can't be read is asked for again, unseen, and the second answer is the call`, async () => {
+      const broken = '{"tool_calls":[{"name":"shell","arguments":{"command":["ls" "-la"]}}]}'
+      fake.state.turnFramesQueue = [growing(broken, [4]), growing(ls, [4])]
+      const res = await ask(stream ? { stream: true } : {})
+      const got = stream ? sseOf(await res.text()) : await res.json()
+      const calls = stream ? got.calls : got.choices[0].message.tool_calls.map((c) => c.function)
+      expect(calls).toHaveLength(1)
+      expect(JSON.parse(calls[0].arguments)).toEqual(lsArgs)
+      if (stream) expect(got.content).toBe("")
+      expect(fake.state.turns).toBe(2)
+      // the failed reply rides along, and the model is told what was wrong
+      const prompt = fake.state.conversations.at(-1).prompt
+      expect(prompt).toContain(broken)
+      expect(prompt).toContain("was not valid JSON")
+    })
+  }
+
+  test("stream: a call after prose that can't be read ends with the error; the prose went out and isn't asked again", async () => {
+    const reply = 'Let me look.\n{"tool_calls":[{"name":"shell","arguments":{"command":["ls" "-la"]}}]}\n'
+    fake.state.turnFramesQueue = [growing(reply, [4, 13, 40])]
+    const { content, calls, finish, error } = sseOf(await (await ask({ stream: true })).text())
+    expect(content.trim()).toBe("Let me look.")
+    expect(calls).toHaveLength(0)
+    expect(finish).toEqual([])
+    expect(error).toContain(UNREADABLE)
+    expect(fake.state.turns).toBe(1)
+  })
+
+  for (const [label, reply] of [
+    ["prose with braces and backslashes", "Match it with \\d+ and wrap it in {braces}.\n{not json}\nThat's all."],
+    ["a JSON example that is no call", 'The config looks like:\n{"name": "demo", "port": 8080}}\nEdit it.'],
+    ["an empty reply", ""],
+  ]) {
+    test(`${label} with no tool-call wrapper still goes out as text, asked once`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, [3]), growing(reply, [3])]
+      const s = sseOf(await (await ask({ stream: true })).text())
+      expect(s.error).toBeNull()
+      expect(s.finish).toEqual(["stop"])
+      expect(s.content).toBe(reply)
+      fake.state.turnFramesQueue = [growing(reply, [3])]
+      const body = await (await ask({})).json()
+      expect(body.choices[0].finish_reason).toBe("stop")
+      expect(body.choices[0].message.content).toBe(reply)
+      expect(fake.state.turns).toBe(2)
+    })
+  }
 })
 
 describe("helpers", () => {

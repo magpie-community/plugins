@@ -657,8 +657,11 @@ function argsObject(args, name, tools) {
 
 // one parsed payload → OpenAI tool_calls: {"tool_calls":[…]}, {"tool_uses":
 // […]}, an array of calls, or one bare {name, arguments}. Unknown names are
-// dropped; a drifted name case is matched back to the declaration
-function callsOfPayload(parsed, tools, toolChoice, strict = false) {
+// dropped; a drifted name case is matched back to the declaration. repaired
+// (a payload repairJson mended) takes its calls only when every one of them
+// names a tool it may call and has an object for its arguments: a mend that
+// read any of it wrong reads as no call
+function callsOfPayload(parsed, tools, toolChoice, strict = false, repaired = false) {
   if (!parsed || typeof parsed !== "object") return []
   let items = Array.isArray(parsed)
     ? parsed
@@ -680,16 +683,218 @@ function callsOfPayload(parsed, tools, toolChoice, strict = false) {
   for (const call of items) {
     const rawName = call?.name || call?.tool || call?.function?.name || ""
     const name = resolveToolName(rawName, tools)
-    if (!name) continue
-    if (choice.mode === "named" && name !== choice.name) continue
-    const args = argsObject(call?.arguments ?? call?.input ?? call?.parameters ?? call?.function?.arguments ?? {}, name, tools)
-    if (missesRequired(rawName, name, args, tools, strict)) continue
+    const given = call?.arguments ?? call?.input ?? call?.parameters ?? call?.function?.arguments
+    const raw = given ?? {}
+    const ok = name && (choice.mode !== "named" || name === choice.name)
+    // mended, the arguments are the model's own object, never {} for none
+    if (repaired && (!ok || !isObject(typeof given === "string" ? parseJsonLoose(given) : given))) return []
+    if (!ok) continue
+    const args = argsObject(raw, name, tools)
+    if (missesRequired(rawName, name, args, tools, strict)) {
+      if (repaired) return []
+      continue
+    }
     out.push({ id: callId(), type: "function", function: { name, arguments: JSON.stringify(args) } })
   }
   return out
 }
 
+const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v)
+
 const parsePayload = (text) => parseJsonLoose(text) ?? repairJsonControlChars(text)
+
+// ── a call the model wrote almost right ──────────────────────────────────
+//
+// longcat-2.5 writes the instructed {"tool_calls":[…]} wrong now and then
+// (aaron0x10 on X, catpaw 0.2.9: 94 of 1980 calls in a day): a bracket too
+// many or too few, a tool-call tag around it or a cut-off piece of one after
+// it, a backslash JSON has no escape for (grep "\d+"). JSON.parse refused
+// those, and the call went to the agent as text with finish_reason stop: the
+// agent ran nothing. repairJson mends just those, with bounds, and a mended
+// call is taken only when it parses, names a tool the request declared, has
+// an object for its arguments and every argument its tool requires. It never
+// adds a value: a reply cut inside a string, or after a key or a comma, is
+// not mended.
+
+// a tag a model wraps a call in: its own chat template's
+// (<longcat_tool_call>, <tool_call>, <|tool_call_begin|>, <function_call>)
+const CALL_TAG = /^<\|?\/?[^<>\s]{0,48}>/
+const isCallTag = (tag) => /tool|function/i.test(tag)
+// what may follow a call's closing bracket and still leave it a call:
+// closing tags or the cut-off rest of one (</tool_ca, call>), brackets too
+// many, a fence's end. Each piece reads one way only, so a tail that isn't
+// junk fails at once, however long
+const TAIL_JUNK = /^(?:\s|<[^<>\s]{0,48}>|<[^<>\s]{0,48}$|[^<>\s\]}`]{1,48}>|[\]}]|```)*$/
+// a line with nothing but a call's closing tag, or the start of one where
+// the reply ends: </longcat_tool_call>, <|tool_call_end|>, </tool_ca
+const CLOSING_TAG = /^<(?:\/[^<>\s]{1,48}|\|[^<>\s]{0,40}end[^<>\s]{0,8})>?$/i
+const closingTagLine = (line) =>
+  line.length > 0 && line.length <= 160 && isCallTag(line) && line.split(/(?=<)/).every((t) => CLOSING_TAG.test(t.trim()))
+// a line still too short to tell from a tag's start
+const tagSoFar = (line) => /^<\|?\/?[^<>\s]{0,48}$/.test(line)
+// mended brackets in one call at most: a model's slip, not a rewrite
+const MAX_BRACKET_FIXES = 6
+
+// the call tags and fence that open text, skipped: where its JSON starts
+function payloadStart(text) {
+  let s = String(text ?? "").trim()
+  const fence = s.match(/^```(?:json)?[ \t]*\n?/i)
+  if (fence) s = s.slice(fence[0].length).trimStart()
+  let tagged = false
+  for (let tag; (tag = s.match(CALL_TAG)) && isCallTag(tag[0]); tagged = true) s = s.slice(tag[0].length).trimStart()
+  return { s, tagged }
+}
+
+// the tool-call JSON in text, mended: {value, closed} (closed: brackets
+// were added where the text ended), {cut: true} for a text that ends inside
+// a value, or null. dropStray: a closing bracket that doesn't close what is
+// open is dropped, else the brackets it skips are closed before it (both
+// are tried)
+function repairJson(text, dropStray) {
+  const { s, tagged } = payloadStart(text)
+  if (tagged && s === "") return { cut: true } // a call tag and nothing after it
+  if (s[0] !== "{" && s[0] !== "[") return null
+  let out = ""
+  const stack = []
+  let inString = false
+  let fixes = 0
+  let i = 0
+  let closed = false
+  for (; i < s.length; i++) {
+    const ch = s[i]
+    if (inString) {
+      if (ch === "\\") {
+        const n = s[i + 1]
+        if (n === undefined) return { cut: true }
+        if ('"\\/bfnrt'.includes(n)) {
+          out += ch + n
+          i++
+        } else if (n === "u" && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 2, i + 6))) {
+          out += s.slice(i, i + 6)
+          i += 5
+        } else out += "\\\\" // a backslash JSON has no escape for stands for itself
+        continue
+      }
+      if (ch === '"') inString = false
+      else if (ch < " ") {
+        out += ch === "\n" ? "\\n" : ch === "\r" ? "\\r" : ch === "\t" ? "\\t" : `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
+        continue
+      }
+      out += ch
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      out += ch
+      continue
+    }
+    if (ch === "{" || ch === "[") {
+      stack.push(ch === "{" ? "}" : "]")
+      out += ch
+      continue
+    }
+    if (ch === "}" || ch === "]") {
+      if (stack.at(-1) !== ch) {
+        if (++fixes > MAX_BRACKET_FIXES) return null
+        const under = stack.lastIndexOf(ch)
+        if (dropStray || under === -1) continue
+        while (stack.length > under + 1) out += stack.pop()
+      }
+      stack.pop()
+      out += ch
+      if (!stack.length) {
+        closed = true
+        break
+      }
+      continue
+    }
+    // a tag or a fence where the JSON should go on: the call ended there,
+    // its brackets left open
+    if ((ch === "<" || ch === "`") && TAIL_JUNK.test(s.slice(i))) break
+    out += ch
+  }
+  if (inString) return { cut: true } // cut inside a string: its value isn't whole
+  if (closed) {
+    if (!TAIL_JUNK.test(s.slice(i + 1))) return null
+    const value = parseJsonLoose(out)
+    return value == null ? null : { value, closed: false }
+  }
+  // still open where the text ends: closed only after a whole value, and
+  // only where every call's arguments are whole already. A text cut inside
+  // the arguments ("command":["rm","-rf","/tmp/a" of a longer list) closed
+  // there would run another command than the one the model was writing
+  const callDepth = s[0] === "[" ? 2 : /^\{\s*"(?:tool_calls|tool_uses)"/.test(s) ? 3 : 1
+  if (!/(?:["}\]\d]|true|false|null)\s*$/.test(out) || stack.length > callDepth || fixes + stack.length > MAX_BRACKET_FIXES) return { cut: true }
+  const value = parseJsonLoose(out + stack.reverse().join(""))
+  return value == null ? { cut: true } : { value, closed: true }
+}
+
+// whether text is a tool call the model meant to write: the instructed
+// {"tool_calls":…} (or {"tool_uses":…}), an object after a call tag, or a
+// bare {"name": a declared tool, "arguments": …}. Such a text that can't be
+// read is never the answer (callsOfBody)
+function meantAsCall(text, tools) {
+  const { s, tagged } = payloadStart(text)
+  if (tagged && (s === "" || s.startsWith("{"))) return true
+  if (/^\{\s*"(?:tool_calls|tool_uses)"\s*:/.test(s)) return true
+  const bare = s.match(/^\{\s*"name"\s*:\s*"([^"\\]{1,128})"\s*,\s*"arguments"\s*:/)
+  return !!bare && Array.isArray(tools) && !!resolveToolName(bare[1], tools)
+}
+
+// a payload's text → its calls, read as it is first and mended when that
+// fails. broken, when no call could be read from a text meant as one
+// (meantAsCall): "cut" for one that ends before it is whole, "unreadable"
+// for one that is whole and still can't be read, or that reads only mended
+// and then not as a call it may make (a tool it wasn't given, arguments
+// that aren't an object, one it requires left out). A text that reads as
+// written is what it was before: a call, or the text it is
+function callsOfBody(body, tools, toolChoice, strict = false) {
+  const parsed = parsePayload(body)
+  if (parsed) return { calls: callsOfPayload(parsed, tools, toolChoice, strict), broken: null }
+  let cut = false
+  for (const dropStray of [true, false]) {
+    const mended = repairJson(body, dropStray)
+    if (!mended) continue
+    if (mended.cut || mended.closed) cut = true
+    if (!mended.value) continue
+    // mended, a call is held to its tool's required arguments and to an
+    // object for them: nothing the model didn't write is made up
+    const calls = callsOfPayload(mended.value, tools, toolChoice, true, true)
+    if (calls.length) return { calls, broken: null }
+  }
+  if (!meantAsCall(body, tools)) return { calls: [], broken: null }
+  return { calls: [], broken: cut ? "cut" : "unreadable" }
+}
+
+// the plugins' contract for a text-form call that isn't sent on (plugins#38,
+// packages/trae and qoder): the turn ends with this error, never with the
+// call as the answer's text. magpie reads CUT_SHORT as a cut, asked again
+// with nobody resting (magpie's cutWords, #2873); UNREADABLE as any other
+// failure, retried and failed over (#2414)
+const CUT_SHORT = "the model's tool call, written as text, was cut short; it is not sent on as the answer"
+const UNREADABLE = "the model's tool call, written as text, can't be read; it is not sent on as the answer"
+const brokenCallMessage = (broken) => `妙手 (CatPaw): ${broken === "cut" ? CUT_SHORT : UNREADABLE}`
+
+// whether a streamed reply's head may still be a call, and is held: an
+// object, a fence, or a call tag (or what may yet become one)
+function mayOpenCall(head) {
+  if (head.startsWith("{") || head.startsWith("```")) return true
+  if (head[0] !== "<") return false
+  const tag = head.slice(0, 64).match(CALL_TAG)
+  return tag ? isCallTag(tag[0]) : tagSoFar(head)
+}
+
+// asked once again, after a reply whose tool call couldn't be read: the
+// failed reply rides along as the assistant's turn
+function brokenToolRetryMessage(toolChoice) {
+  const choice = normalizeToolChoice(toolChoice)
+  const name = choice.mode === "named" ? choice.name : "ToolName"
+  return [
+    "Your previous reply's tool call was not valid JSON, so it could not be run.",
+    "Write the call again as ONLY one JSON tool_calls payload: every bracket closed once, backslashes escaped, no tags, no explanation.",
+    `{"tool_calls":[{"name":"${name}","arguments":{"arg":"value"}}]}`,
+  ].join("\n")
+}
 
 // where the JSON object that opens at text[from] ("{") closes, or -1 while
 // it is still open. Strings are skipped whole, a literal newline inside one
@@ -721,38 +926,51 @@ function objectEnd(text, from, memo) {
 }
 
 // payloadAt reads what starts on the line at ls: a ```json (or bare ```)
-// fence, or a JSON object standing alone on its lines. {start, end, body}
-// for a whole one, {start, open: true} for one the text so far ends inside
-// (or a line too short yet to tell), null for anything else. A fence of
-// another language, or an object with words after it on its line ("例如
-// {…} 之类" is prose), is null
-function payloadAt(text, ls, memo) {
+// fence, a JSON object standing alone on its lines, or one after a call tag
+// (<longcat_tool_call>{…}). {start, end, body} for a whole one, {start,
+// open: true} for one the text so far ends inside (or a line too short yet
+// to tell), null for anything else. A fence of another language, or an
+// object with words after it on its line ("例如 {…} 之类" is prose), is
+// null; a closing tag or a stray bracket after it is not words. A line with
+// nothing but a call's closing tag is {start, end, junk: true}: it is said
+// to nobody. done: the text is the whole reply, and an object or a fence it
+// ends inside is whole as far as it goes (open: "cut" too)
+function payloadAt(text, ls, memo, done = false) {
   let j = ls
   while (text[j] === " " || text[j] === "\t") j++
   const nl = text.indexOf("\n", j)
   const lineEnd = nl === -1 ? text.length : nl
   const line = text.slice(j, lineEnd)
-  if (nl === -1 && (line === "" || "```".startsWith(line))) return { start: ls, open: true }
+  if (nl === -1 && !done && (line === "" || "```".startsWith(line) || tagSoFar(line))) return { start: ls, open: true }
+  const unclosed = (body) => (done ? { start: ls, end: text.length, body, cut: true } : { start: ls, open: true })
   if (line.startsWith("```")) {
-    if (nl === -1) return { start: ls, open: true } // the info string isn't whole yet
+    if (nl === -1) return unclosed(text.slice(lineEnd)) // the info string isn't whole yet
     if (!/^(json)?\s*$/i.test(line.slice(3))) return null
     const close = text.indexOf("```", lineEnd + 1)
-    if (close === -1) return { start: ls, open: true }
+    if (close === -1) return unclosed(text.slice(lineEnd + 1))
     const after = text.indexOf("\n", close + 3)
-    if (after === -1 && text.slice(close + 3).trim() === "") return { start: ls, open: true } // could still be ````
+    if (after === -1 && !done && text.slice(close + 3).trim() === "") return { start: ls, open: true } // could still be ````
     const end = after === -1 ? text.length : after
     if (text.slice(close + 3, end).trim() !== "") return null
     return { start: ls, end, body: text.slice(lineEnd + 1, close) }
   }
-  if (line.startsWith("{")) {
-    const close = objectEnd(text, j, memo)
-    if (close === -1) return { start: ls, open: true }
-    const after = text.indexOf("\n", close + 1)
-    const end = after === -1 ? text.length : after
-    if (text.slice(close + 1, end).trim() !== "") return null
-    return { start: ls, end, body: text.slice(j, close + 1) }
+  if (closingTagLine(line.trimEnd())) return { start: ls, end: lineEnd, junk: true }
+  let k = j // where the object opens
+  for (let tag; text[k] === "<" && (tag = text.slice(k, k + 64).match(CALL_TAG)) && isCallTag(tag[0]); ) {
+    k += tag[0].length
+    while (/\s/.test(text[k] ?? "")) k++
   }
-  return null
+  if (k > j && k >= text.length) return unclosed(text.slice(j))
+  if (text[k] !== "{") return null
+  const close = objectEnd(text, k, memo)
+  if (close === -1) return unclosed(text.slice(j))
+  const after = text.indexOf("\n", close + 1)
+  const end = after === -1 ? text.length : after
+  const rest = text.slice(close + 1, end)
+  if (!TAIL_JUNK.test(rest)) return null
+  // a closing tag may still be coming on this line
+  if (after === -1 && !done && rest.trim() !== "") return { start: ls, open: true }
+  return { start: ls, end, body: text.slice(j, end) }
 }
 
 // the line starts in text at or after from
@@ -778,62 +996,84 @@ function* lineStarts(text, from) {
 // asked for JSON alone still say what they are about to do first, and a
 // call after that prose went out to the agent as text, so the agent ran
 // nothing and the turn ended (aaron0x10 on X, catpaw 0.2.7). A call quoted
-// inside a sentence is not a call.
+// inside a sentence is not a call. broken (callsOfBody) when no call was
+// read and the reply holds one that couldn't be
 function splitReply(text, tools, toolChoice) {
   const raw = String(text ?? "")
-  const none = { calls: [], prose: raw }
+  const none = { calls: [], prose: raw, broken: null }
   if (normalizeToolChoice(toolChoice).mode === "none") return none
   if (!Array.isArray(tools) || tools.length === 0) return none
   const whole = raw.trim()
   if (!whole) return none
   const fenced = whole.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
-  const calls = callsOfPayload(parsePayload(fenced ? fenced[1].trim() : whole), tools, toolChoice)
-  if (calls.length) return { calls, prose: "" }
-  return callsAmongProse(raw, tools, toolChoice)
+  const own = callsOfBody(fenced ? fenced[1].trim() : whole, tools, toolChoice)
+  if (own.calls.length) return { calls: own.calls, prose: "", broken: null }
+  const among = callsAmongProse(raw, tools, toolChoice)
+  return among.calls.length ? among : { ...among, broken: own.broken ?? among.broken }
 }
 
 // the calls that stand on lines of their own in raw, held to their required
-// arguments, and the prose left around them
+// arguments, and the prose left around them. A call that can't be read
+// leaves the prose too (broken says so), and so does a call's closing tag
 function callsAmongProse(raw, tools, toolChoice) {
-  const none = { calls: [], prose: raw }
+  const none = { calls: [], prose: raw, broken: null }
   if (normalizeToolChoice(toolChoice).mode === "none") return none
   // the reply is whole: its end ends its last line, so a fence that closes
   // right at the end is closed
   const src = raw + "\n"
   const found = []
   const kept = []
+  let broken = null
   let at = 0
+  let callEnd = -1 // where the last call (or its closing tag) ended
   for (const ls of lineStarts(src, 0)) {
     if (ls < at || ls >= raw.length) continue
-    const seg = payloadAt(src, ls)
+    const seg = payloadAt(src, ls, undefined, true)
     if (!seg || seg.open) continue
-    const got = callsOfPayload(parsePayload(seg.body.trim()), tools, toolChoice, true)
-    if (!got.length) continue
-    found.push(...got)
+    // a closing tag is the call's only right after one: in an answer's
+    // own XML it is the answer's
+    if (seg.junk && !(callEnd >= 0 && raw.slice(callEnd, seg.start).trim() === "")) continue
+    const got = seg.junk ? { calls: [], broken: null } : callsOfBody(seg.body.trim(), tools, toolChoice, true)
+    if (!got.calls.length && !got.broken && !seg.junk) continue
+    found.push(...got.calls)
+    broken ??= got.broken
     kept.push(raw.slice(at, seg.start))
-    at = seg.end
+    at = Math.min(seg.end, raw.length)
+    callEnd = at
   }
-  if (!found.length) return none
+  if (at === 0) return none
   kept.push(raw.slice(at))
-  return { calls: found, prose: kept.join("").replace(/\n{3,}/g, "\n\n").trim() }
+  return { calls: found, prose: kept.join("").replace(/\n{3,}/g, "\n\n").trim(), broken: found.length ? null : broken }
 }
 
 // streaming, once the reply reads as prose: how far past from the text can
-// go out now. A line that starts a fence or a JSON object is held until
-// it closes; a call there is taken out (calls), anything else goes out as
-// it was. A line that starts any other way, or the rest of a line already
-// begun, goes out at once
+// go out now. A line that starts a fence, a JSON object or a call tag is
+// held until it closes; a call there is taken out (calls), one that can't
+// be read is held back too (broken), anything else goes out as it was. A
+// call's closing tag on its own line goes out to nobody. A line that
+// starts any other way, or the rest of a line already begun, goes out at
+// once
 function streamStep(text, from, tools, toolChoice, memo) {
   let p = from
   let emit = ""
   const calls = []
+  let broken = null
+  // where the last call (or its closing tag) ended, kept across steps in
+  // memo: a closing tag is the call's only right after one
+  const at = memo ?? {}
+  const afterCall = (q) => at.callEnd >= 0 && text.slice(at.callEnd, q).trim() === ""
   while (p < text.length) {
-    const seg = p === 0 || text[p - 1] === "\n" ? payloadAt(text, p, memo) : null
+    let seg = p === 0 || text[p - 1] === "\n" ? payloadAt(text, p, memo) : null
+    if (seg?.junk && !afterCall(p)) seg = null
     if (seg?.open) break
     if (seg) {
-      const got = callsOfPayload(parsePayload(seg.body.trim()), tools, toolChoice, true)
-      if (got.length) calls.push(...got)
-      else emit += text.slice(p, seg.end)
+      // a closing tag line is whole only with its newline
+      if (seg.junk && seg.end >= text.length) break
+      const got = seg.junk ? { calls: [], broken: null } : callsOfBody(seg.body.trim(), tools, toolChoice, true)
+      if (got.calls.length) calls.push(...got.calls)
+      else if (got.broken) broken ??= got.broken
+      else if (!seg.junk) emit += text.slice(p, seg.end)
+      if (seg.junk || got.calls.length || got.broken) at.callEnd = seg.end
       p = seg.end
       continue
     }
@@ -842,7 +1082,7 @@ function streamStep(text, from, tools, toolChoice, memo) {
     emit += text.slice(p, end)
     p = end
   }
-  return { emit, next: p, calls }
+  return { emit, next: p, calls, broken }
 }
 
 // a whole reply → its calls and the text left to say: native tool_use
@@ -850,8 +1090,8 @@ function streamStep(text, from, tools, toolChoice, memo) {
 // it leaves the text either way
 function callsOfReply(uses, text, chat) {
   const native = toolCallsFromUses(uses, chat.tools, chat.tool_choice)
-  const { calls, prose } = splitReply(text, chat.tools, chat.tool_choice)
-  return { calls: native.length ? native : calls, text: prose }
+  const { calls, prose, broken } = splitReply(text, chat.tools, chat.tool_choice)
+  return { calls: native.length ? native : calls, text: prose, broken: native.length || calls.length ? null : broken }
 }
 
 // the reply text → OpenAI tool_calls (splitReply's calls)
@@ -1204,6 +1444,7 @@ export async function CatPawAuthPlugin({ client } = {}) {
                 let reasoning = ""
                 let usage = null
                 let calls = []
+                let answer = ""
                 try {
                   const out = await runTurn(baseMessages)
                   text = out.text
@@ -1212,21 +1453,27 @@ export async function CatPawAuthPlugin({ client } = {}) {
                   if (wantsTools) {
                     // native tool_use blocks win; the instructed-JSON text
                     // path stays as the fallback
-                    ;({ calls, text } = callsOfReply(out.toolUses, text, chat))
-                    if (!calls.length && isToolChoiceRequired(chat.tool_choice)) {
+                    let broken
+                    ;({ calls, text: answer, broken } = callsOfReply(out.toolUses, text, chat))
+                    if (!calls.length && (broken || isToolChoiceRequired(chat.tool_choice))) {
                       // one explicit retry: the failed reply rides along as
                       // an assistant turn, since the retry line alone refers
                       // to something the model cannot see
                       const retried = await runTurn([
                         ...baseMessages,
                         { role: "assistant", content: text },
-                        { role: "user", content: forcedToolRetryMessage(chat.tool_choice) },
+                        { role: "user", content: broken ? brokenToolRetryMessage(chat.tool_choice) : forcedToolRetryMessage(chat.tool_choice) },
                       ])
                       text = retried.text
                       reasoning = retried.reasoning
                       usage = addUsage(usage, retried.usage)
-                      ;({ calls, text } = callsOfReply(retried.toolUses, text, chat))
+                      ;({ calls, text: answer, broken } = callsOfReply(retried.toolUses, text, chat))
                     }
+                    // a call it meant to write and couldn't, twice: an
+                    // error the gateway asks again on, never the call's
+                    // text as the answer (aaron0x10 on X, 0.2.9)
+                    if (broken) return errorResponse(502, brokenCallMessage(broken), { type: "api_error" })
+                    text = answer
                   }
                 } catch (e) {
                   return failResponse(e)
@@ -1319,12 +1566,14 @@ export async function CatPawAuthPlugin({ client } = {}) {
                   let live = ""
                   let sent = 0
                   let liveCalls = []
+                  let liveBroken = null // a call among the prose that couldn't be read
                   const memo = {}
                   const goLive = () => {
                     const step = streamStep(live, sent, chat.tools, chat.tool_choice, memo)
                     if (step.emit) push(sse(step.emit))
                     sent = step.next
                     liveCalls.push(...step.calls)
+                    liveBroken ??= step.broken
                   }
                   let fullText = ""
                   let calls = []
@@ -1346,7 +1595,7 @@ export async function CatPawAuthPlugin({ client } = {}) {
                         } else {
                           pending += ev.delta
                           const head = pending.trimStart()
-                          if (head !== "" && !head.startsWith("{") && !head.startsWith("```")) {
+                          if (head !== "" && !mayOpenCall(head)) {
                             // reads as prose: go live from here
                             committed = true
                             live = pending
@@ -1370,6 +1619,7 @@ export async function CatPawAuthPlugin({ client } = {}) {
                     // 0.2.7). The retry needs the reply held, so it stays
                     // for a forced choice, where nothing went out
                     let rest = "" // held text that still goes out
+                    let broken = null
                     if (wantsTools) {
                       const native = toolCallsFromUses(nativeUses, chat.tools, chat.tool_choice)
                       if (committed) {
@@ -1379,9 +1629,12 @@ export async function CatPawAuthPlugin({ client } = {}) {
                         liveCalls.push(...tail.calls)
                         rest = tail.prose
                         calls = native.length ? native : liveCalls
+                        // prose went out already, so it can't be asked again
+                        // here; the gateway can
+                        if (!calls.length) broken = liveBroken ?? tail.broken
                       } else {
-                        ;({ calls, text: rest } = callsOfReply(nativeUses, fullText, chat))
-                        if (!calls.length && forced) {
+                        ;({ calls, text: rest, broken } = callsOfReply(nativeUses, fullText, chat))
+                        if (!calls.length && (broken || forced)) {
                           // nothing streamed yet, so a retry is invisible to
                           // the agent; the failed reply rides along as an
                           // assistant turn, since the retry line alone refers
@@ -1389,13 +1642,18 @@ export async function CatPawAuthPlugin({ client } = {}) {
                           const retried = await runTurn([
                             ...baseMessages,
                             { role: "assistant", content: fullText },
-                            { role: "user", content: forcedToolRetryMessage(chat.tool_choice) },
+                            { role: "user", content: broken ? brokenToolRetryMessage(chat.tool_choice) : forcedToolRetryMessage(chat.tool_choice) },
                           ])
                           usage = addUsage(usage, retried.usage)
-                          ;({ calls, text: rest } = callsOfReply(retried.toolUses, retried.text, chat))
+                          ;({ calls, text: rest, broken } = callsOfReply(retried.toolUses, retried.text, chat))
                         }
                       }
                     }
+                    // a call it meant to write and couldn't: the stream ends
+                    // with the contract's error, which the gateway asks again
+                    // on, never with the call's text and finish stop, where
+                    // the agent runs nothing (aaron0x10 on X, 0.2.9)
+                    if (broken) throw new Error(brokenCallMessage(broken))
                     // prose that was held (it started JSON-shaped but never
                     // parsed, or sat around a call) still goes out —
                     // answering beats silence
@@ -1741,4 +1999,4 @@ export async function CatPawAuthPlugin({ client } = {}) {
 }
 
 // for tests
-export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage }
+export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, repairJson, callsOfBody, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage }
