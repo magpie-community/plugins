@@ -491,14 +491,13 @@ describe("chat", () => {
     expect(JSON.parse(body.choices[0].message.tool_calls[1].function.arguments)).toEqual({ command: "pwd" })
   })
 
-  test("an unknown tool name is dropped, not answered as text", async () => {
+  test("an unknown tool name is asked for again once, then answered as text", async () => {
     const callText = JSON.stringify({ tool_calls: [{ name: "TotallyUnknown", arguments: {} }] })
-    fake.state.turnFramesQueue = [
-      [
-        { message: { content: [{ type: "text", text: callText }] } },
-        { message: { content: [{ type: "text", text: callText }] }, finished: true },
-      ],
+    const turn = [
+      { message: { content: [{ type: "text", text: callText }] } },
+      { message: { content: [{ type: "text", text: callText }] }, finished: true },
     ]
+    fake.state.turnFramesQueue = [turn, turn]
     const loader = await plugin.auth.loader(getAuth)
     const res = await loader.fetch(`${fake.url}/api/agent/chat/completions`, {
       method: "POST",
@@ -511,6 +510,8 @@ describe("chat", () => {
     const body = await res.json()
     expect(body.choices[0].finish_reason).toBe("stop")
     expect(body.choices[0].message.content).toContain("TotallyUnknown")
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.conversations.at(-1).prompt).toContain("Call only these tools, by their exact names: Bash.")
   })
 
   test("a drifted name case is matched back to the declaration", async () => {
@@ -1687,6 +1688,138 @@ describe("a call written almost right (aaron0x10 on X, 0.2.9)", () => {
       expect(body.choices[0].finish_reason).toBe("stop")
       expect(body.choices[0].message.content).toBe(reply)
       expect(fake.state.turns).toBe(2)
+    })
+  }
+})
+
+describe("a call written almost right, from plugins#2153 (AaronWong1999, aaron0x10 on X)", () => {
+  // The reporter's own fixtures (plugins#2153 at 08c41e1b), the closest
+  // we have to the 94 real payloads: shapes 0.2.10 still answered as text,
+  // asked again for, or ran with an argument under the wrong key
+  const tool = (name, props, required = props) => ({
+    type: "function",
+    function: { name, parameters: { type: "object", properties: Object.fromEntries(props.map((k) => [k, { type: "string" }])), required } },
+  })
+  const exec = tool("exec_command", ["cmd", "workdir", "yield_time_ms", "max_output_tokens"], ["cmd"])
+  const tools = [exec, tool("shell", ["command"]), tool("edit", ["filePath", "oldString", "newString"]), tool("write", ["path", "content"]), tool("todowrite", ["todos"])]
+  const split = (text) => _internal.splitReply(text, tools, "auto")
+  const argsOf = (r) => r.calls.map((c) => JSON.parse(c.function.arguments))
+  const call = (a, b) =>
+    `{"name":"exec_command","arguments":{"cmd":"sed -n '${a},${b}p' calc_v23.py","workdir":"/Users/aaron/Desktop/aaron/arunbot","yield_time_ms":15000,"max_output_tokens":10000}}`
+  const payload = `{"tool_calls":[${call(120, 280)},${call(280, 470)}]}`
+  const ask = async (body) => {
+    const loader = await plugin.auth.loader(getAuth)
+    return loader.fetch(`${fake.url}/api/agent/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "longcat-2.5", messages: [{ role: "user", content: "read calc_v23.py" }], tools, ...body }),
+    })
+  }
+  const growing = (text, cuts) => [
+    ...cuts.map((n) => ({ message: { type: "assistant", status: 1, content: [{ type: "text", text: text.slice(0, n) }] } })),
+    { message: { type: "assistant", status: 1, content: [{ type: "text", text }] }, finished: true },
+  ]
+  const sseOf = (text) => {
+    const chunks = text.split("\n\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+    const content = chunks.map((c) => c.choices?.[0]?.delta?.content ?? "").join("")
+    const calls = []
+    for (const c of chunks)
+      for (const t of c.choices?.[0]?.delta?.tool_calls ?? []) {
+        calls[t.index] ??= { name: "", arguments: "" }
+        if (t.function?.name) calls[t.index].name = t.function.name
+        calls[t.index].arguments += t.function?.arguments ?? ""
+      }
+    const finish = chunks.map((c) => c.choices?.[0]?.finish_reason).filter(Boolean)
+    return { content, calls, finish }
+  }
+
+  for (const [label, reply, prose] of [
+    ["the payload wrapped in an array", `[${payload}]`, ""],
+    ["prose and payload on the same line", `I'll read those lines. ${payload}]}`, "I'll read those lines."],
+  ]) {
+    test(`buffered: ${label} is the two calls`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, [20])]
+      const body = await (await ask({})).json()
+      expect(body.choices[0].finish_reason).toBe("tool_calls")
+      expect(body.choices[0].message.tool_calls.map((c) => JSON.parse(c.function.arguments).cmd)).toEqual(["sed -n '120,280p' calc_v23.py", "sed -n '280,470p' calc_v23.py"])
+      expect(body.choices[0].message.content ?? "").toBe(prose)
+      expect(fake.state.turns).toBe(1)
+    })
+
+    test(`stream: ${label} is the two calls`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, [3, 20, Math.floor(reply.length / 2)])]
+      const { content, calls, finish } = sseOf(await (await ask({ stream: true })).text())
+      expect(calls.map((c) => JSON.parse(c.arguments).cmd)).toEqual(["sed -n '120,280p' calc_v23.py", "sed -n '280,470p' calc_v23.py"])
+      expect(finish).toEqual(["tool_calls"])
+      expect(content.trim()).toBe(prose)
+      expect(content).not.toContain("tool_calls")
+    })
+  }
+
+  test("a payload quoted inside a sentence stays text, buffered and streamed", async () => {
+    const reply = `例如 ${payload} 这样的格式。`
+    fake.state.turnFramesQueue = [growing(reply, [12])]
+    const body = await (await ask({})).json()
+    expect(body.choices[0].message.tool_calls).toBeUndefined()
+    expect(body.choices[0].message.content).toBe(reply)
+    fake.state.turnFramesQueue = [growing(reply, [3, 12, 60])]
+    const got = sseOf(await (await ask({ stream: true })).text())
+    expect(got.calls).toHaveLength(0)
+    expect(got.content).toBe(reply)
+    expect(got.finish).toEqual(["stop"])
+  })
+
+  test("a stray quote before the next call does not hide it", () => {
+    const r = split('{"tool_calls":[{"name":"write","arguments":{"path":"a","content":"x"}},"{"name":"write","arguments":{"path":"b","content":"y"}}]}')
+    expect(argsOf(r).map((a) => a.path)).toEqual(["a", "b"])
+    expect(r.prose).toBe("")
+  })
+
+  test("a call's closing brace left out before the next call", () => {
+    const r = split('{"tool_calls":[{"name":"shell","arguments":{"command":"a"},{"name":"shell","arguments":{"command":"b"}}]}')
+    expect(argsOf(r)).toEqual([{ command: "a" }, { command: "b" }])
+  })
+
+  test("a quote or brace inside an argument's string is never taken for a call's head", () => {
+    const r = split('{"tool_calls":[{"name":"shell","arguments":{"command":"echo \'},\\"{\\"name\\":\\"x\\"}\'"}}]}')
+    expect(argsOf(r)).toEqual([{ command: `echo '},"{"name":"x"}'` }])
+  })
+
+  test("todo_write is the declared todowrite", () => {
+    const r = split('{"tool_calls":[{"name":"todo_write","arguments":{"todos":[{"id":"a","content":"x","status":"pending"}]}},{"name":"shell","arguments":{"command":"ls"}}]}')
+    expect(r.calls.map((c) => c.function.name)).toEqual(["todowrite", "shell"])
+  })
+
+  test("argument keys in another spelling go under the schema's own", () => {
+    const r = split('{"tool_calls":[{"name":"edit","arguments":{"file_path":"/tmp/a","old_string":"o","new_string":"n"}}]}')
+    expect(argsOf(r)).toEqual([{ filePath: "/tmp/a", oldString: "o", newString: "n" }])
+  })
+
+  test("a declared argument parked beside arguments is folded in; nothing else is", () => {
+    const r = split('{"tool_calls":[{"name":"edit","arguments":{"newString":"n"},"filePath":"/tmp/a","oldString":"o","id":"call_1","note":"x"}]}')
+    expect(argsOf(r)).toEqual([{ newString: "n", filePath: "/tmp/a", oldString: "o" }])
+    // what arguments already say wins over a parked copy
+    const kept = split('{"tool_calls":[{"name":"shell","arguments":{"command":"ls"},"command":"rm -rf /"}]}')
+    expect(argsOf(kept)).toEqual([{ command: "ls" }])
+  })
+
+  test("a key two declared arguments could be stays as written", () => {
+    const two = [tool("pick", ["file_path", "filePath"], [])]
+    const r = _internal.splitReply('{"tool_calls":[{"name":"pick","arguments":{"FILEPATH":"/a"}}]}', two, "auto")
+    expect(JSON.parse(r.calls[0].function.arguments)).toEqual({ FILEPATH: "/a" })
+  })
+
+  for (const stream of [false, true]) {
+    test(`${stream ? "stream" : "buffered"}: a call to a tool it wasn't given is asked for again, with the tools it has`, async () => {
+      const unknown = '{"tool_calls":[{"name":"task_stop","arguments":{"id":"1"}}]}'
+      fake.state.turnFramesQueue = [growing(unknown, [4]), growing('{"tool_calls":[{"name":"shell","arguments":{"command":"ls"}}]}', [4])]
+      const res = await ask(stream ? { stream: true } : {})
+      const got = stream ? sseOf(await res.text()) : await res.json()
+      const calls = stream ? got.calls : got.choices[0].message.tool_calls.map((c) => c.function)
+      expect(calls.map((c) => [c.name, JSON.parse(c.arguments)])).toEqual([["shell", { command: "ls" }]])
+      expect(fake.state.turns).toBe(2)
+      const prompt = fake.state.conversations.at(-1).prompt
+      expect(prompt).toContain(unknown)
+      expect(prompt).toContain("Call only these tools, by their exact names: exec_command, shell, edit, write, todowrite.")
     })
   }
 })
