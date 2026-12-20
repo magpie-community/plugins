@@ -26,6 +26,10 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--fg); min-width: 300px; }
+html[data-magpie-wall], html[data-magpie-wall] > body { background: transparent; }
+:root[data-magpie-wall], :root[data-theme="dark"][data-magpie-wall] { --card: var(--magpie-pane, var(--magpie-card, #fff)); --card-2: color-mix(in srgb, var(--magpie-card, #fff) 28%, transparent); }
+:root[data-magpie-wall] dialog { background: var(--magpie-card, #fff); }
+:root[data-theme="dark"][data-magpie-wall] dialog { background: var(--magpie-card, #232329); }
 main { max-width: 1500px; padding: 12px 16px 24px; margin: auto; }
 h1, h2, p, ul, dd, dl { margin: 0; }
 h1, h2 { font-size: 13px; font-weight: 660; }

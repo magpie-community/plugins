@@ -28,13 +28,15 @@
   let tokens = null;
   let service = "";
   let lang = "";
+  let wall = false;
 
   try {
-    const t = await window.magpie?.ready;           // { dark, lang, tokens }
+    const t = await window.magpie?.ready;           // { dark, lang, tokens, wall }
     if (t) {
       if (typeof t.dark === "boolean") theme = t.dark ? "dark" : "light";
       if (t.tokens && typeof t.tokens === "object") tokens = t.tokens;
       if (typeof t.lang === "string" && t.lang) lang = t.lang;
+      if (t.wall === true) wall = true;
     }
   } catch { /* 没有 bridge 就退回默认主题 */ }
   try {
@@ -59,6 +61,7 @@
   const q = new URLSearchParams();
   if (theme) q.set("theme", theme);
   if (lang) q.set("lang", lang);
+  if (wall) q.set("wall", "1");
   {
     // 只留非空的令牌，压成一个短串；令牌本身就是 magpie 自己的 CSS 变量值。
     const slim = {};

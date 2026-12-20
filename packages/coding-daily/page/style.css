@@ -1,6 +1,10 @@
-:root{--bg:var(--magpie-bg,#fff);--card:var(--magpie-card,#f5f5f7);--fg:var(--magpie-fg,#17181a);--muted:var(--magpie-muted,#666975);--line:var(--magpie-line,#dddfe4);--accent:var(--magpie-accent,#2262de)}
+:root{--bg:var(--magpie-bg,#fff);--card:var(--magpie-card,#f5f5f7);--pane:var(--magpie-pane,var(--card));--fg:var(--magpie-fg,#17181a);--muted:var(--magpie-muted,#666975);--line:var(--magpie-line,#dddfe4);--accent:var(--magpie-accent,#2262de)}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+html[data-magpie-wall],html[data-magpie-wall]>body,html[data-magpie-wall] header{background:transparent}
+html[data-magpie-wall] .seg,html[data-magpie-wall] button:not(.primary):not([aria-pressed=true]),html[data-magpie-wall] input,html[data-magpie-wall] article{background:var(--pane)}
+html[data-magpie-wall] .seg button[aria-pressed=true]{background:var(--card)}
+html[data-magpie-wall][data-theme="dark"] .seg button[aria-pressed=true]{background:rgba(255,255,255,.15)}
 button,input{font:inherit;line-height:1.4;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);padding:6px 10px;min-width:0}
 button{cursor:pointer;font-weight:500;white-space:nowrap}
 button:disabled{opacity:.43;cursor:default}

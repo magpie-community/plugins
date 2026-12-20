@@ -32,11 +32,15 @@
   const DEFAULT_PORT = 43717
   let port = DEFAULT_PORT
   let lang = ""
+  let theme = ""
+  let wall = false
   let service = ""
 
   try {
     const t = await window.magpie?.ready
     if (t && typeof t.lang === "string") lang = t.lang
+    if (t && typeof t.dark === "boolean") theme = t.dark ? "dark" : "light"
+    if (t && t.wall) wall = true
   } catch { /* no bridge: the service falls back to English */ }
 
   try {
@@ -52,6 +56,8 @@
 
   const q = new URLSearchParams()
   if (lang) q.set("lang", lang)
+  if (theme) q.set("theme", theme)
+  if (wall) q.set("wall", "1")
   const qs = q.toString()
   const base = service || `http://127.0.0.1:${port}/`
   location.replace(`${base}${qs ? `?${qs}` : ""}`)

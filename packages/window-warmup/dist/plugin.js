@@ -1004,7 +1004,7 @@ import { randomBytes, timingSafeEqual } from "crypto";
 import { mkdir as mkdir2, readFile as readFile3, writeFile as writeFile2 } from "fs/promises";
 import path2, { basename, extname, join as join4, resolve as resolve2 } from "path";
 // package.json
-var version = "0.1.11";
+var version = "0.1.12";
 
 // src/diagnostics.ts
 var DIAGNOSTICS_SCHEMA = "window-warmup-diagnostics/1";
@@ -2475,6 +2475,8 @@ async function startService(opts) {
       theme: url.searchParams.get("theme") ?? "",
       tokens: url.searchParams.get("tokens") ?? ""
     };
+    if (url.searchParams.get("wall") === "1")
+      bootData.wall = "1";
     const lang = url.searchParams.get("lang") ?? "";
     if (/^[a-zA-Z-]{2,10}$/.test(lang))
       bootData.lang = lang;

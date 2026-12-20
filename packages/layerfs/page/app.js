@@ -25,13 +25,42 @@
   const STEP_MS = 560; // one checkpoint's stretch of timeline at 1×
   const PULSE_MS = 650;
 
+  const applyWindowTheme = (t) => {
+    if (!t || typeof t !== "object") return;
+    const root = document.documentElement;
+    if (typeof t.dark === "boolean") {
+      theme.dark = t.dark;
+      root.dataset.theme = t.dark ? "dark" : "light";
+      root.style.colorScheme = t.dark ? "dark" : "light only";
+    }
+    if (typeof t.wall === "boolean") root.toggleAttribute("data-magpie-wall", t.wall);
+    if (t.tokens && typeof t.tokens === "object") {
+      for (const [k, v] of Object.entries(t.tokens)) {
+        if (typeof v === "string" && v.trim()) root.style.setProperty("--magpie-" + k, v.trim());
+      }
+    }
+  };
   let theme = { lang: "en", dark: matchMedia("(prefers-color-scheme: dark)").matches };
-  // The service hands the language over as LayerfsTheme (the served
-  // page is outside magpie, so magpie.ready is not there to ask); a
-  // page still inside magpie asks magpie.ready as before.
-  const preset = globalThis.LayerfsTheme
-  if (preset && typeof preset.lang === "string" && preset.lang) theme.lang = preset.lang
-  else try { theme = (await magpie.ready) || theme; } catch { /* standalone preview */ }
+  // The service hands the language and initial wallpaper/theme over as
+  // LayerfsTheme; live tokens (including --magpie-pane) and wallpaper changes
+  // come from magpie's parent window over postMessage.
+  const preset = globalThis.LayerfsTheme;
+  if (preset && typeof preset.lang === "string" && preset.lang) {
+    theme.lang = preset.lang;
+    applyWindowTheme(preset);
+  } else {
+    try { theme = (await magpie.ready) || theme; applyWindowTheme(theme); } catch { /* standalone preview */ }
+  }
+  if (window.parent && window.parent !== window) {
+    window.addEventListener("message", (ev) => {
+      if (ev.source !== window.parent) return;
+      const m = ev.data;
+      if (!m || m.magpie !== 1) return;
+      if (m.event === "theme") applyWindowTheme(m.data);
+      else if (m.id === 1 && m.result) applyWindowTheme(m.result);
+    });
+    try { window.parent.postMessage({ magpie: 1, id: 1, method: "theme" }, "*"); } catch { /* standalone */ }
+  }
   const lang = theme.lang || "en";
   const t = V.text(lang);
   document.querySelectorAll("[data-t]").forEach((e) => { e.textContent = t[e.dataset.t]; });

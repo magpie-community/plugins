@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/page-coding-daily",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Coding Daily · AI 公司经营日报. Local day, week and month coding posters with team activity heatmaps and achievement medals.",
   "type": "module",
   "files": [

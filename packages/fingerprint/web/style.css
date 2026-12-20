@@ -21,6 +21,15 @@
   --line-2: color-mix(in srgb, var(--line) 70%, transparent);
   --sel: var(--accent-soft);
 }
+:root[data-magpie][data-magpie-wall] {
+  --card: var(--magpie-pane, var(--magpie-card));
+  --card-2: color-mix(in srgb, var(--magpie-card) 28%, transparent);
+  --pill: color-mix(in srgb, var(--fg) 7%, transparent);
+  --pill-hover: color-mix(in srgb, var(--fg) 12%, transparent);
+}
+:root[data-magpie][data-magpie-wall] :is(.app-menu-list, .export-sheet) {
+  --card: var(--magpie-card);
+}
 html,
 body,
 #root {
@@ -35,6 +44,10 @@ body {
   color: var(--fg);
   font: 13px/1.4 var(--font);
   -webkit-font-smoothing: antialiased;
+}
+html[data-magpie-wall],
+html[data-magpie-wall] > body {
+  background: transparent;
 }
 button,
 input,

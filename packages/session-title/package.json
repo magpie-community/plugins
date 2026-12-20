@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/middleware-session-title",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Format automatic session titles across Claude Desktop, Claude Code, Codex, DeepSeek Harness (dsh), and custom clients: presets, custom format lines, verbs, timezone-aware dates, reply sanitization, and a visual settings page",
   "type": "module",
   "files": [

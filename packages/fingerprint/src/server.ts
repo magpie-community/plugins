@@ -718,6 +718,7 @@ export async function startServer(input: Options = {}) {
               () =>
                 '<!doctype html><title>Build required</title><p>Run bun run build to create the Fingerprint interface.</p>',
             );
+            const wall = url.searchParams.get('wall') === '1';
             const boot = JSON.stringify({
               token,
               initialProvider: url.searchParams.get('provider') || '',
@@ -725,6 +726,7 @@ export async function startServer(input: Options = {}) {
               lang: url.searchParams.get('lang') || '',
             }).replaceAll('<', '\\u003c');
             const nonce = randomBytes(16).toString('base64');
+            if (wall) html = html.replace('<html ', '<html data-magpie-wall ');
             html = html.replace(
               '</head>',
               `<script nonce="${nonce}">window.__FINGERPRINT__=${boot}</script></head>`,

@@ -14,6 +14,7 @@
   var theme = "";
   try { theme = String((params && params.get("theme")) || "").trim().toLowerCase(); } catch (err) { theme = ""; }
   if (theme === "dark" || theme === "light") root.dataset.theme = theme;
+  try { if (params && params.get("wall") === "1") root.setAttribute("data-magpie-wall", ""); } catch (err) { /* ignore */ }
 
   var raw = "";
   try { raw = String((params && params.get("tokens")) || ""); } catch (err) { raw = ""; }
@@ -59,6 +60,7 @@
     if (!data || typeof data !== "object") return;
     var root = document.documentElement;
     if (typeof data.dark === "boolean") root.dataset.theme = data.dark ? "dark" : "light";
+    if (typeof data.wall === "boolean") root.toggleAttribute("data-magpie-wall", data.wall);
     var tokens = data.tokens;
     if (tokens && typeof tokens === "object") {
       Object.keys(tokens).forEach(function (key) {
@@ -77,7 +79,7 @@
     var m = ev.data;
     if (!m || m.magpie !== 1) return;
     if (m.event === "theme") apply(m.data);
-    else if (m.method === "theme" && m.result) apply(m.result);
+    else if ((m.id === 0 || m.method === "theme") && m.result) apply(m.result);
   });
   // 有的窗口只把主题放在 ready 的应答里，再问一次当前值
   try { window.parent.postMessage({ magpie: 1, id: 0, method: "theme" }, "*"); } catch (err) { /* 不在框架里 */ }

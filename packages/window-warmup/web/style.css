@@ -17,6 +17,14 @@ body.dark {
 * { box-sizing:border-box; }
 html,body { margin:0; height:100%; }
 body { font:13px/1.45 var(--font); color:var(--fg); background:var(--bg); }
+html[data-magpie-wall], html[data-magpie-wall] body { background:transparent; }
+html[data-magpie-wall] .list,
+html[data-magpie-wall] .btn:not(.primary):not(.danger),
+html[data-magpie-wall] input.text,
+html[data-magpie-wall] textarea.text,
+html[data-magpie-wall] .runs,
+html[data-magpie-wall] .fb { background:var(--magpie-pane, var(--card)); }
+html[data-magpie-wall] .editor { background:color-mix(in srgb, var(--magpie-pane, var(--card)) 75%, transparent); }
 button,input,select,textarea { font:inherit; color:inherit; }
 button { background:none; border:0; cursor:default; }
 :focus-visible { outline:2px solid var(--accent); outline-offset:1px; }

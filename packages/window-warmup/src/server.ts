@@ -339,6 +339,7 @@ export async function startService(opts: ServiceOptions): Promise<ServiceHandle>
       theme: url.searchParams.get("theme") ?? "",
       tokens: url.searchParams.get("tokens") ?? "",
     };
+    if (url.searchParams.get("wall") === "1") bootData.wall = "1";
     const lang = url.searchParams.get("lang") ?? "";
     if (/^[a-zA-Z-]{2,10}$/.test(lang)) bootData.lang = lang;
     const boot = JSON.stringify(bootData).replaceAll("<", "\\u003c");

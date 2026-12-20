@@ -1502,6 +1502,26 @@ input, textarea { font: inherit; color: inherit; }
 }
 
 .toast.err { border-color: color-mix(in srgb, var(--red) 45%, var(--line)); color: var(--red); }
+
+/* magpie 背景图（wallpaper）：页面底和两侧栏透明，卡片与输入框走 --pane（与 magpie 内置页一致），
+   浮层菜单（.pop）和 toast 保持不透明（chen on Discord）。 */
+html[data-magpie-wall],
+html[data-magpie-wall] body,
+html[data-magpie-wall] .sessions,
+html[data-magpie-wall] .settings-panel {
+  background: transparent;
+}
+html[data-magpie-wall] {
+  --card-2: color-mix(in srgb, var(--card) 28%, transparent);
+  --pill: color-mix(in srgb, var(--fg) 8%, transparent);
+  --pill-hover: color-mix(in srgb, var(--fg) 14%, transparent);
+}
+html[data-magpie-wall] :is(.field, .sess.on, .sess-rename, .ta, .num, .tick:not(.on), .talk, .msg-file, .attach .ic, .md pre.collapsible > .code-head) {
+  background: var(--pane, color-mix(in srgb, var(--card) 40%, transparent));
+}
+html[data-magpie-wall] #app .dock-toggle:not(:hover) {
+  background: var(--pane, color-mix(in srgb, var(--card) 40%, transparent));
+}
 /* 带按钮的提示要能点：只有这时才接指针 */
 .toast.has-act { pointer-events: auto; }
 .toast-act {

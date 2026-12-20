@@ -1973,15 +1973,21 @@ function renderFeedback() {
     panel.append(el("div", "hint warn", t("复制失败：浏览器不允许这个页面写剪贴板。")));
   box.replaceChildren(panel);
 }
-function applyLook(dark, vars) {
+function applyLook(dark, vars, wall) {
   if (dark === true)
     document.body.classList.add("dark");
   else if (dark === false)
     document.body.classList.remove("dark");
+  if (typeof wall === "boolean")
+    document.documentElement.toggleAttribute("data-magpie-wall", wall);
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
-      if (k.startsWith("--") && typeof v === "string" && v) {
+      if (typeof v !== "string" || !v)
+        continue;
+      if (k.startsWith("--")) {
         document.documentElement.style.setProperty(k, v);
+      } else if (/^[a-z0-9-]+$/.test(k)) {
+        document.documentElement.style.setProperty(`--magpie-${k}`, v);
       }
     }
   }
@@ -1998,7 +2004,7 @@ function decodeTokens(raw) {
 function applyTheme() {
   if (!boot)
     return;
-  applyLook(boot.theme === "dark" ? true : boot.theme === "light" ? false : undefined, decodeTokens(boot.tokens));
+  applyLook(boot.theme === "dark" ? true : boot.theme === "light" ? false : undefined, decodeTokens(boot.tokens), boot.wall === "1" ? true : undefined);
 }
 function applyStaticTexts() {
   document.title = t("窗口预热");
@@ -2042,7 +2048,7 @@ function init() {
     if (!m || typeof m !== "object" || m.magpie !== 1 || m.event !== "theme")
       return;
     const d = m.data ?? {};
-    applyLook(typeof d.dark === "boolean" ? d.dark : undefined, d.tokens && typeof d.tokens === "object" ? d.tokens : null);
+    applyLook(typeof d.dark === "boolean" ? d.dark : undefined, d.tokens && typeof d.tokens === "object" ? d.tokens : null, typeof d.wall === "boolean" ? d.wall : undefined);
     if (typeof d.lang === "string" && d.lang)
       setLang(d.lang);
     applyStaticTexts();

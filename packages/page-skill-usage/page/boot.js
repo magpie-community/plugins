@@ -12,6 +12,7 @@
     const destination = new URL(bridge.service || `http://127.0.0.1:${port}/`, location.href);
     if (typeof current?.lang === 'string') destination.searchParams.set('lang', current.lang);
     if (typeof current?.dark === 'boolean') destination.searchParams.set('theme', current.dark ? 'dark' : 'light');
+    if (current?.wall) destination.searchParams.set('wall', '1');
     const inherited = ['bg', 'fg', 'muted', 'card', 'card2', 'pane', 'line', 'accent', 'accentSoft', 'accentFg', 'font', 'segTrack', 'segThumb'];
     const tokens = new URLSearchParams();
     for (const key of inherited) {

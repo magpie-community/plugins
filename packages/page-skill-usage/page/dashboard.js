@@ -15,10 +15,31 @@
     document.getElementById('sources-close').setAttribute('aria-label', 'Close');
   }
   if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+  if (parameters.get('wall') === '1') document.documentElement.setAttribute('data-magpie-wall', '');
   const colors = ['bg', 'fg', 'muted', 'card', 'card2', 'pane', 'line', 'accent', 'accentSoft', 'accentFg', 'segTrack', 'segThumb'];
   for (const [key, value] of new URLSearchParams(location.hash.slice(1))) {
     if (colors.includes(key) && CSS.supports('color', value)) document.documentElement.style.setProperty(`--magpie-${key}`, value);
     if (key === 'font' && CSS.supports('font-family', value)) document.documentElement.style.setProperty('--magpie-font', value);
+  }
+  if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
+    const applyHostTheme = (d) => {
+      if (!d || typeof d !== 'object') return;
+      if (typeof d.dark === 'boolean') document.documentElement.dataset.theme = d.dark ? 'dark' : 'light';
+      if (typeof d.wall === 'boolean') document.documentElement.toggleAttribute('data-magpie-wall', d.wall);
+      if (d.tokens && typeof d.tokens === 'object') {
+        for (const [k, v] of Object.entries(d.tokens)) {
+          if (typeof v === 'string' && v.trim()) document.documentElement.style.setProperty(`--magpie-${k}`, v.trim());
+        }
+      }
+    };
+    window.addEventListener('message', (ev) => {
+      if (ev.source !== window.parent) return;
+      const m = ev.data;
+      if (!m || m.magpie !== 1) return;
+      if (m.event === 'theme') applyHostTheme(m.data);
+      else if (m.id === 1 && m.result) applyHostTheme(m.result);
+    });
+    try { window.parent.postMessage({ magpie: 1, id: 1, method: 'theme' }, '*'); } catch {}
   }
 
   const get = (id) => document.getElementById(id);

@@ -1,7 +1,7 @@
 :root {
   color-scheme: light dark;
   --paper: var(--magpie-bg, #f4f5f7);
-  --surface: var(--magpie-card, #ffffff);
+  --surface: var(--magpie-pane, var(--magpie-card, #ffffff));
   --ink: var(--magpie-fg, #181c24);
   --muted: var(--magpie-muted, #626b7a);
   --line: var(--magpie-line, #d8dde6);
@@ -22,6 +22,7 @@ body {
   font-size: 14px;
   line-height: 1.5;
 }
+html[data-magpie-wall], html[data-magpie-wall] > body { background: transparent; }
 
 button,
 input,

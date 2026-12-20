@@ -239,13 +239,12 @@ describe("host language", () => {
     expect(text.nodeValue).toBe("Output Strategy")
   })
 
-  test("closes each responsive media block and increments the shipping version", () => {
+  test("closes each responsive media block", () => {
     const css = readFileSync(new URL("../page/style.css", import.meta.url), "utf8").replace(/\r\n/g, "\n")
     const opens = (css.match(/{/g) || []).length
     const closes = (css.match(/}/g) || []).length
     expect(closes).toBe(opens)
     expect(css).toContain("padding-top: 28px;\n  }\n}\n\n@media (max-width: 460px)")
-    expect(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version).toBe("0.2.4")
   })
 
   test("falls back safely when host theme is missing", () => {

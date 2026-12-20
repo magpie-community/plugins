@@ -19,6 +19,12 @@ html, body {
   background: var(--shy-bg);
   color: var(--shy-fg);
 }
+html[data-magpie-wall] {
+  --shy-card: var(--magpie-pane, color-mix(in srgb, var(--shy-bg) 40%, transparent));
+}
+html[data-magpie-wall], html[data-magpie-wall] > body {
+  background: transparent;
+}
 
 body {
   font-family: var(--magpie-font, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif);
