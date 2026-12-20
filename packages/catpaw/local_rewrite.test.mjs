@@ -595,6 +595,32 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(followTurn.toolConfigs).toHaveLength(2)
   })
 
+  test("a new user task after a final answer may carry an image and still continues only /turn on the same conversation", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "follow-image-1", finished: true, content: [text("READY-FOR-IMAGE")] })],
+      [nativeFrame({ id: "follow-image-2", finished: true, content: [text("I SEE THE BLUE TEST IMAGE")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "first answer please" }] })
+    expect((await first.json()).choices[0].message.content).toBe("READY-FOR-IMAGE")
+    const image = pngDataUrl(makePng(320, 180, () => [20, 80, 220, 255]))
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "first answer please" },
+      { role: "assistant", content: "READY-FOR-IMAGE" },
+      { role: "user", content: [{ type: "text", text: "what color is this?" }, { type: "image_url", image_url: { url: image, detail: "high" } }] },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("I SEE THE BLUE TEST IMAGE")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    const followTurn = fake.state.turnBodies[1]
+    expect(followTurn.conversationId).toBe(fake.state.roundBodies[0].conversationId)
+    expect(followTurn.message.type).toBe("user")
+    expect(followTurn.message.content[0]).toEqual({ type: "text", text: "what color is this?" })
+    expect(followTurn.message.content[1]).toEqual({ type: "image_url", imageUrl: { url: image, detail: "high" } })
+    expect(followTurn.messages).toBeUndefined()
+  })
+
   test("changed prior assistant text does not reuse the completed conversation; falls back to a fresh round", async () => {
     const loader = await loaderFor()
     fake.state.turnFramesQueue = [
