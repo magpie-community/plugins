@@ -1503,18 +1503,26 @@ input, textarea { font: inherit; color: inherit; }
 
 .toast.err { border-color: color-mix(in srgb, var(--red) 45%, var(--line)); color: var(--red); }
 
-/* magpie 背景图（wallpaper）：页面底和两侧栏透明，卡片与输入框走 --pane（与 magpie 内置页一致），
-   浮层菜单（.pop）和 toast 保持不透明（chen on Discord）。 */
+/* magpie 背景图（wallpaper）：页面底透明，对话列表、主对话区和设置栏铺一层与 magpie 内置卡片一致的
+   半透明 --pane 底色，确保明亮背景图上文字依然清晰可读；浮层菜单（.pop）和 toast 保持不透明
+   （chen on Discord, 2026-12-21-B2）。 */
 html[data-magpie-wall],
-html[data-magpie-wall] body,
-html[data-magpie-wall] .sessions,
-html[data-magpie-wall] .settings-panel {
+html[data-magpie-wall] body {
   background: transparent;
 }
 html[data-magpie-wall] {
   --card-2: color-mix(in srgb, var(--card) 28%, transparent);
-  --pill: color-mix(in srgb, var(--fg) 8%, transparent);
-  --pill-hover: color-mix(in srgb, var(--fg) 14%, transparent);
+  --pill: color-mix(in srgb, var(--fg) 10%, transparent);
+  --pill-hover: color-mix(in srgb, var(--fg) 18%, transparent);
+}
+html[data-magpie-wall] :is(.sessions, .main, .settings-panel) {
+  background: var(--pane, color-mix(in srgb, var(--card) 40%, transparent));
+}
+html[data-magpie-wall] :is(.sessions-title, .empty-state, .empty-state p, .hint, .conv-title, .set-title, .sess-empty, .pill-k) {
+  color: color-mix(in srgb, var(--fg) 74%, transparent);
+}
+html[data-magpie-wall] :is(#input, textarea, input)::placeholder {
+  color: color-mix(in srgb, var(--fg) 62%, transparent);
 }
 html[data-magpie-wall] :is(.field, .sess.on, .sess-rename, .ta, .num, .tick:not(.on), .talk, .msg-file, .attach .ic, .md pre.collapsible > .code-head) {
   background: var(--pane, color-mix(in srgb, var(--card) 40%, transparent));
