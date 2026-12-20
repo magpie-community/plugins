@@ -697,12 +697,13 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.turnBodies.filter((b) => b.message?.content?.[0]?.text === "same concurrent follow-up")).toHaveLength(2)
   })
 
-  test("official context threshold runs summary_stream, then continues the SAME tool conversation", async () => {
+  test("official context threshold runs summary_stream, continues the SAME tool conversation, and re-arms after another tool call", async () => {
     const loader = await loaderFor()
     const nearLimit = { contextWindowTokens: 204800, maxOutputTokens: 32768, maxTokens: 184800, compactThresholdTokens: 171800, totalUsageTokens: 171800 }
     fake.state.turnFramesQueue = [
       [nativeFrame({ id: "ctx-tool-1", finished: true, content: [use("ctx-tool-call", "pwsh", '{"command":"pwd"}')] }, { contextInfo: nearLimit })],
-      [nativeFrame({ id: "ctx-tool-2", finished: true, content: [text("RENEWED-AFTER-TOOL")] })],
+      [nativeFrame({ id: "ctx-tool-2", finished: true, content: [use("ctx-tool-call-2", "read", '{"file_path":"/work/next.txt"}')] })],
+      [nativeFrame({ id: "ctx-tool-3", finished: true, content: [text("RENEWED-AFTER-TOOL")] })],
     ]
     const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "old work" }] })
     expect((await first.json()).choices[0].message.tool_calls[0].id).toBe("ctx-tool-call")
@@ -712,11 +713,22 @@ describe("local rewrite: official-style stateful native continuation", () => {
       { role: "tool", tool_call_id: "ctx-tool-call", name: "pwsh", content: "/work" },
     ] })
     expect(second.status).toBe(200)
-    expect((await second.json()).choices[0].message.content).toBe("RENEWED-AFTER-TOOL")
+    const secondBody = await second.json()
+    expect(secondBody.choices[0].finish_reason).toBe("tool_calls")
+    expect(secondBody.choices[0].message.tool_calls[0].id).toBe("ctx-tool-call-2")
+    const third = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "old work" },
+      { role: "assistant", content: null, tool_calls: [{ id: "ctx-tool-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "ctx-tool-call", name: "pwsh", content: "/work" },
+      { role: "assistant", content: null, tool_calls: secondBody.choices[0].message.tool_calls },
+      { role: "tool", tool_call_id: "ctx-tool-call-2", name: "read", content: "NEXT-FILE-CONTENT" },
+    ] })
+    expect(third.status).toBe(200)
+    expect((await third.json()).choices[0].message.content).toBe("RENEWED-AFTER-TOOL")
     expect(fake.state.rounds).toBe(1)
     expect(fake.state.events).toBe(1)
     expect(fake.state.summaryCalls).toBe(1)
-    expect(fake.state.turns).toBe(3) // initial turn + summary request + continued tool turn
+    expect(fake.state.turns).toBe(4) // initial + summary + continued tool turn + re-armed tool turn
     expect(fake.state.roundBodies).toHaveLength(1)
     expect(fake.state.turnBodies[1].action).toBe("summary_stream")
     expect(fake.state.turnBodies[1].conversationId).toBe(fake.state.roundBodies[0].conversationId)
@@ -726,6 +738,10 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.turnBodies[2].message.type).toBe("tool")
     expect(fake.state.turnBodies[2].message.content[0].toolCallId).toBe("ctx-tool-call")
     expect(fake.state.turnBodies[2].conversationId).toBe(fake.state.roundBodies[0].conversationId)
+    expect(fake.state.turnBodies[3].action).toBe("turn")
+    expect(fake.state.turnBodies[3].message.type).toBe("tool")
+    expect(fake.state.turnBodies[3].message.content[0]).toMatchObject({ toolCallId: "ctx-tool-call-2", toolName: "read", toolResult: "NEXT-FILE-CONTENT" })
+    expect(fake.state.turnBodies[3].conversationId).toBe(fake.state.roundBodies[0].conversationId)
   })
 
   test("official context threshold summarizes before continuing SAME conversation for next new user task", async () => {
