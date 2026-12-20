@@ -163,6 +163,7 @@ try {
           wall, bird, replay,
           hasBirdApi: !!window.magpieBird,
           hasFocusApi: typeof window.__magpieWallFocus === "function",
+          birdBounds: window.magpieBird?.bounds?.() || null,
         };
       });
       assert.equal(initInfo.origin, "null", `${ename}: expected opaque sandbox origin`);
@@ -170,6 +171,9 @@ try {
       assert.ok(initInfo.rows > 0, `${ename}: no virtualized rows mounted`);
       assert.equal(initInfo.hasBirdApi, true, `${ename}: window.magpieBird missing`);
       assert.equal(initInfo.hasFocusApi, true, `${ename}: window.__magpieWallFocus missing`);
+      assert.ok(initInfo.birdBounds && initInfo.birdBounds.h > 0, `${ename}: bird bounds missing`);
+      const birdRatio = initInfo.birdBounds.w / initInfo.birdBounds.h;
+      assert.ok(birdRatio >= 1.2 && birdRatio <= 1.4, `${ename}: bird silhouette aspect ratio distorted (${birdRatio.toFixed(3)}, expected ~1.295): ${JSON.stringify(initInfo.birdBounds)}`);
 
       // B13: letter avatars (span.cw-av) must stay opaque even under wallpaper mode with Magpie's --code font token
       const avInfo = await pf.evaluate(() => {
@@ -405,7 +409,19 @@ try {
       const badConsole = consoleErrors.filter((t) => /cors|sandbox|allow-popups|failed to fetch/i.test(t));
       assert.deepEqual(badConsole, [], `${ename}: CORS/sandbox console errors: ${badConsole.join("; ")}`);
 
-      console.log(`PASS ${ename}: B9 CORS + B10 split-pane (${elapsed}ms smooth jump) + B11 /cards/ + Back + B12 sky->book (${skyToBook.frames}f, max ${skyToBook.maxMs}ms) + B13 opaque avatar (${avInfo.bg}) + B16 book->sky center (${bookToSky.samples.length}s, max|x|=${maxSkyX})`);
+      // Mobile viewport check (360x780, dpr=3): bird silhouette keeps ~1.295 aspect ratio (never 0.5x squished)
+      const mCtx = await browser.newContext({ viewport: { width: 360, height: 780 }, deviceScaleFactor: 3 });
+      const mPage = await mCtx.newPage();
+      await mPage.goto(hostBase + "/", { waitUntil: "load" });
+      await mPage.frameLocator("#pf").locator("#replay:not([hidden]) canvas.rp-fx").waitFor({ timeout: 10000 });
+      const mPf = mPage.frames().find((f) => f !== mPage.mainFrame());
+      const mBounds = await mPf.evaluate(() => window.magpieBird?.bounds?.() || null);
+      assert.ok(mBounds && mBounds.h > 0, `${ename}: mobile bird bounds missing`);
+      const mRatio = mBounds.w / mBounds.h;
+      assert.ok(mRatio >= 1.2 && mRatio <= 1.4, `${ename}: mobile bird aspect ratio distorted (${mRatio.toFixed(3)}): ${JSON.stringify(mBounds)}`);
+      await mCtx.close();
+
+      console.log(`PASS ${ename}: B9 CORS + B10 split-pane (${elapsed}ms smooth jump) + B11 /cards/ + Back + B12 sky->book (${skyToBook.frames}f, max ${skyToBook.maxMs}ms) + B13 opaque avatar (${avInfo.bg}) + B16 book->sky center (${bookToSky.samples.length}s, max|x|=${maxSkyX}) + mobile bird ratio (${mRatio.toFixed(3)})`);
       await ctx.close();
     } finally {
       await browser.close();

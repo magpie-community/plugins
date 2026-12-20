@@ -66,19 +66,31 @@
   const still = matchMedia("(prefers-reduced-motion: reduce)");
 
   // the bird's outline, for the places; without it, a round lattice.
-  // crossOrigin="anonymous" is required inside Magpie's sandbox="allow-scripts"
-  // iframe (opaque "null" origin) so birdOf's getImageData() doesn't throw
-  // SecurityError on a tainted canvas (chen 2026-12-21-B10).
-  const outline = new Promise((ok) => {
+  // Rasterize the SVG <path> directly via Path2D so mobile browsers that
+  // default an SVG <img> to 300x150 (2:1) never squish the 44x44 silhouette to
+  // 0.5x width when drawImage(img, 0, 0, S, S) runs (chen on Discord).
+  // Falls back to crossOrigin="anonymous" <img> for older engines or non-path SVGs.
+  const loadImg = (src) => new Promise((ok) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => ok(img);
     img.onerror = () => ok(null);
-    img.src = "magpie-small.svg";
+    img.src = src;
   });
+  const outline = fetch("magpie-small.svg")
+    .then((r) => (r.ok ? r.text() : ""))
+    .then((txt) => {
+      const dm = txt.match(/\bd="([^"]+)"/);
+      if (!dm || typeof Path2D !== "function") return loadImg("magpie-small.svg");
+      const vm = txt.match(/viewBox="([\d.\s-]+)"/);
+      const vb = vm ? vm[1].trim().split(/\s+/).map(Number) : [0, 0, 44, 44];
+      const [vx, vy, vw, vh] = vb.length === 4 && vb[2] > 0 && vb[3] > 0 ? vb : [0, 0, 44, 44];
+      return { path: new Path2D(dm[1]), vx, vy, vw, vh, rule: /fill-rule="evenodd"/i.test(txt) ? "evenodd" : "nonzero" };
+    })
+    .catch(() => loadImg("magpie-small.svg"));
   fetch("contributors/replay.json")
     .then((r) => (r.ok ? r.json() : null))
-    .then((d) => outline.then((img) => { if (d && Array.isArray(d.v) && d.v.length && Array.isArray(d.p) && d.p.length) start(d, img); }))
+    .then((d) => outline.then((shape) => { if (d && Array.isArray(d.v) && d.v.length && Array.isArray(d.p) && d.p.length) start(d, shape); }))
     .catch(() => {});
 
   // strong ease-out (the site's curve for things appearing)
@@ -106,7 +118,24 @@
     const mc = document.createElement("canvas");
     mc.width = mc.height = S;
     const mg = mc.getContext("2d", { willReadFrequently: true });
-    mg.drawImage(img, 0, 0, S, S);
+    if (img && img.path) {
+      const sc = S / Math.max(img.vw, img.vh);
+      const ox = (S - img.vw * sc) / 2 - img.vx * sc;
+      const oy = (S - img.vh * sc) / 2 - img.vy * sc;
+      mg.setTransform(sc, 0, 0, sc, ox, oy);
+      mg.fillStyle = "#000";
+      mg.fill(img.path, img.rule);
+      mg.setTransform(1, 0, 0, 1, 0, 0);
+    } else if (img) {
+      // Preserve source aspect ratio: if an engine resolves an SVG to 300x150
+      // with the 1:1 bird centered inside, scaling by S/min(nw,nh) keeps 1:1.
+      const nw = img.naturalWidth || S, nh = img.naturalHeight || S;
+      const sc = S / Math.min(nw, nh);
+      const dw = nw * sc, dh = nh * sc;
+      mg.drawImage(img, (S - dw) / 2, (S - dh) / 2, dw, dh);
+    } else {
+      return null;
+    }
     const a = mg.getImageData(0, 0, S, S).data;
     const D = new Float32Array(S * S);
     let minX = S, maxX = 0, minY = S, maxY = 0, areaPx = 0;
@@ -1304,6 +1333,7 @@
       // the camera: px per place, the place at the stage's middle, and
       // whether the reader holds it (replay.browser.mjs looks there)
       view: () => ({ s: cam, x: panX, y: panY, own }),
+      bounds: () => (big ? { w: big.x1[N - 1] - big.x0[N - 1], h: big.y1[N - 1] - big.y0[N - 1] } : null),
     };
     document.dispatchEvent(new Event("magpie:bird"));
 

@@ -489,6 +489,9 @@ html[data-magpie-wall] input::placeholder {
 @media (max-width: 640px) {
   .wrap { padding: 10px 12px 28px; }
   .rp-stage { height: 300px; }
+  .rp-hud { left: 12px; right: 12px; font-size: 12px; }
+  .rp-feed { left: 12px; }
+  .rp-feed li:not(:last-child) { display: none; }
   .cw .cw-c1 { width: 8.5em; }
   .cw-find input { max-width: none; }
 }
