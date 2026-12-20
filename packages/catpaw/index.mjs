@@ -1845,20 +1845,36 @@ function nativeToolsEligible(chat) {
 
 const NATIVE_CONTINUE_AFTER_TOOL = "Tool results were returned above. Continue the original task using those real results. If another tool call is genuinely needed, call it; otherwise answer the user. Do not repeat an identical tool call whose result is already present."
 
-async function runNativeToolChat({ token, chat, spec, signal, onSnapshot = null }) {
+/**
+ * Prepare a native round and wait until round, event and turn were accepted.
+ * Shape validation happens before the first request is sent; a validation
+ * rejection returns null so the caller transparently uses the default text
+ * path instead. Network/upstream refusals are thrown and keep their status.
+ */
+async function openNativeToolChat({ token, chat, spec, signal }) {
   const proto = await import("./native_proto.mjs")
   const input = Array.isArray(chat.messages) ? chat.messages.slice() : []
-  if (!input.length) throw new Error("native mode needs messages")
+  if (!input.length) return null
   const lastRole = input[input.length - 1]?.role
   if (lastRole !== "user") input.push({ role: "user", content: NATIVE_CONTINUE_AFTER_TOOL })
   const state = new proto.NativeConversation()
   const transport = new proto.NativeHTTPTransport({ origin: ORIGIN, headers: gatewayHeaders(token), fetchImpl: fetch })
-  const result = await transport.beginRound(state, {
-    messages: input,
-    tools: chat.tools,
-    toolChoice: "auto",
-    modelType: spec?.type ?? modelTypeOf(chat.model),
-  }, signal ?? AbortSignal.timeout(15 * 60e3), onSnapshot)
+  let response
+  try {
+    response = await transport.openRound(state, {
+      messages: input,
+      tools: chat.tools,
+      toolChoice: "auto",
+      modelType: spec?.type ?? modelTypeOf(chat.model),
+    }, signal ?? AbortSignal.timeout(15 * 60e3))
+  } catch (e) {
+    if (e instanceof proto.NativeValidationError) return null
+    throw e
+  }
+  return { state, transport, response }
+}
+
+function nativeToolResult(result) {
   if (result.status === "tool_calls") {
     return { text: result.text || "", reasoning: result.reasoning || "", calls: result.calls || [], usage: result.usage || null }
   }
@@ -1866,41 +1882,43 @@ async function runNativeToolChat({ token, chat, spec, signal, onSnapshot = null 
   return { text: result.text || "", reasoning: result.reasoning || "", calls: [], usage: result.usage || null }
 }
 
-function nativeToolResponse(result, { id, created, model, stream }) {
-  const calls = Array.isArray(result.calls) ? result.calls : []
-  if (!stream) {
-    return new Response(JSON.stringify({
-      id, object: "chat.completion", created, model,
-      choices: [{ index: 0, message: {
-        role: "assistant",
-        content: calls.length ? (result.text?.trim() || null) : result.text,
-        ...(result.reasoning ? { reasoning_content: result.reasoning } : {}),
-        ...(calls.length ? { tool_calls: calls } : {}),
-      }, finish_reason: calls.length ? "tool_calls" : "stop" }],
-      ...(result.usage ? { usage: result.usage } : {}),
-    }), { status: 200, headers: { "content-type": "application/json" } })
+async function finishNativeToolChat(opened, onSnapshot = null) {
+  return nativeToolResult(await opened.transport.readTurn(opened.response, opened.state, onSnapshot))
+}
+
+// Preserve the same HTTP classifications as the default path: 401 -> login
+// expired, 402 -> out of credit, 429 -> rate limit + Retry-After; other
+// upstream failures become a gateway error instead of a fake HTTP 200 SSE.
+function nativeFailureResponse(e) {
+  if (e?.name === "NativeHTTPError") {
+    if (e.status) return failResponse(stepRefused(e.step || "native", e.status, e.body || e.message))
+    if (e.code === 401 || e.code === 4010) return failResponse(stepRefused(e.step || "native", 401, e.said || e.message))
+    if (e.code === 402 || String(e.said ?? e.message ?? "").includes("余额不足")) return failResponse(outOfCredit(e.said || e.message))
   }
-  const frames = []
-  const frame = (delta, finish = null) => frames.push(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`)
-  frame({ role: "assistant" })
-  if (result.reasoning) frame({ reasoning_content: result.reasoning })
-  if (result.text) frame({ content: result.text })
-  if (calls.length) {
-    calls.forEach((call, index) => {
-      frame({ tool_calls: [{ index, id: call.id, type: "function", function: { name: call.function.name, arguments: "" } }] })
-      frame({ tool_calls: [{ index, function: { arguments: call.function.arguments } }] })
-    })
-    frame({}, "tool_calls")
-  } else frame({}, "stop")
-  if (result.usage) frames.push(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [], usage: result.usage })}\n\n`)
-  frames.push("data: [DONE]\n\n")
-  return new Response(frames.join(""), { status: 200, headers: { "content-type": "text/event-stream" } })
+  if (String(e?.message ?? "").includes("余额不足")) return failResponse(outOfCredit(e.message))
+  return failResponse(e)
+}
+
+function nativeToolResponse(result, { id, created, model }) {
+  const calls = Array.isArray(result.calls) ? result.calls : []
+  return new Response(JSON.stringify({
+    id, object: "chat.completion", created, model,
+    choices: [{ index: 0, message: {
+      role: "assistant",
+      content: calls.length ? (result.text?.trim() || null) : result.text,
+      ...(result.reasoning ? { reasoning_content: result.reasoning } : {}),
+      ...(calls.length ? { tool_calls: calls } : {}),
+    }, finish_reason: calls.length ? "tool_calls" : "stop" }],
+    ...(result.usage ? { usage: result.usage } : {}),
+  }), { status: 200, headers: { "content-type": "application/json" } })
 }
 
 // Native snapshots are cumulative. Relay their newly grown suffix as real
 // OpenAI SSE deltas: the desktop client's idle watchdog resets on yielded
-// reasoning/content/tool-call chunks, not on SSE comments (`: ka`).
-function nativeToolStreamingResponse(meta, start) {
+// reasoning/content/tool-call chunks, not on SSE comments (`: ka`). The
+// caller only gets here after openNativeToolChat has awaited the accepted
+// round/event/turn headers, so refusals before that keep their HTTP status.
+function nativeToolStreamingResponse(meta, opened) {
   const encoder = new TextEncoder()
   let closed = false
   let keepalive = null
@@ -1928,11 +1946,13 @@ function nativeToolStreamingResponse(meta, start) {
       const publish = (snap) => {
         if (closed || !snap) return
         const reasoning = typeof snap.reasoning === "string" ? snap.reasoning : ""
+        if (reasoning.length < sentReasoning.length || !reasoning.startsWith(sentReasoning)) throw new Error("native reasoning changed while streaming")
         if (reasoning.length > sentReasoning.length) {
           frame({ reasoning_content: reasoning.slice(sentReasoning.length) })
           sentReasoning = reasoning
         }
         const text = typeof snap.text === "string" ? snap.text : ""
+        if (text.length < sentText.length || !text.startsWith(sentText)) throw new Error("native assistant text changed while streaming")
         if (text.length > sentText.length) {
           frame({ content: text.slice(sentText.length) })
           sentText = text
@@ -1948,13 +1968,14 @@ function nativeToolStreamingResponse(meta, start) {
             throw new Error("native tool call identity changed while streaming")
           }
           const args = String(call.function?.arguments ?? "")
+          if (args.length < previous.arguments.length || !args.startsWith(previous.arguments)) throw new Error("native tool call arguments changed while streaming")
           if (args.length > previous.arguments.length) {
             frame({ tool_calls: [{ index, function: { arguments: args.slice(previous.arguments.length) } }] })
             previous.arguments = args
           }
         })
       }
-      Promise.resolve().then(() => start(publish)).then((result) => {
+      Promise.resolve().then(() => finishNativeToolChat(opened, publish)).then((result) => {
         // All snapshots, including the terminal one, normally reached publish
         // through onSnapshot. Flush once more to be exact about final state.
         publish(result)
@@ -2070,16 +2091,27 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
             // (auto tools, text-only, bounded history). Anything else falls
             // through to the hardened text-tool path unchanged.
             if (nativeToolsEnabled && nativeToolsEligible(chat)) {
-              if (chat.stream) {
-                return nativeToolStreamingResponse({ id, created, model }, (onSnapshot) =>
-                  runNativeToolChat({ token, chat, spec, signal: init.signal, onSnapshot }),
-                )
-              }
-              const task = runNativeToolChat({ token, chat, spec, signal: init.signal })
+              let opened
               try {
-                return nativeToolResponse(await task, { id, created, model, stream: false })
+                // Shape validation happens before round/event/turn are sent;
+                // null means this request is not natively representable and
+                // must fall through to the default path, not become a 502.
+                opened = await openNativeToolChat({ token, chat, spec, signal: init.signal })
               } catch (e) {
-                return errorResponse(502, `native tool transport failed: ${String(e?.message ?? e)}`)
+                return nativeFailureResponse(e)
+              }
+              if (opened && chat.stream) {
+                // round, event and turn were accepted with HTTP 200; only now
+                // is it safe to commit to a 200 SSE response. Later read or
+                // protocol failures are reported as an SSE error chunk.
+                return nativeToolStreamingResponse({ id, created, model }, opened)
+              }
+              if (opened) {
+                try {
+                  return nativeToolResponse(await finishNativeToolChat(opened), { id, created, model })
+                } catch (e) {
+                  return nativeFailureResponse(e)
+                }
               }
             }
 

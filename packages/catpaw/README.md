@@ -44,11 +44,20 @@ magpie plugin options catpaw '{"nativeTools":true}'
 ```
 
 - 只在 `tool_choice` 为默认 `auto`、带非空 `tools`、所有消息均为文本、消息 JSON
-  ≤700 KB 且工具定义 ≤120 KB 时走原生传输；其余形状原样落入文本路径。
-- 第一轮 `round` 发送完整原生历史，`turn` 带 `toolConfigs` / `availableTools`；
-  工具结果按原生 `tool_result` 块写回同一个 `conversationId`，不重复发 `round`。
+  ≤700 KB 且工具定义 ≤120 KB 时尝试原生传输。**实际构建原生请求体时还会完整校验**：
+  `strict:true`、超长工具描述、重复/非法工具名、空 system/developer、空 user、空字符串工具参数、
+  超 1 MB 的原生请求体等不可原生表示的形状，会无副作用地回落到默认文本路径，而不是返回 502。
+- 插件对每个 HTTP 请求保持无状态：每次客户端请求都会新建 `conversationId` 并发
+  `round → event → turn`，`turn` 带 `toolConfigs` / `availableTools`。历史里的 assistant
+  `tool_calls` 转成原生 `tool_use`，工具结果转成原生 `tool_result` 块随新 `round` 发送；
+  若历史以 `tool` 结尾，会补一条短 user 续跑提示作为本轮 turn 的尾消息。**不会跨请求复用
+  `conversationId`，也不会跳过 `round`。**
+- 流式调用会先等 `round` / `event` 被接受且 `turn` 返回 HTTP 200 响应头，之后才提交
+  HTTP 200 SSE；401 登录失效、402 余额不足、429 限流及其 `Retry-After` 等错误保持与默认
+  路径相同的分类。响应已开始后的协议/读取错误只能以 SSE error chunk 报出。
 - `tool_use` 的 `toolParams` 在流式快照中可能只是 JSON 前缀；只向客户端转发增量，
-  结束快照必须完整、消息必须 finished、SSE 必须带 `[DONE]` 且正常 EOF，否则明确报错。
+  累计的 reasoning/正文/参数必须只增长不能改写；结束快照必须完整、消息必须 finished、
+  SSE 必须带 `[DONE]` 且正常 EOF，否则明确报错。
 - 原生传输不自动重试或重放已经提交的 turn，避免重复执行工具；错误会返回给调用方。
 - 图片仍走文本拒绝路径，不在此选项范围内；不同模型是否支持原生工具调用以上游为准。
 

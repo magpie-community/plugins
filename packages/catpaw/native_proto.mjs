@@ -10,8 +10,25 @@ const MAX_DESCRIPTION_CHARS = 8000
 // measured ~1 MiB ingress limit.
 const NATIVE_BODY_BUDGET = 1_000_000
 
+/** A request-shape rejection raised before any native round is sent. */
+export class NativeValidationError extends TypeError {}
+
 function invalid(message) {
-  return new TypeError(message)
+  return new NativeValidationError(message)
+}
+
+/** An upstream refusal carrying enough structure for the gateway to classify it. */
+export class NativeHTTPError extends Error {
+  constructor(message, { step = null, status = null, headers = null, body = null, code = null, said = null } = {}) {
+    super(message)
+    this.name = "NativeHTTPError"
+    this.step = step
+    this.status = status
+    this.upstreamHeaders = headers
+    this.body = body
+    this.code = code
+    this.said = said
+  }
 }
 
 function validName(name) {
@@ -140,7 +157,8 @@ export function buildNativeHistory(messages, idFactory = () => crypto.randomUUID
         if (typeof id !== "string" || !id.trim()) throw invalid("assistant tool_call missing id")
         content.push({ type: "tool_use", toolCallId: id, toolName: name, toolParams: nativeToolArguments(call.function.arguments) })
       }
-    } else if (msg.role === "user" && content.length === 0) throw invalid("user message content cannot be empty")
+    } else if (msg.role === "user" && (content.length === 0 || content.every((b) => b.type === "text" && !String(b.text ?? "").trim())))
+      throw invalid("user message content cannot be empty")
     out.push({ type: msg.role, messageId, content, finished })
   }
   // The native protocol rejects adjacent `tool` messages ("tool 消息后面只能
@@ -229,16 +247,12 @@ function sameCallShape(a, b) {
   return Boolean(b.partial) && a.function.arguments.startsWith(b.function.arguments)
 }
 
-function validateResultText(text) {
-  if (Buffer.byteLength(text, "utf8") > 1024 * 1024) throw invalid("native tool result exceeds 1 MiB")
-  return text
-}
-
 /**
  * Transaction model for one native conversation. It deliberately has no
  * network code: the live adapter sends only request bodies produced here,
- * and only when the default-off `nativeTools` option is enabled. State:
- *   idle -> streaming -> awaiting_tools -> streaming(continuation) -> complete
+ * and only when the default-off `nativeTools` option is enabled. One object
+ * covers one HTTP request: idle -> streaming -> awaiting_tools (client must
+ * send results in a fresh round) or complete. There is no in-object resume.
  * A stream without native DONE/EOS stays unsettled and is never successful.
  */
 export class NativeConversation {
@@ -248,15 +262,8 @@ export class NativeConversation {
     this.conversationId = null
     this.turnRequestId = null
     this.revision = 0
-    this.history = []
-    this.systemPromptContext = null
-    this.rulesMessage = null
-    this.tools = []
-    this.toolChoice = "auto"
-    this.modelType = 77
     this.lastSnapshot = null
     this.lastTurn = null
-    this.pendingCalls = []
     this.error = null
   }
 
@@ -277,16 +284,9 @@ export class NativeConversation {
     this.conversationId = conversationId
     this.turnRequestId = turnRequestId
     this.revision = 0
-    this.history = built.messages.slice()
-    this.systemPromptContext = built.requestContext.system_prompt
-    this.rulesMessage = built.requestContext.rules_message
-    this.tools = tools
-    this.toolChoice = toolChoice
-    this.modelType = modelType
     this.lastSnapshot = null
     this.lastTurn = null
     this.error = null
-    this._toolState = built.toolState
     return { mode: "new_round", conversationId, turnRequestId, roundBody: built.roundBody, turnBody: built.turnBody }
   }
 
@@ -323,58 +323,11 @@ export class NativeConversation {
     this.lastTurn = { requestId: this.turnRequestId, text: this.lastSnapshot.text, reasoning: this.lastSnapshot.reasoning, calls }
     if (calls.some((c) => c.partial)) throw this._fail("native turn ended with incomplete tool parameters")
     if (calls.length) {
-      this.pendingCalls = calls.map((c) => ({ id: c.id, name: c.function.name, arguments: c.function.arguments }))
       this.phase = "awaiting_tools"
       return { status: "tool_calls", calls, text: this.lastSnapshot.text, reasoning: this.lastSnapshot.reasoning, revision: this.revision }
     }
-    this.pendingCalls = []
     this.phase = "complete"
     return { status: "stop", text: this.lastSnapshot.text, reasoning: this.lastSnapshot.reasoning, revision: this.revision }
-  }
-
-  /**
-   * Continue the SAME native conversation with real tool results. The caller
-   * supplies only the results for the currently pending native calls; all
-   * ids/names must match the assistant's native tool_use blocks exactly.
-   */
-  continueWithToolResults(results) {
-    if (this.phase !== "awaiting_tools") throw this._fail(`cannot continue with tool results in phase ${this.phase}`)
-    if (!Array.isArray(results) || results.length !== this.pendingCalls.length) throw this._fail("tool result count does not match pending native calls")
-    const byId = new Map()
-    for (const result of results) {
-      if (!result || typeof result.toolCallId !== "string") throw this._fail("tool result missing toolCallId")
-      if (byId.has(result.toolCallId)) throw this._fail("duplicate tool result for one native call")
-      const pending = this.pendingCalls.find((c) => c.id === result.toolCallId)
-      if (!pending) throw this._fail("tool result id does not belong to a pending native call")
-      const text = nativeToolResult(result.content)
-      validateResultText(text)
-      byId.set(result.toolCallId, { pending, text })
-    }
-    if (byId.size !== this.pendingCalls.length) throw this._fail("not every pending native call has a real result")
-    // Append ONE native tool message containing every real result block in
-    // the order the pending calls appeared (adjacent native tool messages are
-    // rejected upstream).
-    const toolBlocks = []
-    for (const pending of this.pendingCalls) {
-      const result = byId.get(pending.id)
-      toolBlocks.push({ type: "tool_result", toolCallId: pending.id, toolName: pending.name, toolResult: result.text })
-    }
-    const last = { type: "tool", messageId: this.newId(), finished: true, content: toolBlocks }
-    this.history = [...this.history, last].slice(-4096)
-    this.turnRequestId = this.newId()
-    const system = this.systemPromptContext
-    const directives = {}
-    if (system) directives.systemPromptContext = { systemPromptOverride: system }
-    if (this.rulesMessage) directives.rulesMessage = this.rulesMessage
-    const turnBody = {
-      conversationId: this.conversationId, turnRequestId: this.turnRequestId, source: "CatX", action: "turn", message: last,
-      modelType: this.modelType, mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
-      toolConfigs: this._toolState.configs, availableTools: this._toolState.available, ...directives,
-    }
-    this.pendingCalls = []
-    this.lastSnapshot = null
-    this.phase = "streaming"
-    return { mode: "tool_continuation", conversationId: this.conversationId, turnRequestId: this.turnRequestId, roundBody: null, turnBody }
   }
 
   /** Client cancellation: the native turn can no longer be resumed as if it completed. */
@@ -382,7 +335,6 @@ export class NativeConversation {
     if (this.phase === "streaming" || this.phase === "awaiting_tools") {
       this.phase = "cancelled"
       this.error = reason
-      this.pendingCalls = []
       this.lastSnapshot = null
       return true
     }
@@ -580,7 +532,11 @@ export class NativeTurnStream {
     let parsed
     try { parsed = JSON.parse(raw) } catch { throw invalid("native SSE data is not complete JSON; refusing to skip it") }
     const err = nativeFrameError(parsed)
-    if (err) throw invalid(err)
+    if (err) {
+      const code = Number.isInteger(parsed?.code) ? parsed.code : Number.isInteger(parsed?.data?.code) ? parsed.data.code : null
+      const said = String(parsed?.msg ?? parsed?.message ?? parsed?.error?.message ?? parsed?.data?.msg ?? "")
+      throw new NativeHTTPError(err, { step: "turn", code, said: said || err })
+    }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw invalid("native event envelope must be an object")
     const payload = parsed.data !== undefined ? parsed.data : parsed
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw invalid("native event data envelope must be an object")
@@ -629,35 +585,80 @@ export class NativeHTTPTransport {
   }
 
   async _json(path, body, signal) {
+    const step = path.endsWith("/round") ? "round" : "event"
     let res
     try {
       res = await this.fetchImpl(this.origin + path, {
         method: "POST",
-        headers: this._headers({ "content-type": "application/json", accept: "application/json" }),
+        headers: this._headers({
+          "content-type": "application/json", accept: "application/json",
+          "m-spanid": step === "round" ? "0.2" : "0.3",
+          "m-spanname": step === "round" ? "conversation.round" : "conversation.event",
+        }),
         body: JSON.stringify(body),
         signal,
       })
     } catch (e) {
-      throw new Error(`native ${path} network failure: ${String(e?.message ?? e)}`)
+      throw new NativeHTTPError(`native ${path} network failure: ${String(e?.message ?? e)}`, { step })
     }
-    const text = await res.text()
-    if (res.status !== 200) throw new Error(`native ${path} HTTP ${res.status}: ${text.slice(0, 240)}`)
+    let text
+    try { text = await res.text() } catch (e) { throw new NativeHTTPError(`native ${path} response read failure: ${String(e?.message ?? e)}`, { step }) }
+    if (res.status !== 200) throw new NativeHTTPError(`native ${path} HTTP ${res.status}: ${text.slice(0, 240)}`, { step, status: res.status, headers: res.headers, body: text })
     let parsed
-    try { parsed = JSON.parse(text) } catch { throw new Error(`native ${path} returned non-JSON`) }
+    try { parsed = JSON.parse(text) } catch { throw new NativeHTTPError(`native ${path} returned non-JSON`, { step }) }
     const err = nativeFrameError(parsed)
-    if (err) throw new Error(`${path}: ${err}`)
-    if (parsed && typeof parsed === "object" && parsed.code !== undefined && parsed.code !== 0 && parsed.code !== 200) {
-      const said = parsed.msg || parsed.message || parsed.error?.message || ""
-      throw new Error(`native ${path} rejected code=${parsed.code}${said ? `: ${String(said).slice(0, 300)}` : ""}`)
+    if (err) {
+      const code = Number.isInteger(parsed?.code) ? parsed.code : Number.isInteger(parsed?.data?.code) ? parsed.data.code : null
+      const said = String(parsed?.msg ?? parsed?.message ?? parsed?.error?.message ?? parsed?.data?.msg ?? "")
+      throw new NativeHTTPError(`${path}: ${err}`, { step, code, said: said || err })
     }
     return parsed
   }
 
-  async _readTurn(res, state, onSnapshot = null) {
-    if (res.status !== 200) throw new Error(`native turn HTTP ${res.status}: ${String(await res.text()).slice(0, 240)}`)
+  /**
+   * Send round, event and turn and wait until the upstream accepts the turn
+   * (HTTP status, content type and readable body). Only then may a streaming
+   * caller commit to an HTTP 200 SSE response. The turn body itself is read
+   * later by readTurn so a long generation can still stream incrementally.
+   */
+  async openRound(state, request, signal) {
+    const envelope = state.beginRound(request)
+    try {
+      // A new round must be accepted before opening its turn.
+      await this._json("/api/agent/conversation/round", envelope.roundBody, signal)
+      await this._json("/api/agent/conversation/event", { conversationId: envelope.conversationId, eventType: "conversation", data: { status: "running" } }, signal)
+    } catch (e) {
+      state.error = String(e?.message ?? e)
+      throw e
+    }
+    let res
+    try {
+      res = await this.fetchImpl(this.origin + "/api/agent/conversation/turn", {
+        method: "POST",
+        headers: this._headers({
+          "content-type": "application/json", accept: "text/event-stream", enableheartbeat: "true",
+          "m-spanid": "0.4.1", "m-spanname": "conversation.turn",
+        }),
+        body: JSON.stringify(envelope.turnBody), signal,
+      })
+    } catch (e) {
+      state.error = `native turn network failure after round accepted: ${String(e?.message ?? e)}`
+      throw new NativeHTTPError(state.error, { step: "turn" })
+    }
+    if (res.status !== 200) {
+      let text = ""
+      try { text = await res.text() } catch {}
+      state.error = `native turn HTTP ${res.status}: ${text.slice(0, 240)}`
+      throw new NativeHTTPError(state.error, { step: "turn", status: res.status, headers: res.headers, body: text })
+    }
     const ct = String(res.headers?.get?.("content-type") || "")
     if (ct && !ct.toLowerCase().includes("text/event-stream")) throw new Error(`native turn returned ${ct}, expected text/event-stream`)
     if (!res.body || typeof res.body.getReader !== "function") throw new Error("native turn response has no readable body")
+    return res
+  }
+
+  /** Consume a turn already accepted by openRound, settling only on clean EOF + DONE. */
+  async readTurn(res, state, onSnapshot = null) {
     const reader = res.body.getReader()
     const decoder = new TextDecoder("utf-8", { fatal: true })
     const stream = new NativeTurnStream(state, onSnapshot)
@@ -680,40 +681,9 @@ export class NativeHTTPTransport {
     }
   }
 
-  /** Begin a real native round on this already-authenticated transport. */
+  /** Begin a native round and consume the whole turn (non-streaming callers). */
   async beginRound(state, request, signal, onSnapshot = null) {
-    const envelope = state.beginRound(request)
-    // A new round must be accepted before opening its turn.
-    await this._json("/api/agent/conversation/round", envelope.roundBody, signal)
-    await this._json("/api/agent/conversation/event", { conversationId: envelope.conversationId, eventType: "conversation", data: { status: "running" } }, signal)
-    let res
-    try {
-      res = await this.fetchImpl(this.origin + "/api/agent/conversation/turn", {
-        method: "POST",
-        headers: this._headers({ "content-type": "application/json", accept: "text/event-stream", enableheartbeat: "true" }),
-        body: JSON.stringify(envelope.turnBody), signal,
-      })
-    } catch (e) {
-      state.error = `native turn network failure after round accepted: ${String(e?.message ?? e)}`
-      throw new Error(state.error)
-    }
-    return this._readTurn(res, state, onSnapshot)
-  }
-
-  /** Continue the same native conversation with real tool results. */
-  async continueWithToolResults(state, results, signal, onSnapshot = null) {
-    const envelope = state.continueWithToolResults(results)
-    let res
-    try {
-      res = await this.fetchImpl(this.origin + "/api/agent/conversation/turn", {
-        method: "POST",
-        headers: this._headers({ "content-type": "application/json", accept: "text/event-stream", enableheartbeat: "true" }),
-        body: JSON.stringify(envelope.turnBody), signal,
-      })
-    } catch (e) {
-      state.error = `native continuation network failure: ${String(e?.message ?? e)}`
-      throw new Error(state.error)
-    }
-    return this._readTurn(res, state, onSnapshot)
+    const res = await this.openRound(state, request, signal)
+    return this.readTurn(res, state, onSnapshot)
   }
 }
