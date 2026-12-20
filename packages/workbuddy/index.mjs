@@ -3401,6 +3401,165 @@ async function undsml(res, site) {
   return new Response(body, { status: res.status, statusText: res.statusText, headers })
 }
 
+// ---- DeepSeek echoing its own reasoning into content -------------------------
+//
+// In long multi-turn tool sessions, WorkBuddy's DeepSeek-family endpoints
+// (both copilot.tencent.com's deepseek-v4.1-flash and www.workbuddy.ai's
+// deepseek-v4.1-flash-sg) intermittently replay the turn's reasoning_content
+// verbatim (or twice in a row) at the start of content, sometimes directly
+// concatenated with the real answer without a separator.
+//
+// echoText holds leading content deltas only while they still match a prefix
+// of the turn's reasoning; the first diverging character flushes everything
+// immediately so normal replies pay no extra latency.
+const ECHO_MIN = 16
+const ECHO_MAX = 65536
+
+function echoText() {
+  let reasoning = ""
+  let capped = false
+  let target = ""
+  let state = "init" // "init" | "hold" | "pass"
+  let buf = ""
+  let stripped = 0
+  return {
+    reason(piece) {
+      if (state !== "init" || capped || typeof piece !== "string" || !piece) return
+      if (reasoning.length + piece.length > ECHO_MAX) {
+        capped = true
+        return
+      }
+      reasoning += piece
+    },
+    push(text) {
+      if (typeof text !== "string" || !text) return ""
+      if (state === "pass") return text
+      if (state === "init") {
+        target = reasoning.trim()
+        if (capped || target.length < ECHO_MIN) {
+          state = "pass"
+          return text
+        }
+        state = "hold"
+      }
+      buf += text
+      for (;;) {
+        const rest = buf.trimStart()
+        if (!rest) return ""
+        if (rest.startsWith(target)) {
+          stripped++
+          buf = rest.slice(target.length)
+          continue
+        }
+        if (target.startsWith(rest)) return ""
+        state = "pass"
+        const out = stripped > 0 ? rest : buf
+        buf = ""
+        return out
+      }
+    },
+    end() {
+      if (state !== "hold") return ""
+      state = "pass"
+      const out = stripped > 0 ? buf.trimStart() : buf
+      buf = ""
+      return out
+    },
+    get stripped() {
+      return stripped
+    },
+  }
+}
+
+async function unechoed(res) {
+  const type = res.headers.get("content-type") ?? ""
+  if (!res.body || res.status >= 400) return res
+  const headers = new Headers(res.headers)
+  headers.delete("content-length")
+  headers.delete("content-encoding")
+  if (!/event-stream/i.test(type)) {
+    if (!/json/i.test(type)) return res
+    const text = await res.text()
+    const again = (t) => new Response(t, { status: res.status, statusText: res.statusText, headers })
+    let v
+    try {
+      v = JSON.parse(text)
+    } catch {
+      return again(text)
+    }
+    const choices = Array.isArray(v?.choices) ? v.choices : []
+    const msg = choices.length === 1 ? choices[0]?.message : null
+    const r = typeof msg?.reasoning_content === "string" && msg.reasoning_content ? msg.reasoning_content : typeof msg?.reasoning === "string" ? msg.reasoning : ""
+    if (typeof msg?.content !== "string" || r.trim().length < ECHO_MIN) return again(text)
+    const t = echoText()
+    t.reason(r)
+    const said = t.push(msg.content) + t.end()
+    if (!t.stripped) return again(text)
+    msg.content = said
+    return again(JSON.stringify(v))
+  }
+  const dec = new TextDecoder()
+  const enc = new TextEncoder()
+  const t = echoText()
+  let rest = ""
+  const chunkOf = (ev) => {
+    const m = /^data:\s?(.*)$/m.exec(ev)
+    if (!m || m[1] === "[DONE]") return null
+    try {
+      const v = JSON.parse(m[1])
+      return v && typeof v === "object" ? v : null
+    } catch {
+      return null
+    }
+  }
+  const event = (ev) => {
+    if (/^data:\s?\[DONE\]/m.test(ev)) {
+      const left = t.end()
+      if (!left) return [ev]
+      return [`data: ${JSON.stringify({ object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: left }, finish_reason: null }] })}`, ev]
+    }
+    const v = chunkOf(ev)
+    if (!v || !Array.isArray(v.choices) || v.choices.length !== 1) return [ev]
+    const c = v.choices[0]
+    const d = c?.delta
+    const r = typeof d?.reasoning_content === "string" && d.reasoning_content ? d.reasoning_content : typeof d?.reasoning === "string" ? d.reasoning : ""
+    if (r) t.reason(r)
+    const finish = c?.finish_reason
+    const named = finish != null && finish !== ""
+    const had = typeof d?.content === "string" && d.content !== ""
+    let said = had ? t.push(d.content) : ""
+    if (named || filled(d?.tool_calls)) said += t.end()
+    if (!had && !said) return [ev]
+    if (had && said === d.content) return [ev]
+    const delta = d && typeof d === "object" ? d : (c.delta = {})
+    delta.content = said
+    if (!said) {
+      const others = Object.keys(d).filter((k) => k !== "role" && k !== "content" && filled(d[k]))
+      if (!others.length && !named && !filled(v.usage) && !filled(c.logprobs)) return []
+    }
+    return [`data: ${JSON.stringify(v)}`]
+  }
+  const body = res.body.pipeThrough(
+    new TransformStream({
+      transform(chunk, ctl) {
+        rest = (rest + dec.decode(chunk, { stream: true })).replace(/\r\n/g, "\n")
+        const evs = rest.split("\n\n")
+        rest = evs.pop()
+        const out = evs.flatMap(event)
+        if (out.length) ctl.enqueue(enc.encode(out.map((e) => e + "\n\n").join("")))
+      },
+      flush(ctl) {
+        rest += dec.decode()
+        const out = rest.trim() ? event(rest) : []
+        const left = t.end()
+        if (left) out.push(`data: ${JSON.stringify({ object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: left }, finish_reason: null }] })}`)
+        if (out.length) ctl.enqueue(enc.encode(out.map((e) => e + "\n\n").join("")))
+      },
+    }),
+  )
+  return new Response(body, { status: res.status, statusText: res.statusText, headers })
+}
+
 
 // ---- the reasoning signature (extra_fields) --------------------------------
 //
@@ -7573,7 +7732,8 @@ function makePlugin(site) {
             const keptFor = extraConv ? extraScope(site, a, model, extraConv) : ""
             const relayed = async () => {
               const r = await renamed(res, names)
-              return unsaid(offered ? await undsml(r, site) : r)
+              const d = await unechoed(r)
+              return unsaid(offered ? await undsml(d, site) : d)
             }
             const told = native ? res : coalesced(await extraKept(await relayed(), keptFor), FLUSH_MS, extraTap(keptFor))
             // the ids are the ones the chat went with, after any renewal
@@ -7977,4 +8137,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
