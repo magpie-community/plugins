@@ -2028,6 +2028,21 @@ async function nativeMessagesFingerprint(messages) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")
 }
 
+function canonicalNativeJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalNativeJson).join(",")}]`
+  if (value && typeof value === "object") return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalNativeJson(value[key])}`).join(",")}}`
+  return JSON.stringify(value)
+}
+
+// Native tool arguments are a JSON-object string. OpenAI-compatible clients
+// legitimately re-serialize that same object with different whitespace/key
+// order between turns, so compare its JSON meaning rather than raw bytes.
+function sameNativeToolArguments(left, right) {
+  if (typeof left !== "string" || typeof right !== "string") return false
+  if (left === right) return true
+  try { return canonicalNativeJson(JSON.parse(left)) === canonicalNativeJson(JSON.parse(right)) } catch { return false }
+}
+
 // Mirrors native_proto.nativeContextBudget for synchronous session-store
 // decisions. totalUsageTokens / server contextInfo describe the conversation
 // server-side, including model output and tool context.
@@ -2173,7 +2188,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       if (assistant?.role !== "assistant" || historyCalls.length !== ids.length || new Set(historyCalls.map((c) => c?.id)).size !== ids.length || historyCalls.some((c) => !expected.has(c?.id))) return null
       for (const historyCall of historyCalls) {
         const original = state.pendingCalls.find((c) => c.id === historyCall.id)
-        if (!original || historyCall.type !== "function" || historyCall.function?.name !== original.name || historyCall.function?.arguments !== original.arguments) return null
+        if (!original || historyCall.type !== "function" || historyCall.function?.name !== original.name || !sameNativeToolArguments(historyCall.function?.arguments, original.arguments)) return null
       }
       if (!toolScopeMatches(session, toolNames, toolHash)) return null
       const byId = new Map(trailing.map((m) => [m.tool_call_id, m]))

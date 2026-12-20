@@ -61,7 +61,8 @@ magpie plugin options catpaw '{"nativeTools":true}'
   变化、多条新消息或任何错误都不猜，直接回落新 round。工具续接再次返回调用会反复重新挂起。
 - 会话表只存在当前 worker 内存，默认 TTL 60 分钟、最多 64 个会话 / 512 个待续接调用 id；
   绑定 token SHA-256 指纹、`modelType` 和**完整工具定义 JSON 的 SHA-256**（不只比名称）；工具续接
-  还要求历史 assistant 重放的每个调用 `name`/原始 `arguments` 与该会话 pending 调用逐字一致，
+  还要求历史 assistant 重放的每个调用 `name`/`arguments` 与该会话 pending 调用语义一致
+  （arguments 解析为 JSON 后深度比较，允许客户端规范化空白/键顺序；语义不同仍拒绝），
   否则不续接，避免用旧 toolConfigs/另一组参数继续。工具续接同步原子领取；completed 新用户
   匹配需要先算历史 SHA-256，异步等待后会再次确认 session 仍在表、仍 completed 且 token/phase
   未变才消费，因此同一新任务的并发 HTTP 请求恰有一个续接，其余安全新 round。匹配不消费之前

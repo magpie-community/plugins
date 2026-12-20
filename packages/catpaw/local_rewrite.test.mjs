@@ -734,6 +734,27 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.turnBodies.filter((b) => b.message?.content?.[0]?.text === "same concurrent follow-up")).toHaveLength(2)
   })
 
+  test("equivalent JSON whitespace/key order in replayed tool arguments still continues the pending call", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "args-format-original", finished: true, content: [use("args-format-call", "pwsh", '{"command":"pwd","timeout":123}')] })],
+      [nativeFrame({ id: "args-format-final", finished: true, content: [text("FORMATTED-ARGS-CONTINUATION-OK")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "formatted replay" }] })
+    expect((await first.json()).choices[0].message.tool_calls[0].id).toBe("args-format-call")
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "formatted replay" },
+      { role: "assistant", content: null, tool_calls: [{ id: "args-format-call", type: "function", function: { name: "pwsh", arguments: '{\n  "timeout": 123,\n  "command": "pwd"\n}' } }] },
+      { role: "tool", tool_call_id: "args-format-call", name: "pwsh", content: "/work" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("FORMATTED-ARGS-CONTINUATION-OK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.turnBodies[1].message.type).toBe("tool")
+    expect(fake.state.turnBodies[1].conversationId).toBe(fake.state.roundBodies[0].conversationId)
+  })
+
   test("pending continuation is rejected if the assistant replay changes original tool-call arguments", async () => {
     const loader = await loaderFor()
     fake.state.turnFramesQueue = [
