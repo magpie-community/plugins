@@ -14,6 +14,7 @@ export function fakeCatPaw() {
   const state = {
     token: "cat-token-1",
     conversations: [],
+    roundBodies: [],
     rounds: 0,
     events: 0,
     turns: 0,
@@ -52,6 +53,7 @@ export function fakeCatPaw() {
     currentUserCalls: 0,
     reset() {
       state.conversations = []
+      state.roundBodies = []
       state.rounds = 0
       state.events = 0
       state.turns = 0
@@ -136,6 +138,7 @@ export function fakeCatPaw() {
 
       if (url.pathname === "/api/agent/conversation/round") {
         state.rounds++
+        state.roundBodies.push(body)
         if (state.roundStatus) return new Response("", { status: state.roundStatus })
         if (state.disabledSources.has(body.source)) return json(200, { code: 400, msg: `source 不存在或未启用: ${body.source}` })
         if (body.source !== "CatX" || body.mode !== "CATX_APP") return json(400, { code: 400, msg: `source/mode wrong: ${body.source}/${body.mode}` })
