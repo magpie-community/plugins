@@ -98,6 +98,23 @@ async function reasoningEffortFor(options = {}, model = '') {
   return ''
 }
 
+/** 剥除推理模型内联输出的 <think> / <thinking> 思考块，防止干扰 JSON 解析。 */
+export function stripThink(text) {
+  let s = String(text ?? '')
+  s = s.replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '')
+  // 极少数服务商/模型可能只有闭合标签而没有开头标签
+  const strayClose = s.match(/^[\s\S]*?<\/think(?:ing)?>/i)
+  if (strayClose) s = s.slice(strayClose[0].length)
+  return s.trim()
+}
+
+function isUnsupportedEffortError(status, text) {
+  if (status !== 400 && status !== 422) return false
+  return /reasoning_effort|reasoning\s+effort|extra_forbidden|unrecognized|unknown\s+field|unsupported/i.test(
+    String(text ?? '')
+  )
+}
+
 export async function chat(
   options = {},
   messages,
@@ -110,20 +127,29 @@ export async function chat(
     typeof reasoningEffort === 'string' && reasoningEffort.trim()
       ? reasoningEffort.trim()
       : await reasoningEffortFor(options, chosen)
-  const payload = {
-    model: chosen,
-    messages,
-    stream: false,
-    max_tokens: maxTokens
+
+  const send = async (useEffort) => {
+    const payload = {
+      model: chosen,
+      messages,
+      stream: false,
+      max_tokens: maxTokens
+    }
+    if (useEffort) payload.reasoning_effort = useEffort
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs)
+    })
+    return { res, text: await res.text() }
   }
-  if (effort) payload.reasoning_effort = effort
-  const res = await fetch(`${base}/v1/chat/completions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(timeoutMs)
-  })
-  const text = await res.text()
+
+  let { res, text } = await send(effort)
+  // 服务商拒绝 reasoning_effort 参数时自动降级重试一次（对齐 MemorySQL v0.8.0）
+  if (!res.ok && effort && isUnsupportedEffortError(res.status, text)) {
+    ;({ res, text } = await send(''))
+  }
   if (!res.ok) {
     throw new Error(`模型 ${chosen} 请求失败（HTTP ${res.status}）：${text.slice(0, 300)}`)
   }
@@ -143,7 +169,7 @@ export async function chat(
     )
   }
   const message = choice?.message
-  const content =
+  const rawContent =
     typeof message?.content === 'string'
       ? message.content
       : Array.isArray(message?.content)
@@ -152,15 +178,16 @@ export async function chat(
             .map((p) => p.text)
             .join('\n')
         : ''
-  if (!content.trim()) {
+  const content = stripThink(rawContent)
+  if (!content) {
     throw new Error(`模型 ${chosen} 返回了空内容（finish_reason=${finishReason || '?'}）`)
   }
   return { model: chosen, content, usage: body?.usage ?? null, finishReason }
 }
 
-/** 从回复里抠出第一个 JSON 数组/对象：支持 ```json 围栏和前后废话。 */
+/** 从回复里抠出第一个 JSON 数组/对象：支持剥除 <think>、```json 围栏和前后废话。 */
 export function jsonFrom(text, kind = 'array') {
-  const s = String(text ?? '')
+  const s = stripThink(text)
   const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i)
   const source = fence ? fence[1] : s
   const open = kind === 'array' ? '[' : '{'

@@ -146,7 +146,7 @@ These give tools to every agent magpie connects. magpie serves them on its MCP s
 | [calc](packages/calc) | `eval` exact arithmetic in fractions, `convert` units (data, time, length, mass, angle, temperature), `date` calendar date math across time zones and DST. No network, no key |
 | [skills](packages/skills) | `search_skills` finds skills in the Library given to the calling agent, then on skills.sh; `read_skill` reads a skill's SKILL.md from the Library or GitHub. Read only, no key |
 | [modellens](packages/modellens) | `probe` checks a few named models on request (opt-in, off by default, at most 5, serially): one tiny real completion each on magpie's own local gateway, classified healthy/dead/quota_blocked/auth/error with latency |
-| [memorysql](packages/memorysql) | Cross-agent session archive and project handoff with its own local SQLite knowledge base: local agent conversations are archived by default (`capture: false` opts out), chosen sessions can be imported from a local MemorySQL app database, memory injection to chosen agents is off by default, LLM project summaries and memory tidying with undo, 10 memory/session tools and a MemorySQL page; no separate app |
+| [memorysql](packages/memorysql) | Cross-agent session archive and project handoff with its own local SQLite knowledge base: local agent conversations are archived by default (`capture: false` opts out), chosen sessions can be imported from a local MemorySQL app database, three-tier memory (L0 handoffs, L1 core constraints, L2 task recall & file artifacts), memory injection to chosen agents is off by default, LLM project summaries and memory tidying with undo, 11 memory/session tools and a MemorySQL page; no separate app |
 
 ```sh
 magpie plugin add @magpie-community/tools-<name>

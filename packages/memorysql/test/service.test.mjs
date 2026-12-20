@@ -36,6 +36,11 @@ test('页面服务：状态/项目/静态页/token/CORS/来源校验', async (t)
   assert.match(html, /id="appImportPanel"[^>]*class="panel extras"/)
   assert.match(html, /id="appImportBody" class="extra-body" hidden/)
   assert.match(html, /id="guidePrompt"/)
+  // v0.9.0：L0 交接卡折叠面板、五段式核心/经验分段、无内联 script
+  assert.match(html, /id="handoffPanel"/)
+  assert.match(html, /data-tier="core"/)
+  assert.match(html, /data-tier="recall"/)
+  assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), 'UI HTML 不能含内联 <script>')
   const token = html.match(/name="memorysql-token" content="([^"]+)"/)?.[1]
   assert.ok(token && token.length >= 32)
   const auth = { 'x-memorysql-token': token }
