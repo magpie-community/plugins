@@ -50,3 +50,48 @@ test("no rate is shown where Kiro gives none, or gives it in another unit", asyn
   // the unit's case is Kiro's to choose
   expect(list.find((m) => m.id === "claude-haiku-4.5").rate).toBe(0.4)
 })
+
+test("OAuth List-Available-Models follows nextToken across pages and keeps claude-fable-5.2", async () => {
+  const was = globalThis.fetch
+  const seen = []
+  globalThis.fetch = async (input) => {
+    const u = new URL(String(input))
+    if (u.pathname !== "/List-Available-Models") throw new Error("no network in tests")
+    seen.push(u.searchParams.get("nextToken"))
+    if (!u.searchParams.get("nextToken")) {
+      return Response.json({
+        defaultModel: DEFAULT,
+        models: [rated("auto", 1), SONNET],
+        nextToken: "page-2",
+      })
+    }
+    return Response.json({
+      models: [
+        SONNET, // duplicate across pages is deduplicated
+        {
+          modelId: "claude-fable-5.2",
+          modelName: "Claude Fable 5.2",
+          rateMultiplier: 6,
+          rateUnit: "Credit",
+          supportedInputTypes: ["TEXT", "IMAGE"],
+          tokenLimits: { maxInputTokens: 1000000, maxOutputTokens: 128000 },
+        },
+      ],
+      nextToken: null,
+    })
+  }
+  try {
+    const list = await _internal.listModels({ region: "us-east-1", token: "t", tokenType: "", profile: "arn:aws:codewhisperer:us-east-1:123456789012:profile/P" })
+    expect(seen).toEqual([null, "page-2"])
+    expect(list.map((m) => m.id)).toEqual(["auto", "claude-sonnet-4.5", "claude-fable-5.2"])
+    const fable = list.find((m) => m.id === "claude-fable-5.2")
+    expect(fable.rate).toBe(6)
+    expect(fable.context).toBe(1000000)
+    expect(fable.images).toBe(true)
+    const rt = _internal.runtimeModel(fable)
+    expect(rt.capabilities.reasoning).toBe(true)
+    expect(rt.rate).toBe(6)
+  } finally {
+    globalThis.fetch = was
+  }
+})

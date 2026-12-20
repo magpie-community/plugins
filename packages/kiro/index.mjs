@@ -1236,6 +1236,7 @@ const FELL_BACK_WHY = Symbol.for("magpie.fellBackWhy")
 // control plane's ListAvailableModels, with no profile, each page.
 async function keyModels(a) {
   const out = { models: [] }
+  const seen = new Set()
   let next
   for (let i = 0; i < 20; i++) {
     const page = await controlCall(a.region, a, "KiroControlPlaneBearerService.ListAvailableModels",
@@ -1243,7 +1244,27 @@ async function keyModels(a) {
     out.models.push(...(page?.models ?? []))
     out.defaultModel ??= page?.defaultModel
     next = page?.nextToken
-    if (!next) break
+    if (!next || seen.has(next)) break
+    seen.add(next)
+  }
+  return out
+}
+
+// oauthModels is an OAuth/Identity Center account's list, following
+// List-Available-Models pagination (nextToken) just like keyModels so
+// models on later pages (e.g. Enterprise Claude Fable 5.2) are never dropped.
+async function oauthModels(a) {
+  const out = { models: [] }
+  const seen = new Set()
+  let next
+  for (let i = 0; i < 20; i++) {
+    const page = await managementCall(a.region, a, "List-Available-Models",
+      { origin: "KIRO_CLI", profileArn: a.profile, ...(next ? { nextToken: next } : {}) })
+    out.models.push(...(page?.models ?? []))
+    out.defaultModel ??= page?.defaultModel
+    next = page?.nextToken
+    if (!next || seen.has(next)) break
+    seen.add(next)
   }
   return out
 }
@@ -1265,10 +1286,12 @@ function rateOf(m) {
 
 // listModels is List-Available-Models, the default first.
 async function listModels(a) {
-  const out = a.tokenType === "API_KEY" ? await keyModels(a) : await managementCall(a.region, a, "List-Available-Models", { origin: "KIRO_CLI", profileArn: a.profile })
+  const out = a.tokenType === "API_KEY" ? await keyModels(a) : await oauthModels(a)
   const list = []
+  const seenIds = new Set()
   for (const m of out?.models ?? []) {
-    if (!m?.modelId) continue
+    if (!m?.modelId || seenIds.has(m.modelId)) continue
+    seenIds.add(m.modelId)
     let name = m.modelName
     if (!name || name === m.modelId) name = m.modelId === "auto" ? "Auto" : m.modelId
     const rate = rateOf(m)
