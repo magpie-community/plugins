@@ -468,6 +468,48 @@
       lastEl = null;
     }
 
+    // The scroll bar's thumb held (chen on Discord: dragged, it didn't stay
+    // under the pointer). The page is the list's estimated height until a
+    // row is measured, so measuring rows as the thumb pulls them in grew or
+    // shrank the page under it (by 10,000px and more over the whole list),
+    // and the thumb drifted off the pointer. While it is held the page keeps
+    // its height (the bottom spacer takes the difference) and no row is
+    // anchored, so the place under the pointer is where the thumb puts it;
+    // let go, the bottom spacer is the list's own again, below the screen.
+    // held: the page's height when the thumb was taken, null when it isn't.
+    let held = null;
+    const below = (endH) => Math.max(0, (held === null ? totalH : held) - endH);
+    const take = () => { if (held === null) held = totalH; };
+    const letGo = () => { if (held === null) return; held = null; sync(false); };
+    const doc = document.documentElement;
+    // Chromium and Firefox say when a press lands on a scroll bar, the
+    // page's (on <html>) or the list's pane (.cw-wrap), past the element's
+    // client box; WebKit doesn't, so a scroll no hand
+    // moved (no wheel, key or touch just before it, and not the list's own
+    // scrollBy) holds the height too, until the scrolling stops.
+    let ownAt = -1e9, touched = false, pressed = false, quiet = 0;
+    addEventListener("pointerdown", (e) => {
+      let bar = e.target === doc && (e.clientX >= doc.clientWidth || e.clientY >= doc.clientHeight);
+      if (!bar && e.target === wrap && isPaneScroll()) {
+        const b = wrap.getBoundingClientRect();
+        bar = e.clientX - b.left - wrap.clientLeft >= wrap.clientWidth;
+      }
+      if (bar) { pressed = true; take(); }
+    }, { capture: true, passive: true });
+    for (const ev of ["pointerup", "pointercancel", "blur"]) addEventListener(ev, () => {
+      if (!pressed) return;
+      pressed = false;
+      if (!quiet) letGo();
+    }, { capture: true, passive: true });
+    addEventListener("touchstart", () => { touched = true; }, { capture: true, passive: true });
+    const freeScroll = () => {
+      const now = performance.now();
+      if (pressed || touched || focusAnimRaf || window.__magpieScrollingTop || now - lastGestureAt < 400 || now - ownAt < 100) return;
+      take();
+      clearTimeout(quiet);
+      quiet = setTimeout(() => { quiet = 0; letGo(); }, 250);
+    };
+
     function sync(allowAnchor, forceCenterIdx) {
       if (wrap.hidden || M === 0) {
         clearMounted();
@@ -486,6 +528,9 @@
       } else {
         const relTop = pane ? wrap.scrollTop - headH : -rect.top - headH;
         const relBot = relTop + vh;
+        // at the list's end the height is the list's own again: held, the
+        // rows measured on the way could leave the last ones past the page
+        if (held !== null && relBot >= held - 1) held = null;
         start = Math.max(0, Math.min(M - 1, findBit(Math.max(0, relTop - overscan))));
         end = Math.min(M, findBit(Math.max(0, relBot + overscan)) + 1);
         if (relBot + overscan >= totalH) {
@@ -499,7 +544,7 @@
       // upward scroll height refinements keep the exact pixel on screen in
       // both Chromium and WebKit without double-correcting.
       let anchorTr = null, anchorBefore = 0;
-      if (allowAnchor && !window.__magpieScrollingTop && !focusAnimRaf && curEnd > curStart) {
+      if (allowAnchor && !window.__magpieScrollingTop && !focusAnimRaf && held === null && curEnd > curStart) {
         const lo = Math.max(start, curStart), hi = Math.min(end, curEnd);
         for (let k = lo; k < hi; k++) {
           const tr = mounted.get(k);
@@ -561,7 +606,7 @@
       const endH = prefixBit(end);
       mountedTop = topH;
       mountedBot = endH;
-      setSpacers(topH, totalH - endH);
+      setSpacers(topH, below(endH));
 
       // Single batched height read pass for newly mounted / dirty rows
       let changed = false;
@@ -585,12 +630,13 @@
       if (changed) {
         mountedTop = prefixBit(start);
         mountedBot = prefixBit(end);
-        setSpacers(mountedTop, totalH - mountedBot);
+        setSpacers(mountedTop, below(mountedBot));
       }
       if (anchorTr && anchorTr.isConnected) {
         const delta = anchorTr.getBoundingClientRect().top - anchorBefore;
         if (Math.abs(delta) >= 0.5) {
           window.__magpieAnchorDelta = (window.__magpieAnchorDelta || 0) + delta;
+          ownAt = performance.now();
           if (pane) wrap.scrollTop += delta;
           else window.scrollBy(0, delta);
         }
@@ -613,7 +659,7 @@
           addBit(vp, diff);
           mountedTop = prefixBit(curStart);
           mountedBot = prefixBit(curEnd);
-          setSpacers(mountedTop, totalH - mountedBot);
+          setSpacers(mountedTop, below(mountedBot));
         }
       }
     };
@@ -637,7 +683,7 @@
             addBit(vp, next - prev);
             mountedTop = prefixBit(curStart);
             mountedBot = prefixBit(curEnd);
-            setSpacers(mountedTop, totalH - mountedBot);
+            setSpacers(mountedTop, below(mountedBot));
           }
         }
       });
@@ -684,6 +730,7 @@
       sync(!focusAnimRaf && performance.now() - lastGestureAt < 400);
     };
     const onScroll = () => {
+      freeScroll();
       if (wrap.hidden || M === 0) return;
       const pane = isPaneScroll();
       const vh = pane ? wrap.clientHeight : (window.innerHeight || 800);
@@ -769,6 +816,7 @@
       };
 
       const finish = () => {
+        ownAt = performance.now();
         sync(false, viewPos);
         const el = markTarget(id, true);
         if (el) {
@@ -793,6 +841,7 @@
       const dist = Math.abs(endY0 - startY);
       const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (!smooth || reduced || dist < 12) {
+        ownAt = performance.now();
         if (pane) wrap.scrollTop = endY0;
         else window.scrollTo({ top: endY0, behavior: "instant" });
         finish();
