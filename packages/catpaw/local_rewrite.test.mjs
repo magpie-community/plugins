@@ -2,8 +2,10 @@ import { describe, test, expect, beforeAll, afterAll, beforeEach } from "bun:tes
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { deflateSync } from "node:zlib"
 import { CatPawAuthPlugin, _internal as I } from "./index.mjs"
-import { buildNativeRound } from "./native_proto.mjs"
+import { buildNativeRound, prepareNativeImages } from "./native_proto.mjs"
+import { compressNativeImageDataUrl, clearNativeImageCompressionCache, OFFICIAL_IMAGE_TARGET_BYTES, OFFICIAL_IMAGE_HARD_BYTES } from "./native_image_codec.mjs"
 import { fakeCatPaw } from "./fake.mjs"
 
 // Isolated-fork acceptance tests for capabilities layered onto the reviewed
@@ -11,6 +13,20 @@ import { fakeCatPaw } from "./fake.mjs"
 // is read: every request goes to the local fake upstream.
 
 const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII="
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1); t[n] = c >>> 0 }
+  return t
+})()
+const crc32 = (buf) => { let c = 0xffffffff; for (const b of buf) c = CRC_TABLE[(c ^ b) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0 }
+const pngChunk = (type, data) => { const t = Buffer.from(type, "ascii"), out = Buffer.alloc(12 + data.length); out.writeUInt32BE(data.length, 0); t.copy(out, 4); data.copy(out, 8); out.writeUInt32BE(crc32(Buffer.concat([t, data])), 8 + data.length); return out }
+function makePng(width, height, rgba) {
+  const raw = Buffer.alloc((width * 4 + 1) * height)
+  for (let y = 0; y < height; y++) { raw[y * (width * 4 + 1)] = 0; for (let x = 0; x < width; x++) { const i = y * (width * 4 + 1) + 1 + x * 4, p = rgba(x, y); raw[i] = p[0]; raw[i + 1] = p[1]; raw[i + 2] = p[2]; raw[i + 3] = p[3] } }
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = 6
+  return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]), pngChunk("IHDR", ihdr), pngChunk("IDAT", deflateSync(raw, { level: 6 })), pngChunk("IEND", Buffer.alloc(0))])
+}
+const pngDataUrl = (buf) => "data:image/png;base64," + buf.toString("base64")
 let fake
 let realFetch
 let tmp
@@ -153,6 +169,86 @@ describe("local rewrite: native image history budget", () => {
     expect(() => buildNativeRound({ conversationId: "conv-img", turnRequestId: "turn-img", tools: [], toolChoice: "auto", modelType: 77, messages: [
       { role: "user", content: [{ type: "image_url", image_url: "data:image/png;base64," + "A".repeat(1_100_000) }] },
     ] })).toThrow("only its newest image")
+  })
+})
+
+describe("local rewrite: official-style inline image compression", () => {
+  test("constants mirror the vendor CLI ladder", () => {
+    expect(OFFICIAL_IMAGE_TARGET_BYTES).toBe(1_048_576)
+    expect(OFFICIAL_IMAGE_HARD_BYTES).toBe(3_145_728)
+  })
+
+  test("already-small image passes through byte-for-byte", async () => {
+    clearNativeImageCompressionCache()
+    const png = makePng(320, 180, (x, y) => [x & 255, y & 255, (x + y) & 255, 255])
+    const url = pngDataUrl(png)
+    const got = await compressNativeImageDataUrl(url)
+    expect(got.compressed).toBe(false)
+    expect(got.url).toBe(url)
+    expect(got.originalBytes).toBe(png.length)
+  })
+
+  test("oversized dimensions use vendor resize steps and JPEG output", async () => {
+    clearNativeImageCompressionCache()
+    const png = makePng(2200, 60, (x, y) => [x & 255, (x * 3 + y) & 255, 130, 255])
+    const got = await compressNativeImageDataUrl(pngDataUrl(png))
+    expect(got.compressed).toBe(true)
+    expect(got.url.startsWith("data:image/jpeg;base64,")).toBe(true)
+    const meta = await new Bun.Image(Buffer.from(got.url.split(",")[1], "base64")).metadata()
+    expect(meta.format).toBe("jpeg")
+    expect(meta.width).toBe(2000)
+    expect(meta.height).toBe(54)
+    expect(got.bytes).toBeLessThanOrEqual(OFFICIAL_IMAGE_TARGET_BYTES)
+  })
+
+  test("large noisy PNG is compressed below the official target, original chat is not mutated", async () => {
+    clearNativeImageCompressionCache()
+    let seed = 0x1234abcd
+    const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24)
+    const png = makePng(900, 700, () => [rnd(), rnd(), rnd(), 255])
+    expect(png.length).toBeGreaterThan(OFFICIAL_IMAGE_TARGET_BYTES)
+    const url = pngDataUrl(png)
+    const messages = [{ role: "user", content: [{ type: "text", text: "inspect" }, { type: "image_url", image_url: { url, detail: "high" } }] }]
+    const prepared = await prepareNativeImages(messages)
+    expect(prepared.stats.images).toBe(1)
+    expect(prepared.stats.compressed).toBe(1)
+    expect(prepared.stats.finalBytes).toBeLessThanOrEqual(OFFICIAL_IMAGE_TARGET_BYTES)
+    const block = prepared.messages[0].content[1]
+    expect(block.imageUrl.detail).toBe("high")
+    expect(block.imageUrl.url.startsWith("data:image/jpeg;base64,")).toBe(true)
+    expect(block.imageUrl.url).toBe(prepared.messages[0].content[1].imageUrl.url)
+    // The caller's history still holds the original PNG URL.
+    expect(messages[0].content[1].image_url.url).toBe(url)
+    // Same screenshot on a following turn reuses the cached compressed URL.
+    const again = await compressNativeImageDataUrl(url)
+    expect(again.url).toBe(block.imageUrl.url)
+    expect(again.compressed).toBe(true)
+  })
+
+  test("unsatisfiable hard limit is rejected rather than silently dropped", async () => {
+    clearNativeImageCompressionCache()
+    let seed = 777
+    const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 24)
+    const png = makePng(200, 200, () => [rnd(), rnd(), rnd(), 255])
+    await expect(compressNativeImageDataUrl(pngDataUrl(png), { targetBytes: 100, hardMaxBytes: 200 })).rejects.toThrow("hard limit")
+  })
+
+  test("pipeline sends compressed JPEG native imageUrl and keeps original successful answer text", async () => {
+    clearNativeImageCompressionCache()
+    let seed = 0x55aa1234
+    const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24)
+    const png = makePng(900, 700, () => [rnd(), rnd(), rnd(), 255])
+    expect(png.length).toBeGreaterThan(OFFICIAL_IMAGE_TARGET_BYTES)
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "vision-compressed", finished: true, content: [text("COMPRESSED-VISION-OK", "looked")] })]]
+    const loader = await loaderFor()
+    const res = await chat(loader, { stream: false, messages: [{ role: "user", content: [{ type: "text", text: "inspect" }, { type: "image_url", image_url: { url: pngDataUrl(png), detail: "high" } }] }] })
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("COMPRESSED-VISION-OK")
+    const sent = fake.state.roundBodies[0].messages[0].content[1].imageUrl
+    expect(sent.url.startsWith("data:image/jpeg;base64,")).toBe(true)
+    expect(sent.detail).toBe("high")
+    expect(Buffer.byteLength(sent.url)).toBeLessThan(Buffer.byteLength(pngDataUrl(png)))
+    expect(Buffer.byteLength(JSON.stringify(fake.state.roundBodies[0]))).toBeLessThanOrEqual(1_000_000)
   })
 })
 

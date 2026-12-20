@@ -2031,8 +2031,9 @@ async function openNativeToolChat({ token, chat, spec, signal }) {
   const transport = new proto.NativeHTTPTransport({ origin: ORIGIN, headers: gatewayHeaders(token), fetchImpl: fetch })
   let response
   try {
+    const prepared = await proto.prepareNativeImages(input)
     response = await transport.openRound(state, {
-      messages: input,
+      messages: prepared.messages,
       tools: chat.tools,
       toolChoice: "auto",
       modelType: spec?.type ?? modelTypeOf(chat.model),

@@ -150,6 +150,54 @@ export function nativeContentBlocks(content, role = "user") {
   return out
 }
 
+/**
+ * Preflight native multimodal history: validate every user image block and
+ * pass inline data URLs through the official-style resize/JPEG ladder. Remote
+ * HTTPS URLs are left untouched (no body bloat, no fetching user URLs here).
+ * Original chat objects are never mutated; a compressed screenshot is reused
+ * from an in-process cache on following turns.
+ */
+export async function prepareNativeImages(messages, options = {}) {
+  if (!Array.isArray(messages)) throw invalid("messages must be an array")
+  let codec = null
+  const result = []
+  const stats = { images: 0, compressed: 0, originalBytes: 0, finalBytes: 0 }
+  for (const msg of messages) {
+    if (!msg || typeof msg !== "object" || msg.role !== "user" || !Array.isArray(msg.content)) {
+      result.push(msg)
+      continue
+    }
+    const content = []
+    let changed = false
+    for (const part of msg.content) {
+      if (part?.type !== "image_url") { content.push(part); continue }
+      const block = nativeImageBlock(part)
+      const url = block.imageUrl.url
+      stats.images += 1
+      if (/^data:/i.test(url)) {
+        codec ??= await import("./native_image_codec.mjs")
+        let compressed
+        try { compressed = await codec.compressNativeImageDataUrl(url, options) } catch (e) { throw invalid(String(e?.message ?? e)) }
+        if (compressed.originalBytes !== null && compressed.originalBytes !== undefined) {
+          stats.originalBytes += compressed.originalBytes
+          stats.finalBytes += compressed.bytes
+        }
+        if (compressed.compressed) {
+          block.imageUrl.url = compressed.url
+          stats.compressed += 1
+          changed = true
+        }
+        content.push(block)
+        continue
+      }
+      content.push(block)
+      changed = true
+    }
+    result.push(changed ? { ...msg, content } : msg)
+  }
+  return { messages: result, stats }
+}
+
 function nativeToolArguments(value) {
   let raw = value
   if (raw && typeof raw === "object") raw = JSON.stringify(raw)
