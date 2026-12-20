@@ -715,6 +715,7 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(savedPending.sessions[0].tokenHash).toMatch(/^[0-9a-f]{64}$/)
     expect(savedPending.sessions[0].tokenHash).not.toBe(fake.state.token)
     expect(JSON.stringify(savedPending)).not.toContain(fake.state.token)
+    if (process.platform !== "win32") expect(fs.statSync(file).mode & 0o777).toBe(0o600)
 
     // A brand-new plugin object simulates a worker/process restart. It must
     // rehydrate the pending NativeConversation and continue without a round.
@@ -747,6 +748,16 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.turns).toBe(3)
     expect(fake.state.turnBodies[2].message).toMatchObject({ type: "user", content: [{ type: "text", text: "new request after restart" }] })
     expect(fake.state.turnBodies[2].conversationId).toBe(fake.state.roundBodies[0].conversationId)
+  })
+
+  test("persistNativeSessions:false disables disk state even when a data directory is present", async () => {
+    const dir = path.join(tmp, "persistence-opted-out")
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "optout-1", finished: true, content: [text("OPT-OUT-OK")] })]]
+    const plugin = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true, persistNativeSessions: false })
+    const res = await chat(await plugin.auth.loader(getAuth), { tools: nativeTools, messages: [{ role: "user", content: "do not persist this" }] })
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("OPT-OUT-OK")
+    expect(fs.existsSync(path.join(dir, ".catpaw-native-sessions.json"))).toBe(false)
   })
 
   test("damaged persisted state is ignored safely and expired rehydrated state is not reused", () => {

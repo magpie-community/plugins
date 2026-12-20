@@ -70,7 +70,8 @@ magpie plugin options catpaw '{"nativeTools":true}'
   待续接调用id、已完成匹配所需历史SHA-256与最终文本、token SHA-256 指纹；**不写原始 token，
   不保存正在流式传输的状态**。新 worker/插件实例启动后自动校验并恢复；损坏、版本不符、字段
   不完整或过期的项忽略，读写失败只退回内存表/无状态新 round，不影响请求。没有 `directory`
-  或权限不足时不启用持久化。
+  或权限不足时不启用持久化。可显式 `persistNativeSessions:false` 或环境变量
+  `CATPAW_PERSIST_NATIVE_SESSIONS=0` 关闭落盘。
 - **原生优先的长历史预算**：纯文本长会话不再因超过旧 700 KB 就退回扁平 prompt。构建实际
   native round/turn 时按完整任务组从最旧开始省略（tool_use 与对应 tool_result 永不拆开），
   默认压到 ≤650 KB 稳态目标（`CATPAW_NATIVE_HISTORY_BUDGET` 可调，最高 1 MB 硬上限）；

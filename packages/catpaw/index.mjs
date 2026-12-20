@@ -2486,7 +2486,7 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
   let nativeSessionStore = null
   if (nativeToolsEnabled) {
     let persistence = null
-    if (typeof directory === "string" && directory) {
+    if (typeof directory === "string" && directory && options?.persistNativeSessions !== false && !["0", "false", "off", "no"].includes(String(process.env.CATPAW_PERSIST_NATIVE_SESSIONS ?? "").trim().toLowerCase())) {
       try { persistence = (await import("./native_session_persistence.mjs")).createNativeSessionPersistence(directory) } catch {}
     }
     nativeSessionStore = createNativeSessionStore({ persistence })
