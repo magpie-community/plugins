@@ -191,6 +191,7 @@ async function run(prompt, { account, profile, browser, model, signal, onUpdate,
 export async function enterpriseModels({ account, profile, browser, signal, launch = openBrowser, wait = sleep } = {}) {
   if (!account?.includes("@")) throw fail("Gemini account identity unavailable.")
   if (!profile) throw fail("Gemini Enterprise accounts need a local browser profile.")
+  if (!browser) throw fail("没有可用的 Chromium，读不到 Enterprise 的模型列表。请重新登录并选择一个本机可用的浏览器。", "browser_missing", 400)
   signal?.throwIfAborted()
   while (active) await waitFor(active, signal)
   signal?.throwIfAborted()

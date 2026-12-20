@@ -375,11 +375,23 @@ export class Session {
   // Gemini sends Workspace accounts to enterprise.gemini.google.com instead of the consumer app.
   // That page carries the same SNlM0e/cfb2h/FdrFJe tokens; enterprise replies are read by enterprise-page.mjs.
   async enterprisePage(signal) {
-    const res = await this.fetch(ENTERPRISE + "/", { headers: this.headers({ accept: "text/html" }), redirect: "follow", signal })
-    this.took(res)
-    if (!res.ok) throw new GeminiError(`enterprise.gemini.google.com 回复 HTTP ${res.status}`, { status: 502 })
-    this.ent = true
-    return pageTokens(await res.text())
+    let url = ENTERPRISE + "/"
+    for (let hop = 0; hop < 5; hop++) {
+      const res = await this.fetch(url, { headers: this.headers({ accept: "text/html" }), redirect: "manual", signal })
+      this.took(res)
+      if (res.status >= 300 && res.status < 400) {
+        const next = new URL(res.headers.get("location") ?? "", url).href
+        if (/\/sorry\//.test(next)) throw new GeminiError("Google 把这个网络出口当成了自动流量（/sorry）。换个网络或代理再试。", { code: "gemini_blocked", status: 503 })
+        // an expired Workspace session lands on accounts.google.com: return moved so readTokens() runs renew()
+        if (!onEnterprise(next)) return { at: "", bl: "", sid: "", email: "", moved: next }
+        url = next
+        continue
+      }
+      if (!res.ok) throw new GeminiError(`enterprise.gemini.google.com 回复 HTTP ${res.status}`, { status: 502 })
+      this.ent = true
+      return pageTokens(await res.text())
+    }
+    throw new GeminiError("enterprise.gemini.google.com 重定向次数太多。", { code: "gemini_page_changed", status: 502 })
   }
   async tokens({ signal, force = false, refused = null } = {}) {
     if (force && this.reading) return waitFor(this.reading, signal)

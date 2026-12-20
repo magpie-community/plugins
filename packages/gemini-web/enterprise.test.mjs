@@ -4,7 +4,7 @@ import { enterpriseModels, enterprisePage } from "./enterprise-page.mjs"
 import { _internal as I, cookiesOf } from "./index.mjs"
 
 const COOKIES = { "__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts1", NID: "nid" }
-const ACCOUNT = "yybemybest1314520@nthlan.com"
+const ACCOUNT = "someone@workspace.example"
 // the page Google sends a Workspace account to (fields carrying the page tokens)
 const ENTERPRISE_PAGE =
   '<html><script>WIZ_global_data = {"SNlM0e":"entToken","cfb2h":"boq_cloud-ai-geminienterprise-ui_20261217.18","FdrFJe":"-4096","oPEP7c":"' + ACCOUNT + '"};</script></html>'
@@ -28,9 +28,36 @@ test("a Workspace account's /app redirect is followed to enterprise.gemini.googl
   const s = new Session({ cookies: COOKIES, fetchImpl: g })
   const t = await s.page()
   expect(t).toMatchObject({ at: "entToken", bl: "boq_cloud-ai-geminienterprise-ui_20261217.18", email: ACCOUNT })
-  expect(g.calls[1]).toMatchObject({ host: "enterprise.gemini.google.com", path: "/", redirect: "follow" })
+  expect(g.calls[1]).toMatchObject({ host: "enterprise.gemini.google.com", path: "/", redirect: "manual" })
   expect(g.calls.filter((c) => c.host === "gemini.google.com" && c.path === "/app").length).toBe(1)
   expect(await s.isEnterprise()).toBe(true)
+})
+
+test("an expired Workspace session's Enterprise redirect becomes moved and does not mark the account enterprise", async () => {
+  const g = async (url) => {
+    const u = new URL(String(url))
+    if (u.pathname === "/app") return new Response(null, { status: 302, headers: { location: "https://enterprise.gemini.google.com" } })
+    if (u.hostname === "enterprise.gemini.google.com") return new Response(null, { status: 302, headers: { location: "https://accounts.google.com/ServiceLogin?continue=https://enterprise.gemini.google.com/" } })
+    return new Response("?", { status: 404 })
+  }
+  const s = new Session({ cookies: COOKIES, fetchImpl: g })
+  const t = await s.page()
+  expect(t.at).toBe("")
+  expect(t.moved).toContain("accounts.google.com/ServiceLogin")
+  expect(s.ent).toBe(false)
+})
+
+test("a Workspace /sorry/ redirect is a blocked error rather than a silent fall-through", async () => {
+  const g = async (url) => {
+    const u = new URL(String(url))
+    if (u.pathname === "/app") return new Response(null, { status: 302, headers: { location: "https://enterprise.gemini.google.com" } })
+    if (u.hostname === "enterprise.gemini.google.com") return new Response(null, { status: 302, headers: { location: "https://www.google.com/sorry/index?continue=https://enterprise.gemini.google.com/" } })
+    return new Response("?", { status: 404 })
+  }
+  const s = new Session({ cookies: COOKIES, fetchImpl: g })
+  let err
+  try { await s.page() } catch (e) { err = e }
+  expect(err?.code).toBe("gemini_blocked")
 })
 
 test("an enterprise account's model list is read from its Enterprise picker, not from otAQ7b", async () => {
@@ -162,7 +189,7 @@ test("enterprisePage refuses missing identity and oversized prompts before launc
 
 test("an Enterprise page's HTML yields the projectNumber and the resolvedModels list without a browser", () => {
   const data = {
-    engineResourceDetails: { projectNumber: "316939334561" },
+    engineResourceDetails: { projectNumber: "123456789012" },
     modelConfigInfo: {
       resolvedModels: [
         { displayName: "Auto", label: "Auto" },
@@ -175,7 +202,7 @@ test("an Enterprise page's HTML yields the projectNumber and the resolvedModels 
   }
   const html = "<html>WIZ_global_data = " + JSON.stringify(data).replaceAll('"', '\\"').replaceAll(",", ",\\n") + "</html>"
   const t = pageTokens(html)
-  expect(t.project).toBe("316939334561")
+  expect(t.project).toBe("123456789012")
   expect(Object.keys(t.models)).toEqual(["gemini-auto", "gemini-helium", "gemini-4-neon", "gemini-4-hydrogen-fast", "gemini-4-carbon"])
   expect(t.models["gemini-helium"].name).toBe("Helium")
   expect(t.models["gemini-auto"].name).toBe("Auto")

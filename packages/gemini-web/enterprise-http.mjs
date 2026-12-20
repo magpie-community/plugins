@@ -79,13 +79,44 @@ export function fields(buf) {
 }
 const text = (b) => Buffer.from(b).toString("utf8")
 
+// The a2ui catalog list the Enterprise page puts into CreateTask (both 1.3.5.7.100 and 1.7).
+export const A2UI_CATALOG_URLS = [
+  "https://www.gstatic.com/vertexaisearch/a2ui/v0_9/gemini_enterprise_composite_catalog.json",
+  "https://google.com/a2ui/catalogs/internal/google_material/v0_2/google_material_catalog.json",
+  "https://a2ui.org/specification/v0_9/basic_catalog.json",
+  "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json",
+  "https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json",
+]
+const catalogList = (urls) => fMsg(1, urls.map((u) => fStr(1, u)))
+
+// 1.3.5.2: environment {1: {1: 5 (SKILL_REGISTRY), 2: source, 3: target}...; 18: {1: toolName...}}.
+// The page reads this from the workspace defaults; it is the spec.scope of the tasks the page created.
+function environmentParts(scope) {
+  const parts = []
+  const sources = []
+  for (const s of scope?.sources ?? scope?.environment?.sources ?? []) {
+    const type = s?.type === undefined || s?.type === "SKILL_REGISTRY" ? 5 : s.type
+    if (typeof type !== "number" || !s?.source) continue
+    sources.push(fMsg(1, [fVarint(1, type), fStr(2, s.source), fStr(3, s.target ?? "./skills")]))
+  }
+  if (sources.length) parts.push(fMsg(1, sources))
+  const tools = scope?.toolNames ?? scope?.unauthorizedTools?.toolNames ?? []
+  if (tools.length) parts.push(fMsg(18, tools.map((t) => fStr(1, t))))
+  return parts
+}
+
 // CreateTaskBidiStreamRequest: field 1 = CreateTaskRequest, field 7 = agent.
-export function encodeCreateTask(agentName, prompt, { modelId = null, effort = "high", timezone = "UTC", token } = {}) {
+export function encodeCreateTask(agentName, prompt, { modelId = null, effort = "high", timezone = "UTC", token, scope = null, catalogs = A2UI_CATALOG_URLS } = {}) {
   const suffix = agentName.split("/").pop() || "agent"
   const creationToken = token ?? `u_${suffix}_${randomUUID().replace(/-/g, "").slice(0, 30)}`
   const part = fMsg(10, [fStr(3, prompt)])
   const userContent = fMsg(12, [fStr(1, "user"), fBytes(2, part)])
-  const taskConfig = [fMsg(7, [userContent])]
+  const taskConfig = []
+  const env = environmentParts(scope)
+  if (env.length) taskConfig.push(fMsg(2, env))
+  const content = [userContent]
+  if (catalogs?.length) content.push(fMsg(100, [fMsg(141, [fMsg(2, [catalogList(catalogs)])])]))
+  taskConfig.push(fMsg(7, content))
   if (modelId) {
     const modelParts = [fStr(1, modelId.startsWith("publishers/") ? modelId : `publishers/google/models/${modelId}`)]
     if (effort) modelParts.push(fStr(3, effort))
@@ -96,7 +127,9 @@ export function encodeCreateTask(agentName, prompt, { modelId = null, effort = "
   const labelConsent = fMsg(10, [fStr(1, "connector_consent_banner"), fStr(2, "true")])
   const labelToken = fMsg(10, [fStr(1, "creation_token"), fStr(2, creationToken)])
   const taskMsg = fMsg(3, [fStr(4, agentName), fMsg(5, taskConfig), labelConsent, labelToken])
-  const createReq = fMsg(1, [fStr(1, agentName), fStr(2, creationToken), taskMsg, fMsg(6, [fStr(3, timezone)])])
+  const createParts = [fStr(1, agentName), fStr(2, creationToken), taskMsg, fMsg(6, [fStr(3, timezone)])]
+  if (catalogs?.length) createParts.push(fMsg(7, [fMsg(1, [fMsg(2, [catalogList(catalogs)])])]))
+  const createReq = fMsg(1, createParts)
   return concat(createReq, fStr(7, agentName))
 }
 
@@ -130,6 +163,14 @@ function partTexts(msg) {
     for (const p of fields(f.b)) if (p.f === 10 && p.w === 2)
       for (const t of fields(p.b)) if (t.f === 3 && t.w === 2) texts.push(text(t.b))
   return texts
+}
+
+// A later step may send only its own thought: extend the previous one instead of overwriting it.
+export function mergeThought(prev, next) {
+  if (!next) return prev
+  if (next.startsWith(prev)) return next
+  if (prev.startsWith(next)) return prev
+  return prev ? prev + "\n\n" + next : next
 }
 
 // One base64 payload of a WebChannel frame is a protobuf task event.
@@ -188,6 +229,7 @@ const agentCache = new Map()
 // The page knows projectNumber; the default agent id comes from the assistant list.
 export async function enterpriseAgent({ cookies, project, fetchImpl = fetch, signal } = {}) {
   if (!project) throw fail("Gemini Enterprise 页面里没有 projectNumber。", "gemini_enterprise_page")
+  if (!/^\d+$/.test(String(project))) throw fail("Gemini Enterprise 的 projectNumber 无效。", "gemini_enterprise_page", 400)
   const hit = agentCache.get(project)
   if (hit) return hit
   const url = `${AGENT_VIEWS}/projects/${project}/locations/global/collections/default_collection/engines/global-gemini-enterprise/assistants/default_assistant:listAvailableAgentViews`
@@ -207,6 +249,45 @@ export async function enterpriseAgent({ cookies, project, fetchImpl = fetch, sig
   const name = `projects/${project}/locations/global/agents/${view.name.split("/").pop()}`
   agentCache.set(project, name)
   return name
+}
+
+const API_REST = "https://aiplatform.clients6.google.com/v1beta1"
+const scopeCache = new Map()
+const SCOPE_TTL = 30 * 60_000
+
+const scopeOfTask = (task) => {
+  const sc = task?.spec?.scope
+  if (!sc) return null
+  const sources = (sc.environment?.sources ?? []).filter((s) => s?.source).map((s) => ({ type: s.type ?? "SKILL_REGISTRY", source: s.source, target: s.target ?? "./skills" }))
+  const toolNames = [...(sc.unauthorizedTools?.toolNames ?? [])]
+  return sources.length || toolNames.length ? { sources, toolNames } : null
+}
+
+// The page's CreateTask also carries the account environment (skill sources and unauthorized tool
+// names). The page reads it from the workspace defaults; its created tasks hold it in spec.scope.
+// Our direct turns do not, so look at an older page-created task once and reuse its scope for a while.
+export async function enterpriseScope({ cookies, project, fetchImpl = fetch, signal } = {}) {
+  if (!project) return null
+  const hit = scopeCache.get(project)
+  if (hit && Date.now() - hit.at < SCOPE_TTL) return hit.scope
+  const agentName = await enterpriseAgent({ cookies, project, fetchImpl, signal })
+  const filter = `((parent_task='' AND has_schedule=false AND NOT labels.archived = "true") AND NOT labels.incognito = "true")`
+  const qs = new URLSearchParams({ pageSize: "50", filter })
+  const listRes = await fetchImpl(`${API_REST}/${agentName}/tasks?${qs}`, { headers: authHeaders(cookies, { "accept-encoding": "identity" }), signal })
+  if (!listRes.ok) return null
+  const tasks = (await listRes.json().catch(() => null))?.tasks ?? []
+  // page-created tasks are the older, unarchived ones: try the tail first, then the newest ones.
+  const order = [...tasks].reverse().slice(0, 12).concat(tasks.slice(0, 12))
+  const seen = new Set()
+  for (const t of order) {
+    if (!t?.name || seen.has(t.name)) continue
+    seen.add(t.name)
+    const detailRes = await fetchImpl(`${API_REST}/${t.name}`, { headers: authHeaders(cookies, { "accept-encoding": "identity" }), signal })
+    if (!detailRes.ok) continue
+    const scope = scopeOfTask(await detailRes.json().catch(() => null))
+    if (scope) { scopeCache.set(project, { at: Date.now(), scope }); return scope }
+  }
+  return null
 }
 
 // ---------- the turn ----------
@@ -231,14 +312,14 @@ async function acquireSlot(key, signal) {
     const gap = lane.last + MIN_GAP_MS() - Date.now()
     if (gap > 0) await waitFor(pause(gap), signal)
     signal?.throwIfAborted()
-  } catch (err) { release(); throw err }
+  } catch (err) { prev.then(release, release); throw err }
   return () => { lane.last = Date.now(); release() }
 }
 
 // Retried only when nothing has been shown to the caller yet (no answer/thought sent downstream).
 const retryable = (e) => e?.retryable === true
 
-export async function enterpriseChat(prompt, { cookies, project, model = "gemini-auto", effort = "high", signal, onUpdate, fetchImpl = fetch, timezone, archive = true, serverToken = "" } = {}) {
+export async function enterpriseChat(prompt, { cookies, project, model = "gemini-auto", effort = "high", signal, onUpdate, fetchImpl = fetch, timezone, archive = true, serverToken = "", scope } = {}) {
   if (!cookies?.SAPISID) throw signedOut("Gemini Enterprise 账号缺少 cookies。")
   if (prompt.length > MAX_PROMPT) throw fail("Prompt exceeds Gemini Web limit.", "context_length_exceeded", 413)
   signal?.throwIfAborted()
@@ -246,18 +327,23 @@ export async function enterpriseChat(prompt, { cookies, project, model = "gemini
   try {
     let emitted = false
     const track = (u) => { if (u && (u.text || u.reasoning)) emitted = true; onUpdate?.(u) }
+    let env = scope
+    if (env === undefined) {
+      try { env = await enterpriseScope({ cookies, project, fetchImpl, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000) }) } catch (err) { signal?.throwIfAborted(); env = null }
+    }
+    debug("scope", env ? `${env.sources.length} skills, ${env.toolNames.length} tools` : "none")
     let lastError
     const backoffs = retryBackoffs()
     for (let attempt = 0; attempt < 1 + backoffs.length; attempt++) {
       if (attempt) await waitFor(pause(backoffs[attempt - 1]), signal)
-      try { return await run(prompt, { cookies, project, model, effort, signal, onUpdate: track, fetchImpl, timezone, archive, serverToken }) }
+      try { return await run(prompt, { cookies, project, model, effort, signal, onUpdate: track, fetchImpl, timezone, archive, serverToken, scope: env }) }
       catch (err) { lastError = err; if (emitted || !retryable(err)) throw err; debug("retry", attempt + 1, err?.message) }
     }
     throw lastError
   } finally { release() }
 }
 
-async function run(prompt, { cookies, project, model, effort, signal, onUpdate, fetchImpl, timezone, archive, serverToken }) {
+async function run(prompt, { cookies, project, model, effort, signal, onUpdate, fetchImpl, timezone, archive, serverToken, scope }) {
   const deadline = Date.now() + ANSWER_WAIT
   const h = (extra) => authHeaders(cookies, extra, serverToken)
   const timeout = (ms) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms))
@@ -287,7 +373,7 @@ async function run(prompt, { cookies, project, model, effort, signal, onUpdate, 
 
     // 2. the CreateTask protobuf
     const modelId = model && model !== "gemini-auto" ? model : null
-    const proto = encodeCreateTask(agentName, prompt, { modelId, effort, timezone: tz })
+    const proto = encodeCreateTask(agentName, prompt, { modelId, effort, timezone: tz, scope })
     {
       const qs = new URLSearchParams({ VER: "8", gsessionid, SID: sid, RID: String(rid), AID: "0", zx: zx(), t: "1" })
       const body = new URLSearchParams({ count: "1", ofs: "0", req0___data__: Buffer.from(proto).toString("base64") }).toString()
@@ -304,9 +390,9 @@ async function run(prompt, { cookies, project, model, effort, signal, onUpdate, 
     // 3. long-poll GET streams the task events until the task settles
     {
       const qs = new URLSearchParams({ gsessionid, VER: "8", RID: "rpc", SID: sid, AID: "0", CI: "0", TYPE: "xmlhttp", zx: zx(), t: "1" })
-      const res = await fetchImpl(`${BIDI}?${qs}`, { method: "GET", signal: timeout(Math.max(1000, deadline - Date.now())), headers: h({ "accept-encoding": "gzip" }) })
+      // identity keeps the Node IncomingMessage fallback (nodeRequestFetch) readable: it does not unzip.
+      const res = await fetchImpl(`${BIDI}?${qs}`, { method: "GET", signal: timeout(Math.max(1000, deadline - Date.now())), headers: h({ "accept-encoding": "identity" }) })
       if (!res.ok) throw httpFail(res.status)
-      const reader = res.body.getReader()
       const parser = new FrameParser()
       const decoder = new TextDecoder()
       let answer = "", thought = "", sawRunning = false, done = false, succeeded = false, usage = null
@@ -331,7 +417,10 @@ async function run(prompt, { cookies, project, model, effort, signal, onUpdate, 
           debug("frame", JSON.stringify({ state: frame.taskState, role: frame.role, text: frame.text.slice(0, 60), thought: frame.thought.slice(0, 40), total: frame.usage?.total_tokens, narration: frame.isNarration, task: frame.taskName?.split("/").pop() }))
           if (frame.taskState === 2) sawRunning = true
           else if (frame.taskState !== null && frame.taskState !== 0 && frame.taskState !== 1) throw fail(`Gemini Enterprise 的 task 状态异常：${frame.taskState}`, "gemini_enterprise_task")
-          if (frame.thought && frame.thought !== thought) { thought = frame.thought; onUpdate?.({ text: answer, reasoning: thought }) }
+          if (frame.thought) {
+            const next = mergeThought(thought, frame.thought)
+            if (next !== thought) { thought = next; onUpdate?.({ text: answer, reasoning: thought }) }
+          }
           if (frame.role === "model" && !frame.isNarration && frame.text) {
             answer += frame.text
             onUpdate?.({ text: answer, reasoning: thought })
@@ -340,13 +429,12 @@ async function run(prompt, { cookies, project, model, effort, signal, onUpdate, 
           if (frame.taskState === 1 && (sawRunning || answer)) { succeeded = true; done = true }
         }
       }
-      try {
-        while (!done) {
-          const { value, done: eof } = await reader.read()
-          if (eof) break
-          for (const payload of parser.feed(decoder.decode(value, { stream: true }))) consume(payload)
-        }
-      } finally { await reader.cancel().catch(() => {}) }
+      // for-await covers both a Web ReadableStream and the Node IncomingMessage fallback (no getReader there).
+      for await (const chunk of res.body) {
+        for (const payload of parser.feed(decoder.decode(chunk, { stream: true }))) consume(payload)
+        if (done) break
+      }
+      for (const payload of parser.feed(decoder.decode())) consume(payload)
       if (!succeeded) { const err = fail("Gemini Enterprise 的流在任务完成前结束了。", "gemini_enterprise_stream"); err.retryable = true; throw err }
       if (!answer.trim()) throw fail("Gemini Enterprise 返回了空答案。", "gemini_enterprise_stream")
       debug("answer", answer.length, "chars, usage", JSON.stringify(usage))

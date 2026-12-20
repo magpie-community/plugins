@@ -6,6 +6,7 @@
   "files": [
     "index.mjs",
     "enterprise-page.mjs",
+    "enterprise-http.mjs",
     "neon-page.mjs",
     "gemini.mjs",
     "browser.mjs",

@@ -231,7 +231,13 @@ export function createPlugin({
           const auth = await getAuth(), { key, s } = sessionFor(auth), model = String(body.model ?? "gemini-auto").replace(/^gemini-web\//, "")
           // Workspace accounts are sent to enterprise.gemini.google.com; its replies come from the TaskService BidiStream over direct HTTP.
           let enterprise = false
-          if (s.signedIn) { try { enterprise = await s.isEnterprise({ signal }) } catch {} }
+          if (s.signedIn) {
+            try { enterprise = await s.isEnterprise({ signal }) }
+            catch (err) {
+              if (err?.signIn) throw Object.assign(new Error(err.message), { signIn: "expired" })
+              if (err?.name === "AbortError" || err?.name === "TimeoutError" || err?.code === "gemini_blocked") throw err
+            }
+          }
           if (enterprise && !tables.has(key)) await listFor(auth)
           let table = s.signedIn ? (tables.get(key) ?? (enterprise ? ENTERPRISE_FALLBACK : MODELS)) : VISITOR
           if (!table[model] && s.signedIn && !tables.has(key)) table = (await listFor(auth)).table
@@ -245,7 +251,18 @@ export function createPlugin({
           const ask = model === "gemini-neon" && s.signedIn && neonCdpURL
             ? (text, o) => neonPage(text, auth.accountId, { ...o, endpoint: neonCdpURL })
             : enterprise
-              ? (text, o) => { s.rotateIfDue?.(); return workspace.chat(text, { cookies: s.cookies, project: s.tok?.project ?? "", serverToken: s.tok?.serverToken ?? "", model, signal: o.signal, onUpdate: o.onUpdate, fetchImpl }) }
+              ? async (text, o) => {
+                s.rotateIfDue?.()
+                const call = () => workspace.chat(text, { cookies: s.cookies, project: s.tok?.project ?? "", serverToken: s.tok?.serverToken ?? "", model, signal: o.signal, onUpdate: o.onUpdate, fetchImpl })
+                try { return await call() }
+                catch (err) {
+                  if (!err?.signIn || o.signal?.aborted) throw err
+                  // Workspace cookies refresh like the consumer path: renew, re-read the page tokens, retry once.
+                  await s.renew?.(o.signal).catch(() => {})
+                  await s.tokens({ signal: o.signal, force: true }).catch(() => {})
+                  return await call()
+                }
+              }
               : (text, o) => s.ask(text, { ...o, model: s.signedIn ? m : {} })
           try {
             if (body.stream) return await sse({ id, model, signal, newId, promptTokens, ask: (onUpdate, sig) => askOnce(ask, prompt, { tools, onUpdate, signal: sig }) })

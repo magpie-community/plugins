@@ -1,11 +1,11 @@
 import { test, expect } from "bun:test"
-import { encodeCreateTask, enterpriseChat, fields, FrameParser, parseStream, sapisidHash, webChannelError } from "./enterprise-http.mjs"
+import { A2UI_CATALOG_URLS, encodeCreateTask, enterpriseChat, fields, FrameParser, mergeThought, parseStream, sapisidHash, webChannelError } from "./enterprise-http.mjs"
 
 process.env.GEMINI_WEB_ENTERPRISE_MIN_GAP_MS = "0"
 process.env.GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS = "0,0"
 
-const ACCOUNT = "yybemybest1314520@nthlan.com"
-const AGENT = "projects/316939334561/locations/global/agents/i7ljmy3a-102426147079865891493"
+const ACCOUNT = "someone@workspace.example"
+const AGENT = "projects/123456789012/locations/global/agents/i8ljmy4a-213537258180976902504"
 const COOKIES = { SAPISID: "sapisid", "__Secure-1PAPISID": "p1", "__Secure-3PAPISID": "p3", "__Secure-1PSID": "psid" }
 
 // Real payloads captured from CreateTaskBidiStream while the page answered (haiku run, and 2+2 run).
@@ -15,7 +15,7 @@ const H8 = "GroBYghDQUVZQ2pBQlAGCmtiaRJgUl4aXEdvbGQgbGVhdmVzIGRyaWZ0IHRvIGVhcnRo
 const H9 = "GhliCENBRVlEVEFCUAcSAggBWPOm3Pm54JgD"
 const T6 = "GlxiCENBRVlCakFCUAQKEGIOEgVSAxoBNAoFbW9kZWxqDUgAONkVWAGAAQAw2hVYn+D91LngmANCJDUzMmJjN2ZlLTBkNGEtNDMxMC1iMjc0LWFiYmIzOGFiZWM5OA=="
 const T7 = "GhliCENBRVlDVEFCUAUSAggBWOjrktW54JgD"
-const TASKN = "OoQBYWdlbnRzLmdsb2JhbC5vcmctOTQyMDkzNDg2OTQzLnN5c3RlbS5pZC5nb29nL3Jlc291cmNlcy9haXBsYXRmb3JtL3Byb2plY3RzLzMxNjkzOTMzNDU2MS9sb2NhdGlvbnMvZ2xvYmFsL2FnZW50cy80OTI4NTA5NDc3OTI3MjU2MDY0CpgBEi50YXNrLWJpZGktYWQyYmUxZWItY2RiYS00MGU3LWE5NWItNTczMzgwZGNjNjU1CmZwcm9qZWN0cy8zMTY5MzkzMzQ1NjEvbG9jYXRpb25zL2dsb2JhbC9hZ2VudHMvaTdsam15M2EtMTAyNDI2MTQ3MDc5ODY1ODkxNDkzL3Rhc2tzLzU4OTM2MzQyNTA0ODEwNzQxNzY="
+const TASKN = "OoQBYWdlbnRzLmdsb2JhbC5vcmctMDUzMTA0NTk3MDU0LnN5c3RlbS5pZC5nb29nL3Jlc291cmNlcy9haXBsYXRmb3JtL3Byb2plY3RzLzEyMzQ1Njc4OTAxMi9sb2NhdGlvbnMvZ2xvYmFsL2FnZW50cy81MDM5NjEwNTg4MDM4MzY3MTc1CpgBEi50YXNrLWJpZGktMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxCmZwcm9qZWN0cy8xMjM0NTY3ODkwMTIvbG9jYXRpb25zL2dsb2JhbC9hZ2VudHMvaThsam15NGEtMjEzNTM3MjU4MTgwOTc2OTAyNTA0L3Rhc2tzLzY5MDQ3NDUzNjE1OTIxODUyODc="
 
 const frame = (item) => { const json = JSON.stringify([item]); return json.length + "\n" + json }
 
@@ -29,11 +29,39 @@ test("encodeCreateTask carries prompt, agent, model, effort, timezone and labels
   expect(strings).toContain("high")
   expect(strings).toContain("Asia/Shanghai")
   expect(strings).toContain("connector_consent_banner")
-  expect(strings.filter((s) => s.startsWith("u_i7ljmy3a-102426147079865891493_")).length).toBeGreaterThan(0)
+  expect(strings.filter((s) => s.startsWith("u_i8ljmy4a-213537258180976902504_")).length).toBeGreaterThan(0)
   expect(strings).toContain(AGENT)
   // no model config for Auto
   const auto = Buffer.from(encodeCreateTask(AGENT, "hi", { modelId: null, effort: "high", timezone: "UTC" }))
   expect(auto.includes(Buffer.from("publishers/google/models/"))).toBe(false)
+})
+
+test("encodeCreateTask carries the workspace environment (skills, tools) and the a2ui catalog", () => {
+  const scope = { sources: [{ type: "SKILL_REGISTRY", source: "projects/system/locations/global/skills/x", target: "./skills" }], toolNames: ["projects/p/locations/global/mcpServers/a"] }
+  const buf = Buffer.from(encodeCreateTask(AGENT, "hi", { scope }))
+  const strings = []
+  const walk = (b) => { for (const f of fields(b)) { if (f.w === 2) { const s = Buffer.from(f.b).toString("utf8"); if (/^[\x20-\x7e]+$/.test(s)) strings.push(s); else try { walk(f.b) } catch {} } } }
+  walk(buf)
+  expect(strings).toContain("projects/system/locations/global/skills/x")
+  expect(strings).toContain("./skills")
+  expect(strings).toContain("projects/p/locations/global/mcpServers/a")
+  for (const u of A2UI_CATALOG_URLS) expect(strings).toContain(u)
+  const f1 = fields(buf).find((f) => f.f === 1)
+  const cfg = fields(fields(f1.b).find((f) => f.f === 3).b).find((f) => f.f === 5)
+  expect(fields(cfg.b).some((f) => f.f === 2)).toBe(true)
+  expect(fields(cfg.b).some((f) => f.f === 7)).toBe(true)
+  // without a scope there is no environment block
+  const plain = Buffer.from(encodeCreateTask(AGENT, "hi"))
+  const p1 = fields(plain).find((f) => f.f === 1)
+  const pcfg = fields(fields(p1.b).find((f) => f.f === 3).b).find((f) => f.f === 5)
+  expect(fields(pcfg.b).some((f) => f.f === 2)).toBe(false)
+})
+
+test("mergeThought extends a thought across steps instead of overwriting it", () => {
+  expect(mergeThought("", "A")).toBe("A")
+  expect(mergeThought("A", "AB")).toBe("AB")
+  expect(mergeThought("AB", "A")).toBe("AB")
+  expect(mergeThought("A", "B")).toBe("A\n\nB")
 })
 
 test("FrameParser reads length-prefixed WebChannel chunks across arbitrary splits", () => {
@@ -80,7 +108,7 @@ test("enterpriseChat runs handshake -> CreateTask -> stream over HTTP and return
   const fetchImpl = async (url, init = {}) => {
     calls.push({ url: String(url), init })
     const u = String(url)
-    if (u.includes("listAvailableAgentViews")) return Response.json({ agentViews: [{ name: "projects/316939334561/locations/global/collections/default_collection/engines/global-gemini-enterprise/assistants/default_assistant/agents/i7ljmy3a-102426147079865891493" }] })
+    if (u.includes("listAvailableAgentViews")) return Response.json({ agentViews: [{ name: "projects/123456789012/locations/global/collections/default_collection/engines/global-gemini-enterprise/assistants/default_assistant/agents/i8ljmy4a-213537258180976902504" }] })
     if (init.method === "POST" && init.body === "count=0") return new Response(frame([0, ["c", "SID123", "", 8, 15, 30000]]), { headers: { "x-http-session-id": "GSES1" } })
     if (init.method === "POST" && String(init.body).includes("req0___data__")) return new Response("[0,0,7]")
     if (init.method === "POST" && u.includes("TYPE=terminate")) return new Response("")
@@ -94,7 +122,7 @@ test("enterpriseChat runs handshake -> CreateTask -> stream over HTTP and return
     throw new Error("unexpected fetch " + u)
   }
   const updates = []
-  const r = await enterpriseChat("What is 2+2? Answer with just the number.", { cookies: COOKIES, project: "316939334561", model: "gemini-4-neon", onUpdate: (u) => updates.push(u), fetchImpl })
+  const r = await enterpriseChat("What is 2+2? Answer with just the number.", { cookies: COOKIES, project: "123456789012", model: "gemini-4-neon", onUpdate: (u) => updates.push(u), fetchImpl })
   expect(r.text).toBe("4")
   expect(updates.at(-1).text).toBe("4")
   const handshake = calls.find((c) => c.init.body === "count=0")
@@ -108,11 +136,11 @@ test("enterpriseChat runs handshake -> CreateTask -> stream over HTTP and return
   expect(calls.some((c) => c.url.includes("TYPE=terminate"))).toBe(true)
   const archive = calls.find((c) => c.init.method === "PATCH")
   expect(archive.url).toContain("updateMask=labels.archived")
-  expect(archive.url).toContain("tasks/5893634250481074176")
-  expect(JSON.parse(archive.init.body)).toEqual({ name: "projects/316939334561/locations/global/agents/i7ljmy3a-102426147079865891493/tasks/5893634250481074176", labels: { archived: "true" } })
+  expect(archive.url).toContain("tasks/6904745361592185287")
+  expect(JSON.parse(archive.init.body)).toEqual({ name: "projects/123456789012/locations/global/agents/i8ljmy4a-213537258180976902504/tasks/6904745361592185287", labels: { archived: "true" } })
 })
 
-const AGENT_VIEWS = { agentViews: [{ name: "projects/316939334561/locations/global/collections/default_collection/engines/global-gemini-enterprise/assistants/default_assistant/agents/i7ljmy3a-102426147079865891493" }] }
+const AGENT_VIEWS = { agentViews: [{ name: "projects/123456789012/locations/global/collections/default_collection/engines/global-gemini-enterprise/assistants/default_assistant/agents/i8ljmy4a-213537258180976902504" }] }
 
 test("a 401 is surfaced as a signed-out error with signIn so the app can ask to log in again", async () => {
   const fetchImpl = async (url) => {
@@ -120,7 +148,7 @@ test("a 401 is surfaced as a signed-out error with signIn so the app can ask to 
     return new Response("no", { status: 401 })
   }
   let err
-  try { await enterpriseChat("hi", { cookies: COOKIES, project: "316939334561", fetchImpl }) } catch (e) { err = e }
+  try { await enterpriseChat("hi", { cookies: COOKIES, project: "123456789012", fetchImpl }) } catch (e) { err = e }
   expect(err?.signIn).toBe(true)
   expect(err?.status).toBe(401)
   expect(err?.code).toBe("gemini_signed_out")
@@ -147,7 +175,7 @@ test("a 429 before any output is retried with backoff and the next attempt answe
     }
     throw new Error("unexpected fetch " + u)
   }
-  const r = await enterpriseChat("hi", { cookies: COOKIES, project: "316939334561", fetchImpl })
+  const r = await enterpriseChat("hi", { cookies: COOKIES, project: "123456789012", fetchImpl })
   expect(r.text).toBe("4")
   expect(calls.filter((c) => c.init.body === "count=0").length).toBe(2)
 })
