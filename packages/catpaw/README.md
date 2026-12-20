@@ -20,7 +20,7 @@ magpie plugin login catpaw     # 选「网页登录」/「妙手桌面端登录�
 - **无续期接口**：token 过期后 401，网页登录重新发起一次即可；桌面端登录态则在妙手里重新登录（下一请求自动读新 token）。
 - **聊天**：`round → event → turn` 三步会话机；上游 SSE 帧为累积式，插件做差分转 OpenAI delta（`content` + `reasoning_content`），流式与非流式都支持。
 - **模型**：妙手桌面端的 9 个模型（longcat-2.0 / glm-5.3 系列 / deepseek-v4 系列 / minimax-m3 / kimi-k3 / auto），静态表打底，再按妙手桌面端的做法向网关取账号的模型清单（`POST /api/agent/maas/model-types`，缓存 5 分钟），官方新增的模型（如 LongCat 2.5）无需发版即出现；取不到清单时用静态表。不声明各模型的上下文/输出窗口（客户端未公布，不编造数字），每个模型都声明只收发文本（`modalities: { input: ["text"], output: ["text"] }`，客户端标了能看图的模型也一样，图片见下）——不声明时 magpie 会按 models.dev 以为 kimi-k3 等模型收图，把图片发给本插件。
-- **工具与图片**：会话协议只收一段扁平文本 prompt，图片无法送达——带图片的请求以 **400 明确拒绝**。工具以 **JSON 协议适配**支持：工具定义注入系统指令，模型按 `{"tool_calls":[…]}` 严格 JSON 回复，插件解析回 OpenAI `tool_calls`。只有整条回复就是调用 JSON（裸对象或单个 fence 块）才算调用——散文里引用的示例不会误判；工具名大小写漂移或前后缀漂移（`read_file` → `read`）都会匹配回声明名，但两个声明名同等匹配时放弃（宁可不要也别调错）；未声明的工具名、缺必需参数的调用会被丢弃。两类已知失准也已兜住：模型偶尔**不走 JSON、直接发原生 `tool_use` 帧**（kimi-k3.1-pro 实测），插件同样收集成 `tool_calls`（原生优先，JSON 回复作后备；丢弃规则与 JSON 路径相同：未声明的工具名、不是 `tool_choice` 指定的工具、缺必需参数；先流出一句话再发原生调用时，调用照样交给 agent）；JSON 字符串值里夹了**字面换行/制表符**导致严格解析失败时，只对字符串字面量内的控制字符做转义后重试。流式：普通回复**边出边流**，仅 JSON 开头短暂扣留；`tool_choice=required`/指定工具时整条回复扣住（SSE 心跳保活），保证未拿到调用时能带上下文重试一次；`tool_choice=none` 保持原样透传。
+- **工具与图片**：默认工具/聊天路径只收一段扁平文本 prompt，图片无法送达——带图片的请求以 **400 明确拒绝**。默认工具以 **JSON 协议适配**支持：工具定义注入系统指令，模型按 `{"tool_calls":[…]}` 严格 JSON 回复，插件解析回 OpenAI `tool_calls`。只有整条回复就是调用 JSON（裸对象或单个 fence 块）才算调用——散文里引用的示例不会误判；工具名大小写漂移或前后缀漂移（`read_file` → `read`）都会匹配回声明名，但两个声明名同等匹配时放弃（宁可不要也别调错）；未声明的工具名、缺必需参数的调用会被丢弃。两类已知失准也已兜住：模型偶尔**不走 JSON、直接发原生 `tool_use` 帧**（kimi-k3.1-pro 实测），插件同样收集成 `tool_calls`（原生优先，JSON 回复作后备；丢弃规则与 JSON 路径相同：未声明的工具名、不是 `tool_choice` 指定的工具、缺必需参数；先流出一句话再发原生调用时，调用照样交给 agent）；JSON 字符串值里夹了**字面换行/制表符**导致严格解析失败时，只对字符串字面量内的控制字符做转义后重试。流式：普通回复**边出边流**，仅 JSON 开头短暂扣留；`tool_choice=required`/指定工具时整条回复扣住（SSE 心跳保活），保证未拿到调用时能带上下文重试一次；`tool_choice=none` 保持原样透传。原生工具传输默认关闭，可显式启用，见「可选：原生工具调用传输」。
 - **余额（usage）**：`GET https://catx.nocode.cn/api/gateway/credit/balance`，鉴权头是 **`X-Auth-Token: <accessToken>`**。
   - ⚠️ 这个接口与聊天网关**不是同一个鉴权头**：它只认 `X-Auth-Token`，把聊天用的 `Cookie: X-Passport-Token` 发到这里会稳定 401（body `code 4010`）。magpie 把 usage 的 401 当作「登录态失效」，所以鉴权头必须分开核对。
   - 读成功后**不带 `signIn` 字段**：magpie 以此把「已退出登录」的标记撤掉。
@@ -33,6 +33,24 @@ magpie plugin login catpaw     # 选「网页登录」/「妙手桌面端登录�
 - 请求体：`source: CatX`、`mode: CATX_APP`（round 与 turn 同一份）、`permissionMode: "unsafeBypassPermissions"`、`toolVersion: 2.0.2`。2026-10-09 抓包里的 `CatPawCLI` / `CLI` 已被网关停用（返回 `code=400 msg=source 不存在或未启用: CatPawCLI`，plugins#605），0.1.1 起改回 `CatX` / `CATX_APP`，请求头不变。
 - **注意**：上表是**聊天网关**的头；**余额接口**（`catx.nocode.cn`）改用 `X-Auth-Token`（见上）。
 - turn SSE 总超时：15 分钟（带工具循环的长回答全程在推流，更短会把长回答掐断）。
+
+## 可选：原生工具调用传输（默认关闭）
+
+默认仍走上面的加固文本/JSON 工具适配器。希望直接使用 CatPaw 原生
+`toolConfigs` + `tool_use` / `tool_result` 的客户端，可以显式开启插件选项：
+
+```
+magpie plugin options catpaw '{"nativeTools":true}'
+```
+
+- 只在 `tool_choice` 为默认 `auto`、带非空 `tools`、所有消息均为文本、消息 JSON
+  ≤700 KB 且工具定义 ≤120 KB 时走原生传输；其余形状原样落入文本路径。
+- 第一轮 `round` 发送完整原生历史，`turn` 带 `toolConfigs` / `availableTools`；
+  工具结果按原生 `tool_result` 块写回同一个 `conversationId`，不重复发 `round`。
+- `tool_use` 的 `toolParams` 在流式快照中可能只是 JSON 前缀；只向客户端转发增量，
+  结束快照必须完整、消息必须 finished、SSE 必须带 `[DONE]` 且正常 EOF，否则明确报错。
+- 原生传输不自动重试或重放已经提交的 turn，避免重复执行工具；错误会返回给调用方。
+- 图片仍走文本拒绝路径，不在此选项范围内；不同模型是否支持原生工具调用以上游为准。
 
 ## 环境变量（运行 / 测试 / 镜像用）
 

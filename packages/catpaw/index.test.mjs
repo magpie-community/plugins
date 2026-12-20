@@ -2233,3 +2233,180 @@ test("budget: chooseClipped never records an empty snippet or emits a blank slot
   expect(prompt).not.toContain("\n\n\n\n")
   expect(I.upstreamBodyBytes(prompt, 77)).toBeLessThanOrEqual(50000)
 })
+
+describe("optional native tool transport", () => {
+  const nativeTools = [
+    { type: "function", function: { name: "pwsh", description: "run a command", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } },
+    { type: "function", function: { name: "read", description: "read a file", parameters: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] } } },
+  ]
+  const request = (loader, body) => loader.fetch("https://ai.catpaw.meituan.com/v1/chat/completions", { method: "POST", body: JSON.stringify(body) })
+  const parseSSE = (text) => text.split(/\r?\n/).filter((l) => l.startsWith("data: ") && l !== "data: [DONE]").map((l) => JSON.parse(l.slice(6)))
+  const nativeFrame = (message, extra = {}) => ({ message, ...extra })
+  const text = (value, reasoningContent) => ({ type: "text", text: value, ...(reasoningContent === undefined ? {} : { reasoningContent }) })
+  const use = (toolCallId, toolName, toolParams) => ({ type: "tool_use", toolCallId, toolName, toolParams })
+
+  test("default-off option keeps even a native-eligible tool request on the hardened text path", async () => {
+    const loader = await plugin.auth.loader(getAuth)
+    const res = await request(loader, { model: "longcat-2.0", stream: false, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toContain("你好")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(1)
+    expect(fake.state.turnBodies[0].toolConfigs ?? []).toEqual([])
+  })
+
+  test("native non-stream returns real toolConfigs-backed tool_calls, reasoning and usage", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    fake.state.turnFramesQueue = [[
+      nativeFrame({ id: "native-m1", finished: false, content: [text("Check", "plan"), use("native-c1", "pwsh", '{"command":"echo NAT')] }),
+      nativeFrame({ id: "native-m1", finished: true, content: [text("Checking", "plan done"), use("native-c1", "pwsh", '{"command":"echo NATIVE"}')] }, { usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 } }),
+    ]]
+    const loader = await native.auth.loader(getAuth)
+    const res = await request(loader, { model: "longcat-2.0", stream: false, messages: [{ role: "user", content: "run echo" }], tools: nativeTools, tool_choice: "auto" })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.object).toBe("chat.completion")
+    expect(body.choices[0].finish_reason).toBe("tool_calls")
+    expect(body.choices[0].message).toMatchObject({ role: "assistant", content: "Checking", reasoning_content: "plan done" })
+    expect(body.choices[0].message.tool_calls).toHaveLength(1)
+    expect(body.choices[0].message.tool_calls[0]).toMatchObject({ id: "native-c1", type: "function", function: { name: "pwsh" } })
+    expect(JSON.parse(body.choices[0].message.tool_calls[0].function.arguments)).toEqual({ command: "echo NATIVE" })
+    expect(body.usage).toEqual({ prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 })
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.events).toBe(1)
+    expect(fake.state.turns).toBe(1)
+    expect(fake.state.turnBodies).toHaveLength(1)
+    expect(fake.state.turnBodies[0].toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
+    expect(fake.state.turnBodies[0].availableTools).toEqual(["pwsh", "read"])
+    expect(fake.state.turnBodies[0].message.type).toBe("user")
+    expect(fake.state.conversations[0].modelType).toBe(77)
+  })
+
+  test("native stream relays cumulative snapshots as growing OpenAI reasoning/content/tool argument deltas", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    fake.state.turnFramesQueue = [[
+      nativeFrame({ id: "stream-m1", finished: false, content: [text("Look", "think"), use("stream-c1", "pwsh", '{"command":"echo ')] }),
+      nativeFrame({ id: "stream-m1", finished: false, content: [text("Looking", "thinking"), use("stream-c1", "pwsh", '{"command":"echo OK","n":')] }),
+      nativeFrame({ id: "stream-m1", finished: true, content: [text("Looking now", "thinking done"), use("stream-c1", "pwsh", '{"command":"echo OK","n":1}'), use("stream-c2", "read", '{"file_path":"a.txt"}')] }, { usage: { prompt_tokens: 100, completion_tokens: 23, total_tokens: 123 } }),
+    ]]
+    const loader = await native.auth.loader(getAuth)
+    const res = await request(loader, { model: "longcat-2.5", stream: true, messages: [{ role: "user", content: "inspect both" }], tools: nativeTools, tool_choice: "auto" })
+    expect(res.status).toBe(200)
+    expect(res.headers.get("content-type")).toContain("text/event-stream")
+    const frames = parseSSE(await res.text())
+    expect(frames[0].choices[0].delta).toEqual({ role: "assistant" })
+    let content = ""
+    let reasoning = ""
+    let finish = null
+    let usage = null
+    const calls = []
+    for (const frame of frames) {
+      if (frame.usage) usage = frame.usage
+      const choice = frame.choices?.[0]
+      if (!choice) continue
+      if (choice.delta.content) content += choice.delta.content
+      if (choice.delta.reasoning_content) reasoning += choice.delta.reasoning_content
+      for (const tc of choice.delta.tool_calls || []) {
+        const cur = calls[tc.index] ?? (calls[tc.index] = { id: "", name: "", arguments: "" })
+        if (tc.id) cur.id = tc.id
+        if (tc.function?.name) cur.name += tc.function.name
+        if (tc.function?.arguments) cur.arguments += tc.function.arguments
+      }
+      if (choice.finish_reason) finish = choice.finish_reason
+    }
+    expect(content).toBe("Looking now")
+    expect(reasoning).toBe("thinking done")
+    expect(finish).toBe("tool_calls")
+    expect(usage).toEqual({ prompt_tokens: 100, completion_tokens: 23, total_tokens: 123 })
+    expect(calls).toEqual([
+      { id: "stream-c1", name: "pwsh", arguments: '{"command":"echo OK","n":1}' },
+      { id: "stream-c2", name: "read", arguments: '{"file_path":"a.txt"}' },
+    ])
+    // Delta growth, not repeated cumulative prefixes: each frame carries only the suffix.
+    expect(frames.filter((f) => f.choices?.[0]?.delta.reasoning_content).map((f) => f.choices[0].delta.reasoning_content)).toEqual(["think", "ing", " done"])
+    expect(frames.filter((f) => f.choices?.[0]?.delta.content).map((f) => f.choices[0].delta.content)).toEqual(["Look", "ing", " now"])
+    expect(fake.state.turnBodies[0].modelType).toBe(120)
+    expect(fake.state.turnBodies[0].toolConfigs).toHaveLength(2)
+  })
+
+  test("second client request carrying assistant tool_calls + tool result maps back to native tool_use/tool_result", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    fake.state.turnFramesQueue = [[
+      nativeFrame({ id: "round1-m", finished: true, content: [use("native-call-1", "pwsh", '{"command":"pwd"}')] }),
+    ], [
+      nativeFrame({ id: "round2-m", finished: true, content: [text("done:NATIVE_WORK")] }),
+    ]]
+    const loader = await native.auth.loader(getAuth)
+    const toolsBody = { model: "longcat-2.0", stream: false, tools: nativeTools, tool_choice: "auto" }
+    const first = await request(loader, { ...toolsBody, messages: [{ role: "user", content: "get cwd" }] })
+    expect(first.status).toBe(200)
+    expect((await first.json()).choices[0].message.tool_calls[0].function.name).toBe("pwsh")
+
+    const second = await request(loader, { ...toolsBody, messages: [
+      { role: "user", content: "get cwd" },
+      { role: "assistant", content: "", tool_calls: [{ id: "native-call-1", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "native-call-1", name: "pwsh", content: "NATIVE_WORK\n" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("done:NATIVE_WORK")
+    expect(fake.state.rounds).toBe(2)
+    expect(fake.state.turns).toBe(2)
+    const nextTurn = fake.state.turnBodies[1]
+    const nextRound = fake.state.roundBodies[1]
+    expect(nextRound.messages.map((m) => m.type)).toEqual(["user", "assistant", "tool", "user"])
+    expect(nextRound.messages[1].content.filter((b) => b.type === "tool_use")).toEqual([{ type: "tool_use", toolCallId: "native-call-1", toolName: "pwsh", toolParams: '{"command":"pwd"}' }])
+    expect(nextRound.messages[2].content).toEqual([{ type: "tool_result", toolCallId: "native-call-1", toolName: "pwsh", toolResult: "NATIVE_WORK\n" }])
+    // This stateless plugin starts a fresh native round per client request;
+    // when history ends in a tool result it appends a short user continuation
+    // nudge so the turn has a normal user tail (proven live behavior).
+    expect(nextRound.messages[3].type).toBe("user")
+    expect(nextTurn.message.type).toBe("user")
+    expect(nextTurn.message.content[0].text).toContain("real results")
+    expect(nextTurn.toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
+    expect(nextRound.conversationId).not.toBe(fake.state.roundBodies[0].conversationId)
+  })
+
+  test("option-on requests outside native eligibility fall back to the hardened text path", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    const loader = await native.auth.loader(getAuth)
+    // tool_choice none is outside native eligibility; the normal text response still streams.
+    const res = await request(loader, { model: "longcat-2.0", stream: false, messages: [{ role: "user", content: "just answer" }], tools: nativeTools, tool_choice: "none" })
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("你好，收到")
+    expect(fake.state.turnBodies[0].toolConfigs ?? []).toEqual([])
+
+    // >700 KB messages are outside native eligibility and use the bounded text tool path instead.
+    fake.state.reset()
+    const callText = JSON.stringify({ tool_calls: [{ name: "read", arguments: { file_path: "big.txt" } }] })
+    fake.state.turnFramesQueue = [[
+      { message: { content: [{ type: "text", text: callText }] } },
+      { message: { content: [{ type: "text", text: callText }] }, finished: true },
+    ]]
+    const big = await request(loader, { model: "longcat-2.0", stream: false, messages: [{ role: "user", content: "x".repeat(705_000) }], tools: nativeTools, tool_choice: "auto" })
+    expect(big.status).toBe(200)
+    expect((await big.json()).choices[0].message.tool_calls[0].function.name).toBe("read")
+    expect(fake.state.turnBodies[0].toolConfigs ?? []).toEqual([])
+  })
+
+  test("option-on native failures are explicit: upstream round 504 and missing DONE are never reported as success", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    const loader = await native.auth.loader(getAuth)
+    fake.state.roundStatus = 504
+    const streamed = await request(loader, { model: "longcat-2.0", stream: true, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
+    expect(streamed.status).toBe(200)
+    const errorFrame = parseSSE(await streamed.text()).find((f) => f.error)
+    expect(errorFrame.error.message).toContain("native tool transport failed")
+    expect(errorFrame.error.message).toContain("native /api/agent/conversation/round HTTP 504")
+    expect(fake.state.turns).toBe(0)
+
+    const nonstream = await request(loader, { model: "longcat-2.0", stream: false, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
+    expect(nonstream.status).toBe(502)
+    expect((await nonstream.json()).error.message).toContain("native tool transport failed")
+
+    fake.state.roundStatus = 0
+    fake.state.turnRaw = `data: ${JSON.stringify(nativeFrame({ id: "unfinished-m", finished: true, content: [text("late")] }))}\n\n`
+    const incomplete = await request(loader, { model: "longcat-2.0", stream: true, messages: [{ role: "user", content: "hi" }], tools: nativeTools, tool_choice: "auto" })
+    const missingDone = parseSSE(await incomplete.text()).find((f) => f.error)
+    expect(missingDone.error.message).toContain("missing the protocol DONE")
+  })
+})

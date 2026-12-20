@@ -1814,9 +1814,180 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
   yield { done: true, text: finalText, reasoning: finalReasoning, toolUses: [...toolUses.values()], usage: finalUsage }
 }
 
+// ── optional native tool protocol (opt-in, default OFF) ───────────────────
+// opt-in only: `options.nativeTools === true`. Everything this transport does
+// not explicitly accept falls through to the hardened text-tool adaptor below.
+function nativeToolsEligible(chat) {
+  if (normalizeToolChoice(chat.tool_choice).mode !== "auto") return false
+  if (!Array.isArray(chat.messages) || chat.messages.length === 0) return false
+  if (!Array.isArray(chat.tools) || chat.tools.length === 0) return false
+  for (const m of chat.messages) {
+    if (!m || typeof m !== "object") return false
+    if (Array.isArray(m.content)) {
+      for (const c of m.content) {
+        if (!c || typeof c !== "object") return false
+        if (c.type !== "text" && c.type !== "output_text") return false
+        if (typeof c.text === "string" && c.text.startsWith("data:image/")) return false
+      }
+    } else if (m.content !== undefined && m.content !== null && typeof m.content !== "string") return false
+    for (const tc of m.tool_calls || []) {
+      if (!tc || tc.type !== "function" || !tc.id || typeof tc.function?.name !== "string") return false
+    }
+  }
+  try {
+    // Above this the bounded text path's priority compactor is safer: large
+    // native round bodies were observed hitting the upstream OpenResty timeout.
+    if (Buffer.byteLength(JSON.stringify(chat.messages), "utf8") > 700_000) return false
+    if (Buffer.byteLength(JSON.stringify(chat.tools), "utf8") > 120_000) return false
+  } catch { return false }
+  return true
+}
+
+const NATIVE_CONTINUE_AFTER_TOOL = "Tool results were returned above. Continue the original task using those real results. If another tool call is genuinely needed, call it; otherwise answer the user. Do not repeat an identical tool call whose result is already present."
+
+async function runNativeToolChat({ token, chat, spec, signal, onSnapshot = null }) {
+  const proto = await import("./native_proto.mjs")
+  const input = Array.isArray(chat.messages) ? chat.messages.slice() : []
+  if (!input.length) throw new Error("native mode needs messages")
+  const lastRole = input[input.length - 1]?.role
+  if (lastRole !== "user") input.push({ role: "user", content: NATIVE_CONTINUE_AFTER_TOOL })
+  const state = new proto.NativeConversation()
+  const transport = new proto.NativeHTTPTransport({ origin: ORIGIN, headers: gatewayHeaders(token), fetchImpl: fetch })
+  const result = await transport.beginRound(state, {
+    messages: input,
+    tools: chat.tools,
+    toolChoice: "auto",
+    modelType: spec?.type ?? modelTypeOf(chat.model),
+  }, signal ?? AbortSignal.timeout(15 * 60e3), onSnapshot)
+  if (result.status === "tool_calls") {
+    return { text: result.text || "", reasoning: result.reasoning || "", calls: result.calls || [], usage: result.usage || null }
+  }
+  if (!String(result.text ?? "").trim()) throw new Error("native turn finished with no visible assistant text and no tool call; refusing to report an empty successful stop")
+  return { text: result.text || "", reasoning: result.reasoning || "", calls: [], usage: result.usage || null }
+}
+
+function nativeToolResponse(result, { id, created, model, stream }) {
+  const calls = Array.isArray(result.calls) ? result.calls : []
+  if (!stream) {
+    return new Response(JSON.stringify({
+      id, object: "chat.completion", created, model,
+      choices: [{ index: 0, message: {
+        role: "assistant",
+        content: calls.length ? (result.text?.trim() || null) : result.text,
+        ...(result.reasoning ? { reasoning_content: result.reasoning } : {}),
+        ...(calls.length ? { tool_calls: calls } : {}),
+      }, finish_reason: calls.length ? "tool_calls" : "stop" }],
+      ...(result.usage ? { usage: result.usage } : {}),
+    }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const frames = []
+  const frame = (delta, finish = null) => frames.push(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`)
+  frame({ role: "assistant" })
+  if (result.reasoning) frame({ reasoning_content: result.reasoning })
+  if (result.text) frame({ content: result.text })
+  if (calls.length) {
+    calls.forEach((call, index) => {
+      frame({ tool_calls: [{ index, id: call.id, type: "function", function: { name: call.function.name, arguments: "" } }] })
+      frame({ tool_calls: [{ index, function: { arguments: call.function.arguments } }] })
+    })
+    frame({}, "tool_calls")
+  } else frame({}, "stop")
+  if (result.usage) frames.push(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [], usage: result.usage })}\n\n`)
+  frames.push("data: [DONE]\n\n")
+  return new Response(frames.join(""), { status: 200, headers: { "content-type": "text/event-stream" } })
+}
+
+// Native snapshots are cumulative. Relay their newly grown suffix as real
+// OpenAI SSE deltas: the desktop client's idle watchdog resets on yielded
+// reasoning/content/tool-call chunks, not on SSE comments (`: ka`).
+function nativeToolStreamingResponse(meta, start) {
+  const encoder = new TextEncoder()
+  let closed = false
+  let keepalive = null
+  const body = new ReadableStream({
+    start(controller) {
+      const push = (text) => {
+        if (closed) return false
+        try { controller.enqueue(encoder.encode(text)); return true } catch { closed = true; return false }
+      }
+      const stop = () => {
+        if (keepalive) clearInterval(keepalive)
+        keepalive = null
+        if (!closed) { closed = true; try { controller.close() } catch {} }
+      }
+      const frame = (delta, finish = null) => {
+        if (!push(`data: ${JSON.stringify({ ...meta, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`)) return false
+        return true
+      }
+      // Valid first data frame, same shape as the buffered native answer.
+      frame({ role: "assistant" })
+      keepalive = setInterval(() => { if (!push(": ka\n\n")) stop() }, 3000)
+      let sentReasoning = ""
+      let sentText = ""
+      const sentCalls = []
+      const publish = (snap) => {
+        if (closed || !snap) return
+        const reasoning = typeof snap.reasoning === "string" ? snap.reasoning : ""
+        if (reasoning.length > sentReasoning.length) {
+          frame({ reasoning_content: reasoning.slice(sentReasoning.length) })
+          sentReasoning = reasoning
+        }
+        const text = typeof snap.text === "string" ? snap.text : ""
+        if (text.length > sentText.length) {
+          frame({ content: text.slice(sentText.length) })
+          sentText = text
+        }
+        const calls = Array.isArray(snap.calls) ? snap.calls : []
+        calls.forEach((call, index) => {
+          let previous = sentCalls[index]
+          if (!previous) {
+            previous = { id: call.id, name: call.function.name, arguments: "" }
+            sentCalls[index] = previous
+            frame({ tool_calls: [{ index, id: call.id, type: "function", function: { name: call.function.name, arguments: "" } }] })
+          } else if (previous.id !== call.id || previous.name !== call.function.name) {
+            throw new Error("native tool call identity changed while streaming")
+          }
+          const args = String(call.function?.arguments ?? "")
+          if (args.length > previous.arguments.length) {
+            frame({ tool_calls: [{ index, function: { arguments: args.slice(previous.arguments.length) } }] })
+            previous.arguments = args
+          }
+        })
+      }
+      Promise.resolve().then(() => start(publish)).then((result) => {
+        // All snapshots, including the terminal one, normally reached publish
+        // through onSnapshot. Flush once more to be exact about final state.
+        publish(result)
+        if (keepalive) clearInterval(keepalive)
+        keepalive = null
+        const calls = Array.isArray(result.calls) ? result.calls : []
+        frame({}, calls.length ? "tool_calls" : "stop")
+        if (result.usage) push(`data: ${JSON.stringify({ ...meta, object: "chat.completion.chunk", choices: [], usage: result.usage })}\n\n`)
+        push("data: [DONE]\n\n")
+        stop()
+      }).catch((e) => {
+        if (keepalive) clearInterval(keepalive)
+        keepalive = null
+        push(`data: ${JSON.stringify({ error: { message: `native tool transport failed: ${String(e?.message ?? e)}` } })}\n\n`)
+        push("data: [DONE]\n\n")
+        stop()
+      })
+    },
+    cancel() {
+      closed = true
+      if (keepalive) clearInterval(keepalive)
+      keepalive = null
+    },
+  })
+  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } })
+}
+
 // ── the plugin ─────────────────────────────────────────────────────────────
 
-export async function CatPawAuthPlugin({ client } = {}) {
+export async function CatPawAuthPlugin({ client } = {}, options = {}) {
+  // Native toolConfigs/tool_use is opt-in only. Unknown shapes and every
+  // request with this option off stay on the hardened text-tool path.
+  const nativeToolsEnabled = options?.nativeTools === true
   return {
     auth: {
       provider: ID,
@@ -1893,6 +2064,24 @@ export async function CatPawAuthPlugin({ client } = {}) {
             const model = chat.model || "longcat-2.0"
             const id = `chatcmpl-${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`
             const created = Math.floor(Date.now() / 1000)
+
+            // Optional native toolConfigs/tool_use transport. Enabled only by
+            // the plugin option above; eligibility is deliberately narrow
+            // (auto tools, text-only, bounded history). Anything else falls
+            // through to the hardened text-tool path unchanged.
+            if (nativeToolsEnabled && nativeToolsEligible(chat)) {
+              if (chat.stream) {
+                return nativeToolStreamingResponse({ id, created, model }, (onSnapshot) =>
+                  runNativeToolChat({ token, chat, spec, signal: init.signal, onSnapshot }),
+                )
+              }
+              const task = runNativeToolChat({ token, chat, spec, signal: init.signal })
+              try {
+                return nativeToolResponse(await task, { id, created, model, stream: false })
+              } catch (e) {
+                return errorResponse(502, `native tool transport failed: ${String(e?.message ?? e)}`)
+              }
+            }
 
             // tools: inject the instruction, run the conversation, parse the
             // reply back into tool_calls. Streaming holds the reply back only
