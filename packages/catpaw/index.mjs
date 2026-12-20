@@ -2014,6 +2014,47 @@ async function legacyNativeToolsEnabled(directory) {
   } catch { return false }
 }
 
+// Official desktop modelParams.context tiers (labels as shown by the client).
+// The server returns these actual token windows in contextInfo; we only send
+// the declared numeric value to the same official requestContext field.
+const NATIVE_CONTEXT_ALIASES = Object.freeze({
+  "200K": "204800", "200KB": "204800", "204800": "204800",
+  "500K": "512000", "500KB": "512000", "512000": "512000",
+  "1M": "1024000", "1MB": "1024000", "1024000": "1024000",
+})
+
+function normalizeNativeContextLength(value) {
+  if (value === undefined || value === null) return null
+  if (typeof value !== "string" && typeof value !== "number") throw new TypeError("nativeContextLength must be a string or omitted")
+  const raw = String(value).trim()
+  if (!raw) return null
+  const key = raw.replace(/\s+/g, "").toUpperCase()
+  if (["DEFAULT", "AUTO", "OFF", "NONE"].includes(key)) return null
+  const canonical = NATIVE_CONTEXT_ALIASES[key]
+  if (!canonical) throw new TypeError(`unsupported nativeContextLength ${JSON.stringify(value)}; use default, 200K, 500K, or 1M`)
+  return canonical
+}
+
+// Precedence mirrors nativeTools: explicit plugin option wins; otherwise an
+// environment override; otherwise the legacy production file gate. No value
+// means omit requestContext entirely and keep the server's previous default.
+async function configuredNativeContextLength(options, directory) {
+  if (options?.nativeContextLength !== undefined && options?.nativeContextLength !== null) {
+    const explicit = normalizeNativeContextLength(options.nativeContextLength)
+    if (explicit !== null) return explicit
+  }
+  const env = String(process.env.CATPAW_NATIVE_CONTEXT_LENGTH ?? "").trim()
+  if (env) return normalizeNativeContextLength(env)
+  if (!directory) return null
+  try {
+    const [{ readFile }, { join }] = await Promise.all([import("node:fs/promises"), import("node:path")])
+    return normalizeNativeContextLength(await readFile(join(directory, ".native-context-length"), "utf8"))
+  } catch (e) {
+    if (e?.code === "ENOENT") return null
+    throw e
+  }
+}
+
 const NATIVE_SESSION_TTL_MS = 60 * 60 * 1000
 const NATIVE_SESSION_MAX = 64
 const NATIVE_PENDING_MAX_IDS = 512
@@ -2096,6 +2137,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
     phase: state.phase, conversationId: state.conversationId, turnRequestId: state.turnRequestId, revision: state.revision,
     pendingCalls: state.pendingCalls, modelType: state.modelType, systemPromptContext: state.systemPromptContext,
     rulesMessage: state.rulesMessage, toolConfigs: state.toolConfigs, availableTools: state.availableTools,
+    contextLength: state.contextLength ?? null,
   })
   const persist = () => {
     if (!persistence || !persistenceEnabled || !hydrated) return
@@ -2129,6 +2171,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
           state.lastSnapshot = null; state.lastTurn = null; state.error = null
           state.pendingCalls = sd.pendingCalls
           state.modelType = Number.isInteger(sd.modelType) ? sd.modelType : 77
+          state.contextLength = typeof sd.contextLength === "string" && /^[1-9][0-9]*$/.test(sd.contextLength) ? sd.contextLength : null
           state.systemPromptContext = typeof sd.systemPromptContext === "string" ? sd.systemPromptContext : ""
           state.rulesMessage = typeof sd.rulesMessage === "string" ? sd.rulesMessage : ""
           state.toolConfigs = sd.toolConfigs; state.availableTools = sd.availableTools
@@ -2166,7 +2209,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       prune()
       return session
     },
-    claim(messages, { tokenHash, modelType, toolNames, toolHash }) {
+    claim(messages, { tokenHash, modelType, toolNames, toolHash, contextLength = null }) {
       prune()
       if (!Array.isArray(messages) || !messages.length) return null
       let start = messages.length
@@ -2179,6 +2222,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       const state = session.state
       if (state.phase !== "awaiting_tools") return null
       if (state.modelType !== modelType) return null
+      if ((state.contextLength ?? null) !== contextLength) return null
       const ids = session.pendingIds
       if (trailing.length !== ids.length) return null
       const expected = new Set(ids)
@@ -2204,13 +2248,14 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       persist()
       return { session, state, results, needsSummary }
     },
-    async claimNextUser(messages, { tokenHash, modelType, toolNames, toolHash }) {
+    async claimNextUser(messages, { tokenHash, modelType, toolNames, toolHash, contextLength = null }) {
       prune()
       if (!Array.isArray(messages) || messages.length < 2) return null
       for (const session of [...sessions]) {
         if (!session.completed || session.tokenHash !== tokenHash) continue
         const state = session.state
         if (state.phase !== "complete" || state.modelType !== modelType) continue
+        if ((state.contextLength ?? null) !== contextLength) continue
         if (!toolScopeMatches(session, toolNames, toolHash)) continue
         if (messages.length !== session.clientLength + 2) continue
         const assistant = messages[session.clientLength], nextUser = messages[session.clientLength + 1]
@@ -2287,7 +2332,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
  * rejection returns null so the caller transparently uses the default text
  * path instead. Network/upstream refusals are thrown and keep their status.
  */
-async function openNativeToolChat({ token, chat, spec, signal, store }) {
+async function openNativeToolChat({ token, chat, spec, signal, store, contextLength = null }) {
   const proto = await import("./native_proto.mjs")
   if (store) store.hydrate(proto.NativeConversation)
   const input = Array.isArray(chat.messages) ? chat.messages.slice() : []
@@ -2306,7 +2351,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
   if (store) {
     const toolNames = Array.isArray(chat.tools) ? chat.tools.map((t) => t?.function?.name) : []
     const toolHash = await nativeMessagesFingerprint(Array.isArray(chat.tools) ? chat.tools : [])
-    const claimed = store.claim(input, { tokenHash, modelType, toolNames, toolHash })
+    const claimed = store.claim(input, { tokenHash, modelType, toolNames, toolHash, contextLength })
     if (claimed) {
       let ready = true
       if (claimed.needsSummary) {
@@ -2337,7 +2382,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
         }
       }
     }
-    const next = await store.claimNextUser(input, { tokenHash, modelType, toolNames, toolHash })
+    const next = await store.claimNextUser(input, { tokenHash, modelType, toolNames, toolHash, contextLength })
     if (next) {
       let ready = true
       if (next.needsSummary) {
@@ -2366,7 +2411,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
   const lastRole = input[input.length - 1]?.role
   if (lastRole === "tool") input.push({ role: "user", content: NATIVE_CONTINUE_AFTER_TOOL, _nativeContinuation: true })
   else if (lastRole !== "user") return null
-  const state = new proto.NativeConversation()
+  const state = new proto.NativeConversation({ contextLength })
   let response
   try {
     const prepared = await proto.prepareNativeRoundInput(input, chat.tools, modelType)
@@ -2548,6 +2593,7 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
   // option wins; when omitted, this local fork still honours the previous
   // production file/env gate so upgrading does not silently disable it.
   const nativeToolsEnabled = typeof options?.nativeTools === "boolean" ? options.nativeTools : await legacyNativeToolsEnabled(directory)
+  const nativeContextLength = nativeToolsEnabled ? await configuredNativeContextLength(options, directory) : null
   // Vision is part of the native protocol. It is enabled with native mode
   // unless explicitly disabled; the text-only fallback still refuses images.
   const nativeImagesEnabled = nativeToolsEnabled && options?.nativeImages !== false
@@ -2650,7 +2696,7 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
                 // Shape validation happens before round/event/turn are sent;
                 // null means this request is not natively representable and
                 // must fall through to the default path, not become a 502.
-                opened = await openNativeToolChat({ token, chat, spec, signal: init.signal, store: nativeSessionStore })
+        opened = await openNativeToolChat({ token, chat, spec, signal: init.signal, store: nativeSessionStore, contextLength: nativeContextLength })
               } catch (e) {
                 return nativeFailureResponse(e)
               }

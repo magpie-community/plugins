@@ -69,6 +69,17 @@ magpie plugin options catpaw '{"nativeTools":true}'
   先验证全部结果、调用表、尾随角色及完整历史 hash 与最终文本。worker 重启、
   账户/模型/工具变更、部分结果、历史变化、TTL 过期或任何错误后均安全退回“全新 native round +
   完整历史”的无状态路径，不会串号或重复执行。续接失败（如 429）丢弃该会话，客户端重试安全开新轮。
+- **官方同款上下文档位（本地 fork 新增）**：`nativeContextLength` 支持 `"200K"`、
+  `"500K"`、`"1M"`（别名 `200KB/500KB/1MB`，或标准数值字符串 `204800/512000/1024000`），
+  未设置/`"default"` 时省略该字段并保持服务端历史默认行为。显式插件选项优先；否则
+  `CATPAW_NATIVE_CONTEXT_LENGTH`；否则读 `<directory>/.native-context-length`（兼容旧生产门控）。
+  有效值会在 native `round`、所有工具/新用户续接 `turn` 及 `summary_stream` 上原样带
+  `requestContext.modelParams.declarativeParams.context`，并写入持久化会话状态、纳入续接
+  作用域（跨档位不会复用旧会话）。非法值启动时明确报错，不静默退回最小档。真实隔离探针：
+  未带该字段 -> 服务端 `contextWindowTokens=204800`, `compactThresholdTokens=171800`；
+  带 `"512000"` -> 返回 `512000 / 479000 / maxTokens492000`；带 `"1024000"`（官方1M档）
+  -> 返回 `1024000 / 991000 / maxTokens1004000`。插件不写死压缩阈值，仍只用每次服务端
+  回传的 `contextInfo` 动态算阈值；650KB字节保护仍独立存在，防止HTTP请求体/超时限制。
 - **可选的进程重启续接（本地 fork）**：插件有 `directory` 数据目录时，把已结算的空闲状态
   （`awaiting_tools` 或 `complete`）原子写入 `<directory>/.catpaw-native-sessions.json`
   （同目录临时文件+rename，POSIX 0600）。记录含原生 conversationId、modelType、提示/工具元数据、

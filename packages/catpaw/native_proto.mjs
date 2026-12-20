@@ -19,6 +19,15 @@ const NATIVE_HISTORY_OMITTED = "[Earlier conversation history omitted to keep th
 /** A request-shape rejection raised before any native round is sent. */
 export class NativeValidationError extends TypeError {}
 
+// Official desktop sends the selected context tier as a declarative model
+// parameter. Only add the field when explicitly configured so the historical
+// default (omit -> server's smallest tier) stays unchanged.
+function nativeContextDirective(contextLength) {
+  if (contextLength === null || contextLength === undefined) return {}
+  if (typeof contextLength !== "string" || !/^[1-9][0-9]*$/.test(contextLength)) throw invalid("native context length must be a positive integer string or null")
+  return { requestContext: { modelParams: { declarativeParams: { context: contextLength } } } }
+}
+
 function invalid(message) {
   return new NativeValidationError(message)
 }
@@ -390,8 +399,9 @@ function nativeHistoryOmissionMarker(messages) {
 }
 
 /** Build the two native request bodies for a new native tool round. */
-export function buildNativeRound({ conversationId, turnRequestId, messages, tools = [], toolChoice, modelType, systemPromptContext, rulesMessage }) {
+export function buildNativeRound({ conversationId, turnRequestId, messages, tools = [], toolChoice, modelType, systemPromptContext, rulesMessage, contextLength = null }) {
   if (!conversationId || !turnRequestId || conversationId === turnRequestId) throw invalid("conversationId and distinct turnRequestId are required")
+  const contextDirective = nativeContextDirective(contextLength)
   const normalized = buildNativeHistory(messages, () => crypto.randomUUID())
   const toolState = prepareNativeTools({ tools, tool_choice: toolChoice })
   const last = normalized.messages[normalized.messages.length - 1]
@@ -403,8 +413,8 @@ export function buildNativeRound({ conversationId, turnRequestId, messages, tool
   const rules = rulesMessage ?? normalized.rules_message
   if (sys) directives.systemPromptContext = { systemPromptOverride: sys }
   if (rules) directives.rulesMessage = rules
-  const round = { conversationId, source: identity.source, messages: normalized.messages, modelType, mode: identity.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", ...directives }
-  const turn = { conversationId, turnRequestId, source: identity.source, action: "turn", message: last, modelType, mode: identity.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", toolConfigs: toolState.configs, availableTools: toolState.available, ...directives }
+  const round = { conversationId, source: identity.source, messages: normalized.messages, modelType, mode: identity.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", ...directives, ...contextDirective }
+  const turn = { conversationId, turnRequestId, source: identity.source, action: "turn", message: last, modelType, mode: identity.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", toolConfigs: toolState.configs, availableTools: toolState.available, ...directives, ...contextDirective }
   const maxBytes = () => Math.max(Buffer.byteLength(JSON.stringify(round)), Buffer.byteLength(JSON.stringify(turn)))
   let omittedImages = 0
   let omittedGroups = 0
@@ -510,7 +520,7 @@ function sameCallShape(a, b) {
  * A stream without native DONE/EOS stays unsettled and is never successful.
  */
 export class NativeConversation {
-  constructor({ idFactory = () => crypto.randomUUID() } = {}) {
+  constructor({ idFactory = () => crypto.randomUUID(), contextLength = null } = {}) {
     this.newId = idFactory
     this.phase = "idle"
     this.conversationId = null
@@ -523,6 +533,7 @@ export class NativeConversation {
     // same-conversation protocol. None of this is serialized twice.
     this.pendingCalls = []
     this.modelType = 77
+    this.contextLength = contextLength
     this.systemPromptContext = ""
     this.rulesMessage = ""
     this.toolConfigs = []
@@ -539,7 +550,7 @@ export class NativeConversation {
     if (this.phase !== "idle" && this.phase !== "complete") throw this._fail(`cannot begin a round in phase ${this.phase}`)
     const conversationId = this.newId()
     const turnRequestId = this.newId()
-    const built = buildNativeRound({ conversationId, turnRequestId, messages, tools, toolChoice, modelType })
+    const built = buildNativeRound({ conversationId, turnRequestId, messages, tools, toolChoice, modelType, contextLength: this.contextLength })
     const last = built.messages[built.messages.length - 1]
     if (!last || !(last.type === "user" || last.type === "tool")) throw this._fail("native round requires the history to end with a user message or real tool results")
     this.phase = "streaming"
@@ -633,7 +644,7 @@ export class NativeConversation {
     const turnBody = {
       conversationId: this.conversationId, turnRequestId: this.newId(), source: "CatX", action: "turn", message: last,
       modelType: this.modelType, mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
-      toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives,
+      toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives, ...nativeContextDirective(this.contextLength),
     }
     if (Buffer.byteLength(JSON.stringify(turnBody)) > NATIVE_BODY_BUDGET) throw this._fail("native tool continuation exceeds the upstream body budget")
     this.pendingCalls = []
@@ -661,7 +672,7 @@ export class NativeConversation {
     const turnBody = {
       conversationId: this.conversationId, turnRequestId: this.newId(), source: "CatX", action: "turn", message: last,
       modelType: this.modelType, mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
-      toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives,
+      toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives, ...nativeContextDirective(this.contextLength),
     }
     if (Buffer.byteLength(JSON.stringify(turnBody)) > NATIVE_BODY_BUDGET) throw this._fail("native user continuation exceeds the upstream body budget")
     this.pendingCalls = []
@@ -1213,7 +1224,7 @@ export class NativeHTTPTransport {
     const body = {
       conversationId: state.conversationId, turnRequestId: crypto.randomUUID(), source: "CatX", action: "summary_stream",
       modelType: state.modelType, mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
-      toolConfigs: state.toolConfigs, availableTools: state.availableTools, ...directives,
+      toolConfigs: state.toolConfigs, availableTools: state.availableTools, ...directives, ...nativeContextDirective(state.contextLength),
     }
     if (Buffer.byteLength(JSON.stringify(body)) > NATIVE_BODY_BUDGET) throw invalid("native summary request exceeds the upstream body budget")
     let res
