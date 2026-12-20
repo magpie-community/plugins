@@ -452,6 +452,325 @@ function buildPrompt(messages) {
   return parts.join("\n\n")
 }
 
+// The upstream OpenResty ingress rejects a round/turn JSON body above
+// roughly 1 MiB with "413 Request Entity Too Large" *before* the model is
+// invoked. The flattened prompt is the only unbounded part of that body.
+// Keep a small safety margin (the limit was measured between a 1,048,110
+// byte success and a 1,048,806 byte rejection) and compact the prompt view
+// locally: the client's complete history stays intact, while this request
+// carries its instructions plus the most recent messages that fit.
+const configuredBudget = Number(process.env.CATPAW_UPSTREAM_BODY_BUDGET)
+const UPSTREAM_BODY_BUDGET = Number.isFinite(configuredBudget) && configuredBudget > 0 ? Math.floor(configuredBudget) : 1_000_000
+const utf8Size = (text) => (typeof Buffer !== "undefined" ? Buffer.byteLength(text, "utf8") : new TextEncoder().encode(text).length)
+
+function upstreamBodyBytes(prompt, modelType = 77) {
+  // Same envelope/fields as the actual round and turn bodies below. UUID
+  // placeholder has the same 36-char shape, so the byte count is exact for
+  // any real ids.
+  const id = "00000000-0000-4000-8000-000000000000"
+  const message = { type: "user", messageId: id, content: [{ type: "text", text: prompt }], finished: true }
+  const round = { conversationId: id, message, modelType, ...BODY_IDENTITY, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", repositories: [] }
+  const turn = { conversationId: id, turnRequestId: id, message, modelType, ...BODY_IDENTITY, permissionMode: "unsafeBypassPermissions", toolConfigs: [], toolVersion: "2.0.2" }
+  return Math.max(utf8Size(JSON.stringify(round)), utf8Size(JSON.stringify(turn)))
+}
+
+const isHighSurrogate = (code) => code >= 0xd800 && code <= 0xdbff
+const isLowSurrogate = (code) => code >= 0xdc00 && code <= 0xdfff
+function utf8Head(text, units) {
+  let end = Math.min(Math.max(0, units), text.length)
+  if (end > 0 && end < text.length && isHighSurrogate(text.charCodeAt(end - 1)) && isLowSurrogate(text.charCodeAt(end))) end--
+  return text.slice(0, end)
+}
+function utf8Tail(text, units) {
+  let start = Math.max(0, text.length - Math.max(0, units))
+  if (start > 0 && start < text.length && isLowSurrogate(text.charCodeAt(start)) && isHighSurrogate(text.charCodeAt(start - 1))) start++
+  return text.slice(start)
+}
+
+// Cut to at most maxBytes of UTF-8 without leaving a lone surrogate or
+// splitting a code point. Both ends are kept: tool output often carries its
+// verdict at the end. The marker deliberately says nothing about the vendor
+// or the upstream infrastructure.
+function clipUtf8Middle(text, maxBytes, what = "message") {
+  if (utf8Size(text) <= maxBytes) return text
+  const note = `\n[... ${what} shortened to fit the context window ...]\n`
+  const avail = maxBytes - utf8Size(note)
+  if (avail <= 32) return ""
+  const headBudget = Math.floor(avail * 0.62)
+  const tailBudget = avail - headBudget
+  let lo = 0, hi = text.length
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (utf8Size(utf8Head(text, mid)) <= headBudget) lo = mid
+    else hi = mid - 1
+  }
+  const head = utf8Head(text, lo)
+  lo = 0
+  hi = text.length
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (utf8Size(utf8Tail(text, mid)) <= tailBudget) lo = mid
+    else hi = mid - 1
+  }
+  const tail = utf8Tail(text, lo)
+  return head + note + tail
+}
+
+// The request's prompt is JSON-encoded inside message.content. Keep the byte
+// model exact: JSON.stringify escapes each newline, so a "\n\n" separator is
+// four JSON bytes, not two. escSize(text) is the encoded size of a string
+// without its surrounding quotes; adding four models the separator before
+// each part. (The joined string has one fewer separator; leaving that four
+// bytes unused is safe headroom.)
+const JSON_SEPARATOR_BYTES = 4
+const jsonEscapedSize = (text) => utf8Size(JSON.stringify(String(text ?? ""))) - 2
+
+function contextWindowMarker(omittedCount, omittedBytes, shortenedCount) {
+  const messages = `${omittedCount} earlier message${omittedCount === 1 ? "" : "s"}`
+  const items = `${shortenedCount} long item${shortenedCount === 1 ? "" : "s"}`
+  return `[Context note: ${messages} (${omittedBytes} bytes) omitted or compacted and ${items} shortened to fit the context window. Full history remains on the client. Re-read referenced files or rerun checks if an omitted detail is needed.]`
+}
+
+// Priority-aware context budgeting for the single flattened prompt. The
+// client's history is never modified; only this request's prompt view is
+// compacted. Returns the full prompt byte-for-byte when it already fits.
+function boundedPrompt(messages, modelType = 77) {
+  const full = buildPrompt(messages)
+  if (upstreamBodyBytes(full, modelType) <= UPSTREAM_BODY_BUDGET) return full
+  if (!Array.isArray(messages) || !messages.length) return full
+
+  // buildPrompt has a special raw form for a single user message. Clip that
+  // one text until the exact envelope fits (needed only when the message
+  // alone exceeds the budget).
+  if (messages.length === 1 && messages[0]?.role === "user") {
+    let lo = 0, hi = utf8Size(full)
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2)
+      const candidate = clipUtf8Middle(full, mid, "message")
+      if (upstreamBodyBytes(candidate, modelType) <= UPSTREAM_BODY_BUDGET) lo = mid
+      else hi = mid - 1
+    }
+    const clipped = clipUtf8Middle(full, lo, "message")
+    if (clipped && upstreamBodyBytes(clipped, modelType) <= UPSTREAM_BODY_BUDGET) return clipped
+    throw new Error("unable to fit the prompt under the request-size limit")
+  }
+
+  const items = messages.map((msg, i) => {
+    const role = msg.role || "user"
+    const content = textOfContent(msg.content)
+    const meta = msg._catpaw || {}
+    let kind = meta.kind
+    if (!kind) {
+      if (role === "system") kind = "system"
+      else if (role === "assistant") kind = "assistant_text"
+      else if (role === "user" && content.startsWith("Tool result for ")) kind = "tool_result"
+      else kind = role
+    }
+    let text = ""
+    if (role === "system") text = `[System Instructions]\n${content}`
+    else if (role === "user") text = `[User]\n${content}`
+    else if (role === "assistant") text = `[Assistant]\n${content}`
+    const escaped = jsonEscapedSize(text)
+    return { i, role, kind, meta, text, bytes: utf8Size(text), escaped, cost: escaped + JSON_SEPARATOR_BYTES }
+  })
+  const baseCost = upstreamBodyBytes("", modelType)
+  const available = UPSTREAM_BODY_BUDGET - baseCost
+  const chosen = new Map()
+  let used = 0
+  const choose = (item, text = item.text) => {
+    if (chosen.has(item.i)) return true
+    const cost = jsonEscapedSize(text) + JSON_SEPARATOR_BYTES
+    if (used + cost > cap) return false
+    chosen.set(item.i, text)
+    used += cost
+    return true
+  }
+  const systems = items.filter((x) => x.role === "system" || x.kind === "system")
+  const systemCost = systems.reduce((sum, x) => sum + x.cost, 0)
+  if (systemCost > available) throw new Error("system instructions alone exceed the request-size limit")
+  // Reserve for the largest marker this conversation could need. The marker
+  // is only inserted when at least one message is actually omitted.
+  const nonSystem = items.filter((x) => x.role !== "system" && x.kind !== "system")
+  const totalOriginalBytes = nonSystem.reduce((sum, x) => sum + x.bytes, 0)
+  const maxMarkerCost = jsonEscapedSize(contextWindowMarker(nonSystem.length, totalOriginalBytes, nonSystem.length)) + JSON_SEPARATOR_BYTES
+  const cap = available - Math.min(maxMarkerCost, Math.max(0, available - systemCost))
+  for (const item of systems) choose(item)
+  const users = nonSystem.filter((x) => x.kind === "user")
+  const latestUser = users.length ? users[users.length - 1] : null
+
+  function chooseClipped(item, maxCost, what) {
+    const wasChosen = chosen.get(item.i)
+    const previousCost = wasChosen === undefined ? 0 : jsonEscapedSize(wasChosen) + JSON_SEPARATOR_BYTES
+    const allowCost = Math.min(maxCost, cap - (used - previousCost))
+    if (allowCost <= JSON_SEPARATOR_BYTES + 48) return false
+    let lo = 0, hi = item.bytes
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2)
+      const candidate = clipUtf8Middle(item.text, mid, what)
+      if (jsonEscapedSize(candidate) + JSON_SEPARATOR_BYTES <= allowCost) lo = mid
+      else hi = mid - 1
+    }
+    if (lo <= 0) return false
+    const clipped = clipUtf8Middle(item.text, lo, what)
+    if (!clipped) return false
+    if (clipped === item.text) return choose(item)
+    chosen.set(item.i, clipped)
+    used = used - previousCost + jsonEscapedSize(clipped) + JSON_SEPARATOR_BYTES
+    return true
+  }
+
+  // 1) User instructions. Normally all fit and are kept verbatim. With many
+  // or very long user messages, keep the newest one first (full, or clipped
+  // if it alone is too large), then as many recent older ones as fit.
+  let remaining = cap - used
+  const userTotal = users.reduce((sum, x) => sum + x.cost, 0)
+  if (userTotal <= Math.floor(remaining * 0.42)) {
+    for (const x of users) choose(x)
+  } else {
+    const userBudget = Math.floor(remaining * 0.42)
+    let left = userBudget
+    if (latestUser) {
+      if (latestUser.cost <= left) {
+        choose(latestUser)
+        left -= latestUser.cost
+      } else {
+        chooseClipped(latestUser, userBudget, "current message")
+        left = 0
+      }
+    }
+    for (let k = users.length - (latestUser ? 2 : 1); k >= 0 && left > 0; k--) {
+      const x = users[k]
+      if (x.cost <= left && choose(x)) left -= x.cost
+    }
+  }
+
+  // 2) Earlier assistant actions and answers.
+  const assistants = nonSystem.filter((x) => (x.kind === "assistant_tool_call" || x.kind === "assistant_text") && !chosen.has(x.i))
+  remaining = cap - used
+  const assistantTotal = assistants.reduce((sum, x) => sum + x.cost, 0)
+  if (assistantTotal <= Math.floor(remaining * 0.46)) {
+    for (const x of assistants) choose(x)
+  } else {
+    let left = Math.floor(remaining * 0.46)
+    for (let k = assistants.length - 1; k >= 0; k--) {
+      const x = assistants[k]
+      if (x.cost <= left && choose(x)) left -= x.cost
+    }
+  }
+
+  // 3) Newest full tool outputs get the room left after a small ledger for
+  // compact notes about older items.
+  const tools = nonSystem.filter((x) => x.kind === "tool_result" && !chosen.has(x.i))
+  remaining = cap - used
+  const toolsTotal = tools.reduce((sum, x) => sum + x.cost, 0)
+  let ledgerReserve = Math.min(Math.floor(remaining * 0.13), 85_000)
+  if (toolsTotal <= remaining - ledgerReserve) ledgerReserve = 0
+  let toolLeft = remaining - ledgerReserve
+  for (let k = tools.length - 1; k >= 0; k--) {
+    const x = tools[k]
+    if (x.cost <= toolLeft && choose(x)) toolLeft -= x.cost
+  }
+
+  // 4) Compact notes for omitted or shortened older items, newest first.
+  const omittedInitially = nonSystem.filter((x) => !chosen.has(x.i))
+  const noteFor = (x, maxBytes) => {
+    const who = x.kind === "assistant_tool_call"
+      ? `[Earlier assistant action compacted: requested ${x.meta.toolNames?.join(", ") || "tool"}; original ${x.bytes} bytes]`
+      : x.kind === "assistant_text"
+        ? `[Earlier assistant answer compacted; original ${x.bytes} bytes]`
+        : x.kind === "tool_result"
+          ? `[Earlier tool result omitted: ${x.meta.toolName || "tool"}${x.meta.toolCallId ? ` (${x.meta.toolCallId})` : ""}; original ${x.bytes} bytes]`
+          : `[Earlier message omitted (${x.kind || "other"}; original ${x.bytes} bytes)]`
+    if (maxBytes === Infinity) return who
+    const budget = Math.max(0, maxBytes - jsonEscapedSize(who) - JSON_SEPARATOR_BYTES)
+    if (budget < 40) return null
+    let body = ""
+    if (x.kind === "assistant_tool_call" && x.meta.proseChars > 0) body = x.text.slice(0, Math.min(x.meta.proseChars, x.text.length))
+    if (!body) body = x.text
+    // clipUtf8Middle counts the marker in its byte budget; binary search on
+    // the final escaped cost keeps the note exact for any Unicode content.
+    let lo = 0, hi = utf8Size(body)
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2)
+      const candidate = `${who}\n${clipUtf8Middle(body, mid, x.kind === "tool_result" ? "old tool output" : "old message")}`
+      if (jsonEscapedSize(candidate) + JSON_SEPARATOR_BYTES <= maxBytes) lo = mid
+      else hi = mid - 1
+    }
+    if (lo <= 0) return null
+    const snippet = clipUtf8Middle(body, lo, x.kind === "tool_result" ? "old tool output" : "old message")
+    return snippet ? `${who}\n${snippet}` : who
+  }
+  let ledgerLeft = cap - used
+  if (omittedInitially.length && ledgerLeft > 100) {
+    const per = Math.min(1200, Math.max(180, Math.floor(ledgerLeft / Math.max(1, Math.min(omittedInitially.length, 48)))))
+    for (let k = omittedInitially.length - 1; k >= 0 && ledgerLeft > 40; k--) {
+      const x = omittedInitially[k]
+      const note = noteFor(x, Math.min(per, ledgerLeft))
+      if (!note) continue
+      const cost = jsonEscapedSize(note) + JSON_SEPARATOR_BYTES
+      if (cost > ledgerLeft) continue
+      chosen.set(x.i, note)
+      used += cost
+      ledgerLeft -= cost
+    }
+  }
+  // 5) Spend any room left on restoring notes/excerpts to full originals,
+  // then on clipped excerpts for the next newest still-omitted messages.
+  for (let k = omittedInitially.length - 1; k >= 0; k--) {
+    const x = omittedInitially[k]
+    if (!chosen.has(x.i) || chosen.get(x.i) === x.text) continue
+    const extra = x.cost - (jsonEscapedSize(chosen.get(x.i)) + JSON_SEPARATOR_BYTES)
+    if (extra > 0 && extra <= cap - used) { chosen.set(x.i, x.text); used += extra }
+  }
+  for (let k = omittedInitially.length - 1; k >= 0; k--) {
+    const x = omittedInitially[k]
+    if (chosen.has(x.i)) continue
+    const left = cap - used
+    if (left <= JSON_SEPARATOR_BYTES + 48) break
+    if (x.cost <= left) { choose(x); continue }
+    chooseClipped(x, left, "older message")
+  }
+
+  const render = () => {
+    const missingNow = items.filter((x) => x.role !== "system" && x.kind !== "system" && !chosen.has(x.i))
+    const shortenedNow = [...chosen].filter(([i, text]) => text !== items[i].text).length
+    const marker = contextWindowMarker(missingNow.length, missingNow.reduce((sum, x) => sum + x.bytes, 0), shortenedNow)
+    const out = []
+    let inserted = false
+    for (const x of items) {
+      if (chosen.has(x.i)) out.push(chosen.get(x.i))
+      else if (x.role !== "system" && x.kind !== "system" && !inserted) { out.push(marker); inserted = true }
+    }
+    return out.join("\n\n")
+  }
+  let result = render()
+  if (upstreamBodyBytes(result, modelType) > UPSTREAM_BODY_BUDGET) {
+    // Safety net only. With exact JSON byte accounting this is not expected,
+    // but if an unforeseen encoding detail pushes it over, discard the OLDEST
+    // non-system items first; the newest user turn is protected and may only
+    // be clipped, never dropped.
+    for (let k = 0; k < items.length && upstreamBodyBytes(result, modelType) > UPSTREAM_BODY_BUDGET; k++) {
+      const x = items[k]
+      if (x.role === "system" || x.kind === "system" || !chosen.has(x.i)) continue
+      if (latestUser && x.i === latestUser.i) continue
+      const cost = jsonEscapedSize(chosen.get(x.i)) + JSON_SEPARATOR_BYTES
+      chosen.delete(x.i)
+      used -= cost
+      result = render()
+    }
+    if (upstreamBodyBytes(result, modelType) > UPSTREAM_BODY_BUDGET && latestUser) {
+      if (chosen.has(latestUser.i)) {
+        used -= jsonEscapedSize(chosen.get(latestUser.i)) + JSON_SEPARATOR_BYTES
+        chosen.delete(latestUser.i)
+      }
+      chooseClipped(latestUser, cap - used, "current message")
+      result = render()
+    }
+  }
+  if (upstreamBodyBytes(result, modelType) > UPSTREAM_BODY_BUDGET) throw new Error("unable to fit the prompt under the request-size limit")
+  return result
+}
+
 // ── tools over the flattened prompt ──────────────────────────────────────
 //
 // The conversation protocol carries one text prompt and returns text, so
@@ -550,9 +869,26 @@ function textOfContent(content) {
 // drop)
 function flattenMessagesForPrompt(messages) {
   const out = []
+  const callNames = new Map()
+  for (const msg of messages) {
+    if (!Array.isArray(msg.tool_calls)) continue
+    for (const call of msg.tool_calls) {
+      const id = call?.id || call?.tool_call_id || ""
+      const name = call?.function?.name || call?.name || ""
+      if (id) callNames.set(String(id), name)
+    }
+  }
+  const tagged = (obj, meta) => {
+    Object.defineProperty(obj, "_catpaw", { value: meta, enumerable: false, configurable: true })
+    return obj
+  }
   for (const msg of messages) {
     if (msg.role === "tool") {
-      out.push({ role: "user", content: `Tool result${msg.tool_call_id ? ` for ${msg.tool_call_id}` : ""}:\n${textOfContent(msg.content)}` })
+      out.push(tagged({ role: "user", content: `Tool result${msg.tool_call_id ? ` for ${msg.tool_call_id}` : ""}:\n${textOfContent(msg.content)}` }, {
+        kind: "tool_result",
+        toolCallId: String(msg.tool_call_id || ""),
+        toolName: callNames.get(String(msg.tool_call_id || "")) || "",
+      }))
       continue
     }
     const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : []
@@ -569,17 +905,30 @@ function flattenMessagesForPrompt(messages) {
           return { name, arguments: parsed }
         }),
       })
-      out.push({ role: msg.role || "assistant", content: content ? `${content}\n${callText}` : callText })
+      out.push(tagged({ role: msg.role || "assistant", content: content ? `${content}\n${callText}` : callText }, {
+        kind: "assistant_tool_call",
+        hasProse: Boolean(content.trim()),
+        proseChars: content.length,
+        toolNames: calls.map((call) => call?.function?.name || call?.name || "tool"),
+      }))
       continue
     }
-    out.push({ role: msg.role || "user", content: textOfContent(msg.content) })
+    const role = msg.role || "user"
+    out.push(tagged({ role, content: textOfContent(msg.content) }, {
+      kind: role === "assistant" ? "assistant_text" : role === "user" ? "user" : role === "system" ? "system" : "other",
+    }))
   }
   return out
 }
 
 function messagesWithToolInstruction(messages, tools, toolChoice) {
   const instruction = buildToolInstruction(tools, toolChoice)
-  return [{ role: "system", content: instruction }, ...flattenMessagesForPrompt(messages), { role: "system", content: instruction }]
+  const system = (kind) => {
+    const obj = { role: "system", content: instruction }
+    Object.defineProperty(obj, "_catpaw", { value: { kind }, enumerable: false, configurable: true })
+    return obj
+  }
+  return [system("system"), ...flattenMessagesForPrompt(messages), system("system")]
 }
 
 const parseJsonLoose = (text) => {
@@ -1297,7 +1646,7 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
   const convId = crypto.randomUUID()
   const msgId = crypto.randomUUID()
   const turnId = crypto.randomUUID()
-  const prompt = buildPrompt(chat.messages ?? [])
+  const prompt = boundedPrompt(chat.messages ?? [], modelType)
 
   // ① round: create the conversation
   const r1 = await gatewayPost(
@@ -2137,4 +2486,4 @@ export async function CatPawAuthPlugin({ client } = {}) {
 }
 
 // for tests
-export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, repairJson, callsOfBody, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage }
+export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, boundedPrompt, messagesWithToolInstruction, flattenMessagesForPrompt, upstreamBodyBytes, clipUtf8Middle, UPSTREAM_BODY_BUDGET, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, repairJson, callsOfBody, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage }
