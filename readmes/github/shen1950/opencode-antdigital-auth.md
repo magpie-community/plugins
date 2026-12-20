@@ -79,12 +79,21 @@ otherwise; `ANTDIGITAL_BROWSER=<path>` names another.
 
 Either way, the plugin asks the console who the cookie is
 (`/onexapi/common/spi/userInfo`), takes the account's default plan key
-(`/api/v1/user-tokens/{userId}?tokenType=BY_CREDIT`), and keeps both. The
-cookie is sent only to `maas.antdigital.com`, and only to read the plan: the
-account's usage card lists each credit pack with how much of it is used and
-when the rest runs out, then the pay-as-you-go balance if there is one. When
-the console stops taking the cookie, the card says the sign-in expired; sign
-in again either way.
+(`/api/v1/user-tokens/{userId}` — and under the tenant too — `?tokenType=BY_CREDIT`),
+and keeps both. The cookie is sent only to `maas.antdigital.com`, and only to
+read the plan: the account's usage card lists each credit pack with how much of
+it is used and when the rest runs out, then the pay-as-you-go balance if there
+is one. When the console stops taking the cookie, the card says the sign-in
+expired; sign in again either way.
+
+**Credit packs and the plan key are two things.** An account can hold packs and
+still have no key that spends them: the console makes keys of two types,
+`BY_AMOUNT` (pay as you go) and `BY_CREDIT` (Token Plan for Agent). If the
+account has no `BY_CREDIT` key, the sign-in still succeeds and the card shows
+the packs, marked "仅额度" (usage only) — chat goes through an API key account as
+before. To chat on the plan's credits, make the key in the console: **API Key →
+创建 API Key → 类型选「Token Plan for Agent」**, then sign in with the Token Plan
+method again.
 
 The free claim ("免费领取") and the purchase are a web flow the plugin doesn't
 automate: do those in the console.
@@ -154,6 +163,23 @@ plugin's own: `$XDG_CACHE_HOME/opencode-antdigital-auth` (on Windows usually
 | `browser-launches.jsonl` | every start, ready, reuse and stop of the window |
 | `browser.json` | the window that is open now; gone once it is shut |
 | `browser-login.stop` | not written by the plugin: create it to switch the window off |
+| `console-sessions.json` | each account's newest console cookies, when the console has replaced the ones the sign-in kept. It is a session secret too; written for this user only |
+
+### About the console's session
+
+The console (`maas.antdigital.com`) has one sign-in: a session cookie named
+`authorization` on `.antdigital.com`. Its front-end bundle holds no refresh
+token and no "remember me" call, so the session lasts exactly as long as the
+platform lets it — the plugin cannot extend it. What the plugin can do, it
+does: it keeps the whole cookie the console gives, follows a cookie the console
+replaces on a response, and keeps the newest one for the next read. When the
+console ends the session, sign in again; the browser window's profile is kept,
+so if the console still considers that profile signed in, the window comes back
+signed in without typing.
+
+`scripts/probe-usage-api.mjs` asks whether the platform can report the plan to
+an `sk-` key alone. If it can, that key is the long-lived way to read the plan;
+so far `/v1/models` does, and the rest answer 401 to an unknown key.
 
 > **Status of these ways.** The signed-in reads follow the console's own
 > front-end code and are tested against mocks. Against the live console only

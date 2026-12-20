@@ -1,72 +1,95 @@
 <p align="center">
-  <a href="https://ymtuan.live/"><img src="assets/cover.png" width="100%" alt="羊毛团维护 · Codex 图片瘦身。实际请求从 116.9 MB 降到 16.9 MB。ymtuan.live"></a>
+  <a href="https://ymtuan.live/"><img src="assets/cover.png" width="100%" alt="羊毛团 · 图片瘦身：旧图留预览，原图能找回"></a>
 </p>
 
-<h1 align="center">羊毛团 · Codex 图片瘦身</h1>
+<h1 align="center">羊毛团 · 图片瘦身</h1>
 
-<p align="center">旧图留预览，原图还能找回。生图多的长对话可以继续聊。</p>
+<p align="center"><strong>让 Codex、DeepSeek Harness 和 Devin 的长对话，不再被旧图片拖慢。</strong></p>
 
 <p align="center">
-  <a href="https://ymtuan.live/"><img src="https://img.shields.io/badge/羊毛团官网-ymtuan.live-FFD43B?style=flat-square" alt="羊毛团官网"></a>
-  <a href="https://github.com/PigeonAI-Yang/yangmao-magpie-image-slim/stargazers"><img src="https://img.shields.io/github/stars/PigeonAI-Yang/yangmao-magpie-image-slim?style=flat-square" alt="GitHub stars"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1D1C1A?style=flat-square" alt="MIT license"></a>
-  <a href="README.en.md"><img src="https://img.shields.io/badge/README-English-1D1C1A?style=flat-square" alt="English README"></a>
+  <a href="https://ymtuan.live/"><img src="https://img.shields.io/badge/官网-ymtuan.live-FFD43B?style=flat-square" alt="羊毛团官网"></a>
+  <a href="https://space.bilibili.com/3747586991197374"><img src="https://img.shields.io/badge/B站-羊毛团Dibo-00A1D6?style=flat-square" alt="B站：羊毛团Dibo"></a>
+  <a href="https://x.com/ymtuanlive"><img src="https://img.shields.io/badge/X-@ymtuanlive-000000?style=flat-square" alt="X：@ymtuanlive"></a>
+  <a href="https://github.com/PigeonAI-Yang/yangmao-magpie-image-slim/releases/latest"><img src="https://img.shields.io/github/v/release/PigeonAI-Yang/yangmao-magpie-image-slim?style=flat-square" alt="最新版本"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1D1C1A?style=flat-square" alt="MIT 许可"></a>
+  <a href="README.en.md"><img src="https://img.shields.io/badge/English-README-1D1C1A?style=flat-square" alt="English README"></a>
 </p>
 
-<p align="center"><strong>由羊毛团开发改进并维护</strong> · <a href="https://ymtuan.live/">羊毛团官网</a> · <a href="https://ymtuan.live/topics/saving-tools">省钱工具</a> · <a href="https://github.com/PigeonAI-Yang/yangmao-magpie-image-slim/issues">问题反馈</a></p>
+<p align="center">由 <a href="https://ymtuan.live/">羊毛团</a> 开发维护 · <a href="https://github.com/PigeonAI-Yang/yangmao-magpie-image-slim/issues">问题反馈</a></p>
 
-做封面、验收截图、反复改图时，Codex 的下一轮即使只发一句「继续」，也可能把对话里的旧图一起发给模型。请求越来越大，最后可能反复等待或报 SSE 超时。这个插件在 Magpie 转发前精简图片，保留文字和工具记录。
+## 这是干什么的
 
-| 哪些图 | 默认怎么处理 |
-| --- | --- |
-| 当前轮的参考图和工具图 | 优先保留原图。只有请求仍超预算时才尝试缩小大图 |
-| 最近五轮的历史图 | 大图换成有标记的预览，小图照常带上 |
-| 更早的图 | 用文字提示占位。启用本地缓存后，可按路径回读原图 |
+和 AI 聊久了，之前的截图、参考图、生成图会一直留在对话里。每次你发一句「继续」，这些旧图往往也会跟着重新上传一遍。对话越长，请求越大，最后可能越来越慢、超时，甚至发不出去。
 
-Codex 的跨会话派单也算新一轮。派单内优先保留直接附上的原图、最近一次读入的参考图和最新一批生成图，更早的图按历史图处理。
+**羊毛团 · 图片瘦身**是一个 Magpie 插件。它会在请求发出去之前先整理一遍图片：
 
-DeepSeek Harness 通过 Magpie 发出的 Chat Completions 和 Responses 图片请求也会瘦身。当前附件和最新一批工具图片优先保留原图，最近五轮的旧图尽量保留预览。默认使用独立的 8 MB 请求预算，可用 `dsh_budget_bytes` 调整。启用本地缓存后，可以按提示打开缓存原图。
+- 这一轮要用的图，尽量保留原图；
+- 最近几轮的旧图，大图换成小预览；
+- 更早的图，换成一句文字提示；开了本地缓存后，还能按提示找回原图。
 
-羊毛团曾用同一条长对话实际续聊，Magpie 转发前的请求从 **116.9 MB** 降到 **16.9 MB**，续聊中也按标记成功打开了原图。数值表示处理前后的 JSON 大小，属于单个实测案例。
+不用删聊天记录，也不用重新开对话。
+
+## 按提供商设置预算
+
+预算跟着**提供商**走，不跟 agent 走。不管请求是 Codex、DeepSeek Harness 还是别的 agent 发出来的，只要最终走同一个提供商，就用同一份预算。
+
+| 提供商 | 默认预算 | 说明 |
+| --- | --- | --- |
+| `openai` / `codex` | 70 MB | OpenAI 与 ChatGPT 订阅路由 |
+| `devin` | 10 MiB | Devin 服务端只接受 10 MiB 以内的上传 |
+
+`provider_budgets` 的键可以是 `magpie providers` 显示的提供商 id（如 `openai`、`codex`、`devin`），也可以是请求实际去的 origin 主机名（如 `api.openai.com`、`chatgpt.com`）；`default` 是其他提供商的兜底，`0` 表示不限制。
+
+另外，Magpie 插件宿主读一行 hook 回复的上限是 32 MiB，所以异步 hook 处理后的请求按 30 MB 封顶；比这更低的提供商预算（例如 Devin 的 10 MiB）会在路由确定后由 `onProvider` 再收紧。
 
 ## 安装
 
-首版验证环境为 **Windows、Codex 和 Magpie 0.1.3960**。先让 Codex 经 Magpie 正常工作。预览功能使用 **Python 3.11 和 Pillow**。在 PowerShell 中运行：
+先让 Codex 正常走 Magpie，然后在 PowerShell 里运行：
 
 ```powershell
 python -m pip install Pillow
 magpie plugin add github:PigeonAI-Yang/yangmao-magpie-image-slim
 ```
 
-也可以在 Magpie 的「插件 → 发现 → 非官方」搜索 **Yangmao · Image Slim**。如果目录还没刷新，直接用上面的 GitHub 安装命令。Windows 独立版没把命令加到 PATH 时，用下载的 Magpie 可执行文件运行同样的子命令。
+- 预览图由本机 Python 生成，需要 **Python 3.11 和 Pillow**。
+- Windows 独立版 Magpie 没把 `magpie` 加进 PATH 时，把命令换成 Magpie 可执行文件的完整路径。
+- 也可以在 Magpie 的「插件 → 发现 → 非官方」里搜索 **Yangmao · Image Slim**。
 
-安装后打开插件选项，将 `"gatewayTimeoutMs": 15000` 保存到 JSON 配置中，给大批图片留出处理时间。默认适用范围是 Codex 发出的 `codex/*` 路由，以及模型名以 `gpt-` 或 `chatgpt-` 开头的路由。模型名前面可以带服务商前缀，也可以不带。旧配置如果手动保存过 `"models": ["codex/*"]`，请改成 `"models": ["codex/*", "gpt-*", "chatgpt-*"]`，让 `gpt-6.2-sol` 这类原生模型也走图片瘦身。
+装好后打开插件选项，把 `gatewayTimeoutMs` 设为 `15000`，给大批图片多留一点处理时间。默认预算按提供商配置：`openai` / `codex` 70 MB、`devin` 10 MiB；其他提供商默认不限制，可以在 `provider_budgets` 里补。
 
-## 使用
+## 怎么用
 
-装好后，在原来的 Codex 对话里继续工作即可。默认整轮预算为 **70 MB**，请求达到 **12 MiB** 时开始处理图片。原生 Codex 路由和跨会话派单会以 **30 MB** 为处理目标，给 Magpie 的插件通信留出余量。如果文字和当前轮图片经精简仍然过大，可以缩小当前上传批次或压缩上下文。
+装好之后照常聊就行。请求达到 **12 MiB** 时开始处理图片；默认预算是 `openai` / `codex` 70 MB、`devin` 10 MiB。异步 hook 处理后的请求按 30 MB 封顶，更低的提供商预算在路由确定后由 `onProvider` 再收紧。
 
-在 Magpie 的插件选项里可以修改：
+常用选项（都在 Magpie 的插件选项里改）：
 
 | 选项 | 默认值 | 作用 |
 | --- | --- | --- |
-| `request_budget_bytes` | `70000000` | 整轮 JSON 预算，单位为字节 |
-| `trigger_bytes` | `12582912` | 开始处理图片的请求大小 |
-| `preview_turns` | `5` | 尽量保留预览的历史轮数 |
-| `python_path` | `python` | 找不到 Python 时，填 Python 可执行文件的绝对路径 |
-| `gatewayTimeoutMs` | `15000` | 建议在插件选项中保留此值，给大批图片留出处理时间 |
+| `provider_budgets` | `{"openai": 70000000, "codex": 70000000, "devin": 10485760}` | 按提供商设置的请求体预算，单位字节 |
+| `trigger_bytes` | `12582912` | 请求超过多大时开始处理图片 |
+| `preview_turns` | `5` | 最近几轮的旧图保留预览 |
+| `python_path` | `python` | 找不到 Python 时，填 Python 可执行文件的完整路径 |
+| `gatewayTimeoutMs` | `15000` | 大批图片的处理时间上限 |
 
-如果图片处理失败，Magpie 的请求预算检查会尝试用文字代替历史图。停用命令为 `magpie plugin off yangmao-magpie-image-slim`。
+`provider_budgets` 示例：
 
-## 音频进了长对话怎么办
+```json
+{
+  "provider_budgets": {
+    "openai": 70000000,
+    "codex": 70000000,
+    "devin": 10485760,
+    "api.openai.com": 70000000,
+    "default": 0
+  }
+}
+```
 
-插件也会把历史内嵌音频换成文字引用，保留已有转录、对话文字和工具结果。GPT‑6.2 Sol 可能拒绝任何原始音频，所以这个路由连当前轮的音频也会换成引用。其他匹配的路由继续接收当前轮音频。若你的模型可以直接听音频，并且需要继续上传完整音频，可在插件选项中设 `"keep_audio": true`。
+键用提供商 id 或 origin 主机名都行；`0` 表示该提供商不设预算。
 
-启用下方的本地缓存后，支持的内嵌录音可以和图片一样按需找回。需要分析录音内容时，Codex 可以用现有转录，或通过已获授权的工具读取音频并返回文字。
+### 开启原图恢复（可选）
 
-## 开启原图恢复
-
-在插件选项里设置下面两个目录。二者默认留空，由你主动开启：
+在插件选项里加上这两个目录：
 
 ```json
 {
@@ -76,19 +99,102 @@ magpie plugin add github:PigeonAI-Yang/yangmao-magpie-image-slim
 }
 ```
 
-只填 `archive_path` 就能缓存和回读原图。同时填写 Codex 数据目录后，缓存缺图时，Codex 可以按标记里的操作从同一条对话的本机记录找回原图。恢复以 SHA-256 核对文件，适用于记录仍嵌有原图数据的情况。超过 1 GiB 时，缓存从最早存入的副本开始清理，目标是降到 512 MiB。原图缓存和记录读取在本机进行，带预览的请求仍由你在 Magpie 选用的服务商处理。
+只填 `archive_path` 就能把原图缓存到本机并按路径回读；再填 `codex_history_path`，缓存里缺图时还能从同一条 Codex 对话的本机记录里按 SHA-256 找回。缓存超过 1 GiB 时，会从最早存入的副本开始清理，目标是降到 512 MiB。
+
+### 音频也会处理
+
+长对话里的历史内嵌音频会被换成文字引用，原有的转写和文字记录都保留。GPT-6.2 Sol 连当前轮的原始音频也可能拒绝，所以这个路由连当前音频也会换成引用；其他匹配的路由照常接收当前音频。如果你的模型能直接听音频、需要保留完整音频，在插件选项里设 `"keep_audio": true`。
+
+## Devin 图片缓存
+
+原 `yangmao-magpie-devin-image-history` 已经并入本插件。现在一个插件就能同时管 Codex / DeepSeek Harness 的图片瘦身和 Devin 接入：
+
+- 当前批次和最新 2 张图照常随请求发送；
+- 更早的图存到本机缓存，请求里只留一句带路径的提示；
+- 缓存满时，先清理 7 天以前、当前请求没在用的旧缓存；空间还不够时，能放进请求的旧图继续发送；
+- 超过 Devin 10 MiB 转发上限、又放不进缓存的旧图，用文字提示代替；当前图仍按原图发送。
+
+Devin 的 10 MiB 也写进了 `provider_budgets.devin`；Devin provider 插件内部还有同样的 `WIRE_LIMIT` 硬闸。
+
+如果之前装过单独的 Devin 插件，按下面三步切换：
+
+1. 移除旧插件，并让本插件提供 Devin：
+
+```powershell
+magpie plugin rm yangmao-magpie-devin-image-history
+magpie plugin use github:PigeonAI-Yang/yangmao-magpie-image-slim devin
+```
+
+用本地路径安装时，`use` 后面填安装后显示的插件名；也可以在 Magpie 的插件设置里选择本插件提供 Devin。
+
+2. 打开已安装插件目录里的 `devin/image-history.json`（Windows 一般在 `C:/Users/<用户名>/.config/magpie/plugins/node_modules/yangmao-magpie-image-slim/devin/image-history.json`），把 `enabled` 改成 `true`，把 `cache_dir` 填成 Magpie 和聊天客户端都能访问的绝对路径，例如：
+
+```json
+{
+  "enabled": true,
+  "local_file_access": true,
+  "models": ["swe-2"],
+  "keep_last": 2,
+  "cache_dir": "D:/MagpieCache/devin-image-history",
+  "cache_max_bytes": 1073741824,
+  "cache_gc_min_age_days": 7,
+  "cache_gc_target_ratio": 0.8
+}
+```
+
+默认缓存上限 1 GiB。缓存路径会出现在发给模型的图片引用里，只在聊天客户端和 Magpie 共用这台电脑时启用。
+
+3. 确认原来的 Devin 账号还能用。
+
+旧插件里已经填好的 `image-history.json` 可以直接复制过来。
+
+## 常见问题
+
+**处理完图片，图片还会发给模型吗？** 会。插件只在本机把请求里的旧图换成预览或文字引用，处理后的请求仍然交给你在 Magpie 里选的服务商。
+
+**图片处理失败会怎样？** Magpie 的请求预算检查会尝试用文字代替历史图，让这次请求继续走。
+
+**想临时关掉插件？** 运行 `magpie plugin off yangmao-magpie-image-slim`。
+
+## 版本更新
+
+**[v0.3.0](https://github.com/PigeonAI-Yang/yangmao-magpie-image-slim/releases/tag/v0.3.0) · 按提供商设置预算**
+
+- 预算不再按 Codex / DeepSeek Harness 等 agent 分，改成按提供商配置的 `provider_budgets`：默认 `openai` / `codex` 70 MB、`devin` 10 MiB，也支持按 origin 主机名匹配。
+- 新增网关中间件 `onProvider`：路由确定后按实际尝试的提供商预算收紧请求；移除 `request_budget_bytes`、`dsh_budget_bytes`、`models` 和 agent 特判。
+- 图片预览与归档仍由异步 hook 完成；Magpie 插件宿主单行 32 MiB 上限保留 30 MB 封顶。
+- 升级提示：旧的 `request_budget_bytes` / `dsh_budget_bytes` 不再使用，请改用 `provider_budgets`。
+
+**[v0.2.0](https://github.com/PigeonAI-Yang/yangmao-magpie-image-slim/releases/tag/v0.2.0) · 整合 Devin 图片缓存**
+
+- 原 `yangmao-magpie-devin-image-history` 并入本插件：一个插件同时提供 Codex / DeepSeek Harness 图片瘦身和 Devin 接入（含历史图片缓存）。
+- 安装后按「Devin 图片缓存」把本插件设为 Devin 的提供方，并把旧插件的 `image-history.json` 配置复制到 `devin/image-history.json`。
+
+**[v0.1.4](https://github.com/PigeonAI-Yang/yangmao-magpie-image-slim/releases/tag/v0.1.4) · GPT 系列图片瘦身**
+
+- Codex 请求使用 `gpt-` 或 `chatgpt-` 系列模型时，带不带服务商前缀都能匹配；原有 `codex/*` 路由继续支持。
+- 原生 Codex 路由以 **30 MB** 为图片处理目标，为 Magpie 插件通信留出空间。仍优先保留当前原图，历史图可用预览或原图引用。
+- 实测：同一条生图对话的一笔请求从 **199.97 MB** 降到 **8.88 MB**，保留了 **4 张当前原图**，并成功继续处理。
+
+## 关注羊毛团
+
+如果这个插件帮到了你，欢迎来羊毛团坐坐：
+
+- **官网**：[ymtuan.live](https://ymtuan.live/) —— AI 省钱情报、中转站对比、订阅优惠和实用工具
+- **B 站**：[羊毛团Dibo](https://space.bilibili.com/3747586991197374) —— 羊毛团日报和教程视频
+- **X**：[@ymtuanlive](https://x.com/ymtuanlive) —— 每日 AI 资讯、省钱攻略和羊毛快讯
+
+更多羊毛团开源项目见 [OPEN-SOURCE.md](https://github.com/PigeonAI-Yang/yangmao-skill/blob/main/OPEN-SOURCE.md)：
+
+- 免费 AI 额度 Skill：https://github.com/PigeonAI-Yang/yangmao-skill
+- X 长文写作 Skill：https://github.com/PigeonAI-Yang/x-article-creator
+- 发布助手：https://github.com/PigeonAI-Yang/yangmao-publisher
 
 ## 维护与致谢
 
-本项目由 **羊毛团**维护。欢迎反馈适用环境、请求体积和复现步骤。提交问题时，请用截图或去除隐私的示例，避免附上完整对话记录。
+本项目由 **羊毛团** 维护。问题反馈请走 [Issues](https://github.com/PigeonAI-Yang/yangmao-magpie-image-slim/issues)；提交问题时请用截图或去掉隐私的示例，别贴完整对话记录。
 
-基于 Euan Guo 的 [magpie-middleware-image-slim](https://github.com/euanguo/magpie-middleware-image-slim)。原作者的版权声明和 [MIT 许可证](LICENSE)随项目保留。
+- 基于 Euan Guo 的 [magpie-middleware-image-slim](https://github.com/euanguo/magpie-middleware-image-slim)，保留原作者版权和 [MIT 许可证](LICENSE)。
+- Devin 接入和图片缓存基于 [magpie-community 的 Devin 插件](https://github.com/magpie-community/plugins/tree/main/packages/devin)，保留原作者署名和 [MIT 许可证](devin/LICENSE)。
 
-[羊毛团官网 · ymtuan.live](https://ymtuan.live/) · [English README](README.en.md)
-
-## 羊毛团开源项目
-
-[项目总览与源码入口](https://github.com/PigeonAI-Yang/yangmao-skill/blob/main/OPEN-SOURCE.md) · [羊毛团官网](https://ymtuan.live/)
-
-- 内容工具与 Skills：[免费 AI 额度 Skill](https://github.com/PigeonAI-Yang/yangmao-skill) · [X 长文写作 Skill](https://github.com/PigeonAI-Yang/x-article-creator) · [发布助手](https://github.com/PigeonAI-Yang/yangmao-publisher)
-- Magpie 插件：**Codex 图片瘦身** · [Devin 图片缓存](https://github.com/PigeonAI-Yang/yangmao-magpie-devin-image-history)
+[English README](README.en.md)

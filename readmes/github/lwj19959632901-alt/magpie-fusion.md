@@ -6,12 +6,18 @@
 看板、独立验收、顾问审阅——借用客户端原生工具执行读写与 shell，最后自己产出
 Anthropic Messages 响应（Anthropic 默认恒等方言，OpenAI 兼容走 `client-codec`）。
 
-- 版本：`0.21.0`（对外名称 **Weave**；仓库/包名 `magpie-fusion`、provider id
+- 版本：`0.21.1`（对外名称 **Weave**；仓库/包名 `magpie-fusion`、provider id
   `weave`、模型前缀 `weave/*`；数据目录 `~/.magpie-fusion` 与 SQLite 结构保持
   兼容。旧配置里的 `fusion/...` 模型选择需要重新选为 `weave/...`，并在 Magpie
   UI 用「本机 Weave（无需密钥）」重新登录一次。）
 - 运行时：Node.js ≥ 22.5（使用内置 `node:sqlite`，零第三方依赖）
 - 许可证：Apache-2.0
+
+## 0.21.1 图片 URL 转发（2026-12-21）
+
+- **图片 URL 交给 Lead**：Responses `input_image` 与 Chat `image_url` 里的公开 http(s) 图片 URL（字符串或对象 `{url}`，`detail` 丢弃）现在转成 Anthropic URL 图片块 `{type:"image",source:{type:"url",url}}` 交给 Lead，与 Magpie 0.1.6940（#10872）对齐；此前所有非 `data:` URL 都变成文字占位，模型看不到图。base64 `data:` URL 的处理不变；图片转发开启时，URL 图片与 base64 图片一样转给 Worker。
+- **Weave 仍不下载**：插件本身从不取图，只把 URL 交给 Magpie 网关 `/v1/messages`，由网关自己的下载防护在取图时判定解析后的地址。
+- **显式占位**：本机、私网与保留地址（`localhost` 及 IPv4/IPv6 字面量，地址表与 Magpie `netguard.Public` 一致）、URL 里带用户名或密码、非 http(s) 协议、非 base64 的 `data:` URL 继续替换为明确的文字占位，不转发；`file_id` 占位不变。
 
 ## 0.21.0 调用 id 前缀改名（2026-12-20）
 
@@ -286,6 +292,14 @@ magpie-fusion/
 node --test test/*.test.mjs                         # 引擎/工作流层
 cd gateway/plugin && node --test test/*.test.mjs    # 插件层
 ```
+
+0.21.1 实测（2026-12-21）：引擎/工作流层 `421/421` 通过，插件层 `336/336` 通过，
+`git diff --check` 干净；隔离 Magpie 0.1.6944 真机冒烟 `16/16` 通过（0.21.0 的 11 项之外，
+新增 5 项图片检查：Responses `input_image` 的字符串与 `{url, detail}` 对象、经 Magpie 翻译的
+Chat `image_url`、Anthropic URL 图片都以 URL 图片到达 Lead；环回地址只留占位文字、不转发）。
+图片能力由 Magpie 在网关层判断：`weave/<组合>` 只有在 Lead（开启图片转发时也看 Worker）被标为
+接受图片时才声明 `image`，否则 Magpie 直接返回 400。实测成员的这个标记改动，要等 Weave 刷新
+成员目录并重启 Magpie 后才反映到 `weave/<组合>` 上。
 
 0.21.0 实测（2026-12-20）：引擎/工作流层 `415/415` 通过，插件层 `336/336` 通过，
 `git diff --check` 干净；隔离 Magpie 0.1.6925 真机冒烟 `11/11` 通过（Anthropic 与原生
