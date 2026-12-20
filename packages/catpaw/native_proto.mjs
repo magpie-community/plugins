@@ -765,6 +765,57 @@ function nativeUsageFromEvent(parsed, payload, message) {
   return normalized[0]
 }
 
+function nativeContextInfoCandidate(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const out = {}
+  let found = false
+  for (const key of ["contextWindowTokens", "maxOutputTokens", "maxTokens", "compactThresholdTokens", "totalUsageTokens"]) {
+    if (value[key] === undefined || value[key] === null) continue
+    if (!Number.isInteger(value[key]) || value[key] < 0 || value[key] > Number.MAX_SAFE_INTEGER) throw invalid(`native contextInfo ${key} is not a valid non-negative integer`)
+    out[key] = value[key]
+    found = true
+  }
+  if (value.compactRatio !== undefined && value.compactRatio !== null) {
+    if (typeof value.compactRatio !== "number" || !Number.isFinite(value.compactRatio) || value.compactRatio < 0) throw invalid("native contextInfo compactRatio is not a valid non-negative number")
+    out.compactRatio = value.compactRatio
+    found = true
+  }
+  return found ? out : null
+}
+
+function nativeContextInfoFromEvent(parsed, payload, message) {
+  const found = []
+  for (const holder of [parsed, payload, message]) {
+    if (!holder || typeof holder !== "object") continue
+    const candidate = nativeContextInfoCandidate(holder.contextInfo)
+    if (candidate) found.push(candidate)
+  }
+  if (!found.length) return null
+  for (const info of found) if (JSON.stringify(info) !== JSON.stringify(found[0])) throw invalid("native upstream contextInfo sources conflict")
+  return found[0]
+}
+
+/**
+ * Official CLI threshold formula (falling back to the server's explicit
+ * compactThresholdTokens when that is the only value present). A tight result
+ * means the plugin must not extend the same server conversation; it renews a
+ * fresh native round so the byte-budgeted history is trimmed server-side.
+ */
+export function nativeContextBudget(contextInfo) {
+  if (!contextInfo || typeof contextInfo !== "object") return { tight: false, used: null, threshold: null }
+  const used = Number.isInteger(contextInfo.totalUsageTokens) ? contextInfo.totalUsageTokens : null
+  let threshold = null
+  if (Number.isInteger(contextInfo.contextWindowTokens) && contextInfo.contextWindowTokens > 0 && Number.isInteger(contextInfo.maxOutputTokens) && contextInfo.maxOutputTokens > 0) {
+    threshold = contextInfo.contextWindowTokens - Math.min(contextInfo.maxOutputTokens, 20000) - 13000
+  } else if (Number.isInteger(contextInfo.maxTokens) && contextInfo.maxTokens > 0) {
+    threshold = contextInfo.maxTokens - 13000
+  } else if (Number.isInteger(contextInfo.compactThresholdTokens) && contextInfo.compactThresholdTokens > 0) {
+    threshold = contextInfo.compactThresholdTokens
+  }
+  if (threshold !== null && threshold <= 0) threshold = null
+  return { tight: used !== null && threshold !== null && used >= threshold, used, threshold }
+}
+
 /**
  * Reduces an entire native turn stream into user-visible cumulative snapshots
  * and settles the transaction only after a clean EOF carrying native DONE.
@@ -777,6 +828,7 @@ export class NativeTurnStream {
     this.reader = new NativeSSEReader()
     this.done = false
     this.usage = null
+    this.contextInfo = null
     this.snapshotCount = 0
     this.onSnapshot = onSnapshot || null
   }
@@ -810,6 +862,8 @@ export class NativeTurnStream {
     if (candidates.length > 1 && candidates.some((x) => JSON.stringify(x) !== JSON.stringify(candidates[0]))) throw invalid("native upstream message envelopes conflict")
     const usage = nativeUsageFromEvent(parsed, payload, payload.message)
     if (usage) this.usage = usage
+    const contextInfo = nativeContextInfoFromEvent(parsed, payload, payload.message)
+    if (contextInfo) this.contextInfo = contextInfo
     const message = candidates[0]
     if (message === undefined) return // usage/heartbeat only: advances no execution state
     const snapshot = this.conversation.observeSnapshot(message)
@@ -977,7 +1031,7 @@ export class NativeHTTPTransport {
       const tail = decoder.decode()
       if (tail) stream.push(tail)
       const settled = stream.finish()
-      return { ...settled, usage: stream.usage, bytes }
+      return { ...settled, usage: stream.usage, contextInfo: stream.contextInfo, bytes }
     } finally {
       try { reader.releaseLock?.() } catch {}
     }

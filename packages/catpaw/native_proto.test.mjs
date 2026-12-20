@@ -199,7 +199,7 @@ describe("native SSE and incremental streaming", () => {
     const stream = new NativeTurnStream(conv, (snap) => seen.push(snap))
     const partial = { id: "native-sse-1", finished: false, content: [textBlock("Checking", "thinking"), toolUse("call_s1", "pwsh", '{"command":"ls')] }
     const final = { id: "native-sse-1", finished: true, content: [textBlock("Checking now", "thinking done"), toolUse("call_s1", "pwsh", '{"command":"ls -l"}'), toolUse("call_s2", "read", '{"file_path":"f.txt"}')] }
-    const wire = ": keepalive\r\n\r\n" + sse({ data: { message: partial } }) + sse({ data: { usage: { prompt_tokens: 100, completion_tokens: 23, total_tokens: 123 } } }) + sse({ data: { message: final, contextInfo: { usage: { promptTokens: 100, completionTokens: 23, totalTokens: 123 } } } }) + "data: [DONE]\r\n\r\n"
+    const wire = ": keepalive\r\n\r\n" + sse({ data: { message: partial } }) + sse({ data: { usage: { prompt_tokens: 100, completion_tokens: 23, total_tokens: 123 } } }) + sse({ data: { message: final, contextInfo: { usage: { promptTokens: 100, completionTokens: 23, totalTokens: 123 }, contextWindowTokens: 204800, maxOutputTokens: 32768, maxTokens: 184800, compactThresholdTokens: 171800, totalUsageTokens: 19650, compactRatio: 0.9296536796536796 } } }) + "data: [DONE]\r\n\r\n"
     for (let i = 0; i < wire.length; i += 7) stream.push(wire.slice(i, i + 7))
     expect(stream.finish()).toMatchObject({ status: "tool_calls", revision: 1 })
     expect(seen).toHaveLength(2)
@@ -207,6 +207,7 @@ describe("native SSE and incremental streaming", () => {
     expect(stream.snapshotCount).toBe(2)
     expect("snapshots" in stream).toBe(false)
     expect(stream.usage).toEqual({ prompt_tokens: 100, completion_tokens: 23, total_tokens: 123 })
+    expect(stream.contextInfo).toEqual({ contextWindowTokens: 204800, maxOutputTokens: 32768, maxTokens: 184800, compactThresholdTokens: 171800, totalUsageTokens: 19650, compactRatio: 0.9296536796536796 })
     expect(conv.phase).toBe("awaiting_tools")
     expect(conv.cancel("request done")).toBe(true)
   })

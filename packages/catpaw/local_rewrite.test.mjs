@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { deflateSync } from "node:zlib"
 import { CatPawAuthPlugin, _internal as I } from "./index.mjs"
-import { buildNativeRound, prepareNativeImages, NativeConversation } from "./native_proto.mjs"
+import { buildNativeRound, prepareNativeImages, NativeConversation, nativeContextBudget } from "./native_proto.mjs"
 import { compressNativeImageDataUrl, clearNativeImageCompressionCache, OFFICIAL_IMAGE_TARGET_BYTES, OFFICIAL_IMAGE_HARD_BYTES } from "./native_image_codec.mjs"
 import { fakeCatPaw } from "./fake.mjs"
 
@@ -614,6 +614,62 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.roundBodies).toHaveLength(2)
     expect(fake.state.roundBodies[1].conversationId).not.toBe(fake.state.roundBodies[0].conversationId)
     expect(fake.state.roundBodies[1].messages.map((m) => m.type)).toEqual(["user", "assistant", "user"])
+  })
+
+  test("official context threshold stops tool-continuation and renews a fresh byte-budgeted round", async () => {
+    const loader = await loaderFor()
+    const nearLimit = { contextWindowTokens: 204800, maxOutputTokens: 32768, maxTokens: 184800, compactThresholdTokens: 171800, totalUsageTokens: 171800 }
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "ctx-tool-1", finished: true, content: [use("ctx-tool-call", "pwsh", '{"command":"pwd"}')] }, { contextInfo: nearLimit })],
+      [nativeFrame({ id: "ctx-tool-2", finished: true, content: [text("RENEWED-AFTER-TOOL")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "old work" }] })
+    expect((await first.json()).choices[0].message.tool_calls[0].id).toBe("ctx-tool-call")
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "old work" },
+      { role: "assistant", content: null, tool_calls: [{ id: "ctx-tool-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "ctx-tool-call", name: "pwsh", content: "/work" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("RENEWED-AFTER-TOOL")
+    expect(fake.state.rounds).toBe(2)
+    expect(fake.state.events).toBe(2)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.roundBodies[1].conversationId).not.toBe(fake.state.roundBodies[0].conversationId)
+    expect(fake.state.roundBodies[1].messages.map((m) => m.type)).toEqual(["user", "assistant", "tool", "user"])
+    expect(fake.state.turnBodies[1].conversationId).toBe(fake.state.roundBodies[1].conversationId)
+  })
+
+  test("official context threshold stops next-user reuse; edited/old conversation is not extended", async () => {
+    const loader = await loaderFor()
+    const nearLimit = { totalUsageTokens: 180000, contextWindowTokens: 204800, maxOutputTokens: 32768 }
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "ctx-final-1", finished: true, content: [text("FIRST-NEAR-LIMIT")] }, { contextInfo: nearLimit })],
+      [nativeFrame({ id: "ctx-final-2", finished: true, content: [text("RENEWED-NEXT-USER")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "near-limit question" }] })
+    expect((await first.json()).choices[0].message.content).toBe("FIRST-NEAR-LIMIT")
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "near-limit question" },
+      { role: "assistant", content: "FIRST-NEAR-LIMIT" },
+      { role: "user", content: "next task needs fresh context" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("RENEWED-NEXT-USER")
+    expect(fake.state.rounds).toBe(2)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.roundBodies).toHaveLength(2)
+    expect(fake.state.roundBodies[1].conversationId).not.toBe(fake.state.roundBodies[0].conversationId)
+    expect(fake.state.roundBodies[1].messages.map((m) => m.type)).toEqual(["user", "assistant", "user"])
+  })
+
+  test("context budget mirrors official modern/legacy formulas and fails safe on missing usage", () => {
+    expect(nativeContextBudget({ contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 19650 })).toEqual({ tight: false, used: 19650, threshold: 171800 })
+    expect(nativeContextBudget({ contextWindowTokens: 100000, maxOutputTokens: 5000, totalUsageTokens: 82001 })).toEqual({ tight: true, used: 82001, threshold: 82000 })
+    expect(nativeContextBudget({ maxTokens: 50000, totalUsageTokens: 37000 })).toEqual({ tight: true, used: 37000, threshold: 37000 })
+    expect(nativeContextBudget({ compactThresholdTokens: 1000, totalUsageTokens: 999 })).toEqual({ tight: false, used: 999, threshold: 1000 })
+    expect(nativeContextBudget({ contextWindowTokens: 204800, maxOutputTokens: 32768 })).toEqual({ tight: false, used: null, threshold: 171800 })
+    expect(nativeContextBudget(null)).toEqual({ tight: false, used: null, threshold: null })
   })
 
   test("session store scopes by token/model/tools, consumes atomically and expires", () => {

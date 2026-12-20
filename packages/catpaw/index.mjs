@@ -2028,6 +2028,19 @@ async function nativeMessagesFingerprint(messages) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")
 }
 
+// Mirrors native_proto.nativeContextBudget for synchronous session-store
+// decisions. totalUsageTokens / server contextInfo describe the conversation
+// server-side, including model output and tool context.
+function nativeContextTight(info) {
+  if (!info || typeof info !== "object") return false
+  const used = Number.isInteger(info.totalUsageTokens) ? info.totalUsageTokens : null
+  let threshold = null
+  if (Number.isInteger(info.contextWindowTokens) && info.contextWindowTokens > 0 && Number.isInteger(info.maxOutputTokens) && info.maxOutputTokens > 0) threshold = info.contextWindowTokens - Math.min(info.maxOutputTokens, 20000) - 13000
+  else if (Number.isInteger(info.maxTokens) && info.maxTokens > 0) threshold = info.maxTokens - 13000
+  else if (Number.isInteger(info.compactThresholdTokens) && info.compactThresholdTokens > 0) threshold = info.compactThresholdTokens
+  return threshold !== null && threshold > 0 && used !== null && used >= threshold
+}
+
 /**
  * In-process mapping from the tool call ids returned by a native turn to that
  * live NativeConversation. The next HTTP request from the same authenticated
@@ -2087,6 +2100,9 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       if (Array.isArray(toolNames) && (toolNames.length !== state.availableTools.length || toolNames.some((n, i) => n !== state.availableTools[i]))) return null
       const byId = new Map(trailing.map((m) => [m.tool_call_id, m]))
       if (byId.size !== ids.length) return null
+      // Never extend a conversation that reached the official context
+      // threshold. A fresh byte-budgeted round trims old task groups instead.
+      if (nativeContextTight(session.contextInfo)) { remove(session); return null }
       const results = ids.map((id) => ({ toolCallId: id, content: byId.get(id).content }))
       for (const id of ids) pending.delete(id)
       session.pendingIds = []
@@ -2106,6 +2122,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         if (assistant?.role !== "assistant" || nextUser?.role !== "user") continue
         const text = typeof assistant.content === "string" ? assistant.content : Array.isArray(assistant.content) ? assistant.content.map((b) => typeof b === "string" ? b : b?.type === "text" ? b.text || "" : "").join("") : ""
         if (text.trim() !== String(session.finalText ?? "").trim()) continue
+        if (nativeContextTight(session.contextInfo)) { remove(session); continue }
         if (await nativeMessagesFingerprint(messages.slice(0, session.clientLength)) !== session.clientHash) continue
         session.completed = false
         session.expiresAt = now() + ttlMs
@@ -2117,6 +2134,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       const session = opened.session
       if (!session) return
       remove(session)
+      session.contextInfo = result.contextInfo || null
       session.expiresAt = now() + ttlMs
       if (result.calls.length) {
         const ids = opened.state.pendingCalls.map((c) => c.id)
@@ -2213,10 +2231,10 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
 
 function nativeToolResult(result) {
   if (result.status === "tool_calls") {
-    return { text: result.text || "", reasoning: result.reasoning || "", calls: result.calls || [], usage: result.usage || null }
+    return { text: result.text || "", reasoning: result.reasoning || "", calls: result.calls || [], usage: result.usage || null, contextInfo: result.contextInfo || null }
   }
   if (!String(result.text ?? "").trim()) throw new Error("native turn finished with no visible assistant text and no tool call; refusing to report an empty successful stop")
-  return { text: result.text || "", reasoning: result.reasoning || "", calls: [], usage: result.usage || null }
+  return { text: result.text || "", reasoning: result.reasoning || "", calls: [], usage: result.usage || null, contextInfo: result.contextInfo || null }
 }
 
 async function finishNativeToolChat(opened, onSnapshot = null) {
