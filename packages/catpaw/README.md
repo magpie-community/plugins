@@ -64,6 +64,13 @@ magpie plugin options catpaw '{"nativeTools":true}'
   全部结果、调用表、尾随角色及（最终回答后续接时）完整历史 hash 与最终文本。worker 重启、
   账户/模型/工具变更、部分结果、历史变化、TTL 过期或任何错误后均安全退回“全新 native round +
   完整历史”的无状态路径，不会串号或重复执行。续接失败（如 429）丢弃该会话，客户端重试安全开新轮。
+- **可选的进程重启续接（本地 fork）**：插件有 `directory` 数据目录时，把已结算的空闲状态
+  （`awaiting_tools` 或 `complete`）原子写入 `<directory>/.catpaw-native-sessions.json`
+  （同目录临时文件+rename，POSIX 0600）。记录含原生 conversationId、modelType、提示/工具元数据、
+  待续接调用id、已完成匹配所需历史SHA-256与最终文本、token SHA-256 指纹；**不写原始 token，
+  不保存正在流式传输的状态**。新 worker/插件实例启动后自动校验并恢复；损坏、版本不符、字段
+  不完整或过期的项忽略，读写失败只退回内存表/无状态新 round，不影响请求。没有 `directory`
+  或权限不足时不启用持久化。
 - **原生优先的长历史预算**：纯文本长会话不再因超过旧 700 KB 就退回扁平 prompt。构建实际
   native round/turn 时按完整任务组从最旧开始省略（tool_use 与对应 tool_result 永不拆开），
   默认压到 ≤650 KB 稳态目标（`CATPAW_NATIVE_HISTORY_BUDGET` 可调，最高 1 MB 硬上限）；

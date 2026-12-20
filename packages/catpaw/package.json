@@ -9,6 +9,7 @@
     "index.mjs",
     "native_proto.mjs",
     "native_image_codec.mjs",
+    "native_session_persistence.mjs",
     "opencode.mjs",
     "opencode2.mjs",
     "README.md"

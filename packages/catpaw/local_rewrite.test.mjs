@@ -7,6 +7,7 @@ import { CatPawAuthPlugin, _internal as I } from "./index.mjs"
 import { buildNativeRound, prepareNativeImages, NativeConversation, nativeContextBudget, NativeSummaryStream } from "./native_proto.mjs"
 import { compressNativeImageDataUrl, clearNativeImageCompressionCache, OFFICIAL_IMAGE_TARGET_BYTES, OFFICIAL_IMAGE_HARD_BYTES } from "./native_image_codec.mjs"
 import { fakeCatPaw } from "./fake.mjs"
+import { createNativeSessionPersistence } from "./native_session_persistence.mjs"
 
 // Isolated-fork acceptance tests for capabilities layered onto the reviewed
 // community plugin. No production process/files are involved and no real token
@@ -693,6 +694,82 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.roundBodies[1].conversationId).not.toBe(fake.state.roundBodies[0].conversationId)
     expect(fake.state.roundBodies[1].messages.map((m) => m.type)).toEqual(["user", "assistant", "user"])
     expect(fake.state.roundBodies[1].messages.at(-1).content[0].text).toBe("must survive")
+  })
+
+  test("pending tools and then a completed answer survive plugin/worker recreation through the atomic state file", async () => {
+    const dir = path.join(tmp, "persisted-native-plugin")
+    const file = path.join(dir, ".catpaw-native-sessions.json")
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "persist-1", finished: true, content: [use("persist-call", "pwsh", '{"command":"pwd"}')] })],
+      [nativeFrame({ id: "persist-2", finished: true, content: [text("RESTART-CONTINUED")] })],
+      [nativeFrame({ id: "persist-3", finished: true, content: [text("RESTART-NEW-USER")] })],
+    ]
+    const plugin1 = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true })
+    const first = await chat(await plugin1.auth.loader(getAuth), { tools: nativeTools, messages: [{ role: "user", content: "persistent task" }] })
+    expect((await first.json()).choices[0].message.tool_calls[0].id).toBe("persist-call")
+    expect(fs.existsSync(file)).toBe(true)
+    const savedPending = JSON.parse(fs.readFileSync(file, "utf8"))
+    expect(savedPending.version).toBe(1)
+    expect(savedPending.sessions).toHaveLength(1)
+    expect(savedPending.sessions[0].stateData.phase).toBe("awaiting_tools")
+    expect(savedPending.sessions[0].tokenHash).toMatch(/^[0-9a-f]{64}$/)
+    expect(savedPending.sessions[0].tokenHash).not.toBe(fake.state.token)
+    expect(JSON.stringify(savedPending)).not.toContain(fake.state.token)
+
+    // A brand-new plugin object simulates a worker/process restart. It must
+    // rehydrate the pending NativeConversation and continue without a round.
+    const plugin2 = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true })
+    const history = [
+      { role: "user", content: "persistent task" },
+      { role: "assistant", content: null, tool_calls: [{ id: "persist-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "persist-call", name: "pwsh", content: "/persisted" },
+    ]
+    const second = await chat(await plugin2.auth.loader(getAuth), { tools: nativeTools, messages: history })
+    expect((await second.json()).choices[0].message.content).toBe("RESTART-CONTINUED")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.events).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.turnBodies[1].message.content[0].toolCallId).toBe("persist-call")
+    expect(fake.state.turnBodies[1].conversationId).toBe(fake.state.roundBodies[0].conversationId)
+    const savedComplete = JSON.parse(fs.readFileSync(file, "utf8"))
+    expect(savedComplete.sessions).toHaveLength(1)
+    expect(savedComplete.sessions[0].completed).toBe(true)
+    expect(savedComplete.sessions[0].finalText).toBe("RESTART-CONTINUED")
+
+    const plugin3 = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true })
+    const third = await chat(await plugin3.auth.loader(getAuth), { tools: nativeTools, messages: [
+      ...history,
+      { role: "assistant", content: "RESTART-CONTINUED" },
+      { role: "user", content: "new request after restart" },
+    ] })
+    expect((await third.json()).choices[0].message.content).toBe("RESTART-NEW-USER")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(3)
+    expect(fake.state.turnBodies[2].message).toMatchObject({ type: "user", content: [{ type: "text", text: "new request after restart" }] })
+    expect(fake.state.turnBodies[2].conversationId).toBe(fake.state.roundBodies[0].conversationId)
+  })
+
+  test("damaged persisted state is ignored safely and expired rehydrated state is not reused", () => {
+    const dir = path.join(tmp, "persisted-damaged")
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, ".catpaw-native-sessions.json"), "{not valid json")
+    const persistence = createNativeSessionPersistence(dir)
+    expect(persistence.load()).toEqual([])
+    let clock = 5000
+    const store = I.createNativeSessionStore({ ttlMs: 100, now: () => clock, persistence })
+    const conv = new NativeConversation({ idFactory: () => crypto.randomUUID() })
+    conv.beginRound({ messages: [{ role: "user", content: "go" }], tools: nativeTools, modelType: 77 })
+    conv.observeSnapshot({ id: "persist-ttl", finished: true, content: [{ type: "text", text: "" }, use("persist-ttl-call", "pwsh", '{"command":"pwd"}')] })
+    conv.settleTurn({ doneObserved: true, eofObserved: true })
+    const session = store.create(conv, "token-A")
+    store.hydrate(NativeConversation)
+    store.settle({ session, state: conv }, { calls: conv.pendingCalls.map((c) => ({ id: c.id })) })
+    expect(persistence.load()).toHaveLength(1)
+    clock = 5300
+    const restarted = I.createNativeSessionStore({ ttlMs: 100, now: () => clock, persistence })
+    expect(typeof restarted.hydrate).toBe("function")
+    restarted.hydrate(NativeConversation)
+    expect(restarted.state()).toEqual({ sessions: 0, pendingIds: 0 })
   })
 
   test("context budget mirrors official modern/legacy formulas and fails safe on missing usage", () => {

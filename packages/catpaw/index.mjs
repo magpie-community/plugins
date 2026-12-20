@@ -2050,9 +2050,11 @@ function nativeContextTight(info) {
  * completion/error; after a worker restart the next request safely starts a
  * fresh native round from the full history.
  */
-function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions = NATIVE_SESSION_MAX, maxPendingIds = NATIVE_PENDING_MAX_IDS, now = Date.now } = {}) {
+function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions = NATIVE_SESSION_MAX, maxPendingIds = NATIVE_PENDING_MAX_IDS, now = Date.now, persistence = null } = {}) {
   const sessions = new Set()
   const pending = new Map()
+  const loaded = persistence?.load?.() || []
+  let hydrated = false
   const remove = (session) => {
     if (!session) return
     for (const id of session.pendingIds || []) if (pending.get(id) === session) pending.delete(id)
@@ -2070,7 +2072,61 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       remove(oldest)
     }
   }
+  const serializedState = (state) => ({
+    phase: state.phase, conversationId: state.conversationId, turnRequestId: state.turnRequestId, revision: state.revision,
+    pendingCalls: state.pendingCalls, modelType: state.modelType, systemPromptContext: state.systemPromptContext,
+    rulesMessage: state.rulesMessage, toolConfigs: state.toolConfigs, availableTools: state.availableTools,
+  })
+  const persist = () => {
+    if (!persistence || !hydrated) return
+    const rows = [...sessions].filter((s) => s.completed || (s.pendingIds?.length || 0) > 0).map((s) => ({
+      stateData: serializedState(s.state), tokenHash: s.tokenHash, pendingIds: [...s.pendingIds], completed: s.completed === true,
+      expiresAt: s.expiresAt, clientHash: s.clientHash, clientLength: s.clientLength, finalText: s.finalText, contextInfo: s.contextInfo,
+    }))
+    persistence.save(rows)
+  }
   return {
+    hydrate(StateClass) {
+      if (hydrated) return
+      hydrated = true
+      for (const raw of loaded) {
+        try {
+          const sd = raw?.stateData
+          if (!sd || typeof sd.conversationId !== "string" || !sd.conversationId || typeof raw.tokenHash !== "string" || !raw.tokenHash) continue
+          if (!Array.isArray(sd.pendingCalls) || !Array.isArray(sd.toolConfigs) || !Array.isArray(sd.availableTools)) continue
+          if (!Array.isArray(sd.pendingCalls) || sd.pendingCalls.some((c) => !c || typeof c.id !== "string" || !c.id || typeof c.name !== "string" || typeof c.arguments !== "string")) continue
+          const rawIds = Array.isArray(raw.pendingIds) ? raw.pendingIds : []
+          if (rawIds.some((id) => typeof id !== "string" || !id) || new Set(rawIds).size !== rawIds.length) continue
+          const state = new StateClass()
+          state.phase = sd.phase
+          state.conversationId = sd.conversationId
+          state.turnRequestId = typeof sd.turnRequestId === "string" ? sd.turnRequestId : null
+          state.revision = Number.isInteger(sd.revision) && sd.revision >= 0 ? sd.revision : 0
+          state.lastSnapshot = null; state.lastTurn = null; state.error = null
+          state.pendingCalls = sd.pendingCalls
+          state.modelType = Number.isInteger(sd.modelType) ? sd.modelType : 77
+          state.systemPromptContext = typeof sd.systemPromptContext === "string" ? sd.systemPromptContext : ""
+          state.rulesMessage = typeof sd.rulesMessage === "string" ? sd.rulesMessage : ""
+          state.toolConfigs = sd.toolConfigs; state.availableTools = sd.availableTools
+          const expiresAt = Number.isFinite(raw.expiresAt) ? raw.expiresAt : 0
+          const session = { state, tokenHash: raw.tokenHash, pendingIds: [...rawIds], completed: raw.completed === true, expiresAt, clientHash: raw.clientHash, clientLength: raw.clientLength, finalText: raw.finalText, contextInfo: raw.contextInfo || null }
+          if (session.completed) {
+            if (state.phase !== "complete" || typeof session.clientHash !== "string" || !Number.isInteger(session.clientLength) || typeof session.finalText !== "string") continue
+            session.pendingIds = []
+          } else {
+            if (state.phase !== "awaiting_tools" || !rawIds.length) continue
+            const ids = state.pendingCalls.map((c) => c.id)
+            if (ids.length !== rawIds.length || ids.some((id) => !session.pendingIds.includes(id))) continue
+            session.pendingIds = ids
+          }
+          sessions.add(session)
+          for (const id of session.pendingIds) pending.set(id, session)
+        } catch { /* ignore a damaged saved entry, keep loading others */ }
+      }
+      loaded.length = 0
+      prune()
+      persist()
+    },
     create(state, tokenHash) {
       const session = { state, tokenHash, pendingIds: [], completed: false, expiresAt: now() + ttlMs }
       sessions.add(session)
@@ -2108,6 +2164,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       for (const id of ids) pending.delete(id)
       session.pendingIds = []
       session.expiresAt = now() + ttlMs
+      persist()
       return { session, state, results, needsSummary }
     },
     async claimNextUser(messages, { tokenHash, modelType, toolNames }) {
@@ -2127,6 +2184,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         const needsSummary = nativeContextTight(session.contextInfo)
         session.completed = false
         session.expiresAt = now() + ttlMs
+        persist()
         return { session, state, message: nextUser, needsSummary }
       }
       return null
@@ -2139,7 +2197,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       session.expiresAt = now() + ttlMs
       if (result.calls.length) {
         const ids = opened.state.pendingCalls.map((c) => c.id)
-        if (!ids.length || ids.length > maxPendingIds) return
+        if (!ids.length || ids.length > maxPendingIds) { persist(); return }
         session.pendingIds = ids
         sessions.add(session)
         for (const id of ids) pending.set(id, session)
@@ -2147,7 +2205,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         // A clean final answer stays reusable for the next new user task.
         // Match is by SHA-256 of the complete prior client history plus the
         // exact assistant text, scoped to the same token/model/tools.
-        if (!opened.clientHash || !Number.isInteger(opened.clientLength)) return
+        if (!opened.clientHash || !Number.isInteger(opened.clientLength)) { persist(); return }
         session.completed = true
         session.clientHash = opened.clientHash
         session.clientLength = opened.clientLength
@@ -2155,9 +2213,11 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         sessions.add(session)
       }
       trim()
+      persist()
     },
     discard(opened) {
       remove(opened?.session)
+      persist()
     },
     state() {
       prune()
@@ -2176,6 +2236,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
  */
 async function openNativeToolChat({ token, chat, spec, signal, store }) {
   const proto = await import("./native_proto.mjs")
+  if (store) store.hydrate(proto.NativeConversation)
   const input = Array.isArray(chat.messages) ? chat.messages.slice() : []
   if (!input.length) return null
   const timeout = signal ?? AbortSignal.timeout(15 * 60e3)
@@ -2422,7 +2483,14 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
   const nativeImagesEnabled = nativeToolsEnabled && options?.nativeImages !== false
   // Per-plugin-instance native conversation continuity. Pending states are
   // scoped to token fingerprint, model, tool list and returned call ids.
-  const nativeSessionStore = nativeToolsEnabled ? createNativeSessionStore() : null
+  let nativeSessionStore = null
+  if (nativeToolsEnabled) {
+    let persistence = null
+    if (typeof directory === "string" && directory) {
+      try { persistence = (await import("./native_session_persistence.mjs")).createNativeSessionPersistence(directory) } catch {}
+    }
+    nativeSessionStore = createNativeSessionStore({ persistence })
+  }
   return {
     auth: {
       provider: ID,
