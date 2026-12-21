@@ -146,3 +146,37 @@ test/                        node --test
 1. 本地改代码 → `git add -A && git commit -m "..."`
 2. 推到 GitHub（`git push`）
 3. magpie **Plugins** 页点该插件的 **Update**，或 `magpie plugin update`（已开 autoupdate 时会自动拉取）
+
+---
+
+## 另一条路子：桥接版（`bridge/`）
+
+本仓库里还有第二个插件实现 —— `bridge/index.mjs`。它和上面这个"重写协议"的 `index.mjs` 是**两套并列方案**，互不干扰，装哪个由你决定。
+
+| | 本仓库 `index.mjs`（重写协议） | `bridge/index.mjs`（桥接） |
+|---|---|---|
+| 思路 | 用 JS 重写整套 WorkBuddy 协议，账号池/改写管线全在插件内 | 原项目 `workbuddy2api-panel` 继续当后台跑，插件只做薄壳转发 |
+| 代码量 | ~8000 行 | ~530 行 |
+| 模型接入 | 插件自己实现 | 直通网关 `/v1`（不覆盖 `fetch`） |
+| 总积分 | 从上游三接口算 | 直接读网关 `GET /status` 的 `credits` 块，插件侧零计算 |
+| 原项目入口 | 无 | `auth.action("console")` → 打开网关 `/panel/` |
+| 上游升级 | 需要跟协议变化 | 只跟 HTTP 接口形状（4 条契约） |
+
+桥接版怎么装、怎么配、有哪些坑，见 [`bridge/README.md`](bridge/README.md)；
+设计取舍见 [`docs/桥接方案.md`](docs/桥接方案.md)。
+
+### 上游变更自动跟踪
+
+`upstream.lock.json` 里记着插件依赖的 4 个上游事实（文件 + git blob SHA）。两个 workflow：
+
+- **`upstream-sync.yml`** —— 每天 UTC 03:17 检测上游 HEAD 与 blob；变了就自动 bump 基线、开 PR（分支 `upstream/sync-<日期>`）并在 PR 正文里列出"哪条契约变了、该改哪个插件文件"，同时开一个 Issue 提醒。
+- **`verify.yml`** —— 每次 push / PR 跑语法检查 + 25 项钩子断言 + 积分窗口形状回归（专盯"缺 `amount` 导致进度条显示 0%"这个坑）。
+
+本地手动跑：
+
+```sh
+node tools/check-upstream.mjs          # 看有没有漂移
+node tools/check-upstream.mjs --bump   # 复核完把新 SHA 写回基线
+node tools/probe-status.mjs http://127.0.0.1:7863 <API_KEY>   # 连真实网关验接口形状
+```
+

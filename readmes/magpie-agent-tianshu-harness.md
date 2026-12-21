@@ -4,7 +4,7 @@
 
 # 天枢 Tianshu × Magpie 插件
 
-**将天枢（Tianshu·Lyra 1.0+，兼容 v4.1.54+ / rivet harness）桌面端与 CLI 无缝桥接至 Magpie 网关**
+**将天枢（Tianshu·Lyra 1.0+）桌面端与 CLI 无缝桥接至 Magpie 网关**
 
 *在 Magpie 中自由挑选模型 · 按订阅软件自动分渠道 · 原子同步与一键无损回滚*
 
@@ -12,7 +12,7 @@
   <a href="https://www.npmjs.com/package/magpie-agent-tianshu-harness">
     <img src="https://img.shields.io/npm/v/magpie-agent-tianshu-harness?color=4f7fff&label=npm&style=flat-square" alt="npm version" />
   </a>
-  <img src="https://img.shields.io/badge/Tianshu-Lyra%201.0%2B%20%7C%204.1.54%2B-38bdf8?style=flat-square" alt="Tianshu Lyra 1.0+ | 4.1.54+" />
+  <img src="https://img.shields.io/badge/Tianshu-Lyra%201.0%2B-38bdf8?style=flat-square" alt="Tianshu·Lyra 1.0+" />
   <img src="https://img.shields.io/badge/Node-%E2%89%A5%2020-34d399?style=flat-square" alt="Node 20+" />
   <img src="https://img.shields.io/badge/Dependencies-0-818cf8?style=flat-square" alt="Zero Dependencies" />
   <a href="https://github.com/LUMOGRESS/magpie-agent-Tianshu-harness/blob/master/LICENSE">
@@ -28,9 +28,9 @@
 
 ## 为什么需要双模块桥接？
 
-天枢（自 **v4.1.54** 起并延续至 **Tianshu·Lyra 1.0+** 正式版）重构了多端数据目录结构（Windows 桌面端便携目录 `TianshuData\.rivet`、桌面端 `launcher.json` 与平台默认目录）、引入了 `provider-keys.json` 模型池缓存与凭据迁移机制，并强化了本地回环/私网地址安全策略。传统单文件写入插件在 Lyra 与 4.1.54+ 下会出现**路径不匹配、模型列表被旧缓存遮蔽、本地网关探测被拦截**等问题。
+**Tianshu·Lyra 1.0+** 采用多端数据目录架构（Windows 桌面端便携目录 `TianshuData\.rivet`、桌面端 `launcher.json` 与平台默认目录），将供应商模型池隔离至 `provider-keys.json` 并配合 `secrets.json` 加密迁移，同时对本地回环/私网地址执行严格的 `endpointNetworkPolicy` 校验。传统单文件直写插件会出现**路径不匹配、模型列表被旧缓存遮蔽、本地网关探测被拦截**等问题。
 
-本插件基于 Magpie 官方双模块规范全新打造，**全面适配 Tianshu·Lyra 1.0+ 与 4.1.54+ 桌面端及 CLI**；按订阅软件拆分的 `*-magpie` 渠道与 Lyra 1.0 重做的「二级模型选择窗口」及模型服务商工作台天然契合，实现开箱即用的实时双向友好同步。
+本插件基于 Magpie 官方双模块规范打造，专为 **Tianshu·Lyra 1.0+（桌面端与 CLI）** 设计：按订阅软件拆分的 `*-magpie` 渠道与 Lyra 1.0 的「**二级模型选择窗口**」及「**模型服务商工作台**」天然契合，同时支持 Magpie 原生设置抽屉（`channel-mode` / `exclude-prefixes` / `custom-homes`）与 Agents 详情页官网/双语简介卡片。
 
 ---
 
@@ -54,7 +54,7 @@
 </p>
 
 1. **意图采集**：在 Magpie 选中或切换模型时，`tianshu.agent.js` 将网关地址、密钥、模型清单与选中模型写入 `~/.config/magpie-tianshu/connection.json`。
-2. **多根原子同步**：Magpie 内置的伴生桥接实时监听该控制文件，自动发现所有活跃的天枢（Lyra / 4.1.54+）数据根并原子写入 `config.json`，同时清理陈旧的托管 `provider-keys.json` 快照，让天枢热加载立即可见最新模型。
+2. **多根原子同步**：Magpie 内置的伴生桥接实时监听该控制文件，自动发现所有活跃的 Tianshu·Lyra 数据根并原子写入 `config.json`，同时清理陈旧的托管 `provider-keys.json` 快照，让天枢热加载立即可见最新模型。
 3. **迁移零循环**：天枢加载后会将内联 `apiKey` 自动加密迁移至 `secrets.json`（改写为 `keyRef`）并重建 `provider-keys.json`；桥接层识别该收敛状态后保持 `up_to_date`，不再重复覆写磁盘。
 
 ---
@@ -81,7 +81,7 @@ Magpie 聚合的多个订阅源会按模型前缀自动归类到独立渠道，�
 
 ### 1. 安装插件
 
-确认已安装 **Magpie** 与 **天枢（Tianshu·Lyra 1.0+ 或 4.1.54+ 桌面端/CLI）**，运行：
+确认已安装 **Magpie** 与 **Tianshu·Lyra 1.0+**（桌面端或 CLI 均可），运行：
 
 ```bash
 magpie plugin add magpie-agent-tianshu-harness
@@ -107,7 +107,7 @@ magpie tianshu default                 # 断开接入并无损恢复天枢原有
 
 ## 数据目录发现优先级
 
-插件统一复刻 **Tianshu·Lyra 1.0+ / 4.1.54+** 的配置定位顺序，同时兼容多安装并存：
+插件严格对齐 **Tianshu·Lyra 1.0+** 的配置定位顺序，同时兼容多安装并存：
 
 | 优先级 | 来源 | 典型路径 |
 | :---: | :--- | :--- |

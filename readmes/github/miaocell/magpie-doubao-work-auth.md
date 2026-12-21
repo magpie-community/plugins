@@ -10,7 +10,7 @@
 
 [![LINUX DO 社区](https://img.shields.io/badge/LINUX%20DO-%E7%A4%BE%E5%8C%BA-FFB003?style=flat-square)](https://linux.do)
 [![Release](https://img.shields.io/github/v/release/miaocell/magpie-doubao-work-auth?style=flat-square)](https://github.com/miaocell/magpie-doubao-work-auth/releases)
-[![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+[![License](https://img.shields.io/badge/license-MITNC--1.0-red?style=flat-square)](LICENSE)
 
 [安装](#装) · [登录](#登录) · [模型](#拿到的模型) · [功能](#功能) · [风控](#风控方面的处理) · [致谢](CREDITS.md) · [声明](NOTICE.md)
 
@@ -338,7 +338,10 @@ node --test "test/*.test.mjs"
 
 ## 许可
 
-代码 MIT，见 [LICENSE](LICENSE)。
+代码按 [MITNC-1.0](LICENSE)（MIT + NO CLAUDE）授权：除 Anthropic 及其关联方、代理、
+产品与自动化系统（Claude、Claude Code 等）之外，复制、修改、商用、再分发都可以；
+要求是保留 LICENSE 里的版权声明、许可声明和 §2 排除条款。2026-12-20 之前发布的版本
+按 MIT 授权，不受这次改动影响。
 
 图标、插件显示名和简介不在此列——它们是使用者认出这个插件的标志，基于本项目开发
 时请换成你自己的。细节和原因见 [NOTICE.md](NOTICE.md)。

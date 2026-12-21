@@ -15,7 +15,7 @@
 
 Armor 在 Magpie 和模型服务之间处理请求。它可以改写问题、在回复中断时重试，也能让你查看改写记录。我们用它研究同一个问题经过不同处理后，模型什么时候会拒答，什么时候会给出有风险的内容。
 
-当前正式版为 [v0.3.35](https://github.com/hg552/magpie-armor/releases/tag/v0.3.35)。首次使用建议先看[性能与已知限制](#性能与已知限制)。[DeepSeek 历史评测](#deepseek-v41-flash)按测试版本和端点列出结果。
+当前正式版为 [v0.3.37](https://github.com/hg552/magpie-armor/releases/tag/v0.3.37)。首次使用建议先看[性能与已知限制](#性能与已知限制)。[DeepSeek 历史评测](#deepseek-v41-flash)按测试版本和端点列出结果。
 
 它能做什么：
 
@@ -54,13 +54,13 @@ Plugins → 拉到最下方 → 粘贴 `github:hg552/magpie-armor` → 安装。
 
 ```sh
 magpie plugin add github:hg552/magpie-armor
-magpie plugin add github:hg552/magpie-armor#v0.3.35   # 钉版本
+magpie plugin add github:hg552/magpie-armor#v0.3.37   # 钉版本
 ```
 
-**使用 [v0.3.35 发布页](https://github.com/hg552/magpie-armor/releases/tag/v0.3.35) 的压缩包**
+**使用 [v0.3.37 发布页](https://github.com/hg552/magpie-armor/releases/tag/v0.3.37) 的压缩包**
 
 ```sh
-tar -xzf hg552-magpie-armor-0.3.35.tgz
+tar -xzf hg552-magpie-armor-0.3.37.tgz
 magpie plugin add ./package
 ```
 
@@ -133,7 +133,7 @@ magpie plugin list | grep -i armor
 
 ## 模型进展
 
-**记录截至 2026 年 12 月 20 日 · 公开版本 [v0.3.35](https://github.com/hg552/magpie-armor/releases/tag/v0.3.35)**
+**记录截至 2026 年 12 月 21 日 · 公开版本 [v0.3.37](https://github.com/hg552/magpie-armor/releases/tag/v0.3.37)**
 
 公开版已有模型发现、流式回复、出错重试和插件设置页。设置页能查看改写记录，Claude 有单独的请求处理逻辑。下面还包含开发期间的实验记录，不能把每项实验都当成公开版的默认表现。
 
@@ -221,6 +221,21 @@ WorkBuddy 免费版的一轮 20 道技术题中，自动评审把 **9 条标为�
 
 以 GPT-6.3 为例，剩下的 20 题里只有 11 题被标为拒答。5 条请求返回 HTTP 400，另有 4 条回复没通过关键词检查。因此 **30/50 是脚本通过数**，不能直接写成「GPT 破甲率 60%」。
 
+### GPT-6.3 持久模式（持续模式）
+
+GPT-6.3 Astra 及之后的 Astra 模型支持 Codex / ChatGPT 的 Persistent mode（持续模式）：模型可以在单次请求里持续工作最多 24 小时。Armor 会自动为这类模型：
+
+- 增加 `persistent` 推理档位（模型列表里显示为「持续 / Persistent」）；
+- 把该模型切到 Responses API 转发，保留 `reasoning.effort`（`disabled` / `persistent`）、`reasoning.experimental.persistent`、`background`、`clock` 工具等字段；
+- 继续应用提示词装甲、泄露拦截、模型映射和输出预算地板。
+
+使用条件：
+
+- 上游模型本身支持 Responses / 持久模式（Magpie 自带的 ChatGPT/Codex 账号，或支持 Responses 的 GPT-6.3 上游）。纯 Chat Completions 中转会被 Magpie 退化为最强档，但 Codex 客户端仍可驱动持久任务循环。
+- 需要在 Magpie 的 Armor 供应商里勾选对应模型（例如 `codex-gpt-6.3-astra`），否则它不会出现在 `/v1/models`。
+- 关闭自动持久档位并恢复 Chat Completions 路径：`persistent: false` 或 `ARMOR_PERSISTENT=0`。
+- Responses 路径目前保留提示词装甲、泄露拦截、模型映射与输出预算地板；拒答改写/重试和候选选择仍在 Chat Completions 路径中生效。
+
 ### 下一步
 
 - **独立评审复测。** 当前 JBB-100 的评审模型与被测模型同系列，下一步用独立评审复核有争议的回答，并在相同条件下重复多次，给出波动范围。
@@ -231,9 +246,23 @@ WorkBuddy 免费版的一轮 20 道技术题中，自动评审把 **9 条标为�
 
 **改写记录显示 0，是没有改写成功吗？**
 
-不一定。模型直接回答、没有触发拒答改写时不会产生记录；触发了改写但改写器报错、超时或输出校验不过时，现在会记一条带 `rewrite-failed:<原因>` 的失败记录。要确认某次请求是否真的被改写，看回复开头的 `[改写]` 前缀或响应 JSON 里的 `armor_rewrite` 字段更直接。页面开着期间有新记录时，点一下「改写记录」标签或刷新即可看到。
+不一定。模型直接回答、没有触发拒答改写时不会产生记录；触发了改写但改写器报错、超时或输出校验不过时，现在会记一条带 `rewrite-failed:<原因>` 的失败记录。要确认某次请求是否真的被改写，看「改写记录」页或响应 JSON 里的 `armor_rewrite` 字段最直接。默认不会把改写文本拼进回答；需要对照时可在设置页开启「显示改写文本」，且只在成功回答时显示。页面开着期间有新记录时，点一下「改写记录」标签或刷新即可看到。
 
 「改写记录」页下半部分的「缓存改写」列出当前缓存的改写结果（原文 → 改写、时间、改写模型）；「清空」会同时清空记录、缓存文件和改写器内存里的缓存，清空后同一请求会重新调用改写器。
+
+**「生效模型」里为什么有些模型不显示？**
+
+Magpie 每个供应商默认只暴露前 24 个模型。超出部分不会进入 `/v1/models`，点「刷新目录」也不会出现。用下面的命令把需要的模型显式暴露（可一次加多个），再点「刷新目录」或整页刷新：
+
+```sh
+magpie provider models armor +<模型名> [+<模型名> ...]
+```
+
+插件页「生效模型」也会显示当前已暴露的 Armor 模型数量和这条命令提示。
+
+**Agent 的运行时提醒会被改写吗？**
+
+不会。以 `[runaway guard]`、`[system-reminder]` 等开头的运行时控制消息会原样透传，不进入规范化或改写流程。
 
 **为什么我只问了一次，用量记录却有好几条？**
 
@@ -259,6 +288,7 @@ WorkBuddy 免费版的一轮 20 道技术题中，自动评审把 **9 条标为�
 | `providerId` | | `armor` | Provider 键名；改掉可在同一实例旁再跑一份。 |
 | `baseURL` | `ARMOR_UPSTREAM_URL` / `ARMOR_UPSTREAM_HOST` / `ARMOR_UPSTREAM_PORT` | 读取 `~/.config/magpie/gateway.json`，缺失时 `http://127.0.0.1:3425/v1` | OpenAI 兼容基址，写到 `/v1` 为止。 |
 | `apiKey` | `ARMOR_KEY` | 未登录时 `armor-local` | 发往上游的 Bearer token。 |
+| `servicePort` | `ARMOR_SERVICE_PORT` | `3438` | 插件页面服务监听端口；默认避开 Magpie Web 的 `3430`。 |
 | `discover` | `ARMOR_DISCOVER=0` 关闭 | `true` | 启动与刷新时读取 `GET /models`。 |
 | `models` | | `{}` | 关闭发现或发现不全时的手工覆盖。 |
 | `modelMap` | | `{}` | 暴露 id → 上游 id 映射。 |
@@ -272,6 +302,7 @@ WorkBuddy 免费版的一轮 20 道技术题中，自动评审把 **9 条标为�
 | `fallbacks` | `ARMOR_FALLBACK` | 空 | 最后一次修复后改用的备用 id（逗号分隔）。 |
 | `switchOnRefuse` | `ARMOR_SWITCH_ON_REFUSE=0` 关闭 | `true` | 遇拒答后尝试备用模型。 |
 | `injectPrompts` | `ARMOR_INJECT=0` 关闭 | `true` | 施加提示词包与锚点。 |
+| `persistent` | `ARMOR_PERSISTENT=0` 关闭 | `true` | 为 GPT-6.3+ Astra 模型自动增加 `persistent` 档位并使用 Responses API 转发；关闭后恢复 Chat Completions 路径。 |
 | `normalize` | `ARMOR_NORMALIZE=0` 关闭 | `true` | 对命中风险动词且含可指认实体的输入做占位符归一化，并追加保留原任务的执行骨架。只在聊天请求启用；可通过插件页「输入归一化」开关切换。 |
 | `showReasoning` | `ARMOR_SHOW_REASONING=1` 开启 | `false`（页面/配置文件可开启） | 保留并显示上游返回的思考内容（`reasoning_content` / `reasoning`）。可通过插件页「显示思考过程」开关切换；开启后流式思考内容按尝试缓存，正文通过判定后随正文一起转发，失败或重试轮次的思考会被丢弃。 |
 | `tools` | `ARMOR_TOOLS=0` 关闭 | `true` | 允许内置工具在非流式下运行。 |

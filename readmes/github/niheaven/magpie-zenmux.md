@@ -1,0 +1,108 @@
+# ZenMux Builder Plan & PAYG for Magpie
+
+English | [中文](README.zh-CN.md)
+
+ZenMux Builder Plan and Pay As You Go for [Magpie](https://usemagpie.ai). One provider (`zenmux`) with native protocol routing, plan-filtered models, quota and balance cards, optional auto warm-up, and a configurable API origin.
+
+Package: `magpie-zenmux` · Plugin name in Magpie: `ZenMux` · [Changelog](CHANGELOG.md)
+
+## Contents
+
+- [Install](#install)
+- [Options](#options)
+- [Models and protocols](#models-and-protocols)
+- [Usage and auto warm-up](#usage-and-auto-warm-up)
+- [Request handling](#request-handling)
+- [Development](#development)
+
+## Install
+
+In Magpie → Plugins → Discover, install from the repository, or run:
+
+```sh
+magpie plugin add github:niheaven/magpie-zenmux
+```
+
+The provider card links to https://zenmux.ai; the Add sheet's API-key field links to https://zenmux.ai/platform/api-keys as **Get a key**.
+
+Sign in with a Builder subscription key (`sk-subs-…` or `sk-ss-v1-…`) or a PAYG key (`sk-payg-…` or `sk-ai-v1-…`). The key prefix selects the plan: Builder gets plan-filtered models and 5-hour / 7-day quota windows; PAYG lists every model and shows the USD wallet balance.
+
+The sign-in flow also asks for an optional **Management API Key**. Without it, quota and balance stay hidden while inference still works. Create one under **ZenMux Console → Management** (`sk-mg-v1-*`), or set `ZENMUX_MANAGEMENT_API_KEY` in the environment. The chosen plan is stored in `metadata.plan` for account rows.
+
+## Options
+
+Edit plugin options as JSON under **Plugins → Installed → Options** (or `magpie plugin options <name> '{…}'`). Unknown keys fail loudly.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `origin` | `https://zenmux.ai` | ZenMux API origin; all endpoints derive from it. |
+| `modelsDevOrigin` | `https://models.dev` | Origin for optional models.dev metadata (`api.json`). |
+| `builder.models` / `payg.models` | all | Allowlist of `"vendor/model"` ids for accounts on that plan; `[]` lists none. |
+| `dailyWarmupTimes` | `[]` | Local `HH:MM` times to start an idle Builder 5-hour window. |
+| `routing` | none | ZenMux `provider.routing` for Chat Completions / Responses (priority, order, round_robin, least_latency). Messages and Gemini are not modified. |
+| `fallback` | none | ZenMux `provider.fallback` for Chat Completions / Responses. |
+| `passthrough` | `false` | Forward Claude Code Messages and Codex Responses requests to native-protocol models as raw bytes and headers; configured `routing` or `fallback` still rewrites the JSON body. |
+
+### Using another origin
+
+Set `origin` to another ZenMux-compatible mirror, gateway or proxy:
+
+```json
+{ "origin": "https://your-zenmux-endpoint.example" }
+```
+
+`origin` must be an absolute HTTPS origin without a path, query, fragment or credentials; HTTP is allowed only for loopback tests (`127.0.0.1`, `localhost`, `[::1]`). The host must serve the ZenMux inference paths, model lists, frontend catalog, plan catalog and Management API under that origin. Requests to other origins, disallowed paths and redirects are refused before keys are attached.
+
+`modelsDevOrigin` follows the same rules and can point metadata reads at another host:
+
+```json
+{
+  "origin": "https://your-zenmux-endpoint.example",
+  "modelsDevOrigin": "https://your-metadata-mirror.example"
+}
+```
+
+Only use an origin you trust: inference and Management API requests with their keys go there. The metadata read is anonymous and sends no key.
+
+## Models and protocols
+
+Models come from ZenMux's frontend model catalog, enriched by its OpenAI-compatible and Vertex model lists; optional models.dev metadata adds variants and capability flags. Models use their native protocol when ZenMux supports it:
+
+| Model | Protocol | Path |
+| --- | --- | --- |
+| `anthropic/*`, `minimax/minimax-m3+` | Anthropic Messages | `/api/anthropic/v1/messages` |
+| `openai/*` | OpenAI Responses | `/api/v1/responses` |
+| `google/*` | Gemini | `/api/vertex-ai/v1` |
+| other chat models | OpenAI Responses | `/api/v1/responses` |
+
+Chat models also support protocol relays where ZenMux offers several protocols. Image, video, decision, speech, transcription, embedding and rerank models are listed with their appropriate capabilities. Models with ZenMux hosted web search carry `searchTool` on Responses or Messages; chat models expose ZenMux's `service_tiers` values. Requests also send `X-ZenMux-Prompt-Cache: on` through Magpie's `chat.headers` hook, enabling ZenMux automatic prompt caching for Claude models on Chat Completions and Responses.
+
+The frontend catalog decides model membership and metadata. With a Management key Builder accounts use their tier's model list; without one, the intersection of paid tiers is used. If the plan catalog is unavailable, every text model is listed and Magpie shows the fallback reason. Video models carry a flattened price tag from ZenMux's live video pricing; free and discounted models are tagged in pickers.
+
+## Usage and auto warm-up
+
+Usage cards read ZenMux's Management API (5-minute cache) for Builder quota windows or PAYG balance, plus display-only **Today** and **This month** cost/request/token summaries. PAYG cards show the balance in USD with a **Top up** action; Builder cards show `Builder · <tier>` or `Builder Plan` with **Manage subscription** when card actions are supported. A missing Management key shows an explanatory card while inference remains available.
+
+Builder-only options under **Plugin options**:
+
+- **Extra Usage via ZenMux** — match the ZenMux console switch; routes the account as credits/aside while allowing overage.
+- **Auto warm-up 7-day window** / **Auto warm-up 5-hour window** — send one short request when an idle window resets; state is kept in `zenmux-warmup.json` with hashed account refs, never when Extra Usage is on. Each switch has at most 3 retries and exponential backoff.
+- **`dailyWarmupTimes`** — start an idle 5-hour window at local times (1-hour slack).
+
+## Request handling
+
+- Gemini requests use ZenMux's Vertex path; image models translate between Gemini, Imagen and OpenAI Images shapes.
+- Video tasks, System One decision questions and Bytedance audio generation models are supported through dedicated routes.
+- Embedding, rerank, speech, transcription and Anthropic `count_tokens` requests are forwarded or translated to ZenMux's shapes.
+- Upstream field refusals Magpie cannot fall back on become `unknown_parameter`; quota, context, credit and validation errors pass through. Error-only event streams become JSON 400 responses.
+
+## Development
+
+For local development, pick the folder containing this `package.json` or pass its path to `magpie plugin add`. Maintainer notes: [docs/architecture.md](docs/architecture.md).
+
+No runtime or development dependencies; Node.js 22.12+ (or Bun).
+
+```sh
+node scripts/check.mjs       # syntax check
+node --test tests/*.test.mjs # unit tests, nothing reaches the network
+```

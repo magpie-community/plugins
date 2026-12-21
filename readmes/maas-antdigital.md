@@ -1,13 +1,13 @@
-# maas-antdigital — Maas AntDigital（蚂蚁数科 MaaS）
+# maas-antdigital — 蚂蚁数科 MaaS
 
 作者：SnarkyGhost
 
-当前版本：**v0.4.3**。在 0.2.4 基础上集成了 [xiyingruyi](https://github.com/xiyingruyi/magpie-maas-antdigital) 的修补：登录逻辑升级为**系统默认浏览器优先**（不再硬编码强制拉起 Google Chrome）。
+当前版本：**v0.4.4**。在 0.2.4 基础上集成了 [xiyingruyi](https://github.com/xiyingruyi/magpie-maas-antdigital) 的修补：登录逻辑升级为**系统默认浏览器优先**（不再硬编码强制拉起 Google Chrome）。
 
 OpenCode / Magpie 供应商插件：为 **AntDigital MaaS（蚂蚁数科 DTMaaS）** 提供模型推理入口，并把 **Token Plan for Agent 的 Credits 额度** 与 **按量付费账户余额** 显示为 Magpie 额度卡片。
 
 - provider id：`maas-antdigital`
-- 显示名：`Maas AntDigital`
+- 显示名：`蚂蚁数科 MaaS`
 - 包名：`maas-antdigital`（MIT，零依赖，无构建步骤）
 - 图标：`maas.antdigital.com` 官方 favicon（AntGroup SVG，内嵌为 data URI；版权归蚂蚁数科所有）
 
@@ -57,7 +57,7 @@ magpie plugin add github:SnarkyGhost/maas-antdigital
 ### 方式 A（推荐）：API Key + 默认浏览器登录控制台
 
 1. 到控制台 **API Key** 页面复制一把 API Key（推理用），记为 `<apiKey>`。
-2. 在 Magpie 界面登录 `Maas AntDigital`，或执行 `magpie plugin login maas-antdigital`，选择 **“API Key + 默认浏览器登录控制台（推荐）”**，按提示粘贴 `<apiKey>`。
+2. 在 Magpie 界面登录 `蚂蚁数科 MaaS`，或执行 `magpie plugin login maas-antdigital`，选择 **“API Key + 默认浏览器登录控制台（推荐）”**，按提示粘贴 `<apiKey>`。
 3. 插件会自动检测你当前系统的默认浏览器并匹配对应登录引擎：
    - **默认浏览器为 Chromium 系（Edge / Chrome / Chromium / Brave / Vivaldi / Opera / ego lite 及其他 Chromium 内核浏览器）**：使用你的系统默认浏览器打开临时隔离窗口前往 `https://maas.antdigital.com/console/apiKey`，登录后通过 CDP 自动读取 `antdigital.com` 域下 Cookie、校验 `tenantId` 与额度可用后自动关闭窗口并清理临时配置。
    - **默认浏览器为 Firefox 系（Firefox / Zen / LibreWolf / Waterfox，需 Firefox 124+ 内核）**：使用你的系统默认浏览器打开临时隔离窗口，登录后通过 W3C WebDriver BiDi 自动读取 Cookie、校验后自动关闭窗口并清理临时配置。
@@ -138,7 +138,7 @@ magpie quota
 
 如果你之前在 Magpie 里手工加过自定义供应商 `maas-api-antdigital`，它与本插件的 provider id `maas-antdigital` 不同，可以并存，插件也不读取它的配置。迁移步骤：
 
-1. 安装本插件并用**同一把 API Key** + 控制台登录完成 `Maas AntDigital` 登录。
+1. 安装本插件并用**同一把 API Key** + 控制台登录完成 `蚂蚁数科 MaaS` 登录。
 2. 验证推理与额度：
 
 ```bash

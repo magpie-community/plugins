@@ -2,11 +2,11 @@
 
 **无需 Grok Build（Cursor）订阅也能用**：本插件把 **Magpie** 中配置的模型与路由组接入 Grok Build 的模型菜单，默认隐藏 Grok Build Auto 入口，保留 Grok Build 原有登录与 Tab 补全；也可开启「显示 Grok Build 官方模型」，让官方模型与 Magpie 模型同时可选。
 
-- **当前版本**：`0.3.2`（本地增强版；引擎 `0.2.49`）
+- **当前版本**：`0.3.6`（本地增强版；引擎 `0.2.51`）
 - **适配范围**：Grok Build（Cursor）3.28.x ～ 3.35.4（已适配 3.34.23 / 3.35.4）；控制台会读取本机实际版本，超出范围时标记「未验证」并建议先运行自检
 - **平台支持**：macOS（Apple Silicon 与 Intel x64，LaunchAgent 守护；Intel 引擎从对应 Release 资产按平台下载）、Windows x64（登录自启动用启动文件夹 VBS，被安全软件拦截时自动回退到 `HKCU` Run 注册表项；控制台的「启动 / 重启」经按需计划任务拉起后台，Magpie 更换插件宿主不会影响桥接；0.2.51 起 Agents Window 通过接管开始菜单启动入口注入代理，控制台支持 Windows 运行态诊断；引擎从 win32-x64 Release 资产按平台下载，无需管理员权限即可常驻；首次信任证书需一次管理员确认）与 Linux x64/arm64（systemd 用户单元守护，引擎从 linux-<arch> Release 资产按平台下载；证书写入 Grok Build `argv.json` 与用户 NSS 库，无需 root；无 systemd 用户实例时回退为分离进程）
-- **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.49`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
-- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.2`，也支持本机源码安装
+- **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.51`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
+- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.6`，也支持本机源码安装
 - **变更记录**：[CHANGELOG.md](CHANGELOG.md)
 
 ---
@@ -89,6 +89,10 @@ Grok Build 的 Agent / Composer 默认只认自家订阅与官方后端。通过
 | RunRequest 动作显式分类：InjectContext / StartPlan / SubscriptionNotification 成为新 turn，不再把追问误当 Resume 重放旧 pending 工具轮；Cancel 走 runtime 取消并支持旧 request/run id 别名跨 transport 定位；迟到工具结果忽略；新增不含正文的接收、排队、模型上下文与工具派发诊断日志（issue #46/#47） | ✅ 0.2.99（引擎 0.2.46） |
 | 轻量模式极致轻量化（诊断/遥测明细/Cursor trace 关闭、单连接内存库）与多工具调用工具轮 settled 竞态修复（`settled tool round has no completion barrier`） | ✅ 0.3.0 / 0.3.1（引擎 0.2.47 / 0.2.48） |
 | 取消结清 pending 工具轮（含客户端 `interrupted_pending_tool_call_resolutions`）、Resume 只读可重放/有副作用不重放（优先 store 结清结果与 checkpoint head）、重放看门狗（120 秒超时结清 + abort + 迟到结果丢弃）、用户消息/注入/后台完成在 prepare/finalizing 不丢（请求模板回退、ForwardAction Start、pending auto-start、拒绝不占去重名额、execution run id 别名）、轻量内存库命名共享库 + 锚点连接防重建丢 schema、诊断字段与 `CURSOR_BRIDGE_LOG_FILTER`（issue #45/#46/#47） | ✅ 0.3.2（引擎 0.2.49） |
+| Remote-SSH 远端 profile 同时导出小写代理变量（`https_proxy` / `http_proxy` / `no_proxy`），避免远端主机局域网代理覆盖本机桥接（PR #51） | ✅ 0.3.3 |
+| 本机 cursor-agent 注入面（agent-env / Agents Window 环境钩子 / 一次性命令）同步导出小写 `https_proxy` 与 `no_proxy`，避免主机 shell 小写代理覆盖本机桥接 | ✅ 0.3.4 |
+| 取消/被取代后旧代后台任务完成通知不再启动新模型循环（只消费不执行、空回合正常关流）；新增流级/归属诊断日志（issue #45） | ✅ 0.3.6（引擎 0.2.51） |
+| 提交信息直连不再误走公共 Tab 服务（修复经桥接生成提交信息 HTTP 525，issue #50）；历史会话图片与工具结果图片解码兼容 Cursor 客户端 `Uint8Array` 等形态，Fork 后纯文本追问不再报 `Cursor message is missing image`，prepare 阶段脱敏诊断、缺失 Blob 重试一次、历史附件不可恢复返回 `failed_precondition`（issue #48） | ✅ 0.3.5（引擎 0.2.50） |
 | 分层自检（代理 / 证书 / 网关 / 模型） | ✅ 0.2.27 |
 | 模型隐藏 / 搜索 / 单模型测试 | ✅ 0.2.27 |
 | 最近调用接口与错误视图 | ✅ 0.2.28 |
@@ -264,7 +268,7 @@ Grok Build 请求里的 `requested_model.model_id` 是桥接生成的 `model_has
 从 Magpie 插件页安装（推荐）——在 **Magpie → Plugins** 添加固定版本地址：
 
 ```text
-github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.2
+github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.6
 ```
 
 从 Magpie 插件页安装或升级后，插件宿主会在首次安装或版本变化时**自动执行初始化并启动后台服务**，无需先手动点「启动」；未配置供应商模型时原生引擎也会以「等待模型」就绪运行，之后在 Magpie 添加供应商并连接模型即可自动热同步。若自动初始化失败，控制台会显示失败原因，可点「启动」重试。也可以在终端手动运行一次包内初始化：
@@ -684,8 +688,8 @@ Windows 的 Grok Build 不会解析登录 shell 环境（日志中的 `resolveSh
 `scripts/build-native.sh` 做的事：
 
 ```text
-1. git clone --branch engine-0.2.49 --depth 1 kingchen95272025/cursor-byok-enhanced
-2. 校验 HEAD == 02b352142dcbdf264ce2fdc1cd5e6b656bae347e
+1. git clone --branch engine-0.2.51 --depth 1 kingchen95272025/cursor-byok-enhanced
+2. 校验 HEAD == 1ed3fead7bd1ac2fbc6d1fe5f9c6e9e18e74655a
 3. cargo build --release --locked -p cursor-server --bin cursor-magpie-bridge
 4. 复制到 bin/，校验 --version 与 integrity.json 的 engineVersion 一致
 5. 重写 integrity.json（version + engine + platforms.darwin-arm64 + engineAssets.darwin-arm64）
@@ -761,8 +765,8 @@ cargo fmt --all && cargo clippy -p cursor-server --all-targets -- -D warnings
 cargo test -p cursor-server
 
 # 2. 提交、提升引擎版本并打标签
-git tag -a engine-0.2.49 -m "cursor-byok-enhanced engine 0.2.49"
-git push origin main engine-0.2.49
+git tag -a engine-0.2.51 -m "cursor-byok-enhanced engine 0.2.51"
+git push origin main engine-0.2.51
 
 # 3. 回到本仓库更新四个构建脚本与 CI 的固定标签/commit
 #    scripts/build-native*.sh、.github/workflows/test.yml

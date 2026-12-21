@@ -168,6 +168,8 @@ python3 -m gemini_agent.cli daemon stop --json
 | `followup` | Synchronous follow-up in an existing conversation *(standalone stdio MCP only)* | `conv_id`, `dir`, `text`, `timeout` |
 | `status` | List active and optional historical tasks for the current caller | `all` |
 
+Standalone stdio MCP `submit` and `dispatch` select slots by the calling host, such as `[GA-CC]` for Claude Code. Pass `slot_prefix` to override it, for example `CX` or `[GA-CX]`. For an authorized folder, the same call creates and names a missing slot. Gemini.app's menu can briefly appear during setup. If matching slots are busy or quarantined, the tool returns their status.
+
 ### 3. Natural-Language Prompts in Antigravity / Claude Code
 Once MCP is loaded, prompt your host naturally:
 - **Async Background Research**: *"Use `gemini-agent` in the background to inspect database query bottlenecks in `~/Projects/my-app` read-only. Submit it now without waiting and help me edit the frontend."*

@@ -6,6 +6,8 @@
 
 <p align="center"><strong>让 Codex、DeepSeek Harness 和 Devin 的长对话，不再被旧图片拖慢。</strong></p>
 
+<p align="center">羊毛团专注 AI 羊毛资讯、免费工具、省钱攻略。欢迎关注 <a href="https://space.bilibili.com/3747586991197374">B 站「羊毛团Dibo」</a> 和 <a href="https://x.com/ymtuanlive">X 频道「@ymtuanlive」</a>，收看每日更新的羊毛团日报。</p>
+
 <p align="center">
   <a href="https://ymtuan.live/"><img src="https://img.shields.io/badge/官网-ymtuan.live-FFD43B?style=flat-square" alt="羊毛团官网"></a>
   <a href="https://space.bilibili.com/3747586991197374"><img src="https://img.shields.io/badge/B站-羊毛团Dibo-00A1D6?style=flat-square" alt="B站：羊毛团Dibo"></a>
@@ -158,6 +160,10 @@ magpie plugin use github:PigeonAI-Yang/yangmao-magpie-image-slim devin
 
 ## 版本更新
 
+**[v0.3.1](https://github.com/PigeonAI-Yang/yangmao-magpie-image-slim/releases/tag/v0.3.1) · 介绍与关注说明更清楚**
+
+- 中英文 README 和插件介绍补充羊毛团定位：专注 AI 羊毛资讯、免费工具、省钱攻略；并写清 B 站、X 频道和官网入口，欢迎关注并收看每日更新的羊毛团日报。
+
 **[v0.3.0](https://github.com/PigeonAI-Yang/yangmao-magpie-image-slim/releases/tag/v0.3.0) · 按提供商设置预算**
 
 - 预算不再按 Codex / DeepSeek Harness 等 agent 分，改成按提供商配置的 `provider_budgets`：默认 `openai` / `codex` 70 MB、`devin` 10 MiB，也支持按 origin 主机名匹配。
@@ -178,11 +184,11 @@ magpie plugin use github:PigeonAI-Yang/yangmao-magpie-image-slim devin
 
 ## 关注羊毛团
 
-如果这个插件帮到了你，欢迎来羊毛团坐坐：
+羊毛团专注 **AI 羊毛资讯、免费工具、省钱攻略** 和实用教程。欢迎关注我们的频道，收看每日更新的 **羊毛团日报**：
 
+- **B 站**：[羊毛团Dibo](https://space.bilibili.com/3747586991197374) —— 每日更新的羊毛团日报和教程视频
+- **X 频道**：[@ymtuanlive](https://x.com/ymtuanlive) —— 每日 AI 资讯、省钱攻略和羊毛快讯
 - **官网**：[ymtuan.live](https://ymtuan.live/) —— AI 省钱情报、中转站对比、订阅优惠和实用工具
-- **B 站**：[羊毛团Dibo](https://space.bilibili.com/3747586991197374) —— 羊毛团日报和教程视频
-- **X**：[@ymtuanlive](https://x.com/ymtuanlive) —— 每日 AI 资讯、省钱攻略和羊毛快讯
 
 更多羊毛团开源项目见 [OPEN-SOURCE.md](https://github.com/PigeonAI-Yang/yangmao-skill/blob/main/OPEN-SOURCE.md)：
 

@@ -18,7 +18,7 @@
 - 真实额度：每日 / 每月 / 推荐积分三个桶。
 - 商户空间切换：个人空间与商户空间（team）之间切换，额度和模型目录跟着走。
 - 对话、流式、思维链（映射为 `reasoning_content`）、图片输入、工具调用。
-- 画图 / 画视频：8 个档位，见下一节。
+- 画图 / 画视频：实时同步 Accio 官方媒体目录（当前 7 个生图 + 6 个生视频模型），见下文。
 
 ## 安装与更新
 
@@ -48,13 +48,20 @@ magpie plugin update
 
 ## 画图与画视频
 
-Accio 的生图、生视频不在对话模型目录里，插件把它们做成 8 个档位（默认不勾选）：
+生图、生视频模型来自 Accio 官方媒体目录（`/api/media/catalog`），登录后随模型
+列表一起刷新，官方新增的模型会自动出现；拉取失败时使用内置兜底表。它们只出现在
+magpie 的图像 / 视频模型区块，不进对话模型列表（默认不勾选）。当前目录：
 
-| 档位 | 实际模型 / 接口 |
-| --- | --- |
-| `image-auto`、`image-standard` | `gpt-image-2`（失败回落 `gemini-3.1-flash-image`） |
-| `image-pro`、`image-ultra` | `gemini-3-pro-image` |
-| `video-auto` / `video-standard` / `video-pro` / `video-ultra` | 先 route 决策真实模型，再提交异步任务 |
+| 模型 id | 名称 | 倍率 |
+| --- | --- | --- |
+| `image-auto` | 自动（失败回落 `gemini-3.1-flash-image`） | x0.35 |
+| `image-standard` / `image-pro` / `image-ultra` | 全能图片 2.5 Fast / Pro / Ultra | x0.7 / x1 / x2.4 |
+| `image-26-fast` / `image-26-pro` / `image-26-ultra` | 全能图片 2.6 Fast / Pro / Ultra | x7 / x9 / x9 |
+| `video-auto` | 自动（按实际命中模型计费） | — |
+| `video-standard` / `video-happywan` | Minimax H3 / HappyWan | x0.63 / x0.75 |
+| `video-pro` / `video-ultra` / `video-sd26` | 全能视频 2.0 Fast / 2.5 / 2.6 | x1 / x1.89 / x1.89 |
+
+倍率以 Accio 实时目录为准。明确选了某个生图模型时，失败会直接报错，不会偷偷换成别的模型。
 
 用法：
 
@@ -91,6 +98,10 @@ accio 账号时会自动导入，无需重新登录。导入后旧槽不动，�
   可用 `MAGPIE_ACCIO_CLIENT_VERSION` 显式覆盖。
 - **商户空间就是 team**：所有请求带 `x-team-id`，额度类端点还要 `?teamId=`
   （只带头会 406）。空间选择存进账号槽，续期时原样保留。
+- **媒体选模靠 `media_model_code`**：生图上行 `model` 固定 `gpt-image-2`，真正
+  的模型由 `properties.media_model_code`（+ `media_catalog_version`、
+  `media_operation`）决定，与官方客户端一致；视频把目录 code 交给
+  `/api/video/model/route`。
 - **`refresh_token` 一次性轮换**：进程内去重 + 按 token 指纹加跨进程锁 +
   国内 / 国际两个槽之间同步新凭据，避免并发续期把账号标死。
 - **风控拦截页**：网关回 `200/401/403 + text/html` 时直接报 `PERMISSION_DENIED`

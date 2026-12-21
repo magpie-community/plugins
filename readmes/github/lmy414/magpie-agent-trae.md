@@ -158,7 +158,7 @@ TraeWork 仍由 Trae 云端编排会话。模型请求通过 Trae 原生反向�
 
 同步器每 5 秒检查连接配置。配置不变时，每 60 秒重新核对 Trae 账户中的模型目录。接口响应和回读确认也需要时间，检查间隔不等于同步耗时。
 
-每次写入前先记录待完成操作，调用接口后回读确认。若响应丢失，下次同步先查询目录，再决定是否重试。移除模型或断开时，只处理日志记录的模型。用户在 Trae 中改过的条目会保留，并报告 `model_edited_in_trae`。账号变化后，插件停止使用旧账号的日志。
+每次写入前先记录待完成操作，调用接口后回读确认。若响应丢失，下次同步先查询目录，再决定是否重试。移除模型或断开时，只处理当前账号日志记录的模型。用户在 Trae 中改过的条目会保留，并报告 `model_edited_in_trae`。账号变化时，插件先把旧账号的日志原子归档为 `managed-models.<accountHash>.json`，再加载新账号自己的归档日志或创建空日志。新账号会正常同步，断开时即使新账号没有日志也会进入 `disconnected`，绝不会把旧账号的 ID、条目或快照用于新账号。日后切回旧账号且仍处于断开状态时，插件会自动恢复该账号的归档日志并撤回孤儿条目，完成后清理归档。
 
 ## 配置与环境变量
 
@@ -204,6 +204,7 @@ macOS 上还可以用 `TRAE_CN_APP_ROOT` 指向应用资源目录。
 | `magpie-trae update [--check]` | 检查 GitHub Releases；不加 `--check` 时交给 `magpie plugin add` 安装最新 Release |
 | `magpie-trae serve` | 只启动桥接，不启用原生同步，用于排查 |
 | `magpie-trae restore-client` | 仅清理 0.3.x 在 Windows 上留下的客户端加载语句 |
+| `magpie-trae reset-journal` | 将当前活动日志归档为账号隔离备份，清除卡住的同步状态并从空日志重新开始 |
 
 `update` 输出 JSON。`action` 取值：`checked`、`up_to_date`、`updated`、`failed`、`error`。仅 `failed` 和 `error` 会把退出码设为 1。安装失败时附带可手动执行的 `hint`。
 
@@ -220,7 +221,8 @@ macOS 上还可以用 `TRAE_CN_APP_ROOT` 指向应用资源目录。
 | 文件 | 位置 | 内容 |
 | --- | --- | --- |
 | 连接信息 | `~/.config/magpie-trae/connection.json` | Magpie 网关地址、密钥和所选模型，可能含凭据 |
-| 模型恢复日志 | `~/.config/magpie-trae/managed-models.json` | 同步日志，断开时用于撤回，可能含凭据 |
+| 模型恢复日志 | `~/.config/magpie-trae/managed-models.json` | 当前登录账号的活动同步日志，断开时用于撤回，可能含凭据 |
+| 账号归档日志 | `~/.config/magpie-trae/managed-models.<accountHash>.json` | 按 64 位小写账号哈希隔离保存的旧账号日志，用于日后切回账号时撤回云端孤儿条目，可能含凭据 |
 | 同步状态 | `~/.config/magpie-trae/sync-status.json` | 状态、模型数、错误代码、`trust` 通道 |
 | 凭据缓存 | `~/.config/magpie-trae/local-credential.json` | 本机编码后的桥接令牌，绑定当前构建 |
 | 构建核验缓存 | `~/.config/magpie-trae/verified-builds.json` | 库布局、SHA-256 和核验时间 |
@@ -238,7 +240,9 @@ macOS 上还可以用 `TRAE_CN_APP_ROOT` 指向应用资源目录。
 | `trae_credential_profile_unknown` | 原生库缺少可识别的编码结构，或双库交叉校验失败 | 确认安装完整并升级插件 |
 | `trae_credential_self_check_failed` | 编码后无法解回原值 | 升级插件并反馈日志 |
 | `model_edited_in_trae` | 条目在 Trae 中被手动修改 | 插件保留该条目，不再覆盖 |
-| `trae_account_changed` | 登录账号与恢复日志不一致 | 插件停止使用旧账号日志；确认账号后重新同步 |
+| `trae_account_changed` | 检测到旧版活动日志属于其他登录账号 | 插件会自动归档旧日志并加载当前账号的归档。若需要立即清除当前活动日志，运行 `magpie-trae reset-journal` |
+| `sync_account_invalid` | 登录账号或日志中的账号哈希不是 64 位小写十六进制 | 插件拒绝读写云端，检查日志文件并使用 `magpie-trae reset-journal` 归档 |
+| `sync_journal_account_mismatch` | 归档文件名与日志内容的账号哈希不一致 | 插件拒绝使用该归档，修复或移走异常文件后重试 |
 | `trae_journal_scope_changed` | 企业租户或 API 域发生变化 | 切回原环境完成撤回，或先断开再重连 |
 
 报告问题时，提供插件和 Trae 的版本、错误代码和已移除凭据的状态信息。连接信息和恢复日志可能包含凭据，请勿上传。
@@ -246,7 +250,8 @@ macOS 上还可以用 `TRAE_CN_APP_ROOT` 指向应用资源目录。
 ## 回滚、卸载与旧版清理
 
 - 手动接入：在 Magpie 关闭 Trae 接入，再到 Trae 的“设置 → 模型”移除不再使用的手动条目，然后卸载插件。
-- 自动同步：在 Magpie 关闭 Trae 接入，等同步状态变为 `disconnected` 后再卸载。撤回完成前保留 `managed-models.json`。
+- 自动同步：在 Magpie 关闭 Trae 接入，等同步状态变为 `disconnected` 后再卸载。撤回完成前保留当前活动日志和所有 `managed-models.<accountHash>.json` 归档。
+- 如果同步因账号切换卡住，运行 `magpie-trae reset-journal`。命令会归档当前日志并清除 `pending` 状态，后续同步会按当前登录账号建立新的活动日志。
 - 回滚到旧版本：`magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.1"`，或使用对应的 `.tgz`。
 
 ### 旧版 0.3.x 清理
