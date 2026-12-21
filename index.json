@@ -1908,6 +1908,46 @@
       "latest": "0.1.1",
       "readme": "# @magpie-community/agent-opencodereview\n\n[Open Code Review](https://github.com/alibaba/open-code-review) (`ocr`),\nAlibaba's AI code review CLI, as a magpie agent. With this plugin it is on\nmagpie's Agents page like the agents magpie ships with: pick one of magpie's\nmodels for it and `ocr review` / `ocr scan` run on that model.\n\nThis is an unofficial integration: Open Code Review is Alibaba's, and this\nplugin is not affiliated with or endorsed by Alibaba. The icon is Open Code\nReview's own logo, which magpie references by URL.\n\n```sh\nmagpie plugin add @magpie-community/agent-opencodereview\n```\n\nThen pick one of magpie's models in Open Code Review's row. magpie writes into\n`~/.opencodereview/config.json`:\n\n```json\n{\n  \"model\": \"zai/glm-5.3\",\n  \"provider\": \"magpie\",\n  \"custom_providers\": {\n    \"magpie\": {\n      \"url\": \"http://127.0.0.1:3425\",\n      \"protocol\": \"anthropic\",\n      \"api_key\": \"magpie-…\"\n    }\n  }\n}\n```\n\n## What it owns\n\n| Key | Value |\n|---|---|\n| `provider` | `magpie` |\n| `model` | the magpie model picked |\n| `custom_providers.magpie.url` | the gateway's base address, with no `/v1` |\n| `custom_providers.magpie.protocol` | `anthropic` |\n| `custom_providers.magpie.api_key` | the key magpie keeps for ocr |\n\n`provider` and `model` are ocr's own selection; `protocol: \"anthropic\"` makes\nocr speak the Anthropic Messages API. The url has no `/v1` suffix because ocr\nappends `/v1/messages` itself. These are the keys `ocr config set` writes for a\ncustom provider (`provider`, `custom_providers.<name>.url`, `.protocol`,\n`.api_key`).\n\nEverything else stays yours: other `custom_providers` entries, `providers`,\n`llm`, `max_tokens`, `effort`, `language`, `mcp_servers`, `rule.json` and\nsessions. magpie edits keys in place and stashes what it replaces.\n\nReasoning effort (`effort: true` / `magpie opencodereview effort <level>`) is\napplied at magpie's gateway for requests from ocr, leaving ocr's own `effort`\nsetting (review rounds) in `config.json` untouched.\n\nA `custom_providers.magpie` you had before is replaced whole while connected —\nthe three fields above, and nothing else — and restored on disconnect. Its\nvalues come back; its formatting and comments do not. Keep a manual service you\nneed beside magpie under another provider name.\n\nThe plugin gives ocr no Library instructions, MCP servers or skills: ocr keeps\nits own `rule.json` and `mcp_servers`.\n\n## Disconnecting\n\nocr reads the file on every run, so the next `ocr review` / `ocr scan` uses the\nnew model: no restart. Disconnecting — picking ocr's own model again or\nswitching it off — puts back the `provider`, `model` and\n`custom_providers.magpie` values magpie replaced, and removes the keys it\nadded. A machine with no config file at all is left an empty\n`custom_providers` object; ocr ignores it.\n\nDisconnect before disabling or uninstalling the plugin: removing a plugin does\nnot run the agent's disconnect, and ocr would keep pointing at a gateway that\nis no longer configured for it. If that happens, set `provider` back to the\nprovider you used before, or remove `provider` and `custom_providers.magpie`\nby hand.\n\n## Other ways ocr finds an endpoint\n\nocr resolves its endpoint from the config file first, then `OCR_LLM_URL`,\n`OCR_LLM_TOKEN` and `OCR_LLM_MODEL`, then `ANTHROPIC_BASE_URL`,\n`ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_MODEL`, then shell rc files. A complete\nconfig file wins, so the saved `magpie` provider takes precedence over those\nvariables (checked with ocr v1.13.2). `ocr llm test` sends a test conversation\nto the configured model and is the quickest way to verify the setup.\n\n## Configuration path\n\nocr keeps its config at `~/.opencodereview/config.json`, its home taken from\nthe OS. It has no flag or environment variable that moves it (v1.13.2), so a\ndifferent `HOME` (or `USERPROFILE` on Windows) is the only way it moves; the\ndescriptor uses the same `~` magpie expands.\n\n## Requirements and verified versions\n\nmagpie installed and signed in; `ocr` installed with\n`npm install -g @alibaba-group/open-code-review`.\n\nTried on macOS 26.6.2 arm64 with magpie 0.1.1326 and ocr 1.13.2, including\n`ocr llm test`'s tool round trip and disconnect restoring a pre-existing\nconfig. The descriptor has no platform-specific code; the same path and keys\napply on macOS, Linux and Windows, though only macOS was tried.\n\n## Development\n\n```sh\nbun test packages/opencodereview\nmagpie plugin add ./packages/opencodereview   # try it on your own magpie\n```\n\nThe module is one file with no imports, run by magpie's engine. The\nrepository's `scripts/check.mjs` skips agent packages; this package's test\nchecks the descriptor and what `connect` returns.\n\nHow agent plugins work: [usemagpie.ai/docs/plugins#agents](https://usemagpie.ai/docs/plugins#agents).\n"
     },
+    "@magpie-community/agent-openfish": {
+      "versions": {
+        "0.1.0": {
+          "file": "tgz/magpie-community-agent-openfish-0.1.0.tgz",
+          "integrity": "sha512-r4FsjDGDsyAQOH6oxy0CXYCVCUap16S81Jo/taLqUSSIpE0bJm+UF55KplgqXE9Fwc6JjAM6Ld/OPYsz1ZVPtQ==",
+          "time": "2026-12-21T05:13:16.537Z",
+          "manifest": {
+            "name": "@magpie-community/agent-openfish",
+            "version": "0.1.0",
+            "description": "OpenFish (Eas00000n/OpenFish) as a magpie agent: pick one of magpie's models for it on the Agents page",
+            "type": "module",
+            "files": [
+              "openfish.agent.js",
+              "README.md"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-agent",
+              "openfish",
+              "llm-gateway"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/agent-openfish"
+            },
+            "scripts": {
+              "test": "bun test openfish.test.mjs"
+            },
+            "magpie": {
+              "agent": "./openfish.agent.js",
+              "icon": "https://raw.githubusercontent.com/Eas00000n/OpenFish/main/design/logo/whale/tile.svg"
+            }
+          }
+        }
+      },
+      "latest": "0.1.0",
+      "readme": "# @magpie-community/agent-openfish\n\n[OpenFish](https://github.com/Eas00000n/OpenFish) as a magpie agent. With this plugin installed, **OpenFish** appears on magpie's **Agents** page and in `magpie ls` like the built-in agents.\n\n```sh\nmagpie plugin add @magpie-community/agent-openfish\n```\n\n## Use\n\nPick one of magpie's models or routing groups in **OpenFish**'s row on the **Agents** page (or run `magpie openfish <provider>/<model>`). Magpie writes into `~/.openfish/config.json`:\n\n```json\n{\n  \"provider\": {\n    \"id\": \"custom\",\n    \"baseUrl\": \"http://127.0.0.1:3425/v1\",\n    \"apiKey\": \"magpie-openfish\",\n    \"model\": \"<provider>/<model>\",\n    \"utilityModel\": \"<provider>/<model>\",\n    \"vision\": true,\n    \"keys\": { \"custom@127.0.0.1:3425\": \"magpie-openfish\" },\n    \"activeProfile\": null,\n    \"utilityProfile\": null,\n    \"headers\": null\n  }\n}\n```\n\nOpenFish's `custom` preset is its generic OpenAI-compatible provider. Magpie sets `provider.id` to `custom`, its `baseUrl` to the gateway's `/v1`, `apiKey` to the agent's own gateway key (`magpie-openfish`), and both `provider.model` and `provider.utilityModel` to the picked model so background and utility calls also go through magpie. The key slot OpenFish's own `keySlot(\"custom\", baseUrl)` computes is kept in `provider.keys` beside any other host's keys, without replacing them.\n\n`provider.vision` follows the picked model's image modality when magpie knows it. Any saved `activeProfile`/`utilityProfile` and the previous provider's custom `headers` are cleared to `null` while connected, so a stale profile or header cannot override the custom provider; magpie stashes what each field held before and restores it on disconnect. All other OpenFish settings stay as they are.\n\nRestart running OpenFish after choosing a model or disconnecting: OpenFish reads `config.json` when it starts. Changing the model in magpie updates both `model` and `utilityModel` in place.\n\n## Notes and limits\n\n- Detection is the default data folder `~/.openfish` and its `config.json`; OpenFish has no global CLI command in `package.json`. Magpie's agent plugin path is resolved statically, so an `OPENFISH_HOME` outside `~/.openfish` is not followed by this plugin yet.\n- Per-pet providers saved in OpenFish's `pet.json` take precedence over the shared `config.json` provider and are left untouched.\n- `provider.keys`, `provider.model` and `provider.utilityModel` are the only provider fields magpie owns while connected; switching OpenFish off, or picking OpenFish's own model again, restores the prior provider values.\n\nHow agent plugins work: [usemagpie.ai/docs/plugins#agents](https://usemagpie.ai/docs/plugins#agents).\n"
+    },
     "@magpie-community/agent-pi-desktop": {
       "versions": {
         "0.2.0": {
@@ -62809,9 +62849,66 @@
               "maxConcurrency": 8
             }
           }
+        },
+        "0.1.23": {
+          "file": "tgz/magpie-community-opencode-mistral-vibe-auth-0.1.23.tgz",
+          "integrity": "sha512-eYa/AMPqBwu12U88Pq2e3RnbIE6pbjTnITrczqYmdv7Y8Zq7/QLeczLatJSTbDvw3y4OtlOCVr8GhOQ+v/FOig==",
+          "time": "2026-12-21T05:13:16.795Z",
+          "manifest": {
+            "name": "@magpie-community/opencode-mistral-vibe-auth",
+            "version": "0.1.23",
+            "description": "Magpie/OpenCode model provider for a Mistral Le Chat plan's Vibe allowance, through Mistral's own Vibe harness over the Agent Client Protocol (vibe-acp)",
+            "type": "module",
+            "main": "./opencode.mjs",
+            "exports": {
+              ".": "./opencode2.mjs"
+            },
+            "files": [
+              "index.mjs",
+              "relay.mjs",
+              "anthropic.mjs",
+              "acp.mjs",
+              "mcp-server.mjs",
+              "platform.mjs",
+              "proc.mjs",
+              "install.mjs",
+              "signin.mjs",
+              "usage.mjs",
+              "opencode.mjs",
+              "opencode2.mjs",
+              "README.md",
+              "README.en.md",
+              "LICENSE",
+              "NOTICE.md"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-plugin",
+              "opencode",
+              "opencode-plugin",
+              "mistral",
+              "vibe",
+              "acp"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/mistral-vibe"
+            },
+            "scripts": {
+              "test": "bun test"
+            },
+            "engines": {
+              "magpie": ">=0.1.4246"
+            },
+            "magpie": {
+              "maxConcurrency": 8
+            }
+          }
         }
       },
-      "latest": "0.1.21",
+      "latest": "0.1.23",
       "readme": "# Mistral Vibe\n\n用 Le Chat 套餐（Pro、Team、Student）里的 Vibe 额度，在任意 Agent 里使用 Mistral 的模型。\n\n请求由 Mistral 自己的 Vibe 通过 ACP（`vibe-acp`）发出，本插件自己不向 Mistral 发模型请求（自己发的只有卡片读取套餐账单、读取账号的模型目录，都和 Vibe CLI 的做法一样）。Mistral 的说法是：通过 ACP 在第三方工具里使用 Mistral 的 harness 是允许的。所以从 12-01 起，用量照样算在套餐的 Vibe 额度里，不算 API 额度。\n\n## 使用\n\n1. 在 magpie 的「插件」页安装 Mistral Vibe。\n2. 在「提供方」里添加 Mistral Vibe，点「使用 Mistral 登录」，在浏览器里登录并选工作区。也可以粘贴在 console.mistral.ai 上生成的 Vibe 密钥。\n3. 本机没有 3.2.0 及以上版本的 `vibe-acp` 时，插件会自动把 Mistral 发布的 vibe-acp 3.2.0 装到插件自己的目录；已经用 `uv tool install mistral-vibe` 装过 3.2.0 及以上版本的，会优先用那一份。\n\n账号卡片显示套餐本月的 Vibe 额度。\n\n## 说明\n\n- 每个对话在自己的 `vibe-acp` 里运行，用的是插件自己的 Vibe 目录，不读也不改你的 `~/.vibe` 和系统钥匙串。\n- Vibe 的提示缓存跟着会话走，所以 Agent 的对话在最后一条消息后保留 `vibe-acp` 一小时，一次性的请求（生成标题、补全建议）保留十分钟。同时超过八个对话时，先让出一次性的请求。不接着上一轮的请求（比如 Claude Code 自动模式的审查请求，每次都整段重发）会把同一个会话回退到开头再整段发进去，会话不变，和上一次相同的开头都能命中缓存。Agent 带上自己的会话时（Claude Code 经 magpie 会带），同一会话、同一子 Agent、同一系统提示的请求不论第一条消息是什么都算一个对话，所以审查请求在整个 Claude Code 会话里只用一个会话。从对话历史分出去的旁路请求（补全建议、压缩、`/btw`）接着主对话的会话发，主对话的下一条消息来时会话回退到旁路请求之前，这条消息仍然只发它自己。为了拿到回退要用的消息 id，插件对 vibe-acp 自称 Mistral 的 VS Code 扩展。必须开新会话的对话（magpie 或插件重启、工具变了）这第一条消息只有 Vibe 自己的系统提示能命中缓存。\n- Agent 的工具以 MCP 的形式交给 Vibe。Vibe 每次调用工具前都会询问，插件把这个询问转成 `tool_use` 交回 Agent，拿到结果后同一轮继续。\n- Vibe 不会为对话生成标题，不保存会话记录，也不向 Mistral 发送它的使用和工具事件（Vibe 自带的遥测开关已关闭）。\n- Vibe 不会在提交里加 \"Co-Authored-By: Mistral Vibe\"（它的 `include_commit_signature` 已关闭），提交怎么署名由智能体自己的设置决定。\n- 模型：账号的 Vibe 模型目录里有的（视套餐而定，包括 DeepSeek V4.1 Flash、GLM 5.3 等），列模型时就读取，登录后马上就有；读不到目录、或目录里没有能用的模型时，是 Mistral Medium 3.5 和 Mistral Large 4。用过一次后，只列出正在用的 `vibe-acp` 实际提供的模型（例如 Mistral 对这个账号隐藏了目录里的部分模型时），目录变了再重新读取。\n"
     },
     "@magpie-community/opencode-mobook-auth": {
@@ -93765,10 +93862,85 @@
               }
             }
           }
+        },
+        "0.3.0": {
+          "file": "tgz/magpie-community-page-tools-0.3.0.tgz",
+          "integrity": "sha512-OqS0zVufY5ci9E07OyQDze5TDZrJgwmAVJdg6W15Ai55obQ63sMd1+un5RFbal6u4bbCs+BWWfLvMjkc+IHPSg==",
+          "time": "2026-12-21T05:13:17.068Z",
+          "manifest": {
+            "name": "@magpie-community/page-tools",
+            "version": "0.3.0",
+            "description": "MCP Toolbox control panel and local MCP sidecar for Magpie: 3-tier priority web search, image generation via Magpie's enabled image models, the official gemini-api CLI routed through Magpie's native Google gateway, and hot-reloading SEP-2640 skills distribution.",
+            "type": "module",
+            "main": "./index.mjs",
+            "files": [
+              "index.mjs",
+              "src",
+              "page",
+              "static",
+              "README.md",
+              "LICENSE"
+            ],
+            "scripts": {
+              "start": "bun run index.mjs",
+              "test": "bun test test/"
+            },
+            "engines": {
+              "magpie": ">=0.1.1340"
+            },
+            "keywords": [
+              "magpie",
+              "magpie-page",
+              "magpie-plugin",
+              "mcp",
+              "web-search",
+              "skills",
+              "image-generation",
+              "gemini"
+            ],
+            "author": "ClickPM",
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/page-tools"
+            },
+            "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/page-tools",
+            "bugs": {
+              "url": "https://github.com/magpie-community/plugins/issues"
+            },
+            "magpie": {
+              "name": "MCP Tools",
+              "summary": {
+                "en": "Local MCP Toolbox and bilingual control panel inside Magpie: exposes four loopback Streamable HTTP MCP servers — /mcp/search (3-tier priority web search across Codex Responses, Perplexity /search, and Magpie keyless websearch), /mcp/skills (hot-reloading SEP-2640 skill manuals), /mcp/image (image generation/editing through the image models enabled in the local Magpie, with live model selection), and /mcp/gemini-api (the official google-gemini/gemini-api CLI v0.8.0, pinned SHA-256, installed only on explicit click, routed through Magpie's /v1/magpie/native/google gateway by default with optional manual keys and per-tool toggles). Binds strictly to 127.0.0.1 (port 3432 by default) with per-start page token, Host checks, and JSON-only UI mutations.",
+                "zh": "内置于 Magpie 的本地 MCP 工具箱与双语控制面板：在回环地址提供四个 Streamable HTTP MCP 服务——/mcp/search（三梯队优先级联网搜索：Codex Responses / Perplexity /search / Magpie 免 Key 搜索）、/mcp/skills（热更新 SEP-2640 技能手册分发）、/mcp/image（通过本机 Magpie 已启用的图像模型生成/编辑图像，支持在线模型选择）、/mcp/gemini-api（官方 google-gemini/gemini-api CLI v0.8.0，SHA-256 锁定，仅点击后安装，默认经 Magpie /v1/magpie/native/google 原生通道转发并支持可选手动密钥与按工具开关）。固定监听 127.0.0.1（默认端口 3432），由每次启动随机生成的页面口令、Host 校验与仅限 JSON 的写请求保护。"
+              },
+              "page": {
+                "title": "MCP Tools",
+                "titles": {
+                  "zh": "MCP 工具箱",
+                  "zh-TW": "MCP 工具箱"
+                },
+                "file": "page/index.html",
+                "icon": "page/icon.svg",
+                "service": {
+                  "port": 3432,
+                  "option": "port"
+                }
+              },
+              "permissions": [],
+              "options": {
+                "port": 3432,
+                "magpieLocalUrl": "http://127.0.0.1:3425",
+                "publicUrl": "",
+                "geminiApiPath": ""
+              }
+            }
+          }
         }
       },
-      "latest": "0.2.0",
-      "readme": "# @magpie-community/page-tools\n\n**MCP Tools（MCP 工具箱）** — a local-first Magpie sidebar page plugin and zero-dependency Bun MCP sidecar exposing three loopback Streamable HTTP MCP servers with a bilingual (`en` / `zh`) control panel:\n\n- **`/mcp/search` (`web-search`, 4 tools)**: 3-tier priority web search (`codex` Responses API → Perplexity `/search` API → local/remote Magpie keyless websearch), structured `perplexity_search`, keyless `web_fetch` (via Magpie), and `search_status`.\n- **`/mcp/skills` (`skills`, 3 tools + SEP-2640)**: Serves MCP usage manuals (`SKILL.md` + supporting files) from `<dataDir>/skills` with hot reload via atomic symlink swaps and `.generation` watching.\n- **`/mcp/image` (`image-gen`, 3 tools)**: `generate_image` / `edit_image` / `image_status` through the image models enabled in the **local Magpie gateway** — the panel lists the live models (from `GET /v1/models?kind=image`) as segmented radio buttons and saves your default. Results return inline image content plus signed `/files/*` download links.\n## Installation\n\n```sh\nmagpie plugin add @magpie-community/page-tools\n```\n\nOnce installed, Magpie starts the local service automatically on `127.0.0.1:3432` (configurable via plugin option `port`) and adds **MCP Tools / MCP 工具箱** to the sidebar.\n\nTo expose the MCP servers through Magpie's Library, register the loopback endpoints (`http://127.0.0.1:<port>/mcp/search`, `/mcp/skills`, `/mcp/image`) with `Authorization: Bearer <token>` using the generated token at `<magpie-config-dir>/plugin-data/page-tools/tools-mcp-token`.\n\n## Plugin Options\n\n- `port` (default `3432`): Loopback TCP port for the local control panel and MCP endpoints.\n- `magpieLocalUrl` (default `http://127.0.0.1:3425`): Local Magpie base URL used for the `magpie` search tier, `web_fetch`, image model listing and image generation/edits.\n- `publicUrl` (optional, empty by default): Public `http(s)` base URL used **only** to build `/files/*` download links (e.g. `https://api.example.com/page-tools` when a reverse proxy forwards those paths). Empty means `http://127.0.0.1:<actual bound port>`.\n\n## Security, Storage & Credential Destinations\n\n- **Loopback only**: Binds strictly to `127.0.0.1` and verifies the `Host` header (`127.0.0.1`, `localhost`, `[::1]`) and bound port on every route to prevent DNS rebinding.\n- **Per-start page token**: Every start generates an in-memory 32-byte random token embedded in `<meta name=\"magpie-page-token\">` of `index.html` (`Cache-Control: no-store`, no `Access-Control-Allow-Origin`). All `/api/ui/*` requests require `X-Page-Token` (verified via `timingSafeEqual`) and `Content-Type: application/json` for mutations; unauthenticated requests return `403` with no CORS headers.\n- **MCP authentication**: All `/mcp/*` endpoints require a loopback peer IP plus the 32-byte random Bearer token stored at mode `0600`.\n- **Signed media files**: `/files/*` links are HMAC-SHA256 signed with a random per-install secret, expire after 1 hour, and are capped at 256 MiB on disk with eviction. Signature, expiry and `Host` are verified on every download.\n- **SSRF guard**: Every outbound fetch of a model-supplied URL (image reference inputs, image result URLs, gemini-api media inputs) resolves DNS and rejects private/loopback/link-local addresses — including IPv4-mapped IPv6 forms and redirect chains re-checked per hop. The single exception is the `magpieLocalUrl` origin itself, which is loopback by design.\n- **Storage**: All data lives strictly under `<magpie-config-dir>/plugin-data/page-tools/` (`0700`):\n  - `config.json` (`0600`): Plaintext configuration and any API keys you explicitly enter (Codex gateway key, Perplexity API key, optional image gateway key).\n  - `tools-mcp-token` (`0600`): Generated Bearer token for local MCP clients.\n  - `media-secret` (`0600`) + `files/`: HMAC key and stored media.\n  - `model-keys.json` (optional, read-only): Optional gateway base/key file inherited by the Codex tier or remote Magpie fallback.\n  - `skills/` (read-only): Directory scanned by `/mcp/skills`.\n  - Magpie's own config files are never written; the service always honors Magpie's `input.directory` (`configDir`).\n- **Remote hosts & credentials**: Outbound requests occur only when you call a tool or click Test/Install in the panel:\n  - `codex` search tier sends your configured `search.codex.apiKey` (or `model-keys.json` key) as `Authorization: Bearer` to `${base}/v1/responses`.\n  - `perplexity` tier sends `search.perplexity.apiKey` (or `PERPLEXITY_API_KEY`) as `Authorization: Bearer` to `${search.perplexity.baseUrl}/search` (`https://api.perplexity.ai/search` by default).\n  - `magpie` search tier / `web_fetch` send the search query or fetch URL to Magpie's local `/mcp/magpie/web-search` at `magpieLocalUrl` with no API key; only if you explicitly enable `useRemoteFallback` does it send the `model-keys.json` key to `${remoteBase}/mcp/magpie/web-search`.\n  - `image-gen` sends prompts, sizes and reference images to `${magpieLocalUrl}/v1/images/generations` (or `/v1/images/edits`). The optional `image.apiKey` gateway key is sent as `Authorization: Bearer` **only** to the `magpieLocalUrl` origin — never to result-URL hosts, which are fetched keyless through the SSRF guard.\n\n## Tests\n\n```sh\nbun test test/\n```\n"
+      "latest": "0.3.0",
+      "readme": "# @magpie-community/page-tools\n\n**MCP Tools（MCP 工具箱）** — a local-first Magpie sidebar page plugin and zero-dependency Bun MCP sidecar exposing four loopback Streamable HTTP MCP servers with a bilingual (`en` / `zh`) control panel:\n\n- **`/mcp/search` (`web-search`, 4 tools)**: 3-tier priority web search (`codex` Responses API → Perplexity `/search` API → local/remote Magpie keyless websearch), structured `perplexity_search`, keyless `web_fetch` (via Magpie), and `search_status`.\n- **`/mcp/skills` (`skills`, 3 tools + SEP-2640)**: Serves MCP usage manuals (`SKILL.md` + supporting files) from `<dataDir>/skills` with hot reload via atomic symlink swaps and `.generation` watching.\n- **`/mcp/image` (`image-gen`, 3 tools)**: `generate_image` / `edit_image` / `image_status` through the image models enabled in the **local Magpie gateway** — the panel lists the live models (from `GET /v1/models?kind=image`) as segmented radio buttons and saves your default. Results return inline image content plus signed `/files/*` download links.\n- **`/mcp/gemini-api` (`gemini-api`, 13 tools)**: the official [`google-gemini/gemini-api-cli`](https://github.com/google-gemini/gemini-api-cli) **v0.8.0** wrapped with strict argv hygiene — `generate` (text generation with optional media inputs), `image`, `tts`, `music`, `video`, `analyze`, `decide`, `transcribe`, `agent`, `files`, `models`, `voices`, `manage`. Every tool can be toggled individually in the panel (`manage` — an allow-listed subset of environments/triggers/usage/whoami, never credentials/webhooks — ships **disabled**).\n\nNo third-party binary is ever downloaded or executed automatically: the gemini-api CLI is installed only when you click **Install CLI** in the panel.\n## Installation\n\n```sh\nmagpie plugin add @magpie-community/page-tools\n```\n\nOnce installed, Magpie starts the local service automatically on `127.0.0.1:3432` (configurable via plugin option `port`) and adds **MCP Tools / MCP 工具箱** to the sidebar.\n\nTo expose the MCP servers through Magpie's Library, register the loopback endpoints (`http://127.0.0.1:<port>/mcp/search`, `/mcp/skills`, `/mcp/image`, `/mcp/gemini-api`) with `Authorization: Bearer <token>` using the generated token at `<magpie-config-dir>/plugin-data/page-tools/tools-mcp-token`.\n\n## Plugin Options\n\n- `port` (default `3432`): Loopback TCP port for the local control panel and MCP endpoints.\n- `magpieLocalUrl` (default `http://127.0.0.1:3425`): Local Magpie base URL used for the `magpie` search tier, `web_fetch`, image model listing and image generation/edits, and the `gemini-api` Magpie native route (`/v1/magpie/native/<provider>`).\n- `geminiApiPath` (optional, empty by default): Absolute path to your own gemini-api CLI binary. When valid it is used instead of the panel-installed one. This is a plugin option precisely so the web panel cannot choose what the plugin executes — it is ignored unless it is an absolute path to an existing file.\n- `publicUrl` (optional, empty by default): Public `http(s)` base URL used **only** to build `/files/*` download links (e.g. `https://api.example.com/page-tools` when a reverse proxy forwards those paths). Empty means `http://127.0.0.1:<actual bound port>`.\n\n## Security, Storage & Credential Destinations\n\n- **Loopback only**: Binds strictly to `127.0.0.1` and verifies the `Host` header (`127.0.0.1`, `localhost`, `[::1]`) and bound port on every route to prevent DNS rebinding.\n- **Per-start page token**: Every start generates an in-memory 32-byte random token embedded in `<meta name=\"magpie-page-token\">` of `index.html` (`Cache-Control: no-store`, no `Access-Control-Allow-Origin`). All `/api/ui/*` requests require `X-Page-Token` (verified via `timingSafeEqual`) and `Content-Type: application/json` for mutations; unauthenticated requests return `403` with no CORS headers.\n- **MCP authentication**: All `/mcp/*` endpoints require a loopback peer IP plus the 32-byte random Bearer token stored at mode `0600`.\n- **Signed media files**: `/files/*` links are HMAC-SHA256 signed with a random per-install secret, expire after 1 hour, and are capped at 256 MiB on disk with eviction. Signature, expiry and `Host` are verified on every download.\n- **SSRF guard**: Every outbound fetch of a model-supplied URL (image reference inputs, image result URLs, gemini-api media inputs) resolves DNS and rejects private/loopback/link-local addresses — including IPv4-mapped IPv6 forms and redirect chains re-checked per hop. The single exception is the `magpieLocalUrl` origin itself, which is loopback by design.\n- **Storage**: All data lives strictly under `<magpie-config-dir>/plugin-data/page-tools/` (`0700`):\n  - `config.json` (`0600`): Plaintext configuration and any API keys you explicitly enter (Codex gateway key, Perplexity API key, optional image or gemini-api gateway key, manual Gemini keys).\n  - `bin/gemini-api`: the pinned CLI, only after you click Install.\n  - `gemini-home/` (`0700`): sandboxed HOME/XDG directory for the CLI so it never reads or writes the host user's gemini-api config; the CLI is spawned with a minimal allow-listed environment (PATH, proxy variables, SSL cert paths, locale) plus `GEMINI_API_KEY` when set — never Magpie's own environment.\n  - `tools-mcp-token` (`0600`): Generated Bearer token for local MCP clients.\n  - `media-secret` (`0600`) + `files/`: HMAC key and stored media.\n  - `model-keys.json` (optional, read-only): Optional gateway base/key file inherited by the Codex tier or remote Magpie fallback.\n  - `skills/` (read-only): Directory scanned by `/mcp/skills`.\n  - Magpie's own config files (including `providers.json`) are never read or written.\n- **Remote hosts & credentials**: Outbound requests occur only when you call a tool or click Test/Install in the panel:\n  - `codex` search tier sends your configured `search.codex.apiKey` (or `model-keys.json` key) as `Authorization: Bearer` to `${base}/v1/responses`.\n  - `perplexity` tier sends `search.perplexity.apiKey` (or `PERPLEXITY_API_KEY`) as `Authorization: Bearer` to `${search.perplexity.baseUrl}/search` (`https://api.perplexity.ai/search` by default).\n  - `magpie` search tier / `web_fetch` send the search query or fetch URL to Magpie's local `/mcp/magpie/web-search` at `magpieLocalUrl` with no API key; only if you explicitly enable `useRemoteFallback` does it send the `model-keys.json` key to `${remoteBase}/mcp/magpie/web-search`.\n  - `image-gen` sends prompts, sizes and reference images to `${magpieLocalUrl}/v1/images/generations` (or `/v1/images/edits`). The optional `image.apiKey` gateway key is sent as `Authorization: Bearer` **only** to the `magpieLocalUrl` origin — never to result-URL hosts, which are fetched keyless through the SSRF guard.\n  - `gemini-api` defaults to Magpie's native passthrough route (`--server-url ${magpieLocalUrl}/v1/magpie/native/<provider>`, default `google`, requires Magpie `>=0.1.6789` for `x-goog-api-key` signing), so Google provider keys stay inside Magpie and every request goes through Magpie's gateway holds, masking, usage logging and key pooling. `GEMINI_API_KEY` carries only the optional gateway key (or is left unset on loopback). Alternatively you can switch the panel to manual keys stored in `config.json`, which calls `generativelanguage.googleapis.com` directly via the CLI with round-robin rotation. Both error and success outputs are scrubbed of configured secrets. Media inputs you pass must be `files/<id>` URIs, YouTube URLs, data URIs or public `http(s)` URLs — never local paths.\n  - The CLI binary itself is downloaded — only when you click **Install CLI** — from `github.com/google-gemini/gemini-api-cli` release `v0.8.0`, picking the asset for your platform/arch (`darwin`/`linux`/`win32` × `arm64`/`x64`), capped at 32 MiB while streaming, and verified against the release's SHA-256 values pinned in the package source. Checksums are never fetched at runtime.\n\n## Tests\n\n```sh\nbun test test/\n```\n"
     },
     "@magpie-community/page-ua-switcher": {
       "versions": {
