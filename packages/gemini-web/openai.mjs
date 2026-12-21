@@ -1,4 +1,4 @@
-import { heldFrom, parse, stripEmptyFences } from "./tool-calls.mjs"
+import { brokenCallError, heldFrom, parse, stripEmptyFences } from "./tool-calls.mjs"
 
 const enc = new TextEncoder()
 // Gemini web reports no token counts; approximate at 3 characters per token.
@@ -8,7 +8,7 @@ const usage = (promptTokens, text, reasoning = "") => {
 }
 const sseEvent = (data) => enc.encode(`data: ${typeof data === "string" ? data : JSON.stringify(data)}\n\n`)
 
-export async function sse({ id, model, ask, signal, promptTokens = () => 0, newId }) {
+export async function sse({ id, model, ask, signal, promptTokens = () => 0, newId, tools, toolChoice }) {
   const abort = new AbortController(), both = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal, buf = []
   let ctl = null, ended = false, failure = null, begun = false, text = "", shown = 0, reasoning = "", onFirst
   const first = new Promise((r) => (onFirst = r))
@@ -16,20 +16,30 @@ export async function sse({ id, model, ask, signal, promptTokens = () => 0, newI
   const send = (delta, finish = null, extra = {}) =>
     push(sseEvent({ id, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, delta, finish_reason: finish }], ...extra }))
   const emit = ({ text: next = "", reasoning: nextR = "" }) => {
-    if (nextR.startsWith(reasoning) && nextR.length > reasoning.length) { send({ reasoning_content: nextR.slice(reasoning.length) }); reasoning = nextR }
+    let sent = false
+    if (nextR.startsWith(reasoning) && nextR.length > reasoning.length) { send({ reasoning_content: nextR.slice(reasoning.length) }); reasoning = nextR; sent = true }
     if (next.startsWith(text.slice(0, shown))) {
       text = next
       const upto = heldFrom(next)
-      if (upto > shown) { send({ content: next.slice(shown, upto) }); shown = upto }
+      if (upto > shown) { send({ content: next.slice(shown, upto) }); shown = upto; sent = true }
     }
+    return sent
   }
   send({ role: "assistant", content: "" })
   ;(async () => {
     try {
-      const final = await ask((r) => { begun = true; onFirst(); emit(r) }, both)
+      const final = await ask((r) => {
+        const sent = emit(r)
+        // While a leading tool-call payload is still held (nothing emitted yet),
+        // defer stream opening so a retry or contract error surfaces as HTTP 502.
+        if (sent || (!tools && (r.text || r.reasoning))) { begun = true; onFirst() }
+      }, both)
+      const p = parse(final?.text ?? text, newId, { tools, toolChoice })
+      if (tools && !p.calls.length && p.broken) throw brokenCallError(p.broken, "Gemini 网页版")
       begun = true
+      onFirst()
       emit(final)
-      const p = parse(final?.text ?? text, newId), prefix = text.slice(0, shown)
+      const prefix = text.slice(0, shown)
       let tail = p.raw.startsWith(prefix) ? p.raw.slice(prefix.length) : ""
       if (p.calls.length) tail = stripEmptyFences(tail).trim() ? stripEmptyFences(tail).trimEnd() : ""
       if (tail) send({ content: tail })
@@ -54,8 +64,9 @@ export async function sse({ id, model, ask, signal, promptTokens = () => 0, newI
   )
 }
 
-export function completion({ id, model, final, promptTokens, newId }) {
-  const { text, calls } = parse(final.text ?? "", newId)
+export function completion({ id, model, final, promptTokens, newId, tools, toolChoice }) {
+  const { text, calls, broken } = parse(final.text ?? "", newId, { tools, toolChoice })
+  if (tools && !calls.length && broken) throw brokenCallError(broken, "Gemini 网页版")
   const message = { role: "assistant", content: text || (calls.length ? null : ""), ...(final.reasoning ? { reasoning_content: final.reasoning } : {}), ...(calls.length ? { tool_calls: calls } : {}) }
   return { id, object: "chat.completion", created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, message, finish_reason: calls.length ? "tool_calls" : "stop" }], usage: usage(promptTokens, final.text, final.reasoning) }
 }

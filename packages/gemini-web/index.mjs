@@ -8,23 +8,36 @@ import { GeminiError, KNOWN, MODELS, Session, safeFetch } from "./gemini.mjs"
 import { checkCredits } from "./credits.mjs"
 import { completion, sse } from "./openai.mjs"
 import { TOOL_LIMIT_CORRECTION, flatten, toolsOn } from "./prompt.mjs"
-import { claimsToolLimit, hasToolCall, parse } from "./tool-calls.mjs"
+import { brokenToolRetryMessage, claimsToolLimit, hasToolCall, heldFrom, parse } from "./tool-calls.mjs"
 
 const ID = "gemini-web", BASE = "https://gemini-web.invalid/v1", ANONYMOUS = "anonymous"
 const VISITOR = { "gemini-auto": MODELS["gemini-auto"] }, HOLD_SHORT = 240, HOLD_LONG = 1200
 const held = (text) => !hasToolCall(text) && text.length <= HOLD_LONG && (text.length < HOLD_SHORT || claimsToolLimit(text))
 
-// Retry once when a tool-enabled reply falsely claims tool calls are exhausted instead of calling a tool.
-async function askOnce(ask, prompt, { tools, onUpdate, signal } = {}) {
+// Retry once (unseen if nothing streamed yet) when a tool-enabled reply either
+// falsely claims tool calls are exhausted or writes a tool call that cannot be read.
+async function askOnce(ask, prompt, { tools, toolList, toolChoice, onUpdate, signal } = {}) {
   if (!tools) return ask(prompt, { onUpdate, signal })
   let shown = false
   const hold = (r) => {
-    if (!shown && held(r.text ?? "")) { if (r.reasoning) onUpdate?.({ text: "", reasoning: r.reasoning }); return }
+    const t = r.text ?? ""
+    if (!shown && (held(t) || heldFrom(t) === 0)) {
+      if (r.reasoning) onUpdate?.({ text: "", reasoning: r.reasoning })
+      return
+    }
     shown = true; onUpdate?.(r)
   }
   const first = await ask(prompt, { onUpdate: hold, signal }), text = first.text ?? ""
-  if (shown || text.length > HOLD_LONG || !claimsToolLimit(text) || parse(text).calls.length) return first
-  return ask(prompt + "\n\n" + TOOL_LIMIT_CORRECTION, { onUpdate, signal })
+  if (shown) return first
+  const parsed = parse(text, undefined, { tools: toolList, toolChoice })
+  if (parsed.calls.length) return first
+  if (text.length <= HOLD_LONG && claimsToolLimit(text)) {
+    return ask(prompt + "\n\n" + TOOL_LIMIT_CORRECTION, { onUpdate, signal })
+  }
+  if (parsed.broken) {
+    return ask(prompt + "\n\n" + brokenToolRetryMessage(toolChoice, toolList), { onUpdate, signal })
+  }
+  return first
 }
 
 const json = (status, message, type) => new Response(JSON.stringify({ error: { message, type } }), { status, headers: { "Content-Type": "application/json" } })
@@ -264,9 +277,11 @@ export function createPlugin({
                 }
               }
               : (text, o) => s.ask(text, { ...o, model: s.signedIn ? m : {} })
+          const toolList = tools ? body.tools : undefined
+          const toolChoice = tools ? body.tool_choice : undefined
           try {
-            if (body.stream) return await sse({ id, model, signal, newId, promptTokens, ask: (onUpdate, sig) => askOnce(ask, prompt, { tools, onUpdate, signal: sig }) })
-            return Response.json(completion({ id, model, final: await askOnce(ask, prompt, { tools, signal }), promptTokens: promptTokens(), newId }))
+            if (body.stream) return await sse({ id, model, signal, newId, promptTokens, tools: toolList, toolChoice, ask: (onUpdate, sig) => askOnce(ask, prompt, { tools, toolList, toolChoice, onUpdate, signal: sig }) })
+            return Response.json(completion({ id, model, final: await askOnce(ask, prompt, { tools, toolList, toolChoice, signal }), promptTokens: promptTokens(), newId, tools: toolList, toolChoice }))
           } catch (e) {
             if (e?.name === "AbortError" || e?.name === "TimeoutError") throw e
             if (e?.signIn) throw Object.assign(new Error(e.message), { signIn: "expired" })
