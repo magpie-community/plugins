@@ -92,7 +92,7 @@ test("the address is omp's: stencil.so, client omp, its scopes, PKCE S256, a sta
   expect(r.status).toBe(200)
   expect(r.close).toBe("close")
   const done = await result
-  expect(done).toEqual({ type: "success", access: "acc-1", refresh: "ref-1", expires: NOW + 3600e3, accountId: "me@example.com", email: "me@example.com", sub: "user-7" })
+  expect(done).toEqual({ type: "success", access: "acc-1", refresh: "ref-1", expires: NOW + 3600e3, accountId: "me@example.com", uid: "user-7", email: "me@example.com", sub: "user-7" })
   const form = fake.seen.token[0].form
   expect(form).toMatchObject({ grant_type: "authorization_code", client_id: "omp", code: "the-code", redirect_uri: redirect })
   expect(createHash("sha256").update(form.code_verifier).digest("base64url")).toBe(q.get("code_challenge"))
@@ -166,6 +166,54 @@ test("userinfo failing still signs in, named by nothing", async () => {
   const { q, redirect, ports, result } = await start(stencil({ who: () => json({}, 500) }))
   await paste(ports, `${redirect}?code=c&state=${q.get("state")}`)
   expect(await result).toEqual({ type: "success", access: "acc-1", refresh: "ref-1", expires: NOW + 3600e3 })
+})
+
+test("userinfo names the account by email, else name, preferred_username or username", async () => {
+  const signIn = async (who) => {
+    const { q, redirect, ports, result } = await start(stencil({ who: () => json(who) }))
+    await paste(ports, `${redirect}?code=c&state=${q.get("state")}`)
+    return result
+  }
+  expect(await signIn({ sub: "user-7", email: "me@example.com", name: "Chen" })).toMatchObject({ accountId: "me@example.com", email: "me@example.com", sub: "user-7" })
+  expect(await signIn({ sub: "user-7", name: "Chen", preferred_username: "chen-p", username: "chen-u" })).toMatchObject({ accountId: "Chen", sub: "user-7" })
+  expect(await signIn({ sub: "user-7", preferred_username: "chen-p", username: "chen-u" })).toMatchObject({ accountId: "chen-p" })
+  expect(await signIn({ sub: "user-7", username: "chen-u" })).toMatchObject({ accountId: "chen-u" })
+  expect(await signIn({ sub: "user-7" })).toMatchObject({ accountId: "user-7" })
+})
+
+test("two accounts with the same display name keep different uids", async () => {
+  const signIn = async (sub, name) => {
+    const { q, redirect, ports, result } = await start(stencil({ who: () => json({ sub, name }) }))
+    await paste(ports, `${redirect}?code=c&state=${q.get("state")}`)
+    return result
+  }
+  const one = await signIn("user-1", "Chen")
+  const two = await signIn("user-2", "Chen")
+  expect(one).toMatchObject({ accountId: "Chen", uid: "user-1", sub: "user-1" })
+  expect(two).toMatchObject({ accountId: "Chen", uid: "user-2", sub: "user-2" })
+  expect(one.uid).not.toBe(two.uid)
+})
+
+test("an aborted callback closes the sign-in's server and ends the wait at once", async () => {
+  const auth = mod.createAuth({}, { now: () => NOW, request: stencil().request, port: 0, timeout: 60_000 })
+  const a = await auth.authorize()
+  const redirect = new URL(a.url).searchParams.get("redirect_uri")
+  const ctl = new AbortController()
+  const result = a.callback(undefined, { signal: ctl.signal })
+  ctl.abort()
+  expect(await result).toEqual({ type: "failed", error: "The sign-in was cancelled." })
+  await expect(real(redirect)).rejects.toThrow()
+})
+
+test("an aborted authorize signal closes its server and ends the wait at once", async () => {
+  const auth = mod.createAuth({}, { now: () => NOW, request: stencil().request, port: 0, timeout: 60_000 })
+  const ctl = new AbortController()
+  const a = await auth.authorize(undefined, { signal: ctl.signal })
+  const redirect = new URL(a.url).searchParams.get("redirect_uri")
+  const result = a.callback()
+  ctl.abort()
+  expect(await result).toEqual({ type: "failed", error: "The sign-in was cancelled." })
+  await expect(real(redirect)).rejects.toThrow()
 })
 
 test("omp's port taken, the sign-in listens on another", async () => {

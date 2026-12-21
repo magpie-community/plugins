@@ -44,6 +44,7 @@ const text = (v) => (typeof v === "string" ? v.trim() : "")
 const positive = (v) => typeof v === "number" && Number.isFinite(v) && v > 0
 const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
 const sha = (v) => createHash("sha256").update(String(v)).digest("hex")
+const withTimeout = (signal, ms) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms))
 
 export class AuthError extends Error {
   constructor(code, expired = false, status = 0) {
@@ -190,7 +191,8 @@ async function whoIs(request, access) {
     })
     if (!r.ok) return {}
     const b = await r.json()
-    return { email: text(b?.email), sub: text(b?.sub) }
+    const name = text(b?.name) || text(b?.preferred_username) || text(b?.username)
+    return { email: text(b?.email), name, sub: text(b?.sub) }
   } catch { return {} }
 }
 
@@ -348,7 +350,8 @@ export function createAuth(client, { now = Date.now, request = (...a) => fetch(.
   // its tab ends on is pasted into magpie, which opens it here, on this
   // port (magpie's pluginsignin_paste.go). So the callback takes this
   // sign-in's state once, and anything else is a 404 that ends nothing.
-  async function authorize() {
+  async function authorize(_inputs, { signal } = {}) {
+    signal?.throwIfAborted()
     signingIn?.()
     const { server, port: at } = await listen(port)
     const redirect = `http://127.0.0.1:${at}${CALLBACK_PATH}`
@@ -362,22 +365,42 @@ export function createAuth(client, { now = Date.now, request = (...a) => fetch(.
     let settle
     const done = new Promise((r) => (settle = r))
     let stage = "waiting" // then "busy", then "over"
+    let closed = false
+    let timer
+    const signals = []
+    const unwatch = () => {
+      for (const s of signals) s.removeEventListener("abort", onAbort)
+      signals.length = 0
+    }
     const close = () => {
+      if (closed) return
+      closed = true
       clearTimeout(timer)
+      unwatch()
       if (signingIn === end) signingIn = null
       server.close()
       server.closeAllConnections?.()
     }
-    const finish = (result) => {
+    const finish = (result, immediate = false) => {
       if (stage === "over") return
       stage = "over"
       settle(result)
-      setTimeout(close, 50).unref?.()
+      if (immediate) close()
+      else setTimeout(close, 50).unref?.()
+    }
+    const cancel = () => finish({ type: "failed", error: "The sign-in was cancelled." }, true)
+    const onAbort = cancel
+    const watch = (s) => {
+      if (!s || stage === "over" || signals.includes(s)) return
+      signals.push(s)
+      if (s.aborted) cancel()
+      else s.addEventListener("abort", onAbort, { once: true })
     }
     const end = () => finish({ type: "failed", error: "This sign-in was replaced by a new one." })
     signingIn = end
-    const timer = setTimeout(() => finish({ type: "failed", error: "The sign-in timed out; start it again." }), timeout)
+    timer = setTimeout(() => finish({ type: "failed", error: "The sign-in timed out; start it again." }), timeout)
     timer.unref?.()
+    watch(signal)
 
     server.on("request", async (req, res) => {
       res.setHeader("Connection", "close")
@@ -409,8 +432,8 @@ export function createAuth(client, { now = Date.now, request = (...a) => fetch(.
         if (!r.ok) throw refused(r, false)
         const got = tokenOf(r.body, started)
         const who = await whoIs(request, got.access)
-        const name = who.email || who.sub
-        finish({ type: "success", ...got, ...(name ? { accountId: name } : {}), ...(who.email ? { email: who.email } : {}), ...(who.sub ? { sub: who.sub } : {}) })
+        const name = who.email || who.name || who.sub
+        finish({ type: "success", ...got, ...(name ? { accountId: name } : {}), ...(who.sub ? { uid: who.sub } : {}), ...(who.email ? { email: who.email } : {}), ...(who.sub ? { sub: who.sub } : {}) })
         html(200, "Signed in to OMP Pass", "You can close this tab.")
       } catch (e) {
         const msg = e instanceof AuthError ? e.message : `${NAME}: the sign-in didn't finish.`
@@ -422,7 +445,10 @@ export function createAuth(client, { now = Date.now, request = (...a) => fetch(.
     return {
       url, method: "auto",
       instructions: "Sign in to your stencil.so account in the browser. If the browser cannot reach this machine, paste the final redirect URL when prompted.",
-      callback: () => done,
+      callback: (_code, { signal: callbackSignal } = {}) => {
+        watch(callbackSignal)
+        return done
+      },
     }
   }
 
@@ -438,6 +464,7 @@ function target(input) {
 }
 
 function abortable(work, signal) {
+  if (!signal) return Promise.resolve().then(work)
   signal.throwIfAborted()
   return new Promise((resolve, reject) => {
     const stop = () => reject(signal.reason)
@@ -581,10 +608,11 @@ export async function createPlugin({ client } = {}, deps = {}) {
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
   }
 
-  async function usage(getAuth) {
+  async function usage(getAuth, _provider, { signal } = {}) {
     let a
-    try { a = await auth.fresh(getAuth) } catch (e) {
-      return { error: e.message, windows: [], ...(e.signIn === "expired" ? { signIn: "expired" } : {}) }
+    try { a = await abortable(() => auth.fresh(getAuth), signal) } catch (e) {
+      if (signal?.aborted) return { error: `${NAME}: usage unavailable.`, windows: [] }
+      return { error: e?.message, windows: [], ...(e?.signIn === "expired" ? { signIn: "expired" } : {}) }
     }
     const ask = async (cur) => {
       const k = sha(bearerOf(cur))
@@ -592,7 +620,7 @@ export async function createPlugin({ client } = {}, deps = {}) {
       const r = await request(BASE + "/usage", {
         headers: { Accept: "application/json", Authorization: "Bearer " + bearerOf(cur), "X-Stencil-Client": CLIENT,
           ...(last ? { "If-None-Match": last.etag } : {}) },
-        redirect: "error", signal: AbortSignal.timeout(20000),
+        redirect: "error", signal: withTimeout(signal, 20000),
       })
       return { r, k, last }
     }
@@ -602,11 +630,12 @@ export async function createPlugin({ client } = {}, deps = {}) {
       got = await ask(a)
       if (got.r.status === 401 && a.type === "oauth") {
         await got.r.body?.cancel()
-        a = await auth.fresh(getAuth, a.access)
+        a = await abortable(() => auth.fresh(getAuth, a.access), signal)
         renewed ||= a.signIn === "renewed"
         got = await ask(a)
       }
     } catch (e) {
+      if (signal?.aborted) return { error: `${NAME}: usage unavailable.`, windows: [] }
       return { error: e instanceof AuthError ? e.message : `${NAME}: usage unavailable.`, windows: [], ...(e?.signIn === "expired" ? { signIn: "expired" } : {}) }
     }
     const { r, k, last } = got
@@ -649,21 +678,25 @@ export async function createPlugin({ client } = {}, deps = {}) {
       id: ID,
       // the account's list from /v1/models, each model on its protocol; a
       // list Cloud didn't give is a failure, never an empty list
-      async models(provider, { auth: saved } = {}) {
+      async models(provider, { auth: saved, signal } = {}) {
+        signal?.throwIfAborted()
         const bearer = bearerOf(saved)
         if (!bearer) return provider.models
         const headers = { Accept: "application/json", Authorization: "Bearer " + bearer, "X-Stencil-Client": CLIENT }
         // under the launch allowance a key reaches the included pool only
         // (CNife's magpie-omp-pass): its plan says whether it is on one
         const grant = saved?.type === "api"
-          ? request(BASE + "/usage", { headers, redirect: "error", signal: AbortSignal.timeout(15000) })
+          ? request(BASE + "/usage", { headers, redirect: "error", signal: withTimeout(signal, 15000) })
             .then(async (r) => (r.ok ? (await r.json())?.plan?.launchGrantActive === true : (await r.body?.cancel(), false)))
             .catch(() => false)
           : false
         let res
         try {
-          res = await request(BASE + "/models", { headers, redirect: "error", signal: AbortSignal.timeout(15000) })
-        } catch { throw new AuthError("models_unavailable") }
+          res = await request(BASE + "/models", { headers, redirect: "error", signal: withTimeout(signal, 15000) })
+        } catch (e) {
+          if (signal?.aborted) throw e
+          throw new AuthError("models_unavailable")
+        }
         if (!res.ok) {
           await res.body?.cancel()
           throw new AuthError("models_unavailable", false, res.status)
@@ -676,6 +709,7 @@ export async function createPlugin({ client } = {}, deps = {}) {
           const included = rows.filter((e) => e?.poolTier === "included")
           if (included.length) rows = included
         }
+        signal?.throwIfAborted()
         const out = {}
         for (const e of rows) {
           const r = row(provider.id ?? ID, e)
@@ -696,7 +730,7 @@ export async function createPlugin({ client } = {}, deps = {}) {
       },
       methods: [
         { type: "oauth", label: "Stencil account (browser)", authorize: auth.authorize },
-        { type: "api", label: "OMP Pass API key (sk-omp-…)" },
+        { type: "api", label: "OMP Pass API key (sk-omp-…)", placeholder: "sk-omp-…" },
       ],
     },
   }
