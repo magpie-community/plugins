@@ -13,6 +13,10 @@ const MAX_DESCRIPTION_CHARS = 8000
 // Keep the actual native round/turn JSON below our safe budget under the
 // measured ~1 MiB ingress limit. Older images are the lowest-priority history.
 const NATIVE_BODY_BUDGET = 1_000_000
+// Incremental continuations must stay well under the measured gateway
+// timeout threshold too; an oversized queued/tool delta fails preflight and
+// falls back to a fresh byte-budgeted round instead of timing out upstream.
+const NATIVE_CONTINUATION_BUDGET = 500_000
 const NATIVE_IMAGE_OMITTED = "[Earlier image omitted to keep the context window within limits; transcript text remains.]"
 // Real production history (281 native messages) built to ~605 KB still hit
 // the upstream OpenResty round timeout twice at ~97 s. Keeping the steady-state
@@ -666,7 +670,7 @@ export class NativeConversation {
       modelType: this.modelType, mode: NATIVE_IDENTITY.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
       toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives, ...nativeContextDirective(this.contextLength),
     }
-    if (Buffer.byteLength(JSON.stringify(turnBody)) > NATIVE_BODY_BUDGET) throw this._fail("native tool continuation exceeds the upstream body budget")
+    if (Buffer.byteLength(JSON.stringify(turnBody)) > NATIVE_CONTINUATION_BUDGET) throw invalid("native tool continuation exceeds the upstream body budget")
     this.pendingCalls = []
     this.lastSnapshot = null
     this.lastTurn = null
@@ -724,7 +728,7 @@ export class NativeConversation {
       modelType: this.modelType, mode: NATIVE_IDENTITY.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
       toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives, ...context,
     }
-    if (Math.max(Buffer.byteLength(JSON.stringify(roundBody)), Buffer.byteLength(JSON.stringify(turnBody))) > NATIVE_BODY_BUDGET) throw this._fail("native queued continuation exceeds the upstream body budget")
+    if (Math.max(Buffer.byteLength(JSON.stringify(roundBody)), Buffer.byteLength(JSON.stringify(turnBody))) > NATIVE_CONTINUATION_BUDGET) throw invalid("native queued continuation exceeds the upstream body budget")
     this.turnRequestId = turnRequestId
     this.pendingCalls = []
     this.lastSnapshot = null
@@ -752,7 +756,7 @@ export class NativeConversation {
       modelType: this.modelType, mode: NATIVE_IDENTITY.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
       toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives, ...nativeContextDirective(this.contextLength),
     }
-    if (Buffer.byteLength(JSON.stringify(turnBody)) > NATIVE_BODY_BUDGET) throw this._fail("native user continuation exceeds the upstream body budget")
+    if (Buffer.byteLength(JSON.stringify(turnBody)) > NATIVE_CONTINUATION_BUDGET) throw invalid("native user continuation exceeds the upstream body budget")
     this.pendingCalls = []
     this.lastSnapshot = null
     this.lastTurn = null
