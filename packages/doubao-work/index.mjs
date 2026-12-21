@@ -7,7 +7,30 @@
 // as OpenAI tool_calls. See README.md for what that costs.
 import { Doubao, DoubaoError, EFFORTS, MODELS, choose, lookup, maySpend, quotaOf, usageOf } from "./doubao.mjs"
 import { completion, errorOf, sse } from "./openai.mjs"
-import { flatten } from "./prompt.mjs"
+import { brokenToolRetryMessage, flatten, heldFrom, parse, toolsOn } from "./prompt.mjs"
+
+// Retry once (unseen if nothing streamed yet) when a tool-enabled reply writes
+// a tool call that cannot be read after bounded repair (plugins#2790).
+async function askOnce(ask, prompt, { tools, toolList, toolChoice, onUpdate, signal } = {}) {
+  if (!tools) return ask(prompt, { onUpdate, signal })
+  let shown = false
+  const hold = (r) => {
+    const t = r.text ?? ""
+    if (!shown && heldFrom(t) === 0) {
+      if (r.reasoning) onUpdate?.({ text: "", reasoning: r.reasoning })
+      return
+    }
+    shown = true
+    onUpdate?.(r)
+  }
+  const first = await ask(prompt, { onUpdate: hold, signal })
+  if (shown) return first
+  const parsed = parse(first?.text ?? "", undefined, { tools: toolList, toolChoice })
+  if (!parsed.calls.length && parsed.broken) {
+    return ask(prompt + "\n\n" + brokenToolRetryMessage(toolChoice, toolList), { onUpdate, signal })
+  }
+  return first
+}
 
 const ID = "doubao-work"
 const BASE = "https://doubao-work.invalid/v1"
@@ -225,11 +248,15 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
           const prompt = flatten(body)
           const id = "chatcmpl-" + Math.random().toString(36).slice(2)
           const promptTokens = (r) => usageOf(r?.usage) || Math.ceil(prompt.length / 3)
+          const tools = toolsOn(body)
+          const toolList = tools ? body.tools : undefined
+          const toolChoice = tools ? body.tool_choice : undefined
+          const ask = (p, o) => doubao.ask(p, { model, effort, signal: o?.signal, onUpdate: o?.onUpdate })
           try {
             if (body.stream)
-              return await sse({ id, model, signal, newId, promptTokens, hold: maySpend, ask: (onUpdate, sig) => doubao.ask(prompt, { model, effort, signal: sig, onUpdate }) })
-            const final = await doubao.ask(prompt, { model, effort, signal })
-            return Response.json(completion({ id, model, final, promptTokens: promptTokens(final), newId }))
+              return await sse({ id, model, signal, newId, promptTokens, hold: maySpend, tools: toolList, toolChoice, ask: (onUpdate, sig) => askOnce(ask, prompt, { tools, toolList, toolChoice, onUpdate, signal: sig }) })
+            const final = await askOnce(ask, prompt, { tools, toolList, toolChoice, signal })
+            return Response.json(completion({ id, model, final, promptTokens: promptTokens(final), newId, tools: toolList, toolChoice }))
           } catch (e) {
             return failed(e)
           }
