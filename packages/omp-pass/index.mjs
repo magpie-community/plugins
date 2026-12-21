@@ -464,6 +464,7 @@ function target(input) {
 }
 
 function abortable(work, signal) {
+  if (!signal) return Promise.resolve().then(work)
   signal.throwIfAborted()
   return new Promise((resolve, reject) => {
     const stop = () => reject(signal.reason)
@@ -609,8 +610,8 @@ export async function createPlugin({ client } = {}, deps = {}) {
 
   async function usage(getAuth, _provider, { signal } = {}) {
     let a
-    try { a = await auth.fresh(getAuth) } catch (e) {
-      return { error: e.message, windows: [], ...(e.signIn === "expired" ? { signIn: "expired" } : {}) }
+    try { a = await abortable(() => auth.fresh(getAuth), signal) } catch (e) {
+      return { error: signal?.aborted ? `${NAME}: usage unavailable.` : e.message, windows: [], ...(e.signIn === "expired" ? { signIn: "expired" } : {}) }
     }
     const ask = async (cur) => {
       const k = sha(bearerOf(cur))
@@ -628,7 +629,7 @@ export async function createPlugin({ client } = {}, deps = {}) {
       got = await ask(a)
       if (got.r.status === 401 && a.type === "oauth") {
         await got.r.body?.cancel()
-        a = await auth.fresh(getAuth, a.access)
+        a = await abortable(() => auth.fresh(getAuth, a.access), signal)
         renewed ||= a.signIn === "renewed"
         got = await ask(a)
       }
@@ -676,6 +677,7 @@ export async function createPlugin({ client } = {}, deps = {}) {
       // the account's list from /v1/models, each model on its protocol; a
       // list Cloud didn't give is a failure, never an empty list
       async models(provider, { auth: saved, signal } = {}) {
+        signal?.throwIfAborted()
         const bearer = bearerOf(saved)
         if (!bearer) return provider.models
         const headers = { Accept: "application/json", Authorization: "Bearer " + bearer, "X-Stencil-Client": CLIENT }
@@ -689,7 +691,10 @@ export async function createPlugin({ client } = {}, deps = {}) {
         let res
         try {
           res = await request(BASE + "/models", { headers, redirect: "error", signal: withTimeout(signal, 15000) })
-        } catch { throw new AuthError("models_unavailable") }
+        } catch (e) {
+          if (signal?.aborted) throw e
+          throw new AuthError("models_unavailable")
+        }
         if (!res.ok) {
           await res.body?.cancel()
           throw new AuthError("models_unavailable", false, res.status)
@@ -702,6 +707,7 @@ export async function createPlugin({ client } = {}, deps = {}) {
           const included = rows.filter((e) => e?.poolTier === "included")
           if (included.length) rows = included
         }
+        signal?.throwIfAborted()
         const out = {}
         for (const e of rows) {
           const r = row(provider.id ?? ID, e)

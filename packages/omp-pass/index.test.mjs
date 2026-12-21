@@ -317,22 +317,72 @@ test("the loader offers nothing without a sign-in, and both sign-ins are offered
   expect(p.provider.id).toBe("omp-pass")
 })
 
-test("host abort cancels the model list and usage requests", async () => {
+const hang = (seen) => (input, init = {}) => {
+  seen.push({ url: String(input), signal: init.signal })
+  return new Promise((resolve, reject) => {
+    if (init.signal?.aborted) return reject(init.signal.reason)
+    init.signal?.addEventListener("abort", () => reject(init.signal.reason), { once: true })
+  })
+}
+
+test("host abort stops in-flight model list and usage requests", async () => {
+  const modelSeen = []
+  const modelStore = store(apiKey)
+  const modelPlugin = await mod.createPlugin({ client: modelStore.client }, { now: () => NOW, request: hang(modelSeen) })
+  const modelCtl = new AbortController()
+  const listing = modelPlugin.provider.models({ id: "omp-pass" }, { auth: apiKey, signal: modelCtl.signal })
+  expect(modelSeen.filter((r) => r.url.endsWith("/v1/models"))).toHaveLength(1)
+  expect(modelSeen.filter((r) => r.url.endsWith("/v1/usage"))).toHaveLength(1)
+  modelCtl.abort(new Error("host cancelled"))
+  await expect(listing).rejects.toThrow("host cancelled")
+  expect(modelSeen.every((r) => r.signal?.aborted)).toBe(true)
+
+  const usageSeen = []
+  const usageStore = store(apiKey)
+  const usagePlugin = await mod.createPlugin({ client: usageStore.client }, { now: () => NOW, request: hang(usageSeen) })
+  const usageCtl = new AbortController()
+  const card = usagePlugin.auth.usage(usageStore.get, {}, { signal: usageCtl.signal })
+  while (!usageSeen.some((r) => r.url.endsWith("/v1/usage"))) await new Promise((r) => setTimeout(r, 0))
+  usageCtl.abort(new Error("host cancelled"))
+  expect(await card).toEqual({ error: "OMP Pass: usage unavailable.", windows: [] })
+  expect(usageSeen.every((r) => r.signal?.aborted)).toBe(true)
+})
+
+test("host abort while waiting on the launch grant doesn't return the model list", async () => {
   const seen = []
-  const hang = (input, init = {}) => {
+  const request = (input, init = {}) => {
     seen.push({ url: String(input), signal: init.signal })
+    if (String(input).endsWith("/v1/models")) return Promise.resolve(json({ data: MODELS.slice(0, 1) }))
     return new Promise((resolve, reject) => {
       if (init.signal?.aborted) return reject(init.signal.reason)
       init.signal?.addEventListener("abort", () => reject(init.signal.reason), { once: true })
     })
   }
   const s = store(apiKey)
-  const p = await mod.createPlugin({ client: s.client }, { now: () => NOW, request: hang })
-  const aborted = AbortSignal.abort()
-  await expect(p.provider.models({ id: "omp-pass" }, { auth: apiKey, signal: aborted })).rejects.toThrow(/models_unavailable/)
-  expect(seen.some((r) => r.url.endsWith("/v1/models") && r.signal?.aborted)).toBe(true)
-  expect(await p.auth.usage(s.get, {}, { signal: aborted })).toEqual({ error: "OMP Pass: usage unavailable.", windows: [] })
-  expect(seen.some((r) => r.url.endsWith("/v1/usage") && r.signal?.aborted)).toBe(true)
+  const p = await mod.createPlugin({ client: s.client }, { now: () => NOW, request })
+  const ctl = new AbortController()
+  const listing = p.provider.models({ id: "omp-pass" }, { auth: apiKey, signal: ctl.signal })
+  await new Promise((r) => setTimeout(r, 0))
+  ctl.abort(new Error("host cancelled"))
+  await expect(listing).rejects.toThrow("host cancelled")
+})
+
+test("usage stops waiting when host aborts during renewal", async () => {
+  const s = store(oauth({ expires: NOW + 60_000 }))
+  let release
+  const request = (input) => {
+    if (String(input).endsWith("/oauth/token"))
+      return new Promise((resolve) => { release = () => resolve(json({ access_token: "acc-2", refresh_token: "ref-2", expires_in: 3600 })) })
+    return Promise.resolve(json(USAGE))
+  }
+  const p = await mod.createPlugin({ client: s.client }, { now: () => NOW, request })
+  const ctl = new AbortController()
+  const card = p.auth.usage(s.get, {}, { signal: ctl.signal })
+  while (!release) await Promise.resolve()
+  ctl.abort(new Error("host cancelled"))
+  expect(await card).toEqual({ error: "OMP Pass: usage unavailable.", windows: [] })
+  release()
+  await new Promise((r) => setTimeout(r, 0))
 })
 
 test("the package's entry points export the plugin only", async () => {
