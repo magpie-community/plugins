@@ -1620,13 +1620,33 @@ test("an ending still empty after asking again is an error, and the session is k
   })
 })
 
-test("a bare empty ending, with no thinking, is a reply and is not asked again", async () => {
+test("a bare empty ending, with no thinking, is asked again like any other empty ending", async () => {
   await withKit({}, async (kit) => {
-    kit.defaultPrompt = async () => ({ stopReason: "end_turn" })
+    kit.defaultPrompt = async (agent) => {
+      if (promptText({ prompt: agent.prompt }).includes("Your last reply was empty")) {
+        await agent.text("the answer after asking again")
+      }
+      return { stopReason: "end_turn" }
+    }
     const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "bare-empty" },
       messages: [{ role: "user", content: "say nothing" }] })))
     assert.equal(parsed.error, null)
     assert.equal(parsed.stopReason, "end_turn")
+    assert.equal(replyText(parsed).trim(), "the answer after asking again")
+    assert.equal(prompts(kit).length, 2, "asked once more")
+    assert.equal(sessionsOpened(kit), 1, "in the same session, not a replay")
+  })
+})
+
+test("an ending with only agy's own retry banners and nothing after them is not asked again", async () => {
+  await withKit({}, async (kit) => {
+    // agy retried by itself already (#892, #1454): its notice is all there was
+    markerAgent(kit, [CAP_NOTICE])
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "banner-only" },
+      messages: [{ role: "user", content: "write the long answer" }] })))
+    assert.equal(parsed.error, null)
+    assert.equal(parsed.stopReason, "end_turn")
+    assert.equal(replyText(parsed), "")
     assert.equal(prompts(kit).length, 1)
   })
 })
