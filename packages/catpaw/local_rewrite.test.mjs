@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { deflateSync } from "node:zlib"
 import { spawn } from "node:child_process"
-import { CatPawAuthPlugin, _internal as I } from "./index.mjs"
+import { CatPawAuthPlugin, _internal as I, nativeFallbackBudgets } from "./index.mjs"
 import { buildNativeRound, prepareNativeImages, prepareNativeRoundInput, NativeConversation, nativeContextBudget, NativeSummaryStream } from "./native_proto.mjs"
 import { compressNativeImageDataUrl, clearNativeImageCompressionCache, nativeImageCompressionCacheStats, OFFICIAL_IMAGE_TARGET_BYTES, OFFICIAL_IMAGE_HARD_BYTES, INLINE_IMAGE_TARGET_BYTES } from "./native_image_codec.mjs"
 import { fakeCatPaw } from "./fake.mjs"
@@ -1529,6 +1529,29 @@ describe("local rewrite: official resume-data recovery after local state loss", 
     expect(JSON.stringify(turn.requestContext?.systemPromptContext ?? turn)).toContain("SYS_RULES_HERE")
     expect(JSON.stringify(turn.requestContext?.rulesMessage ?? turn)).toContain("DEV_RULES_HERE")
     plugin.closeNativeSessions()
+  })
+
+  describe("nativeFallbackBudgets", () => {
+    // 妙手边缘网关约 96 秒返回 504：整段重放必须落在延迟安全区。
+    test("keeps ordinary requests on the steady-state target", () => {
+      expect(nativeFallbackBudgets(0)).toEqual({ historyTargetBytes: null, bodyBudget: null })
+      expect(nativeFallbackBudgets(120_000)).toEqual({ historyTargetBytes: null, bodyBudget: null })
+      expect(nativeFallbackBudgets(350_000)).toEqual({ historyTargetBytes: null, bodyBudget: null })
+      expect(nativeFallbackBudgets(Number.NaN)).toEqual({ historyTargetBytes: null, bodyBudget: null })
+    })
+
+    test("caps a large full-history replay below the gateway timeout", () => {
+      const mid = nativeFallbackBudgets(535_573)
+      expect(mid.historyTargetBytes).toBe(180_000)
+      expect(mid.bodyBudget).toBe(260_000)
+      const huge = nativeFallbackBudgets(3_572_404)
+      expect(huge.historyTargetBytes).toBe(200_000)
+      expect(huge.bodyBudget).toBe(300_000)
+      // The hard budget is always the tighter of the two so buildNativeRound
+      // can never serialize a body larger than the latency-safe ceiling.
+      expect(huge.bodyBudget).toBeLessThanOrEqual(300_000)
+      expect(mid.bodyBudget).toBeLessThanOrEqual(260_000)
+    })
   })
 
 })

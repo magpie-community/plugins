@@ -2401,6 +2401,22 @@ async function tryReviveArchivedNative({ proto, store, token, input, chat, model
 }
 
 /**
+ * Latency-safe budget for a full-history fallback round, keyed on the raw
+ * inbound body size. 妙手's edge gateway answers 504 after roughly 96 seconds;
+ * a ~450 KB replay (~200k tokens) can outrun that, while anything at or below
+ * ~300 KB stays comfortably inside it. Ordinary sized requests keep the
+ * steady-state target (`null`), and the vision budget is untouched because
+ * buildNativeRound only prunes images down to its own hard cap.
+ */
+export function nativeFallbackBudgets(inboundBytes) {
+  const bytes = Number(inboundBytes)
+  if (!Number.isFinite(bytes) || bytes <= 0) return { historyTargetBytes: null, bodyBudget: null }
+  if (bytes > 1_500_000) return { historyTargetBytes: 200_000, bodyBudget: 300_000 }
+  if (bytes > 350_000) return { historyTargetBytes: 180_000, bodyBudget: 260_000 }
+  return { historyTargetBytes: null, bodyBudget: null }
+}
+
+/**
  * Prepare a native round and wait until round, event and turn were accepted.
  * A matching pending tool-call continuation reuses its live conversation and
  * sends only `/turn` with the new tool results.
@@ -2424,14 +2440,13 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
   const tokenHash = await nativeTokenFingerprint(token)
   const clientLength = input.length
   const clientHash = await nativeMessagesFingerprint(input)
-  // A multi-MB full-history fallback used to inherit the image-inclusive
-  // ~1 MiB round budget, which reproduced the upstream 98 s gateway timeout.
-  // Keep catastrophic fallbacks at a latency-safe size; ordinary requests
-  // keep the steady-state target.
+  // 妙手的 openresty 边缘大约 96 秒返回 504；实测 ~450KB（≈20 万 token）的
+  // 整段重放可能跑赢这个超时，而 ≲300KB 的回合稳定在 60 秒内。只有"匹配不到
+  // 续接、必须全量重放"的灾难路径才收紧预算；普通请求仍走 stable 目标，
+  // 有图会话的 1MB 视觉预算不受影响（由 buildNativeRound 单独处理）。
   let inboundBytes = 0
   try { inboundBytes = Buffer.byteLength(JSON.stringify(input), "utf8") } catch {}
-  const historyTargetBytes = inboundBytes > 1_500_000 ? 300_000 : null
-  const nativeBodyBudget = inboundBytes > 1_500_000 ? 500_000 : null
+  const { historyTargetBytes, bodyBudget: nativeBodyBudget } = nativeFallbackBudgets(inboundBytes)
   const toolNames = Array.isArray(chat.tools) ? chat.tools.map((t) => t?.function?.name) : []
   const toolHashes = await nativeMessagesFingerprintPair(Array.isArray(chat.tools) ? chat.tools : [])
   const toolHash = toolHashes.canonical
