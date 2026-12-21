@@ -250,7 +250,9 @@ magpie plugin add @magpie-community/opencode-agy-cli-auth
    要再加一个 Google 账号，点 agy-cli 的 Add another account（或 Sign in），选「添加另一个
    Google 账号」。新账号有自己的 agy 主目录（`~/.local/state/agy-bridge/accounts/`
    下），它的登录保存在那个目录里的文件中，不动系统钥匙串里原来那个账号。每个账号单独一行，
-   用量分开显示，可以像其他 provider 的账号一样切换和轮换。
+   用量分开显示，可以像其他 provider 的账号一样切换和轮换。在支持并发登录的 Magpie 上，
+   最多可以同时发起 8 次「添加另一个 Google 账号」，分别提交授权码或取消。使用系统钥匙串的
+   登录仍然一次只能进行一个。
    这样的账号运行 agy 时 HOME 是它自己的主目录，但 mise、asdf、volta、rustup/cargo、pyenv、
    rbenv、nodenv 这些工具管理器的目录仍指向你真正的 home（或你设的 `XDG_*_HOME`）：用 mise
    等装的 agy、以及 agy 运行的这类工具照常找得到（0.1.233 起；之前会报
@@ -267,7 +269,9 @@ magpie plugin add @magpie-community/opencode-agy-cli-auth
    用过已退役的 Antigravity 插件（`antigravity`）的话，Magpie 的 Providers 页顶上会提示把那里的
    账号移过来，点 Move 即可；也可以在 agy-cli 的 Import accounts from a file… 里选那份登录记录
    或 agy 的令牌文件。它们本就是 Antigravity 自己的 Google 登录，每个账号放进自己的 agy 主目录，
-   由 agy 检查通过后才加入，凭据不会发到别处。
+   由 agy 检查通过后才加入，凭据不会发到别处。文件导入按刷新令牌去重，每批最多同时验证
+   4 个账号，按输入顺序返回结果。同一邮箱按顺序验证，首次成功后复用该登录。下一批等
+   上一批处理完再开始。
 2. 模型名写成 `agy-cli/<模型>`。agy 对同一模型不同思考等级给出的多个模型 ID，
    在这里会合并成一个模型的多个变体，请求时再映射回对应的 agy ID。
 3. 在客户端里选用这个模型即可。
