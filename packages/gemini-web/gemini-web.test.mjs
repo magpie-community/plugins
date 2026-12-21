@@ -1507,12 +1507,12 @@ test("only GEMINI_WEB_* env vars are read for browser discovery", () => {
   expect(browserCandidates("linux", { GEMINI_WEB_BROWSER: "/custom/chrome" }, { exists: (p) => p === "/custom/chrome" })).toEqual(["/custom/chrome"])
 })
 
-test("GEMINI_WEB_LOGIN_TIMEOUT_MIN sets the sign-in window (20 min remote, 8 min local, 1-60 override)", () => {
-  expect(I.loginTimeout("http://127.0.0.1:9222", "")).toBe(20 * 60_000)
+test("GEMINI_WEB_LOGIN_TIMEOUT_MIN sets the sign-in window (8 min, under magpie's 10, 1-60 override)", () => {
+  expect(I.loginTimeout("http://127.0.0.1:9222", "")).toBe(8 * 60_000)
   expect(I.loginTimeout("", "")).toBe(8 * 60_000)
   expect(I.loginTimeout("http://127.0.0.1:9222", "30")).toBe(30 * 60_000)
   expect(I.loginTimeout("", "2")).toBe(2 * 60_000)
-  expect(I.loginTimeout("http://127.0.0.1:9222", "0")).toBe(20 * 60_000)
+  expect(I.loginTimeout("http://127.0.0.1:9222", "0")).toBe(8 * 60_000)
   expect(I.loginTimeout("", "61")).toBe(8 * 60_000)
   expect(I.loginTimeout("", "soon")).toBe(8 * 60_000)
   expect(signInFailure({ state: "none", closed: false }, 20)).toContain("20 分钟")
@@ -1754,6 +1754,27 @@ test("the stored browser reaches silent renewal", async () => {
     // the renewal browser is the thing under test
     await p.provider.models({}, { auth }).catch(() => {})
     expect(seen).toContain(edge)
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+test("a dead session opens the browser once, then waits", async () => {
+  const seen = []
+  const g = fakeGoogle({ page: () => PAGE("") })
+  const browser = {
+    profileRoot: () => "/root",
+    signIn: async () => ({ state: "none", closed: false }),
+    renew: async () => { seen.push(1); return null },
+  }
+  const folder = mkdtempSync(join(tmpdir(), "gemini-renew-hold-"))
+  try {
+    const edge = executable(folder, "msedge")
+    const auth = { type: "oauth", access: JSON.stringify({ cookies: COOKIES }), refresh: "/root/prof", metadata: { browser: edge } }
+    const p = I.createPlugin({ fetchImpl: g, browser })
+    await p.provider.models({}, { auth }).catch(() => {})
+    await p.provider.models({}, { auth }).catch(() => {})
+    expect(seen).toEqual([1])
   } finally {
     rmSync(folder, { recursive: true, force: true })
   }
