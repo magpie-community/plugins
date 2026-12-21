@@ -1511,3 +1511,101 @@ test("toolsDoc steers models to tools.mcp_host.Bash instead of Vibe's blocked bu
   expect(text).toContain("Never call Vibe's own top-level built-in tools")
   expect(text).toContain("call `tools.mcp_host.Bash` instead of the built-in tool of the same name")
 })
+
+test("isolates vibe-acp TMPDIR under vibeHome/tmp and removes vibe-session-logging-disabled-* on kill (#10950)", async () => {
+  const vibeHome = path.join(tmp, "home-10950-kill")
+  const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome })
+  try {
+    const res = await bridge.handle({ model: "mistral-medium-3.5", messages: [{ role: "user", content: "SAY hi" }] }, { apiKey: "k-10950-kill" })
+    expect(res.status).toBe(200)
+    const start = stubLog().findLast((e) => e.kind === "start")
+    const tmpRoot = path.join(vibeHome, "tmp")
+    expect(start.env.TMPDIR).toBeTruthy()
+    expect(start.env.TMPDIR).toBe(start.env.TEMP)
+    expect(start.env.TMPDIR).toBe(start.env.TMP)
+    expect(path.resolve(start.env.TMPDIR).startsWith(path.resolve(tmpRoot) + path.sep)).toBe(true)
+    const created = fs.readdirSync(start.env.TMPDIR).filter((n) => n.startsWith("vibe-session-logging-disabled-"))
+    expect(created.length).toBe(1)
+
+    const runDir = path.dirname(start.env.TMPDIR)
+    expect(fs.existsSync(runDir)).toBe(true)
+    bridge.close()
+    // wait briefly for child exit cleanup if needed
+    for (let i = 0; i < 20 && fs.existsSync(runDir); i++) await new Promise((r) => setTimeout(r, 25))
+    expect(fs.existsSync(runDir)).toBe(false)
+    expect(fs.readdirSync(tmpRoot)).toEqual([])
+  } finally {
+    bridge.close()
+  }
+}, STARTS_MS)
+
+test("openSession sweeps prior vibe-session-logging-disabled-* dirs without deleting unrelated runtime files (#10950)", async () => {
+  const vibeHome = path.join(tmp, "home-10950-reopen")
+  const bridge = new Bridge({
+    findAcp: () => process.env.VIBE_ACP_PATH,
+    vibeHome,
+    extraEnv: { VIBE_BRIDGE_STUB_NO_REWIND: "1" },
+  })
+  try {
+    const r1 = await bridge.handle({ model: "mistral-medium-3.5", system: "s", messages: [{ role: "user", content: "SAY first" }] }, { apiKey: "k-10950-reopen", scope: "sess-1\n" })
+    expect(r1.status).toBe(200)
+    const conv = [...bridge.convs.values()][0]
+    const tmpDir = conv.proc.tmp
+    const firstDirs = fs.readdirSync(tmpDir).filter((n) => n.startsWith("vibe-session-logging-disabled-"))
+    expect(firstDirs.length).toBe(1)
+    // Simulate a bundled runtime directory (e.g. PyInstaller _MEI*) that must stay intact while vibe-acp is alive.
+    const runtimeDir = path.join(tmpDir, "_MEI12345")
+    fs.mkdirSync(runtimeDir)
+    fs.writeFileSync(path.join(runtimeDir, "lib.so"), "ok")
+
+    // Same opening with an altered history reuses the same vibe-acp process via openSession (session/close + session/new) when rewind is unavailable.
+    const r2 = await bridge.handle({ model: "mistral-medium-3.5", system: "s", messages: [{ role: "user", content: "SAY first" }] }, { apiKey: "k-10950-reopen", scope: "sess-1\n" })
+    expect(r2.status).toBe(200)
+    const afterDirs = fs.readdirSync(tmpDir).filter((n) => n.startsWith("vibe-session-logging-disabled-"))
+    expect(afterDirs.length).toBe(1)
+    expect(afterDirs[0]).not.toBe(firstDirs[0])
+    expect(fs.existsSync(path.join(runtimeDir, "lib.so"))).toBe(true)
+  } finally {
+    bridge.close()
+  }
+}, STARTS_MS)
+
+test("Bridge startup sweeps stale run dirs from dead host PIDs and keeps live PID dirs (#10950)", () => {
+  const vibeHome = path.join(tmp, "home-10950-stale")
+  const tmpRoot = path.join(vibeHome, "tmp")
+  // PID 99999999 is not a running process; process.pid is alive.
+  const deadDir = path.join(tmpRoot, "p99999999-dead")
+  const liveDir = path.join(tmpRoot, `p${process.pid}-live`)
+  const otherDir = path.join(tmpRoot, "unrelated")
+  fs.mkdirSync(path.join(deadDir, "tmp", "vibe-session-logging-disabled-old"), { recursive: true })
+  fs.mkdirSync(path.join(liveDir, "tmp"), { recursive: true })
+  fs.mkdirSync(otherDir, { recursive: true })
+
+  const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome })
+  try {
+    expect(fs.existsSync(deadDir)).toBe(false)
+    expect(fs.existsSync(liveDir)).toBe(true)
+    expect(fs.existsSync(otherDir)).toBe(true)
+  } finally {
+    bridge.close()
+    fs.rmSync(liveDir, { recursive: true, force: true })
+    fs.rmSync(otherDir, { recursive: true, force: true })
+  }
+})
+
+test("failed spawn cleans up its scratch dir without leaking (#10950)", async () => {
+  const vibeHome = path.join(tmp, "home-10950-fail")
+  const bridge = new Bridge({ findAcp: () => path.join(tmp, "no-such-vibe-acp-binary"), vibeHome })
+  try {
+    const res = await bridge.handle({ model: "mistral-medium-3.5", messages: [{ role: "user", content: "SAY hi" }] }, { apiKey: "k-10950-fail" })
+    expect(res.status).toBeGreaterThanOrEqual(500)
+    const tmpRoot = path.join(vibeHome, "tmp")
+    // wait briefly in case async error event triggers exit cleanup
+    for (let i = 0; i < 20 && fs.existsSync(tmpRoot) && fs.readdirSync(tmpRoot).length > 0; i++) {
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    expect(fs.existsSync(tmpRoot) ? fs.readdirSync(tmpRoot) : []).toEqual([])
+  } finally {
+    bridge.close()
+  }
+}, STARTS_MS)

@@ -56,6 +56,47 @@ import { command, oldVibeError, vibeTooOld } from "./platform.mjs"
 
 const MCP_SERVER = fileURLToPath(new URL("./mcp-server.mjs", import.meta.url))
 const MCP_PREFIX = "mcp_host."
+const DISABLED_LOG_PREFIX = "vibe-session-logging-disabled-"
+const RUN_DIR_RE = /^p(\d+)-/
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  if (pid === process.pid) return true
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code !== "ESRCH"
+  }
+}
+
+// sweepDisabledLogs removes vibe-session-logging-disabled-* directories
+// vibe-acp leaves in TMPDIR after session/close while leaving any other
+// entries (such as a bundled runtime's extracted files) alone.
+function sweepDisabledLogs(dir) {
+  if (!dir) return
+  let names
+  try { names = fs.readdirSync(dir) } catch { return }
+  for (const name of names) {
+    if (!name.startsWith(DISABLED_LOG_PREFIX)) continue
+    try { fs.rmSync(path.join(dir, name), { recursive: true, force: true }) } catch {}
+  }
+}
+
+// sweepStaleRuns removes per-process scratch folders left behind in tmpRoot
+// by an earlier host process that exited ungracefully (e.g. SIGKILL / OOM).
+function sweepStaleRuns(root) {
+  if (!root) return
+  let names
+  try { names = fs.readdirSync(root) } catch { return }
+  for (const name of names) {
+    const m = RUN_DIR_RE.exec(name)
+    if (!m) continue
+    const pid = Number(m[1])
+    if (pid === process.pid || pidAlive(pid)) continue
+    try { fs.rmSync(path.join(root, name), { recursive: true, force: true }) } catch {}
+  }
+}
 
 const num = (v, d) => {
   const n = Number(v)
@@ -460,7 +501,7 @@ class Conv {
     if (!p) return
     try { p.conn.kill() } catch {}
     try { p.control.close() } catch {}
-    try { fs.rmSync(p.cwd, { recursive: true, force: true }) } catch {}
+    try { fs.rmSync(p.runDir || p.cwd, { recursive: true, force: true }) } catch {}
   }
 
   async spawn(apiKey, tools, signal, forcedFile = null) {
@@ -473,22 +514,39 @@ class Conv {
     }
     const token = randomBytes(16).toString("hex")
     const control = net.createServer((socket) => this.#controlSocket(socket, token, control))
-    await new Promise((resolve, reject) => {
-      control.once("error", reject)
-      control.listen(0, "127.0.0.1", resolve)
-    })
-    control.unref()
-    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "mistral-vibe-"))
-    const env = {}
-    for (const [k, v] of Object.entries(process.env)) {
-      // the user's own Vibe settings and key are theirs, not the account's
-      if (/^VIBE_/.test(k) && !/^VIBE_BRIDGE_/.test(k)) continue
-      if (k === "MISTRAL_API_KEY") continue
-      env[k] = v
-    }
-    Object.assign(env, {
-      MISTRAL_API_KEY: apiKey,
-      VIBE_HOME: b.vibeHome,
+    let runDir = null
+    let child
+    try {
+      await new Promise((resolve, reject) => {
+        control.once("error", reject)
+        control.listen(0, "127.0.0.1", resolve)
+      })
+      control.unref()
+      fs.mkdirSync(b.vibeHome, { recursive: true })
+      fs.mkdirSync(b.tmpRoot, { recursive: true })
+      // Keep each vibe-acp's cwd and TMPDIR inside vibeHome/tmp rather than
+      // global /tmp (often a 64 MiB tmpfs in Docker), so vibe-acp's
+      // vibe-session-logging-disabled-* dirs never exhaust /tmp and are
+      // deleted whole when this process exits or is killed (yetone/magpie#10950).
+      runDir = fs.mkdtempSync(path.join(b.tmpRoot, `p${process.pid}-`))
+      const cwd = path.join(runDir, "cwd")
+      const tmp = path.join(runDir, "tmp")
+      fs.mkdirSync(cwd, { recursive: true })
+      fs.mkdirSync(tmp, { recursive: true })
+      const env = {}
+      for (const [k, v] of Object.entries(process.env)) {
+        // the user's own Vibe settings and key are theirs, not the account's
+        if (/^VIBE_/.test(k) && !/^VIBE_BRIDGE_/.test(k)) continue
+        if (k === "MISTRAL_API_KEY") continue
+        if (/^(TMPDIR|TEMP|TMP)$/i.test(k)) continue
+        env[k] = v
+      }
+      Object.assign(env, {
+        MISTRAL_API_KEY: apiKey,
+        VIBE_HOME: b.vibeHome,
+        TMPDIR: tmp,
+        TEMP: tmp,
+        TMP: tmp,
       // the key is MISTRAL_API_KEY's: the system keyring isn't read
       VIBE_TEST_DISABLE_KEYRING: "1",
       VIBE_ENABLE_AUTO_UPDATE: "false",
@@ -531,9 +589,20 @@ class Conv {
       } : {}),
       ...b.extraEnv,
     })
-    fs.mkdirSync(b.vibeHome, { recursive: true })
-    const { file: exe, args } = command(file)
-    const child = spawnAcp(exe, args, { cwd, env })
+      const { file: exe, args } = command(file)
+      child = spawnAcp(exe, args, { cwd, env })
+      child.once("exit", () => {
+        try { fs.rmSync(runDir, { recursive: true, force: true }) } catch {}
+      })
+      this._pendingProc = { cwd, runDir, tmp }
+    } catch (error) {
+      this._pendingProc = null
+      try { control.close() } catch {}
+      if (runDir) try { fs.rmSync(runDir, { recursive: true, force: true }) } catch {}
+      throw error
+    }
+    const { cwd, tmp } = this._pendingProc
+    this._pendingProc = null
     const conn = new AcpConnection(child, {
       onNotify: (method, p) => {
         if (method !== "session/update" || this.proc?.conn !== conn) return
@@ -571,7 +640,7 @@ class Conv {
         this.kill()
       },
     })
-    this.proc = { conn, control, cwd, tools: tools.fingerprint, keyHash: hash(apiKey) }
+    this.proc = { conn, control, cwd, runDir, tmp, tools: tools.fingerprint, keyHash: hash(apiKey) }
     this.tools = tools
     const init = await conn.request("initialize", {
       protocolVersion: 1,
@@ -663,6 +732,7 @@ class Conv {
       const old = this.sessionId
       this.sessionId = null
       try { await conn.request("session/close", { sessionId: old }, 10_000) } catch {}
+      sweepDisabledLogs(this.proc?.tmp)
     }
     const s = await conn.request("session/new", { cwd: this.proc.cwd, mcpServers: [] }, 60_000)
     this.sessionId = s.sessionId
@@ -755,6 +825,8 @@ export class Bridge {
     this.findAcp = findAcp
     this.onVersion = onVersion
     this.vibeHome = vibeHome
+    this.tmpRoot = vibeHome ? path.join(vibeHome, "tmp") : path.join(os.tmpdir(), "mistral-vibe-tmp")
+    sweepStaleRuns(this.tmpRoot)
     this.version = version
     this.extraEnv = extraEnv
     this.maxProcs = num(maxProcs, 8)

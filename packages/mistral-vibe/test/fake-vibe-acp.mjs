@@ -58,6 +58,7 @@
 // A model it doesn't have is refused as Vibe refuses it
 // (vibe/app_server/_config_write.py, raised to ACP as InvalidRequestError).
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
@@ -71,7 +72,7 @@ const LOG = process.env.VIBE_BRIDGE_STUB_LOG || ""
 const log = (entry) => {
   if (LOG) fs.appendFileSync(LOG, JSON.stringify({ pid: process.pid, ...entry }) + "\n")
 }
-log({ kind: "start", env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(VIBE_|MISTRAL_)/.test(k))), cwd: process.cwd() })
+log({ kind: "start", env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(VIBE_|MISTRAL_)/.test(k) || /^(TMPDIR|TEMP|TMP)$/.test(k))), cwd: process.cwd() })
 
 const send = (m) => process.stdout.write(JSON.stringify(m) + "\n")
 let nextId = 1000
@@ -343,6 +344,11 @@ function handle(m) {
         return send({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "Authentication required" } })
       }
       const sessionId = randomUUID()
+      if (process.env.VIBE_SESSION_LOGGING__ENABLED === "false") {
+        const base = process.env.TMPDIR || process.env.TEMP || process.env.TMP || os.tmpdir()
+        const dir = fs.mkdtempSync(path.join(base, "vibe-session-logging-disabled-"))
+        fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({ sessionId }))
+      }
       const first = models()[0]
       const s = { model: first.value, thinking: first._meta.thinking_levels.at(-1), mode: "accept-edits", history: [] }
       sessions.set(sessionId, s)
