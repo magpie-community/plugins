@@ -1450,7 +1450,9 @@ describe("local rewrite: official resume-data recovery after local state loss", 
     saved.sessions = [] // simulate TTL expiry / worker state loss, keep only the durable receipt
     fs.writeFileSync(file, JSON.stringify(saved))
     fake.state.resumeData[cid] = { lastAssistantMessage: { messageId: "resume-native-msg", type: "assistant", content: "", toolCalls: [{ id: "resume-call", name: "pwsh", arguments: '{"command":"pwd"}' }] }, round: 1, conversationStatus: "running", conversationMetadata: {} }
-    const pluginB = await CatPawAuthPlugin({ client: {}, directory: dir }, opts)
+    // The DSH context tier may change while idle. Official resume-data still
+    // proves the same conversation; the restored state adopts the new tier.
+    const pluginB = await CatPawAuthPlugin({ client: {}, directory: dir }, { ...opts, nativeContextLength: "500K" })
     const loaderB = await pluginB.auth.loader(getAuth)
     const second = await chat(loaderB, { tools: nativeTools, messages: [
       { role: "user", content: "resume pending task" },
@@ -1464,6 +1466,9 @@ describe("local rewrite: official resume-data recovery after local state loss", 
     expect(fake.state.resumeCalls).toEqual([cid])
     expect(fake.state.turnBodies[1].conversationId).toBe(cid)
     expect(fake.state.turnBodies[1].message.type).toBe("tool")
+    const after = JSON.parse(fs.readFileSync(file, "utf8")).sessions.find((s) => s.stateData.conversationId === cid)
+    expect(after?.stateData.contextLength).toBe("512000")
+    expect(after?.completed).toBe(true)
     pluginB.closeNativeSessions()
   })
 

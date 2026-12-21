@@ -2266,7 +2266,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       if (ids.size !== historyCalls.length) return null
       let best = null
       for (const a of archives.values()) {
-        if (a.completed || a.tokenHash !== tokenHash || a.modelType !== modelType || a.toolHash !== toolHash || a.contextLength !== contextLength) continue
+        if (a.completed || a.tokenHash !== tokenHash || a.modelType !== modelType || a.toolHash !== toolHash) continue
         if (!Array.isArray(a.pendingIds) || a.pendingIds.length !== ids.size || a.pendingIds.some((id) => !ids.has(id))) continue
         if (!best || a.savedAt > best.savedAt) best = a
       }
@@ -2275,7 +2275,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
     async findArchivedCompleted(messages, { tokenHash, modelType, toolHash, contextLength = null }) {
       if (!Array.isArray(messages) || messages.length < 2) return null
       for (const a of [...archives.values()].sort((x, y) => y.savedAt - x.savedAt)) {
-        if (!a.completed || a.tokenHash !== tokenHash || a.modelType !== modelType || a.toolHash !== toolHash || a.contextLength !== contextLength) continue
+        if (!a.completed || a.tokenHash !== tokenHash || a.modelType !== modelType || a.toolHash !== toolHash) continue
         if (!Number.isInteger(a.clientLength) || messages.length !== a.clientLength + 2) continue
         const assistant = messages[a.clientLength], nextUser = messages[a.clientLength + 1]
         if (assistant?.role !== "assistant" || nextUser?.role !== "user") continue
@@ -2287,7 +2287,15 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       return null
     },
     restoreArchived(entry, state) {
-      if (!entry || sessions.has([...sessions].find((s) => s.state.conversationId === entry.conversationId))) return null
+      if (!entry) return null
+      const existing = [...sessions].find((s) => s.state.conversationId === entry.conversationId)
+      if (existing) {
+        // A tier change invalidates the old budget scope, but the server
+        // conversation is still the same account/model/tool-bound thread.
+        // Only replace an idle state after official resume-data proved it.
+        if (existing.state.phase !== "awaiting_tools" && existing.state.phase !== "complete") return null
+        remove(existing)
+      }
       if (!state || state.conversationId !== entry.conversationId || state.modelType !== entry.modelType) return null
       const ids = entry.completed ? [] : [...(entry.pendingIds || [])]
       if (ids.some((id) => pending.has(id))) return null
@@ -2295,7 +2303,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         state, tokenHash: entry.tokenHash, toolHash: entry.toolHash, pendingIds: ids,
         completed: entry.completed === true, expiresAt: now() + ttlMs,
         clientHash: entry.clientHash, clientLength: entry.clientLength, finalText: entry.finalText,
-        contextInfo: entry.contextInfo || null,
+        contextInfo: entry.contextLength === (state.contextLength ?? null) ? (entry.contextInfo || null) : null,
       }
       sessions.add(session)
       for (const id of ids) pending.set(id, session)
