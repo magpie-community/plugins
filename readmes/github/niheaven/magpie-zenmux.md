@@ -14,6 +14,7 @@ Package: `magpie-zenmux` · Plugin name in Magpie: `ZenMux` · [Changelog](CHANG
 - [Usage and auto warm-up](#usage-and-auto-warm-up)
 - [Request handling](#request-handling)
 - [Development](#development)
+- [License](#license)
 
 ## Install
 
@@ -31,13 +32,12 @@ The sign-in flow also asks for an optional **Management API Key**. Without it, q
 
 ## Options
 
-Edit plugin options as JSON under **Plugins → Installed → Options** (or `magpie plugin options <name> '{…}'`). Unknown keys fail loudly.
+The **ZenMux options** panel under **Settings → Plugins** edits these plugin options with a form (origin, models.dev origin, passthrough, routing, fallback and daily warm-up times). It reads and writes the same plugin options as the JSON under **Plugins → Installed → Options** (or `magpie plugin options <name> '{…}'`). The suggested options in `package.json` (`magpie.options`) include a `_note` pointing to the panel. The provider page's Extra Usage and auto warm-up switches are provider options and stay on that page. Unknown keys fail loudly.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `origin` | `https://zenmux.ai` | ZenMux API origin; all endpoints derive from it. |
 | `modelsDevOrigin` | `https://models.dev` | Origin for optional models.dev metadata (`api.json`). |
-| `builder.models` / `payg.models` | all | Allowlist of `"vendor/model"` ids for accounts on that plan; `[]` lists none. |
 | `dailyWarmupTimes` | `[]` | Local `HH:MM` times to start an idle Builder 5-hour window. |
 | `routing` | none | ZenMux `provider.routing` for Chat Completions / Responses (priority, order, round_robin, least_latency). Messages and Gemini are not modified. |
 | `fallback` | none | ZenMux `provider.fallback` for Chat Completions / Responses. |
@@ -83,11 +83,11 @@ The frontend catalog decides model membership and metadata. With a Management ke
 
 Usage cards read ZenMux's Management API (5-minute cache) for Builder quota windows or PAYG balance, plus display-only **Today** and **This month** cost/request/token summaries. PAYG cards show the balance in USD with a **Top up** action; Builder cards show `Builder · <tier>` or `Builder Plan` with **Manage subscription** when card actions are supported. A missing Management key shows an explanatory card while inference remains available.
 
-Builder-only options under **Plugin options**:
+Builder-only options:
 
-- **Extra Usage via ZenMux** — match the ZenMux console switch; routes the account as credits/aside while allowing overage.
-- **Auto warm-up 7-day window** / **Auto warm-up 5-hour window** — send one short request when an idle window resets; state is kept in `zenmux-warmup.json` with hashed account refs, never when Extra Usage is on. Each switch has at most 3 retries and exponential backoff.
-- **`dailyWarmupTimes`** — start an idle 5-hour window at local times (1-hour slack).
+- **Extra Usage via ZenMux** — provider switch under **Plugin options**; match the ZenMux console switch, routing the account as credits/aside while allowing overage.
+- **Auto warm-up 7-day window** / **Auto warm-up 5-hour window** — provider switches under **Plugin options**; send one short request when an idle window resets. State is kept in `zenmux-warmup.json` with hashed account refs, never when Extra Usage is on. Each switch has at most 3 retries and exponential backoff.
+- **`dailyWarmupTimes`** — plugin option in the **ZenMux options** panel; start an idle 5-hour window at local times (1-hour slack).
 
 ## Request handling
 
@@ -106,3 +106,7 @@ No runtime or development dependencies; Node.js 22.12+ (or Bun).
 node scripts/check.mjs       # syntax check
 node --test tests/*.test.mjs # unit tests, nothing reaches the network
 ```
+
+## License
+
+[MIT License](LICENSE) · Copyright © 2026 Hsiao-nan Cheung

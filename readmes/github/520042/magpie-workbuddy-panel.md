@@ -1,6 +1,21 @@
 # magpie-workbuddy-panel
 
-WorkBuddy 的 magpie 插件：把 `linguo2625469/workbuddy2api-panel`（Go 独立网关 + 面板）重构为 magpie 插件，
+WorkBuddy 的 magpie 插件仓库，含**两套并列实现**：
+
+| | 根目录 `index.mjs` | `bridge/index.mjs` |
+|---|---|---|
+| 思路 | 用 JS 把 WorkBuddy 上游协议整套重写进插件 | 让 Go 网关 `workbuddy2api` 照常跑，插件只做薄壳转发 |
+| 状态 | 可用，59 项测试 | **近期重点**，托管启动已落地，40 + 31 项测试 |
+| 文档 | 本文 | [`bridge/README.md`](bridge/README.md) |
+
+> **接手这个仓库请先读 [`docs/交接说明.md`](docs/交接说明.md)** —— 一份自包含的交接文档：
+> 现在有什么、为什么这么做、踩过哪些坑、哪些还没验证、下一步干什么。
+
+---
+
+## 重写版（根目录）
+
+把 `linguo2625469/workbuddy2api-panel`（Go 独立网关 + 面板）重构为 magpie 插件，
 提供 **provider（登录 / 请求改写管线 / 模型 / 积分 / 签到 / 联网搜索）+ 任务引擎 + 7 视图面板**。
 
 - 插件包名：`magpie-workbuddy-panel`，入口 `index.mjs`（导出 `WorkBuddyPanelPlugin` / `WorkBuddyAIPanelPlugin`，分别服务 `workbuddy` 与 `workbuddy-ai`）
@@ -96,11 +111,22 @@ daemon 写回执与快照（幂等：同一 `id` 只执行一次）。
 | 模型清单缓存 | `<magpie 设置目录>/workbuddy-panel/models.json`（宿主 `provider.models` 上报， daemon 落盘并进快照） |
 | 面板快照 | `page/data.js`（运行时生成，不入库） |
 
+桥接版的数据另存一处：`<magpie 设置目录>/workbuddy-bridge/`
+（`config.json` / `state.json` / `service.lock` / `gateway.log`）。
+**账号沿用原项目的 `%APPDATA%\workbuddy2api`** —— 插件刻意不写 `auth_dir`，不复制、不搬迁用户已登录的账号。
+
 ## 开发
 
 ```sh
 node --test test/*.test.mjs     # 59 项单测/集成测试（纯函数 + 插件钩子 + daemon + P4 单写者 + sameAccount/freewindow + 401）
 node --check index.mjs          # 语法检查
+```
+
+桥接版另有 71 项：
+
+```sh
+node tools/test-hooks.mjs        # 40 项钩子断言（自带假网关，不需要真网关）
+node bridge/tools/test-managed.mjs  # 31 项托管启动端到端（会真的 spawn 假网关进程）
 ```
 
 模块地图：
@@ -156,21 +182,22 @@ test/                        node --test
 | | 本仓库 `index.mjs`（重写协议） | `bridge/index.mjs`（桥接） |
 |---|---|---|
 | 思路 | 用 JS 重写整套 WorkBuddy 协议，账号池/改写管线全在插件内 | 原项目 `workbuddy2api-panel` 继续当后台跑，插件只做薄壳转发 |
-| 代码量 | ~8000 行 | ~530 行 |
+| 代码量 | ~8000 行 | ~1500 行（`index.mjs` 742 + `managed.mjs` 749） |
 | 模型接入 | 插件自己实现 | 直通网关 `/v1`（不覆盖 `fetch`） |
 | 总积分 | 从上游三接口算 | 直接读网关 `GET /status` 的 `credits` 块，插件侧零计算 |
 | 原项目入口 | 无 | `auth.action("console")` → 打开网关 `/panel/` |
+| 启动方式 | — | **点「启用模型」自动拉起网关**（找二进制 / 选端口 / 等就绪 / 退出时收掉） |
 | 上游升级 | 需要跟协议变化 | 只跟 HTTP 接口形状（4 条契约） |
 
 桥接版怎么装、怎么配、有哪些坑，见 [`bridge/README.md`](bridge/README.md)；
-设计取舍见 [`docs/桥接方案.md`](docs/桥接方案.md)。
+设计取舍见 [`docs/桥接方案.md`](docs/桥接方案.md)；**接手交接见 [`docs/交接说明.md`](docs/交接说明.md)**。
 
 ### 上游变更自动跟踪
 
 `upstream.lock.json` 里记着插件依赖的 4 个上游事实（文件 + git blob SHA）。两个 workflow：
 
 - **`upstream-sync.yml`** —— 每天 UTC 03:17 检测上游 HEAD 与 blob；变了就自动 bump 基线、开 PR（分支 `upstream/sync-<日期>`）并在 PR 正文里列出"哪条契约变了、该改哪个插件文件"，同时开一个 Issue 提醒。
-- **`verify.yml`** —— 每次 push / PR 跑语法检查 + 25 项钩子断言 + 积分窗口形状回归（专盯"缺 `amount` 导致进度条显示 0%"这个坑）。
+- **`verify.yml`** —— 每次 push / PR 在 Ubuntu + Windows 双平台跑：语法检查 + 40 项桥接钩子断言 + 31 项托管启动断言 + 积分窗口形状回归（专盯"缺 `amount` / 用 `amount` 代替 `balance` 导致显示 0%"这个坑）。
 
 本地手动跑：
 

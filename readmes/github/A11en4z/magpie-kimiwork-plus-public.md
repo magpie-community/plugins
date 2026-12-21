@@ -30,6 +30,6 @@ magpie plugin add github:A11en4z/magpie-kimiwork-plus-public
 ## 上游来源与许可证
 
 - **Magpie 社区 Kimi 插件**提供 `kimi-desktop` Agent、设置页和请求适配器。本项目以 `bfb0195` 为基线，保留 Magpie 社区贡献者的版权声明与 MIT 许可证。 [上游源码](https://github.com/magpie-community/plugins/tree/bfb019580a6920e3f50856c620a5d69c0ef7407a/packages/kimi-desktop) · [许可证](LICENSE)
-- **KimiWork +** 由 `wssz527` 开发，提供 Windows x64 原生目录同步所用的后台。插件随包分发 `v1.1.24`（源码提交 `9d83201`）发布版中的原始 `gateway-daemon.exe`，并附带 MIT 许可证和第三方声明。 [上游发布版](https://github.com/wssz527/kimiwork-plus/releases/tag/v1.1.24) · [组件来源、校验值和声明](vendor/kimiwork-plus/README.md)
+- **KimiWork +** 由 `wssz527` 开发，提供 Windows x64 原生目录同步所用的后台。插件随包分发 `v1.2.3`（源码提交 `a2e51af`）发布版中的原始 `gateway-daemon.exe`，并附带 MIT 许可证和第三方声明。 [上游发布版](https://github.com/wssz527/kimiwork-plus/releases/tag/v1.2.3) · [组件来源、校验值和声明](vendor/kimiwork-plus/README.md)
 
 [插件技术说明](TECHNICAL.md)

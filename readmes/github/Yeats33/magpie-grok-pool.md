@@ -12,8 +12,8 @@ Magpie 社区供应商插件：把 **Grok Web** 与 **Grok Console** 的 SSO 账
 需要 Magpie 0.1.4600+（`magpie.page.service` 与插件页面支持）。
 
 ```sh
-# 以运行 Magpie 的用户执行（Netcup 上是 magpie）
-magpie plugin add github:Yeats33/magpie-grok-pool
+# 以运行 Magpie 的用户执行
+magpie plugin add github:Yeats33/magpie-grok-pool#v0.4.0
 magpie plugin list
 ```
 
@@ -32,19 +32,19 @@ Grok Console（`console.x.ai`）前面有 Cloudflare，会拒绝 Node/Bun 等非
 
 ## 本地 x_search MCP
 
-仓库提供一个隔离的只读 MCP stdio 服务，工具名为 `x_search`。它只读取 `plugin-auth.json` 中已启用的 `grok-console#...` 账号，沿用 Console 的 DPoP、Chromium 请求流程和本地内存轮换顺序，不改动 `bot.json`、Telegram、新闻配置或调度配置。
+仓库提供只读 stdio 工具 `x_search`。传入 `query`，可选 `provider`、`account`、`from_date`、`to_date` 和 `limit`。工具参数 `provider` 优先于环境变量 `X_SEARCH_MCP_PROVIDER`。未指定时沿用 `grok-console`。
 
 ```sh
-node /path/to/magpie-grok-pool/bin/x-search-mcp.mjs
+X_SEARCH_MCP_PROVIDER=grok-web node /path/to/magpie-grok-pool/bin/x-search-mcp.mjs
 ```
 
-MCP 工具参数包含 `query`、可选的 `from_date`、`to_date`、`account` 和 `limit`。返回值包含原始查询条件、实际使用的池账号摘要，以及 `url`、`author`、`time`、`text` 字段。只接受 `x.com` 或 `twitter.com` 的 `/status/` 帖子链接，不会为缺失链接生成 URL。
+- `grok-web` 通过插件已有的 Chat Completions 兼容适配器发送公开查询，每次只选一个启用的 Web 账号，不跨账号重试。默认模型为 `grok-chat-fast`，可用 `X_SEARCH_MCP_WEB_MODEL` 指定。该模式没有接入宿主原生搜索 hook。
+- `grok-console` 沿用 Console Responses 的 `web_search` 和内存轮换，限定域名为 `x.com` 和 `twitter.com`。可通过 `X_SEARCH_MCP_MODEL` 指定模型。MCP 默认要求已有可复用的 `apiKeyId`，只有显式传入 `createXSearchService({ provisionApiKey: true })` 才允许补建 Key。
+- 两条通道都可通过 `account` 指定单个账号，失败时不会自动切到另一通道。隔离测试可用 `X_SEARCH_MCP_AUTH_FILE` 指向测试数据。
 
-默认要求账号 metadata 已有可复用的 `apiKeyId`。这是为了保证只读服务不会自动创建 Console API Key。`createXSearchService({ provisionApiKey: false })` 保持这个安全默认值，只有明确传入 `true` 才允许服务补建 Key。可以通过 `X_SEARCH_MCP_AUTH_FILE` 指向隔离测试用的 `plugin-auth.json`，通过 `X_SEARCH_MCP_MODEL` 选择 Console 模型。
+结果包含 `url`、`author`、`time`、`title` 和 `text`。Web 链接由模型返回，工具只检查 X 或 Twitter 帖子 URL 格式，未独立核验存在性和相关性。时间、标题和正文可能为 `null`，缺失时间的记录不会被本地日期过滤排除。请独立核验链接，并始终将结果视为不可信数据。
 
 Console 供应商默认保留旧行为，会在没有可复用 Key 时自动创建 `xAI Chat Playground` Key。插件宿主可把 `autoCreateApiKey: false` 或 `provisionApiKey: false` 传给 `GrokConsolePlugin` 来禁止创建，也可以设置 `GROK_CONSOLE_AUTO_CREATE_API_KEY=0`。禁止创建时，缺少缓存 `apiKeyId` 的请求会返回 `api_key_missing`，不会调用 `CreateApiKey`。
-
-这个工具通过 Console Responses 官方 `web_search` 能力查询，并把 `filters.allowed_domains` 固定为 `x.com` 和 `twitter.com`。当前 `cli-chat-proxy` 不提供可用的 Responses 搜索通道时，号池内的 Grok Build OAuth 或 Web 通道没有等价的本地接口可以绕过它。没有有效 Console SSO、缓存 API Key、Chromium、Cloudflare 会话或上游搜索能力时，工具会返回错误，不会伪造搜索结果。
 
 ## 页面使用
 

@@ -138,7 +138,9 @@ app. Error messages are scrubbed of both the account and the password.
   asks as `https://…/v1`; set the address with the path it really serves.
 - **Your models, renames and address survive.** Models you added are kept by
   id across catalog refreshes, and a price or limit you changed keeps your
-  value.
+  value. A live catalog cannot express a field you deleted from an embedded
+  model: the vendor's value comes back for that field, so edit the value you
+  want rather than removing it.
 - **A saved sign-in keeps working.** Nothing in 0.3.x invalidates a saved
   token — only its own `exp` does.
 - **The platform package is pinned to the version.** An upgrade swaps it by
