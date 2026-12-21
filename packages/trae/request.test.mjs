@@ -500,6 +500,10 @@ test("Trae CN's 4011 for half an hour with nothing answered says it isn't a shor
     expect(e.message).toContain(SAID)
     expect(e.message).toContain("isn't a short rate limit")
     expect(e.message).toContain("signing in again didn't help (plugins#2409)")
+    // the client's own name for 4011, and the run that outlasted everything
+    // the plugin had already tried (plugins#2836)
+    expect(e.message).toContain("ABNORMAL_ACCOUNT_LIMIT")
+    expect(e.message).toContain("plugins#2836")
     // it still reads as a rate limit to magpie, never as money or a plan
     // used up, which would rest it otherwise
     expect(e.message).not.toMatch(/quota|credit|balance|billing|usage.?limit|daily|额度/i)

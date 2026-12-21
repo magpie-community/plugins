@@ -805,8 +805,13 @@ const quotaCode = (code) => QUOTA.includes(code)
 // were answered 4011 on every request for hours and days, a brand-new
 // account on its very first request, across a fresh sign-in, every device
 // shape, model and function, while Trae's own app answered on the same
-// account in the same minute (plugins#2409, #2358, #2204). What decides it
-// isn't known. So an account's 4011s are counted here, and once they have
+// account in the same minute (plugins#2409, #2358, #2204). Trae's own
+// client names 4011 ABNORMAL_ACCOUNT_LIMIT, and the IDE's commit-message
+// helper is refused on an account whose chat still answers (plugins#2324).
+// One run also hit all four accounts of one gateway at the same second and
+// outlasted a fresh 15/64 sign-in, a new device, every function, model and
+// version, an IPv6 egress and Beijing midnight (plugins#2836). What decides
+// it isn't known. So an account's 4011s are counted here, and once they have
 // gone on with nothing answered between for REFUSED_LONG, or the first of
 // them came after REFUSED_LONG with nothing asked, the error says so, and
 // what others found, instead of "try again later", and asks to be left
@@ -832,8 +837,10 @@ function refusedLong(site, message, run, now) {
   return errorResponse(
     429,
     `${site.realm}: ${saw} 4011 ("${message}"), so this isn't a short rate limit and waiting a few minutes won't clear it. ` +
-      `Others who met it found Trae's own app still worked on the same account, and that signing in again didn't help (plugins#2409): ` +
-      `Trae CN may be refusing this account's requests from outside its app. Use the account in Trae's app, or another account, meanwhile.`,
+      `Others who met it found Trae's own app still worked on the same account, and that signing in again didn't help (plugins#2409); ` +
+      `Trae's client names 4011 ABNORMAL_ACCOUNT_LIMIT, and the IDE's commit-message helper is refused on the same account while its chat answers (plugins#2204, #2324): ` +
+      `the refusal is of this account's llm_utils_chat use, not of the request. Re-signing in, another device, model or function, an IPv6 egress and the next Beijing day did not clear one run (plugins#2836). ` +
+      `Use the account in Trae's app, or another account, meanwhile.`,
     null,
     { "Retry-After": String(REFUSED_REST / 1000) },
   )
