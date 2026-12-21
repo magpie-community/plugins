@@ -290,11 +290,11 @@ describe("access control, configDir isolation, and ephemeral port binding", () =
     expect(okState.status).toBe(200);
     expect(okState.headers.get("access-control-allow-origin")).toBe("*");
     const state = (await okState.json()) as any;
-    expect(Object.keys(state.mcps).sort()).toEqual(["image", "search", "skills"]);
+    expect(Object.keys(state.mcps).sort()).toEqual(["gemini-api", "image", "search", "skills"]);
 
     // /mcp/image and /mcp/gemini-api enforce the same Bearer auth as /mcp/search
     expect((await app.handleRequest(req("/mcp/image", { method: "POST" }), true)).status).toBe(401);
-    expect((await app.handleRequest(req("/mcp/gemini-api", { method: "POST" }), true)).status).toBe(404);
+    expect((await app.handleRequest(req("/mcp/gemini-api", { method: "POST" }), true)).status).toBe(401);
     // /files/* requires a valid signature query (403 without one)
     expect((await app.handleRequest(req("/files/abcdefgh.png"), true)).status).toBe(403);
 
