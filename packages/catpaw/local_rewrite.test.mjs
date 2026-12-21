@@ -1426,3 +1426,81 @@ describe("local rewrite: official native context length tiers", () => {
     expect(fake.state.roundBodies[2].requestContext).toEqual(tier("204800"))
   })
 })
+
+describe("local rewrite: official resume-data recovery after local state loss", () => {
+  const opts = { nativeTools: true, nativeContextLength: "1M" }
+
+  test("pending tool conversation is recovered with official resume-data and continues the same conversation by /turn", async () => {
+    const dir = path.join(tmp, "resume-pending-" + Date.now())
+    fs.mkdirSync(dir, { recursive: true })
+    const pluginA = await CatPawAuthPlugin({ client: {}, directory: dir }, opts)
+    const loaderA = await pluginA.auth.loader(getAuth)
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "resume-a", finished: true, content: [use("resume-call", "pwsh", '{"command":"pwd"}')] })],
+      [nativeFrame({ id: "resume-b", finished: true, content: [text("OFFICIAL-RESUME-PENDING-OK")] })],
+    ]
+    const first = await chat(loaderA, { tools: nativeTools, messages: [{ role: "user", content: "resume pending task" }] })
+    expect(first.status).toBe(200)
+    expect((await first.json()).choices[0].message.tool_calls[0].id).toBe("resume-call")
+    const cid = fake.state.conversations.at(-1).id
+    pluginA.closeNativeSessions()
+    const file = path.join(dir, ".catpaw-native-sessions.json")
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"))
+    expect(saved.archive.some((a) => a.conversationId === cid && a.completed === false)).toBe(true)
+    saved.sessions = [] // simulate TTL expiry / worker state loss, keep only the durable receipt
+    fs.writeFileSync(file, JSON.stringify(saved))
+    fake.state.resumeData[cid] = { lastAssistantMessage: { messageId: "resume-native-msg", type: "assistant", content: "", toolCalls: [{ id: "resume-call", name: "pwsh", arguments: '{"command":"pwd"}' }] }, round: 1, conversationStatus: "running", conversationMetadata: {} }
+    const pluginB = await CatPawAuthPlugin({ client: {}, directory: dir }, opts)
+    const loaderB = await pluginB.auth.loader(getAuth)
+    const second = await chat(loaderB, { tools: nativeTools, messages: [
+      { role: "user", content: "resume pending task" },
+      { role: "assistant", content: null, tool_calls: [{ id: "resume-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "resume-call", name: "pwsh", content: "/work" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("OFFICIAL-RESUME-PENDING-OK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.resumeCalls).toEqual([cid])
+    expect(fake.state.turnBodies[1].conversationId).toBe(cid)
+    expect(fake.state.turnBodies[1].message.type).toBe("tool")
+    pluginB.closeNativeSessions()
+  })
+
+  test("completed conversation is recovered with official resume-data and accepts the next user turn without a new round", async () => {
+    const dir = path.join(tmp, "resume-completed-" + Date.now())
+    fs.mkdirSync(dir, { recursive: true })
+    const pluginA = await CatPawAuthPlugin({ client: {}, directory: dir }, opts)
+    const loaderA = await pluginA.auth.loader(getAuth)
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "resume-final-a", finished: true, content: [text("RESUME-FINAL-OK")] })],
+      [nativeFrame({ id: "resume-final-b", finished: true, content: [text("OFFICIAL-RESUME-COMPLETED-OK")] })],
+    ]
+    const first = await chat(loaderA, { tools: nativeTools, messages: [{ role: "user", content: "completed task" }] })
+    expect(first.status).toBe(200)
+    expect((await first.json()).choices[0].message.content).toBe("RESUME-FINAL-OK")
+    const cid = fake.state.conversations.at(-1).id
+    pluginA.closeNativeSessions()
+    const file = path.join(dir, ".catpaw-native-sessions.json")
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"))
+    expect(saved.archive.some((a) => a.conversationId === cid && a.completed === true)).toBe(true)
+    saved.sessions = []
+    fs.writeFileSync(file, JSON.stringify(saved))
+    fake.state.resumeData[cid] = { lastAssistantMessage: { messageId: "resume-native-final", type: "assistant", content: "RESUME-FINAL-OK", toolCalls: [] }, round: 1, conversationStatus: "running", conversationMetadata: {} }
+    const pluginB = await CatPawAuthPlugin({ client: {}, directory: dir }, opts)
+    const loaderB = await pluginB.auth.loader(getAuth)
+    const second = await chat(loaderB, { tools: nativeTools, messages: [
+      { role: "user", content: "completed task" },
+      { role: "assistant", content: "RESUME-FINAL-OK" },
+      { role: "user", content: "next task after resume" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("OFFICIAL-RESUME-COMPLETED-OK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.resumeCalls).toEqual([cid])
+    expect(fake.state.turnBodies[1].conversationId).toBe(cid)
+    expect(fake.state.turnBodies[1].message.type).toBe("user")
+    pluginB.closeNativeSessions()
+  })
+})

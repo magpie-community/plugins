@@ -44,6 +44,8 @@ export function fakeCatPaw() {
     summaryResponses: [],
     summaryBodies: [],
     summaryCalls: 0,
+    resumeData: {}, // conversationId -> official resume-data.data payload
+    resumeCalls: [],
     summaryDelayMs: 0,
     balanceCalls: 0,
     balancePlan: null, // extra userPlan fields a test sets (nextRefreshTime)
@@ -79,6 +81,8 @@ export function fakeCatPaw() {
       state.summaryResponses = []
       state.summaryBodies = []
       state.summaryCalls = 0
+      state.resumeData = {}
+      state.resumeCalls = []
       state.summaryDelayMs = 0
       state.balanceCalls = 0
       state.balancePlan = null
@@ -149,6 +153,14 @@ export function fakeCatPaw() {
         state.modelTypeRequests.push({ method: req.method, marker: req.headers.get("x-test-marker"), body })
         if (state.modelTypesFail) return json(500, { code: 500, msg: "boom" })
         return json(200, { code: 0, message: "success", data: state.modelTypes, errorCode: null })
+      }
+
+      if (url.pathname === "/api/agent/conversation/resume-data") {
+        if (req.method !== "GET") return json(405, { message: "method not allowed" })
+        const cid = url.searchParams.get("conversationId") || ""
+        state.resumeCalls.push(cid)
+        const data = state.resumeData[cid]
+        return data ? json(200, { code: 0, msg: "成功", data }) : json(200, { code: 403, msg: "您没有权限访问此会话" })
       }
 
       if (url.pathname === "/api/agent/conversation/round") {

@@ -145,12 +145,20 @@ export function createNativeSessionPersistence(directory) {
         return parsed.sessions
       } catch { return [] }
     },
-    save(sessions) {
+    loadArchive() {
+      if (!active) return []
+      try {
+        const parsed = JSON.parse(fs.readFileSync(file, "utf8"))
+        if (!parsed || parsed.version !== 1) return []
+        return Array.isArray(parsed.archive) ? parsed.archive : []
+      } catch { return [] }
+    },
+    save(sessions, archive = []) {
       if (!active || registry.get(resolved)?.token !== lease.token) return false
       try {
         fs.mkdirSync(resolved, { recursive: true })
         const tmp = `${file}.${process.pid}.tmp`
-        fs.writeFileSync(tmp, JSON.stringify({ version: 1, savedAt: Date.now(), sessions }), { encoding: "utf8", mode: 0o600 })
+        fs.writeFileSync(tmp, JSON.stringify({ version: 1, savedAt: Date.now(), sessions, archive: Array.isArray(archive) ? archive : [] }), { encoding: "utf8", mode: 0o600 })
         fs.renameSync(tmp, file)
         try { fs.chmodSync(file, 0o600) } catch {}
         return true

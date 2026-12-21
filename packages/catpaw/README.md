@@ -60,6 +60,11 @@ magpie plugin options catpaw '{"nativeTools":true}'
   不重发 round/event/旧历史。匹配使用先前客户端历史的 SHA-256 和最终文本；历史被编辑、缺失、
   变化、多条新消息或任何错误都不猜，直接回落新 round。工具续接再次返回调用会反复重新挂起。
 - 会话表默认保存在当前 worker 内存并持久化到数据目录，默认 **TTL 24 小时**、最多 **128 个会话** / 512 个待续接调用 id；
+  另保留有界 **7天/512条轻量恢复档案**（只含conversationId、token指纹、模型/工具hash、档位和最后结果摘要，不含token/工具schema）。
+  正常活动状态因TTL或容量被淘汰后，若DSH历史仍能匹配档案，会调用官方
+  `GET /api/agent/conversation/resume-data?conversationId=…`；只有官方返回的 `lastAssistantMessage`
+  的最终文本或 toolCalls 与该档案及客户端重放严格一致，才重建 `NativeConversation` 并在原
+  conversationId 上继续 `/turn`，不会新建大round。官方拒绝/404/内容不符时丢弃候选并走普通规则或450KB兜底。
   绑定 token SHA-256 指纹、`modelType` 和**完整工具定义 JSON 的 SHA-256**（不只比名称）；工具续接
   还要求历史 assistant 重放的每个调用 `name`/`arguments` 与该会话 pending 调用语义一致
   （arguments 解析为 JSON 后深度比较，允许客户端规范化空白/键顺序；语义不同仍拒绝），

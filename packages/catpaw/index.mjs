@@ -2080,6 +2080,11 @@ async function configuredNativeContextLength(options, directory) {
 const NATIVE_SESSION_TTL_MS = 24 * 60 * 60 * 1000
 const NATIVE_SESSION_MAX = 128
 const NATIVE_PENDING_MAX_IDS = 512
+// Bounded recovery receipts survive state eviction/TTL. They hold no raw
+// token and no tool schemas; resume-data confirms the server conversation
+// before any receipt is trusted.
+const NATIVE_ARCHIVE_MAX = 512
+const NATIVE_ARCHIVE_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
 async function nativeTokenFingerprint(token) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(token)))
@@ -2128,11 +2133,15 @@ function nativeContextTight(info) {
  * completion/error; after a worker restart the next request safely starts a
  * fresh native round from the full history.
  */
-function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions = NATIVE_SESSION_MAX, maxPendingIds = NATIVE_PENDING_MAX_IDS, now = Date.now, persistence = null } = {}) {
+function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions = NATIVE_SESSION_MAX, maxPendingIds = NATIVE_PENDING_MAX_IDS, archiveMax = NATIVE_ARCHIVE_MAX, archiveTtlMs = NATIVE_ARCHIVE_TTL_MS, now = Date.now, persistence = null } = {}) {
   const sessions = new Set()
   const pending = new Map()
   let persistenceEnabled = Boolean(persistence)
   const loaded = persistence?.load?.() || []
+  const archives = new Map()
+  for (const a of persistence?.loadArchive?.() || []) {
+    if (a && typeof a.conversationId === "string" && a.conversationId && typeof a.tokenHash === "string" && Number.isFinite(a.savedAt)) archives.set(a.conversationId, a)
+  }
   let hydrated = false
   const remove = (session) => {
     if (!session) return
@@ -2167,7 +2176,22 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       stateData: serializedState(s.state), tokenHash: s.tokenHash, pendingIds: [...s.pendingIds], completed: s.completed === true,
       expiresAt: s.expiresAt, clientHash: s.clientHash, clientLength: s.clientLength, finalText: s.finalText, contextInfo: s.contextInfo, toolHash: s.toolHash,
     }))
-    persistence.save(rows)
+    for (const s of sessions) {
+      if (!s.completed && !(s.pendingIds?.length > 0)) continue
+      const cid = s.state?.conversationId
+      if (typeof cid !== "string" || !cid) continue
+      archives.delete(cid)
+      archives.set(cid, {
+        conversationId: cid, tokenHash: s.tokenHash, modelType: s.state.modelType, toolHash: s.toolHash,
+        contextLength: s.state.contextLength ?? null, completed: s.completed === true, pendingIds: [...s.pendingIds],
+        clientHash: s.clientHash, clientLength: s.clientLength, finalText: s.finalText,
+        contextInfo: s.contextInfo || null, savedAt: now(),
+      })
+    }
+    const cutoff = now() - archiveTtlMs
+    for (const [cid, a] of archives) if (!Number.isFinite(a.savedAt) || a.savedAt < cutoff) archives.delete(cid)
+    while (archives.size > archiveMax) archives.delete(archives.keys().next().value)
+    persistence.save(rows, [...archives.values()])
   }
   return {
     close() {
@@ -2229,6 +2253,53 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       const session = { state, tokenHash, toolHash: typeof toolHash === "string" ? toolHash : undefined, pendingIds: [], completed: false, expiresAt: now() + ttlMs }
       sessions.add(session)
       prune()
+      return session
+    },
+    findArchivedPending(messages, { tokenHash, modelType, toolHash, contextLength = null }) {
+      if (!Array.isArray(messages) || !messages.length) return null
+      let start = messages.length
+      while (start > 0 && messages[start - 1]?.role === "tool") start -= 1
+      const assistant = messages[start - 1]
+      const historyCalls = Array.isArray(assistant?.tool_calls) ? assistant.tool_calls : []
+      if (assistant?.role !== "assistant" || !historyCalls.length) return null
+      const ids = new Set(historyCalls.map((c) => c?.id).filter((id) => typeof id === "string" && id))
+      if (ids.size !== historyCalls.length) return null
+      let best = null
+      for (const a of archives.values()) {
+        if (a.completed || a.tokenHash !== tokenHash || a.modelType !== modelType || a.toolHash !== toolHash || a.contextLength !== contextLength) continue
+        if (!Array.isArray(a.pendingIds) || a.pendingIds.length !== ids.size || a.pendingIds.some((id) => !ids.has(id))) continue
+        if (!best || a.savedAt > best.savedAt) best = a
+      }
+      return best
+    },
+    async findArchivedCompleted(messages, { tokenHash, modelType, toolHash, contextLength = null }) {
+      if (!Array.isArray(messages) || messages.length < 2) return null
+      for (const a of [...archives.values()].sort((x, y) => y.savedAt - x.savedAt)) {
+        if (!a.completed || a.tokenHash !== tokenHash || a.modelType !== modelType || a.toolHash !== toolHash || a.contextLength !== contextLength) continue
+        if (!Number.isInteger(a.clientLength) || messages.length !== a.clientLength + 2) continue
+        const assistant = messages[a.clientLength], nextUser = messages[a.clientLength + 1]
+        if (assistant?.role !== "assistant" || nextUser?.role !== "user") continue
+        const text = typeof assistant.content === "string" ? assistant.content : Array.isArray(assistant.content) ? assistant.content.map((b) => typeof b === "string" ? b : b?.type === "text" ? b.text || "" : "").join("") : ""
+        if (text.trim() !== String(a.finalText ?? "").trim()) continue
+        if (await nativeMessagesFingerprint(messages.slice(0, a.clientLength)) !== a.clientHash) continue
+        return a
+      }
+      return null
+    },
+    restoreArchived(entry, state) {
+      if (!entry || sessions.has([...sessions].find((s) => s.state.conversationId === entry.conversationId))) return null
+      if (!state || state.conversationId !== entry.conversationId || state.modelType !== entry.modelType) return null
+      const ids = entry.completed ? [] : [...(entry.pendingIds || [])]
+      if (ids.some((id) => pending.has(id))) return null
+      const session = {
+        state, tokenHash: entry.tokenHash, toolHash: entry.toolHash, pendingIds: ids,
+        completed: entry.completed === true, expiresAt: now() + ttlMs,
+        clientHash: entry.clientHash, clientLength: entry.clientLength, finalText: entry.finalText,
+        contextInfo: entry.contextInfo || null,
+      }
+      sessions.add(session)
+      for (const id of ids) pending.set(id, session)
+      persist()
       return session
     },
     claim(messages, { tokenHash, modelType, toolNames, toolHash, contextLength = null }) {
@@ -2346,6 +2417,70 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
   }
 }
 
+// Official client resume: when an idle conversation is no longer in the live
+// table (TTL/capacity/restart), resume-data supplies the authoritative last
+// assistant message for a locally retained conversation receipt. The receipt
+// only says where to look; the server response must match the exact client
+// history scope before the state is rebuilt and normal claim rules run.
+async function officialNativeResumeData(token, conversationId, signal) {
+  const res = await fetch(`${ORIGIN}/api/agent/conversation/resume-data?conversationId=${encodeURIComponent(conversationId)}`, {
+    method: "GET", headers: gatewayHeaders(token), signal,
+  })
+  const text = await res.text()
+  if (!res.ok) throw new Error(`official resume-data HTTP ${res.status}`)
+  let json
+  try { json = JSON.parse(text) } catch { throw new Error("official resume-data returned non-JSON") }
+  if (json?.code !== 0 || !json?.data || typeof json.data !== "object") throw new Error("official resume-data did not confirm the conversation")
+  return json.data
+}
+
+async function tryReviveArchivedNative({ proto, store, token, input, chat, modelType, toolHash, contextLength, timeout }) {
+  if (!store) return false
+  const tokenHash = await nativeTokenFingerprint(token)
+  const identity = { tokenHash, modelType, toolHash, contextLength }
+  const pendingEntry = store.findArchivedPending(input, identity)
+  if (pendingEntry) {
+    let data
+    try { data = await officialNativeResumeData(token, pendingEntry.conversationId, timeout) } catch (e) { if (timeout.aborted) throw e; return false }
+    const last = data.lastAssistantMessage
+    const calls = Array.isArray(last?.toolCalls) ? last.toolCalls : []
+    if (last?.type === "assistant" && calls.length === pendingEntry.pendingIds.length && calls.every((c) => c && typeof c.id === "string" && c.id && typeof c.name === "string" && c.name && typeof c.arguments === "string")) {
+      const ids = new Set(calls.map((c) => c.id))
+      if (ids.size === calls.length && pendingEntry.pendingIds.every((id) => ids.has(id))) {
+        let tools
+        try { tools = proto.prepareNativeTools({ tools: chat.tools ?? [], tool_choice: chat.tool_choice ?? "auto" }) } catch { return false }
+        const state = new proto.NativeConversation({ contextLength })
+        state.conversationId = pendingEntry.conversationId
+        state.modelType = modelType
+        state.contextLength = contextLength
+        state.phase = "awaiting_tools"
+        state.pendingCalls = calls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments }))
+        state.toolConfigs = tools.configs
+        state.availableTools = tools.available
+        return Boolean(store.restoreArchived(pendingEntry, state))
+      }
+    }
+    return false
+  }
+  const completedEntry = await store.findArchivedCompleted(input, identity)
+  if (!completedEntry) return false
+  let data
+  try { data = await officialNativeResumeData(token, completedEntry.conversationId, timeout) } catch (e) { if (timeout.aborted) throw e; return false }
+  const last = data.lastAssistantMessage
+  if (last?.type !== "assistant" || (Array.isArray(last.toolCalls) && last.toolCalls.length) || String(last.content ?? "").trim() !== String(completedEntry.finalText ?? "").trim()) return false
+  let tools
+  try { tools = proto.prepareNativeTools({ tools: chat.tools ?? [], tool_choice: chat.tool_choice ?? "auto" }) } catch { return false }
+  const state = new proto.NativeConversation({ contextLength })
+  state.conversationId = completedEntry.conversationId
+  state.modelType = modelType
+  state.contextLength = contextLength
+  state.phase = "complete"
+  state.pendingCalls = []
+  state.toolConfigs = tools.configs
+  state.availableTools = tools.available
+  return Boolean(store.restoreArchived(completedEntry, state))
+}
+
 /**
  * Prepare a native round and wait until round, event and turn were accepted.
  * A matching pending tool-call continuation reuses its live conversation and
@@ -2373,6 +2508,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
   if (store) {
     const toolNames = Array.isArray(chat.tools) ? chat.tools.map((t) => t?.function?.name) : []
     const toolHash = await nativeMessagesFingerprint(Array.isArray(chat.tools) ? chat.tools : [])
+    await tryReviveArchivedNative({ proto, store, token, input, chat, modelType, toolHash, contextLength, timeout })
     const claimed = store.claim(input, { tokenHash, modelType, toolNames, toolHash, contextLength })
     if (claimed) {
       let ready = true
