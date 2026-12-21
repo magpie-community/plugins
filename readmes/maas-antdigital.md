@@ -2,7 +2,7 @@
 
 作者：SnarkyGhost
 
-在 0.2.4 基础上集成了 [xiyingruyi](https://github.com/xiyingruyi/magpie-maas-antdigital) 的修补：登录逻辑升级为**系统默认浏览器优先**（不再硬编码强制拉起 Google Chrome）。
+当前版本：**v0.4.3**。在 0.2.4 基础上集成了 [xiyingruyi](https://github.com/xiyingruyi/magpie-maas-antdigital) 的修补：登录逻辑升级为**系统默认浏览器优先**（不再硬编码强制拉起 Google Chrome）。
 
 OpenCode / Magpie 供应商插件：为 **AntDigital MaaS（蚂蚁数科 DTMaaS）** 提供模型推理入口，并把 **Token Plan for Agent 的 Credits 额度** 与 **按量付费账户余额** 显示为 Magpie 额度卡片。
 
@@ -15,7 +15,7 @@ OpenCode / Magpie 供应商插件：为 **AntDigital MaaS（蚂蚁数科 DTMaaS�
 
 - 登录一次（API Key + 控制台登录态）即可同时用于聊天模型推理与额度查询；支持 **系统默认浏览器登录（推荐）** 与 **手动粘贴 Cookie（备用）** 两种登录方式。
 - **智能默认浏览器适配（全内核自动读取 Cookie，零 Chrome 强依赖）**：
-  - **Chromium 系默认浏览器**（Edge / Chrome / Chromium / Brave / Vivaldi / Opera / **ego lite** 及其他任意 Chromium 衍生浏览器）：自动识别内核并使用你的系统默认浏览器弹出临时隔离窗口，通过 CDP 自动读取 Cookie 并关闭窗口。
+  - **Chromium 系默认浏览器**（Edge / Chrome / Chromium / Brave / Vivaldi / Opera / **ego lite** 及其他任意 Chromium 衍生浏览器）：自动识别内核并使用你的系统默认浏览器弹出临时隔离窗口，通过 `--remote-debugging-pipe`（stdio 管道，无调试端口）使用 CDP 自动读取 Cookie 并关闭窗口。
   - **Firefox 系默认浏览器**（Firefox / Zen / LibreWolf / Waterfox 及其他任意 Gecko 衍生浏览器）：使用你的系统默认浏览器弹出临时隔离窗口，通过 W3C WebDriver BiDi（`storage.getCookies`）自动读取 Cookie 并关闭窗口。
   - **macOS Safari / Safari Technology Preview / Orion**：通过 macOS 系统自带 `WKWebView`（与 Safari 同源 WebKit 内核、纯内存无痕会话）弹出原生登录窗口，通过 `WKHTTPCookieStore` 自动读取包含 `HttpOnly` 在内的控制台 Cookie 并自动关闭窗口；**不需要启动 Google Chrome，也不需要 `safaridriver --enable`**。
   - **其他不支持自动隔离捕获的浏览器**（如 Arc / Dia 等）：直接调用系统默认浏览器打开控制台并引导粘贴 Cookie，绝不强行切到 Google Chrome。
@@ -83,8 +83,10 @@ magpie quota
 
 ## 数据与隐私
 
-- 凭据只保存在本机 Magpie 的 `plugin-auth.json`（`~/.config/magpie/plugin-auth.json`，权限 600），由 Magpie 负责读写：`key` 字段存 API Key，`accountId` 与 `metadata.email` 保存脱敏后的账号显示名（让 Magpie 显示账号名而非 API Key），`uid` 保存 `tenantId`（同一账号重新登录时自动替换），`metadata` 保存 `cookie`、`tenantId` 及可选的掩码用户名。
-- 使用 Chromium / Firefox 默认浏览器自动捕获时，仅使用位于系统临时目录的一次性临时 profile，不会读取你日常浏览器的数据，也不读取账号密码；登录成功/失败/取消后都会关闭浏览器并尽力删除该临时 profile。
+- 凭据只保存在本机 Magpie 的 `plugin-auth.json`（`~/.config/magpie/plugin-auth.json`，权限 600），由 Magpie 负责读写：`key` 字段存 API Key；`accountId` 保存稳定的脱敏账号标识（优先 `email`，其次 `alipayLogonId` / `logonId` / `mobile` / `phone` / `phoneNumber` 等稳定字段，找不到才退回掩码昵称或 `tenantId` 兜底，让 Magpie 显示可读账号名而不是 API Key）；`metadata.email` 仅在取得 `email` 字段时写入脱敏邮箱；`uid` 保存 `tenantId`（同一账号重新登录时自动替换）；`metadata` 另外保存 `cookie`、`tenantId` 及可选的 `user` 展示昵称。
+- **从旧版本升级（账号标识变更）**：本版把 `accountId` 从优先昵称改为优先稳定脱敏标识（邮箱 / 登录名 / 手机 → 昵称 → tenant 兜底）。如果旧版已登录过，旧账号条目里的 `accountId` 仍可能是昵称或缺失：升级后首次额度刷新会 best-effort 给缺 `accountId` 的旧记录补齐身份（不新增网络请求，也不会把昵称写进 `metadata.email`）；但重登录时新旧 `accountId` 不一致，Magpie 可能按规则生成一个新的账号条目并列显示。出现重复时在 Magpie 账号列表里删除旧条目（或把相关配置迁到新条目）即可，这是一次性操作；旧记录里历史写入的 `metadata.email` 不再改写。
+- 使用 Chromium / Firefox 默认浏览器自动捕获时，仅使用位于系统临时目录的一次性临时 profile，不会读取你日常浏览器的数据，也不读取账号密码；登录成功/失败/取消后都会关闭浏览器并清理该临时 profile（校验目录消失、多次重试；进程未及时退出时 Windows 用 `taskkill /T /F` 结束进程树；上次异常残留的自有前缀目录会在下次登录时清理超过 1 小时的目录）。
+- **调试端口说明**：Chromium 系自动捕获通过 `--remote-debugging-pipe`（stdio 管道）通信，**不打开任何本地调试端口**；Firefox 系因 Mozilla Remote Agent 只提供 loopback WebSocket（`127.0.0.1` + 随机端口、无认证、协议无 pipe/UDS），仅在登录窗口存续期间（最长 5 分钟）监听，BiDi 会话为单客户端独占；登录完成/取消/失败会立即 `Browser.close` 并清理临时 profile。请仅在可信本机使用 Firefox 自动登录。
 - 使用 macOS Safari 默认浏览器时，通过系统自带 `WKWebView` 的纯内存无痕会话（`nonPersistentDataStore`）完成登录，不写临时文件、绝不读取日常 Safari Cookie 数据库或系统钥匙串。
 - **Cookie 只发往 `maas.antdigital.com`**（控制台站点接口）；`maas-api.antdigital.com` 的请求只携带 API Key，绝不携带 Cookie。
 - 图标为 `maas.antdigital.com` 官方 favicon 的 SVG 内嵌 data URI（无外部图片请求）；AntGroup 标识版权归蚂蚁数科所有。
@@ -120,9 +122,10 @@ magpie quota
 ## 故障排查
 
 - **默认浏览器是 Arc / Dia 等为什么需要复制 Cookie**：这类浏览器不支持独立的临时 profile 调试端口，为了不越权读取日常浏览器数据、也不强制启动 Google Chrome，插件会直接用你的默认浏览器打开控制台，复制粘贴一次完整 Cookie 即可。
+- **默认浏览器探测失败 / 自动登录走了回退**：Windows 注册表读不到默认浏览器、Linux 缺 `xdg-settings` / `xdg-mime` 或 macOS plist 不可读时，插件会优先尝试已安装的 Chromium 系浏览器（Edge / Chrome / Chromium / Brave / Vivaldi / Opera）用隔离临时窗口自动读取 Cookie；找不到可用 Chromium 系浏览器时，才直接用系统默认浏览器打开控制台并引导手动粘贴完整 Cookie，不会强拉 Google Chrome。探测到的默认浏览器明确不支持隔离捕获（如 Arc / Dia）时仍直接走手动粘贴。
 - **macOS Safari 自动登录窗口无法弹出**：确认 `/usr/bin/osascript` 可正常执行，或改用“手动粘贴 Cookie”（方式 B）。
 - **Firefox 自动登录提示未开启调试端口**：WebDriver BiDi `storage.getCookies` 需要 Firefox 124 及以上版本；旧版 Firefox 请升级或改用方式 B。
-- **浏览器登录窗口被关闭 / 超时（5 分钟）**：重新登录并重试，或改用“手动粘贴 Cookie”（方式 B）。
+- **浏览器登录窗口被关闭 / 超时（5 分钟）**：Chromium / Firefox 会话会检测窗口/页面目标消失（连续 2 次空页面约 1.8 秒内判定）并立即取消登录，不再等满 5 分钟；超时后重新登录并重试，或改用“手动粘贴 Cookie”（方式 B）。
 - **浏览器登录后显示未取得有效登录态**：确认在浏览器里已登录成功并能看到控制台 API Key 页面，再重试。
 - **Cookie 过期/失效**：控制台返回 403（`errorCode: 10002`、`Forbidden`、`verifyUserSession failed`）时，额度卡片会提示登录失效（`signIn: "expired"`）。重新在默认浏览器登录 `maas.antdigital.com` 并更新登录即可。
 - **API Key 被拒**：模型列表请求返回 401/403 时会提示 API Key 被拒绝（并标记需要重新登录）。请确认粘贴的是控制台 API Key 页面生成的 Key，且没有多余空格。
@@ -153,7 +156,7 @@ magpie quota
 - Magpie：插件实现 `config`、`auth`（`provider`、`icon`、`keysUrl`、`methods`、`loader`、`usage`）与 `provider.models` 钩子；`auth.usage` 仅 Magpie 使用，OpenCode 会忽略。
 - OpenCode 1.x：`opencode.mjs` 作为 `main` 入口，只导出插件函数，兼容 OpenCode 1.x 插件加载。
 - OpenCode 2.x：尚未适配。
-- 运行时：Node 20.10+ 或较新的 Bun（实现使用 `import … with { type: 'json' }` 导入属性读取 `package.json`，该语法需 Node 20.10+；其余仅使用标准 `fetch`、`Headers`、`URL`、`AbortSignal.timeout`）；零运行时依赖。**默认浏览器自动捕获 Cookie**（Chromium CDP / Firefox WebDriver BiDi）通过全局 WebSocket 连接浏览器调试端口，需要 Magpie 自带的 Bun 或带全局 WebSocket 的新版 Node（Node 22+/26）；macOS 原生 WebKit、非自动捕获的默认浏览器方式与手动粘贴 Cookie 方式在 Node 20.10+ 即可运行。
+- 运行时：Node 20.10+ 或较新的 Bun（实现使用 `import … with { type: 'json' }` 导入属性读取 `package.json`，该语法需 Node 20.10+；其余仅使用标准 `fetch`、`Headers`、`URL`、`AbortSignal.timeout`）；零运行时依赖。**Chromium 系默认浏览器自动捕获**走 `--remote-debugging-pipe`（stdio fd 3/4），不需要全局 WebSocket，Node 20.10+/Bun 即可；**Firefox 系自动捕获**走 WebDriver BiDi 的 loopback WebSocket，需要带全局 WebSocket 的运行时（Magpie 自带 Bun 或 Node 22+/26）；macOS 原生 WebKit、非自动捕获的默认浏览器方式与手动粘贴 Cookie 方式在 Node 20.10+ 即可运行。
 
 ## 开发与测试
 
@@ -162,8 +165,8 @@ node --test
 node --check index.mjs && node --check opencode.mjs && node --check browser-login.mjs && node --check icon.mjs
 ```
 
-- 实现集中在 `index.mjs`（常量、纯函数、钩子与 `_internal` 导出）、`browser-login.mjs`（跨平台默认浏览器检测，以及 CDP / WebDriver BiDi / macOS WebKit 登录流程）、`icon.mjs`（官方 SVG data URI）；`opencode.mjs` 只做 re-export。
-- 测试使用 Node 内置测试运行器，全部通过 `globalThis.fetch` stub、系统探针桩与合成数据，不访问真实网络，不启动真实浏览器。
+- 实现集中在 `index.mjs`（常量、纯函数、钩子与 `_internal` 导出）、`browser-login.mjs`（跨平台默认浏览器检测，CDP pipe / WebDriver BiDi / macOS WebKit 登录流程，窗口关闭检测、临时 profile 清理与进程树终止）、`icon.mjs`（官方 SVG data URI）；`opencode.mjs` 只做 re-export。
+- 测试使用 Node 内置测试运行器，全部通过 `globalThis.fetch` stub、系统探针桩、管道/流桩与合成数据，不访问真实网络，不启动真实浏览器。CDP pipe 曾在开发机用 Edge 159 无头实测 `Browser.getVersion`（不纳入自动测试）。
 - `_internal` 暴露纯函数（normalize、scrub、isExpired、findTenantId、maskedUserLabel、formatMoney、isNonChatModel、isVisionModel、modelFromRow、modelsFromList、buildUsage，以及 makeBrowserMethod/browserAuthorizeFlow）供单元测试使用。
 
 ## 许可证与致谢

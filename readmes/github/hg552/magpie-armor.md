@@ -1,4 +1,8 @@
 <p align="center">
+  Telegram 群组：<a href="https://t.me/+0V7loj08WtAxZjY0">https://t.me/+0V7loj08WtAxZjY0</a>
+</p>
+
+<p align="center">
   <img src="./icon.png" width="80" height="80" alt="Armor">
 </p>
 <h1 align="center">Armor</h1>

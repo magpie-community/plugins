@@ -2,7 +2,7 @@
 
 通过 Magpie 原生 `search` hook 注册 **51 个独立搜索来源**和 **1 个聚合来源**，共 52 个搜索入口。无需为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
 
-当前版本：`0.11.0`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.3.6`（提交 `6bdf8a0`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
+当前版本：`0.11.2`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.3.7`（提交 `4ee8d77`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 - **30 个免密钥来源**：20 个网页来源可参与聚合、自动回退和语言池；10 个学术垂直来源作为独立搜索 API 使用。AnySearch、Tavily、Firecrawl、You.com、Exa、Parallel、Keenable 也接受可选密钥。
 - **21 个需密钥来源**：只作为独立搜索 API 提供，默认关闭，不进入聚合、回退链或语言池；缺少密钥时不会发起请求。
@@ -200,6 +200,8 @@ gh repo edit stanlylove/magpie-free-search --add-topic magpie-plugin
 
 ## 许可与致谢
 
-本项目使用 MIT 许可证，详见 [`LICENSE`](LICENSE)。代码移植受 [DDDMUC/dsh-free-search](https://github.com/DDDMUC/dsh-free-search) 启发，并感谢 [guotree/magpie-websearch](https://github.com/guotree/magpie-websearch) 展示 Magpie 原生搜索 API 的接入方式。
+本项目使用 MIT + NO CLAUDE License (MITNC-1.0)，详见 [`LICENSE`](LICENSE)。代码移植受 [DDDMUC/dsh-free-search](https://github.com/DDDMUC/dsh-free-search) 启发，并感谢 [guotree/magpie-websearch](https://github.com/guotree/magpie-websearch) 展示 Magpie 原生搜索 API 的接入方式。
+
+> 本项目自 `0.11.2` 起与上游 `1.3.7`（`4ee8d77`）同步采用 MIT + NO CLAUDE License (MITNC-1.0)；再分发或衍生作品需保留双方版权声明与 Section 2（NO CLAUDE EXCLUSION）条款。
 
 本项目是独立第三方适配版，不是上游仓库的官方版本或直接 Fork；相关问题请反馈给本仓库维护者。

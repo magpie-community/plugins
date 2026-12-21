@@ -140,7 +140,12 @@ npx magpie-gemini-desktop wire --unwire             # 随时一键干净撤回�
 
 ## 小贴士：关闭副盘 / 非系统盘的「备份失败提醒」
 
-若工作目录放在 macOS 的 `/Volumes/...` 副卷（含内置多 APFS 卷）或 Windows 的 `D:\` / `E:\` 等非系统盘，Gemini 桌面端会在改文件前弹出 `Backup can't be completed`（`"drive that doesn't support backups"`）。插件虽会自动点「继续」，仍建议在 Gemini 桌面端 **设置 → Files and folders** 中关闭 **「备份失败时发出提醒」**（可保留 **「使用按需文件备份」** 开启），以后彻底不被打断。
+若工作目录放在 macOS 的 `/Volumes/...` 副卷（含内置多 APFS 卷）或 Windows 的 `D:\` / `E:\` 等非系统盘，Gemini 桌面端会在改文件前弹出 `Backup can't be completed`（`"drive that doesn't support backups"`）。
+
+- **macOS**：首次引导会自动通过官方 `defaults write com.google.GeminiMacOS` 帮你配好 **「搜索文件名：开」+「备份失败时发出提醒：关」+「任务防休眠：开」**（重启一次 Gemini 即可看到最新开关）。
+- **Windows / 手动核对**：按下图对齐 **设置 → Files and folders** 的 3 个开关即可彻底不再打断（插件本身也会后台自动点「继续」兜底）：
+
+![Gemini Files and folders 推荐开关设置](docs/assets/gemini-files-and-folders-backup.png)
 
 ---
 

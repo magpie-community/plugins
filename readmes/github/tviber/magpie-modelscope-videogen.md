@@ -67,13 +67,13 @@ magpie plugin add /path/to/your/local/magpie-modelscope-videogen
 
 ### Step 3: Sign in to your ModelScope account
 
-In Magpie settings, open **ModelScope VideoGen** and click **Log in to a new account**:
+In Magpie settings, open **ModelScope VideoGen** and click **Log in / re-login account**:
 
 1. The plugin opens a Chrome login window.
 2. Complete ModelScope's SMS and slider verification.
 3. After verification, the window closes and the account status and available magicube balance appear in Magpie.
 
-To add multiple accounts, repeat **Log in to a new account**. **Balanced VideoGen routing** is enabled by default; it prioritizes accounts with more remaining magicubes and shorter queues.
+To add multiple accounts, repeat **Log in / re-login account**. After authentication, the service automatically detects the identity: a new account is saved, while an existing account is refreshed without duplicating it or moving its jobs. **Balanced VideoGen routing** is enabled by default; it prioritizes accounts with more remaining magicubes and shorter queues. Expired accounts can also use **Re-login this account** on their row.
 
 ## Using it in chat
 
@@ -91,7 +91,7 @@ Tell Magpie what you want in natural language. For example:
 | --- | --- |
 | Browser not found | Run `magpie-videogen-service doctor` and confirm Google Chrome or Chromium is installed |
 | Image is outside the allowed directories | The service only reads files under `VIDEOGEN_MEDIA_ROOTS`; move the image there or set `copy_to_media_root=true` in the call |
-| Account expired or balance unavailable | Click **Log in to a new account** in Magpie to refresh the session, or run `videogen_diagnose` to check service and plugin versions |
+| Account expired or balance unavailable | Click **Re-login this account** for an expired row, or **Retry** when only the balance is temporarily unavailable; run `videogen_diagnose` if the issue persists |
 | Port conflict or service is not running | Check whether `127.0.0.1:8765` is occupied. Set `VIDEOGEN_SERVICE_PORT` to use another port and point the plugin's `serverUrl` to the same address |
 | Existing accounts are missing after an upgrade | The internal provider ID is fixed as `modelscope-wan`; changing the package name does not remove accounts. See the advanced guide if you changed the data directory |
 

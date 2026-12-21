@@ -32,9 +32,10 @@ Claude Desktop 中文汉化 magpie 插件。
 
 | 工具 | 作用 |
 | --- | --- |
-| `claude_zh_plus_status` | 查看注入状态、副本状态与最近一次注入结果 |
+| `claude_zh_plus_status` | 查看状态：`activeMode`（当前运行模式）、`suggestion`（建议动作）、注入/副本状态与最近一次注入结果 |
 | `claude_zh_plus_toggle` | 开启/关闭注入模式 |
 | `claude_zh_plus_diagnose` | 诊断 Claude 安装、译文、守护与最近注入 |
+| `claude_zh_plus_diagnostic_package` | 导出诊断包：版本、模式、译文、副本、配置与最近日志 |
 | `claude_zh_plus_repair` | 关闭残留 DevTools 并重新注入 |
 | `claude_zh_plus_ui` | 同步/校验译文、立即注入、高级 CDP attach/detach |
 | `claude_zh_plus_copy` | 构建/启动/移除中文副本 |

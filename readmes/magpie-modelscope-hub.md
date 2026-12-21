@@ -9,8 +9,9 @@
 
 模型目录、上下文窗口、图片能力、思考档位、魔粒倍率，全部来自仓库根目录的
 `catalog.json`，由 `scripts/sync-catalog.mjs` + `scripts/measure-rates.mjs` 探测生成；
-用户主动点「获取模型 / 重新获取模型」时，插件会对没见过的新模型探测一次，结果永久
-写进 `learned.json`。源码里没有手写的模型表。
+用户主动点「获取模型 / 重新获取模型」时，插件会对目录里还没见到的模型探测一次，并把结果
+永久写进 `learned.json`——但**只有旧版本探测留下的结论（没有 `probeV` 标记）会被重测一次**，
+测过就不再探。源码里没有手写的模型表。
 
 ## 安装
 
@@ -58,9 +59,9 @@ Magpie 的徽章统一显示 `1M` 而不是 `1.0M`。
 | `modality`（收不收图） | 模型页 `/api/v1/models/<id>` 的 `Data.Tasks` pipeline 标签 + 模型卡 `ACCEPTS_VISION` | 免费 |
 | `ctx`（声明窗口） | 仓库 `config.json` 的 `max_position_embeddings` | 免费 |
 | `ctxReal`（真实上限） | 发一个超长请求，读报错里的 `Range of input length should be [1, 258048]`；被拒的请求不计费 | 免费 |
-| `status`（能不能调） | 一次 `max_tokens: 16` 的 chat | 1–2 魔粒/个 |
-| `reasoning`（是否思考） | 同一次 chat 里有没有 `reasoning_content` / `reasoning_tokens` | 0，复用上面 |
-| `efforts`（档位） | 传 `reasoning_effort: "__probe__"`，网关 400 回 `must be one of: …` | 免费 |
+| `status`（能不能调） | 一次 chat：同步脚本先用统一探针（带非法 `reasoning_effort`），400 枚举即判思考模型且免费；探针回 200 的模型才真跑一次 | 0（400 枚举）或 1 次 |
+| `reasoning`（是否思考） | 400 枚举 → 是；200 → 看响应里有没有 `reasoning_content` / `reasoning_tokens` | 0，复用上面 |
+| `efforts`（档位） | 统一探针 `reasoning_effort: "__probe__"`，网关 400 回各家格式的枚举 | 免费 |
 | `rate`（魔粒倍率） | 最小请求 + 当天账单 `SPEND_CONFIRM` 里 `model_tier` 的 count 差值 | 1 次调用 |
 
 ### 状态：什么算「下架」
@@ -88,21 +89,28 @@ Magpie 的徽章统一显示 `1M` 而不是 `1.0M`。
 `catalog.json` + `learned.json`，**不发 chat、不探档位、不轮询账单，0 魔粒**。
 
 只有用户在 Magpie 里点「获取模型 / 重新获取模型」（宿主传 `refresh: true`）时，
-对 catalog 里没有、且 `learned.json` 里没有 `testedAt` 的模型做一次探测：
+才对「catalog 里没有、且 learned 里没有当前 `probeV` 标记」的模型并发探测——每个
+模型只发**一次** chat，统一探针：带一个非法的 `reasoning_effort: "__probe__"`，看
+网关怎么回：
 
-- 模型页的 pipeline、仓库的 `config.json` 窗口（两个免费 GET）；
-- 一次 `max_tokens: 4` 的 chat（1–2 魔粒），确认能不能调、是不是思考模型；
-- 只有这次 chat 返回 HTTP 200 才把 `testedAt` 和结果永久写进 `learned.json`；
-  超时、断网、401/429/400/5xx 不算测过，下次手动获取模型还会再试；
-- 同一笔 chat 前后读账单算出倍率（免费 GET）；
-- 思考模型再发一次非法 `reasoning_effort` 拿网关的 400 枚举（不扣费），模型卡只当兜底。
+| 探针结果 | 说明 | 花魔粒 | reasoning | 推理档位 |
+| --- | --- | --- | --- | --- |
+| 400 + 档位枚举 | 网关认 `reasoning_effort`、拒了非法值（没走到推理） | 0 | true | 枚举（过滤掉 `ultra`） |
+| 200 | 网关忽略该字段，真跑了一次推理（`max_tokens: 4`） | 最多 1 次 | 看响应里有没有 `reasoning_content` / `reasoning_tokens`（含流式 `delta` 与 `completion_tokens_details`） | 拿不到枚举 → 模型卡兜底，没有就留空 |
+| 500 / 超时 / 401 等 | 没有结论 | — | 不写标记 | 下次点「获取模型」再试 |
 
-**每个模型只测一次**：写过 `testedAt` 后，无论之后再点多少次「获取模型」都不会重测；
-catalog 里已有的模型永远不在运行时探。没有任何过期、定时重试或冷却时间。
-
-不只是「获取模型」：如果新模型在模型旁「测试」或正常对话里真实拿到了 HTTP 200
-（同样扣了魔粒），插件也会立刻记成已测并写入 `testedAt`，再免费补窗口、模态、
-思考能力、倍率和档位；之后点「获取模型」不会对它再发一次 chat。
+- 400 枚举认各家文案：`must be one of: '…'`、星尘的 `reasoning_effort仅支持"…"`、
+  pydantic 的 `Input should be '…'`、MiniMax 的 `(allowed: …)`；`ultra` 一律不收
+  （Magpie 会把 ultra 折成 max 发给上游）。
+- 只有明确结论（200，或 400 且解析出档位枚举）才写 `testedAt`；200 的模型顺带用
+  前后账单差值算倍率（免费 GET），同时补模型页 pipeline 和 `config.json` 窗口。
+- **旧版探测逻辑**（靠 200 响应里有没有 `reasoning_content` 判断，写下的记录没有
+  `probeV`）留下的结论不可信：用户升级后**第一次点「获取模型」会按新探针重测一次**；
+  当前版本写下的记录带 `probeV: 2`，之后无论再点多少次都不重测。
+- 不只是「获取模型」：新模型在模型旁「测试」或正常对话里拿到 HTTP 200 也算测过
+  （`noteSuccessfulCall`），写 `probeV: 2` 并免费补窗口、模态、倍率和档位（思考模型
+  再发一次档位探针）；之后点「获取模型」不会对它再发 chat。
+- catalog 里已有的模型永远不在运行时探。没有任何过期、定时重试或冷却时间。
 
 一次点击会并发探测所有未测的新模型，不设每次几个的上限；完成一个立刻落盘一个。
 即使超过 Magpie 约 20 秒的等待，剩余探测也会在插件进程里继续跑完，下次列模型自动
@@ -171,11 +179,13 @@ sync 每测完 3 个模型落盘一次，rate 每测成一个就写回；中途�
 
 `reasoning` 和 `efforts` 都只信实测。档位是从网关的 400 里读出来的：传一个不存在的
 值，它会把该模型的合法枚举原样列出来。每个模型还不一样——`Qwen3.8-Flash-Next` 是 7 档
-（没有 `off`），`Qwen4` 是 8 档，`Qwen3.5` 系是 6 档。
+（没有 `off`），`Qwen4` 是 8 档（含 `ultra`，但插件不收 ultra），`Qwen3.5` 系是 6 档，
+星尘 `Xing4.0` 是 7 档（`none…max`，无 `xhigh`），`MiniMax-M1-80k` 是 5 档（`low…max`）。
 
 档位用 OpenCode 的写法 `{ <档位>: { reasoningEffort: <档位> } }`，由
 `@ai-sdk/openai-compatible` 发成 `reasoning_effort`。没有枚举、模型卡也没写的 id 不猜：
-`variants` 留空、`reasoning` 不写 true。填了上游不认的档位，用户选「high」实际还是
+`variants` 留空。对 200 的模型（网关忽略 `reasoning_effort`，它们多半把思考写在
+`content` 里）即便模型卡写了档位也不画——填了上游不认的档位，用户选「high」实际还是
 默认档——比没有更糟。
 
 ## 魔粒倍率
@@ -183,8 +193,9 @@ sync 每测完 3 个模型落盘一次，rate 每测成一个就写回；中途�
 官方只给三档价：轻量 0.5、主流 1、旗舰 2 魔粒/次，但没有「哪个模型属于哪档」的接口。
 模型详情里没有价格字段，页面上那句「预计消耗魔粒」是前端算的。
 
-所以这张表也是测出来的：打一次 `max_tokens: 1` 的最小请求，读当天账单，看哪个
-`model_tier` 的 `count` 加了 1，`total_amount / count` 就是单价。
+所以这张表也是测出来的：sync 时用统一探针的前后账单差值算，`measure-rates.mjs` 打一次
+`max_tokens: 1` 的最小请求，读当天账单，看哪个 `model_tier` 的 `count` 加了 1，
+`total_amount / count` 就是单价。
 
 运行时 `enrich` 会复用新模型那次探活的调用，前后读两次账单把倍率一起读出来；
 批量补测用 `npm run rate`。没测到（401、`unsupported`、并发导致账单归因不了）的
@@ -247,11 +258,12 @@ ModelScope 没有签到接口。`GET /api/v1/users/login/info` 本身就是一�
 node --test
 ```
 
-36 个用例。单元测试覆盖北京时间换算、账单汇总与分桶、用量卡三种形态、状态映射、窗口
-优先级、档位顺序（网关枚举与模型卡两条路）、倍率差值归因、learned 合并、兜底筛选和两个
-provider 的钩子形状；另有 1 个 catalog 完整性检查，以及 4 个端到端（本地假站点，跑通
-签到→到账→用量卡→模型列表、只有 200 才算测过、模型旁测试/正常对话成功也记为已测，
-和 401 标记过期）。
+40 个用例。单元测试覆盖北京时间换算、账单汇总与分桶、用量卡三种形态、状态映射、窗口
+优先级、档位顺序（各家 400 枚举格式与模型卡两条路）、倍率差值归因、learned 合并与
+`probeV` 重测判定、兜底筛选和两个 provider 的钩子形状；另有 1 个 catalog 完整性检查，
+以及 5 个端到端（本地假站点，跑通签到→到账→用量卡→模型列表 + 统一探针并发探测且只花
+非思考模型的魔粒、500 不写标记下次再试、模型旁测试/正常对话成功也记为已测、旧版
+learned 记录升级后重测一次、401 标记过期）。
 
 ## 排错
 
@@ -267,4 +279,4 @@ provider 的钩子形状；另有 1 个 catalog 完整性检查，以及 4 个�
 
 - 不自动注册账号、不绕过验证码、不破解风控
 - 不读取或修改其他插件的凭据
-- 不把 `/v1/models` 里的条目当成「一定能调用」——40 个条目里 20 个调不动，就是实测出来的反例
+- 不把 `/v1/models` 里的条目当成「一定能调用」——40 多个条目里近一半调不动，就是实测出来的反例

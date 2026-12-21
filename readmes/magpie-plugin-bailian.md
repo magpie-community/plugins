@@ -1,16 +1,26 @@
-# Bailian Complete for Magpie
+# Bailian Student Edition for Magpie
 
-`magpie-plugin-bailian` 是面向 Magpie 的阿里云百炼完整供应商插件，提供三类能力：
+`magpie-plugin-bailian`（Bailian Student Edition）是面向阿里云百炼用户的 Magpie 插件，尤其适合领取学生 300 元抵扣金的用户。**核心用途是把已确认适用于百炼的代金券余额和到期时间直接显示在 Magpie 里**；账户可用额度、待确认代金券和不适用百炼的代金券分开显示，不再混成一个数字。
 
+> Student Edition 是社区插件的产品定位，不代表阿里云或百炼官方版本。插件仍支持非学生百炼用户，也保留完整的模型发现与推理能力。
+
+插件提供三类能力：
+
+- **余额卡片（重点）**：推荐通过阿里云浏览器 OAuth 换取临时 STS 凭据，再调用 BSS OpenAPI 查询余额；也兼容只读 RAM AccessKey。主指标只统计**已确认适用于百炼的有效代金券余额**；账户可用额度、待确认券和不适用百炼的券分开展示。有已确认的百炼券时，按每张券显示剩余额度进度条和到期提示。
 - **对话模型**：用百炼 API Key 从 `/models` 自动获取可用模型，并过滤 embedding、rerank、TTS、ASR、图像和视频生成等非对话模型。
 - **模型推理**：把百炼 OpenAI-compatible 端点注册为 Magpie provider，由 Magpie 直接转发对话请求，不需要本地网关。
-- **余额卡片**：推荐通过阿里云浏览器 OAuth 换取临时 STS 凭据，再调用 BSS OpenAPI 查询余额；也兼容只读 RAM AccessKey。主指标为可用额度与有效代金券的合计；有有效代金券时按每张券分别显示剩余额度进度条和到期提示。
 
-插件注册的 provider ID 为 `bailian-billing`，显示名为 `Bailian Complete`。插件不会覆盖或修改用户已有的自定义 `bailian` provider。
+插件注册的 provider ID 仍为 `bailian-billing`，显示名为 `Bailian Student Edition`；npm 包名和仓库名仍是 `magpie-plugin-bailian`，不影响已有安装与更新。插件不会覆盖或修改用户已有的自定义 `bailian` provider。
+
+## 适合谁
+
+- 用阿里云百炼，尤其是领取学生 300 元抵扣金、想随时知道还剩多少和什么时候到期的用户。
+- 希望在 Magpie 里直接切换百炼模型并查看余额，不想额外装本地网关的人。
+- 账户里同时有其他阿里云代金券、需要区分“百炼能用”和“待确认”的用户。
 
 ## 登录方式
 
-支持三种登录方式：
+支持三种登录方式。想启用余额卡片，选 1（推荐）或 2；只启用模型和推理、不查询余额，选 3。
 
 1. **Bailian API Key + 阿里云浏览器授权（推荐）**：同时启用模型、推理和余额卡片，不需要创建长期 RAM AccessKey。
 2. **Bailian API Key + RAM AccessKey（手工兼容）**：组织限制 OAuth，或希望使用固定只读凭据时使用。
@@ -98,6 +108,12 @@ magpie plugin login bailian-billing
 
 首次安装后，如果 `magpie providers` 里还没有出现 `bailian-billing`，先打开 Magpie 或启动 `magpie serve`，让插件宿主完成首次发现，再执行 `magpie sync`。
 
+## 快速开始：查看余额
+
+1. 按上方“安装”安装插件。
+2. 执行 `magpie plugin login bailian-billing`，填写 Bailian API Key，并完成浏览器 OAuth 授权（或选择只读 RAM AccessKey）。
+3. 执行 `magpie quota bailian-billing`，或在 Magpie 用量页查看余额卡片。
+
 ## 模型与推理
 
 插件按以下方式请求模型列表：
@@ -118,35 +134,65 @@ magpie plugin login bailian-billing
 
 ## 余额卡片
 
-启用余额功能后，用量卡片只展示余额，不包含本月费用或其他消费统计；消费统计由 Magpie 单独记录。
+这是插件的核心功能。启用余额功能后，用量卡片只展示余额，不包含本月费用或其他消费统计；消费统计由 Magpie 单独记录。
 
-卡片以**可用额度 + 有效代金券**为主指标，数据来自：
+### 额度口径
 
-- **可用额度**：来自 `QueryAccountBalance.AvailableAmount`。
-- **有效代金券**：从 `QueryCashCoupons` 中筛选状态为 `Available`、已生效且尚未过期的券，并将其剩余余额计入合计。
+主指标是**百炼专用抵扣额度**：只统计 `QueryCashCoupons` 中状态有效、已生效、未过期，并且已由规则确认适用于百炼的代金券余额。它不再直接叠加 `QueryAccountBalance.AvailableAmount`，也不再默认把所有有效代金券都算进去。
 
-插件把两者相加后作为顶层 `balance` 返回，例如可用额度为 `¥1,234.50`、有效代金券为 `¥263.68` 时：
+| 数据项 | 含义 | 是否计入主指标 |
+|---|---|---|
+| `bailianCouponBalance` | 已确认适用于百炼的有效代金券余额 | 是 |
+| `studentCouponBalance` | 已确认属于学生活动的百炼可用券余额；没有已验证学生规则时为 `null` | 是，且属于 `bailianCouponBalance` 的子集 |
+| `otherBailianCouponBalance` | 其他已确认适用于百炼的代金券余额 | 是 |
+| `unknownCouponBalance` | 适用范围未知或字段不足的有效代金券余额 | 否，单独展示 |
+| `notBailianCouponBalance` | 已确认不适用于百炼的有效代金券余额 | 否，单独展示 |
+| `accountAvailableAmount` | 阿里云账户可用额度，来自 `QueryAccountBalance.AvailableAmount` | 否，单独展示 |
+
+券查询成功时，`summarizeCoupons()` 计算上述券字段，`buildUsage()` 将结果带入卡片对象，并补充 `accountAvailableAmount`；Magpie 界面通过 `windows` 展示这些金额。学生认证用户常见的场景是一张 300 元抵扣金。如果 BSS 返回的 `ApplicableProducts` 和 `ApplicableScenarios` 匹配已验证规则，它会进入 `bailianCouponBalance`。页头（`plan`）显示 `阿里云百炼 · 云工开物学生券`，卡片只保留必要信息：
 
 ```text
-¥1,498.18
+阿里云百炼 · 云工开物学生券
+¥263.68
+
+学生券          12% (36.32 / 300 元)
+学生券          2027-11-27 到期
 ```
 
-有有效代金券时，`windows` 中每张有效代金券各对应一个独立的 `代金券` 窗口：
+以上金额仅为界面示例。当前学生规则已用脱敏后的真实 `QueryCashCoupons` 样例验证，不会仅凭券名称或 300 元面额判断。
 
-- 每张券的剩余额度 / 面额
-- 剩余百分比
-- 每张券的剩余金额、到期时间和倒计时
+卡片内容：
 
-例如有两张有效代金券，面额分别为 `¥300.00`、`¥80.00`，剩余分别为 `¥200.00`、`¥63.68`，则会显示两条进度条：一条是 `200 / 300 元 · 剩余 66.7%`，另一条是 `63.68 / 80 元 · 剩余 79.6%`，并各自显示到期提示。面额取 `NominalValue`，缺失时以当前余额代替。
+- 学生券进度条（`学生券`，含 `used`、`amount`、`limit`、`unit`、`runsOutAt`、`runsOut`）和一行到期摘要（`2027-11-27 到期`）；剩余金额由 Magpie 顶层 `balance` 显示，不再重复成行。多张已验证学生券合并为一条进度与合计，到期时间取最近的一张。
+- 学生身份已确认但面额缺失或不可信时，不绘制进度条，只显示一行 `面额未确认 · 到期`。
+- 非学生百炼券各自保留 `百炼可用代金券` 进度条；有其他百炼券余额时显示 `其他百炼券` 汇总行，为 0 时不显示。
+- `待确认代金券` 和 `不适用百炼的代金券` 只在存在时显示，标注“不计入百炼额度”。
+- `阿里云账户可用额度`（或现金余额）只在大于 0 时显示，标注“独立口径”。
+- `数据状态` 只在缓存命中（`缓存 · 查询于 <时间>`）时显示；实时读取不显示该行，查询失败时直接显示错误，不回退到过期缓存。
 
-顶层 `balance` 仍保留可用额度与所有有效代金券的合计。没有有效代金券时 `windows` 为空，用量页仍可显示 “Balance over time” 曲线；有代金券窗口时，Magpie 当前不会绘制该余额历史曲线，因为 Magpie 只在 `balance` 非空且 `windows` 为空时记录余额历史。
+### 券分类规则
 
-注意：
+分类逻辑在 `bss.mjs` 的 `classifyCoupon()`，规则配置在 `coupon-rules.mjs`。当前规则版本为 `2`，按规则顺序匹配：
 
-- 可用额度没有可用的“总额”和“已用百分比”，因此不会单独绘制进度条；没有有效代金券时，卡片只显示余额和历史曲线。
-- `QueryCashCoupons` 返回的是整个阿里云账号的代金券，可能包含不适用于百炼的券；每个代金券窗口对应其中一张有效券。
-- 主指标里的可用额度直接采用 `QueryAccountBalance.AvailableAmount`，插件只在其上叠加有效代金券；不要把它理解为阿里云控制台的“可用余额”口径。
-- 仅模型登录不会显示余额；用量卡片会提示重新登录，并在重新登录时选择浏览器授权或只读 RAM AccessKey。
+- `student-300-bailian`：`ApplicableProducts` 精确为“通用（不适用商品名单除外）”、`ApplicableScenarios` 包含“阿里云按量付费账单”、`Description` 包含“云工开物学生专属”、`NominalValue` 为 300，且 `GrantedTime` 位于 `2025-11-11` 至 `2027-03-31` 时，归为 `bailian` 并标记 `student: true`，置信度 `verified`。
+- `aliyun-generic-or-bailian-payg`：`ApplicableProducts` 的产品项精确为“通用”或“通用（不适用商品名单除外）”（避免把“通用型NAS”这类产品名误判为通用券），或包含“百炼”产品名，且 `ApplicableScenarios` 包含“按量付费账单”时，归为 `bailian`，置信度 `verified`。
+- `aliyun-other-products`：`ApplicableProducts` 非空，且既没有上述通用产品项也没有“百炼”产品名时，归为 `not_bailian`，置信度 `verified`。
+- 其他情况，包括缺少 `ApplicableProducts` 或 `ApplicableScenarios`、场景只有“新购”、或没有匹配到已验证规则，一律归为 `unknown`，不计入百炼额度。
+
+规则可以声明 `validFrom` / `validUntil` 控制规则本身的有效时间；匹配条件中的 `grantedFrom` / `grantedUntil` 则按券的 `GrantedTime` 判断领取时间。当前两条通用规则不设截止时间；学生规则按领取时间限定在 `2025-11-11` 至 `2027-03-31`，因此活动结束后，已领取且在有效期内的学生券仍能继续归类。
+
+规则来源：
+
+- [QueryCashCoupons 官方文档](https://help.aliyun.com/zh/user-center/developer-reference/api-bssopenapi-2017-12-14-querycashcoupons)：`ApplicableProducts`、`ApplicableScenarios`、`Balance`、`NominalValue`、`Status`、`EffectiveTime`、`ExpiryTime` 等字段定义。
+- [“云工开物”高校计划-阿里云百炼活动](https://docs.bailian.console.aliyun.com/zh/model-studio/introduction-to-yungongkaiwu)：学生 300 元抵扣金可抵扣百炼后付费模型服务，以及按领取时间区分的商品/模型限制。
+
+**学生券身份按当前 BSS 字段自动标记。** 规则依据 2026-12-21 查询到的脱敏样例启用：`ApplicableProducts` 为“通用（不适用商品名单除外）”、`Description` 为“阿里云云工开物学生专属代金券”、面额 300 元，且适用场景包含按量付费账单。若后续活动字段变化，应更新 `coupon-rules.mjs` 中的匹配条件、来源、测试和规则版本，而不是放宽为仅按券名匹配。
+
+注意：插件只判断**券级**适用范围，不判断某个具体模型是否可抵扣。学生券对具体模型/商品的限制以当年官方活动规则和账单为准；例如 2026-07-14 之后领取的云工开物 300 元抵扣金，对部分百炼后付费商品和模型有排除。
+
+当前卡片为了分开展示账户可用额度、待确认券、学生券明细和数据状态，始终包含 `windows`。Magpie 只在 `balance` 非空且 `windows` 为空时记录余额历史，因此当前版本不会绘制 “Balance over time” 曲线；这是额度口径与明细展示的取舍。
+
+仅模型登录不会显示余额；用量卡片会提示重新登录，并在重新登录时选择浏览器授权或只读 RAM AccessKey。
 
 ## 可选配置
 
@@ -185,26 +231,27 @@ magpie plugin options github:OOU-YEE/magpie-plugin-bailian '{"baseURL":"https://
 ```powershell
 magpie sync
 magpie providers
+magpie quota bailian-billing --json
 magpie models
-magpie quota bailian-billing
 ```
 
-- `magpie providers` 中应出现 `bailian-billing` / `Bailian Complete`。
+- `magpie providers` 中应出现 `bailian-billing` / `Bailian Student Edition`。
+- `magpie quota bailian-billing --json` 中，顶层 `balance` 只统计已确认适用于百炼的代金券余额；有已验证学生券时，`windows` 包含一条 `学生券` 进度窗口（`used`、`amount`、`limit`、`unit`，有到期时间时带 `runsOutAt`、`runsOut`）和一行 `学生券` 到期摘要（`<日期> 到期`；面额不可信时为 `面额未确认 · <日期> 到期`）。非学生百炼券各有一个 `百炼可用代金券` 进度窗口；`其他百炼券` 仅在余额大于 0 时出现。另有 `待确认代金券`、`不适用百炼的代金券`（存在时）、`阿里云账户可用额度`（大于 0 时）和缓存时的 `数据状态` 行。没有已确认百炼券时，顶层 `balance` 为空，不把账户可用额度伪装成百炼券额度。当前输出中 `kind` 为 `balance`。
+- `数据状态` 行只在缓存命中时显示 `缓存 · 查询于 <时间>`；实时读取不显示该行，查询失败时显示错误，不使用过期缓存冒充实时数据。
+- 当前卡片始终包含 `windows`，因此不会绘制 “Balance over time” 曲线；这是分开展示账户额度与券状态的取舍。
 - `magpie models` 中应出现动态同步的百炼对话模型，例如 `bailian-billing/qwen-plus`。
-- `magpie quota bailian-billing --json` 中应包含可用额度与有效代金券合计的顶层 `balance`；有有效代金券时 `windows` 中每张有效券各有一个 `代金券` 窗口（含 `used`、`amount`、`limit`、`unit`，有到期时间的券还带 `runsOutAt`、`runsOut`）；无有效代金券时 `windows` 为空。当前输出中 `kind` 为 `balance`。
-- 没有有效代金券时，连续成功读取两次后，用量页的余额卡片应显示 “Balance over time” 曲线；有有效代金券时，应逐张显示代金券进度条和到期提示。
 - 可以在 Agent 中选用 `bailian-billing/<model-id>`，或运行 `magpie provider test bailian-billing <model-id>` 检查推理链路。
 
 ## 刷新、缓存与错误处理
 
-- 余额读取成功后会在内存中缓存 60 秒，不同凭据不共用缓存；不写磁盘缓存。
+- 余额读取成功后会在内存中缓存 60 秒，不同凭据不共用缓存；不写磁盘缓存。缓存命中时卡片追加 `数据状态` 行 `缓存 · 查询于 <时间>`，实时读取不显示该行；缓存过期后重新查询，失败时返回错误，不回退到旧缓存。
 - 余额查询遇到网络错误、HTTP 429 或 5xx 时自动重试一次，重试时生成新的签名 nonce。
 - OAuth 登录失效、refresh token 被拒绝，或 RAM AccessKey / Secret 被拒绝时，余额卡片会标记登录失效，并提示重新登录。
 - 插件使用 OAuth access token 换取 STS；STS 只在内存中缓存，距到期不足 60 秒时重新换取，不写入磁盘。
 - OAuth access token 到期前 120 秒由 Magpie 触发刷新；服务端返回新的 refresh token 时，以新值替换旧值。未获得 refresh token 时不执行刷新，access token 到期后提示重新登录。
 - RAM 权限不足时会明确提示缺少 `bss:DescribeAcccount` 或 `bss:DescribeCoupons`。
 - 登录失败时，浏览器回调页和 Magpie 提示会尽量附带服务端返回的 HTTP 状态码或错误码（如 `invalid_grant`、`unauthorized_client`、`Forbidden.RAM`），用于区分 OAuth 应用授权、凭据和 BSS 权限问题。
-- 余额查询失败时卡片显示错误；仅代金券查询失败时，会回退为“可用额度”“现金余额”和一条标有读取失败的“有效代金券”提示。
+- 余额查询失败时卡片显示错误；仅代金券查询失败时，会回退为“阿里云账户可用额度”“阿里云现金余额”和一条标有读取失败的“百炼可用代金券”提示。
 - 错误信息会移除 API Key、AccessKey、Secret、签名等敏感字段并限制长度。
 
 ## 安全说明

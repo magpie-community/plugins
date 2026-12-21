@@ -33,10 +33,16 @@
 Quick's protocol has no channel for tools the caller executes. The upstream
 [magpie-aws-quick](https://github.com/httpdone/magpie-aws-quick) plugin renders
 tool specs into the message text and parses a JSON convention out of the
-reply. Two problems follow on real agent clients (Codex, Claude Code): Quick
-reads the client's instruction files (AGENTS.md / CLAUDE.md) as a prompt
+reply. Two problems follow on real agent clients — any of them, Codex and
+Claude Code among them: Quick reads the client's instruction files
+(AGENTS.md / CLAUDE.md and each client's own context blocks) as a prompt
 injection and refuses, and the text convention is fragile under large tool
 catalogs.
+
+Nothing here is tuned to one client. The bridge speaks the OpenAI wire format
+the magpie gateway hands it, so any client that talks to the gateway through
+Chat Completions, Responses or Anthropic Messages works the same way, and a
+client the bridge has never seen is covered by the same rules.
 
 This plugin replaces that convention with the channel the Quick desktop
 client itself uses. It registers a virtual QuickWay device whose tools are
@@ -71,13 +77,23 @@ Amazon Quick chat service (direct OAuth session)
 
 - Lifts the client's instruction files and environment block out of the
   first user message into the application instruction channel, where Quick
-  stops reading them as an injection attempt.
-- Lifts the `<system-reminder>` block off the request message too. Claude Code
-  opens every turn with a fresh reminder (hook output, task notices, the
-  instruction file again) and puts the user's words after it; a reminder left
-  in the request became the text of the turn and the model answered the
-  reminder instead of the question. A reminder that sits after the user's own
-  words is lifted as a block and the user's words stay the request.
+  stops reading them as an injection attempt. A block is recognised by its
+  own shape, not by a list of client names: Codex's `# AGENTS.md instructions`
+  with an `<INSTRUCTIONS>` body and an `<environment_context>` block, Claude
+  Code's `<system-reminder>`, and any paired tag whose name says what the block
+  is (`<available_skills>`, `<user_instructions>`, `<project_context>`,
+  `<runtime_context>`, `<mcp_servers>`, …) are lifted the same way. A tool
+  call or tool result block (`<tool_call>`, `<tool_result>`, `<invoke>`, …) is
+  conversation and is never lifted. This is what makes the rule hold for a
+  client that did not exist when the plugin was written: a new client's
+  context block is lifted by its tag name, whatever language the user writes
+  in.
+- Lifts a reminder block off the request message too. Claude Code opens every
+  turn with a fresh reminder (hook output, task notices, the instruction file
+  again) and puts the user's words after it; a reminder left in the request
+  became the text of the turn and the model answered the reminder instead of
+  the question. A reminder that sits after the user's own words is lifted as a
+  block and the user's words stay the request.
 - Lifts the client's context out of every user message in the history, not
   only the first one: hook reports (`PreToolUse:Write hook additional
   context: …`) and the client's own "You are powered by the model …" line.
@@ -92,9 +108,56 @@ Amazon Quick chat service (direct OAuth session)
   Chinese one-liner; the reply is discarded). `NATIVE_PRIME=0` skips it;
   the request then carries the first-step note in its own text instead,
   which also works but leaves the load decision to the request turn.
+- Passes the client's thinking level through and streams the model's
+  reasoning back as thinking blocks. Claude Code 2.1.x declares its level in
+  `output_config.effort` (it sends no `thinking` field and no effort header);
+  read from neither, every turn ran at the server default and the client got
+  no reasoning at all. The bridge now reads that field, and the Anthropic shim
+  turns `reasoning_content` into a `thinking` block ahead of the text, and
+  sends a thinking block in the history back as reasoning, so a later turn
+  reads its own earlier reasoning instead of a history with it stripped.
+- Continues the same thread when the client resumes. The conversation id is
+  read from the client's headers and from `metadata.user_id`, and it has to
+  reach the bridge itself: the isolated proxy computed it and never passed it
+  on, so the bridge logged `sid=none`, found no thread to continue and
+  replayed the whole history on every turn — the replay the model reads as
+  somebody else's record. A resumed Claude Code session now lands on
+  `continuation: exact=yes session=yes sid=hit` and the model repeats its own
+  earlier answer verbatim.
+
 - Repeats the working directory in every turn's text and keeps the
   tool-name mapping inside the frame budget.
 
+### From a browser sign-in to tools on your own machine
+
+The path has four stages. Each one is a real object on the Quick side, not a
+prompt convention.
+
+1. Sign in in a browser. The plugin opens
+   `quick.aws.com/sn?qwSurface=desktop:...`, runs a loopback listener on
+   `127.0.0.1:<port>`, registers a public OIDC client with PKCE, and exchanges
+   the code for access, refresh and ID tokens. The saved session carries the
+   tenant URL, the WebSocket host, the actor ARN, a persistent device id and
+   the tokens; the refresh token is used to renew silently from then on.
+2. Register a device. Using that session the bridge calls `putOutpost` and
+   registers a virtual desktop named `QuickWay Client 1` through `4`, with
+   status `ONLINE` and one capability whose tool list is the client's own
+   tools, each under a `quickway__<hash>_<name>` wire name.
+3. Open the channel. The bridge connects to Quick's WebSocket as that device
+   and sends `federate_status` and `session_connect` with the outpost id and
+   thread id, so the thread on the Quick side has a connected device that
+   really answers.
+4. Let the model call the tools. A short priming turn loads the `quickway`
+   skill, the routing text names this device and maps every client tool to its
+   wire name, and the online note states that the device, the computer and the
+   CLI are connected. When the model calls a wire name, the bridge maps it back
+   to the client's tool, the client runs it on this machine, and the result
+   goes back over the same socket.
+
+The model trusts the setup because of stages 2 to 4, not because of wording:
+the device is registered online, the skill really lists the tools, and the
+socket really carries the calls. The notes exist so a transient tool error
+cannot be turned into a claim that the machine is offline.
 ### Feature list
 
 | Area | What you get |
@@ -223,7 +286,17 @@ the stored (newer) refresh token. A bad file fails alone with its own error
 row; up to 100 accounts per import (the host's cap). Imported accounts serve
 immediately — the host saves them itself, no gateway restart.
 
-## Connecting Codex & Claude Code
+## Connecting any client
+
+The plugin serves every client that reaches the magpie gateway, because the
+gateway speaks the same three wire formats and the bridge answers all of them.
+Pick the client you use; the only thing that matters is that it points at the
+gateway (`http://127.0.0.1:3425/v1`) with any token, and that it can call
+functions (tools). Tested live through the production gateway: the OpenAI
+Codex CLI, Claude Code, and OMP. A client that sends its own context blocks
+(every agent does) is covered by the tag-name rule above; if a new client's
+block is not lifted, the log line `[native] … lifted=<bytes>` shows what
+reached the bridge and the block's tag can be added to the rule.
 
 ### OpenAI Codex CLI
 
@@ -248,6 +321,34 @@ ANTHROPIC_AUTH_TOKEN=magpie \
 ANTHROPIC_MODEL=aws-quick/smart \
 claude
 ```
+
+### OMP
+
+```bash
+omp -p --auto-approve --cwd . --model magpie/aws-quick/smart "…"
+```
+
+OMP sends its own `<available_skills>` and `<user_instructions>` blocks; both
+are lifted by the tag-name rule.
+
+### Any other OpenAI-compatible client
+
+Point it at `http://127.0.0.1:3425/v1` with model `aws-quick/smart` (or
+`aws-quick/fast`, `balanced`, `advanced`) and any bearer token the gateway
+accepts. The bridge only needs the request to carry function tools; a request
+without tools, with images, or on a non-direct session goes to the text
+path unchanged.
+
+### Antigravity
+
+Not confirmed end to end. Its CLI reads a custom-model catalog from its own
+state (`custom_models`, a map to `ModelInfo`), not from the gateway's model
+list, and with `AGY_LLM_GATEWAY_URL=http://127.0.0.1:3425/v1` it lists the
+model but stops with `maxMessageTokens must be positive, got 0` — the CLI's
+own model metadata carries no token limit, so it never sends a request. The
+gateway does publish `max_output_tokens` and `context_window` for the model;
+the missing value is on the CLI's side. Once the CLI can be told that value
+(through its catalog), the bridge itself needs nothing from Antigravity.
 
 Both clients then get native tool calls: file reads, edits and shell commands
 run on your machine as real Quick device tool calls.

@@ -10,7 +10,7 @@
 - 账号密码使用 Windows 当前用户 DPAPI 加密保存；会话失效时自动打开临时浏览器重新登录并重试。学校要求验证码时仍需人工登录。
 - 账号列表下方按钮显示“添加另一个 杭电信工上网 账号”；当前版本账号密码、网页会话、Dify token 缓存仍共用同一份 `credential.bin` 记录。
 - 点击已有账号右侧的「重新登录」时，如果本机保存过学校账号密码，会自动读取 DPAPI 凭据完成 aTrust 与杭电 AI 登录，不再重复弹出账号密码输入框。
-- 登录前会只读检测 aTrust 状态（`aTrustService` / `aTrustVNIC`）；未连接时，插件用已保存的学校账号密码自动唤起 aTrust 桌面端完成登录，等虚拟网卡 Up 后再打开临时浏览器。若 aTrust 要求图形验证码、短信/TOTP 或可信设备验证，插件会停止并提示在 aTrust 桌面端人工完成，不会绕过验证。
+- 登录前会只读检测 aTrust 状态（`aTrustService` / `aTrustVNIC`）；未连接时，插件用已保存的学校账号密码在后台直接调用 aTrust 本地 HTTPS 接口和学校网关密码认证接口完成登录并启动隧道，不弹出 aTrust 窗口，也不模拟鼠标键盘；等虚拟网卡 Up 后再打开无界面浏览器。若可信设备 Cookie 失效导致学校要求图形验证码或二次验证，插件会停止并提示先在 aTrust 桌面端完成一次验证，不会绕过验证。
 - 不保存密码的纯浏览器手动登录仍可用，但会话过期后需重新登录。
 - 支持在 Magpie 账号卡片点击「清除本机凭据」彻底删除本地密钥（见下方“删除账号与清除密钥”）。
 - 支持流式 / 非流式聊天，通过 Magpie 给 Claude Code、Codex 等客户端使用。
@@ -29,24 +29,25 @@ magpie plugin add magpie-hduchat-auth
 
 安装后打开 **Plugins → 杭电 AI → 登录**，选择“学校账号密码登录”。如果学校要求验证码或二次验证，改用“浏览器手动登录（验证码）”。
 
-要求：Windows、Chrome 或 Edge。学校账号登录后使用网页会话，日常对话无需保持 aTrust 客户端运行；仅当会话失效需要重新登录、且 aTrust 未连接时，插件会用已保存的凭据自动登录 aTrust 桌面端，再通过临时浏览器的学校门户单点登录恢复会话。当前版本不支持文件上传；工具调用由提示词模拟，工具本身由客户端执行。使用需遵守学校服务的授权范围和使用规则；这是社区插件，与学校或 Magpie 官方无关。
+要求：Windows、Chrome 或 Edge。学校账号登录后使用网页会话，日常对话无需保持 aTrust 客户端运行；仅当会话失效需要重新登录、且 aTrust 未连接时，插件会在后台用已保存的凭据登录 aTrust（不弹窗、不模拟鼠标键盘），再通过无界面浏览器的学校门户单点登录恢复会话。当前版本不支持文件上传；工具调用由提示词模拟，工具本身由客户端执行。使用需遵守学校服务的授权范围和使用规则；这是社区插件，与学校或 Magpie 官方无关。
 
 ## aTrust 桌面端说明
 
-Sangfor aTrust 桌面端（本机 2.5.16.20）没有公开的账号密码 CLI/协议/RPC 登录接口：本地 HTTP/Thrift RPC 只有状态查询、隧道与注销方法，Electron 托盘也禁止远程调试。因此插件通过桌面 UI 自动化完成登录：
+aTrust 桌面端（本机 2.5.16.20）的 Electron 托盘不接受远程调试，旧版通过前台窗口和鼠标键盘模拟登录的方式已被移除。现在插件通过纯 HTTP 完成后台登录：
 
 - 登录前与账号操作中只读检测 `aTrustService` 与 `aTrustVNIC` 状态，账号卡片也提供「检查 aTrust 状态」按钮；
-- 未连接时，插件把已保存的账号密码经标准输入交给 `scripts/atrust-login.ps1`（不经过命令行参数、不写入日志），由脚本唤起 aTrust 登录窗口、填写凭据并提交，然后等待 `aTrustVNIC` 变为 Up；
-- aTrust 连接后，临时浏览器打开学校门户，页面脚本检测到本机 aTrust 后会自动跳转到 `/chat/<appCode>`，插件随后接管 `sdp_app_session-443` 会话；
-- 如果 aTrust 要求图形验证码、短信/TOTP 或可信设备验证，脚本会超时并提示在 aTrust 桌面端人工完成验证，插件不会绕过这些验证；
-- aTrust 登录窗口布局随版本变化时自动填写可能失效，此时请在 aTrust 桌面端手动登录一次。
+- 未连接时，插件从本机 aTrust 进程动态发现本地 HTTPS 服务端口，读取 aTrust 持久化的可信设备 Cookie（`tid` / `tid.sig`），依次调用本地 `/v1/service/checkMITMAttack`、`/v1/service/getEnv`，向学校网关 `/passport/v1/auth/psw` 提交 RSA 加密的账号密码，再按 SDK 顺序调用 `/v1/service/reportEnvBeforeLogin`、`/passport/v1/auth/authCheck`、`/v1/service/start` 启动隧道，全程不弹出 aTrust 窗口，也不移动鼠标或发送键盘输入；
+- 插件会把可信设备 Cookie 保存到凭据目录的 `atrust-trust.json`（随「清除本机凭据」一起删除），以便后续掉线重连时继续免图形验证码后台登录；
+- aTrust 连接后，无界面浏览器打开学校门户，页面脚本检测到本机 aTrust 后会自动跳转到 `/chat/<appCode>`，插件随后接管 `sdp_app_session-443` 会话；
+- 如果可信设备 Cookie 失效或学校风控要求图形验证码、短信/TOTP，插件会停止并提示先在 aTrust 桌面端完成一次验证，不会绕过这些验证；
+- 本地服务端口由进程动态监听，插件每次登录前自动发现，不写死端口。
 
 ## 删除账号与清除密钥
 
 Magpie 插件协议没有「账号被删除」回调：在 Magpie 里执行 `plugin logout hduchat` 或删除账号只会移除 `plugin-auth.json` 记录，不会自动调用插件清理磁盘。请使用以下任一方式彻底清除插件保存的本机密钥：
 
 1. **在 Magpie 账号卡片点击「清除本机凭据」**（推荐，先清本机凭据，再在 Magpie 退出/删除该账号）；
-2. 或运行独立清理脚本（清理 `credential.bin`、临时浏览器 profile、调试日志和内存令牌）：
+2. 或运行独立清理脚本（清理 `credential.bin`、`atrust-trust.json`、临时浏览器 profile、调试日志和内存令牌）：
 
 ```powershell
 npm run clear-secrets -- --dry-run        # 只列出将删除的文件
@@ -54,7 +55,7 @@ npm run clear-secrets                     # 清理本机凭据与临时登录数
 npm run clear-secrets -- --logout         # 同时执行 magpie plugin logout hduchat
 ```
 
-插件清理范围只包括 `%LOCALAPPDATA%\magpie-hduchat-auth`（或 `HDUCHAT_CREDENTIALS_DIR`）下的 `credential.bin`/`.tmp`、`%TEMP%\hduchat-login-*` 临时浏览器目录和 `hduchat-login-debug.log`。Magpie 自己的 `request-archive`、`gateway-conversations`、`usage.jsonl` 等对话/请求归档不受插件控制，需要在 Magpie 中另行清理。DPAPI 密文仅当前 Windows 用户可解密，换机或换用户无法读取。
+插件清理范围只包括 `%LOCALAPPDATA%\magpie-hduchat-auth`（或 `HDUCHAT_CREDENTIALS_DIR`）下的 `credential.bin`/`.tmp`、`atrust-trust.json`、`%TEMP%\hduchat-login-*` 临时浏览器目录和 `hduchat-login-debug.log`。Magpie 自己的 `request-archive`、`gateway-conversations`、`usage.jsonl` 等对话/请求归档不受插件控制，需要在 Magpie 中另行清理。DPAPI 密文仅当前 Windows 用户可解密，换机或换用户无法读取。
 
 ## 常见问题
 
