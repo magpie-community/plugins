@@ -10,10 +10,12 @@ const MAX_DESCRIPTION_CHARS = 8000
 // measured ~1 MiB ingress limit. Older images are the lowest-priority history.
 const NATIVE_BODY_BUDGET = 1_000_000
 const NATIVE_IMAGE_OMITTED = "[Earlier image omitted to keep the context window within limits; transcript text remains.]"
-// Native rounds around 760 KB were seen hitting the upstream OpenResty timeout.
-// Keep a steady-state margin; the hard serializer budget above remains the
-// final guard. Tunable for tests/diagnosis without changing plugin code.
-const NATIVE_HISTORY_TARGET_BYTES = Math.min(Number(process.env.CATPAW_NATIVE_HISTORY_BUDGET) || 650_000, NATIVE_BODY_BUDGET)
+// Real production history (281 native messages) built to ~605 KB still hit
+// the upstream OpenResty round timeout twice at ~97 s. Keeping the steady-state
+// target at 450 KB makes the whole-group pruner drop enough old groups; the
+// exact same failed DSH request then completed upstream in 47.9 s at ~395 KB.
+// The hard serializer budget above remains the final guard.
+const NATIVE_HISTORY_TARGET_BYTES = Math.min(Number(process.env.CATPAW_NATIVE_HISTORY_BUDGET) || 450_000, NATIVE_BODY_BUDGET)
 const NATIVE_HISTORY_OMITTED = "[Earlier conversation history omitted to keep this native request within upstream limits; retained messages follow.]"
 
 /** A request-shape rejection raised before any native round is sent. */

@@ -79,7 +79,7 @@ magpie plugin options catpaw '{"nativeTools":true}'
   未带该字段 -> 服务端 `contextWindowTokens=204800`, `compactThresholdTokens=171800`；
   带 `"512000"` -> 返回 `512000 / 479000 / maxTokens492000`；带 `"1024000"`（官方1M档）
   -> 返回 `1024000 / 991000 / maxTokens1004000`。插件不写死压缩阈值，仍只用每次服务端
-  回传的 `contextInfo` 动态算阈值；650KB字节保护仍独立存在，防止HTTP请求体/超时限制。
+  回传的 `contextInfo` 动态算阈值；450KB字节保护仍独立存在，防止HTTP请求体/超时限制。
 - **可选的进程重启续接（本地 fork）**：插件有 `directory` 数据目录时，把已结算的空闲状态
   （`awaiting_tools` 或 `complete`）原子写入 `<directory>/.catpaw-native-sessions.json`
   （同目录临时文件+rename，POSIX 0600）。记录含原生 conversationId、modelType、提示/工具元数据、
@@ -101,7 +101,7 @@ magpie plugin options catpaw '{"nativeTools":true}'
   该实例租约（正常退出也会自动处理）。
 - **原生优先的长历史预算**：纯文本长会话不再因超过旧 700 KB 就退回扁平 prompt。构建实际
   native round/turn 时按完整任务组从最旧开始省略（tool_use 与对应 tool_result 永不拆开），
-  默认压到 ≤650 KB 稳态目标（`CATPAW_NATIVE_HISTORY_BUDGET` 可调，最高 1 MB 硬上限）；
+  默认压到 ≤450 KB 稳态目标（`CATPAW_NATIVE_HISTORY_BUDGET` 可调，最高 1 MB 硬上限）；
   保留最近任务与全部保留组内文，并在首条保留 user 中明确写入
   `[Earlier conversation history omitted …]`。按序列化大小随组数单调下降，二分搜索需省略的最旧
   完整组前缀（O(log n) 次真实 dry 序列化，不再每丢一组重序列化整段历史），再一次性加
@@ -168,7 +168,7 @@ magpie plugin options catpaw '{"nativeTools":true}'
 | `CATPAW_PASSPORT_BASE` | `https://catx.nocode.cn`（网页登录的 passport 域，测试用） |
 | `CATPAW_UPSTREAM_BODY_BUDGET` | `1000000`（单次 round/turn JSON 的 UTF-8 字节预算；超过时仅压缩发给上游的历史视图，完整会话仍留在客户端） |
 | `CATPAW_NATIVE_TOOLS` | 未设置（旧生产 native 门控兼容；`1/true/on/yes` 强制开，`0/false/off/no` 强制关） |
-| `CATPAW_NATIVE_HISTORY_BUDGET` | `650000`（纯文本 native round/turn 稳态目标；硬预算仍为 1 MB；可调低用于压测） |
+| `CATPAW_NATIVE_HISTORY_BUDGET` | `450000`（纯文本 native round/turn 稳态目标；硬预算仍为 1 MB；实测605KB新round两次上游504，450KB回放成功） |
 
 ## 测试
 
