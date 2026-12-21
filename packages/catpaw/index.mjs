@@ -2359,6 +2359,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
   let inboundBytes = 0
   try { inboundBytes = Buffer.byteLength(JSON.stringify(input), "utf8") } catch {}
   const historyTargetBytes = inboundBytes > 1_500_000 ? 300_000 : null
+  const nativeBodyBudget = inboundBytes > 1_500_000 ? 500_000 : null
   if (store) {
     const toolNames = Array.isArray(chat.tools) ? chat.tools.map((t) => t?.function?.name) : []
     const toolHash = await nativeMessagesFingerprint(Array.isArray(chat.tools) ? chat.tools : [])
@@ -2423,7 +2424,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
   const state = new proto.NativeConversation({ contextLength })
   let response
   try {
-    const prepared = await proto.prepareNativeRoundInput(input, chat.tools, modelType, { contextLength, historyTargetBytes })
+    const prepared = await proto.prepareNativeRoundInput(input, chat.tools, modelType, { contextLength, historyTargetBytes, bodyBudget: nativeBodyBudget })
     response = await transport.openRound(state, {
       messages: prepared.messages,
       tools: chat.tools,

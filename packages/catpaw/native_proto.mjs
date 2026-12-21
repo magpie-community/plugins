@@ -271,7 +271,7 @@ export async function prepareNativeRoundInput(messages, tools, modelType, option
       prepared = { messages: merged, stats, perMessage }
     }
     try {
-      buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: prepared.messages, tools, toolChoice: "auto", modelType, contextLength: options?.contextLength ?? null, historyTargetBytes: options?.historyTargetBytes ?? null })
+      buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: prepared.messages, tools, toolChoice: "auto", modelType, contextLength: options?.contextLength ?? null, historyTargetBytes: options?.historyTargetBytes ?? null, bodyBudget: options?.bodyBudget ?? null })
       return prepared
     } catch (e) {
       if (e instanceof NativeValidationError && String(e.message).includes("exceeds budget even with only its newest image")) { lastBudgetError = e; continue }
@@ -406,7 +406,7 @@ function nativeHistoryOmissionMarker(messages) {
 }
 
 /** Build the two native request bodies for a new native tool round. */
-export function buildNativeRound({ conversationId, turnRequestId, messages, tools = [], toolChoice, modelType, systemPromptContext, rulesMessage, contextLength = null, historyTargetBytes = null }) {
+export function buildNativeRound({ conversationId, turnRequestId, messages, tools = [], toolChoice, modelType, systemPromptContext, rulesMessage, contextLength = null, historyTargetBytes = null, bodyBudget = NATIVE_BODY_BUDGET }) {
   if (!conversationId || !turnRequestId || conversationId === turnRequestId) throw invalid("conversationId and distinct turnRequestId are required")
   const contextDirective = nativeContextDirective(contextLength)
   const normalized = buildNativeHistory(messages, () => crypto.randomUUID())
@@ -434,7 +434,8 @@ export function buildNativeRound({ conversationId, turnRequestId, messages, tool
   // target with or without images; the newest image is still preserved until
   // the pruner has to drop older groups.
   const requestedTarget = Number(historyTargetBytes)
-  const targetBytes = Number.isFinite(requestedTarget) && requestedTarget > 0 ? Math.min(requestedTarget, NATIVE_BODY_BUDGET) : NATIVE_HISTORY_TARGET_BYTES
+  const effectiveBudget = Number.isFinite(bodyBudget) && bodyBudget > 0 ? Math.min(bodyBudget, NATIVE_BODY_BUDGET) : NATIVE_BODY_BUDGET
+  const targetBytes = Number.isFinite(requestedTarget) && requestedTarget > 0 ? Math.min(requestedTarget, effectiveBudget) : NATIVE_HISTORY_TARGET_BYTES
   while (maxBytes() > targetBytes && totalImages() > 1) {
     let removed = false
     for (const m of round.messages) {
@@ -475,13 +476,13 @@ export function buildNativeRound({ conversationId, turnRequestId, messages, tool
     // The omission marker itself can push a boundary vision round over the
     // hard body budget; dropping one more complete group is still cheaper than
     // refusing (and matches what the binary search would have chosen).
-    while (maxBytes() > NATIVE_BODY_BUDGET && omittedGroups < groups.length - 1) {
+  while (maxBytes() > effectiveBudget && omittedGroups < groups.length - 1) {
       omittedGroups += 1
       round.messages = nativeHistoryOmissionMarker(groups.slice(omittedGroups).flat())
       turn.message = round.messages[round.messages.length - 1]
     }
   }
-  if (maxBytes() > NATIVE_BODY_BUDGET) {
+  if (maxBytes() > effectiveBudget) {
     if (totalImages() === 0) throw invalid("native request exceeds the upstream body budget")
     throw invalid("native request exceeds budget even with only its newest image")
   }
