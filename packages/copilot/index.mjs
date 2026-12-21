@@ -47,6 +47,9 @@ export async function CopilotAuthPlugin({ client }) {
           }
         }
 
+        // Models Copilot already refused, so the next call does not wait on it (plugins#1751).
+        const unsupportedModels = new Set();
+
         // Set baseURL based on deployment type
         const enterpriseUrl = info.enterpriseUrl;
         const baseURL = enterpriseUrl
@@ -107,11 +110,13 @@ export async function CopilotAuthPlugin({ client }) {
             }
             let isAgentCall = false;
             let isVisionRequest = false;
+            let chatBody;
             try {
               const body =
                 typeof init?.body === "string"
                   ? JSON.parse(init.body)
                   : init?.body;
+              if (body && typeof body === "object" && !Array.isArray(body)) chatBody = body;
               if (body?.messages) {
                 if (body.messages.length > 0) {
                   const lastMessage = body.messages[body.messages.length - 1];
@@ -151,10 +156,35 @@ export async function CopilotAuthPlugin({ client }) {
               headers.set("Copilot-Vision-Request", "true");
             }
 
-            return fetch(input, {
+            const modelId = typeof chatBody?.model === "string" ? chatBody.model : "";
+            if (modelId && unsupportedModels.has(modelId)) {
+              return new Response(JSON.stringify({
+                error: { message: "The requested model is not supported.", type: "invalid_request_error" },
+              }), { status: 400, headers: { "content-type": "application/json" } });
+            }
+            const send = (raw) => fetch(input, {
               ...init,
               headers,
+              ...(raw === undefined ? {} : { body: raw }),
             });
+            const response = await send(init?.body);
+            if (response.status !== 400) return response;
+            const errText = await response.clone().text();
+            const named = errText.match(/Unsupported parameter: '([A-Za-z0-9_]+)'/);
+            if (named && chatBody && Object.prototype.hasOwnProperty.call(chatBody, named[1])) {
+              const next = { ...chatBody };
+              delete next[named[1]];
+              return send(JSON.stringify(next));
+            }
+            if (modelId && errText.includes("The requested model is not supported")) {
+              unsupportedModels.add(modelId);
+              if (provider?.models) {
+                for (const [key, model] of Object.entries(provider.models)) {
+                  if (key === modelId || model?.id === modelId || model?.name === modelId) delete provider.models[key];
+                }
+              }
+            }
+            return response;
           },
         };
       },

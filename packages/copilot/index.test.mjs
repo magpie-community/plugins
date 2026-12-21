@@ -280,3 +280,44 @@ test("a refused token exchange says the sign-in expired, another failure doesn't
     assert.equal(seen.length, 1);
   }
 });
+
+test("a 400 naming an unsupported parameter is retried once without it (#2053)", async () => {
+  const seen = [];
+  globalThis.fetch = async (_url, init) => {
+    seen.push(init.body);
+    const body = JSON.parse(init.body);
+    if ("temperature" in body) {
+      return new Response(JSON.stringify({ error: { message: "Unsupported parameter: 'temperature' is not supported with this model." } }), { status: 400 });
+    }
+    return new Response("ok");
+  };
+  const hooks = await CopilotAuthPlugin({ client: {} });
+  const loader = await hooks.auth.loader(async () => signedIn(), { models: {} });
+  const result = await loader.fetch("https://api.githubcopilot.com/chat/completions", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "auto", temperature: 0.2, messages: [{ role: "user", content: "hi" }] }),
+  });
+  assert.equal(await result.text(), "ok");
+  assert.equal(seen.length, 2);
+  assert.equal(JSON.parse(seen[1]).temperature, undefined);
+  assert.equal(JSON.parse(seen[1]).model, "auto");
+});
+
+test("a model Copilot rejected is not asked again and leaves the list (#1751)", async () => {
+  const seen = [];
+  globalThis.fetch = async (_url, init) => {
+    seen.push(JSON.parse(init.body).model);
+    return new Response(JSON.stringify({ error: { message: "The requested model is not supported." } }), { status: 400 });
+  };
+  const hooks = await CopilotAuthPlugin({ client: {} });
+  const models = { "claude-opus-4.8-fast": { id: "claude-opus-4.8-fast", name: "Opus" } };
+  const loader = await hooks.auth.loader(async () => signedIn(), { models });
+  const call = () => loader.fetch("https://api.githubcopilot.com/chat/completions", {
+    method: "POST", headers: {},
+    body: JSON.stringify({ model: "claude-opus-4.8-fast", messages: [{ role: "user", content: "hi" }] }),
+  });
+  assert.equal((await call()).status, 400);
+  assert.equal((await call()).status, 400);
+  assert.deepEqual(seen, ["claude-opus-4.8-fast"]);
+  assert.equal(models["claude-opus-4.8-fast"], undefined);
+});
