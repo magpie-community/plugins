@@ -40,6 +40,7 @@ export const TITLE_MAX = 48
 export const MESSAGES_MAX = 8
 export const MESSAGE_TEXT_MAX = 500
 export const INTER_MAX = 12
+export const RESPONSES_KEPT = 256
 
 export function clip(s, n) {
   s = String(s ?? "").replace(/\s+/g, " ").trim()
@@ -325,8 +326,10 @@ function buddyItem(s, d, t, counted) {
 // tool_result blocks answer them; stop_reason "end_turn" ends the turn.
 function claudeEvents(s, opts) {
   if (opts.subagent) s.subagent = true
-  const responseUsage = new Map()
-  const buddyUsage = new Set()
+  // kept on the reader's state, not in this closure, so a checkpoint
+  // (createSessionReader's snapshot) carries them
+  const responseUsage = (opts.responseUsage ||= new Map())
+  const buddyUsage = (opts.buddyUsage ||= new Set())
   return (d) => {
     const t = ms(d.timestamp)
     if (d.sessionId && !s.id) s.id = d.sessionId
@@ -372,8 +375,12 @@ function claudeEvents(s, opts) {
         const tokens = n("input_tokens") + n("cache_creation_input_tokens") + out
         if (m.id != null) {
           const old = responseUsage.get(m.id)
-          if (old) adjustTokens(s, old.t, -old.tokens)
+          if (old) { adjustTokens(s, old.t, -old.tokens); responseUsage.delete(m.id) }
           responseUsage.set(m.id, { t, tokens })
+          // A response's blocks are written together; a long session made
+          // hundreds of thousands of responses, kept here for good (34 MB
+          // of a checkpoint, most of the reader's heap). Keep the latest.
+          if (responseUsage.size > RESPONSES_KEPT) responseUsage.delete(responseUsage.keys().next().value)
           addTokens(s, t, tokens)
         }
         else addTokens(s, t, tokens)
@@ -1076,6 +1083,11 @@ function refreshMetadata(s, kind, meta) {
   }
 }
 
+// kinds whose reader state createSessionReader's snapshot holds whole:
+// their processors keep no closure state of their own (kimi and grok do),
+// and they are append-only logs (gemini and agy are documents)
+const CHECKPOINTS = new Set(["claude", "codex", "pi", "dsh", "copilot", "cursor"])
+
 export function createSessionReader(kind, agent = kind, id = "", opts = {}) {
   const processor = PROCESSORS[kind]
   if (!processor) throw new TypeError(`Unknown session reader: ${kind}`)
@@ -1088,7 +1100,16 @@ export function createSessionReader(kind, agent = kind, id = "", opts = {}) {
   BUCKETS.set(exposed, days) // cached scans finalize usage on the exposed object
   let metadata = opts.meta
   const defaultNow = opts.now
-  const state = { subagent: opts.subagent }
+  // A snapshot restores the parser's whole state: the session, its days,
+  // an open streamed message and the processor's own state, as one graph
+  // so the objects they share stay shared.
+  const restore = opts.restore
+  const state = restore ? restore.state : { subagent: opts.subagent }
+  if (restore) {
+    Object.assign(session, restore.session)
+    for (const [k, v] of restore.days) days.set(k, v)
+    if (restore.stream) STREAMS.set(session, restore.stream)
+  }
   const consume = processor(session, state)
   const publish = (now) => {
     if (exposed !== session) {
@@ -1136,7 +1157,10 @@ export function createSessionReader(kind, agent = kind, id = "", opts = {}) {
     return publish(now ?? defaultNow ?? Date.now())
   }
   publish(opts.now ?? Date.now())
-  return { session: exposed, update }
+  // only the kinds whose parser keeps nothing outside session, days,
+  // STREAMS and state can be checkpointed
+  const snapshot = CHECKPOINTS.has(kind) ? () => ({ session, days, stream: STREAMS.get(session) || null, state }) : null
+  return { session: exposed, update, snapshot, kind, agent, id, subagent: !!opts.subagent }
 }
 
 export function readClaude(text, agent = "claude", id = "", opts = {}) {

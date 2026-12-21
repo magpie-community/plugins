@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.22 · 2026-12-21
+
+### Performance
+
+- **A new plugin host reads on from where the last one stopped.** Each time magpie started, updated or recycled its plugin host, the office read every session file of the last two days again from its first byte. On a test Mac with long Claude Code and Codex sessions that was 25.5 GB of JSONL, 38 s of CPU and an 836 MB peak at every start. The host now keeps a checkpoint per session file of 1 MB or more (where it read to, the reader's state, and the file's identity and edge bytes) in `~/.cache/agent-office/checkpoints.bin`, and a new host reads on from there. A file that was replaced, rewritten or cut short, a checkpoint from another plugin version, or one that can't be read is ignored, and that file is read from the start as before.
+- **A long Claude session holds far less.** The usage counted per Claude response was kept for every response of the session (hundreds of thousands in a long one); only the latest 256 are kept now, which is all a response's blocks need.
+
+| Plugin host at magpie's start, a test Mac | Before (0.3.21) | After (0.3.22) |
+| --- | --- | --- |
+| Session bytes read | 25.5 GB | 2.7 MB |
+| CPU | 37.7 s | 0.46 s |
+| Peak memory (RSS) | 836 MB | 118 MB |
+| Memory 90 s after start (footprint) | 155 MB | 46 MB |
+
+The first start after the update has no checkpoint yet: it reads everything once (peak 442 MB, down from 836 MB) and writes it.
+
 ## 0.3.17 · 2026-12-15
 
 ### Fixed

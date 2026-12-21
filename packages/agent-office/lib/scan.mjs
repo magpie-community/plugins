@@ -2,12 +2,13 @@
 // and byte cursor: a normal tick reads only appended bytes. A replacement,
 // truncation or same-size rewrite starts a fresh replay. Calendar-day usage
 // is refreshed even when the log has not changed.
-import { closeSync, existsSync, openSync, fstatSync, readFileSync, readSync, readdirSync, statSync } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, fstatSync, readFileSync, readSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { homedir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import { pathToFileURL } from "node:url"
+import { deserialize, serialize } from "node:v8"
 import { Database, constants } from "bun:sqlite"
 import { createSessionReader, finalizeUsage, readAgy, readClaude, readCodex, readCopilot, readCursor, readDsh, readGemini, readGrok, readKimi, readPi } from "./readers.mjs"
 import { processExists } from "./proc.mjs"
@@ -28,6 +29,18 @@ const USAGE_MAX = 32 * 1024 * 1024 // usage.json grows with every recorded turn
 // this recently is told apart by a digest of its bytes as well; one older
 // than this cannot be rewritten without its stamp moving.
 const RACY_MS = 2500
+// Checkpoints: a session file read this far has its reader's state and
+// cursor kept on disk (opts.checkpoint), so the next process (a restart, an
+// update, a recycled plugin host) reads on from there instead of replaying
+// the file from its first byte. Long Claude Code sessions run to gigabytes:
+// the files of the last two days held 25.5 GB on one Mac, read and parsed in
+// 35 s of CPU at every start. A checkpoint is written at most every
+// CP_EVERY, or at once after CP_BYTES more were read; a start replays at
+// most what was read since.
+const CP_FORMAT = 1
+const CP_MIN = 1024 * 1024
+const CP_EVERY = 120e3
+const CP_BYTES = 64 * 1024 * 1024
 // Claude Code keeps one file per running process, <config>/sessions/<pid>.json.
 // A mid-turn session with no live process has stopped, even when the file
 // ends before a turn-ending event: `claude -p` killed from another agent.
@@ -602,6 +615,68 @@ function agySummaries(was, dbPath, ids, stat = statSync) {
   return { path: dbPath, sig, map, queried }
 }
 
+// The checkpoint file: one serialized Map, path -> the file's identity, the
+// cursor's offset and witnesses, and the reader's snapshot. Written whole
+// through a temp file and a rename; one that can't be read or is from
+// another format or plugin version is ignored, and every file is replayed.
+function checkpoints(path, version = "") {
+  let stored = new Map()
+  let savedAt = 0
+  const saved = new Map() // path -> offset in the file on disk
+  if (path) {
+    try {
+      const got = deserialize(readFileSync(path))
+      if (got?.format === CP_FORMAT && got.version === version && got.files instanceof Map) stored = got.files
+    } catch {}
+  }
+  // a reader and cursor resumed at a checkpoint of this very file, or null
+  function resume(f, id, read) {
+    const k = stored.get(f.path)
+    if (!k) return null
+    stored.delete(f.path)
+    if (k.dev !== f.dev || k.ino !== f.ino || k.birthtime !== f.birthtime || f.size < k.offset) return null
+    if (k.kind !== f.src.kind || k.agent !== f.src.agent || k.subagent !== !!f.src.subagent || k.id !== id) return null
+    const c = { ...cursor(), offset: k.offset, prefix: k.prefix, tail: k.tail }
+    try { if (!appendWitnessMatches(f, c, read)) return null } catch { return null }
+    let reader
+    try { reader = createSessionReader(f.src.kind, f.src.agent, id, { subagent: !!f.src.subagent, restore: k.snap }) } catch { return null }
+    saved.set(f.path, k.offset)
+    return { reader, cursor: c }
+  }
+  function save(files, now) {
+    if (!path) return
+    // what the first scan didn't resume is not held for later
+    stored.clear()
+    let dirty = 0
+    const keep = []
+    for (const [p, c] of files) {
+      const u = c.cursor
+      // only at a line's end: nothing half-read in the cursor or decoder
+      if (!c.reader?.snapshot || !u || u.offset < CP_MIN || u.parts.length || u.committedTail || u.tail[u.tail.length - 1] !== 0x0a) continue
+      keep.push([p, c])
+      dirty += Math.abs(u.offset - (saved.get(p) ?? 0))
+    }
+    for (const p of saved.keys()) if (!files.has(p)) { saved.delete(p); dirty++ }
+    if (!dirty || (dirty < CP_BYTES && now - savedAt < CP_EVERY && now >= savedAt)) return
+    savedAt = now
+    const out = new Map()
+    for (const [p, c] of keep) {
+      const r = c.reader
+      out.set(p, { dev: c.dev, ino: c.ino, birthtime: c.birthtime, offset: c.cursor.offset, prefix: c.cursor.prefix, tail: c.cursor.tail,
+        kind: r.kind, agent: r.agent, subagent: r.subagent, id: r.id, snap: r.snapshot() })
+    }
+    const tmp = `${path}.${process.pid}.tmp`
+    try {
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(tmp, serialize({ format: CP_FORMAT, version, files: out }), { mode: 0o600 })
+      renameSync(tmp, path)
+      saved.clear()
+      for (const [p, k] of out) saved.set(p, k.offset)
+    } catch { try { unlinkSync(tmp) } catch {} }
+  }
+  return { resume, save }
+}
+
 export function createScanner(opts = {}) {
   const o = { days: 2, max: 40, zstdMax: ZSTD_MAX, zstdEvery: ZSTD_EVERY, ...opts }
   const files = new Map() // path -> file identity, JSONL cursor/reader, published session
@@ -612,6 +687,7 @@ export function createScanner(opts = {}) {
   let titleCache = null
   let agyCache = null
   const tree = walker(o.statPath, o.readdir, o.racyMs)
+  const cp = checkpoints(o.checkpoint, o.checkpointVersion)
 
   // One pass: append-only JSONL changes reuse reader state; latest sessions first.
   function scan(now = Date.now()) {
@@ -692,6 +768,7 @@ export function createScanner(opts = {}) {
       }
       out.push(s)
     }
+    cp.save(files, now)
     return out
   }
 
@@ -712,7 +789,7 @@ export function createScanner(opts = {}) {
     const sameFile = was && was.dev === f.dev && was.ino === f.ino && was.birthtime === f.birthtime
     const rewritten = sameFile && f.size === was.size && (f.mtime !== was.mtime || f.ctime !== was.ctime)
     const reusable = sameFile && was.reader && was.cursor && f.size >= was.cursor.offset && !rewritten && (f.size === was.cursor.offset || appendWitnessMatches(f, was.cursor, readBytes))
-    let c = reusable ? was : {
+    let c = reusable ? was : (!was && cp.resume(f, id, readBytes)) || {
       reader: createSessionReader(f.src.kind, f.src.agent, id, { subagent: !!f.src.subagent }),
       cursor: cursor(),
     }

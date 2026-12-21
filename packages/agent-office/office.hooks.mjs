@@ -44,10 +44,12 @@ const IDLE_EVERY = 300e3
 // a folder, or the short name alone
 let packageName = ""
 let packageOptions = {}
+let packageVersion = ""
 try {
   const own = JSON.parse(readFileSync(join(here, "package.json"), "utf8"))
   packageName = own.name || ""
   packageOptions = own.magpie?.options || {}
+  packageVersion = String(own.version || "")
 } catch {}
 const ownDir = (() => { try { return realpathSync(here) } catch { return here } })()
 
@@ -176,7 +178,11 @@ function soon() {
 // the files are read from the moment the host loads this module
 export function start(opts = {}) {
   options = { ...options, ...opts }
-  if (!scanner) scanner = createScanner({ days: 2, max: 40, ...(opts.scanner || {}) })
+  // where each big session file was read to, so a new host (magpie's start
+  // or update, a recycled host) reads on from there instead of from the
+  // first byte; a page run on its own keeps no checkpoint
+  const checkpoint = process.env.MAGPIE_AGENT_OFFICE_PAGE ? {} : { checkpoint: join(cacheDir(), "checkpoints.bin"), checkpointVersion: packageVersion }
+  if (!scanner) scanner = createScanner({ days: 2, max: 40, ...checkpoint, ...(opts.scanner || {}) })
   if (!jumper && (opts.jumper || !process.env.MAGPIE_AGENT_OFFICE_PAGE)) {
     jumper = createJumper({ onUpdate: soon, ...(opts.jumper || {}) })
     void jumper.refreshState(Date.now(), options.preferredJumpHost || "herdr-app")
@@ -276,9 +282,13 @@ function readOptions() {
   return null
 }
 
-function jumpCacheFile() {
+function cacheDir() {
   const cache = process.env.XDG_CACHE_HOME || join(process.env.HOME || "", ".cache")
-  return join(cache, "agent-office", "last-jump.json")
+  return join(cache, "agent-office")
+}
+
+function jumpCacheFile() {
+  return join(cacheDir(), "last-jump.json")
 }
 
 function readLastJumpAt() {
