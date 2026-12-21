@@ -82,10 +82,23 @@ export function fetchSlots(limit) {
   let free = Math.max(1, limit)
   const waiting = []
   return {
-    async run(fn) {
+    async run(fn, signal) {
+      signal?.throwIfAborted()
       if (free > 0) free--
-      else await new Promise((resolve) => waiting.push(resolve))
+      else await new Promise((resolve, reject) => {
+        const start = () => {
+          signal?.removeEventListener("abort", abort)
+          resolve()
+        }
+        const abort = () => {
+          waiting.splice(waiting.indexOf(start), 1)
+          reject(signal.reason)
+        }
+        waiting.push(start)
+        signal?.addEventListener("abort", abort, { once: true })
+      })
       try {
+        signal?.throwIfAborted()
         return await fn()
       } finally {
         const next = waiting.shift()

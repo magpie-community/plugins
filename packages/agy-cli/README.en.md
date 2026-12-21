@@ -403,7 +403,11 @@ After installing, sign in from Magpie; no terminal needed.
    agy home of its own (under `~/.local/state/agy-bridge/accounts/`),
    and agy keeps its sign-in in a file there, leaving the account in the
    system keyring as it is. Each account has its own row and its own usage,
-   and is switched and rotated like any provider's accounts.
+   and is switched and rotated like any provider's accounts. On Magpie
+   hosts that support parallel sign-ins, up to eight "Add another Google
+   account" links can wait for a code at once. Each code or cancellation
+   applies only to its link. The shared keyring still takes one sign-in
+   at a time.
    agy itself holds one Google account. So that the account agy holds now
    keeps working after agy is signed in to another (in a terminal, say), the
    plugin keeps a copy of its sign-in, as agy stored it, in a home of its own
@@ -424,7 +428,10 @@ After installing, sign in from Magpie; no terminal needed.
    agy-cli's Import accounts from a file…, which takes that plugin's sign-in or
    agy's own token file. They are Antigravity's own Google sign-ins: each gets
    an agy home of its own and is added once agy signs in with it, and the
-   credential goes nowhere else.
+   credential goes nowhere else. File imports check up to four accounts
+   at a time and return results in input order after duplicate refresh
+   tokens are removed. Attempts for the same email run in order and reuse
+   the first successful sign-in. A second batch waits for the first.
 2. Refer to models as `agy-cli/<model>`. When agy lists separate model IDs
    for different thinking levels, they are grouped here as variants of one model,
    and each request is mapped back to the matching agy ID.
