@@ -3079,6 +3079,34 @@ const NC_BUILD_RETRY_MS = 5 * 60 * 1000
 // the error of a session whose agy then never listed the client's tools.
 let ncBuildFailure = ""
 let ncBuildFailedAt = 0
+// An antivirus that takes nc.exe for Netcat (an unsigned exe of that name
+// in the temp folder that opens local connections; Avira's TR/W64.Malware
+// on a corporate Windows) removes it as soon as it is built, or as soon as
+// agy runs it. Each new session then built it again, and each build was
+// another quarantine and EDR alert, while the agy started with the emptied
+// dir in its PATH listed none of the client's tools (plugins#2805). One that
+// this host built and that is gone within NC_VANISH_MS (a week's sweep
+// takes only an unused one) holds the build off for NC_HELD_MS, on every
+// host of this user: sessions use nc.cmd, which agy 1.6 runs.
+// AGY_BRIDGE_SHIM=cmd never builds it, for a computer whose antivirus
+// would quarantine even the first.
+const WINDOWS_NC_HELD_FILE = "agy-bridge-ncheld"
+const NC_VANISH_MS = 60 * 60 * 1000
+const NC_HELD_MS = 7 * 24 * 60 * 60 * 1000
+const ncBuiltAt = new Map()
+
+// When the hold a quarantined nc.exe put on its build ends, 0 when none
+// holds it.
+async function ncHeldUntil(tmp) {
+  const at = Number(await fs.promises.readFile(path.join(tmp, WINDOWS_NC_HELD_FILE), "utf8").catch(() => ""))
+  const now = Date.now()
+  return Number.isFinite(at) && at > 0 && at <= now && now - at < NC_HELD_MS ? at + NC_HELD_MS : 0
+}
+
+async function holdNcBuild(tmp, how) {
+  await fs.promises.writeFile(path.join(tmp, WINDOWS_NC_HELD_FILE), String(Date.now())).catch(() => {})
+  ncBuildFailure = `nc.exe was removed ${how} it was built, as an antivirus quarantine does, so it isn't built again before ${new Date(Date.now() + NC_HELD_MS).toISOString().slice(0, 10)}`
+}
 // Each nc dir names the runtime that built it, so a build for a newer
 // mcp-server.mjs drops the same runtime's older ones at once: each holds a
 // whole Bun runtime (~115MB), and a week of plugin updates piles them up
@@ -3099,6 +3127,10 @@ async function isFileWithBytes(file) {
 }
 
 async function windowsNcDir() {
+  if (process.env.AGY_BRIDGE_SHIM === "cmd") {
+    ncBuildFailure = "AGY_BRIDGE_SHIM=cmd turns it off"
+    return null
+  }
   if (!windowsNcBuild(process.execPath, MCP_SERVER_PATH, "nc.exe")) {
     ncBuildFailure = `${path.win32.basename(String(process.execPath || ""))} is not Bun, which builds it`
     return null
@@ -3115,6 +3147,16 @@ async function windowsNcDir() {
     const now = new Date()
     await fs.promises.utimes(exe, now, now).catch(() => {})
     return dir
+  }
+  const heldUntil = await ncHeldUntil(tmp)
+  if (heldUntil) {
+    ncBuildFailure = `nc.exe was removed right after it was built, as an antivirus quarantine does, so it isn't built again before ${new Date(heldUntil).toISOString().slice(0, 10)}`
+    return null
+  }
+  const built = ncBuiltAt.get(dir)
+  if (built !== undefined && Date.now() - built < NC_VANISH_MS) {
+    await holdNcBuild(tmp, "soon after")
+    return null
   }
   const build = await fs.promises.mkdtemp(path.join(tmp, WINDOWS_NC_BUILD_PREFIX))
   let copy = null
@@ -3152,10 +3194,16 @@ async function windowsNcDir() {
       // Another host built it at the same time; theirs is as good.
       if (!await isFileWithBytes(exe)) throw error
     }
+    ncBuiltAt.set(dir, Date.now())
+    if (!await isFileWithBytes(exe)) {
+      await holdNcBuild(tmp, "as soon as")
+      return null
+    }
   } finally {
     fs.promises.rm(build, { recursive: true, force: true }).catch(() => {})
     if (copy && copy !== build) fs.promises.rm(copy, { recursive: true, force: true }).catch(() => {})
   }
+  fs.promises.rm(path.join(tmp, WINDOWS_NC_HELD_FILE), { force: true }).catch(() => {})
   sweepWindowsNcDirs(tmp, path.basename(dir), runtimeKey).catch(() => {})
   if (copyBase && copyBase !== tmp) sweepWindowsNcDirs(copyBase, path.basename(dir), runtimeKey).catch(() => {})
   return dir

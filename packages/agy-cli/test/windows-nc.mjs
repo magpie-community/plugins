@@ -216,6 +216,76 @@ test("Windows falls back to nc.cmd when the runtime can't build nc.exe", async (
   }
 })
 
+// plugins#2805 (Sakura-lep): a corporate antivirus took the built nc.exe
+// for malware (TR/W64.Malware) and quarantined it. Each session built it
+// again, each build was another quarantine, and the agy given the emptied
+// dir listed none of the client's tools. One that vanishes soon after this
+// host built it holds the build off, on every host, and sessions use
+// nc.cmd.
+test("an nc.exe removed soon after its build isn't built again; sessions use nc.cmd", async () => {
+  const kit = await windowsKit()
+  try {
+    await turn(kit, "one", workDir(kit, "w1"))
+    assert.equal(buildsOf(kit).length, 1)
+    const shared = agyPathDir(kit)
+    fs.rmSync(path.join(shared, "nc.exe"))
+    kit.clock.advance(5 * 60 * 1000)
+    await turn(kit, "two", workDir(kit, "w2"))
+    await turn(kit, "three", workDir(kit, "w3"))
+    assert.equal(buildsOf(kit).length, 1, "nc.exe was built again after it was quarantined")
+    const dir = agyPathDir(kit)
+    assert.match(path.basename(dir), /^agy-bridge-bin-/)
+    assert.deepEqual(fs.readdirSync(dir), ["nc.cmd"])
+    assert.equal(agyPathDir(kit, -2), dir)
+    const held = path.join(kit.tmp, "agy-bridge-ncheld")
+    assert.ok(fs.existsSync(held))
+    // the 5-minute retry after a failed build stays held too
+    kit.clock.advance(10 * 60 * 1000)
+    await turn(kit, "four", workDir(kit, "w4"))
+    assert.equal(buildsOf(kit).length, 1)
+
+    // A later host on the same computer doesn't build it either.
+    const later = await windowsKit({ clockStart: kit.clock.now() })
+    try {
+      fs.copyFileSync(held, path.join(later.tmp, "agy-bridge-ncheld"))
+      await turn(later, "five")
+      assert.equal(buildsOf(later).length, 0)
+      assert.match(path.basename(agyPathDir(later)), /^agy-bridge-bin-/)
+      // a week on, it is tried again
+      later.clock.advance(8 * 24 * 60 * 60 * 1000)
+      const after = await windowsKit({ clockStart: later.clock.now() })
+      try {
+        fs.copyFileSync(held, path.join(after.tmp, "agy-bridge-ncheld"))
+        await turn(after, "six")
+        assert.equal(buildsOf(after).length, 1)
+        assert.match(path.basename(agyPathDir(after)), /^agy-bridge-nc-[0-9a-f]{16}$/)
+        assert.deepEqual(await gone(after.tmp, "agy-bridge-ncheld"), [])
+      } finally {
+        await after.dispose()
+      }
+    } finally {
+      await later.dispose()
+    }
+  } finally {
+    await kit.dispose()
+  }
+})
+
+test("AGY_BRIDGE_SHIM=cmd never builds nc.exe", async () => {
+  const kit = await windowsKit({ env: { AGY_BRIDGE_SHIM: "cmd" } })
+  try {
+    await turn(kit, "one")
+    kit.clock.advance(10 * 60 * 1000)
+    await turn(kit, "two")
+    assert.equal(buildsOf(kit).length, 0)
+    const dir = agyPathDir(kit)
+    assert.match(path.basename(dir), /^agy-bridge-bin-/)
+    assert.deepEqual(fs.readdirSync(dir), ["nc.cmd"])
+  } finally {
+    await kit.dispose()
+  }
+})
+
 test("at exit on Windows every live agy's tree is ended and the workspaces removed; the shared nc.exe stays", async () => {
   const kit = await windowsKit()
   try {
