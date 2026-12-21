@@ -34,10 +34,28 @@ async function fixture(t, generate = async () => ({ text: svg }), listModels = a
 const options = (overrides = {}) => ({ models: models.map((model) => model.id), prompt: DEFAULT_PROMPT, concurrency: 2, timeoutMs: 600_000, ...overrides });
 
 test("serves a native UI with no HTML CORS, and rejects missing token, wrong origin and rebinding", async (t) => {
-  const { base, api, token } = await fixture(t);
+  const { base, api, token, info } = await fixture(t);
   const html = await loopbackFetch(base, { headers: { origin: "null" } });
   assert.equal(html.headers.get("access-control-allow-origin"), null);
-  assert.ok(html.headers.get("content-security-policy").includes("frame-src"));
+  const csp = html.headers.get("content-security-policy");
+  const directives = Object.fromEntries(csp.split(";").map((part) => {
+    const [name, ...values] = part.trim().split(/\s+/);
+    return [name, values];
+  }));
+  const own = [`http://127.0.0.1:${info.port}`, `http://localhost:${info.port}`];
+  for (const name of ["script-src", "style-src", "img-src", "connect-src", "frame-src"]) {
+    assert.ok(directives[name]?.includes("'self'"), `${name} must include 'self'`);
+    for (const origin of own) {
+      assert.ok(directives[name]?.includes(origin), `${name} must include ${origin} for WebKit opaque sandbox frames`);
+    }
+  }
+  assert.ok(directives["frame-ancestors"]?.includes("'self'"));
+  assert.ok(directives["frame-ancestors"]?.includes("wails:"));
+  assert.ok(directives["frame-ancestors"]?.includes("http://wails.localhost"));
+  assert.ok(directives["frame-ancestors"]?.includes("https://wails.localhost"));
+  assert.ok(directives["frame-ancestors"]?.includes("http://127.0.0.1:*"));
+  assert.ok(directives["frame-ancestors"]?.includes("http://localhost:*"));
+  assert.ok(!directives["frame-ancestors"]?.includes("*"), "frame-ancestors must not allow arbitrary remote origins");
   const code = await loopbackFetch(`${base}/core.mjs`, { headers: { origin: "null" } });
   assert.equal(code.status, 200);
   assert.equal(code.headers.get("access-control-allow-origin"), "null");
