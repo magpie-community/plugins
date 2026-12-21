@@ -68,12 +68,12 @@ export function signInFailure(r, minutes = 5) {
   return r?.closed ? "窗口在登录 Google 账号前被关闭了，请再试一次。" : `${minutes} 分钟内没有在窗口里登录 Google 账号，请再试一次。`
 }
 
-// a local sign-in waits 8 minutes (5 before #2769: a slow proxy took the
-// Google page past it), inside magpie's own 10-minute wait for a sign-in,
-// which still has the cookies to read after the window is quit
-export function loginTimeout(cdpURL, value = process.env.GEMINI_WEB_LOGIN_TIMEOUT_MIN) {
+// Sign-in waits 8 minutes, local or remote (local was 5 before #2769; remote
+// was 20, which outlasts magpie's 10-minute wait, plugins#2771). The first
+// argument stays so callers can still pass the CDP url.
+export function loginTimeout(_cdpURL, value = process.env.GEMINI_WEB_LOGIN_TIMEOUT_MIN) {
   const minutes = Number.parseInt(String(value ?? ""), 10)
-  return (Number.isFinite(minutes) && minutes >= 1 && minutes <= 60 ? minutes : cdpURL ? 20 : 8) * 60_000
+  return (Number.isFinite(minutes) && minutes >= 1 && minutes <= 60 ? minutes : 8) * 60_000
 }
 
 export function createPlugin({

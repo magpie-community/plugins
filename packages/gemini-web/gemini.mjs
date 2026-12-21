@@ -432,10 +432,27 @@ export class Session {
   }
   async renew(signal) {
     if (this.renewing) return this.renewing
+    // A dead session must not open Chrome on every list and chat (plugins#1903).
+    if ((this.renewHoldUntil ?? 0) > this.now()) return
     return (this.renewing = (async () => {
-      if (await this.rotate(signal)) { const t = await this.page(signal).catch(() => null); if (t?.at) return }
+      const back = () => {
+        this.renewFails = (this.renewFails || 0) + 1
+        const wait = Math.min(15 * 60_000 * 2 ** (this.renewFails - 1), 4 * 60 * 60_000)
+        this.renewHoldUntil = this.now() + wait
+      }
+      if (await this.rotate(signal)) {
+        const t = await this.page(signal).catch(() => null)
+        if (t?.at) { this.renewFails = 0; this.renewHoldUntil = 0; return }
+      }
       const fresh = await this.renewProfile?.()
-      if (fresh && typeof fresh === "object") { this.cookies = { ...this.cookies, ...fresh }; this.rotatedAt = this.now(); this.saveCookies() }
+      if (fresh && typeof fresh === "object") {
+        this.cookies = { ...this.cookies, ...fresh }
+        this.rotatedAt = this.now()
+        this.saveCookies()
+        const t = await this.page(signal).catch(() => null)
+        if (t?.at) { this.renewFails = 0; this.renewHoldUntil = 0; return }
+      }
+      back()
     })().finally(() => (this.renewing = null)))
   }
   async ask(prompt, { model = {}, signal, onUpdate } = {}) {
