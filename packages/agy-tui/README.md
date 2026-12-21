@@ -47,6 +47,7 @@ agy 运行的是它的默认 agent，不用自定义 agent（`--agent`）：agy 
 - 发给 `agy` 的系统提示词与用户输入/工具结果/回放历史会经过与 `agy-cli` 一致的改写（`cloak.mjs`，0.1.89 起；plugins#1874），避免 Antigravity 对特定客户端开场白返回裸 429。
 - agy 的额度提示会让这一轮以 429 结束，agy 给出的恢复时间放在 `Retry-After` 里，流式或非流式的错误里也都带 `resets_in_seconds`（非流式自 0.1.94 起），magpie 会让这个账号的这个模型一直歇到恢复时间，不再是一小时。
 - 需要 magpie 0.1.5538 或更新（`tui-helper` 及其工具服务器从 0.1.5217 起有；0.1.5537 让按档位区分的旧模型 id 继续可用，0.1.5538 在你刷新时读额度）；magpie 太旧时，带工具的请求会说明运行这个插件的 magpie 需要哪个版本（作为远程 magpie 使用时是服务器上的那个；Docker 镜像不会自己更新，插件却每小时更新）。Windows 尚未测试。
+- 在 macOS 和 Linux 上，magpie v0.1.6989 起给插件一个只含两个 helper 的小程序（`MAGPIE_HELPER_EXE`），agy-tui 0.1.102 起用它启动 `tui-helper`（它的工具服务器也随之用它）：每个 helper 比完整的 magpie 少约 3 MB 内存占用（footprint）、约 24 MB 常驻内存，启动指令数减半。magpie 较旧或在 Windows 上，仍用 `MAGPIE_EXE`，和以前一样。
 
 ## 选项（环境变量）
 

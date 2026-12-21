@@ -47,6 +47,7 @@ A request's tools (`tools`, function tools) are given to the model through magpi
 - System prompts, user turns, tool results, and replayed history pasted into `agy` pass through the same `cloak.mjs` rewording as `agy-cli` (from 0.1.89; plugins#1874) so client lines Antigravity answers with a bare 429 go reworded instead.
 - A quota notice fails the turn as a 429 with agy's reset as `Retry-After` and, streamed or not, as `resets_in_seconds` in the error (not streamed, from 0.1.94), so magpie rests the model on that account until the reset instead of an hour.
 - It needs magpie 0.1.5538 or newer (`tui-helper` and its tool server came in 0.1.5217; 0.1.5537 keeps the old per-level model ids working, 0.1.5538 reads the quota when you refresh it); an older magpie is told which version the magpie running the plugin needs when a request has tools (as a Remote magpie, the server's; a Docker image never updates itself, while its plugins update every hour). Not yet tried on Windows.
+- On macOS and Linux, magpie v0.1.6989 or later hands plugins a small program of the two helpers alone (`MAGPIE_HELPER_EXE`), and agy-tui starts `tui-helper` (and so its tool server) as it from 0.1.102: each helper ~3 MB less memory footprint and ~24 MB less resident memory than the whole magpie, and half the instructions to start. With an older magpie, or on Windows, it is `MAGPIE_EXE` as before.
 
 ## Options (environment)
 

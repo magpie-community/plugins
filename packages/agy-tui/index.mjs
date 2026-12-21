@@ -2536,6 +2536,17 @@ export function retryQuotaFailure(logText, retrying = false) {
 // magpie and which version (earayu on X: a server reached as a Remote
 // magpie, told only "update magpie").
 const TUI_HELPER_MAGPIE = "0.1.5027"
+
+// magpieHelper is the program tui-helper is started as: the small one a
+// magpie release carries for its two helpers (MAGPIE_HELPER_EXE, written
+// under the temporary folder; magpie 0.1.6987 and newer) while it is
+// there, which starts in half the time of the whole magpie and takes
+// ~2.5 MB less a turn, else magpie itself (MAGPIE_EXE), as before.
+export function magpieHelper(env = process.env) {
+  const small = env.MAGPIE_HELPER_EXE
+  if (small && fs.existsSync(small)) return small
+  return env.MAGPIE_EXE
+}
 const TOOLS_MAGPIE = "0.1.5217"
 
 // noToolsHelper is whether what tui-helper said is a tui-helper from
@@ -2711,7 +2722,7 @@ function raceAbort(promise, signal) {
   })
 }
 
-export async function startTurn({ agy, home, model, prompt, media = [], pdfs = [], tools = [], signal, helper = process.env.MAGPIE_EXE, conversation = null, messages = null, place = null, scope = "" }) {
+export async function startTurn({ agy, home, model, prompt, media = [], pdfs = [], tools = [], signal, helper = magpieHelper(), conversation = null, messages = null, place = null, scope = "" }) {
   const readPdf = Boolean(pdfs?.length)
   const opts = { agy, home, model, tools, helper, conversation, place, scope, readPdf }
   const key = spareKey(opts)
@@ -2837,7 +2848,7 @@ function folderAt(want, prefix) {
 // `place`), and resolves at once: begin({ prompt, media, signal, messages
 // }) waits until it is at its prompt, types the request in and resolves
 // with the turn
-async function launch({ agy, home, model, tools = [], helper = process.env.MAGPIE_EXE, conversation = null, place = null, scope = "", readPdf = false }) {
+async function launch({ agy, home, model, tools = [], helper = magpieHelper(), conversation = null, place = null, scope = "", readPdf = false }) {
   if (!helper) throw new Failure(501, oldMagpie(TUI_HELPER_MAGPIE, "has a terminal for agy"))
   settleHome(home)
   mendHome(home)
@@ -5652,7 +5663,7 @@ async function lent(home, list, key, e, { agy, model, tools, scope, signal = nul
   }
   const spare = e.spare
   e.spare = null
-  if (spare && (readPdf || spare !== spareKey({ agy, home, model, tools, helper: process.env.MAGPIE_EXE, conversation: e.id, scope, readPdf }))) {
+  if (spare && (readPdf || spare !== spareKey({ agy, home, model, tools, helper: magpieHelper(), conversation: e.id, scope, readPdf }))) {
     await raceAbort(dropSpare(spare), signal)
   }
   if (!fs.existsSync(path.join(brainOf(home), e.id))) {
