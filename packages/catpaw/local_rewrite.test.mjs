@@ -734,6 +734,27 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.turnBodies.filter((b) => b.message?.content?.[0]?.text === "same concurrent follow-up")).toHaveLength(2)
   })
 
+  test("equivalent JSON whitespace/key order in replayed tool arguments still continues the pending call", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "args-format-original", finished: true, content: [use("args-format-call", "pwsh", '{"command":"pwd","timeout":123}')] })],
+      [nativeFrame({ id: "args-format-final", finished: true, content: [text("FORMATTED-ARGS-CONTINUATION-OK")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "formatted replay" }] })
+    expect((await first.json()).choices[0].message.tool_calls[0].id).toBe("args-format-call")
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "formatted replay" },
+      { role: "assistant", content: null, tool_calls: [{ id: "args-format-call", type: "function", function: { name: "pwsh", arguments: '{\n  "timeout": 123,\n  "command": "pwd"\n}' } }] },
+      { role: "tool", tool_call_id: "args-format-call", name: "pwsh", content: "/work" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("FORMATTED-ARGS-CONTINUATION-OK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.turnBodies[1].message.type).toBe("tool")
+    expect(fake.state.turnBodies[1].conversationId).toBe(fake.state.roundBodies[0].conversationId)
+  })
+
   test("pending continuation is rejected if the assistant replay changes original tool-call arguments", async () => {
     const loader = await loaderFor()
     fake.state.turnFramesQueue = [
@@ -1064,6 +1085,30 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(afterCrash.claim(history, { tokenHash: "token-A", modelType: 77, toolNames: ["pwsh", "read"] })).toBeNull()
   })
 
+  test("claim detects queued user messages after a pending tool result prefix", () => {
+    const store = I.createNativeSessionStore({ now: () => 1000 })
+    const conv = new NativeConversation({ idFactory: () => crypto.randomUUID() })
+    conv.beginRound({ messages: [{ role: "user", content: "go" }], tools: nativeTools, modelType: 77 })
+    conv.observeSnapshot({ id: "queue-store-msg", finished: true, content: [{ type: "text", text: "" }, use("queue-store-call", "pwsh", '{"command":"pwd"}')] })
+    expect(conv.settleTurn({ doneObserved: true, eofObserved: true }).status).toBe("tool_calls")
+    const session = store.create(conv, "token-A")
+    store.settle({ session, state: conv }, { calls: conv.pendingCalls.map((c) => ({ id: c.id })) })
+    const queuedOne = { role: "user", content: "also run it again" }
+    const queuedTwo = { role: "user", content: [{ type: "text", text: "then explain" }] }
+    const history = [
+      { role: "user", content: "go" },
+      { role: "assistant", content: "", tool_calls: [{ id: "queue-store-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "queue-store-call", name: "pwsh", content: "/w" },
+      queuedOne,
+      queuedTwo,
+    ]
+    const scope = { tokenHash: "token-A", modelType: 77, toolNames: ["pwsh", "read"], contextLength: null }
+    const claimed = store.claim(history, scope)
+    expect(claimed.results).toEqual([{ toolCallId: "queue-store-call", content: "/w" }])
+    expect(claimed.queuedUsers).toEqual([queuedOne, queuedTwo])
+    expect(store.claim(history, scope)).toBeNull()
+  })
+
   test("context budget mirrors official modern/legacy formulas and fails safe on missing usage", () => {
     expect(nativeContextBudget({ contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 19650 })).toEqual({ tight: false, used: 19650, threshold: 171800 })
     expect(nativeContextBudget({ contextWindowTokens: 100000, maxOutputTokens: 5000, totalUsageTokens: 82001 })).toEqual({ tight: true, used: 82001, threshold: 82000 })
@@ -1265,5 +1310,226 @@ describe("local rewrite: single-writer persistence lease", () => {
     expect(recovered).not.toBeNull()
     expect(JSON.parse(fs.readFileSync(lockFile, "utf8")).pid).toBe(process.pid)
     recovered.release()
+  })
+})
+
+describe("local rewrite: official native context length tiers", () => {
+  const tier = (context) => ({ modelParams: { declarativeParams: { context } } })
+  const tieredTools = nativeTools
+
+  test("omitting the option preserves the historical wire shape without requestContext", async () => {
+    const oldEnv = process.env.CATPAW_NATIVE_CONTEXT_LENGTH
+    delete process.env.CATPAW_NATIVE_CONTEXT_LENGTH
+    try {
+      fake.state.turnFramesQueue = [[nativeFrame({ id: "tier-default", finished: true, content: [text("TIER-DEFAULT-OK")] })]]
+      const loader = await loaderFor()
+      const res = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "default tier" }] })
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].message.content).toBe("TIER-DEFAULT-OK")
+      expect(fake.state.roundBodies[0].requestContext).toBeUndefined()
+      expect(fake.state.turnBodies[0].requestContext).toBeUndefined()
+    } finally {
+      if (oldEnv === undefined) delete process.env.CATPAW_NATIVE_CONTEXT_LENGTH
+      else process.env.CATPAW_NATIVE_CONTEXT_LENGTH = oldEnv
+    }
+  })
+
+  test("explicit 500K sends the official requestContext field on round, tool turn and all continuation turns", async () => {
+    const loader = await loaderFor({ nativeTools: true, nativeContextLength: "500KB" })
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "tier-tool", finished: true, content: [use("tier-call", "pwsh", '{"command":"pwd"}')] })],
+      [nativeFrame({ id: "tier-final", finished: true, content: [text("TIER-500K-CONTINUED")] })],
+    ]
+    const first = await chat(loader, { tools: tieredTools, messages: [{ role: "user", content: "tier tool task" }] })
+    expect(first.status).toBe(200)
+    expect((await first.json()).choices[0].message.tool_calls[0].id).toBe("tier-call")
+    const second = await chat(loader, { tools: tieredTools, messages: [
+      { role: "user", content: "tier tool task" },
+      { role: "assistant", content: null, tool_calls: [{ id: "tier-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "tier-call", name: "pwsh", content: "/work" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("TIER-500K-CONTINUED")
+    expect(fake.state.roundBodies).toHaveLength(1)
+    expect(fake.state.turnBodies).toHaveLength(2)
+    expect(fake.state.roundBodies[0].requestContext).toEqual(tier("512000"))
+    expect(fake.state.turnBodies.every((b) => JSON.stringify(b.requestContext) === JSON.stringify(tier("512000")))).toBe(true)
+    expect(fake.state.roundBodies[0].messages).toHaveLength(1)
+  })
+
+  test("legacy directory gate 1M selects the official 1024000 tier and is forwarded to summary_stream too", async () => {
+    const dir = path.join(tmp, "context-tier-1m")
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, ".native-tools-enabled"), "")
+    fs.writeFileSync(path.join(dir, ".native-context-length"), "1M\n")
+    const oldEnv = process.env.CATPAW_NATIVE_CONTEXT_LENGTH
+    delete process.env.CATPAW_NATIVE_CONTEXT_LENGTH
+    try {
+      const plugin = await CatPawAuthPlugin({ client: {}, directory: dir })
+      const loader = (await plugin.auth.loader(getAuth))
+      const near512 = { contextWindowTokens: 512000, maxOutputTokens: 32768, maxTokens: 492000, compactThresholdTokens: 479000, totalUsageTokens: 479000 }
+      fake.state.turnFramesQueue = [
+        [nativeFrame({ id: "tier-sum1", finished: true, content: [use("tier-sum-call", "pwsh", '{"command":"pwd"}')] }, { contextInfo: near512 })],
+        [nativeFrame({ id: "tier-sum-final", finished: true, content: [text("TIER-1M-SUMMARY-OK")] })],
+      ]
+      const first = await chat(loader, { tools: tieredTools, messages: [{ role: "user", content: "tier summary task" }] })
+      expect(first.status).toBe(200)
+      expect((await first.json()).choices[0].message.tool_calls[0].id).toBe("tier-sum-call")
+      const second = await chat(loader, { tools: tieredTools, messages: [
+        { role: "user", content: "tier summary task" },
+        { role: "assistant", content: null, tool_calls: [{ id: "tier-sum-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+        { role: "tool", tool_call_id: "tier-sum-call", name: "pwsh", content: "/work" },
+      ] })
+      expect(second.status).toBe(200)
+      expect((await second.json()).choices[0].message.content).toBe("TIER-1M-SUMMARY-OK")
+      expect(fake.state.summaryCalls).toBe(1)
+      const all = [...fake.state.roundBodies, ...fake.state.turnBodies]
+      expect(all.filter((b) => b.action === "summary_stream")).toHaveLength(1)
+      expect(all.every((b) => JSON.stringify(b.requestContext) === JSON.stringify(tier("1024000")))).toBe(true)
+    } finally {
+      if (oldEnv === undefined) delete process.env.CATPAW_NATIVE_CONTEXT_LENGTH
+      else process.env.CATPAW_NATIVE_CONTEXT_LENGTH = oldEnv
+    }
+  })
+
+  test("invalid tier names fail loudly instead of silently staying at the minimum default", async () => {
+    await expect(CatPawAuthPlugin({ client: {} }, { nativeTools: true, nativeContextLength: "600K" })).rejects.toThrow(/unsupported nativeContextLength/)
+    await expect(CatPawAuthPlugin({ client: {} }, { nativeTools: true, nativeContextLength: "1.5M" })).rejects.toThrow(/unsupported nativeContextLength/)
+  })
+
+  test("a persisted session created at one tier is not claimed by a worker configured for another tier", () => {
+    const store = I.createNativeSessionStore()
+    const state = new NativeConversation({ contextLength: "512000" })
+    const begun = state.beginRound({ messages: [{ role: "user", content: "tier-bound state" }], tools: nativeTools, modelType: 77 })
+    state.observeSnapshot({ id: "tier-bound-a", finished: true, content: [use("tier-bound-call", "pwsh", '{"command":"pwd"}')] })
+    const settled = state.settleTurn({ doneObserved: true, eofObserved: true })
+    expect(settled.status).toBe("tool_calls")
+    const session = store.create(state, "token-hash", "tool-hash")
+    store.settle({ session, state }, settled)
+    const history = [
+      { role: "user", content: "tier-bound state" },
+      { role: "assistant", content: null, tool_calls: [{ id: "tier-bound-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "tier-bound-call", name: "pwsh", content: "/work" },
+    ]
+    const identity = { tokenHash: "token-hash", modelType: 77, toolNames: ["pwsh", "read"], toolHash: "tool-hash" }
+    expect(store.claim(history, { ...identity, contextLength: "1024000" })).toBeNull()
+    expect(store.claim(history, { ...identity, contextLength: null })).toBeNull()
+    const claimed = store.claim(history, { ...identity, contextLength: "512000" })
+    expect(claimed?.state).toBe(state)
+    expect(begun.roundBody.requestContext).toEqual(tier("512000"))
+    expect(begun.turnBody.requestContext).toEqual(tier("512000"))
+  })
+
+  test("DSH contextWindow header selects the tier per request and overrides the manual fallback", async () => {
+    const loader = await loaderFor({ nativeTools: true, nativeContextLength: "200K" })
+    const send = (textValue, headerValue) => loader.fetch("https://ai.catpaw.meituan.com/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(headerValue === undefined ? {} : { "x-dsh-model-context-window": String(headerValue) }) },
+      body: JSON.stringify({ model: "longcat-2.0", stream: false, tools: nativeTools, messages: [{ role: "user", content: textValue }] }),
+    })
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "dsh-auto-a", finished: true, content: [text("DSH-AUTO-1M")] })],
+      [nativeFrame({ id: "dsh-auto-b", finished: true, content: [text("DSH-AUTO-500K")] })],
+    ]
+    const first = await send("dsh says one million", 1000000)
+    expect(first.status).toBe(200)
+    expect((await first.json()).choices[0].message.content).toBe("DSH-AUTO-1M")
+    const second = await send("dsh says five hundred K", 512000)
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("DSH-AUTO-500K")
+    expect(fake.state.roundBodies).toHaveLength(2)
+    expect(fake.state.roundBodies[0].requestContext).toEqual(tier("1024000"))
+    expect(fake.state.roundBodies[1].requestContext).toEqual(tier("512000"))
+    expect(fake.state.turnBodies[0].requestContext).toEqual(tier("1024000"))
+    expect(fake.state.turnBodies[1].requestContext).toEqual(tier("512000"))
+    // Invalid/missing bridge value keeps the configured fallback (200K here).
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "dsh-auto-c", finished: true, content: [text("DSH-FALLBACK-200K")] })]]
+    const third = await send("invalid header falls back", "not-a-number")
+    expect(third.status).toBe(200)
+    expect((await third.json()).choices[0].message.content).toBe("DSH-FALLBACK-200K")
+    expect(fake.state.roundBodies[2].requestContext).toEqual(tier("204800"))
+  })
+})
+
+describe("local rewrite: official resume-data recovery after local state loss", () => {
+  const opts = { nativeTools: true, nativeContextLength: "1M" }
+
+  test("pending tool conversation is recovered with official resume-data and continues the same conversation by /turn", async () => {
+    const dir = path.join(tmp, "resume-pending-" + Date.now())
+    fs.mkdirSync(dir, { recursive: true })
+    const pluginA = await CatPawAuthPlugin({ client: {}, directory: dir }, opts)
+    const loaderA = await pluginA.auth.loader(getAuth)
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "resume-a", finished: true, content: [use("resume-call", "pwsh", '{"command":"pwd"}')] })],
+      [nativeFrame({ id: "resume-b", finished: true, content: [text("OFFICIAL-RESUME-PENDING-OK")] })],
+    ]
+    const first = await chat(loaderA, { tools: nativeTools, messages: [{ role: "user", content: "resume pending task" }] })
+    expect(first.status).toBe(200)
+    expect((await first.json()).choices[0].message.tool_calls[0].id).toBe("resume-call")
+    const cid = fake.state.conversations.at(-1).id
+    pluginA.closeNativeSessions()
+    const file = path.join(dir, ".catpaw-native-sessions.json")
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"))
+    expect(saved.archive.some((a) => a.conversationId === cid && a.completed === false)).toBe(true)
+    saved.sessions = [] // simulate TTL expiry / worker state loss, keep only the durable receipt
+    fs.writeFileSync(file, JSON.stringify(saved))
+    fake.state.resumeData[cid] = { lastAssistantMessage: { messageId: "resume-native-msg", type: "assistant", content: "", toolCalls: [{ id: "resume-call", name: "pwsh", arguments: '{"command":"pwd"}' }] }, round: 1, conversationStatus: "running", conversationMetadata: {} }
+    // The DSH context tier may change while idle. Official resume-data still
+    // proves the same conversation; the restored state adopts the new tier.
+    const pluginB = await CatPawAuthPlugin({ client: {}, directory: dir }, { ...opts, nativeContextLength: "500K" })
+    const loaderB = await pluginB.auth.loader(getAuth)
+    const second = await chat(loaderB, { tools: nativeTools, messages: [
+      { role: "user", content: "resume pending task" },
+      { role: "assistant", content: null, tool_calls: [{ id: "resume-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "resume-call", name: "pwsh", content: "/work" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("OFFICIAL-RESUME-PENDING-OK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.resumeCalls).toEqual([cid])
+    expect(fake.state.turnBodies[1].conversationId).toBe(cid)
+    expect(fake.state.turnBodies[1].message.type).toBe("tool")
+    const after = JSON.parse(fs.readFileSync(file, "utf8")).sessions.find((s) => s.stateData.conversationId === cid)
+    expect(after?.stateData.contextLength).toBe("512000")
+    expect(after?.completed).toBe(true)
+    pluginB.closeNativeSessions()
+  })
+
+  test("completed conversation is recovered with official resume-data and accepts the next user turn without a new round", async () => {
+    const dir = path.join(tmp, "resume-completed-" + Date.now())
+    fs.mkdirSync(dir, { recursive: true })
+    const pluginA = await CatPawAuthPlugin({ client: {}, directory: dir }, opts)
+    const loaderA = await pluginA.auth.loader(getAuth)
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "resume-final-a", finished: true, content: [text("RESUME-FINAL-OK")] })],
+      [nativeFrame({ id: "resume-final-b", finished: true, content: [text("OFFICIAL-RESUME-COMPLETED-OK")] })],
+    ]
+    const first = await chat(loaderA, { tools: nativeTools, messages: [{ role: "user", content: "completed task" }] })
+    expect(first.status).toBe(200)
+    expect((await first.json()).choices[0].message.content).toBe("RESUME-FINAL-OK")
+    const cid = fake.state.conversations.at(-1).id
+    pluginA.closeNativeSessions()
+    const file = path.join(dir, ".catpaw-native-sessions.json")
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"))
+    expect(saved.archive.some((a) => a.conversationId === cid && a.completed === true)).toBe(true)
+    saved.sessions = []
+    fs.writeFileSync(file, JSON.stringify(saved))
+    fake.state.resumeData[cid] = { lastAssistantMessage: { messageId: "resume-native-final", type: "assistant", content: "RESUME-FINAL-OK", toolCalls: [] }, round: 1, conversationStatus: "running", conversationMetadata: {} }
+    const pluginB = await CatPawAuthPlugin({ client: {}, directory: dir }, opts)
+    const loaderB = await pluginB.auth.loader(getAuth)
+    const second = await chat(loaderB, { tools: nativeTools, messages: [
+      { role: "user", content: "completed task" },
+      { role: "assistant", content: "RESUME-FINAL-OK" },
+      { role: "user", content: "next task after resume" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("OFFICIAL-RESUME-COMPLETED-OK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.resumeCalls).toEqual([cid])
+    expect(fake.state.turnBodies[1].conversationId).toBe(cid)
+    expect(fake.state.turnBodies[1].message.type).toBe("user")
+    pluginB.closeNativeSessions()
   })
 })

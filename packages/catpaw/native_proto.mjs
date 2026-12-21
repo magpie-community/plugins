@@ -10,14 +10,25 @@ const MAX_DESCRIPTION_CHARS = 8000
 // measured ~1 MiB ingress limit. Older images are the lowest-priority history.
 const NATIVE_BODY_BUDGET = 1_000_000
 const NATIVE_IMAGE_OMITTED = "[Earlier image omitted to keep the context window within limits; transcript text remains.]"
-// Native rounds around 760 KB were seen hitting the upstream OpenResty timeout.
-// Keep a steady-state margin; the hard serializer budget above remains the
-// final guard. Tunable for tests/diagnosis without changing plugin code.
-const NATIVE_HISTORY_TARGET_BYTES = Math.min(Number(process.env.CATPAW_NATIVE_HISTORY_BUDGET) || 650_000, NATIVE_BODY_BUDGET)
+// Real production history (281 native messages) built to ~605 KB still hit
+// the upstream OpenResty round timeout twice at ~97 s. Keeping the steady-state
+// target at 450 KB makes the whole-group pruner drop enough old groups; the
+// exact same failed DSH request then completed upstream in 47.9 s at ~395 KB.
+// The hard serializer budget above remains the final guard.
+const NATIVE_HISTORY_TARGET_BYTES = Math.min(Number(process.env.CATPAW_NATIVE_HISTORY_BUDGET) || 450_000, NATIVE_BODY_BUDGET)
 const NATIVE_HISTORY_OMITTED = "[Earlier conversation history omitted to keep this native request within upstream limits; retained messages follow.]"
 
 /** A request-shape rejection raised before any native round is sent. */
 export class NativeValidationError extends TypeError {}
+
+// Official desktop sends the selected context tier as a declarative model
+// parameter. Only add the field when explicitly configured so the historical
+// default (omit -> server's smallest tier) stays unchanged.
+function nativeContextDirective(contextLength) {
+  if (contextLength === null || contextLength === undefined) return {}
+  if (typeof contextLength !== "string" || !/^[1-9][0-9]*$/.test(contextLength)) throw invalid("native context length must be a positive integer string or null")
+  return { requestContext: { modelParams: { declarativeParams: { context: contextLength } } } }
+}
 
 function invalid(message) {
   return new NativeValidationError(message)
@@ -390,8 +401,9 @@ function nativeHistoryOmissionMarker(messages) {
 }
 
 /** Build the two native request bodies for a new native tool round. */
-export function buildNativeRound({ conversationId, turnRequestId, messages, tools = [], toolChoice, modelType, systemPromptContext, rulesMessage }) {
+export function buildNativeRound({ conversationId, turnRequestId, messages, tools = [], toolChoice, modelType, systemPromptContext, rulesMessage, contextLength = null }) {
   if (!conversationId || !turnRequestId || conversationId === turnRequestId) throw invalid("conversationId and distinct turnRequestId are required")
+  const contextDirective = nativeContextDirective(contextLength)
   const normalized = buildNativeHistory(messages, () => crypto.randomUUID())
   const toolState = prepareNativeTools({ tools, tool_choice: toolChoice })
   const last = normalized.messages[normalized.messages.length - 1]
@@ -403,8 +415,8 @@ export function buildNativeRound({ conversationId, turnRequestId, messages, tool
   const rules = rulesMessage ?? normalized.rules_message
   if (sys) directives.systemPromptContext = { systemPromptOverride: sys }
   if (rules) directives.rulesMessage = rules
-  const round = { conversationId, source: identity.source, messages: normalized.messages, modelType, mode: identity.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", ...directives }
-  const turn = { conversationId, turnRequestId, source: identity.source, action: "turn", message: last, modelType, mode: identity.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", toolConfigs: toolState.configs, availableTools: toolState.available, ...directives }
+  const round = { conversationId, source: identity.source, messages: normalized.messages, modelType, mode: identity.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", ...directives, ...contextDirective }
+  const turn = { conversationId, turnRequestId, source: identity.source, action: "turn", message: last, modelType, mode: identity.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", toolConfigs: toolState.configs, availableTools: toolState.available, ...directives, ...contextDirective }
   const maxBytes = () => Math.max(Buffer.byteLength(JSON.stringify(round)), Buffer.byteLength(JSON.stringify(turn)))
   let omittedImages = 0
   let omittedGroups = 0
@@ -510,7 +522,7 @@ function sameCallShape(a, b) {
  * A stream without native DONE/EOS stays unsettled and is never successful.
  */
 export class NativeConversation {
-  constructor({ idFactory = () => crypto.randomUUID() } = {}) {
+  constructor({ idFactory = () => crypto.randomUUID(), contextLength = null } = {}) {
     this.newId = idFactory
     this.phase = "idle"
     this.conversationId = null
@@ -523,6 +535,7 @@ export class NativeConversation {
     // same-conversation protocol. None of this is serialized twice.
     this.pendingCalls = []
     this.modelType = 77
+    this.contextLength = contextLength
     this.systemPromptContext = ""
     this.rulesMessage = ""
     this.toolConfigs = []
@@ -539,7 +552,7 @@ export class NativeConversation {
     if (this.phase !== "idle" && this.phase !== "complete") throw this._fail(`cannot begin a round in phase ${this.phase}`)
     const conversationId = this.newId()
     const turnRequestId = this.newId()
-    const built = buildNativeRound({ conversationId, turnRequestId, messages, tools, toolChoice, modelType })
+    const built = buildNativeRound({ conversationId, turnRequestId, messages, tools, toolChoice, modelType, contextLength: this.contextLength })
     const last = built.messages[built.messages.length - 1]
     if (!last || !(last.type === "user" || last.type === "tool")) throw this._fail("native round requires the history to end with a user message or real tool results")
     this.phase = "streaming"
@@ -633,7 +646,7 @@ export class NativeConversation {
     const turnBody = {
       conversationId: this.conversationId, turnRequestId: this.newId(), source: "CatX", action: "turn", message: last,
       modelType: this.modelType, mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
-      toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives,
+      toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives, ...nativeContextDirective(this.contextLength),
     }
     if (Buffer.byteLength(JSON.stringify(turnBody)) > NATIVE_BODY_BUDGET) throw this._fail("native tool continuation exceeds the upstream body budget")
     this.pendingCalls = []
@@ -642,6 +655,64 @@ export class NativeConversation {
     this.turnRequestId = turnBody.turnRequestId
     this.phase = "streaming"
     return { mode: "tool_continuation", conversationId: this.conversationId, turnRequestId: this.turnRequestId, roundBody: null, turnBody }
+  }
+
+  /**
+   * Official queued-message resume: pending tool results are immediately
+   * followed by one or more queued user messages. The official CLI puts
+   * `[toolResultMessage, ...userMessages]` into `pendingRoundMessages` and
+   * prechecks them with a new round on the SAME conversationId. Only this
+   * delta is sent, never a fresh full-history conversation.
+   */
+  queuedContinuation({ results, userMessages }) {
+    if (this.phase !== "awaiting_tools") throw this._fail(`cannot continue queued messages in phase ${this.phase}`)
+    if (!Array.isArray(results) || results.length !== this.pendingCalls.length) throw this._fail("tool result count does not match pending native calls")
+    if (!Array.isArray(userMessages) || !userMessages.length) throw this._fail("queued continuation needs at least one user message")
+    const byId = new Map()
+    for (const result of results) {
+      if (!result || typeof result.toolCallId !== "string" || !result.toolCallId) throw this._fail("queued continuation tool result missing toolCallId")
+      if (byId.has(result.toolCallId)) throw this._fail("duplicate queued continuation tool result")
+      const pending = this.pendingCalls.find((c) => c.id === result.toolCallId)
+      if (!pending) throw this._fail("queued continuation result id does not belong to a pending native call")
+      const text = validateResultText(nativeToolResult(result.content))
+      byId.set(result.toolCallId, { pending, text })
+    }
+    if (byId.size !== this.pendingCalls.length) throw this._fail("queued continuation requires one result per pending call")
+    const resultBlocks = []
+    for (const pending of this.pendingCalls) {
+      const got = byId.get(pending.id)
+      resultBlocks.push({ type: "tool_result", toolCallId: pending.id, toolName: pending.name, toolResult: got.text })
+    }
+    const queued = userMessages.map((message) => {
+      if (!message || typeof message !== "object" || message.role !== "user") throw invalid("queued continuation entries must be user messages")
+      const content = nativeContentBlocks(message.content, "user")
+      if (!content.length || content.every((b) => b.type === "text" && !String(b.text ?? "").trim())) throw invalid("queued continuation user message cannot be empty")
+      return { type: "user", messageId: this.newId(), content, finished: true }
+    })
+    const toolMessage = { type: "tool", messageId: this.newId(), finished: true, content: resultBlocks }
+    const directives = {}
+    if (this.systemPromptContext) directives.systemPromptContext = { systemPromptOverride: this.systemPromptContext }
+    if (this.rulesMessage) directives.rulesMessage = this.rulesMessage
+    const context = nativeContextDirective(this.contextLength)
+    const roundBody = {
+      conversationId: this.conversationId,
+      source: "CatX", messages: [toolMessage, ...queued], modelType: this.modelType,
+      mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
+      ...directives, ...context,
+    }
+    const turnRequestId = this.newId()
+    const turnBody = {
+      conversationId: this.conversationId, turnRequestId, source: "CatX", action: "turn", message: queued.at(-1),
+      modelType: this.modelType, mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
+      toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives, ...context,
+    }
+    if (Math.max(Buffer.byteLength(JSON.stringify(roundBody)), Buffer.byteLength(JSON.stringify(turnBody))) > NATIVE_BODY_BUDGET) throw this._fail("native queued continuation exceeds the upstream body budget")
+    this.turnRequestId = turnRequestId
+    this.pendingCalls = []
+    this.lastSnapshot = null
+    this.lastTurn = null
+    this.phase = "streaming"
+    return { mode: "queued_continuation", conversationId: this.conversationId, turnRequestId, roundBody, turnBody }
   }
 
   /**
@@ -661,7 +732,7 @@ export class NativeConversation {
     const turnBody = {
       conversationId: this.conversationId, turnRequestId: this.newId(), source: "CatX", action: "turn", message: last,
       modelType: this.modelType, mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
-      toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives,
+      toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives, ...nativeContextDirective(this.contextLength),
     }
     if (Buffer.byteLength(JSON.stringify(turnBody)) > NATIVE_BODY_BUDGET) throw this._fail("native user continuation exceeds the upstream body budget")
     this.pendingCalls = []
@@ -1139,6 +1210,24 @@ export class NativeHTTPTransport {
     return this._openTurnResponse(state, envelope.turnBody, signal)
   }
 
+  /** Official queued-message resume: delta round on the same conversation. */
+  async openQueuedRound(state, request, signal) {
+    const envelope = state.queuedContinuation(request)
+    try {
+      // Official CLI marks the interrupted tool turn completed before starting
+      // the queued-message round. Without this status event the backend still
+      // considers the conversation executing and rejects /round with business
+      // code 400 ("会话正在执行中，无法创建新轮次").
+      await this._json("/api/agent/conversation/event", { conversationId: envelope.conversationId, eventType: "conversation", data: { status: "completed" } }, signal)
+      await this._json("/api/agent/conversation/round", envelope.roundBody, signal)
+      await this._json("/api/agent/conversation/event", { conversationId: envelope.conversationId, eventType: "conversation", data: { status: "running" } }, signal)
+    } catch (e) {
+      state.error = String(e?.message ?? e)
+      throw e
+    }
+    return this._openTurnResponse(state, envelope.turnBody, signal)
+  }
+
   async _openTurnResponse(state, turnBody, signal) {
     let res
     try {
@@ -1213,7 +1302,7 @@ export class NativeHTTPTransport {
     const body = {
       conversationId: state.conversationId, turnRequestId: crypto.randomUUID(), source: "CatX", action: "summary_stream",
       modelType: state.modelType, mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
-      toolConfigs: state.toolConfigs, availableTools: state.availableTools, ...directives,
+      toolConfigs: state.toolConfigs, availableTools: state.availableTools, ...directives, ...nativeContextDirective(state.contextLength),
     }
     if (Buffer.byteLength(JSON.stringify(body)) > NATIVE_BODY_BUDGET) throw invalid("native summary request exceeds the upstream body budget")
     let res

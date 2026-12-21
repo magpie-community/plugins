@@ -17,6 +17,7 @@ export function fakeCatPaw() {
     roundBodies: [],
     rounds: 0,
     events: 0,
+    eventBodies: [],
     turns: 0,
     turnError: null, // "sse-error" makes the turn stream send an error frame
     // per-turn frame scripts: each shift() plays one entry as the turn's
@@ -44,6 +45,8 @@ export function fakeCatPaw() {
     summaryResponses: [],
     summaryBodies: [],
     summaryCalls: 0,
+    resumeData: {}, // conversationId -> official resume-data.data payload
+    resumeCalls: [],
     summaryDelayMs: 0,
     balanceCalls: 0,
     balancePlan: null, // extra userPlan fields a test sets (nextRefreshTime)
@@ -65,6 +68,7 @@ export function fakeCatPaw() {
       state.roundBodies = []
       state.rounds = 0
       state.events = 0
+      state.eventBodies = []
       state.turns = 0
       state.turnError = null
       state.turnFramesQueue = []
@@ -79,6 +83,8 @@ export function fakeCatPaw() {
       state.summaryResponses = []
       state.summaryBodies = []
       state.summaryCalls = 0
+      state.resumeData = {}
+      state.resumeCalls = []
       state.summaryDelayMs = 0
       state.balanceCalls = 0
       state.balancePlan = null
@@ -151,6 +157,14 @@ export function fakeCatPaw() {
         return json(200, { code: 0, message: "success", data: state.modelTypes, errorCode: null })
       }
 
+      if (url.pathname === "/api/agent/conversation/resume-data") {
+        if (req.method !== "GET") return json(405, { message: "method not allowed" })
+        const cid = url.searchParams.get("conversationId") || ""
+        state.resumeCalls.push(cid)
+        const data = state.resumeData[cid]
+        return data ? json(200, { code: 0, msg: "成功", data }) : json(200, { code: 403, msg: "您没有权限访问此会话" })
+      }
+
       if (url.pathname === "/api/agent/conversation/round") {
         state.rounds++
         state.roundBodies.push(body)
@@ -164,6 +178,7 @@ export function fakeCatPaw() {
 
       if (url.pathname === "/api/agent/conversation/event") {
         state.events++
+        state.eventBodies.push(body)
         if (state.eventStatus) return new Response("event refused", { status: state.eventStatus })
         if (body.conversationId !== state.conversations.at(-1)?.id) return json(400, { code: 400, msg: "event for unknown conversation" })
         return json(200, { code: 0 })

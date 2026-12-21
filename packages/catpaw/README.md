@@ -59,15 +59,39 @@ magpie plugin options catpaw '{"nativeTools":true}'
   工具清单请求，则**再次复用同一 `conversationId`，只发一次 `/turn`（message.type=user）**，
   不重发 round/event/旧历史。匹配使用先前客户端历史的 SHA-256 和最终文本；历史被编辑、缺失、
   变化、多条新消息或任何错误都不猜，直接回落新 round。工具续接再次返回调用会反复重新挂起。
-- 会话表只存在当前 worker 内存，默认 TTL 60 分钟、最多 64 个会话 / 512 个待续接调用 id；
+  特例（官方 queued-message 语义）：当等待工具结果的会话在同一个客户端请求里收到
+  `tool 结果… + 紧随的一条或多条 user 消息` 时，不再回落全量大 round。插件先向**同一
+  conversationId** 发 `event data.status=completed` 结束等待工具结果的旧轮，再发一次
+  **增量** `/round`（`messages` 只含该 `tool` 结果消息和排队 user 消息，按原顺序），随后
+  `event status=running` 与 `/turn`（`message.type=user` 为最后一条排队消息）。该顺序取自
+  官方 CLI：缺少 `completed` 事件时，妙手服务端会以“会话正在执行中，无法创建新轮次”拒绝
+  `/round`；2026-12-21 真实上游隔离探针已验证整条链路 HTTP200 且 conversationId 不变。
+- 会话表默认保存在当前 worker 内存并持久化到数据目录，默认 **TTL 24 小时**、最多 **128 个会话** / 512 个待续接调用 id；
+  另保留有界 **7天/512条轻量恢复档案**（只含conversationId、token指纹、模型/工具hash、档位和最后结果摘要，不含token/工具schema）。
+  正常活动状态因TTL或容量被淘汰后，若DSH历史仍能匹配档案，会调用官方
+  `GET /api/agent/conversation/resume-data?conversationId=…`；只有官方返回的 `lastAssistantMessage`
+  的最终文本或 toolCalls 与该档案及客户端重放严格一致，才重建 `NativeConversation` 并在原
+  conversationId 上继续 `/turn`，不会新建大round。官方拒绝/404/内容不符时丢弃候选并走普通规则或450KB兜底。
   绑定 token SHA-256 指纹、`modelType` 和**完整工具定义 JSON 的 SHA-256**（不只比名称）；工具续接
-  还要求历史 assistant 重放的每个调用 `name`/原始 `arguments` 与该会话 pending 调用逐字一致，
+  还要求历史 assistant 重放的每个调用 `name`/`arguments` 与该会话 pending 调用语义一致
+  （arguments 解析为 JSON 后深度比较，允许客户端规范化空白/键顺序；语义不同仍拒绝），
   否则不续接，避免用旧 toolConfigs/另一组参数继续。工具续接同步原子领取；completed 新用户
   匹配需要先算历史 SHA-256，异步等待后会再次确认 session 仍在表、仍 completed 且 token/phase
   未变才消费，因此同一新任务的并发 HTTP 请求恰有一个续接，其余安全新 round。匹配不消费之前
   先验证全部结果、调用表、尾随角色及完整历史 hash 与最终文本。worker 重启、
   账户/模型/工具变更、部分结果、历史变化、TTL 过期或任何错误后均安全退回“全新 native round +
   完整历史”的无状态路径，不会串号或重复执行。续接失败（如 429）丢弃该会话，客户端重试安全开新轮。
+- **官方同款上下文档位（本地 fork 新增）**：`nativeContextLength` 支持 `"200K"`、
+  `"500K"`、`"1M"`（别名 `200KB/500KB/1MB`，或标准数值字符串 `204800/512000/1024000`），
+  未设置/`"default"` 时省略该字段并保持服务端历史默认行为。显式插件选项优先；否则
+  `CATPAW_NATIVE_CONTEXT_LENGTH`；否则读 `<directory>/.native-context-length`（兼容旧生产门控）。
+  有效值会在 native `round`、所有工具/新用户续接 `turn` 及 `summary_stream` 上原样带
+  `requestContext.modelParams.declarativeParams.context`，并写入持久化会话状态、纳入续接
+  作用域（跨档位不会复用旧会话）。非法值启动时明确报错，不静默退回最小档。真实隔离探针：
+  未带该字段 -> 服务端 `contextWindowTokens=204800`, `compactThresholdTokens=171800`；
+  带 `"512000"` -> 返回 `512000 / 479000 / maxTokens492000`；带 `"1024000"`（官方1M档）
+  -> 返回 `1024000 / 991000 / maxTokens1004000`。插件不写死压缩阈值，仍只用每次服务端
+  回传的 `contextInfo` 动态算阈值；450KB字节保护仍独立存在，防止HTTP请求体/超时限制。
 - **可选的进程重启续接（本地 fork）**：插件有 `directory` 数据目录时，把已结算的空闲状态
   （`awaiting_tools` 或 `complete`）原子写入 `<directory>/.catpaw-native-sessions.json`
   （同目录临时文件+rename，POSIX 0600）。记录含原生 conversationId、modelType、提示/工具元数据、
@@ -89,7 +113,7 @@ magpie plugin options catpaw '{"nativeTools":true}'
   该实例租约（正常退出也会自动处理）。
 - **原生优先的长历史预算**：纯文本长会话不再因超过旧 700 KB 就退回扁平 prompt。构建实际
   native round/turn 时按完整任务组从最旧开始省略（tool_use 与对应 tool_result 永不拆开），
-  默认压到 ≤650 KB 稳态目标（`CATPAW_NATIVE_HISTORY_BUDGET` 可调，最高 1 MB 硬上限）；
+  默认压到 ≤450 KB 稳态目标（`CATPAW_NATIVE_HISTORY_BUDGET` 可调，最高 1 MB 硬上限）；
   保留最近任务与全部保留组内文，并在首条保留 user 中明确写入
   `[Earlier conversation history omitted …]`。按序列化大小随组数单调下降，二分搜索需省略的最旧
   完整组前缀（O(log n) 次真实 dry 序列化，不再每丢一组重序列化整段历史），再一次性加
@@ -156,7 +180,7 @@ magpie plugin options catpaw '{"nativeTools":true}'
 | `CATPAW_PASSPORT_BASE` | `https://catx.nocode.cn`（网页登录的 passport 域，测试用） |
 | `CATPAW_UPSTREAM_BODY_BUDGET` | `1000000`（单次 round/turn JSON 的 UTF-8 字节预算；超过时仅压缩发给上游的历史视图，完整会话仍留在客户端） |
 | `CATPAW_NATIVE_TOOLS` | 未设置（旧生产 native 门控兼容；`1/true/on/yes` 强制开，`0/false/off/no` 强制关） |
-| `CATPAW_NATIVE_HISTORY_BUDGET` | `650000`（纯文本 native round/turn 稳态目标；硬预算仍为 1 MB；可调低用于压测） |
+| `CATPAW_NATIVE_HISTORY_BUDGET` | `450000`（纯文本 native round/turn 稳态目标；硬预算仍为 1 MB；实测605KB新round两次上游504，450KB回放成功） |
 
 ## 测试
 

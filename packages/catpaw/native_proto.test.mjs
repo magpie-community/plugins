@@ -177,6 +177,35 @@ describe("native snapshots and transaction state", () => {
     expect(stopped.cancel("late cancel")).toBe(false)
   })
 
+  test("queued user messages resume with tool results in one delta round on the same conversation", () => {
+    const conv = new NativeConversation({ idFactory })
+    const start = conv.beginRound({ messages: [{ role: "user", content: "check both" }], tools, toolChoice: "auto", modelType: 77 })
+    conv.observeSnapshot({ id: "queue-msg-1", finished: true, content: [toolUse("queue-call-1", "pwsh", '{"command":"pwd"}'), toolUse("queue-call-2", "read", '{"file_path":"a.txt"}')] })
+    expect(conv.settleTurn({ doneObserved: true, eofObserved: true })).toMatchObject({ status: "tool_calls" })
+    const queued = conv.queuedContinuation({
+      results: [
+        { toolCallId: "queue-call-2", content: [{ type: "text", text: "file body" }] },
+        { toolCallId: "queue-call-1", content: "/work" },
+      ],
+      userMessages: [
+        { role: "user", content: "also inspect it" },
+        { role: "user", content: [{ type: "text", text: "then summarize" }] },
+      ],
+    })
+    expect(queued.mode).toBe("queued_continuation")
+    expect(queued.conversationId).toBe(start.conversationId)
+    expect(queued.roundBody.messages.map((m) => m.type)).toEqual(["tool", "user", "user"])
+    expect(queued.roundBody.messages[0].content).toEqual([
+      { type: "tool_result", toolCallId: "queue-call-1", toolName: "pwsh", toolResult: "/work" },
+      { type: "tool_result", toolCallId: "queue-call-2", toolName: "read", toolResult: "file body" },
+    ])
+    expect(queued.roundBody.messages.slice(1).map((m) => m.content[0].text)).toEqual(["also inspect it", "then summarize"])
+    expect(queued.turnBody.message).toMatchObject({ type: "user", finished: true, content: [{ type: "text", text: "then summarize" }] })
+    expect(queued.turnBody.conversationId).toBe(start.conversationId)
+    expect(queued.turnBody.toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
+    expect(conv.phase).toBe("streaming")
+  })
+
   test("regressing a tool call and cancelling a live turn fail closed", () => {
     const conv = new NativeConversation({ idFactory })
     conv.beginRound({ messages: [{ role: "user", content: "x" }], tools })
