@@ -13872,10 +13872,19 @@ async function signedInAs(homeId = "") {
   return { type: "success", key: homeId ? `agy:${homeId}` : "agy", ...(Object.keys(metadata).length ? { metadata } : {}) }
 }
 
+function concurrency(value, fallback) {
+  const n = Number(value)
+  return Number.isSafeInteger(n) && n > 0 ? n : fallback
+}
+
+const MAX_ADD_LOGINS = concurrency(process.env.AGY_CLI_OAUTH_CONCURRENCY, 8)
+const IMPORT_WORKERS = concurrency(process.env.AGY_CLI_IMPORT_CONCURRENCY, 4)
+const importSlots = fetchSlots(IMPORT_WORKERS)
+
 // A token file can exist before agy has verified it. An import must not
-// reuse a home that a sign-in can still discard.
-const MAX_ADD_LOGINS = 8
+// reuse a home that a sign-in or another batch can still discard.
 const signingInHomes = new Set()
+const importingHomes = new Set()
 
 // googleSignIn runs agy's own Google sign-in: its link, then the code the
 // page shows. A new account keeps its own home only after verification.
@@ -13933,17 +13942,49 @@ async function homesByEmail() {
   for (const id of ids) {
     if (isKeptId(id)) continue
     const home = homeOf(id)
-    if (!home || signingInHomes.has(home)) continue
+    if (!home || signingInHomes.has(home) || importingHomes.has(home)) continue
     const email = (await storedEmail({ home })).toLowerCase()
     if (email && !known.has(email)) known.set(email, id)
   }
   return known
 }
 
-// Share the bound across import calls. The next batch sees only the homes
-// the previous one kept, even when the host canceled it during a probe.
-const importBatches = fetchSlots(1)
-const IMPORT_WORKERS = 4
+// Reserve overlapping identities together, before taking a worker slot.
+// A canceled batch can remove even its successful homes until it returns.
+// Wait in the caller's own async context so its proxy follows the probe.
+const importing = new Map()
+
+async function reserveImports(accounts, signal) {
+  const keys = new Set()
+  for (const a of accounts) {
+    if (a.email) keys.add("email:" + a.email.toLowerCase())
+    keys.add("token:" + createHash("sha256").update(a.refresh).digest("hex"))
+  }
+  for (;;) {
+    signal?.throwIfAborted()
+    const busy = [...keys].find(key => importing.has(key))
+    if (!busy) break
+    const waiting = importing.get(busy)
+    await new Promise((resolve, reject) => {
+      const resume = () => {
+        signal?.removeEventListener("abort", abort)
+        resolve()
+      }
+      const abort = () => {
+        waiting.delete(resume)
+        reject(signal.reason)
+      }
+      waiting.add(resume)
+      signal?.addEventListener("abort", abort, { once: true })
+    })
+  }
+  const waiting = new Set()
+  for (const key of keys) importing.set(key, waiting)
+  return () => {
+    for (const key of keys) importing.delete(key)
+    for (const resume of waiting) resume()
+  }
+}
 
 async function importSignIns(texts, signal) {
   const accounts = importedAccounts(texts)
@@ -13951,6 +13992,20 @@ async function importSignIns(texts, signal) {
   const agy = findAgy()
   if (!agy) return noAgy()
 
+  const release = await reserveImports(accounts, signal)
+  const added = []
+  try {
+    return await verifyImports(agy, accounts, added, signal)
+  } finally {
+    for (const home of added) {
+      if (signal?.aborted) dropHome(home)
+      importingHomes.delete(home)
+    }
+    release()
+  }
+}
+
+async function verifyImports(agy, accounts, added, signal) {
   // Keep attempts for the same email in order. A failed attempt lets the
   // next try its own token. Records without an email are independent.
   const groups = new Map()
@@ -13959,8 +14014,7 @@ async function importSignIns(texts, signal) {
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push(i)
   }
-  const known = accounts.some(a => a.email) ? await homesByEmail() : new Map()
-  const added = []
+  const known = accounts.some(a => a.email) ? await importSlots.run(homesByEmail, signal) : new Map()
   const out = []
   const work = groups.entries()
   async function worker() {
@@ -13970,34 +14024,31 @@ async function importSignIns(texts, signal) {
         const a = accounts[i]
         const had = known.get(key)
         try {
-          out[i] = had === undefined
-            ? await importAccount(agy, a, signal)
-            : await inAccount(homeOf(had), () => signedInAs(had))
+          out[i] = await importSlots.run(() => had === undefined
+            ? importAccount(agy, a, added, signal)
+            : inAccount(homeOf(had), () => signedInAs(had)), signal)
         } catch {
           out[i] = { type: "failed", error: "couldn't verify the account" }
         }
         if (out[i].type === "failed") {
           if (a.email) out[i].accountId = a.email
         } else if (had === undefined) {
-          const id = out[i].metadata.agyHome
-          added.push(homeOf(id))
-          known.set(key, id)
+          known.set(key, out[i].metadata.agyHome)
         }
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(IMPORT_WORKERS, groups.size) }, worker))
-  if (signal?.aborted) {
-    for (const home of added) dropHome(home)
-    signal.throwIfAborted()
-  }
+  signal?.throwIfAborted()
   return out
 }
 
-async function importAccount(agy, a, signal) {
+async function importAccount(agy, a, added, signal) {
   let account
   try {
     account = newHome()
+    importingHomes.add(account.home)
+    added.push(account.home)
     const file = tokenFile(account.home)
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
     fs.writeFileSync(file, tokenFileText(a), { mode: 0o600 })
@@ -14368,7 +14419,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
       // retired Antigravity plugin's sign-ins, which magpie's Move hands over
       importFrom: IMPORT_FROM.en,
       importFroms: IMPORT_FROM.froms,
-      import: (texts, { signal } = {}) => importBatches.run(() => importSignIns(texts, signal), signal),
+      import: (texts, { signal } = {}) => importSignIns(texts, signal),
       methods: [
         {
           // agy's own Google sign-in (`agy acp --login`): magpie opens its
