@@ -4,6 +4,8 @@
 // OpenAI chunks the gateway expects. The hardened text-tool path remains the
 // default and the fallback for every request this transport does not accept.
 
+import fs from "node:fs"
+
 const NATIVE_IDENTITY = Object.freeze({ source: "CatX", mode: "CATX_APP" })
 
 const TOOL_NAME = /^[A-Za-z0-9_.-]{1,128}$/
@@ -1160,12 +1162,26 @@ export class NativeSummaryStream {
  * than risking duplicate tool execution.
  */
 export class NativeHTTPTransport {
-  constructor({ origin, headers, fetchImpl = fetch }) {
+  constructor({ origin, headers, fetchImpl = fetch, auditPath = null }) {
     if (typeof origin !== "string" || !/^https?:\/\//.test(origin)) throw invalid("native transport origin must be http(s)")
     if (typeof fetchImpl !== "function") throw invalid("native transport needs fetch")
     this.origin = origin
     this.headers = { ...headers }
     this.fetchImpl = fetchImpl
+    this.auditPath = typeof auditPath === "string" && auditPath ? auditPath : null
+  }
+
+  // Rare, large native upstream bodies are the ones that can outrun the
+  // gateway timeout. Keep a bounded one-line record so a failure can be
+  // attributed to an actual serialized round/turn size instead of guessed.
+  _audit(step, body) {
+    if (!this.auditPath) return
+    let bytes = 0
+    try { bytes = Buffer.byteLength(JSON.stringify(body), "utf8") } catch { return }
+    if (bytes < 300_000) return
+    try {
+      fs.appendFileSync(this.auditPath, JSON.stringify({ t: new Date().toISOString(), step, bytes }) + "\n")
+    } catch {}
   }
 
   _headers(extra) {
@@ -1177,6 +1193,7 @@ export class NativeHTTPTransport {
 
   async _json(path, body, signal) {
     const step = path.endsWith("/round") ? "round" : "event"
+    this._audit(step, body)
     let res
     try {
       res = await this.fetchImpl(this.origin + path, {
@@ -1244,6 +1261,7 @@ export class NativeHTTPTransport {
   }
 
   async _openTurnResponse(state, turnBody, signal) {
+    this._audit("turn", turnBody)
     let res
     try {
       res = await this.fetchImpl(this.origin + "/api/agent/conversation/turn", {

@@ -2336,7 +2336,7 @@ async function tryReviveArchivedNative({ proto, store, token, input, chat, model
  * rejection returns null so the caller transparently uses the default text
  * path instead. Network/upstream refusals are thrown and keep their status.
  */
-async function openNativeToolChat({ token, chat, spec, signal, store, contextLength = null, imagesEnabled = true }) {
+async function openNativeToolChat({ token, chat, spec, signal, store, contextLength = null, imagesEnabled = true, auditPath = null }) {
   const proto = await import("./native_proto.mjs")
   if (store) store.hydrate(proto.NativeConversation)
   const input = Array.isArray(chat.messages) ? chat.messages.slice() : []
@@ -2348,7 +2348,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
   const timeout = AbortSignal.any([callerSignal, abortController.signal])
   const abort = () => { try { abortController.abort("native downstream cancelled") } catch {} }
   const modelType = spec?.type ?? modelTypeOf(chat.model)
-  const transport = new proto.NativeHTTPTransport({ origin: ORIGIN, headers: gatewayHeaders(token), fetchImpl: fetch })
+  const transport = new proto.NativeHTTPTransport({ origin: ORIGIN, headers: gatewayHeaders(token), fetchImpl: fetch, auditPath })
   const tokenHash = await nativeTokenFingerprint(token)
   const clientLength = input.length
   const clientHash = await nativeMessagesFingerprint(input)
@@ -2600,6 +2600,9 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
   // Vision is part of the native protocol. It is enabled with native mode
   // unless explicitly disabled; the text-only fallback still refuses images.
   const nativeImagesEnabled = nativeToolsEnabled && options?.nativeImages !== false
+  // Rare, oversized native upstream bodies are the only ones that can outrun
+  // the gateway timeout; keep a one-line audit trail for them.
+  const nativeAuditPath = nativeToolsEnabled && typeof directory === "string" && directory ? `${directory}/.catpaw-native-audit.jsonl` : null
   // Per-plugin-instance native conversation continuity. Pending states are
   // scoped to token fingerprint, model, tool list and returned call ids.
   let nativeSessionStore = null
@@ -2699,7 +2702,7 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
                 // Shape validation happens before round/event/turn are sent;
                 // null means this request is not natively representable and
                 // must fall through to the default path, not become a 502.
-        opened = await openNativeToolChat({ token, chat, spec, signal: init.signal, store: nativeSessionStore, contextLength: nativeContextLength, imagesEnabled: nativeImagesEnabled })
+                opened = await openNativeToolChat({ token, chat, spec, signal: init.signal, store: nativeSessionStore, contextLength: nativeContextLength, imagesEnabled: nativeImagesEnabled, auditPath: nativeAuditPath })
               } catch (e) {
                 return nativeFailureResponse(e)
               }
