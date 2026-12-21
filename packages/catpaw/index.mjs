@@ -1650,7 +1650,7 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
   // inside the gateway timeout instead of replaying an unbounded prompt.
   let inboundBytes = 0
   try { inboundBytes = Buffer.byteLength(JSON.stringify(chat.messages ?? []), "utf8") } catch {}
-  const budget = inboundBytes > 1_500_000 ? Math.min(UPSTREAM_BODY_BUDGET, 450_000) : UPSTREAM_BODY_BUDGET
+  const budget = inboundBytes > 1_000_000 ? Math.min(UPSTREAM_BODY_BUDGET, 450_000) : UPSTREAM_BODY_BUDGET
   const prompt = boundedPrompt(chat.messages ?? [], modelType, budget)
 
   // ① round: create the conversation
@@ -2352,6 +2352,13 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
   const tokenHash = await nativeTokenFingerprint(token)
   const clientLength = input.length
   const clientHash = await nativeMessagesFingerprint(input)
+  // A multi-MB full-history fallback used to inherit the image-inclusive
+  // ~1 MiB round budget, which reproduced the upstream 98 s gateway timeout.
+  // Keep catastrophic fallbacks at a latency-safe size; ordinary requests
+  // keep the steady-state target.
+  let inboundBytes = 0
+  try { inboundBytes = Buffer.byteLength(JSON.stringify(input), "utf8") } catch {}
+  const historyTargetBytes = inboundBytes > 1_500_000 ? 300_000 : null
   if (store) {
     const toolNames = Array.isArray(chat.tools) ? chat.tools.map((t) => t?.function?.name) : []
     const toolHash = await nativeMessagesFingerprint(Array.isArray(chat.tools) ? chat.tools : [])
@@ -2416,7 +2423,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
   const state = new proto.NativeConversation({ contextLength })
   let response
   try {
-    const prepared = await proto.prepareNativeRoundInput(input, chat.tools, modelType, { contextLength })
+    const prepared = await proto.prepareNativeRoundInput(input, chat.tools, modelType, { contextLength, historyTargetBytes })
     response = await transport.openRound(state, {
       messages: prepared.messages,
       tools: chat.tools,

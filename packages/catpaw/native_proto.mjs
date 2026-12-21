@@ -269,7 +269,7 @@ export async function prepareNativeRoundInput(messages, tools, modelType, option
       prepared = { messages: merged, stats, perMessage }
     }
     try {
-      buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: prepared.messages, tools, toolChoice: "auto", modelType, contextLength: options?.contextLength ?? null })
+      buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: prepared.messages, tools, toolChoice: "auto", modelType, contextLength: options?.contextLength ?? null, historyTargetBytes: options?.historyTargetBytes ?? null })
       return prepared
     } catch (e) {
       if (e instanceof NativeValidationError && String(e.message).includes("exceeds budget even with only its newest image")) { lastBudgetError = e; continue }
@@ -404,7 +404,7 @@ function nativeHistoryOmissionMarker(messages) {
 }
 
 /** Build the two native request bodies for a new native tool round. */
-export function buildNativeRound({ conversationId, turnRequestId, messages, tools = [], toolChoice, modelType, systemPromptContext, rulesMessage, contextLength = null }) {
+export function buildNativeRound({ conversationId, turnRequestId, messages, tools = [], toolChoice, modelType, systemPromptContext, rulesMessage, contextLength = null, historyTargetBytes = null }) {
   if (!conversationId || !turnRequestId || conversationId === turnRequestId) throw invalid("conversationId and distinct turnRequestId are required")
   const contextDirective = nativeContextDirective(contextLength)
   const normalized = buildNativeHistory(messages, () => crypto.randomUUID())
@@ -427,7 +427,12 @@ export function buildNativeRound({ conversationId, turnRequestId, messages, tool
   // screenshots survive; text-only long sessions prune to the steadier timeout
   // margin. (Observed image rounds near 900 KB succeeded; pure-text rounds at
   // ~785 KB hit OpenResty 504.)
-  const targetBytes = totalImages() > 0 ? NATIVE_BODY_BUDGET : NATIVE_HISTORY_TARGET_BYTES
+  // Never trade the latency budget for image room: an oversized round at
+  // ~1 MiB reliably outruns the gateway timeout. Keep the same steady-state
+  // target with or without images; the newest image is still preserved until
+  // the pruner has to drop older groups.
+  const requestedTarget = Number(historyTargetBytes)
+  const targetBytes = Number.isFinite(requestedTarget) && requestedTarget > 0 ? Math.min(requestedTarget, NATIVE_BODY_BUDGET) : NATIVE_HISTORY_TARGET_BYTES
   while (maxBytes() > targetBytes && totalImages() > 1) {
     let removed = false
     for (const m of round.messages) {
