@@ -9,6 +9,7 @@
 // (MIT), providers/loomy, rewritten for magpie's plugin API.
 
 import { createHash, createHmac, randomUUID } from "node:crypto"
+import { createServer } from "node:http"
 import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -1058,6 +1059,373 @@ function publicHttps(href) {
   return true
 }
 
+// ── WeChat QR sign-in ──────────────────────────────────────────────────────
+//
+// Ported from magpie-providers-hub's src/loomy.mjs (itself ported from DSH's
+// loomy-wechat.ts / loomy-oauth.ts). The WeChat Open Platform authorization
+// page yields a QR uuid; once the phone confirms, wx_code is traded on the
+// account domain for an rcode and a session (bind/skip when the WeChat
+// account already has a phone bound, otherwise the user binds a phone by SMS
+// first).
+
+const wechatOpenBase = () => env("LOOMY_WECHAT_OPEN_BASE_URL", "https://open.weixin.qq.com")
+const wechatLongPollBase = () => env("LOOMY_WECHAT_LONG_POLL_BASE_URL", "https://long.open.weixin.qq.com")
+const wechatAppId = () => env("LOOMY_WECHAT_APP_ID", "wx18d60be432287cf8")
+const wechatRedirectUri = () => env("LOOMY_WECHAT_REDIRECT_URI", "https://loomy.xunfei.cn/oauth/wechat/callback")
+const WECHAT_POLL_TIMEOUT = 40_000
+const WECHAT_LOGIN_TIMEOUT = 10 * 60 * 1000
+const WECHAT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+function withTimeout(ms, signal) {
+  const timeout = AbortSignal.timeout(ms)
+  return signal ? AbortSignal.any([timeout, signal]) : timeout
+}
+
+function wechatAuthUrl(state) {
+  const query = new URLSearchParams({
+    appid: wechatAppId(),
+    scope: "snsapi_login",
+    redirect_uri: wechatRedirectUri(),
+    state,
+    login_type: "jssdk",
+    self_redirect: "default",
+  })
+  return `${wechatOpenBase()}/connect/qrconnect?${query.toString()}`
+}
+
+function extractWechatUuid(html) {
+  const fromImg = html.match(/\/connect\/qrcode\/([A-Za-z0-9_\-=+/]+)/)
+  if (fromImg && fromImg[1]) return fromImg[1]
+  const fromPoll = html.match(/l\/qrconnect\?uuid=([A-Za-z0-9_\-=+/]+)/)
+  return fromPoll && fromPoll[1] ? fromPoll[1] : ""
+}
+
+async function fetchWechatUuid(signal) {
+  const response = await fetch(wechatAuthUrl(randomUUID()), {
+    headers: { "User-Agent": WECHAT_UA },
+    signal: withTimeout(REQUEST_TIMEOUT, signal),
+  })
+  if (!response.ok) throw new Error(`微信授权页拉取失败：HTTP ${response.status}`)
+  const uuid = extractWechatUuid(await response.text())
+  if (!uuid) throw new Error("微信授权页未包含二维码 uuid（页面结构可能变化）")
+  return uuid
+}
+
+async function fetchWechatQrImage(uuid, signal) {
+  const url = `${wechatOpenBase()}/connect/qrcode/${encodeURIComponent(uuid)}`
+  const response = await fetch(url, {
+    headers: { "User-Agent": WECHAT_UA, Referer: wechatAuthUrl("") },
+    signal: withTimeout(REQUEST_TIMEOUT, signal),
+  })
+  if (!response.ok) throw new Error(`二维码图片拉取失败：HTTP ${response.status}`)
+  const buffer = Buffer.from(await response.arrayBuffer())
+  const type = (response.headers.get("content-type") || "image/jpeg").split(";")[0].trim()
+  return `data:${type};base64,${buffer.toString("base64")}`
+}
+
+// one long poll of the WeChat Open Platform: 405 + wx_code = confirmed,
+// 404 = scanned waiting for confirmation, 403 = cancelled, 402 = expired,
+// 408 and anything else = keep waiting. A network hiccup is "error" (the page
+// keeps polling), never fatal.
+async function pollWechatOnce(uuid, lastErrcode, signal) {
+  const query = `uuid=${encodeURIComponent(uuid)}`
+    + (lastErrcode ? `&last=${encodeURIComponent(lastErrcode)}` : "")
+    + `&_=${Date.now()}`
+  let body
+  try {
+    const response = await fetch(`${wechatLongPollBase()}/connect/l/qrconnect?${query}`, {
+      headers: { "User-Agent": WECHAT_UA, Referer: wechatAuthUrl("") },
+      signal: withTimeout(WECHAT_POLL_TIMEOUT, signal),
+    })
+    body = await response.text()
+  } catch (error) {
+    if (signal?.aborted) return { status: "cancelled", code: "", errcode: "aborted" }
+    return { status: "error", code: "", errcode: error instanceof Error ? error.message : "network" }
+  }
+  const errcode = (body.match(/wx_errcode\s*=\s*(\d+)/) ?? [])[1] ?? ""
+  const code = (body.match(/wx_code\s*=\s*'([^']*)'/) ?? [])[1] ?? ""
+  if (errcode === "405") {
+    return code ? { status: "confirmed", code, errcode } : { status: "scanned", code: "", errcode }
+  }
+  if (errcode === "404") return { status: "scanned", code: "", errcode }
+  if (errcode === "403") return { status: "cancelled", code: "", errcode }
+  if (errcode === "402") return { status: "expired", code: "", errcode }
+  return { status: "waiting", code: "", errcode }
+}
+
+async function wechatBindAuth(code) {
+  const payload = await signedPost("/login/thirdAccount/bind/auth", {
+    base: makeBase(),
+    param: { tcode: { code }, type: "wx" },
+  })
+  if (codeOf(payload) !== OK) throw new Error(`微信授权失败：${messageOf(payload) || `code=${codeOf(payload)}`}`)
+  const data = payload?.data ?? {}
+  const rcode = typeof data.rcode === "string" ? data.rcode : ""
+  if (!rcode) throw new Error("微信授权响应缺少 rcode")
+  return {
+    rcode,
+    bind: data.bind === 1 ? 1 : 0,
+    nickname: typeof data.nickname === "string" ? data.nickname : "",
+  }
+}
+
+async function wechatBindSendMsg(rcode, phone) {
+  const payload = await signedPost("/login/thirdAccount/bind/sendMsg", {
+    base: makeBase(),
+    param: { rcode, phone, ccode: "86", expire: 300 },
+  })
+  if (codeOf(payload) !== OK) throw new Error(`发送验证码失败：${messageOf(payload) || `code=${codeOf(payload)}`}`)
+  const msgid = typeof payload?.data?.msgid === "string" ? payload.data.msgid : ""
+  if (!msgid) throw new Error("绑定手机号响应缺少 msgid")
+  return msgid
+}
+
+async function wechatBindCheckCode(rcode, mcode, msgid) {
+  const payload = await signedPost("/login/thirdAccount/bind/checkCode", {
+    base: makeBase(),
+    param: { rcode, mcode, msgid, expire: 1209600 },
+  })
+  if (codeOf(payload) !== OK) throw new Error(`绑定登录失败：${messageOf(payload) || `code=${codeOf(payload)}`}`)
+  const data = payload?.data ?? {}
+  const session = typeof data.session === "string" ? data.session : ""
+  if (!session) throw new Error("绑定登录响应缺少 session")
+  return {
+    session,
+    userid: typeof data.userid === "string" ? data.userid : "",
+    phone: typeof data.phone === "string" ? data.phone : "",
+  }
+}
+
+async function wechatBindSkip(rcode) {
+  const payload = await signedPost("/login/thirdAccount/bind/skip", {
+    base: makeBase(),
+    param: { rcode, expire: 1209600 },
+  })
+  if (codeOf(payload) !== OK) throw new Error(`微信登录失败：${messageOf(payload) || `code=${codeOf(payload)}`}`)
+  const data = payload?.data ?? {}
+  const session = typeof data.session === "string" ? data.session : ""
+  if (!session) throw new Error("微信登录响应缺少 session")
+  return { session, userid: typeof data.userid === "string" ? data.userid : "" }
+}
+
+function renderWechatLoginPage(qrDataUrl, key) {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 Loomy</title>
+<style>
+body{font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif;background:#1a1a1a;color:#eee;
+     max-width:420px;margin:40px auto;padding:24px;border-radius:12px}
+h2{margin-top:0}
+.hint{font-size:13px;color:#9ca3af}
+.qr{width:220px;height:220px;display:block;margin:0 auto;border:1px solid #333;border-radius:8px;background:#fff}
+.status{margin-top:10px;font-size:13px;min-height:20px;color:#9ca3af;text-align:center}
+.bindform{display:none}
+label{display:block;margin:14px 0 6px;font-size:13px;color:#aaa}
+input{width:100%;padding:10px;box-sizing:border-box;border:1px solid #333;border-radius:6px;background:#0d0d0d;color:#eee}
+button{margin-top:14px;width:100%;padding:11px;border:0;border-radius:6px;background:#3b82f6;color:#fff;font-size:15px;cursor:pointer}
+</style></head><body>
+<h2>登录 Loomy</h2>
+<p class="hint">请用微信扫一扫登录。会话有效期 14 天。</p>
+<img class="qr" alt="微信二维码" src="${qrDataUrl}">
+<div class="status" id="status">等待扫码…</div>
+<div class="bindform" id="bindform">
+  <p class="hint">该微信账号未绑定手机号，绑定后完成登录：</p>
+  <label for="bphone">手机号</label><input id="bphone" autocomplete="tel" placeholder="11 位中国大陆手机号">
+  <button id="bsend">获取验证码</button>
+  <label for="bcode">验证码</label><input id="bcode" placeholder="6 位数字">
+  <button id="bgo">绑定并登录</button>
+</div>
+<script>
+const K = ${JSON.stringify(key)};
+let stopped = false;
+const st = (t) => { document.getElementById('status').textContent = t };
+async function poll() {
+  if (stopped) return;
+  try {
+    const r = await fetch('/poll?k=' + encodeURIComponent(K));
+    const j = await r.json();
+    if (j.status === 'done') { stopped = true; st('登录成功，可以关闭此页面'); return; }
+    if (j.status === 'need_phone') { st('微信未绑定手机号，请在下方绑定手机号完成登录'); document.getElementById('bindform').style.display = 'block'; return; }
+    if (j.status === 'confirmed') st('已确认，正在完成登录…');
+    else if (j.status === 'scanned') st('已扫码，请在手机上确认…');
+    else if (j.status === 'cancelled') st('已取消，请刷新二维码重试');
+    else if (j.status === 'expired') { st('二维码已过期，请重新发起登录'); stopped = true; return; }
+    else if (j.status === 'error') st('网络抖动，继续等待…');
+    else st('等待扫码…');
+  } catch (e) {}
+  setTimeout(poll, 2000);
+}
+poll();
+document.getElementById('bsend').onclick = async () => {
+  const phone = document.getElementById('bphone').value.trim();
+  if (!phone) return st('请填手机号');
+  st('正在发送验证码…');
+  try {
+    const r = await fetch('/bind/send?k=' + encodeURIComponent(K), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ phone }) });
+    const j = await r.json();
+    st(j.ok ? '验证码已发送（5 分钟内有效）' : (j.message || '发送失败'));
+  } catch (e) { st('发送失败：' + e.message); }
+};
+document.getElementById('bgo').onclick = async () => {
+  const phone = document.getElementById('bphone').value.trim();
+  const code = document.getElementById('bcode').value.trim();
+  if (!phone || !code) return st('请填手机号和验证码');
+  st('绑定并登录中…');
+  try {
+    const r = await fetch('/bind/verify?k=' + encodeURIComponent(K), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ phone, code }) });
+    const j = await r.json();
+    if (j.ok && j.done) { stopped = true; st('登录成功，可以关闭此页面'); }
+    else st(j.message || '绑定失败');
+  } catch (e) { st('绑定失败：' + e.message); }
+};
+</script></body></html>`
+}
+
+async function readJsonBody(req) {
+  let raw = ""
+  for await (const chunk of req) raw += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8")
+  try {
+    return JSON.parse(raw || "{}")
+  } catch {
+    return {}
+  }
+}
+
+// Starts the local sign-in page and resolves with {url, result}; result is a
+// promise of the login ({session, userid, phone?, nickname?}) or a rejection.
+async function beginWechatLogin({ signal } = {}) {
+  if (signal?.aborted) throw new Error("登录已取消")
+  const key = randomUUID().replaceAll("-", "")
+  const state = { uuid: "", lastErrcode: "", rcode: "", bind: 0, nickname: "", bindMsgid: "", polling: false, done: false }
+  let settleResolve, settleReject
+  const result = new Promise((resolve, reject) => { settleResolve = resolve; settleReject = reject })
+  result.catch(() => {})
+  let server
+  let closed = false
+  let settled = false
+  let timer
+  const closeServer = () => {
+    if (closed || !server) return
+    closed = true
+    try { server.close() } catch {}
+    try { server.closeIdleConnections?.() } catch {}
+  }
+  const settle = (ok, value) => {
+    if (settled) return
+    settled = true
+    if (timer !== undefined) clearTimeout(timer)
+    signal?.removeEventListener?.("abort", onAbort)
+    closeServer()
+    ok ? settleResolve(value) : settleReject(value)
+  }
+  const onAbort = () => settle(false, new Error("登录已取消"))
+  signal?.addEventListener?.("abort", onAbort, { once: true })
+
+  let qrDataUrl
+  try {
+    state.uuid = await fetchWechatUuid(signal)
+    qrDataUrl = await fetchWechatQrImage(state.uuid, signal)
+  } catch (error) {
+    settle(false, error)
+    throw error
+  }
+  if (settled) throw new Error("登录已取消")
+
+  server = createServer(async (req, res) => {
+    const sendJson = (status, data) => {
+      res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" })
+      res.end(JSON.stringify(data))
+    }
+    try {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1")
+      if (url.searchParams.get("k") !== key) {
+        res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" })
+        res.end("forbidden")
+        return
+      }
+      if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/login")) {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" })
+        res.end(renderWechatLoginPage(qrDataUrl, key))
+        return
+      }
+      if (req.method === "GET" && url.pathname === "/poll") {
+        if (state.done) return sendJson(200, { status: "done" })
+        if (state.rcode && state.bind === 0) return sendJson(200, { status: "need_phone" })
+        if (state.polling) return sendJson(200, { status: "waiting" })
+        state.polling = true
+        try {
+          const polled = await pollWechatOnce(state.uuid, state.lastErrcode, signal)
+          if (polled.errcode) state.lastErrcode = polled.errcode
+          if (polled.status === "confirmed" && polled.code) {
+            const bound = await wechatBindAuth(polled.code)
+            state.rcode = bound.rcode
+            state.bind = bound.bind
+            state.nickname = bound.nickname
+            if (bound.bind === 1) {
+              const login = await wechatBindSkip(bound.rcode)
+              state.done = true
+              settle(true, { ...login, nickname: state.nickname })
+              return sendJson(200, { status: "done" })
+            }
+            return sendJson(200, { status: "need_phone" })
+          }
+          return sendJson(200, { status: polled.status })
+        } catch (error) {
+          settle(false, error)
+          return sendJson(200, { status: "error", message: error instanceof Error ? error.message : String(error) })
+        } finally {
+          state.polling = false
+        }
+      }
+      if (req.method === "POST" && (url.pathname === "/bind/send" || url.pathname === "/bind/verify")) {
+        const body = await readJsonBody(req)
+        const phone = normalizePhone(body.phone)
+        if (!phone) return sendJson(200, { ok: false, message: "请填写 11 位中国大陆手机号" })
+        if (url.pathname === "/bind/send") {
+          if (!state.rcode) return sendJson(200, { ok: false, message: "二维码尚未确认" })
+          state.bindMsgid = await wechatBindSendMsg(state.rcode, phone)
+          return sendJson(200, { ok: true })
+        }
+        const code = String(body.code ?? "").trim()
+        if (!/^\d{6}$/.test(code)) return sendJson(200, { ok: false, message: "请输入 6 位数字验证码" })
+        if (!state.bindMsgid) return sendJson(200, { ok: false, message: "请先获取验证码" })
+        const login = await wechatBindCheckCode(state.rcode, code, state.bindMsgid)
+        state.done = true
+        settle(true, { ...login, phone: login.phone || phone, nickname: state.nickname })
+        return sendJson(200, { ok: true, done: true })
+      }
+      res.writeHead(404)
+      res.end("not found")
+    } catch (error) {
+      sendJson(200, { ok: false, message: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject)
+      server.listen(0, "127.0.0.1", () => {
+        server.removeListener("error", reject)
+        server.unref?.()
+        resolve()
+      })
+    })
+  } catch (error) {
+    settle(false, error)
+    throw error
+  }
+  if (settled) {
+    try { server.close() } catch {}
+    throw new Error("登录已取消")
+  }
+  const port = server.address()?.port ?? 0
+  timer = setTimeout(() => settle(false, new Error("Loomy 扫码登录超时（10 分钟无操作），请重新发起登录")), WECHAT_LOGIN_TIMEOUT)
+  timer.unref?.()
+  const url = `http://127.0.0.1:${port}/login?k=${key}`
+  return { url, result }
+}
+
 // ── the plugin ─────────────────────────────────────────────────────────────
 
 // the website session, asked beside either sign-in and kept on the account
@@ -1080,6 +1448,56 @@ function webSessionInput(inputs) {
 
 export async function LoomyAuthPlugin({ client } = {}) {
   const methods = []
+
+  // WeChat QR sign-in: the local page carries the QR image and the optional
+  // phone-binding form; the host opens its url and calls callback() to wait
+  // for the scan to complete (method "auto").
+  methods.push({
+    type: "oauth",
+    label: "微信扫码登录（WeChat QR sign-in）",
+    prompts: [WEB_SESSION_PROMPT],
+    authorize: async (inputs, ctx) => {
+      const web = webSessionInput(inputs)
+      if (web.error) return { type: "failed", error: web.error }
+      let started
+      try {
+        started = await beginWechatLogin({ signal: ctx?.signal })
+      } catch (e) {
+        return { type: "failed", error: String(e?.message ?? e) }
+      }
+      return {
+        url: started.url,
+        instructions: `在打开的页面里用微信扫码登录（微信未绑定手机号时按页面提示绑定）。完成后自动继续。也可以手动打开：${started.url}`,
+        method: "auto",
+        callback: async () => {
+          try {
+            const login = await started.result
+            const now = Date.now()
+            const phone = normalizePhone(login.phone)
+            const userId = String(login.userid ?? "")
+            const accountId = phone
+              ? maskPhone(phone)
+              : login.nickname
+                ? `微信 · ${login.nickname}`
+                : `微信 ···${userId.slice(-6) || String(login.session).slice(-6)}`
+            return {
+              type: "success",
+              refresh: "",
+              access: login.session,
+              expires: now + SESSION_TTL,
+              signedInAt: now,
+              accountId,
+              ...(userId ? { uid: userId, userId } : {}),
+              source: "wechat",
+              ...(web.session ? { webSession: web.session } : {}),
+            }
+          } catch (e) {
+            return { type: "failed", error: String(e?.message ?? e) }
+          }
+        },
+      }
+    },
+  })
 
   methods.push({
     type: "oauth",

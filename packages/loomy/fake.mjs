@@ -58,6 +58,22 @@ export function fakeLoomy() {
     checkInCalls: [],
     checkedIn: {},
     checkInReply: null, // set to {status, type, body} to answer with it instead
+    // WeChat QR sign-in: the uuid the authorization page yields, the queued
+    // long-poll answers (shifted one per poll; empty = 408 waiting), the wx
+    // code the confirmed poll hands back, whether the WeChat account has a
+    // phone bound (1 = bind/skip straight to a session, 0 = bind by SMS),
+    // and the nickname bind/auth reports
+    wechatUuid: "qr-uuid-1",
+    wechatPollQueue: [],
+    wechatWxCode: "wx-code-1",
+    wechatBind: 1,
+    wechatNickname: "微信测试用户",
+    wechatRcode: "rcode-1",
+    wechatBindMsg: null, // {phone, msgid}
+    wechatAuthCalls: 0,
+    wechatQrCalls: 0,
+    wechatPollCalls: 0,
+    wechatBindCalls: [],
     reset() {
       state.smsSent = null
       state.logins = 0
@@ -84,6 +100,17 @@ export function fakeLoomy() {
       state.checkInCalls = []
       state.checkedIn = {}
       state.checkInReply = null
+      state.wechatUuid = "qr-uuid-1"
+      state.wechatPollQueue = []
+      state.wechatWxCode = "wx-code-1"
+      state.wechatBind = 1
+      state.wechatNickname = "微信测试用户"
+      state.wechatRcode = "rcode-1"
+      state.wechatBindMsg = null
+      state.wechatAuthCalls = 0
+      state.wechatQrCalls = 0
+      state.wechatPollCalls = 0
+      state.wechatBindCalls = []
     },
   }
   const AK = "2thryby66wxi53sk"
@@ -126,6 +153,45 @@ export function fakeLoomy() {
         state.logins++
         state.session = `sess-${state.logins}`
         return json(200, { code: OK, desc: "ok", data: { session: state.session, userid: "261014155255771375" } })
+      }
+      if (url.pathname === "/login/thirdAccount/bind/auth") {
+        state.wechatBindCalls.push({ path: url.pathname, param: body?.param })
+        if (body?.param?.type !== "wx" || body?.param?.tcode?.code !== state.wechatWxCode)
+          return json(200, { code: "020010", desc: "bad wx code" })
+        return json(200, {
+          code: OK,
+          desc: "ok",
+          data: { rcode: state.wechatRcode, bind: state.wechatBind, nickname: state.wechatNickname },
+        })
+      }
+      if (url.pathname === "/login/thirdAccount/bind/skip") {
+        state.wechatBindCalls.push({ path: url.pathname, param: body?.param })
+        if (body?.param?.rcode !== state.wechatRcode) return json(200, { code: "020011", desc: "bad rcode" })
+        state.logins++
+        state.session = `sess-${state.logins}`
+        return json(200, { code: OK, desc: "ok", data: { session: state.session, userid: "261014155255771375" } })
+      }
+      if (url.pathname === "/login/thirdAccount/bind/sendMsg") {
+        state.wechatBindCalls.push({ path: url.pathname, param: body?.param })
+        if (body?.param?.rcode !== state.wechatRcode) return json(200, { code: "020011", desc: "bad rcode" })
+        if (body?.param?.ccode !== "86") return json(200, { code: "020004", desc: "ccode" })
+        if (body?.param?.phone !== state.phone) return json(200, { code: "020005", desc: "phone" })
+        const msgid = `bind-msg-${Date.now()}`
+        state.wechatBindMsg = { phone: body.param.phone, msgid }
+        return json(200, { code: OK, desc: "sent", data: { msgid } })
+      }
+      if (url.pathname === "/login/thirdAccount/bind/checkCode") {
+        state.wechatBindCalls.push({ path: url.pathname, param: body?.param })
+        if (body?.param?.rcode !== state.wechatRcode) return json(200, { code: "020011", desc: "bad rcode" })
+        if (!state.wechatBindMsg || body?.param?.msgid !== state.wechatBindMsg.msgid) return json(200, { code: "020006", desc: "msgid" })
+        if (body?.param?.mcode !== "123456") return json(200, { code: "020007", desc: "wrong code" })
+        state.logins++
+        state.session = `sess-${state.logins}`
+        return json(200, {
+          code: OK,
+          desc: "ok",
+          data: { session: state.session, userid: "261014155255771375", phone: state.wechatBindMsg.phone },
+        })
       }
       return json(404, { code: "020008", desc: "no route" })
     },
@@ -323,13 +389,49 @@ export function fakeLoomy() {
     },
   })
 
+  // the WeChat Open Platform: the authorization page carries the QR image
+  // reference (the uuid), the image itself is a tiny JPEG, and the long poll
+  // answers with wx_errcode / wx_code in the vendor's JS assignment shape.
+  const WECHAT_JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9])
+  const wechat = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(req) {
+      const url = new URL(req.url)
+      if (url.pathname === "/connect/qrconnect") {
+        state.wechatAuthCalls++
+        if (url.searchParams.get("appid") !== "wx18d60be432287cf8") return new Response("bad appid", { status: 400 })
+        return new Response(
+          `<html><body><img class="qrcode" src="/connect/qrcode/${state.wechatUuid}"></body></html>`,
+          { headers: { "content-type": "text/html; charset=utf-8" } },
+        )
+      }
+      if (url.pathname.startsWith("/connect/qrcode/")) {
+        state.wechatQrCalls++
+        if (decodeURIComponent(url.pathname.slice("/connect/qrcode/".length)) !== state.wechatUuid)
+          return new Response("no such uuid", { status: 404 })
+        return new Response(WECHAT_JPEG, { headers: { "content-type": "image/jpeg" } })
+      }
+      if (url.pathname === "/connect/l/qrconnect") {
+        state.wechatPollCalls++
+        if (url.searchParams.get("uuid") !== state.wechatUuid) return new Response("", { status: 404 })
+        const next = state.wechatPollQueue.length > 0 ? state.wechatPollQueue.shift() : { errcode: "408", code: "" }
+        const body = `window.wx_errcode=${next.errcode};window.wx_code='${next.code ?? ""}';`
+        return new Response(body, { headers: { "content-type": "text/javascript; charset=utf-8" } })
+      }
+      return new Response("not found", { status: 404 })
+    },
+  })
+
   return {
     account,
     gateway,
     web,
+    wechat,
     state,
     accountUrl: `http://127.0.0.1:${account.port}`,
     gatewayUrl: `http://127.0.0.1:${gateway.port}`,
     webUrl: `http://127.0.0.1:${web.port}`,
+    wechatUrl: `http://127.0.0.1:${wechat.port}`,
   }
 }

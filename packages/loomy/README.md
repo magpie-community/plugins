@@ -8,12 +8,12 @@
 
 ```
 magpie plugin add @magpie-community/opencode-loomy-auth
-magpie plugin login loomy     # 选「短信验证码登录」或「手动粘贴 session」；要签到就同时填网页会话 loomy_web_session
+magpie plugin login loomy     # 选「微信扫码登录」「短信验证码登录」或「手动粘贴 session」；要签到就同时填网页会话 loomy_web_session
 ```
 
 ## 能力
 
-- **登录与导入**：`短信验证码登录`（发码 → 输入 6 位码完成，session **14 天**）、`手动粘贴 session 或 JSON`（支持直接粘贴单个账号 JSON）、`从文件导入账号…`（批量导入 Loomy 桌面端 `auth-session.json`、`dsh-connect-loomy` 导出的账号 JSON、单个/数组 `{session/access/material/token}` 或 `plugin-auth.json`，导入前向 `/api/v1/models` 校验有效性），以及已有账号在 `⋯ › 重新登录` 下 `只更新网页会话`。
+- **登录与导入**：`微信扫码登录`（本地页面展示微信开放平台二维码；已绑定手机号的微信直接换 session，未绑定的按页面提示用短信绑定手机号；session **14 天**）、`短信验证码登录`（发码 → 输入 6 位码完成，session **14 天**）、`手动粘贴 session 或 JSON`（支持直接粘贴单个账号 JSON）、`从文件导入账号…`（批量导入 Loomy 桌面端 `auth-session.json`、`dsh-connect-loomy` 导出的账号 JSON、单个/数组 `{session/access/material/token}` 或 `plugin-auth.json`，导入前向 `/api/v1/models` 校验有效性），以及已有账号在 `⋯ › 重新登录` 下 `只更新网页会话`。
 - **无续期接口**：session 过期（业务码 `020002`/`100002`）需重新登录（短信或粘贴）。网关对失效的 session 回 HTTP 200 加业务码（对话、画图也一样），插件把它报成 401 并告诉 magpie 登录已失效；其它业务码报成 502，带上厂商的原话。HTTP 401/403 只有带着这两个业务码才算登录失效；不带的（代理、防火墙拦下的请求）报成 502 并保留登录，magpie 换下一个账号，不会要求重新登录。登录失效的提示会写上这次登录的日期。
 - **聊天**：`POST {modelBase}/chat/completions`，OpenAI 形态基本透传，两处适配（参照实现 `reasoning_patch` / `images.rs`）：思考档折进 low/medium/high（超档删除）、旧版 DeepSeek（deepseek-v4-flash-0731）的 data-URI 图片转 `<image_base64>` 标记（只有 deepseek-v4-flash / -0731；DeepSeek-V4.1-Flash 和 deepseek-v4-flash-1017 收 OpenAI `image_url`，不转，#811、#1139）；SSE；请求头必须带 `charset=utf-8`（上游对无 charset 的 body 按 GBK 解码）。聊天和画图都带上 Loomy 2.0 客户端自报的身份头：`X-Loomy-Client: loomy-desktop/2.0.0`（聊天另带 `X-Loomy-Kernel: pi/1.4.0`）、`traceparent`、`TurnId` 和 `X-Loomy-Device-ID`（本机装了 Loomy 客户端时就用它自己的 `~/.loomy/device-id`，否则每个账号固定一个，#1970、#2779）；聊天另带 `chatid`（同一个对话每轮相同，由 magpie 给的对话 id 和账号一起算哈希得来）和每次新生成的 `msgid`（#2779）。`X-Loomy-Device-Token` 和 `X-Loomy-Risk-Authorized` 不发：设备凭证是客户端在浏览器窗口里跑风控 SDK 得来的，插件没有，也不能冒称已经通过。请求超过 Loomy 的大小上限时网关回 400「请求有误，请重试；若多次出现请更新应用版本」，这话既不匹配 magpie 的 `tooLongRe`（对话太长）也不匹配 `bodyCapWords`（请求体字节超限），整轮就停在那里，组里的其他成员也不会被问；插件把这样的 400 按它本来的意思报成 413（`request_too_large`，带上请求的字节数和厂商原话），magpie 于是学着这个上限、把后续请求裁到上限内（丢掉历史里最老的图片），并去问能接住这个请求的其他成员（#2083）。上限计的是**送给模型的全部内容**（2026-12-11/12 实测）：消息内容（含 system）和工具的 schema 都算（3,000,000 字内容单独能过，同一份内容再带约 1.9 MB 工具定义就被拒），`tool_calls` 的 arguments 也算；一条消息 3,145,476 字节内容能过、3,145,477 被拒。不是字符数（同样 1M 中文字符是 3 倍字节，会被拒），也不是包在外面的那层 JSON（同样的 body 用美化过的 JSON 发、内容更短，就能过）。插件量的是自己发出去的整个 body，比网关数的多几百字节，所以上限取 3 MiB 减一点余量。
 - **画图**：`POST {modelBase}/images/generations`（doubao-seedream-5-lite / qwen-image-3.0-pro / Hy-Image-3.5-preview），body 按 magpie 写的原样透传，`Accept: application/json`（不是 SSE），回答是普通 JSON（`data[].url`、`points_consumed`）。401/403 同对话：带登录失效业务码才算失效。`/images/edits`（改图）暂不转发：magpie 发给插件的改图是 multipart，Loomy 网关收不收这种改图没有实测过（#609）。
@@ -35,6 +35,10 @@ magpie plugin login loomy     # 选「短信验证码登录」或「手动粘贴
 | `LOOMY_XFYUN_BASE_URL` | `https://account.xfinfr.com`（登录域，HMAC 签名；来自客户端安装包 `app.asar` 内解密的 `.env.prod` 的 `VITE_XFYUN_BASE_URL`，是讯飞账号域 CAccount 自己的 host） |
 | `LOOMY_POINTS_BASE_URL` | `https://loomyad.xunfei.cn`（积分/模型网关） |
 | `LOOMY_WEB_BASE_URL` | `https://loomy.xunfei.cn`（网页，每日签到） |
+| `LOOMY_WECHAT_OPEN_BASE_URL` | `https://open.weixin.qq.com`（微信开放平台授权页与二维码，扫码登录） |
+| `LOOMY_WECHAT_LONG_POLL_BASE_URL` | `https://long.open.weixin.qq.com`（微信扫码状态长轮询） |
+| `LOOMY_WECHAT_APP_ID` | `wx18d60be432287cf8`（Loomy 官方客户端的微信开放平台 appid） |
+| `LOOMY_WECHAT_REDIRECT_URI` | `https://loomy.xunfei.cn/oauth/wechat/callback`（只用于取二维码 uuid，回调页不参与） |
 
 ## 测试
 
