@@ -165,11 +165,14 @@ export async function prepareNativeImages(messages, options = {}) {
   let codec = null
   const result = []
   const stats = { images: 0, compressed: 0, originalBytes: 0, finalBytes: 0 }
+  const perMessage = []
   for (const msg of messages) {
     if (!msg || typeof msg !== "object" || msg.role !== "user" || !Array.isArray(msg.content)) {
       result.push(msg)
+      perMessage.push({ images: 0, compressed: 0, originalBytes: 0, finalBytes: 0 })
       continue
     }
+    const before = { ...stats }
     const content = []
     let changed = false
     for (const part of msg.content) {
@@ -203,8 +206,9 @@ export async function prepareNativeImages(messages, options = {}) {
       changed = true
     }
     result.push(changed ? { ...msg, content } : msg)
+    perMessage.push({ images: stats.images - before.images, compressed: stats.compressed - before.compressed, originalBytes: stats.originalBytes - before.originalBytes, finalBytes: stats.finalBytes - before.finalBytes })
   }
-  return { messages: result, stats }
+  return { messages: result, stats, perMessage }
 }
 
 /**
@@ -218,8 +222,38 @@ export async function prepareNativeImages(messages, options = {}) {
 export async function prepareNativeRoundInput(messages, tools, modelType, options = {}) {
   const targets = [undefined, 512 * 1024, 384 * 1024, 256 * 1024, 128 * 1024, 64 * 1024]
   let lastBudgetError = null
+  // Only the newest image survives a hard image-budget overflow. We first
+  // prepare all images at the normal target, then lower only the newest
+  // image-bearing message. An older image with a higher size floor must not
+  // abort retries: it will be omitted by buildNativeRound anyway.
+  let newestImageMessage = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]
+    if (msg?.role === "user" && Array.isArray(msg.content) && msg.content.some((part) => part?.type === "image_url")) { newestImageMessage = i; break }
+  }
+  let basePrepared = null
   for (const target of targets) {
-    const prepared = await prepareNativeImages(messages, target === undefined ? options : { ...options, targetBytes: target, hardMaxBytes: target })
+    let prepared
+    if (target === undefined) {
+      prepared = await prepareNativeImages(messages, options)
+      basePrepared = prepared
+    } else {
+      if (newestImageMessage < 0 || !basePrepared) break
+      let newest
+      try { newest = await prepareNativeImages([messages[newestImageMessage]], { ...options, targetBytes: target, hardMaxBytes: target }) }
+      catch (e) { if (e instanceof NativeValidationError) continue; throw e }
+      if (!newest.stats.compressed && newest.stats.images === 0) continue
+      const merged = basePrepared.messages.slice()
+      merged[newestImageMessage] = newest.messages[0]
+      const old = basePrepared.perMessage[newestImageMessage]
+      const stats = { ...basePrepared.stats }
+      stats.compressed = stats.compressed - old.compressed + newest.stats.compressed
+      stats.originalBytes = stats.originalBytes - old.originalBytes + newest.stats.originalBytes
+      stats.finalBytes = stats.finalBytes - old.finalBytes + newest.stats.finalBytes
+      const perMessage = basePrepared.perMessage.slice()
+      perMessage[newestImageMessage] = newest.stats
+      prepared = { messages: merged, stats, perMessage }
+    }
     try {
       buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: prepared.messages, tools, toolChoice: "auto", modelType })
       return prepared
@@ -533,6 +567,8 @@ export class NativeConversation {
     if (this.lastSnapshot) {
       if (message.id !== undefined && this.lastSnapshot.messageId !== undefined && message.id !== this.lastSnapshot.messageId) throw this._fail("native message identity changed within one turn")
       if (!message.finished && this.lastSnapshot.finished) throw this._fail("finished native message was reopened")
+      if (parsed.text.length < this.lastSnapshot.text.length || !parsed.text.startsWith(this.lastSnapshot.text)) throw this._fail("native assistant text regressed or changed while streaming")
+      if (parsed.reasoning.length < this.lastSnapshot.reasoning.length || !parsed.reasoning.startsWith(this.lastSnapshot.reasoning)) throw this._fail("native reasoning regressed or changed while streaming")
       if (parsed.calls.length < this.lastSnapshot.calls.length) throw this._fail("native tool call list regressed")
       for (let i = 0; i < this.lastSnapshot.calls.length; i++) {
         if (!sameCallShape(parsed.calls[i], this.lastSnapshot.calls[i])) throw this._fail("an earlier native tool call changed while streaming")
@@ -935,6 +971,9 @@ export class NativeSummaryStream {
     this.contextInfo = null
     this.summaryMessage = null
     this.retainedMessageIds = []
+    this.retainedSeen = false
+    this.lastText = ""
+    this.lastReasoning = ""
   }
 
   _event(event) {
@@ -969,6 +1008,7 @@ export class NativeSummaryStream {
       // summary_stream while a tool call is pending includes null holes.
       if (!Array.isArray(retained) || retained.length > 100000 || retained.some((id) => id !== null && id !== undefined && typeof id !== "string")) throw invalid("native summary retainedMessageIds must be an array of strings or nullish holes")
       this.retainedMessageIds = retained.filter((id) => typeof id === "string" && id.length > 0)
+      this.retainedSeen = true
     }
     const candidates = [payload.message, payload.data && typeof payload.data === "object" ? payload.data.message : undefined, payload.result && typeof payload.result === "object" ? payload.result.message : undefined].filter((m) => m !== undefined && m !== null)
     if (candidates.length > 1 && candidates.some((x) => JSON.stringify(x) !== JSON.stringify(candidates[0]))) throw invalid("native summary message envelopes conflict")
@@ -976,13 +1016,41 @@ export class NativeSummaryStream {
     if (message === undefined) return
     if (typeof message !== "object" || Array.isArray(message) || message.type !== "user") throw invalid("native summary expected a user summary message snapshot")
     if (typeof message.finished !== "boolean") throw invalid("native summary message needs boolean finished")
+    let text = "", reasoning = ""
+    if (message.content !== undefined) {
+      if (!Array.isArray(message.content)) throw invalid("native summary snapshot content must be blocks")
+      for (const block of message.content) {
+        if (!block || typeof block !== "object" || typeof block.text !== "string") throw invalid("native summary snapshot contains an unsupported content block")
+        text += block.text
+        if (block.reasoningContent !== undefined && block.reasoningContent !== null) {
+          if (typeof block.reasoningContent !== "string") throw invalid("native summary reasoningContent must be a string")
+          reasoning += block.reasoningContent
+        }
+      }
+    }
     if (message.finished) {
       if (!Array.isArray(message.content)) throw invalid("native summary final message needs content blocks")
       for (const block of message.content) {
         if (!block || block.type !== "text" || typeof block.text !== "string") throw invalid("native summary final message contains unsupported content")
       }
       if (message.id !== undefined && typeof message.id !== "string") throw invalid("native summary message id must be a string")
+      if (this.summaryMessage && message.id !== undefined && this.summaryMessage.id !== undefined && message.id !== this.summaryMessage.id) throw invalid("native summary message identity changed after finished")
+      // Real summary_stream sends two finished snapshots with the same message
+      // id: first the raw analysis/summary, then the post-processed continuation
+      // summary carrying retainedMessageIds. Official CLI overwrites its
+      // summaryMessage on every finished user snapshot, so the last finished
+      // snapshot is authoritative and may legitimately differ from earlier raw
+      // text. Unfinished snapshots after it are still rejected below.
       this.summaryMessage = message
+    } else {
+      // Real summary_stream can repeat the final cumulative snapshot (for
+      // example once with retainedMessageIds), but an unfinished snapshot
+      // after a finished one is still a protocol regression.
+      if (this.summaryMessage) throw invalid("native summary emitted an unfinished snapshot after the finished summary")
+      if (text.length < this.lastText.length || !text.startsWith(this.lastText)) throw invalid("native summary text regressed or changed while streaming")
+      if (reasoning.length < this.lastReasoning.length || !reasoning.startsWith(this.lastReasoning)) throw invalid("native summary reasoning regressed or changed while streaming")
+      this.lastText = text
+      this.lastReasoning = reasoning
     }
   }
 
@@ -992,6 +1060,8 @@ export class NativeSummaryStream {
     this.reader.finish((event) => this._event(event))
     if (!this.done) throw invalid("native summary stream is missing DONE")
     if (!this.summaryMessage) throw invalid("native summary stream has no finished user summary")
+    if (!this.contextInfo) throw invalid("native summary finished without final contextInfo")
+    if (!this.retainedSeen) throw invalid("native summary finished without retainedMessageIds")
     return { summaryMessage: this.summaryMessage, retainedMessageIds: [...this.retainedMessageIds], contextInfo: this.contextInfo }
   }
 }

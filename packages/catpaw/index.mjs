@@ -2053,6 +2053,7 @@ function nativeContextTight(info) {
 function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions = NATIVE_SESSION_MAX, maxPendingIds = NATIVE_PENDING_MAX_IDS, now = Date.now, persistence = null } = {}) {
   const sessions = new Set()
   const pending = new Map()
+  let persistenceEnabled = Boolean(persistence)
   const loaded = persistence?.load?.() || []
   let hydrated = false
   const remove = (session) => {
@@ -2073,7 +2074,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
     }
   }
   const toolScopeMatches = (session, toolNames, toolHash) => {
-    if (typeof toolHash === "string" && typeof session.toolHash === "string") return toolHash === session.toolHash
+    if (typeof toolHash === "string") return typeof session.toolHash === "string" && toolHash === session.toolHash
     return !Array.isArray(toolNames) || (toolNames.length === session.state.availableTools.length && toolNames.every((n, i) => n === session.state.availableTools[i]))
   }
   const serializedState = (state) => ({
@@ -2082,7 +2083,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
     rulesMessage: state.rulesMessage, toolConfigs: state.toolConfigs, availableTools: state.availableTools,
   })
   const persist = () => {
-    if (!persistence || !hydrated) return
+    if (!persistence || !persistenceEnabled || !hydrated) return
     const rows = [...sessions].filter((s) => s.completed || (s.pendingIds?.length || 0) > 0).map((s) => ({
       stateData: serializedState(s.state), tokenHash: s.tokenHash, pendingIds: [...s.pendingIds], completed: s.completed === true,
       expiresAt: s.expiresAt, clientHash: s.clientHash, clientLength: s.clientLength, finalText: s.finalText, contextInfo: s.contextInfo, toolHash: s.toolHash,
@@ -2090,6 +2091,10 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
     persistence.save(rows)
   }
   return {
+    close() {
+      persistenceEnabled = false
+      try { persistence?.release?.() } catch {}
+    },
     hydrate(StateClass) {
       if (hydrated) return
       hydrated = true
@@ -2122,6 +2127,15 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
             const ids = state.pendingCalls.map((c) => c.id)
             if (ids.length !== rawIds.length || ids.some((id) => !session.pendingIds.includes(id))) continue
             session.pendingIds = ids
+          }
+          if (session.pendingIds.length) {
+            const clash = session.pendingIds.find((id) => pending.has(id))
+            if (clash !== undefined) {
+              // Ambiguous reused ids: drop both the old owner and this new
+              // owner so neither conversation can be cross-wired.
+              for (const id of session.pendingIds) { const old = pending.get(id); if (old) remove(old) }
+              continue
+            }
           }
           sessions.add(session)
           for (const id of session.pendingIds) pending.set(id, session)
@@ -2156,7 +2170,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       if (trailing.some((m) => !expected.has(m.tool_call_id) || pending.get(m.tool_call_id) !== session)) return null
       const assistant = messages[start - 1]
       const historyCalls = Array.isArray(assistant?.tool_calls) ? assistant.tool_calls : []
-      if (assistant?.role !== "assistant" || historyCalls.length !== ids.length || historyCalls.some((c) => !expected.has(c?.id))) return null
+      if (assistant?.role !== "assistant" || historyCalls.length !== ids.length || new Set(historyCalls.map((c) => c?.id)).size !== ids.length || historyCalls.some((c) => !expected.has(c?.id))) return null
       for (const historyCall of historyCalls) {
         const original = state.pendingCalls.find((c) => c.id === historyCall.id)
         if (!original || historyCall.type !== "function" || historyCall.function?.name !== original.name || historyCall.function?.arguments !== original.arguments) return null
@@ -2211,6 +2225,17 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       if (result.calls.length) {
         const ids = opened.state.pendingCalls.map((c) => c.id)
         if (!ids.length || ids.length > maxPendingIds) { persist(); return }
+        if (new Set(ids).size !== ids.length) { persist(); return }
+        // tool_call_id is the only join key the client gives us on the next
+        // HTTP request. If two live conversations ever return the same id,
+        // neither can be resumed safely: discard the old owner and leave this
+        // one unarmed, so both next requests fall back to a fresh round.
+        const conflicts = ids.filter((id) => pending.has(id))
+        if (conflicts.length) {
+          for (const id of conflicts) { const old = pending.get(id); if (old) remove(old) }
+          persist()
+          return
+        }
         session.pendingIds = ids
         sessions.add(session)
         for (const id of ids) pending.set(id, session)
@@ -3244,6 +3269,10 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
         models: { ...Object.fromEntries(Object.entries(MODELS).map(([id, m]) => [id, configModel(id, m, nativeImagesEnabled)])), ...(was.models ?? {}) },
       }
     },
+    // Graceful worker shutdown/test handoff: disable further disk writes and
+    // release this process's single-writer lease. Memory continuity is intact
+    // for the remaining lifetime if a caller still uses this instance.
+    closeNativeSessions() { nativeSessionStore?.close?.() },
   }
 }
 

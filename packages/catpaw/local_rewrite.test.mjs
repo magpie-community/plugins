@@ -3,6 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { deflateSync } from "node:zlib"
+import { spawn } from "node:child_process"
 import { CatPawAuthPlugin, _internal as I } from "./index.mjs"
 import { buildNativeRound, prepareNativeImages, prepareNativeRoundInput, NativeConversation, nativeContextBudget, NativeSummaryStream } from "./native_proto.mjs"
 import { compressNativeImageDataUrl, clearNativeImageCompressionCache, nativeImageCompressionCacheStats, OFFICIAL_IMAGE_TARGET_BYTES, OFFICIAL_IMAGE_HARD_BYTES, INLINE_IMAGE_TARGET_BYTES } from "./native_image_codec.mjs"
@@ -271,6 +272,22 @@ describe("local rewrite: official-style inline image compression", () => {
     const fitted = buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: adjusted.messages, tools: nativeTools, modelType: 77 })
     expect(Buffer.byteLength(JSON.stringify(fitted.roundBody))).toBeLessThanOrEqual(1_000_000)
     expect(messages[0].content[1].image_url.url).toBe(url)
+    // Lower targets must apply only to the newest image. An older image whose
+    // quality floor is >512 KiB will be omitted by the round compactor; it must
+    // not throw during the retry before that omission can happen.
+    let seed2 = 0x2468ace0
+    const rnd2 = () => ((seed2 = (Math.imul(seed2, 1664525) + 1013904223) >>> 0) >>> 24)
+    const newerPng = makePng(900, 700, () => [rnd2(), rnd2(), rnd2(), 255])
+    const newerMessages = [
+      { role: "user", content: [{ type: "text", text: "old screenshot" }, { type: "image_url", image_url: { url, detail: "high" } }] },
+      { role: "assistant", content: "old answer" },
+      { role: "user", content: [{ type: "text", text: "latest instructions and notes ".repeat(12000) }, { type: "image_url", image_url: { url: pngDataUrl(newerPng), detail: "high" } }] },
+    ]
+    const twoImageAdjusted = await prepareNativeRoundInput(newerMessages, nativeTools, 77)
+    const twoImageBuilt = buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: twoImageAdjusted.messages, tools: nativeTools, modelType: 77 })
+    expect(Buffer.byteLength(JSON.stringify(twoImageBuilt.roundBody))).toBeLessThanOrEqual(1_000_000)
+    expect(twoImageBuilt.omittedImages).toBeGreaterThanOrEqual(1)
+    expect(JSON.stringify(twoImageBuilt.roundBody)).toContain("latest instructions and notes")
   })
 
   test("pipeline sends compressed JPEG native imageUrl and keeps original successful answer text", async () => {
@@ -738,6 +755,29 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.roundBodies[1].messages[1].content.find((b) => b.type === "tool_use").toolParams).toBe('{"command":"whoami"}')
   })
 
+  test("duplicate history call ids cannot bypass one-to-one pending call argument binding", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "dup-orig", finished: true, content: [use("dup-a", "pwsh", '{"command":"pwd"}'), use("dup-b", "read", '{"file_path":"b.txt"}')] })],
+      [nativeFrame({ id: "dup-fallback", finished: true, content: [text("FRESH-AFTER-DUPLICATE-IDS")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "two calls" }] })
+    expect((await first.json()).choices[0].message.tool_calls.map((c) => c.id)).toEqual(["dup-a", "dup-b"])
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "two calls" },
+      { role: "assistant", content: null, tool_calls: [
+        { id: "dup-a", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } },
+        { id: "dup-a", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } },
+      ] },
+      { role: "tool", tool_call_id: "dup-a", name: "pwsh", content: "/a" },
+      { role: "tool", tool_call_id: "dup-b", name: "read", content: "B" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("FRESH-AFTER-DUPLICATE-IDS")
+    expect(fake.state.rounds).toBe(2)
+    expect(fake.state.turnBodies.filter((b) => b.action !== "summary_stream")).toHaveLength(2)
+  })
+
   test("continuation is rejected for the same tool names when their full schema changed", async () => {
     const loader = await loaderFor()
     fake.state.turnFramesQueue = [
@@ -929,6 +969,7 @@ describe("local rewrite: official-style stateful native continuation", () => {
 
     // A brand-new plugin object simulates a worker/process restart. It must
     // rehydrate the pending NativeConversation and continue without a round.
+    plugin1.closeNativeSessions() // graceful previous-owner exit releases the single-writer lease
     const plugin2 = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true })
     const history = [
       { role: "user", content: "persistent task" },
@@ -947,6 +988,7 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(savedComplete.sessions[0].completed).toBe(true)
     expect(savedComplete.sessions[0].finalText).toBe("RESTART-CONTINUED")
 
+    plugin2.closeNativeSessions()
     const plugin3 = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true })
     const third = await chat(await plugin3.auth.loader(getAuth), { tools: nativeTools, messages: [
       ...history,
@@ -958,6 +1000,7 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.turns).toBe(3)
     expect(fake.state.turnBodies[2].message).toMatchObject({ type: "user", content: [{ type: "text", text: "new request after restart" }] })
     expect(fake.state.turnBodies[2].conversationId).toBe(fake.state.roundBodies[0].conversationId)
+    plugin3.closeNativeSessions()
   })
 
   test("persistNativeSessions:false disables disk state even when a data directory is present", async () => {
@@ -1030,6 +1073,30 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(nativeContextBudget(null)).toEqual({ tight: false, used: null, threshold: null })
   })
 
+  test("colliding pending tool-call ids in two conversations disarm both instead of cross-wiring results", () => {
+    const makePending = () => {
+      const conv = new NativeConversation({ idFactory: () => crypto.randomUUID() })
+      conv.beginRound({ messages: [{ role: "user", content: "work" }], tools: nativeTools, modelType: 77 })
+      conv.observeSnapshot({ id: `msg-${crypto.randomUUID()}`, finished: true, content: [{ type: "text", text: "" }, use("same-reused-call-id", "pwsh", '{"command":"pwd"}')] })
+      expect(conv.settleTurn({ doneObserved: true, eofObserved: true }).status).toBe("tool_calls")
+      return conv
+    }
+    const store = I.createNativeSessionStore({ now: () => 1000 })
+    const convA = makePending(), convB = makePending()
+    for (const conv of [convA, convB]) {
+      const session = store.create(conv, "token-A")
+      store.settle({ session, state: conv }, { calls: conv.pendingCalls.map((c) => ({ id: c.id })) })
+    }
+    expect(convA.conversationId).not.toBe(convB.conversationId)
+    expect(store.state()).toEqual({ sessions: 0, pendingIds: 0 })
+    const history = [
+      { role: "user", content: "work" },
+      { role: "assistant", content: null, tool_calls: [{ id: "same-reused-call-id", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "same-reused-call-id", name: "pwsh", content: "/result" },
+    ]
+    expect(store.claim(history, { tokenHash: "token-A", modelType: 77, toolNames: ["pwsh", "read"] })).toBeNull()
+  })
+
   test("official summary_stream parser requires finished user summary, retained ids, contextInfo and DONE", () => {
     const s = new NativeSummaryStream()
     s.push(`data: ${JSON.stringify({ message: { type: "user", messageId: "sum-1", finished: false, content: [{ type: "text", text: "Com" }] } })}\n\n`)
@@ -1048,10 +1115,27 @@ describe("local rewrite: official-style stateful native continuation", () => {
     // Real summary_stream during an awaiting-tools turn can return null holes;
     // official schema is array(string|nullish) with non-empty strings retained.
     const holes = new NativeSummaryStream()
-    holes.push(`data: ${JSON.stringify({ message: { type: "user", finished: true, content: [{ type: "text", text: "Pending-tool summary" }] }, retainedMessageIds: ["keep-1", null, "", null, "keep-2"] })}\n\ndata: [DONE]\n\n`)
+    holes.push(`data: ${JSON.stringify({ message: { type: "user", finished: true, content: [{ type: "text", text: "Pending-tool summary" }] }, retainedMessageIds: ["keep-1", null, "", null, "keep-2"] })}\n\ndata: ${JSON.stringify({ contextInfo: { contextWindowTokens: 204800, maxOutputTokens: 32768 } })}\n\ndata: [DONE]\n\n`)
     expect(holes.finish().retainedMessageIds).toEqual(["keep-1", "keep-2"])
     const badRetained = new NativeSummaryStream()
     expect(() => badRetained.push(`data: ${JSON.stringify({ message: { type: "user", finished: true, content: [{ type: "text", text: "x" }] }, retainedMessageIds: ["ok", 42] })}\n\n`)).toThrow("strings or nullish holes")
+    const regressed = new NativeSummaryStream()
+    regressed.push(`data: ${JSON.stringify({ message: { type: "user", finished: false, content: [{ type: "text", text: "FULL TEXT" }] } })}\n\n`)
+    expect(() => regressed.push(`data: ${JSON.stringify({ message: { type: "user", finished: false, content: [{ type: "text", text: "FULL" }] } })}\n\n`)).toThrow("summary text regressed")
+    const afterFinal = new NativeSummaryStream()
+    afterFinal.push(`data: ${JSON.stringify({ message: { type: "user", finished: true, content: [{ type: "text", text: "GOOD" }] }, retainedMessageIds: ["k"] })}\n\n`)
+    expect(() => afterFinal.push(`data: ${JSON.stringify({ message: { type: "user", finished: false, content: [{ type: "text", text: "GOOD more" }] } })}\n\n`)).toThrow("after the finished summary")
+    const rewritten = new NativeSummaryStream()
+    rewritten.push(`data: ${JSON.stringify({ message: { type: "user", messageId: "sum-same", finished: true, content: [{ type: "text", text: "RAW ANALYSIS LONG" }] } })}\n\n`)
+    rewritten.push(`data: ${JSON.stringify({ message: { type: "user", messageId: "sum-same", finished: true, content: [{ type: "text", text: "Final continuation summary" }] }, retainedMessageIds: ["k"] })}\n\n`)
+    rewritten.push(`data: ${JSON.stringify({ contextInfo: { contextWindowTokens: 204800, maxOutputTokens: 32768 } })}\n\ndata: [DONE]\n\n`)
+    expect(rewritten.finish().summaryMessage.content[0].text).toBe("Final continuation summary")
+    const noContext = new NativeSummaryStream()
+    noContext.push(`data: ${JSON.stringify({ message: { type: "user", finished: true, content: [{ type: "text", text: "x" }] }, retainedMessageIds: ["k"] })}\n\ndata: [DONE]\n\n`)
+    expect(() => noContext.finish()).toThrow("without final contextInfo")
+    const noRetained = new NativeSummaryStream()
+    noRetained.push(`data: ${JSON.stringify({ message: { type: "user", finished: true, content: [{ type: "text", text: "x" }] } })}\n\ndata: ${JSON.stringify({ contextInfo: { contextWindowTokens: 204800 } })}\n\ndata: [DONE]\n\n`)
+    expect(() => noRetained.finish()).toThrow("without retainedMessageIds")
   })
 
   test("session store scopes by token/model/tools, consumes atomically and expires", () => {
@@ -1099,5 +1183,87 @@ describe("local rewrite: native-first pruning with many small task groups", () =
     // Binary search should be roughly O(log n) serializations. This bound is
     // deliberately loose for slow CI but rejects the previous per-group rescan.
     expect(elapsed).toBeLessThan(5000)
+  })
+})
+
+describe("local rewrite: single-writer persistence lease", () => {
+  test("a live other process owning the directory disables disk persistence; dead-owner lock is recovered", async () => {
+    const dir = path.join(tmp, "persistence-other-process")
+    fs.mkdirSync(dir, { recursive: true })
+    const lockFile = path.join(dir, ".catpaw-native-sessions.lock")
+    const child = spawn(process.execPath, ["-e", "setInterval(()=>{}, 1000)"], { stdio: "ignore" })
+    try {
+      expect(Number.isInteger(child.pid)).toBe(true)
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: child.pid, token: "other-process-owner", createdAt: Date.now() }), { mode: 0o600 })
+      expect(createNativeSessionPersistence(dir)).toBeNull()
+      fake.state.turnFramesQueue = [[nativeFrame({ id: "locked-1", finished: true, content: [text("LOCKED-MEMORY-ONLY")] })]]
+      const plugin = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true })
+      const res = await chat(await plugin.auth.loader(getAuth), { tools: nativeTools, messages: [{ role: "user", content: "memory only" }] })
+      expect((await res.json()).choices[0].message.content).toBe("LOCKED-MEMORY-ONLY")
+      expect(fs.existsSync(path.join(dir, ".catpaw-native-sessions.json"))).toBe(false)
+      expect(JSON.parse(fs.readFileSync(lockFile, "utf8")).token).toBe("other-process-owner")
+      plugin.closeNativeSessions()
+    } finally {
+      if (child.exitCode === null) {
+        await new Promise((resolve) => { child.once("exit", resolve); child.kill() })
+      }
+    }
+    const recovered = createNativeSessionPersistence(dir)
+    expect(recovered).not.toBeNull()
+    expect(JSON.parse(fs.readFileSync(lockFile, "utf8")).pid).toBe(process.pid)
+    recovered.release()
+    expect(fs.existsSync(lockFile)).toBe(false)
+  })
+
+  test("a second persistence owner in the same process is memory-only until the first releases", () => {
+    const dir = path.join(tmp, "persistence-same-process")
+    const first = createNativeSessionPersistence(dir)
+    expect(first).not.toBeNull()
+    if (process.platform !== "win32") expect(fs.statSync(path.join(dir, ".catpaw-native-sessions.lock")).mode & 0o777).toBe(0o600)
+    expect(createNativeSessionPersistence(dir)).toBeNull()
+    expect(first.release()).toBe(true)
+    expect(first.save([])).toBe(false)
+    expect(first.load()).toEqual([])
+    expect(first.release()).toBe(false)
+    const next = createNativeSessionPersistence(dir)
+    expect(next).not.toBeNull()
+    expect(next.release()).toBe(true)
+  })
+
+  test("recent malformed or half-written lock is never stolen; an old corrupt lock is reclaimable", () => {
+    const recentDir = path.join(tmp, "persistence-corrupt-recent")
+    fs.mkdirSync(recentDir, { recursive: true })
+    const recentLock = path.join(recentDir, ".catpaw-native-sessions.lock")
+    fs.writeFileSync(recentLock, "{half")
+    expect(createNativeSessionPersistence(recentDir)).toBeNull()
+    expect(fs.readFileSync(recentLock, "utf8")).toBe("{half") // a live starter may still be publishing; leave it alone
+    const oldDir = path.join(tmp, "persistence-corrupt-old")
+    fs.mkdirSync(oldDir, { recursive: true })
+    const oldLock = path.join(oldDir, ".catpaw-native-sessions.lock")
+    fs.writeFileSync(oldLock, "{half")
+    const oldTime = new Date(Date.now() - 30_000)
+    fs.utimesSync(oldLock, oldTime, oldTime)
+    const recovered = createNativeSessionPersistence(oldDir)
+    expect(recovered).not.toBeNull()
+    expect(JSON.parse(fs.readFileSync(oldLock, "utf8")).pid).toBe(process.pid)
+    recovered.release()
+  })
+
+  test("a reclaim guard is never stolen by age; only its owner may replace a stale lock", () => {
+    const dir = path.join(tmp, "persistence-reclaim-guard")
+    fs.mkdirSync(dir, { recursive: true })
+    const lockFile = path.join(dir, ".catpaw-native-sessions.lock")
+    const guard = path.join(dir, ".catpaw-native-sessions.reclaim.d")
+    fs.writeFileSync(lockFile, JSON.stringify({ pid: 2147483646, token: "dead-owner", createdAt: Date.now() - 1000 }))
+    fs.mkdirSync(guard)
+    const longAgo = new Date(Date.now() - 60_000)
+    fs.utimesSync(guard, longAgo, longAgo)
+    expect(createNativeSessionPersistence(dir)).toBeNull()
+    expect(JSON.parse(fs.readFileSync(lockFile, "utf8")).token).toBe("dead-owner")
+    fs.rmdirSync(guard)
+    const recovered = createNativeSessionPersistence(dir)
+    expect(recovered).not.toBeNull()
+    expect(JSON.parse(fs.readFileSync(lockFile, "utf8")).pid).toBe(process.pid)
+    recovered.release()
   })
 })

@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-catpaw-auth",
-  "version": "0.2.15",
+  "version": "0.2.16",
   "description": "OpenCode & Magpie provider plugin for Meituan's 妙手 CatPaw (ai.catpaw.meituan.com): web sign-in or the desktop client's saved credentials, chat through the round/event/turn protocol, models and credit balance",
   "type": "module",
   "main": "./opencode.mjs",
@@ -12,6 +12,7 @@
     "native_proto.mjs",
     "native_image_codec.mjs",
     "native_session_persistence.mjs",
+    "proc.mjs",
     "opencode.mjs",
     "opencode2.mjs",
     "README.md"
