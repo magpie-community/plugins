@@ -2072,6 +2072,10 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       remove(oldest)
     }
   }
+  const toolScopeMatches = (session, toolNames, toolHash) => {
+    if (typeof toolHash === "string" && typeof session.toolHash === "string") return toolHash === session.toolHash
+    return !Array.isArray(toolNames) || (toolNames.length === session.state.availableTools.length && toolNames.every((n, i) => n === session.state.availableTools[i]))
+  }
   const serializedState = (state) => ({
     phase: state.phase, conversationId: state.conversationId, turnRequestId: state.turnRequestId, revision: state.revision,
     pendingCalls: state.pendingCalls, modelType: state.modelType, systemPromptContext: state.systemPromptContext,
@@ -2081,7 +2085,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
     if (!persistence || !hydrated) return
     const rows = [...sessions].filter((s) => s.completed || (s.pendingIds?.length || 0) > 0).map((s) => ({
       stateData: serializedState(s.state), tokenHash: s.tokenHash, pendingIds: [...s.pendingIds], completed: s.completed === true,
-      expiresAt: s.expiresAt, clientHash: s.clientHash, clientLength: s.clientLength, finalText: s.finalText, contextInfo: s.contextInfo,
+      expiresAt: s.expiresAt, clientHash: s.clientHash, clientLength: s.clientLength, finalText: s.finalText, contextInfo: s.contextInfo, toolHash: s.toolHash,
     }))
     persistence.save(rows)
   }
@@ -2109,7 +2113,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
           state.rulesMessage = typeof sd.rulesMessage === "string" ? sd.rulesMessage : ""
           state.toolConfigs = sd.toolConfigs; state.availableTools = sd.availableTools
           const expiresAt = Number.isFinite(raw.expiresAt) ? raw.expiresAt : 0
-          const session = { state, tokenHash: raw.tokenHash, pendingIds: [...rawIds], completed: raw.completed === true, expiresAt, clientHash: raw.clientHash, clientLength: raw.clientLength, finalText: raw.finalText, contextInfo: raw.contextInfo || null }
+          const session = { state, tokenHash: raw.tokenHash, pendingIds: [...rawIds], completed: raw.completed === true, expiresAt, clientHash: raw.clientHash, clientLength: raw.clientLength, finalText: raw.finalText, contextInfo: raw.contextInfo || null, toolHash: typeof raw.toolHash === "string" ? raw.toolHash : undefined }
           if (session.completed) {
             if (state.phase !== "complete" || typeof session.clientHash !== "string" || !Number.isInteger(session.clientLength) || typeof session.finalText !== "string") continue
             session.pendingIds = []
@@ -2127,13 +2131,13 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       prune()
       persist()
     },
-    create(state, tokenHash) {
-      const session = { state, tokenHash, pendingIds: [], completed: false, expiresAt: now() + ttlMs }
+    create(state, tokenHash, toolHash) {
+      const session = { state, tokenHash, toolHash: typeof toolHash === "string" ? toolHash : undefined, pendingIds: [], completed: false, expiresAt: now() + ttlMs }
       sessions.add(session)
       prune()
       return session
     },
-    claim(messages, { tokenHash, modelType, toolNames }) {
+    claim(messages, { tokenHash, modelType, toolNames, toolHash }) {
       prune()
       if (!Array.isArray(messages) || !messages.length) return null
       let start = messages.length
@@ -2153,7 +2157,11 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       const assistant = messages[start - 1]
       const historyCalls = Array.isArray(assistant?.tool_calls) ? assistant.tool_calls : []
       if (assistant?.role !== "assistant" || historyCalls.length !== ids.length || historyCalls.some((c) => !expected.has(c?.id))) return null
-      if (Array.isArray(toolNames) && (toolNames.length !== state.availableTools.length || toolNames.some((n, i) => n !== state.availableTools[i]))) return null
+      for (const historyCall of historyCalls) {
+        const original = state.pendingCalls.find((c) => c.id === historyCall.id)
+        if (!original || historyCall.type !== "function" || historyCall.function?.name !== original.name || historyCall.function?.arguments !== original.arguments) return null
+      }
+      if (!toolScopeMatches(session, toolNames, toolHash)) return null
       const byId = new Map(trailing.map((m) => [m.tool_call_id, m]))
       if (byId.size !== ids.length) return null
       // At the official threshold the caller first requests summary_stream on
@@ -2167,20 +2175,25 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       persist()
       return { session, state, results, needsSummary }
     },
-    async claimNextUser(messages, { tokenHash, modelType, toolNames }) {
+    async claimNextUser(messages, { tokenHash, modelType, toolNames, toolHash }) {
       prune()
       if (!Array.isArray(messages) || messages.length < 2) return null
       for (const session of [...sessions]) {
         if (!session.completed || session.tokenHash !== tokenHash) continue
         const state = session.state
         if (state.phase !== "complete" || state.modelType !== modelType) continue
-        if (Array.isArray(toolNames) && (toolNames.length !== state.availableTools.length || toolNames.some((n, i) => n !== state.availableTools[i]))) continue
+        if (!toolScopeMatches(session, toolNames, toolHash)) continue
         if (messages.length !== session.clientLength + 2) continue
         const assistant = messages[session.clientLength], nextUser = messages[session.clientLength + 1]
         if (assistant?.role !== "assistant" || nextUser?.role !== "user") continue
         const text = typeof assistant.content === "string" ? assistant.content : Array.isArray(assistant.content) ? assistant.content.map((b) => typeof b === "string" ? b : b?.type === "text" ? b.text || "" : "").join("") : ""
         if (text.trim() !== String(session.finalText ?? "").trim()) continue
-        if (await nativeMessagesFingerprint(messages.slice(0, session.clientLength)) !== session.clientHash) continue
+        const prefixHash = await nativeMessagesFingerprint(messages.slice(0, session.clientLength))
+        // Hashing tens of KB is async. A concurrent request for the same next
+        // user task may have consumed this completed session while we awaited;
+        // re-check ownership atomically before mutating or returning it.
+        if (!sessions.has(session) || !session.completed || session.tokenHash !== tokenHash || state.phase !== "complete") continue
+        if (prefixHash !== session.clientHash) continue
         const needsSummary = nativeContextTight(session.contextInfo)
         session.completed = false
         session.expiresAt = now() + ttlMs
@@ -2239,7 +2252,12 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
   if (store) store.hydrate(proto.NativeConversation)
   const input = Array.isArray(chat.messages) ? chat.messages.slice() : []
   if (!input.length) return null
-  const timeout = signal ?? AbortSignal.timeout(15 * 60e3)
+  const callerSignal = signal ?? AbortSignal.timeout(15 * 60e3)
+  // One controller covers both the caller's timeout/abort and a downstream
+  // SSE consumer cancelling its response body after headers were committed.
+  const abortController = new AbortController()
+  const timeout = AbortSignal.any([callerSignal, abortController.signal])
+  const abort = () => { try { abortController.abort("native downstream cancelled") } catch {} }
   const modelType = spec?.type ?? modelTypeOf(chat.model)
   const transport = new proto.NativeHTTPTransport({ origin: ORIGIN, headers: gatewayHeaders(token), fetchImpl: fetch })
   const tokenHash = await nativeTokenFingerprint(token)
@@ -2247,7 +2265,8 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
   const clientHash = await nativeMessagesFingerprint(input)
   if (store) {
     const toolNames = Array.isArray(chat.tools) ? chat.tools.map((t) => t?.function?.name) : []
-    const claimed = store.claim(input, { tokenHash, modelType, toolNames })
+    const toolHash = await nativeMessagesFingerprint(Array.isArray(chat.tools) ? chat.tools : [])
+    const claimed = store.claim(input, { tokenHash, modelType, toolNames, toolHash })
     if (claimed) {
       let ready = true
       if (claimed.needsSummary) {
@@ -2255,7 +2274,10 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
           const packed = await transport.summaryStream(claimed.state, timeout)
           claimed.session.contextInfo = packed.contextInfo || null
           claimed.session.compacted = true
-        } catch {
+        } catch (e) {
+          // A caller cancellation is not an upstream summary refusal. Do not
+          // start extra work (a fresh round) for a request that is already gone.
+          if (timeout.aborted) { store.discard({ session: claimed.session }); throw e }
           // Official auto-compact falls through to the next turn when summary
           // fails. Here an untrusted/failed summary instead renews a fresh
           // byte-budgeted round; the user request itself is never lost.
@@ -2266,7 +2288,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
       if (ready) {
         try {
           const response = await transport.continueWithToolResults(claimed.state, claimed.results, timeout)
-          return { state: claimed.state, transport, response, session: claimed.session, store, clientLength, clientHash }
+          return { state: claimed.state, transport, response, session: claimed.session, store, clientLength, clientHash, abort }
         } catch (e) {
           store.discard({ session: claimed.session })
           // Only a shape/size rejection before the turn is sent may fall back to
@@ -2275,7 +2297,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
         }
       }
     }
-    const next = await store.claimNextUser(input, { tokenHash, modelType, toolNames })
+    const next = await store.claimNextUser(input, { tokenHash, modelType, toolNames, toolHash })
     if (next) {
       let ready = true
       if (next.needsSummary) {
@@ -2283,7 +2305,8 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
           const packed = await transport.summaryStream(next.state, timeout)
           next.session.contextInfo = packed.contextInfo || null
           next.session.compacted = true
-        } catch {
+        } catch (e) {
+          if (timeout.aborted) { store.discard({ session: next.session }); throw e }
           ready = false
           store.discard({ session: next.session })
         }
@@ -2292,7 +2315,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
         try {
           const prepared = await proto.prepareNativeImages([next.message])
           const response = await transport.continueWithUserMessage(next.state, prepared.messages[0], timeout)
-          return { state: next.state, transport, response, session: next.session, store, clientLength, clientHash }
+          return { state: next.state, transport, response, session: next.session, store, clientLength, clientHash, abort }
         } catch (e) {
           store.discard({ session: next.session })
           if (!(e instanceof proto.NativeValidationError)) throw e
@@ -2306,7 +2329,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
   const state = new proto.NativeConversation()
   let response
   try {
-    const prepared = await proto.prepareNativeImages(input)
+    const prepared = await proto.prepareNativeRoundInput(input, chat.tools, modelType)
     response = await transport.openRound(state, {
       messages: prepared.messages,
       tools: chat.tools,
@@ -2317,7 +2340,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store }) {
     if (e instanceof proto.NativeValidationError) return null
     throw e
   }
-  return { state, transport, response, session: store?.create(state, tokenHash), store, clientLength, clientHash }
+  return { state, transport, response, session: store?.create(state, tokenHash, await nativeMessagesFingerprint(Array.isArray(chat.tools) ? chat.tools : [])), store, clientLength, clientHash, abort }
 }
 
 function nativeToolResult(result) {
@@ -2466,6 +2489,13 @@ function nativeToolStreamingResponse(meta, opened, signal) {
       keepalive = null
       if (onAbort) { signal?.removeEventListener?.("abort", onAbort); onAbort = null }
       abortUpstream()
+      // The downstream consumer is gone: stop spending vendor generation on
+      // this turn and do not arm a pending/completed state for a response it
+      // never received. The finishing readTurn observes the aborted signal and
+      // rejects rather than settling successfully.
+      try { opened.state?.cancel?.("native downstream cancelled") } catch {}
+      try { opened.store?.discard(opened) } catch {}
+      try { opened.abort?.() } catch {}
     },
   })
   return new Response(body, { status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } })
@@ -3218,4 +3248,4 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
 }
 
 // for tests
-export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, boundedPrompt, messagesWithToolInstruction, flattenMessagesForPrompt, upstreamBodyBytes, clipUtf8Middle, UPSTREAM_BODY_BUDGET, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, repairJson, callsOfBody, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage, callsOfReply, containsLeakedToolTemplate, sanitizeAssistantHistory, isEmptyToolReply, nativeToolsEligible, createNativeSessionStore }
+export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, boundedPrompt, messagesWithToolInstruction, flattenMessagesForPrompt, upstreamBodyBytes, clipUtf8Middle, UPSTREAM_BODY_BUDGET, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, repairJson, callsOfBody, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage, callsOfReply, containsLeakedToolTemplate, sanitizeAssistantHistory, isEmptyToolReply, nativeToolsEligible, createNativeSessionStore, nativeToolStreamingResponse }

@@ -13,6 +13,12 @@
 
 export const OFFICIAL_IMAGE_TARGET_BYTES = 1_048_576
 export const OFFICIAL_IMAGE_HARD_BYTES = 3_145_728
+// The vendor's 1 MiB target accompanies an S3-upload flow. This fork sends
+// transformed data URLs inline in a 1,000,000-byte native request, so inline
+// output uses a smaller decoded-image target that keeps base64 + the rest of
+// the request inside that hard transport budget. Direct codec callers retain
+// the official three-megabyte hard limit fallback unless they opt in.
+export const INLINE_IMAGE_TARGET_BYTES = 640 * 1024
 export const OFFICIAL_IMAGE_DIMENSION_STEPS = [2000, 1600, 1280, 1024, 800, 640]
 export const OFFICIAL_IMAGE_QUALITY_STEPS = [85, 75, 65, 50, 35, 25]
 const MAX_DIMENSION_WITHOUT_RESIZE = 2000
@@ -22,6 +28,12 @@ const cache = new Map()
 
 export function clearNativeImageCompressionCache() {
   cache.clear()
+}
+
+export function nativeImageCompressionCacheStats() {
+  let keyChars = 0, valueUrlChars = 0
+  for (const [key, value] of cache) { keyChars += key.length; valueUrlChars += typeof value?.url === "string" ? value.url.length : 0 }
+  return { entries: cache.size, keyChars, valueUrlChars }
 }
 
 function encodeBase64(buf) {
@@ -38,11 +50,17 @@ export async function compressNativeImageDataUrl(url, {
   qualitySteps = OFFICIAL_IMAGE_QUALITY_STEPS,
 } = {}) {
   if (!Number.isInteger(targetBytes) || !Number.isInteger(hardMaxBytes) || targetBytes <= 0 || hardMaxBytes < targetBytes) throw new TypeError("invalid image compression byte limits")
+  if (!Array.isArray(dimensionSteps) || !dimensionSteps.length || dimensionSteps.some((n) => !Number.isInteger(n) || n <= 0)) throw new TypeError("invalid image dimension ladder")
+  if (!Array.isArray(qualitySteps) || !qualitySteps.length || qualitySteps.some((n) => !Number.isInteger(n) || n < 1 || n > 100)) throw new TypeError("invalid image quality ladder")
   if (typeof Bun === "undefined" || typeof Bun.Image !== "function") {
     return { url, compressed: false, originalBytes: null, bytes: null, width: null, height: null, skipped: "no-image-codec" }
   }
   if (typeof url !== "string" || !/^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(url)) throw new TypeError("image compression accepts inline PNG/JPEG/WebP data URLs only")
-  const key = `${targetBytes}:${hardMaxBytes}:${url}`
+  // Never retain a multi-megabyte source data URL as a Map key. Keep only a
+  // fixed-size content digest; the cached value for a compressed image is the
+  // much smaller replacement URL.
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url))
+  const key = `${targetBytes}:${hardMaxBytes}:${dimensionSteps.join(",")}:${qualitySteps.join(",")}:${[...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")}`
   const hit = cache.get(key)
   if (hit) return { ...hit }
   const comma = url.indexOf(",")

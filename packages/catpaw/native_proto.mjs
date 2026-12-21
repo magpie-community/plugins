@@ -87,7 +87,10 @@ export function nativeChoice(value) {
   return "auto"
 }
 
-const MAX_IMAGE_URL_BYTES = 8 * 1024 * 1024
+// Pre-compression source bound. The surrounding native eligibility check still
+// caps the whole messages JSON at 32 MiB; Bun.Image turns large source PNGs
+// into a much smaller inline JPEG before the 1 MB native request is built.
+const MAX_IMAGE_URL_BYTES = 32 * 1024 * 1024
 const IMAGE_DATA_PREFIXES = new Set(["data:image/png;base64", "data:image/jpeg;base64", "data:image/jpg;base64", "data:image/webp;base64"])
 
 function validNativeImageUrl(url) {
@@ -177,7 +180,13 @@ export async function prepareNativeImages(messages, options = {}) {
       if (/^data:/i.test(url)) {
         codec ??= await import("./native_image_codec.mjs")
         let compressed
-        try { compressed = await codec.compressNativeImageDataUrl(url, options) } catch (e) { throw invalid(String(e?.message ?? e)) }
+        try {
+          compressed = await codec.compressNativeImageDataUrl(url, {
+            targetBytes: codec.INLINE_IMAGE_TARGET_BYTES,
+            hardMaxBytes: codec.INLINE_IMAGE_TARGET_BYTES,
+            ...options,
+          })
+        } catch (e) { throw invalid(String(e?.message ?? e)) }
         if (compressed.originalBytes !== null && compressed.originalBytes !== undefined) {
           stats.originalBytes += compressed.originalBytes
           stats.finalBytes += compressed.bytes
@@ -196,6 +205,30 @@ export async function prepareNativeImages(messages, options = {}) {
     result.push(changed ? { ...msg, content } : msg)
   }
   return { messages: result, stats }
+}
+
+/**
+ * Compress inline images for a fresh native round and dry-build the complete
+ * request body. A fixed 640 KiB decoded target is usually enough, but large
+ * tool definitions/system text or an image at the quality-25 floor can leave
+ * too little room for base64 expansion. In that case retry the documented
+ * lower ladder targets until the actual serialized body fits; never send a
+ * request known to exceed the hard budget.
+ */
+export async function prepareNativeRoundInput(messages, tools, modelType, options = {}) {
+  const targets = [undefined, 512 * 1024, 384 * 1024, 256 * 1024, 128 * 1024, 64 * 1024]
+  let lastBudgetError = null
+  for (const target of targets) {
+    const prepared = await prepareNativeImages(messages, target === undefined ? options : { ...options, targetBytes: target, hardMaxBytes: target })
+    try {
+      buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: prepared.messages, tools, toolChoice: "auto", modelType })
+      return prepared
+    } catch (e) {
+      if (e instanceof NativeValidationError && String(e.message).includes("exceeds budget even with only its newest image")) { lastBudgetError = e; continue }
+      throw e
+    }
+  }
+  throw lastBudgetError || invalid("native image could not fit the upstream body budget")
 }
 
 function nativeToolArguments(value) {
@@ -366,14 +399,22 @@ export function buildNativeRound({ conversationId, turnRequestId, messages, tool
   // omission visible to the model.
   if (maxBytes() > targetBytes) {
     const groups = nativeHistoryGroups(round.messages)
-    while (groups.length > 1 && maxBytes() > targetBytes) {
-      groups.shift()
-      omittedGroups += 1
-      round.messages = groups.flat()
-      turn.message = round.messages[round.messages.length - 1]
+    if (groups.length > 1) {
+      // Dropping complete old groups is monotonic in serialized size. Binary
+      // search the smallest prefix to omit instead of re-stringifying nearly
+      // the whole history once per group (O(n²) for many small user tasks).
+      let lo = 0, hi = groups.length - 1
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2)
+        round.messages = groups.slice(mid).flat()
+        turn.message = round.messages[round.messages.length - 1]
+        if (maxBytes() > targetBytes) lo = mid + 1
+        else hi = mid
+      }
+      omittedGroups = lo
     }
     if (omittedGroups > 0) {
-      round.messages = nativeHistoryOmissionMarker(groups.flat())
+      round.messages = nativeHistoryOmissionMarker(groups.slice(omittedGroups).flat())
       turn.message = round.messages[round.messages.length - 1]
     }
   }
@@ -924,8 +965,10 @@ export class NativeSummaryStream {
     if (contextInfo) this.contextInfo = contextInfo
     const retained = parsed.retainedMessageIds ?? payload.retainedMessageIds
     if (retained !== undefined) {
-      if (!Array.isArray(retained) || retained.length > 100000 || retained.some((id) => typeof id !== "string" || !id)) throw invalid("native summary retainedMessageIds must be an array of non-empty strings")
-      this.retainedMessageIds = [...retained]
+      // Official schema is array(string|nullish) followed by filtering. Real
+      // summary_stream while a tool call is pending includes null holes.
+      if (!Array.isArray(retained) || retained.length > 100000 || retained.some((id) => id !== null && id !== undefined && typeof id !== "string")) throw invalid("native summary retainedMessageIds must be an array of strings or nullish holes")
+      this.retainedMessageIds = retained.filter((id) => typeof id === "string" && id.length > 0)
     }
     const candidates = [payload.message, payload.data && typeof payload.data === "object" ? payload.data.message : undefined, payload.result && typeof payload.result === "object" ? payload.result.message : undefined].filter((m) => m !== undefined && m !== null)
     if (candidates.length > 1 && candidates.some((x) => JSON.stringify(x) !== JSON.stringify(candidates[0]))) throw invalid("native summary message envelopes conflict")

@@ -60,8 +60,12 @@ magpie plugin options catpaw '{"nativeTools":true}'
   不重发 round/event/旧历史。匹配使用先前客户端历史的 SHA-256 和最终文本；历史被编辑、缺失、
   变化、多条新消息或任何错误都不猜，直接回落新 round。工具续接再次返回调用会反复重新挂起。
 - 会话表只存在当前 worker 内存，默认 TTL 60 分钟、最多 64 个会话 / 512 个待续接调用 id；
-  绑定 token SHA-256 指纹、`modelType` 和工具名清单；工具续接原子领取，匹配不消费之前先验证
-  全部结果、调用表、尾随角色及（最终回答后续接时）完整历史 hash 与最终文本。worker 重启、
+  绑定 token SHA-256 指纹、`modelType` 和**完整工具定义 JSON 的 SHA-256**（不只比名称）；工具续接
+  还要求历史 assistant 重放的每个调用 `name`/原始 `arguments` 与该会话 pending 调用逐字一致，
+  否则不续接，避免用旧 toolConfigs/另一组参数继续。工具续接同步原子领取；completed 新用户
+  匹配需要先算历史 SHA-256，异步等待后会再次确认 session 仍在表、仍 completed 且 token/phase
+  未变才消费，因此同一新任务的并发 HTTP 请求恰有一个续接，其余安全新 round。匹配不消费之前
+  先验证全部结果、调用表、尾随角色及完整历史 hash 与最终文本。worker 重启、
   账户/模型/工具变更、部分结果、历史变化、TTL 过期或任何错误后均安全退回“全新 native round +
   完整历史”的无状态路径，不会串号或重复执行。续接失败（如 429）丢弃该会话，客户端重试安全开新轮。
 - **可选的进程重启续接（本地 fork）**：插件有 `directory` 数据目录时，把已结算的空闲状态
@@ -71,12 +75,16 @@ magpie plugin options catpaw '{"nativeTools":true}'
   不保存正在流式传输的状态**。新 worker/插件实例启动后自动校验并恢复；损坏、版本不符、字段
   不完整或过期的项忽略，读写失败只退回内存表/无状态新 round，不影响请求。没有 `directory`
   或权限不足时不启用持久化。可显式 `persistNativeSessions:false` 或环境变量
-  `CATPAW_PERSIST_NATIVE_SESSIONS=0` 关闭落盘。
+  `CATPAW_PERSIST_NATIVE_SESSIONS=0` 关闭落盘。**持久化假设单一 writer/worker 独占该数据目录**：
+  没有跨进程文件锁；不要让多个同时存活的 worker 共享同一 directory，否则可能重复领取或旧快照
+  回写复活已消费状态；需要横向扩容时应换分布式状态或显式关闭持久化。
 - **原生优先的长历史预算**：纯文本长会话不再因超过旧 700 KB 就退回扁平 prompt。构建实际
   native round/turn 时按完整任务组从最旧开始省略（tool_use 与对应 tool_result 永不拆开），
   默认压到 ≤650 KB 稳态目标（`CATPAW_NATIVE_HISTORY_BUDGET` 可调，最高 1 MB 硬上限）；
   保留最近任务与全部保留组内文，并在首条保留 user 中明确写入
-  `[Earlier conversation history omitted …]`。单组本身超硬预算则预检失败回落文本。
+  `[Earlier conversation history omitted …]`。按序列化大小随组数单调下降，二分搜索需省略的最旧
+  完整组前缀（O(log n) 次真实 dry 序列化，不再每丢一组重序列化整段历史），再一次性加
+  omission marker。单组本身超硬预算则预检失败回落文本。
 - **官方 `contextInfo` token 阈值保护（本地 fork 新增）**：解析每个 native turn 最终 SSE 帧的
   `contextInfo`，校验整数/比例字段并保留 `contextWindowTokens/maxOutputTokens/maxTokens/
   compactThresholdTokens/totalUsageTokens/compactRatio`。按官方同款公式计算阈值：现代模式
@@ -85,23 +93,37 @@ magpie plugin options catpaw '{"nativeTools":true}'
     工具结果或 completed 新用户任务之前，先向**同一活会话**发官方 `action:"summary_stream"`：
     带同 conversationId/source/modelType/mode/toolVersion/toolConfigs/权限等，不带重复历史或
     transcriptPath；解析 SSE 的累计 `type:user` 摘要快照、最终 finished user 摘要、
-    `retainedMessageIds`、最终 `contextInfo`，必须干净 `[DONE]`。成功后更新会话预算并继续原来的
+    `retainedMessageIds`（真实“等待工具结果”时数组可含 null 空洞，按官方 schema 过滤，只保留
+    非空字符串）、最终 `contextInfo`，必须干净 `[DONE]`。成功后更新会话预算并继续原来的
     工具/新用户 `/turn`，不丢失请求；摘要失败/格式不完整则安全改走全新 native round，由既有按
-    任务组字节预算裁剪旧历史。阈值决策只使用服务端真实 usage，不用自估 tokenizer 伪造。
+    任务组字节预算裁剪旧历史。若调用方 signal 已取消（摘要途中客户端断开），不把取消当摘要失败，
+    不额外启动回落 round。阈值决策只使用服务端真实 usage，不用自估 tokenizer 伪造。
 - **原生视觉**：`nativeTools:true` 同时启用官方 `image_url → imageUrl{url,detail}` 结构化图片
   （默认可用，`nativeImages:false` 可单独关闭）。支持内联 PNG/JPEG/WebP data URL 与合规 HTTPS；
-  图片只在 user 消息，URL ≤8 MiB，校验字符集/detail/角色。模型仅对官方列表 `supportImage:true`
+  图片只在 user 消息，**压缩前源 URL ≤32 MiB**（整个原始 messages JSON 仍 ≤32 MiB），校验字符集/detail/角色。模型仅对官方列表 `supportImage:true`
   的模型声明 image modality。视觉历史保留已验证的 1 MB 原生预算：超限时按时间省略最旧图片并
   写中性占位，始终保留最新图片与全部文字/工具记录；最新单图都放不下则明确拒绝。
-- **官方同款内联图片压缩阶梯**（Bun `Bun.Image`）：小图（原始 ≤1 MiB 且宽高 ≤2000）原样保留；
-  其余按官方维度阶梯 `2000/1600/1280/1024/800/640` × JPEG 质量 `85/75/65/50/35/25` 缩放转码，
-  取首个 ≤1,048,576 B；仍无则取 ≤3,145,728 B fallback，仍放不下则明确失败。输入为 data URL
-  时压缩结果仍在本地；同图在后续轮次命中进程内 LRU，不重复转码。远端 HTTPS URL 不下载/不转码；
+- **官方同款内联图片压缩阶梯**（Bun `Bun.Image`）：维度阶梯 `2000/1600/1280/1024/800/640`
+  × JPEG 质量 `85/75/65/50/35/25`。直接调用 codec 的默认仍是官方 target `1,048,576 B` / hard
+  `3,145,728 B`（为将来 S3 上传路径保留）；**插件内联发送路径**没有 S3，为把 base64 加其它请求
+  内容放进 1 MB 原生 body，采用解码目标/硬上限 `640 KiB`（`INLINE_IMAGE_TARGET_BYTES`）：
+  原始 ≤640 KiB 且宽高 ≤2000 才 byte-for-byte 原样，其余逐级缩放的 JPEG 必须 ≤640 KiB，
+    不能达标则明确失败，不再接受可能撑爆 body 的 3 MB fallback。640 KiB 压缩图若叠加很长
+    system/tools/正文仍会超 body，新 round 的 `prepareNativeRoundInput` 会先 dry-build 真实
+    payload，若报“仅最新图仍超预算”，依次用 512/384/256/128/64 KiB 更低目标重压并再验证，
+    只有 roundBody 实测 ≤1,000,000B 才发送；仍不能 fit 才明确预检失败回落。大源 PNG（甚至旧 8 MiB URL
+  上限以上、仍 ≤32 MiB）先由 codec 解压再缩到内联预算；超出新源上限仍拒绝。输入为 data URL
+  时压缩结果仍在本地；同图在后续轮次命中进程内 48 项 LRU，不重复转码；缓存键仅为 URL 的
+  SHA-256 摘要，绝不长期保留多 MB 原始 data URL。远端 HTTPS URL 不下载/不转码；
   无 `Bun.Image` 的运行环境保持原行为（不因无法压缩而使图片不可用）。
 - 流式调用会先等 `round` / `event`（新会话）被接受且最终 `turn` 返回 HTTP 200 响应头，
   之后才提交 HTTP 200 SSE；续接只等该 `/turn`。401 登录失效、402 余额不足、429 限流及其
   `Retry-After` 等错误保持与默认路径相同的分类。响应已开始后的协议/读取错误只能以 SSE
   error chunk 报出。
+- **原生流下游取消**：客户端取消失去 SSE consumer 时，底层 `ReadableStream.cancel` 会立即
+  `state.cancel()`、`store.discard()` 并 abort 本请求上游 signal；读循环因 abort 失败而不会
+  settle/arm pending 或 completed 状态，也不再消耗上游生成。摘要途中调用方 abort 同样先
+  discard 已领取状态再传播取消，不会残留到 TTL。
 - `tool_use` 的 `toolParams` 在流式快照中可能只是 JSON 前缀；只向客户端转发增量，
   累计的 reasoning/正文/参数必须只增长不能改写；结束快照必须完整、消息必须 finished、
   SSE 必须带 `[DONE]` 且正常 EOF，否则明确报错。
