@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeAll, afterAll, beforeEach } from "bun:test"
+﻿import { describe, test, expect, beforeAll, afterAll, beforeEach } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -76,22 +76,6 @@ describe("local rewrite: native vision capability advertisement", () => {
     expect(cfg.provider.catpaw.models["deepseek-v4-pro"].modalities.input).toEqual(["text"])
   })
 
-  test("legacy production gate enables the same native/vision capability without migrating options yet", async () => {
-    const dir = path.join(tmp, "legacy-enabled")
-    fs.mkdirSync(dir, { recursive: true })
-    fs.writeFileSync(path.join(dir, ".native-tools-enabled"), "")
-    const plugin = await CatPawAuthPlugin({ client: {}, directory: dir })
-    const cfg = {}
-    await plugin.config(cfg)
-    expect(cfg.provider.catpaw.models["longcat-2.0"].modalities.input).toEqual(["text", "image"])
-
-    const offDir = path.join(tmp, "legacy-off")
-    fs.mkdirSync(offDir, { recursive: true })
-    const off = await CatPawAuthPlugin({ client: {}, directory: offDir })
-    const offCfg = {}
-    await off.config(offCfg)
-    expect(offCfg.provider.catpaw.models["longcat-2.0"].modalities.input).toEqual(["text"])
-  })
 })
 
 describe("local rewrite: native image requests", () => {
@@ -377,105 +361,7 @@ describe("local rewrite: native-first long-history compaction", () => {
   })
 })
 
-describe("local rewrite: transcript/DSML and mixed-call hardening", () => {
-  test("observed [User]/Tool-result echo beside a real call is suppressed, real call kept", () => {
-    const leak = "[User]\nTool result for call_26618142bdf34ba6974cebe9:\nSuccess. Updated the following files:\nM E:\\linux-ios17\\tmp\\sub_bn549_551_frontier.md"
-    const reply = leak + "\n" + JSON.stringify({ tool_calls: [{ name: "read", arguments: { file_path: "preview.png" } }] })
-    const got = I.callsOfReply([], reply, { tools: nativeTools, tool_choice: "auto" })
-    expect(got.calls.map((c) => c.function.name)).toEqual(["read"])
-    expect(got.text).toBe("")
-    expect(got.broken).toBeNull()
-    expect(I.containsLeakedToolTemplate(leak)).toBe(true)
-    expect(I.containsLeakedToolTemplate("The marker [User] is documented inline.")).toBe(false)
-  })
 
-  test("DSML residue beside a call and leak-only replies fail closed", () => {
-    const dsml = "[User]\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"pwsh\">"
-    expect(I.containsLeakedToolTemplate(dsml)).toBe(true)
-    expect(I.callsOfReply([], dsml, { tools: nativeTools, tool_choice: "auto" })).toMatchObject({ calls: [], text: "", broken: "unreadable" })
-    expect(I.isEmptyToolReply("  \n")).toBe(true)
-  })
-
-  test("native tool_use plus text-only calls merge and exact repeats dedupe", () => {
-    const args1 = '{"command":"pwd"}'
-    const args2 = '{"file_path":"a.txt"}'
-    const textReply = JSON.stringify({ tool_calls: [{ name: "pwsh", arguments: { command: "pwd" } }, { name: "read", arguments: { file_path: "a.txt" } }] })
-    const got = I.callsOfReply([{ id: "native-1", name: "pwsh", params: args1 }], textReply, { tools: nativeTools, tool_choice: "auto" })
-    expect(got.calls.map((c) => c.function.name)).toEqual(["pwsh", "read"])
-    expect(got.text).toBe("")
-    expect(got.broken).toBeNull()
-  })
-
-  test("native tool_use plus a malformed mixed text envelope salvages complete text-only calls", () => {
-    const reply = '{"tool_calls":[{"name":"pwsh","arguments":{"command":"pwd"}},{"name":"read","arguments":{"file_path":"a.txt"}}'
-    const got = I.callsOfReply([{ id: "native-1", name: "pwsh", params: '{"command":"pwd"}' }], reply, { tools: nativeTools, tool_choice: "auto" })
-    expect(got.calls.map((c) => c.function.name)).toEqual(["pwsh", "read"])
-    expect(got.text).toBe("")
-    expect(got.broken).toBeNull()
-  })
-
-  test("polluted assistant history is not sent back as a few-shot leak, while legitimate inline prose stays", () => {
-    const leak = "[User]\nTool result for call_real:\nSuccess."
-    const flat = I.flattenMessagesForPrompt([
-      { role: "assistant", content: leak, tool_calls: [{ id: "call_real", type: "function", function: { name: "apply_patch", arguments: "{}" } }] },
-      { role: "assistant", content: "The literal marker [User] is documented inline.", tool_calls: [{ id: "call_doc", type: "function", function: { name: "read", arguments: "{}" } }] },
-      { role: "user", content: leak },
-    ])
-    const assistants = flat.filter((m) => m.role === "assistant")
-    expect(assistants[0].content).not.toContain("Tool result for")
-    expect(assistants[0].content).toContain('"tool_calls"')
-    expect(assistants[1].content).toContain("documented inline")
-    expect(flat.find((m) => m.role === "user").content).toBe(leak)
-  })
-})
-
-describe("local rewrite: calls-only output invariant at the pipeline", () => {
-  test("text streaming/buffered: arbitrary non-blacklisted prose beside calls never reaches content", async () => {
-    const prose = "ARBITRARY PREAMBLE: pretend result and any future wording variant."
-    const callText = JSON.stringify({ tool_calls: [{ name: "pwsh", arguments: { command: "echo ROOT_OK" } }] })
-    const loader = await loaderFor({})
-    for (const stream of [false, true]) {
-      fake.state.reset()
-      fake.state.turnFramesQueue = [[{ message: { content: [{ type: "text", text: prose + "\n" + callText }] }, finished: true }]]
-      const res = await chat(loader, { stream, tools: nativeTools, messages: [{ role: "user", content: "continue" }] })
-      if (stream) {
-        const raw = await res.text()
-        expect(raw).not.toContain("ARBITRARY PREAMBLE")
-        expect(raw).not.toContain('"content"')
-        expect(raw).toContain('"tool_calls"')
-        expect(raw).toContain('"finish_reason":"tool_calls"')
-      } else {
-        const body = await res.json()
-        expect(body.choices[0].message.content).toBeNull()
-        expect(body.choices[0].message.tool_calls).toHaveLength(1)
-      }
-    }
-  })
-
-  test("native streaming/buffered: arbitrary prose beside tool_use never reaches content; final no-call prose still arrives", async () => {
-    const loader = await loaderFor()
-    for (const stream of [false, true]) {
-      fake.state.reset()
-      fake.state.turnFramesQueue = [[nativeFrame({ id: "m-tool", finished: true, content: [text("ARBITRARY NATIVE PREAMBLE", "reason"), use("c-native", "pwsh", '{"command":"echo OK"}')] })]]
-      const res = await chat(loader, { stream, tools: nativeTools, messages: [{ role: "user", content: "continue" }] })
-      if (stream) {
-        const raw = await res.text()
-        expect(raw).not.toContain("ARBITRARY NATIVE PREAMBLE")
-        expect(raw).not.toContain('"content"')
-        expect(raw).toContain('"reasoning_content":"reason"')
-        expect(raw).toContain('"finish_reason":"tool_calls"')
-      } else {
-        const body = await res.json()
-        expect(body.choices[0].message.content).toBeNull()
-        expect(body.choices[0].message.reasoning_content).toBe("reason")
-      }
-      fake.state.reset()
-      fake.state.turnFramesQueue = [[nativeFrame({ id: "m-final", finished: true, content: [text("NATIVE FINAL ANSWER", "think")] })]]
-      const answer = await (await chat(loader, { stream, tools: nativeTools, messages: [{ role: "user", content: "answer" }] })).text()
-      expect(answer).toContain("NATIVE FINAL ANSWER")
-    }
-  })
-})
 
 describe("local rewrite: official-style stateful native continuation", () => {
   test("streaming tool call → next HTTP request with its result sends only /turn on the same conversation", async () => {
@@ -1357,40 +1243,6 @@ describe("local rewrite: official native context length tiers", () => {
     expect(fake.state.roundBodies[0].messages).toHaveLength(1)
   })
 
-  test("legacy directory gate 1M selects the official 1024000 tier and is forwarded to summary_stream too", async () => {
-    const dir = path.join(tmp, "context-tier-1m")
-    fs.mkdirSync(dir, { recursive: true })
-    fs.writeFileSync(path.join(dir, ".native-tools-enabled"), "")
-    fs.writeFileSync(path.join(dir, ".native-context-length"), "1M\n")
-    const oldEnv = process.env.CATPAW_NATIVE_CONTEXT_LENGTH
-    delete process.env.CATPAW_NATIVE_CONTEXT_LENGTH
-    try {
-      const plugin = await CatPawAuthPlugin({ client: {}, directory: dir })
-      const loader = (await plugin.auth.loader(getAuth))
-      const near512 = { contextWindowTokens: 512000, maxOutputTokens: 32768, maxTokens: 492000, compactThresholdTokens: 479000, totalUsageTokens: 479000 }
-      fake.state.turnFramesQueue = [
-        [nativeFrame({ id: "tier-sum1", finished: true, content: [use("tier-sum-call", "pwsh", '{"command":"pwd"}')] }, { contextInfo: near512 })],
-        [nativeFrame({ id: "tier-sum-final", finished: true, content: [text("TIER-1M-SUMMARY-OK")] })],
-      ]
-      const first = await chat(loader, { tools: tieredTools, messages: [{ role: "user", content: "tier summary task" }] })
-      expect(first.status).toBe(200)
-      expect((await first.json()).choices[0].message.tool_calls[0].id).toBe("tier-sum-call")
-      const second = await chat(loader, { tools: tieredTools, messages: [
-        { role: "user", content: "tier summary task" },
-        { role: "assistant", content: null, tool_calls: [{ id: "tier-sum-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
-        { role: "tool", tool_call_id: "tier-sum-call", name: "pwsh", content: "/work" },
-      ] })
-      expect(second.status).toBe(200)
-      expect((await second.json()).choices[0].message.content).toBe("TIER-1M-SUMMARY-OK")
-      expect(fake.state.summaryCalls).toBe(1)
-      const all = [...fake.state.roundBodies, ...fake.state.turnBodies]
-      expect(all.filter((b) => b.action === "summary_stream")).toHaveLength(1)
-      expect(all.every((b) => JSON.stringify(b.requestContext) === JSON.stringify(tier("1024000")))).toBe(true)
-    } finally {
-      if (oldEnv === undefined) delete process.env.CATPAW_NATIVE_CONTEXT_LENGTH
-      else process.env.CATPAW_NATIVE_CONTEXT_LENGTH = oldEnv
-    }
-  })
 
   test("invalid tier names fail loudly instead of silently staying at the minimum default", async () => {
     await expect(CatPawAuthPlugin({ client: {} }, { nativeTools: true, nativeContextLength: "600K" })).rejects.toThrow(/unsupported nativeContextLength/)
@@ -1420,35 +1272,6 @@ describe("local rewrite: official native context length tiers", () => {
     expect(begun.turnBody.requestContext).toEqual(tier("512000"))
   })
 
-  test("DSH contextWindow header selects the tier per request and overrides the manual fallback", async () => {
-    const loader = await loaderFor({ nativeTools: true, nativeContextLength: "200K" })
-    const send = (textValue, headerValue) => loader.fetch("https://ai.catpaw.meituan.com/v1/chat/completions", {
-      method: "POST",
-      headers: { "content-type": "application/json", ...(headerValue === undefined ? {} : { "x-dsh-model-context-window": String(headerValue) }) },
-      body: JSON.stringify({ model: "longcat-2.0", stream: false, tools: nativeTools, messages: [{ role: "user", content: textValue }] }),
-    })
-    fake.state.turnFramesQueue = [
-      [nativeFrame({ id: "dsh-auto-a", finished: true, content: [text("DSH-AUTO-1M")] })],
-      [nativeFrame({ id: "dsh-auto-b", finished: true, content: [text("DSH-AUTO-500K")] })],
-    ]
-    const first = await send("dsh says one million", 1000000)
-    expect(first.status).toBe(200)
-    expect((await first.json()).choices[0].message.content).toBe("DSH-AUTO-1M")
-    const second = await send("dsh says five hundred K", 512000)
-    expect(second.status).toBe(200)
-    expect((await second.json()).choices[0].message.content).toBe("DSH-AUTO-500K")
-    expect(fake.state.roundBodies).toHaveLength(2)
-    expect(fake.state.roundBodies[0].requestContext).toEqual(tier("1024000"))
-    expect(fake.state.roundBodies[1].requestContext).toEqual(tier("512000"))
-    expect(fake.state.turnBodies[0].requestContext).toEqual(tier("1024000"))
-    expect(fake.state.turnBodies[1].requestContext).toEqual(tier("512000"))
-    // Invalid/missing bridge value keeps the configured fallback (200K here).
-    fake.state.turnFramesQueue = [[nativeFrame({ id: "dsh-auto-c", finished: true, content: [text("DSH-FALLBACK-200K")] })]]
-    const third = await send("invalid header falls back", "not-a-number")
-    expect(third.status).toBe(200)
-    expect((await third.json()).choices[0].message.content).toBe("DSH-FALLBACK-200K")
-    expect(fake.state.roundBodies[2].requestContext).toEqual(tier("204800"))
-  })
 })
 
 describe("local rewrite: official resume-data recovery after local state loss", () => {

@@ -21,6 +21,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { randomUUID } from "node:crypto"
+import { processAlive } from "./proc.mjs"
 
 const FILE_NAME = ".catpaw-native-sessions.json"
 const LOCK_NAME = ".catpaw-native-sessions.lock"
@@ -29,8 +30,9 @@ const RECLAIM_GRACE_MS = 5000
 const registry = (globalThis.__dshCatpawNativeSessionLocks ??= new Map())
 
 function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  try { process.kill(pid, 0); return true } catch (e) { return e?.code === "EPERM" }
+  // Repo invariant: a package never probes liveness with kill(pid, 0) itself;
+  // it goes through the canonical proc.mjs copy synced by scripts/sync-proc.mjs.
+  return processAlive(pid)
 }
 
 function releaseLease(directory, token) {

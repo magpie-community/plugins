@@ -2474,13 +2474,11 @@ function nativeFailureResponse(e) {
 
 function nativeToolResponse(result, { id, created, model }) {
   const calls = Array.isArray(result.calls) ? result.calls : []
-  // Tool-bearing turns carry tool_calls only. Model prose beside a call may
-  // be hallucinated flattened-history residue rather than an answer.
   return new Response(JSON.stringify({
     id, object: "chat.completion", created, model,
     choices: [{ index: 0, message: {
       role: "assistant",
-      content: calls.length ? null : result.text,
+      content: calls.length ? (result.text?.trim() || null) : result.text,
       ...(result.reasoning ? { reasoning_content: result.reasoning } : {}),
       ...(calls.length ? { tool_calls: calls } : {}),
     }, finish_reason: calls.length ? "tool_calls" : "stop" }],
@@ -2525,7 +2523,7 @@ function nativeToolStreamingResponse(meta, opened, signal) {
       frame({ role: "assistant" })
       keepalive = setInterval(() => { if (!push(": ka\n\n")) stop() }, 3000)
       let sentReasoning = ""
-      let latestText = ""
+      let sentText = ""
       const sentCalls = []
       const publish = (snap) => {
         if (closed || !snap) return
@@ -2536,12 +2534,11 @@ function nativeToolStreamingResponse(meta, opened, signal) {
           sentReasoning = reasoning
         }
         const text = typeof snap.text === "string" ? snap.text : ""
-        // Hold assistant text for the whole turn. It is emitted only if the
-        // final result has no tool call; this structurally prevents arbitrary
-        // transcript echoes beside calls from reaching the user. Reasoning
-        // and tool argument deltas still stream and keep the client alive.
-        if (text.length < latestText.length || !text.startsWith(latestText)) throw new Error("native assistant text changed while streaming")
-        latestText = text
+        if (text.length < sentText.length || !text.startsWith(sentText)) throw new Error("native assistant text changed while streaming")
+        if (text.length > sentText.length) {
+          frame({ content: text.slice(sentText.length) })
+          sentText = text
+        }
         const calls = Array.isArray(snap.calls) ? snap.calls : []
         calls.forEach((call, index) => {
           let previous = sentCalls[index]
@@ -2567,7 +2564,6 @@ function nativeToolStreamingResponse(meta, opened, signal) {
         if (keepalive) clearInterval(keepalive)
         keepalive = null
         const calls = Array.isArray(result.calls) ? result.calls : []
-        if (!calls.length && typeof result.text === "string" && result.text) frame({ content: result.text })
         frame({}, calls.length ? "tool_calls" : "stop")
         if (result.usage) push(`data: ${JSON.stringify({ ...meta, object: "chat.completion.chunk", choices: [], usage: result.usage })}\n\n`)
         push("data: [DONE]\n\n")

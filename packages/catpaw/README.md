@@ -44,11 +44,10 @@ magpie plugin options catpaw '{"nativeTools":true}'
 ```
 
 - 开启后，`tool_choice` 为默认 `auto` 且带非空 `tools` 或用户图片的请求优先尝试官方原生结构化协议。
-  单个工具定义 ≤8000 字符、≤256 个且工具定义 JSON ≤120 KB；`strict:true`、重复/非法工具名、
-  空 system/developer、空 user、空字符串零参工具参数等不可原生无损表示的形状，由发送前预检
-  无副作用回落到加固文本路径，不返回 502。**本地 fork 兼容旧生产的 `.native-tools-enabled`
-  文件 / `CATPAW_NATIVE_TOOLS` 门控；显式布尔插件选项优先。**
-- **官方同款长期同会话续接（本地 fork 新增）**：新任务首次进入 native 时发
+   单个工具定义 ≤8000 字符、≤256 个且工具定义 JSON ≤120 KB；`strict:true`、重复/非法工具名、
+   空 system/developer、空 user、空字符串零参工具参数等不可原生无损表示的形状，由发送前预检
+   无副作用回落到加固文本路径，不返回 502。
+- **官方同款长期同会话续接**：新任务首次进入 native 时发
   `round → event → turn`，`turn` 带 `toolConfigs` / `availableTools`。若本轮返回工具调用，
   worker 的进程内会话表以返回的 `tool_call_id` 为键记住这个原生 conversation；下一 HTTP
   请求携带该 assistant `tool_calls` 和全部对应 `tool` 结果时，插件**复用同一 `conversationId`
@@ -81,10 +80,10 @@ magpie plugin options catpaw '{"nativeTools":true}'
   先验证全部结果、调用表、尾随角色及完整历史 hash 与最终文本。worker 重启、
   账户/模型/工具变更、部分结果、历史变化、TTL 过期或任何错误后均安全退回“全新 native round +
   完整历史”的无状态路径，不会串号或重复执行。续接失败（如 429）丢弃该会话，客户端重试安全开新轮。
-- **官方同款上下文档位（本地 fork 新增）**：`nativeContextLength` 支持 `"200K"`、
+- **官方同款上下文档位**：`nativeContextLength` 支持 `"200K"`、
   `"500K"`、`"1M"`（别名 `200KB/500KB/1MB`，或标准数值字符串 `204800/512000/1024000`），
-  未设置/`"default"` 时省略该字段并保持服务端历史默认行为。显式插件选项优先；否则
-  `CATPAW_NATIVE_CONTEXT_LENGTH`；否则读 `<directory>/.native-context-length`（兼容旧生产门控）。
+  未设置/`"default"` 时省略该字段并保持服务端历史默认行为。显式插件选项优先；否则读取
+  环境变量 `CATPAW_NATIVE_CONTEXT_LENGTH`。
   有效值会在 native `round`、所有工具/新用户续接 `turn` 及 `summary_stream` 上原样带
   `requestContext.modelParams.declarativeParams.context`，并写入持久化会话状态、纳入续接
   作用域（跨档位不会复用旧会话）。非法值启动时明确报错，不静默退回最小档。真实隔离探针：
@@ -92,7 +91,7 @@ magpie plugin options catpaw '{"nativeTools":true}'
   带 `"512000"` -> 返回 `512000 / 479000 / maxTokens492000`；带 `"1024000"`（官方1M档）
   -> 返回 `1024000 / 991000 / maxTokens1004000`。插件不写死压缩阈值，仍只用每次服务端
   回传的 `contextInfo` 动态算阈值；450KB字节保护仍独立存在，防止HTTP请求体/超时限制。
-- **可选的进程重启续接（本地 fork）**：插件有 `directory` 数据目录时，把已结算的空闲状态
+- **可选的进程重启续接**：插件有 `directory` 数据目录时，把已结算的空闲状态
   （`awaiting_tools` 或 `complete`）原子写入 `<directory>/.catpaw-native-sessions.json`
   （同目录临时文件+rename，POSIX 0600）。记录含原生 conversationId、modelType、提示/工具元数据、
   待续接调用id、已完成匹配所需历史SHA-256与最终文本、token SHA-256 指纹；**不写原始 token，
@@ -118,7 +117,7 @@ magpie plugin options catpaw '{"nativeTools":true}'
   `[Earlier conversation history omitted …]`。按序列化大小随组数单调下降，二分搜索需省略的最旧
   完整组前缀（O(log n) 次真实 dry 序列化，不再每丢一组重序列化整段历史），再一次性加
   omission marker。单组本身超硬预算则预检失败回落文本。
-- **官方 `contextInfo` token 阈值保护（本地 fork 新增）**：解析每个 native turn 最终 SSE 帧的
+- **官方 `contextInfo` token 阈值保护**：解析每个 native turn 最终 SSE 帧的
   `contextInfo`，校验整数/比例字段并保留 `contextWindowTokens/maxOutputTokens/maxTokens/
   compactThresholdTokens/totalUsageTokens/compactRatio`。按官方同款公式计算阈值：现代模式
   `window - min(maxOutput,20000) - 13000`，legacy `maxTokens - 13000`，仅在前两者缺失时使用
@@ -161,12 +160,9 @@ magpie plugin options catpaw '{"nativeTools":true}'
   累计的 reasoning/正文/参数必须只增长不能改写；结束快照必须完整、消息必须 finished、
   SSE 必须带 `[DONE]` 且正常 EOF，否则明确报错。
 - 原生传输不自动重试或重放已经提交的 turn，避免重复执行工具；错误会返回给调用方。
-- **工具轮仅发 `tool_calls`，不发 assistant 正文（本地 fork 的硬安全不变量）**：无论文本还是
-  native、流式还是缓冲，只要响应解析出合法工具调用，`content` 一律为 null/不输出正文 delta。
-  这从结构上杜绝模型复读内部扁平的 `[User]`/`Tool result for…`/DSML transcript 残渣；无工具
-  调用的最终回答正文照常输出（native 最终正文在终止时一次性发出，reasoning/工具参数仍增量）。
-  正文被扣住后，空回复、损坏/截断调用与自动模式也可在未见输出前重试一次，仍失败明确报错。
-  已知内部标记另作为“只有残渣、无合法调用”的兜底守卫，污染 assistant 历史在拼 prompt 前清洗。
+- **工具调用与正文**：native 缓冲响应在带调用时保留模型在调用旁输出的正文（空白 trimmed），
+  流式响应实时转发正文增量；无调用的最终回答照常输出全部正文，reasoning 与工具参数始终增量。
+  原生传输不自动重试或重放已提交的 turn，避免重复执行工具；错误返回给调用方。
 - 原生传输依赖上游模型实际支持；目前真机只验证了 `longcat-2.5`（工具与视觉）等已测模型，
   其他模型启用前应独立验证。非 `auto` 的强制工具选择仍走文本路径。图片在 native 关闭或预检
   不可用时明确 400，绝不从文本路径偷发或静默丢弃。
@@ -179,7 +175,8 @@ magpie plugin options catpaw '{"nativeTools":true}'
 | `CATPAW_BALANCE_URL` | `https://catx.nocode.cn/api/gateway/credit/balance`（余额接口，测试用） |
 | `CATPAW_PASSPORT_BASE` | `https://catx.nocode.cn`（网页登录的 passport 域，测试用） |
 | `CATPAW_UPSTREAM_BODY_BUDGET` | `1000000`（单次 round/turn JSON 的 UTF-8 字节预算；超过时仅压缩发给上游的历史视图，完整会话仍留在客户端） |
-| `CATPAW_NATIVE_TOOLS` | 未设置（旧生产 native 门控兼容；`1/true/on/yes` 强制开，`0/false/off/no` 强制关） |
+| `CATPAW_NATIVE_CONTEXT_LENGTH` | 未设置（`200K`/`500K`/`1M` 或其别名，映射官方 requestContext 档位） |
+| `CATPAW_PERSIST_NATIVE_SESSIONS` | 未设置（`0/false/off/no` 关闭磁盘持久化，只使用内存会话表） |
 | `CATPAW_NATIVE_HISTORY_BUDGET` | `450000`（纯文本 native round/turn 稳态目标；硬预算仍为 1 MB；实测605KB新round两次上游504，450KB回放成功） |
 
 ## 测试
