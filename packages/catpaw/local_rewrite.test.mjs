@@ -1,0 +1,835 @@
+import { describe, test, expect, beforeAll, afterAll, beforeEach } from "bun:test"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { deflateSync } from "node:zlib"
+import { CatPawAuthPlugin, _internal as I } from "./index.mjs"
+import { buildNativeRound, prepareNativeImages, NativeConversation, nativeContextBudget, NativeSummaryStream } from "./native_proto.mjs"
+import { compressNativeImageDataUrl, clearNativeImageCompressionCache, OFFICIAL_IMAGE_TARGET_BYTES, OFFICIAL_IMAGE_HARD_BYTES } from "./native_image_codec.mjs"
+import { fakeCatPaw } from "./fake.mjs"
+import { createNativeSessionPersistence } from "./native_session_persistence.mjs"
+
+// Isolated-fork acceptance tests for capabilities layered onto the reviewed
+// community plugin. No production process/files are involved and no real token
+// is read: every request goes to the local fake upstream.
+
+const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII="
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1); t[n] = c >>> 0 }
+  return t
+})()
+const crc32 = (buf) => { let c = 0xffffffff; for (const b of buf) c = CRC_TABLE[(c ^ b) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0 }
+const pngChunk = (type, data) => { const t = Buffer.from(type, "ascii"), out = Buffer.alloc(12 + data.length); out.writeUInt32BE(data.length, 0); t.copy(out, 4); data.copy(out, 8); out.writeUInt32BE(crc32(Buffer.concat([t, data])), 8 + data.length); return out }
+function makePng(width, height, rgba) {
+  const raw = Buffer.alloc((width * 4 + 1) * height)
+  for (let y = 0; y < height; y++) { raw[y * (width * 4 + 1)] = 0; for (let x = 0; x < width; x++) { const i = y * (width * 4 + 1) + 1 + x * 4, p = rgba(x, y); raw[i] = p[0]; raw[i + 1] = p[1]; raw[i + 2] = p[2]; raw[i + 3] = p[3] } }
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = 6
+  return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]), pngChunk("IHDR", ihdr), pngChunk("IDAT", deflateSync(raw, { level: 6 })), pngChunk("IEND", Buffer.alloc(0))])
+}
+const pngDataUrl = (buf) => "data:image/png;base64," + buf.toString("base64")
+let fake
+let realFetch
+let tmp
+const getAuth = async () => ({ type: "oauth", access: fake.state.token, expires: 0, source: "manual", accountId: "local-rewrite-test" })
+const nativeTools = [
+  { type: "function", function: { name: "pwsh", description: "run shell", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } },
+  { type: "function", function: { name: "read", description: "read file", parameters: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] } } },
+]
+const nativeFrame = (message, extra = {}) => ({ message, ...extra })
+const text = (value, reasoningContent) => ({ type: "text", text: value, ...(reasoningContent === undefined ? {} : { reasoningContent }) })
+const use = (toolCallId, toolName, toolParams) => ({ type: "tool_use", toolCallId, toolName, toolParams })
+
+beforeAll(() => {
+  fake = fakeCatPaw()
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "catpaw-local-rewrite-"))
+  realFetch = globalThis.fetch
+  globalThis.fetch = (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+    const patched = url.replace("https://ai.catpaw.meituan.com", fake.url).replace("https://catx.nocode.cn", fake.url)
+    return realFetch(input instanceof Request ? new Request(patched, input) : patched, init)
+  }
+})
+afterAll(() => {
+  try { fake.server.stop(true) } finally { globalThis.fetch = realFetch; fs.rmSync(tmp, { recursive: true, force: true }) }
+})
+beforeEach(() => fake.state.reset())
+const loaderFor = async (options = { nativeTools: true }) => (await CatPawAuthPlugin({ client: {} }, options)).auth.loader(getAuth)
+const chat = (loader, body) => loader.fetch("https://ai.catpaw.meituan.com/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: "longcat-2.0", stream: false, ...body }) })
+
+describe("local rewrite: native vision capability advertisement", () => {
+  test("default plugin still declares text only for every model", async () => {
+    const plugin = await CatPawAuthPlugin({ client: {} })
+    const cfg = {}
+    await plugin.config(cfg)
+    for (const m of Object.values(cfg.provider.catpaw.models)) expect(m.modalities).toEqual({ input: ["text"], output: ["text"] })
+  })
+
+  test("nativeTools advertises image input only for vendor image models", async () => {
+    const plugin = await CatPawAuthPlugin({ client: {} }, { nativeTools: true })
+    const cfg = {}
+    await plugin.config(cfg)
+    expect(cfg.provider.catpaw.models["longcat-2.0"].modalities.input).toEqual(["text", "image"])
+    expect(cfg.provider.catpaw.models["kimi-k3"].modalities.input).toEqual(["text", "image"])
+    expect(cfg.provider.catpaw.models["glm-5.3"].modalities.input).toEqual(["text"])
+    expect(cfg.provider.catpaw.models["deepseek-v4-pro"].modalities.input).toEqual(["text"])
+  })
+
+  test("legacy production gate enables the same native/vision capability without migrating options yet", async () => {
+    const dir = path.join(tmp, "legacy-enabled")
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, ".native-tools-enabled"), "")
+    const plugin = await CatPawAuthPlugin({ client: {}, directory: dir })
+    const cfg = {}
+    await plugin.config(cfg)
+    expect(cfg.provider.catpaw.models["longcat-2.0"].modalities.input).toEqual(["text", "image"])
+
+    const offDir = path.join(tmp, "legacy-off")
+    fs.mkdirSync(offDir, { recursive: true })
+    const off = await CatPawAuthPlugin({ client: {}, directory: offDir })
+    const offCfg = {}
+    await off.config(offCfg)
+    expect(offCfg.provider.catpaw.models["longcat-2.0"].modalities.input).toEqual(["text"])
+  })
+})
+
+describe("local rewrite: native image requests", () => {
+  test("image-only request uses native imageUrl block and returns final text", async () => {
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "vision-m1", finished: true, content: [text("VISION-OK", "looked")] })]]
+    const loader = await loaderFor()
+    const res = await chat(loader, { messages: [{ role: "user", content: [{ type: "text", text: "read the screenshot" }, { type: "image_url", image_url: { url: PNG, detail: "high" } }] }] })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.choices[0].message.content).toBe("VISION-OK")
+    expect(body.choices[0].message.reasoning_content).toBe("looked")
+    expect(fake.state.rounds).toBe(1)
+    const sent = fake.state.roundBodies[0].messages[0].content
+    expect(sent).toEqual([{ type: "text", text: "read the screenshot" }, { type: "image_url", imageUrl: { url: PNG, detail: "high" } }])
+  })
+
+  test("image plus tools is native and sends both toolConfigs and image block", async () => {
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "vision-m2", finished: true, content: [use("vision-c1", "read", '{"file_path":"preview.png"}')] })]]
+    const loader = await loaderFor()
+    const res = await chat(loader, { messages: [{ role: "user", content: [{ type: "text", text: "inspect" }, { type: "image_url", image_url: { url: PNG, detail: "auto" } }] }], tools: nativeTools })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.choices[0].finish_reason).toBe("tool_calls")
+    expect(body.choices[0].message.content).toBeNull()
+    expect(body.choices[0].message.tool_calls[0].function.name).toBe("read")
+    expect(fake.state.turnBodies[0].toolConfigs).toHaveLength(2)
+    expect(fake.state.roundBodies[0].messages[0].content[1]).toEqual({ type: "image_url", imageUrl: { url: PNG, detail: "auto" } })
+  })
+
+  test("disabled native or non-image model still refuses images explicitly, with no upstream call", async () => {
+    const off = await loaderFor({})
+    let res = await chat(off, { messages: [{ role: "user", content: [{ type: "image_url", image_url: PNG }] }] })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toContain("text-only conversation prompt")
+    expect(fake.state.rounds).toBe(0)
+
+    const native = await loaderFor()
+    res = await chat(native, { model: "glm-5.3", messages: [{ role: "user", content: [{ type: "image_url", image_url: PNG }] }] })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toContain("does not support image input")
+    expect(fake.state.rounds).toBe(0)
+  })
+
+  test("malformed data URL is refused, never forwarded or silently dropped", async () => {
+    const loader = await loaderFor()
+    const res = await chat(loader, { messages: [{ role: "user", content: [{ type: "image_url", image_url: "data:image/svg+xml;base64,PHN2Zz4=" }] }] })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toContain("text-only conversation prompt")
+    expect(fake.state.rounds).toBe(0)
+  })
+})
+
+describe("local rewrite: native image history budget", () => {
+  const bigUrl = (n) => `data:image/png;base64,${String.fromCharCode(65 + n).repeat(260_000)}`
+  test("four screenshots compact oldest first while keeping newest, tool history and transcript text", () => {
+    const urls = [bigUrl(0), bigUrl(1), bigUrl(2), bigUrl(3)]
+    const built = buildNativeRound({ conversationId: "conv-img", turnRequestId: "turn-img", tools: nativeTools, toolChoice: "auto", modelType: 77, messages: [
+      { role: "user", content: [{ type: "text", text: "first screenshot" }, { type: "image_url", image_url: { url: urls[0], detail: "high" } }] },
+      { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: '{"file_path":"a"}' } }] },
+      { role: "tool", tool_call_id: "c1", content: "file text" },
+      { role: "user", content: [{ type: "image_url", image_url: urls[1] }] },
+      { role: "user", content: [{ type: "image_url", image_url: urls[2] }] },
+      { role: "user", content: [{ type: "text", text: "latest" }, { type: "image_url", image_url: { url: urls[3], detail: "high" } }] },
+    ] })
+    const images = built.messages.flatMap((m) => m.content).filter((b) => b.type === "image_url")
+    expect(images.length).toBeLessThan(4)
+    expect(images.at(-1).imageUrl.url).toBe(urls[3])
+    expect(images.some((b) => b.imageUrl.url === urls[0])).toBe(false)
+    expect(built.omittedImages).toBe(4 - images.length)
+    expect(JSON.stringify(built.messages)).toContain("Earlier image omitted")
+    expect(JSON.stringify(built.messages)).toContain("file text")
+    expect(Buffer.byteLength(JSON.stringify(built.roundBody))).toBeLessThanOrEqual(1_000_000)
+    expect(Buffer.byteLength(JSON.stringify(built.turnBody))).toBeLessThanOrEqual(1_000_000)
+  })
+
+  test("only the newest image is never dropped to satisfy the budget", () => {
+    expect(() => buildNativeRound({ conversationId: "conv-img", turnRequestId: "turn-img", tools: [], toolChoice: "auto", modelType: 77, messages: [
+      { role: "user", content: [{ type: "image_url", image_url: "data:image/png;base64," + "A".repeat(1_100_000) }] },
+    ] })).toThrow("only its newest image")
+  })
+})
+
+describe("local rewrite: official-style inline image compression", () => {
+  test("constants mirror the vendor CLI ladder", () => {
+    expect(OFFICIAL_IMAGE_TARGET_BYTES).toBe(1_048_576)
+    expect(OFFICIAL_IMAGE_HARD_BYTES).toBe(3_145_728)
+  })
+
+  test("already-small image passes through byte-for-byte", async () => {
+    clearNativeImageCompressionCache()
+    const png = makePng(320, 180, (x, y) => [x & 255, y & 255, (x + y) & 255, 255])
+    const url = pngDataUrl(png)
+    const got = await compressNativeImageDataUrl(url)
+    expect(got.compressed).toBe(false)
+    expect(got.url).toBe(url)
+    expect(got.originalBytes).toBe(png.length)
+  })
+
+  test("oversized dimensions use vendor resize steps and JPEG output", async () => {
+    clearNativeImageCompressionCache()
+    const png = makePng(2200, 60, (x, y) => [x & 255, (x * 3 + y) & 255, 130, 255])
+    const got = await compressNativeImageDataUrl(pngDataUrl(png))
+    expect(got.compressed).toBe(true)
+    expect(got.url.startsWith("data:image/jpeg;base64,")).toBe(true)
+    const meta = await new Bun.Image(Buffer.from(got.url.split(",")[1], "base64")).metadata()
+    expect(meta.format).toBe("jpeg")
+    expect(meta.width).toBe(2000)
+    expect(meta.height).toBe(54)
+    expect(got.bytes).toBeLessThanOrEqual(OFFICIAL_IMAGE_TARGET_BYTES)
+  })
+
+  test("large noisy PNG is compressed below the official target, original chat is not mutated", async () => {
+    clearNativeImageCompressionCache()
+    let seed = 0x1234abcd
+    const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24)
+    const png = makePng(900, 700, () => [rnd(), rnd(), rnd(), 255])
+    expect(png.length).toBeGreaterThan(OFFICIAL_IMAGE_TARGET_BYTES)
+    const url = pngDataUrl(png)
+    const messages = [{ role: "user", content: [{ type: "text", text: "inspect" }, { type: "image_url", image_url: { url, detail: "high" } }] }]
+    const prepared = await prepareNativeImages(messages)
+    expect(prepared.stats.images).toBe(1)
+    expect(prepared.stats.compressed).toBe(1)
+    expect(prepared.stats.finalBytes).toBeLessThanOrEqual(OFFICIAL_IMAGE_TARGET_BYTES)
+    const block = prepared.messages[0].content[1]
+    expect(block.imageUrl.detail).toBe("high")
+    expect(block.imageUrl.url.startsWith("data:image/jpeg;base64,")).toBe(true)
+    expect(block.imageUrl.url).toBe(prepared.messages[0].content[1].imageUrl.url)
+    // The caller's history still holds the original PNG URL.
+    expect(messages[0].content[1].image_url.url).toBe(url)
+    // Same screenshot on a following turn reuses the cached compressed URL.
+    const again = await compressNativeImageDataUrl(url)
+    expect(again.url).toBe(block.imageUrl.url)
+    expect(again.compressed).toBe(true)
+  })
+
+  test("unsatisfiable hard limit is rejected rather than silently dropped", async () => {
+    clearNativeImageCompressionCache()
+    let seed = 777
+    const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 24)
+    const png = makePng(200, 200, () => [rnd(), rnd(), rnd(), 255])
+    await expect(compressNativeImageDataUrl(pngDataUrl(png), { targetBytes: 100, hardMaxBytes: 200 })).rejects.toThrow("hard limit")
+  })
+
+  test("pipeline sends compressed JPEG native imageUrl and keeps original successful answer text", async () => {
+    clearNativeImageCompressionCache()
+    let seed = 0x55aa1234
+    const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24)
+    const png = makePng(900, 700, () => [rnd(), rnd(), rnd(), 255])
+    expect(png.length).toBeGreaterThan(OFFICIAL_IMAGE_TARGET_BYTES)
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "vision-compressed", finished: true, content: [text("COMPRESSED-VISION-OK", "looked")] })]]
+    const loader = await loaderFor()
+    const res = await chat(loader, { stream: false, messages: [{ role: "user", content: [{ type: "text", text: "inspect" }, { type: "image_url", image_url: { url: pngDataUrl(png), detail: "high" } }] }] })
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("COMPRESSED-VISION-OK")
+    const sent = fake.state.roundBodies[0].messages[0].content[1].imageUrl
+    expect(sent.url.startsWith("data:image/jpeg;base64,")).toBe(true)
+    expect(sent.detail).toBe("high")
+    expect(Buffer.byteLength(sent.url)).toBeLessThan(Buffer.byteLength(pngDataUrl(png)))
+    expect(Buffer.byteLength(JSON.stringify(fake.state.roundBodies[0]))).toBeLessThanOrEqual(1_000_000)
+  })
+})
+
+describe("local rewrite: native-first long-history compaction", () => {
+  const group = (i, size = 200_000) => [
+    { role: "user", content: `TASK-${i} ` + "u".repeat(size) },
+    { role: "assistant", content: "", tool_calls: [{ id: `group-call-${i}`, type: "function", function: { name: "read", arguments: JSON.stringify({ file_path: `f${i}` }) } }] },
+    { role: "tool", tool_call_id: `group-call-${i}`, name: "read", content: `RESULT-${i} ` + "r".repeat(1000) },
+  ]
+
+  test("text-only history above the old 700 KB native limit is pruned by whole task groups to the steady target", () => {
+    const built = buildNativeRound({ conversationId: "conv-prune", turnRequestId: "turn-prune", tools: nativeTools, toolChoice: "auto", modelType: 77, messages: [...group(0), ...group(1), ...group(2), ...group(3)] })
+    expect(built.omittedGroups).toBeGreaterThan(0)
+    expect(built.omittedImages).toBe(0)
+    const roundBytes = Buffer.byteLength(JSON.stringify(built.roundBody))
+    expect(roundBytes).toBeLessThanOrEqual(650_000)
+    expect(built.messages[0].content[0]).toEqual({ type: "text", text: expect.stringContaining("Earlier conversation history omitted") })
+    const serialized = JSON.stringify(built.messages)
+    expect(serialized).not.toContain("TASK-0")
+    expect(serialized).not.toContain("group-call-0")
+    expect(serialized).not.toContain("RESULT-0")
+    expect(serialized).toContain("TASK-3")
+    expect(serialized).toContain("RESULT-3")
+    // Every retained tool_use still has its own immediately following tool_result.
+    const uses = [], results = []
+    built.messages.forEach((m, i) => {
+      for (const b of m.content) {
+        if (b.type === "tool_use") uses.push({ id: b.toolCallId, next: built.messages[i + 1] })
+        if (b.type === "tool_result") results.push(b.toolCallId)
+      }
+    })
+    expect(uses.length).toBeGreaterThan(0)
+    for (const use of uses) {
+      expect(use.next.type).toBe("tool")
+      expect(use.next.content.some((b) => b.type === "tool_result" && b.toolCallId === use.id)).toBe(true)
+    }
+    expect(results.sort()).toEqual(uses.map((u) => u.id).sort())
+  })
+
+  test("pipeline: a 760 KB real-style history enters native (not text fallback), keeps latest tool result pair and marks omission", async () => {
+    const oldUser = "OLD_TASK " + "x".repeat(760_000)
+    const messages = [
+      { role: "user", content: oldUser },
+      { role: "assistant", content: "", tool_calls: [{ id: "old-call", type: "function", function: { name: "read", arguments: '{"file_path":"old.txt"}' } }] },
+      { role: "tool", tool_call_id: "old-call", name: "read", content: "OLD_RESULT" },
+      { role: "user", content: "CURRENT_TASK " + "y".repeat(1000) },
+      { role: "assistant", content: "", tool_calls: [{ id: "current-call", type: "function", function: { name: "read", arguments: '{"file_path":"now.txt"}' } }] },
+      { role: "tool", tool_call_id: "current-call", name: "read", content: "CURRENT_RESULT" },
+    ]
+    expect(Buffer.byteLength(JSON.stringify(messages))).toBeGreaterThan(700_000)
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "prune-final", finished: true, content: [text("NATIVE-FIRST-OK", "done")] })]]
+    const loader = await loaderFor()
+    const res = await chat(loader, { stream: false, messages, tools: nativeTools })
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("NATIVE-FIRST-OK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.roundBodies).toHaveLength(1)
+    const round = fake.state.roundBodies[0]
+    expect(round.messages.map((m) => m.type)).toEqual(["user", "assistant", "tool", "user"])
+    const serialized = JSON.stringify(round)
+    expect(serialized).toContain("Earlier conversation history omitted")
+    expect(serialized).toContain("CURRENT_TASK")
+    expect(serialized).toContain("CURRENT_RESULT")
+    expect(serialized).not.toContain("OLD_TASK")
+    expect(serialized).not.toContain("OLD_RESULT")
+    expect(serialized).not.toContain("old-call")
+    expect(Buffer.byteLength(serialized)).toBeLessThanOrEqual(650_000)
+    expect(fake.state.turnBodies[0].toolConfigs).toHaveLength(2)
+  })
+})
+
+describe("local rewrite: transcript/DSML and mixed-call hardening", () => {
+  test("observed [User]/Tool-result echo beside a real call is suppressed, real call kept", () => {
+    const leak = "[User]\nTool result for call_26618142bdf34ba6974cebe9:\nSuccess. Updated the following files:\nM E:\\linux-ios17\\tmp\\sub_bn549_551_frontier.md"
+    const reply = leak + "\n" + JSON.stringify({ tool_calls: [{ name: "read", arguments: { file_path: "preview.png" } }] })
+    const got = I.callsOfReply([], reply, { tools: nativeTools, tool_choice: "auto" })
+    expect(got.calls.map((c) => c.function.name)).toEqual(["read"])
+    expect(got.text).toBe("")
+    expect(got.broken).toBeNull()
+    expect(I.containsLeakedToolTemplate(leak)).toBe(true)
+    expect(I.containsLeakedToolTemplate("The marker [User] is documented inline.")).toBe(false)
+  })
+
+  test("DSML residue beside a call and leak-only replies fail closed", () => {
+    const dsml = "[User]\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"pwsh\">"
+    expect(I.containsLeakedToolTemplate(dsml)).toBe(true)
+    expect(I.callsOfReply([], dsml, { tools: nativeTools, tool_choice: "auto" })).toMatchObject({ calls: [], text: "", broken: "unreadable" })
+    expect(I.isEmptyToolReply("  \n")).toBe(true)
+  })
+
+  test("native tool_use plus text-only calls merge and exact repeats dedupe", () => {
+    const args1 = '{"command":"pwd"}'
+    const args2 = '{"file_path":"a.txt"}'
+    const textReply = JSON.stringify({ tool_calls: [{ name: "pwsh", arguments: { command: "pwd" } }, { name: "read", arguments: { file_path: "a.txt" } }] })
+    const got = I.callsOfReply([{ id: "native-1", name: "pwsh", params: args1 }], textReply, { tools: nativeTools, tool_choice: "auto" })
+    expect(got.calls.map((c) => c.function.name)).toEqual(["pwsh", "read"])
+    expect(got.text).toBe("")
+    expect(got.broken).toBeNull()
+  })
+
+  test("native tool_use plus a malformed mixed text envelope salvages complete text-only calls", () => {
+    const reply = '{"tool_calls":[{"name":"pwsh","arguments":{"command":"pwd"}},{"name":"read","arguments":{"file_path":"a.txt"}}'
+    const got = I.callsOfReply([{ id: "native-1", name: "pwsh", params: '{"command":"pwd"}' }], reply, { tools: nativeTools, tool_choice: "auto" })
+    expect(got.calls.map((c) => c.function.name)).toEqual(["pwsh", "read"])
+    expect(got.text).toBe("")
+    expect(got.broken).toBeNull()
+  })
+
+  test("polluted assistant history is not sent back as a few-shot leak, while legitimate inline prose stays", () => {
+    const leak = "[User]\nTool result for call_real:\nSuccess."
+    const flat = I.flattenMessagesForPrompt([
+      { role: "assistant", content: leak, tool_calls: [{ id: "call_real", type: "function", function: { name: "apply_patch", arguments: "{}" } }] },
+      { role: "assistant", content: "The literal marker [User] is documented inline.", tool_calls: [{ id: "call_doc", type: "function", function: { name: "read", arguments: "{}" } }] },
+      { role: "user", content: leak },
+    ])
+    const assistants = flat.filter((m) => m.role === "assistant")
+    expect(assistants[0].content).not.toContain("Tool result for")
+    expect(assistants[0].content).toContain('"tool_calls"')
+    expect(assistants[1].content).toContain("documented inline")
+    expect(flat.find((m) => m.role === "user").content).toBe(leak)
+  })
+})
+
+describe("local rewrite: calls-only output invariant at the pipeline", () => {
+  test("text streaming/buffered: arbitrary non-blacklisted prose beside calls never reaches content", async () => {
+    const prose = "ARBITRARY PREAMBLE: pretend result and any future wording variant."
+    const callText = JSON.stringify({ tool_calls: [{ name: "pwsh", arguments: { command: "echo ROOT_OK" } }] })
+    const loader = await loaderFor({})
+    for (const stream of [false, true]) {
+      fake.state.reset()
+      fake.state.turnFramesQueue = [[{ message: { content: [{ type: "text", text: prose + "\n" + callText }] }, finished: true }]]
+      const res = await chat(loader, { stream, tools: nativeTools, messages: [{ role: "user", content: "continue" }] })
+      if (stream) {
+        const raw = await res.text()
+        expect(raw).not.toContain("ARBITRARY PREAMBLE")
+        expect(raw).not.toContain('"content"')
+        expect(raw).toContain('"tool_calls"')
+        expect(raw).toContain('"finish_reason":"tool_calls"')
+      } else {
+        const body = await res.json()
+        expect(body.choices[0].message.content).toBeNull()
+        expect(body.choices[0].message.tool_calls).toHaveLength(1)
+      }
+    }
+  })
+
+  test("native streaming/buffered: arbitrary prose beside tool_use never reaches content; final no-call prose still arrives", async () => {
+    const loader = await loaderFor()
+    for (const stream of [false, true]) {
+      fake.state.reset()
+      fake.state.turnFramesQueue = [[nativeFrame({ id: "m-tool", finished: true, content: [text("ARBITRARY NATIVE PREAMBLE", "reason"), use("c-native", "pwsh", '{"command":"echo OK"}')] })]]
+      const res = await chat(loader, { stream, tools: nativeTools, messages: [{ role: "user", content: "continue" }] })
+      if (stream) {
+        const raw = await res.text()
+        expect(raw).not.toContain("ARBITRARY NATIVE PREAMBLE")
+        expect(raw).not.toContain('"content"')
+        expect(raw).toContain('"reasoning_content":"reason"')
+        expect(raw).toContain('"finish_reason":"tool_calls"')
+      } else {
+        const body = await res.json()
+        expect(body.choices[0].message.content).toBeNull()
+        expect(body.choices[0].message.reasoning_content).toBe("reason")
+      }
+      fake.state.reset()
+      fake.state.turnFramesQueue = [[nativeFrame({ id: "m-final", finished: true, content: [text("NATIVE FINAL ANSWER", "think")] })]]
+      const answer = await (await chat(loader, { stream, tools: nativeTools, messages: [{ role: "user", content: "answer" }] })).text()
+      expect(answer).toContain("NATIVE FINAL ANSWER")
+    }
+  })
+})
+
+describe("local rewrite: official-style stateful native continuation", () => {
+  test("streaming tool call → next HTTP request with its result sends only /turn on the same conversation", async () => {
+    const nativePlugin = await CatPawAuthPlugin({ client: {} }, { nativeTools: true })
+    const loader = await nativePlugin.auth.loader(getAuth)
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "cont-turn-1", finished: true, content: [use("cont-call-1", "pwsh", '{"command":"pwd"}')] })],
+      [nativeFrame({ id: "cont-turn-2", finished: true, content: [text("CONTINUED-OK", "done")] })],
+    ]
+    const first = await chat(loader, { stream: true, tools: nativeTools, messages: [{ role: "user", content: "where am I?" }] })
+    expect(first.status).toBe(200)
+    expect(await first.text()).toContain("cont-call-1")
+    // Magpie asks the plugin for a loader on each HTTP request. Continuity is
+    // shared by the plugin instance, not tied to one returned loader object.
+    const loaderAgain = await nativePlugin.auth.loader(getAuth)
+    const second = await chat(loaderAgain, { stream: true, tools: nativeTools, messages: [
+      { role: "user", content: "where am I?" },
+      { role: "assistant", content: null, tool_calls: [{ id: "cont-call-1", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "cont-call-1", name: "pwsh", content: "/work" },
+    ] })
+    expect(second.status).toBe(200)
+    const raw = await second.text()
+    expect(raw).toContain("CONTINUED-OK")
+    expect(raw).toContain('"finish_reason":"stop"')
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.events).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.roundBodies).toHaveLength(1)
+    expect(fake.state.conversations).toHaveLength(1)
+    const nextTurn = fake.state.turnBodies[1]
+    expect(nextTurn.conversationId).toBe(fake.state.turnBodies[0].conversationId)
+    expect(nextTurn.turnRequestId).not.toBe(fake.state.turnBodies[0].turnRequestId)
+    expect(nextTurn.message).toEqual({ type: "tool", messageId: expect.any(String), finished: true, content: [{ type: "tool_result", toolCallId: "cont-call-1", toolName: "pwsh", toolResult: "/work" }] })
+    expect(nextTurn.messages).toBeUndefined()
+    expect(JSON.stringify(nextTurn)).not.toContain("where am I")
+    expect(nextTurn.toolConfigs).toHaveLength(2)
+  })
+
+  test("parallel calls with results returned in reverse order continue once and send results in native call order", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "par-1", finished: true, content: [use("par-c1", "pwsh", '{"command":"echo one"}'), use("par-c2", "read", '{"file_path":"two.txt"}')] })],
+      [nativeFrame({ id: "par-2", finished: true, content: [text("PARALLEL-DONE")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "both" }] })
+    expect(first.status).toBe(200)
+    const result = await first.json()
+    expect(result.choices[0].message.tool_calls.map((c) => c.id)).toEqual(["par-c1", "par-c2"])
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "both" },
+      { role: "assistant", content: null, tool_calls: result.choices[0].message.tool_calls },
+      { role: "tool", tool_call_id: "par-c2", name: "read", content: "TWO-RESULT" },
+      { role: "tool", tool_call_id: "par-c1", name: "pwsh", content: "ONE-RESULT" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("PARALLEL-DONE")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.turnBodies[1].message.content).toEqual([
+      { type: "tool_result", toolCallId: "par-c1", toolName: "pwsh", toolResult: "ONE-RESULT" },
+      { type: "tool_result", toolCallId: "par-c2", toolName: "read", toolResult: "TWO-RESULT" },
+    ])
+  })
+
+  test("a continuation that itself returns another tool call re-arms the same conversation for a third request", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "multi-1", finished: true, content: [use("multi-c1", "pwsh", '{"command":"pwd"}')] })],
+      [nativeFrame({ id: "multi-2", finished: true, content: [use("multi-c2", "read", '{"file_path":"/now"}')] })],
+      [nativeFrame({ id: "multi-3", finished: true, content: [text("MULTI-STEP-OK")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "two steps" }] })
+    expect((await first.json()).choices[0].message.tool_calls[0].id).toBe("multi-c1")
+    const history = [
+      { role: "user", content: "two steps" },
+      { role: "assistant", content: null, tool_calls: [{ id: "multi-c1", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "multi-c1", name: "pwsh", content: "/now" },
+    ]
+    const second = await chat(loader, { tools: nativeTools, messages: history })
+    const secondBody = await second.json()
+    expect(secondBody.choices[0].finish_reason).toBe("tool_calls")
+    expect(secondBody.choices[0].message.tool_calls[0].id).toBe("multi-c2")
+    history.push({ role: "assistant", content: null, tool_calls: secondBody.choices[0].message.tool_calls })
+    history.push({ role: "tool", tool_call_id: "multi-c2", name: "read", content: "FILE-CONTENT" })
+    const third = await chat(loader, { tools: nativeTools, messages: history })
+    expect(third.status).toBe(200)
+    expect((await third.json()).choices[0].message.content).toBe("MULTI-STEP-OK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.events).toBe(1)
+    expect(fake.state.turns).toBe(3)
+    expect(fake.state.roundBodies).toHaveLength(1)
+    const continuationTurns = fake.state.turnBodies.slice(1)
+    expect(continuationTurns.map((t) => t.message.content[0].toolCallId)).toEqual(["multi-c1", "multi-c2"])
+    expect(continuationTurns.every((t) => t.conversationId === fake.state.turnBodies[0].conversationId)).toBe(true)
+    expect(new Set(fake.state.turnBodies.map((t) => t.turnRequestId)).size).toBe(3)
+  })
+
+  test("missing pending state after restart safely starts a fresh native round with full history", async () => {
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "orphan-final", finished: true, content: [text("FRESH-ROUND-OK")] })]]
+    const freshPlugin = await loaderFor()
+    const res = await chat(freshPlugin, { tools: nativeTools, messages: [
+      { role: "user", content: "old task" },
+      { role: "assistant", content: null, tool_calls: [{ id: "orphan-call", type: "function", function: { name: "read", arguments: '{"file_path":"old.txt"}' } }] },
+      { role: "tool", tool_call_id: "orphan-call", name: "read", content: "OLD-RESULT" },
+    ] })
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("FRESH-ROUND-OK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(1)
+    expect(fake.state.roundBodies[0].messages.map((m) => m.type)).toEqual(["user", "assistant", "tool", "user"])
+    const round = JSON.stringify(fake.state.roundBodies[0])
+    expect(round).toContain("orphan-call")
+    expect(round).toContain("OLD-RESULT")
+    expect(round).toContain("real results")
+  })
+
+  test("an HTTP refusal on continuation discards pending state; the client's retry safely starts a fresh round", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "retry-first", finished: true, content: [use("retry-c1", "pwsh", '{"command":"pwd"}')] })]]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "pwd" }] })
+    expect(first.status).toBe(200)
+    const history = [
+      { role: "user", content: "pwd" },
+      { role: "assistant", content: null, tool_calls: [{ id: "retry-c1", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "retry-c1", name: "pwsh", content: "/now" },
+    ]
+    fake.state.turnStatus = 429
+    const failed = await chat(loader, { tools: nativeTools, messages: history })
+    expect(failed.status).toBe(429)
+    expect(failed.headers.get("retry-after")).toBe("45")
+    expect(fake.state.rounds).toBe(1)
+    // Reset simulates the upstream refusing and the client retrying later;
+    // the revoked pending mapping must not be reused.
+    fake.state.reset()
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "retry-fresh", finished: true, content: [text("RETRY-FRESH-OK")] })]]
+    const retried = await chat(loader, { tools: nativeTools, messages: history })
+    expect(retried.status).toBe(200)
+    expect((await retried.json()).choices[0].message.content).toBe("RETRY-FRESH-OK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.roundBodies[0].messages.map((m) => m.type)).toEqual(["user", "assistant", "tool", "user"])
+  })
+
+  test("a clean final answer arms the next new user task for the SAME conversation with only /turn", async () => {
+    const nativePlugin = await CatPawAuthPlugin({ client: {} }, { nativeTools: true })
+    const loader = await nativePlugin.auth.loader(getAuth)
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "follow-1", finished: true, content: [text("FIRST-ANSWER")] })],
+      [nativeFrame({ id: "follow-2", finished: true, content: [text("SECOND-ANSWER")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "first question" }] })
+    expect(first.status).toBe(200)
+    expect((await first.json()).choices[0].message.content).toBe("FIRST-ANSWER")
+    const secondHistory = [
+      { role: "user", content: "first question" },
+      { role: "assistant", content: "FIRST-ANSWER", reasoning_content: "private thought not hashed" },
+      { role: "user", content: "second question" },
+    ]
+    const loaderAgain = await nativePlugin.auth.loader(getAuth)
+    const second = await chat(loaderAgain, { tools: nativeTools, messages: secondHistory })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("SECOND-ANSWER")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.events).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.roundBodies).toHaveLength(1)
+    const followTurn = fake.state.turnBodies[1]
+    expect(followTurn.conversationId).toBe(fake.state.turnBodies[0].conversationId)
+    expect(followTurn.turnRequestId).not.toBe(fake.state.turnBodies[0].turnRequestId)
+    expect(followTurn.message.type).toBe("user")
+    expect(followTurn.message.content).toEqual([{ type: "text", text: "second question" }])
+    expect(followTurn.messages).toBeUndefined()
+    expect(JSON.stringify(followTurn)).not.toContain("first question")
+    expect(followTurn.toolConfigs).toHaveLength(2)
+  })
+
+  test("changed prior assistant text does not reuse the completed conversation; falls back to a fresh round", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "changed-1", finished: true, content: [text("ORIGINAL-ANSWER")] })],
+      [nativeFrame({ id: "changed-2", finished: true, content: [text("SAFE-NEW-ROUND")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "first" }] })
+    expect((await first.json()).choices[0].message.content).toBe("ORIGINAL-ANSWER")
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "first" },
+      { role: "assistant", content: "EDITED-OR-STALE-ANSWER" },
+      { role: "user", content: "second" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("SAFE-NEW-ROUND")
+    expect(fake.state.rounds).toBe(2)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.roundBodies).toHaveLength(2)
+    expect(fake.state.roundBodies[1].conversationId).not.toBe(fake.state.roundBodies[0].conversationId)
+    expect(fake.state.roundBodies[1].messages.map((m) => m.type)).toEqual(["user", "assistant", "user"])
+  })
+
+  test("official context threshold runs summary_stream, then continues the SAME tool conversation", async () => {
+    const loader = await loaderFor()
+    const nearLimit = { contextWindowTokens: 204800, maxOutputTokens: 32768, maxTokens: 184800, compactThresholdTokens: 171800, totalUsageTokens: 171800 }
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "ctx-tool-1", finished: true, content: [use("ctx-tool-call", "pwsh", '{"command":"pwd"}')] }, { contextInfo: nearLimit })],
+      [nativeFrame({ id: "ctx-tool-2", finished: true, content: [text("RENEWED-AFTER-TOOL")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "old work" }] })
+    expect((await first.json()).choices[0].message.tool_calls[0].id).toBe("ctx-tool-call")
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "old work" },
+      { role: "assistant", content: null, tool_calls: [{ id: "ctx-tool-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "ctx-tool-call", name: "pwsh", content: "/work" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("RENEWED-AFTER-TOOL")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.events).toBe(1)
+    expect(fake.state.summaryCalls).toBe(1)
+    expect(fake.state.turns).toBe(3) // initial turn + summary request + continued tool turn
+    expect(fake.state.roundBodies).toHaveLength(1)
+    expect(fake.state.turnBodies[1].action).toBe("summary_stream")
+    expect(fake.state.turnBodies[1].conversationId).toBe(fake.state.roundBodies[0].conversationId)
+    expect(fake.state.turnBodies[1].message).toBeUndefined()
+    expect(fake.state.turnBodies[1].toolVersion).toBe("2.0.2")
+    expect(fake.state.turnBodies[2].action).toBe("turn")
+    expect(fake.state.turnBodies[2].message.type).toBe("tool")
+    expect(fake.state.turnBodies[2].message.content[0].toolCallId).toBe("ctx-tool-call")
+    expect(fake.state.turnBodies[2].conversationId).toBe(fake.state.roundBodies[0].conversationId)
+  })
+
+  test("official context threshold summarizes before continuing SAME conversation for next new user task", async () => {
+    const loader = await loaderFor()
+    const nearLimit = { totalUsageTokens: 180000, contextWindowTokens: 204800, maxOutputTokens: 32768 }
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "ctx-final-1", finished: true, content: [text("FIRST-NEAR-LIMIT")] }, { contextInfo: nearLimit })],
+      [nativeFrame({ id: "ctx-final-2", finished: true, content: [text("RENEWED-NEXT-USER")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "near-limit question" }] })
+    expect((await first.json()).choices[0].message.content).toBe("FIRST-NEAR-LIMIT")
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "near-limit question" },
+      { role: "assistant", content: "FIRST-NEAR-LIMIT" },
+      { role: "user", content: "next task needs fresh context" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("RENEWED-NEXT-USER")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.summaryCalls).toBe(1)
+    expect(fake.state.turns).toBe(3)
+    expect(fake.state.roundBodies).toHaveLength(1)
+    expect(fake.state.turnBodies[1].action).toBe("summary_stream")
+    expect(fake.state.turnBodies[2].action).toBe("turn")
+    expect(fake.state.turnBodies[2].message).toMatchObject({ type: "user", content: [{ type: "text", text: "next task needs fresh context" }] })
+    expect(fake.state.turnBodies.every((b) => b.conversationId === fake.state.roundBodies[0].conversationId)).toBe(true)
+  })
+
+  test("summary_stream failure falls back to a fresh byte-budgeted round without losing the user request", async () => {
+    const loader = await loaderFor()
+    const nearLimit = { contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 180000 }
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "sumfail-1", finished: true, content: [text("FIRST")] }, { contextInfo: nearLimit })],
+      [nativeFrame({ id: "sumfail-2", finished: true, content: [text("FRESH-AFTER-SUMMARY-FAIL")] })],
+    ]
+    fake.state.summaryResponses = [[{ error: { code: 500, message: "summary failed" } }]]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "first" }] })
+    expect((await first.json()).choices[0].message.content).toBe("FIRST")
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "first" }, { role: "assistant", content: "FIRST" }, { role: "user", content: "must survive" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("FRESH-AFTER-SUMMARY-FAIL")
+    expect(fake.state.summaryCalls).toBe(1)
+    expect(fake.state.rounds).toBe(2)
+    expect(fake.state.roundBodies[1].conversationId).not.toBe(fake.state.roundBodies[0].conversationId)
+    expect(fake.state.roundBodies[1].messages.map((m) => m.type)).toEqual(["user", "assistant", "user"])
+    expect(fake.state.roundBodies[1].messages.at(-1).content[0].text).toBe("must survive")
+  })
+
+  test("pending tools and then a completed answer survive plugin/worker recreation through the atomic state file", async () => {
+    const dir = path.join(tmp, "persisted-native-plugin")
+    const file = path.join(dir, ".catpaw-native-sessions.json")
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "persist-1", finished: true, content: [use("persist-call", "pwsh", '{"command":"pwd"}')] })],
+      [nativeFrame({ id: "persist-2", finished: true, content: [text("RESTART-CONTINUED")] })],
+      [nativeFrame({ id: "persist-3", finished: true, content: [text("RESTART-NEW-USER")] })],
+    ]
+    const plugin1 = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true })
+    const first = await chat(await plugin1.auth.loader(getAuth), { tools: nativeTools, messages: [{ role: "user", content: "persistent task" }] })
+    expect((await first.json()).choices[0].message.tool_calls[0].id).toBe("persist-call")
+    expect(fs.existsSync(file)).toBe(true)
+    const savedPending = JSON.parse(fs.readFileSync(file, "utf8"))
+    expect(savedPending.version).toBe(1)
+    expect(savedPending.sessions).toHaveLength(1)
+    expect(savedPending.sessions[0].stateData.phase).toBe("awaiting_tools")
+    expect(savedPending.sessions[0].tokenHash).toMatch(/^[0-9a-f]{64}$/)
+    expect(savedPending.sessions[0].tokenHash).not.toBe(fake.state.token)
+    expect(JSON.stringify(savedPending)).not.toContain(fake.state.token)
+    if (process.platform !== "win32") expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+
+    // A brand-new plugin object simulates a worker/process restart. It must
+    // rehydrate the pending NativeConversation and continue without a round.
+    const plugin2 = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true })
+    const history = [
+      { role: "user", content: "persistent task" },
+      { role: "assistant", content: null, tool_calls: [{ id: "persist-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "persist-call", name: "pwsh", content: "/persisted" },
+    ]
+    const second = await chat(await plugin2.auth.loader(getAuth), { tools: nativeTools, messages: history })
+    expect((await second.json()).choices[0].message.content).toBe("RESTART-CONTINUED")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.events).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.turnBodies[1].message.content[0].toolCallId).toBe("persist-call")
+    expect(fake.state.turnBodies[1].conversationId).toBe(fake.state.roundBodies[0].conversationId)
+    const savedComplete = JSON.parse(fs.readFileSync(file, "utf8"))
+    expect(savedComplete.sessions).toHaveLength(1)
+    expect(savedComplete.sessions[0].completed).toBe(true)
+    expect(savedComplete.sessions[0].finalText).toBe("RESTART-CONTINUED")
+
+    const plugin3 = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true })
+    const third = await chat(await plugin3.auth.loader(getAuth), { tools: nativeTools, messages: [
+      ...history,
+      { role: "assistant", content: "RESTART-CONTINUED" },
+      { role: "user", content: "new request after restart" },
+    ] })
+    expect((await third.json()).choices[0].message.content).toBe("RESTART-NEW-USER")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(3)
+    expect(fake.state.turnBodies[2].message).toMatchObject({ type: "user", content: [{ type: "text", text: "new request after restart" }] })
+    expect(fake.state.turnBodies[2].conversationId).toBe(fake.state.roundBodies[0].conversationId)
+  })
+
+  test("persistNativeSessions:false disables disk state even when a data directory is present", async () => {
+    const dir = path.join(tmp, "persistence-opted-out")
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "optout-1", finished: true, content: [text("OPT-OUT-OK")] })]]
+    const plugin = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true, persistNativeSessions: false })
+    const res = await chat(await plugin.auth.loader(getAuth), { tools: nativeTools, messages: [{ role: "user", content: "do not persist this" }] })
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("OPT-OUT-OK")
+    expect(fs.existsSync(path.join(dir, ".catpaw-native-sessions.json"))).toBe(false)
+  })
+
+  test("damaged persisted state is ignored safely and expired rehydrated state is not reused", () => {
+    const dir = path.join(tmp, "persisted-damaged")
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, ".catpaw-native-sessions.json"), "{not valid json")
+    const persistence = createNativeSessionPersistence(dir)
+    expect(persistence.load()).toEqual([])
+    let clock = 5000
+    const store = I.createNativeSessionStore({ ttlMs: 100, now: () => clock, persistence })
+    const conv = new NativeConversation({ idFactory: () => crypto.randomUUID() })
+    conv.beginRound({ messages: [{ role: "user", content: "go" }], tools: nativeTools, modelType: 77 })
+    conv.observeSnapshot({ id: "persist-ttl", finished: true, content: [{ type: "text", text: "" }, use("persist-ttl-call", "pwsh", '{"command":"pwd"}')] })
+    conv.settleTurn({ doneObserved: true, eofObserved: true })
+    const session = store.create(conv, "token-A")
+    store.hydrate(NativeConversation)
+    store.settle({ session, state: conv }, { calls: conv.pendingCalls.map((c) => ({ id: c.id })) })
+    expect(persistence.load()).toHaveLength(1)
+    clock = 5300
+    const restarted = I.createNativeSessionStore({ ttlMs: 100, now: () => clock, persistence })
+    expect(typeof restarted.hydrate).toBe("function")
+    restarted.hydrate(NativeConversation)
+    expect(restarted.state()).toEqual({ sessions: 0, pendingIds: 0 })
+  })
+
+  test("context budget mirrors official modern/legacy formulas and fails safe on missing usage", () => {
+    expect(nativeContextBudget({ contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 19650 })).toEqual({ tight: false, used: 19650, threshold: 171800 })
+    expect(nativeContextBudget({ contextWindowTokens: 100000, maxOutputTokens: 5000, totalUsageTokens: 82001 })).toEqual({ tight: true, used: 82001, threshold: 82000 })
+    expect(nativeContextBudget({ maxTokens: 50000, totalUsageTokens: 37000 })).toEqual({ tight: true, used: 37000, threshold: 37000 })
+    expect(nativeContextBudget({ compactThresholdTokens: 1000, totalUsageTokens: 999 })).toEqual({ tight: false, used: 999, threshold: 1000 })
+    expect(nativeContextBudget({ contextWindowTokens: 204800, maxOutputTokens: 32768 })).toEqual({ tight: false, used: null, threshold: 171800 })
+    expect(nativeContextBudget(null)).toEqual({ tight: false, used: null, threshold: null })
+  })
+
+  test("official summary_stream parser requires finished user summary, retained ids, contextInfo and DONE", () => {
+    const s = new NativeSummaryStream()
+    s.push(`data: ${JSON.stringify({ message: { type: "user", messageId: "sum-1", finished: false, content: [{ type: "text", text: "Com" }] } })}\n\n`)
+    s.push(`data: ${JSON.stringify({ message: { type: "user", messageId: "sum-1", finished: true, content: [{ type: "text", text: "Compacted summary" }] }, retainedMessageIds: ["keep-1", "keep-2"] })}\n\n`)
+    s.push(`data: ${JSON.stringify({ contextInfo: { contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 4000 } })}\n\ndata: [DONE]\n\n`)
+    const got = s.finish()
+    expect(got.retainedMessageIds).toEqual(["keep-1", "keep-2"])
+    expect(got.summaryMessage.finished).toBe(true)
+    expect(got.summaryMessage.content[0].text).toBe("Compacted summary")
+    expect(got.contextInfo).toEqual({ contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 4000 })
+    const noDone = new NativeSummaryStream()
+    noDone.push(`data: ${JSON.stringify({ message: { type: "user", finished: true, content: [{ type: "text", text: "x" }] } })}\n\n`)
+    expect(() => noDone.finish()).toThrow("missing DONE")
+    const err = new NativeSummaryStream()
+    expect(() => err.push(`data: ${JSON.stringify({ error: { code: 500, message: "summary broke" } })}\n\n`)).toThrow("summary broke")
+  })
+
+  test("session store scopes by token/model/tools, consumes atomically and expires", () => {
+    let clock = 1000
+    const store = I.createNativeSessionStore({ ttlMs: 100, now: () => clock })
+    const conv = new NativeConversation({ idFactory: () => crypto.randomUUID() })
+    conv.beginRound({ messages: [{ role: "user", content: "go" }], tools: nativeTools, modelType: 77 })
+    conv.observeSnapshot({ id: "scope-msg", finished: true, content: [{ type: "text", text: "" }, use("scope-c1", "pwsh", '{"command":"pwd"}')] })
+    expect(conv.settleTurn({ doneObserved: true, eofObserved: true }).status).toBe("tool_calls")
+    const session = store.create(conv, "token-A")
+    store.settle({ session, state: conv }, { calls: conv.pendingCalls.map((c) => ({ id: c.id })) })
+    const history = [
+      { role: "user", content: "go" },
+      { role: "assistant", content: "", tool_calls: [{ id: "scope-c1", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "scope-c1", name: "pwsh", content: "/w" },
+    ]
+    const scope = { tokenHash: "token-A", modelType: 77, toolNames: ["pwsh", "read"] }
+    expect(store.claim(history, { ...scope, tokenHash: "token-B" })).toBeNull()
+    expect(store.claim(history, { ...scope, modelType: 120 })).toBeNull()
+    expect(store.claim(history, { ...scope, toolNames: ["pwsh", "other"] })).toBeNull()
+    expect(store.claim(history, scope).results).toEqual([{ toolCallId: "scope-c1", content: "/w" }])
+    expect(store.claim(history, scope)).toBeNull() // atomic consume: concurrent second request cannot reuse it
+    clock = 1200
+    expect(store.state()).toEqual({ sessions: 0, pendingIds: 0 })
+  })
+})

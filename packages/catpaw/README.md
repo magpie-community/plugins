@@ -34,7 +34,7 @@ magpie plugin login catpaw     # 选「网页登录」/「妙手桌面端登录�
 - **注意**：上表是**聊天网关**的头；**余额接口**（`catx.nocode.cn`）改用 `X-Auth-Token`（见上）。
 - turn SSE 总超时：15 分钟（带工具循环的长回答全程在推流，更短会把长回答掐断）。
 
-## 可选：原生工具调用传输（默认关闭）
+## 可选：原生协议传输（nativeTools，默认关闭）
 
 默认仍走上面的加固文本/JSON 工具适配器。希望直接使用 CatPaw 原生
 `toolConfigs` + `tool_use` / `tool_result` 的客户端，可以显式开启插件选项：
@@ -43,23 +43,78 @@ magpie plugin login catpaw     # 选「网页登录」/「妙手桌面端登录�
 magpie plugin options catpaw '{"nativeTools":true}'
 ```
 
-- 只在 `tool_choice` 为默认 `auto`、带非空 `tools`、所有消息均为文本、消息 JSON
-  ≤700 KB 且工具定义 ≤120 KB 时尝试原生传输。**实际构建原生请求体时还会完整校验**：
-  `strict:true`、超长工具描述、重复/非法工具名、空 system/developer、空 user、空字符串工具参数、
-  超 1 MB 的原生请求体等不可原生表示的形状，会无副作用地回落到默认文本路径，而不是返回 502。
-- 插件对每个 HTTP 请求保持无状态：每次客户端请求都会新建 `conversationId` 并发
-  `round → event → turn`，`turn` 带 `toolConfigs` / `availableTools`。历史里的 assistant
-  `tool_calls` 转成原生 `tool_use`，工具结果转成原生 `tool_result` 块随新 `round` 发送；
-  若历史以 `tool` 结尾，会补一条短 user 续跑提示作为本轮 turn 的尾消息。**不会跨请求复用
-  `conversationId`，也不会跳过 `round`。**
-- 流式调用会先等 `round` / `event` 被接受且 `turn` 返回 HTTP 200 响应头，之后才提交
-  HTTP 200 SSE；401 登录失效、402 余额不足、429 限流及其 `Retry-After` 等错误保持与默认
-  路径相同的分类。响应已开始后的协议/读取错误只能以 SSE error chunk 报出。
+- 开启后，`tool_choice` 为默认 `auto` 且带非空 `tools` 或用户图片的请求优先尝试官方原生结构化协议。
+  单个工具定义 ≤8000 字符、≤256 个且工具定义 JSON ≤120 KB；`strict:true`、重复/非法工具名、
+  空 system/developer、空 user、空字符串零参工具参数等不可原生无损表示的形状，由发送前预检
+  无副作用回落到加固文本路径，不返回 502。**本地 fork 兼容旧生产的 `.native-tools-enabled`
+  文件 / `CATPAW_NATIVE_TOOLS` 门控；显式布尔插件选项优先。**
+- **官方同款长期同会话续接（本地 fork 新增）**：新任务首次进入 native 时发
+  `round → event → turn`，`turn` 带 `toolConfigs` / `availableTools`。若本轮返回工具调用，
+  worker 的进程内会话表以返回的 `tool_call_id` 为键记住这个原生 conversation；下一 HTTP
+  请求携带该 assistant `tool_calls` 和全部对应 `tool` 结果时，插件**复用同一 `conversationId`
+  且只发一次 `/turn`**（带原生 `tool_result` 块，按原调用顺序排列，不重发 `/round`、`event`
+  或完整历史，也不补 synthetic user 提示）。多个并行调用乱序返回也会重排到原生调用顺序。
+  正常无调用的最终回答后保留 completed 状态：下一 HTTP 请求若携带
+  `先前完整消息历史 + 该 assistant 最终文本 + 恰好一条新 user 消息`，并以同一 token/model/
+  工具清单请求，则**再次复用同一 `conversationId`，只发一次 `/turn`（message.type=user）**，
+  不重发 round/event/旧历史。匹配使用先前客户端历史的 SHA-256 和最终文本；历史被编辑、缺失、
+  变化、多条新消息或任何错误都不猜，直接回落新 round。工具续接再次返回调用会反复重新挂起。
+- 会话表只存在当前 worker 内存，默认 TTL 60 分钟、最多 64 个会话 / 512 个待续接调用 id；
+  绑定 token SHA-256 指纹、`modelType` 和工具名清单；工具续接原子领取，匹配不消费之前先验证
+  全部结果、调用表、尾随角色及（最终回答后续接时）完整历史 hash 与最终文本。worker 重启、
+  账户/模型/工具变更、部分结果、历史变化、TTL 过期或任何错误后均安全退回“全新 native round +
+  完整历史”的无状态路径，不会串号或重复执行。续接失败（如 429）丢弃该会话，客户端重试安全开新轮。
+- **可选的进程重启续接（本地 fork）**：插件有 `directory` 数据目录时，把已结算的空闲状态
+  （`awaiting_tools` 或 `complete`）原子写入 `<directory>/.catpaw-native-sessions.json`
+  （同目录临时文件+rename，POSIX 0600）。记录含原生 conversationId、modelType、提示/工具元数据、
+  待续接调用id、已完成匹配所需历史SHA-256与最终文本、token SHA-256 指纹；**不写原始 token，
+  不保存正在流式传输的状态**。新 worker/插件实例启动后自动校验并恢复；损坏、版本不符、字段
+  不完整或过期的项忽略，读写失败只退回内存表/无状态新 round，不影响请求。没有 `directory`
+  或权限不足时不启用持久化。可显式 `persistNativeSessions:false` 或环境变量
+  `CATPAW_PERSIST_NATIVE_SESSIONS=0` 关闭落盘。
+- **原生优先的长历史预算**：纯文本长会话不再因超过旧 700 KB 就退回扁平 prompt。构建实际
+  native round/turn 时按完整任务组从最旧开始省略（tool_use 与对应 tool_result 永不拆开），
+  默认压到 ≤650 KB 稳态目标（`CATPAW_NATIVE_HISTORY_BUDGET` 可调，最高 1 MB 硬上限）；
+  保留最近任务与全部保留组内文，并在首条保留 user 中明确写入
+  `[Earlier conversation history omitted …]`。单组本身超硬预算则预检失败回落文本。
+- **官方 `contextInfo` token 阈值保护（本地 fork 新增）**：解析每个 native turn 最终 SSE 帧的
+  `contextInfo`，校验整数/比例字段并保留 `contextWindowTokens/maxOutputTokens/maxTokens/
+  compactThresholdTokens/totalUsageTokens/compactRatio`。按官方同款公式计算阈值：现代模式
+  `window - min(maxOutput,20000) - 13000`，legacy `maxTokens - 13000`，仅在前两者缺失时使用
+    服务端显式 `compactThresholdTokens`；当 `totalUsageTokens >= threshold` 时，在继续 pending
+    工具结果或 completed 新用户任务之前，先向**同一活会话**发官方 `action:"summary_stream"`：
+    带同 conversationId/source/modelType/mode/toolVersion/toolConfigs/权限等，不带重复历史或
+    transcriptPath；解析 SSE 的累计 `type:user` 摘要快照、最终 finished user 摘要、
+    `retainedMessageIds`、最终 `contextInfo`，必须干净 `[DONE]`。成功后更新会话预算并继续原来的
+    工具/新用户 `/turn`，不丢失请求；摘要失败/格式不完整则安全改走全新 native round，由既有按
+    任务组字节预算裁剪旧历史。阈值决策只使用服务端真实 usage，不用自估 tokenizer 伪造。
+- **原生视觉**：`nativeTools:true` 同时启用官方 `image_url → imageUrl{url,detail}` 结构化图片
+  （默认可用，`nativeImages:false` 可单独关闭）。支持内联 PNG/JPEG/WebP data URL 与合规 HTTPS；
+  图片只在 user 消息，URL ≤8 MiB，校验字符集/detail/角色。模型仅对官方列表 `supportImage:true`
+  的模型声明 image modality。视觉历史保留已验证的 1 MB 原生预算：超限时按时间省略最旧图片并
+  写中性占位，始终保留最新图片与全部文字/工具记录；最新单图都放不下则明确拒绝。
+- **官方同款内联图片压缩阶梯**（Bun `Bun.Image`）：小图（原始 ≤1 MiB 且宽高 ≤2000）原样保留；
+  其余按官方维度阶梯 `2000/1600/1280/1024/800/640` × JPEG 质量 `85/75/65/50/35/25` 缩放转码，
+  取首个 ≤1,048,576 B；仍无则取 ≤3,145,728 B fallback，仍放不下则明确失败。输入为 data URL
+  时压缩结果仍在本地；同图在后续轮次命中进程内 LRU，不重复转码。远端 HTTPS URL 不下载/不转码；
+  无 `Bun.Image` 的运行环境保持原行为（不因无法压缩而使图片不可用）。
+- 流式调用会先等 `round` / `event`（新会话）被接受且最终 `turn` 返回 HTTP 200 响应头，
+  之后才提交 HTTP 200 SSE；续接只等该 `/turn`。401 登录失效、402 余额不足、429 限流及其
+  `Retry-After` 等错误保持与默认路径相同的分类。响应已开始后的协议/读取错误只能以 SSE
+  error chunk 报出。
 - `tool_use` 的 `toolParams` 在流式快照中可能只是 JSON 前缀；只向客户端转发增量，
   累计的 reasoning/正文/参数必须只增长不能改写；结束快照必须完整、消息必须 finished、
   SSE 必须带 `[DONE]` 且正常 EOF，否则明确报错。
 - 原生传输不自动重试或重放已经提交的 turn，避免重复执行工具；错误会返回给调用方。
-- 图片仍走文本拒绝路径，不在此选项范围内；不同模型是否支持原生工具调用以上游为准。
+- **工具轮仅发 `tool_calls`，不发 assistant 正文（本地 fork 的硬安全不变量）**：无论文本还是
+  native、流式还是缓冲，只要响应解析出合法工具调用，`content` 一律为 null/不输出正文 delta。
+  这从结构上杜绝模型复读内部扁平的 `[User]`/`Tool result for…`/DSML transcript 残渣；无工具
+  调用的最终回答正文照常输出（native 最终正文在终止时一次性发出，reasoning/工具参数仍增量）。
+  正文被扣住后，空回复、损坏/截断调用与自动模式也可在未见输出前重试一次，仍失败明确报错。
+  已知内部标记另作为“只有残渣、无合法调用”的兜底守卫，污染 assistant 历史在拼 prompt 前清洗。
+- 原生传输依赖上游模型实际支持；目前真机只验证了 `longcat-2.5`（工具与视觉）等已测模型，
+  其他模型启用前应独立验证。非 `auto` 的强制工具选择仍走文本路径。图片在 native 关闭或预检
+  不可用时明确 400，绝不从文本路径偷发或静默丢弃。
 
 ## 环境变量（运行 / 测试 / 镜像用）
 
@@ -69,6 +124,8 @@ magpie plugin options catpaw '{"nativeTools":true}'
 | `CATPAW_BALANCE_URL` | `https://catx.nocode.cn/api/gateway/credit/balance`（余额接口，测试用） |
 | `CATPAW_PASSPORT_BASE` | `https://catx.nocode.cn`（网页登录的 passport 域，测试用） |
 | `CATPAW_UPSTREAM_BODY_BUDGET` | `1000000`（单次 round/turn JSON 的 UTF-8 字节预算；超过时仅压缩发给上游的历史视图，完整会话仍留在客户端） |
+| `CATPAW_NATIVE_TOOLS` | 未设置（旧生产 native 门控兼容；`1/true/on/yes` 强制开，`0/false/off/no` 强制关） |
+| `CATPAW_NATIVE_HISTORY_BUDGET` | `650000`（纯文本 native round/turn 稳态目标；硬预算仍为 1 MB；可调低用于压测） |
 
 ## 测试
 

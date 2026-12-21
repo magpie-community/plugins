@@ -39,6 +39,11 @@ export function fakeCatPaw() {
     // plugins#605. CatPawCLI was turned off by 2026-11-01.
     disabledSources: new Set(["CatPawCLI"]),
     turnBodies: [],
+    // Optional scripted summary_stream frame scripts (same object frames as a
+    // normal turn); empty → one cumulative summary message + retained id.
+    summaryResponses: [],
+    summaryBodies: [],
+    summaryCalls: 0,
     balanceCalls: 0,
     balancePlan: null, // extra userPlan fields a test sets (nextRefreshTime)
     // POST /api/agent/maas/model-types, the list the desktop client asks for
@@ -70,6 +75,9 @@ export function fakeCatPaw() {
       state.turnDelayMs = 0
       state.disabledSources = new Set(["CatPawCLI"])
       state.turnBodies = []
+      state.summaryResponses = []
+      state.summaryBodies = []
+      state.summaryCalls = 0
       state.balanceCalls = 0
       state.balancePlan = null
       state.modelTypes = defaultModelTypes()
@@ -165,6 +173,18 @@ export function fakeCatPaw() {
         const conv = state.conversations.at(-1)
         if (body.source !== conv?.source || body.mode !== conv?.mode) return json(400, { code: 400, msg: `turn source/mode ${body.source}/${body.mode} differ from the round's` })
         if (body.conversationId !== conv?.id) return json(400, { code: 400, msg: "turn for unknown conversation" })
+        if (body.action === "summary_stream") {
+          state.summaryCalls++
+          state.summaryBodies.push(body)
+          const summaryFrames = state.summaryResponses.length
+            ? state.summaryResponses.shift()
+            : [
+                { message: { type: "user", messageId: "summary-msg-1", finished: false, content: [{ type: "text", text: "Compacted " }] } },
+                { message: { type: "user", messageId: "summary-msg-1", finished: true, content: [{ type: "text", text: "Compacted conversation summary" }] }, retainedMessageIds: ["retained-msg-1"] },
+                { contextInfo: { contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 4000 } },
+              ]
+          return new Response(summaryFrames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
+        }
         if (state.turnStatus) return new Response("", { status: state.turnStatus })
         if (state.turnRaw) return new Response(state.turnRaw, { headers: { "content-type": "text/event-stream" } })
         if (state.turnError === "sse-error")
