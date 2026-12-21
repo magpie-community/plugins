@@ -4,6 +4,8 @@
 // OpenAI chunks the gateway expects. The hardened text-tool path remains the
 // default and the fallback for every request this transport does not accept.
 
+const NATIVE_IDENTITY = Object.freeze({ source: "CatX", mode: "CATX_APP" })
+
 const TOOL_NAME = /^[A-Za-z0-9_.-]{1,128}$/
 const MAX_DESCRIPTION_CHARS = 8000
 // Keep the actual native round/turn JSON below our safe budget under the
@@ -15,7 +17,8 @@ const NATIVE_IMAGE_OMITTED = "[Earlier image omitted to keep the context window 
 // target at 450 KB makes the whole-group pruner drop enough old groups; the
 // exact same failed DSH request then completed upstream in 47.9 s at ~395 KB.
 // The hard serializer budget above remains the final guard.
-const NATIVE_HISTORY_TARGET_BYTES = Math.min(Number(process.env.CATPAW_NATIVE_HISTORY_BUDGET) || 450_000, NATIVE_BODY_BUDGET)
+const rawHistoryBudget = Number(process.env.CATPAW_NATIVE_HISTORY_BUDGET)
+const NATIVE_HISTORY_TARGET_BYTES = Math.min(Number.isFinite(rawHistoryBudget) && rawHistoryBudget > 0 ? rawHistoryBudget : 450_000, NATIVE_BODY_BUDGET)
 const NATIVE_HISTORY_OMITTED = "[Earlier conversation history omitted to keep this native request within upstream limits; retained messages follow.]"
 
 /** A request-shape rejection raised before any native round is sent. */
@@ -408,15 +411,14 @@ export function buildNativeRound({ conversationId, turnRequestId, messages, tool
   const toolState = prepareNativeTools({ tools, tool_choice: toolChoice })
   const last = normalized.messages[normalized.messages.length - 1]
   if (!last || !(last.type === "user" || last.type === "tool")) throw invalid("native round requires a user or tool-result tail")
-  const identity = { source: "CatX", mode: "CATX_APP" }
-  const common = { conversationId, source: identity.source, mode: identity.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2" }
+  const common = { conversationId, source: NATIVE_IDENTITY.source, mode: NATIVE_IDENTITY.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2" }
   const directives = {}
   const sys = systemPromptContext ?? normalized.system_prompt
   const rules = rulesMessage ?? normalized.rules_message
   if (sys) directives.systemPromptContext = { systemPromptOverride: sys }
   if (rules) directives.rulesMessage = rules
-  const round = { conversationId, source: identity.source, messages: normalized.messages, modelType, mode: identity.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", ...directives, ...contextDirective }
-  const turn = { conversationId, turnRequestId, source: identity.source, action: "turn", message: last, modelType, mode: identity.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", toolConfigs: toolState.configs, availableTools: toolState.available, ...directives, ...contextDirective }
+  const round = { conversationId, source: NATIVE_IDENTITY.source, messages: normalized.messages, modelType, mode: NATIVE_IDENTITY.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", ...directives, ...contextDirective }
+  const turn = { conversationId, turnRequestId, source: NATIVE_IDENTITY.source, action: "turn", message: last, modelType, mode: NATIVE_IDENTITY.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2", toolConfigs: toolState.configs, availableTools: toolState.available, ...directives, ...contextDirective }
   const maxBytes = () => Math.max(Buffer.byteLength(JSON.stringify(round)), Buffer.byteLength(JSON.stringify(turn)))
   let omittedImages = 0
   let omittedGroups = 0
@@ -644,8 +646,8 @@ export class NativeConversation {
     if (this.systemPromptContext) directives.systemPromptContext = { systemPromptOverride: this.systemPromptContext }
     if (this.rulesMessage) directives.rulesMessage = this.rulesMessage
     const turnBody = {
-      conversationId: this.conversationId, turnRequestId: this.newId(), source: "CatX", action: "turn", message: last,
-      modelType: this.modelType, mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
+      conversationId: this.conversationId, turnRequestId: this.newId(), source: NATIVE_IDENTITY.source, action: "turn", message: last,
+      modelType: this.modelType, mode: NATIVE_IDENTITY.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
       toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives, ...nativeContextDirective(this.contextLength),
     }
     if (Buffer.byteLength(JSON.stringify(turnBody)) > NATIVE_BODY_BUDGET) throw this._fail("native tool continuation exceeds the upstream body budget")
@@ -696,14 +698,14 @@ export class NativeConversation {
     const context = nativeContextDirective(this.contextLength)
     const roundBody = {
       conversationId: this.conversationId,
-      source: "CatX", messages: [toolMessage, ...queued], modelType: this.modelType,
-      mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
+      source: NATIVE_IDENTITY.source, messages: [toolMessage, ...queued], modelType: this.modelType,
+      mode: NATIVE_IDENTITY.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
       ...directives, ...context,
     }
     const turnRequestId = this.newId()
     const turnBody = {
-      conversationId: this.conversationId, turnRequestId, source: "CatX", action: "turn", message: queued.at(-1),
-      modelType: this.modelType, mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
+      conversationId: this.conversationId, turnRequestId, source: NATIVE_IDENTITY.source, action: "turn", message: queued.at(-1),
+      modelType: this.modelType, mode: NATIVE_IDENTITY.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
       toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives, ...context,
     }
     if (Math.max(Buffer.byteLength(JSON.stringify(roundBody)), Buffer.byteLength(JSON.stringify(turnBody))) > NATIVE_BODY_BUDGET) throw this._fail("native queued continuation exceeds the upstream body budget")
@@ -730,8 +732,8 @@ export class NativeConversation {
     if (this.systemPromptContext) directives.systemPromptContext = { systemPromptOverride: this.systemPromptContext }
     if (this.rulesMessage) directives.rulesMessage = this.rulesMessage
     const turnBody = {
-      conversationId: this.conversationId, turnRequestId: this.newId(), source: "CatX", action: "turn", message: last,
-      modelType: this.modelType, mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
+      conversationId: this.conversationId, turnRequestId: this.newId(), source: NATIVE_IDENTITY.source, action: "turn", message: last,
+      modelType: this.modelType, mode: NATIVE_IDENTITY.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
       toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives, ...nativeContextDirective(this.contextLength),
     }
     if (Buffer.byteLength(JSON.stringify(turnBody)) > NATIVE_BODY_BUDGET) throw this._fail("native user continuation exceeds the upstream body budget")
@@ -1300,8 +1302,8 @@ export class NativeHTTPTransport {
     if (state.systemPromptContext) directives.systemPromptContext = { systemPromptOverride: state.systemPromptContext }
     if (state.rulesMessage) directives.rulesMessage = state.rulesMessage
     const body = {
-      conversationId: state.conversationId, turnRequestId: crypto.randomUUID(), source: "CatX", action: "summary_stream",
-      modelType: state.modelType, mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
+      conversationId: state.conversationId, turnRequestId: crypto.randomUUID(), source: NATIVE_IDENTITY.source, action: "summary_stream",
+      modelType: state.modelType, mode: NATIVE_IDENTITY.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
       toolConfigs: state.toolConfigs, availableTools: state.availableTools, ...directives, ...nativeContextDirective(state.contextLength),
     }
     if (Buffer.byteLength(JSON.stringify(body)) > NATIVE_BODY_BUDGET) throw invalid("native summary request exceeds the upstream body budget")
