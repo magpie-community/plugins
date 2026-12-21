@@ -49,7 +49,8 @@ const promptsOf = (kit) => kit.acpLog
   .map((entry) => (entry.params?.prompt || []).map((part) => part.text || "").join("\n"))
 
 async function withKit(options, fn) {
-  const kit = await createBridgeKit({ agentVersion: "1.5.19", sessionResume: true, ...options })
+  // The historical #2490 fixtures used Neon's server-default 512K window.
+  const kit = await createBridgeKit({ agentVersion: "1.5.19", sessionResume: true, env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: "" }, ...options })
   try {
     return await fn(kit)
   } finally {
@@ -57,8 +58,11 @@ async function withKit(options, fn) {
   }
 }
 
-test("overfull idle fold preserving the opening turn opens a fresh session instead of rebasing (plugins#2490)", async () => {
-  await withKit({}, async (kit) => {
+for (const [label, env, cachedReadTokens] of [
+  ["512K opt-out", { AGY_CLI_AUTO_COMPACT_OVERRIDE: "" }, 435_089],
+  ["1M default", {}, 800_000],
+]) test(`overfull idle fold preserving the opening turn opens a fresh session instead of rebasing (plugins#2490, ${label})`, async () => {
+  await withKit({ env }, async (kit) => {
     let promptIdx = 0
     kit.defaultPrompt = async (agent) => {
       promptIdx++
@@ -66,7 +70,7 @@ test("overfull idle fold preserving the opening turn opens a fresh session inste
       return {
         stopReason: "end_turn",
         usage: promptIdx <= 3
-          ? { inputTokens: 11_554, cachedReadTokens: 435_089, outputTokens: 900 }
+          ? { inputTokens: 11_554, cachedReadTokens, outputTokens: 900 }
           : { inputTokens: 35_000, cachedReadTokens: 0, outputTokens: 200 },
       }
     }
@@ -86,7 +90,7 @@ test("overfull idle fold preserving the opening turn opens a fresh session inste
 
     // Preserving turn 1 (user + assistant) before the summary gives parkRebase
     // a shared 2-row prefix; it must still open a fresh session rather than
-    // session/resume the 446k session.
+    // session/resume the overfull session.
     messages = [
       messages[0],
       messages[1],
@@ -97,7 +101,7 @@ test("overfull idle fold preserving the opening turn opens a fresh session inste
     r = await readSse(await kit.request(baseBody({ model: NEON, metadata: meta, messages })))
     assert.equal(r.stopReason, "end_turn")
     assert.equal(countMethod(kit, "session/new"), 2, "must open a fresh session instead of reusing or rebasing")
-    assert.equal(countMethod(kit, "session/resume"), 0, "must not session/resume the 446k session via parkRebase")
+    assert.equal(countMethod(kit, "session/resume"), 0, "must not session/resume the overfull session via parkRebase")
     assert.ok(promptsOf(kit).at(-1).includes("<conversation_history>"))
     assert.ok(promptsOf(kit).at(-1).includes(BILI_SUMMARY_1))
   })

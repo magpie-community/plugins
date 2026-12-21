@@ -2204,9 +2204,14 @@ function modelLimits(id) {
   if (/^(?:gemini-4-argon|gemini-3\.8-flash)$/i.test(family)) return { context: 1048576, output: 65536 }
   // Gemini 4 Carbon (Ultra plans): the numbers Antigravity's own model list gives it
   if (/^gemini-4-carbon$/i.test(family)) return { context: 1048576, output: 262144 }
-  // Gemini 4 Neon: Antigravity docs (antigravity.google/docs/models) list Up to 512K context;
-  // Google's Gemini API listing sets 65536 max output tokens.
-  if (/^gemini-4-neon$/i.test(family)) return { context: 524288, output: 65536 }
+  // Native agy 1.6.1 reports usage_update.size = 1048576 for Neon.
+  // childEnv defaults auto-compaction to 100% of that window, as agy-tui
+  // does (#2761). An explicit empty override restores the server default.
+  if (/^gemini-4-neon$/i.test(family)) {
+    const env = childEnv()
+    const key = Object.keys(env).find(key => key.toUpperCase() === "AGY_CLI_AUTO_COMPACT_OVERRIDE")
+    return { context: String(env[key] ?? "").trim() ? 1048576 : 524288, output: 65536 }
+  }
   if (/^claude-(?:opus|sonnet)-5-5$/i.test(family)) return { context: 1000000, output: 64000 }
   // Antigravity's own model list (internal/provider/testdata/antigravity-models-2026-10-20.json
   // in magpie): maxTokens/maxOutputTokens

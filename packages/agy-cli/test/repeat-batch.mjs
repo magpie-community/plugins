@@ -3868,13 +3868,13 @@ const NEON = "agy-cli/gemini-4-neon"
 const SHINNAMU_USAGE = { inputTokens: 11_554, cachedReadTokens: 435_089, outputTokens: 900, totalTokens: 11_554 + 435_089 + 900 }
 const SMALL_USAGE = { inputTokens: 2_100, cachedReadTokens: 38_000, outputTokens: 900, totalTokens: 2_100 + 38_000 + 900 }
 
-async function foldAfterWindow(usage, tail, label, { model = NEON, second = "second question" } = {}) {
+async function foldAfterWindow(usage, tail, label, { model = NEON, second = "second question", override = "" } = {}) {
   const stderr = captureStderr()
   let opened
   let last
   let usageAfter
   try {
-    await withKit({}, async (kit) => {
+    await withKit({ env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: override } }, async (kit) => {
       kit.defaultPrompt = async (agent) => {
         const text = promptText({ prompt: agent.prompt })
         const current = text.includes("<current_turn>") ? text.slice(text.lastIndexOf("<current_turn>")) : text
@@ -3930,6 +3930,17 @@ test("a client fold of a session near the model's window starts a new session fr
   assert.ok(last.includes("<conversation_history>"), "the new session gets the folded history")
   assert.ok(last.includes("[Compressed conversation section]"), "with the client's summary")
   assert.ok(last.includes("third question"))
+})
+
+test("Neon's 1M default uses the larger fold threshold and keeps independent shrink protection", async () => {
+  const below = await foldAfterWindow(SHINNAMU_USAGE, "matches", "1M below half", { override: "100%" })
+  assert.equal(below.opened, 2, "the much smaller transcript still needs a fresh session (#2699)")
+  assert.equal(below.rows[1].fold_full.limit, undefined, "446K is below half of Neon's 1M input window")
+  assert.ok(below.rows[1].fold_full.transcript * 2 < below.rows[1].fold_full.window)
+  const usage = { ...SHINNAMU_USAGE, cachedReadTokens: 800_000, totalTokens: 812_454 }
+  const full = await foldAfterWindow(usage, "matches", "1M over half", { override: "100%" })
+  assert.equal(full.opened, 2)
+  assert.deepEqual(full.rows[1].fold_full, { window: 811_554, limit: 491_520 })
 })
 
 test("a client fold of a session well under the model's window keeps it (plugins#1401, plugins#2490)", async () => {

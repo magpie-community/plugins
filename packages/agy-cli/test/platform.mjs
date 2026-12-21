@@ -164,6 +164,32 @@ test("childEnv keeps any user-set update value, in any case, from the parent or 
   assert.equal("X" in childEnv({ PATH: "p" }, { X: undefined }, "linux"), false)
 })
 
+test("agy children default compaction to the native window without changing the parent", () => {
+  for (const platform of ["win32", "linux", "darwin"]) {
+    const parent = Object.freeze({ PATH: "parent-path" })
+    captureSpawn(platform, parent, calls => {
+      spawnAgy(platform === "win32" ? "C:\\agy.exe" : "/opt/agy", ["acp"])
+      assert.equal(calls[0].options.env.AGY_CLI_AUTO_COMPACT_OVERRIDE, "100%")
+      assert.equal(parent.AGY_CLI_AUTO_COMPACT_OVERRIDE, undefined)
+    })
+  }
+})
+
+test("compaction overrides from the parent or caller, including opt-out, are preserved", () => {
+  for (const platform of ["win32", "linux", "darwin"]) {
+    for (const value of ["", "100%", "80%", "512K", "1048576"]) {
+      assert.equal(childEnv({ AGY_CLI_AUTO_COMPACT_OVERRIDE: value }, {}, platform).AGY_CLI_AUTO_COMPACT_OVERRIDE, value)
+      assert.equal(childEnv({}, { AGY_CLI_AUTO_COMPACT_OVERRIDE: value }, platform).AGY_CLI_AUTO_COMPACT_OVERRIDE, value)
+    }
+  }
+  const windows = childEnv({ agy_cli_auto_compact_override: "80%" }, {}, "win32")
+  assert.deepEqual(Object.keys(windows).filter(key => /^agy_cli_auto_compact_override$/i.test(key)), ["agy_cli_auto_compact_override"])
+  assert.equal(windows.agy_cli_auto_compact_override, "80%")
+  const caller = childEnv({ agy_cli_auto_compact_override: "80%" }, { AGY_CLI_AUTO_COMPACT_OVERRIDE: "" }, "win32")
+  assert.deepEqual(Object.keys(caller).filter(key => /^agy_cli_auto_compact_override$/i.test(key)), ["AGY_CLI_AUTO_COMPACT_OVERRIDE"])
+  assert.equal(caller.AGY_CLI_AUTO_COMPACT_OVERRIDE, "")
+})
+
 // plugins#2164: agy installed with mise. An added account's agy runs with
 // HOME in the account's home, so the mise shim agy is found as (and the
 // shims agy itself starts) found no tools there: "mise ERROR agy is not a

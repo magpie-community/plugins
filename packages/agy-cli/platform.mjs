@@ -110,6 +110,13 @@ export function childEnv(parent = process.env, extra = {}, platform = process.pl
   if (![...names.keys()].some(name => name.toUpperCase() === "AGY_CLI_DISABLE_AUTO_UPDATE")) {
     env.AGY_CLI_DISABLE_AUTO_UPDATE = "true"
   }
+  // As in agy-tui (#2761), let the client compact against the native
+  // window instead of agy's smaller server-default threshold. A percentage
+  // follows the selected model's window; keep every explicit value, even
+  // an empty string (which opts back into the server default).
+  if (![...names.keys()].some(name => name.toUpperCase() === "AGY_CLI_AUTO_COMPACT_OVERRIDE")) {
+    env.AGY_CLI_AUTO_COMPACT_OVERRIDE = "100%"
+  }
   return env
 }
 

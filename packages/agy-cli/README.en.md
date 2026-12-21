@@ -622,6 +622,7 @@ The plugin gets these from magpie's own process, so set them before magpie start
 | `AGY_CLI_IMPORT_CONCURRENCY` | 4 | Concurrent account checks across all file imports in one plugin host. Set a positive integer in Magpie's environment before startup. Invalid values use the default. |
 | `AGY_CLI_OAUTH_CONCURRENCY` | 8 | Concurrent “Add another Google account” sign-ins in one plugin host. Set a positive integer before startup. Invalid values use the default. Shared-keyring sign-in remains exclusive. |
 | `AGY_CLI_DISABLE_AUTO_UPDATE` | `true` for the plugin's agy processes | agy's own variable. When you set it, agy gets your value; see "Requirements" |
+| `AGY_CLI_AUTO_COMPACT_OVERRIDE` | `100%` for the plugin's agy processes | Follows agy-tui: let the client compact against the native context window. Neon lists 1,048,576 tokens, with its 65,536 output limit unchanged; this window was verified in agy 1.6.1's ACP reports. Explicit values are passed through (agy interprets custom thresholds); an empty value restores the server-default threshold and lists Neon at 524,288. Does not change the environment of standalone agy runs |
 | `AGY_BRIDGE_PREFILL` | on | Set to `0` to restore the stock 400 reject for assistant prefill tails; see "Assistant prefill" |
 | `AGY_BRIDGE_PREFILL_CARRIER_NOTE` | English system note | The note line rendered before a prefill fragment (sent to the model) |
 | `AGY_BRIDGE_NATIVE_SEARCH` | on | Set to `0` so a client's `web_search` is no longer answered by agy's `search_web`; see "Native web search" |

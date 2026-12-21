@@ -896,7 +896,7 @@ test("服务端换了开放的型号，下一个请求的会话一说目录就�
     assert.equal(parsed.error, null, JSON.stringify(parsed.error))
     const after = await kit.models()
     for (const id of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "claude-opus-5-5", "claude-sonnet-5-5"]) assert.ok(after[id], `会话说了以后应列出 ${id}`)
-    assert.deepEqual(JSON.parse(JSON.stringify(after["gemini-4-neon"]?.limit ?? null)), { context: 524288, output: 65536 })
+    assert.deepEqual(JSON.parse(JSON.stringify(after["gemini-4-neon"]?.limit ?? null)), { context: 1048576, output: 65536 })
     assert.equal(after["claude-sonnet-4-6"], undefined, "不应再列出已不开放的型号")
     assert.equal(after["claude-opus-4-6-thinking"], undefined, "不应再列出已不开放的型号")
     assert.equal(after["gemini-3.1-flash-image"]?.capabilities?.output?.text, false, "图片模型仍不应是聊天型号")
@@ -1458,6 +1458,43 @@ test("Gemini 4 Carbon（Ultra）：会话开放就列出，limit 是 Antigravity
     assert.ok(after["gemini-4-carbon"], "Carbon 应列出")
     assert.deepEqual(JSON.parse(JSON.stringify(after["gemini-4-carbon"].limit)), { context: 1048576, output: 262144 })
   })
+})
+
+// Native agy 1.6.1 reports a 1M Neon window; the bridge's catalog and
+// spawned ACP child must agree on the default 100% compaction override.
+test("Neon lists its native 1M window and passes the compaction policy to agy", async () => {
+  const rows = [
+    ["gemini-4-neon-high", "Gemini 4 Neon (High)"],
+    ["gemini-4-neon-low", "Gemini 4 Neon (Low)"],
+    ["gemini-4-carbon-high", "Gemini 4 Carbon (High)"],
+    ["gemini-4-carbon-low", "Gemini 4 Carbon (Low)"],
+  ]
+  for (const [env, expected, context] of [
+    [{}, "100%", 1048576],
+    [{ AGY_CLI_AUTO_COMPACT_OVERRIDE: "100%" }, "100%", 1048576],
+    [{ AGY_CLI_AUTO_COMPACT_OVERRIDE: "80%" }, "80%", 1048576],
+    [{ AGY_CLI_AUTO_COMPACT_OVERRIDE: "" }, "", 524288],
+    [{ AGY_CLI_AUTO_COMPACT_OVERRIDE: "  " }, "  ", 524288],
+  ]) {
+    await withKit({ env, agentVersion: "1.6.1", modelsBehavior: { stdout: modelsOutput(rows) }, offeredModels: rows }, async kit => {
+      await kit.refresh()
+      await settle(kit)
+      const models = await kit.models()
+      assert.deepEqual(JSON.parse(JSON.stringify(models["gemini-4-neon"].limit)), { context, output: 65536 })
+      assert.deepEqual(Object.keys(models["gemini-4-neon"].variants).sort(), ["high", "low"])
+      assert.deepEqual(JSON.parse(JSON.stringify(models["gemini-4-carbon"].limit)), { context: 1048576, output: 262144 })
+      kit.defaultPrompt = async agent => {
+        await agent.text("ok")
+        return { stopReason: "end_turn" }
+      }
+      const response = await kit.request(baseBody({ model: "agy-cli/gemini-4-neon", tools: [], messages: [{ role: "user", content: "hello" }] }))
+      assert.equal(response.status, 200)
+      await readSse(response)
+      assert.ok(kit.acpSpawns.length > 0)
+      for (const child of kit.acpSpawns) assert.equal(child.env.AGY_CLI_AUTO_COMPACT_OVERRIDE, expected)
+      assert.equal(kit.env.AGY_CLI_AUTO_COMPACT_OVERRIDE, env.AGY_CLI_AUTO_COMPACT_OVERRIDE)
+    })
+  }
 })
 
 // Orchestrator (Neon, Carbon, Argon) hands off between its planner and
