@@ -10,6 +10,7 @@ accounts exist only on their own:
 | `qoder-cn` | qoder.cn ([Qoder CN](#qoder-cn)) | Alibaba Cloud or phone number | `QoderCNAuthPlugin` |
 | `qoder-team` | qoder.com.cn ([Qoder Teams](#qoder-teams)) | a Teams member: phone, email or the organization's SSO | `QoderTeamAuthPlugin` |
 | `qwenwork` | gateway.qwenwork.cn ([QwenWork](#qwenwork-千问办公)) | phone number or email | `QwenWorkAuthPlugin` |
+| `qwenwork-intl` | qwenwork.ai ([QwenWork Intl](#qwenwork-intl)) | phone number, email or SSO, through the desktop app's device sign-in | `QwenWorkIntlAuthPlugin` |
 | `qwenwork-enterprise` | the enterprise's own domain ([QwenWork](#qwenwork-千问办公)) | email OTP or enterprise SSO | `QwenWorkEnterpriseAuthPlugin` |
 
 What follows is about `qoder`. Qoder CN works the same way on its own
@@ -613,6 +614,101 @@ The flagship deploys no model-catalog service (`/algo/api/v2/model/list`
 answers 503 there), so its list falls back to the public cloud's qwork
 models shipped in this package: flash, pro and qwen3.8-max-preview. A 503
 falls back; any other error doesn't.
+
+## QwenWork Intl
+
+`QwenWork Intl` serves the international site, qwenwork.ai — the English
+storefront with USD billing and its own docs at docs.qwenwork.ai. Its
+accounts are not the public cloud's: the two sites each run their own Ory
+issuer, and an account exists only where it was created.
+
+Its sign-in runs through the site's own device wrapper, as the desktop app's
+does, with two separate identities on the site entry:
+
+| | `qwenwork` (public cloud) | `qwenwork-intl` |
+|---|---|---|
+| issuer | qwenwork.cn | qwenwork.ai |
+| `client_id` (issuer) | `e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb` | `qwenwork-desktop-app` |
+| `redirect_uri` (issuer) | `qwenwork-cn://` | `https://gateway.qwenwork.ai/oauth/callback` |
+| device wrapper | gateway.qwenwork.cn | gateway.qwenwork.ai |
+| wrapper `client_id` | `e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb` | `cc65e5fc-05bd-4f5d-a4e8-0df19aa3d75a` |
+| wrapper `redirect_uri` | `qwenwork-cn://` | `qwenwork://` |
+| API host (chat, usage, poll, refresh) | gateway.qwenwork.cn | gateway.qwenwork.ai |
+| wallets | gateway.qwenwork.cn | openapi.qoder.sh |
+
+The sign-in starts at `gateway.qwenwork.ai/device/selectAccounts` with the
+wrapper's `client_id` and `redirect_uri=qwenwork://` (the bare deeplink
+scheme, not the registered callback). That pair answers `302` to
+`qwenwork.ai/oauth2/auth` carrying `client_id=qwenwork-desktop-app`,
+`redirect_uri=https://gateway.qwenwork.ai/oauth/callback` and
+`scope=openid profile email offline_access qwen_work`. The registered
+callback, `qwenwork-desktop-app` itself, a missing `redirect_uri`, or any
+other pair is `400 INVALID_DEVICE_FLOW` (`field=query`,
+`reason=not_allowed`). Dynamic client registration is closed there
+(`POST https://qwenwork.ai/oauth2/register` answers 403).
+
+The wrapper is also where the poll lives:
+`gateway.qwenwork.ai/api/v1/deviceToken/poll`. It takes `nonce`, `verifier`
+and `challenge_method` and nothing else — a `client_id` beside them is
+refused as `not_allowed` — and answers `404` with an empty body until the
+browser authorizes: the same `404` the CN gateway gives a pending flow
+(which adds `x-device-flow-state: pending` on its own gateway). A 404 there
+is a wait, not a failure. `openapi.qoder.sh` does not serve it (404; its
+mounted prefix is `/sash/api/v1/`), which is why the site's API host is its
+own gateway.
+
+The wrapper's pair is also what renews the token. With a dummy refresh token
+(so this settles the request's shape, not the token),
+`POST gateway.qwenwork.ai/api/v1/deviceToken/refresh` with the wrapper's
+pair answers `401 INVALID_REFRESH_TOKEN` carrying Ory's `invalid_grant` as
+`upstreamError`; the issuer's pair is `400 INVALID_REFRESH_REQUEST` with no
+upstream, refused before it leaves. Leaving out either field is a `400`
+naming it (`missing_required_field`). So `deviceRefreshBody` sends the pair
+the wrapper minted with (`deviceClientId` / `deviceRedirect`) rather than
+the issuer pair. A real refresh token has not been carried through: the
+shape is settled, the renewal itself is not.
+
+One route is split: `gateway.qwenwork.ai/api/v1/adapter/user/wallets`
+answers `404`, while `openapi.qoder.sh` serves it (`401` without a token,
+not `404`). So the entry names `walletsHost` as `openapi.qoder.sh`; every
+other call stays on the gateway.
+
+**What is measured, and what is not.** The protocol above came from
+anonymous requests (the authorizing hop with a fresh PKCE pair, the poll with
+a nonce no browser had authorized), and the rest was then checked on a real
+Free account: the device sign-in completes, `GET
+https://gateway.qwenwork.ai/api/v1/adapter/user/account-context?include=user,plan,quota`
+answers 200 (`plan.name=Free`), the signed model list answers 200 (a bare
+bearer token is `403 Signature invalid`; the `Cosy-*` envelope this package
+signs every call with is required), and `POST /v1/chat/completions` with
+`qwork-auto` and `qwork-advanced` answers 200. A real refresh token is the
+one step not yet carried through.
+
+### Models
+
+The catalog is three **tiers**, and the site carries those and nothing else:
+`qwork-auto` (`Standard｜Qwen3.8-Flash`), `qwork-advanced` (`Pro`) and
+`qwork-ultimate` (`Flagship`). The gateway's `/algo/api/v2/model/list`
+fills only the `qwork` scene, and the public cloud's named ids (`flash`,
+`pro`, `qwen4-max`, `deepseek-flash`, `glm-5.3`, `kimi-k3.1-pro` and the
+rest) are `unknown or disabled model` there, so the site ships its own
+three rather than inheriting the public cloud's list.
+
+All three carry `price_factor: 0`, and on this site that is not "free". The
+factor is the multiple of credits a request costs where 0 means the plan is
+not charged per token; here it means only that no per-token surcharge is
+added on top of a subscription. Measured on one Free account: 700 credits at
+the start of a session, 552.33 after it, while every tier was listed at 0. So
+the site sets `freePricing: false`: magpie reads `is_free` alone there, and
+no tier is labelled 免费 beside a balance that is falling. The public cloud
+keeps the price-based rule, where 0× genuinely means no credits are spent.
+
+A tier is a routing pool, not a single model. The upstream answer to a
+`qwork-advanced` call echoes the tier's own name (`Pro`), the pool cannot be
+enumerated (each tier's `strategies` is null and no endpoint lists its
+candidates), and relayed answers have named models from more than one vendor
+behind these tiers. So do not read a tier's name as the base model it is
+serving at any given moment.
 
 ## Daily check-in
 
