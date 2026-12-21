@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/page-pelican-bench",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "A local Magpie page for comparing pelican animations with neutral Chat Completions by default or optional Responses, manual retries and opt-in monitoring.",
   "type": "module",
   "main": "./index.mjs",

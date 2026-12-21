@@ -7,7 +7,28 @@ import { createMonitor } from "./monitor.mjs";
 import { abortable, identityOf, newerThan, publishOwner, requestHandover, stoppedError, validCandidate, waitForRetry } from "./lifecycle.mjs";
 
 const MAX_MODELS = 64;
-const UI_CSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+function uiCsp(port) {
+  // Desktop Magpie loads the plugin page inside a sandboxed iframe
+  // (`sandbox="allow-scripts"`) directly from 127.0.0.1:<port>, whose parent
+  // window is wails://localhost (macOS/Linux) or http://wails.localhost
+  // (Windows). List the bound loopback origins alongside 'self' so WebKit
+  // resolves assets and ./api/* fetches from the opaque sandbox origin, and
+  // allow Magpie desktop and local loopback hosts in frame-ancestors without
+  // opening framing to arbitrary remote origins.
+  const own = `http://127.0.0.1:${port} http://localhost:${port}`;
+  return [
+    "default-src 'none'",
+    `script-src 'self' ${own} 'unsafe-inline'`,
+    `style-src 'self' ${own} 'unsafe-inline'`,
+    `img-src 'self' ${own} data: blob:`,
+    `connect-src 'self' ${own}`,
+    `frame-src 'self' ${own} data:`,
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'self' wails: http://wails.localhost https://wails.localhost http://127.0.0.1:* http://localhost:*",
+  ].join("; ");
+}
 const resources = new Map([
   ["/", ["../ui/index.html", "text/html; charset=utf-8"]],
   ["/index.html", ["../ui/index.html", "text/html; charset=utf-8"]],
@@ -276,7 +297,7 @@ export async function startServer({ port = 3490, gateway = createGateway(), bind
       if (html) body = Buffer.from(body.toString("utf8").replaceAll("__PELICAN_TOKEN__", token));
       // No CORS on the HTML: other websites must never read its session token.
       res.writeHead(200, { ...headers(), ...(!html ? cors(req) : {}), "content-type": resource[1],
-        ...(html ? { "content-security-policy": UI_CSP } : {}),
+        ...(html ? { "content-security-policy": uiCsp(actualPort) } : {}),
       });
       res.end(body);
     } catch (error) {

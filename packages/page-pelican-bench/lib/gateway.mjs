@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { loopbackFetch } from "./loopback.mjs";
 import { MAX_OUTPUT_CHARS, normalizeModels } from "./core.mjs";
 
-export const PELICAN_USER_AGENT = "magpie-pelican-bench/0.2.6";
+export const PELICAN_USER_AGENT = "magpie-pelican-bench/0.2.7";
 export const PELICAN_INSTRUCTIONS = "Create a self-contained HTML or SVG animation. "
   + "Follow the user's requirements and return the complete document as your final answer. "
   + "This is a single-turn generation task. No terminal, filesystem, network or tools are available.";

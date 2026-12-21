@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.7
+
+- Allow Magpie desktop (`wails:`, `http://wails.localhost`, `https://wails.localhost`) and local loopback hosts in `frame-ancestors` so the page renders inside the Magpie desktop window instead of appearing blank.
+- Include the bound loopback origins alongside `'self'` in UI CSP resource directives (`script-src`, `style-src`, `img-src`, `connect-src`, `frame-src`) so WebKit sandboxed opaque-origin frames can load assets and call local APIs.
+
 ## 0.2.6
 
 - Show the gatewayKeyName configuration error when listing models or starting a run.
