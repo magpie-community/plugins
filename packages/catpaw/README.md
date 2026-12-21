@@ -85,8 +85,8 @@ magpie plugin options catpaw '{"nativeTools":true}'
   未设置/`"default"` 时省略该字段并保持服务端历史默认行为。显式插件选项优先；否则读取
   环境变量 `CATPAW_NATIVE_CONTEXT_LENGTH`。
   有效值会在 native `round`、所有工具/新用户续接 `turn` 及 `summary_stream` 上原样带
-  `requestContext.modelParams.declarativeParams.context`，并写入持久化会话状态、纳入续接
-  作用域（跨档位不会复用旧会话）。非法值启动时明确报错，不静默退回最小档。真实隔离探针：
+  `requestContext.modelParams.declarativeParams.context`，并写入持久化会话状态；
+  运行中改变档位不会丢弃健康的续接：同一 `conversationId` 继续用，旧 `contextInfo` 失效、由服务端在新回合回传新预算（与官方单会话跨菜单档位一致）。非法值启动时明确报错，不静默退回最小档。真实隔离探针：
   未带该字段 -> 服务端 `contextWindowTokens=204800`, `compactThresholdTokens=171800`；
   带 `"512000"` -> 返回 `512000 / 479000 / maxTokens492000`；带 `"1024000"`（官方1M档）
   -> 返回 `1024000 / 991000 / maxTokens1004000`。插件不写死压缩阈值，仍只用每次服务端
@@ -127,8 +127,8 @@ magpie plugin options catpaw '{"nativeTools":true}'
     transcriptPath；解析 SSE 的累计 `type:user` 摘要快照、最终 finished user 摘要、
     `retainedMessageIds`（真实“等待工具结果”时数组可含 null 空洞，按官方 schema 过滤，只保留
     非空字符串）、最终 `contextInfo`，必须干净 `[DONE]`。成功后更新会话预算并继续原来的
-    工具/新用户 `/turn`，不丢失请求；摘要失败/格式不完整则安全改走全新 native round，由既有按
-    任务组字节预算裁剪旧历史。若调用方 signal 已取消（摘要途中客户端断开），不把取消当摘要失败，
+    工具/新用户 `/turn`，不丢失请求；同时把官方压缩后的 transcript 基线记入会话状态（摘要正文 + 压缩前历史指纹/长度，随会话行与恢复档案持久化），此后任何“放弃续接、需要全量 round”的回落都会重放 `[summary, ...压缩点之后的消息]`，而不是把服务端已折叠的旧历史重新上传再按字节裁剪；摘要失败/格式不完整时与官方一致，继续使用同一 `conversationId` 的下一回合，不丢弃会话、不重放历史。
+    按任务组字节预算裁剪旧历史的保守回落只保留给从未压缩过的新会话。若调用方 signal 已取消（摘要途中客户端断开），不把取消当摘要失败，
     不额外启动回落 round。阈值决策只使用服务端真实 usage，不用自估 tokenizer 伪造。
 - **原生视觉**：`nativeTools:true` 同时启用官方 `image_url → imageUrl{url,detail}` 结构化图片
   （默认可用，`nativeImages:false` 可单独关闭）。支持内联 PNG/JPEG/WebP data URL 与合规 HTTPS；

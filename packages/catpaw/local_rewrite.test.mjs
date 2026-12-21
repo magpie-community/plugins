@@ -805,7 +805,7 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(fake.state.turnBodies.every((b) => b.conversationId === fake.state.roundBodies[0].conversationId)).toBe(true)
   })
 
-  test("summary_stream failure falls back to a fresh byte-budgeted round without losing the user request", async () => {
+  test("summary_stream failure keeps the official same-conversation fall-through instead of replaying history", async () => {
     const loader = await loaderFor()
     const nearLimit = { contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 180000 }
     fake.state.turnFramesQueue = [
@@ -821,10 +821,93 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(second.status).toBe(200)
     expect((await second.json()).choices[0].message.content).toBe("FRESH-AFTER-SUMMARY-FAIL")
     expect(fake.state.summaryCalls).toBe(1)
+    // Official auto-compact falls through to the next turn on the SAME
+    // conversation; no fresh round and no full-history replay.
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.roundBodies).toHaveLength(1)
+    expect(fake.state.turnBodies).toHaveLength(3)
+    expect(fake.state.turnBodies.at(-1).action).toBe("turn")
+    expect(fake.state.turnBodies.at(-1).conversationId).toBe(fake.state.roundBodies[0].conversationId)
+    expect(fake.state.turnBodies.at(-1).message).toMatchObject({ type: "user", content: [{ type: "text", text: "must survive" }] })
+  })
+
+  test("a compacted conversation rebuilds a fallback round from [summary, ...tail] instead of the stale transcript", async () => {
+    const loader = await loaderFor()
+    const nearLimit = { contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 180000 }
+    const relaxed = { contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 12000 }
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "compact-1", finished: true, content: [text("FIRST")] }, { contextInfo: nearLimit })],
+      [nativeFrame({ id: "compact-2", finished: true, content: [text("SECOND")] }, { contextInfo: relaxed })],
+      [nativeFrame({ id: "compact-3", finished: true, content: [text("THIRD")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "first task" }] })
+    expect((await first.json()).choices[0].message.content).toBe("FIRST")
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "first task" }, { role: "assistant", content: "FIRST" }, { role: "user", content: "second task" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("SECOND")
+    expect(fake.state.summaryCalls).toBe(1)
+    expect(fake.state.rounds).toBe(1)
+    // Two queued user messages after the completed answer are deliberately not
+    // claimable by claimNextUser, forcing the full-history fallback path. The
+    // official post-compact transcript `[summaryMessage, ...retained]` must be
+    // reused instead of re-uploading the stale pre-compaction history.
+    const third = await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "first task" }, { role: "assistant", content: "FIRST" }, { role: "user", content: "second task" },
+      { role: "assistant", content: "SECOND" }, { role: "user", content: "queued task A" }, { role: "user", content: "queued task B" },
+    ] })
+    expect(third.status).toBe(200)
+    expect((await third.json()).choices[0].message.content).toBe("THIRD")
     expect(fake.state.rounds).toBe(2)
     expect(fake.state.roundBodies[1].conversationId).not.toBe(fake.state.roundBodies[0].conversationId)
-    expect(fake.state.roundBodies[1].messages.map((m) => m.type)).toEqual(["user", "assistant", "user"])
-    expect(fake.state.roundBodies[1].messages.at(-1).content[0].text).toBe("must survive")
+    const rebuilt = fake.state.roundBodies[1].messages
+    expect(rebuilt[0].type).toBe("user")
+    expect(rebuilt[0].content[0].text).toBe("Compacted conversation summary")
+    expect(rebuilt.map((m) => m.type)).toEqual(["user", "assistant", "user", "user"])
+    expect(JSON.stringify(rebuilt)).not.toContain("first task")
+    expect(JSON.stringify(rebuilt)).not.toContain("FIRST")
+  })
+
+  test("an equivalent replay with reordered keys still continues the same conversation", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "fp-1", finished: true, content: [text("FINGERPRINT-ANSWER")] })],
+      [nativeFrame({ id: "fp-2", finished: true, content: [text("REORDERED-NEXT")] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "fingerprint task" }] })
+    expect((await first.json()).choices[0].message.content).toBe("FINGERPRINT-ANSWER")
+    // Same logical history, different object key order — a client that
+    // re-serializes between turns must not lose its live conversation.
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      { content: "fingerprint task", role: "user" },
+      { content: "FINGERPRINT-ANSWER", role: "assistant" },
+      { content: "next task", role: "user" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("REORDERED-NEXT")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turnBodies.at(-1).message).toMatchObject({ type: "user", content: [{ type: "text", text: "next task" }] })
+  })
+
+  test("a fingerprint stored by an older worker (raw JSON hash) still matches after upgrade", async () => {
+    const sha = async (text) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("")
+    const store = I.createNativeSessionStore()
+    const state = new NativeConversation({})
+    state.beginRound({ messages: [{ role: "user", content: "legacy task" }], tools: nativeTools, modelType: 77 })
+    state.observeSnapshot({ id: "legacy-a", finished: true, content: [text("LEGACY-FIRST")] })
+    const settled = state.settleTurn({ doneObserved: true, eofObserved: true })
+    const session = store.create(state, "token-hash", "tool-hash")
+    store.settle({ session, state, clientHash: "placeholder", clientLength: 1 }, { ...settled, calls: [] })
+    // State written before the canonical-fingerprint change stored the raw hash.
+    session.clientLength = 1
+    session.clientHash = await sha(JSON.stringify([{ role: "user", content: "legacy task" }]))
+    const claimed = await store.claimNextUser([
+      { role: "user", content: "legacy task" },
+      { role: "assistant", content: "LEGACY-FIRST" },
+      { role: "user", content: "next task" },
+    ], { tokenHash: "token-hash", modelType: 77, toolNames: ["pwsh", "read"], toolHash: "tool-hash" })
+    expect(claimed?.state).toBe(state)
   })
 
   test("client cancellation during summary_stream does not launch a fallback round for an already-gone request", async () => {
@@ -1267,7 +1350,7 @@ describe("local rewrite: official native context length tiers", () => {
     await expect(CatPawAuthPlugin({ client: {} }, { nativeTools: true, nativeContextLength: "1.5M" })).rejects.toThrow(/unsupported nativeContextLength/)
   })
 
-  test("a persisted session created at one tier is not claimed by a worker configured for another tier", () => {
+  test("a live session follows an operator context-tier change instead of being discarded", () => {
     const store = I.createNativeSessionStore()
     const state = new NativeConversation({ contextLength: "512000" })
     const begun = state.beginRound({ messages: [{ role: "user", content: "tier-bound state" }], tools: nativeTools, modelType: 77 })
@@ -1276,16 +1359,19 @@ describe("local rewrite: official native context length tiers", () => {
     expect(settled.status).toBe("tool_calls")
     const session = store.create(state, "token-hash", "tool-hash")
     store.settle({ session, state }, settled)
+    session.contextInfo = { contextWindowTokens: 512000, maxOutputTokens: 32768, totalUsageTokens: 1000 }
     const history = [
       { role: "user", content: "tier-bound state" },
       { role: "assistant", content: null, tool_calls: [{ id: "tier-bound-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
       { role: "tool", tool_call_id: "tier-bound-call", name: "pwsh", content: "/work" },
     ]
     const identity = { tokenHash: "token-hash", modelType: 77, toolNames: ["pwsh", "read"], toolHash: "tool-hash" }
-    expect(store.claim(history, { ...identity, contextLength: "1024000" })).toBeNull()
-    expect(store.claim(history, { ...identity, contextLength: null })).toBeNull()
-    const claimed = store.claim(history, { ...identity, contextLength: "512000" })
+    // The official client keeps one conversation alive across menu tier
+    // changes; the server reports the new budget in contextInfo afterwards.
+    const claimed = store.claim(history, { ...identity, contextLength: "1024000" })
     expect(claimed?.state).toBe(state)
+    expect(state.contextLength).toBe("1024000")
+    expect(session.contextInfo).toBeNull()
     expect(begun.roundBody.requestContext).toEqual(tier("512000"))
     expect(begun.turnBody.requestContext).toEqual(tier("512000"))
   })

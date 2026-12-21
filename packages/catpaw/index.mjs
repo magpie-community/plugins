@@ -1915,10 +1915,26 @@ async function nativeTokenFingerprint(token) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")
 }
 
-async function nativeMessagesFingerprint(messages) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(messages)))
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")
+// Session scope fingerprints must survive the client re-serializing the same
+// logical history: OpenAI-compatible clients legitimately reorder object keys
+// or change whitespace between turns, and the official stateful client does not
+// replay bytes at all. Hash the canonical JSON meaning instead of the raw
+// serialization so an unchanged conversation keeps matching its live state.
+// The raw form is still computed so state written by an older worker (which
+// stored the raw hash) keeps matching after an upgrade instead of replaying.
+async function nativeMessagesFingerprintPair(messages) {
+  const encoder = new TextEncoder()
+  const digest = async (text) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("")
+  const raw = await digest(JSON.stringify(messages))
+  const canonical = await digest(canonicalNativeJson(messages))
+  return { raw, canonical }
 }
+
+async function nativeMessagesFingerprint(messages) {
+  return (await nativeMessagesFingerprintPair(messages)).canonical
+}
+
+const fingerprintMatches = (stored, pair) => Boolean(stored) && (stored === pair.raw || stored === pair.canonical)
 
 function canonicalNativeJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalNativeJson).join(",")}]`
@@ -1933,6 +1949,14 @@ function sameNativeToolArguments(left, right) {
   if (typeof left !== "string" || typeof right !== "string") return false
   if (left === right) return true
   try { return canonicalNativeJson(JSON.parse(left)) === canonicalNativeJson(JSON.parse(right)) } catch { return false }
+}
+
+// Text of the official finished `type:"user"` summary message. The summary is
+// the first element of the post-compaction transcript, so only its visible text
+// matters for rebuilding an equivalent local history.
+function nativeSummaryText(message) {
+  if (!message || !Array.isArray(message.content)) return ""
+  return message.content.map((block) => (block && typeof block.text === "string" ? block.text : "")).join("").trim()
 }
 
 // Mirrors native_proto.nativeContextBudget for synchronous session-store
@@ -1984,10 +2008,19 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       remove(oldest)
     }
   }
-  const toolScopeMatches = (session, toolNames, toolHash) => {
-    if (typeof toolHash === "string") return typeof session.toolHash === "string" && toolHash === session.toolHash
+  const toolScopeMatches = (session, toolNames, toolHash, toolRawHash = null) => {
+    if (typeof toolHash === "string") return typeof session.toolHash === "string" && (toolHash === session.toolHash || (typeof toolRawHash === "string" && toolRawHash === session.toolHash))
     return !Array.isArray(toolNames) || (toolNames.length === session.state.availableTools.length && toolNames.every((n, i) => n === session.state.availableTools[i]))
   }
+  // The official client rebuilds its local transcript as
+  // `[summaryMessage, ...retained]` after auto-compact and keeps sending only
+  // deltas from then on. We record the same baseline: the summary text plus the
+  // exact pre-compaction client history it replaces. Any later full-history
+  // fallback can then replay `[summary, ...post-compaction tail]` instead of the
+  // whole stale transcript that the server has already folded away.
+  const compactBaselineOf = (entry) => (entry && typeof entry.compactSummary === "string" && entry.compactSummary && Number.isInteger(entry.compactClientLength) && entry.compactClientLength >= 0 && typeof entry.preCompactHash === "string"
+    ? { compactSummary: entry.compactSummary, compactClientLength: entry.compactClientLength, preCompactHash: entry.preCompactHash }
+    : null)
   const serializedState = (state) => ({
     phase: state.phase, conversationId: state.conversationId, turnRequestId: state.turnRequestId, revision: state.revision,
     pendingCalls: state.pendingCalls, modelType: state.modelType, systemPromptContext: state.systemPromptContext,
@@ -1999,6 +2032,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
     const rows = [...sessions].filter((s) => s.completed || (s.pendingIds?.length || 0) > 0).map((s) => ({
       stateData: serializedState(s.state), tokenHash: s.tokenHash, pendingIds: [...s.pendingIds], completed: s.completed === true,
       expiresAt: s.expiresAt, clientHash: s.clientHash, clientLength: s.clientLength, finalText: s.finalText, contextInfo: s.contextInfo, toolHash: s.toolHash,
+      compactSummary: s.compactSummary ?? null, compactClientLength: s.compactClientLength ?? null, preCompactHash: s.preCompactHash ?? null,
     }))
     for (const s of sessions) {
       if (!s.completed && !(s.pendingIds?.length > 0)) continue
@@ -2010,6 +2044,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         contextLength: s.state.contextLength ?? null, completed: s.completed === true, pendingIds: [...s.pendingIds],
         clientHash: s.clientHash, clientLength: s.clientLength, finalText: s.finalText,
         contextInfo: s.contextInfo || null, savedAt: now(),
+        compactSummary: s.compactSummary ?? null, compactClientLength: s.compactClientLength ?? null, preCompactHash: s.preCompactHash ?? null,
       })
     }
     const cutoff = now() - archiveTtlMs
@@ -2046,7 +2081,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
           state.rulesMessage = typeof sd.rulesMessage === "string" ? sd.rulesMessage : ""
           state.toolConfigs = sd.toolConfigs; state.availableTools = sd.availableTools
           const expiresAt = Number.isFinite(raw.expiresAt) ? raw.expiresAt : 0
-          const session = { state, tokenHash: raw.tokenHash, pendingIds: [...rawIds], completed: raw.completed === true, expiresAt, clientHash: raw.clientHash, clientLength: raw.clientLength, finalText: raw.finalText, contextInfo: raw.contextInfo || null, toolHash: typeof raw.toolHash === "string" ? raw.toolHash : undefined }
+          const session = { state, tokenHash: raw.tokenHash, pendingIds: [...rawIds], completed: raw.completed === true, expiresAt, clientHash: raw.clientHash, clientLength: raw.clientLength, finalText: raw.finalText, contextInfo: raw.contextInfo || null, toolHash: typeof raw.toolHash === "string" ? raw.toolHash : undefined, ...compactBaselineOf(raw) }
           if (session.completed) {
             if (state.phase !== "complete" || typeof session.clientHash !== "string" || !Number.isInteger(session.clientLength) || typeof session.finalText !== "string") continue
             session.pendingIds = []
@@ -2079,7 +2114,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       prune()
       return session
     },
-    findArchivedPending(messages, { tokenHash, modelType, toolHash, contextLength = null }) {
+    findArchivedPending(messages, { tokenHash, modelType, toolHash, toolRawHash = null, contextLength = null }) {
       if (!Array.isArray(messages) || !messages.length) return null
       // Queued user messages after the tool run are not part of the archived
       // tool group; mirror claim()'s trailing-user skip before matching.
@@ -2094,22 +2129,22 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       if (ids.size !== historyCalls.length) return null
       let best = null
       for (const a of archives.values()) {
-        if (a.completed || a.tokenHash !== tokenHash || a.modelType !== modelType || a.toolHash !== toolHash) continue
+        if (a.completed || a.tokenHash !== tokenHash || a.modelType !== modelType || (a.toolHash !== toolHash && a.toolHash !== toolRawHash)) continue
         if (!Array.isArray(a.pendingIds) || a.pendingIds.length !== ids.size || a.pendingIds.some((id) => !ids.has(id))) continue
         if (!best || a.savedAt > best.savedAt) best = a
       }
       return best
     },
-    async findArchivedCompleted(messages, { tokenHash, modelType, toolHash, contextLength = null }) {
+    async findArchivedCompleted(messages, { tokenHash, modelType, toolHash, toolRawHash = null, contextLength = null }) {
       if (!Array.isArray(messages) || messages.length < 2) return null
       for (const a of [...archives.values()].sort((x, y) => y.savedAt - x.savedAt)) {
-        if (!a.completed || a.tokenHash !== tokenHash || a.modelType !== modelType || a.toolHash !== toolHash) continue
+        if (!a.completed || a.tokenHash !== tokenHash || a.modelType !== modelType || (a.toolHash !== toolHash && a.toolHash !== toolRawHash)) continue
         if (!Number.isInteger(a.clientLength) || messages.length !== a.clientLength + 2) continue
         const assistant = messages[a.clientLength], nextUser = messages[a.clientLength + 1]
         if (assistant?.role !== "assistant" || nextUser?.role !== "user") continue
         const text = typeof assistant.content === "string" ? assistant.content : Array.isArray(assistant.content) ? assistant.content.map((b) => typeof b === "string" ? b : b?.type === "text" ? b.text || "" : "").join("") : ""
         if (text.trim() !== String(a.finalText ?? "").trim()) continue
-        if (await nativeMessagesFingerprint(messages.slice(0, a.clientLength)) !== a.clientHash) continue
+        if (!fingerprintMatches(a.clientHash, await nativeMessagesFingerprintPair(messages.slice(0, a.clientLength)))) continue
         return a
       }
       return null
@@ -2132,13 +2167,39 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         completed: entry.completed === true, expiresAt: now() + ttlMs,
         clientHash: entry.clientHash, clientLength: entry.clientLength, finalText: entry.finalText,
         contextInfo: entry.contextLength === (state.contextLength ?? null) ? (entry.contextInfo || null) : null,
+        ...compactBaselineOf(entry),
       }
       sessions.add(session)
       for (const id of ids) pending.set(id, session)
       persist()
       return session
     },
-    claim(messages, { tokenHash, modelType, toolNames, toolHash, contextLength = null }) {
+    /**
+     * Find the auto-compacted baseline that replaces an earlier span of this
+     * client history. The official client keeps `[summaryMessage, ...retained]`
+     * after compacting; we verify the stored pre-compaction fingerprint against
+     * the incoming replay before reusing it, so a rewritten transcript never
+     * gets a foreign summary grafted on.
+     */
+    async findCompactBaseline(messages, { tokenHash, modelType, toolHash, toolRawHash = null }) {
+      if (!Array.isArray(messages) || !messages.length) return null
+      const live = [...sessions]
+        .filter((s) => s.tokenHash === tokenHash && s.state.modelType === modelType && toolScopeMatches(s, null, toolHash, toolRawHash))
+        .sort((a, b) => b.expiresAt - a.expiresAt)
+      const saved = [...archives.values()]
+        .filter((a) => a.tokenHash === tokenHash && a.modelType === modelType && a.toolHash === toolHash)
+        .sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0))
+      for (const entry of [...live, ...saved]) {
+        const baseline = compactBaselineOf(entry)
+        if (!baseline) continue
+        const length = baseline.compactClientLength
+        if (length > messages.length) continue
+        if (!fingerprintMatches(baseline.preCompactHash, await nativeMessagesFingerprintPair(messages.slice(0, length)))) continue
+        return { compactSummary: baseline.compactSummary, compactClientLength: length }
+      }
+      return null
+    },
+    claim(messages, { tokenHash, modelType, toolNames, toolHash, toolRawHash = null, contextLength = null }) {
       prune()
       if (!Array.isArray(messages) || !messages.length) return null
       let toolEnd = messages.length
@@ -2155,7 +2216,6 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       const state = session.state
       if (state.phase !== "awaiting_tools") return null
       if (state.modelType !== modelType) return null
-      if ((state.contextLength ?? null) !== contextLength) return null
       const ids = session.pendingIds
       if (trailing.length !== ids.length) return null
       const expected = new Set(ids)
@@ -2167,9 +2227,16 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         const original = state.pendingCalls.find((c) => c.id === historyCall.id)
         if (!original || historyCall.type !== "function" || historyCall.function?.name !== original.name || !sameNativeToolArguments(historyCall.function?.arguments, original.arguments)) return null
       }
-      if (!toolScopeMatches(session, toolNames, toolHash)) return null
+      if (!toolScopeMatches(session, toolNames, toolHash, toolRawHash)) return null
       const byId = new Map(trailing.map((m) => [m.tool_call_id, m]))
       if (byId.size !== ids.length) return null
+      if ((state.contextLength ?? null) !== contextLength) {
+        // Official keeps a single conversation alive across context-tier menu
+        // changes; the server reports the new budget in contextInfo. Adopt the
+        // tier only once the continuation is fully proven.
+        state.contextLength = contextLength
+        session.contextInfo = null
+      }
       // At the official threshold the caller first requests summary_stream on
       // this live conversation. If compaction cannot be proven successful it
       // falls back to a fresh byte-budgeted round.
@@ -2181,26 +2248,31 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       persist()
       return { session, state, results, needsSummary, queuedUsers }
     },
-    async claimNextUser(messages, { tokenHash, modelType, toolNames, toolHash, contextLength = null }) {
+    async claimNextUser(messages, { tokenHash, modelType, toolNames, toolHash, toolRawHash = null, contextLength = null }) {
       prune()
       if (!Array.isArray(messages) || messages.length < 2) return null
       for (const session of [...sessions]) {
         if (!session.completed || session.tokenHash !== tokenHash) continue
         const state = session.state
         if (state.phase !== "complete" || state.modelType !== modelType) continue
-        if ((state.contextLength ?? null) !== contextLength) continue
-        if (!toolScopeMatches(session, toolNames, toolHash)) continue
+        if (!toolScopeMatches(session, toolNames, toolHash, toolRawHash)) continue
         if (messages.length !== session.clientLength + 2) continue
         const assistant = messages[session.clientLength], nextUser = messages[session.clientLength + 1]
         if (assistant?.role !== "assistant" || nextUser?.role !== "user") continue
         const text = typeof assistant.content === "string" ? assistant.content : Array.isArray(assistant.content) ? assistant.content.map((b) => typeof b === "string" ? b : b?.type === "text" ? b.text || "" : "").join("") : ""
         if (text.trim() !== String(session.finalText ?? "").trim()) continue
-        const prefixHash = await nativeMessagesFingerprint(messages.slice(0, session.clientLength))
+        const prefix = await nativeMessagesFingerprintPair(messages.slice(0, session.clientLength))
         // Hashing tens of KB is async. A concurrent request for the same next
         // user task may have consumed this completed session while we awaited;
         // re-check ownership atomically before mutating or returning it.
         if (!sessions.has(session) || !session.completed || session.tokenHash !== tokenHash || state.phase !== "complete") continue
-        if (prefixHash !== session.clientHash) continue
+        if (!fingerprintMatches(session.clientHash, prefix)) continue
+        if ((state.contextLength ?? null) !== contextLength) {
+          // Same conversation, new context tier: keep the thread and let the
+          // server report the new budget instead of replaying the history.
+          state.contextLength = contextLength
+          session.contextInfo = null
+        }
         const needsSummary = nativeContextTight(session.contextInfo)
         session.completed = false
         session.expiresAt = now() + ttlMs
@@ -2274,10 +2346,10 @@ async function officialNativeResumeData(token, conversationId, signal) {
   return json.data
 }
 
-async function tryReviveArchivedNative({ proto, store, token, input, chat, modelType, toolHash, contextLength, timeout }) {
+async function tryReviveArchivedNative({ proto, store, token, input, chat, modelType, toolHash, toolRawHash, contextLength, timeout }) {
   if (!store) return false
   const tokenHash = await nativeTokenFingerprint(token)
-  const identity = { tokenHash, modelType, toolHash, contextLength }
+  const identity = { tokenHash, modelType, toolHash, toolRawHash, contextLength }
   const pendingEntry = store.findArchivedPending(input, identity)
   if (pendingEntry) {
     let data
@@ -2360,34 +2432,42 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
   try { inboundBytes = Buffer.byteLength(JSON.stringify(input), "utf8") } catch {}
   const historyTargetBytes = inboundBytes > 1_500_000 ? 300_000 : null
   const nativeBodyBudget = inboundBytes > 1_500_000 ? 500_000 : null
+  const toolNames = Array.isArray(chat.tools) ? chat.tools.map((t) => t?.function?.name) : []
+  const toolHashes = await nativeMessagesFingerprintPair(Array.isArray(chat.tools) ? chat.tools : [])
+  const toolHash = toolHashes.canonical
+  const toolRawHash = toolHashes.raw
   if (store) {
-    const toolNames = Array.isArray(chat.tools) ? chat.tools.map((t) => t?.function?.name) : []
-    const toolHash = await nativeMessagesFingerprint(Array.isArray(chat.tools) ? chat.tools : [])
-    const scope = { tokenHash, modelType, toolNames, toolHash, contextLength }
+    const scope = { tokenHash, modelType, toolNames, toolHash, toolRawHash, contextLength }
     // Claim the LIVE conversation first. Archive/recovery must never run for a
     // live turn: persist() mirrors every live session into archives, so reviving
     // here would add a resume-data request per normal turn and could replace a
     // healthy live state with one missing its directives.
     const useClaim = async (claim) => {
       if (!claim) return null
-      let ready = true
       if (claim.needsSummary) {
         try {
           const packed = await transport.summaryStream(claim.state, timeout)
           claim.session.contextInfo = packed.contextInfo || null
           claim.session.compacted = true
+          // Keep the official post-compact transcript: `[summaryMessage, ...]`.
+          // Later fallbacks rebuild from this baseline instead of re-uploading
+          // (and re-trimming) the stale pre-compaction history.
+          const summaryText = nativeSummaryText(packed.summaryMessage)
+          if (summaryText) {
+            claim.session.compactSummary = summaryText
+            claim.session.preCompactHash = clientHash
+            claim.session.compactClientLength = clientLength
+          }
         } catch (e) {
           // A caller cancellation is not an upstream summary refusal. Do not
           // start extra work (a fresh round) for a request that is already gone.
           if (timeout.aborted) { store.discard({ session: claim.session }); throw e }
-          // Official auto-compact falls through to the next turn when summary
-          // fails. Here an untrusted/failed summary instead renews a fresh
-          // byte-budgeted round; the user request itself is never lost.
-          ready = false
-          store.discard({ session: claim.session })
+          // Official auto-compact falls through to the next turn when its
+          // summary fails; the conversation itself stays authoritative. Do the
+          // same instead of discarding the thread and replaying the full
+          // history into a brand-new conversation.
         }
       }
-      if (!ready) return null
       try {
         const response = claim.queuedUsers?.length
           ? await transport.openQueuedRound(claim.state, {
@@ -2412,19 +2492,30 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
     if (opened) return opened
     // No live state matched: an evicted/TTL-expired/restarted session (or a
     // context-tier change) may still be proven by official resume-data.
-    await tryReviveArchivedNative({ proto, store, token, input, chat, modelType, toolHash, contextLength, timeout })
+    await tryReviveArchivedNative({ proto, store, token, input, chat, modelType, toolHash, toolRawHash, contextLength, timeout })
     opened = await useClaim(store.claim(input, scope))
     if (opened) return opened
     opened = await useClaim(await store.claimNextUser(input, scope))
     if (opened) return opened
   }
-  const lastRole = input[input.length - 1]?.role
-  if (lastRole === "tool") input.push({ role: "user", content: NATIVE_CONTINUE_AFTER_TOOL, _nativeContinuation: true })
+  // A conversation the server already auto-compacted must not be rebuilt from
+  // its stale full transcript. Replay the official `[summaryMessage, ...]`
+  // shape — the recorded summary plus only the messages added after it — so a
+  // fallback stays small instead of re-uploading (and re-trimming) everything.
+  let roundInput = input
+  if (store) {
+    const baseline = await store.findCompactBaseline(input, { tokenHash, modelType, toolHash, toolRawHash })
+    if (baseline && baseline.compactClientLength < input.length) {
+      roundInput = [{ role: "user", content: baseline.compactSummary }, ...input.slice(baseline.compactClientLength)]
+    }
+  }
+  const lastRole = roundInput[roundInput.length - 1]?.role
+  if (lastRole === "tool") roundInput.push({ role: "user", content: NATIVE_CONTINUE_AFTER_TOOL, _nativeContinuation: true })
   else if (lastRole !== "user") return null
   const state = new proto.NativeConversation({ contextLength })
   let response
   try {
-    const prepared = await proto.prepareNativeRoundInput(input, chat.tools, modelType, { contextLength, historyTargetBytes, bodyBudget: nativeBodyBudget })
+    const prepared = await proto.prepareNativeRoundInput(roundInput, chat.tools, modelType, { contextLength, historyTargetBytes, bodyBudget: nativeBodyBudget })
     response = await transport.openRound(state, {
       messages: prepared.messages,
       tools: chat.tools,
