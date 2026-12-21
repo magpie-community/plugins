@@ -589,8 +589,11 @@ function toUpstreamBody(body, { conversationId, userId }) {
     if (role === "assistant") {
       // An earlier reply the agent kept in the envelope's shape goes up as its
       // answer: sent back as the assistant's own turn, the model took it as
-      // the format to answer in (#564).
-      const t = answerOf(textOf(msg.content)).trim()
+      // the format to answer in (#564). `_raw` carries an already-unwrapped
+      // broken tool call on the plugin's own retry turn so answerOf doesn't
+      // strip the very payload we are asking the model to fix.
+      const raw = textOf(msg.content)
+      const t = (msg._raw ? raw : answerOf(raw)).trim()
       const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : []
       if (t) turns.push({ role: "assistant", content: t })
       // In the shape the tool instruction asks for: the model writes its calls
@@ -1228,7 +1231,196 @@ function repairJsonControlChars(text) {
   return parseJsonLoose(out)
 }
 
+const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v)
+
 const parsePayload = (text) => parseJsonLoose(text) ?? repairJsonControlChars(text)
+
+// ---- a call the model wrote almost right (plugins#2788, catpaw 0.2.10) -------
+//
+// Models behind prompt-based tool calling sometimes write the instructed
+// {"tool_calls":[…]} slightly wrong: a bracket too many or too few, a call tag
+// around it or a cut-off piece of one after it, or a backslash JSON has no
+// escape for (grep "\d+"). JSON.parse refuses those, and the call went to the
+// agent as text with finish_reason stop: the agent ran nothing. repairJson
+// mends just those, within bounds, and a mended call is taken only when it
+// parses, names a declared tool, has an object for its arguments written by
+// the model (no {} for missing ones) and every required argument. It never
+// adds a value: a reply cut inside a string, after a key or comma, or inside
+// the arguments is not closed.
+
+const CALL_TAG = /^<\|?\/?[^<>\s]{0,48}>/
+const isCallTag = (tag) => /tool|function/i.test(tag)
+// What may follow a call's closing bracket and still leave it a call:
+// closing tags or the cut-off rest of one (</tool_ca, call>), brackets too
+// many, a fence's end. Each piece reads one way only, so a tail that isn't
+// junk fails at once, however long.
+const TAIL_JUNK = /^(?:\s|<[^<>\s]{0,48}>|<[^<>\s]{0,48}$|[^<>\s\]}`]{1,48}>|[\]}]|```)*$/
+// A line with nothing but a call's closing tag, or the start of one where
+// the reply ends: </longcat_tool_call>, <|tool_call_end|>, </tool_ca
+const CLOSING_TAG = /^<(?:\/[^<>\s]{1,48}|\|[^<>\s]{0,40}end[^<>\s]{0,8})>?$/i
+const closingTagLine = (line) =>
+  line.length > 0 && line.length <= 160 && isCallTag(line) && line.split(/(?=<)/).every((t) => CLOSING_TAG.test(t.trim()))
+// A line still too short to tell from a tag's start.
+const tagSoFar = (line) => /^<\|?\/?[^<>\s]{0,48}$/.test(line)
+// Mended brackets in one call at most: a model's slip, not a rewrite.
+const MAX_BRACKET_FIXES = 6
+
+/** The call tags and fence that open text, skipped: where its JSON starts. */
+function payloadStart(text) {
+  let s = String(text ?? "").trim()
+  const fence = s.match(/^```(?:json)?[ \t]*\n?/i)
+  if (fence) s = s.slice(fence[0].length).trimStart()
+  let tagged = false
+  for (let tag; (tag = s.match(CALL_TAG)) && isCallTag(tag[0]); tagged = true) s = s.slice(tag[0].length).trimStart()
+  return { s, tagged }
+}
+
+/**
+ * The tool-call JSON in text, mended: `{value, closed}` (closed: brackets
+ * were added where the text ended), `{cut: true}` for a text that ends inside
+ * a value, or `null`. `dropStray`: a closing bracket that doesn't close what
+ * is open is dropped, else the brackets it skips are closed before it (both
+ * are tried).
+ */
+function repairJson(text, dropStray) {
+  const { s, tagged } = payloadStart(text)
+  if (tagged && s === "") return { cut: true }
+  if (s[0] !== "{" && s[0] !== "[") return null
+  let out = ""
+  const stack = []
+  let inString = false
+  let fixes = 0
+  let i = 0
+  let closed = false
+  for (; i < s.length; i++) {
+    const ch = s[i]
+    if (inString) {
+      if (ch === "\\") {
+        const n = s[i + 1]
+        if (n === undefined) return { cut: true }
+        if ('"\\/bfnrt'.includes(n)) {
+          out += ch + n
+          i++
+        } else if (n === "u" && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 2, i + 6))) {
+          out += s.slice(i, i + 6)
+          i += 5
+        } else out += "\\\\" // a backslash JSON has no escape for stands for itself
+        continue
+      }
+      if (ch === '"') inString = false
+      else if (ch < " ") {
+        out += ch === "\n" ? "\\n" : ch === "\r" ? "\\r" : ch === "\t" ? "\\t" : `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
+        continue
+      }
+      out += ch
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      out += ch
+      continue
+    }
+    if (ch === "{" || ch === "[") {
+      stack.push(ch === "{" ? "}" : "]")
+      out += ch
+      continue
+    }
+    if (ch === "}" || ch === "]") {
+      if (stack.at(-1) !== ch) {
+        if (++fixes > MAX_BRACKET_FIXES) return null
+        const under = stack.lastIndexOf(ch)
+        if (dropStray || under === -1) continue
+        while (stack.length > under + 1) out += stack.pop()
+      }
+      stack.pop()
+      out += ch
+      if (!stack.length) {
+        closed = true
+        break
+      }
+      continue
+    }
+    // A tag or a fence where the JSON should go on: the call ended there,
+    // its brackets left open.
+    if ((ch === "<" || ch === "`") && TAIL_JUNK.test(s.slice(i))) break
+    out += ch
+  }
+  if (inString) return { cut: true }
+  if (closed) {
+    if (!TAIL_JUNK.test(s.slice(i + 1))) return null
+    const value = parseJsonLoose(out)
+    return value == null ? null : { value, closed: false }
+  }
+  // Still open where the text ends: closed only after a whole value, and only
+  // where every call's arguments are whole already. A text cut inside the
+  // arguments ("command":["rm","-rf","/tmp/a" of a longer list) closed there
+  // would run another command than the one the model was writing.
+  const callDepth = s[0] === "[" ? 2 : /^\{\s*"(?:tool_calls|tool_uses)"/.test(s) ? 3 : 1
+  if (!/(?:["}\]\d]|true|false|null)\s*$/.test(out) || stack.length > callDepth || fixes + stack.length > MAX_BRACKET_FIXES) {
+    return { cut: true }
+  }
+  const value = parseJsonLoose(out + stack.reverse().join(""))
+  return value == null ? { cut: true } : { value, closed: true }
+}
+
+/**
+ * Whether text is a tool call the model meant to write: the instructed
+ * `{"tool_calls":…}` (or `{"tool_uses":…}`), an object after a call tag, or a
+ * bare `{"name": a declared tool, "arguments": …}`. Such a text that can't be
+ * read is never the answer (`callsOfBody`).
+ */
+function meantAsCall(text, tools) {
+  const { s, tagged } = payloadStart(text)
+  if (tagged && (s === "" || s.startsWith("{"))) return true
+  if (/^\{\s*"(?:tool_calls|tool_uses)"\s*:/.test(s)) return true
+  const bare = s.match(/^\{\s*"name"\s*:\s*"([^"\\]{1,128})"\s*,\s*"arguments"\s*:/)
+  return !!bare && Array.isArray(tools) && !!resolveToolName(bare[1], tools)
+}
+
+/**
+ * A payload's text → its calls, read as it is first and mended when that
+ * fails. `broken`, when no call could be read from a text meant as one
+ * (`meantAsCall`): `"cut"` for one that ends before it is whole,
+ * `"unreadable"` for one that is whole and still can't be read, or that reads
+ * only mended and then not as a call it may make.
+ */
+function callsOfBody(body, spec, strict = false) {
+  const parsed = parsePayload(body)
+  if (parsed) return { calls: callsOfPayload(parsed, spec, strict), broken: null }
+  let cut = false
+  for (const dropStray of [true, false]) {
+    const mended = repairJson(body, dropStray)
+    if (!mended) continue
+    if (mended.cut || mended.closed) cut = true
+    if (!mended.value) continue
+    // Mended, a call is held to its tool's required arguments and to an object
+    // for them: nothing the model didn't write is made up.
+    const calls = callsOfPayload(mended.value, spec, true, true)
+    if (calls.length) return { calls, broken: null }
+  }
+  if (!meantAsCall(body, spec.tools)) return { calls: [], broken: null }
+  return { calls: [], broken: cut ? "cut" : "unreadable" }
+}
+
+// The plugins' contract for a text-form call that isn't sent on (plugins#38,
+// packages/trae, qoder and catpaw): the turn ends with this error, never with
+// the call as the answer's text. magpie reads CUT_SHORT as a cut, asked again
+// with nobody resting (magpie's cutWords); UNREADABLE as any other failure,
+// retried and failed over.
+const CUT_SHORT = "the model's tool call, written as text, was cut short; it is not sent on as the answer"
+const UNREADABLE = "the model's tool call, written as text, can't be read; it is not sent on as the answer"
+const brokenCallMessage = (broken) => `OrcaTerm: ${broken === "cut" ? CUT_SHORT : UNREADABLE}`
+
+/** Asked once again, after a reply whose tool call couldn't be read. */
+function brokenToolRetryMessage(toolChoice) {
+  const choice = normalizeToolChoice(toolChoice)
+  const name = choice.mode === "named" ? choice.name : "ToolName"
+  return [
+    "Your previous reply's tool call was not valid JSON, so it could not be run.",
+    "Write the call again as ONLY one JSON tool_calls payload: every bracket closed once, backslashes escaped, no tags, no explanation.",
+    `{"tool_calls":[{"name":"${name}","arguments":{"arg":"value"}}]}`,
+  ].join("\n")
+}
 
 /**
  * The declared tool a written name means: exact (case-insensitive) first, then
@@ -1284,12 +1476,21 @@ function missesRequired(rawName, name, args, tools, strict) {
 }
 
 /**
- * One parsed payload → OpenAI tool_calls: {"tool_calls":[…]}, an array of calls,
- * or one bare {name, arguments}. A name no declared tool answers to is dropped.
+ * One parsed payload → OpenAI tool_calls: {"tool_calls":[…]}, {"tool_uses":[…]},
+ * an array of calls, or one bare {name, arguments}. A name no declared tool
+ * answers to is dropped. `repaired` (a payload `repairJson` mended) takes its
+ * calls only when every one of them names a tool it may call and has an object
+ * for its arguments: a mend that read any of it wrong reads as no call.
  */
-function callsOfPayload(parsed, { tools, toolChoice }, strict) {
+function callsOfPayload(parsed, { tools, toolChoice }, strict, repaired = false) {
   if (!parsed || typeof parsed !== "object") return []
-  let items = Array.isArray(parsed) ? parsed : Array.isArray(parsed.tool_calls) ? parsed.tool_calls : []
+  let items = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed.tool_calls)
+      ? parsed.tool_calls
+      : Array.isArray(parsed.tool_uses)
+        ? parsed.tool_uses
+        : []
   if (!items.length && !Array.isArray(parsed)) {
     const bare = parsed.function?.name ? { name: parsed.function.name, arguments: parsed.function.arguments } : parsed
     if ((bare.name || bare.tool) && bare.arguments !== undefined) items = [bare]
@@ -1299,10 +1500,17 @@ function callsOfPayload(parsed, { tools, toolChoice }, strict) {
   for (const call of items) {
     const rawName = call?.name || call?.tool || call?.function?.name || ""
     const name = resolveToolName(rawName, tools)
-    if (!name) continue
-    if (choice.mode === "named" && name !== choice.name) continue
-    const args = argsObject(call?.arguments ?? call?.input ?? call?.parameters ?? call?.function?.arguments ?? {}, name, tools)
-    if (missesRequired(rawName, name, args, tools, strict)) continue
+    const given = call?.arguments ?? call?.input ?? call?.parameters ?? call?.function?.arguments
+    const raw = given ?? {}
+    const ok = name && (choice.mode !== "named" || name === choice.name)
+    // Mended, the arguments are the model's own object, never {} for none.
+    if (repaired && (!ok || !isObject(typeof given === "string" ? parseJsonLoose(given) : given))) return []
+    if (!ok) continue
+    const args = argsObject(raw, name, tools)
+    if (missesRequired(rawName, name, args, tools, strict)) {
+      if (repaired) return []
+      continue
+    }
     out.push({ id: callId(), type: "function", function: { name, arguments: JSON.stringify(args) } })
   }
   return out
@@ -1360,49 +1568,79 @@ const CALLED_MARK = "[called tool]"
  *     with the old [called tool] line before it or not.
  * Anything with words after it on its line is prose.
  */
-function segmentAt(text, ls, spec, memo, strict) {
+function nameCallArgs(rawArgs, name, spec, strict) {
+  const parsed = parsePayload(rawArgs)
+  if (parsed) return callsOfPayload({ tool_calls: [{ name, arguments: parsed }] }, spec, strict)
+  for (const dropStray of [true, false]) {
+    const mended = repairJson(rawArgs, dropStray)
+    if (mended?.value && isObject(mended.value)) {
+      const calls = callsOfPayload({ tool_calls: [{ name, arguments: mended.value }] }, spec, true, true)
+      if (calls.length) return calls
+    }
+  }
+  return []
+}
+
+function segmentAt(text, ls, spec, memo, strict, done = false) {
   let j = ls
   while (text[j] === " " || text[j] === "\t") j++
   const nl = text.indexOf("\n", j)
   const lineEnd = nl === -1 ? text.length : nl
   const line = text.slice(j, lineEnd)
-  // Where a candidate that closed at `close` ends: its line's end, when nothing
-  // but blanks follows on it. Until the line ends, words may still follow (the
-  // scanner ends the last line itself once the reply is whole).
-  const closedAt = (close) => {
-    const after = text.indexOf("\n", close + 1)
-    const rest = text.slice(close + 1, after === -1 ? text.length : after)
-    if (rest.trim() !== "") return null
-    return after === -1 ? "open" : after
-  }
-  if (nl === -1 && (line === "" || "```".startsWith(line))) return { open: true }
+  const lineConsume = nl === -1 ? text.length : nl + 1
+  if (nl === -1 && !done && (line === "" || "```".startsWith(line) || tagSoFar(line))) return { open: true }
+  const unclosed = (body) =>
+    done ? { start: ls, end: text.length, ...callsOfBody(body.trim(), spec, strict) } : { open: true }
   if (line.startsWith("```")) {
-    if (nl === -1) return { open: true } // the info string isn't whole yet
+    if (nl === -1) return done ? { start: ls, end: text.length, calls: [], broken: null } : { open: true }
     if (!/^(json)?\s*$/i.test(line.slice(3))) return null
     const close = text.indexOf("```", lineEnd + 1)
-    if (close === -1) return { open: true }
+    if (close === -1) return unclosed(text.slice(lineEnd + 1))
     const after = text.indexOf("\n", close + 3)
-    if (after === -1 && text.slice(close + 3).trim() === "") return { open: true } // could still be ````
-    const end = after === -1 ? text.length : after
-    if (text.slice(close + 3, end).trim() !== "") return null
-    return { start: ls, end, calls: callsOfPayload(parsePayload(text.slice(lineEnd + 1, close).trim()), spec, strict) }
+    if (after === -1 && !done && text.slice(close + 3).trim() === "") return { open: true } // could still be ````
+    const restEnd = after === -1 ? text.length : after
+    if (text.slice(close + 3, restEnd).trim() !== "") return null
+    const end = after === -1 ? text.length : after + 1
+    return { start: ls, end, ...callsOfBody(text.slice(lineEnd + 1, close).trim(), spec, strict) }
   }
-  if (line.startsWith("{")) {
-    const close = objectEnd(text, j, memo)
-    if (close === -1) return { open: true }
-    const end = closedAt(close)
-    if (end === null) return null
-    if (end === "open") return { open: true }
-    return { start: ls, end, calls: callsOfPayload(parsePayload(text.slice(j, close + 1)), spec, strict) }
+  if (closingTagLine(line.trimEnd())) {
+    if (nl === -1 && !done) return { open: true }
+    return { start: ls, end: lineConsume, calls: [], broken: null, junk: true }
   }
+  let k = j
+  for (let tag; text[k] === "<" && (tag = text.slice(k, k + 64).match(CALL_TAG)) && isCallTag(tag[0]); ) {
+    k += tag[0].length
+    while (/\s/.test(text[k] ?? "")) k++
+  }
+  if (k > j) {
+    if (k >= text.length) return unclosed(text.slice(j))
+    if (!done && text[k] === "<") {
+      const tagNl = text.indexOf("\n", k)
+      if (tagNl === -1 && tagSoFar(text.slice(k))) return { open: true }
+    }
+  }
+  if (text[k] === "{") {
+    const close = objectEnd(text, k, memo)
+    if (close === -1) return unclosed(text.slice(j))
+    const after = text.indexOf("\n", close + 1)
+    const restEnd = after === -1 ? text.length : after
+    const rest = text.slice(close + 1, restEnd)
+    if (!TAIL_JUNK.test(rest)) return null
+    if (after === -1 && !done) return { open: true }
+    const end = after === -1 ? text.length : after + 1
+    return { start: ls, end, ...callsOfBody(text.slice(j, restEnd).trim(), spec, strict) }
+  }
+  if (k > j) return null
   const low = line.trimEnd().toLowerCase()
   if (CALLED_MARK.startsWith(low) || low === CALLED_MARK) {
-    if (low !== CALLED_MARK) return nl === -1 ? { open: true } : null
-    if (nl === -1) return { open: true }
-    const next = segmentAt(text, nl + 1, spec, memo, strict)
+    if (low !== CALLED_MARK) return nl === -1 && !done ? { open: true } : null
+    if (nl === -1) return done ? null : { open: true }
+    const next = segmentAt(text, nl + 1, spec, memo, strict, done)
     if (!next) return null
     if (next.open) return next
-    return next.calls.length ? { start: ls, end: next.end, calls: next.calls } : null
+    return next.calls.length || next.broken
+      ? { start: ls, end: next.end, calls: next.calls, broken: next.broken }
+      : null
   }
   return nameCallAt(text, ls, j, nl, line, spec, memo, strict)
 }
@@ -1427,10 +1665,9 @@ function nameCallAt(text, ls, j, nl, line, spec, memo, strict) {
   const rest = text.slice(close + 1, after === -1 ? text.length : after)
   if (after === -1 && /^\s*\)?\s*;?\s*$/.test(rest)) return { open: true }
   if (!/^\s*\)\s*;?\s*$/.test(rest)) return null
-  const end = after
+  const end = after === -1 ? text.length : after + 1
   const name = m[1].replace(/^functions\./i, "")
-  const args = parsePayload(text.slice(brace, close + 1))
-  return { start: ls, end, calls: callsOfPayload({ tool_calls: [{ name, arguments: args ?? {} }] }, spec, strict) }
+  return { start: ls, end, calls: nameCallArgs(text.slice(brace, close + 1), name, spec, strict), broken: null }
 }
 
 /**
@@ -1443,6 +1680,8 @@ function createCallScanner(spec) {
   let at = 0
   let prose = ""
   let calls = []
+  let broken = null
+  let callEnd = -1
   let memo = {}
   return {
     step(want, final) {
@@ -1450,44 +1689,58 @@ function createCallScanner(spec) {
         at = 0
         prose = ""
         calls = []
+        broken = null
+        callEnd = -1
         memo = {}
       }
       // At the end the last line is whole: what it opened and didn't close is
-      // prose, and a fence closing on the very last character is closed.
+      // judged at EOF, and a fence closing on the very last character is closed.
       const text = final ? `${want}\n` : want
       seen = text
       let p = at
+      let syntheticNlAppended = false
       while (p < text.length) {
         const lineStart = p === 0 || text[p - 1] === "\n"
-        const seg = lineStart ? segmentAt(text, p, spec, memo, prose.trim() !== "" || calls.length > 0) : null
+        let seg = lineStart ? segmentAt(text, p, spec, memo, prose.trim() !== "" || calls.length > 0, final) : null
+        if (seg?.junk && !(callEnd >= 0 && text.slice(callEnd, p).trim() === "")) seg = null
         if (seg?.open) {
           if (!final) break
           prose += text.slice(p)
+          if (final) syntheticNlAppended = true
           p = text.length
           break
         }
         if (seg) {
           if (seg.calls.length) calls.push(...seg.calls)
-          else prose += text.slice(p, seg.end)
+          else if (seg.broken) broken ??= seg.broken
+          else if (!seg.junk) {
+            prose += text.slice(p, seg.end)
+            if (final && seg.end === text.length) syntheticNlAppended = true
+          }
+          if (seg.junk || seg.calls.length || seg.broken) callEnd = seg.end
           p = seg.end
           continue
         }
         const nl = text.indexOf("\n", p)
         const end = nl === -1 ? text.length : nl + 1
         prose += text.slice(p, end)
+        if (final && end === text.length) syntheticNlAppended = true
         p = end
       }
       at = p
       if (final) {
-        // the line end the scan added is not the answer's; nor, after a call,
-        // are the blank lines that stood around it
-        const out = prose.endsWith("\n") ? prose.slice(0, -1) : prose
+        // The line end the scan added is not the answer's; nor, after a call,
+        // are the blank lines that stood around it.
+        const out = syntheticNlAppended && prose.endsWith("\n") ? prose.slice(0, -1) : prose
         return calls.length ? out.trimEnd() : out
       }
       return prose
     },
     calls() {
       return calls
+    },
+    broken() {
+      return calls.length ? null : broken
     },
   }
 }
@@ -2110,8 +2363,7 @@ function nameCallAtBuf(buf, wantEnd, newlinePositions, ls, j, nl, line, spec, he
   if (readBound > horizon.max) horizon.max = readBound
   if (!/^\s*\)\s*;?\s*$/.test(rest)) return null
   const name = m[1].replace(/^functions\./i, "")
-  const args = parsePayload(buf.slice(brace, close + 1))
-  return { start: ls, end: after, calls: callsOfPayload({ tool_calls: [{ name, arguments: args ?? {} }] }, spec, strict) }
+  return { start: ls, end: readBound, calls: nameCallArgs(buf.slice(brace, close + 1), name, spec, strict), broken: null }
 }
 
 function segmentAtBuf(buf, wantEnd, newlinePositions, ls, spec, heads, headSet, memo, strict, horizon) {
@@ -2123,14 +2375,14 @@ function segmentAtBuf(buf, wantEnd, newlinePositions, ls, spec, heads, headSet, 
   const closedAt = (close) => {
     const after = firstAtOrAfter(newlinePositions, close + 1, wantEnd)
     const rest = buf.slice(close + 1, after === -1 ? wantEnd : after)
-    if (rest.trim() !== "") {
+    if (!TAIL_JUNK.test(rest)) {
       const bound = after === -1 ? wantEnd : after + 1
       if (bound > horizon.max) horizon.max = bound
       return null
     }
     if (after === -1) return "open"
     if (after + 1 > horizon.max) horizon.max = after + 1
-    return after
+    return after + 1
   }
   if (j < wantEnd && buf.charAt(j) === "{") {
     const close = objectEndInBuf(buf, j, memo, wantEnd)
@@ -2138,10 +2390,10 @@ function segmentAtBuf(buf, wantEnd, newlinePositions, ls, spec, heads, headSet, 
     const end = closedAt(close)
     if (end === null) return null
     if (end === "open") return { open: true }
-    return { start: ls, end, calls: callsOfPayload(parsePayload(buf.slice(j, close + 1)), spec, strict) }
+    return { start: ls, end, ...callsOfBody(buf.slice(j, end - 1).trim(), spec, strict) }
   }
   const line = buf.slice(j, lineEnd)
-  if (nl === -1 && (line === "" || "```".startsWith(line))) return { open: true }
+  if (nl === -1 && (line === "" || "```".startsWith(line) || tagSoFar(line))) return { open: true }
   if (line.startsWith("```")) {
     if (nl === -1) return { open: true }
     if (!/^(json)?\s*$/i.test(line.slice(3))) {
@@ -2152,11 +2404,47 @@ function segmentAtBuf(buf, wantEnd, newlinePositions, ls, spec, heads, headSet, 
     if (close === -1) return { open: true }
     const after = firstAtOrAfter(newlinePositions, close + 3, wantEnd)
     if (after === -1 && buf.slice(close + 3, wantEnd).trim() === "") return { open: true }
-    const end = after === -1 ? wantEnd : after
+    const restEnd = after === -1 ? wantEnd : after
     const fenceBound = after === -1 ? wantEnd : after + 1
     if (fenceBound > horizon.max) horizon.max = fenceBound
-    if (buf.slice(close + 3, end).trim() !== "") return null
-    return { start: ls, end, calls: callsOfPayload(parsePayload(buf.slice(lineEnd + 1, close).trim()), spec, strict) }
+    if (buf.slice(close + 3, restEnd).trim() !== "") return null
+    if (after === -1) return { open: true }
+    return { start: ls, end: fenceBound, ...callsOfBody(buf.slice(lineEnd + 1, close).trim(), spec, strict) }
+  }
+  if (closingTagLine(line.trimEnd())) {
+    if (nl === -1) return { open: true }
+    if (lineBound > horizon.max) horizon.max = lineBound
+    return { start: ls, end: lineBound, calls: [], broken: null, junk: true }
+  }
+  if (j < wantEnd && buf.charAt(j) === "<") {
+    let k = j
+    for (
+      let tag;
+      k < wantEnd &&
+      buf.charAt(k) === "<" &&
+      (tag = buf.slice(k, Math.min(wantEnd, k + 64)).match(CALL_TAG)) &&
+      isCallTag(tag[0]);
+    ) {
+      k += tag[0].length
+      while (k < wantEnd && /\s/.test(buf.charAt(k))) k++
+    }
+    if (k > j) {
+      if (k >= wantEnd) return { open: true }
+      if (buf.charAt(k) === "<") {
+        const tagNl = firstAtOrAfter(newlinePositions, k, wantEnd)
+        if (tagNl === -1 && tagSoFar(buf.slice(k, wantEnd))) return { open: true }
+      }
+      if (buf.charAt(k) === "{") {
+        const close = objectEndInBuf(buf, k, memo, wantEnd)
+        if (close === -1) return { open: true }
+        const end = closedAt(close)
+        if (end === null) return null
+        if (end === "open") return { open: true }
+        return { start: ls, end, ...callsOfBody(buf.slice(j, end - 1).trim(), spec, strict) }
+      }
+      if (k + 1 > horizon.max) horizon.max = k + 1
+      return null
+    }
   }
   const low = line.trimEnd().toLowerCase()
   if (CALLED_MARK.startsWith(low) || low === CALLED_MARK) {
@@ -2172,7 +2460,9 @@ function segmentAtBuf(buf, wantEnd, newlinePositions, ls, spec, heads, headSet, 
       return null
     }
     if (next.open) return next
-    return next.calls.length ? { start: ls, end: next.end, calls: next.calls } : null
+    return next.calls.length || next.broken
+      ? { start: ls, end: next.end, calls: next.calls, broken: next.broken }
+      : null
   }
   return nameCallAtBuf(buf, wantEnd, newlinePositions, ls, j, nl, line, spec, heads, headSet, memo, strict, horizon)
 }
@@ -2447,13 +2737,16 @@ function createAnswerExtractor(spec = null) {
   // line-boundary checkpoints with read-horizon tracking make tail rewinds O(1).
   let scanAt = 0
   let scanCalls = []
+  let scanBroken = null
+  let scanCallEnd = -1
   let scanHasProse = false
   let scanMemo = {}
   const scanHorizon = { max: 0 }
   let customSeen = null
   let customSafePrefix = 0
   let taintedByCustom = false
-  const scanCheckpoints = [{ at: 0, maxRead: 0, proseLen: 0, callsLen: 0, hasProse: false }]
+  let finalAnswer = ""
+  const scanCheckpoints = [{ at: 0, maxRead: 0, proseLen: 0, callsLen: 0, hasProse: false, broken: null, callEnd: -1 }]
   const scanProseBuf = spec ? createChunkBuffer() : null
   const scanNlPositions = []
   const scanLtPositions = []
@@ -2492,6 +2785,8 @@ function createAnswerExtractor(spec = null) {
     scanHorizon.max = cp.maxRead
     scanCalls.length = cp.callsLen
     scanHasProse = cp.hasProse
+    scanBroken = cp.broken
+    scanCallEnd = cp.callEnd
     scanMemo = {}
     rewindScanProseTo(cp.proseLen)
     if (cp.proseLen === 0) scanTextCallTracker?.reset()
@@ -2506,6 +2801,8 @@ function createAnswerExtractor(spec = null) {
         proseLen: scanProseBuf.length,
         callsLen: scanCalls.length,
         hasProse: scanHasProse,
+        broken: scanBroken,
+        callEnd: scanCallEnd,
       })
     }
   }
@@ -2549,7 +2846,7 @@ function createAnswerExtractor(spec = null) {
     while (p < wantEnd) {
       recordCheckpointIfLineStart(p)
       const lineStart = p === 0 || buf.charAt(p - 1) === "\n"
-      const seg = lineStart
+      let seg = lineStart
         ? segmentAtBuf(
             buf,
             wantEnd,
@@ -2563,10 +2860,13 @@ function createAnswerExtractor(spec = null) {
             scanHorizon,
           )
         : null
+      if (seg?.junk && !(scanCallEnd >= 0 && buf.slice(scanCallEnd, p).trim() === "")) seg = null
       if (seg?.open) break
       if (seg) {
         if (seg.calls.length) scanCalls.push(...seg.calls)
-        else appendScanProse(buf.slice(p, seg.end))
+        else if (seg.broken) scanBroken ??= seg.broken
+        else if (!seg.junk) appendScanProse(buf.slice(p, seg.end))
+        if (seg.junk || seg.calls.length || seg.broken) scanCallEnd = seg.end
         p = seg.end
         if (p > scanHorizon.max) scanHorizon.max = p
         continue
@@ -2593,35 +2893,49 @@ function createAnswerExtractor(spec = null) {
     if (mismatch) {
       rewindScannerTo(Math.min(commonPrefixLen, wantStr.length))
     }
+    // Switching from the chunk buffer to a flattened/unwrapped string invalidates
+    // any partial objectEnd memo recorded on the buffer.
+    if (customSeen === null || isFinal) scanMemo = {}
     const text = isFinal ? `${wantStr}\n` : wantStr
     if (!isFinal) taintedByCustom = true
     customSeen = text
     customSafePrefix = commonPrefixLen
     let p = scanAt
+    let syntheticNlAppended = false
     while (p < text.length) {
       const lineStart = p === 0 || text[p - 1] === "\n"
-      const seg = lineStart ? segmentAt(text, p, spec, scanMemo, scanHasProse || scanCalls.length > 0) : null
+      let seg = lineStart
+        ? segmentAt(text, p, spec, scanMemo, scanHasProse || scanCalls.length > 0, isFinal)
+        : null
+      if (seg?.junk && !(scanCallEnd >= 0 && text.slice(scanCallEnd, p).trim() === "")) seg = null
       if (seg?.open) {
         if (!isFinal) break
         appendScanProse(text.slice(p))
+        if (isFinal) syntheticNlAppended = true
         p = text.length
         break
       }
       if (seg) {
         if (seg.calls.length) scanCalls.push(...seg.calls)
-        else appendScanProse(text.slice(p, seg.end))
+        else if (seg.broken) scanBroken ??= seg.broken
+        else if (!seg.junk) {
+          appendScanProse(text.slice(p, seg.end))
+          if (isFinal && seg.end === text.length) syntheticNlAppended = true
+        }
+        if (seg.junk || seg.calls.length || seg.broken) scanCallEnd = seg.end
         p = seg.end
         continue
       }
       const nl = text.indexOf("\n", p)
       const end = nl === -1 ? text.length : nl + 1
       appendScanProse(text.slice(p, end))
+      if (isFinal && end === text.length) syntheticNlAppended = true
       p = end
     }
     scanAt = p
     if (isFinal) {
       const fullProse = scanProseBuf.joinAll()
-      const out = fullProse.endsWith("\n") ? fullProse.slice(0, -1) : fullProse
+      const out = syntheticNlAppended && fullProse.endsWith("\n") ? fullProse.slice(0, -1) : fullProse
       return scanCalls.length ? out.trimEnd() : out
     }
     return null
@@ -3037,6 +3351,7 @@ function createAnswerExtractor(spec = null) {
       final = true
       const raw = buf.joinAll()
       const finalAns = answerFinal(raw)
+      finalAnswer = finalAns
       let commonPrefix = 0
       if (finalAns === raw) {
         commonPrefix = raw.length
@@ -3063,6 +3378,14 @@ function createAnswerExtractor(spec = null) {
     /** The calls for the agent's tools taken out of the reply, read after `finish()`. */
     calls() {
       return spec ? scanCalls : []
+    },
+    /** `"cut"` or `"unreadable"` when the reply meant a call that couldn't be read, read after `finish()`. */
+    broken() {
+      return spec && !scanCalls.length ? scanBroken : null
+    },
+    /** The envelope-unwrapped reply before call stripping, for the retry turn. */
+    rawAnswer() {
+      return finalAnswer
     },
   }
 }
@@ -3178,7 +3501,7 @@ function answerOf(text) {
 function answerAndCall(text, spec = null) {
   const ex = createAnswerExtractor(spec)
   const body = ex.push(String(text ?? "")) + ex.finish()
-  return { text: body, call: ex.textCall(), calls: ex.calls() }
+  return { text: body, call: ex.textCall(), calls: ex.calls(), broken: ex.broken() }
 }
 
 /**
@@ -3340,34 +3663,33 @@ function replayBody(head) {
  * out as is; when a frame turns out to carry the cumulative value (longer than
  * what was sent and starting with it), it is converted to an increment.
  */
-function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null }) {
+function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null, retry = null }) {
   const encoder = new TextEncoder()
   const id = uid("chatcmpl-")
   const created = Math.floor(Date.now() / 1000)
-  let sentContent = ""
-  let sentReasoning = ""
   let emitText = 0
   let closed = false
+  let currentBody = upstreamBody
   let reader = null
-  const answer = createAnswerExtractor(tools)
 
   // Upstream has to be closed when the client disconnects or cancels, or the
   // connection leaks.
   //
   // reader only: once getReader() has been called the body is locked, and
-  // upstreamBody.cancel() then throws "Cannot cancel a locked ReadableStream".
+  // currentBody.cancel() then throws "Cannot cancel a locked ReadableStream".
   // reader.cancel() returns a promise, and it isn't awaited — it can hang on a
   // live stream.
   const releaseUpstream = () => {
     if (!reader) {
       try {
-        upstreamBody?.cancel?.()?.catch?.(() => {})
+        currentBody?.cancel?.()?.catch?.(() => {})
       } catch {
         /* ignore */
       }
       return
     }
     releaseReader(reader)
+    reader = null
   }
 
   const chunk = (delta, finish = null, extra = {}) =>
@@ -3383,123 +3705,160 @@ function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null }) {
   const stream = new ReadableStream({
     async start(controller) {
       const push = (s) => controller.enqueue(encoder.encode(s))
-      const finishUp = (reason = "stop", { skipReasoningFallback = false } = {}) => {
-        if (closed) return
-        // Whatever the extractor is still holding belongs to the answer, and it
-        // has to go out before the "thinking but no text" fallback decides there
-        // was no text at all.
-        const held = skipReasoningFallback ? "" : answer.finish()
-        // A tool call the model wrote as text: the answer stops where it begins
-        // and the turn ends as an error frame, so magpie asks again or of another
-        // account. Sent on as text it would be prose that runs into a DSML
-        // invoke block: neither an answer nor a call (plugins#38, plugins#132;
-        // orcaterm had no reader at all).
-        let written = skipReasoningFallback ? "" : answer.textCall()
-        let calls = skipReasoningFallback ? [] : answer.calls()
-        let tail = held
-        // Upstream sent thinking but no text: turn the thinking into text
-        // before closing, so the client doesn't show a blank answer.
-        // The error path (skipReasoningFallback) must not — otherwise the error
-        // text is pushed out by the thinking, and what the user finally sees is
-        // "let me think" instead of "quota used up".
-        // Thinking can be the envelope too (#564): its answer is the text, and
-        // it can carry the call as well, so it passes the same guard. The call
-        // is read from the extractor that finds it, not from its own cut output:
-        // scanning that always said no, so a call behind a line of thinking went
-        // out as the answer with a 200.
-        if (!skipReasoningFallback && emitText === 0 && !written && !tail && !calls.length && sentReasoning) {
-          const ans = answerAndCall(sentReasoning, tools)
-          if (ans.call) {
-            tail = ans.text
-            written = ans.call
-          } else if (ans.calls.length) {
-            tail = ans.text
-            calls = ans.calls
-          } else {
-            tail = ans.text || sentReasoning
-          }
-        }
-        if (tail) {
-          push(chunk({ content: tail }))
-          emitText += tail.length
-        }
-        if (written) {
-          closed = true
-          push(`data: ${JSON.stringify({ error: { message: `OrcaTerm: ${written}`, type: "api_error", code: "text_tool_call" } })}\n\n`)
-          controller.close()
-          return
-        }
-        closed = true
-        // The agent's calls, taken out of the text: the turn ends on them, so
-        // the agent runs them instead of reading the turn as finished.
-        if (calls.length) {
-          push(chunk({ tool_calls: calls.map((c, index) => ({ index, ...c })) }))
-          reason = "tool_calls"
-        }
-        push(chunk({}, reason))
-        // No usage is reported: upstream returns no token counts, and the
-        // character count here is only an estimate. Reported to magpie as real
-        // usage it would make both cost and context statistics wrong; better to
-        // report nothing and let the client know there is no such number.
-        push("data: [DONE]\n\n")
-        controller.close()
-      }
-
       // first chunk: carries the role, which is how the client builds the message
       push(chunk({ role: "assistant", content: "" }))
 
-      reader = upstreamBody.getReader()
-      const decoder = new TextDecoder()
-      let buf = ""
-      // A final line without a newline follows exactly the same path as every
-      // complete line, including error classification and account cool-down.
-      const absorb = (line) => {
-        const ev = parseSseLine(line)
-        if (!ev) return
-        if (ev.done) {
-          finishUp("stop")
-          return
-        }
-        if (ev.error) {
-          closed = true
-          const m = errorStatus(ev.error, pacer)
-          controller.error(Object.assign(new Error(`OrcaTerm: ${ev.error}`), { statusCode: m.status }))
-          return
-        }
-        const textDelta = typeof ev.full === "string" ? fullToDelta(ev.full, sentContent) : (ev.content ?? "")
-        if (textDelta) {
-          sentContent += textDelta
-          const visible = answer.push(textDelta)
-          if (visible) {
-            emitText += visible.length
-            push(chunk({ content: visible }))
-          }
-        }
-        const reasonDelta = ev.reasoning ?? ""
-        if (reasonDelta) {
-          sentReasoning += reasonDelta
-          push(chunk({ reasoning_content: reasonDelta }))
-        }
-      }
+      let retried = false
       try {
         for (;;) {
-          const { done, value } = await reader.read()
-          if (done) break
-          buf += decoder.decode(value, { stream: true })
-          const [lines, rest] = takeSseLines(buf)
-          buf = rest
-          for (const line of lines) {
-            absorb(line)
-            if (closed) return
+          const answer = createAnswerExtractor(tools)
+          let sentContent = ""
+          let sentReasoning = ""
+          let buf = ""
+          let attemptDone = false
+          reader = currentBody.getReader()
+          const decoder = new TextDecoder()
+
+          // A final line without a newline follows exactly the same path as every
+          // complete line, including error classification and account cool-down.
+          const absorb = (line) => {
+            const ev = parseSseLine(line)
+            if (!ev) return
+            if (ev.done) {
+              attemptDone = true
+              return
+            }
+            if (ev.error) {
+              closed = true
+              const m = errorStatus(ev.error, pacer)
+              controller.error(Object.assign(new Error(`OrcaTerm: ${ev.error}`), { statusCode: m.status }))
+              return
+            }
+            const textDelta = typeof ev.full === "string" ? fullToDelta(ev.full, sentContent) : (ev.content ?? "")
+            if (textDelta) {
+              sentContent += textDelta
+              const visible = answer.push(textDelta)
+              if (visible) {
+                emitText += visible.length
+                push(chunk({ content: visible }))
+              }
+            }
+            const reasonDelta = ev.reasoning ?? ""
+            if (reasonDelta) {
+              sentReasoning += reasonDelta
+              push(chunk({ reasoning_content: reasonDelta }))
+            }
           }
-        }
-        const [tailLines, tailRest] = takeSseLines(buf)
-        const pending = tailRest.trim() ? [...tailLines, tailRest] : tailLines
-        for (const line of pending) {
-          absorb(line)
+
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) break
+            buf += decoder.decode(value, { stream: true })
+            const [lines, rest] = takeSseLines(buf)
+            buf = rest
+            for (const line of lines) {
+              absorb(line)
+              if (closed) return
+              if (attemptDone) break
+            }
+            if (attemptDone) break
+          }
+          if (!attemptDone) {
+            const [tailLines, tailRest] = takeSseLines(buf)
+            const pending = tailRest.trim() ? [...tailLines, tailRest] : tailLines
+            for (const line of pending) {
+              absorb(line)
+              if (closed) return
+              if (attemptDone) break
+            }
+          }
+
           if (closed) return
+          // Whatever the extractor is still holding belongs to the answer, and it
+          // has to go out before the "thinking but no text" fallback decides there
+          // was no text at all.
+          const held = answer.finish()
+          let written = answer.textCall()
+          let calls = answer.calls()
+          let broken = answer.broken()
+          let tail = held
+          let failedReply = answer.rawAnswer()
+          // Upstream sent thinking but no text: turn the thinking into text
+          // before closing, so the client doesn't show a blank answer.
+          // Thinking can be the envelope too (#564): its answer is the text, and
+          // it can carry the call as well, so it passes the same guard.
+          if (emitText === 0 && !written && !tail && !calls.length && !broken && sentReasoning) {
+            const ans = answerAndCall(sentReasoning, tools)
+            if (ans.call) {
+              tail = ans.text
+              written = ans.call
+            } else if (ans.calls.length) {
+              tail = ans.text
+              calls = ans.calls
+            } else if (ans.broken) {
+              tail = ans.text
+              broken = ans.broken
+              failedReply = sentReasoning
+            } else {
+              tail = ans.text || sentReasoning
+            }
+          }
+
+          // A reply meant as a call that still can't be read, and nothing has
+          // gone out to the client yet: ask once more, unseen, with the failed
+          // reply and a short correction (catpaw 0.2.10, plugins#2788). Prose
+          // already on the wire can't be asked again here; the gateway retries.
+          if (!written && !calls.length && broken && emitText === 0 && !retried && retry) {
+            retried = true
+            releaseUpstream()
+            const next = await retry(failedReply)
+            if (closed) {
+              try {
+                next?.body?.cancel?.()?.catch?.(() => {})
+              } catch {
+                /* ignore */
+              }
+              return
+            }
+            if (next?.errorResponse) {
+              closed = true
+              controller.error(
+                Object.assign(new Error(next.message || "OrcaTerm retry failed"), { statusCode: next.status || 502 }),
+              )
+              return
+            }
+            currentBody = next.body
+            continue
+          }
+
+          if (tail) {
+            push(chunk({ content: tail }))
+            emitText += tail.length
+          }
+          if (written || (!calls.length && broken)) {
+            closed = true
+            const message = written ? `OrcaTerm: ${written}` : brokenCallMessage(broken)
+            push(`data: ${JSON.stringify({ error: { message, type: "api_error", code: "text_tool_call" } })}\n\n`)
+            controller.close()
+            return
+          }
+          closed = true
+          let reason = "stop"
+          // The agent's calls, taken out of the text: the turn ends on them, so
+          // the agent runs them instead of reading the turn as finished.
+          if (calls.length) {
+            push(chunk({ tool_calls: calls.map((c, index) => ({ index, ...c })) }))
+            reason = "tool_calls"
+          }
+          push(chunk({}, reason))
+          // No usage is reported: upstream returns no token counts, and the
+          // character count here is only an estimate. Reported to magpie as real
+          // usage it would make both cost and context statistics wrong; better to
+          // report nothing and let the client know there is no such number.
+          push("data: [DONE]\n\n")
+          controller.close()
+          return
         }
-        finishUp("stop")
       } catch (err) {
         // Interrupted while reading (abort / connection reset): this stream has
         // to end with an error. Earlier a "connection lost" text was sent here
@@ -3533,97 +3892,117 @@ function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null }) {
   })
 }
 
-async function upstreamToJSON(upstreamBody, { model, pacer, tools = null }) {
-  const reader = upstreamBody.getReader()
-  const decoder = new TextDecoder()
-  let buf = ""
-  let content = ""
-  let reasoning = ""
-  let upstreamError = ""
-  let sawDone = false
+async function upstreamToJSON(upstreamBody, { model, pacer, tools = null, retry = null }) {
+  const readOnce = async (body) => {
+    const reader = body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ""
+    let content = ""
+    let reasoning = ""
+    let upstreamError = ""
+    let sawDone = false
 
-  const absorb = (line) => {
-    if (sawDone || upstreamError) return
-    const ev = parseSseLine(line)
-    if (!ev) return
-    if (ev.done) {
-      sawDone = true
-      return
-    }
-    if (ev.error) {
-      upstreamError = ev.error
-      return
-    }
-    // same rule as the streaming path: content is an increment, only fullContent
-    // needs converting
-    if (typeof ev.full === "string") {
-      const d = fullToDelta(ev.full, content)
-      content += d
-    } else if (ev.content) {
-      content += ev.content
-    }
-    if (ev.reasoning) {
-      reasoning += ev.reasoning
-    }
-  }
-
-  try {
-    for (;;) {
-      let chunkRead
-      try {
-        chunkRead = await reader.read()
-      } catch (err) {
-        // Client abort / connection lost: answer with a real error status; it
-        // must not be dressed up as an answer. Earlier this returned 200 plus a
-        // "connection lost" text, magpie took it as success, and failover stopped.
-        const aborted = err?.name === "AbortError"
-        return openaiError(aborted ? 499 : 502, `OrcaTerm connection broke: ${err?.message ?? err}`)
+    const absorb = (line) => {
+      if (sawDone || upstreamError) return
+      const ev = parseSseLine(line)
+      if (!ev) return
+      if (ev.done) {
+        sawDone = true
+        return
       }
-      const { done, value } = chunkRead
-      if (done) break
-      buf += decoder.decode(value, { stream: true })
-      const [lines, rest] = takeSseLines(buf)
-      buf = rest
-      for (const line of lines) absorb(line)
-      if (sawDone || upstreamError) {
-        buf = ""
-        break
+      if (ev.error) {
+        upstreamError = ev.error
+        return
+      }
+      // same rule as the streaming path: content is an increment, only fullContent
+      // needs converting
+      if (typeof ev.full === "string") {
+        const d = fullToDelta(ev.full, content)
+        content += d
+      } else if (ev.content) {
+        content += ev.content
+      }
+      if (ev.reasoning) {
+        reasoning += ev.reasoning
       }
     }
-  } finally {
-    releaseReader(reader)
-  }
-  if (buf.trim() && !sawDone) absorb(buf)
 
-  // upstream ended with an error (quota, rate limit, sign-in) → answer with the
-  // real error status
-  if (upstreamError) {
-    const m = errorStatus(upstreamError, pacer)
-    // the upstream's own code is the useful thing here, not our error class:
-    // pass the class as `type` and leave `code` to say what the upstream said.
-    return openaiError(m.status, `OrcaTerm: ${upstreamError}`, upstreamError, m.type)
+    try {
+      for (;;) {
+        let chunkRead
+        try {
+          chunkRead = await reader.read()
+        } catch (err) {
+          // Client abort / connection lost: answer with a real error status; it
+          // must not be dressed up as an answer. Earlier this returned 200 plus a
+          // "connection lost" text, magpie took it as success, and failover stopped.
+          const aborted = err?.name === "AbortError"
+          return { response: openaiError(aborted ? 499 : 502, `OrcaTerm connection broke: ${err?.message ?? err}`) }
+        }
+        const { done, value } = chunkRead
+        if (done) break
+        buf += decoder.decode(value, { stream: true })
+        const [lines, rest] = takeSseLines(buf)
+        buf = rest
+        for (const line of lines) absorb(line)
+        if (sawDone || upstreamError) {
+          buf = ""
+          break
+        }
+      }
+    } finally {
+      releaseReader(reader)
+    }
+    if (buf.trim() && !sawDone) absorb(buf)
+
+    // upstream ended with an error (quota, rate limit, sign-in) → answer with the
+    // real error status
+    if (upstreamError) {
+      const m = errorStatus(upstreamError, pacer)
+      // the upstream's own code is the useful thing here, not our error class:
+      // pass the class as `type` and leave `code` to say what the upstream said.
+      return { response: openaiError(m.status, `OrcaTerm: ${upstreamError}`, upstreamError, m.type) }
+    }
+
+    // The text is the assistant's action envelope, not plain prose: it is decoded
+    // by the same extractor the streaming path uses, so the two can't drift apart.
+    const extractor = createAnswerExtractor(tools)
+    const visible = extractor.push(content) + extractor.finish()
+    let written = extractor.textCall()
+    let finalContent = visible.trimEnd()
+    let calls = extractor.calls()
+    let broken = extractor.broken()
+    let failedReply = extractor.rawAnswer()
+    if (!written && !finalContent && !calls.length && !broken && reasoning) {
+      const ans = answerAndCall(reasoning, tools)
+      if (ans.call) written = ans.call
+      else if (ans.calls.length) {
+        calls = ans.calls
+        finalContent = ans.text.trimEnd()
+      } else if (ans.broken) {
+        broken = ans.broken
+        finalContent = ans.text.trimEnd()
+        failedReply = reasoning
+      } else {
+        finalContent = (ans.text || reasoning).trimEnd()
+      }
+    }
+    return { written, finalContent, calls, broken, failedReply, reasoning }
   }
 
-  // The text is the assistant's action envelope, not plain prose: it is decoded
-  // by the same extractor the streaming path uses, so the two can't drift apart.
-  const extractor = createAnswerExtractor(tools)
-  const visible = extractor.push(content) + extractor.finish()
+  let out = await readOnce(upstreamBody)
+  if (out.response) return out.response
+  if (!out.written && !out.calls.length && out.broken && retry) {
+    const next = await retry(out.failedReply)
+    if (next?.errorResponse) return next.errorResponse
+    out = await readOnce(next.body)
+    if (out.response) return out.response
+  }
   // A tool call the model wrote as text, the same as in the streamed path: a 502
   // magpie asks again on, not a 200 whose answer is the raw protocol.
-  const written = extractor.textCall()
-  if (written) return openaiError(502, `OrcaTerm: ${written}`, "text_tool_call")
-  // An empty text can't go up blank: the thinking is used first, then a note.
-  // The thinking carries the call too, and the call is read from the extractor
-  // that finds it: scanning its cut output always said no, and a thinking-only
-  // call went out as a 200 with the answer.
-  let finalContent = visible.trimEnd()
-  let calls = extractor.calls()
-  if (!finalContent && !calls.length && reasoning) {
-    const ans = answerAndCall(reasoning, tools)
-    if (ans.call) return openaiError(502, `OrcaTerm: ${ans.call}`, "text_tool_call")
-    calls = ans.calls
-    finalContent = (calls.length ? ans.text : ans.text || reasoning).trimEnd()
-  }
+  if (out.written) return openaiError(502, `OrcaTerm: ${out.written}`, "text_tool_call")
+  if (!out.calls.length && out.broken) return openaiError(502, brokenCallMessage(out.broken), "text_tool_call", "api_error")
+  let { finalContent, calls, reasoning } = out
   if (!finalContent && !calls.length) finalContent = "(OrcaTerm returned an empty reply)"
   // the agent's calls, as calls: a turn that brings none back ends its task
   const message = { role: "assistant", content: finalContent || null }
@@ -4108,7 +4487,6 @@ export const OrcaTermAuthPlugin = async ({ client } = {}) => {
             // writes, which is what splits conversations upstream.
             const inHeaders = new Headers(init?.headers ?? {})
             const sessionId = inHeaders.get("x-orcaterm-session") || ""
-            const session = sessionFor(bound, sessionId)
             let openaiBody
             try {
               openaiBody = JSON.parse(bodyToText(init?.body) || "{}")
@@ -4120,22 +4498,23 @@ export const OrcaTermAuthPlugin = async ({ client } = {}) => {
             const model = resolveModel(requested)
             const stream = openaiBody?.stream !== false
 
-            const upstream = toUpstreamBody(openaiBody, session)
-
             // One pacer per account: the limit is per account upstream, and a
             // shared one would let one account's cool-down stall the others.
             const pacer = pacerFor(bound)
 
-            // Upstream allows about ten chats a minute per account and answers a
-            // burst with HTTP 200 + `{"code":429,…}` — not an SSE error. Other
-            // clients on the same account are invisible from here, so this paces
-            // itself and leaves the rest of the budget alone.
-            await pacer.wait(init?.signal)
-
-            let res
-            try {
-              if (init?.signal?.aborted) return openaiError(499, "the client cancelled the request")
-              res = await callAssistant({
+            const openAttempt = async (bodyForTurn) => {
+              const session = sessionFor(bound, sessionId)
+              const upstream = toUpstreamBody(bodyForTurn, session)
+              // Upstream allows about ten chats a minute per account and answers a
+              // burst with HTTP 200 + `{"code":429,…}` — not an SSE error. Other
+              // clients on the same account are invisible from here, so this paces
+              // itself and leaves the rest of the budget alone.
+              await pacer.wait(init?.signal)
+              if (init?.signal?.aborted) {
+                const message = "the client cancelled the request"
+                return { errorResponse: openaiError(499, message), status: 499, message }
+              }
+              const res = await callAssistant({
                 auth: bound,
                 upstream,
                 model,
@@ -4154,9 +4533,10 @@ export const OrcaTermAuthPlugin = async ({ client } = {}) => {
                 // risk control / 5xx all answer 502, so magpie fails over instead
                 // of mistaking it for a new sign-in.
                 const status = info.signIn ? 401 : info.status >= 400 ? info.status : 502
-                const e = openaiError(status, `OrcaTerm: ${info.message}`, info.code)
+                const message = `OrcaTerm: ${info.message}`
+                const e = openaiError(status, message, info.code)
                 if (info.signIn) e.headers.set("x-magpie-sign-in", info.signIn)
-                return e
+                return { errorResponse: e, status, message }
               }
 
               // Upstream can answer 200 with something that isn't SSE at all: a
@@ -4189,18 +4569,22 @@ export const OrcaTermAuthPlugin = async ({ client } = {}) => {
                   ? "expired"
                   : undefined
                 const status = signIn ? 401 : m.status
+                const message = `OrcaTerm${looksHTML ? " returned a non-SSE response (a gateway or sign-in page may have intercepted it)" : ""}: ${msg || "empty response"}`
                 const e = openaiError(
                   status,
-                  `OrcaTerm${looksHTML ? " returned a non-SSE response (a gateway or sign-in page may have intercepted it)" : ""}: ${msg || "empty response"}`,
+                  message,
                   json?.code ?? "upstream_error",
                   signIn ? undefined : m.type,
                 )
                 if (signIn) e.headers.set("x-magpie-sign-in", signIn)
-                return e
+                return { errorResponse: e, status, message }
               }
               // a missing content-type needs its fallback too: no body is a
               // straight error, not a silent empty answer
-              if (!res.body) return openaiError(502, "OrcaTerm returned an empty response")
+              if (!res.body) {
+                const message = "OrcaTerm returned an empty response"
+                return { errorResponse: openaiError(502, message), status: 502, message }
+              }
 
               // Upstream reports a failure as `data: [ERROR]: …` while the HTTP
               // status stays 200. The head is read first to tell an answer from an
@@ -4211,18 +4595,38 @@ export const OrcaTermAuthPlugin = async ({ client } = {}) => {
               if (head.verdict === "error") {
                 const code = errorCodeFromHead(head.text)
                 const m = errorStatus(code, pacer)
-                const e = openaiError(m.status, `OrcaTerm: ${code}`, code, m.type)
+                const message = `OrcaTerm: ${code}`
+                const e = openaiError(m.status, message, code, m.type)
                 if (m.status === 401) e.headers.set("x-magpie-sign-in", "expired")
-                return e
+                return { errorResponse: e, status: m.status, message }
               }
 
               // The stream head has already been read; splice it back in before
               // handing the stream to the converters, or the opening text is lost
-              const body = replayBody(head)
+              return { body: replayBody(head) }
+            }
+
+            try {
+              const first = await openAttempt(openaiBody)
+              if (first.errorResponse) return first.errorResponse
 
               const tools = toolsOf(openaiBody)
-              if (stream) return upstreamToOpenAI(body, { model, pacer, tools })
-              return await upstreamToJSON(body, { model, pacer, tools })
+              const retry = tools
+                ? async (failedReply) => {
+                    const retryBody = {
+                      ...openaiBody,
+                      messages: [
+                        ...(Array.isArray(openaiBody?.messages) ? openaiBody.messages : []),
+                        ...(failedReply ? [{ role: "assistant", content: failedReply, _raw: true }] : []),
+                        { role: "user", content: brokenToolRetryMessage(tools.toolChoice) },
+                      ],
+                    }
+                    return await openAttempt(retryBody)
+                  }
+                : null
+
+              if (stream) return upstreamToOpenAI(first.body, { model, pacer, tools, retry })
+              return await upstreamToJSON(first.body, { model, pacer, tools, retry })
             } catch (err) {
               if (err?.name === "AbortError" || init?.signal?.aborted) {
                 return openaiError(499, "the client cancelled the request")
@@ -4374,9 +4778,14 @@ export const _internal = {
   textCallIn,
   quoted,
   toolsOf,
+  repairJson,
+  callsOfBody,
+  brokenToolRetryMessage,
   createCallScanner,
   TEXT_CALL,
   TOOL_ENVELOPE,
+  CUT_SHORT,
+  UNREADABLE,
   isToolActionEnvelope,
   toolEnvelopeAt,
   csrfCode,
