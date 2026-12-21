@@ -385,6 +385,12 @@ test("usage stops waiting when host aborts during renewal", async () => {
   await new Promise((r) => setTimeout(r, 0))
 })
 
+test("usage returns its generic error whatever the host abort reason", async () => {
+  const { p, s } = await plugin(apiKey, () => json(USAGE))
+  for (const signal of [AbortSignal.abort(null), AbortSignal.abort(Object.assign(new Error("expired"), { signIn: "expired" }))])
+    expect(await p.auth.usage(s.get, {}, { signal })).toEqual({ error: "OMP Pass: usage unavailable.", windows: [] })
+})
+
 test("the package's entry points export the plugin only", async () => {
   const oc = await import("./opencode.mjs")
   expect(Object.keys(oc)).toEqual(["OmpPassAuthPlugin"])

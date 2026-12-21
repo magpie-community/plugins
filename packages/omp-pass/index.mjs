@@ -611,7 +611,8 @@ export async function createPlugin({ client } = {}, deps = {}) {
   async function usage(getAuth, _provider, { signal } = {}) {
     let a
     try { a = await abortable(() => auth.fresh(getAuth), signal) } catch (e) {
-      return { error: signal?.aborted ? `${NAME}: usage unavailable.` : e.message, windows: [], ...(e.signIn === "expired" ? { signIn: "expired" } : {}) }
+      if (signal?.aborted) return { error: `${NAME}: usage unavailable.`, windows: [] }
+      return { error: e?.message, windows: [], ...(e?.signIn === "expired" ? { signIn: "expired" } : {}) }
     }
     const ask = async (cur) => {
       const k = sha(bearerOf(cur))
@@ -634,6 +635,7 @@ export async function createPlugin({ client } = {}, deps = {}) {
         got = await ask(a)
       }
     } catch (e) {
+      if (signal?.aborted) return { error: `${NAME}: usage unavailable.`, windows: [] }
       return { error: e instanceof AuthError ? e.message : `${NAME}: usage unavailable.`, windows: [], ...(e?.signIn === "expired" ? { signIn: "expired" } : {}) }
     }
     const { r, k, last } = got
