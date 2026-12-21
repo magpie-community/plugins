@@ -168,6 +168,41 @@ test("userinfo failing still signs in, named by nothing", async () => {
   expect(await result).toEqual({ type: "success", access: "acc-1", refresh: "ref-1", expires: NOW + 3600e3 })
 })
 
+test("userinfo names the account by email, else name, preferred_username or username", async () => {
+  const signIn = async (who) => {
+    const { q, redirect, ports, result } = await start(stencil({ who: () => json(who) }))
+    await paste(ports, `${redirect}?code=c&state=${q.get("state")}`)
+    return result
+  }
+  expect(await signIn({ sub: "user-7", email: "me@example.com", name: "Chen" })).toMatchObject({ accountId: "me@example.com", email: "me@example.com", sub: "user-7" })
+  expect(await signIn({ sub: "user-7", name: "Chen", preferred_username: "chen-p", username: "chen-u" })).toMatchObject({ accountId: "Chen", sub: "user-7" })
+  expect(await signIn({ sub: "user-7", preferred_username: "chen-p", username: "chen-u" })).toMatchObject({ accountId: "chen-p" })
+  expect(await signIn({ sub: "user-7", username: "chen-u" })).toMatchObject({ accountId: "chen-u" })
+  expect(await signIn({ sub: "user-7" })).toMatchObject({ accountId: "user-7" })
+})
+
+test("an aborted callback closes the sign-in's server and ends the wait at once", async () => {
+  const auth = mod.createAuth({}, { now: () => NOW, request: stencil().request, port: 0, timeout: 60_000 })
+  const a = await auth.authorize()
+  const redirect = new URL(a.url).searchParams.get("redirect_uri")
+  const ctl = new AbortController()
+  const result = a.callback(undefined, { signal: ctl.signal })
+  ctl.abort()
+  expect(await result).toEqual({ type: "failed", error: "The sign-in was cancelled." })
+  await expect(real(redirect)).rejects.toThrow()
+})
+
+test("an aborted authorize signal closes its server and ends the wait at once", async () => {
+  const auth = mod.createAuth({}, { now: () => NOW, request: stencil().request, port: 0, timeout: 60_000 })
+  const ctl = new AbortController()
+  const a = await auth.authorize(undefined, { signal: ctl.signal })
+  const redirect = new URL(a.url).searchParams.get("redirect_uri")
+  const result = a.callback()
+  ctl.abort()
+  expect(await result).toEqual({ type: "failed", error: "The sign-in was cancelled." })
+  await expect(real(redirect)).rejects.toThrow()
+})
+
 test("omp's port taken, the sign-in listens on another", async () => {
   const busy = createServer()
   await new Promise((r) => busy.listen(0, "127.0.0.1", r))

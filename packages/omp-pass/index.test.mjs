@@ -312,8 +312,27 @@ test("the loader offers nothing without a sign-in, and both sign-ins are offered
   const { p } = await plugin(undefined, offline)
   expect(await p.auth.loader(async () => undefined)).toEqual({})
   expect(p.auth.methods.map((m) => m.type)).toEqual(["oauth", "api"])
+  expect(p.auth.methods[1].placeholder).toBe("sk-omp-…")
   expect(p.auth.provider).toBe("omp-pass")
   expect(p.provider.id).toBe("omp-pass")
+})
+
+test("host abort cancels the model list and usage requests", async () => {
+  const seen = []
+  const hang = (input, init = {}) => {
+    seen.push({ url: String(input), signal: init.signal })
+    return new Promise((resolve, reject) => {
+      if (init.signal?.aborted) return reject(init.signal.reason)
+      init.signal?.addEventListener("abort", () => reject(init.signal.reason), { once: true })
+    })
+  }
+  const s = store(apiKey)
+  const p = await mod.createPlugin({ client: s.client }, { now: () => NOW, request: hang })
+  const aborted = AbortSignal.abort()
+  await expect(p.provider.models({ id: "omp-pass" }, { auth: apiKey, signal: aborted })).rejects.toThrow(/models_unavailable/)
+  expect(seen.some((r) => r.url.endsWith("/v1/models") && r.signal?.aborted)).toBe(true)
+  expect(await p.auth.usage(s.get, {}, { signal: aborted })).toEqual({ error: "OMP Pass: usage unavailable.", windows: [] })
+  expect(seen.some((r) => r.url.endsWith("/v1/usage") && r.signal?.aborted)).toBe(true)
 })
 
 test("the package's entry points export the plugin only", async () => {
