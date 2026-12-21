@@ -1,0 +1,29 @@
+{
+  "name": "@magpie-community/agent-openfish",
+  "version": "0.1.0",
+  "description": "OpenFish (Eas00000n/OpenFish) as a magpie agent: pick one of magpie's models for it on the Agents page",
+  "type": "module",
+  "files": [
+    "openfish.agent.js",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-agent",
+    "openfish",
+    "llm-gateway"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/agent-openfish"
+  },
+  "scripts": {
+    "test": "bun test openfish.test.mjs"
+  },
+  "magpie": {
+    "agent": "./openfish.agent.js",
+    "icon": "https://raw.githubusercontent.com/Eas00000n/OpenFish/main/design/logo/whale/tile.svg"
+  }
+}

@@ -331,6 +331,7 @@ it off puts the config back.
 | [freefall](packages/agent-freefall) | [Freefall](https://github.com/walidboulanouar/freefall) screen agent, via the planner in `~/.config/freefall/config.toml`. Start `freefall serve` before opening the Mac app. |
 | [freehand](packages/agent-freehand) | [FreeHand](https://github.com/microsoft/FreeHand): `~/.freehand/config.json` through its `gateway` route; Library gives it instructions and skills; restart freehand after a change |
 | [best-agent](packages/agent-best-agent) | [Best Agent](https://github.com/Simon-He95/best-agent-releases): `~/.best-agent/provider.json` through magpie's OpenAI-compatible gateway, preserving and restoring previous OAuth or API-key settings; restart best-agent after choosing a model |
+| [openfish](packages/agent-openfish) | [OpenFish](https://github.com/Eas00000n/OpenFish): `~/.openfish/config.json` through its custom OpenAI-compatible provider, with `utilityModel` and `vision` following the picked model; restart OpenFish after a change |
 
 ```sh
 magpie plugin add @magpie-community/agent-<name>
