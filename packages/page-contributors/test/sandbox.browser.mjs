@@ -22,7 +22,7 @@ for (let i = 0; i < N; i++) {
   const id = `dev_${String(i).padStart(4, "0")}`;
   const name = i === 0 ? "Alice" : i === 320 ? "ZedTarget" : `Contributor ${i}`;
   const gh = i === 320 ? "zedtarget" : "";
-  const count = i === 0 ? 5 : i === 1 ? 3 : 2 + (i % 4);
+  const count = i === 0 ? 32 : i === 1 ? 3 : 2 + (i % 4);
   const inlineItems = [
     ["0.1." + (1000 + i), `latest change for contributor ${i}`],
     ["0.1." + (999 + i), `older change 2 for contributor ${i}`],
@@ -62,16 +62,12 @@ const fakeFetch = async (url) => {
   if (url.endsWith("/contributors/replay.json")) return new Response(replayPayload, { status: 200, headers: { "content-type": "application/json", etag: '"r"' } });
   if (url.endsWith("/contributors/deck.json")) return new Response(deckPayload, { status: 200, headers: { "content-type": "application/json", etag: '"d"' } });
   if (url.includes("/contributors/c/")) {
-    return new Response(JSON.stringify({
-      id: "dev_0000",
-      lines: [
-        { v: "v0.1.1000", href: "https://example.test", t: "latest change for contributor 0" },
-        { v: "v0.1.999", href: "https://example.test", t: "older change 2 for contributor 0" },
-        { v: "v0.1.998", href: "https://example.test", t: "older change 3 for contributor 0" },
-        { v: "v0.1.997", href: "https://example.test", t: "older change 4 for contributor 0" },
-        { v: "v0.1.996", href: "https://example.test", t: "older change 5 for contributor 0" },
-      ],
-    }), { status: 200, headers: { "content-type": "application/json" } });
+    const lines = Array.from({ length: 32 }, (_, k) => ({
+      v: "v0.1." + (1000 - k),
+      href: "https://example.test",
+      t: `change #${k + 1} for contributor 0 with enough description to span a line cleanly`,
+    }));
+    return new Response(JSON.stringify({ id: "dev_0000", lines }), { status: 200, headers: { "content-type": "application/json" } });
   }
   return new Response("not found", { status: 404 });
 };
@@ -226,27 +222,49 @@ try {
         };
       });
       assert.equal(rowLayout.r0VisibleLis, 2, `${ename}: B19-2 expected 2 shown items for dev_0000`);
-      assert.equal(rowLayout.r0More, "还有 3 项", `${ename}: B19-2 unexpected summary for dev_0000: ${rowLayout.r0More}`);
+      assert.equal(rowLayout.r0More, "还有 30 项", `${ename}: B19-2 unexpected summary for dev_0000: ${rowLayout.r0More}`);
       assert.equal(rowLayout.r1VisibleLis, 2, `${ename}: B19-2 expected 2 shown items for dev_0001`);
       assert.equal(rowLayout.r1More, "还有 1 项", `${ename}: B19-2 unexpected summary for dev_0001: ${rowLayout.r1More}`);
-      assert.ok(rowLayout.nmLeft > rowLayout.avLeft + 20, `${ename}: B19-3 name should stay beside avatar`);
+      assert.ok(rowLayout.nmLeft > rowLayout.avLeft + 28, `${ename}: B19-3 name should stay beside 32px avatar`);
       assert.ok(Math.abs(rowLayout.titleLeft - rowLayout.avLeft) <= 1.5, `${ename}: B19-3 title not flush-left with avatar: ${JSON.stringify(rowLayout)}`);
       assert.ok(Math.abs(rowLayout.viaLeft - rowLayout.avLeft) <= 1.5, `${ename}: B19-3 via not flush-left with avatar: ${JSON.stringify(rowLayout)}`);
 
-      // B19-5: clicking <details> expands and collapses immediately (updating row & stage height without scrolling)
+      // B20-6: contributor avatars in left list are 32x32 (+33% over 24px)
+      const avBox = await frame.locator("#dev_0000 .cw-av").boundingBox();
+      assert.ok(avBox && Math.abs(avBox.width - 32) <= 1 && Math.abs(avBox.height - 32) <= 1, `${ename}: B20-6 expected 32x32 avatar, got ${JSON.stringify(avBox)}`);
+
+      // B20-5: <summary> click area is tightly scoped to the text, not the whole row
+      const sum1Box = await frame.locator("#dev_0001 details > summary").boundingBox();
+      const td1Box = await frame.locator("#dev_0001 td:nth-child(2)").boundingBox();
+      assert.ok(sum1Box && td1Box && sum1Box.width < td1Box.width * 0.6, `${ename}: B20-5 summary spans too wide (${sum1Box?.width} vs td ${td1Box?.width})`);
+      await page.mouse.click(sum1Box.x + sum1Box.width + 48, sum1Box.y + sum1Box.height / 2);
+      await page.waitForTimeout(80);
+      assert.equal(await pf.evaluate(() => !!document.querySelector("#dev_0001 details")?.open), false, `${ename}: B20-5 clicking empty space right of summary should not expand details`);
+
+      // B19-5: clicking <details> summary text expands and collapses immediately (updating row & stage height without scrolling)
       const before1 = await pf.evaluate(() => ({ rowH: document.getElementById("dev_0001").offsetHeight, stageH: document.querySelector(".cw-stage").offsetHeight }));
       await frame.locator("#dev_0001 details summary").click();
       await pf.waitForFunction((b) => document.querySelectorAll("#dev_0001 details[open] ul li").length === 1 && document.getElementById("dev_0001").offsetHeight > b.rowH && document.querySelector(".cw-stage").offsetHeight > b.stageH, before1, { timeout: 3000 });
       const exp1 = await pf.evaluate(() => ({ rowH: document.getElementById("dev_0001").offsetHeight, stageH: document.querySelector(".cw-stage").offsetHeight }));
       await frame.locator("#dev_0001 details summary").click();
       await pf.waitForFunction((e) => !document.querySelector("#dev_0001 details")?.open && document.getElementById("dev_0001").offsetHeight < e.rowH && document.querySelector(".cw-stage").offsetHeight < e.stageH, exp1, { timeout: 3000 });
-      // Also test contributor with >3 items fetched from c/<id>.json (slices from index 2, yielding 3 items)
+
+      // B20-2: expanding a long contributor list (30 extra items) and scrolling down keeps <summary> sticky below the header bar and clickable to collapse back to the row
       const before0 = await pf.evaluate(() => ({ rowH: document.getElementById("dev_0000").offsetHeight, stageH: document.querySelector(".cw-stage").offsetHeight }));
       await frame.locator("#dev_0000 details summary").click();
-      await pf.waitForFunction((b) => document.querySelectorAll("#dev_0000 details[open] ul li").length === 3 && document.getElementById("dev_0000").offsetHeight > b.rowH && document.querySelector(".cw-stage").offsetHeight > b.stageH, before0, { timeout: 4000 });
-      const exp0 = await pf.evaluate(() => ({ rowH: document.getElementById("dev_0000").offsetHeight, stageH: document.querySelector(".cw-stage").offsetHeight }));
-      await frame.locator("#dev_0000 details summary").click();
-      await pf.waitForFunction((e) => !document.querySelector("#dev_0000 details")?.open && document.getElementById("dev_0000").offsetHeight < e.rowH && document.querySelector(".cw-stage").offsetHeight < e.stageH, exp0, { timeout: 3000 });
+      await pf.waitForFunction((b) => document.querySelectorAll("#dev_0000 details[open] ul li").length === 30 && document.getElementById("dev_0000").offsetHeight > b.rowH && document.querySelector(".cw-stage").offsetHeight > b.stageH, before0, { timeout: 4000 });
+      await pf.evaluate(() => { document.querySelector(".cw-scroll").scrollTop = 320; });
+      await page.waitForTimeout(120);
+      const stickyInfo = await pf.evaluate(() => {
+        const head = document.querySelector(".cw-head-wrap").getBoundingClientRect();
+        const sum = document.querySelector("#dev_0000 details[open] > summary").getBoundingClientRect();
+        const tr = document.getElementById("dev_0000").getBoundingClientRect();
+        return { headBottom: head.bottom, sumTop: sum.top, sumBottom: sum.bottom, trTop: tr.top, scrollTop: document.querySelector(".cw-scroll").scrollTop };
+      });
+      assert.ok(stickyInfo.trTop < stickyInfo.headBottom - 100, `${ename}: B20-2 row did not scroll past top: ${JSON.stringify(stickyInfo)}`);
+      assert.ok(stickyInfo.sumTop >= stickyInfo.headBottom - 1 && stickyInfo.sumTop <= stickyInfo.headBottom + 20, `${ename}: B20-2 expanded summary did not stay sticky below header: ${JSON.stringify(stickyInfo)}`);
+      await frame.locator("#dev_0000 details[open] > summary").click();
+      await pf.waitForFunction(() => !document.querySelector("#dev_0000 details")?.open && document.querySelector(".cw-scroll").scrollTop <= 16, null, { timeout: 3000 });
 
       // B19-4: dragging custom virtual scrollbar thumb stays 1:1 locked to pointer even across 350ms pause, 0px stageH drift
       const railBox = await frame.locator(".cw-rail").boundingBox();
@@ -290,14 +308,47 @@ try {
       const elapsed = Date.now() - t0;
       assert.ok(elapsed >= 250 && elapsed < 3000, `${ename}: smooth scroll duration out of range (${elapsed}ms)`);
 
-      // B10 bidirectional: left list row click -> right bird immediately highlights face without scrolling window
+      // B10 + B20-3 + B20-4: left list row click highlights bird, NEVER shows .cw-bird button, and paints NO dark background slab over wallpaper
       await frame.locator("#dev_0320").click({ position: { x: 20, y: 15 } });
       await pf.waitForFunction(() => {
         const w = window.magpieBird && window.magpieBird.where();
         return w && Number.isFinite(w.x) && Number.isFinite(w.y);
       }, null, { timeout: 5000 });
-      const winY = await pf.evaluate(() => window.scrollY);
-      assert.equal(winY, 0, `${ename}: window scrolled unexpectedly on split-pane list click`);
+      await page.mouse.move(4, 4);
+      await page.waitForTimeout(220);
+      const selChecks = await pf.evaluate(() => {
+        const td = document.querySelector("#dev_0320 td");
+        return {
+          winY: window.scrollY,
+          birdBtns: document.querySelectorAll(".cw-bird").length,
+          tdBg: td ? getComputedStyle(td).backgroundColor : "",
+        };
+      });
+      assert.equal(selChecks.winY, 0, `${ename}: window scrolled unexpectedly on split-pane list click`);
+      assert.equal(selChecks.birdBtns, 0, `${ename}: B20-3 redundant .cw-bird button should not be rendered`);
+      assert.equal(selChecks.tdBg, "rgba(0, 0, 0, 0)", `${ename}: B20-4 clicked row should not have dark background fill over wallpaper, got ${selChecks.tdBg}`);
+
+      // B20-1: right-hand bird widget supports middle-button hold drag (both X and Y) and mouse-wheel zoom even when NOT fullscreen and NOT previously zoomed
+      const stageBox = await frame.locator("#replay .rp-stage").boundingBox();
+      const v0 = await pf.evaluate(() => window.magpieBird.view());
+      const sx = stageBox.x + stageBox.width / 2, sy = stageBox.y + stageBox.height / 2;
+      await page.mouse.move(sx, sy);
+      await page.mouse.down({ button: "middle" });
+      await page.mouse.move(sx - 70, sy - 50, { steps: 6 });
+      await page.mouse.up({ button: "middle" });
+      await page.waitForTimeout(80);
+      const vMid = await pf.evaluate(() => window.magpieBird.view());
+      assert.ok(vMid.own && Math.abs(vMid.x - v0.x) > 0.5 && Math.abs(vMid.y - v0.y) > 0.5,
+        `${ename}: B20-1 middle-button drag did not pan both X and Y at default zoom: before=${JSON.stringify(v0)} after=${JSON.stringify(vMid)}`);
+      // Mouse wheel at 125% Windows DPI scaling (deltaY = -80) zooms smoothly even while !full and after middle-drag
+      await page.mouse.move(sx, sy);
+      await page.mouse.wheel(0, -80);
+      await page.waitForTimeout(80);
+      const vZoom = await pf.evaluate(() => window.magpieBird.view());
+      assert.ok(vZoom.s > vMid.s * 1.1, `${ename}: B20-1 mouse wheel (-80px) did not zoom right bird widget while !full: mid=${JSON.stringify(vMid)} zoom=${JSON.stringify(vZoom)}`);
+      // Press 0 over stage to reset camera back to fitted bird without clicking a random face
+      await page.keyboard.press("0");
+      await page.waitForTimeout(300);
 
       // B10 fullscreen toggle & Escape exit
       await frame.locator("#replay .rp-full").click();
@@ -394,6 +445,52 @@ try {
       }));
       assert.ok(skyToBook.frames >= 10 && skyToBook.maxMs < 250,
         `${ename}: sky->book transition stalled: ${JSON.stringify(skyToBook)}`);
+
+      // B21: card sound starts OFF by default, emits nothing while OFF, persists ON across page reload via /api/prefs, and fires distinct card foley for page/take/flip/drop/spread/fold
+      const sndBtn = frame.locator("#dkSound");
+      await sndBtn.waitFor({ state: "visible", timeout: 5000 });
+      assert.equal(await sndBtn.getAttribute("aria-pressed"), "false", `${ename}: B21 sound should default OFF`);
+      await frame.locator("#dk-gl").focus();
+      await page.keyboard.press("ArrowRight");
+      await page.waitForTimeout(120);
+      const mutedCount = await pf.evaluate(() => window.__deck.sound.events.length);
+      assert.equal(mutedCount, 0, `${ename}: B21 sound fired while muted`);
+
+      // Toggle sound ON and verify persistence across full reload
+      await sndBtn.click();
+      await pf.waitForFunction(() => document.getElementById("dkSound")?.getAttribute("aria-pressed") === "true", null, { timeout: 3000 });
+      await pf.evaluate(() => window.__deck.sound.ready);
+      await page.waitForTimeout(120);
+      // Reload embedded cards page and ensure sound stays ON (cross-version /api/prefs persistence)
+      await frame.locator("#dkBack").click();
+      await pf.waitForURL((u) => !u.pathname.includes("/cards/"), { timeout: 8000 });
+      await frame.locator("#cardsLink").click();
+      await pf.waitForURL(/\/cards\//, { timeout: 8000 });
+      await frame.locator("#dkSound").waitFor({ state: "visible", timeout: 8000 });
+      await pf.waitForFunction(() => document.getElementById("dkSound")?.getAttribute("aria-pressed") === "true", null, { timeout: 5000 });
+
+      // Exercise page, spread, fold, take, flip, drop and assert each sound kind fired
+      await pf.evaluate(() => { window.__deck.sound.events.length = 0; });
+      await frame.locator("#dk-gl").focus();
+      await page.keyboard.press("ArrowRight");
+      await page.waitForTimeout(160);
+      await frame.locator('.dk-modes button[data-m="spread"]').click();
+      await page.waitForTimeout(120);
+      await frame.locator('.dk-modes button[data-m="book"]').click();
+      await page.waitForTimeout(120);
+      await pf.evaluate(() => {
+        window.__deck.take(1);
+        window.__deck.flip();
+        window.__deck.drop();
+      });
+      const kinds = await pf.evaluate(() => [...new Set(window.__deck.sound.events.map((e) => e.kind))]);
+      for (const req of ["page", "spread", "fold", "take", "flip", "drop"]) {
+        assert.ok(kinds.includes(req), `${ename}: B21 missing sound event "${req}" in ${JSON.stringify(kinds)}`);
+      }
+      // Reset sound back to OFF so second browser engine starts cleanly from default
+      await frame.locator("#dkSound").click();
+      await pf.waitForFunction(() => document.getElementById("dkSound")?.getAttribute("aria-pressed") === "false", null, { timeout: 3000 });
+      await page.waitForTimeout(100);
 
       // Click Back button -> returns to Contributors Wall main page and reloads wall + bird cleanly
       await frame.locator("#dkBack").click();

@@ -112,17 +112,34 @@ describe("page-contributors server", () => {
       expect(cardsPage.headers.get("access-control-allow-origin")).toBe("*");
       const cardsHtml = await cardsPage.text();
       expect(cardsHtml).toContain('id="dkBack"');
+      expect(cardsHtml).toContain('id="dkSound"');
       expect(cardsHtml).toContain('src="deck.js"');
       expect(cardsHtml).toContain('href="../"');
+
+      const bootJsRes = await fetch(`${base}/cards/cards-boot.js`, { headers: { origin: "null" } });
+      expect(bootJsRes.status).toBe(200);
+      const bootJs = await bootJsRes.text();
+      expect(bootJs).toContain("../contributors/deck.json");
+      expect(bootJs).toContain("../magpie-small.svg");
+      expect(bootJs).toContain("../api/prefs");
 
       const deckJsRes = await fetch(`${base}/cards/deck.js`, { headers: { origin: "null" } });
       expect(deckJsRes.status).toBe(200);
       expect(deckJsRes.headers.get("access-control-allow-origin")).toBe("*");
-      const deckJs = await deckJsRes.text();
-      expect(deckJs).toContain("../contributors/deck.json");
-      expect(deckJs).toContain("../magpie-small.svg");
-      expect(deckJs).not.toContain('fetch("/contributors/deck.json")');
-      expect(deckJs).not.toContain('load("/img/magpie-small.svg")');
+
+      // Persistent cross-version deck sound preference via /api/prefs (B21)
+      const pref0 = await (await fetch(`${base}/api/prefs`, { headers: { origin: "null" } })).json();
+      expect(pref0).toEqual({ deckSound: false });
+      const prefSet = await fetch(`${base}/api/prefs`, {
+        method: "POST",
+        headers: { origin: "null", "content-type": "application/json" },
+        body: JSON.stringify({ deckSound: true }),
+      });
+      expect(prefSet.status).toBe(200);
+      expect(prefSet.headers.get("access-control-allow-origin")).toBe("*");
+      expect(await prefSet.json()).toEqual({ deckSound: true });
+      const pref1 = await (await fetch(`${base}/api/prefs`, { headers: { origin: "null" } })).json();
+      expect(pref1).toEqual({ deckSound: true });
 
       // Contributor detail works with CORS for safe ID and rejects traversal
       const cOk = await fetch(`${base}/contributors/c/alice.json`, { headers: { origin: "null" } });
@@ -155,6 +172,15 @@ describe("page-contributors server", () => {
       });
       const cachedReplay = await offlineCache.get("replay", "/contributors/replay.json", { force: true });
       expect(JSON.parse(cachedReplay.body.toString("utf8")).p[0][0]).toBe("Alice");
+
+      // Preference persists in cacheDir across server restarts / plugin upgrades (B21)
+      const srv2 = await startServer({ cacheDir: tmp, options: { port: 0, siteUrl: "https://example.test" }, fetchImpl: fakeFetch });
+      try {
+        const prefAfterUpgrade = await (await fetch(`http://127.0.0.1:${srv2.port}/api/prefs`)).json();
+        expect(prefAfterUpgrade).toEqual({ deckSound: true });
+      } finally {
+        await srv2.close();
+      }
     } finally {
       await srv.close();
       fs.rmSync(tmp, { recursive: true, force: true });

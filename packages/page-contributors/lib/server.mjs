@@ -181,6 +181,24 @@ export function createCache({ cacheDir, siteUrl, fetchImpl = fetch, ttlMs = CACH
 export function createHandler({ cacheDir = defaultCacheDir(), siteUrl = DEFAULT_SITE_URL, fetchImpl = fetch, uiDir = UI_DIR } = {}) {
   const origin = normalizeSiteUrl(siteUrl);
   const cache = createCache({ cacheDir, siteUrl: origin, fetchImpl });
+  const prefsFile = path.join(cacheDir, "prefs.json");
+
+  function readPrefs() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(prefsFile, "utf8"));
+      return { deckSound: !!raw?.deckSound };
+    } catch {
+      return { deckSound: false };
+    }
+  }
+
+  function writePrefs(patch) {
+    const cur = readPrefs();
+    const next = { ...cur };
+    if (typeof patch?.deckSound === "boolean") next.deckSound = patch.deckSound;
+    writeAtomic(prefsFile, JSON.stringify(next));
+    return next;
+  }
 
   return async function handle(req, res) {
     // Magpie renders plugin pages inside a sandbox="allow-scripts" iframe
@@ -202,6 +220,41 @@ export function createHandler({ cacheDir = defaultCacheDir(), siteUrl = DEFAULT_
     if (pathname === "/api/ping") {
       res.writeHead(200, { "content-type": MIME[".json"], "cache-control": "no-store" });
       res.end(JSON.stringify({ ok: true, version: PKG.version, siteUrl: origin }));
+      return;
+    }
+
+    if (pathname === "/api/prefs") {
+      if (req.method === "GET" || req.method === "HEAD") {
+        const prefs = readPrefs();
+        res.writeHead(200, { "content-type": MIME[".json"], "cache-control": "no-store" });
+        res.end(req.method === "HEAD" ? undefined : JSON.stringify(prefs));
+        return;
+      }
+      if (req.method === "POST") {
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > 4096) {
+            res.writeHead(413, { "content-type": MIME[".json"], "cache-control": "no-store" });
+            res.end(JSON.stringify({ error: "payload too large" }));
+            return;
+          }
+          chunks.push(chunk);
+        }
+        try {
+          const patch = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+          const next = writePrefs(patch);
+          res.writeHead(200, { "content-type": MIME[".json"], "cache-control": "no-store" });
+          res.end(JSON.stringify(next));
+        } catch {
+          res.writeHead(400, { "content-type": MIME[".json"], "cache-control": "no-store" });
+          res.end(JSON.stringify({ error: "invalid json" }));
+        }
+        return;
+      }
+      res.writeHead(405, { "content-type": "text/plain; charset=utf-8" });
+      res.end("method not allowed");
       return;
     }
 

@@ -154,6 +154,7 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
     flex: 1;
     min-height: 0;
     height: auto;
+    touch-action: none;
   }
   .bird-sec .replay.rp-big {
     max-height: none;
@@ -240,7 +241,7 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
 .rp-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .rp-stage canvas.rp-layer { z-index: 0; inset: auto; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
 .rp-stage canvas.rp-fx { z-index: 1; }
-.rp-bird { position: absolute; left: 0; top: 0; z-index: 2; width: 40px; height: 40px; transform-origin: 0 0; will-change: transform; }
+.rp-bird { position: absolute; left: 0; top: 0; z-index: 2; width: 40px; height: 40px; transform-origin: 0 0; will-change: transform; pointer-events: none; }
 .rp-bird > * { display: block; width: 40px; height: 40px; }
 [data-theme="dark"] .bird { filter: invert(1); }
 @media (prefers-color-scheme: dark) {
@@ -341,7 +342,37 @@ html.rp-locked { overflow: hidden; }
 .cw li { margin: 0 0 3px; }
 .cw li:last-child { margin-bottom: 0; }
 .cw details { margin-top: 4px; }
-.cw details summary { cursor: pointer; color: var(--ink2); font-size: 12px; user-select: none; }
+/* B20-5: shrink <summary> hit area strictly to its text label instead of the whole row */
+.cw details > summary {
+  display: list-item;
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+  color: var(--ink2);
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 1px 6px 1px 2px;
+  border-radius: 6px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.cw details > summary:hover { color: var(--ink); }
+/* B20-2: keep expanded summary sticky below the header bar so long lists fold in one click */
+.cw details[open] > summary {
+  position: sticky;
+  top: 4px;
+  z-index: 2;
+  padding: 2px 10px 2px 8px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .14);
+}
+html[data-magpie-wall] .cw details[open] > summary {
+  background: color-mix(in srgb, var(--card) 82%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
 .cw details ul { margin-top: 4px; }
 .cw-loading-more { margin: 4px 0 0; font-size: 12px; color: var(--ink3); }
 .cw-virt { overflow-anchor: none; }
@@ -401,11 +432,13 @@ html.rp-locked { overflow: hidden; }
 }
 .cw-list tbody tr { cursor: pointer; transition: background-color .16s ease; }
 .cw-list tbody tr:hover > td { background: color-mix(in srgb, var(--fg) 5%, transparent); }
-.cw tr:target > td, .cw tr.cw-target > td { background: color-mix(in srgb, var(--accent-soft) 62%, transparent); }
-.cw tr.cw-flash > td { animation: cwFlash 1.2s ease-out; }
+/* B20-4: never paint a persistent dark background slab on selected rows (especially over wallpapers) */
+.cw tr:target > td, .cw tr.cw-target > td { background: transparent; }
+.cw tr:target > td:first-child, .cw tr.cw-target > td:first-child { box-shadow: inset 2.5px 0 0 color-mix(in srgb, var(--accent) 70%, transparent); }
+.cw tr.cw-flash > td { animation: cwFlash 1.0s ease-out; }
 @keyframes cwFlash {
-  0% { background: color-mix(in srgb, var(--accent) 28%, transparent); }
-  100% { background: color-mix(in srgb, var(--accent-soft) 62%, transparent); }
+  0% { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  100% { background: transparent; }
 }
 .cw-err-retry {
   margin-left: 10px;
@@ -426,15 +459,15 @@ html.rp-locked { overflow: hidden; }
 .cw-who-meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .cw-meta-row { display: flex; flex-wrap: wrap; align-items: baseline; min-width: 0; }
 .cw-av {
-  flex: none; width: 24px; height: 24px; border-radius: 50%;
+  flex: none; width: 32px; height: 32px; border-radius: 50%;
   /* Opaque avatar backing: Magpie host sends --code as a monospace font stack,
      so never use --code as a background color; keep letter avatars solid over
-     wallpapers too (chen 2026-12-21-B13). */
+     wallpapers too (chen 2026-12-21-B13). Sized 32px (+33% over 24px, chen B20-6). */
   background: var(--av-bg);
   background: color-mix(in srgb, var(--card) 84%, var(--fg) 16%);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 18%, transparent);
   display: inline-grid; place-items: center;
-  font-size: 11px; font-weight: 600; color: var(--ink2);
+  font-size: 13px; font-weight: 600; color: var(--ink2);
   object-fit: cover; margin-top: 0;
 }
 .cw-t { color: var(--ink2); font-size: 12px; font-weight: 500; }

@@ -19,6 +19,7 @@
       spread: "铺开",
       sky: "星河",
       find: "找一个人",
+      sound: "卡片音效",
       turn: "翻面",
       open: "在贡献墙中查看",
       down: "放回",
@@ -40,6 +41,7 @@
       spread: "鋪開",
       sky: "星河",
       find: "找一個人",
+      sound: "卡片音效",
       turn: "翻面",
       open: "在貢獻牆中查看",
       down: "放回",
@@ -61,6 +63,7 @@
       spread: "広げる",
       sky: "星空",
       find: "人を探す",
+      sound: "カード効果音",
       turn: "裏返す",
       open: "一覧で見る",
       down: "戻す",
@@ -82,6 +85,7 @@
       spread: "Spread",
       sky: "Sky",
       find: "Find someone",
+      sound: "Card sound",
       turn: "Turn over",
       open: "View in wall",
       down: "Put back",
@@ -140,6 +144,11 @@
       find.placeholder = c.find;
       find.setAttribute("aria-label", c.find);
     }
+    const snd = document.getElementById("dkSound");
+    if (snd) {
+      snd.setAttribute("aria-label", c.sound);
+      snd.title = c.sound;
+    }
 
     const dataEl = document.getElementById("dk-data");
     if (dataEl) {
@@ -152,6 +161,10 @@
         more: c.more,
         builds: c.builds,
         none: c.none,
+        deckUrl: "../contributors/deck.json",
+        birdUrl: "../magpie-small.svg",
+        cardPrefix: backHref + "#",
+        prefsUrl: "../api/prefs",
       });
     }
   }

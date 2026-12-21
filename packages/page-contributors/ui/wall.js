@@ -37,7 +37,6 @@
 
   const LANG = (wrap.dataset.lang || document.documentElement.lang || "en").slice(0, 2);
   const CARD = { zh: "贡献卡", ja: "カード" }[LANG] || "Card";
-  const BIRD = { zh: "鸟里的位置", ja: "鳥の中の位置" }[LANG] || "In the bird";
   const LOAD_FAIL = { zh: "加载贡献墙失败，请检查网络连接后重试。", ja: "コントリビューター一覧を読み込めませんでした。" }[LANG] || "Failed to load Contributors Wall.";
   const RETRY_LBL = { zh: "重试", ja: "再試行" }[LANG] || "Retry";
   const LOADING_MORE = { zh: "正在加载更多…", ja: "読み込み中…" }[LANG] || "Loading…";
@@ -55,9 +54,9 @@
     if (t instanceof HTMLImageElement && t.classList.contains("cw-av") && t.src) badPics.add(t.src);
   }, true);
 
-  // withBird: a row a search narrowed to or a link landed on, which gets
-  // "In the bird" too (a row pointed at gets the card only, so it keeps its height)
-  function card(tr, withBird) {
+  // Clicking any contributor row highlights their face directly in the bird;
+  // never inject the redundant "鸟里的位置" button under the avatar (chen B20-3).
+  function card(tr) {
     if (!tr || !tr.id) return;
     const via = tr.querySelector(".cw-via");
     if (via && !tr.dataset.card) {
@@ -69,44 +68,10 @@
       a.textContent = CARD;
       via.after(a);
     }
-    if (withBird) { tr.dataset.bird = "1"; inBird(tr); }
   }
-  // "In the bird": the replay beside the list (contributors-replay.js,
-  // window.magpieBird) jumps to its end and makes the row's face glow;
-  // clicking any contributor row's empty space highlights them in the bird.
   const bird = () => window.magpieBird;
   let onSelectRow = null;
-  function inBird(tr) {
-    if (tr.querySelector(".cw-bird") || !bird() || !bird().has(tr.id)) return;
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "cw-bird";
-    b.textContent = BIRD;
-    const a = tr.querySelector(".cw-card") || tr.querySelector(".cw-via");
-    if (a) { a.after(b); return; }
-    // a row with no platform line has no card link either: place flush-left under avatar (B19-3)
-    const who = tr.querySelector(".cw-who");
-    if (!who) return;
-    let meta = who.querySelector(".cw-who-meta");
-    if (!meta) {
-      meta = document.createElement("div");
-      meta.className = "cw-who-meta";
-      who.append(meta);
-    }
-    let mr = meta.querySelector(".cw-meta-row");
-    if (!mr) {
-      mr = document.createElement("div");
-      mr.className = "cw-meta-row";
-      meta.append(mr);
-    }
-    b.classList.add("cw-alone");
-    mr.append(b);
-  }
-  // the replay can be ready after the rows that want it were drawn
-  document.addEventListener("magpie:bird", () => wrap.querySelectorAll("tr[data-bird]").forEach((tr) => {
-    inBird(tr);
-    if (onRowHeightChange) onRowHeightChange(tr);
-  }));
+  let onCollapseKeepInView = null;
   wrap.addEventListener("click", (e) => {
     const cardA = e.target && e.target.closest && e.target.closest("a.cw-card");
     if (cardA && cardA.dataset.cardId && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
@@ -116,11 +81,6 @@
     }
     const tr = rowOf(e);
     if (!tr || !tr.id) return;
-    if (e.target.closest(".cw-bird")) {
-      if (onSelectRow) onSelectRow(tr.id);
-      if (bird()) bird().show(tr.id);
-      return;
-    }
     if (e.target.closest("a, button, summary, details, input")) return;
     const sel = getSelection();
     if (sel && !sel.isCollapsed) return;
@@ -228,17 +188,26 @@
     if (!(d instanceof HTMLDetailsElement)) return;
     const tr = d.closest("tr");
     if (!tr || !tr.id) return;
+    let scrolledPast = false;
     if (d.open) {
       expanded.add(tr.id);
       if (d.dataset.more) loadMore(d, tr);
+      if (onRowHeightChange) onRowHeightChange(tr);
     } else {
       expanded.delete(tr.id);
+      // B20-2: if collapsed from the sticky summary while scrolled deep into
+      // this contributor's items, bring the row's top cleanly back into view
+      // before re-syncing so the row stays anchored without a flash.
+      const sc = wrap.querySelector(".cw-scroll");
+      const topEdge = sc ? sc.getBoundingClientRect().top : 0;
+      scrolledPast = tr.getBoundingClientRect().top < topEdge - 2;
+      if (scrolledPast && onCollapseKeepInView) onCollapseKeepInView(tr.id, tr);
+      else if (onRowHeightChange) onRowHeightChange(tr);
     }
-    if (onRowHeightChange) onRowHeightChange(tr);
   }, true);
 
-  function avatar48(gh, xpic) {
-    if (gh) return "https://avatars.githubusercontent.com/" + encodeURIComponent(gh) + "?s=48";
+  function avatar64(gh, xpic) {
+    if (gh) return "https://avatars.githubusercontent.com/" + encodeURIComponent(gh) + "?s=64";
     if (xpic) return "https://pbs.twimg.com/profile_images/" + xpic.split("/").map(encodeURIComponent).join("/");
     return "";
   }
@@ -362,10 +331,10 @@
       const title = ti >= 0 ? (titles[ti] || "") : "";
       const w = curW || (narrow ? 360 : 620);
       const c1Px = narrow ? 110 : 133;
-      const nameCols = Math.max(6, (c1Px - 52) / 7.4);
+      const nameCols = Math.max(6, (c1Px - 60) / 7.4);
       const metaCols = Math.max(9, (c1Px - 22) / 7.0);
       const nameLines = Math.max(1, Math.ceil((visCols(name) + (n ? String(n).length + 2 : 0)) / nameCols));
-      let leftH = Math.max(24, nameLines * 18);
+      let leftH = Math.max(32, nameLines * 18);
       if (title) leftH += 3 + Math.max(1, Math.ceil(visCols(title) / metaCols)) * 18;
       if (viaIdx > 0) leftH += 18;
       const rightPx = Math.max(140, w - c1Px - 26);
@@ -456,15 +425,15 @@
       who.className = "cw-who";
       const topRow = document.createElement("div");
       topRow.className = "cw-who-top";
-      const src = avatar48(gh, xpic);
+      const src = avatar64(gh, xpic);
       let pic;
       if (src && !badPics.has(src)) {
         pic = document.createElement("img");
         pic.className = "cw-av";
         pic.src = src;
         pic.alt = "";
-        pic.width = 24;
-        pic.height = 24;
+        pic.width = 32;
+        pic.height = 32;
         pic.loading = "lazy";
         pic.decoding = "async";
         pic.referrerPolicy = "no-referrer";
@@ -550,7 +519,7 @@
       }
 
       tr.append(td0, td1);
-      if (showCard || id === targetId) card(tr, true);
+      if (showCard || id === targetId) card(tr);
       return tr;
     }
 
@@ -896,6 +865,25 @@
 
     // B19-5: immediately re-sync visible rows & scrollbar thumb when <details>
     // expands or collapses so rows below appear/reposition without needing a scroll.
+    onCollapseKeepInView = (id, tr) => {
+      if (tr) applyRowHeight(tr);
+      const ri = idToIdx.get(id);
+      if (ri === undefined) return;
+      const vp = view === allIndices ? ri : view.indexOf(ri);
+      if (vp < 0) return;
+      const rowTop = prefixBit(vp);
+      const pane = isPaneScroll();
+      ownAt = performance.now();
+      if (pane) {
+        scrollEl.scrollTop = Math.max(0, Math.round(rowTop - 8));
+      } else {
+        const stageTopDoc = stage.getBoundingClientRect().top + window.scrollY;
+        window.scrollTo({ top: Math.max(0, Math.round(stageTopDoc + rowTop - scrollPad())), behavior: "instant" });
+      }
+      sync(false);
+      updateThumb();
+    };
+
     onRowHeightChange = (tr) => {
       if (!tr || !tr.id) return;
       const ri = idToIdx.get(tr.id);
@@ -1030,7 +1018,7 @@
           void el.offsetWidth;
           el.classList.add("cw-flash");
         }
-        card(el, true);
+        card(el);
         prevTarget = el;
       } else {
         prevTarget = null;
@@ -1199,7 +1187,7 @@
       wrap.hidden = n === 0;
       count.textContent = qn ? (n === 1 ? box.dataset.one : box.dataset.many.replace("{n}", String(n))) : "";
       if (qn && n > 0 && n <= 50) {
-        for (const r of rows) if (!r.el.hidden) card(r.el, true);
+        for (const r of rows) if (!r.el.hidden) card(r.el);
       }
     }
     input.oninput = run;
@@ -1216,7 +1204,7 @@
       if (el) {
         if (el.closest(".cw-wrap") === wrap) {
           if (el.hidden) { input.value = ""; run(); }
-          card(el, true);
+          card(el);
           el.scrollIntoView();
         }
         return;
