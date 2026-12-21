@@ -1097,6 +1097,44 @@ describe("usage", () => {
     expect(permanent.display).toBe("5000 credits")
   })
 
+  test("today's debit records supply the spent amount when the limit pair is missing", async () => {
+    const realFetch = globalThis.fetch
+    const start = Math.floor((_internal.beijingMidnight() - 86400e3) / 1000)
+    globalThis.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : String(input?.url ?? input)
+      if (String(url).includes("/api/v2/points/records"))
+        return new Response(
+          JSON.stringify({
+            code: "000000",
+            desc: "ok",
+            data: {
+              balance: 2882,
+              dailyBalance: 4793,
+              list: [
+                { createdAt: start + 60, points: 125 },
+                { createdAt: start + 120, points: 200 },
+                { createdAt: start - 60, points: 999 },
+              ],
+              total: 3,
+            },
+          }),
+          { status: 200 },
+        )
+      return realFetch(input, init)
+    }
+    try {
+      const usage = await plugin.auth.usage(getAuth)
+      const daily = usage.windows.find((w) => w.name === "每日赠送积分")
+      expect(daily).toMatchObject({ amount: 325, limit: 5118, unit: "credits" })
+      expect(daily.used).toBeCloseTo((100 * 325) / 5118)
+      const total = usage.windows.find((w) => w.name === "积分合计")
+      expect(total).toMatchObject({ amount: 325, limit: 8000 })
+      expect(total.used).toBeCloseTo((100 * 325) / 8000)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+
   test("routing reads the two wallets added up, so permanent credits keep an account going after the daily ones run out (gocccy0 on X)", async () => {
     const realFetch = globalThis.fetch
     const reply = (data) => (input, init) => {
