@@ -534,9 +534,9 @@ function contextWindowMarker(omittedCount, omittedBytes, shortenedCount) {
 // Priority-aware context budgeting for the single flattened prompt. The
 // client's history is never modified; only this request's prompt view is
 // compacted. Returns the full prompt byte-for-byte when it already fits.
-function boundedPrompt(messages, modelType = 77) {
+function boundedPrompt(messages, modelType = 77, budget = UPSTREAM_BODY_BUDGET) {
   const full = buildPrompt(messages)
-  if (upstreamBodyBytes(full, modelType) <= UPSTREAM_BODY_BUDGET) return full
+  if (upstreamBodyBytes(full, modelType) <= budget) return full
   if (!Array.isArray(messages) || !messages.length) return full
 
   // buildPrompt has a special raw form for a single user message. Clip that
@@ -547,11 +547,11 @@ function boundedPrompt(messages, modelType = 77) {
     while (lo < hi) {
       const mid = Math.ceil((lo + hi) / 2)
       const candidate = clipUtf8Middle(full, mid, "message")
-      if (upstreamBodyBytes(candidate, modelType) <= UPSTREAM_BODY_BUDGET) lo = mid
+      if (upstreamBodyBytes(candidate, modelType) <= budget) lo = mid
       else hi = mid - 1
     }
     const clipped = clipUtf8Middle(full, lo, "message")
-    if (clipped && upstreamBodyBytes(clipped, modelType) <= UPSTREAM_BODY_BUDGET) return clipped
+    if (clipped && upstreamBodyBytes(clipped, modelType) <= budget) return clipped
     throw new Error("unable to fit the prompt under the request-size limit")
   }
 
@@ -574,7 +574,7 @@ function boundedPrompt(messages, modelType = 77) {
     return { i, role, kind, meta, text, bytes: utf8Size(text), escaped, cost: escaped + JSON_SEPARATOR_BYTES }
   })
   const baseCost = upstreamBodyBytes("", modelType)
-  const available = UPSTREAM_BODY_BUDGET - baseCost
+  const available = budget - baseCost
   const chosen = new Map()
   let used = 0
   const choose = (item, text = item.text) => {
@@ -744,12 +744,12 @@ function boundedPrompt(messages, modelType = 77) {
     return out.join("\n\n")
   }
   let result = render()
-  if (upstreamBodyBytes(result, modelType) > UPSTREAM_BODY_BUDGET) {
+  if (upstreamBodyBytes(result, modelType) > budget) {
     // Safety net only. With exact JSON byte accounting this is not expected,
     // but if an unforeseen encoding detail pushes it over, discard the OLDEST
     // non-system items first; the newest user turn is protected and may only
     // be clipped, never dropped.
-    for (let k = 0; k < items.length && upstreamBodyBytes(result, modelType) > UPSTREAM_BODY_BUDGET; k++) {
+    for (let k = 0; k < items.length && upstreamBodyBytes(result, modelType) > budget; k++) {
       const x = items[k]
       if (x.role === "system" || x.kind === "system" || !chosen.has(x.i)) continue
       if (latestUser && x.i === latestUser.i) continue
@@ -758,7 +758,7 @@ function boundedPrompt(messages, modelType = 77) {
       used -= cost
       result = render()
     }
-    if (upstreamBodyBytes(result, modelType) > UPSTREAM_BODY_BUDGET && latestUser) {
+    if (upstreamBodyBytes(result, modelType) > budget && latestUser) {
       if (chosen.has(latestUser.i)) {
         used -= jsonEscapedSize(chosen.get(latestUser.i)) + JSON_SEPARATOR_BYTES
         chosen.delete(latestUser.i)
@@ -767,7 +767,7 @@ function boundedPrompt(messages, modelType = 77) {
       result = render()
     }
   }
-  if (upstreamBodyBytes(result, modelType) > UPSTREAM_BODY_BUDGET) throw new Error("unable to fit the prompt under the request-size limit")
+  if (upstreamBodyBytes(result, modelType) > budget) throw new Error("unable to fit the prompt under the request-size limit")
   return result
 }
 
@@ -1645,7 +1645,13 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
   const convId = crypto.randomUUID()
   const msgId = crypto.randomUUID()
   const turnId = crypto.randomUUID()
-  const prompt = boundedPrompt(chat.messages ?? [], modelType)
+  // A client-side full-history fallback can arrive as 2+ MB / thousands of
+  // messages. Keep the upstream round itself small enough to finish well
+  // inside the gateway timeout instead of replaying an unbounded prompt.
+  let inboundBytes = 0
+  try { inboundBytes = Buffer.byteLength(JSON.stringify(chat.messages ?? []), "utf8") } catch {}
+  const budget = inboundBytes > 1_500_000 ? Math.min(UPSTREAM_BODY_BUDGET, 450_000) : UPSTREAM_BODY_BUDGET
+  const prompt = boundedPrompt(chat.messages ?? [], modelType, budget)
 
   // ① round: create the conversation
   const r1 = await gatewayPost(
