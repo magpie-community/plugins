@@ -1325,16 +1325,16 @@ function noteOfferedModels(configOptions, models, { update = false, tier, tierNa
 }
 
 // A model the session offers that `agy models` did not list is served as is.
-function withOffered(list) {
-  if (!ms().acpOfferedModels) return list
+function withOffered(list, offered = ms().acpOfferedModels) {
+  if (!offered) return list
   const covered = new Set(list.flatMap(model => [model.id, modelFamilyId(model)]))
-  return [...list, ...[...ms().acpOfferedModels].filter(([id]) => !covered.has(id)).map(([id, name]) => ({ id, name }))]
+  return [...list, ...[...offered].filter(([id]) => !covered.has(id)).map(([id, name]) => ({ id, name }))]
 }
 
-function offeredFilter(list) {
-  if (!ms().acpOfferedModels) return list.filter(model => /^gemini-/i.test(model.id))
-  return withOffered(list.filter(model => ms().acpOfferedModels.has(model.id) ||
-    (modelFamilyId(model) && ms().acpOfferedModels.has(modelFamilyId(model)))))
+function offeredFilter(list, offered = ms().acpOfferedModels) {
+  if (!offered) return list.filter(model => /^gemini-/i.test(model.id))
+  return withOffered(list.filter(model => offered.has(model.id) ||
+    (modelFamilyId(model) && offered.has(modelFamilyId(model)))), offered)
 }
 
 // What agy acp offers, asked with no turn: a short `agy acp` that opens a
@@ -1962,10 +1962,10 @@ function validModelRow(row) {
     (row.effort === undefined || EFFORT_ORDER.includes(row.effort))
 }
 
-function readSavedCatalog(agyPath) {
+function readSavedCatalog(agyPath, byAgy) {
   if (!agyPath) return null
   try {
-    const byAgy = catalogsOrLastGood()
+    byAgy ??= catalogsOrLastGood()
     const entry = byAgy && Object.hasOwn(byAgy, catalogKey(agyPath)) ? byAgy[catalogKey(agyPath)] : null
     if (!entry || !Number.isFinite(entry.at)) return null
     // A hand-edited entry means "unknown": the fallback serves.
@@ -1982,6 +1982,69 @@ function readSavedCatalog(agyPath) {
   } catch {
     return null
   }
+}
+
+// modelEntries applies this plugin version's metadata to the saved or
+// freshly listed models alike.
+function modelEntries(catalog) {
+  const out = {}
+  for (const model of catalog.models) {
+    const imageModel = /^(?:gemini-|claude-)/.test(model.id)
+    const mediaModel = takesMedia(model.id)
+    out[model.id] = {
+      id: model.id,
+      name: model.name,
+      npm: NPM_ANTHROPIC,
+      limit: modelLimits(model.id),
+      api: { id: model.id, url: "agy://local", npm: NPM_ANTHROPIC },
+      capabilities: {
+        ...(imageModel ? { attachment: true, input: { text: true, image: true, ...(mediaModel ? { video: true, audio: true, pdf: true } : {}) }, output: { text: true } } : {}),
+        ...(model.variants ? { reasoning: true } : {}),
+      },
+      ...(model.variants ? {
+        reasoning: true,
+        variants: Object.fromEntries(model.variants.map(effort => [effort, {}])),
+      } : {}),
+    }
+  }
+  out[IMAGE_MODEL_ID] = imageModelEntry(PROVIDER_ID)
+  return out
+}
+
+// A local relist never discovers or starts agy, reads the keyring, or
+// copies a sign-in. The named home's catalog is its own; an account of
+// agy's own can use its kept home, or the shared catalog when its cached
+// identity agrees or it is the only such account known here.
+async function localModelCatalog(getAuth) {
+  let auth
+  try { auth = typeof getAuth === "function" ? await getAuth() : getAuth } catch { return null }
+  const { home, email, given } = await accountOfAuth(auth)
+  if (auth?.metadata?.agyHome && !home) return null
+  const homes = home ? [home] : []
+  if (!home) {
+    const kept = email ? keptFor(email) : null
+    if (kept) homes.push(kept)
+    const stored = inAccount(null, () => storedSignInNow({ local: true }))
+    const known = stored?.state === "present" && stored.who
+    if (!(email && heldByAnother(stored, email)) && !((email ? !known : given) && anotherOwn(email))) homes.push(null)
+  }
+  const byAgy = catalogsOrLastGood()
+  if (!byAgy) return null
+  const candidates = process.env.AGY_PATH ? [process.env.AGY_PATH] : agyCandidates(process.env, os.homedir())
+  for (const own of homes) {
+    const catalog = inAccount(own, () => {
+      for (const agy of candidates) {
+        const saved = readSavedCatalog(agy, byAgy)
+        if (!saved) continue
+        const offered = saved.offered && new Map(saved.offered.map(({ id, name }) => [id, name]))
+        const catalog = buildModelCatalog(offeredFilter(saved.list, offered))
+        if (catalog.models.length) return catalog
+      }
+      return null
+    })
+    if (catalog) return catalog
+  }
+  return null
 }
 
 function savedRow({ id, name, effort }) {
@@ -15017,10 +15080,15 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
     provider: {
       id: PROVIDER_ID,
       npm: NPM_ANTHROPIC,
+      localModels: true,
       // Not an OpenCode hook: the adapter in opencode2.mjs reads the list
       // once more when this background work ends.
       warming: () => catalogWarming(),
       models: async (_given, ctx) => {
+       if (ctx?.local === true) {
+         const catalog = await localModelCatalog(ctx.auth)
+         return catalog ? modelEntries(catalog) : { [Symbol.for("magpie.fellBack")]: true }
+       }
        const own = await ownOfAuth(ctx?.auth)
        // agy's sign-in may be another account's: its list isn't this one's,
        // and magpie keeps the list it had and shows why
@@ -15035,7 +15103,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
         // keeps the list it had and shows why.
         const refused = agy ? refusalOf() : ""
         if (refused) throw new Error(refused)
-        const out = {}
+        const out = modelEntries(catalog)
         // Not the account's list yet: the static one (no agy, signed out,
         // or agy hasn't answered), or Gemini alone while agy acp is still
         // asked what it offers. magpie keeps the list it had and the
@@ -15051,26 +15119,6 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
           out[Symbol.for("magpie.fellBack")] = true
           out[Symbol.for("magpie.fellBackWhy")] = notListedWhy(agy)
         }
-        for (const model of catalog.models) {
-          const imageModel = /^(?:gemini-|claude-)/.test(model.id)
-          const mediaModel = takesMedia(model.id)
-          out[model.id] = {
-            id: model.id,
-            name: model.name,
-            npm: NPM_ANTHROPIC,
-            limit: modelLimits(model.id),
-            api: { id: model.id, url: "agy://local", npm: NPM_ANTHROPIC },
-            capabilities: {
-              ...(imageModel ? { attachment: true, input: { text: true, image: true, ...(mediaModel ? { video: true, audio: true, pdf: true } : {}) }, output: { text: true } } : {}),
-              ...(model.variants ? { reasoning: true } : {}),
-            },
-            ...(model.variants ? {
-              reasoning: true,
-              variants: Object.fromEntries(model.variants.map(effort => [effort, {}])),
-            } : {}),
-          }
-        }
-        out[IMAGE_MODEL_ID] = imageModelEntry(PROVIDER_ID)
         return out
        })
       },
