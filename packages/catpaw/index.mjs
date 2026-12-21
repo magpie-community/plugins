@@ -2071,8 +2071,14 @@ async function configuredNativeContextLength(options, directory) {
   }
 }
 
-const NATIVE_SESSION_TTL_MS = 60 * 60 * 1000
-const NATIVE_SESSION_MAX = 64
+// Keep native conversation state for as long as a long DSH task can stay idle
+// between user turns. The official client persists its CLI/agent sessions far
+// beyond an hour; the old 60-minute TTL caused otherwise resumable large DSH
+// tasks to fall back to a fresh full-history round. Capacity is still bounded;
+// official resume-data recovery is layered on top for entries that are evicted
+// or predate the local table.
+const NATIVE_SESSION_TTL_MS = 24 * 60 * 60 * 1000
+const NATIVE_SESSION_MAX = 128
 const NATIVE_PENDING_MAX_IDS = 512
 
 async function nativeTokenFingerprint(token) {
