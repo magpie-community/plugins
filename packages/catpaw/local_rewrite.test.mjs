@@ -1,4 +1,4 @@
-﻿import { describe, test, expect, beforeAll, afterAll, beforeEach } from "bun:test"
+import { describe, test, expect, beforeAll, afterAll, beforeEach } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -1220,7 +1220,25 @@ describe("local rewrite: official native context length tiers", () => {
     }
   })
 
+  test("an explicit default/off plugin option wins over the environment override", async () => {
+    const oldEnv = process.env.CATPAW_NATIVE_CONTEXT_LENGTH
+    process.env.CATPAW_NATIVE_CONTEXT_LENGTH = "1M"
+    try {
+      fake.state.turnFramesQueue = [[nativeFrame({ id: "tier-explicit-default", finished: true, content: [text("TIER-EXPLICIT-DEFAULT-OK")] })]]
+      const loader = await loaderFor({ nativeTools: true, nativeContextLength: "default" })
+      const res = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "explicit default tier" }] })
+      expect(res.status).toBe(200)
+      expect(fake.state.roundBodies[0].requestContext).toBeUndefined()
+      expect(fake.state.turnBodies[0].requestContext).toBeUndefined()
+    } finally {
+      if (oldEnv === undefined) delete process.env.CATPAW_NATIVE_CONTEXT_LENGTH
+      else process.env.CATPAW_NATIVE_CONTEXT_LENGTH = oldEnv
+    }
+  })
+
   test("explicit 500K sends the official requestContext field on round, tool turn and all continuation turns", async () => {
+
+
     const loader = await loaderFor({ nativeTools: true, nativeContextLength: "500KB" })
     fake.state.turnFramesQueue = [
       [nativeFrame({ id: "tier-tool", finished: true, content: [use("tier-call", "pwsh", '{"command":"pwd"}')] })],
@@ -1355,4 +1373,76 @@ describe("local rewrite: official resume-data recovery after local state loss", 
     expect(fake.state.turnBodies[1].message.type).toBe("user")
     pluginB.closeNativeSessions()
   })
+
+  test("live turn with populated resume-data still claims the live session and keeps its directives", async () => {
+    const dir = path.join(tmp, "resume-live-" + Date.now())
+    fs.mkdirSync(dir, { recursive: true })
+    const plugin = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true })
+    const loader = await plugin.auth.loader(getAuth)
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "live-directive-a", finished: true, content: [use("live-call", "pwsh", '{"command":"pwd"}')] })],
+      [nativeFrame({ id: "live-directive-b", finished: true, content: [text("LIVE-DIRECTIVE-OK")] })],
+    ]
+    const history = [
+      { role: "system", content: "SYS_RULES_HERE" },
+      { role: "developer", content: "DEV_RULES_HERE" },
+      { role: "user", content: "live directive task" },
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: history })
+    expect(first.status).toBe(200)
+    const cid = fake.state.conversations.at(-1).id
+    // Even when official resume-data would answer, the live claim must win:
+    // no resume-data HTTP call, and the live state's directives stay intact.
+    fake.state.resumeData[cid] = { lastAssistantMessage: { messageId: "live-resume-msg", type: "assistant", content: "", toolCalls: [{ id: "live-call", name: "pwsh", arguments: '{"command":"pwd"}' }] }, round: 1, conversationStatus: "running", conversationMetadata: {} }
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      ...history,
+      { role: "assistant", content: null, tool_calls: [{ id: "live-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "live-call", name: "pwsh", content: "/work" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("LIVE-DIRECTIVE-OK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.resumeCalls).toEqual([])
+    const turn = fake.state.turnBodies[1]
+    expect(turn.conversationId).toBe(cid)
+    expect(JSON.stringify(turn.requestContext?.systemPromptContext ?? turn)).toContain("SYS_RULES_HERE")
+    expect(JSON.stringify(turn.requestContext?.rulesMessage ?? turn)).toContain("DEV_RULES_HERE")
+    plugin.closeNativeSessions()
+  })
+  test("live turn with populated resume-data still claims the live session and keeps its directives", async () => {
+    const dir = path.join(tmp, "resume-live-" + Date.now())
+    fs.mkdirSync(dir, { recursive: true })
+    const plugin = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true })
+    const loader = await plugin.auth.loader(getAuth)
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "live-directive-a", finished: true, content: [use("live-call", "pwsh", '{"command":"pwd"}')] })],
+      [nativeFrame({ id: "live-directive-b", finished: true, content: [text("LIVE-DIRECTIVE-OK")] })],
+    ]
+    const history = [
+      { role: "system", content: "SYS_RULES_HERE" },
+      { role: "developer", content: "DEV_RULES_HERE" },
+      { role: "user", content: "live directive task" },
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: history })
+    expect(first.status).toBe(200)
+    const cid = fake.state.conversations.at(-1).id
+    fake.state.resumeData[cid] = { lastAssistantMessage: { messageId: "live-resume-msg", type: "assistant", content: "", toolCalls: [{ id: "live-call", name: "pwsh", arguments: '{"command":"pwd"}' }] }, round: 1, conversationStatus: "running", conversationMetadata: {} }
+    const second = await chat(loader, { tools: nativeTools, messages: [
+      ...history,
+      { role: "assistant", content: null, tool_calls: [{ id: "live-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "live-call", name: "pwsh", content: "/work" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("LIVE-DIRECTIVE-OK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.resumeCalls).toEqual([])
+    const turn = fake.state.turnBodies[1]
+    expect(turn.conversationId).toBe(cid)
+    expect(JSON.stringify(turn.requestContext?.systemPromptContext ?? turn)).toContain("SYS_RULES_HERE")
+    expect(JSON.stringify(turn.requestContext?.rulesMessage ?? turn)).toContain("DEV_RULES_HERE")
+    plugin.closeNativeSessions()
+  })
+
 })

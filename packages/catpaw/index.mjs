@@ -1570,26 +1570,8 @@ function streamStep(text, from, tools, toolChoice, memo) {
   return { emit, next: p, calls, broken }
 }
 
-// a whole reply → its calls and the text left to say: native tool_use
-// blocks win, and a text call beside them is the same call written out, so
-// it leaves the text either way
-function dedupeCalls(calls) {
-  const out = []
-  const seen = new Set()
-  for (const call of calls) {
-    const key = `${call.function?.name}\u0000${call.function?.arguments}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(call)
-  }
-  return out
-}
-
-// Native tool_use and a text envelope may coexist in one LongCat reply. Keep
-// both, de-duplicating exact repeats, instead of letting the native subset
-// discard text-only calls. If the alongside text is the malformed mixed
-// envelope upstream reports as broken, recover its complete call objects;
-// never emit that envelope as ordinary assistant prose.
+// a whole reply → its calls and the text left to say: native tool_use blocks
+// win over an equivalent text call.
 function callsOfReply(uses, text, chat) {
   const native = toolCallsFromUses(uses, chat.tools, chat.tool_choice)
   const { calls, prose, broken } = splitReply(text, chat.tools, chat.tool_choice)
@@ -1895,22 +1877,21 @@ function normalizeNativeContextLength(value) {
   return canonical
 }
 
-
-// Precedence mirrors nativeTools: explicit plugin option wins; otherwise an
-// environment override; otherwise the legacy production file gate. No value
-// means omit requestContext entirely and keep the server's previous default.
+// Precedence mirrors nativeTools: an explicit plugin option always wins, even
+// when it explicitly disables a tier; otherwise an environment override. No
+// value means omit requestContext entirely and keep the server's previous default.
 async function configuredNativeContextLength(options) {
   if (options?.nativeContextLength !== undefined && options?.nativeContextLength !== null) {
-    const explicit = normalizeNativeContextLength(options.nativeContextLength)
-    if (explicit !== null) return explicit
+    return normalizeNativeContextLength(options.nativeContextLength)
   }
   const env = String(process.env.CATPAW_NATIVE_CONTEXT_LENGTH ?? "").trim()
   if (env) return normalizeNativeContextLength(env)
+  return null
 }
 
-// Keep native conversation state for as long as a long DSH task can stay idle
+// Keep native conversation state for as long as a long agent task can stay idle
 // between user turns. The official client persists its CLI/agent sessions far
-// beyond an hour; the old 60-minute TTL caused otherwise resumable large DSH
+// beyond an hour; the old 60-minute TTL caused otherwise resumable large
 // tasks to fall back to a fresh full-history round. Capacity is still bounded;
 // official resume-data recovery is layered on top for entries that are evicted
 // or predate the local table.
@@ -2094,8 +2075,12 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
     },
     findArchivedPending(messages, { tokenHash, modelType, toolHash, contextLength = null }) {
       if (!Array.isArray(messages) || !messages.length) return null
-      let start = messages.length
-      while (start > 0 && messages[start - 1]?.role === "tool") start -= 1
+      // Queued user messages after the tool run are not part of the archived
+      // tool group; mirror claim()'s trailing-user skip before matching.
+      let toolEnd = messages.length
+      while (toolEnd > 0 && messages[toolEnd - 1]?.role === "user") toolEnd -= 1
+      let start = toolEnd
+      while (start > 0 && start <= toolEnd && messages[start - 1]?.role === "tool") start -= 1
       const assistant = messages[start - 1]
       const historyCalls = Array.isArray(assistant?.tool_calls) ? assistant.tool_calls : []
       if (assistant?.role !== "assistant" || !historyCalls.length) return null
@@ -2306,6 +2291,13 @@ async function tryReviveArchivedNative({ proto, store, token, input, chat, model
         state.pendingCalls = calls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments }))
         state.toolConfigs = tools.configs
         state.availableTools = tools.available
+        // The archived receipt has no directives; rebuild them from the same
+        // system/developer messages this request carries so turn 2+ keeps them.
+        try {
+          const rebuilt = proto.buildNativeHistory(input, () => crypto.randomUUID())
+          state.systemPromptContext = rebuilt.system_prompt || ""
+          state.rulesMessage = rebuilt.rules_message || ""
+        } catch { return false }
         return Boolean(store.restoreArchived(pendingEntry, state))
       }
     }
@@ -2357,68 +2349,60 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
   if (store) {
     const toolNames = Array.isArray(chat.tools) ? chat.tools.map((t) => t?.function?.name) : []
     const toolHash = await nativeMessagesFingerprint(Array.isArray(chat.tools) ? chat.tools : [])
-    await tryReviveArchivedNative({ proto, store, token, input, chat, modelType, toolHash, contextLength, timeout })
-    const claimed = store.claim(input, { tokenHash, modelType, toolNames, toolHash, contextLength })
-    if (claimed) {
+    const scope = { tokenHash, modelType, toolNames, toolHash, contextLength }
+    // Claim the LIVE conversation first. Archive/recovery must never run for a
+    // live turn: persist() mirrors every live session into archives, so reviving
+    // here would add a resume-data request per normal turn and could replace a
+    // healthy live state with one missing its directives.
+    const useClaim = async (claim) => {
+      if (!claim) return null
       let ready = true
-      if (claimed.needsSummary) {
+      if (claim.needsSummary) {
         try {
-          const packed = await transport.summaryStream(claimed.state, timeout)
-          claimed.session.contextInfo = packed.contextInfo || null
-          claimed.session.compacted = true
+          const packed = await transport.summaryStream(claim.state, timeout)
+          claim.session.contextInfo = packed.contextInfo || null
+          claim.session.compacted = true
         } catch (e) {
           // A caller cancellation is not an upstream summary refusal. Do not
           // start extra work (a fresh round) for a request that is already gone.
-          if (timeout.aborted) { store.discard({ session: claimed.session }); throw e }
+          if (timeout.aborted) { store.discard({ session: claim.session }); throw e }
           // Official auto-compact falls through to the next turn when summary
           // fails. Here an untrusted/failed summary instead renews a fresh
           // byte-budgeted round; the user request itself is never lost.
           ready = false
-          store.discard({ session: claimed.session })
+          store.discard({ session: claim.session })
         }
       }
-      if (ready) {
-        try {
-          const response = claimed.queuedUsers?.length
-            ? await transport.openQueuedRound(claimed.state, {
-                results: claimed.results,
-      userMessages: ((imagesEnabled ? await proto.prepareNativeImages(claimed.queuedUsers) : { messages: claimed.queuedUsers })).messages,
-              }, timeout)
-            : await transport.continueWithToolResults(claimed.state, claimed.results, timeout)
-          return { state: claimed.state, transport, response, session: claimed.session, store, clientLength, clientHash, abort }
-        } catch (e) {
-          store.discard({ session: claimed.session })
-          // Only a shape/size rejection before the turn is sent may fall back to
-          // a full fresh round. HTTP refusals keep their gateway classification.
-          if (!(e instanceof proto.NativeValidationError)) throw e
-        }
-      }
-    }
-    const next = await store.claimNextUser(input, { tokenHash, modelType, toolNames, toolHash, contextLength })
-    if (next) {
-      let ready = true
-      if (next.needsSummary) {
-        try {
-          const packed = await transport.summaryStream(next.state, timeout)
-          next.session.contextInfo = packed.contextInfo || null
-          next.session.compacted = true
-        } catch (e) {
-          if (timeout.aborted) { store.discard({ session: next.session }); throw e }
-          ready = false
-          store.discard({ session: next.session })
-        }
-      }
-      if (ready) {
-        try {
-          const prepared = imagesEnabled ? await proto.prepareNativeImages([next.message]) : { messages: [next.message] }
-          const response = await transport.continueWithUserMessage(next.state, prepared.messages[0], timeout)
-          return { state: next.state, transport, response, session: next.session, store, clientLength, clientHash, abort }
-        } catch (e) {
-          store.discard({ session: next.session })
-          if (!(e instanceof proto.NativeValidationError)) throw e
-        }
+      if (!ready) return null
+      try {
+        const response = claim.queuedUsers?.length
+          ? await transport.openQueuedRound(claim.state, {
+              results: claim.results,
+              userMessages: ((imagesEnabled ? await proto.prepareNativeImages(claim.queuedUsers) : { messages: claim.queuedUsers })).messages,
+            }, timeout)
+          : claim.message
+            ? await transport.continueWithUserMessage(claim.state, (imagesEnabled ? await proto.prepareNativeImages([claim.message]) : { messages: [claim.message] }).messages[0], timeout)
+            : await transport.continueWithToolResults(claim.state, claim.results, timeout)
+        return { state: claim.state, transport, response, session: claim.session, store, clientLength, clientHash, abort }
+      } catch (e) {
+        store.discard({ session: claim.session })
+        // Only a shape/size rejection before the turn is sent may fall back to
+        // a full fresh round. HTTP refusals keep their gateway classification.
+        if (!(e instanceof proto.NativeValidationError)) throw e
+        return null
       }
     }
+    let opened = await useClaim(store.claim(input, scope))
+    if (opened) return opened
+    opened = await useClaim(await store.claimNextUser(input, scope))
+    if (opened) return opened
+    // No live state matched: an evicted/TTL-expired/restarted session (or a
+    // context-tier change) may still be proven by official resume-data.
+    await tryReviveArchivedNative({ proto, store, token, input, chat, modelType, toolHash, contextLength, timeout })
+    opened = await useClaim(store.claim(input, scope))
+    if (opened) return opened
+    opened = await useClaim(await store.claimNextUser(input, scope))
+    if (opened) return opened
   }
   const lastRole = input[input.length - 1]?.role
   if (lastRole === "tool") input.push({ role: "user", content: NATIVE_CONTINUE_AFTER_TOOL, _nativeContinuation: true })
@@ -2426,7 +2410,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
   const state = new proto.NativeConversation({ contextLength })
   let response
   try {
-    const prepared = await proto.prepareNativeRoundInput(input, chat.tools, modelType)
+    const prepared = await proto.prepareNativeRoundInput(input, chat.tools, modelType, { contextLength })
     response = await transport.openRound(state, {
       messages: prepared.messages,
       tools: chat.tools,

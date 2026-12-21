@@ -67,7 +67,7 @@ magpie plugin options catpaw '{"nativeTools":true}'
   `/round`；2026-12-21 真实上游隔离探针已验证整条链路 HTTP200 且 conversationId 不变。
 - 会话表默认保存在当前 worker 内存并持久化到数据目录，默认 **TTL 24 小时**、最多 **128 个会话** / 512 个待续接调用 id；
   另保留有界 **7天/512条轻量恢复档案**（只含conversationId、token指纹、模型/工具hash、档位和最后结果摘要，不含token/工具schema）。
-  正常活动状态因TTL或容量被淘汰后，若DSH历史仍能匹配档案，会调用官方
+   正常活动状态因TTL或容量被淘汰后，若客户端历史仍能匹配档案，会调用官方
   `GET /api/agent/conversation/resume-data?conversationId=…`；只有官方返回的 `lastAssistantMessage`
   的最终文本或 toolCalls 与该档案及客户端重放严格一致，才重建 `NativeConversation` 并在原
   conversationId 上继续 `/turn`，不会新建大round。官方拒绝/404/内容不符时丢弃候选并走普通规则或450KB兜底。
@@ -145,7 +145,7 @@ magpie plugin options catpaw '{"nativeTools":true}'
     payload，若报“仅最新图仍超预算”，依次用 512/384/256/128/64 KiB 更低目标重压并再验证，
     只有 roundBody 实测 ≤1,000,000B 才发送；仍不能 fit 才明确预检失败回落。大源 PNG（甚至旧 8 MiB URL
   上限以上、仍 ≤32 MiB）先由 codec 解压再缩到内联预算；超出新源上限仍拒绝。输入为 data URL
-  时压缩结果仍在本地；同图在后续轮次命中进程内 48 项 LRU，不重复转码；缓存键仅为 URL 的
+   时压缩在插件内完成；同图在后续轮次命中进程内 48 项 LRU，不重复转码；缓存键仅为 URL 的
   SHA-256 摘要，绝不长期保留多 MB 原始 data URL。远端 HTTPS URL 不下载/不转码；
   无 `Bun.Image` 的运行环境保持原行为（不因无法压缩而使图片不可用）。
 - 流式调用会先等 `round` / `event`（新会话）被接受且最终 `turn` 返回 HTTP 200 响应头，

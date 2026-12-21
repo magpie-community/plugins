@@ -1,4 +1,4 @@
-// Optional on-disk continuity for the fork's native conversation table.
+// Optional on-disk continuity for the plugin's native conversation table.
 //
 // Only idle resumable states (awaiting tool results or completed final answer)
 // are persisted. An in-flight stream is never saved. The file contains native
@@ -27,7 +27,7 @@ const FILE_NAME = ".catpaw-native-sessions.json"
 const LOCK_NAME = ".catpaw-native-sessions.lock"
 const RECLAIM_GUARD_NAME = ".catpaw-native-sessions.reclaim.d"
 const RECLAIM_GRACE_MS = 5000
-const registry = (globalThis.__dshCatpawNativeSessionLocks ??= new Map())
+const registry = (globalThis.__catpawNativeSessionLocks ??= new Map())
 
 function pidAlive(pid) {
   // Repo invariant: a package never probes liveness with kill(pid, 0) itself;
@@ -38,6 +38,9 @@ function pidAlive(pid) {
 function releaseLease(directory, token) {
   const current = registry.get(directory)
   if (current?.token !== token) return false
+  if (typeof current.onExit === "function") {
+    try { process.off("exit", current.onExit) } catch {}
+  }
   registry.delete(directory)
   try {
     const lockFile = path.join(directory, LOCK_NAME)
@@ -100,9 +103,10 @@ function acquireLease(directory) {
   const payload = { pid: process.pid, token, createdAt: Date.now() }
   const install = () => {
     if (!publishLock(lockFile, payload)) return null
-    const lease = { pid: process.pid, token }
+    const onExit = () => { releaseLease(directory, token) }
+    const lease = { pid: process.pid, token, onExit }
     registry.set(directory, lease)
-    process.once("exit", () => { releaseLease(directory, token) })
+    process.once("exit", onExit)
     return lease
   }
   const direct = install()

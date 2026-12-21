@@ -13,7 +13,7 @@
 
 export const OFFICIAL_IMAGE_TARGET_BYTES = 1_048_576
 export const OFFICIAL_IMAGE_HARD_BYTES = 3_145_728
-// The vendor's 1 MiB target accompanies an S3-upload flow. This fork sends
+// The vendor's 1 MiB target accompanies an S3-upload flow. The plugin sends
 // transformed data URLs inline in a 1,000,000-byte native request, so inline
 // output uses a smaller decoded-image target that keeps base64 + the rest of
 // the request inside that hard transport budget. Direct codec callers retain

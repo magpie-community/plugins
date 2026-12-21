@@ -15,7 +15,7 @@ const NATIVE_IMAGE_OMITTED = "[Earlier image omitted to keep the context window 
 // Real production history (281 native messages) built to ~605 KB still hit
 // the upstream OpenResty round timeout twice at ~97 s. Keeping the steady-state
 // target at 450 KB makes the whole-group pruner drop enough old groups; the
-// exact same failed DSH request then completed upstream in 47.9 s at ~395 KB.
+// the exact same failed long-session request then completed upstream in 47.9 s at ~395 KB.
 // The hard serializer budget above remains the final guard.
 const rawHistoryBudget = Number(process.env.CATPAW_NATIVE_HISTORY_BUDGET)
 const NATIVE_HISTORY_TARGET_BYTES = Math.min(Number.isFinite(rawHistoryBudget) && rawHistoryBudget > 0 ? rawHistoryBudget : 450_000, NATIVE_BODY_BUDGET)
@@ -269,7 +269,7 @@ export async function prepareNativeRoundInput(messages, tools, modelType, option
       prepared = { messages: merged, stats, perMessage }
     }
     try {
-      buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: prepared.messages, tools, toolChoice: "auto", modelType })
+      buildNativeRound({ conversationId: crypto.randomUUID(), turnRequestId: crypto.randomUUID(), messages: prepared.messages, tools, toolChoice: "auto", modelType, contextLength: options?.contextLength ?? null })
       return prepared
     } catch (e) {
       if (e instanceof NativeValidationError && String(e.message).includes("exceeds budget even with only its newest image")) { lastBudgetError = e; continue }
@@ -462,6 +462,14 @@ export function buildNativeRound({ conversationId, turnRequestId, messages, tool
       omittedGroups = lo
     }
     if (omittedGroups > 0) {
+      round.messages = nativeHistoryOmissionMarker(groups.slice(omittedGroups).flat())
+      turn.message = round.messages[round.messages.length - 1]
+    }
+    // The omission marker itself can push a boundary vision round over the
+    // hard body budget; dropping one more complete group is still cheaper than
+    // refusing (and matches what the binary search would have chosen).
+    while (maxBytes() > NATIVE_BODY_BUDGET && omittedGroups < groups.length - 1) {
+      omittedGroups += 1
       round.messages = nativeHistoryOmissionMarker(groups.slice(omittedGroups).flat())
       turn.message = round.messages[round.messages.length - 1]
     }
