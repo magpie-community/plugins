@@ -42,6 +42,7 @@ for (const [name, mocks] of [
   ["windows-nc.mjs", false],
   ["spare.mjs", false],
   ["account-scope.mjs", false],
+  ["import-concurrency.mjs", false],
   ["stateless-reuse.mjs", false],
   ["tools-listed.mjs", false],
   ["long-tool-names.mjs", false],
@@ -113,7 +114,11 @@ test("test/smoke.mjs against a fake agy", () => {
   // accounts out of this subprocess's fake account tests.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-smoke-home-"))
   try {
-    const env = { HOME: home, USERPROFILE: home, XDG_STATE_HOME: path.join(home, "state") }
+    const env = {
+      HOME: home, USERPROFILE: home, XDG_STATE_HOME: path.join(home, "state"),
+      // Invalid overrides must leave the four probes and eight links intact.
+      AGY_CLI_IMPORT_CONCURRENCY: "0", AGY_CLI_OAUTH_CONCURRENCY: "1.5",
+    }
     const { code, output } = run([path.join(dir, "smoke.mjs")], 240_000, env)
     expect(output).toMatch(/ALL OK \(\d+ checks\)/)
     expect(code).toBe(0)

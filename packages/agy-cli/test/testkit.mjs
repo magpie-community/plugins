@@ -758,6 +758,11 @@ export async function createBridgeKit(options = {}) {
       })
       return child
     }
+    if (options.onSignIn && (sub === "models" || (sub === "acp" && args.includes("--login")))) {
+      const child = new FakeChild(kit, file, args)
+      options.onSignIn(child, opts)
+      return child
+    }
     if (sub === "models") return spawnModels(kit, file, args)
     if (args[0] === "acp" && args.includes("--help")) {
       // agy's flag usage goes to stderr; an older agy doesn't list the flag
