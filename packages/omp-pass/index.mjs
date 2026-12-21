@@ -65,6 +65,9 @@ export function npmOf(id) {
   return CHAT
 }
 
+const PROTOCOLS = [RESPONSES, MESSAGES, CHAT]
+const alsoOf = (npm) => PROTOCOLS.filter((p) => p !== npm)
+
 // SEED is omp's cold-start list (providers/stencil.kdl), list prices in $
 // per million tokens; a live /v1/models replaces it.
 const m = (id, name, cost, context, output, audio = false) => ({ id, name, cost, context, output, audio })
@@ -91,6 +94,7 @@ function configModel(s) {
   return {
     name: s.name,
     ...(npm !== CHAT ? { provider: { npm, api: BASE } } : {}),
+    also: alsoOf(npm),
     limit: { context: s.context, output: s.output },
     cost: { input: s.cost[0], output: s.cost[1], cache_read: s.cost[2], cache_write: s.cost[3] },
     attachment: true,
@@ -117,9 +121,10 @@ export function row(providerID, e) {
     ? [p.input, p.output, p.cacheRead, p.cacheWrite] : seed?.cost ?? [0, 0, 0, 0]
   const image = caps.includes("vision")
   const audio = caps.includes("audio")
+  const npm = npmOf(id)
   return {
     id, providerID, name: text(e.name) || seed?.name || id,
-    api: { id, url: BASE, npm: npmOf(id) }, status: "active", headers: {}, options: {},
+    api: { id, url: BASE, npm }, also: alsoOf(npm), status: "active", headers: {}, options: {},
     cost: { input: price[0], output: price[1], cache: { read: price[2], write: price[3] } },
     limit: { context, output },
     capabilities: {

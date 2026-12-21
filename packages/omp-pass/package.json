@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-omp-pass-auth",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "OMP Pass (Stencil Cloud, oh-my-pi's subscription) with browser or API key sign-in, token renewal and usage in OpenCode and magpie",
   "type": "module",
   "main": "./opencode.mjs",

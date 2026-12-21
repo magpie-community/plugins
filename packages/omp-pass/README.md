@@ -54,6 +54,10 @@ routes its family to:
 | `anthropic/…` | Anthropic Messages (`@ai-sdk/anthropic`) |
 | every other (`google/…`, `deepseek/…`) | Chat Completions (`@ai-sdk/openai-compatible`) |
 
+Each model also declares the other two protocols in `also`, so magpie
+relays a client's request on any of the three as it was sent, while the
+model's own protocol stays the one in the table.
+
 Each request carries the Bearer token, omp's `X-Stencil-Client:
 omp/19.8.2 (<os>-<arch>)`, and the agent's session as `X-Session-ID`
 (on Messages also as `X-Claude-Code-Session-Id`), as omp sends them. The
