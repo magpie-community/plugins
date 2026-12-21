@@ -760,6 +760,9 @@ async function withUsageWorkspace({
     }
     const childEnv = agyChildEnv(baseEnv, {
       ...hookEnv,
+      TEMP: directory,
+      TMP: directory,
+      TMPDIR: directory,
       PATH: directory + path.delimiter + inheritedPath,
       BROWSER: path.join(directory, process.platform === "win32" ? "open.cmd" : "open"),
     })

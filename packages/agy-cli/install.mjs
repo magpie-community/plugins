@@ -15,7 +15,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { createGunzip } from "node:zlib"
-import { agySpawnSpec, childEnv, ownAgyPath } from "./platform.mjs"
+import { agySpawnSpec, allocateMeiDir, childEnv, ownAgyPath, removeMeiDir } from "./platform.mjs"
 import { agyTooOld, oldAgyError } from "./agy-version.mjs"
 
 const MANIFESTS = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/"
@@ -202,21 +202,27 @@ function run(file, args, { timeoutMs = 30_000, signal, update = false } = {}) {
     let output = ""
     let stdout = ""
     let child
-    const env = childEnv(process.env)
+    const meiDir = allocateMeiDir()
+    const env = childEnv(process.env, meiDir ? { TEMP: meiDir, TMP: meiDir, TMPDIR: meiDir } : {})
     if (update) delete env.AGY_CLI_DISABLE_AUTO_UPDATE
     try {
       const spec = agySpawnSpec(file, args)
       child = spawn(spec.file, spec.args, { ...spec.options, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
     } catch (error) {
+      if (meiDir) removeMeiDir(meiDir).catch(() => {})
       resolve({ code: -1, output: String(error?.message || error), stdout: "" })
       return
     }
     const stop = () => { try { child.kill() } catch {} }
     const timer = setTimeout(stop, timeoutMs)
     signal?.addEventListener?.("abort", stop, { once: true })
+    let settled = false
     const done = (value) => {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
       signal?.removeEventListener?.("abort", stop)
+      if (meiDir) removeMeiDir(meiDir).catch(() => {})
       resolve(value)
     }
     child.stdout.on("data", (d) => { output += d; stdout += d })

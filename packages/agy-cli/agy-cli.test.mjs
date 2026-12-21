@@ -18,6 +18,7 @@ function run(args, timeout, env = {}) {
 
 for (const [name, mocks] of [
   ["platform.mjs", true],
+  ["mei-temp.mjs", false],
   ["compat.mjs", true],
   ["prefill.mjs", false],
   ["images.mjs", false],

@@ -1,4 +1,4 @@
-import { agyCandidates, childEnv, ownAgyPath, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
+import { agyCandidates, childEnv, ownAgyPath, removeMeiSubdirs, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
 import { spawn, spawnSync } from "node:child_process"
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import { once } from "node:events"
@@ -4412,6 +4412,9 @@ class Proc {
     }
     this.child.on("error", (error) => this.#markDead(error))
     this.child.on("close", (code, signal) => {
+      if (this.media && this.workspace) {
+        removeMeiSubdirs(this.workspace).catch(() => {})
+      }
       if (!this.dead) {
         const detail = this.stderrTail.trim()
         this.#markDead(new Error(`agy exited (code=${code} signal=${signal})${detail ? ": " + detail.slice(-1000) : ""}`))
