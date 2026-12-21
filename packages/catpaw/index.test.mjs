@@ -2393,6 +2393,47 @@ describe("optional native tool transport", () => {
     expect(nextTurn.toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
   })
 
+  test("queued user messages after tool results use one delta round on the same native conversation", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    fake.state.turnFramesQueue = [[
+      nativeFrame({ id: "queued-round-1", finished: true, content: [use("queued-call-1", "pwsh", '{"command":"pwd"}')] }),
+    ], [
+      nativeFrame({ id: "queued-round-2", finished: true, content: [text("done:QUEUED")] }),
+    ]]
+    const loader = await native.auth.loader(getAuth)
+    const toolsBody = { model: "longcat-2.0", stream: false, tools: nativeTools, tool_choice: "auto" }
+    const first = await request(loader, { ...toolsBody, messages: [{ role: "user", content: "get cwd" }] })
+    expect(first.status).toBe(200)
+    expect((await first.json()).choices[0].message.tool_calls[0].function.name).toBe("pwsh")
+
+    const second = await request(loader, { ...toolsBody, messages: [
+      { role: "user", content: "get cwd" },
+      { role: "assistant", content: "", tool_calls: [{ id: "queued-call-1", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "queued-call-1", name: "pwsh", content: "QUEUED_WORK\n" },
+      { role: "user", content: "also explain it" },
+      { role: "user", content: [{ type: "text", text: "and keep it short" }] },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("done:QUEUED")
+    expect(fake.state.rounds).toBe(2)
+    expect(fake.state.events).toBe(3)
+    expect(fake.state.eventBodies.map((e) => e.data?.status)).toEqual(["running", "completed", "running"])
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.conversations).toHaveLength(2)
+    expect(fake.state.conversations[1].id).toBe(fake.state.conversations[0].id)
+    const deltaRound = fake.state.roundBodies[1]
+    expect(deltaRound.messages.map((m) => m.type)).toEqual(["tool", "user", "user"])
+    expect(deltaRound.messages[0].content).toEqual([{ type: "tool_result", toolCallId: "queued-call-1", toolName: "pwsh", toolResult: "QUEUED_WORK\n" }])
+    expect(deltaRound.messages.slice(1).map((m) => m.content[0].text)).toEqual(["also explain it", "and keep it short"])
+    expect(JSON.stringify(deltaRound)).not.toContain("get cwd")
+    const nextTurn = fake.state.turnBodies[1]
+    expect(nextTurn.conversationId).toBe(fake.state.roundBodies[0].conversationId)
+    expect(nextTurn.turnRequestId).not.toBe(fake.state.turnBodies[0].turnRequestId)
+    expect(nextTurn.message.type).toBe("user")
+    expect(nextTurn.message.content).toEqual([{ type: "text", text: "and keep it short" }])
+    expect(nextTurn.messages).toBeUndefined()
+  })
+
   test("option-on requests outside native eligibility fall back to the hardened text path", async () => {
     const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
     const loader = await native.auth.loader(getAuth)

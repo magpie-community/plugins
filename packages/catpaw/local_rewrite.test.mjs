@@ -1085,6 +1085,30 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect(afterCrash.claim(history, { tokenHash: "token-A", modelType: 77, toolNames: ["pwsh", "read"] })).toBeNull()
   })
 
+  test("claim detects queued user messages after a pending tool result prefix", () => {
+    const store = I.createNativeSessionStore({ now: () => 1000 })
+    const conv = new NativeConversation({ idFactory: () => crypto.randomUUID() })
+    conv.beginRound({ messages: [{ role: "user", content: "go" }], tools: nativeTools, modelType: 77 })
+    conv.observeSnapshot({ id: "queue-store-msg", finished: true, content: [{ type: "text", text: "" }, use("queue-store-call", "pwsh", '{"command":"pwd"}')] })
+    expect(conv.settleTurn({ doneObserved: true, eofObserved: true }).status).toBe("tool_calls")
+    const session = store.create(conv, "token-A")
+    store.settle({ session, state: conv }, { calls: conv.pendingCalls.map((c) => ({ id: c.id })) })
+    const queuedOne = { role: "user", content: "also run it again" }
+    const queuedTwo = { role: "user", content: [{ type: "text", text: "then explain" }] }
+    const history = [
+      { role: "user", content: "go" },
+      { role: "assistant", content: "", tool_calls: [{ id: "queue-store-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "queue-store-call", name: "pwsh", content: "/w" },
+      queuedOne,
+      queuedTwo,
+    ]
+    const scope = { tokenHash: "token-A", modelType: 77, toolNames: ["pwsh", "read"], contextLength: null }
+    const claimed = store.claim(history, scope)
+    expect(claimed.results).toEqual([{ toolCallId: "queue-store-call", content: "/w" }])
+    expect(claimed.queuedUsers).toEqual([queuedOne, queuedTwo])
+    expect(store.claim(history, scope)).toBeNull()
+  })
+
   test("context budget mirrors official modern/legacy formulas and fails safe on missing usage", () => {
     expect(nativeContextBudget({ contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 19650 })).toEqual({ tight: false, used: 19650, threshold: 171800 })
     expect(nativeContextBudget({ contextWindowTokens: 100000, maxOutputTokens: 5000, totalUsageTokens: 82001 })).toEqual({ tight: true, used: 82001, threshold: 82000 })

@@ -17,6 +17,7 @@ export function fakeCatPaw() {
     roundBodies: [],
     rounds: 0,
     events: 0,
+    eventBodies: [],
     turns: 0,
     turnError: null, // "sse-error" makes the turn stream send an error frame
     // per-turn frame scripts: each shift() plays one entry as the turn's
@@ -67,6 +68,7 @@ export function fakeCatPaw() {
       state.roundBodies = []
       state.rounds = 0
       state.events = 0
+      state.eventBodies = []
       state.turns = 0
       state.turnError = null
       state.turnFramesQueue = []
@@ -176,6 +178,7 @@ export function fakeCatPaw() {
 
       if (url.pathname === "/api/agent/conversation/event") {
         state.events++
+        state.eventBodies.push(body)
         if (state.eventStatus) return new Response("event refused", { status: state.eventStatus })
         if (body.conversationId !== state.conversations.at(-1)?.id) return json(400, { code: 400, msg: "event for unknown conversation" })
         return json(200, { code: 0 })

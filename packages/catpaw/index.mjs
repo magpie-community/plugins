@@ -2313,10 +2313,14 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
     claim(messages, { tokenHash, modelType, toolNames, toolHash, contextLength = null }) {
       prune()
       if (!Array.isArray(messages) || !messages.length) return null
-      let start = messages.length
+      let toolEnd = messages.length
+      while (toolEnd > 0 && messages[toolEnd - 1]?.role === "user") toolEnd -= 1
+      let start = toolEnd
       while (start > 0 && messages[start - 1]?.role === "tool") start -= 1
-      const trailing = messages.slice(start)
+      const trailing = messages.slice(start, toolEnd)
+      const queuedUsers = messages.slice(toolEnd)
       if (!trailing.length) return null
+      if (queuedUsers.some((m) => m?.role !== "user")) return null
       const firstId = trailing[0]?.tool_call_id
       const session = pending.get(firstId)
       if (!session || session.tokenHash !== tokenHash) return null
@@ -2347,7 +2351,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       session.pendingIds = []
       session.expiresAt = now() + ttlMs
       persist()
-      return { session, state, results, needsSummary }
+      return { session, state, results, needsSummary, queuedUsers }
     },
     async claimNextUser(messages, { tokenHash, modelType, toolNames, toolHash, contextLength = null }) {
       prune()
@@ -2538,7 +2542,12 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
       }
       if (ready) {
         try {
-          const response = await transport.continueWithToolResults(claimed.state, claimed.results, timeout)
+          const response = claimed.queuedUsers?.length
+            ? await transport.openQueuedRound(claimed.state, {
+                results: claimed.results,
+                userMessages: (await proto.prepareNativeImages(claimed.queuedUsers)).messages,
+              }, timeout)
+            : await transport.continueWithToolResults(claimed.state, claimed.results, timeout)
           return { state: claimed.state, transport, response, session: claimed.session, store, clientLength, clientHash, abort }
         } catch (e) {
           store.discard({ session: claimed.session })

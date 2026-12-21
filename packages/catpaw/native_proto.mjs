@@ -658,6 +658,64 @@ export class NativeConversation {
   }
 
   /**
+   * Official queued-message resume: pending tool results are immediately
+   * followed by one or more queued user messages. The official CLI puts
+   * `[toolResultMessage, ...userMessages]` into `pendingRoundMessages` and
+   * prechecks them with a new round on the SAME conversationId. Only this
+   * delta is sent, never a fresh full-history conversation.
+   */
+  queuedContinuation({ results, userMessages }) {
+    if (this.phase !== "awaiting_tools") throw this._fail(`cannot continue queued messages in phase ${this.phase}`)
+    if (!Array.isArray(results) || results.length !== this.pendingCalls.length) throw this._fail("tool result count does not match pending native calls")
+    if (!Array.isArray(userMessages) || !userMessages.length) throw this._fail("queued continuation needs at least one user message")
+    const byId = new Map()
+    for (const result of results) {
+      if (!result || typeof result.toolCallId !== "string" || !result.toolCallId) throw this._fail("queued continuation tool result missing toolCallId")
+      if (byId.has(result.toolCallId)) throw this._fail("duplicate queued continuation tool result")
+      const pending = this.pendingCalls.find((c) => c.id === result.toolCallId)
+      if (!pending) throw this._fail("queued continuation result id does not belong to a pending native call")
+      const text = validateResultText(nativeToolResult(result.content))
+      byId.set(result.toolCallId, { pending, text })
+    }
+    if (byId.size !== this.pendingCalls.length) throw this._fail("queued continuation requires one result per pending call")
+    const resultBlocks = []
+    for (const pending of this.pendingCalls) {
+      const got = byId.get(pending.id)
+      resultBlocks.push({ type: "tool_result", toolCallId: pending.id, toolName: pending.name, toolResult: got.text })
+    }
+    const queued = userMessages.map((message) => {
+      if (!message || typeof message !== "object" || message.role !== "user") throw invalid("queued continuation entries must be user messages")
+      const content = nativeContentBlocks(message.content, "user")
+      if (!content.length || content.every((b) => b.type === "text" && !String(b.text ?? "").trim())) throw invalid("queued continuation user message cannot be empty")
+      return { type: "user", messageId: this.newId(), content, finished: true }
+    })
+    const toolMessage = { type: "tool", messageId: this.newId(), finished: true, content: resultBlocks }
+    const directives = {}
+    if (this.systemPromptContext) directives.systemPromptContext = { systemPromptOverride: this.systemPromptContext }
+    if (this.rulesMessage) directives.rulesMessage = this.rulesMessage
+    const context = nativeContextDirective(this.contextLength)
+    const roundBody = {
+      conversationId: this.conversationId,
+      source: "CatX", messages: [toolMessage, ...queued], modelType: this.modelType,
+      mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
+      ...directives, ...context,
+    }
+    const turnRequestId = this.newId()
+    const turnBody = {
+      conversationId: this.conversationId, turnRequestId, source: "CatX", action: "turn", message: queued.at(-1),
+      modelType: this.modelType, mode: "CATX_APP", permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
+      toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives, ...context,
+    }
+    if (Math.max(Buffer.byteLength(JSON.stringify(roundBody)), Buffer.byteLength(JSON.stringify(turnBody))) > NATIVE_BODY_BUDGET) throw this._fail("native queued continuation exceeds the upstream body budget")
+    this.turnRequestId = turnRequestId
+    this.pendingCalls = []
+    this.lastSnapshot = null
+    this.lastTurn = null
+    this.phase = "streaming"
+    return { mode: "queued_continuation", conversationId: this.conversationId, turnRequestId, roundBody, turnBody }
+  }
+
+  /**
    * Official long-lived conversation: after a clean final answer, the next
    * real user task is sent as a further `/turn` on the same conversationId.
    * No history is replayed; the server already owns prior turns.
@@ -1143,6 +1201,24 @@ export class NativeHTTPTransport {
     const envelope = state.beginRound(request)
     try {
       // A new round must be accepted before opening its turn.
+      await this._json("/api/agent/conversation/round", envelope.roundBody, signal)
+      await this._json("/api/agent/conversation/event", { conversationId: envelope.conversationId, eventType: "conversation", data: { status: "running" } }, signal)
+    } catch (e) {
+      state.error = String(e?.message ?? e)
+      throw e
+    }
+    return this._openTurnResponse(state, envelope.turnBody, signal)
+  }
+
+  /** Official queued-message resume: delta round on the same conversation. */
+  async openQueuedRound(state, request, signal) {
+    const envelope = state.queuedContinuation(request)
+    try {
+      // Official CLI marks the interrupted tool turn completed before starting
+      // the queued-message round. Without this status event the backend still
+      // considers the conversation executing and rejects /round with business
+      // code 400 ("会话正在执行中，无法创建新轮次").
+      await this._json("/api/agent/conversation/event", { conversationId: envelope.conversationId, eventType: "conversation", data: { status: "completed" } }, signal)
       await this._json("/api/agent/conversation/round", envelope.roundBody, signal)
       await this._json("/api/agent/conversation/event", { conversationId: envelope.conversationId, eventType: "conversation", data: { status: "running" } }, signal)
     } catch (e) {

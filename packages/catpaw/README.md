@@ -59,6 +59,13 @@ magpie plugin options catpaw '{"nativeTools":true}'
   工具清单请求，则**再次复用同一 `conversationId`，只发一次 `/turn`（message.type=user）**，
   不重发 round/event/旧历史。匹配使用先前客户端历史的 SHA-256 和最终文本；历史被编辑、缺失、
   变化、多条新消息或任何错误都不猜，直接回落新 round。工具续接再次返回调用会反复重新挂起。
+  特例（官方 queued-message 语义）：当等待工具结果的会话在同一个客户端请求里收到
+  `tool 结果… + 紧随的一条或多条 user 消息` 时，不再回落全量大 round。插件先向**同一
+  conversationId** 发 `event data.status=completed` 结束等待工具结果的旧轮，再发一次
+  **增量** `/round`（`messages` 只含该 `tool` 结果消息和排队 user 消息，按原顺序），随后
+  `event status=running` 与 `/turn`（`message.type=user` 为最后一条排队消息）。该顺序取自
+  官方 CLI：缺少 `completed` 事件时，妙手服务端会以“会话正在执行中，无法创建新轮次”拒绝
+  `/round`；2026-12-21 真实上游隔离探针已验证整条链路 HTTP200 且 conversationId 不变。
 - 会话表默认保存在当前 worker 内存并持久化到数据目录，默认 **TTL 24 小时**、最多 **128 个会话** / 512 个待续接调用 id；
   另保留有界 **7天/512条轻量恢复档案**（只含conversationId、token指纹、模型/工具hash、档位和最后结果摘要，不含token/工具schema）。
   正常活动状态因TTL或容量被淘汰后，若DSH历史仍能匹配档案，会调用官方
