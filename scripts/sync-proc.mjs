@@ -17,6 +17,7 @@ const standalone = [
   "packages/goanyapi/src/proc.mjs",
   "packages/hindsight/page/proc.mjs",
   "packages/kimi-desktop/proc.mjs",
+  "packages/mistral-vibe/proc.mjs",
   "packages/nanobot/proc.mjs",
   "packages/nowledge-mem-agent/lib/proc.mjs",
   "packages/page-harnessweight/lib/proc.mjs",

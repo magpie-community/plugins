@@ -101,6 +101,7 @@ test("runtime proc copies match the canonical implementation", () => {
     goanyapi: ["src/auth.ts"],
     hindsight: ["page/local.mjs"],
     "kimi-desktop": ["adapter.mjs"],
+    "mistral-vibe": ["relay.mjs"],
     nanobot: ["runtime.mjs", "bridge.mjs"],
     "nowledge-mem-agent": ["lib/files.mjs"],
     "page-harnessweight": ["harnessweight.hooks.mjs"],

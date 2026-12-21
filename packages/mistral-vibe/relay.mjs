@@ -53,22 +53,12 @@ import {
   Writer, jsonError, conversationKey, freshPrompt, hash, hashMessages, nextPrompt, openingOf, prefixHashes, toolsOf, blocksOf,
 } from "./anthropic.mjs"
 import { command, oldVibeError, vibeTooOld } from "./platform.mjs"
+import { processExists } from "./proc.mjs"
 
 const MCP_SERVER = fileURLToPath(new URL("./mcp-server.mjs", import.meta.url))
 const MCP_PREFIX = "mcp_host."
 const DISABLED_LOG_PREFIX = "vibe-session-logging-disabled-"
 const RUN_DIR_RE = /^p(\d+)-/
-
-function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  if (pid === process.pid) return true
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error?.code !== "ESRCH"
-  }
-}
 
 // sweepDisabledLogs removes vibe-session-logging-disabled-* directories
 // vibe-acp leaves in TMPDIR after session/close while leaving any other
@@ -93,7 +83,7 @@ function sweepStaleRuns(root) {
     const m = RUN_DIR_RE.exec(name)
     if (!m) continue
     const pid = Number(m[1])
-    if (pid === process.pid || pidAlive(pid)) continue
+    if (pid === process.pid || processExists(pid)) continue
     try { fs.rmSync(path.join(root, name), { recursive: true, force: true }) } catch {}
   }
 }

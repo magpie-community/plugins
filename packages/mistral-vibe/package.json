@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-mistral-vibe-auth",
-  "version": "0.1.22",
+  "version": "0.1.23",
   "description": "Magpie/OpenCode model provider for a Mistral Le Chat plan's Vibe allowance, through Mistral's own Vibe harness over the Agent Client Protocol (vibe-acp)",
   "type": "module",
   "main": "./opencode.mjs",
@@ -14,6 +14,7 @@
     "acp.mjs",
     "mcp-server.mjs",
     "platform.mjs",
+    "proc.mjs",
     "install.mjs",
     "signin.mjs",
     "usage.mjs",
