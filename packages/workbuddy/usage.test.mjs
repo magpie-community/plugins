@@ -882,6 +882,62 @@ test("a model list that can't be read leaves the credits counting every model", 
   expect(w.notModels).toBeUndefined()
 })
 
+// chen on Discord (v0.1.7009): refreshing WorkBuddy AI with 4 accounts made
+// one account intermittently show credit bars for deepseek-v4.1-flash because
+// spareFree fetched /v3/config uncached on every poll and silently dropped
+// notModels when that config request transiently failed.
+test("a transient /v3/config failure keeps the last known free-model notModels for that account", async () => {
+  let failConfig = false
+  let configCalls = 0
+  serve({
+    "/billing/meter/get-user-resource-summary": () => ok(SPENT),
+    "/v3/config": () => {
+      configCalls++
+      return failConfig ? new Response("busy", { status: 503 }) : FREE_CFG()
+    },
+  })
+  const hooks = await WorkBuddyAIAuthPlugin({ client: {} })
+  const auth = { type: "oauth", access: "a", refresh: "r", expires: later(), uid: "u-cache", domain: "www.workbuddy.ai" }
+  const first = await hooks.auth.usage(async () => auth)
+  expect(first.windows[0].notModels).toEqual(["deepseek-v4.1-flash"])
+  expect(configCalls).toBe(1)
+
+  // Within PRICE_TTL, a quick refresh reuses the cached list without hitting /v3/config again.
+  failConfig = true
+  const second = await hooks.auth.usage(async () => auth)
+  expect(second.windows[0].notModels).toEqual(["deepseek-v4.1-flash"])
+  expect(configCalls).toBe(1)
+
+  // Past PRICE_TTL, /v3/config is retried; when it transiently fails, the
+  // last known list for this account still preserves notModels.
+  const realNow = Date.now
+  try {
+    Date.now = () => realNow() + 120_000
+    const third = await hooks.auth.usage(async () => auth)
+    expect(configCalls).toBe(2)
+    expect(third.windows[0].notModels).toEqual(["deepseek-v4.1-flash"])
+
+    // Once /v3/config recovers with updated pricing, the fresh list replaces it.
+    failConfig = false
+    serve({
+      "/billing/meter/get-user-resource-summary": () => ok(SPENT),
+      "/v3/config": () => {
+        configCalls++
+        return ok({
+          agents: [{ name: "cli", models: ["deepseek-v4.1-flash"] }],
+          models: [{ id: "deepseek-v4.1-flash", credits: "x0.03" }],
+        })
+      },
+    })
+    Date.now = () => realNow() + 240_000
+    const fourth = await hooks.auth.usage(async () => auth)
+    expect(configCalls).toBe(3)
+    expect(fourth.windows[0].notModels).toBeUndefined()
+  } finally {
+    Date.now = realNow
+  }
+})
+
 // #299: the free model's window, read from magpie's usage ledger, reaches
 // the WorkBuddy AI card beside Credits. Both builds carry it now: the China
 // build refused at about 2e8 on 2026-11-02, and its card counts its own
