@@ -433,7 +433,7 @@ export function createAuth(client, { now = Date.now, request = (...a) => fetch(.
         const got = tokenOf(r.body, started)
         const who = await whoIs(request, got.access)
         const name = who.email || who.name || who.sub
-        finish({ type: "success", ...got, ...(name ? { accountId: name } : {}), ...(who.email ? { email: who.email } : {}), ...(who.sub ? { sub: who.sub } : {}) })
+        finish({ type: "success", ...got, ...(name ? { accountId: name } : {}), ...(who.sub ? { uid: who.sub } : {}), ...(who.email ? { email: who.email } : {}), ...(who.sub ? { sub: who.sub } : {}) })
         html(200, "Signed in to OMP Pass", "You can close this tab.")
       } catch (e) {
         const msg = e instanceof AuthError ? e.message : `${NAME}: the sign-in didn't finish.`
