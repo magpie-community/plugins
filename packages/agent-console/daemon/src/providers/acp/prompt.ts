@@ -4,6 +4,7 @@
 //             so an Agent with file tools can still open it; the caller shows a notice that it can't see the image.
 // - audio/* : an audio block when promptCapabilities.audio, else the same path fallback.
 // - text    : an embedded resource (its text) when promptCapabilities.embeddedContext and small enough, else a path.
+// - PDF and anything else: the path, with a notice for a PDF.
 // Every attachment is either sent or named by path: nothing is dropped silently.
 import type { ContentBlock } from "@agentclientprotocol/sdk";
 import { readFile, stat } from "node:fs/promises";
@@ -97,6 +98,8 @@ export async function buildAcpPrompt(
         /* fall back to the path */
       }
     }
+    // A PDF goes by path: ACP has no PDF block, and an embedded blob is read differently (or not at all) by each Agent
+    if (attachmentKind(mime) === "pdf") warnings.push(`${basename(file)}: this Agent doesn't take PDFs in a prompt; sent its path for it to open with its own tools`);
     byPath(file, mime, size, "Attached file");
   }
 

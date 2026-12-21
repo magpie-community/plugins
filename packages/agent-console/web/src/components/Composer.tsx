@@ -78,6 +78,7 @@ export const Composer = memo(function Composer() {
   const steerOk = provider?.capabilities.steer ?? false;
   // Known not to take images (an ACP Agent whose initialize doesn't advertise them): images still go, as file paths
   const imagesByPath = !!provider && !provider.capabilities.images && provider.capabilities.imagesKnown !== false;
+  const pdfByPath = !!provider && !provider.capabilities.pdf;
   const mode = thread?.mode ?? "default";
   const modes = composerModeOptions(thread?.provider, provider?.capabilities.modes ?? [], provider?.capabilities.modeLabels);
   const modeMeta = modes.find((m) => m.id === mode);
@@ -326,17 +327,15 @@ export const Composer = memo(function Composer() {
     }
   };
 
-  // Paste: image → upload; text >32KB → .txt attachment (§8.6)
+  // Paste: files (an image, a PDF, files copied in the file manager) → attachments; text >32KB → .txt attachment (§8.6)
   const onPaste = async (e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
     if (!items) return;
-    for (const it of items) {
-      if (it.type.startsWith("image/")) {
-        e.preventDefault();
-        const f = it.getAsFile();
-        if (f) await upload(f);
-        return;
-      }
+    const files = [...items].filter((it) => it.kind === "file").map((it) => it.getAsFile()).filter((f): f is File => !!f);
+    if (files.length > 0) {
+      e.preventDefault();
+      for (const f of files) await upload(f);
+      return;
     }
     const t = e.clipboardData.getData("text/plain");
     if (t && t.length > 32 * 1024) {
@@ -356,7 +355,8 @@ export const Composer = memo(function Composer() {
       });
       const r = await res.json();
       if (!r.ok) throw new Error(r.e?.message ?? tr("composer.uploadFailed"));
-      setAttachments((a) => a.map((x) => (x === tmp ? { ...x, path: r.id, name: r.name ?? f.name, uploading: false } : x)));
+      // The daemon's type wins: it is what the Agent gets (an SVG is a file, not an image)
+      setAttachments((a) => a.map((x) => (x === tmp ? { ...x, path: r.id, name: r.name ?? f.name, mime: r.mime ?? x.mime, uploading: false } : x)));
     } catch (e) {
       setAttachments((a) => a.filter((x) => x !== tmp));
       toast(tr("composer.failUpload") + errMsg(e), true);
@@ -432,9 +432,7 @@ export const Composer = memo(function Composer() {
       takeMention(parseMentionDrag(e.dataTransfer.getData(MENTION_MIME)));
       return;
     }
-    for (const f of e.dataTransfer.files) {
-      if (f.type.startsWith("image/") || f.type.startsWith("text/")) await upload(f);
-    }
+    for (const f of e.dataTransfer.files) await upload(f);
   };
 
   const setMode = (m: Mode) => {
@@ -517,6 +515,9 @@ export const Composer = memo(function Composer() {
         {dropHint && <div className="cp-drop-hint">{tr("mention.drop")}</div>}
         {imagesByPath && attachments.some((a) => a.mime.startsWith("image/")) && (
           <div className="att-note">{tf("composer.imagesByPath", { agent: provider?.name ?? "" })}</div>
+        )}
+        {pdfByPath && attachments.some((a) => a.mime === "application/pdf") && (
+          <div className="att-note">{tf("composer.pdfByPath", { agent: provider?.name ?? "" })}</div>
         )}
         {quotes.length > 0 && (
           <div className="att-bar q-bar">
@@ -836,7 +837,7 @@ export const Composer = memo(function Composer() {
           <button className="ibtn cp-attach" title={tr("composer.attachTitle")} onClick={() => fileRef.current?.click()}>
             <Icon name="attach" />
           </button>
-          <input ref={fileRef} type="file" hidden multiple accept="image/*,.txt,.md,.log,.json,.csv"
+          <input ref={fileRef} type="file" hidden multiple
             onChange={(e) => { for (const f of e.target.files ?? []) void upload(f); e.target.value = ""; }} />
           <div className="cp-right">
             {running ? (

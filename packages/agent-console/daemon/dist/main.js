@@ -2175,15 +2175,17 @@ function attachmentKind(mime) {
   const m = baseMime(mime);
   if (MODEL_IMAGE_MIMES.has(m)) return "image";
   if (m.startsWith("text/") || TEXT_APP.has(m)) return "text";
+  if (m === PDF_MIME) return "pdf";
   return "other";
 }
 function pathNote(kind, file) {
   return `${kind === "image" ? "Attached image" : "Attached file"}: ${file}`;
 }
-var MODEL_IMAGE_MIMES, TEXT_APP;
+var MODEL_IMAGE_MIMES, PDF_MIME, TEXT_APP;
 var init_attachmentKinds = __esm({
   "daemon/src/util/attachmentKinds.ts"() {
     MODEL_IMAGE_MIMES = /* @__PURE__ */ new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+    PDF_MIME = "application/pdf";
     TEXT_APP = /* @__PURE__ */ new Set(["application/json", "application/xml", "application/yaml", "application/x-yaml", "application/toml", "application/javascript"]);
   }
 });
@@ -2217,24 +2219,31 @@ async function buildClaudeContent(text, attachments) {
         media.push({ type: "document", source: { type: "text", media_type: "text/plain", data }, title: basename(file), context: file });
         continue;
       }
+      if (kind === "pdf" && size <= CLAUDE_MAX_PDF_BYTES) {
+        const data = (await readFile4(file)).toString("base64");
+        media.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data }, title: basename(file), context: file });
+        continue;
+      }
     } catch (e) {
       warnings.push(`${basename(file)}: ${String(e?.message ?? e)}`);
     }
     notes.push(pathNote(kind, file));
     if (kind === "other") warnings.push(`${basename(file)} (${baseMime(a.mime) || "unknown type"}) is not an image or a text file; sent its path`);
     else if (kind === "image" && size > CLAUDE_MAX_IMAGE_BYTES) warnings.push(`${basename(file)}: ${(size / 1024 / 1024).toFixed(1)} MB, over Claude's 5 MB image limit; sent its path`);
+    else if (kind === "pdf" && size > CLAUDE_MAX_PDF_BYTES) warnings.push(`${basename(file)}: ${(size / 1024 / 1024).toFixed(1)} MB, over the ${CLAUDE_MAX_PDF_BYTES / 1024 / 1024} MB PDF limit; sent its path`);
     else if (kind === "text" && size > CLAUDE_MAX_TEXT_BYTES) warnings.push(`${basename(file)}: ${(size / 1024 / 1024).toFixed(1)} MB, too large to attach inline; sent its path`);
   }
   const fullText = [text, ...notes.length ? [notes.join("\n")] : []].filter(Boolean).join("\n\n");
   return { blocks: [...media, { type: "text", text: fullText }], warnings };
 }
-var CLAUDE_MAX_IMAGE_BYTES, CLAUDE_MAX_TEXT_BYTES;
+var CLAUDE_MAX_IMAGE_BYTES, CLAUDE_MAX_TEXT_BYTES, CLAUDE_MAX_PDF_BYTES;
 var init_content = __esm({
   "daemon/src/providers/claude/content.ts"() {
     init_attachmentRefs();
     init_attachmentKinds();
     CLAUDE_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
     CLAUDE_MAX_TEXT_BYTES = 1024 * 1024;
+    CLAUDE_MAX_PDF_BYTES = 20 * 1024 * 1024;
   }
 });
 
@@ -3198,6 +3207,7 @@ var init_provider = __esm({
       steer: false,
       // Claude doesn't support real steering — the manager queues instead (§7.2.2)
       images: true,
+      pdf: true,
       plan: true,
       questions: true,
       cost: true,
@@ -3550,6 +3560,7 @@ async function buildCodexInput(text, attachments) {
       continue;
     }
     notes.push(pathNote(kind, file));
+    if (kind === "pdf") warnings.push(`${basename2(file)}: Codex doesn't take PDFs in a message; sent its path for it to open with its own tools`);
     if (kind === "other") warnings.push(`${basename2(file)} (${baseMime(a.mime) || "unknown type"}) is not an image or a text file; sent its path`);
   }
   const fullText = [text, ...notes.length ? [notes.join("\n")] : []].filter(Boolean).join("\n\n");
@@ -4847,6 +4858,7 @@ async function buildAcpPrompt(text, attachments, caps, mentions = []) {
       } catch {
       }
     }
+    if (attachmentKind(mime) === "pdf") warnings.push(`${basename4(file)}: this Agent doesn't take PDFs in a prompt; sent its path for it to open with its own tools`);
     byPath(file, mime, size, "Attached file");
   }
   const fullText = [text, ...pathLines.length ? [pathLines.join("\n")] : []].filter(Boolean).join("\n\n");
@@ -8675,7 +8687,8 @@ function createHttpServer(cfg2, appDir, attachments, hooks = {}) {
         return;
       }
       const data2 = await attachments.read(a.id);
-      send(res, 200, data2 ?? Buffer.alloc(0), { ...STATIC_HEADERS, "content-type": a.mime });
+      const shown = a.mime.startsWith("image/") || a.mime.startsWith("text/");
+      send(res, 200, data2 ?? Buffer.alloc(0), { ...STATIC_HEADERS, "content-type": a.mime, ...shown ? {} : { "content-disposition": "attachment" } });
       return;
     }
     if (origin === "opaque") {
@@ -8767,9 +8780,43 @@ var MIME2 = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".gif": "image/gif",
-  ".webp": "image/webp"
+  ".webp": "image/webp",
+  ".pdf": "application/pdf"
 };
+var PLAIN_EXT = /^\.[a-z0-9]{1,16}$/;
+var OTHER_MIME = "application/octet-stream";
+var RUNNABLE_EXT = /* @__PURE__ */ new Set([
+  ".exe",
+  ".com",
+  ".bat",
+  ".cmd",
+  ".scr",
+  ".msi",
+  ".msp",
+  ".ps1",
+  ".psm1",
+  ".vbs",
+  ".vbe",
+  ".wsf",
+  ".hta",
+  ".cpl",
+  ".pif",
+  ".lnk",
+  ".reg",
+  ".jar",
+  ".dll",
+  ".so",
+  ".dylib",
+  ".app",
+  ".command",
+  ".scpt"
+]);
 var TEXT_MIME = "text/plain; charset=utf-8";
+function mimeForExt(ext) {
+  if (MIME2[ext]) return MIME2[ext];
+  if (!ext || TEXT_EXT.has(ext)) return TEXT_MIME;
+  return OTHER_MIME;
+}
 var AttachmentStore = class {
   constructor(dir) {
     this.dir = dir;
@@ -8781,7 +8828,8 @@ var AttachmentStore = class {
     const ext = extname2(name).toLowerCase();
     if (IMG_EXT.has(ext) || TEXT_EXT.has(ext)) return ext;
     if (!ext) return ".txt";
-    return null;
+    if (RUNNABLE_EXT.has(ext)) return null;
+    return PLAIN_EXT.test(ext) ? ext : ".bin";
   }
   allowedExt(name) {
     return this.safeExt(name) !== null;
@@ -8794,7 +8842,7 @@ var AttachmentStore = class {
     const file = join5(this.dir, id2 + ext);
     await writeFile(file, data);
     this.files.set(id2, id2 + ext);
-    const mime = MIME2[ext] ?? TEXT_MIME;
+    const mime = mimeForExt(ext);
     return { id: id2, name: name || "\u672A\u547D\u540D" + ext, mime, size: data.length, path: file };
   }
   async get(id2) {
@@ -8822,7 +8870,7 @@ var AttachmentStore = class {
     const s = await stat2(p).catch(() => null);
     if (!s?.isFile()) return null;
     const ext = extname2(f).toLowerCase();
-    return { id: id2, name: f.slice(id2.length + 1) || f, mime: MIME2[ext] ?? TEXT_MIME, size: s.size, path: p };
+    return { id: id2, name: f.slice(id2.length + 1) || f, mime: mimeForExt(ext), size: s.size, path: p };
   }
   async read(id2) {
     const a = await this.get(id2);

@@ -12,6 +12,8 @@ export type Capabilities = {
   images: boolean;
   /** false while an ACP Agent's image support is not known yet (before its probe or first session); absent = known */
   imagesKnown?: boolean;
+  /** The Agent reads a PDF attached to a prompt itself (Claude Code's document block); the others get its path */
+  pdf?: boolean;
   plan: boolean;
   questions: boolean;
   cost: boolean;
