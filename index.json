@@ -89966,9 +89966,77 @@
               }
             }
           }
+        },
+        "0.1.11": {
+          "file": "tgz/magpie-community-page-contributors-0.1.11.tgz",
+          "integrity": "sha512-RxiiO043xtH690dSoqoG/gd3c60x6AqDqj+9rgoFtQO7C9P1qZm69PoC+EwlAiYy/IoBd33xTNtWcrf8quNNvA==",
+          "time": "2026-12-21T02:21:58.695Z",
+          "manifest": {
+            "name": "@magpie-community/page-contributors",
+            "version": "0.1.11",
+            "description": "在 magpie 窗口里直接打开官方「贡献墙」：把会飞的喜鹊与按版本生长的头像鸟搬进 magpie 内，支持搜索贡献者、在鸟里定位、MacBook 触控板双指自由平移与捏合缩放，按需安装不占核心内存。Contributors Wall inside Magpie's window: interactive magpie bird replay and searchable contributors list, installed on demand.",
+            "type": "module",
+            "main": "./index.mjs",
+            "files": [
+              "index.mjs",
+              "lib/",
+              "page/",
+              "ui/",
+              "README.md"
+            ],
+            "scripts": {
+              "test": "bun test test/"
+            },
+            "keywords": [
+              "magpie",
+              "magpie-page",
+              "magpie-plugin",
+              "contributors",
+              "wall",
+              "bird"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/page-contributors"
+            },
+            "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/page-contributors",
+            "bugs": {
+              "url": "https://github.com/magpie-community/plugins/issues"
+            },
+            "magpie": {
+              "name": "贡献墙 / Contributors Wall",
+              "summary": {
+                "en": "Bring Magpie's official Contributors Wall and interactive bird replay into Magpie's window: watch the bird build face-by-face across releases, pan and zoom (including MacBook trackpad two-finger pan and pinch), and search every credited contributor. Installed on demand so it uses zero memory when uninstalled.",
+                "zh": "把 magpie 官方「贡献墙」和按版本生长的喜鹊头像鸟直接搬进 magpie 窗口：支持播放回放、MacBook 触控板双指自由平移与捏合缩放、按名字搜索并定位在鸟里的位置。按需安装，不装不占内存。"
+              },
+              "page": {
+                "title": "Contributors wall",
+                "titles": {
+                  "en": "Contributors wall",
+                  "zh": "贡献墙",
+                  "zh-TW": "貢獻牆",
+                  "ja": "コントリビューター",
+                  "de": "Mitwirkende"
+                },
+                "file": "page/index.html",
+                "icon": "page/icon.svg",
+                "service": {
+                  "port": 3498,
+                  "option": "port"
+                }
+              },
+              "permissions": [],
+              "options": {
+                "port": 3498,
+                "siteUrl": "https://usemagpie.ai"
+              }
+            }
+          }
         }
       },
-      "latest": "0.1.10",
+      "latest": "0.1.11",
       "readme": "# @magpie-community/page-contributors\n\nBring Magpie's official **Contributors Wall** (`usemagpie.ai/docs/contributors`) directly inside Magpie's window as an optional page plugin.\n\n## Features\n\n- **Interactive Magpie bird replay** — watch every credited contributor arrive release by release to form the magpie bird, with timeline scrubbing, synthesized chime sound, and fullscreen mode.\n- **Native trackpad & mouse controls** — MacBook trackpad two-finger free 2D pan and pinch zoom, mouse wheel zoom about cursor, left/middle drag pan, and double-click / `0` to reset camera.\n- **Virtualized searchable wall** — instant search across all contributors, \"In the bird\" highlight jump, and expandable per-release details.\n- **Zero idle overhead when uninstalled** — install on demand from Magpie's Plugins page; works on both desktop and Docker (`magpie web`) with local ETag caching and wallpaper translucency support.\n\n## Options\n\n| Option | Default | Description |\n| --- | --- | --- |\n| `port` | `3498` | Local loopback port (`127.0.0.1`) for the page's HTTP service. |\n| `siteUrl` | `https://usemagpie.ai` | Base URL for the read-only `/contributors/*` JSON feeds. |\n"
     },
     "@magpie-community/page-day-card": {
