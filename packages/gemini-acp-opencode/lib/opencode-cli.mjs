@@ -29,6 +29,13 @@ export const LIGHTWEIGHT_OPENCODE_ENV = Object.freeze({
 
 export const FALLBACK_MODELS = [
   {
+    id: "gemini-helium",
+    acpId: "google-ai-plan/gemini-helium",
+    name: "Gemini Helium",
+    efforts: ["minimal", "low", "medium", "high", "xhigh"],
+    defaultEffort: "high",
+  },
+  {
     id: "gemini-4-hydrogen",
     acpId: "google-ai-plan/gemini-4-hydrogen",
     name: "Gemini 4 Hydrogen",
@@ -52,7 +59,7 @@ export const FALLBACK_MODELS = [
   {
     id: "gemini-3.5-flash-lite",
     acpId: "google-ai-plan/gemini-3.5-flash-lite",
-    name: "Gemini 3.5 Flash Lite",
+    name: "Gemini 3.5 Flash-Lite",
     efforts: ["minimal", "low", "medium", "high"],
     defaultEffort: "high",
   },
