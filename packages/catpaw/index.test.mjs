@@ -2171,6 +2171,36 @@ describe("upstream 1 MiB body budget", () => {
     expect(bounded.includes("LAST-MESSAGE-SURVIVES")).toBe(true)
   })
 
+  test("a >1 MB inbound text-path fallback clamps its prompt to 450_000 bytes", async () => {
+    const loader = await plugin.auth.loader(getAuth)
+    const messages = [{ role: "user", content: "START-MARKER " + "a".repeat(12000) }]
+    for (let i = 0; i < 70; i++) messages.push({ role: i % 2 ? "user" : "assistant", content: "m" + i + " " + "x".repeat(18000) })
+    messages.push({ role: "user", content: "LAST-TURN-MARKER" })
+    expect(Buffer.byteLength(JSON.stringify(messages))).toBeGreaterThan(1_000_000)
+    const res = await loader.fetch("https://ai.catpaw.meituan.com/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "longcat-2.0", stream: false, messages }),
+    })
+    expect(res.status).toBe(200)
+    const prompt = fake.state.conversations[0].prompt
+    expect(_internal.upstreamBodyBytes(prompt, 77)).toBeLessThanOrEqual(450_000)
+    expect(prompt.includes("LAST-TURN-MARKER")).toBe(true)
+  })
+
+  test("a sub-1 MB inbound text-path request keeps the full budget (no 450 KB clamp)", async () => {
+    const loader = await plugin.auth.loader(getAuth)
+    const messages = [{ role: "user", content: "A".repeat(700_000) + "-TAIL" }]
+    expect(Buffer.byteLength(JSON.stringify(messages))).toBeLessThan(1_000_000)
+    const res = await loader.fetch("https://ai.catpaw.meituan.com/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "longcat-2.0", stream: false, messages }),
+    })
+    expect(res.status).toBe(200)
+    const prompt = fake.state.conversations[0].prompt
+    expect(_internal.upstreamBodyBytes(prompt, 77)).toBeGreaterThan(450_000)
+    expect(prompt).toContain("-TAIL")
+  })
+
   test("more than 700 messages accounts for the 4-byte JSON newline separator and never drops the newest user turn", () => {
     // Regression for the old two-byte separator underestimate: with >700
     // messages the accounting was short by >1400 bytes and the reverse trim
@@ -2349,21 +2379,12 @@ describe("optional native tool transport", () => {
     ] })
     expect(second.status).toBe(200)
     expect((await second.json()).choices[0].message.content).toBe("done:NATIVE_WORK")
-    expect(fake.state.rounds).toBe(2)
+    expect(fake.state.rounds).toBe(1)
     expect(fake.state.turns).toBe(2)
+    expect(fake.state.roundBodies).toHaveLength(1)
     const nextTurn = fake.state.turnBodies[1]
-    const nextRound = fake.state.roundBodies[1]
-    expect(nextRound.messages.map((m) => m.type)).toEqual(["user", "assistant", "tool", "user"])
-    expect(nextRound.messages[1].content.filter((b) => b.type === "tool_use")).toEqual([{ type: "tool_use", toolCallId: "native-call-1", toolName: "pwsh", toolParams: '{"command":"pwd"}' }])
-    expect(nextRound.messages[2].content).toEqual([{ type: "tool_result", toolCallId: "native-call-1", toolName: "pwsh", toolResult: "NATIVE_WORK\n" }])
-    // This stateless plugin starts a fresh native round per client request;
-    // when history ends in a tool result it appends a short user continuation
-    // nudge so the turn has a normal user tail (proven live behavior).
-    expect(nextRound.messages[3].type).toBe("user")
-    expect(nextTurn.message.type).toBe("user")
-    expect(nextTurn.message.content[0].text).toContain("real results")
+    expect(nextTurn.conversationId).toBe(fake.state.roundBodies[0].conversationId)
     expect(nextTurn.toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
-    expect(nextRound.conversationId).not.toBe(fake.state.roundBodies[0].conversationId)
   })
 
   test("option-on requests outside native eligibility fall back to the hardened text path", async () => {
@@ -2382,7 +2403,7 @@ describe("optional native tool transport", () => {
       { message: { content: [{ type: "text", text: callText }] } },
       { message: { content: [{ type: "text", text: callText }] }, finished: true },
     ]]
-    const big = await request(loader, { model: "longcat-2.0", stream: false, messages: [{ role: "user", content: "x".repeat(705_000) }], tools: nativeTools, tool_choice: "auto" })
+    const big = await request(loader, { model: "longcat-2.0", stream: false, messages: [{ role: "user", content: "x".repeat(1_200_000) }], tools: nativeTools, tool_choice: "auto" })
     expect(big.status).toBe(200)
     expect((await big.json()).choices[0].message.tool_calls[0].function.name).toBe("read")
     expect(fake.state.turnBodies[0].toolConfigs ?? []).toEqual([])
@@ -2542,5 +2563,83 @@ describe("optional native tool transport", () => {
       expect(err.step).toBe("turn")
       expect(err.code).toBe(wantCode)
     }
+  })
+
+  test("second client request carrying tool result continues the SAME native conversation with only /turn", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    fake.state.turnFramesQueue = [[
+      nativeFrame({ id: "round1-m", finished: true, content: [use("native-call-1", "pwsh", '{"command":"pwd"}')] }),
+    ], [
+      nativeFrame({ id: "round2-m", finished: true, content: [text("done:NATIVE_WORK")] }),
+    ]]
+    const loader = await native.auth.loader(getAuth)
+    const toolsBody = { model: "longcat-2.0", stream: false, tools: nativeTools, tool_choice: "auto" }
+    const first = await request(loader, { ...toolsBody, messages: [{ role: "user", content: "get cwd" }] })
+    expect(first.status).toBe(200)
+    expect((await first.json()).choices[0].message.tool_calls[0].function.name).toBe("pwsh")
+
+    const second = await request(loader, { ...toolsBody, messages: [
+      { role: "user", content: "get cwd" },
+      { role: "assistant", content: "", tool_calls: [{ id: "native-call-1", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "native-call-1", name: "pwsh", content: "NATIVE_WORK\n" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("done:NATIVE_WORK")
+    expect(fake.state.rounds).toBe(1)
+    expect(fake.state.events).toBe(1)
+    expect(fake.state.turns).toBe(2)
+    const nextTurn = fake.state.turnBodies[1]
+    expect(fake.state.roundBodies).toHaveLength(1)
+    expect(fake.state.conversations).toHaveLength(1)
+    expect(nextTurn.conversationId).toBe(fake.state.roundBodies[0].conversationId)
+    expect(nextTurn.turnRequestId).not.toBe(fake.state.turnBodies[0].turnRequestId)
+    expect(nextTurn.message.type).toBe("tool")
+    expect(nextTurn.message.content).toEqual([{ type: "tool_result", toolCallId: "native-call-1", toolName: "pwsh", toolResult: "NATIVE_WORK\n" }])
+    // Only the incremental tool result is uploaded on continuation, not the
+    // full original conversation or a synthetic user nudge.
+    expect(nextTurn.messages).toBeUndefined()
+    expect(JSON.stringify(nextTurn)).not.toContain("get cwd")
+    expect(nextTurn.toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
+  })
+
+  test("queued user messages after tool results use one delta round on the same native conversation", async () => {
+    const native = await CatPawAuthPlugin({ client }, { nativeTools: true })
+    fake.state.turnFramesQueue = [[
+      nativeFrame({ id: "queued-round-1", finished: true, content: [use("queued-call-1", "pwsh", '{"command":"pwd"}')] }),
+    ], [
+      nativeFrame({ id: "queued-round-2", finished: true, content: [text("done:QUEUED")] }),
+    ]]
+    const loader = await native.auth.loader(getAuth)
+    const toolsBody = { model: "longcat-2.0", stream: false, tools: nativeTools, tool_choice: "auto" }
+    const first = await request(loader, { ...toolsBody, messages: [{ role: "user", content: "get cwd" }] })
+    expect(first.status).toBe(200)
+    expect((await first.json()).choices[0].message.tool_calls[0].function.name).toBe("pwsh")
+
+    const second = await request(loader, { ...toolsBody, messages: [
+      { role: "user", content: "get cwd" },
+      { role: "assistant", content: "", tool_calls: [{ id: "queued-call-1", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "queued-call-1", name: "pwsh", content: "QUEUED_WORK\n" },
+      { role: "user", content: "also explain it" },
+      { role: "user", content: [{ type: "text", text: "and keep it short" }] },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("done:QUEUED")
+    expect(fake.state.rounds).toBe(2)
+    expect(fake.state.events).toBe(3)
+    expect(fake.state.eventBodies.map((e) => e.data?.status)).toEqual(["running", "completed", "running"])
+    expect(fake.state.turns).toBe(2)
+    expect(fake.state.conversations).toHaveLength(2)
+    expect(fake.state.conversations[1].id).toBe(fake.state.conversations[0].id)
+    const deltaRound = fake.state.roundBodies[1]
+    expect(deltaRound.messages.map((m) => m.type)).toEqual(["tool", "user", "user"])
+    expect(deltaRound.messages[0].content).toEqual([{ type: "tool_result", toolCallId: "queued-call-1", toolName: "pwsh", toolResult: "QUEUED_WORK\n" }])
+    expect(deltaRound.messages.slice(1).map((m) => m.content[0].text)).toEqual(["also explain it", "and keep it short"])
+    expect(JSON.stringify(deltaRound)).not.toContain("get cwd")
+    const nextTurn = fake.state.turnBodies[1]
+    expect(nextTurn.conversationId).toBe(fake.state.roundBodies[0].conversationId)
+    expect(nextTurn.turnRequestId).not.toBe(fake.state.turnBodies[0].turnRequestId)
+    expect(nextTurn.message.type).toBe("user")
+    expect(nextTurn.message.content).toEqual([{ type: "text", text: "and keep it short" }])
+    expect(nextTurn.messages).toBeUndefined()
   })
 })

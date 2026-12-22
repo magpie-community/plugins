@@ -85,11 +85,11 @@ describe("native history and round bodies", () => {
     expect(built.requestContext).toEqual({ system_prompt: "You are a careful coding agent.", rules_message: "Keep the answer short." })
   })
 
-  test("images, unsupported blocks and non-text tool results are refused, never dropped", () => {
-    expect(() => nativeContentBlocks([{ type: "image_url", image_url: { url: "https://example.test/a.png" } }])).toThrow("unsupported content block type")
-    expect(() => nativeContentBlocks([{ type: "input_image", image_url: "x" }])).toThrow("unsupported content block type")
+  test("user images map to native imageUrl blocks; unsupported image shapes and non-text tool results are refused", () => {
+    expect(nativeContentBlocks([{ type: "image_url", image_url: { url: "https://example.test/a.png", detail: "high" } }], "user")).toEqual([{ type: "image_url", imageUrl: { url: "https://example.test/a.png", detail: "high" } }])
+    expect(() => nativeContentBlocks([{ type: "input_image", image_url: "x" }], "user")).toThrow("image_url block shape only")
     expect(() => buildNativeHistory([{ role: "tool", tool_call_id: "c", content: [{ type: "image_url", image_url: "x" }] }])).toThrow("unsupported non-text blocks")
-    expect(() => buildNativeHistory([{ role: "assistant", content: [{ type: "image_url", image_url: "x" }] }])).toThrow("unsupported content block type")
+    expect(() => buildNativeHistory([{ role: "assistant", content: [{ type: "image_url", image_url: "x" }] }])).toThrow("native images are accepted only in user messages")
     expect(() => buildNativeHistory([{ role: "user", content: "" }])).toThrow("user message content cannot be empty")
     expect(() => buildNativeHistory([{ role: "user", content: null }])).toThrow("user message content cannot be empty")
     expect(() => buildNativeHistory([{ role: "user", content: "   " }])).toThrow("user message content cannot be empty")
@@ -113,6 +113,16 @@ describe("native history and round bodies", () => {
   test("the native body budget is enforced before any network send", () => {
     expect(() => buildNativeRound({ conversationId: "c", turnRequestId: "t", messages: [{ role: "user", content: "x".repeat(1_100_000) }], tools, modelType: 77 })).toThrow("body budget")
   })
+
+  test("continuation bodies over 500 KB are refused before any network send", () => {
+    const conv = new NativeConversation({ idFactory })
+    conv.beginRound({ messages: [{ role: "user", content: "check" }], tools, toolChoice: "auto", modelType: 77 })
+    conv.observeSnapshot({ id: "cap-msg", finished: true, content: [toolUse("cap-call", "pwsh", '{"command":"pwd"}')] })
+    expect(conv.settleTurn({ doneObserved: true, eofObserved: true }).status).toBe("tool_calls")
+    expect(() => conv.continueWithToolResults([{ toolCallId: "cap-call", content: "Z".repeat(600_000) }])).toThrow(NativeValidationError)
+    expect(() => conv.continueWithToolResults([{ toolCallId: "cap-call", content: "Z".repeat(600_000) }])).toThrow("native tool continuation exceeds the upstream body budget")
+    expect(conv.phase).toBe("awaiting_tools")
+  })
 })
 
 describe("native snapshots and transaction state", () => {
@@ -126,7 +136,7 @@ describe("native snapshots and transaction state", () => {
     expect(() => parseNativeSnapshot({ content: [toolUse("c1", "pwsh", '{"command":')], finished: true })).toThrow("incomplete toolParams")
   })
 
-  test("new round → streaming → awaiting_tools is terminal for this stateless request; stop completes", () => {
+  test("new round → tool calls → same-conversation turn with ordered tool results → stop", () => {
     const conv = new NativeConversation({ idFactory })
     const start = conv.beginRound({ messages: [{ role: "user", content: "check both" }], tools, toolChoice: "auto", modelType: 77 })
     expect(start.mode).toBe("new_round")
@@ -143,18 +153,67 @@ describe("native snapshots and transaction state", () => {
     expect(final.calls.map((c) => c.partial)).toEqual([false, false])
     expect(conv.settleTurn({ doneObserved: true, eofObserved: true })).toMatchObject({ status: "tool_calls", text: "Checking", reasoning: "working" })
     expect(conv.phase).toBe("awaiting_tools")
-    // There is no hidden conversation cache: tool results come back in the
-    // next client request, which starts a new conversation. This object is
-    // only cancelled when the client stops without continuing.
-    expect(typeof conv.continueWithToolResults).toBe("undefined")
     expect(() => conv.beginRound({ messages: [{ role: "user", content: "again" }], tools })).toThrow("cannot begin a round in phase awaiting_tools")
-    expect(conv.cancel("client ended this request")).toBe(true)
+    expect(() => conv.continueWithToolResults([{ toolCallId: "native-call-1", content: "hi" }])).toThrow("count does not match")
+    const continued = conv.continueWithToolResults([{ toolCallId: "native-call-2", content: "a-file" }, { toolCallId: "native-call-1", content: "hi\n" }])
+    expect(continued).toMatchObject({ mode: "tool_continuation", conversationId: start.conversationId })
+    expect(continued.turnRequestId).not.toBe(start.turnRequestId)
+    expect(continued.roundBody).toBeNull()
+    expect(continued.turnBody.action).toBe("turn")
+    expect(continued.turnBody.message.type).toBe("tool")
+    expect(continued.turnBody.message.content).toEqual([
+      { type: "tool_result", toolCallId: "native-call-1", toolName: "pwsh", toolResult: "hi\n" },
+      { type: "tool_result", toolCallId: "native-call-2", toolName: "read", toolResult: "a-file" },
+    ])
+    expect(continued.turnBody.toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
+    expect(conv.phase).toBe("streaming")
+    conv.observeSnapshot({ id: "native-message-2", finished: true, content: [textBlock("approved", "done")] })
+    expect(conv.settleTurn({ doneObserved: true, eofObserved: true })).toMatchObject({ status: "stop", text: "approved", reasoning: "done", revision: 2 })
+    expect(conv.phase).toBe("complete")
+    const followUp = conv.continueWithUserMessage({ role: "user", content: "next task" })
+    expect(followUp).toMatchObject({ mode: "user_continuation", conversationId: start.conversationId })
+    expect(followUp.turnRequestId).not.toBe(continued.turnRequestId)
+    expect(followUp.roundBody).toBeNull()
+    expect(followUp.turnBody.message).toMatchObject({ type: "user", finished: true, content: [{ type: "text", text: "next task" }] })
+    expect(followUp.turnBody.toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
+    conv.observeSnapshot({ id: "native-message-3", finished: true, content: [textBlock("second answer")] })
+    expect(conv.settleTurn({ doneObserved: true, eofObserved: true })).toMatchObject({ status: "stop", text: "second answer", revision: 3 })
+    expect(conv.cancel("late cancel")).toBe(false)
     const stopped = new NativeConversation({ idFactory })
     stopped.beginRound({ messages: [{ role: "user", content: "plain answer" }], tools })
     stopped.observeSnapshot({ id: "native-stop-message", finished: true, content: [textBlock("approved", "done")] })
     expect(stopped.settleTurn({ doneObserved: true, eofObserved: true })).toMatchObject({ status: "stop", text: "approved", reasoning: "done", revision: 1 })
     expect(stopped.phase).toBe("complete")
     expect(stopped.cancel("late cancel")).toBe(false)
+  })
+
+  test("queued user messages resume with tool results in one delta round on the same conversation", () => {
+    const conv = new NativeConversation({ idFactory })
+    const start = conv.beginRound({ messages: [{ role: "user", content: "check both" }], tools, toolChoice: "auto", modelType: 77 })
+    conv.observeSnapshot({ id: "queue-msg-1", finished: true, content: [toolUse("queue-call-1", "pwsh", '{"command":"pwd"}'), toolUse("queue-call-2", "read", '{"file_path":"a.txt"}')] })
+    expect(conv.settleTurn({ doneObserved: true, eofObserved: true })).toMatchObject({ status: "tool_calls" })
+    const queued = conv.queuedContinuation({
+      results: [
+        { toolCallId: "queue-call-2", content: [{ type: "text", text: "file body" }] },
+        { toolCallId: "queue-call-1", content: "/work" },
+      ],
+      userMessages: [
+        { role: "user", content: "also inspect it" },
+        { role: "user", content: [{ type: "text", text: "then summarize" }] },
+      ],
+    })
+    expect(queued.mode).toBe("queued_continuation")
+    expect(queued.conversationId).toBe(start.conversationId)
+    expect(queued.roundBody.messages.map((m) => m.type)).toEqual(["tool", "user", "user"])
+    expect(queued.roundBody.messages[0].content).toEqual([
+      { type: "tool_result", toolCallId: "queue-call-1", toolName: "pwsh", toolResult: "/work" },
+      { type: "tool_result", toolCallId: "queue-call-2", toolName: "read", toolResult: "file body" },
+    ])
+    expect(queued.roundBody.messages.slice(1).map((m) => m.content[0].text)).toEqual(["also inspect it", "then summarize"])
+    expect(queued.turnBody.message).toMatchObject({ type: "user", finished: true, content: [{ type: "text", text: "then summarize" }] })
+    expect(queued.turnBody.conversationId).toBe(start.conversationId)
+    expect(queued.turnBody.toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
+    expect(conv.phase).toBe("streaming")
   })
 
   test("regressing a tool call and cancelling a live turn fail closed", () => {
@@ -169,6 +228,20 @@ describe("native snapshots and transaction state", () => {
     expect(live.phase).toBe("cancelled")
     expect(() => live.observeSnapshot({ id: "late", finished: true, content: [textBlock("late")] })).toThrow("cannot observe a snapshot")
   })
+
+  test("buffered callers cannot settle a snapshot whose assistant text or reasoning regressed", () => {
+    const textConv = new NativeConversation({ idFactory })
+    textConv.beginRound({ messages: [{ role: "user", content: "x" }], tools })
+    textConv.observeSnapshot({ id: "m", finished: false, content: [textBlock("FULL TEXT", "long thought")] })
+    expect(() => textConv.observeSnapshot({ id: "m", finished: true, content: [textBlock("FULL", "long thought")] })).toThrow("assistant text regressed")
+    // The rejected final snapshot was never accepted; the last valid snapshot
+    // is still unfinished, so this turn cannot settle as a success.
+    expect(() => textConv.settleTurn({ doneObserved: true, eofObserved: true })).toThrow("not finished")
+    const reasoningConv = new NativeConversation({ idFactory })
+    reasoningConv.beginRound({ messages: [{ role: "user", content: "x" }], tools })
+    reasoningConv.observeSnapshot({ id: "m", finished: false, content: [textBlock("ok", "long thought")] })
+    expect(() => reasoningConv.observeSnapshot({ id: "m", finished: true, content: [textBlock("ok", "short")] })).toThrow("reasoning regressed")
+  })
 })
 
 describe("native SSE and incremental streaming", () => {
@@ -179,7 +252,7 @@ describe("native SSE and incremental streaming", () => {
     const stream = new NativeTurnStream(conv, (snap) => seen.push(snap))
     const partial = { id: "native-sse-1", finished: false, content: [textBlock("Checking", "thinking"), toolUse("call_s1", "pwsh", '{"command":"ls')] }
     const final = { id: "native-sse-1", finished: true, content: [textBlock("Checking now", "thinking done"), toolUse("call_s1", "pwsh", '{"command":"ls -l"}'), toolUse("call_s2", "read", '{"file_path":"f.txt"}')] }
-    const wire = ": keepalive\r\n\r\n" + sse({ data: { message: partial } }) + sse({ data: { usage: { prompt_tokens: 100, completion_tokens: 23, total_tokens: 123 } } }) + sse({ data: { message: final, contextInfo: { usage: { promptTokens: 100, completionTokens: 23, totalTokens: 123 } } } }) + "data: [DONE]\r\n\r\n"
+    const wire = ": keepalive\r\n\r\n" + sse({ data: { message: partial } }) + sse({ data: { usage: { prompt_tokens: 100, completion_tokens: 23, total_tokens: 123 } } }) + sse({ data: { message: final, contextInfo: { usage: { promptTokens: 100, completionTokens: 23, totalTokens: 123 }, contextWindowTokens: 204800, maxOutputTokens: 32768, maxTokens: 184800, compactThresholdTokens: 171800, totalUsageTokens: 19650, compactRatio: 0.9296536796536796 } } }) + "data: [DONE]\r\n\r\n"
     for (let i = 0; i < wire.length; i += 7) stream.push(wire.slice(i, i + 7))
     expect(stream.finish()).toMatchObject({ status: "tool_calls", revision: 1 })
     expect(seen).toHaveLength(2)
@@ -187,6 +260,7 @@ describe("native SSE and incremental streaming", () => {
     expect(stream.snapshotCount).toBe(2)
     expect("snapshots" in stream).toBe(false)
     expect(stream.usage).toEqual({ prompt_tokens: 100, completion_tokens: 23, total_tokens: 123 })
+    expect(stream.contextInfo).toEqual({ contextWindowTokens: 204800, maxOutputTokens: 32768, maxTokens: 184800, compactThresholdTokens: 171800, totalUsageTokens: 19650, compactRatio: 0.9296536796536796 })
     expect(conv.phase).toBe("awaiting_tools")
     expect(conv.cancel("request done")).toBe(true)
   })
@@ -226,7 +300,7 @@ describe("native HTTP transport", () => {
       if (path === "/api/agent/conversation/round") return new Response(JSON.stringify({ code: 0, data: { accepted: true } }), { status: 200, headers: { "content-type": "application/json" } })
       if (path === "/api/agent/conversation/event") return new Response(JSON.stringify({ code: 0 }), { status: 200, headers: { "content-type": "application/json" } })
       if (path === "/api/agent/conversation/turn") {
-        const wire = body.message.type === "tool"
+        const wire = body.message.type === "tool" || body.message.content?.[0]?.text === "second task"
           ? sse({ message: { id: "mock-2", finished: true, content: [textBlock("approved:MOCK_OK", "done")] }, usage: { prompt_tokens: 30, completion_tokens: 7, total_tokens: 37 } }) + "data: [DONE]\n\n"
           : sse({ data: { message: { id: "mock-1", finished: true, content: [textBlock("", "native"), toolUse("mock-call-1", "pwsh", '{"command":"echo NATIVE_MOCK"}')] } }, usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 } }) + "data: [DONE]\r\n\r\n"
         return new Response(wire, { status: 200, headers: { "content-type": "text/event-stream" } })
@@ -264,7 +338,7 @@ describe("native HTTP transport", () => {
     expect(mock.calls).toHaveLength(3) // readTurn added no HTTP request
   })
 
-  test("a later client request is a fresh round carrying tool_use/tool_result history", async () => {
+  test("tool results continue the SAME conversation with only one /turn and no replayed history", async () => {
     const mock = makeMock()
     const transport = new NativeHTTPTransport({ origin: "https://mock.catpaw.local", headers: {}, fetchImpl: mock.fetchImpl })
     const first = new NativeConversation({ idFactory })
@@ -272,30 +346,39 @@ describe("native HTTP transport", () => {
     const r1 = await transport.readTurn(opened, first)
     expect(r1.calls[0].id).toBe("mock-call-1")
 
-    // There is no continuation method on the transport/state. The next HTTP
-    // request starts a NEW round and replays native tool history.
-    expect(typeof transport.continueWithToolResults).toBe("undefined")
-    expect(typeof first.continueWithToolResults).toBe("undefined")
-    const second = new NativeConversation({ idFactory })
-    const r2 = await transport.beginRound(second, { messages: [
-      { role: "user", content: "get pwd" },
-      { role: "assistant", content: "", tool_calls: [{ id: "mock-call-1", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
-      { role: "tool", tool_call_id: "mock-call-1", name: "pwsh", content: "NATIVE_MOCK\n" },
-    ], tools, modelType: 77 })
+    expect(typeof transport.continueWithToolResults).toBe("function")
+    expect(typeof first.continueWithToolResults).toBe("function")
+    const res2 = await transport.continueWithToolResults(first, [{ toolCallId: "mock-call-1", content: "NATIVE_MOCK\n" }])
+    expect(res2.status).toBe(200)
+    const r2 = await transport.readTurn(res2, first)
     expect(r2).toMatchObject({ status: "stop", text: "approved:MOCK_OK", usage: { prompt_tokens: 30, completion_tokens: 7, total_tokens: 37 } })
-    expect(second.phase).toBe("complete")
+    expect(first.phase).toBe("complete")
     expect(mock.calls.map((c) => c.path)).toEqual([
       "/api/agent/conversation/round", "/api/agent/conversation/event", "/api/agent/conversation/turn",
-      "/api/agent/conversation/round", "/api/agent/conversation/event", "/api/agent/conversation/turn",
+      "/api/agent/conversation/turn",
     ])
-    const nextRound = mock.calls[3].body
-    const nextTurn = mock.calls[5].body
-    expect(nextRound.conversationId).not.toBe(mock.calls[0].body.conversationId)
-    expect(nextRound.messages.map((m) => m.type)).toEqual(["user", "assistant", "tool"])
-    expect(nextRound.messages[1].content.filter((b) => b.type === "tool_use")).toEqual([{ type: "tool_use", toolCallId: "mock-call-1", toolName: "pwsh", toolParams: '{"command":"pwd"}' }])
-    expect(nextRound.messages[2].content).toEqual([{ type: "tool_result", toolCallId: "mock-call-1", toolName: "pwsh", toolResult: "NATIVE_MOCK\n" }])
+    const nextTurn = mock.calls[3].body
+    expect(nextTurn.conversationId).toBe(mock.calls[0].body.conversationId)
+    expect(nextTurn.turnRequestId).not.toBe(mock.calls[2].body.turnRequestId)
     expect(nextTurn.message.type).toBe("tool")
+    expect(nextTurn.message.content).toEqual([{ type: "tool_result", toolCallId: "mock-call-1", toolName: "pwsh", toolResult: "NATIVE_MOCK\n" }])
     expect(nextTurn.toolConfigs.map((c) => c.name)).toEqual(["pwsh", "read"])
+    expect(nextTurn.messages).toBeUndefined()
+
+    const nextRes = await transport.continueWithUserMessage(first, { role: "user", content: "second task" })
+    const r3 = await transport.readTurn(nextRes, first)
+    expect(r3).toMatchObject({ status: "stop", text: "approved:MOCK_OK" })
+    expect(first.phase).toBe("complete")
+    expect(mock.calls.map((c) => c.path)).toEqual([
+      "/api/agent/conversation/round", "/api/agent/conversation/event", "/api/agent/conversation/turn",
+      "/api/agent/conversation/turn", "/api/agent/conversation/turn",
+    ])
+    const followTurn = mock.calls[4].body
+    expect(followTurn.conversationId).toBe(mock.calls[0].body.conversationId)
+    expect(followTurn.turnRequestId).not.toBe(nextTurn.turnRequestId)
+    expect(followTurn.message.type).toBe("user")
+    expect(followTurn.message.content).toEqual([{ type: "text", text: "second task" }])
+    expect(followTurn.messages).toBeUndefined()
   })
 
   test("HTTP refusals keep structured step/status/body; business and turn errors are classifiable", async () => {

@@ -17,6 +17,7 @@ export function fakeCatPaw() {
     roundBodies: [],
     rounds: 0,
     events: 0,
+    eventBodies: [],
     turns: 0,
     turnError: null, // "sse-error" makes the turn stream send an error frame
     // per-turn frame scripts: each shift() plays one entry as the turn's
@@ -39,6 +40,14 @@ export function fakeCatPaw() {
     // plugins#605. CatPawCLI was turned off by 2026-11-01.
     disabledSources: new Set(["CatPawCLI"]),
     turnBodies: [],
+    // Optional scripted summary_stream frame scripts (same object frames as a
+    // normal turn); empty → one cumulative summary message + retained id.
+    summaryResponses: [],
+    summaryBodies: [],
+    summaryCalls: 0,
+    resumeData: {}, // conversationId -> official resume-data.data payload
+    resumeCalls: [],
+    summaryDelayMs: 0,
     balanceCalls: 0,
     balancePlan: null, // extra userPlan fields a test sets (nextRefreshTime)
     // POST /api/agent/maas/model-types, the list the desktop client asks for
@@ -59,6 +68,7 @@ export function fakeCatPaw() {
       state.roundBodies = []
       state.rounds = 0
       state.events = 0
+      state.eventBodies = []
       state.turns = 0
       state.turnError = null
       state.turnFramesQueue = []
@@ -70,6 +80,12 @@ export function fakeCatPaw() {
       state.turnDelayMs = 0
       state.disabledSources = new Set(["CatPawCLI"])
       state.turnBodies = []
+      state.summaryResponses = []
+      state.summaryBodies = []
+      state.summaryCalls = 0
+      state.resumeData = {}
+      state.resumeCalls = []
+      state.summaryDelayMs = 0
       state.balanceCalls = 0
       state.balancePlan = null
       state.modelTypes = defaultModelTypes()
@@ -141,6 +157,14 @@ export function fakeCatPaw() {
         return json(200, { code: 0, message: "success", data: state.modelTypes, errorCode: null })
       }
 
+      if (url.pathname === "/api/agent/conversation/resume-data") {
+        if (req.method !== "GET") return json(405, { message: "method not allowed" })
+        const cid = url.searchParams.get("conversationId") || ""
+        state.resumeCalls.push(cid)
+        const data = state.resumeData[cid]
+        return data ? json(200, { code: 0, msg: "成功", data }) : json(200, { code: 403, msg: "您没有权限访问此会话" })
+      }
+
       if (url.pathname === "/api/agent/conversation/round") {
         state.rounds++
         state.roundBodies.push(body)
@@ -154,6 +178,7 @@ export function fakeCatPaw() {
 
       if (url.pathname === "/api/agent/conversation/event") {
         state.events++
+        state.eventBodies.push(body)
         if (state.eventStatus) return new Response("event refused", { status: state.eventStatus })
         if (body.conversationId !== state.conversations.at(-1)?.id) return json(400, { code: 400, msg: "event for unknown conversation" })
         return json(200, { code: 0 })
@@ -165,6 +190,19 @@ export function fakeCatPaw() {
         const conv = state.conversations.at(-1)
         if (body.source !== conv?.source || body.mode !== conv?.mode) return json(400, { code: 400, msg: `turn source/mode ${body.source}/${body.mode} differ from the round's` })
         if (body.conversationId !== conv?.id) return json(400, { code: 400, msg: "turn for unknown conversation" })
+        if (body.action === "summary_stream") {
+          state.summaryCalls++
+          state.summaryBodies.push(body)
+          const summaryFrames = state.summaryResponses.length
+            ? state.summaryResponses.shift()
+            : [
+                { message: { type: "user", messageId: "summary-msg-1", finished: false, content: [{ type: "text", text: "Compacted " }] } },
+                { message: { type: "user", messageId: "summary-msg-1", finished: true, content: [{ type: "text", text: "Compacted conversation summary" }] }, retainedMessageIds: ["retained-msg-1"] },
+                { contextInfo: { contextWindowTokens: 204800, maxOutputTokens: 32768, totalUsageTokens: 4000 } },
+              ]
+          if (state.summaryDelayMs) await new Promise((resolve) => setTimeout(resolve, state.summaryDelayMs))
+          return new Response(summaryFrames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
+        }
         if (state.turnStatus) return new Response("", { status: state.turnStatus })
         if (state.turnRaw) return new Response(state.turnRaw, { headers: { "content-type": "text/event-stream" } })
         if (state.turnError === "sse-error")

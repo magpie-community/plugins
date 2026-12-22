@@ -170,9 +170,9 @@ async function specOf(token, id, signal) {
 // magpie then sends this plugin images it refuses. No `limit` (the client
 // publishes no per-model context or output window; an invented number
 // would lie to the agent sizing its prompts)
-const configModel = (id, m) => ({
+const configModel = (id, m, includeImages = false) => ({
   name: m.name,
-  modalities: { input: ["text"], output: ["text"] },
+  modalities: { input: includeImages && m.image ? ["text", "image"] : ["text"], output: ["text"] },
   // magpie's own: the credit multiplier and the free mark, as the client shows them
   ...(m.rate !== undefined ? { rate: m.rate } : {}),
   ...(m.free ? { free: true } : {}),
@@ -534,9 +534,9 @@ function contextWindowMarker(omittedCount, omittedBytes, shortenedCount) {
 // Priority-aware context budgeting for the single flattened prompt. The
 // client's history is never modified; only this request's prompt view is
 // compacted. Returns the full prompt byte-for-byte when it already fits.
-function boundedPrompt(messages, modelType = 77) {
+function boundedPrompt(messages, modelType = 77, budget = UPSTREAM_BODY_BUDGET) {
   const full = buildPrompt(messages)
-  if (upstreamBodyBytes(full, modelType) <= UPSTREAM_BODY_BUDGET) return full
+  if (upstreamBodyBytes(full, modelType) <= budget) return full
   if (!Array.isArray(messages) || !messages.length) return full
 
   // buildPrompt has a special raw form for a single user message. Clip that
@@ -547,11 +547,11 @@ function boundedPrompt(messages, modelType = 77) {
     while (lo < hi) {
       const mid = Math.ceil((lo + hi) / 2)
       const candidate = clipUtf8Middle(full, mid, "message")
-      if (upstreamBodyBytes(candidate, modelType) <= UPSTREAM_BODY_BUDGET) lo = mid
+      if (upstreamBodyBytes(candidate, modelType) <= budget) lo = mid
       else hi = mid - 1
     }
     const clipped = clipUtf8Middle(full, lo, "message")
-    if (clipped && upstreamBodyBytes(clipped, modelType) <= UPSTREAM_BODY_BUDGET) return clipped
+    if (clipped && upstreamBodyBytes(clipped, modelType) <= budget) return clipped
     throw new Error("unable to fit the prompt under the request-size limit")
   }
 
@@ -574,7 +574,7 @@ function boundedPrompt(messages, modelType = 77) {
     return { i, role, kind, meta, text, bytes: utf8Size(text), escaped, cost: escaped + JSON_SEPARATOR_BYTES }
   })
   const baseCost = upstreamBodyBytes("", modelType)
-  const available = UPSTREAM_BODY_BUDGET - baseCost
+  const available = budget - baseCost
   const chosen = new Map()
   let used = 0
   const choose = (item, text = item.text) => {
@@ -744,12 +744,12 @@ function boundedPrompt(messages, modelType = 77) {
     return out.join("\n\n")
   }
   let result = render()
-  if (upstreamBodyBytes(result, modelType) > UPSTREAM_BODY_BUDGET) {
+  if (upstreamBodyBytes(result, modelType) > budget) {
     // Safety net only. With exact JSON byte accounting this is not expected,
     // but if an unforeseen encoding detail pushes it over, discard the OLDEST
     // non-system items first; the newest user turn is protected and may only
     // be clipped, never dropped.
-    for (let k = 0; k < items.length && upstreamBodyBytes(result, modelType) > UPSTREAM_BODY_BUDGET; k++) {
+    for (let k = 0; k < items.length && upstreamBodyBytes(result, modelType) > budget; k++) {
       const x = items[k]
       if (x.role === "system" || x.kind === "system" || !chosen.has(x.i)) continue
       if (latestUser && x.i === latestUser.i) continue
@@ -758,7 +758,7 @@ function boundedPrompt(messages, modelType = 77) {
       used -= cost
       result = render()
     }
-    if (upstreamBodyBytes(result, modelType) > UPSTREAM_BODY_BUDGET && latestUser) {
+    if (upstreamBodyBytes(result, modelType) > budget && latestUser) {
       if (chosen.has(latestUser.i)) {
         used -= jsonEscapedSize(chosen.get(latestUser.i)) + JSON_SEPARATOR_BYTES
         chosen.delete(latestUser.i)
@@ -767,7 +767,7 @@ function boundedPrompt(messages, modelType = 77) {
       result = render()
     }
   }
-  if (upstreamBodyBytes(result, modelType) > UPSTREAM_BODY_BUDGET) throw new Error("unable to fit the prompt under the request-size limit")
+  if (upstreamBodyBytes(result, modelType) > budget) throw new Error("unable to fit the prompt under the request-size limit")
   return result
 }
 
@@ -1570,9 +1570,8 @@ function streamStep(text, from, tools, toolChoice, memo) {
   return { emit, next: p, calls, broken }
 }
 
-// a whole reply → its calls and the text left to say: native tool_use
-// blocks win, and a text call beside them is the same call written out, so
-// it leaves the text either way
+// a whole reply → its calls and the text left to say: native tool_use blocks
+// win over an equivalent text call.
 function callsOfReply(uses, text, chat) {
   const native = toolCallsFromUses(uses, chat.tools, chat.tool_choice)
   const { calls, prose, broken } = splitReply(text, chat.tools, chat.tool_choice)
@@ -1646,7 +1645,13 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
   const convId = crypto.randomUUID()
   const msgId = crypto.randomUUID()
   const turnId = crypto.randomUUID()
-  const prompt = boundedPrompt(chat.messages ?? [], modelType)
+  // A client-side full-history fallback can arrive as 2+ MB / thousands of
+  // messages. Keep the upstream round itself small enough to finish well
+  // inside the gateway timeout instead of replaying an unbounded prompt.
+  let inboundBytes = 0
+  try { inboundBytes = Buffer.byteLength(JSON.stringify(chat.messages ?? []), "utf8") } catch {}
+  const budget = inboundBytes > 1_000_000 ? Math.min(UPSTREAM_BODY_BUDGET, 450_000) : UPSTREAM_BODY_BUDGET
+  const prompt = boundedPrompt(chat.messages ?? [], modelType, budget)
 
   // ① round: create the conversation
   const r1 = await gatewayPost(
@@ -1817,15 +1822,22 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
 // ── optional native tool protocol (opt-in, default OFF) ───────────────────
 // opt-in only: `options.nativeTools === true`. Everything this transport does
 // not explicitly accept falls through to the hardened text-tool adaptor below.
-function nativeToolsEligible(chat) {
+function nativeToolsEligible(chat, imagesEnabled = true) {
   if (normalizeToolChoice(chat.tool_choice).mode !== "auto") return false
   if (!Array.isArray(chat.messages) || chat.messages.length === 0) return false
-  if (!Array.isArray(chat.tools) || chat.tools.length === 0) return false
+  const hasTools = Array.isArray(chat.tools) && chat.tools.length > 0
+  let hasImages = false
   for (const m of chat.messages) {
     if (!m || typeof m !== "object") return false
     if (Array.isArray(m.content)) {
       for (const c of m.content) {
         if (!c || typeof c !== "object") return false
+        if (c.type === "image_url") {
+          if (m.role !== "user") return false
+          hasImages = true
+          continue
+        }
+        if (c.type === "input_image" || c.type === "image") return false
         if (c.type !== "text" && c.type !== "output_text") return false
         if (typeof c.text === "string" && c.text.startsWith("data:image/")) return false
       }
@@ -1834,57 +1846,861 @@ function nativeToolsEligible(chat) {
       if (!tc || tc.type !== "function" || !tc.id || typeof tc.function?.name !== "string") return false
     }
   }
+  if (hasImages && !imagesEnabled) return false
   try {
-    // Above this the bounded text path's priority compactor is safer: large
-    // native round bodies were observed hitting the upstream OpenResty timeout.
-    if (Buffer.byteLength(JSON.stringify(chat.messages), "utf8") > 700_000) return false
-    if (Buffer.byteLength(JSON.stringify(chat.tools), "utf8") > 120_000) return false
+    // Native-first: large histories may enter preflight; native_proto prunes
+    // old whole task groups to a steady-state byte target (and, if still
+    // needed, oldest images) before serializing. Only absurdly large input is
+    // rejected here; a single oversized indivisible group fails preflight and
+    // transparently uses the bounded text path.
+    const messageBytes = Buffer.byteLength(JSON.stringify(chat.messages), "utf8")
+    if (messageBytes > 32 * 1024 * 1024) return false
+    if (hasTools && Buffer.byteLength(JSON.stringify(chat.tools), "utf8") > 120_000) return false
   } catch { return false }
-  return true
+  return hasTools || hasImages
 }
 
 const NATIVE_CONTINUE_AFTER_TOOL = "Tool results were returned above. Continue the original task using those real results. If another tool call is genuinely needed, call it; otherwise answer the user. Do not repeat an identical tool call whose result is already present."
 
+// Official desktop modelParams.context tiers (labels as shown by the client).
+// The server returns these actual token windows in contextInfo; we only send
+// the declared numeric value to the same official requestContext field.
+const NATIVE_CONTEXT_ALIASES = Object.freeze({
+  "200K": "204800", "200KB": "204800", "204800": "204800",
+  "500K": "512000", "500KB": "512000", "512000": "512000",
+  "1M": "1024000", "1MB": "1024000", "1024000": "1024000",
+})
+
+function normalizeNativeContextLength(value) {
+  if (value === undefined || value === null) return null
+  if (typeof value !== "string" && typeof value !== "number") throw new TypeError("nativeContextLength must be a string or omitted")
+  const raw = String(value).trim()
+  if (!raw) return null
+  const key = raw.replace(/\s+/g, "").toUpperCase()
+  if (["DEFAULT", "AUTO", "OFF", "NONE"].includes(key)) return null
+  const canonical = NATIVE_CONTEXT_ALIASES[key]
+  if (!canonical) throw new TypeError(`unsupported nativeContextLength ${JSON.stringify(value)}; use default, 200K, 500K, or 1M`)
+  return canonical
+}
+
+// Precedence mirrors nativeTools: an explicit plugin option always wins, even
+// when it explicitly disables a tier; otherwise an environment override. No
+// value means omit requestContext entirely and keep the server's previous default.
+async function configuredNativeContextLength(options) {
+  if (options?.nativeContextLength !== undefined && options?.nativeContextLength !== null) {
+    return normalizeNativeContextLength(options.nativeContextLength)
+  }
+  const env = String(process.env.CATPAW_NATIVE_CONTEXT_LENGTH ?? "").trim()
+  if (env) return normalizeNativeContextLength(env)
+  return null
+}
+
+// Keep native conversation state for as long as a long agent task can stay idle
+// between user turns. The official client persists its CLI/agent sessions far
+// beyond an hour; the old 60-minute TTL caused otherwise resumable large
+// tasks to fall back to a fresh full-history round. Capacity is still bounded;
+// official resume-data recovery is layered on top for entries that are evicted
+// or predate the local table.
+const NATIVE_SESSION_TTL_MS = 24 * 60 * 60 * 1000
+const NATIVE_SESSION_MAX = 128
+const NATIVE_PENDING_MAX_IDS = 512
+// Bounded recovery receipts survive state eviction/TTL. They hold no raw
+// token and no tool schemas; resume-data confirms the server conversation
+// before any receipt is trusted.
+const NATIVE_ARCHIVE_MAX = 512
+const NATIVE_ARCHIVE_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+async function nativeTokenFingerprint(token) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(token)))
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")
+}
+
+// Session scope fingerprints must survive the client re-serializing the same
+// logical history: OpenAI-compatible clients legitimately reorder object keys
+// or change whitespace between turns, and the official stateful client does not
+// replay bytes at all. Hash the canonical JSON meaning instead of the raw
+// serialization so an unchanged conversation keeps matching its live state.
+// The raw form is still computed so state written by an older worker (which
+// stored the raw hash) keeps matching after an upgrade instead of replaying.
+async function nativeMessagesFingerprintPair(messages) {
+  const encoder = new TextEncoder()
+  const digest = async (text) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("")
+  const raw = await digest(JSON.stringify(messages))
+  const canonical = await digest(canonicalNativeJson(messages))
+  return { raw, canonical }
+}
+
+async function nativeMessagesFingerprint(messages) {
+  return (await nativeMessagesFingerprintPair(messages)).canonical
+}
+
+const fingerprintMatches = (stored, pair) => Boolean(stored) && (stored === pair.raw || stored === pair.canonical)
+
+function canonicalNativeJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalNativeJson).join(",")}]`
+  if (value && typeof value === "object") return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalNativeJson(value[key])}`).join(",")}}`
+  return JSON.stringify(value)
+}
+
+// Native tool arguments are a JSON-object string. OpenAI-compatible clients
+// legitimately re-serialize that same object with different whitespace/key
+// order between turns, so compare its JSON meaning rather than raw bytes.
+function sameNativeToolArguments(left, right) {
+  if (typeof left !== "string" || typeof right !== "string") return false
+  if (left === right) return true
+  try { return canonicalNativeJson(JSON.parse(left)) === canonicalNativeJson(JSON.parse(right)) } catch { return false }
+}
+
+// Text of the official finished `type:"user"` summary message. The summary is
+// the first element of the post-compaction transcript, so only its visible text
+// matters for rebuilding an equivalent local history.
+function nativeSummaryText(message) {
+  if (!message || !Array.isArray(message.content)) return ""
+  return message.content.map((block) => (block && typeof block.text === "string" ? block.text : "")).join("").trim()
+}
+
+// Mirrors native_proto.nativeContextBudget for synchronous session-store
+// decisions. totalUsageTokens / server contextInfo describe the conversation
+// server-side, including model output and tool context.
+function nativeContextTight(info) {
+  if (!info || typeof info !== "object") return false
+  const used = Number.isInteger(info.totalUsageTokens) ? info.totalUsageTokens : null
+  let threshold = null
+  if (Number.isInteger(info.contextWindowTokens) && info.contextWindowTokens > 0 && Number.isInteger(info.maxOutputTokens) && info.maxOutputTokens > 0) threshold = info.contextWindowTokens - Math.min(info.maxOutputTokens, 20000) - 13000
+  else if (Number.isInteger(info.maxTokens) && info.maxTokens > 0) threshold = info.maxTokens - 13000
+  else if (Number.isInteger(info.compactThresholdTokens) && info.compactThresholdTokens > 0) threshold = info.compactThresholdTokens
+  return threshold !== null && threshold > 0 && used !== null && used >= threshold
+}
+
+/**
+ * In-process mapping from the tool call ids returned by a native turn to that
+ * live NativeConversation. The next HTTP request from the same authenticated
+ * account that carries only those tool results continues the SAME conversation
+ * with one `/turn` (no repeated `/round`, no history re-upload). States are
+ * never shared across tokens/models/tool sets, expire, and are dropped on
+ * completion/error; after a worker restart the next request safely starts a
+ * fresh native round from the full history.
+ */
+function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions = NATIVE_SESSION_MAX, maxPendingIds = NATIVE_PENDING_MAX_IDS, archiveMax = NATIVE_ARCHIVE_MAX, archiveTtlMs = NATIVE_ARCHIVE_TTL_MS, now = Date.now, persistence = null } = {}) {
+  const sessions = new Set()
+  const pending = new Map()
+  let persistenceEnabled = Boolean(persistence)
+  const loaded = persistence?.load?.() || []
+  const archives = new Map()
+  for (const a of persistence?.loadArchive?.() || []) {
+    if (a && typeof a.conversationId === "string" && a.conversationId && typeof a.tokenHash === "string" && Number.isFinite(a.savedAt)) archives.set(a.conversationId, a)
+  }
+  let hydrated = false
+  const remove = (session) => {
+    if (!session) return
+    for (const id of session.pendingIds || []) if (pending.get(id) === session) pending.delete(id)
+    session.pendingIds = []
+    sessions.delete(session)
+  }
+  const prune = () => {
+    const t = now()
+    for (const s of [...sessions]) if (s.expiresAt <= t) remove(s)
+  }
+  const trim = () => {
+    while (sessions.size > maxSessions) {
+      let oldest = null
+      for (const s of sessions) if (!oldest || s.expiresAt < oldest.expiresAt) oldest = s
+      remove(oldest)
+    }
+  }
+  const toolScopeMatches = (session, toolNames, toolHash, toolRawHash = null) => {
+    if (typeof toolHash === "string") return typeof session.toolHash === "string" && (toolHash === session.toolHash || (typeof toolRawHash === "string" && toolRawHash === session.toolHash))
+    return !Array.isArray(toolNames) || (toolNames.length === session.state.availableTools.length && toolNames.every((n, i) => n === session.state.availableTools[i]))
+  }
+  // The official client rebuilds its local transcript as
+  // `[summaryMessage, ...retained]` after auto-compact and keeps sending only
+  // deltas from then on. We record the same baseline: the summary text plus the
+  // exact pre-compaction client history it replaces. Any later full-history
+  // fallback can then replay `[summary, ...post-compaction tail]` instead of the
+  // whole stale transcript that the server has already folded away.
+  const compactBaselineOf = (entry) => (entry && typeof entry.compactSummary === "string" && entry.compactSummary && Number.isInteger(entry.compactClientLength) && entry.compactClientLength >= 0 && typeof entry.preCompactHash === "string"
+    ? { compactSummary: entry.compactSummary, compactClientLength: entry.compactClientLength, preCompactHash: entry.preCompactHash }
+    : null)
+  const serializedState = (state) => ({
+    phase: state.phase, conversationId: state.conversationId, turnRequestId: state.turnRequestId, revision: state.revision,
+    pendingCalls: state.pendingCalls, modelType: state.modelType, systemPromptContext: state.systemPromptContext,
+    rulesMessage: state.rulesMessage, toolConfigs: state.toolConfigs, availableTools: state.availableTools,
+    contextLength: state.contextLength ?? null,
+  })
+  const persist = () => {
+    if (!persistence || !persistenceEnabled || !hydrated) return
+    const rows = [...sessions].filter((s) => s.completed || (s.pendingIds?.length || 0) > 0).map((s) => ({
+      stateData: serializedState(s.state), tokenHash: s.tokenHash, pendingIds: [...s.pendingIds], completed: s.completed === true,
+      expiresAt: s.expiresAt, clientHash: s.clientHash, clientLength: s.clientLength, finalText: s.finalText, contextInfo: s.contextInfo, toolHash: s.toolHash,
+      compactSummary: s.compactSummary ?? null, compactClientLength: s.compactClientLength ?? null, preCompactHash: s.preCompactHash ?? null,
+      sessionKey: s.sessionKey ?? null,
+    }))
+    for (const s of sessions) {
+      if (!s.completed && !(s.pendingIds?.length > 0)) continue
+      const cid = s.state?.conversationId
+      if (typeof cid !== "string" || !cid) continue
+      archives.delete(cid)
+      archives.set(cid, {
+        conversationId: cid, tokenHash: s.tokenHash, modelType: s.state.modelType, toolHash: s.toolHash,
+        contextLength: s.state.contextLength ?? null, completed: s.completed === true, pendingIds: [...s.pendingIds],
+        clientHash: s.clientHash, clientLength: s.clientLength, finalText: s.finalText,
+        contextInfo: s.contextInfo || null, savedAt: now(),
+        compactSummary: s.compactSummary ?? null, compactClientLength: s.compactClientLength ?? null, preCompactHash: s.preCompactHash ?? null,
+        sessionKey: s.sessionKey ?? null,
+      })
+    }
+    const cutoff = now() - archiveTtlMs
+    for (const [cid, a] of archives) if (!Number.isFinite(a.savedAt) || a.savedAt < cutoff) archives.delete(cid)
+    while (archives.size > archiveMax) archives.delete(archives.keys().next().value)
+    persistence.save(rows, [...archives.values()])
+  }
+  return {
+    close() {
+      persistenceEnabled = false
+      try { persistence?.release?.() } catch {}
+    },
+    hydrate(StateClass) {
+      if (hydrated) return
+      hydrated = true
+      for (const raw of loaded) {
+        try {
+          const sd = raw?.stateData
+          if (!sd || typeof sd.conversationId !== "string" || !sd.conversationId || typeof raw.tokenHash !== "string" || !raw.tokenHash) continue
+          if (!Array.isArray(sd.pendingCalls) || !Array.isArray(sd.toolConfigs) || !Array.isArray(sd.availableTools)) continue
+          if (!Array.isArray(sd.pendingCalls) || sd.pendingCalls.some((c) => !c || typeof c.id !== "string" || !c.id || typeof c.name !== "string" || typeof c.arguments !== "string")) continue
+          const rawIds = Array.isArray(raw.pendingIds) ? raw.pendingIds : []
+          if (rawIds.some((id) => typeof id !== "string" || !id) || new Set(rawIds).size !== rawIds.length) continue
+          const state = new StateClass()
+          state.phase = sd.phase
+          state.conversationId = sd.conversationId
+          state.turnRequestId = typeof sd.turnRequestId === "string" ? sd.turnRequestId : null
+          state.revision = Number.isInteger(sd.revision) && sd.revision >= 0 ? sd.revision : 0
+          state.lastSnapshot = null; state.lastTurn = null; state.error = null
+          state.pendingCalls = sd.pendingCalls
+          state.modelType = Number.isInteger(sd.modelType) ? sd.modelType : 77
+          state.contextLength = typeof sd.contextLength === "string" && /^[1-9][0-9]*$/.test(sd.contextLength) ? sd.contextLength : null
+          state.systemPromptContext = typeof sd.systemPromptContext === "string" ? sd.systemPromptContext : ""
+          state.rulesMessage = typeof sd.rulesMessage === "string" ? sd.rulesMessage : ""
+          state.toolConfigs = sd.toolConfigs; state.availableTools = sd.availableTools
+          const expiresAt = Number.isFinite(raw.expiresAt) ? raw.expiresAt : 0
+          const session = { state, tokenHash: raw.tokenHash, pendingIds: [...rawIds], completed: raw.completed === true, expiresAt, clientHash: raw.clientHash, clientLength: raw.clientLength, finalText: raw.finalText, contextInfo: raw.contextInfo || null, toolHash: typeof raw.toolHash === "string" ? raw.toolHash : undefined, ...compactBaselineOf(raw) }
+          if (typeof raw.sessionKey === "string" && raw.sessionKey) session.sessionKey = raw.sessionKey
+          if (session.completed) {
+            if (state.phase !== "complete" || typeof session.clientHash !== "string" || !Number.isInteger(session.clientLength) || typeof session.finalText !== "string") continue
+            session.pendingIds = []
+          } else {
+            if (state.phase !== "awaiting_tools" || !rawIds.length) continue
+            const ids = state.pendingCalls.map((c) => c.id)
+            if (ids.length !== rawIds.length || ids.some((id) => !session.pendingIds.includes(id))) continue
+            session.pendingIds = ids
+          }
+          if (session.pendingIds.length) {
+            const clash = session.pendingIds.find((id) => pending.has(id))
+            if (clash !== undefined) {
+              // Ambiguous reused ids: drop both the old owner and this new
+              // owner so neither conversation can be cross-wired.
+              for (const id of session.pendingIds) { const old = pending.get(id); if (old) remove(old) }
+              continue
+            }
+          }
+          sessions.add(session)
+          for (const id of session.pendingIds) pending.set(id, session)
+        } catch { /* ignore a damaged saved entry, keep loading others */ }
+      }
+      loaded.length = 0
+      prune()
+      persist()
+    },
+    create(state, tokenHash, toolHash, sessionKey = null) {
+      const session = { state, tokenHash, toolHash: typeof toolHash === "string" ? toolHash : undefined, sessionKey: typeof sessionKey === "string" && sessionKey ? sessionKey : null, pendingIds: [], completed: false, expiresAt: now() + ttlMs }
+      sessions.add(session)
+      prune()
+      return session
+    },
+    findArchivedPending(messages, { tokenHash, modelType, toolHash, toolRawHash = null, contextLength = null }) {
+      if (!Array.isArray(messages) || !messages.length) return null
+      // Queued user messages after the tool run are not part of the archived
+      // tool group; mirror claim()'s trailing-user skip before matching.
+      let toolEnd = messages.length
+      while (toolEnd > 0 && messages[toolEnd - 1]?.role === "user") toolEnd -= 1
+      let start = toolEnd
+      while (start > 0 && start <= toolEnd && messages[start - 1]?.role === "tool") start -= 1
+      const assistant = messages[start - 1]
+      const historyCalls = Array.isArray(assistant?.tool_calls) ? assistant.tool_calls : []
+      if (assistant?.role !== "assistant" || !historyCalls.length) return null
+      const ids = new Set(historyCalls.map((c) => c?.id).filter((id) => typeof id === "string" && id))
+      if (ids.size !== historyCalls.length) return null
+      let best = null
+      for (const a of archives.values()) {
+        if (a.completed || a.tokenHash !== tokenHash || a.modelType !== modelType || (a.toolHash !== toolHash && a.toolHash !== toolRawHash)) continue
+        if (!Array.isArray(a.pendingIds) || a.pendingIds.length !== ids.size || a.pendingIds.some((id) => !ids.has(id))) continue
+        if (!best || a.savedAt > best.savedAt) best = a
+      }
+      return best
+    },
+    async findArchivedCompleted(messages, { tokenHash, modelType, toolHash, toolRawHash = null, contextLength = null }) {
+      if (!Array.isArray(messages) || messages.length < 2) return null
+      for (const a of [...archives.values()].sort((x, y) => y.savedAt - x.savedAt)) {
+        if (!a.completed || a.tokenHash !== tokenHash || a.modelType !== modelType || (a.toolHash !== toolHash && a.toolHash !== toolRawHash)) continue
+        if (!Number.isInteger(a.clientLength) || messages.length !== a.clientLength + 2) continue
+        const assistant = messages[a.clientLength], nextUser = messages[a.clientLength + 1]
+        if (assistant?.role !== "assistant" || nextUser?.role !== "user") continue
+        const text = typeof assistant.content === "string" ? assistant.content : Array.isArray(assistant.content) ? assistant.content.map((b) => typeof b === "string" ? b : b?.type === "text" ? b.text || "" : "").join("") : ""
+        if (text.trim() !== String(a.finalText ?? "").trim()) continue
+        if (!fingerprintMatches(a.clientHash, await nativeMessagesFingerprintPair(messages.slice(0, a.clientLength)))) continue
+        return a
+      }
+      return null
+    },
+    restoreArchived(entry, state) {
+      if (!entry) return null
+      const existing = [...sessions].find((s) => s.state.conversationId === entry.conversationId)
+      if (existing) {
+        // A tier change invalidates the old budget scope, but the server
+        // conversation is still the same account/model/tool-bound thread.
+        // Only replace an idle state after official resume-data proved it.
+        if (existing.state.phase !== "awaiting_tools" && existing.state.phase !== "complete") return null
+        remove(existing)
+      }
+      if (!state || state.conversationId !== entry.conversationId || state.modelType !== entry.modelType) return null
+      const ids = entry.completed ? [] : [...(entry.pendingIds || [])]
+      if (ids.some((id) => pending.has(id))) return null
+      const session = {
+        state, tokenHash: entry.tokenHash, toolHash: entry.toolHash, pendingIds: ids,
+        completed: entry.completed === true, expiresAt: now() + ttlMs,
+        clientHash: entry.clientHash, clientLength: entry.clientLength, finalText: entry.finalText,
+        contextInfo: entry.contextLength === (state.contextLength ?? null) ? (entry.contextInfo || null) : null,
+        ...compactBaselineOf(entry),
+        sessionKey: typeof entry.sessionKey === "string" && entry.sessionKey ? entry.sessionKey : null,
+      }
+      sessions.add(session)
+      for (const id of ids) pending.set(id, session)
+      persist()
+      return session
+    },
+    /**
+     * Find the auto-compacted baseline that replaces an earlier span of this
+     * client history. The official client keeps `[summaryMessage, ...retained]`
+     * after compacting; we verify the stored pre-compaction fingerprint against
+     * the incoming replay before reusing it, so a rewritten transcript never
+     * gets a foreign summary grafted on.
+     */
+    async findCompactBaseline(messages, { tokenHash, modelType, toolHash, toolRawHash = null }) {
+      if (!Array.isArray(messages) || !messages.length) return null
+      const live = [...sessions]
+        .filter((s) => s.tokenHash === tokenHash && s.state.modelType === modelType && toolScopeMatches(s, null, toolHash, toolRawHash))
+        .sort((a, b) => b.expiresAt - a.expiresAt)
+      const saved = [...archives.values()]
+        .filter((a) => a.tokenHash === tokenHash && a.modelType === modelType && a.toolHash === toolHash)
+        .sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0))
+      for (const entry of [...live, ...saved]) {
+        const baseline = compactBaselineOf(entry)
+        if (!baseline) continue
+        const length = baseline.compactClientLength
+        if (length > messages.length) continue
+        if (!fingerprintMatches(baseline.preCompactHash, await nativeMessagesFingerprintPair(messages.slice(0, length)))) continue
+        return { compactSummary: baseline.compactSummary, compactClientLength: length }
+      }
+      return null
+    },
+    claim(messages, { tokenHash, modelType, toolNames, toolHash, toolRawHash = null, contextLength = null, sessionKey = null, toolState = null }) {
+      prune()
+      if (!Array.isArray(messages) || !messages.length) return null
+      let toolEnd = messages.length
+      while (toolEnd > 0 && messages[toolEnd - 1]?.role === "user") toolEnd -= 1
+      let start = toolEnd
+      while (start > 0 && messages[start - 1]?.role === "tool") start -= 1
+      const trailing = messages.slice(start, toolEnd)
+      const queuedUsers = messages.slice(toolEnd)
+      if (!trailing.length) return null
+      if (queuedUsers.some((m) => m?.role !== "user")) return null
+      const firstId = trailing[0]?.tool_call_id
+      let session = pending.get(firstId)
+      if (!session && sessionKey) {
+        // A gateway session id is an explicit thread identity. If the pending
+        // index lost the entry (or the id was re-derived), the bound live
+        // conversation can still prove this tool result belongs to it.
+        const bound = [...sessions].find((s) => s.sessionKey === sessionKey && s.tokenHash === tokenHash && s.state.phase === "awaiting_tools" && Array.isArray(s.pendingIds) && s.pendingIds.includes(firstId))
+        if (bound) session = bound
+      }
+      if (!session || session.tokenHash !== tokenHash) return null
+      const state = session.state
+      if (state.phase !== "awaiting_tools") return null
+      const sameThread = Boolean(sessionKey && (session.sessionKey === sessionKey || !session.sessionKey))
+      const adoptModelType = state.modelType !== modelType
+      if (adoptModelType && !sameThread) return null
+      const ids = session.pendingIds
+      if (trailing.length !== ids.length) return null
+      const expected = new Set(ids)
+      if (trailing.some((m) => !expected.has(m.tool_call_id) || pending.get(m.tool_call_id) !== session)) return null
+      const assistant = messages[start - 1]
+      const historyCalls = Array.isArray(assistant?.tool_calls) ? assistant.tool_calls : []
+      if (assistant?.role !== "assistant" || historyCalls.length !== ids.length || new Set(historyCalls.map((c) => c?.id)).size !== ids.length || historyCalls.some((c) => !expected.has(c?.id))) return null
+      for (const historyCall of historyCalls) {
+        const original = state.pendingCalls.find((c) => c.id === historyCall.id)
+        if (!original || historyCall.type !== "function" || historyCall.function?.name !== original.name || !sameNativeToolArguments(historyCall.function?.arguments, original.arguments)) return null
+      }
+      const adoptTools = !toolScopeMatches(session, toolNames, toolHash, toolRawHash)
+      if (adoptTools && !sameThread) return null
+      const byId = new Map(trailing.map((m) => [m.tool_call_id, m]))
+      if (byId.size !== ids.length) return null
+      // Everything is proven: only now adopt the new thread attributes, so a
+      // rejected claim never leaves partial state behind.
+      if (sessionKey && !session.sessionKey) session.sessionKey = sessionKey
+      if (adoptModelType) state.modelType = modelType
+      if (adoptTools) {
+        if (toolState && Array.isArray(toolState.configs) && Array.isArray(toolState.available)) {
+          state.toolConfigs = toolState.configs
+          state.availableTools = toolState.available
+        }
+        session.toolHash = toolHash
+      }
+      if ((state.contextLength ?? null) !== contextLength) {
+        // Official keeps a single conversation alive across context-tier menu
+        // changes; the server reports the new budget in contextInfo. Adopt the
+        // tier only once the continuation is fully proven.
+        state.contextLength = contextLength
+        session.contextInfo = null
+      }
+      // At the official threshold the caller first requests summary_stream on
+      // this live conversation. If compaction cannot be proven successful it
+      // falls back to a fresh byte-budgeted round.
+      const needsSummary = nativeContextTight(session.contextInfo)
+      const results = ids.map((id) => ({ toolCallId: id, content: byId.get(id).content }))
+      for (const id of ids) pending.delete(id)
+      session.pendingIds = []
+      session.expiresAt = now() + ttlMs
+      persist()
+      return { session, state, results, needsSummary, queuedUsers }
+    },
+    async claimNextUser(messages, { tokenHash, modelType, toolNames, toolHash, toolRawHash = null, contextLength = null, sessionKey = null, toolState = null }) {
+      prune()
+      if (!Array.isArray(messages) || messages.length < 2) return null
+      for (const session of [...sessions]) {
+        if (!session.completed || session.tokenHash !== tokenHash) continue
+        const state = session.state
+        if (state.phase !== "complete") continue
+        // A gateway session id is the official stateful thread identity: the
+        // same client session keeps its Miaoshou conversation even when the
+        // selected model or the tool catalog changed between turns.
+        const sameThread = Boolean(sessionKey && session.sessionKey === sessionKey)
+        if (!sameThread) {
+          if (state.modelType !== modelType) continue
+          if (!toolScopeMatches(session, toolNames, toolHash, toolRawHash)) continue
+        }
+        if (!Number.isInteger(session.clientLength) || messages.length < session.clientLength + 2) continue
+        const assistant = messages[session.clientLength]
+        if (assistant?.role !== "assistant") continue
+        if (!sameThread) {
+          const text = typeof assistant.content === "string" ? assistant.content : Array.isArray(assistant.content) ? assistant.content.map((b) => typeof b === "string" ? b : b?.type === "text" ? b.text || "" : "").join("") : ""
+          if (text.trim() !== String(session.finalText ?? "").trim()) continue
+        }
+        const prefix = await nativeMessagesFingerprintPair(messages.slice(0, session.clientLength))
+        // Hashing tens of KB is async. A concurrent request for the same next
+        // user task may have consumed this completed session while we awaited;
+        // re-check ownership atomically before mutating or returning it.
+        if (!sessions.has(session) || !session.completed || session.tokenHash !== tokenHash || state.phase !== "complete") continue
+        if (!fingerprintMatches(session.clientHash, prefix)) continue
+        if (sessionKey && !session.sessionKey) session.sessionKey = sessionKey
+        // Clients append several user-role messages after one assistant answer
+        // (the real prompt plus injected goal/reminder notes). They are one
+        // queued batch on the same conversation, exactly like the official
+        // client's pendingRoundMessages — not a reason to replay history.
+        const nextUsers = messages.slice(session.clientLength + 1)
+        if (!nextUsers.length || nextUsers.some((m) => m?.role !== "user")) continue
+        if (sameThread) {
+          if (state.modelType !== modelType) state.modelType = modelType
+          if (!toolScopeMatches(session, toolNames, toolHash, toolRawHash)) {
+            if (toolState && Array.isArray(toolState.configs) && Array.isArray(toolState.available)) {
+              state.toolConfigs = toolState.configs
+              state.availableTools = toolState.available
+            }
+            session.toolHash = toolHash
+          }
+        }
+        if ((state.contextLength ?? null) !== contextLength) {
+          // Same conversation, new context tier: keep the thread and let the
+          // server report the new budget instead of replaying the history.
+          state.contextLength = contextLength
+          session.contextInfo = null
+        }
+        const needsSummary = nativeContextTight(session.contextInfo)
+        session.completed = false
+        session.expiresAt = now() + ttlMs
+        persist()
+        return { session, state, message: nextUsers.length === 1 ? nextUsers[0] : undefined, users: nextUsers, needsSummary }
+      }
+      return null
+    },
+    settle(opened, result) {
+      const session = opened.session
+      if (!session) return
+      remove(session)
+      session.contextInfo = result.contextInfo || null
+      session.expiresAt = now() + ttlMs
+      if (result.calls.length) {
+        const ids = opened.state.pendingCalls.map((c) => c.id)
+        if (!ids.length || ids.length > maxPendingIds) { persist(); return }
+        if (new Set(ids).size !== ids.length) { persist(); return }
+        // tool_call_id is the only join key the client gives us on the next
+        // HTTP request. If two live conversations ever return the same id,
+        // neither can be resumed safely: discard the old owner and leave this
+        // one unarmed, so both next requests fall back to a fresh round.
+        const conflicts = ids.filter((id) => pending.has(id))
+        if (conflicts.length) {
+          for (const id of conflicts) { const old = pending.get(id); if (old) remove(old) }
+          persist()
+          return
+        }
+        session.pendingIds = ids
+        sessions.add(session)
+        for (const id of ids) pending.set(id, session)
+      } else {
+        // A clean final answer stays reusable for the next new user task.
+        // Match is by SHA-256 of the complete prior client history plus the
+        // exact assistant text, scoped to the same token/model/tools.
+        if (!opened.clientHash || !Number.isInteger(opened.clientLength)) { persist(); return }
+        session.completed = true
+        session.clientHash = opened.clientHash
+        session.clientLength = opened.clientLength
+        session.finalText = result.text
+        sessions.add(session)
+      }
+      trim()
+      persist()
+    },
+    /**
+     * Gateway session-id catch-up: the client session is the same thread, but
+     * its replayed history no longer matches the stored fingerprint (client
+     * compaction, or another provider answered a step). The official stateful
+     * client never re-uploads history at all — it just sends the new user
+     * message(s) on the same conversation. Do exactly that: deliver the
+     * trailing user-role block to the bound conversation, without requiring
+     * the prefix hash to match.
+     */
+    async claimBySessionCatchup(messages, { tokenHash, modelType, toolNames, toolHash, toolRawHash = null, contextLength = null, sessionKey = null, toolState = null }) {
+      if (!sessionKey || !Array.isArray(messages) || !messages.length) return null
+      let start = messages.length
+      while (start > 0 && messages[start - 1]?.role === "user") start -= 1
+      if (start === 0) return null
+      const trailingUsers = messages.slice(start)
+      // Catch-up only delivers a pure new-user-message block. A tail that
+      // still carries tool results belongs to the claim() path; dropping
+      // those results would lose real tool output. Likewise a request ending
+      // in a tool result has no trailing users to deliver.
+      if (!trailingUsers.length) return null
+      if (messages[start - 1]?.role === "tool") return null
+      // A gateway session key may be bound to more than one state: the real
+      // thread and, possibly, auxiliary requests that once shared the header
+      // (e.g. a context-checkpoint summarization call). Skip candidates whose
+      // stored history is only a tiny sliver of the incoming history, then
+      // catch up on the most recently used remaining conversation. Do NOT
+      // prefer a larger older conversation: after client-side compaction a
+      // newer, smaller round is the real thread while an old large one is not.
+      let chosen = null
+      for (const candidate of sessions) {
+        if (!candidate.completed || candidate.tokenHash !== tokenHash) continue
+        if (candidate.sessionKey !== sessionKey) continue
+        if (candidate.state.phase !== "complete") continue
+        const known = candidate.clientLength ?? 0
+        if (known * 4 + 16 < messages.length) continue
+        if (!chosen || candidate.expiresAt > chosen.expiresAt) chosen = candidate
+      }
+      const session = chosen
+      if (session) {
+        const state = session.state
+        if (state.modelType !== modelType) state.modelType = modelType
+        if (!toolScopeMatches(session, toolNames, toolHash, toolRawHash)) {
+          if (toolState && Array.isArray(toolState.configs) && Array.isArray(toolState.available)) {
+            state.toolConfigs = toolState.configs
+            state.availableTools = toolState.available
+          }
+          session.toolHash = toolHash
+        }
+        if ((state.contextLength ?? null) !== contextLength) {
+          state.contextLength = contextLength
+          session.contextInfo = null
+        }
+        const needsSummary = nativeContextTight(session.contextInfo)
+        session.completed = false
+        session.expiresAt = now() + ttlMs
+        persist()
+        return { session, state, users: trailingUsers, message: trailingUsers.length === 1 ? trailingUsers[0] : undefined, needsSummary, catchup: true }
+      }
+      return null
+    },
+    discard(opened) {
+      remove(opened?.session)
+      persist()
+    },
+    state() {
+      prune()
+      return { sessions: sessions.size, pendingIds: pending.size }
+    },
+  }
+}
+
+// Official client resume: when an idle conversation is no longer in the live
+// table (TTL/capacity/restart), resume-data supplies the authoritative last
+// assistant message for a locally retained conversation receipt. The receipt
+// only says where to look; the server response must match the exact client
+// history scope before the state is rebuilt and normal claim rules run.
+async function officialNativeResumeData(token, conversationId, signal) {
+  const res = await fetch(`${ORIGIN}/api/agent/conversation/resume-data?conversationId=${encodeURIComponent(conversationId)}`, {
+    method: "GET", headers: gatewayHeaders(token), signal,
+  })
+  const text = await res.text()
+  if (!res.ok) throw new Error(`official resume-data HTTP ${res.status}`)
+  let json
+  try { json = JSON.parse(text) } catch { throw new Error("official resume-data returned non-JSON") }
+  if (json?.code !== 0 || !json?.data || typeof json.data !== "object") throw new Error("official resume-data did not confirm the conversation")
+  return json.data
+}
+
+async function tryReviveArchivedNative({ proto, store, token, input, chat, modelType, toolHash, toolRawHash, contextLength, timeout }) {
+  if (!store) return false
+  const tokenHash = await nativeTokenFingerprint(token)
+  const identity = { tokenHash, modelType, toolHash, toolRawHash, contextLength }
+  const pendingEntry = store.findArchivedPending(input, identity)
+  if (pendingEntry) {
+    let data
+    try { data = await officialNativeResumeData(token, pendingEntry.conversationId, timeout) } catch (e) { if (timeout.aborted) throw e; return false }
+    const last = data.lastAssistantMessage
+    const calls = Array.isArray(last?.toolCalls) ? last.toolCalls : []
+    if (last?.type === "assistant" && calls.length === pendingEntry.pendingIds.length && calls.every((c) => c && typeof c.id === "string" && c.id && typeof c.name === "string" && c.name && typeof c.arguments === "string")) {
+      const ids = new Set(calls.map((c) => c.id))
+      if (ids.size === calls.length && pendingEntry.pendingIds.every((id) => ids.has(id))) {
+        let tools
+        try { tools = proto.prepareNativeTools({ tools: chat.tools ?? [], tool_choice: chat.tool_choice ?? "auto" }) } catch { return false }
+        const state = new proto.NativeConversation({ contextLength })
+        state.conversationId = pendingEntry.conversationId
+        state.modelType = modelType
+        state.contextLength = contextLength
+        state.phase = "awaiting_tools"
+        state.pendingCalls = calls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments }))
+        state.toolConfigs = tools.configs
+        state.availableTools = tools.available
+        // The archived receipt has no directives; rebuild them from the same
+        // system/developer messages this request carries so turn 2+ keeps them.
+        try {
+          const rebuilt = proto.buildNativeHistory(input, () => crypto.randomUUID())
+          state.systemPromptContext = rebuilt.system_prompt || ""
+          state.rulesMessage = rebuilt.rules_message || ""
+        } catch { return false }
+        return Boolean(store.restoreArchived(pendingEntry, state))
+      }
+    }
+    return false
+  }
+  const completedEntry = await store.findArchivedCompleted(input, identity)
+  if (!completedEntry) return false
+  let data
+  try { data = await officialNativeResumeData(token, completedEntry.conversationId, timeout) } catch (e) { if (timeout.aborted) throw e; return false }
+  const last = data.lastAssistantMessage
+  if (last?.type !== "assistant" || (Array.isArray(last.toolCalls) && last.toolCalls.length) || String(last.content ?? "").trim() !== String(completedEntry.finalText ?? "").trim()) return false
+  let tools
+  try { tools = proto.prepareNativeTools({ tools: chat.tools ?? [], tool_choice: chat.tool_choice ?? "auto" }) } catch { return false }
+  const state = new proto.NativeConversation({ contextLength })
+  state.conversationId = completedEntry.conversationId
+  state.modelType = modelType
+  state.contextLength = contextLength
+  state.phase = "complete"
+  state.pendingCalls = []
+  state.toolConfigs = tools.configs
+  state.availableTools = tools.available
+  // The archived receipt has no directives; rebuild them from this request's
+  // system/developer messages, exactly like the pending branch above, so a
+  // revived completed conversation keeps them on the next turn.
+  try {
+    const rebuilt = proto.buildNativeHistory(input, () => crypto.randomUUID())
+    state.systemPromptContext = rebuilt.system_prompt || ""
+    state.rulesMessage = rebuilt.rules_message || ""
+  } catch { return false }
+  return Boolean(store.restoreArchived(completedEntry, state))
+}
+
+/**
+ * Latency-safe budget for a full-history fallback round, keyed on the raw
+ * inbound body size. 妙手's edge gateway answers 504 after roughly 96 seconds;
+ * a ~450 KB replay (~200k tokens) can outrun that, while anything at or below
+ * ~300 KB stays comfortably inside it. Ordinary sized requests keep the
+ * steady-state target (`null`), and the vision budget is untouched because
+ * buildNativeRound only prunes images down to its own hard cap.
+ */
+export function nativeFallbackBudgets(inboundBytes) {
+  const bytes = Number(inboundBytes)
+  if (!Number.isFinite(bytes) || bytes <= 0) return { historyTargetBytes: null, bodyBudget: null }
+  if (bytes > 1_500_000) return { historyTargetBytes: 200_000, bodyBudget: 300_000 }
+  if (bytes > 350_000) return { historyTargetBytes: 180_000, bodyBudget: 260_000 }
+  return { historyTargetBytes: null, bodyBudget: null }
+}
+
 /**
  * Prepare a native round and wait until round, event and turn were accepted.
+ * A matching pending tool-call continuation reuses its live conversation and
+ * sends only `/turn` with the new tool results.
  * Shape validation happens before the first request is sent; a validation
  * rejection returns null so the caller transparently uses the default text
  * path instead. Network/upstream refusals are thrown and keep their status.
  */
-async function openNativeToolChat({ token, chat, spec, signal }) {
+async function openNativeToolChat({ token, chat, spec, signal, store, contextLength = null, imagesEnabled = true, auditPath = null, sessionKey = null }) {
   const proto = await import("./native_proto.mjs")
+  if (store) store.hydrate(proto.NativeConversation)
   const input = Array.isArray(chat.messages) ? chat.messages.slice() : []
   if (!input.length) return null
-  const lastRole = input[input.length - 1]?.role
-  if (lastRole === "tool") input.push({ role: "user", content: NATIVE_CONTINUE_AFTER_TOOL })
+  const callerSignal = signal ?? AbortSignal.timeout(15 * 60e3)
+  // One controller covers both the caller's timeout/abort and a downstream
+  // SSE consumer cancelling its response body after headers were committed.
+  const abortController = new AbortController()
+  const timeout = AbortSignal.any([callerSignal, abortController.signal])
+  const abort = () => { try { abortController.abort("native downstream cancelled") } catch {} }
+  const modelType = spec?.type ?? modelTypeOf(chat.model)
+  const transport = new proto.NativeHTTPTransport({ origin: ORIGIN, headers: gatewayHeaders(token), fetchImpl: fetch, auditPath })
+  const tokenHash = await nativeTokenFingerprint(token)
+  const clientLength = input.length
+  const clientHash = await nativeMessagesFingerprint(input)
+  // 妙手的 openresty 边缘大约 96 秒返回 504；实测 ~450KB（≈20 万 token）的
+  // 整段重放可能跑赢这个超时，而 ≲300KB 的回合稳定在 60 秒内。只有"匹配不到
+  // 续接、必须全量重放"的灾难路径才收紧预算；普通请求仍走 stable 目标，
+  // 有图会话的 1MB 视觉预算不受影响（由 buildNativeRound 单独处理）。
+  let inboundBytes = 0
+  try { inboundBytes = Buffer.byteLength(JSON.stringify(input), "utf8") } catch {}
+  const { historyTargetBytes, bodyBudget: nativeBodyBudget } = nativeFallbackBudgets(inboundBytes)
+  const toolNames = Array.isArray(chat.tools) ? chat.tools.map((t) => t?.function?.name) : []
+  const toolHashes = await nativeMessagesFingerprintPair(Array.isArray(chat.tools) ? chat.tools : [])
+  const toolHash = toolHashes.canonical
+  const toolRawHash = toolHashes.raw
+  let toolState = null
+  try { toolState = proto.prepareNativeTools({ tools: chat.tools ?? [], tool_choice: chat.tool_choice ?? "auto" }) } catch {}
+  if (store) {
+    const scope = { tokenHash, modelType, toolNames, toolHash, toolRawHash, contextLength, sessionKey, toolState }
+    // Claim the LIVE conversation first. Archive/recovery must never run for a
+    // live turn: persist() mirrors every live session into archives, so reviving
+    // here would add a resume-data request per normal turn and could replace a
+    // healthy live state with one missing its directives.
+    let liveClaimDiscarded = false
+    const useClaim = async (claim) => {
+      if (!claim) return null
+      if (claim.needsSummary) {
+        try {
+          const packed = await transport.summaryStream(claim.state, timeout)
+          claim.session.contextInfo = packed.contextInfo || null
+          claim.session.compacted = true
+          // Keep the official post-compact transcript: `[summaryMessage, ...]`.
+          // Later fallbacks rebuild from this baseline instead of re-uploading
+          // (and re-trimming) the stale pre-compaction history.
+          const summaryText = nativeSummaryText(packed.summaryMessage)
+          if (summaryText) {
+            claim.session.compactSummary = summaryText
+            claim.session.preCompactHash = clientHash
+            claim.session.compactClientLength = clientLength
+          }
+        } catch (e) {
+          // A caller cancellation is not an upstream summary refusal. Do not
+          // start extra work (a fresh round) for a request that is already gone.
+          if (timeout.aborted) { store.discard({ session: claim.session }); liveClaimDiscarded = true; throw e }
+          // Official auto-compact falls through to the next turn when its
+          // summary fails; the conversation itself stays authoritative. Do the
+          // same instead of discarding the thread and replaying the full
+          // history into a brand-new conversation.
+        }
+      }
+      try {
+        const response = claim.queuedUsers?.length
+          ? await transport.openQueuedRound(claim.state, {
+              results: claim.results,
+              userMessages: ((imagesEnabled ? await proto.prepareNativeImages(claim.queuedUsers) : { messages: claim.queuedUsers })).messages,
+            }, timeout)
+          : Array.isArray(claim.users) && claim.users.length > 1
+            ? await transport.continueWithQueuedUsers(claim.state, ((imagesEnabled ? await proto.prepareNativeImages(claim.users) : { messages: claim.users })).messages, timeout)
+            : claim.message
+              ? await transport.continueWithUserMessage(claim.state, (imagesEnabled ? await proto.prepareNativeImages([claim.message]) : { messages: [claim.message] }).messages[0], timeout)
+              : await transport.continueWithToolResults(claim.state, claim.results, timeout)
+        return { state: claim.state, transport, response, session: claim.session, store, clientLength, clientHash, abort }
+      } catch (e) {
+        store.discard({ session: claim.session })
+        liveClaimDiscarded = true
+        // Only a shape/size rejection before the turn is sent may fall back to
+        // a full fresh round. HTTP refusals keep their gateway classification.
+        if (!(e instanceof proto.NativeValidationError)) throw e
+        return null
+      }
+    }
+    let opened = await useClaim(store.claim(input, scope))
+    if (opened) return opened
+    opened = await useClaim(await store.claimNextUser(input, scope))
+    if (opened) return opened
+    // No live state matched: an evicted/TTL-expired/restarted session (or a
+    // context-tier change) may still be proven by official resume-data. If a
+    // live claim DID match but useClaim discarded it (shape rejection), do not
+    // revive the just-discarded receipt from archives: that would undo the
+    // fresh-round fallback the caller asked for. The session-key catch-up below
+    // is skipped for the same reason.
+    if (!liveClaimDiscarded) {
+      await tryReviveArchivedNative({ proto, store, token, input, chat, modelType, toolHash, toolRawHash, contextLength, timeout })
+      opened = await useClaim(store.claim(input, scope))
+      if (opened) return opened
+      opened = await useClaim(await store.claimNextUser(input, scope))
+      if (opened) return opened
+    }
+    // Same gateway session, but the replayed prefix no longer matches the
+    // stored fingerprint (client-side compaction, or another provider answered
+    // a step). The official stateful client would simply send the new user
+    // message(s) on the existing conversation — worth more than a full
+    // fresh-round replay.
+    if (sessionKey && !liveClaimDiscarded) {
+      opened = await useClaim(await store.claimBySessionCatchup(input, scope))
+      if (opened) return opened
+    }
+  }
+  // A conversation the server already auto-compacted must not be rebuilt from
+  // its stale full transcript. Replay the official `[summaryMessage, ...]`
+  // shape — the recorded summary plus only the messages added after it — so a
+  // fallback stays small instead of re-uploading (and re-trimming) everything.
+  let roundInput = input
+  if (store) {
+    const baseline = await store.findCompactBaseline(input, { tokenHash, modelType, toolHash, toolRawHash })
+    if (baseline && baseline.compactClientLength < input.length) {
+      roundInput = [{ role: "user", content: baseline.compactSummary }, ...input.slice(baseline.compactClientLength)]
+    }
+  }
+  const lastRole = roundInput[roundInput.length - 1]?.role
+  if (lastRole === "tool") roundInput.push({ role: "user", content: NATIVE_CONTINUE_AFTER_TOOL, _nativeContinuation: true })
   else if (lastRole !== "user") return null
-  const state = new proto.NativeConversation()
-  const transport = new proto.NativeHTTPTransport({ origin: ORIGIN, headers: gatewayHeaders(token), fetchImpl: fetch })
+  const state = new proto.NativeConversation({ contextLength, historyTargetBytes, bodyBudget: nativeBodyBudget })
   let response
   try {
+    const prepared = await proto.prepareNativeRoundInput(roundInput, chat.tools, modelType, { contextLength, historyTargetBytes, bodyBudget: nativeBodyBudget })
     response = await transport.openRound(state, {
-      messages: input,
+      messages: prepared.messages,
       tools: chat.tools,
       toolChoice: "auto",
-      modelType: spec?.type ?? modelTypeOf(chat.model),
-    }, signal ?? AbortSignal.timeout(15 * 60e3))
+      modelType,
+    }, timeout)
   } catch (e) {
     if (e instanceof proto.NativeValidationError) return null
     throw e
   }
-  return { state, transport, response }
+  return { state, transport, response, session: store?.create(state, tokenHash, await nativeMessagesFingerprint(Array.isArray(chat.tools) ? chat.tools : []), sessionKey), store, clientLength, clientHash, abort }
 }
 
 function nativeToolResult(result) {
   if (result.status === "tool_calls") {
-    return { text: result.text || "", reasoning: result.reasoning || "", calls: result.calls || [], usage: result.usage || null }
+    return { text: result.text || "", reasoning: result.reasoning || "", calls: result.calls || [], usage: result.usage || null, contextInfo: result.contextInfo || null }
   }
   if (!String(result.text ?? "").trim()) throw new Error("native turn finished with no visible assistant text and no tool call; refusing to report an empty successful stop")
-  return { text: result.text || "", reasoning: result.reasoning || "", calls: [], usage: result.usage || null }
+  return { text: result.text || "", reasoning: result.reasoning || "", calls: [], usage: result.usage || null, contextInfo: result.contextInfo || null }
 }
 
 async function finishNativeToolChat(opened, onSnapshot = null) {
-  return nativeToolResult(await opened.transport.readTurn(opened.response, opened.state, onSnapshot))
+  try {
+    const result = nativeToolResult(await opened.transport.readTurn(opened.response, opened.state, onSnapshot))
+    opened.store?.settle(opened, result)
+    return result
+  } catch (e) {
+    opened.store?.discard(opened)
+    throw e
+  }
 }
 
 // Preserve the same HTTP classifications as the default path: 401 -> login
@@ -2010,6 +2826,13 @@ function nativeToolStreamingResponse(meta, opened, signal) {
       keepalive = null
       if (onAbort) { signal?.removeEventListener?.("abort", onAbort); onAbort = null }
       abortUpstream()
+      // The downstream consumer is gone: stop spending vendor generation on
+      // this turn and do not arm a pending/completed state for a response it
+      // never received. The finishing readTurn observes the aborted signal and
+      // rejects rather than settling successfully.
+      try { opened.state?.cancel?.("native downstream cancelled") } catch {}
+      try { opened.store?.discard(opened) } catch {}
+      try { opened.abort?.() } catch {}
     },
   })
   return new Response(body, { status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } })
@@ -2017,10 +2840,27 @@ function nativeToolStreamingResponse(meta, opened, signal) {
 
 // ── the plugin ─────────────────────────────────────────────────────────────
 
-export async function CatPawAuthPlugin({ client } = {}, options = {}) {
-  // Native toolConfigs/tool_use is opt-in only. Unknown shapes and every
-  // request with this option off stay on the hardened text-tool path.
+export async function CatPawAuthPlugin({ client, directory } = {}, options = {}) {
+  // Native toolConfigs/tool_use is opt-in only; the plugin option is the interface.
   const nativeToolsEnabled = options?.nativeTools === true
+  const nativeContextLength = nativeToolsEnabled ? await configuredNativeContextLength(options) : null
+  // Vision is part of the native protocol. It is enabled with native mode
+  // unless explicitly disabled; the text-only fallback still refuses images.
+  const nativeImagesEnabled = nativeToolsEnabled && options?.nativeImages !== false
+  // Opt-in diagnostics only: an explicit CATPAW_NATIVE_AUDIT_LOG path (a file
+  // the operator chose) receives one-line records of >300KB native bodies.
+  // Normal runs never write hidden files into the user's working directory.
+  const nativeAuditPath = nativeToolsEnabled ? (String(process.env.CATPAW_NATIVE_AUDIT_LOG ?? "").trim() || null) : null
+  // Per-plugin-instance native conversation continuity. Pending states are
+  // scoped to token fingerprint, model, tool list and returned call ids.
+  let nativeSessionStore = null
+  if (nativeToolsEnabled) {
+    let persistence = null
+    if (typeof directory === "string" && directory && options?.persistNativeSessions !== false && !["0", "false", "off", "no"].includes(String(process.env.CATPAW_PERSIST_NATIVE_SESSIONS ?? "").trim().toLowerCase())) {
+      try { persistence = (await import("./native_session_persistence.mjs")).createNativeSessionPersistence(directory) } catch {}
+    }
+    nativeSessionStore = createNativeSessionStore({ persistence })
+  }
   return {
     auth: {
       provider: ID,
@@ -2045,6 +2885,18 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
             }
             if (!Array.isArray(chat.messages) || chat.messages.length === 0)
               return errorResponse(400, "messages is required")
+            // The gateway forwards the conversation key it computed for this
+            // request as `x-magpie-session`. When the client attaches the
+            // real session id as `x-session-id`, that key is a stable thread
+            // identity — the official stateful-client model — instead of a
+            // content fingerprint that any re-serialization or compaction can
+            // invalidate.
+            let sessionKey = null
+            try {
+              const hh = new Headers(init?.headers || {})
+              const rawKey = String(hh.get("x-magpie-session") ?? "").trim()
+              if (rawKey && rawKey.length <= 300) sessionKey = rawKey
+            } catch {}
             // tools ride as instructions over the flattened text prompt and
             // the reply is parsed back into OpenAI tool_calls (see
             // messagesWithToolInstruction / toolCallsFromText); a forced
@@ -2055,9 +2907,9 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
             const hasToolParts = chat.messages.some((m) => m.role === "tool" || (Array.isArray(m.content) && m.content.some((c) => c?.type === "tool_call" || c?.type === "tool_use" || c?.type === "tool_result")))
             // image_url is what @ai-sdk/openai-compatible actually sends
             // ({"type":"image_url","image_url":{…}}); input_image is the
-            // responses-API shape some clients carry over
-            if (chat.messages.some((m) => Array.isArray(m.content) && m.content.some((c) => c?.type === "image" || c?.type === "image_url" || c?.type === "input_image" || (typeof c?.text === "string" && c.text.startsWith("data:image/")))))
-              return errorResponse(400, "this provider cannot take images through the text-only conversation prompt (refused rather than silently dropped)")
+            // responses-API shape some clients carry over. Native vision can
+            // carry user images; every other path still refuses explicitly.
+            const hasImageInput = chat.messages.some((m) => Array.isArray(m.content) && m.content.some((c) => c?.type === "image" || c?.type === "image_url" || c?.type === "input_image" || (typeof c?.text === "string" && c.text.startsWith("data:image/"))))
 
             // the token: only the desktop method's credentials live in the
             // client's auth.json — a web sign-in or a paste carries its own
@@ -2097,18 +2949,20 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
             const model = chat.model || "longcat-2.0"
             const id = `chatcmpl-${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`
             const created = Math.floor(Date.now() / 1000)
+            if (hasImageInput && nativeImagesEnabled && nativeToolsEligible(chat, nativeImagesEnabled) && spec?.image === false)
+              return errorResponse(400, `model "${model}" does not support image input`)
 
             // Optional native toolConfigs/tool_use transport. Enabled only by
-            // the plugin option above; eligibility is deliberately narrow
-            // (auto tools, text-only, bounded history). Anything else falls
-            // through to the hardened text-tool path unchanged.
-            if (nativeToolsEnabled && nativeToolsEligible(chat)) {
+            // the gate above; eligibility is deliberately narrow (auto mode,
+            // tools and/or user images, bounded history). Other request shapes
+            // fall through to the hardened text path unchanged.
+            if (nativeToolsEnabled && nativeToolsEligible(chat, nativeImagesEnabled)) {
               let opened
               try {
                 // Shape validation happens before round/event/turn are sent;
                 // null means this request is not natively representable and
                 // must fall through to the default path, not become a 502.
-                opened = await openNativeToolChat({ token, chat, spec, signal: init.signal })
+                opened = await openNativeToolChat({ token, chat, spec, signal: init.signal, store: nativeSessionStore, contextLength: nativeContextLength, imagesEnabled: nativeImagesEnabled, auditPath: nativeAuditPath, sessionKey })
               } catch (e) {
                 return nativeFailureResponse(e)
               }
@@ -2126,6 +2980,9 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
                 }
               }
             }
+
+            if (hasImageInput)
+              return errorResponse(400, "this provider cannot take images through the text-only conversation prompt (refused rather than silently dropped)")
 
             // tools: inject the instruction, run the conversation, parse the
             // reply back into tool_calls. Streaming holds the reply back only
@@ -2693,7 +3550,7 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
         const live = await liveListFor(token)
         if (!live) return provider?.models ?? {}
         const have = provider?.models ?? {}
-        const extra = Object.fromEntries(Object.entries(live).filter(([id]) => !(id in have)).map(([id, m]) => [id, configModel(id, m)]))
+        const extra = Object.fromEntries(Object.entries(live).filter(([id]) => !(id in have)).map(([id, m]) => [id, configModel(id, m, nativeImagesEnabled)]))
         // a table model gets the list's multiplier and free mark unless the
         // user's own config already set one
         const known = Object.fromEntries(Object.entries(have).map(([id, m]) => {
@@ -2712,11 +3569,15 @@ export async function CatPawAuthPlugin({ client } = {}, options = {}) {
         npm: "@ai-sdk/openai-compatible",
         api: ORIGIN,
         ...was,
-        models: { ...Object.fromEntries(Object.entries(MODELS).map(([id, m]) => [id, configModel(id, m)])), ...(was.models ?? {}) },
+        models: { ...Object.fromEntries(Object.entries(MODELS).map(([id, m]) => [id, configModel(id, m, nativeImagesEnabled)])), ...(was.models ?? {}) },
       }
     },
+    // Graceful worker shutdown/test handoff: disable further disk writes and
+    // release this process's single-writer lease. Memory continuity is intact
+    // for the remaining lifetime if a caller still uses this instance.
+    closeNativeSessions() { nativeSessionStore?.close?.() },
   }
 }
 
 // for tests
-export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, boundedPrompt, messagesWithToolInstruction, flattenMessagesForPrompt, upstreamBodyBytes, clipUtf8Middle, UPSTREAM_BODY_BUDGET, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, repairJson, callsOfBody, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage }
+export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, boundedPrompt, messagesWithToolInstruction, flattenMessagesForPrompt, upstreamBodyBytes, clipUtf8Middle, UPSTREAM_BODY_BUDGET, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, repairJson, callsOfBody, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage, callsOfReply, nativeToolsEligible, createNativeSessionStore, nativeToolStreamingResponse }
