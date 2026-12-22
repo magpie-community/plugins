@@ -41,11 +41,27 @@
     map = mode === "custom" ? avatar.map : {}
   }
 
+
+  // Group sessions are titled "Bot name · group". Match only a unique
+  // leading Bot name followed by punctuation, never an arbitrary substring:
+  // "Bot of Staff" and "Bot backup" must not inherit Bot's avatar.
+  function contextKey(title) {
+    const value = normalize(title)
+    return Object.keys(map)
+      .filter((k) => {
+        const name = normalize(k)
+        if (!name || !value.startsWith(name)) return false
+        const suffix = value.slice(name.length)
+        return /^\s*(?:·|\||｜|:|：|-|—|–|\(|（|\[)/.test(suffix)
+      })
+      .sort((a, b) => normalize(b).length - normalize(a).length)[0]
+  }
+
   // the look for one session title, or null to keep the ordinary mark
   function forTitle(title) {
     if (mode !== "custom") return null
-    const key = Object.hasOwn(map, title) ? title
-      : Object.keys(map).find((k) => normalize(k) === normalize(title))
+    const normalizedKey = Object.keys(map).find((k) => normalize(k) === normalize(title))
+    const key = Object.hasOwn(map, title) ? title : normalizedKey ?? contextKey(title)
     if (key === undefined) return null
     const v = map[key] ?? {}
     const shape = typeof v.shape === "string" ? (Object.hasOwn(ALIASES, v.shape) ? ALIASES[v.shape] : v.shape) : ""

@@ -53,3 +53,53 @@ test("missing, disabled, array and malformed maps stay off", () => {
     assert.equal(A.forTitle("My Agent"), null)
   }
 })
+
+test("group title inherits avatar via bounded longest-prefix match", () => {
+  A.apply({ enabled: true, map: { "Chief": { color: "#4D6BFE", shape: "star" } } })
+  const look = A.forTitle("Chief · 企微AI销售助手开发群")
+  assert.equal(look.color, "#4D6BFE")
+  assert.equal(look.shape, "star")
+})
+
+test("longest prefix wins over shorter keys", () => {
+  A.apply({ enabled: true, map: {
+    "Bot": { color: "#FF3E51", shape: "moon" },
+    "Bot Manager": { color: "#10B981", shape: "sprout" },
+  } })
+  const look = A.forTitle("Bot Manager · project room")
+  assert.equal(look.color, "#10B981")
+  assert.equal(look.shape, "sprout")
+})
+
+test("exact match takes priority over prefix match", () => {
+  A.apply({ enabled: true, map: {
+    "My Agent": { color: "#4D6BFE", shape: "star" },
+    "My Agent · group": { color: "#FF3E51", shape: "moon" },
+  } })
+  const exact = A.forTitle("My Agent")
+  assert.equal(exact.color, "#4D6BFE")
+  assert.equal(exact.shape, "star")
+})
+
+test("no arbitrary substring or unbounded matches", () => {
+  A.apply({ enabled: true, map: { "Bot": { color: "#4D6BFE", shape: "star" } } })
+  assert.equal(A.forTitle("Bot of Staff"), null)
+  assert.equal(A.forTitle("Bot backup"), null)
+  assert.equal(A.forTitle("XBot · group"), null)
+})
+
+test("punctuation boundaries are required after the prefix", () => {
+  A.apply({ enabled: true, map: { "Bot": { color: "#4D6BFE", shape: "star" } } })
+  assert.equal(A.forTitle("BotManager"), null)
+  assert.equal(A.forTitle("Bot-Manager"), null)
+  assert.notEqual(A.forTitle("Bot · group"), null)
+  assert.notEqual(A.forTitle("Bot | group"), null)
+  assert.notEqual(A.forTitle("Bot: group"), null)
+  assert.notEqual(A.forTitle("Bot (group)"), null)
+  assert.notEqual(A.forTitle("Bot [group]"), null)
+})
+
+test("disabled map keeps group titles at the ordinary mark", () => {
+  A.apply({ enabled: false, map: { "Chief": { color: "#4D6BFE", shape: "star" } } })
+  assert.equal(A.forTitle("Chief · group"), null)
+})
