@@ -44,7 +44,7 @@
       "bank": "hermes",
       "recall_max_tokens": 1024,
       "capture": false,
-      "gatewayTimeoutMs": 5000,
+      "gatewayTimeoutMs": 1000,
       "port": 3482
     },
     "permissions": [

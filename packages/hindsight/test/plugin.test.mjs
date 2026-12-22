@@ -36,7 +36,7 @@ test("package declares asynchronous hooks and safe defaults", async () => {
   assert.equal(pkg.magpie.options.hindsight_api, "http://127.0.0.1:8888");
   assert.equal(pkg.magpie.options.bank, "hermes");
   assert.equal(pkg.magpie.options.recall_max_tokens, 1024);
-  assert.equal(pkg.magpie.options.gatewayTimeoutMs, 5000);
+  assert.equal(pkg.magpie.options.gatewayTimeoutMs, 1000);
   assert.equal(configuration(pkg.magpie.options).agent_mode, "auto");
   assert.ok(pkg.keywords.includes("magpie-plugin"));
   const entry = await import("../hooks.mjs");

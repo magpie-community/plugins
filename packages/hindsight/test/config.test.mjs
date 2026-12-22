@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { agentAllowed, configuration, DEFAULTS } from "../lib/config.mjs";
+import { recallTimeout } from "../lib/hindsight.mjs";
 
 test("defaults match the public contract", () => {
   const config = configuration();
@@ -9,9 +10,17 @@ test("defaults match the public contract", () => {
   assert.equal(config.recall_max_tokens, 1024);
   assert.equal(config.capture, false);
   assert.deepEqual(config.agents, []);
-  assert.equal(config.gatewayTimeoutMs, 5000);
+  assert.equal(config.gatewayTimeoutMs, 1000);
   assert.equal(DEFAULTS.capture, false);
   assert.equal(agentAllowed(config, undefined), true);
+});
+
+test("default recall budget fits the host's 1000 ms hook timeout fallback", () => {
+  // Magpie's plugin host holds a gateway request hook to 1000 ms when the
+  // plugin's saved options do not carry an integer gatewayTimeoutMs, so the
+  // plugin's own default budget (gatewayTimeoutMs - 200) must not exceed it.
+  const config = configuration();
+  assert.ok(recallTimeout(config.gatewayTimeoutMs) <= 1000);
 });
 
 test("agents with native injection are skipped by default, can be force-enabled", () => {

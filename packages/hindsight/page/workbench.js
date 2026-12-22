@@ -4,7 +4,7 @@
   const defaults = {
     hindsight_api: "http://127.0.0.1:8888", bank: "hermes", recall_max_tokens: 1024,
     recall_budget: "low", recall_tags_match: "any_strict", retain_observation_scopes: "",
-    injection_max_bytes: 16384, gatewayTimeoutMs: 5000, capture: false,
+    injection_max_bytes: 16384, gatewayTimeoutMs: 1000, capture: false,
     recall_prefer_observations: false, port: 3482,
     allowRemote: false, allowInsecureHttp: false
   };

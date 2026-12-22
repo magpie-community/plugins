@@ -67,7 +67,7 @@
 | `recall_tags_match` | `any_strict` | 标签匹配方式：`any_strict` / `all_strict` / `any` / `all` / `exact`。 |
 | `retain_observation_scopes` | `""` | 写入整理范围：留空跟随库默认，或选 `combined` / `per_tag` / `shared`。 |
 | `injection_max_bytes` | `16384` | 单次请求允许附加的总记忆字节数（含历史轮次重放，`1024–131072`）。 |
-| `gatewayTimeoutMs` | `5000` | 宿主给钩子的总等待时间（预留 200ms 给宿主，实际召回上限最多 8000ms）。 |
+| `gatewayTimeoutMs` | `1000` | 宿主给钩子的总等待时间（预留 200ms 给宿主，实际召回上限最多 8000ms）。Magpie 的插件宿主在未显式保存该选项时按 1000ms 给钩子限时，因此插件默认值必须与此一致；本地 Hindsight 较慢时请在设置里把它调大（例如 `8000`），否则会在召回返回前被宿主截断并记录告警。 |
 | `allowRemote` / `allowInsecureHttp` | `false` | 连接非本机地址需显式开启；远端明文 HTTP 需再开第二项。 |
 | `port` | `3482` | 本地工作台服务端口，冲突时可在启动页直接换端口恢复。 |
 

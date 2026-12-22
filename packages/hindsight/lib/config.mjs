@@ -10,7 +10,18 @@ export const DEFAULTS = Object.freeze({
   injection_max_bytes: 16384,
   capture: false,
   agents: Object.freeze([]),
-  gatewayTimeoutMs: 5000,
+  // Magpie's plugin host grants a gateway request hook the milliseconds its
+  // *saved* options ask for: it reads options.gatewayTimeoutMs, clamped to
+  // 100..30000, and falls back to 1000 when that option is not an integer
+  // (gatewayTimeout in magpie's plugin host). The defaults a package.json
+  // declares under magpie.options are not merged into the options the hook
+  // sees, so an installation that never saved the option is held to 1000 ms,
+  // not to 5000. The recall budget is this value minus 200 ms, so the default
+  // has to be the host's own fallback: a longer budget is cut off by the host
+  // mid-recall, which keeps the request but logs
+  // "gateway request hook failed or timed out; keeping request" every time.
+  // A local Hindsight that recalls in seconds needs this option saved higher.
+  gatewayTimeoutMs: 1000,
   allowRemote: false,
   allowInsecureHttp: false,
   port: 3482
