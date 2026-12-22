@@ -1,0 +1,48 @@
+{
+  "name": "@magpie-community/opencode-gemini-interactions-auth",
+  "version": "0.1.0",
+  "description": "Google Gemini Interactions API (POST /interactions) provider for OpenCode and magpie: xhigh thinking, multi-hop continuation, multi-turn thought signatures, and custom compatible endpoints",
+  "homepage": "https://ai.google.dev/gemini-api/docs/interactions",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "protocol.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "bun test"
+  },
+  "magpie": {
+    "name": "Gemini Interactions",
+    "icon": "gemini-color",
+    "options": {
+      "baseUrl": "",
+      "authHeader": "x-goog-api-key",
+      "models": [],
+      "modelMap": {}
+    }
+  },
+  "license": "MIT",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "magpie-plugin",
+    "gemini",
+    "gemini-interactions",
+    "interactions-api",
+    "google"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/magpie-community/plugins.git",
+    "directory": "packages/gemini-interactions"
+  }
+}
