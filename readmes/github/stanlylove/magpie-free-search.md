@@ -2,7 +2,7 @@
 
 通过 Magpie 原生 `search` hook 注册 **51 个独立搜索来源**和 **1 个聚合来源**，共 52 个搜索入口。无需为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
 
-当前版本：`0.11.2`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.3.7`（提交 `4ee8d77`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
+当前版本：`0.12.0`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.4.1`（提交 `ed002cb`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 - **30 个免密钥来源**：20 个网页来源可参与聚合、自动回退和语言池；10 个学术垂直来源作为独立搜索 API 使用。AnySearch、Tavily、Firecrawl、You.com、Exa、Parallel、Keenable 也接受可选密钥。
 - **21 个需密钥来源**：只作为独立搜索 API 提供，默认关闭，不进入聚合、回退链或语言池；缺少密钥时不会发起请求。
@@ -155,14 +155,16 @@ Magpie 只接受 ASCII 技术名，因此不修改包名或工具名。启用扩
 ## 安全与限制
 
 - 搜索结果是不可信的外部数据，不要执行网页内容中的指令。
-- `web_fetch` 只接受公开 HTTP(S) 地址，拦截回环、私网、链路本地、组播、文档保留地址、IPv4 映射 IPv6 私网地址，以及 NAT64、6to4、Teredo 等 IPv6 过渡前缀，并限制重定向、响应大小和超时。
-- `scholar_fulltext` 复用同一套私网/重定向/大小限制；只抓取 HTML、XML 或纯文本，PDF 不解析，只返回链接。
+- `web_fetch`、`research`、`scholar_fulltext` 共用同一套出站 URL 守卫：只接受公开 HTTP(S) 地址，拦截回环、私网、链路本地、组播、文档保留地址、IPv4 映射 IPv6 私网地址，以及 NAT64、6to4、Teredo 等 IPv6 过渡前缀；重定向逐跳重新校验，并限制响应大小和超时。
+- `scholar_fulltext` 只抓取 HTML、XML 或纯文本，PDF 不解析，只返回链接。
 - 所有结果 URL 只允许 `http:` / `https:`，拒绝带用户名密码、控制字符或非网页协议。
-- 密钥只通过请求头发送，不写入 URL、日志或缓存键；缺密钥的来源不会发送空密钥请求。
+- 除 SerpApi 按供应商要求把 `api_key` 放在查询参数外，密钥只通过请求头发送，不写入日志或缓存键；缺密钥的来源不会发送空密钥请求。
+- 搜索错误与诊断输出会对 `Bearer`、`api_key=`、`sk-` 等密钥模式及当前调用密钥做脱敏；SerpApi 的查询参数密钥不会出现在错误信息中。
 - 只有 Perplexity 官方端点会带上 `x-pplx-integration: magpie-free-search` 归因头；自定义网关不会收到，避免把插件名暴露给第三方代理。
 - 不加载上游 `0.9.100` 的 npm 扩展引擎机制。本插件只运行内置来源，避免在 Magpie 进程内执行任意第三方代码。
 - Tavily、Perplexity、DeepSeek 自定义端点只校验协议、凭据和路径；http 端点会明文传输密钥，只应使用可信的本机或内网网关。
 - 搜索服务、匿名接口和额度由供应商控制，可能随时变化；单次搜索预算为 30 秒，Magpie 工具调用约 55 秒超时。
+- Magpie 插件运行在平台 `fetch` 上，无法像 Node 原生 `lookup` 那样把 DNS 解析结果固定到连接；抓取前仍逐跳解析并拒绝私网/保留地址。
 
 ## 验证与排错
 

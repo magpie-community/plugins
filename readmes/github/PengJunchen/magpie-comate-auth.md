@@ -1,6 +1,6 @@
 # Magpie Comate Auth — independent plugin
 
-当前版本为 `0.5.34`。公开下载请使用 GitHub Releases 中的正式版本。使用 Comate License 连接公共服务或企业专用地址。
+当前版本为 `0.5.36`。公开下载请使用 GitHub Releases 中的正式版本。使用 Comate License 连接公共服务或企业专用地址。
 不调用 Comate 本地服务的会话、工具执行或取消接口；云端不可用时直接报错。
 本插件独立维护，通过 Magpie 的非官方插件发现机制分发，未获官方市场审核批准。
 仓库是公开的非 fork 项目，并带有 `magpie-plugin` GitHub topic。无需 npm 发布。
@@ -12,10 +12,10 @@
 
 ### 方式一：直接安装公开插件（推荐）
 
-从 [GitHub Releases](https://github.com/PengJunchen/magpie-comate-auth/releases) 选择版本，再用 Magpie 安装该标签。以下以 `v0.5.34` 为例：
+从 [GitHub Releases](https://github.com/PengJunchen/magpie-comate-auth/releases) 选择版本，再用 Magpie 安装该标签。以下以 `v0.5.36` 为例：
 
 ```sh
-magpie plugin add 'github:PengJunchen/magpie-comate-auth#v0.5.34'
+magpie plugin add 'github:PengJunchen/magpie-comate-auth#v0.5.36'
 magpie plugin login comate
 ```
 
@@ -218,7 +218,11 @@ shell 路径需要客户端环境中可用的 ripgrep；插件不会在后台安
 
 支持 PNG、JPEG、WebP、GIF 的内联 base64：OpenAI `image_url` / `input_image`，
 以及 Anthropic `image` + `source.type=base64`。
-支持纯图片消息、文字与图片混合消息及工具图片结果。每次上传最多 5 张，每张解码后不超过 10 MiB。
+支持纯图片消息、文字与图片混合消息及工具图片结果。插件每次请求最多上传 32 张，每张解码后不超过 10 MiB，合计不超过 50 MiB。
+上下文压缩等情况可能触发完整历史回放，此时历史截图也计入上传量。原生续聊只计算新增上传，直接随原生工具结果传递的图片不占上传名额。
+超过限制时插件会在上传前提示，保留全部图片。具体模型可识别的图片数量取决于服务端。
+新建云端任务时，若一次上传超过 16 张且合计解码后超过 10 MiB，插件会将图片按原顺序分两轮交给同一任务。第一轮只接收前半批图片，禁用工具，确认完成后第二轮才提交完整对话、工具结果和剩余图片。图片各上传一次。这样会多一次模型调用，增加等待时间和用量，并占用一次执行预算。已在续聊的任务不插入额外轮次。
+服务端返回 `NEED_RETRY_EXCEPTION` 时，插件会明确报告该事件并停止。诊断仅增加上传张数、解码字节数和分批阶段等元数据。插件不会因该事件自动重复提交。
 图片通过 Comate 文件上传接口和 IMAGE contexts 传输，base64 不塞入文本提示。
 不抓取远程图片 URL，不支持 PDF/文档/音视频；非法输入明确报错，不丢弃图片后降级成纯文本。
 

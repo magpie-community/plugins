@@ -1,22 +1,37 @@
-# magpie-omp-pass — your omp pass in every agent
+# magpie-omp-pass: OMP Pass + Spotlight + Reset
 
-A [magpie](https://usemagpie.ai) provider plugin that puts the models of your
-omp pass (Stencil Cloud) subscription into every agent magpie drives: Pi,
-Claude Code, Codex, OpenCode, and the rest, on the pass's own quota.
+**[中文文档 (README.zh-CN.md)](README.zh-CN.md)**
 
-The pass serves four vendors' models over their own native APIs. This plugin
-signs in to it, reads its model roster, forwards each request on the API that
-model speaks, and shows the pass's two usage windows on magpie's quota card.
+A [magpie](https://usemagpie.ai) provider plugin that puts your OMP Pass
+(Stencil Cloud) subscription into every agent magpie drives (Pi, Claude Code,
+Codex, OpenCode, and others), on the pass's own quota.
+
+Beyond model forwarding, this plugin includes Stencil Spotlight MCP tools for
+all agents, a Pi `tool_result` auto-shaping extension, one-click banked reset
+consumption on the quota card, and response-header gauge updates.
 
 It talks only to Stencil's public endpoints and the documented protocol. It
 never claims to be another client, and it never shares an account.
 
+## Compared with `@magpie-community/opencode-omp-pass-auth`
+
+| Feature | This plugin (`qb2014/magpie-omp-pass`) | Community (`@magpie-community/opencode-omp-pass-auth`) |
+| --- | --- | --- |
+| OAuth PKCE & `sk-omp-…` sign-in | Yes (pre-validates API keys against `/v1/models`) | Yes (no pre-validation on API keys) |
+| Three-wire model routing | Yes | Yes (plus `also` passthrough and cold-start `SEED` list) |
+| Quota card (`5 hours` & `Weekly`) | Yes, plus passive updates from `Stencil-Limit-*` headers | Yes, plus `held()` window rollover guard |
+| One-click banked reset (`auth.action`) | Yes (`POST /v1/usage/resets/consume` with idempotency key) | Display only |
+| Spotlight MCP tools (`tool` hook) | `spotlight_read`, `spotlight_rank`, `spotlight_status` | No |
+| Pi auto-shaping extension | Yes (`bun run setup:pi`, lossless `spotlight_expand`) | No |
+| Client header & overrides | Honest `magpie-omp-pass/<version>`; configurable endpoints | Spoofs `omp/19.8.2`; fixed endpoints |
+
 ## Requirements
 
-- magpie with plugin support (`magpie plugin add`), ideally 0.1.684 or newer —
-  older versions work too: the plugin renews tokens inside its own `fetch`.
-- An omp pass account with an active plan.
-- Node/Bun is provided by magpie's plugin host; you need neither installed.
+- magpie with plugin support (`magpie plugin add`), ideally 0.1.684 or newer.
+  Older versions work too: the plugin renews tokens inside its own `fetch`.
+- A Stencil account (free tier gives `meta/muse-glimmer-1.5`; an active OMP Pass
+  plan unlocks all pass models and Spotlight ranking).
+- Node and Bun are provided by magpie's plugin host; you need neither installed.
 
 ## Install
 
@@ -49,7 +64,7 @@ Two methods are offered:
 | omp pass API key | A personal `sk-omp-…` key from your omp pass account. Checked against the model roster before it is saved, so a typo surfaces here and not on the first request. |
 
 If the browser cannot reach this machine (SSH, a container), paste the address
-the browser ended on — or the code it shows — at the prompt.
+the browser ended on, or the code it shows, at the prompt.
 
 Several accounts are fine: magpie keeps each under `omp-pass`, `omp-pass#…`, and
 routes between them.
@@ -78,9 +93,8 @@ routes it:
 | `anthropic/*` (Claude) | Anthropic Messages | `/v1/messages` |
 | everything else (Gemini, DeepSeek) | Chat Completions | `/v1/chat/completions` |
 
-Every model therefore carries its own `npm` and base URL, and the bearer token
-is set in the plugin's own `fetch` — one credential, whatever API the model
-speaks.
+Every model carries its own `npm` and base URL, and the bearer token
+is set in the plugin's own `fetch`. One credential works across all three APIs.
 
 The roster is authoritative: a model Cloud marks unavailable, or does not
 stream, is left out, and so are Cloud's judges (`jev-*`), which no chat API
@@ -161,12 +175,12 @@ repo and shares your `magpie plugin login omp-pass` credential (or
 
    This writes a one-line loader at `~/.pi/agent/extensions/spotlight.ts`
    pointing to `src/pi-extension.ts`:
-   - Automatically shapes large `bash`, `read`, `grep`, and `find` outputs in
+   - Shapes large `bash`, `read`, `grep`, and `find` outputs in
      `tool_result` via Spotlight, collapses repeated lines already seen in the
-     session, and saves every unshaped output under `sp_1`, `sp_2`, …
+     session, and saves every unshaped output under `sp_1`, `sp_2`, and so on.
    - `spotlight_expand`: recover any hidden line range or search verbatim inside
      a saved `sp_N` output so nothing is ever lost.
-   - `spotlight_rank`: explicitly rank a file or text block by intent.
+   - `spotlight_rank`: rank a file or text block by intent on demand.
    - `/spotlight` command: `status`, `probe`, `on`, `off`, `fallback on|off`.
    - Fails open when unauthenticated or denied (or uses local lexical ranking
      when `/spotlight fallback on` or `PI_SPOTLIGHT_FALLBACK=1` is set).

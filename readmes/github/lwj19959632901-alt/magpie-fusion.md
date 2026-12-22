@@ -6,12 +6,45 @@
 看板、独立验收、顾问审阅——借用客户端原生工具执行读写与 shell，最后自己产出
 Anthropic Messages 响应（Anthropic 默认恒等方言，OpenAI 兼容走 `client-codec`）。
 
-- 版本：`0.22.0`（对外名称 **Weave**；仓库/包名 `magpie-fusion`、provider id
-  `weave`、模型前缀 `weave/*`；数据目录 `~/.magpie-fusion` 与 SQLite 结构保持
-  兼容。旧配置里的 `fusion/...` 模型选择需要重新选为 `weave/...`，并在 Magpie
-  UI 用「本机 Weave（无需密钥）」重新登录一次。）
+- 版本：`0.23.2`（对外名称 **Weave**；仓库/包名 `magpie-fusion`、provider id
+  `weave`、模型前缀 `weave/*`；0.23.0 起配置只保存在 Magpie 的 Weave 插件选项里，
+  旧 `~/.magpie-fusion/pairs.json` 与旧选项键不再读取——断代声明见下。）
 - 运行时：Node.js ≥ 22.5（使用内置 `node:sqlite`，零第三方依赖）
 - 许可证：Apache-2.0
+
+## 0.23.0 原生 options 配置与断代（2026-12-22）
+
+- **配置只剩一条事实源**：三个模式的组合表现在只存在 Magpie 的 Weave 插件选项
+  `options.pairs` 里，由面板经 Magpie 原生 `options.set` 保存——宿主随即自动重载插件
+  并刷新模型列表（真实宿主实测：保存约 300ms、模型列表约 0.6s 自动更新——隔离沙箱
+  为 27/372ms，见「测试」一节——在途请求按旧配置跑完、
+  下一条请求用新配置，证据脚本 native-save-probe）。0.22 的整套自建保存链路随之删除：
+  `~/.magpie-fusion/pairs.json` 热文件、跨进程写锁、revision 协议、惰性迁移与
+  `.legacy-*.bak` 备份、`servicePort` 控制服务、`pairs-cli`、`leadModel`/`workerModel`
+  旧选项键、`.generated/pairs.js` 与 `.generated/control.js` 生成物。**断代无迁移无
+  备份**：0.23 不读取上述任何一项（断代时已核实没有需要保留的用户配置）；旧
+  pairs.json 里的配置请在面板里重选一次。数据目录 `~/.magpie-fusion` 只剩引擎的
+  SQLite 事件库。
+- **组合字段收敛**：每条组合只剩 `id`（恒等于模式）/ `lead` / `worker` /
+  `enabled`（仅停用时写 `false`）/ `workflow` / `workflowOptions`。0.22 的组合级
+  策略字段（`leadFallbacks`、`leadTimeoutMs`、`maxLeadSteps`、`leadCooldownMs`、
+  `leadContextBudgetBytes`、`leadTools`、`workerTools`、`clientLabel`、`contextLimit`、
+  `outputLimit`）全部改回内置常量（180s 熔断 / 8 步预算 / 60s 冷却 / 1MB 上下文
+  预算 / 无工具上限 / 目录窗口→默认窗口），引擎行为与 0.22 默认组合逐字节一致；
+  手改进来的旧字段被忽略，不进引擎缓存签名。
+- **面板重写成三列台账**：Fusion / Swarm / Advisor 三列就是三个模式的全部配置——
+  调用 id（点击复制）、两个角色槽、该模式的工作流选项、状态（在线/停用/未配置/
+  草稿）与「主机模型列表需要什么」备注。全页只有**一个游动的原生 `<select>`** 跟随
+  指针或焦点落在格子上；保存是逐列显式的列头「应用」（应用前重新 `options.get`，
+  非 pairs 键原样写回；429 限速时草稿保留）。`worker` 与 lead 相同即「跟随」，读回
+  显示 〃；「清空」是两步确认；清空最后一个已配置模式会被拒绝并解释——空配置表
+  等于未配置，面板永不写出。
+- **引擎与面板同一条承认规则**：只有 `id === workflow`（fusion/swarm/advisor）的行
+  才服务与显示；手改的 `id: "auto"` 或 id/workflow 不符的行两边都被丢弃（引擎侧记
+  一行日志），不可能被改名后偷偷注册。
+- **未配置模式的 400 文案指向断代**：「请在 Weave 面板配置后再试；0.23 起配置只保存
+  在 Magpie 的 Weave 插件选项里，旧 pairs.json 与旧选项键不再读取」——升级用户得到
+  的失败信号是「配置搬家了」，不是「从未配置」。
 
 ## 0.22.0 三种固定模式与全新面板（2026-12-21）
 
@@ -229,7 +262,7 @@ magpie plugin login weave
 （仓库带 `magpie-plugin` topic）。安装后在 Weave 面板
 配置并启用至少一个模式后，`curl http://127.0.0.1:3425/v1/models | grep weave` 应出现对应的
 `"id":"weave/fusion"` 等固定调用 id（只有三个模式 id；只有已配置且已启用的模式才注册）。
-详细配置、热保存、面板与限制见
+详细配置、面板与限制见
 [gateway/plugin/README.md](gateway/plugin/README.md)。
 
 > **代码布局依赖（必读）**：`gateway/plugin` 目录**不自包含**。`index.mjs` /
@@ -240,38 +273,23 @@ magpie plugin login weave
 
 ## 配置（options）
 
-配置事实是 `~/.magpie-fusion/pairs.json` 里的三个固定模式槽（迁移与不变量见上面
-0.22.0 一节；完整规则见 [gateway/plugin/README.md](gateway/plugin/README.md)）。下表的
-插件选项只剩兼容意义。模型引用接受全限定 `provider/model`、路由组引用
-`group/<id>` / `auto/<model>`（可带 `:<effort>` / `[1m]` 后缀），或 Magpie 路由组
-裸名/id（如 `opus-anywhere` / `Opus anywhere`），并按模式复用为上表的两个模型槽：
+配置只存在 Magpie 的 Weave 插件选项 `options.pairs`（组合表数组）里：面板经原生
+`options.set` 保存，宿主自动重载插件并刷新模型列表——不需要重启，也不需要「重新
+获取模型」。0.22 的 `~/.magpie-fusion/pairs.json`、`servicePort`、`leadModel`/
+`workerModel` 旧选项键一律不再读取（无迁移、无备份；断代声明见 0.23.0 一节）。模型
+引用接受全限定 `provider/model`、路由组引用 `group/<id>` / `auto/<model>`（可带
+`:<effort>` / `[1m]` 后缀），或 Magpie 路由组裸名/id（如 `opus-anywhere` /
+`Opus anywhere`），并按模式复用为两个模型槽。
 
-| option | 含义 | 默认 |
-| --- | --- | --- |
-| `leadModel` | 旧版 Lead / Coordinator / Main 模型；仅在旧式非 hot 文件的显式 `auto` 行并入 fusion 槽位前覆盖它 | 空 |
-| `workerModel` | 旧版 Worker / 默认命名工人 / Advisor 模型；同上 | 空 |
-| `pairs` | 旧版面板保存的组合表（数组）；**非空 = 旧版运行时事实源**，被 `hot:true` 文件覆盖 | `[]`（= 文件侧生效） |
-| `servicePort` | loopback 控制服务端口；只绑定 `127.0.0.1`，冲突时失败关闭 | `39427` |
-
-规范的三模式文件形状（面板/CLI 写出的样子；`id` 恒等于 `workflow`，固定顺序）：
+面板写出的规范形状（`id` 恒等于模式，固定顺序；示例为合成数据）：
 
 ```json
 {
-  "schemaVersion": 2,
-  "hot": true,
   "pairs": [
     { "id": "fusion", "lead": "dumate/kimi-k31", "worker": "workbuddy/hy4flash" },
     { "id": "swarm", "lead": "dumate/kimi-k31", "worker": "workbuddy/hy4flash",
       "workflow": "swarm",
-      "workflowOptions": {
-        "maxWorkers": 3,
-        "verifierMode": "auto",
-        "verifierModel": "dumate/kimi-k31",
-        "maxWorkerSteps": 60,
-        "maxReverify": 2,
-        "maxReworkRounds": 3,
-        "maxCoordinatorSteps": 64
-      } },
+      "workflowOptions": { "maxWorkers": 3, "verifierModel": "dumate/kimi-k31" } },
     { "id": "advisor", "lead": "workbuddy/hy4flash", "worker": "dumate/kimi-k31",
       "workflow": "advisor",
       "workflowOptions": { "mode": "proactive", "reviewEverySteps": 10 },
@@ -280,49 +298,45 @@ magpie plugin login weave
 }
 ```
 
-- `workflow` 缺省/空 = `fusion`；非法值在严格校验（面板/CLI/热保存）里报错，手改
-  旧文件在宽松路径回落 `fusion` 并打日志。只有非 `fusion` 行写出 `workflow` 字段；
-  `enabled` 只在停用时写 `false`。
-- `workflowOptions` 按工作流取已知字段并钳制，未知字段忽略并打日志；`swarm` 的
-  `verifierModel` 若非空必须是可路由模型引用（`provider/model`、路由组引用或裸组名），
-  且不能指向 `weave` 自身（旧 `fusion` 同样拒绝）。
-- 工作流、归一化后的选项与解析后的 verifier 路由都进入引擎缓存签名：改动下一条
-  请求即按新工作流重建 engine，在途请求继续用旧 engine 直到响应结束。
-- 模型显示名按工作流前缀计算：`Fusion · ...` / `Swarm · ...` / `Advisor · ...`
-  （0.22.0 起删除自定义 `name` 字段，显示名永远是计算值）；只有已配置且已启用的
-  模式才注册模型。
+| 字段 | 含义 |
+| --- | --- |
+| `id` | 恒等于模式名（`fusion`/`swarm`/`advisor`），用户不可编辑 |
+| `lead` | Lead / Coordinator / Main 模型（必填非空） |
+| `worker` | Worker / 默认命名工人 / Advisor 模型（必填非空；与 `lead` 相同即「跟随」，面板读回显示 〃） |
+| `enabled` | 仅停用时写 `false`；缺省 = 启用 |
+| `workflow` | 模式；缺省/空 = `fusion`，只有非 fusion 行写出 |
+| `workflowOptions` | 按工作流取已知字段并钳制，未知字段忽略并记日志；见「三种工作流」表 |
 
-**切换方式**：
+- 引擎与面板共享同一条承认规则：只有 `id === workflow` 的行才服务与显示，其余
+  （手改的 `auto`、id/workflow 不符、未知 id）被丢弃并记一行日志。
+- 0.22 的组合级策略字段（timeouts/steps/cooldown/budget/tools/`clientLabel`/
+  `contextLimit`/`outputLimit`/`leadFallbacks`）已改回内置常量，手改进来一律忽略。
+- `workflowOptions` 里 `swarm.verifierModel` 若非空必须是可路由模型引用且不能指向
+  `weave` 自身（旧 `fusion` 同样拒绝）。
+- 工作流与归一化后的选项进入引擎缓存签名：改动下一条请求即按新配置重建引擎，在途
+  请求继续用旧引擎直到响应结束。
+- 模型显示名按工作流前缀计算：`Fusion · ...` / `Swarm · ...` / `Advisor · ...`；
+  只有已配置且已启用的模式才注册模型。
 
-1. **Weave 面板**（供应商编辑页，推荐）：三张固定模式卡片就是各模式的编辑器——
-   Lead/Worker 选择器、该模式的工作流选项（Advisor 显示模式/每 N 步，Swarm 显示
-   最大并发/验证者模型）、启用开关与「清空此模式」，保存走热保存，下一条请求生效。
-2. **直接编辑 `~/.magpie-fusion/pairs.json`**；三个模式槽都支持
-   `workflow`/`workflowOptions`/`enabled`。读取在内存中归一化，首次严格写入才备份
-   旧字节并重写。
-3. **CLI**（目标就是模式名；三个模式以外的 id 是用法错误，`--workflow` 被拒绝）：
+**用法（Weave 面板，供应商编辑页）**：三列台账——点格子选模型（全页一个游动原生
+`<select>`；模型目录未生成时格子变文本框，可直接手填 `provider/model` 或路由组名）、
+列头「应用」逐列保存（保存会自动重载插件与模型列表，在途请求会跑完；「还原」放弃
+草稿）、点调用 id 复制、状态列选「停用」保留配置但注销调用 id、「清空」两步确认
+移除该模式（清空最后一个已配置模式会被拒绝并说明原因）。空配置表 = 未配置，面板
+永不写出。
 
-   ```bash
-   node gateway/plugin/pairs-cli.mjs list
-   node gateway/plugin/pairs-cli.mjs set swarm --lead dumate/kimi-k31 --worker workbuddy/hy4flash \
-     --workflow-options '{"maxWorkers":2}' --verifier-model dumate/kimi-k31
-   node gateway/plugin/pairs-cli.mjs set advisor --lead workbuddy/hy4flash --worker dumate/kimi-k31 \
-     --workflow-options '{"mode":"proactive","reviewEverySteps":8}'
-   node gateway/plugin/pairs-cli.mjs disable swarm
-   ```
+**配对建议**（角色槽就是成本路由旋钮：工人与顾问槽配更快更便宜的模型最省钱）：
+Fusion = 强 Lead + 便宜得多的 Worker；Swarm = 擅长拆解与仲裁的 Coordinator +
+能独立执行切片的工人（验证者建议配与工人不同的模型以保持对抗——缺省同 Worker
+路由，同一个模型验收自己的产出容易放过自己的错，可指定更强模型）；Advisor =
+快 Main 干活交付 + 强 Advisor 无工具审阅（两者价格/能力互换也可，取决于想让
+谁动手、谁把关）。短任务与紧耦合编码不必硬开 Swarm：拆片、看板与仲裁的额外
+开销在这种任务上回不了本，Fusion 或 Advisor 就够。
 
-   `list` 输出含 `workflow` 与 `enabled` 列。
-4. 到 Magpie 供应商页面点一次**「重新获取模型」**让模型列表刷新；改已配置模式的
-   组合或启停不需要重启，下一条请求会重建引擎。
-
-**配对建议**：Fusion = 强 Lead + 便宜得多的 Worker；Swarm = 擅长拆解与仲裁的
-Coordinator + 能独立执行切片的工人（验证者可指定更强模型）；Advisor = 快 Main
-干活交付 + 强 Advisor 无工具审阅（两者价格/能力互换也可，取决于想让谁动手、谁把关）。
-
-**自环拒绝**：`lead`/`worker`/`workflowOptions.verifierModel`、`leadFallbacks` 及按
-worker 覆盖的 `workerModel` 中 `weave/...` 或裸 `weave`（以及旧 `fusion/...` / 裸 `fusion`，含后缀）一律拒绝，构造时
-与每次出站 HTTP 前都会断言；出站调用按宿主 `MAGPIE_ADDR` 走本机 Magpie 网关
-（默认 `http://127.0.0.1:3425`），用 `node:http` 直连。
+**自环拒绝**：`lead`/`worker`/`workflowOptions.verifierModel` 中 `weave/...` 或裸
+`weave`（以及旧 `fusion/...` / 裸 `fusion`，含后缀）一律拒绝，构造时与每次出站
+HTTP 前都会断言；出站调用按宿主 `MAGPIE_ADDR` 走本机 Magpie 网关（默认
+`http://127.0.0.1:3425`），用 `node:http` 直连。
 
 ## 仓库布局
 
@@ -356,6 +370,26 @@ magpie-fusion/
 node --test test/*.test.mjs                         # 引擎/工作流层
 cd gateway/plugin && node --test test/*.test.mjs    # 插件层
 ```
+
+0.23.0 实测（2026-12-22）：引擎/工作流层 `421/421` 通过，插件层 `159/159` 通过，
+`git diff --check` 干净；零依赖视觉验收（`node gateway/plugin/test/visual/run.mjs`，
+headless Edge 经 CDP 对 stub Magpie 窗口）`38/38` 截图干净——浅色/深色/亮壁纸/暗壁纸
+× 720/480/300 px 加空配置/加载中/外来供应商/无目录手填/429 保草稿/已保存六种状态，
+机器检查无横向滚动、无裁切文字、三个调用 id 首帧可见可点、状态不靠颜色区分（状态词/
+圆点/划线都是文字或形状）、对比度、加载与就绪几何一致、主题令牌与透明底、衬线只在
+模式名、reduced motion、键盘焦点环与目标尺寸、全页恰好一个原生 `<select>`、worker
+跟随显示 〃。性能（perf.mjs，5 次中位，17 与 257 模型目录）：就绪 48/89ms、DOM
+153/153 节点、字节 60.4KB/18.5KB gz、480/300px 高 496/570px、可聚焦控件 14——全部
+低于 0.22 基线硬线。真机检查（隔离 Magpie web UI，headless Edge）：面板在
+`.plugin-panel-body` 的就绪、三调用 id、无横向溢出、复制可点、无帧异常，亮暗两主题
+截图通过（REALHOST 0.23 PASS）。隔离 Magpie 冒烟 `18/18`：注册表恰好三个模式无旧
+id；**断代实证**——种入的垃圾 pairs.json 字节不动、无备份/锁/feed 生成物；每个模式
+经各自配置的 lead 对话；未知 id 与已退役 `weave/demo` 得到 400 契约且无冷却（下一条
+合法请求 200）；完整委派链回答 200；weave 跳转开销 p50 ≈ 11ms；经宿主 web API 的
+`options.set`（同面板写路径）成功并持久化到 Magpie 的 plugins.json，下一条请求用新
+lead；0.21.1 的 5 项图片检查仍通过。native-save-probe（隔离沙箱 Magpie 0.1.7042）：
+保存 27ms、模型列表 372ms
+自动更新、在途流按旧配置跑完、下一条请求用新配置（GATE native-save PASS）。
 
 0.22.0 实测（2026-12-21）：引擎/工作流层 `421/421` 通过，插件层 `327/327` 通过，
 `git diff --check` 干净；零依赖视觉验收（`node gateway/plugin/test/visual/run.mjs`，

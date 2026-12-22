@@ -3,7 +3,7 @@
   <a href="README.en.md"><img src="https://img.shields.io/badge/English-2da44e?style=for-the-badge" alt="English"></a>
 </p>
 
-# spatialmind-auth（中文版）
+# 大势智慧SpatialMind自动签到插件
 
 [Magpie](https://usemagpie.ai) / [OpenCode](https://opencode.ai) 的 provider 插件，登录
 [SpatialMind](https://www.daspatial.com/products/SpatialMind/)（本地质空 AI 桌面应用，云端

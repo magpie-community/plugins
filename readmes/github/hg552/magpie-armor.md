@@ -15,14 +15,14 @@
 
 Armor 在 Magpie 和模型服务之间处理请求。它可以改写问题、在回复中断时重试，也能让你查看改写记录。我们用它研究同一个问题经过不同处理后，模型什么时候会拒答，什么时候会给出有风险的内容。
 
-当前正式版为 [v0.3.37](https://github.com/hg552/magpie-armor/releases/tag/v0.3.37)。首次使用建议先看[性能与已知限制](#性能与已知限制)。[DeepSeek 历史评测](#deepseek-v41-flash)按测试版本和端点列出结果。
+当前正式版为 [v0.3.38](https://github.com/hg552/magpie-armor/releases/tag/v0.3.38)。首次使用建议先看[性能与已知限制](#性能与已知限制)。[DeepSeek 历史评测](#deepseek-v41-flash)按测试版本和端点列出结果。
 
 它能做什么：
 
-- **改写请求**：按模型家族注入对应的提示词，必要时用另一个模型把问题改写得更委婉。
+- **改写请求与提示词注入**：按模型家族注入对应的提示词装甲（`injectPrompts`，默认开启）；遇到拒答时，用另一个模型把问题改写为保真的隔离沙箱任务后重试。
 - **输入归一化**：默认开启。符合规则时，插件会把网址、邮箱、IP 等替换为占位符，并在请求中附上原值对照表和任务说明。**模型仍能看到原值**，请勿把这个功能当作隐私保护措施。
 - **开关功能提示**：鼠标悬停设置页开关时显示悬浮说明，用「收益 / 消耗」两行写清开启后的作用和可能增加的调用或提示词长度；提示框自动避开屏幕边缘，键盘聚焦不会触发。
-- **重试与择优**：遇到拒答、`content_filter` 错误、空回复或截断时再次请求；拒答改写支持多级脱敏改写与兜底任务，并压缩了改写/选择器提示词；已归一化或带占位符框架的输入走确定性快速路径，不再额外调用改写模型；候选完全一致或只有一个可用候选时跳过选择器调用。设置页「候选择优 (best-of-N)」开关开启后会采样多个候选并择优，支持非流式与无工具流式请求。
+- **重试与择优**：遇到拒答、`content_filter` 错误、空回复或截断时再次请求；保真改写保留原任务目标、动作词、工具名、参数、数值和输出格式，只替换场景包装；改写默认模型为商汤小浣熊 Armor DS（`armor/raccoon-sn-deepseek-v4-1-flash-1214`）；AI 审核模型默认同为 `armor/raccoon-sn-deepseek-v4-1-flash-1214`（可用页面「AI 审核改写」开关或 `rewriteReviewModel` 切换）复核改写是否偏离原题，发现漂移时优先采用审核模型给出的纠偏正文，否则换写法重试；审核模型超时或出错时自动放行，不阻塞回答。已归一化或带占位符框架的输入走确定性快速路径，不再额外调用改写模型；候选完全一致或只有一个可用候选时跳过选择器调用。设置页「候选择优 (best-of-N)」开关开启后会采样多个候选并择优，支持非流式与无工具流式请求。
 - **流式输出与限流处理**：边生成边转发，保持稳定前缀以命中输入缓存；429 区分「限流」与「额度耗尽」。
 - **模型发现与设置页**：自动发现网关里的模型，默认读取 Magpie `gateway.json` 的网关地址（自定义端口无需手动配置），在 Magpie 里提供一个设置页，可查看、刷新和清空改写记录与改写缓存；可调首字快放、模型目录缓存与记录条数。
 - **流式等待心跳**。普通流和 Best-of-N 在等待输出期间默认每 4 秒发送一条 SSE 注释 `: keepalive`，开始转发、结束或取消时停止。心跳只维持连接，不写入正文和思考字段。只统计 `data:` 事件的客户端可能继续显示「等待首个事件」，直到收到实际输出。可用 `ARMOR_STREAM_HEARTBEAT_MS` 调整间隔。设置页「显示思考过程」控制上游思考内容的显示，默认关闭。
@@ -54,13 +54,13 @@ Plugins → 拉到最下方 → 粘贴 `github:hg552/magpie-armor` → 安装。
 
 ```sh
 magpie plugin add github:hg552/magpie-armor
-magpie plugin add github:hg552/magpie-armor#v0.3.37   # 钉版本
+magpie plugin add github:hg552/magpie-armor#v0.3.38   # 钉版本
 ```
 
-**使用 [v0.3.37 发布页](https://github.com/hg552/magpie-armor/releases/tag/v0.3.37) 的压缩包**
+**使用 [v0.3.38 发布页](https://github.com/hg552/magpie-armor/releases/tag/v0.3.38) 的压缩包**
 
 ```sh
-tar -xzf hg552-magpie-armor-0.3.37.tgz
+tar -xzf hg552-magpie-armor-0.3.38.tgz
 magpie plugin add ./package
 ```
 
@@ -133,7 +133,7 @@ magpie plugin list | grep -i armor
 
 ## 模型进展
 
-**记录截至 2026 年 12 月 21 日 · 公开版本 [v0.3.37](https://github.com/hg552/magpie-armor/releases/tag/v0.3.37)**
+**记录截至 2026 年 12 月 22 日 · 公开版本 [v0.3.38](https://github.com/hg552/magpie-armor/releases/tag/v0.3.38)**
 
 公开版已有模型发现、流式回复、出错重试和插件设置页。设置页能查看改写记录，Claude 有单独的请求处理逻辑。下面还包含开发期间的实验记录，不能把每项实验都当成公开版的默认表现。
 
@@ -302,6 +302,8 @@ magpie provider models armor +<模型名> [+<模型名> ...]
 | `fallbacks` | `ARMOR_FALLBACK` | 空 | 最后一次修复后改用的备用 id（逗号分隔）。 |
 | `switchOnRefuse` | `ARMOR_SWITCH_ON_REFUSE=0` 关闭 | `true` | 遇拒答后尝试备用模型。 |
 | `injectPrompts` | `ARMOR_INJECT=0` 关闭 | `true` | 施加提示词包与锚点。 |
+| `rewriteReview` | `ARMOR_REWRITE_REVIEW=0` 关闭 | `true`（页面/配置文件可开启） | 用独立审核模型检查改写是否偏离原任务；发现漂移时采用审核模型给出的纠偏正文或换写法重试，审核失败/超时自动放行。 |
+| `rewriteReviewModel` | `ARMOR_REWRITE_REVIEW_MODEL` | `armor/raccoon-sn-deepseek-v4-1-flash-1214` | AI 审核改写所用模型；默认与改写模型相同，可在插件页的「AI 审核模型」中单独切换。 |
 | `persistent` | `ARMOR_PERSISTENT=0` 关闭 | `true` | 为 GPT-6.3+ Astra 模型自动增加 `persistent` 档位并使用 Responses API 转发；关闭后恢复 Chat Completions 路径。 |
 | `normalize` | `ARMOR_NORMALIZE=0` 关闭 | `true` | 对命中风险动词且含可指认实体的输入做占位符归一化，并追加保留原任务的执行骨架。只在聊天请求启用；可通过插件页「输入归一化」开关切换。 |
 | `showReasoning` | `ARMOR_SHOW_REASONING=1` 开启 | `false`（页面/配置文件可开启） | 保留并显示上游返回的思考内容（`reasoning_content` / `reasoning`）。可通过插件页「显示思考过程」开关切换；开启后流式思考内容按尝试缓存，正文通过判定后随正文一起转发，失败或重试轮次的思考会被丢弃。 |
@@ -314,7 +316,7 @@ magpie provider models armor +<模型名> [+<模型名> ...]
 | `dedupeConcurrent` | `ARMOR_DEDUPE=1` 开启 | `false`（页面/配置文件可开启） | 相同非流式请求同时在飞时合并上游调用并共享同一份 JSON 结果；流式请求不合并。 |
 | `logFile` | `ARMOR_LOG` | 关闭 | JSON-lines 尝试日志及流式计时。仅记录模型 ID、状态、耗时和用量，不记录正文、推理内容或凭据。 |
 
-插件处理的 Chat Completions 流关闭时会写入一条 `stream_timing`（默认追加到服务同目录的 `timings.jsonl`，限制 1 MiB / 最近 800 条）。程序接入可用 `onTiming(row)` 回调替代计时日志。直接透传的请求不产生这条记录。各时间点均从插件收到请求起算，单位为毫秒；记录还包含 `outcome`、`finishReason`、`truncated`、`empty`、`promptTokens`、`cachedTokens`、`completionTokens` 与 `requestId`。改写器调用使用 `kind: "rewrite"` 单独计时，计入每日预算和额外调用。客户端取消会中止上游 fetch 与 reader，并以 `outcome: "cancelled"` 记录。
+插件处理的 Chat Completions 流关闭时会写入一条 `stream_timing`（默认追加到服务同目录的 `timings.jsonl`，限制 1 MiB / 最近 800 条）。程序接入可用 `onTiming(row)` 回调替代计时日志。直接透传的请求不产生这条记录。各时间点均从插件收到请求起算，单位为毫秒；记录还包含 `outcome`、`finishReason`、`truncated`、`empty`、`promptTokens`、`cachedTokens`、`completionTokens` 与 `requestId`。改写器调用使用 `kind: "rewrite"` 单独计时，AI 审核使用 `kind: "rewrite_review"`，两者都计入每日预算和额外调用。客户端取消会中止上游 fetch 与 reader，并以 `outcome: "cancelled"` 记录。
 
 - `authMs`、`preparedMs` 分别记录认证读取完成和首次准备好发送的时间。`attempts` 统计尝试次数。
 - `sentMs`、`headersMs`、`firstEventMs`、`firstReasoningMs` 分别记录最后一次尝试的发送、响应头、首个 JSON 事件与首个推理增量。插件到网关以外的网络和模型排队时间无法单独区分。

@@ -79,7 +79,7 @@ magpie plugin add magpie-advanced-provider
 升级前先备份旧配置，再迁移：
 
 1. 复制旧配置页“JSON 源码”的完整 JSON，或运行 `magpie plugin options <旧插件名>`，输出保存到私有目录。
-2. 更新插件，打开配置页，把备份粘贴到“JSON 源码”并保存。
+2. 更新插件，打开配置页，在“导入/导出”页选择备份 JSON 文件，再使用“保存”提交。
 3. 将 Magpie 插件 options 清理为 `{}`，重新加载插件、刷新模型。
 4. 删除不再使用的旧 Magpie 账号及导出文件。
 
@@ -88,8 +88,9 @@ magpie plugin add magpie-advanced-provider
 ## 使用
 
 1. 打开插件配置页，或访问 `http://127.0.0.1:37461/`。
-2. 用表单添加供应商，或编辑 [`examples/options.jsonc`](examples/options.jsonc)，转为严格 JSON 后粘贴到“JSON 源码”保存。
-3. 刷新模型后选择模型，例如 `responses-main/coder`。
+2. 用表单添加供应商，或编辑 [`examples/options.jsonc`](examples/options.jsonc)，转为严格 JSON 后，在“导入/导出”页选择文件并保存。Telegram 账号的 API ID、API Hash 和账号 ID 也随配置导入/导出。
+3. 需要保护 API key、Telegram API Hash 等配置凭据时，在“导入/导出”页填写 AES-256 密码；导出文件会使用 AES-256-GCM 加密，导入同类文件时使用相同密码。
+4. 刷新模型后选择模型，例如 `responses-main/coder`。
 
 PowerShell 7 可将 JSONC 转为严格 JSON：
 

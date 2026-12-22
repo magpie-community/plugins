@@ -6,15 +6,14 @@
 
 	git clone https://github.com/Rayree/magpie-plugin-remote-tunnel.git
 	magpie plugin add ./magpie-plugin-remote-tunnel
-	magpie plugin login magpie-remote-tunnel
 
-确认提示中输入 ENABLE 后，插件会验证本机 Magpie 的 LAN API，启动本机回环鉴权代理，再启动 Cloudflare Quick Tunnel。插件按 9router 当前上游 `decolua/9router` 的实现使用 6 位短 ID，POST `https://abc-tunnel.us/api/tunnel/register` 注册临时地址，并通过 `https://r{shortId}.abc-tunnel.us/v1/models` 验证远程模型接口。
+安装后在 Magpie 的插件页面组中打开“远程透传”。这是一个 magpie-page 页面插件，不再伪装成供应商，也不需要登录或输入 ENABLE。页面里的“开启远程透传”按钮会验证本机 Magpie 的 LAN API，启动本机回环鉴权代理，再启动 Cloudflare Quick Tunnel。插件按 9router 当前上游 decolua/9router 的实现使用 6 位短 ID，向 abc-tunnel.us/api/tunnel/register 注册临时地址。注册成功后页面先显示“运行中”，短地址的 Cloudflare 路由传播在后台继续进行。
 
-Cloudflare Quick Tunnel 是临时入口，可能因重启或网络变化换 URL。插件会定期读取 Cloudflared 日志并在地址变化时重新注册短地址。当前宿主仍运行时，账号用量卡上的操作可显示连接信息或关闭隧道。若 Magpie 命令重启了插件宿主，首次模型请求或用量读取会根据受限状态文件重新验证 Cloudflared 和本机代理进程。
+Cloudflare Quick Tunnel 是临时入口，可能因重启或网络变化换 URL。插件会定期读取 Cloudflared 日志并在地址变化时重新注册短地址。页面会显示状态、模型数量、URL，并提供关闭、显示 Key 和复制连接信息。已经开启过的隧道会在插件服务恢复时尝试续接，新安装默认关闭。
 
 ## 客户端
 
-在用量卡选择“显示连接信息”，使用显示的 URL 和 API Key 配置 OpenAI-compatible 客户端。默认 URL 为 `https://r{shortId}.abc-tunnel.us/v1`，Key 是插件生成并保存在本机的独立透传 Key。
+在“远程透传”页面选择“显示 Key”，使用显示的 URL 和 API Key 配置 OpenAI-compatible 客户端。默认 URL 为 https://r{shortId}.abc-tunnel.us/v1，Key 是插件生成并保存在本机的独立透传 Key。
 
 Cloudflare Quick Tunnel 把请求转发到插件的回环代理。代理只放行 `/v1`、`/v1beta`、`/api/v1`、`/api/v1beta`、`/responses` 和 `/codex` 模型 API 路径，校验透传 Key 后替换为本机 LAN Key，再流式转发 HTTP 和 SSE 响应。
 
@@ -37,7 +36,7 @@ Cloudflare Quick Tunnel 把请求转发到插件的回环代理。代理只放�
 - 插件复用 9router 的公共 Tunnel Worker 服务。该 Worker 可将短地址映射到 Cloudflare 临时地址，因此短地址注册数据会由该服务暂存。
 - 部署私有 Worker 域名时，`MAGPIE_REMOTE_TUNNEL_WORKER_URL` 可指向其 HTTPS Worker 入口，`MAGPIE_REMOTE_TUNNEL_DOMAIN` 设置为短地址域名后缀，插件会构造 `https://r{shortId}.{MAGPIE_REMOTE_TUNNEL_DOMAIN}`。
 - 关闭隧道前会分别核对保存的 PID、Cloudflared 的代理目标端口以及代理脚本与配置文件路径，只终止匹配的子进程。
-- 插件宿主正常退出时，会同步向仍由当前插件实例持有的 Cloudflared 与代理子进程发送 SIGTERM。
+- 插件宿主正常退出时，会同步向仍由当前插件实例持有的 Cloudflared 与代理子进程发送 SIGTERM。服务恢复后会根据私有状态文件重新建立已经开启的隧道。
 - 启动隧道会向 Cloudflare 和 TryCloudflare 服务建立出站连接。Quick Tunnel 由 Cloudflare 托管并使用动态公网 URL。
 
 ## 开发测试

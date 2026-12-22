@@ -18,7 +18,7 @@
 
 ---
 
-登录一次之后，Claude Code、Codex、OpenCode 或任何走 OpenAI 兼容接口的客户端都能直接调用，消耗的是这个豆包工作账号的积分。
+登录一次之后，~~Claude Code~~、Codex、OpenCode 或任何走 OpenAI 兼容接口的客户端都能直接调用，消耗的是这个豆包工作账号的积分。
 
 - **不用装客户端。** 模型调用、积分查询、签到状态全走 HTTP。登录用浏览器扫码或粘贴 Cookie 即可。
 - **能看图片。** 截图改 UI、图片解读、文字提取都能用，png / jpeg / webp / gif，单张 20MB 以内。

@@ -54,6 +54,7 @@ magpie plugin options magpie-t3-quota '{"port":43439,"lang":"en","showUser":fals
 | `lang` | `"en"` | `"en"`, `"zh"` or `"zh-TW"` — wording of balance window labels in the T3 output (Balance / 余额 / 餘額). |
 | `providers` | `[]` | If non-empty, only these provider ids are served, in this order. Otherwise all providers, in order of first appearance in Magpie's data. |
 | `exclude` | `[]` | Provider ids to drop. |
+| `includeAside` | `[]` | Provider ids whose `aside: true` secondary windows (e.g. trial credits) should also be included. |
 | `labels` | `{}` | `{providerId: displayName}` overrides. Default is the provider's display name in Magpie. |
 | `providerInstanceIds` | `{}` | `{providerId: t3InstanceId}` — sets `providerInstanceId` on the account so T3 binds it to a provider instance. Only applied when the group has exactly one window account. |
 | `showUser` | `false` | Append ` · <account>` (Magpie's masked key or sign-in) to window-account labels. |
@@ -142,7 +143,7 @@ T3 Code 里：**Settings → Providers → Usage providers → Add HTTP quota so
 magpie plugin options magpie-t3-quota '{"port":43439,"lang":"zh","showUser":false}'
 ```
 
-选项含义与上文英文表格一致：`port`（端口）、`lang`（`en`/`zh`/`zh-TW`，影响输出里「余额」措辞）、`providers`（只输出这些供应商并按此排序）、`exclude`（排除）、`labels`（显示名覆盖）、`providerInstanceIds`（绑定 T3 供应商实例，组内恰好一个窗口账户时才生效）、`showUser`（账户标签追加脱敏账号）、`budgets`（选项级分母，优先级低于页面保存值）、`token`（覆盖令牌文件）、`magpieAddr`（网关地址覆盖）。
+选项含义与上文英文表格一致：`port`（端口）、`lang`（`en`/`zh`/`zh-TW`，影响输出里「余额」措辞）、`providers`（只输出这些供应商并按此排序）、`exclude`（排除）、`includeAside`（保留这些供应商的 `aside: true` 附属窗口，如试用额度）、`labels`（显示名覆盖）、`providerInstanceIds`（绑定 T3 供应商实例，组内恰好一个窗口账户时才生效）、`showUser`（账户标签追加脱敏账号）、`budgets`（选项级分母，优先级低于页面保存值）、`token`（覆盖令牌文件）、`magpieAddr`（网关地址覆盖）。
 
 ## 分母与百分比
 
