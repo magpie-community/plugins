@@ -28,7 +28,7 @@ The provider card links to https://zenmux.ai; the Add sheet's API-key field link
 
 Sign in with a Builder subscription key (`sk-subs-…` or `sk-ss-v1-…`) or a PAYG key (`sk-payg-…` or `sk-ai-v1-…`). The key prefix selects the plan: Builder gets plan-filtered models and 5-hour / 7-day quota windows; PAYG lists every model and shows the USD wallet balance.
 
-The sign-in flow also asks for an optional **Management API Key**. Without it, quota and balance stay hidden while inference still works. Create one under **ZenMux Console → Management** (`sk-mg-v1-*`), or set `ZENMUX_MANAGEMENT_API_KEY` in the environment. The chosen plan is stored in `metadata.plan` for account rows.
+The sign-in flow also asks for an optional **Management API Key**. Without it, quota and balance stay hidden while inference still works. Create one under **ZenMux Console → Management** (`sk-mg-v1-*`), or set `ZENMUX_MANAGEMENT_API_KEY` in the environment. The chosen plan is stored in `metadata.plan` for account rows. On **Sign in again** (Magpie ≥ v0.1.6869), leaving the Management key blank reuses the account's saved key; a typed one replaces it.
 
 ## Options
 

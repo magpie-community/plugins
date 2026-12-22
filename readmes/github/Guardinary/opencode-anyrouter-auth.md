@@ -9,7 +9,7 @@
 ### 从 GitHub 安装（发布版）
 
 ```sh
-magpie plugin add github:Guardinary/opencode-anyrouter-auth#v0.3.3
+magpie plugin add github:Guardinary/opencode-anyrouter-auth#v0.4.0
 magpie plugin login anyrouter
 magpie quota anyrouter --json
 ```
@@ -66,7 +66,7 @@ magpie quota anyrouter --json
 - Responses 使用 `@ai-sdk/openai`，Messages 使用 `@ai-sdk/anthropic`，Gemini 使用 `@ai-sdk/google`。原生 Gemini 默认添加 Antigravity CLI 请求头（受独立的 `send-antigravity-headers` 开关控制），`cc-format` 默认走 Messages，不添加 Antigravity 身份。
 - Gemini 只归一化已知工具/结构化输出 Schema 中的数值字符串，不遍历 `contents`、签名或数据字段；沿用 4 MiB / 2 秒检查上限。Responses 增加完整自定义工具内联与 `/responses/compact` 兼容；纯 `{id}` 服务端引用阻止内联，非 strict 工具只清理闭合属性表中无效的 `required` 项。未注册的 `/responses/input_tokens` 仍拒绝。
 - 支持 `send-codex-headers`（Responses）、`send-antigravity-headers`（原生 Gemini）、`claude-code-compat`、`portable-responses`、`text-filter`、`codex-session-repair` 和 `request-diagnostics` 开关。
-- 模型请求只发往官方 `https://anyrouter.top` 及已识别路径；未知路径、外域、URL 凭据和重定向在发送前拒绝。
+- 调用方只能指定官方 `https://anyrouter.top` 的已识别路径。插件拒绝外域、URL 凭据和未知路径，不跟随重定向。可选的[推理反向代理](#按-uid-启用推理反向代理)只在发送前替换目标和认证。
 - 明确的 `401 unauthorized client detected` 转为保留登录的客户端配置错误，不把 Key 误判过期。已确认的瞬态错误若包含易被宿主误判为 413 的字节上限词组，脱敏后移至 `x-anyrouter-upstream-error` 头（URL 编码、最多 256 字符），保留真实状态与等待提示；不自动重试。
 
 ## 旧账号
@@ -88,6 +88,28 @@ OAuth/密码实现及迁移历史见归档分支 `archive/oauth-login`。
 | `text-filter` | 开 | 本地词表替换 |
 | `codex-session-repair` | 关 | 有损清理旧资源绑定 |
 | `request-diagnostics` | 开 | 保守错误诊断，不重试 |
+| `inference-relay` | 关 | 仅将匹配 UID 的模型生成 POST 发到本地指定的 HTTPS 代理 |
+
+### 按 UID 启用推理反向代理
+
+**只启用你信任的代理。** 代理运营方能读取专用模型 Key、提示词、工具结果、会话标识和回复。不要把 PAT、现有账号 Key 或其他账号的 Key 填进配置。
+
+1. 在运行插件的用户主目录创建 `~/.config/anyrouter/relays.json`。这是明文密钥文件，Linux 建议目录 `0700`、文件 `0600`，Windows 只给该用户访问权。
+2. 用站点 UID、受信任的 HTTPS origin 和单独签发的模型 Key 替换示例值。origin 必须是规范形式，不含用户信息、路径、尾斜杠、查询或片段。代理须支持原协议和路径，不要修改供应商 Base URL。
+3. 在 Magpie 插件选项中打开「启用推理反向代理」并确认。**关闭即可恢复直连**，不再读取配置，无需重新登录。
+
+```json
+{
+  "12345": {
+    "origin": "https://relay.example.invalid",
+    "key": "REPLACE_WITH_DEDICATED_MODEL_KEY"
+  }
+}
+```
+
+同一 UID 的 PAT 账号共用一条规则，仍须已有推理权限。有效配置中未列出的 UID 和无 UID 的原生 API Key 账号继续直连。文件不可读、JSON 损坏、命中项无效或含额外字段（如 `reuseModelKey`）时，生成请求在本地返回 `400 anyrouter_relay_config`，不会悄悄改用直连。
+
+只代理 Responses、Chat Completions、Messages 和原生 Gemini 的生成操作。登录、签到、余额、用量、Key 导入、模型目录与详情、压缩和计数仍走官方接口。每次插件调用最多发送一次，不重试、不自动切回官方；Magpie 自身的故障转移另行配置。详见[安全边界](<SECURITY.md>)。
 
 ## 安全与验证
 

@@ -178,6 +178,7 @@ Once MCP is loaded, prompt your host naturally:
 - **Same-Session Follow-Up**: *"Follow up on that `conv_id`: how big would the diff be if we moved timeout handling into an async queue?"*
 
 > **Optional Power-User Tips**:
+> - Symlink `skills/ga` into your host's global skills directory (`~/.gemini/config/skills/ga`, `~/.claude/skills/ga`, `~/.grok/skills/ga`, `~/.agents/skills/ga`, `~/.codex/skills/ga`, `~/.kimi-code/skills/ga`, etc.) for a one-step `/ga <task>` (or `$ga <task>` in Codex) shortcut that delegates straight to `gemini-agent`.
 > - Add a lightweight personal Skill (`SKILL.md`) shared via symlink across Antigravity and Claude Code to standardize defaults (async `submit`, read-only `isolation: "none"`, code changes `isolation: "worktree"`).
 > - In Claude Code, you can also define a lightweight subagent (e.g. `~/.claude/agents/gemini-worker.md`) restricted to the 9 `mcp__gemini-agent__*` tools using `dispatch`/`followup`, keeping long reports and diffs out of your main context window.
 

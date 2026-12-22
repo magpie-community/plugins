@@ -213,13 +213,15 @@ $env:CODEX_DREAM_SKIN_HEALTH_MS = "3000"
 ```text
 index.mjs                 Magpie 插件入口，负责拉起后台 worker
 worker.mjs                长活进程：自举、守护、命令处理、状态发布和健康自检
+psenv.mjs                 给子进程挑选 PowerShell 模块路径
+proclive.mjs              worker 锁的存活判断
 page/                     管理页面
 engine/assets/            渲染资产
 engine/scripts/           注入器、启动控制、自举、守护和 Codex 监视脚本
 launcher/                 Codex 启动器和无窗口包装
 themes/                   随插件附带的内置主题
 docs/screenshot.png       README 截图
-tests/                    无头浏览器测试
+tests/                    无头浏览器测试与引擎回归测试
 ```
 
 页面运行在 Magpie 的沙箱 iframe 中，不能直接联网，也没有 Magpie API。它通过 `state.js` 读取状态，通过 `options.request` 提交命令。真正耗时的操作都在独立 worker 里完成，因此 Magpie 重建插件宿主不会中断正在执行的主题切换或注入器恢复。

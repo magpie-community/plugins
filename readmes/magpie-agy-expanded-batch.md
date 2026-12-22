@@ -30,21 +30,28 @@ member ids are removed, their results are merged in order. A turn that mixes Bas
 or one with several batch groups, is handled; a group whose results are incomplete is left untouched,
 so nothing is half-folded.
 
-### 2. `自动续执行已停止` / auto-continuation stops on a progress line
+### 2. `自动续执行已停止` / a turn NewMax counts as unfinished
 
-After tool results, or one of NewMax's own auto-continue prompts, NewMax continues a reply that only
-narrates progress ("I'll now…", "lastly I'll…") up to two turns. When the model again ends on such a
-line, the client shows:
+NewMax re-asks a turn in two shapes, up to two times (`MAX_AUTO_CONTINUATION_TURNS = 2`), and then
+replaces the turn with:
 
 > ⚠️ 自动续执行已停止，未能补齐最终结果。
 
-The middleware adds a closing rule to exactly those requests:
+- no visible text at all, only tool calls — an empty continuation (`tool-only`);
+- a reply that only narrates progress ("我先…", "接下来…", "我会…").
 
-- after tool results: do not end the turn on a progress line; continue with a tool call or write the
-  final result;
-- on auto-continue: finish now, start with `## 结论`, list what is done and what is blocked.
+1.1 asked the model not to narrate progress, and the model answered by ending turns with nothing but
+tool calls — the other failing shape. 1.2 asks for the opposite of both failures:
 
-It can only steer the model's next reply; it does not invent a result that the model never produced.
+- every turn carries one short visible line, written as a fact (`已改好 X，下一步跑 Y`);
+- the openers NewMax counts as progress are named and avoided;
+- closing promises ("我会…", "最后…") are forbidden;
+- on an auto-continue prompt the same rule is re-stated with the turn number.
+
+When the previous assistant turn carried nothing but tool calls, the rule adds one reminder that the
+client already counted that turn as empty.
+
+It can only steer the model's next reply; it does not invent text the model never produced.
 
 ## Install / 安装
 
@@ -80,12 +87,13 @@ node --test test/batch.test.mjs test/middleware.test.mjs
 magpie plugin list        # gateway middleware  onRequest
 ```
 
-End-to-end checks used for 1.1.0:
+End-to-end checks:
 
-- 19/19 unit tests pass;
-- a real `agy-cli/gemini-4-neon` request in the expanded shape returned `200` and the model read the
-  merged `AAABBB`;
-- in a real NewMax session the closing rule reached the model on a tool-result turn.
+- 21/21 unit tests pass (`node --test test/batch.test.mjs test/middleware.test.mjs`);
+- 1.1.0: a real `agy-cli/gemini-4-neon` request in the expanded shape returned `200` and the model
+  read the merged `AAABBB`;
+- 1.1.0: in a real NewMax session the closing rule reached the model on a tool-result turn;
+- 1.2.0: the injected rule is visible on tool-result turns of a live NewMax session.
 
 ## Limits / 限制
 

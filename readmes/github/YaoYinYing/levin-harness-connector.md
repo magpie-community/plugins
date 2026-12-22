@@ -33,8 +33,9 @@ is a Bun module (it has `fs`, unlike the moejs agent module), so when magpie loa
 it, it reads Levin Harness's `config.json`, and if no entry points at magpie's gateway
 yet it appends one — the same shape `install.sh --create` writes, with a
 `config.json.bak-<timestamp>` beside it — then pins that entry's id in `slot.js`.
-Reload the plugin once (off, then on) if no Levin Harness row appears. Quit and reopen
-Levin Harness so it reads its config again.
+Magpie re-reads agent modules when the agent module's file changes, so the row
+shows up by itself within a second or so; toggle the plugin off and on only if
+it does not. Quit and reopen Levin Harness so it reads its config again.
 
 The scripts still exist, and are still the right tool when the plugin has no
 place to work from (a Levin Harness config somewhere unusual, a machine where

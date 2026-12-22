@@ -1,6 +1,8 @@
-# 华为 DevEco Code（magpie 反代插件）
+# 华为 DevEco Code（magpie 插件）
 
-将华为 **DevEco Code（CodeGenie）** 订阅与内置模型（`GLM-5.3`、`DeepSeek-V4.1-Flash-1017` 等）直接接入 [magpie](https://usemagpie.ai/docs/zh/plugins)，无需本地提前安装或运行 DevEco Code CLI，provider id 为 `deveco`。
+华为 DevEco Code：支持 OAuth / JWT / 读取本机登录，动态模型、协议兼容、视觉路由与额度显示（provider id：`deveco`）。
+
+> 无需本地提前安装或运行 DevEco Code CLI，可直接接入华为 CodeGenie 订阅与内置模型（`GLM-5.3`、`DeepSeek-V4.1-Flash-1017` 等）。
 
 ## 功能特性
 

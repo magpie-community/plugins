@@ -46,8 +46,8 @@ gwm connect claude --write        # or: gwm launch claude | gwm connect codex --
   - **Anthropic Messages** (`/v1/messages`, `/raw/v1/messages`, `/v1/messages/count_tokens` with `x-api-key` auth, `thinking` blocks, and honest `usage: null` / `input_tokens: null`)
   - Gemini Native (`streamGenerateContent?alt=sse`, `generateContent`, `x-goog-api-key`)
   - **Live Incremental SSE by Default** on native CDP (`X-GW-Include-Thoughts: 1` streams reasoning deltas); automatically switches to verified-completion SSE when `X-GW-Expect-Json: 1`, `X-GW-Verified-Stream: 1`, `--tool-bridge`, or `mode="task"` applies.
-- **Lossless Harness Parity (`/raw/` + `/text/` + Prompt-Ref Sidecar)**: Strips harness boilerplate (blank Pi system prompts, Codex `<environment_context>` blocks, AGY `<USER_REQUEST>` wrappers) for byte-for-byte passthrough, frames multi-turn transcripts with random-nonce delimiters (`<<<GW_MSG_{nonce} role=...>>>`), exposes `/v1/models`, `/text/v1/models`, and `/raw/v1/models` (21 model variants), and supports opt-in `--allow-prompt-ref <dir>` (`GW_PROMPT_REF:<id>:<sha256>`) with `O_NOFOLLOW`, `0700`/UID checks, SHA-256 verification, and single-use unlink.
-- **Dual-Channel Native Rust CDP + Warm Tab Pool + Default Pacing**: Embeds EN + zh-CN `selectors.json` (overridable via `GWM_SELECTORS_FILE`) and `page.js`, passively observes top-level Document / `StreamGenerate` HTTP 429 and auth redirects via `Network.enable` (zero cookie reading), enables `$GWM_STATE_DIR/pace` shared launch pacing by default for `LocalCdpPool` (set `GWM_PACE_FILE=off` to opt out), supports Warm Tab Pool pre-warming (`--warm-pool`), 24,000 UTF-16 safe chunking with UUID acknowledgements, 5x chat transient retry (never replaying persistent `mode="task"` or `mode="session"`), optional `session_id` reuse, and 12-second verified tab close (`GW_CLEANUP_FAILED`) even on `GW_TIMEOUT`.
+- **Lossless Harness Parity (`/raw/` + `/text/` + Prompt-Ref Sidecar)**: Strips harness boilerplate (blank Pi system prompts, Codex `<environment_context>` blocks, AGY `<USER_REQUEST>` wrappers) for byte-for-byte passthrough, frames multi-turn transcripts with random-nonce delimiters (`<<<GW_MSG_{nonce} role=...>>>`), exposes `/v1/models`, `/text/v1/models`, and `/raw/v1/models` (four base model IDs, with existing aliases accepted), and supports opt-in `--allow-prompt-ref <dir>` (`GW_PROMPT_REF:<id>:<sha256>`) with `O_NOFOLLOW`, `0700`/UID checks, SHA-256 verification, and single-use unlink.
+- **Dual-Channel Native Rust CDP + Warm Tab Pool + Default Pacing**: Embeds EN + zh-CN `selectors.json` (overridable via `GWM_SELECTORS_FILE`) and `page.js`, passively observes top-level Document / `StreamGenerate` HTTP 429 and auth redirects via `Network.enable` (zero cookie reading), enables `$GWM_STATE_DIR/pace` shared launch pacing by default for `LocalCdpPool` (set `GWM_PACE_FILE=off` to opt out), supports Warm Tab Pool pre-warming (`--warm-pool`), 24,000 UTF-16 safe chunking with UUID acknowledgements, 5x chat transient retry (never replaying persistent `mode="task"`, `mode="regular"`, or `mode="session"`), optional `session_id` reuse, and 12-second verified tab close (`GW_CLEANUP_FAILED`) even on `GW_TIMEOUT`.
 - **One-Command Ergonomics + Built-In 1-Click Web / QR Tunnel Login**: `gwm init`, `gwm up` (automatically uses `xvfb-run` full X11 Chrome mode on headless Linux when `xvfb` is installed, avoiding `HeadlessChrome` sign-in blocks), `gwm login` (supports `--tunnel` to auto-download SHA-256-verified `cloudflared` and render a mobile-scannable terminal QR code with automatic process cleanup, or `--web --web-host <LAN-IP>`; enforces a 192-bit stealth token, CSWSH Origin/Host validation, HiDPI-accurate mouse/touch mapping, and a minimal single-button UI that starts a 10s auto-close countdown after verified sign-in — zero device codes, zero VNC/nginx), `gwm status`, `gwm doctor --probe-ui`, `gwm connect <claude|codex|pi|opencode|agy|mcp> --write`, `gwm launch claude`, `gwm relay install`, and opt-in hardened `gwm remote-mcp` (192-bit stealth path + HMAC-SHA256 `gwm1.` scoped tokens + 5-fail/15m Fail2Ban).
 - **Honest Accounting & Zero Credential Extraction**: Always emits `usage: null` (never fabricates tokens), `EXECUTABLE = false` (opt-in `--tool-bridge` is strictly client-approval XML synthesis), and never extracts or decrypts browser cookies.
 
@@ -251,6 +251,18 @@ gwm connect mcp --write         # Stdio MCP + Durable Tasks
 
 ## Harness Integration Snippets
 
+The legacy API ID `gemini-4-hydrogen` also recognizes the Helium (氦) option in the December 22 web UI. This is a compatibility mapping for the displayed model label.
+
+For the web UI's automatic model selection, explicitly request `gemini-auto` in Temporary Chat. Omit `reasoning_effort` or set it to `auto`. MCP callers can use `gemini_ask` with `model="gemini-auto"`, `mode="chat"`, and `effort="auto"`. The response reports Auto as the selected route; the website chooses the underlying model and thinking level. Fixed-model requests fail with `GW_SELECTION_MISMATCH` if the selection cannot be verified. During initial regular-thread rendering, the previously observed fixed selection may reappear. GWM observes that turn without exposing an answer, checks both radios after recovery, and if needed reopens the saved thread read-only to verify the submitted visible prompt text, answer, model and effort.
+
+For manual model and thinking-level control, explicitly use `mode="regular"` to start an ordinary conversation saved in Gemini history. The web interface must offer the requested model and one of `low`, `medium`, or `high`, and GWM verifies the visible selection before submission and while collecting the answer. Temporary Chat may reset the selection to Auto. The default mode is still Temporary Chat. Model-only clients such as Magpie can opt in with `gemini-4-carbon-regular`, `gemini-4-neon-regular`, or `gemini-4-hydrogen-regular` and select their supported `reasoning_effort`. The local MCP and non-streaming CLI return the regular conversation’s `session_id`; resume one with `mode="session"` and that ID. The standalone remote MCP does not accept `session_id`. Regular and session requests are never automatically replayed.
+
+Regular conversations can recover from transient failures and slow windows within `timeout_sec`. Before the first send, a fresh window can be retried. Once the submitted query and thread are verified, recovery reopens that same saved thread without submitting the prompt again, verifies the visible queries, model and thinking level, and returns the stable answer. GWM reserves up to a third of the total budget (at most 60 seconds by default) for recovery. `X-GW-Max-Retries: 0` disables automatic recovery and fresh-window retries.
+
+```json
+{"model":"gemini-4-carbon","effort":"high","mode":"regular","prompt":"Explain this concept.","timeout_sec":180}
+```
+
 ### 1. Claude Code (Anthropic Messages API)
 
 ```bash
@@ -330,9 +342,19 @@ Install the lightweight `flash_lite` subagent relay plugin via `gwm relay instal
 | `GWM_SLOTS` | `5` | Number of independent parallel browser slots (`1..12`). |
 | `GWM_PACE_FILE` | `$GWM_STATE_DIR/pace` | Shared `0600` monotonic pacing & cooldown file, enabled by default for `LocalCdpPool` (set `off` or `none` to disable; fallback alias: `GW_PACE_FILE`). |
 | `GWM_PROXY_URL` | *(empty)* | Optional `http://` / `https://` / `socks5://` / `socks5h://` proxy URL passed to local Chromium. |
-| `GWM_TIMEOUT_SEC` | `600` | Default per-request timeout in seconds (`1..7200`), overrideable downward via `X-GW-Timeout-Sec`. |
+| `GWM_TIMEOUT_SEC` | `3600` | Gateway request timeout cap (`1..7200` seconds). The default request budget is `min(3600, cap)`; explicit MCP `timeout_sec` or `X-GW-Timeout-Sec` can select another budget within the cap. |
+| `GWM_FIRST_SIGNAL_TIMEOUT_SEC` | Request budget (normally `3600`) | Silent generation watchdog; `0` disables it. Per-request override: `X-GW-First-Signal-Timeout-Sec`. |
+| `GWM_STALLED_PROGRESS_TIMEOUT_SEC` | Request budget (normally `3600`) | Stalled generation watchdog; `0` disables it. Per-request override: `X-GW-Stalled-Timeout-Sec`. |
+| `GWM_ACK_FIRST_SIGNAL_TIMEOUT_SEC` / `GWM_ACK_TURN_TIMEOUT_SEC` | `60` / `90` | Intermediate chunk acknowledgement limits; `0` disables each. |
+| `GWM_STARTUP_TIMEOUT_SEC` / `GWM_MODE_SETTLE_TIMEOUT_SEC` | `60` / `12` | Browser startup and conversation mode readiness limits. |
+| `GWM_UPLOAD_TIMEOUT_SEC` / `GWM_SEND_TIMEOUT_SEC` | `60` / `15` (chat), `20` (task) | Attachment readiness and send-button readiness limits. |
+| `GWM_UI_IDLE_TIMEOUT_SEC` | `45` | Non-final chunk UI-idle guard; `0` disables it. |
+| `GWM_RECOVERY_RESERVE_SEC` / `GWM_RECOVERY_PROBE_TIMEOUT_SEC` | `60` / `20` | Maximum soft-timeout recovery reserve (also capped at one third of the remaining total budget) and limit for each non-final readback probe; the last attempt may use the remaining total budget. Reserve `0` disables proactive reopening. |
+| `GWM_RETRY_MIN_REMAINING_SEC` | `0` (auto) | Minimum remaining budget before a fresh retry; auto uses 30 seconds for heavy requests and 45 seconds otherwise. |
 | `GWM_PROMPT_REF_DIR` | *(unset)* | Opt-in private `0700` directory enabling `GW_PROMPT_REF:<id>:<sha256>` sidecar resolution on `/raw/`. |
 | `GWM_SELECTORS_FILE` | *(embedded)* | Optional override path to a custom `selectors.json` manifest (EN + zh-CN). |
+
+The total inference budget is separate from short control-plane timeouts. The local HTTP gateway has a 10-second limit for headers and request-body reads; individual CDP operations have short 2–30 second limits, and verified tab cleanup has a 12-second grace period. Remote MCP's idle shutdown excludes active tool calls; `remote-mcp start --timeout-sec` sets its cap. The 900-second interactive login expiry and authentication-token TTL remain separate security limits. The Magpie inference proxy uses no additional Node HTTP response or body timeout.
 
 ---
 
@@ -348,6 +370,7 @@ Install the lightweight `flash_lite` subagent relay plugin via `gwm relay instal
 | `GW_BROWSER_UNAVAILABLE` | 502 | Chromium CDP endpoint unreachable or WebSocket disconnected. | Run `gwm doctor` or `gwm up` to verify `127.0.0.1:29229`. |
 | `GW_NOT_AUTHENTICATED` | 502 | Google sign-in button or `accounts.google.com` redirect detected. | Run `gwm login` to sign in interactively inside the dedicated browser profile. |
 | `GW_WEB_LIMIT` | 502 | Passive HTTP 429, quota banner, or `/sorry/` page encountered. Triggers 60s shared cooldown. | Wait for cooldown and reduce concurrency (`GWM_SLOTS`). |
+| `GW_SELECTION_MISMATCH` | 502 | The displayed model or effort changed or cannot be verified. | Check model availability in Gemini. If automatic selection is suitable, explicitly request `gemini-auto`. |
 | `GW_CLEANUP_FAILED` | 502 | Created CDP tab did not disappear from `/json/list` within 12s. | Check Chromium process health; restart browser via `gwm down && gwm up`. |
 | `GW_TASK_REMOTE_UNKNOWN` | — | Local durable job was cancelled after a persistent Native Task was already submitted. | Inspect Gemini Web history to verify remote task outcome. |
 

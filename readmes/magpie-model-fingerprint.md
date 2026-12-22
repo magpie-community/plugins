@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [npm](https://www.npmjs.com/package/magpie-model-fingerprint) · [Magpie](https://github.com/yetone/magpie) · [lm-detector](https://github.com/Ikaleio/lm-detector)
 
-Check for suspected account degradation in Magpie. Compare individual fingerprints and reasoning tests across accounts, schedule checks and track independent account status badges.
+Check for suspected model substitution, capability nerfing, and account degradation in Magpie or any external OpenAI/Anthropic-compatible API. Compare numeric fingerprints, tool-calling & vision anti-drop probes, and reasoning tests across accounts and routing groups, schedule checks, and automate Codex pool governance.
 
 Investigate suspected model substitution directly in Magpie. Compare numeric
 response fingerprints across providers or repeat a run after a service changes.
@@ -14,7 +14,8 @@ for investigation, not proof of model identity.
 
 - **Online reference bank & direct external API testing**: Live reference bank freshness pill in the top bar (snapshot date, model count, one-click refresh) and in-bank/out-of-bank badges. Test any OpenAI/Anthropic-compatible external endpoint outside Magpie with saved endpoint presets (API key kept strictly in memory), multi-model sequential checks, and in-session re-run.
 - **Four-state fingerprint verdicts, zero-request protocol audit & auto-escalate**: Normalized model-stem comparison (`match` / `family-downgrade` / `cross-family` / `out-of-bank`), Top-1 vs Top-2 margin, one-click **Copy summary**, zero-extra-request protocol audit (missing `usage`, foreign provider fields, stream termination, **fake-streaming detection**, route mismatch), Top-10 candidates, 5-language sample cards (`ms`/`s`, `↑/↓ tok`, `tok/s`, `resp`), **auto-escalating 1→3 rounds**, and single-sample **Redraw**.
-- **Magpie-native Card Matrix UI & Smooth Motion**: KPI summary strip, adaptive 1–3 column card & compact list views across `420px`–`4K`, live `5h / 7d` remaining quota progress bars, **60-cell `PAST → NOW` health timeline strip** (plus 20-cell strips in stability rankings), dedicated **Progress** tab with pacing countdown & ETA, Magpie-style sliding segmented pills, and full host theme/language sync.
+- **Anti-nerf capability probes & routing-group unpack**: Lightweight 1-request **Tool calling** (`tool_calls` across Chat/Responses/Messages) and dynamic 4-digit PNG **Vision anti-drop** probes (standalone or in Custom mix); unpack Magpie **routing groups** into individual member targets in one click, plus a cross-provider anomaly summary strip on the Overview page.
+- **Magpie-native Card Matrix UI, Liquid Glass & Smooth Motion**: KPI summary strip, adaptive 1–3 column card & compact list views across `420px`–`4K`, live `5h / 7d` remaining quota progress bars, **60-cell `PAST → NOW` health timeline strip** (plus 20-cell strips in stability rankings), dedicated **Progress** tab with pacing countdown & ETA, Magpie-style sliding segmented pills, and Magpie 2.4+ Liquid Glass (`--magpie-glass-*`) theme adaptation with automatic solid fallback.
 - **All-mode status badges, Codex remarks & pool governance**: Any test mode updates colored-dot remarks (`🟠降智` / `🔴限流降智`) beside Codex emails with inline custom note editing, automatic healthy-first pool sorting, optional `--for <N>h` auto-quarantine (retaining ≥1 healthy account), and quota-recovery / quarantine-expiry auto-recheck.
 - **Privacy, retention protection & push alerts**: Record **Protect** toggle (skips retention cleanup), one-click **Re-run**, default-on **Redact for sharing** export (hides emails, names, external host, and session IDs), safe `1×1` serial pacing defaults, and optional push alerts to Bark, ntfy, Feishu, WeCom, DingTalk, Discord, or generic Webhooks.
 
@@ -59,6 +60,8 @@ New manual runs and schedules default to **Smart check**. Existing schedules kee
 - **Instructions** (low) checks sorting, odd-number filtering, squaring and a one-line JSON response.
 - **Candy puzzle** (medium) checks the minimum guaranteed draw of 21 candies.
 - **Structured questions** cover ice, truth tellers, probability, code tracing, seating, a long ledger and scheduling. Field checks separate answers from format.
+- **Tool calling** (minimal) sends a lightweight tool schema (`fp_echo_code`) across Chat / Responses / Messages to verify `tool_calls` are not stripped or broken.
+- **Vision anti-drop** (low) renders a dynamic 4-digit PNG image on the fly to verify vision input works without image dropping.
 - **Custom questions** support exact, substring, JSON and manual assessment. Only the prompt goes to the model. Local history and exports may contain answers. Saved questions use browser storage.
 - **Pelican SVG** and **animated SVG** (high) shows the image and source for manual inspection.
 
