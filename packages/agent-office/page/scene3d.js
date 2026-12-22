@@ -299,6 +299,10 @@
   const ERROR_SPOTS = [[12.3, 9.6], [14.3, 8.6], [12.9, 10.45], [14.3, 10.3]]
   const WANDER = [[8.7, 4.6], [8.8, 5.9], [5.6, 6.1], [9.0, 8.0], [10.2, 9.0], [2.8, 3.2], [5.0, 3.4], [9.6, 2.9], [2.4, 6.0]]
   const DOOR = [0.6, 2.6]
+  const MEETING = Object.freeze({
+    center: [11, 10.8],
+    spots: [[11, 11.25, "n"], [10.0, 10.65, "e"], [10.65, 10.25, "s"], [11.35, 10.25, "s"], [12.0, 10.65, "w"]],
+  })
 
   const FACE = { n: [0, -1], s: [0, 1], e: [1, 0], w: [-1, 0] }
   const faceAngle = (face) => {
@@ -610,6 +614,8 @@
     this.agents = []
     this._pending = Array.isArray(o.agents) ? o.agents : []
     this._map = new Map()
+    this._meeting = null
+    this._nextMeetingTry = 0
     this._taken = new Map() // spot id -> key
     this._listeners = []
     this._raf = null
@@ -2078,8 +2084,24 @@
       rt.group.position.set(rt.pos.x, 0, rt.pos.z)
       return
     }
+    if (rt.meeting) {
+      const target = MEETING.spots[rt.meeting.slot]
+      rt.pos.x = target[0]; rt.pos.z = target[1]
+      rt.group.position.set(target[0], 0, target[1])
+      rt.group.rotation.y = faceAngle(target[2])
+      rt.mode = "stand"; rt.route = null; rt.walkIndex = 0; rt.walkT = 0
+      rt.meeting.arrived = true
+      this._setPose(rt)
+      return
+    }
     const spot = rt.spot
-    if (!spot) { rt.mode = "stand"; return }
+    if (!spot) {
+      rt.mode = "stand"
+      if (rt.returning && Number.isFinite(rt.returnRotation)) rt.group.rotation.y = rt.returnRotation
+      rt.returning = false
+      rt.returnRotation = null
+      return
+    }
     rt.pos.x = spot.x
     rt.pos.z = spot.z
     rt.group.position.set(spot.x, 0, spot.z)
@@ -2093,6 +2115,8 @@
       rt.group.rotation.y = faceAngle(spot.face)
     }
     rt.arrivedAt = this._anim
+    rt.returning = false
+    rt.returnRotation = null
     rt.route = null
     rt.walkIndex = 0
     rt.walkT = 0
@@ -2226,6 +2250,131 @@
     rt.group.rotation.y = Math.atan2(dx, dz)
   }
 
+  // The fixed meeting corner is a temporary route target, not a reserved
+  // POOL spot. rt.spot and its _taken entry stay intact for the walk back.
+  AgentOfficeScene3D.prototype.setInteractions = function (plan = {}) {
+    const groups = Array.isArray(plan.groups) ? plan.groups : []
+    const ids = groups.map((group) => group.id)
+    if (!this.available || this.reducedMotion || plan.reducedMotion) {
+      this._endMeeting()
+      return { degraded: ids }
+    }
+    if (this._meeting && !ids.includes(this._meeting.id)) this._endMeeting()
+    if (this._meeting) {
+      const group = groups.find((item) => item.id === this._meeting.id)
+      if (group) this._expandMeeting(group)
+    } else if (![...this._map.values()].some((rt) => rt.returning) && this._anim >= this._nextMeetingTry) {
+      this._nextMeetingTry = this._anim + 0.35
+      for (const group of groups) if (this._startMeeting(group)) break
+    }
+    const ready = this._meetingReady()
+    if (ready) this._faceMeeting()
+    return {
+      ready: ready ? this._meeting.id : "",
+      moving: this._meeting && !ready ? this._meeting.id : "",
+      degraded: groups.filter((group) => group.id !== this._meeting?.id).map((group) => group.id),
+    }
+  }
+
+  AgentOfficeScene3D.prototype._meetingKeys = function (group) {
+    return [...new Set([group.senderKey, ...group.recipients.map((item) => item.key)].filter(Boolean))].slice(0, MEETING.spots.length)
+  }
+
+  AgentOfficeScene3D.prototype._meetingRoute = function (rt, slot) {
+    const target = MEETING.spots[slot]
+    return laneRoute(connectRoute([rt.pos.x, rt.pos.z], [HUBS.se, [target[0], 8.8], [target[0], target[1]]]), rt.lane)
+  }
+
+  AgentOfficeScene3D.prototype._meetingRouteBlock = function (rt, route) {
+    const hit = routeBlocked(route)
+    if (!hit || hit.segment !== 0) return hit
+    const near = (x, z) => Math.hypot(rt.pos.x - x, rt.pos.z - z) < 0.16
+    const atOwnSpot = rt.spot && near(rt.spot.x, rt.spot.z)
+    const atKnownSeat = atOwnSpot || SOFA.some(([x, z]) => near(x, z)) || DESKS.some((desk) => near(desk.seat[0], desk.seat[1]))
+    // A seat may legitimately be inside its furniture blocker. Exempt only
+    // departure segment 0, then check every remaining middle/final segment.
+    return atKnownSeat ? routeBlocked(route.slice(1)) : hit
+  }
+
+  AgentOfficeScene3D.prototype._startMeeting = function (group) {
+    const keys = this._meetingKeys(group)
+    if (!group.senderKey || keys.length < 2) return false
+    const runtimes = keys.map((key) => this._map.get(key))
+    if (runtimes.some((rt) => !rt || rt.mode === "walk" || rt.meeting || rt.leaving)) return false
+    const routes = runtimes.map((rt, i) => this._meetingRoute(rt, i))
+    for (let i = 0; i < routes.length; i++) {
+      const route = routes[i]
+      if (!Array.isArray(route) || route.length < 2) return false
+      if (this._meetingRouteBlock(runtimes[i], route)) return false
+    }
+    this._meeting = { id: group.id, keys: [] }
+    for (let i = 0; i < runtimes.length; i++) this._assignMeeting(runtimes[i], i, routes[i], group.id)
+    return true
+  }
+
+  AgentOfficeScene3D.prototype._expandMeeting = function (group) {
+    if (!this._meeting) return
+    for (const key of this._meetingKeys(group)) {
+      if (this._meeting.keys.includes(key) || this._meeting.keys.length >= MEETING.spots.length) continue
+      const rt = this._map.get(key)
+      if (!rt || rt.mode === "walk" || rt.meeting || rt.leaving) continue
+      const slot = this._meeting.keys.length
+      const route = this._meetingRoute(rt, slot)
+      const hit = this._meetingRouteBlock(rt, route)
+      if (hit || route.length < 2) continue
+      this._assignMeeting(rt, slot, route, group.id)
+    }
+  }
+
+  AgentOfficeScene3D.prototype._assignMeeting = function (rt, slot, route, groupId) {
+    rt.meeting = { id: groupId, slot, arrived: false, returnSpot: rt.spot, returnMode: rt.mode, returnPos: { x: rt.pos.x, z: rt.pos.z }, returnRotation: rt.group.rotation.y }
+    rt.returning = false
+    this._meeting.keys.push(rt.key)
+    this._startRoute(rt, route)
+  }
+
+  AgentOfficeScene3D.prototype._endMeeting = function () {
+    if (!this._meeting) return
+    for (const key of this._meeting.keys) {
+      const rt = this._map.get(key)
+      if (!rt?.meeting) continue
+      const spot = rt.meeting.returnSpot
+      const original = rt.meeting.returnPos
+      const rotation = rt.meeting.returnRotation
+      rt.returnRotation = rotation
+      rt.meeting = null
+      rt.returning = true
+      if (this.reducedMotion && spot) { rt.route = null; this._arrive(rt) }
+      else if (spot) this._startRoute(rt, laneRoute(connectRoute([rt.pos.x, rt.pos.z], spot.route), rt.lane))
+      else if (this.reducedMotion) {
+        rt.pos.x = original.x; rt.pos.z = original.z
+        rt.group.position.set(original.x, 0, original.z)
+        rt.group.rotation.y = rotation
+        rt.returnRotation = null
+        rt.returning = false; rt.mode = "stand"; rt.route = null
+      } else this._startRoute(rt, laneRoute(connectRoute([rt.pos.x, rt.pos.z], [HUBS.se, [original.x, 8.8], [original.x, original.z]]), rt.lane))
+    }
+    this._meeting = null
+  }
+
+  AgentOfficeScene3D.prototype._meetingReady = function () {
+    if (!this._meeting || this._meeting.keys.length < 2) return false
+    return this._meeting.keys.every((key) => {
+      const rt = this._map.get(key)
+      return rt?.meeting?.arrived && rt.mode !== "walk"
+    })
+  }
+
+  AgentOfficeScene3D.prototype._faceMeeting = function () {
+    if (!this._meeting) return
+    const sender = this._map.get(this._meeting.keys[0])
+    if (!sender) return
+    const receivers = this._meeting.keys.slice(1).map((key) => this._map.get(key)).filter(Boolean)
+    const face = (from, x, z) => { from.group.rotation.y = Math.atan2(x - from.pos.x, z - from.pos.z) }
+    if (receivers.length) face(sender, receivers.reduce((sum, rt) => sum + rt.pos.x, 0) / receivers.length, receivers.reduce((sum, rt) => sum + rt.pos.z, 0) / receivers.length)
+    for (const receiver of receivers) face(receiver, sender.pos.x, sender.pos.z)
+  }
+
   AgentOfficeScene3D.prototype.setAgents = function (list) {
     const arr = this._normalizeAgents(list)
     this.agents = arr
@@ -2261,10 +2410,12 @@
         rt.group.scale.setScalar(1)
         rt.fade = 1
         // a status or activity change picks a new spot; otherwise it stays put
-        const spot = this._pickSpot(rt, a)
-        if (spot && (wasLeaving || spot !== rt.spot)) {
-          this._takeSpot(rt, spot)
-          this._goTo(rt, spot, laneRoute(connectRoute([rt.pos.x, rt.pos.z], spot.route), rt.lane || 0))
+        if (!rt.meeting) {
+          const spot = this._pickSpot(rt, a)
+          if (spot && (wasLeaving || spot !== rt.spot)) {
+            this._takeSpot(rt, spot)
+            this._goTo(rt, spot, laneRoute(connectRoute([rt.pos.x, rt.pos.z], spot.route), rt.lane || 0))
+          }
         }
         if (rt.parts && rt.parts.badge) {
           const c = badgeColor(a)
@@ -2675,6 +2826,7 @@
   AgentOfficeScene3D.STATUS_COLORS = STATUS_COLORS
   AgentOfficeScene3D.QUALITIES = QUALITIES
   AgentOfficeScene3D.MAX_AGENTS = MAX_AGENTS
+  AgentOfficeScene3D.MEETING = MEETING
   AgentOfficeScene3D.mixColor = mixColor
   AgentOfficeScene3D.colorToHex = colorToHex
   AgentOfficeScene3D.parseColor = parseColor

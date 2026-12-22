@@ -103,3 +103,20 @@ test("model aggregates peers and keeps the feature off by default", () => {
   assert.equal(M.agents(snap, now, { interchat: false })[0].inter, undefined)
   assert.equal(M.agents(snap, now, { interchat: true })[0].inter.length, 3)
 })
+
+test("the package declares the interchat scene off by default", () => {
+  const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"))
+  assert.equal(pkg.magpie.options.interchatScene, false)
+})
+
+test("the scene overlay module is bounded and expiring", () => {
+  const src = readFileSync(new URL("./page/interchat-view.js", import.meta.url), "utf8")
+  assert.match(src, /LIMITS = Object\.freeze\(\{ groups: 4, participants: 12, recipients: 4 \}\)/)
+  assert.match(src, /TTL_MS = 9000/)
+  assert.match(src, /global\.AgentOfficeInterchat/)
+})
+
+test("the scene switch is gated on the interchat panel switch", () => {
+  const app = readFileSync(new URL("./page/app.js", import.meta.url), "utf8")
+  assert.match(app, /optInterScene"\)\.disabled = !view\.interchat/)
+})

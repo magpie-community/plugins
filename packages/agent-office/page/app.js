@@ -37,6 +37,7 @@
     hideAfter: M.HIDE[opts.hideAfter] !== undefined ? opts.hideAfter : M.DEFAULTS.hideAfter,
     text: opts.text !== false,
     interchat: opts.interchat === true,
+    interchatScene: opts.interchatScene === true,
     approvalAfterSec: Number(opts.approvalAfterSec) > 0 ? Number(opts.approvalAfterSec) : M.DEFAULTS.approvalAfterSec,
     showSub: opts.showSub !== false,
     showIdle: opts.showIdle !== false,
@@ -108,7 +109,8 @@
     if (sig === lastLegend) return
     lastLegend = sig
     $("brandLegend").replaceChildren(...ids.map((id) => {
-      const b = M.brand(id)
+      const source = state.list.find((a) => a.agent === id)
+      const b = source?.brand ?? M.brand(id, source?.title)
       const e = el("span", "lg")
       e.append(I.mark(b, 18), document.createTextNode(b.name))
       return e
@@ -136,7 +138,7 @@
       globalThis.AgentOfficeAvatar?.apply?.(snap?.avatar ?? null)
       state.loaded = true
       done()
-      if (changed) refresh()
+      if (changed || interBaselinePending) refresh(true)
     }
     s.onerror = () => { const first = !state.loaded; state.loaded = true; done(); if (first) refresh() }
     document.head.append(s)
@@ -156,6 +158,8 @@
   const scene2 = new Scene(office2, { dim: view.dim === "2d" ? "2d" : "3d", onFrame: (anchors) => { if (scene === scene2 && view.mode === "office" && !document.hidden) place(anchors) } })
   let scene3 = null
   let scene = scene2
+  const interView = globalThis.AgentOfficeInterchat?.createView ? globalThis.AgentOfficeInterchat.createView($("stage")) : null
+  let interBaselinePending = false
 
   function wants3D() { return view.mode === "office" && view.dim === "3d" && !!Scene3D && !state.scene3Failed }
   function ensure3D() {
@@ -297,6 +301,10 @@
       if (e.hidden !== hide) e.hidden = hide
       if (hide) tagPos.delete(k)
     }
+    interView?.frame(anchors, {
+      now, scene, width: W, height: H, hidden: document.hidden,
+      reducedMotion: !!scene.reducedMotion || !!state.scene3Failed,
+    })
   }
 
   // the pointer over a worker or its tag only highlights it
@@ -789,7 +797,9 @@
     const agents = Object.values(data.byAgent).sort((a, b) => b.turns - a.turns || b.tokens - a.tokens)
     for (const a of agents) {
       const row = el("div", "today-row")
-      row.append(I.mark(M.brand(a.agent), 16), el("span", "trn", a.name), el("span", "n", `${a.turns} ${w.turnsL} · ${M.fmtTokens(a.tokens)}`))
+      const source = state.list.find((x) => x.agent === a.agent)
+      const b = source?.brand ?? M.brand(a.agent, source?.title)
+      row.append(I.mark(b, 16), el("span", "trn", a.name), el("span", "n", `${a.turns} ${w.turnsL} · ${M.fmtTokens(a.tokens)}`))
       kids.push(row)
     }
     if (data.projects.length) {
@@ -828,7 +838,8 @@
     allRow.append(allBox, el("span", "afn", t().allAgents))
     kids.push(allRow)
     for (const id of ids) {
-      const b = M.brand(id)
+      const source = state.all.find((a) => a.agent === id)
+      const b = source?.brand ?? M.brand(id, source?.title)
       const row = el("label", "af")
       const cbox = document.createElement("input")
       cbox.type = "checkbox"
@@ -1052,7 +1063,7 @@
   }
 
   // ---- everything ------------------------------------------------------
-  function refresh() {
+  function refresh(freshSnapshot = false) {
     const now = Date.now()
     const wasText = state.showText
     // text off in the page as well as the host: a stale live.js or a host
@@ -1083,6 +1094,14 @@
     set("nDone", c.done)
     $("counts").classList.toggle("alert", c.needYou > 0)
     const active = activateScene()
+    const sceneInterchat = view.mode === "office" && view.interchat && view.interchatScene
+    interView?.setEnabled(sceneInterchat, state.list, active)
+    if (sceneInterchat && interBaselinePending && freshSnapshot) {
+      interView.baseline(state.list)
+      interBaselinePending = false
+    } else if (sceneInterchat && !interBaselinePending) {
+      interView.sync(state.list, { wallNow: now, now: performance.now(), reducedMotion: !!active.reducedMotion || !!state.scene3Failed })
+    }
     active.setAgents(state.list)
     if (view.mode === "office") active.start()
     const keys = new Set(state.list.map((a) => a.key))
@@ -1136,7 +1155,7 @@
     delete base.jumpRequest
     return {
       ...base, mode: view.mode, dim: view.dim, demo: view.demo, showDone: view.showDone, remote: view.remote, hideAfter: view.hideAfter,
-      text: textOn(), agents: view.agents.slice(), showSub: view.showSub, showIdle: view.showIdle, interchat: view.interchat,
+      text: textOn(), agents: view.agents.slice(), showSub: view.showSub, showIdle: view.showIdle, interchat: view.interchat, interchatScene: view.interchatScene,
       side: view.side, sideV: 2, lang: manualLang, scene: view.scene, quality: view.quality,
       cleared: { ...view.cleared }, preferredJumpHost: view.preferredJumpHost || "",
     }
@@ -1233,6 +1252,8 @@
   $("optRemote").checked = view.remote
   $("optText").checked = opts.text !== false
   $("optInter").checked = view.interchat
+  $("optInterScene").checked = view.interchatScene
+  $("optInterScene").disabled = !view.interchat
   $("optSub").checked = view.showSub
   $("optIdle").checked = view.showIdle
   select("optHide", "hide", view.hideAfter)
@@ -1240,7 +1261,8 @@
   $("optDone").addEventListener("change", (e) => { view.showDone = e.target.checked; refresh(); save() })
   $("optRemote").addEventListener("change", (e) => { view.remote = e.target.checked; refresh(); save() })
   $("optText").addEventListener("change", (e) => { view.text = e.target.checked; refresh(); save() })
-  $("optInter").addEventListener("change", (e) => { view.interchat = e.target.checked; refresh(); save() })
+  $("optInter").addEventListener("change", (e) => { view.interchat = e.target.checked; $("optInterScene").disabled = !view.interchat; refresh(); save() })
+  $("optInterScene").addEventListener("change", (e) => { view.interchatScene = e.target.checked; refresh(); save() })
   $("optSub").addEventListener("change", (e) => { view.showSub = e.target.checked; agentFilterSig = ""; refresh(); save() })
   $("optIdle").addEventListener("change", (e) => { view.showIdle = e.target.checked; agentFilterSig = ""; refresh(); save() })
   $("optHide").addEventListener("click", (e) => {
@@ -1338,7 +1360,8 @@
     if (floatHome) closeFloat()
   })
   function seenAgain() {
-    if (!looking()) return scene.stop()
+    interBaselinePending = true
+    if (!looking()) { interView?.suspend(scene); return scene.stop() }
     if (view.mode === "office") scene.start()
     load()
     refresh()

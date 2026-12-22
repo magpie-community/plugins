@@ -284,16 +284,20 @@
     },
   }
   TEXT.en.interchat = "Show agent-to-agent activity"
+  TEXT.en.interchatScene = "Animate meetings in the office"
   TEXT.en.interTitle = "Agent activity"
   TEXT.en.interEmpty = "No agent-to-agent activity yet."
   TEXT["zh-CN"].interchat = "显示 Agent 间交流"
+  TEXT["zh-CN"].interchatScene = "在交流角演示 Agent 互动"
   TEXT["zh-CN"].interTitle = "Agent 交流"
   TEXT["zh-CN"].interEmpty = "暂时没有 Agent 间交流。"
   TEXT["zh-TW"].interchat = "顯示 Agent 間交流"
+  TEXT["zh-TW"].interchatScene = "在交流角演示 Agent 互動"
   TEXT["zh-TW"].interTitle = "Agent 交流"
   TEXT["zh-TW"].interEmpty = "暫時沒有 Agent 間交流。"
   for (const v of Object.values(TEXT)) {
     v.interchat ||= TEXT.en.interchat
+    v.interchatScene ||= TEXT.en.interchatScene
     v.interTitle ||= TEXT.en.interTitle
     v.interEmpty ||= TEXT.en.interEmpty
   }
@@ -555,7 +559,7 @@
   const DEFAULTS = {
     mode: "office", dim: "3d", scene: "office", quality: "medium", demo: false, showDone: true,
     hideAfter: "6h", approvalAfterSec: 90, agents: [], showSub: true, showIdle: true, side: false,
-    lang: "auto", progress: true, text: true, cleared: {}, interchat: false,
+    lang: "auto", progress: true, text: true, cleared: {}, interchat: false, interchatScene: false,
   }
   // a turn whose file hasn't moved this long has made no progress
   const NOPROGRESS_MS = 8 * 60e3
