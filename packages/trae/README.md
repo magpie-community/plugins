@@ -67,7 +67,8 @@ chat is asked with that stored device. After the model host answers it
 device once that answers. A 1001 on it is answered as the stored device's
 4011, and later chats use the stored device and are not asked that way
 again. Signing in again is what changes the device the token was
-issued for. An account refused on every device is unchanged (plugins#2409).
+issued for. An account refused on every device is then asked through Trae
+CN's agent task (below).
 The daily check-in uses a 15-digit id (the device itself when
 already 15 digits, else one made from it; see Daily check-in).
 
@@ -538,6 +539,30 @@ list can be read, the plugin uses the realm's own fallback list. Trae CN's
 DeepSeek V4 Pro and DeepSeek V4 Flash; Trae Global's serves GPT-5.4,
 Gemini 3 Flash, Kimi K2.5, MiniMax M2 and DeepSeek V3.2. The live list
 replaces either.
+
+### Trae CN's agent task (0.2.83)
+
+From 2026-12-21 Trae CN answers 4011 to every `llm_utils_chat` of some
+accounts, on every model, device and function, while the official app keeps
+chatting on the same account. The app chats as a SOLO agent task,
+`POST /api/agent/v3/create_agent_task` on the billing host, and that task
+answered those accounts with 200 (plugins#2204). So when `llm_utils_chat`
+ends on a 4011, the same request is asked once of the task, as the account's
+15/64 chat device and the base model (never its `-max` id). If it answers,
+that answer goes back, and the account's chats go to the task first for an
+hour, `llm_utils_chat` being asked again after that or as soon as the task
+fails. If the task refuses too, the 4011 goes out as before.
+
+The task's body is sealed as the client seals it: AES-256-GCM under the
+client's key with its first 8 bytes XORed with a random salt (sent hex as
+`X-Request-Pin`), the request time in seconds (`X-Requested-At`) as the
+additional data. The conversation goes as one prompt, the system's words as
+an always-applied rule, the tools as an MCP server named `client`; a call
+comes back as `run_mcp` and is unwrapped to the tool the model called.
+Trae Global and enterprise seats don't use it. A turn that sends an image is
+not asked of the task (it takes a picture only uploaded, which the plugin
+doesn't do yet); images of earlier turns go as a placeholder line.
+`MAGPIE_TRAE_DEBUG=1` logs each task asked and how it answered.
 
 ### When an ask doesn't become an answer
 
