@@ -2224,6 +2224,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         if (bound) session = bound
       }
       if (!session || session.tokenHash !== tokenHash) return null
+      if (sessionKey && !session.sessionKey) session.sessionKey = sessionKey
       const state = session.state
       if (state.phase !== "awaiting_tools") return null
       const sameThread = Boolean(sessionKey && session.sessionKey === sessionKey)
@@ -2303,6 +2304,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         // re-check ownership atomically before mutating or returning it.
         if (!sessions.has(session) || !session.completed || session.tokenHash !== tokenHash || state.phase !== "complete") continue
         if (!fingerprintMatches(session.clientHash, prefix)) continue
+        if (sessionKey && !session.sessionKey) session.sessionKey = sessionKey
         // DSH appends several user-role messages after one assistant answer
         // (the real prompt plus injected goal/reminder notes). They are one
         // queued batch on the same conversation, exactly like the official
