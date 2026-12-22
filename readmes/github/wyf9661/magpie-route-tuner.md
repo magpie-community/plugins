@@ -85,9 +85,10 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
 
 ## 到期保障
 
-- 读 `newapi-checkin/state.json` 的 `tempQuota`（也可在 `expiring.manual` 手写）。
+- 额度有两个来源，合并去重：① `newapi-checkin/state.json` 的 `tempQuota`（非 nativeProvider 站）；② 网关 `quotas.json` 的「临时额度」窗口（igrok 这类 nativeProvider 站——newapi-checkin 的轮询跳过它们，但网关轮询 per-site usage 把额度写进了 quotas.json）。也可在 `expiring.manual` 手写。
 - 24h 内到期 → 只做有限权重加成（最多 1.2 倍）。
 - 只有显式开启 `hardPriority` 时，2h 内到期才切 `routing=order` 置顶。默认关闭，防止单站集中消耗。
+- **快用完就停调**：临时额度 `available` 低于 `expiring.stopUsd`（默认 $0.3）→ 该站组成员权重压到 minWeight，不再往它调。设 `stopUsd: 0` 关闭。
 - `newapi-checkin` 只采集额度并管理 provider `off`；组配置始终由 `route-tuner` 写。
 
 ## 配置 `config.json`
@@ -116,7 +117,7 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
   "stays": "turn",          // turn 一轮一换 / session 整段会话不换 / off 每次重选 / auto 缓存优先
   "exponents": { "quality": 1, "balance": 1, "price": 1 },
   "balanceRefUsd": 20,
-  "expiring": { "hardHours": 2, "boostHours": 24, "boost": 1.2, "minUsd": 0.3, "hardPriority": false, "manual": [] },
+  "expiring": { "hardHours": 2, "boostHours": 24, "boost": 1.2, "minUsd": 0.3, "stopUsd": 0.3, "hardPriority": false, "manual": [] },
   "skipProviders": [],
   "onlyGroups": [],
   "rates": { "example": 0.05 },   // 覆盖自动读到的倍率（插件 provider 没有 · Nx 标签，可用这里手工指定）
@@ -125,6 +126,38 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
   "creditBurnRates": { "example": 430 } // 手工覆盖 credits 日均消耗
 }
 ```
+
+## 组/别名管理（`manage`）
+
+把想长期持有的组和别名声明在 `config.manage` 里，`route-tuner` 每轮 reconcile：读 magpie 现状（`magpie group <id>` / `magpie model name`），diff 后**只在变了时**才 `group add/set` / `model name`，没变不动（不每 5 分钟空写）。
+
+```json
+{
+  "manage": {
+    "groups": {
+      "my-fallback": {
+        "models": ["caic-metapi/deepseek-v4.1-flash", "azurekiln/deepseek-v4.1-flash"],
+        "routing": "weight",
+        "stays": "turn",
+        "note": "备用组"
+      }
+    },
+    "aliases": {
+      "caic-metapi/deepseek-v4.1-flash": "ds-flash"
+    }
+  }
+}
+```
+
+- **组**：几个模型路由成一个——agent 请求 `group/<id>`，magpie 按 routing 在成员里分发。成员顺序即 `order` 的优先序。
+- **别名**：A 模型按 B 的名字路由——`magpie model name <target> <alias>` 全局生效（magpie、网关、模型列表都认）。
+- diff 只看：组成员（顺序+内容）、`routing`、`stays`；spec 没写 routing/stays 就只盯成员。
+
+## 上下文极限是本地状态
+
+`onProvider`（moejs middleware）压顶用的每站每模型上下文极限存在 `tuner-limits.mjs`——**本地状态，gitignore，不进仓库**。`plugin update` 会把它删掉（仓库里没有），但：
+- middleware 用**动态 import**，文件不在也能编译（不再 "didn't load"），首轮 onProvider 拿不到就空着不压顶；
+- Bun 侧 hooks 每轮（和加载时）把学到的极限写回这个文件，值变了就 bump `tuner.gateway.js` 的 mtime → middleware stamp 变 → 下次请求重编译拿到新极限。
 
 ## 验证与观测
 

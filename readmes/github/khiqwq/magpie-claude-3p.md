@@ -79,3 +79,7 @@ github:khiqwq/magpie-claude-3p
 项目自有源码和文档采用 [MIT 许可证](LICENSE)。Claude Desktop、Claude Code、第三方资源和商标不在该授权范围内。请确认你有权在本机使用和修改原版，不要再分发生成的桌面应用。详见[第三方说明](NOTICE.md)。本项目与 Anthropic、Magpie 均无官方隶属关系。
 
 遇到问题先看[排错指南](docs/troubleshooting.md)，再通过 [GitHub Issues](https://github.com/khiqwq/magpie-claude-3p/issues) 提供系统、架构、版本和脱敏复现步骤。**不要上传密钥、完整配置、会话正文或本机构建。**
+
+## 友情链接
+
+- [LINUX DO](https://linux.do/)

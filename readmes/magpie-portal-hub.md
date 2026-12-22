@@ -11,13 +11,13 @@ Portal Hub 是 Magpie 的一个**供应商类型插件**。它不提供模型，
 ---
 
 <p align="center">
-  <img src="https://img.shields.io/badge/license-MIT-blue" alt="License">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0"></a>
   <a href="https://www.npmjs.com/package/magpie-portal-hub"><img src="https://img.shields.io/npm/v/magpie-portal-hub.svg" alt="npm"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Node%20%7C%20Bun-lightgrey" alt="Platform">
   <img src="https://img.shields.io/badge/Magpie-provider%20plugin-6e6e73" alt="Magpie">
 </p>
 
-> 徽章说明：本项目尚无 CI workflow，因此**不提供构建状态徽章**；npm 徽章取自 registry，License 徽章指向仓库根目录的 `LICENSE`（MIT）。
+> 徽章说明：本项目尚无 CI workflow，因此**不提供构建状态徽章**；npm 徽章取自 registry，License 徽章指向仓库根目录的 `LICENSE`（MITNC-1.0）。
 
 > **1.1.0 更新**：新增 Gradio 实验隧道（可选）与供应商列表「仅所选」筛选；详见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -373,7 +373,7 @@ node --input-type=module -e "import('./index.mjs').then(m => console.log(Object.
 - **Gradio 实验隧道不是 Gradio 官方支持的使用方式**：它通过 Gradio/Hugging Face 公共中继转发本机流量，地址随机、约1周失效、可能被限流或随时停止；仅供临时测试，不保证可用性、连续性或安全性。请勿用于需要稳定地址的生产或长期客户端。
 - 使用 Cloudflare 隧道、永久域名、LAN 共享或 Gradio 中继时，请自行遵守对应服务的条款与当地法律；不得用于违法、侵权、滥用或未经授权的访问。
 - `ph-…` 密钥、网关配置与公网暴露风险由使用者自行保管和承担；请勿把控制面板端口转发到公网。
-- 本软件按 **MIT** 许可“按现状”提供，不附带任何明示或默示担保；作者与贡献者不对因使用或无法使用本软件造成的任何直接或间接损失承担责任。
+- 本软件按 **MITNC-1.0** 许可“按现状”提供，不附带任何明示或默示担保；作者与贡献者不对因使用或无法使用本软件造成的任何直接或间接损失承担责任。
 
 ## English
 
@@ -381,12 +381,12 @@ Portal Hub is a Magpie provider plugin that exposes your local Magpie gateway (`
 
 **Quick start:** place this folder in your Magpie plugins directory, enable *Portal Hub · 鹊枢* in Magpie, open the panel, then use `<tunnel>/v1` plus a `ph-…` key in any OpenAI-compatible client. The key is shown **once** — copy it before closing the dialog.
 
-**Disclaimer:** This is an unofficial third-party plugin, not affiliated with or endorsed by Magpie, Cloudflare, Gradio, or Hugging Face. The Gradio tunnel is an experimental fallback that relays local traffic through third-party public infrastructure; its address is random and expires in about a week, and it may be rate-limited or unavailable. Use it for temporary testing only. The software is provided "as is" under the MIT License, without warranties of any kind; use at your own risk and comply with the terms of the services you use.
+**Disclaimer:** This is an unofficial third-party plugin, not affiliated with or endorsed by Magpie, Cloudflare, Gradio, or Hugging Face. The Gradio tunnel is an experimental fallback that relays local traffic through third-party public infrastructure; its address is random and expires in about a week, and it may be rate-limited or unavailable. Use it for temporary testing only. The software is provided "as is" under the MIT + NO CLAUDE License (MITNC-1.0), without warranties of any kind; use at your own risk and comply with the terms of the services you use.
 
 ## License
 
-本项目以 **MIT** 许可发布（`package.json` 的 `"license": "MIT"`）。
+本项目以 **MIT + NO CLAUDE License（MITNC-1.0）** 发布（`package.json` 的 `"license": "SEE LICENSE IN LICENSE"`）。
 
-> 仓库根目录已包含 `LICENSE`（MIT），与 `package.json`、徽章一致。
+> 仓库根目录已包含 `LICENSE`（MITNC-1.0，SPDX：`LicenseRef-MITNC-1.0`），与 `package.json`、徽章一致。该协议对除 Anthropic, PBC 及其关联方之外的所有人提供 MIT 式授权，不是 OSI 认可的开源协议。
 
 第三方：二维码生成使用 [qrcode.js](https://github.com/kazuhikoarase/qrcodejs)（Kazuhiko Arase，MIT），已随 `assets/qrcode.js` 分发。

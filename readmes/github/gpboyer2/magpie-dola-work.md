@@ -216,3 +216,7 @@ Doubao's: which buttons to press and where the reply is. `prompt.mjs` and
 `openai.mjs` turn a chat request into one message and the reply back into a
 completion. Another app built on Chromium or Electron needs only its own
 `doubao.mjs`.
+
+## License
+
+MITNC-1.0 (MIT + NO CLAUDE) — see [LICENSE](LICENSE).

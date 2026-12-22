@@ -27,7 +27,7 @@
 | npm | [`@fish-under-sea/magpie-purge`](https://www.npmjs.com/package/@fish-under-sea/magpie-purge) |
 | 仓库 | <https://github.com/Fish-under-sea/magpie-purge> |
 | 侧栏名字 | 破甲&注入（`magpie.page.titles`） |
-| 当前版本 | `0.9.1` |
+| 当前版本 | `0.9.2` |
 | 许可 | MIT |
 
 ## ✨ 核心特性与解决的问题
@@ -200,10 +200,11 @@ node tools/scan.mjs --json
 > 两个图标不要混淆：`magpie.icon` 用于插件卡片（必须是 `https://` 或 `data:image/`，由 `tools/card-icon.mjs` 内联 `page/card.png`）；`magpie.page.icon` 用于侧栏与标签页（`page/icon-lock.svg`）。
 
 <details>
-<summary>展开查看版本变更记录（0.1.0 – 0.9.1）</summary>
+<summary>展开查看版本变更记录（0.1.0 – 0.9.2）</summary>
 
 | 版本 | 要点 |
 | --- | --- |
+| `0.9.2` | 修复 catalog 重建后前 30 秒与落盘重载后注入正文不一致导致 prompt cache 前缀失效（Closes #5）：`hooks.js` 的 `builtinText()` 改为统一通过 `frontmatter(raw).body` 剥离 YAML 头（非内置条目同步按 `LIMITS.textBytes` 截断），与 `lib/bundled.mjs` / `lib/inventory.mjs` 扫描口径完全一致；落盘 `state/catalog.json` 仍不保存正文 |
 | `0.9.1` | 修复 Claude Desktop / Claude Code 下按 `groupId` 路由定向不生效（Closes #4）：后端原生解析 Desktop 别名（基础 + 4 档位与 `auto/<model>` 自动组）并优先兼容未来核心 `ctx.group`；修复 `providerScoped` 严格隔离组目标；设置页新增「按路由组定向注入」选择器 |
 | `0.9.0` | 合并路由定向注入（PR #3，Closes #1）与回复侧处理（PR #2）：新增 `middleware.js` 两阶段供应商/模型精确注入、`onResponse`/`onEvent` 剥离回复开头 `<think>` 与空推脱观测日志；二级页「外观与选项」补齐官方无修改 Magpie 原生可用的 Agent / 供应商 / 模型定向规则配置与回复侧开关 |
 | `0.8.4` | 行/事实块补上宿主同款光学；状态徽标、类型标签、模式下拉吃玻璃胶囊；解除滚动区 backdrop root |

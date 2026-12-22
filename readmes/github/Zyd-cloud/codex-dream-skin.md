@@ -192,6 +192,7 @@ Get-Content "$s\codex-watch.log" -Tail 30
 | 皮肤没生效，状态显示 `injector=stale` | Codex 更新或重启后身份变了；点「刷新」，等待插件自动重建注入器 |
 | 任务栏显示蓝色徽章图标 | Codex 没走包激活启动；用插件创建的 `Codex` 快捷方式重新启动 |
 | 页面加载市场失败 | 网络不可达或 dreamskin.cc 暂时不可用；稍后点「加载市场」重试 |
+| 从市场安装主题报 `找不到 "ExtractToDirectory" 的重载` | 旧版本用系统自带的解压命令，装在 PowerShell 7 的模块环境里就会失败；1.1.7 起插件自带解压实现，并让子进程只加载 Windows PowerShell 模块 |
 | 本地主题列表为空 | 首次自举未完成；确认官方 Store 版 Codex 已安装，再重启 Magpie |
 | Codex 关闭后打不开 | 查看 `launch.log` 中是否出现 `waiting`；启动器会等待旧实例释放配置目录锁 |
 

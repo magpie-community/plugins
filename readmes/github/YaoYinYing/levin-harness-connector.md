@@ -24,14 +24,22 @@ have a row, a name and an icon for it.
 
 ## Install
 
-**Do not install this plugin from magpie's own plugin browser.** magpie's
-*Plugins -> add plugin* installs the package and stops there: the agent module
-refuses to load until `slot.js` has been pinned, and magpie has no way to run
-the pin. The result is a plugin listed as installed, an error in
-`magpie plugin` ("didn't load: not pinned yet") and no Levin row on the Agents
-page. The installers below do the missing step. There is one script per
-platform, because that step needs a filesystem and magpie's plugin runtime does
-not have one.
+**Installing from magpie's own plugin browser works** — magpie → Plugins → 发现 →
+"非官方插件 · GitHub" (this repo carries the `magpie-plugin` topic), or
+`magpie plugin add github:YaoYinYing/levin-harness-connector`.
+
+What used to need a script is now done by the plugin itself. The package's `main`
+is a Bun module (it has `fs`, unlike the moejs agent module), so when magpie loads
+it, it reads Levin Harness's `config.json`, and if no entry points at magpie's gateway
+yet it appends one — the same shape `install.sh --create` writes, with a
+`config.json.bak-<timestamp>` beside it — then pins that entry's id in `slot.js`.
+Reload the plugin once (off, then on) if no Levin Harness row appears. Quit and reopen
+Levin Harness so it reads its config again.
+
+The scripts still exist, and are still the right tool when the plugin has no
+place to work from (a Levin Harness config somewhere unusual, a machine where
+magpie's plugin host cannot write, or you want to choose which entry magpie
+gets by hand).
 
 Levin Harness ships for macOS, Windows and Linux. Each installer adds the plugin
 to magpie, finds the copy magpie installed, pins which of Levin Harness's model
@@ -162,8 +170,7 @@ or the `-Link` shim `magpie levin-harness default`.
 
 ### If you must do it by hand
 
-Only for debugging an install. Adding the plugin in magpie's UI is not enough
-(see above), so the steps are exactly what the installer runs:
+Only for debugging an install — the plugin pins itself when magpie loads it:
 
 ```sh
 magpie plugin add github:YaoYinYing/levin-harness-connector
@@ -276,6 +283,25 @@ your own picture if you publish a fork.
   model it began with.
 
 ## Verified
+
+One-click path, on this machine (magpie 0.1.6921, Levin 2.1123.1):
+
+- `library` was missing from `agent.js`, so magpie refused to give the plugin
+  agent skills at all: `magpie library skill agents … levin-harness` said *"its
+  agent.library.skills names none"*, and no `magpie-skills` ever appeared in
+  Levin's prompt. `library: { skills: … }` is now declared, following the pinned
+  config path.
+- With `main` pointing at `tools/auto-pin.mjs`, `magpie plugin add <folder>`
+  against a home that had never been pinned: the module logged
+  `added a model entry "Levin" at llmConfigs[1] … (backup: …bak-…)`, wrote
+  `CONFIG`/`ENTRY_ID` into `slot.js`, and left every byte outside the array
+  identical. A home with a pre-existing pin was left untouched; a home with no
+  entry pointing at the gateway got one; a home whose config already awaited the
+  gateway was pinned as-is.
+- Ticking one library skill for `levin-harness` (`magpie library skill agents awq
+  … levin-harness`) made magpie write `~/.config/magpie/skill-router/<hash>/`
+  and link it into Levin's skills folder; the next request's system prompt then
+  carried `<name>magpie-skills</name>`. Unticking it takes the link back out.
 
 Real Linux machine, not emulation: Debian 13 (trixie) x86_64, Levin 2.1123.1
 (`amd64.deb`, unpacked with `dpkg-deb -x`, started under `xvfb-run`), magpie

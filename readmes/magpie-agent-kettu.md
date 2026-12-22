@@ -17,11 +17,14 @@
 在 Magpie「插件 › 发现」中搜索安装 **Kettu**（`magpie-agent-kettu`），或直接执行：
 
 ```bash
-# 推荐（npm，支持国内镜像加速）
+# macOS（推荐 npm，支持国内镜像加速）
 /Applications/magpie.app/Contents/MacOS/magpie plugin add magpie-agent-kettu
 
 # 或从 GitHub 安装
 /Applications/magpie.app/Contents/MacOS/magpie plugin add github:Czh0618/magpie-agent-kettu
+
+# Windows PowerShell / 已将 magpie 加入 PATH 时
+magpie plugin add magpie-agent-kettu
 ```
 
 > [!TIP]
@@ -32,11 +35,18 @@
 直接运行随插件安装的幂等同步脚本（无需 clone 仓库，且不会修改原 `~/.claude/*` 与 `~/.codex/*`）：
 
 ```bash
+# macOS
 python3 ~/.config/magpie/plugins/node_modules/magpie-agent-kettu/sync-kettu-homes.py --dry-run
 python3 ~/.config/magpie/plugins/node_modules/magpie-agent-kettu/sync-kettu-homes.py
 ```
 
-脚本会生成 `~/.kettu/claude-config/settings.json` 与 `~/.kettu/codex-home/config.toml`，软链共享 rules / skills / plugins / hooks 等资产，并将网关前缀重写至 `/agent/kettu`。
+```powershell
+# Windows (PowerShell)
+python "$env:USERPROFILE\.config\magpie\plugins\node_modules\magpie-agent-kettu\sync-kettu-homes.py" --dry-run
+python "$env:USERPROFILE\.config\magpie\plugins\node_modules\magpie-agent-kettu\sync-kettu-homes.py"
+```
+
+脚本会生成 `~/.kettu/claude-config/settings.json` 与 `~/.kettu/codex-home/config.toml`，软链共享 rules / skills / plugins / hooks 等资产，并将网关前缀重写至 `/agent/kettu`。在 Windows 无管理员或开发者模式权限时，目录会自动回退为 NTFS Junction，文件会回退为硬链或复制。
 
 ### 步骤 3：在 Kettu 中添加自定义智能体并开启开关
 
@@ -56,6 +66,7 @@ python3 ~/.config/magpie/plugins/node_modules/magpie-agent-kettu/sync-kettu-home
 - **路由接管**：`agent.js`（插件 `id` 为 `"kettu-app"`，避开 Magpie 内置预留 ID `"kettu"`）仅维护 `~/.kettu/claude-config/settings.json` 中的 `/agent/kettu` 网关地址与鉴权键，不锁死默认模型。
 - **实时用量上报**：`index.mjs` 与 `usage-reporter.mjs` 运行在 Magpie 内置 Bun 宿主中（零第三方依赖，仅使用 `bun:sqlite` 与 Node 标准库），严格以只读方式读取 `conversations/*.db`（含已关闭 WAL 数据库 `immutable=1` 回退），仅向本机 loopback Magpie 网关（`POST /v1/magpie/usage/requests`）上报，并通过确定性 `rid` 与 `~/.kettu/magpie-agy-usage-state.json`（`0o600`）实现幂等防重。
 - **数据安全**：全程不修改 `~/.claude/*`、`~/.codex/*` 与 Kettu 应用自身文件，不打印或上传任何密钥。
+- **平台支持**：macOS 已端到端实测通过；Windows 路径与回退逻辑已适配（待 Windows 实机验证）。
 
 ## 5. 卸载与回滚
 
@@ -63,7 +74,11 @@ python3 ~/.config/magpie/plugins/node_modules/magpie-agent-kettu/sync-kettu-home
 2. 在 Magpie 中断开 `Kettu` 并移除插件：
 
    ```bash
+   # macOS
    /Applications/magpie.app/Contents/MacOS/magpie plugin rm magpie-agent-kettu
+
+   # Windows PowerShell / 已将 magpie 加入 PATH 时
+   magpie plugin rm magpie-agent-kettu
    ```
 
 3. 如需清理隔离目录，确认无需保留会话记录后手动移除 `~/.kettu/claude-config`、`~/.kettu/codex-home` 及 `~/.kettu/magpie-agy-usage-state.json`（原 `~/.claude/*` 与 `~/.codex/*` 全程未改动）。
