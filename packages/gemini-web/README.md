@@ -106,7 +106,8 @@ No browser is opened for a reply. Consequences:
 
 - one request at a time per account (serialised per account lane), with a
   short gap between turns (`GEMINI_WEB_ENTERPRISE_MIN_GAP_MS`, default 250);
-  same 600,000-character prompt cap;
+  the prompt cap is 1,500,000 characters, and the measured ceiling is the
+  content rather than a character count (see below);
 - a 429/5xx before any text is shown is retried at most twice with backoff
   (`GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS`, default `1500,4000`); a 401/403
   is a signed-out error (`signIn`) so the app can ask to sign in again;
@@ -120,6 +121,24 @@ No browser is opened for a reply. Consequences:
   older page-created task's `spec.scope` and cached for 6 hours;
 - frames the task sends as narration (role `model`, usage all zero) are not
   the answer; only real answer text is returned;
+- the answer deadline is 1200 s, and the long poll is opened again whenever
+  the server closes it (about once a minute) or the socket dies mid-
+  generation; measured completions reach 43,255 tokens in 854 s (about 50
+  tokens/s), so a longer answer needs a longer deadline rather than a
+  larger cap;
+- when the agent runs past its own limits the server ends the run and writes
+  `Error: Agent execution terminated due to error.` where the answer goes;
+  that is reported as `context_length_exceeded`, not as a reply;
+- sizes measured here: 1,520,000 characters of English filler were read in
+  full as 317,960 prompt tokens and 1,545,000 were refused, while a dense
+  Chinese prompt was refused at 600,000 characters, so the ceiling follows
+  the content (about 320k tokens). The published model limits keep headroom
+  (262,144 context, 40,000 output);
+- a message part carrying `image_url`/`file_data` as a data URL is uploaded
+  into a task workspace first (`{task}:upload` with the resumable
+  `X-Goog-Upload-*` headers, then a `PUT`), and the prompt names it as
+  `[Task file: /workspace/userdata/<name>]`; a consumer account gets
+  `unsupported_attachment` instead;
 - the model list is normally read from the page HTML; the `enterpriseModels`
   picker menu read stays only as a fallback.
 
@@ -269,12 +288,16 @@ Google Workspace 账号登录后，Google 会把 `gemini.google.com/app` 以 302
 
 Enterprise 的回答不走消费版的 `StreamGenerate` 表单 POST，而是 `aiplatform.clients6.google.com` 的 `TaskService/CreateTaskBidiStream`（Google WebChannel v8 双向流）。插件用该账号自己的 cookies，照页面的 headers 加 SAPISIDHASH 签名，直接说这套协议：`count=0` 握手拿到 WebChannel 会话，`CreateTask` protobuf 里放压平的提示词、所选模型、effort 和时区，`GET RID=rpc` 长轮询持续推回 task 事件，其 base64 protobuf 里是思考、说明和回答文本，直到 task 结束。默认 agent 的 id 从 assistant 的 `listAvailableAgentViews` 取得。回答不需要开浏览器。因此：
 
-- 每个账号同时只处理一个请求（按账号车道串行），两轮之间留最小间隔（`GEMINI_WEB_ENTERPRISE_MIN_GAP_MS`，默认 250）；提示词同样 60 万字符上限；
+- 每个账号同时只处理一个请求（按账号车道串行），两轮之间留最小间隔（`GEMINI_WEB_ENTERPRISE_MIN_GAP_MS`，默认 250）；提示词上限 150 万字符，实测天花板是内容规模而不是字符数（见下）；
 - 还没有任何文本输出时遇到 429/5xx 最多重试两次并退避（`GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS`，默认 `1500,4000`）；401/403 是带 `signIn` 的未登录错误，应用可以引导重新登录；
 - 成功后把这次 task 归档（`labels.archived = "true"`，尽力而为），不留在 Enterprise 历史里堆着；
 - cookies 每 10 分钟经 `RotateCookies` 轮换一次（和消费版 `generate()` 里的调用一样）；
 - 请求带上页面 HTML 里的 `x-server-token` 和浏览器的 client hints；CreateTask 也会带上工作区环境（skill 源、unauthorizedTools）和 a2ui catalog 列表，来自一个较早的页面创建的 task 的 `spec.scope`（缓存 6 小时）；
 - 带 role `model` 但 usage 全为 0 的帧是说明（narration），不是答案；只返回真正的回答文本；
+- 回答时限 1200 秒；服务端大约每分钟关掉一次长轮询、或者生成中途 socket 断开时，都会重新打开继续收；实测 43,255 tokens 用了 854 秒（约 50 tokens/秒），所以更长的回答要更长的时限，而不是更大的上限；
+- agent 超出自己的上限时，服务端会把 `Error: Agent execution terminated due to error.` 写在答案的位置；插件把它报成 `context_length_exceeded`，不当成回答；
+- 这里实测的尺寸：英文填充 152 万字符能完整读完（317,960 prompt tokens）、154.5 万字符被拒，而中文密集文本 60 万字符就被拒，所以天花板跟内容走（约 32 万 tokens）。对外公布的模型限额留了余量（上下文 262,144、输出 40,000）；
+- 消息里 `image_url`/`file_data` 是 data URL 的图片或文件，会先上传进任务 workspace（`{task}:upload` 带可续传 `X-Goog-Upload-*` 头，然后 `PUT`），提示词里以 `[Task file: /workspace/userdata/<名字>]` 引用；消费版账号会得到 `unsupported_attachment`；
 - 模型列表正常从页面 HTML 读；`enterpriseModels` 读选择器菜单只留作回退。
 ### 可选的 4 Neon 浏览器生成
 

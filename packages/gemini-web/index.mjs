@@ -41,8 +41,41 @@ async function askOnce(ask, prompt, { tools, toolList, toolChoice, onUpdate, sig
 }
 
 const json = (status, message, type) => new Response(JSON.stringify({ error: { message, type } }), { status, headers: { "Content-Type": "application/json" } })
+// The Web app publishes no token limits, so these are measured here (see README): 1,520,000
+// characters were read in full as 317,960 prompt tokens, and a 40,000-word answer reached 43,255
+// completion tokens in 854 s. The published numbers keep headroom - about 80% of the context and
+// an output that finishes well inside the 1200 s answer deadline - because the ceiling follows the
+// content, not a character count (a dense Chinese prompt is refused at 600,000 characters).
+export const WEB_LIMITS = { context: 262_144, output: 40_000 }
 // Expose text-only modalities so magpie does not look up similarly named Google API models on models.dev.
-const models = (table) => Object.fromEntries(Object.entries(table).map(([id, m]) => [id, { name: m.name, limit: { context: 128000, output: 32768 }, tool_call: true, reasoning: false, attachment: false, modalities: { input: ["text"], output: ["text"] } }]))
+const models = (table) => Object.fromEntries(Object.entries(table).map(([id, m]) => [id, { name: m.name, limit: { ...WEB_LIMITS }, tool_call: true, reasoning: false, attachment: false, modalities: { input: ["text"], output: ["text"] } }]))
+
+const MIME_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/jpg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/heic": "heic", "application/pdf": "pdf", "text/plain": "txt", "text/markdown": "md", "text/csv": "csv", "application/json": "json" }
+const dataFile = (url, name, mime, index) => {
+  const m = /^data:([^;,]+)?(;base64)?,([\s\S]*)$/.exec(String(url ?? ""))
+  if (!m) return null
+  const type = String(mime || m[1] || "application/octet-stream")
+  let bytes
+  try { bytes = m[2] ? Buffer.from(m[3], "base64") : Buffer.from(decodeURIComponent(m[3]), "utf8") } catch { return null }
+  if (!bytes.length) return null
+  const ext = MIME_EXT[type] ?? (type.split("/")[1] || "bin")
+  return { name: name || `file-${index}.${ext}`, mime: type, bytes }
+}
+// A data URL in an OpenAI-style message is a file for the task workspace; other URLs are left alone.
+function filesOf(body) {
+  const out = []
+  for (const msg of Array.isArray(body?.messages) ? body.messages : []) {
+    if (!Array.isArray(msg?.content)) continue
+    for (const part of msg.content) {
+      if (!part || typeof part !== "object") continue
+      const push = (f) => { if (f) out.push(f) }
+      if (part.type === "image_url") push(dataFile(part.image_url?.url ?? part.image_url, part.name, null, out.length + 1))
+      else if (part.type === "input_image") push(dataFile(part.image_url ?? part.url, part.name, null, out.length + 1))
+      else if (part.type === "file" || part.type === "input_file") push(dataFile(part.file?.file_data ?? part.file_data, part.file?.filename ?? part.name, part.file?.mime_type ?? part.mime_type, out.length + 1))
+    }
+  }
+  return out
+}
 
 export function cookiesOf(auth) {
   if (!auth?.access || auth.access === ANONYMOUS) return null
@@ -259,14 +292,18 @@ export function createPlugin({
             const why = unknown && unread.has(key) ? `没能读到这个账号的模型列表：${unread.get(key)}。插件知道的模型有` : "这个账号的 Gemini 网页版模型有"
             return json(404, `没有模型 ${model}。${why}：${Object.keys(unknown ? KNOWN : table).join("、")}。`, "model_not_found")
           }
-          const prompt = flatten(body), id = "chatcmpl-" + Math.random().toString(36).slice(2), promptTokens = () => Math.ceil(prompt.length / 3)
+          const files = filesOf(body)
+          if (files.length && !enterprise) return json(400, "这个账号走消费版 Gemini 网页版，附件只能随 Workspace（Enterprise）账号提交。", "unsupported_attachment")
+          const flat = flatten(body)
+          const prompt = files.length ? flat.replace(/\[(?:image|file) omitted: only text reaches this model\]/g, "") : flat
+          const id = "chatcmpl-" + Math.random().toString(36).slice(2), promptTokens = () => Math.ceil(prompt.length / 3)
           const tools = toolsOn(body)
           const ask = model === "gemini-neon" && s.signedIn && neonCdpURL
             ? (text, o) => neonPage(text, auth.accountId, { ...o, endpoint: neonCdpURL })
             : enterprise
               ? async (text, o) => {
                 s.rotateIfDue?.()
-                const call = () => workspace.chat(text, { cookies: s.cookies, project: s.tok?.project ?? "", serverToken: s.tok?.serverToken ?? "", model, signal: o.signal, onUpdate: o.onUpdate, fetchImpl })
+                const call = () => workspace.chat(text, { cookies: s.cookies, project: s.tok?.project ?? "", serverToken: s.tok?.serverToken ?? "", model, files, signal: o.signal, onUpdate: o.onUpdate, fetchImpl })
                 try { return await call() }
                 catch (err) {
                   if (!err?.signIn || o.signal?.aborted) throw err

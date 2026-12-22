@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test"
-import { A2UI_CATALOG_URLS, encodeCreateTask, enterpriseChat, fields, FrameParser, mergeThought, parseStream, sapisidHash, webChannelError } from "./enterprise-http.mjs"
+import { A2UI_CATALOG_URLS, encodeCreateTask, enterpriseChat, enterpriseUpload, fields, FrameParser, mergeThought, parseStream, safeFileName, sapisidHash, serverAborted, webChannelError } from "./enterprise-http.mjs"
 
 process.env.GEMINI_WEB_ENTERPRISE_MIN_GAP_MS = "0"
 process.env.GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS = "0,0"
@@ -185,4 +185,85 @@ test("webChannelError reads a __sm__ error payload and ignores normal frames", (
   expect(w).toEqual({ code: 429, message: "Too many requests" })
   expect(webChannelError(["noop"])).toBe(null)
   expect(webChannelError({ other: 1 })).toBe(null)
+})
+
+// The server closes a long poll after about a minute while the task keeps running: the next poll
+// carries the rest of the answer, so closing early must not end the turn.
+test("a long poll that closes before the task settles is opened again", async () => {
+  const enc = new TextEncoder()
+  let polls = 0
+  const fetchImpl = async (url, init = {}) => {
+    const u = String(url)
+    if (u.includes("listAvailableAgentViews")) return Response.json(AGENT_VIEWS)
+    if (init.method === "POST" && init.body === "count=0") return new Response(frame([0, ["c", "SID123", "", 8, 15, 30000]]), { headers: { "x-http-session-id": "GSES1" } })
+    if (init.method === "POST" && String(init.body).includes("req0___data__")) return new Response("[0,0,7]")
+    if (init.method === "POST" && u.includes("TYPE=terminate")) return new Response("")
+    if (init.method === "PATCH") return new Response("{}")
+    if (init.method === "GET" && u.includes("RID=rpc")) {
+      polls += 1
+      const text = polls === 1 ? frame([1, ["noop"]]) : frame([1, [T6]]) + frame([2, [T7]])
+      const bytes = enc.encode(text)
+      return new Response(new ReadableStream({ start(c) { c.enqueue(bytes); c.close() } }))
+    }
+    throw new Error("unexpected fetch " + u)
+  }
+  const r = await enterpriseChat("What is 2+2?", { cookies: COOKIES, project: "123456789012", fetchImpl, scope: null })
+  expect(r.text).toBe("4")
+  expect(polls).toBe(2)
+})
+
+// An over-long request ends with the server writing a transport error where the answer goes;
+// handing that back as the answer is what made an oversized turn look like a model reply.
+test("an answer the server ended with a transport error is not handed back as text", () => {
+  expect(serverAborted("Error: Agent execution terminated due to error.")).toBe(true)
+  expect(serverAborted("  Error: Agent execution terminated")).toBe(true)
+  expect(serverAborted("The answer is 4")).toBe(false)
+  expect(serverAborted("")).toBe(false)
+})
+
+test("an attachment is uploaded into a host task and named in the chat prompt", async () => {
+  const enc = new TextEncoder()
+  const calls = []
+  let polls = 0
+  let chatProto = null
+  const hostTask = AGENT + "/tasks/6904745361592185287"
+  const fetchImpl = async (url, init = {}) => {
+    const u = String(url)
+    calls.push({ url: u, init })
+    if (u.includes("listAvailableAgentViews")) return Response.json(AGENT_VIEWS)
+    if (u.includes(":upload") && init.method === "POST") return new Response("{}", { headers: { "x-goog-upload-url": "https://upload.example/session?upload_id=abc&upload_protocol=resumable" } })
+    if (u.startsWith("https://upload.example/session")) return new Response("")
+    if (init.method === "POST" && init.body === "count=0") return new Response(frame([0, ["c", "SID123", "", 8, 15, 30000]]), { headers: { "x-http-session-id": "GSES1" } })
+    if (init.method === "POST" && String(init.body).includes("req0___data__")) { chatProto = Buffer.from(new URLSearchParams(init.body).get("req0___data__"), "base64"); return new Response("[0,0,7]") }
+    if (init.method === "POST" && u.includes("TYPE=terminate")) return new Response("")
+    if (init.method === "PATCH") return new Response("{}")
+    if (init.method === "GET" && u.includes("RID=rpc")) {
+      polls += 1
+      const text = polls === 1 ? frame([1, [TASKN]]) : frame([1, [T6]]) + frame([2, [T7]])
+      const bytes = enc.encode(text)
+      return new Response(new ReadableStream({ start(c) { c.enqueue(bytes); c.close() } }))
+    }
+    throw new Error("unexpected fetch " + u)
+  }
+  const file = { name: "red.png", mime: "image/png", bytes: Buffer.from("89504e470d0a1a0a", "hex") }
+  const r = await enterpriseChat("What colour is this image?", { cookies: COOKIES, project: "123456789012", fetchImpl, scope: null, files: [file] })
+  expect(r.text).toBe("4")
+  const start = calls.find((c) => c.url.includes(":upload") && c.init.method === "POST")
+  expect(start.url).toContain(hostTask + ":upload")
+  expect(start.init.headers["x-goog-upload-protocol"]).toBe("resumable")
+  expect(start.init.headers["x-goog-upload-command"]).toBe("start")
+  expect(start.init.headers["x-goog-upload-header-content-type"]).toBe("image/png")
+  expect(JSON.parse(start.init.body)).toEqual({ path: "/workspace/userdata/red.png" })
+  const put = calls.find((c) => c.init.method === "PUT")
+  expect(put.url).toContain("upload_id=abc")
+  expect(put.init.headers["x-goog-upload-command"]).toBe("upload, finalize")
+  expect(Buffer.from(put.init.body).toString("hex")).toBe("89504e470d0a1a0a")
+  expect(chatProto.toString("latin1")).toContain("[Task file: /workspace/userdata/red.png]")
+})
+
+test("enterpriseUpload validates the task and file name", async () => {
+  expect(safeFileName("../../etc/pa ss wd.png")).toBe("pa_ss_wd.png")
+  expect(safeFileName("")).toBe("file")
+  await expect(enterpriseUpload({ cookies: COOKIES, taskName: "not-a-task", name: "a.png", bytes: Buffer.from("x") })).rejects.toMatchObject({ code: "gemini_enterprise_upload" })
+  await expect(enterpriseUpload({ cookies: COOKIES, taskName: AGENT + "/tasks/2", name: "a.png", bytes: Buffer.alloc(0) })).rejects.toMatchObject({ code: "gemini_enterprise_upload" })
 })
