@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-gemini-acp-auth",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Google AI Plan (OpenCode) provider plugin for Magpie and OpenCode bridging local OpenCode CLI over ACP (opencode acp)",
   "type": "module",
   "main": "./opencode.mjs",
