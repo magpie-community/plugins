@@ -2224,17 +2224,11 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         if (bound) session = bound
       }
       if (!session || session.tokenHash !== tokenHash) return null
-      if (sessionKey && !session.sessionKey) session.sessionKey = sessionKey
       const state = session.state
       if (state.phase !== "awaiting_tools") return null
-      const sameThread = Boolean(sessionKey && session.sessionKey === sessionKey)
-      if (state.modelType !== modelType) {
-        if (!sameThread) return null
-        // The official client keeps the conversation when the operator picks
-        // another model for the next step; the new turn carries the new
-        // modelType. Adopt it instead of replaying the whole history.
-        state.modelType = modelType
-      }
+      const sameThread = Boolean(sessionKey && (session.sessionKey === sessionKey || !session.sessionKey))
+      const adoptModelType = state.modelType !== modelType
+      if (adoptModelType && !sameThread) return null
       const ids = session.pendingIds
       if (trailing.length !== ids.length) return null
       const expected = new Set(ids)
@@ -2246,18 +2240,21 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         const original = state.pendingCalls.find((c) => c.id === historyCall.id)
         if (!original || historyCall.type !== "function" || historyCall.function?.name !== original.name || !sameNativeToolArguments(historyCall.function?.arguments, original.arguments)) return null
       }
-      if (!toolScopeMatches(session, toolNames, toolHash, toolRawHash)) {
-        if (!sameThread) return null
-        // One session keeps its thread across a tool-catalog change (skills
-        // reloaded, etc.): adopt the current tool definitions for this turn.
+      const adoptTools = !toolScopeMatches(session, toolNames, toolHash, toolRawHash)
+      if (adoptTools && !sameThread) return null
+      const byId = new Map(trailing.map((m) => [m.tool_call_id, m]))
+      if (byId.size !== ids.length) return null
+      // Everything is proven: only now adopt the new thread attributes, so a
+      // rejected claim never leaves partial state behind.
+      if (sessionKey && !session.sessionKey) session.sessionKey = sessionKey
+      if (adoptModelType) state.modelType = modelType
+      if (adoptTools) {
         if (toolState && Array.isArray(toolState.configs) && Array.isArray(toolState.available)) {
           state.toolConfigs = toolState.configs
           state.availableTools = toolState.available
         }
         session.toolHash = toolHash
       }
-      const byId = new Map(trailing.map((m) => [m.tool_call_id, m]))
-      if (byId.size !== ids.length) return null
       if ((state.contextLength ?? null) !== contextLength) {
         // Official keeps a single conversation alive across context-tier menu
         // changes; the server reports the new budget in contextInfo. Adopt the
@@ -2387,6 +2384,12 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       while (start > 0 && messages[start - 1]?.role === "user") start -= 1
       if (start === 0) return null
       const trailingUsers = messages.slice(start)
+      // Catch-up only delivers a pure new-user-message block. A tail that
+      // still carries tool results belongs to the claim() path; dropping
+      // those results would lose real tool output. Likewise a request ending
+      // in a tool result has no trailing users to deliver.
+      if (!trailingUsers.length) return null
+      if (messages[start - 1]?.role === "tool") return null
       // A session may legitimately have more than one archived-era state with
       // the same key; catch up on the most recently used completed one.
       let chosen = null
@@ -2623,8 +2626,9 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
     // No live state matched: an evicted/TTL-expired/restarted session (or a
     // context-tier change) may still be proven by official resume-data. If a
     // live claim DID match but useClaim discarded it (shape rejection), do not
-    // reviving the just-discarded receipt from archives: that would undo the
-    // fresh-round fallback the caller asked for.
+    // revive the just-discarded receipt from archives: that would undo the
+    // fresh-round fallback the caller asked for. The session-key catch-up below
+    // is skipped for the same reason.
     if (!liveClaimDiscarded) {
       await tryReviveArchivedNative({ proto, store, token, input, chat, modelType, toolHash, toolRawHash, contextLength, timeout })
       opened = await useClaim(store.claim(input, scope))
@@ -2637,7 +2641,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
     // a step). The official stateful client would simply send the new user
     // message(s) on the existing conversation — worth more than a full
     // fresh-round replay.
-    if (sessionKey) {
+    if (sessionKey && !liveClaimDiscarded) {
       opened = await useClaim(await store.claimBySessionCatchup(input, scope))
       if (opened) return opened
     }

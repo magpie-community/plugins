@@ -2,7 +2,7 @@
 
 [OpenCode](https://opencode.ai) / [magpie](https://usemagpie.ai) provider 插件：**妙手（CatPaw，美团 `ai.catpaw.meituan.com`）**——登录、模型清单、聊天转发、余额查询。
 
-请求形态按妙手桌面客户端 2026-10-09 的真实抓包移植（`round → event(running) → turn(SSE)` 简化链路，无跨请求会话复用）：请求头、`permissionMode` 均为客户端原样取值，脱敏抓包存于 `testdata/captured-*.json`，测试逐键比对。
+请求形态按妙手桌面客户端 2026-10-09 的真实抓包移植（默认文本路径为 `round → event(running) → turn(SSE)` 简化链路；开启 `nativeTools` 后原生工具路径见下文，可在同一 `conversationId` 上跨请求续接）：请求头、`permissionMode` 均为客户端原样取值，脱敏抓包存于 `testdata/captured-*.json`，测试逐键比对。
 
 ## 安装
 
@@ -54,10 +54,13 @@ magpie plugin options catpaw '{"nativeTools":true}'
   且只发一次 `/turn`**（带原生 `tool_result` 块，按原调用顺序排列，不重发 `/round`、`event`
   或完整历史，也不补 synthetic user 提示）。多个并行调用乱序返回也会重排到原生调用顺序。
   正常无调用的最终回答后保留 completed 状态：下一 HTTP 请求若携带
-  `先前完整消息历史 + 该 assistant 最终文本 + 恰好一条新 user 消息`，并以同一 token/model/
-  工具清单请求，则**再次复用同一 `conversationId`，只发一次 `/turn`（message.type=user）**，
+  `先前完整消息历史 + 该 assistant 最终文本 + 一条或多条新 user 消息`，并以同一 token/model/
+  工具清单请求，则**再次复用同一 `conversationId`**：一条新 user 消息只发一次 `/turn`
+  （message.type=user）；多条则作为同一会话的一次排队批次发出
+  （`event completed → 增量 /round（只含这些 user 消息）→ event running → /turn`）。
   不重发 round/event/旧历史。匹配使用先前客户端历史的 SHA-256 和最终文本；历史被编辑、缺失、
-  变化、多条新消息或任何错误都不猜，直接回落新 round。工具续接再次返回调用会反复重新挂起。
+  变化或任何错误都不猜，直接回落新 round（带 `x-magpie-session` 的网关会话例外，见下）。
+  工具续接再次返回调用会反复重新挂起。
   特例（官方 queued-message 语义）：当等待工具结果的会话在同一个客户端请求里收到
   `tool 结果… + 紧随的一条或多条 user 消息` 时，不再回落全量大 round。插件先向**同一
   conversationId** 发 `event data.status=completed` 结束等待工具结果的旧轮，再发一次
@@ -85,9 +88,10 @@ magpie plugin options catpaw '{"nativeTools":true}'
   否则不续接，避免用旧 toolConfigs/另一组参数继续。工具续接同步原子领取；completed 新用户
   匹配需要先算历史 SHA-256，异步等待后会再次确认 session 仍在表、仍 completed 且 token/phase
   未变才消费，因此同一新任务的并发 HTTP 请求恰有一个续接，其余安全新 round。匹配不消费之前
-  先验证全部结果、调用表、尾随角色及完整历史 hash 与最终文本。worker 重启、
-  账户/模型/工具变更、部分结果、历史变化、TTL 过期或任何错误后均安全退回“全新 native round +
-  完整历史”的无状态路径，不会串号或重复执行。续接失败（如 429）丢弃该会话，客户端重试安全开新轮。
+  先验证全部结果、调用表、尾随角色及完整历史 hash 与最终文本。未带网关会话身份的请求在 worker
+  重启、账户/模型/工具变更、部分结果、历史变化、TTL 过期或任何错误后安全退回“全新 native round +
+  完整历史”的无状态路径，不会串号或重复执行（带 `x-magpie-session` 的会话可采纳 model/tool 变化并做
+  catch-up，见上节）；档位变更会就地采纳。续接失败（如 429）丢弃该会话，客户端重试安全开新轮。
 - **官方同款上下文档位**：`nativeContextLength` 支持 `"200K"`、
   `"500K"`、`"1M"`（别名 `200KB/500KB/1MB`，或标准数值字符串 `204800/512000/1024000`），
   未设置/`"default"` 时省略该字段并保持服务端历史默认行为。显式插件选项优先；否则读取
@@ -186,7 +190,7 @@ magpie plugin options catpaw '{"nativeTools":true}'
 | `CATPAW_NATIVE_CONTEXT_LENGTH` | 未设置（`200K`/`500K`/`1M` 或其别名，映射官方 requestContext 档位） |
 | `CATPAW_PERSIST_NATIVE_SESSIONS` | 未设置（`0/false/off/no` 关闭磁盘持久化，只使用内存会话表） |
 | `CATPAW_NATIVE_HISTORY_BUDGET` | `450000`（纯文本 native round/turn 稳态目标；硬预算仍为 1 MB；实测605KB新round两次上游504，450KB回放成功） |
-| `CATPAW_NATIVE_AUDIT_LOG` | 未设置（显式 opt-in 的诊断：指向一个文件路径时，才把 >300KB 的 native round/turn 实际字节数一行一条追加到该文件；默认不往用户目录写任何文件） |
+| `CATPAW_NATIVE_AUDIT_LOG` | 未设置（显式 opt-in 的诊断：指向一个文件路径时，才把 >300KB 的 native round/turn 实际字节数一行一条追加到该文件；默认不写审计文件。会话持久化的 `.catpaw-native-sessions.json/.lock` 不受影响） |
 
 ## 测试
 

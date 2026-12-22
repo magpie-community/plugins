@@ -10,7 +10,7 @@ import { compressNativeImageDataUrl, clearNativeImageCompressionCache, nativeIma
 import { fakeCatPaw } from "./fake.mjs"
 import { createNativeSessionPersistence } from "./native_session_persistence.mjs"
 
-// Isolated-fork acceptance tests for capabilities layered onto the reviewed
+// Isolated acceptance tests for capabilities layered onto the reviewed
 // community plugin. No production process/files are involved and no real token
 // is read: every request goes to the local fake upstream.
 
@@ -91,7 +91,7 @@ describe("local rewrite: gateway session identity (official stateful thread)", (
       [nativeFrame({ id: "sess-1", finished: true, content: [text("ANSWER-ONE")] })],
       [nativeFrame({ id: "sess-2", finished: true, content: [text("ANSWER-TWO")] })],
     ]
-    const first = await chatOn(loader, { tools: nativeTools, messages: [{ role: "user", content: "task one" }] }, "dsh-sess-1")
+    const first = await chatOn(loader, { tools: nativeTools, messages: [{ role: "user", content: "task one" }] }, "gw-sess-1")
     expect((await first.json()).choices[0].message.content).toBe("ANSWER-ONE")
     const second = await chatOn(loader, {
       tools: nativeTools,
@@ -99,7 +99,7 @@ describe("local rewrite: gateway session identity (official stateful thread)", (
         { role: "user", content: "task one" }, { role: "assistant", content: "ANSWER-ONE" },
         { role: "user", content: "goal round" }, { role: "user", content: "system reminder A" }, { role: "user", content: "system reminder B" },
       ],
-    }, "dsh-sess-1")
+    }, "gw-sess-1")
     expect(second.status).toBe(200)
     expect((await second.json()).choices[0].message.content).toBe("ANSWER-TWO")
     // One delta round on the SAME conversation carrying only the three queued
@@ -121,7 +121,7 @@ describe("local rewrite: gateway session identity (official stateful thread)", (
     conv.beginRound({ messages: [{ role: "user", content: "model switch task" }], tools: nativeTools, modelType: 77 })
     conv.observeSnapshot({ id: "ms-1", finished: true, content: [use("ms-call", "pwsh", '{"command":"pwd"}')] })
     const settled = conv.settleTurn({ doneObserved: true, eofObserved: true })
-    const session = store.create(conv, "token-A", "tool-hash", "dsh-sess-model")
+    const session = store.create(conv, "token-A", "tool-hash", "gw-sess-model")
     store.settle({ session, state: conv }, settled)
     const history = [
       { role: "user", content: "model switch task" },
@@ -131,7 +131,7 @@ describe("local rewrite: gateway session identity (official stateful thread)", (
     const identity = { tokenHash: "token-A", modelType: 107, toolNames: ["pwsh", "read"], toolHash: "tool-hash" }
     // Without a bound gateway session identity the old strict model scope holds.
     expect(store.claim(history, identity)).toBeNull()
-    const claimed = store.claim(history, { ...identity, sessionKey: "dsh-sess-model" })
+    const claimed = store.claim(history, { ...identity, sessionKey: "gw-sess-model" })
     expect(claimed?.state).toBe(conv)
     expect(conv.modelType).toBe(107)
   })
@@ -142,7 +142,7 @@ describe("local rewrite: gateway session identity (official stateful thread)", (
     conv.beginRound({ messages: [{ role: "user", content: "multi user task" }], tools: nativeTools, modelType: 77 })
     conv.observeSnapshot({ id: "mu-1", finished: true, content: [text("DONE-ONE")] })
     const settled = conv.settleTurn({ doneObserved: true, eofObserved: true })
-    const session = store.create(conv, "token-A", "tool-hash", "dsh-sess-multi")
+    const session = store.create(conv, "token-A", "tool-hash", "gw-sess-multi")
     const rawSha = async (value) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value))))].map((b) => b.toString(16).padStart(2, "0")).join("")
     store.settle({ session, state: conv, clientHash: await rawSha([{ role: "user", content: "multi user task" }]), clientLength: 1 }, { ...settled, calls: [] })
     const claimed = await store.claimNextUser([
@@ -179,10 +179,10 @@ describe("local rewrite: gateway session identity (official stateful thread)", (
       [nativeFrame({ id: "cu-1", finished: true, content: [text("ORIGINAL-ANSWER")] })],
       [nativeFrame({ id: "cu-2", finished: true, content: [text("CATCHUP-ANSWER")] })],
     ]
-    const first = await chatOn(loader, { tools: nativeTools, messages: [{ role: "user", content: "original task" }] }, "dsh-sess-catchup")
+    const first = await chatOn(loader, { tools: nativeTools, messages: [{ role: "user", content: "original task" }] }, "gw-sess-catchup")
     expect((await first.json()).choices[0].message.content).toBe("ORIGINAL-ANSWER")
     const cid = fake.state.roundBodies[0].conversationId
-    // DSH's local compaction rewrote the prefix (a checkpoint summary replaces
+    // A client-side compaction rewrote the prefix (a checkpoint summary replaces
     // the old transcript). The normal fingerprint claim cannot match; the
     // bound session must still deliver only the new trailing user messages.
     const second = await chatOn(loader, {
@@ -193,7 +193,7 @@ describe("local rewrite: gateway session identity (official stateful thread)", (
         { role: "user", content: "next request A" },
         { role: "user", content: "system reminder note" },
       ],
-    }, "dsh-sess-catchup")
+    }, "gw-sess-catchup")
     expect(second.status).toBe(200)
     expect((await second.json()).choices[0].message.content).toBe("CATCHUP-ANSWER")
     expect(fake.state.roundBodies).toHaveLength(2)
@@ -1564,7 +1564,7 @@ describe("local rewrite: official resume-data recovery after local state loss", 
     saved.sessions = [] // simulate TTL expiry / worker state loss, keep only the durable receipt
     fs.writeFileSync(file, JSON.stringify(saved))
     fake.state.resumeData[cid] = { lastAssistantMessage: { messageId: "resume-native-msg", type: "assistant", content: "", toolCalls: [{ id: "resume-call", name: "pwsh", arguments: '{"command":"pwd"}' }] }, round: 1, conversationStatus: "running", conversationMetadata: {} }
-    // The DSH context tier may change while idle. Official resume-data still
+    // The context tier may change while idle. Official resume-data still
     // proves the same conversation; the restored state adopts the new tier.
     const pluginB = await CatPawAuthPlugin({ client: {}, directory: dir }, { ...opts, nativeContextLength: "500K" })
     const loaderB = await pluginB.auth.loader(getAuth)
@@ -1686,6 +1686,79 @@ describe("local rewrite: official resume-data recovery after local state loss", 
     // >1MiB) and discarded. It must not revive the just-discarded receipt.
     expect(fake.state.resumeCalls).toEqual([])
     plugin.closeNativeSessions()
+  })
+
+  test("session-key catch-up is skipped after a discarded live claim and never drops a tool result", async () => {
+    const dir = path.join(tmp, "discard-sessionkey-" + Date.now())
+    fs.mkdirSync(dir, { recursive: true })
+    const plugin = await CatPawAuthPlugin({ client: {}, directory: dir }, opts)
+    const loader = await plugin.auth.loader(getAuth)
+    const KEY = "shared-gateway-session-key"
+    const chatOn = (body) => loader.fetch("https://ai.catpaw.meituan.com/v1/chat/completions", {
+      method: "POST", headers: { "x-magpie-session": KEY },
+      body: JSON.stringify({ model: "longcat-2.0", stream: false, ...body }),
+    })
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "sk-old-a", finished: true, content: [text("OLD-THREAD-ANSWER")] })],
+      [nativeFrame({ id: "sk-new-a", finished: true, content: [use("sk-call", "pwsh", '{"command":"pwd"}')] })],
+    ]
+    const first = await chatOn({ tools: nativeTools, messages: [{ role: "user", content: "old task" }] })
+    expect(first.status).toBe(200)
+    expect((await first.json()).choices[0].message.content).toBe("OLD-THREAD-ANSWER")
+    const cidOld = fake.state.roundBodies[0].conversationId
+    const oldTurns = fake.state.turnBodies.filter((b) => b.conversationId === cidOld).length
+    // A second conversation under the same gateway session key (a fresh round,
+    // because a one-message history cannot continue the completed thread).
+    const second = await chatOn({ tools: nativeTools, messages: [{ role: "user", content: "brand new task" }] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.tool_calls[0].id).toBe("sk-call")
+    const cidNew = fake.state.roundBodies[1].conversationId
+    expect(cidNew).not.toBe(cidOld)
+    const huge = "Z".repeat(1024 * 1024 + 10)
+    await chatOn({ tools: nativeTools, messages: [
+      { role: "user", content: "brand new task" },
+      { role: "assistant", content: null, tool_calls: [{ id: "sk-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "sk-call", name: "pwsh", content: huge },
+      { role: "user", content: "QUEUED-FOLLOWUP" },
+    ] })
+    // The live claim matched the NEW conversation but its >1 MiB tool result
+    // was rejected and discarded. Catch-up must not route the queued user
+    // message to the older completed conversation (and drop the tool result).
+    expect(fake.state.turnBodies.filter((b) => b.conversationId === cidOld).length).toBe(oldTurns)
+    expect(JSON.stringify(fake.state.turnBodies.filter((b) => b.conversationId === cidOld))).not.toContain("QUEUED-FOLLOWUP")
+    expect(fake.state.resumeCalls).toEqual([])
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, ".catpaw-native-sessions.json"), "utf8"))
+    const oldRow = saved.sessions.find((s) => s.stateData.conversationId === cidOld)
+    expect(oldRow?.completed).toBe(true)
+    plugin.closeNativeSessions()
+  })
+
+  test("claimBySessionCatchup refuses tool-tailed / tool-preceded tails and leaves the session intact", async () => {
+    const store = I.createNativeSessionStore()
+    const state = { phase: "complete", conversationId: "cid-old", pendingCalls: [], modelType: 77, toolConfigs: [], availableTools: [], contextLength: null, systemPromptContext: "", rulesMessage: "" }
+    const session = store.create(state, "tokenHash", "toolHash", "sess-key")
+    session.completed = true
+    session.clientLength = 1
+    session.clientHash = "irrelevant"
+    session.finalText = "OLD ANSWER"
+    session.expiresAt = Date.now() + 3_600_000
+    const scope = { tokenHash: "tokenHash", modelType: 77, toolNames: [], toolHash: "toolHash", toolRawHash: null, contextLength: null, sessionKey: "sess-key", toolState: null }
+    const toolTail = [
+      { role: "user", content: "task" },
+      { role: "assistant", content: null, tool_calls: [{ id: "call-1", type: "function", function: { name: "pwsh", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "call-1", content: "huge" },
+    ]
+    expect(await store.claimBySessionCatchup(toolTail, scope)).toBeNull()
+    expect(await store.claimBySessionCatchup([...toolTail, { role: "user", content: "queued" }], scope)).toBeNull()
+    expect(session.completed).toBe(true)
+    expect(session.state.phase).toBe("complete")
+    // A pure trailing user block on top of an assistant answer still catches up.
+    const ok = await store.claimBySessionCatchup([
+      { role: "user", content: "task" },
+      { role: "assistant", content: "OLD ANSWER" },
+      { role: "user", content: "next" },
+    ], scope)
+    expect(ok?.users?.length).toBe(1)
   })
 
   test("live turn with populated resume-data still claims the live session and keeps its directives", async () => {
