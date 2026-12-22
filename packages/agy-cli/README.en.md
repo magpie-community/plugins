@@ -316,6 +316,11 @@ MCP server. The control port listens on loopback only, with a token per process.
   suffix, such as a trial or promotional account's "Google AI Pro · Trial", which
   it keeps; any other tier has the name agy acp gives it), so an account that changed plan shows its new one. A tier with
   no name shows no plan.
+- **Plan at sign-in**: Google sign-in and account file imports include
+  `metadata.plan` when the account's tier is known. They use the existing
+  ACP model check and make no extra usage request. If the tier is missing
+  or arrives after sign-in, the field is omitted. A later usage read can
+  report the plan once the tier is available.
 
 ## Assistant prefill
 

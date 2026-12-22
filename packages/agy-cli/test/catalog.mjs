@@ -2124,6 +2124,21 @@ test("刷新时 agy models 答了、agy acp 还没答，只有 Gemini 的目录�
   })
 })
 
+test("the default home's sign-in reports only the tier observed by that authorization", async () => {
+  const value = "go-keyring-base64:" + Buffer.from(JSON.stringify(signInOf("me@example.com"))).toString("base64")
+  await withKit({ platform: "darwin", storedSignIn: value, modelsBehavior: DYNAMIC_OK,
+    sessionTier: { id: "g1-pro-tier", name: "Google AI Pro · Trial" } }, async (kit) => {
+    const method = kit.plugin.auth.methods[0]
+    const first = await method.authorize()
+    // agy models still verifies the login when the next ACP probe fails.
+    kit.sessionNewError = { code: -32000, message: "No session" }
+    const second = await method.authorize()
+    assert.equal((await second.callback()).metadata.plan, undefined)
+    assert.equal((await first.callback()).metadata.plan, "Google AI Pro · Trial")
+    await warmed(kit)
+  })
+})
+
 test("已登录时登录结果用 agy 存的 Google 账号命名，而不是一个 API key", async () => {
   const value = "go-keyring-base64:" + Buffer.from(JSON.stringify({ token: { access_token: "a", refresh_token: "r", expiry: "2020-01-01T00:00:00Z" }, id_token_email: "second@example.com" })).toString("base64")
   await withKit({ platform: "darwin", storedSignIn: value + "\n", modelsBehavior: DYNAMIC_OK }, async (kit) => {
