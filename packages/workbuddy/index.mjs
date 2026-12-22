@@ -6865,6 +6865,149 @@ function cnEstimateOption() {
   }
 }
 
+// SPREAD_CHECKINS is the switch, off unless the user turns it on, that keeps
+// a run of daily check-ins from pressing every account at one instant
+// (yetone/magpie#2970, #6612). magpie asks every account's hook in the same
+// second, then every 30 minutes for each that failed. With about 40 WorkBuddy
+// AI accounts on one machine, the 2026-12-22 14:31 (UTC+8) run had the first
+// 19 claimed and the other 22 answered "This check-in was blocked for
+// security reasons", and the retries were refused the same way all day.
+// With it on, each account gets one instant a Beijing day inside
+// SPREAD_WINDOW, drawn from its id and the day, so a restart draws the same
+// one; before it the hook answers failed with until at that instant and sends
+// nothing, and magpie asks again then (the check-in contract: only failed is
+// asked again that day, at until when it is given). An account first asked
+// after its instant has passed (magpie started late, the switch just turned
+// on) is drawn again within the next SPREAD_LATE, still apart from the
+// others. At most SPREAD_PER_MINUTE of a site are let through in a minute,
+// SPREAD_GAP apart; the rest move a minute or three on. A claim the vendor
+// turns away for security (SPREAD_REFUSED) waits SPREAD_BACKOFF before the
+// next try, rather than magpie's 30 minutes, and a day has SPREAD_TRIES
+// tries. The draw and the tries are kept in the state file (checkins, per
+// site), today's only.
+const SPREAD_CHECKINS = "spread_checkins"
+const SPREAD_WINDOW = [8 * 60, 23 * 60]
+const SPREAD_LATE = 4 * 3600_000
+const SPREAD_PER_MINUTE = 2
+const SPREAD_GAP = [6000, 12000]
+const SPREAD_BACKOFF = [2 * 3600_000, 4 * 3600_000]
+const SPREAD_TRIES = 3
+const SPREAD_REFUSED = /security|blocked|risk|频繁|安全|风控/i
+const BEIJING = 8 * 3600_000
+const beijingDay = (t) => new Date(t + BEIJING).toISOString().slice(0, 10)
+const beijingMidnight = (t) => Date.parse(`${beijingDay(t)}T00:00:00+08:00`)
+const beijingClock = (t) => new Date(t + BEIJING).toISOString().slice(11, 16)
+
+// spreadUnit is a number in [0, 1) that s alone decides (FNV-1a)
+function spreadUnit(s) {
+  let h = 2166136261
+  for (const c of String(s)) {
+    h ^= c.codePointAt(0)
+    h = Math.imul(h, 16777619)
+  }
+  return (h >>> 0) / 4294967296
+}
+
+// spreadSlots is the run's {day, at, tries, done} per `${site}|${account}`;
+// spreadRounds, per site, the minute a round started, how many it let
+// through and when the last one may go
+const spreadSlots = new Map()
+const spreadRounds = new Map()
+const spreadAccount = (auth) => String(auth?.uid || auth?.accountId || "")
+
+// spreadSlot is today's slot of the account: the run's, else the state
+// file's (another run, the CLI's, may have drawn it), else a new draw
+function spreadSlot(site, account, now) {
+  const key = `${site.id}|${account}`, day = beijingDay(now)
+  let s = spreadSlots.get(key)
+  if (s?.day !== day) {
+    const kept = readState(STATE_FILE).sites[site.id]?.checkins?.[account]
+    s = kept && kept.day === day && Number.isFinite(kept.at) ? { tries: 0, done: false, ...kept } : null
+  }
+  if (!s) {
+    const [from, to] = SPREAD_WINDOW
+    const at = beijingMidnight(now) + (from + spreadUnit(`${key}|${day}`) * (to - from)) * 60_000
+    s = { day, at: at < now ? lateAt(key, day, now) : Math.round(at), tries: 0, done: false }
+    keepSlot(site, account, s)
+  } else if (!s.done && !s.tries && !s.late && now - s.at > 30 * 60_000) {
+    // its instant long gone unasked (magpie stopped, the machine slept):
+    // drawn again, so the accounts this happened to don't all go at once
+    s = { ...s, at: lateAt(key, day, now), late: true }
+    keepSlot(site, account, s)
+  }
+  spreadSlots.set(key, s)
+  return s
+}
+
+// lateAt is a later instant for an account whose own has passed: within the
+// next SPREAD_LATE (half an hour at least), apart from the others, and before
+// the Beijing day turns, so the day's credits are still claimed
+function lateAt(key, day, now) {
+  const mid = beijingMidnight(now), to = SPREAD_WINDOW[1]
+  const room = Math.min(SPREAD_LATE, Math.max(30 * 60_000, mid + to * 60_000 - now))
+  return Math.round(Math.min(now + 2 * 60_000 + spreadUnit(`${key}|${day}|late`) * room, mid + 24 * 3600_000 - 2 * 60_000))
+}
+
+// keepSlot saves the account's slot, with the site's other slots of today
+function keepSlot(site, account, slot) {
+  spreadSlots.set(`${site.id}|${account}`, slot)
+  saveState((s) => {
+    const own = (s.sites[site.id] ??= {})
+    const c = own.checkins && typeof own.checkins === "object" && !Array.isArray(own.checkins) ? own.checkins : {}
+    for (const k of Object.keys(c)) if (c[k]?.day !== slot.day) delete c[k]
+    c[account] = slot
+    own.checkins = c
+  })
+}
+
+// spreadGate is what the hook answers instead of checking in now, or null
+// to go on and check in: before the account's instant, failed until it; past
+// the minute's SPREAD_PER_MINUTE, failed a minute or three on; otherwise it
+// waits out SPREAD_GAP after the last one let through and goes on.
+async function spreadGate(site, auth, { now = Date.now(), random = Math.random, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  const account = spreadAccount(auth)
+  if (!account) return null
+  const s = spreadSlot(site, account, now)
+  if (s.done) return { outcome: "done", message: "checked in earlier today" }
+  if (s.tries >= SPREAD_TRIES) return { outcome: "failed", message: `refused ${s.tries} times today; tomorrow (spread check-ins)`, until: new Date(beijingMidnight(now) + 24 * 3600_000 + 30 * 60_000).toISOString() }
+  if (now < s.at) return { outcome: "failed", message: `spread check-ins: at ${beijingClock(s.at)} Beijing time; nothing sent now`, until: new Date(s.at).toISOString() }
+  const round = spreadRounds.get(site.id) ?? { minute: 0, n: 0, last: 0 }
+  if (now - round.minute > 60_000) Object.assign(round, { minute: now, n: 0 })
+  spreadRounds.set(site.id, round)
+  if (round.n >= SPREAD_PER_MINUTE) {
+    s.at = Math.round(now + 60_000 + random() * 120_000)
+    keepSlot(site, account, s)
+    return { outcome: "failed", message: `spread check-ins: ${round.n} went this minute; at ${beijingClock(s.at)} Beijing time; nothing sent now`, until: new Date(s.at).toISOString() }
+  }
+  round.n++
+  const start = Math.max(now, round.last + SPREAD_GAP[0] + random() * (SPREAD_GAP[1] - SPREAD_GAP[0]))
+  round.last = start
+  if (start > now) await sleep(start - now)
+  return null
+}
+
+// spreadAfter keeps what the claim came to, on the slot of the day it was
+// asked (a claim begun at 23:59:55 Beijing time is that day's): claimed or
+// done ends the day; a refusal for security counts a try and waits
+// SPREAD_BACKOFF, and the day's last one waits for tomorrow; any other
+// failure keeps magpie's own retry and counts nothing
+function spreadAfter(site, auth, r, { now = Date.now(), asked = now, random = Math.random } = {}) {
+  const account = spreadAccount(auth)
+  if (!account || !r) return r
+  const s = spreadSlot(site, account, asked)
+  if (r.outcome === "claimed" || r.outcome === "done") s.done = true
+  else if (r.outcome === "failed") {
+    if (SPREAD_REFUSED.test(r.message || "")) {
+      s.tries++
+      s.at = Math.round(now + SPREAD_BACKOFF[0] + random() * (SPREAD_BACKOFF[1] - SPREAD_BACKOFF[0]))
+      if (s.tries >= SPREAD_TRIES || beijingDay(s.at) !== s.day) r = { ...r, message: `${r.message} (spread check-ins: tomorrow)`, until: new Date(beijingMidnight(now) + 24 * 3600_000 + 30 * 60_000).toISOString() }
+      else r = { ...r, message: `${r.message} (spread check-ins: again at ${beijingClock(s.at)} Beijing time)`, until: new Date(s.at).toISOString() }
+    }
+  }
+  keepSlot(site, account, s)
+  return r
+}
+
 // FREE_ONLY is the switch that keeps an account off credits (#430): its
 // list holds only the models WorkBuddy serves at no cost (priceOf's free),
 // and a request for any other is answered here, never sent. A price that
@@ -7434,6 +7577,14 @@ function makePlugin(site) {
         const seen = withUnsaved(site, client, auth)
         const known = refusedSignIn(site, seen)
         if (known) return { outcome: "ineligible", message: refusedText(site, seen, known) }
+        // spread check-ins on: not this account's instant yet, or the
+        // minute's share is taken (SPREAD_CHECKINS)
+        const spread = magpie?.option?.(site.id, SPREAD_CHECKINS) === true
+        const asked = Date.now()
+        if (spread) {
+          const held = await spreadGate(site, seen, { now: asked })
+          if (held) return held
+        }
         let a
         try {
           a = await current(site, client, auth, getAuth)
@@ -7441,7 +7592,8 @@ function makePlugin(site) {
           if (e?.signIn === "expired") return { outcome: "ineligible", message: refusedText(site, auth, e?.why ?? e?.message ?? String(e)) }
           throw e
         }
-        return await checkinOf(site, a, { waits: [2000, 4000] })
+        const r = await checkinOf(site, a, { waits: [2000, 4000] })
+        return spread ? spreadAfter(site, seen, r, { asked }) : r
       },
       options: [
         {
@@ -7476,6 +7628,18 @@ function makePlugin(site) {
         // the China build's deepseek-v4.1-flash window counted from this
         // machine's ledger and routed on (CN_ESTIMATE, plugins#1806)
         ...(site.ai ? [] : [cnEstimateOption()]),
+        {
+          key: SPREAD_CHECKINS,
+          label: "Spread daily check-ins",
+          description: `Checks each account in at its own random time of the Beijing day (08:00–23:00), at most two a minute, instead of every account in the same second. An account refused for security tries again 2–4 hours later, three times a day at most. Until its time its card reads failed, with the time.`,
+          labels: { zh: "错峰签到", "zh-TW": "錯峰簽到", ja: "チェックインを分散", de: "Tägliche Check-ins verteilen" },
+          descriptions: {
+            zh: "每个账号在北京时间 08:00–23:00 里各自随机一个时间签到，每分钟最多两个，不再所有账号同一秒一起签。因安全原因被拒的账号 2–4 小时后再试，一天最多三次。没到时间时，卡片显示失败和排定的时间。",
+            "zh-TW": "每個帳號在北京時間 08:00–23:00 裡各自隨機一個時間簽到，每分鐘最多兩個，不再所有帳號同一秒一起簽。因安全原因被拒的帳號 2–4 小時後再試，一天最多三次。還沒到時間時，卡片顯示失敗和排定的時間。",
+            ja: "各アカウントを北京時間 08:00–23:00 のそれぞれ別のランダムな時刻にチェックインし、1 分に最大 2 つまでにします。全アカウントを同じ秒に送りません。セキュリティで拒否されたアカウントは 2–4 時間後に再試行し、1 日最大 3 回です。時刻までカードには失敗と予定時刻が表示されます。",
+            de: "Checkt jedes Konto zu eigener zufälliger Zeit des Pekinger Tages (08:00–23:00) ein, höchstens zwei pro Minute, nicht alle in derselben Sekunde. Nach Ablehnung aus Sicherheitsgründen neuer Versuch nach 2–4 Stunden, höchstens dreimal täglich. Bis dahin zeigt die Karte „fehlgeschlagen“ mit der Zeit.",
+          },
+        },
       ],
       async loader(getAuth) {
         const auth = await getAuth()
@@ -8153,4 +8317,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, SPREAD_CHECKINS, SPREAD_WINDOW, SPREAD_TRIES, spreadSlots, spreadRounds, spreadGate, spreadAfter, spreadUnit, beijingDay, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }

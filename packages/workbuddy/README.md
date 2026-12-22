@@ -884,3 +884,32 @@ one it gives a failed answer (#149).
 An `inactive` answer is kept for the whole Beijing day: the plugin host
 gives it no recheck, and a manual refresh reads the kept one (tracked in
 [yetone/magpie#2696](https://github.com/yetone/magpie/issues/2696)).
+
+### Spread daily check-ins
+
+magpie asks every account's check-in in the same second, and again every
+30 minutes for each that failed ([yetone/magpie#2970](https://github.com/yetone/magpie/issues/2970),
+[#6612](https://github.com/yetone/magpie/issues/6612)). With many accounts on
+one machine, WorkBuddy AI turns part of such a batch away: one run of about
+40 accounts had the first 19 claimed and the other 22 answered *This
+check-in was blocked for security reasons*, and the 30-minute retries were
+refused the same way.
+
+Each site has a *Spread daily check-ins* switch in its editor (off unless
+turned on). With it on:
+
+- each account gets one instant a Beijing day between 08:00 and 23:00,
+  drawn from its id and the day, so a restart draws the same one. Before
+  it the hook sends nothing and answers `failed` with `until` at that
+  instant, so magpie asks again then; the card reads failed with the time
+  meanwhile.
+- an account first asked after its instant has passed (magpie started
+  late, the switch just turned on) is drawn again within the next four
+  hours, still apart from the others.
+- at most two accounts of a site go through in a minute, 6–12 seconds
+  apart; any more move one to three minutes on.
+- a claim turned away for security waits two to four hours before the
+  next try instead of 30 minutes, three tries a day; then tomorrow.
+
+The draw and the tries are kept in the state file (`checkins`, per site,
+today's only).
