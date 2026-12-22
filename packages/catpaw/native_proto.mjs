@@ -765,6 +765,47 @@ export class NativeConversation {
     return { mode: "user_continuation", conversationId: this.conversationId, turnRequestId: this.turnRequestId, roundBody: null, turnBody }
   }
 
+  /**
+   * Official queued-message semantics for a completed conversation: a client
+   * can append several user-role messages after one assistant answer (the
+   * real prompt plus injected goal/reminder notes). They are one queued batch
+   * on the same conversation — a delta `/round` carrying those user messages,
+   * then `/turn` with the last one. No history is replayed.
+   */
+  continueWithQueuedUsers(userMessages) {
+    if (this.phase !== "complete") throw this._fail(`cannot continue with queued user messages in phase ${this.phase}`)
+    if (!Array.isArray(userMessages) || !userMessages.length) throw this._fail("queued user continuation needs at least one user message")
+    const queued = userMessages.map((message) => {
+      if (!message || typeof message !== "object" || message.role !== "user") throw invalid("queued user continuation entries must be user messages")
+      const content = nativeContentBlocks(message.content, "user")
+      if (!content.length || content.every((b) => b.type === "text" && !String(b.text ?? "").trim())) throw invalid("queued user message cannot be empty")
+      return { type: "user", messageId: this.newId(), content, finished: true }
+    })
+    const directives = {}
+    if (this.systemPromptContext) directives.systemPromptContext = { systemPromptOverride: this.systemPromptContext }
+    if (this.rulesMessage) directives.rulesMessage = this.rulesMessage
+    const context = nativeContextDirective(this.contextLength)
+    const roundBody = {
+      conversationId: this.conversationId,
+      source: NATIVE_IDENTITY.source, messages: queued, modelType: this.modelType,
+      mode: NATIVE_IDENTITY.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
+      ...directives, ...context,
+    }
+    const turnRequestId = this.newId()
+    const turnBody = {
+      conversationId: this.conversationId, turnRequestId, source: NATIVE_IDENTITY.source, action: "turn", message: queued.at(-1),
+      modelType: this.modelType, mode: NATIVE_IDENTITY.mode, permissionMode: "unsafeBypassPermissions", toolVersion: "2.0.2",
+      toolConfigs: this.toolConfigs, availableTools: this.availableTools, ...directives, ...context,
+    }
+    if (Math.max(Buffer.byteLength(JSON.stringify(roundBody)), Buffer.byteLength(JSON.stringify(turnBody))) > NATIVE_CONTINUATION_BUDGET) throw invalid("native queued user continuation exceeds the upstream body budget")
+    this.turnRequestId = turnRequestId
+    this.pendingCalls = []
+    this.lastSnapshot = null
+    this.lastTurn = null
+    this.phase = "streaming"
+    return { mode: "queued_users_continuation", conversationId: this.conversationId, turnRequestId, roundBody, turnBody }
+  }
+
   /** Client cancellation: the native turn can no longer be resumed as if it completed. */
   cancel(reason = "client cancelled") {
     if (this.phase === "streaming" || this.phase === "awaiting_tools") {
@@ -1322,6 +1363,22 @@ export class NativeHTTPTransport {
 
   async continueWithUserMessage(state, message, signal) {
     const envelope = state.continueWithUserMessage(message)
+    return this._openTurnResponse(state, envelope.turnBody, signal)
+  }
+
+  /** Several queued user messages on a completed conversation: delta round + turn. */
+  async continueWithQueuedUsers(state, userMessages, signal) {
+    const envelope = state.continueWithQueuedUsers(userMessages)
+    try {
+      // Same order the official CLI uses for queued messages: close the prior
+      // round, send only the delta round, mark running, then the final turn.
+      await this._json("/api/agent/conversation/event", { conversationId: envelope.conversationId, eventType: "conversation", data: { status: "completed" } }, signal)
+      await this._json("/api/agent/conversation/round", envelope.roundBody, signal)
+      await this._json("/api/agent/conversation/event", { conversationId: envelope.conversationId, eventType: "conversation", data: { status: "running" } }, signal)
+    } catch (e) {
+      state.error = String(e?.message ?? e)
+      throw e
+    }
     return this._openTurnResponse(state, envelope.turnBody, signal)
   }
 

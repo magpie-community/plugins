@@ -78,6 +78,84 @@ describe("local rewrite: native vision capability advertisement", () => {
 
 })
 
+describe("local rewrite: gateway session identity (official stateful thread)", () => {
+  const chatOn = (loader, body, sessionKey) => loader.fetch("https://ai.catpaw.meituan.com/v1/chat/completions", {
+    method: "POST",
+    headers: sessionKey ? { "x-magpie-session": sessionKey } : {},
+    body: JSON.stringify({ model: "longcat-2.0", stream: false, ...body }),
+  })
+
+  test("several queued user messages after a final answer are sent as one delta batch on the SAME conversation", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "sess-1", finished: true, content: [text("ANSWER-ONE")] })],
+      [nativeFrame({ id: "sess-2", finished: true, content: [text("ANSWER-TWO")] })],
+    ]
+    const first = await chatOn(loader, { tools: nativeTools, messages: [{ role: "user", content: "task one" }] }, "dsh-sess-1")
+    expect((await first.json()).choices[0].message.content).toBe("ANSWER-ONE")
+    const second = await chatOn(loader, {
+      tools: nativeTools,
+      messages: [
+        { role: "user", content: "task one" }, { role: "assistant", content: "ANSWER-ONE" },
+        { role: "user", content: "goal round" }, { role: "user", content: "system reminder A" }, { role: "user", content: "system reminder B" },
+      ],
+    }, "dsh-sess-1")
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("ANSWER-TWO")
+    // One delta round on the SAME conversation carrying only the three queued
+    // user messages: no history re-upload, no second conversation.
+    expect(fake.state.roundBodies).toHaveLength(2)
+    const delta = fake.state.roundBodies[1]
+    expect(delta.conversationId).toBe(fake.state.roundBodies[0].conversationId)
+    expect(delta.messages.map((m) => m.type)).toEqual(["user", "user", "user"])
+    expect(delta.messages.map((m) => m.content[0].text)).toEqual(["goal round", "system reminder A", "system reminder B"])
+    expect(JSON.stringify(delta)).not.toContain("task one")
+    const lastTurn = fake.state.turnBodies.at(-1)
+    expect(lastTurn.conversationId).toBe(delta.conversationId)
+    expect(lastTurn.message.content[0].text).toBe("system reminder B")
+  })
+
+  test("a bound session adopts a new modelType on a pending tool continuation instead of dropping the thread", () => {
+    const store = I.createNativeSessionStore()
+    const conv = new NativeConversation({})
+    conv.beginRound({ messages: [{ role: "user", content: "model switch task" }], tools: nativeTools, modelType: 77 })
+    conv.observeSnapshot({ id: "ms-1", finished: true, content: [use("ms-call", "pwsh", '{"command":"pwd"}')] })
+    const settled = conv.settleTurn({ doneObserved: true, eofObserved: true })
+    const session = store.create(conv, "token-A", "tool-hash", "dsh-sess-model")
+    store.settle({ session, state: conv }, settled)
+    const history = [
+      { role: "user", content: "model switch task" },
+      { role: "assistant", content: null, tool_calls: [{ id: "ms-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "ms-call", name: "pwsh", content: "/work" },
+    ]
+    const identity = { tokenHash: "token-A", modelType: 107, toolNames: ["pwsh", "read"], toolHash: "tool-hash" }
+    // Without a bound gateway session identity the old strict model scope holds.
+    expect(store.claim(history, identity)).toBeNull()
+    const claimed = store.claim(history, { ...identity, sessionKey: "dsh-sess-model" })
+    expect(claimed?.state).toBe(conv)
+    expect(conv.modelType).toBe(107)
+  })
+
+  test("a completed conversation accepts a multi-user queued batch from the same session", async () => {
+    const store = I.createNativeSessionStore()
+    const conv = new NativeConversation({})
+    conv.beginRound({ messages: [{ role: "user", content: "multi user task" }], tools: nativeTools, modelType: 77 })
+    conv.observeSnapshot({ id: "mu-1", finished: true, content: [text("DONE-ONE")] })
+    const settled = conv.settleTurn({ doneObserved: true, eofObserved: true })
+    const session = store.create(conv, "token-A", "tool-hash", "dsh-sess-multi")
+    const rawSha = async (value) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value))))].map((b) => b.toString(16).padStart(2, "0")).join("")
+    store.settle({ session, state: conv, clientHash: await rawSha([{ role: "user", content: "multi user task" }]), clientLength: 1 }, { ...settled, calls: [] })
+    const claimed = await store.claimNextUser([
+      { role: "user", content: "multi user task" },
+      { role: "assistant", content: "DONE-ONE" },
+      { role: "user", content: "queued A" },
+      { role: "user", content: "queued B" },
+    ], { tokenHash: "token-A", modelType: 77, toolNames: ["pwsh", "read"], toolHash: "tool-hash" })
+    expect(claimed?.users?.map((m) => m.content)).toEqual(["queued A", "queued B"])
+    expect(claimed?.message).toBeUndefined()
+  })
+})
+
 describe("local rewrite: native image requests", () => {
   test("image-only request uses native imageUrl block and returns final text", async () => {
     fake.state.turnFramesQueue = [[nativeFrame({ id: "vision-m1", finished: true, content: [text("VISION-OK", "looked")] })]]
@@ -849,13 +927,13 @@ describe("local rewrite: official-style stateful native continuation", () => {
     expect((await second.json()).choices[0].message.content).toBe("SECOND")
     expect(fake.state.summaryCalls).toBe(1)
     expect(fake.state.rounds).toBe(1)
-    // Two queued user messages after the completed answer are deliberately not
-    // claimable by claimNextUser, forcing the full-history fallback path. The
-    // official post-compact transcript `[summaryMessage, ...retained]` must be
-    // reused instead of re-uploading the stale pre-compaction history.
+    // An edited replay no longer matches the completed conversation, forcing
+    // the full-history fallback path. The official post-compact transcript
+    // `[summaryMessage, ...retained]` must be reused instead of re-uploading
+    // the stale pre-compaction history.
     const third = await chat(loader, { tools: nativeTools, messages: [
       { role: "user", content: "first task" }, { role: "assistant", content: "FIRST" }, { role: "user", content: "second task" },
-      { role: "assistant", content: "SECOND" }, { role: "user", content: "queued task A" }, { role: "user", content: "queued task B" },
+      { role: "assistant", content: "SECOND (edited)" }, { role: "user", content: "task after edited replay" },
     ] })
     expect(third.status).toBe(200)
     expect((await third.json()).choices[0].message.content).toBe("THIRD")
@@ -864,7 +942,7 @@ describe("local rewrite: official-style stateful native continuation", () => {
     const rebuilt = fake.state.roundBodies[1].messages
     expect(rebuilt[0].type).toBe("user")
     expect(rebuilt[0].content[0].text).toBe("Compacted conversation summary")
-    expect(rebuilt.map((m) => m.type)).toEqual(["user", "assistant", "user", "user"])
+    expect(rebuilt.map((m) => m.type)).toEqual(["user", "assistant", "user"])
     expect(JSON.stringify(rebuilt)).not.toContain("first task")
     expect(JSON.stringify(rebuilt)).not.toContain("FIRST")
   })

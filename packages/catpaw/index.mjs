@@ -2033,6 +2033,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       stateData: serializedState(s.state), tokenHash: s.tokenHash, pendingIds: [...s.pendingIds], completed: s.completed === true,
       expiresAt: s.expiresAt, clientHash: s.clientHash, clientLength: s.clientLength, finalText: s.finalText, contextInfo: s.contextInfo, toolHash: s.toolHash,
       compactSummary: s.compactSummary ?? null, compactClientLength: s.compactClientLength ?? null, preCompactHash: s.preCompactHash ?? null,
+      sessionKey: s.sessionKey ?? null,
     }))
     for (const s of sessions) {
       if (!s.completed && !(s.pendingIds?.length > 0)) continue
@@ -2045,6 +2046,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         clientHash: s.clientHash, clientLength: s.clientLength, finalText: s.finalText,
         contextInfo: s.contextInfo || null, savedAt: now(),
         compactSummary: s.compactSummary ?? null, compactClientLength: s.compactClientLength ?? null, preCompactHash: s.preCompactHash ?? null,
+        sessionKey: s.sessionKey ?? null,
       })
     }
     const cutoff = now() - archiveTtlMs
@@ -2082,6 +2084,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
           state.toolConfigs = sd.toolConfigs; state.availableTools = sd.availableTools
           const expiresAt = Number.isFinite(raw.expiresAt) ? raw.expiresAt : 0
           const session = { state, tokenHash: raw.tokenHash, pendingIds: [...rawIds], completed: raw.completed === true, expiresAt, clientHash: raw.clientHash, clientLength: raw.clientLength, finalText: raw.finalText, contextInfo: raw.contextInfo || null, toolHash: typeof raw.toolHash === "string" ? raw.toolHash : undefined, ...compactBaselineOf(raw) }
+          if (typeof raw.sessionKey === "string" && raw.sessionKey) session.sessionKey = raw.sessionKey
           if (session.completed) {
             if (state.phase !== "complete" || typeof session.clientHash !== "string" || !Number.isInteger(session.clientLength) || typeof session.finalText !== "string") continue
             session.pendingIds = []
@@ -2108,8 +2111,8 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       prune()
       persist()
     },
-    create(state, tokenHash, toolHash) {
-      const session = { state, tokenHash, toolHash: typeof toolHash === "string" ? toolHash : undefined, pendingIds: [], completed: false, expiresAt: now() + ttlMs }
+    create(state, tokenHash, toolHash, sessionKey = null) {
+      const session = { state, tokenHash, toolHash: typeof toolHash === "string" ? toolHash : undefined, sessionKey: typeof sessionKey === "string" && sessionKey ? sessionKey : null, pendingIds: [], completed: false, expiresAt: now() + ttlMs }
       sessions.add(session)
       prune()
       return session
@@ -2168,6 +2171,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         clientHash: entry.clientHash, clientLength: entry.clientLength, finalText: entry.finalText,
         contextInfo: entry.contextLength === (state.contextLength ?? null) ? (entry.contextInfo || null) : null,
         ...compactBaselineOf(entry),
+        sessionKey: typeof entry.sessionKey === "string" && entry.sessionKey ? entry.sessionKey : null,
       }
       sessions.add(session)
       for (const id of ids) pending.set(id, session)
@@ -2199,7 +2203,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       }
       return null
     },
-    claim(messages, { tokenHash, modelType, toolNames, toolHash, toolRawHash = null, contextLength = null }) {
+    claim(messages, { tokenHash, modelType, toolNames, toolHash, toolRawHash = null, contextLength = null, sessionKey = null, toolState = null }) {
       prune()
       if (!Array.isArray(messages) || !messages.length) return null
       let toolEnd = messages.length
@@ -2211,11 +2215,25 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       if (!trailing.length) return null
       if (queuedUsers.some((m) => m?.role !== "user")) return null
       const firstId = trailing[0]?.tool_call_id
-      const session = pending.get(firstId)
+      let session = pending.get(firstId)
+      if (!session && sessionKey) {
+        // A gateway session id is an explicit thread identity. If the pending
+        // index lost the entry (or the id was re-derived), the bound live
+        // conversation can still prove this tool result belongs to it.
+        const bound = [...sessions].find((s) => s.sessionKey === sessionKey && s.tokenHash === tokenHash && s.state.phase === "awaiting_tools" && Array.isArray(s.pendingIds) && s.pendingIds.includes(firstId))
+        if (bound) session = bound
+      }
       if (!session || session.tokenHash !== tokenHash) return null
       const state = session.state
       if (state.phase !== "awaiting_tools") return null
-      if (state.modelType !== modelType) return null
+      const sameThread = Boolean(sessionKey && session.sessionKey === sessionKey)
+      if (state.modelType !== modelType) {
+        if (!sameThread) return null
+        // The official client keeps the conversation when the operator picks
+        // another model for the next step; the new turn carries the new
+        // modelType. Adopt it instead of replaying the whole history.
+        state.modelType = modelType
+      }
       const ids = session.pendingIds
       if (trailing.length !== ids.length) return null
       const expected = new Set(ids)
@@ -2227,7 +2245,16 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         const original = state.pendingCalls.find((c) => c.id === historyCall.id)
         if (!original || historyCall.type !== "function" || historyCall.function?.name !== original.name || !sameNativeToolArguments(historyCall.function?.arguments, original.arguments)) return null
       }
-      if (!toolScopeMatches(session, toolNames, toolHash, toolRawHash)) return null
+      if (!toolScopeMatches(session, toolNames, toolHash, toolRawHash)) {
+        if (!sameThread) return null
+        // One session keeps its thread across a tool-catalog change (skills
+        // reloaded, etc.): adopt the current tool definitions for this turn.
+        if (toolState && Array.isArray(toolState.configs) && Array.isArray(toolState.available)) {
+          state.toolConfigs = toolState.configs
+          state.availableTools = toolState.available
+        }
+        session.toolHash = toolHash
+      }
       const byId = new Map(trailing.map((m) => [m.tool_call_id, m]))
       if (byId.size !== ids.length) return null
       if ((state.contextLength ?? null) !== contextLength) {
@@ -2248,25 +2275,50 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       persist()
       return { session, state, results, needsSummary, queuedUsers }
     },
-    async claimNextUser(messages, { tokenHash, modelType, toolNames, toolHash, toolRawHash = null, contextLength = null }) {
+    async claimNextUser(messages, { tokenHash, modelType, toolNames, toolHash, toolRawHash = null, contextLength = null, sessionKey = null, toolState = null }) {
       prune()
       if (!Array.isArray(messages) || messages.length < 2) return null
       for (const session of [...sessions]) {
         if (!session.completed || session.tokenHash !== tokenHash) continue
         const state = session.state
-        if (state.phase !== "complete" || state.modelType !== modelType) continue
-        if (!toolScopeMatches(session, toolNames, toolHash, toolRawHash)) continue
-        if (messages.length !== session.clientLength + 2) continue
-        const assistant = messages[session.clientLength], nextUser = messages[session.clientLength + 1]
-        if (assistant?.role !== "assistant" || nextUser?.role !== "user") continue
-        const text = typeof assistant.content === "string" ? assistant.content : Array.isArray(assistant.content) ? assistant.content.map((b) => typeof b === "string" ? b : b?.type === "text" ? b.text || "" : "").join("") : ""
-        if (text.trim() !== String(session.finalText ?? "").trim()) continue
+        if (state.phase !== "complete") continue
+        // A gateway session id is the official stateful thread identity: the
+        // same DSH session keeps its Miaoshou conversation even when the
+        // selected model or the tool catalog changed between turns.
+        const sameThread = Boolean(sessionKey && session.sessionKey === sessionKey)
+        if (!sameThread) {
+          if (state.modelType !== modelType) continue
+          if (!toolScopeMatches(session, toolNames, toolHash, toolRawHash)) continue
+        }
+        if (!Number.isInteger(session.clientLength) || messages.length < session.clientLength + 2) continue
+        const assistant = messages[session.clientLength]
+        if (assistant?.role !== "assistant") continue
+        if (!sameThread) {
+          const text = typeof assistant.content === "string" ? assistant.content : Array.isArray(assistant.content) ? assistant.content.map((b) => typeof b === "string" ? b : b?.type === "text" ? b.text || "" : "").join("") : ""
+          if (text.trim() !== String(session.finalText ?? "").trim()) continue
+        }
         const prefix = await nativeMessagesFingerprintPair(messages.slice(0, session.clientLength))
         // Hashing tens of KB is async. A concurrent request for the same next
         // user task may have consumed this completed session while we awaited;
         // re-check ownership atomically before mutating or returning it.
         if (!sessions.has(session) || !session.completed || session.tokenHash !== tokenHash || state.phase !== "complete") continue
         if (!fingerprintMatches(session.clientHash, prefix)) continue
+        // DSH appends several user-role messages after one assistant answer
+        // (the real prompt plus injected goal/reminder notes). They are one
+        // queued batch on the same conversation, exactly like the official
+        // client's pendingRoundMessages — not a reason to replay history.
+        const nextUsers = messages.slice(session.clientLength + 1)
+        if (!nextUsers.length || nextUsers.some((m) => m?.role !== "user")) continue
+        if (sameThread) {
+          if (state.modelType !== modelType) state.modelType = modelType
+          if (!toolScopeMatches(session, toolNames, toolHash, toolRawHash)) {
+            if (toolState && Array.isArray(toolState.configs) && Array.isArray(toolState.available)) {
+              state.toolConfigs = toolState.configs
+              state.availableTools = toolState.available
+            }
+            session.toolHash = toolHash
+          }
+        }
         if ((state.contextLength ?? null) !== contextLength) {
           // Same conversation, new context tier: keep the thread and let the
           // server report the new budget instead of replaying the history.
@@ -2277,7 +2329,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         session.completed = false
         session.expiresAt = now() + ttlMs
         persist()
-        return { session, state, message: nextUser, needsSummary }
+        return { session, state, message: nextUsers.length === 1 ? nextUsers[0] : undefined, users: nextUsers, needsSummary }
       }
       return null
     },
@@ -2424,7 +2476,7 @@ export function nativeFallbackBudgets(inboundBytes) {
  * rejection returns null so the caller transparently uses the default text
  * path instead. Network/upstream refusals are thrown and keep their status.
  */
-async function openNativeToolChat({ token, chat, spec, signal, store, contextLength = null, imagesEnabled = true, auditPath = null }) {
+async function openNativeToolChat({ token, chat, spec, signal, store, contextLength = null, imagesEnabled = true, auditPath = null, sessionKey = null }) {
   const proto = await import("./native_proto.mjs")
   if (store) store.hydrate(proto.NativeConversation)
   const input = Array.isArray(chat.messages) ? chat.messages.slice() : []
@@ -2451,8 +2503,10 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
   const toolHashes = await nativeMessagesFingerprintPair(Array.isArray(chat.tools) ? chat.tools : [])
   const toolHash = toolHashes.canonical
   const toolRawHash = toolHashes.raw
+  let toolState = null
+  try { toolState = proto.prepareNativeTools({ tools: chat.tools ?? [], tool_choice: chat.tool_choice ?? "auto" }) } catch {}
   if (store) {
-    const scope = { tokenHash, modelType, toolNames, toolHash, toolRawHash, contextLength }
+    const scope = { tokenHash, modelType, toolNames, toolHash, toolRawHash, contextLength, sessionKey, toolState }
     // Claim the LIVE conversation first. Archive/recovery must never run for a
     // live turn: persist() mirrors every live session into archives, so reviving
     // here would add a resume-data request per normal turn and could replace a
@@ -2489,9 +2543,11 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
               results: claim.results,
               userMessages: ((imagesEnabled ? await proto.prepareNativeImages(claim.queuedUsers) : { messages: claim.queuedUsers })).messages,
             }, timeout)
-          : claim.message
-            ? await transport.continueWithUserMessage(claim.state, (imagesEnabled ? await proto.prepareNativeImages([claim.message]) : { messages: [claim.message] }).messages[0], timeout)
-            : await transport.continueWithToolResults(claim.state, claim.results, timeout)
+          : Array.isArray(claim.users) && claim.users.length > 1
+            ? await transport.continueWithQueuedUsers(claim.state, ((imagesEnabled ? await proto.prepareNativeImages(claim.users) : { messages: claim.users })).messages, timeout)
+            : claim.message
+              ? await transport.continueWithUserMessage(claim.state, (imagesEnabled ? await proto.prepareNativeImages([claim.message]) : { messages: [claim.message] }).messages[0], timeout)
+              : await transport.continueWithToolResults(claim.state, claim.results, timeout)
         return { state: claim.state, transport, response, session: claim.session, store, clientLength, clientHash, abort }
       } catch (e) {
         store.discard({ session: claim.session })
@@ -2541,7 +2597,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
     if (e instanceof proto.NativeValidationError) return null
     throw e
   }
-  return { state, transport, response, session: store?.create(state, tokenHash, await nativeMessagesFingerprint(Array.isArray(chat.tools) ? chat.tools : [])), store, clientLength, clientHash, abort }
+  return { state, transport, response, session: store?.create(state, tokenHash, await nativeMessagesFingerprint(Array.isArray(chat.tools) ? chat.tools : []), sessionKey), store, clientLength, clientHash, abort }
 }
 
 function nativeToolResult(result) {
@@ -2744,6 +2800,18 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
             }
             if (!Array.isArray(chat.messages) || chat.messages.length === 0)
               return errorResponse(400, "messages is required")
+            // The gateway forwards the conversation key it computed for this
+            // request as `x-magpie-session`. When the DSH bridge attaches the
+            // real session id as `x-session-id`, that key is a stable thread
+            // identity — the official stateful-client model — instead of a
+            // content fingerprint that any re-serialization or compaction can
+            // invalidate.
+            let sessionKey = null
+            try {
+              const hh = new Headers(init?.headers || {})
+              const rawKey = String(hh.get("x-magpie-session") ?? "").trim()
+              if (rawKey && rawKey.length <= 300) sessionKey = rawKey
+            } catch {}
             // tools ride as instructions over the flattened text prompt and
             // the reply is parsed back into OpenAI tool_calls (see
             // messagesWithToolInstruction / toolCallsFromText); a forced
@@ -2809,7 +2877,7 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
                 // Shape validation happens before round/event/turn are sent;
                 // null means this request is not natively representable and
                 // must fall through to the default path, not become a 502.
-                opened = await openNativeToolChat({ token, chat, spec, signal: init.signal, store: nativeSessionStore, contextLength: nativeContextLength, imagesEnabled: nativeImagesEnabled, auditPath: nativeAuditPath })
+                opened = await openNativeToolChat({ token, chat, spec, signal: init.signal, store: nativeSessionStore, contextLength: nativeContextLength, imagesEnabled: nativeImagesEnabled, auditPath: nativeAuditPath, sessionKey })
               } catch (e) {
                 return nativeFailureResponse(e)
               }
