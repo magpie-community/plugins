@@ -1,0 +1,38 @@
+{
+  "description": "SkillsEco skill-population governance for any agent through magpie's MCP server: zero-token ledger status (outcome mix, baseline coverage, per-skill evidence, pending shadow proposals) plus the local skillseco CLI's read-only 7-dimension population checkup. No network, no writes; structural changes stay approval-gated.",
+  "files": [
+    "index.mjs",
+    "status.mjs",
+    "checkup.mjs",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-tools",
+    "mcp",
+    "opencode",
+    "opencode-plugin",
+    "skillseco",
+    "agent-skills",
+    "skills",
+    "governance",
+    "checkup",
+    "ledger"
+  ],
+  "license": "MIT",
+  "main": "./index.mjs",
+  "name": "@magpie-community/tools-skillseco",
+  "repository": {
+    "directory": "packages/skillseco",
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git"
+  },
+  "type": "module",
+  "version": "0.1.0",
+  "magpie": {
+    "options": {
+      "cli": "skillseco",
+      "state_dir": "~/.skillseco"
+    }
+  }
+}
