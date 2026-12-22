@@ -544,7 +544,7 @@ function sameCallShape(a, b) {
  * A stream without native DONE/EOS stays unsettled and is never successful.
  */
 export class NativeConversation {
-  constructor({ idFactory = () => crypto.randomUUID(), contextLength = null } = {}) {
+  constructor({ idFactory = () => crypto.randomUUID(), contextLength = null, historyTargetBytes = null, bodyBudget = null } = {}) {
     this.newId = idFactory
     this.phase = "idle"
     this.conversationId = null
@@ -558,6 +558,13 @@ export class NativeConversation {
     this.pendingCalls = []
     this.modelType = 77
     this.contextLength = contextLength
+    // A full-history fallback round must be built with the latency-safe
+    // budgets the caller measured from the inbound request. Keeping them on
+    // the state (and using them in beginRound) is what actually bounds the
+    // round body sent upstream — a dry-run in prepareNativeRoundInput alone
+    // never reached the real builder.
+    this.historyTargetBytes = Number.isFinite(Number(historyTargetBytes)) && Number(historyTargetBytes) > 0 ? Number(historyTargetBytes) : null
+    this.bodyBudget = Number.isFinite(Number(bodyBudget)) && Number(bodyBudget) > 0 ? Number(bodyBudget) : null
     this.systemPromptContext = ""
     this.rulesMessage = ""
     this.toolConfigs = []
@@ -574,7 +581,7 @@ export class NativeConversation {
     if (this.phase !== "idle" && this.phase !== "complete") throw this._fail(`cannot begin a round in phase ${this.phase}`)
     const conversationId = this.newId()
     const turnRequestId = this.newId()
-    const built = buildNativeRound({ conversationId, turnRequestId, messages, tools, toolChoice, modelType, contextLength: this.contextLength })
+    const built = buildNativeRound({ conversationId, turnRequestId, messages, tools, toolChoice, modelType, contextLength: this.contextLength, historyTargetBytes: this.historyTargetBytes, bodyBudget: this.bodyBudget ?? NATIVE_BODY_BUDGET })
     const last = built.messages[built.messages.length - 1]
     if (!last || !(last.type === "user" || last.type === "tool")) throw this._fail("native round requires the history to end with a user message or real tool results")
     this.phase = "streaming"

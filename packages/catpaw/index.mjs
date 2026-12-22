@@ -2583,7 +2583,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
   const lastRole = roundInput[roundInput.length - 1]?.role
   if (lastRole === "tool") roundInput.push({ role: "user", content: NATIVE_CONTINUE_AFTER_TOOL, _nativeContinuation: true })
   else if (lastRole !== "user") return null
-  const state = new proto.NativeConversation({ contextLength })
+  const state = new proto.NativeConversation({ contextLength, historyTargetBytes, bodyBudget: nativeBodyBudget })
   let response
   try {
     const prepared = await proto.prepareNativeRoundInput(roundInput, chat.tools, modelType, { contextLength, historyTargetBytes, bodyBudget: nativeBodyBudget })

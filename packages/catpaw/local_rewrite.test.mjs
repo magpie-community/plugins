@@ -154,6 +154,24 @@ describe("local rewrite: gateway session identity (official stateful thread)", (
     expect(claimed?.users?.map((m) => m.content)).toEqual(["queued A", "queued B"])
     expect(claimed?.message).toBeUndefined()
   })
+
+  test("beginRound really applies the latency-safe budgets to the built round", () => {
+    const msgs = []
+    for (let i = 0; i < 40; i++) {
+      msgs.push({ role: "user", content: `task ${i} ` + "x".repeat(4000) })
+      msgs.push({ role: "assistant", content: `ack ${i} ` + "y".repeat(4000) })
+    }
+    msgs.push({ role: "user", content: "final task" })
+    const plain = new NativeConversation({})
+    const plainEnv = plain.beginRound({ messages: msgs, tools: nativeTools, modelType: 77 })
+    expect(Buffer.byteLength(JSON.stringify(plainEnv.roundBody))).toBeGreaterThan(260_000)
+    const bounded = new NativeConversation({ historyTargetBytes: 180_000, bodyBudget: 260_000 })
+    const env = bounded.beginRound({ messages: msgs, tools: nativeTools, modelType: 77 })
+    const bytes = Buffer.byteLength(JSON.stringify(env.roundBody))
+    expect(bytes).toBeLessThanOrEqual(260_000)
+    expect(env.roundBody.messages.length).toBeLessThan(plainEnv.roundBody.messages.length)
+    expect(JSON.stringify(env.roundBody)).toContain("final task")
+  })
 })
 
 describe("local rewrite: native image requests", () => {
