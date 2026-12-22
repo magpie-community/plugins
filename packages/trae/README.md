@@ -548,7 +548,9 @@ chatting on the same account. The app chats as a SOLO agent task,
 `POST /api/agent/v3/create_agent_task` on the billing host, and that task
 answered those accounts with 200 (plugins#2204). So when `llm_utils_chat`
 ends on a 4011, the same request is asked once of the task, as the account's
-15/64 chat device and the base model (never its `-max` id). If it answers,
+15/64 chat device and the base model (never a Max's `-max` id; a model
+listed under a name of its own that ends in `-max`, such as `qwen4-max`, is
+asked under that name, 0.2.84). If it answers,
 that answer goes back, and the account's chats go to the task first for an
 hour, `llm_utils_chat` being asked again after that or as soon as the task
 fails. If the task refuses too, the 4011 goes out as before.

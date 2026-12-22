@@ -4,7 +4,7 @@
 import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
 import { TraeCNAuthPlugin, _internal } from "./index.mjs"
-import { fakeTrae, signedIn, sse } from "./fake.mjs"
+import { fakeTrae, json, signedIn, sse } from "./fake.mjs"
 import { flatten, seal, toolsOf, unseal, v3Body, v3Parts, V3_PATH } from "./agentv3.mjs"
 
 let f
@@ -188,6 +188,30 @@ test("a -max model is asked of the task as its base model", async () => {
   expect(tasks).toHaveLength(1)
   expect(opened(tasks[0]).model_name).toBe("glm-5")
   expect(opened(tasks[0]).config_name).toBe("glm-5")
+})
+
+test("a model whose own name ends in -max is asked of the task under that name, not cut to a model Trae doesn't have", async () => {
+  // MingZee_mz on X: Trae CN lists qwen4-max as itself (not a Max of
+  // "qwen4"); cut to "qwen4" the task refused it, and the chat's 4011
+  // went out as a rate limit while deepseek answered on the same account
+  f = fakeTrae()
+  const listed = ["qwen4-max", "qwen3.8-max", "deepseek-v4.1-flash"]
+  f.route("POST /api/ide/v1/batch_get_detail_param", () => json({ function_configs: [
+    { function: "solo_agent", config_info_list: listed.map((n) => ({ config_name: n, usage: "chat_completion", display_config: { display_name: n }, model_detail_list: [{ model_name: n + "__dev", max_tokens: 32000 }] })) },
+  ] }))
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, (r) => {
+    const name = opened(r).config_name
+    if (!listed.includes(name)) return sse([["error", { code: 4001, message: "config item is empty" }]])
+    return sse([["thought", { thought: "from " + name }], ["turn_completion", { task_completion: true }]])
+  })
+  const send = await plugin()
+  for (const model of listed) {
+    const res = await send({ model, messages: [{ role: "user", content: "hi" }] })
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("from " + model)
+  }
+  expect(f.seen.filter((r) => r.path === V3_PATH).map((r) => opened(r).config_name)).toEqual(listed)
 })
 
 test("the task refused too: the 4011 goes out as before, and the task isn't asked first next time", async () => {

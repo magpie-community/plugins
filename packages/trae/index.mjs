@@ -6161,11 +6161,15 @@ const makePlugin = (site) => async ({ client }) => {
               }
             }
             // Trae CN's agent task (agentv3.mjs), asked as the account's
-            // chat device for the base model (never a -max id): the
+            // chat device for the base model (never a Max's -max id): the
             // answer, or null when the task can't carry the request or
-            // refused it, the chat then going on as it would have
+            // refused it, the chat then going on as it would have. A
+            // model whose own name ends in -max (qwen4-max, qwen3.8-max)
+            // is asked under that name: cut to "qwen4" it was a model
+            // Trae doesn't have, refused, and the chat's 4011 went out
+            // instead (MingZee_mz on X)
             const v3able = site.id === "trae-cn" && !isEnterprise(a, site)
-            const v3Model = base.endsWith(MAX) ? base.slice(0, -MAX.length) : base
+            const v3Model = base.endsWith(MAX) && !entry ? base.slice(0, -MAX.length) : base
             let triedV3 = false
             const askV3 = async () => {
               triedV3 = true
