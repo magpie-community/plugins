@@ -84,12 +84,16 @@ kind the seed declares (#829: the catalog left image out of DeepSeek V4.1
 Flash Eco, which takes images). A kind the catalog adds is added; a kind is
 removed only by changing `models.mjs`.
 
-Reasoning levels are not in the catalog, so `models.mjs` records the ones
-measured against `amr-link` (#137): every model took `reasoning_effort`
-`low` and `high`, and all but GPT-6 Luna thought at them, the ones the
-catalog calls `standard` too. Those models reason at `low` and `high`;
-GPT-6 Luna has no levels. A model the seed doesn't know reasons when its
-vendor tier is `advanced`, with no levels until it is measured.
+The catalog leaves out reasoning levels. `models.mjs` records the levels
+measured against `amr-link` (#137, #141). Even models the catalog calls
+`standard` can reason. GPT-6 Luna has no levels. A model the seed doesn't
+know reasons when its vendor tier is `advanced`, with no levels until it is
+measured.
+
+For DeepSeek V4.1 Flash and Flash Eco, including both `-1214` ids, send
+`"reasoning_effort": "none"` on Chat Completions to turn thinking off.
+The other levels are `low`, `high` and `max`. Without `none` in the model's
+variants, magpie can raise the request to `low`, which still thinks.
 
 `deepseek-v4.1-flash-eco` is the same model on the low-priority, high-quota
 schedule (the vendor's announcement: 模型效果完全无损), so `models.mjs` gives
