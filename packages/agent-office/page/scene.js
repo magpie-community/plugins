@@ -1234,6 +1234,7 @@
 
     // ---- workers -------------------------------------------------------
     setAgents(list) {
+      this.meetingReturning ??= new Set() // W2590: Object.create()-built test scenes skip the constructor
       const seen = new Set()
       const used = { seat: new Set(), sofa: new Set(), zone: new Set(), err: new Set(), activity: new Set(), wander: new Set() }
       for (const k of Object.keys(STATIONS)) used[k] = new Set()
