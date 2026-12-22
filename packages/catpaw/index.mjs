@@ -2390,14 +2390,21 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       // in a tool result has no trailing users to deliver.
       if (!trailingUsers.length) return null
       if (messages[start - 1]?.role === "tool") return null
-      // A session may legitimately have more than one archived-era state with
-      // the same key; catch up on the most recently used completed one.
+      // A gateway session key may be bound to more than one state: the real
+      // thread and, possibly, auxiliary requests that once shared the header
+      // (e.g. a context-checkpoint summarization call). Catch up on the most
+      // substantive completed conversation: skip candidates whose stored
+      // history is only a tiny sliver of the incoming history (an auxiliary
+      // call), then prefer the largest history, breaking ties by most recent.
       let chosen = null
       for (const candidate of sessions) {
         if (!candidate.completed || candidate.tokenHash !== tokenHash) continue
         if (candidate.sessionKey !== sessionKey) continue
         if (candidate.state.phase !== "complete") continue
-        if (!chosen || candidate.expiresAt > chosen.expiresAt) chosen = candidate
+        const known = candidate.clientLength ?? 0
+        if (known * 4 + 16 < messages.length) continue
+        const best = chosen ? (chosen.clientLength ?? 0) : -1
+        if (!chosen || known > best || (known === best && candidate.expiresAt > chosen.expiresAt)) chosen = candidate
       }
       const session = chosen
       if (session) {

@@ -1761,6 +1761,56 @@ describe("local rewrite: official resume-data recovery after local state loss", 
     expect(ok?.users?.length).toBe(1)
   })
 
+  test("claimBySessionCatchup prefers the substantive thread and ignores tiny auxiliary states sharing the key", async () => {
+    const incoming = (count) => {
+      const out = [{ role: "user", content: "task" }]
+      while (out.length < count - 1) out.push({ role: "assistant", content: "." })
+      out.push({ role: "user", content: "next" })
+      return out
+    }
+    const scope = { tokenHash: "tokenHash", modelType: 77, toolNames: [], toolHash: "toolHash", toolRawHash: null, contextLength: null, sessionKey: "sess-key", toolState: null }
+    const makeStore = () => {
+      const store = I.createNativeSessionStore()
+      const add = (cid, clientLength, expiresIn, finalText) => {
+        const state = { phase: "complete", conversationId: cid, pendingCalls: [], modelType: 77, toolConfigs: [], availableTools: [], contextLength: null, systemPromptContext: "", rulesMessage: "" }
+        const s = store.create(state, "tokenHash", "toolHash", "sess-key")
+        s.completed = true
+        s.clientLength = clientLength
+        s.clientHash = "irrelevant"
+        s.finalText = finalText
+        s.expiresAt = Date.now() + expiresIn
+        return s
+      }
+      return { store, add }
+    }
+    // Main thread (long history, slightly older) + a tiny but more recently
+    // used auxiliary state under the same gateway session key.
+    {
+      const { store, add } = makeStore()
+      const main = add("cid-main", 200, 1_000_000, "MAIN")
+      add("cid-aux", 3, 5_000_000, "tiny")
+      const claimed = await store.claimBySessionCatchup(incoming(300), scope)
+      expect(claimed?.session).toBe(main)
+      expect(claimed?.users).toHaveLength(1)
+    }
+    // Only the tiny auxiliary state exists, yet the incoming history is huge:
+    // it is not that thread, so do not deliver anything to it.
+    {
+      const { store, add } = makeStore()
+      const aux = add("cid-aux", 3, 5_000_000, "tiny")
+      expect(await store.claimBySessionCatchup(incoming(300), scope)).toBeNull()
+      expect(aux.completed).toBe(true)
+      expect(aux.state.phase).toBe("complete")
+    }
+    // A genuinely short completed thread still catches up a small follow-up.
+    {
+      const { store, add } = makeStore()
+      const short = add("cid-short", 3, 1_000_000, "short answer")
+      const claimed = await store.claimBySessionCatchup(incoming(5), scope)
+      expect(claimed?.session).toBe(short)
+    }
+  })
+
   test("live turn with populated resume-data still claims the live session and keeps its directives", async () => {
     const dir = path.join(tmp, "resume-live-" + Date.now())
     fs.mkdirSync(dir, { recursive: true })
