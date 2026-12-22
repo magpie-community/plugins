@@ -229,6 +229,52 @@ test("the task refused too: the 4011 goes out as before, and the task isn't aske
   expect(f.seen[firstChat].path).toBe("/api/agent/v3/llm_utils_chat")
 })
 
+test("the task refusing the request, not the account: its own refusal goes out, no rate limit, and the task stays first", async () => {
+  // llm_utils_chat answers the account 4011 whatever it is asked; the
+  // task answers deepseek and refuses a model it doesn't take with 4001.
+  // That 4001 is the reason, and a 429 would rest an account that works
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, (r) => opened(r).config_name === "deepseek-v4.1-flash"
+    ? sse([["thought", { thought: "ok" }], ["turn_completion", { task_completion: true }]])
+    : sse([["error", { code: 4001, message: "config item is empty" }]]))
+  const send = await plugin()
+  expect((await send({ model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] })).status).toBe(200)
+  const chats = () => f.seen.filter((r) => r.path === "/api/agent/v3/llm_utils_chat").length
+  const before = chats()
+  const res = await send({ model: "not-a-task-model", messages: [{ role: "user", content: "hi" }] })
+  expect(res.status).not.toBe(429)
+  expect(res.status).toBeGreaterThanOrEqual(400)
+  expect(res.headers.get("retry-after")).toBeNull()
+  const said = (await res.json()).error.message
+  expect(said).toContain("config item is empty (code 4001)")
+  expect(said).toContain("agent task")
+  // llm_utils_chat was still asked for it (it might have answered)
+  expect(chats()).toBeGreaterThan(before)
+  // the account still goes to the task first
+  const after = chats()
+  expect((await send({ model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] })).status).toBe(200)
+  expect(chats()).toBe(after)
+})
+
+test("the task's 4011 or a server error is not taken for a refusal of the request: the 4011 goes out as before", async () => {
+  for (const task of [
+    () => sse([["error", { code: 4011, message: "task limited" }]]),
+    () => sse([["error", { code: 4008, message: "no credits" }]]),
+    () => new Response("upstream down", { status: 503 }),
+    () => json({ code: 1001, message: "not logged in" }, 401),
+  ]) {
+    f?.close()
+    f = fakeTrae()
+    f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+    f.route(TASK, task)
+    const send = await plugin()
+    const res = await send({ model: "glm-5", messages: [{ role: "user", content: "hi" }] })
+    expect(res.status).toBe(429)
+    expect((await res.json()).error.message).toContain("limited (code 4011)")
+  }
+})
+
 test("the task answering 200 with a JSON error is a refusal, not an empty answer", async () => {
   f = fakeTrae()
   f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
