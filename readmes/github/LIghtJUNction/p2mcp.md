@@ -183,6 +183,22 @@ The wrapper reads `~/.config/p2mcp/p2mcp.toml` by default and also supports `XDG
 
 ## Connect through SSMCP
 
+### Use the SSMCP plugin preset
+
+On a publisher running a build of SSMCP that includes the [plugin manager](https://github.com/LIghtJUNction/ssmcp/blob/main/docs/plugins.md), the official `p2mcp` preset is available for a separately running, unauthenticated MCP listener at `http://127.0.0.1:7330/mcp`. It creates a managed fragment in the SSMCP configuration's sibling `.d` directory and publishes `/p2mcp` through the normal global mounts.
+
+```bash
+ssmcp plugin search p2mcp
+ssmcp plugin inspect p2mcp
+ssmcp plugin install p2mcp
+ssmcp plugin enable p2mcp --yes
+ssmcp shell 'ls /p2mcp'
+```
+
+Use the same `-F FILE` prefix for those SSMCP commands if you publish from an explicitly selected configuration. The preset does not start p2mcp or a coding harness, install software, sign in, or grant new relay permissions. For an authentication-enabled listener, a non-default port, or only one selected relay/host, use the existing host-specific installer below instead. Do not install the preset alongside an existing `/p2mcp` mount: the manager rejects collisions and leaves your old port, token environment reference, and host mounts unchanged. If you elect to migrate, first back up and review the existing configuration, and retain the host-specific method whenever it is needed.
+
+### Host-specific installer (custom endpoint and authentication)
+
 `install ssmcp` registers p2mcp's local HTTP MCP endpoint as an SSMCP resource and mounts it at `/p2mcp` for a specific host. The command reads the `[mcp]` listener address and port and merges the resource and mount into the SSMCP configuration. Use the respective commands or services for startup, authentication, and process management.
 
 ```bash
