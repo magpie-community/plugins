@@ -91,7 +91,7 @@ test("no arbitrary substring or unbounded matches", () => {
 test("punctuation boundaries are required after the prefix", () => {
   A.apply({ enabled: true, map: { "Bot": { color: "#4D6BFE", shape: "star" } } })
   assert.equal(A.forTitle("BotManager"), null)
-  assert.equal(A.forTitle("Bot-Manager"), null)
+  assert.notEqual(A.forTitle("Bot-Manager"), null) // hyphen is a valid boundary
   assert.notEqual(A.forTitle("Bot · group"), null)
   assert.notEqual(A.forTitle("Bot | group"), null)
   assert.notEqual(A.forTitle("Bot: group"), null)
