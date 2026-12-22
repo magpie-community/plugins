@@ -1793,6 +1793,16 @@ describe("local rewrite: official resume-data recovery after local state loss", 
       expect(claimed?.session).toBe(main)
       expect(claimed?.users).toHaveLength(1)
     }
+    // An older, larger completed conversation must not beat the newer, smaller
+    // thread created after a client-side compaction rewrote the history.
+    {
+      const { store, add } = makeStore()
+      const oldLarge = add("cid-old-large", 200, 1_000_000, "OLD LARGE")
+      const newSmall = add("cid-new-small", 20, 5_000_000, "NEW SMALL")
+      const claimed = await store.claimBySessionCatchup(incoming(30), scope)
+      expect(oldLarge.clientLength).toBeGreaterThan(newSmall.clientLength)
+      expect(claimed?.session).toBe(newSmall)
+    }
     // Only the tiny auxiliary state exists, yet the incoming history is huge:
     // it is not that thread, so do not deliver anything to it.
     {
