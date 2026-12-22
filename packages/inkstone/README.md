@@ -83,9 +83,9 @@ cookie）。
 **免费标记与倍率（magpie 专有展示字段，OpenCode 忽略）：**
 
 - `free: true`：接口价（输入与输出）都是 0 的模型——与控制台自己的免费判定
-  一致。目前是 `Agents-A1 / Atria-Dawn / Sage-A1.5 / intern-s2` 四个。
+  一致。2026-12 起书生与 Atria 系列都已标价，目前没有免费模型。
 - `rate`：**推导值**，不是平台的官方倍率（平台没有倍率概念，只有"墨点/百万
-  token"的绝对价）。归一化口径：**1000 墨点/1M 输入 token = x1**——qwen3.8-27b x0.8、deepseek-v4.1-flash-1017 x1、minimax-m3 x2.1、kimi-k2.6 x6.5、glm-5.3 x8。
+  token"的绝对价）。归一化口径：**1000 墨点/1M 输入 token = x1**，保留三位有效数字——书生-A1.5 x0.004、书生-S2.1-Flash x0.008、书生-A1.5-Taiyi x0.032、Atria-Dawn x0.08、qwen3.8-27b x0.8、deepseek-v4.1-flash x1、glm-5.3 x8、kimi-k3.1-pro x13。
   免费模型不设 rate（magpie 的 `rate: 0` 表示"未提供"，不是免费）。rate 不参与
   计费，平台实际按 token 扣墨点。
 
@@ -279,7 +279,8 @@ a choice's `choices` array into the criteria object. The plan takes no
 reasoning-effort controls (it silently ignores them), so the
 plugin strips those fields. `free` marks the models the console prices at zero;
 `rate` is a derived display multiplier against 1000 ink points per 1M input
-tokens, not the platform's own (the platform has none).
+tokens, to three significant digits (书生-A1.5's 4 is x0.004), not the
+platform's own (the platform has none).
 
 The daily free ink points (`POST /users/free-grant`) run through magpie's
 check-in hook when you turn it on, once a day, idempotent; an account without a

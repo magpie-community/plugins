@@ -21,16 +21,28 @@ export const DECISION_MODEL_ID = "intern-decision-4b"
 // 冷启动兜底清单（登录前 / 两次读取都失败时）。只列官方文档与 live 列表
 // 都确认过的 id；有一个 id 在本仓库的抓包里始终被脱敏，宁缺毋滥，不硬编码。
 // `free` 是文档口径的限时免费（价格 0），运行时以接口价格为准。
-// `rate` 是输入价归一化（1000 墨点/1M = x1），展示用，不参与计费。
+// `rate` 是输入价归一化（1000 墨点/1M = x1），展示用，不参与计费；取值见
+// rateOf。价格取自控制台「使用文档 → 模型列表与计费」（2026-12-22）：书生与
+// Atria 系列 2026-12 起不再免费（Sage-A1.5 / Agents-A1 4 墨点、Atria-Dawn 80、
+// intern-s2 30），minimax-m3 已不在文档里，沿用最后一次看到的 2100。
 export const BOOT_MODELS = {
-  "Agents-A1": { context: 262_144, reasoning: false, tool: true, image: true, free: true },
-  "Atria-Dawn": { context: 524_288, reasoning: false, tool: false, image: false, free: true },
-  "Sage-A1.5": { context: 524_288, reasoning: false, tool: true, image: true, free: true },
-  "intern-s2": { context: 262_144, reasoning: false, tool: true, image: true, free: true },
+  "Agents-A1": { context: 262_144, reasoning: false, tool: true, image: true, rate: 0.004 },
+  "Atria-Dawn": { context: 524_288, reasoning: false, tool: false, image: false, rate: 0.08 },
+  "Sage-A1.5": { context: 524_288, reasoning: false, tool: true, image: true, rate: 0.004 },
+  "intern-s2": { context: 262_144, reasoning: false, tool: true, image: true, rate: 0.03 },
   "deepseek-v4.1-flash-1017": { context: 1_048_576, reasoning: true, tool: true, image: true, rate: 1 },
   "glm-5.3": { context: 1_048_576, reasoning: true, tool: true, image: false, rate: 8 },
   "minimax-m3": { context: 1_048_576, reasoning: true, tool: true, image: false, rate: 2.1 },
   "qwen3.8-27b": { context: 262_144, reasoning: true, tool: true, image: true, rate: 0.8 },
+}
+
+/**
+ * 一条输入价（墨点/1M）的倍率：1000 墨点 = x1，保留三位有效数字。不按小数位
+ * 取整：书生-A1.5 的 4 墨点按一位小数会变成 0，magpie 便当它没标价，而
+ * Atria-Dawn 的 80 会被抬成 0.1。
+ */
+export function rateOf(inputPrice) {
+  return inputPrice > 0 ? Number((inputPrice / 1000).toPrecision(3)) : undefined
 }
 
 const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : undefined)
@@ -68,7 +80,7 @@ export function normalizePublic(row) {
     reasoning: has("深度思考", "Reasoning"),
     tool: has("工具调用", "Tool calling"),
     ...(hasPrice ? { free: inputPrice === 0 && outputPrice === 0 } : {}),
-    ...(inputPrice > 0 ? { rate: Math.round((inputPrice / 1000) * 10) / 10 } : {}),
+    ...(inputPrice > 0 ? { rate: rateOf(inputPrice) } : {}),
     protocols: new Set(list(row.supported_protocols) ?? []),
     marketing: text(row.marketing_label) ?? "",
   }
@@ -162,7 +174,7 @@ export function bootModels() {
 
 /** 决策模型的一条（magpie 的 decides 标记）；价格取公共接口的输入价 200 墨点/1M。 */
 export function decisionModel() {
-  return modelOf({ name: "书生-Decision-4B", context: 8192, inputs: ["text"], rate: 0.2, decides: true })
+  return modelOf({ name: "书生-Decision-4B", context: 8192, inputs: ["text"], rate: rateOf(200), decides: true })
 }
 
 /** 是否值得列成聊天模型：live 有它，且（有元数据时）它真支持 openai_chat。 */

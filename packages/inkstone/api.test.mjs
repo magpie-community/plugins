@@ -65,8 +65,9 @@ test("config's bootstrap models carry the free/rate markers too", async () => {
   const cfg = {}
   await p.config(cfg)
   const models = cfg.provider["intern-inkstone"].models
-  expect(models["Sage-A1.5"].free).toBe(true)
-  expect(models["Sage-A1.5"].rate).toBeUndefined()
+  // 书生-A1.5 costs 4 ink points/1M since 2026-12: priced, not free
+  expect(models["Sage-A1.5"].free).toBeUndefined()
+  expect(models["Sage-A1.5"].rate).toBe(0.004)
   expect(models["glm-5.3"].rate).toBe(8)
   expect(models["glm-5.3"].free).toBeUndefined()
 })
