@@ -1,5 +1,18 @@
 # magpie-community plugins
 
+> [!IMPORTANT]
+> **You don't need to send your plugin here.** Keep it in your own GitHub
+> repository and give the repository the **`magpie-plugin`** topic. magpie's
+> Plugins page lists it within minutes, under your name
+> ([how](https://usemagpie.ai/docs/plugins#publish)). This repository holds
+> only the plugins magpie's maintainers look after, and a pull request that
+> adds a new plugin from outside is closed.
+>
+> **插件不用提交到这个仓库。** 放在你自己的 GitHub 仓库里，给仓库打上
+> **`magpie-plugin`** 这个 topic，几分钟内 magpie 的插件页就会列出它，署你自己的名字
+> （[怎么做](https://usemagpie.ai/docs/zh/plugins#publish)）。这个仓库只放 magpie
+> 维护者照看的插件，从外部新增插件的 PR 会被关闭。
+
 [OpenCode](https://opencode.ai) provider plugins for coding-plan
 subscriptions and decision APIs, and [gateway middleware](#gateway-middleware),
 [gateway hooks](#gateway-hooks), [routing strategies](#routing-strategies), [tools for every
@@ -443,6 +456,10 @@ is gone, it takes over the same id, so an agent set to `<id>/<model>` keeps
 working.
 
 ## Write your own
+
+Keep it in your own repository and give it the `magpie-plugin` topic on
+GitHub ([A plugin from your own repository](#a-plugin-from-your-own-repository));
+it doesn't need to come here.
 
 The reference is [usemagpie.ai/docs/plugins](https://usemagpie.ai/docs/plugins): [tools](https://usemagpie.ai/docs/plugins#tools), [pages](https://usemagpie.ai/docs/plugins#pages), [gateway points](https://usemagpie.ai/docs/plugins#gateway-points) (routing strategies among them), [middleware](https://usemagpie.ai/docs/plugins#middleware) and [agents](https://usemagpie.ai/docs/plugins#agents). [Quick start](https://usemagpie.ai/docs/plugins#quick) is the shortest way in.
 
