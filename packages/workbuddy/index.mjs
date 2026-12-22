@@ -23,7 +23,7 @@ const EARLY_MS = 60 * 1000 // a token this close to its end is refreshed before 
 const LEAD_MS = 5 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
 const AHEAD_MS = 10 * 86400 * 1000 // a sign-in this near its end is renewed before a request: its access token lives 28 days, its refresh token 30
 const LONG_MS = 2 * AHEAD_MS // a token minted to live this long takes AHEAD_MS; a shorter one keeps EARLY_MS, so a renewal never renews again at once
-const AGED_MS = 86400 * 1000 // and a long-lived sign-in whose access token is this old is renewed before a request too, as WorkBuddy's own app renews its sign-in each time it starts: each refresh gives a new refresh token with a new window, so a sign-in in use never comes near its end (plugins#1598)
+const AGED_MS = 86400 * 1000 // and a long-lived sign-in whose access token is this old is renewed before a request too, as WorkBuddy's own app renews its sign-in a day after its last renewal, at start too once that day is past (5.12.5's scheduleRefreshSession): each refresh gives a new refresh token with a new window, so a sign-in in use never comes near its end (plugins#1598)
 const AHEAD_RETRY_MS = 60 * 1000 // a failed ahead renewal waits this, doubled for each failure in a row
 const AHEAD_RETRY_MOST = 30 * 60 * 1000
 const KEEP_RENEWED_MS = 60 * 1000 // how long a refresh's result answers for the old refresh token
@@ -700,21 +700,22 @@ function spend(site, a, save, key) {
 // inLock runs fn(stored) holding magpie's renewal lock of the account
 // (client.auth.lock), stored being its sign-in as saved now. Without one
 // (OpenCode, a magpie before it, whose client answers a method it lacks
-// with a stub that never calls fn, or a lock that failed before fn ran)
-// fn runs as before, with nothing stored.
+// with a stub that never calls fn) fn runs as before, with nothing stored.
+// A lock that fails before fn runs (magpie couldn't take it, or couldn't
+// read the sign-in as saved now) is thrown on, and nothing is renewed: run
+// without it, fn spent the refresh token another host may have spent and
+// saved a moment before, and WorkBuddy revoked the sign-in (12153: five
+// accounts at once, plugins#2156). The renewal is a failed one then: the
+// access token goes on, and renewal is tried again later.
 async function inLock(client, site, fn) {
   const lock = client?.auth?.lock
   if (typeof lock !== "function") return fn(undefined)
   let ran = false
   let out
-  try {
-    await lock.call(client.auth, { path: { id: site.id } }, async (stored) => {
-      ran = true
-      out = await fn(stored)
-    })
-  } catch (e) {
-    if (ran) throw e
-  }
+  await lock.call(client.auth, { path: { id: site.id } }, async (stored) => {
+    ran = true
+    out = await fn(stored)
+  })
   return ran ? out : fn(undefined)
 }
 

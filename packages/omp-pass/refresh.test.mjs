@@ -135,6 +135,18 @@ test("under magpie's lock, a sign-in another host already renewed is taken, not 
   expect(got.access).toBe("acc-9")
 })
 
+test("a lock that fails before fn runs renews nothing", async () => {
+  // magpie couldn't take the lock or read the sign-in as saved now: run
+  // without it, the refresh token another host spent a moment before
+  // would be spent again (plugins#2156)
+  const t = token([json({ access_token: "acc-2", refresh_token: "ref-2", expires_in: 3600 })])
+  const s = store(due(), async () => { throw new Error("plugin-auth.json can't be read now") })
+  const auth = mod.createAuth(s.client, { now: () => NOW, request: t.request })
+  await expect(auth.fresh(s.get)).rejects.toThrow("can't be read now")
+  expect(t.seen).toHaveLength(0)
+  expect(s.writes).toEqual([])
+})
+
 test("a sign-in replaced while renewing is not written over", async () => {
   let release
   const gate = new Promise((r) => (release = r))

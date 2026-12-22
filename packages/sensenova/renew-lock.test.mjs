@@ -120,14 +120,14 @@ test("a magpie without the lock answers with a stub that never runs fn: the rene
   expect(sets[0].refresh).toBe("r2")
 })
 
-test("a lock that fails before fn runs leaves the renewal as before", async () => {
+test("a lock that fails before fn runs renews nothing", async () => {
   const v = vendor()
   const sets = []
   const client = { app: { log: async () => {} }, auth: { set: async ({ body }) => sets.push(body), lock: async () => { throw new Error("no such route") } } }
-  const u = await usage(hostB, client, signIn())
-  expect(u.error).toBeUndefined()
-  expect(v.spent).toEqual(["r1"])
-  expect(sets.length).toBe(1)
+  // a failed renewal, as a network error is: thrown, not a sign-in gone
+  await expect(usage(hostB, client, signIn())).rejects.toThrow("no such route")
+  expect(v.spent).toEqual([])
+  expect(sets.length).toBe(0)
 })
 
 test("a read that isn't turned away takes no lock", async () => {

@@ -344,22 +344,22 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
    * refresh token once, revokes the whole sign-in when one comes again
    * (plugins#332, plugins#2156, yetone/magpie#8763). Without the lock
    * (OpenCode, a magpie before it, whose client answers a method it lacks
-   * with a stub that never calls fn, or a lock that failed before fn ran) fn
+   * with a stub that never calls fn) fn
    * runs as before, with nothing stored.
+   * A lock that fails before fn runs (magpie couldn't take it, or couldn't
+   * read the sign-in as saved now) is thrown on, and nothing is renewed: run
+   * without it, fn could spend a refresh token another host spent and saved a
+   * moment before (plugins#2156).
    */
   const inLock = async (fn) => {
     const lock = client?.auth?.lock;
     if (typeof lock !== "function") return fn(undefined);
     let ran = false;
     let out;
-    try {
-      await lock.call(client.auth, { path: { id: PROVIDER_ID } }, async (stored) => {
-        ran = true;
-        out = await fn(stored);
-      });
-    } catch (e) {
-      if (ran) throw e;
-    }
+    await lock.call(client.auth, { path: { id: PROVIDER_ID } }, async (stored) => {
+      ran = true;
+      out = await fn(stored);
+    });
     return ran ? out : fn(undefined);
   };
 
