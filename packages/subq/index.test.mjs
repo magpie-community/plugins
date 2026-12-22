@@ -316,14 +316,16 @@ describe("provider.models", () => {
     expect(models["subq-savant-latest"].variants).toEqual(VARIANTS)
   })
 
-  test("keeps a version the docs don't list, with unknown limits and no price", async () => {
+  test("keeps a version the docs don't list, with unknown limits and Savant's price", async () => {
     const plugin = createPlugin({
       fetchImpl: fake([], async () => json(200, { object: "list", data: [{ id: "subq-savant-1.5", name: "", object: "model" }] })),
     })
     const models = await plugin.provider.models({ id: "subq", models: {} }, { auth })
     expect(models["subq-savant-1.5"].name).toBe("SubQ Savant 1.5")
     expect(models["subq-savant-1.5"].limit).toEqual({ context: 0, output: 0 })
-    expect("cost" in models["subq-savant-1.5"]).toBe(false)
+    // SubQ prices the family (subq.ai/pricing): jimlee0824v2 on X, 1.5's
+    // calls had no cost
+    expect(models["subq-savant-1.5"].cost).toEqual({ input: 0.1, output: 0.5, cache_read: 0.01 })
     expect(models["subq-savant-1.5"].reasoning).toBe(true)
   })
 
