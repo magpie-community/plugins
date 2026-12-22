@@ -3,6 +3,23 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## 0.3.5 - 2026-12-05
+
+### Changed
+
+- The quota poll retries a plain 403 (no credential or entitlement words in
+  the body) once after a short backoff, bounded by the poll's remaining
+  budget; a persistent 403 still surfaces with its upstream message.
+- The gateway path retries a bare 403 (an empty policy rejection body) the
+  same way, so a lone "forbidden · HTTP 403" on the diagnostics page no
+  longer needs a manual retry.
+- A new `statusForbiddenBackoffMs` option (default 1500, `0` disables the
+  retry) holds the backoff wait.
+- `codingplan.mjs` classifies upstream errors by the body's own message
+  instead of the wrapped "CodingPlan returned HTTP …" text, whose
+  "CodingPlan" prefix used to turn every 403 into entitlement_forbidden and
+  hide real policy refusals.
+
 ## 0.3.1 - 2026-11-15
 
 ### Fixed
