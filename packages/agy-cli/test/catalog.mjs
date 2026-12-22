@@ -1462,10 +1462,14 @@ test("Gemini 4 Carbon（Ultra）：会话开放就列出，limit 是 Antigravity
 
 // Native agy 1.6.1 reports a 1M Neon window; the bridge's catalog and
 // spawned ACP child must agree on the default 100% compaction override.
-test("Neon lists its native 1M window and passes the compaction policy to agy", async () => {
+test("Neon and Helium list their native 1M window and pass the compaction policy to agy", async () => {
   const rows = [
     ["gemini-4-neon-high", "Gemini 4 Neon (High)"],
     ["gemini-4-neon-low", "Gemini 4 Neon (Low)"],
+    ["gemini-helium-high", "Gemini Helium (High)"],
+    ["gemini-helium-medium", "Gemini Helium (Medium)"],
+    ["gemini-helium-low", "Gemini Helium (Low)"],
+    ["gemini-helium-xhigh", "Gemini Helium (Extra)"],
     ["gemini-4-carbon-high", "Gemini 4 Carbon (High)"],
     ["gemini-4-carbon-low", "Gemini 4 Carbon (Low)"],
   ]
@@ -1482,6 +1486,8 @@ test("Neon lists its native 1M window and passes the compaction policy to agy", 
       const models = await kit.models()
       assert.deepEqual(JSON.parse(JSON.stringify(models["gemini-4-neon"].limit)), { context, output: 65536 })
       assert.deepEqual(Object.keys(models["gemini-4-neon"].variants).sort(), ["high", "low"])
+      assert.deepEqual(JSON.parse(JSON.stringify(models["gemini-helium"].limit)), { context, output: 65536 })
+      assert.deepEqual(Object.keys(models["gemini-helium"].variants).sort(), ["high", "low", "medium", "xhigh"])
       assert.deepEqual(JSON.parse(JSON.stringify(models["gemini-4-carbon"].limit)), { context: 1048576, output: 262144 })
       kit.defaultPrompt = async agent => {
         await agent.text("ok")
