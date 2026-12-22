@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.35
+
+- The monthly `Credits` window now passes `billing/subscriptions`'s
+  `currentPeriodStart` as `startsAt` (alongside `resetsAt` from
+  `currentPeriodEnd`), so magpie draws the elapsed-time tick on the
+  Credits meter just like the 5-hour and weekly windows. Omitted cleanly
+  when `currentPeriodStart` is absent.
+
 ## 0.1.34
 
 - A model Command Code serves on chat completions and Responses (68 of
