@@ -26,8 +26,9 @@ Two ways:
   address into magpie, which opens it where the plugin listens. Only this
   sign-in's address is taken, once; any other is turned away and ends
   nothing.
-- **API key.** An `sk-omp-…` key (omp's `STENCIL_API_KEY`). Stencil may
-  serve a key fewer models than a browser sign-in (see below).
+- **API key.** An `sk-omp-…` key (omp's `STENCIL_API_KEY`), verified
+  against `GET /v1/models` before it is saved. Stencil may serve a key
+  fewer models than a browser sign-in (see below).
 
 In OpenCode, add `"@magpie-community/opencode-omp-pass-auth"` to the
 `plugin` array in `opencode.json`, then run `opencode auth login`.
@@ -63,7 +64,10 @@ omp/19.8.2 (<os>-<arch>)`, and the agent's session as `X-Session-ID`
 (on Messages also as `X-Claude-Code-Session-Id`), as omp sends them. The
 caller's own credentials and magpie's internal headers are removed. The
 token goes only to Cloud's inference and model-list routes, and HTTP
-redirects are refused. A 401 renews once and sends again.
+redirects are refused. A 401 renews once and sends again. Inference
+responses that carry `Stencil-Limit-5h-*` or `Stencil-Limit-7d-*`
+headers refresh the cached card's window gauges in place between usage
+polls.
 
 Models come from `GET /v1/models`: those Cloud streams and says are
 available, with Cloud's context window and list price. Before a sign-in,
@@ -83,9 +87,12 @@ Any other 403 goes through as Stencil sent it.
 `GET /v1/usage` (with `If-None-Match`, as omp asks) gives the card: the
 plan, the **5 Hour** and **Weekly** windows with when each resets, and
 the banked resets with their expiry, and the launch allowance while it
-is active. A plan that isn't metered says so; no plan shows "No plan".
-Under the launch allowance an `sk-omp-` key is listed only the models of
-the included pool.
+is active. Where magpie supports card actions (`magpie.cardActions`), a
+**Use a banked reset** button spends one credit via `POST
+/v1/usage/resets/consume` with an idempotency key (`redeemRequestId`),
+clearing the 5-hour and weekly windows. A plan that isn't metered says
+so; no plan shows "No plan". Under the launch allowance an `sk-omp-` key
+is listed only the models of the included pool.
 
 ## Credits
 
