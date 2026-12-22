@@ -88,6 +88,10 @@ cookie）。
   token"的绝对价）。归一化口径：**1000 墨点/1M 输入 token = x1**，保留三位有效数字——书生-A1.5 x0.004、书生-S2.1-Flash x0.008、书生-A1.5-Taiyi x0.032、Atria-Dawn x0.08、qwen3.8-27b x0.8、deepseek-v4.1-flash x1、glm-5.3 x8、kimi-k3.1-pro x13。
   免费模型不设 rate（magpie 的 `rate: 0` 表示"未提供"，不是免费）。rate 不参与
   计费，平台实际按 token 扣墨点。
+- 价格从哪来：两者都只按控制台的公共模型接口
+  （`GET /api/tokenplan/v1/public/models`，无需登录）现算，插件里不写死任何
+  价格。每次 magpie 列模型时用它，10 分钟内读过就用读过的那份；读失败沿用上次
+  读到的价格。还没读到过时（冷启动、登录前），价格算未知，不标免费也不标倍率。
 
 ## 图片与限制
 
@@ -280,7 +284,10 @@ reasoning-effort controls (it silently ignores them), so the
 plugin strips those fields. `free` marks the models the console prices at zero;
 `rate` is a derived display multiplier against 1000 ink points per 1M input
 tokens, to three significant digits (书生-A1.5's 4 is x0.004), not the
-platform's own (the platform has none).
+platform's own (the platform has none). Both are worked out from the
+console's public models page on every listing (read again after 10
+minutes; a failed read keeps the last prices); nothing in the plugin
+holds a price, so before the page is first read a model has neither.
 
 The daily free ink points (`POST /users/free-grant`) run through magpie's
 check-in hook when you turn it on, once a day, idempotent; an account without a

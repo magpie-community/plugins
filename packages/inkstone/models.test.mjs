@@ -162,33 +162,18 @@ test("the bootstrap list is non-empty, every entry has a usable limit and its pr
     expect(m.limit.context).toBeGreaterThan(0)
     expect(m.limit.output).toBe(DEFAULT_OUTPUT)
     expect(m.variants).toBeUndefined()
-    if (BOOT_MODELS[id].free) {
-      expect(m.free).toBe(true)
-      expect(m.rate).toBeUndefined()
-    } else {
-      expect(m.free).toBeUndefined()
-      expect(m.rate).toBeGreaterThan(0)
-    }
+    // no price is written down: before the console's page is read a model's
+    // price is unknown, so it has neither FREE nor a rate
+    expect(m.free).toBeUndefined()
+    expect(m.rate).toBeUndefined()
   }
 })
 
-test("the bootstrap list agrees with the newest captured catalogue on every id it shares", () => {
-  const byId = new Map(META_DEC.map((m) => [m.id, m]))
-  for (const [id, boot] of Object.entries(BOOT_MODELS)) {
-    const meta = byId.get(id)
-    // ids the page no longer lists keep the documented price: paid, with a rate
-    if (!meta) {
-      expect(boot.free).toBeUndefined()
-      expect(boot.rate).toBeGreaterThan(0)
-      continue
-    }
-    // free/rate must not contradict the live prices: a bootstrap entry claiming
-    // free for a priced model would show a "free" badge on a paid model.
-    expect(Boolean(boot.free)).toBe(Boolean(meta.free))
-    if (!boot.free) expect(boot.rate).toBe(meta.rate)
+test("the bootstrap list holds no price of its own", () => {
+  for (const boot of Object.values(BOOT_MODELS)) {
+    expect(boot.free).toBeUndefined()
+    expect(boot.rate).toBeUndefined()
   }
-  // 书生 and Atria are priced since 2026-12: none of the bootstrap list is free
-  expect(Object.keys(BOOT_MODELS).filter((id) => BOOT_MODELS[id].free)).toEqual([])
 })
 
 test("a metadata row without prices is not marked free", () => {

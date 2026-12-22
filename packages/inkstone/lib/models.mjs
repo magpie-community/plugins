@@ -20,20 +20,17 @@ export const DECISION_MODEL_ID = "intern-decision-4b"
 
 // 冷启动兜底清单（登录前 / 两次读取都失败时）。只列官方文档与 live 列表
 // 都确认过的 id；有一个 id 在本仓库的抓包里始终被脱敏，宁缺毋滥，不硬编码。
-// `free` 是文档口径的限时免费（价格 0），运行时以接口价格为准。
-// `rate` 是输入价归一化（1000 墨点/1M = x1），展示用，不参与计费；取值见
-// rateOf。价格取自控制台「使用文档 → 模型列表与计费」（2026-12-22）：书生与
-// Atria 系列 2026-12 起不再免费（Sage-A1.5 / Agents-A1 4 墨点、Atria-Dawn 80、
-// intern-s2 30），minimax-m3 已不在文档里，沿用最后一次看到的 2100。
+// 这里不写价格：`free` / `rate` 只来自控制台的公共模型接口（见 rateOf），
+// 冷启动时它们是未知，不标免费也不标倍率，不拿上次见过的价格去猜。
 export const BOOT_MODELS = {
-  "Agents-A1": { context: 262_144, reasoning: false, tool: true, image: true, rate: 0.004 },
-  "Atria-Dawn": { context: 524_288, reasoning: false, tool: false, image: false, rate: 0.08 },
-  "Sage-A1.5": { context: 524_288, reasoning: false, tool: true, image: true, rate: 0.004 },
-  "intern-s2": { context: 262_144, reasoning: false, tool: true, image: true, rate: 0.03 },
-  "deepseek-v4.1-flash-1017": { context: 1_048_576, reasoning: true, tool: true, image: true, rate: 1 },
-  "glm-5.3": { context: 1_048_576, reasoning: true, tool: true, image: false, rate: 8 },
-  "minimax-m3": { context: 1_048_576, reasoning: true, tool: true, image: false, rate: 2.1 },
-  "qwen3.8-27b": { context: 262_144, reasoning: true, tool: true, image: true, rate: 0.8 },
+  "Agents-A1": { context: 262_144, reasoning: false, tool: true, image: true },
+  "Atria-Dawn": { context: 524_288, reasoning: false, tool: false, image: false },
+  "Sage-A1.5": { context: 524_288, reasoning: false, tool: true, image: true },
+  "intern-s2": { context: 262_144, reasoning: false, tool: true, image: true },
+  "deepseek-v4.1-flash-1017": { context: 1_048_576, reasoning: true, tool: true, image: true },
+  "glm-5.3": { context: 1_048_576, reasoning: true, tool: true, image: false },
+  "minimax-m3": { context: 1_048_576, reasoning: true, tool: true, image: false },
+  "qwen3.8-27b": { context: 262_144, reasoning: true, tool: true, image: true },
 }
 
 /**
@@ -158,8 +155,6 @@ export function bootModelOf(id, boot = BOOT_MODELS[id]) {
     reasoning: boot.reasoning,
     tool: boot.tool,
     image: boot.image,
-    free: boot.free,
-    rate: boot.rate,
   })
 }
 
@@ -172,9 +167,9 @@ export function bootModels() {
   return out
 }
 
-/** 决策模型的一条（magpie 的 decides 标记）；价格取公共接口的输入价 200 墨点/1M。 */
-export function decisionModel() {
-  return modelOf({ name: "书生-Decision-4B", context: 8192, inputs: ["text"], rate: rateOf(200), decides: true })
+/** 决策模型的一条（magpie 的 decides 标记）；倍率取公共接口里它那一行的价格，没读到就不标。 */
+export function decisionModel(meta) {
+  return modelOf({ name: "书生-Decision-4B", context: 8192, inputs: ["text"], rate: meta?.rate, decides: true })
 }
 
 /** 是否值得列成聊天模型：live 有它，且（有元数据时）它真支持 openai_chat。 */
@@ -224,7 +219,14 @@ export function createCatalog({ fetchLive, fetchMeta, refreshMs = 6 * 3600_000, 
   async function meta() {
     const now = Date.now()
     if (metaRows && now - metaAt < metaTtlMs) return metaRows
-    const rows = await fetchMeta()
+    let rows
+    try {
+      rows = await fetchMeta()
+    } catch (e) {
+      // a failed read keeps the prices last read, never "no price"
+      if (metaRows) return metaRows
+      throw e
+    }
     if (rows.length) {
       metaRows = rows
       metaAt = now
