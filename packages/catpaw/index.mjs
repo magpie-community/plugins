@@ -2372,6 +2372,46 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       trim()
       persist()
     },
+    /**
+     * Gateway session-id catch-up: the DSH session is the same thread, but
+     * its replayed history no longer matches the stored fingerprint (client
+     * compaction, or another provider answered a step). The official stateful
+     * client never re-uploads history at all — it just sends the new user
+     * message(s) on the same conversation. Do exactly that: deliver the
+     * trailing user-role block to the bound conversation, without requiring
+     * the prefix hash to match.
+     */
+    async claimBySessionCatchup(messages, { tokenHash, modelType, toolNames, toolHash, toolRawHash = null, contextLength = null, sessionKey = null, toolState = null }) {
+      if (!sessionKey || !Array.isArray(messages) || !messages.length) return null
+      let start = messages.length
+      while (start > 0 && messages[start - 1]?.role === "user") start -= 1
+      if (start === 0) return null
+      const trailingUsers = messages.slice(start)
+      for (const session of [...sessions]) {
+        if (!session.completed || session.tokenHash !== tokenHash) continue
+        if (session.sessionKey !== sessionKey) continue
+        const state = session.state
+        if (state.phase !== "complete") continue
+        if (state.modelType !== modelType) state.modelType = modelType
+        if (!toolScopeMatches(session, toolNames, toolHash, toolRawHash)) {
+          if (toolState && Array.isArray(toolState.configs) && Array.isArray(toolState.available)) {
+            state.toolConfigs = toolState.configs
+            state.availableTools = toolState.available
+          }
+          session.toolHash = toolHash
+        }
+        if ((state.contextLength ?? null) !== contextLength) {
+          state.contextLength = contextLength
+          session.contextInfo = null
+        }
+        const needsSummary = nativeContextTight(session.contextInfo)
+        session.completed = false
+        session.expiresAt = now() + ttlMs
+        persist()
+        return { session, state, users: trailingUsers, message: trailingUsers.length === 1 ? trailingUsers[0] : undefined, needsSummary, catchup: true }
+      }
+      return null
+    },
     discard(opened) {
       remove(opened?.session)
       persist()
@@ -2570,6 +2610,15 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
     if (opened) return opened
     opened = await useClaim(await store.claimNextUser(input, scope))
     if (opened) return opened
+    // Same gateway session, but the replayed prefix no longer matches the
+    // stored fingerprint (DSH local compaction, or another provider answered
+    // a step). The official stateful client would simply send the new user
+    // message(s) on the existing conversation — worth more than a full
+    // fresh-round replay.
+    if (sessionKey) {
+      opened = await useClaim(await store.claimBySessionCatchup(input, scope))
+      if (opened) return opened
+    }
   }
   // A conversation the server already auto-compacted must not be rebuilt from
   // its stale full transcript. Replay the official `[summaryMessage, ...]`

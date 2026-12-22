@@ -172,6 +172,38 @@ describe("local rewrite: gateway session identity (official stateful thread)", (
     expect(env.roundBody.messages.length).toBeLessThan(plainEnv.roundBody.messages.length)
     expect(JSON.stringify(env.roundBody)).toContain("final task")
   })
+
+  test("a bound session whose replayed prefix was rewritten catches up on the SAME conversation with only the trailing users", async () => {
+    const loader = await loaderFor()
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "cu-1", finished: true, content: [text("ORIGINAL-ANSWER")] })],
+      [nativeFrame({ id: "cu-2", finished: true, content: [text("CATCHUP-ANSWER")] })],
+    ]
+    const first = await chatOn(loader, { tools: nativeTools, messages: [{ role: "user", content: "original task" }] }, "dsh-sess-catchup")
+    expect((await first.json()).choices[0].message.content).toBe("ORIGINAL-ANSWER")
+    const cid = fake.state.roundBodies[0].conversationId
+    // DSH's local compaction rewrote the prefix (a checkpoint summary replaces
+    // the old transcript). The normal fingerprint claim cannot match; the
+    // bound session must still deliver only the new trailing user messages.
+    const second = await chatOn(loader, {
+      tools: nativeTools,
+      messages: [
+        { role: "user", content: "A condensed checkpoint of earlier work" },
+        { role: "assistant", content: "ack" },
+        { role: "user", content: "next request A" },
+        { role: "user", content: "system reminder note" },
+      ],
+    }, "dsh-sess-catchup")
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("CATCHUP-ANSWER")
+    expect(fake.state.roundBodies).toHaveLength(2)
+    const delta = fake.state.roundBodies[1]
+    expect(delta.conversationId).toBe(cid)
+    expect(delta.messages.map((m) => m.content[0].text)).toEqual(["next request A", "system reminder note"])
+    expect(JSON.stringify(delta)).not.toContain("checkpoint")
+    expect(JSON.stringify(delta)).not.toContain("original task")
+    expect(fake.state.turnBodies.at(-1).conversationId).toBe(cid)
+  })
 })
 
 describe("local rewrite: native image requests", () => {
