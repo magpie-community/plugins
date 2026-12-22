@@ -16,12 +16,15 @@ beforeAll(async () => {
   process.env.LOOMY_POINTS_BASE_URL = fake.gatewayUrl
   process.env.LOOMY_XFYUN_BASE_URL = fake.accountUrl
   process.env.LOOMY_WEB_BASE_URL = fake.webUrl
+  process.env.LOOMY_WECHAT_OPEN_BASE_URL = fake.wechatUrl
+  process.env.LOOMY_WECHAT_LONG_POLL_BASE_URL = fake.wechatUrl
 })
 
 afterAll(() => {
   fake.account.stop(true)
   fake.gateway.stop(true)
   fake.web.stop(true)
+  fake.wechat.stop(true)
 })
 
 beforeEach(async () => {
@@ -31,6 +34,80 @@ beforeEach(async () => {
 })
 
 describe("sign-in methods", () => {
+  test("WeChat QR: scans, confirms, and binds an already-bound account via bind/skip", async () => {
+    const method = plugin.auth.methods.find((m) => m.label.includes("WeChat QR"))
+    expect(method).toBeTruthy()
+    fake.state.wechatPollQueue = [
+      { errcode: "408", code: "" },
+      { errcode: "404", code: "" },
+      { errcode: "405", code: "wx-code-1" },
+    ]
+    const flow = await method.authorize({})
+    expect(flow.method).toBe("auto")
+    expect(flow.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/login\?k=/)
+    const key = new URL(flow.url).searchParams.get("k")
+    const base = new URL(flow.url).origin
+    const page = await (await fetch(flow.url)).text()
+    expect(page).toContain("data:image/jpeg;base64,")
+    expect((await fetch(`${base}/poll?k=wrong`)).status).toBe(403)
+    const callback = flow.callback()
+    const poll = async () => (await fetch(`${base}/poll?k=${key}`)).json()
+    expect((await poll()).status).toBe("waiting")
+    expect((await poll()).status).toBe("scanned")
+    expect((await poll()).status).toBe("done")
+    const result = await callback
+    expect(result.type).toBe("success")
+    expect(result.access).toBe("sess-1")
+    expect(result.source).toBe("wechat")
+    expect(result.accountId).toBe("微信 · 微信测试用户")
+    expect(result.uid).toBe("261014155255771375")
+    expect(result.expires).toBeGreaterThan(Date.now() + 13 * 86400e3)
+    expect(fake.state.wechatBindCalls.some((c) => c.path === "/login/thirdAccount/bind/skip")).toBe(true)
+  })
+
+  test("WeChat QR: an unbound account binds a phone by SMS and then signs in", async () => {
+    fake.state.wechatBind = 0
+    fake.state.wechatPollQueue = [{ errcode: "405", code: "wx-code-1" }]
+    const method = plugin.auth.methods.find((m) => m.label.includes("WeChat QR"))
+    const flow = await method.authorize({})
+    const key = new URL(flow.url).searchParams.get("k")
+    const base = new URL(flow.url).origin
+    const callback = flow.callback()
+    const poll = async () => (await fetch(`${base}/poll?k=${key}`)).json()
+    expect((await poll()).status).toBe("need_phone")
+    expect((await poll()).status).toBe("need_phone")
+    const phone = fake.state.phone
+    const send = await (await fetch(`${base}/bind/send?k=${key}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ phone }),
+    })).json()
+    expect(send.ok).toBe(true)
+    const verify = await (await fetch(`${base}/bind/verify?k=${key}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ phone, code: "123456" }),
+    })).json()
+    expect(verify).toEqual({ ok: true, done: true })
+    const result = await callback
+    expect(result.type).toBe("success")
+    expect(result.access).toBe("sess-1")
+    expect(result.accountId).toBe("138****8000")
+  })
+
+  test("WeChat QR: an expired QR says so and the sign-in can be aborted", async () => {
+    fake.state.wechatPollQueue = [{ errcode: "402", code: "" }]
+    const method = plugin.auth.methods.find((m) => m.label.includes("WeChat QR"))
+    const ctrl = new AbortController()
+    const flow = await method.authorize({}, { signal: ctrl.signal })
+    const key = new URL(flow.url).searchParams.get("k")
+    const base = new URL(flow.url).origin
+    const callback = flow.callback()
+    expect((await (await fetch(`${base}/poll?k=${key}`)).json()).status).toBe("expired")
+    ctrl.abort()
+    expect((await callback).type).toBe("failed")
+  })
+
   test("SMS: sends the code, then trades it for a 14-day session", async () => {
     const method = plugin.auth.methods.find((m) => m.label.includes("SMS"))
     const flow = await method.authorize({ phone: "138 0013 8000" }) // spaces tolerated
