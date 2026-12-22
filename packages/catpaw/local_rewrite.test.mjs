@@ -204,6 +204,41 @@ describe("local rewrite: gateway session identity (official stateful thread)", (
     expect(JSON.stringify(delta)).not.toContain("original task")
     expect(fake.state.turnBodies.at(-1).conversationId).toBe(cid)
   })
+
+  test("native diagnostics never write a hidden audit file into the user's directory by default", async () => {
+    const dir = path.join(tmp, "audit-default-" + Date.now())
+    fs.mkdirSync(dir, { recursive: true })
+    const plugin = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true })
+    const loader = await plugin.auth.loader(getAuth)
+    fake.state.turnFramesQueue = [[nativeFrame({ id: "audit-1", finished: true, content: [text("AUDIT-OK")] })]]
+    const big = [{ role: "user", content: "a".repeat(320_000) }]
+    const res = await chat(loader, { tools: nativeTools, messages: big })
+    expect(res.status).toBe(200)
+    expect(fs.existsSync(path.join(dir, ".catpaw-native-audit.jsonl"))).toBe(false)
+    plugin.closeNativeSessions()
+  })
+
+  test("CATPAW_NATIVE_AUDIT_LOG opts in to the audit trail at an explicit path", async () => {
+    const dir = path.join(tmp, "audit-optin-" + Date.now())
+    fs.mkdirSync(dir, { recursive: true })
+    const auditPath = path.join(dir, "explicit-audit.log")
+    const previous = process.env.CATPAW_NATIVE_AUDIT_LOG
+    process.env.CATPAW_NATIVE_AUDIT_LOG = auditPath
+    let plugin
+    try {
+      plugin = await CatPawAuthPlugin({ client: {}, directory: dir }, { nativeTools: true })
+      const loader = await plugin.auth.loader(getAuth)
+      fake.state.turnFramesQueue = [[nativeFrame({ id: "audit-2", finished: true, content: [text("AUDIT-OK")] })]]
+      const res = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "b".repeat(320_000) }] })
+      expect(res.status).toBe(200)
+    } finally {
+      if (previous === undefined) delete process.env.CATPAW_NATIVE_AUDIT_LOG
+      else process.env.CATPAW_NATIVE_AUDIT_LOG = previous
+      plugin?.closeNativeSessions()
+    }
+    expect(fs.existsSync(auditPath)).toBe(true)
+    expect(fs.readFileSync(auditPath, "utf8")).toContain('"step":"round"')
+  })
 })
 
 describe("local rewrite: native image requests", () => {
@@ -1586,6 +1621,71 @@ describe("local rewrite: official resume-data recovery after local state loss", 
     expect(fake.state.turnBodies[1].conversationId).toBe(cid)
     expect(fake.state.turnBodies[1].message.type).toBe("user")
     pluginB.closeNativeSessions()
+  })
+
+  test("revived completed conversation rebuilds system/developer directives from the request", async () => {
+    const dir = path.join(tmp, "resume-completed-directives-" + Date.now())
+    fs.mkdirSync(dir, { recursive: true })
+    const pluginA = await CatPawAuthPlugin({ client: {}, directory: dir }, opts)
+    const loaderA = await pluginA.auth.loader(getAuth)
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "resume-dir-a", finished: true, content: [text("RESUME-DIR-A")] })],
+      [nativeFrame({ id: "resume-dir-b", finished: true, content: [text("RESUME-DIR-B")] })],
+    ]
+    const history = [
+      { role: "system", content: "SYS_RESUMED_DIRECTIVE" },
+      { role: "developer", content: "DEV_RESUMED_DIRECTIVE" },
+      { role: "user", content: "directive task" },
+    ]
+    const first = await chat(loaderA, { tools: nativeTools, messages: history })
+    expect(first.status).toBe(200)
+    expect((await first.json()).choices[0].message.content).toBe("RESUME-DIR-A")
+    const cid = fake.state.conversations.at(-1).id
+    pluginA.closeNativeSessions()
+    const file = path.join(dir, ".catpaw-native-sessions.json")
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"))
+    saved.sessions = []
+    fs.writeFileSync(file, JSON.stringify(saved))
+    fake.state.resumeData[cid] = { lastAssistantMessage: { messageId: "resume-dir-final", type: "assistant", content: "RESUME-DIR-A", toolCalls: [] }, round: 1, conversationStatus: "running", conversationMetadata: {} }
+    const pluginB = await CatPawAuthPlugin({ client: {}, directory: dir }, opts)
+    const loaderB = await pluginB.auth.loader(getAuth)
+    const second = await chat(loaderB, { tools: nativeTools, messages: [
+      ...history,
+      { role: "assistant", content: "RESUME-DIR-A" },
+      { role: "user", content: "next task after directive resume" },
+    ] })
+    expect(second.status).toBe(200)
+    expect((await second.json()).choices[0].message.content).toBe("RESUME-DIR-B")
+    expect(fake.state.resumeCalls).toEqual([cid])
+    const turn = fake.state.turnBodies.at(-1)
+    expect(turn.conversationId).toBe(cid)
+    expect(JSON.stringify(turn.requestContext?.systemPromptContext ?? turn)).toContain("SYS_RESUMED_DIRECTIVE")
+    expect(JSON.stringify(turn.requestContext?.rulesMessage ?? turn)).toContain("DEV_RESUMED_DIRECTIVE")
+    pluginB.closeNativeSessions()
+  })
+
+  test("a live claim that useClaim discards is not revived from archives via resume-data", async () => {
+    const dir = path.join(tmp, "discard-live-" + Date.now())
+    fs.mkdirSync(dir, { recursive: true })
+    const plugin = await CatPawAuthPlugin({ client: {}, directory: dir }, opts)
+    const loader = await plugin.auth.loader(getAuth)
+    fake.state.turnFramesQueue = [
+      [nativeFrame({ id: "discard-a", finished: true, content: [use("discard-call", "pwsh", '{"command":"pwd"}')] })],
+    ]
+    const first = await chat(loader, { tools: nativeTools, messages: [{ role: "user", content: "discard task" }] })
+    expect(first.status).toBe(200)
+    const cid = fake.state.conversations.at(-1).id
+    fake.state.resumeData[cid] = { lastAssistantMessage: { messageId: "discard-msg", type: "assistant", content: "", toolCalls: [{ id: "discard-call", name: "pwsh", arguments: '{"command":"pwd"}' }] }, round: 1, conversationStatus: "running", conversationMetadata: {} }
+    const huge = "Z".repeat(1024 * 1024 + 10)
+    await chat(loader, { tools: nativeTools, messages: [
+      { role: "user", content: "discard task" },
+      { role: "assistant", content: null, tool_calls: [{ id: "discard-call", type: "function", function: { name: "pwsh", arguments: '{"command":"pwd"}' } }] },
+      { role: "tool", tool_call_id: "discard-call", name: "pwsh", content: huge },
+    ] })
+    // The live claim matched but its continuation was rejected (tool result
+    // >1MiB) and discarded. It must not revive the just-discarded receipt.
+    expect(fake.state.resumeCalls).toEqual([])
+    plugin.closeNativeSessions()
   })
 
   test("live turn with populated resume-data still claims the live session and keeps its directives", async () => {

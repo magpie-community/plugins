@@ -66,11 +66,11 @@ magpie plugin options catpaw '{"nativeTools":true}'
   官方 CLI：缺少 `completed` 事件时，妙手服务端会以“会话正在执行中，无法创建新轮次”拒绝
   `/round`；2026-12-21 真实上游隔离探针已验证整条链路 HTTP200 且 conversationId 不变。
 - **网关会话身份（official stateful thread）**：网关把本请求的会话键以 `x-magpie-session` 头转发给插件；
-  DSH 桥（`x-session-id`）给出稳定会话 id 后，插件把它当作官方客户端那样的线程身份：
+  客户端（`x-session-id`）给出稳定会话 id 后，插件把它当作官方客户端那样的线程身份：
   同一 session 的 `conversationId` 不因模型切换（`modelType`）或工具目录变化被丢弃，而是采纳新值继续；
   一条最终回答之后追加的**多条 user 消息**（真实提示 + goal round / system reminder 注入）作为同一会话的
   一次排队批次发出（`event completed → 增量 /round（只含这些 user 消息）→ event running → /turn`），
-  不重发历史。若同一 session 的历史前缀被改写（DSH 本地压缩/跨 provider 的一步），普通指纹认领失败后
+  不重发历史。若同一 session 的历史前缀被改写（客户端本地压缩/跨 provider 的一步），普通指纹认领失败后
   仍有 `claimBySessionCatchup`：把尾部这批 user 消息直接送到已绑定的同一会话，像官方客户端一样继续。
   没有该头的请求维持原来的严格指纹规则（模型/工具/前缀哈希全等）。
 - 会话表默认保存在当前 worker 内存并持久化到数据目录，默认 **TTL 24 小时**、最多 **128 个会话** / 512 个待续接调用 id；
@@ -186,6 +186,7 @@ magpie plugin options catpaw '{"nativeTools":true}'
 | `CATPAW_NATIVE_CONTEXT_LENGTH` | 未设置（`200K`/`500K`/`1M` 或其别名，映射官方 requestContext 档位） |
 | `CATPAW_PERSIST_NATIVE_SESSIONS` | 未设置（`0/false/off/no` 关闭磁盘持久化，只使用内存会话表） |
 | `CATPAW_NATIVE_HISTORY_BUDGET` | `450000`（纯文本 native round/turn 稳态目标；硬预算仍为 1 MB；实测605KB新round两次上游504，450KB回放成功） |
+| `CATPAW_NATIVE_AUDIT_LOG` | 未设置（显式 opt-in 的诊断：指向一个文件路径时，才把 >300KB 的 native round/turn 实际字节数一行一条追加到该文件；默认不往用户目录写任何文件） |
 
 ## 测试
 

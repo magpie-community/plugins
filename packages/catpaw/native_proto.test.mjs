@@ -113,6 +113,16 @@ describe("native history and round bodies", () => {
   test("the native body budget is enforced before any network send", () => {
     expect(() => buildNativeRound({ conversationId: "c", turnRequestId: "t", messages: [{ role: "user", content: "x".repeat(1_100_000) }], tools, modelType: 77 })).toThrow("body budget")
   })
+
+  test("continuation bodies over 500 KB are refused before any network send", () => {
+    const conv = new NativeConversation({ idFactory })
+    conv.beginRound({ messages: [{ role: "user", content: "check" }], tools, toolChoice: "auto", modelType: 77 })
+    conv.observeSnapshot({ id: "cap-msg", finished: true, content: [toolUse("cap-call", "pwsh", '{"command":"pwd"}')] })
+    expect(conv.settleTurn({ doneObserved: true, eofObserved: true }).status).toBe("tool_calls")
+    expect(() => conv.continueWithToolResults([{ toolCallId: "cap-call", content: "Z".repeat(600_000) }])).toThrow(NativeValidationError)
+    expect(() => conv.continueWithToolResults([{ toolCallId: "cap-call", content: "Z".repeat(600_000) }])).toThrow("native tool continuation exceeds the upstream body budget")
+    expect(conv.phase).toBe("awaiting_tools")
+  })
 })
 
 describe("native snapshots and transaction state", () => {

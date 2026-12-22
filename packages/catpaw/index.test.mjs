@@ -2171,6 +2171,36 @@ describe("upstream 1 MiB body budget", () => {
     expect(bounded.includes("LAST-MESSAGE-SURVIVES")).toBe(true)
   })
 
+  test("a >1 MB inbound text-path fallback clamps its prompt to 450_000 bytes", async () => {
+    const loader = await plugin.auth.loader(getAuth)
+    const messages = [{ role: "user", content: "START-MARKER " + "a".repeat(12000) }]
+    for (let i = 0; i < 70; i++) messages.push({ role: i % 2 ? "user" : "assistant", content: "m" + i + " " + "x".repeat(18000) })
+    messages.push({ role: "user", content: "LAST-TURN-MARKER" })
+    expect(Buffer.byteLength(JSON.stringify(messages))).toBeGreaterThan(1_000_000)
+    const res = await loader.fetch("https://ai.catpaw.meituan.com/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "longcat-2.0", stream: false, messages }),
+    })
+    expect(res.status).toBe(200)
+    const prompt = fake.state.conversations[0].prompt
+    expect(_internal.upstreamBodyBytes(prompt, 77)).toBeLessThanOrEqual(450_000)
+    expect(prompt.includes("LAST-TURN-MARKER")).toBe(true)
+  })
+
+  test("a sub-1 MB inbound text-path request keeps the full budget (no 450 KB clamp)", async () => {
+    const loader = await plugin.auth.loader(getAuth)
+    const messages = [{ role: "user", content: "A".repeat(700_000) + "-TAIL" }]
+    expect(Buffer.byteLength(JSON.stringify(messages))).toBeLessThan(1_000_000)
+    const res = await loader.fetch("https://ai.catpaw.meituan.com/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "longcat-2.0", stream: false, messages }),
+    })
+    expect(res.status).toBe(200)
+    const prompt = fake.state.conversations[0].prompt
+    expect(_internal.upstreamBodyBytes(prompt, 77)).toBeGreaterThan(450_000)
+    expect(prompt).toContain("-TAIL")
+  })
+
   test("more than 700 messages accounts for the 4-byte JSON newline separator and never drops the newest user turn", () => {
     // Regression for the old two-byte separator underestimate: with >700
     // messages the accounting was short by >1400 bytes and the reverse trim

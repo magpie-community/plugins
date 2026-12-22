@@ -2284,7 +2284,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         const state = session.state
         if (state.phase !== "complete") continue
         // A gateway session id is the official stateful thread identity: the
-        // same DSH session keeps its Miaoshou conversation even when the
+        // same client session keeps its Miaoshou conversation even when the
         // selected model or the tool catalog changed between turns.
         const sameThread = Boolean(sessionKey && session.sessionKey === sessionKey)
         if (!sameThread) {
@@ -2305,7 +2305,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
         if (!sessions.has(session) || !session.completed || session.tokenHash !== tokenHash || state.phase !== "complete") continue
         if (!fingerprintMatches(session.clientHash, prefix)) continue
         if (sessionKey && !session.sessionKey) session.sessionKey = sessionKey
-        // DSH appends several user-role messages after one assistant answer
+        // Clients append several user-role messages after one assistant answer
         // (the real prompt plus injected goal/reminder notes). They are one
         // queued batch on the same conversation, exactly like the official
         // client's pendingRoundMessages — not a reason to replay history.
@@ -2373,7 +2373,7 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       persist()
     },
     /**
-     * Gateway session-id catch-up: the DSH session is the same thread, but
+     * Gateway session-id catch-up: the client session is the same thread, but
      * its replayed history no longer matches the stored fingerprint (client
      * compaction, or another provider answered a step). The official stateful
      * client never re-uploads history at all — it just sends the new user
@@ -2491,6 +2491,14 @@ async function tryReviveArchivedNative({ proto, store, token, input, chat, model
   state.pendingCalls = []
   state.toolConfigs = tools.configs
   state.availableTools = tools.available
+  // The archived receipt has no directives; rebuild them from this request's
+  // system/developer messages, exactly like the pending branch above, so a
+  // revived completed conversation keeps them on the next turn.
+  try {
+    const rebuilt = proto.buildNativeHistory(input, () => crypto.randomUUID())
+    state.systemPromptContext = rebuilt.system_prompt || ""
+    state.rulesMessage = rebuilt.rules_message || ""
+  } catch { return false }
   return Boolean(store.restoreArchived(completedEntry, state))
 }
 
@@ -2553,6 +2561,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
     // live turn: persist() mirrors every live session into archives, so reviving
     // here would add a resume-data request per normal turn and could replace a
     // healthy live state with one missing its directives.
+    let liveClaimDiscarded = false
     const useClaim = async (claim) => {
       if (!claim) return null
       if (claim.needsSummary) {
@@ -2572,7 +2581,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
         } catch (e) {
           // A caller cancellation is not an upstream summary refusal. Do not
           // start extra work (a fresh round) for a request that is already gone.
-          if (timeout.aborted) { store.discard({ session: claim.session }); throw e }
+          if (timeout.aborted) { store.discard({ session: claim.session }); liveClaimDiscarded = true; throw e }
           // Official auto-compact falls through to the next turn when its
           // summary fails; the conversation itself stays authoritative. Do the
           // same instead of discarding the thread and replaying the full
@@ -2593,6 +2602,7 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
         return { state: claim.state, transport, response, session: claim.session, store, clientLength, clientHash, abort }
       } catch (e) {
         store.discard({ session: claim.session })
+        liveClaimDiscarded = true
         // Only a shape/size rejection before the turn is sent may fall back to
         // a full fresh round. HTTP refusals keep their gateway classification.
         if (!(e instanceof proto.NativeValidationError)) throw e
@@ -2604,14 +2614,19 @@ async function openNativeToolChat({ token, chat, spec, signal, store, contextLen
     opened = await useClaim(await store.claimNextUser(input, scope))
     if (opened) return opened
     // No live state matched: an evicted/TTL-expired/restarted session (or a
-    // context-tier change) may still be proven by official resume-data.
-    await tryReviveArchivedNative({ proto, store, token, input, chat, modelType, toolHash, toolRawHash, contextLength, timeout })
-    opened = await useClaim(store.claim(input, scope))
-    if (opened) return opened
-    opened = await useClaim(await store.claimNextUser(input, scope))
-    if (opened) return opened
+    // context-tier change) may still be proven by official resume-data. If a
+    // live claim DID match but useClaim discarded it (shape rejection), do not
+    // reviving the just-discarded receipt from archives: that would undo the
+    // fresh-round fallback the caller asked for.
+    if (!liveClaimDiscarded) {
+      await tryReviveArchivedNative({ proto, store, token, input, chat, modelType, toolHash, toolRawHash, contextLength, timeout })
+      opened = await useClaim(store.claim(input, scope))
+      if (opened) return opened
+      opened = await useClaim(await store.claimNextUser(input, scope))
+      if (opened) return opened
+    }
     // Same gateway session, but the replayed prefix no longer matches the
-    // stored fingerprint (DSH local compaction, or another provider answered
+    // stored fingerprint (client-side compaction, or another provider answered
     // a step). The official stateful client would simply send the new user
     // message(s) on the existing conversation — worth more than a full
     // fresh-round replay.
@@ -2814,9 +2829,10 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
   // Vision is part of the native protocol. It is enabled with native mode
   // unless explicitly disabled; the text-only fallback still refuses images.
   const nativeImagesEnabled = nativeToolsEnabled && options?.nativeImages !== false
-  // Rare, oversized native upstream bodies are the only ones that can outrun
-  // the gateway timeout; keep a one-line audit trail for them.
-  const nativeAuditPath = nativeToolsEnabled && typeof directory === "string" && directory ? `${directory}/.catpaw-native-audit.jsonl` : null
+  // Opt-in diagnostics only: an explicit CATPAW_NATIVE_AUDIT_LOG path (a file
+  // the operator chose) receives one-line records of >300KB native bodies.
+  // Normal runs never write hidden files into the user's working directory.
+  const nativeAuditPath = nativeToolsEnabled ? (String(process.env.CATPAW_NATIVE_AUDIT_LOG ?? "").trim() || null) : null
   // Per-plugin-instance native conversation continuity. Pending states are
   // scoped to token fingerprint, model, tool list and returned call ids.
   let nativeSessionStore = null
@@ -2852,7 +2868,7 @@ export async function CatPawAuthPlugin({ client, directory } = {}, options = {})
             if (!Array.isArray(chat.messages) || chat.messages.length === 0)
               return errorResponse(400, "messages is required")
             // The gateway forwards the conversation key it computed for this
-            // request as `x-magpie-session`. When the DSH bridge attaches the
+            // request as `x-magpie-session`. When the client attaches the
             // real session id as `x-session-id`, that key is a stable thread
             // identity — the official stateful-client model — instead of a
             // content fingerprint that any re-serialization or compaction can
