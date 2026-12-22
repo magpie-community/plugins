@@ -2387,11 +2387,18 @@ function createNativeSessionStore({ ttlMs = NATIVE_SESSION_TTL_MS, maxSessions =
       while (start > 0 && messages[start - 1]?.role === "user") start -= 1
       if (start === 0) return null
       const trailingUsers = messages.slice(start)
-      for (const session of [...sessions]) {
-        if (!session.completed || session.tokenHash !== tokenHash) continue
-        if (session.sessionKey !== sessionKey) continue
+      // A session may legitimately have more than one archived-era state with
+      // the same key; catch up on the most recently used completed one.
+      let chosen = null
+      for (const candidate of sessions) {
+        if (!candidate.completed || candidate.tokenHash !== tokenHash) continue
+        if (candidate.sessionKey !== sessionKey) continue
+        if (candidate.state.phase !== "complete") continue
+        if (!chosen || candidate.expiresAt > chosen.expiresAt) chosen = candidate
+      }
+      const session = chosen
+      if (session) {
         const state = session.state
-        if (state.phase !== "complete") continue
         if (state.modelType !== modelType) state.modelType = modelType
         if (!toolScopeMatches(session, toolNames, toolHash, toolRawHash)) {
           if (toolState && Array.isArray(toolState.configs) && Array.isArray(toolState.available)) {
