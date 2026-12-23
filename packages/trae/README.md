@@ -567,6 +567,18 @@ client's key with its first 8 bytes XORed with a random salt (sent hex as
 additional data. The conversation goes as one prompt, the system's words as
 an always-applied rule, the tools as an MCP server named `client`; a call
 comes back as `run_mcp` and is unwrapped to the tool the model called.
+The task is an agent of Trae's own, whose prompt teaches the model Trae's
+built-in tools as well, so a model may call one that the agent asking never
+declared: `Task`, again and again, where DeepSeek Harness has `subagent`
+(0.2.89). So a prompt with tools ends with a note naming them, the same for the
+same tools, after any failed call the conversation already holds. And a call to
+an undeclared name is read back as the declared tool it plainly is: the one
+whose name differs only in case or punctuation, if it takes the very same
+arguments (`Read` for `read`), or for `Task` the one tool that starts an agent
+knowing only its prompt (never a fork, and neither when there are two), `query`
+going to `prompt`. Trae's own agent type and reply language are left out where
+the tool has no place for them. Any other call, or one missing something the
+tool requires, goes on as the model made it.
 Trae Global and enterprise seats don't use it. A turn that sends an image is
 not asked of the task (it takes a picture only uploaded, which the plugin
 doesn't do yet); images of earlier turns go as a placeholder line.

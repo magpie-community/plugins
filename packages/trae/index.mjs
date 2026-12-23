@@ -12,7 +12,7 @@
 import { createDecipheriv, createHash, generateKeyPairSync, randomBytes, randomUUID, randomInt, sign } from "node:crypto"
 import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { seal, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
+import { offeredOf, seal, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
 import { createServer, STATUS_CODES } from "node:http"
 import { homedir, release, version as osVersion } from "node:os"
 import { dirname, join } from "node:path"
@@ -6201,7 +6201,7 @@ const makePlugin = (site) => async ({ client }) => {
               }
               let ask
               try {
-                ask = await askTrae(url, { method: "POST", headers: v3Headers(dev, site, sealed), body: sealed.body, signal: ac.signal }, { signal: ac.signal, note: rid, open: (b) => v3Parts(sse(b), Array.isArray(req.tools) ? req.tools : [], { tokensOf, callId }) })
+                ask = await askTrae(url, { method: "POST", headers: v3Headers(dev, site, sealed), body: sealed.body, signal: ac.signal }, { signal: ac.signal, note: rid, open: (b) => v3Parts(sse(b), Array.isArray(req.tools) ? req.tools : [], { tokensOf, callId, offered: offeredOf(req) }) })
               } catch (e) {
                 if (ac.signal.aborted) throw e
                 say(`not answered (${e?.message ?? e})`)

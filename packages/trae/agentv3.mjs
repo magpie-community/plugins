@@ -19,6 +19,12 @@
 //   * config_name and model_name are the base model, never its -max id
 //     (4001 "config item is empty").
 //
+// The task is an agent of Trae's own: its server gives the model Trae's
+// built-in tools beside ours, and the model may call one the request never
+// declared (Task, riciruci40885 on X). So the prompt ends with the tools
+// that can be run here (toolNote), and a call to another name is read back
+// as the declared tool it plainly is (declaredCall).
+//
 // What this file doesn't do: upload an image. A request whose last user
 // turn carries one is left to llm_utils_chat (v3Body says null); images
 // of earlier turns go as a placeholder, as the client sends them.
@@ -152,25 +158,41 @@ export function flatten(messages) {
   return { prompt: blocks.join("\n\n"), system: system.join("\n\n") }
 }
 
-// toolsOf are the request's tools as the task's MCP server "client":
-// {list, names}, names the map mcp_tool_name takes
-export function toolsOf(req) {
+// offeredOf are the request's tools the model may call, each its function:
+// none for tool_choice "none", the one it names for a named choice
+export function offeredOf(req) {
   const choice = req.tool_choice
-  if (choice === "none" || !Array.isArray(req.tools)) return { list: [], names: {} }
+  if (choice === "none" || !Array.isArray(req.tools)) return []
   const only = typeof choice === "object" && choice ? String(choice.function?.name ?? choice.name ?? "") : typeof choice === "string" && !["auto", "required", "any", ""].includes(choice) ? choice : ""
-  const tools = []
-  const seen = new Set()
+  const out = new Map()
   for (const t of req.tools) {
     const fn = t?.function && typeof t.function === "object" ? t.function : t
     const name = String(fn?.name ?? "").trim()
-    if (!name || seen.has(name) || (only && name !== only)) continue
-    seen.add(name)
+    if (!name || out.has(name) || (only && name !== only)) continue
+    out.set(name, { ...fn, name })
+  }
+  return [...out.values()]
+}
+
+// toolsOf are the request's tools as the task's MCP server "client":
+// {list, names}, names the map mcp_tool_name takes
+export function toolsOf(req) {
+  const tools = offeredOf(req).map((fn) => {
     let schema = fn.parameters ?? { type: "object", properties: {} }
     if (typeof schema !== "string") schema = JSON.stringify(schema)
-    tools.push({ name, full_label: "client_" + name, description: String(fn.description ?? ""), input_schema: schema })
-  }
+    return { name: fn.name, full_label: "client_" + fn.name, description: String(fn.description ?? ""), input_schema: schema }
+  })
   if (!tools.length) return { list: [], names: {} }
   return { list: [{ server_name: "client", defer_loading_server_name: "client", tools }], names: { client: tools.map((t) => t.name) } }
+}
+
+// toolNote is what the prompt ends with when the request has tools: which
+// there are and how one is called. It comes last, after any call to a tool
+// that isn't there that the conversation already holds, and is the same for
+// the same tools, so what comes before it is the same prompt turn to turn.
+export function toolNote(names) {
+  if (!names?.length) return ""
+  return `Available tools: ${names.join(", ")}.\nOnly these can be run in this conversation. Call one through run_mcp, with server_name "client" and tool_name exactly as written here. A call to any other name fails, even if an earlier turn made one.`
 }
 
 // dayOf is the date and weekday in Beijing time: the rendered prompt's
@@ -212,8 +234,9 @@ function variablesOf(a, model, prompt, system, now) {
 export function v3Body(req, a, model, { conv = "", effort = "", now = new Date() } = {}) {
   const flat = flatten(req.messages)
   if (!flat) return null
-  const query = JSON.stringify([{ type: "text", data: { content: flat.prompt } }])
   const tools = toolsOf(req)
+  const prompt = [flat.prompt, toolNote(tools.names.client)].filter(Boolean).join("\n\n")
+  const query = JSON.stringify([{ type: "text", data: { content: prompt } }])
   const body = {
     agent_id: null, tunnel_id: null, is_custom_model: false, provider: "",
     conversation_id: conv || randomUUID(),
@@ -224,10 +247,10 @@ export function v3Body(req, a, model, { conv = "", effort = "", now = new Date()
     agent_version: "v3", mode_type: 2, is_solo_mode: true, session_type: "side_chat", permission_profile_id: "auto_approval",
     extra: { auth_token: a.token, user_scope: "marscode" },
     query,
-    user_input: { id: randomBytes(12).toString("hex"), messages: [{ type: "text", text_content: flat.prompt }], query },
+    user_input: { id: randomBytes(12).toString("hex"), messages: [{ type: "text", text_content: prompt }], query },
     history_id_list: [], missing_history: null, available_tool_list: [],
     mcp_tool_list: tools.list, mcp_tool_name: tools.names,
-    render_context: { variables: JSON.stringify(variablesOf(a, model, flat.prompt, flat.system, now)), references: {} },
+    render_context: { variables: JSON.stringify(variablesOf(a, model, prompt, flat.system, now)), references: {} },
     request_seq: 1, queue_id: null, custom_agent_list: [], custom_subagent_info: {},
     extra_config: {
       disable_parallel_agent: true, enable_todo_list: true, enable_core_memory: false,
@@ -293,6 +316,92 @@ export function unwrapCall(name, args, declared) {
   return { name: inner, args: a && typeof a === "object" && !Array.isArray(a) ? a : {} }
 }
 
+const plain = (name) => String(name).toLowerCase().replace(/[\s_.-]+/g, "")
+
+// shapeOf is a declared tool's parameters: {props, required}
+function shapeOf(fn) {
+  let p = fn.parameters
+  if (typeof p === "string") {
+    try {
+      p = JSON.parse(p)
+    } catch {
+      p = null
+    }
+  }
+  return { props: p?.properties && typeof p.properties === "object" ? p.properties : {}, required: Array.isArray(p?.required) ? p.required : [] }
+}
+
+// takes says whether a parameter's own type and values allow v
+function takes(p, v) {
+  const type = v === null ? "null" : Array.isArray(v) ? "array" : typeof v
+  const types = p?.type == null ? [] : [p.type].flat()
+  if (types.length && !types.includes(type) && !(type === "number" && Number.isInteger(v) && types.includes("integer"))) return false
+  return !Array.isArray(p?.enum) || p.enum.includes(v)
+}
+
+// fits says whether a tool takes these arguments as they are: nothing it
+// requires missing, nothing it doesn't know
+const fits = (args, { props, required }) =>
+  required.every((k) => args[k] !== undefined) && Object.entries(args).every(([k, v]) => Object.hasOwn(props, k) && takes(props[k], v))
+
+// a tool that starts an agent, by its name (an MCP server's own among them)
+const STARTS_AGENT = /(?:^|__)(?:task|(?:(?:spawn|run|start|launch)[_-]?)?(?:sub[_-]?)?agent)$/i
+// and the words that say the agent carries the conversation along
+const CARRIES = /(?<!\b(?:not|never|without) |n't )(?:\bfork|\binherit|\balready sees)/i
+
+// startsFresh says whether a declared tool starts an agent that knows only
+// its prompt, as Trae's Task does: not a fork (DeepSeek Harness's
+// subagent_fork), nor a tool that can fork by an argument (fork_turns) or
+// when no agent type is given
+function startsFresh(fn) {
+  const { props } = shapeOf(fn)
+  const { prompt } = props
+  if (!STARTS_AGENT.test(fn.name) || !prompt || !takes({ type: prompt.type }, "") || Object.keys(props).some((k) => /fork/i.test(k))) return false
+  const about = String(fn.description ?? "")
+  return !CARRIES.test(about.split(/[.\n]/, 1)[0]) && !CARRIES.test(String(prompt.description ?? "")) && !/\bomit[^.\n]*\bfork/i.test(about)
+}
+
+// the agents Trae's Task starts, which are no other agent's
+const TRAE_AGENTS = new Set(["search", "generalpurposetask", "linuxoperationexpert"])
+const AGENT_TYPE = ["subagent_type", "agent_type", "agent_preset", "agent"]
+
+// freshAgent is Trae's Task {description, query, subagent_type,
+// response_language} as the one declared tool that starts a fresh agent, or
+// null. The words are the call's own: the work goes from query to prompt,
+// a language the tool has no place for is left out, and so is an agent type
+// that isn't one of the tool's. Anything else the tool doesn't take, or a
+// value it needs and the call hasn't, and the call isn't that tool's.
+function freshAgent(args, offered) {
+  const tools = offered.filter(startsFresh)
+  if (tools.length !== 1 || tools[0].name.includes("__")) return null
+  const shape = shapeOf(tools[0])
+  const { query, prompt, subagent_type: kind, response_language: language, ...rest } = args
+  const work = [...new Set([query, prompt].filter((v) => v != null && v !== ""))]
+  if (work.length !== 1 || typeof work[0] !== "string" || !work[0].trim()) return null
+  const out = Object.fromEntries(Object.entries(rest).filter(([, v]) => v != null && v !== ""))
+  out.prompt = work[0]
+  if (language && shape.props.response_language) out.response_language = language
+  const field = AGENT_TYPE.find((k) => Object.hasOwn(shape.props, k))
+  if (kind && field && !(field in out)) {
+    const allowed = shape.props[field]?.enum
+    if (Array.isArray(allowed) ? allowed.includes(kind) : field === "subagent_type" && !TRAE_AGENTS.has(plain(kind))) out[field] = kind
+  }
+  return fits(out, shape) ? { name: tools[0].name, args: out } : null
+}
+
+// declaredCall is a call to a name the request didn't declare, as the
+// declared tool it plainly is: the one whose name differs in case or
+// punctuation alone and which takes the very same arguments (Read for
+// read), or for Trae's own Task the one that starts a fresh agent. Any
+// other goes on as it was called, for the agent to refuse.
+export function declaredCall(call, declared, offered) {
+  if (declared.has(call.name)) return call
+  const name = plain(call.name)
+  const same = offered.filter((fn) => plain(fn.name) === name)
+  if (same.length === 1 && fits(call.args, shapeOf(same[0]))) return { name: same[0].name, args: call.args }
+  return (name === "task" && freshAgent(call.args, offered)) || call
+}
+
 const FINISH = { end_turn: "stop", tool_use: "tool_calls", max_tokens: "length", stop: "stop", tool_calls: "tool_calls", length: "length", content_filter: "content_filter" }
 
 // turnUsage is the usage of a turn the task answered with several calls to
@@ -323,8 +432,9 @@ export function turnUsage(calls) {
 // plugin's answer is made of: {reasoning}, {text}, {call}, {usage},
 // {finish}, or {error, code}. The calls come at the end, their pieces put
 // together; a stream that ends before turn_completion, or with nothing
-// said, is an error, as is the task's own error event.
-export async function* v3Parts(events, tools, { tokensOf, callId }) {
+// said, is an error, as is the task's own error event. offered are the
+// tools the model could call (offeredOf), all of them unless told.
+export async function* v3Parts(events, tools, { tokensOf, callId, offered = offeredOf({ tools }) }) {
   const declared = new Set((Array.isArray(tools) ? tools : []).map((t) => String(t?.function?.name ?? t?.name ?? "")).filter(Boolean))
   const calls = new Map()
   const counts = []
@@ -382,7 +492,7 @@ export async function* v3Parts(events, tools, { tokensOf, callId }) {
   }
   const out = []
   for (const c of calls.values()) {
-    const u = unwrapCall(c.name, mergeArgs(c.pieces), declared)
+    const u = declaredCall(unwrapCall(c.name, mergeArgs(c.pieces), declared), declared, offered)
     if (u.name) out.push({ id: c.id, name: u.name, arguments: JSON.stringify(u.args) })
   }
   if (!out.length && !text) {
