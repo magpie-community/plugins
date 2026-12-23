@@ -865,6 +865,9 @@ that WorkBuddy answers 1001, 1002 or 1003 is `done`, `ineligible` or
 `inactive`. A claim turned away 401 while the account's credits still read
 is `ineligible`: that check-in takes WorkBuddy's own app. A transient
 billing failure is retried twice before the card shows the failure.
+A check-in WorkBuddy's security check turns away (*This check-in was
+blocked for security reasons*) stands for the day: the account isn't asked
+again until the next Beijing day, unless you press *Check in now* (#2845).
 Both builds check in. WorkBuddy AI added the same check-in in its 5.12.5
 (2026-12-15): its desktop asks the same `/v2` paths on www.workbuddy.ai,
 and the plugin does too (#2538). From 5.12.0 its desktop sends both
