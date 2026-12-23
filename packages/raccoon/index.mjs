@@ -473,12 +473,15 @@ async function callRefreshApi(refreshToken) {
 
 async function renewToken(a, save) {
   const key = a.refresh
-  const done = renewed.get(key)
-  if (done && Date.now() - done.at < KEEP_RENEWED_MS) {
-    const merged = { ...a, ...done.next }
-    await save?.(merged)
+  // a browser sign-in's refresh token is its access token, and Raccoon hands
+  // the same one back (plugins#2827): nothing to save
+  const keep = async (next) => {
+    const merged = { ...a, ...next }
+    if (next.access !== a.access || next.refresh !== a.refresh) await save?.(merged)
     return merged
   }
+  const done = renewed.get(key)
+  if (done && Date.now() - done.at < KEEP_RENEWED_MS) return keep(done.next)
   let r = renewing.get(key)
   if (!r) {
     r = (async () => {
@@ -488,10 +491,7 @@ async function renewToken(a, save) {
     })().finally(() => renewing.delete(key))
     renewing.set(key, r)
   }
-  const next = await r
-  const merged = { ...a, ...next }
-  await save?.(merged)
-  return merged
+  return keep(await r)
 }
 
 // SETTLE_MS are the waits, one after another, for a save another process
@@ -710,6 +710,12 @@ async function currentAuth(client, auth, force = false, opts = {}) {
   let next
   try {
     next = await renewToken(a, save)
+    // handed back what has ended: Raccoon has no newer one to give (#2827)
+    if (isStale(next, 0)) {
+      const err = new Error("商汤小浣熊登录已到期，小浣熊没有签发新 Token，无法自动续期，请重新登录")
+      err.signIn = "expired"
+      throw err
+    }
   } catch (e) {
     // spent by someone else (another process of magpie's), who saved the
     // new one, or is saving it: that one is used. Expired only when the
@@ -720,7 +726,9 @@ async function currentAuth(client, auth, force = false, opts = {}) {
     const theirs = await currentAuth(client, now, false, { ...opts, again: again + 1 })
     return { a: theirs.a, didRenew: true }
   }
-  return { a: next, didRenew: true }
+  // the same token back is no renewal: it is used to its end, and magpie
+  // isn't told the sign-in was renewed (plugins#2827)
+  return { a: next, didRenew: alreadyRenewed || next.access !== a.access }
 }
 
 // ---- Models catalog ---------------------------------------------------------
