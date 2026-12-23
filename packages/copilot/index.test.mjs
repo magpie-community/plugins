@@ -36,13 +36,34 @@ function assertClientHeaders(input) {
   assert.equal(headers.get("copilot-integration-id"), "vscode-chat");
 }
 
-test("one provider id, OAuth login and magpie's usage hook", async () => {
-  const hooks = await CopilotAuthPlugin({ client: {} });
-  assert.deepEqual(Object.keys(hooks), ["auth"]);
+test("one provider id, OAuth login, magpie's usage hook and the decision models", async () => {
+  const hooks = await CopilotAuthPlugin({ client: {}, magpie: {} });
+  assert.deepEqual(Object.keys(hooks), ["config", "auth"]);
   assert.equal(hooks.auth.provider, "github-copilot");
   assert.equal(typeof hooks.auth.usage, "function");
   assert.equal(typeof hooks.auth.loader, "function");
   assert.equal(hooks.auth.methods[0].type, "oauth");
+
+  const cfg = {};
+  await hooks.config(cfg);
+  const provider = cfg.provider["github-copilot"];
+  assert.equal(provider.decide, true);
+  assert.equal(provider.npm, "@ai-sdk/openai-compatible");
+  assert.equal(provider.api, "https://api.githubcopilot.com");
+  assert.deepEqual(Object.keys(provider.models).sort(), ["gpt-6-luna-decisions", "microsoft-decision-1-1"]);
+  for (const model of Object.values(provider.models)) {
+    assert.equal(model.decides, true);
+  }
+  // the user's own entry is kept, and the catalog's chat models are not named here
+  const own = { provider: { "github-copilot": { name: "mine", models: { mine: {} } } } };
+  await hooks.config(own);
+  assert.equal(own.provider["github-copilot"].name, "mine");
+  assert.ok(own.provider["github-copilot"].models.mine);
+  assert.ok(own.provider["github-copilot"].models["microsoft-decision-1-1"]);
+  // OpenCode has no decision API: it would list the two as chat models
+  const plain = { provider: {} };
+  await (await CopilotAuthPlugin({ client: {} })).config(plain);
+  assert.deepEqual(plain, { provider: {} });
 });
 
 test("host parsing accepts GHE domains or HTTPS origins, not credential-bearing URLs", () => {
