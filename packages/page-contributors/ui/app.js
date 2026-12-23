@@ -12,7 +12,10 @@
     zh: {
       title: "贡献墙",
       sub: "反馈、建议和代码进入 magpie 与社区插件的每一个人，按版本生长成一只喜鹊。",
+      site: "官网",
       cards: "贡献卡组",
+      sort: "排序",
+      sorts: { count: "贡献数量", time: "贡献时间", name: "A~Z" },
       refresh: "刷新",
       refreshing: "刷新中…",
       search: "按名字搜索贡献者…",
@@ -26,7 +29,10 @@
     "zh-TW": {
       title: "貢獻牆",
       sub: "回饋、建議與程式碼進入 magpie 與社群外掛的每一個人，按版本長成一隻喜鵲。",
+      site: "官網",
       cards: "貢獻卡組",
+      sort: "排序",
+      sorts: { count: "貢獻數量", time: "貢獻時間", name: "A~Z" },
       refresh: "重新整理",
       refreshing: "重新整理中…",
       search: "依名字搜尋貢獻者…",
@@ -40,7 +46,10 @@
     ja: {
       title: "コントリビューター",
       sub: "フィードバックや提案、コードで magpie を形づくったすべての人。",
+      site: "公式サイト",
       cards: "カード一覧",
+      sort: "並べ替え",
+      sorts: { count: "貢献の多い順", time: "新しい順", name: "A–Z" },
       refresh: "更新",
       refreshing: "更新中…",
       search: "名前で検索…",
@@ -54,7 +63,10 @@
     en: {
       title: "Contributors wall",
       sub: "Everyone whose feedback, ideas, or code went into magpie and its community plugins, release by release.",
+      site: "Website",
       cards: "Browse cards",
+      sort: "Sort",
+      sorts: { count: "Most contributions", time: "Newest first", name: "A–Z" },
       refresh: "Refresh",
       refreshing: "Refreshing…",
       search: "Find a contributor…",
@@ -106,6 +118,7 @@
     const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
     set("pageTitle", c.title);
     set("pageSub", c.sub);
+    set("siteLink", c.site);
     set("cardsLink", c.cards);
     set("refreshLabel", c.refresh);
     set("thName", c.thName);
@@ -113,6 +126,8 @@
     set("loadingText", c.loading);
     const cardsLink = document.getElementById("cardsLink");
     if (cardsLink) cardsLink.href = `https://usemagpie.ai/cards?lang=${c.cardsLang}`;
+    const siteLink = document.getElementById("siteLink");
+    if (siteLink) siteLink.href = `https://usemagpie.ai/docs/${c.cardsLang === "en" ? "" : c.cardsLang + "/"}contributors`;
     const find = document.getElementById("wallFind");
     if (find) { find.dataset.one = c.one; find.dataset.many = c.many; }
     const search = document.getElementById("wallSearch");
@@ -121,9 +136,12 @@
     if (wrap) {
       wrap.dataset.lang = key.slice(0, 2);
       const ths = wrap.querySelectorAll(".cw-head thead th");
-      if (ths[0]) ths[0].textContent = c.thName;
+      if (ths[0]) (ths[0].querySelector(".cw-th-t") || ths[0]).textContent = c.thName;
       if (ths[1]) ths[1].textContent = c.thChanges;
     }
+    // wall.js's sort button and its menu read their words here
+    window.__magpieWallCopy = c;
+    if (window.__magpieWallSortPaint) window.__magpieWallSortPaint();
   }
 
   let bodyBound = false;

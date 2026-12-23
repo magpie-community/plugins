@@ -44,6 +44,9 @@ const STATIC_FILES = new Set([
   "cards/card.js",
 ]);
 
+// How the contributors' list can be ordered (ui/wall.js SORTS)
+const WALL_SORTS = ["count", "time", "name"];
+
 function defaultCacheDir() {
   if (process.env.MAGPIE_CONTRIBUTORS_CACHE) return process.env.MAGPIE_CONTRIBUTORS_CACHE;
   const cfg = process.env.MAGPIE_CONFIG_DIR || path.join(os.homedir(), ".config", "magpie");
@@ -201,9 +204,9 @@ export function createHandler({ cacheDir = defaultCacheDir(), siteUrl = DEFAULT_
   function readPrefs() {
     try {
       const raw = JSON.parse(fs.readFileSync(prefsFile, "utf8"));
-      return { deckSound: !!raw?.deckSound };
+      return { deckSound: !!raw?.deckSound, wallSort: WALL_SORTS.includes(raw?.wallSort) ? raw.wallSort : "count" };
     } catch {
-      return { deckSound: false };
+      return { deckSound: false, wallSort: "count" };
     }
   }
 
@@ -211,6 +214,7 @@ export function createHandler({ cacheDir = defaultCacheDir(), siteUrl = DEFAULT_
     const cur = readPrefs();
     const next = { ...cur };
     if (typeof patch?.deckSound === "boolean") next.deckSound = patch.deckSound;
+    if (WALL_SORTS.includes(patch?.wallSort)) next.wallSort = patch.wallSort;
     writeAtomic(prefsFile, JSON.stringify(next));
     return next;
   }

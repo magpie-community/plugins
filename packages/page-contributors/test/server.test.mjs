@@ -129,7 +129,7 @@ describe("page-contributors server", () => {
 
       // Persistent cross-version deck sound preference via /api/prefs (B21)
       const pref0 = await (await fetch(`${base}/api/prefs`, { headers: { origin: "null" } })).json();
-      expect(pref0).toEqual({ deckSound: false });
+      expect(pref0).toEqual({ deckSound: false, wallSort: "count" });
       const prefSet = await fetch(`${base}/api/prefs`, {
         method: "POST",
         headers: { origin: "null", "content-type": "application/json" },
@@ -137,9 +137,14 @@ describe("page-contributors server", () => {
       });
       expect(prefSet.status).toBe(200);
       expect(prefSet.headers.get("access-control-allow-origin")).toBe("*");
-      expect(await prefSet.json()).toEqual({ deckSound: true });
+      expect(await prefSet.json()).toEqual({ deckSound: true, wallSort: "count" });
       const pref1 = await (await fetch(`${base}/api/prefs`, { headers: { origin: "null" } })).json();
-      expect(pref1).toEqual({ deckSound: true });
+      expect(pref1).toEqual({ deckSound: true, wallSort: "count" });
+      // the list's order is kept beside it, and only one the page knows
+      for (const [wallSort, kept] of [["time", "time"], ["sideways", "time"], [7, "time"], ["name", "name"]]) {
+        const r = await fetch(`${base}/api/prefs`, { method: "POST", body: JSON.stringify({ wallSort }) });
+        expect(await r.json()).toEqual({ deckSound: true, wallSort: kept });
+      }
 
       // Contributor detail works with CORS for safe ID and rejects traversal
       const cOk = await fetch(`${base}/contributors/c/alice.json`, { headers: { origin: "null" } });
@@ -177,7 +182,7 @@ describe("page-contributors server", () => {
       const srv2 = await startServer({ cacheDir: tmp, options: { port: 0, siteUrl: "https://example.test" }, fetchImpl: fakeFetch });
       try {
         const prefAfterUpgrade = await (await fetch(`http://127.0.0.1:${srv2.port}/api/prefs`)).json();
-        expect(prefAfterUpgrade).toEqual({ deckSound: true });
+        expect(prefAfterUpgrade).toEqual({ deckSound: true, wallSort: "name" });
       } finally {
         await srv2.close();
       }

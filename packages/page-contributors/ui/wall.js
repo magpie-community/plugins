@@ -26,7 +26,26 @@
   function rowKeys(name, also) {
     return [norm(name)].concat(String(also || "").split(/\s+/).filter(Boolean).map(norm));
   }
-  if (typeof module === "object" && module.exports) module.exports = { norm, matches, rowKeys };
+  // Both compare two places in rows ([id, name, …], most contributions first);
+  // two that are level stay in that order.
+  function byNewest(rows, last) {
+    const at = (i) => (last && last.has(rows[i][0]) ? last.get(rows[i][0]) : -1);
+    return (a, b) => at(b) - at(a) || a - b;
+  }
+  // A name is filed by its first letter or number: a Chinese one by pinyin.
+  function byName(rows, lang) {
+    const zh = lang === "zh";
+    const cmp = new Intl.Collator(zh ? "zh-Hans-CN-u-co-pinyin" : lang, { numeric: true, sensitivity: "base" });
+    const keys = rows.map((r) => {
+      const name = String(r[1] || r[0]).normalize("NFKC");
+      const from = name.search(/[\p{L}\p{N}]/u);
+      const word = from < 0 ? name : name.slice(from);
+      const han = /^\p{Script=Han}/u.test(word), latin = /^\p{Script=Latin}/u.test(word);
+      return { word, group: han ? (zh ? 0 : 2) : latin ? 1 : 3 };
+    });
+    return (a, b) => keys[a].group - keys[b].group || cmp.compare(keys[a].word, keys[b].word) || a - b;
+  }
+  if (typeof module === "object" && module.exports) module.exports = { norm, matches, rowKeys, byNewest, byName };
   if (typeof document === "undefined") return;
 
   const box = document.querySelector(".cw-find");
@@ -223,8 +242,130 @@
     return { href, text: p + " " + ver };
   }
 
+  // --- The order of the list (chen on Discord) ---
+  // count: the data's own, most contributions first. time: whose newest
+  // contribution is the newest first. name: A to Z, Chinese names by pinyin
+  // and, for a reader in Chinese, ahead of the rest.
+  const SORTS = ["count", "time", "name"];
+
+  // The release each contributor's newest contribution went out in, as the
+  // bird's timeline has it: its people and, a release at a time, who was in it.
+  let newestAsked = null;
+  function newestReleases() {
+    if (!newestAsked) {
+      newestAsked = fetch("contributors/replay.json")
+        .then((r) => { if (!r.ok) throw new Error("replay " + r.status); return r.json(); })
+        .then((d) => {
+          const last = new Map();
+          for (const [release, ...people] of d.e) {
+            for (const i of people) {
+              const id = d.p[i] && d.p[i][2];
+              if (id && !(last.get(id) > release)) last.set(id, release);
+            }
+          }
+          return last;
+        });
+      newestAsked.catch(() => { newestAsked = null; });
+    }
+    return newestAsked;
+  }
+
+  // The order is kept by the plugin's server, beside the card deck's sound:
+  // the page's own storage is closed to it in magpie's window, and a new
+  // version of the plugin reads the same file.
+  const keepSort = (kind) => fetch("api/prefs", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ wallSort: kind }),
+  }).catch(() => {});
+
+  // The button beside the column's name, and its menu. pick(kind) orders the
+  // list; one that fails leaves the list and the menu as they were.
+  function sortButton(first, pick) {
+    let now = first;
+    const words = () => window.__magpieWallCopy || {};
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "cw-sort";
+    btn.setAttribute("aria-haspopup", "menu");
+    btn.setAttribute("aria-expanded", "false");
+    btn.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.75 3v10M2.25 10.5 4.75 13l2.5-2.5M9 4h5M9 8h3.75M9 12h2.5"/></svg><span></span>';
+    const paint = () => {
+      const w = words();
+      btn.lastChild.textContent = w.sort || "Sort";
+      const is = (w.sorts || {})[now] || now;
+      btn.title = (w.sort || "Sort") + ": " + is;
+      btn.setAttribute("aria-label", btn.title);
+      btn.classList.toggle("on", now !== "count");
+    };
+    window.__magpieWallSortPaint = () => { close(); paint(); };
+
+    let menu = null;
+    function close(refocus) {
+      if (!menu) return;
+      menu.remove();
+      menu = null;
+      btn.setAttribute("aria-expanded", "false");
+      removeEventListener("pointerdown", outside, true);
+      removeEventListener("scroll", gone, true);
+      removeEventListener("resize", gone);
+      removeEventListener("blur", gone);
+      if (refocus) btn.focus({ preventScroll: true });
+    }
+    const gone = () => close();
+    const outside = (e) => { if (menu && !menu.contains(e.target) && !btn.contains(e.target)) close(); };
+
+    function open() {
+      const w = words();
+      menu = document.createElement("div");
+      menu.className = "cw-menu";
+      menu.setAttribute("role", "menu");
+      menu.setAttribute("aria-label", w.sort || "Sort");
+      for (const kind of SORTS) {
+        const it = document.createElement("button");
+        it.type = "button";
+        it.setAttribute("role", "menuitemradio");
+        it.setAttribute("aria-checked", String(kind === now));
+        it.dataset.sort = kind;
+        it.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"/></svg><span></span>';
+        it.lastChild.textContent = (w.sorts || {})[kind] || kind;
+        it.onclick = async () => {
+          close(true);
+          if (kind === now) return;
+          try { await pick(kind); } catch { return; }
+          now = kind;
+          paint();
+          keepSort(kind);
+        };
+        menu.append(it);
+      }
+      menu.onkeydown = (e) => {
+        const its = [...menu.children], at = its.indexOf(document.activeElement);
+        const to = { ArrowDown: (at + 1) % its.length, ArrowUp: (at - 1 + its.length) % its.length, Home: 0, End: its.length - 1 }[e.key];
+        if (to !== undefined) { e.preventDefault(); e.stopPropagation(); its[to].focus({ preventScroll: true }); }
+        else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
+        else if (e.key === "Tab") close(true);
+      };
+      document.body.append(menu);
+      const r = btn.getBoundingClientRect();
+      menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + "px";
+      menu.style.top = r.bottom + 5 + "px";
+      btn.setAttribute("aria-expanded", "true");
+      addEventListener("pointerdown", outside, true);
+      addEventListener("scroll", gone, true);
+      addEventListener("resize", gone);
+      addEventListener("blur", gone);
+      (menu.querySelector('[aria-checked="true"]') || menu.firstChild).focus({ preventScroll: true });
+    }
+    btn.onclick = () => (menu ? close(true) : open());
+    paint();
+    return btn;
+  }
+
   // --- Virtualized mode (default, backed by /contributors/wall.json) ---
-  function startVirtual(data) {
+  // sort: how the rows are ordered at first (SORTS); lastOf: contributor id ->
+  // the release of their newest contribution, known when that is "time"
+  function startVirtual(data, sort, lastOf) {
     const rows = data.r || [];
     const N = rows.length;
     if (!N) return false;
@@ -276,7 +417,11 @@
     const headTable = document.createElement("table");
     headTable.className = "cw cw-head";
     headTable.innerHTML = '<colgroup><col class="cw-c1"><col></colgroup><thead><tr><th></th><th></th></tr></thead>';
-    headTable.querySelectorAll("th")[0].textContent = th0;
+    const nameTh = headTable.querySelectorAll("th")[0];
+    const nameLbl = document.createElement("span");
+    nameLbl.className = "cw-th-t";
+    nameLbl.textContent = th0;
+    nameTh.append(nameLbl);
     headTable.querySelectorAll("th")[1].textContent = th1;
     headWrap.append(headTable);
 
@@ -309,8 +454,21 @@
     bodyBox.append(scrollEl, rail);
     wrap.append(headWrap, bodyBox);
 
-    let view = allIndices;
+    // The rows in the order picked (allIndices: the data's own, most
+    // contributions first), and where each one is in it.
+    let order = allIndices;
+    let placeOf = null;
+    let view = order;
     let M = N;
+    const viewPosOf = (ri) => (view !== order ? view.indexOf(ri) : placeOf ? placeOf[ri] : ri);
+    const setOrder = (kind, last) => {
+      const by = kind === "time" ? byNewest(rows, last) : kind === "name" ? byName(rows, LANG) : null;
+      order = by ? Int32Array.from(allIndices).sort(by) : allIndices;
+      placeOf = by ? new Int32Array(N) : null;
+      if (by) order.forEach((ri, at) => { placeOf[ri] = at; });
+    };
+    setOrder(sort, lastOf);
+    view = order;
     let narrow = wrap.clientWidth > 0 && wrap.clientWidth <= 600;
     let curW = scrollEl.clientWidth || wrap.clientWidth || 0;
     // In a pane of its own the list scrolls beneath the header, so a
@@ -855,7 +1013,7 @@
       if (!tr || !tr.id || !tr.isConnected) return;
       const ri = idToIdx.get(tr.id);
       if (ri === undefined) return;
-      const vp = view === allIndices ? ri : view.indexOf(ri);
+      const vp = viewPosOf(ri);
       if (vp < 0) return;
       const measured = tr.offsetHeight;
       if (measured > 0) {
@@ -878,7 +1036,7 @@
       if (tr) applyRowHeight(tr);
       const ri = idToIdx.get(id);
       if (ri === undefined) return;
-      const vp = view === allIndices ? ri : view.indexOf(ri);
+      const vp = viewPosOf(ri);
       if (vp < 0) return;
       const rowTop = prefixBit(vp);
       const pane = isPaneScroll();
@@ -911,7 +1069,7 @@
           const next = estH(ri);
           heights[ri] = 0;
           dirtyRows.delete(ri);
-          const vp = view === allIndices ? ri : view.indexOf(ri);
+          const vp = viewPosOf(ri);
           if (vp >= 0 && Math.abs(next - prev) >= 0.5) {
             addBit(vp, next - prev);
             mountedTop = prefixBit(curStart);
@@ -927,10 +1085,10 @@
     function run() {
       const q = norm(input.value);
       if (!q) {
-        view = allIndices;
+        view = order;
       } else {
         const out = [];
-        for (let i = 0; i < N; i++) if (matches(keyList[i], q)) out.push(i);
+        for (const i of order) if (matches(keyList[i], q)) out.push(i);
         view = out;
       }
       M = view.length;
@@ -1049,12 +1207,12 @@
         idx = hit;
       }
       cancelFocusAnim();
-      let viewPos = view === allIndices ? idx : view.indexOf(idx);
+      let viewPos = viewPosOf(idx);
       if (viewPos < 0) {
         input.value = "";
         if (document.activeElement === input) input.blur();
         run();
-        viewPos = idx;
+        viewPos = viewPosOf(idx);
       }
       const id = rows[idx][0];
       targetId = id;
@@ -1146,6 +1304,12 @@
       if (e.key === "Escape" && input.value) { e.preventDefault(); input.value = ""; run(); }
     };
     addEventListener("hashchange", land);
+    nameTh.append(sortButton(sort, async (kind) => {
+      const last = kind === "time" ? await newestReleases() : null;
+      cancelFocusAnim();
+      setOrder(kind, last);
+      run();
+    }));
     rebuildBit();
     if (input.value) run();
     else sync(false);
@@ -1246,11 +1410,20 @@
     // Handle Escape / initial hash gracefully while wall.json is in flight
     let upgraded = false;
     input.onkeydown = (e) => { if (e.key === "Escape" && input.value) { e.preventDefault(); input.value = ""; } };
+    // the order last picked, read beside the list so it opens in it
+    const sorted = fetch("api/prefs")
+      .then((r) => (r.ok ? r.json() : null))
+      .then(async (p) => {
+        const kind = p && SORTS.includes(p.wallSort) ? p.wallSort : "count";
+        return { kind, last: kind === "time" ? await newestReleases() : null };
+      })
+      .catch(() => ({ kind: "count", last: null }));
     fetch(wallUrl)
       .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
+      .then(async (d) => {
         if (d && Array.isArray(d.r) && d.r.length) {
-          upgraded = startVirtual(d);
+          const { kind, last } = await sorted;
+          upgraded = startVirtual(d, kind, last);
         }
         if (!upgraded && !showLoadError()) startStatic();
       })
