@@ -788,12 +788,14 @@ function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env,
     return items.find((item) => item?.direction === "CREDIT" && item?.operation === "GRANT" && item?.reason === "每日登录赠送") ?? null
   }
 
-  // 星火积分最近到期批次（raccoon 同款算法）：流水按 expireTime 聚合，
-  // 取最近的未过期批次金额，供 usage 窗口挂 runsOutAt/runsOut。
+  // 星火积分最近到期批次里还没花掉的量（raccoon 同款算法）：流水只给发放额
+  // （面值），余额才是还没花掉的量。到期提示要说的是「这批还剩多少」，不是它
+  // 当初发了多少（plugins#2076：面值把花光的批次说成还在到期，额度优先的路由
+  // 就一直排它第一）。
   // 服务端时间戳是北京时间的裸串（无时区标记），显式钉 +08:00：
   // 不同运行时对无时区 ISO 串的解释不同（node=本地时区、bun=UTC）。
   const parseCST = (s) => Date.parse(/(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(s) ? s : `${s}+08:00`)
-  async function readSparkExpiry(session, cap) {
+  async function readSparkExpiry(session, balance) {
     const now = nowMsImpl()
     const startTime = encodeURIComponent(cstStamp(now - 60 * 86400000))
     const endTime = encodeURIComponent(cstStamp(now))
@@ -815,26 +817,44 @@ function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env,
       }
       if (batch.length < 50) break
     }
-    let soonestMs = 0
-    let expiring = 0
+    // 未过期的星火积分批次（流水给的是发放额）。
+    const grants = []
     for (const item of rows) {
       if (item?.assetCode !== "SPARK_POINTS") continue
       const amount = Number(item?.amount)
       const expMs = item?.expireTime ? parseCST(item.expireTime) : NaN
       if (!Number.isFinite(amount) || amount <= 0) continue
       if (!Number.isFinite(expMs) || expMs <= now) continue
-      if (!soonestMs || expMs < soonestMs) {
-        soonestMs = expMs
-        expiring = amount
-      } else if (expMs === soonestMs) {
-        expiring += amount
+      grants.push({ pts: amount, expMs })
+    }
+    if (!grants.length) return null
+    // 余额读不到就不知道还剩多少：不说到期，也不让路由按它排。
+    let left = Number(balance)
+    if (!Number.isFinite(left) || left <= 0) return null
+    // 余额摊到各批次上：服务端按先到期先扣，余额就留在后到期的批次里，从后到期
+    // 的那批起摊（每批最多摊到它的面值；摊不下的余额不算到任何批次头上）。
+    const held = [...grants]
+      .sort((a, b) => b.expMs - a.expMs)
+      .map((g) => {
+        const h = Math.min(g.pts, left)
+        left -= h
+        return { expMs: g.expMs, held: h }
+      })
+    // 最早到期、还留着积分的那批：花光的那批跳过——它不再损失什么，到期提示
+    // 也不能指着它（额度优先的路由按最早到期排，指着空批次会让账号一直排第一）。
+    let soonestMs = 0
+    let expiring = 0
+    for (const g of held) {
+      if (g.held <= 0) continue
+      if (!soonestMs || g.expMs < soonestMs) {
+        soonestMs = g.expMs
+        expiring = g.held
+      } else if (g.expMs === soonestMs) {
+        expiring += g.held
       }
     }
     if (!soonestMs) return null
-    // 流水记的是发放额，余额才是还没花掉的量：到期提示不能超过余额。
-    const limit = Number(cap)
-    const runsOut = Number.isFinite(limit) && limit >= 0 ? Math.min(expiring, limit) : expiring
-    return { runsOutAt: new Date(soonestMs).toISOString(), runsOut }
+    return { runsOutAt: new Date(soonestMs).toISOString(), runsOut: expiring }
   }
 
   async function readPopups(session) {
@@ -1124,7 +1144,7 @@ function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env,
         }
         if (balance && typeof balance.sparkTotalBalance === "number") {
           // 星火积分的到期时间 balance 接口不给，从入账流水推（失败不塌方）；
-          // 流水是发放额，到期提示按余额封顶。
+          // 流水是发放额，余额才是还没花掉的量：到期提示说的是某批还剩多少。
           const sparkExpiry = await readSparkExpiry(session, balance.sparkTotalBalance).catch(() => null)
           // 两个池子各管各的：星火积分只圈星火模型（models），用光只挡它们，
           // 不把整个账号判成用光；DeepSeek 等照扣通用积分照常路由（plugins#990）。
@@ -1166,14 +1186,15 @@ function createPlugin({ client, fetchImpl = globalThis.fetch, env = process.env,
           return { outcome: "inactive", message: "当前没有每日登录积分活动" }
         }
         // 星火 7 天内到期时给签到消息加一句提醒（按北京时间算日历天，不是
-        // 「剩不到 24 小时」）。余额是还没花掉的量，提示金额不能超过它。
-        const expiryNote = async (cap) => {
-          let limit = cap
-          if (limit === undefined) {
+        // 「剩不到 24 小时」）。提示的金额是那批还没花掉的量：余额摊到各批次上，
+        // 先到期先扣（plugins#2076）。
+        const expiryNote = async (sparkBalance) => {
+          let total = sparkBalance
+          if (total === undefined) {
             const balance = await readBalance(session).catch(() => null)
-            limit = balance?.sparkTotalBalance
+            total = balance?.sparkTotalBalance
           }
-          const sparkExpiry = await readSparkExpiry(session, limit).catch(() => null)
+          const sparkExpiry = await readSparkExpiry(session, total).catch(() => null)
           if (!sparkExpiry) return ""
           const daysLeft = cstDayOf(Date.parse(sparkExpiry.runsOutAt)) - cstDayOf(nowMsImpl())
           if (daysLeft > 7) return ""

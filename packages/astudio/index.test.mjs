@@ -954,7 +954,7 @@ test("usage spark window omits expiry when the ledger query fails", async () => 
   assert.deepEqual(out.windows[1], { name: "星火积分", balance: 35000, aside: false, models: ["spark-x2.5", "spark-x2.6"] })
 })
 
-const checkinFetch = (balanceSequence, { popups = [], identityAssert, popupFails = false, onComplete, completeFails = false, ledger, ledgerSequence, ledgerFails = false, sparkLedger, sparkPages } = {}) => {
+const checkinFetch = (balanceSequence, { popups = [], identityAssert, popupFails = false, onComplete, completeFails = false, ledger, ledgerSequence, ledgerFails = false, sparkLedger, sparkPages, sparkTotalBalance } = {}) => {
   let balanceCalls = 0
   let ledgerCalls = 0
   return async (input, init) => {
@@ -966,7 +966,8 @@ const checkinFetch = (balanceSequence, { popups = [], identityAssert, popupFails
     if (url.includes("points/balance")) {
       balanceCalls += 1
       const total = balanceSequence[Math.min(balanceCalls - 1, balanceSequence.length - 1)]
-      return jsonRes({ flag: true, code: 0, data: { totalBalance: total, activityBalance: total } })
+      // 星火余额单给：到期提示说的是「某批还剩多少」，没有余额就说不出来。
+      return jsonRes({ flag: true, code: 0, data: { totalBalance: total, activityBalance: total, ...(sparkTotalBalance === undefined ? {} : { sparkTotalBalance }) } })
     }
     if (url.includes("points/details")) {
       if (ledgerFails) return jsonRes({ flag: false, code: 11001001, desc: "参数无效" })
@@ -1121,6 +1122,7 @@ test("check-in message warns about spark points expiring within 7 days", async (
     fetchImpl: checkinFetch([8000, 8000], {
       ledger: [dailyGrantRow()],
       sparkLedger: [sparkGrantRow(35000, stamp)],
+      sparkTotalBalance: 35000,
     }),
     sleepImpl: async () => {},
   })
@@ -1137,6 +1139,7 @@ test("check-in message stays quiet when spark expiry is far away", async () => {
     fetchImpl: checkinFetch([8000, 8000], {
       ledger: [dailyGrantRow()],
       sparkLedger: [sparkGrantRow(35000, stamp)],
+      sparkTotalBalance: 35000,
     }),
     sleepImpl: async () => {},
   })
@@ -1876,7 +1879,7 @@ test("check-in ignores a GRANT row that is not the daily login grant", async () 
   assert.equal(out.outcome, "inactive")
 })
 
-test("spark expiry sums one batch, skips expired rows, and caps at the balance", async () => {
+test("spark expiry sums one batch, skips expired rows, and reports the batch's remainder", async () => {
   const plugin = createPlugin({
     nowMsImpl: () => Date.parse("2026-11-06T00:00:00+08:00"),
     fetchImpl: async (input) => {
@@ -1896,7 +1899,7 @@ test("spark expiry sums one batch, skips expired rows, and caps at the balance",
     },
   })
   const out = await plugin.auth.usage(async () => ({ type: "api", key: "k", metadata: { session: { token: "T", accountId: "A" } } }))
-  // 同批 10000+25000=35000，但余额只剩 20000 ⇒ 提示按余额封顶。
+  // 同批 10000+25000=35000，但余额只剩 20000 ⇒ 这批还剩 20000（余额摊到批次上）。
   const spark = out.windows.find((w) => w.name === "星火积分")
   assert.equal(spark.runsOut, 20000)
   assert.equal(spark.runsOutAt, "2026-11-22T13:34:30.000Z")
@@ -1937,6 +1940,7 @@ test("check-in counts days to expiry by Beijing calendar days", async () => {
     fetchImpl: checkinFetch([8000, 8000], {
       ledger: [dailyGrantRow()],
       sparkLedger: [sparkGrantRow(35000, "2026-11-07T00:30:00")],
+      sparkTotalBalance: 35000,
     }),
     sleepImpl: async () => {},
   })
@@ -2007,6 +2011,53 @@ test("web login maps a code 80000 from the exchange to sign-in expired", async (
 const gating = (windows, model) =>
   windows.filter((w) => !w.aside && (!w.models || w.models.map((m) => m.toLowerCase()).includes(model.toLowerCase())))
 const exhaustedFor = (windows, model) => gating(windows, model).some((w) => typeof w.balance === "number" && w.balance <= 0)
+
+// 额度优先的路由按账号最早到期的窗口排（Allowance.Lapse）：到期时间指着一个
+// 花光的批次，账号就一直排第一（plugins#2076）。
+const lapseAt = (windows, model) => {
+  const at = gating(windows, model).map((w) => w.runsOutAt).filter(Boolean).sort()
+  return at.length ? at[0] : null
+}
+
+// 两批星火积分：先到期的那批 2026-11-22，后到期的那批 2026-12-22。
+const sparkUsage = (sparkTotalBalance) => createPlugin({
+  nowMsImpl: () => Date.parse("2026-11-06T00:00:00+08:00"),
+  fetchImpl: async (input) => {
+    const url = String(input)
+    if (url.includes("points/balance")) {
+      return jsonRes({ flag: true, code: 0, data: { totalBalance: 0, activityBalance: 0, sparkTotalBalance } })
+    }
+    if (url.includes("membership/me")) return jsonRes({ flag: true, code: 0, data: {} })
+    if (url.includes("points/details")) {
+      return jsonRes({ flag: true, code: 0, data: { items: [
+        sparkGrantRow(10000, "2026-11-22T21:34:30"),
+        sparkGrantRow(20000, "2026-12-22T21:34:30"),
+      ] } })
+    }
+    throw new Error(`unexpected ${url}`)
+  },
+})
+
+test("spark expiry reports what is left of a partly spent batch, not its face value (#2076)", async () => {
+  // 先到期的那批发了 10000、已经花掉 6000，只剩 4000；后到期的那批 20000 没动过。
+  // 流水只给发放额（面值），到期提示要说的是「这批还剩多少」。
+  const plugin = sparkUsage(24000)
+  const out = await plugin.auth.usage(async () => ({ type: "api", key: "k", metadata: { session: { token: "T", accountId: "A" } } }))
+  const spark = out.windows.find((w) => w.name === "星火积分")
+  assert.equal(spark.runsOut, 4000)
+  assert.equal(spark.runsOutAt, "2026-11-22T13:34:30.000Z")
+})
+
+test("a spent Spark batch is passed over instead of steering routing to it (#2076)", async () => {
+  // 先到期的那批 10000 已经花光：余额 20000 全在后到期那批里。到期提示不能
+  // 再指着花光那批——额度优先的路由按最早到期排，指着空批次会让账号一直排第一。
+  const plugin = sparkUsage(20000)
+  const out = await plugin.auth.usage(async () => ({ type: "api", key: "k", metadata: { session: { token: "T", accountId: "A" } } }))
+  const spark = out.windows.find((w) => w.name === "星火积分")
+  assert.equal(spark.runsOut, 20000)
+  assert.equal(spark.runsOutAt, "2026-12-22T13:34:30.000Z")
+  assert.notEqual(lapseAt(out.windows, "spark-x2.6"), "2026-11-22T13:34:30.000Z")
+})
 
 const poolsFetch = (totalBalance, sparkTotalBalance) => async (input) => {
   const url = String(input)
