@@ -201,19 +201,27 @@ export function createHandler({ cacheDir = defaultCacheDir(), siteUrl = DEFAULT_
   }
   let pruned = false;
 
+  // The cards' volume is a share of the slider, above 0: at 0 the sound is off,
+  // and the level it had is what turning it on again brings back.
+  const isVolume = (v) => typeof v === "number" && v > 0 && v <= 1;
+
   function readPrefs() {
+    let raw;
     try {
-      const raw = JSON.parse(fs.readFileSync(prefsFile, "utf8"));
-      return { deckSound: !!raw?.deckSound, wallSort: WALL_SORTS.includes(raw?.wallSort) ? raw.wallSort : "count" };
-    } catch {
-      return { deckSound: false, wallSort: "count" };
-    }
+      raw = JSON.parse(fs.readFileSync(prefsFile, "utf8"));
+    } catch { /* none kept yet */ }
+    return {
+      deckSound: !!raw?.deckSound,
+      deckVolume: isVolume(raw?.deckVolume) ? raw.deckVolume : 0.5,
+      wallSort: WALL_SORTS.includes(raw?.wallSort) ? raw.wallSort : "count",
+    };
   }
 
   function writePrefs(patch) {
     const cur = readPrefs();
     const next = { ...cur };
     if (typeof patch?.deckSound === "boolean") next.deckSound = patch.deckSound;
+    if (isVolume(patch?.deckVolume)) next.deckVolume = patch.deckVolume;
     if (WALL_SORTS.includes(patch?.wallSort)) next.wallSort = patch.wallSort;
     writeAtomic(prefsFile, JSON.stringify(next));
     return next;
