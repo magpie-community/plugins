@@ -382,13 +382,35 @@
   let localSelfCheck;
   let copyTimer;
 
+  // After a host swap (an update, a restart) the service that answers has a
+  // token of its own: the page loads itself again once to take it
+  // (plugins#1813). The mark goes in the address, since storage throws in
+  // magpie's sandboxed frame. A document that such a reload brought and
+  // whose token was never let in shows the error instead of reloading again,
+  // so a token that stays refused can't loop; one whose token worked
+  // recovers from the next swap too.
+  let tokenTaken = false;
+  let reloading = false;
+  function reloadForToken() {
+    if (reloading) return true;
+    const url = new URL(location.href);
+    if (url.searchParams.has("reauth") && !tokenTaken) return false;
+    url.searchParams.set("reauth", String(Date.now()));
+    reloading = true;
+    location.replace(url.href);
+    return true;
+  }
+
   async function api(path, init = {}) {
     const response = await fetch(path, {
       ...init,
       headers: { "x-atomcode-token": token, ...(init.headers || {}) },
       cache: "no-store",
     });
+    // the page is going: this call never comes back
+    if (response.status === 403 && reloadForToken()) return new Promise(() => {});
     if (!response.ok) throw new Error("HTTP " + response.status);
+    tokenTaken = true;
     return response.json();
   }
 

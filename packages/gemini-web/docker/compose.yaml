@@ -1,0 +1,17 @@
+# Stock Magpie on Linux host loopback, connecting to a user-managed Chromium over loopback CDP.
+# Never expose CDP (9222) to a public interface; for remote hosts, reverse-forward your local
+# dedicated Chromium's loopback CDP port over SSH: ssh -N -R 9222:127.0.0.1:9222 user@server
+services:
+  magpie:
+    image: ${MAGPIE_IMAGE:-ghcr.io/yetone/magpie:latest}
+    network_mode: host
+    command: ["web", "--addr", "127.0.0.1:3430", "--no-open"]
+    environment:
+      MAGPIE_ADDR: 127.0.0.1:3425
+      GEMINI_WEB_BROWSER_CDP: ${GEMINI_WEB_BROWSER_CDP:-http://127.0.0.1:9222}
+    volumes:
+      - config:/config
+
+volumes:
+  config:
+    name: ${MAGPIE_VOLUME:-magpie}

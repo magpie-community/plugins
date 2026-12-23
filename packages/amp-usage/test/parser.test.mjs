@@ -132,6 +132,33 @@ test("a matched ledger event keeps the message's cache tokens", () => {
     assert.equal(r[0].cache_write, 661);
   }
 });
+test("report only known per-message effort from an Amp export, even after a ledger match", async () => {
+  const t = JSON.parse(
+    await readFile(new URL("fixtures/amp-cloud-openai.json", import.meta.url)),
+  );
+  const [sample] = t.messages;
+  t.usageLedger = { events: [event({ model: sample.usage.model })] };
+  t.meta = { threadModel: { reasoningEffort: "medium" } };
+  for (const [i, effort] of [
+    "low",
+    "ultra",
+    { level: "high" },
+    undefined,
+  ].entries()) {
+    t.messages.push({
+      ...sample,
+      messageId: i + 2,
+      meta: { openAIReasoning: { effort } },
+    });
+  }
+  const { records } = parseThread(projectThread(t), {
+    now: Date.UTC(2027, 0, 1),
+  });
+  assert.deepEqual(
+    records.map((r) => r.effort),
+    ["high", "low", undefined, undefined, undefined],
+  );
+});
 test("a subagent's calls are counted in its own thread only", () => {
   const r = parseThread(
     thread(

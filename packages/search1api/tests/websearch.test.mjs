@@ -100,3 +100,51 @@ test("a refusal keeps its status and Retry-After for magpie, never the body", as
   await assert.rejects(plugin.search.search1api.execute({ query: "  " }, ctx({ type: "api", key: "k" })), /query is required/);
   assert.equal(f.calls.length, 4);
 });
+
+const crawled = () => new Response(JSON.stringify({
+  crawlParameters: { url: "https://example.com/doc" },
+  results: { title: "Doc", link: "https://example.com/doc?x=1", content: "# Doc\n\nBody text" },
+}));
+
+test("the page reader reads a page through /crawl as the account magpie chose", async (t) => {
+  const f = await stub(t, crawled);
+  const plugin = await Search1APIPlugin(f.input, { baseUrl, apiKey: "option-key" });
+  const read = plugin.search.search1api.read;
+  assert.equal(typeof read, "function");
+  const page = await read({ url: "https://example.com/doc", key: "", base: "" }, ctx({ type: "api", key: "account-key" }));
+  assert.deepEqual(page, { title: "Doc", url: "https://example.com/doc?x=1", text: "# Doc\n\nBody text" });
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].url, `${baseUrl}/crawl`);
+  assert.equal(f.calls[0].headers.Authorization, "Bearer account-key");
+  assert.deepEqual(f.calls[0].body, { url: "https://example.com/doc" });
+
+  await read({ url: "https://example.com/doc" }, ctx({ type: "oauth", access: "oauth-access", refresh: "r", expires: Date.now() + 3600_000 }));
+  assert.equal(f.calls[1].headers.Authorization, "Bearer oauth-access");
+  await assert.rejects(read({ url: "https://example.com/doc" }, ctx({ type: "wellknown" })), /Not signed in/);
+  assert.equal(f.calls.length, 2);
+});
+
+test("the page reader gives an empty page, never a made-up one, and refuses a URL that isn't http(s)", async (t) => {
+  const f = await stub(t, () => new Response(JSON.stringify({ results: [] })));
+  const plugin = await Search1APIPlugin(f.input, { baseUrl });
+  const read = plugin.search.search1api.read;
+  assert.deepEqual(await read({ url: "https://example.com/" }, ctx({ type: "api", key: "k" })), { title: "", url: "https://example.com/", text: "" });
+  for (const url of ["file:///etc/passwd", "ftp://example.com/", "", undefined]) {
+    await assert.rejects(read({ url }, ctx({ type: "api", key: "k" })), /http\(s\) URL/);
+  }
+  assert.equal(f.calls.length, 1);
+});
+
+test("a refused page read keeps its status for magpie, never the body", async (t) => {
+  let status = 402;
+  const f = await stub(t, () => new Response(JSON.stringify({ error: "fixture-secret-must-not-leak" }), { status, headers: { "Retry-After": "30" } }));
+  const plugin = await Search1APIPlugin(f.input, { baseUrl });
+  for (status of [401, 402, 429, 500]) {
+    await assert.rejects(plugin.search.search1api.read({ url: "https://example.com/" }, ctx({ type: "api", key: "k" })), (error) => {
+      assert.equal(error.status, status);
+      assert.equal(error.retryAfter, "30");
+      assert.doesNotMatch(error.message, /fixture-secret/);
+      return true;
+    });
+  }
+});

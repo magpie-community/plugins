@@ -100,6 +100,7 @@
     if (theme) {
       url.searchParams.set('theme', theme.dark ? 'dark' : 'light');
       if (theme.lang) url.searchParams.set('lang', theme.lang);
+      if (theme.wall) url.searchParams.set('wall', '1');
     }
     const context = window.magpie?.context?.provider;
     if (context?.id) url.searchParams.set('provider', context.id);

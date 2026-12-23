@@ -986,9 +986,9 @@ test("/v1/systemone gives any caller the conclusion; the details take the operat
   assert.equal(leaks(routed), false);
 
   // A block: a code and a sentence, whatever blocked it; the detail is in the local log
-  for (const [options, state] of [[spent, {}], [sick, {}]]) {
-    const { answer, logged } = await silently(() => systemOne(state, options));
-    assert.deepEqual(answer.agentcompass, { targetModel: null, blocked: true, error: "no_route", message: "no candidate can serve this request" });
+  for (const [options, wait] of [[spent, { wait_for: { hours: 48 } }], [sick, {}]]) {
+    const { answer, logged } = await silently(() => systemOne({}, options));
+    assert.deepEqual(answer.agentcompass, { targetModel: null, blocked: true, error: "no_route", message: "no candidate can serve this request", ...wait });
     assert.equal(leaks(answer), false);
     assert.ok(logged.length > 0);
   }

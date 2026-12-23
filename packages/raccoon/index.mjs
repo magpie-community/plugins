@@ -6,17 +6,27 @@
 // (read-only; desktopAuthCandidates lists where). Chats are OpenAI-compatible
 // chat completions at /api/web/llm/v2/chat/completions.
 
-import { createHash, randomUUID, randomBytes } from "node:crypto"
+import { createHash, createCipheriv, randomUUID, randomBytes } from "node:crypto"
 import { createServer } from "node:http"
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
+import { homedir, release } from "node:os"
 import { dirname, join } from "node:path"
 
 const PROVIDER_ID = "raccoon"
+// Exact short ids measured with magpie#7668's double-reasoning 400:
+// the raccoon flash and flash-lite ids plus the issue's own -p spelling.
+const FLASH68_RACCOON_IDS = new Set([
+  "sn-sensenova-6-8-flash-lite", "sn-sensenova-6-8-flash", "sn-sensenova-6-8-flash-p",
+])
 const PROVIDER_NAME = "商汤小浣熊"
 const NPM = "@ai-sdk/openai-compatible"
 
-const mainOrigin = () => (process.env.RACCOON_MAIN_SITE_URL || "https://xiaohuanxiong.com").replace(/\/+$/, "")
+// www, not the bare domain: on some networks Volcengine's WAF in front of
+// both turns away every request whose Host is the bare xiaohuanxiong.com
+// (403, empty body) while www, the same service at the same address, is
+// served (plugins#2429). RACCOON_MAIN_SITE_URL still overrides it.
+const SITE = "https://www.xiaohuanxiong.com"
+const mainOrigin = () => (process.env.RACCOON_MAIN_SITE_URL || SITE).replace(/\/+$/, "")
 const authBase = () => (process.env.RACCOON_AUTH_API_BASE || `${mainOrigin()}/api/web/auth/v1`).replace(/\/+$/, "")
 const llmBase = () => (process.env.RACCOON_LLM_BASE_URL || `${mainOrigin()}/api/web/llm/v2`).replace(/\/+$/, "")
 
@@ -30,6 +40,81 @@ const desktopHeaders = () => ({
   "X-Client-Platform": desktopPlatform(),
   "X-Client-Version": "v1.0.0",
 })
+
+// ---- the desktop client's chat requests ---------------------------------------
+//
+// Raccoon's desktop client (1.3.0) sends its chats from its bundled agent
+// (box-agent 1.0.7, Python 3.12.13 with openai-python 2.8.0's AsyncOpenAI):
+// the SDK's own headers, and the host client's identity (box_agent.client_info
+// headers_for_url, given by the app's buildBoxAgentClientInfo: its package
+// name, desktop-<os>-<arch>, v<app version>, the system's version, channel
+// "official"). A chat sent with an agent's User-Agent, or magpie's, names
+// neither, while Raccoon's 200109 restriction ("非官方客户端访问", plugins#1839,
+// plugins#2290) is about which client a request comes from. So a chat goes
+// with these, and nothing else the host or the agent put on it.
+const CLIENT_APP_VERSION = "1.3.0"
+const CLIENT_PACKAGE = "@raccoon/office-desktop"
+const OPENAI_PYTHON = "2.8.0"
+const CPYTHON = "3.12.13"
+// box_agent.config LLMConfig.timeout, which the SDK names in every request
+const READ_TIMEOUT_S = "1200.0"
+
+// clientPlatform is buildBoxAgentClientInfo's normalizeDesktopPlatform.
+const clientPlatform = (plat = process.platform, arch = process.arch) => {
+  const os = plat === "darwin" ? "macos" : plat === "win32" ? "windows" : plat === "linux" ? "linux" : "unknown"
+  const a = arch === "ia32" ? "x86" : ["x64", "arm", "arm64"].includes(arch) ? arch : "unknown"
+  return `desktop-${os}-${a}`
+}
+
+// systemVersion is Electron's process.getSystemVersion(): macOS's product
+// version as major.minor.patch (not the Darwin kernel's, which os.release()
+// gives), and the kernel's release elsewhere (10.0.26100 on Windows).
+let systemVersionRead
+function systemVersion(plat = process.platform) {
+  if (plat !== "darwin") return release().trim()
+  if (systemVersionRead === undefined) {
+    systemVersionRead = ""
+    try {
+      const plist = readFileSync("/System/Library/CoreServices/SystemVersion.plist", "utf8")
+      const v = /<key>ProductVersion<\/key>\s*<string>([0-9.]+)<\/string>/.exec(plist)?.[1] ?? ""
+      const parts = v.split(".").filter(Boolean)
+      if (parts.length) systemVersionRead = [...parts, "0", "0"].slice(0, 3).join(".")
+    } catch {}
+  }
+  return systemVersionRead
+}
+
+// stainlessOS and stainlessArch are openai-python's platform names.
+const stainlessOS = (plat = process.platform) =>
+  plat === "darwin" ? "MacOS" : plat === "win32" ? "Windows" : plat === "linux" ? "Linux" : `Other:${plat}`
+const stainlessArch = (arch = process.arch) =>
+  arch === "arm64" ? "arm64" : arch === "x64" ? "x64" : arch === "ia32" ? "x32" : arch === "arm" ? "arm" : `other:${arch}`
+
+// clientChatHeaders are the headers the desktop client's chat request goes
+// with, before its sign-in and its conversation's.
+function clientChatHeaders(plat = process.platform, arch = process.arch) {
+  const h = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+    "User-Agent": `AsyncOpenAI/Python ${OPENAI_PYTHON}`,
+    "X-Stainless-Lang": "python",
+    "X-Stainless-Package-Version": OPENAI_PYTHON,
+    "X-Stainless-OS": stainlessOS(plat),
+    "X-Stainless-Arch": stainlessArch(arch),
+    "X-Stainless-Runtime": "CPython",
+    "X-Stainless-Runtime-Version": CPYTHON,
+    "X-Stainless-Async": "async:asyncio",
+    "x-stainless-retry-count": "0",
+    "x-stainless-read-timeout": READ_TIMEOUT_S,
+    "x-client-name": CLIENT_PACKAGE,
+    "x-client-platform": clientPlatform(plat, arch),
+    "x-client-version": `v${CLIENT_APP_VERSION}`,
+    "x-client-channel": "official",
+  }
+  const os = systemVersion(plat)
+  if (os) h["x-client-os-version"] = os
+  return h
+}
 
 const FALLBACK_MODELS = [
   { id: "raccoon-8c4485", name: "Raccoon-Work", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
@@ -163,6 +248,121 @@ function vendorErrorText(payload, fallback) {
   return fallback
 }
 
+// replySaid is what a reply's body says when vendorErrorText finds no message
+// in its JSON: the first ~200 characters of a body that isn't JSON, an HTML
+// page's tags dropped and whitespace collapsed, a token-like run masked. A
+// failed check-in's card and magpie's log then say more than the status
+// (plugins#2342). "" for an empty body and for one that is JSON, which read
+// as before.
+const SAID_MAX = 200
+const HTML_ENTITIES = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  plus: "+",
+  sol: "/",
+  equals: "=",
+  bsol: "\\",
+  percnt: "%",
+  colon: ":",
+  semi: ";",
+  comma: ",",
+  period: ".",
+  lowbar: "_",
+  hyphen: "-",
+  dash: "-",
+  tilde: "~",
+  quest: "?",
+  num: "#",
+}
+
+function decodeHtmlOnce(text) {
+  return text.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));/gi, (full, dec, hex, named) => {
+    if (dec !== undefined) {
+      const cp = Number(dec)
+      return cp >= 0x20 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    }
+    if (hex !== undefined) {
+      const cp = Number.parseInt(hex, 16)
+      return cp >= 0x20 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    }
+    return HTML_ENTITIES[named.toLowerCase()] ?? full
+  })
+}
+
+function decodeHtmlEntities(text) {
+  const s = String(text ?? "")
+  if (!s.includes("&")) return s
+  const once = decodeHtmlOnce(s)
+  return once.includes("&") ? decodeHtmlOnce(once) : once
+}
+
+function secretForms(secret) {
+  const bases = new Set()
+  const s = String(secret ?? "").trim()
+  if (s.length >= 8) bases.add(s)
+  if (/%[0-9a-f]{2}/i.test(s)) {
+    try {
+      const dec = decodeURIComponent(s).trim()
+      if (dec.length >= 8) bases.add(dec)
+    } catch {}
+  }
+  const forms = new Set()
+  for (const base of bases) {
+    const jsonEsc = JSON.stringify(base).slice(1, -1)
+    const uriComp = encodeURIComponent(base)
+    const uri = encodeURI(base)
+    for (const f of [
+      base,
+      base.replaceAll("/", "\\/"),
+      jsonEsc,
+      jsonEsc.replaceAll("/", "\\/"),
+      uriComp,
+      uriComp.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()),
+      uriComp.replaceAll("%20", "+"),
+      uri,
+      uri.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()),
+    ]) {
+      if (f.length >= 8) forms.add(f)
+    }
+  }
+  return [...forms].sort((a, b) => b.length - a.length)
+}
+
+function maskSaid(text, secret, max = SAID_MAX) {
+  let said = decodeHtmlEntities(text).replace(/\s+/g, " ").trim()
+  if (!said) return ""
+  for (const form of secretForms(secret)) said = said.replaceAll(form, "…")
+  said = said
+    .replace(/eyJ[A-Za-z0-9_-]{6,}(?:\.|%2[eE])[A-Za-z0-9_-]{6,}(?:(?:\.|%2[eE])[A-Za-z0-9_-]*)?/g, "…")
+    .replace(/\b(bearer)(?:\s+|%20)+[^\s"'\\,<>;）)]+/gi, "$1 …")
+  return said.length > max ? `${said.slice(0, max).trimEnd()}…` : said
+}
+
+function replySaid(text, secret) {
+  const raw = String(text ?? "").trim()
+  if (!raw) return ""
+  try {
+    JSON.parse(raw)
+    return ""
+  } catch {}
+  const head = raw.slice(0, 16384) // a page's start is enough for its first words
+  const plain = /^\s*</.test(head) ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : head
+  return maskSaid(plain, secret)
+}
+
+// vendorSaid is vendorErrorText's words, and what the reply's body says when
+// it has none of them.
+function vendorSaid(payload, fallback, text, secret) {
+  const fromJson = vendorErrorText(payload, "")
+  const said = fromJson ? maskSaid(fromJson, secret) : fallback
+  const more = replySaid(text, secret)
+  return more ? `${said}：${more}` : said
+}
+
 // ---- Desktop auth.json (read-only) ------------------------------------------
 //
 // The desktop app has moved this file between releases. Builds that keep a
@@ -249,7 +449,7 @@ async function callRefreshApi(refreshToken) {
     payload = JSON.parse(text) ?? {}
   } catch {}
   if (!res.ok) {
-    const msg = vendorErrorText(payload, `HTTP ${res.status}`)
+    const msg = vendorSaid(payload, `HTTP ${res.status}`, text, refreshToken)
     const err = new Error(`商汤小浣熊刷新 Token 失败: ${msg}`)
     if (res.status >= 400 && res.status < 500) err.signIn = "expired"
     throw err
@@ -257,7 +457,8 @@ async function callRefreshApi(refreshToken) {
   const data = payload?.data ?? {}
   const access = stripBearer(data?.access_token)
   if (!access) {
-    const msg = vendorErrorText(payload, "未返回新 Token")
+    const fromJson = vendorErrorText(payload, "")
+    const msg = (fromJson ? maskSaid(fromJson, refreshToken) : "") || "未返回新 Token"
     const err = new Error(`商汤小浣熊刷新 Token 失败: ${msg}`)
     err.signIn = "expired"
     throw err
@@ -293,6 +494,60 @@ async function renewToken(a, save) {
   return merged
 }
 
+// SETTLE_MS are the waits, one after another, for a save another process
+// of magpie's may be making when Raccoon turned a refresh token away: the
+// two spent it at once, and the one Raccoon answered saves what it got a
+// moment after. The sign-in is expired only once the store still holds the
+// token turned away after them (plugins#1909).
+const SETTLE_MS = [250, 500, 750]
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// storedNewer is the sign-in as stored now when it holds a refresh token
+// other than those named (spent ones), waiting SETTLE_MS for one; else
+// undefined.
+async function storedNewer(getAuth, ...spent) {
+  for (const ms of [0, ..._internal.settleMs]) {
+    if (ms) await sleep(ms)
+    const now = await getAuth().catch(() => undefined)
+    if (now?.type === "oauth" && now.refresh && now.source !== "desktop" && !spent.includes(now.refresh)) return now
+  }
+}
+
+// unsaved is the renewals whose save failed, by the refresh token the store
+// held (the one each spent): while the store still holds it, the renewal is
+// used and saved again. Another renewal saved meanwhile stands.
+const unsaved = new Map()
+
+// saveRenewed keeps a renewed sign-in, tried three times: Raccoon has spent
+// the refresh token it replaces, so one that never reaches the store signs
+// the account out at the next start (plugins#1909). One that fails is said
+// in magpie's log and kept in unsaved. true when saved, false when not,
+// undefined with no store.
+async function saveRenewed(client, body, spent) {
+  if (typeof client?.auth?.set !== "function") return undefined
+  let why
+  for (let i = 0; i < 3; i++) {
+    if (i) await sleep(100 * i)
+    try {
+      await client.auth.set({ path: { id: PROVIDER_ID }, body })
+      return true
+    } catch (e) {
+      why = e
+    }
+  }
+  try {
+    await client.app?.log?.({ body: { service: PROVIDER_ID, level: "error", message: `saving the renewed Raccoon sign-in: ${why?.message ?? why}; tried again at its next use` } })
+  } catch {}
+  if (spent) {
+    // a renewal of an unsaved one: the store holds the token the first spent
+    for (const [k, v] of unsaved) if (v.refresh === spent) unsaved.set(k, body)
+    unsaved.set(spent, body)
+    while (unsaved.size > 32) unsaved.delete(unsaved.keys().next().value)
+  }
+  return false
+}
+
 function isStale(a, marginMs = EARLY_MS) {
   const exp = Number(a?.expires) || jwtExpiryMs(a?.access)
   return exp > 0 && Date.now() >= exp - marginMs
@@ -321,7 +576,70 @@ function sameAccount(seat, read) {
   return true
 }
 
-async function currentAuth(client, auth, force = false) {
+// ---- Phone + password sign-in ------------------------------------------------
+// The login page encrypts phone and password with AES-CFB using config.publicKey
+// (senseraccoon2023) and base64(IV + ciphertext), no padding.
+const PASSWORD_PUBLIC_KEY = "senseraccoon2023"
+
+function encryptCredential(value, key = PASSWORD_PUBLIC_KEY) {
+  const raw = Buffer.from(String(key), "utf8")
+  if (![16, 24, 32].includes(raw.length)) throw new Error("INVALID_ENCRYPTION_CONFIG")
+  const iv = randomBytes(16)
+  const cipher = createCipheriv(`aes-${raw.length * 8}-cfb`, raw, iv)
+  return Buffer.concat([iv, cipher.update(String(value), "utf8"), cipher.final()]).toString("base64")
+}
+
+// The nation codes the password endpoint takes: the login page's own
+// regions list (中国大陆 / 中国香港 / 中国澳门 / 日本), and nothing else —
+// every other code answers COMMON_NATION_CODE_UNSUPPORTED. Longest first,
+// so +852 is read as +852 and not +85.
+const NATION_CODES = ["+852", "+853", "+86", "+81"]
+const DEFAULT_NATION = "+86"
+
+// Splits what a person types into the code the vendor wants and the number
+// after it. A listed code is taken as a whole; a number with no + is the
+// mainland's. Any other code is reported rather than truncated to its first
+// digit — "+44…" used to split as +4 and "+886…" as +8, which the endpoint
+// then refused as an unsupported nation code while naming a code the person
+// never typed.
+function splitPhone(raw) {
+  const text = String(raw ?? "").trim().replace(/[\s-]/g, "")
+  if (!text.startsWith("+")) {
+    if (!/^\d{6,15}$/.test(text)) throw new Error("手机号格式不正确")
+    return { nation: DEFAULT_NATION, phone: text }
+  }
+  for (const code of NATION_CODES) {
+    if (!text.startsWith(code)) continue
+    const phone = text.slice(code.length)
+    if (!/^\d{6,15}$/.test(phone)) throw new Error("手机号格式不正确")
+    return { nation: code, phone }
+  }
+  // The typed code is not guessed: a greedy +\d{1,3} would read +16505551234
+  // as +165. The number as typed is what the message shows.
+  throw new Error(`商汤小浣熊的密码登录只支持 ${NATION_CODES.join(" / ")}，不支持 ${text}`)
+}
+
+async function passwordSignIn(rawPhone, password) {
+  const { nation, phone } = splitPhone(rawPhone)
+  if (!password) throw new Error("密码不能为空")
+  const res = await fetch(`${mainOrigin()}/api/iam/v1/auth/login/password/phone`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json", Origin: mainOrigin(), Referer: `${mainOrigin()}/login` },
+    body: JSON.stringify({ nation_code: nation, phone: encryptCredential(phone), password: encryptCredential(password) }),
+    signal: AbortSignal.timeout(30_000),
+  })
+  const payload = await res.json().catch(() => ({}))
+  const data = payload?.data ?? {}
+  const access = stripBearer(data?.access_token)
+  if (!res.ok || !access) throw new Error(vendorErrorText(payload, `手机号密码登录失败 (HTTP ${res.status})`))
+  return toSuccessAuth(access, stripBearer(data?.refresh_token))
+}
+
+
+// opts.getAuth reads the store again (the request path, usage, checkin): a
+// refresh token Raccoon turned away is then waited on for another process's
+// save. opts.host is magpie's auth.refresh, which saves what it gives itself.
+async function currentAuth(client, auth, force = false, opts = {}) {
   if (auth?.source === "desktop") {
     const d = readDesktopAuth()
     // the app holds this seat's account: its token is the newest there is,
@@ -356,7 +674,22 @@ async function currentAuth(client, auth, force = false) {
     throw err
   }
 
-  let a = { ...auth }
+  const save = opts.host
+    ? async (body) => {
+        try {
+          await client?.auth?.set?.({ path: { id: PROVIDER_ID }, body })
+        } catch {}
+      }
+    : (body) => saveRenewed(client, body, auth.refresh)
+  // a renewal whose save failed: saved now, the store still holding the
+  // token it spent; magpie's auth.refresh (host) is given it to save
+  let base = auth
+  const left = auth.refresh ? unsaved.get(auth.refresh) : undefined
+  if (left) {
+    base = { ...auth, ...left }
+    if (!opts.host && (await saveRenewed(client, base, auth.refresh))) unsaved.delete(auth.refresh)
+  }
+  let a = { ...base }
   for (let i = 0; i < 8 && a.refresh; i++) {
     const d = renewed.get(a.refresh)
     if (!d || Date.now() - d.at >= KEEP_RENEWED_MS) break
@@ -365,11 +698,7 @@ async function currentAuth(client, auth, force = false) {
   if (!a.expires && a.access) a.expires = jwtExpiryMs(a.access)
   const alreadyRenewed = a.access !== auth.access || a.refresh !== auth.refresh
   if ((alreadyRenewed || !force) && !isStale(a, EARLY_MS)) {
-    if (alreadyRenewed) {
-      try {
-        await client?.auth?.set?.({ path: { id: PROVIDER_ID }, body: a })
-      } catch {}
-    }
+    if (a.access !== base.access || a.refresh !== base.refresh) await save(a)
     return { a, didRenew: alreadyRenewed }
   }
   if (!a.refresh) {
@@ -378,21 +707,295 @@ async function currentAuth(client, auth, force = false) {
     err.signIn = "expired"
     throw err
   }
-  const next = await renewToken(a, async (updated) => {
-    try {
-      await client?.auth?.set?.({ path: { id: PROVIDER_ID }, body: updated })
-    } catch {}
-  })
+  let next
+  try {
+    next = await renewToken(a, save)
+  } catch (e) {
+    // spent by someone else (another process of magpie's), who saved the
+    // new one, or is saving it: that one is used. Expired only when the
+    // store still holds the one turned away (plugins#1909).
+    const again = opts.again ?? 0
+    const now = e?.signIn === "expired" && opts.getAuth && again < 3 ? await storedNewer(opts.getAuth, a.refresh, auth.refresh) : undefined
+    if (!now) throw e
+    const theirs = await currentAuth(client, now, false, { ...opts, again: again + 1 })
+    return { a: theirs.a, didRenew: true }
+  }
   return { a: next, didRenew: true }
 }
 
 // ---- Models catalog ---------------------------------------------------------
 
-let catalogCache = { origin: "", models: null, at: 0 }
+//
+// The catalog is the account's own. Raccoon lists a paid account's models with
+// a "-p" suffix on every id (`sn-qwen4-max-p`) and a free account's without one
+// (`sn-kimi-k3-1-pro`), and a paid account is listed models a free one is not
+// (`sn-qwen4-max`). magpie asks each account's list with that account's own
+// sign-in (host.js: `ph.models(given, { auth: authCopy(k) })`) and tries the
+// accounts that list a model first, so one account's list must never answer for
+// another: a cache shared by every account gave the free account's bare ids to
+// the paid ones, and the paid ones' `-p` ids to it, for as long as the entry
+// was fresh.
+const CATALOG_MAX_ACCOUNTS = 32
+// catalogs keeps each account's list: `${base}\n${accountKey}` → { models, at }.
+const catalogs = new Map()
+// catalogPending is the read under way for a key, so two asks share one fetch.
+const catalogPending = new Map()
+// kinds are the spellings of catalog this host has read: "paid" for one that
+// puts "-p" on its ids, "free" for one that does not. A model is listed once,
+// without the suffix, only once both have been read: with one kind alone the
+// vendor's own ids say everything, and nothing a user picked changes.
+const kinds = new Set()
+// kindsWait is how long a listing waits for the other kind to be read. The host
+// asks every account side by side, so a second account's catalog lands within a
+// moment of the first; the wait keeps a listing from depending on which was read
+// first. A host with one kind alone waits it out, once a listing.
+const kindsWait = { ms: 150 }
+
+// accountKeyOf names the account a sign-in belongs to without keeping its
+// token: the account's own id or uid when the record has one, else a digest of
+// the access token (a record with neither, and a token renewed in between).
+function accountKeyOf(a) {
+  const id = String(a?.accountId ?? a?.uid ?? "").trim()
+  if (id) return id
+  const access = stripBearer(a?.access ?? "")
+  return access ? createHash("sha256").update(access).digest("hex").slice(0, 16) : ""
+}
+
+const catalogKey = (base, accountKey) => `${base}\n${accountKey}`
+
+function keepCatalog(key, models) {
+  catalogs.delete(key)
+  catalogs.set(key, { models, at: Date.now() })
+  // the least recently read accounts go first when the map is full
+  while (catalogs.size > CATALOG_MAX_ACCOUNTS) catalogs.delete(catalogs.keys().next().value)
+}
+
+// catalogOf is the account's own list as last read, or null when none was.
+function catalogOf(accountKey) {
+  return catalogs.get(catalogKey(llmBase(), accountKey))?.models ?? null
+}
+
+// outputsNamed remembers the models whose output limit the vendor's catalog
+// names, as apart from the 64,000 a catalog that names none is given.
+const outputsNamed = new WeakSet()
 
 function numOf(v) {
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v.trim()) : NaN
   return Number.isFinite(n) && n >= 0 ? n : undefined
+}
+
+// ---- thinking levels --------------------------------------------------------
+//
+// The vendor does not take OpenAI's reasoning_effort: it takes a private field,
+// raccoon_thinking_level, whose values are level_1 ... level_5 and whose valid set
+// differs per model (a model may publish level_1/level_3/level_5 or
+// level_1/level_2/level_4/level_5). The catalog publishes both in
+// params.raccoon_thinking, so the levels are read from it rather than guessed.
+
+// EFFORT_LEVEL is the level each effort name means, straight off the vendor's own
+// labels: level_1 Minimal, level_2 Low, level_3 Medium, level_4 High, level_5 Max.
+// A model that publishes all five gets a one-to-one mapping.
+const EFFORT_NAMES = ["minimal", "low", "medium", "high", "max"]
+const EFFORT_LEVEL = { minimal: 1, low: 2, medium: 3, high: 4, max: 5, xhigh: 5 }
+
+function normalizeRaccoonThinking(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const levels = (Array.isArray(raw.display_levels) ? raw.display_levels : [])
+    .map((l) => {
+      const value = String(l?.value ?? l?.level ?? "").trim()
+      const label = String(l?.label ?? "").trim()
+      return value ? { value, label } : null
+    })
+    .filter(Boolean)
+  const supported = raw.supported === true
+  const canDisable = raw.can_disable === true
+  const defaultLevel = String(raw.default_level ?? "").trim()
+  if (!supported && !levels.length) return null
+  return { supported, canDisable, defaultLevel, levels }
+}
+
+// levelNumber reads the N of level_N, so a model that skips a level still sorts.
+function levelNumber(value) {
+  const m = /^level[_-]?(\d+)$/i.exec(String(value ?? "").trim())
+  return m ? Number(m[1]) : NaN
+}
+
+function levelsOf(thinking) {
+  return [...(thinking?.levels ?? [])].sort(
+    (a, b) => (levelNumber(a.value) || 0) - (levelNumber(b.value) || 0),
+  )
+}
+
+// levelForEffort turns an effort name into one of the levels this model
+// publishes, or null when the model publishes none. A model missing the level an
+// effort names (qwen4 has level_1/3/5, not 2 or 4) takes the next level up; when
+// it publishes nothing above, the highest it has.
+function levelForEffort(effort, thinking) {
+  if (!thinking || !levelsOf(thinking).length) return null
+  const name = String(effort ?? "").trim().toLowerCase()
+  if (!name) return null
+  if (name === "off" || name === "none") return thinking.canDisable ? "off" : null
+  const ordered = levelsOf(thinking)
+  // the name itself may be a level ("level_3"), its number ("3"), or a label ("Medium")
+  const byName = ordered.find(
+    (l) =>
+      l.value.toLowerCase() === name ||
+      (l.label && l.label.toLowerCase() === name) ||
+      levelNumber(l.value) === Number(name),
+  )
+  if (byName) return byName.value
+  const target = EFFORT_LEVEL[name]
+  if (target === undefined) return null
+  const numbers = ordered.map((l) => levelNumber(l.value))
+  if (numbers.every((n) => Number.isFinite(n))) {
+    const above = ordered.find((l) => levelNumber(l.value) >= target)
+    if (above) return above.value
+    return ordered[ordered.length - 1].value
+  }
+  // levels that are not level_N: fall back to their place in the sorted list
+  const index = Math.round(((ordered.length - 1) * (target - 1)) / 4)
+  return ordered[index]?.value ?? null
+}
+
+// objectParams gives every Chat Completions function tool whose parameters
+// schema says no type the type a tool's arguments always have, an object, and
+// an empty properties map when it has none. SenseTime answers a tool with
+// `"parameters": {}` (what dsh sends for list_agents) with 400 "tools.N.
+// function.parameters must be a JSON Schema of type object" (plugins#2768),
+// so one argument-less tool fails the whole turn. A schema that names a type
+// goes as given, and nothing below the root is touched. Returns whether the
+// body changed.
+function objectParams(body) {
+  if (!body || typeof body !== "object" || !Array.isArray(body.tools)) return false
+  let changed = false
+  for (const tool of body.tools) {
+    const fn = tool && typeof tool === "object" ? tool.function : null
+    const p = fn && typeof fn === "object" ? fn.parameters : undefined
+    if (!p || typeof p !== "object" || Array.isArray(p) || "type" in p) continue
+    fn.parameters = { type: "object", ...p, ...(p.properties ? {} : { properties: {} }) }
+    changed = true
+  }
+  return changed
+}
+
+// applyThinkingLevel rewrites a request body for the vendor: the level is set for
+// the effort asked for, and the effort name never goes out — the vendor reads it
+// as a different knob and thinks measurably less when it sees one, so once the
+// model's levels are known the field is dropped even when no level matches.
+// Returns null when there is nothing to change.
+function applyThinkingLevel(bodyText, thinking) {
+  if (typeof bodyText !== "string" || !bodyText.trim()) return null
+  if (!thinking || !levelsOf(thinking).length) return null
+  let body
+  try {
+    body = JSON.parse(bodyText)
+  } catch {
+    return null
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null
+  let changed = false
+  const level = levelForEffort(body.reasoning_effort, thinking)
+  if (level === "off") {
+    // the vendor's "off" value does not stop a model that thinks by default
+    // (measured on sn-deepseek-v4-1-flash-1017: "off" 452 tokens, no field 409),
+    // so the best this can do is fall back to the model's own default.
+    if ("raccoon_thinking_level" in body) {
+      delete body.raccoon_thinking_level
+      changed = true
+    }
+  } else if (level && body.raccoon_thinking_level !== level) {
+    body.raccoon_thinking_level = level
+    changed = true
+  }
+  if ("reasoning_effort" in body) {
+    delete body.reasoning_effort
+    changed = true
+  }
+  return changed ? JSON.stringify(body) : null
+}
+
+// variantsFor is the level picker a client reads: an effort name, or off, mapped
+// to the field the vendor wants.
+function variantsFor(thinking) {
+  if (!thinking || !levelsOf(thinking).length) return {}
+  const out = {}
+  if (thinking.canDisable) out.off = {}
+  for (const name of EFFORT_NAMES) {
+    const level = levelForEffort(name, thinking)
+    if (level && level !== "off") out[name] = { raccoon_thinking_level: level }
+  }
+  return out
+}
+
+// thinkingOf finds a model's levels in the cached catalog. Three spellings of the
+// same model have to meet: the id the catalog carries (which some builds suffix
+// with "-p"), the bare id a client asks for, and the id the gateway prefixes with
+// its provider.
+function thinkingOf(modelId, models) {
+  const id = String(modelId ?? "").trim()
+  if (!id) return null
+  const bare = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id
+  const norm = (s) => String(s ?? "").trim().toLowerCase().replace(/-p$/, "")
+  const wanted = norm(bare)
+  if (!wanted) return null
+  const hit = (models ?? []).find((m) => norm(m.id) === wanted)
+  return hit?.thinking ?? null
+}
+
+// modelFor names the model an account's own catalog gives a request: the id as
+// asked when the account lists it, the account's own spelling of it when it
+// lists the other one (a paid account's "-p" id for a bare one, a free
+// account's bare id for a "-p" one), and null when it lists neither. A
+// gateway's provider prefix (`raccoon/…`) is not part of a vendor's id.
+function modelFor(requestedModel, models) {
+  const asked = String(requestedModel ?? "").trim()
+  if (!asked) return null
+  const bare = asked.includes("/") ? asked.slice(asked.lastIndexOf("/") + 1) : asked
+  const ids = new Set((models ?? []).map((m) => String(m?.id ?? "")))
+  if (ids.has(bare)) return asked
+  const other = bare.endsWith("-p") ? bare.slice(0, -2) : `${bare}-p`
+  return ids.has(other) ? other : null
+}
+
+// capOutput lowers a request's output limit to what the model takes. Raccoon
+// refuses a chat whose `max_completion_tokens` is above the model's own
+// `params.max_tokens` ("model[MiniMax-M4] does not support max tokens > 262144
+// (2013)", measured; `max_tokens` is not checked, 4,194,304 was served), and an
+// agent that asks for the window it was told — a routing group's 1M, pi-ai's 4M
+// default — is then refused outright, with no other member tried. Only a limit
+// the catalog names caps: the 64,000 a catalog that names none is given is a
+// guess, and a guess never shortens a request. Returns true when the body changed.
+function capOutput(body, model) {
+  const limit = model?.output
+  if (!body || typeof body !== "object" || !outputsNamed.has(model) || !Number.isFinite(limit) || limit <= 0) return false
+  let changed = false
+  for (const field of ["max_tokens", "max_completion_tokens"]) {
+    if (typeof body[field] === "number" && body[field] > limit) {
+      body[field] = limit
+      changed = true
+    }
+  }
+  return changed
+}
+
+// unservedAnswer says an account does not serve a model, in the words magpie
+// reads as the model's own refusal (provider.ModelUnserved): a 403 or 404 that
+// names the model, with nothing of a quota, a balance or a rate limit, fails the
+// request over to the provider's next account and leaves the sign-in alone. A
+// 401 for a model marked every account as needing a new sign-in (plugins#468).
+function unservedAnswer(requestedModel, signInState) {
+  const named = String(requestedModel ?? "").slice(0, 120)
+  return new Response(
+    JSON.stringify({
+      error: {
+        message: `商汤小浣熊: this account does not serve model ${named} (model_not_found)`,
+        type: "invalid_request_error",
+        code: "model_not_found",
+        param: "model",
+      },
+    }),
+    { status: 404, headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": signInState } },
+  )
 }
 
 function parseCatalog(payload) {
@@ -410,23 +1013,34 @@ function parseCatalog(payload) {
       const tags = (Array.isArray(entry?.tags) ? entry.tags : []).map((t) => String(t ?? "").trim().toLowerCase()).filter(Boolean)
       const images = tags.some((t) => t === "vision" || t === "image" || t === "image-understanding")
       const context = Math.floor(numOf(entry?.context_window ?? entry?.contextWindow ?? entry?.params?.context_window ?? entry?.params?.contextWindow) || 200_000)
-      const output = Math.floor(numOf(entry?.max_tokens ?? entry?.maxTokens ?? entry?.params?.max_tokens ?? entry?.params?.maxTokens) || 64_000)
+      const listedOutput = numOf(entry?.max_tokens ?? entry?.maxTokens ?? entry?.params?.max_tokens ?? entry?.params?.maxTokens)
+      const output = Math.floor(listedOutput || 64_000)
       const baseRate = numOf(entry?.billing_multiplier)
       const effRate = numOf(entry?.billing_effective_multiplier)
       const rate = effRate ?? baseRate
       const free = rate === 0
       const rateWas = baseRate !== undefined && effRate !== undefined && effRate < baseRate ? baseRate : undefined
-      out.push({
+      // The catalog already says whether a model thinks and at which levels;
+      // claiming thinking for every model is what #598 opened about. A catalog
+      // that names no raccoon_thinking at all keeps the old claim, so nothing
+      // regresses before the vendor serves the field.
+      const rawThinking = entry?.params?.raccoon_thinking
+      const thinking = normalizeRaccoonThinking(rawThinking)
+      const declaresThinking = !!rawThinking && typeof rawThinking === "object" && !Array.isArray(rawThinking)
+      const model = {
         id,
         name: displayName,
         context,
         output,
         images,
-        reasoning: true,
+        reasoning: declaresThinking ? thinking?.supported === true : true,
+        ...(thinking ? { thinking } : {}),
         free,
         ...(rate !== undefined ? { rate } : {}),
         ...(rateWas !== undefined ? { rateWas } : {}),
-      })
+      }
+      if (Number.isFinite(listedOutput)) outputsNamed.add(model)
+      out.push(model)
     }
   }
   if (!seen.has("raccoon-chat-ml-5-5")) {
@@ -435,23 +1049,87 @@ function parseCatalog(payload) {
   return out
 }
 
-async function fetchLiveModels(token) {
+async function fetchLiveModels(token, accountKey = "", { refresh = false } = {}) {
   const base = llmBase()
-  if (catalogCache.models && catalogCache.origin === base && Date.now() - catalogCache.at < CATALOG_TTL_MS) {
-    return catalogCache.models
+  const key = catalogKey(base, accountKey)
+  const kept = catalogs.get(key)
+  if (!refresh && kept && Date.now() - kept.at < CATALOG_TTL_MS) {
+    noteKind(kept.models)
+    return kept.models
   }
-  const headers = { Accept: "application/json" }
-  if (token) headers.Authorization = "Bearer " + stripBearer(token)
-  const res = await fetch(`${base}/model_catalog`, {
-    headers,
-    signal: AbortSignal.timeout(10_000),
-  })
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  const payload = await res.json()
-  const models = parseCatalog(payload)
-  if (!models.length) throw new Error("empty catalog")
-  catalogCache = { origin: base, models, at: Date.now() }
-  return models
+  const running = catalogPending.get(key)
+  if (running) return running
+  const read = (async () => {
+    const headers = { Accept: "application/json" }
+    if (token) headers.Authorization = "Bearer " + stripBearer(token)
+    const res = await fetch(`${base}/model_catalog`, {
+      headers,
+      signal: AbortSignal.timeout(10_000),
+    })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const payload = await res.json()
+    const models = parseCatalog(payload)
+    if (!models.length) throw new Error("empty catalog")
+    noteKind(models)
+    keepCatalog(key, models)
+    return models
+  })()
+  catalogPending.set(key, read)
+  try {
+    return await read
+  } finally {
+    if (catalogPending.get(key) === read) catalogPending.delete(key)
+  }
+}
+
+// noteKind records which spelling of catalog models is: the kind this host has
+// now read.
+function noteKind(models) {
+  kinds.add((models ?? []).some((m) => /-p$/.test(String(m?.id ?? ""))) ? "paid" : "free")
+}
+
+// settled says whether both kinds have been read, waiting kindsWait.ms for the
+// other one when only one has been: a listing that has read one kind alone keeps
+// the vendor's ids, so it must not answer before the account asked beside it has
+// had its moment to be read.
+async function settled() {
+  const until = Date.now() + kindsWait.ms
+  while (kinds.size < 2 && Date.now() < until) await new Promise((r) => setTimeout(r, 10))
+  return kinds.size >= 2
+}
+
+// warmCatalog reads the catalog for a chat request that arrives before any model
+// listing. It waits at most WARM_WAIT_MS, and a read that failed is not tried
+// again for WARM_RETRY_MS, so a slow or failing catalog never holds every
+// request up for fetchLiveModels' 10s.
+const WARM_WAIT_MS = 2_000
+const WARM_RETRY_MS = 60_000
+// catalogWarm keeps, per account, the read a chat is waiting for and when a read
+// that failed may be tried again.
+const catalogWarm = new Map()
+
+async function warmCatalog(token, accountKey = "") {
+  const key = catalogKey(llmBase(), accountKey)
+  if (catalogs.has(key)) return
+  let w = catalogWarm.get(key)
+  if (!w) {
+    w = { retryAt: 0, pending: null }
+    catalogWarm.set(key, w)
+    while (catalogWarm.size > CATALOG_MAX_ACCOUNTS) catalogWarm.delete(catalogWarm.keys().next().value)
+  }
+  if (!w.pending) {
+    if (Date.now() < w.retryAt) return
+    w.pending = fetchLiveModels(token, accountKey)
+      .catch(() => {
+        w.retryAt = Date.now() + WARM_RETRY_MS
+      })
+      .finally(() => {
+        w.pending = null
+      })
+  }
+  let timer
+  await Promise.race([w.pending, new Promise((r) => (timer = setTimeout(r, WARM_WAIT_MS)))])
+  clearTimeout(timer)
 }
 
 // fellBack marks a list that isn't the account's own: magpie's plugin host
@@ -502,11 +1180,111 @@ function runtimeModel(provider, m) {
       interleaved: false,
     },
     release_date: "",
-    variants: {},
+    variants: variantsFor(m.thinking),
     free: !!m.free,
     ...(m.rate !== undefined ? { rate: m.rate } : {}),
     ...(m.rateWas !== undefined ? { rateWas: m.rateWas } : {}),
   }
+}
+
+// listedModels is an account's catalog as magpie lists it.
+//
+// With both kinds of account on this host (mixed), each model is listed once,
+// under the id without the "-p" a paid account's catalog puts on every model.
+// Raccoon gives a paid account `sn-kimi-k3-1-pro-p` and a free one
+// `sn-kimi-k3-1-pro`; listed as the vendor spells them, one model is two in
+// every picker, and a routing group has to be told which accounts may serve
+// which. A request goes out as the serving account's own catalog spells it
+// (modelFor), and a model only a paid account is given is listed by that
+// account alone. Each model says it was listed by `<id>-p` before (`former`):
+// a pick, a group member, a fallback or an agent's setting naming that id stays
+// this model's, and the request reaches the loader under it. The host takes a
+// model's entry from the first account that lists it, so an account whose own
+// catalog never carried the `-p` says it too; an id no account lists is one no
+// picker offers.
+//
+// With one kind alone, the vendor's ids are listed as they are: they say
+// everything already, and nothing a user picked changes. A paid account's model
+// then says the id without the suffix was its model's (`former`), the id a host
+// that comes to hold both kinds lists it under. An account whose catalog carries
+// both spellings of one model keeps the first of each kind.
+function listedModels(provider, models, mixed) {
+  const out = {}
+  for (const m of models ?? []) {
+    const vendorId = String(m?.id ?? "")
+    const id = vendorId.replace(/-p$/, "")
+    if (!id) continue
+    if (mixed) {
+      if (out[id]) continue
+      out[id] = { ...runtimeModel(provider, { ...m, id }), former: [`${id}-p`] }
+    } else {
+      if (out[vendorId]) continue
+      out[vendorId] = { ...runtimeModel(provider, m), ...(vendorId !== id ? { former: [id] } : {}) }
+    }
+  }
+  return out
+}
+
+// ---- An account Raccoon restricted ------------------------------------------
+//
+// Raccoon answers a chat on an account its risk control flagged with code
+// 200109, HTTP 429: "检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将
+// 在几小时后自动解除，期间不支持提前恢复" (plugins#1839). The account is out
+// for "a few hours" and can't be let back sooner. Passed on bare, the 429
+// named no time, so it read as a rate limit: the account was asked again a
+// minute later, then every few minutes, each ask refused, and each one more
+// "abnormal call" on an account already flagged for them.
+//
+// Answered instead as a 429 that says when it is back: resets_at (unix
+// seconds) in the error, which magpie believes for hours (a Retry-After
+// alone it holds to an hour), and Retry-After, for OpenCode and any agent
+// that waits on it. Three hours: "几小时" is more than one or two, and with no
+// early recovery a rest that ends too soon only adds refused asks; one more
+// ask every three hours costs the account little, and magpie's Routing page
+// lifts a rest at once for a user who knows it is back.
+const RESTRICTED_CODE = 200109
+const RESTRICTED_REST_S = 3 * 60 * 60
+
+// restrictedSaid says a refusal's body is Raccoon's 200109: as its code, at
+// the top or under error, or written in its words ("… [200109]").
+function restrictedSaid(payload, text) {
+  if ([payload?.code, payload?.error?.code].some((c) => c != null && String(c).trim() === String(RESTRICTED_CODE))) return true
+  return text.includes(`[${RESTRICTED_CODE}]`)
+}
+
+// restrictedAnswer is the answer for res when it is Raccoon's 429 with code
+// 200109, and null for any other answer, which goes on as it came. Only a
+// 429's body is read here: it is the status the restriction comes with,
+// and any other answer, a stream above all, is left unread.
+async function restrictedAnswer(res, signInState, secret) {
+  if (res.status !== 429) return null
+  let text = ""
+  try {
+    text = await res.clone().text()
+  } catch {
+    return null
+  }
+  let payload = null
+  try {
+    payload = JSON.parse(text)
+  } catch {}
+  if (!restrictedSaid(payload, text)) return null
+  res.body?.cancel().catch(() => {})
+  const fromJson = vendorErrorText(payload, "")
+  const said = (fromJson ? maskSaid(fromJson, secret) : replySaid(text, secret)) || "商汤小浣熊已临时限制这个账号"
+  const message = `${said}${said.includes(String(RESTRICTED_CODE)) ? "" : ` [${RESTRICTED_CODE}]`}（这个账号暂停使用 3 小时）`
+  const resetsAt = Math.ceil(Date.now() / 1000) + RESTRICTED_REST_S
+  return new Response(
+    JSON.stringify({ error: { message, type: "raccoon_restricted", code: RESTRICTED_CODE, resets_at: resetsAt } }),
+    {
+      status: 429,
+      headers: {
+        "Content-Type": "application/json",
+        "Retry-After": String(RESTRICTED_REST_S),
+        "X-Magpie-Sign-In": signInState,
+      },
+    },
+  )
 }
 
 // ---- SSE model rewrite ------------------------------------------------------
@@ -589,12 +1367,12 @@ async function apiGetJson(path, token, extraHeaders = {}, method = "GET") {
     payload = JSON.parse(text) ?? {}
   } catch {}
   if (res.status === 401) {
-    const err = new Error(vendorErrorText(payload, "登录态已过期"))
+    const err = new Error(vendorSaid(payload, "登录态已过期", text, stripBearer(token)))
     err.status = 401
     err.signIn = "expired"
     throw err
   }
-  if (!res.ok) throw new Error(vendorErrorText(payload, `HTTP ${res.status}`))
+  if (!res.ok) throw new Error(vendorSaid(payload, `HTTP ${res.status}`, text, stripBearer(token)))
   if (typeof payload?.code === "number" && payload.code !== 0) {
     const err = new Error(vendorErrorText(payload, `code=${payload.code}`))
     if (payload.code === 200001 || payload.code === 200003) {
@@ -624,23 +1402,85 @@ async function claimDesktopOnboardingGrant(token) {
   return { points: 0, settled: false }
 }
 
-// allBills is the account's grant (income) bills. The endpoint caps a page
-// at 100 rows and ignores paging.offset; on a busy account the newest rows
-// are all spends, so the grants a balance is made of fall out of view and
-// the Credits window disappears. "type=income" asks the vendor for grants
-// only (daily/reward/topup), which is what the window is built from. A
-// vendor that refuses the filter keeps the old paged read.
+// BILLS_V2_LIMIT and BILLS_V2_PAGES bound a read of /points/v2/bills: a page
+// of 100 rows (v1's cap), and at most 5 pages (500 grants, over a year of
+// daily grants). A read cut off there is marked full, as v1's one page was.
+const BILLS_V2_LIMIT = 100
+const BILLS_V2_PAGES = 5
+
+// incomeBillsV2 is the account's income bills from /points/v2/bills, the
+// endpoint the vendor's desktop client reads them from: paging.limit, type
+// and cursor in, items and next_cursor out, read page by page until no
+// next_cursor comes back. /points/v1/bills answers 403 to every oauth
+// sign-in (plugins #1833: 42 of 42, with or without a device id or the
+// desktop headers) while v2 lists the same day's daily_grant. A cursor that
+// comes back a second time (the vendor ignoring it) or a read cut off at
+// BILLS_V2_PAGES is marked full: what it lists may leave grants out.
+async function incomeBillsV2(token) {
+  const items = []
+  const keys = new Set()
+  const cursors = new Set()
+  let cursor = ""
+  for (let page = 0; page < BILLS_V2_PAGES; page++) {
+    const q = new URLSearchParams({ type: "income", "paging.limit": String(BILLS_V2_LIMIT) })
+    if (cursor) q.set("cursor", cursor)
+    const d = await apiGetJson(`/api/web/points/v2/bills?${q}`, token)
+    if (!Array.isArray(d?.items)) throw new Error("v2 积分账单没有 items")
+    for (const item of d.items) {
+      const k = billKey(item)
+      if (keys.has(k)) continue
+      keys.add(k)
+      items.push(item)
+    }
+    const next = d.next_cursor ?? d.paging?.next_cursor
+    const nextCursor = next == null ? "" : String(next)
+    if (!nextCursor || d.items.length === 0) return { items, full: false }
+    if (cursors.has(nextCursor)) return { items, full: true }
+    cursors.add(nextCursor)
+    cursor = nextCursor
+  }
+  return { items, full: true }
+}
+
+// allBills is the account's grant (income) bills, from /points/v2/bills
+// first (incomeBillsV2). v1 stays behind it for a sign-in v2 refuses: on v1
+// the endpoint caps a page at 100 rows and ignores paging.offset; on a busy
+// account the newest rows are all spends, so the grants a balance is made
+// of fall out of view and the Credits window disappears. "type=income" asks
+// the vendor for grants only (daily/reward/topup), which is what the window
+// is built from. A vendor that refuses the filter keeps the old paged read.
+// A v1 page that comes back full may have left grants out (offset is
+// ignored, so there is no next page to read), so it is marked full: what it
+// lists is then a floor, not every grant (plugins #1807).
+// An expired sign-in is said at once; when every read fails, the error is
+// v2's, the endpoint the vendor's own client reads.
 async function allBills(token) {
+  let first
+  try {
+    return await incomeBillsV2(token)
+  } catch (e) {
+    if (e?.signIn === "expired") throw e
+    first = e
+  }
   try {
     const income = await apiGetJson(`/api/web/points/v1/bills?type=income&paging.limit=200&paging.offset=0`, token)
-    if (Array.isArray(income?.items)) return income
-  } catch {}
-  let bills = null
-  for (const limit of [1000, 5000]) {
-    bills = await apiGetJson(`/api/web/points/v1/bills?paging.limit=${limit}&paging.offset=0`, token)
-    if (!Array.isArray(bills?.items) || bills.items.length < limit) break
+    if (Array.isArray(income?.items)) return { ...income, full: income.items.length >= 200 }
+  } catch (e) {
+    if (e?.signIn === "expired") throw e
   }
-  return bills
+  let bills = null
+  try {
+    for (const limit of [1000, 5000]) {
+      bills = await apiGetJson(`/api/web/points/v1/bills?paging.limit=${limit}&paging.offset=0`, token)
+      if (!Array.isArray(bills?.items)) break
+      if (bills.items.length < limit) return bills
+    }
+  } catch (e) {
+    if (e?.signIn === "expired") throw e
+    throw first
+  }
+  if (Array.isArray(bills?.items)) return { ...bills, full: true }
+  throw first
 }
 
 // availablePoints is the account's balance. /points/v1/balance answers 403,
@@ -725,12 +1565,26 @@ function saveTop(account, grants, top) {
 }
 
 // The daily pool: 300 credits granted per day, each slice lasting 7 days, so
-// the ceiling the vendor's own rule implies is 2,100. This is only the window's
-// limit; the remaining side always comes from the vendor's daily_points, never
-// from this arithmetic. A vendor that grants more per day still reads right,
-// because the bills' unexpired daily grants are summed too and the limit takes
-// whichever is larger.
+// the ceiling the vendor's own rule implies is 2,100. The pool's limit is the
+// unexpired daily grants the bills list (dailyPoolLimit); this ceiling is only
+// what it falls back to when the bills can't say. The remaining side always
+// comes from the vendor's daily_points, never from this arithmetic.
 const DAILY_POOL_CAP = 2100
+
+// dailyPoolLimit is what the daily pool holds when nothing of it is spent:
+// the face value of its unexpired daily grants. On a day whose grant isn't
+// claimed yet that is six grants (1,800), not seven, and a fixed 2,100 read
+// the unclaimed 300 as spent (plugins #1807: 634 / 2100 where the vendor's
+// bills say 334 / 1800). When the bills can't account for the pool - they
+// weren't read, the page came back full and may have left grants out, or
+// daily_points is over every unexpired grant they list (a grant past
+// expire_at not swept yet) - the grants are unknown, not 0, and the limit
+// falls back to the vendor's 2,100, never under what daily_points says is
+// left.
+function dailyPoolLimit(bills, dailyRemain, dailyUnexpired) {
+  const known = Array.isArray(bills?.items) && !bills.full && dailyUnexpired >= dailyRemain
+  return known ? dailyUnexpired : Math.max(DAILY_POOL_CAP, dailyRemain, dailyUnexpired)
+}
 
 async function queryUsage(token, account = "") {
   const [pool, entitlement, bills] = await Promise.all([
@@ -740,6 +1594,13 @@ async function queryUsage(token, account = "") {
   ])
 
   const avail = pool.avail
+
+  // a daily_grant created today is the day's credits claimed: the claim
+  // button (CLAIM_ACTION) goes, without waiting for the next day's check-in
+  if (claimWaitsToday(account) && Array.isArray(bills?.items)) {
+    const today = beijingTodayKey()
+    if (bills.items.some((x) => String(x?.biz_type ?? "") === "daily_grant" && isCheckinGrantBill(x, today))) setClaimWait(account, "")
+  }
 
   // entitlement_info answers 403 too (plugins #520): an unread plan is
   // left unsaid, not read as Free.
@@ -752,14 +1613,12 @@ async function queryUsage(token, account = "") {
   // Sum only what the vendor actually reports as granted in bills.
   // If bills don't account for the current balance, report the balance with no window.
   let grantedFromBills = 0
-  let soonestExpMs = 0
-  let expiringPts = 0
-  // The daily pool's own slice: what will expire inside the vendor's 7-day
-  // window, and when. Kept apart from the aggregate so the card can show it
-  // on its own line (300/day, 7 days deep).
+  // The daily pool's unexpired grants are summed apart from the aggregate so
+  // the window's limit can cover a larger grant schedule (300/day, 7 days).
   let dailyUnexpired = 0
-  let dailySoonestMs = 0
-  let dailySoonestPts = 0
+  // Unexpired grants, for what each still holds (heldByGrants): daily ones
+  // apart, since the vendor reports the daily pool's balance on its own.
+  const live = []
   const expired = []
   const grantKeys = []
   const now = Date.now()
@@ -774,23 +1633,9 @@ async function queryUsage(token, account = "") {
       continue
     }
     grantedFromBills += pts
-    if (String(item?.biz_type ?? "") === "daily_grant" && expMs > now) {
-      dailyUnexpired += pts
-      if (!dailySoonestMs || expMs < dailySoonestMs) {
-        dailySoonestMs = expMs
-        dailySoonestPts = pts
-      } else if (expMs === dailySoonestMs) {
-        dailySoonestPts += pts
-      }
-    }
-    if (expMs > now) {
-      if (!soonestExpMs || expMs < soonestExpMs) {
-        soonestExpMs = expMs
-        expiringPts = pts
-      } else if (expMs === soonestExpMs) {
-        expiringPts += pts
-      }
-    }
+    const daily = String(item?.biz_type ?? "") === "daily_grant" && expMs > now
+    if (daily) dailyUnexpired += pts
+    live.push({ pts, expMs: expMs > now ? expMs : Infinity, daily })
   }
   // A grant past its expire_at can still be in the balance: the vendor takes
   // what is left of it some time later, not at expire_at (plugins #936: a
@@ -816,30 +1661,44 @@ async function queryUsage(token, account = "") {
     saveTop(account, grants, top)
     grantedFromBills = top
   }
-  const runsOutAt = soonestExpMs ? new Date(soonestExpMs).toISOString() : null
-  const runsOut = soonestExpMs ? Math.min(avail, expiringPts) : 0
+  // What runs out next is what the soonest grant still holding credits
+  // holds, not its face value (plugins #1776: a daily grant spent to 0 read
+  // "300 即将过期" and weighed in routing). With the daily pool's balance
+  // known, daily grants share daily_points and the rest share what is left
+  // of the balance; without it, every grant shares the balance.
+  const dailyKnown = typeof pool.daily === "number"
+  const held = dailyKnown
+    ? [
+        ...heldByGrants(live.filter((g) => g.daily), pool.daily),
+        ...heldByGrants(live.filter((g) => !g.daily), Math.max(0, avail - pool.daily)),
+      ]
+    : heldByGrants(live, avail)
+  const next = nextToRunOut(held)
+  const runsOutAt = next ? new Date(next.at).toISOString() : null
+  const runsOut = next ? next.left : 0
 
   // The daily pool comes first when the vendor reports it: 300 credits a day,
-  // each slice good for 7 days, so what will lapse is the vendor's
-  // daily_points - not the aggregate. Same reading direction as the aggregate
-  // (used / limit), so the card reads one way. The aggregate is display-only
-  // beside it: it also holds reward/top-up credits that never lapse, and the
-  // pool that expires is what routing should weigh. When the vendor says no
-  // daily_points (the setting_info fallback), the aggregate stays the only
-  // window and keeps its routing weight - nothing is left unweighed.
+  // each slice good for 7 days, read used / limit like the aggregate. It is
+  // a detail (aside): the account goes on spending its other credits once
+  // the pool is used up, so the aggregate Credits window is what routing
+  // judges the account by (plugins #2152: 1,623 / 1,800 of the pool read the
+  // account as 90% used while it had 9,259 of 12,300 credits left). What
+  // lapses first still reaches routing: Credits carries runsOutAt / runsOut
+  // for the soonest grant still holding credits (the daily pool's, as daily
+  // grants share daily_points), which is what Use before expiry and Free
+  // quota by expiry spend first (plugins #1178). The aside pool keeps its
+  // own runsOutAt / runsOut for the card and the lapse reminder.
   const windows = []
   // A pool of 0 shows nothing: the account may have no daily grants at all,
   // and a "2,100 / 2,100 used" line would read the whole account as spent.
   // Credits then keeps its routing weight.
   const dailyRemain = typeof pool.daily === "number" && pool.daily > 0 ? Math.floor(pool.daily) : null
   if (dailyRemain !== null) {
-    // The limit is the vendor's 300/day x 7 days, but never less than what it
-    // says is left or than the unexpired daily grants in bills already add up
-    // to - so a larger grant schedule reads as "0% used" instead of a negative
-    // one, and the percentage stays honest.
-    const limit = Math.max(DAILY_POOL_CAP, dailyRemain, dailyUnexpired)
+    // The limit is what the unexpired daily grants add up to, so what is used
+    // is those grants less what the vendor says is left (dailyPoolLimit).
+    const limit = dailyPoolLimit(bills, dailyRemain, dailyUnexpired)
     const usedPts = Math.max(0, limit - dailyRemain)
-    const dailySoonestAt = dailySoonestMs ? new Date(dailySoonestMs).toISOString() : null
+    const dailyNext = nextToRunOut(heldByGrants(live.filter((g) => g.daily), dailyRemain))
     windows.push({
       name: "Daily pool",
       used: limit > 0 ? (100 * usedPts) / limit : 0,
@@ -847,7 +1706,8 @@ async function queryUsage(token, account = "") {
       amount: usedPts,
       limit,
       unit: "credits",
-      ...(dailySoonestAt ? { runsOutAt: dailySoonestAt, runsOut: Math.min(dailyRemain, dailySoonestPts || dailyRemain) } : {}),
+      aside: true,
+      ...(dailyNext ? { runsOutAt: new Date(dailyNext.at).toISOString(), runsOut: dailyNext.left } : {}),
     })
   }
 
@@ -860,9 +1720,16 @@ async function queryUsage(token, account = "") {
       amount: used,
       limit: grantedFromBills,
       unit: "credits",
-      // Display-only only while the daily pool is on the card too; alone it
-      // is the window routing weighs.
-      ...(dailyRemain !== null ? { aside: true } : {}),
+      ...(runsOutAt ? { runsOutAt, runsOut } : {}),
+    })
+  } else if (dailyRemain !== null) {
+    // The bills can't settle the total (unread, or a balance far over every
+    // grant they list), yet the pool, aside, can't be all routing reads:
+    // Credits is then the balance itself, a wallet's reading with no share.
+    windows.push({
+      name: "Credits",
+      balance: avail,
+      unit: "credits",
       ...(runsOutAt ? { runsOutAt, runsOut } : {}),
     })
   }
@@ -880,6 +1747,46 @@ async function queryUsage(token, account = "") {
     ...(proEnable && expireAt ? { until: new Date(expireAt).toISOString() } : {}),
     windows,
   }
+}
+
+// heldByGrants says what each grant still holds of a balance. The bills give
+// only a grant's face value (points), never what is left of it, and a busy
+// account's spend bills can't all be read to settle them: a page holds at
+// most 100 rows and paging.offset is ignored (see allBills). So spending is taken to draw on the grant that expires first (the
+// vendor doesn't document its order; this is the order that wastes the
+// least): the balance then sits in the grants that expire last. It is handed
+// out from the grant that expires last backwards (one that never expires
+// first), each holding at most its face value; what the grants can't hold
+// (a remainder of a grant past expire_at not swept yet, or credits that came
+// back outside income bills) is left out.
+function heldByGrants(grants, balance) {
+  let left = Math.max(0, Math.floor(Number(balance) || 0))
+  return [...grants]
+    .sort((a, b) => b.expMs - a.expMs)
+    .map((g) => {
+      const held = Math.min(g.pts, left)
+      left -= held
+      return { expMs: g.expMs, held }
+    })
+}
+
+// nextToRunOut is when the soonest grant that still holds credits expires,
+// and how much the grants expiring then hold, or null when none that
+// expires holds any. A grant spent to 0 is passed over: nothing of it is
+// lost, and RunsOutAt is when the soonest of what is left is lost.
+function nextToRunOut(held) {
+  let at = 0
+  let left = 0
+  for (const g of held) {
+    if (g.held <= 0 || !Number.isFinite(g.expMs)) continue
+    if (!at || g.expMs < at) {
+      at = g.expMs
+      left = g.held
+    } else if (g.expMs === at) {
+      left += g.held
+    }
+  }
+  return at ? { at, left } : null
 }
 
 function usageAccount(a) {
@@ -901,6 +1808,133 @@ function isCheckinGrantBill(item, today) {
 
 const desktopOnboardingSettled = new Set()
 
+// CHECKIN_RECHECK_MS is when a check-in that found no daily grant today is
+// asked again (its until): the grant can come later in the day, and a
+// plugin's inactive is otherwise settled for the Beijing day from noon on.
+const CHECKIN_RECHECK_MS = 30 * 60_000
+
+// grantBillsToday are the income bills granted today (isCheckinGrantBill),
+// read as the usage read reads them (allBills: the income filter first, so
+// a busy account's spends don't push the day's grant out of view, as the
+// newest 20 bills of every kind did). A read that fails throws.
+async function grantBillsToday(token, today) {
+  const bills = await allBills(token)
+  if (!Array.isArray(bills?.items)) throw new Error("积分账单没有 items")
+  return bills.items.filter((x) => isCheckinGrantBill(x, today))
+}
+
+// DAILY_CLAIM_HINT is where the day's credits are claimed by hand (plugins
+// #2211). From 2026-12-09 Raccoon no longer grants them on its own: the
+// user presses 「领取积分」 in the day's popup or 「每日积分领取」 under
+// 资源用量 › 积分明细, before 24:00 Beijing time. The press is
+// POST /api/web/points/v2/daily-claim/prepare, then an Aliyun captcha, then
+// POST /api/web/points/v2/daily-claim with the claim token and the
+// captcha's answer (captcha_param), as client 1.3.0 does it. A claim
+// needs a human to answer that captcha, so the plugin never claims: it
+// says the credits wait, and where.
+const DAILY_CLAIM_HINT =
+  "今日每日积分待领取：请在今天 24:00 前到小浣熊客户端或网页版（https://www.xiaohuanxiong.com/work）「资源用量 › 积分明细」点「每日积分领取」，完成验证后到账"
+
+// CLAIM_PAGE is where the day's credits are claimed: Raccoon's web app,
+// whose sidebar opens the day's claim card on its own while they wait.
+const CLAIM_PAGE = `${SITE}/work`
+
+// CLAIM_ACTION is the card's button while the day's credits wait (plugins
+// #2290): a click opens CLAIM_PAGE in the user's own browser, where
+// Raccoon's page asks prepare, runs its own captcha and claims, under the
+// user's own sign-in there. The plugin sends nothing for it: no prepare, no
+// captcha, no claim.
+const CLAIM_ACTION = {
+  id: "daily-claim",
+  label: "Claim daily credits",
+  labels: { zh: "领取每日积分", "zh-TW": "領取每日積分", ja: "デイリーポイントを受け取る", de: "Tagespunkte abholen" },
+}
+
+// CLAIM_OPENED is what the card says after the click.
+const CLAIM_OPENED = {
+  message:
+    "Raccoon's web app is open in your browser. Signed in there as this account, press 「领取积分」 on the daily credits card, or 「每日积分领取」 under 「资源用量 › 积分明细」.",
+  messages: {
+    zh: "已在浏览器打开小浣熊网页版。确认登录的是这个账号，在每日积分卡片上点「领取积分」，或到「资源用量 › 积分明细」点「每日积分领取」。",
+    "zh-TW": "已在瀏覽器打開小浣熊網頁版。確認登入的是這個帳號，在每日積分卡片上點「领取积分」，或到「资源用量 › 积分明细」點「每日积分领取」。",
+    ja: "ブラウザで小浣熊のウェブ版を開きました。このアカウントでログインしていることを確かめて、デイリーポイントのカードの「领取积分」か、「资源用量 › 积分明细」の「每日积分领取」を押してください。",
+    de: "Raccoons Web-App ist im Browser geöffnet. Dort mit diesem Konto angemeldet, drücke 「领取积分」 auf der Karte der Tagespunkte oder 「每日积分领取」 unter 「资源用量 › 积分明细」.",
+  },
+}
+
+// claimWaiting is the Beijing day each account's credits were last seen
+// waiting to be claimed (the check-in's claimable), "" when not, by
+// usageAccount. It is kept on disk beside the top balances, so a restarted
+// host still shows the button: magpie asks a captcha's check-in no more
+// that day.
+const claimWaiting = new Map()
+
+const claimWaitFile = () => join(dirname(topBalanceFile()), "raccoon-daily-claim.json")
+
+function readClaimWaits() {
+  try {
+    const raw = JSON.parse(readFileSync(claimWaitFile(), "utf8"))
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}
+  } catch {
+    return {}
+  }
+}
+
+// claimWaitsToday: the account's credits wait to be claimed today.
+function claimWaitsToday(account) {
+  if (!account) return false
+  if (!claimWaiting.has(account)) {
+    const day = readClaimWaits()[account]
+    claimWaiting.set(account, typeof day === "string" ? day : "")
+  }
+  return claimWaiting.get(account) === beijingTodayKey()
+}
+
+// setClaimWait records the day the account's credits wait ("" for none),
+// written through a temp file and a rename; a failed write keeps the
+// memory copy.
+function setClaimWait(account, day) {
+  if (!account) return
+  claimWaiting.set(account, day)
+  try {
+    const file = claimWaitFile()
+    const all = readClaimWaits()
+    if ((all[account] ?? "") === day) return
+    if (day) all[account] = day
+    else delete all[account]
+    mkdirSync(dirname(file), { recursive: true })
+    const tmp = `${file}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify(all))
+    renameSync(tmp, file)
+  } catch {}
+}
+
+// dailyClaimOf is the day's claim as setting_info says it
+// (daily_point_claim, which client 1.3.0 reads to open its claim popup):
+// "claimable" (waits to be claimed), "claimed", or "" when the account's
+// credits aren't claimed by hand or the answer says neither (the bills
+// then decide, as before).
+function dailyClaimOf(info) {
+  const c = info?.daily_point_claim
+  if (!c || typeof c !== "object" || c.enabled !== true) return ""
+  return c.status === "claimable" || c.status === "claimed" ? c.status : ""
+}
+
+// performCheckIn calls setting_info, which the vendor's clients call on
+// opening and which handed out the day's credits until Raccoon made them
+// claimed by hand (plugins #2211), and claims the desktop onboarding grant
+// once. Where setting_info says the day's credits are claimed by hand
+// (dailyClaimOf), that decides the day: claimable is a captcha (the user
+// claims them in Raccoon, the plugin never does), claimed is done.
+// Otherwise setting_info answering is no proof of a grant (plugins #1809:
+// accounts with no daily_grant today read "今日已签到"), so what it comes
+// to is read from the income bills:
+//   - a grant bill not there before the call: claimed, with its points;
+//   - a daily_grant created today (Beijing day) already there: done;
+//   - none today: inactive, said so, and asked again in 30 minutes (until);
+//   - bills that can't be read after the call: failed, tried again later.
+// A before-read that fails leaves only claimed from done untold: a grant
+// today then reads done, never claimed.
 async function performCheckIn(a, save) {
   const token = a.access
   const today = beijingTodayKey()
@@ -909,15 +1943,17 @@ async function performCheckIn(a, save) {
   // check-in on the same day reports "done" rather than "claimed" again.
   let beforeKeys = null
   try {
-    const before = await apiGetJson("/api/web/points/v1/bills?paging.limit=20&paging.offset=0", token)
-    const items = Array.isArray(before?.items) ? before.items : []
-    beforeKeys = new Set(items.filter((x) => isCheckinGrantBill(x, today)).map(billKey))
+    beforeKeys = new Set((await grantBillsToday(token, today)).map(billKey))
   } catch {}
 
-  await apiGetJson("/api/web/office/v3/setting_info", token, {
-    ...desktopHeaders(),
-    "X-Raccoon-Language": "zh",
-  })
+  const claim = dailyClaimOf(
+    await apiGetJson("/api/web/office/v3/setting_info", token, {
+      ...desktopHeaders(),
+      "X-Raccoon-Language": "zh",
+    }),
+  )
+  // the card's claim button (CLAIM_ACTION) shows while they wait
+  setClaimWait(usageAccount(a), claim === "claimable" ? today : "")
 
   let onboardingPts = 0
   const accountKey = a?.uid || a?.accountId || a?.access
@@ -934,41 +1970,44 @@ async function performCheckIn(a, save) {
     }
   }
 
-  // If the before-snapshot of bills could not be read, avoid false positives
-  // from historical bills or repeating popup grants, while still reporting an
-  // onboarding grant that this call just claimed.
-  if (!beforeKeys) {
+  let after
+  try {
+    after = await grantBillsToday(token, today)
+  } catch (e) {
+    if (e?.status === 401) throw e
+    // the onboarding grant answered for itself; the day's grant is unknown
     if (onboardingPts > 0) {
       return {
         outcome: "claimed",
         credit: onboardingPts,
-        message: `桌面端首次登录奖励 +${onboardingPts}`,
+        message: `桌面端首次登录奖励 +${onboardingPts}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
       }
     }
+    if (claim === "claimable") return { outcome: "captcha", message: DAILY_CLAIM_HINT }
+    if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
     return {
-      outcome: "done",
-      message: "今日已签到",
+      outcome: "failed",
+      message: `读不到积分账单，无法确认今日是否已签到：${e?.message ?? String(e)}`,
     }
   }
 
-  const bills = await apiGetJson("/api/web/points/v1/bills?paging.limit=20&paging.offset=0", token)
   let newlyGranted = 0
   let hasNewRewardBill = false
   const names = []
-  const items = Array.isArray(bills?.items) ? bills.items : []
-  items.forEach((item) => {
-    if (!isCheckinGrantBill(item, today)) return
-    if (beforeKeys.has(billKey(item))) return
-    const pts = Math.floor(Number(item?.points) || 0)
-    newlyGranted += pts
-    if (String(item?.biz_type ?? "") === "reward_grant") hasNewRewardBill = true
-    const ev = String(item?.event_name || "积分发放")
-    if (!names.includes(ev)) names.push(ev)
-  })
+  if (beforeKeys) {
+    after.forEach((item) => {
+      if (beforeKeys.has(billKey(item))) return
+      const pts = Math.floor(Number(item?.points) || 0)
+      newlyGranted += pts
+      if (String(item?.biz_type ?? "") === "reward_grant") hasNewRewardBill = true
+      const ev = String(item?.event_name || "积分发放")
+      if (!names.includes(ev)) names.push(ev)
+    })
+  }
 
   // Sum daily check-in bills and the one-time onboarding grant when both land
   // in one call, unless the onboarding grant is already present as a new
-  // reward_grant bill in /points/v1/bills (which would double-count it).
+  // reward_grant bill in the income bills (which would double-count it).
   if (onboardingPts > 0 && !hasNewRewardBill) {
     newlyGranted += onboardingPts
     if (!names.includes("桌面端首次登录奖励")) names.push("桌面端首次登录奖励")
@@ -979,12 +2018,22 @@ async function performCheckIn(a, save) {
     return {
       outcome: "claimed",
       credit: totalCredit,
-      message: `${names.join(" + ") || "今日积分"} +${totalCredit}`,
+      // the onboarding grant came, and the day's credits still wait
+      message: `${names.join(" + ") || "今日积分"} +${totalCredit}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
+    }
+  }
+  if (claim === "claimable") return { outcome: "captcha", message: DAILY_CLAIM_HINT }
+  if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
+  if (after.some((item) => String(item?.biz_type ?? "") === "daily_grant")) {
+    return {
+      outcome: "done",
+      message: "今日已签到",
     }
   }
   return {
-    outcome: "done",
-    message: "今日已签到",
+    outcome: "inactive",
+    message: "今日每日积分未入账：收入账单里还没有今天的每日发放（daily_grant）",
+    until: new Date(Date.now() + CHECKIN_RECHECK_MS).toISOString(),
   }
 }
 
@@ -1193,9 +2242,102 @@ function desktopSignIn() {
   }
 }
 
+// ---- conversation identity --------------------------------------------------
+//
+// Raccoon's own desktop client names every chat request by its conversation and
+// its turn: X-RACCOON-Session-ID stays the same across a conversation, and
+// X-RACCOON-Turn-ID is new for each message the user sends. The session comes
+// from the host through the chat.headers hook (magpie and OpenCode 1.x) or a
+// session header magpie already sends; when the host names none, it is derived
+// from the account and the conversation's first user message, which later turns
+// repeat.
+
+const RACCOON_SESSION_HEADER = "x-magpie-raccoon-session"
+const INBOUND_SESSION_HEADERS = [
+  RACCOON_SESSION_HEADER,
+  "x-magpie-session",
+  "x-opencode-session",
+  "x-session-id",
+  "session_id",
+  "session-id",
+  "x-session-affinity",
+  "x-conversation-id",
+]
+
+// uuidish is a version 4 UUID made of a hash's first 16 bytes, the shape the
+// desktop client's ids have.
+function uuidish(seed) {
+  const b = Buffer.from(createHash("sha256").update(seed).digest().subarray(0, 16))
+  b[6] = (b[6] & 0x0f) | 0x40
+  b[8] = (b[8] & 0x3f) | 0x80
+  const h = b.toString("hex")
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+function textOfContent(content) {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return ""
+  return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("")
+}
+
+function sessionFromHeaders(headers) {
+  try {
+    const h = new Headers(headers ?? {})
+    for (const name of INBOUND_SESSION_HEADERS) {
+      const value = String(h.get(name) ?? "").trim()
+      // magpie's synthetic session (a hash of the first user message) names no
+      // conversation: it is skipped, as the built-in clients skip it.
+      if (value && !/^magpie-[0-9a-f]{24}$/.test(value)) return value.slice(0, 128)
+    }
+  } catch {}
+  return ""
+}
+
+function firstUserText(body) {
+  const messages = Array.isArray(body?.messages) ? body.messages : []
+  return textOfContent(messages.find((message) => message?.role === "user")?.content).trim()
+}
+
+// sessionFor is the conversation id one request goes out under: the session the
+// host names, or, when it names none, one derived from the account and the
+// conversation's first user message so every turn of that conversation reuses
+// the same id.
+function sessionFor(headers, body, account) {
+  const host = sessionFromHeaders(headers)
+  if (host) return host
+  const stamp = conversationStamp(body, account)
+  return stamp ? derivedSessionOf(stamp) : ""
+}
+
+// derivedSessionOf names a conversation the host gave no session for, in the
+// plain UUID shape the desktop client's fallback session id has.
+function derivedSessionOf(stamp) {
+  return uuidish(`raccoon-session|${stamp}`)
+}
+
+// conversationStamp is what a conversation's session id is derived from when
+// the host names none: the account and the first user message every later turn
+// repeats.
+function conversationStamp(body, account) {
+  const first = firstUserText(body)
+  if (!account || !first) return ""
+  return `${account}\0${first}`
+}
+
+// turnOf is the message a request answers: the user messages count, so the
+// tool-call steps of one turn share an id and the next message the user sends
+// gets a new one. The shape is the desktop client's fallback,
+// <session>-turn-<n>, used when the host sends no turn id.
+function turnOf(session, body) {
+  const messages = Array.isArray(body?.messages) ? body.messages : []
+  const users = messages.filter((message) => message?.role === "user")
+  if (!users.length) return ""
+  return `${session}-turn-${users.length}`
+}
+
 // ---- Plugin export ----------------------------------------------------------
 
-export const RaccoonAuthPlugin = async ({ client }) => {
+export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
   const saveAuth = async (next) => {
     try {
       await client?.auth?.set?.({ path: { id: PROVIDER_ID }, body: next })
@@ -1203,6 +2345,15 @@ export const RaccoonAuthPlugin = async ({ client }) => {
   }
 
   return {
+    // the conversation a request belongs to, for the loader's fetch to name
+    // its session and turn with
+    "chat.headers": async (input, output) => {
+      const id = input?.model?.providerID ?? input?.provider?.info?.id
+      if (id !== PROVIDER_ID || !input?.sessionID || !output?.headers) return
+      const session = String(input.sessionID).trim()
+      if (!session || /^magpie-[0-9a-f]{24}$/.test(session)) return
+      output.headers[RACCOON_SESSION_HEADER] = session.slice(0, 128)
+    },
     config: async (config) => {
       config.provider ??= {}
       const was = config.provider[PROVIDER_ID] ?? {}
@@ -1216,16 +2367,20 @@ export const RaccoonAuthPlugin = async ({ client }) => {
     },
     provider: {
       id: PROVIDER_ID,
-      async models(provider, { auth } = {}) {
+      async models(provider, { auth, refresh } = {}) {
         try {
           let token = ""
+          let accountKey = ""
           if (auth?.type === "oauth" && (auth.access || auth.source === "desktop")) {
             const { a } = await currentAuth(client, auth)
             token = a.access
+            accountKey = accountKeyOf(a)
           }
-          const ms = await fetchLiveModels(token)
+          // the user's own refresh asks the vendor again, as it does of every
+          // plugin that reads it (`refresh: true` beside `auth`)
+          const ms = await fetchLiveModels(token, accountKey, { refresh: refresh === true })
           if (!ms.length) return fellBack(provider.models)
-          return Object.fromEntries(ms.map((m) => [m.id, runtimeModel(provider, m)]))
+          return listedModels(provider, ms, await settled())
         } catch {
           // the defaults aren't this account's list: magpie keeps the one
           // it read last, or takes the account to serve every model
@@ -1239,7 +2394,9 @@ export const RaccoonAuthPlugin = async ({ client }) => {
       async refresh(auth) {
         if (auth?.type !== "oauth" || !auth.access || auth.source === "desktop") return undefined
         if (!auth.refresh) return undefined
-        const { a, didRenew } = await currentAuth(client, auth, true)
+        const { a, didRenew } = await currentAuth(client, auth, true, { host: true })
+        // handed to magpie, which saves what this gives (plugins#1909)
+        unsaved.delete(auth.refresh)
         if (!didRenew) return undefined
         // An account stored by an older version was named by `Raccoon-pu-…`;
         // its renewal is where the phone can still be read and put on the card.
@@ -1263,16 +2420,52 @@ export const RaccoonAuthPlugin = async ({ client }) => {
             const req = input instanceof Request ? input : null
             let bodyText = init?.body
             if (bodyText === undefined && req) bodyText = await req.clone().text()
-            let requestedModel = ""
+            let parsedBody = null
             try {
-              const parsed = typeof bodyText === "string" ? JSON.parse(bodyText) : null
-              if (typeof parsed?.model === "string") requestedModel = parsed.model
+              parsedBody = typeof bodyText === "string" ? JSON.parse(bodyText) : null
             } catch {}
+            const requestedModel = typeof parsedBody?.model === "string" ? parsedBody.model : ""
+            // magpie#7668: direct probes saw SenseNova 6.8 Flash reject
+            // a replayed `reasoning` alias on stream and non-stream chat, with
+            // equal/different values, and on any message role — but that is
+            // what the probes saw, not what this code does. Only an assistant
+            // turn carrying both `reasoning` and `reasoning_content` is
+            // rewritten below; a lone `reasoning` is real reasoning text and
+            // is left intact, and user/tool turns are never touched. Magpie
+            // core keeps `reasoning_content` and drops only `reasoning`, so
+            // the reasoning text survives. Exact ids measured with that 400;
+            // an id-parts test would also match never-measured ids.
+            const modelName = String(requestedModel).split("/").pop() || ""
+            const inScope = FLASH68_RACCOON_IDS.has(modelName.toLowerCase())
+            let chatPath = false
+            try {
+              chatPath = new URL(req?.url ?? String(input), "http://localhost").pathname.endsWith("/chat/completions")
+            } catch {}
+            if (inScope && Array.isArray(parsedBody.messages) && chatPath) {
+              let changed = false
+              for (const message of parsedBody.messages) {
+                // A lone `reasoning` carries real thinking (pi sends it that
+                // way); only drop the replayed alias when reasoning_content
+                // is present too, as magpie#7668 measured.
+                if (message && typeof message === "object" && message.role === "assistant" && Object.hasOwn(message, "reasoning") && Object.hasOwn(message, "reasoning_content")) {
+                  delete message.reasoning
+                  changed = true
+                }
+              }
+              if (changed) {
+                bodyText = JSON.stringify(parsedBody)
+                parsedBody = JSON.parse(bodyText)
+              }
+            }
+            if (chatPath && objectParams(parsedBody)) {
+              bodyText = JSON.stringify(parsedBody)
+              parsedBody = JSON.parse(bodyText)
+            }
 
             let a
             let didRenew = false
             try {
-              ;({ a, didRenew } = await currentAuth(client, await getAuth()))
+              ;({ a, didRenew } = await currentAuth(client, await getAuth(), false, { getAuth }))
             } catch (e) {
               const expired = e?.signIn === "expired"
               return new Response(
@@ -1291,13 +2484,57 @@ export const RaccoonAuthPlugin = async ({ client }) => {
                 },
               )
             }
+            // The levels a model takes come from the catalog. Warm it here, and
+            // again when the base URL changed, so a request that arrives before
+            // any model listing still gets levelled.
+            const accountKey = accountKeyOf(a)
+            await warmCatalog(a.access, accountKey)
+            const accountModels = catalogOf(accountKey)
+            const thinking = thinkingOf(requestedModel, accountModels)
+            if (thinking) {
+              const levelled = applyThinkingLevel(bodyText, thinking)
+              if (levelled) bodyText = levelled
+            }
+            // What the account's own catalog says of the model asked for. Its own
+            // spelling goes out in place of the other one, and a model it lists
+            // neither way is not sent at all: on a paid account Raccoon answers an
+            // id it does not know with the account's default model (measured:
+            // `sn-does-not-exist` came back as `raccoon-090dd3-p`), which bills a
+            // request for one model as another.
+            if (chatPath && requestedModel && accountModels) {
+              let models = accountModels
+              let sent = modelFor(requestedModel, models)
+              if (sent === null) {
+                // the list may be from before the account was given the model:
+                // one past its time is read again first, and when that fails
+                // nothing is known, so the request goes as it came
+                models = await fetchLiveModels(a.access, accountKey).catch(() => null)
+                sent = models ? modelFor(requestedModel, models) : requestedModel
+              }
+              if (sent === null) return unservedAnswer(requestedModel, didRenew ? "renewed" : "kept")
+              // changed on what goes out, its thinking level included:
+              // parsedBody is what the host sent
+              const out = JSON.parse(bodyText)
+              let changed = sent !== requestedModel
+              if (changed) out.model = sent
+              const vendorId = sent.slice(sent.lastIndexOf("/") + 1)
+              if (capOutput(out, models?.find((m) => m.id === vendorId))) changed = true
+              if (changed) bodyText = JSON.stringify(out)
+            }
+
             const sendOnce = (cred) => {
-              const headers = new Headers(init?.headers ?? req?.headers)
-              headers.delete("x-api-key")
-              headers.delete("content-length")
+              // the conversation is read from what the host sent; what goes
+              // to Raccoon is the desktop client's own headers, never the
+              // host's or the agent's (an agent's User-Agent, a stray x-api-key)
+              const session = sessionFor(new Headers(init?.headers ?? req?.headers), parsedBody, cred?.uid || cred?.accountId || "")
+              const headers = new Headers(clientChatHeaders())
               headers.set("Authorization", "Bearer " + cred.access)
-              headers.set("Content-Type", "application/json")
-              headers.set("Accept", "*/*")
+              headers.set("X-RACCOON-Call-Kind", "session_turn")
+              if (session) {
+                headers.set("X-RACCOON-Session-ID", session)
+                const turn = turnOf(session, parsedBody)
+                if (turn) headers.set("X-RACCOON-Turn-ID", turn)
+              }
               return fetch(req ? req.url : input, {
                 ...init,
                 method: init?.method ?? req?.method ?? "POST",
@@ -1309,13 +2546,15 @@ export const RaccoonAuthPlugin = async ({ client }) => {
             let res = await sendOnce(a)
             if (res.status === 401 && a.refresh && a.source !== "desktop") {
               try {
-                const retryAuth = await currentAuth(client, a, true)
+                const retryAuth = await currentAuth(client, a, true, { getAuth })
                 a = retryAuth.a
                 didRenew = true
                 res = await sendOnce(a)
               } catch {}
             }
             const signInState = res.status === 401 ? "expired" : didRenew && res.ok ? "renewed" : "kept"
+            const restricted = await restrictedAnswer(res, signInState, a?.access)
+            if (restricted) return restricted
             return rewriteSseModel(res, requestedModel, signInState)
           },
         }
@@ -1326,13 +2565,13 @@ export const RaccoonAuthPlugin = async ({ client }) => {
           return { error: "not signed in", signIn: "kept" }
         }
         try {
-          let { a, didRenew } = await currentAuth(client, auth)
+          let { a, didRenew } = await currentAuth(client, auth, false, { getAuth })
           let result
           try {
             result = await queryUsage(a.access, usageAccount(a))
           } catch (e) {
             if (e?.status === 401 && a.refresh && a.source !== "desktop") {
-              const retryAuth = await currentAuth(client, a, true)
+              const retryAuth = await currentAuth(client, a, true, { getAuth })
               a = retryAuth.a
               didRenew = true
               result = await queryUsage(a.access, usageAccount(a))
@@ -1345,7 +2584,18 @@ export const RaccoonAuthPlugin = async ({ client }) => {
             // The card's name: the phone when the record has one, else what
             // the account is called (an older record has no phone).
             user: a.cardName || a.accountId || a.name || a.uid,
-            signIn: didRenew ? "renewed" : "kept",
+            // while the day's credits wait, a button that opens Raccoon's
+            // own claim page (plugins #2290); a magpie that shows card
+            // buttons says so, an older one and OpenCode ignore the field
+            ...(magpie?.cardActions && claimWaitsToday(usageAccount(a)) ? { actions: [CLAIM_ACTION] } : {}),
+            // the balance was just read with the token requests use (a 401 or
+            // 200001/200003 throws), so this sign-in works now: "renewed"
+            // takes off a lapse magpie marked before (a request's 401, a
+            // refresh that failed), as agy-cli (plugins#2309) and agy-tui
+            // (0.1.96) do. "kept" unless it had just refreshed left the
+            // account signed out in magpie while its credits read fine. A
+            // failed read below still says "kept", or "expired".
+            signIn: "renewed",
           }
         } catch (e) {
           return {
@@ -1354,18 +2604,25 @@ export const RaccoonAuthPlugin = async ({ client }) => {
           }
         }
       },
+      // the card's button (CLAIM_ACTION), on the user's click alone: it
+      // opens Raccoon's web app in the user's browser, where Raccoon's own
+      // page runs its captcha and claims; nothing is sent from here
+      async action(getAuth, provider, { id } = {}) {
+        if (id !== CLAIM_ACTION.id) throw new Error(`Raccoon's card has no action ${JSON.stringify(String(id))}`)
+        return { url: CLAIM_PAGE, ...CLAIM_OPENED }
+      },
       async checkin(getAuth) {
         const auth = await getAuth()
         if (auth?.type !== "oauth" || !(auth.access || auth.source === "desktop")) {
           return { outcome: "failed", message: "not signed in" }
         }
         try {
-          let { a } = await currentAuth(client, auth)
+          let { a } = await currentAuth(client, auth, false, { getAuth })
           try {
             return await performCheckIn(a, saveAuth)
           } catch (e) {
             if (e?.status === 401 && a.refresh && a.source !== "desktop") {
-              ;({ a } = await currentAuth(client, a, true))
+              ;({ a } = await currentAuth(client, a, true, { getAuth }))
               return await performCheckIn(a, saveAuth)
             }
             throw e
@@ -1390,12 +2647,39 @@ export const RaccoonAuthPlugin = async ({ client }) => {
           label: "手动粘贴回调链接或 Token（非短信验证码）",
           authorize: async () => manualSignIn(),
         },
+        {
+          type: "oauth",
+          label: "商汤小浣熊手机号 + 密码（仅本次登录，不保存密码）",
+          prompts: [
+            { type: "text", key: "phone", message: "手机号（可带国家码，如 +86 138...）", placeholder: "+86 13800138000" },
+            { type: "password", key: "password", message: "密码" },
+          ],
+          authorize: async (inputs) => {
+            const phone = String(inputs?.phone ?? "").trim()
+            const password = String(inputs?.password ?? "")
+            return {
+              url: "",
+              instructions: "正在用手机号和密码登录商汤小浣熊…",
+              method: "auto",
+              opened: true,
+              callback: async () => {
+                try {
+                  return await passwordSignIn(phone, password)
+                } catch (e) {
+                  return { type: "failed", error: e?.message ?? String(e) }
+                }
+              },
+            }
+          },
+        },
       ],
     },
   }
 }
 
 export const _internal = {
+  settleMs: SETTLE_MS,
+  unsaved,
   topBalance,
   browserSignIn,
   desktopAuthPath,
@@ -1403,18 +2687,44 @@ export const _internal = {
   sameAccount,
   stripBearer,
   decodeJwtClaims,
+  passwordSignIn,
+  encryptCredential,
+  splitPhone,
   jwtExpiryMs,
   hexIdToDecimal,
   extractUserId,
   extractDisplayName,
   parseCatalog,
+  accountKeyOf,
+  modelFor,
+  listedModels,
+  kinds,
+  kindsWait,
+  capOutput,
+  catalogs,
+  catalogPending,
+  catalogWarm,
+  normalizeRaccoonThinking,
+  levelForEffort,
+  applyThinkingLevel,
+  objectParams,
+  variantsFor,
+  thinkingOf,
   parseCallbackInput,
   rewriteSseModel,
   beijingTodayKey,
   billKey,
+  dailyClaimOf,
+  claimWaiting,
+  CLAIM_ACTION,
+  CLAIM_PAGE,
   renewToken,
   desktopPlatform,
+  clientChatHeaders,
+  clientPlatform,
   desktopOnboardingSettled,
+  maskSaid,
+  replySaid,
   renewed,
   renewing,
 }

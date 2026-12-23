@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeAll, afterAll, beforeEach } from "bun:test"
+import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach, setSystemTime } from "bun:test"
 import { LoomyAuthPlugin, _internal } from "./index.mjs"
 import { fakeLoomy } from "./fake.mjs"
 
@@ -15,11 +15,13 @@ beforeAll(async () => {
   fake = fakeLoomy()
   process.env.LOOMY_POINTS_BASE_URL = fake.gatewayUrl
   process.env.LOOMY_XFYUN_BASE_URL = fake.accountUrl
+  process.env.LOOMY_WEB_BASE_URL = fake.webUrl
 })
 
 afterAll(() => {
   fake.account.stop(true)
   fake.gateway.stop(true)
+  fake.web.stop(true)
 })
 
 beforeEach(async () => {
@@ -131,10 +133,13 @@ describe("a 401 or 403 from something on the way", () => {
   })
 
   test("a check-in fails, it doesn't say the sign-in expired", async () => {
-    fake.state.denied = waf(403)
+    saved.webSession = fake.state.webSession
+    fake.state.checkInReply = waf(403)
     const result = await plugin.auth.checkin(getAuth)
     expect(result.outcome).toBe("failed")
     expect(result.message).toContain("HTTP 403")
+    expect(result.message).toContain("Access denied")
+    expect(result.signIn).toBeUndefined()
   })
 })
 
@@ -184,6 +189,114 @@ describe("chat", () => {
     expect(fake.state.chatCalls[0].body.model).toBe("spark-x")
   })
 
+  test("a chat names itself as Loomy 2.0's client does (#1970)", async () => {
+    saved = { ...saved, userId: "u-42" }
+    const loader = await plugin.auth.loader(getAuth)
+    const send = () =>
+      loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+        method: "POST",
+        body: JSON.stringify({ model: "spark-x", stream: true, messages: [{ role: "user", content: "hi" }] }),
+      })
+    expect((await send()).status).toBe(200)
+    expect((await send()).status).toBe(200)
+    const [one, two] = fake.state.chatCalls.map((c) => c.headers)
+    // the fingerprint contract: client and kernel, versions only
+    expect(one["x-loomy-client"]).toBe("loomy-desktop/2.0.0")
+    expect(one["x-loomy-kernel"]).toBe("pi/1.4.0")
+    // the per-request trace and turn, fresh each time
+    expect(one.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
+    expect(one.turnid).toMatch(/^[0-9a-f-]{36}$/)
+    expect(two.traceparent).not.toBe(one.traceparent)
+    expect(two.turnid).not.toBe(one.turnid)
+    // one install per account, in the shape the client's id store writes
+    expect(one["x-loomy-device-id"]).toMatch(/^desktop-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    expect(two["x-loomy-device-id"]).toBe(one["x-loomy-device-id"])
+    expect(_internal.deviceId({ userId: "u-43" })).not.toBe(one["x-loomy-device-id"])
+    // the sign-in headers the gateway reads stay as they were
+    expect(one.token).toBe(fake.state.session)
+    expect(one.authorization).toBe(`Bearer ${fake.state.session}`)
+    expect(one["content-type"]).toBe("application/json;charset=utf-8")
+  })
+
+  test("a chat names its conversation and its reply as Loomy 2.0.2's client does (#2779)", async () => {
+    saved = { ...saved, userId: "u-42" }
+    const loader = await plugin.auth.loader(getAuth)
+    const send = (headers) =>
+      loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ model: "spark-x", stream: true, messages: [{ role: "user", content: "hi" }] }),
+      })
+    expect((await send({ "x-magpie-session": "conv-a" })).status).toBe(200)
+    expect((await send({ "x-magpie-session": "conv-a" })).status).toBe(200)
+    expect((await send({ "x-magpie-session": "conv-b" })).status).toBe(200)
+    expect((await send()).status).toBe(200)
+    expect((await send()).status).toBe(200)
+    const [a1, a2, b, lone1, lone2] = fake.state.chatCalls.map((c) => c.headers)
+    const v4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    // one conversation, one chatid; another conversation, another
+    expect(a1.chatid).toMatch(v4)
+    expect(a2.chatid).toBe(a1.chatid)
+    expect(b.chatid).not.toBe(a1.chatid)
+    // it says nothing of the id it was made from, and another account's differs
+    expect(a1.chatid).not.toContain("conv-a")
+    expect(_internal.chatHeaders({ userId: "u-43" }, new Headers({ "x-magpie-session": "conv-a" })).chatid).not.toBe(a1.chatid)
+    // chats that name no conversation share the account's one
+    expect(lone1.chatid).toMatch(v4)
+    expect(lone2.chatid).toBe(lone1.chatid)
+    // a new msgid for every reply
+    const msgids = [a1, a2, b, lone1, lone2].map((h) => h.msgid)
+    for (const m of msgids) expect(m).toMatch(v4)
+    expect(new Set(msgids).size).toBe(5)
+    // never the device evidence a plugin can't have
+    expect(a1["x-loomy-device-token"]).toBeUndefined()
+    expect(a1["x-loomy-risk-authorized"]).toBeUndefined()
+  })
+
+  test("the Loomy install's own device id is sent when this computer has one (#2779)", () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = require("node:fs")
+    const { tmpdir } = require("node:os")
+    const { join } = require("node:path")
+    const home = mkdtempSync(join(tmpdir(), "loomy-home-"))
+    const was = process.env.HOME
+    const wasProfile = process.env.USERPROFILE
+    process.env.HOME = home
+    process.env.USERPROFILE = home
+    try {
+      _internal.resetInstallDevice()
+      // none: one per account
+      const own = _internal.deviceId({ userId: "u-42" })
+      expect(own).toMatch(/^desktop-/)
+      mkdirSync(join(home, ".loomy"))
+      for (const [file, sent] of [
+        ["desktop-0F8A6C1E-1B2C-4D3E-8F40-5A6B7C8D9E0F\n", "desktop-0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f"],
+        ["0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f", "desktop-0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f"],
+        ["not an id", own],
+        ["", own],
+      ]) {
+        writeFileSync(join(home, ".loomy", "device-id"), file)
+        _internal.resetInstallDevice()
+        expect(_internal.deviceId({ userId: "u-42" })).toBe(sent)
+      }
+      // the install's id is every account's on this computer, as in the client
+      writeFileSync(join(home, ".loomy", "device-id"), "desktop-0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f")
+      _internal.resetInstallDevice()
+      expect(_internal.deviceId({ userId: "u-43" })).toBe("desktop-0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f")
+      expect(_internal.clientHeaders({})["X-Loomy-Device-ID"]).toBe("desktop-0f8a6c1e-1b2c-4d3e-8f40-5a6b7c8d9e0f")
+    } finally {
+      process.env.HOME = was
+      if (wasProfile === undefined) delete process.env.USERPROFILE
+      else process.env.USERPROFILE = wasProfile
+      _internal.resetInstallDevice()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test("an account with no id sends no device id", () => {
+    expect(_internal.deviceId({})).toBeNull()
+    expect(_internal.clientHeaders({})["X-Loomy-Device-ID"]).toBeUndefined()
+  })
+
   test("a genuinely over-length Kimi-k2.6 request still comes back 400", async () => {
     // 150 万 ASCII 字符 ≈ 37.5 万 token，对 262,144 窗口的 Kimi-k2.6 是真超长。
     // 旧实现按固定 200 万字符阈值判成「上游瞬时故障」并改成 502，magpie 会换号重试到整轮失败。
@@ -197,6 +310,86 @@ describe("chat", () => {
     expect(res.status).toBe(400)
     expect(await res.text()).toContain("上下文超出长度限制")
   })
+
+  test("a request over Loomy's 3 MiB limit is said as a byte cap, in Loomy's words", async () => {
+    // Loomy's gateway refuses a request over its limit with a 400 that says
+    // nothing of size: 「请求有误，请重试；若多次出现请更新应用版本」. magpie's
+    // tooLongRe and bodyCapWords match neither, so it ends the turn with it
+    // instead of asking the group's other members (#2083).
+    fake.state.chatRefusal = "请求有误，请重试；若多次出现请更新应用版本"
+    const loader = await plugin.auth.loader(getAuth)
+    const over = "x".repeat(_internal.BODY_CAP)
+    const res = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: [{ role: "user", content: over }] }),
+    })
+    // 413 is the status magpie reads as a body's bytes being over a cap
+    expect(res.status).toBe(413)
+    const body = JSON.parse(await res.text())
+    expect(body.error.type).toBe("request_too_large")
+    expect(body.error.message).toContain("request body is too large")
+    // Loomy's own words are kept beside the size, so the agent is told them
+    expect(body.error.message).toContain("请求有误，请重试")
+    expect(res.headers.get("x-loomy-vendor-status")).toBe("400")
+  })
+
+  test("a request under Loomy's limit keeps the vendor's own refusal", async () => {
+    // the same words, but a request the gateway could take: something else is
+    // wrong with it, and it is not a size, so it is left as it came
+    fake.state.chatRefusal = "请求有误，请重试；若多次出现请更新应用版本"
+    const loader = await plugin.auth.loader(getAuth)
+    const res = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: [{ role: "user", content: "hi" }] }),
+    })
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain("请求有误，请重试")
+  })
+
+  test("a refusal that names its cause is left as it came", async () => {
+    // a request over the limit, but a refusal that says what is wrong: not a size
+    fake.state.chatRefusal = "模型不存在"
+    const loader = await plugin.auth.loader(getAuth)
+    const over = "x".repeat(_internal.BODY_CAP)
+    const res = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: [{ role: "user", content: over }] }),
+    })
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain("模型不存在")
+  })
+
+  test("the whole request counts: tool schemas and tool-call arguments too", async () => {
+    // an agent that writes large files puts its bytes in tool-call arguments,
+    // and the tools' schemas are sent whole every turn: both count, so the
+    // body this plugin measures has to reach them
+    fake.state.chatRefusal = "请求有误，请重试；若多次出现请更新应用版本"
+    const loader = await plugin.auth.loader(getAuth)
+    const bigTools = [{ type: "function", function: { name: "write", description: "d".repeat(_internal.BODY_CAP), parameters: { type: "object", properties: {} } } }]
+    const res = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: [{ role: "user", content: "hi" }], tools: bigTools }),
+    })
+    expect(res.status).toBe(413)
+
+    const bigCall = [{ role: "user", content: "hi" }, {
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id: "c1", type: "function", function: { name: "write", arguments: JSON.stringify({ body: "x".repeat(_internal.BODY_CAP) }) } }],
+    }]
+    const res2 = await loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, messages: bigCall }),
+    })
+    expect(res2.status).toBe(413)
+  })
+
+  test("vendorSaid reads Loomy's message out of its envelope", () => {
+    expect(_internal.vendorSaid('{"error":{"message":"请求有误，请重试"}}')).toBe("请求有误，请重试")
+    expect(_internal.vendorSaid('{"error":{"type":"invalid_request_error"}}')).toBe("no reason given")
+    expect(_internal.vendorSaid("not json")).toBe("no reason given")
+  })
+
 
   test("reasoning effort folds to low/medium/high", async () => {
     const loader = await plugin.auth.loader(getAuth)
@@ -323,13 +516,14 @@ describe("chat", () => {
     expect(await res.json()).toEqual({ id: "c1", model: "spark-x", choices: [{ index: 0, message: { role: "assistant", content: "你好" }, finish_reason: "stop" }] })
   })
 
-  test("only chat completions and image generations are served", async () => {
+  test("only chat completions, image generations and videos are served", async () => {
     const loader = await plugin.auth.loader(getAuth)
-    for (const path of ["/api/v1/embeddings", "/api/v1/images/edits"]) {
+    for (const path of ["/api/v1/embeddings", "/api/v1/images/edits", "/api/v1/videos/video-1abc_DEF/remix"]) {
       const res = await loader.fetch(`${fake.gatewayUrl}${path}`, { method: "POST", body: "{}" })
       expect(res.status).toBe(404)
     }
     expect(fake.state.imageCalls).toHaveLength(0)
+    expect(fake.state.videoCalls).toHaveLength(0)
   })
 })
 
@@ -349,6 +543,10 @@ describe("images (#609)", () => {
     expect(call.token).toBe(fake.state.session)
     expect(call.bearer).toBe(fake.state.session)
     expect(call.accept).toBe("application/json")
+    // as Loomy 2.0's image tool sends it: the client and the purpose, no kernel (#1970)
+    expect(call.headers["x-loomy-client"]).toBe("loomy-desktop/2.0.0")
+    expect(call.headers["x-loomy-request-purpose"]).toBe("image_generate")
+    expect(call.headers["x-loomy-kernel"]).toBeUndefined()
     expect(call.body).toEqual(JSON.parse(drawBody))
     expect(fake.state.chatCalls).toHaveLength(0)
   })
@@ -403,43 +601,407 @@ describe("images (#609)", () => {
   })
 })
 
-describe("checkin", () => {
-  test("the day's first call claims the grant, a repeat is done", async () => {
-    // the daily wallet moves 3000 → 5000 on the day's first call: claimed
-    const result = await plugin.auth.checkin(getAuth)
-    expect(result.outcome).toBe("claimed")
-    expect(result.credit).toBe(2000)
-    expect(result.message).toContain("5000")
-    expect(fake.state.firstLoginCalls).toBe(1)
-    // the endpoint answers success on a repeat too, but the wallet is flat:
-    // done, not a second claim
-    const again = await plugin.auth.checkin(getAuth)
-    expect(again.outcome).toBe("done")
-    expect(again.credit).toBeUndefined()
-    expect(fake.state.firstLoginCalls).toBe(2)
-  })
+describe("videos (Sun QAQ on Discord)", () => {
+  // the request magpie's gateway writes for a video (internal/gateway/
+  // video.go remoteVideoBody): seconds as a string, the size as MCP's
+  // generate_video gives it, a first frame as a data URL
+  const frame = "data:image/png;base64,iVBORw0KGgo="
+  const start = (body) => loaderFetch("/api/v1/videos", { method: "POST", body: JSON.stringify(body) })
+  const loaderFetch = async (path, init) => (await plugin.auth.loader(getAuth)).fetch(`${fake.gatewayUrl}${path}`, init ?? {})
 
-  test("a refused session says the sign-in expired", async () => {
-    saved = { type: "oauth", access: "gone", expires: 0 }
-    await expect(plugin.auth.checkin(getAuth)).rejects.toThrow(/失效/)
-  })
-
-  test("a failed pre-read is failed, not silently done", async () => {
-    const realFetch = globalThis.fetch
-    globalThis.fetch = (input, init) => {
-      const url = typeof input === "string" ? input : String(input?.url ?? input)
-      // fail only the records read; the first-login POST still goes through
-      if (String(url).includes("/api/v2/points/records")) return new Response("boom", { status: 502 })
-      return realFetch(input, init)
+  test("the vendor's video models say they make video, its image models images, its chat models text", async () => {
+    const list = await plugin.provider.models({ models: {} }, { auth: saved })
+    for (const id of ["seedance-2-0", "seedance-2-0-fast", "seedance-2-5"]) {
+      expect(list[id].capabilities.output).toEqual({ text: false, image: false, audio: false, video: true, pdf: false })
+      expect(list[id].capabilities.input.image).toBe(true)
+      expect(list[id].modalities).toEqual({ input: ["text", "image"], output: ["video"] })
     }
-    try {
+    expect(list["doubao-seedream-5-lite"].capabilities.output.image).toBe(true)
+    expect(list["doubao-seedream-5-lite"].capabilities.output.video).toBe(false)
+    // a row that lists no kinds stays a chat model
+    expect(list["spark-x"].capabilities.output).toEqual({ text: true })
+    expect(list["glm-5.3-flash"].capabilities.output).toEqual({ text: true })
+  })
+
+  test("the kinds are read where Loomy 2.0's client reads them", () => {
+    const m = _internal.modalitiesOf
+    expect(m({ capabilities: { output_modalities: ["Video"] } }).outputs).toEqual(["video"])
+    expect(m({ modalities: { input: ["text", "image"], output: ["video"] } })).toEqual({ inputs: ["text", "image"], outputs: ["video"] })
+    expect(m({ architecture: { output_modalities: ["image"] } }).outputs).toEqual(["image"])
+    expect(m({ type: "video" }).outputs).toEqual(["video"])
+    expect(m({ type: "chat" })).toEqual({ inputs: undefined, outputs: undefined, added: undefined })
+    expect(m({ capabilities: { output_modalities: ["video"] }, modalities: { output: ["text"] } }).outputs).toEqual(["video"])
+  })
+
+  test("the flat row /models answers since 2026-11 is read too: type, input_modalities, context_length, max_output_tokens", () => {
+    const m = _internal.modalitiesOf
+    // the type says what it makes, ahead of a flat output list
+    expect(m({ type: "Video", input_modalities: ["text", "image"] })).toEqual({ inputs: undefined, outputs: ["video"], added: ["text", "image"] })
+    expect(m({ type: "video", output_modalities: ["text"] }).outputs).toEqual(["video"])
+    expect(m({ type: "chat", output_modalities: ["text"] }).outputs).toEqual(["text"])
+    // the client's own lists come first
+    expect(m({ capabilities: { input_modalities: ["text"] }, input_modalities: ["text", "image"] })).toEqual({ inputs: ["text"], outputs: undefined, added: undefined })
+    const row = { id: "flat-chat", type: "chat", name: "Flat Chat · x2.0", context_length: 262144, max_output_tokens: 4096, input_modalities: ["text"] }
+    expect(_internal.catalogModel(row).config.limit).toEqual({ context: 262144, output: 4096 })
+    // a flat input list that leaves image out (qwen-3.8-max reads images
+    // but is listed as text) doesn't take image away from what was known
+    const was = { capabilities: { temperature: true, toolcall: true, input: { text: true, image: true }, output: { text: true }, attachment: true } }
+    const listed = _internal.listedModel(was, _internal.catalogModel(row), row)
+    expect(listed.capabilities.input).toEqual({ text: true, image: true })
+    expect(listed.capabilities.attachment).toBe(true)
+    expect(listed.capabilities.output).toEqual({ text: true })
+    expect(listed.limit).toEqual({ context: 262144, output: 4096 })
+  })
+
+  test("a start goes to /videos as Loomy's client asks: 720p, audio, the first frame", async () => {
+    const res = await start({ model: "seedance-2-0", prompt: "  a cat on a skateboard ", seconds: "5", size: "16:9", input_reference: frame })
+    expect(res.status).toBe(200)
+    const task = await res.json()
+    expect(task.id).toBe("video-1abc_DEF")
+    expect(task.status).toBe("queued")
+    expect(fake.state.videoCalls).toHaveLength(1)
+    const call = fake.state.videoCalls[0]
+    expect(call.method).toBe("POST")
+    expect(call.body).toEqual({
+      model: "seedance-2-0",
+      prompt: "a cat on a skateboard",
+      size: "720p",
+      seconds: 5,
+      generate_audio: true,
+      frame_images: [{ type: "image_url", image_url: { url: frame }, frame_type: "first_frame" }],
+    })
+    expect(call.headers.token).toBe(fake.state.session)
+    expect(call.headers.authorization).toBe(`Bearer ${fake.state.session}`)
+    expect(call.headers["content-type"]).toBe("application/json;charset=utf-8")
+    expect(call.headers["x-loomy-client"]).toBe("loomy-desktop/2.0.0")
+    expect(call.headers["idempotency-key"]).toMatch(/^[0-9a-f-]{36}$/)
+    expect(call.headers["x-loomy-kernel"]).toBeUndefined()
+  })
+
+  test("a start with no size or seconds asks for 720p and the model's length", async () => {
+    await start({ model: "seedance-2-5", prompt: "rain", generate_audio: false })
+    expect(fake.state.videoCalls[0].body).toEqual({ model: "seedance-2-5", prompt: "rain", size: "720p", generate_audio: false })
+  })
+
+  test("what Loomy doesn't make is refused here, before anything is sent", async () => {
+    for (const [body, status, says] of [
+      [{ model: "seedance-2-0", prompt: "x", size: "9:16" }, 400, "720p"],
+      [{ model: "seedance-2-0-fast", prompt: "x", size: "1080p" }, 400, "最高支持 720p"],
+      [{ model: "seedance-2-0", prompt: "x", seconds: "3" }, 400, "4 到 15"],
+      [{ model: "seedance-2-0", prompt: "x", seconds: "16" }, 400, "4 到 15"],
+      [{ model: "seedance-2-0", prompt: "x", last_frame: frame }, 400, "首帧"],
+      [{ model: "seedance-2-0", prompt: "x", reference_images: [frame] }, 400, "首帧"],
+      [{ model: "seedance-2-0" }, 400, "提示词"],
+      [{ prompt: "x" }, 400, "model"],
+      [{ model: "seedance-2-0", prompt: "x", input_reference: `data:image/png;base64,${"A".repeat(3 * 1024 * 1024)}` }, 413, "3 MiB"],
+    ]) {
+      const res = await start(body)
+      expect(res.status).toBe(status)
+      expect((await res.json()).error.message).toContain(says)
+    }
+    expect(fake.state.videoCalls).toHaveLength(0)
+    // 1080p is there for a model that isn't Fast
+    expect((await start({ model: "seedance-2-0", prompt: "x", size: "1920x1080" })).status).toBe(200)
+    expect(fake.state.videoCalls[0].body.size).toBe("1920x1080")
+  })
+
+  test("a status read is the task, with Loomy's states as magpie reads them", async () => {
+    const { id } = await (await start({ model: "seedance-2-0", prompt: "x" })).json()
+    for (const [next, status, message] of [
+      [{ status: "acceptance_unknown" }, "in_progress"],
+      [{ status: "in_progress", progress: 40 }, "in_progress"],
+      [{ status: "failed", error: { code: "content_policy", message: "内容不合规" } }, "failed", "内容不合规"],
+      [{ status: "cancelled", error: null }, "failed", "已取消"],
+      [{ status: "expired", error: null }, "failed", "已过期"],
+      [{ status: "completed", error: null, seconds: 5 }, "completed"],
+    ]) {
+      fake.state.videoNext = next
+      const res = await loaderFetch(`/api/v1/videos/${id}`)
+      expect(res.status).toBe(200)
+      const task = await res.json()
+      expect(task.id).toBe(id)
+      expect(task.status).toBe(status)
+      if (message) expect(task.error.message).toContain(message)
+      else expect(task.error ?? null).toBeNull()
+    }
+    const last = fake.state.videoCalls.at(-1)
+    expect(last.method).toBe("GET")
+    expect(last.headers.authorization).toBe(`Bearer ${fake.state.session}`)
+  })
+
+  test("the content is the mp4, read through the redirect without the session", async () => {
+    const { id } = await (await start({ model: "seedance-2-0", prompt: "x" })).json()
+    for (const how of ["mp4", "redirect"]) {
+      fake.state.videoContent = how
+      fake.state.videoCalls = []
+      const res = await loaderFetch(`/api/v1/videos/${id}/content`)
+      expect(res.status).toBe(200)
+      expect(res.headers.get("content-type")).toBe("video/mp4")
+      const bytes = new Uint8Array(await res.arrayBuffer())
+      expect(new TextDecoder().decode(bytes.slice(4, 8))).toBe("ftyp")
+      if (how === "redirect") {
+        expect(fake.state.videoCalls.map((c) => c.path)).toEqual([`/api/v1/videos/${id}/content`, `/cdn/${id}.mp4`])
+        expect(fake.state.videoCalls[1].headers.authorization).toBeUndefined()
+        expect(fake.state.videoCalls[1].headers.token).toBeUndefined()
+      }
+    }
+  })
+
+  test("a redirect to a private address is not followed", async () => {
+    const { id } = await (await start({ model: "seedance-2-0", prompt: "x" })).json()
+    fake.state.videoContent = "redirect-private"
+    const res = await loaderFetch(`/api/v1/videos/${id}/content`)
+    expect(res.status).toBe(502)
+    expect((await res.json()).error.message).toContain("下载地址不可用")
+    expect(_internal.publicHttps("https://cdn.example.com/a.mp4")).toBe(true)
+    for (const bad of ["http://cdn.example.com/a.mp4", "https://10.0.0.2/a", "https://192.168.1.2/a", "https://[::1]/a", "https://foo.localhost/a"])
+      expect(_internal.publicHttps(bad)).toBe(false)
+  })
+
+  test("JSON where the video should be is no video: a lapsed session says so", async () => {
+    const { id } = await (await start({ model: "seedance-2-0", prompt: "x" })).json()
+    fake.state.videoContent = { code: "100002", desc: "登录已失效，请重新登录" }
+    let res = await loaderFetch(`/api/v1/videos/${id}/content`)
+    expect(res.status).toBe(401)
+    expect(res.headers.get("x-magpie-sign-in")).toBe("expired")
+    fake.state.videoContent = { code: "000000", desc: "ok" }
+    res = await loaderFetch(`/api/v1/videos/${id}/content`)
+    expect(res.status).toBe(502)
+    expect((await res.json()).error.message).toContain("没有给出视频文件")
+  })
+
+  test("a dropped session's 100002 is a 401 that says the sign-in expired", async () => {
+    saved = { type: "oauth", access: "dropped", expires: 0 }
+    const res = await start({ model: "seedance-2-0", prompt: "x" })
+    expect(res.status).toBe(401)
+    expect(res.headers.get("x-magpie-sign-in")).toBe("expired")
+  })
+
+  test("a refusal keeps its status and says what came back; a bare 403 is no sign-in verdict", async () => {
+    fake.state.videoStatus = 400
+    let res = await start({ model: "seedance-2-0", prompt: "x" })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toContain("refused 400")
+    fake.state.videoStatus = 403
+    res = await start({ model: "seedance-2-0", prompt: "x" })
+    expect(res.status).toBe(502)
+    expect(res.headers.get("x-magpie-sign-in")).toBe("kept")
+  })
+
+  test("an id that isn't Loomy's never goes upstream", async () => {
+    for (const path of ["/api/v1/videos/..%2Fmodels", "/api/v1/videos/task-1/content"]) {
+      const res = await loaderFetch(path)
+      expect(res.status).toBe(404)
+    }
+    expect(fake.state.videoCalls).toHaveLength(0)
+  })
+})
+
+describe("checkin (plugins#2489)", () => {
+  const withWeb = () => (saved = { ...saved, webSession: fake.state.webSession })
+  const sent = () => fake.state.checkInCalls.map((c) => JSON.parse(c.body))
+
+  test("checks in on the website with the cookie and Beijing's day", async () => {
+    withWeb()
+    const result = await plugin.auth.checkin(getAuth)
+    expect(fake.state.checkInCalls).toHaveLength(1)
+    const call = fake.state.checkInCalls[0]
+    expect(call.method).toBe("POST")
+    expect(call.path).toBe("/api/workspace/points/daily-check-in")
+    expect(call.headers.cookie).toBe("loomy_web_session=web-sess-1")
+    expect(call.headers["content-type"]).toBe("application/json")
+    // the gateway session never goes to the website
+    expect(call.headers.token).toBeUndefined()
+    expect(call.headers.authorization).toBeUndefined()
+    const today = _internal.businessDate()
+    expect(sent()).toEqual([{ businessDate: today }])
+    expect(fake.state.checkedIn[today]).toBe(true)
+    // confirmed for the day by the vendor's own reply, with what it said
+    expect(result.outcome).toBe("done")
+    expect(result.message).toContain(today)
+    expect(result.message).toContain("5000")
+    expect(result.until).toBe(new Date(Date.parse(`${today}T16:00:00Z`)).toISOString())
+    // the old gateway press, whose success credited nothing, isn't sent
+    expect(fake.state.firstLoginCalls).toBe(0)
+  })
+
+  // the reply names the day's state: a repeat answers the same claimed /
+  // 5000 / the day, so it is the day confirmed again, never a second grant
+  test("a repeat is done, not a new claim", async () => {
+    withWeb()
+    const first = await plugin.auth.checkin(getAuth)
+    const again = await plugin.auth.checkin(getAuth)
+    expect(fake.state.checkInCalls).toHaveLength(2)
+    for (const r of [first, again]) {
+      expect(r.outcome).toBe("done")
+      expect(r.credit).toBeUndefined()
+    }
+    expect(again.message).toBe(first.message)
+  })
+
+  // the issue's case: the gateway answers first-login with success while
+  // its records hold nothing earned today and the day's debits come from
+  // the permanent wallet. An account without the website cookie fails
+  // saying what it lacks, and sends nothing
+  test("no website session: failed, nothing sent, never 「已签到」", async () => {
+    const earned = await (
+      await fetch(`${fake.gatewayUrl}/api/v1/points/records?recordType=earned`, { headers: { token: saved.access, Authorization: `Bearer ${saved.access}` } })
+    ).json()
+    expect(earned.data.list.every((r) => r.dailyCycleDate === "2026-12-13")).toBe(true)
+    const debits = await (await fetch(`${fake.gatewayUrl}/api/v1/points/records`, { headers: { token: saved.access, Authorization: `Bearer ${saved.access}` } })).json()
+    expect(debits.data.list[0]).toMatchObject({ consumeSource: "permanent", dailyCycleDate: "" })
+    for (const webSession of [undefined, "", "   ", "a b; c"]) {
+      saved = { ...saved, webSession }
       const result = await plugin.auth.checkin(getAuth)
       expect(result.outcome).toBe("failed")
-      expect(result.message).toContain("无法读取签到前余额")
-      expect(fake.state.firstLoginCalls).toBe(0)
-    } finally {
-      globalThis.fetch = realFetch
+      expect(result.message).toContain("loomy_web_session")
+      expect(result.message).not.toContain("已签到")
     }
+    expect(fake.state.checkInCalls).toHaveLength(0)
+    expect(fake.state.firstLoginCalls).toBe(0)
+  })
+
+  test("a website that refuses the cookie fails and keeps the sign-in", async () => {
+    saved = { ...saved, webSession: "stale" }
+    const result = await plugin.auth.checkin(getAuth)
+    expect(result.outcome).toBe("failed")
+    expect(result.message).toContain("HTTP 401")
+    expect(result.message).toContain("loomy_web_session")
+    expect(result.signIn).toBeUndefined()
+  })
+
+  // the reporter's bytes: {} with the cookie is 400 INVALID_REQUEST; the
+  // plugin always sends businessDate, so this is the vendor changing its mind
+  test("a 400 INVALID_REQUEST says so, not done", async () => {
+    withWeb()
+    fake.state.checkInReply = { status: 400, body: JSON.stringify({ success: false, error: { code: "INVALID_REQUEST" } }) }
+    const result = await plugin.auth.checkin(getAuth)
+    expect(result.outcome).toBe("failed")
+    expect(result.message).toContain("HTTP 400")
+    expect(result.message).toContain("INVALID_REQUEST")
+  })
+
+  test("a 200 that doesn't confirm today is not done", async () => {
+    withWeb()
+    const today = _internal.businessDate()
+    const replies = [
+      { success: false, data: { dailyCheckIn: { status: "claimed", amount: 5000, businessDate: today } } },
+      { success: true },
+      { success: true, data: { dailyCheckIn: { status: "available", amount: 5000, businessDate: today } } },
+      { success: true, data: { dailyCheckIn: { status: "claimed", amount: 5000, businessDate: "2026-12-13" } } },
+      { code: "000000", desc: "ok", data: { dailyBalance: 5000 } },
+    ]
+    for (const body of replies) {
+      fake.state.checkInReply = { status: 200, body: JSON.stringify(body) }
+      const result = await plugin.auth.checkin(getAuth)
+      expect(result.outcome).toBe("failed")
+      expect(result.message).toContain("未确认")
+    }
+  })
+
+  test("a login redirect is a stale cookie, not a check-in", async () => {
+    withWeb()
+    fake.state.checkInReply = { status: 302, type: "text/html", body: "" }
+    const result = await plugin.auth.checkin(getAuth)
+    expect(result.outcome).toBe("failed")
+    expect(result.message).toContain("HTTP 302")
+  })
+
+  test("a pasted Cookie header or name=value is cut to the value", () => {
+    expect(_internal.webSessionOf("abc123")).toBe("abc123")
+    expect(_internal.webSessionOf("loomy_web_session=abc123")).toBe("abc123")
+    expect(_internal.webSessionOf("x=1; loomy_web_session=abc123; y=2")).toBe("abc123")
+    expect(_internal.webSessionOf("x=1; y=2")).toBe("")
+    expect(_internal.webSessionOf("abc\r\n123")).toBe("")
+  })
+
+  test("a signed-out account throws", async () => {
+    saved = { type: "oauth", access: "", webSession: fake.state.webSession }
+    await expect(plugin.auth.checkin(getAuth)).rejects.toThrow(/未登录/)
+  })
+})
+
+// Beijing's day from the instant, in whatever zone the machine is in (the
+// suite runs under TZ=UTC, Pacific/Kiritimati and Pacific/Pago_Pago)
+describe("businessDate is Beijing's day", () => {
+  afterEach(() => setSystemTime())
+
+  test("the day turns at 16:00 UTC", () => {
+    expect(_internal.businessDate(Date.parse("2026-12-14T15:59:59.999Z"))).toBe("2026-12-14")
+    expect(_internal.businessDate(Date.parse("2026-12-14T16:00:00.000Z"))).toBe("2026-12-15")
+    expect(_internal.businessDate(Date.parse("2026-12-13T16:00:00.000Z"))).toBe("2026-12-14")
+    // a year's turn
+    expect(_internal.businessDate(Date.parse("2026-12-31T16:00:00.000Z"))).toBe("2027-01-01")
+  })
+
+  test("the check-in sends Beijing's day on each side of its midnight", async () => {
+    saved = { ...saved, webSession: fake.state.webSession }
+    for (const [at, day] of [
+      ["2026-12-14T15:59:59.000Z", "2026-12-14"],
+      ["2026-12-14T16:00:01.000Z", "2026-12-15"],
+      // 08:00 UTC-11 on 12-13 is already the 14th in Beijing
+      ["2026-12-13T19:00:00.000Z", "2026-12-14"],
+      // 23:00 UTC+14 on 12-14 is still the 14th in Beijing
+      ["2026-12-14T09:00:00.000Z", "2026-12-14"],
+    ]) {
+      setSystemTime(new Date(at))
+      const result = await plugin.auth.checkin(getAuth)
+      expect(JSON.parse(fake.state.checkInCalls.at(-1).body)).toEqual({ businessDate: day })
+      expect(result.outcome).toBe("done")
+      expect(result.message).toContain(day)
+    }
+  })
+})
+
+describe("sign-in keeps the website session (plugins#2489)", () => {
+  test("SMS and paste keep it; left empty, the account has none", async () => {
+    const sms = plugin.auth.methods.find((m) => m.label.includes("SMS"))
+    const paste = plugin.auth.methods.find((m) => m.label.includes("Paste"))
+    for (const m of [sms, paste]) {
+      const p = m.prompts.find((x) => x.key === "webSession")
+      expect(p.type).toBe("password")
+      expect(p.required).toBe(false)
+      expect(p.validate("")).toBeUndefined()
+      expect(p.validate("loomy_web_session=w1")).toBeUndefined()
+      expect(p.validate("a b")).toBeString()
+    }
+    const flow = await sms.authorize({ phone: "13800138000", webSession: "loomy_web_session=w1" })
+    expect((await flow.callback("123456")).webSession).toBe("w1")
+    const bare = await sms.authorize({ phone: "13800138000" })
+    expect("webSession" in (await bare.callback("123456"))).toBe(false)
+    expect((await (await paste.authorize({ session: "s", webSession: "w2" })).callback()).webSession).toBe("w2")
+    expect(await paste.authorize({ session: "s", webSession: "a b; c" })).toMatchObject({ type: "failed" })
+  })
+
+  // plugins#2764: an account signed in already gets a web session without a
+  // new sign-in: magpie hands a sign-in again its saved sign-in
+  // (ctx.account), and this keeps all of it but the web session
+  test("Web session only keeps the account and its sign-in, the web session new", async () => {
+    const web = plugin.auth.methods.find((m) => m.label.includes("Web session only"))
+    expect(web.type).toBe("oauth")
+    expect(web.prompts.map((p) => p.key)).toEqual(["webSession"])
+    expect(web.prompts[0].required).toBe(true)
+    expect(web.prompts[0].validate("")).toBeString()
+    expect(web.prompts[0].validate("loomy_web_session=w9")).toBeUndefined()
+    const account = { type: "oauth", refresh: "", access: "gw-1", expires: 1, signedInAt: 2, accountId: "138****8000", uid: "u7", userId: "u7", source: "sms", webSession: "old" }
+    const flow = await web.authorize({ webSession: "loomy_web_session=w9; Path=/" }, { account: structuredClone(account) })
+    expect(flow.method).toBe("auto")
+    expect(await flow.callback()).toEqual({ ...account, type: "success", webSession: "w9" })
+    // a new account, or a magpie that hands no account, is told where it goes
+    for (const ctx of [undefined, {}, { account: { type: "api", key: "k" } }]) {
+      const r = await web.authorize({ webSession: "w9" }, ctx)
+      expect(r.type).toBe("failed")
+      expect(r.error).toContain("⋯ › 重新登录")
+    }
+    expect(await web.authorize({ webSession: "" }, { account })).toMatchObject({ type: "failed" })
+    expect(await web.authorize({ webSession: "a b; c" }, { account })).toMatchObject({ type: "failed" })
+  })
+
+  test("a check-in without a web session, or with a stale one, names Web session only", async () => {
+    const getAuth = async () => ({ ...saved, webSession: undefined })
+    const none = await plugin.auth.checkin(getAuth)
+    expect(none.outcome).toBe("failed")
+    expect(none.message).toContain("只更新网页会话")
   })
 })
 
@@ -447,7 +1009,7 @@ describe("models", () => {
   test("the catalog, with rates split out of the names", async () => {
     const p = { models: {} }
     const list = await plugin.provider.models(p, { auth: saved })
-    expect(Object.keys(list)).toEqual(["spark-x", "deepseek-v4-flash", "glm-5.3-flash", "plain"])
+    expect(Object.keys(list)).toEqual(["spark-x", "deepseek-v4-flash", "glm-5.3-flash", "plain", "doubao-seedream-5-lite", "seedance-2-0", "seedance-2-0-fast", "seedance-2-5"])
     expect(list["spark-x"].rate).toBe("x0.1")
     expect(list["spark-x"].name).toBe("Spark X2.5")
     expect(list["spark-x"].reasoning).toBe(true)
@@ -467,6 +1029,36 @@ describe("models", () => {
     const list = await plugin.provider.models(p, { auth: saved })
     expect(Object.keys(list)).toEqual(Object.keys(_internal.STATIC_MODELS))
     expect(list[Symbol.for("magpie.fellBack")]).toBe(true)
+  })
+
+  // plugins#2273: Loomy answers an id it no longer lists with spark-x2.6-low
+  // and a 200, so the static ids of 2026-10 went out as DeepSeek, MiniMax,
+  // Kimi… and were answered by Spark. Once the account's list is read, a
+  // static id it doesn't name is gone; auto (Loomy's router) and the
+  // user's own models stay.
+  test("a static id the account's list doesn't name isn't offered (plugins#2273)", async () => {
+    const p = { models: { ..._internal.STATIC_MODELS, "my-own": { name: "Mine" } } }
+    const list = await plugin.provider.models(p, { auth: saved })
+    expect(Object.keys(list).sort()).toEqual(["auto", "deepseek-v4-flash", "doubao-seedream-5-lite", "glm-5.3-flash", "my-own", "plain", "seedance-2-0", "seedance-2-0-fast", "seedance-2-5", "spark-x"])
+    for (const gone of ["DeepSeek-V4.1-Flash", "deepseek-v4-flash-0731", "MiniMax-M3", "Kimi-k2.6", "qwen-3.8-max", "GLM-5.3-Flash", "qwen3.8-flash", "mimo-v2.5"])
+      expect(list[gone]).toBeUndefined()
+    expect(list[Symbol.for("magpie.fellBack")]).toBeUndefined()
+  })
+
+  test("an empty list keeps what was given, marked as not the account's", async () => {
+    const real = globalThis.fetch
+    globalThis.fetch = (input, init) =>
+      String(input?.url ?? input).endsWith("/api/v1/models")
+        ? Promise.resolve(new Response(JSON.stringify({ object: "list", data: [] }), { headers: { "content-type": "application/json" } }))
+        : real(input, init)
+    try {
+      const p = { models: { ..._internal.STATIC_MODELS } }
+      const list = await plugin.provider.models(p, { auth: saved })
+      expect(Object.keys(list)).toEqual(Object.keys(_internal.STATIC_MODELS))
+      expect(list[Symbol.for("magpie.fellBack")]).toBe(true)
+    } finally {
+      globalThis.fetch = real
+    }
   })
 
   // plugins#1141: the host reads a listed model by OpenCode's shape
@@ -647,6 +1239,61 @@ describe("usage", () => {
   })
 })
 
+describe("unreadable body (#2342)", () => {
+  test("a body that cannot be read is not reported as empty", async () => {
+    const real = globalThis.fetch
+    globalThis.fetch = async () => ({
+      status: 500,
+      ok: false,
+      text: async () => { throw new Error("socket hang up") },
+    })
+    try {
+      await expect(_internal.tokenRequest("GET", "/api/v1/models", "sess")).rejects.toThrow(/响应读不出来：socket hang up/)
+    } finally {
+      globalThis.fetch = real
+    }
+  })
+
+  test("a 401 that cannot be read is the gateway's refusal, not a lapsed sign-in", async () => {
+    const real = globalThis.fetch
+    globalThis.fetch = async () => ({
+      status: 401,
+      ok: false,
+      text: async () => { throw new Error("socket hang up") },
+    })
+    try {
+      let caught
+      try {
+        await _internal.tokenRequest("GET", "/api/v1/models", "sess")
+      } catch (e) {
+        caught = e
+      }
+      expect(caught?.signIn).toBeUndefined()
+      expect(String(caught?.message ?? "")).toContain("不是登录失效")
+      expect(String(caught?.message ?? "")).toContain("响应读不出来：socket hang up")
+    } finally {
+      globalThis.fetch = real
+    }
+  })
+
+  test("an empty body is still just the status", async () => {
+    const real = globalThis.fetch
+    globalThis.fetch = async () => new Response("", { status: 500 })
+    try {
+      let caught
+      try {
+        await _internal.tokenRequest("GET", "/api/v1/models", "sess")
+      } catch (e) {
+        caught = e
+      }
+      expect(String(caught?.message ?? "")).toMatch(/HTTP 500/)
+      expect(String(caught?.message ?? "")).not.toContain("读不出来")
+    } finally {
+      globalThis.fetch = real
+    }
+  })
+})
+
 describe("signature", () => {
   test("the 9-part HMAC string matches the client's shape", () => {
     const headers = _internal.signHeaders("POST", "/login/phone/sendMsgCode", '{"a":1}')
@@ -721,5 +1368,112 @@ describe("a 400 that says the content is too long", () => {
     expect(_internal.retryableRefusal(200, vendor)).toBeNull()
     expect(_internal.retryableRefusal(429, vendor)).toBeNull()
     expect(_internal.retryableRefusal(500, vendor)).toBeNull()
+  })
+})
+
+describe("JSON import and JSON paste sign-in (yetone/magpie#10795)", () => {
+  test("auth.same matches accounts by userId/uid or identical session token", () => {
+    expect(plugin.auth.same({ access: "a", userId: "u1" }, { access: "b", uid: "u1" })).toBe(true)
+    expect(plugin.auth.same({ access: "same-tok" }, { access: "same-tok", accountId: "138****8000" })).toBe(true)
+    expect(plugin.auth.same({ access: "tok1", userId: "u1" }, { access: "tok1", userId: "u2" })).toBe(false)
+    expect(plugin.auth.same({ access: "tok1" }, { access: "tok2" })).toBe(false)
+  })
+
+  test("auth.import accepts Loomy desktop auth-session.json, dsh-connect-loomy bundles, and plugin-auth.json", async () => {
+    expect(typeof plugin.auth.import).toBe("function")
+    expect(plugin.auth.importFrom).toContain("auth-session.json")
+    expect(plugin.auth.importFroms.zh).toContain("dsh-connect-loomy")
+
+    const desktopJson = JSON.stringify({
+      session: fake.state.session,
+      userid: "u-desktop",
+      phone: "13800138000",
+      updatedAt: 1765000000000,
+    })
+    const res1 = await plugin.auth.import([desktopJson])
+    expect(res1).toHaveLength(1)
+    expect(res1[0]).toMatchObject({
+      type: "success",
+      access: fake.state.session,
+      accountId: "138****8000",
+      uid: "u-desktop",
+      userId: "u-desktop",
+      signedInAt: 1765000000000,
+      source: "import",
+    })
+
+    // dsh-connect-loomy / dsh-connect-desktop bundle with one valid and one expired account
+    const bundleJson = JSON.stringify({
+      bundle: {
+        version: 1,
+        accounts: [
+          { id: "a1", material: fake.state.session, phone: "13900139000", userId: "u-dsh", addedAt: 1765100000000, webSession: "ws-dsh" },
+          { id: "a2", material: "expired-session-token", label: "old-account", userId: "u-old" },
+        ],
+      },
+    })
+    const res2 = await plugin.auth.import([bundleJson])
+    expect(res2).toHaveLength(2)
+    expect(res2[0]).toMatchObject({
+      type: "success",
+      access: fake.state.session,
+      accountId: "139****9000",
+      uid: "u-dsh",
+      webSession: "ws-dsh",
+    })
+    expect(res2[1].type).toBe("failed")
+    expect(res2[1].accountId).toBe("old-account")
+    expect(res2[1].error).toContain("失效")
+
+    // plugin-auth.json map imports only loomy entries and ignores other providers
+    const pluginAuth = JSON.stringify({
+      loomy: { type: "oauth", access: fake.state.session, accountId: "138****8000", uid: "u-map", webSession: "ws-map" },
+      claude: { type: "oauth", access: "never-import-other-provider" },
+    })
+    const res3 = await plugin.auth.import([pluginAuth])
+    expect(res3).toHaveLength(1)
+    expect(res3[0]).toMatchObject({ type: "success", access: fake.state.session, uid: "u-map", webSession: "ws-map" })
+  })
+
+  test("auth.import rejects malformed or unrecognized JSON cleanly", async () => {
+    const bad = await plugin.auth.import(["{not valid json", JSON.stringify({ foo: "bar" })])
+    expect(bad).toHaveLength(2)
+    expect(bad[0].type).toBe("failed")
+    expect(bad[0].error).toContain("JSON 解析失败")
+    expect(bad[1].type).toBe("failed")
+    expect(bad[1].error).toContain("没有从 JSON 中识别出")
+  })
+
+  test("Paste token / JSON accepts a single-account JSON and directs multi-account JSON to file import", async () => {
+    const paste = plugin.auth.methods.find((m) => m.label.includes("Paste"))
+    const one = await (
+      await paste.authorize({
+        session: JSON.stringify({ session: fake.state.session, phone: "13800138000", userid: "u-json" }),
+        webSession: "ws-pasted",
+      })
+    ).callback()
+    expect(one).toMatchObject({
+      type: "success",
+      access: fake.state.session,
+      accountId: "138****8000",
+      uid: "u-json",
+      webSession: "ws-pasted",
+      source: "json",
+    })
+
+    // Re-signing in with the same session preserves existing webSession when blank
+    const kept = await (
+      await paste.authorize(
+        { session: fake.state.session, webSession: "" },
+        { account: { type: "oauth", access: fake.state.session, webSession: "ws-kept" } },
+      )
+    ).callback()
+    expect(kept.webSession).toBe("ws-kept")
+
+    const multi = await paste.authorize({
+      session: JSON.stringify({ accounts: [{ material: "tok1" }, { material: "tok2" }] }),
+    })
+    expect(multi.type).toBe("failed")
+    expect(multi.error).toContain("从文件导入账号")
   })
 })

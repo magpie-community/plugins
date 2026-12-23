@@ -14,19 +14,30 @@ import { FIVE_AXIS_ANCHOR } from "./reference-data.js";
 import { evaluateBundle, namedEffortBundles, pinMatchedIds } from "./candidate-eval.js";
 import { applyFiveAxisEconomy } from "./quota-economy.js";
 
-export const FIVE_AXIS_ORDER_KEYS = ["net_score", "wait_hours", "completion_hours", "usd", "axis_level", "harness_place"];
+export const FIVE_AXIS_ORDER_KEYS = ["net_score", "wait_hours", "unmetered", "pace_slack", "completion_hours", "usd", "axis_level", "harness_place"];
 
 /**
  * Lexicographic order, in tuple order: 1. net score descending (exact float, never rounded: the quota economy is a term of N, never
- * a tie-break); 2. wait before the start ascending; 3. faster completion (wait + expected hours) ascending; 4. fewer list-price
- * USD ascending; 5. demand-weighted category level descending, then sibling harness place ascending.
+ * a tie-break); 2. wait before the start ascending; 3. a route whose account is declared unmetered or unlimited before any other
+ * (at equal N and wait a subscription quota window is the allowance to keep); 4. larger binding-window pace slack descending;
+ * 5. faster completion (wait + expected hours) ascending; 6. fewer list-price USD ascending; 7. demand-weighted category level
+ * descending, then sibling harness place ascending.
  */
 export function fiveAxisOrder(candidate) {
   const k = candidate.components;
   const waitH = Number(candidate.available_in_hours || 0.0);
   const doneKey = pyRound(waitH + Number(candidate.duration_hours), 4);
   const usd = Number(candidate.expected_usd !== null && candidate.expected_usd !== undefined ? candidate.expected_usd : Number.POSITIVE_INFINITY);
-  return [-Number(candidate.score), pyRound(waitH, 4), doneKey, pyRound(usd, 4), -pyRound(Number(k.five_axis_level || 0.0), 4), k.harness_place || 0];
+  return [
+    -Number(candidate.score),
+    pyRound(waitH, 4),
+    candidate.unmetered ? 0 : 1,
+    -pyRound(Number(k.pace_slack || 0.0), 6),
+    doneKey,
+    pyRound(usd, 4),
+    -pyRound(Number(k.five_axis_level || 0.0), 4),
+    k.harness_place || 0,
+  ];
 }
 
 /** Two `fiveAxisOrder` tuples compared, in tuple order. */
@@ -108,6 +119,7 @@ export function rank(taskIn, ctx) {
   const poolTask = {
     ...task,
     local_only: false,
+    needs_repo_files: false,
     outbound_ok: null,
     file_transfer: false,
     needs_visual: false,

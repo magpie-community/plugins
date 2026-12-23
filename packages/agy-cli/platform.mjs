@@ -1,6 +1,9 @@
 import { spawn } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { accountEnv, currentHome } from "./account.mjs"
+import { processExists } from "./proc.mjs"
 
 export function agyCandidates(env, home, platform = process.platform) {
   const windows = platform === "win32"
@@ -87,13 +90,16 @@ export function agySpawnSpec(file, args, platform = process.platform, env = proc
 // AGY_CLI_DISABLE_AUTO_UPDATE (in the parent's environment or the caller's)
 // is kept as written. Only when nobody set it do the plugin's children run
 // with auto-update off, so a pool of ACP processes doesn't update the binary
-// under each other; the user's own `agy` runs keep updating. Work for an
-// account with a home of its own (account.mjs) runs agy in that home.
+// under each other; the user's own `agy` runs keep updating. The host's own
+// MAGPIE_* settings stay with the host: neither agy nor the bridge's hook
+// and MCP server read them. Work for an account with a home of its own
+// (account.mjs) runs agy in that home.
 export function childEnv(parent = process.env, extra = {}, platform = process.platform) {
   const env = {}
   const names = new Map()
   const home = currentHome()
-  for (const source of [parent, extra, home ? accountEnv(home, platform) : null]) {
+  const ownParent = Object.fromEntries(Object.entries(parent || {}).filter(([k]) => !/^MAGPIE_/i.test(k)))
+  for (const source of [ownParent, extra, home ? accountEnv(home, platform, { ...ownParent, ...extra }) : null]) {
     for (const [key, value] of Object.entries(source || {})) {
       if (value === undefined) continue
       // Windows treats env names case-insensitively; keep the caller's PATH.
@@ -106,13 +112,138 @@ export function childEnv(parent = process.env, extra = {}, platform = process.pl
   if (![...names.keys()].some(name => name.toUpperCase() === "AGY_CLI_DISABLE_AUTO_UPDATE")) {
     env.AGY_CLI_DISABLE_AUTO_UPDATE = "true"
   }
+  // As in agy-tui (#2761), let the client compact against the native
+  // window instead of agy's smaller server-default threshold. A percentage
+  // follows the selected model's window; keep every explicit value, even
+  // an empty string (which opts back into the server default).
+  if (![...names.keys()].some(name => name.toUpperCase() === "AGY_CLI_AUTO_COMPACT_OVERRIDE")) {
+    env.AGY_CLI_AUTO_COMPACT_OVERRIDE = "100%"
+  }
   return env
+}
+
+// PyInstaller onefile builds (agy.exe on Windows, agy on Linux) extract ~150 MB
+// into a _MEI* folder under TEMP/TMP/TMPDIR on every launch and leave it behind
+// whenever the process is killed instead of exiting cleanly (plugins#2821).
+// Give each spawned child its own per-process temp folder under agy-rt-tmp/,
+// delete it with transient-lock retries on close/exit, and sweep folders left
+// by dead hosts on startup. Names carry no product word (plugins#2500).
+export const MEI_TEMP_ROOT_NAME = "agy-rt-tmp"
+export const MEI_DIR_PREFIX = "p-"
+const TRANSIENT_RM_CODES = new Set(["EBUSY", "EPERM", "EACCES", "ENOTEMPTY"])
+const activeMeiDirs = new Set()
+let meiSwept = false
+let meiExitRegistered = false
+
+export function meiTempRoot(base = os.tmpdir()) {
+  return path.join(base, MEI_TEMP_ROOT_NAME)
+}
+
+function hasTempOverride(env) {
+  if (!env) return false
+  return Object.keys(env).some(key => /^(?:temp|tmp|tmpdir)$/i.test(key) && env[key] !== undefined)
+}
+
+export async function removeMeiDir(dir, { attempts = 6, baseDelayMs = 50, rm = fs.promises.rm } = {}) {
+  if (!dir) return
+  activeMeiDirs.delete(dir)
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      await rm(dir, { recursive: true, force: true })
+      return
+    } catch (error) {
+      if (attempt + 1 >= attempts || !TRANSIENT_RM_CODES.has(error?.code)) return
+      await new Promise(resolve => setTimeout(resolve, baseDelayMs * (attempt + 1)))
+    }
+  }
+}
+
+export async function removeMeiSubdirs(dir, { readdir = fs.promises.readdir, rm = fs.promises.rm } = {}) {
+  if (!dir) return
+  const entries = await readdir(dir).catch(() => [])
+  for (const name of entries) {
+    if (!name.startsWith("_MEI")) continue
+    await removeMeiDir(path.join(dir, name), { rm })
+  }
+}
+
+export async function sweepStaleMeiDirs(root = meiTempRoot(), {
+  currentPid = process.pid,
+  exists = processExists,
+  readdir = fs.promises.readdir,
+  rm = fs.promises.rm,
+} = {}) {
+  const names = await readdir(root).catch(() => [])
+  let removed = 0
+  for (const name of names) {
+    if (!name.startsWith(MEI_DIR_PREFIX)) continue
+    const match = /^(\d+)-/.exec(name.slice(MEI_DIR_PREFIX.length))
+    const pid = Number(match?.[1])
+    if (!pid || pid === currentPid || exists(pid)) continue
+    try {
+      await rm(path.join(root, name), { recursive: true, force: true })
+      removed++
+    } catch {}
+  }
+  return removed
+}
+
+function registerMeiExitCleanup() {
+  if (meiExitRegistered) return
+  meiExitRegistered = true
+  process.once("exit", () => {
+    for (const dir of activeMeiDirs) {
+      try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
+    }
+    activeMeiDirs.clear()
+  })
+}
+
+export function allocateMeiDir(base = os.tmpdir()) {
+  try {
+    const root = meiTempRoot(base)
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 })
+    if (!meiSwept) {
+      meiSwept = true
+      sweepStaleMeiDirs(root).catch(() => {})
+    }
+    const dir = fs.mkdtempSync(path.join(root, `${MEI_DIR_PREFIX}${process.pid}-`))
+    activeMeiDirs.add(dir)
+    registerMeiExitCleanup()
+    return dir
+  } catch {
+    return null
+  }
 }
 
 export function spawnAgy(file, args, options = {}) {
   const command = agySpawnSpec(file, args)
-  const env = childEnv(process.env, options?.env)
-  return spawn(command.file, command.args, { ...options, ...command.options, windowsHide: true, env })
+  const explicitTemp = hasTempOverride(options?.env)
+  const meiDir = explicitTemp ? null : allocateMeiDir()
+  const extraEnv = meiDir ? { TEMP: meiDir, TMP: meiDir, TMPDIR: meiDir, ...options?.env } : options?.env
+  const env = childEnv(process.env, extraEnv)
+  let child
+  try {
+    child = spawn(command.file, command.args, { ...options, ...command.options, windowsHide: true, env })
+  } catch (error) {
+    if (meiDir) removeMeiDir(meiDir).catch(() => {})
+    throw error
+  }
+  if (meiDir) {
+    if (typeof child?.once === "function") {
+      let cleaned = false
+      const cleanup = () => {
+        if (cleaned) return
+        cleaned = true
+        removeMeiDir(meiDir).catch(() => {})
+      }
+      child.once("close", cleanup)
+      child.once("error", cleanup)
+    } else {
+      removeMeiDir(meiDir).catch(() => {})
+    }
+  }
+  return child
 }
 
 export function windowsMcpShim(executable, server) {

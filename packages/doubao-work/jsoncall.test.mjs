@@ -5,8 +5,9 @@
 // it is never shown as text while the reply streams. JSON in prose or code,
 // an empty list and one that can't be read stay text.
 import { expect, test } from "bun:test"
-import { heldFrom, parse } from "./prompt.mjs"
-import { Streamer, completion } from "./openai.mjs"
+import { CUT_SHORT, UNREADABLE, heldFrom, parse, repairJson } from "./prompt.mjs"
+import { Streamer, completion, sse } from "./openai.mjs"
+import { createPlugin } from "./index.mjs"
 
 const BARE = '{"tool_calls":[{"name":"read_file","arguments":{"path":"a.go"}},{"name":"viking_search","arguments":{"query":"x"}}]}'
 const CALLS = [["read_file", { path: "a.go" }], ["viking_search", { query: "x" }]]
@@ -65,4 +66,142 @@ test("the object is held, never shown, while the reply streams", () => {
   expect(out).toBe(t)
   // in code it is text as it comes
   expect(heldFrom("```\n" + BARE)).toBe(4 + BARE.length)
+})
+
+const SHELL = {
+  type: "function",
+  function: {
+    name: "shell",
+    parameters: { type: "object", properties: { command: { type: "array", items: { type: "string" } } }, required: ["command"] },
+  },
+}
+const GREP = {
+  type: "function",
+  function: {
+    name: "grep",
+    parameters: { type: "object", properties: { pattern: { type: "string" } }, required: ["pattern"] },
+  },
+}
+const TOOLS = [SHELL, GREP]
+
+test("#2790: mends all three fixtures with no stray text, and enforces repair bounds", () => {
+  const p1 = parse('{"tool_calls":[{"name":"shell","arguments":{"command":["ls"]}}]}}', id)
+  expect(named(p1.calls)).toEqual([["shell", { command: ["ls"] }]])
+  expect(p1.text).toBe("")
+  expect(p1.broken).toBeNull()
+
+  const p2 = parse('{"tool_calls":[{"name":"grep","arguments":{"pattern":"\\d+\\.mjs$"}}]}', id)
+  expect(named(p2.calls)).toEqual([["grep", { pattern: "\\d+\\.mjs$" }]])
+  expect(p2.text).toBe("")
+  expect(p2.broken).toBeNull()
+
+  const p3 = parse('<tool_call>\n{"name":"shell","arguments":{"command":["ls"]}}\n</tool_ca', id)
+  expect(named(p3.calls)).toEqual([["shell", { command: ["ls"] }]])
+  expect(p3.text).toBe("")
+  expect(p3.broken).toBeNull()
+
+  // Missing closing brackets repaired only when declared tool & required args match
+  const p4 = parse('{"tool_calls":[{"name":"shell","arguments":{"command":["ls"]}}', id, { tools: TOOLS })
+  expect(named(p4.calls)).toEqual([["shell", { command: ["ls"] }]])
+  expect(p4.broken).toBeNull()
+
+  // Unknown tool, non-object args, missing required arg, or >6 bracket fixes refused
+  expect(parse('{"tool_calls":[{"name":"other","arguments":{"command":["ls"]}}]}}', id, { tools: TOOLS }).broken).toBe("unreadable")
+  expect(parse('{"tool_calls":[{"name":"shell","arguments":{}}]}}', id, { tools: TOOLS }).broken).toBe("unreadable")
+  expect(parse('{"tool_calls":[{"name":"shell","arguments":"ls"}]}}', id, { tools: TOOLS }).broken).toBe("unreadable")
+  expect(repairJson('{"tool_calls":[{"name":"shell","arguments":{"command":["ls"]}}}}}}}}}', true)).toBeNull()
+
+  // Never closes replies cut inside a string, after a key/comma, or inside arguments
+  for (const cut of [
+    '{"tool_calls":[{"name":"shell","arguments":{"command":["rm","-rf","/tmp/a"',
+    '{"tool_calls":[{"name":"shell","arguments":{"command":["ls"]',
+    '{"tool_calls":[{"name":"shell","arguments":',
+    '{"tool_calls":[{"name":"shell","arguments":{"command":["ls"]}},',
+    '<tool_call>{"name":"shell","arguments":{"command":["unterminated',
+  ]) {
+    const p = parse(cut, id, { tools: TOOLS })
+    expect(p.calls).toEqual([])
+    expect(p.broken).toBe("cut")
+  }
+})
+
+test("#2790: retries once unseen on broken call, and ends with 502 CUT_SHORT/UNREADABLE if still broken", async () => {
+  expect(() =>
+    completion({
+      id: "c1", model: "auto", promptTokens: 10, newId: id, tools: TOOLS,
+      final: { text: '<tool_call>{"name":"shell","arguments":{"command":["rm"' },
+    }),
+  ).toThrow(CUT_SHORT)
+
+  expect(() =>
+    completion({
+      id: "c2", model: "auto", promptTokens: 10, newId: id, tools: TOOLS,
+      final: { text: "<tool_call>not json</tool_call>" },
+    }),
+  ).toThrow(UNREADABLE)
+
+  // Retry once unseen through plugin fetch (streaming) -> succeeds on 2nd try
+  const replies1 = [
+    '<tool_call>{"name":"shell","arguments":{"command":["rm"',
+    '<tool_call>{"name":"shell","arguments":{"command":["ls"]}}</tool_call>',
+  ]
+  let n1 = 0
+  const p1 = createPlugin({
+    doubao: {
+      ask: async (_prompt, { onUpdate }) => {
+        const text = replies1[n1++]
+        onUpdate?.({ text })
+        return { text }
+      },
+      modelList: () => ({ auto: { name: "自动" } }),
+      tableAt: 1,
+    },
+    newId: id,
+  })
+  const loader1 = await p1.auth.loader()
+  const r1 = await loader1.fetch("https://doubao-work.invalid/v1/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "auto", stream: true, tools: TOOLS, messages: [{ role: "user", content: "ls" }] }),
+  })
+  expect(r1.status).toBe(200)
+  const sseText = await r1.text()
+  expect(n1).toBe(2)
+  expect(sseText).toContain('"finish_reason":"tool_calls"')
+  expect(sseText).toContain('"name":"shell"')
+
+  // Both tries cut short -> HTTP 502 with CUT_SHORT contract message (unseen before 200 stream)
+  let n2 = 0
+  const p2 = createPlugin({
+    doubao: {
+      ask: async (_prompt, { onUpdate }) => {
+        n2++
+        const text = '<tool_call>{"name":"shell","arguments":{"command":["rm"'
+        onUpdate?.({ text })
+        return { text }
+      },
+      modelList: () => ({ auto: { name: "自动" } }),
+      tableAt: 1,
+    },
+    newId: id,
+  })
+  const loader2 = await p2.auth.loader()
+  const r2 = await loader2.fetch("https://doubao-work.invalid/v1/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "auto", stream: true, tools: TOOLS, messages: [{ role: "user", content: "ls" }] }),
+  })
+  expect(r2.status).toBe(502)
+  expect(n2).toBe(2)
+  const err2 = await r2.json()
+  expect(err2.error.message).toContain(CUT_SHORT)
+
+  await expect(
+    sse({
+      id: "s1", model: "auto", newId: id, tools: TOOLS,
+      ask: async (onUpdate) => {
+        const text = "<tool_call>not json</tool_call>"
+        onUpdate({ text })
+        return { text }
+      },
+    }),
+  ).rejects.toThrow(UNREADABLE)
 })

@@ -1,20 +1,28 @@
 {
   "name": "@magpie-community/opencode-gemini-web-auth",
-  "version": "0.1.0",
+  "version": "0.2.17",
   "type": "module",
   "main": "./opencode.mjs",
   "files": [
     "index.mjs",
+    "enterprise-page.mjs",
+    "enterprise-http.mjs",
+    "neon-page.mjs",
     "gemini.mjs",
     "browser.mjs",
+    "credits.mjs",
+    "browser-runtime.mjs",
+    "proc.mjs",
     "openai.mjs",
     "prompt.mjs",
+    "tool-calls.mjs",
     "opencode.mjs",
     "opencode2.mjs",
+    "docker/compose.yaml",
     "README.md",
     "LICENSE"
   ],
-  "description": "The Gemini web app (gemini.google.com) as a model provider: your Google account signed in through a browser window of its own, each request one streamed call to the app's own endpoint",
+  "description": "The Gemini web app (gemini.google.com) as a model provider with local or external-CDP browser sign-in and streamed replies",
   "magpie": {
     "icon": "gemini-color",
     "maxConcurrency": 2

@@ -1,0 +1,31 @@
+{
+  "name": "@magpie-community/inferyard",
+  "version": "0.1.2",
+  "description": "Local and remote-tunneled models started in InferYard Studio, with dynamic discovery and per-service routing",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": { ".": "./opencode2.mjs" },
+  "files": [
+    "endpoint.mjs",
+    "mcp.mjs",
+    "catalog.mjs",
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": ["opencode", "opencode-plugin", "inferyard", "local-llm", "magpie"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/magpie-community/plugins",
+    "directory": "packages/inferyard"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "magpie": {
+    "icon": "https://raw.githubusercontent.com/evolocal/inferyard/061b07664ff04231d3a0c0052dbc03b168038a76/assets/logo-mark-light.svg"
+  }
+}

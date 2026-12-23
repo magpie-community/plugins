@@ -1,0 +1,32 @@
+{
+  "name": "@magpie-community/page-skill-usage",
+  "version": "0.2.1",
+  "type": "module",
+  "main": "./index.mjs",
+  "description": "Local skill invocation statistics in Magpie",
+  "license": "MIT",
+  "files": ["index.mjs", "src", "page", "README.md", "LICENSE"],
+  "engines": {"magpie": ">=0.1.6462"},
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/page-skill-usage"
+  },
+  "keywords": ["magpie-plugin", "magpie-page", "skill-usage"],
+  "scripts": {"test": "node --test"},
+  "magpie": {
+    "name": "Skill Usage",
+    "summary": {
+      "en": "Skill activity by agent and source, with built-in OpenResearch and custom local agent directories.",
+      "zh": "按 Agent 和来源查看技能调用，内置 OpenResearch，支持添加其他本地 agents 目录。"
+    },
+    "page": {
+      "title": "Skill Usage",
+      "titles": {"zh": "技能用量"},
+      "file": "page/index.html",
+      "service": {"port": 3473, "option": "port"}
+    },
+    "options": {"port": 3473},
+    "permissions": []
+  }
+}

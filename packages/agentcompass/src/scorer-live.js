@@ -13,7 +13,7 @@
  * route. Nothing here looks at the task's text to stand in for the model.
  */
 
-import { ROUTES } from "./catalog.js";
+import { ROUTES, pyRound } from "./catalog.js";
 import { CLASSIFIER_CASES } from "./reference-data.js";
 import {
   ACCESS_QUESTION,
@@ -33,33 +33,13 @@ const SCORE_CACHE_TTL_MS = 24 * 3600 * 1000;
 /** `scorer_client.SCORER_PROMPT`, verbatim. */
 export const SCORER_PROMPT =
   "You are a System-One task classifier. Do NOT call tools, run commands, or read files. Return ONLY structured JSON.\n" +
-  "Classify what the task itself demands (never name a model/provider) at the lowest honest level. Ignore Markdown length, " +
-  "headers, and dispatch boilerplate (role/AGENTS/SKILL docs, prior reports, output paths, paired unit-test files).\n" +
+  "Classify what the task itself demands (never name a model/provider) at the lowest honest level. Ignore Markdown length, headers, and dispatch boilerplate (role/AGENTS/SKILL docs, prior reports, output paths, paired unit-test files).\n" +
   "CRITICAL RULES:\n" +
-  "1. `work_kind` & `secondary_kind`: Pick the primary deliverable's atomic `work_kind`: `creative_ideation` (cross-domain " +
-  "association, de-novo concept/mechanism invention, creative writing/dialogue), `architecture_reasoning` (deductive " +
-  "first-principles architecture, formal/math reasoning, system critique/planning without editing code), " +
-  "`code_implementation` (write/fix/refactor backend, CLI, library, algorithm, config, or analysis scripts), " +
-  "`frontend_ui` (write/style UI pages, views, CSS, charts, interactive components), `code_audit` (read-only code/PR/" +
-  "branch/security/release audit, even if saving a report file), `exploration_forensics` (read-only codebase mapping, " +
-  "log/DB/metric forensics, runtime diagnosis without editing code), `web_research` (public web/literature/vendor lookup " +
-  "& synthesis), `visual_analysis` (static offline inspection of images/photos/screenshots/mockups, OCR, layout diff, " +
-  "fine-grained outfit/material/lighting classification), `text_processing` (mechanical text cleaning, translation, " +
-  "formatting, summarization), `live_loop` (low-latency observe-act loop on a live external text/API stream; coding " +
-  "software about real-time domains is `code_implementation`), `gui_control` (operate a live desktop/browser/mobile GUI " +
-  'via screenshots, clicks, and keys). Set `secondary_kind: "none"` (`secondary_level: 0`) unless one worker must execute ' +
-  "a genuinely composite task spanning two distinct atomic domains.\n" +
-  "2. `primary_level` (1..3) & `secondary_level` (0..3): `1` = routine/localized/coarse, `2` = standard module/page/" +
-  'analysis, `3` = frontier/coupled/fine-grained (`0` ONLY when `secondary_kind` is `"none"`).\n' +
-  '3. `access`, `local_only`, `needs_visual`: `code_audit` is ALWAYS `access: "read-only"`; local repo ' +
-  '`code_implementation` and `frontend_ui` are ALWAYS `access: "write"`. `local_only: true` ONLY when depending on ' +
-  "un-inlined local files/repos/processes/GUI (`false` when inputs are inlined or from the public web, even if an output " +
-  "path is named). `needs_visual: true` whenever inspecting images/photos/screenshots/mockups or operating a GUI.\n" +
-  "4. `wants_fast`: `true` ONLY when affirmatively requesting fast mode, priority tier, urgent/ASAP turnaround, or a " +
-  "pre-reset quota sprint (`pre-reset sprint`, `before quota resets`, `重置前冲刺`) without negation (`do not use fast " +
-  "mode` -> `false`; runtime step adverbs like `click immediately` or ordinary quota mentions -> `false`).\n" +
-  '5. `task_count`: `"1"` for a single task (including sequential investigate-fix-test, implement+tests, review+report); ' +
-  '`"2"`, `"3"`, or `">3"` ONLY when bundling independent parallel deliverables.\n' +
+  "1. `work_kind` & `secondary_kind`: Pick the primary deliverable's atomic `work_kind`: `creative_ideation` (cross-domain association, de-novo concept/mechanism invention, creative writing/dialogue), `architecture_reasoning` (deductive first-principles architecture, formal/math reasoning, system critique/planning without editing code), `code_implementation` (write/fix/refactor backend, CLI, library, algorithm, config, or analysis scripts), `frontend_ui` (write/style UI pages, views, CSS, charts, interactive components), `code_audit` (read-only code/PR/branch/security/release audit, even if saving a report file), `exploration_forensics` (read-only codebase mapping, log/DB/metric forensics, runtime diagnosis without editing code), `web_research` (public web/literature/vendor lookup & synthesis), `visual_analysis` (static offline inspection of images/photos/screenshots/mockups, OCR, layout diff, fine-grained outfit/material/lighting classification), `text_processing` (mechanical text cleaning, translation, formatting, summarization), `live_loop` (low-latency observe-act loop on a live external text/API stream; coding software about real-time domains is `code_implementation`), `gui_control` (operate a live desktop/browser/mobile GUI via screenshots, clicks, and keys). Set `secondary_kind: \"none\"` (`secondary_level: 0`) unless one worker must execute a genuinely composite task spanning two distinct atomic domains.\n" +
+  "2. `primary_level` (1..3) & `secondary_level` (0..3): `1` = routine/localized/coarse, `2` = standard module/page/analysis, `3` = frontier/coupled/fine-grained (`0` ONLY when `secondary_kind` is `\"none\"`).\n" +
+  "3. `access`, `needs_repo_files`, `local_only`, `needs_visual`: `code_audit` is ALWAYS `access: \"read-only\"`; saving a review or research report via `--output` or to an output/`_tmp/` path without modifying repository files does not by itself make `access` `\"write\"` or `local_only` `true` (judge `local_only` strictly by inputs and runtime dependencies); `code_implementation` and `frontend_ui` on a repository's files are ALWAYS `access: \"write\"`. Two separate facts: `needs_repo_files: true` when the work reads/runs/reviews/changes existing un-inlined files of the project repository (`false` when inputs are inlined or from the public web, even if an output path is named); `local_only: true` ONLY when a packaged snapshot of the Git repository(ies) (including local uncommitted changes, unpushed commits, and extra read-only Git repositories via `--ref-workspace`) elsewhere cannot do the work because it needs this machine's: (1) running processes/daemons/local services, desktop GUI/installed apps, or hardware; (2) credentials, signed-in accounts, or host-bound network/server access (`git push`/`gh`, ssh, VPS, Perforce, internal servers); (3) runtime behaviour specific to the OS named under `This machine runs` (work needing an OS this machine does not run is `false`); or (4) existing non-Git/Perforce files outside the packaged Git repository(ies) or files ignored by git read as inputs (logs, caches, databases, state). `local_only: false` when a packaged Git snapshot elsewhere suffices: editing tracked files, running the repo's own tests, reviewing local uncommitted diffs or unpushed commits, or read-only code audits spanning multiple local Git repositories (packaged via `--workspace` + `--ref-workspace`, without needing this machine's exclusive git history/branches or committing directly into the original worktree); local absolute/worktree paths, `--output` / output / `_tmp/` report paths, or rule/skill doc paths (boilerplate—an output path alone never causes `local_only: true`); naming a GUI/daemon source file (`tray/deploy.py`) without using the running instance; or negated/offline/mock constraints (`do not push`, `offline mocks only`). `needs_visual: true` ONLY when completing the task requires directly viewing, inspecting, or understanding visual content (images, photos, screenshots, design mockups, video frames—whether attached, in the repository, or fetched to compare visually) or operating a live GUI (`false` when completing the task requires no direct visual inspection, including text-only searches about image style libraries, open datasets, video links, or UI documentation).\n" +
+  "4. `wants_fast`: `true` ONLY when affirmatively requesting fast mode, priority tier, urgent/ASAP turnaround, or a pre-reset quota sprint (`pre-reset sprint`, `before quota resets`, `重置前冲刺`) without negation (`do not use fast mode` -> `false`; runtime step adverbs like `click immediately` or ordinary quota mentions -> `false`).\n" +
+  "5. `task_count`: `\"1\"` for a single task (including sequential investigate-fix-test, implement+tests, review+report); `\"2\"`, `\"3\"`, or `\">3\"` ONLY when bundling independent parallel deliverables.\n" +
   "Follow `dimension_rubric` and match the closest calibration case.\n";
 
 /**
@@ -133,36 +113,47 @@ export function scorerSystemPrompt(routes = ROUTES) {
 // Question APIs (Jev): choice criteria are an object, score criteria a list whose positions are levels 0..N-1, and noul
 // answers the probability of yes (`scorer_client.PROFILE_*`).
 export const PROFILE_SCORE_QUESTIONS = {
-  primary_level: [
+  "primary_level": [
     "Rate the depth required by the primary work_kind (1..3; do not inflate for long Markdown formatting or section headers).",
     [
       "Level 1 (Routine/Localized): Small helper script or config tweak, explicit checklist/runbook, coarse OCR, or simple lookup/formatting.",
       "Level 2 (Standard Module/Analysis): Production module implementation/fix/audit with unit tests, standard UI page/chart or mockup diff, or structured multi-source synthesis.",
-      "Level 3 (Frontier/Coupled/Fine-Grained): Cross-module concurrency/protocol architecture, de-novo cross-domain concept invention, design-led UI system, or fine-grained styling/material/lighting visual classification.",
-    ],
+      "Level 3 (Frontier/Coupled/Fine-Grained): Cross-module concurrency/protocol architecture, de-novo cross-domain concept invention, design-led UI system, or fine-grained styling/material/lighting visual classification."
+    ]
   ],
-  secondary_level: [
+  "secondary_level": [
     "Rate the depth of the optional secondary_kind (Level 0 when single-domain / secondary_kind is none; 1..3 for the secondary domain's own depth).",
     [
       "Level 0 (None): Single-domain task; no separate secondary work_kind.",
       "Level 1 (Minor): Small localized secondary step (e.g. minor UI spacing tweak or quick doc lookup alongside a primary task).",
       "Level 2 (Standard): Substantial secondary module, UI view, audit, or research synthesis.",
-      "Level 3 (Frontier): Frontier secondary invention, architecture, fine-grained visual judgment, or complex live GUI flow.",
-    ],
-  ],
+      "Level 3 (Frontier): Frontier secondary invention, architecture, fine-grained visual judgment, or complex live GUI flow."
+    ]
+  ]
 };
 // Neither question API has a number primitive, so expected_hours is a choice among bands.
 export const PROFILE_EFFORT_BANDS = {
-  quick: [0.1, "Quick check, CLI runbook, trivial config tweak, or focused single-diff/screenshot inspection (~0.1-0.25h)."],
-  module: [0.5, "Standard investigation, bug fix, batch audit, or 1-5 file feature with unit tests (~0.3-0.7h)."],
-  multi_file: [2.0, "Wide cross-module refactor (8+ files), open-web synthesis, or architecture blueprint (~1-3h)."],
-  long: [4.0, "Long multi-stage build, migration, or sustained multi-hour live loop (4h+)."],
+  "long": [
+    0.62,
+    "Long multi-stage build, migration, or sustained live loop."
+  ],
+  "module": [
+    0.17,
+    "Standard investigation, bug fix, batch audit, or 1-5 file feature with unit tests."
+  ],
+  "multi_file": [
+    0.25,
+    "Wide cross-module refactor (8+ files), open-web synthesis, or architecture blueprint."
+  ],
+  "quick": [
+    0.13,
+    "Quick check, CLI runbook, trivial config tweak, or focused single-diff/screenshot inspection."
+  ]
 };
 export const PROFILE_NOUL_QUESTIONS = {
-  local_only:
-    "Does this task explicitly depend on existing un-inlined files, directories, repositories, processes, or GUI on this machine " +
-    "(false when inputs are inlined or fetched from the public web, even if an output path is named)?",
-  needs_visual: "Does this task require inspecting images, photos, screenshots, visual design frames, or operating a GUI?",
+  "local_only": "Does this task fail on a packaged snapshot of the repository (or multiple local Git repositories for read-only review, including tracked uncommitted changes and unpushed commits) on another computer because it needs this machine's: (1) running processes, daemons, local services, desktop GUI, installed apps, or hardware; (2) credentials, signed-in accounts, or host-bound network/server access (git push/gh, ssh, VPS, Perforce, internal servers); (3) runtime behaviour specific to the OS this machine runs (false when it needs an OS this machine does not run); or (4) non-Git or Perforce directories, or git-ignored files read as inputs (logs, caches, databases, local state, credentials)? Answer false when a packaged snapshot elsewhere suffices: editing tracked files in one Git repo, read-only review/audit of one or multiple local Git repos (including tracked uncommitted changes and unpushed commits), running the repo's own tests, or inspecting/working on the packaged tree (without needing this machine's exclusive git history/branches or committing directly into the original worktree); local absolute/worktree paths, --output / output / _tmp/ report paths (an output path alone never creates a local_only dependency; judge by inputs and runtime dependencies), or rule/skill doc paths; naming a GUI/daemon source file without using its running instance; negated/offline/mock constraints; or inlined/public-web inputs.",
+  "needs_repo_files": "Does this task read, run, review, or change existing files of the project repository that the brief does not inline (false when inputs are inlined or fetched from the public web, even if an output path is named)?",
+  "needs_visual": "Does completing this task require directly viewing, inspecting, or understanding visual content (images, photos, screenshots, design mockups, video frames—whether attached, in the repository, or fetched to compare visually) or operating a live GUI? Answer false when completing the task requires no direct visual inspection—including text-only web searches about image style libraries, open datasets, video source links, or UI documentation."
 };
 
 /** `scorer_client.route_criteria`: each route's definition from the classifier cases, else its scope. */
@@ -172,7 +163,7 @@ export function routeCriteria(routes = ROUTES) {
   return Object.fromEntries((keys.length > 0 ? keys : WORK_KINDS).map((k) => [k, String(defined[k] || ((routes || {})[k] || {}).scope || k).slice(0, 500)]));
 }
 
-/** `scorer_client.profile_questions`: the 10 task-profile questions, keyed by the answer each fills. */
+/** `scorer_client.profile_questions`: the 11 task-profile questions, keyed by the answer each fills. */
 export function profileQuestions(routes = ROUTES) {
   const rc = routeCriteria(routes);
   const questions = {
@@ -191,8 +182,8 @@ export function profileQuestions(routes = ROUTES) {
     type: "choice",
     instructions: ACCESS_QUESTION,
     criteria: {
-      "read-only": "Only reads, inspects, reviews, diagnoses, or returns output in its reply without modifying workspace files or state.",
-      write: "Creates, edits, or deletes workspace files, or runs mutating commands.",
+      "read-only": "Only reads, inspects, reviews, diagnoses, or returns output without modifying repository files or state (saving a review or research report via --output or to an output/_tmp/ path alone stays read-only).",
+      write: "Creates, edits, or deletes repository/workspace files, or runs mutating commands (saving a review or research report alone does not make access write).",
     },
   };
   questions.task_count = {
@@ -287,7 +278,7 @@ export function parseJevScorerAnswer(response, fallbackTask = {}) {
   const level = (name, low, high) => {
     const s = Number(field(name, "score"));
     if (!Number.isFinite(s)) throw new Error(`Jev answer ${name} is not finite.`);
-    return Math.max(low, Math.min(high, Math.round(s) + low));
+    return Math.max(low, Math.min(high, pyRound(s, 0) + low));
   };
   const workKind = field("work_kind", "choice");
   const primaryLevel = level("primary_level", 1, 3);

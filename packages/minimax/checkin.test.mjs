@@ -185,7 +185,7 @@ test("a check-in still turned away after the renewal is failed, asked only twice
   const plugin = await MiniMaxCodeGlobalAuthPlugin({ client: { auth: { set: async () => true } } })
   const out = await plugin.auth.checkin(async () => auth)
   expect(out.outcome).toBe("failed")
-  expect(out.message).toBe("check-in: the sign-in was refused (HTTP 401)")
+  expect(out.message).toBe("check-in status: the sign-in was refused (HTTP 401)")
   expect(out.signIn).toBeUndefined()
   expect(f.seen.filter((r) => r.path === STATUS)).toHaveLength(2)
   expect(f.seen.filter((r) => r.path === "/oauth2/token")).toHaveLength(1)
@@ -300,4 +300,202 @@ test("a not-signed-in account is failed without a request", async () => {
   expect(out.outcome).toBe("failed")
   expect(out.message).toBe("not signed in")
   expect(f.seen.length).toBe(0)
+})
+
+// leminhnhutphpwp (plugins#2326): 18 of 19 international accounts got
+// "check-in: HTTP 500" while one checked in with the same request. The
+// 500's body was dropped, so neither the Usage card nor magpie's log said
+// what MiniMax answered, nor which of the two calls it answered so.
+test("a 500 to the status call says what MiniMax answered, naming the status call", async () => {
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => json({ error: "internal error", code: 50001 }, 500))
+  const out = await checkin()
+  expect(out.outcome).toBe("failed")
+  expect(out.message).toBe("check-in status: HTTP 500: error internal error; code 50001")
+  expect(f.seen.filter((r) => r.path === CLAIM)).toHaveLength(0)
+})
+
+test("a 500 to the claim says what MiniMax answered, naming the claim", async () => {
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => json({ base_resp: { status_code: 0 }, data: { days: week(2) } }))
+  f.route("POST " + CLAIM, () => json({ base_resp: { status_code: 1000, status_msg: "系统繁忙，请稍后再试" } }, 500))
+  const out = await checkin()
+  expect(out.outcome).toBe("failed")
+  expect(out.message).toBe("check-in claim: HTTP 500: 系统繁忙，请稍后再试; code 1000")
+})
+
+test("a non-JSON 500 says the start of its text, whitespace and a page's tags gone", async () => {
+  f = fakeMiniMax()
+  const page = "<html>\n<head><title>500 Internal Server Error</title><style>body{x:1}</style></head>\n<body>\n<center><h1>500   Internal Server Error</h1></center>\n<hr><center>nginx</center>\n</body></html>"
+  f.route("GET " + STATUS, () => new Response(page, { status: 500, headers: { "content-type": "text/html" } }))
+  const out = await checkin()
+  expect(out.message).toBe("check-in status: HTTP 500: 500 Internal Server Error 500 Internal Server Error nginx")
+})
+
+test("a long reply is cut to about 200 characters", async () => {
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => new Response("upstream   failed\n\t" + "x".repeat(5000), { status: 502 }))
+  const out = await checkin()
+  const said = out.message.slice("check-in status: HTTP 502: ".length)
+  expect(out.message.startsWith("check-in status: HTTP 502: upstream failed xxx")).toBe(true)
+  expect(said.length).toBeLessThanOrEqual(201)
+  expect(said.endsWith("…")).toBe(true)
+})
+
+test("an empty 500 says the reply was empty", async () => {
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => new Response("", { status: 500 }))
+  expect((await checkin()).message).toBe("check-in status: HTTP 500: an empty reply")
+})
+
+test("a 500 whose body can't be read says so, not that it was empty", async () => {
+  f = fakeMiniMax()
+  // the head and part of the body, then the connection closed: the
+  // status is had, the body isn't
+  const raw = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      data(s) {
+        s.write("HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 4096\r\n\r\npartial")
+        s.end()
+      },
+    },
+  })
+  const site = _internal.SITES["minimax-code"]
+  site.agent = `http://127.0.0.1:${raw.port}`
+  try {
+    const out = await checkin()
+    expect(out.outcome).toBe("failed")
+    expect(out.message).toStartWith("check-in status: HTTP 500: the reply couldn't be read (")
+    expect(out.message).not.toContain("empty")
+    expect(out.message).not.toContain("partial")
+  } finally {
+    raw.stop(true)
+  }
+})
+
+test("nothing of the request's token, cookies or headers goes into the error", async () => {
+  f = fakeMiniMax()
+  const secret = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1LTQyIn0.c2lnbmF0dXJlLWJ5dGVz"
+  let sig
+  f.route("GET " + STATUS, (r) => {
+    sig = r.headers.get("x-signature")
+    return json({ error: `bad token ${secret}`, message: `Bearer ${secret} rejected`, cookie: "sid=abc" }, 500)
+  })
+  const plugin = await MiniMaxCodeAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const out = await plugin.auth.checkin(async () => ({ ...auth, access: secret }))
+  expect(out.outcome).toBe("failed")
+  expect(out.message).toStartWith("check-in status: HTTP 500: error bad token …")
+  expect(out.message).not.toContain(secret)
+  expect(out.message).not.toContain("eyJ")
+  expect(out.message).not.toContain(sig)
+  expect(out.message).not.toContain("sid=abc")
+  expect(out.message).not.toMatch(/x-signature|authorization|user-agent/i)
+})
+
+test("saidIn reads a reply it couldn't read as unknown", () => {
+  expect(_internal.saidIn({ why: "ECONNRESET: socket hang up" })).toBe("the reply couldn't be read (ECONNRESET: socket hang up)")
+  expect(_internal.saidIn({ text: "  \n " })).toBe("an empty reply")
+  expect(_internal.saidIn({ text: JSON.stringify({ error: { message: "quota", code: "E1" } }) })).toBe("error quota; code E1")
+  expect(_internal.saidIn({ text: JSON.stringify({ data: { a: 1 } }) })).toBe('{"data":{"a":1}}')
+})
+
+// plugins#2450 (Maple-COS, Tray2499, gpboyer2): MiniMax Code (Global) made
+// daily check-in subscribers-only, answering HTTP 500 with code 1406011050
+// for free accounts (coding_plan/remains answers 2062).
+test("Global free account 500/1406011050 is ineligible with a clear reason", async () => {
+  for (const body of [
+    { message: "Something went wrong. Please try again later.", code: 1406011050 },
+    { base_resp: { status_code: 1406011050, status_msg: "Something went wrong. Please try again later." } },
+    { statusInfo: { code: 1406011050, message: "Something went wrong. Please try again later." } },
+  ]) {
+    f?.close()
+    f = fakeMiniMax()
+    f.route("GET " + STATUS, () => json(body, 500))
+    f.route("GET /v1/api/openplatform/coding_plan/remains", () => json({ base_resp: { status_code: 2062, status_msg: "no active token plan subscription" } }))
+    const plugin = await MiniMaxCodeGlobalAuthPlugin({ client: { auth: { set: async () => true } } })
+    const out = await plugin.auth.checkin(async () => auth)
+    expect(out).toEqual({
+      outcome: "ineligible",
+      message: "MiniMax Code (Global) daily check-in requires an active paid plan (code 1406011050)",
+    })
+    expect(f.seen.filter((r) => r.path === CLAIM)).toHaveLength(0)
+  }
+})
+
+test("Global 500/1406011050 when plan endpoint is unavailable is still ineligible", async () => {
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => json({ message: "Something went wrong. Please try again later.", code: 1406011050 }, 500))
+  const plugin = await MiniMaxCodeGlobalAuthPlugin({ client: { auth: { set: async () => true } } })
+  const out = await plugin.auth.checkin(async () => auth)
+  expect(out.outcome).toBe("ineligible")
+  expect(out.message).toContain("active paid plan")
+  expect(out.message).toContain("1406011050")
+})
+
+test("Global paid account 500/1406011050 stays failed so retries continue", async () => {
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => json({ message: "Something went wrong. Please try again later.", code: 1406011050 }, 500))
+  f.route("GET /v1/api/openplatform/coding_plan/remains", () => json({
+    base_resp: { status_code: 0 },
+    model_remains: [{ model_name: "general", current_interval_status: 1, current_interval_remaining_percent: 80 }],
+  }))
+  const plugin = await MiniMaxCodeGlobalAuthPlugin({ client: { auth: { set: async () => true } } })
+  const out = await plugin.auth.checkin(async () => auth)
+  expect(out.outcome).toBe("failed")
+  expect(out.message).toBe("check-in status: HTTP 500: Something went wrong. Please try again later.; code 1406011050")
+})
+
+test("Global other 500 and China 500/1406011050 stay failed without probing the plan", async () => {
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => json({ error: "internal error", code: 50001 }, 500))
+  const globalPlugin = await MiniMaxCodeGlobalAuthPlugin({ client: { auth: { set: async () => true } } })
+  const gOut = await globalPlugin.auth.checkin(async () => auth)
+  expect(gOut.outcome).toBe("failed")
+  expect(f.seen.filter((r) => r.path === "/v1/api/openplatform/coding_plan/remains")).toHaveLength(0)
+
+  f.close()
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => json({ message: "Something went wrong. Please try again later.", code: 1406011050 }, 500))
+  const cnOut = await checkin()
+  expect(cnOut.outcome).toBe("failed")
+  expect(cnOut.message).toContain("1406011050")
+  expect(f.seen.filter((r) => r.path === "/v1/api/openplatform/coding_plan/remains")).toHaveLength(0)
+})
+
+// plugins#2800 (AlanOpsLab): MiniMax Code (Global) answers HTTP 200 with
+// base_resp.status_code 1406010471 ("Daily check-in Credits are currently
+// unavailable for this account.") — must report ineligible instead of
+// failing and retrying every 30 minutes all day.
+test("Global 200 + base_resp 1406010471 is ineligible without probing plan or claiming", async () => {
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => json({
+    base_resp: { status_code: 1406010471, status_msg: "Daily check-in Credits are currently unavailable for this account." },
+  }))
+  const plugin = await MiniMaxCodeGlobalAuthPlugin({ client: { auth: { set: async () => true } } })
+  const out = await plugin.auth.checkin(async () => auth)
+  expect(out).toEqual({
+    outcome: "ineligible",
+    message: "Daily check-in Credits are currently unavailable for this account (code 1406010471)",
+  })
+  expect(f.seen.filter((r) => r.path === CLAIM)).toHaveLength(0)
+  expect(f.seen.filter((r) => r.path === "/v1/api/openplatform/coding_plan/remains")).toHaveLength(0)
+})
+
+test("China 200 + base_resp 1406010471 and Global other base_resp errors stay failed", async () => {
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => json({
+    base_resp: { status_code: 1406010471, status_msg: "Daily check-in Credits are currently unavailable for this account." },
+  }))
+  const cnOut = await checkin()
+  expect(cnOut.outcome).toBe("failed")
+
+  f.close()
+  f = fakeMiniMax()
+  f.route("GET " + STATUS, () => json({ base_resp: { status_code: 1009, status_msg: "temporary error" } }))
+  const plugin = await MiniMaxCodeGlobalAuthPlugin({ client: { auth: { set: async () => true } } })
+  const gOut = await plugin.auth.checkin(async () => auth)
+  expect(gOut.outcome).toBe("failed")
+  expect(gOut.message).toContain("temporary error")
 })

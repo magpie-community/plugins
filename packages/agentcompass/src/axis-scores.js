@@ -319,12 +319,15 @@ export function fiveAxisLevel(rows) {
   return total ? value / total : 0.0;
 }
 
-/** One demand level's worth of continuing a related worker: the largest positive `t3 - t2` among the demanded categories. */
+/**
+ * One demand level in panel standard deviations, shared by continuity and quota pricing: the demand-weighted mean of the panel
+ * continuity over exactly the categories fit counts (`fiveAxisTargets`, the same active set and denominator).
+ */
 export function fiveAxisContinuityValue(demand, targets) {
-  const gaps = Object.entries(demand)
-    .filter(([, w]) => w >= 1)
-    .map(([a]) => (targets[a] || {}).continuity);
-  return Math.max(0.0, ...gaps.filter((g) => isNumber(g) && g > 0));
+  const active = Object.keys(fiveAxisTargets(demand, targets));
+  const total = active.reduce((sum, a) => sum + demand[a], 0);
+  if (!total) return 0.0;
+  return active.reduce((sum, a) => sum + demand[a] * targets[a].continuity, 0) / total;
 }
 
 export { FIVE_AXIS_ANCHOR, SCORING_POLICY };

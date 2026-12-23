@@ -1,0 +1,14 @@
+{
+  "name": "@magpie-community/middleware-tool-summary",
+  "version": "0.1.0",
+  "description": "Restore a missing toolSummary on OpenAI Chat tool calls when the caller's tool schema requires it and an upstream relay drops it",
+  "type": "module",
+  "files": ["tool-summary.middleware.js", "README.md"],
+  "keywords": ["magpie", "magpie-middleware", "tool-calls", "antigravity", "llm-gateway"],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/magpie-community/plugins.git", "directory": "packages/tool-summary" },
+  "magpie": {
+    "middleware": "./tool-summary.middleware.js",
+    "options": { "mode": "restore" }
+  }
+}

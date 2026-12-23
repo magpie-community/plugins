@@ -30,6 +30,9 @@ const TIMESTAMP_KEYS = [
   "lastSuccessAt",
   "last_ok_at",
   "lastOkAt",
+  "asOf",
+  "readAt",
+  "at",
 ];
 
 let cachedPath = "";
@@ -207,6 +210,8 @@ export function loadLiveQuotas(options = {}, nowMs = Date.now()) {
   } catch {
     return loadFailed(qPath, "invalid_json", null, nowMs);
   }
+  // A saved `/v1/magpie/quotas` answer is its list, so a later failure can stand beside the last good accounts.
+  if (parsed?.object === "list" && Array.isArray(parsed.data)) parsed = parsed.data;
   const problem = describeSchemaProblem(parsed, nowMs);
   if (problem) return loadFailed(qPath, "wrong_schema", problem, nowMs);
 

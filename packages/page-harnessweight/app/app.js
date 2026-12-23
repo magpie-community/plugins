@@ -35,9 +35,21 @@ const state = {
 
 // the service writes a per-start token into this page's HTML
 const TOKEN = document.querySelector('meta[name="harnessweight-token"]')?.content || ""
-let reloaded = false
-const sessionStorageSafe = () => reloaded || location.hash === "#r"
-function markReloaded() { reloaded = true; location.hash = "r" }
+// After a host swap (an update, a restart) the service that answers has a
+// token of its own: the page loads itself again once to take it
+// (plugins#1813). The mark goes in the address, since storage throws in
+// magpie's sandboxed frame. A document that such a reload brought and whose
+// token was never let in shows the error instead of reloading again, so a
+// token that stays refused can't loop; one whose token worked recovers from
+// the next swap too.
+let tokenTaken = false
+function reloadForToken() {
+  const url = new URL(location.href)
+  if (url.searchParams.has("reauth") && !tokenTaken) return false
+  url.searchParams.set("reauth", String(Date.now()))
+  location.replace(url.href)
+  return true
+}
 
 // ---------- formatting ----------
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c])
@@ -416,8 +428,9 @@ async function load() {
     p.set("lang", LANG)
     p.set("k", TOKEN)
     const res = await fetch(`/api/summary?${p}`, { cache: "no-store" })
-    if (res.status === 403 && !sessionStorageSafe("al.reloaded")) { markReloaded(); return location.reload() }
+    if (res.status === 403 && (await res.clone().json().catch(() => ({}))).reload && reloadForToken()) return
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    tokenTaken = true
     state.data = await res.json()
     paint()
   } catch (e) {

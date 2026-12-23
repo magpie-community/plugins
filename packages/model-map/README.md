@@ -14,7 +14,7 @@ Install it from magpie's **Plugins › Discover**, or with `magpie plugin add @m
 ```
 
 - **Mapping.** A name maps to its target. Names chain (`a → b → c`) until there is nothing more to map, and a cycle stops before it repeats.
-- **Patterns.** A key written `/like this/` is a regular expression, and its target can use `$1` for the first group.
+- **Patterns.** A key written `/like this/` is a regular expression, and its target can use `$1` for the first group. A key that will not compile is left out rather than thrown, so one bad entry cannot turn off the whole mapping.
 - **Flat form.** New API's flat form, `{"fast": "deepseek-chat"}`, works as well.
 - **`keep_upstream_name`.** Set it to `true` to leave the upstream model's name in replies.
 

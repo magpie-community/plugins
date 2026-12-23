@@ -8,18 +8,21 @@
  */
 
 import {
-  blockedRefusal,
+  refusalWithWait,
   candidateOffers,
+  effortFixed,
   effortGoneWarning,
+  gatewayDecision,
   heldBundle,
+  heldRouteBlock,
   explicitCandidateModels,
   extractModelList,
   mergePinOptions,
   pinKeepsHold,
   pinOptionsOf,
-  pinsFixEffort,
   sessionProfile,
   selectBestRoute,
+  taskWrapperOf,
 } from "./allocator.js";
 import { canonicalModel, catalogTables, logWarning, magpieOptions, providerNamesOf } from "./catalog.js";
 
@@ -134,10 +137,10 @@ export function shouldRouteRequest(model, options = {}) {
 }
 
 /** Nothing may route this request: the middleware rejects it rather than deciding again. */
-function blockRoute(ctx, sessionKey, error, warnings, refusal) {
+function blockRoute(ctx, sessionKey, { error, warnings, refusal, wait_for }) {
   ctx.state = ctx.state || {};
   ctx.state.sessionKey = sessionKey;
-  ctx.state.routeBlocked = { error, warnings, refusal };
+  ctx.state.routeBlocked = { error: error || "no_route", warnings, refusal, ...(wait_for ? { wait_for } : {}) };
   ctx.report?.("empty");
 }
 
@@ -171,12 +174,28 @@ export async function onRequest(body, ctx = {}) {
   const liveQuotas = loadLiveQuotas(options, now);
 
   const pins = mergePinOptions(pinOptionsOf(options), body, body.task);
+  // A supplied profile is read before anything holds: an invalid one routes nothing, on a warm session as on a cold one.
+  const caller = resolveCallerProfile(facts.callerProfile, facts.hasVisualInput);
+  const task = taskWrapperOf(body.task, pins);
+  const held = (session) => ({ model: session.target || session.model, effort: session.effort, pinnedBundle: session.pinnedBundle, profile: sessionProfile(session) });
+  const judged = { ...options, candidateModels, quotas: liveQuotas, now, current: caller?.profile ? { ...task, profile: caller.profile } : task };
+  const sendUnrouted = (reason) => {
+    const unrouted = unroutedDecision(reason);
+    logWarning(`${unrouted.notice} (${unrouted.reason})`);
+    ctx.state = ctx.state || {};
+    ctx.state.sessionKey = sessionKey;
+    ctx.state.agentcompass = unrouted;
+    ctx.report?.("empty");
+    return undefined;
+  };
+  if (caller?.error) return sendUnrouted(caller.error);
 
   let cont = evaluateProviderContinuation(facts, sessionState, {
     now,
     pins,
     // A pin keeps the hold only on a bundle it names in this pool that can run (contract R3); a malformed one never does.
-    pinKeepsHold: (session) => pinKeepsHold(pins, { model: session.target || session.model, effort: session.effort, pinnedBundle: session.pinnedBundle, profile: sessionProfile(session) }, { ...options, candidateModels: candidateModels, quotas: liveQuotas, now }),
+    pinKeepsHold: (session) => pinKeepsHold(pins, held(session), judged),
+    routeBlock: (session) => heldRouteBlock(pins, held(session), judged),
     affinityMode: options.affinityMode || options.affinity || "cache",
     availableModels: candidateModels,
     unhealthyModels: options.unhealthyModels,
@@ -254,13 +273,10 @@ export async function onRequest(body, ctx = {}) {
 
   // What this turn's text looks like is no ground for putting back the row the hold just refused (contract R2).
   // A pool or a pin holds on a turn with no text too: an image alone doesn't get past either (contract R2, R3).
-  const caller = resolveCallerProfile(facts.callerProfile, facts.hasVisualInput);
   const { profile, meta } =
     cont.why === "effort_gone"
       ? { profile: sessionProfile(sessionState), meta: { kind: "continuity_hold", held: false, why: cont.why, calls: 0 } }
-      : caller?.error
-        ? { profile: null, meta: { source: "caller", reason: caller.error } }
-        : caller
+      : caller
           ? { profile: caller.profile, meta: { source: "caller" } }
           : !facts.objective
             ? hasExplicitCandidates || Object.keys(pins).length > 0
@@ -272,15 +288,7 @@ export async function onRequest(body, ctx = {}) {
                 signal: ctx.signal,
               });
 
-  if (!profile) {
-    const unrouted = unroutedDecision(meta.reason);
-    logWarning(`${unrouted.notice} (${unrouted.reason})`);
-    ctx.state = ctx.state || {};
-    ctx.state.sessionKey = sessionKey;
-    ctx.state.agentcompass = unrouted;
-    ctx.report?.("empty");
-    return undefined;
-  }
+  if (!profile) return sendUnrouted(meta.reason);
 
   const unhealthyModels = [
     ...store.getUnhealthyModels(now),
@@ -293,7 +301,8 @@ export async function onRequest(body, ctx = {}) {
   const minContextTokens =
     cont.why === "outgrown" ? Number(facts.estimatedInputTokens || 0) : 0;
 
-  const decision = selectBestRoute(profile, {
+  const wrapper = { ...task, profile };
+  const decision = gatewayDecision(selectBestRoute(wrapper, {
     candidateModels,
     catalog: options.catalog,
     unhealthyModels,
@@ -309,17 +318,17 @@ export async function onRequest(body, ctx = {}) {
       why: cont.why,
       cacheWarm: false,
     },
-  });
+  }));
   if (cont.why === "effort_gone") decision.warnings = [effortGoneWarning(cont), ...decision.warnings];
 
   emitWarnings(decision.warnings, ctx);
 
   if (!decision.ok || !decision.targetModel) {
-    blockRoute(ctx, sessionKey, decision.error || "no_route", decision.warnings, decision.refusal);
+    blockRoute(ctx, sessionKey, decision);
     const accountBlocked = Boolean(
       liveQuotas &&
         (areCandidatesAccountBlocked(candidateModels, liveQuotas, options, now) ||
-          selectBestRoute(profile, {
+          selectBestRoute(wrapper, {
             candidateModels,
             catalog: options.catalog,
             unhealthyModels,
@@ -340,6 +349,7 @@ export async function onRequest(body, ctx = {}) {
       blocked: true,
       error: decision.error || "no_route",
       refusal: decision.refusal,
+      ...(decision.wait_for ? { wait_for: decision.wait_for } : {}),
       accountBlocked: true,
       reason: decision.reason || "no_eligible_candidate",
       targetModel: null,
@@ -375,7 +385,7 @@ export async function onRequest(body, ctx = {}) {
     ctx.state.sessionKey = sessionKey;
     ctx.state.route = failedCarrier;
     ctx.state.agentcompass = failedCarrier;
-    ctx.reject?.(503, `agentcompass: ${blockedRefusal(failedCarrier)}`);
+    ctx.reject?.(503, `agentcompass: ${refusalWithWait(failedCarrier)}`);
     return undefined;
   }
 
@@ -387,7 +397,7 @@ export async function onRequest(body, ctx = {}) {
     cont.why !== "compacted" &&
     cont.why !== "first" &&
     cont.why !== "worn" &&
-    !pinsFixEffort(pins)
+    !effortFixed(pins, decision)
   ) {
     const kept = keepsEffort(
       sessionState,
@@ -410,7 +420,7 @@ export async function onRequest(body, ctx = {}) {
         why: cont.why,
         held: false,
         profile: decision.profile,
-        pinnedBundle: pins.pinnedBundle,
+        pinnedBundle: pins.pinnedBundle ?? pins.preferredBundle,
       },
       facts,
       now
@@ -437,6 +447,7 @@ export async function onRequest(body, ctx = {}) {
     profile: decision.profile,
     bundle: decision.bundle,
     pins,
+    task: body.task,
     minContextTokens,
     warnings: decision.warnings || [],
     scorer: meta,

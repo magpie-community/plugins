@@ -153,7 +153,7 @@ test("a profile the schema does not hold is refused, not routed", () => {
 
 // ------------------------------------------------------------------------------------------------ the quota economy
 
-test("more weekly quota left never lowers a candidate's score, and a spent window refuses", () => {
+test("more weekly quota left never lowers a candidate's score, and a spent window waits for its reset", () => {
   const scores = [];
   for (const remaining of [100, 80, 50, 20, 6]) {
     const c = rank(P, { candidateModels: ["claude-sonnet-5-5:high"], quotas: account(remaining) }).allCandidates[0];
@@ -162,21 +162,26 @@ test("more weekly quota left never lowers a candidate's score, and a spent windo
     scores.push(c.score);
   }
   for (let i = 1; i < scores.length; i++) assert.ok(scores[i - 1] >= scores[i] - 1e-9, `scores ${scores}`);
+  // A spent weekly window with a known reset holds its candidate: a wait, not an exclusion, and nothing starts now.
   const spent = rank(P, { candidateModels: ["claude-sonnet-5-5:high"], quotas: account(0) }).allCandidates[0];
-  assert.equal(spent.eligible, false);
-  assert.match(spent.excluded.join("; "), /exhausted|below launch floor/);
+  assert.equal(spent.excluded.length, 0);
+  assert.equal(spent.waiting_on, "seven_day");
+  assert.ok(spent.available_in_hours > 0);
   const d = selectBestRoute(P, { candidateModels: ["claude-sonnet-5-5"], quotas: account(0), now: T0 });
   assert.equal(d.ok, false);
+  assert.equal(d.wait_for.window, "seven_day");
   assert.ok(d.refusal);
 });
 
-test("a 5-hour window gates feasibility and is not priced; the weekly window is", () => {
+test("a 5-hour window gates the start and prices its own pace, as the weekly window does", () => {
   const gated = rank(P, { candidateModels: ["claude-sonnet-5-5:high"], quotas: account(80, 0) }).allCandidates[0];
-  assert.equal(gated.eligible, false, "no 5-hour quota left: the work cannot start");
+  assert.equal(gated.waiting_on, "five_hour", "no 5-hour quota left: the work starts after its reset");
+  assert.ok(gated.available_in_hours > 0);
   const roomy = rank(P, { candidateModels: ["claude-sonnet-5-5:high"], quotas: account(80, 90) }).allCandidates[0];
   const tight = rank(P, { candidateModels: ["claude-sonnet-5-5:high"], quotas: account(80, 40) }).allCandidates[0];
   assert.equal(roomy.eligible && tight.eligible, true);
-  assert.ok(Math.abs(roomy.score - tight.score) < 1e-9, "the 5-hour level changes no price");
+  assert.ok(tight.components.opportunity_cost > roomy.components.opportunity_cost, "the tighter 5-hour window costs more");
+  assert.ok(tight.score < roomy.score, "and scores lower");
 });
 
 test("an account whose plan is not reported has no capacity: out of automatic routing, named dispatch works", (t) => {

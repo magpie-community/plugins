@@ -14,17 +14,17 @@
 
 ### What it is
 
-A [Magpie](https://github.com/yetone/magpie) gateway plugin that runs the routing engine of [AgentCompass](https://github.com/akiiwa-games/AgentCompass) v0.7.3. For a request it chooses `<model>:<effort>` from the models you list, scoring each model at each effort on four capability categories (`creativity`, `coding`, `aesthetics`, `tool_operation`), its time and price, and what the account's quota windows have left. It also orders the seats of a Magpie account pool by quota headroom.
+A [Magpie](https://github.com/yetone/magpie) gateway plugin that runs the routing engine of [AgentCompass](https://github.com/akiiwa-games/AgentCompass) v0.7.24. For a request it chooses `<model>:<effort>` from the models you list, scoring each model at each effort on four capability categories (`creativity`, `coding`, `aesthetics`, `tool_operation`), its time and price, and what the account's quota windows have left. It also orders the seats of a Magpie account pool by quota headroom.
 
-Magpie's own rules see a model name and pool state, not the task. This plugin reads a structured **task profile**, so a routine edit does not spend a flagship's weekly quota and a hard design task is not handed to a light model. How the engine scores is AgentCompass's, written once in its [technical reference](https://github.com/akiiwa-games/AgentCompass/blob/v0.7.3/docs/technical-reference.md#1-how-scoring--allocation-work); this plugin does not repeat it.
+Magpie's own rules see a model name and pool state, not the task. This plugin reads a structured **task profile**, so a routine edit does not spend a flagship's weekly quota and a hard design task is not handed to a light model. How the engine scores is AgentCompass's, written once in its [technical reference](https://github.com/akiiwa-games/AgentCompass/blob/v0.7.24/docs/technical-reference.md#1-how-scoring--allocation-work); this plugin does not repeat it.
 
 ### Rules and controls
 
 - **It routes on a profile, never on the words of a task.** The profile comes from the caller (`body.profile`) or from a classifier, a small model you configure. **With neither, a request is not routed**: it goes on with the model the client named, and the reply and Magpie's log say so.
 - **Two modes.** Mode A is gateway middleware, on by default: synchronous, no network, so it routes a request that carries its own `body.profile`. Mode B is a decision provider for Magpie's Routing Groups, opt-in: it can call your classifier.
 - **You choose the candidates.** Routing picks only from `candidateModels`. Naming a model (a pin) is honored or refused with a code; no other model is substituted. A preset's own `modelsByProvider` list cannot refuse one: Magpie lets `onProvider` neither reject nor skip. A seat prefix (`claude/work/<model>`) decides the plugin's choice and refusal, not which seat Magpie uses ([pins](docs/reference.md#candidates-pins-and-refusals)).
-- **Quota needs a plan.** An account whose `plan` is not reported has unknown capacity and is left out of automatic routing until it is.
-- **Sessions are held.** A tool loop, or a warm prompt cache, keeps the model it started on, so caches and reasoning signatures are not thrown away (`affinityMode`).
+- **Quota needs a plan and reset times.** An account whose `plan` is not reported has unknown capacity, and a window with no reset time cannot be priced; either leaves it out of automatic routing ([quotas](docs/reference.md#quotas-and-accounts)).
+- **Sessions are held.** A tool loop, or a warm prompt cache, keeps the model it started on while that route can still start and passes the task's hard gates, so caches and reasoning signatures are not thrown away (`affinityMode`).
 
 ### Quickstart
 
@@ -78,17 +78,17 @@ Options, names by install source, limits, the repository layout and the tests: [
 
 ### 它是什么
 
-运行 [AgentCompass](https://github.com/akiiwa-games/AgentCompass) v0.7.3 路由引擎的 [Magpie](https://github.com/yetone/magpie) 网关插件。对每个请求，它从你列出的模型里选出 `<model>:<effort>`：对每个模型的每个档位，按四类能力（`creativity`、`coding`、`aesthetics`、`tool_operation`）、耗时与价格、以及账号配额窗口的剩余量打分。它也按配额余量给 Magpie 账号池的席位排序。
+运行 [AgentCompass](https://github.com/akiiwa-games/AgentCompass) v0.7.24 路由引擎的 [Magpie](https://github.com/yetone/magpie) 网关插件。对每个请求，它从你列出的模型里选出 `<model>:<effort>`：对每个模型的每个档位，按四类能力（`creativity`、`coding`、`aesthetics`、`tool_operation`）、耗时与价格、以及账号配额窗口的剩余量打分。它也按配额余量给 Magpie 账号池的席位排序。
 
-Magpie 自带的规则只看到模型名和号池状态，看不到任务。本插件读取结构化的**任务画像**：日常小改动不会消耗旗舰的周额度，高难度设计任务也不会交给轻量模型。引擎如何打分由 AgentCompass 负责，只在它的[技术参考](https://github.com/akiiwa-games/AgentCompass/blob/v0.7.3/docs/technical-reference.md#1-how-scoring--allocation-work)里写一次，本插件不重复。
+Magpie 自带的规则只看到模型名和号池状态，看不到任务。本插件读取结构化的**任务画像**：日常小改动不会消耗旗舰的周额度，高难度设计任务也不会交给轻量模型。引擎如何打分由 AgentCompass 负责，只在它的[技术参考](https://github.com/akiiwa-games/AgentCompass/blob/v0.7.24/docs/technical-reference.md#1-how-scoring--allocation-work)里写一次，本插件不重复。
 
 ### 规则与控制
 
 - **只依据画像路由，绝不根据任务文字。** 画像来自调用方（`body.profile`）或分类模型（你自己配置的小模型）。**两者都没有时请求不会被路由**：按客户端指定的模型原样转发，响应和 Magpie 日志会写明。
 - **两种模式。** 模式 A 是网关中间件，默认开启：同步运行、没有网络，所以只路由自带 `body.profile` 的请求。模式 B 是供 Magpie 路由组使用的决策 Provider，按需开启：它可以调用你的分类模型。
 - **候选由你决定。** 路由只在 `candidateModels` 中选择。点名模型（pin）要么照办，要么带错误码拒绝，不会换成别的模型。只靠某个 preset 自己的 `modelsByProvider` 列表时无法拒绝：Magpie 的 `onProvider` 既不能拒绝也不能跳过。座位前缀（`claude/work/<model>`）决定插件选谁、拒谁，但不能决定 Magpie 实际用哪个座位（[点名](docs/reference.md#candidates-pins-and-refusals)）。
-- **配额需要 plan。** 没有上报 `plan` 的账号容量未知，在上报之前不进入自动路由。
-- **会话会被保持。** 工具循环或提示缓存温热时沿用会话起初的模型，不白白丢掉缓存和推理签名（`affinityMode`）。
+- **配额需要 plan 和重置时间。** 没有上报 `plan` 的账号容量未知，没有重置时间的窗口无法计价；两者都会让账号不进入自动路由（[配额](docs/reference.md#quotas-and-accounts)）。
+- **会话会被保持。** 工具循环或提示缓存温热时，只要原路由仍能立即启动并通过任务的硬性门槛，就沿用会话起初的模型，不白白丢掉缓存和推理签名（`affinityMode`）。
 
 ### 快速开始
 

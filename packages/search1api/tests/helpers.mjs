@@ -14,6 +14,8 @@ export async function fixture(t) {
     rejectRefresh: false,
     rejectAccess: false,
     refreshDelay: 0,
+    // what /crawl answers, when a test sets it
+    crawl: undefined,
   };
   let registration;
   let authorization;
@@ -107,6 +109,7 @@ export async function fixture(t) {
       req.headers.authorization === "Bearer test-access-0"
     )
       return json({ message: "expired" }, 401);
+    if (url.pathname === "/crawl" && state.crawl) return json(state.crawl);
     return json({
       query: "fixture",
       intent: { sources: ["github"], time_range: "week" },

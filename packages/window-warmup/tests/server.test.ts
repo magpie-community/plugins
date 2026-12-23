@@ -4,11 +4,13 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import { join, posix, win32 } from "node:path";
 import plugin from "../src/plugin";
 import { alreadyServing, insideDir, loadOrCreateToken, startService, TOKEN_FILE, type ServiceHandle } from "../src/server";
 import { fakeGateway, type FakeGateway } from "./fake-gateway";
 import { pinMagpieDirsForTest } from "./test-env";
+import { startOnFreePort } from "../../../scripts/free-port.mjs";
 
 const restoreMagpieDirs = pinMagpieDirsForTest();
 
@@ -98,9 +100,25 @@ test("首页注入 nonce boot JSON（含 token）并带 CSP", async () => {
   const csp = res.headers.get("content-security-policy") ?? "";
   expect(csp).toContain("default-src 'self'");
   expect(csp).toContain("script-src 'self'");
+  // 外置的 app.js / style.css 同样要靠回环源放行：WebKit 的 'self' 在 opaque origin 下什么都匹配不上
+  const own = `http://127.0.0.1:${svc.port}`;
+  for (const directive of ["default-src", "script-src"]) {
+    const value = csp
+      .split(";")
+      .map((part) => part.trim())
+      .find((part) => part.startsWith(`${directive} `));
+    expect(value).toContain(own);
+    expect(value).toContain(`http://localhost:${svc.port}`);
+  }
+  expect(csp).not.toContain("[::1]");
   // sandbox 框架里 WebKit 的 'self' 匹配不上 opaque origin，必须另带 scheme 源，否则 Safari 下 /api/* 全被拦
   expect(csp).toContain("connect-src 'self' http: https:");
-  expect(csp).toContain("frame-ancestors *");
+  // macOS/Linux 的桌面窗口是 wails://localhost，* 不匹配它：少了 wails: 侧边栏里整页空白
+  const ancestors = csp
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith("frame-ancestors "));
+  expect(ancestors?.split(/\s+/)).toEqual(["frame-ancestors", "*", "wails:"]);
   expect(csp).toContain(`nonce-${nonce}`);
   expect(token).toMatch(/^[0-9a-f]{64}$/); // 32 字节 hex
   expect(token).not.toContain("<");
@@ -430,9 +448,10 @@ test("锁被占但持有者并未在服务（pid 被复用）→ 接管陈旧锁
 test("alreadyServing 只认带本插件标记头的响应", async () => {
   const marker = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     fetch: () => new Response("x", { headers: { "x-window-warmup": "1" } }),
   });
-  const plain = Bun.serve({ port: 0, fetch: () => new Response("x") });
+  const plain = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("x") });
   try {
     expect(await alreadyServing(marker.port ?? 0)).toBe(true);
     expect(await alreadyServing(plain.port ?? 0)).toBe(false);
@@ -548,14 +567,6 @@ async function until(cond: () => Promise<boolean>, ms = 10_000): Promise<boolean
   return cond();
 }
 
-/** 一个空闲端口：先占后放 */
-function freePort(): number {
-  const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("x") });
-  const port = probe.port!;
-  probe.stop(true);
-  return port;
-}
-
 test("端口探测：已有本插件的服务（带标记头）→ 先返回，不重开数据目录；它松手后接上", async () => {
   const marker = Bun.serve({
     port: 0,
@@ -585,9 +596,10 @@ test("换宿主：上一个宿主还占着端口和锁，它停下后新宿主�
   gateways.push(gw);
   const dir = await mkdtemp(join(tmpdir(), "ww-plugin-handover-"));
   dirs.push(dir);
-  const port = freePort();
+  // 服务绑的是刚拿到的端口：别的 :0 监听可能抢走它，绑不上就换一个
+  // （#2596）
+  const { port, value: old } = await startOnFreePort((port) => startService({ port, dir, base: gw.base }));
   // 上一个宿主：同一端口、同一目录，手上有 service.lock
-  const old = await startService({ port, dir, base: gw.base });
   const restore = withDir(dir);
   try {
     expect(await plugin.server(null, { port })).toEqual({});
@@ -606,14 +618,15 @@ test("换宿主：上一个宿主还占着端口和锁，它停下后新宿主�
 }, 20_000);
 
 test("端口探测：端口空闲 → 照常启动，响应带标记头", async () => {
-  const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("x") });
-  const port = probe.port;
-  probe.stop(true);
   const dir = await mkdtemp(join(tmpdir(), "ww-plugin-run-"));
   dirs.push(dir);
   const restore = withDir(dir);
   try {
-    expect(await plugin.server(null, { port })).toEqual({});
+    // 端口是刚拿到的：别的 :0 监听可能抢走它，抢走了就换一个（#2596）
+    const { port } = await startOnFreePort(async (port) => {
+      expect(await plugin.server(null, { port })).toEqual({});
+      return port;
+    });
     const res = await fetch(`http://127.0.0.1:${port}/`);
     expect(res.headers.get("x-window-warmup")).toBe("1");
   } finally {
@@ -621,15 +634,63 @@ test("端口探测：端口空闲 → 照常启动，响应带标记头", async 
   }
 });
 
-test("端口探测：被别的服务（无标记头）占用 → 抛原错误，不静默成功", async () => {
-  const other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("not ours") });
-  const dir = await mkdtemp(join(tmpdir(), "ww-plugin-clash-"));
-  dirs.push(dir);
-  const restore = withDir(dir);
-  try {
-    await expect(plugin.server(null, { port: other.port })).rejects.toThrow();
-  } finally {
-    restore();
-    other.stop(true);
-  }
-});
+/** 别的程序：它自己的端口（port 0 由系统给，测试一直握着），收下连接，看它是哪种 */
+function otherProgram(kind: "http" | "silent"): Promise<{ port: number; hits: () => number; stop: () => Promise<void> }> {
+  let hits = 0;
+  const sockets = new Set<Socket>();
+  const srv = createServer((sock) => {
+    hits++;
+    sockets.add(sock);
+    sock.on("close", () => sockets.delete(sock));
+    sock.on("error", () => {});
+    // http：像另一个插件的服务，200 但没有本插件的标记头；silent：像 nc -l，收下就不出声
+    if (kind === "http") sock.end("HTTP/1.1 200 OK\r\ncontent-length: 9\r\nconnection: close\r\n\r\nnot ours\n");
+  });
+  return new Promise((resolve, reject) => {
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () =>
+      resolve({
+        port: (srv.address() as AddressInfo).port,
+        hits: () => hits,
+        stop: () =>
+          new Promise<void>((done) => {
+            for (const s of sockets) s.destroy();
+            srv.close(() => done());
+          }),
+      }),
+    );
+  });
+}
+
+for (const kind of ["http", "silent"] as const) {
+  test(`端口被别的程序（${kind === "http" ? "应答 HTTP、没有标记头" : "收下连接不出声，像 nc -l"}）占着 → 说清楚的错误，不动它；它松手后接上（#2127）`, async () => {
+    const other = await otherProgram(kind);
+    const dir = await mkdtemp(join(tmpdir(), "ww-plugin-clash-"));
+    dirs.push(dir);
+    const restore = withDir(dir);
+    let err: (Error & { code?: string; plain?: boolean }) | undefined;
+    try {
+      await plugin.server(null, { port: other.port }).catch((e) => (err = e));
+    } finally {
+      restore();
+    }
+    // 不是 Bun 的「Failed to start server」：说清楚是谁占着、该怎么办，magpie 只显示这句
+    expect(err).toBeInstanceOf(Error);
+    expect(err!.message).not.toContain("Failed to start server");
+    expect(err!.message).toContain(`${other.port}`);
+    expect(err!.message).toContain("another program");
+    expect(err!.plain).toBe(true);
+    expect(err!.code).toBe("EADDRINUSE");
+    // 等端口时不再去请求它：只有启动时那一两次探测
+    const seen = other.hits();
+    expect(seen).toBeLessThanOrEqual(2);
+    await Bun.sleep(2500);
+    expect(other.hits()).toBe(seen);
+    // 它还在、还是它在应答：没被杀，也没被抢
+    if (kind === "http") expect(await (await fetch(`http://127.0.0.1:${other.port}/`)).text()).toBe("not ours\n");
+    expect(await alreadyServing(other.port)).toBe(false);
+    // 它松手：同一个端口（页面和 magpie web 的转发认的就是它）接上本插件的服务
+    await other.stop();
+    expect(await until(() => alreadyServing(other.port))).toBe(true);
+  }, 30_000);
+}

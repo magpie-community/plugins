@@ -2,13 +2,14 @@
 // answer (internal/provider/kiro_test.go TestKiroLimits).
 import { test, expect, afterAll, beforeAll, afterEach } from "bun:test"
 import { homedir, tmpdir } from "node:os"
-import { realpathSync } from "node:fs"
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 
 let plugin, _internal
 beforeAll(async () => {
   // Bun reads HOME once, at start: run as HOME=$(mktemp -d) bun test, so
   // no real sign-in is ever read
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   ;({ KiroAuthPlugin: plugin, _internal } = await import("./index.mjs"))
 })
 // nothing leaves the machine; the fetch this file found is put back when
@@ -56,6 +57,31 @@ test("a free account's credits and trial", async () => {
   expect(u.pathname).toEndWith("/Get-Usage-Limits")
   expect(Object.fromEntries(u.searchParams)).toEqual({ origin: "KIRO_CLI", profileArn: PROFILE, resourceType: "CREDIT", isEmailRequired: "true" })
   expect(calls[0].init.headers.Authorization).toBe("Bearer test-access")
+})
+
+test("an external IdP IDE sign-in sends the control-plane TokenType", async () => {
+  const oldHome = process.env.HOME
+  const dir = mkdtempSync(join(tmpdir(), "kiro-external-idp-"))
+  const cache = join(dir, ".aws", "sso", "cache")
+  mkdirSync(cache, { recursive: true })
+  writeFileSync(join(cache, "kiro-auth-token.json"), JSON.stringify({
+    accessToken: "external-access",
+    refreshToken: "external-refresh",
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    authMethod: "external_idp",
+    clientId: "client",
+    profileArn: PROFILE,
+    region: "us-east-1",
+  }))
+  process.env.HOME = dir
+  try {
+    const calls = answer(200, FREE)
+    await usage({ type: "oauth", source: "kiro-ide", access: "", refresh: "", expires: 0 })
+    expect(calls[0].init.headers.tokentype).toBe("EXTERNAL_IDP")
+  } finally {
+    process.env.HOME = oldHome
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test("names, resets and counts as Go says them", () => {
@@ -177,6 +203,9 @@ test("an exhausted bonus is no credits left, and one lapsing before the reset is
   expect(odd[0]).toMatchObject({ name: "Credits", used: 100 })
   expect(odd[0].aside).toBeUndefined()
   expect(odd[0].credits).toBeUndefined()
+  // and its count left isn't told as lapsing: Kiro won't spend it
+  expect(odd[1].runsOutAt).toBeUndefined()
+  expect(odd[1].runsOut).toBeUndefined()
   const soon = _internal.usageOf(withBreakdown(PRO, { currentUsageWithPrecision: 984,
     bonuses: [trialCredits({ currentUsage: 10, expiresAt: 1796083200 - 86400 })] }), now).windows
   expect(soon[0]).toMatchObject({ name: "Credits", used: 100, aside: true })
@@ -184,6 +213,28 @@ test("an exhausted bonus is no credits left, and one lapsing before the reset is
   const later = _internal.usageOf(withBreakdown(PRO, { currentUsageWithPrecision: 984,
     bonuses: [trialCredits({ currentUsage: 10, expiresAt: 1796083200 + 86400 })] }), now).windows
   expect(later[0]).toMatchObject({ name: "Credits", used: 100, aside: true, credits: true })
+})
+
+// A bonus in a status Kiro may add later is shown, its status beside its
+// count, so a new kind of bonus isn't lost from the card; only an ACTIVE
+// one is credits left, so with the month used up it stops the account.
+// A promotion's bonus (no bonusType, re:Invent's) is shown as any other.
+test("a bonus in a status not known is shown, and is no credits left", () => {
+  const now = 1790000000_000
+  const promo = trialCredits({ bonusType: null, displayName: "Kiro re:Invent bonus credits", usageLimit: 10000, currentUsage: 320,
+    description: "Usage credits granted via a promotion" })
+  const shown = _internal.usageOf(withBreakdown(PRO, { bonuses: [promo] }), now).windows
+  expect(shown[1]).toMatchObject({ name: "Kiro re:Invent bonus credits", display: "320 / 10000", runsOut: 9680, aside: true })
+  const pending = _internal.usageOf(withBreakdown(PRO, { currentUsageWithPrecision: 984, bonuses: [{ ...promo, status: "PENDING_ACTIVATION" }] }), now).windows
+  expect(pending[1]).toMatchObject({ name: "Kiro re:Invent bonus credits", display: "320 / 10000 · pending activation", aside: true })
+  // nothing to spend, so no credits lapsing are told (magpie would remind of them)
+  expect(pending[1].runsOutAt).toBeUndefined()
+  expect(pending[1].runsOut).toBeUndefined()
+  expect(pending[0]).toMatchObject({ name: "Credits", used: 100 })
+  expect(pending[0].credits).toBeUndefined()
+  expect(pending[0].aside).toBeUndefined()
+  for (const status of ["REVOKED", "expired", ""])
+    expect(_internal.usageOf(withBreakdown(PRO, { bonuses: [{ ...promo, status }] }), now).windows).toEqual([MONTH])
 })
 
 // With overage on, the overage used up while a trial has credits left

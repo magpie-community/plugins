@@ -184,6 +184,8 @@ export function normalizeTask(raw, { policy = SCORING_POLICY, routes = ROUTES, m
     handoff_ready: Boolean(chain.handoff_ready),
     needs_visual: needs.visual,
     local_only: Boolean(needs.local_only),
+    // The classifier's other fact (NEEDS_REPO_FILES_QUESTION): not a caller input, so it comes from the profile only.
+    needs_repo_files: Boolean(profile.needs_repo_files),
     file_transfer: Boolean(needs.file_transfer),
     outbound_ok: needs.outbound_ok === undefined ? null : needs.outbound_ok,
     constraint_bundle: typeof constraints.bundle === "string" ? constraints.bundle : null,

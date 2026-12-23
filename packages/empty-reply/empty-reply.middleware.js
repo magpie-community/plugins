@@ -11,16 +11,18 @@
 const note = "empty reply from the model (no text; try again)"
 
 // Text, refusals and tool calls are answers. Reasoning is not; a reply made
-// of reasoning alone is exactly what we're catching. Unknown part types
-// count as answers, so new tool-call shapes keep working.
+// of reasoning alone is exactly what we're catching. Whitespace alone is
+// not text either: a model that thinks, emits a blank line and ends the
+// turn leaves the agent just as stopped. Unknown part types count as
+// answers, so new tool-call shapes keep working.
 function hasAnswer(p) {
   if (!p) return false
   switch (p.type) {
     case "text":
     case "output_text":
-      return !!p.text
+      return typeof p.text === "string" && !!p.text.trim()
     case "refusal":
-      return !!p.refusal
+      return typeof p.refusal === "string" && !!p.refusal.trim()
     case "thinking":
     case "redacted_thinking":
     case "reasoning":
@@ -52,7 +54,7 @@ function anthropic(ev, s) {
     case "content_block_delta": {
       const d = ev.delta || {}
       if (d.type === "text_delta") {
-        if (d.text) s.answered = true
+        if (typeof d.text === "string" && d.text.trim()) s.answered = true
       } else if (d.type !== "thinking_delta" && d.type !== "signature_delta") {
         s.answered = true
       }
@@ -83,7 +85,7 @@ function responses(ev, s) {
       if (hasAnswer(ev.part)) s.answered = true
       return false
     case "response.output_text.delta":
-      if (ev.delta) s.answered = true
+      if (typeof ev.delta === "string" && ev.delta.trim()) s.answered = true
       return false
     case "response.function_call_arguments.delta":
     case "response.custom_tool_call_input.delta":

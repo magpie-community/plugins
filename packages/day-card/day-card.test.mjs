@@ -141,6 +141,23 @@ test("the receipt: title, the day, its cost, then its parts", () => {
   for (const lang of Object.keys(V.TEXT)) expect(V.card(day, lang, {}, now).credit).toContain("nowdex.app")
 })
 
+test("issued by the clock of the zone magpie cuts its days in, whatever the frame's zone (JackyFill on X)", () => {
+  // 01:00 UTC on Dec 7: 09:00 on Dec 7 in Shanghai, 17:00 on Dec 6 in Los Angeles
+  const at = new Date(Date.UTC(2026, 11, 7, 1, 0))
+  const d = { ...day, date: "2026-12-07", today: "2026-12-07" }
+  expect(V.card({ ...d, zone: "Asia/Shanghai" }, "en", {}, at).head[1].value).toBe("DEC 7, 2026 AT 09:00")
+  expect(V.card({ ...d, zone: "America/Los_Angeles" }, "en", {}, at).head[1].value).toBe("DEC 6, 2026 AT 17:00")
+  expect(V.card({ ...d, zone: "UTC" }, "zh", {}, at).head[1].value).toBe(V.receiptDate("2026-12-07", "zh") + " 01:00")
+  // midnight is 00, not 24
+  expect(V.issued(new Date(Date.UTC(2026, 11, 6, 16, 5)), "en", "Asia/Shanghai")).toBe("DEC 7, 2026 AT 00:05")
+  // no zone (an older magpie, or none set) or one this browser doesn't know: the frame's own clock
+  const p = (n) => String(n).padStart(2, "0")
+  const own = `${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())}`
+  const ownAt = `${V.receiptDate(own, "en")} AT ${p(at.getHours())}:${p(at.getMinutes())}`
+  expect(V.card(d, "en", {}, at).head[1].value).toBe(ownAt)
+  expect(V.issued(at, "en", "Nowhere/Nothing")).toBe(ownAt)
+})
+
 test("a week, a month or all time is a receipt of its own", () => {
   const span = { ...day, from: "2026-11-03", days: [{ date: "2026-11-03", calls: 5, tokens: 10, cost: 1 }, { date: "2026-11-07", calls: 5, tokens: 10, cost: 1 }, { date: "2026-11-08", calls: 5, tokens: 10, cost: 1 }, { date: "2026-11-09", calls: 5, tokens: 10, cost: 1 }] }
   const w = V.card(span, "en", { span: "week" }, now)
@@ -183,6 +200,34 @@ test("agents and their models by cost, each with what was left out", () => {
   expect(small.agents).toHaveLength(1)
   expect(small.agents[0].more).toBe("+1 MORE")
   expect(small.moreAgents).toBe("+4 MORE")
+})
+
+// Each agent is drawn as magpie names it (usageapi.SpanOf): a T3 Code
+// agent is T3 Code and never Codex (#2292). The T3 Code app runs Codex
+// under it, and magpie counts those calls as Codex's own
+// (internal/gateway/gateway.go's codexForHost), so which app ran a Codex
+// turn is not in what the card reads: magpie records it beside the call in
+// its ledger (yetone/magpie#9700), and the card draws it when that lands.
+// Until then the card draws the name magpie gives, and every other agent
+// keeps its own.
+test("each agent is drawn as magpie names it: T3 Code is not Codex (#2292)", () => {
+  const t3 = { id: "t3code", name: "T3 Code", icon: "t3code", calls: 40, cost: 5,
+    models: [{ model: "gpt-5-codex", provider: "openai", icon: "openai", cost: 5 }] }
+  const c = V.card({ ...day, agents: [t3, ...day.agents] }, "en", {}, now)
+  expect(c.agents.map((a) => [a.name, a.icon])).toEqual([
+    ["CLAUDE CODE", "claude-color"],
+    ["T3 CODE", "t3code"],
+    ["CODEX", "openai"],
+    ["NO AGENT NAMED", "generic"],
+  ])
+  // the models of a T3 Code agent are its own, under it
+  expect(c.agents[1].models.map((m) => [m.name, m.value])).toEqual([["GPT-5-CODEX", "$5.00"]])
+  // a T3 Code agent is never drawn as Codex, and Codex keeps its own name
+  expect(c.agents.filter((a) => a.name === "CODEX").map((a) => a.icon)).toEqual(["openai"])
+  // a name magpie gives whole is drawn whole: "T3 Code · Codex", when
+  // magpie tells the two apart (yetone/magpie#9700)
+  const named = V.card({ ...day, agents: [{ id: "t3code", name: "T3 Code · Codex", icon: "t3code", cost: 1, models: [] }] }, "en", {}, now)
+  expect(named.agents[0].name).toBe("T3 CODE · CODEX")
 })
 
 test("streak, and the day against the average day before it", () => {
@@ -300,21 +345,55 @@ test("no background is the first choice, and the card fits the room it has", () 
 })
 
 test("a saved backdrop is made sound before it is drawn", () => {
-  expect(B.norm(null)).toEqual({ bg: "teal", pad: 76, blur: 0, dim: 0, image: "" })
-  expect(B.norm({ bg: "seigaiha", pad: 500, blur: -3, dim: "40" })).toEqual({ bg: "seigaiha", pad: 160, blur: 0, dim: 40, image: "" })
+  expect(B.norm(null)).toEqual({ bg: "teal", pad: 76, blur: 0, dim: 0, image: "", from: "#1dd8d1", to: "#92ecc6" })
+  expect(B.norm({ bg: "seigaiha", pad: 500, blur: -3, dim: "40" })).toEqual({ bg: "seigaiha", pad: 160, blur: 0, dim: 40, image: "", from: "#1dd8d1", to: "#92ecc6" })
   expect(B.norm({ bg: "nope", pad: "x" })).toMatchObject({ bg: "teal", pad: 76 })
   // a custom backdrop needs its picture, and only a picture as data:
   expect(B.norm({ bg: "custom" }).bg).toBe("teal")
   expect(B.norm({ bg: "custom", image: "https://example.com/a.jpg" })).toMatchObject({ bg: "teal", image: "" })
-  expect(B.norm({ bg: "custom", image: "data:image/jpeg;base64,AAAA", pad: 24 })).toEqual({ bg: "custom", pad: 24, blur: 0, dim: 0, image: "data:image/jpeg;base64,AAAA" })
+  expect(B.norm({ bg: "custom", image: "data:image/jpeg;base64,AAAA", pad: 24 })).toEqual({ bg: "custom", pad: 24, blur: 0, dim: 0, image: "data:image/jpeg;base64,AAAA", from: "#1dd8d1", to: "#92ecc6" })
   expect(B.meta("custom").photo).toBe(true)
   expect(B.meta("nope").id).toBe("teal")
+})
+
+test("teal's two colours are the reader's to pick, and go back to its own (cxzlw on Discord)", () => {
+  // what a colour input gives is kept, in lower case; anything else is teal's own
+  expect(B.norm({ bg: "teal", from: "#FF0080", to: "#123abc" })).toMatchObject({ from: "#ff0080", to: "#123abc" })
+  for (const bad of ["red", "#fff", "#12345g", 7, null, "url(x)"]) expect(B.norm({ from: bad }).from).toBe(B.TEAL.from)
+  // the gradient is drawn in them
+  const stops = []
+  const ctx = { save() {}, restore() {}, fillRect() {}, createLinearGradient: () => ({ addColorStop: (at, c) => stops.push([at, c]) }) }
+  B.paint(ctx, 440, 900, 2, B.norm({ bg: "teal", from: "#ff0080", to: "#123abc" }), null)
+  expect(stops.slice(0, 2)).toEqual([[0, "#ff0080"], [1, "#123abc"]])
+  stops.length = 0
+  B.paint(ctx, 440, 900, 2, B.norm({ bg: "teal" }), null)
+  expect(stops.slice(0, 2)).toEqual([[0, "#1dd8d1"], [1, "#92ecc6"]])
+  // the paper's shadow: teal's own in its own colours, a darkened mean in the reader's
+  expect(B.tinted(B.norm({ bg: "teal" }))).toBe(false)
+  expect(B.shadow(B.norm({ bg: "teal" }))).toBe(B.meta("teal").shadow)
+  expect(B.shadow(B.norm({ bg: "teal", from: "#ff0000", to: "#0000ff" }))).toBe("rgba(38, 0, 38, .3)")
+  // the colours belong to teal: another backdrop keeps its own shadow and isn't "tinted"
+  const kraft = B.norm({ bg: "kraft", from: "#ff0000" })
+  expect(B.tinted(kraft)).toBe(false)
+  expect(B.shadow(kraft)).toBe(B.meta("kraft").shadow)
+  // the picker: two colour inputs shown with teal only, and a way back once changed
+  const html = read("index.html"), css = read("style.css"), app = read("app.js")
+  expect(html).toMatch(/class="slider teal-only"[^]*id="from"[^]*id="to"[^]*id="tint-reset"/)
+  expect(css).toContain("#bg-pop:not(.teal) .teal-only { display: none; }")
+  expect(app).toContain('pop.classList.toggle("teal", bg.bg === "teal")')
+  expect(app).toContain('$("tint-reset").hidden = !B.tinted(bg)')
+  expect(app).toContain("tint({ ...B.TEAL })")
+  expect(app).toContain("B.shadow(bg)")
+  for (const lang of ["en", "zh-CN", "zh-TW", "ja", "de"]) {
+    const t = V.text(lang)
+    for (const k of ["colors", "fromColor", "toColor", "resetColors"]) expect(t[k]).toBeTruthy()
+  }
 })
 
 test("a picture of the reader's own can be removed, and a card drawn on it goes back to teal (netube99 on X)", () => {
   const mine = B.norm({ bg: "custom", image: "data:image/jpeg;base64,AAAA", pad: 40, blur: 6 })
   // app.js's dropPicture is pick({ image: "" }): the saved options lose the picture
-  expect(B.norm({ ...mine, image: "" })).toEqual({ bg: "teal", pad: 40, blur: 6, dim: 0, image: "" })
+  expect(B.norm({ ...mine, image: "" })).toEqual({ bg: "teal", pad: 40, blur: 6, dim: 0, image: "", from: "#1dd8d1", to: "#92ecc6" })
   // a picture not in use goes, and the backdrop picked stays
   expect(B.norm({ ...mine, bg: "kraft", image: "" })).toMatchObject({ bg: "kraft", image: "" })
   const app = read("app.js")

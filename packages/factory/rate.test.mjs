@@ -10,25 +10,36 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { FactoryAuthPlugin, _internal } from "./index.mjs"
 
-const DROID = ["droid-0.241.1-costs.txt", "droid-0.251.0-deepseek-1017.txt", "droid-1.7.0-models.txt", "droid-1.7.1-carbon.txt", "droid-1.10.0-hydrogen.txt"]
+// newest first: a model's entry is read from the newest droid that has it
+const DROID = ["droid-1.32.4-models.txt", "droid-0.241.1-costs.txt", "droid-0.251.0-deepseek-1017.txt", "droid-1.7.0-models.txt", "droid-1.7.1-carbon.txt", "droid-1.10.0-hydrogen.txt", "droid-1.21.1-models.txt"]
   .map((name) => readFileSync(new URL(`./testdata/${name}`, import.meta.url), "utf8")).join("\n")
 
-// cost is a model's cost text, as its entry keeps it (Inkling's key unquoted).
+// droid 1.39.0's registry has no source text: its entries are read out of
+// droid itself (scripts/droid-models.mjs). A model newer than the text
+// fixtures is read from that dump.
+const DUMP = JSON.parse(readFileSync(new URL("./testdata/droid-1.39.0-models.json", import.meta.url), "utf8")).models
+
+// cost is a model's cost text, as its entry keeps it (Inkling's key unquoted),
+// or undefined when only the dump has it.
 function cost(id) {
   const line = DROID.split("\n").find((l) => l.startsWith(`"${id}":`) || l.startsWith(`${id}:{id:"${id}",`))
+  if (!line && DUMP[id]) return undefined
   if (!line) throw new Error(`${id} is not in the fixture`)
   return line.slice(line.indexOf("cost:"))
 }
 
 // multiplier is the token multiplier an entry lists.
 function multiplier(id) {
-  return Number(cost(id).match(/tokenMultiplier:([\d.]+)/)[1])
+  const text = cost(id)
+  if (text === undefined) return DUMP[id].rate
+  return Number(text.match(/tokenMultiplier:([\d.]+)/)[1])
 }
 
 // promotions are the ones an entry names: droid keeps them apart from it, by a
 // name, or inline in the entry itself.
 function promotions(id) {
   const text = cost(id)
+  if (text === undefined) return DUMP[id].promotions ?? []
   const inline = text.match(/promotions:\[\{discount:([\d.]+),startsAt:new Date\("([^"]+)"\)(?:,expiresAt:new Date\("([^"]+)"\))?/)
   if (inline) return [{ discount: +inline[1], from: inline[2], to: inline[3] ?? null }]
   const named = text.match(/promotions:\[([A-Za-z_$][\w$]*(?:,[A-Za-z_$][\w$]*)*)\]/)

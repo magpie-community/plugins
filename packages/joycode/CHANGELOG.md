@@ -1,5 +1,40 @@
 # 更新记录
 
+## 0.2.14
+
+- 复核发现的边界情况：带终止事件名 `response.completed` 的帧，若数据为空或无法解析（`data: ` 或 `data: {"type":"response.completed","resp`），事件名仍会回退成这一帧的类型，于是“空回复”判断先命中，发出 `empty_response` 并把流标记成已终止；现在这类帧按“负载没有解析出来”处理，整帧不再写出，流以 `incomplete_response` 结束。`empty_response` 只在负载自己声明了 `response.completed` 时才发出。
+- 判断类型改用负载自己带的字符串 `type`（`payloadType`）：负载的 `type` 不是字符串时不再拿它判断终止；没有带 `type` 的负载仍然只能靠事件名，而事件名不能结束响应。
+- 注释与行为对齐：`data` 为空的裸 `event: response.completed` 帧仍原样写出（`terminalSeen` 保持 false），随后由 flush 以 `incomplete_response` 收尾；注释改为“负载没有解析出来”。
+- 验证：Bun 149/149、Node 155/155。
+
+## 0.2.13
+
+- Responses 流里带终止事件名、但数据缺失或无法解析的帧，不再算作响应结束。此前这类帧靠事件名回退（`payload?.type || eventName`）被当成终止事件：客户端拿不到 `response.completed` 的数据，也收不到 `incomplete_response` 错误，回复像是正常结束却并不完整。现在只有数据负载自己带的 `type` 能结束响应，事件名不能代替负载；这样的帧不再写出，流以 `incomplete_response` 错误结束。
+- Anthropic 网关同样把事件名多包一层。流在事件名之后断开时，这个名字不再单独发出（没有数据、没有空行的事件客户端无法派发），被后一个事件名取代的名字同样不发。
+- 新增回归测试：真实的 9 事件包装流在终止事件名 `response.completed` 之后被切断时，流以 `incomplete_response` 结束，且不留客户端无法解析的残帧；标准流里只有名字、没有数据的终止事件同样以 `incomplete_response` 结束。
+- 验证：Bun 146/146、Node 152/152。逐项手工回退修复后：Responses 终止判定回退则 3 项失败，事件名代替负载则 1 项失败，Anthropic 裸事件名回退则 2 项失败，截断帧不再剔除则 12 项失败。
+
+## 0.2.12
+
+- JoyCode 的 Responses 流现在把事件名也多包一层，写成 `data: event: …`，并用一个单独的空行结束。`normalizeResponsesSse` 此前只还原 `data: data: {…}`，事件名那行原样发出，成为一个数据不是 JSON 的事件；官方 OpenAI SDK 读到它的第一帧即报 `JSONDecodeError`（`Expecting value: line 1 column 1 (char 0)`），收不到任何后续事件。现在事件名还原为 `event: …`，并与紧随其后的数据合并为一个标准 SSE 事件；标准 Responses SSE 仍逐字节通过。
+- 流在某个事件写完之前断开时，不论断在事件名之后、数据行中途，还是数据行之后缺少结尾的空行，这个事件都不再写出，流以 `incomplete_response` 错误结束。SSE 客户端只派发以空行结束的事件，所以没有写完的事件对客户端没有用；只有带数据的事件才算终止事件，事件名本身不算。等待包装事件名的数据时，心跳注释立即转发；注释在事件名前出现时，事件名也与数据正确合帧。
+- 归一化按 SSE 规范把 LF、CRLF 和单独 CR 都识别为换行。跨分块的 CRLF 保留原始字节、不重复计为换行，单独 CR 则能在该分块到达时立即派发事件，不再因为等待后续 LF 而被拖至 EOF；没有以空行结束的事件都按不完整处理，不再留下客户端无法派发的残帧。
+- 验证：Bun 139/139、Node 145/145，同一聊天测试在 0.2.11 有 35 项失败。涵盖事件名合帧、截断帧、跨分块换行和心跳。4 MiB 完成帧按 16 KiB 分段时，优化前约 1063–1080 ms，修复后 84–94 ms；0.2.11 为 87–99 ms。2026-12-09 经真实 JoyCode 账号及 magpie 0.1.6003 验证：GPT-6.2 Astra、GPT-6.2 Sol 的流式事件与文本均可被 OpenAI SDK 读取；Chat Completions 不受影响。
+
+## 0.2.11
+
+- 账号目录里的 `DeepSeek-V4.1-Flash-1017-agent` 按目录 `extJson.contextWindowByPlatform['JoyCode Desktop']`（1,048,576）声明 500,000 的保守上下文：该精确 id 上完成了 519,490 输入 Token 的 Chat 请求，向下取整到 100k。`Kimi-K3.1-agent` 目录同样声明 1,000,000，但本次没有该 id 的成功请求，暂不提高。`GLM-5.3-agent` 等未列入的 id 仍保持 `maxTotalTokens`。
+- 没有声明目录里的 1,048,576：同一账号、同一模型下约 90 万 Token 的单请求被网关以 `1051 模型调用速率过快（TPM）` 直接拒绝。若把 `limit.context` 抬到 1,000,000，宿主会把会话养到该尺寸，之后每一轮都撞速率限制而不是上下文长度错误，重试也无法完成；500,000 在实测范围内，不会把会话推进这个墙。
+
+## 0.2.10
+
+- 所有网关请求补上 IDE 身份头 `X-JoyCode-Caller: IDE` 与 `X-JoyCode-IDE-Version: 0.7.0`（`buildGatewayHeaders` 一处，覆盖 `joycode_userInfo`、模型目录与三种协议）。缺这两个头时，已开通模型权限的账号也会被 `AI_GRAY_ACCESS_DENIED` 拒绝。
+- 2026-12-02 实测：同一账号、同一 `DeepSeek-V4.1-Flash-1017-agent` 请求，不带这两个头返回 `AI_GRAY_ACCESS_DENIED`，带上后正常完成（约 1 秒）；三个已登录账号均通过，经 magpie 端到端 1.17 秒返回。`JoyAI-Code-1.6` 等模型的既有行为不变。
+
+## 0.2.8
+
+- 从 JoyCode 账号目录同步每个模型的推理档位。支持思考开关的 Chat 模型使用「关闭」档关闭思考，选择模型支持的强度时开启思考。
+
 ## 0.2.7
 
 - Responses SSE 不再把空完成当成功：空 `response.completed` 转成 `empty_response`，缺少终止事件的 EOF 转成 `incomplete_response`，流内 JoyCode `FAILED_RESPONSE` 错误保留原始字段并转成标准错误事件。按事件增量处理，不缓存整段回复。

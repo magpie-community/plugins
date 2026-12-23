@@ -35,13 +35,14 @@ import {
   pinGiven,
   pyStrip,
   splitEffortSuffix,
+  pyRound,
 } from "./catalog.js";
 import { WORK_KINDS, unroutedDecision } from "./profiler-core.js";
 import { FIVE_AXES } from "./axis-scores.js";
 import { EFFORTS } from "./user-scores.js";
 import { listQuotaAccounts, normalizeQuotaSnapshot } from "./quota.js";
 import { InvalidCallerProfile, normalizeTask } from "./task-intake.js";
-import { candidateForBundle, rank } from "./candidate-ranking.js";
+import { candidateForBundle, compareOrder, rank } from "./candidate-ranking.js";
 import {
   EXPLICIT_EFFORT_CONSTRAINT,
   EXPLICIT_MODEL_CONSTRAINT,
@@ -50,10 +51,12 @@ import {
   canonicalOf,
   dispatchAllowedEfforts,
   pinMatchingBundles,
+  pinPool,
+  rowKeyOf,
   pinMatchesIdentity,
   whenFailure,
 } from "./candidate-eval.js";
-import { GATEWAY_ACCOUNT, attachDisabledEfforts, buildFleet, effortRows, entryModel, expandBundles } from "./fleet.js";
+import { GATEWAY_ACCOUNT, attachDisabledEfforts, buildFleet, effortRows, entryModel, expandBundles, withoutUnconstrainingTag } from "./fleet.js";
 
 const EFFORT_NOT_PINNED = EXPLICIT_EFFORT_CONSTRAINT;
 export { MARKED_UNHEALTHY, EXPLICIT_MODEL_CONSTRAINT };
@@ -113,7 +116,8 @@ function pinsOf(options, taskOpts) {
   const oc = options.constraints || {};
   return {
     bundle: pick(options.pinnedBundle, options.pinned_bundle, taskOpts?.pinned_bundle),
-    constraintBundle: pick(options.constraintBundle, options.constraint_bundle, taskOpts?.constraint_bundle, c.bundle, oc.bundle),
+    // A bundle the host's options pin is the only one that runs; a task's own `pinned_bundle` is the plan's preference.
+    constraintBundle: pick(options.constraintBundle, options.constraint_bundle, options.pinnedBundle, options.pinned_bundle, taskOpts?.constraint_bundle, c.bundle, oc.bundle),
     model: pick(options.constraintModel, options.constraint_model, options.pinnedModel, options.pinned_model, taskOpts?.constraint_model, c.model, oc.model),
     effort: pick(options.constraintEffort, options.constraint_effort, options.pinnedEffort, options.pinned_effort, taskOpts?.constraint_effort, c.effort, oc.effort),
   };
@@ -155,6 +159,38 @@ function workerOf(continuity, bundles, fleet) {
   const rows = pinMatchingBundles(continuity.previousModel, Object.values(bundles), fleet);
   const row = rows.find((b) => effort && lc(b.effort || "") === effort) || (effort ? null : rows[0]);
   return row ? { bundle: row.id } : null;
+}
+
+/** Why what the user named cannot run, one line per row; `[]` when the task names nothing (`allocator.named_pin_block`). */
+function namedPinBlock(task, candidates) {
+  if (!(task.constraint_model || task.constraint_bundle || task.constraint_effort || task.pinned_bundle)) return [];
+  const offPin = (why) => why === EXPLICIT_MODEL_CONSTRAINT || why === EXPLICIT_EFFORT_CONSTRAINT;
+  const matched = task.pinned_bundle ? candidateForBundle(candidates, task.pinned_bundle) : null;
+  const rows = task.pinned_bundle ? (matched ? [matched] : []) : candidates.filter((c) => !c.excluded.some(offPin));
+  const raw = task.constraint_raw_model;
+  const spelled = raw ? splitEffortSuffix(raw) : { name: task.constraint_model, effort: null };
+  const effort = task.constraint_effort;
+  const inName = effort && !spelled.effort && spelled.name && spelled.name.toLowerCase().endsWith(`-${effort}`);
+  const named = task.pinned_bundle || (raw ? null : task.constraint_bundle) || [spelled.name, inName ? null : effort].filter(Boolean).join(":");
+  if (rows.length === 0) return [`${named}: no configured bundle offers it`];
+  return rows.filter((c) => c.excluded.length > 0).map((c) => `${named} via ${c.id}: ${c.excluded.join("; ")}`);
+}
+
+/** The row keys of the model the task names, or `null` when it names no model (`allocator.named_model_keys`). */
+function namedModelKeys(task, candidates, ctx) {
+  let keys = null;
+  const narrow = (bundles) => {
+    const found = new Set(bundles.map((b) => rowKeyOf(b.model, ctx.fleet)));
+    keys = keys === null ? found : new Set([...keys].filter((k) => found.has(k)));
+  };
+  for (const id of [task.pinned_bundle, task.constraint_bundle]) {
+    if (!id) continue;
+    const c = candidateForBundle(candidates, id);
+    narrow(c ? [c.bundle] : []);
+  }
+  const pin = task.constraint_raw_model || task.constraint_model;
+  if (pin) narrow(pinMatchingBundles(pin, pinPool(ctx), ctx.fleet));
+  return keys;
 }
 
 /**
@@ -207,7 +243,8 @@ export function rankCandidates(profileInput, options = {}) {
   // Rows their `when` keeps out never compete, but a blocked route still says why.
   const outOfScope = [];
   for (const [id, b] of Object.entries(all)) {
-    const failure = whenFailure(b, task);
+    // `held`: a route already running is judged by its own quota and gates, never dropped unread by a `when` of the pool.
+    const failure = options.held ? null : whenFailure(b, task);
     if (failure === null) ctx.bundles[id] = b;
     else outOfScope.push({ bundle: b, failure });
   }
@@ -218,7 +255,7 @@ export function rankCandidates(profileInput, options = {}) {
   }
   let result = rank(task, ctx);
   // Metered last resort: only when no subscription bundle is eligible, re-rank with checked metered bundles admitted.
-  if (result.eligible.length === 0 && result.candidates.some((c) => c.excluded.length === 1 && c.excluded[0] === METERED_LAST_RESORT)) {
+  if (result.eligible.length === 0 && result.candidates.some((c) => c.excluded.length > 0 && c.excluded.every((r) => r === METERED_LAST_RESORT))) {
     task.metered_fallback = true;
     ctx.bundles = Object.fromEntries(Object.entries(ctx.bundles).filter(([id]) => id in all));
     result = rank(task, ctx);
@@ -233,15 +270,33 @@ export function rankCandidates(profileInput, options = {}) {
     c.canonicalModel = canonicalOf(c.bundle.model, fleet);
   };
   candidates.forEach(decorate);
-  // A gateway cannot wait for a window to renew: a candidate that can start only after its reset leaves the ranking unless the
-  // caller allows the wait, and says so.
+  // A gateway cannot wait for a window to renew, and a candidate that can start only after its reset is a wait, not an exclusion:
+  // it starts now only when `can_wait_hours` allows the wait. Within it, candidates compete by the order. When nothing eligible can
+  // start within it, the plan defers to the candidate that can start soonest (equal waits broken by the order), never to a higher
+  // score days away and never to another model when one was named; the caller asks again once that window resets.
   const canWait = task.can_wait_hours;
   const ranking = eligible.filter((c) => (c.available_in_hours || 0) <= canWait);
-  for (const c of eligible) {
-    if ((c.available_in_hours || 0) > canWait) c.excluded.push(`can start only after its window resets in ${c.available_in_hours.toFixed(1)}h`);
-  }
+  const pool = ranking.length > 0 ? ranking : [...eligible].sort((a, b) => pyRound(a.available_in_hours || 0, 4) - pyRound(b.available_in_hours || 0, 4) || compareOrder(a, b));
   for (const c of candidates) c.eligible = c.excluded.length === 0;
-  const pinnedCand = task.pinned_bundle ? candidateForBundle(ranking, task.pinned_bundle) : null;
+  const pinnedCand = task.pinned_bundle ? candidateForBundle(pool, task.pinned_bundle) : null;
+  const top = pinnedCand || pool[0] || null;
+  // A choice that starts only after a reset says which one and how long, inside `can_wait_hours` or past it.
+  const waitFor = top?.available_in_hours
+    ? { bundle: top.id, account: top.bundle.account, window: top.waiting_on ?? null, hours: advisedHours(top.available_in_hours) }
+    : null;
+  // A `pinned_bundle` that scores below a candidate that can start within the allowed wait.
+  const better = ranking[0];
+  const betterIfWaiting =
+    better && better !== top && better.available_in_hours && better.score > top.score
+      ? { bundle: better.id, hours: pyRound(better.available_in_hours, 1), score_gain: pyRound(better.score - top.score, 4) }
+      : null;
+  // What a caller that will not wait can have instead: the best candidate that starts now, of the model it named.
+  let startsNow = null;
+  if (waitFor) {
+    const allowed = namedModelKeys(task, candidates, ctx);
+    startsNow = eligible.find((c) => !c.available_in_hours && (allowed === null || allowed.has(rowKeyOf(c.bundle.model, fleet))))?.id ?? null;
+  }
+  const namedBlock = eligible.length === 0 ? namedPinBlock(task, candidates) : [];
   const outRows = outOfScope.map(({ bundle, failure }) => ({
     id: bundle.id,
     model: bundle.model,
@@ -268,7 +323,12 @@ export function rankCandidates(profileInput, options = {}) {
       profile: task.profile,
     },
     pin: { model: pinGiven(pins.model) ? pins.model : null, effort: pins.effort || null, bundle: task.pinned_bundle || task.constraint_bundle || null },
-    selected: pinnedCand || ranking[0] || null,
+    selected: ranking.length > 0 ? top : null,
+    wait_for: waitFor,
+    ...(betterIfWaiting ? { better_if_waiting: betterIfWaiting } : {}),
+    ...(startsNow ? { starts_now: startsNow } : {}),
+    ...(namedBlock.length > 0 ? { named_pin_block: namedBlock } : {}),
+    can_wait_hours: canWait,
     ranking,
     allCandidates: [...candidates, ...outRows],
     system,
@@ -307,17 +367,24 @@ export function pinOptionsOf(options = {}) {
 }
 
 /**
- * The pins of several sources, later ones winning field by field: plugin options, then a request's own. Without this a
- * request's `pinned_model` would lose to a plugin's `constraintModel`, whichever spelling `rankCandidates` reads first.
+ * The pins of the host's options and then of a request's own, later ones winning field by field. Without this a request's
+ * `pinned_model` would lose to a plugin's `constraintModel`, whichever spelling `rankCandidates` reads first. A bundle the
+ * host's options name (`constraintBundle`, `pinnedBundle`) is `pinnedBundle`, the only one that may run; a request's
+ * `pinned_bundle` is `preferredBundle`, chosen if it can run (`taskWrapperOf`), and its `constraint_bundle` is as hard as
+ * the host's, as `rankCandidates` reads a task wrapper.
  */
-export function mergePinOptions(...sources) {
+export function mergePinOptions(host, ...requests) {
   const merged = {};
-  for (const source of sources) {
+  for (const source of [host, ...requests]) {
     if (!source || typeof source !== "object") continue;
     const c = source.constraints && typeof source.constraints === "object" ? source.constraints : {};
     const model = firstGiven(source.constraintModel, source.constraint_model, source.pinnedModel, source.pinned_model, c.model);
     const effort = source.constraintEffort || source.constraint_effort || source.pinnedEffort || source.pinned_effort || c.effort;
-    const bundle = firstGiven(source.pinnedBundle, source.pinned_bundle, source.constraintBundle, source.constraint_bundle, c.bundle);
+    const bundle =
+      source === host
+        ? firstGiven(source.pinnedBundle, source.pinned_bundle, source.constraintBundle, source.constraint_bundle, c.bundle)
+        : firstGiven(source.constraintBundle, source.constraint_bundle, c.bundle);
+    const preferred = source === host ? undefined : firstGiven(source.pinnedBundle, source.pinned_bundle);
     if (model !== undefined) {
       merged.constraintModel = model;
       // A later `model:effort` replaces an earlier effort rather than contradicting it. A malformed one is refused when routed.
@@ -325,8 +392,49 @@ export function mergePinOptions(...sources) {
     }
     if (effort) merged.constraintEffort = effort;
     if (bundle !== undefined) merged.pinnedBundle = bundle;
+    if (preferred !== undefined) merged.preferredBundle = preferred;
   }
   return merged;
+}
+
+/**
+ * What a request's task says to the ranking beside its profile and pins: its `needs` (`file_transfer`, ...), the wait it
+ * allows (`can_wait_hours`) and the bundle it prefers. The ranking takes it as a wrapper around the profile.
+ */
+export function taskWrapperOf(task, pins = {}) {
+  const wrapper = {};
+  if (task?.needs && typeof task.needs === "object" && !Array.isArray(task.needs)) wrapper.needs = task.needs;
+  if (Number(task?.can_wait_hours) > 0) wrapper.can_wait_hours = Number(task.can_wait_hours);
+  if (pinGiven(pins.preferredBundle)) wrapper.pinned_bundle = pins.preferredBundle;
+  return wrapper;
+}
+
+/** Whether nothing may move the route's effort: a pin fixes it, or the route is the bundle the request's task asked for. */
+export function effortFixed(pins, decision) {
+  return pinsFixEffort(pins) || (pinGiven(pins?.preferredBundle) && decision?.bundle?.id === pins.preferredBundle);
+}
+
+/**
+ * A decision as the gateway may act on it. The gateway has no scheduler and cannot wait, so a choice that starts only after a
+ * window resets (`wait_for`, inside `can_wait_hours` or past it) is not sent: the request is refused with `wait_for`, and the
+ * caller asks again. `selectBestRoute` itself answers the plan, `ok` with its `wait_for`.
+ */
+export function gatewayDecision(decision) {
+  if (!decision?.ok || !decision.wait_for) return decision;
+  return {
+    ...decision,
+    ok: false,
+    blocked: true,
+    error: "wait_required",
+    refusal: "wait_required: the route chosen for this request cannot start yet",
+    targetModel: null,
+    canonicalModel: null,
+    modelWithEffort: null,
+    bundle: null,
+    selectedAccount: null,
+    quota: null,
+    warnings: [`${decision.targetModel} starts in ${decision.wait_for.hours}h; a gateway request cannot wait for it`, ...(decision.warnings || [])],
+  };
 }
 
 /**
@@ -387,8 +495,9 @@ function pinPoolOf(options) {
 export function pinKeepsHold(pins, held, options = {}) {
   const model = pins?.constraintModel;
   const bundle = pins?.pinnedBundle;
+  const preferred = pins?.preferredBundle;
   const effortPin = typeof pins?.constraintEffort === "string" && pyStrip(pins.constraintEffort) ? pyStrip(pins.constraintEffort).toLowerCase() : null;
-  if (!pinGiven(model) && !pinGiven(bundle) && !effortPin) return true;
+  if (!pinGiven(model) && !pinGiven(bundle) && !pinGiven(preferred) && !effortPin) return true;
   if (pinGiven(model) && modelPinProblem(model) !== null) return false;
   if (pinGiven(bundle) && modelPinProblem(bundle) !== null) return false;
   const effort = effortPin || (pinGiven(model) ? splitPinModelAndEffort(pyStrip(model)).effortPart : null);
@@ -402,7 +511,52 @@ export function pinKeepsHold(pins, held, options = {}) {
   const heldIds = new Set((atEffort.length > 0 ? atEffort : onModel).map((b) => b.id));
   if (pinGiven(bundle) && !heldIds.has(bundle) && bundle !== held?.pinnedBundle) return false;
   if (pinGiven(model) && !pinMatchingBundles(model, pool, fleet).some((b) => heldIds.has(b.id))) return false;
+  // A bundle the task prefers ends a hold on another one only when it can start now: otherwise the preference is moot.
+  if (pinGiven(preferred) && !heldIds.has(preferred) && preferred !== held?.pinnedBundle) {
+    const rows = heldRanking(pins, held, options)?.allCandidates || [];
+    const wanted = candidateForBundle(rows, preferred);
+    if (wanted && wanted.excluded.length === 0 && !wanted.available_in_hours) return false;
+  }
+  if (!pinGiven(model) && !pinGiven(bundle) && !effortPin) return true;
   return heldRouteRuns(pins, held, heldModel, options);
+}
+
+/**
+ * The ranking a held route is judged by: the current task where the request gave a profile (`options.current`: the wrapper
+ * `{ profile, needs, ... }`), else the session's own profile with the request's task fields. Nothing may wait in it.
+ */
+function heldRanking(pins, held, options) {
+  const current = options.current || {};
+  const task = { ...current, profile: current.profile || held?.profile, can_wait_hours: 0 };
+  // With no profile there is no task to rank (`rankCandidates` answers an empty ranking), so nothing is held.
+  try {
+    return rankCandidates(task, { ...options, ...pins });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Why a held route (`{ model, effort, profile }`) may not take this turn, or `null`: `"quota_exhausted"` when no row of its
+ * model at its effort can launch now (the eligibility a fresh ranking applies, pool member by member, with no wait), and, for
+ * a request that gave a profile, `"task_gate"` when the current task's gates (`needs_repo_files`, `local_only`, image input)
+ * keep every such row out. A route that is only dearer now, or scores lower, stays held. A model the pool has no row of is
+ * not this check's to judge (`gone`).
+ */
+export function heldRouteBlock(pins, held, options = {}) {
+  const heldModel = lc(pyStrip(typeof held?.model === "string" ? held.model : ""));
+  // Eligibility is each row's own, so only the held model's entries are read: a hold costs no ranking of the whole pool.
+  const own = (options.candidateModels || []).filter((entry) => lc(candidateModelName(withoutUnconstrainingTag(entryModel(entry)))) === heldModel);
+  const result = heldRanking(pins, held, { ...options, ...(own.length > 0 ? { candidateModels: own } : {}), held: true });
+  if (!result) return "task_gate";
+  const onModel = result.allCandidates.filter((c) => lc(c.model || "") === heldModel);
+  const atEffort = onModel.filter((c) => lc(c.effort || "high") === lc(held?.effort || "high"));
+  const rows = atEffort.length > 0 ? atEffort : onModel;
+  if (rows.length === 0) return null;
+  const gated = (c) => Boolean(options.current?.profile) && (c.task_gates || []).length > 0;
+  const waits = (c) => (c.launch_holds || []).length > 0 || c.available_in_hours > 0;
+  if (rows.some((c) => !gated(c) && !waits(c))) return null;
+  return rows.every(gated) ? "task_gate" : "quota_exhausted";
 }
 
 /**
@@ -411,13 +565,8 @@ export function pinKeepsHold(pins, held, options = {}) {
  * sent at the nominal "high", and a bare row of a pinned model runs at the effort the pin names), or the pinned bundle.
  */
 function heldRouteRuns(pins, held, heldModel, options) {
-  // With no profile there is no task to rank (`rankCandidates` answers an empty ranking), so nothing is held.
-  let result;
-  try {
-    result = rankCandidates({ profile: held?.profile }, { ...options, ...pins });
-  } catch {
-    return false;
-  }
+  const result = heldRanking(pins, held, options);
+  if (!result) return false;
   const heldEffort = lc(held.effort || "high");
   return (result.ranking || []).some((c) =>
     (pinGiven(pins?.pinnedBundle) && c.id === pins.pinnedBundle) || (lc(c.model || "") === heldModel && lc(c.effort || "high") === heldEffort));
@@ -566,6 +715,7 @@ export function sessionProfile(sessionState) {
     secondary_kind: "none",
     secondary_level: 0,
     access: "read-only",
+    needs_repo_files: Boolean(kept.needs_repo_files),
     local_only: Boolean(kept.local_only),
     needs_visual: Boolean(kept.needs_visual || gui || level("tool_operation") >= 3),
     wants_fast: false,
@@ -646,18 +796,31 @@ export function logRouteWarnings(warnings) {
   }
 }
 
+/** What holds a candidate back: its exclusions, and the wait of a window it must renew first when the caller does not allow that wait. */
+function holdsOf(candidate, canWait) {
+  const waiting = (candidate.available_in_hours || 0) > (canWait || 0);
+  return waiting ? [...candidate.excluded, ...Object.values(candidate.wait_reasons || {})] : candidate.excluded;
+}
+
+/** A wait the caller is told to wait or to allow: `hours` rounded up to a tenth, so that waiting that long finds the window reset. */
+export function advisedHours(hours) {
+  let advised = Math.ceil(hours * 10) / 10;
+  while (advised < hours) advised += 0.1;
+  return Math.round(advised * 10) / 10;
+}
+
 /**
  * Why a pinned choice came back blocked (`warnings` of the decision).
  */
 function blockedWarnings(result) {
   const label = pinLabel(result.pin);
   if (!label) {
-    const reasons = [...new Set(result.allCandidates.flatMap((c) => c.excluded.map((reason) => excludedLine(c, reason))))];
+    const reasons = [...new Set(result.allCandidates.flatMap((c) => holdsOf(c, result.can_wait_hours).map((reason) => excludedLine(c, reason))))];
     return [`no candidate is available${reasons.length > 0 ? `: ${reasons.join("; ")}` : ""}`];
   }
   const matching = rowsThePinNames(result);
   if (matching.length === 0) return [`${label} is not among the candidates`];
-  const reasons = [...new Set(matching.flatMap((c) => c.excluded))];
+  const reasons = [...new Set(matching.flatMap((c) => holdsOf(c, result.can_wait_hours)))];
   return [`${label} is unavailable: ${reasons.join("; ")}`];
 }
 
@@ -669,7 +832,7 @@ function pinLabel(pin) {
 }
 
 function rowsThePinNames(result) {
-  const notTheOne = (why) => why === "explicit model constraint" || why === "explicit bundle constraint";
+  const notTheOne = (why) => why === "explicit model constraint";
   return result.allCandidates.filter((c) => !c.excluded.some(notTheOne));
 }
 
@@ -705,6 +868,14 @@ export function blockedRefusal(blocked) {
   return blocked.refusal || `${blocked.error || "no_route"}: this request could not be routed`;
 }
 
+/**
+ * The refusal as a 503 body, which has no field for a wait: it ends with `wait_for`, hours only (the account and window are the
+ * operator's to know).
+ */
+export function refusalWithWait(blocked) {
+  return `${blockedRefusal(blocked)}${blocked.wait_for ? `; wait_for=${JSON.stringify({ hours: blocked.wait_for.hours })}` : ""}`;
+}
+
 const PIN_REFUSALS = ["pin_not_in_pool", "model_unhealthy", "pin_unavailable"];
 
 /** A refusal for any holder of a gateway key: whether a pinned name is in the pool or healthy is the operator's to know. */
@@ -712,9 +883,12 @@ export function refusalSummary(blocked) {
   const refusal = blockedRefusal(blocked);
   const colon = refusal.indexOf(": ");
   const code = refusal.slice(0, colon);
-  return PIN_REFUSALS.includes(code)
-    ? { code: "pin_unavailable", message: "the pinned model cannot serve this request" }
-    : { code, message: refusal.slice(colon + 2) };
+  return {
+    ...(PIN_REFUSALS.includes(code)
+      ? { code: "pin_unavailable", message: "the pinned model cannot serve this request" }
+      : { code, message: refusal.slice(colon + 2) }),
+    ...(blocked.wait_for ? { wait_for: { hours: blocked.wait_for.hours } } : {}),
+  };
 }
 
 /** The quota the selected candidate draws on: its account and the window that prices it, or `null` when nothing is priced. */
@@ -785,7 +959,11 @@ export function selectBestRoute(taskOrProfile, options = {}) {
     difficulty: result.task.difficulty,
     axisDemand: result.task.axis_demand,
     warnings,
-    excluded: result.allCandidates.flatMap((c) => c.excluded.map((reason) => excludedLine(c, reason))),
+    excluded: result.allCandidates.flatMap((c) => holdsOf(c, result.can_wait_hours).map((reason) => excludedLine(c, reason))),
+    ...(result.wait_for ? { wait_for: result.wait_for } : {}),
+    ...(result.better_if_waiting ? { better_if_waiting: result.better_if_waiting } : {}),
+    ...(result.starts_now ? { starts_now: result.starts_now } : {}),
+    ...(result.named_pin_block ? { named_pin_block: result.named_pin_block } : {}),
     ...(result.accounts ? { accounts: result.accounts } : {}),
     score: top ? top.score : null,
     components: top ? top.components : null,

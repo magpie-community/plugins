@@ -11,6 +11,7 @@ export const BASE_PROFILE = Object.freeze({
   secondary_kind: "none",
   secondary_level: 0,
   access: "write",
+  needs_repo_files: false,
   local_only: false,
   needs_visual: false,
   wants_fast: false,

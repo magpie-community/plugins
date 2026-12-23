@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises"
-import { defaultProfile, validateProject } from "./lib/browser.mjs"
+import { CONSOLE_SIGN_IN_REQUIRED, cdpEndpoint, defaultProfile, validateProject } from "./lib/browser.mjs"
 import { resolveIdentity, startLogin, tokenProvider, identityOf } from "./lib/credentials.mjs"
 import { consoleAccountFor, fetchCredits, usageOf } from "./lib/credits.mjs"
 import { hardenRequest } from "./lib/history.mjs"
@@ -11,6 +11,7 @@ import { providerModels, seedModels } from "./lib/models.mjs"
 // adds is the model list Google says the account can call, requests signed
 // with the gcloud user's own token, and the promotional-credit balance.
 const ID = "gcp-ai"
+const RETRY_CREDITS = { id: "retry-credits", label: "Retry credits" }
 
 // Two Google accounts can share one Magpie row: the host keeps each sign-in as
 // its own account and calls these hooks once per account, handing that
@@ -50,6 +51,7 @@ function settings(provider = {}, auth = {}) {
     // confirmed by subject (saved address -> current Console address).
     consoleAccountAliases: options.consoleAccountAliases,
     authMode: auth.authMode || options.authMode || env.VERTEX_GCLOUD_AUTH_MODE,
+    cdpSession: auth.cdpSession,
     // Only the directory this plugin filed for an account, never a machine-wide
     // CLOUDSDK_CONFIG: one variable would point every account at one ADC, and a
     // sign-in there would overwrite credentials the plugin didn't write.
@@ -135,7 +137,8 @@ function endorse(identity, location, owner) {
 export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => {
   const client = input.client
   let configured = {}
-  return {
+  const canRetryCredits = input.magpie?.cardActions === true
+  const hooks = {
     // The row's name, protocol and the list it starts with. Magpie lists a
     // plugin provider from what this hook gives it, so a row configured with no
     // models stays empty until someone presses Fetch models; the seed is
@@ -176,6 +179,17 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
     auth: {
       provider: ID,
       ...(icon ? { icon } : {}),
+      // magpie's settle() hook (OpenCode ignores it): two sign-ins of one
+      // Google subject are one account, whatever email each was saved
+      // under. A sign-in of an account already here renews its row; one
+      // removed in magpie comes back as a row of its own (CryptoSarom on X).
+      // Records saved before the subject was kept are left to magpie's own
+      // match by accountId.
+      same: (a, b) => {
+        const one = typeof a?.googleSubject === "string" ? a.googleSubject : ""
+        const other = typeof b?.googleSubject === "string" ? b.googleSubject : ""
+        return one && other ? one === other : undefined
+      },
       methods: [{
         type: "oauth", label: "Google Cloud ADC / gcloud account (Chrome for credits)",
         // The first account on a machine opens gcloud's consent page directly;
@@ -185,10 +199,14 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
         async authorize() {
           const options = settings(configured)
           options.profileDirectory ??= pluginOptions.profileDirectory
-          const login = await startLogin(options)
+          let cdpURL
+          try { cdpURL = cdpEndpoint() } catch (error) {
+            return { url: "", method: "auto", instructions: error.message, callback: async () => ({ type: "failed", error: error.message }) }
+          }
+          const login = await startLogin({ ...options, cdpURL })
           return {
             url: "", method: "auto",
-            instructions: `A Chrome window opens on Google's consent page and you approve it there; when the plugin already has an account, it opens Google's add-account page first so you can pick which account this is. The plugin closes the window itself when gcloud finishes, so leave it open. Google must confirm the new ADC's email and stable subject (sub). A subject already present in a managed ADC is the same Google account even after an email change, so the new credentials are removed and the original ones are kept; if an existing ADC's subject cannot be confirmed, nothing is added. The project is the first of the account's projects that already has the Vertex AI API enabled, chosen automatically; with no such project the sign-in fails instead, so create one and enable the API before trying again. The sign-in expires after ten minutes.`,
+            instructions: cdpURL ? "Sign in to Google in the dedicated external Chromium tab within ten minutes. Leave it open until verification finishes. GCP AI saves this account’s Google session cookies privately to restore Console credits after browser restarts." : `A Chrome window opens on Google's consent page and you approve it there; when the plugin already has an account, it opens Google's add-account page first so you can pick which account this is. The plugin closes the window itself when gcloud finishes, so leave it open. Google must confirm the new ADC's email and stable subject (sub). A subject already present in a managed ADC is the same Google account even after an email change, so its ADC is renewed with the new credentials and Magpie keeps one account for it: signing in again to an account that is here renews it, and an account removed in Magpie is added again. The project is the first of the account's projects that already has the Vertex AI API enabled, chosen automatically; with no such project the sign-in fails instead, so create one and enable the API before trying again. The sign-in expires after ten minutes.`,
             async callback() {
               try {
                 const identity = await login.result
@@ -201,9 +219,11 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
                 // resolve to the project and profile it used.
                 configured = { ...configured, options: { ...(configured.options ?? {}), ...options } }
                 const record = { type: "success", access: "", refresh: "", expires: 0, source: "gcloud", authMode: identity.authMode, project: identity.project, billingAccount: options.billingAccount, profile: options.profile, ...(options.profileDirectory ? { profileDirectory: options.profileDirectory } : {}), creditsSession: identity.creditsSession }
+                if (identity.creditsSession === "ready") record.creditsSignedInAt = Date.now()
                 // Each account's ADC lives in its own directory: without this
                 // the next sign-in would resolve against another account's.
                 if (identity.cloudsdkConfig) record.cloudsdkConfig = identity.cloudsdkConfig
+                if (identity.cdpSession) record.cdpSession = identity.cdpSession
                 // startLogin names an ADC sign-in from its token; when even
                 // that fails the record still succeeds, just unnamed.
                 if (identity.accountId || identity.account) record.accountId = identity.accountId || identity.account
@@ -270,7 +290,7 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
           },
         }
       },
-      async usage(getAuth, provider = configured) {
+      async usage(getAuth, provider = configured, { forceCredits = false } = {}) {
         try {
           const auth = await getAuth()
           if (!auth) return { error: "GCP AI is not signed in", signIn: "kept" }
@@ -293,6 +313,9 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
           if (auth.googleSubject && current && current.subject !== auth.googleSubject) {
             throw new Error("Google credentials no longer identify the saved account; remove it and sign in again")
           }
+          if (auth.cdpSession !== undefined && (!auth.googleSubject || current?.subject !== auth.googleSubject)) {
+            throw new Error("Google could not confirm the external Console account; retry the credits refresh")
+          }
           const saved = auth
           if (current?.subject) {
             // Console may know a newer email than userinfo: keep an address
@@ -309,7 +332,12 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
             }
           }
           if (aliased) options.consoleAccount = mapped
-          const credits = await fetchCredits(options)
+          const credits = await fetchCredits({
+            checkAuth: async () => {
+              if (JSON.stringify(await getAuth()) !== snapshot) throw new Error("The GCP AI sign-in changed during the refresh; retry")
+            },
+            ...options, force: forceCredits, holdConsoleSignIn: canRetryCredits, creditsSignedInAt: auth.creditsSignedInAt,
+          })
           // A browser read can outlive a sign-out or replacement: its result
           // is dropped before any label is updated or balance returned.
           if (JSON.stringify(await getAuth()) !== JSON.stringify(saved)) {
@@ -325,10 +353,20 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
           // usage().user is how Magpie shows the account where it differs from
           // the account's key; the key itself stays accountId.
           return { ...usageOf(credits), ...(user ? { user } : {}) }
-        } catch (error) { return { error: error.message, signIn: "kept" } }
+        } catch (error) {
+          const retry = canRetryCredits && error.code === CONSOLE_SIGN_IN_REQUIRED
+          return { error: error.message, signIn: "kept", ...(retry ? { actions: [RETRY_CREDITS] } : {}) }
+        }
+      },
+      async action(getAuth, provider, { id } = {}) {
+        if (!canRetryCredits || id !== RETRY_CREDITS.id) throw new Error("This GCP AI card has no such action")
+        const usage = await hooks.auth.usage(getAuth, provider, { forceCredits: true })
+        if (usage.error) throw new Error(usage.error)
+        return { message: "Google Cloud credits refreshed" }
       },
     },
   }
+  return hooks
 }
 
 export default GoogleVertexAuthPlugin

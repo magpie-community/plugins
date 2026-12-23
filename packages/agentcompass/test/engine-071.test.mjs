@@ -338,7 +338,8 @@ test("a pair with no row on its provider is its own model: out of automatic rout
     const r = resolveModel(pair);
     // never the same model as the same name elsewhere, and a stored value reads the same declaration again
     assert.notEqual(rowKey(pair), rowKey(modelLeaf(pair)), pair);
-    assert.equal(rowKey(pair), `${r.provider}/${modelLeaf(pair)}`.toLowerCase());
+    // the row key keeps the name after the provider whole (`<provider>/<bare>`): a publisher segment is part of the name
+    assert.equal(rowKey(pair), `${r.provider}/${r.bare}`.toLowerCase());
     assert.equal(healthKey(pair), rowKey(pair));
     assert.equal(canonicalModel(canonicalModel(pair)), canonicalModel(pair));
     assert.equal(resolveModel(canonicalModel(pair)).source, r.source);
@@ -631,7 +632,7 @@ test("an exhausted bundle a bare name names is passed over for another of its ro
     const prefixed = run("claude/claude-sonnet-5-5");
     assert.equal(prefixed.ok, false);
     assert.match(prefixed.refusal, /^pin_unavailable: /);
-    assert.match(prefixed.warnings.join(" "), /exhausted|below launch floor/, "the named bundle's own reason");
+    assert.match(prefixed.warnings.join(" "), /has 0% left; the work needs .* renews in/, "the named bundle's own reason: its wait");
   }
 });
 

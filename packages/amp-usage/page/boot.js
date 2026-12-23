@@ -56,6 +56,7 @@
     const url = new URL(target);
     url.searchParams.set("theme", theme.dark ? "dark" : "light");
     url.searchParams.set("lang", zh(theme.lang) ? "zh" : "en");
+    if (theme.wall) url.searchParams.set("wall", "1");
     // The service's page wears the window's own colours.
     const tokens = {};
     for (const [k, v] of Object.entries(theme.tokens || {}))

@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { freePort, request } from "./helpers-net.js";
+import { freePort, request, startOnFreePort } from "./helpers-net.js";
 
 const root = resolve(__dirname, "..", "..");
 const gateUrl = pathToFileURL(join(root, "lib", "gate.mjs")).href;
@@ -97,10 +97,14 @@ const hash = (o: Record<string, string>) => "#" + new URLSearchParams(o).toStrin
 describe("gate /app", () => {
   it("serves the wrapper with a fresh nonce CSP; Host and Origin checks still apply; no secrets in it", async () => {
     const { createGate } = await import(/* @vite-ignore */ gateUrl);
-    const port = await freePort();
     const key = "c".repeat(64);
-    const gate = createGate({ port, key, token: TOKEN, ensureDaemon: async () => ({ port: 4999 }) });
-    await gate.listen();
+    // the gate binds the port it is given: another :0 listener may have
+    // taken it, so the bind is tried again on another port (#2596)
+    const { port, value: gate } = await startOnFreePort(async (port) => {
+      const gate = createGate({ port, key, token: TOKEN, ensureDaemon: async () => ({ port: 4999 }) });
+      await gate.listen();
+      return gate;
+    });
     try {
       const a = await request(port, "/app");
       const b = await request(port, "/app?theme=dark");

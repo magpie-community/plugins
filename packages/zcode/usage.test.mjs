@@ -9,7 +9,7 @@ let ZCodeAuthPlugin, _internal
 beforeAll(async () => {
   // Bun reads HOME once, at start: run as HOME=$(mktemp -d) bun test, so
   // no real sign-in is ever read
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   ;({ ZCodeAuthPlugin, _internal } = await import("./index.mjs"))
 })
 // nothing leaves the machine; the fetch this file found is put back when
@@ -311,7 +311,7 @@ test("a team seat: the team plan's windows, name, end and resets, its key found 
       { name: "ZCode gift plans (-Trial models) need ZCode's sign-in", used: 0, aside: true, display: "this sign-in has no ZCode session: sign in again" },
     ],
   })
-  expect(made).toEqual({ name: "zcode-team-api-key", keyType: 2 })
+  expect(made).toEqual({ name: "zcode-team-api-key", keyType: 2, usageScene: 1 })
   expect(sets.length).toBe(1)
   expect(sets[0].path).toEqual({ id: "zcode" })
   expect(sets[0].body.access).toBe("tk.ts")
@@ -407,7 +407,7 @@ test("a gift plan ZCode holds but has not granted is named on the card, to claim
   expect(Number(t.url.searchParams.get("seq"))).toBeGreaterThanOrEqual(0)
   expect(t.headers.Authorization).toBe("Bearer " + token)
   expect(t.headers["X-Device-Mid"]).toBe("11111111-2222-4333-8444-555555555555")
-  expect(t.headers["X-ZCode-App-Version"]).toBe("3.17.2")
+  expect(t.headers["X-ZCode-App-Version"]).toBe("4.2.0")
   expect(t.headers["X-Client-Language"]).toBeTruthy()
   // nothing claims it here
   expect(calls.some((c) => c.url.pathname.endsWith("/claim"))).toBe(false)

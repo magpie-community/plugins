@@ -187,8 +187,15 @@ test("GET /videos/{id}/content downloads the asset URL after a succeeded query",
   const asked = []
   await withFakeFetch((req) => {
     asked.push(req.url)
-    // as if the CDN had gzipped it: fetch has already decoded the body
-    return new Response("MP4", { headers: { "content-type": "video/mp4", "content-encoding": "gzip", "content-length": "99" } })
+    // as if the CDN had gzipped it: fetch has already decoded the body.
+    // Its cookies and request ids are MiniMax's, not the caller's.
+    return new Response("MP4", {
+      headers: {
+        "content-type": "video/mp4", "content-encoding": "gzip", "content-length": "99",
+        "set-cookie": "cdn=1", "x-oss-request-id": "r1", "access-control-allow-origin": "*",
+        "content-disposition": "attachment; filename=\"v.mp4\"",
+      },
+    })
   }, async () => {
     const t = transport({
       [LIST]: catalog([entry("query_video_generation"), entry("get_asset_url")]),
@@ -206,7 +213,38 @@ test("GET /videos/{id}/content downloads the asset URL after a succeeded query",
     expect(res.headers.get("content-type")).toContain("video/mp4")
     expect(res.headers.get("content-encoding")).toBeNull()
     expect(res.headers.get("content-length")).toBeNull()
+    for (const h of ["set-cookie", "x-oss-request-id", "access-control-allow-origin"]) expect(res.headers.get(h)).toBeNull()
+    expect(res.headers.get("content-disposition")).toBe("attachment; filename=\"v.mp4\"")
     expect(await res.text()).toBe("MP4")
+  })
+  expect(asked).toEqual(["https://cdn.example/v.mp4"])
+})
+
+test("a video whose asset URL isn't HTTPS is not fetched; one the CDN calls octet-stream is video/mp4", async () => {
+  const asked = []
+  await withFakeFetch((req) => {
+    asked.push(req.url)
+    return new Response("MP4", { headers: { "content-type": "application/octet-stream" } })
+  }, async () => {
+    const content = (url) => {
+      const t = transport({
+        [LIST]: catalog([entry("query_video_generation"), entry("get_asset_url")]),
+        [CALL]: [
+          { result_json: JSON.stringify({ status: "succeeded", node_id: "n-v" }) },
+          { result_json: JSON.stringify({ download_url: url }) },
+        ],
+      })
+      return handleMediaFetch(
+        "https://agent.minimax.cn/mavis/api/v1/llm/v1/videos/" + encodeURIComponent("MiniMax-H3::t") + "/content",
+        { method: "GET" },
+        { request: t.request, siteId: "minimax-code" },
+      )
+    }
+    const plain = await content("http://cdn.example/v.mp4")
+    expect(plain.status).toBe(502)
+    expect((await plain.json()).error.message).toContain("not HTTPS")
+    const ok = await content("https://cdn.example/v.mp4")
+    expect(ok.headers.get("content-type")).toBe("video/mp4")
   })
   expect(asked).toEqual(["https://cdn.example/v.mp4"])
 })

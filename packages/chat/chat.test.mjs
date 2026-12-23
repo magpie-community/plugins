@@ -4,7 +4,7 @@
 // this service's own Host. Everything here runs against a fake gateway on a
 // free port, with a temporary config folder; nothing reaches the network.
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { request } from "node:http"
 import { runInNewContext } from "node:vm"
 import { tmpdir } from "node:os"
@@ -29,6 +29,11 @@ let chatReply = null
 let ownList = null
 let ownListReply = null
 const ownAuth = []
+// the servers magpie is signed in to, as the list's signedIn names them
+// (plugins#873); null leaves signedIn out, as a magpie from before it does
+let signedInList = null
+// what reached the fake gateway's sign-in relay, /mcp/<name>
+const relaySeen = []
 const gateway = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
@@ -36,7 +41,20 @@ const gateway = Bun.serve({
     const url = new URL(req.url)
     if (url.pathname === "/v1/magpie/mcp") {
       if (ownListReply) return ownListReply();
-      return ownList ? Response.json({ servers: ownList }) : new Response("no", { status: 404 })
+      if (!ownList && !signedInList) return new Response("no", { status: 404 })
+      return Response.json({ servers: ownList || [], ...(signedInList ? { signedIn: signedInList } : {}) })
+    }
+    if (/^\/mcp\/[^/]+$/.test(url.pathname) && !url.pathname.startsWith("/mcp/magpie")) {
+      // the relay that carries magpie's sign-in to a Library server
+      const msg = await req.json()
+      relaySeen.push({ path: url.pathname, auth: req.headers.get("authorization"), team: req.headers.get("x-team") })
+      if (msg.id === undefined) return new Response(null, { status: 202 })
+      const result = msg.method === "initialize"
+        ? { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "relay", version: "1" } }
+        : msg.method === "tools/list"
+          ? { tools: [{ name: "search_signed", description: "search signed", inputSchema: { type: "object", properties: {} } }] }
+          : {}
+      return Response.json({ jsonrpc: "2.0", id: msg.id, result })
     }
     if (url.pathname.startsWith("/mcp/magpie/")) {
       // one of magpie's own servers: its tool is named for its path
@@ -289,6 +307,8 @@ test.each([
     renderMessages = () => globalThis.opened.resolve();
     handleEvent = (event, refs) => { if (event.type === "delta") refs.msg.content += event.text; };
     finish = refs => {
+      // as finish() does: the reply is no longer running, or reopening the chat attaches to it
+      refs.msg.running = false;
       state.busy = false;
       if (refs.msg.error) globalThis.finished.reject(new Error(refs.msg.error));
       else persistConversation().then(() => globalThis.finished.resolve());
@@ -444,7 +464,10 @@ test.each(["saved", "lost"])("overlapping saves use one record in order after a 
 
 test.each(["new", "blank", "send", "other", "delete", "delete-target", "rename"])("a late conversation read cannot replace a newer %s action", async action => {
   const page = attachmentPage(`
-    api = (path, options) => (path.endsWith("/late") || path.endsWith("/original")) && !options ? globalThis.loading.promise : globalThis.other.promise;
+    api = (path, options) => (path.endsWith("/late") || path.endsWith("/original")) && !options ? globalThis.loading.promise
+      // send saves the chat before it streams (a page left mid-answer keeps it): that save answers at once
+      : path === "api/conversations" && options && options.method === "POST" ? Promise.resolve(null)
+      : globalThis.other.promise;
     el = () => globalThis.renameInput;
     buildTurn = msg => ({ msg, root: {}, err: {} });
     autoGrow = forageBegin = () => {};
@@ -572,6 +595,131 @@ test.each(["open", "rename", "delete"])("%s waits for pending writes to the same
     else expect(page.state.messages.map(m => m.content)).toEqual(["original", "unsaved turn"])
   }
   expect(page.warnings).toEqual(action === "delete" ? ["已删除「old」"] : [])
+})
+
+test("a deleted conversation comes back whole through restore, once, and not after it expired", async () => {
+  const h = { ...json, "x-magpie-chat-token": token }
+  const original = JSON.parse((await raw("POST", "/api/conversations", h, {
+    title: "keep me", messages: [{ role: "user", content: "q" }, { role: "assistant", content: "a" }],
+  })).body)
+  expect((await raw("DELETE", "/api/conversations/" + original.id, h)).status).toBe(200)
+  expect((await raw("GET", "/api/conversations/" + original.id, h)).status).toBe(404)
+  const listed = JSON.parse((await raw("GET", "/api/conversations", h)).body).items
+  expect(listed.some(c => c.id === original.id)).toBe(false)
+  // the token guards restore like every other route
+  expect((await raw("POST", `/api/conversations/${original.id}/restore`, { origin: "null" })).status).toBe(403)
+  const back = await raw("POST", `/api/conversations/${original.id}/restore`, h)
+  expect(back.status).toBe(200)
+  // the same record: messages, title and updated (the list's order) as before the delete
+  expect(JSON.parse((await raw("GET", "/api/conversations/" + original.id, h)).body)).toEqual(original)
+  expect((await raw("POST", `/api/conversations/${original.id}/restore`, h)).status).toBe(404)
+  expect((await raw("POST", "/api/conversations/c_never/restore", h)).status).toBe(404)
+  // kept only for a while: past KEEP_DELETED_MS it is gone for good
+  const { KEEP_DELETED_MS } = await import("./lib/server.mjs")
+  expect((await raw("DELETE", "/api/conversations/" + original.id, h)).status).toBe(200)
+  const kept = join(cfg, "magpie-chat", "deleted", original.id + ".json")
+  expect(existsSync(kept)).toBe(true)
+  const past = new Date(Date.now() - KEEP_DELETED_MS - 1000)
+  utimesSync(kept, past, past)
+  expect((await raw("POST", `/api/conversations/${original.id}/restore`, h)).status).toBe(404)
+  expect(existsSync(kept)).toBe(false)
+})
+
+test("the delete toast's 撤销删除 brings the open chat back as it was: messages, title and pin", async () => {
+  const h = { ...json, "x-magpie-chat-token": token }
+  const before = JSON.parse((await raw("GET", "/api/settings", h)).body).pinned
+  const a = JSON.parse((await raw("POST", "/api/conversations", h, {
+    title: "pinned first", messages: [{ role: "user", content: "a" }, { role: "assistant", content: "b" }],
+  })).body)
+  const b = JSON.parse((await raw("POST", "/api/conversations", h, { title: "other", messages: [{ role: "user", content: "x" }] })).body)
+  await raw("POST", "/api/settings", h, { pinned: [a.id, b.id] })
+  const page = attachmentPage(`
+    toast = (message, isError, action) => globalThis.toasts.push({ message, isError, action });
+  `)
+  page.toasts = []
+  page.state.settings.pinned = [a.id, b.id]
+  page.state.convId = a.id
+  page.state.title = a.title
+  page.state.messages = a.messages.map(m => ({ ...m }))
+  try {
+    await page.askDelete(a.id, a.title)
+    expect(page.state.convId).toBe(null)
+    expect((await raw("GET", "/api/conversations/" + a.id, h)).status).toBe(404)
+    const shown = page.toasts.at(-1)
+    expect(shown.message).toBe("已删除「pinned first」")
+    expect(shown.action?.label).toBe("撤销删除")
+    await shown.action.run()
+    expect(JSON.parse((await raw("GET", "/api/conversations/" + a.id, h)).body)).toEqual(a)
+    expect(JSON.parse((await raw("GET", "/api/settings", h)).body).pinned).toEqual([a.id, b.id])
+    expect(page.state.settings.pinned).toEqual([a.id, b.id])
+    // the page was left empty, so the chat opens again where the user was
+    expect(page.state.convId).toBe(a.id)
+    expect(page.state.title).toBe(a.title)
+    expect(page.state.messages.map(m => m.content)).toEqual(["a", "b"])
+    expect(page.state.conversations.slice(0, 2).map(c => c.id)).toEqual([a.id, b.id])
+    // a later save of the brought-back chat is written, not dropped as deleted
+    page.state.messages.push({ role: "user", content: "after undo" })
+    await page.persistConversation()
+    const saved = JSON.parse((await raw("GET", "/api/conversations/" + a.id, h)).body)
+    expect(saved.messages.map(m => m.content)).toEqual(["a", "b", "after undo"])
+    expect(page.toasts.filter(t => t.isError)).toEqual([])
+  } finally {
+    await raw("POST", "/api/settings", h, { pinned: before })
+  }
+})
+
+test("a toast with an action stays while pointed at or focused, and its button runs the action once", () => {
+  const page = chatPage()
+  const node = () => {
+    const on = {}
+    return {
+      hidden: true, textContent: "", on,
+      classList: { set: new Set(), toggle(c, v) { v ? this.set.add(c) : this.set.delete(c) } },
+      addEventListener: (event, fn) => { on[event] = fn },
+      contains: () => false,
+    }
+  }
+  const nodes = { "#toast": node(), "#toastText": node(), "#toastAction": node() }
+  page.document.querySelector = selector => nodes[selector]
+  const timers = new Map()
+  let next = 0
+  page.setTimeout = (fn, ms) => { timers.set(++next, { fn, ms }); return next }
+  page.clearTimeout = id => timers.delete(id)
+  const pending = () => [...timers.values()].map(t => t.ms)
+  const fire = () => { const all = [...timers.values()]; timers.clear(); all.forEach(t => t.fn()) }
+  const box = nodes["#toast"], act = nodes["#toastAction"]
+  let runs = 0
+  page.toast("已删除「x」", false, { label: "撤销删除", run: () => { runs++ } })
+  expect(box.hidden).toBe(false)
+  expect(act.hidden).toBe(false)
+  expect(act.textContent).toBe("撤销删除")
+  expect(box.classList.set.has("has-act")).toBe(true)
+  expect(pending()).toEqual([6000])
+  box.on.pointerenter()
+  expect(pending()).toEqual([])
+  box.on.pointerleave()
+  expect(pending()).toEqual([2000])
+  act.on.focus()
+  expect(pending()).toEqual([])
+  act.on.click()
+  act.on.click()
+  expect(runs).toBe(1)
+  expect(box.hidden).toBe(true)
+  expect(act.hidden).toBe(true)
+  // a plain toast after it has no button, goes in 3s, and pointing at it holds nothing
+  page.toast("已复制")
+  expect(act.hidden).toBe(true)
+  expect(box.classList.set.has("has-act")).toBe(false)
+  expect(pending()).toEqual([3000])
+  box.on.pointerenter()
+  expect(pending()).toEqual([3000])
+  fire()
+  expect(box.hidden).toBe(true)
+  // a newer toast takes the old one's button away
+  page.toast("已删除「y」", false, { label: "撤销删除", run: () => { runs++ } })
+  page.toast("删除失败：x", true)
+  act.on.click()
+  expect(runs).toBe(1)
 })
 
 test("connection errors stay visible after reopening but are not replayed as tool calls", async () => {
@@ -968,6 +1116,178 @@ test.each(["stopped", "error"])("an interrupted %s round keeps completed history
   expect(page.warnings).toEqual([])
 })
 
+// ---------- a turn goes on when its page goes (chen on Discord) ----------
+// A first message in a new chat, the page left while the model still thinks,
+// and back: the chat and the reply were both gone. The service cut the
+// gateway's request when the page's stream closed, and the page saved the
+// chat only once the reply was in.
+
+// a gateway reply held before its first token, as a model thinking
+function heldReply() {
+  const held = { aborted: false }
+  held.gate = new Promise((r) => (held.release = r))
+  chatReply = () => new Response(new ReadableStream({
+    async start(c) {
+      await held.gate
+      if (held.aborted) return
+      const enc = new TextEncoder()
+      c.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: "想好了：" } }] })}\n\n`))
+      c.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: "甲乙丙" }, finish_reason: "stop" }] })}\n\n`))
+      c.enqueue(enc.encode("data: [DONE]\n\n"))
+      c.close()
+    },
+    cancel() { held.aborted = true },
+  }), { headers: { "content-type": "text/event-stream" } })
+  return held
+}
+
+// the gateway has the turn's request: the page's stream begins before the
+// service asks the gateway (it reads settings and MCP first), so a page that
+// goes, or a Stop, before this cuts nothing at the gateway (plugins#2722)
+const reached = (before) => waitFor(() => seen.length > before)
+
+// a chat request whose page can go away: resolves once its stream has begun
+function openChat(body) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, method: "POST", path: "/api/chat",
+      headers: { host: `127.0.0.1:${port}`, ...json, origin: "null", "x-magpie-chat-token": token } }, (res) => resolve({ req, res }))
+    req.on("error", reject)
+    req.end(JSON.stringify(body))
+  })
+}
+
+// a page attaching to a running turn: resolves once the service listens for it
+// (its headers go out as it starts listening), with the whole body to come
+function attach(id) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, method: "GET", path: "/api/chat/attach?id=" + id,
+      headers: { host: `127.0.0.1:${port}`, "x-magpie-chat-token": token } }, (res) => {
+      let data = ""
+      res.setEncoding("utf8")
+      const body = new Promise((done) => { res.on("data", (c) => (data += c)); res.on("end", () => done(data)) })
+      resolve({ status: res.statusCode, body })
+    })
+    req.on("error", reject)
+    req.end()
+  })
+}
+
+// gives up before bun's 5000ms per-test timeout: a slow wait fails at its own
+// expect, and the test's finally runs before the next test starts (plugins#2722)
+const waitFor = async (fn, ms = 4000) => {
+  const end = Date.now() + ms
+  for (;;) {
+    const v = await fn()
+    if (v || Date.now() > end) return v
+    await new Promise((r) => setTimeout(r, 20))
+  }
+}
+
+async function keptChat(clientId) {
+  const h = { ...json, "x-magpie-chat-token": token }
+  // what the page saves before it sends: the message and a reply still running
+  const conv = JSON.parse((await raw("POST", "/api/conversations", h, { messages: [
+    { role: "user", content: "帮我想三个名字" },
+    { role: "assistant", content: "", running: true, turn: clientId },
+  ] })).body)
+  const read = async () => JSON.parse((await raw("GET", "/api/conversations/" + conv.id, h)).body)
+  return { conv, read, h }
+}
+
+test("a turn whose page goes away runs to its end at the gateway, and its reply is written into the chat", async () => {
+  const held = heldReply()
+  try {
+    const { conv, read, h } = await keptChat("c_gone")
+    const { req } = await openChat({ ...chatBody, clientId: "c_gone", convId: conv.id })
+    req.destroy() // the page goes, before the first token
+    const running = JSON.parse((await raw("GET", "/api/chat/running", h)).body).items
+    expect(running.map((t) => [t.id, t.convId])).toEqual([["c_gone", conv.id]])
+    await new Promise((r) => setTimeout(r, 100))
+    expect(held.aborted).toBe(false)
+    held.release()
+    const reply = await waitFor(async () => { const m = (await read()).messages[1]; return m.content ? m : null })
+    expect(reply).toMatchObject({ role: "assistant", content: "想好了：甲乙丙", model: "fake/model", turn: "c_gone" })
+    expect(reply.running).toBeUndefined()
+    expect((await read()).messages[0]).toMatchObject({ role: "user", content: "帮我想三个名字" })
+    // the reply is written before the turn leaves the running list (turn.end), so wait for it
+    await waitFor(async () => !JSON.parse((await raw("GET", "/api/chat/running", h)).body).items.length)
+    expect(JSON.parse((await raw("GET", "/api/chat/running", h)).body).items).toEqual([])
+    expect((await raw("GET", "/api/chat/attach?id=c_gone", h)).status).toBe(404)
+  } finally {
+    held.release()
+    chatReply = null
+  }
+})
+
+test("a page that comes back gets the turn from its start, and its Stop still ends it", async () => {
+  const held = heldReply()
+  try {
+    const { conv, read, h } = await keptChat("c_back")
+    const { req } = await openChat({ ...chatBody, clientId: "c_back", convId: conv.id })
+    req.destroy()
+    // back, and the reply comes in: every event, from the start
+    const attached = await attach("c_back")
+    expect(attached.status).toBe(200)
+    held.release()
+    const events = (await attached.body).split("\n\n").filter(Boolean).map((b) => JSON.parse(b.split("\n").find((l) => l.startsWith("data: ")).slice(6)))
+    expect(events[0]).toMatchObject({ type: "start", model: "fake/model" }) // sent before the page came back
+    expect(events.filter((e) => e.type === "delta").map((e) => e.text).join("")).toBe("想好了：甲乙丙")
+    expect(events.at(-1).type).toBe("done")
+    // the reply is on disk before the page's stream ends, so the page's own save comes after it
+    expect((await read()).messages[1].content).toBe("想好了：甲乙丙")
+  } finally {
+    held.release()
+    chatReply = null
+  }
+  const held2 = heldReply()
+  try {
+    const { conv, read, h } = await keptChat("c_stop")
+    const before = seen.length
+    const { req } = await openChat({ ...chatBody, clientId: "c_stop", convId: conv.id })
+    req.destroy()
+    const attached = await attach("c_stop")
+    expect(attached.status).toBe(200)
+    expect(await reached(before)).toBe(true)
+    expect(JSON.parse((await raw("POST", "/api/chat/stop", h, { clientId: "c_stop" })).body).ok).toBe(true)
+    expect(await waitFor(() => held2.aborted)).toBe(true)
+    expect(await attached.body).toContain('"stopped":true')
+    expect(await waitFor(async () => (await read()).messages[1].stopped)).toBe(true)
+  } finally {
+    held2.release()
+    chatReply = null
+  }
+})
+
+test("a turn with nowhere to keep its reply (no chat id) still ends when its page goes", async () => {
+  const held = heldReply()
+  try {
+    const before = seen.length
+    const { req } = await openChat({ ...chatBody, clientId: "c_nochat" })
+    expect(await reached(before)).toBe(true)
+    req.destroy()
+    expect(await waitFor(() => held.aborted)).toBe(true)
+  } finally {
+    held.release()
+    chatReply = null
+  }
+})
+
+test("the service never writes back a chat that was deleted while its turn ran", async () => {
+  const held = heldReply()
+  try {
+    const { conv, h } = await keptChat("c_deleted")
+    const { req } = await openChat({ ...chatBody, clientId: "c_deleted", convId: conv.id })
+    req.destroy()
+    expect((await raw("DELETE", "/api/conversations/" + conv.id, h)).status).toBe(200)
+    held.release()
+    await waitFor(async () => !JSON.parse((await raw("GET", "/api/chat/running", h)).body).items.length)
+    expect(existsSync(join(cfg, "magpie-chat", "conversations", conv.id + ".json"))).toBe(false)
+  } finally {
+    held.release()
+    chatReply = null
+  }
+})
+
 test("conversations save and list with the token", async () => {
   const h = { ...json, origin: "null", "x-magpie-chat-token": token }
   const saved = JSON.parse((await raw("POST", "/api/conversations", h, { title: "t", messages: [{ role: "user", content: "x" }] })).body)
@@ -1171,6 +1491,31 @@ test("the gateway candidates include the port from magpie settings.json", async 
   expect(list.some((u) => u.includes(":18086"))).toBe(true)
 })
 
+// #2051: MAGPIE_ADDR is host:port, and a bracketed IPv6 host ([::1]) is kept,
+// in either case of hex (#2057); only a wildcard becomes 127.0.0.1
+test("MAGPIE_ADDR with a bracketed IPv6 host stays the first gateway candidate", async () => {
+  const { gatewayCandidates } = await import("./lib/gateway.mjs")
+  const saved = { addr: process.env.MAGPIE_ADDR, chat: process.env.MAGPIE_CHAT_GATEWAY }
+  delete process.env.MAGPIE_CHAT_GATEWAY
+  const first = (addr) => {
+    process.env.MAGPIE_ADDR = addr
+    return gatewayCandidates({})[0]
+  }
+  try {
+    expect(first("[::1]:3425")).toBe("http://[::1]:3425")
+    expect(first("[fe80::1]:3425")).toBe("http://[fe80::1]:3425")
+    expect(first("[FE80::1]:3425")).toBe("http://[FE80::1]:3425")
+    expect(first("[::]:3425")).toBe("http://127.0.0.1:3425")
+    expect(first("0.0.0.0:18086")).toBe("http://127.0.0.1:18086")
+    expect(first("localhost:3430")).toBe("http://localhost:3430")
+  } finally {
+    for (const [k, v] of [["MAGPIE_ADDR", saved.addr], ["MAGPIE_CHAT_GATEWAY", saved.chat]]) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  }
+})
+
 // ---------- review feedback ----------
 
 test("the chat UI never auto-loads a remote image", () => {
@@ -1294,7 +1639,8 @@ test("the chat UI asks for tools when mcpAll is on with nothing ticked, and flus
   expect(wantsTools({ mcp: [], mcpAll: false })).toBe(false)
   expect(app).toContain("useTools: wantsTools(state.settings)")
   // the server picks servers from the saved settings, so a switch flipped just before sending is saved first
-  expect(app).toMatch(/var saved = saveTimer \? flushSettings\(\) : Promise\.resolve\(\);\s*saved\.then\(function \(\) \{ return streamChat\(/)
+  // (and the chat with this message in it is saved first too, so leaving mid-answer keeps it)
+  expect(app).toMatch(/var saved = Promise\.all\(\[saveTimer \? flushSettings\(\) : Promise\.resolve\(\), kept\]\);\s*saved\.then\(function \(\) \{ return streamChat\(/)
   const html = readFileSync(join(dir, "chat", "index.html"), "utf8")
   expect(html).toMatch(/id="mcpAll"[^>]*role="switch"/)
   expect(html).not.toContain("<select")
@@ -1363,6 +1709,65 @@ test("with mcpAll on, a chat gets magpie's own MCP servers that are on, beside t
   }
 })
 
+// plugins#873 (duhu2000): a Library server magpie is signed in to showed
+// Signed in in the Library while Chat connected to its URL with no sign-in.
+// One magpie names in signedIn by its name and URL both is reached through
+// the gateway's relay with the gateway key in place of its own
+// Authorization, its other headers kept; one signed in under the same name
+// to another URL, an SSE one, or any with a magpie that doesn't say, is
+// reached directly as before.
+test("a Library server magpie is signed in to is reached through magpie's relay", async () => {
+  const { startServer } = await import("./lib/server.mjs")
+  const { readMcp } = await import("./lib/library.mjs")
+  const own = await startServer({ configDir: cfg, options: { port: 0 } })
+  const raw = (...args) => rawOn(own.port, ...args)
+  const h = { ...json, origin: "null", "x-magpie-chat-token": token }
+  const direct = fakeMcp("search_direct")
+  const gw = `http://127.0.0.1:${gateway.port}`
+  writeFileSync(join(cfg, "library.json"), JSON.stringify({
+    mcp: [
+      { name: "neon", transport: "http", url: "https://mcp.neon.example/mcp", headers: { Authorization: "Bearer own-stale", "X-Team": "acme" }, agents: [] },
+      // signed in under this name, but to another URL: not this entry's
+      { name: "other", transport: "http", url: `http://127.0.0.1:${direct.port}/mcp`, agents: [] },
+      { name: "events", transport: "sse", url: "https://sse.example/sse", agents: [] },
+    ],
+  }))
+  try {
+    signedInList = [
+      { name: "neon", url: "https://mcp.neon.example/mcp", path: "/mcp/neon" },
+      { name: "other", url: "https://elsewhere.example/mcp", path: "/mcp/other" },
+      { name: "events", url: "https://sse.example/sse", path: "/mcp/events" },
+    ]
+    const got = Object.fromEntries((await readMcp(cfg)).map((m) => [m.name, m]))
+    expect(got.neon.url).toBe(gw + "/mcp/neon")
+    expect(got.neon.headers).toEqual({ "X-Team": "acme", authorization: "Bearer mk-test-key" })
+    expect(got.other.url).toBe(`http://127.0.0.1:${direct.port}/mcp`)
+    expect(got.events.url).toBe("https://sse.example/sse")
+    expect(got.events.headers).toBeUndefined()
+
+    await raw("POST", "/api/settings", h, { mcp: ["neon", "other"], mcpAll: false })
+    relaySeen.length = 0
+    const res = await raw("POST", "/api/chat", h, { ...chatBody, messages: [{ role: "user", content: "search something" }] })
+    expect(res.status).toBe(200)
+    expect((seen.at(-1).body.tools || []).map((t) => t.function.name).sort()).toEqual(["neon_search_signed", "other_search_direct"])
+    expect(relaySeen.length).toBeGreaterThan(0)
+    expect(relaySeen.every((r) => r.path === "/mcp/neon" && r.auth === "Bearer mk-test-key" && r.team === "acme")).toBe(true)
+
+    // a magpie that doesn't say: the Library's URL, as before
+    signedInList = null
+    expect((await readMcp(cfg)).find((m) => m.name === "neon")).toMatchObject({
+      url: "https://mcp.neon.example/mcp",
+      headers: { Authorization: "Bearer own-stale", "X-Team": "acme" },
+    })
+  } finally {
+    signedInList = null
+    await raw("POST", "/api/settings", h, { mcp: [], mcpAll: false })
+    rmSync(join(cfg, "library.json"), { force: true })
+    direct.stop(true)
+    await own.close()
+  }
+})
+
 // magpie swaps hosts (a plugin updated, installed or set) while the old one
 // still finishes a call, so the old host's service keeps the page's port
 // for as long as that call runs. The new host's service used to give up
@@ -1409,4 +1814,157 @@ test("a service closed while it waits for its port stops waiting", async () => {
   await svc.close()
   expect(await svc.ready).toBe(0)
   await new Promise((r) => holder.close(r))
+})
+
+// plugins#1813: a host swap brings up a copy of the service with a token of
+// its own. The page's own api(), run in a frame whose storage throws as
+// magpie's sandboxed one does, loads the page again once for the new token
+// against real copies of the service, and doesn't loop on a token that
+// stays refused. Each copy is its own module instance, as each host's
+// process is, so each has its own token.
+test("after a host swap the page loads itself again once for the new token", async () => {
+  const { openPage } = await import("../../scripts/fake-page.mjs")
+  const copy = async (n, at = 0) => {
+    const { startServer } = await import(`./lib/server.mjs?copy=${n}`)
+    const s = await startServer({ configDir: cfg, options: { port: at } })
+    await s.ready
+    return { port: s.port, close: async () => { s.server.closeAllConnections?.(); await s.close() } }
+  }
+  const app = readFileSync(join(dir, "chat/app.js"), "utf8")
+  const answers = []
+  const open = async (url, token) => {
+    if (token === undefined) {
+      const html = await (await fetch(url)).text()
+      token = /name="magpie-chat-token" content="([0-9a-f]+)"/.exec(html)?.[1]
+    }
+    const page = openPage({
+      url,
+      scripts: [app],
+      meta: { "magpie-chat-token": token },
+      fetch: async (u, init) => {
+        const res = await fetch(u, init)
+        // only the calls this test makes: the page's own start-up calls run beside them
+        if (new URL(u).searchParams.has("probe")) answers.push(res.status)
+        return res
+      },
+    })
+    await page.settle()
+    answers.length = 0
+    return page
+  }
+  const list = (page) => page.until(page.ctx.api("api/conversations?probe=1").catch(() => {}))
+
+  let svcA = await copy("a")
+  const at = svcA.port
+  let svcB
+  try {
+    const url = `http://127.0.0.1:${at}/?theme=dark&lang=en`
+    const page = await open(url)
+    await list(page)
+    expect(answers).toEqual([200])
+
+    await svcA.close()
+    svcA = null
+    svcB = await copy("b", at)
+    await list(page)
+    await list(page) // a second refusal before the page goes doesn't reload twice
+    expect(answers).toEqual([200, 403, 403])
+    expect(page.replaced.length).toBe(1)
+    expect(page.reloads).toBe(0)
+    const next = new URL(page.replaced[0])
+    expect(next.searchParams.get("theme")).toBe("dark")
+    expect(next.searchParams.has("reauth")).toBe(true)
+
+    const again = await open(next.href)
+    await list(again)
+    expect(answers).toEqual([200])
+    expect(again.replaced).toEqual([])
+
+    // a document from such a reload whose token is refused anyway stays put
+    const stuck = await open(`${url}&reauth=1`, "0".repeat(64))
+    await list(stuck)
+    await list(stuck)
+    expect(answers).toEqual([403, 403])
+    expect(stuck.replaced).toEqual([])
+    expect(stuck.reloads).toBe(0)
+  } finally {
+    await svcA?.close()
+    await svcB?.close()
+  }
+})
+
+// #1946 (starwild): at a page zoom other than 100%, WKWebView painted the
+// empty composer's placeholder twice with a ghost scrollbar, because WebKit
+// counts the placeholder in scrollHeight and the one-line box could scroll
+test("the empty composer can't scroll, and it measures itself again when its width changes", () => {
+  const css = readFileSync(join(dir, "chat/style.css"), "utf8")
+  expect(css).toMatch(/#input:placeholder-shown\s*\{\s*overflow:\s*hidden;\s*\}/)
+
+  const page = attachmentPage("autoGrow = () => { globalThis.grows++ };")
+  page.grows = 0
+  const frames = []
+  page.requestAnimationFrame = fn => frames.push(fn)
+  const nextFrame = () => frames.splice(0).forEach(fn => fn())
+  const watchers = []
+  page.ResizeObserver = function (fn) {
+    const w = { fn, observed: [] }
+    watchers.push(w)
+    this.observe = el => w.observed.push(el)
+  }
+  // boot() runs again on every retry while the service starts: one watcher
+  page.watchGrow()
+  page.watchGrow()
+  expect(watchers).toHaveLength(1)
+  expect(watchers[0].observed).toEqual([page.document.querySelector("#dropZone")])
+  const resize = (width, height) => watchers[0].fn([{ contentRect: { width, height } }])
+  // plugins#2546: a height set inside the observer's callback resizes
+  // #dropZone in the same frame, and the browser reports a ResizeObserver
+  // loop. The composer is measured in the next frame instead.
+  resize(640, 60)
+  expect(page.grows).toBe(0)
+  nextFrame()
+  expect(page.grows).toBe(1)
+  // its own growth changes only the height: no loop
+  resize(640, 92)
+  nextFrame()
+  expect(page.grows).toBe(1)
+  // a narrower composer (settings panel opened, composer width set) wraps the placeholder
+  resize(360, 92)
+  // widths that change again before the frame are measured once
+  resize(320, 92)
+  expect(frames).toHaveLength(1)
+  nextFrame()
+  expect(page.grows).toBe(2)
+})
+
+test("without ResizeObserver the composer still boots", () => {
+  const page = attachmentPage()
+  page.ResizeObserver = undefined
+  expect(() => page.watchGrow()).not.toThrow()
+})
+
+test("the page tells magpie's window when it starts and stops answering, once each, so the window can show it from its other pages", () => {
+  const app = readFileSync(join(dir, "chat", "app.js"), "utf8")
+  const start = app.indexOf("var toldBusy")
+  const end = app.indexOf("function updateSend")
+  expect(start).toBeGreaterThan(0)
+  expect(end).toBeGreaterThan(start)
+  const said = []
+  const parent = { postMessage: (m, to) => said.push([m, to]) }
+  const tell = new Function("window", app.slice(start, end) + "\nreturn tellWindowBusy")({ parent })
+  tell(true); tell(true); tell(false); tell(false); tell(true)
+  expect(said.map(([m]) => m.params.busy)).toEqual([true, false, true])
+  expect(said[0]).toEqual([{ magpie: 1, method: "busy", params: { busy: true } }, "*"])
+  // a page loaded again in its frame says it is idle at once, so the window drops a pill from before
+  said.length = 0
+  const fresh = new Function("window", app.slice(start, end) + "\nreturn tellWindowBusy")({ parent })
+  fresh(false); fresh(false)
+  expect(said.map(([m]) => m.params.busy)).toEqual([false])
+  // not framed (opened on its own address): nothing is posted to itself
+  const alone = {}
+  alone.parent = alone
+  alone.postMessage = () => { throw new Error("posted to itself") }
+  new Function("window", app.slice(start, end) + "\nreturn tellWindowBusy")(alone)(true)
+  // every change of busy goes through updateSend, which says it
+  expect(app).toMatch(/function updateSend\(\) \{[^}]*tellWindowBusy\(Boolean\(state\.busy\)\);/)
 })

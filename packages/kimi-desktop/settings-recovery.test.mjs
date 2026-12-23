@@ -7,15 +7,12 @@ import { pathToFileURL } from 'node:url';
 import { KimiAdapter } from './adapter.mjs';
 import KimiDesktop from './index.mjs';
 import { startSettingsServer, TOKEN_HEADER } from './settings.mjs';
+import { freePort, freePorts, listenFree, startOnPort } from '../../scripts/free-port.mjs';
 
 const key = Symbol.for('magpie.kimi-desktop.adapter.v1');
 const state = () => ({ enabled: true, primaryModel: 'example/main', secondaryModel: '',
   status: 'connected', models: [{ id: 'example/main', name: 'Main' }] });
 const close = server => new Promise(resolve => server.close(resolve));
-const listen = server => new Promise((resolve, reject) => {
-  server.once('error', reject);
-  server.listen(0, '127.0.0.1', () => resolve(server.address().port));
-});
 const page = async port => {
   const response = await fetch(`http://127.0.0.1:${port}/`, { headers: { connection: 'close' }, signal: AbortSignal.timeout(1000) });
   return { status: response.status, text: await response.text() };
@@ -47,9 +44,15 @@ async function fixture(entry = KimiDesktop) {
 
 test('control: a released configured port accepts a fresh settings server', async () => {
   const holder = createServer();
-  const port = await listen(holder);
+  const port = await listenFree(holder);
   await close(holder);
-  const service = await startSettingsServer({ port, readSettings: state, saveSettings: state });
+  // the port was held until a moment ago: the bind that follows waits for it
+  // again, since another :0 listener may have taken it (plugins#2596)
+  const { value: service } = await startOnPort(
+    port,
+    port => startSettingsServer({ port, readSettings: state, saveSettings: state }),
+    { taken: (error) => error?.code === "settings_port_in_use" },
+  );
   try {
     expect(service.port).toBe(port);
     expect((await page(port)).text).toContain('magpie-kimi-settings-token');
@@ -60,7 +63,7 @@ test('a normal adapter tick recovers the configured settings port after one fail
   const f = await fixture();
   const marker = 'synthetic-holder';
   const holder = createServer((req, res) => res.end(marker));
-  const port = await listen(holder);
+  const port = await listenFree(holder);
   try {
     await f.init(port);
     expect(f.adapter.settingsServer).toBeFalsy();
@@ -78,12 +81,6 @@ test('a normal adapter tick recovers the configured settings port after one fail
   }
 }, 3000);
 
-async function freePort() {
-  const reservation = createServer();
-  const port = await listen(reservation);
-  await close(reservation);
-  return port;
-}
 function deferred() {
   let resolve;
   const promise = new Promise(done => { resolve = done; });
@@ -111,7 +108,8 @@ test('the same configured port reuses its service across initialization and norm
 
 test('overlapping initialization and tick share one pending port replacement', async () => {
   const f = await fixture();
-  const first = await freePort(), second = await freePort();
+  // held together, so second is never first (plugins#2786)
+  const [first, second] = await freePorts(2);
   const entered = deferred(), release = deferred();
   const pending = [];
   try {
@@ -139,7 +137,8 @@ test('overlapping initialization and tick share one pending port replacement', a
 
 test('a newer configured port wins while the first bind awaits its real page file', async () => {
   const f = await fixture();
-  const first = await freePort(), second = await freePort();
+  // held together, so second is never first (plugins#2786)
+  const [first, second] = await freePorts(2);
   const pending = [];
   try {
     pending.push(f.init(first));
@@ -156,7 +155,8 @@ test('a newer configured port wins while the first bind awaits its real page fil
 
 test('stop awaits a pending initialization blocked on the old service stop', async () => {
   const f = await fixture();
-  const first = await freePort(), second = await freePort();
+  // held together, so second is never first (plugins#2786)
+  const [first, second] = await freePorts(2);
   const entered = deferred(), release = deferred();
   const pending = [];
   try {
@@ -195,7 +195,7 @@ test('initialization and normal ticks do not restart a stopping adapter', async 
 test('repeated bind failures log one safe warning until a successful recovery', async () => {
   const f = await fixture();
   const holders = [createServer(), createServer()];
-  const [first, second] = await Promise.all(holders.map(listen));
+  const [first, second] = await Promise.all(holders.map((holder) => listenFree(holder)));
   try {
     await f.init(first);
     await f.adapter.tick();

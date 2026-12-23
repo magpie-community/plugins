@@ -19,16 +19,19 @@ import {
   explicitCandidateModels,
   blockedRefusal,
   candidateOffers,
+  effortFixed,
   effortUnchecked,
+  gatewayDecision,
+  heldRouteBlock,
   logRouteWarnings,
   mergePinOptions,
   pinKeepsHold,
   sessionProfile,
   pinOptionsOf,
-  pinsFixEffort,
   refusalSummary,
   rankCandidates,
   selectBestRoute,
+  taskWrapperOf,
 } from "./allocator.js";
 import { ROUTES, canonicalModel, logWarning, magpieOptions, providerNamesOf } from "./catalog.js";
 import {
@@ -238,13 +241,22 @@ export async function handleSystemOneRequest(bodyObj, givenOptions = {}) {
   const chatSessionState = chatSessionKey ? store.get(chatSessionKey, now) : null;
   // The pins are read before the hold: a session is held past a pin only on a bundle the pin names (contract R3).
   const pins = mergePinOptions(pinOptionsOf(pluginOptions), state, rawTaskObj);
+  // A supplied profile is read before anything holds: an invalid one routes nothing, on a warm session as on a cold one.
+  const caller = resolveCallerProfile(
+    rawTaskObj.profile && typeof rawTaskObj.profile === "object" ? rawTaskObj.profile : state.profile ?? chatFacts?.callerProfile,
+    Boolean(state.has_visual_input || chatFacts?.hasVisualInput),
+  );
+  const task = taskWrapperOf(rawTaskObj, pins);
+  const held = (session) => ({ model: session.target || session.model, effort: session.effort, pinnedBundle: session.pinnedBundle, profile: sessionProfile(session) });
+  const judged = { ...pluginOptions, candidateModels: explicitCandidateModels(pluginOptions) || undefined, quotas: liveQuotas, now, current: caller?.profile ? { ...task, profile: caller.profile } : task };
   let chatCont =
-    chatFacts && chatSessionKey
+    chatFacts && chatSessionKey && !caller?.error
       ? evaluateProviderContinuation(chatFacts, chatSessionState, {
           now,
           pins,
           // A pin keeps the hold only on a bundle it names in this pool that can run (contract R3); a malformed one never does.
-          pinKeepsHold: (session) => pinKeepsHold(pins, { model: session.target || session.model, effort: session.effort, pinnedBundle: session.pinnedBundle, profile: sessionProfile(session) }, { ...pluginOptions, candidateModels: explicitCandidateModels(pluginOptions) || undefined, quotas: liveQuotas, now }),
+          pinKeepsHold: (session) => pinKeepsHold(pins, held(session), judged),
+          routeBlock: (session) => heldRouteBlock(pins, held(session), judged),
           affinityMode: pluginOptions.affinityMode || pluginOptions.affinity || "cache",
           availableModels: candidateModels,
           unhealthyModels: pluginOptions.unhealthyModels,
@@ -262,7 +274,7 @@ export async function handleSystemOneRequest(bodyObj, givenOptions = {}) {
   const withDetails = pluginOptions.decisionProviderDetails === true;
   const blockedAnswer = (blocked, decision) => {
     logRouteWarnings(blocked.warnings);
-    const { code, message } = refusalSummary(blocked);
+    const { code, message, wait_for } = refusalSummary(blocked);
     return {
       model,
       answers: {},
@@ -274,6 +286,7 @@ export async function handleSystemOneRequest(bodyObj, givenOptions = {}) {
             error: blocked.error,
             refusal: blockedRefusal(blocked),
             warnings: blocked.warnings,
+            ...(blocked.wait_for ? { wait_for: blocked.wait_for } : {}),
             ...(decision?.accounts ? { accounts: decision.accounts } : {}),
             continuation: {
               held: false,
@@ -282,7 +295,7 @@ export async function handleSystemOneRequest(bodyObj, givenOptions = {}) {
               previousEffort: prevReasoning || null,
             },
           }
-        : { targetModel: null, blocked: true, error: code, message },
+        : { targetModel: null, blocked: true, error: code, message, ...(wait_for ? { wait_for } : {}) },
       usage: { input_tokens: Math.max(16, Math.ceil(turnText.length / 4)), output_tokens: 16 },
     };
   };
@@ -355,12 +368,6 @@ export async function handleSystemOneRequest(bodyObj, givenOptions = {}) {
     hasVisualInput: Boolean(state.has_visual_input || chatFacts?.hasVisualInput),
   };
 
-  const caller = resolveCallerProfile(
-    rawTaskObj.profile && typeof rawTaskObj.profile === "object"
-      ? rawTaskObj.profile
-      : state.profile ?? chatFacts?.callerProfile,
-    taskFacts.hasVisualInput,
-  );
   // A hold whose effort is gone routes again with the session's own profile, as onRequest does.
   const { profile, meta } = chatCont?.why === "effort_gone"
     ? { profile: sessionProfile(chatSessionState), meta: { source: "session", why: "effort_gone" } }
@@ -387,7 +394,7 @@ export async function handleSystemOneRequest(bodyObj, givenOptions = {}) {
     };
   }
 
-  const decision = selectBestRoute(profile, {
+  const decision = gatewayDecision(selectBestRoute({ ...task, profile }, {
     candidateModels: explicitCandidateModels(pluginOptions) || undefined,
     catalog: pluginOptions.catalog,
     quotas: liveQuotas,
@@ -399,9 +406,9 @@ export async function handleSystemOneRequest(bodyObj, givenOptions = {}) {
     userScores: pluginOptions.userScores,
     now,
     ...pins,
-  });
+  }));
   if (decision.blocked) {
-    return blockedAnswer({ error: decision.error || "no_route", warnings: decision.warnings, refusal: decision.refusal }, decision);
+    return blockedAnswer({ error: decision.error || "no_route", warnings: decision.warnings, refusal: decision.refusal, wait_for: decision.wait_for }, decision);
   }
   logRouteWarnings(decision.warnings);
 
@@ -443,7 +450,7 @@ export async function handleSystemOneRequest(bodyObj, givenOptions = {}) {
   // Monotonic effort ratchet (`keepsEffort`) when continuing on the same kind/intent
   let effectiveEffort = decision.targetEffort;
   if (
-    !pinsFixEffort(pins) &&
+    !effortFixed(pins, decision) &&
     prevReasoning &&
     ((prevKind && matchedChoice && prevKind === matchedChoice) ||
       (prevKind && prevKind === decision.workKind))

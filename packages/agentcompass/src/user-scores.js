@@ -647,6 +647,49 @@ export function applyOverlay(models, targets, { publicScores = null, localScores
     }
   }
   followEffectiveSources(models, shipped);
+  followEffectiveBases(models, shipped);
+}
+
+/** The estimate method of a facet read at a declared share between two rows (`accounts.json` `between`). */
+export const BETWEEN = "between";
+
+/**
+ * `_follow_effective_bases` (owner 2026-11-18 and 2026-11-20): a `between` cell is recomputed as `planner + share * (implementer -
+ * planner)` from its two bases' effective curves, read at the cell's `at_effort`, and that one value is held at every effort the
+ * cell carries. A cell whose base has no effective value at that effort stays as shipped; a hand-written score on the row's own
+ * facet wins (its cell carries no estimate). The category is recomputed from its facets.
+ */
+function followEffectiveBases(models, shipped) {
+  for (const info of Object.values(models)) {
+    const state = isRow(info) ? info.five_axis : null;
+    for (const [cat, catCell] of Object.entries((state || {}).categories || {})) {
+      let changed = false;
+      for (const [facet, cell] of Object.entries((catCell || {}).facets || {})) {
+        const est = (cell || {}).estimate || {};
+        if (est.method !== BETWEEN) continue;
+        const bases = ["planner", "implementer"].map((k) => (est[k] || {}).model);
+        const at = est.at_effort;
+        const share = est.share;
+        const vals = bases.map((b) => curveOf(facetCurves(models[b] || {}), cat, facet)[at]);
+        if (vals.some((v) => v === undefined || v === null) || typeof share !== "number") continue;
+        const v = pyRound(vals[0] + share * (vals[1] - vals[0]), 4);
+        const was = bases.map((b) => curveOf(shipped[b] || {}, cat, facet)[at]);
+        if (vals.every((x, i) => x === was[i]) && cell.value === v) continue;
+        const byEffort = Object.fromEntries(Object.keys(cell.by_effort || {}).length ? Object.keys(cell.by_effort).map((e) => [e, v]) : [[at, v]]);
+        const follows = {};
+        ["planner", "implementer"].forEach((k, i) => {
+          const baseCell = ((((models[bases[i]].five_axis.categories[cat] || {}).facets) || {})[facet]) || {};
+          follows[k] = { model: bases[i], value: vals[i], status: baseCell.status ?? null };
+        });
+        Object.assign(cell, { by_effort: byEffort, value: v, follows });
+        changed = true;
+      }
+      if (changed) {
+        state.categories[cat] = recomputeCategory(cat, catCell, catCell.status || "estimated");
+        (state.scores ||= {})[cat] = state.categories[cat].value ?? null;
+      }
+    }
+  }
 }
 
 /** The estimate methods that derive a small row's facet from its larger model (`DERIVED_FROM_LARGER`). */

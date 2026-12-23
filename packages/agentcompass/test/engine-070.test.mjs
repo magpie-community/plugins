@@ -10,7 +10,6 @@ import { LEVEL_FACETS, FACET_CATEGORY } from "../src/axis-scores.js";
 import { rankCandidates, selectBestRoute } from "../src/allocator.js";
 import { LEVEL3_CONVERSIONS } from "../src/reference-data.js";
 import {
-  PROFILE_KINDS,
   ROLE_FN,
   SECONDARY_KINDS,
   TASK_PROFILE_SCHEMA,
@@ -33,13 +32,12 @@ const bare = (over = {}) => {
   return { ...p, ...over };
 };
 
-test("the work kinds are the 11 of task_intake, plus the unmatched bucket as a route only", () => {
+test("the work kinds are the 11 of task_intake, and the unmatched bucket is no route", () => {
   assert.equal(WORK_KINDS.length, 11);
-  assert.deepEqual(PROFILE_KINDS, [...WORK_KINDS, "other_or_mixed"]);
   assert.deepEqual(SECONDARY_KINDS, ["none", ...WORK_KINDS]);
   assert.deepEqual(Object.keys(WORK_KIND_SIGNATURES).sort(), [...WORK_KINDS].sort());
   assert.throws(() => validateProfile(bare({ work_kind: "other_or_mixed" })), /work_kind/);
-  assert.deepEqual(TASK_PROFILE_SCHEMA.required, ["work_kind", "primary_level", "secondary_kind", "secondary_level", "access", "local_only", "needs_visual", "wants_fast", "expected_hours", "task_count"]);
+  assert.deepEqual(TASK_PROFILE_SCHEMA.required, ["work_kind", "primary_level", "secondary_kind", "secondary_level", "access", "needs_repo_files", "local_only", "needs_visual", "wants_fast", "expected_hours", "task_count"]);
 });
 
 test("the demand is the declared signature at the depth, the element-wise max of both kinds, never above 3", () => {
@@ -144,9 +142,9 @@ test("the no-text profile states only what the request's structure says", () => 
   }
 });
 
-test("the question set is scorer_client's: ten answers, the second kind reconciled the way the Python reconciles it", () => {
+test("the question set is scorer_client's: eleven answers, the second kind reconciled the way the Python reconciles it", () => {
   const q = profileQuestions();
-  assert.deepEqual(Object.keys(q).sort(), ["access", "effort_band", "local_only", "needs_visual", "primary_level", "secondary_kind", "secondary_level", "task_count", "wants_fast", "work_kind"]);
+  assert.deepEqual(Object.keys(q).sort(), ["access", "effort_band", "local_only", "needs_repo_files", "needs_visual", "primary_level", "secondary_kind", "secondary_level", "task_count", "wants_fast", "work_kind"]);
   assert.deepEqual(Object.keys(q.work_kind.criteria).sort(), [...WORK_KINDS].sort());
   assert.deepEqual(Object.keys(q.secondary_kind.criteria).sort(), ["none", ...WORK_KINDS].sort());
   const answers = (over) => ({
@@ -155,6 +153,7 @@ test("the question set is scorer_client's: ten answers, the second kind reconcil
       primary_level: { score: 1 },
       secondary_kind: { choice: "none" },
       secondary_level: { score: 0 },
+      needs_repo_files: { noul: 0.1 },
       local_only: { noul: 0.1 },
       needs_visual: { noul: 0.1 },
       wants_fast: { noul: 0.1 },

@@ -1,7 +1,8 @@
 # Search1API for Magpie
 
-Search1API web search, news, agentic search, page retrieval, sitemap discovery,
-and trending tools in [Magpie](https://usemagpie.ai/), with browser OAuth and
+Search1API web search, news, agentic search, page retrieval, Google Maps places,
+social media and e-commerce data, site crawls, sitemap discovery and trending
+tools in [Magpie](https://usemagpie.ai/), with browser OAuth and
 API key sign-in, plus Search1API as a web search API in Magpie's settings. The source lives in this community repository and is published as
 `@magpie-community/tools-search1api`. It uses native fetch with no runtime
 dependencies; request bodies and defaults match the original integration.
@@ -126,9 +127,23 @@ your Magpie tools endpoint.
 - `ask`: describe what to find; Search1API chooses engines and a time window
   and returns ranked results. Each completed call costs **5 credits**. It
   returns search results rather than a generated answer.
-- `crawl`: retrieve readable page content.
+- `crawl`: retrieve readable page content. `highlights` returns only the
+  passages that answer a question, and `summary` (with an optional
+  `summaryPrompt`) a short summary instead of the page.
 - `sitemap`: discover site links.
-- `trending`: GitHub or Hacker News trends.
+- `trending`: GitHub, Hacker News or X trends.
+- `maps`: local businesses and places on Google Maps, one page of up to 20
+  per call, with address, phone, website, rating and opening hours.
+- `query_dataset`: answers from a cross-checked fact dataset (GTA 6 gameplay)
+  instead of the open web.
+- `social`: structured data from X, Instagram, Facebook, TikTok, YouTube and
+  Reddit: profiles, posts, threads, comments, videos, transcripts and
+  in-platform search.
+- `ecommerce`: product search, details, offers, reviews and bestsellers from
+  Amazon, Walmart, eBay, Etsy, Flipkart, Myntra, Google Shopping and Wayfair.
+- `deepcrawl`: read many pages of one site in a single task, filtered by path
+  rules. A crawl that needs more time returns a `taskId`; calling again with
+  it collects the pages at no cost.
 - `send_feedback`: report a wrong or empty result, an unresolved error,
   mismatched docs or a missing capability to the Search1API team, through
   Search1API's `POST /feedback` API. It is free and needs a Search1API sign-in or API key. The report (message,
@@ -140,6 +155,18 @@ Search tool parameters follow the existing OpenCode integration. Search and news
 preserve optional `published_date` and per-result `metadata`; Ask preserves
 `intent`, `source`, `relevance`, and `errors`. Attribute Grokipedia results as
 “Powered by xAI”. Results are returned as JSON text.
+
+Each tool description states what a call costs. The `social` and `ecommerce`
+endpoint lists come from Search1API's MCP server (`src/verticals.ts`); a
+platform and endpoint that don't go together, or a call missing the param the
+endpoint needs, is refused before any request, so it isn't charged.
+
+When the Search1API account is out of credits, the API answers `402`. The
+error then says so and gives the top-up link
+(`https://s1.dev/pricing?utm_source=magpie#pay-as-you-go`), so the agent can
+tell the user what to do instead of retrying or reporting an outage. This text
+is fixed in the plugin; as for every other error, the response body is never
+read.
 
 Magpie gives tools a 55-second deadline. Cancellation is forwarded to fetch.
 Automatic request retries are disabled to keep calls within that deadline; OAuth
@@ -161,6 +188,15 @@ is a Search1API `search` call on Google with up to the number of results
 Magpie asks for, without page content. A refused request (401, 402, 429)
 keeps its status, so Magpie rests the account for search and asks the next
 search API.
+
+It can read pages too. Under **Settings → Models → Web search → Advanced →
+Read pages with**, pick Search1API, and a page an agent reads with Magpie's
+`web_fetch` tool (or the chat page reads) is read by Search1API's `crawl`
+endpoint, as the same account, instead of by Magpie's own download. Its URL
+goes to Search1API, so Magpie hands on only a URL at a public address; one on
+your computer or network is read by Magpie itself. When the read fails or
+comes back empty, Magpie reads the page itself. A Magpie without Read pages
+with in its settings keeps reading pages itself.
 
 ## Development
 

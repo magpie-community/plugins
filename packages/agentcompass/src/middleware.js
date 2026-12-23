@@ -21,11 +21,14 @@
  */
 
 import {
-  blockedRefusal,
+  refusalWithWait,
   candidateModelName,
   candidateOffers,
+  effortFixed,
   effortGoneWarning,
+  gatewayDecision,
   heldBundle,
+  heldRouteBlock,
   heldEffortOn,
   heldTarget,
   logRouteWarnings,
@@ -38,6 +41,7 @@ import {
   pinsFixEffort,
   sessionProfile,
   selectBestRoute,
+  taskWrapperOf,
 } from "./allocator.js";
 import { MAGPIE_HOST, canonicalModel, catalogTables, expandHostProviders, logWarning, magpieOptions, modelPinProblem, modelSpec, pinGiven, providerNamesOf, pyStrip, servedModel, splitEffortSuffix } from "./catalog.js";
 import { withoutUnconstrainingTag } from "./fleet.js";
@@ -98,6 +102,17 @@ function dropRouterFields(body) {
     for (const flag of flags) delete needs[flag];
     if (flags.length > 0) {
       if (Object.keys(needs).length === 0) delete body.needs;
+      dropped = true;
+    }
+  }
+  // The task is the caller's object, which the decision keeps for `onProvider`: fields are removed from a copy.
+  if (body.task && typeof body.task === "object") body.task = { ...body.task };
+  const task = body.task;
+  if (task && typeof task === "object") {
+    const flags = ["needs", "can_wait_hours"].filter((key) => key in task);
+    for (const key of flags) delete task[key];
+    if (flags.length > 0) {
+      if (Object.keys(task).length === 0) delete body.task;
       dropped = true;
     }
   }
@@ -394,7 +409,7 @@ export function heldTurn(cont, sessionState, facts, { pins, candidateModels, opt
       difficulty: sessionState?.difficulty || "routine",
       why: cont.why,
       held: true,
-      pinnedBundle: pins.pinnedBundle,
+      pinnedBundle: pins.pinnedBundle ?? pins.preferredBundle,
     },
   };
 }
@@ -406,14 +421,17 @@ export function heldTurn(cont, sessionState, facts, { pins, candidateModels, opt
  * held route whether it says so with `null`, `""` or not at all (`pinKeepsHold` compares it only with a bundle the pins name), so
  * those are one key: a typed listing judged from a new route and again from a held turn was ranked twice.
  */
-export function holdJudge(options, candidateModels, liveQuotas, now) {
+export function holdJudge(options, candidateModels, liveQuotas, now, current = null) {
   const judged = new Map();
-  return (pins, session) => {
+  const judge = (check, pins, session) => {
     const held = { model: session.target || session.model, effort: session.effort, pinnedBundle: session.pinnedBundle || null, profile: sessionProfile(session) };
-    const key = JSON.stringify([pins, held]);
-    if (!judged.has(key)) judged.set(key, pinKeepsHold(pins, held, { ...options, candidateModels, quotas: liveQuotas, now }));
+    const key = JSON.stringify([check.name, pins, held]);
+    if (!judged.has(key)) judged.set(key, check(pins, held, { ...options, candidateModels, quotas: liveQuotas, now, current }));
     return judged.get(key);
   };
+  const keeps = (pins, session) => judge(pinKeepsHold, pins, session);
+  keeps.blocks = (pins, session) => judge(heldRouteBlock, pins, session);
+  return keeps;
 }
 
 /**
@@ -430,7 +448,7 @@ export function routeDecider({ options, candidateModels, liveQuotas, now }) {
   const fixed = { candidateModels, catalog: options.catalog, quotas: liveQuotas, meteredOk: options.meteredOk, userScores: options.userScores, now };
   return (profile, inputs) => {
     const key = JSON.stringify([profile, inputs]);
-    if (!decided.has(key)) decided.set(key, selectBestRoute(profile, { ...fixed, ...inputs }));
+    if (!decided.has(key)) decided.set(key, gatewayDecision(selectBestRoute(profile, { ...fixed, ...inputs })));
     const decision = decided.get(key);
     return decision && typeof decision === "object" ? { ...decision } : decision;
   };
@@ -512,6 +530,9 @@ function routeClaimed(body, ctx, env, depth = 0) {
   const { options, store, now, candidateModels, hasExplicitCandidates, canRewriteModel, liveQuotas, judgeHold } = env;
   const facts = extractRequestFacts(body, ctx);
   const sessionKey = facts.sessionKey || computeSessionKey(body, ctx, facts.firstWords);
+  // A supplied profile is read before anything holds: an invalid one routes nothing, on a warm session as on a cold one.
+  const caller = resolveCallerProfile(facts.callerProfile, facts.hasVisualInput);
+  if (caller?.error) return { facts, sessionKey, record: null, decision: unroutedDecision(caller.error) };
   const chain = turnChain(body, facts);
   const affinityMode = options.affinityMode || options.affinity || "cache";
   let sessionState = sessionKey ? store.get(sessionKey, now, { keepExpired: true }) : null;
@@ -532,6 +553,7 @@ function routeClaimed(body, ctx, env, depth = 0) {
     pins,
     // A pin keeps the hold only on a bundle it names in this pool that can run (contract R3); a malformed one never does.
     pinKeepsHold: (session) => judgeHold(pins, session),
+    routeBlock: (session) => judgeHold.blocks(pins, session),
     affinityMode,
     availableModels: candidateModels,
     unhealthyModels: options.unhealthyModels,
@@ -552,8 +574,10 @@ function routeClaimed(body, ctx, env, depth = 0) {
     } else {
       const { keptEffort, pool } = turn;
       const heldEffort = turn.effort;
-      const typed = typedListing(turn.target, heldEffort, pins, candidateModels, options.catalog, (name) =>
-        judgeHold(pins, { ...sessionState, target: name, model: name, effort: heldEffort, pinnedBundle: null }));
+      const typed = typedListing(turn.target, heldEffort, pins, candidateModels, options.catalog, (name) => {
+        const listing = { ...sessionState, target: name, model: name, effort: heldEffort, pinnedBundle: null };
+        return judgeHold(pins, listing) && !judgeHold.blocks(pins, listing);
+      });
       const target = typed?.target || turn.target;
       const bundle = typed?.target ? typed.bundle : pool ? heldBundle(pool, target, heldEffort, options.catalog, pins) : null;
       const fromHistory = Boolean(sessionState?.replayed);
@@ -608,7 +632,6 @@ function routeClaimed(body, ctx, env, depth = 0) {
 
   // What this turn's text looks like is no ground for putting back the row the hold just refused (contract R2).
   // A pool or a pin holds on a turn with no text too: an image alone doesn't get past either (contract R2, R3).
-  const caller = resolveCallerProfile(facts.callerProfile, facts.hasVisualInput);
   const profile =
     cont.why === "effort_gone"
       ? sessionProfile(sessionState)
@@ -618,8 +641,9 @@ function routeClaimed(body, ctx, env, depth = 0) {
           ? noTextProfile(facts)
           : null;
   if (!profile) {
-    return { facts, sessionKey, record: null, decision: unroutedDecision(caller?.error || "no_task_profile") };
+    return { facts, sessionKey, record: null, decision: unroutedDecision("no_task_profile") };
   }
+  const wrapper = { ...taskWrapperOf(body.task, pins), profile };
   const unhealthyModels = [
     ...store.getUnhealthyModels(now),
     ...(Array.isArray(options.unhealthyModels) ? options.unhealthyModels : []),
@@ -629,7 +653,7 @@ function routeClaimed(body, ctx, env, depth = 0) {
   }
   const minContextTokens = cont.why === "outgrown" ? Number(facts.estimatedInputTokens || 0) : 0;
 
-  const decision = env.decide(profile, {
+  const decision = env.decide(wrapper, {
     unhealthyModels,
     minContextTokens,
     ...pins,
@@ -667,7 +691,7 @@ function routeClaimed(body, ctx, env, depth = 0) {
       const candidateAccountBlocked = Boolean(
         liveQuotas &&
           (areCandidatesAccountBlocked(candidateModels, liveQuotas, options, now) ||
-            selectBestRoute(profile, {
+            selectBestRoute(wrapper, {
               candidateModels,
               catalog: options.catalog,
               unhealthyModels,
@@ -696,7 +720,7 @@ function routeClaimed(body, ctx, env, depth = 0) {
     cont.why !== "compacted" &&
     cont.why !== "first" &&
     cont.why !== "worn" &&
-    !pinsFixEffort(pins)
+    !effortFixed(pins, decision)
   ) {
     const kept = keepsEffort(
       sessionState,
@@ -733,9 +757,19 @@ function routeClaimed(body, ctx, env, depth = 0) {
       held: false,
       anchor,
       profile: decision.profile,
-      pinnedBundle: pins.pinnedBundle,
+      pinnedBundle: pins.pinnedBundle ?? pins.preferredBundle,
     },
   };
+}
+
+/**
+ * The task this request states, as a held route is judged by it: its task fields, with the profile when it gave a valid one.
+ */
+function currentTask(body, ctx, stateRoute) {
+  const facts = extractRequestFacts(body, stateRoute?.profile ? { ...ctx, profile: stateRoute.profile } : ctx);
+  const pins = mergePinOptions(pinOptionsOf(magpieOptions(ctx.options)), body, body.task);
+  const profile = resolveCallerProfile(facts.callerProfile, facts.hasVisualInput)?.profile;
+  return { ...taskWrapperOf(body.task, pins), ...(profile ? { profile } : {}) };
 }
 
 /**
@@ -761,11 +795,12 @@ function sendUnrouted(body, ctx, decision, options) {
  */
 function rejectBlocked(body, ctx, blocked) {
   const options = magpieOptions(ctx?.options);
-  const pinned = Object.keys(mergePinOptions(pinOptionsOf(options), body, body.task)).length > 0;
+  // A bundle the task only prefers is no pin to refuse for.
+  const pinned = Object.keys(mergePinOptions(pinOptionsOf(options), body, body.task)).some((key) => key !== "preferredBundle");
   if (!pinned && !isVirtualModelName(body.model, options)) return null;
   ctx.state = ctx.state || {};
   ctx.state.routeBlocked = blocked;
-  return typeof ctx?.reject === "function" ? { rejected: ctx.reject(503, `agentcompass: ${blockedRefusal(blocked)}`) } : null;
+  return typeof ctx?.reject === "function" ? { rejected: ctx.reject(503, `agentcompass: ${refusalWithWait(blocked)}`) } : null;
 }
 
 export function onRequest(body, ctx = {}) {
@@ -846,7 +881,7 @@ export function onRequest(body, ctx = {}) {
               why: decision.continuation?.why || "first",
               held: Boolean(decision.continuation?.held),
               profile: decision.profile,
-              pinnedBundle: decision.pins?.pinnedBundle,
+              pinnedBundle: decision.pins?.pinnedBundle ?? decision.pins?.preferredBundle,
             },
             facts,
             now
@@ -868,7 +903,7 @@ export function onRequest(body, ctx = {}) {
         hasExplicitCandidates,
         canRewriteModel,
         liveQuotas,
-        judgeHold: holdJudge(options, candidateModels, liveQuotas, now),
+        judgeHold: holdJudge(options, candidateModels, liveQuotas, now, currentTask(body, ctx, stateRoute)),
         decide: routeDecider({ options, candidateModels, liveQuotas, now }),
       });
       decision = routed.decision;
@@ -892,6 +927,8 @@ export function onRequest(body, ctx = {}) {
         (decision.accountBlocked === true || hasModelsByProvider)
       ) {
         ctx.state = ctx.state || {};
+        // `onProvider`'s body no longer carries the task.
+        decision.task = body.task;
         ctx.state.agentcompass = decision;
         ctx.state.route = decision;
       }
@@ -905,6 +942,7 @@ export function onRequest(body, ctx = {}) {
           error: decision.error || "no_route",
           warnings: decision.warnings,
           refusal: decision.refusal,
+          ...(decision.wait_for ? { wait_for: decision.wait_for } : {}),
         });
         if (refused) return refused.rejected;
       }
@@ -913,6 +951,7 @@ export function onRequest(body, ctx = {}) {
 
     withSentEffort(decision, candidateModels, options.catalog);
     ctx.state = ctx.state || {};
+    decision.task = body.task;
     ctx.state.agentcompass = decision;
     ctx.state.route = decision;
 
@@ -1037,8 +1076,8 @@ export function onProvider(body, ctx = {}) {
 
     if (needProviderRoute) {
       const store = options.continuityStore || defaultContinuityStore;
-      const pins = mergePinOptions(pinOptionsOf(options), prevDecision.pins);
-      const routed = selectBestRoute(prevProfile, {
+      const pins = { ...mergePinOptions(pinOptionsOf(options)), ...(prevDecision.pins || {}) };
+      const routed = gatewayDecision(selectBestRoute({ ...taskWrapperOf(prevDecision.task || body.task, pins), profile: prevProfile }, {
         candidateModels: providerPool,
         catalog: options.catalog,
         unhealthyModels: [
@@ -1053,11 +1092,11 @@ export function onProvider(body, ctx = {}) {
         // The rows on the other presets: a model named with another preset's prefix names those, never this preset's.
         pinOnlyModels: elsewhere,
         ...pins,
-      });
+      }));
       logRouteWarnings(routed.warnings);
       if (routed.ok && routed.targetModel) {
         const routedEffort = routed.targetEffort || prevDecision.targetEffort || "high";
-        const judgeHold = holdJudge(options, providerPool, liveQuotas, now);
+        const judgeHold = holdJudge(options, providerPool, liveQuotas, now, taskWrapperOf(prevDecision.task, pins));
         const typed = typedListing(routed.targetModel, routedEffort, pins, providerPool, options.catalog, (name) =>
           judgeHold(pins, { target: name, model: name, effort: routedEffort, profile: routed.profile }));
         const targetModel = typed?.target || routed.targetModel;

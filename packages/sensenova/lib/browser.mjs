@@ -1,103 +1,66 @@
-/**
- * 受控浏览器登录：用本机 Edge/Chrome 的一个临时实例完成 OAuth 授权码捕获。
- *
- * The login capture follows the console's own OIDC walk, stopped at the redirect through CDP:
- *   the plugin: a temporary Chromium window; CDP stops the redirect where it lands and reads the code
- *
- *
- * 两者都保证：
- *   - 抓取发生在官方 SPA 消费 code 之前（SPA 从未加载，code 从未到过它的手上）；
- *   - code 用**我们自己生成的 PKCE verifier** 交换（手工 state 不被官方 SPA 承认）；
- *   - 登录全程落在一次性 profile 里，不碰日常浏览器的 cookie 与登录态，
- *     关闭时整个 profile 目录删除。
- *
- * 回调到达时用一张"登录成功"页面替换掉导航（Fetch.fulfillRequest），
- * 而不是放行——这样 SPA 依然不会执行。
- *
- * 两处针对 Bun 1.3.1（Windows）原生崩溃的规避，改代码前请先看 detach() 与
- * removeProfile() 的说明：收尾时**不**调用 WebSocket.close()，也**不**用
- * Bun 的 rmSync 递归删目录——两者单独测没事，和"CDP 会话刚结束"叠在一起会
- * 偶发 panic: Segmentation fault，而插件宿主是长驻进程，崩了会连累 magpie。
- */
-
-import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+// OIDC must stop at the redirect: the console SPA would otherwise consume the code before PKCE exchange.
+import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  browserCandidates as installed,
+  cleanBrowserEnv,
+  connectCDP,
+  openBrowser,
+  openIsolatedTab,
+} from "../browser-runtime.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Cookies from `cookies()` → Storage.setCookies 条目：点号域保持 domain（不能扩宽
+ *  host-only cookie），普通域改写成 url；缺 name/domain 的丢弃；不改传入对象。 */
+export function seedCookies(cookies) {
+  return (Array.isArray(cookies) ? cookies : [])
+    .filter((c) => c?.name && c?.domain)
+    .map(({ domain, ...c }) => (domain.startsWith(".") ? { ...c, domain } : { ...c, url: `https://${domain}/` }));
+}
 
 /** 默认只拦官方控制台域名的请求（自测时可用本地域名复现同一流程）。 */
 const DEFAULT_CALLBACK_HOST = "platform.sensenova.cn";
 
-/** 浏览器候选（Windows 优先；未来 mac/linux 同规则）。MAGPIE_SENSENOVA_BROWSER 可覆盖。 */
-function candidates() {
-  const env = process.env.MAGPIE_SENSENOVA_BROWSER;
-  const out = [];
-  if (env) out.push(env);
-  const pf = process.env.ProgramFiles;
-  const pf86 = process.env["ProgramFiles(x86)"];
-  const local = process.env.LOCALAPPDATA;
-  const home = process.env.HOME;
-  if (process.platform === "win32") {
-    if (pf86) out.push(join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"));
-    if (pf) out.push(join(pf, "Microsoft", "Edge", "Application", "msedge.exe"));
-    if (pf86) out.push(join(pf86, "Google", "Chrome", "Application", "chrome.exe"));
-    if (pf) out.push(join(pf, "Google", "Chrome", "Application", "chrome.exe"));
-    if (local) out.push(join(local, "Google", "Chrome", "Application", "chrome.exe"));
-    if (local) out.push(join(local, "Microsoft", "Edge", "Application", "msedge.exe"));
-  } else if (process.platform === "darwin") {
-    out.push("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge");
-    out.push("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
-    out.push("/Applications/Chromium.app/Contents/MacOS/Chromium");
-  } else {
-    out.push("/usr/bin/microsoft-edge", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser");
+/**
+ * The explicit SENSENOVA_BROWSER_CDP endpoint, or an error for one that is not
+ * an HTTP(S)/WS(S) URL without credentials. Empty means local sign-in.
+ */
+export function cdpConfig(address) {
+  const raw = String(address ?? "").trim();
+  if (!raw) return { cdp: "" };
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    url = null;
   }
-  if (home) out.push(join(home, "Applications", "Chromium.app", "Contents", "MacOS", "Chromium"));
-  return out;
+  if (!url || url.username || url.password || !["http:", "https:", "ws:", "wss:"].includes(url.protocol)) {
+    return {
+      cdp: "",
+      error: "SENSENOVA_BROWSER_CDP 需要使用 http(s):// 或 ws(s)://，且不能包含用户名或密码。",
+    };
+  }
+  return { cdp: url.href };
 }
 
-/** 找到所有可用的 Chromium 系浏览器（去重）。 */
-export function browserCandidates(explicit) {
-  if (explicit && typeof explicit === "string") {
-    if (existsSync(explicit)) return [explicit];
-    throw new Error(`指定的浏览器不存在: ${explicit}`);
-  }
-  const seen = new Set();
-  const out = [];
-  for (const p of candidates()) {
-    if (p && existsSync(p) && !seen.has(p)) {
-      seen.add(p);
-      out.push(p);
-    }
-  }
-  if (!out.length) {
+export function browserCandidates(explicit, { platform = process.platform, env = process.env, exists } = {}) {
+  const found = installed({ explicit, preferred: env.MAGPIE_SENSENOVA_BROWSER, edgeFirst: true, platform, env, exists });
+  if (explicit && !found.length) throw new Error(`指定的浏览器不存在: ${explicit}`);
+  if (!found.length) {
     throw new Error(
-      "没有找到 Microsoft Edge 或 Chrome。请安装 Edge，或用环境变量 MAGPIE_SENSENOVA_BROWSER 指定浏览器可执行文件路径。",
+      "没有找到 Microsoft Edge、Google Chrome、Chromium、Brave 或 Thorium。请安装其中一个，或在插件选项 browser 里填浏览器的可执行文件或所在文件夹（也可以用环境变量 MAGPIE_SENSENOVA_BROWSER）。",
     );
   }
-  return out;
+  return found;
 }
 
 /** 找到首选的 Chromium 系浏览器；找不到时给出可操作的报错。 */
-export function findBrowser(explicit) {
-  return browserCandidates(explicit)[0];
-}
-
-/**
- * 给浏览器一个干净的环境。
- *
- * magpie 的 GUI 宿主会带 `__COMPAT_LAYER` 之类的兼容层变量；Edge 继承后
- * 会走 `--edge-skip-compat-layer-relaunch` 重启，重启后的进程不写
- * `DevToolsActivePort`，窗口就停在 about:blank。CLI 启动没有这些变量，
- * 所以同一套代码在 CLI 里正常、在 app 里黑屏。
- */
-function browserEnv() {
-  const env = { ...process.env };
-  for (const key of ["__COMPAT_LAYER", "COMPAT_LAYER", "CHROME_HEADLESS", "ELECTRON_RUN_AS_NODE"]) {
-    delete env[key];
-  }
-  return env;
+export function findBrowser(explicit, options) {
+  return browserCandidates(explicit, options)[0];
 }
 
 function escapeHtml(text) {
@@ -120,128 +83,6 @@ function htmlPage(title, body, ok) {
   p { margin:0; color:#9aa0a6; font-size:13.5px; }
 </style></head>
 <body><main><div class="badge">${ok ? "✅" : "⚠️"}</div><h1>${escapeHtml(title)}</h1><p>${escapeHtml(body)}</p></main></body></html>`;
-}
-
-/** 极简 CDP 客户端：send(method, params) + on(event)。 */
-class Cdp {
-  constructor(ws) {
-    this.ws = ws;
-    this.seq = 0;
-    this.pending = new Map();
-    this.handlers = new Set();
-    this.closers = new Set();
-    ws.onmessage = (e) => this.dispatch(e);
-    ws.onclose = () => {
-      for (const fn of this.closers) {
-        try {
-          fn();
-        } catch {}
-      }
-    };
-  }
-
-  static async connect(port, { timeoutMs = 20_000 } = {}) {
-    const deadline = Date.now() + timeoutMs;
-    let page = null;
-    while (Date.now() < deadline && !page) {
-      try {
-        const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(3000) });
-        const list = await res.json();
-        page = list.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
-      } catch {
-        /* 端口刚起来时可能还没有页面目标 */
-      }
-      if (!page) await sleep(100);
-    }
-    if (!page) throw new Error("浏览器的调试端口没有可用的页面目标");
-
-    const ws = new WebSocket(page.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("连接浏览器调试 WebSocket 超时")), 10_000);
-      ws.onopen = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      ws.onerror = () => {
-        clearTimeout(timer);
-        reject(new Error("浏览器调试 WebSocket 连接失败"));
-      };
-    });
-    return new Cdp(ws);
-  }
-
-  dispatch(e) {
-    let msg = null;
-    try {
-      msg = JSON.parse(typeof e.data === "string" ? e.data : "");
-    } catch {
-      return;
-    }
-    if (msg?.id && this.pending.has(msg.id)) {
-      const { resolve, reject } = this.pending.get(msg.id);
-      this.pending.delete(msg.id);
-      if (msg.error) reject(new Error(msg.error.message ?? JSON.stringify(msg.error)));
-      else resolve(msg.result);
-      return;
-    }
-    if (msg?.method) {
-      for (const fn of this.handlers) {
-        try {
-          fn(msg);
-        } catch {}
-      }
-    }
-  }
-
-  send(method, params = {}) {
-    return new Promise((resolve, reject) => {
-      const id = ++this.seq;
-      this.pending.set(id, { resolve, reject });
-      try {
-        this.ws.send(JSON.stringify({ id, method, params }));
-      } catch (e) {
-        this.pending.delete(id);
-        reject(e);
-      }
-    });
-  }
-
-  on(fn) {
-    this.handlers.add(fn);
-  }
-
-  onClose(fn) {
-    this.closers.add(fn);
-  }
-
-  /**
-   * 丢掉引用但不调用 ws.close()。
-   *
-   * Bun 1.3.1 在 Windows 上"关掉 CDP WebSocket + 立刻杀进程/删目录"会偶发
-   * 原生段错误（panic: Segmentation fault）。插件宿主是长驻进程，崩了会连累
-   * 整个 magpie，所以这里只解除回调引用：浏览器进程被杀之后这条连接自然断开，
-   * 迟到的 onclose 也不会再触发任何东西。
-   */
-  detach() {
-    this.handlers.clear();
-    this.closers.clear();
-    this.pending.clear();
-    this.ws = null;
-  }
-}
-
-/** 结束整个浏览器进程树（Windows 上 child.kill 不够干净）。 */
-function killTree(child) {
-  if (!child || child.exitCode !== null || child.killed) return;
-  try {
-    if (process.platform === "win32") {
-      spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore", windowsHide: true });
-    } else {
-      child.kill("SIGKILL");
-    }
-  } catch {
-    /* 进程可能已经退出 */
-  }
 }
 
 /**
@@ -284,25 +125,152 @@ async function removeProfile(dir) {
   return !existsSync(dir);
 }
 
-async function waitForDebugPort(portFile, child, timeoutMs = 25_000) {
-  const deadline = Date.now() + timeoutMs;
-  let exited = false;
-  child.once("exit", () => {
-    exited = true;
-  });
-  while (Date.now() < deadline) {
-    try {
-      const port = Number(readFileSync(portFile, "utf8").split("\n")[0]);
-      if (Number.isInteger(port) && port > 0) return port;
-    } catch {
-      /* 文件还没写出来 */
+// Only local runtime pages expose request routing; the isolated tab needs its own Fetch subscription.
+async function cdpPage(conn, tab) {
+  const { sessionId } = await conn.send("Target.attachToTarget", { targetId: tab.targetId, flatten: true });
+  if (!sessionId) throw new Error("Chromium 没有返回页面会话");
+  const events = new EventEmitter();
+  conn.subscribe(sessionId, events);
+  const send = (method, params = {}) => conn.send(method, params, sessionId);
+  return {
+    on: (name, fn) => {
+      events.on(name, fn);
+      return () => events.off(name, fn);
+    },
+    async route(pattern, handler) {
+      if (events.listenerCount("Fetch.requestPaused")) throw new Error("a request route is already active");
+      const listener = ({ requestId, request }) => {
+        let answered = false;
+        const respond = (method, params) => {
+          if (answered) return;
+          answered = true;
+          return send(method, { requestId, ...params });
+        };
+        void (async () => {
+          try {
+            await handler({
+              url: () => request.url,
+              continue: () => respond("Fetch.continueRequest", {}),
+              fulfill: ({ body, contentType = "text/html; charset=utf-8" }) => respond("Fetch.fulfillRequest", {
+                responseCode: 200,
+                responseHeaders: [{ name: "content-type", value: contentType }],
+                body: Buffer.from(body).toString("base64"),
+              }),
+            });
+          } finally {
+            // An unanswered interception must neither stall navigation nor reach the network.
+            if (!answered) await respond("Fetch.failRequest", { errorReason: "Aborted" });
+          }
+        })().catch(() => {});
+      };
+      events.on("Fetch.requestPaused", listener);
+      try {
+        await send("Fetch.enable", { patterns: [{ urlPattern: pattern, requestStage: "Request" }] });
+      } catch (error) {
+        events.off("Fetch.requestPaused", listener);
+        throw error;
+      }
+    },
+    async goto(url) {
+      const { errorText } = await send("Page.navigate", { url });
+      if (errorText) throw new Error(`无法打开 ${url}：${errorText}`);
+    },
+  };
+}
+
+/**
+ * Watch one tab for the authorization redirect and settle with the code.
+ *
+ * The route stays active until the tab stops, even on cancellation: an
+ * unanswered interception must not reach the network. A closed window rejects
+ * too, because a user who closed it will not finish in it.
+ */
+async function captureRedirect(page, { callbackHost, expectedState, timeoutMs, log }) {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  let timer;
+  const stop = () => clearTimeout(timer);
+  const result = promise.finally(stop);
+  // The host may abandon the callback when the user cancels sign-in.
+  result.catch(() => {});
+  page.on("close", () => reject(new Error("登录窗口被关闭了")));
+  await page
+    .route(`*${callbackHost}*`, async (request) => {
+      const url = new URL(request.url());
+      const code = url.searchParams.get("code") ?? "";
+      const error = url.searchParams.get("error") ?? "";
+      const state = url.searchParams.get("state") ?? "";
+      if (url.hostname !== callbackHost || (!code && !error)) return request.continue();
+      if (expectedState && state !== expectedState) {
+        log("回调 state 与本会话不匹配，放行并继续等待");
+        return request.continue();
+      }
+      const detail = url.searchParams.get("error_description") || error;
+      const body = error
+        ? htmlPage("登录没有完成", detail, false)
+        : htmlPage("登录成功", "此窗口可以关闭，凭据正在交给 magpie。", true);
+      // A closed window can interrupt the local response without invalidating an issued code.
+      await request.fulfill({ body }).catch(() => {});
+      if (error) return reject(new Error(`平台拒绝了这次登录：${detail}`));
+      log("已捕获授权码");
+      resolve({ code, state, redirectUrl: url.href });
+    })
+    .catch(reject);
+  timer = setTimeout(() => reject(new Error("登录超时：没有在浏览器里完成登录")), timeoutMs);
+  return { result, stop };
+}
+
+function cdpSession({ conn, tab, watch }) {
+  let closing;
+  return {
+    result: watch.result,
+    browserContextId: tab.browserContextId,
+    cookies: () => tab.cookies(),
+    close: ({ keepContext = false } = {}) =>
+      (closing ??= (async () => {
+        watch.stop();
+        try {
+          await tab.close({ keepContext });
+        } finally {
+          await conn.close();
+        }
+      })()),
+  };
+}
+
+export async function startCdpCapture({ cdpURL, browserContextId, cookies, authorizeUrl, expectedState, callbackHost = DEFAULT_CALLBACK_HOST, timeoutMs, log }) {
+  const conn = await connectCDP(cdpURL, { timeout: 5000 });
+  let tab;
+  try {
+    if (browserContextId) {
+      const { browserContextIds } = await conn.send("Target.getBrowserContexts");
+      if (browserContextIds.includes(browserContextId)) {
+        await conn.close();
+        return null;
+      }
     }
-    if (exited) throw new Error("浏览器启动后立刻退出了（被策略拦截？）");
-    await sleep(120);
+    tab = await openIsolatedTab(conn, { url: "about:blank", createContext: true });
+    if (cookies) {
+      // A Domain attribute would widen host-only cookies and invalidate __Host- cookies.
+      await conn.send("Storage.setCookies", {
+        browserContextId: tab.browserContextId,
+        cookies: seedCookies(cookies),
+      });
+    }
+    const page = await cdpPage(conn, tab);
+    const watch = await captureRedirect(page, { callbackHost, expectedState, timeoutMs, log });
+    const session = cdpSession({ conn, tab, watch });
+    const result = session.result.catch(async (error) => {
+      await session.close().catch(() => {});
+      throw error;
+    });
+    // The host may abandon the callback when the user cancels sign-in.
+    result.catch(() => {});
+    void page.goto(authorizeUrl).catch(() => log("授权页面导航未完成"));
+    return { ...session, result };
+  } catch (error) {
+    try { await tab?.close(); } finally { await conn.close(); }
+    throw error;
   }
-  throw new Error(
-    "浏览器没有写出调试端口，启动失败。若 magpie 以管理员或兼容模式运行，请用普通权限重启后再试；也可以改用“仅 API Key”登录。",
-  );
 }
 
 /**
@@ -314,10 +282,16 @@ async function waitForDebugPort(portFile, child, timeoutMs = 25_000) {
  * @param {number} [o.timeoutMs] 用户完成登录的总预算
  * @param {boolean} [o.headless] 无头（自测用；真实登录必须有头，用户要能看见并操作）
  * @param {string} [o.browserPath] 指定浏览器可执行文件
+ * @param {string} [o.cdpURL] 已连接的专用 Chromium；设置后不启动本机浏览器
+ * @param {Array<object>} [o.cookies] 要先种进本机一次性 profile 的 cookie
+ *   （恢复登录用，形状同 Storage.setCookies 的条目；带 domain 的按
+ *   startCdpCapture 同样映射）。不传则不种。
  * @param {(msg: string) => void} [o.log] 诊断日志
- * @returns {Promise<{result: Promise<{code: string, state: string, redirectUrl: string}>, close: () => Promise<void>}>}
+ * @returns {Promise<{result: Promise<{code: string, state: string, redirectUrl: string}>, close: (o?: {keepContext?: boolean}) => Promise<void>, cookies: () => Promise<Array<object>>}>}
  *   result 在抓到 code 时兑现；窗口被关 / 用户拒绝 / 超时会拒绝。
  *   close() 关浏览器 + 删临时 profile（幂等；失败路径也会自动收尾）。
+ *   cookies() 读当前 profile 的全部 cookie（登录成功后存恢复材料用）。
+ *   keepContext 只对 CDP 有意义：登录成功时保留该账号的隔离上下文。
  */
 export async function startLoginCapture({
   authorizeUrl,
@@ -326,182 +300,61 @@ export async function startLoginCapture({
   timeoutMs = 8 * 60 * 1000,
   headless = false,
   browserPath,
+  cdpURL = "",
+  cookies,
   log = () => {},
 }) {
+  if (cdpURL) return startCdpCapture({ cdpURL, authorizeUrl, expectedState, callbackHost, timeoutMs, log });
   const exes = browserCandidates(browserPath);
   // 环境变量指定的浏览器不存在时 candidates() 会静默跳过——至少说一声。
   const envBrowser = process.env.MAGPIE_SENSENOVA_BROWSER;
-  if (envBrowser && !existsSync(envBrowser)) {
+  if (!browserPath && envBrowser && !installed({ explicit: envBrowser }).length) {
     log(`MAGPIE_SENSENOVA_BROWSER 指定的浏览器不存在，已忽略: ${envBrowser}`);
   }
   if (process.env.__COMPAT_LAYER || process.env.COMPAT_LAYER) {
     log("检测到兼容层变量，浏览器启动时会移除，避免 Edge 重启后丢失调试端口");
   }
 
-  let child = null;
-  let profileDir = "";
-  let portFile = "";
-  let cdp = null;
-
-  for (let idx = 0; idx < exes.length; idx++) {
-    const exe = exes[idx];
+  let handle, page, profileDir;
+  for (const [idx, browser] of exes.entries()) {
     profileDir = mkdtempSync(join(tmpdir(), "magpie-sensenova-login-"));
-    portFile = join(profileDir, "DevToolsActivePort");
-    const args = [
-      `--user-data-dir=${profileDir}`,
-      "--remote-debugging-port=0",
-      "--no-first-run",
-      "--no-default-browser-check",
-      // 隐私：把浏览器自己的后台联网关掉。登录窗口只该跟商汤通信——这几项关掉的是
-      // 组件更新、实验变体、账号同步、崩溃上报、域名可靠性探测等浏览器自身的请求；
-      // 页面发起的请求（登录页、跳转）不受影响。收尾时整个 profile 目录删除。
-      "--disable-background-networking",
-      "--disable-component-update",
-      "--disable-sync",
-      "--disable-default-apps",
-      "--no-service-autorun",
-      "--disable-breakpad",
-      "--no-pings",
-      "--window-size=480,800",
-      "about:blank",
-    ];
-    if (headless) args.unshift("--headless=new");
-
-    log(headless ? `启动无头登录浏览器: ${exe}` : `打开登录窗口（${exe}）`);
-    child = spawn(exe, args, { stdio: "ignore", env: browserEnv() });
-
+    log(headless ? `启动无头登录浏览器: ${browser}` : `打开登录窗口（${browser}）`);
     try {
-      const port = await waitForDebugPort(portFile, child, 25_000);
-      log(`调试端口 ${port}`);
-      cdp = await Cdp.connect(port);
+      handle = await openBrowser({
+        browser, profile: profileDir, transport: "port", headless, env: cleanBrowserEnv(process.env),
+        args: [
+          "--disable-background-networking", "--disable-component-update", "--no-service-autorun",
+          "--disable-breakpad", "--no-pings", "--window-size=480,800",
+        ],
+      });
+      page = await handle.page();
+      if (cookies?.length) {
+        const seed = seedCookies(cookies);
+        if (seed.length) await handle.send("Storage.setCookies", { cookies: seed });
+      }
       break;
-    } catch (e) {
-      killTree(child);
-      await sleep(300);
-      await removeProfile(profileDir); // 启动失败的清理必须等它做完，别留下含登录态的目录
-      if (idx < exes.length - 1) {
-        log(`浏览器 ${exe} 启动失败（${e?.message ?? e}），尝试备选: ${exes[idx + 1]}`);
-        continue;
-      }
-      throw e;
+    } catch (error) {
+      await handle?.close();
+      await removeProfile(profileDir);
+      if (idx === exes.length - 1) throw error;
+      log(`浏览器 ${browser} 启动失败（${error.message}），尝试备选: ${exes[idx + 1]}`);
     }
   }
 
-  let settled = false;
-  let cleaned = false;
-  let timer = null;
-  let readyResolve = null;
-  const ready = new Promise((resolve) => {
-    readyResolve = resolve;
+  const watch = await captureRedirect(page, { callbackHost, expectedState, timeoutMs, log });
+  let closing;
+  const close = () => closing ??= (async () => {
+    watch.stop();
+    // Keep the callback route active until the browser stops, even on cancellation.
+    await handle.close();
+    if (!(await removeProfile(profileDir))) log(`临时 profile 没能删掉（不影响登录）：${profileDir}`);
+  })();
+  const result = watch.result.catch(async (error) => {
+    await close();
+    throw error;
   });
-
-  const cleanup = async () => {
-    if (cleaned) return;
-    cleaned = true;
-    if (timer) clearTimeout(timer);
-    cdp?.detach(); // 不关 ws：见 detach() 的说明
-    killTree(child);
-    await sleep(600); // 让进程真的死透，再动 profile 目录
-    if (!(await removeProfile(profileDir))) {
-      log(`临时 profile 没能删掉（不影响登录）：${profileDir}`);
-    }
-  };
-
-  const result = new Promise((resolve, reject) => {
-    const ok = (value) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      resolve(value);
-    };
-    const fail = (error) => {
-      if (settled) return;
-      settled = true;
-      void cleanup().finally(() => reject(error instanceof Error ? error : new Error(String(error))));
-    };
-
-    (async () => {
-      try {
-        await cdp.send("Page.enable");
-        await cdp.send("Fetch.enable", {
-          patterns: [{ urlPattern: `*${callbackHost}*`, requestStage: "Request" }],
-        });
-
-        cdp.on((evt) => {
-          if (evt.method !== "Fetch.requestPaused") return;
-          void onPaused(evt.params, { cdp, expectedState, callbackHost, ok, fail, log });
-        });
-        cdp.onClose(() => fail(new Error("登录窗口被关闭了")));
-        child.once("exit", () => fail(new Error("登录窗口被关闭了")));
-
-        timer = setTimeout(() => fail(new Error("登录超时：没有在浏览器里完成登录")), timeoutMs);
-        cdp.send("Page.navigate", { url: authorizeUrl }).catch((e) => log(`导航命令返回: ${e?.message ?? e}`));
-      } catch (e) {
-        fail(e);
-      } finally {
-        readyResolve(cdp);
-      }
-    })();
-  });
-  result.catch(() => {}); // 用户取消时可能没人 await，这里兜住未处理拒绝
-
-  const navigate = async (url) => {
-    const client = await ready;
-    if (!client) throw new Error("浏览器没起来，无法导航");
-    return client.send("Page.navigate", { url });
-  };
-
-  return { result, close: cleanup, navigate, profileDir };
-}
-
-async function onPaused(params, ctx) {
-  const { cdp, expectedState, callbackHost, ok, fail, log } = ctx;
-  const { requestId, request } = params;
-  const url = request?.url ?? "";
-
-  let parsed = null;
-  try {
-    parsed = new URL(url);
-  } catch {}
-
-  const code = parsed?.searchParams.get("code") ?? "";
-  const error = parsed?.searchParams.get("error") ?? "";
-  const state = parsed?.searchParams.get("state") ?? "";
-
-  // 不是回调：放行（授权请求本身、页面其它请求都会走到这里）
-  if (!parsed || parsed.hostname !== callbackHost || (!code && !error)) {
-    void cdp.send("Fetch.continueRequest", { requestId }).catch(() => {});
-    return;
-  }
-
-  if (expectedState && state !== expectedState) {
-    log("回调 state 与本会话不匹配，放行并继续等待");
-    void cdp.send("Fetch.continueRequest", { requestId }).catch(() => {});
-    return;
-  }
-
-  if (error) {
-    const detail = parsed.searchParams.get("error_description") || error;
-    await fulfillPage(cdp, requestId, htmlPage("登录没有完成", detail, false));
-    fail(new Error(`平台拒绝了这次登录：${detail}`));
-    return;
-  }
-
-  // 先替换页面（SPA 不执行），再交付 code——fulfill 失败不影响 code 有效性
-  await fulfillPage(cdp, requestId, htmlPage("登录成功", "此窗口可以关闭，凭据正在交给 magpie。", true));
-  log("已捕获授权码");
-  ok({ code, state, redirectUrl: parsed.toString() });
-}
-
-async function fulfillPage(cdp, requestId, html) {
-  try {
-    await cdp.send("Fetch.fulfillRequest", {
-      requestId,
-      responseCode: 200,
-      responseHeaders: [{ name: "content-type", value: "text/html; charset=utf-8" }],
-      body: Buffer.from(html, "utf8").toString("base64"),
-    });
-  } catch {
-    /* 窗口在最后一刻被关掉之类，忽略 */
-  }
+  // The host may abandon the callback when the user cancels sign-in.
+  result.catch(() => {});
+  void page.goto(authorizeUrl).catch((e) => log("授权页面导航未完成: " + (e?.message ?? e)));
+  return { result, close, navigate: page.goto, profileDir, cookies: () => handle.cookies() };
 }

@@ -212,6 +212,48 @@ describe("real agents see the image", () => {
     }
   });
 
+  // #2810: a PDF reaches the model request as Anthropic's base64 PDF document block, byte for byte
+  it.runIf(has("AC_REAL_CLAUDE"))("Claude Code gets a PDF as a document block", async () => {
+    const env = isolate({ ANTHROPIC_BASE_URL: fake.url, ANTHROPIC_API_KEY: "fake" });
+    const before = fake.requests.length;
+    const pdf = join(env.home, "report.pdf");
+    const bytes = Buffer.from("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n");
+    writeFileSync(pdf, bytes);
+    const bin = await resolveBinWith("claude", { find: () => [process.env.AC_REAL_CLAUDE!] });
+    if (!bin.ok) throw new Error(bin.reason);
+    const session = new ClaudeSession({ threadId: "real", cwd: env.home, model: "claude-sonnet-4-5", mode: "default", effort: null, resumeId: null, bin });
+    try {
+      const events: ProviderEvent[] = [];
+      const iter = session.events[Symbol.asyncIterator]();
+      await session.send({ text: "What is in this PDF?", images: [{ path: pdf, mime: "application/pdf" }] });
+      const end = Date.now() + 200000;
+      while (Date.now() < end) {
+        const r = await Promise.race([iter.next(), new Promise<null>((ok) => setTimeout(() => ok(null), end - Date.now()))]);
+        if (!r || r.done) break;
+        events.push(r.value);
+        if (r.value.type === "turn_ended") break;
+      }
+      const docs: any[] = [];
+      const walk = (v: unknown) => {
+        if (Array.isArray(v)) return v.forEach(walk);
+        if (!v || typeof v !== "object") return;
+        const o = v as Record<string, any>;
+        if (o.type === "document" && o.source) docs.push(o.source);
+        Object.values(o).forEach(walk);
+      };
+      fake.requests.slice(before).forEach((r) => walk(r.body));
+      console.log("[claude] model request documents", JSON.stringify(docs.map((d) => ({ type: d.type, media_type: d.media_type, same: d.data === bytes.toString("base64") }))), "| turn", ended(events)?.status, ended(events)?.error ?? "");
+      expect(docs.some((d) => d.type === "base64" && d.media_type === "application/pdf" && d.data === bytes.toString("base64"))).toBe(true);
+      expect(ended(events)?.status).toBe("completed");
+      expect(events.some((e) => e.type === "notice")).toBe(false);
+    } finally {
+      await session.close();
+      delete process.env.ANTHROPIC_BASE_URL;
+      delete process.env.ANTHROPIC_API_KEY;
+      env.restore();
+    }
+  });
+
   for (const [id, key] of [["devin", "AC_REAL_DEVIN"], ["cursor", "AC_REAL_CURSOR"]] as const) {
     it.runIf(has(key))(`${id}: advertises images and gets an image block (its model needs a sign-in)`, async () => {
       const env = isolate();

@@ -1,14 +1,20 @@
+import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import { assertConsoleSession, cacheRoot, defaultProfile, expandPath, extractConsoleIdentity, safeGoto, validateBillingAccount, validateProfileDirectory, validateProject, withPage } from "./browser.mjs"
+import { CONSOLE_SIGN_IN_REQUIRED, assertConsoleSession, cacheRoot, cdpEndpoint, checkConsoleSession, defaultProfile, expandPath, extractConsoleIdentity, safeGoto, validateBillingAccount, validateProfileDirectory, validateProject, withCdpPage, withPage } from "./browser.mjs"
 import { take } from "./lock.mjs"
 import { effectiveAuthMode, resolveProject, validateAccount } from "./credentials.mjs"
 
 const normalize = (value) => String(value ?? "").replace(/\s+/g, " ").trim()
-// Failures that say something about the network at this moment rather than
-// about the account: they are remembered for a minute, not twenty.
 const NETWORK_FAILURE = /ERR_(?:TIMED_OUT|CONNECTION|NETWORK|INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|PROXY|TUNNEL|SSL|EMPTY_RESPONSE)|net::ERR_|timed out after|TimeoutError|ECONNRESET|ETIMEDOUT|ENOTFOUND|socket hang up/i
+const CHROME_FAILURE = /^Chrome (?:did not open a page|closed the debugging connection|could not be started|exited \(|was closed)|^Google Cloud page closed/i
+const transientFailure = (failure) => {
+  const message = failure.message ?? failure.error ?? ""
+  return failure.retryDelay !== undefined || failure.name === "TimeoutError"
+    || failure.code === "cdp_closed" || failure.code === "browser_launch_failed"
+    || NETWORK_FAILURE.test(message) || CHROME_FAILURE.test(message)
+}
 const column = (headers, name) => headers.findIndex((h) => normalize(h).toLowerCase() === name)
 // The currencies a credit can be read in. A billing account is read in USD
 // unless billingCurrencies names another one for it: the Console writes yen
@@ -257,7 +263,11 @@ async function readPage(page, options) {
   // account waiting out the whole timeout before its currency was named.
   await page.waitForFunction(() => /\btranslated-(?:ltr|rtl)\b/.test(document.documentElement?.className ?? "")
     || [...document.querySelectorAll("tbody tr, [role='row']")].some((row) => row.querySelector("td, [role='gridcell'], [role='cell']") && /\d/.test(row.innerText)), undefined, { timeout: wait(30000) })
-    .catch(() => { throw new Error("Google Cloud Credits table was not found or is empty; the session may be expired, the page may still be loading, or its layout changed") })
+    .catch(async (error) => {
+      // A redirect can replace the Console while the credits table is loading.
+      if (error.name !== "TimeoutError" || !(await checkConsoleSession(page))) throw error
+      throw new Error("Google Cloud Credits table was not found or is empty. The page may still be loading or its layout changed")
+    })
   if (await translated(page)) throw new Error(TRANSLATED)
   const confirmed = await confirmAccount(page, consoleAccount, options.googleSubject)
   const tables = []
@@ -283,12 +293,83 @@ async function readPage(page, options) {
   throw new Error("Credits table exceeded 100 pages; refusing an incomplete balance")
 }
 
+// An opt-in command that reads the Console somewhere else (a browser the
+// person signs in and keeps outside this plugin), so no cookie reaches it. It
+// is run without a shell: a value starting with "[" is a JSON argv, anything
+// else is one executable's path, spaces and all.
+function bridgeCommand(value = process.env.GCP_AI_CREDITS_BRIDGE_CMD) {
+  const text = value?.trim()
+  if (!text) return undefined
+  if (!text.startsWith("[")) return [text]
+  let argv
+  try { argv = JSON.parse(text) } catch {}
+  if (!Array.isArray(argv) || !argv[0] || !argv.every((arg) => typeof arg === "string")) {
+    throw new Error('GCP_AI_CREDITS_BRIDGE_CMD must be an executable path or a JSON array of strings such as ["node", "/path/to/bridge.mjs"]')
+  }
+  return argv
+}
+
+// One JSON request on stdin, one JSON object on stdout. stderr is left out of
+// errors: they are cached and shown, and a bridge's logs may hold anything.
+function runBridge([file, ...args], request, timeout) {
+  return new Promise((resolve, reject) => {
+    const fail = (message, extra) => reject(Object.assign(new Error(`Credits bridge ${message}`), extra))
+    const done = (error, stdout) => {
+      if (error?.killed && error.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return fail(`timed out after ${timeout}ms`, { retryDelay: 0 })
+      let reply
+      try { reply = JSON.parse(stdout) } catch {}
+      // The bridge's own account of the failure wins over its exit status.
+      if (reply?.ok === false) {
+        const message = normalize(reply.error).slice(0, 500) || "failed without saying why"
+        return fail(`error: ${message}`, reply.code === CONSOLE_SIGN_IN_REQUIRED ? { code: CONSOLE_SIGN_IN_REQUIRED }
+          : reply.code === "TRANSIENT" ? { retryDelay: 0 } : undefined)
+      }
+      if (error) return fail(typeof error.code === "number" ? `exited with code ${error.code}` : `failed (${error.code ?? error.signal})`)
+      if (reply?.ok !== true) return fail('did not print a JSON object with "ok" on stdout')
+      resolve(reply)
+    }
+    let child
+    try {
+      child = execFile(file, args, { timeout, killSignal: "SIGKILL", maxBuffer: 10 * 1024 * 1024, windowsHide: true }, done)
+    } catch (error) { return fail(`failed (${error.code})`) }
+    // A bridge may exit without reading its input.
+    child.stdin.on("error", () => {})
+    child.stdin.end(JSON.stringify(request))
+  })
+}
+
+const isTable = (table) => Array.isArray(table?.headers) && table.headers.every((h) => typeof h === "string")
+  && Array.isArray(table.rows) && table.rows.every((row) => Array.isArray(row) && row.every((cell) => typeof cell === "string"))
+
+async function readBridge(options) {
+  const { account, consoleAccount, project, billingAccount } = options
+  const currencies = options.currencies
+  const reply = await runBridge(options.bridge, {
+    account, consoleAccount, project, billingAccount,
+    ...(billingAccount ? { currency: currencyOf(currencies, billingAccount) } : {}),
+  }, Number(options.bridgeTimeout) > 0 ? Number(options.bridgeTimeout) : 120000)
+  // As with a page this plugin reads itself: a balance that may be another
+  // billing account's or another person's is worse than no balance.
+  let read
+  try { read = validateBillingAccount(reply.billingAccount).toUpperCase() } catch {
+    throw new Error("Credits bridge did not say which billing account it read")
+  }
+  if (billingAccount && read !== billingAccount.toUpperCase()) throw new Error(`Credits bridge read billing account ${read}, not ${billingAccount}`)
+  if (consoleAccount && String(reply.consoleAccount ?? "").toLowerCase() !== consoleAccount.toLowerCase()) {
+    throw new Error(`Credits bridge did not confirm it read the Console as ${consoleAccount}`)
+  }
+  if (!Array.isArray(reply.tables) || !reply.tables.every(isTable)) throw new Error("Credits bridge returned malformed tables")
+  const id = billingAccount ?? read
+  return {
+    ...parseCreditTables(reply.tables, { currency: currencyOf(currencies, id), billingAccount: id }), billingAccount: id,
+    source: typeof reply.source === "string" ? reply.source : `https://console.cloud.google.com/billing/${id}/credits/all?hl=en`,
+  }
+}
+
 async function scrape(options) {
-  // A caller that brought its own browser (a test, or a sign-in that already
-  // has a window) reads on its page; otherwise the read takes a tab of the
-  // browser this process keeps for the profile, so a second account costs a
-  // tab rather than another Chrome.
+  if (options.endpoint) return withCdpPage(options, page => readPage(page, options))
   if (options.browser) return readPage(options.browser.page, options)
+  if (options.bridge) return readBridge(options)
   return withPage({ profile: options.profile, profileDirectory: options.profileDirectory, headless: options.headless ?? true }, (page) => readPage(page, options))
 }
 
@@ -307,7 +388,11 @@ export async function fetchCredits(options = {}) {
     billingAccount: (project && billingAccounts.get(project)) ?? options.billingAccount ?? process.env.VERTEX_BILLING_ACCOUNT,
     account: options.account ?? process.env.VERTEX_GCLOUD_ACCOUNT,
     currencies,
+    endpoint: options.cdpSession === undefined ? "" : cdpEndpoint(),
   }
+  if (options.cdpSession !== undefined && !settings.endpoint) throw new Error("Set GCP_AI_BROWSER_CDP to the external browser used at sign-in")
+  // An external Console sign-in and a caller's own page are read as before.
+  settings.bridge = settings.endpoint || options.browser ? undefined : bridgeCommand()
   if (settings.billingAccount) validateBillingAccount(settings.billingAccount)
   else {
     settings.project = await resolveProject(settings, undefined, await effectiveAuthMode(settings))
@@ -327,6 +412,7 @@ export async function fetchCredits(options = {}) {
   // profile can hold both, so each read also names the account whose cookies
   // it used (and, when it has one, that account's own ADC directory).
   const identityParts = [expandPath(settings.profile), settings.project ?? "", settings.billingAccount ?? "", settings.account ?? "", settings.cloudsdkConfig ?? ""]
+  if (settings.endpoint) identityParts.push({ cdpSession: settings.cdpSession, origin: new URL(settings.endpoint).origin })
   // Preserve existing caches unless an alias changes the selected Console
   // session; an old email-mismatch error must not block the renamed account.
   if (settings.consoleAccount?.toLowerCase() !== settings.account?.toLowerCase()) identityParts.push(settings.consoleAccount)
@@ -338,43 +424,50 @@ export async function fetchCredits(options = {}) {
   // only when set, so the caches of reads that set neither are kept.
   if (settings.profileDirectory) identityParts.push({ profileDirectory: settings.profileDirectory })
   if (currencies.size) identityParts.push({ currencies: [...currencies].sort(([a], [b]) => a.localeCompare(b)) })
+  // A bridge is another reader: a sign-in Chrome is waiting for must not hold it.
+  if (settings.bridge) identityParts.push({ creditsBridge: settings.bridge })
   const identity = JSON.stringify(identityParts)
   const digest = createHash("sha256").update(identity).digest("hex").slice(0, 24)
   const file = join(cacheRoot(), "magpie", "gcp-ai", `credits-${digest}.json`)
-  // The cache is what keeps this from opening a browser on every poll, so both
-  // outcomes are kept: a balance for a few minutes, a failure for much longer.
-  // The usual failures — no billing.viewer on the project, a billing account in
-  // another currency, a Console layout change, nobody signed in to the profile
-  // — do not fix themselves between two usage polls, and asking again would
-  // open a browser for an answer that cannot change.
+  // Keep successes and failures under the same account and profile key.
   const ttl = Number(options.ttl ?? process.env.VERTEX_CREDITS_CACHE_TTL ?? 300)
   if (!Number.isFinite(ttl) || ttl < 0) throw new Error("VERTEX_CREDITS_CACHE_TTL must be a nonnegative number of seconds")
-  const cached = async () => {
+  const failureTtl = Number(options.failureTtl ?? process.env.VERTEX_CREDITS_FAILURE_TTL ?? 1200)
+  if (!Number.isFinite(failureTtl) || failureTtl < 0) throw new Error("VERTEX_CREDITS_FAILURE_TTL must be a nonnegative number of seconds")
+  const transientTtl = Number(options.transientTtl ?? process.env.VERTEX_CREDITS_TRANSIENT_TTL ?? 900)
+  if (!Number.isFinite(transientTtl) || transientTtl < 0) throw new Error("VERTEX_CREDITS_TRANSIENT_TTL must be a nonnegative number of seconds")
+  const maxRetryDelay = Math.max(transientTtl, 4 * 3600)
+
+  const readCache = async () => {
     let data
     try {
       data = JSON.parse(await readFile(file, "utf8"))
     } catch {
       return undefined
     }
-    if (data.googleSubject && data.googleSubject !== settings.googleSubject) {
+    if (data?.googleSubject && data.googleSubject !== settings.googleSubject) {
       throw new Error("Cached Google Cloud credits identify a different Google account; refusing to report that balance")
     }
-    const age = Date.now() - Date.parse(data.failedAt ?? data.fetchedAt)
-    if (settings.force || !(age >= 0)) return undefined
-    if (data.failedAt) return age < (transient(data) ? transientTtl : failureTtl) * 1000 ? { ...data, cached: false } : undefined
-    const futureExpiry = !data.runsOutAt || Date.parse(data.runsOutAt) > Date.now()
-    if (age < ttl * 1000 && futureExpiry && data.currency === currencyOf(currencies, data.billingAccount ?? settings.billingAccount) && Number.isFinite(data.remaining) && Number.isFinite(data.original) && Number.isFinite(data.usedPercent)) return { ...data, cached: true }
+    return data
   }
-  const failureTtl = Number(options.failureTtl ?? process.env.VERTEX_CREDITS_FAILURE_TTL ?? 1200)
-  if (!Number.isFinite(failureTtl) || failureTtl < 0) throw new Error("VERTEX_CREDITS_FAILURE_TTL must be a nonnegative number of seconds")
-  // A failure that is about this moment — a network that dropped, a Console
-  // that took too long, a Chrome still starting — is not a property of the
-  // account, so remembering it for twenty minutes is how a single bad minute
-  // becomes twenty minutes of "timed out" on the row. Only the stable answers
-  // (no billing.viewer, an expired session, a layout change) are kept that long.
-  const transientTtl = Number(options.transientTtl ?? process.env.VERTEX_CREDITS_TRANSIENT_TTL ?? 60)
-  if (!Number.isFinite(transientTtl) || transientTtl < 0) throw new Error("VERTEX_CREDITS_TRANSIENT_TTL must be a nonnegative number of seconds")
-  const transient = (data) => NETWORK_FAILURE.test(String(data?.error ?? ""))
+  const cached = (data) => {
+    if (!data || settings.force) return undefined
+    const checkedAt = Date.parse(data.failedAt ?? data.fetchedAt)
+    const age = Date.now() - checkedAt
+    if (data.failedAt) {
+      const signInRequired = data.code === CONSOLE_SIGN_IN_REQUIRED
+      // A successful row sign-in supersedes an earlier Console sign-in failure.
+      if (signInRequired && checkedAt < settings.creditsSignedInAt) return undefined
+      const held = signInRequired && settings.holdConsoleSignIn !== false
+      const retryTtl = transientFailure(data) ? (transientTtl && (data.retryDelay ?? transientTtl)) : failureTtl
+      if (held || (age >= 0 && age < retryTtl * 1000)) {
+        throw Object.assign(new Error(data.error), { code: data.code, remembered: true })
+      }
+      return undefined
+    }
+    const futureExpiry = !data.runsOutAt || Date.parse(data.runsOutAt) > Date.now()
+    if (age >= 0 && age < ttl * 1000 && futureExpiry && data.currency === currencyOf(currencies, data.billingAccount ?? settings.billingAccount) && Number.isFinite(data.remaining) && Number.isFinite(data.original) && Number.isFinite(data.usedPercent)) return { ...data, cached: true }
+  }
   const save = async (data) => {
     const temp = `${file}.${process.pid}.tmp`
     try {
@@ -382,30 +475,29 @@ export async function fetchCredits(options = {}) {
       await rename(temp, file)
     } finally { await rm(temp, { force: true }) }
   }
-  // A cached read that is not `cached: true` is a remembered failure: it is
-  // raised again as the error it was, not returned as a balance of zero.
-  const remembered = (hit) => {
-    if (!hit.failedAt) return hit
-    throw Object.assign(new Error(hit.error), { remembered: true })
-  }
-  const hit = await cached()
-  if (hit) return remembered(hit)
+  const hit = cached(await readCache())
+  if (hit) return hit
   if (pending.has(file)) return pending.get(file)
   const task = (async () => {
     await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-    // One read at a time, across processes: magpie asks each account's row
-    // separately, so a process of its own may already be reading. The wait is
-    // the answer — a second read that overlapped would open a second browser
-    // on the same Chrome profile and the two would fight over it.
+    // Re-read under the lock: another host may have just attempted this read.
     const release = await take(file, { busy: "Another process is still refreshing Vertex credits; retry shortly" })
     try {
-      const again = await cached()
-      if (again) return remembered(again)
+      const previous = await readCache()
+      const again = cached(previous)
+      if (again) return again
       let result
       try {
         result = await scrape(settings)
       } catch (error) {
-        await save({ error: error.message, failedAt: new Date().toISOString() })
+        const failure = { error: error.message, failedAt: new Date().toISOString() }
+        if (error.code === CONSOLE_SIGN_IN_REQUIRED) {
+          failure.code = CONSOLE_SIGN_IN_REQUIRED
+        } else if (transientFailure(error)) {
+          const lastDelay = Number.isFinite(previous?.retryDelay) ? previous.retryDelay : 0
+          failure.retryDelay = transientTtl && Math.min(maxRetryDelay, Math.max(transientTtl, lastDelay * 2))
+        }
+        await save(failure)
         throw error
       }
       await save(result)

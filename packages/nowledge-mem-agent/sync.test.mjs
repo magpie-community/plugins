@@ -2,7 +2,7 @@ import {test,afterEach} from 'bun:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, readFile, writeFile, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { scratch } from './tests/scratch.mjs';
 import path from 'node:path';
 
 const cleanups=[];
@@ -14,7 +14,7 @@ const initial = () => ({enabled:false, active_provider:'old', provider:'old', mo
 
 async function fixture() {
   const { synchronize } = await import('./lib/sync.mjs');
-  const dir = await mkdtemp(path.join(tmpdir(),'nowledge-agent-test-'));
+  const dir = await mkdtemp(path.join(scratch,'nowledge-agent-test-'));
   let config=initial();
   let autoActivate=false;
   const calls=[];
@@ -51,9 +51,13 @@ async function fixture() {
     res.end(JSON.stringify(config));
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  cleanups.push(async()=>{await new Promise(resolve=>server.close(resolve));await rm(dir,{recursive:true,force:true});});
+  // A sync still running when its test ends (a timeout) finishes before the
+  // folder it writes to is removed, instead of failing in the next test (#1876).
+  const running=new Set();
+  cleanups.push(async()=>{await Promise.allSettled(running);await new Promise(resolve=>server.close(resolve));await rm(dir,{recursive:true,force:true});});
   const options={apiUrl:`http://127.0.0.1:${server.address().port}`, apiKey:'backend-secret', stateFile:path.join(dir,'state.json')};
-  return {dir,calls,options,sync:(selection)=>synchronize(selection,options),get config(){return config;},fail:(p)=>failPurpose=p,coerceProviderType:type=>coerceType=type,switchDefaultDuringRestore:()=>switchDefaultDuringRestore=true,empty(){config=initial();config.providers={};config.active_provider='';config.provider='';config.model='';config.purposes.default={provider:null,model:null};config.purposes.background={provider:null,model:null};autoActivate=true;}};
+  const sync=(selection)=>{const run=synchronize(selection,options);running.add(run);run.then(()=>running.delete(run),()=>running.delete(run));return run;};
+  return {dir,calls,options,sync,get config(){return config;},fail:(p)=>failPurpose=p,coerceProviderType:type=>coerceType=type,switchDefaultDuringRestore:()=>switchDefaultDuringRestore=true,empty(){config=initial();config.providers={};config.active_provider='';config.provider='';config.model='';config.purposes.default={provider:null,model:null};config.purposes.background={provider:null,model:null};autoActivate=true;}};
 }
 
 test('connect manages three purposes with separate backend and gateway keys',async()=>{

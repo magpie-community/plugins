@@ -7,6 +7,7 @@ root.dataset.theme =
   (!theme && matchMedia("(prefers-color-scheme: dark)").matches)
     ? "dark"
     : "light";
+if (query.get("wall") === "1") root.setAttribute("data-magpie-wall", "");
 try {
   // Magpie's own colours, handed over by the launcher.
   const tokens = JSON.parse(atob(query.get("tokens") || ""));
@@ -14,6 +15,26 @@ try {
     if (/^[a-z0-9-]+$/.test(k)) root.style.setProperty(`--magpie-${k}`, v);
 } catch {
   /* The fallbacks in style.css apply. */
+}
+if (typeof window !== "undefined" && window.parent && window.parent !== window) {
+  const applyHostTheme = (d) => {
+    if (!d || typeof d !== "object") return;
+    if (typeof d.dark === "boolean") root.dataset.theme = d.dark ? "dark" : "light";
+    if (typeof d.wall === "boolean") root.toggleAttribute("data-magpie-wall", d.wall);
+    if (d.tokens && typeof d.tokens === "object") {
+      for (const [k, v] of Object.entries(d.tokens))
+        if (/^[a-z0-9-]+$/.test(k) && typeof v === "string" && v.trim())
+          root.style.setProperty(`--magpie-${k}`, v.trim());
+    }
+  };
+  window.addEventListener("message", (ev) => {
+    if (ev.source !== window.parent) return;
+    const m = ev.data;
+    if (!m || m.magpie !== 1) return;
+    if (m.event === "theme") applyHostTheme(m.data);
+    else if (m.id === 1 && m.result) applyHostTheme(m.result);
+  });
+  try { window.parent.postMessage({ magpie: 1, id: 1, method: "theme" }, "*"); } catch {}
 }
 const lang = (query.get("lang") || navigator.language || "")
   .toLowerCase()

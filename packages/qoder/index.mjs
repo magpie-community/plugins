@@ -2,6 +2,8 @@
 // sites, whose accounts exist only on their own:
 //   - qoder: the international site, qoder.com
 //   - qoder-cn: Qoder CN, qoder.cn (Alibaba Cloud or phone sign-in)
+//   - qoder-team: Qoder CN's Teams (团队版) households, signed in on
+//     qoder.com.cn, the domain their organization's console lives on
 //
 // Qoder is signed in to the way its desktop client is: a PKCE device flow
 // (qoder.com's page, then a poll of openapi.qoder.sh for the device token),
@@ -26,6 +28,17 @@
 // production and no redirect_uri. That CLI chats on the device token itself;
 // if qoder.cn won't trade it for a job token, the account does the same.
 //
+// Qoder CN's Teams (团队版) plans are an organization's seats: members are
+// invited by email, phone or the organization's SSO, and the organization is
+// managed on qoder.com.cn. qoder.com.cn and qoder.cn serve the same app
+// (measured 2026-11-27: the same bytes at / and /users/sign-in, and the same
+// device page), so a Teams account speaks the protocol above on the same
+// hosts. qoder-team signs in on qoder.com.cn, where the organization's SSO
+// and its invitation links point, and keeps the organization its user info
+// names (organization_id / organization_name). The account is named for that
+// organization, so the same person's personal account on qoder-cn stays a
+// row of its own.
+//
 // A Qoder CN enterprise VPC account (yetone/magpie#312) is signed in to with
 // its own method, which asks for the enterprise's instance name. Its calls go
 // to the same paths on the instance's own hosts, as Qoder CN's CLI 1.1.64
@@ -39,7 +52,7 @@ import { execFile } from "node:child_process"
 import { readFile, readdir, stat } from "node:fs/promises"
 import { STATUS_CODES } from "node:http"
 import { homedir, hostname } from "node:os"
-import { join, resolve } from "node:path"
+import { join, resolve, win32 } from "node:path"
 import { domainToASCII } from "node:url"
 
 const CHAT_PATH = "/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1"
@@ -48,15 +61,28 @@ const MODELS_PATH = "/algo/api/v2/model/list?Encode=1"
 // talks through — the worker runtime bundled in the app — because the
 // envelope also says Cosy-ClientType: 10 (desktop) and carries that app's
 // machine identity; the CLI's channel publishes a different, later number
-// that no desktop build runs. Taken from app 0.4.8 (build 79743374,
-// 2026-10-14), whose transport config names 1.1.69. Raise it when the app
+// that no desktop build runs. Taken from app 0.6.8 (both feeds, Qoder
+// and Qoder CN, released 2026-12-10), whose bundled worker runtime's
+// runtime-info.json names 1.1.107-hotfix.5, the number its envelope
+// (Cosy-Version) says; its chat body is 0.5.20's field for field. 0.6.6
+// named 1.1.102-hotfix.6 (plugins#2186: a Qoder CN account was queued
+// in a frozen p4 again on 12-11, after 0.6.8 shipped), 0.5.20
+// 1.1.96-hotfix.8, and 0.4.8 1.1.69: sending that, every request of
+// one Qoder CN account was queued again after each wait, while the app
+// answered the same account at once (plugins#1560). Raise it when the app
 // moves, not when the CLI does.
-const COSY_VERSION = "1.1.69"
+const COSY_VERSION = "1.1.107-hotfix.5"
 const SIGN_IN_TIMEOUT = 15 * 60 * 1000
 const REFRESH_LEAD = 5 * 60 * 1000 // a chat token this close to its end is refreshed before a request
 const RENEW_LEAD = 10 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
 const KEEP_SPENT_MS = 60 * 60 * 1000 // how long what a spent refresh token gave is remembered
 const RELOGIN_GAP = 5 * 60 * 1000 // a token renewed this recently that Qoder refuses isn't renewed again
+// the waits, one after another, for a save another process of magpie's may
+// be making when Qoder turned a refresh token away: the two spent it at
+// once, and the one Qoder answered saves what it got a moment after. The
+// sign-in has expired only once the store still holds the token turned
+// away after them (plugins#1909).
+const SETTLE_MS = [250, 500, 750]
 const DAY = 24 * 60 * 60 * 1000
 const CHAT = "@ai-sdk/openai-compatible"
 
@@ -70,6 +96,58 @@ XcW+ML9FoCI6AOvOzwIDAQAB
 -----END PUBLIC KEY-----`
 
 const QODER_SYS = "You are a Qoder agent. Use the instructions below and the tools available to you to assist the user."
+
+// Qoder answers a system prompt that opens with Claude Code's identity
+// line with 400 "Cannot find model", on any model; the same request with
+// only that line swapped for the Claude Agent SDK's goes through (ByFanX
+// on X, 11-24). asAgentSDK makes that swap, in what Qoder is sent only:
+// the line is matched whatever its white space, and the rest of the
+// prompt goes as written. Claude Code's SDK form (", running within the
+// Claude Agent SDK.") is swapped the same way.
+const CLAUDE_CODE_LINE = /You\s+are\s+Claude\s+Code,\s+Anthropic's\s+official\s+CLI\s+for\s+Claude(?:,\s+running\s+within\s+the\s+Claude\s+Agent\s+SDK)?\./g
+const AGENT_SDK_LINE = "You are a Claude agent, built on Anthropic's Claude Agent SDK."
+const asAgentSDK = (text) => text.replace(CLAUDE_CODE_LINE, AGENT_SDK_LINE)
+
+// Qoder CN puts a request whose system prompt holds DeepSeek Harness's
+// opener, "You are an AI agent powered by DeepSeek Harness.", in a queue
+// that never moves: 10605, nothing ahead, keepalives until the agent gives
+// up (#1517, #1220). The same request with that line one character shorter,
+// or with no such line, is answered at once, every time (lirenQa1's bisect
+// on #1220: the flip sits on exactly those 48 characters; tools, size,
+// max_completion_tokens and the session header changed nothing). The match
+// is the line whole, as WorkBuddy's on the same opener (its OPENERS), so a
+// comma before "powered by" says the same thing and passes. harnessComma
+// sets it in the system text Qoder is sent only; the user's own messages go
+// as written.
+const HARNESS_OPENER = /(\bYou are (?:an?|the)\s[^\n.,]{0,60}?\b(?:agent|assistant))\s+(powered by|running on|running in|built on|based on)\b/gi
+const harnessComma = (text) => text.replace(HARNESS_OPENER, "$1, $2")
+
+// Qoder CN queues a request whose system prompt opens with Kimi Code's
+// identity, "You are Kimi Code, an interactive general AI agent running on a
+// user's computer.", in the same 10605 / p2 / RESOURCE_LIMIT hold as the
+// DeepSeek Harness opener above: queueCount 0, serviceAvailable false, and
+// the queue never moves. Kimi Code Desktop sends exactly that line (its
+// profile.bind systemPrompt), so a Kimi K3.1 Pro call through Qoder CN never
+// starts; the same request with a neutral opening answers at once. The match
+// is the identity at the start of a line only, so later mentions of Kimi Code
+// stay, and the user's own messages go as written.
+const KIMI_CODE_OPENER = /(^|\n)([ \t]*)You\s+are\s+Kimi(?:\s+Code)?\b/gi
+const neutralKimi = (text) => text.replace(KIMI_CODE_OPENER, "$1$2You are a coding agent")
+// Qoder CN parks a request in the same never-moving 10605 queue when its
+// system prompt holds another agent's name, as written, then a comma: "You
+// are ZCode, an interactive agent" (every ZCode request) and "You are
+// Codex, based on GPT-5." both waited at every resend on the free hmodel,
+// while "You are ZCode. You are an interactive agent", "You are Zcode, ..."
+// or "You are opencode, ..." were answered at once (duiniwukenaihe's bisect
+// on #1667: the match is case-sensitive, and tools, size or a trailing
+// period changed nothing). Rather than a list that grows with each agent
+// found, any capitalized name in "You are <Name>, a/an/the/based/built/
+// powered/running ..." goes as two sentences, "You are <Name>. You are
+// a ...", which says the same; Qoder's own names are left alone. Like the
+// two above, only the system text Qoder is sent changes; the user's own
+// messages go as written.
+const AGENT_NAMED = /\bYou are ((?!Qoder\b|Lingma\b|QwenWork\b)[A-Z][\w.+-]*(?:[ \t][A-Z][\w.+-]*){0,2}),[ \t]*(?=(?:an?|the|based|built|powered|running|made|created|developed|trained)\b)/g
+const nameAlone = (text) => text.replace(AGENT_NAMED, "You are $1. You are ")
 
 const hexID = () => randomUUID().replaceAll("-", "")
 
@@ -156,9 +234,10 @@ function cosyHeaders(url, u, body, site, ts = Math.floor(Date.now() / 1000)) {
 
 // chatHeaders are the headers of a chat (agent_chat_generation) call, as
 // Qoder's client builds them (its prepareInferRequest, then Vai): no
-// Cosy-ClientIp; Cosy-MachineToken and Cosy-MachineType are its device
-// identity's (the runtime-info the check-in reads), or left off when it has
-// none, rather than the machine id cosyHeaders puts there; and the
+// Cosy-ClientIp; Cosy-MachineCode, Cosy-MachineToken and Cosy-MachineType
+// are its device identity's (the runtime-info the check-in reads), or left
+// off when it has none, rather than the machine id cosyHeaders puts there;
+// and the
 // machine's hostname. Every other call keeps cosyHeaders' set, which is
 // its prepareRequest's: there ClientIp, MachineId and MachineToken are all
 // the machine id (#443).
@@ -167,7 +246,7 @@ function chatHeaders(url, u, body, site, model, identity = {}) {
   delete h["Cosy-ClientIp"]
   delete h["Cosy-MachineToken"]
   delete h["Cosy-MachineType"]
-  for (const key of ["Cosy-MachineToken", "Cosy-MachineType"]) if (identity[key]) h[key] = identity[key]
+  for (const key of ["Cosy-MachineCode", "Cosy-MachineToken", "Cosy-MachineType"]) if (identity[key]) h[key] = identity[key]
   const host = machineHostname()
   if (host) h["Cosy-MachineHostname"] = host
   return { ...h, Accept: "text/event-stream", "Cache-Control": "no-cache", "X-Model-Key": model.key, "X-Model-Source": model.source }
@@ -180,20 +259,21 @@ function chatHeaders(url, u, body, site, model, identity = {}) {
 const ALPHABET = "_doRTgHZBKcGVjlvpC,@aFSx#DPuNJme&i*MzLOEn)sUrthbf%Y^w.(kIQyXqWA!"
 
 function segmentEncode(bytes) {
-  let s = ""
+  const out = Buffer.alloc(4 * Math.ceil(bytes.length / 3))
+  let at = 0
   let acc = 0
   let nb = 0
-  for (const b of bytes) {
-    acc = ((acc << 8) | b) & 0xffffff
+  for (let i = 0; i < bytes.length; i++) {
+    acc = ((acc << 8) | bytes[i]) & 0xffffff
     nb += 8
     while (nb >= 6) {
       nb -= 6
-      s += ALPHABET[(acc >> nb) & 63]
+      out[at++] = ALPHABET.charCodeAt((acc >> nb) & 63)
     }
   }
-  if (nb > 0) s += ALPHABET[(acc << (6 - nb)) & 63]
-  while (s.length % 4) s += "$"
-  return s
+  if (nb > 0) out[at++] = ALPHABET.charCodeAt((acc << (6 - nb)) & 63)
+  out.fill(36, at)
+  return out.toString("ascii")
 }
 
 function swapThirds(s) {
@@ -251,6 +331,12 @@ function expiresAt(jt) {
   }
   if (jt?.expires_in > 0) return Date.now() + jt.expires_in
   return Date.now() + DAY
+}
+
+// renewedTokens is whether next, what a renewal of a gave, holds another
+// token than a: a new end alone is no new sign-in.
+function renewedTokens(a, next) {
+  return ["access", "refresh", "deviceToken", "deviceRefresh"].some((k) => (a?.[k] ?? "") !== (next?.[k] ?? ""))
 }
 
 // whenSaid is the time a token's end field names, in milliseconds: a date,
@@ -694,6 +780,10 @@ async function deviceSignIn(site) {
       } catch {}
       if (site.deviceOnly && !String(uid ?? "").trim()) throw new Error(`${site.name}: the sign-in named no user`)
       if (site.vpc && !String(uid ?? "").trim()) throw new Error(`${site.name} (${site.vpc}): the sign-in named no user`)
+      // a Teams account is told apart from the same person's personal one by
+      // the organization its user info names
+      const team = teamOf(site, user)
+      const orgTag = team.orgLabel ? ` (${team.orgLabel})` : ""
       return {
         type: "success",
         ...chat,
@@ -703,18 +793,21 @@ async function deviceSignIn(site) {
         // model picks and caps all hang off it, and a gateway key keys its
         // list by it), so it stays exactly what main computes: the phone is a
         // separate field, shown by usage's `user`, never the identity.
-        accountId: site.vpc
-          ? `${email || uid} (${site.vpc})`
-          : site.deviceOnly
-            ? email || uid || name || dt.user_id
-            : email || dt.user_id,
+        accountId:
+          (site.vpc
+            ? `${email || uid} (${site.vpc})`
+            : site.deviceOnly
+              ? email || uid || name || dt.user_id
+              : email || dt.user_id) + orgTag,
         // the card's names: the phone on its own, and what magpie shows (a
         // real email first, then the phone) — never the accountId
         ...(() => {
           const label = phoneLabelOf(user, email, name)
           const suffix = (v) => (v ? (site.vpc ? `${v} (${site.vpc})` : v) : "")
-          return { phoneLabel: suffix(label), cardName: suffix(realEmailOf(email) || label) }
+          return { phoneLabel: suffix(label), cardName: cardNameOf(site, user, email, name) }
         })(),
+        ...(team.orgId ? { orgId: team.orgId } : {}),
+        ...(team.orgName ? { orgName: team.orgName } : {}),
         uid,
         email,
         name: name || dt.user_name || "",
@@ -763,6 +856,8 @@ async function patSignIn(site, pat) {
     }
   } catch {}
   if (!uid) throw new Error(`${site.name} PAT sign-in: could not determine user id`)
+  const team = teamOf(site, user)
+  const orgTag = team.orgLabel ? ` (${team.orgLabel})` : ""
   return {
     type: "success",
     ...chat,
@@ -770,9 +865,11 @@ async function patSignIn(site, pat) {
     // an account on a new sign-in when both the accountId and the uid match,
     // so a renewed PAT sign-in must keep naming the same account. A suffix
     // here would add a second row beside the lapsed one instead.
-    accountId: email || uid,
+    accountId: (email || uid) + orgTag,
     phoneLabel: phoneLabelOf(user, email, name),
-    cardName: realEmailOf(email) || phoneLabelOf(user, email, name),
+    cardName: cardNameOf(site, user, email, name),
+    ...(team.orgId ? { orgId: team.orgId } : {}),
+    ...(team.orgName ? { orgName: team.orgName } : {}),
     uid,
     email,
     name: name || "",
@@ -795,6 +892,18 @@ class SignInGone extends Error {
   }
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// storedNewer is the sign-in as stored now when newer says it is another
+// than the one Qoder turned away, waiting SETTLE_MS for one; else undefined.
+async function storedNewer(getAuth, newer) {
+  for (const ms of [0, ..._internal.settleMs]) {
+    if (ms) await sleep(ms)
+    const now = await getAuth().catch(() => undefined)
+    if (now?.type === "oauth" && now.access && now.uid && newer(now)) return now
+  }
+}
+
 // refreshJob trades the job token's refresh token for a new pair; the old
 // one is spent.
 async function refreshJob(site, refresh, user) {
@@ -814,7 +923,11 @@ const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"]
 const EFF5 = ["low", "medium", "high", "xhigh", "max"]
 
 // Qoder's list when the account's can't be asked (as it was on 2026-09-30,
-// with the app's Fast from 2026-10-12).
+// with the app's Fast from 2026-10-12). qmodel_latest is Qwen4-Max since
+// its GA on 2026-11-21: the name Qoder's client gives the key
+// (modelSelector.item.qmodel_latest in its dynamic-texts.json) and the
+// model Qoder's Model Selector docs list (plugins#2704). The account's
+// own listing, once read, names every model itself.
 const MODELS = [
   { id: "ultimate", name: "Ultimate", context: 1_000_000, efforts: EFF5 },
   { id: "fast", name: "Fast", context: 1_000_000 },
@@ -824,7 +937,7 @@ const MODELS = [
   { id: "cmodel", name: "Cantus", context: 180_000, efforts: EFF5 },
   { id: "qmodel_38max", name: "Qwen3.8-Max", context: 180_000, efforts: ["low", "medium", "xhigh"] },
   { id: "qfmodel", name: "Qwen3.8-Flash", context: 180_000, efforts: ["low", "medium", "xhigh"] },
-  { id: "qmodel_latest", name: "Qwen3.7-Max", context: 1_000_000 },
+  { id: "qmodel_latest", name: "Qwen4-Max", context: 1_000_000 },
   { id: "qmodel", name: "Qwen3.7-Plus", context: 1_000_000 },
   { id: "kmodel_latest", name: "Kimi-K3", context: 180_000, efforts: ["low", "high", "max"] },
   { id: "kmodel", name: "Kimi-K2.8-Preview", efforts: ["low", "high", "max"] },
@@ -863,6 +976,21 @@ function freeOf(raw) {
   return (raw.is_free ?? raw.isFree) === true
 }
 
+// qoder.com Enterprise can give the rate only as a badge in the model's
+// description. Its Chinese and English copies should agree. A speedup in
+// the prose ("2x faster") isn't a price.
+function enterpriseRate(description) {
+  if (typeof description !== "string") return
+  const badge = /【\s*(\d+(?:\.\d+)?)\s*[x×]\s*】|\[\s*(\d+(?:\.\d+)?)\s*[x×]\s*\]/gi
+  let rate
+  for (const [, zh, en] of description.matchAll(badge)) {
+    const n = Number(zh ?? en)
+    if (rate !== undefined && n !== rate) return
+    rate = n
+  }
+  return rate
+}
+
 // rateOf reads a model's price as Qoder's client shows it beside the model
 // (magpie shows it in its lists, so the cheap ones can be picked without
 // opening Qoder): rate, the price_factor (0.5×), and rateWas, the price
@@ -872,14 +1000,18 @@ function freeOf(raw) {
 // isn't free is its price before times its discount_factor. A listing with
 // no price gives none (0). The same rule as magpie's built-in
 // (internal/qoder/models.go, ModelInfo.free).
-function rateOf(raw) {
-  const price = raw.price_factor ?? raw.priceFactor
-  if (typeof price !== "number" || !Number.isFinite(price)) return { rate: 0, rateWas: 0 }
+function rateOf(raw, enterprise) {
   const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0)
   const p = raw.promotion ?? raw.prommotion
   const before = p?.before_promotion_price_factor ?? p?.beforePromotionPriceFactor
   const discount = num(p?.discount_factor) || num(p?.discountFactor)
   const discounted = p?.active === true && typeof before === "number" && before > 0
+  let price = raw.price_factor ?? raw.priceFactor
+  if (enterprise && price == null) {
+    // A live discount can be newer than the description's reference rate.
+    price = discounted && discount > 0 && discount < 1 ? before * discount : enterpriseRate(raw.description)
+  }
+  if (!Number.isFinite(price)) return { rate: 0, rateWas: 0 }
   let rate = Math.max(price, 0)
   let rateWas = Math.max(num(raw.original_price_factor), num(raw.originalPriceFactor))
   if (discounted) {
@@ -921,12 +1053,13 @@ function windowsOf(raw) {
   return { windows, defaultWindow: def }
 }
 
-// modelInfo reads one entry of the listing's "chat" array: its efforts and
+// modelInfo reads one entry of the account's listing: its efforts and
 // default from thinking_config (is_reasoning alone when it has none), and
 // its context: the largest window it offers (windowsOf), since a request
 // that needs more than the default is sent a larger one (windowFor).
-function modelInfo(raw) {
+function modelInfo(raw, site) {
   const { windows, defaultWindow } = windowsOf(raw)
+  const enterprise = site?.enterpriseModels && raw.source === "organization"
   const m = {
     key: raw.key,
     source: raw.source ?? "",
@@ -939,8 +1072,10 @@ function modelInfo(raw) {
     alwaysThinks: false,
     efforts: Array.isArray(raw.reasoning_efforts) ? [...raw.reasoning_efforts] : [],
     defaultEffort: "",
-    free: freeOf(raw),
-    ...rateOf(raw),
+    // qoder.com marks even the organization's quota-limited models free.
+    // Only personal models can be spared by spareFree on that site.
+    free: !enterprise && freeOf(raw),
+    ...rateOf(raw, enterprise),
     config: raw,
   }
   const tc = raw.thinking_config
@@ -984,10 +1119,28 @@ function sceneModels(listing) {
   return out
 }
 
-// modelInfos is the listing's enabled models an agent can pick: "auto"
-// and "default" route inside Qoder and aren't one model. A site with its
-// own scene reads that scene's list; one that lists all models keeps the
-// disabled ones too (QwenWork's qwork scene carries its whole catalog).
+// An international Enterprise seat can have empty app and chat scenes:
+// its models are in byok_enterprise. As in qodercli 1.1.112, append them
+// after the scene, once per key (not per label). byok_teams is a separate
+// catalog, not the organization's models.
+function catalogEntries(listing, site) {
+  if (site.modelScene) return Array.isArray(listing?.[site.modelScene]) ? listing[site.modelScene] : []
+  const entries = sceneModels(listing)
+  if (!site.enterpriseModels) return entries
+  // An empty catalog is authoritative; an error object in a 200 isn't.
+  if (![listing?.app, listing?.chat, listing?.byok_enterprise, listing?.byok_teams].some(Array.isArray))
+    throw new Error(`${site.name} models: no model list in the response`)
+  if (Array.isArray(listing.byok_enterprise)) {
+    for (const m of listing.byok_enterprise) if (m?.source === "organization") entries.push(m)
+  }
+  const seen = new Set()
+  return entries.filter((m) => {
+    if (typeof m?.key !== "string" || m.key.trim() !== m.key || seen.has(m.key)) return false
+    seen.add(m.key)
+    return true
+  })
+}
+
 // freeView is whether a listing is the one Qoder gives a caller it doesn't
 // take for the account: every model that costs credits off, the free ones
 // on. Qoder CN's gateway answers a caller it doesn't know with that list
@@ -1003,17 +1156,6 @@ function freeView(entries) {
     off = true
   }
   return off
-}
-
-function modelInfos(listing, site) {
-  if (site?.modelScene) {
-    return (Array.isArray(listing?.[site.modelScene]) ? listing[site.modelScene] : [])
-      .filter((m) => (site.listAllModels || m?.enable) && !["", "auto", "default"].includes(String(m.key ?? "").trim()))
-      .map(modelInfo)
-  }
-  return sceneModels(listing)
-    .filter((m) => m?.enable && !["", "auto", "default"].includes(String(m.key ?? "").trim()))
-    .map(modelInfo)
 }
 
 async function fetchListing(site, cred) {
@@ -1402,7 +1544,8 @@ const TASK_IDLE = 2 * 60 * 60 * 1000
 const taskName = (prompt) => (prompt.length > 10 ? prompt.slice(0, 10) : prompt)
 
 // taskOf is the task chat's call belongs to, in session sid: made on its
-// first call, the same one on every call after.
+// first call, the same one on every call after. A task let go, or one of
+// the session's before a new prompt, ends (endTask).
 function taskOf(sid, chat, now = Date.now()) {
   const msgs = chat.messages ?? []
   const at = msgs.findLastIndex((x) => x?.role === "user")
@@ -1410,15 +1553,34 @@ function taskOf(sid, chat, now = Date.now()) {
   for (const [k, t] of TASKS) {
     if (now - t.used <= TASK_IDLE) break
     TASKS.delete(k)
+    endTask(t)
   }
   let t = TASKS.get(key)
-  if (t && now - t.used > TASK_IDLE) t = undefined
+  if (t && now - t.used > TASK_IDLE) {
+    endTask(t)
+    t = undefined
+  }
   TASKS.delete(key)
-  t ??= { id: randomUUID(), begin: now, answered: false, name: taskName(at < 0 ? "" : textOf(msgs[at].content)) }
+  if (!t) {
+    for (const o of TASKS.values()) if (o.sid === sid) endTask(o)
+    t = { id: randomUUID(), sid, begin: now, answered: false, name: taskName(at < 0 ? "" : textOf(msgs[at].content)) }
+  }
   t.used = now
   TASKS.set(key, t)
-  while (TASKS.size > TASK_MAX) TASKS.delete(TASKS.keys().next().value)
+  while (TASKS.size > TASK_MAX) {
+    const k = TASKS.keys().next().value
+    endTask(TASKS.get(k))
+    TASKS.delete(k)
+  }
   return t
+}
+
+// endTask ends task t: its queue leases are let go (release) now, or when
+// its last request in flight is done.
+function endTask(t) {
+  if (!t) return
+  if (t.inflight) t.ended = true
+  else void release(t)
 }
 
 // Qoder CN's kmodel (Kimi K3.1 Pro) fails a chat whose tools hold a oneOf
@@ -1470,13 +1632,14 @@ function typedUnions(schema) {
 // is the likely cause, not confirmed on a Qoder CN account.
 // A model with no key of its own is refused: Qoder's worker sends a
 // request with none as "auto", which is never what was asked for.
-function modelConfig(m, thinking) {
+function modelConfig(m, thinking, site) {
   const raw = m.config ?? {}
   const key = String(raw.key ?? m.key ?? "").trim()
   if (!key || ["auto", "default"].includes(key) || key !== m.key) throw new Error(`no Qoder model key for "${m.key ?? ""}"`)
   const max = Number.isInteger(raw.max_input_tokens) && raw.max_input_tokens > 0 ? raw.max_input_tokens : 200_000
   return {
     key,
+    ...(site?.enterpriseModels && raw.source === "organization" && raw.enterprise_model_id != null ? { enterprise_model_id: raw.enterprise_model_id } : {}),
     display_name: raw.display_name || key,
     ...(raw.outer_provider ? { outer_provider: raw.outer_provider } : { model: "" }),
     format: raw.format ?? "openai",
@@ -1498,17 +1661,123 @@ function modelConfig(m, thinking) {
 // 0.4.3 and QwenWork 1.0.46 build their record without it, so a site that
 // ships such a client says businessModelKey: false.
 //
+// APP_CHAT is what Qoder's desktop app (0.5.20 and 0.6.6, its worker runtime's
+// remote chat body) says of every chat request it sends, whatever the
+// prompt: a streamed free-input turn, version "3". It goes with
+// COSY_VERSION, so only to the sites that speak as that app; QwenWork and
+// Lingma, with versions of their own, send their own clients' bodies.
+const APP_CHAT = { stream: true, chat_task: "FREE_INPUT", is_reply: true, is_retry: false, source: 1, version: "3", aliyun_user_type: "" }
+
+// A chat's structured output (response_format, which magpie also makes of
+// Responses' text.format and Anthropic's output_config.format) has no field
+// in Qoder's request: its own CLI (qodercli 1.1.98, the parameters its
+// worker runtime sends) names temperature, max_tokens, stop, top_p, top_k,
+// the reasoning fields, context_length and tool_choice, and gets a schema
+// answered by giving the model a StructuredOutput tool it is told to call
+// once. The plugin sent none of it, so a strict json_schema came back with
+// extra keys, or as plain text (plugins#1854, Napsta6100k).
+//
+// So a json_schema of an object, on a request with no tools of its own, is
+// asked as Qoder's client asks it: that one tool, required, and its call's
+// arguments are the answer's text, finished "stop" (formatAnswer). With
+// tools of the caller's own, a schema that isn't an object's, or json_object,
+// the format is said in the system prompt in magpie's words (its gateway's
+// Format.instruction, as for Devin).
+const FORMAT_TOOL = "StructuredOutput"
+// FORMAT marks a chat whose format is asked as FORMAT_TOOL's call
+const FORMAT = Symbol("qoder.format")
+
+// formatSchema is the schema a response_format holds, under json_schema as
+// Chat says it or at its top as Responses' text.format says it; undefined
+// when it holds none.
+function formatSchema(f) {
+  const s = f?.json_schema?.schema ?? f?.schema
+  return s && typeof s === "object" && !Array.isArray(s) ? s : undefined
+}
+
+// formatted is the chat as it is asked of Qoder: one whose response_format
+// is a json_schema of an object and that has no tools of its own gets
+// FORMAT_TOOL as its one tool, required; any other chat is itself.
+function formatted(chat) {
+  const f = chat?.response_format
+  if (f?.type !== "json_schema" || chat[FORMAT]) return chat
+  const schema = formatSchema(f)
+  if (schema?.type !== "object") return chat
+  const own = chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function" && t.function?.name) : []
+  if (own.length) return chat
+  const said = String(f.json_schema?.description ?? f.description ?? "").trim()
+  const description = "Return the answer as this tool's arguments. You MUST call this tool exactly once." + (said ? " " + said : "")
+  return { ...chat, tools: [{ type: "function", function: { name: FORMAT_TOOL, description, parameters: schema } }], tool_choice: "required", [FORMAT]: FORMAT_TOOL }
+}
+
+// formatLine is the format said in words, "" for a chat with none or one
+// asked as FORMAT_TOOL's call.
+function formatLine(chat) {
+  const f = chat?.response_format
+  if (chat?.[FORMAT] || (f?.type !== "json_schema" && f?.type !== "json_object")) return ""
+  const schema = f.type === "json_schema" ? formatSchema(f) : undefined
+  if (schema) return "Respond with a single JSON value and nothing else, matching this JSON schema:\n" + JSON.stringify(schema) + "."
+  return "Respond with a single JSON object and nothing else."
+}
+
+// formatAnswer is a chat reply's events (events') with FORMAT_TOOL's call
+// as the answer's text: its arguments are the text, the turn ends "stop",
+// and text the model wrote beside the call, which isn't JSON, is dropped.
+// Text is held until it is known whether a call comes; with none, it is
+// given at the end as written. A second call is dropped too. Reasoning,
+// errors and the usage go on as they come.
+async function* formatAnswer(it, first) {
+  let held = []
+  let call // the output index of the call taken, once it began
+  try {
+    for (let r = first; !r.done; r = await it.next()) {
+      const e = r.value
+      if (e.text) {
+        if (call === undefined) held.push(e)
+        continue
+      }
+      if (e.tool) {
+        if (call === undefined) {
+          call = e.tool.index
+          held = []
+          if (e.tool.args) yield { text: e.tool.args }
+        }
+        continue
+      }
+      if (e.args) {
+        if (e.args.index === call && e.args.text) yield { text: e.args.text }
+        continue
+      }
+      if (e.stop) {
+        yield* held
+        held = []
+        yield { ...e, stop: e.stop === "tool_calls" ? "stop" : e.stop }
+        continue
+      }
+      if (e.error) yield* held
+      yield e
+    }
+    yield* held
+  } finally {
+    // a client gone mid-answer lets go of Qoder's stream too
+    await it.return?.()
+  }
+}
+
 // qoderBody is the plaintext agent_chat_generation takes for a chat
 // completion request, for model m, in the session the agent named (named,
 // "" when none) and the task it is a call of (taskOf's, a new one when
 // none is given). A site on this protocol with its own values (QwenWork)
 // passes itself last.
 function qoderBody(chat, m, named = "", task, site) {
-  const system = (chat.messages ?? []).filter((x) => x.role === "system" || x.role === "developer").map((x) => textOf(x.content)).filter(Boolean).join("\n\n")
+  const given = (chat.messages ?? []).filter((x) => x.role === "system" || x.role === "developer").map((x) => textOf(x.content)).filter(Boolean).join("\n\n")
+  const system = nameAlone(harnessComma(asAgentSDK(neutralKimi(given))))
   const tools = chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function" && t.function?.name) : []
   const baseSystem = site?.systemPrompt ?? QODER_SYS
   let sysText = system ? baseSystem + "\n\n" + system : baseSystem
   if (chat.tool_choice === "required" && tools.length) sysText += "\nYou must call an available function in this response."
+  const format = formatLine(chat)
+  if (format) sysText += "\n\n" + format
   const sys = { type: "text", text: sysText }
   const budget = chat.max_completion_tokens || chat.max_tokens || 0
   const [thinking, effort] = effortFor(chat.reasoning_effort, m, typeof budget === "number" ? budget : 0)
@@ -1526,12 +1795,14 @@ function qoderBody(chat, m, named = "", task, site) {
     request_set_id: task.id,
     chat_record_id: request,
     session_id: session,
+    // what the app's request says of itself beside its version
+    ...(site?.cosyVersion ? {} : APP_CHAT),
     parameters: params,
     business: { product: site?.businessProduct ?? "app", version: site?.cosyVersion ?? COSY_VERSION, type: "agent", id: task.id, name: task.name ?? "", begin_at: task.begin, stage: task.answered ? "processing" : "start", ...(site?.businessModelKey === false ? {} : { model_key: m.key }) },
     agent_id: "agent_common",
     task_id: "common",
     session_type: site?.sessionType ?? "app",
-    model_config: modelConfig(m, thinking),
+    model_config: modelConfig(m, thinking, site),
     system: [sys],
     messages: [{ role: "system", content: [sys] }, ...cacheMarked(qoderMessages(chat.messages ?? [], { callText: kimiModel(m) ? " " : "" }))],
   }
@@ -1592,6 +1863,18 @@ const QUOTA_CODES = new Set(["110", "112", "113", "114", "115", "116", "117", "1
 // refusals of this request, not of the account: sensitive content, not
 // supported, input too long, too many media, a custom model's service
 const REQUEST_CODES = new Set(["406", "416", "430", "80411", "80412", "100400", "100401", "100403"])
+// SENSITIVE is Qoder's content safety check refusing the conversation: its
+// code 406, or an HTTP 406 whose body names no other code of Qoder's
+// ("Session blocked, Please clear context try again"). Qwen Code, Qoder's
+// own CLI on the same backend, reads an HTTP 406 as content filtered
+// (errorPresentation.ts, CONTENT_FILTERED_MESSAGE), and its maintainers
+// confirm it is a content-safety rejection that asking again in the same
+// conversation doesn't clear (QwenLM/qwen-code#16915). It goes to magpie
+// as its content_filter convention (plugins#1264): a 400 whose error type
+// is content_filter, Qoder's 406 kept as the code, so magpie's routing
+// decides whether another candidate is asked (its RefusalRetries) and
+// rests no account; as a plain 400 or 406 the group ended at it.
+const SENSITIVE = "406"
 const BUSY_WAIT = 30
 // UPSTREAM_FAILED is Qoder saying the model's own vendor behind it failed:
 // "Error in upstream response", which Qoder sends as a 400 (SlouchyQuill507
@@ -1601,6 +1884,38 @@ const BUSY_WAIT = 30
 // model fails the same way, and magpie tells that one apart by its size
 // (tooLongUnsaid), at 502 as at 400.
 const UPSTREAM_FAILED = /\berror in upstream response\b/i
+// ALLOWANCE_USED is Qoder saying, with a 401/403, that a plan's allowance
+// is used up, in words and with no code of its own. "Daily allowance
+// exhausted. Confirm to continue at 0.8 times the normal model price using
+// credits." came as a 403 on an international personal_ultra account with
+// credits left (plugins#2332); its body and any code weren't recorded, and
+// no Qoder client we have (Qoder.app 0.4.3, qodercli 1.1.110) holds the
+// words or a code for them, so it is matched on its words. The other two
+// are the words Qoder's own client reads as a used-up allowance with no
+// code (todayUsageLimitExceeded and usageLimitExceeded in qodercli's
+// error-text reader). The sign-in is fine, so it is a quota: a 429 with
+// Qoder's words, the sign-in kept and no renewal tried. Continuing on
+// credits is the user's own choice, which Qoder's client asks for each
+// request: the plugin never confirms it for them.
+const ALLOWANCE_USED = /\b(?:daily allowance exhausted|billing daily count exceeded|user quota exhausted)\b/i
+// PAID_CONFIRM_CODES are the codes with which Qoder says a model's free
+// use for the day is spent and it would go on with the account's Credits
+// once the user says so: 145 "Free usage limit reached for this model" and
+// 146 "Daily free usage limit reached for this model", whose card in Qoder
+// Desktop 0.6.8 has a Continue button (continueWithCredits). The 403
+// "Daily allowance exhausted. Confirm to continue at 0.8 times the normal
+// model price using credits." came with 146 (KKRainbow, plugins#2332).
+// Continue sends the next request with Cosy-Paid-Confirmed: true, for that
+// request alone (Qoder Desktop 0.6.8's app.asar: resolveErrorAction answers
+// {paidConfirmed: true}, which goes out as extra_headers
+// {"Cosy-Paid-Confirmed": "true"}; qodercli 1.1.110's remote-chat stream
+// sets the same header). Each is a quota here, and the loader sends the
+// request once more with that header only when the user turned on the
+// provider's PAID_OPTION switch. Qoder's 147 (an exclusive pack running
+// low) has the button too and is left out: it isn't a used-up allowance.
+const PAID_CONFIRM_CODES = new Set(["145", "146"])
+const PAID_HEADER = "Cosy-Paid-Confirmed"
+const PAID_OPTION = "continue_with_credits"
 
 function failure(status, text) {
   if (status < 400 || status > 599) status = 502
@@ -1621,6 +1936,16 @@ function failure(status, text) {
     }
     code = j?.code == null ? "" : String(j.code)
     if (j?.message) msg = String(j.message)
+    // An enterprise model's upstream quota comes as a 403 inside the
+    // stream. 101400 wraps the vendor's error; its upstream_code, not
+    // that wrapper or the HTTP status, says it's a quota (qodercli 1.1.112).
+    if (code === "101400" && j.upstream_code === "insufficient_quota") {
+      const data = /^data: *(.+)$/m.exec(msg)
+      if (data) {
+        try { msg = JSON.parse(data[1])?.error?.message || msg } catch {}
+      }
+      return { status: 429, message: `usage limit reached: ${msg} (Qoder ${code}: ${j.upstream_code})`, code: j.upstream_code, signIn: "" }
+    }
     // details is a JSON string, or the object itself (gjson reads either)
     const d = typeof j?.details === "string" ? JSON.parse(j.details.trim()) : j?.details
     if (d?.error?.message) msg += ": " + d.error.message
@@ -1640,12 +1965,24 @@ function failure(status, text) {
     const n = Number(queue?.retryAfterSeconds)
     const wait = Number.isFinite(n) && n > 0 ? Math.ceil(n) : BUSY_WAIT
     const model = queue?.modelKey ? ` for ${queue.modelKey}` : ""
-    const ahead = Number(queue?.queueCount) > 0 ? `, ${Math.floor(Number(queue.queueCount))} ahead` : ""
+    // queueCount counts the request itself (1 = this request alone, nothing
+    // ahead of it; see stuckKey). Say the number ahead, not the queue length.
+    const queued = Number(queue?.queueCount)
+    const ahead = Number.isFinite(queued) && queued > 1 ? `, ${Math.floor(queued) - 1} ahead` : ""
     const tier = queue?.queueType ? ` (this plan's queue: ${queue.queueType}${ahead})` : ahead ? ` (${ahead.slice(2)})` : ""
     const what = queue?.isQueued === true ? "queued the request" : "is busy"
     return { status: 503, message: `Qoder ${what}${model}${tier}; try again in ${wait}s`, retryAfter: wait, signIn: "", queue: queue ?? {} }
   }
   if (QUOTA_CODES.has(code)) return { status: 429, message: "usage limit reached: " + msg, signIn: "" }
+  if (PAID_CONFIRM_CODES.has(code)) return { status: 429, message: "usage limit reached: " + msg, signIn: "", paidConfirm: code }
+  if (code === SENSITIVE || (status === 406 && !/^\d+$/.test(code)))
+    return {
+      status: 400,
+      message: `${msg} — Qoder's content safety check refused this conversation (406); sent again with the same history it is refused again, so start a new conversation`,
+      signIn: "",
+      type: "content_filter",
+      code: 406,
+    }
   if (REQUEST_CODES.has(code)) return { status: 400, message: `Qoder refused the request (${code}): ${msg}`, signIn: "" }
   // a max_tokens above the model's ceiling, said behind "Error in upstream
   // response": the request's fault on every account, so a 400 that rests
@@ -1660,6 +1997,8 @@ function failure(status, text) {
   // lapsed: the job token the call carried was refused, which the loader
   // renews once and asks again with (plugins#474) before it says so.
   if (status === 401 || status === 403) {
+    if (code !== "105" && ALLOWANCE_USED.test(msg))
+      return { status: 429, message: `usage limit reached: ${msg} (Qoder said ${status}; the plugin never confirms paying with credits for you)`, signIn: "" }
     const said = msg && msg !== STATUS_CODES[status] ? ` (Qoder said ${status}: ${msg.slice(0, 300)})` : ""
     return { status: 401, message: "the sign-in lapsed — sign in again" + said, lapsed: true }
   }
@@ -1679,9 +2018,11 @@ function failure(status, text) {
 // errorResponse is a failure as OpenAI's API gives it. signIn is what it
 // means for the account (magpie's X-Magpie-Sign-In): a 401 keeps it unless
 // told expired, since the built-in marked only a refused refresh. retryAfter
-// (seconds) is sent as Retry-After.
-const errorResponse = ({ status, message, signIn = status === 401 ? "kept" : undefined, retryAfter }) =>
-  new Response(JSON.stringify({ error: { message, type: "qoder_error", code: status } }), {
+// (seconds) is sent as Retry-After. type and code, when failure names them
+// (a content refusal's content_filter and 406), go in place of qoder_error
+// and the status.
+const errorResponse = ({ status, message, signIn = status === 401 ? "kept" : undefined, retryAfter, type = "qoder_error", code = status }) =>
+  new Response(JSON.stringify({ error: { message, type, code } }), {
     status,
     headers: {
       "Content-Type": "application/json",
@@ -1715,10 +2056,18 @@ const errorResponse = ({ status, message, signIn = status === 401 ? "kept" : und
 // refusal as the stream's error. A request not streamed has nothing to
 // keep its client alive with, and waits QUEUE.budget at most, then the
 // 503 with Retry-After it was before, so magpie may ask another account.
-// Qoder's client also tells
-// /api/v2/service/ask/finish when its turn ends; that is left out, and its
-// own log says Qoder's TTL releases the lease when finish is not heard.
+// A queued request holds a lease in Qoder's queue, under its
+// request_set_id and model, until Qoder hears /api/v2/service/ask/finish
+// (queueFinish); unheard, only Qoder's TTL lets it go. Qoder's client
+// (qoderclicn 1.1.98 and Qoder.app's qoder-worker-runtime, "[ModelQueue]")
+// registers one on each 10605 and tells finish when its turn ends, when
+// its session ends, and at once when the request gives up waiting. The
+// plugin never told it (plugins#1560: a Qoder CN account queued in p2 and
+// p4 while its plan's credits went unused). Here a lease ends when the
+// request gives up the wait, and when its task does: the session's next
+// prompt, or the task let go for TASK_IDLE or TASK_MAX.
 const QUEUE_STATUS_PATH = "/algo/api/v2/service/ask/queue/status"
+const QUEUE_FINISH_PATH = "/algo/api/v2/service/ask/finish?Encode=1"
 const QUEUE = {
   budget: 4 * 60 * 1000, // the longest a request not streamed is held, its first answer's wait included
   held: 60 * 60 * 1000, // the longest a streamed one is, as Qoder's client waits
@@ -1729,6 +2078,7 @@ const QUEUE = {
   recoveries: 10, // the queue waited out this many times, at most, for one request
   failures: 3, // status asks failing in a row that end the wait
   ask: 30_000, // the longest one status ask may take
+  finish: 3_000, // the longest a finish may take, as Qoder's client gives it
   // the longest a call waits for Qoder's first event (headers included).
   // Qoder CN once held a call 15 minutes with nothing sent and nothing to
   // log (#1204); after this it is a 504 that says so, which magpie can
@@ -1745,6 +2095,9 @@ const QUEUE = {
   // Qoder's client waits it (#807).
   stuck: 5 * 60 * 1000,
   now: () => Date.now(),
+  // a line for magpie's log (the plugin host's stderr, app.log's
+  // "plugin: " lines): each step of a queued request's wait
+  log: (line) => console.warn(line),
   // every calls fn each ms until the returned stop is called
   every: (fn, ms) => {
     const t = setInterval(fn, ms)
@@ -1775,6 +2128,23 @@ function queuePause(seconds) {
 
 class QueueEnd extends Error {}
 
+// queueSays is a queue state as Qoder gave it, its fields by Qoder's names,
+// for magpie's log and the refusal a wait ends with: what the queue said
+// (plugins#1560: the reporter had no way to see it).
+const QUEUE_FIELDS = ["isQueued", "serviceAvailable", "queueType", "queueCount", "retryAfterSeconds", "waitTime", "subCode", "modelKey"]
+function queueSays(st) {
+  if (!st || typeof st !== "object") return "nothing of the queue"
+  const said = QUEUE_FIELDS.filter((k) => st[k] !== undefined && st[k] !== null && st[k] !== "").map((k) => `${k} ${st[k]}`)
+  return said.length ? said.join(", ") : "nothing of the queue"
+}
+
+// queueLog logs a step of the wait of ask, the request of site
+function queueLog(site, ask, text) {
+  try {
+    QUEUE.log(`${site?.id ?? "qoder"}: ${ask.modelKey} in request set ${String(ask.requestSetId).slice(0, 8)}: ${text}`)
+  } catch {}
+}
+
 // queueState is the queue's state in a status reply, found as Qoder's
 // client finds it: the object, or one under data/result/message/body, as
 // an object or a JSON string, that says isQueued or serviceAvailable.
@@ -1797,7 +2167,7 @@ function queueState(text) {
     if (isQueued !== undefined || serviceAvailable !== undefined) {
       const num = (v) => (v == null || v === "" || !Number.isFinite(Number(v)) ? undefined : Number(v))
       const str = (v) => (typeof v === "string" && v ? v : undefined)
-      return { isQueued, serviceAvailable, modelKey: str(o.modelKey), queueType: str(o.queueType), retryAfterSeconds: num(o.retryAfterSeconds), queueCount: num(o.queueCount), subCode: str(o.subCode) }
+      return { isQueued, serviceAvailable, modelKey: str(o.modelKey), queueType: str(o.queueType), retryAfterSeconds: num(o.retryAfterSeconds), queueCount: num(o.queueCount), waitTime: num(o.waitTime), subCode: str(o.subCode) }
     }
     for (const k of ["data", "result", "message", "body"]) {
       const v = o[k]
@@ -1829,6 +2199,49 @@ async function queueStatus(api, cred, { requestSetId, modelKey, queueType, reque
   return st
 }
 
+// queueReady: the queue lets the request through, as Qoder's client reads
+// a status (qoderclicn 1.1.98, qoder-worker-runtime: isQueued false and
+// serviceAvailable not false). isQueued false with the service unavailable
+// is waited on: sent then, the request is only queued again.
+const queueReady = (st) => st.isQueued === false && st.serviceAvailable !== false
+
+// queueFinish tells Qoder's queue a lease is done, as Qoder's client's
+// finish does: POST /api/v2/service/ask/finish?Encode=1, signed, its body
+// {payload, encodeVersion: "1"} encoded as a chat's is, the payload the
+// lease's model_key and request_set_id, the user's id and the
+// milliseconds since the lease began. Best effort: it waits QUEUE.finish
+// at most, and a failure leaves the lease to Qoder's TTL, as there.
+async function queueFinish(lease) {
+  const { api, cred, site, requestSetId, modelKey, began } = lease
+  if (!cred?.uid) return
+  try {
+    const url = api + QUEUE_FINISH_PATH
+    const payload = JSON.stringify({ model_key: modelKey, request_set_id: requestSetId, user_id: cred.uid, time_consumed: Math.max(0, Math.round(QUEUE.now() - began)) })
+    const wire = encodeBody(JSON.stringify({ payload, encodeVersion: "1" }))
+    const res = await fetch(url, { method: "POST", headers: cosyHeaders(url, cred, wire, site), body: wire, signal: AbortSignal.timeout(QUEUE.finish) })
+    await res.arrayBuffer()
+  } catch {}
+}
+
+// leaseOf registers the queue's lease for a request of task t, once for
+// its request_set_id and model, from the first 10605.
+function leaseOf(t, lease) {
+  t.leases ??= new Map()
+  const key = JSON.stringify([lease.requestSetId, lease.modelKey])
+  if (!t.leases.has(key)) t.leases.set(key, lease)
+  return key
+}
+
+// release tells finish for task t's leases (key's alone when given), and
+// forgets them.
+function release(t, key) {
+  if (!t?.leases?.size) return Promise.resolve()
+  const done = key === undefined ? [...t.leases.values()] : t.leases.has(key) ? [t.leases.get(key)] : []
+  if (key === undefined) t.leases.clear()
+  else t.leases.delete(key)
+  return Promise.all(done.map(queueFinish))
+}
+
 // stuckKey is what a queue's state says of the request's place in it, or
 // "" when others are ahead of it (a queue that moves while they are
 // served is waited out, QUEUE.stuck never ends it).
@@ -1843,6 +2256,7 @@ function stuckKey(st) {
 // (false). A wait ended by QUEUE.stuck sets ask.stuck. A cancelled request
 // throws.
 async function queueWait(api, cred, ask, first, signal, deadline, site) {
+  const began = QUEUE.now()
   let q = first ?? {}
   let asked = false
   let failed = 0
@@ -1850,35 +2264,47 @@ async function queueWait(api, cred, ask, first, signal, deadline, site) {
   let since = QUEUE.now()
   for (;;) {
     if (signal?.aborted) throw signal.reason ?? new DOMException("aborted", "AbortError")
-    if (QUEUE.now() >= deadline) return false
+    const ranOut = () => (queueLog(site, ask, `the wait ran out after ${Math.round((QUEUE.now() - began) / 1000)}s`), false)
+    if (QUEUE.now() >= deadline) return ranOut()
     if (asked) await QUEUE.pause(Math.min(queuePause(q.retryAfterSeconds), Math.max(0, deadline - QUEUE.now())), signal)
     asked = true
-    if (QUEUE.now() >= deadline) return false
+    if (QUEUE.now() >= deadline) return ranOut()
     let st
     try {
       st = await queueStatus(api, cred, { ...ask, modelKey: q.modelKey ?? ask.modelKey, queueType: q.queueType ?? ask.queueType }, signal, deadline, site)
     } catch (e) {
       if (signal?.aborted) throw signal.reason ?? e
-      if (e instanceof QueueEnd) return false
-      if (++failed >= QUEUE.failures) return false
+      if (e instanceof QueueEnd) {
+        queueLog(site, ask, `the wait ends: ${e.message}`)
+        return false
+      }
+      queueLog(site, ask, `queue status ask failed: ${e?.message ?? e}`)
+      if (++failed >= QUEUE.failures) {
+        queueLog(site, ask, `the wait ends: ${failed} status asks failed in a row`)
+        return false
+      }
       q = { ...q, retryAfterSeconds: undefined }
       continue
     }
     failed = 0
+    ask.last = st
+    queueLog(site, ask, `queue status: ${queueSays(st)}${queueReady(st) ? "; through, sending it again" : ""}`)
     q = { ...st, modelKey: st.modelKey ?? q.modelKey, queueType: st.queueType ?? q.queueType }
     const key = stuckKey(q)
     if (!key || key !== same) {
       same = key
       since = QUEUE.now()
-    } else if (QUEUE.now() - since >= QUEUE.stuck && st.isQueued !== false) {
+    } else if (QUEUE.now() - since >= QUEUE.stuck && !queueReady(st)) {
       ask.stuck = true
+      queueLog(site, ask, `the wait ends: the queue hasn't moved in ${Math.round(QUEUE.stuck / 60_000)} minutes with nothing ahead`)
       return false
     }
-    if (st.isQueued === false) {
+    if (queueReady(st)) {
       if (st.retryAfterSeconds > 0) await QUEUE.pause(Math.min(queuePause(st.retryAfterSeconds), Math.max(0, deadline - QUEUE.now())), signal)
       return QUEUE.now() < deadline
     }
     if (st.serviceAvailable === false || st.isQueued === true) continue
+    queueLog(site, ask, "the wait ends: the status is neither queued nor through")
     return false
   }
 }
@@ -1928,10 +2354,19 @@ function holdQueued(f, clientSignal) {
     if (closed) return res.body?.cancel().catch(() => {})
     if (!res.ok) {
       let message = res.statusText || `HTTP ${res.status}`
+      let code = res.status
+      let type
       try {
-        message = (await res.json())?.error?.message ?? message
+        const error = (await res.json())?.error
+        message = error?.message ?? message
+        // The queue already sent HTTP 200. Keep the refusal's wire fields
+        // instead of reducing it to the eventual response's HTTP status.
+        if (error?.type === "content_filter") {
+          type = error.type
+          code = error.code ?? code
+        }
       } catch {}
-      say(`data: ${JSON.stringify({ error: { message, code: res.status } })}\n\n`)
+      say(`data: ${JSON.stringify({ error: { message, ...(type ? { type } : {}), code } })}\n\n`)
       return end()
     }
     reader = res.body.getReader()
@@ -2484,14 +2919,20 @@ async function* events(body, tools = []) {
     // choices, as the built-in read it (qoder.go): every request was
     // counted as 0 tokens when the finish ended the reading
     const u = chunk?.usage
-    if (u)
+    if (u) {
+      // the credits Qoder charged the request (creditOf): a usage that
+      // doesn't say them keeps what an earlier one said, as Qoder's
+      // client keeps them
+      const credit = creditOf(u.credits) ?? usage?.credit
       usage = {
         prompt_tokens: u.prompt_tokens ?? 0,
         completion_tokens: u.completion_tokens ?? 0,
         total_tokens: (u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0),
         ...(u.prompt_tokens_details?.cached_tokens ? { prompt_tokens_details: { cached_tokens: u.prompt_tokens_details.cached_tokens } } : {}),
         ...(u.completion_tokens_details?.reasoning_tokens ? { completion_tokens_details: { reasoning_tokens: u.completion_tokens_details.reasoning_tokens } } : {}),
+        ...(credit !== undefined ? { credit } : {}),
       }
+    }
   }
   for (const f of a.flush()) {
     const e = piece(f)
@@ -2518,6 +2959,19 @@ async function* events(body, tools = []) {
   yield { stop: a.sawTool ? "tool_calls" : fr === "length" ? "length" : "stop", usage }
 }
 
+// creditOf is the credits a Qoder usage says the request was charged, as
+// magpie's usage.credit takes them (the figure its Usage page shows on the
+// request's row beside the estimate, WorkBuddy's since yetone/magpie#2512):
+// Qoder's and Qoder CN's usage chunk has `credits` (what was charged),
+// `original_credits` (before a discount) and `billable`, and Qoder's own
+// client (qoder-worker-runtime 1.1.64 global, 1.1.59 cn: its usage reader
+// and the billing summary that sums `credits`) counts `credits` as what
+// the request cost. A finite number of 0 or more, else undefined: a 0 is a
+// request Qoder charged nothing, never a usage that said none.
+function creditOf(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined
+}
+
 // NAMELESS is the error of a reply whose only answer was a native tool
 // call the model never named.
 const NAMELESS = "the model's native tool call has no name; it is not sent on as a tool"
@@ -2528,9 +2982,25 @@ const NAMELESS = "the model's native tool call has no name; it is not sent on as
 // opened is a chat reply's events and the first of them, read before
 // anything is answered: a refusal in the stream (Qoder's queue among them)
 // comes first.
-async function opened(res, tools) {
-  const it = events(res.body, tools)
-  return { it, first: await it.next() }
+async function opened(res, tools, onReader) {
+  const reader = res.body.getReader()
+  onReader?.(reader)
+  const body = async function* () {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        return
+      }
+      yield value
+    }
+  }()
+  const it = events(body, tools)
+  try {
+    const first = await it.next()
+    return { it, first }
+  } finally {
+    onReader?.(undefined)
+  }
 }
 
 async function answer({ it, first }, chat, servedName = chat.model) {
@@ -2538,6 +3008,12 @@ async function answer({ it, first }, chat, servedName = chat.model) {
   const created = Math.floor(Date.now() / 1000)
   if (first.value?.error) return errorResponse(first.value.error)
   if (first.done) return errorResponse({ status: 502, message: "Qoder ended without an answer" })
+  if (chat[FORMAT]) {
+    it = formatAnswer(it, first)
+    first = await it.next()
+    if (first.value?.error) return errorResponse(first.value.error)
+    if (first.done) return errorResponse({ status: 502, message: "Qoder ended without an answer" })
+  }
 
   if (!chat.stream) {
     const msg = { role: "assistant", content: "" }
@@ -2583,7 +3059,10 @@ async function answer({ it, first }, chat, servedName = chat.model) {
       else if (e.args) ctl.enqueue(chunk({ tool_calls: [{ index: e.args.index, function: { arguments: e.args.text } }] }))
       else if (e.stop) ctl.enqueue(chunk({}, e.stop, e.usage ? { usage: e.usage } : {}))
       else if (e.error) {
-        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: e.error.message, code: e.error.status } })}\n\n`))
+        // a content refusal says its type here too; magpie replays nothing
+        // once the answer has begun
+        const { message, status, type, code = status } = e.error
+        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message, ...(type ? { type } : {}), code } })}\n\n`))
         ctl.close()
       }
     },
@@ -2638,20 +3117,24 @@ function maskPhone(raw) {
  * email first, then the phone) — both with the VPC suffix. It renames nothing:
  * `accountId` is the identity and never changes.
  *
- * Read from the renewed token's user info. No cache: each renewal has a new
- * token, so nothing is read twice (review #487, 6).
+ * The same read supplies the organization for qoder.com's catalog, including
+ * for sign-ins saved before it was kept. Only renewals need this read.
  */
-async function refreshedNames(site, token) {
-  const key = String(token ?? "")
+async function refreshedNames(site, cred) {
+  const key = String(cred.access ?? "")
   if (!key) return {}
   try {
     const ui = await openapi(site, site.userInfoPath ?? "/api/v1/userinfo", { token: key })
     if (ui.status < 200 || ui.status >= 300) return {}
     const user = site.normalizeUser ? site.normalizeUser(ui.json) : ui.json
+    const uid = user?.id ?? user?.user_id ?? user?.uid
+    if (site.enterpriseModels && uid != null && String(uid) !== String(cred.uid)) return {}
+    const organization = site.enterpriseModels && uid != null ? orgOf(user) : undefined
     const label = phoneLabelOf(user, user?.email, user?.name)
     const suffix = (v) => (v ? (site.vpc ? `${v} (${site.vpc})` : v) : "")
-    // built as the sign-in builds it: a real email first, then the phone
-    return { phoneLabel: suffix(label), cardName: suffix(realEmailOf(user?.email) || label) }
+    // built as the sign-in builds it: a real email first, then the phone,
+    // then the Teams organization
+    return { phoneLabel: suffix(label), cardName: cardNameOf(site, user, user?.email, user?.name), organization }
   } catch {
     return {}
   }
@@ -2676,19 +3159,53 @@ function phoneLabelOf(user, email, name) {
   return ""
 }
 
+/**
+ * The organization a Qoder account belongs to, as the CLI reads it from
+ * user info: organization_id / organization_name, or a nested
+ * `organization` object. A personal account names none.
+ */
+function orgOf(user) {
+  const u = user && typeof user === "object" ? user : {}
+  const org = u.organization && typeof u.organization === "object" ? u.organization : {}
+  const id = String(u.organization_id ?? u.organizationId ?? u.orgId ?? org.id ?? org.org_id ?? org.orgId ?? "").trim()
+  const name = String(u.organization_name ?? u.organizationName ?? org.name ?? org.org_name ?? org.orgName ?? "").trim()
+  return id || name ? { ...(id ? { orgId: id } : {}), ...(name ? { orgName: name } : {}) } : {}
+}
+
+/**
+ * qoder.com keeps the organization for its catalog. Only the separate CN
+ * Teams site suffixes the accountId and card with the organization's label.
+ */
+function teamOf(site, user) {
+  if (site.enterpriseModels) return orgOf(user)
+  if (!site.orgLabel) return {}
+  const org = orgOf(user)
+  return org.orgId || org.orgName ? { ...org, orgLabel: org.orgName || org.orgId } : {}
+}
+
+/** The card's name as every path builds it: a real email first, then the
+ *  phone, the VPC instance's suffix, then the Teams organization's. */
+function cardNameOf(site, user, email, name) {
+  const shown = realEmailOf(email) || phoneLabelOf(user, email, name)
+  // nothing to show is no name at all, as before: a bare " (acme)" or
+  // " · Acme" would replace the card's own fallback
+  if (!shown) return ""
+  const vpc = site.vpc ? ` (${site.vpc})` : ""
+  const org = teamOf(site, user).orgLabel
+  return `${shown}${vpc}${org ? ` · ${org}` : ""}`
+}
+
 // changed is the fields of b that differ from a's: what auth.refresh gives.
 function changed(a, b) {
   const out = {}
-  for (const k of ["access", "refresh", "expires", "deviceToken", "deviceRefresh"]) if (b[k] !== a[k]) out[k] = b[k]
+  for (const k of ["access", "refresh", "expires", "deviceToken", "deviceRefresh", "orgId", "orgName"]) if (b[k] !== a[k]) out[k] = b[k]
   return out
 }
 
 // ---- usage --------------------------------------------------------------------
 //
-// The account's allowance as magpie's built-in Qoder account shows it
-// (internal/provider/qoder_usage.go): the account pages' usage, asked with
-// the device token (not the job token the chat runs on), which is rotated
-// with its own refresh token once Qoder refuses it.
+// The account pages take the device token, rotated once when refused.
+// A PAT sign-in uses the job token from the exchange instead.
 
 class UsageStatus extends Error {
   constructor(status) {
@@ -2697,30 +3214,48 @@ class UsageStatus extends Error {
   }
 }
 
-// fetchUsage is the usage envelope, {displayMode, qoderUsage}; a site with
-// its own usage path (QwenWork's account-context) is read by
-// the usage hook's site.usagePath branch instead (parseAccountContext).
-async function fetchUsage(site, deviceToken) {
-  if (!String(deviceToken ?? "").trim()) throw new Error("qoder usage: missing device token")
+async function usageJSON(site, path, token, timeout = 20_000) {
+  if (!String(token ?? "").trim()) throw new Error("qoder usage: missing device token")
   let res
   try {
-    res = await fetch(site.openapi + "/sash/api/v2/me/usage", {
-      headers: { Accept: "application/json", Authorization: `Bearer ${deviceToken}`, "Cosy-ClientType": "10", "User-Agent": "Qoder" },
-      signal: AbortSignal.timeout(20_000),
+    res = await fetch(site.openapi + path, {
+      headers: { Accept: "application/json", Authorization: `Bearer ${token}`, "Cosy-ClientType": "10", "User-Agent": "Qoder" },
+      signal: AbortSignal.timeout(timeout),
     })
   } catch (e) {
     throw new Error(`qoder usage: request failed: ${e?.message ?? e}`)
   }
   if (res.status !== 200) throw new UsageStatus(res.status)
-  let env
   try {
-    env = JSON.parse(await res.text())
+    return JSON.parse(await res.text())
   } catch (e) {
     throw new Error(`qoder usage: decode response: ${e?.message ?? e}`)
   }
+}
+
+// fetchUsage is the usage envelope, {displayMode, qoderUsage}; a site with
+// its own usage path (QwenWork's account-context) is read by
+// the usage hook's site.usagePath branch instead (parseAccountContext).
+async function fetchUsage(site, token) {
+  const env = await usageJSON(site, "/sash/api/v2/me/usage", token)
   if (env?.displayMode !== "qoder" && env?.displayMode !== "enterprise") throw new Error("qoder usage: unknown display mode")
   if (env.displayMode === "qoder" && (env.qoderUsage === undefined || env.qoderUsage === null)) throw new Error("qoder usage: missing quota data")
   return env
+}
+
+// The Enterprise envelope links to a page. Read the numbers from Qoder's
+// quota API with the token that read the envelope. If that fails or the
+// reply belongs to another account, the plan alone is still good.
+async function fetchEnterpriseQuota(site, cred, token) {
+  if (!site.enterpriseQuotaPath || site.vpc) return
+  try {
+    const quota = await usageJSON(site, site.enterpriseQuotaPath, token, 5_000)
+    const uid = quota?.userId ?? quota?.user_id
+    if (uid != null && String(uid) !== String(cred.uid)) return
+    const { orgId } = orgOf(quota)
+    if (orgId && cred.orgId && orgId !== cred.orgId) return
+    return quota
+  } catch {}
 }
 
 // CAMPAIGNS is where Qoder lists the account's campaigns — the daily
@@ -2762,6 +3297,10 @@ const CAMPAIGN_MACHINE_TTL = 60 * 60 * 1000 // Qoder's desktop client renews its
 const RUNTIMES = {
   qoder: { name: "Qoder", environment: "3", override: "QODER_RUNTIME_INFO", app: "Qoder", linux: "Qoder", cli: "QODER_", dir: ".qoder", required: true },
   "qoder-cn": { name: "Qoder CN", environment: "0", override: "QODERCN_RUNTIME_INFO", app: "Qoder CN", linux: "Qoder-CN", cli: "QODERCN_", dir: ".qoder-cn", required: false },
+  // Teams households run Qoder CN's own desktop and CLI, so the identity is
+  // read from the same installs and the same cache (the check-in is Qoder
+  // CN's too)
+  "qoder-team": { name: "Qoder CN", environment: "0", override: "QODERCN_RUNTIME_INFO", app: "Qoder CN", linux: "Qoder-CN", cli: "QODERCN_", dir: ".qoder-cn", required: false },
 }
 
 async function campaignRuntime({ home = homedir(), platform = process.platform, arch = process.arch, env = process.env, opt = "/opt", runtime = RUNTIMES.qoder } = {}) {
@@ -2825,22 +3364,89 @@ class RuntimeMissing extends Error {
 const noCampaign = (name) =>
   `${name} check-in: ${name} offered this device's identity, read from this machine's own ${name} runtime-info, no daily credits campaign right now. ${name} decides per device whether to offer it; if ${name} desktop shows today's credits, claim them there`
 
+// FREE_PLAN is the plan Qoder's and Qoder CN's usage name a free (体验版)
+// personal account by. From 2026-11-19 10:00 (Beijing) neither site gives
+// such an account the daily credits (plugins#1926), so a check-in that
+// finds none for one says that, not that the device is the reason.
+const FREE_PLAN = "personal_standard"
+
+// freePlan: env, a usage envelope, says the account is on the free plan.
+// Anything else, an envelope that can't be read included, is no word that
+// it is.
+function freePlan(env) {
+  const u = env?.qoderUsage
+  if (env?.displayMode !== "qoder" || !u || typeof u !== "object" || Array.isArray(u)) return false
+  return (u.userType !== undefined ? u.userType : u.user_type) === FREE_PLAN
+}
+
+// freeNoCredits is why a free account gets no daily credits, with the
+// site's own page saying so (site.freeCredits: who still gets them, and
+// where).
+const freeNoCredits = (site) =>
+  `${site.name} check-in: this account is on ${site.name}'s free plan, and since 2026-11-19 ${site.name} gives the daily credits only to ${site.freeCredits.who}, not to free accounts (${site.freeCredits.page}); installing ${site.name} won't change that`
+
+// The cmd.exe escaping is adapted from node-cross-spawn (MIT), as
+// packages/agy-cli/platform.mjs does it: cmd.exe's metacharacters escaped
+// with ^ in the command line it runs.
+const CMD_META = /([()\][%!^"`<>&|;, *?])/g
+
+// cmdArgument quotes an argument for a program cmd.exe runs: the C
+// runtime's rules (backslashes before a quote doubled, the quote escaped),
+// then each cmd metacharacter escaped.
+function cmdArgument(value) {
+  let argument = String(value)
+  if (/[\0\r\n]/.test(argument)) throw new Error("a Windows command argument contains a line break or NUL")
+  argument = argument.replace(/(?=(\\+?)?)\1"/g, '$1$1\\"')
+  argument = argument.replace(/(?=(\\+?)?)\1$/, "$1$1")
+  return `"${argument}"`.replace(CMD_META, "^$1")
+}
+
+// runtimeSpawnSpec: how the runtime-info helper is run. On Windows a .cmd
+// or .bat can't be spawned directly (Node and Bun answer EINVAL at once),
+// so it goes through cmd.exe, its path and args quoted for it (#2606).
+// Anywhere else, and for any other file, it is run as it is.
+function runtimeSpawnSpec(file, args, platform = process.platform, env = process.env) {
+  if (platform !== "win32" || !/\.(?:cmd|bat)$/i.test(file)) return { file, args, options: {} }
+  if (/[\0\r\n]/.test(file)) throw new Error("a Windows command path contains a line break or NUL")
+  const command = [win32.normalize(file).replace(CMD_META, "^$1"), ...args.map(cmdArgument)].join(" ")
+  return {
+    file: env.ComSpec || env.COMSPEC || env.comspec || "cmd.exe",
+    args: ["/d", "/v:off", "/s", "/c", `"${command}"`],
+    options: { windowsVerbatimArguments: true, windowsHide: true },
+  }
+}
+
+// helperFailure says why the runtime-info helper failed, on one short line
+// (#2636): a timeout as one (execFile's own kill is killed + SIGTERM with
+// code null), an exit code with what the helper wrote to stderr, else the
+// error's own message. execFile's "Command failed: <command>" repeats the
+// whole cmd.exe line before stderr, so an exit names stderr instead, and
+// everything is flattened and cut at 240 characters.
+function helperFailure(err) {
+  if (err?.code === "ETIMEDOUT" || (err?.killed && err?.signal === "SIGTERM")) return "timed out after 20s"
+  const stderr = String(err?.stderr ?? "").trim()
+  const said = typeof err?.code === "number" ? `exit ${err.code}${stderr ? `: ${stderr}` : ""}` : String(err?.message || err)
+  const flat = said.replace(/\s+/g, " ").trim()
+  return flat.length > 240 ? flat.slice(0, 240).trimEnd() + "…" : flat
+}
+
 // Read the SDK identity as Qoder does: environment 3 is international, 0
 // Qoder CN; on Windows and macOS the uid goes over stdin, never into the
 // command line.
-async function campaignMachine(uid, runtime = RUNTIMES.qoder) {
+async function campaignMachine(uid, runtime = RUNTIMES.qoder, platform = process.platform) {
   if (!uid) throw new Error("Qoder check-in: device identity needs the account uid; sign in again")
-  const file = await campaignRuntime({ runtime })
-  const args = process.platform === "linux" ? [runtime.environment] : [runtime.environment, "--account-stdin"]
+  const file = await campaignRuntime({ runtime, platform })
+  const args = platform === "linux" ? [runtime.environment] : [runtime.environment, "--account-stdin"]
+  const spec = runtimeSpawnSpec(file, args, platform)
   const text = await new Promise((resolve, reject) => {
-    const child = execFile(file, args, { timeout: 20_000, windowsHide: true, maxBuffer: 1 << 20 }, (err, out) => {
+    const child = execFile(spec.file, spec.args, { timeout: 20_000, windowsHide: true, maxBuffer: 1 << 20, ...spec.options }, (err, out) => {
       if (err) reject(err)
       else resolve(out)
     })
     child.stdin?.on("error", () => {})
-    child.stdin?.end(process.platform === "linux" ? undefined : JSON.stringify({ account: uid }) + "\n")
-  }).catch(() => {
-    throw new Error(`${runtime.name} check-in: could not read device identity; restart or update ${runtime.name}, or check ${runtime.override}`)
+    child.stdin?.end(platform === "linux" ? undefined : JSON.stringify({ account: uid }) + "\n")
+  }).catch((err) => {
+    throw new Error(`${runtime.name} check-in: could not read device identity (${helperFailure(err)}); restart or update ${runtime.name}, or check ${runtime.override}`)
   })
   try {
     const identity = JSON.parse(text.trim().split(/\r?\n/, 1)[0])
@@ -2850,6 +3456,13 @@ async function campaignMachine(uid, runtime = RUNTIMES.qoder) {
       if (!value || value.length > 4096 || !/^[\x20-\x7e]+$/.test(value)) throw new Error("invalid identity")
       headers[key] = value
     }
+    // The helper names a machine code beside them, and Qoder's app (its
+    // worker runtime 1.1.96 and 1.1.102 alike) sends it as Cosy-MachineCode
+    // wherever it sends the token and type: on a chat and on the campaigns
+    // pages (plugins#2186). One the helper leaves out, or that isn't a
+    // header-safe value, is left off rather than failing the identity.
+    const code = typeof identity?.machineCode === "string" ? identity.machineCode.trim() : ""
+    if (code && code.length <= 4096 && /^[\x20-\x7e]+$/.test(code)) headers["Cosy-MachineCode"] = code
     return headers
   } catch {
     throw new Error(`${runtime.name} check-in: invalid device identity from ${runtime.name}; restart or update ${runtime.name}`)
@@ -2924,10 +3537,10 @@ async function refreshDevice(site, refresh, chat = false, a = {}) {
     const err = `qoder device token refresh: upstream HTTP ${r.status}`
     if (r.status === 401 || r.status === 403) {
       // a device token that is the chat token too: refused, the sign-in is gone
-      if (chat) throw new SignInGone(`${site.name} sign-in has expired — sign in again (${err})`, true)
+      if (chat) throw Object.assign(new SignInGone(`${site.name} sign-in has expired — sign in again (${err})`, true), { refused: true })
       // otherwise it serves only the account pages (usage); chat runs on
       // the job token, so a refused one doesn't lapse the account
-      throw new Error(`${site.name} usage is unavailable: ${site.name} refused the account-page sign-in (chat still works) — sign in again to see usage (${err})`)
+      throw Object.assign(new Error(`${site.name} usage is unavailable: ${site.name} refused the account-page sign-in (chat still works) — sign in again to see usage (${err})`), { refused: true })
     }
     throw new Error(err)
   }
@@ -2989,10 +3602,12 @@ function when(v) {
 // account stops: the plan's credits, the account's own add-on credits and,
 // on a team, the organisation's shared add-on credits (docs.qoder.com/Credits
 // and account/teams/shared-add-on-credits: the soonest to expire first, the
-// plan's before add-on on the same day). The envelope's own
-// totalUsagePercentage counts them as one too. So the account has left what
+// plan's before add-on on the same day). So the account has left what
 // they have left together: a plan used up beside add-on credits is no
-// account used up (magpie-community/plugins#454).
+// account used up (magpie-community/plugins#454). The envelope's own
+// totalUsagePercentage counts the dedicated packages in as well (6,511 of
+// 31,100 on #2058's account), which aren't spent in turn: each is spent
+// first only on its own model or agent.
 const SPENT_IN_TURN = new Set(["Credits", "Add-on credits", "Shared credits"])
 
 // spentOf is the credits a usage envelope says the account has used of
@@ -3024,14 +3639,18 @@ function spentOf(env) {
 // more than one of the pools spent in turn holds credits, "Total credits"
 // is what they hold together, the one routing counts, and each pool is
 // shown beside it, set aside.
-function parseUsage(env) {
-  if (env.displayMode === "enterprise") return { plan: "Enterprise" }
-  const u = env.qoderUsage
-  if (env.displayMode !== "qoder" || !u || typeof u !== "object" || Array.isArray(u)) return { error: "Qoder: missing quota data" }
+function parseUsage(env, enterpriseQuota) {
+  const enterprise = env.displayMode === "enterprise"
+  const u = enterprise ? enterpriseQuota : env.qoderUsage
+  if (!u || typeof u !== "object" || Array.isArray(u) || (!enterprise && env.displayMode !== "qoder"))
+    return enterprise ? { plan: "Enterprise" } : { error: "Qoder: missing quota data" }
   const field = (a, b) => (u[a] !== undefined ? u[a] : u[b])
   const out = { windows: [] }
   const plan = field("userType", "user_type")
-  if (typeof plan === "string") out.plan = plan
+  if (enterprise) out.plan = "Enterprise"
+  else if (typeof plan === "string") {
+    out.plan = plan === "personal_standard" ? "Free" : plan
+  }
   const until = when(field("expiresAt", "expires_at"))
   if (until) out.until = until
   const num = (v) => v === undefined || v === null || typeof v === "number"
@@ -3049,6 +3668,14 @@ function parseUsage(env) {
     // credits refresh when the plan says, as the panel's "refreshes on" does
     const w = { name: b.name || name, used: Math.min(100, (100 * used) / total), display: `${gfmt(used)} / ${gfmt(total)} ${unit}`, amount: used, limit: total, unit }
     if (name === "Credits" && until) w.resetsAt = until
+    // The daily check-in's credits (100 a day, each lasting 30 days) are
+    // added to the account's add-on credits, the 资源包 pool (Qoder CN's
+    // campaign page: 计入 Add-on Credits). What is left there was given for
+    // nothing, so a group spending free quota first spends this account
+    // first, whatever its plan (Jiabubu on Discord). Qoder answers one
+    // add-on pool with no split, so add-on credits bought in a pack count
+    // too: there is nothing to tell them apart by.
+    if (name === "Add-on credits" && used < total) w.free = true
     out.windows.push(w)
     if (SPENT_IN_TURN.has(name)) turn.push({ w, used: Math.min(used, total), total, unit })
   }
@@ -3070,18 +3697,63 @@ function parseUsage(env) {
     if (until && turn.some((p) => p.w.resetsAt)) sum.resetsAt = until
     out.windows.unshift(sum)
   }
-  const dedicated = field("dedicatedResourcePackages", "dedicated_resource_packages")
-  for (const b of Array.isArray(dedicated) ? dedicated : []) add(b, "Dedicated credits")
   // A free account (personal_standard) with no add-on credits has a plan of
   // 0 and nothing else: Qoder's client shows that pool as 0/0 and counts the
   // account as out of credits. Without a window of its own magpie showed no
   // credits at all (Ariel on Discord), so it reads as none left.
-  if (out.windows.length === 0) {
+  if (!enterprise && out.windows.length === 0) {
     const zero = (b) => b !== null && typeof b === "object" && !Array.isArray(b) && (b.total ?? b.cap) === 0
     const pools = [field("userQuota", "user_quota"), field("addOnQuota", "add_on_quota"), field("orgResourcePackage", "org_resource_package")]
     if (pools.some(zero)) out.windows.push({ name: "Credits", used: 100, display: "0 credits left" })
   }
-  return out
+  // Enterprise seats can have a placeholder userQuota of 0 even when they
+  // have shared credits. Only a real pool or an explicit refusal says spent.
+  if (enterprise && field("isQuotaExceeded", "is_quota_exceeded") === true && !out.windows.some((w) => !w.aside && w.used === 100))
+    out.windows.push({ name: "Usage limit", used: 100, display: "Quota exceeded" })
+  // A dedicated package is named and dated as Qoder's own panel does it
+  // (Qoder 0.4.3's buildUsageItemGroups): its displayLabels title, else its
+  // name, which is an internal id such as act-20261203-307 (#2058), and
+  // "Expires on" its expiresAt. Each is spent first on one model or agent
+  // only (SOTA's on Sonus, QBot's on QBot), so it is set aside: one used up
+  // stops nothing else, and what is left in it lapses on its own day.
+  const dedicated = field("dedicatedResourcePackages", "dedicated_resource_packages")
+  for (const b of Array.isArray(dedicated) ? dedicated : []) {
+    const n = out.windows.length
+    add(b, "Dedicated credits")
+    const w = out.windows[n]
+    if (!w) continue
+    // two packages under one title stay two windows, each its own
+    const name = packageTitle(b) || w.name
+    let k = 1
+    while (out.windows.some((o, i) => i !== n && o.name === (k === 1 ? name : `${name} ${k}`))) k++
+    w.name = k === 1 ? name : `${name} ${k}`
+    w.aside = true
+    const lapses = when(b.expiresAt ?? b.expires_at)
+    const left = w.limit - Math.min(w.amount, w.limit)
+    if (lapses && left > 0) {
+      w.runsOutAt = lapses
+      w.runsOut = left
+    }
+  }
+  return enterprise && !out.windows.length ? { plan: "Enterprise" } : out
+}
+
+// packageTitle is a dedicated package's title as its displayLabels give it
+// (dimension "title"): in English, so the window's name stays one whatever
+// the language (magpie's quota history goes by it), else in the language
+// it has; "" when it has none. The label's bare value ("sota model series")
+// is a key Qoder's client looks up in a table of its own, never shown.
+function packageTitle(b) {
+  const labels = b.displayLabels ?? b.display_labels
+  if (!Array.isArray(labels)) return ""
+  const l = labels.find((x) => x && typeof x === "object" && typeof x.dimension === "string" && x.dimension.trim().toLowerCase() === "title")
+  const i18n = l?.valueI18n ?? l?.value_i18n
+  if (!i18n || typeof i18n !== "object" || Array.isArray(i18n)) return ""
+  const names = Object.entries(i18n)
+    .filter(([, v]) => typeof v === "string" && v.trim())
+    .map(([k, v]) => [k.trim().replaceAll("_", "-").toLowerCase(), v.trim()])
+  const pick = (f) => names.find(([k]) => f(k))?.[1]
+  return pick((k) => k === "en-us") || pick((k) => k === "en" || k.startsWith("en-")) || names[0]?.[1] || ""
 }
 
 // SITES are Qoder's two sites, each a subscription of its own.
@@ -3121,8 +3793,9 @@ XcW+ML9FoCI6AOvOzwIDAQAB
 // out/main/main.js: fetchQuotaUsage, fetchUserWallets,
 // mergeWalletsIntoCreditBreakdown). A personal account's quota has total
 // and used null, so only what is left is known: that is the balance, with
-// each pool, and no share used is made up. An account with a total keeps
-// its window of used / total.
+// each pool, and a balance window with no share used made up, on which the
+// wallets' batch that ends first says when and how much (nextLapse). An
+// account with a total keeps its window of used / total.
 const num = (v) => {
   const n = Number(v)
   if (!Number.isFinite(n)) return "0"
@@ -3142,6 +3815,31 @@ const walletPools = (w) => {
     if (b !== undefined && b > 0) out.push(`${name} ${num(b)}`)
   }
   return out
+}
+// nextLapse is the batch of credits the wallets lose first (plugins#1784):
+// active_wallets.wallets holds each grant still live, with its balance and
+// valid_to, and no pool named, so batches are told apart by when they end
+// alone (a day's, a month's, a long-term grant's). A wallet with nothing
+// left, or whose valid_to has passed, is skipped. One with a valid_to
+// missing or unreadable may end before any other, so the next batch isn't
+// known and nothing is said (null). Several ending at once are one batch.
+const nextLapse = (w, now) => {
+  const d = unwrap(w)
+  const list = (d.active_wallets ?? d.activeWallets)?.wallets
+  if (!Array.isArray(list)) return null
+  let at = 0
+  let left = 0
+  for (const x of list) {
+    const b = finite(x?.balance)
+    if (b === undefined || b <= 0) continue
+    const to = x.valid_to ?? x.validTo
+    const t = typeof to === "string" && to.trim() ? Date.parse(to) : NaN
+    if (!Number.isFinite(t)) return null
+    if (t <= now) continue
+    if (!at || t < at) [at, left] = [t, b]
+    else if (t === at) left += b
+  }
+  return at ? { at, left } : null
 }
 const parseAccountContext = (ctx, wallets) => {
   const data = unwrap(ctx)
@@ -3164,6 +3862,16 @@ const parseAccountContext = (ctx, wallets) => {
       // there is no total to show a share of
       const exceeded = q.exceeded === true || q.is_quota_exceeded === true || q.isQuotaExceeded === true || remaining <= 0
       if (!out.windows && exceeded) out.windows = [{ name: "Credits", used: 100, display: "no credits left" }]
+      // what is left with no total is a wallet's balance, with no share
+      // made up (magpie's balance window), and the batch that ends first
+      // on it: when, and how much of what is left goes then (plugins#1784)
+      if (!out.windows) {
+        const next = wallets ? nextLapse(wallets, Date.now()) : null
+        out.windows = [{
+          name: "Credits", balance: remaining, unit: "credits", display: `${num(remaining)} credits`,
+          ...(next ? { runsOutAt: new Date(next.at).toISOString(), runsOut: Math.min(remaining, next.left) } : {}),
+        }]
+      }
     }
   }
   if (!out.windows && out.balance === undefined) out.error = "QwenWork: the account reports no credits"
@@ -3244,6 +3952,10 @@ const SITES = {
     // installed, instead of leaving it in the tab while this polls (#276)
     redirect: "",
     models: MODELS,
+    enterpriseModels: true,
+    enterpriseQuotaPath: "/api/v2/quota/usage",
+    freeCredits: { who: "Pro trials and paid personal plans", page: "https://docs.qoder.com/events/100credits" },
+    paidContinue: true, // the Continue with Credits switch (PAID_OPTION)
   },
   "qoder-cn": {
     id: "qoder-cn",
@@ -3258,6 +3970,27 @@ const SITES = {
     // an enterprise's own instance, <instance>.vpc.qoder.com.cn and its
     // -openapi and -gateway hosts, as Qoder CN's CLI builds it in
     vpcDomain: "vpc.qoder.com.cn",
+    models: CN_MODELS,
+    freeCredits: { who: "trials, paid personal plans and membership cards (会员卡)", page: "https://docs.qoder.cn/events/100credits" },
+    paidContinue: true,
+  },
+  // Qoder CN's Teams (团队版) households. qoder.com.cn is where an
+  // organization is managed and where its invitations and SSO point; it
+  // serves the same app as qoder.cn (measured 2026-11-27), and the accounts,
+  // hosts and client id are Qoder CN's. The organization is kept on the
+  // account and goes in its name, so a personal account of the same person
+  // stays a row of its own.
+  "qoder-team": {
+    id: "qoder-team",
+    name: "Qoder Teams",
+    clientId: "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb",
+    web: "https://qoder.com.cn",
+    openapi: "https://openapi.qoder.com.cn",
+    api: "https://gateway.qoder.com.cn",
+    redirect: "",
+    deviceChat: true,
+    vpcDomain: "vpc.qoder.com.cn",
+    orgLabel: true,
     models: CN_MODELS,
   },
   // QwenWork's public cloud. QWENWORK_ENT_DOMAIN (the enterprise preset)
@@ -3288,8 +4021,13 @@ const SITES = {
   },
 }
 
-const makePlugin = (site) => async ({ client }) => {
+const makePlugin = (site) => async (input) => {
+  const { client } = input ?? {}
   const ID = site.id
+  // the user's own Continue with Credits switch (PAID_OPTION), read at
+  // each refusal so a change reaches the next request; off wherever
+  // magpie's option isn't there (OpenCode) or the site doesn't offer it
+  const paidContinue = () => site.paidContinue === true && input?.magpie?.option?.(ID, PAID_OPTION) === true
   // The SDK identity is account-specific. Share an in-flight read, refresh
   // after an hour, and leave a failed read available for the next attempt.
   const runtime = RUNTIMES[ID]
@@ -3336,14 +4074,68 @@ const makePlugin = (site) => async ({ client }) => {
       return { machine: {}, unread: e }
     }
   }
-  // serializes checking, rotating and saving tokens: a refresh token is
-  // spent once, so two refreshes would spend it twice
-  let lock = Promise.resolve()
-  const locked = (fn) => {
-    const run = lock.then(fn, fn)
-    lock = run.catch(() => {})
-    return run
+  // Serialize checking, rotating and saving tokens per account. A renewal
+  // reads user info to learn the new token's organization: its own requests
+  // must wait for that, but another account's must not (review #487, C).
+  const locks = new Map()
+  const accountKey = (a) => `${a?.vpc ?? ""}\0${a?.uid}`
+  const locked = async (getAuth, fn) => {
+    let stored = await getAuth()
+    const key = accountKey(stored)
+    const prior = locks.get(key)
+    let release
+    const tail = new Promise((ok) => { release = ok })
+    locks.set(key, tail)
+    try {
+      if (prior) {
+        await prior
+        stored = await getAuth()
+        // The active account changed while we waited. Drop this lock
+        // before waiting for the other one.
+        if (accountKey(stored) !== key) return locked(getAuth, fn)
+      }
+      return await fn(stored)
+    } finally {
+      if (locks.get(key) === tail) locks.delete(key)
+      release()
+    }
   }
+  // inLock runs fn(held) holding magpie's renewal lock of the account
+  // (client.auth.lock), held being its sign-in as saved now. The lock above
+  // is this process's only: another host of magpie's (one restarted while
+  // the old one finishes its calls, a CLI's) renewed the same sign-in
+  // beside it, and Qoder, which spends a refresh token once, turned the
+  // second away and the sign-in ended (plugins#332). Under magpie's lock a
+  // sign-in another host renewed and saved meanwhile is taken (heldNewer)
+  // rather than spent again, and the renewal is saved before it is let go.
+  // It is always taken before the lock above, never inside it: magpie's
+  // auth.refresh (below) is called holding it and waits on the lock above,
+  // so a request holding that one while it waited on magpie's would wait
+  // forever. Without it (OpenCode, a magpie before it, whose client answers
+  // a method it lacks with a stub that never calls fn) fn runs as before,
+  // with nothing held.
+  // A lock that fails before fn runs (magpie couldn't take it, or couldn't
+  // read the sign-in as saved now) is thrown on, and nothing is renewed: run
+  // without it, fn could spend a refresh token another host spent and saved a
+  // moment before (plugins#2156).
+  const inLock = async (fn) => {
+    const take = client?.auth?.lock
+    if (typeof take !== "function") return fn(undefined)
+    let ran = false
+    let out
+    await take.call(client.auth, { path: { id: ID } }, async (held) => {
+      ran = true
+      out = await fn(held)
+    })
+    return ran ? out : fn(undefined)
+  }
+  // heldNewer is stored, or the sign-in magpie's lock found saved (held)
+  // when it is the same account's with another refresh token: another
+  // host's renewal, which is used and not spent again.
+  const heldNewer = (stored, held) =>
+    held?.type === "oauth" && held.access && held.uid === stored?.uid && ((held.refresh && held.refresh !== stored.refresh) || (held.deviceRefresh && held.deviceRefresh !== stored.deviceRefresh))
+      ? { ...stored, ...held }
+      : stored
   // spent is what each refresh token this process spent gave, by that
   // token: the chat pair it renewed. magpie saves what auth.refresh gives
   // only once the hook has returned, and a request may read the account in
@@ -3364,18 +4156,62 @@ const makePlugin = (site) => async ({ client }) => {
     spent.set(refresh, { got, at: now })
     return got
   }
+  // A public and a VPC account can name the same uid. On qoder.com keep
+  // organizations apart, even on older sign-ins (one machineId per login).
+  const listings = new Map()
+  // the sign-ins (by listingKey) whose listing has named an organization's
+  // model: an empty catalog is theirs (plugins#2704)
+  const organizations = new Set()
+  // an empty catalog is the account's own only on an organization's seat,
+  // whose models are in byok_enterprise: a personal sign-in with nothing
+  // on (every model off once its credits are spent, the scenes empty)
+  // lists the declared models, named, as up to 0.2.103 (plugins#2704)
+  const emptyIsOwn = (cred) => !!site.enterpriseModels && !!(cred.orgId || cred.orgName || organizations.has(listingKey(cred)))
+  const listingKey = (cred) => {
+    const account = accountKey(cred)
+    return site.enterpriseModels ? `${account}\0${cred.machineId}\0${cred.orgId || cred.orgName || ""}` : account
+  }
+  // A renewal can reveal a different membership, or the first one on an
+  // old sign-in. Retire its previous catalog even if that key (notably
+  // the one with no organization) comes back later.
+  const organizationChanges = (cred, org) => {
+    const fields = {}
+    if (!site.enterpriseModels || !org) return fields
+    for (const k of ["orgId", "orgName"]) {
+      if ((org[k] ?? "") !== (cred[k] ?? "")) fields[k] = org[k] ?? ""
+    }
+    if (listingKey(cred) !== listingKey({ ...cred, ...fields })) {
+      listings.delete(listingKey(cred))
+      organizations.delete(listingKey(cred))
+    }
+    return fields
+  }
+
   // renew spends a's chat refresh token, under the lock: the fields it
   // changes, recorded in spent. A PAT account whose job refresh has lapsed
   // exchanges the PAT again: the PAT lasts a year, the refresh two days.
-  const renew = async (a) => {
+  const renew = async (a, forCard = false) => {
     const s = siteOf(site, a)
     // a Lingma 1.0 account: the token Qoder CN IDE's worker renewed
     if (a.lingma) return lingmaRenew(s, a)
+    // A request can renew a token before magpie's refresh hook does. Read
+    // membership under the same lock and publish it with the new pair, so
+    // a retry sees a change of organization. A PAT exchange already read it.
+    const finish = async (pair, exchanged) => {
+      const checkOrg = s.enterpriseModels && (a.orgId || a.orgName || listings.get(listingKey(a))?.some((m) => m.source === "organization"))
+      if (forCard || checkOrg || exchanged) {
+        const info = exchanged ?? await refreshedNames(s, { ...a, ...pair })
+        Object.assign(pair, organizationChanges(a, exchanged ?? info.organization))
+        if (forCard && info.phoneLabel) pair.phoneLabel = info.phoneLabel
+        if (forCard && info.cardName) pair.cardName = info.cardName
+      }
+      return spend(a.refresh, pair)
+    }
     if (a.deviceChat) {
       // the device token is the chat token: renewed as a device token,
       // both pairs being the one pair
       const dt = await refreshDevice(s, a.refresh, true, a)
-      return spend(a.refresh, { access: dt.token, refresh: dt.refresh, expires: dt.expires, deviceToken: dt.token, deviceRefresh: dt.refresh })
+      return finish({ access: dt.token, refresh: dt.refresh, expires: dt.expires, deviceToken: dt.token, deviceRefresh: dt.refresh })
     }
     let jt
     try {
@@ -3391,15 +4227,11 @@ const makePlugin = (site) => async ({ client }) => {
         if (!p?.status) throw p
         throw new SignInGone(`${site.name} refused the PAT — sign in again with a new one`, true)
       }
-      return spend(a.refresh, { access: ex.access, refresh: ex.refresh, expires: ex.expires })
+      if (s.enterpriseModels && String(ex.uid) !== String(a.uid)) throw new SignInGone(`${site.name} PAT identifies another account — sign in again`, true)
+      return finish({ access: ex.access, refresh: ex.refresh, expires: ex.expires }, ex)
     }
-    return spend(a.refresh, { access: jt.token, refresh: jt.refresh_token, expires: expiresAt(jt) })
+    return finish({ access: jt.token, refresh: jt.refresh_token, expires: expiresAt(jt) })
   }
-  // each account's listing, the model configs a request carries
-  const listings = new Map()
-  // A public and a VPC account can name the same uid but have different
-  // catalogs. Keep each deployment's listing apart.
-  const listingKey = (cred) => `${cred.vpc ?? ""}\0${cred.uid}`
   // the accounts fresh renewed: the built-in took the lapse mark off on a
   // renewed job token (qoderPersist), whatever the request then met
   const renewals = new WeakSet()
@@ -3412,21 +4244,97 @@ const makePlugin = (site) => async ({ client }) => {
     return renewals.has(cred) || was
   }
 
+  // unsaved is the renewals whose save failed, by the token the store held
+  // (the one each spent): while the store still holds it, the renewal is
+  // used and saved again. Another renewal saved meanwhile stands.
+  const unsaved = new Map()
+
+  // save keeps a renewed sign-in, tried three times: Qoder has spent the
+  // refresh token it replaces, so one that never reaches the store signs
+  // the account out at the next start (plugins#1909). One that fails is
+  // said in magpie's log and kept in unsaved, by spentToken.
+  const save = async (body, spentToken) => {
+    if (typeof client?.auth?.set !== "function") return undefined
+    let why
+    for (let i = 0; i < 3; i++) {
+      if (i) await sleep(100 * i)
+      try {
+        await client.auth.set({ path: { id: ID }, body })
+        return true
+      } catch (e) {
+        why = e
+      }
+    }
+    try {
+      await client.app?.log?.({ body: { service: ID, level: "error", message: `saving the renewed ${site.name} sign-in: ${why?.message ?? why}; tried again at its next use` } })
+    } catch {}
+    if (spentToken) {
+      unsaved.set(spentToken, body)
+      while (unsaved.size > 32) unsaved.delete(unsaved.keys().next().value)
+    }
+    return false
+  }
+
+  // withUnsaved is stored with a renewal whose save failed, while the store
+  // still holds the token it spent; saved again now when live (getAuth reads
+  // the store, not a copy handed to a hook).
+  const withUnsaved = async (stored, live) => {
+    for (const k of [stored?.refresh, stored?.deviceRefresh]) {
+      const left = k && unsaved.get(k)
+      if (!left) continue
+      if (live && (await save(left, k))) unsaved.delete(k)
+      return { ...stored, ...left }
+    }
+    return stored
+  }
+
+  // theirs is the sign-in another process saved, or is saving, when Qoder
+  // turned a's refresh token away (e): a stored one holding another refresh
+  // token than a's and the one read (stored).
+  const theirs = (getAuth, e, a, stored) =>
+    e?.expired && !a.lingma ? storedNewer(getAuth, (n) => !!n.refresh && n.refresh !== a.refresh && n.refresh !== stored.refresh) : undefined
+
+  // saveRenewed keeps what a renewal of a gave: saved only when it is
+  // another token (a refresh can hand back the one it was asked with, and
+  // a save that changes nothing has magpie read every sign-in again, from a
+  // models listing too: plugins#1670). spentToken is the one the store holds.
+  const saveRenewed = async (a, next, spentToken) => {
+    if (!renewedTokens(a, next)) return
+    renewals.add(next)
+    await save(next, spentToken)
+  }
+
   // fresh is the account with a live job token, refreshed and saved near
-  // its end.
-  const fresh = (getAuth) =>
-    locked(async () => {
-      const stored = await getAuth()
-      if (stored?.type !== "oauth" || !stored.access || !stored.uid) throw new SignInGone(`${site.name}: not signed in`)
-      siteOf(site, stored) // a VPC instance on record that names none is no sign-in
-      // renewed already (by magpie's auth.refresh), the store not yet saying so
-      const a = latest(stored)
-      if (a.expires - Date.now() > REFRESH_LEAD) return a
-      const next = { ...a, ...(await renew(a)) }
-      await client.auth.set({ path: { id: ID }, body: next })
-      renewals.add(next)
-      return next
-    })
+  // its end. live says getAuth reads the store (not a copy handed to a
+  // hook): a refresh token Qoder turned away is then waited on for another
+  // process's save. One still live is given without magpie's lock; one to
+  // renew is looked at again under it (inLock).
+  const fresh = async (getAuth, live = true) =>
+    (await locked(getAuth, (a) => freshIn(a, getAuth, live, 0, true))) ?? inLock((held) => locked(getAuth, (a) => freshIn(a, getAuth, live, 0, false, held)))
+  // freshIn is fresh's work, under the lock: peek gives undefined rather
+  // than renew, held is the sign-in magpie's lock found saved.
+  const freshIn = async (stored, getAuth, live, again = 0, peek = false, held) => {
+    if (stored?.type !== "oauth" || !stored.access || !stored.uid) throw new SignInGone(`${site.name}: not signed in`)
+    siteOf(site, stored) // a VPC instance on record that names none is no sign-in
+    stored = heldNewer(stored, held)
+    // renewed already (by magpie's auth.refresh), the store not yet saying so
+    const a = latest(await withUnsaved(stored, live))
+    if (a.expires - Date.now() > REFRESH_LEAD) return a
+    if (peek) return undefined
+    let got
+    try {
+      got = await renew(a)
+    } catch (e) {
+      // spent by someone else (another process of magpie's), who saved the
+      // new one, or is saving it: that one is used (plugins#1909)
+      const newer = live && again < 3 && await theirs(getAuth, e, a, stored)
+      if (newer && accountKey(newer) === accountKey(a)) return freshIn(newer, getAuth, live, again + 1)
+      throw e
+    }
+    const next = { ...a, ...got }
+    await saveRenewed(a, next, stored.refresh)
+    return next
+  }
 
   // relogin is the account to ask again with once Qoder refused the job
   // token refused (a chat's 401/403 "Login expired"), or undefined to say
@@ -3439,64 +4347,95 @@ const makePlugin = (site) => async ({ client }) => {
   // until the renewal came. A token this process renewed only minutes ago
   // that is refused too isn't renewed again: a refusal that isn't about the
   // token's end would otherwise spend a refresh token on every request.
-  const relogin = (getAuth, refused) =>
-    locked(async () => {
-      const stored = await getAuth()
+  // live is as for fresh.
+  const relogin = (getAuth, refused, live = true) =>
+    inLock((held) => locked(getAuth, async (stored) => {
       if (stored?.type !== "oauth" || !stored.access || !stored.uid) throw new SignInGone(`${site.name}: not signed in`)
       siteOf(site, stored)
-      const a = latest(stored)
+      stored = heldNewer(stored, held)
+      const a = latest(await withUnsaved(stored, live))
       if (a.access !== refused) return a
       const now = Date.now()
       for (const v of spent.values()) if (v.got.access === refused && now - v.at < RELOGIN_GAP) return undefined
-      const next = { ...a, ...(await renew(a)) }
-      await client.auth.set({ path: { id: ID }, body: next })
-      renewals.add(next)
+      let got
+      try {
+        got = await renew(a)
+      } catch (e) {
+        // spent by another process, which saved (or is saving) its renewal:
+        // that one is asked with (plugins#1909)
+        const newer = live ? await theirs(getAuth, e, a, stored) : undefined
+        if (newer) return latest(newer)
+        throw e
+      }
+      const next = { ...a, ...got }
+      await saveRenewed(a, next, stored.refresh)
       return next
-    })
+    }))
 
-  // the ids Qoder serves: the site's shipped list and every key a listing
-  // has named, on or off
+  // Keys a missing model can renew a token for. An organization's private
+  // keys belong to that sign-in alone, never the site's shared set.
   const served = new Set(site.models.map((m) => m.id))
   // the job tokens a renewal gave that Qoder still listed the free view for
   const stillFree = new Set()
-  const knows = (id) => served.has(id)
-  const models = async (cred, again = false) => {
-    const key = listingKey(cred)
-    let l = listings.get(key)
+  const readModels = async (cred) => {
     // a Lingma 1.0 domain's listing names keys its chat refuses: the IDE's own
     if (cred.lingma) return LINGMA_MODELS.map(lingmaModel)
-    if (!l || again) {
-      const s = siteOf(site, cred)
-      const listing = await fetchListing(s, cred)
-      const off = new Set()
-      for (const m of s.modelScene ? (Array.isArray(listing?.[s.modelScene]) ? listing[s.modelScene] : []) : sceneModels(listing)) {
-        const k = String(m?.key ?? "").trim()
-        if (k) served.add(k)
-        if (k && !m.enable) off.add(k)
-      }
-      l = modelInfos(listing, s)
-      // the keys this listing names and has off (ask tells a model off for
-      // the credits apart by them)
-      l.off = off
-      if (!s.modelScene) l.freeView = freeView(sceneModels(listing))
-      listings.set(key, l)
+    const s = siteOf(site, cred)
+    const listing = await fetchListing(s, cred)
+    // "auto" and "default" route inside Qoder and aren't one model.
+    const entries = catalogEntries(listing, s).filter((m) => !["", "auto", "default"].includes(String(m?.key ?? "").trim()))
+    const personal = s.enterpriseModels ? entries.filter((m) => m.source !== "organization") : entries
+    if (personal.length < entries.length) organizations.add(listingKey(cred))
+    // QwenWork's qwork scene carries its whole catalog, disabled too.
+    const l = entries.filter((m) => s.listAllModels || m.enable).map((m) => modelInfo(m, s))
+    // A missing personal key (e.g. a saved pick from the bundled list)
+    // is normal for an Enterprise seat. Renew only for subscription
+    // models explicitly listed off on a mixed account.
+    l.renewMissing = !s.enterpriseModels || (personal.length > 0 && personal.length === entries.length)
+    // Only the subscription models say whether credits are gone or a
+    // stale job token has left the account with just the free models.
+    l.off = new Set()
+    for (const m of personal) {
+      served.add(m.key)
+      if (!m.enable) l.off.add(m.key)
     }
+    if (!s.modelScene) l.freeView = freeView(personal)
     return l
   }
+  // Commit only a confirmed catalog. A free view can be provisional until
+  // a second read with the renewed token, both here and in a chat. Don't
+  // revive a catalog retired by a renewal while the read was in flight.
+  const rememberModels = (cred, ms) => {
+    const key = listingKey(cred)
+    if (!site.enterpriseModels || listingKey(latest(cred)) === key) listings.set(key, ms)
+    return ms
+  }
+  const models = async (cred) => listings.get(listingKey(cred)) ?? rememberModels(cred, await readModels(cred))
 
   // deviceToken is a device token newer than the one Qoder just refused:
   // the one saved since, else a rotated one, saved.
   const deviceToken = (getAuth, attempted) =>
-    locked(async () => {
-      const a = latest(await getAuth())
+    inLock((held) => locked(getAuth, async (current) => {
+      const stored = heldNewer(current, held)
+      const a = latest(await withUnsaved(stored, true))
       if (a?.deviceToken !== attempted) return a?.deviceToken
-      const dt = await refreshDevice(siteOf(site, a), a.deviceRefresh, !!a.deviceChat, a)
+      let dt
+      try {
+        dt = await refreshDevice(siteOf(site, a), a.deviceRefresh, !!a.deviceChat, a)
+      } catch (e) {
+        // spent by another process, which saved (or is saving) the device
+        // pair it got: that one is used (plugins#1909)
+        if (!e?.refused) throw e
+        const newer = await storedNewer(getAuth, (n) => !!n.deviceRefresh && n.deviceRefresh !== a.deviceRefresh && n.deviceRefresh !== stored?.deviceRefresh)
+        if (newer) return latest(newer).deviceToken
+        throw e
+      }
       const next = { ...a, deviceToken: dt.token, deviceRefresh: dt.refresh }
       // the pair it spent was the chat pair too
       if (a.deviceChat) Object.assign(next, spend(a.refresh, { access: dt.token, refresh: dt.refresh, expires: dt.expires, deviceToken: dt.token, deviceRefresh: dt.refresh }))
-      await client.auth.set({ path: { id: ID }, body: next })
+      await save(next, a.deviceChat ? stored?.refresh : stored?.deviceRefresh)
       return dt.token
-    })
+    }))
 
   // spareFree has the credit windows not count the models that cost none
   // (notModels): Qoder's own docs say "When Credits run out, you can
@@ -3563,28 +4502,27 @@ const makePlugin = (site) => async ({ client }) => {
         }
         return { ...(site.parseUsage ? site.parseUsage(env, wallets) : { windows: [] }), signIn, ...who }
       }
-      // A PAT account has no device token: the usage endpoint takes the job
-      // token the exchange gave — a live PAT account answered 200 with a
-      // qoder envelope. Its errors surface as the device path's do; there is
-      // no second token here to rotate and retry with.
-      if (cred.patAuth && !cred.deviceToken) {
-        const env = await fetchUsage(siteOf(site, cred), cred.access)
-        return { ...(await spareFree(cred, parseUsage(env))), signIn, ...who }
-      }
-      return { ...(await spareFree(cred, parseUsage(await usageEnv(getAuth, cred)))), signIn, ...who }
+      const { env, token, site: s } = await usageEnv(getAuth, cred)
+      const quota = env.displayMode === "enterprise" ? await fetchEnterpriseQuota(s, cred, token) : undefined
+      return { ...(await spareFree(cred, parseUsage(env, quota))), signIn, ...who }
     } catch (e) {
       return { error: e?.message ?? String(e), signIn: e?.expired ? "expired" : signIn }
     }
   }
 
-  // usageEnv is the account's usage envelope on its device token, rotated
-  // once when refused, as usage reads it
+  // The token that read the envelope also reads the Enterprise quota. A
+  // refused device token is rotated once. A PAT sign-in uses its exchanged
+  // job token instead, with no device pair to rotate.
   const usageEnv = async (getAuth, cred) => {
+    const s = siteOf(site, cred)
+    const pat = cred.patAuth && !cred.deviceToken
+    const read = async (token) => ({ env: await fetchUsage(s, token), token, site: s })
+    if (pat) return read(cred.access)
     try {
-      return await fetchUsage(siteOf(site, cred), cred.deviceToken)
+      return await read(cred.deviceToken)
     } catch (e) {
       if (!(e instanceof UsageStatus) || (e.status !== 401 && e.status !== 403)) throw e
-      return fetchUsage(siteOf(site, cred), await deviceToken(getAuth, cred.deviceToken))
+      return read(await deviceToken(getAuth, cred.deviceToken))
     }
   }
 
@@ -3598,12 +4536,30 @@ const makePlugin = (site) => async ({ client }) => {
     try {
       const cred = await fresh(getAuth)
       if (cred.lingma) return ""
-      if (cred.patAuth && !cred.deviceToken) return spentOf(await fetchUsage(siteOf(site, cred), cred.access))
-      return spentOf(await usageEnv(getAuth, cred))
+      return spentOf((await usageEnv(getAuth, cred)).env)
     } catch {
       return ""
     }
   }
+
+  // onFreePlan: the account's usage says it is on the free plan, read as
+  // creditsSpent reads it. Asked only once a check-in has found no daily
+  // credits to claim, to say why; false when the site has no such rule or
+  // the usage can't be read, which leaves the reason as it was.
+  const onFreePlan = async (getAuth, cred) => {
+    if (!site.freeCredits || site.usagePath) return false
+    try {
+      if (cred.lingma) return false
+      return freePlan((await usageEnv(getAuth, cred)).env)
+    } catch {
+      return false
+    }
+  }
+  // unclaimed is the check-in's answer when there was nothing to claim for
+  // the reason given (outcome, message), unless the account is on the free
+  // plan: then that is the reason, an answer for the day
+  const unclaimed = async (getAuth, cred, outcome, message) =>
+    (await onFreePlan(getAuth, cred)) ? { outcome: "ineligible", message: freeNoCredits(site) } : { outcome, message }
 
   // campaign is a campaigns page (the daily check-in) asked as the account:
   // a refused device token is rotated once, as usage does, and asked again
@@ -3688,21 +4644,32 @@ const makePlugin = (site) => async ({ client }) => {
           return { outcome: "done", ...(Number.isFinite(amount) && amount > 0 ? { credit: amount } : {}), ...askAgain(nextOpens(done)) }
         }
         // the next day's credits open at a time the list says: ask then,
-        // not half an hour later
+        // not half an hour later. A free account is listed the campaign and
+        // never offered it (plugins#1926, onezion12344: "today's credits
+        // aren't offered yet" on a Free card, retried all day), so once no
+        // campaign listed is still to start, the plan is the reason. One
+        // yet to start (before 10:00 Beijing) is waited for whatever the
+        // plan: a Qoder CN membership card may read as free.
         if (campaigns.length) {
           const next = Math.min(...campaigns.flatMap((c) => [at(c.startAt), nextOpens(c)]).filter((t) => t > now))
-          return { outcome: "failed", message: "campaigns: today's credits aren't offered yet", ...askAgain(next) }
+          const notYet = { outcome: "failed", message: "campaigns: today's credits aren't offered yet", ...askAgain(next) }
+          if (campaigns.some((c) => at(c.startAt) > now)) return notYet
+          return (await onFreePlan(getAuth, cred)) ? { outcome: "ineligible", message: freeNoCredits(site) } : notYet
         }
         // Asked without Qoder CN's identity and offered nothing: what an
         // international list says to a request without one, so say why
         // (no Qoder CN on this machine) or ask again (it didn't answer).
-        if (unread instanceof RuntimeMissing) return { outcome: "ineligible", message: unread.message }
-        if (unread) return { outcome: "failed", message: unread.message }
+        // A free account gets none on any device since 2026-11-19
+        // (plugins#1926), so that is said instead, and when the helper
+        // couldn't be read too: no identity would bring them.
+        if (unread instanceof RuntimeMissing) return unclaimed(getAuth, cred, "ineligible", unread.message)
+        if (unread) return unclaimed(getAuth, cred, "failed", unread.message)
         // Asked with this machine's own identity and still offered nothing:
         // Qoder decides per device (plugins#304, a Linux CLI identity was
         // offered none while the same account's desktop identity was), so
-        // say that much, and where the credits can still be claimed.
-        return { outcome: "inactive", message: noCampaign(site.name) }
+        // say that much, and where the credits can still be claimed, unless
+        // the account is free.
+        return unclaimed(getAuth, cred, "inactive", noCampaign(site.name))
       }
       const claimRes = await call(base.replace(/\/$/, "") + "/" + encodeURIComponent(campaign.campaignId) + "/claim", "POST", "{}")
       let claim = {}
@@ -3722,8 +4689,9 @@ const makePlugin = (site) => async ({ client }) => {
       return { outcome: "failed", message: `claim: ${said || "unknown answer"}` }
     } catch (e) {
       // no Qoder on this machine: an answer for the day, not a failure
-      // magpie would ask again every 30 minutes (plugins#304)
-      if (e instanceof RuntimeMissing) return { outcome: "ineligible", message: e.message }
+      // magpie would ask again every 30 minutes (plugins#304); on a free
+      // account, installing Qoder wouldn't bring them either (plugins#1926)
+      if (e instanceof RuntimeMissing) return unclaimed(getAuth, cred, "ineligible", e.message)
       return { outcome: "failed", message: e?.message ?? String(e), ...(e?.expired ? { signIn: "expired" } : {}) }
     }
   }
@@ -3744,18 +4712,34 @@ const makePlugin = (site) => async ({ client }) => {
     let relogged = false
     let renamed = false
     let reclamped = false
+    // paid: Qoder asked to confirm paying with Credits (145/146) and the
+    // user's switch says yes, so the request goes once more with
+    // Cosy-Paid-Confirmed, and its queue resends with it too
+    let paid = false
     const listed = (ms) => ms.find((x) => x.key === chat.model)
+    // A different sign-in may have replaced this one while the request
+    // was in flight. Never replay this conversation into that account.
+    const switched = (next) => site.enterpriseModels && listingKey(next) !== listingKey(cred)
+    const changedAccount = () => errorResponse({ status: 409, message: "the Qoder account or organization changed; refresh the model list and select a model again" })
     try {
-      m = listed(await models(cred)) ?? listed(await models(cred, true))
+      const cached = await models(cred)
+      let ms = cached
+      m = listed(cached)
+      if (!m) {
+        ms = await readModels(cred)
+        m = listed(ms)
+      }
       // A model Qoder serves that the account's listing leaves out, or has
       // off, on a job token Qoder no longer honours in full: the token is
       // renewed once (relogin, as for a refused chat) and the list asked
       // again. On an enterprise qoder.com account (plugins#484) the listing
       // had only the free dfmodel and qfmodel on while the job token was
       // stale, and every other model was answered 400 here, before a chat
-      // could be refused and renew it. An id Qoder has never served is said
-      // unknown at once, with no renewal spent on it.
-      if (!m && getAuth && knows(chat.model)) {
+      // could be refused and renew it. The free view can hide the entire
+      // organization catalog, including a saved key on the first chat. As
+      // in provider.models, check that view once, without sharing the key.
+      const hidden = site.enterpriseModels && ms.freeView && !stillFree.has(cred.access)
+      if (!m && getAuth && (ms.off.has(chat.model) || (ms.renewMissing && (served.has(chat.model) || hidden)))) {
         // Off because the credits are used up (plugins#880): on an
         // international personal_professional_trial account Qoder's listing
         // had dfmodel off once the 800 credits were spent, and on again
@@ -3766,9 +4750,10 @@ const makePlugin = (site) => async ({ client }) => {
         // and has off, on an account whose usage read says no credits are
         // left; a usage that can't be read says nothing, and the model goes
         // on to the renewal and the 400 below as before.
-        if ((await models(cred)).off?.has(chat.model)) {
+        if (ms.off.has(chat.model)) {
           const spent = await creditsSpent(getAuth)
           if (spent) {
+            rememberModels(cred, ms)
             return errorResponse({
               status: 429,
               message: `usage limit reached: the account's credits are used up (${spent}), and Qoder lists "${chat.model}" off for it until they refresh`,
@@ -3779,10 +4764,14 @@ const makePlugin = (site) => async ({ client }) => {
         relogged = true
         const next = await relogin(getAuth, cred.access)
         if (next) {
+          if (switched(next)) return changedAccount()
           cred = asked.cred = next
-          m = listed(await models(cred, true))
+          ms = await readModels(cred)
+          if (ms.freeView) stillFree.add(cred.access)
+          m = listed(ms)
         }
       }
+      if (ms !== cached) rememberModels(cred, ms)
     } catch (e) {
       if (e instanceof SignInGone || e?.expired) return signedInError(e)
       return errorResponse({ status: 502, message: e?.message ?? String(e) })
@@ -3821,6 +4810,7 @@ const makePlugin = (site) => async ({ client }) => {
         }
         const wire = encodeBody(JSON.stringify(body))
         const headers = chatHeaders(CHAT_URL, cred, wire, siteOf(site, cred), m, chatIdentity(cred.uid))
+        if (paid) headers[PAID_HEADER] = "true"
         // a refused call's stream is closed: Qoder keeps a 10605 stream open
         // after its one event, and a connection held open while the call is
         // waited out and sent again is one more the account holds
@@ -3828,13 +4818,28 @@ const makePlugin = (site) => async ({ client }) => {
         const callSignal = signal ? AbortSignal.any([signal, call.signal]) : call.signal
         let res, open
         let silent = false
+        let pendingRead
         const hush = setTimeout(() => {
           silent = true
           call.abort()
+          pendingRead?.cancel().catch(() => {})
         }, QUEUE.silent)
         try {
           res = await fetch(CHAT_URL, { method: "POST", headers, body: wire, signal: callSignal })
-          if (res.ok) open = await opened(res, chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function") : [])
+          if (silent)
+            return errorResponse({
+              status: 504,
+              message: `${siteOf(site, cred).name ?? "Qoder"} sent nothing for ${Math.round(QUEUE.silent / 1000)}s after the request (no first event); the call was dropped`,
+              signIn: "",
+            })
+          if (res.ok)
+            open = await opened(
+              res,
+              chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function") : [],
+              (reader) => {
+                pendingRead = reader
+              },
+            )
         } catch (e) {
           if (silent) {
             const who = siteOf(site, cred).name ?? "Qoder"
@@ -3843,7 +4848,14 @@ const makePlugin = (site) => async ({ client }) => {
           return errorResponse({ status: 502, message: e.message })
         } finally {
           clearTimeout(hush)
+          pendingRead = undefined
         }
+        if (silent)
+          return errorResponse({
+            status: 504,
+            message: `${siteOf(site, cred).name ?? "Qoder"} sent nothing for ${Math.round(QUEUE.silent / 1000)}s after the request (no first event); the call was dropped`,
+            signIn: "",
+          })
         const f = !res.ok ? failure(res.status, (await res.text()).slice(0, 1 << 20)) : open.first.value?.error
         if (f) call.abort()
         // a refused job token: renewed once (or the one renewed meanwhile)
@@ -3857,10 +4869,21 @@ const makePlugin = (site) => async ({ client }) => {
             return signedInError(e)
           }
           if (next) {
+            if (switched(next)) return changedAccount()
             cred = asked.cred = next
             continue
           }
         }
+        // Qoder asking whether to go on with the account's Credits (145,
+        // 146): sent once more with Cosy-Paid-Confirmed, as Qoder's
+        // Continue does, only when the user turned Continue with Credits
+        // on; a second ask is the 429. Off, it is the 429 with the way on.
+        if (f?.paidConfirm && !paid && paidContinue()) {
+          paid = true
+          continue
+        }
+        if (f?.paidConfirm && !paid && site.paidContinue)
+          f.message += ` (Qoder ${f.paidConfirm}: going on would spend the account's Credits, which magpie does only with this provider's "Continue with Credits" switch on)`
         // a reply whose only answer was a native tool call the model never
         // named (plugins#579): nothing of it was given, so it is asked once
         // more, under a new request_id; a second one is the gateway's 502 to
@@ -3879,7 +4902,28 @@ const makePlugin = (site) => async ({ client }) => {
         // with another account, provider or group member after this one
         // (magpie's X-Magpie-Fallback), a queued request isn't waited out:
         // its 503 goes back at once, saying the queue, and the next is asked
-        if (!f?.queue || waited >= QUEUE.recoveries || fallback) return f ? errorResponse(f) : answer(open, chat, servedName)
+        if (!f?.queue) return f ? errorResponse(f) : answer(open, chat, servedName)
+        // queued: the lease Qoder's queue now holds for it, let go at once
+        // when the request gives up waiting, else when its task ends
+        const lease = leaseOf(task, { api, cred, site: siteOf(site, cred), requestSetId: ask.requestSetId, modelKey: m.key, began: QUEUE.now() })
+        const giveUp = (r) => {
+          void release(task, lease)
+          return r
+        }
+        const said = siteOf(site, cred)
+        queueLog(said, ask, `queued (${QUEUED}) on send ${sent + 1}: ${queueSays(f.queue)}`)
+        if (fallback) {
+          queueLog(said, ask, "not waited: another candidate follows")
+          return giveUp(errorResponse(f))
+        }
+        // the queue said it was through each time, and each resend was
+        // queued again: said in the refusal, with the queue's last status,
+        // so the reason is readable where the error is (plugins#1560)
+        if (waited >= QUEUE.recoveries) {
+          const again = `Qoder's queue let it through ${waited} times and queued each resend again; its last status: ${queueSays(ask.last)}`
+          queueLog(said, ask, `the wait ends: ${again}`)
+          return giveUp(errorResponse({ ...f, message: `${f.message} (${again})` }))
+        }
         if (chat.stream && !held) {
           held = holdQueued(f, init.signal)
           signal = held.signal
@@ -3888,14 +4932,19 @@ const makePlugin = (site) => async ({ client }) => {
         }
         try {
           if (!(await queueWait(api, cred, ask, f.queue, signal, deadline, siteOf(site, cred))))
-            return errorResponse(ask.stuck ? { ...f, message: `${f.message} (the queue hasn't moved in ${Math.round(QUEUE.stuck / 60_000)} minutes with nothing ahead)` } : f)
+            return giveUp(errorResponse(ask.stuck ? { ...f, message: `${f.message} (the queue hasn't moved in ${Math.round(QUEUE.stuck / 60_000)} minutes with nothing ahead)` } : f))
         } catch (e) {
-          return errorResponse({ status: 502, message: e?.message ?? String(e) })
+          return giveUp(errorResponse({ status: 502, message: e?.message ?? String(e) }))
         }
         waited++
       }
     }
-    const done = run().catch((e) => errorResponse({ status: 502, message: e?.message ?? String(e) }))
+    task.inflight = (task.inflight ?? 0) + 1
+    const done = run()
+      .catch((e) => errorResponse({ status: 502, message: e?.message ?? String(e) }))
+      .finally(() => {
+        if (--task.inflight === 0 && task.ended) void release(task)
+      })
     const res = await Promise.race([done, heard])
     if (res !== held?.response) return res
     held.follow(done)
@@ -3982,6 +5031,34 @@ const makePlugin = (site) => async ({ client }) => {
     },
     auth: {
       provider: ID,
+      // magpie's switches for the provider (#2038), read with
+      // input.magpie.option at each refusal: Continue with Credits, off
+      // unless the user turns it on (plugins#2332)
+      options: site.paidContinue
+        ? [
+            {
+              key: PAID_OPTION,
+              label: "Continue with Credits",
+              labels: { zh: "额度用完后使用 Credits 继续", "zh-TW": "額度用完後使用 Credits 繼續", ja: "上限後は Credits で続行", de: "Mit Credits fortfahren" },
+              description:
+                "When a model's free use for the day is spent and Qoder offers to go on with Credits (145, 146), the request is sent once more with that confirmation, as Qoder's Continue does. Later requests can spend Credits.",
+              descriptions: {
+                zh: "模型当日免费次数用完、Qoder 提示可消耗 Credits 继续时（145、146），带上确认再发一次这个请求，和 Qoder 的“继续”一样。之后的请求可能扣 Credits。",
+                "zh-TW": "模型當日免費次數用完、Qoder 提示可消耗 Credits 繼續時（145、146），帶上確認再送一次這個請求，和 Qoder 的「繼續」一樣。之後的請求可能扣 Credits。",
+                ja: "モデルの当日の無料枠を使い切り、Qoder が Credits での続行を求めたとき（145、146）、Qoder の「続行」と同じく確認を付けてリクエストをもう一度送ります。以降のリクエストで Credits を消費することがあります。",
+                de: "Ist die freie Nutzung eines Modells für heute aufgebraucht und bietet Qoder an, mit Credits weiterzumachen (145, 146), wird die Anfrage wie mit Qoders „Fortfahren“ mit dieser Bestätigung noch einmal gesendet. Spätere Anfragen können Credits verbrauchen.",
+              },
+              confirm: "Requests past a model's free daily use will spend the account's Credits, at the price Qoder states, without asking each time.",
+              confirms: {
+                zh: "模型当日免费次数用完后，请求会按 Qoder 说明的价格扣这个账号的 Credits，不再逐次询问。",
+                "zh-TW": "模型當日免費次數用完後，請求會按 Qoder 說明的價格扣這個帳號的 Credits，不再逐次詢問。",
+                ja: "モデルの当日の無料枠を超えたリクエストは、毎回確認せずに Qoder が示す価格でこのアカウントの Credits を消費します。",
+                de: "Anfragen über die freie Tagesnutzung eines Modells hinaus verbrauchen ohne Rückfrage die Credits des Kontos, zu dem Preis, den Qoder nennt.",
+              },
+              default: false,
+            },
+          ]
+        : undefined,
       // magpie renews the chat token RENEW_LEAD before its end, once for
       // the account, before its requests, models and usage ask for it; the
       // check before each request (REFRESH_LEAD) stays for OpenCode, which
@@ -3998,35 +5075,28 @@ const makePlugin = (site) => async ({ client }) => {
           return next ? changed(auth, { ...a, ...next }) : undefined
         }
         if (auth?.type !== "oauth" || !auth.access || !auth.uid || !String(auth.refresh ?? "").trim()) return undefined
-        const out = await locked(async () => {
+        const out = await locked(() => auth, async () => {
           // a request renewed it meanwhile (or magpie hasn't saved this
-          // hook's last answer): what that gave, not a second refresh
-          const a = latest(auth)
-          if (a.access !== auth.access && a.expires - Date.now() > RENEW_LEAD) return { next: a, renewed: false }
+          // hook's last answer, or the request's save failed): what that
+          // gave, not a second refresh
+          const a = latest(await withUnsaved(auth, false))
+          if (a.access !== auth.access && a.expires - Date.now() > RENEW_LEAD) return changed(auth, a)
+          let got
           try {
-            return { next: { ...a, ...(await renew(a)) }, renewed: true }
+            got = await renew(a, true)
           } catch (e) {
             if (e?.expired) throw Object.assign(new Error(e.message), { signIn: "expired" })
             throw e
           }
-        })
-        const fields = changed(auth, out.next)
-        if (!out.renewed) return fields
-        // The name is read outside the lock: this lock is the plugin's, shared
-        // by every account, and a user-info call may take 20 seconds — a chat
-        // from another account must not wait on it (review #487, C). The
-        // account's own site, too: a public one would send an enterprise token
-        // to the public hosts (1), and the suffix must match the sign-in (2).
-        try {
-          const s = siteOf(site, out.next)
-          const { phoneLabel, cardName } = await refreshedNames(s, out.next.access)
-          const extra = {}
-          if (phoneLabel) extra.phoneLabel = phoneLabel
-          if (cardName) extra.cardName = cardName
-          return Object.keys(extra).length ? { ...fields, ...extra } : fields
-        } catch {
+          const fields = changed(auth, { ...a, ...got })
+          if (got.phoneLabel) fields.phoneLabel = got.phoneLabel
+          if (got.cardName) fields.cardName = got.cardName
           return fields
-        }
+        })
+        // handed to magpie, which saves what this gives (plugins#1909)
+        unsaved.delete(auth.refresh)
+        if (auth.deviceRefresh) unsaved.delete(auth.deviceRefresh)
+        return out
       },
       async loader(getAuth) {
         const a = await getAuth()
@@ -4050,6 +5120,8 @@ const makePlugin = (site) => async ({ client }) => {
             } catch {
               return errorResponse({ status: 400, message: "a request that isn't JSON" })
             }
+            // a json_schema answer asked as Qoder's client asks it (plugins#1854)
+            chat = formatted(chat)
             let cred
             try {
               cred = await fresh(getAuth)
@@ -4164,18 +5236,13 @@ const makePlugin = (site) => async ({ client }) => {
       id: ID,
       async models(provider, { auth } = {}) {
         if (auth?.type !== "oauth") return provider.models
-        let cred
+        let cred = auth
+        let ms
+        let fellBack = false
         try {
-          cred = await fresh(async () => auth)
-        } catch (e) {
-          // the built-in listed through QoderCredentialOf: a refused job
-          // refresh marked the account there; anything else marked nothing
-          if (e?.expired) throw Object.assign(new Error(e.message), { signIn: "expired" })
-          return provider.models
-        }
-        if (renewals.has(cred)) unsaid.add(listingKey(cred))
-        try {
-          let ms = await models(cred, true)
+          cred = await fresh(async () => auth, false)
+          if (renewals.has(cred)) unsaid.add(listingKey(cred))
+          ms = await readModels(cred)
           // The free view (freeView) on a job token is what Qoder lists for
           // a token it no longer takes in full: the token is renewed once,
           // as a chat for a model the list has off renews it (plugins#484),
@@ -4187,25 +5254,36 @@ const makePlugin = (site) => async ({ client }) => {
           if (ms.freeView && !stillFree.has(cred.access)) {
             let next
             try {
-              next = await relogin(async () => auth, cred.access)
+              next = await relogin(async () => auth, cred.access, false)
             } catch (e) {
-              if (e?.expired) throw Object.assign(new Error(e.message), { signIn: "expired" })
+              if (e?.expired || (site.enterpriseModels && listings.has(listingKey(cred)))) throw e
             }
-            if (next && next.access !== cred.access) {
+            // a renewal that gave the same token back renewed nothing: the
+            // free view is that account's list, as for a renewed token
+            if (next && next.access === cred.access) stillFree.add(cred.access)
+            else if (next) {
               if (renewals.has(next)) unsaid.add(listingKey(next))
               cred = next
-              ms = await models(cred, true)
+              ms = await readModels(cred)
               if (ms.freeView) stillFree.add(cred.access)
             }
           }
-          if (!ms.length) return provider.models
-          const s = siteOf(site, cred)
-          return Object.fromEntries(
-            ms.map((m) => [m.key, runtimeModel(s, { id: m.key, name: m.name, context: m.context, images: m.images, efforts: m.thinks ? m.efforts : [], free: m.free, rate: m.rate, rateWas: m.rateWas })]),
-          )
-        } catch {
-          return provider.models
+          rememberModels(cred, ms)
+        } catch (e) {
+          if (e?.expired) throw Object.assign(new Error(e.message), { signIn: "expired" })
+          // Keep this sign-in's last good catalog through an outage. The
+          // personal defaults may share labels but none of its keys.
+          ms = site.enterpriseModels && listings.get(listingKey(cred))
+          if (!ms) return provider.models
+          fellBack = true
         }
+        if (!ms.length && !emptyIsOwn(cred)) return provider.models
+        const s = siteOf(site, cred)
+        const out = Object.fromEntries(
+          ms.map((m) => [m.key, runtimeModel(s, { id: m.key, name: m.name, context: m.context, images: m.images, efforts: m.thinks ? m.efforts : [], free: m.free, rate: m.rate, rateWas: m.rateWas })]),
+        )
+        if (fellBack) out[Symbol.for("magpie.fellBack")] = true
+        return out
       },
     },
   }
@@ -4213,6 +5291,7 @@ const makePlugin = (site) => async ({ client }) => {
 
 export const QoderAuthPlugin = makePlugin(SITES.qoder)
 export const QoderCNAuthPlugin = makePlugin(SITES["qoder-cn"])
+export const QoderTeamAuthPlugin = makePlugin(SITES["qoder-team"])
 export const QwenWorkAuthPlugin = makePlugin(SITES.qwenwork)
 
 // enterpriseDomain reads what the user entered as their enterprise's
@@ -4274,4 +5353,4 @@ export async function QwenWorkEnterpriseAuthPlugin({ client }) {
 export const protocol = { makePlugin, deviceSignIn, openapi, siteOf }
 
 // for tests
-export const _internal = { spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, gfmt, when, failure, modelInfo, qoderBody, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState }
+export const _internal = { settleMs: SETTLE_MS, spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, campaignMachine, runtimeSpawnSpec, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, packageTitle, gfmt, when, failure, modelInfo, qoderBody, formatted, formatLine, formatAnswer, FORMAT_TOOL, answer, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }

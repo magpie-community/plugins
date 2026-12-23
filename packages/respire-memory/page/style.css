@@ -2,6 +2,8 @@
 :root[data-theme=dark] { --bg: var(--magpie-bg, #15191d); --card: var(--magpie-card, #20262c); --fg: var(--magpie-fg, #eef2f4); --line: var(--magpie-line, #38434c); --muted: var(--magpie-muted, #a9b5be); }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.6 var(--magpie-font, system-ui, sans-serif); }
+html[data-magpie-wall], html[data-magpie-wall] > body { background: transparent; }
+html[data-magpie-wall] :is(form, input:not([type=checkbox])) { background: var(--magpie-pane, var(--card)); }
 main { max-width: 720px; margin: auto; padding: 28px 20px; }
 header { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
 .brand { flex: none; width: 46px; height: 46px; }

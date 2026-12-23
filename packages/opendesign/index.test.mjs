@@ -4,7 +4,9 @@ import {
   OpenDesignAuthPlugin,
 } from "./index.mjs"
 import { MODELS } from "./models.mjs"
+import { IMAGE_MODELS } from "./image.mjs"
 import { RATES } from "./rates.mjs"
+import { VIDEO_MODELS } from "./video.mjs"
 
 // bun test runs every package's files in one process: a fetch left
 // stubbed here answers every test file after this one
@@ -79,9 +81,39 @@ const PREFLIGHT = {
 
 test("the plan's windows become magpie's, shortest first", () => {
   expect(I.allowances(PREFLIGHT.codingPlan)).toEqual([
-    { name: "5 hours", used: 32.5, span: 18000, resetsAt: "2026-10-11T11:36:14.000Z", display: "16.3k / 50k credits" },
-    { name: "7 days", used: 10.8, span: 604800, resetsAt: "2026-10-18T06:36:14.000Z", display: "16.3k / 150k credits" },
+    { name: "5 hours", used: 32.5, span: 18000, resetsAt: "2026-10-11T11:36:14.000Z", display: "16.3k / 50k credits", amount: 16251, limit: 50000, unit: "credits" },
+    { name: "7 days", used: 10.8, span: 604800, resetsAt: "2026-10-18T06:36:14.000Z", display: "16.3k / 150k credits", amount: 16251, limit: 150000, unit: "credits" },
   ])
+})
+
+test("a window tells its exact count in credits, a zero and a decimal kept (plugins#2221)", () => {
+  const ws = (w) => I.allowances({ windows: [{ durationSeconds: 18000, resetsAt: "2026-10-11T11:36:14.000Z", ...w }] })
+  // the card's "16.3k" is rounded; the count is the vendor's own figure
+  expect(ws({ usedCredits: "16251", limitCredits: "50000" })[0]).toMatchObject({ amount: 16251, limit: 50000, unit: "credits", used: 32.5 })
+  // nothing used yet is a count of 0, not a count left out
+  expect(ws({ usedCredits: "0", limitCredits: "50000" })[0]).toMatchObject({ amount: 0, limit: 50000, unit: "credits", used: 0 })
+  expect(ws({ usedCredits: "12.5", limitCredits: "50000.25" })[0]).toMatchObject({ amount: 12.5, limit: 50000.25, unit: "credits" })
+  expect(ws({ usedCredits: 7, limitCredits: 100 })[0]).toMatchObject({ amount: 7, limit: 100, unit: "credits" })
+})
+
+test("a figure that isn't a count leaves the window its share and display alone (plugins#2221)", () => {
+  const ws = (w) => I.allowances({ windows: [{ durationSeconds: 18000, ...w }] })
+  // Number("") and Number(null) are 0: neither may read as nothing used
+  for (const usedCredits of ["", null, "lots", "-5", -5, "1e3", "0x10"]) {
+    for (const w of ws({ usedCredits, limitCredits: "50000" })) {
+      expect(w).not.toHaveProperty("amount")
+      expect(w).not.toHaveProperty("limit")
+      expect(w).not.toHaveProperty("unit")
+      expect(w.display).toEndWith(" / 50k credits")
+    }
+  }
+  // a limit of nothing, or not a number, has no share either: left out as before
+  expect(ws({ usedCredits: "3", limitCredits: "0" })).toEqual([])
+  expect(ws({ usedCredits: "3", limitCredits: "many" })).toEqual([])
+  expect(I.creditCount("16251")).toBe(16251)
+  expect(I.creditCount(" 0 ")).toBe(0)
+  expect(I.creditCount(Number.NaN)).toBe(null)
+  expect(I.creditCount(Infinity)).toBe(null)
 })
 
 test("a window with nothing to divide is left out", () => {
@@ -201,19 +233,32 @@ test("a signed-in account's models reason at the levels amr-link took (#137)", (
   for (const m of Object.values(standard)) expect(asMagpieReads(m)).toMatchObject({ reasoning: true, variants: ["low", "high", "max"] })
 })
 
+// magpie fits a requested effort to the names in variants. Without none,
+// a client turning thinking off gets low on V4.1 Flash.
+test("a signed-in account can turn thinking off on all four V4.1 Flash ids", () => {
+  const ids = ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-eco", "deepseek-v4.1-flash-eco-1214"]
+  const models = I.modelsOf({ data: ids.map((id) => ({ id, metadata: { capability: "advanced" } })) })
+  for (const id of ids) {
+    expect(asMagpieReads(models[id])).toMatchObject({ reasoning: true, variants: ["none", "low", "high", "max"] })
+    expect(models[id].variants.none).toEqual({ reasoningEffort: "none" })
+  }
+})
+
 test("the seed's models carry the measured levels as the config's variants", async () => {
   const hooks = await OpenDesignAuthPlugin({})
   const cfg = {}
   await hooks.config(cfg)
   const models = cfg.provider.opendesign.models
-  const levels = Object.fromEntries(Object.entries(models).map(([id, m]) => [id, m.reasoning ? Object.keys(m.variants ?? {}) : null]))
+  const levels = Object.fromEntries(Object.entries(models).filter(([id]) => !VIDEO_MODELS[id] && !IMAGE_MODELS[id]).map(([id, m]) => [id, m.reasoning ? Object.keys(m.variants ?? {}) : null]))
   expect(levels).toEqual({
     "claude-haiku-5.5": ["low", "high", "max"],
     "deepseek-v4-flash": ["low", "high", "max"],
     "deepseek-v4-flash-vision-exp": ["low", "high", "max"],
     "deepseek-v4-pro": ["low", "high", "max"],
-    "deepseek-v4.1-flash": ["low", "high", "max"],
-    "deepseek-v4.1-flash-eco": ["low", "high", "max"],
+    "deepseek-v4.1-flash": ["none", "low", "high", "max"],
+    "deepseek-v4.1-flash-1214": ["none", "low", "high", "max"],
+    "deepseek-v4.1-flash-eco": ["none", "low", "high", "max"],
+    "deepseek-v4.1-flash-eco-1214": ["none", "low", "high", "max"],
     "glm-5.3-flash": ["low", "high", "max"],
     "glm-5.3-flashx": ["low", "high", "max"],
     "gpt-6-luna": null,
@@ -231,34 +276,47 @@ test("the seed gives the eco schedule the model V4.1 Flash is", () => {
 })
 
 // the plan's deduction multipliers, "额度扣除倍率", published at
-// https://open-design.ai/zh/model-credits/ (read 2026-11-06)
+// https://open-design.ai/zh/model-credits/ (read 2026-12-18, re-checked 2026-12-22)
 test("the plan's multipliers are the vendor's own table, not the catalog's cost words", () => {
   expect(RATES).toEqual({
-    "claude-haiku-5.5": 2,
+    "claude-haiku-5.5": 4,
     "deepseek-v4-flash": 1,
     "deepseek-v4-flash-vision-exp": 1,
     "deepseek-v4-pro": 1,
-    "deepseek-v4.1-flash": 0.5,
+    "deepseek-v4.1-flash": 0.42,
+    "deepseek-v4.1-flash-1214": 0.42,
     "deepseek-v4.1-flash-eco": 0.27,
+    "deepseek-v4.1-flash-eco-1214": 0.27,
     "glm-5.3-flash": 1,
-    "glm-5.3-flashx": 2,
     "gpt-6-luna": 4,
+    "hy4-flash": 1,
     "hy4-preview": 1,
     "kimi-k2.7-code": 1,
-    "mimo-v2.6-flash": 1,
-    "mimo-v2.6-pro": 1,
+    "kimi-k3.2-flash": 0.75,
+    "mimo-v2.6-flash": 4,
+    "mimo-v2.6-pro": 4,
     "minimax-m3.1-flash": 1,
+    "minimax-m4": 1,
   })
-  // each seed model is rated by the table; a model it doesn't name keeps the
-  // catalog's word (brand-new-9 below, and any model the vendor adds later)
+  // each model the table names is rated by it; a model it doesn't name keeps
+  // the catalog's word (GLM-5.3 FlashX and brand-new-9 below); the
+  // unsuffixed DeepSeek V4.1 Flash is the 1214 version the table names
   const WORD = {
-    "claude-haiku-5.5": ["low", "x2"],
+    "claude-haiku-5.5": ["low", "x4"],
     "gpt-6-luna": ["low", "x4"],
     "glm-5.3-flash": ["low", "x1"],
-    "glm-5.3-flashx": ["medium", "x2"],
+    "glm-5.3-flashx": ["medium", "x1"],
     "deepseek-v4-pro": ["high", "x1"],
-    "deepseek-v4.1-flash": ["low", "x0.5"],
+    "deepseek-v4-flash": ["low", "x1"],
+    "deepseek-v4.1-flash": ["low", "x0.42"],
+    "deepseek-v4.1-flash-1214": ["medium", "x0.42"],
     "deepseek-v4.1-flash-eco": ["low", "x0.27"],
+    "deepseek-v4.1-flash-eco-1214": ["low", "x0.27"],
+    "hy4-flash": ["low", "x1"],
+    "mimo-v2.6-flash": ["low", "x4"],
+    "mimo-v2.6-pro": ["medium", "x4"],
+    "kimi-k3.2-flash": ["low", "x0.75"],
+    "minimax-m4": ["low", "x1"],
     "brand-new-9": ["high", "x2"],
   }
   const models = I.modelsOf({ data: Object.entries(WORD).map(([id, [cost]]) => ({ id, metadata: { cost } })) })
@@ -340,7 +398,7 @@ test("a kind the seed declares stays when the catalog leaves it out (#829)", () 
   expect(input("brand-new-9")).toEqual(["text"])
   // the limits and words the catalog leaves out are the seed's, not 200K/32K
   expect(models["glm-5.3-flashx"].limit).toEqual({ context: 1000000, output: 232000 })
-  expect(models["glm-5.3-flashx"].rate).toBe("x2")
+  expect(models["glm-5.3-flashx"].rate).toBe("x1")
   expect(models["brand-new-9"].limit).toEqual({ context: 200000, output: 32000 })
 })
 
@@ -391,7 +449,7 @@ test("the plugin declares the provider and answers its methods", async () => {
     api: "https://amr-link.open-design.ai/v1",
   })
   // the seed models.mjs carries, which a signed-in account's list replaces
-  expect(Object.keys(cfg.provider.opendesign.models)).toHaveLength(12)
+  expect(Object.keys(cfg.provider.opendesign.models)).toHaveLength(29)
   expect(cfg.provider.opendesign.models["deepseek-v4.1-flash"]).toEqual({
     id: "deepseek-v4.1-flash",
     name: "DeepSeek V4.1 Flash",
@@ -401,8 +459,8 @@ test("the plugin declares the provider and answers its methods", async () => {
     attachment: true,
     tool_call: true,
     reasoning: true,
-    variants: { low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" }, max: { reasoningEffort: "max" } },
-    rate: "x0.5",
+    variants: { none: { reasoningEffort: "none" }, low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" }, max: { reasoningEffort: "max" } },
+    rate: "x0.42",
     limit: { context: 1048000, output: 232000 },
     modalities: { input: ["text", "image"], output: ["text"] },
   })
@@ -414,7 +472,7 @@ test("the plugin declares the provider and answers its methods", async () => {
     rate: "x0.27",
   })
   expect(hooks.auth.provider).toBe("opendesign")
-  expect(hooks.auth.methods.map((m) => m.type)).toEqual(["oauth", "api"])
+  expect(hooks.auth.methods.map((m) => m.type)).toEqual(["oauth", "api", "oauth"])
   expect(hooks.provider.id).toBe("opendesign")
 })
 
@@ -467,21 +525,67 @@ test("the account's models are read at its own key", async () => {
   const seen = []
   globalThis.fetch = async (url, init) => {
     seen.push([String(url), new Headers(init.headers).get("authorization")])
+    if (String(url).endsWith("/api/v1/media/models")) return new Response(JSON.stringify({ data: [
+      { model: "magi-2", kind: "video", capabilities: { max_input_images: 5 } },
+      { model: "seedream-5.0-flash", kind: "image", capabilities: {} },
+      { model: "elevenlabs-v3", kind: "audio", capabilities: {} },
+    ] }), { status: 200, headers: { "content-type": "application/json" } })
     return new Response(JSON.stringify(CATALOG), { status: 200, headers: { "content-type": "application/json" } })
   }
   const given = { models: {} }
   const models = await hooks.provider.models(given, { auth: { access: "sk-amr-b", control: "vela_ctrl_a" } })
-  expect(seen).toEqual([["https://amr-link.open-design.ai/v1/models", "Bearer sk-amr-b"]])
-  expect(Object.keys(models)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9"])
+  expect(seen).toEqual([
+    ["https://amr-link.open-design.ai/v1/models", "Bearer sk-amr-b"],
+    ["https://amr-link.open-design.ai/api/v1/media/models", "Bearer sk-amr-b"],
+  ])
+  expect(Object.keys(models)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", "magi-2"])
+  expect(models["magi-2"].capabilities).toMatchObject({ toolcall: false, output: { text: false, video: true } })
 
   // a vendor that refuses the key marks the account
   globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: "invalid_api_key" } }), { status: 401 })
   await expect(hooks.provider.models(given, { auth: { access: "sk-amr-b" } })).rejects.toThrow(/invalid_api_key/)
+  globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
+    ? new Response(JSON.stringify({ error: "forbidden" }), { status: 403 })
+    : new Response(JSON.stringify(CATALOG), { status: 200 })
+  expect(Object.keys(await hooks.provider.models(given, { auth: { access: "sk-amr-b" } }))).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9"])
   // a vendor hiccup keeps the list magpie had
-  globalThis.fetch = async () => new Response("{}", { status: 500 })
-  expect(await hooks.provider.models(given, { auth: { access: "sk-amr-b" } })).toBe(given.models)
+  globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
+    ? new Response(JSON.stringify({ data: [{ id: "magi-2", kind: "video" }] }), { status: 200 })
+    : new Response("{}", { status: 500 })
+  const kept = { models: { "deepseek-v4-pro": { id: "deepseek-v4-pro", capabilities: { output: { text: true } } }, "old-video": { id: "old-video", capabilities: { output: { video: true } } } } }
+  expect(Object.keys(await hooks.provider.models(kept, { auth: { access: "sk-amr-b" } }))).toEqual(["deepseek-v4-pro", "magi-2"])
+  globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
+    ? new Response("{}", { status: 500 })
+    : new Response(JSON.stringify(CATALOG), { status: 200 })
+  // a fresh account has no successful catalog yet, so a first media failure
+  // still falls back to the seed image rows
+  const fallback = await hooks.provider.models(given, { auth: { access: "sk-amr-c" } })
+  expect(Object.keys(fallback)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", ...Object.keys(VIDEO_MODELS), ...Object.keys(IMAGE_MODELS)])
   // nothing signed in: the list it was given
   expect(await hooks.provider.models(given, { auth: null })).toBe(given.models)
+})
+
+test("a video model amr-link also lists among its chat models is served as a video model only", async () => {
+  const hooks = await OpenDesignAuthPlugin({})
+  const withVideo = { data: [
+    ...CATALOG.data,
+    { id: "wan-2.7", architecture: { input_modalities: ["text", "image"], output_modalities: ["video"] }, metadata: { capability: "advanced" } },
+    { id: "new-video-9", architecture: { input_modalities: ["text"], output_modalities: ["video"] }, metadata: {} },
+  ] }
+  const media = { ok: { models: [{ model: "wan-2.7", kind: "video", capabilities: { max_input_images: 1 } }] } }
+  globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
+    ? new Response(JSON.stringify(media.ok), { status: 200 })
+    : new Response(JSON.stringify(withVideo), { status: 200 })
+  const models = await hooks.provider.models({ models: {} }, { auth: { access: "sk-amr-b" } })
+  expect(Object.keys(models)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", "wan-2.7"])
+  expect(models["wan-2.7"].capabilities).toMatchObject({ toolcall: false, reasoning: false, output: { text: false, video: true } })
+
+  globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
+    ? new Response("{}", { status: 502 })
+    : new Response(JSON.stringify(withVideo), { status: 200 })
+  const fallback = await hooks.provider.models({ models: {} }, { auth: { access: "sk-amr-c" } })
+  expect(Object.keys(fallback)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", ...Object.keys(VIDEO_MODELS), "new-video-9", ...Object.keys(IMAGE_MODELS)])
+  expect(fallback["new-video-9"].capabilities.output).toMatchObject({ text: false, video: true })
 })
 
 test("usage reads the plan, the wallet and the windows at the control key", async () => {
@@ -511,8 +615,8 @@ test("usage reads the plan, the wallet and the windows at the control key", asyn
     until: "2026-11-11T06:36:14.000Z",
     renew: "auto",
     windows: [
-      { name: "5 hours", used: 32.5, span: 18000, resetsAt: "2026-10-11T11:36:14.000Z", display: "16.3k / 50k credits" },
-      { name: "7 days", used: 10.8, span: 604800, resetsAt: "2026-10-18T06:36:14.000Z", display: "16.3k / 150k credits" },
+      { name: "5 hours", used: 32.5, span: 18000, resetsAt: "2026-10-11T11:36:14.000Z", display: "16.3k / 50k credits", amount: 16251, limit: 50000, unit: "credits" },
+      { name: "7 days", used: 10.8, span: 604800, resetsAt: "2026-10-18T06:36:14.000Z", display: "16.3k / 150k credits", amount: 16251, limit: 150000, unit: "credits" },
     ],
     signIn: "kept",
   })
@@ -560,4 +664,186 @@ test("everything the manifest ships is on disk", async () => {
   const imports = [...src.matchAll(/from "\.\/([^"]+)"/g)].map((m) => m[1]).filter((f) => f !== "package.json")
   expect(imports.length).toBeGreaterThan(0)
   for (const spec of imports) expect(pkg.files).toContain(spec)
+})
+
+// ---- the thinking block amr-link streams --------------------------------------
+
+// OpenDesign 499 (plugins#1607): amr-link opens a thinking turn on
+// Anthropic's messages with a `redacted_thinking` block and streams
+// `signature_delta` into it, which Claude Code reads as a malformed stream
+// and aborts. amr-link's block alone is renamed to the standard `thinking`
+// (its `thinking` field tells it apart from Anthropic's); its signature
+// stays, as a signature_delta on a thinking block is the normal stream.
+const sseText = (events) => events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("")
+
+const readAll = async (stream) => {
+  const decoder = new TextDecoder()
+  let out = ""
+  for await (const chunk of stream) out += decoder.decode(chunk, { stream: true })
+  return out + decoder.decode()
+}
+
+const eventsOf = (text) =>
+  text
+    .split("\n")
+    .filter((l) => l.startsWith("data: "))
+    .map((l) => JSON.parse(l.slice(6)))
+
+test("amr-link's redacted_thinking block is renamed to thinking and its signature kept (plugins#1607)", async () => {
+  const upstream = [
+    { type: "message_start", message: { id: "m1", model: "deepseek-v4.1-flash" } },
+    { type: "content_block_start", index: 0, content_block: { type: "redacted_thinking", thinking: "", signature: "", data: "u-0" } },
+    { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "let me see" } },
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "u-0" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "hi" } },
+    { type: "content_block_stop", index: 1 },
+    { type: "message_delta", delta: { stop_reason: "end_turn" } },
+    { type: "message_stop" },
+  ]
+  const out = eventsOf(await readAll(I.plainThinkingSse(new Response(sseText(upstream)).body)))
+  expect(out.map((e) => e.type)).toEqual([
+    "message_start",
+    "content_block_start",
+    "content_block_delta",
+    "content_block_delta",
+    "content_block_stop",
+    "content_block_start",
+    "content_block_delta",
+    "content_block_stop",
+    "message_delta",
+    "message_stop",
+  ])
+  // the block is a plain thinking one: no data id, no redacted marker
+  expect(out[1].content_block).toEqual({ type: "thinking", thinking: "", signature: "" })
+  expect(out[2].delta).toEqual({ type: "thinking_delta", thinking: "let me see" })
+  // the signature the model's id rode in as goes through untouched
+  expect(out[3].delta).toEqual({ type: "signature_delta", signature: "u-0" })
+  // the text block is untouched
+  expect(out[5].content_block).toEqual({ type: "text", text: "" })
+  // every event the rewrite doesn't touch, its framing included, is what upstream sent
+  const text = await readAll(I.plainThinkingSse(new Response(sseText(upstream)).body))
+  for (const ev of upstream.filter((e) => e.content_block?.type !== "redacted_thinking")) {
+    expect(text).toContain(`event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`)
+  }
+})
+
+test("Anthropic's own redacted_thinking block comes out byte for byte", async () => {
+  const upstream = [
+    { type: "message_start", message: { id: "m2", model: "claude-haiku-5.5" } },
+    { type: "content_block_start", index: 0, content_block: { type: "redacted_thinking", data: "EmwK..." } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_stop" },
+  ]
+  const source = sseText(upstream)
+  const text = await readAll(I.plainThinkingSse(new Response(source).body))
+  expect(text).toBe(source)
+})
+
+test("a signature_delta on a block that was never redacted is left alone", async () => {
+  const upstream = [
+    { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "sig" } },
+    { type: "content_block_stop", index: 0 },
+  ]
+  const out = eventsOf(await readAll(I.plainThinkingSse(new Response(sseText(upstream)).body)))
+  expect(out.map((e) => e.delta?.type ?? e.type)).toEqual(["content_block_start", "signature_delta", "content_block_stop"])
+})
+
+test("two amr-link thinking blocks around a tool_use keep both signatures", async () => {
+  const upstream = [
+    { type: "message_start", message: { id: "m3", model: "deepseek-v4.1-flash" } },
+    { type: "content_block_start", index: 0, content_block: { type: "redacted_thinking", thinking: "", signature: "", data: "a-0" } },
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "a-0" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "tu_1", name: "Bash", input: {} } },
+    { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: '{"command":"ls"}' } },
+    { type: "content_block_stop", index: 1 },
+    { type: "content_block_start", index: 2, content_block: { type: "redacted_thinking", thinking: "", signature: "", data: "b-0" } },
+    { type: "content_block_delta", index: 2, delta: { type: "signature_delta", signature: "b-0" } },
+    { type: "content_block_stop", index: 2 },
+    { type: "message_delta", delta: { stop_reason: "tool_use" } },
+    { type: "message_stop" },
+  ]
+  const out = eventsOf(await readAll(I.plainThinkingSse(new Response(sseText(upstream)).body)))
+  const sigs = out.filter((e) => e.delta?.type === "signature_delta").map((e) => [e.index, e.delta.signature])
+  expect(sigs).toEqual([[0, "a-0"], [2, "b-0"]])
+  const starts = out.filter((e) => e.type === "content_block_start").map((e) => [e.index, e.content_block.type])
+  expect(starts).toEqual([[0, "thinking"], [1, "tool_use"], [2, "thinking"]])
+  // the tool_use block itself is upstream's
+  expect(out[4].content_block).toEqual({ type: "tool_use", id: "tu_1", name: "Bash", input: {} })
+})
+
+test("an event split across chunks is held until its newline arrives", async () => {
+  const upstream = sseText([
+    { type: "content_block_start", index: 0, content_block: { type: "redacted_thinking", thinking: "", signature: "", data: "u-0" } },
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "u-0" } },
+    { type: "content_block_stop", index: 0 },
+  ])
+  // three-byte chunks: every line is cut mid-way, including the JSON
+  const pieces = []
+  for (let i = 0; i < upstream.length; i += 3) pieces.push(upstream.slice(i, i + 3))
+  const source = new ReadableStream({
+    start(c) {
+      for (const p of pieces) c.enqueue(new TextEncoder().encode(p))
+      c.close()
+    },
+  })
+  const text = await readAll(I.plainThinkingSse(source))
+  const out = eventsOf(text)
+  expect(out.map((e) => e.delta?.type ?? e.type)).toEqual(["content_block_start", "signature_delta", "content_block_stop"])
+  expect(out[0].content_block).toEqual({ type: "thinking", thinking: "", signature: "" })
+})
+
+test("only a streaming messages response is rewritten", async () => {
+  const body = sseText([{ type: "content_block_start", index: 0, content_block: { type: "redacted_thinking", thinking: "", signature: "", data: "u-0" } }])
+  const seen = []
+  globalThis.fetch = async (url, init) => {
+    const path = new URL(url instanceof Request ? url.url : String(url)).pathname
+    // only the messages endpoint streams; count_tokens and the chat API answer JSON
+    const ct = path.endsWith("/messages") ? "text/event-stream" : "application/json"
+    const res = new Response(body, { status: 200, headers: { "content-type": ct, "content-length": String(body.length) } })
+    seen.push({ path, res })
+    return res
+  }
+  const hooks = await OpenDesignAuthPlugin({})
+  const { fetch: send } = await hooks.auth.loader(async () => ({ access: "sk-amr-b", control: "vela_ctrl_a" }))
+  const base = "https://amr-link.open-design.ai/v1"
+  // the messages stream is the one rewritten
+  const streamed = await send(base + "/messages", { method: "POST", body: "{}" })
+  expect(streamed).not.toBe(seen[0].res)
+  expect(streamed.headers.get("content-length")).toBeNull()
+  expect(eventsOf(await streamed.text())[0].content_block).toEqual({ type: "thinking", thinking: "", signature: "" })
+  // a JSON response on another API is handed back as it came
+  const json = await send(base + "/chat/completions", { method: "POST", body: "{}" })
+  expect(json).toBe(seen[1].res)
+  // count_tokens is not a stream either, whatever it says
+  const counted = await send(base + "/messages/count_tokens", { method: "POST", body: "{}" })
+  expect(counted).toBe(seen[2].res)
+})
+
+test("a CRLF stream keeps its line endings", async () => {
+  const crlf = (events) => events.map((e) => `event: ${e.type}\r\ndata: ${JSON.stringify(e)}\r\n\r\n`).join("")
+  const upstream = crlf([
+    { type: "content_block_start", index: 0, content_block: { type: "redacted_thinking", thinking: "", signature: "", data: "u-0" } },
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "u-0" } },
+    { type: "content_block_stop", index: 0 },
+  ])
+  const text = await readAll(I.plainThinkingSse(new Response(upstream).body))
+  expect(text).toBe(
+    "event: content_block_start\r\ndata: " + JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } }) + "\r\n\r\n" +
+      "event: content_block_delta\r\ndata: " + JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "u-0" } }) + "\r\n\r\n" +
+      "event: content_block_stop\r\ndata: " + JSON.stringify({ type: "content_block_stop", index: 0 }) + "\r\n\r\n",
+  )
+})
+
+test("a key the vendor reflects back is cut, and cut before the body is shortened", () => {
+  expect(I.scrub("bad key vela_ctrl_abc123 here")).toBe("bad key vela_ctrl_… here")
+  expect(I.scrub("sk-amr-XYZ-99")).toBe("sk-amr-…")
+  // the cut runs before the 300-character shortening, or half a key would
+  // survive as a string that no longer matches the pattern
+  const long = "x".repeat(400) + " vela_ctrl_secret"
+  expect(I.said({ error: { message: long } }, "fallback")).not.toContain("secret")
+  expect(I.said({ error: { message: "vela_ctrl_leaked" } }, "fallback")).toBe("vela_ctrl_…")
 })

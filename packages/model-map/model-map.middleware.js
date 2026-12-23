@@ -72,8 +72,14 @@ function rules(o) {
     const v = m[k]
     if (typeof v !== "string" || !v || k === "keep_upstream_name") continue
     const re = /^\/(.+)\/([a-z]*)$/.exec(k)
-    if (re) patterns.push([new RegExp(re[1], re[2].replace("g", "")), v])
-    else exact[k] = v
+    if (re) {
+      try {
+        patterns.push([new RegExp(re[1], re[2].replace("g", "")), v])
+      } catch {
+        // A key that will not compile is left out rather than thrown, so one
+        // bad entry in the mapping cannot turn off every mapping.
+      }
+    } else exact[k] = v
   }
   return { exact, patterns }
 }

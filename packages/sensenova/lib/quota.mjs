@@ -51,7 +51,7 @@ function isDedicated(pool) {
 }
 
 /** The ids a dedicated pool serves when the console does not list them. */
-const FLASH_LITE_IDS = ["sensenova-6.7-flash-lite", "sensenova-6.8-flash-lite"];
+const FLASH_LITE_IDS = ["sensenova-6.8-flash-lite"];
 
 function scopeOf(pool, dedicated, dedicatedIds) {
   const ids = Array.isArray(pool?.model_ids) ? pool.model_ids.filter((x) => typeof x === "string" && x) : [];

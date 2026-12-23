@@ -25,6 +25,10 @@
 * {
   box-sizing: border-box;
 }
+html[data-magpie-wall],
+html[data-magpie-wall] > body {
+  background: transparent;
+}
 body {
   margin: 0;
   background: var(--magpie-bg);
@@ -85,7 +89,7 @@ footer {
   padding: 14px 16px;
   border: 1px solid var(--magpie-line);
   border-radius: 10px;
-  background: var(--magpie-card);
+  background: var(--magpie-pane, var(--magpie-card));
 }
 button,
 select,
@@ -94,7 +98,7 @@ input {
   padding: 3px 10px;
   border: 1px solid var(--magpie-line);
   border-radius: 8px;
-  background: var(--magpie-card);
+  background: var(--magpie-pane, var(--magpie-card));
   color: inherit;
   font: inherit;
 }
@@ -182,7 +186,7 @@ button.icon.spin svg {
   padding: 12px 16px;
   border: 1px solid var(--magpie-line);
   border-radius: 10px;
-  background: var(--magpie-card);
+  background: var(--magpie-pane, var(--magpie-card));
 }
 dt {
   color: var(--magpie-muted);
