@@ -87,7 +87,10 @@ const E4 = ["low", "medium", "high", "xhigh"]
 // 1.38.0's (testdata/droid-1.38.0-models.json) adds Gemini Helium, Inkling
 // 2 Small, Mistral 5 Flash, Mistral 5 Nano and GLM-5.4, each behind a
 // feature flag of Factory's, and all but Inkling 2 Small not in its US
-// region. scripts/droid-diff.mjs holds this table to such a dump
+// region. droid 1.39.0's (testdata/droid-1.39.0-models.json) adds Opus 5.6
+// and Sonnet 5.6, at their 5.5's limits and multipliers and with no Fast
+// Mode, and DeepSeek V4.1 Flash 1214, each behind a feature flag of
+// Factory's. scripts/droid-diff.mjs holds this table to such a dump
 // (droid-diff.test.mjs), and keeps the picker's models left out with why
 // (LEFT_OUT); the droid-models workflow runs it on each day's newest droid
 // and opens an issue for what differs.
@@ -167,6 +170,11 @@ const MODELS = [
   ["mistral-5-flash", "Mistral 5 Flash", CHAT, "mistral", 524288, 64000, ["low", "high", "max"], true, 0.084],
   ["mistral-5-nano", "Mistral 5 Nano", CHAT, "mistral", 524288, 64000, ["low", "high", "max"], true, 0.042],
   ["glm-5.4", "GLM-5.4", CHAT, "baseten", 1040000, 131072, ["low", "high", "max"], true, 0.56],
+  // droid 1.39.0's (testdata/droid-1.39.0-models.json), after the rest for
+  // the same reason, in droid's picker order
+  ["claude-opus-5-6", "Opus 5.6", ANTHROPIC, "anthropic", 872000, 128000, E5, true, 1.6],
+  ["claude-sonnet-5-6", "Sonnet 5.6", ANTHROPIC, "anthropic", 872000, 128000, E5, true, 0.8],
+  ["deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214", CHAT, "baseten", 1040000, 131072, ["none", "low", "high", "max"], true, 0.1],
   // The Fast Mode models come last: magpie shows a provider with no models
   // picked only the first 24 of its list, and placed beside their base
   // models in 0.1.27 they pushed GPT-5.3-Codex, Grok 4.7, Grok 4.6, GLM-5.3

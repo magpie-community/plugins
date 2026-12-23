@@ -2204,10 +2204,11 @@ function modelLimits(id) {
   if (/^(?:gemini-4-argon|gemini-3\.8-flash)$/i.test(family)) return { context: 1048576, output: 65536 }
   // Gemini 4 Carbon (Ultra plans): the numbers Antigravity's own model list gives it
   if (/^gemini-4-carbon$/i.test(family)) return { context: 1048576, output: 262144 }
-  // Native agy 1.6.1 reports usage_update.size = 1048576 for Neon.
+  // Native agy 1.6.1+ reports usage_update.size = 1048576 for Neon and Helium
+  // (Antigravity docs list Up to 512K as their server-default window).
   // childEnv defaults auto-compaction to 100% of that window, as agy-tui
   // does (#2761). An explicit empty override restores the server default.
-  if (/^gemini-4-neon$/i.test(family)) {
+  if (/^(?:gemini-4-neon|gemini-helium)$/i.test(family)) {
     const env = childEnv()
     const key = Object.keys(env).find(key => key.toUpperCase() === "AGY_CLI_AUTO_COMPACT_OVERRIDE")
     return { context: String(env[key] ?? "").trim() ? 1048576 : 524288, output: 65536 }
