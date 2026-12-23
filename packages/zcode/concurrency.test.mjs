@@ -17,7 +17,7 @@ let server
 const got = []
 let answer = null // what the fake answers, when set
 beforeAll(() => {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",

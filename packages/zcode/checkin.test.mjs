@@ -13,7 +13,7 @@ import { readFileSync, realpathSync } from "node:fs"
 
 let ZCodeAuthPlugin, _internal, resetRateWait, resetClientConfigs, resetDayAnswers
 beforeAll(async () => {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   ;({ ZCodeAuthPlugin, _internal, resetRateWait, resetClientConfigs, resetDayAnswers } = await import("./index.mjs"))
 })
 const offline = async () => { throw new Error("no network in tests") }

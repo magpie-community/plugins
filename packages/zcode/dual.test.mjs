@@ -12,7 +12,7 @@ import { join } from "node:path"
 
 let ZCodeAuthPlugin, _internal
 async function setup() {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   // the suspension file goes under the sandbox HOME, whatever the shell set
   process.env.XDG_STATE_HOME = join(homedir(), ".local", "state")
   ;({ ZCodeAuthPlugin, _internal } = await import("./index.mjs"))
