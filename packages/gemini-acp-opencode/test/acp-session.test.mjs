@@ -87,6 +87,7 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
       "OAuth invalid_grant",
       "expired token",
       "Please sign in first",
+      "Your Google AI Ultra plan sign-in expired. Run /connect to sign in with Google again.",
     ]) {
       const err = classifyAcpError(msg)
       assert.equal(err.statusCode, 401, `expected 401 for: ${msg}`)
@@ -95,7 +96,13 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
       assert.equal(err.headers["X-Magpie-Sign-In"], "expired")
     }
 
-    for (const msg of ["Account is disabled", "PERMISSION_DENIED: forbidden", "region not supported"]) {
+    for (const msg of [
+      "Account is disabled",
+      "PERMISSION_DENIED: forbidden",
+      "region not supported",
+      "Your Google account doesn't have an eligible Google AI Ultra plan.",
+      "Gemini API access isn't available in your region.",
+    ]) {
       const err = classifyAcpError(msg)
       assert.equal(err.statusCode, 403, `expected 403 for: ${msg}`)
       assert.equal(err.code, "permission_error")
@@ -103,7 +110,14 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
       assert.match(err.message, /^google-ai-plan: /)
     }
 
-    for (const msg of ["RESOURCE_EXHAUSTED", "HTTP 429", "Too Many Requests", "quota exceeded"]) {
+    for (const msg of [
+      "RESOURCE_EXHAUSTED",
+      "HTTP 429",
+      "Too Many Requests",
+      "quota exceeded",
+      "You've reached your monthly Google AI Ultra allowance in third-party apps. It resets in 2h 0m.",
+      "Google is limiting requests right now. Retrying shortly.",
+    ]) {
       const err = classifyAcpError(msg)
       assert.equal(err.statusCode, 429, `expected 429 for: ${msg}`)
       assert.equal(err.code, "rate_limit_error")
@@ -114,6 +128,14 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
     assert.equal(classifyAcpError("quota exhausted, resets after 2m").retryAfter, 120)
     assert.equal(classifyAcpError("quota exhausted, resets in 1h").retryAfter, 3600)
     assert.equal(classifyAcpError("quota exhausted, resets after 15s").retryAfter, 15)
+    assert.equal(
+      classifyAcpError("You've reached your monthly Google AI Ultra allowance in third-party apps. It resets in 2h 0m.").retryAfter,
+      7200,
+    )
+    assert.equal(
+      classifyAcpError("Monthly Google AI Ultra allowance reached (resets in 3d 4h).").retryAfter,
+      3 * 86400 + 4 * 3600,
+    )
 
     for (const msg of ["server overloaded", "503 Service Unavailable", "HTTP 529", "at capacity"]) {
       const err = classifyAcpError(msg)
@@ -122,7 +144,12 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
       assert.match(err.message, /^google-ai-plan: /)
     }
 
-    for (const msg of ["INVALID_ARGUMENT: bad field", "prompt is too long", "context length exceeded"]) {
+    for (const msg of [
+      "INVALID_ARGUMENT: bad field",
+      "prompt is too long",
+      "context length exceeded",
+      "This model or feature isn't available on the Google AI Ultra plan.",
+    ]) {
       const err = classifyAcpError(msg)
       assert.equal(err.statusCode, 400, `expected 400 for: ${msg}`)
       assert.equal(err.code, "invalid_request_error")
@@ -273,6 +300,15 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
     // Flash-lite supports minimal -> thinkingEnabled: false picks "minimal"
     await session.configureModelAndEffort("gemini-3.5-flash-lite", { thinkingEnabled: false, effort: null })
     assert.equal(session.currentModel, "google-ai-plan/gemini-3.5-flash-lite")
+    assert.equal(session.currentEffort, "minimal")
+
+    // Gemini Helium supports minimal..xhigh -> preserves minimal, xhigh, and maps disabled thinking to minimal
+    await session.configureModelAndEffort("gemini-helium", { thinkingEnabled: true, effort: "minimal" })
+    assert.equal(session.currentModel, "google-ai-plan/gemini-helium")
+    assert.equal(session.currentEffort, "minimal")
+    await session.configureModelAndEffort("gemini-helium", { thinkingEnabled: true, effort: "xhigh" })
+    assert.equal(session.currentEffort, "xhigh")
+    await session.configureModelAndEffort("gemini-helium", { thinkingEnabled: false, effort: null })
     assert.equal(session.currentEffort, "minimal")
 
     // Carbon supports [low, medium, high] (no minimal) -> thinkingEnabled: false picks "low"

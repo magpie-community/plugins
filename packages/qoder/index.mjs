@@ -4112,21 +4112,21 @@ const makePlugin = (site) => async (input) => {
   // auth.refresh (below) is called holding it and waits on the lock above,
   // so a request holding that one while it waited on magpie's would wait
   // forever. Without it (OpenCode, a magpie before it, whose client answers
-  // a method it lacks with a stub that never calls fn, or a lock that
-  // failed before fn ran) fn runs as before, with nothing held.
+  // a method it lacks with a stub that never calls fn) fn runs as before,
+  // with nothing held.
+  // A lock that fails before fn runs (magpie couldn't take it, or couldn't
+  // read the sign-in as saved now) is thrown on, and nothing is renewed: run
+  // without it, fn could spend a refresh token another host spent and saved a
+  // moment before (plugins#2156).
   const inLock = async (fn) => {
     const take = client?.auth?.lock
     if (typeof take !== "function") return fn(undefined)
     let ran = false
     let out
-    try {
-      await take.call(client.auth, { path: { id: ID } }, async (held) => {
-        ran = true
-        out = await fn(held)
-      })
-    } catch (e) {
-      if (ran) throw e
-    }
+    await take.call(client.auth, { path: { id: ID } }, async (held) => {
+      ran = true
+      out = await fn(held)
+    })
     return ran ? out : fn(undefined)
   }
   // heldNewer is stored, or the sign-in magpie's lock found saved (held)

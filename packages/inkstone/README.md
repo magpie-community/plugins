@@ -27,12 +27,12 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 
 | 方式 | 做什么 | 产出 |
 |---|---|---|
-| **浏览器登录（推荐）** | **先选浏览器**：装了两个及以上浏览器时会先问用哪个（Edge、Chrome、Chromium、Brave，Edge 优先）；窗口在**每次新建的一次性干净 profile**里打开（不带任何已登录账号的凭据，登录谁就是谁），你在里面登录（密码 / 短信 / 扫码），登录完成后自动创建 `ink-*` API Key。**所有平台插件都自己判断登录完成并自动关窗**（每个平台都轮询 profile 的 cookie 存储，看到控制台会话就关窗——浏览器约每 30 秒才把 cookie 写盘，所以通常在登录完成后**半分钟内**关窗，不必手动关闭，开着也行；Windows 还读窗口标题，窗口先到过登录/认证页、又回到控制台才算登录完成）。登录完成后这份新 profile 接管静默续期 | 额度 + 模型 |
+| **浏览器登录（推荐）** | **先选浏览器**：装了两个及以上浏览器时会先问用哪个（Edge、Chrome、Chromium、Brave、Thorium，Edge 优先）；窗口在**每次新建的一次性干净 profile**里打开（不带任何已登录账号的凭据，登录谁就是谁），你在里面登录（密码 / 短信 / 扫码），登录完成后自动创建 `ink-*` API Key。**所有平台插件都自己判断登录完成并自动关窗**（每个平台都轮询 profile 的 cookie 存储，看到控制台会话就关窗——浏览器约每 30 秒才把 cookie 写盘，所以通常在登录完成后**半分钟内**关窗，不必手动关闭，开着也行；Windows 还读窗口标题，窗口先到过登录/认证页、又回到控制台才算登录完成）。登录完成后这份新 profile 接管静默续期 | 额度 + 模型 |
 | **浏览器登录 + 复用已有 Key** | 同上，但开窗前会先问一句要不要粘贴现有 Key（留空则新建） | 额度 + 模型 |
 | **仅 API Key** | 只粘贴 Key；`GET /v1/models` 探活 | 只有模型 |
 | **API Key + 控制台 token** | 粘贴 Key，再粘贴 `uaa-token=…` 那一项（DevTools → Application → Cookies，复制整条 `uaa-token=…` 即可，插件只取值）。**没有静默续期**：粘贴的 token 没有浏览器 SSO 会话，到期后重登或再粘 | 额度 + 模型 |
 
-> 浏览器登录需要本机装有 Microsoft Edge、Google Chrome、Chromium 或 Brave（标准安装位置：Windows 上是 Edge、Chrome、Brave；macOS / Linux 上是 Edge、Chrome、Chromium、Brave；可以用 `MAGPIE_INKSTONE_BROWSER` 指定路径）。Safari 用不了：插件要在单独的浏览器 profile 里登录，Safari 不支持。没有这些浏览器时，选「仅 API Key」，或「API Key + 控制台 token」（token 可以从任何浏览器里复制，包括 Safari）。
+> 浏览器登录需要本机装有 Microsoft Edge、Google Chrome、Chromium、Brave 或 Thorium（标准安装位置：Windows 上是 Edge、Chrome、Brave、Thorium；macOS / Linux 上是 Edge、Chrome、Chromium、Brave、Thorium；可以用 `MAGPIE_INKSTONE_BROWSER` 指定路径）。Safari 用不了：插件要在单独的浏览器 profile 里登录，Safari 不支持。没有这些浏览器时，选「仅 API Key」，或「API Key + 控制台 token」（token 可以从任何浏览器里复制，包括 Safari）。
 >
 > 不读、不动你日常浏览器的任何数据：Edge/Chrome 136+ 禁止在默认用户目录上开调试端口，而且把真实 profile 从别的路径打开会清掉端砚登录态。插件的专用 profile 是唯一可行且安全的地方。
 
@@ -83,11 +83,15 @@ cookie）。
 **免费标记与倍率（magpie 专有展示字段，OpenCode 忽略）：**
 
 - `free: true`：接口价（输入与输出）都是 0 的模型——与控制台自己的免费判定
-  一致。目前是 `Agents-A1 / Atria-Dawn / Sage-A1.5 / intern-s2` 四个。
+  一致。2026-12 起书生与 Atria 系列都已标价，目前没有免费模型。
 - `rate`：**推导值**，不是平台的官方倍率（平台没有倍率概念，只有"墨点/百万
-  token"的绝对价）。归一化口径：**1000 墨点/1M 输入 token = x1**——qwen3.8-27b x0.8、deepseek-v4.1-flash-1017 x1、minimax-m3 x2.1、kimi-k2.6 x6.5、glm-5.3 x8。
+  token"的绝对价）。归一化口径：**1000 墨点/1M 输入 token = x1**，保留三位有效数字——书生-A1.5 x0.004、书生-S2.1-Flash x0.008、书生-A1.5-Taiyi x0.032、Atria-Dawn x0.08、qwen3.8-27b x0.8、deepseek-v4.1-flash x1、glm-5.3 x8、kimi-k3.1-pro x13。
   免费模型不设 rate（magpie 的 `rate: 0` 表示"未提供"，不是免费）。rate 不参与
   计费，平台实际按 token 扣墨点。
+- 价格从哪来：两者都只按控制台的公共模型接口
+  （`GET /api/tokenplan/v1/public/models`，无需登录）现算，插件里不写死任何
+  价格。每次 magpie 列模型时用它，10 分钟内读过就用读过的那份；读失败沿用上次
+  读到的价格。还没读到过时（冷启动、登录前），价格算未知，不标免费也不标倍率。
 
 ## 图片与限制
 
@@ -210,7 +214,7 @@ Unofficial. One console sign-in gives both the ink credits (balance, 5-hour and
 
 Four sign-in methods produce the same `intern-inkstone` account: a **browser
 sign-in that asks which installed browser to open when two or more of Edge,
-Chrome, Chromium and Brave are present** (one click opens the plugin's own browser profile; the plugin
+Chrome, Chromium, Brave and Thorium are present** (one click opens the plugin's own browser profile; the plugin
 watches for the console session — the profile's cookie store, where the browser
 flushes cookies on a timer, so the window closes within about half a minute, and on
 Windows also the window title, back on the console after the sign-in page — and
@@ -279,7 +283,11 @@ a choice's `choices` array into the criteria object. The plan takes no
 reasoning-effort controls (it silently ignores them), so the
 plugin strips those fields. `free` marks the models the console prices at zero;
 `rate` is a derived display multiplier against 1000 ink points per 1M input
-tokens, not the platform's own (the platform has none).
+tokens, to three significant digits (书生-A1.5's 4 is x0.004), not the
+platform's own (the platform has none). Both are worked out from the
+console's public models page on every listing (read again after 10
+minutes; a failed read keeps the last prices); nothing in the plugin
+holds a price, so before the page is first read a model has neither.
 
 The daily free ink points (`POST /users/free-grant`) run through magpie's
 check-in hook when you turn it on, once a day, idempotent; an account without a

@@ -12,6 +12,7 @@
 import { createDecipheriv, createHash, generateKeyPairSync, randomBytes, randomUUID, randomInt, sign } from "node:crypto"
 import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
+import { seal, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
 import { createServer, STATUS_CODES } from "node:http"
 import { homedir, release, version as osVersion } from "node:os"
 import { dirname, join } from "node:path"
@@ -815,6 +816,19 @@ const quotaCode = (code) => QUOTA.includes(code)
 // limit is not ruled out. Trae Global's 4011 has no such reports and is
 // left as it was.
 const REFUSED = [4011, "4011"]
+// taskRefusedRequest: the agent task's refusal (askV3's v3Why) was of the
+// request, not the account: Trae named a code, and it is no 4011, quota
+// or sign-in code, nor a 401, 429 or server error, nor a 403 whose words
+// say the sign-in or a quota. A 4001 for a model the task doesn't take is
+// one. A 4011 or 4008 from the task is taken as the account's, and the
+// chat's 4011 goes out as before
+const taskRefusedRequest = (w, site) =>
+  !!w && w.code !== "" && w.code != null && !REFUSED.includes(w.code) && !quotaCode(w.code) && !lapsedCode(w.code, site) &&
+  w.status !== 401 && w.status !== 429 && w.status < 500 && !(w.status === 403 && (lapsedWords.test(w.message) || quotaWords.test(w.message)))
+// V3_HOLD is how long an account whose llm_utils_chat answered 4011 and
+// whose agent task answered instead chats on the task before
+// llm_utils_chat is asked first again
+const V3_HOLD = 60 * 60 * 1000
 const REFUSED_LONG = 30 * 60_000
 const REFUSED_REST = 30 * 60_000
 // span is a while as the error says it: minutes, then hours, then days
@@ -1138,7 +1152,10 @@ async function browserSignIn(site, { enterprise = false } = {}) {
   })
   const q = new URLSearchParams({
     login_version: "1",
-    auth_from: "solo",
+    // Enterprise seats on migrated DoubaoTeam (420) / DoubaoFlagship (430)
+    // plans are refused when auth_from is "solo" ("TraeWork 已升级为全新的
+    // TRAE", #2823); the IDE channel "trae" completes the console callback.
+    auth_from: enterprise ? "trae" : "solo",
     login_channel: "native_ide",
     plugin_version: site.pluginVersion,
     auth_type: "local",
@@ -5020,6 +5037,11 @@ const makePlugin = (site) => async ({ client }) => {
   // answered 1001 is not asked that way again (shapeNo).
   const shaped = new Set()
   const shapeNo = new Set()
+  // onV3: when an account's llm_utils_chat last answered 4011 and Trae's
+  // agent task answered it instead (plugins#2204). For V3_HOLD from then
+  // its chats go to the task first, and llm_utils_chat is asked again
+  // after, in case Trae lets it chat there again.
+  const onV3 = new Map()
   // the chat function whose model list has each model, and the __dev
   // model it names there
   const listedBy = new Map()
@@ -6150,6 +6172,70 @@ const makePlugin = (site) => async ({ client }) => {
                 return out
               }
             }
+            // Trae CN's agent task (agentv3.mjs), asked as the account's
+            // chat device for the base model (never a Max's -max id): the
+            // answer, or null when the task can't carry the request or
+            // refused it, the chat then going on as it would have. A
+            // model whose own name ends in -max (qwen4-max, qwen3.8-max)
+            // is asked under that name: cut to "qwen4" it was a model
+            // Trae doesn't have, refused, and the chat's 4011 went out
+            // instead (MingZee_mz on X)
+            const v3able = site.id === "trae-cn" && !isEnterprise(a, site)
+            const v3Model = base.endsWith(MAX) && !entry ? base.slice(0, -MAX.length) : base
+            let triedV3 = false
+            // v3Why: what the task last said when it refused, and whether
+            // that was about this request (taskRefusedRequest) and not the
+            // account, so the chat's 4011 isn't what goes out for it
+            let v3Why = null
+            const askV3 = async () => {
+              triedV3 = true
+              v3Why = null
+              const dev = chatDevice(a, site)
+              const task = v3Body(req, dev, v3Model, { conv: session, effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "" })
+              if (!task) return null
+              const sealed = seal(JSON.stringify(task))
+              const rid = randomUUID()
+              const url = site.hosts.billing + V3_PATH
+              const say = (what) => {
+                if (traeDebug()) console.error(`trae debug: request ${rid} (agent task, ${v3Model}) ${what}`)
+              }
+              let ask
+              try {
+                ask = await askTrae(url, { method: "POST", headers: v3Headers(dev, site, sealed), body: sealed.body, signal: ac.signal }, { signal: ac.signal, note: rid, open: (b) => v3Parts(sse(b), Array.isArray(req.tools) ? req.tools : [], { tokensOf, callId }) })
+              } catch (e) {
+                if (ac.signal.aborted) throw e
+                say(`not answered (${e?.message ?? e})`)
+                return null
+              }
+              const res = ask.res
+              if (!ask.it) {
+                const text = await res.text().catch(() => "")
+                const e = errorOf(text)
+                say(`refused ${res.status} code=${e.code} message=${JSON.stringify(e.message || text.trim().slice(0, 300))}`)
+                v3Why = { status: res.status, code: e.code, message: e.message || text.trim().slice(0, 300) }
+                return null
+              }
+              const err = ask.held.find((p) => p.error)
+              if (err) {
+                ask.it.return?.()
+                res.body?.cancel?.().catch(() => {})
+                say(`refused in the stream code=${err.code} message=${JSON.stringify(err.error)}`)
+                v3Why = { status: res.status, code: err.code ?? "", message: String(err.error) }
+                return null
+              }
+              say("answered")
+              const answer = ask.done ? ask.held : chain(ask.held, ask.it)
+              const out = await openai(req, traeDebug() ? debugEnd(rid, answer, 0, 0) : answer, () => ac.abort(), site)
+              out.headers.set("X-Magpie-Sign-In", "renewed")
+              return out
+            }
+            if (v3able && Date.now() - (onV3.get(who) ?? -Infinity) < V3_HOLD) {
+              const out = await askV3()
+              if (out?.ok) return out
+              // the task refusing this request (a model it doesn't have)
+              // says nothing of the account: it still goes to the task first
+              if (!taskRefusedRequest(v3Why, site)) onV3.delete(who)
+            }
             const askedFrom = Date.now()
             const askedBefore = askedAt.get(who)
             askedAt.set(who, askedFrom)
@@ -6319,6 +6405,16 @@ const makePlugin = (site) => async ({ client }) => {
               await save(toAuth(a, site))
               readAt.delete(who)
             }
+            if (v3able && !triedV3 && why && REFUSED.includes(why.code)) {
+              // llm_utils_chat turned the account away with 4011 on every
+              // function and device: its agent task may still answer it
+              const out = await askV3()
+              if (out?.ok) {
+                onV3.set(who, Date.now())
+                refusals.delete(who)
+                return out
+              }
+            }
             if (why?.plan != null && last.status !== 401) {
               // the model this plan doesn't have: kept out of this account's
               // list from now on, and the answer says which plans have it
@@ -6336,6 +6432,14 @@ const makePlugin = (site) => async ({ client }) => {
               // with the next day's check-in, not in a quarter of an hour
               const next = nextCheckIn(Date.now())
               last = errorResponse(429, `${site.realm}: ${why.message || statusLine(why.status)} (code ${why.code}); none of this account's packs has credits left, so it waits for the next check-in day, 00:00 Beijing time, or until credits are added`, null, {}, { resets_at: Math.floor(next / 1000) })
+            }
+            else if (why && last.status === 429 && site.id === "trae-cn" && REFUSED.includes(why.code) && taskRefusedRequest(v3Why, site)) {
+              // llm_utils_chat answers this account 4011 whatever it is
+              // asked, and the task, which does answer it, refused this
+              // request: the task's refusal is the one that says why, and
+              // it is no rate limit, so magpie doesn't take it for the
+              // account's limit
+              last = failure(site, v3Why.status, v3Why.code, v3Why.message, `asked of Trae CN's agent task as ${v3Model}, since llm_utils_chat answers this account 4011 (${why.message || statusLine(why.status)})`)
             }
             else if (why && last.status === 429 && site.id === "trae-cn" && REFUSED.includes(why.code)) {
               // Trae CN's 4011: Trae's words and its code, until the run
@@ -6375,4 +6479,4 @@ export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 // refused token after them (plugins#1909).
 const SETTLE_MS = [250, 500, 750]
 
-export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, nextCheckIn, drainedOf, dollarUsageOf, seatPoolOf, seatSpentOf, paygoSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, BILLING_WAIT, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet }
+export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, nextCheckIn, drainedOf, dollarUsageOf, seatPoolOf, seatSpentOf, paygoSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, BILLING_WAIT, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet, tokensOf }

@@ -5,7 +5,7 @@ import "./nonet.mjs"
 import { readFileSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, setSystemTime, test } from "bun:test"
 import { InkStoneAuthPlugin, _internal } from "./index.mjs"
 import { browserCandidates } from "./lib/browser.mjs"
 import { fakeInkStone, json, ok } from "./fake.mjs"
@@ -59,16 +59,55 @@ test("the listing is the key's live set intersected with the public metadata", a
   expect(models["Agents-A1"].rate).toBeUndefined()
 })
 
-test("config's bootstrap models carry the free/rate markers too", async () => {
+test("a price the console changes reaches the rate at the next list after 10 minutes, not after the key's 6 hours (iwege on X)", async () => {
+  f = fakeInkStone()
+  serve([{ id: "Sage-A1.5" }, { id: "glm-5.3" }, { id: "intern-decision-4b" }])
+  const p = await plugin()
+  const t0 = Date.now()
+  setSystemTime(new Date(t0))
+  try {
+    let models = await p.provider.models({ id: "intern-inkstone", models: {} }, { auth })
+    // November's page: 书生-A1.5 free, glm-5.3 8000 ink points/1M
+    expect(models["Sage-A1.5"].free).toBe(true)
+    expect(models["glm-5.3"].rate).toBe(8)
+    expect(models["intern-decision-4b"].rate).toBe(0.2)
+
+    const repriced = structuredClone(META)
+    for (const m of repriced.data.models) {
+      if (m.id === "Sage-A1.5") Object.assign(m, { input_uncached_price: 4, output_price: 16 })
+      if (m.id === "glm-5.3") Object.assign(m, { input_uncached_price: 6000 })
+      if (m.id === "intern-decision-4b") Object.assign(m, { input_uncached_price: 300 })
+    }
+    f.route("GET /api/tokenplan/v1/public/models", () => json(repriced))
+    setSystemTime(new Date(t0 + 11 * 60_000))
+    models = await p.provider.models({ id: "intern-inkstone", models: {} }, { auth })
+    expect(models["Sage-A1.5"].free).toBeUndefined()
+    expect(models["Sage-A1.5"].rate).toBe(0.004)
+    expect(models["glm-5.3"].rate).toBe(6)
+    expect(models["intern-decision-4b"].rate).toBe(0.3)
+
+    // the page failing keeps the prices last read
+    f.route("GET /api/tokenplan/v1/public/models", () => new Response("down", { status: 502 }))
+    setSystemTime(new Date(t0 + 22 * 60_000))
+    models = await p.provider.models({ id: "intern-inkstone", models: {} }, { auth })
+    expect(models["Sage-A1.5"].rate).toBe(0.004)
+    expect(models["glm-5.3"].rate).toBe(6)
+  } finally {
+    setSystemTime()
+  }
+})
+
+test("config's bootstrap models carry no price of their own", async () => {
   f = fakeInkStone()
   const p = await plugin()
   const cfg = {}
   await p.config(cfg)
   const models = cfg.provider["intern-inkstone"].models
-  expect(models["Sage-A1.5"].free).toBe(true)
-  expect(models["Sage-A1.5"].rate).toBeUndefined()
-  expect(models["glm-5.3"].rate).toBe(8)
-  expect(models["glm-5.3"].free).toBeUndefined()
+  // before the console's prices are read, a price is unknown: no FREE, no rate
+  for (const id of ["Sage-A1.5", "glm-5.3"]) {
+    expect(models[id].free).toBeUndefined()
+    expect(models[id].rate).toBeUndefined()
+  }
 })
 
 test("an account with no API key advertises no models", async () => {

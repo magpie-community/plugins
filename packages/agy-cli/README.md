@@ -115,7 +115,10 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   你刷新模型列表、或还没有列表时运行；agy 开放了哪些模型来自每个请求自己的会话，另外只在
   登录和刷新时用 `agy acp` 开一个会话（不发 prompt）问一次，参数和请求的一样（关遥测、
   不载默认定制）。还不知道开放了哪些时只列 Gemini。agy 列出并开放的模型和账号档位存在会话
-  状态文件旁边的 `models.json`，重启后照旧用，不再问 agy。模型和思考等级可以在会话中切换，
+  状态文件旁边的 `models.json`，重启后照旧用，不再问 agy。支持本地重列的 Magpie 在插件
+  升级后会从该缓存重新计算模型元数据（上下文上限、输入能力等），不启动 agy、不读取钥匙串、
+  不续期或复制登录信息。没有有效缓存，或无法确定原生账号归属时，保留 Magpie 已有列表；
+  主动刷新仍会询问 agy。模型和思考等级可以在会话中切换，
   历史保留。`agy models` 带 `--settings '{"modelProvider":""}'` 运行，所以
   settings.json 里的 `"modelProvider": "gemini"`（AI Studio 密钥）不影响这里的列表，
   列出的是 Google 账号的模型；AI Studio 密钥请在 Magpie 的 Providers 页加成 Google Gemini。
@@ -407,7 +410,7 @@ macOS 上，以 LaunchDaemon 方式运行的 Magpie 不在你的登录会话里�
 | `AGY_CLI_IMPORT_CONCURRENCY` | 4 | 同一插件宿主内所有文件导入请求共用的账号验证并发上限。启动 Magpie 前设置为正整数，无效值使用默认值。 |
 | `AGY_CLI_OAUTH_CONCURRENCY` | 8 | 同一插件宿主内「添加另一个 Google 账号」的并发上限。启动 Magpie 前设置为正整数，无效值使用默认值。共用系统钥匙串的登录仍一次只能进行一个。 |
 | `AGY_CLI_DISABLE_AUTO_UPDATE` | 插件启动的 agy 设为 `true` | agy 自己的变量。你设置了就原样传给 agy，见「环境要求」 |
-| `AGY_CLI_AUTO_COMPACT_OVERRIDE` | 插件启动的 agy 设为 `100%` | 沿用 agy-tui 的策略，让客户端按原生上下文窗口管理压缩。Neon 列出 1,048,576 token，输出上限仍为 65,536；agy 1.6.1 的 ACP 已核实上报此窗口。显式设置的值原样保留（自定义阈值仍由 agy 解释），空值恢复服务端默认压缩阈值并将 Neon 列为 524,288。不改变独立运行的 agy 的环境 |
+| `AGY_CLI_AUTO_COMPACT_OVERRIDE` | 插件启动的 agy 设为 `100%` | 沿用 agy-tui 的策略，让客户端按原生上下文窗口管理压缩。Neon 与 Helium 列出 1,048,576 token，输出上限仍为 65,536；agy 1.6.1+ 的 ACP 已核实上报此窗口。显式设置的值原样保留（自定义阈值仍由 agy 解释），空值恢复服务端默认压缩阈值并将 Neon 与 Helium 列为 524,288。不改变独立运行的 agy 的环境 |
 | `AGY_BRIDGE_PREFILL` | 开启 | 设为 `0` 恢复对 assistant 预填尾巴的原生 400 拒绝，见「助手预填」 |
 | `AGY_BRIDGE_PREFILL_CARRIER_NOTE` | 英文系统提示行 | 预填片段渲染时的提示行文本（发给模型） |
 | `AGY_BRIDGE_NATIVE_SEARCH` | 开启 | 设为 `0` 时客户端的 `web_search` 不再由 agy 的 `search_web` 回答，见「原生联网搜索」 |
@@ -522,6 +525,9 @@ URL、`/learn.`、`/Learn`、`` `/learn` `` 和 `/skill:learn` 在 agy 看来不
   "Add AI credits:" 链接和 Error ID 不进报错。和 agy-tui 一样，报错末尾带上
   "(individual quota reached)"（5 小时结尾带 "(third-party quota reached)"），0.1.6659 之前的
   magpie 据此只让这个模型歇着，而不是整个 Google 账号。
+  Google Workspace 席位（Gemini Teams Premium 等）的结尾 "⚠ Your usage limit has been reached.
+  Contact your administrator to enable overages." 也一样结束本轮（0.1.281 起，plugins#2857，
+  eveccc2010tw 报告）；它不带重置时间，报错里也就没有。
   结尾是 "⚠ Our servers are experiencing high traffic right now …"（Google 这个模型暂时没有
   余量，agy 的重试也都碰上了 503）时，按 `overloaded_error`（非流式为 HTTP 503）结束本轮，
   不让账号歇着，magpie 会再试或改问别处。（由 ifccod 发现并移植自他的补丁。）

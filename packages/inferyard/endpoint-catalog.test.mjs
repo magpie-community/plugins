@@ -350,6 +350,24 @@ describe("catalog discovery & disambiguation", () => {
     })
   })
 
+  test("offers current through Studio's gateway, with or without a running model", () => {
+    const gateway = { base_url: "http://127.0.0.1:11435/v1", current_model: "current" }
+    const service = (id, model, port, context_size) => ({ service_id: id, state: "running", served_model: model, port, context_size })
+    const { models, routes } = buildCatalog({
+      localServices: [service("a", "qwen3-8b", 41001, 8192), service("b", "gemma-3", 41002, 32768)],
+      gateway: { ...gateway, current_target: { service_id: "b", scope: "local" } },
+    })
+    expect(Object.keys(models)).toEqual(["current", "qwen3-8b", "gemma-3"])
+    expect(models.current.limit).toEqual({ context: 32768, output: 8192 })
+    expect(routes.get("current")).toMatchObject({ upstreamModel: "current", baseURL: "http://127.0.0.1:11435/v1" })
+
+    expect(Object.keys(buildCatalog({ gateway }).models)).toEqual(["current"])
+    expect(Object.keys(buildCatalog({ gateway: { ...gateway, base_url: "http://192.168.1.9:11435/v1" } }).models)).toEqual([])
+    const named = buildCatalog({ localServices: [service("a", "current", 41001)], gateway })
+    expect(named.routes.get("current").baseURL).toBe("http://127.0.0.1:11435/v1")
+    expect(Object.keys(named.models)).toHaveLength(2)
+  })
+
   test("degrades gracefully to local services if nodes_list or tunnels_list fails", async () => {
     const fakeMcp = {
       async callTool(name) {

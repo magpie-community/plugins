@@ -879,22 +879,22 @@ async function saveRecord(client, id, body, service) {
  * a CLI's) renews the same record under it, and STS, which spends a refresh
  * token once, turned the account away when both spent it (plugins#332). Without
  * one (OpenCode, a magpie before it, whose client answers a method it lacks
- * with a stub that never calls fn, or a lock that failed before fn ran) fn runs
+ * with a stub that never calls fn) fn runs
  * as before, with nothing stored. magpie's auth.refresh holds the lock already.
+ * A lock that fails before fn runs (magpie couldn't take it, or couldn't read
+ * the sign-in as saved now) is thrown on, and nothing is renewed: run without
+ * it, fn could spend a refresh token another host spent and saved a moment
+ * before (plugins#2156).
  */
 async function inLock(client, id, fn) {
   const lock = client?.auth?.lock
   if (typeof lock !== "function") return fn(undefined)
   let ran = false
   let out
-  try {
-    await lock.call(client.auth, { path: { id } }, async (stored) => {
-      ran = true
-      out = await fn(stored)
-    })
-  } catch (e) {
-    if (ran) throw e
-  }
+  await lock.call(client.auth, { path: { id } }, async (stored) => {
+    ran = true
+    out = await fn(stored)
+  })
   return ran ? out : fn(undefined)
 }
 

@@ -125,14 +125,14 @@ test("a magpie without the lock answers with a stub that never runs fn: the rene
   expect(sets[0].body.refresh).toBe("r2")
 })
 
-test("a lock that fails before fn runs leaves the renewal as before", async () => {
+test("a lock that fails before fn runs renews nothing", async () => {
   const w = vendor()
   const sets = []
   const client = { auth: { set: async (x) => sets.push(x), lock: async () => { throw new Error("no such route") } } }
   const res = await send(hostB, client, signIn())
   expect(res.status).toBe(200)
-  expect(w.spent).toEqual(["r1"])
-  expect(sets.length).toBe(1)
+  expect(w.spent).toEqual([])
+  expect(sets.length).toBe(0)
 })
 
 test("magpie's own renewal (auth.refresh) takes no lock of the plugin's", async () => {

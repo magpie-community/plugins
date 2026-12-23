@@ -25,6 +25,7 @@ for (const [name, mocks] of [
   ["usage.mjs", true],
   ["signin.mjs", false],
   ["catalog.mjs", false],
+  ["local-models.mjs", false],
   ["degraded-session.mjs", false],
   ["step-usage.mjs", false],
   ["tool-schema.mjs", false],
