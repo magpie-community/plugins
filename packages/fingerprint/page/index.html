@@ -3,6 +3,15 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <!-- Some Windows hosts fail to load the frame's scripts (yetone/magpie#2787,
+         KaranocaVe/magpie-fingerprint#2). Try the default service before the
+         host's 10 s timeout. If boot.js runs it cancels this navigation
+         immediately, so a slow bridge can still supply a custom port or proxy. -->
+    <meta
+      id="magpie-static-service-refresh"
+      http-equiv="refresh"
+      content="6;url=http://127.0.0.1:3488/?uiOrigin=http://127.0.0.1:3488"
+    />
     <title>Fingerprint</title>
     <style>
       :root {
@@ -33,14 +42,27 @@
         width: 100%;
         padding: 6px;
       }
+      button {
+        margin-top: 8px;
+        padding: 6px 10px;
+      }
     </style>
   </head>
   <body>
     <main>
       <strong id="title">Fingerprint</strong>
-      <p id="status">Connecting to Fingerprint…</p>
+      <p id="status" aria-live="polite">Connecting to Fingerprint…</p>
+      <section id="static-fallback" aria-label="Manual recovery">
+        <p>
+          <a id="static-service-link" href="http://127.0.0.1:3488/?uiOrigin=http://127.0.0.1:3488"
+            >http://127.0.0.1:3488/</a
+          >
+        </p>
+        <p>Using a custom port? Open this address in your browser with the configured port.</p>
+      </section>
       <div id="fallback" hidden>
         <input id="service-url" readonly aria-label="Fingerprint service URL" />
+        <button id="copy-service-url" type="button">Copy address</button>
       </div>
     </main>
     <script src="_magpie/bridge.js"></script>

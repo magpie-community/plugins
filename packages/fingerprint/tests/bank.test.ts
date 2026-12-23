@@ -16,30 +16,39 @@ const config = {
   deadlineSeconds: 10,
 };
 
-const DAY = 24 * 60 * 60 * 1000;
-
-// cached writes a reference.bin last checked at checkedAt; a downloadable
-// source serves the snapshot built at served.
+const DAY = 86_400_000;
 async function fixture(
   cached = false,
   downloadable = false,
-  { served = 'test-snapshot', checkedAt = new Date(0) } = {},
+  builtAt = 'test-snapshot',
+  checkedAt = new Date(0),
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'fingerprint-bank-test-'));
-  const downloads: Request[] = [];
+  const downloads: { headers: Headers }[] = [];
   const paths: string[] = [];
+  let published = builtAt;
+  let failChunks = false;
+  let corrupt = false;
   let samples = 0;
   const source = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
     fetch(req) {
-      downloads.push(req);
+      downloads.push({ headers: new Headers(req.headers) });
       paths.push(new URL(req.url).pathname);
       if (downloadable) {
-        const cache = cacheFixture(served);
+        const cache = cacheFixture(published);
         const bankLength = cache.readUInt32LE(0);
+        if (corrupt) {
+          const hash = Buffer.from(
+            JSON.parse(cache.subarray(4, 4 + bankLength).toString()).files['shared_detector.bin']
+              .sha256,
+          );
+          cache.fill('0', cache.indexOf(hash), cache.indexOf(hash) + hash.length);
+        }
         if (new URL(req.url).pathname.endsWith('/bundle.json'))
           return new Response(cache.subarray(4, 4 + bankLength));
+        if (failChunks) return new Response('Unavailable', { status: 503 });
         const bytes = cache.subarray(4 + bankLength);
         // A single-segment Zstandard frame containing one uncompressed block.
         const header = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x20, bytes.length, 0, 0, 0]);
@@ -67,7 +76,7 @@ async function fixture(
     await mkdir(join(dir, 'ui'));
     await writeFile(join(dir, 'ui/index.html'), '<head></head>');
     if (cached) {
-      await writeFile(join(dir, 'reference.bin'), cacheFixture());
+      await writeFile(join(dir, 'reference.bin'), cacheFixture(builtAt));
       await utimes(join(dir, 'reference.bin'), checkedAt, checkedAt);
     }
     service = await startServer({
@@ -85,9 +94,16 @@ async function fixture(
     return {
       base,
       downloads,
+      corruptManifest() {
+        corrupt = true;
+      },
+      publish(version: string, unavailable = false) {
+        published = version;
+        failChunks = unavailable;
+      },
       paths,
-      cachedBytes: () => Bun.file(join(dir, 'reference.bin')).arrayBuffer(),
       cachedAt: async () => (await stat(join(dir, 'reference.bin'))).mtimeMs,
+      cachedBytes: () => Bun.file(join(dir, 'reference.bin')).arrayBuffer(),
       samples: () => samples,
       api: (path: string, init: RequestInit = {}) =>
         fetch(`${base}/api/${path}`, {
@@ -113,7 +129,7 @@ async function fixture(
   }
 }
 
-test('opening, refreshing and invalid jobs never download reference data; explicit actions do', async () => {
+test('bootstrap and invalid jobs do not fetch reference data', async () => {
   const f = await fixture();
   try {
     for (let i = 0; i < 2; i++) {
@@ -160,10 +176,8 @@ async function run(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 test('a snapshot checked within a day is reused without any network request', async () => {
-  const f = await fixture(true, true, {
-    served: 'test-snapshot-new',
-    checkedAt: new Date(Date.now() - DAY / 2),
-  });
+  const f = await fixture(true, true, 'test-snapshot', new Date(Date.now() - DAY / 2));
+  f.publish('test-snapshot-new');
   try {
     expect((await (await f.api('bootstrap')).json()).bankStatus.state).toBe('cached');
     expect((await run(f)).bank.builtAt).toBe('test-snapshot');
@@ -178,7 +192,8 @@ test('a snapshot checked within a day is reused without any network request', as
 test('a run on a snapshot last checked a day ago takes the newer one from the source first', async () => {
   // A cache from before lm-detector added deepseek-v4.1-flash-1214 never
   // learned it: reported by chen on Discord.
-  const f = await fixture(true, true, { served: 'test-snapshot-new' });
+  const f = await fixture(true, true);
+  f.publish('test-snapshot-new');
   try {
     expect(f.downloads).toHaveLength(0);
     expect((await run(f)).bank.builtAt).toBe('test-snapshot-new');
@@ -215,7 +230,7 @@ test('an unreachable source leaves an old snapshot scoring, and asks again only 
     expect(f.paths).toEqual(['/bundle.json']);
     const boot = await (await f.api('bootstrap')).json();
     expect(boot.bankStatus.state).toBe('ready');
-    expect(boot.bankError).toBeUndefined();
+    expect(boot.bankUpdate.state).toBe('failed');
     expect((await run(f)).bank.builtAt).toBe('test-snapshot');
     expect(f.downloads).toHaveLength(1);
     expect((await f.api('bank/download', { method: 'POST' })).status).toBe(503);
@@ -234,17 +249,103 @@ test('an explicit download installs a usable snapshot without sending model requ
     const response = await f.api('bank/download', { method: 'POST' });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
+      bankUpdate: { state: 'updated' },
+      checkAgainInMs: expect.any(Number),
       bank: { builtAt: 'test-snapshot', modelCount: 0 },
       bankStatus: { state: 'ready' },
     });
     expect(Buffer.from(await f.cachedBytes())).toEqual(cacheFixture());
-    expect(f.downloads.map((req) => new URL(req.url).pathname)).toEqual([
-      '/bundle.json',
-      '/chunks/fixture.zst',
-    ]);
+    expect(f.paths).toEqual(['/bundle.json', '/chunks/fixture.zst']);
     expect(f.samples()).toBe(0);
     await f.api('bootstrap');
     expect(f.downloads).toHaveLength(2);
+  } finally {
+    await f.close();
+  }
+});
+
+test('automatic checks compare manifests, coalesce, and install only newer usable snapshots', async () => {
+  const before = '2026-10-01T00:00:00Z';
+  const after = '2026-11-01T00:00:00Z';
+  const f = await fixture(true, true, before);
+  const check = async (force = false) => {
+    const result = await f.api(`bank/check${force ? '?force=1' : ''}`, { method: 'POST' });
+    expect(result.status).toBe(200);
+    return result.json();
+  };
+  try {
+    const same = await Promise.all([check(), check()]);
+    expect(same.map((r) => r.bankUpdate.state)).toEqual(['current', 'current']);
+    expect(f.paths).toEqual(['/bundle.json']);
+    expect((await check()).checkAgainInMs).toBeGreaterThan(23 * 60 * 60 * 1000);
+    expect(f.downloads).toHaveLength(1);
+
+    f.publish(after, true);
+    const failed = await check(true);
+    expect(failed.bankUpdate.state).toBe('failed');
+    expect(failed.checkAgainInMs).toBeLessThanOrEqual(15 * 60 * 1000);
+    expect(failed.bank.builtAt).toBe(before);
+    expect(Buffer.from(await f.cachedBytes())).toEqual(cacheFixture(before));
+
+    f.publish(after);
+    const updated = await check(true);
+    expect(updated.bankUpdate.state).toBe('updated');
+    expect(updated.bank.builtAt).toBe(after);
+    expect(Buffer.from(await f.cachedBytes())).toEqual(cacheFixture(after));
+
+    f.publish(before);
+    const stale = await check(true);
+    expect(stale.bankUpdate.state).toBe('failed');
+    expect(stale.bank.builtAt).toBe(after);
+    expect(Buffer.from(await f.cachedBytes())).toEqual(cacheFixture(after));
+    expect(f.downloads.every((req) => !req.headers.has('authorization'))).toBe(true);
+    expect(f.samples()).toBe(0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('automatic check initializes an empty cache without sending model requests', async () => {
+  const f = await fixture(false, true);
+  try {
+    const response = await f.api('bank/check', { method: 'POST' });
+    expect(response.status).toBe(200);
+    expect((await response.json()).bankUpdate.state).toBe('updated');
+    expect(Buffer.from(await f.cachedBytes())).toEqual(cacheFixture());
+    expect(f.samples()).toBe(0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('the legacy download endpoint also rejects corrupt data and preserves the cache', async () => {
+  const f = await fixture(true, true);
+  try {
+    f.corruptManifest();
+    const response = await f.api('bank/download', { method: 'POST' });
+    expect(response.status).toBe(503);
+    expect((await response.json()).error).toContain('checksum mismatch');
+    expect(Buffer.from(await f.cachedBytes())).toEqual(cacheFixture());
+  } finally {
+    await f.close();
+  }
+});
+
+test('manual downloads can replace the same version but cannot downgrade a cached snapshot', async () => {
+  const current = '2026-11-01T00:00:00Z';
+  const f = await fixture(true, true, current);
+  try {
+    f.publish('2026-10-01T00:00:00Z');
+    const stale = await f.api('bank/download', { method: 'POST' });
+    expect(stale.status).toBe(503);
+    expect((await stale.json()).error).toContain('older reference snapshot');
+    expect(Buffer.from(await f.cachedBytes())).toEqual(cacheFixture(current));
+    f.publish(current);
+    const same = await f.api('reload-data', { method: 'POST' });
+    expect(same.status).toBe(200);
+    expect((await same.json()).bankUpdate.state).toBe('updated');
+    expect(f.paths.filter((path) => path === '/chunks/fixture.zst')).toHaveLength(2);
+    expect(f.samples()).toBe(0);
   } finally {
     await f.close();
   }

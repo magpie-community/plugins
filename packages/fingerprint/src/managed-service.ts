@@ -3,6 +3,22 @@ import { boundedText } from './http';
 import { startServer } from './server';
 import { serviceIdentity } from './service-identity';
 
+export function serviceBindError(error: unknown, port: number) {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  if (code === 'EADDRINUSE' || code === 'EACCES' || code === 'EPERM') {
+    // Bun can also report Windows excluded ports as EADDRINUSE with errno 0.
+    const reason =
+      code === 'EADDRINUSE'
+        ? 'the port is already in use or unavailable'
+        : 'the operating system denied access';
+    return new Error(
+      `Cannot bind Fingerprint service to port ${port}: ${reason}. Choose another port. On Windows, check for reserved or excluded ports with \`netsh interface ipv4 show excludedportrange protocol=tcp\`.`,
+      { cause: error },
+    );
+  }
+  return error instanceof Error ? error : new Error(String(error));
+}
+
 /** Hosts with identical settings share one listener. An attached host takes over
  * when its owner exits; no detached daemon survives the Magpie hosts. */
 export async function startManagedService(input: Options = {}, pollMs = 1000) {
@@ -46,7 +62,7 @@ export async function startManagedService(input: Options = {}, pollMs = 1000) {
     } catch (error) {
       // Another host may have won between discovery and bind.
       if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE' && (await probe())) return;
-      throw error;
+      throw serviceBindError(error, opt.port);
     }
     if (closed) {
       await owned.close();

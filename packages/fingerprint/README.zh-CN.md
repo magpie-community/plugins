@@ -4,13 +4,17 @@
 
 在 Magpie 内检查疑似模型替换：比较不同渠道的同名模型，或在服务变化后重新采样。复用已有登录与网关配置，基于 `lmfpd-sdk` 的数字指纹展示参考库中的相近候选，为核查保留证据。候选排名不能单独证明模型身份。
 
-![检测界面，图中为明确标识的示例数据](docs/preview.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/dark.png">
+  <img src="docs/preview.png" alt="使用示例数据的检测界面">
+</picture>
 
 - 一批最多选择 24 个模型，共用三个挑战，便于横向比较。
 - 实时显示采样数量与状态，支持取消、总超时和并发设置。
 - 保存实际路由、原始回答、推理参数与参考库版本。
+- 高级设置提供 Codex CLI、Claude Code、OpenCode、Cline、Roo Code 的可编辑请求头预设，也支持手动填写；额外头需在 Magpie 供应商中配置 `passHeaders`。
 - 展示候选排名、模型家族和部分样本等状态。
-- 复用 Magpie 原生页面桥接、控件样式与设计变量，主题和语言跟随宿主。
+- 跟随 Magpie 的语言、主题和壁纸，支持本地服务重启后自动恢复。
 - 本地历史、JSON 导出与复制；紧凑列表、键盘切换与窄屏布局。
 
 ## 安装
@@ -34,9 +38,15 @@ bun run rebuild
 bun start
 ```
 
-`rebuild` 在隔离副本中使用 `--frozen-lockfile --ignore-scripts` 安装，完成类型检查、测试和构建，再复制 `dist/` 回来并清理临时目录，避免 Bun 使用父级 monorepo 的 workspace 配置。
+`rebuild` 在隔离副本中使用 `--frozen-lockfile --ignore-scripts` 安装，完成类型检查、构建和测试，再复制 `dist/` 回来并清理临时目录，避免 Bun 使用父级 monorepo 的 workspace 配置。
 
-页面服务默认监听 `3488`，通过 `http://127.0.0.1:3425` 使用 Magpie 网关。打开、刷新页面不会下载参考库，也没有后台刷新。点击「下载参考数据」会下载新快照。启动检测时，没有可用缓存会先下载；缓存超过一天未检查时，会先向来源查询是否有新快照（bundle.json，约 10 KB），有则下载。来源连不上时沿用已缓存的快照。主源为 `https://lm.ikale.io/data/`，备用源为 `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/`。这两个域名会看到客户端 IP；下载请求不携带 provider 凭证、模型标识、提示词或回答。仅主动开始任务才会通过网关发送采样提示。网关认证、`magpie web`、环境变量和离线数据源见 [integration.md](integration.md)。
+## 服务和参考库
+
+社区版默认端口为 `3488`，Magpie 网关默认为 `http://127.0.0.1:3425`。如果 Windows 阻止了启动脚本加载，页面会在 6 秒后尝试默认端口。自定义端口用户可在浏览器中打开 `http://127.0.0.1:<端口>/`。
+
+社区版默认关闭 `autoCheckBank`，打开或刷新页面不会访问参考库站点。设为 `true` 可开启后台检查。点击「检查更新」可立即检查。已有缓存时，旁边的下载图标可重新下载同一版本。开始检测时，如果没有可用快照或上次检查已满 24 小时，插件也会先检查更新。更新失败时继续使用已有快照。
+
+主源为 `https://lm.ikale.io/data/`，备用源为 `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/`。这些站点会看到客户端 IP，检查和下载请求均不携带提供商凭证、模型标识、提示词或回答。仅主动开始任务才会通过网关发送采样提示。网关认证、`magpie web`、环境变量和离线数据源见 [integration.md](integration.md)。
 
 ## 范围与限制
 
