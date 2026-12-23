@@ -79,6 +79,10 @@ list can't be read, a request for a model the plugin knows (those three,
 model is refused with why the list wasn't read. A visitor gets
 `gemini-auto` only.
 
+With no account enabled there is no list to read: the plugin says so
+once, in the log at info, and stays quiet on the polls after it, so the
+log doesn't fill with the same line. Magpie keeps the list it had.
+
 Google decides what is served: on a free account Auto was served as
 "4 Hydrogen" whichever model was asked for.
 

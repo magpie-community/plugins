@@ -1112,6 +1112,29 @@ test("models: the account's picker list, or the built-in list marked as a fallba
   expect(fell[Symbol.for("magpie.fellBack")]).toBe(true)
 })
 
+// #1712: with no account enabled the model list said the same thing on
+// every poll, and the log filled with it (210 lines in four days). It says
+// it once, at info, with the reason, and stays quiet after that.
+test("with no account enabled the model list says so once and stays quiet (#1712)", async () => {
+  const logs = []
+  const client = { app: { log: async (opts) => { logs.push(opts) } } }
+  const p = I.createPlugin({ client, browserList: () => [] })
+  const lists = []
+  for (let i = 0; i < 4; i++) lists.push(await p.provider.models({}, { auth: undefined }))
+  // it says the reason once: no account is enabled, not a vendor failure
+  expect(logs.length).toBe(1)
+  expect(logs[0].level).toBe("info")
+  expect(logs[0].message).toContain("没有启用账号")
+  // and every poll after that is quiet, with the list it had
+  for (const list of lists) expect(Object.keys(list)).toEqual(["gemini-auto"])
+  // an account that is enabled says nothing of it, and one that is gone
+  // again says it again
+  await p.provider.models({}, { auth: VISITOR })
+  expect(logs.length).toBe(1)
+  await p.provider.models({}, { auth: undefined })
+  expect(logs.length).toBe(2)
+})
+
 // #1968: github2lj's browser, on 4 Neon, sent this header (from its
 // batchexecute call, word for word; the hex is 4 Neon's, slot 14 its mode)
 const NEON_HEADER =

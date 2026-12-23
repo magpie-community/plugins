@@ -14,6 +14,11 @@ const ID = "gemini-web", BASE = "https://gemini-web.invalid/v1", ANONYMOUS = "an
 const VISITOR = { "gemini-auto": MODELS["gemini-auto"] }, HOLD_SHORT = 240, HOLD_LONG = 1200
 const held = (text) => !hasToolCall(text) && text.length <= HOLD_LONG && (text.length < HOLD_SHORT || claimsToolLimit(text))
 
+// No account is enabled: there is no account's model list to read. That is
+// a state, not a failure (#1712): the plugin says so once, at info, with the
+// reason, and stays quiet on the polls after it.
+const NO_ACCOUNT = "没有启用账号：Gemini 网页版要先登录一个 Google 账号（或选「不登录使用」的访客账号）才能读出模型列表。"
+
 // Retry once (unseen if nothing streamed yet) when a tool-enabled reply either
 // falsely claims tool calls are exhausted or writes a tool call that cannot be read.
 async function askOnce(ask, prompt, { tools, toolList, toolChoice, onUpdate, signal } = {}) {
@@ -84,6 +89,9 @@ export function createPlugin({
   workspace = { page: enterprisePage, models: enterpriseModels, chat: enterpriseChat },
 } = {}) {
   const sessions = new Map(), tables = new Map(), unread = new Map(), listing = new Map()
+  // said is what the plugin has already told magpie about a state, so it
+  // tells it once (#1712)
+  let saidNoAccount = false
   const remote = cdpConfig(cdpURL), timeout = loginTimeout(cdpURL)
   // Lazy and memoized: a host that reads prompts while loading must not start a synchronous default-browser probe.
   let prompt
@@ -189,6 +197,18 @@ export function createPlugin({
     provider: {
       id: ID,
       async models(_given, { auth } = {}) {
+        // No account is enabled: there is no account's list to read, and that
+        // is a state, not a failure (#1712). Say it once, at info, with the
+        // reason, and stay quiet on the polls after it, so magpie's log
+        // doesn't get the same line every cycle.
+        if (!auth?.access) {
+          if (!saidNoAccount) {
+            saidNoAccount = true
+            try { await client?.app?.log?.({ level: "info", service: ID, message: NO_ACCOUNT }) } catch {}
+          }
+          return models(VISITOR)
+        }
+        saidNoAccount = false
         const { table, read } = await listFor(auth), out = models(table)
         if (!read) out[Symbol.for("magpie.fellBack")] = true
         return out
