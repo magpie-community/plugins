@@ -196,6 +196,34 @@ test("a model named with the gateway's provider prefix is found by its id", asyn
   expect(sent.model).toBe("sn-kimi-k3-1-pro-p")
 })
 
+// ---- the output a request asks for --------------------------------------------
+
+test("a request asking for more output than the model takes is capped at its limit", async () => {
+  startVendor()
+  const { res, sent } = await chatWith(paid(), {
+    model: "sn-kimi-k3-1-pro-p",
+    messages: [],
+    max_completion_tokens: 4194304,
+    max_tokens: 1000000,
+  })
+  expect(res.status).toBe(200)
+  expect(sent.max_completion_tokens).toBe(262144)
+  expect(sent.max_tokens).toBe(262144)
+})
+
+test("a request within the model's limit is left alone", async () => {
+  startVendor()
+  const { sent } = await chatWith(paid(), { model: "sn-kimi-k3-1-pro-p", messages: [], max_completion_tokens: 1000 })
+  expect(sent).toEqual({ model: "sn-kimi-k3-1-pro-p", messages: [], max_completion_tokens: 1000 })
+})
+
+test("the cap follows the model the request is sent as", async () => {
+  startVendor()
+  const { sent } = await chatWith(paid(), { model: "sn-qwen4-max", messages: [], max_completion_tokens: 4194304 })
+  expect(sent.model).toBe("sn-qwen4-max-p")
+  expect(sent.max_completion_tokens).toBe(100000)
+})
+
 // ---- the pieces ---------------------------------------------------------------
 
 test("modelFor names what the account's own catalog gives a request", () => {
@@ -214,6 +242,26 @@ test("modelFor names what the account's own catalog gives a request", () => {
   expect(modelFor("SN-KIMI-K3-1-PRO", models)).toBeNull()
   expect(modelFor("", models)).toBeNull()
   expect(modelFor("sn-kimi-k3-1-pro", [])).toBeNull()
+})
+
+test("capOutput caps only what the catalog names as the model's limit", () => {
+  const { capOutput, parseCatalog } = _internal
+  const [named, guessed] = parseCatalog({
+    data: { categories: [{ models: [{ name: "named", params: { max_tokens: 262144 } }, { name: "guessed" }] }] },
+  })
+  expect(named.output).toBe(262144)
+  expect(guessed.output).toBe(64000)
+  const body = { max_completion_tokens: 4194304, max_tokens: 4194304 }
+  expect(capOutput(body, named)).toBe(true)
+  expect(body).toEqual({ max_completion_tokens: 262144, max_tokens: 262144 })
+  // a catalog that names no limit is given 64,000 to advertise, and that guess
+  // never shortens a request
+  const untouched = { max_completion_tokens: 4194304 }
+  expect(capOutput(untouched, guessed)).toBe(false)
+  expect(untouched).toEqual({ max_completion_tokens: 4194304 })
+  expect(capOutput({ max_completion_tokens: 100 }, named)).toBe(false)
+  expect(capOutput({ max_completion_tokens: "lots" }, named)).toBe(false)
+  expect(capOutput(null, named)).toBe(false)
 })
 
 test("accountKeyOf names an account without keeping its token", () => {

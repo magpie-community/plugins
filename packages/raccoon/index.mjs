@@ -765,6 +765,10 @@ function catalogOf(accountKey) {
   return catalogs.get(catalogKey(llmBase(), accountKey))?.models ?? null
 }
 
+// outputsNamed remembers the models whose output limit the vendor's catalog
+// names, as apart from the 64,000 a catalog that names none is given.
+const outputsNamed = new WeakSet()
+
 function numOf(v) {
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v.trim()) : NaN
   return Number.isFinite(n) && n >= 0 ? n : undefined
@@ -943,6 +947,27 @@ function modelFor(requestedModel, models) {
   return ids.has(other) ? other : null
 }
 
+// capOutput lowers a request's output limit to what the model takes. Raccoon
+// refuses a chat whose `max_completion_tokens` is above the model's own
+// `params.max_tokens` ("model[MiniMax-M4] does not support max tokens > 262144
+// (2013)", measured; `max_tokens` is not checked, 4,194,304 was served), and an
+// agent that asks for the window it was told — a routing group's 1M, pi-ai's 4M
+// default — is then refused outright, with no other member tried. Only a limit
+// the catalog names caps: the 64,000 a catalog that names none is given is a
+// guess, and a guess never shortens a request. Returns true when the body changed.
+function capOutput(body, model) {
+  const limit = model?.output
+  if (!body || typeof body !== "object" || !outputsNamed.has(model) || !Number.isFinite(limit) || limit <= 0) return false
+  let changed = false
+  for (const field of ["max_tokens", "max_completion_tokens"]) {
+    if (typeof body[field] === "number" && body[field] > limit) {
+      body[field] = limit
+      changed = true
+    }
+  }
+  return changed
+}
+
 // unservedAnswer says an account does not serve a model, in the words magpie
 // reads as the model's own refusal (provider.ModelUnserved): a 403 or 404 that
 // names the model, with nothing of a quota, a balance or a rate limit, fails the
@@ -978,7 +1003,8 @@ function parseCatalog(payload) {
       const tags = (Array.isArray(entry?.tags) ? entry.tags : []).map((t) => String(t ?? "").trim().toLowerCase()).filter(Boolean)
       const images = tags.some((t) => t === "vision" || t === "image" || t === "image-understanding")
       const context = Math.floor(numOf(entry?.context_window ?? entry?.contextWindow ?? entry?.params?.context_window ?? entry?.params?.contextWindow) || 200_000)
-      const output = Math.floor(numOf(entry?.max_tokens ?? entry?.maxTokens ?? entry?.params?.max_tokens ?? entry?.params?.maxTokens) || 64_000)
+      const listedOutput = numOf(entry?.max_tokens ?? entry?.maxTokens ?? entry?.params?.max_tokens ?? entry?.params?.maxTokens)
+      const output = Math.floor(listedOutput || 64_000)
       const baseRate = numOf(entry?.billing_multiplier)
       const effRate = numOf(entry?.billing_effective_multiplier)
       const rate = effRate ?? baseRate
@@ -991,7 +1017,7 @@ function parseCatalog(payload) {
       const rawThinking = entry?.params?.raccoon_thinking
       const thinking = normalizeRaccoonThinking(rawThinking)
       const declaresThinking = !!rawThinking && typeof rawThinking === "object" && !Array.isArray(rawThinking)
-      out.push({
+      const model = {
         id,
         name: displayName,
         context,
@@ -1002,7 +1028,9 @@ function parseCatalog(payload) {
         free,
         ...(rate !== undefined ? { rate } : {}),
         ...(rateWas !== undefined ? { rateWas } : {}),
-      })
+      }
+      if (Number.isFinite(listedOutput)) outputsNamed.add(model)
+      out.push(model)
     }
   }
   if (!seen.has("raccoon-chat-ml-5-5")) {
@@ -2410,6 +2438,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               if (sent === null) return unservedAnswer(requestedModel, didRenew ? "renewed" : "kept")
               let changed = sent !== requestedModel
               if (changed) parsedBody.model = sent
+              if (capOutput(parsedBody, accountModels.find((m) => m.id === sent))) changed = true
               if (changed) bodyText = JSON.stringify(parsedBody)
             }
 
@@ -2588,6 +2617,7 @@ export const _internal = {
   parseCatalog,
   accountKeyOf,
   modelFor,
+  capOutput,
   catalogs,
   catalogPending,
   catalogWarm,
