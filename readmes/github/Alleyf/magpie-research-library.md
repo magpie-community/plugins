@@ -8,6 +8,41 @@
 
 首次打开页面时，库里已带入 15 条资源与 3 个示例集合（论文写作 / 实验工程 / 待整理收件箱）。这是通用资源库，不绑定任何课题：集合完全由你管理，任何集合都能改名、删除（包括最后一个），删集合不会删资源（移到收件箱或未分类）。
 
+## v0.6.0 更新：一键生成 Agent 提示词 + GitHub 仓库自动补全 + 架构纠正
+
+### 一键生成给 agent 的提示词（页面 + agent 工具）
+
+- 页面顶部新增「**生成 Agent 提示词**」按钮：按当前筛选 / 全部 / 仅 Skill / 仅选中四种范围生成提示词，可自定义开头引导语、勾选是否内联提示词正文与资源关系，**一键复制**。
+- 提示词按**科研环节**分组，组内再分「可用 Skill / 可用提示词 / 其他资源」三类，每条含名称、用途、场景、标签、链接与 star 数；末尾附资源关系与总数。Skill 条目显示「仓库名（内含 skill：xxx）」，多 Skill 仓库不会被误读成单一技能。
+- 新增 agent 工具 `prompt`（scope 支持 all / skills / prompts / collection / stage），agent 可直接取用这段提示词。
+
+### 给定 GitHub 仓库即可，不必提供内容
+
+- `add` 工具只要给一个仓库地址，就会自动抓取并填入：**star 数、仓库 description、topics、语言**；仓库没写描述时用 **README 摘要**兜底；Skill 仓库额外读 `SKILL.md` 的 name/description（支持子目录）。
+- 抓到的 description 写入 `summary`，**topics 单独存为 `repoTopics`**（不混入你的中文分类标签），但可被搜索命中；`repoMeta` 保留原始元信息。
+- 多 Skill 仓库保留仓库名作标题，只把其中一个 skill 记进 `skillName`。
+
+### ⚠️ 架构纠正：页面沙箱没有外网（重要）
+
+用真实 magpie 实例（v0.1.7125）抓取插件页的 HTTP 响应头，确认其 CSP 为：
+
+```
+Content-Security-Policy: sandbox allow-scripts; default-src 'none'; ... connect-src 'none'; frame-src 'none'; ...
+```
+
+`connect-src 'none'` 意味着**页面 JS 无法发起任何 fetch / XHR / WebSocket**。因此 v0.5.x 里「页面直接抓 GitHub」的方案在真实 magpie 中不会生效（v0.5.1 的实测是在无 CSP 的无头浏览器里做的，测试环境不具代表性）。本次一并纠正：
+
+- 页面侧不再自行联网。抓取全部收敛到 **agent 侧**（插件宿主跑在 Bun 里，不受页面沙箱限制）。
+- 页面里新增 GitHub 资源后标记为「**待补全**」（卡片上有黄标），并在「待补全元信息」面板列出缺什么、附一段可直接粘贴给任意 agent 的补全指令。
+- agent 侧 `enrich` 工具会**自动处理这些待补全项**（无需手动指定 ids），补完自动清除标记。
+- 页面详情里的「交给 agent 补全」按钮会标记该条并把补全指令复制到剪贴板。
+- 页面仍能离线做的事：按 URL 推导标题/类型/来源、渲染内置品牌图标（内联 SVG）、生成提示词。
+
+### 其它
+
+- 种子数据的 star / skillName / repoMeta / repoTopics 已用真实网络补全（14 条 GitHub 资源），首次打开不再有大批「待补全」。
+- `repoTopics` 纳入检索，`search` 可直接用仓库自带 topic 找到资源。
+
 ## v0.5.3 更新：GitHub API 限流兜底 + 失败原因可见
 
 - **修复「补全元信息显示 0 更新」**：GitHub 未认证 API 限流 60 次/小时，配额耗尽后所有抓取返回 403，旧版静默吞错，只显示「0 条有更新」，看不出原因。现在：
@@ -124,7 +159,7 @@ magpie plugin add ./magpie-research-library
 几个注意事项：
 
 - **agent 用工具加了资源后，页面需要重新打开**（切走再切回标签页）才能看到新条目；如果仍是旧数据，把插件在 Plugins 里关掉再打开，强制 magpie 重新读取 options。
-- **页面抓取的可用性取决于 magpie 的沙箱策略**：magpie 官方文档描述页面运行在 `connect-src 'none'` 的沙箱 iframe 中，理论上会拦截页面发起的外部网络请求；实测在本机 v0.5.x 上页面 `fetch` 可以拿到 GitHub API 的响应（含 403 限流），因此 star / Skill 描述主要由页面直接抓。若你的 magpie 版本启用了严格 CSP 导致页面抓取失败，表现是补全提示里「N 条抓取失败」——此时用 agent 侧的 `enrich` 工具补齐即可（agent 工具在插件宿主里运行，不受页面沙箱限制）。图标无论如何都会显示内置品牌图标，不会退化成字母头像。
+- **抓取在 agent 侧完成（v0.6.0 实测纠正）**：插件页面的 CSP 是 `connect-src 'none'`，页面 JS 无法联网，所以 star 数、仓库描述/topics、SKILL.md 名称与描述一律由 agent 侧的 `enrich` / `add` 工具抓取（插件宿主在 Bun 里运行，不受页面沙箱限制）。页面里新增的 GitHub 资源会标「待补全」，让 agent 跑一次 `enrich` 即可补齐。图标始终显示内置品牌图标（内联 SVG），不会退化成字母头像。
 - 备份：页面「导出」复制/下载 JSON 存好即可；「导入」可合并（去重）或整体替换。
 
 ## 发布与安装规范

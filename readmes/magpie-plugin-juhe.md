@@ -825,6 +825,22 @@ Windows 计划任务 `magpie-plugin-xingchi-sync`（每 5 分钟）运行会话�
 `magpie-plugin-xingchi-current/` → robocopy 到 `github-repo/` → `git add -A` → commit `sync: <时间>` → push；
 无改动不提交。仓库另含 `插件结构与接入说明.md`（完整接入标准、每站字段、探站脚本说明、历次排障记录）。
 
+## DSH 接入星驰 GPT-6.1 Sol / GPT-6.3 Astra（Responses + Codex 请求头）
+
+星驰 2026-12-23 起对 OpenAI 模型（GPT 系）启用了客户端白名单：只放行官方 Codex 客户端，
+`opencode/…`、`claude-cli/…` 等 UA 会返回 `403 client_not_allowed`；`/v1/chat/completions` 已停用，
+必须用 **Responses API**（`/v1/responses`）。
+
+本插件（v0.13.0 之后）已处理：
+
+- `config.provider.xingchi.npm = "@ai-sdk/openai"`（Responses），模型条目 `api.npm = "@ai-sdk/openai"`；
+- 星驰的 OpenAI 模型请求统一带 `User-Agent: codex_cli_rs/0.179.0` 和 `originator: codex_cli_rs`；
+- Claude 模型与其它站点维持原来的 UA 放行表；
+- 403 时不再回退到 `opencode` UA。
+
+DSH 侧只需要在 **Magpie · Responses** 里选 `xingchi/gpt-6.1-sol` 或 `xingchi/gpt-6.3-astra`，
+请求经 `http://127.0.0.1:3425/v1/responses` 由本插件改写请求头后发往星驰。
+
 ## 改动记录（相对原始九站 README）
 
 | 日期 | 改动 |
@@ -835,6 +851,7 @@ Windows 计划任务 `magpie-plugin-xingchi-sync`（每 5 分钟）运行会话�
 | 2026-12-19 | 星驰系站点浏览器登录进一步自动化：直接读本机浏览器 Local Storage leveldb 的 `auth_token`（ego/Chrome/Edge），不用手工粘贴（参考 jarvisai 的 default-browser 流程；WorkBuddy/Trae 用的是站点 OAuth 回调/state 轮询） |
 | 2026-12-19 | OpenMinds 面板会话过期排障：网页 JWT 过期 + 无 refresh_token → 读 ego localStorage 新 token 写回 `plugin-auth.json` |
 | 2026-12-21 | 接入 **FreeGG**：`new_api_refresh` Cookie → 15 分钟 `access_token`（轮换 cookie）；仅 Responses 网关；无签到；provider 名 `freegg-plugin`（避开已有 custom `freegg`） |
+| 2026-12-23 | 星驰 OpenAI 模型适配 Codex 客户端校验：Responses 协议 + `User-Agent: codex_cli_rs/0.179.0`、`originator: codex_cli_rs` 请求头，供 DSH 经 Magpie 网关直接使用 |
 | 2026-12-19 | 插件推到 GitHub `x-x-xqh/magpie-plugin-xingchi`（private）+ 文档 `插件结构与接入说明.md` + Windows 计划任务每 5 分钟自动同步 |
 
 ## 自行测试

@@ -2,7 +2,7 @@
 
 **简体中文** | [English](./README.en.md)
 
-将 **Kettu** 接入 Magpie：提供智能体页纯代理开关、Claude Code / Codex 实时路由与用量统一归属，以及 Kettu 独立 Antigravity 实例的内置秒级实时用量上报。
+将 **Kettu** 接入 Magpie 的非官方插件：提供智能体页纯代理开关、Claude Code / Codex 实时路由与用量统一归属，以及 Kettu 独立 Antigravity 实例的内置秒级实时用量上报。
 
 ## 1. 核心特性
 
@@ -14,7 +14,7 @@
 
 ### 步骤 1：安装并启用插件
 
-在 Magpie「插件 › 发现」中搜索安装 **Kettu**（`magpie-agent-kettu`），或直接执行：
+在 Magpie「插件 › 发现」中搜索安装 **Kettu Bridge**（`magpie-agent-kettu`），或直接执行：
 
 ```bash
 # macOS（推荐 npm，支持国内镜像加速）

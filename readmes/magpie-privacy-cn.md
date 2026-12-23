@@ -1,14 +1,16 @@
 # Silencer · magpie-privacy-cn
 
-[中文配置指南](https://github.com/liuarui/magpie-privacy-cn/blob/main/README.zh-CN.md) · [npm](https://www.npmjs.com/package/magpie-privacy-cn)
+[中文配置指南](https://github.com/liuarui/magpie-privacy-cn/blob/main/README.zh-CN.md) · [Changelog](CHANGELOG.md) · [npm](https://www.npmjs.com/package/magpie-privacy-cn)
 
-An offline [Magpie](https://github.com/yetone/magpie) plugin that identifies Chinese IDs, vehicle plates, verification codes and API keys. It discards input after each scan.
+Install this [Magpie](https://github.com/yetone/magpie) privacy plugin to hide sensitive text before it reaches AI. It masks IDs, phone numbers, verification codes, API keys, crypto wallets, private keys and mnemonic phrases. Enable the categories you need in **Settings → Privacy**. The detector runs offline and discards input after each scan.
 
 ## Install or update
 
 1. In **Plugins → Discover**, search for `magpie-privacy-cn`, then install and enable it. If already installed, go to **Plugins → Installed**, check for updates and click **Update**.
 2. Open **Settings → Privacy**. Turn on **Mask personal data**. For credentials, also enable **Mask secrets**.
-3. Under **Silencer**, turn on individual categories such as **Resident ID number** or **Vehicle plate**, or use the group switch to enable all of them. Categories start off.
+3. Under **Silencer**, turn on individual categories such as **Resident ID number**, **Crypto wallet address** or **Crypto private key**, or use the group switch to enable all of them. Categories start off.
+
+The detector scans prompt text and request fields for verified sensitive spans. It does not mask a prompt merely because it contains words such as “wallet”, “private key” or “system prompt”; an address, key or recovery phrase must match a strict format and the required context.
 
 With [Magpie v0.1.6690 or later](https://github.com/yetone/magpie/issues/10262#issuecomment-7853236495) and plugin v0.2.0 or later, you can keep your local model and skip path setup. Turn on your categories even if you used the older model. If Discover shows no results, run `magpie plugin add magpie-privacy-cn`.
 
@@ -53,8 +55,11 @@ After upgrading, if the old model shows as unavailable, select another model or 
 | Vehicles and devices | Mainland plates, VINs, IMEIs, ICCIDs |
 | Verification and payment | One-time codes, card security codes (CVV/CVC) |
 | API keys and tokens | Common GitHub, Sub2API, GitLab, npm, OpenAI, Anthropic, OpenRouter, DeepSeek, Google, Hugging Face and Stripe formats |
+| Crypto wallets and keys | Checksummed Bitcoin, Litecoin, Dogecoin, Tron, XRP, Tezos, Algorand, Stellar and Bech32 addresses; contextual Ethereum/EVM, Solana, TON, Aptos, Sui, NEAR and Monero addresses; WIF, extended private keys, explicitly labelled hex keys, Stellar secret keys, Solana keypair arrays and mnemonic phrases |
 
 Sub2API detection covers default and admin keys. For custom keys, include the field name, as in `SUB2API_API_KEY=…`. Magpie's built-in rules may also match the same key.
+
+Crypto addresses with their own checksum can be detected without a label. Formats without a checksum, such as lowercase EVM addresses or Solana public keys, require nearby chain or wallet context to avoid false positives. Hex private keys and mnemonic phrases always require an explicit key or mnemonic label.
 
 ## Why does Magpie list seven program files?
 

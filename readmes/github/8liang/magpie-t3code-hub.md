@@ -88,7 +88,7 @@ The full knowledge base starts at [docs/index.md](docs/index.md).
 
 ## Status
 
-Version `1.0.0`. Read [docs/index.md](docs/index.md) for limitations: T3 Code's
+Version `1.0.1`. Read [docs/index.md](docs/index.md) for limitations: T3 Code's
 CLIProxyAPI adapter only understands `codex` and `claude` accounts, so other
 Magpie providers ride on a separate "Magpie" account in the Claude group. A
 provider with 5-hour and weekly pools (Antigravity) keeps both windows as

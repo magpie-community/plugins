@@ -8,6 +8,26 @@ Modelled on the [100milionseek plugin](https://github.com/zZ783/100milionseek)
 (MIT), adapted to MegaSeek's own API. What the plugin adds beyond a plain
 `providers.json` entry:
 
+> **声明 / Note on usage figures.** MegaSeek 没有开放远程获取用量的接口
+> （无 usage/quota 端点，`GET /v1/models` 也不带配额头），用量只能本地
+> 统计：插件把每次聊天响应头里的官方快照记到本地账本。因此新添加的
+> key 在保存时、以及每个新的一天（UTC）第一次打开用量窗口时，插件会
+> 自动发一条最小聊天（`max_tokens: 1`，含 MegaSeek 自身开销约几百
+> token）来取得官方快照、显示真实用量；之后当天不再重复发。介意的话
+> 可设插件选项 `seedUsage: false` 关闭，代价是新 key 要等第一次真实
+> 请求后才显示用量。
+>
+> MegaSeek exposes no API for fetching usage remotely (no usage/quota
+> endpoint, and `GET /v1/models` carries no quota headers), so usage can
+> only be counted locally: the plugin records the official snapshot from
+> each chat response's headers into a local ledger. A newly added key
+> therefore sends one minimal chat (`max_tokens: 1`, a few hundred tokens
+> with MegaSeek's own overhead) when it is saved, and again the first
+> time the usage window is opened on a new UTC day, so the real figures
+> show immediately; it does not repeat that day. Set the plugin option
+> `seedUsage: false` to turn the probe off, at the cost of a new key
+> showing no figures until its first real request.
+
 - **The daily allowance, counted locally.** MegaSeek has no usage
   endpoint, and its `x-quota-*` headers ride on chat responses only —
   `GET /v1/models` carries none (verified with a real key, 2026-12-22) —

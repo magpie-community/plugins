@@ -1,56 +1,46 @@
 # Weave（magpie-weave）
 
-**Weave（织流）** 是把 **Fusion / Swarm / Advisor 三种多模型工作流**装进 Magpie 的
-供应商插件：只有 `weave/fusion`、`weave/swarm`、`weave/advisor` 三个固定调用 id，
-每个模式一组 Lead+Worker 组合，模式即身份。请求进入 Magpie 后插件在本进程内完成编排——规划、委派、
-看板、独立验收、顾问审阅——借用客户端原生工具执行读写与 shell，最后自己产出
-Anthropic Messages 响应（Anthropic 默认恒等方言，OpenAI 兼容走 `client-codec`）。
+**Weave（织流）** 是把 **Swarm（蜂群）多模型工作流**装进 Magpie 的供应商插件：
+只有一个固定调用 id `weave/swarm`，一组 Coordinator+Worker 组合，模式即身份。
+它是 Google Antigravity「蜂群模式」的移植——协调者把任务拆给多个命名工人并行执行、
+通过共享看板协调、再由独立验收者检查。请求进入 Magpie 后插件在本进程内完成编排，
+借用客户端原生工具执行读写与 shell，最后自己产出 Anthropic Messages 响应
+（Anthropic 默认恒等方言，OpenAI 兼容走 `client-codec`）。
 
 **第一次用？先看下面的「新手入门」一节。**
 
-- 版本：`0.25.0`（对外名称 **Weave**；仓库/包名 `magpie-weave`、provider id
-  `weave`、模型前缀 `weave/*`；0.23.0 起配置只保存在 Magpie 的 Weave 插件选项里，
-  旧 `~/.magpie-fusion/pairs.json` 与旧选项键不再读取——断代声明见下。）
+- 版本：`0.26.1`（对外名称 **Weave**；仓库/包名 `magpie-weave`、provider id
+  `weave`、模型前缀 `weave/*`；0.26.0 起只保留 Swarm 一个模式，Fusion 与 Advisor
+  已移除；0.23.0 起配置只保存在 Magpie 的 Weave 插件选项里，旧
+  `~/.magpie-fusion/pairs.json` 与旧选项键不再读取——断代声明见下。）
 - 运行时：Node.js ≥ 22.5（使用内置 `node:sqlite`，零第三方依赖）
 - 许可证：Apache-2.0
 
 ## 新手入门（先读这个）
 
-**Weave 是什么？** 它是 Magpie 的一个「供应商插件」。装上并配置好之后，你的客户端模型列表里会多出三个可以像普通模型一样选择的名字：
+**Weave 是什么？** 它是 Magpie 的一个「供应商插件」。装上并配置好之后，你的客户端模型列表里会多出一个可以像普通模型一样选择的名字：
 
-- `weave/fusion`
 - `weave/swarm`
-- `weave/advisor`
 
-它们不是三个新模型，而是三种**多模型协作方式**（工作流）。选哪一个，就是用哪一种方式让模型回答你。每个模式背后用哪两个模型、怎么分工，是在 Magpie 的 Weave 面板里由你配置的。
+它不是一个新模型，而是一种**多模型协作方式**（工作流）——**Swarm（蜂群）**，移植自 Google Antigravity 的蜂群模式。选它，就是让一组模型分工协作来回答你：背后用哪两个模型、怎么分工，是在 Magpie 的 Weave 面板里由你配置的。
 
-### 三种模式有什么区别？
+> 0.26.0 起 Weave 只保留 Swarm 一个模式。早先版本的 Fusion（强 Lead + 便宜 Worker）与 Advisor（主模型 + 无工具顾问）已移除——把一件事做透，比同时维护三套编排更简单可靠。旧调用 id `weave/fusion`、`weave/advisor` 现在会得到明确的 400。
 
-| | `weave/fusion` | `weave/swarm` | `weave/advisor` |
-| --- | --- | --- | --- |
-| 一句话 | 强模型动脑，便宜模型动手 | 拆成多块并行做，独立验收 | 模型自己干，无工具顾问把关 |
-| 面板里的两个模型槽 | Lead（规划/验收，只读）+ Worker（动手执行） | Coordinator（协调者，只读）+ Worker 默认模型（多个命名工人） | Main（干活的主模型）+ Advisor（无工具的顾问） |
-| 谁动手改文件/跑命令 | Worker | 各个命名 Worker（并行，各自独立上下文） | Main 自己 |
-| 谁检查验收 | Lead 验收；可选独立 Verifier 跑验收命令 | Coordinator 裁决；每个工人完成后自动由独立 Verifier 验收 | Advisor 只看对话给建议，不动手 |
-| 适合什么场景 | 一件编码任务：修 bug、加功能、重构、写测试——想让强模型把关、便宜模型出力 | 能拆成多块互不重叠的子任务（多文件/多模块），想并行推进并独立验收 | 自己动手干活，同时想要一个「第二意见」：方案、写作、长任务 |
-| 什么情况别用 | 纯问答、改一两行的小事（直接用普通模型更快更省） | 短任务、强耦合的任务（拆片与协调的开销回不了本） | 不需要第二意见的简单任务 |
-| 会多调用哪些模型 | Lead + Worker（+ Verifier） | Coordinator + 每个 Worker + Verifier | Main（+ Advisor 每次审阅） |
+### Swarm 到底在做什么（白话版）
 
-### 每个模式到底在做什么（白话版）
+一次对话里有三类角色接力：
 
-**Fusion —— 强 Lead 指挥，Worker 动手。** 一次对话里有两个模型接力：**Lead**（面板的 Lead 槽）只读、不直接改文件，负责理解需求、拆任务、把工单派给 Worker、最后验收；**Worker**（面板的 Worker 槽）真正调用你客户端的原生工具（读文件、写文件、跑命令），做完提交报告。如果工单里带了验收命令，插件还会自动叫一个独立的 **Verifier** 模型把这些命令跑一遍，把 `verified` / `failed` / `unverified` 的结果交给 Lead 裁决。**这是最常见的模式，拿不准就先试它。**
+- **Coordinator（协调者，面板的 Lead 槽）**：只读、不直接改文件。负责理解需求、把任务拆成几个**命名工人**、通过一块**共享看板**协调他们、最后验收裁决。
+- **Worker（工人，面板的 Worker 槽是默认工人模型）**：真正调用你客户端的原生工具（读文件、写文件、跑命令）。每个工人有自己独立的上下文和可写路径（`allowedPaths`），最多 `maxWorkers` 个同时干，互不重叠。
+- **Verifier（独立验收者）**：每个工人完成后，自动叫一个独立模型照冻结的验收命令检查，给出 **通过 / 返工 / 转人工**；判「返工」会自动让工人重做（最多 `maxReverify` 次），用尽或「转人工」就交给你。
 
-**Swarm —— 协调者拆活，多工人并行 + 独立验收。** **Coordinator**（面板的 Lead 槽）只读，负责把任务拆成多个命名工人、通过共享看板协调、最后验收裁决；每个 **Worker** 各有自己的上下文和可写路径（`allowedPaths`），最多 `maxWorkers` 个同时干；每个工人完成后都有一个独立 **Verifier** 去检查（通过 / 返工 / 转人工，必要时自动返工）。适合「几块活互不相干、可以同时做」的任务。
+适合「几块活互不相干、可以同时做」的任务（多文件 / 多模块）。**短任务、强耦合的任务别硬开**——拆片、看板与仲裁的额外开销在这种任务上回不了本，直接用普通模型更快更省。
 
-**Advisor —— 主模型干活，无工具顾问把关。** **Main**（面板的 Lead 槽）拥有客户端全部工具（读写、shell 都行），自己干活、自己交付；**Advisor**（面板的 Worker 槽）没有任何工具，只能读当前对话快照、返回文字建议——默认「没意见就不吭声」，超时或不可用也不会让这一轮失败（fail-open）。两种用法：`on_demand`（默认，Main 在需要时主动咨询）和 `proactive`（每 N 步自动审一次 + 最终交付前再审一次）。
+### 该不该用？（30 秒决策）
 
-### 该选哪个？（30 秒决策）
-
-1. 只是问个问题 / 改一两行 → **别用 Weave**，直接选你平时用的普通模型。
-2. 有一件编码任务，想让强模型把关但不亲自写 → `weave/fusion`。
-3. 任务能拆成几块相对独立的活，想并行 + 独立验收 → `weave/swarm`。
-4. 想用当前模型自己动手，同时有人随时提意见 → `weave/advisor`（要自动定期审就开 `proactive`）。
-5. 拿不准 → 先用 `weave/fusion`。
+1. 只是问个问题 / 改一两行 / 一件紧耦合的小事 → **别用 Weave**，直接选你平时用的普通模型。
+2. 任务能拆成几块相对独立的活，想并行推进 + 独立验收 → `weave/swarm`。
+3. 拿不准任务能不能拆 → 先用普通模型；确认能拆成互不重叠的子任务再上 Swarm。
 
 ### 怎么调用（5 步）
 
@@ -59,9 +49,8 @@ Anthropic Messages 响应（Anthropic 默认恒等方言，OpenAI 兼容走 `cli
 1. **安装（只需一次）**：`magpie plugin add github:lwj19959632901-alt/magpie-weave`
 2. **登录一次**：`magpie plugin login weave`；或在 Magpie UI 里点 Weave → 使用「本机 Weave（无需密钥）」。
 3. **重启 Magpie 一次**（仅首次安装需要）。
-4. **配置模式**：打开 Magpie 里的 Weave 面板（供应商编辑页）。三列 Fusion / Swarm / Advisor 各管各的：在要用的那一列选好 Lead 与 Worker 模型（两者可以选同一个，显示 〃 表示跟随），然后点该列列头的「应用」。**只有已配置且已启用的模式才会注册到模型列表。**
-   - 注意：在 `advisor` 列里，**Lead 槽是干活的主模型（Main），Worker 槽是无工具的顾问（Advisor）**。
-5. **开始调用**：在客户端（接 Magpie）的模型选择器里选 `weave/fusion` / `weave/swarm` / `weave/advisor`，然后像平时一样发消息；或者直接调 Magpie 的接口，`model` 字段填这三个 id 之一：
+4. **配置 Swarm**：打开 Magpie 里的 Weave 面板（供应商编辑页）。只有一列 Swarm：选好 Coordinator（Lead 槽）与 Worker 模型（两者可以选同一个，显示 〃 表示跟随），按需调 `maxWorkers` 等选项，然后点列头的「应用」。**只有已配置且已启用的模式才会注册到模型列表。**
+5. **开始调用**：在客户端（接 Magpie）的模型选择器里选 `weave/swarm`，然后像平时一样发消息；或者直接调 Magpie 的接口，`model` 字段填 `weave/swarm`：
    - Anthropic Messages：`POST http://127.0.0.1:3425/v1/messages`
    - OpenAI Chat 兼容：`POST http://127.0.0.1:3425/v1/chat/completions`
    - OpenAI Responses：`POST http://127.0.0.1:3425/v1/responses`
@@ -72,23 +61,20 @@ Anthropic Messages 响应（Anthropic 默认恒等方言，OpenAI 兼容走 `cli
 
 ### 常见问题（小白版）
 
-**Q：这三个是三个新模型吗？**
-A：不是。它们是三个「工作流」的固定调用 id。真正调用哪个 AI 模型，是你在 Weave 面板里给每个模式配的 Lead / Worker。
+**Q：这是一个新模型吗？**
+A：不是。它是一个「工作流」的固定调用 id。真正调用哪个 AI 模型，是你在 Weave 面板里给 Swarm 配的 Coordinator / Worker。
 
-**Q：为什么模型列表里看不到 `weave/fusion`？**
-A：只有「已配置且已启用」的模式才会被注册。去 Magpie 里打开 Weave 面板，给该列选好 Lead 与 Worker，点列头「应用」。
+**Q：为什么模型列表里看不到 `weave/swarm`？**
+A：只有「已配置且已启用」的模式才会被注册。去 Magpie 里打开 Weave 面板，给 Swarm 选好 Coordinator 与 Worker，点列头「应用」。
 
-**Q：选了 `weave/fusion` 报 400（`weave_mode_not_configured`）？**
-A：这个模式还没配置，或已被停用。回面板配置并启用后再试。Weave 只有三个合法调用 id，旧的自定义 id 不再认。
+**Q：选了 `weave/swarm` 报 400（`weave_mode_not_configured`）？**
+A：这个模式还没配置，或已被停用。回面板配置并启用后再试。Weave 只有 `weave/swarm` 一个合法调用 id，旧的 `weave/fusion`、`weave/advisor` 与自定义 id 都不再认。
 
-**Q：Lead 和 Worker 可以选同一个模型吗？**
-A：可以。Worker 与 Lead 相同时是「跟随」，面板里显示 〃。
-
-**Q：能同时开三个模式吗？**
-A：能，三个模式互相独立。面板状态列选「停用」会保留配置但注销对应的调用 id；「清空」（两步确认）才删除该模式配置。
+**Q：Coordinator 和 Worker 可以选同一个模型吗？**
+A：可以。Worker 与 Coordinator 相同时是「跟随」，面板里显示 〃。
 
 **Q：会比直接选模型更慢更贵吗？**
-A：会——Weave 一次对话会调用多个模型（见上表「会多调用哪些模型」）。省钱配法：Lead / Coordinator / Advisor 这些「动脑」的槽配强模型，Worker 槽配更快更便宜的模型；短任务别开 Swarm。
+A：会——Swarm 一次对话会调用 Coordinator + 每个 Worker + Verifier。省钱配法：Coordinator 这个「动脑」的槽配擅长拆解仲裁的强模型，Worker 槽配更快更便宜的模型；验收者建议配与工人不同的模型以保持对抗。短任务别开 Swarm。
 
 **Q：Weave 会把我的数据发到别处吗？**
 A：插件本身不联网、没有遥测；所有模型调用都走本机 Magpie 网关，发给你在面板里自己选的模型。本地状态（任务、事件、看板）存在本机 SQLite（`~/.magpie-fusion/`）。
@@ -97,7 +83,7 @@ A：插件本身不联网、没有遥测；所有模型调用都走本机 Magpie
 A：只要客户端能连 Magpie 就能用。原生支持 Anthropic Messages（默认）、OpenAI Chat Completions 兼容、OpenAI Responses（`/v1/responses`）。读写文件、跑命令这些工具是借用你客户端的原生工具执行的，Weave 插件自己不执行命令。
 
 **Q：支持图片吗？**
-A：支持。公开的 http(s) 图片 URL 与 base64 `data:` 图片会转给 Lead；本机/私网/保留地址只会变成占位文字、不转发。模型是否收图还取决于 Magpie 里该模型声明的输入模态。
+A：`weave/swarm` 是否收图，完全看你在面板里给 Swarm 配的 **Coordinator** 是否收图（0.26.1 起）。公开的 http(s) 图片 URL 与 base64 `data:` 图片会转给 Coordinator；本机/私网/保留地址只会变成占位文字、不转发。Coordinator 是纯文本模型时，`weave/swarm` 也声明为纯文本——Magpie 会在网关层直接拒图，别再给纯文本模型发图。图片不会转给工人。
 
 **Q：配置保存在哪？**
 A：只保存在 Magpie 的 Weave 插件选项 `options.pairs` 里（0.23.0 起）。旧版的 `~/.magpie-fusion/pairs.json` 与旧选项键都不再读取——升级后请在面板里重选一次。
@@ -108,88 +94,53 @@ A：只保存在 Magpie 的 Weave 插件选项 `options.pairs` 里（0.23.0 起�
 
 | 词 | 意思 |
 | --- | --- |
-| Lead | 面板的「Lead」槽：规划/验收者（Fusion 的 Lead、Swarm 的 Coordinator、Advisor 的 Main 都填这里） |
-| Worker | 面板的「Worker」槽：执行者（Fusion 的 Worker、Swarm 的默认工人、Advisor 的 Advisor 模型都填这里） |
-| Coordinator | Swarm 模式里的 Lead：拆任务、看板协调、验收裁决 |
-| Main | Advisor 模式里干活的主模型（Lead 槽） |
-| Advisor | Advisor 模式里无工具的顾问（Worker 槽） |
-| Verifier | 独立验收模型：只有 shell 工具，照冻结的验收命令逐条跑（Fusion / Swarm 可选 `verifierModel`，缺省跟随 Worker） |
-| 工单 | Lead 给 Worker 的正式任务说明（目标、允许写的路径、验收命令等） |
+| Coordinator | 面板的「Lead」槽：协调者，拆任务、看板协调、验收裁决（只读） |
+| Worker | 面板的「Worker」槽：默认工人模型，真正动手执行（多个命名工人各自独立上下文） |
+| Verifier | 独立验收模型：只有 shell 工具，照冻结的验收命令逐条跑（可选 `verifierModel`，缺省跟随 Worker） |
+| 共享看板 | 协调者与工人之间贴消息、读进度的一块板（`swarm_post` / `swarm_read`） |
+| 工单 | Coordinator 给 Worker 的正式任务说明（目标、允许写的路径、验收命令等） |
 | allowedPaths | 允许 Worker 写入/修改的路径；越界的写操作会被运行时整步拒绝，连续违规会熔断 |
-| 冻结 checks | 委派时就固定下来的验收命令，Worker 改不了，验收器照此执行 |
-| 验收结果 | Verifier 与 Lead 给出的 `verified` / `failed` / `unverified` |
+| 冻结 checks | spawn 工人时就固定下来的验收命令，Worker 改不了，验收器照此执行 |
+| 验收结果 | Verifier 给出的 `pass` / `fix` / `needs_human`（通过 / 返工 / 转人工） |
 | 路由组 | Magpie 的模型分组引用（`group/<id>`、`auto/<model>` 或组名），可以直接填进 Lead/Worker 槽；但别选包含 weave 自身的组 |
 
-## 三种工作流（技术细节）
+## Swarm 工作流（技术细节）
 
 | workflow | `lead` 槽 | `worker` 槽 | 额外模型 | 额外选项（`workflowOptions`） |
 | --- | --- | --- | --- | --- |
-| `fusion`（默认） | **Lead**：强模型，只读规划/委派/验收，不写代码 | **Worker**：持久上下文，执行改动并提交报告 | `verifierModel` 可选（默认沿用 Worker 路由，shell-only 工具面；验收器建议配强模型） | `maxVerifierSteps`（默认 12，钳 1–64）、`verifierModel` |
-| `swarm` | **Coordinator**：只读规划、拆片、看板沟通、验收裁决 | **Worker 默认模型**：命名工人，各自独立上下文与 `allowedPaths` | `verifierModel` 可选（默认沿用 Worker 路由） | `maxWorkers` 3、`verifierMode` `auto\|off`、`maxWorkerSteps` 60、`maxReverify` 2、`maxReworkRounds` 3、`maxCoordinatorSteps` 64 |
-| `advisor` | **Main**：持有客户端全部工具（含写与 shell），负责实际工作与交付 | **Advisor**：**无工具**，只读对话快照并返回文字建议 | — | `mode` `on_demand\|proactive`、`reviewEverySteps` 10 等（见下） |
+| `swarm`（唯一） | **Coordinator**：只读规划、拆片、看板沟通、验收裁决 | **Worker 默认模型**：命名工人，各自独立上下文与 `allowedPaths` | `verifierModel` 可选（默认沿用 Worker 路由，shell-only 工具面；建议配与工人不同的模型以保持对抗） | `maxWorkers` 3（钳 1–4）、`verifierMode` `auto\|off`、`maxWorkerSteps` 60（钳 1–150）、`maxReverify` 2（钳 0–5）、`maxReworkRounds` 3（钳 0–10）、`maxCoordinatorSteps` 64（钳 1–200）、`verifierModel` |
 
-- **Fusion**：保留 5 工具 Lead 面（Lead 写工具在代码层排除）。0.15 增强：
-  - **真实验收（自动 verifier 车道）**：`implement` 工单的冻结 `checks` 非空且
-    Worker 提交 `completed` 报告时，自动启动 fresh-context verifier（独立循环，
-    仅客户端 shell 工具面，写工具从构造上排除）逐条执行冻结命令，通过
-    `fusion_submit_verification` 提交结构化结果，写 `verification/completed` 事件。
-    Lead 的 accept 读取 `verified` / `failed` / `unverified`：`failed` 必须带实质
-    override 理由且记录仍为 `failed`；无 shell 工具记 `unverified + no_shell_tool`。
-    插件自身不执行任何命令。
-  - **委派环熔断**：规范化委派 digest 在同任务内第 3 次告警、第 5 次拒绝且零副作用
-    （不建工单、不调 LLM），仅新的用户轮次重置计数。
-  - 其余既有语义不变：Worker 工具面可被 `workerTools` 收窄、rework 走同一
-    Worker、`allowedPaths` 只增不减、requirements 必须逐字引用用户原话并逐条裁决。
-  - **路径闸（0.23.3）**：`implement` 工单的 `allowedPaths` 非空时由运行时强制：
-    越界写操作整步拒绝（错误结果喂回 Worker 重试），连续 3 次熔断委派并记
-    `task/paused(path_gate_violation)`；留空不设闸。`explore`/`text` 工单的
-    Worker 工具面从构造上去掉写工具。参数级检查（非 OS 沙箱），与 Swarm 的
-    implement 路径门同语义。shell 命令与 diff 型补丁（apply_patch/patch 等）
-    无法从参数静态提取路径：不拦，但留 `out_of_scope_shell_warning` /
-    `unguarded_write_warning` 警告回执与日志，客户端原生权限仍是最终约束。
-  - **委派探索轨迹（0.24.0）**：Worker 简报在用户原文与冻结工单之外，自动附带 Lead 委派前只读探索的轨迹（叙述 + 客户端只读工具调用与结果，12000 字节预算保留最近部分）；rework 重建 Worker 时同样重发；无探索则不加段。
-- **Swarm**：把 Antigravity `/swarm` 的协调者/命名工人/共享看板/独立验收语义搬进
-  provider 插件，用客户端工具面替代其 worktree/子进程能力：
-  - Coordinator 工具面 = 只读客户端工具 + `swarm_spawn` / `swarm_wait` /
-    `swarm_post` / `swarm_read` / `swarm_verify` / `swarm_finish` +
-    `fusion_read_state`；Worker 工具面 = 客户端工具（`explore`/`text` 去掉写工具）
-    + `fusion_submit_result` + `swarm_post` / `swarm_read` / `fusion_read_state`；
-    verifier 仅 shell 工具 + 批量提交工具。
-  - `swarm_spawn` 校验命名（小写字母/数字/连字符，禁 `verifier|coordinator|all|monitor`）、
-    `implement` 的 `allowedPaths` 与其它未终止 implement worker 不重叠、`dependsOn`
-    DAG 无环、worker 可选 `workerModel` 过自环哨兵；checks 在 spawn 时冻结。
-  - 波次调度按 `maxWorkers` 并行推进（`Promise.allSettled`，单 worker 失败隔离），
-    工具调用经由多 owner bridge 注入客户端；implement 写操作的路径门按
-    `allowedPaths` 机械拒绝越界步骤；shell 与无法静态提取路径的 diff 型写工具
-    同样只记警告回执（`out_of_scope_shell_warning` / `unguarded_write_warning`）
-    与日志，不拦截，客户端原生权限仍是约束。
-  - 工人完成后自动启动独立批次 verifier（`verifierMode: auto`）：每个 worker 的
-    冻结 checks 返回 `pass` / `fix` / `needs_human`；`fix` 自动返工最多
-    `maxReverify` 次，用尽或 `needs_human` 转人工。所有工单、报告、verdict 与
-    看板消息入 SQLite；本地 usage 统计默认关闭（见 0.20.1）。
-  - `swarm_finish` 门禁：无活跃 worker/verifier；任何 `failed` 需实质
-    `verificationOverride`（记录仍为 failed）。各 worker 的 `requirements` 在
-    `swarm_spawn` 时按首次出现顺序去重冻结为任务级清单（spawn 结果与 `swarm_wait`
-    摘要都会回显）；清单非空时 `swarm_finish` 必须为每个 index 给出
-    `{index, met, evidence}`：`met=true` 的 evidence 至少 12 字符并点名文件/行、
-    命令或测试证据，`met=false` 需非空说明；缺失、越界或重复会被拒绝并回显冻结清单。
-    没有任何 worker 冻结要求时 `requirements` 仍可省略。
-- **Advisor**：吸收 MiniMax Code 顾问模式（按需 `advisor()` 工具 + 主动
-  `proactive` 每 N 步审阅）：
-  - **Main** 拥有客户端全部原生工具（含写与 shell，不做写工具过滤），只排除
-    gateway 内部工具名。`on_demand`（默认）额外得到一个无参数内部工具
-    `fusion_consult_advisor`，在动手前/卡住/换方向/认为完成时调用；插件拦截该
-    调用，把当前对话快照发给无工具 Advisor，再把建议作为内部 tool_result 喂回
-    Main（不暴露给客户端）。
-  - **`proactive`**：Main 工具面不出现咨询工具；运行时每 `reviewEverySteps` 步
-    （同一轮并行工具调用算 1 步）自动做中途审阅，并在最终纯文本答复交付前做一次
-    最终审阅；发现实质问题时以 `<advisor-review>` 注入主对话继续推进，最多
-    `maxDeliveryReviews` 轮。该模式关闭 token 级流式（缓冲调用，防止未审阅的最终
-    答复提前泄露给客户端）。
-  - Advisor 请求不带任何 tools、不流式，只收到
-    `<transcript>...</transcript>` 快照 + `</transcript>` 之后的阶段说明；默认
-    沉默 `NO_CONCERNS`；超时/不可用 fail-open（记录 `advisor_unavailable`，绝不让
-    用户回合失败）；快照/建议有大小上限与省略标记；usage 单独记入 `advisor` 桶（本地统计默认关闭，见 0.20.1；显式开启 `telemetry:true` 时才落库）。
+把 Antigravity `/swarm` 的协调者/命名工人/共享看板/独立验收语义搬进 provider 插件，
+用客户端工具面替代其 worktree/子进程能力：
+
+- Coordinator 工具面 = 只读客户端工具 + `swarm_spawn` / `swarm_wait` /
+  `swarm_post` / `swarm_read` / `swarm_verify` / `swarm_finish` +
+  `fusion_read_state`；Worker 工具面 = 客户端工具（`explore`/`text` 去掉写工具）
+  + `fusion_submit_result` + `swarm_post` / `swarm_read` / `fusion_read_state`；
+  verifier 仅 shell 工具 + 批量提交工具。
+- `swarm_spawn` 校验命名（小写字母/数字/连字符，禁 `verifier|coordinator|all|monitor`）、
+  `implement` 的 `allowedPaths` 与其它未终止 implement worker 不重叠、`dependsOn`
+  DAG 无环、worker 可选 `workerModel` 过自环哨兵；checks 在 spawn 时冻结。
+- 波次调度按 `maxWorkers` 并行推进（`Promise.allSettled`，单 worker 失败隔离），
+  工具调用经由多 owner bridge 注入客户端；implement 写操作的路径门按
+  `allowedPaths` 机械拒绝越界步骤（连续 3 次熔断并记 `task/paused(path_gate_violation)`，
+  留空不设闸）；shell 与无法静态提取路径的 diff 型写工具（apply_patch/patch 等）
+  同样只记警告回执（`out_of_scope_shell_warning` / `unguarded_write_warning`）
+  与日志，不拦截，客户端原生权限仍是约束。参数级检查（非 OS 沙箱）。
+- 工人完成后自动启动独立批次 verifier（`verifierMode: auto`）：每个 worker 的
+  冻结 checks 返回 `pass` / `fix` / `needs_human`；`fix` 自动返工最多
+  `maxReverify` 次，用尽或 `needs_human` 转人工。所有工单、报告、verdict 与
+  看板消息入 SQLite；本地 usage 统计默认关闭（见 0.20.1）。
+- `swarm_finish` 门禁：无活跃 worker/verifier；任何 `failed` 需实质
+  `verificationOverride`（记录仍为 failed）。各 worker 的 `requirements` 在
+  `swarm_spawn` 时按首次出现顺序去重冻结为任务级清单（spawn 结果与 `swarm_wait`
+  摘要都会回显）；清单非空时 `swarm_finish` 必须为每个 index 给出
+  `{index, met, evidence}`：`met=true` 的 evidence 至少 12 字符并点名文件/行、
+  命令或测试证据，`met=false` 需非空说明；缺失、越界或重复会被拒绝并回显冻结清单。
+  没有任何 worker 冻结要求时 `requirements` 仍可省略。
+- 共享机器（`gateway/shared.mjs`）与工具面分类（`gateway/tool-face.mjs`）由 Swarm
+  协调器使用：`isShellTool` / `isWriteTool` 先剥 `mcp__<server>__` 前缀再分类，
+  MCP 文件写工具同样被 Lead 工具面排除并被 implement 路径门检查。
 
 ## 安装（Magpie 插件）
 
@@ -209,14 +160,14 @@ magpie plugin login weave
 
 也可以在 Magpie 的 **插件 → 发现 → Unofficial, on GitHub** 里找到它直接安装
 （仓库带 `magpie-plugin` topic）。安装后在 Weave 面板
-配置并启用至少一个模式后，`curl http://127.0.0.1:3425/v1/models | grep weave` 应出现对应的
-`"id":"weave/fusion"` 等固定调用 id（只有三个模式 id；只有已配置且已启用的模式才注册）。
+配置并启用 Swarm 后，`curl http://127.0.0.1:3425/v1/models | grep weave` 应出现
+`"id":"weave/swarm"`（只有这一个调用 id；只有已配置且已启用的模式才注册）。
 详细配置、面板与限制见
 [gateway/plugin/README.md](gateway/plugin/README.md)。
 
 > **代码布局依赖（必读）**：`gateway/plugin` 目录**不自包含**。`index.mjs` /
-> `engine.mjs` / `routes.mjs` 用相对路径复用 `gateway/*.mjs`（含 `coordinator.mjs`、
-> `advisor.mjs`、`swarm.mjs`、`path-gate.mjs` 等）与 `src/paths.mjs|state.mjs`。
+> `engine.mjs` / `routes.mjs` 用相对路径复用 `gateway/*.mjs`（含 `swarm.mjs`、
+> `tool-face.mjs`、`shared.mjs`、`path-gate.mjs` 等）与 `src/paths.mjs|state.mjs`。
 > 根 `package.json` 的 `files` 已把这些引擎文件列进包，所以从 GitHub / npm 安装后
 > 相对 import 仍然有效；`magpie plugin add <本地路径>` 则原地运行。
 
@@ -230,57 +181,49 @@ magpie plugin login weave
 `:<effort>` / `[1m]` 后缀），或 Magpie 路由组裸名/id（如 `opus-anywhere` /
 `Opus anywhere`），并按模式复用为两个模型槽。
 
-面板写出的规范形状（`id` 恒等于模式，固定顺序；示例为合成数据）：
+面板写出的规范形状（`id` 恒等于模式；示例为合成数据）：
 
 ```json
 {
   "pairs": [
-    { "id": "fusion", "lead": "dumate/kimi-k31", "worker": "workbuddy/hy4flash" },
     { "id": "swarm", "lead": "dumate/kimi-k31", "worker": "workbuddy/hy4flash",
-      "workflow": "swarm",
-      "workflowOptions": { "maxWorkers": 3, "verifierModel": "dumate/kimi-k31" } },
-    { "id": "advisor", "lead": "workbuddy/hy4flash", "worker": "dumate/kimi-k31",
-      "workflow": "advisor",
-      "workflowOptions": { "mode": "proactive", "reviewEverySteps": 10 },
-      "enabled": false }
+      "workflowOptions": { "maxWorkers": 3, "verifierModel": "dumate/kimi-k31" } }
   ]
 }
 ```
 
 | 字段 | 含义 |
 | --- | --- |
-| `id` | 恒等于模式名（`fusion`/`swarm`/`advisor`），用户不可编辑 |
-| `lead` | Lead / Coordinator / Main 模型（必填非空） |
-| `worker` | Worker / 默认命名工人 / Advisor 模型（必填非空；与 `lead` 相同即「跟随」，面板读回显示 〃） |
+| `id` | 恒等于模式名（`swarm`），用户不可编辑 |
+| `lead` | Coordinator 模型（必填非空） |
+| `worker` | 默认命名工人模型（必填非空；与 `lead` 相同即「跟随」，面板读回显示 〃） |
 | `enabled` | 仅停用时写 `false`；缺省 = 启用 |
-| `workflow` | 模式；缺省/空 = `fusion`，只有非 fusion 行写出 |
-| `workflowOptions` | 按工作流取已知字段并钳制，未知字段忽略并记日志；见「三种工作流」表 |
+| `workflow` | 模式；缺省/空 = `swarm`，等于默认值时省略不写 |
+| `workflowOptions` | 取 Swarm 已知字段并钳制，未知字段忽略并记日志；见「Swarm 工作流」表 |
 
-- 引擎与面板共享同一条承认规则：只有 `id === workflow` 的行才服务与显示，其余
-  （手改的 `auto`、id/workflow 不符、未知 id）被丢弃并记一行日志。
+- 引擎与面板共享同一条承认规则（`strictSwarmFilter`）：只有 `id === workflow`
+  （`swarm`）的行才服务与显示，其余（手改的 `auto`、id/workflow 不符、未知 id）
+  被丢弃并记一行日志。
 - 0.22 的组合级策略字段（timeouts/steps/cooldown/budget/tools/`clientLabel`/
   `contextLimit`/`outputLimit`/`leadFallbacks`）已改回内置常量，手改进来一律忽略。
-- `workflowOptions` 里 fusion/swarm 的 `verifierModel` 若非空必须是可路由模型引用且
-  不能指向 `weave` 自身。
+- `workflowOptions.verifierModel` 若非空必须是可路由模型引用且不能指向 `weave` 自身。
 - 工作流与归一化后的选项进入引擎缓存签名：改动下一条请求即按新配置重建引擎，在途
   请求继续用旧引擎直到响应结束。
-- 模型显示名按工作流前缀计算：`Fusion · ...` / `Swarm · ...` / `Advisor · ...`；
-  只有已配置且已启用的模式才注册模型。
+- 模型显示名按工作流前缀计算：`Swarm · lead+worker`（两角色同模型时折叠为
+  `Swarm · lead`）；只有已配置且已启用的模式才注册模型。
 
-**用法（Weave 面板，供应商编辑页）**：三列台账——点格子选模型（全页一个游动原生
-`<select>`；模型目录未生成时格子变文本框，可直接手填 `provider/model` 或路由组名）、
-列头「应用」逐列保存（保存会自动重载插件与模型列表，在途请求会跑完；「还原」放弃
+**用法（Weave 面板，供应商编辑页）**：单列 Swarm 台账——点格子选模型（全页一个游动
+原生 `<select>`；模型目录未生成时格子变文本框，可直接手填 `provider/model` 或路由组
+名）、列头「应用」保存（保存会自动重载插件与模型列表，在途请求会跑完；「还原」放弃
 草稿）、点调用 id 复制、状态列选「停用」保留配置但注销调用 id、「清空」两步确认
 移除该模式（清空最后一个已配置模式会被拒绝并说明原因）。空配置表 = 未配置，面板
 永不写出。
 
-**配对建议**（角色槽就是成本路由旋钮：工人与顾问槽配更快更便宜的模型最省钱）：
-Fusion = 强 Lead + 便宜得多的 Worker；Swarm = 擅长拆解与仲裁的 Coordinator +
-能独立执行切片的工人（验证者建议配与工人不同的模型以保持对抗——缺省同 Worker
-路由，同一个模型验收自己的产出容易放过自己的错，可指定更强模型）；Advisor =
-快 Main 干活交付 + 强 Advisor 无工具审阅（两者价格/能力互换也可，取决于想让
-谁动手、谁把关）。短任务与紧耦合编码不必硬开 Swarm：拆片、看板与仲裁的额外
-开销在这种任务上回不了本，Fusion 或 Advisor 就够。
+**配对建议**（角色槽就是成本路由旋钮：工人槽配更快更便宜的模型最省钱）：
+Swarm = 擅长拆解与仲裁的 Coordinator + 能独立执行切片的工人（验证者建议配与工人
+不同的模型以保持对抗——缺省同 Worker 路由，同一个模型验收自己的产出容易放过自己的
+错，可指定更强模型）。短任务与紧耦合编码不必硬开 Swarm：拆片、看板与仲裁的额外
+开销在这种任务上回不了本，直接用普通模型就够。
 
 **自环拒绝**：`lead`/`worker`/`workflowOptions.verifierModel` 中 `weave/...` 或裸
 `weave`（以及旧 `fusion/...` / 裸 `fusion`，含后缀）一律拒绝，构造时与每次出站
@@ -294,23 +237,22 @@ magpie-weave/
 ├── package.json            # Magpie 插件包清单（magpie 字段，名称 Weave）
 ├── src/
 │   ├── paths.mjs          # 共享路径/类型化错误（~/.magpie-fusion）
-│   └── state.mjs          # node:sqlite 状态层（schema/迁移/任务/事件）
+│   └── state.mjs          # node:sqlite 打开库/事务（openDb/withTransaction）
 ├── gateway/
-│   ├── coordinator.mjs    # Fusion 编排核心（Lead/Worker、验证车道、委派环熔断）
-│   ├── advisor.mjs        # Advisor 工作流（Main + 无工具顾问，on_demand/proactive）
 │   ├── swarm.mjs          # Swarm 工作流（Coordinator/命名工人/board/批次 verifier）
-│   ├── shared.mjs         # 三协调器逐字同构的共享机器（cloneTool/session/遥测/回合队列）
+│   ├── tool-face.mjs      # 工具面分类与内部工具定义（Lead/Worker/verifier 工具面、写/shell 判定）
+│   ├── shared.mjs         # 协调器共享机器（cloneTool/session/遥测/回合队列）
 │   ├── worker.mjs         # Worker 工具循环（支持自定义提交工具与内部工具处理器）
 │   ├── path-gate.mjs      # allowedPaths 归一化/重叠检查/写路径提取
 │   ├── session-bridge.mjs # 客户端 tool_use/tool_result 续请求协议（多 owner）
 │   ├── llm.mjs            # anthropic-messages 上游调用（含 Lead SSE 解析）
 │   ├── store.mjs          # 网关 SQLite 存储（事件溯源、board、usage 分角色）
-│   ├── client-codec.mjs   # Anthropic/OpenAI 双方言编解码
-│   ├── prompts.mjs        # 提示词装载（9 份提示词 + sha256 摘要）
+│   ├── client-codec.mjs   # Anthropic/OpenAI Chat 双方言编解码
+│   ├── responses-codec.mjs # OpenAI Responses 协议编解码（JSON/SSE/错误信封）
+│   ├── prompts.mjs        # 提示词装载（3 份 Swarm 提示词 + sha256 摘要）
 │   ├── UPSTREAM.md        # 参考来源与归属记录
-│   ├── prompts/*.md       # 提示词正本
+│   ├── prompts/*.md       # 提示词正本（swarm-coordinator/worker/verifier）
 │   └── plugin/            # Magpie 插件面（index/engine/routes/models/pairs/panel…）
-├── scripts/               # 辅助脚本
 └── test/                  # 引擎与工作流测试（gateway/plugin 还有自己的 test/）
 ```
 
@@ -320,6 +262,15 @@ magpie-weave/
 node --test test/*.test.mjs                         # 引擎/工作流层
 cd gateway/plugin && node --test test/*.test.mjs    # 插件层
 ```
+
+0.26.0 实测（2026-12-23）：Swarm-only 重构后引擎/工作流层 `313/313` 通过，插件层
+`157/157` 通过，`git diff --check` 干净；零依赖视觉验收（`node gateway/plugin/test/visual/run.mjs`，
+headless Edge 经 CDP 对 stub Magpie 窗口）`40/40` 截图干净——单列 Swarm 台账，
+浅色/深色/亮壁纸/暗壁纸 × 720/480/300 px 加空配置/加载中/外来供应商/无目录手填/
+429 保草稿/已保存/失败回执七种状态，机器检查无横向滚动、无裁切文字、调用 id 首帧
+可见可点、状态不靠颜色区分（状态词/圆点/划线都是文字或形状）、对比度、加载与就绪
+几何一致、主题令牌与透明底、衬线只在模式名、reduced motion、键盘焦点环与目标尺寸、
+全页恰好一个原生 `<select>`、worker 跟随显示 〃。
 
 0.23.0 实测（2026-12-22）：引擎/工作流层 `421/421` 通过，插件层 `159/159` 通过，
 `git diff --check` 干净；零依赖视觉验收（`node gateway/plugin/test/visual/run.mjs`，
@@ -372,6 +323,54 @@ Responses JSON/SSE、多段上游文本合并、工具往返、流式工具调�
 均为 0 行。
 
 ## 版本记录（更新日志）
+
+### 0.26.1 图片声明收敛到 Coordinator 模态（2026-12-23）
+
+- **修掉 0.26.0 减法的第一处已知后果**：`weave/swarm` 声明的 `modalities.input`
+  现在严格等于 Coordinator（Lead 槽）在目录快照里的输入模态（查不到 =
+  `["text"]`）。0.26.0 删除 Fusion 的图片转发车道后，旧的
+  `resolveImageForward`（Coordinator 纯文本 + 工人收图 ⇒ 声明追加 `image`）
+  已经名不副实——Swarm 运行时从不把像素转给工人，声明却是收图的，等于邀请
+  客户端把图发给纯文本 Coordinator、由其上游拒绝。
+- **随之删除**：`pairs.mjs` 的 `resolveImageForward` 与 `catalogInputHas`；
+  `engineCacheKey` 的 imageForward 分量；`index.mjs` 路由缓存里的 imageForward
+  字段与目录模态翻转触发的引擎重建（引擎行为不依赖目录模态，翻转只影响
+  `provider.models()` 的声明）；`ensureEngine` config 的 `imageForward` 键。
+- **行为变化**：目录模态翻转不再重建引擎（原 lead-failover 测试 (h) 的「翻转
+  重建」断言反转为「翻转不重建」）；纯文本 Coordinator + 视觉工人的组合从
+  声明 `["text","image"]` 变为如实声明 `["text"]`。
+- 图片到达 Coordinator 的规则不变：公开 http(s) URL 与 base64 `data:` 转发、
+  本机/私网/保留地址占位化、Weave 从不下载；图片不转给工人。
+
+### 0.26.0 只做 Swarm：砍掉 Fusion 与 Advisor（2026-12-23）
+
+- **断代减法**：Weave 现在只服务一个调用 id `weave/swarm`，定位为 Google
+  Antigravity 蜂群模式的移植。删除 Fusion 编排核心 `gateway/coordinator.mjs`
+  （3,439 行）与 Advisor 工作流 `gateway/advisor.mjs`（1,302 行）、6 份
+  Fusion/Advisor 提示词（model-lead/worker/verifier、compact、advisor-main/advisor）、
+  10 个根测试文件。旧调用 id `weave/fusion`、`weave/advisor` 与任何自定义 id 得到
+  明确 400（`weave_mode_not_configured`，`x-should-retry: false`），无静默回落。
+- **共享机器抽出 `gateway/tool-face.mjs`（188 行）**：原本住在 coordinator.mjs 的
+  工具面分类（`isShellTool`/`isWriteTool`，含 MCP 别名归一）、内部工具定义与
+  Lead/Worker/verifier 工具面构造、要求逐字引用校验等被 Swarm 复用的部分独立成模块，
+  Swarm 协调器改接它；`gateway/shared.mjs` 保留协调器共享机器。提示词只剩 3 份
+  （swarm-coordinator/worker/verifier）。
+- **配置/面板/文案收敛到单模式**：`pairs.mjs` 的 `WORKFLOWS=["swarm"]`、承认规则
+  改名 `strictSwarmFilter`；面板重写为单列 Swarm 台账；`receipts.mjs` 只记 swarm；
+  模型显示名 `Swarm · lead+worker`；两个 `package.json` 与三份 README 改为 Swarm-only
+  叙述（新手入门/技术细节/术语表）。数据目录 `~/.magpie-fusion/`、`FUSION_*` 环境变量、
+  内部 `fusion_*` 工具名与 `MAGPIE_FUSION_*` 生成物全局名是协议/数据名，保持不变。
+- **体量**：引擎源码（`gateway/`+`src/`，不含测试）17,333 → 12,711 行（−27%）；
+  整仓 diff 50 文件 +843/−17,329。测试随之收敛：引擎/工作流层 313、插件层 157、
+  视觉 40/40 全绿（见「测试」一节）。「删掉一半代码」的字面量在源码层未达到
+  （−27%），但产品从三套编排收敛为一套，复杂度与维护面实质性下降。
+
+### 0.25.1 简化、修复与属性测试（2026-12-23）
+
+- **插件每回合开销 11.5ms → 2.8ms（4.1×；200 回合假模型实测）**：0.25.0 的回执快照每次回合都先 `readFileSync` 比较再原子写（Windows 上一次比较读 ~6.5ms，占插件开销 85%）；`receipts.mjs` 改为按路径记住本进程最后写入的内容、目录只建一次——内容相同只查存在，不同直接写，不再读整文件。
+- **修复 `normalizePath` 对形似盘符的相对路径不幂等**（新属性测试找到的反例：`".\C:"` → `"C:"` → `"C:/"`）：相对路径首段为 `C:` 时输出加 `./` 前缀，二次调用不再被当盘根。
+- **清理死代码与重复文档**：删除 1,073 行 `src/state.mjs` 旧状态层（自 `store.mjs` 独立后只保留 `openDb`/`withTransaction` 57 行）、`scripts/` 两个一次性脚本（214 行）、只在测试里调用的 `adminSnapshot` API（120 行）、插件 README 与根 README 重复的 changelog（837→644 行）。
+- **属性测试**：新增 `test/gateway-properties.test.mjs`（19 个固定种子的属性/不变量测试：路径门边界与穿越、要求逐字引用、委托摘要稳定性、探索轨迹字节预算、工具面写工具互斥、stop_reason 映射、上下文省略不触碰最近/受保护结果、事件 reducer 守卫、workflowOptions 幂等）。
 
 ### 0.25.0 全栈收口：运行回执、验证面与话术（2026-12-23）
 
@@ -566,5 +565,6 @@ Responses JSON/SSE、多段上游文本合并、工具往返、流式工具调�
 
 ## 状态
 
-生产路径为 Magpie 插件（0.21.0 起 provider id 为 `weave`，面板名称 `Weave`；旧 `fusion` 仅作兼容自环拒绝）。历史交付
-细节见各文件头注释与 `gateway/UPSTREAM.md`（归属记录与显式偏差）。
+生产路径为 Magpie 插件（0.21.0 起 provider id 为 `weave`，面板名称 `Weave`；0.26.0 起
+只保留 Swarm 一个模式，旧 `fusion` 仅作兼容自环拒绝）。历史交付细节见各文件头注释与
+`gateway/UPSTREAM.md`（归属记录与显式偏差）。
