@@ -127,10 +127,11 @@ and DeepSeek V4.1 Flash 1214 (0.1x, on Baseten, in Droid Core), each behind a
 Factory feature flag too.
 
 Each day the repository's `droid-models` workflow reads droid's newest
-release the same way (`scripts/droid-check.sh`: the release is checked
-against Factory's SHA-256 and run offline) and opens an issue when its
+release on npm the same way (`scripts/droid-check.sh`: the download is
+checked against npm's SHA-512 and run offline) and opens an issue when its
 picker differs from the plugin's list, so a new model is noticed without
-anyone reporting it. The workflow only files the issue: the list is
+anyone reporting it, and another when the check itself fails. The workflow
+only files the issue: the list is
 changed, reviewed and published as any other change. Refreshing the model
 list in magpie reads this list again; a model droid adds reaches it with a
 new plugin version.
