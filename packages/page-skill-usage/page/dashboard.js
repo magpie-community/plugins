@@ -48,7 +48,7 @@
     if (text !== undefined) element.textContent = text;
     return element;
   };
-  const agents = { codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode', agy: 'Antigravity CLI',
+  const agents = { codex: 'Codex', claude: 'Claude Code', pi: 'Pi', opencode: 'OpenCode', agy: 'Antigravity CLI',
     antigravity: localize('Antigravity 桌面端', 'Antigravity desktop') };
   const dateFmt = new Intl.DateTimeFormat(localize('zh-CN', 'en'), {
     timeZone: data.timeZone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
@@ -261,7 +261,7 @@
 
   function renderSources() {
     const custom = new Map(data.customDirectories.map((item) => [item.id, item]));
-    for (const { id, label, unavailable } of data.origins) {
+    for (const { id, label, unavailable, denied } of data.origins) {
       const name = id === 'local' ? localize(label, 'Default agent directories') : label;
       const option = create('option', name);
       option.value = id;
@@ -269,12 +269,12 @@
       const row = create('div');
       row.className = 'source-row';
       const details = create('div');
-      details.append(create('strong', id === 'openresearch' ? `${name} · ${localize('内置', 'Built in')}` : name));
+      details.append(create('strong', ['openresearch', 'cindy'].includes(id) ? `${name} · ${localize('内置', 'Built in')}` : name));
       const counts = data.coverage.map((agent) => ({ name: agents[agent.agent], ...agent.origins?.[id] }));
       const files = counts.filter((agent) => agent.files).map((agent) => `${agent.name} ${agent.files}${localize(' 个', '')}`);
       const errors = counts.reduce((sum, agent) => sum + (agent.errors ?? 0) + (agent.skipped ?? 0), 0);
       const extra = errors ? localize(` · ${errors} 项未读取或解析`, ` · ${errors} skipped or unreadable`) : '';
-      details.append(create('p', (files.join(' · ') || (unavailable ? localize('目录无法读取', 'Directory unavailable') : localize('暂无会话文件', 'No session files'))) + extra));
+      details.append(create('p', (files.join(' · ') || (denied ? localize('Magpie Sessions 未授权读取', 'Magpie Sessions access is disabled') : unavailable ? localize('目录无法读取', 'Directory unavailable') : localize('暂无会话文件', 'No session files'))) + extra));
       row.append(details);
       const customEntry = custom.get(id);
       if (customEntry) {

@@ -5,6 +5,8 @@ const shellTools = new Set(['bash', 'exec_command', 'shell', 'shell_command', 'r
 const readPrograms = new Set(['cat', 'head', 'tail', 'nl', 'less', 'bat', 'sed']);
 const slashCommand = /^(?:<command-message>[\s\S]*?<\/command-message>\s*)?<command-name>\s*\/?([\w.:-]+)\s*<\/command-name>/u;
 const injection = /^<skill>\s*<name>([\w.:-]+)<\/name>/u;
+// Pi puts the skill a /skill:name command names in the prompt itself.
+const piCommand = /^<skill name="([^"]+)" location="[^"]*">\n/u;
 const dollarSkill = /(?:^|[\s[(])\$([\w][\w.:-]*)(?=$|[\s),!?\]])/gu;
 
 function nameOf(value) {
@@ -138,6 +140,23 @@ function claudeSignals(row) {
   });
 }
 
+function piSignals(row) {
+  const { role, content, nestedCalls } = row.message ?? {};
+  const blocks = Array.isArray(content) ? content : [{ type: 'text', text: content }];
+  if (role === 'assistant') {
+    return blocks.flatMap((block) => block?.type === 'toolCall' ? readSkillTool(block.name, block.arguments, block.id) : []);
+  }
+  // The tools a script called, each with how it ended.
+  if (role === 'toolResult' && Array.isArray(nestedCalls?.calls)) {
+    return nestedCalls.calls.flatMap((call) => call?.status === 'ok' ? readSkillTool(call.name, call.arguments, call.id) : []);
+  }
+  if (role !== 'user') return [];
+  return blocks.flatMap((block) => {
+    const name = nameOf(typeof block?.text === 'string' ? block.text.match(piCommand)?.[1] : null);
+    return name ? [{ name, signal: 'manual', id: row.id }, { name, signal: 'injected', id: row.id }] : [];
+  });
+}
+
 function antigravitySignals(row) {
   const calls = row.tool_calls ?? (row.tool_call ? [row.tool_call] : []);
   if (!Array.isArray(calls)) return [];
@@ -160,19 +179,27 @@ function claudeFailures(row) {
 }
 
 export function readLog(agent, fallback, rows) {
-  const extract = { codex: codexSignals, claude: claudeSignals, agy: antigravitySignals, antigravity: antigravitySignals }[agent];
+  const extract = { codex: codexSignals, claude: claudeSignals, pi: piSignals, agy: antigravitySignals, antigravity: antigravitySignals }[agent];
   let session = fallback;
   let activeTurn;
+  let forkedAt = -Infinity;
   const events = [];
   const failures = new Set();
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
     if (row.type === 'session_meta' && typeof row.payload?.id === 'string') session = row.payload.id;
     if (agent === 'claude' && typeof row.sessionId === 'string') session = row.sessionId;
+    if (agent === 'pi' && row.type === 'session') {
+      if (typeof row.id === 'string') session = row.id;
+      // A fork opens with a copy of its parent's entries, which the parent's file counts.
+      if (row.parentSession) forkedAt = Date.parse(row.timestamp ?? '') || forkedAt;
+    }
+    if (agent === 'pi' && row.message?.role === 'toolResult' && row.message.isError) failures.add(row.message.toolCallId);
     if (agent === 'codex' && codexFailure(row.payload)) failures.add(row.payload.call_id);
     if (agent === 'claude') for (const id of claudeFailures(row)) failures.add(id);
     const time = Date.parse(row.timestamp ?? row.created_at ?? row.payload?.timestamp ?? '');
-    if (!Number.isFinite(time)) continue;
+    if (!Number.isFinite(time) || time < forkedAt) continue;
+    if (agent === 'pi' && row.message?.role === 'user') activeTurn = row.id;
     if (agent === 'codex') {
       if (row.type === 'turn_context' || row.payload?.type === 'task_started') activeTurn = row.payload?.turn_id;
       if (row.payload?.type === 'task_complete' || row.payload?.type === 'turn_aborted') activeTurn = undefined;
