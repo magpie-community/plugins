@@ -4562,11 +4562,10 @@ const OA_FALLBACK_MODELS = {
 
 /**
  * Registry ids that answer `404 ModelArts.81009 Invalid model` on chat whatever
- * the headers (measured; `deepseek-v4.1-flash-1017` stays 404 even with
- * `maas_type: benefit`). Never listed, whatever the catalog says.
+ * the headers (measured). `deepseek-v4.1-flash-1017` used to be one of these and
+ * answers 200 again, so it is listed like any other catalog model.
  */
 const OA_UNAVAILABLE_IDS = new Set([
-  "deepseek-v4.1-flash-1017",
   "deepseek-v4.1-flash-bnt",
   "deepseek-v4-pro",
 ])

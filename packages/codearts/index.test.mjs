@@ -4453,7 +4453,7 @@ test("models are the billable list: the multiplier is trimmed, and an id that al
   await plugin.config(cfg)
   const models = await plugin.provider.models(cfg.provider.officeace, { auth: record })
 
-  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash-0930", "glm-5.3", "kimi-k3"])
+  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash-0930", "deepseek-v4.1-flash-1017", "glm-5.3", "kimi-k3"])
   // the name the vendor sent carries a trailing newline; the rate is trimmed too
   assert.equal(models["kimi-k3"].name, "Kimi-K3")
   assert.equal(models["glm-5.3"].name, "GLM-5.3 · x0.18")
@@ -4462,6 +4462,8 @@ test("models are the billable list: the multiplier is trimmed, and an id that al
   assert.equal(models["glm-5.3"].rate, 0.18)
   assert.equal(models["kimi-k3"].rate, 1)
   assert.equal(models["deepseek-v4.1-flash-0930"].rate, 1.5)
+  assert.equal(models["deepseek-v4.1-flash-1017"].name, "DeepSeek-V4.1-Flash-1017 · x0.1")
+  assert.equal(models["deepseek-v4.1-flash-1017"].rate, 0.1)
   assert.equal(models["glm-5.3"].api.url, "https://api.modelarts-maas.com/v2")
   assert.equal(models["glm-5.3"].limit.context, 1_000_000)
   // the registry's un-callable placeholders are gone even though the rates list has one
@@ -4489,7 +4491,7 @@ test("a failed rates read keeps the last good table; one that never read it fall
   await plugin.config(cfg)
 
   const before = await plugin.provider.models(cfg.provider.officeace, { auth: first.record })
-  assert.deepEqual(Object.keys(before).sort(), ["deepseek-v4.1-flash-0930", "glm-5.3", "kimi-k3"])
+  assert.deepEqual(Object.keys(before).sort(), ["deepseek-v4.1-flash-0930", "deepseek-v4.1-flash-1017", "glm-5.3", "kimi-k3"])
   // the rates endpoint goes down: the last table stands. An empty one would put
   // the registry's un-callable ids back in front of the user.
   ratesDown = true
@@ -4533,7 +4535,7 @@ test("a rates read that fails once at start-up is tried again, and the account g
   const cfg = { provider: {} }
   await plugin.config(cfg)
   const models = await plugin.provider.models(cfg.provider.officeace, { auth: record })
-  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash-0930", "glm-5.3", "kimi-k3"])
+  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash-0930", "deepseek-v4.1-flash-1017", "glm-5.3", "kimi-k3"])
   assert.equal(ratesCalls, 2)
 })
 

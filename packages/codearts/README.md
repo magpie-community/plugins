@@ -281,8 +281,8 @@ used to bring a removed account back.
 
 **Models.** OfficeAce's catalog (`GET {maas}/v2/models`) is a registry, not a promise: 26 entries,
 most of which answer `404 ModelArts.81009 Invalid model` at chat. The plugin cuts it down to the
-billable list (`GET {subscription}/v1/model-token-rates`, 9 entries) and never lists three ids
-measured to always 404. A rates read that fails keeps the last good table — an empty one would
+billable list (`GET {subscription}/v1/model-token-rates`, 9 entries) and never lists two ids measured to always 404
+(`deepseek-v4.1-flash-1017` used to be one and answers 200 again, so it is listed). A rates read that fails keeps the last good table — an empty one would
 put the un-callable ids back in front of the user. Before a sign-in a built-in table of 10 stands
 in. Names carry the account's multiplier (`GLM-5.3 · x0.18`), and the vendor's trailing newline in
 `model_name` is trimmed.
@@ -461,7 +461,7 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   各自保留自己的 MaaS 凭据；**续期只写被续的那条记录，绝不写另一条**（`auth.set` 会把不存在的账号创建出来），
   续期失败就是失败，绝不借用另一条链的凭据。
 - **OfficeAce 的模型**：目录 `/v2/models` 是注册表（26 条，多数对话时回 `404 ModelArts.81009 Invalid model`），
-  插件只保留计费清单（`/v1/model-token-rates`，9 条）里的，并永不列出三个实测必 404 的 id；倍率表读取失败时保留上
+  插件只保留计费清单（`/v1/model-token-rates`，9 条）里的，并永不列出两个实测必 404 的 id（`deepseek-v4.1-flash-1017` 已恢复 200，正常列出）；倍率表读取失败时保留上
   一份好表（空表会让不可调的 id 全部回到用户面前）；未登录时用 10 个内置模型兜底。模型名带上倍率（`GLM-5.3 · x0.18`），
   上游 `model_name` 的尾部换行会去掉。目录读取被拒（`401`/`403`，华为在 `client-permission-validate` 换发 Basic 对子，
   另一个客户端续期就作废这一份）**只回退静态表，不当登录失效**：这条读的是 MaaS 的 Basic 对子，聊天会自己续期后照常
