@@ -740,6 +740,16 @@ const CATALOG_MAX_ACCOUNTS = 32
 const catalogs = new Map()
 // catalogPending is the read under way for a key, so two asks share one fetch.
 const catalogPending = new Map()
+// kinds are the spellings of catalog this host has read: "paid" for one that
+// puts "-p" on its ids, "free" for one that does not. A model is listed once,
+// without the suffix, only once both have been read: with one kind alone the
+// vendor's own ids say everything, and nothing a user picked changes.
+const kinds = new Set()
+// kindsWait is how long a listing waits for the other kind to be read. The host
+// asks every account side by side, so a second account's catalog lands within a
+// moment of the first; the wait keeps a listing from depending on which was read
+// first. A host with one kind alone waits it out, once a listing.
+const kindsWait = { ms: 150 }
 
 // accountKeyOf names the account a sign-in belongs to without keeping its
 // token: the account's own id or uid when the record has one, else a digest of
@@ -1043,7 +1053,10 @@ async function fetchLiveModels(token, accountKey = "", { refresh = false } = {})
   const base = llmBase()
   const key = catalogKey(base, accountKey)
   const kept = catalogs.get(key)
-  if (!refresh && kept && Date.now() - kept.at < CATALOG_TTL_MS) return kept.models
+  if (!refresh && kept && Date.now() - kept.at < CATALOG_TTL_MS) {
+    noteKind(kept.models)
+    return kept.models
+  }
   const running = catalogPending.get(key)
   if (running) return running
   const read = (async () => {
@@ -1057,6 +1070,7 @@ async function fetchLiveModels(token, accountKey = "", { refresh = false } = {})
     const payload = await res.json()
     const models = parseCatalog(payload)
     if (!models.length) throw new Error("empty catalog")
+    noteKind(models)
     keepCatalog(key, models)
     return models
   })()
@@ -1066,6 +1080,22 @@ async function fetchLiveModels(token, accountKey = "", { refresh = false } = {})
   } finally {
     if (catalogPending.get(key) === read) catalogPending.delete(key)
   }
+}
+
+// noteKind records which spelling of catalog models is: the kind this host has
+// now read.
+function noteKind(models) {
+  kinds.add((models ?? []).some((m) => /-p$/.test(String(m?.id ?? ""))) ? "paid" : "free")
+}
+
+// settled says whether both kinds have been read, waiting kindsWait.ms for the
+// other one when only one has been: a listing that has read one kind alone keeps
+// the vendor's ids, so it must not answer before the account asked beside it has
+// had its moment to be read.
+async function settled() {
+  const until = Date.now() + kindsWait.ms
+  while (kinds.size < 2 && Date.now() < until) await new Promise((r) => setTimeout(r, 10))
+  return kinds.size >= 2
 }
 
 // warmCatalog reads the catalog for a chat request that arrives before any model
@@ -1155,6 +1185,44 @@ function runtimeModel(provider, m) {
     ...(m.rate !== undefined ? { rate: m.rate } : {}),
     ...(m.rateWas !== undefined ? { rateWas: m.rateWas } : {}),
   }
+}
+
+// listedModels is an account's catalog as magpie lists it.
+//
+// With both kinds of account on this host (mixed), each model is listed once,
+// under the id without the "-p" a paid account's catalog puts on every model.
+// Raccoon gives a paid account `sn-kimi-k3-1-pro-p` and a free one
+// `sn-kimi-k3-1-pro`; listed as the vendor spells them, one model is two in
+// every picker, and a routing group has to be told which accounts may serve
+// which. A request goes out as the serving account's own catalog spells it
+// (modelFor), and a model only a paid account is given is listed by that
+// account alone. Each model says it was listed by `<id>-p` before (`former`):
+// a pick, a group member, a fallback or an agent's setting naming that id stays
+// this model's, and the request reaches the loader under it. The host takes a
+// model's entry from the first account that lists it, so an account whose own
+// catalog never carried the `-p` says it too; an id no account lists is one no
+// picker offers.
+//
+// With one kind alone, the vendor's ids are listed as they are: they say
+// everything already, and nothing a user picked changes. A paid account's model
+// then says the id without the suffix was its model's (`former`), the id a host
+// that comes to hold both kinds lists it under. An account whose catalog carries
+// both spellings of one model keeps the first of each kind.
+function listedModels(provider, models, mixed) {
+  const out = {}
+  for (const m of models ?? []) {
+    const vendorId = String(m?.id ?? "")
+    const id = vendorId.replace(/-p$/, "")
+    if (!id) continue
+    if (mixed) {
+      if (out[id]) continue
+      out[id] = { ...runtimeModel(provider, { ...m, id }), former: [`${id}-p`] }
+    } else {
+      if (out[vendorId]) continue
+      out[vendorId] = { ...runtimeModel(provider, m), ...(vendorId !== id ? { former: [id] } : {}) }
+    }
+  }
+  return out
 }
 
 // ---- An account Raccoon restricted ------------------------------------------
@@ -2312,7 +2380,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
           // plugin that reads it (`refresh: true` beside `auth`)
           const ms = await fetchLiveModels(token, accountKey, { refresh: refresh === true })
           if (!ms.length) return fellBack(provider.models)
-          return Object.fromEntries(ms.map((m) => [m.id, runtimeModel(provider, m)]))
+          return listedModels(provider, ms, await settled())
         } catch {
           // the defaults aren't this account's list: magpie keeps the one
           // it read last, or takes the account to serve every model
@@ -2629,6 +2697,9 @@ export const _internal = {
   parseCatalog,
   accountKeyOf,
   modelFor,
+  listedModels,
+  kinds,
+  kindsWait,
   capOutput,
   catalogs,
   catalogPending,

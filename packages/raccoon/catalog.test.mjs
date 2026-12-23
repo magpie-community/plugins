@@ -60,6 +60,8 @@ beforeEach(() => {
   _internal.catalogs.clear()
   _internal.catalogPending.clear()
   _internal.catalogWarm.clear()
+  _internal.kinds.clear()
+  _internal.kindsWait.ms = 60
 })
 
 afterEach(() => {
@@ -69,6 +71,8 @@ afterEach(() => {
   _internal.catalogs.clear()
   _internal.catalogPending.clear()
   _internal.catalogWarm.clear()
+  _internal.kinds.clear()
+  _internal.kindsWait.ms = 150
 })
 
 // ---- each account's own list ------------------------------------------------
@@ -76,13 +80,15 @@ afterEach(() => {
 test("each account is listed the catalog its own token is given", async () => {
   startVendor()
   const hooks = await plugin()
-  const a = await listOf(hooks, paid())
-  const b = await listOf(hooks, free())
-  expect(Object.keys(a)).toContain("sn-kimi-k3-1-pro-p")
-  expect(Object.keys(a)).toContain("sn-qwen4-max-p")
+  const [a, b] = await Promise.all([listOf(hooks, paid()), listOf(hooks, free())])
+  expect(Object.keys(a)).toContain("sn-qwen4-max")
+  expect(Object.keys(b)).not.toContain("sn-qwen4-max")
+  // the same model is the same id for both accounts, and neither is listed
+  // the -p spelling
+  expect(Object.keys(a)).toContain("sn-kimi-k3-1-pro")
   expect(Object.keys(b)).toContain("sn-kimi-k3-1-pro")
-  expect(Object.keys(b)).not.toContain("sn-kimi-k3-1-pro-p")
-  expect(Object.keys(b)).not.toContain("sn-qwen4-max-p")
+  expect(Object.keys(a).filter((k) => k.endsWith("-p"))).toEqual([])
+  expect(Object.keys(b).filter((k) => k.endsWith("-p"))).toEqual([])
   expect(a[Symbol.for("magpie.fellBack")]).toBeUndefined()
   expect(b[Symbol.for("magpie.fellBack")]).toBeUndefined()
 })
@@ -94,19 +100,8 @@ test("the account listed first does not decide what the next one is given", asyn
   // account's bare ids for as long as the shared entry was fresh
   const b = await listOf(hooks, free())
   const a = await listOf(hooks, paid())
-  expect(Object.keys(b)).toContain("sn-kimi-k3-1-pro")
-  expect(Object.keys(a)).toContain("sn-kimi-k3-1-pro-p")
-  expect(Object.keys(a)).toContain("sn-qwen4-max-p")
-})
-
-test("two accounts listed at once are not given each other's list", async () => {
-  startVendor()
-  const hooks = await plugin()
-  const [a, b] = await Promise.all([listOf(hooks, paid()), listOf(hooks, free())])
-  expect(Object.keys(a)).toContain("sn-qwen4-max-p")
-  expect(Object.keys(b)).not.toContain("sn-qwen4-max-p")
-  expect(Object.keys(b)).toContain("sn-kimi-k3-1-pro")
-  expect(Object.keys(a)).not.toContain("sn-kimi-k3-1-pro")
+  expect(Object.keys(b)).toEqual(["sn-kimi-k3-1-pro", "raccoon-chat-ml-5-5"])
+  expect(Object.keys(a)).toEqual(["sn-kimi-k3-1-pro", "sn-qwen4-max", "raccoon-chat-ml-5-5"])
 })
 
 test("an account's list is kept for its next ask, and another's is read afresh", async () => {
@@ -137,6 +132,78 @@ test("a renewed token of the same account is still its own list", async () => {
   expect(seen.catalog).toEqual(["Bearer paid-token"])
 })
 
+// ---- one kind of account alone, and both kinds together -----------------------
+
+test("a paid account alone is listed the vendor's -p ids", async () => {
+  startVendor()
+  const hooks = await plugin()
+  const a = await listOf(hooks, paid())
+  expect(Object.keys(a)).toEqual(["sn-kimi-k3-1-pro-p", "sn-qwen4-max-p", "raccoon-chat-ml-5-5"])
+  expect(a["sn-kimi-k3-1-pro-p"].api.id).toBe("sn-kimi-k3-1-pro-p")
+  // the id a host that comes to hold both kinds lists it under stays its model's
+  expect(a["sn-kimi-k3-1-pro-p"].former).toEqual(["sn-kimi-k3-1-pro"])
+})
+
+test("a free account alone is listed its bare ids, and says no other id", async () => {
+  startVendor()
+  const hooks = await plugin()
+  const b = await listOf(hooks, free())
+  expect(Object.keys(b)).toEqual(["sn-kimi-k3-1-pro", "raccoon-chat-ml-5-5"])
+  expect(b["sn-kimi-k3-1-pro"].former).toBeUndefined()
+})
+
+test("a listing waits for the account asked beside it", async () => {
+  startVendor()
+  const hooks = await plugin()
+  // side by side, as the host asks them: neither answers before the other's
+  // catalog has been read, so neither is listed the vendor's -p ids alone
+  const [a, b] = await Promise.all([listOf(hooks, paid()), listOf(hooks, free())])
+  expect(Object.keys(a)).not.toContain("sn-kimi-k3-1-pro-p")
+  expect(Object.keys(b)).not.toContain("sn-kimi-k3-1-pro-p")
+  expect(Object.keys(a)).toContain("sn-kimi-k3-1-pro")
+})
+
+test("once both kinds have been read every model is listed once, without its -p", async () => {
+  startVendor()
+  const hooks = await plugin()
+  // listed one at a time with no wait: the first listing has read one kind alone
+  _internal.kindsWait.ms = 0
+  const first = await listOf(hooks, paid())
+  expect(Object.keys(first)).toContain("sn-kimi-k3-1-pro-p")
+  _internal.kindsWait.ms = 60
+  await listOf(hooks, free())
+  const [a, b] = await Promise.all([listOf(hooks, paid()), listOf(hooks, free())])
+  expect(Object.keys(a)).toEqual(["sn-kimi-k3-1-pro", "sn-qwen4-max", "raccoon-chat-ml-5-5"])
+  expect(Object.keys(b)).toEqual(["sn-kimi-k3-1-pro", "raccoon-chat-ml-5-5"])
+  // every model says the -p id it was listed by before, on every account: the
+  // host takes a model's entry from the first account that lists it
+  expect(a["sn-kimi-k3-1-pro"].former).toEqual(["sn-kimi-k3-1-pro-p"])
+  expect(b["sn-kimi-k3-1-pro"].former).toEqual(["sn-kimi-k3-1-pro-p"])
+  expect(b["sn-qwen4-max"]).toBeUndefined()
+})
+
+test("an account whose catalog carries both spellings keeps the first", async () => {
+  startVendor({
+    catalog: (req) =>
+      Response.json({
+        code: 0,
+        data: {
+          categories: [
+            {
+              type: "chat",
+              models: (req.headers.get("authorization") ?? "").includes("paid-token")
+                ? [{ name: "sn-kimi-k3-1-pro-p", params: { max_tokens: 262144 } }, { name: "sn-kimi-k3-1-pro", params: { max_tokens: 1000 } }]
+                : [{ name: "sn-other", params: { max_tokens: 10 } }],
+            },
+          ],
+        },
+      }),
+  })
+  const hooks = await plugin()
+  const [a] = await Promise.all([listOf(hooks, paid()), listOf(hooks, free())])
+  expect(Object.keys(a)).toEqual(["sn-kimi-k3-1-pro", "raccoon-chat-ml-5-5"])
+  expect(a["sn-kimi-k3-1-pro"].limit.output).toBe(262144)
+})
 // ---- the model a chat is sent ------------------------------------------------
 
 test("a chat on a paid account goes out as the -p id that account lists", async () => {
@@ -309,6 +376,29 @@ test("modelFor names what the account's own catalog gives a request", () => {
   expect(modelFor("sn-kimi-k3-1-pro", [])).toBeNull()
 })
 
+test("listedModels lists a model once when both kinds are on the host", () => {
+  const { listedModels } = _internal
+  const models = [
+    { id: "sn-kimi-k3-1-pro-p", name: "Kimi", context: 1000, output: 100 },
+    { id: "sn-kimi-k3-1-pro", name: "Kimi", context: 1000, output: 50 },
+    { id: "raccoon-chat-ml-5-5", name: "Raccoon Chat", context: 10, output: 5 },
+  ]
+  const mixed = listedModels({ id: "raccoon" }, models, true)
+  expect(Object.keys(mixed)).toEqual(["sn-kimi-k3-1-pro", "raccoon-chat-ml-5-5"])
+  expect(mixed["sn-kimi-k3-1-pro"].id).toBe("sn-kimi-k3-1-pro")
+  expect(mixed["sn-kimi-k3-1-pro"].api.id).toBe("sn-kimi-k3-1-pro")
+  expect(mixed["sn-kimi-k3-1-pro"].limit.output).toBe(100)
+  expect(mixed["sn-kimi-k3-1-pro"].former).toEqual(["sn-kimi-k3-1-pro-p"])
+  expect(mixed["raccoon-chat-ml-5-5"].former).toEqual(["raccoon-chat-ml-5-5-p"])
+  // one kind alone: the vendor's ids, each saying the other spelling was its
+  // model's
+  const alone = listedModels({ id: "raccoon" }, models, false)
+  expect(Object.keys(alone)).toEqual(["sn-kimi-k3-1-pro-p", "sn-kimi-k3-1-pro", "raccoon-chat-ml-5-5"])
+  expect(alone["sn-kimi-k3-1-pro-p"].former).toEqual(["sn-kimi-k3-1-pro"])
+  expect(alone["sn-kimi-k3-1-pro"].former).toBeUndefined()
+  expect(alone["sn-kimi-k3-1-pro-p"].limit.output).toBe(100)
+  expect(listedModels({ id: "raccoon" }, [], true)).toEqual({})
+})
 test("capOutput caps only what the catalog names as the model's limit", () => {
   const { capOutput, parseCatalog } = _internal
   const [named, guessed] = parseCatalog({
