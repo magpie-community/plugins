@@ -272,24 +272,35 @@ function limitHead(line) {
 // "Add AI credits:" or "Upgrade to AI Ultra:" link and an Error ID under
 // it (planTail). Like LIMIT_LINE it is matched by its shape, at the start
 // of a line of its own (planEnding).
-const PLAN_LINE = /^⚠ You(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
-const PLAN_BANNER = /\bYou(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
+// A Google Workspace seat (Gemini Teams Premium, agy 1.6.2) ends the same
+// way in words of its own, which Google's server gives (agy's binary has
+// none of them), with no reset: "⚠ Your usage limit has been reached.
+// Contact your administrator to enable overages." (plugins#2857).
+const PLAN_LINE = /^⚠ You(?:(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit|r (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit has been reached)\b/i
+const PLAN_BANNER = /\bYou(?:(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit|r (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit has been reached)\b/i
 // the longest start of one held while it streams: "⚠ You have reached your
 // ", six words of a plan's name and "usage limi"
 const PLAN_HOLD_MAX = 160
-const PLAN_STARTS = ["⚠ You've reached your ", "⚠ You have reached your "]
+// how each wording starts, and what follows the plan's name in it
 const PLAN_WORDS = ["quota limit", "usage limit"]
+const PLAN_STARTS = [
+  ["⚠ you've reached your ", PLAN_WORDS],
+  ["⚠ you have reached your ", PLAN_WORDS],
+  ["⚠ your ", PLAN_WORDS.map((words) => words + " has been reached")],
+]
 // What of that ending's start a line has so far: "full" once it reads
-// "⚠ You've reached your … quota limit", "partial" while the line is a
-// start of one, else null.
+// "⚠ You've reached your … quota limit" or "⚠ Your … usage limit has been
+// reached", "partial" while the line is a start of one, else null.
 function planHead(line) {
   if (PLAN_LINE.test(line)) return "full"
   if (line.includes("\n") || line.length > PLAN_HOLD_MAX) return null
-  const start = PLAN_STARTS.find((start) => line.toLowerCase().startsWith(start.toLowerCase()))
-  if (!start) return PLAN_STARTS.some((start) => start.toLowerCase().startsWith(line.toLowerCase())) ? "partial" : null
-  const rest = line.slice(start.length).toLowerCase()
+  const lower = line.toLowerCase()
+  const known = PLAN_STARTS.find(([start]) => lower.startsWith(start))
+  if (!known) return PLAN_STARTS.some(([start]) => start.startsWith(lower)) ? "partial" : null
+  const [start, ends] = known
+  const rest = lower.slice(start.length)
   for (let at = 0, words = 0; ; words++) {
-    if (PLAN_WORDS.some((end) => end.startsWith(rest.slice(at)))) return "partial"
+    if (ends.some((end) => end.startsWith(rest.slice(at)))) return "partial"
     const space = rest.indexOf(" ", at)
     if (words === 6) return null
     // a word of the plan's name still streaming ("Google AI Ult")

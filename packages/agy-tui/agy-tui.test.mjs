@@ -2628,6 +2628,23 @@ test("plugins#2678: agy's 5-hour third-party usage limit says third-party quota 
   expect(gemini.message).not.toMatch(/third-party quota reached/i)
 })
 
+test("plugins#2857: a Workspace seat's usage limit notice fails as a 429 that rests the model, with no reset made up", () => {
+  const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
+  const line = "Your usage limit has been reached. Contact your administrator to enable overages."
+  const error = of(`⚠ ${line}`)
+  expect(error).toMatchObject({ status: 429, kind: "rate_limit_error" })
+  expect(error.message).toBe(`agy-tui: Antigravity quota reached: ${line} (individual quota reached)`)
+  expect(error.retryAfter).toBeFalsy()
+  expect(of(`⚠ ${line}\nError ID: 0f3c-redacted`)).toMatchObject({ status: 429 })
+  // agy's log of the same refusal, when the screen has no notice it knows
+  expect(logQuotaFailure("⚠ Future quota banner\nError ID: future-1", `E1222 04:52:58.722683 968 errorreport.go:271] ${line}`))
+    .toMatchObject({ status: 429, kind: "rate_limit_error" })
+  // the model's words, not agy's notice
+  expect(of(line)).toBeNull()
+  expect(of("⚠ Your usage limit is close to its end.")).toBeNull()
+  expect(of(`⚠ ${line}\nError ID: 0f3c-redacted\nand then the model went on`)).toBeNull()
+})
+
 test("plugins#2728: agy 1.6.0's same-day reset without \"at\" has its Retry-After, and its plan banner rests the model, not the sign-in", () => {
   const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
   // the notices from the issue, as agy 1.6.0 draws them

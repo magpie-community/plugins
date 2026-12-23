@@ -525,6 +525,9 @@ URL、`/learn.`、`/Learn`、`` `/learn` `` 和 `/skill:learn` 在 agy 看来不
   "Add AI credits:" 链接和 Error ID 不进报错。和 agy-tui 一样，报错末尾带上
   "(individual quota reached)"（5 小时结尾带 "(third-party quota reached)"），0.1.6659 之前的
   magpie 据此只让这个模型歇着，而不是整个 Google 账号。
+  Google Workspace 席位（Gemini Teams Premium 等）的结尾 "⚠ Your usage limit has been reached.
+  Contact your administrator to enable overages." 也一样结束本轮（0.1.281 起，plugins#2857，
+  eveccc2010tw 报告）；它不带重置时间，报错里也就没有。
   结尾是 "⚠ Our servers are experiencing high traffic right now …"（Google 这个模型暂时没有
   余量，agy 的重试也都碰上了 503）时，按 `overloaded_error`（非流式为 HTTP 503）结束本轮，
   不让账号歇着，magpie 会再试或改问别处。（由 ifccod 发现并移植自他的补丁。）

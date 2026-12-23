@@ -788,6 +788,10 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
   reported by yowynn). Its window may change, so it is matched by its shape,
   "⚠ N-hour … usage limit reached", as a line of its own that nothing
   follows; the model's own words about a usage limit are not.
+  A Google Workspace seat's (Gemini Teams Premium), "⚠ Your usage limit has
+  been reached. Contact your administrator to enable overages.", ends the
+  turn the same way (0.1.281, plugins#2857, reported by eveccc2010tw). It
+  names no reset, so the error has none.
   The "⚠ Our servers are experiencing high traffic right now …" ending
   (Google has no capacity for the model now, and agy's own retries met the
   same 503) ends the turn as `overloaded_error` (HTTP 503 without
