@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.35
+## 0.1.36
 
 - The monthly `Credits` window now passes `billing/subscriptions`'s
   `currentPeriodStart` as `startsAt` (alongside `resetsAt` from
