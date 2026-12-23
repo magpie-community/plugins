@@ -125,6 +125,8 @@ test("an account kept before the uid was is given it, by a renewal and by a requ
     throw new Error("unexpected request to " + url)
   }
   let hooks = await plugin({ client: { auth: { set: async () => {} } } })
+  // the account is in use, so magpie renews its sign-in (plugins#2001)
+  await hooks.provider.models({ models: [] }, { auth: { ...old, access: "served", expires: Date.now() + 3600_000 } })
   expect(await hooks.auth.refresh(old)).toMatchObject({ access: "new", uid: "google", accountId: GOOGLE })
   const kept = await hooks.auth.refresh({ ...old, uid: "google", accountId: GOOGLE })
   expect(kept).not.toHaveProperty("uid")

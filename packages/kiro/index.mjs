@@ -298,6 +298,10 @@ const EXPIRED_CLI = EXPIRED + " with `kiro-cli login` or the Kiro IDE"
 const gone = (msg) => Object.assign(new Error(msg), { gone: true })
 const EARLY_MS = 2 * 60 * 1000 // a token this close to its end is refreshed before a request
 const LEAD_MS = 10 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
+// a sign-in that served nothing for this long isn't in use: magpie renews a
+// sign-in ahead of its end, and an account nobody uses shouldn't cost a call
+// to Kiro (plugins#2001). A request's own refresh renews it either way.
+const USE_MS = 2 * 60 * 60 * 1000
 // a renewal auth.refresh asked for that failed waits base before the next,
 // doubling with each failure in a row up to cap (plugins#1716); now is the
 // clock it reads, held in tests
@@ -934,6 +938,10 @@ function account(client, magpie) {
     unsaved.set(spent, c)
     if (unsaved.size > 16) unsaved.delete(unsaved.keys().next().value)
   }
+  // used is when each account's sign-in was last served (a request, the
+  // account's list of models), by regionKey: a sign-in nothing uses isn't
+  // renewed ahead of its end (plugins#2001)
+  const used = new Map()
   // each account's credit regions (twoRegions), by regionKey: their
   // profiles, when they were last asked for, and the regions used up till
   // when. One plugin serves every account, so this is kept by account.
@@ -1078,6 +1086,18 @@ function account(client, magpie) {
       else if (only) return { ...a, region: only, profile: "", key, profiles: { ...c.profiles }, open, pinned: only }
       return { ...a, key, profiles: { ...c.profiles }, open }
     })
+  // served marks an account's sign-in as in use: it served a request or
+  // its list of models
+  creds.served = (auth) => {
+    used.set(regionKey(auth), Date.now())
+  }
+  // inUse is whether an account's sign-in was served lately, which is what
+  // magpie's renewal (auth.refresh) asks about: a sign-in nothing uses is
+  // not renewed (plugins#2001)
+  creds.inUse = (auth) => {
+    const at = used.get(regionKey(auth))
+    return at !== undefined && Date.now() - at <= USE_MS
+  }
   // spend marks a region of an account used up till until (0: SPENT_MS from
   // now), or, with until -1, as having credits again
   creds.spend = (key, region, until = 0) => {
@@ -1117,6 +1137,11 @@ function account(client, magpie) {
   // nothing — magpie saves what it gives — and gives only what changed.
   creds.renew = (auth) =>
     locked(async () => {
+      // a sign-in nothing uses is not renewed (plugins#2001): magpie asks
+      // for the renewal ahead of the token's end, and an account nobody uses
+      // shouldn't cost a call to Kiro. A request's own refresh renews it
+      // when the account is used.
+      if (!creds.inUse(auth)) return undefined
       const read = await credOf(auth)
       if (!read?.own || !read.refresh) return undefined
       let c = newest(read)
@@ -3962,7 +3987,9 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
             // magpie's header carries the user's selected effort and takes precedence over the body.
             const effort = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined)).get("x-magpie-effort")
             if (effort) req.output_config = { ...req.output_config, effort }
-            return generate(creds.reading(getAuth), (await getAuth()) ?? auth, req, init.signal, sessionOf(input, init))
+            const current = (await getAuth()) ?? auth
+            creds.served(current) // the sign-in is in use now (plugins#2001)
+            return generate(creds.reading(getAuth), current, req, init.signal, sessionOf(input, init))
           },
         }
       },
@@ -4083,6 +4110,7 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
       id: ID,
       async models(provider, { auth } = {}) {
         if (!(auth?.type === "api" && auth.key) && auth?.type !== "oauth") return provider.models
+        creds.served(auth) // the account's list is read: the sign-in is in use (plugins#2001)
         try {
           const list = await listedModels(creds, auth)
           return Object.fromEntries(list.map((m) => [m.id, runtimeModel(m)]))

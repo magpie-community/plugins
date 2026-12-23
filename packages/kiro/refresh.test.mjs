@@ -47,11 +47,18 @@ const hooksWith = async () => {
   const hooks = await plugin({ client: { auth: { set: async (r) => void saves.push(r) } } })
   return { hooks, saves }
 }
+// serve reads the account's models: the sign-in is in use from then on, and
+// magpie renews a sign-in that is used (plugins#2001). The access token is one
+// of its own, so the list read leaves the credentials under test alone.
+const serve = async (hooks, auth) => {
+  await hooks.provider.models({ models: [] }, { auth: { ...auth, access: "served" } })
+}
 
 test("magpie renews a sign-in ahead of its end; magpie saves what it gives", async () => {
   const seen = kiro()
   const { hooks, saves } = await hooksWith()
   expect(hooks.auth.refreshLead).toBeGreaterThanOrEqual(2 * 60_000)
+  await serve(hooks, signIn())
   const got = await hooks.auth.refresh(signIn())
   expect(got).toEqual({ access: "new", refresh: "r2", expires: expect.any(Number) })
   expect(got.expires).toBeGreaterThan(Date.now() + 50 * 60_000)
@@ -63,6 +70,7 @@ test("a request's refresh and magpie's renewal spend the refresh token once", as
   const seen = kiro(200, 50)
   const { hooks } = await hooksWith()
   const stored = signIn({ expires: Date.now() - 1000 }) // the store keeps the old one throughout
+  await serve(hooks, signIn())
   const l = await hooks.auth.loader(async () => stored)
   const ask = () => l.fetch("https://kiro.invalid/v1/messages", { method: "POST", body: JSON.stringify({ model: "auto", messages: [{ role: "user", content: "hi" }] }) })
   const [res, got] = await Promise.all([ask(), hooks.auth.refresh(stored)])
@@ -72,7 +80,7 @@ test("a request's refresh and magpie's renewal spend the refresh token once", as
   // the renewal not yet saved, a request goes on with its token
   await ask()
   expect(seen.refreshes.length).toBe(1)
-  expect(seen.sent).toEqual(["Bearer new", "Bearer new"])
+  expect(seen.sent).toEqual(["Bearer served", "Bearer new", "Bearer new"]) // the list read first
   // and asked again before magpie saved it, the same is given
   expect(await hooks.auth.refresh(stored)).toMatchObject({ access: "new", refresh: "r2" })
   expect(seen.refreshes.length).toBe(1)
@@ -84,6 +92,7 @@ test("a refresh token Kiro refused is thrown marked expired", async () => {
   for (const status of [400, 401, 403]) {
     kiro(status)
     const { hooks } = await hooksWith()
+    await serve(hooks, signIn())
     const e = await hooks.auth.refresh(signIn()).catch((e) => e)
     expect(e.message).toBe("Kiro's sign-in has expired; sign in again with `kiro-cli login` or the Kiro IDE")
     expect(e.signIn).toBe("expired")
@@ -93,10 +102,12 @@ test("a refresh token Kiro refused is thrown marked expired", async () => {
 test("any other failure is thrown plainly, to be tried again", async () => {
   kiro(503)
   let { hooks } = await hooksWith()
+  await serve(hooks, signIn())
   let e = await hooks.auth.refresh(signIn()).catch((e) => e)
   expect(e.message).toBe("refreshing Kiro's sign-in: 503 Service Unavailable")
   expect(e.signIn).toBeUndefined()
   ;({ hooks } = await hooksWith())
+  await serve(hooks, signIn())
   globalThis.fetch = offline
   e = await hooks.auth.refresh(signIn()).catch((e) => e)
   expect(e.message).toBe("refreshing Kiro's sign-in: no network in tests")
@@ -232,6 +243,7 @@ async function unsavedRenewal(expiresIn) {
   const client = { auth: { set: async () => { throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'") } }, app: { log: async () => {} } }
   const hooks = await plugin({ client })
   expect((await hooks.auth.usage(async () => stored)).signIn).toBe("renewed")
+  await serve(hooks, signIn())
   return { seen, hooks, stored }
 }
 

@@ -61,12 +61,19 @@ function kiro(how, { keep = false } = {}) {
   return seen
 }
 const hooksWith = () => plugin({ client: { auth: { set: async () => {} } } })
+// serve reads the account's models: the sign-in is in use from then on, and
+// magpie renews a sign-in that is used (plugins#2001). The access token is one
+// of its own, so the list read leaves the credentials under test alone.
+const serve = async (hooks, auth) => {
+  await hooks.provider.models({ models: [] }, { auth: { ...auth, access: "served" } })
+}
 const thrown = (p) => p.then(() => null, (e) => e)
 
 test("a failure that lasts backs off from a minute, doubling to an hour, and is told once", async () => {
   const seen = kiro(() => "net")
   const hooks = await hooksWith()
   const auth = signIn()
+  await serve(hooks, auth)
   const e = await thrown(hooks.auth.refresh(auth))
   expect(e?.message).toBe("refreshing Kiro's sign-in: fetch failed")
   expect(e.signIn).toBeUndefined()
@@ -95,6 +102,7 @@ test("a network failure is never final, and a renewal that works starts the coun
   const seen = kiro(() => answer)
   const hooks = await hooksWith()
   const auth = signIn()
+  await serve(hooks, auth)
   await thrown(hooks.auth.refresh(auth))
   t += MIN
   expect(await hooks.auth.refresh(auth)).toBeUndefined()
@@ -126,6 +134,7 @@ test("a renewal that works starts the count again for a refresh token that isn't
   const seen = kiro(() => answer, { keep: true })
   const hooks = await hooksWith()
   const auth = signIn()
+  await serve(hooks, auth)
   await thrown(hooks.auth.refresh(auth))
   for (const wait of [1, 2, 4]) {
     t += wait * MIN
@@ -157,6 +166,7 @@ test("a refused refresh token is marked expired once, never tried again, till an
     const seen = kiro(() => answer)
     const hooks = await hooksWith()
     const auth = signIn()
+    await serve(hooks, auth)
     const e = await thrown(hooks.auth.refresh(auth))
     expect(e?.signIn).toBe("expired")
     expect(e.gone).toBe(true)
@@ -178,6 +188,7 @@ test("a failing renewal that Kiro then refuses is told again, marked expired", a
   const seen = kiro(() => answer)
   const hooks = await hooksWith()
   const auth = signIn()
+  await serve(hooks, auth)
   expect((await thrown(hooks.auth.refresh(auth)))?.signIn).toBeUndefined()
   answer = 401
   t += MIN
@@ -194,6 +205,7 @@ test("a request's own refresh that works clears a failure magpie's renewal met",
   const seen = kiro(() => answer)
   const hooks = await hooksWith()
   const stored = signIn({ expires: Date.now() - 1000 })
+  await serve(hooks, signIn())
   await thrown(hooks.auth.refresh(stored))
   // a request, in the wait, refreshes on its own and Kiro answers
   answer = 200

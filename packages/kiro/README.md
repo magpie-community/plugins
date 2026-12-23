@@ -149,6 +149,11 @@ Refreshing such a sign-in:
   The usage read does: a sign-in Kiro refused there marks the account
   signed out (`signIn: "expired"`), so magpie passes over it and offers
   Sign in again on its row, and a clean read takes the mark off.
+- A sign-in that served nothing for two hours isn't renewed: an account
+  nobody uses shouldn't cost a call to Kiro, and a renewal that fails on a
+  quiet machine is the one that reaches the log. A request of its own
+  refreshes the sign-in when the account is used, so a long session goes
+  on either way.
 - OpenCode doesn't call that hook: there the token is refreshed 2 minutes
   before it expires, before a request, and saved.
 - Either way, a token Kiro turns down (a 403) is refreshed and the request
