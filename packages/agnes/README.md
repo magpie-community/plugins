@@ -23,9 +23,9 @@ Choose one of the browser sign-in methods:
 - **Agnes browser sign-in (personal key)** for a `default` profile key.
 - **Agnes browser sign-in (enterprise key)** for an `enterprise` profile key.
 
-The plugin starts a separate Chrome, Edge, Chromium or Brave window, found in
-its standard install location (on Windows: Chrome, Edge and Brave; on macOS
-and Linux: all four). When more than
+The plugin starts a separate Chrome, Edge, Chromium, Brave or Thorium window, found in
+its standard install location (on Windows: Chrome, Edge, Brave and Thorium; on macOS
+and Linux: all of them). When more than
 one of them is installed it asks which to use first, then opens the official
 Agnes login page, and waits for you to sign in. It then reads the
 session through Chrome DevTools Protocol, reveals the selected profile's API

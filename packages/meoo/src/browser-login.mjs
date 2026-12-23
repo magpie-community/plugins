@@ -67,7 +67,7 @@ export function browserCandidates({ platform = process.platform, env = process.e
     add("360浏览器", local, "360Chrome/Chrome/Application/360chrome.exe")
     add("360安全浏览器", roaming, "secoresdk/360se6/Application/360se.exe")
     add("QQ浏览器", local, "Tencent/QQBrowser/Application/QQBrowser.exe")
-    list.push(...shared.filter(b => b.name === "Brave"))
+    list.push(...shared.filter(b => b.name === "Brave" || b.name === "Thorium"))
     add("Vivaldi", local, "Vivaldi/Application/vivaldi.exe")
     add("Opera", local, "Programs/Opera/opera.exe")
     add("Opera", roaming, "Opera Software/Opera Stable/opera.exe")
