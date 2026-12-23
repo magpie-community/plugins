@@ -1533,6 +1533,39 @@ test("signing in polls the console and exchanges for a key", async () => {
   expect(under("https://console.mistral.ai/api/vibe/p", "https://console.mistral.ai/api")).toBe(true)
 })
 
+test("a sign-in asked too often waits longer, and still gets its key (#2854)", async () => {
+  const at = []
+  const answers = [429, 429, 429, 429, 200]
+  const exchanges = [429, 200]
+  let life = 60_000
+  const base = await serve((req, res) => {
+    const json = (status, body, headers = {}) => res.writeHead(status, { "Content-Type": "application/json", ...headers }).end(JSON.stringify(body))
+    if (req.method === "POST" && req.url === "/api/vibe/sign-in") {
+      return json(200, { process_id: "p1", sign_in_url: `${base}/vibe/sign-in/p1`, poll_url: `${base}/api/vibe/sign-in/p1`, expires_at: new Date(Date.now() + life).toISOString() })
+    }
+    if (req.method === "GET") {
+      at.push(Date.now())
+      const status = answers.length > 1 ? answers.shift() : answers[0]
+      return status === 429 ? json(429, { detail: "Rate limit exceeded" }, at.length === 4 ? { "Retry-After": "1" } : {}) : json(200, { status: "completed", exchange_token: "tok" })
+    }
+    const status = exchanges.shift()
+    return status === 429 ? json(429, { detail: "Rate limit exceeded" }) : json(200, { api_key: "the-key" })
+  })
+  const env = { VIBE_BRIDGE_CONSOLE: base + "/api" }
+  const s = await startSignIn({ env, pollMs: 5 })
+  expect(await s.wait()).toBe("the-key")
+  expect(at.length).toBe(5)
+  expect(exchanges.length).toBe(0)
+  // each refused poll doubles the wait, and Mistral's own Retry-After is kept to
+  expect(at[3] - at[2]).toBeGreaterThanOrEqual(35)
+  expect(at[4] - at[3]).toBeGreaterThanOrEqual(990)
+  // refused to the end, it is the page that ran out, not a failed sign-in
+  answers.splice(0, answers.length, 429)
+  life = 400
+  const late = await startSignIn({ env, pollMs: 5 })
+  await expect(late.wait()).rejects.toThrow("ran out before you signed in")
+}, 60_000)
+
 test("a sign-in page outside the console isn't opened", async () => {
   const base = await serve((req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ process_id: "p", sign_in_url: "https://evil.example/x", poll_url: "https://evil.example/p" }))
