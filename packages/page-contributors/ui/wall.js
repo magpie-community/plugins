@@ -313,7 +313,16 @@
     let M = N;
     let narrow = wrap.clientWidth > 0 && wrap.clientWidth <= 600;
     let curW = scrollEl.clientWidth || wrap.clientWidth || 0;
-    let headH = headWrap.offsetHeight || 36;
+    // In a pane of its own the list scrolls beneath the header, so a
+    // wallpaper's frosted one has rows to blur (chen on Discord): the scroller
+    // starts with room for it (--cw-head), and what shows is the rest.
+    let headH = 0;
+    const readHead = () => {
+      headH = headWrap.offsetHeight || 36;
+      wrap.style.setProperty("--cw-head", headH + "px");
+    };
+    readHead();
+    const paneH = () => Math.max(1, scrollEl.clientHeight - headH);
     const heights = new Float32Array(N); // 0 = unmeasured at curW
     const dirtyRows = new Set();
 
@@ -555,7 +564,7 @@
         rail.hidden = true;
         return;
       }
-      const vh = scrollEl.clientHeight;
+      const vh = paneH();
       const sh = curStageH();
       if (sh <= vh + 1) {
         rail.hidden = true;
@@ -586,7 +595,7 @@
     const letGo = () => {
       if (held === null) return;
       const pane = isPaneScroll();
-      const y0 = pane ? scrollEl.getBoundingClientRect().top : scrollPad();
+      const y0 = pane ? scrollEl.getBoundingClientRect().top + headH : scrollPad();
       let anchorTr = null, anchorBefore = 0;
       for (let k = curStart; k < curEnd; k++) {
         const tr = mounted.get(k);
@@ -613,7 +622,7 @@
     // High-precision pointer-captured drag on .cw-rail / .cw-thumb (B19-4)
     const scrubRailTo = (clientY) => {
       const rr = rail.getBoundingClientRect();
-      const vh = scrollEl.clientHeight;
+      const vh = paneH();
       const sh = curStageH();
       const railH = rr.height || Math.max(1, vh - 8);
       railThumbH = Math.max(32, Math.min(Math.round(railH * 0.8), Math.round((vh / Math.max(sh, vh)) * railH)));
@@ -691,8 +700,8 @@
       }
       const pane = isPaneScroll();
       const stageRect = stage.getBoundingClientRect();
-      const vh = pane ? scrollEl.clientHeight : (window.innerHeight || 800);
-      const y0 = pane ? scrollEl.getBoundingClientRect().top : scrollPad();
+      const vh = pane ? paneH() : (window.innerHeight || 800);
+      const y0 = pane ? scrollEl.getBoundingClientRect().top + headH : scrollPad();
       const overscan = held !== null ? Math.max(400, Math.round(vh * 0.6)) : Math.max(900, Math.round(vh * 1.1));
       const stageH = curStageH();
       let start, end;
@@ -974,7 +983,7 @@
       if (!pane && !pressed && !focusAnimRaf && !window.__magpieScrollingTop && now - ownAt >= 100 && !isWheelGesture) {
         take();
       }
-      const vh = pane ? scrollEl.clientHeight : (window.innerHeight || 800);
+      const vh = pane ? paneH() : (window.innerHeight || 800);
       const relTop = pane ? scrollEl.scrollTop : -stage.getBoundingClientRect().top;
       const relBot = relTop + vh;
       if (pane) updateThumb();
@@ -992,7 +1001,7 @@
         const w = scrollEl.clientWidth || wrap.clientWidth;
         if (!w) return;
         const widthChanged = Math.abs(w - curW) >= 1;
-        headH = headWrap.offsetHeight || 36;
+        readHead();
         if (widthChanged) {
           curW = w;
           narrow = w <= 600;
@@ -1051,7 +1060,7 @@
       targetId = id;
       if (held !== null) letGo();
       const pane = isPaneScroll();
-      const vh = pane ? scrollEl.clientHeight : (window.innerHeight || 800);
+      const vh = pane ? paneH() : (window.innerHeight || 800);
       const stageTopDoc = pane ? 0 : (stage.getBoundingClientRect().top + window.scrollY);
       const desiredOffset = pane ? Math.max(16, Math.round(vh * 0.25)) : Math.max(headH + 16, Math.round(vh * 0.28));
       const computeTargetScroll = () => {
@@ -1070,7 +1079,7 @@
           if (pane) {
             const er = el.getBoundingClientRect();
             const sr = scrollEl.getBoundingClientRect();
-            const d = er.top - (sr.top + desiredOffset);
+            const d = er.top - (sr.top + headH + desiredOffset);
             if (Math.abs(d) >= 2) scrollEl.scrollTop += d;
           } else {
             const d = el.getBoundingClientRect().top - scrollPad();

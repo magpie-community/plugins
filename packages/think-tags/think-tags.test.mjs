@@ -63,6 +63,12 @@ test("#176: a byte a delta", () => {
 const more = [
   ["a double-backtick span", ["<think>a ``x`</think>`` b</think>c"], "c"],
   ["a fenced block", chars("<think>like\n```xml\n</think>\n```\nso</think>\nok"), "ok"],
+  ["a tilde-fenced block", chars("<think>like\n~~~xml\n</think>\n~~~\nso</think>\nok"), "ok"],
+  ["a tilde fence isn't closed by backticks", chars("<think>like\n~~~\n```\n</think>\n~~~\nso</think>\nok"), "ok"],
+  ["a backtick fence isn't closed by tildes", chars("<think>like\n```\n~~~\n</think>\n```\nso</think>\nok"), "ok"],
+  ["a longer tilde fence needs at least as many tildes", chars("<think>like\n~~~~\n~~~\n</think>\n~~~~\nso</think>\nok"), "ok"],
+  ["a tilde run inside a line isn't a fence", ["<think>a ~~~b</think>c"], "c"],
+  ["tildes held at the end stay thinking", ["<think>a ~~~"], ""],
   ["a span ends with its line", ["<think>a `b\n</think>\nok"], "ok"],
   ["backticks after the close", chars("<think>a</think>\n`x` y"), "`x` y"],
   ["a close tag split by a chunk", ["<think>a `", "x` b</th", "ink>c"], "c"],
@@ -80,6 +86,8 @@ test("a whole reply with a close only in code keeps its text", () => {
   const t = "<think>use `</think>` here"
   expect(mod.onResponse({ choices: [{ message: { content: t } }] }, ctx)).toBeUndefined()
   expect(mod.onResponse({ choices: [{ message: { content: "<think>like\n```\n</think>\n```\n</think>\n\nok" } }] }, ctx).choices[0].message.content).toBe("ok")
+  expect(mod.onResponse({ choices: [{ message: { content: "<think>like\n~~~\n</think>\n~~~\n</think>\n\nok" } }] }, ctx).choices[0].message.content).toBe("ok")
+  expect(mod.onResponse({ choices: [{ message: { content: "<think>like\n~~~\n```\n</think>\n~~~\n</think>\n\nok" } }] }, ctx).choices[0].message.content).toBe("ok")
 })
 
 // #777: the three tags magpie's gateway reads a leading block between

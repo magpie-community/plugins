@@ -89,6 +89,7 @@
   const theme = String((params && params.get("theme")) || "").trim().toLowerCase();
   if (theme === "dark" || theme === "light") root.dataset.theme = theme;
   if (params && params.get("wall") === "1") root.setAttribute("data-magpie-wall", "");
+  if (/Linux/.test(navigator.userAgent) && !/Chrom|Gecko\/\d/.test(navigator.userAgent)) root.setAttribute("data-no-frost", "");
 
   const rawLang = (params && params.get("lang")) || navigator.language || "zh";
   const picked = pickCopy(rawLang);

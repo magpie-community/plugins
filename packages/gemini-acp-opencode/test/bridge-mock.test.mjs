@@ -127,7 +127,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
 
   it("handles auth discovery, signed-out failure, model catalog refresh, config hook, and resolveModelSpec", { timeout: 30_000 }, async () => {
     assert.equal(PROVIDER_ID, "google-ai-plan")
-    assert.equal(PROVIDER_NAME, "Google AI Ultra (OpenCode)")
+    assert.equal(PROVIDER_NAME, "Google AI Plan (OpenCode)")
     assert.equal(pluginDefault.id, PROVIDER_ID)
     const plugin = await OpencodeAcpBridgePlugin()
     assert.equal(plugin.auth.provider, PROVIDER_ID)
@@ -188,6 +188,9 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal(cb.metadata?.email, "test-user@example.com")
 
     const models = await plugin.provider.models({}, { refresh: true })
+    assert.ok(models["gemini-helium"])
+    assert.equal(models["gemini-helium"].name, "Gemini Helium")
+    assert.deepEqual(Object.keys(models["gemini-helium"].variants), ["minimal", "low", "medium", "high", "xhigh"])
     assert.ok(models["gemini-4-neon"])
     assert.equal(models["gemini-4-neon"].api.url, "google-ai-plan://local")
     assert.ok(models["gemini-4-carbon"])
@@ -212,7 +215,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal(customSpec.model.id, "gemini-experimental")
     assert.equal(customSpec.model.acpId, "google-ai-plan/gemini-experimental")
     const emptySpec = resolveModelSpec(null, "")
-    assert.equal(emptySpec.model.id, "gemini-4-hydrogen")
+    assert.equal(emptySpec.model.id, "gemini-helium")
   })
 
   it("handles missing opencode CLI, catalog fallback markers, background warming(), and disk catalog cache reuse", { timeout: 30_000 }, async () => {
@@ -2573,6 +2576,38 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       if (prevStandby === undefined) delete process.env.OPENCODE_ACP_STANDBY
       else process.env.OPENCODE_ACP_STANDBY = prevStandby
     }
+  })
+
+  it("passes minimal and xhigh thinking efforts through for Gemini Helium with adaptive thinking", { timeout: 30_000 }, async () => {
+    const plugin = await OpencodeAcpBridgePlugin()
+    await plugin.provider.models({}, { refresh: true })
+    const client = await plugin.auth.loader()
+
+    const observed = []
+    for (const effort of ["minimal", "xhigh"]) {
+      const resp = await client.fetch("http://google-ai-plan.local/v1/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-magpie-session": `helium-${effort}` },
+        body: JSON.stringify({
+          model: "gemini-helium",
+          stream: false,
+          thinking: { type: "adaptive" },
+          output_config: { effort },
+          messages: [{ role: "user", content: `Helium ${effort} check` }],
+        }),
+      })
+      assert.equal(resp.status, 200)
+      const data = await resp.json()
+      const text = data.content.filter(b => b.type === "text").map(b => b.text).join("")
+      assert.ok(text.includes(`effort=${effort}`), `expected effort=${effort} in response, got: ${text}`)
+      observed.push(effort)
+    }
+    assert.deepEqual(observed, ["minimal", "xhigh"])
+
+    const logs = readJsonLines(logFile)
+    assert.ok(logs.some(e => e.event === "set_config_option" && e.configId === "model" && e.value === "google-ai-plan/gemini-helium"))
+    assert.ok(logs.some(e => e.event === "set_config_option" && e.configId === "effort" && e.value === "minimal"))
+    assert.ok(logs.some(e => e.event === "set_config_option" && e.configId === "effort" && e.value === "xhigh"))
   })
 
 })

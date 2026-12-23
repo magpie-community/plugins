@@ -481,10 +481,14 @@ own routing reads them like any subscription's:
   window alone, which is how to leave headroom instead of spending the plan
   to the last credit.
 
-Since Open Design falls back to the wallet balance once the Design Plan
-allowance is out, an exhausted window holds the account rather than spending
-the wallet. Set the account to spend its credits, or cap the windows, to
-choose which of the two magpie does.
+Open Design bills a request to the wallet balance once a Design Plan window
+is used up. magpie (from v0.1.7063) never spends that wallet on its own: an
+account with a window used up is held till the window renews, even when it
+is the only Open Design account or every account is used up, and the
+request gets the usual all-used-up 429. To let one account go on past the
+plan on its wallet, turn on *Use wallet balance* on its Usage card or menu
+bar card (off by default). A cap on the windows still holds the account
+before 100%, wallet or not.
 
 Each window also tells its exact count, `amount` of `limit` in `credits`
 (16251 of 50000, where the card rounds to 16.3k / 50k), whenever both of the
