@@ -145,6 +145,83 @@ describe("toolSummary and agy-stripped arguments", () => {
     expect(reqOnly.inputSchema.required).toEqual(["cmd"])
   })
 
+  test("mcpToolsOf coerces Gemini proto3 stringified numeric bounds to Draft 2020-12 numbers", () => {
+    const tools = mcpToolsOf({
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "update_steps",
+            description: "Update steps",
+            parameters: {
+              type: "OBJECT",
+              properties: {
+                steps: {
+                  type: "ARRAY",
+                  maxItems: "12",
+                  items: {
+                    type: "OBJECT",
+                    properties: { title: { type: "STRING", minLength: "1" } },
+                    required: ["title"],
+                  },
+                },
+              },
+              required: ["steps"],
+            },
+          },
+        },
+        {
+          type: "function",
+          function: {
+            name: "write_file",
+            description: "Write a file",
+            parameters: {
+              type: "OBJECT",
+              properties: {
+                Path: { type: "STRING", minLength: "1", maxLength: "-5" },
+                Limit: { type: "NUMBER", minimum: "0", exclusiveMinimum: true, multipleOf: "0" },
+                MergedAllOf: {
+                  allOf: [
+                    { type: "STRING", minLength: "2", maxLength: "20" },
+                    { type: "STRING", minLength: "5", maxLength: "10" },
+                  ],
+                },
+                MergedUnion: {
+                  anyOf: [
+                    { type: "string", minLength: "2", maxLength: "8" },
+                    { type: "string", minLength: "4", maxLength: "12" },
+                  ],
+                },
+                ClosedTuple: {
+                  type: "ARRAY",
+                  prefixItems: [{ type: "STRING" }, { type: "STRING" }, { type: "STRING" }],
+                  items: false,
+                  maxItems: "2",
+                },
+              },
+              required: ["Path"],
+            },
+          },
+        },
+      ],
+    })
+    const updateSteps = tools.find((t) => t.name === "update_steps")
+    const writeFile = tools.find((t) => t.name === "write_file")
+    expect(updateSteps.inputSchema.properties.steps.maxItems).toBe(12)
+    expect(updateSteps.inputSchema.properties.steps.items.properties.title.minLength).toBe(1)
+    expect(writeFile.inputSchema.properties.Path.minLength).toBe(1)
+    expect(writeFile.inputSchema.properties.Path.maxLength).toBeUndefined()
+    expect(writeFile.inputSchema.properties.Limit.minimum).toBe(0)
+    expect(writeFile.inputSchema.properties.Limit.exclusiveMinimum).toBeUndefined()
+    expect(writeFile.inputSchema.properties.Limit.description).toContain("Must be > 0")
+    expect(writeFile.inputSchema.properties.Limit.multipleOf).toBeUndefined()
+    expect(writeFile.inputSchema.properties.MergedAllOf.minLength).toBe(5)
+    expect(writeFile.inputSchema.properties.MergedAllOf.maxLength).toBe(10)
+    expect(writeFile.inputSchema.properties.MergedUnion.minLength).toBe(2)
+    expect(writeFile.inputSchema.properties.MergedUnion.maxLength).toBe(12)
+    expect(writeFile.inputSchema.properties.ClosedTuple.maxItems).toBe(2)
+  })
+
   test("textCalls restores missing or empty toolSummary for declared summarized tools", () => {
     const offered = new Set(["run_command", "view_file", "read"])
     const summarized = new Set(["run_command", "view_file"])

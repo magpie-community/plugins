@@ -10474,7 +10474,38 @@ function emptyObjectIsOpen(node) {
 // keywords, or non-string/empty enum entries producing `enum[0]: cannot be empty`).
 const SCHEMA_TYPES = new Set(["object", "array", "string", "number", "integer", "boolean", "null"])
 const normalizeSchemaType = (item) => typeof item === "string" && SCHEMA_TYPES.has(item.toLowerCase()) ? item.toLowerCase() : item
+const NON_NEGATIVE_INT_KEYWORDS = [
+  "minLength", "maxLength", "minItems", "maxItems",
+  "minProperties", "maxProperties", "minContains", "maxContains",
+]
+const NUMBER_KEYWORDS = [
+  "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+]
+const DECIMAL_RE = /^\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s*$/
 
+function coerceNonNegativeInt(value) {
+  if (typeof value === "number") return Number.isSafeInteger(value) && value >= 0 ? value : null
+  if (typeof value === "string" && /^\s*\d+\s*$/.test(value)) {
+    const n = Number(value)
+    return Number.isSafeInteger(n) && n >= 0 ? n : null
+  }
+  return null
+}
+
+function coerceFiniteNumber(value, positiveOnly = false) {
+  let n
+  if (typeof value === "number") n = value
+  else if (typeof value === "string" && DECIMAL_RE.test(value)) n = Number(value)
+  else return null
+  if (!Number.isFinite(n)) return null
+  if (positiveOnly && n <= 0) return null
+  return n
+}
+
+// Sanitize JSON Schema constructs that agy's ACP -> Google Code Assist translator
+// converts into invalid Schema protos (e.g. union types leaving stale array/object
+// keywords, non-string/empty enum entries producing `enum[0]: cannot be empty`, or
+// Gemini proto3 int64 stringified numeric bounds rejected by agy's Draft 2020-12 validator).
 function sanitizeInputSchema(schema) {
   if (!schema || typeof schema !== "object" || Array.isArray(schema)) return schema
   const out = { ...schema }
@@ -10511,6 +10542,8 @@ function sanitizeInputSchema(schema) {
     delete out.prefixItems
     delete out.minItems
     delete out.maxItems
+    delete out.minContains
+    delete out.maxContains
     delete out.uniqueItems
     delete out.contains
   }
@@ -10521,6 +10554,28 @@ function sanitizeInputSchema(schema) {
     delete out.minProperties
     delete out.maxProperties
     delete out.dependentRequired
+  }
+
+  for (const key of NON_NEGATIVE_INT_KEYWORDS) {
+    if (out[key] === undefined) continue
+    const n = coerceNonNegativeInt(out[key])
+    if (n !== null) out[key] = n
+    else delete out[key]
+  }
+  for (const key of NUMBER_KEYWORDS) {
+    if (out[key] === undefined) continue
+    const rawVal = out[key]
+    const n = coerceFiniteNumber(rawVal, key === "multipleOf")
+    if (n !== null) {
+      out[key] = n
+    } else {
+      if (key === "exclusiveMinimum" && rawVal === true && typeof out.minimum === "number") {
+        appendSchemaHint(out, `Must be > ${out.minimum}`)
+      } else if (key === "exclusiveMaximum" && rawVal === true && typeof out.maximum === "number") {
+        appendSchemaHint(out, `Must be < ${out.maximum}`)
+      }
+      delete out[key]
+    }
   }
 
   if (Array.isArray(out.enum)) {
