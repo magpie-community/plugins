@@ -3537,6 +3537,10 @@ class Turn {
     // ending with thinking or that retry and no text is empty (emptyEnding).
     this.saidSinceCall = false
     this.thoughtSinceCall = false
+    // anything at all came in this turn, agy's own banners and the results
+    // of a hosted search or fetch included: an ending with none of it is
+    // bare (emptyEnding)
+    this.anyOutput = false
     this.invalidOutput = false
     this.invalidOutputSeen = false
     // a call to agy's own tool was turned away (its permission refused, or
@@ -4027,12 +4031,18 @@ class Turn {
   // The model ended its reply having thought, or after agy's empty-output
   // retry, or after a call to agy's own tool was turned away, with no text
   // and no tool call since the last one. A bare empty ending (no thinking
-  // either) is left as it is: that is a reply. One after a call turned
+  // either) is empty too when the turn gave the client no tool call and had
+  // no output at all: a client takes it as a finished reply that said
+  // nothing. One after a call turned
   // away is agy ending the turn on it (plugins#1464, #1805).
   emptyEnding(stopReason) {
     if (this.steering || this.saidSinceCall) return false
     if (stopReason != null && stopReason !== "end_turn") return false
-    return this.thoughtSinceCall || this.invalidOutput || this.deniedSinceCall
+    if (this.thoughtSinceCall || this.invalidOutput || this.deniedSinceCall) return true
+    // After a call the client was given, a silent ending is the turn's own
+    // end, not an empty reply (usage-settlement covers it); agy's own retries
+    // leave their banners as the only output, and that ending is left too.
+    return !this.calls.length && !this.anyOutput
   }
 
   noteDenied() {
@@ -4999,6 +5009,7 @@ class Proc {
       const text = update.content?.type === "text" ? update.content.text : ""
       if (text) {
         turn.sawGenerationOutput = true
+        turn.anyOutput = true
         if (turn.steering) {
           turn.notifyAcpTools()
           return
@@ -5009,6 +5020,7 @@ class Proc {
       const text = update.content?.type === "text" ? update.content.text : ""
       if (text) {
         turn.sawGenerationOutput = true
+        turn.anyOutput = true
         if (turn.steering) {
           turn.notifyAcpTools()
           return
@@ -5042,6 +5054,7 @@ class Proc {
     call.done = true
     turn.flushText()
     turn.saidSinceCall = turn.thoughtSinceCall = turn.invalidOutput = turn.deniedSinceCall = turn.emptyAsked = false
+    turn.anyOutput = true // the client is given the search's results
     const fill = turn.hold()
     const useId = "srvtoolu_" + randomUUID().replace(/-/g, "").slice(0, 24)
     const failed = update.status === "failed"
@@ -5861,6 +5874,7 @@ class Proc {
   #runHostedToolCall(turn, hosted, args, socket) {
     turn.flushText()
     turn.saidSinceCall = turn.thoughtSinceCall = turn.invalidOutput = turn.deniedSinceCall = turn.emptyAsked = false
+    turn.anyOutput = true // the client is given the fetched pages
     turn.arm()
     const controller = new AbortController()
     const active = { controller, socket }

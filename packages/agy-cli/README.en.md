@@ -830,8 +830,10 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
   finished. The plugin doesn't hand such an ending over as the reply: it asks
   once more in the same session, where the model still has the whole context.
   Still empty, the turn ends with an error, so magpie asks the next account,
-  and the client sending the request again continues in that session. An
-  empty ending with no thinking either is returned as it is.
+  and the client sending the request again continues in that session. A turn
+  that ends with nothing at all (no text, thinking, tool call, or search or
+  fetch result) is handled the same way. A silent ending after the client was
+  given a tool call, or a search's or fetch's results, is returned as it is.
 - **HTTP 409 saying tool results do not match the history**: usually the client
   rewrote the history or tool IDs mid-conversation. When the plugin can work out
   the correct match it rebuilds the session; when it cannot, it refuses rather

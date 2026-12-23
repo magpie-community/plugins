@@ -37,6 +37,7 @@ for (const [name, mocks] of [
   ["dropped-step.mjs", false],
   ["rebase-resume.mjs", false],
   ["repeat-batch.mjs", false],
+  ["bare-empty-ending.mjs", false],
   ["compaction-loop.mjs", false],
   ["unmatched-results.mjs", false],
   ["conversation-key.mjs", false],
