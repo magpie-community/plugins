@@ -283,19 +283,20 @@ describe("dynamic fetch routing", () => {
 })
 
 describe("current model", () => {
-  test("follows a model switch in Studio and a gateway port change", async () => {
+  test("never sends a prompt to the gateway's former port", async () => {
     const epFile = writeEndpoint()
-    let port = 11435
+    let port = 11435 // the former port keeps answering, as another program may take it
+    let studioRunning = true
     const sent = []
     const hooks = createPlugin({
       env: { INFERYARD_STUDIO_MCP_ENDPOINT: epFile },
       fetchImpl: async (url, init) => {
         const body = JSON.parse(init.body)
         if (url === "http://127.0.0.1:51000/mcp") {
+          if (!studioRunning) throw new Error("connect ECONNREFUSED")
           const gateway = { base_url: `http://127.0.0.1:${port}/v1`, current_model: "current" }
           return mcpJsonResponse(body.id, { services: [], nodes: [], tunnels: [], gateway })
         }
-        if (!url.startsWith(`http://127.0.0.1:${port}/`)) throw new Error("connect ECONNREFUSED")
         sent.push({ url, model: body.model })
         return new Response("{}")
       },
@@ -305,6 +306,8 @@ describe("current model", () => {
     expect((await ask()).status).toBe(200)
     port = 11436
     expect((await ask()).status).toBe(200)
+    studioRunning = false
+    expect((await ask()).status).toBe(503)
     expect(sent).toEqual([
       { url: "http://127.0.0.1:11435/v1/chat/completions", model: "current" },
       { url: "http://127.0.0.1:11436/v1/chat/completions", model: "current" },
