@@ -216,6 +216,34 @@ test('a DevToolsActivePort that cannot be read yet is waited for, not a failed l
   )
 })
 
+// macOS says EPERM for the group of a Chrome that has exited and isn't reaped
+// yet; closing it threw that, and left the profile locked
+test('a browser that exits as it is closed is closed, not a failed close', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = profileDir()
+  const chrome = join(dir, 'chromium'), profile = join(dir, 'profile'), lockRoot = join(dir, 'locks')
+  writeFileSync(chrome, '')
+  // more than any system's largest pid, so no real group is ever signalled
+  const pid = 2 ** 30
+  const stream = () => Object.assign(new EventEmitter(), { write() {}, destroy() {}, setEncoding() {} })
+  const input = stream(), output = stream()
+  input.write = text => output.emit('data', JSON.stringify({ id: JSON.parse(text.slice(0, -1)).id, result: {} }) + '\0')
+  const child = Object.assign(new EventEmitter(), { pid, exitCode: null, signalCode: null, stdio: [null, null, stream(), input, output] })
+  const spawnProcess = () => { queueMicrotask(() => child.emit('spawn')); return child }
+  const kill = process.kill, signals = []
+  t.after(() => { process.kill = kill; rmSync(dir, { recursive: true, force: true }) })
+  process.kill = (to, signal) => {
+    if (to !== -pid) return kill.call(process, to, signal)
+    signals.push(signal)
+    setTimeout(() => { child.exitCode = 0; child.emit('exit', 0) }, 20)
+    throw Object.assign(new Error('kill() failed: EPERM: Operation not permitted'), { code: 'EPERM' })
+  }
+  const handle = await openBrowser({ browser: chrome, profile, transport: 'pipe', spawnProcess, lockRoot })
+  output.emit('end')
+  assert.deepEqual(await handle.close(), { forced: false })
+  assert.deepEqual(signals, ['SIGTERM'])
+  await (await lockProfile(profile, { root: lockRoot }))()
+})
+
 test('a browser that cannot start fails at once instead of waiting for a page', async (t) => {
   const profile = profileDir()
   t.after(() => rmSync(profile, { recursive: true, force: true }))

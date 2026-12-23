@@ -467,7 +467,9 @@ async function stopTree(child, done, cdp, transport) {
         execFileSync('taskkill.exe', ['/PID', String(child.pid), '/T', ...(force ? ['/F'] : [])], { windowsHide: true, timeout: 3000, stdio: 'ignore' })
       } catch { if (force) child.kill('SIGKILL') }
     } else {
-      try { process.kill(-child.pid, force ? 'SIGKILL' : 'SIGTERM') } catch (error) { if (error.code !== 'ESRCH') throw error }
+      // macOS answers EPERM, not ESRCH, for a group that has exited and isn't
+      // reaped yet: its exit is on the way, and wait hears of it.
+      try { process.kill(-child.pid, force ? 'SIGKILL' : 'SIGTERM') } catch (error) { if (error.code !== 'ESRCH' && error.code !== 'EPERM') throw error }
     }
     if (await wait(2000)) return force
   }
