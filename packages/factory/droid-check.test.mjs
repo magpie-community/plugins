@@ -8,12 +8,13 @@ import { createHash } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 
 // for the tests that run the shell scripts: each run starts some twenty
 // processes, seconds on a busy machine
 const SHELLS = 120_000
 
-const here = (p) => new URL(p, import.meta.url).pathname
+const here = (p) => fileURLToPath(new URL(p, import.meta.url))
 const WORKFLOW = readFileSync(here("../../.github/workflows/droid-models.yml"), "utf8")
 const YML = Bun.YAML.parse(WORKFLOW)
 const CHECK = readFileSync(here("./scripts/droid-check.sh"), "utf8")
