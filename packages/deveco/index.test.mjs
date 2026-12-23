@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises"
+import { mkdtemp, mkdir, writeFile, rm, readFile, readdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DevEcoCodePlugin, _internal } from "./index.mjs"
@@ -182,16 +182,33 @@ describe("sign-in", () => {
 
   test("the agreement record is read from DevEco Code's state folder", async () => {
     const dir = await mkdtemp(join(tmpdir(), "deveco-"))
+    const home = join(dir, "h")
+    // every path the plugin reads is written down, so the test can hold that
+    // it read nothing outside its own folder. Without a home, the studio
+    // cache folder on Windows is the real %LOCALAPPDATA%\Huawei of this
+    // machine (studioCaches), which the test must not walk.
+    const seen = []
+    const read = async (path, encoding) => {
+      seen.push(path)
+      return readFile(path, encoding)
+    }
+    const list = async (path) => {
+      seen.push(path)
+      return readdir(path)
+    }
     try {
-      expect(await agreementsAccepted({ env: { XDG_STATE_HOME: dir }, home: "/nowhere" })).toBe(false)
+      expect(await agreementsAccepted({ env: { XDG_STATE_HOME: dir }, home, read, list })).toBe(false)
       await mkdir(join(dir, "deveco"))
       await writeFile(join(dir, "deveco", "product-agreement.json"), "{half")
-      expect(await agreementsAccepted({ env: { XDG_STATE_HOME: dir } })).toBe(false)
+      expect(await agreementsAccepted({ env: { XDG_STATE_HOME: dir }, home, read, list })).toBe(false)
       await writeFile(join(dir, "deveco", "product-agreement.json"), JSON.stringify({ version: "1", acceptedAt: 1 }))
-      expect(await agreementsAccepted({ env: { XDG_STATE_HOME: dir } })).toBe(true)
+      expect(await agreementsAccepted({ env: { XDG_STATE_HOME: dir }, home, read, list })).toBe(true)
       await mkdir(join(dir, "h", ".local", "state", "deveco"), { recursive: true })
       await writeFile(join(dir, "h", ".local", "state", "deveco", "product-agreement.json"), JSON.stringify({ version: "1" }))
-      expect(await agreementsAccepted({ env: {}, home: join(dir, "h") })).toBe(true)
+      expect(await agreementsAccepted({ env: {}, home, read, list })).toBe(true)
+      // the real machine was not read: every path the plugin touched is
+      // inside this test's own folder
+      expect(seen.filter((path) => !path.startsWith(dir))).toEqual([])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
