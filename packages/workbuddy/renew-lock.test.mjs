@@ -11,7 +11,7 @@ import { realpathSync } from "node:fs"
 // but the vendor, the stored sign-in and the lock
 let hostA, hostB
 beforeAll(async () => {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   hostA = await import("./index.mjs?host=a")
   hostB = await import("./index.mjs?host=b")
 })

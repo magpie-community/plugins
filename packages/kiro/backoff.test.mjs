@@ -16,7 +16,7 @@ let plugin, backoff, realNow
 beforeAll(async () => {
   // Bun reads HOME once, at start: run as HOME=$(mktemp -d) bun test, so
   // no real sign-in (~/.kiro, ~/.aws, kiro-cli's) is ever read or written
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   let internal
   ;({ KiroAuthPlugin: plugin, _internal: internal } = await import("./index.mjs"))
   backoff = internal.backoff

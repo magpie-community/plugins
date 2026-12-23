@@ -14,7 +14,7 @@ let plugin
 beforeAll(async () => {
   // Bun reads HOME once, at start: run as HOME=$(mktemp -d) bun test, so
   // no real sign-in (~/.kiro, ~/.aws, kiro-cli's) is ever read or written
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   // kiro-cli keeps its sign-in under %APPDATA% on Windows: keep that in HOME too
   if (process.platform === "win32") process.env.APPDATA = join(homedir(), "AppData", "Roaming")
   ;({ KiroAuthPlugin: plugin } = await import("./index.mjs"))

@@ -7,7 +7,7 @@ import { realpathSync } from "node:fs"
 
 let WorkBuddyAIAuthPlugin, _internal
 beforeAll(async () => {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   ;({ WorkBuddyAIAuthPlugin, _internal } = await import("./index.mjs"))
 })
 const offline = async () => { throw new Error("no network in tests") }

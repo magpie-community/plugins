@@ -22,7 +22,7 @@ const dir = mkdtempSync(join(tmpdir(), "grok-login-"))
 const script = join(homedir(), "login")
 beforeAll(() => {
   // the script goes in the home folder, so only a home made for the test
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
 })
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true })

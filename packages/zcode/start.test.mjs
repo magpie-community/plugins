@@ -18,7 +18,7 @@ let server
 const got = []
 let answer = null // what the fake answers instead, when set
 beforeAll(async () => {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   // the suspension file goes under the sandbox HOME, whatever the shell set
   process.env.XDG_STATE_HOME = join(homedir(), ".local", "state")
   ;({ ZCodeAuthPlugin, _internal } = await import("./index.mjs"))

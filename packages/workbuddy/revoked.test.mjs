@@ -13,7 +13,7 @@ import { unz } from "./testdata/unz.mjs"
 
 let WorkBuddyAuthPlugin, _internal
 beforeAll(async () => {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   ;({ WorkBuddyAuthPlugin, _internal } = await import("./index.mjs"))
   settle = [..._internal.settleMs]
   _internal.settleMs.splice(0, Infinity, 1, 1, 1)
