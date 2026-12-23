@@ -317,6 +317,46 @@ test("ZCode 3.16's key location gives the coding plan its key", async () => {
   expect(sent[0]).toEqual(["GET", "https://api.z.ai/api/biz/v1/organization/o/projects/p/api_keys/copy/gone", "Bearer tok-z"])
 })
 
+// ZCode 4.2 writes the key location as project-key-location:v2 — the same
+// array and value as v1, a new prefix alone. The account's v2 entry is read
+// where its v1 would be; another account's v2 is left alone.
+test("ZCode 4.2's v2 key location gives the coding plan its key", async () => {
+  const loc = (ver, fam, account) =>
+    `project-key-location:${ver}:` + encodeURIComponent(JSON.stringify(["https://bigmodel.cn", fam, account, null, 1, "non-team"]))
+  zcodeHas(
+    {
+      zcodejwttoken: "Bearer j1",
+      "oauth:bigmodel:access_token": "tok-bm",
+      "oauth:bigmodel:user_info": JSON.stringify({ id: "u7", email: "q@example.com" }),
+      [loc("v2", "bigmodel", "u7")]: JSON.stringify({ organizationId: "org7", projectId: "proj7", apiKeyId: "k7" }),
+      // another account's v2 location is left alone
+      [loc("v2", "bigmodel", "u8")]: JSON.stringify({ organizationId: "org8", projectId: "proj8", apiKeyId: "k8" }),
+      // another account's stale v1 too
+      [loc("v1", "bigmodel", "u9")]: JSON.stringify({ organizationId: "org9", projectId: "proj9", apiKeyId: "k9" }),
+    },
+    { providerFamilyDomain: "bigmodel" },
+  )
+  const sent = []
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input)
+    sent.push([init.method ?? "GET", url])
+    if (url.includes("/api_keys/copy/k7")) return Response.json({ code: 200, data: { secretKey: "sec7" } })
+    if (url.includes("/api/biz/subscription/list")) return Response.json({ code: 200, data: [{ productName: "GLM Coding Pro", status: "VALID" }] })
+    if (url.includes("/zcode-plan/billing/balance")) return Response.json({ code: 0, data: { plans: [] } })
+    return new Response("{}", { status: 404 })
+  }
+  const hooks = await ZCodeAuthPlugin({ client: {} })
+  const m = hooks.auth.methods.find((x) => x.label === "ZCode app's sign-in")
+  const got = await (await m.authorize()).callback()
+  expect(got.type).toBe("success")
+  const s = await _internal.located(_internal.stateOf({ ...got, type: "oauth" }))
+  expect(s).toMatchObject({ key: "k7.sec7", site: "bigmodel", base: "https://open.bigmodel.cn/api/anthropic" })
+  const urls = sent.map(([, u]) => u).join(" ")
+  expect(urls).not.toContain("k8")
+  expect(urls).not.toContain("k9")
+  _internal.routes.clear()
+})
+
 // dinghao-8 (#439): the same ZCode 3.16 sign-in's model list. models() read
 // the sign-in without its key, so plansOf took it for a Start Plan one and
 // listed that plan's models: GLM-5.3, which ZCode's config gives

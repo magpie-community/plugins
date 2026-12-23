@@ -2517,17 +2517,20 @@ function configKey(key) {
 // project token each time; here its secret is read (located), as a sign-in
 // here reads its own key's. The account's own (team null), of the family
 // ZCode is on first, else Z.ai's, as ZCode lists them; one of another
-// account the profile names is left alone (meraki7304, #410).
-const LOCATION = "project-key-location:v1:"
+// account the profile names is left alone (meraki7304, #410). ZCode 4.2
+// writes the same entry as v2 — the array and the value keep their shape;
+// both prefixes are read.
+const LOCATION = /^project-key-location:v[12]:/
 function ownLocation(store, key) {
   const set = readJSON(join(settingDir(), "setting.json"))
   const fams = set?.providerFamilyDomain === "bigmodel" ? ["bigmodel", "zai"] : ["zai", "bigmodel"]
   const found = []
   for (const [name, v] of Object.entries(store)) {
-    if (!name.startsWith(LOCATION)) continue
+    const prefix = LOCATION.exec(name)?.[0]
+    if (!prefix) continue
     let at
     try {
-      at = JSON.parse(decodeURIComponent(name.slice(LOCATION.length)))
+      at = JSON.parse(decodeURIComponent(name.slice(prefix.length)))
     } catch {
       continue
     }
