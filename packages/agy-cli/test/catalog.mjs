@@ -209,6 +209,9 @@ test("a printOnly usage read runs agy -p /usage alone, never agy acp or agy's TU
   const a = { type: "oauth", key: "agy", metadata: { email: "a@example.com" } }
   const net = noFetch()
   try {
+    // agy's TUI is read in a terminal of Bun's (usage.mjs terminalSpawn):
+    // under node --test, and on Windows, no read goes on to it (plugins#2868)
+    const canFallBack = process.platform !== "win32" && typeof globalThis.Bun?.Terminal === "function"
     for (const printOnly of [true, false]) {
       const runs = []
       const options = { platform: "darwin", storedSignIn: keyring, modelsBehavior: DYNAMIC_OK }
@@ -224,7 +227,8 @@ test("a printOnly usage read runs agy -p /usage alone, never agy acp or agy's TU
         assert.deepEqual(runs.filter(r => r !== "--help"), ["--version", "-p"])
         const acp = kit.acpSpawns.filter(s => !s.args.includes("--help")).length
         if (printOnly) assert.equal(acp, 0, "a printOnly read started agy acp")
-        else assert.ok(acp > 0, "the read that may fall back never started agy acp: this test proves nothing")
+        else if (canFallBack) assert.ok(acp > 0, "the read that may fall back never started agy acp: this test proves nothing")
+        else assert.equal(acp, 0, "agy acp started where agy's TUI can't be read")
         await settle(kit)
       })
     }
