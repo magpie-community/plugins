@@ -831,6 +831,14 @@ const taskRefusedRequest = (w, site) =>
 const V3_HOLD = 60 * 60 * 1000
 const REFUSED_LONG = 30 * 60_000
 const REFUSED_REST = 30 * 60_000
+// A Trae CN 4011 can be one stuck conversation_id rather than an account's
+// rate limit: the same id is refused on every account, while a fresh one
+// answers on the same account (shuishuipingan/trae2api-hub#39, plugins#2836).
+// On such a 4011 the plugin asks once more with a rotated conversation_id,
+// and remembers it for the later turns of that chat.
+const ROTATE_TTL = 24 * 60 * 60 * 1000
+const ROTATE_MAX = 2000
+const rotatedConversation = (base, who, n) => uuidOf(`magpie-trae-rotate|${who}|${base}|${n}`)
 // span is a while as the error says it: minutes, then hours, then days
 const span = (ms) => {
   const m = Math.round(ms / 60_000)
@@ -5322,6 +5330,9 @@ const makePlugin = (site) => async ({ client }) => {
   // nothing had been asked before the first of them (refusedLong)
   const askedAt = new Map()
   const refusals = new Map()
+  // conversation_id rotations after a Trae CN 4011, keyed by realm|who|base:
+  // {n, at}, so later turns of one chat keep using the id that answered
+  const convRotations = new Map()
   // when each Trae CN account's credits page was last read with no pack
   // holding credits (drainedOf), for its 4008 (OUT)
   const drainedAt = new Map()
@@ -6443,7 +6454,20 @@ const makePlugin = (site) => async ({ client }) => {
             // hook (magpie's session) or the chat's own first user message, as
             // the account answering it, so a failover inside one conversation
             // is not one Trae reads as another's
-            const session = conversationID(req, sessionOf(new Headers(init.headers ?? r0?.headers ?? {})), who)
+            const baseSession = conversationID(req, sessionOf(new Headers(init.headers ?? r0?.headers ?? {})), who)
+            const rotationKey = baseSession ? `${site.id}|${who}|${baseSession}` : ""
+            const rotation = rotationKey ? convRotations.get(rotationKey) : null
+            let session = rotation ? rotatedConversation(baseSession, who, rotation.n) : baseSession
+            const rotateSession = () => {
+              const now = Date.now()
+              for (const [k, v] of convRotations) if (now - v.at > ROTATE_TTL) convRotations.delete(k)
+              if (convRotations.size >= ROTATE_MAX) convRotations.delete(convRotations.keys().next().value)
+              const n = (convRotations.get(rotationKey)?.n ?? 0) + 1
+              convRotations.set(rotationKey, { n, at: now })
+              session = rotatedConversation(baseSession, who, n)
+              if (traeDebug()) console.error(`trae debug: 4011 on conversation, rotating conversation_id to ${session} and retrying once`)
+              return session
+            }
             // an enterprise seat chats on its console, which bills the seat
             // pool. One whose console turns chats away (4245, #1127) is
             // marked, kept with its sign-in, and the same request is asked
@@ -6522,191 +6546,208 @@ const makePlugin = (site) => async ({ client }) => {
               out.headers.set("X-Magpie-Sign-In", "renewed")
               return out
             }
-            if (v3able && Date.now() - (onV3.get(who) ?? -Infinity) < V3_HOLD) {
-              const out = await askV3()
-              if (out?.ok) return out
-              // the task refusing this request (a model it doesn't have)
-              // says nothing of the account: it still goes to the task first
-              if (!taskRefusedRequest(v3Why, site)) onV3.delete(who)
-            }
+            // the run of 4011s is counted per user ask, not per conversation
+            // rotation inside it
             const askedFrom = Date.now()
             const askedBefore = askedAt.get(who)
             askedAt.set(who, askedFrom)
-            for (let round = 0; round < 2; round++) {
-              const host = hostOf(a)
-              let refused = false
-              fns: for (const fn of [...new Set(fns)]) {
-                tried.push(fn)
-                const sent = chatBody(req, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
-                // the stored device, unless its derived device has already
-                // answered a chat. A 4011 retries once as chatDevice. A 1001
-                // on that device is answered as the stored 4011, and is not
-                // asked that way again.
-                let dev = shaped.has(who) ? chatDevice(a, site) : a
-                let triedAlt = false
-                let storedWhy = null
-                let storedLast = null
-                const flip = (code) => {
-                  if (site.id !== "trae-cn" || !oldShape(a)) return false
-                  const alt = chatDevice(a, site)
-                  if (alt === a) return false
-                  if (!triedAlt && dev === a && REFUSED.includes(code) && !shapeNo.has(who)) {
-                    storedWhy = why
-                    storedLast = last
-                    dev = alt
-                    triedAlt = true
-                    return true
-                  }
-                  if (dev !== a && lapsedCode(code, site)) {
-                    shaped.delete(who)
-                    shapeNo.add(who)
-                    if (storedWhy) {
-                      why = storedWhy
-                      last = storedLast
+            for (let convRound = 0; convRound < 2; convRound++) {
+              why = null
+              last = null
+              v3Why = null
+              if (v3able && Date.now() - (onV3.get(who) ?? -Infinity) < V3_HOLD) {
+                const out = await askV3()
+                if (out?.ok) return out
+                // the task refusing this request (a model it doesn't have)
+                // says nothing of the account: it still goes to the task first
+                if (!taskRefusedRequest(v3Why, site)) onV3.delete(who)
+              }
+              for (let round = 0; round < 2; round++) {
+                const host = hostOf(a)
+                let refused = false
+                fns: for (const fn of [...new Set(fns)]) {
+                  tried.push(fn)
+                  const sent = chatBody(req, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
+                  // the stored device, unless its derived device has already
+                  // answered a chat. A 4011 retries once as chatDevice. A 1001
+                  // on that device is answered as the stored 4011, and is not
+                  // asked that way again.
+                  let dev = shaped.has(who) ? chatDevice(a, site) : a
+                  let triedAlt = false
+                  let storedWhy = null
+                  let storedLast = null
+                  const flip = (code) => {
+                    if (site.id !== "trae-cn" || !oldShape(a)) return false
+                    const alt = chatDevice(a, site)
+                    if (alt === a) return false
+                    if (!triedAlt && dev === a && REFUSED.includes(code) && !shapeNo.has(who)) {
+                      storedWhy = why
+                      storedLast = last
+                      dev = alt
+                      triedAlt = true
+                      return true
+                    }
+                    if (dev !== a && lapsedCode(code, site)) {
+                      shaped.delete(who)
+                      shapeNo.add(who)
+                      if (storedWhy) {
+                        why = storedWhy
+                        last = storedLast
+                      }
+                      return false
                     }
                     return false
                   }
-                  return false
-                }
-                device: for (;;) {
-                const rid = randomUUID()
-                debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
-                // an ask that never became an answer throws, as one that never
-                // reached Trae always has: the turn is not told a model failed
-                // when the way to it did
-                const ask = await askTrae(host + "/api/agent/v3/llm_utils_chat", {
-                  method: "POST",
-                  headers: ideHeaders(dev, site, { Accept: "text/event-stream", "X-Request-ID": rid }, askAs),
-                  body: JSON.stringify(sent),
-                  signal: ac.signal,
-                }, { signal: ac.signal, note: rid, open: (body) => parts(sse(body), Array.isArray(req.tools) ? req.tools : []) })
-                const res = ask.res
-                if (traeDebug()) console.error(`trae debug: request ${rid} answered ${res.status} ${res.headers.get("content-type") ?? ""}`)
-                if (!res.ok) {
-                  const text = await res.text()
-                  const e = errorOf(text)
-                  if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused ${res.status} code=${e.code} message=${JSON.stringify(e.message)}`)
-                  why = keptRefusal(why, { status: res.status, code: e.code, message: e.message || text.trim().slice(0, 300), host, plan: planOfText(text) })
-                  last = failure(site, why.status, why.code, why.message)
-                  if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break fns }
-                  if (res.status === 400 && wrongFunction(e.code)) continue fns
-                  if (flip(e.code)) continue device
-                  break fns
-                }
-                const ct = res.headers.get("content-type") ?? ""
-                if (!ct.includes("event-stream") && ct.includes("json")) {
-                  // an answer that isn't a stream is an error in a 200
-                  const body = await res.text()
-                  const e = chatError(body)
-                  if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused code=${e.code} message=${JSON.stringify(e.message)}`)
-                  why = keptRefusal(why, { status: 502, code: e.code, message: e.message, host, plan: planOfText(body) })
-                  last = failure(site, why.status, why.code, why.message)
-                  if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break fns }
-                  if (wrongFunction(e.code)) continue fns
-                  if (flip(e.code)) continue device
-                  break fns
-                }
-                const it = ask.it
-                const { held, done } = ask
-                const err = held.find((p) => p.error)
-                if (err) {
-                  if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused in the stream code=${err.code} message=${JSON.stringify(err.error)} extra=${JSON.stringify(err.extra ?? null)}`)
-                  why = keptRefusal(why, { status: 502, code: err.code, message: err.error, host, plan: err.plan ?? null })
-                  last = failure(site, why.status, why.code, why.message)
-                  if (onConsole(host) && consoleRefuses(err.code)) {
-                    it.return?.()
-                    res.body.cancel?.().catch(() => {})
-                    refused = true
+                  device: for (;;) {
+                  const rid = randomUUID()
+                  debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
+                  // an ask that never became an answer throws, as one that never
+                  // reached Trae always has: the turn is not told a model failed
+                  // when the way to it did
+                  const ask = await askTrae(host + "/api/agent/v3/llm_utils_chat", {
+                    method: "POST",
+                    headers: ideHeaders(dev, site, { Accept: "text/event-stream", "X-Request-ID": rid }, askAs),
+                    body: JSON.stringify(sent),
+                    signal: ac.signal,
+                  }, { signal: ac.signal, note: rid, open: (body) => parts(sse(body), Array.isArray(req.tools) ? req.tools : []) })
+                  const res = ask.res
+                  if (traeDebug()) console.error(`trae debug: request ${rid} answered ${res.status} ${res.headers.get("content-type") ?? ""}`)
+                  if (!res.ok) {
+                    const text = await res.text()
+                    const e = errorOf(text)
+                    if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused ${res.status} code=${e.code} message=${JSON.stringify(e.message)}`)
+                    why = keptRefusal(why, { status: res.status, code: e.code, message: e.message || text.trim().slice(0, 300), host, plan: planOfText(text) })
+                    last = failure(site, why.status, why.code, why.message)
+                    if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break fns }
+                    if (res.status === 400 && wrongFunction(e.code)) continue fns
+                    if (flip(e.code)) continue device
                     break fns
                   }
-                  if (wrongFunction(err.code)) {
-                    // another function may take it: this answer's read goes
-                    // with the function it came from, not left hanging
-                    it.return?.()
-                    res.body.cancel?.().catch(() => {})
-                    continue fns
+                  const ct = res.headers.get("content-type") ?? ""
+                  if (!ct.includes("event-stream") && ct.includes("json")) {
+                    // an answer that isn't a stream is an error in a 200
+                    const body = await res.text()
+                    const e = chatError(body)
+                    if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused code=${e.code} message=${JSON.stringify(e.message)}`)
+                    why = keptRefusal(why, { status: 502, code: e.code, message: e.message, host, plan: planOfText(body) })
+                    last = failure(site, why.status, why.code, why.message)
+                    if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break fns }
+                    if (wrongFunction(e.code)) continue fns
+                    if (flip(e.code)) continue device
+                    break fns
                   }
-                  if (flip(err.code)) {
-                    it.return?.()
-                    res.body.cancel?.().catch(() => {})
-                    continue device
+                  const it = ask.it
+                  const { held, done } = ask
+                  const err = held.find((p) => p.error)
+                  if (err) {
+                    if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused in the stream code=${err.code} message=${JSON.stringify(err.error)} extra=${JSON.stringify(err.extra ?? null)}`)
+                    why = keptRefusal(why, { status: 502, code: err.code, message: err.error, host, plan: err.plan ?? null })
+                    last = failure(site, why.status, why.code, why.message)
+                    if (onConsole(host) && consoleRefuses(err.code)) {
+                      it.return?.()
+                      res.body.cancel?.().catch(() => {})
+                      refused = true
+                      break fns
+                    }
+                    if (wrongFunction(err.code)) {
+                      // another function may take it: this answer's read goes
+                      // with the function it came from, not left hanging
+                      it.return?.()
+                      res.body.cancel?.().catch(() => {})
+                      continue fns
+                    }
+                    if (flip(err.code)) {
+                      it.return?.()
+                      res.body.cancel?.().catch(() => {})
+                      continue device
+                    }
+                    break fns
                   }
-                  break fns
+                  if (dev !== a) shaped.add(who)
+                  fnOf.set(who, fn)
+                  refusals.delete(who)
+                  const cut = enterpriseModel(entry) ? TRAE_CUT : 0
+                  const answer = done ? held : chain(held, it)
+                  const got = traeDebug() ? debugEnd(rid, answer, sent.max_tokens || 0, cut) : answer
+                  // the next ask of a reply Trae cut (continued): the same
+                  // request, function, host and session, with the text so far
+                  // as the assistant's, asked for what is left of the limit.
+                  // null when Trae doesn't answer it with a stream: the reply
+                  // then ends cut, as one ask's did.
+                  const more = async (text, left, round) => {
+                    const asked = Date.now()
+                    const again = {
+                      ...req,
+                      max_completion_tokens: undefined,
+                      max_tokens: left > 0 ? left : undefined,
+                      // a reply with no text yet (every round so far only
+                      // reasoned) has nothing to go on from: it is asked again
+                      // with THINK_ON after the request's own turns
+                      messages: [...(Array.isArray(req.messages) ? req.messages : []), ...(text ? [{ role: "assistant", content: text }, { role: "user", content: GO_ON }] : [{ role: "user", content: THINK_ON }])],
+                    }
+                    const body = chatBody(again, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
+                    const id = randomUUID()
+                    debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
+                    // a next ask is asked again when it never became an answer,
+                    // as the first one is: nothing has been read of it yet, and
+                    // the stream is kept alive while it waits (tune.keepEvery).
+                    // open is left off: this answer's own stream reads its first
+                    // event, while the request holds the header wait (askTrae)
+                    const r = (await askTrae(host + "/api/agent/v3/llm_utils_chat", {
+                      method: "POST",
+                      headers: ideHeaders(dev, site, { Accept: "text/event-stream", "X-Request-ID": id }, askAs),
+                      body: JSON.stringify(body),
+                      signal: ac.signal,
+                    }, { signal: ac.signal, note: id })).res
+                    if (traeDebug()) console.error(`trae debug: request ${id} answered ${r.status} ${r.headers.get("content-type") ?? ""} round=${round} wait_ms=${Date.now() - asked}`)
+                    if (!r.ok || !(r.headers.get("content-type") ?? "").includes("event-stream")) {
+                      r.body?.cancel?.().catch(() => {})
+                      return null
+                    }
+                    const p = parts(sse(r.body), Array.isArray(req.tools) ? req.tools : [])
+                    return traeDebug() ? debugEnd(id, p, body.max_tokens || 0, cut) : p
+                  }
+                  // this turn's share of the conversation's record, read when the
+                  // answer ends: a stream waits only a little for it, a body as
+                  // long as the record may settle
+                  const bill = (usage) => turnBilling(a, site, sent.session_id, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body })
+                  const out = await openai(req, cut ? continued(got, sent.max_tokens || 0, cut, more, req.model) : got, () => ac.abort(), site, sent.max_tokens || 0, cut, bill)
+                  // a working reply proves the sign-in (even when the refresh
+                  // fell back to the token already held and signIn is "kept",
+                  // plugins#2749); a non-200 keeps what openai already said
+                  // (e.g. "expired" on a mid-stream 1001)
+                  if (!out.headers.has("X-Magpie-Sign-In")) {
+                    out.headers.set("X-Magpie-Sign-In", out.ok ? "renewed" : signIn)
+                  }
+                  return out
+                  }
                 }
-                if (dev !== a) shaped.add(who)
-                fnOf.set(who, fn)
-                refusals.delete(who)
-                const cut = enterpriseModel(entry) ? TRAE_CUT : 0
-                const answer = done ? held : chain(held, it)
-                const got = traeDebug() ? debugEnd(rid, answer, sent.max_tokens || 0, cut) : answer
-                // the next ask of a reply Trae cut (continued): the same
-                // request, function, host and session, with the text so far
-                // as the assistant's, asked for what is left of the limit.
-                // null when Trae doesn't answer it with a stream: the reply
-                // then ends cut, as one ask's did.
-                const more = async (text, left, round) => {
-                  const asked = Date.now()
-                  const again = {
-                    ...req,
-                    max_completion_tokens: undefined,
-                    max_tokens: left > 0 ? left : undefined,
-                    // a reply with no text yet (every round so far only
-                    // reasoned) has nothing to go on from: it is asked again
-                    // with THINK_ON after the request's own turns
-                    messages: [...(Array.isArray(req.messages) ? req.messages : []), ...(text ? [{ role: "assistant", content: text }, { role: "user", content: GO_ON }] : [{ role: "user", content: THINK_ON }])],
-                  }
-                  const body = chatBody(again, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
-                  const id = randomUUID()
-                  debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
-                  // a next ask is asked again when it never became an answer,
-                  // as the first one is: nothing has been read of it yet, and
-                  // the stream is kept alive while it waits (tune.keepEvery).
-                  // open is left off: this answer's own stream reads its first
-                  // event, while the request holds the header wait (askTrae)
-                  const r = (await askTrae(host + "/api/agent/v3/llm_utils_chat", {
-                    method: "POST",
-                    headers: ideHeaders(dev, site, { Accept: "text/event-stream", "X-Request-ID": id }, askAs),
-                    body: JSON.stringify(body),
-                    signal: ac.signal,
-                  }, { signal: ac.signal, note: id })).res
-                  if (traeDebug()) console.error(`trae debug: request ${id} answered ${r.status} ${r.headers.get("content-type") ?? ""} round=${round} wait_ms=${Date.now() - asked}`)
-                  if (!r.ok || !(r.headers.get("content-type") ?? "").includes("event-stream")) {
-                    r.body?.cancel?.().catch(() => {})
-                    return null
-                  }
-                  const p = parts(sse(r.body), Array.isArray(req.tools) ? req.tools : [])
-                  return traeDebug() ? debugEnd(id, p, body.max_tokens || 0, cut) : p
-                }
-                // this turn's share of the conversation's record, read when the
-                // answer ends: a stream waits only a little for it, a body as
-                // long as the record may settle
-                const bill = (usage) => turnBilling(a, site, sent.session_id, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body })
-                const out = await openai(req, cut ? continued(got, sent.max_tokens || 0, cut, more, req.model) : got, () => ac.abort(), site, sent.max_tokens || 0, cut, bill)
-                // a working reply proves the sign-in (even when the refresh
-                // fell back to the token already held and signIn is "kept",
-                // plugins#2749); a non-200 keeps what openai already said
-                // (e.g. "expired" on a mid-stream 1001)
-                if (!out.headers.has("X-Magpie-Sign-In")) {
-                  out.headers.set("X-Magpie-Sign-In", out.ok ? "renewed" : signIn)
-                }
-                return out
+                if (!refused) break
+                consoleRefused.add(who)
+                a = { ...a, consoleChat: false }
+                await save(toAuth(a, site))
+                readAt.delete(who)
+              }
+              if (v3able && !triedV3 && why && REFUSED.includes(why.code)) {
+                // llm_utils_chat turned the account away with 4011 on every
+                // function and device: its agent task may still answer it
+                const out = await askV3()
+                if (out?.ok) {
+                  onV3.set(who, Date.now())
+                  refusals.delete(who)
+                  return out
                 }
               }
-              if (!refused) break
-              consoleRefused.add(who)
-              a = { ...a, consoleChat: false }
-              await save(toAuth(a, site))
-              readAt.delete(who)
+            // A Trae CN 4011 on one conversation_id can stick to that id
+            // across every account, while a fresh id answers on the same
+            // account (shuishuipingan/trae2api-hub#39). Try the whole ask
+            // once more with a rotated conversation_id before reporting the
+            // 4011; a second 4011 goes out as before, with no third ask.
+            if (convRound === 0 && site.id === "trae-cn" && !ac.signal.aborted && rotationKey && why && why.status !== 429 && REFUSED.includes(why.code) && !taskRefusedRequest(v3Why, site)) {
+              rotateSession()
+              continue
             }
-            if (v3able && !triedV3 && why && REFUSED.includes(why.code)) {
-              // llm_utils_chat turned the account away with 4011 on every
-              // function and device: its agent task may still answer it
-              const out = await askV3()
-              if (out?.ok) {
-                onV3.set(who, Date.now())
-                refusals.delete(who)
-                return out
-              }
+            break
             }
             if (why?.plan != null && last.status !== 401) {
               // the model this plan doesn't have: kept out of this account's

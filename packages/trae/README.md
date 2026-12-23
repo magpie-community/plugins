@@ -651,6 +651,19 @@ last call's alone went on before).
 `MAGPIE_TRAE_DEBUG=1` logs each task asked, how it answered and how its reply
 ended.
 
+### A stuck conversation_id (0.2.91)
+
+Trae CN's 4011 can belong to one `conversation_id` rather than to the account:
+the same id is refused on every account while a fresh id answers on the same
+account (shuishuipingan/trae2api-hub#39, plugins#2836, #2409). When an SSE
+`4011` ends every function, device and the agent task for a Trae CN chat, the
+plugin asks the whole chat once more with a rotated `conversation_id` on the
+same account, and remembers that id in the plugin process for later turns of
+the chat so they do not go back to the stuck one. A second 4011 is reported as
+before: there is no third ask, and an HTTP 429 is never rotated. As far as
+Trae is concerned a rotated id is a new conversation, so its prompt-cache
+prefix and its usage row start over.
+
 ### When an ask doesn't become an answer
 
 An ask that never becomes an answer is asked again, up to three asks
