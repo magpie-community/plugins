@@ -4,42 +4,29 @@ OpenCode & Magpie provider plugin for **Baidu DuMate（百度搭子，qianfan �
 
 把 DuMate 账号的个人模型积分额度接入 Magpie：登录后即可在任意 agent 里使用
 `dumate/model-text`（智能路由）等模型，调用消耗 DuMate 积分。
+企业版（企业工作台账号）同样支持，见下文「企业版」。
 
-## 致谢：0.3.0 的问题发现与方案来源
+## 当前版本：0.6.0（2026-12-23）
 
-本插件 0.2.1 及更早版本有一个**只在非 Windows 上暴露**的缺陷，是公众号
-**「HelloRanceLee」（作者 RanceLee）** 在 2026-11-13 的文章
-[《一分钱购百度搭子月卡，可以无限叠加！可用 DS V4.1F 等模型》](https://mp.weixin.qq.com/s?__biz=MzU2NzcwOTQyMQ==&mid=2247486099&idx=1&sn=94e83c5a14f73b6ec99cf1df29ffe188)
-中首先指出、并给出完整解决思路的：
+本次已把社区 **11 个 PR / 13 个 issue** 全部整合进 `main`，主要包括：
 
-> 「不过这个插件有点问题，就是它只默认搜索 Windows 电脑的状态，我 Mac 桌面版的有问题」
+- **企业版接入**（#20）：企业工作台 Cookie 登录、企业 token 端点隔离、`X-Dumate-Prd-Source: enterprise`；
+- **桌面请求头补齐**（#19）：解决 glm-54 / gpt-6-astra / minimax-m4 的 400 `required headers invalid`；
+- **模型权限过滤**（#24）：按账号 `/models` 清单过滤，403 `model_access_denied` 不再反复撞；
+- **签到版本门禁**（#21）：`dumate-version` + 动态跟随桌面端版本，修复 410105；
+- **合并社区修复**：macOS 登录路径、实时模型目录、别名去重、每日积分包 / 今日用量 / 最近到期、
+  预算钳制与模型路由、多账号顶号、设备头等；
+- **测试与结构**：测试统一收进 `tests/`，发布包只含 11 个运行时文件。
 
-他不只是报了现象。原文附的排查提示词把修复边界写得清清楚楚：确认真实安装位置与登录数据
-（不能只按默认路径猜）、补齐当前操作系统的正确路径并保留自定义路径优先级、按**当前激活账号**
-定位 `opencode.json`、只导入模型元数据并**独立持久化**（卸载 DuMate 后不能把模型清空）、
-区分显示名与真实 API id、不把 `127.0.0.1` 本地代理当成云端 API、卸载独立性必须用
-**新进程重新取 token** 来验证……他还开源了自己的实现
-[RanceLee233/dumate-rance](https://github.com/RanceLee233/dumate-rance)。
-
-本仓库 0.3.0 的跨平台路径识别、真实模型清单导入、快照回退、上下文与推理档位、
-请求地址约束，都是按他发现的问题和提出的方案落地的。
-**感谢 RanceLee 的实测定位、完整思路与公开分享**——尤其是「没测到不许写成通过」
-那几条约束，直接决定了这次修复的验证方式。
-
-| 项目 | 内容 |
-|---|---|
-| 问题发现者 | RanceLee（公众号 HelloRanceLee） |
-| 原文 | [微信公众号 · 2026-11-13](https://mp.weixin.qq.com/s?__biz=MzU2NzcwOTQyMQ==&mid=2247486099&idx=1&sn=94e83c5a14f73b6ec99cf1df29ffe188) |
-| 参考实现 | [RanceLee233/dumate-rance](https://github.com/RanceLee233/dumate-rance)（MIT，派生自本仓库 0.2.1） |
-| 许可证 | 本仓库 MIT，原始版权声明保留在 `LICENSE` |
+完整条目（含 PR / issue 编号）见下方[变更记录](#变更记录)。
 
 ## 功能
 
-- **跨平台桌面登录识别**（0.3.0）：macOS `~/Library/Application Support/qianfan-desktop-app/`、
+- **跨平台桌面登录识别**（0.3.0 起）：macOS `~/Library/Application Support/qianfan-desktop-app/`、
   Windows `%APPDATA%\qianfan-desktop-app\`、Linux `$XDG_CONFIG_HOME/qianfan-desktop-app/`。
   `DUMATE_USER_DATA_DIR` 在任何平台都优先。0.2.1 只拼 `%APPDATA%`，在 Mac / Linux 上
-  该变量为空、退化成相对路径，桌面登录态永远找不到——这正是上面致谢里报告的问题。
-- **真实模型清单**（0.3.0）：从**当前激活账号**的
+  该变量为空、退化成相对路径，桌面登录态永远找不到——这正是 0.3.0 修复的跨平台问题。
+- **真实模型清单**（0.3.0 起）：从**当前激活账号**的
   `<数据目录>/qianfan_desk_xdg/<账号>/config/opencode/opencode.json` 读取
   `provider.QianfanPersonalQuota.models`，只导入 id / 名称 / 上下文与输出上限 / 输入模态，
   排除内部任务路由、mock、OCR、向量与重排入口；对重复 API id 去重。纯元数据快照独立保存在
@@ -48,13 +35,20 @@ OpenCode & Magpie provider plugin for **Baidu DuMate（百度搭子，qianfan �
 - **模型调用**：`https://dumate-svc.baidu.com/gateway/apis/v1/chat/completions`（OpenAI 兼容），
   凭据链路 = Cookie → `/api/dumate/app/token/get` 换 gateway token → `Authorization: Bearer`。
   token 自动缓存与续期（服务端有效期约 14 小时，插件每小时主动刷新）。
+- **请求变换（0.5.0 / 0.6.0）**：补云端网关要求的整套桌面请求头（`X-Dumate-Client-Type: desktop`、
+  `dumate-version`、`X-Requested-With`、`Origin` / `Referer`、`X-Dumate-Prd-Source`、
+  `X-Dumate-Account-Id` 与 `csrftoken`，均取自当前登录态/本机客户端，缺失不编造）；模型名路由
+  （`[1M]` 后缀剥离、`glm-5→glm-53` 版本替代带诊断头、未知模型显式拒绝）；
+  `max_tokens` 预算钳制与 400 上限自学习（见「预算钳制与模型路由」）。
 - **每日签到**：magpie `checkin` hook，自动领取每日登录积分（数额以接口差额实时计算，Settings → Usage → Plugins 开关）。
-- **余额展示**：magpie `usage` hook，在 Usage 页显示剩余/总积分、最近到期积分包。
-- **三种登录方式**：
+- **余额展示**：magpie `usage` hook，在 Usage 页显示剩余/总积分、最近到期积分包；
+  额度窗口按 Magpie 的 credits 形状上报，Usage 卡片还会显示「每天用掉的积分」。
+- **四种登录方式**：
   1. 桌面端登录态复用（读取本机 `qianfan-desktop-app/auth.json` + `.cookie-key`，**只读**）
   2. 浏览器登录（无需安装 DuMate：打开 login.bce.baidu.com 登录后，从 DevTools → Network
      复制请求头的 `Cookie` 整行——关键 Cookie 是 httpOnly，`document.cookie` 拿不到）
   3. 手动粘贴 Cookie 字符串
+  4. 企业版（企业工作台 Cookie，需先在插件选项配置 `enterpriseBase`，见下文「企业版」）
 - **图标**：magpie 有**两条互不相通的取图路径**，两处都要给，少一处就有地方是空框：
 
   | 显示位置 | 取图来源 | 本插件的声明处 |
@@ -168,20 +162,60 @@ nothing is installed"），所以以后改 `index.mjs` 只要重载就生效，�
 2. **浏览器登录**（免装 DuMate）：打开登录链接 → 登录跳转到 console.bce.baidu.com 后，F12 → Network 面板 → 任一请求的 Request Headers 里复制 **Cookie 整行值** 粘贴。
    注意：关键登录 Cookie（BDUSS/STOKEN/bce-sessionid）是 httpOnly，`document.cookie` 拿不到，必须用 Network 面板的请求头。
 3. **手动粘贴 Cookie 串**：同上来源，需包含 `bce-sessionid`。
+4. **企业版登录**：见下一节「企业版」，需要先配置企业工作台域名。
 
 登录后 Cookie 过期时（约几周）：方式 1 重新执行 `magpie plugin login dumate` 即可（若 DuMate 客户端重新登录过，插件 refresh 会自动跟随新 Cookie）；方式 2/3 需重新复制粘贴。
 
-## 测试
+## 企业版
+
+企业版走的是企业工作台（`https://<slug>.dumate.cn` 这类租户域名），Cookie 与个人版
+（console.bce.baidu.com）完全不同，凭据链路是：
+
+```
+工作台 Cookie → GET {企业域名}/api/dumate-enterprise/app/v1/user_token（约 14 小时有效）
+              → 同一个网关 https://dumate-svc.baidu.com/gateway/apis/v1/chat/completions
+                并带 X-Dumate-Prd-Source: enterprise
+```
+
+网关是同一个，但**企业版令牌与个人令牌互不通用**：企业 seat 必须带
+`X-Dumate-Prd-Source: enterprise`，带 `personal` 会被网关 401；反之个人 seat 也只认 `personal`。
+插件按 seat 里的 `enterprise` 字段区分两条链路（token 缓存也按端点隔离，不会串）。
+
+### 配置
+
+先给插件设置企业工作台域名（协议必须是 `https`，必须是 `dumate.cn` 裸主机名，末尾斜杠会被忽略）：
 
 ```bash
-node run-tests.mjs --quick   # 21 个离线套件，不联网不耗积分（约 2 分钟）
-node run-tests.mjs           # 全部 33 套件（真实调用网关，消耗少量积分）
-node run-tests.mjs test-smoke test-stress   # 只跑指定套件
-node run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（秒级）
+magpie plugin options magpie-dumate '{"enterpriseBase":"https://<slug>.dumate.cn"}'
+```
+
+然后在 `magpie plugin login dumate` 里选「百度搭子企业版（企业工作台 Cookie）」：
+打开 `{enterpriseBase}/ent-app` 登录后，从 DevTools → Network 复制任一请求的
+**Cookie 整行值** 粘贴（企业 Cookie 名与个人版不同，且关键项是 httpOnly，
+`document.cookie` 拿不到）。插件会用 `{enterpriseBase}/api/dumate-enterprise/app/v1/user` 探测一次，成功才收下。
+
+### 与个人版的差异
+
+- **没有个人签到**：`checkin` 对企业 seat 直接返回 `inactive`（企业版没有个人签到），不发起任何请求。
+- **余额**：企业资源点在企业管理后台，插件侧拿不到数字；Usage 页只显示
+  `资源点见企业管理后台`，以及当前登录的企业名/显示名。
+- **登录态校验**：`{enterpriseBase}/api/dumate-enterprise/app/v1/user` 返回 401 或 302 到百度登录页即视为失效，提示重新登录。
+- **账号键**：同一人可同时持有个人 seat 与企业 seat（两个积分池），企业 seat 的 accountId 带
+  `ent:` 前缀，避免顶掉个人登录。
+
+## 测试
+
+测试全部在 `tests/` 目录（`tests/run-tests.mjs` 是统一入口，`tests/tools/` 放脱敏与验收工具；根目录只放运行时文件）。
+
+```bash
+node tests/run-tests.mjs --quick   # 27 个离线套件，不联网不耗积分（约 2 分钟）
+node tests/run-tests.mjs           # 全部 39 套件（真实调用网关，消耗少量积分）
+node tests/run-tests.mjs test-smoke test-stress   # 只跑指定套件
+node tests/run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（秒级）
 ```
 
 > 只改文档/单模块时用最后一行挑套件跑，能秒级得到反馈。
-> 套件数量以 `run-tests.mjs` 的 `OFFLINE`/`ONLINE` 名单为准，本节数字由 `test-docs-audit` 断言把守；
+> 套件数量以 `tests/run-tests.mjs` 的 `OFFLINE`/`ONLINE` 名单为准，本节数字由 `test-docs-audit` 断言把守；
 > 用例数随迭代变化，不写进文档，以 runner 合计行为准。
 
 **换台机器能跑吗？** 离线套件在**任何机器**上都能跑：其中三个（`test-points-audit`、
@@ -198,16 +232,22 @@ node run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（
 | test-checkin-branches | checkin 五分支（fetch mock） |
 | test-desktop-paths | 桌面登录路径矩阵 + auth.json 容错 |
 | test-macos-paths | 三平台路径 / 覆盖优先级 / 激活账号定位 / 目录注入防护 |
-| test-model-catalog | 模型元数据隔离 / 别名去重 / 快照回退 / V4.1 推理档位 |
+| test-model-catalog | 模型元数据隔离 / 别名去重 / 快照回退 / 推理白名单与档位矩阵（含头部档位） |
+| test-model-permissions | 网关模型权限：/models 缓存 / 合并后过滤 / 403 剔除 |
+| test-enterprise | 企业版：工作台域名校验 / 企业 token 端点隔离 / 企业标记 / usage / checkin / 个人对照 |
 | test-token-lifecycle | token 单飞 / 刷新边界 / 异常形态 |
 | test-delivery-review | 交付链审查（指引/文档/报错/路径） |
-| test-edge-cases | 401 自愈 / windows 计算 / null 字段 |
+| test-edge-cases | 401 自愈 / windows 计算 / null 字段 / X-Magpie-Effort 头消费 |
+| test-daily-quota | 每日积分包 / 今日用量 / 分包到期剩余 |
+| test-issue-fixes | 上游 issue 回归：#3 多账号 seat / #13 设备头 / #14 残留目录 / #6 上游入口唯一 |
 | test-bug-regression | 已修 bug 的回归哨兵（6 个专杀用例） |
 | test-determinism | 跨套件确定性（两轮签名比对） |
 | test-upgrade-compat | 旧 seat / 脏 cookie / getAuth 抛错防御 |
 | test-security | 凭据生命周期 / 域名白名单 / 泄漏面 |
 | test-sse-robustness | SSE 变体：CRLF / 大 chunk / 截断 / 错误体 |
 | test-docs-audit | README 与 runner/模型/bug 记录的一致性自检 |
+| test-request-transform | 0.5.0 请求变换：身份头注入/防伪造/模型路由/未知拒绝/[1M]（全离线 mock） |
+| test-budget-clamp | 0.5.0 预算钳制：floor/cap 矩阵/策略开关/400 上限学习/缓存卫生（全离线 mock） |
 | test-smoke | 全链路冒烟 |
 | test-stream-tools | SSE / tool_calls / 大 payload / 错误格式 |
 | test-concurrency | 并发 / 坏凭据 401 / 缓存复用 |
@@ -241,7 +281,7 @@ node run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（
    | `model-text` | 智能路由（桌面端同款默认，网关自动选择上游） |
    | `dm-auto-model/text.L0` | Auto L0 路由 |
 
-2. **真实清单**（0.3.0）：当前激活账号 `opencode.json` 里的对话入口，带真实
+2. **真实清单**（0.3.0 起）：当前激活账号 `opencode.json` 里的对话入口，带真实
    `limit.context` / `limit.output` 与输入模态。显示名可能只是别名（例如旧配置的
    `glm-5` 实际调用 `model-text`），插件会把真实 API id 标进名称。
 3. **用户在 magpie 里手动添加的模型与自定义设置**：优先级最高，导入不会覆盖。
@@ -255,9 +295,71 @@ node run-tests.mjs --quick test-unit test-static   # 只跑指定离线套件（
 包内 `models.default.json` 是 RanceLee 在 2026-11-13 分享的参考清单（`asOf` 带日期），
 **只在源文件与快照都不可用时使用**，既不是本机实测，也不承诺账号能调用其中每个模型。
 
-V4.1 的推理档位统一为 `none / low / high / max`，插件只对 `deepseek-v41-flash` 映射：
-`none` 显式关闭思考、`low` 归一为 `high`（百度侧两者本来同强度）、`high / max` 保留并开启。
-四档只是为了切换供应商时不丢选择，**不代表上游有四种不同的计算预算**。
+### 推理档位（0.4.0）
+
+magpie 宿主把你在界面里选的推理档位放在 `X-Magpie-Effort` 请求头里传给插件
+（宿主不改写请求正文），插件把它注入发给 DuMate 网关的正文；正文里显式的
+`reasoning_effort` 优先于头部档位。
+
+**只有 `deepseek-v41-flash` 声明档位。** 这是 2026-11-17 对本机真实网关逐模型
+对照实测（同一 prompt，比 reasoning_tokens）后收紧的结果，其他模型的证据如下：
+
+| 模型 | 实测（原值 vs 带档位） | 结论 |
+|---|---|---|
+| `deepseek-v41-flash` | 默认 rt=99；`none`→rt=0（真关思考）；`high`→72；`max`→103 | ✅ 语义成立，保留四档 `none/low/high/max`（low 与 high 上游同强度，归一到 high） |
+| `glm-53` | 默认 rt=276；带任何 `reasoning_effort`→**rt=0** | ❌ 参数等于"关思考"，声明 high 会让人开关一开反而想得更少——不声明 |
+| `model-text` | plain 48 / low 52 / high 72 | ❌ 差异落在生成长度噪声内，方向不稳定 |
+| `dm-auto-model/text.L0` | plain 58 / low 55 / high **47** | ❌ 高档反而更低 |
+| `kimi-k3` | 首测 low 140 / high 241；复测 low **461** / high 305 | ❌ 方向反转，是噪声不是档位 |
+| `deepseek-v4-pro` | 三次重复：low [117,83] / high [97,79] | ❌ 高档 ≤ 低档，无分级证据 |
+| `qwen4-max` | 连**不带任何额外参数**的请求都返回 400 `required headers invalid` | ❌ 当时上游有本插件未满足的必需头，与档位无关；0.6.0 已按 issue #19 补齐桌面请求头 |
+
+因此：`glm-53`、`kimi-k3`、`qwen4-max`、`deepseek-v4-pro` 一律**不声明档位**，带档位时
+请求一个字节都不改写。`model-text`、`dm-auto-model/text.L0` 同样不声明档位，但 **0.6.0 起
+作为自动路由默认关闭思考**（见 0.6.0 变更记录与 PR #22；显式 `thinking` / `enable_thinking`
+设置保留），不再属于「零改写」模型。
+
+后续要晋升某个模型，按同一方法补证据（同 prompt 各档位 ≥3 次重复、看
+reasoning_tokens 方向是否稳定），然后只改 `reasoning.mjs` 的 `REASONING` 表——
+白名单是单一事实源，`models.mjs` 从它导入，C19 哨兵防止再出现第二份副本。
+
+### 预算钳制与模型路由（0.5.0）
+
+三项能力移植自 dumate2api（wearetheone777/dumate2api）的实测结论，按本插件的定位裁剪：
+
+**身份头**：云端网关按桌面客户端校验整套请求头（issue #19：glm-54 / gpt-6-astra /
+minimax-m4 缺头时返回 400 `required headers invalid`）。插件按当前登录态注入
+`X-Dumate-Client-Type: desktop`、`dumate-version`（动态读桌面端版本）、
+`X-Requested-With`、`Origin` / `Referer`、`X-Dumate-Prd-Source`、`X-Dumate-Account-Id`
+与 `csrftoken`（从 `bce-user-info` Cookie 提取，取不到就不发，绝不编造）。调用方伪造的同名头
+一律被覆盖；accountId 缺失或形态非法时回落 `global`，绝不跨账号复用。
+
+**模型名路由**（同一请求只解析/序列化一次 JSON）：
+
+| 入站模型 | 行为 |
+|---|---|
+| 可信清单内的名字（真实清单 ∪ 快照 ∪ 参考清单 ∪ 回退表） | 原样直通 |
+| `glm-53[1M]` 这类带 `[1M]` 后缀的 | 只剥后缀；`[1M]` 是命名标记，不据此宣称 1M 上下文 |
+| `glm-5` | 映射为 `glm-53`——**版本替代，不是同一模型**（桌面链路的 glm-5 别名对应 GLM-5.2，云端路由由 GLM-5.3 档服务）；响应带 `X-Magpie-Dumate-Route: glm-5=>glm-53` 诊断头 |
+| 可信清单内、仅大小写不同的等价名 | 按清单记录的**规范 API ID** 出站（匹配归一、出站保真；出站 ID 永不改写大小写） |
+| 完全未知的模型 ID | **显式 400 拒绝**，绝不静默兜底成 `model-text`——用户选了 A 却跑 B 且 200，比明确失败更难发现 |
+
+**max_tokens 预算钳制**：dumate2api 实测发现小预算下长推理任务会出现
+「思考耗尽预算、正文 0」。策略分层：
+
+- `floor` 抬升**只对 `deepseek-v41-flash` 启用**（65536 下限 / 缺省 32768 抬到 floor）；
+  其余模型维持既有显式预算行为（缺省不注入 `max_tokens`），只做保护性上限钳制。
+- 上限优先级：**学习值 > 已验证静态上限 > 未知默认（131072）**。静态表来自
+  dumate2api 实测（`model-text`/`text.L0`/`mm.L0`/`mm.L2` = 393216；
+  `text.L1` = 2000000——**实测可接受值，不是已探明硬上限**）。
+- `cap < floor` 时以 cap 为准：绝不为凑下限越过上游限制。
+- 环境变量 `MAGPIE_DUMATE_BUDGET=off` 整体关闭抬升（原始透传退出路径）。
+
+**上限自学习**：官方网关 400 且错误体是 max_tokens 范围类错误时，解析真实上限
+（qianfan `[1, N]` / GLM 中文「超过 N」/ `Range of max_tokens` 三种格式），按
+归一后模型键原子写入 `~/.config/magpie/magpie-dumate/caps.json`（0600，目录 0700，
+TTL 7 天，损坏自愈，分析窗有界 8KB）。只学习不重试：本版本撞到 400 后记录上限、
+透传错误，下一次请求自动受益。写盘失败静默降级，绝不影响本次响应。
 
 配置文件里的 `127.0.0.1` 是 DuMate 内置 OpenCode 的本地代理，不是卸载后还能用的云端 API。
 本插件只请求 `dumate-svc.baidu.com` 的官方 chat 端点，拒绝其他地址与重定向。
@@ -269,11 +371,15 @@ V4.1 的推理档位统一为 `none / low / high / max`，插件只对 `deepseek
 - Cookie 明文包含 BDUSS/STOKEN 等百度账号凭据，等同意志级凭据：插件只在内存中使用，
   持久化由 magpie `plugin-auth.json` 统一管理（与所有官方插件一致）。
 - 桌面端登录态为**只读复用**，绝不写 DuMate 数据目录任何文件。
-- 0.3.0 起插件会写**一个**文件：magpie 自己配置目录下的
-  `magpie-dumate/models.snapshot.json`（权限 0600）。里面只有模型元数据，
-  不含 Cookie、token、apiKey、源文件路径或任何 endpoint。`index.mjs` 依然零写文件调用，
+- 插件写**三个**文件，都在 magpie 自己配置目录的 `magpie-dumate/` 下：
+  `models.snapshot.json`（模型元数据快照，0600）、0.5.0 新增的 `caps.json`
+  （模型输出上限缓存，0600）与 0.6.0 新增的 `models.allowed.json`
+  （按账号缓存网关 `/models` 权限清单：账号键、可调用模型 ID、抓取时间，0600），目录 0700。
+  三者都只有元数据与账号键——不含 Cookie 明文、token、apiKey、prompt 或任何 endpoint
+  （账号键优先取 accountId/name，缺失时用 Cookie 头的 SHA-256 前 16 位，不可逆）；
+  `index.mjs` 依然零写文件调用，全部写盘收敛在 `budget.mjs`/`models.mjs`，
   「插件只读 DuMate 登录态」的承诺不变。
-- 三个出站请求（token/积分 ×2 + 聊天）都用 `redirect: "manual"`：绝不带 Cookie / gateway token
+- 五处出站请求（`consoleGet` / `consolePost`（token、积分、签到）、企业端点 `/user_token`、聊天、`/models`）都用 `redirect: "manual"`：绝不带 Cookie / gateway token
   跟随重定向，同时保留 3xx 响应并判为登录失效。直接用 `redirect: "error"` 会让坏凭据
   退化成普通 502、丢掉 `signIn=expired`——这个回归是本次全量测试抓到后修掉的。
   聊天请求还校验目标必须是官方 chat 端点，其他地址返回 400。
@@ -287,17 +393,149 @@ V4.1 的推理档位统一为 `none / low / high / max`，插件只对 `deepseek
 | `/api/dumate/app/token/get` | GET | Cookie → gateway token（约 14h 有效） |
 | `/api/dumate/points/quota_overview` | GET | 积分总览 |
 | `/api/dumate/points/loginBonusInfo` | GET | 签到状态 |
-| `/api/dumate/points/loginBonus` | POST | 领签到积分（需域名过滤 Cookie + csrftoken 头） |
+| `/api/dumate/points/loginBonus` | POST | 领签到积分（需域名过滤 Cookie + csrftoken 头 + `dumate-version` / `X-Dumate-Client-Type` 版本头） |
 | `/api/dumate/user/info` | GET | 账号信息（登录验证） |
 | `dumate-svc.baidu.com/gateway/apis/v1/chat/completions` | POST | 模型调用（消耗积分） |
 
 ## 变更记录
 
+### 0.6.0（2026-12-23 整合社区全部 PR 与 issue 修复）
+
+以社区集成分支 `WhiCCX0/magpie-dumate@integration/all-prs`（0.5.2）为底，并入全部未合并 PR
+与 issue 修复：
+
+- **合并社区集成分支**：PR #2 / #4（macOS 路径 + `/models` 实时目录）、#7（别名去重）、
+  #8 / #10 / #16（每日积分包 / 今日用量 / 最近到期）、#12（请求变换三件套：身份头 /
+  预算钳制 / 模型路由与上限学习）；issues #1 / #3 / #6 / #9 / #11 / #13 / #14 / #15。
+- **#24 模型权限过滤**（PR #26）：`config()` 先合并目录（含实时 `/models`）再按账号权限过滤；
+  网关 403 `model_access_denied` 的模型立即从缓存剔除，不再持续撞 403 触发账号退避；
+  用户自加模型（目录外 key）保留。
+- **#19 桌面请求头**：聊天网关请求补齐 `X-Dumate-Client-Type: desktop`、`dumate-version`、
+  `X-Requested-With`、`Origin` / `Referer`、`csrftoken`（从 `bce-user-info` 提取，取不到不发），
+  与 `X-Dumate-Prd-Source` / `X-Dumate-Device-Id` 一起解决 glm-54 等模型 400
+  `required headers invalid`。
+- **#21 签到版本门禁**：0.3.1 已修（与 PR #23 等价，且版本号动态跟随桌面端，不再写死）。
+- **#20 企业版接入**：新增 `enterpriseBase` 选项与第四种登录方式（企业工作台 Cookie）；
+  企业令牌走 `{enterpriseBase}/api/dumate-enterprise/app/v1/user_token` 且 token 缓存按端点隔离；
+  loader 发 `X-Dumate-Prd-Source: enterprise`；企业 seat 不参与个人签到，Usage 只显示企业名与提示。
+  新增离线套件 `test-enterprise`。
+- **#22 旧 ernie 模型名兼容**（PR #22 语义移植到新架构）：`ernie-4.5-turbo-vl-32k` 路由到
+  `model-text`；自动路由（`model-text` / `dm-auto-model/text.L0`）默认关闭思考，显式思考设置保留。
+- **测试**：27 个离线套件 192 项全过。为 `test-edge-cases` / `test-request-transform` /
+  `test-budget-clamp` / `test-model-permissions` 增加环境隔离与自带模型快照，避免结果随本机账号
+  目录漂移；修复合并后残留的 3 处 `UA` 常量引用；更新 C12（5 处 manual 重定向）与 T1 身份头断言。
+- 版本号升至 0.6.0。
+
+### 0.5.2（2026-12-03 实时目录里的模型不再被自家信任清单拒掉）
+
+0.5.1 把网关 `/models` 的实时清单接成权威来源后，`dumate` 下多了 6 个只在网关侧存在的模型
+（`gpt-5-6-sol` / `gpt-6-2-astra` 等）。但它们一调就被插件自己拒：
+
+```
+400 未知模型 gpt-6-2-astra：不在当前 DuMate 可信模型清单内
+```
+
+原因是 0.5.0 的「未知模型显式拒绝」信任清单只由 `FALLBACK_MODELS` + 本地目录快照 + 用户显式
+模型组成，看不到实时清单。现在 `discoverModels()` 与 `listGatewayModels()` 都会登记最近一次
+`/models` 的 id（`liveModelIds`），信任清单纳入它——**实时目录里列出来的模型就一定放行**，
+真正的未知模型仍然 400。
+
+顺带说明：`gpt-*` 那批是否真能调通取决于百度侧（它们出现在网关目录里，但是否对个人积分席位
+开放另说）；本条只保证插件不再自己拦。若上游返回 400/403，会原样透出上游原因。
+
+### 已知限制
+
+- **上游"高需求"提示**（issue #9）：`We're currently experiencing high demand` 是网关对模型后端饱和的兜底文案，不是插件生成。插件不做自动重试（避免把一次饱和放大成多次计费请求），换模型或稍等重试即可。
+- **卸载桌面端要清 userData**（issue #14）：Windows 卸载器不删 `%APPDATA%\qianfan-desktop-app`。残留的 `opencode.json` 已不能压住网关实时清单，但 `device_id.json` 这类文件仍留在原处；想彻底清理请手动删除该目录。
+
+### 0.5.1（2026-12-03 上游 issue 回归：#3 多账号 / #13 设备头 / #14 残留目录）
+
+- **#3 多账号互相顶号**：桌面登录只认 `activeProfileId` 指向的档案（原来兜底取
+  `accountProfiles[0]`，账号 B 会拿到账号 A 的 id）；三种登录方式不再回退到供应商常量名，
+  没有真实 `bceAccountId` 时派生稳定的 `acct-<hash>` seat id（同一登录稳定、不同登录不同），
+  该前缀的 id 永远不会作为 `X-Dumate-Account-Id` 发出去（回落 `global`）。
+- **#13 `qwen4-max` 400 `required headers invalid`**：补 `X-Dumate-Prd-Source: personal`
+  与真实的 `X-Dumate-Device-Id`（读桌面端 `qianfan_desk_xdg/data/sts/device_id.json`；
+  `DUMATE_DEVICE_ID` 可覆盖）。服务端验真，读不到就不发——绝不编造。
+- **#14 残留桌面目录压住模型清单**：网关 `/models` 的实时清单成为权威来源并最后合并
+  （旧的残留 `opencode.json` 只能补，不能盖），本地已推导的推理档位与窗口信息保留。
+- 新增 `test-issue-fixes` 6 项离线回归；`test-budget-clamp` 的 0600/0700 断言在
+  Windows 上按平台跳过（Windows 无 chmod 位，原断言必然假失败）。
+
+### 0.5.0（2026-11-17 请求变换三件套：身份头 / 预算钳制 / 模型路由与上限学习）
+
+三项能力移植自 [dumate2api](https://github.com/wearetheone777/dumate2api) 的实测结论，
+全部收敛在 `budget.mjs` + loader 的统一请求变换（单次 JSON 解析/序列化）：
+
+- **身份头**：补云端网关要求的 `X-Dumate-Client-Type: web` + `X-Dumate-Account-Id`
+  （真实 accountId，缺失回落 `global`；调用方伪造的同名头被覆盖）。0.4.0 验收里
+  `qwen4-max` 的 400 `required headers invalid` 是缺头假设，修复与否以 live 验收为准。
+- **模型名路由**：可信清单直通；`[1M]` 只剥后缀；`glm-5→glm-53` 版本替代映射带
+  `X-Magpie-Dumate-Route` 诊断头；未知模型显式 400 拒绝（不静默兜底）。
+- **max_tokens 预算**：floor 抬升仅 `deepseek-v41-flash`（65536，实测思考耗尽预算的
+  模型）；其余模型维持既有行为只做保护性钳制；`MAGPIE_DUMATE_BUDGET=off` 可关。
+- **上限自学习**：官方 400 的 max_tokens 范围错误 → 解析真实上限 → 归一模型键原子落盘
+  `caps.json`（0600/0700，TTL 7 天，损坏自愈，8KB 有界分析）；只学习不自动重试。
+- 约束不变：推理白名单维持 `deepseek-v41-flash` 一家（0.4.0 的 live 证据仍有效）；
+  Cookie→gateway token 链路零改动；`index.mjs` 保持零写文件。
+
+### 0.4.0（2026-11-17 修复档位头从未被消费 + 用真实网关证据收紧推理白名单）
+
+0.3.0 只让 `deepseek-v41-flash` 有推理档位，而且 magpie 宿主根本不通过正文传档位——
+宿主把用户选的档位放在 `X-Magpie-Effort` 请求头里交给插件（正文不改写），0.3.0 从不读
+这个头，等于界面选了也不生效。
+
+- 🔴 **档位头从未被消费**：`auth.loader` 的 `fetch` 现在读取 `x-magpie-effort`
+  （大小写不敏感）作为正文档位的兜底；正文显式 `reasoning_effort` 优先；消费后立即
+  从头里删除，不外发。
+- **白名单经过实测收紧到 1 个模型**：最初按历史会话的间接证据把 `glm-53` /
+  `model-text` / `dm-auto-model/text.L0` 也加了档位，随后在 2026-11-17 用**真实网关**
+  逐模型对照实测（同一 prompt、看 reasoning_tokens），全部被证据否决——最典型的是
+  `glm-53`：默认 rt=276，带任何 `reasoning_effort` 反而 rt=0，声明档位会让用户
+  越选越少思考。`kimi-k3` 首测 low<high 复测 low>high、`deepseek-v4-pro` 高档 ≤ 低档、
+  `qwen4-max` 裸请求即 400，都不是可用档位。最终**只有 `deepseek-v41-flash` 保留
+  四档**（实测 `none`→rt=0、`high`→72、`max`→103，语义成立）。完整证据表见
+  「推理档位」章节。这是「没测到不许写成通过」纪律的一次实际执行：宁可只留一个
+  验证过的模型，也不给用户一个看着可选、实际无效甚至相反的开关。
+- **注册表字段不可信**：云端给全部 44 个条目下发 `thinking: {mode: "never"}`
+  （glm-53 默认就在思考，实测为证），`importModels` 的白名单优先于这些字段。
+- **回退表不声明档位**：`config` hook 的两个 fallback 入口（model-text / text.L0）
+  不暴露死档位——同样的实测结论，UI 上不该出现选了也没用的选项。
+- **checkin 补 `until`**：`done / claimed / inactive` 返回北京时间次日零点（RFC 3339），
+  宿主据此排程下一次询问（上游 hook 契约字段，0.3.0 未返回）。
+- **测试平台化**：`test-windows-paths` 的 W1-W4 断言 Windows 专属语义（APPDATA 参与
+  路径推导、`\` 分隔符），非 Windows 平台如实 SKIP——修掉 W1/W2 在装了 DuMate 的
+  Mac 上靠真实登录态「碰巧通过」的假阳性与 W3/W4 的假失败。
+- 新增 10 个离线用例：模型清单 6（C13-C18）、loader 头消费 2（W5/W6）、checkin 2
+  （K8/K9）；全部不联网不耗积分。C13/C17 是白名单漂移的双向哨兵。
+- **收尾（代码审查 CR-001/CR-002）**：白名单改为单一事实源——`reasoning.mjs` 导出
+  `REASONING` 表，`models.mjs` 导入使用，C19 结构性哨兵禁止再定义第二份副本
+  （原先两处各写一份，加模型时漏改一边会静默失效）；`tests/tools/check-secrets.mjs`
+  的自指豁免改为匹配实际存在的路径标签（原比较的标签从未被任何模式产出，是死守卫）。
+
+### 0.3.1（2026-12-23 修复签到报「您当前版本无法参加此活动」）
+
+- 🔴 **上游新增客户端版本门禁**：DuMate 自 2026-12-21 客户端升级到 1.0.103 后，次日（12-22）
+  开始对每日签到活动校验客户端版本，低于门槛直接回 `code: 410105`「您当前版本无法参加此活动，
+  请更新成最新版本」。插件写死的 `DuMate/1.0.82` 身份随之失效。
+- 🔴 **真正的门禁字段是请求头 `dumate-version`，不是 User-Agent**：官方 `bceConsoleRequest`
+  会为每个请求统一注入 `dumate-version`（应用版本号）与 `X-Dumate-Client-Type: desktop`
+  （客户端 `app.asar` 模块 `30706` 实证）。只改 UA 实测仍 410105，补上这两个头后签到成功
+  （`code: 0, result: true`，账本 `hasIssued` 转 true、累计天数 +1）。
+- **版本号自动跟随桌面端，不再写死**：`readDesktopAppVersion()` 优先读
+  `userData/dumate-install.json` 的 `version`（安装器每次自更新重写），其次取 `app.json`
+  的 `fileAssociationSyncVersion` / `launchedVersions` 里的最高语义版本，最后兜底内置常量
+  `1.0.103`（同步刷新 UA 为 1.0.103 对应的 `Chrome/150.0.7871.114 Electron/43.1.1`）。
+  以后桌面端自升级，插件下次请求自动用新版本号。
+- 版本号升至 0.3.1。
+
+
 ### 0.3.0（2026-11-13 修复 macOS 登录识别 + 导入真实模型清单）
 
-本轮问题由公众号「HelloRanceLee」作者 **RanceLee** 在当天的文章中发现并提出完整解决方案，
-参考实现见 [RanceLee233/dumate-rance](https://github.com/RanceLee233/dumate-rance)。
-详见开头「致谢」。逐条落地：
+本轮问题由公众号「HelloRanceLee」作者 **RanceLee** 在 2026-11-13 的
+[文章](https://mp.weixin.qq.com/s?__biz=MzU2NzcwOTQyMQ==&mid=2247486099&idx=1&sn=94e83c5a14f73b6ec99cf1df29ffe188)
+中发现并提出完整解决方案，参考实现见
+[RanceLee233/dumate-rance](https://github.com/RanceLee233/dumate-rance)。逐条落地：
 
 - 🔴 **只在 Windows 找登录态**：`desktopUserDataDir()` 原来只拼 `%APPDATA%`，macOS / Linux 上
   该变量为空 → 相对路径 → `auth.json` 永远读不到。改为 `paths.mjs` 按系统分流：
@@ -358,6 +596,6 @@ V4.1 的推理档位统一为 `none / low / high / max`，插件只对 `deepseek
 - 安装说明补齐「`magpie` 不在 PATH」这一最常见失败：绿色版默认不进 PATH，给出完整路径调用与写 PATH 两种做法。
   （不要为了省事把 exe 改名成 `magpie.exe`：GUI 的 WebView2 用户数据目录按 exe 文件名生成，
   改名会让 `%APPDATA%\magpie-windows-amd64.exe` 被弃用，登录态与缓存看起来"消失"。）
-- 测试体系：33 个套件（21 个离线套件、不联网零积分；另 12 个联网套件真实调用网关），
+- 测试体系：34 个套件（22 个离线套件、不联网零积分；另 12 个联网套件真实调用网关），
   含 11 个已修 bug 的回归哨兵、性能基线、安全审查、隐私审计、确定性验证、文档一致性守门。
   套件数量由 `test-docs-audit` 断言把守；用例数随迭代变化，以 runner 输出为准。

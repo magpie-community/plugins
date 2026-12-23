@@ -15,6 +15,14 @@
 - **额度与并发**　手动和周期测试均不设账号数量或单批测试总次数上限。每个账号每批 1–10 次，同时执行的请求数按并发设置（1–10）控制，超出并发的任务排队。新安装默认并发 3，升级保留已保存值。手动、周期和自动复测都会消耗真实额度。后台巡检约每 15 秒执行一次，关闭网页后继续运行，需插件服务在线。
 - **自动评分**　默认 60–120 秒含边界，完成耗时合格记 60 分，超出记 0 分并标记降智。评分阈值默认 60 分。可人工复评或覆盖状态。失败、限额和取消均不评分，不增减连续降智次数。插件不自动判图。
 
+## 页面断线时
+
+页面会自动重试读取状态。连续连接失败时，会请求[插件服务首页](https://github.com/yetone/magpie/blob/e154da48523d70205c13e713d0d03ee497bd94ae/internal/gui/pageservice.go#L126-L144)，让支持此机制的 Magpie Web 尝试唤醒宿主。宿主已更换页面凭证时，插件会重新打开页面。有未保存的设置、打开的复评窗口或正在提交的操作时，会先保留页面，请复制需要保留的内容后点「重新打开页面」。
+
+账号同步缓慢时，服务最多回传一分钟内的上次成功快照。页面保留上次显示的内容并标明时间，恢复后提示自动消失。点右上角「刷新」可立即重试。测试、保存和评分都不会因重连自动重发，未收到操作确认时请先核对队列或设置。
+
+若 Magpie 本身不可用、服务端口被占用或原页面转发地址已经失效，页面无法自行修复。请先从 Magpie 重新打开插件，再检查容器日志中对应时间的 `plugin page` 和 `[pelican-eval]` 记录。分享日志前请遮盖页面地址中的令牌、账号和密钥。
+
 ## 轮测与调度保护
 
 启用滚动轮测并配置本机管理密钥后，只有实际取得测试位的账号会暂时停止普通调度。通过且符合评分阈值的账号恢复调度，降智账号保持停调。测试取消或网络失败时，插件尝试撤销临时停调。用户原本关闭的账号不会被自动打开。没有密钥时仍可测试和记录结果，无法控制 Magpie 开关。
@@ -80,7 +88,7 @@ magpie plugin list
 
 ```sh
 C=magpie
-PKG=magpie-pelican-eval-0.9.1.tgz
+PKG=magpie-pelican-eval-0.9.2.tgz
 (cd /tmp && sha256sum -c "$PKG.sha256") &&
 docker exec -i "$C" sh -ec '
   dir=/config/magpie/plugin-sources/pelican-eval
@@ -170,7 +178,7 @@ node scripts/ui-smoke.mjs --screenshots
 在 Linux 或 WSL 的 Docker 环境中验证打包结果。脚本使用固定摘要的 Magpie 官方 amd64 镜像，容器没有外部网络，只挂载安装包和测试夹具。测试使用镜像内的 Node.js 和模拟账号，无法代替真实订阅的端到端验证。
 
 ```sh
-bash scripts/docker-check.sh dist/magpie-pelican-eval-0.9.1.tgz
+bash scripts/docker-check.sh dist/magpie-pelican-eval-0.9.2.tgz
 ```
 
 [维护者发布指南](https://github.com/BeanPaste233/magpie_pelican_eval/blob/main/docs/releasing.md) · [设计与首次实机验证](https://github.com/BeanPaste233/magpie_pelican_eval/blob/main/docs/pelican-eval-scheduling-final-plan.md) · [Magpie 插件开发文档](https://usemagpie.ai/docs/zh/plugins)

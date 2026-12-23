@@ -144,3 +144,7 @@ node verify/verify-hooks.mjs              # 可选 [插件目录]
 两个脚本都不打印、不写入任何凭据。`verify-hooks.mjs` 会实际领取当天尚未领取的签到奖励，
 并从 `~/.config/magpie/plugin-auth.json` 就地读取已保存的登录，`MONKEYCODE_AUTH` 可换文件路径。`verify-installed.mjs` 的 ultra 档用例
 在账号无权限时同样 PASS——`403` 且未标记登录失效即符合预期，明细注明 expected。
+
+## 许可证
+
+本项目自有代码采用 [MITNC-1.0（MIT + NO CLAUDE）](LICENSE) 许可证。`package.json` 的 `magpie.icon` 字段内嵌的 MonkeyCode 官方 Logo 不在授权范围内；第三方素材和依赖保留各自的权利与条款。

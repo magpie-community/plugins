@@ -2,11 +2,11 @@
 
 **无需 Grok Build（Cursor）订阅也能用**：本插件把 **Magpie** 中配置的模型与路由组接入 Grok Build 的模型菜单，默认隐藏 Grok Build Auto 入口，保留 Grok Build 原有登录与 Tab 补全；也可开启「显示 Grok Build 官方模型」，让官方模型与 Magpie 模型同时可选。
 
-- **当前版本**：`0.3.21`（本地增强版；引擎 `0.2.61`）
+- **当前版本**：`0.3.22`（本地增强版；引擎 `0.2.62`）
 - **适配范围**：Grok Build（Cursor）3.28.x ～ 3.36.4（已适配 3.34.23 / 3.35.4 / 3.36.4）；控制台会读取本机实际版本，超出范围时标记「未验证」并建议先运行自检
 - **平台支持**：macOS（Apple Silicon / Intel x64）、Windows x64、Linux x64 / arm64；守护方式、证书信任、自启动与平台差异见 [docs/install.md](docs/install.md)
-- **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.61`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
-- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.21`，也支持本机源码安装
+- **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.62`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
+- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.22`，也支持本机源码安装
 - **变更记录**：[CHANGELOG.md](CHANGELOG.md)
 - **文档入口**：[图文教程](docs/plugin-usage.md) · [安装与平台](docs/install.md) · [控制台](docs/console.md) · [客户端接入](docs/integrations.md) · [原理详解](docs/architecture.md) · [常见问题](docs/faq.md) · [能力清单](docs/capabilities.md) · [升级原理](docs/upgrade-from-upstream.md) · [开发指南](docs/development.md) · [文档中心](docs/README.md)
 
@@ -49,7 +49,7 @@ Grok Build 的 Agent / Composer 默认只认自家订阅与官方后端。通过
 ### 1.3 核心能力
 
 - Agent / Composer 对话（含流式文本、思考过程）与工具调用循环（读写文件、执行命令、MCP）。
-- Magpie 模型目录（每 15 秒同步）、路由组，以及模型显示名、顺序、隐藏、请求格式与默认 Context / Effort 预设控制。
+- Magpie 模型目录（每 15 秒同步）、路由组，以及模型（显示名、顺序、菜单显示、请求格式与默认 Context / Effort / Fast 预设）控制。
 - 官方模型与 Magpie 模型共存（控制台开关，默认关闭；Magpie 模型带 `MAGPIE` 角标）。
 - 多代理与上下文：Multitask 后台子代理、Task 子代理继承推理强度 / Fast / 上下文档位、MCP 目录精简与默认 Context 跟随模型声明窗口。
 - 控制台：启停与强制重置、分层自检、日志归类与脱敏诊断包、数据库清理与自动保留、Grok Build 存储浏览与清理、版本更新。
@@ -153,7 +153,7 @@ Grok Build ◀──POST /agent.v1.AgentService/RunSSE────── 桥接
 从 Magpie 插件页安装（推荐）：在 **Magpie → Plugins** 添加固定版本地址：
 
 ```text
-github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.21
+github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.22
 ```
 
 本机源码安装：
@@ -195,7 +195,7 @@ Magpie 的代理卡片内部是内置 UI，插件无法把控件插进那张卡�
 - 打开后跳转到本机控制台 `127.0.0.1:3580`（首次进入的引导页可修改端口）。
 - `magpie.actions` 的菜单项对全部 Agent 行生效；从其他 Agent 行打开时会提示该入口只服务于 Grok Build（Cursor）· Magpie Bridge。
 
-控制台提供启动 / 停止 / 状态 / 重启、强制重置、运行模式、可编辑参数、模型显示名、请求格式与默认 Context / Effort 预设、快捷入口、日志与诊断、Grok Build 存储、最近调用、版本更新、分层自检与 Grok Build 版本检查；各卡片详细说明见 [docs/console.md](docs/console.md)。
+控制台提供启动 / 停止 / 状态 / 重启、强制重置、运行模式、可编辑参数、模型（显示名、菜单显示、顺序、请求格式与默认 Context / Effort / Fast 预设）、快捷入口、日志与诊断、Grok Build 存储、最近调用、版本更新、分层自检与 Grok Build 版本检查；各卡片详细说明见 [docs/console.md](docs/console.md)。
 
 控制服务只监听 `127.0.0.1:3580`（可在引导页修改，约 2 秒切换），每次启动生成随机口令，并校验 `Host` 与 `Origin`。它由 Magpie 插件宿主拉起，**后台桥接停止时仍能点「启动」**。`magpie web`（浏览器远程）下无法访问本机环回地址，控制台不可用。顶部「刷新页面」右侧的 GitHub 链接通过本机默认浏览器打开本项目仓库；地址取自 `package.json` 的 `homepage` / `repository`，未配置时自动隐藏。
 

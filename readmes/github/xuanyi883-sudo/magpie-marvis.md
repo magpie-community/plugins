@@ -17,8 +17,6 @@ magpie plugin add github:xuanyi883-sudo/magpie-marvis
 | 方式 | 说明 |
 | --- | --- |
 | QQ 登录 / 微信登录 | 打开一个独立的浏览器窗口，授权完窗口自己关掉 |
-| 从本机 Marvis 导入 | 需要本机装着并登录了 Marvis 客户端。**Windows 专属** |
-| QQ / 微信登录（粘贴回调地址） | 给没有浏览器的机器用。在别处登录后，把地址栏里 `…marvis_oauth?login_type=QC&code=…` 整条粘回来 |
 
 每个账号会分到一个独立的设备 guid，所以多个号能并存。**guid 换掉就会掉登录态**。
 
@@ -26,7 +24,7 @@ magpie plugin add github:xuanyi883-sudo/magpie-marvis
 
 必需。上游从 2026-11-18 起要求每个请求带一枚真 qimei36，随机串和合成值一律返回 `4100404`。
 
-这枚值**不是我们算的，是官方 Marvis 客户端在它的 Beacon SDK 里算的**，而且和这台机器绑定。仓库已经把官方 macOS 版 Beacon SDK 打包进 `native/`，macOS 用户装上插件就能自动算本机真指纹，什么都不用填。
+这枚值**不是我们算的，是官方 Marvis 客户端在它的 Beacon SDK 里算的**，而且和这台机器绑定。仓库已经把官方 macOS 版和 Windows 版 Beacon SDK 分别打包进 `native/` 和 `native/win32/`，两个平台装上插件就能自动算本机真指纹，什么都不用填。
 
 三条实测结论（2026-12-23，两个账号对照）：
 
@@ -44,11 +42,11 @@ Beacon SDK 会根据**它所在机器的硬件信息**动态算一枚指纹。�
 
 - 同一台机器上，怎么算都是同一枚
 - 把 `native/` 下的文件拷到别的机器，算出来的是**那台机器**自己的指纹
-- 这三个文件里不存任何人的指纹，只是算法本体，谁用都不泄露别人
+- 这些文件里不存任何人的指纹，只是算法本体，谁用都不泄露别人
 
 ### Windows 用户
 
-Windows 版官方客户端用的是另一套 SDK（`beacon_napi.node` + `qimei.dll` + `beacon_sdk.dll` + `beacon_wrapper.dll`），需要自行从 Windows 版客户端取，放进 `native/` 并手写 `native/keys.json`（`appKey` 用 `0WIN06Y06DKV1IUQ`）。凑不齐就走下面的配置文件方式。
+Windows 版用的是另一套 SDK（`beacon_napi.node` + `qimei.dll` + `beacon_sdk.dll` + `beacon_wrapper.dll`），随仓库放在 `native/win32/`；`native/keys.json` 的 `win32` 节点里是 Windows 的 appKey（`0WIN06Y06DKV1IUQ`）和版本号。装上插件就自动算本机真指纹，不用自己拷文件。Windows 上 qimei 是异步算的（约 1 秒出值），插件会自动等它。
 
 ### 官方客户端升级后
 
@@ -70,18 +68,30 @@ appKey 和版本号可能会变。macOS 上重跑一次 `sh scripts/install-nati
 
 ## 模型
 
-2026-12-23 实测能用的 8 个（官方客户端用量表 + 直连上游两个账号确认）：
+2026-12-23 实测能用的 9 个（官方客户端用量表 + 直连上游两个账号确认）：
 
-| 显示名 | 实际模型 | 能力 |
-| --- | --- | --- |
-| deepseek-v4.1-flash-official | DeepSeek V4.1 Flash 官方版 | 思考、工具、看图 |
-| deepseek-v4.1-flash-external | DeepSeek V4.1 Flash 外部版 | 思考、工具、看图 |
-| deepseek-v4-flash-official | DeepSeek V4 Flash 官方版 | 思考、工具、看图 |
-| deepseek-v4.1-flash-external-antidowngrade | DeepSeek V4.1 Flash 外部版（防降级路由） | 思考、工具、看图，不受账号级改路由影响 |
-| deepseek-v4-flash-volcengine | DeepSeek V4 Flash 火山引擎版 | 思考、工具 |
-| hy4 | 混元 Hy4 | 思考、工具、看图 |
-| hy4-flash | 混元 Hy4 Flash | 思考、工具、看图 |
-| HY-Vision-2.0-instruct | HY-Vision 2.0 | 看图、OCR，上下文 32,000，不生图 |
+| 在 magpie 里选的名字（显示名） | 发给上游的槽位 | 是什么 | 能力 | 上下文 |
+| --- | --- | --- | --- | --- |
+| deepseek-v4.1-flash-official | 同名 | DeepSeek V4.1 Flash（默认模型） | 思考、工具、看图 | 1M |
+| deepseek-v4.1-flash-external | 同名 | DeepSeek V4.1 Flash，另一条通道 | 思考、工具、看图 | 1M |
+| deepseek-v4-flash-official | 同名 | DeepSeek V4 Flash（上一代） | 思考、工具、看图 | 1M |
+| deepseek-v4.1-flash-external-antidowngrade | deepseek-v4-pro-official | DeepSeek V4.1 Flash 外部版的固定通道（防降级） | 思考、工具、看图 | 1M |
+| deepseek-v4-flash-volcengine | 同名 | DeepSeek V4 Flash 火山引擎通道 | 思考、工具（不能看图） | 1M |
+| hy4 | 同名 | 腾讯混元 Hy4 | 思考、工具、看图 | 1M |
+| hy4-flash | 同名 | 腾讯混元 Hy4 Flash（更快） | 思考、工具、看图 | 1M |
+| HY-Vision-2.0-instruct | hunyuan-turbos-vision | 腾讯混元视觉模型 HY-Vision 2.0 | 只看图（不思考、不调工具） | 32k |
+| qwen3-vision | venus-vision-llm | 通义千问视觉模型（上游响应里叫 server:279790） | 看图、工具（不思考） | 32k |
+
+带「思考」的模型支持 low / high / max 三挡思考强度，在 magpie 的模型设置里选。
+
+### 名字里的「官方版 / 外部版 / 火山引擎」是什么意思
+
+这些词是上游槽位名自带的，Marvis 自己起的名字，不是我们加的：
+
+- **official（官方版）/ external（外部版）**：同一个 DeepSeek V4.1 Flash 的两条独立槽位（两条固定通道）。上游没公开说明两者的区别；实测两边行为一样 —— 都能看图、调工具、三挡思考强度，响应体里的 model 也还是槽位同名。选哪条都行，默认用 official。
+- **volcengine（火山引擎）**：名字里带 volcengine，指火山引擎通道。实测这条是纯文本（不能看图），支持思考、工具。
+- **antidowngrade（防降级）**：这个后缀是我们加的，上游槽位名是 `deepseek-v4-pro-official`。它固定服务 `deepseek-v4.1-flash-external`。有些账号会被服务端改路由、落到旧快照上；这个槽位是固定映射，不受影响，可以拿来兜底。
+- **HY-Vision-2.0-instruct / qwen3-vision**：视觉模型。`qwen3-vision` 这个名字是沿用社区叫法，上游响应里的模型名是 `server:279790`（模型自报 Qwen）。
 
 `hy4` 和 `hy4-flash` 是腾讯自己的模型。
 
@@ -116,7 +126,16 @@ Claude 和 GPT 那几个槽位已经从代码里删干净了：实测免费账�
 
 ## 风控
 
-上游返回 `4100404` 表示按设备指纹或出口拦了。插件会记一次设备级暂停（首次 10 分钟，之后按 10 / 20 / 40 / 80 / 120 分钟退避），暂停期内所有账号的请求都在本地拒绝，不再出网。
+上游返回 `4100404` 表示按设备指纹或出口拦了。插件会记一次设备级暂停（首次 10 分钟，之后按 20 / 40 / 80 / 120 分钟退避，封顶 120 分钟），暂停期内所有账号的请求都在本地拒绝，不再出网。
+
+社区实测的几条（2026-12-24 汇总）：
+
+- **触发**：同一个账号短时间请求量突增，实测约 **20 次/分钟** 就会吃到 `4100404`；共享出口 IP、刚登录的号也容易触发
+- **封多久**：设备级封禁 **24 小时起步**，再次触发约 48 小时，严重的 1–3 天。**插件的本地冷却只有几分钟到两小时，比上游短得多** —— 本地冷却到了也不代表上游放行
+- **官方客户端会一起被拦**：它和插件用同一枚设备指纹（`qimei36`）、同一批账号，所以插件被拦时客户端也会显示「当前环境有误」
+- **怎么办**：命中后立刻停手，别重试、别换号、别换 IP（继续打只会延长限制）；先在本机官方客户端确认恢复
+
+**预防**：在 magpie 里给这个供应商设 **Requests per minute = 20**（供应商卡片 → 高级 → 每分钟请求数）。插件本身设不了这个值 —— magpie 的插件契约目前只有 `maxConcurrency` / `maxAccounts`，没有 `maxRPM`。
 
 所以看到这条提示时别连发重试 —— 一次拒绝被放大成十几次，只会让冷却更长。等提示里的时间到了再试。
 

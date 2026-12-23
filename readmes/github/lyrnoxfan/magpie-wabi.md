@@ -5,7 +5,11 @@
 1. **magpie 插件**：在 magpie 里新增 `Wabi` provider，模型为 `wabi/wabi`。
 2. **独立 OpenAI 兼容反代**：`proxy.mjs` 监听 `127.0.0.1:3426`，提供 `/v1/models` 和 `/v1/chat/completions`。
 
-Wabi 当前没有公开的 OpenAI API。实现复用了已登录 Wabi 客户端使用的接口：Firebase refresh token 换短期 ID token，创建临时 private thread，发送一条文本消息，轮询 assistant 完成消息，然后删除临时 thread。默认不把整段会话留在 Wabi 线程列表中。
+Wabi 当前没有公开的 OpenAI API。实现复用了已登录 Wabi 客户端使用的接口：Firebase refresh token 换短期 ID token，按 Magpie 会话复用 private thread，发送消息，轮询 assistant 完成消息。
+
+- 同一个 Magpie 会话只创建一次 Wabi thread，后续只发送新增的用户消息 / tool result，不再重复发送完整聊天记录。
+- 支持工具调用模拟：当请求带 `tools` 时，插件把工具定义告诉 Wabi，要求它用 JSON 返回 `tool_calls`，再转换回 OpenAI `tool_calls` / Anthropic `tool_use`。Claude Code、Codex 等 Agent 可以通过 Magpie 执行本地读写、运行命令等工具。
+- 声明的上下文窗口为 1,000,000 tokens、输出 32,768 tokens（Magpie 用这些值决定何时压缩和展示；Wabi 服务端实际上下文由 Wabi 决定）。
 
 ## 1. 安装插件
 
@@ -103,6 +107,8 @@ curl http://127.0.0.1:3426/v1/chat/completions \
 ## 限制
 
 - Wabi 端以文本 thread 处理请求；图片只会被转成 `[image omitted]`，不会上传。
-- Wabi 的工具调用不会映射成 magpie 工具调用；插件会把历史 tool call/result 变成文本上下文。
-- 每次请求默认创建并删除一个临时 thread，因此延迟通常比普通 API 高。
+- 工具调用是提示词模拟，不是 Wabi 原生 function calling；模型偶尔可能返回普通文本而不是工具调用 JSON，复杂项目建议在 Claude Code / Codex 里实际试用。
+- Wabi 本身是带服务端工具的 Agent，插件会在提示词里要求它不要使用自己的工具；它偶尔仍可能自己查网页或运行代码，返回结果可能变慢。
+- 每个会话的 Wabi thread 会保留在 Wabi 账号里（最多缓存 64 个会话，超出时删除最旧的）；想完全清理可在 Wabi 客户端删除标题为 `Magpie chat` 的线程。
+- 回复在 Wabi 完成后一次性返回，流式响应是单个内容块；单轮延迟通常十几秒到几十秒。
 - refresh token 是登录凭据，只放在本地 600 权限文件或 magpie 自己的凭据存储中。

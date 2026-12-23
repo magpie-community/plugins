@@ -4,7 +4,7 @@
 
 **Loomy Agent（讯飞 Loomy 桌面端 2.0.2）的 magpie / OpenCode 供应商插件**，provider id：`loomy-desktop`。
 
-把 Loomy 的官方模型（对话 / 图片 / 视频）通过 magpie 反代出来，同时提供：浏览器登录捕捉登录态、每日 / 永久 / 总积分显示、
+把 Loomy 的官方模型（对话 / 图片 / 视频）通过 magpie 反代出来，同时提供：免滑块短信验证码登录（社区同款 HMAC）、每日 / 永久 / 总积分显示、
 每日自动与手动签到、设备证据（腾讯图灵盾）采集、请求头与请求体对齐、提示词清洗、自适应限流与请求体上限处理、
 **每账号设备/身份伪造（`LOOMY_SPOOF=1`，机器 ID / 设备 ID / UA / 证据浏览器 profile / 证据 token 复用）**、
 **免费 0 积分补全通道 `loomy-free`（`/api/v1/free/assistant/completion` 分段续写，402/积分不足自动回退）**、
@@ -21,7 +21,7 @@ client's request headers/body plus prompt cleaning and adaptive rate-limit handl
 ## 功能
 
 - **全部官方模型**：对话（含推理档位）、图片生成、视频生成；目录动态从 Loomy 拉取，随账号/上游变化。
-- **登录（三选一）**：浏览器登录自动捕捉登录态 / 粘贴登录令牌（`loomy-desktop://auth/callback?...`） / 粘贴 `loomy_web_session` Cookie。
+- **登录（三选一）**：免滑块短信验证码登录（`account.xfinfr.com`，HMAC-SHA1）/ 粘贴登录令牌（`loomy-desktop://auth/callback?...`） / 粘贴 `loomy_web_session` Cookie。
 - **积分展示**：每日积分、永久积分、全部总积分（magpie 账号卡片、`magpie quota`、用量页）。
 - **签到**：magpie 每个北京日自动签到（`auth.checkin`）+ 账号卡片「立即签到」；需要时打开本地极验 Geetest v4 验证页。
 - **反风控**：按真实桌面端抓包对齐请求头/请求体；设备证据（`X-Loomy-Device-Token` + `X-Loomy-Risk-Authorized`）；model-session 自动续期；自适应限流；请求体 3 MiB 上限处理。
@@ -33,7 +33,7 @@ client's request headers/body plus prompt cleaning and adaptive rate-limit handl
 ## 环境要求
 
 - magpie（开发与验证使用 0.1.6652，2026-12-21；Windows 上验证；Bun 由 magpie 自带）。
-- 如需「浏览器登录」或设备证据采集：本机需有 Chrome 或 Edge（可用 `LOOMY_DESKTOP_BROWSER` 指定）。
+- 如需设备证据采集 / 手动签到极验页：本机需有 Chrome 或 Edge（可用 `LOOMY_DESKTOP_BROWSER` 指定）。
 - 需要能访问 `https://loomy.xunfei.cn` 与 `https://loomyad.xunfei.cn`。
 
 ## 安装
@@ -59,17 +59,17 @@ magpie plugin add .\magpie-loomy-desktop
 
 ## 登录（三选一）
 
-都走 Loomy 官方桌面授权页：`https://loomy.xunfei.cn/auth/desktop/authorize?...`（手机短信验证码 / 微信扫码；登录自动注册）。
-三种方式等价，最终都得到 `loomy_web_session` Cookie，再换取 `model-session`。
+- **A. 短信验证码登录（免滑块，推荐）**：直接调 Loomy 账号域 `account.xfinfr.com/login/phone/{sendMsgCode,checkCode}`（社区插件 `@magpie-community/opencode-loomy-auth` 同款、HMAC-SHA1 签名），**不经过带极验滑块的网页授权页**；6 位验证码换 14 天 `model-session`。可同时填 `loomy_web_session`（可选，积分/签到用）。
+- **B / C** 走 Loomy 官方桌面授权页：`https://loomy.xunfei.cn/auth/desktop/authorize?...`（手机短信验证码 / 微信扫码；登录自动注册），最终得到 `loomy_web_session` Cookie，再换取 `model-session`。
 
-### A. 浏览器登录（自动捕捉登录态）
+> 原「浏览器登录（自动捕捉登录态）」已移除（插件窗口里极验滑块无法稳定通过）；改用 A 免滑块短信登录，或 B/C 在你自己的日常浏览器里登录后粘贴。
 
-1. magpie → Loomy Agent → 登录 → **「Loomy 浏览器登录（自动捕捉登录态）」**。
-2. 插件用本机 Chrome/Edge 打开一个专用窗口（独立 profile：`~/.config/magpie/loomy-desktop/browser-profile`）。
-3. 在窗口里完成 Loomy 登录；插件自动读取 `loomy_web_session` → `auth/me` → `auth/model-session`，无需手动复制。
-4. 同时会在默认浏览器打开本地状态页显示进度，成功后自动结束。
+### A. 短信验证码登录（免滑块，推荐）
 
-需要本机有 Chrome/Edge；授权页可能自动跳转 `loomy-desktop://auth/callback`（可能把 Loomy 客户端拉起一次，不影响已写入的 Cookie）；登录窗口 10 分钟内有效。
+1. magpie → Loomy Agent → 登录 → **「Loomy 短信验证码登录（免滑块，推荐）」**。
+2. 填手机号（可选同时填 `loomy_web_session`）→ 插件调用 `account.xfinfr.com/login/phone/sendMsgCode` 发码（HMAC-SHA1 九段签名，与社区插件一致）→ 输入收到的 6 位验证码。
+3. 插件调 `checkCode` 换取 14 天 `model-session`（`access`）；如同时填了网页会话，则积分/签到也可用。
+4. 不打开浏览器、不经过极验滑块。若一直收不到短信，改用下方 B（登录令牌粘贴）或 C（粘贴 Cookie）。
 
 ### B. 登录令牌粘贴（回调链接）
 
@@ -88,9 +88,9 @@ magpie plugin add .\magpie-loomy-desktop
 ### 登录信息存在哪
 
 - 保存在 magpie 自己的账号库（`plugin-auth.json`），与其它供应商账号同一机制；字段包括 `access`（模型 session）、`cookie`（`loomy_web_session`）、`userId`、`phone`、`deviceId`。
-- 浏览器 profile 与设备证据缓存（`device-evidence.json`）默认在 `~/.config/magpie/loomy-desktop/`。
+- 设备证据缓存（`device-evidence.json`）默认在 `~/.config/magpie/loomy-desktop/`；如曾用过旧版浏览器登录，遗留的 `browser-profile/` 也可一并删除。
 - 插件不向第三方发送你的登录态；所有请求只发往 Loomy 官方域名。
-- 插件不会自动读取 Loomy 桌面端已登录的 Cookie；要复用桌面端登录态，请用方式 C（手动粘贴 Cookie）或重新登录一次。
+- 插件不会自动读取 Loomy 桌面端已登录的 Cookie；要复用桌面端登录态，请用方式 C（手动粘贴 Cookie）或重新登录一次（方式 A 免滑块短信登录）。
 
 ## 模型
 
@@ -150,7 +150,7 @@ magpie plugin add .\magpie-loomy-desktop
 
 **安装归因（0.4.0）**：按桌面端只读解析 `channel/visitedId`——Windows 读 `%ProgramData%\Loomy\installer-filename-v2`（UTF-16LE、`Loomy-Setup-CH-<ch>-VID-<vid>[-N].exe\r\n安装目录`，目录需等于 Loomy.exe 所在目录；用 `LOOMY_EXE` 指定 Loomy.exe，或 marker 目录里的 `Loomy.exe` 自动确认）；macOS 扫 `~/Downloads` 最新 7 天内 `Loomy-CH-…-VID-….dmg`（`LOOMY_MAC_DOWNLOAD_SCAN=off` 关闭）。登录 `/auth/desktop/requests` 候选顺序：`deviceId+attribution → deviceId → attribution+base → base(deviceEvidence) → 无 deviceEvidence`。普通直装（含本机 `Loomy-2.0.2-<suffix>.exe`）没有 CH/VID → 不发送归因（与桌面端一致；本机实测 `attributionUsed:false`）。
 
-**登录种子 acceptLogin（0.4.0，best-effort）**：`/auth/desktop/requests` 响应带 `deviceEvidence:{version:1, requestId}`（真实实测 requestId 等于登录 requestId）；`startDesktopLogin` 校验 version/43 位/相等后返回 `deviceEvidenceRequestId`，浏览器登录（auto/paste）成功后后台调用 `EvidenceManager.acceptLogin(auth, {requestId, codeVerifier})`，只轮询 `device-evidence/result`（不重新 requests、不开浏览器）、失败静默、不阻塞登录；Cookie 粘贴登录不接。真实探针：未完成登录前轮询 result 返回 **409 `DEVICE_EVIDENCE_EXPIRED`**（种子由授权页 `device-evidence/open|finish` 采集，未登录不可领取）；`/auth/desktop/complete` 伪造 43 位 → 409 `DESKTOP_LOGIN_EXPIRED`，非法 requestId → 400 `INVALID_REQUEST`。真实登录后的 delivered 路径未验证（不会为测试去消耗你的登录会话）。
+**登录种子 acceptLogin（0.4.0，best-effort）**：`/auth/desktop/requests` 响应带 `deviceEvidence:{version:1, requestId}`（真实实测 requestId 等于登录 requestId）；`startDesktopLogin` 校验 version/43 位/相等后返回 `deviceEvidenceRequestId`，令牌粘贴登录（paste）成功后后台调用 `EvidenceManager.acceptLogin(auth, {requestId, codeVerifier})`，只轮询 `device-evidence/result`（不重新 requests、不开浏览器）、失败静默、不阻塞登录；Cookie 粘贴登录不接。真实探针：未完成登录前轮询 result 返回 **409 `DEVICE_EVIDENCE_EXPIRED`**（种子由授权页 `device-evidence/open|finish` 采集，未登录不可领取）；`/auth/desktop/complete` 伪造 43 位 → 409 `DESKTOP_LOGIN_EXPIRED`，非法 requestId → 400 `INVALID_REQUEST`。真实登录后的 delivered 路径未验证（不会为测试去消耗你的登录会话）。
 
 **真实 429 实测（2026-12-22）**：受控探测共 50 个 `spark-x2.6`（20 并发 + 间隔 10.5s 后 30 并发）——**20 并发 20/20 成功；30 并发 20×200 + 10×429**（快速拒绝 279–659ms，早于成功请求返回）。429 形态：HTTP 429 JSON `error.code=429`、`type=rate_limit_error`、文案「模型服务当前繁忙，请稍候」、`metadata.provider_name=iflytek-spark-loomy-2`，**无 `Retry-After`、无 `x-ratelimit-*`**；插件识别为限流、映射 `loomy_rate_limited` 并合成 1–2s Retry-After。阈值线索：并发上限≈20 或短窗口配额≈40 次（两者均吻合；20 并发全 200 安全，30 并发必触发 10 个 429）。插件 limiter 从 64 → 35（首个 429 降到 32 + 100ms，同波成功后恢复）。**建议**：若想避免触发 429，可设 `LOOMY_DESKTOP_MAX_CONCURRENCY=20`；默认仍 64（正常不主动限速，429 后自适应）。计费差异：50 次请求实际扣 34 分（40 个成功响应 `usage.credit` 合计 40，6 个成功 200 未入账，3 次复核未补记）。
 
@@ -241,7 +241,7 @@ magpie plugin add .\magpie-loomy-desktop
 - **模型 TLS / 头顺序**：Node sidecar 可让模型请求 TLS/JA3、HTTP/1.1、头顺序与桌面 Node fetch 一致；未装 Node 24 + undici 7.21 时回退 Bun（TLS 指纹不同、头按名称排序）。sidecar 依赖系统 Node，非捆绑；原生 Windows/macOS/Linux 其它 Node 版本未验证。
 - **工作区 TLS/HTTP 版本**：桌面工作区是 Chromium `session.fetch`（预期 HTTP/2 + Chromium JA4）；插件工作区/登录/目录/证据仍是 Bun fetch（BoringSSL + HTTP/1.1）。纯 Bun 的 `protocol:'http2'` 实验特性无法复刻 Chromium 指纹且不支持 HTTPS_PROXY，暂不采用；实测 Bun h1.1 工作区接口正常，当前未被硬拦。
 - **设备证据**：silent 无头 Chrome 已对“已同意过的账号”真机跑通（无 Cookie、无点击、5.6–7.9s）；**从未同意/已撤回账号的 403 `DEVICE_EVIDENCE_CONSENT_REQUIRED` 响应体与交互式同意页未真实触发**（冷却 30min/退避 15s..600s 由单测覆盖）。无头 Chrome 指纹与桌面隐藏 BrowserWindow 的差异对风控评分影响未知；`X-Loomy-Device-Token` 不能从 `~/.loomy` 读取复用。
-- **登录**：`complete` 已实现（仅当 token 响应含 43 位 completionToken）；`acceptLogin` 登录种子已接线（auto/paste 后台 best-effort；校验 version/43 位/与登录 requestId 相等）；**未完成真实登录验证 `completionToken`、`/complete` 成功、`acceptLogin` delivered/skipped**（完成真实登录需消费你的登录请求/会话，未做）；自动登录 A / 令牌粘贴 B 的完整真实交互未验证（真实账号用 Cookie 方式 C）；安装归因已实现并用合成 marker 单测，**本机普通安装无 CH/VID → 真机 `attributionUsed:false`**。
+- **登录**：`complete` 已实现（仅当 token 响应含 43 位 completionToken）；`acceptLogin` 登录种子已接线（paste 后台 best-effort；校验 version/43 位/与登录 requestId 相等）；**未完成真实登录验证 `completionToken`、`/complete` 成功、`acceptLogin` delivered/skipped**（完成真实登录需消费你的登录请求/会话，未做）；自动登录 A / 令牌粘贴 B 的完整真实交互未验证（真实账号用 Cookie 方式 C）；安装归因已实现并用合成 marker 单测，**本机普通安装无 CH/VID → 真机 `attributionUsed:false`**。
 - **图片 / 改图 / 视频**：图片生成与改图已真机验证（生成 110 分；改图仅 `doubao-seedream-5.5` 成功 185 分；另两个图片模型 400 不支持改图）；改图 multipart 字段原样转发（未按模型重写/裁剪 `mask` 等；桌面端本身不发 mask；`background`/`output_format` 由宿主传入时透传）；视频头/body profile 按桌面源码静态对齐，**真实视频创建/轮询/下载未调用**（目录无价格、成本不明确，跳过；0 分）；3 个视频模型真实分类/倍率已由 0.4.0 目录修复验证。
 - **限流 / 风控服务端**：真实 429 已触发（30 并发 → 10×429；无 Retry-After/x-ratelimit 头；20 并发安全）；并发≈20 与 40 次/短窗口两种解释均吻合，21–29 并发未测，默认重试恢复路径未真机验证；6/40 个成功响应未入账（usage.credit 40 vs 实扣 34，3 次复核未补记）；风险评分、设备证据签发校验、Geetest 触发、腾讯图灵盾行为仍是黑盒。
 - **真实 3 MiB 边界** 未用真实账号打点；**真实签到/极验** 未触发（验证当天已签到），Geetest 本地页流程由单测覆盖。
@@ -271,8 +271,9 @@ src/
   limiter.mjs             每账号自适应限流器
   machine-id.mjs          机器设备 ID（MachineGuid → desktop-machine-…）
   workspace.mjs           工作区 API 客户端 + 桌面登录协议
-  login.mjs               浏览器登录流程（自动捕捉 / 令牌粘贴；Cookie 粘贴在 index.mjs）
-  browser.mjs             CDP 浏览器控制（Chrome/Edge）
+  login.mjs               令牌粘贴登录（toAuthSuccess / startPasteLogin）
+  account-login.mjs       免滑块短信验证码登录（account.xfinfr.com，HMAC-SHA1，社区插件同款）
+  browser.mjs             CDP 浏览器控制（Chrome/Edge；设备证据/测试工具）
   evidence.mjs            设备证据状态机（silent 无头、headersForGrant、冷却/退避/TTL）
   evidence-window.mjs     无头/隐藏 Chromium 设备证据窗口
   points.mjs              积分窗口、自动/手动签到

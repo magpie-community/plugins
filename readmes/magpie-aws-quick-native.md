@@ -71,8 +71,8 @@ magpie gateway (127.0.0.1:3425)
         v
 this plugin = provider loader (lib/provider.mjs) + wrapped fetch
         |                              |
-        |  client tools on a           |  images · no tools · non-direct
-        |  browser-login session       |  sessions · setup failures
+        |  client tools on a           |  no tools · non-direct sessions
+        |  browser-login session       |  compaction · setup failures
         v                              v
 native device-tool bridge        text convention (lib/handler.mjs)
         |  register virtual QuickWay device (its tools = the client's tools)
@@ -177,13 +177,15 @@ cannot be turned into a claim that the machine is offline.
 | Neutral identity | Device names `QuickWay <session tag>`; nothing vendor-bound names the gateway |
 | Client identity | surfaceType / appVersion read from this repo's `lib/handler.mjs` at load time: one desktop client per OAuth session |
 | Session devices | One window, one device: the main conversation and each subagent keep a device of their own (at most 5 at once), named after the session id (`...abcdef` becomes `QuickWay ABCDEF`). Name and id survive rebinds, evictions and restarts. A device call that reaches the session's connection runs on its own device whatever device the model named; a tool name that matches nothing is answered at once with the right names. A lease table shared by every host of one installation keeps two hosts off one device, and devices of a dead host are removed |
-| Question dialogs | When an answer ends with a choice written as a `<decision>` block, the client gets a call of its own question tool instead: `AskUserQuestion` (Claude Code), `request_user_input` (Codex), `ask` (OMP), `ask_question` (Antigravity). The arguments are built from the schema in the request. Where the client offers no such tool, or refuses the dialog (subagents, headless runs, Codex outside the modes it allows), the choice is shown as a numbered list |
+| Sub-agents | A sub-agent that Codex starts with the main conversation's history gets its setup and the task addressed to it, not that history. For a task under 200 characters, short notes on the main conversation come along |
+| Pictures | Attached pictures and pictures a tool returns go to the model on the native channel. Large ones are uploaded first, for at most 60 seconds: up to four at a time, 3 MB each and 5 MB together. The message says how many could not be sent |
+| Question dialogs | When an answer ends with a choice written as a `<decision>` block, the client gets a call of its own question tool instead: `AskUserQuestion` (Claude Code), `request_user_input` (Codex), `ask` (OMP), `ask_question` (Antigravity). The arguments are built from the schema in the request. Where the client offers no such tool, or refuses the dialog (subagents, headless runs, the Codex desktop app outside Plan mode), the choice is shown as a numbered list |
 | Concurrency | Setup serialized per bridge; an abandoned thread releases its device at once |
 | Thread reuse | A thread whose turn ended with an answer stays open, so the next request continues it with only the new message. Quick keeps the conversation server-side, so the model reads it as its own context, not as something pasted in. A thread is found again by its content chain, by the client's session id, or by the reply it just gave; it survives a host restart, a device going away (rebound to a new device) and a client that rewrote its own history |
 | Thread continuity | The thread store is one file shared by every host and account: instances merge on read and on write, so one instance can no longer erase another's entry and lose the conversation mid-session. A failed turn puts its thread back for the retry |
-| Account change mid-conversation | The gateway moves a conversation to another account when the one that served it rests, runs out of its allowance or fails; Quick keeps a thread on its own account's tenant only. The session entry is also stored under a key shared by every account, so the next request finds it, sees which account holds the thread, and carries the conversation on as a thread of its own account: the earlier messages are written as turns of the new thread, one per message, and the model reads them as what it did. Verified live on a two-turn session moved between two accounts of two tenants |
+| Account change mid-conversation | The gateway moves a conversation to another account when the one that served it rests, runs out of its allowance or fails; Quick keeps a thread on its own account's tenant only. The session entry is also stored under a key shared by every account, so the next request finds it, and sees which account holds the thread. If that account can still serve, the request is passed to it and goes on in the same thread; if not, the conversation is carried on as a thread of the asked account: the new thread is opened with a work log of the conversation so far (see History replay). Verified live on a two-turn session moved between two accounts of two tenants |
 | Tool set changes | When the client's tool list changes mid-conversation (an MCP server connects, a subagent runs with fewer tools), the device is re-registered in place under the same outpost id and the skill is reloaded on the same thread, so the history is not replayed |
-| History replay | When a request really has to start a new thread, only the user's own messages are written, one turn each, and the model answers every one of them itself, so the assistant side of the thread is its own. The model's earlier text is never sent back as user input (it was read as "my own last reply wrapped up as input"), and its earlier tool calls are not written as text ("pasted tool-call text, I won't treat it as a real execution record"); a call it makes while writing is closed with the result the client recorded for that call itself — paired by the call's id and arguments, never by tool name alone, so a second read of another file is not answered with the first read's content. The time budget is planned against the messages that are really written, and a replay that cannot fit keeps the newest contiguous part, so the thread runs up to the request without a hole |
+| History replay | When a request really has to start a new thread, the conversation goes there in one message after the priming turn: a work log of what the user asked, what the model said and what its tools returned, then the newest user message, or a request to go on when tools have already run for it. The opening message and the newest entries are kept; what does not fit the frame is left out between them and counted in the text |
 | Long instructions | An oversized client system text is clipped keeping both ends, with the cut stated; the lifted instruction file (AGENTS.md / CLAUDE.md) is reserved whole up to half of the budget |
 | Usage limit | Quick's "You've reached your usage limit" reply and upstream quota errors return 429 `rate_limit_error`; the account cools down until its usage window resets, so the gateway moves to the next account at once. The text names the bucket that binds: `(session window)` or `(monthly allowance)` |
 | Content check | Native path: Quick's "did not pass our automated check" reply returns 400 `content_filter`; it is not re-sent and the account is not switched. Text-convention path: a reply that is only that message returns 400 `content_filter` (`invalid_request_error`) instead of a 200 reply; if stream headers were already sent, the stream ends with a `content_filter` error event; the blocked turn is never re-sent on a fresh thread |
@@ -201,8 +203,8 @@ cannot be turned into a claim that the machine is offline.
   loaded wins, or the user's pick (`prefer` in plugins.json). If upstream is
   installed too, the two share `aws-quick` under this rule. Upstream can also
   be used on its own instead of this plugin.
-- Requests with images, without tools, on non-direct sessions, or after a
-  bridge setup failure go to the text-convention handler in `lib/handler.mjs`
+- Requests without tools, on non-direct sessions, for a compaction summary, or
+  after a bridge setup failure go to the text-convention handler in `lib/handler.mjs`
   (this repo's copy of upstream's).
 
 ## Vendor-facing identity
@@ -254,7 +256,7 @@ magpie-aws-quick-native/
 ├── serve-isolated.mjs  # standalone test proxy (three endpoints, private session copy)
 ├── probe-e2e.mjs       # scripted agent-loop probe against the isolated proxy
 ├── real-tools-core.mjs # realistic client tool catalog used by the probe
-├── test/               # 74 files, 458 node --test regression cases
+├── test/               # 80 files, 634 node --test regression cases
 └── docs/               # project mark
 ```
 
@@ -351,8 +353,7 @@ are lifted by the tag-name rule.
 Point it at `http://127.0.0.1:3425/v1` with model `aws-quick/smart` (or
 `aws-quick/fast`, `balanced`, `advanced`) and any bearer token the gateway
 accepts. The bridge only needs the request to carry function tools; a request
-without tools, with images, or on a non-direct session goes to the text
-path unchanged.
+without tools or on a non-direct session goes to the text path unchanged.
 
 ### Antigravity
 
@@ -392,7 +393,7 @@ explicitly passed `log` option still wins.
 ## Testing
 
 ```bash
-npm test    # node --test test/*.test.mjs (458 cases, no real account needed)
+npm test    # node --test test/*.test.mjs (634 cases, no real account needed)
 bun test    # the same suite under bun
 ```
 
@@ -421,9 +422,9 @@ What the suite locks:
 - Two stores on one file (two hosts, two accounts, the text-convention
   handler) never erase each other's entries, and a key one of them took or
   dropped is not brought back by a stale copy.
-- A replay cut by its time budget writes one contiguous run of the newest
-  turns, ending at the request; the log names how many older turns were
-  dropped.
+- A conversation too long for one frame keeps its opening message and one
+  contiguous run of the newest entries, ending at the request; the text says
+  how many were left out in between.
 - A new thread never fails for capacity while older threads only wait for
   tool results.
 - Post-turn bookkeeping (session entries, logging) can never fail a completed

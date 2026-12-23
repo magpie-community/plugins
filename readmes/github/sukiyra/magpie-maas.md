@@ -41,10 +41,10 @@ magpie plugin add github:sukiyra/magpie-maas
 `auth.usage` 的控制台接口是 Cookie 登录态（AntCloud IAM）。选「**浏览器登录（自动打开专用无痕窗口）**」这个登录方式。
 
 1. 按提示填一次 DTMaaS API Key（和 API Key 登录用同一个 Key，成功后合并到同一个账号）。
-2. **本机 Magpie** 下，插件直接调用本机的 **DTMaaS · Sukiyra 登录助手**（`http://127.0.0.1:37841/start`），
+2. **本机 Magpie** 下，插件按需在后台无窗口地启动 **DTMaaS · Sukiyra 登录助手**并直接调用它（`http://127.0.0.1:37841/start`），
    由助手启动一个**全新的专用无痕 Chrome/Edge 窗口**（`--incognito` + 临时 `--user-data-dir`，不共用平时浏览器登录态），
    打开 `https://maas.antdigital.com/console/token-plan`。只会打开这一个窗口：插件返回 `opened: true`，
-   Magpie 不会再额外打开默认浏览器的等待页。
+   Magpie 不会再额外打开默认浏览器的等待页。不开机自启、不常驻：登录结束且空闲 5 分钟后助手自动退出。
 3. 你在这个无痕窗口里正常登录。登录成功后助手通过 Chrome DevTools Protocol 自动读取：
    - `Network.getCookies` → 控制台会话 Cookie（含 HttpOnly）
    - `localStorage['dtmaas_user_info']` → `tenantId`（缺省回退 `userId`）
@@ -61,9 +61,10 @@ magpie plugin add github:sukiyra/magpie-maas
 > 普通 API Key 登录不带 metadata，会把该账号已有的 consoleCookie/tenantId 覆盖掉（显示「还没有控制台会话」）。
 > 如果已经发生，重新选择「浏览器登录」即可恢复余额显示。
 
-#### 本机登录助手
+#### 本机登录助手（按需启动，不用时自动退出）
 
-Windows 本机 Magpie 会在第一次点「浏览器登录」时自动启动登录助手，不需要手动开终端。
+本机 Magpie 不会开机自启登录助手，也不会让它长期常驻：只有在你点「浏览器登录」时，插件才会在后台
+无窗口地启动它；登录结束（无痕窗口关闭）且空闲 5 分钟后助手自动退出，释放端口和内存。下次登录会再次按需启动。
 助手会自动查找已安装的 Chrome/Edge，并且只监听 `127.0.0.1:37841`。
 
 如果使用云端 Magpie、自动启动被安全软件拦截，或想手动常驻，可以在用户电脑上运行：
@@ -74,7 +75,10 @@ node client-helper/maas-login-helper.mjs
 
 - 默认只允许本机页面发起登录，回传地址必须与发起页面同源。助手不跟随回传重定向。
 - 日志：`%TEMP%\magpie-maas-sukiyra-login-helper.log`
-- 误关专用无痕窗口后，可以直接点 Magpie 里的「Open again」或中转页上的「重新打开登录窗口」，不用重新填写 API Key
+- 插件按需启动的助手默认空闲 5 分钟退出，可用环境变量 `MAGPIE_MAAS_HELPER_IDLE_MS`（毫秒）调整；设为 `0` 表示不自动退出
+- 手动运行的助手默认常驻（适合云端 Magpie），设置 `MAGPIE_MAAS_HELPER_IDLE_MS` 也会在空闲后退出
+- 设置 `MAGPIE_MAAS_HELPER_AUTOSTART=0` 可禁止插件自动启动助手（例如你自己管理助手进程）
+- 误关专用无痕窗口后，可以直接点 Magpie 里的「Open again」或中转页上的「重新打开登录窗口」，不用重新填写 API Key；助手已空闲退出时，回到 Magpie 重新点「浏览器登录」会再次按需启动
 - 云端 Magpie 的登录页面会自动连它，不需要手动刷新或粘贴任何内容
 
 #### 本机与云端部署
@@ -125,7 +129,7 @@ node --test test.mjs
 
 测试用 mock fetch 覆盖：Anthropic 分页模型列表、OpenAI 回退、两者全失败时的 `magpie.fellBack`、
 credit overview → usage 映射、无 Cookie 提示、403 提示，以及浏览器登录的本机直启/回退、云端流程、
-状态轮询（pending → verifying → completed / failed）和等待页脚本。
+状态轮询（pending → verifying → completed / failed）、等待页脚本和登录助手空闲自动退出。
 
 可选冒烟（需要本机 Chrome / Edge，会弹专用浏览器窗口，跑完自动关）：
 
