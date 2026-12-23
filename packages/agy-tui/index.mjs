@@ -257,10 +257,12 @@ export function mcpCallSeconds() {
 }
 
 // how long a turn's message waits for agy to have its experiments
-// (experimented): agy fetches them a few seconds after it starts
-function experimentsTimeout() {
+// (experimented): agy fetches them a few seconds after it starts, 16s after
+// at the slowest seen. A turn that fails without them (needsWorkspace) waits
+// longer than one that goes on.
+export function experimentsTimeout(needsWorkspace) {
   const n = Number(process.env.AGY_TUI_EXPERIMENTS_MS)
-  return Number.isFinite(n) && n > 0 ? n : 10_000
+  return Number.isFinite(n) && n > 0 ? n : needsWorkspace ? 20_000 : 10_000
 }
 
 function attachTimeout() {
@@ -3323,7 +3325,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
     // timeout, then fail with 503 so magpie retries or fails over.
     let state = null
     const needsWorkspace = withTools || readPdf
-    const timeoutMs = experimentsTimeout()
+    const timeoutMs = experimentsTimeout(needsWorkspace)
     try {
       await waitFor("experiments", () => {
         state = experimentsState(home, ws, logsBefore)

@@ -792,6 +792,23 @@ describe("a chat too long for one message, as a conversation of agy's", () => {
       fs.rmSync(home, { recursive: true, force: true })
     }
   })
+  // agy's own logs have them 16.4s after the start at the slowest, and a
+  // turn with tools or a PDF fails without them
+  test("a turn that fails without agy's experiments waits longer for them than one that goes on", async () => {
+    const { experimentsTimeout } = await import("./index.mjs")
+    const was = process.env.AGY_TUI_EXPERIMENTS_MS
+    try {
+      delete process.env.AGY_TUI_EXPERIMENTS_MS
+      expect(experimentsTimeout(true)).toBe(20_000)
+      expect(experimentsTimeout(false)).toBe(10_000)
+      process.env.AGY_TUI_EXPERIMENTS_MS = "700"
+      expect(experimentsTimeout(true)).toBe(700)
+      expect(experimentsTimeout(false)).toBe(700)
+    } finally {
+      if (was === undefined) delete process.env.AGY_TUI_EXPERIMENTS_MS
+      else process.env.AGY_TUI_EXPERIMENTS_MS = was
+    }
+  })
   test("agy has its experiments, or couldn't fetch them, when its own log, new since it started and naming its folder, says so", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-log-"))
     try {
