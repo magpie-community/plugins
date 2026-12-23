@@ -4153,8 +4153,8 @@ function readDesktop(site) {
     return {
       access: t.accessToken,
       refresh: typeof t.refreshToken === "string" ? t.refreshToken : "",
-      expires: t.expiresAt > 0 ? t.expiresAt : t.expiresIn > 0 ? now + t.expiresIn * 1000 : 0,
-      refreshExpiresAt: t.refreshExpiresAt > 0 ? t.refreshExpiresAt : t.refreshExpiresIn > 0 ? now + t.refreshExpiresIn * 1000 : 0,
+      expires: atMs(t.expiresAt, t.expiresIn, now),
+      refreshExpiresAt: atMs(t.refreshExpiresAt, t.refreshExpiresIn, now),
       domain: typeof t.domain === "string" ? t.domain : "",
       tokenType: typeof t.tokenType === "string" ? t.tokenType : "",
       uid: acct.uid,
@@ -4222,7 +4222,11 @@ const sealed = (v) => !!(v && typeof v === "object" && v.$wbEncrypted)
 // plain is an account a file names with only its plain words: WorkBuddy 5.6
 // and later seal the nickname too ({ $wbEncrypted }), which isn't a name
 const plain = (who) => who && { ...who, nickname: str(who.nickname), phoneNumber: str(who.phoneNumber), uid: str(who.uid) }
-const atMs = (at, inSec, now) => (Number(at) > 0 ? Number(at) : Number(inSec) > 0 ? now + Number(inSec) * 1000 : 0)
+// atMs is the time a sign-in's file says a token ends: at in milliseconds
+// (what the desktop app writes here) or in seconds, as some files and the
+// tools that copy them have it (plugins#2879), else inSec from now. In
+// milliseconds a number under 1e11 is before March 1973.
+const atMs = (at, inSec, now) => (Number(at) > 0 ? (Number(at) < 1e11 ? Number(at) * 1000 : Number(at)) : Number(inSec) > 0 ? now + Number(inSec) * 1000 : 0)
 
 // signInsIn are the sign-ins a file's text holds, as found: WorkBuddy
 // desktop's .info ({ auth, account }), a plugin's or OpenCode's auth.json
@@ -4783,8 +4787,8 @@ function capacity(v) {
 const compact = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0+$/, "").replace(/\.$/, ""))
 
 // The window WorkBuddy rate limits deepseek-v4.1-flash by, which its credit
-// meter does not show: WorkBuddy AI measured at about 1e8 over ten days, the
-// China build at about 2e8 on 2026-11-02 (see CN_WINDOWS).
+// meter does not show: WorkBuddy AI measured at about 5e7 since 2026-12-15
+// (about 1e8 in October), the China build at about 2e8 on 2026-11-02 (see CN_WINDOWS).
 //
 // A free account's usage() reports only the credits window, so a plan with
 // 160 credits untouched reads 0% while chats to deepseek-v4.1-flash are
@@ -4801,15 +4805,19 @@ const compact = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/
 //   429 WorkBuddy: 您的使用量已超出频率限制，将在 2026-11-02 19:17:02
 //   UTC+8 重置，您也可以切换其他模型继续使用。
 //
-// Measured on a free plan over ten days (one account, deepseek-v4.1-flash
-// only), counting in + cache_read + out:
+// Measured on a free plan over ten days in October (one account,
+// deepseek-v4.1-flash only), counting in + cache_read + out:
 //
 //   10-15 15:40 → 100,183,315  429      10-18 19:52 →  92,792,962  429
 //   10-16 16:48 →  99,971,831  429      10-19 19:47 →  98,201,537  429
 //   10-14 15:38 →  71,687,717  lapsed
 //
-// so the cap is per account per 24 hours at about 1e8 tokens, the largest
-// value that still answered being 100,183,315. Three things about it are
+// so the cap was per account per 24 hours at about 1e8 tokens, the largest
+// value that still answered being 100,183,315. It is about half that now
+// (feixueck, plugins#2877): from 2026-12-15 to 12-23, four Free-plan
+// accounts were refused in 26 windows at 48,704,640 to 50,457,810 tokens
+// counted the same way, the largest being the last that still answered.
+// Three things about it are
 // easy to get wrong and were all checked:
 //
 //   - cache_read counts. In + out alone is 20× smaller (0.75M–3.9M a
@@ -4947,7 +4955,7 @@ function cnWindows(estimate) {
 // WorkBuddy AI's window is deepseek-v4.1-flash's while WorkBuddy AI serves
 // that model at x0.00. The card names the model and says its cap is an
 // estimate, as the China build's does (plugins#663): "Free model tokens"
-// read as an allowance for whatever model is free now, and the 1e8 was
+// read as an allowance for whatever model is free now, and the cap was
 // measured on deepseek only (plugins#1567). It is shown only while the
 // account's model list, when there is one, still has deepseek free
 // (aiWindowApplies).
@@ -4955,10 +4963,10 @@ const FREE_WINDOW_AI = {
   provider: "workbuddy-ai",
   model: "deepseek-v4.1-flash",
   aliases: ["deepseek-v4.1-flash-sg"],
-  cap: 1e8,
+  cap: 5e7,
   name: "deepseek-v4.1-flash tokens (est.)",
   refusedName: "deepseek-v4.1-flash tokens",
-  short: "~100M",
+  short: "~50M",
   unit: "",
 }
 
@@ -7877,7 +7885,7 @@ function makePlugin(site) {
           }
           const known = await spareFree(site, a, out.windows, () => usageList(a))
           // each measured model's own window, which the credit meter above
-          // does not show. WorkBuddy AI has one (deepseek, free there, 1e8,
+          // does not show. WorkBuddy AI has one (deepseek, free there, 5e7,
           // ten days of refusals): the ledger's sum, shown only, set aside.
           // The China build's (deepseek at about 2e8, charged in credits)
           // is a card only while WorkBuddy's refusal is in force
