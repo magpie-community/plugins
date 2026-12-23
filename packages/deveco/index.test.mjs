@@ -180,6 +180,39 @@ describe("sign-in", () => {
     await expect(p.auth.methods[0].authorize({}, {})).rejects.toThrow("product agreements")
   })
 
+  // plugins#2886: `deveco auth login` writes the credential and no
+  // product-agreement.json, so the sign-in is refused — with the command that
+  // accepts them.
+  test("a CLI-written credential names the command that accepts the agreements", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "deveco-"))
+    try {
+      const home = join(dir, "home")
+      // what `deveco auth login` leaves behind: the credential, and no
+      // agreement record
+      await mkdir(join(home, ".local", "share", "deveco"), { recursive: true })
+      await writeFile(join(home, ".local", "share", "deveco", "auth.json"), JSON.stringify({ token: "x" }))
+      const studio = fakeStudio()
+      let listened = false
+      const p = createPlugin({
+        fetchImpl: studio.fetchImpl,
+        listen: () => {
+          listened = true
+          return listenLoopback([0])
+        },
+        timezone: () => "Asia/Shanghai",
+        accepted: () => agreementsAccepted({ env: {}, home, platform: "linux" }),
+      })
+      const e = await p.auth.methods[0].authorize({}, {}).catch((x) => x)
+      expect(e.message).toContain("product agreements")
+      expect(e.message).toContain("deveco auth consent --accept")
+      // the browser never opened, and nothing was sent
+      expect(listened).toBe(false)
+      expect(studio.calls).toEqual([])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   test("the agreement record is read from DevEco Code's state folder", async () => {
     const dir = await mkdtemp(join(tmpdir(), "deveco-"))
     try {

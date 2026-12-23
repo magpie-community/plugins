@@ -27,7 +27,8 @@ What DevEco Code asks of an account, this asks too:
 - **real-name verification** done for that HUAWEI ID;
 - DevEco Code's **product agreements accepted**: for the browser sign-in they must be accepted
   on this computer — install DevEco Code, sign in once and accept them (or run `deveco auth
-  consent`). The plugin reads DevEco Code's own record,
+  consent --accept`; the CLI's `deveco auth login` doesn't accept them). The plugin reads DevEco
+  Code's own record,
   `$XDG_STATE_HOME/deveco/product-agreement.json` (else `~/.local/state/deveco/…`, on every
   system), and the browser sign-in does not start without it. DevEco Code used inside DevEco
   Studio counts too: Studio signs the agreements itself, and its DevEco Code keeps its files in
@@ -57,7 +58,10 @@ lasting credential, kept as the account's refresh token; a renewal is the same c
 checked again with `refresh: true`, as DevEco Code checks it, before the sign-in is refused.
 magpie renews it 5 minutes before it is due. A JWT Huawei no
 longer takes ends the sign-in; a renewal that fails for now keeps it. Since DevEco Code uses the
-same ports, don't sign in to both at the same moment.
+same ports, don't sign in to both at the same moment. The sign-in is refused before the browser
+opens when the product agreements aren't accepted on this computer: `deveco auth login` doesn't
+accept them, so run `deveco auth consent --accept` (or accept them in DevEco Code) and sign in
+again.
 
 **Paste a JWT token** is the second sign-in method, for headless or remote machines where the
 browser loopback (`127.0.0.1`) cannot be reached. It takes a JWT token typed by hand — either the
@@ -114,7 +118,7 @@ MaaS（华为云 CodeArts / OfficeAce 请用 `@magpie-community/opencode-codeart
 > 遇到问题请带上报错开 issue。
 
 使用条件与 DevEco Code 相同：中国大陆华为账号、已完成实名认证、已在本机的 DevEco Code 里同意产品协议（或运行
-`deveco auth consent`），且不在欧洲时区使用。
+`deveco auth consent --accept`；CLI 的 `deveco auth login` 不会同意协议），且不在欧洲时区使用。
 
 ```sh
 magpie plugin add @magpie-community/opencode-deveco-auth
@@ -124,3 +128,5 @@ magpie plugin login deveco
 登录时插件在 `127.0.0.1` 的 10101、34567–34570 端口等待回调（与 DevEco Code 相同，请不要同时登录两者），
 用 tempToken 换取 JWT，再换取 30 分钟有效的 access token；JWT 作为长期凭据，magpie 会在到期前 5 分钟续期。
 模型列表来自账号自己的 `codeGenie/modelConfig`；用量显示积分，未开通积分的账号显示小时、周、月额度。
+本机尚未同意产品协议时，浏览器登录会在打开前被拒：CLI 的 `deveco auth login` 不会同意协议，先运行
+`deveco auth consent --accept`（或在 DevEco Code 里同意）再登录。

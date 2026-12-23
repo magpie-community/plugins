@@ -59,7 +59,7 @@ const maasBase = () => `${ENDPOINTS.studio}/sse/codeGenie/maas/v2`
 const MAINLAND_ONLY = "DevEco Code's models are only available in mainland China, and DevEco Code doesn't serve them from a European time zone."
 const CHINA_ACCOUNT_ONLY = "DevEco Code only serves mainland China HUAWEI IDs."
 const REAL_NAME = "Complete HUAWEI real-name verification for this HUAWEI ID, then sign in again."
-const AGREEMENTS = "Open DevEco Code (or DevEco Studio's DevEco Code) on this computer, sign in and accept its product agreements, then sign in here again."
+const AGREEMENTS = "Open DevEco Code (or DevEco Studio's DevEco Code) on this computer, sign in and accept its product agreements, or run `deveco auth consent --accept` (the CLI's `deveco auth login` doesn't accept them), then sign in here again."
 
 // region-policy.ts: DevEco Code refuses its models from these time zones.
 const EUROPEAN_TIMEZONES = new Set([
