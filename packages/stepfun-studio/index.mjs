@@ -1836,6 +1836,7 @@ function studioChatFromRequest(body, options = {}) {
     content,
     hasTools,
     toolNames: tools.map((tool) => tool.name),
+    bareTools: tools.filter((tool) => !tool.parameters?.required?.length).map((tool) => tool.name),
     toolRequired: Boolean(selected || toolChoice === "required" || toolChoice === "any"),
     chat,
   }
@@ -1962,8 +1963,10 @@ function cleanupConversation(auth, cid, messageId, aborted) {
 }
 
 // 原生事件不是提示词里的 JSON。没有完整的参数对象就不能把调用交给本地工具。
-function nativeToolCalls(blocks) {
+// 没有必填参数的工具可以一个参数都不带（arguments_json 为空、也没有后续片段），按 {} 交出。
+function nativeToolCalls(blocks, bareTools = []) {
   return [...blocks.entries()].sort(([a], [b]) => Number(a) - Number(b)).map(([, call]) => {
+    if (!call.args.trim() && bareTools.includes(call.name)) return { name: call.name, arguments: "{}" }
     let args
     try {
       args = JSON.parse(call.args)
@@ -2073,7 +2076,7 @@ async function readStudioReply({ upstream, signal, payload, onDelta, run, prompt
     throw replyError("studio_incomplete_stream", "StepFun Studio 连接提前结束，未收到有效的生成结束状态。")
   }
   if (intercepted && !partial) {
-    calls.push(...nativeToolCalls(native))
+    calls.push(...nativeToolCalls(native, payload.bareTools))
   } else {
     parser?.finish({ complete: success })
   }
@@ -2659,6 +2662,9 @@ async function chatCompletionsInner(auth, body, signal, control) {
     },
   }
 
+  // 停止和删除会话不拦着回复，工具调用先交给客户端；并发槽等它做完再还，停下的那轮才不再占 Studio 的并发。
+  let cleaning
+  const releaseSlot = () => Promise.resolve(cleaning).finally(control.release)
   const readReply = async (activeSignal, onDelta) => {
     let run = { ended: false }
     let committed = false
@@ -2679,7 +2685,7 @@ async function chatCompletionsInner(auth, body, signal, control) {
     } finally {
       if (!committed) {
         session.discard()
-        await cleanupConversation(auth, cid, run.messageId, !run.ended)
+        cleaning = cleanupConversation(auth, cid, run.messageId, !run.ended)
       }
     }
   }
@@ -2690,9 +2696,9 @@ async function chatCompletionsInner(auth, body, signal, control) {
     created: Math.floor(Date.now() / 1000),
     model: modelId,
   }
+  control.handoff()
   if (body.stream === true) {
-    const stream = createOpenAIStream({ meta, signal, readReply, releaseSlot: control.release })
-    control.handoff()
+    const stream = createOpenAIStream({ meta, signal, readReply, releaseSlot })
     return new Response(stream, {
       headers: {
         "content-type": "text/event-stream; charset=utf-8",
@@ -2711,6 +2717,8 @@ async function chatCompletionsInner(auth, body, signal, control) {
   } catch (error) {
     if (signal?.aborted) return openAiErrorResponse(499, "请求已取消", "aborted")
     return openAiErrorResponse(error.studioStatus ?? 502, error.message, error.studioCode ?? "studio_stream_error")
+  } finally {
+    releaseSlot()
   }
 }
 

@@ -729,6 +729,12 @@ function statefulFixture({ onStream } = {}) {
   return { login, state, fetchMock }
 }
 
+// 停止和删除会话在回复之后做，等到它做完再数。
+async function deleted(state, count) {
+  for (let i = 0; i < 200 && state.deleteCount < count; i += 1) await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.equal(state.deleteCount, count)
+}
+
 async function callPluginFetch(login, fetchMock, body) {
   const plugin = _internal.createPlugin({ client: { auth: { set: async () => {} } } })
   const auth = { type: "api", key: "stateful-test-key", metadata: { site: "cn", login } }
@@ -889,9 +895,9 @@ test("cancelling regeneration stops only its own message and discards the conver
     await new Promise(resolve => setTimeout(resolve, 0))
     abort.abort()
     assert.equal((await task).status, 499)
+    await deleted(state, 1)
     assert.deepEqual(state.stopped, ["repair"])
     assert.equal(state.streamBodies.length, 2)
-    assert.equal(state.deleteCount, 1)
   })
 })
 
@@ -1066,7 +1072,7 @@ for (const stream of [false, true]) {
         assert.match(res.text, expected)
         assert.doesNotMatch(res.text, /"tool_calls"|"finish_reason":"stop"/)
         if (stream) assert.equal(res.text.match(/data: \[DONE\]/g)?.length, 1)
-        assert.equal(state.deleteCount, 1)
+        await deleted(state, 1)
       })
     }
   })
@@ -1089,6 +1095,55 @@ for (const stream of [false, true]) {
         if (reason !== "tool_unavailable" || !args.endsWith("}")) assert.doesNotMatch(res.text, /"tool_calls"/)
       })
     }
+  })
+
+  test(`a native call without arguments goes out as {} only for a tool that requires none (stream=${stream})`, async () => {
+    const list = { type: "function", function: { name: "TaskList", parameters: { type: "object", properties: {} } } }
+    const read = {
+      type: "function",
+      function: { name: "Read", parameters: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] } },
+    }
+    for (const [name, expected] of [["TaskList", /"name":"TaskList","arguments":"{}"/], ["Read", /studio_invalid_tool_call/]]) {
+      const { login, fetchMock } = statefulFixture({
+        onStream: () => new Response(events(
+          ["tool_call_start", { block_index: 0, tool_name: name }],
+          ["error", { message: "tool_unavailable" }],
+        )),
+      })
+      await withHooks({ fetch: fetchMock }, async () => {
+        const res = await callPluginFetch(login, fetchMock, { model: "step-5", messages: firstTurn, stream, tools: [list, read] })
+        assert.match(res.text, expected)
+        if (name === "Read") assert.doesNotMatch(res.text, /"tool_calls"/)
+      })
+    }
+  })
+
+  test(`a tool call is not held back while its Studio run is stopped, and keeps its slot until then (stream=${stream})`, async () => {
+    let letGo
+    const stopping = new Promise((resolve) => { letGo = resolve })
+    const { login, state, fetchMock } = statefulFixture({
+      onStream: () => new Response(events(
+        ["message_start", { message_id: "m1" }],
+        ["tool_call_start", { block_index: 0, tool_name: "Read", arguments_json: '{"file_path":"a"}' }],
+        ["error", { message: "tool_unavailable" }],
+      )),
+    })
+    const slow = async (url, init) => {
+      if (String(url).includes("StopRun")) await stopping
+      return fetchMock(url, init)
+    }
+    await withHooks({ fetch: slow }, async () => {
+      const ask = () => callPluginFetch(login, slow, { model: "step-5", messages: firstTurn, stream, tools: [readTool] })
+      const replies = await Promise.all(Array.from({ length: 6 }, ask))
+      for (const res of replies) assert.match(res.text, /"finish_reason":"tool_calls"/)
+      assert.equal(state.deleteCount, 0)
+      const queued = ask()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      assert.equal(state.createCount, 6)
+      letGo()
+      assert.match((await queued).text, /"finish_reason":"tool_calls"/)
+      await deleted(state, 7)
+    })
   })
 
   test(`usage alone does not authorize native calls before a failed done event (stream=${stream})`, async () => {
