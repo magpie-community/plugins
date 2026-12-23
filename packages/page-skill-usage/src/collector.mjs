@@ -3,7 +3,6 @@ import { createReadStream, lstatSync, readlinkSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { dateFormatter, readLog, summarize } from './statistics.mjs';
 import { openResearchSessions, readOpenCode } from './native-databases.mjs';
@@ -39,13 +38,27 @@ async function sessionPermissions(home) {
   throw new Error('Magpie CLI unavailable');
 }
 
+// readline also breaks a line at U+2028 and U+2029, which a JSON string may hold as they are.
+async function* linesOf(stream) {
+  let rest = '';
+  for await (const chunk of stream) {
+    let from = 0;
+    for (let end = chunk.indexOf('\n'); end >= 0; end = chunk.indexOf('\n', from)) {
+      yield rest + chunk.slice(from, end);
+      rest = '';
+      from = end + 1;
+    }
+    rest += chunk.slice(from);
+  }
+  if (rest) yield rest;
+}
+
 async function decodeFile(agent, session, file) {
   const rows = [];
   let skipped = 0;
   const stream = createReadStream(file, { encoding: 'utf8' });
-  const lines = createInterface({ input: stream, crlfDelay: Infinity });
   try {
-    for await (const line of lines) {
+    for await (const line of linesOf(stream)) {
       if (!relevant.test(line) && !turnMarker.test(line)) continue;
       try {
         rows.push(JSON.parse(line));
@@ -55,7 +68,6 @@ async function decodeFile(agent, session, file) {
       }
     }
   } finally {
-    lines.close();
     stream.destroy();
   }
   return { log: readLog(agent, session, rows), skipped };

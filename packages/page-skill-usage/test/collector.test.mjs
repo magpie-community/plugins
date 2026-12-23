@@ -189,3 +189,22 @@ test('a custom agents directory is recognized, persisted, and can be removed wit
     await rm(home, { recursive: true });
   }
 });
+
+test('a line is read whole when its text holds a Unicode line separator', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'skill-usage-separator-test-'));
+  try {
+    const now = Date.now();
+    const call = (id, skill, text) => JSON.stringify({ type: 'assistant', timestamp: new Date(now - 1000).toISOString(), sessionId: 'one',
+      message: { content: [{ type: 'text', text }, { type: 'tool_use', id, name: 'Skill', input: { skill } }] } });
+    // The second line is longer than one chunk of the file, so it spans two.
+    const lines = [call('a', 'separated', 'one\u2028two\u2029three'), call('b', 'long-line', '长'.repeat(60_000)), call('c', 'last-line', '')];
+    assert.match(lines[0], /\u2028/u);
+    await write(join(home, '.claude/projects/work/one.jsonl'), lines.join('\r\n'));
+    const { rows, coverage } = await createCollector({ home, configDir: join(home, 'config'),
+      canRead: async () => new Set(['claude']), clock: () => now })();
+    assert.deepEqual(rows.map((row) => row.name).sort(), ['last-line', 'long-line', 'separated']);
+    assert.equal(coverage.find(({ agent }) => agent === 'claude').skipped, 0);
+  } finally {
+    await rm(home, { recursive: true });
+  }
+});
