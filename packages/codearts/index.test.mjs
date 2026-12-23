@@ -1243,7 +1243,7 @@ test("TM.00001041 as a 400 is retried, re-signed, until a session frees", async 
     calls += 1
     return calls <= 2 ? new Response(capBody, { status: 400 }) : sseResponse(okStream)
   }
-  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, ...fastRetry })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, ...fastRetry, officialCredit: false })
   const loaded = await plugin.auth.loader(async () => makeAuth(cred))
   const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
   assert.equal(calls, 3)
@@ -1841,7 +1841,7 @@ test("a 429 that queues the request is waited out the agent's way, then sent aga
       ? new Response("{}", { status: 429, headers: { "queue-status": "queued", "trace-id": "T1", "retry-after": "0" } })
       : sseResponse(okStream)
   }
-  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, officialCredit: false })
   const loaded = await plugin.auth.loader(async () => makeAuth(cred))
   const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
   assert.equal(res.status, 200)
@@ -2362,7 +2362,7 @@ const wafFetcher = (seen) => async (url, init) => {
 test("every request goes out as CodeArts Agent's own user-agent, never the caller's magpie/<version> (#1900)", async () => {
   const cred = await makeCred()
   const seen = []
-  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: wafFetcher(seen) })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: wafFetcher(seen), officialCredit: false })
   const loaded = await plugin.auth.loader(async () => makeAuth(cred))
   // as magpie's plugin host hands a request over: its own user-agent among
   // the request's headers
@@ -6402,4 +6402,169 @@ test("the Node branch's import is spelled at run time, so a Bun that loads this 
     /import\s*\(\s*["'`]node:sqlite["'`]\s*\)/,
     "a literal node:sqlite import fails the load on a Bun without it; build the name at run time",
   )
+})
+
+// ---- official per-request credits (usage.credit) ------------------------------
+
+const creditTail = sse(
+  { id: "c1", model: "GLM-5.2", choices: [{ index: 0, delta: { content: "你好" } }] },
+  { id: "c1", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1709, completion_tokens: 7715, total_tokens: 9424, prompt_tokens_details: { cached_tokens: 0 } } },
+  "[DONE]",
+)
+
+function creditBody(overrides = {}) {
+  return JSON.stringify({
+    code: 0,
+    message: "ok",
+    data: { id: "msg_x", type: "msg", creditCost: 0.52, promptTokenUsed: 1709, completionTokenUsed: 7715, cachedTokenUsed: 0, totalTokenUsed: 9424, requestCount: 1, ...overrides },
+  })
+}
+
+const isCreditUrl = (u) => String(u).includes(x.SNAP_CREDIT_USAGE_PATH)
+
+test("streamed chat carries the official creditCost in usage.credit, queried by the turn's own user-msg-id", async () => {
+  const cred = await makeCred()
+  const creditCalls = []
+  let userMsgId = ""
+  const fetcher = async (url, init = {}) => {
+    if (isCreditUrl(url)) {
+      creditCalls.push({ url: String(url), init })
+      const q = new URL(String(url)).searchParams
+      return new Response(q.get("id") === userMsgId ? creditBody() : JSON.stringify({ code: 0, data: null }), { status: 200 })
+    }
+    userMsgId = new Headers(init.headers).get("user-msg-id")
+    return sseResponse(creditTail)
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
+  assert.equal(res.status, 200)
+  const text = await res.text()
+  const events = x.parseSseEvents(text)
+  const usage = events.filter((ev) => ev.usage).at(-1).usage
+  assert.equal(usage.credit, 0.52)
+  assert.equal(usage.prompt_tokens, 1709)
+  assert.ok(text.includes("[DONE]"))
+  assert.match(text, /你好/)
+  assert.match(userMsgId, /^msg_/)
+  assert.ok(creditCalls.length >= 1)
+  const ch = new Headers(creditCalls[0].init.headers)
+  assert.equal(ch.get("Agent-Type"), "PromptCenter")
+  assert.equal(ch.get("X-Language"), "zh-cn")
+  assert.match(ch.get("authorization"), /^SDK-HMAC-SHA256 Access=AK,/)
+  // Agent-Type is not part of SignedHeaders (APIG refuses it when signed)
+  assert.equal(ch.get("authorization").includes("agent-type"), false)
+  assert.equal(new URL(creditCalls[0].url).searchParams.get("type"), "msg")
+})
+
+test("content chunks stream out before the official credit read settles", async () => {
+  const cred = await makeCred()
+  let releaseCredit
+  const gate = new Promise((resolve) => { releaseCredit = resolve })
+  let sawContentBeforeRelease = false
+  const fetcher = async (url) => {
+    if (isCreditUrl(url)) {
+      await gate
+      return new Response(creditBody(), { status: 200 })
+    }
+    return sseResponse(creditTail)
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
+  const reader = res.body.getReader()
+  const dec = new TextDecoder()
+  let got = ""
+  // Pull until the content chunk is in hand, without releasing the credit answer.
+  for (let i = 0; i < 5 && !got.includes("你好"); i += 1) {
+    const { done, value } = await reader.read()
+    if (done) break
+    got += dec.decode(value, { stream: true })
+  }
+  sawContentBeforeRelease = got.includes("你好")
+  releaseCredit()
+  const rest = await new Response(new ReadableStream({
+    async pull(c) { const r = await reader.read(); if (r.done) c.close(); else c.enqueue(r.value) },
+  })).text()
+  assert.equal(sawContentBeforeRelease, true)
+  assert.ok(x.parseSseEvents(got + rest).filter((ev) => ev.usage).at(-1).usage.credit === 0.52)
+})
+
+test("folded (non-stream) chat also gets usage.credit from the official read", async () => {
+  const cred = await makeCred()
+  let creditReads = 0
+  const fetcher = async (url) => {
+    if (isCreditUrl(url)) {
+      creditReads += 1
+      return new Response(creditBody(), { status: 200 })
+    }
+    return sseResponse(creditTail)
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: false }))
+  assert.equal(res.status, 200)
+  const j = await res.json()
+  assert.equal(j.usage.credit, 0.52)
+  assert.equal(creditReads, 1)
+})
+
+test("official credit retries while the record is not billed yet, then stops", async () => {
+  const cred = await makeCred()
+  const stamps = []
+  const fetcher = async (url) => {
+    if (isCreditUrl(url)) {
+      stamps.push(Date.now())
+      return new Response(stamps.length < 3 ? JSON.stringify({ code: 0, data: { id: "msg_x", requestCount: 0 } }) : creditBody({ creditCost: 1.25 }), { status: 200 })
+    }
+    return sseResponse(creditTail)
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, creditIntervalsMs: [25, 25] })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
+  const usage = x.parseSseEvents(await res.text()).filter((ev) => ev.usage).at(-1).usage
+  assert.equal(usage.credit, 1.25)
+  assert.equal(stamps.length, 3)
+  assert.ok(stamps[2] - stamps[0] >= 20)
+})
+
+test("an unreadable or slow official credit lookup never fails or drops a chat's reply", async () => {
+  const cred = await makeCred()
+  for (const mode of ["http500", "budget"]) {
+    const slowFetcher = async (url, init = {}) => {
+      if (isCreditUrl(url)) {
+        if (mode === "http500") return new Response("no", { status: 500 })
+        await new Promise((resolve) => {
+          const t = setTimeout(resolve, 2_000)
+          init.signal?.addEventListener("abort", () => { clearTimeout(t); resolve() }, { once: true })
+        })
+        if (init.signal?.aborted) throw new Error("aborted")
+        return new Response(creditBody({ creditCost: 9.99 }), { status: 200 })
+      }
+      return sseResponse(creditTail)
+    }
+    const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: slowFetcher, creditBudgetMs: 120, creditIntervalsMs: [30] })
+    const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+    const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
+    assert.equal(res.status, 200)
+    const text = await res.text()
+    const usage = x.parseSseEvents(text).filter((ev) => ev.usage).at(-1).usage
+    assert.equal("credit" in usage, false)
+    assert.ok(text.includes("[DONE]") && text.includes("你好"))
+  }
+})
+
+test("officialCredit: false leaves usage untouched and never calls the credit endpoint", async () => {
+  const cred = await makeCred()
+  let creditCalls = 0
+  const fetcher = async (url) => {
+    if (isCreditUrl(url)) { creditCalls += 1; return new Response(creditBody(), { status: 200 }) }
+    return sseResponse(creditTail)
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, officialCredit: false })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
+  const usage = x.parseSseEvents(await res.text()).filter((ev) => ev.usage).at(-1).usage
+  assert.equal("credit" in usage, false)
+  assert.equal(creditCalls, 0)
 })
