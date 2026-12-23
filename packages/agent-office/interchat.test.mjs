@@ -120,3 +120,48 @@ test("the scene switch is gated on the interchat panel switch", () => {
   const app = readFileSync(new URL("./page/app.js", import.meta.url), "utf8")
   assert.match(app, /optInterScene"\)\.disabled = !view\.interchat/)
 })
+
+test("light-trail ribbon options default to static, unlimited bands, and 1x speed", () => {
+  const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"))
+  assert.equal(pkg.magpie.options.interchatAnimate, false)
+  assert.equal(pkg.magpie.options.interchatMaxBands, 0)
+  assert.equal(pkg.magpie.options.interchatSpeed, 1)
+  const M = globalThis.AgentOfficeModel
+  assert.equal(M.DEFAULTS.interchatAnimate, false)
+  assert.equal(M.DEFAULTS.interchatMaxBands, 0)
+  assert.equal(M.DEFAULTS.interchatSpeed, 1)
+  for (const lang of ["en", "zh-CN", "zh-TW", "de", "ja"]) {
+    const w = M.text(lang)
+    assert.ok(w.interchatAnimate && w.interchatMaxBands && w.interchatSpeed)
+  }
+})
+
+test("settings menu declares and wires animate / maxBands / speed controls", () => {
+  const html = readFileSync(new URL("./page/index.html", import.meta.url), "utf8")
+  assert.match(html, /id="optInterAnimate"/)
+  assert.match(html, /id="optInterMaxBands"[^>]*min="0"/)
+  assert.match(html, /id="optInterSpeed"[^>]*min="0\.25"[^>]*max="4"/)
+  const app = readFileSync(new URL("./page/app.js", import.meta.url), "utf8")
+  assert.match(app, /setSettings\?\.\(\{ animate: view\.interchatAnimate, maxBands: view\.interchatMaxBands, speed: view\.interchatSpeed \}\)/)
+  assert.match(app, /interchatAnimate: view\.interchatAnimate, interchatMaxBands: view\.interchatMaxBands, interchatSpeed: view\.interchatSpeed/)
+})
+
+test("interchat-view settings clamp speed to 0.25-4 and keep animate off by default", async () => {
+  const vm = await import("node:vm")
+  const src = readFileSync(new URL("./page/interchat-view.js", import.meta.url), "utf8")
+  const makeEl = () => ({ attrs: {}, style: {}, children: [], hidden: false, setAttribute(k, v) { this.attrs[k] = String(v) }, getAttribute(k) { return this.attrs[k] ?? null }, append(...n) { this.children.push(...n) }, remove() {} })
+  const document = { createElementNS: () => makeEl(), createElement: () => makeEl(), body: { classList: { contains: () => false } } }
+  const ctx = vm.createContext({ console, document, performance: { now: () => 0 } })
+  ctx.globalThis = ctx
+  vm.runInContext(src, ctx)
+  const view = ctx.AgentOfficeInterchat.createView(makeEl())
+  assert.equal(view.getSettings().animate, false)
+  assert.equal(view.getSettings().maxBands, 0)
+  assert.equal(view.getSettings().speed, 1)
+  view.setSettings({ speed: 10, maxBands: -3, animate: true })
+  assert.equal(view.getSettings().speed, 4)
+  assert.equal(view.getSettings().maxBands, 0)
+  assert.equal(view.getSettings().animate, true)
+  view.setSettings({ speed: 0.05 })
+  assert.equal(view.getSettings().speed, 0.25)
+})

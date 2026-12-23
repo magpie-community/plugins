@@ -26,6 +26,8 @@
   try { opts = (await magpie.options.get()) || {} } catch {}
   // ISO and 2D keep their original palette for the six original scenes; only the new ones are themed.
   const NEW_CANVAS_THEMES = ["library", "cyberlab", "greenhouse", "arctic", "rainynight"]
+  const interMaxOf = (v) => Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : 0
+  const interSpeedOf = (v) => Number.isFinite(Number(v)) && Number(v) > 0 ? Math.min(4, Math.max(0.25, Number(v))) : 1
   const view = {
     mode: opts.mode === "list" ? "list" : "office",
     dim: ["2d", "iso", "3d"].includes(opts.dim) ? opts.dim : "3d",
@@ -38,6 +40,9 @@
     text: opts.text !== false,
     interchat: opts.interchat === true,
     interchatScene: opts.interchatScene === true,
+    interchatAnimate: opts.interchatAnimate === true,
+    interchatMaxBands: interMaxOf(opts.interchatMaxBands),
+    interchatSpeed: interSpeedOf(opts.interchatSpeed),
     approvalAfterSec: Number(opts.approvalAfterSec) > 0 ? Number(opts.approvalAfterSec) : M.DEFAULTS.approvalAfterSec,
     showSub: opts.showSub !== false,
     showIdle: opts.showIdle !== false,
@@ -157,7 +162,7 @@
   const scene2 = new Scene(office2, { dim: view.dim === "2d" ? "2d" : "3d", onFrame: (anchors) => { if (scene === scene2 && view.mode === "office" && !document.hidden) place(anchors) } })
   let scene3 = null
   let scene = scene2
-  const interView = globalThis.AgentOfficeInterchat?.createView ? globalThis.AgentOfficeInterchat.createView($("stage")) : null
+  const interView = globalThis.AgentOfficeInterchat?.createView ? globalThis.AgentOfficeInterchat.createView($("stage"), { animate: view.interchatAnimate, maxBands: view.interchatMaxBands, speed: view.interchatSpeed }) : null
   let interBaselinePending = false
 
   function wants3D() { return view.mode === "office" && view.dim === "3d" && !!Scene3D && !state.scene3Failed }
@@ -1091,6 +1096,7 @@
     $("counts").classList.toggle("alert", c.needYou > 0)
     const active = activateScene()
     const sceneInterchat = view.mode === "office" && view.interchat && view.interchatScene
+    interView?.setSettings?.({ animate: view.interchatAnimate, maxBands: view.interchatMaxBands, speed: view.interchatSpeed })
     interView?.setEnabled(sceneInterchat, state.list, active)
     if (sceneInterchat && interBaselinePending && freshSnapshot) {
       interView.baseline(state.list)
@@ -1151,7 +1157,7 @@
     delete base.jumpRequest
     return {
       ...base, mode: view.mode, dim: view.dim, demo: view.demo, showDone: view.showDone, remote: view.remote, hideAfter: view.hideAfter,
-      text: textOn(), agents: view.agents.slice(), showSub: view.showSub, showIdle: view.showIdle, interchat: view.interchat, interchatScene: view.interchatScene,
+      text: textOn(), agents: view.agents.slice(), showSub: view.showSub, showIdle: view.showIdle, interchat: view.interchat, interchatScene: view.interchatScene, interchatAnimate: view.interchatAnimate, interchatMaxBands: view.interchatMaxBands, interchatSpeed: view.interchatSpeed,
       side: view.side, sideV: 2, lang: manualLang, scene: view.scene, quality: view.quality,
       cleared: { ...view.cleared }, preferredJumpHost: view.preferredJumpHost || "",
     }
@@ -1250,6 +1256,16 @@
   $("optInter").checked = view.interchat
   $("optInterScene").checked = view.interchatScene
   $("optInterScene").disabled = !view.interchat
+  const syncInterLightControls = () => {
+    const off = !(view.interchat && view.interchatScene)
+    $("optInterAnimate").disabled = off
+    $("optInterMaxBands").disabled = off
+    $("optInterSpeed").disabled = off
+  }
+  $("optInterAnimate").checked = view.interchatAnimate
+  $("optInterMaxBands").value = String(view.interchatMaxBands)
+  $("optInterSpeed").value = String(view.interchatSpeed)
+  syncInterLightControls()
   $("optSub").checked = view.showSub
   $("optIdle").checked = view.showIdle
   select("optHide", "hide", view.hideAfter)
@@ -1257,8 +1273,11 @@
   $("optDone").addEventListener("change", (e) => { view.showDone = e.target.checked; refresh(); save() })
   $("optRemote").addEventListener("change", (e) => { view.remote = e.target.checked; refresh(); save() })
   $("optText").addEventListener("change", (e) => { view.text = e.target.checked; refresh(); save() })
-  $("optInter").addEventListener("change", (e) => { view.interchat = e.target.checked; $("optInterScene").disabled = !view.interchat; refresh(); save() })
-  $("optInterScene").addEventListener("change", (e) => { view.interchatScene = e.target.checked; refresh(); save() })
+  $("optInter").addEventListener("change", (e) => { view.interchat = e.target.checked; $("optInterScene").disabled = !view.interchat; syncInterLightControls(); refresh(); save() })
+  $("optInterScene").addEventListener("change", (e) => { view.interchatScene = e.target.checked; syncInterLightControls(); refresh(); save() })
+  $("optInterAnimate").addEventListener("change", (e) => { view.interchatAnimate = e.target.checked; refresh(); save() })
+  $("optInterMaxBands").addEventListener("change", (e) => { view.interchatMaxBands = interMaxOf(e.target.value); e.target.value = String(view.interchatMaxBands); refresh(); save() })
+  $("optInterSpeed").addEventListener("change", (e) => { view.interchatSpeed = interSpeedOf(e.target.value); e.target.value = String(view.interchatSpeed); refresh(); save() })
   $("optSub").addEventListener("change", (e) => { view.showSub = e.target.checked; agentFilterSig = ""; refresh(); save() })
   $("optIdle").addEventListener("change", (e) => { view.showIdle = e.target.checked; agentFilterSig = ""; refresh(); save() })
   $("optHide").addEventListener("click", (e) => {
