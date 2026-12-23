@@ -34,6 +34,9 @@ const {
   _mediaInternal,
 } = _internal
 
+// The ASR model, and the id 0.3.0 shipped it under, kept as its alias.
+const { TRANSCRIPTION_MODEL_ID, TRANSCRIPTION_MODEL_ALIAS } = _mediaInternal
+
 const TEST_VERSION = "4.0.18"
 
 function makeJwt(claims) {
@@ -1357,6 +1360,47 @@ describe("native image & video models + canonical naming", () => {
     assert.equal(models["minimax-asr"].capabilities.input.audio, true)
     assert.equal(models["minimax-asr"].capabilities.output.text, false)
     assert.equal(models["minimax-asr"].capabilities.output.audio, false)
+  })
+
+  test("the ASR model is offered as a transcription model and minimax-asr still resolves as its alias (#2219)", async () => {
+    const validJwt = makeJwt({ exp: Math.floor(Date.now() / 1000) + 3600 })
+    const hooks = createPlugin(SITES["minimax-design"], {
+      fetchImpl: async (url) => {
+        const u = String(url)
+        if (u.endsWith("/api/v1/config")) return new Response(JSON.stringify(SAMPLE_REMOTE_CONFIG), { status: 200 })
+        if (u.endsWith("/api/v1/models/config")) return new Response(JSON.stringify(SAMPLE_MODELS_CONFIG), { status: 200 })
+        return new Response("not found", { status: 404 })
+      },
+      versionCode: TEST_VERSION,
+    })
+
+    // magpie tells a transcription model by its id alone ("transcribe" or
+    // "whisper" in it, catalog.ServesOf), so the ASR model is listed as
+    // minimax-transcribe, not minimax-asr.
+    assert.equal(TRANSCRIPTION_MODEL_ID, "minimax-transcribe")
+    assert.ok(TRANSCRIPTION_MODEL_ID.toLowerCase().includes("transcribe"))
+
+    const cfg = { provider: {} }
+    await hooks.config(cfg)
+    const declared = cfg.provider["minimax-design"].models
+    assert.deepEqual(declared[TRANSCRIPTION_MODEL_ID].modalities, { input: ["audio"], output: [] })
+
+    const models = await hooks.provider.models(
+      { id: "minimax-design", models: declared },
+      { auth: { type: "api", key: validJwt } },
+    )
+    // the model is offered under the id magpie takes for transcription
+    assert.ok(models[TRANSCRIPTION_MODEL_ID])
+    assert.equal(models[TRANSCRIPTION_MODEL_ID].capabilities.input.audio, true)
+    assert.equal(models[TRANSCRIPTION_MODEL_ID].capabilities.output.text, false)
+    assert.equal(models[TRANSCRIPTION_MODEL_ID].capabilities.output.audio, false)
+    // the id 0.3.0 shipped stays as an alias of it, so a setting that
+    // saved minimax-asr still resolves to the same model
+    assert.equal(TRANSCRIPTION_MODEL_ALIAS, "minimax-asr")
+    assert.ok(models[TRANSCRIPTION_MODEL_ALIAS])
+    assert.equal(models[TRANSCRIPTION_MODEL_ALIAS].capabilities.input.audio, true)
+    assert.equal(models[TRANSCRIPTION_MODEL_ALIAS].capabilities.output.text, false)
+    assert.deepEqual(declared[TRANSCRIPTION_MODEL_ALIAS].modalities, { input: ["audio"], output: [] })
   })
 
   test("POST /images/generations and /images/edits route all 5 image backends, upload multipart refs, refuse mask/local paths, and isolate CDN headers", async () => {
