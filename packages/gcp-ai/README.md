@@ -10,6 +10,10 @@ You sign in once with your own Google account. No service accounts, no JSON keys
 
 With an `authorized_user` ADC, the access token is cached per account until 60 seconds before it expires and refreshed directly against Google's OAuth token endpoint; concurrent callers share one in-flight refresh, including when several requests are refused at once and have to fetch again. A refused model call is retried once with that token when its body is already in memory; a stream is sent once rather than copied on the way out. In gcloud mode every token still comes from gcloud, unchanged. The endpoint check runs in the background, so it never sits in front of the first model call — only a rejected credential (401) is surfaced on later requests.
 
+## Thinking
+
+A Gemini model is asked the way it takes its thinking: a Gemini 3 or later at a level (it turns a budget away), a Gemini 2.5 at a budget (it turns a level away), and a Gemini before 2.5 with none. A level the model doesn't have goes as its nearest one (`xhigh` is `high` on a Gemini 3), and a budget of `-1`, which leaves the model to choose, still does. A request that leaves the model no room to think — magpie's Test button asks a model for sixteen tokens, which a model's own thinking doesn't fit in — is asked at the least thinking the model takes, so the model answers instead of thinking past the room it was given.
+
 ## Requirements
 
 - Local Chrome or Chromium (`VERTEX_CHROME_PATH`), or a [dedicated external Chromium](#external-chromium)

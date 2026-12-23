@@ -215,6 +215,10 @@ const SEED = [
   ["gemini-2.5-pro", "Gemini 2.5 Pro", 1048576, 65536, []],
 ]
 
+// seedLevels is the levels the table gives a model, undefined for one it
+// doesn't have: what a request may ask it at (lib/thinking.mjs).
+export const seedLevels = (model) => SEED.find(([id]) => id === model)?.[4]
+
 // seedModels is the config hook's models: the shape a row is configured with,
 // not the shape the provider hook returns.
 export function seedModels() {
