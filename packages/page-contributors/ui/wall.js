@@ -289,10 +289,9 @@
     btn.className = "cw-sort";
     btn.setAttribute("aria-haspopup", "menu");
     btn.setAttribute("aria-expanded", "false");
-    btn.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.75 3v10M2.25 10.5 4.75 13l2.5-2.5M9 4h5M9 8h3.75M9 12h2.5"/></svg><span></span>';
+    btn.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.75 3v10M2.25 10.5 4.75 13l2.5-2.5M9 4h5M9 8h3.75M9 12h2.5"/></svg>';
     const paint = () => {
       const w = words();
-      btn.lastChild.textContent = w.sort || "Sort";
       const is = (w.sorts || {})[now] || now;
       btn.title = (w.sort || "Sort") + ": " + is;
       btn.setAttribute("aria-label", btn.title);

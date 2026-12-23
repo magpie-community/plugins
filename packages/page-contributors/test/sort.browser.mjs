@@ -87,9 +87,9 @@ for (const [ename, engine] of [["chromium", chromium], ["webkit", webkit]]) {
         const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
         assert.ok(over <= 0, `${at}: nothing past the side (${over})`);
         const btn = page.locator(".cw-sort");
-        assert.equal(await btn.textContent(), sort, at);
+        assert.equal(await btn.textContent(), "", `${at}: the icon alone (chen on Discord)`);
+        assert.equal(await btn.getAttribute("aria-label"), `${sort}: ${sorts[0]}`, at);
         assert.equal(await btn.getAttribute("title"), `${sort}: ${sorts[0]}`, at);
-        assert.equal(await btn.locator("span").isVisible(), width > 640 && lang.startsWith("zh"), `${at}: the word, where it fits`);
         const fits = await btn.evaluate((b) => {
           const th = b.closest("th"), r = b.getBoundingClientRect(), n = th.querySelector(".cw-th-t").getBoundingClientRect(), t = th.getBoundingClientRect();
           return { after: r.left >= n.right, line: Math.abs((r.top + r.bottom) / 2 - (n.top + n.bottom) / 2) < 1.5, inside: r.right <= t.right + 0.5 };

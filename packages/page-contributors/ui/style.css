@@ -382,18 +382,13 @@ html[data-magpie-wall] .cw details[open] > summary {
 /* The contributor column's order: a quiet button beside its name, and the
    menu it opens (body's, so the table's clipping doesn't reach it) */
 .cw-sort {
-  display: inline-flex; align-items: baseline; gap: 3px;
-  margin: -3px 0 -3px 5px; padding: 2px 5px;
+  display: inline-flex; vertical-align: -2px;
+  margin: -3px 0 -3px 5px; padding: 3px 5px;
   border: 0; border-radius: 6px; background: transparent;
   color: inherit; font: inherit; line-height: 1.4; white-space: nowrap; cursor: pointer;
   transition: background-color .15s ease, color .15s ease;
 }
-.cw-sort svg { flex: none; align-self: center; }
-/* The column is as wide as a name: the word goes where it fits beside the
-   column's own, and is in the button's tip everywhere */
-.cw-sort:not(:lang(zh)) { vertical-align: -2px; }
-.cw-sort:not(:lang(zh)) span { display: none; }
-@media (max-width: 640px) { .cw-sort { vertical-align: -2px; } .cw-sort span { display: none; } }
+.cw-sort svg { flex: none; }
 .cw-sort.on { color: var(--accent); }
 .cw-sort[aria-expanded="true"] { background: color-mix(in srgb, var(--fg) 9%, transparent); }
 .cw-menu {
