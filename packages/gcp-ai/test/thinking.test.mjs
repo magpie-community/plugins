@@ -63,6 +63,48 @@ test("a request that leaves the model no room to think is asked at the least it 
   assert.equal(prepareThinking({ contents: [] }, "gemini-3.8-flash").changed, false)
 })
 
+test("a 2.5 left to choose how long it thinks stays that way", () => {
+  // -1 is Google's "dynamic": every 2.5 takes it, and its least instead
+  // would all but turn the thinking off
+  for (const model of ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"]) {
+    const body = { generationConfig: { thinkingConfig: { thinkingBudget: -1, includeThoughts: true } } }
+    assert.equal(prepareThinking(body, model).changed, false, model)
+  }
+  // a model asked at a level chooses for itself when none is named
+  assert.deepEqual(prepareThinking({ generationConfig: { temperature: 1, thinkingConfig: { thinkingBudget: -1, includeThoughts: true } } }, "gemini-3.8-flash").body.generationConfig, { temperature: 1, thinkingConfig: { includeThoughts: true } })
+  assert.deepEqual(prepareThinking({ generationConfig: { temperature: 1, thinkingConfig: { thinkingBudget: -1 } } }, "gemini-4-argon").body.generationConfig, { temperature: 1 })
+})
+
+test("a level the model doesn't have goes as its nearest", () => {
+  const at = (thinkingLevel, model) => prepareThinking({ generationConfig: { thinkingConfig: { thinkingLevel } } }, model).body.generationConfig.thinkingConfig
+  // every Gemini 3 turns xhigh away, and no Gemini has a "max"
+  for (const model of ["gemini-3.8-flash", "gemini-3.1-pro-preview", "gemini-3.9-new", "gemini-helium", "gemini-4-argon"]) {
+    assert.deepEqual(at("xhigh", model), { thinkingLevel: "high" }, model)
+    assert.deepEqual(at("max", model), { thinkingLevel: "high" }, model)
+  }
+  // a Gemini 4 that takes xhigh is asked at it, one not in the table too
+  for (const model of ["gemini-4-neon", "gemini-4-new"]) {
+    assert.deepEqual(at("xhigh", model), { thinkingLevel: "xhigh" }, model)
+    assert.deepEqual(at("max", model), { thinkingLevel: "xhigh" }, model)
+  }
+  // minimal stays where the model takes it, and is low where it doesn't
+  assert.deepEqual(at("minimal", "gemini-3.6-flash"), { thinkingLevel: "minimal" })
+  assert.deepEqual(at("minimal", "gemini-3.8-flash"), { thinkingLevel: "low" })
+  assert.deepEqual(at("MINIMAL", "gemini-3.9-new"), { thinkingLevel: "low" })
+  // a 2.5 asked for minimal thinks its least, not a medium's budget
+  assert.deepEqual(at("minimal", "gemini-2.5-pro"), { thinkingBudget: 128 })
+  assert.deepEqual(at("minimal", "gemini-2.5-flash-lite"), { thinkingBudget: 512 })
+  // a word that is no level is the caller's to answer for
+  assert.deepEqual(at("loud", "gemini-3.8-flash"), { thinkingLevel: "loud" })
+})
+
+test("a request whose thinking isn't this file's to say goes as it came", () => {
+  const small = { generationConfig: { maxOutputTokens: 16 } }
+  for (const model of ["gemini-2.5-flash-image", "gemini-2.5-flash-preview-tts", "gemini-2.0-flash", "text-embedding-005"]) assert.equal(prepareThinking(small, model).changed, false, model)
+  const snake = { generationConfig: { maxOutputTokens: 16, thinking_config: { thinking_level: "low" } } }
+  assert.equal(prepareThinking(snake, "gemini-3.8-flash").changed, false)
+})
+
 // End to end through the loader's fetch, as magpie's Test button and an
 // agent's call go: the body Vertex is sent is the prepared one.
 test("the Test button's probe is asked the way the model takes its thinking (#2791)", { timeout: 30000 }, async () => {

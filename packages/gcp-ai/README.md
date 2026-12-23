@@ -12,7 +12,7 @@ With an `authorized_user` ADC, the access token is cached per account until 60 s
 
 ## Thinking
 
-A Gemini model is asked the way it takes its thinking: a Gemini 3 or later at a level (it turns a budget away), a Gemini 2.5 at a budget (it turns a level away), and a Gemini before 2.5 with none. A request that leaves the model no room to think — magpie's Test button asks a model for sixteen tokens, which a model's own thinking doesn't fit in — is asked at the least thinking the model takes, so the model answers instead of thinking past the room it was given.
+A Gemini model is asked the way it takes its thinking: a Gemini 3 or later at a level (it turns a budget away), a Gemini 2.5 at a budget (it turns a level away), and a Gemini before 2.5 with none. A level the model doesn't have goes as its nearest one (`xhigh` is `high` on a Gemini 3), and a budget of `-1`, which leaves the model to choose, still does. A request that leaves the model no room to think — magpie's Test button asks a model for sixteen tokens, which a model's own thinking doesn't fit in — is asked at the least thinking the model takes, so the model answers instead of thinking past the room it was given.
 
 ## Requirements
 
