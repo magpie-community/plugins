@@ -16,9 +16,9 @@ function cli(file, version) {
 }
 
 test("droid-diff says 0 for droid's table, 1 for a difference, 2 for a file that isn't a dump", () => {
-  const same = cli(here("./testdata/droid-1.38.0-models.json"), "1.38.0")
+  const same = cli(here("./testdata/droid-1.39.0-models.json"), "1.39.0")
   expect(same.code).toBe(0)
-  expect(same.out).toBe("droid 1.38.0: the factory plugin offers every model droid's /model picker does, as droid has it.\n")
+  expect(same.out).toBe("droid 1.39.0: the factory plugin offers every model droid's /model picker does, as droid has it.\n")
   const older = cli(here("./testdata/droid-1.34.0-models.json"), "1.34.0")
   expect(older.code).toBe(1)
   expect(older.out).toContain("- `gemini-helium` (gone): offered, and not in droid's picker")

@@ -73,14 +73,14 @@ Each model is served on the one API droid uses for it:
 
 | API | Models |
 |---|---|
-| Anthropic Messages (`/api/llm/a`) | Fable 5.2, Fable 5.1, Fable 5, Opus 5.5, Opus 5, Opus 4.8 (each also in Fast Mode), Sonnet 5.5, Sonnet 5, Sonnet 4.6, Haiku 5.5, Haiku 4.5, MiniMax M2.7 |
+| Anthropic Messages (`/api/llm/a`) | Fable 5.2, Fable 5.1, Fable 5, Opus 5.6, Opus 5.5, Opus 5, Opus 4.8 (Opus 5.5, Opus 5 and Opus 4.8 also in Fast Mode), Sonnet 5.6, Sonnet 5.5, Sonnet 5, Sonnet 4.6, Haiku 5.5, Haiku 4.5, MiniMax M2.7 |
 | OpenAI Responses (`/api/llm/o/v1`) | GPT-6.3 Astra, GPT-6.2 Astra/Sol, GPT-6.1 Sol/Terra, GPT-6 Sol/Astra/Luna, GPT-5.6 Sol/Terra/Luna, GPT-5.5, GPT-5.4, GPT-5.3-Codex (GPT-6.3 Astra, GPT-6.2 Astra/Sol, GPT-6 Sol/Luna, GPT-5.6 Sol, GPT-5.5, GPT-5.4 and GPT-5.3-Codex also in Fast Mode), Grok 4.7, Grok 4.6 |
-| Chat completions (`/api/llm/o/v1`) | GLM-5.4, GLM-5.3, GLM-5.3-Flash, GLM-5.2, GLM-5.2 Fast, Kimi K3.1 Pro, Kimi K3, DeepSeek V4.1 Flash, DeepSeek V4.1 Flash 1017, Qwen3.8 Max, MiniMax M3.1 Flash, MiniMax M3, Mistral 5 Flash, Mistral 5 Nano, Mistral Large 4, Mistral Medium 3.5, Nemotron 3.5 Super, Nemotron 3 Ultra, Inkling 2 Small, Inkling, Muse Spark 1.2, Muse Spark Open, Beam 1.0 |
+| Chat completions (`/api/llm/o/v1`) | GLM-5.4, GLM-5.3, GLM-5.3-Flash, GLM-5.2, GLM-5.2 Fast, Kimi K3.1 Pro, Kimi K3, DeepSeek V4.1 Flash, DeepSeek V4.1 Flash 1214, DeepSeek V4.1 Flash 1017, Qwen3.8 Max, MiniMax M3.1 Flash, MiniMax M3, Mistral 5 Flash, Mistral 5 Nano, Mistral Large 4, Mistral Medium 3.5, Nemotron 3.5 Super, Nemotron 3 Ultra, Inkling 2 Small, Inkling, Muse Spark 1.2, Muse Spark Open, Beam 1.0 |
 | Gemini generate (`/api/llm/g/v1/generate`) | Gemini Helium, Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Argon, Gemini 4 Hydrogen, Gemini 3.1 Pro, Gemini 3.8/3.7/3.6/3.5 Flash, Gemini 3 Flash |
 
 Reasoning efforts are the variants droid offers for each model. DeepSeek V4.1
-Flash (1017 too), Kimi K3 and GLM-5.2 (GLM-5.2 Fast too) have `none`, droid's
-"off": they stop thinking.
+Flash (1214 and 1017 too), Kimi K3 and GLM-5.2 (GLM-5.2 Fast too) have
+`none`, droid's "off": they stop thinking.
 Reasoning is mandatory on GLM-5.3 and GLM-5.3-Flash (Fireworks turns `none`
 away), so `low` is their least.
 
@@ -121,7 +121,10 @@ Inkling 2 Small, Mistral 5 Flash, Mistral 5 Nano and GLM-5.4, each behind a
 Factory feature flag; Factory doesn't serve any of them but Inkling 2 Small
 in its US region. Gemini Helium, like Gemini 4 Neon, Argon and Carbon, goes
 without sampling parameters. Muse Spark 1.2 takes images, as droid gives it
-them now.
+them now. droid 1.39.0 adds Opus 5.6 and Sonnet 5.6, at Opus 5.5's and Sonnet
+5.5's limits, efforts and multipliers (1.6x and 0.8x) and with no Fast Mode,
+and DeepSeek V4.1 Flash 1214 (0.1x, on Baseten, in Droid Core), each behind a
+Factory feature flag too.
 
 Each day the repository's `droid-models` workflow reads droid's newest
 release the same way (`scripts/droid-check.sh`: the release is checked
