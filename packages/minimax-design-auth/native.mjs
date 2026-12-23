@@ -182,6 +182,13 @@ const AUDIO_MODEL_ALIASES = {
   "seed-audio-1.0": { id: "seed-audio-1.0", name: "Seed Audio 1.0", modelName: "seed-audio-1.0" },
 }
 
+// The ASR model. magpie tells a transcription model by its id alone
+// ("transcribe" or "whisper" in it, catalog.ServesOf), so the model is
+// listed as minimax-transcribe, not minimax-asr. The id 0.3.0 shipped
+// stays as an alias of it, so a setting that saved it still resolves.
+export const TRANSCRIPTION_MODEL_ID = "minimax-transcribe"
+export const TRANSCRIPTION_MODEL_ALIAS = "minimax-asr"
+
 // Verified snapshots from GET /api/v1/models/config on both sites.
 // Used before sign-in or when /api/v1/models/config is temporarily unreachable;
 // live /api/v1/models/config replaces these in provider.models().
@@ -217,7 +224,10 @@ const BOOTSTRAP_MEDIA = [
   // Audio (TTS & ASR)
   { id: "speech-2.8-hd", upstreamId: "speech-2.8-hd", modelName: "speech-2.8-hd", name: "MiniMax Speech 2.8 HD", kind: "audio", backend: "minimax_tts", regions: ["domestic", "overseas"] },
   { id: "seed-audio-1.0", upstreamId: "seed-audio-1.0", modelName: "seed-audio-1.0", name: "Seed Audio 1.0", kind: "audio", backend: "seedaudio", regions: ["domestic", "overseas"] },
-  { id: "minimax-asr", upstreamId: "minimax-asr", modelName: "minimax-asr", name: "MiniMax Design ASR", kind: "transcription", backend: "minimax_asr", regions: ["domestic", "overseas"] },
+  { id: TRANSCRIPTION_MODEL_ID, upstreamId: TRANSCRIPTION_MODEL_ALIAS, modelName: TRANSCRIPTION_MODEL_ALIAS, name: "MiniMax Design Transcribe", kind: "transcription", backend: "minimax_asr", regions: ["domestic", "overseas"] },
+  // The id 0.3.0 shipped, kept as an alias of the model above: a setting
+  // that saved it still resolves to it.
+  { id: TRANSCRIPTION_MODEL_ALIAS, upstreamId: TRANSCRIPTION_MODEL_ALIAS, modelName: TRANSCRIPTION_MODEL_ALIAS, name: "MiniMax Design ASR", kind: "transcription", backend: "minimax_asr", regions: ["domestic", "overseas"] },
 ]
 
 // ---- small helpers -----------------------------------------------------------
@@ -1823,6 +1833,8 @@ export const _mediaInternal = {
   VIDEO_MODEL_ALIASES,
   AUDIO_MODEL_ALIASES,
   BOOTSTRAP_MEDIA,
+  TRANSCRIPTION_MODEL_ID,
+  TRANSCRIPTION_MODEL_ALIAS,
   IMAGE_PATHS,
   GPT_IMAGE_2_SIZE_MAP,
   AUDIO_MIMES,
