@@ -2,9 +2,13 @@
 
 [Magpie](https://github.com/yetone/magpie) 官方原生插件（**`slot: "provider"` 嵌入式面板 + `onSignIn` 网关自动补登钩子**），无需修改或重编译 Magpie 主程序，不受官方自动更新影响：
 
-- **直接嵌入现有「我的模型 / 供应商 / ChatGPT」弹窗**：无需新建额外供应商或侧边栏标签——直接在原生 ChatGPT 弹窗里粘贴一行或多行 `账号----密码----2FA`，点「无痕登录并导入」即可自动拉起独立无痕窗口登录并写入原生 ChatGPT 账号池。
-- **独立无痕浏览器 + 人机验证安全边界**：每次使用全新临时 `--user-data-dir` 拉起 Edge `--inprivate`（或 Chrome `--incognito`），直连 CDP 自动填邮箱、密码和离线计算的 6 位 RFC 6238 TOTP 码（`navigator.webdriver = false`），关闭后立即删临时目录、互不串号；如遇人机验证 / 邮箱验证码 / 多工作空间选择会立即暂停自动化并弹 Windows 提醒交由人工完成。
-- **Windows DPAPI 加密存储**：所有密码和 2FA 密钥以当前 Windows 用户专属的 DPAPI 密文存放在 `%USERPROFILE%\.config\magpie\codex-autologin\vault.json`，磁盘零明文。
+- **直接嵌入现有「我的模型 / 供应商 / ChatGPT」弹窗**：无需新建额外供应商或侧边栏标签——直接在原生 ChatGPT 弹窗里粘贴一行或多行账号凭据，自动识别多种分隔符（`————` / `----` / `——` / `--` / 空格 / Tab / 逗号 / 分号 / 竖线）和多种格式：
+  - `邮箱 + 密码 + 2FA`
+  - `邮箱 + 密码 + 2FA + 邮箱验证地址`（也支持无 2FA 的 3 列 `邮箱 + 密码 + 邮箱验证地址`）
+  - `邮箱 + 密码 + clientId + refreshToken`（Microsoft Outlook / Hotmail OAuth2，Graph API / IMAP XOAUTH2 自动按需取码；也支持 5 列同时含 2FA）
+  点「无痕登录并导入」即可自动拉起独立无痕窗口登录并写入原生 ChatGPT 账号池。
+- **独立无痕浏览器 + 按需邮箱接码 + 人机验证安全边界**：每次使用全新临时 `--user-data-dir` 拉起 Edge `--inprivate`（或 Chrome `--incognito`），直连 CDP 自动填邮箱、密码和离线计算的 6 位 RFC 6238 TOTP 码（`navigator.webdriver = false`），关闭后立即删临时目录、互不串号；**仅当登录流程实际进入邮箱验证码页面（如 `/email-verification`）时才按需请求邮箱取码 URL 或读取 Outlook OAuth 邮箱**，不触发就不发任何请求；如遇人机验证 / 未配置接码的邮箱验证 / 多工作空间选择会立即暂停自动化并弹 Windows 提醒交由人工完成。
+- **Windows DPAPI 加密存储**：所有密码、2FA 密钥、邮箱取码链接与 Outlook OAuth 凭据均以当前 Windows 用户专属的 DPAPI 密文存放在 `%USERPROFILE%\.config\magpie\codex-autologin\vault.json`，磁盘零明文。
 - **掉登录态自动尝试拉起无痕重登**：通过 Magpie 原生 `onSignIn` 网关钩子监听 ChatGPT (Codex) 账号失效事件（`signed-out`），自动按串行队列拉起独立无痕窗口重登并覆盖写回原生 Codex 账号池；内置并发锁、失败 30 分钟冷却、连续失败 2 次自动暂停熔断保护，以及代理瞬断（如 `ERR_CONNECTION_CLOSED`）自动重试刷新。
 - **支持三元组导入与导出（多机共用互不顶号）**：支持一键将已托管凭据导出为 `.txt` 文件或复制到剪贴板，也支持点击「导入文件」或拖拽 `.txt` / `.json` 文件载入；每台电脑独立走无痕登录获取各自独立的 `refresh_token`，彻底避免直接复制 Magpie 账号导出文件导致的互相顶掉登录态。
 
@@ -27,8 +31,8 @@ magpie plugin add ./magpie-codex-autologin
 
 1. 打开 Magpie → **我的模型 / 供应商 / ChatGPT** 弹窗。
 2. 往下找到新增的 **「2FA 自动登录」** 区域：
-   - 在文本框粘贴一行或多行 `账号----密码----2FA`（支持 32 位 Base32 密钥或 `otpauth://` 链接），或点 **「导入文件」** / 直接拖入 `.txt`、`.json` 文件；
-   - 点 **「无痕登录并导入」**：立即拉起独立无痕窗口登录并导回当前 ChatGPT 账号池；
+   - 在文本框粘贴一行或多行凭据（自动识别 `————` / `----` / `——` / `--` / 空格 / Tab / 逗号 / 分号 / 竖线；支持 `2FA`、`邮箱取码URL`、`clientId + refreshToken`），输入框下方会实时提示识别结果；也可点 **「导入文件」** / 直接拖入 `.txt`、`.json` 文件；
+   - 点 **「无痕登录并导入」**：立即拉起独立无痕窗口登录并导回当前 ChatGPT 账号池（导入完成后若上方原生 ChatGPT 列表未自动刷新，点右上角 ↻ 或关闭重开弹窗即可看到新号）；
    - 点 **「仅保存凭据」**：把已在用的号加密托管下来，以后掉登录态时自动拉起无痕重登；
    - 点 **「一键补登掉线号」**：把池里已退出登录且保存了凭据的号一键排队无痕补登；
    - 点 **「导出」**：经内联确认后可一键导出全部已托管凭据为 `.txt` 文件（自动存到下载目录，可一键打开文件夹）或复制全部三元组到剪贴板，方便备份或发给朋友在另一台电脑独立登录；

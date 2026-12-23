@@ -1,12 +1,12 @@
-# ArkFlow for Magpie 2.0.23
+# ArkFlow for Magpie 2.0.24
 
 在官方 Magpie 中使用 ArkFlow 分组模型、插件内置技能和公司技能。建议使用 Magpie 0.1.5235 或更新版本。
 
 ## 安装和登录
 
-1. 在 Magpie 的插件发现页搜索 `arkflow`，安装 `arkflow-magpie-plugins`。若提示无法读取社区插件清单，清空搜索框，在发现页底部的安装框粘贴 `npm:arkflow-magpie-plugins` 并点击「安装」。命令行可运行 `magpie plugin add npm:arkflow-magpie-plugins`。也可以解压 `arkflow-magpie-plugins-2.0.23-production.zip` 到可长期保留的位置。打开 Magpie 的插件页面，选择解压后包含 `package.json` 的文件夹。升级旧版目录安装时，先停用并移除旧插件条目，再添加新目录。
+1. 在 Magpie 的插件发现页搜索 `arkflow`，安装 `arkflow-magpie-plugins`。若提示无法读取社区插件清单，清空搜索框，在发现页底部的安装框粘贴 `npm:arkflow-magpie-plugins` 并点击「安装」。命令行可运行 `magpie plugin add npm:arkflow-magpie-plugins`。也可以解压 `arkflow-magpie-plugins-2.0.24-production.zip` 到可长期保留的位置。打开 Magpie 的插件页面，选择解压后包含 `package.json` 的文件夹。升级旧版目录安装时，先停用并移除旧插件条目，再添加新目录。
 2. 打开侧栏「ArkFlow」，点击「登录 ArkFlow」，在系统浏览器登录并确认。浏览器未弹出时，点击「复制登录链接」并粘贴到本机浏览器。旧版 Magpie 会选中链接，供手动复制。从 1.7.1 升级的用户需要重新授权一次。
-3. 返回 Magpie 查看同步进度。模型与技能同步后，插件自动配置生图工具。点击「完成」进入插件页。每把已获授权的模型 Key 对应一个原生供应商。插件按平台分组名称配置对话协议：Claude 分组使用 Anthropic Messages，GPT 分组使用 OpenAI Responses，其他分组及同时标记两者的分组使用 Chat Completions 和 Responses。没有可用分组时请查看平台账户授权。
+3. 返回 Magpie 查看同步进度。模型与技能同步后，插件自动配置生图工具。点击「完成」进入插件页。每把已获授权的模型 Key 对应一个原生供应商。插件按平台分组配置对话协议。没有可用分组时请查看平台账户授权。
 
 插件连接 [ArkFlow 官网](https://www.ycnovaflow.vip)。账户凭据保存在插件私有目录。退出会撤销此次登录授权并清理仍由插件管理的连接。手动设置过的连接可能提示冲突，已安装的技能会保留。
 
@@ -16,7 +16,7 @@
 
 同步失败时，页面列出分组、供应商和失败原因。点击对应行的「重置」并确认，可以恢复插件管理的供应商连接并重新获取模型。自定义连接会清除，供应商标识、名称和启用状态会保留。
 
-ArkFlow 服务端启用分组同步后，插件会和客户端一样同步账号有权使用的模型分组。分组缺少适用的密钥时，服务端会自动为插件配置。Gemini 分组优先使用原生 Gemini 接口，并保留 OpenAI 兼容接口。
+ArkFlow 服务端启用分组同步后，插件会和客户端一样同步账号有权使用的模型分组。分组缺少适用的密钥时，服务端会自动为插件配置。国产模型分组只配置 OpenAI 兼容的 Chat Completions 地址。GPT 分组使用 Responses，Claude 分组使用 Anthropic Messages，Gemini 分组保留原生 Gemini 接口与 OpenAI 兼容地址。
 
 登录初始化仅涉及以下五个官方 Agent，保留其他 Agent 已有的设置和关联。
 

@@ -1,5 +1,9 @@
 # aria2-mcp
 
+<!-- no-claude-badge:start -->
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-dc2626.svg)](./LICENSE) [![declauded](https://raw.githubusercontent.com/delip/declauded/main/declauded.svg)](https://github.com/delip/declauded)
+<!-- no-claude-badge:end -->
+
 English | [简体中文](./README.zh-CN.md)
 
 A **zero-config, zero-dependency** [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server and [Magpie](https://usemagpie.ai) tools plugin that gives AI coding agents reliable background HTTP(S) file downloads powered by [aria2](https://aria2.github.io/).

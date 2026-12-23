@@ -1,7 +1,9 @@
-# Weave（magpie-weave）
+# Swarm（magpie-swarm）
 
-**Weave（织流）** 是把 **Swarm（蜂群）多模型工作流**装进 Magpie 的供应商插件：
-只有一个固定调用 id `weave/swarm`，一组 Coordinator+Worker 组合，模式即身份。
+**Swarm（蜂群）** 是把 **Swarm 多模型工作流**装进 Magpie 的供应商插件：
+调用 id 由模型组合派生：`swarm/<模型组合短名>`（provider `swarm` + 唯一工作流 `swarm`），
+例如 `swarm/kimi-k3+flash`（显示名 `Swarm · kimi-k3+flash`）——一眼看出是哪组模型；
+可以并存多个不同模型的组合，各自一个调用 id。
 它是 Google Antigravity「蜂群模式」的移植——协调者把任务拆给多个命名工人并行执行、
 通过共享看板协调、再由独立验收者检查。请求进入 Magpie 后插件在本进程内完成编排，
 借用客户端原生工具执行读写与 shell，最后自己产出 Anthropic Messages 响应
@@ -9,22 +11,24 @@
 
 **第一次用？先看下面的「新手入门」一节。**
 
-- 版本：`0.26.1`（对外名称 **Weave**；仓库/包名 `magpie-weave`、provider id
-  `weave`、模型前缀 `weave/*`；0.26.0 起只保留 Swarm 一个模式，Fusion 与 Advisor
-  已移除；0.23.0 起配置只保存在 Magpie 的 Weave 插件选项里，旧
-  `~/.magpie-fusion/pairs.json` 与旧选项键不再读取——断代声明见下。）
+- 版本：`0.29.0`（对外名称 **Swarm（蜂群）**；仓库/包名 `magpie-swarm`、provider id
+  `swarm`、模型前缀 `swarm/*`；0.26.0 起只保留 Swarm 一个模式，Fusion 与 Advisor
+  已移除；0.23.0 起配置只保存在 Magpie 的 Swarm 插件选项里，旧
+  `~/.magpie-fusion/pairs.json` 与旧选项键不再读取——断代声明见下；0.27.0 起数据
+  目录 `~/.magpie-swarm/`、SQLite 库 `gateway-swarm.db` 与环境变量 `SWARM_*`
+  硬改名，旧 `~/.magpie-fusion/`、`gateway-fusion.db` 与 `FUSION_*` 不迁移、不再读取。）
 - 运行时：Node.js ≥ 22.5（使用内置 `node:sqlite`，零第三方依赖）
 - 许可证：Apache-2.0
 
 ## 新手入门（先读这个）
 
-**Weave 是什么？** 它是 Magpie 的一个「供应商插件」。装上并配置好之后，你的客户端模型列表里会多出一个可以像普通模型一样选择的名字：
+**Swarm 是什么？** 它是 Magpie 的一个「供应商插件」。装上并配置好之后，你的客户端模型列表里会多出一个可以像普通模型一样选择的名字：
 
-- `weave/swarm`
+- `swarm/<模型组合>`，例如 `swarm/kimi-k3+flash`（显示名 `Swarm · kimi-k3+flash`）——调用 id 由面板里配的协调者/工人模型短名自动组成
 
-它不是一个新模型，而是一种**多模型协作方式**（工作流）——**Swarm（蜂群）**，移植自 Google Antigravity 的蜂群模式。选它，就是让一组模型分工协作来回答你：背后用哪两个模型、怎么分工，是在 Magpie 的 Weave 面板里由你配置的。
+它不是一个新模型，而是一种**多模型协作方式**——**Swarm（蜂群）工作流**，移植自 Google Antigravity 的蜂群模式。选它，就是让一组模型分工协作来回答你：背后用哪两个模型、怎么分工，是在 Magpie 的 Swarm 面板里由你配置的。
 
-> 0.26.0 起 Weave 只保留 Swarm 一个模式。早先版本的 Fusion（强 Lead + 便宜 Worker）与 Advisor（主模型 + 无工具顾问）已移除——把一件事做透，比同时维护三套编排更简单可靠。旧调用 id `weave/fusion`、`weave/advisor` 现在会得到明确的 400。
+> 0.26.0 起插件只保留 Swarm 一个模式。早先版本的 Fusion（强 Lead + 便宜 Worker）与 Advisor（主模型 + 无工具顾问）已移除——把一件事做透，比同时维护三套编排更简单可靠。旧调用 id `weave/fusion`、`weave/advisor` 现在会得到明确的 400。
 
 ### Swarm 到底在做什么（白话版）
 
@@ -38,37 +42,37 @@
 
 ### 该不该用？（30 秒决策）
 
-1. 只是问个问题 / 改一两行 / 一件紧耦合的小事 → **别用 Weave**，直接选你平时用的普通模型。
-2. 任务能拆成几块相对独立的活，想并行推进 + 独立验收 → `weave/swarm`。
+1. 只是问个问题 / 改一两行 / 一件紧耦合的小事 → **别用 Swarm**，直接选你平时用的普通模型。
+2. 任务能拆成几块相对独立的活，想并行推进 + 独立验收 → `swarm/<模型组合>`（如 `swarm/kimi-k3+flash`）。
 3. 拿不准任务能不能拆 → 先用普通模型；确认能拆成互不重叠的子任务再上 Swarm。
 
 ### 怎么调用（5 步）
 
 > 前提：本机开着 Magpie（网关默认 `http://127.0.0.1:3425`），你的客户端接的是 Magpie。
 
-1. **安装（只需一次）**：`magpie plugin add github:lwj19959632901-alt/magpie-weave`
-2. **登录一次**：`magpie plugin login weave`；或在 Magpie UI 里点 Weave → 使用「本机 Weave（无需密钥）」。
+1. **安装（只需一次）**：`magpie plugin add github:lwj19959632901-alt/magpie-swarm`
+2. **登录一次**：`magpie plugin login swarm`；或在 Magpie UI 里点 Swarm → 使用「本机 Swarm（无需密钥）」。
 3. **重启 Magpie 一次**（仅首次安装需要）。
-4. **配置 Swarm**：打开 Magpie 里的 Weave 面板（供应商编辑页）。只有一列 Swarm：选好 Coordinator（Lead 槽）与 Worker 模型（两者可以选同一个，显示 〃 表示跟随），按需调 `maxWorkers` 等选项，然后点列头的「应用」。**只有已配置且已启用的模式才会注册到模型列表。**
-5. **开始调用**：在客户端（接 Magpie）的模型选择器里选 `weave/swarm`，然后像平时一样发消息；或者直接调 Magpie 的接口，`model` 字段填 `weave/swarm`：
+4. **配置 Swarm**：打开 Magpie 里的 Swarm 面板（供应商编辑页）。只有一列 Swarm：选好 Coordinator（Lead 槽）与 Worker 模型（两者可以选同一个，显示 〃 表示跟随），按需调 `maxWorkers` 等选项，然后点列头的「应用」。**只有已配置且已启用的模式才会注册到模型列表。**
+5. **开始调用**：在客户端（接 Magpie）的模型选择器里选 `swarm/<模型组合>`（调用 id 由面板里选好的 Coordinator/Worker 模型短名自动拼出，如 `swarm/kimi-k3+flash`，显示名 `Swarm · kimi-k3+flash`），然后像平时一样发消息；或者直接调 Magpie 的接口，`model` 字段填这个调用 id：
    - Anthropic Messages：`POST http://127.0.0.1:3425/v1/messages`
    - OpenAI Chat 兼容：`POST http://127.0.0.1:3425/v1/chat/completions`
    - OpenAI Responses：`POST http://127.0.0.1:3425/v1/responses`
 
-   验证是否注册成功：`curl http://127.0.0.1:3425/v1/models | grep weave`。
+   验证是否注册成功：`curl http://127.0.0.1:3425/v1/models | grep swarm`。
 
 > 改配置不用重启：面板点「应用」后插件会自动重载并刷新模型列表；正在进行的请求按旧配置跑完，下一条请求用新配置。
 
 ### 常见问题（小白版）
 
 **Q：这是一个新模型吗？**
-A：不是。它是一个「工作流」的固定调用 id。真正调用哪个 AI 模型，是你在 Weave 面板里给 Swarm 配的 Coordinator / Worker。
+A：不是。它是 Swarm 工作流的调用 id，由你在面板里配的 Coordinator / Worker 模型短名自动组合而成（如 `swarm/kimi-k3+flash`）——调用 id 本身就标明了是哪组模型。
 
-**Q：为什么模型列表里看不到 `weave/swarm`？**
-A：只有「已配置且已启用」的模式才会被注册。去 Magpie 里打开 Weave 面板，给 Swarm 选好 Coordinator 与 Worker，点列头「应用」。
+**Q：为什么模型列表里看不到 `swarm/<模型组合>`？**
+A：调用 id 是按模型组合算出来的：去 Magpie 里打开 Swarm 面板，选好 Coordinator 与 Worker 并点列头「应用」，这个组合的调用 id（显示名 `Swarm · 模型短名`）才会注册进模型列表。
 
-**Q：选了 `weave/swarm` 报 400（`weave_mode_not_configured`）？**
-A：这个模式还没配置，或已被停用。回面板配置并启用后再试。Weave 只有 `weave/swarm` 一个合法调用 id，旧的 `weave/fusion`、`weave/advisor` 与自定义 id 都不再认。
+**Q：调用报 400（`swarm_mode_not_configured`）？**
+A：这个调用 id 不是已配置且启用的组合（0.28.0 起旧的固定 id `swarm/swarm` 也已废弃）。报错里会列出当前已配置的调用 id，照着选；或回面板检查组合是否已配置并启用。
 
 **Q：Coordinator 和 Worker 可以选同一个模型吗？**
 A：可以。Worker 与 Coordinator 相同时是「跟随」，面板里显示 〃。
@@ -76,17 +80,17 @@ A：可以。Worker 与 Coordinator 相同时是「跟随」，面板里显示 �
 **Q：会比直接选模型更慢更贵吗？**
 A：会——Swarm 一次对话会调用 Coordinator + 每个 Worker + Verifier。省钱配法：Coordinator 这个「动脑」的槽配擅长拆解仲裁的强模型，Worker 槽配更快更便宜的模型；验收者建议配与工人不同的模型以保持对抗。短任务别开 Swarm。
 
-**Q：Weave 会把我的数据发到别处吗？**
-A：插件本身不联网、没有遥测；所有模型调用都走本机 Magpie 网关，发给你在面板里自己选的模型。本地状态（任务、事件、看板）存在本机 SQLite（`~/.magpie-fusion/`）。
+**Q：Swarm 会把我的数据发到别处吗？**
+A：插件本身不联网、没有遥测；所有模型调用都走本机 Magpie 网关，发给你在面板里自己选的模型。本地状态（任务、事件、看板）存在本机 SQLite（`~/.magpie-swarm/`）。
 
 **Q：支持哪些客户端和协议？**
-A：只要客户端能连 Magpie 就能用。原生支持 Anthropic Messages（默认）、OpenAI Chat Completions 兼容、OpenAI Responses（`/v1/responses`）。读写文件、跑命令这些工具是借用你客户端的原生工具执行的，Weave 插件自己不执行命令。
+A：只要客户端能连 Magpie 就能用。原生支持 Anthropic Messages（默认）、OpenAI Chat Completions 兼容、OpenAI Responses（`/v1/responses`）。读写文件、跑命令这些工具是借用你客户端的原生工具执行的，Swarm 插件自己不执行命令。
 
 **Q：支持图片吗？**
-A：`weave/swarm` 是否收图，完全看你在面板里给 Swarm 配的 **Coordinator** 是否收图（0.26.1 起）。公开的 http(s) 图片 URL 与 base64 `data:` 图片会转给 Coordinator；本机/私网/保留地址只会变成占位文字、不转发。Coordinator 是纯文本模型时，`weave/swarm` 也声明为纯文本——Magpie 会在网关层直接拒图，别再给纯文本模型发图。图片不会转给工人。
+A：一个调用 id 是否收图，完全看你在面板里为该组合配的 **Coordinator** 是否收图（0.26.1 起）。公开的 http(s) 图片 URL 与 base64 `data:` 图片会转给 Coordinator；本机/私网/保留地址只会变成占位文字、不转发。Coordinator 是纯文本模型时，该调用 id 也声明为纯文本——Magpie 会在网关层直接拒图，别再给纯文本模型发图。图片不会转给工人。
 
 **Q：配置保存在哪？**
-A：只保存在 Magpie 的 Weave 插件选项 `options.pairs` 里（0.23.0 起）。旧版的 `~/.magpie-fusion/pairs.json` 与旧选项键都不再读取——升级后请在面板里重选一次。
+A：只保存在 Magpie 的 Swarm 插件选项 `options.pairs` 里（0.23.0 起）。旧版的 `~/.magpie-fusion/pairs.json` 与旧选项键都不再读取——升级后请在面板里重选一次。
 
 **Q：面板里那些词什么意思？** → 看下面的「术语小词典」。
 
@@ -102,7 +106,7 @@ A：只保存在 Magpie 的 Weave 插件选项 `options.pairs` 里（0.23.0 起�
 | allowedPaths | 允许 Worker 写入/修改的路径；越界的写操作会被运行时整步拒绝，连续违规会熔断 |
 | 冻结 checks | spawn 工人时就固定下来的验收命令，Worker 改不了，验收器照此执行 |
 | 验收结果 | Verifier 给出的 `pass` / `fix` / `needs_human`（通过 / 返工 / 转人工） |
-| 路由组 | Magpie 的模型分组引用（`group/<id>`、`auto/<model>` 或组名），可以直接填进 Lead/Worker 槽；但别选包含 weave 自身的组 |
+| 路由组 | Magpie 的模型分组引用（`group/<id>`、`auto/<model>` 或组名），可以直接填进 Lead/Worker 槽；但别选包含 swarm 自身的组 |
 
 ## Swarm 工作流（技术细节）
 
@@ -115,8 +119,8 @@ A：只保存在 Magpie 的 Weave 插件选项 `options.pairs` 里（0.23.0 起�
 
 - Coordinator 工具面 = 只读客户端工具 + `swarm_spawn` / `swarm_wait` /
   `swarm_post` / `swarm_read` / `swarm_verify` / `swarm_finish` +
-  `fusion_read_state`；Worker 工具面 = 客户端工具（`explore`/`text` 去掉写工具）
-  + `fusion_submit_result` + `swarm_post` / `swarm_read` / `fusion_read_state`；
+  `swarm_read_state`；Worker 工具面 = 客户端工具（`explore`/`text` 去掉写工具）
+  + `swarm_submit_result` + `swarm_post` / `swarm_read` / `swarm_read_state`；
   verifier 仅 shell 工具 + 批量提交工具。
 - `swarm_spawn` 校验命名（小写字母/数字/连字符，禁 `verifier|coordinator|all|monitor`）、
   `implement` 的 `allowedPaths` 与其它未终止 implement worker 不重叠、`dependsOn`
@@ -145,23 +149,23 @@ A：只保存在 Magpie 的 Weave 插件选项 `options.pairs` 里（0.23.0 起�
 ## 安装（Magpie 插件）
 
 仓库根目录的 `package.json` 就是 Magpie 插件包（`main` 指向
-`gateway/plugin/index.mjs`，`magpie` 清单名称为 `Weave`、声明 Weave 面板与选项）：
+`gateway/plugin/index.mjs`，`magpie` 清单名称为 `Swarm`、声明 Swarm 面板与选项）：
 
 ```bash
 # 1. 装进 Magpie（GitHub 仓库；Bun 把它装进 ~/.config/magpie/plugins）
-magpie plugin add github:lwj19959632901-alt/magpie-weave
+magpie plugin add github:lwj19959632901-alt/magpie-swarm
 
 # 2. 登录一次（keyless 方法也要一条账号条目，Magpie 才会运行 loader）
-magpie plugin login weave
-# 或在 Magpie UI 里点 Weave -> 使用「本机 Weave（无需密钥）」登录
+magpie plugin login swarm
+# 或在 Magpie UI 里点 Swarm -> 使用「本机 Swarm（无需密钥）」登录
 
 # 3. 重启 Magpie 完成首次安装；之后改模式配置不需要重启
 ```
 
 也可以在 Magpie 的 **插件 → 发现 → Unofficial, on GitHub** 里找到它直接安装
-（仓库带 `magpie-plugin` topic）。安装后在 Weave 面板
-配置并启用 Swarm 后，`curl http://127.0.0.1:3425/v1/models | grep weave` 应出现
-`"id":"weave/swarm"`（只有这一个调用 id；只有已配置且已启用的模式才注册）。
+（仓库带 `magpie-plugin` topic）。安装后在 Swarm 面板
+配置并启用后，`curl http://127.0.0.1:3425/v1/models | grep swarm` 应出现
+`"id":"swarm/<模型组合>"`（如 `swarm/kimi-k3+flash`；只有已配置且已启用的组合才注册，调用 id 由模型组合短名自动派生）。
 详细配置、面板与限制见
 [gateway/plugin/README.md](gateway/plugin/README.md)。
 
@@ -173,7 +177,7 @@ magpie plugin login weave
 
 ## 配置（options）
 
-配置只存在 Magpie 的 Weave 插件选项 `options.pairs`（组合表数组）里：面板经原生
+配置只存在 Magpie 的 Swarm 插件选项 `options.pairs`（组合表数组）里：面板经原生
 `options.set` 保存，宿主自动重载插件并刷新模型列表——不需要重启，也不需要「重新
 获取模型」。0.22 的 `~/.magpie-fusion/pairs.json`、`servicePort`、`leadModel`/
 `workerModel` 旧选项键一律不再读取（无迁移、无备份；断代声明见 0.23.0 一节）。模型
@@ -181,12 +185,12 @@ magpie plugin login weave
 `:<effort>` / `[1m]` 后缀），或 Magpie 路由组裸名/id（如 `opus-anywhere` /
 `Opus anywhere`），并按模式复用为两个模型槽。
 
-面板写出的规范形状（`id` 恒等于模式；示例为合成数据）：
+面板写出的规范形状（调用 id 不存盘——由 lead/worker 模型短名自动派生；示例为合成数据）：
 
 ```json
 {
   "pairs": [
-    { "id": "swarm", "lead": "dumate/kimi-k31", "worker": "workbuddy/hy4flash",
+    { "lead": "dumate/kimi-k31", "worker": "workbuddy/hy4flash",
       "workflowOptions": { "maxWorkers": 3, "verifierModel": "dumate/kimi-k31" } }
   ]
 }
@@ -194,30 +198,38 @@ magpie plugin login weave
 
 | 字段 | 含义 |
 | --- | --- |
-| `id` | 恒等于模式名（`swarm`），用户不可编辑 |
+| `id` | 已废弃：调用 id 由 `lead`/`worker` 模型短名自动派生（如 `dumate/kimi-k31` + `workbuddy/hy4flash` → `kimi-k31+hy4flash`），选项行里若带 `id` 会被忽略 |
 | `lead` | Coordinator 模型（必填非空） |
 | `worker` | 默认命名工人模型（必填非空；与 `lead` 相同即「跟随」，面板读回显示 〃） |
 | `enabled` | 仅停用时写 `false`；缺省 = 启用 |
 | `workflow` | 模式；缺省/空 = `swarm`，等于默认值时省略不写 |
 | `workflowOptions` | 取 Swarm 已知字段并钳制，未知字段忽略并记日志；见「Swarm 工作流」表 |
 
-- 引擎与面板共享同一条承认规则（`strictSwarmFilter`）：只有 `id === workflow`
-  （`swarm`）的行才服务与显示，其余（手改的 `auto`、id/workflow 不符、未知 id）
-  被丢弃并记一行日志。
+- 引擎与面板共享同一条承认规则（`strictSwarmFilter`）：`workflow` 必须是 `swarm`
+  （缺省按 `swarm`）的组合行才服务与显示；多条组合可并存，同模型组合同一派生
+  调用 id 去重（首个生效）。workflow 不为 `swarm` 的行被丢弃并记一行日志。
 - 0.22 的组合级策略字段（timeouts/steps/cooldown/budget/tools/`clientLabel`/
-  `contextLimit`/`outputLimit`/`leadFallbacks`）已改回内置常量，手改进来一律忽略。
-- `workflowOptions.verifierModel` 若非空必须是可路由模型引用且不能指向 `weave` 自身。
+  `contextLimit`/`outputLimit`/`leadFallbacks`）已改回内置常量（0.26.2 起
+  steps/cooldown/context-budget 三个常量连同其 Fusion 车道已删除，仅余
+  保险丝 180s 与无工具上限），手改进来一律忽略。
+- `workflowOptions.verifierModel` 若非空必须是可路由模型引用且不能指向 `swarm` 自身（旧 `weave`/`fusion` 同样按自环拒绝）。
 - 工作流与归一化后的选项进入引擎缓存签名：改动下一条请求即按新配置重建引擎，在途
   请求继续用旧引擎直到响应结束。
-- 模型显示名按工作流前缀计算：`Swarm · lead+worker`（两角色同模型时折叠为
-  `Swarm · lead`）；只有已配置且已启用的模式才注册模型。
+- 调用 id = `swarm/` + 组合短名：`lead` 与 `worker` 的模型短名（`provider/` 之后的部分）
+  以 `+` 连接，两角色同模型时只留 lead；显示名 `Swarm · <同一短名>`。例：
+  `kiro/kimi-k3` + `qwenwork/flash` → 调用 id `swarm/kimi-k3+flash`、显示名
+  `Swarm · kimi-k3+flash`；只有已配置且已启用的组合才注册模型。
 
-**用法（Weave 面板，供应商编辑页）**：单列 Swarm 台账——点格子选模型（全页一个游动
-原生 `<select>`；模型目录未生成时格子变文本框，可直接手填 `provider/model` 或路由组
-名）、列头「应用」保存（保存会自动重载插件与模型列表，在途请求会跑完；「还原」放弃
-草稿）、点调用 id 复制、状态列选「停用」保留配置但注销调用 id、「清空」两步确认
-移除该模式（清空最后一个已配置模式会被拒绝并说明原因）。空配置表 = 未配置，面板
-永不写出。
+**用法（Swarm 面板，供应商编辑页）**：顶部「组合」条列出所有已配置组合（每枚 chip
+的标签是派生调用 id 的后缀，如 `swarm/kimi-k3+flash` 的后半段，当前编辑的那枚高亮，
+title 为完整调用 id）；点 chip 切换正在编辑的组合，点「＋ 新建组合」进入一条空组合
+草稿（选好协调者/工人后点「应用」即追加进 options.pairs），状态列「清空」两步确认
+移除当前组合（只剩最后一个组合时拒绝并说明原因）。下面的单列台账编辑当前选中的
+组合——点格子选模型（全页一个游动原生 `<select>`；模型目录未生成时格子变文本框，
+可直接手填 `provider/model` 或路由组名）、列头「应用」保存（保存会自动重载插件与
+模型列表，在途请求会跑完；「还原」放弃草稿）、点调用 id 复制、状态列选「停用」保留
+配置但注销调用 id。有未应用改动时切换/新建会先提示「应用」或「还原」，不静默丢草稿。
+空配置表 = 未配置，面板永不写出。
 
 **配对建议**（角色槽就是成本路由旋钮：工人槽配更快更便宜的模型最省钱）：
 Swarm = 擅长拆解与仲裁的 Coordinator + 能独立执行切片的工人（验证者建议配与工人
@@ -225,18 +237,18 @@ Swarm = 擅长拆解与仲裁的 Coordinator + 能独立执行切片的工人（
 错，可指定更强模型）。短任务与紧耦合编码不必硬开 Swarm：拆片、看板与仲裁的额外
 开销在这种任务上回不了本，直接用普通模型就够。
 
-**自环拒绝**：`lead`/`worker`/`workflowOptions.verifierModel` 中 `weave/...` 或裸
-`weave`（以及旧 `fusion/...` / 裸 `fusion`，含后缀）一律拒绝，构造时与每次出站
-HTTP 前都会断言；出站调用按宿主 `MAGPIE_ADDR` 走本机 Magpie 网关（默认
+**自环拒绝**：`lead`/`worker`/`workflowOptions.verifierModel` 中 `swarm/...` 或裸
+`swarm`（以及旧 `weave/...` / 裸 `weave`、旧 `fusion/...` / 裸 `fusion`，含后缀）
+一律拒绝，构造时与每次出站 HTTP 前都会断言；出站调用按宿主 `MAGPIE_ADDR` 走本机 Magpie 网关（默认
 `http://127.0.0.1:3425`），用 `node:http` 直连。
 
 ## 仓库布局
 
 ```
-magpie-weave/
-├── package.json            # Magpie 插件包清单（magpie 字段，名称 Weave）
+magpie-swarm/
+├── package.json            # Magpie 插件包清单（magpie 字段，名称 Swarm）
 ├── src/
-│   ├── paths.mjs          # 共享路径/类型化错误（~/.magpie-fusion）
+│   ├── paths.mjs          # 共享路径/类型化错误（~/.magpie-swarm）
 │   └── state.mjs          # node:sqlite 打开库/事务（openDb/withTransaction）
 ├── gateway/
 │   ├── swarm.mjs          # Swarm 工作流（Coordinator/命名工人/board/批次 verifier）
@@ -262,6 +274,25 @@ magpie-weave/
 node --test test/*.test.mjs                         # 引擎/工作流层
 cd gateway/plugin && node --test test/*.test.mjs    # 插件层
 ```
+
+0.29.0 实测（2026-12-23）：面板补多组合管理条（组合 chip 切换 / ＋ 新建组合 / 清空移除，
+新增 panel-combos 4 条与 s-multi 视觉 2 张）后四门禁全绿——引擎/工作流层 `304/304`、
+插件层 `163/163`、视觉 `42/42`、`git diff --check` 干净。
+
+0.28.0 实测（2026-12-23）：调用 id 改为模型组合派生 + 多组合并存后四门禁全绿——
+引擎/工作流层 `304/304`、插件层 `159/159`、视觉 `40/40`、`git diff --check` 干净。
+
+0.27.1 实测（2026-12-23）：六项修复/收紧（spawn checks 前置校验、verifier pass 不变量、
+finish requirements 聚合拒绝、read_state 载荷补全与描述如实、lead 退化 failover、截断摘要
+措辞）后四门禁全绿——引擎/工作流层 `304/304`（较 0.27.0 新增 5 条用例）、插件层 `159/159`、
+视觉 `40/40`（面板无改动，复跑确认）、`git diff --check` 干净。
+
+0.27.0 实测（2026-12-23）：全栈统一命名为 Swarm（清理 Fusion/Weave 残留）后四门禁全绿——引擎/工作流层
+`299/299`、插件层 `159/159`、视觉 `40/40`、`git diff --check` 干净。
+
+0.26.2 实测（2026-12-23）：清理 Fusion 残留常量与死代码后，引擎/工作流层
+`299/299` 通过（删 14 条死代码测试），插件层 `157/157` 通过，`git diff --check`
+干净；零依赖视觉验收 `40/40` 截图干净（面板无改动，复跑确认）。
 
 0.26.0 实测（2026-12-23）：Swarm-only 重构后引擎/工作流层 `313/313` 通过，插件层
 `157/157` 通过，`git diff --check` 干净；零依赖视觉验收（`node gateway/plugin/test/visual/run.mjs`，
@@ -323,6 +354,149 @@ Responses JSON/SSE、多段上游文本合并、工具往返、流式工具调�
 均为 0 行。
 
 ## 版本记录（更新日志）
+
+### 0.29.0 面板多组合管理条 + 对照 Antigravity 官方文档核对（2026-12-23）
+
+- **组合管理条**：面板顶部新增「组合」条——每个已配置组合一枚 chip（标签是派生调用
+  id 的后缀、title 是完整调用 id、选中高亮），点 chip 切换正在编辑的组合；「＋ 新建组合」
+  进入一条空组合草稿，选好协调者/工人并「应用」后追加进 options.pairs；「清空」两步确认
+  移除当前组合（只剩最后一个仍拒绝）。有未应用改动时切换/新建会提示先应用或还原，
+  不会静默丢草稿；单列台账只编辑当前选中的组合，其它组合行原样保留。
+- **对照 Antigravity 官方 Swarm 文档（学习记录）**：核对 `antigravity.google/docs/swarm`
+  与 Gemini 4 Carbon / `/swarm` 发布博文——Coordinator 不下场只派活/裁决、命名 Worker
+  各自独立上下文与公开 brief、每 2–4 个 worker 配 `@verifier`、`@monitor` 静默监控、
+  append-only 共享看板 + `@name/@all` 提及、idle 零 token 等待、per-worker 模型与独立
+  workspace、Swarm pane 的 Board / Members / Graph 三视图。核对本插件：已具备命名
+  worker、共享看板与未读提及注入、verifier 批次与 rework、per-worker `workerModel`、
+  `verifierModel`、冻结 `checks`；差距记录：monitor 看门狗、独立 workspace、实时
+  Graph 视图未做。本轮管理条沿用其「列表可分辨、状态词明示、按钮 ≥24px、无横向滚动」
+  的交互约束。
+- **验证**：门禁 root 304 / plugin 163（+4 条 panel-combos）/ visual 42/42（+ s-multi
+  浅/深两张）/ diff-check 全绿。
+
+### 0.28.0 调用 id 改为模型组合派生、多组合并存（2026-12-23）
+
+- **调用 id 由模型组合派生**：不再固定 `swarm/swarm`——每个组合的调用 id 是
+  `swarm/<模型组合短名>`，由 lead 与 worker 的模型短名以 `+` 连接（同模型只留 lead），
+  与显示名 `Swarm · …` 的后缀一致（例：`kiro/kimi-k3` + `qwenwork/flash` →
+  `swarm/kimi-k3+flash`、`Swarm · kimi-k3+flash`）；看一眼调用 id 就知道是哪组模型。
+  选项行里的 `id` 字段废弃并被忽略；旧 `swarm/swarm` 调用会收到 400
+  `swarm_mode_not_configured`，错误消息列出现有已配置的调用 id。
+- **多组合并存**：`options.pairs` 可配置多条模型组合，每条一个调用 id，各自注册为模型、
+  各自路由与引擎缓存；`strictSwarmFilter` 从「只准 `id=swarm`」放宽为「workflow 必须是
+  swarm」，同派生 id 去重（首个生效）。校验错误文案同步改为派生 id 形式。
+- **面板**：调用 id 格按当前草稿的模型组合实时显示并复制（未配置时显示 `swarm/…`）；
+  「应用」只改面板正在编辑的第一条组合，其它组合行原样保留；清空当前组合时若还有
+  其它组合则允许移除。
+- **行为验证**：多组合实测两条组合各自注册（`swarm/kimi-k3+flash` 与 `swarm/kimi-k3+deepseek-v4.1-flash`）并路由到各自引擎；旧 id `swarm` 400。门禁 root 304 / plugin 159 / visual 40/40 / diff-check 全绿。
+
+### 0.27.1 校验收紧与 lead 退化 failover 恢复（2026-12-23）
+
+- **`swarm_spawn` checks 前置校验（收紧 normalizeChecks 生效契约）**：新建 worker 路径在
+  `normalizeChecks` 之前预检 `checks`——非数组、条目非对象、`command` 非字符串/空/纯空白
+  均点名 worker 与条目序号（如 `checks[1]`），跨 worker/跨错误类型一次原子聚合拒绝；
+  非法条目不再被静默丢弃（静默丢弃会丢失工人的验收意图）。`checks:null`/缺省视同未提供
+  （与 `mode`/`dependsOn`/`workerModel` 惯例一致）；rework 分支先于校验 continue，冻结
+  checks 不受影响。`CHECKS_SCHEMA` 与 `normalizeChecks` 本身未动——schema 并未把
+  `command` 声明为必填/非空，这是生效契约的收紧而非 schema 强制。同轮 `requirements`
+  校验失败（`requirements_invalid`）文案追加「收到 N 条（，其中一条长 M 字符）」细节，
+  mismatch 原文案不变。
+- **verifier pass 不变量落到代码**：`normalizeBatchVerificationReport` 强制
+  `verdict:"pass"` 时全部冻结 check 必须 `passed`——任一 failed/error/skipped 即抛
+  `verification_report_invalid`，文案点名 worker、check id 与非 passed 状态。把
+  `prompts/swarm-verifier.md` 已声明的 pass 规则变成机械强制；fix/needs_human 语义与
+  finish override 闸门不变，提示词未动。
+- **`swarm_finish` requirements 缺陷一次聚合**：冻结清单的 requirements 校验从「首个
+  缺陷即返回」改为 spawn 范本的 errors 数组逐条收集（结构/index/越界/重复/met/evidence/
+  12 字符阈值/非空说明/覆盖缺失），一次拒绝点名全部缺陷，不再一个缺陷烧一轮 lead。
+  各文案片段逐字保留；结构合法的 index 即计入覆盖（证据非法不产生伪缺失）；门禁阈值、
+  占位符拦截与无冻结清单旧契约分支未动。
+- **`swarm_read_state` 载荷补全、描述如实**：`stateInfo` workers 视图新增 `reworkRounds`，
+  顶层新增 `requirements`（与 `swarm_wait` 摘要同形 `[{index,text}]`，无会话默认 `[]`）——
+  压缩上下文后的协调者不用再来一轮 wait 就能找回 finish 闸门清单。工具描述改为如实枚举
+  载荷（冻结验收清单、worker 状态/步数/验证/返工轮数、验收器批次、看板进度、用量），不再
+  承诺载荷没有的「工单、报告、Worker 调用」。纯增量字段，未加 report/goal/brief 全文。
+- **lead 退化响应 failover 恢复**：`callCoordinatorStep` 复用 `llm.mjs` 现有
+  `response.degraded` 判定——非最后一路退化（200 但空答复）不写 sticky、记 `lead_degraded`
+  回执后切下一路由；健康成功保持 sticky；最后一路也退化则如实透传空响应（不编造内容）并记
+  `to:null` 回执。恢复 0.26.0 移除 Fusion 后丢失的保护：退化路由不再毒化 sticky 让后续
+  每步重撞。错误 failover、sticky 排序与 usage 记账未动。
+- **截断摘要措辞**：verifier 未提交报告的截断摘要「可能被截断：max_tokens」改为「可能被
+  截断：输出达到长度上限」——面向用户的摘要不再暴露内部参数名；`truncated`/`lastText`/
+  `reason` 结构化字段与 worker 侧日志枚举不变。
+- **验证**：见「测试」一节 0.27.1 实测（四门禁全绿 304/159/40/40）。
+
+### 0.27.0 命名统一：Fusion/Weave 残留全部改为 Swarm（2026-12-23）
+
+- **公开身份**：仓库/包名 `magpie-weave` → `magpie-swarm`（GitHub 仓库改名，旧地址
+  由 GitHub 重定向；安装命令 `magpie plugin add github:lwj19959632901-alt/magpie-swarm`）；
+  插件显示名 Weave（织流）→ Swarm（蜂群）；provider id `weave` → `swarm`；唯一
+  调用 id `weave/swarm` → `swarm/swarm`（provider `swarm` + 唯一工作流 `swarm`）；
+  不可达哨兵 `http://127.0.0.1:1/weave` → `http://127.0.0.1:1/swarm`；错误码
+  `weave_mode_not_configured` → `swarm_mode_not_configured`；登录方式标签「本机
+  Weave（无需密钥）」→「本机 Swarm（无需密钥）」；provider `website` URL 同步改为
+  `https://github.com/lwj19959632901-alt/magpie-swarm`。
+- **代码符号**：`FusionError`/`fusionError` → `SwarmError`/`swarmError`、
+  `fusionCallerError` → `swarmCallerError`、`createFusionEngine` → `createSwarmEngine`、
+  `FusionPlugin` → `SwarmPlugin`、`fusionDataDir` → `swarmDataDir`、
+  `PAIRS_DIRNAME` → `SWARM_DATA_DIRNAME`；日志前缀 `[fusion]`/`[fusion-plugin]`/
+  `[fusion-gateway]` → `[swarm]`/`[swarm-plugin]`/`[swarm-gateway]`，SQLite
+  savepoint 前缀 `fusion_sp_` → `swarm_sp_`。
+- **数据目录与 SQLite**：`~/.magpie-fusion/` → `~/.magpie-swarm/`，
+  `gateway-fusion.db` → `gateway-swarm.db`。硬改名、不迁移、不再读取旧目录
+  （旧 `~/.magpie-fusion/` 原样保留，不会自动搬迁）。
+- **环境变量**：`FUSION_MAGPIE_DATA_DIR` → `SWARM_MAGPIE_DATA_DIR`、
+  `FUSION_GATEWAY_DB` → `SWARM_GATEWAY_DB`、`FUSION_RETENTION_DAYS` →
+  `SWARM_RETENTION_DAYS`、`FUSION_GATEWAY_WORKER` → `SWARM_GATEWAY_WORKER`、
+  `FUSION_GATEWAY_WORKER_TOOLS` → `SWARM_GATEWAY_WORKER_TOOLS`。
+- **模型可见内部工具名**：`fusion_submit_result` → `swarm_submit_result`、
+  `fusion_read_state` → `swarm_read_state`、`fusion_submit_verification` →
+  `swarm_submit_verification`；`fusion_delegate` / `fusion_takeover` /
+  `fusion_finish_direct` 已随 0.26.0 的 Fusion/Advisor 删除，不再列入内部工具面。
+- **协议头**：`x-fusion-client` → `x-swarm-client`、`x-fusion-dialect` →
+  `x-swarm-dialect`、`x-fusion-session` → `x-swarm-session`。
+- **ID 与默认值**：`msg_fusion_*` → `msg_swarm_*`、
+  `toolu_fusion{w,l,v,s}_` → `toolu_swarm{w,l,v,s}_`、`chatcmpl-fusion` →
+  `chatcmpl-swarm`、`resp_fusion` → `resp_swarm`；默认错误文案
+  「Fusion 内部错误」→「Swarm 内部错误」。
+- **生成物全局名**：`MAGPIE_FUSION_MODELS` → `MAGPIE_SWARM_MODELS`、
+  `MAGPIE_FUSION_RECEIPT_<MODE>` → `MAGPIE_SWARM_RECEIPT_<MODE>`。
+- **仓库元数据与许可**：GitHub About description 改为 Swarm 描述，topics 含
+  `swarm`、`multi-agent`、`coordinator` 等、不再含 `fusion`（仓库改名
+  `magpie-swarm`）；LICENSE 版权主体 `magpie-fusion contributors` →
+  `magpie-swarm contributors`（第三方归属附录原样保留）；`.gitignore` 注释改为
+  Swarm（ignore 规则不变，保留 legacy `pairs.js`）。
+- **保留的兼容边界**：自环拒绝覆盖当前 `swarm` 与旧 `weave`、`fusion`（provider
+  段与裸名，含后缀）；`normalizePairId` 剥掉 `swarm/` 以及旧 `weave/`、`fusion/`
+  前缀；旧调用 id `weave/fusion`、`weave/advisor` 等仍返回 400；旧 `weave/swarm`
+  不再注册，客户端需重新选择 `swarm/swarm`；旧 `magpie-weave` 安装需按新仓库重装为
+  `magpie-swarm`、重新登录 `swarm` 并在面板重配组合（旧插件选项不随包名/provider id
+  改名自动迁移）；上游 `dsh-model-fusion` 归属
+  （`gateway/UPSTREAM.md`）与历史 changelog 条目里的 Fusion/Weave/Advisor 叙述和
+  旧名保留不变。
+- **验证**：见「测试」一节 0.27.0 实测（四门禁全绿 299/159/40/40）。
+
+### 0.26.2 清理 Fusion 残留：步预算/冷却/上下文老化常量与死代码（2026-12-23）
+
+- **删除 vestigial lead 常量**：`pairs.mjs` 的 `DEFAULT_MAX_LEAD_STEPS`(8)、
+  `DEFAULT_LEAD_COOLDOWN_MS`(60000)、`DEFAULT_LEAD_CONTEXT_BUDGET_BYTES`(1000000)
+  与 `resolveMaxLeadSteps` / `resolveLeadCooldownMs` / `resolveLeadContextBudgetBytes`
+  三个解析器——它们原驱 Fusion `driveLead`，Swarm 用自己的 `maxCoordinatorSteps`
+  （默认 64）从未读取，0.26.0 后仅作 engineCacheKey 分量；现连同
+  `engineCacheKey` 的三个槽位、`index.mjs` 传给协调器 config 的
+  `maxLeadSteps`/`leadCooldownMs` 键一并删除（`leadTimeoutMs` 180s 保险丝与
+  `leadTools`/`workerTools` 保留——Swarm 实际使用）。
+- **删除随之失效的 session-bridge 死代码**（只被测试调用）：
+  `elideOldToolResults` + `toolResultElisionPlaceholder`（Fusion Lead 上下文
+  1MB 省略车道）、`stripClientImages` + `imageStubText` + `IMAGE_STUB_PREFIX`
+  （Fusion 图片转发暂存/桩）。改测试：删 14 条死代码测试（root 313→299），
+  `pairs.test.mjs` 策略常量与 `engineCacheKey` 断言、`lead-failover.test.mjs`
+  (h)/(i) config 断言同步（`{leadTools:null, workerTools:null}`）。
+- 文档：插件 README「Lead 保险丝、步预算与路由」改为「Lead 路由与保险丝」并
+  注明 0.26.2 删除项；根 README/README.en.md 更新 0.22 策略字段说明与 0.26.2
+  changelog 条。
+- 验证：四门禁全绿 root 299/plugin 157/visual 40/40/diff-check；脱敏同 12 条
+  预存合成夹具命中、零新增。
 
 ### 0.26.1 图片声明收敛到 Coordinator 模态（2026-12-23）
 
@@ -565,6 +739,9 @@ Responses JSON/SSE、多段上游文本合并、工具往返、流式工具调�
 
 ## 状态
 
-生产路径为 Magpie 插件（0.21.0 起 provider id 为 `weave`，面板名称 `Weave`；0.26.0 起
-只保留 Swarm 一个模式，旧 `fusion` 仅作兼容自环拒绝）。历史交付细节见各文件头注释与
+生产路径为 Magpie 插件（0.27.0 起 provider id 为 `swarm`，面板名称 `Swarm`；0.26.0
+起只保留 Swarm 一个模式，旧 `weave` 与 `fusion` 仅作兼容自环拒绝；0.27.0 起数据目录
+`~/.magpie-swarm/`、SQLite 库 `gateway-swarm.db`、环境变量 `SWARM_*` 与内部工具名
+`swarm_*` 统一为 Swarm 命名，旧 `~/.magpie-fusion/`、旧库与
+`FUSION_*` 不迁移、不再读取）。历史交付细节见各文件头注释与
 `gateway/UPSTREAM.md`（归属记录与显式偏差）。

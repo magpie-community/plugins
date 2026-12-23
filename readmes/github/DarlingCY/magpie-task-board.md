@@ -205,11 +205,12 @@ folder.
 | `taskboard remove-project <project> [--projects-file <file>]` | Unregister by id, name, or folder path; never deletes `TaskBoard.md` |
 
 Environment variables: `TASKBOARD_PROJECTS_FILE` points at the registry file,
-and `TASKBOARD_PROJECT` sets the default project id for MCP calls. Without a
-`--projects-file`, `serve`, `mcp`, and `list` treat the positional folder
-(default: the current directory) as a single in-memory project;
-`add-project` and `remove-project` need the registry file, as a flag or the
-environment variable.
+`TASKBOARD_PROJECT` sets the default project id for MCP calls, and
+`TASKBOARD_NUMBERING_FILE` overrides the shared task-id counter described
+below. Without a `--projects-file`, `serve`, `mcp`, and `list` treat the
+positional folder (default: the current directory) as a single in-memory
+project; `add-project` and `remove-project` need the registry file, as a flag
+or the environment variable.
 
 ## MCP server
 
@@ -294,12 +295,12 @@ a 待确认 task is rejected with an error pointing at `confirm_task`, and a
 legacy `userConfirmed` argument returns a migration error.
 
 For example: `request_confirmation` with
-`{"project":"stock","taskId":"TASK-1","question":"Which date should we launch on?"}`,
+`{"project":"stock","taskId":"202612230001","question":"Which date should we launch on?"}`,
 then after the user answers, `confirm_task` with
-`{"taskId":"TASK-1","userConfirmed":true,"comment":"Launch on the 20th"}`,
-then `start_task` with `{"taskId":"TASK-1"}` to resume work, and when the work
-is delivered, `complete_task` with
-`{"taskId":"TASK-1","summary":"Shipped the launch post"}`.
+`{"taskId":"202612230001","userConfirmed":true,"comment":"Launch on the 20th"}`,
+then `start_task` with `{"taskId":"202612230001"}` to resume work, and when the
+work is delivered, `complete_task` with
+`{"taskId":"202612230001","summary":"Shipped the launch post"}`.
 
 Invalid input and missing tasks come back as MCP tool results with
 `isError: true`, not as protocol errors, so an agent can read and correct them.
@@ -314,7 +315,7 @@ Optional intro notes stay above the first column.
 ## Awaiting Confirmation
 
 ### Confirm the launch date
-- id: `TASK-1`
+- id: `202612230001`
 - priority: high
 - created: 2026-12-08T05:36:07.859Z
 - updated: 2026-12-08T05:36:07.859Z
@@ -324,7 +325,7 @@ Waiting on a human decision before work can continue.
 ## To Do
 
 ### Write the launch post
-- id: `TASK-2`
+- id: `202612230002`
 - priority: high
 - created: 2026-12-08T05:37:26.785Z
 - updated: 2026-12-08T05:37:26.785Z
@@ -343,10 +344,25 @@ Short post for the changelog.
 Column headings are authoritative: `## Awaiting Confirmation`, `## To Do`, and
 `## In Progress` (aliases such as `Confirm`, `Needs confirmation`, `Todo`,
 `Doing`, `WIP`, and `待确认` are accepted). New tasks default to To Do.
-IDs are `TASK-1`, `TASK-2`, … and restart at 1 for every board; a board
-without TASK ids is renumbered on its next write. `priority` is optional.
-Unknown metadata lines such as
+`priority` is optional. Unknown metadata lines such as
 `- estimate: 2d` are preserved.
+
+Task ids are twelve digits: the Beijing date (`YYYYMMDD`) followed by a
+four-digit daily serial, for example `202612230001`. The serial is shared by
+every project of the same user on this machine and is persisted outside the
+boards (`magpie-task-board/numbering.json` in Magpie's config, or
+`~/.config/magpie/magpie-task-board/numbering.json` for the standalone CLI;
+set `TASKBOARD_NUMBERING_FILE` to override it). It is issued under a lock,
+so the page, the standalone board, HTTP MCP, stdio MCP, and the CLI never hand
+out the same number; deleting a task, emptying a board, or restarting a service
+does not reuse one. At 9999 ids in a Beijing day new tasks are refused until
+the next day. A day that starts before the stored one (a clock moved backwards)
+or a damaged counter file is an error, never a silent restart at 0001.
+
+Boards written by older versions keep their `TASK-n` ids, which stay valid and
+are read and written unchanged; new and legacy ids coexist on one board. A
+board without any id line still has its tasks numbered `TASK-n` on the next
+write.
 
 A legacy `## Done` / `## Completed` section is not a column: the one-time board
 migration (at service start and when a project is added) deletes that section
@@ -355,6 +371,13 @@ and its tasks, then rewrites the file with the three columns.
 Comments are list items under `#### Comments`, with an ISO timestamp in bold
 after the dash. The board UI and MCP server write this canonical form; files
 you edit by hand are parsed leniently and normalized on the next write.
+
+Descriptions and comments also render `![alt](src)` images in preview.
+`https://` and `http://` sources load directly from that host, and a relative
+source such as `![alt](images/shot.png)` reads a file below the task's project
+folder through the authenticated board API. PNG, JPEG, GIF, WebP and SVG are
+served with their sniffed type; absolute paths, `..` escapes, symlinks leaving
+the project and non-image files are rejected.
 
 ## HTTP API
 
@@ -366,6 +389,7 @@ The UI is served by the same Node process and uses this JSON API:
 | `POST` | `/api/projects/add` | `{ directory, name? }` register a folder |
 | `POST` | `/api/projects/remove` | `{ project }` unregister a folder (keeps `TaskBoard.md`) |
 | `GET` | `/api/board?project=<id>` | Board grouped into columns (`all=1` merges every project) |
+| `GET` | `/api/projects/image?project=<id>&path=<relative>` | Project image bytes (PNG/JPEG/GIF/WebP/SVG), token-protected |
 | `POST` | `/api/tasks?project=<id>` | Create a task |
 | `PATCH` | `/api/tasks/:taskId?project=<id>` | Update a task |
 | `DELETE` | `/api/tasks/:taskId?project=<id>` | Delete a task |
@@ -384,7 +408,7 @@ there is no authentication, so do not expose it to an untrusted network.
 ## Development
 
 ```sh
-bun test        # parser, store, projects, MCP stdio, HTTP API
+bun test        # parser, numbering, store, projects, MCP stdio, HTTP API
 bun run typecheck
 bun run build   # regenerate dist/mcp.mjs and dist/taskboard.mjs
 ```

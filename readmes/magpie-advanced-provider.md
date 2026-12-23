@@ -29,7 +29,7 @@ Magpie 的多供应商插件。长对话自动压缩，多个供应商统一配�
 | 自动压缩 | 消息数超过上限时压缩上下文，长对话继续 |
 | 多供应商 | 模板复用、备用地址、密钥池、接管路由 |
 | 余额查询 | 按账号显示余额 |
-| 供应商签到 | 内置预设定时签到，也支持自定义代码与基于 wafer-ts 的 Cloudflare 验证处理 |
+| 供应商签到 | 内置预设定时签到，也支持自定义代码与 WAF 验证处理 |
 | 配置方式 | 图形化配置页，或编辑 JSON |
 
 ```mermaid
@@ -113,7 +113,7 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `protocol` | `responses`、`chat` 或 `anthropic` |
 | `baseURL` | API 根地址，可为单个或数组 |
 | `key` | 密钥、多账号或密钥池 |
-| `headers` | 固定上游请求头，全局 < 模板 < 供应商按名称覆盖 |
+| `headers` | 固定上游请求头，全局 < 模板 < 供应商按名称覆盖；签到请求同样沿用 |
 | `models` | 模型列表与别名；省略时从上游获取 |
 | `maxMessages` | 超过该消息数时压缩，`0` 关闭 |
 | `contextWindowPrompt` | 节约上下文提示词，`{n}` 替换为 `maxMessages` |

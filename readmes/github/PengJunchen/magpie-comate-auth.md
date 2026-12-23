@@ -1,6 +1,6 @@
 # Magpie Comate Auth — independent plugin
 
-当前版本为 `0.5.37`。公开下载请使用 GitHub Releases 中的正式版本。使用 Comate License 连接公共服务或企业专用地址。
+当前版本为 `0.5.38`。公开下载请使用 GitHub Releases 中的正式版本。使用 Comate License 连接公共服务或企业专用地址。
 不调用 Comate 本地服务的会话、工具执行或取消接口；云端不可用时直接报错。
 本插件独立维护，通过 Magpie 的非官方插件发现机制分发，未获官方市场审核批准。
 仓库是公开的非 fork 项目，并带有 `magpie-plugin` GitHub topic。无需 npm 发布。
@@ -12,10 +12,10 @@
 
 ### 方式一：直接安装公开插件（推荐）
 
-从 [GitHub Releases](https://github.com/PengJunchen/magpie-comate-auth/releases) 选择版本，再用 Magpie 安装该标签。以下以 `v0.5.37` 为例：
+从 [GitHub Releases](https://github.com/PengJunchen/magpie-comate-auth/releases) 选择版本，再用 Magpie 安装该标签。以下以 `v0.5.38` 为例：
 
 ```sh
-magpie plugin add 'github:PengJunchen/magpie-comate-auth#v0.5.37'
+magpie plugin add 'github:PengJunchen/magpie-comate-auth#v0.5.38'
 magpie plugin login comate
 ```
 
@@ -210,6 +210,7 @@ shell 路径需要客户端环境中可用的 ripgrep；插件不会在后台安
 - **Nonce 标记调用：** 纠正轮中的标记块须匹配当前请求的 nonce。`auto` 模式允许完整、精确匹配的标准开始/结束标记对之前有普通说明。
 - **原生和文本双批：** 只有完整两批的调用数量、工具名和规范化参数逐项一致，才合并为一次客户端批次并保留原生 ID；不一致时整批拒绝执行。
 - **纠正轮缺参或空回复。** 首轮有调用未通过校验，纠正轮仍缺少必填参数时，插件会在同一任务里请求完整的文本工具调用。若这次尝试只有推理内容，插件会使用第四次执行机会继续纠正。最后一轮仍为空时报告失败，客户端可以继续发送下一条问题。
+- **同批调用出现多种错误。** 只要有一个调用缺少必填参数，整批都会暂缓派发，并按缺参流程请求重新生成。插件不会从其他调用借用文件路径或拼接文件内容。纠正后的调用仍须通过原始工具和参数校验。诊断分别统计缺参、其他参数错误和未提供的工具。
 - **原生调用反复缺参。** 前三轮有两轮原生调用缺参且第三轮仍缺参时，纯文本会话会用最后一次执行在新的上游任务中纠正。已显示的说明保留一次，历史工具结果作为对话内容传递，新的工具结果回到新任务。带图片的会话在原任务中纠正。
 - **工具纠正的连接失败。** 确认连接尚未建立时，连接超时或被拒绝可在同一服务和任务上重试一次，占用现有的执行预算。等待 HTTP 响应或读取流时失败则直接报告错误，以免重复发送可能已被接收的请求。
 

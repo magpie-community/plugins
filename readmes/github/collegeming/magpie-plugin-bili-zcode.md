@@ -89,10 +89,46 @@ Consequences:
 - No MCP process means no per-session provider-config rollback, so there is no
   more 15-second tug-of-war.
 - Compression is driven by bili's own preflight / nudge cadence
-  (`nudgeGrowthTokens`, default 70000). You cannot force a fold from ZCode's UI.
+  (`nudgeGrowthTokens`, default 70000). The plugin page can force a fold for
+  one session (see below); ZCode's own UI cannot.
 - ZCode's context meter still shows the provider-reported `input + output`
   tokens, i.e. the size of the compressed wire request — not the size of the
   local transcript. It drops after a fold, on the next response.
+
+## Session panel and manual compression
+
+The page's **最近会话** card lists the ten most recent ZCode sessions bili has
+seen, newest first, with:
+
+- a context bar showing `contextTokens / contextLimit` and the percentage;
+- the context source (`usage` from the upstream reply, or bili's `estimate`);
+- how many blocks have been folded, and whether the session is `live`;
+- the compressible ranges bili currently sees, e.g. `8 段 · 12.0 万`.
+
+A session is marked **建议压缩** when its `contextTokens` reaches
+`warnContextTokens` (default 350000) *and* `contextTokens` is still below the
+model window — i.e. big enough to matter but not yet at the limit bili or
+ZCode will act on by itself.
+
+Each row has a **压缩** button. It posts the session id to `/api/compress`;
+the plugin reads `compressibleRanges` from
+`GET /__bili/plugin/status?conversationId=<id>` and sends
+`{"conversationId", "tool": "compress", "args": {"content": "[{startId, endId}]"}}`
+to `POST /__bili/plugin/tool`. This requires bili's **external summary
+model**: the plugin checks `compress.externalSummary`; if it is missing it
+writes (after a backup) a `providers.magpie` entry pointing at magpie's
+gateway (`http://127.0.0.1:3425/v1`), targets `magpie/<summaryModel>`, and a
+local token into `<config>.summary-credentials.json`. The summary request then
+goes to magpie's gateway, so the main ZCode model only has to pick ranges.
+
+If a session has no compressible ranges (`无可压段`), the button is disabled.
+
+Related endpoints:
+
+```text
+GET  /api/sessions[?refresh=1]   snapshot of sessions + summary-model state
+POST /api/compress               {"sessionId": "<uuid>"} → fold that session
+```
 
 ## Options
 
@@ -107,6 +143,10 @@ Set with `magpie plugin options magpie-plugin-bili-zcode '<json>'`:
   "autoProviders": true,
   "excludeProviders": [],
   "providers": [],
+  "warnContextTokens": 350000,
+  "maxSessions": 10,
+  "magpieGateway": "http://127.0.0.1:3425",
+  "summaryModel": "auto/deepseek-v4.1-flash",
   "biliNode": "C:\\Users\\colle\\AppData\\Local\\mise\\installs\\node\\24.24.0\\node.exe",
   "biliEntry": "C:\\Users\\colle\\AppData\\Local\\mise\\installs\\node\\24.24.0\\node_modules\\billion-context\\dist\\index.js"
 }
@@ -118,6 +158,13 @@ Set with `magpie plugin options magpie-plugin-bili-zcode '<json>'`:
 - `providers`: extra `{id, label, direct}` entries, or bare id strings, when a
   provider is not loopback but should still go through bili.
 - `patchZCode` (default `true`): set `false` to stop rewriting the stores.
+- `warnContextTokens` (default `350000`): context size above which a session
+  with compressible ranges is marked **建议压缩**.
+- `maxSessions` (default `10`): how many recent ZCode sessions the panel lists.
+- `magpieGateway` (default `http://127.0.0.1:3425`): gateway used to write the
+  `providers.magpie` summary recipe when enabling `externalSummary`.
+- `summaryModel` (default `auto/deepseek-v4.1-flash`): model named in
+  `providers.magpie.models` and `compress.externalSummary.targets`.
 - `biliNode` / `biliEntry` are optional; without them the plugin scans
   `%LOCALAPPDATA%\mise\installs\node\*` and then falls back to
   `~/.local/bili-shim/bili.cmd`.

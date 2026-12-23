@@ -15,6 +15,8 @@ Cloudflare Quick Tunnel 是临时入口，可能因重启或网络变化换 URL�
 
 在“远程透传”页面选择“显示 Key”，使用显示的 URL 和 API Key 配置 OpenAI-compatible 客户端。默认 URL 为 https://r{shortId}.abc-tunnel.us/v1，Key 是插件生成并保存在本机的独立透传 Key。
 
+远程透传页面可以启用“仅允许所选模型通过远程入口”并保存模型白名单。启用后，GET /v1/models 只返回所选模型，带 model 字段的 JSON 请求和 /models/{id} 请求会在代理端校验。未启用筛选时所有模型保持可用，升级前没有筛选配置的安装也按此方式工作。筛选配置单独保存在 remote-tunnel/model-filter.json，保存后立即作用于支持筛选的新版代理。
+
 Cloudflare Quick Tunnel 把请求转发到插件的回环代理。代理只放行 `/v1`、`/v1beta`、`/api/v1`、`/api/v1beta`、`/responses` 和 `/codex` 模型 API 路径，校验透传 Key 后替换为本机 LAN Key，再流式转发 HTTP 和 SSE 响应。
 
 通过 query string 传入的 `key` 会在鉴权后从代理转发 URL 中移除。跨域流式消费接口的特殊处理仍由 Magpie 网关自身负责。

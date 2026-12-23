@@ -6,7 +6,7 @@
 （DeepSeek、GLM、GPT、Claude、Gemini、MiniMax），和 Magpie 里的其它供应商一样多账号、可路由。
 
 - 供应商 id：`kakouai`，模型写作 `kakouai/<模型 id>`，例如 `kakouai/deepseek-v4.1-flash`
-- 当前版本：0.2.0（2026-12-21，在 magpie 0.1.6782 上实测）
+- 当前版本：0.2.1（2026-12-23，在 magpie 0.1.6782 上实测）
 
 ## 它做什么
 
@@ -20,6 +20,7 @@
 | 自动续期 | 站点 `access_token` 24h，`refresh_token` **一次性轮换**。插件声明 `rotating: true` + `refreshLead` 10 分钟，`auth.refresh` 交给 Magpie 单飞续期，新值合并回账号；刷新失败只在确实被拒（401）时标「需重新登录」 |
 | 每日签到 | `auth.checkin`：Magpie 每个北京日按 `checkinAt`（当前 09:00）替账号签到，成功/已签/设备验证/失败都有明确结果；不再需要外部 `checkin.ps1` |
 | 备用登录 | `卡扣AI API Key`：直接贴 `sk-…`，只列模型（不读余额）。适合开了 2FA 的账号 |
+| 每账号设备指纹 | 每个账号从邮箱派生稳定的 `deviceId` / `fingerprint`；checkin、usage、refresh、模型列表以及 AI 模型请求都带各自的 `user-agent` 与 `x-device-*` 头 |
 | 并发 | 20（站点账号的 concurrency） |
 
 ## 安装 / 登录
@@ -105,6 +106,7 @@ magpie-kakouai/
     kakouai.mjs           卡扣AI HTTP 接口封装（登录/续期/keys/模型广场/用量，错误翻译）
     auth.mjs              auth 钩子：登录方式、refresh、loader、usage、checkin
     models.mjs            config 钩子（静态模型表）与 provider.models（按 Key 实时列表）
+    device.mjs            每账号稳定的设备指纹与请求头
   README.md
 ```
 
@@ -136,6 +138,21 @@ magpie provider test kakouai deepseek-v4.1-flash
 - 备用 `卡扣AI API Key` 方式登录也能成功并列出模型
 - `auth.checkin`：直接调用返回 `done`（当天已签），`plugin-checkin.json` 在 10:29:52 出现
   `kakouai|kakouai` 的 `done` 记录，证明 Magpie 的自动签到调度已经接管
+
+## 每账号设备指纹
+
+`src/device.mjs` 从账号的 `metadata.email`（没有邮箱时退回 uid/accountId/API Key）派生
+`sha256` 指纹：三个账号的 `deviceId`、`user-agent`、`x-device-id`、
+`x-device-fingerprint` 均不同，并在以下请求里带上：
+
+- `auth.checkin` 的 reward / claim
+- `auth.usage` 的 `/auth/me` 与用量
+- `auth.refresh` 的刷新请求
+- `provider.models` 的 `/v1/models`
+- `auth.loader` 返回的 `headers`，因此 AI 模型调用也带
+
+注意：卡扣AI 的 `device_claimed_today` 用的是它自己的 PrismID 安装设备风控，
+不是普通 HTTP header；实测只改 UA / X-Device-* 头不会改变这个服务端判定。
 
 ## 已知边界
 

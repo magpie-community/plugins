@@ -14,6 +14,7 @@
 - **大小写归一化与兼容保护**：写入 Magpie `providers.json` 时按 `user.trim().toLowerCase()` 归一化，修复含大写后缀账号（如 `· Team`）无法匹配独立代理的问题；保留原生外部代理（如 `@ssh`），解绑时自动恢复原配置。
 - **一键同 IP 隔离浏览器登录**：为每个绑定账号用独立 `--user-data-dir` 与 `--proxy-server=socks5://127.0.0.1:<port>` 启动 Chrome / Edge / Brave / Chromium，确保网页登录与推理请求完全同 IP、零 Cookie 串号。
 - **定时降智检测（Codex）**：直接经各账号专属本地 SOCKS5 端口发起极低消耗双阶段探针（`effort=none` 零 token 负向守卫 + `effort=disabled` 与 `servedModel` 校验，单号约 25 tokens），**不切换当前首选账号**，不打断正在运行的会话；默认每 360 分钟（6 小时）自动巡检一次，可在设置页将周期设为 `0` 关闭。
+- **手动深度指纹复核（本地 Dubias / `lmfpd-sdk`）**：按需单号手动触发（**绝不自动定时运行**），通过账号独立端口采样 3 轮伪随机整数序列后在**本地离线**比对 Dubias 指纹参考库，不向任何第三方代理发送账号凭据，适合怀疑官方或上游暗中换模时做交叉二审。
 
 ## 环境要求
 
@@ -47,6 +48,7 @@ node src/cli.mjs doctor
 node src/cli.mjs serve
 node src/cli.mjs probe
 node src/cli.mjs degrade-check
+node src/cli.mjs fingerprint <accountKey> [low|medium|high]
 node src/cli.mjs install-mihomo
 ```
 
@@ -67,6 +69,7 @@ node src/cli.mjs install-mihomo
 - `magpie-egress-guard_status`：查看各账号绑定端口、真实出口 IP、纯净度评级、IP 碰撞与降智检测摘要（不含任何密钥）。
 - `magpie-egress-guard_check`：执行出口健康巡检并按 L1 → L2 → L3 Fail-Closed 策略容灾。
 - `magpie-egress-guard_degrade_check`：经各 Codex 账号独立出口直连检测是否降智（可选指定 `accountKey`）。
+- `magpie-egress-guard_fingerprint_check`：手动触发单个 Codex 账号的本地 Dubias 深度数字指纹复核（仅手动调用，不定时自动运行）。
 - `magpie-egress-guard_auto_assign`：为未绑定账号自动分配互不重复的已验证出口 IP。
 
 ## 安全与隐私设计

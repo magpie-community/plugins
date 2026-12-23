@@ -28,7 +28,7 @@ The provider card links to https://zenmux.ai; the Add sheet's API-key field link
 
 Sign in with a Builder subscription key (`sk-subs-…` or `sk-ss-v1-…`) or a PAYG key (`sk-payg-…` or `sk-ai-v1-…`). The key prefix selects the plan: Builder gets plan-filtered models and 5-hour / 7-day quota windows; PAYG lists every model and shows the USD wallet balance.
 
-The sign-in flow also asks for an optional **Management API Key**. Without it, quota and balance stay hidden while inference still works. Create one under **ZenMux Console → Management** (`sk-mg-v1-*`), or set `ZENMUX_MANAGEMENT_API_KEY` in the environment. The chosen plan is stored in `metadata.plan` for account rows. On **Sign in again** (Magpie ≥ v0.1.6869), leaving the Management key blank reuses the account's saved key; a typed one replaces it.
+The sign-in flow also asks for an optional **Management API Key**. Without it, quota and balance stay hidden while inference still works. Create one under **ZenMux Console → Management** (`sk-mg-v1-*`), or set `ZENMUX_MANAGEMENT_API_KEY` in the environment. The chosen plan is stored in `metadata.plan` for account rows. On **Sign in again** (Magpie ≥ v0.1.6831), leaving the Management key blank reuses the account's saved key; a typed one replaces it.
 
 ## Options
 
@@ -77,11 +77,16 @@ Models come from ZenMux's frontend model catalog, enriched by its OpenAI-compati
 
 Chat models also support protocol relays where ZenMux offers several protocols. Image, video, decision, speech, transcription, embedding and rerank models are listed with their appropriate capabilities. Models with ZenMux hosted web search carry `searchTool` on Responses or Messages; chat models expose ZenMux's `service_tiers` values. Requests also send `X-ZenMux-Prompt-Cache: on` through Magpie's `chat.headers` hook, enabling ZenMux automatic prompt caching for Claude models on Chat Completions and Responses.
 
-The frontend catalog decides model membership and metadata. With a Management key Builder accounts use their tier's model list; without one, the intersection of paid tiers is used. If the plan catalog is unavailable, every text model is listed and Magpie shows the fallback reason. Video models carry a flattened price tag from ZenMux's live video pricing; free and discounted models are tagged in pickers.
+If a catalog refresh fails, the plugin reuses the last successful response from that source while the plugin stays loaded. With a Management key Builder accounts use their tier's model list; without one, the intersection of paid tiers is used. If the plan catalog is unavailable, every text model is listed and Magpie shows the fallback reason. Video models carry a flattened price tag from ZenMux's live video pricing; free and discounted models are tagged in pickers.
 
 ## Usage and auto warm-up
 
-Usage cards read ZenMux's Management API (5-minute cache) for Builder quota windows or PAYG balance, plus display-only **Today** and **This month** cost/request/token summaries. PAYG cards show the balance in USD with a **Top up** action; Builder cards show `Builder · <tier>` or `Builder Plan` with **Manage subscription** when card actions are supported. A missing Management key shows an explanatory card while inference remains available.
+The plugin caches quotas and balances for 5 minutes. Without a Management key, you can still send requests, but the card cannot show usage.
+
+- **Builder** shows the 5-hour and 7-day quotas. Expand the account to see **5h details** and **7d details** when ZenMux reports them. For example, `742.8 Flows left · $1.88 equivalent used` means the Flows already used were worth $1.88. This amount is not an extra charge.
+- **PAYG** shows the balance in USD. Magpie versions with card actions also offer **Top up** for PAYG and **Manage subscription** for Builder.
+
+**Today** and **This month** summarize cost, requests and tokens. If the cost service is unavailable, you may see just request and token counts. If the summaries take too long, the card shows the quota or balance without them.
 
 Builder-only options:
 

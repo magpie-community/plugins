@@ -36,7 +36,7 @@
 
 ## 兼容性与双通道验证
 
-插件以只读方式扫描 Trae CN 的原生库，再用 AES-256-GCM 编码本地桥接令牌和空 SK。Windows 3.4.33、3.4.37 和 3.4.38 从 `harness.dll` 读取全部参数。旧版 Windows 还使用 `ai_agent.dll`。编码参数仅在运行时读取。
+插件以只读方式扫描 Trae CN 的原生库，再用 AES-256-GCM 编码本地桥接令牌和空 SK。Windows 3.4.33、3.4.37、3.4.38 和 3.4.42 从 `harness.dll` 读取全部参数。旧版 Windows 还使用 `ai_agent.dll`。编码参数仅在运行时读取。
 
 macOS 版 Trae CN 3.4.32 和 3.4.38 只需 `libharness.dylib`。插件按已安装的 Trae 库识别架构。旧版随附 `libai_agent.dylib` 时，插件会同时检查两个库。
 
@@ -59,6 +59,7 @@ macOS 版 Trae CN 3.4.32 和 3.4.38 只需 `libharness.dylib`。插件按已安�
 | Windows 3.4.33 | 2.3.116726 | 已核验单 DLL SHA-256、原生编码结果、本地凭据解密及账户目录只读查询 |
 | Windows 3.4.37 | 2.3.118797 | 已核验单 DLL SHA-256、空目录验证、模型菜单和断线后重试 DeepSeek 对话 |
 | Windows 3.4.38 | 2.3.119685 | 已核验单 DLL SHA-256、账户目录和 DeepSeek 流式对话 |
+| Windows 3.4.42 | 2.3.122315 | 已核验单 DLL SHA-256；本机客户端更新后，0.4.7 核验该构建并同步 5 个模型。0.4.8 的固定哈希路径由自动化测试覆盖，未在真机复测模型菜单和对话 |
 | macOS 3.4.20 | — | 审阅者验证模型新增和移除，确认客户端文件未改动，应用代码签名仍有效 |
 | macOS 3.4.28 | — | 已核验双 dylib SHA-256、凭据派生、4 个现有模型目录回读及一次对话请求 |
 | macOS 3.4.32 | — | 按 `libharness.dylib` 的 SHA-256 核验构建。自动化测试覆盖单库解析和严格模式下的安装识别 |
@@ -94,7 +95,7 @@ macOS 只对标准安装启用原生同步，即 `/Applications/Trae CN.app` 或
 先安装并登录 Trae CN，在 Magpie 中配置可用模型，然后从 GitHub Release 安装插件：
 
 ```sh
-magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.7"
+magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.8"
 ```
 
 ### 版本检查与手动升级
@@ -112,9 +113,9 @@ magpie-trae update           # 检查并交给 Magpie 安装最新 Release 标�
 
 | 方式 | 命令 | 用途 |
 | --- | --- | --- |
-| GitHub Release | `magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.7"` | 默认方式，安装正式发布版本 |
+| GitHub Release | `magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.8"` | 默认方式，安装正式发布版本 |
 | 跟踪主分支 | `magpie plugin add "github:lmy414/magpie-agent-trae"` | 跟随 `main` 分支，可配合 `magpie plugin update` 拉取最新提交 |
-| 离线包 | 下载 `magpie-agent-trae-0.4.7.tgz`，校验 SHA-256 后解压，在 `package` 目录运行 `magpie plugin add .` | 无网络环境 |
+| 离线包 | 下载 `magpie-agent-trae-0.4.8.tgz`，校验 SHA-256 后解压，在 `package` 目录运行 `magpie plugin add .` | 无网络环境 |
 
 发布页提供 `.tgz` 和 `SHA256SUMS.txt`：[Releases](https://github.com/lmy414/magpie-agent-trae/releases)
 

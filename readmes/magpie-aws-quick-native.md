@@ -28,6 +28,15 @@
 
 ---
 
+## Listing status
+
+magpie's Plugins page shows this plugin under "Unofficial, on GitHub" and says nobody has reviewed it. The history is:
+
+- On 11 December 2026, magpie's maintainer reviewed and tested version 0.1.3, then added it to the official plugin list ([PR 2307](https://github.com/magpie-community/plugins/pull/2307) has the full review).
+- On 19 December 2026 (UTC+8), the official list was limited to plugins magpie maintains itself. All 81 plugins kept in their authors' own repositories were removed, including this one ([announcement](https://github.com/magpie-community/plugins/issues/2727)).
+
+magpie has not reviewed any version after 0.1.3. This plugin uses your Amazon Quick sign-in and handles your requests, so feel free to read the source before installing.
+
 ## What is magpie-aws-quick-native?
 
 Quick's protocol has no channel for tools the caller executes. The upstream
@@ -140,7 +149,7 @@ prompt convention.
    tenant URL, the WebSocket host, the actor ARN, a persistent device id and
    the tokens; the refresh token is used to renew silently from then on.
 2. Register a device. Using that session the bridge calls `putOutpost` and
-   registers a virtual desktop named `QuickWay Client 1` through `4`, with
+   registers a virtual desktop named after the session (`QuickWay ABCDEF`), with
    status `ONLINE` and one capability whose tool list is the client's own
    tools, each under a `quickway__<hash>_<name>` wire name.
 3. Open the channel. The bridge connects to Quick's WebSocket as that device
@@ -165,9 +174,10 @@ cannot be turned into a claim that the machine is offline.
 | Native tools | Client tools run as real Quick device tool calls, not a text convention |
 | Instruction lift | AGENTS.md / CLAUDE.md and the environment block ride the application instruction channel |
 | Upstream code | Sign-in, accounts, usage, thread reuse, quota routing and fallback run on the copied magpie-aws-quick 0.1.21 code |
-| Neutral identity | Device names `QuickWay Client 1` through `4`; nothing vendor-bound names the gateway |
+| Neutral identity | Device names `QuickWay <session tag>`; nothing vendor-bound names the gateway |
 | Client identity | surfaceType / appVersion read from this repo's `lib/handler.mjs` at load time: one desktop client per OAuth session |
-| Device slots | Deterministic per host and slot (at most 4); a lease table shared by every host of one installation keeps the old and new host of an update off the same slot; restart re-registers the same ids; a slot is reused only after its unregister settles |
+| Session devices | One window, one device: the main conversation and each subagent keep a device of their own (at most 5 at once), named after the session id (`...abcdef` becomes `QuickWay ABCDEF`). Name and id survive rebinds, evictions and restarts. A device call that reaches the session's connection runs on its own device whatever device the model named; a tool name that matches nothing is answered at once with the right names. A lease table shared by every host of one installation keeps two hosts off one device, and devices of a dead host are removed |
+| Question dialogs | When an answer ends with a choice written as a `<decision>` block, the client gets a call of its own question tool instead: `AskUserQuestion` (Claude Code), `request_user_input` (Codex), `ask` (OMP), `ask_question` (Antigravity). The arguments are built from the schema in the request. Where the client offers no such tool, or refuses the dialog (subagents, headless runs, Codex outside the modes it allows), the choice is shown as a numbered list |
 | Concurrency | Setup serialized per bridge; an abandoned thread releases its device at once |
 | Thread reuse | A thread whose turn ended with an answer stays open, so the next request continues it with only the new message. Quick keeps the conversation server-side, so the model reads it as its own context, not as something pasted in. A thread is found again by its content chain, by the client's session id, or by the reply it just gave; it survives a host restart, a device going away (rebound to a new device) and a client that rewrote its own history |
 | Thread continuity | The thread store is one file shared by every host and account: instances merge on read and on write, so one instance can no longer erase another's entry and lose the conversation mid-session. A failed turn puts its thread back for the retry |
@@ -177,9 +187,9 @@ cannot be turned into a claim that the machine is offline.
 | Long instructions | An oversized client system text is clipped keeping both ends, with the cut stated; the lifted instruction file (AGENTS.md / CLAUDE.md) is reserved whole up to half of the budget |
 | Usage limit | Quick's "You've reached your usage limit" reply and upstream quota errors return 429 `rate_limit_error`; the account cools down until its usage window resets, so the gateway moves to the next account at once. The text names the bucket that binds: `(session window)` or `(monthly allowance)` |
 | Content check | Native path: Quick's "did not pass our automated check" reply returns 400 `content_filter`; it is not re-sent and the account is not switched. Text-convention path: a reply that is only that message returns 400 `content_filter` (`invalid_request_error`) instead of a 200 reply; if stream headers were already sent, the stream ends with a `content_filter` error event; the blocked turn is never re-sent on a fresh thread |
-| Offline claims | Routing text names each device's number and the callable form of its tools (the loaded skill's prefix plus the registered name), says the device is connected and working, and forbids calling it offline. A turn that opens by calling the connected device offline, or that ends without a tool call after Quick's `no connector id` error, is started over on a fresh device (up to twice); reasoning that quotes the error and then calls a tool is a recovery and is delivered unchanged |
+| Offline claims | Routing text states the session's device name and the exact prefix of its tools, says the device is connected and working, and forbids calling it offline. A turn that opens by calling the connected device offline, or that ends without a tool call after Quick's `no connector id` error, is repaired on the same thread first: the device is registered again under its id and the model is told the exact names. Only if that fails too is the request started over on a fresh thread (once). After the error shows up in the reasoning, a turn has 45 seconds to call a tool before it is repaired; reasoning that quotes the error and then calls a tool is a recovery and is delivered unchanged |
 | Stream cutoffs | A turn cut off while only reasoning continues once on the same thread; after 4 minutes of thinking it fails with 422, which clients do not retry |
-| advanced on plans without it | Native path: an advanced turn refused with "Something went wrong" is retried once as smart on a fresh thread; when smart serves, that account is sent smart from then on. A smart retry that hits the usage limit still returns 429. The text-convention path already did this |
+| advanced on plans without it | Native path: an advanced turn refused with "Something went wrong" is retried once as smart on a fresh thread; when smart serves, that account is sent smart from then on, on both paths and across host restarts (`advanced-refused.json`, next to the session records). After 6 hours the next new conversation asks for advanced again; running conversations stay on smart. An account that has served advanced before is switched only when it is refused again at least 10 minutes later with no advanced answer in between. A smart retry that hits the usage limit still returns 429 |
 | Kill switches | `nativeTools: false` or `AWS_QUICK_NATIVE=0`; without this plugin, upstream magpie-aws-quick can be used instead |
 
 ## How it hooks in
@@ -198,12 +208,15 @@ cannot be turned into a claim that the machine is offline.
 ## Vendor-facing identity
 
 - Nothing sent to Amazon names the gateway. The device is registered under a
-  neutral name (`QuickWay Client 1` … `QuickWay Client 4`), and the routing
+  neutral name (`QuickWay` plus the last characters of the client's session
+  id, or a hash when the id is a word), and the routing
   text refers to it by that name and id only.
 - The app version is read from this repo's own `lib/handler.mjs` at load
   time, and the surface follows the machine the tools actually run on:
-  `QUICK_WORK_DESKTOP_MAC` on macOS, `_WINDOWS` on Windows, `_LINUX` on
-  Linux, with the client's own environment block taking precedence. Both the
+  `QUICK_WORK_DESKTOP_MAC` on macOS and `_WINDOWS` on Windows, with the
+  client's own environment block taking precedence. Quick has no Linux
+  client: `_LINUX` is refused with HTTP 401 Unsupported surface type (a 502
+  on the plugin side), so Linux announces `_WINDOWS`. Both the
   bridge and the text-convention path present the same desktop client on the
   same OAuth session. Announcing the vendor's Windows default on a Mac made
   the model read the client's own macOS history as an environment mismatch
@@ -232,14 +245,16 @@ magpie-aws-quick-native/
 │   ├── provider.mjs + {handler,oauth,…}.mjs  # provider code from magpie-aws-quick 0.1.21
 │   ├── import.mjs      # bulk credential-JSON account import (auth.import)
 │   ├── native.mjs      # the device-tool bridge (slots, priming, socket, turns)
+│   ├── ask.mjs         # <decision> blocks to the client's question dialog
 │   ├── sessions.mjs    # thread store: one file shared by every host, merged on read and write
-│   ├── slot-lease.mjs  # cross-host device-slot leases
+│   ├── device-binding.mjs  # which device belongs to which session
+│   ├── device-lease.mjs  # cross-host device leases
 │   ├── anthropic.mjs   # Anthropic Messages ⇄ Chat Completions translation
 │   └── responses.mjs   # OpenAI Responses ⇄ Chat Completions translation
 ├── serve-isolated.mjs  # standalone test proxy (three endpoints, private session copy)
 ├── probe-e2e.mjs       # scripted agent-loop probe against the isolated proxy
 ├── real-tools-core.mjs # realistic client tool catalog used by the probe
-├── test/               # 35 files, 215 node --test regression cases
+├── test/               # 74 files, 458 node --test regression cases
 └── docs/               # project mark
 ```
 
@@ -341,16 +356,12 @@ path unchanged.
 
 ### Antigravity
 
-Not confirmed end to end. Its CLI reads a custom-model catalog from its own
-state (`custom_models`, a map to `ModelInfo`), not from the gateway's model
-list, and with `AGY_LLM_GATEWAY_URL=http://127.0.0.1:3425/v1` it lists the
-model but stops with `maxMessageTokens must be positive, got 0` — the CLI's
-own model metadata carries no token limit, so it never sends a request. The
-gateway does publish `max_output_tokens` and `context_window` for the model;
-the missing value is on the CLI's side. Once the CLI can be told that value
-(through its catalog), the bridge itself needs nothing from Antigravity.
+Requests from Antigravity reach the plugin through the gateway, and answers and
+tool calls come back. Its separate CLI reads a custom-model catalog from its own
+state; when that catalog has no token limit it stops with `maxMessageTokens must
+be positive, got 0`, and the value has to be added there.
 
-Both clients then get native tool calls: file reads, edits and shell commands
+These clients get native tool calls: file reads, edits and shell commands
 run on your machine as real Quick device tool calls.
 
 ## Configuration
@@ -381,7 +392,7 @@ explicitly passed `log` option still wins.
 ## Testing
 
 ```bash
-npm test    # node --test test/*.test.mjs (215 cases, no real account needed)
+npm test    # node --test test/*.test.mjs (458 cases, no real account needed)
 bun test    # the same suite under bun
 ```
 

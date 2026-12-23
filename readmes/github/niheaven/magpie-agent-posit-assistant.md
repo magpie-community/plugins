@@ -33,6 +33,7 @@ magpie plugin add github:niheaven/magpie-agent-posit-assistant
 
 ```json
 {
+  "enabled": true,
   "type": "openai-compatible",
   "baseUrl": "<magpie gateway>/v1",
   "apiKeyHelper": { "command": "echo <gateway key>" },
@@ -41,6 +42,8 @@ magpie plugin add github:niheaven/magpie-agent-posit-assistant
 ```
 
 `~/.posit/assistant/settings.json`: `defaultModel.id` (the model picked) and `defaultModel.provider: "magpie"`.
+
+The Magpie provider stays enabled even if `providers.default.enabled` is false. For your other providers, the Agents picker respects provider defaults, explicit `enabled` settings and the `models.allow` and `models.deny` lists in `providers.json`. If two providers declare the same model ID, the first visible entry wins.
 
 Magpie puts back what you had in both places when it lets go of the agent. Your other providers, your own models, and `defaultModel.thinkingEffort` and `defaultModel.webSearch` are never touched.
 

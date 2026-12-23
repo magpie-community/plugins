@@ -36,10 +36,12 @@ Codex 本身没有主题管理入口，而且默认启动方式不会打开皮�
 
 ### Magpie 插件市场安装（推荐）
 
-1. 打开 Magpie 的插件市场。
+1. 打开 Magpie → 插件 → 发现。
 2. 搜索 `Dream Skin for Magpie` 或 `codex-dream-skin`。
-3. 安装插件并启用。
+3. 核对作者和仓库。此插件通过 GitHub 发布，Magpie 会标为「未审核」。请阅读安装提示，确认信任来源后安装并启用。
 4. 打开 Magpie 侧栏里的「Codex 梦境皮肤」。
+
+「发现」中的版本号可能暂时落后。要更新已安装的 GitHub 插件，请在「插件 → 已安装」中对该插件点「更新」，再从侧栏重新打开管理页。如果升级后操作一直提示「主题服务尚未就绪」，请先重启 Magpie。若旧版后台仍在运行，请保存工作，注销并重新登录 Windows，再打开 Magpie。
 
 如果市场里暂时搜不到，可以直接添加 GitHub 仓库：
 
@@ -102,6 +104,8 @@ New-Item "$env:LOCALAPPDATA\CodexDreamSkin\no-shortcuts.flag"
 
 在 Magpie 侧栏找到「Codex 梦境皮肤」，点击即可打开。
 
+从 1.1.9 起，管理页优先使用 Magpie 支持的本地页面服务。通过该服务切换主题或加载预览时，插件无需反复保存选项，可避免由此触发的后台重启。服务页面的完整地址和插件目录下的 `page/connection.js` 都包含连接密钥，请勿分享。
+
 页面顶部会显示：
 
 - 本地主题数量
@@ -140,9 +144,15 @@ Codex 更新后可能自己重启，并且没有带上插件需要的调试端�
 
 这个过程通常不需要你手动重启 Codex。页面可能短暂显示注入器状态为「待刷新」，恢复后会自动变回正常。
 
+## Magpie 后台重启时怎么办
+
+插件启用期间，Magpie 的插件宿主会定期检查后台 worker，发现它退出后会尝试重新启动。页面会自动重试读取状态。后台恢复后，插件会读取已保存的操作结果，并可重试中断的刷新、市场目录和预览图请求。
+
+对于切换、编辑、删除或安装主题等操作，后台重启后若无法确认结果，插件会避免重复执行。看到「无法确认上次操作结果」或操作超时，请等页面恢复后点「刷新」，核对当前主题和本地列表，确认未生效再重试。
+
 ## 数据放在哪里
 
-所有用户数据都放在：
+主题、设置和后台记录默认保存在以下目录。
 
 ```text
 %LOCALAPPDATA%\CodexDreamSkin\
@@ -164,14 +174,14 @@ Codex 更新后可能自己重启，并且没有带上插件需要的调试端�
 | `plugin-autostart.log` | 插件、注入器和健康自检日志 |
 | `codex-watch.log` | Codex 进程生命周期日志 |
 | `state.json` | 当前 Codex 和注入器身份缓存 |
-
-删除 `%LOCALAPPDATA%\CodexDreamSkin\` 会清掉已安装了本地主题和用户状态。
+| `page-command.json`、`claims` | 页面最近提交的请求和近期操作结果 |
+| `page-service.json` | 本地页面服务的连接密钥，请勿分享 |
 
 ## 卸载
 
-1. 在 Magpie 中停用或删除插件。
-2. 删除 `%LOCALAPPDATA%\CodexDreamSkin\`。
-3. 删除桌面上和开始菜单里的 `Codex` 快捷方式。
+1. 在插件页面点「恢复官方外观」，然后在 Magpie 中删除插件。
+2. 等约两分钟，后台会确认插件已移除并退出。这个等待时间用于区分卸载和短暂的更新。
+3. 可以保留本地主题和设置，方便重新安装。要彻底清理，再删除 `%LOCALAPPDATA%\CodexDreamSkin\` 和本插件创建的桌面、开始菜单快捷方式。
 
 如果只想临时恢复 Codex 原版外观，用页面里的「恢复官方外观」即可，不需要卸载插件。
 
@@ -188,12 +198,14 @@ Get-Content "$s\codex-watch.log" -Tail 30
 
 | 症状 | 可能原因和处理 |
 | --- | --- |
+| 「暂时无法连接主题服务」或「主题服务尚未就绪」 | 等待页面重连。若仍未恢复或提示「主题服务连接已失效」，从 Magpie 侧栏重新打开页面，确认插件已启用。 |
+| 「另一项操作正在进行」 | 等上一项操作完成后再试。若打开了多个管理页，请先在其中一个页面核对结果。 |
 | 页面一直显示 `state.js 尚未生成` | 插件 worker 没启动；确认 Magpie 插件已启用，重启 Magpie 后再打开页面 |
 | 皮肤没生效，状态显示 `injector=stale` | Codex 更新或重启后身份变了；点「刷新」，等待插件自动重建注入器 |
 | 任务栏显示蓝色徽章图标 | Codex 没走包激活启动；用插件创建的 `Codex` 快捷方式重新启动 |
 | 页面加载市场失败 | 网络不可达或 dreamskin.cc 暂时不可用；稍后点「加载市场」重试 |
 | 从市场安装主题报 `找不到 "ExtractToDirectory" 的重载` | 旧版本用系统自带的解压命令，装在 PowerShell 7 的模块环境里就会失败；1.1.7 起插件自带解压实现，并让子进程只加载 Windows PowerShell 模块 |
-| 本地主题列表为空 | 首次自举未完成；确认官方 Store 版 Codex 已安装，再重启 Magpie |
+| 页面提示「未就绪」 | 根据顶部错误提示检查官方 Store 版 Codex 和插件文件，修复后点「刷新」。首次配置失败时插件也会每分钟自动重试。 |
 | Codex 关闭后打不开 | 查看 `launch.log` 中是否出现 `waiting`；启动器会等待旧实例释放配置目录锁 |
 
 健康自检默认每 10 分钟运行一次，正常时每天只留一条基线。排查时可以临时提高频率：
@@ -202,16 +214,19 @@ Get-Content "$s\codex-watch.log" -Tail 30
 $env:CODEX_DREAM_SKIN_HEALTH_MS = "3000"
 ```
 
-## 调试端口
+## 本地页面服务和调试端口
 
-默认端口是 `9335`。插件的 worker 用 `PORT` 常量决定端口，也可以用环境变量 `CODEX_DREAM_SKIN_PORT` 覆盖。PowerShell 脚本都接受 `-Port` 参数，默认值与之一致。
+管理页服务默认只监听 `127.0.0.1:34974`。若 `plugin-autostart.log` 持续出现 `page service unavailable` 和 `EADDRINUSE`，可将该插件的 `port` 选项改为未占用的端口（1024–65535），再从侧栏重新打开页面。
+
+Codex 调试端口默认为 `9335`，供注入器连接。可以用环境变量 `CODEX_DREAM_SKIN_PORT` 覆盖。
 
 普通用户不需要修改端口。如果本机有其他程序占用 `9335`，先关闭那个程序，再重启 Magpie 和插件。
 
 ## 项目结构
 
 ```text
-index.mjs                 Magpie 插件入口，负责拉起后台 worker
+index.mjs                 Magpie 插件入口，启动页面服务并检查后台 worker
+page-service.mjs          本地页面服务，提供状态、预览和操作接口
 worker.mjs                长活进程：自举、守护、命令处理、状态发布和健康自检
 psenv.mjs                 给子进程挑选 PowerShell 模块路径
 proclive.mjs              worker 锁的存活判断
@@ -224,7 +239,7 @@ docs/screenshot.png       README 截图
 tests/                    无头浏览器测试与引擎回归测试
 ```
 
-页面运行在 Magpie 的沙箱 iframe 中，不能直接联网，也没有 Magpie API。它通过 `state.js` 读取状态，通过 `options.request` 提交命令。真正耗时的操作都在独立 worker 里完成，因此 Magpie 重建插件宿主不会中断正在执行的主题切换或注入器恢复。
+管理页在 Magpie 的沙箱 iframe 中打开。Magpie Web 通过自己的代理访问本地页面服务。初始页面未取得服务连接信息时，仍可通过 `state.js` 读取状态、通过 `options.request` 提交命令。该兼容方式在 Windows 上可能触发插件宿主重启。
 
 ## 许可证
 

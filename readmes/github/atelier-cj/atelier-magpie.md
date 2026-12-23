@@ -74,3 +74,6 @@ MIT
   `magpie://plugin?name=atelier-magpie`。
 - 想进「插件 → 发现 → Agent」分组需要把包放进 magpie-community/plugins
   （包名 `@magpie-community/agent-atelier`，registry.json 里 `"kind": "agent"`、`"community": true`）。
+- **自动发布**：atelier 仓库推送 `v*` tag 时，`.github/workflows/publish-npm.yml` 会用 npm
+  Trusted Publishing（GitHub OIDC）发布本包，npm 版本跟随 atelier 的 tag 版本
+  （如 `v0.1.25` → `atelier-magpie@0.1.25`）。来源仍是本仓库的 `master`，所以插件改动先推这里。

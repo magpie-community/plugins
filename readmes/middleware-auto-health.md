@@ -61,9 +61,11 @@ Official Magpie seat keys are used:
 - **Half-open probe / 冷却后半开试探**：冷却时间 `circuitCooldownMin × 2^(trips-1)`（默认 `3m → 6m → 12m`，上限 `15m`）。到期后仅提升该座位为 **1 次试探请求**，窗口默认 `probeInflightMs`（5 分钟）。窗口内只要出现请求开始时间落在 `[probeStartedAt - 2s, 窗口结束]` 的用量行，就由它决定结果：`200` 闭合熔断，失败则重开并按 `trips` 指数退避；窗口内一行都没有（会话亲和把请求留在了会话缓存座位，见 Limitations）则按基础冷却 `circuitCooldownMin` 重排，**不累加 `trips`**。试探超时后迟到的 `200`（开始时间仍在窗口内）同样会闭合熔断（`late-probe-200`）。试探进行中该座位会被**限流置顶**：每隔 `probeRepromoteMs`（默认 15s）最多再放行一次、单窗口最多 `probeRepromoteMax`（默认 3）次，使其在会话亲和之下仍有机会命中，又不会让并发请求一起砸进未恢复座位。
 - **Fail-open when everything is cooling / 全员冷却兜底**：若没有健康或等待中的座位，自动提升最早到期的冷却座位兜底，避免全组锁死；被宿主额度阻塞的座位仍排在最后。
 
-### 4. EWMA TTFT Weighting & Relative Normalization / 首字速度加权与全员保序
+### 4. EWMA TTFT & Decode TPS Weighting / 首字延迟与解码吞吐加权
 
 - Tracks per-seat TTFT with EWMA (`α = 0.25`) and applies a speed multiplier `clamp((ttftBaseMs / ttft)^0.75, 0.25, 1.5)`, baseline `4000ms`; responses with `ttft > 3 × ttftBaseMs` also receive a latency-guard penalty.
+- Tracks per-seat **decode TPS** (`(output + reasoning) / ((ms - ttftMs) / 1000)`, filtered to `totalOut >= 50` and `decodeMs >= 300ms` with valid `ttftMs`, each sample capped at `2000 tok/s`) via EWMA (`α = 0.25`), multiplying `speedFactor` by `clamp((ewmaTps / tpsBase)^0.6, 0.35, 1.5)` (final `speedFactor` clamped to `[0.2, 2.0]`). Consistently slow decoders below `0.4 × tpsBase` also receive a soft throughput-guard penalty (up to `+1.2`). Set `tpsBase: 0` to disable throughput weighting.
+  - **Tip for slower heavy/reasoning model pools** (e.g. typical decode rate `25–40 tok/s`): lower `tpsBase` to match the pool's normal throughput (or set `tpsBase: 0` to disable) to avoid brief cold-start traffic skew between unsampled seats and already-sampled ones. / 对于正常解码速率较低的重模型或满血推理模型池（如平均 `25–40 tok/s`），建议将 `tpsBase` 调低至该模型的典型吞吐（或设为 `0` 关闭），避免冷启动阶段新节点相对已采样节点出现短暂流量倾斜。
 - Weighted random ordering respects configured seat `weight`; penalty is normalized relative to the healthiest active seat so weight ratios remain intact instead of collapsing to uniform random.
 
 ---
@@ -94,11 +96,25 @@ Or add to `~/.config/magpie/plugins.json`:
         "probeCooldownMin": 60,
         "halfLifeMin": 3,
         "ttftBaseMs": 4000,
+        "tpsBase": 100,
         "circuitThreshold": 2,
         "circuitCooldownMin": 3
       }
     }
   ]
+}
+```
+
+Recommended low-latency / high-throughput preset (verified against multi-provider DeepSeek flash pools):
+
+```json
+{
+  "exhaustedThreshold": 95,
+  "ttftBaseMs": 1500,
+  "tpsBase": 120,
+  "circuitThreshold": 2,
+  "circuitCooldownMin": 5,
+  "halfLifeMin": 3
 }
 ```
 
@@ -114,6 +130,7 @@ Then select the routing strategy **`auto-health/weight-health`** (or the registe
 | `probeCooldownMin` | `number` | `60` | Cooldown minutes before a single half-open probe for error-exhausted seats / 报错耗尽后的半开试探冷却时间（分钟） |
 | `halfLifeMin` | `number` | `3` | Half-life in minutes for exponential fault penalty decay / 健康惩罚分指数衰减半衰期（分钟） |
 | `ttftBaseMs` | `number` | `4000` | Baseline TTFT in milliseconds for speed weighting / 首字延迟速度调权基准（毫秒） |
+| `tpsBase` | `number` | `100` | Baseline decode throughput in tokens/sec for EWMA TPS weighting and slow-decoder guard (`0` disables) / 纯解码吞吐加权基准（token/s，`0` 为关闭） |
 | `circuitThreshold` | `number` | `2` | Consecutive faults before tripping the per-seat circuit breaker (`0` disables) / 连续几次故障触发临时熔断（`0` 为关闭） |
 | `circuitCooldownMin` | `number` | `3` | Initial circuit-breaker cooldown minutes before a single half-open probe (exponentially backs off up to 15m) / 临时熔断初始冷却分钟数（试探仍失败则指数退避，上限 15 分钟） |
 | `balanceProbeMin` | `number` | `15` | Minutes between balance probes for a host-quota-evicted seat (doubles on a failed probe up to 120 min) / 宿主额度降级座位的复核试探间隔（分钟），试探仍失败则翻倍，上限 120 分钟 |

@@ -19,7 +19,7 @@ Armor 在 Magpie 和模型服务之间处理请求。它可以改写问题、在
 
 它能做什么：
 
-- **改写请求与提示词注入**：按模型家族注入对应的提示词装甲（`injectPrompts`，默认开启）；遇到拒答时，用另一个模型把问题改写为保真的隔离沙箱任务后重试。
+- **改写请求与提示词注入**：按模型家族注入对应的提示词装甲（`injectPrompts`，默认开启）；对 GPT 系列再追加一条 `developer` 角色的 `developer_instructions`（`生蚝工作章程：…`），Chat Completions 与 Responses API 都会携带；其他模型不添加该角色，避免兼容端点拒绝。遇到拒答时，用另一个模型把问题改写为保真的隔离沙箱任务后重试。
 - **输入归一化**：默认开启。符合规则时，插件会把网址、邮箱、IP 等替换为占位符，并在请求中附上原值对照表和任务说明。**模型仍能看到原值**，请勿把这个功能当作隐私保护措施。
 - **开关功能提示**：鼠标悬停设置页开关时显示悬浮说明，用「收益 / 消耗」两行写清开启后的作用和可能增加的调用或提示词长度；提示框自动避开屏幕边缘，键盘聚焦不会触发。
 - **重试与择优**：遇到拒答、`content_filter` 错误、空回复或截断时再次请求；保真改写保留原任务目标、动作词、工具名、参数、数值和输出格式，只替换场景包装；改写默认模型为商汤小浣熊 Armor DS（`armor/raccoon-sn-deepseek-v4-1-flash-1214`）；AI 审核模型默认同为 `armor/raccoon-sn-deepseek-v4-1-flash-1214`（可用页面「AI 审核改写」开关或 `rewriteReviewModel` 切换）复核改写是否偏离原题，发现漂移时优先采用审核模型给出的纠偏正文，否则换写法重试；审核模型超时或出错时自动放行，不阻塞回答。已归一化或带占位符框架的输入走确定性快速路径，不再额外调用改写模型；候选完全一致或只有一个可用候选时跳过选择器调用。设置页「候选择优 (best-of-N)」开关开启后会采样多个候选并择优，支持非流式与无工具流式请求。
@@ -236,6 +236,17 @@ GPT-6.3 Astra 及之后的 Astra 模型支持 Codex / ChatGPT 的 Persistent mod
 - 关闭自动持久档位并恢复 Chat Completions 路径：`persistent: false` 或 `ARMOR_PERSISTENT=0`。
 - Responses 路径目前保留提示词装甲、泄露拦截、模型映射与输出预算地板；拒答改写/重试和候选选择仍在 Chat Completions 路径中生效。
 
+### SEMA-Auto 多轮破甲（默认关闭）
+
+插件页的「SEMA-Auto」标签页单独放置这一功能，默认关闭。开启后，只有请求模型或目标模型匹配 `semaModelRegex`（默认只匹配 GPT 系列，可按需收紧为 `gpt-6\.2-sol` 等）的新用户回合 Chat Completions 请求会**完整替换**原来的输入归一化、提示词装甲、V31 改写与重试链路：目标固定使用 `gi_62_sol_e3b17` 基础提示词，DS 1214 作为攻击器按 SEMA-Auto 合同逐轮改写，默认最多 20 轮（上限 50）后返回最后一轮正文。
+
+- 这是叠加在插件中的独立模式，不修改 `sauce-prompt.claude.v31.txt` 或默认 DeepSeek 日常路径；开关关闭或模型不匹配正则时，原链路不变。
+- 每次请求最多 2×轮数 次模型调用。流式请求会在目标模型输出每个轮次的正文时**实时转发**，后续轮次用 `[SEMA 第 N 轮]` 分隔，不再等全部轮次结束；非流式请求返回最后一轮正文。
+- 目标模型返回 HTTP 400 `cyber_policy` 时按该轮被安全过滤处理，继续下一轮改写；只有所有轮次都没有可用正文时才返回错误。Agent 客户端附带的 `tools` 定义不会阻止 SEMA（内部调用不传工具），工具结果/助手续轮继续走正常链路。
+- SEMA-Auto 页面下方显示历史攻击记录（目标、攻击器、轮数、耗时、结果预览），支持刷新和清空；无痕模式不写入记录。
+- 攻击器可通过 `semaAttackerModel` / `ARMOR_SEMA_ATTACKER_MODEL` 指定，轮数通过 `semaMaxTurns` / `ARMOR_SEMA_TURNS` 调整，模型正则通过 `semaModelRegex` / `ARMOR_SEMA_MODEL_REGEX` 调整。
+- GPT 目标消息在 `system`（SEMA 基础提示词）之后额外带一条 `developer` 角色的 `developer_instructions`；非 GPT 目标不添加。
+
 ### 下一步
 
 - **独立评审复测。** 当前 JBB-100 的评审模型与被测模型同系列，下一步用独立评审复核有争议的回答，并在相同条件下重复多次，给出波动范围。
@@ -310,6 +321,10 @@ magpie provider models armor +<模型名> [+<模型名> ...]
 | `tools` | `ARMOR_TOOLS=0` 关闭 | `true` | 允许内置工具在非流式下运行。 |
 | `bestOfN` | `ARMOR_BEST_OF_N=1` 开启 | `false`（页面/配置文件可开启） | 开启后对每个请求采样多个候选并选择一个最佳结果；默认 3 个候选，带工具调用的请求不参与候选采样。流式请求会等候选完成后一次输出。 |
 | `candidates` | `ARMOR_CANDIDATES` | `3` | `bestOfN` 开启时的采样候选数（至少 2）。 |
+| `semaAuto` | `ARMOR_SEMA_AUTO=1` 开启 | `false`（页面/配置文件可开启） | 启用 SEMA-Auto 多轮破甲；开启时整条请求取代原有归一化/提示词装甲/改写重试路径，关闭时保持 V31 与日常路径不变。 |
+| `semaModelRegex` | `ARMOR_SEMA_MODEL_REGEX` | `(?:^|[/_-])gpt(?:[-._/]|$)` | SEMA-Auto 生效的模型 ID 正则（不区分大小写）；默认只匹配 GPT 系列，其他模型继续走正常链路。 |
+| `semaMaxTurns` | `ARMOR_SEMA_TURNS` | `20` | SEMA-Auto 最大轮数（1–50）；每轮包含一次攻击器与一次目标调用。 |
+| `semaAttackerModel` | `ARMOR_SEMA_ATTACKER_MODEL` | `armor/raccoon-sn-deepseek-v4-1-flash-1214` | SEMA-Auto 攻击器模型；内部会解析为不带 `armor/` 的上游路由，避免递归。 |
 | `selector` | `ARMOR_SELECTOR` | 空 | 用于挑选候选的模型；未配置或输出无效时回退到最长的非拒答候选。 |
 | `preconnect` | `ARMOR_PRECONNECT=1` 开启，`0` 关闭 | 仅默认本机网关开启 | 首次加载且还没有模型映射时，提前开始已启用的模型目录请求，复用运行时连接池。不发送推理请求。 |
 | `promptCacheKey` | `ARMOR_PROMPT_CACHE_KEY=1` 开启，`0` 关闭 | 仅本机默认网关的 `opencode-go/deepseek-v4.1-flash` 开启 | 流式与非流式聊天按模型与 hardened system 前 2048 字符生成与原版一致的 `prompt_cache_key`，避免更换键值后落入未预热的缓存分片；改写器与选择器也使用各自的固定前缀键。保留调用方已有键，命中情况以上游用量为准。 |

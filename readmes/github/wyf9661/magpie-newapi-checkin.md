@@ -35,7 +35,7 @@
 - 登录产生的凭据只由 Magpie 原生锁保存；旧管理凭据仍按原来的 `0600 accounts.json` 存储。插件状态和历史不保存任何密钥。
 - 不复用管理 AT 作为推理 key，不自动新建、删除或更改绑任何 NewAPI token 或独立旧 provider；旧站 manager 的自建 provider 同步默认不启用新站，不直接编辑 Magpie 的 `providers.json`。
 - 旧 custom provider 的后台 key 同步只有在 token 明确带有与站点用户一致的 `user_id`、且现存 key 能唯一对应本站 token 时才允许；现存 key 不同、token 归属缺失/不符或候选不唯一时 fail closed，绝不自动改绑。
-- 网站 WAF/2FA 不会被脚本求解或绕过；需要时转为人工确认。
+- 网站 WAF/2FA 不会被脚本求解或绕过；需要时转为人工确认。**例外**：`accounts.json` 里配置了 `solver`（`{enabled, baseUrl, apiKey, timeoutSeconds}`）且签到响应明确是 new-api 的 Turnstile 中间件（`Turnstile token 为空`）时，插件会调该求解器（支持 `/solve`、`createTask/getTaskResult`、`GET /turnstile`+`/result` 三种形状）拿 token 后带 `?turnstile=` 重试一次；求解失败仍回落「需手动验证」。
 - 不发合成模型请求、做端点测活或执行自动路由写入。旧配置里的临时额度 provider/route-tuner 保持原样。
 
 ## 本地开发与验证

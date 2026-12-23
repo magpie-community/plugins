@@ -2,14 +2,14 @@
 
 通过 Magpie 原生 `search` hook 注册 **51 个独立搜索来源**和 **1 个聚合来源**，共 52 个搜索入口。无需为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
 
-当前版本：`0.12.0`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.4.1`（提交 `ed002cb`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
+当前版本：`0.13.1`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.4.5`（提交 `533efae`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 - **30 个免密钥来源**：20 个网页来源可参与聚合、自动回退和语言池；10 个学术垂直来源作为独立搜索 API 使用。AnySearch、Tavily、Firecrawl、You.com、Exa、Parallel、Keenable 也接受可选密钥。
 - **21 个需密钥来源**：只作为独立搜索 API 提供，默认关闭，不进入聚合、回退链或语言池；缺少密钥时不会发起请求。
 - **结果处理**：按 URL 去重，并按可注册域名轮转，减少单一网站占满首屏。
 - **学术检索**：OpenAlex、Semantic Scholar、PubMed、Europe PMC、dblp、Zenodo、DOAJ、ChinaXiv、OpenAIRE 作为独立来源；`scholar` 并发聚合核心来源，按 DOI / 标题去重并用倒数排名融合排序。结果附带作者、期刊、DOI、被引次数和 OA 链接。
 - **学术工具**：`scholar_fulltext` 按 DOI、URL 或检索词解析开放获取全文；`scholar_citations` 返回参考文献与被引论文，OpenAlex 失败时回退 Semantic Scholar。
-- **搜索强度**：`searchProfile` 提供跟随默认模式（`off`）、单引擎（`fast` / `balanced`）和多引擎（`deep`）四档；只在 `mode` 为 Auto / Multi 时接管路由，点名具体引擎时始终以引擎为准。`deep` 未设置并发上限时默认使用 6 个来源。
+- **搜索强度**：`searchProfile` 提供跟随默认模式（`off`）、单引擎（`fast`）和多引擎（`balanced` / `deep`）四档；只在 `mode` 为 Auto / Multi 时接管路由，点名具体引擎时始终以引擎为准。默认并发上限为 `fast` 1、`balanced` 3、`deep` 6；默认目标成功源数为 `deep` 2、其余 1。
 - **搜索总预算**：`searchBudgetMs` 为 0 时跟随档位（`off` / `deep` 30 秒、`balanced` 15 秒、`fast` 8 秒），显式值夹在 1–120 秒。
 - **结果质量信号**：每次搜索返回 `meta`（`engineUsed`、`latencyMs`、`degraded`、`fallbackChain`、`failureReason`、`resultCount`、`quality`），只作可观测信息，不改变引擎解析结果。
 - **质量门控（可选）**：`qualityGate: on` 时，单引擎结果若明显低质（空结果 / 查询词覆盖率 < 0.2 / 高度重复 / 全为垃圾域名）且仍有候选来源，会记录失败并继续回退，最后保留得分最高的一份并在 `meta.quality` 标注原因；默认 `off` 以保持既有行为。
@@ -56,9 +56,9 @@ magpie plugin add /绝对路径/magpie-free-search
 
 | 分类 | 主要选项 | 说明 |
 | --- | --- | --- |
-| 搜索路由 | `mode`、`searchProfile`、`searchBudgetMs`、`fallback`、`zhPool`、`enPool`、`bingMarket`、`keylessFirst` | 选择 Auto / Multi / 单引擎；`searchProfile` 可覆盖为 Fast / Balanced 单引擎或 Deep 多引擎，默认 `off` 不改变既有行为；`searchBudgetMs` 默认 0 跟随档位；`keylessFirst` 默认开启，可选密钥来源先走匿名档。 |
-| 结果与缓存 | `maxResults`、`cache`、`cacheMinutes`、`extract`、`blockedDomains`、`deepseekMinScore` | 结果数 1–20；缓存 0–60 分钟；域名黑名单匹配主域及子域；`extract: simple` 开启抓取正文抽取。 |
-| Multi 并发 | `multiMaxEngines`、`multiMinSources`、`multiMaxResults` | 并发上限、目标成功源数和合并结果上限；`deep` 在并发上限为 0 时默认取 6。 |
+| 搜索路由 | `mode`、`searchProfile`、`searchBudgetMs`、`fallback`、`zhPool`、`enPool`、`bingMarket`、`keylessFirst` | 选择 Auto / Multi / 单引擎；`searchProfile` 可覆盖为 Fast 单引擎或 Balanced / Deep 多引擎，默认 `off` 不改变既有行为；`searchBudgetMs` 默认 0 跟随档位；`keylessFirst` 默认开启，可选密钥来源先走匿名档。 |
+| 结果与缓存 | `maxResults`、`cache`、`cacheMinutes`、`extract`、`blockedDomains`、`deepseekMinScore` | 结果数 1–20；缓存 0–60 分钟，留空默认 5 分钟，0 表示关闭；域名黑名单匹配主域及子域；`extract: simple` 开启抓取正文抽取。 |
+| Multi 并发 | `multiMaxEngines`、`multiMinSources`、`multiMaxResults` | `multiMaxEngines=0` 跟随档位（Fast 1 / Balanced 3 / Deep 6 / off 不限制）；`multiMinSources=0` 跟随档位（Deep 2，其余 1）；显式正数覆盖。`multiMaxResults` 默认 20、范围 1–100。 |
 | 回退策略 | `fallbackOn`、`qualityGate` | 按额度、鉴权、反爬、超时、解析失败等类别决定是否继续回退；`qualityGate` 默认 `off`，开启后低置信结果会继续回退。 |
 | 引擎专属 | `searxngUrl`、`tavilyBaseUrl`、`perplexityBaseUrl`、`perplexityModel`、`deepseekBaseUrl`、`zhipuSearchEngine`、`metasoScope`、`yuanbaoMode`、`yuanbaoSite`、`deepseekSnippetMax`、`deepseekSnippetBudget` | SearXNG 实例、兼容端点、模型和来源专属参数。 |
 | 扩展工具 | `extraTools`、`disabledTools`、`toolbox` | 默认关闭；开启后可逐个选择要注册的工具。`toolbox` 开启时 10 个长尾工具改由 `extra_search` 统一调用。 |
@@ -69,7 +69,7 @@ magpie plugin add /绝对路径/magpie-free-search
 
 **需密钥来源：** Brave、智谱、SerpBase、Serper、Serply、Outcrawl、SpecStream、Tapline、SearchApi、SerpApi、DeepSeek 原生搜索、Perplexity、TinyFish、Jina、百度千帆、豆包、Kimi、阿里云百炼、秘塔、腾讯元宝、Webz.io。
 
-**未移植：** DSH 搜索代理隧道、浏览器渲染、提示词注入、活动面板、侧栏、斜杠命令和 MCP 服务端；这些能力依赖 DSH 私有接口。
+**未移植：** DSH 搜索/抓取代理隧道与 MCP 代理路由、浏览器渲染、提示词注入、活动面板、侧栏、斜杠命令和 MCP 服务端；这些能力依赖 DSH 私有接口。
 
 ## 搜索来源
 
@@ -163,7 +163,7 @@ Magpie 只接受 ASCII 技术名，因此不修改包名或工具名。启用扩
 - 只有 Perplexity 官方端点会带上 `x-pplx-integration: magpie-free-search` 归因头；自定义网关不会收到，避免把插件名暴露给第三方代理。
 - 不加载上游 `0.9.100` 的 npm 扩展引擎机制。本插件只运行内置来源，避免在 Magpie 进程内执行任意第三方代码。
 - Tavily、Perplexity、DeepSeek 自定义端点只校验协议、凭据和路径；http 端点会明文传输密钥，只应使用可信的本机或内网网关。
-- 搜索服务、匿名接口和额度由供应商控制，可能随时变化；单次搜索预算为 30 秒，Magpie 工具调用约 55 秒超时。
+- 搜索服务、匿名接口和额度由供应商控制，可能随时变化；单次搜索预算随档位为 8–30 秒，Magpie 工具调用约 55 秒超时。
 - Magpie 插件运行在平台 `fetch` 上，无法像 Node 原生 `lookup` 那样把 DNS 解析结果固定到连接；抓取前仍逐跳解析并拒绝私网/保留地址。
 
 ## 验证与排错
@@ -176,7 +176,7 @@ node --test test.mjs
 
 测试使用 mock `fetch`，不会消耗真实供应商额度；MCP 自检测试使用临时目录，不写真实 Magpie 配置。
 
-当前 97 项离线测试全部通过。学术来源与两个学术工具已在 Magpie 宿主本地加载并真实调用验证；真实请求只使用免密钥的 OpenAlex / Europe PMC / OA 页面。
+当前 111 项离线测试全部通过。学术来源与两个学术工具已在 Magpie 宿主本地加载并真实调用验证；真实请求只使用免密钥的 OpenAlex / Europe PMC / OA 页面。
 
 若日志提示 `the plugin's load didn't finish in 20s`：
 

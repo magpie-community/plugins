@@ -151,6 +151,7 @@ magpie plugin list
 | 接近上限警戒阈值 | 50%–95%（步进 5%），默认 80% | 用量达到阈值转琥珀色，100% 转红色 |
 | 额度提醒通知 | 跟随 Magpie（默认）/ 关闭 / 达阈值 / 用尽时 | 跟随 Magpie 时完全由 Magpie 按 `usageAlert` 提醒，悬浮窗不重复弹通知 |
 | **外观** | | |
+| 明暗主题 | 跟随 Magpie（默认）/ 浅色 / 深色 | 默认同步 Magpie 的主题设置；选择浅色或深色可让组件主题独立于 Magpie |
 | 外观样式 | 玻璃（默认）/ 圆环 / 极简数值 / 单账号卡 | 带实时缩略预览的单选卡片 |
 | 服务商图标 | 图标（默认）/ 字母 / 圆点 / 关闭 | 复用 Magpie 各服务商的官方图标（自动缓存给悬浮窗） |
 | 进度条配色 | 统一柔翠（默认）/ 品牌色 | 正常水位统一色或按服务商品牌色区分 |
@@ -196,7 +197,7 @@ magpie plugin list
    - 入口 [index.ts](index.ts) 运行在 Magpie Bun plugin host：按 SHA-256 把预编译单 exe 拷贝到状态目录（避免锁定插件包影响更新/卸载）、按指数退避守护 helper、把 `plugins.json` 选项热同步到 `config.json`，并在停用/卸载/宿主退出时确保 helper 优雅退出。
    - 设置页 [page/index.html](page/index.html) 运行在 Magpie 沙箱 iframe 中（`sandbox="allow-scripts"` + 严格 CSP，无内联脚本、无 `fetch`），仅通过 `_magpie/bridge.js` 的 `magpie.options.get()/set()` 读写配置、`magpie.read("providers:list")` 读取图标缓存，并使用 `--magpie-*` 主题变量跟随窗口主题。helper 的快捷操作以 stdout JSON 行 `options-patch` 上报，由插件壳作为 `plugins.json` 单一写入者落盘并同步 `config.json`。
 2. **Windows 原生 Helper（Go + [MyGo](https://github.com/egoist/mygo)）**
-   - 源码位于 [helper/](helper/)，构建产物为单个无外部依赖 `.exe`（[bin/magpie-perch-win32-x64.exe](bin/magpie-perch-win32-x64.exe)，约 `12.4 MB`，`CGO_ENABLED=0`、`-tags "mygo_nowebview,mygo_noinspector"`、`-ldflags="-s -w -H=windowsgui"`）。
+   - 源码位于 [helper/](helper/)，构建产物为单个无外部依赖 `.exe`（[bin/magpie-perch-win32-x64.exe](bin/magpie-perch-win32-x64.exe)，约 `14.4 MB`，`CGO_ENABLED=0`、`-tags "mygo_nowebview,mygo_noinspector"`、`-ldflags="-s -w -H=windowsgui"`）。
    - helper 独立轮询 Magpie 本地网关，通过 Windows 命名互斥锁按状态目录单实例运行，监听 `stdin EOF` 杜绝孤儿进程。
 
 ## 技术选型结论：`MyGo` vs `nsh`
@@ -205,7 +206,7 @@ magpie plugin list
 
 | 维度 | `MyGo`（选定） | `nsh`（`longbridge/nsh`） |
 | :--- | :--- | :--- |
-| **构建与单 exe 分发** | `CGO_ENABLED=0` 纯 Go 经 `syscall` 调用 Direct3D 11 + DirectComposition，直接产出单个 `.exe`（12.4 MB），零 DLL、零 WebView2、无需 MSVC，天然适配随 npm 包预编译分发 | 产物为目录形态（`<name>.exe` + `.zip` JS bundle），依赖 MSVC，塞进 npm 包不够干净 |
+| **构建与单 exe 分发** | `CGO_ENABLED=0` 纯 Go 经 `syscall` 调用 Direct3D 11 + DirectComposition，直接产出单个 `.exe`（14.4 MB），零 DLL、零 WebView2、无需 MSVC，天然适配随 npm 包预编译分发 | 产物为目录形态（`<name>.exe` + `.zip` JS bundle），依赖 MSVC，塞进 npm 包不够干净 |
 | **无边框 / 透明 / 圆角** | 原生 `Frameless` + `Transparent` + `CornerRadius`（Win11 `DWMWCP_ROUND`，8px 系统圆角） | 支持 `transparent`（Rust 创建期选项），配置链路更重 |
 | **置顶 & 不进任务栏** | 原生 `Panel` + `AlwaysOnTop` + `SkipTaskbar`（`WS_EX_TOPMOST` + `WS_EX_TOOLWINDOW`） | 支持 `level: "floating"` + `skip_taskbar` |
 | **不抢焦点（HUD 核心）** | 原生 `DisableFocus`（`WS_EX_NOACTIVATE`），显示、点击、拖动全程不抢前景焦点；提供 `NativeHandle()`（`HWND`）出口 | 顶层窗口无现成 `DisableFocus` 开关，需自改 Win32 扩展样式 |
@@ -238,6 +239,18 @@ npm pack --dry-run
 ```
 
 helper 还支持 `--config`、`--style`、`--port`、`--state-dir`、`--capture-out`（离屏截图，不抢焦点）与 `--auto-exit` 等调试参数。
+
+## 发布
+
+1. 更新 `package.json` 版本号与 `CHANGELOG.md`，运行 `bun run build:helper` 重建 `bin/` 并提交。
+2. 推送与 `package.json` 一致的版本 tag：
+
+```powershell
+git tag v0.2.1
+git push origin v0.2.1
+```
+
+`.github/workflows/release.yml` 会在 Windows runner 上校验版本、运行测试、重建 exe、发布 npm（npm Trusted Publishing，需在 npm 包设置中绑定本仓库与 `release.yml`）并创建 GitHub Release。
 
 ## 目录结构
 
