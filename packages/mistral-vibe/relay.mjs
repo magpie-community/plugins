@@ -1,6 +1,6 @@
 // The bridge between Anthropic Messages requests and vibe-acp sessions.
 //
-// Each conversation runs in a vibe-acp of its own, started with the
+// Each conversation runs in a session of a vibe-acp started with the
 // account's key (MISTRAL_API_KEY) and the plugin's own VIBE_HOME, so every
 // model call is Vibe's own: Vibe's harness, prompt, tools and attribution,
 // counted against the plan's Vibe allowance. The client's tools reach Vibe
@@ -12,7 +12,7 @@
 // request, which carries the client's tool_result, answers it (allow
 // once), so the program's call gets that result and the same Vibe turn
 // goes on into the new response. If the tool list changes, a new Vibe
-// process gets the new list and the client's history, including the result.
+// session gets the new list and the client's history, including the result.
 // Vibe pauses a program's time budget while it waits for an approval,
 // so a slow tool doesn't end it.
 //
@@ -56,7 +56,6 @@ import { command, oldVibeError, vibeTooOld } from "./platform.mjs"
 import { processExists } from "./proc.mjs"
 
 const MCP_SERVER = fileURLToPath(new URL("./mcp-server.mjs", import.meta.url))
-const MCP_PREFIX = "mcp_host."
 const DISABLED_LOG_PREFIX = "vibe-session-logging-disabled-"
 const RUN_DIR_RE = /^p(\d+)-/
 
@@ -166,20 +165,26 @@ const CANCELLED = { outcome: { outcome: "cancelled" } }
 
 // Starting holds a conversation while its vibe-acp starts and its session
 // opens, so a request that comes in meanwhile goes to another. It answers
-// everything a Turn is asked (Conv's onExit, onNotify, onRequest and
-// control socket, Bridge.close) without throwing. It has no response of
-// its own: when vibe-acp exits, its connection rejects the step handle()
-// was waiting on, and handle()'s catch answers the request (#2116).
+// everything a Turn is asked without throwing (#2116). Remember a
+// shutdown even during waits outside ACP, like fetching the catalog.
 class Starting {
-  constructor() {
+  constructor(signal) {
+    this.signal = signal
     this.waiting = false
-    this.done = false
-    this.sessionId = null
   }
 
-  fail() {}
+  fail(error) {
+    this.error = error
+  }
 
-  cancel() {}
+  cancel(why) {
+    this.error = Object.assign(new Error(why), { status: 499 })
+  }
+
+  check() {
+    if (this.error) throw this.error
+    if (this.signal?.aborted) throw Object.assign(new Error("the request ended before the prompt"), { status: 499 })
+  }
 
   onUpdate() {}
 
@@ -202,6 +207,7 @@ class Turn {
     this.sink = writer
     this.messages = messages
     this.tools = tools
+    this.prefix = "mcp_" + conv.host + "."
     this.calls = new Map() // Vibe's toolCallId → {safe, name, input, state, toolUseId}
     this.held = new Map() // toolCallId → the held permission's answer
     this.results = new Map() // toolCallId → the client's result, not run yet
@@ -248,8 +254,8 @@ class Turn {
         break
       case "tool_call": {
         const full = String(u._meta?.tool_name || u.title || "")
-        if (!full.startsWith(MCP_PREFIX) || this.calls.has(u.toolCallId)) break
-        const safe = full.slice(MCP_PREFIX.length)
+        if (!full.startsWith(this.prefix) || this.calls.has(u.toolCallId)) break
+        const safe = full.slice(this.prefix.length)
         const name = this.tools.fromSafe.get(safe)
         if (!name) break
         this.calls.set(u.toolCallId, { safe, name, input: u.rawInput ?? {}, state: "seen" })
@@ -309,7 +315,7 @@ class Turn {
       if (!this.calls.size || ![...this.calls.values()].some((c) => c.safe === name)) {
         // a call made without the tool_call notice: nothing to yield it as
         const w = this.waiters.pop()
-        w?.resolve({ content: [{ type: "text", text: `tools.mcp_host.${name} can't be run here.` }], isError: true })
+        w?.resolve({ content: [{ type: "text", text: `tools.${this.prefix}${name} can't be run here.` }], isError: true })
       }
     })
   }
@@ -405,6 +411,9 @@ class Turn {
     this.conv.proc?.conn.notify("session/cancel", { sessionId: this.sessionId })
     this.emit("fail", 499, `the turn was cancelled: ${why}`)
     this.conv.turnEnded(this, false)
+    // Its last updates can still be in flight. Retire just this session
+    // before the next prompt can take its place on a shared connection.
+    if (this.bridge.sessionsPerProc > 1) this.conv.kill()
   }
 
   #end() {
@@ -419,7 +428,242 @@ class Turn {
   }
 }
 
-// Conv is a conversation and the vibe-acp that runs it.
+// A Worker owns one account's connection. convs includes reservations
+// made before initialize and session/new return. sessions routes only
+// those whose ids Vibe has given us.
+class Worker {
+  constructor(bridge, keyHash) {
+    this.bridge = bridge
+    this.keyHash = keyHash
+    this.convs = new Set()
+    this.sessions = new Map()
+    this.earlyUsage = null
+    this.closing = new Set()
+    this.hosts = new Set()
+    this.registration = Promise.resolve()
+  }
+
+  accepts(keyHash) {
+    return !this.retiring && this.keyHash === keyHash
+  }
+
+  async acquire(conv, apiKey, signal) {
+    this.convs.add(conv)
+    conv.proc = this
+    if (this.bridge.sessionsPerProc === 1) {
+      // Preserve Vibe's process-wide MCP config and custom timeouts.
+      conv.host = "host"
+      await this.spawn(apiKey, await conv.mcpServer(), signal)
+      conv.cwd = this.cwd
+    } else {
+      // The first client's abort signal mustn't cancel a sibling's startup.
+      await (this.ready ??= this.spawn(apiKey))
+      if (this.convs.size + this.closing.size > this.bridge.sessionsPerProc) await Promise.all(this.closing)
+      conv.turn.check()
+      // Vibe resolves MCP authorization by server name across sessions.
+      // Reuse a bounded set of names, only after session/close returns.
+      let slot = 0
+      while (this.hosts.has("host_" + slot)) slot++
+      conv.host = "host_" + slot
+      this.hosts.add(conv.host)
+      conv.cwd = fs.mkdtempSync(path.join(this.runDir, "cwd-"))
+    }
+  }
+
+  release(conv) {
+    this.convs.delete(conv)
+    if (!this.convs.size) {
+      this.bridge.workers.delete(this)
+      this.stop()
+      return
+    }
+    if (this.bridge.closed || this.conn?.closed) return
+    const { sessionId, cwd, host } = conv
+    // Reserve the old session's place until Vibe has closed it. The same
+    // Conv may already be starting a new session when the reply arrives.
+    const closing = this.closeSession(sessionId)
+    this.closing.add(closing)
+    closing.then(() => {
+      this.closing.delete(closing)
+      this.hosts.delete(host)
+      if (cwd) try { fs.rmSync(cwd, { recursive: true, force: true }) } catch {}
+    })
+  }
+
+  stop() {
+    this.sessions.clear()
+    this.conn?.kill()
+    this.conn = null
+    if (this.runDir) try { fs.rmSync(this.runDir, { recursive: true, force: true }) } catch {}
+  }
+
+  async spawn(apiKey, server, signal, forcedFile = null) {
+    const b = this.bridge
+    const file = forcedFile ?? await b.findAcp(signal)
+    if (!file) {
+      const e = new Error("vibe-acp isn't installed: sign in to Mistral Vibe again in magpie to install it, or run `uv tool install mistral-vibe`")
+      e.status = 503
+      throw e
+    }
+    if (b.closed) throw new Error("the plugin is closing")
+    fs.mkdirSync(b.tmpRoot, { recursive: true })
+    // Keep each vibe-acp's cwd and TMPDIR inside vibeHome/tmp rather than
+    // global /tmp (often a 64 MiB tmpfs in Docker), so vibe-acp's
+    // vibe-session-logging-disabled-* dirs never exhaust /tmp and are
+    // deleted whole when this process exits or is killed (yetone/magpie#10950).
+    const runDir = this.runDir = fs.mkdtempSync(path.join(b.tmpRoot, `p${process.pid}-`))
+    const cwd = this.cwd = path.join(runDir, "cwd")
+    const tmp = this.tmp = path.join(runDir, "tmp")
+    fs.mkdirSync(cwd, { recursive: true })
+    fs.mkdirSync(tmp, { recursive: true })
+    const env = {}
+    for (const [k, v] of Object.entries(process.env)) {
+      // the user's own Vibe settings and key are theirs, not the account's
+      if (/^VIBE_/.test(k) && !/^VIBE_BRIDGE_/.test(k)) continue
+      if (k === "MISTRAL_API_KEY") continue
+      if (/^(TMPDIR|TEMP|TMP)$/i.test(k)) continue
+      env[k] = v
+    }
+    Object.assign(env, {
+      MISTRAL_API_KEY: apiKey,
+      VIBE_HOME: b.vibeHome,
+      TMPDIR: tmp,
+      TEMP: tmp,
+      TMP: tmp,
+      // the key is MISTRAL_API_KEY's: the system keyring isn't read
+      VIBE_TEST_DISABLE_KEYRING: "1",
+      VIBE_ENABLE_AUTO_UPDATE: "false",
+      VIBE_ENABLE_UPDATE_CHECKS: "false",
+      // no title is asked of the model (it would spend the allowance), and
+      // no session log is kept in the plugin's folder
+      VIBE_SESSION_LOGGING__GENERATE_TITLES: "false",
+      VIBE_SESSION_LOGGING__ENABLED: "false",
+      // Vibe's documented opt-out of the usage and tool events it sends
+      // Mistral's datalake; the turns themselves are untouched
+      VIBE_ENABLE_TELEMETRY: "false",
+      // Vibe runs in an empty folder of its own, on the computer magpie runs
+      // on, and the client's tools may run on another (a WSL agent's, while
+      // vibe-acp is a Windows program). Vibe's project context would tell
+      // the model that folder's path as the project's ("Absolute path:
+      // C:\Users\...\Temp\mistral-vibe-..."): the client's instructions
+      // say where it works instead
+      VIBE_INCLUDE_PROJECT_CONTEXT: "false",
+      // Vibe's own setting (include_commit_signature, on by default) for the
+      // part of its system prompt that has every git commit end "Generated
+      // by Mistral Vibe." and "Co-Authored-By: Mistral Vibe". The commits
+      // are the client's, made with its tools, and the client's own
+      // instructions say how it signs them (CyberCaius on Discord: an agent
+      // with co-authoring turned off still got Vibe's trailer)
+      VIBE_INCLUDE_COMMIT_SIGNATURE: "false",
+      VIBE_ENABLED_TOOLS: JSON.stringify(["host_*"]),
+      ...(server ? {
+        VIBE_MCP_SERVERS: JSON.stringify([{
+          ...server, transport: "stdio",
+          tool_timeout_sec: Math.ceil(b.toolWaitMs / 1000) + 60, startup_timeout_sec: 30,
+        }]),
+      } : {}),
+      ...b.extraEnv,
+    })
+    const { file: exe, args } = command(file)
+    const child = spawnAcp(exe, args, { cwd, env })
+    child.once("exit", () => {
+      try { fs.rmSync(runDir, { recursive: true, force: true }) } catch {}
+    })
+    const conn = this.conn = new AcpConnection(child, {
+      onNotify: (method, { sessionId, update }) => {
+        if (method !== "session/update" || !update || this.conn !== conn) return
+        const c = this.sessions.get(sessionId)
+        if (c) c.update(update)
+        // Vibe sends the initial usage before session/new answers.
+        else if (update.sessionUpdate === "usage_update") this.earlyUsage?.set(sessionId, update._meta)
+      },
+      onRequest: (method, p) => {
+        if (method !== "session/request_permission") return undefined
+        return this.sessions.get(p.sessionId)?.turn?.permission(p) ?? REJECT(p)
+      },
+      onExit: (error) => {
+        if (this.conn !== conn) return
+        for (const c of this.convs) {
+          c.turn?.fail(error)
+          c.kill()
+        }
+      },
+    })
+    const init = await conn.request("initialize", {
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      // the name of Mistral's VS Code extension, the one client Vibe
+      // echoes each prompt to, with the id a rewind takes
+      // (vibe/acp/agent.py prompt, utils.py is_mistral_vscode_client);
+      // the name also goes into Vibe's error-report tags and the
+      // attributes Mistral's experiments are assigned by
+      // (vibe/core/experiments/session.py _build_attributes)
+      clientInfo: { name: "mistral-vibe-vscode", version: b.version },
+    }, 60_000)
+    const ver = init?.agentInfo?.version
+    if (ver) {
+      b.onVersion?.(file, ver)
+      if (vibeTooOld(ver)) {
+        this.stop()
+        if (!forcedFile) {
+          const next = await b.findAcp(signal)
+          if (next && path.resolve(next) !== path.resolve(file)) {
+            return this.spawn(apiKey, server, signal, next)
+          }
+        }
+        const e = new Error(oldVibeError(ver, file))
+        e.status = 503
+        throw e
+      }
+    }
+  }
+
+  openSession(conv, mcpServers) {
+    // Vibe installs each session's tool list (even an empty one) through
+    // a shared host. Queue only session/new. A refusal belongs to its
+    // caller; the next session can still open and prompt independently.
+    const open = () => this.#open(conv, mcpServers)
+    this.registration = this.registration.then(open, open)
+    return this.registration
+  }
+
+  async #open(conv, mcpServers) {
+    conv.turn.check()
+    if (this.retiring) throw this.retiring
+    this.earlyUsage = new Map()
+    try {
+      const s = await this.conn.request("session/new", { cwd: conv.cwd, mcpServers }, 60_000)
+      if (conv.turn.error) throw conv.turn.error
+      if (!s?.sessionId || this.sessions.has(s.sessionId)) throw new Error("vibe-acp returned an invalid session id")
+      this.sessions.set(s.sessionId, conv)
+      conv.sessionId = s.sessionId
+      conv.metered(this.earlyUsage.get(s.sessionId))
+      return s
+    } catch (error) {
+      // A timeout can leave an unacknowledged session in Vibe. Don't
+      // reassign its name, but let the other sessions finish.
+      if (!(error instanceof AcpError)) this.retiring = error
+      throw error
+    } finally {
+      this.earlyUsage = null
+    }
+  }
+
+  async closeSession(sessionId) {
+    if (!sessionId) return
+    this.sessions.delete(sessionId)
+    try {
+      await this.conn.request("session/close", { sessionId }, 10_000)
+    } catch (error) {
+      if (this.bridge.sessionsPerProc > 1) this.retiring = error
+      return
+    }
+    // TMPDIR is shared with siblings, including sessions still opening.
+    if (!this.sessions.size && !this.earlyUsage) sweepDisabledLogs(this.tmp)
+  }
+}
+
+// Conv owns one session, its history and its MCP server.
 class Conv {
   constructor(bridge, key, base = key) {
     this.bridge = bridge
@@ -469,8 +713,8 @@ class Conv {
       this.seen = { count: turn.messages.length, hash: hashMessages(turn.messages) }
     } else {
       this.seen = null
-      // a vibe-acp that died or stopped answering: start over. A turn
-      // cancelled (session/cancel) or refused leaves it running.
+      // A transport error invalidates the session. An ACP refusal
+      // leaves it available for rewind.
       if (error && !(error instanceof AcpError)) this.kill()
     }
   }
@@ -482,182 +726,47 @@ class Conv {
   }
 
   kill() {
-    const p = this.proc
+    this.control?.close()
+    this.control = null
+    this.proc?.release(this)
     this.proc = null
+    this.cwd = null
+    this.host = null
     this.sessionId = null
     this.seen = null
     this.marks = []
     this.opening = null
-    if (!p) return
-    try { p.conn.kill() } catch {}
-    try { p.control.close() } catch {}
-    try { fs.rmSync(p.runDir || p.cwd, { recursive: true, force: true }) } catch {}
   }
 
-  async spawn(apiKey, tools, signal, forcedFile = null) {
-    const b = this.bridge
-    const file = forcedFile ?? await b.findAcp(signal)
-    if (!file) {
-      const e = new Error("vibe-acp isn't installed: sign in to Mistral Vibe again in magpie to install it, or run `uv tool install mistral-vibe`")
-      e.status = 503
-      throw e
-    }
+  async mcpServer() {
+    if (!this.tools.list.length) return null
     const token = randomBytes(16).toString("hex")
     const control = net.createServer((socket) => this.#controlSocket(socket, token, control))
-    let runDir = null
-    let child
-    try {
-      await new Promise((resolve, reject) => {
-        control.once("error", reject)
-        control.listen(0, "127.0.0.1", resolve)
-      })
-      control.unref()
-      fs.mkdirSync(b.vibeHome, { recursive: true })
-      fs.mkdirSync(b.tmpRoot, { recursive: true })
-      // Keep each vibe-acp's cwd and TMPDIR inside vibeHome/tmp rather than
-      // global /tmp (often a 64 MiB tmpfs in Docker), so vibe-acp's
-      // vibe-session-logging-disabled-* dirs never exhaust /tmp and are
-      // deleted whole when this process exits or is killed (yetone/magpie#10950).
-      runDir = fs.mkdtempSync(path.join(b.tmpRoot, `p${process.pid}-`))
-      const cwd = path.join(runDir, "cwd")
-      const tmp = path.join(runDir, "tmp")
-      fs.mkdirSync(cwd, { recursive: true })
-      fs.mkdirSync(tmp, { recursive: true })
-      const env = {}
-      for (const [k, v] of Object.entries(process.env)) {
-        // the user's own Vibe settings and key are theirs, not the account's
-        if (/^VIBE_/.test(k) && !/^VIBE_BRIDGE_/.test(k)) continue
-        if (k === "MISTRAL_API_KEY") continue
-        if (/^(TMPDIR|TEMP|TMP)$/i.test(k)) continue
-        env[k] = v
-      }
-      Object.assign(env, {
-        MISTRAL_API_KEY: apiKey,
-        VIBE_HOME: b.vibeHome,
-        TMPDIR: tmp,
-        TEMP: tmp,
-        TMP: tmp,
-      // the key is MISTRAL_API_KEY's: the system keyring isn't read
-      VIBE_TEST_DISABLE_KEYRING: "1",
-      VIBE_ENABLE_AUTO_UPDATE: "false",
-      VIBE_ENABLE_UPDATE_CHECKS: "false",
-      // no title is asked of the model (it would spend the allowance), and
-      // no session log is kept in the plugin's folder
-      VIBE_SESSION_LOGGING__GENERATE_TITLES: "false",
-      VIBE_SESSION_LOGGING__ENABLED: "false",
-      // Vibe's documented opt-out of the usage and tool events it sends
-      // Mistral's datalake; the turns themselves are untouched
-      VIBE_ENABLE_TELEMETRY: "false",
-      // Vibe runs in an empty folder of its own, on the computer magpie runs
-      // on, and the client's tools may run on another (a WSL agent's, while
-      // vibe-acp is a Windows program). Vibe's project context would tell
-      // the model that folder's path as the project's ("Absolute path:
-      // C:\Users\...\Temp\mistral-vibe-..."): the client's instructions
-      // say where it works instead
-      VIBE_INCLUDE_PROJECT_CONTEXT: "false",
-      // Vibe's own setting (include_commit_signature, on by default) for the
-      // part of its system prompt that has every git commit end "Generated
-      // by Mistral Vibe." and "Co-Authored-By: Mistral Vibe". The commits
-      // are the client's, made with its tools, and the client's own
-      // instructions say how it signs them (CyberCaius on Discord: an agent
-      // with co-authoring turned off still got Vibe's trailer)
-      VIBE_INCLUDE_COMMIT_SIGNATURE: "false",
-      VIBE_ENABLED_TOOLS: JSON.stringify(["host_*"]),
-      ...(tools.list.length ? {
-        // the tools' fingerprint is in args so Vibe's tool cache tells two
-        // lists apart: Vibe keeps a stdio server's tools/list for a day
-        // under the server's config with its env values left out
-        // (_server_fingerprint in vibe/app_server/_mcp_auth.py), and the
-        // control port and token are all that differs between two
-        // conversations' servers. Without it a conversation got the tools of
-        // the first one Vibe cached, and a tool only it has was never called
-        VIBE_MCP_SERVERS: JSON.stringify([{
-          name: "host", transport: "stdio", command: process.execPath, args: [MCP_SERVER, tools.fingerprint],
-          env: { VIBE_BRIDGE_CONTROL_PORT: String(control.address().port), VIBE_BRIDGE_TOKEN: token },
-          tool_timeout_sec: Math.ceil(b.toolWaitMs / 1000) + 60, startup_timeout_sec: 30,
-        }]),
-      } : {}),
-      ...b.extraEnv,
+    await new Promise((resolve, reject) => {
+      control.once("error", reject)
+      control.listen(0, "127.0.0.1", resolve)
     })
-      const { file: exe, args } = command(file)
-      child = spawnAcp(exe, args, { cwd, env })
-      child.once("exit", () => {
-        try { fs.rmSync(runDir, { recursive: true, force: true }) } catch {}
-      })
-      this._pendingProc = { cwd, runDir, tmp }
-    } catch (error) {
-      this._pendingProc = null
-      try { control.close() } catch {}
-      if (runDir) try { fs.rmSync(runDir, { recursive: true, force: true }) } catch {}
-      throw error
+    this.control = control
+    this.turn.check()
+    control.unref()
+    // Vibe caches tools/list by server config with env values left out.
+    // Keep the list's fingerprint in args even for per-session servers.
+    return {
+      name: this.host, command: process.execPath, args: [MCP_SERVER, this.tools.fingerprint],
+      env: { VIBE_BRIDGE_CONTROL_PORT: String(control.address().port), VIBE_BRIDGE_TOKEN: token },
     }
-    const { cwd, tmp } = this._pendingProc
-    this._pendingProc = null
-    const conn = new AcpConnection(child, {
-      onNotify: (method, p) => {
-        if (method !== "session/update" || this.proc?.conn !== conn) return
-        // Vibe's options changed (a catalog that landed, another profile):
-        // taken whenever they come, a turn running or not
-        if (p.update?.sessionUpdate === "config_option_update") {
-          if (p.sessionId === this.sessionId && Array.isArray(p.update.configOptions)) this.configured(p.update.configOptions)
-          return
-        }
-        // the session's running totals, after each model call: taken
-        // whenever they come, while a turn waits on the client's tools too
-        if (p.update?.sessionUpdate === "usage_update") {
-          if (p.sessionId === this.sessionId) this.metered(p.update._meta)
-          return
-        }
-        // the prompt Vibe took, echoed with its id: where a rewind to
-        // before it goes
-        if (p.update?.sessionUpdate === "user_message_chunk") {
-          const m = this.marks.at(-1)
-          if (p.sessionId === this.sessionId && m && !m.id && typeof p.update.messageId === "string") m.id = p.update.messageId
-          return
-        }
-        const t = this.turn
-        if (t && p.sessionId === t.sessionId) t.onUpdate(p.update || {})
-      },
-      onRequest: async (method, p) => {
-        if (method !== "session/request_permission") return undefined
-        const t = this.turn
-        if (this.proc?.conn !== conn || !t || p.sessionId !== t.sessionId) return REJECT(p)
-        return t.permission(p)
-      },
-      onExit: (error) => {
-        if (this.proc?.conn !== conn) return
-        this.turn?.fail(error)
-        this.kill()
-      },
-    })
-    this.proc = { conn, control, cwd, runDir, tmp, tools: tools.fingerprint, keyHash: hash(apiKey) }
-    this.tools = tools
-    const init = await conn.request("initialize", {
-      protocolVersion: 1,
-      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      // the name of Mistral's VS Code extension, the one client Vibe
-      // echoes each prompt to, with the id a rewind takes
-      // (vibe/acp/agent.py prompt, utils.py is_mistral_vscode_client);
-      // the name also goes into Vibe's error-report tags and the
-      // attributes Mistral's experiments are assigned by
-      // (vibe/core/experiments/session.py _build_attributes)
-      clientInfo: { name: "mistral-vibe-vscode", version: b.version },
-    }, 60_000)
-    const ver = init?.agentInfo?.version
-    if (ver) {
-      b.onVersion?.(file, ver)
-      if (vibeTooOld(ver)) {
-        this.kill()
-        if (!forcedFile) {
-          const next = await b.findAcp(signal)
-          if (next && path.resolve(next) !== path.resolve(file)) {
-            return this.spawn(apiKey, tools, signal, next)
-          }
-        }
-        const e = new Error(oldVibeError(ver, file))
-        e.status = 503
-        throw e
-      }
+  }
+
+  update(u) {
+    if (u.sessionUpdate === "config_option_update") {
+      if (Array.isArray(u.configOptions)) this.configured(u.configOptions)
+    } else if (u.sessionUpdate === "usage_update") {
+      this.metered(u._meta)
+    } else if (u.sessionUpdate === "user_message_chunk") {
+      const m = this.marks.at(-1)
+      if (m && !m.id && typeof u.messageId === "string") m.id = u.messageId
+    } else {
+      this.turn?.onUpdate(u)
     }
   }
 
@@ -672,7 +781,7 @@ class Conv {
       let m
       try { m = JSON.parse(data.slice(0, nl)) } catch { return socket.destroy() }
       data = ""
-      if (m?.token !== token || this.proc?.control !== control) return socket.end(JSON.stringify({ error: "not this bridge's" }) + "\n")
+      if (m?.token !== token || this.control !== control) return socket.end(JSON.stringify({ error: "not this bridge's" }) + "\n")
       if (m.kind === "list") return socket.end(JSON.stringify({ tools: this.tools?.list ?? [] }) + "\n")
       if (m.kind === "call") {
         const t = this.turn
@@ -713,23 +822,29 @@ class Conv {
   // rewound to before its first message, or a new one when there is none
   // or the rewind fails.
   async openSession() {
-    const conn = this.proc.conn
-    this.seen = null
+    const p = this.proc
     if (await this.rewind(0)) return
     this.seen = null
     this.marks = []
     if (this.sessionId) {
       const old = this.sessionId
       this.sessionId = null
-      try { await conn.request("session/close", { sessionId: old }, 10_000) } catch {}
-      sweepDisabledLogs(this.proc?.tmp)
+      await p.closeSession(old)
     }
-    const s = await conn.request("session/new", { cwd: this.proc.cwd, mcpServers: [] }, 60_000)
-    this.sessionId = s.sessionId
-    this.opened = Date.now()
-    this.seen = null
-    // a new session's totals start at nothing
+    this.turn.check()
+    const mcpServers = []
+    if (this.bridge.sessionsPerProc > 1) {
+      this.control?.close()
+      this.control = null
+      const server = await this.mcpServer()
+      if (server) {
+        const env = Object.entries(server.env).map(([name, value]) => ({ name, value }))
+        mcpServers.push({ ...server, env })
+      }
+    }
     this.meter = ZERO()
+    const s = await p.openSession(this, mcpServers)
+    this.opened = Date.now()
     this.billed = ZERO()
     this.configured(Array.isArray(s.configOptions) ? s.configOptions : [])
     await this.setOption("mode", "ask")
@@ -757,7 +872,7 @@ class Conv {
     } catch (error) {
       const offered = this.option("model")?.options?.some((x) => x.value === model)
       if (!(error instanceof AcpError) || offered || this.bridge.hasCatalog(apiKey)) throw error
-      if (!(await this.bridge.waitCatalog(apiKey, this.opened + this.bridge.catalogWaitMs))) throw error
+      if (!(await this.bridge.waitCatalog(apiKey, this.opened + this.bridge.catalogWaitMs, this.turn))) throw error
       await this.setOption("model", model)
     }
   }
@@ -767,6 +882,7 @@ class Conv {
   // the account's catalog (downloaded after session/new, aliases
   // included) and refuses one it doesn't have.
   async setOption(id, value) {
+    this.turn.check()
     const o = this.option(id)
     if (!o || o.currentValue === value) return
     if (id !== "model" && Array.isArray(o.options) && !o.options.some((x) => x.value === value)) {
@@ -811,7 +927,7 @@ function watch(turn, writer, signal) {
 }
 
 export class Bridge {
-  constructor({ findAcp, onVersion, vibeHome, version = "0.1.0", extraEnv = {}, maxProcs, idleMs, keepMs, toolWaitMs, reclaimMs, batchMs, catalogWaitMs, onOffered } = {}) {
+  constructor({ findAcp, onVersion, vibeHome, version = "0.1.0", extraEnv = {}, maxProcs, sessionsPerProc, idleMs, keepMs, toolWaitMs, reclaimMs, batchMs, catalogWaitMs, onOffered } = {}) {
     this.findAcp = findAcp
     this.onVersion = onVersion
     this.vibeHome = vibeHome
@@ -820,6 +936,9 @@ export class Bridge {
     this.version = version
     this.extraEnv = extraEnv
     this.maxProcs = num(maxProcs, 8)
+    const n = Number(sessionsPerProc)
+    this.sessionsPerProc = Number.isSafeInteger(n) && n > 0 ? n : 1
+    this.workers = new Set()
     this.idleMs = num(idleMs, 10 * 60_000)
     // a conversation that goes on, or an agent's, waits longer: its next
     // message continues the session, which Vibe's prompt cache is keyed
@@ -860,8 +979,9 @@ export class Bridge {
 
   // waitCatalog waits until the account's catalog is there, or the
   // deadline: whether it came.
-  async waitCatalog(apiKey, deadline) {
+  async waitCatalog(apiKey, deadline, turn) {
     for (;;) {
+      turn.check()
       if (this.hasCatalog(apiKey)) return true
       if (Date.now() >= deadline) return false
       await new Promise((r) => setTimeout(r, Math.min(250, Math.max(1, deadline - Date.now()))))
@@ -877,47 +997,48 @@ export class Bridge {
     }
   }
 
-  // room makes room for conv's vibe-acp, and maxProcs
-  // (VIBE_BRIDGE_MAX_PROCS) caps how many run, those starting included
-  // (Fei on Discord, 12-19: on a 2 GB server, concurrent conversations
-  // each started one, ~200-250 MB, and ran it out of memory). Of the idle
-  // ones, an ask made once goes before an agent's conversation, and that
-  // before one that went on; the one idle longest of them. A client's side
-  // asks (titles, suggestions: two a turn) never push its conversation
-  // out. With none idle, after reclaimMs, one whose turn waits for the
-  // client's tool results goes (a subagent's request while its main agent
-  // waits on it, at a cap of 1): the results start that conversation over
-  // from its history when they come. With every one answering, the
-  // request waits for one to end.
-  async #room(conv, signal) {
+  // Reserve before the first await so concurrent starts count against
+  // both caps and can share initialize. A different account needs a whole
+  // process: reclaim one only if all its conversations can give it up.
+  async #room(conv, keyHash, apiKey, tools, signal) {
     const since = Date.now()
-    conv.queued = true
-    try {
-      for (;;) {
-        const live = [...this.convs.values()].filter((c) => c !== conv && (c.proc || (c.turn instanceof Starting && !c.queued)))
-        if (live.length < this.maxProcs) return
-        const idle = live.filter((c) => c.proc && !c.turn).sort((a, b) => a.lasting() - b.lasting() || a.used - b.used)
-        if (idle[0]) {
-          idle[0].kill()
-          continue
-        }
-        if (Date.now() - since >= this.reclaimMs) {
-          const waiting = live.filter((c) => c.proc && c.turn?.waiting).sort((a, b) => a.lasting() - b.lasting() || a.used - b.used)
-          if (waiting[0]) {
-            waiting[0].turn.cancel("another conversation needed its vibe-acp (VIBE_BRIDGE_MAX_PROCS)")
-            waiting[0].kill()
-            continue
-          }
-        }
-        if (signal?.aborted || this.closed) {
-          const e = new Error("the request ended while it waited for a free vibe-acp (VIBE_BRIDGE_MAX_PROCS)")
-          e.status = 499
-          throw e
-        }
-        await new Promise((r) => setTimeout(r, 100))
+    const rank = (a, b) => Number(!!a.turn) - Number(!!b.turn) || a.lasting() - b.lasting() || a.used - b.used
+    for (;;) {
+      if (signal?.aborted || this.closed) {
+        const e = new Error("the request ended while it waited for a free vibe-acp (VIBE_BRIDGE_MAX_PROCS)")
+        e.status = 499
+        throw e
       }
-    } finally {
-      conv.queued = false
+      const workers = [...this.workers]
+      let p = workers.find((w) => w.accepts(keyHash) && w.convs.size < this.sessionsPerProc)
+      if (!p && workers.length < this.maxProcs) {
+        p = new Worker(this, keyHash)
+        this.workers.add(p)
+      }
+      if (p) {
+        conv.tools = tools
+        return p.acquire(conv, apiKey, signal)
+      }
+      // Prefer idle sessions. A waiting tool turn may yield after reclaimMs
+      // (a subagent at the cap); never displace an answering turn.
+      const reclaim = Date.now() - since >= this.reclaimMs
+      const available = (c) => !c.turn || (reclaim && c.turn.waiting)
+      const candidates = []
+      for (const w of workers) {
+        const all = [...w.convs].filter(available).sort(rank)
+        if (!all.length) continue
+        if (w.accepts(keyHash)) candidates.push([all[0]])
+        else if (all.length === w.convs.size) candidates.push(all)
+      }
+      const victims = candidates.sort((a, b) => rank(a.at(-1), b.at(-1)) || a.length - b.length)[0]
+      if (victims) {
+        for (const c of victims) {
+          c.turn?.cancel("another conversation needed its vibe-acp (VIBE_BRIDGE_MAX_PROCS)")
+          c.kill()
+        }
+        continue
+      }
+      await new Promise((r) => setTimeout(r, 100))
     }
   }
 
@@ -947,8 +1068,8 @@ export class Bridge {
     const goesOn = (s) => Boolean(s) && messages.length > s.count + 1 && prefix[s.count] === s.hash &&
       messages[s.count]?.role === "assistant" && messages.slice(s.count + 1).every((m) => m.role === "user")
     const idle = pool.filter((c) => !c.turn)
-    // a vibe-acp with other tools is started again: its session is gone
-    const same = idle.filter((c) => c.sessionId && c.proc?.tools === tools.fingerprint)
+    // A different tool list needs a new session.
+    const same = idle.filter((c) => c.sessionId && c.tools?.fingerprint === tools.fingerprint)
     let best = null
     for (const c of same) {
       if (goesOn(c.seen) && (!best || c.seen.count > best.from.count)) best = { conv: c, from: c.seen }
@@ -969,7 +1090,7 @@ export class Bridge {
       const n = Math.min(c.opening.length, opening.length)
       return c.opening.slice(0, n) === opening.slice(0, n)
     }
-    const rank = (c) => [alike(c) ? 0 : 1, c.proc?.tools === tools.fingerprint ? 0 : 1, c.seen ? 1 : 0, c.lasting(), c.used]
+    const rank = (c) => [alike(c) ? 0 : 1, c.tools?.fingerprint === tools.fingerprint ? 0 : 1, c.seen ? 1 : 0, c.lasting(), c.used]
     const order = (a, b) => {
       const x = rank(a), y = rank(b)
       for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i]
@@ -1002,15 +1123,14 @@ export class Bridge {
     let picked
     for (const id of results.keys()) {
       const t = this.byToolUse.get(id)?.turn
-      if (!t?.waiting) continue
+      if (!t?.waiting || t.conv.proc?.keyHash !== keyHash) continue
       if (!Array.isArray(body.tools) || tools.fingerprint === t.tools.fingerprint) {
         watch(t, writer, signal)
         t.resume(writer, messages, results)
         return writer.ready
       }
-      // Vibe has the old tool list for this process. Cancel this account's
+      // Vibe has the old tool list for this session. Cancel this account's
       // waiting turn and replay the supplied history with the new list.
-      if (t.conv.proc?.keyHash !== keyHash) continue
       t.cancel("the client changed the tool list")
       if (t.conv.base !== base) continue
       picked = { conv: t.conv, from: null }
@@ -1035,14 +1155,11 @@ export class Bridge {
     conv.used = Date.now()
     // the conversation is taken now: a request that comes in while its
     // vibe-acp starts goes to another
-    const placeholder = new Starting()
+    const placeholder = new Starting(signal)
     conv.turn = placeholder
     try {
-      if (conv.proc && (conv.proc.tools !== tools.fingerprint || conv.proc.keyHash !== keyHash)) conv.kill()
-      if (!conv.proc) {
-        await this.#room(conv, signal)
-        await conv.spawn(apiKey, tools, signal)
-      }
+      if (conv.proc && (conv.tools.fingerprint !== tools.fingerprint || conv.proc.keyHash !== keyHash)) conv.kill()
+      if (!conv.proc) await this.#room(conv, keyHash, apiKey, tools, signal)
       // the session goes on from what it answered, or from what it had
       // answered before a prompt of a side request (rewound to that), or
       // starts over
@@ -1054,13 +1171,14 @@ export class Bridge {
         conv.wentOn = true
       } else {
         await conv.openSession()
-        prompt = freshPrompt(body, tools)
+        prompt = freshPrompt(body, tools, conv.host)
         conv.opening = openingOf(messages)
       }
       if (tools.list.length) conv.agent = true
       if (model) await conv.setModel(model, apiKey)
       const level = conv.thinkingFor(effort)
       if (level) await conv.setOption("thinking", level)
+      placeholder.check()
       const turn = new Turn(this, conv, conv.sessionId, writer, messages, tools)
       conv.turn = turn
       conv.marked(went)
@@ -1071,7 +1189,7 @@ export class Bridge {
       )
     } catch (error) {
       if (conv.turn === placeholder) conv.turn = null
-      if (!(error instanceof AcpError)) conv.kill()
+      if (!(error instanceof AcpError) || !conv.sessionId) conv.kill()
       else conv.seen = null
       if (error.status) writer.fail(error.status, error.message, { noRetry: true })
       else {
