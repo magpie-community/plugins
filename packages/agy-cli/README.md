@@ -115,7 +115,10 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   你刷新模型列表、或还没有列表时运行；agy 开放了哪些模型来自每个请求自己的会话，另外只在
   登录和刷新时用 `agy acp` 开一个会话（不发 prompt）问一次，参数和请求的一样（关遥测、
   不载默认定制）。还不知道开放了哪些时只列 Gemini。agy 列出并开放的模型和账号档位存在会话
-  状态文件旁边的 `models.json`，重启后照旧用，不再问 agy。模型和思考等级可以在会话中切换，
+  状态文件旁边的 `models.json`，重启后照旧用，不再问 agy。支持本地重列的 Magpie 在插件
+  升级后会从该缓存重新计算模型元数据（上下文上限、输入能力等），不启动 agy、不读取钥匙串、
+  不续期或复制登录信息。没有有效缓存，或无法确定原生账号归属时，保留 Magpie 已有列表；
+  主动刷新仍会询问 agy。模型和思考等级可以在会话中切换，
   历史保留。`agy models` 带 `--settings '{"modelProvider":""}'` 运行，所以
   settings.json 里的 `"modelProvider": "gemini"`（AI Studio 密钥）不影响这里的列表，
   列出的是 Google 账号的模型；AI Studio 密钥请在 Magpie 的 Providers 页加成 Google Gemini。
