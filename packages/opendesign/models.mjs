@@ -7,20 +7,21 @@
 // name: what the model is called; context/output: its token limits; input:
 // the non-text modalities it takes; cost and capability: the vendor's own
 // words, which the plugin turns into magpie's thinking flag (the rate is
-// rates.mjs's, the plan's own deduction multiplier); efforts: the reasoning
-// levels amr-link was seen to take and think at, measured, not read (#137;
-// max too, plugins#141: the vendor names low, high and max when asked for one
-// it doesn't take), so a refresh keeps them.
+// rates.mjs's, the plan's own deduction multiplier). A refresh keeps the
+// reasoning levels measured against amr-link (#137, #141). On V4.1 Flash
+// and Flash Eco, including both 1214 ids, none turns thinking off.
 
 export const MODELS = {
   "claude-haiku-5.5": { name: "Claude Haiku 5.5", context: 1000000, output: 132000, input: ["image", "file"], cost: "low", capability: "standard", efforts: ["low", "high", "max"] },
   "deepseek-v4-flash": { name: "DeepSeek V4 Flash", context: 1048000, output: 232000, cost: "medium", capability: "standard", efforts: ["low", "high", "max"] },
   "deepseek-v4-flash-vision-exp": { name: "DeepSeek V4 Flash Vision (exp)", context: 1048000, output: 232000, input: ["image"], cost: "medium", capability: "standard", efforts: ["low", "high", "max"] },
   "deepseek-v4-pro": { name: "DeepSeek V4 Pro", context: 1048000, output: 232000, cost: "high", capability: "advanced", efforts: ["low", "high", "max"] },
-  "deepseek-v4.1-flash": { name: "DeepSeek V4.1 Flash", context: 1048000, output: 232000, input: ["image"], cost: "low", capability: "advanced", efforts: ["low", "high", "max"] },
+  "deepseek-v4.1-flash": { name: "DeepSeek V4.1 Flash", context: 1048000, output: 232000, input: ["image"], cost: "low", capability: "advanced", efforts: ["none", "low", "high", "max"] },
+  "deepseek-v4.1-flash-1214": { name: "DeepSeek V4.1 Flash 1214", context: 1048000, output: 232000, input: ["image"], cost: "low", capability: "advanced", efforts: ["none", "low", "high", "max"] },
   // the same model on the low-priority, high-quota schedule: same limits, same
-  // measured levels as the line above (its rate, 0.27×, is rates.mjs's)
-  "deepseek-v4.1-flash-eco": { name: "DeepSeek V4.1 Flash Eco", context: 1048000, output: 232000, input: ["image"], cost: "low", capability: "advanced", efforts: ["low", "high", "max"] },
+  // measured levels as V4.1 Flash (its rate, 0.27×, is rates.mjs's)
+  "deepseek-v4.1-flash-eco": { name: "DeepSeek V4.1 Flash Eco", context: 1048000, output: 232000, input: ["image"], cost: "low", capability: "advanced", efforts: ["none", "low", "high", "max"] },
+  "deepseek-v4.1-flash-eco-1214": { name: "DeepSeek V4.1 Flash Eco 1214", context: 1048000, output: 328000, cost: "low", capability: "advanced", efforts: ["none", "low", "high", "max"] },
   "glm-5.3-flash": { name: "GLM 5.3 Flash", context: 1048000, output: 232000, input: ["image", "video"], cost: "low", capability: "advanced", efforts: ["low", "high", "max"] },
   "glm-5.3-flashx": { name: "GLM 5.3 FlashX", context: 1000000, output: 232000, input: ["image", "file", "video"], cost: "medium", capability: "advanced", efforts: ["low", "high", "max"] },
   "gpt-6-luna": { name: "GPT-6 Luna", context: 1050000, output: 304000, input: ["image", "file"], cost: "low", capability: "standard", efforts: [] },

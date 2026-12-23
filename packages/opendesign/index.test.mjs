@@ -233,6 +233,17 @@ test("a signed-in account's models reason at the levels amr-link took (#137)", (
   for (const m of Object.values(standard)) expect(asMagpieReads(m)).toMatchObject({ reasoning: true, variants: ["low", "high", "max"] })
 })
 
+// magpie fits a requested effort to the names in variants. Without none,
+// a client turning thinking off gets low on V4.1 Flash.
+test("a signed-in account can turn thinking off on all four V4.1 Flash ids", () => {
+  const ids = ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-eco", "deepseek-v4.1-flash-eco-1214"]
+  const models = I.modelsOf({ data: ids.map((id) => ({ id, metadata: { capability: "advanced" } })) })
+  for (const id of ids) {
+    expect(asMagpieReads(models[id])).toMatchObject({ reasoning: true, variants: ["none", "low", "high", "max"] })
+    expect(models[id].variants.none).toEqual({ reasoningEffort: "none" })
+  }
+})
+
 test("the seed's models carry the measured levels as the config's variants", async () => {
   const hooks = await OpenDesignAuthPlugin({})
   const cfg = {}
@@ -244,8 +255,10 @@ test("the seed's models carry the measured levels as the config's variants", asy
     "deepseek-v4-flash": ["low", "high", "max"],
     "deepseek-v4-flash-vision-exp": ["low", "high", "max"],
     "deepseek-v4-pro": ["low", "high", "max"],
-    "deepseek-v4.1-flash": ["low", "high", "max"],
-    "deepseek-v4.1-flash-eco": ["low", "high", "max"],
+    "deepseek-v4.1-flash": ["none", "low", "high", "max"],
+    "deepseek-v4.1-flash-1214": ["none", "low", "high", "max"],
+    "deepseek-v4.1-flash-eco": ["none", "low", "high", "max"],
+    "deepseek-v4.1-flash-eco-1214": ["none", "low", "high", "max"],
     "glm-5.3-flash": ["low", "high", "max"],
     "glm-5.3-flashx": ["low", "high", "max"],
     "gpt-6-luna": null,
@@ -436,7 +449,7 @@ test("the plugin declares the provider and answers its methods", async () => {
     api: "https://amr-link.open-design.ai/v1",
   })
   // the seed models.mjs carries, which a signed-in account's list replaces
-  expect(Object.keys(cfg.provider.opendesign.models)).toHaveLength(27)
+  expect(Object.keys(cfg.provider.opendesign.models)).toHaveLength(29)
   expect(cfg.provider.opendesign.models["deepseek-v4.1-flash"]).toEqual({
     id: "deepseek-v4.1-flash",
     name: "DeepSeek V4.1 Flash",
@@ -446,7 +459,7 @@ test("the plugin declares the provider and answers its methods", async () => {
     attachment: true,
     tool_call: true,
     reasoning: true,
-    variants: { low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" }, max: { reasoningEffort: "max" } },
+    variants: { none: { reasoningEffort: "none" }, low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" }, max: { reasoningEffort: "max" } },
     rate: "x0.42",
     limit: { context: 1048000, output: 232000 },
     modalities: { input: ["text", "image"], output: ["text"] },
