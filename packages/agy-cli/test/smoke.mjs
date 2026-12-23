@@ -552,7 +552,9 @@ async function handle(message) {
         cwd: process.cwd(), addDir, agentName, agentConfig, toolGate, agentDefinitions, clientInfo, systemAppend: params._meta?.antigravity?.systemPrompt?.append ?? null,
         tools, idePort,
       })
-      return { sessionId: session.id, models: { currentModelId: model, availableModels: [] }, configOptions: configOptions() }
+      const tier = process.env.FAKE_AGY_TIER
+      return { sessionId: session.id, models: { currentModelId: model, availableModels: [] }, configOptions: configOptions(),
+        ...(tier ? { _meta: { antigravity: { tier: { id: tier } } } } : {}) }
     }
     case "session/set_config_option": {
       log({ type: "setConfig", convId: session.id, configId: params.configId, value: params.value })
@@ -878,9 +880,12 @@ const legacyModel = "agy-cli/gemini-test-low"
     check("cancel drops only the canceled login's home and rejects a late code",
       late?.type === "failed" && !fs.existsSync(canceledHome) && fs.existsSync(otherHome) && fs.existsSync(home))
     process.env.FAKE_AGY_FILE_EMAIL = "second@example.com"
+    process.env.FAKE_AGY_TIER = "g1-pro-tier"
     const good = await a.callback("good-code")
+    delete process.env.FAKE_AGY_TIER
     check("the added account is saved beside agy's own, named by its Google account",
       good?.type === "success" && good.key !== "agy" && good.metadata?.email === "second@example.com" && good.metadata?.agyHome === path.basename(home), JSON.stringify(good))
+    check("Google sign-in reports the plan of its own ACP session", good?.metadata?.plan === "Google AI Pro")
     const second = { type: "api", key: good?.key, metadata: good?.metadata }
 
     const usageBefore = logs().filter(event => event.type === "usage").length
@@ -939,6 +944,7 @@ const legacyModel = "agy-cli/gemini-test-low"
     const [moved, revoked] = got
     check("a moved sign-in is kept as an account home, named by its email",
       moved?.type === "success" && moved.key === `agy:${moved.metadata?.agyHome}` && moved.metadata?.email === "moved-a@example.com", JSON.stringify(moved))
+    check("an import without a tier inherits no plan from the previous login", !Object.hasOwn(moved.metadata, "plan"))
     const home = path.join(accounts, moved?.metadata?.agyHome ?? "none")
     const file = path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
     const kept = JSON.parse(fs.readFileSync(file, "utf8"))
@@ -964,8 +970,11 @@ const legacyModel = "agy-cli/gemini-test-low"
       again?.[0]?.type === "success" && again[0].key === moved.key && fs.readdirSync(accounts).length === 1, JSON.stringify(again))
 
     const agyOwn = JSON.stringify({ token: { access_token: "ya29.c", refresh_token: "1//own-c", expiry: "2026-01-01T00:00:00Z", token_type: "Bearer" }, auth_method: "consumer", id_token_email: "own-c@example.com" })
+    process.env.FAKE_AGY_TIER = "g1-ultra-lite-tier"
     const fromFile = await plugin.auth.import(["go-keyring-base64:" + Buffer.from(agyOwn).toString("base64")])
+    delete process.env.FAKE_AGY_TIER
     check("agy's own stored sign-in is taken too", fromFile?.[0]?.type === "success" && fromFile[0].metadata?.email === "own-c@example.com", JSON.stringify(fromFile))
+    check("a token file import reports the plan from its ACP probe", fromFile[0].metadata.plan === "Google AI Ultra")
 
     // A failed probe must not count as a saved login to another worker.
     const record = (email, refresh) => JSON.stringify({ type: "oauth", accountId: email, refresh })

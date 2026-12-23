@@ -1151,6 +1151,9 @@ function parseAgyModels(stdout) {
 const OFFERED_SIGNIN_WAIT_MS = 3_000
 
 async function probeSignedIn(agy, signal) {
+  // The default home can change owners. A cached tier there may belong to
+  // the previous login, so only report a plan this probe actually observed.
+  ms().probedPlan = undefined
   // no sign-in stored, or one agy failed with: `agy models` would start
   // agy's own Google sign-in (on Windows, a browser no shim stops), so the
   // caller goes on to magpie's own sign-in link instead
@@ -1437,6 +1440,7 @@ async function askOffer(agyPath) {
           // the tier agy acp says the account is served on (plugins#1602)
           const tier = session?._meta?.antigravity?.tier
           noteOfferedModels(session?.configOptions, session?.models, { tier: typeof tier?.id === "string" && tier.id ? tier.id : null, tierName: tier?.name })
+          state.probedPlan = tierPlan(state.acpTier, state.acpTierName)
         })
       }
       const caps = init?.agentCapabilities ?? {}
@@ -13947,8 +13951,9 @@ async function tooOldToSignIn(agy) {
 // account by it, not as "API key"). An account with a home of its own
 // (account.mjs) keeps the home's name with it, and a key of its own, so
 // two accounts whose email can't be read aren't taken for one.
-async function signedInAs(homeId = "") {
+async function signedInAs(homeId = "", ownPlan) {
   const email = await signedInEmail()
+  const plan = currentHome() ? tierPlan(ms().acpTier, ms().acpTierName) : ownPlan
   // agy's own sign-in: kept, so the account keeps working once agy holds
   // another
   if (!homeId && email) {
@@ -13968,6 +13973,7 @@ async function signedInAs(homeId = "") {
   }
   if (!homeId) ownSeen.add(ownKey(email))
   const metadata = { ...(email ? { email } : {}), ...(homeId ? { agyHome: homeId } : {}) }
+  if (plan) metadata.plan = plan
   return { type: "success", key: homeId ? `agy:${homeId}` : "agy", ...(Object.keys(metadata).length ? { metadata } : {}) }
 }
 
@@ -14019,7 +14025,7 @@ async function googleSignIn(agy, account = null, signal) {
         forgetOffered()
         const probe = await probeSignedIn(agy, opts.signal)
         if (!probe.ok) return { type: "failed", error: `agy signed in, but ${probe.why}` }
-        const result = await signedInAs(account?.id ?? "")
+        const result = await signedInAs(account?.id ?? "", ms().probedPlan)
         opts.signal?.throwIfAborted()
         if (result.type === "success") signingInHomes.delete(home)
         return result
@@ -14535,7 +14541,8 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
             const old = await tooOldToSignIn(agy)
             if (old) return old
             if ((await probeSignedIn(agy, signal)).ok) {
-              return { url: "", instructions: "", method: "auto", callback: async () => signedInAs() }
+              const plan = ms().probedPlan
+              return { url: "", instructions: "", method: "auto", callback: async () => signedInAs("", plan) }
             }
             return googleSignIn(agy, null, signal)
           },
