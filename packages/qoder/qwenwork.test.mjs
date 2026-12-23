@@ -737,21 +737,25 @@ test("qwenwork-intl's tiers are priced, not free: a Free plan pays them from its
   }
 })
 
-// The gateway carries the sign-in and its routes — start, poll, refresh,
-// account-context — but answers 404 to the wallets route, which only
-// openapi.qoder.sh serves. A wallets read sent to the gateway comes back
-// empty and leaves a personal balance without its pools, so the site names
-// walletsHost; the refresh must stay on the gateway (a bad token is 401,
-// not 404).
-test("qwenwork-intl keeps the gateway's routes, and reads wallets where they are served", async () => {
+// Every read of the card is the gateway's, the credit pools too: it has the
+// wallets route (401 INVALID_TOKEN without a token, 404 to a path it doesn't
+// have), while openapi.qoder.sh answers 401 to any path, which says nothing.
+test("qwenwork-intl reads its credit pools from its own gateway, and sends its token nowhere else", async () => {
   const mod = await import("./index.mjs")
-  const intl = mod._internal.SITES["qwenwork-intl"]
-  expect(intl.deviceWeb).toBe("https://gateway.qwenwork.ai")
-  expect(intl.openapi).toBe("https://gateway.qwenwork.ai")
-  expect(intl.api).toBe("https://gateway.qwenwork.ai")
-  // the refresh has no override: it is on the gateway
-  expect(intl.refreshHost).toBeUndefined()
-  expect(intl.walletsHost).toBe("https://openapi.qoder.sh")
+  const intl = await mod.QwenWorkIntlAuthPlugin({ client, directory: process.cwd(), worktree: process.cwd(), $: undefined, project: {} })
+  const restore = mock()
+  answer = async (url) => (url.includes("/account-context")
+    ? new Response(JSON.stringify({ data: { user: { id: "u1", is_biz: false }, plan: { name: "Free" }, quota: {} } }), { status: 200 })
+    : new Response("{}", { status: 200 }))
+  try {
+    const cred = { type: "oauth", uid: "u1", email: "a@b.c", name: "A", machineId: "m1", access: "a", refresh: "r", expires: Date.now() + 3_600_000, deviceChat: true, deviceToken: "dt", deviceRefresh: "dtr" }
+    await intl.auth.usage(async () => cred, { models: {} })
+    const at = seen.map((r) => new URL(r.url))
+    expect(at.some((u) => u.pathname === "/api/v1/adapter/user/wallets")).toBe(true)
+    expect([...new Set(at.map((u) => u.origin))]).toEqual(["https://gateway.qwenwork.ai"])
+  } finally {
+    restore()
+  }
 })
 
 test("qwenwork-intl's refresh goes to its own gateway, where the route is served", async () => {

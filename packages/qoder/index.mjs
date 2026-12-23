@@ -4089,12 +4089,9 @@ const SITES = {
     deviceWeb: "https://gateway.qwenwork.ai",
     deviceClientId: "cc65e5fc-05bd-4f5d-a4e8-0df19aa3d75a",
     deviceRedirect: "qwenwork://",
-    // the pools behind a personal balance: the gateway serves the
-    // account-context but answers 404 to the wallets route, and
-    // openapi.qoder.sh serves the wallets (401 without a token, not 404).
-    // The refresh stays on the gateway, which serves it (401 to a bad
-    // refresh token, not 404).
-    walletsHost: "https://openapi.qoder.sh",
+    // the pools behind a personal balance, on the gateway like the rest: it
+    // answers 401 INVALID_TOKEN there without a token and 404 to a path it
+    // doesn't have (12-23)
     walletsPath: "/api/v1/adapter/user/wallets",
     // the site's catalog, read off its own gateway: three tiers, and none of
     // the public cloud's named models are accepted here
@@ -4598,20 +4595,7 @@ const makePlugin = (site) => async (input) => {
         let wallets
         const ctxUser = (env?.data ?? env)?.user
         if (site.walletsPath && ctxUser?.is_biz !== true && ctxUser?.isBiz !== true) {
-          try {
-            // the wallets route may live on another host than the usage one, so a
-            // site names it (QwenWork Intl: usage on the gateway, wallets on the
-            // global API host).
-            if (!site.walletsHost || site.walletsHost === site.openapi) wallets = await read(token, site.walletsPath)
-            else {
-              const s = siteOf(site, cred)
-              const res = await fetch(`${site.walletsHost}${site.walletsPath}`, {
-                headers: { Accept: "application/json", ...(s.clientHeaders?.() ?? {}), Authorization: `Bearer ${token}` },
-                signal: AbortSignal.timeout(20_000),
-              })
-              if (res.status === 200) wallets = await res.json()
-            }
-          } catch {}
+          try { wallets = await read(token, site.walletsPath) } catch {}
         }
         return { ...(site.parseUsage ? site.parseUsage(env, wallets) : { windows: [] }), signIn, ...who }
       }

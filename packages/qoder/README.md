@@ -633,8 +633,7 @@ does, with two separate identities on the site entry:
 | device wrapper | gateway.qwenwork.cn | gateway.qwenwork.ai |
 | wrapper `client_id` | `e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb` | `cc65e5fc-05bd-4f5d-a4e8-0df19aa3d75a` |
 | wrapper `redirect_uri` | `qwenwork-cn://` | `qwenwork://` |
-| API host (chat, usage, poll, refresh) | gateway.qwenwork.cn | gateway.qwenwork.ai |
-| wallets | gateway.qwenwork.cn | openapi.qoder.sh |
+| API host (chat, usage, wallets, poll, refresh) | gateway.qwenwork.cn | gateway.qwenwork.ai |
 
 The sign-in starts at `gateway.qwenwork.ai/device/selectAccounts` with the
 wrapper's `client_id` and `redirect_uri=qwenwork://` (the bare deeplink
@@ -668,10 +667,10 @@ the wrapper minted with (`deviceClientId` / `deviceRedirect`) rather than
 the issuer pair. A real refresh token has not been carried through: the
 shape is settled, the renewal itself is not.
 
-One route is split: `gateway.qwenwork.ai/api/v1/adapter/user/wallets`
-answers `404`, while `openapi.qoder.sh` serves it (`401` without a token,
-not `404`). So the entry names `walletsHost` as `openapi.qoder.sh`; every
-other call stays on the gateway.
+The credit pools (`/api/v1/adapter/user/wallets`) are read from the gateway
+too. Without a token it answers `401 INVALID_TOKEN` there, and `404` to a
+path it doesn't have. `openapi.qoder.sh` says nothing about the route: it
+answers `401` to any path at all.
 
 **What is measured, and what is not.** The protocol above came from
 anonymous requests (the authorizing hop with a fresh PKCE pair, the poll with
@@ -681,8 +680,8 @@ https://gateway.qwenwork.ai/api/v1/adapter/user/account-context?include=user,pla
 answers 200 (`plan.name=Free`), the signed model list answers 200 (a bare
 bearer token is `403 Signature invalid`; the `Cosy-*` envelope this package
 signs every call with is required), and `POST /v1/chat/completions` with
-`qwork-auto` and `qwork-advanced` answers 200. A real refresh token is the
-one step not yet carried through.
+`qwork-auto` and `qwork-advanced` answers 200. A real refresh token and the
+wallets of a real account are not yet carried through.
 
 ### Models
 
