@@ -1,18 +1,23 @@
 # Each day: does the factory plugin still offer what droid's /model picker
 # does? droid has no endpoint that lists models; its list is compiled into
-# each release. The check job downloads droid's newest release, checks it
-# against Factory's published SHA-256, reads its models out of it offline
-# (packages/factory/scripts/droid-check.sh, the same reader and diff the
-# tests use) and compares them with the plugin's table. When they differ the
-# issue job opens one issue per droid release, with the differences, droid's
-# entries and the run's dump, so a new model is noticed without anyone
-# reporting it.
+# each release. The check job downloads droid's newest release from npm,
+# where Factory publishes it, checks it against the registry's SHA-512, reads
+# its models out of it offline (packages/factory/scripts/droid-check.sh, the
+# same reader and diff the tests use) and compares them with the plugin's
+# table. When they differ the issue job opens one issue per droid release,
+# with the differences, droid's entries and the run's dump, so a new model is
+# noticed without anyone reporting it.
+#
+# A check that can't tell is reported too. When either job fails, the failed
+# job opens an issue with the error, unless one is open already: from
+# 2026-12-20 to 12-22 every daily run failed, droid 1.39.0 came out, and a
+# red run in the Actions tab was all there was to see.
 #
 # It only reports. It never changes a file, bumps a version or publishes:
 # the table is changed in a reviewed commit like any other, and only
 # publish.yml on main publishes. droid runs in the check job alone, with a
-# read-only token that is never written to disk and no network; the job
-# with the issues permission never runs droid or the repository's code.
+# read-only token that is never written to disk and no network; the jobs
+# with the issues permission never run droid or the repository's code.
 name: droid-models
 
 on:
@@ -21,11 +26,11 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "droid release to check (empty: Factory's LATEST)"
+        description: "droid release to check (empty: npm's latest, as the daily run)"
         required: false
         default: ""
       open_issue:
-        description: "open an issue when it differs"
+        description: "open an issue when it differs or fails (off: print it in the run)"
         type: boolean
         default: true
 
@@ -33,10 +38,17 @@ permissions: {}
 
 concurrency: droid-models
 
+# with pipefail, which a run step doesn't have by itself: a list of issues
+# that couldn't be read must not pass for an empty one
+defaults:
+  run:
+    shell: bash
+
 jobs:
   check:
     if: github.repository == 'magpie-community/plugins'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     outputs:
@@ -52,10 +64,12 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           out="$RUNNER_TEMP/droid-check"
+          mkdir -p "$out"
           set +e
-          bash packages/factory/scripts/droid-check.sh "$VERSION" "$out"
+          bash packages/factory/scripts/droid-check.sh "$VERSION" "$out" 2>"$out/check.log"
           rc=$?
           set -e
+          cat "$out/check.log"
           if [ $rc -gt 1 ]; then
             echo "droid-check failed ($rc)"
             exit 1
@@ -73,8 +87,9 @@ jobs:
 
   issue:
     needs: check
-    if: needs.check.outputs.differs == 'true' && (github.event_name == 'schedule' || inputs.open_issue)
+    if: needs.check.outputs.differs == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       issues: write
     steps:
@@ -85,6 +100,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          OPEN: ${{ github.event_name == 'schedule' || inputs.open_issue }}
           VERSION: ${{ needs.check.outputs.version }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -107,4 +123,59 @@ jobs:
             cp "$report" body.md
           fi
           printf '\nRead by %s, from droid %s for linux x64. Its dump, droid-%s-models.json, is in the run'"'"'s droid-check artifact; it goes in packages/factory/testdata.\n' "$RUN" "$VERSION" "$VERSION" >>body.md
+          if [ "$OPEN" != true ]; then
+            echo "not opened (open_issue is off): $title"
+            cat body.md
+            exit 0
+          fi
+          gh issue create --title "$title" --body-file body.md
+
+  failed:
+    needs: [check, issue]
+    # a job that timed out counts; a run someone cancelled doesn't
+    if: >-
+      !cancelled() && ((needs.check.result != 'success' && needs.check.result != 'skipped') ||
+      (needs.issue.result != 'success' && needs.issue.result != 'skipped'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      # there is none when the check stopped before it ran
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: droid-check
+          path: droid-check
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OPEN: ${{ github.event_name == 'schedule' || inputs.open_issue }}
+          CHECK: ${{ needs.check.result }}
+          ISSUE: ${{ needs.issue.result }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="factory: the daily droid check fails"
+          # one open issue is enough; once it is closed, the next failure
+          # opens another
+          seen=$(gh issue list --state open --limit 100 --search "daily droid check in:title" --json number,title |
+            jq -r --arg t "$title" '.[] | select(.title == $t) | .number' | head -1)
+          if [ -n "$seen" ]; then
+            echo "#$seen already reports it"
+            exit 0
+          fi
+          {
+            printf 'The droid-models workflow failed: %s (check: %s, issue: %s). Until it works again, nothing says when droid has a model the factory plugin does not.\n' "$RUN" "$CHECK" "$ISSUE"
+            if [ -s droid-check/check.log ]; then
+              printf '\nThe check'"'"'s errors:\n\n'
+              # as an indented block, in plain characters: it is only quoted
+              tail -c 4000 droid-check/check.log | LC_ALL=C tr -cd '\11\12\40-\176' | sed 's/^/    /'
+            fi
+            printf '\nClose this when a scheduled run has passed.\n'
+          } >body.md
+          if [ "$OPEN" != true ]; then
+            echo "not opened (open_issue is off): $title"
+            cat body.md
+            exit 0
+          fi
           gh issue create --title "$title" --body-file body.md

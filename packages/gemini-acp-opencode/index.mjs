@@ -91,7 +91,7 @@ export async function opencodeOrInstall({ signal } = {}) {
 }
 
 export const PROVIDER_ID = "google-ai-plan"
-export const PROVIDER_NAME = "Google AI Ultra (OpenCode)"
+export const PROVIDER_NAME = "Google AI Plan (OpenCode)"
 const NPM_ANTHROPIC = "@ai-sdk/anthropic"
 const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000
 function idleTtlMs() {

@@ -52,7 +52,7 @@ export function browserCandidates(explicit, { platform = process.platform, env =
   if (explicit && !found.length) throw new Error(`指定的浏览器不存在: ${explicit}`);
   if (!found.length) {
     throw new Error(
-      "没有找到 Microsoft Edge、Google Chrome、Chromium 或 Brave。请安装其中一个，或用环境变量 MAGPIE_SENSENOVA_BROWSER 指定浏览器可执行文件路径。",
+      "没有找到 Microsoft Edge、Google Chrome、Chromium、Brave 或 Thorium。请安装其中一个，或在插件选项 browser 里填浏览器的可执行文件或所在文件夹（也可以用环境变量 MAGPIE_SENSENOVA_BROWSER）。",
     );
   }
   return found;

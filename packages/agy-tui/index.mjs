@@ -2265,7 +2265,10 @@ const CONTENT_SAFETY_NOTICE = /^⚠\s*(?:agent executor error:\s*)?(?:generating
 // agy 1.6.0 reworded the plan quota notice to "⚠ You've reached your
 // Google AI Pro quota limit. Resets Dec 20 at 4:34 AM." followed by a
 // two-line "Upgrade to AI Ultra:\nhttps://…" link and an Error ID.
-const QUOTA_NOTICE = /^⚠ (?:(?:Individual|Third-party) quota|(?:Usage|Quota) limit|\d+-(?:hour|day|week|month) (?:[A-Za-z-]+ ){0,3}usage limit) reached\b|^⚠ You(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
+// A Google Workspace seat's (Gemini Teams Premium) is worded by Google's
+// server, with no reset: "⚠ Your usage limit has been reached. Contact
+// your administrator to enable overages." (plugins#2857).
+const QUOTA_NOTICE = /^⚠ (?:(?:Individual|Third-party) quota|(?:Usage|Quota) limit|\d+-(?:hour|day|week|month) (?:[A-Za-z-]+ ){0,3}usage limit) reached\b|^⚠ You(?:(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit|r (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit has been reached)\b/i
 const CREDITS_NOTICE = /^⚠ Your AI credits balance is too low to continue\b/
 const VERIFY_NOTICE = /^⚠ Verification Required\.?$/
 const BUSY_NOTICE = /^⚠ Our servers are experiencing high traffic right now\b/
@@ -2273,7 +2276,7 @@ const AUTH_NOTICE = /^⚠ Authentication expired\. Please log back in\.?$/
 const STATUS_NOTICE = /^⚠ ([A-Z][A-Z0-9_]*) \(code (\d{3})\): ?(.*)$/
 const QUOTA_DETAIL = /QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|code 429\b/i
 const EXECUTOR_PREFIX = /^(?:agent executor error:\s*)?(?:generating and executing:\s*)?/i
-const LOG_QUOTA_SIGNAL = /(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED)[^\n]*(?:code 429|exhausted your capacity|quota will reset|usage limit)|\b(?:5-hour (?:third-party )?usage limit|Individual quota|Third-party quota|Usage limit|Quota limit) reached\b|\bYou(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
+const LOG_QUOTA_SIGNAL = /(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED)[^\n]*(?:code 429|exhausted your capacity|quota will reset|usage limit)|\b(?:5-hour (?:third-party )?usage limit|Individual quota|Third-party quota|Usage limit|Quota limit) reached\b|\bYou(?:(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit|r (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit has been reached)\b/i
 
 const RESET_MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 }
 
@@ -2360,7 +2363,7 @@ function limited(why, notice) {
 // Gemini waited out the Claude reset, up to days. It is named "individual
 // quota reached" (the model's own pool), which magpie from 0.1.6659 reads
 // the same as the bare banner: the model rests, the other pool is asked.
-const PLAN_BANNER = /\bYou(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
+const PLAN_BANNER = /\bYou(?:(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit|r (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit has been reached)\b/i
 function thirdPartyWhy(why, notice) {
   if (/\bthird-party quota reached\b/i.test(why)) return why
   const text = `${why}\n${notice ?? ""}`
