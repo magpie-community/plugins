@@ -9,14 +9,22 @@
 //                                      protobuf task event (thought, narration, answer text, usage)
 // This module speaks that protocol directly — no browser at request time.
 import { createHash, randomUUID } from "node:crypto"
-import { GeminiError, MAX_PROMPT, waitFor } from "./gemini.mjs"
+import { GeminiError, waitFor } from "./gemini.mjs"
 
 const ORIGIN = "https://enterprise.gemini.google.com"
 const BIDI = "https://aiplatform.clients6.google.com/ws/google.cloud.aiplatform.v1beta1.TaskService/CreateTaskBidiStream"
 const AGENT_VIEWS = "https://discoveryengine.clients6.google.com/v1alpha/managed"
 const API_CLIENT = "gemini-enterprise-next/1.0.0"
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36"
-const ANSWER_WAIT = 300_000
+// Long generations outlive the deadline that used to cut them: 13,538 completion tokens fitted in
+// 300 s, 29,152 in 597 s and 43,255 in 854 s (about 50 tokens/s), so 1200 s leaves room for a
+// long answer without one turn holding the account for half an hour.
+const ANSWER_WAIT = 1_200_000
+// Measured against the Enterprise agent: English filler is read in full up to 1,520,000 characters
+// (~322k prompt tokens) and refused from 1,545,000 on. The ceiling is the content (~320k tokens), not
+// a character count: a dense Chinese prompt is refused at 600,000 characters already. This only stops
+// what no script fits; a denser prompt that is too long is told by serverAborted.
+export const ENTERPRISE_MAX_PROMPT = 1_500_000
 const fail = (message, code = "gemini_enterprise", status = 502) => new GeminiError(message, { code, status })
 const debug = (...a) => { if (process.env.GEMINI_WEB_ENTERPRISE_DEBUG) console.error("[gemini-web enterprise http]", ...a) }
 
@@ -105,8 +113,18 @@ function environmentParts(scope) {
   return parts
 }
 
+// When an agent runs past its own limits the server ends the run and the *text* of the turn is
+// this transport error: it must not be handed back to the client as if it were the answer.
+const ABORTED = "error: agent execution terminated"
+export const serverAborted = (text) => String(text ?? "").trim().toLowerCase().startsWith(ABORTED)
+// The start of an answer that may still turn out to be that error is not shown yet.
+export const mayBeAborted = (text) => {
+  const s = String(text ?? "").trim().toLowerCase()
+  return s !== "" && (ABORTED.startsWith(s) || s.startsWith(ABORTED))
+}
+
 // CreateTaskBidiStreamRequest: field 1 = CreateTaskRequest, field 7 = agent.
-export function encodeCreateTask(agentName, prompt, { modelId = null, effort = "high", timezone = "UTC", token, scope = null, catalogs = A2UI_CATALOG_URLS } = {}) {
+export function encodeCreateTask(agentName, prompt, { modelId = null, effort = "high", timezone = "UTC", token, scope = null, catalogs = A2UI_CATALOG_URLS, withContent = true } = {}) {
   const suffix = agentName.split("/").pop() || "agent"
   const creationToken = token ?? `u_${suffix}_${randomUUID().replace(/-/g, "").slice(0, 30)}`
   const part = fMsg(10, [fStr(3, prompt)])
@@ -114,9 +132,13 @@ export function encodeCreateTask(agentName, prompt, { modelId = null, effort = "
   const taskConfig = []
   const env = environmentParts(scope)
   if (env.length) taskConfig.push(fMsg(2, env))
-  const content = [userContent]
-  if (catalogs?.length) content.push(fMsg(100, [fMsg(141, [fMsg(2, [catalogList(catalogs)])])]))
-  taskConfig.push(fMsg(7, content))
+  // An attachment host task carries no prompt at all: the page creates one, uploads into it and
+  // then creates the chat task that names the uploaded path.
+  if (withContent) {
+    const content = [userContent]
+    if (catalogs?.length) content.push(fMsg(100, [fMsg(141, [fMsg(2, [catalogList(catalogs)])])]))
+    taskConfig.push(fMsg(7, content))
+  }
   if (modelId) {
     const modelParts = [fStr(1, modelId.startsWith("publishers/") ? modelId : `publishers/google/models/${modelId}`)]
     if (effort) modelParts.push(fStr(3, effort))
@@ -135,8 +157,11 @@ export function encodeCreateTask(agentName, prompt, { modelId = null, effort = "
 
 // ---------- WebChannel v8 frames ----------
 // repeat: <decimal character count>\n<JSON array>; the payload is [[index, payload], ...]
+// `last` is the index of the last payload read. A long poll names it as AID when it opens again, so
+// the server sends what comes after it; what the server sends again all the same is left out here,
+// or the answer would hold that part twice.
 export class FrameParser {
-  constructor() { this.buf = "" }
+  constructor() { this.buf = ""; this.last = -1 }
   feed(text) {
     this.buf += text
     const out = []
@@ -150,10 +175,19 @@ export class FrameParser {
       const json = this.buf.slice(nl + 1, nl + 1 + n)
       this.buf = this.buf.slice(nl + 1 + n)
       const arr = JSON.parse(json)
-      for (const item of arr) if (Array.isArray(item) && item.length >= 2) out.push(item[1])
+      for (const item of arr) {
+        if (!Array.isArray(item) || item.length < 2) continue
+        if (Number.isInteger(item[0])) {
+          if (item[0] <= this.last) continue
+          this.last = item[0]
+        }
+        out.push(item[1])
+      }
     }
     return out
   }
+  // A poll that was cut in the middle of a frame gets that frame again from the start.
+  reopen() { this.buf = "" }
   get pending() { return this.buf.trim() !== "" }
 }
 
@@ -316,14 +350,109 @@ async function acquireSlot(key, signal) {
   return () => { lane.last = Date.now(); release() }
 }
 
+// ---------- attachments ----------
+const UPLOAD_BASE = "https://aiplatform.clients6.google.com/upload/v1beta1"
+const TASK_RE = /^projects\/[^/]+\/locations\/[^/]+\/agents\/[^/]+\/tasks\/[^/]+$/
+
+// A file reaches the agent through a task workspace: the page creates a task with no prompt at
+// all, uploads into it (resumable upload) and then creates the chat task whose prompt names the
+// path as [Task file: /workspace/userdata/<name>].
+export async function enterpriseHostTask({ cookies, project, fetchImpl = fetch, signal, serverToken = "", timeoutMs = 30_000 } = {}) {
+  const agentName = await enterpriseAgent({ cookies, project, fetchImpl, signal })
+  const h = (extra) => authHeaders(cookies, extra, serverToken)
+  const t = (ms) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms))
+  let rid = 10000 + Math.floor(Math.random() * 80000)
+  const qs0 = new URLSearchParams({ VER: "8", RID: String(rid), CVER: "22", "X-HTTP-Session-Id": "gsessionid", zx: zx(), t: "1" })
+  const res = await fetchImpl(`${BIDI}?${qs0}`, { method: "POST", signal: t(30_000), body: "count=0", headers: h({ "content-type": "application/x-www-form-urlencoded", "x-webchannel-content-type": "application/x-protobuf", "accept-encoding": "identity" }) })
+  if (!res.ok) throw httpFail(res.status)
+  const gsessionid = (res.headers.get("x-http-session-id") ?? "").trim()
+  let sid = ""
+  for (const payload of new FrameParser().feed(await res.text())) {
+    if (Array.isArray(payload) && payload[0] === "c" && typeof payload[1] === "string") { sid = payload[1]; break }
+  }
+  if (!gsessionid || !sid) throw fail("Gemini Enterprise 的 WebChannel 握手没有返回会话。", "gemini_enterprise_stream")
+  rid += 1
+  const proto = encodeCreateTask(agentName, "", { withContent: false })
+  const qs1 = new URLSearchParams({ VER: "8", gsessionid, SID: sid, RID: String(rid), AID: "0", zx: zx(), t: "1" })
+  const body = new URLSearchParams({ count: "1", ofs: "0", req0___data__: Buffer.from(proto).toString("base64") }).toString()
+  const posted = await fetchImpl(`${BIDI}?${qs1}`, { method: "POST", signal: t(30_000), body, headers: h({ "content-type": "application/x-www-form-urlencoded", "accept-encoding": "identity" }) })
+  if (!posted.ok) throw httpFail(posted.status)
+  await posted.text().catch(() => "")
+  rid += 1
+  const qs2 = new URLSearchParams({ gsessionid, VER: "8", RID: "rpc", SID: sid, AID: "0", CI: "0", TYPE: "xmlhttp", zx: zx(), t: "1" })
+  const stream = await fetchImpl(`${BIDI}?${qs2}`, { method: "GET", signal: t(timeoutMs), headers: h({ "accept-encoding": "identity" }) })
+  if (!stream.ok) throw httpFail(stream.status)
+  const parser = new FrameParser(), decoder = new TextDecoder()
+  let taskName = ""
+  try {
+    for await (const chunk of stream.body) {
+      for (const item of parser.feed(decoder.decode(chunk, { stream: true }))) {
+        const payload = Array.isArray(item) ? item[0] : item
+        if (typeof payload !== "string") continue
+        try { const frame = parseStream(Buffer.from(payload, "base64")); if (frame.taskName) { taskName = frame.taskName; break } } catch {}
+      }
+      if (taskName) break
+    }
+  } finally { terminate({ cookies, gsessionid, sid, rid, fetchImpl, serverToken }).catch(() => {}) }
+  if (!taskName) throw fail("Gemini Enterprise 没有为附件建立任务。", "gemini_enterprise_upload")
+  return taskName
+}
+
+export const safeFileName = (name, fallback = "file") => {
+  const base = String(name ?? "").split(/[\\/]/).pop() ?? ""
+  const clean = base.replace(/[^\w.-]+/g, "_").replace(/^[._]+/, "").slice(0, 80)
+  return clean || fallback
+}
+
+// Where a file of this name lies for the agent; the prompt names it there.
+export const taskFile = (name) => `[Task file: /workspace/userdata/${safeFileName(name)}]`
+
+const googleURL = (url) => {
+  try { const u = new URL(url); return u.protocol === "https:" && /(^|\.)(google|googleapis)\.com$/.test(u.hostname) } catch { return false }
+}
+
+export async function enterpriseUpload({ cookies, taskName, name, mime = "application/octet-stream", bytes, fetchImpl = fetch, signal, serverToken = "" } = {}) {
+  if (!TASK_RE.test(String(taskName ?? ""))) throw fail("Gemini Enterprise 的附件任务名无效。", "gemini_enterprise_upload", 400)
+  if (!bytes?.length) throw fail("附件是空的。", "gemini_enterprise_upload", 400)
+  const file = safeFileName(name)
+  const within = (ms) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms))
+  const started = await fetchImpl(`${UPLOAD_BASE}/${taskName}:upload`, {
+    method: "POST", signal: within(30_000),
+    headers: authHeaders(cookies, {
+      "content-type": "application/json",
+      "x-goog-upload-protocol": "resumable",
+      "x-goog-upload-command": "start",
+      "x-goog-upload-file-name": file,
+      "x-goog-upload-header-content-type": mime,
+      "x-goog-upload-header-content-length": String(bytes.length),
+    }, serverToken),
+    body: JSON.stringify({ path: `/workspace/userdata/${file}` }),
+  })
+  if (!started.ok) throw httpFail(started.status)
+  const url = started.headers.get("x-goog-upload-url")
+  await started.text().catch(() => "")
+  if (!url) throw fail("Gemini Enterprise 没有返回附件上传地址。", "gemini_enterprise_upload")
+  // The account's cookies go with the upload, so only to Google.
+  if (!googleURL(url)) throw fail("Gemini Enterprise 返回的附件上传地址不是 Google 的。", "gemini_enterprise_upload")
+  const put = await fetchImpl(url, {
+    method: "PUT", signal: within(300_000),
+    headers: authHeaders(cookies, { "content-type": mime, "x-goog-upload-command": "upload, finalize", "x-goog-upload-offset": "0" }, serverToken),
+    body: bytes,
+  })
+  if (!put.ok) throw httpFail(put.status)
+  await put.text().catch(() => "")
+  return `/workspace/userdata/${file}`
+}
+
 // Retried only when nothing has been shown to the caller yet (no answer/thought sent downstream).
 const retryable = (e) => e?.retryable === true
 
-export async function enterpriseChat(prompt, { cookies, project, model = "gemini-auto", effort = "high", signal, onUpdate, fetchImpl = fetch, timezone, archive = true, serverToken = "", scope } = {}) {
+export async function enterpriseChat(prompt, { cookies, project, model = "gemini-auto", effort = "high", signal, onUpdate, fetchImpl = fetch, timezone, archive = true, serverToken = "", scope, files = [] } = {}) {
   if (!cookies?.SAPISID) throw signedOut("Gemini Enterprise 账号缺少 cookies。")
-  if (prompt.length > MAX_PROMPT) throw fail("Prompt exceeds Gemini Web limit.", "context_length_exceeded", 413)
+  if (prompt.length > ENTERPRISE_MAX_PROMPT) throw fail("Prompt exceeds Gemini Web limit.", "context_length_exceeded", 413)
   signal?.throwIfAborted()
   const release = await acquireSlot(project || "enterprise", signal)
+  let host = ""
   try {
     let emitted = false
     const track = (u) => { if (u && (u.text || u.reasoning)) emitted = true; onUpdate?.(u) }
@@ -332,15 +461,28 @@ export async function enterpriseChat(prompt, { cookies, project, model = "gemini
       try { env = await enterpriseScope({ cookies, project, fetchImpl, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000) }) } catch (err) { signal?.throwIfAborted(); env = null }
     }
     debug("scope", env ? `${env.sources.length} skills, ${env.toolNames.length} tools` : "none")
+    // Attachments are uploaded once, before the turn: the chat task then names them in its prompt.
+    let text = prompt
+    if (files.length) {
+      host = await enterpriseHostTask({ cookies, project, fetchImpl, signal, serverToken })
+      for (const f of files) {
+        debug("attached", await enterpriseUpload({ cookies, taskName: host, name: f.name, mime: f.mime, bytes: f.bytes, fetchImpl, signal, serverToken }))
+        // A prompt that has the file at its own place in the conversation keeps it there.
+        if (!text.includes(taskFile(f.name))) text += taskFile(f.name)
+      }
+    }
     let lastError
     const backoffs = retryBackoffs()
     for (let attempt = 0; attempt < 1 + backoffs.length; attempt++) {
       if (attempt) await waitFor(pause(backoffs[attempt - 1]), signal)
-      try { return await run(prompt, { cookies, project, model, effort, signal, onUpdate: track, fetchImpl, timezone, archive, serverToken, scope: env }) }
+      try { return await run(text, { cookies, project, model, effort, signal, onUpdate: track, fetchImpl, timezone, archive, serverToken, scope: env }) }
       catch (err) { lastError = err; if (emitted || !retryable(err)) throw err; debug("retry", attempt + 1, err?.message) }
     }
     throw lastError
-  } finally { release() }
+  } finally {
+    if (archive && host) archiveTask({ cookies, taskName: host, fetchImpl, serverToken }).catch(() => {})
+    release()
+  }
 }
 
 async function run(prompt, { cookies, project, model, effort, signal, onUpdate, fetchImpl, timezone, archive, serverToken, scope }) {
@@ -389,13 +531,9 @@ async function run(prompt, { cookies, project, model, effort, signal, onUpdate, 
 
     // 3. long-poll GET streams the task events until the task settles
     {
-      const qs = new URLSearchParams({ gsessionid, VER: "8", RID: "rpc", SID: sid, AID: "0", CI: "0", TYPE: "xmlhttp", zx: zx(), t: "1" })
-      // identity keeps the Node IncomingMessage fallback (nodeRequestFetch) readable: it does not unzip.
-      const res = await fetchImpl(`${BIDI}?${qs}`, { method: "GET", signal: timeout(Math.max(1000, deadline - Date.now())), headers: h({ "accept-encoding": "identity" }) })
-      if (!res.ok) throw httpFail(res.status)
       const parser = new FrameParser()
-      const decoder = new TextDecoder()
       let answer = "", thought = "", sawRunning = false, done = false, succeeded = false, usage = null
+      const show = () => onUpdate?.({ text: mayBeAborted(answer) ? "" : answer, reasoning: thought })
       const consume = (payload) => {
         if (payload && typeof payload === "object" && !Array.isArray(payload)) {
           const we = webChannelError(payload)
@@ -419,23 +557,62 @@ async function run(prompt, { cookies, project, model, effort, signal, onUpdate, 
           else if (frame.taskState !== null && frame.taskState !== 0 && frame.taskState !== 1) throw fail(`Gemini Enterprise 的 task 状态异常：${frame.taskState}`, "gemini_enterprise_task")
           if (frame.thought) {
             const next = mergeThought(thought, frame.thought)
-            if (next !== thought) { thought = next; onUpdate?.({ text: answer, reasoning: thought }) }
+            if (next !== thought) { thought = next; show() }
           }
           if (frame.role === "model" && !frame.isNarration && frame.text) {
             answer += frame.text
-            onUpdate?.({ text: answer, reasoning: thought })
+            show()
           }
           if (frame.usage && frame.usage.total_tokens > 0) usage = frame.usage
           if (frame.taskState === 1 && (sawRunning || answer)) { succeeded = true; done = true }
         }
       }
-      // for-await covers both a Web ReadableStream and the Node IncomingMessage fallback (no getReader there).
-      for await (const chunk of res.body) {
-        for (const payload of parser.feed(decoder.decode(chunk, { stream: true }))) consume(payload)
-        if (done) break
+      // The server closes a long poll after about a minute while the task keeps running, and a
+      // generation that takes minutes can outlive several sockets (undici reports "terminated"),
+      // so the poll is opened again until the task settles or the deadline passes. for-await
+      // covers both a Web ReadableStream and the Node IncomingMessage fallback (no getReader).
+      let polls = 0, pollFailures = 0, quiet = 0
+      while (!done && Date.now() < deadline) {
+        polls += 1
+        const before = parser.last, opened = Date.now()
+        parser.reopen()
+        const decoder = new TextDecoder()
+        try {
+          const qs = new URLSearchParams({ gsessionid, VER: "8", RID: "rpc", SID: sid, AID: String(Math.max(0, parser.last)), CI: "0", TYPE: "xmlhttp", zx: zx(), t: "1" })
+          // identity keeps the Node IncomingMessage fallback (nodeRequestFetch) readable: it does not unzip.
+          const res = await fetchImpl(`${BIDI}?${qs}`, { method: "GET", signal: timeout(Math.max(1000, deadline - Date.now())), headers: h({ "accept-encoding": "identity" }) })
+          // A task that is running already is not given up over one poll the server refused to open.
+          if (!res.ok) throw Object.assign(httpFail(res.status), { reopen: polls > 1 && (res.status === 429 || res.status >= 500) })
+          for await (const chunk of res.body) {
+            for (const payload of parser.feed(decoder.decode(chunk, { stream: true }))) consume(payload)
+            if (done) break
+          }
+          pollFailures = 0
+        } catch (err) {
+          signal?.throwIfAborted()
+          if (err instanceof GeminiError && !err.reopen) throw err
+          if (done) break
+          if (++pollFailures > 5) throw err
+          debug("long poll failed", pollFailures, String(err?.message ?? err).slice(0, 60))
+          await waitFor(pause(500 * pollFailures), signal)
+          continue
+        }
+        if (!done) {
+          // A server that closes each poll at once with nothing new is asked less and less often.
+          quiet = parser.last > before || Date.now() - opened > 5000 ? 0 : quiet + 1
+          debug("long poll closed, reconnecting", polls)
+          await waitFor(pause(Math.min(5000, 200 * 2 ** Math.min(quiet, 5))), signal)
+        }
       }
-      for (const payload of parser.feed(decoder.decode())) consume(payload)
-      if (!succeeded) { const err = fail("Gemini Enterprise 的流在任务完成前结束了。", "gemini_enterprise_stream"); err.retryable = true; throw err }
+      // The agent answers an over-long request with this transport text as if it were the reply.
+      if (serverAborted(answer)) throw fail("Gemini Enterprise 的 agent 在读请求时被服务端中止（请求超出该 agent 的上下文）。请压缩上下文后再试。", "context_length_exceeded", 413)
+      if (!succeeded) {
+        // Anything already streamed back is still the model's own text: keep it rather than lose it.
+        if (answer.trim()) { debug("partial answer", answer.length, "chars; the task never reported completion"); return { text: answer, reasoning: thought, partial: true } }
+        const err = fail("Gemini Enterprise 的流在任务完成前结束了。", "gemini_enterprise_stream")
+        err.retryable = true
+        throw err
+      }
       if (!answer.trim()) throw fail("Gemini Enterprise 返回了空答案。", "gemini_enterprise_stream")
       debug("answer", answer.length, "chars, usage", JSON.stringify(usage))
       return { text: answer, reasoning: thought }
