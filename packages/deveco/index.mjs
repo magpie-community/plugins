@@ -30,9 +30,10 @@
 
 import { createServer } from "node:http"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { readFile, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 const PROVIDER = "deveco"
 const NPM = "@ai-sdk/openai-compatible"
@@ -59,7 +60,7 @@ const maasBase = () => `${ENDPOINTS.studio}/sse/codeGenie/maas/v2`
 const MAINLAND_ONLY = "DevEco Code's models are only available in mainland China, and DevEco Code doesn't serve them from a European time zone."
 const CHINA_ACCOUNT_ONLY = "DevEco Code only serves mainland China HUAWEI IDs."
 const REAL_NAME = "Complete HUAWEI real-name verification for this HUAWEI ID, then sign in again."
-const AGREEMENTS = "Open DevEco Code (or DevEco Studio's DevEco Code) on this computer, sign in and accept its product agreements, then sign in here again."
+const AGREEMENTS = "DevEco Code has no record on this computer that you accepted its product agreements, and signing in to it writes none. Run `deveco auth consent --accept` (or accept them in DevEco Studio's DevEco Code), then sign in here again."
 
 // region-policy.ts: DevEco Code refuses its models from these time zones.
 const EUROPEAN_TIMEZONES = new Set([
@@ -506,6 +507,10 @@ const refusalHeaders = (res) => {
   return headers
 }
 
+// suspendedIn says a 200's parsed body is a suspension whose code is no status:
+// an answer, which has choices, is never read for the words.
+const suspendedIn = (body) => !!body && typeof body === "object" && !body.choices && !!suspensionOf(JSON.stringify(body))
+
 // The status the body names is the call's status; the body stays the vendor's
 // words, in the shape the caller was given. {refused} is that reply, {pass} the
 // one to hand on: the same answer, its body read and put back.
@@ -531,12 +536,109 @@ export async function refusalOf(res) {
     }
     return { pass: new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers }) }
   }
-  const status = refusalStatus(body)
+  const status = refusalStatus(body) || (suspendedIn(body) ? 403 : 0)
   if (status) {
     return { refused: new Response(text, { status, statusText: "", headers: refusalHeaders(res) }) }
   }
   return { pass: new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers }) }
 }
+
+// Huawei suspends an account for a while, and says until when (plugins#2822,
+// three accounts since 2026-12-21): "Your account has been temporarily suspended
+// due to multiple anomalous usage records. Access will be restored at 2027-01-04
+// 12:24." Only the words are known, from screenshots, not the status or the
+// fields around them, so the words are what is looked for, in any refusal.
+const SUSPENDED = /account has been (?:temporarily )?suspended|(?:账号|账户|帐号|帐户)[^。\n]{0,20}(?:封禁|封停|冻结|暂停使用)/i
+const RESTORED_AT = /(\d{4})[-/](\d{1,2})[-/](\d{1,2})[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?/
+// With no time in the words the account is asked again after this long.
+const SUSPEND_HOLD_MS = 24 * 60 * 60 * 1000
+// A time further off than this is not believed whole.
+const SUSPEND_MAX_MS = 60 * 24 * 60 * 60 * 1000
+
+// saidIn is the refusal's own sentence: the message of {error}, of the body, or
+// the body when it is plain text.
+const saidIn = (text) => {
+  let body
+  try {
+    body = JSON.parse(text)
+  } catch {
+    return text.trim()
+  }
+  for (const v of [body?.error?.message, body?.error, body?.message, body?.msg, body?.errorMsg]) if (typeof v === "string" && v.trim()) return v.trim()
+  return ""
+}
+
+// suspensionOf reads a refusal's text: {said, until}, or null when it says no
+// suspension. The time is mainland China's, where DevEco Code is served.
+export function suspensionOf(text, now = Date.now()) {
+  const said = saidIn(String(text ?? "")).slice(0, 500)
+  if (!SUSPENDED.test(said)) return null
+  const t = RESTORED_AT.exec(said)
+  const at = t ? Date.UTC(+t[1], +t[2] - 1, +t[3], +t[4] - 8, +t[5], +(t[6] ?? 0)) : NaN
+  // a time already past is a suspension just ending: asked again in a while
+  const until = at > now ? Math.min(at, now + SUSPEND_MAX_MS) : now + (Number.isFinite(at) ? 10 * 60 * 1000 : SUSPEND_HOLD_MS)
+  return { said, until }
+}
+
+const suspendFile = () => join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "opencode-deveco-auth", "suspended.json")
+
+// suspensions keeps {sign-in: {said, until}} in a file, so a restart doesn't ask
+// Huawei for a suspended account again. A file that can't be read holds nobody; a
+// write that fails keeps the hold in memory.
+function suspensions(file, now) {
+  let held
+  const all = () => {
+    if (!held) {
+      held = new Map()
+      try {
+        for (const [k, v] of Object.entries(JSON.parse(readFileSync(file(), "utf8"))))
+          if (Number.isFinite(v?.until) && typeof v.said === "string") held.set(k, { said: v.said, until: v.until })
+      } catch {}
+    }
+    return held
+  }
+  const save = () => {
+    try {
+      const path = file()
+      mkdirSync(dirname(path), { recursive: true })
+      const tmp = `${path}.${process.pid}.tmp`
+      writeFileSync(tmp, JSON.stringify(Object.fromEntries(held)))
+      renameSync(tmp, path)
+    } catch {}
+  }
+  return {
+    of(jwt) {
+      if (!jwt) return null
+      const key = signInOf(jwt)
+      const hold = all().get(key)
+      if (hold && now() >= hold.until) {
+        held.delete(key)
+        save()
+        return null
+      }
+      return hold ?? null
+    },
+    add(jwt, hold) {
+      all().set(signInOf(jwt), hold)
+      save()
+    },
+  }
+}
+
+// signInOf names an account's sign-in by its JWT, which every renewal keeps. A
+// new sign-in is asked again at once: the way back when Huawei lifts it early.
+const signInOf = (jwt) => createHash("sha256").update(String(jwt)).digest("hex").slice(0, 16)
+
+const beijing = (t) => new Date(t + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace("T", " ")
+
+const suspendedWords = ({ said, until }) =>
+  `${said} — Huawei suspended this HUAWEI ID's use of DevEco Code's models, and only Huawei can lift that. No chat request is sent for it until ${beijing(until)} (Beijing time), or until it is signed in again.`
+
+// suspendedReply is the account's answer while it is held, Huawei's own words
+// first. 403, as an account that may not be used: no wait of a request's length
+// mends it, so magpie goes on to a routing group's next provider.
+const suspendedReply = (hold) =>
+  Response.json({ error: { type: "permission_error", code: "account_suspended", message: suspendedWords(hold) } }, { status: 403 })
 
 // A streamed call can be refused in its first frames too: HTTP 200, its content
 // type text/event-stream, and a frame carrying {"error":{...}} where a delta
@@ -570,7 +672,7 @@ const frameRefusal = (frame) => {
     } catch {
       continue
     }
-    const status = refusalStatus(body)
+    const status = refusalStatus(body) || (suspendedIn(body) ? 403 : 0)
     if (!status) continue
     const text = JSON.stringify(body)
     return new Response(text, { status, statusText: "", headers: { "content-type": "application/json" } })
@@ -670,6 +772,7 @@ export function createPlugin({
   accepted = agreementsAccepted,
   now = () => Date.now(),
   loginWaitMs = LOGIN_WAIT_MS,
+  suspendedAt = suspendFile,
 } = {}) {
   // One Chat-Id per session, as DevEco Code keeps one per session.
   const chatIds = new Map()
@@ -678,6 +781,8 @@ export function createPlugin({
   // Access tokens renewed here for a host that doesn't call auth.refresh
   // (OpenCode), by the JWT they were renewed from. A renewal keeps the JWT.
   const renewed = new Map()
+
+  const suspended = suspensions(suspendedAt, now)
 
   const renew = async (jwt) => {
     const { access, realName } = await checkJwt(fetchImpl, jwt, true)
@@ -716,6 +821,17 @@ export function createPlugin({
       return Response.json({ error: MAINLAND_ONLY }, { status: 451, statusText: "Unavailable For Legal Reasons" })
     }
     const auth = await getAuth()
+    const hold = suspended.of(auth?.refresh)
+    if (hold) return suspendedReply(hold)
+    // refusedAs is a refusal as the caller gets it: Huawei's own, or the
+    // account's suspension, kept from here on
+    const refusedAs = async (res) => {
+      const text = await res.text()
+      const found = suspensionOf(text, now())
+      if (!found) return new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })
+      suspended.add(auth.refresh, found)
+      return suspendedReply(found)
+    }
     let access
     try {
       access = await accessOf(auth)
@@ -782,12 +898,16 @@ export function createPlugin({
     // is over either way, and a queue slot kept is the next call's wait
     if (seen.refused) {
       exitQueue(access, model, session, chatId, task)
-      return seen.refused
+      return refusedAs(seen.refused)
     }
     const streamed = await streamRefusal(seen.pass)
     if (streamed.refused) {
       exitQueue(access, model, session, chatId, task)
-      return streamed.refused
+      return refusedAs(streamed.refused)
+    }
+    if (!streamed.pass.ok) {
+      exitQueue(access, model, session, chatId, task)
+      return refusedAs(streamed.pass)
     }
     return endsThen(streamed.pass, () => exitQueue(access, model, session, chatId, task))
   }
@@ -864,6 +984,8 @@ export function createPlugin({
       id: PROVIDER,
       async models(provider, { auth } = {}) {
         if (auth?.type !== "oauth" || !auth.refresh) return provider.models
+        // a suspended account keeps the list it has
+        if (suspended.of(auth.refresh)) return provider.models
         const access = await accessOf(auth)
         let res
         try {
@@ -873,6 +995,14 @@ export function createPlugin({
           })
         } catch {
           return provider.models
+        }
+        if (res.status === 403) {
+          // the sign-in is good: signing in again wouldn't help
+          const found = suspensionOf(await res.text().catch(() => ""), now())
+          if (found) {
+            suspended.add(auth.refresh, found)
+            return provider.models
+          }
         }
         if (res.status === 401 || res.status === 403) throw expired(`DevEco Code refused this sign-in (HTTP ${res.status}); sign in again`)
         if (!res.ok) throw new Error(`DevEco Code's model list answered HTTP ${res.status}`)
@@ -966,6 +1096,9 @@ export function createPlugin({
       async usage(getAuth) {
         const auth = await getAuth()
         if (auth?.type !== "oauth" || !auth.refresh) return {}
+        // the card says why it is out rather than what it has left
+        const hold = suspended.of(auth.refresh)
+        if (hold) return { error: suspendedWords(hold), windows: [], signIn: "kept", ...(auth.username ? { user: auth.username } : {}) }
         try {
           const value = await usageOf(await accessOf(auth))
           return { ...value, ...(auth.username ? { user: auth.username } : {}) }
@@ -979,4 +1112,4 @@ export function createPlugin({
 
 export const DevEcoCodePlugin = async () => createPlugin()
 
-export const _internal = { createPlugin, idFrom, freshId, sessionOf, openingOf, taskOf, modelsOf, checkJwt, jwtFor, signedIn, waitForCallback, listenLoopback, agreementsAccepted, europeanTimezone, decodeJwt, ENDPOINTS, PORTS, CLIENT_VERSION }
+export const _internal = { createPlugin, idFrom, freshId, sessionOf, openingOf, taskOf, modelsOf, checkJwt, jwtFor, signedIn, waitForCallback, listenLoopback, agreementsAccepted, europeanTimezone, decodeJwt, suspensionOf, ENDPOINTS, PORTS, CLIENT_VERSION }
