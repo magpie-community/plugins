@@ -7,6 +7,7 @@
     "index.mjs",
     "enterprise-page.mjs",
     "enterprise-http.mjs",
+    "files.mjs",
     "neon-page.mjs",
     "gemini.mjs",
     "browser.mjs",

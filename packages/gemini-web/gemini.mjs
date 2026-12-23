@@ -148,11 +148,7 @@ export const userAgent = (platform = process.platform) => {
 }
 
 // Inline prompts past ~600K chars are ignored or refused with error [3] by Gemini web.
-// Measured against the Enterprise agent: English filler is read in full up to 1,520,000
-// characters (~322k prompt tokens) and refused from 1,545,000 on, and a dense Chinese prompt
-// is refused at 600,000 characters, so the ceiling is the content (~320k tokens) rather than a
-// character count. 1.5M characters is the largest size verified for every script.
-export const MAX_PROMPT = 1_500_000
+export const MAX_PROMPT = 600_000
 
 export class GeminiError extends Error {
   constructor(message, { code = "gemini_error", status = 502, signIn = false } = {}) {
