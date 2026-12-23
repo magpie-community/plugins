@@ -489,6 +489,30 @@ MAGPIE=/path/to/magpie scripts/try.sh <name> [login <id> | provider test <id>-pl
 `try.sh` runs magpie in a sandbox HOME (`.sandbox/<name>`), so your own
 magpie, agents and sign-ins are left alone.
 
+A package's own `bun test` suites run in place, from the repository root:
+
+```sh
+bun test packages/<name>
+```
+
+Run them there, not from a copy of the folder: `packages/<name>/nonet.mjs`
+imports the no-network guard from `scripts/loopback.mjs` two folders up, so a
+package taken out of the checkout cannot even load its suite
+([#2871](https://github.com/magpie-community/plugins/issues/2871)).
+
+Some suites stop while `homedir()` is the real one, and print the remedy
+`HOME=$(mktemp -d) bun test`. On Windows that needs both variables, and the
+check can still stop even then, because `homedir()` answers `C:/Users/…` with
+forward slashes while `tmpdir()` answers `C:\Users\…` with backslashes
+([#2870](https://github.com/magpie-community/plugins/issues/2870)):
+
+```powershell
+$scratch = Join-Path $env:TEMP "magpie-test-home"
+New-Item -ItemType Directory -Force $scratch | Out-Null
+$env:HOME = $scratch; $env:USERPROFILE = $scratch
+bun test packages/<name>
+```
+
 ## License
 
 MIT
