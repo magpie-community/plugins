@@ -18,8 +18,9 @@
 // load). Only what changed is written. Nothing leaves this computer. While
 // nobody reads live.js the files are read once in five minutes only
 // (lib/watch.mjs).
-import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { zstdDecompressSync } from "node:zlib"
 import { fileURLToPath } from "node:url"
 import { createTracker } from "./lib/track.mjs"
 import { createScanner } from "./lib/scan.mjs"
@@ -117,8 +118,99 @@ function fromFiles(s, text) {
     tokensToday: Number(s.tokensToday) || 0, turnsToday: Number(s.turnsToday) || 0,
     context: Number(s.context) || 0, contextWindow: Number(s.contextWindow) || 0,
     target: s.target || null,
-    ...(options.interchat === true && Array.isArray(s.inter) ? { inter: s.inter.slice(-12).map((e) => ({ dir: e.dir, kind: e.kind, peer: e.peer, workRef: e.workRef, at: e.at })) } : {}),
+    ...(options.interchat === true && Array.isArray(s.inter) ? { inter: s.inter.slice(-12).map((e) => ({ dir: e.dir, kind: e.kind, peer: e.peer, workRef: e.workRef, at: e.at, ...(e.peerKey ? { peerKey: e.peerKey } : {}), ...(e.fromKey ? { fromKey: e.fromKey } : {}), ...(e.toKey ? { toKey: e.toKey } : {}), ...(e.toName ? { toName: e.toName } : {}) })) } : {}),
   }
+}
+
+
+// Resolve a target session id from group route.to to its Bot display name.
+// Host hooks layer only (readers.mjs stays pure): session directory index from directory names (no file I/O to build),
+// then lazy per-frame zstd decompression stopping at the first session/title (titles are not in frame 1).
+const targetTitleCache = new Map()
+const sessionDirIndexes = new Map()
+const TARGET_TITLE_POS_TTL = 600000
+const TARGET_TITLE_NEG_TTL = 20000
+const SESSION_INDEX_TTL = 60000
+function botNameFromSessionTitle(title) {
+  return String(title || "").replace(/\s+·\s+.*$/, "").trim().slice(0, 80)
+}
+function sessionDirFor(sid, roots) {
+  if (typeof sid !== "string" || !/^session-[A-Za-z0-9-]{6,64}$/.test(sid)) return ""
+  const now = Date.now()
+  for (const root of roots || []) {
+    if (!root) continue
+    let idx = sessionDirIndexes.get(root)
+    if (!idx || now - idx.at >= SESSION_INDEX_TTL) {
+      const map = new Map()
+      try {
+        for (const entry of readdirSync(root, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue
+          if (/^session-[A-Za-z0-9-]{6,64}$/.test(entry.name)) { map.set(entry.name, join(root, entry.name)); continue }
+          // layout is <sessions>/<workspace-dir>/<session-id>/session.v4.jsonl.zstd
+          try {
+            for (const sub of readdirSync(join(root, entry.name), { withFileTypes: true })) {
+              if (sub.isDirectory() && /^session-[A-Za-z0-9-]{6,64}$/.test(sub.name)) map.set(sub.name, join(root, entry.name, sub.name))
+            }
+          } catch {}
+        }
+      } catch {}
+      idx = { at: now, map }
+      if (sessionDirIndexes.size > 32) sessionDirIndexes.delete(sessionDirIndexes.keys().next().value)
+      sessionDirIndexes.set(root, idx)
+    }
+    if (idx.map.has(sid)) return idx.map.get(sid)
+  }
+  return ""
+}
+function titleFromLines(text) {
+  for (const line of text.split("\n")) {
+    if (!line.includes("title")) continue
+    let ev
+    try { ev = JSON.parse(line) } catch { continue }
+    const t = ev?.type === "session/title" ? ev?.data?.title : (ev?.type === "session" ? (ev?.data?.title || ev.title) : "")
+    if (typeof t === "string" && t.trim()) return botNameFromSessionTitle(t)
+  }
+  return ""
+}
+function zstdDecompressOne(buf) {
+  if (typeof Bun !== "undefined" && Bun.zstdDecompressSync) return Buffer.from(Bun.zstdDecompressSync(buf)).toString("utf8")
+  return zstdDecompressSync(buf).toString("utf8")
+}
+export function readSessionTitle(file) {
+  const raw = readFileSync(file)
+  if (!file.endsWith(".zstd")) return titleFromLines(raw.subarray(0, 524288).toString("utf8"))
+  const magic = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
+  let off = raw.indexOf(magic, 0)
+  let frames = 0
+  while (off >= 0 && off < raw.length && frames < 12) {
+    const next = raw.indexOf(magic, off + 4)
+    const end = next > off ? next : raw.length
+    const slice = raw.subarray(off, end)
+    off = next
+    frames++
+    try {
+      const name = titleFromLines(zstdDecompressOne(slice))
+      if (name) return name
+    } catch {}
+  }
+  return ""
+}
+function cachedTargetBotName(sid, roots) {
+  if (typeof sid !== "string" || !/^session-[A-Za-z0-9-]{6,64}$/.test(sid)) return ""
+  const now = Date.now()
+  const hit = targetTitleCache.get(sid)
+  if (hit && now - hit.at < (hit.botName ? TARGET_TITLE_POS_TTL : TARGET_TITLE_NEG_TTL)) return hit.botName
+  let botName = ""
+  try {
+    const dirPath = sessionDirFor(sid, roots)
+    if (dirPath) {
+      const files = readdirSync(dirPath).filter((f) => /^session.*\.(jsonl|jsonl\.zstd)$/.test(f)).sort((a, b) => Number(b.endsWith(".zstd")) - Number(a.endsWith(".zstd")))
+      if (files.length) botName = readSessionTitle(join(dirPath, files[0]))
+    }
+  } catch {}
+  if (targetTitleCache.size > 2000) targetTitleCache.delete(targetTitleCache.keys().next().value)
+  targetTitleCache.set(sid, { botName, at: now })
+  return botName
 }
 
 export function snapshot(now = Date.now()) {
@@ -126,9 +218,14 @@ export function snapshot(now = Date.now()) {
   const sessions = []
   const seen = new Set()
   const fileAgents = new Set()
+  const sessionRoots = []
   if (scanner) {
     for (const s of scanner.scan(now)) {
       fileAgents.add(s.agent)
+      if (typeof s.path === "string" && s.path.includes("sessions")) {
+        const sr = dirname(dirname(dirname(s.path)))
+        if (!sessionRoots.includes(sr)) sessionRoots.push(sr)
+      }
       if (seen.has(s.key)) continue
       seen.add(s.key)
       sessions.push(fromFiles(s, text))
@@ -146,6 +243,10 @@ export function snapshot(now = Date.now()) {
   }
   const avatar = options.avatarEnabled === true && options.avatarMap && typeof options.avatarMap === "object" && !Array.isArray(options.avatarMap)
     ? { enabled: true, map: materializeAvatarImages(options.avatarMap, options.avatarImageRoots, PAGE) } : null
+  for (const item of sessions) {
+    if (!Array.isArray(item.inter)) continue
+    for (const e of item.inter) if (e.toKey && !e.toName) { const tn = cachedTargetBotName(e.toKey, sessionRoots); if (tn) e.toName = tn }
+  }
   return { v: 2, written: now, text, dropped: tracked ? tracked.dropped : 0, sessions, avatar }
 }
 
