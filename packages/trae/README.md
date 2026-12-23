@@ -129,6 +129,67 @@ usage page to `api-us-east.trae.ai`; the SG account uses
 `coresg-normal.trae.ai` and `api-sg-central.trae.ai`. Nothing has to be
 configured: the region rides in the saved sign-in.
 
+### Importing accounts from a file
+
+Since 0.2.90, magpie can bring accounts in from a JSON file instead of the
+browser: **Import accounts from a file…** on the provider, or
+`magpie accounts import trae-cn <file>…` (and `trae-global`). The hook is
+magpie's `auth.import`; OpenCode has none.
+
+The file is a JSON export of Trae accounts: a list, an object with `accounts`
+(or `bundle.accounts`), one account object, or magpie's own
+`plugin-auth.json` (only the entries kept under the provider's id,
+`trae-cn` / `trae-cn#…`, are read, so no other provider's tokens are sent to
+Trae):
+
+```json
+{
+  "accounts": [
+    {
+      "name": "账号516",
+      "token": "<Cloud-IDE-JWT>",
+      "refreshToken": "…",
+      "deviceId": "",
+      "machineId": "",
+      "enabled": true,
+      "cookies": [ … ]
+    }
+  ]
+}
+```
+
+- `token` (or `access` / `accessToken` / `access_token`) is the account's
+  Cloud-IDE-JWT; `refreshToken` (or `refresh` / `refresh_token`) its refresh
+  token. An entry with only a refresh token is exchanged for a pair at
+  `/cloudide/…`, as an older sign-in page's was. `name` (or `accountId` /
+  `screenName` / `nickname` / `email`) labels the account; the uid is the
+  JWT's `data.id`, and its end the JWT's `exp`, whatever the file says.
+- **Trae spends a refresh token when it renews with it.** Importing renews an
+  account at once, so the tool the file came from may have to sign that account
+  in again. An account that isn't tried (see the next point) keeps its tokens.
+- At most 100 accounts are taken at a time, and none is begun after 100
+  seconds; the last result says how many are left to import on their own.
+- `cookies` are not kept: the host they are for (`trae.cn` or `trae.ai`) only
+  says which realm the account belongs to, and a file brought in under the
+  other provider is a failed result naming the right one. An entry the export
+  marks `enabled: false` is left out, and the same account twice in one file is
+  imported once.
+- Each account gets a fresh device and its ECDSA P-256 key pair at import, as
+  a browser sign-in makes them (15-digit device id and 64-hex machine id for
+  Trae CN, 19 and 32 for Trae Global). An entry from a magpie export that
+  already carries its device and key keeps them.
+- A token that still lives is bound to the fresh device as the browser
+  sign-in binds it (`/trae/api/v3/oauth/ExchangeToken`, with the `DeviceProof`
+  its key signs); when Trae won't take that, the token is kept as it came. A
+  token that has run out (or nearly) is renewed first: bound to its device
+  where the site can, else at `/cloudide/api/v3/trae/oauth/ExchangeToken`, so
+  a dead refresh token is a failed result with Trae's words. Trae Global has
+  no device-bound exchange: its expired tokens are renewed at `/cloudide/…`.
+- `auth.same` matches two sign-ins by their Trae user id (`uid`), so importing
+  an account already signed in through the browser (or importing it again)
+  updates that account in place, keeping the name it had. A personal account
+  and an enterprise seat of one id stay two.
+
 ## Requests
 
 Chat completions (`@ai-sdk/openai-compatible`) are translated for the IDE
