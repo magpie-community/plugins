@@ -722,6 +722,15 @@ What is measured, and what is easy to read wrongly:
   refusal names. Before 0.2.14 the sum stopped the model too, and a paid
   China account read 99% of a cap it had never been refused at, with 2,457
   credits left (plugins#641).
+- **The rest is held to the second.** Since 0.2.85 a refusal that
+  names its reset is answered with that instant in it (`resets_at`), so
+  magpie holds this model on this account until exactly then: a reset less
+  than a minute away freed the account up to 59 seconds early, and every
+  request in that window was refused the same way (plugins#2668). A second
+  refusal inside that window is that window still spent, so the rest is
+  pushed out a backoff further (a minute, then twice that, up to a quarter
+  of an hour) instead of leaving the account where the first refusal left
+  it.
 - **The card names both ids**, `deepseek-v4.1-flash` and
   `deepseek-v4.1-flash-sg`: magpie matches a window's models by exact id
   (only an `@size` suffix folds into the bare id), so one alone would leave

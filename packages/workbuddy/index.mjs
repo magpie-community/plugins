@@ -7769,7 +7769,7 @@ function makePlugin(site) {
               dropOffline(offline, site.id, model)
             }
             // renewed here: a mark the account had comes off
-            if (res.status >= 400) return explained(res,native && !nativeOf(site, model) && [400, 404, 500].includes(res.status) ? messagesHint(site, model) : "")
+            if (res.status >= 400) return explained(res,native && !nativeOf(site, model) && [400, 404, 500].includes(res.status) ? messagesHint(site, model) : "", { key: limitKey(site, a, model) })
             // kept as the account it went as, after any renewal
             const keptFor = extraConv ? extraScope(site, a, model, extraConv) : ""
             const relayed = async () => {
@@ -8114,18 +8114,96 @@ function requestIdOf(v, at) {
   return ""
 }
 
+// RESET_BACKOFF is how much longer a rest is when WorkBuddy refuses the
+// same model on the same account again inside the window it named: that
+// window is still spent then, so the account backs off instead of being
+// asked again a moment later (plugins#2668). RESET_BACKOFF_MOST is as far
+// as it backs off.
+const RESET_BACKOFF = 60_000
+const RESET_BACKOFF_MOST = 15 * 60_000
+
+// limited is the rest the plugin has told magpie about, per account and
+// model: the instant it rests until, and how often it was refused there.
+const limited = new Map()
+
+// limitedUntil is the instant magpie should hold an account's model until,
+// given what WorkBuddy's refusal says and what the plugin told magpie
+// before for the same account and model.
+//
+// WorkBuddy names the reset to the second ("your usage will reset at
+// 2026-12-17 16:23:19 UTC+8") and the plugin reads it (windowReset). It
+// hands that instant to magpie as resets_at, so the rest is held to the
+// second: magpie reads the vendor's words for itself, and where its own
+// reader cannot place the reset the account is let go early and every
+// request in that window is refused the same way (plugins#2668).
+//
+// A refusal inside the window the vendor named is that window still spent:
+// the rest is pushed out a backoff further, so a second refusal does not
+// leave the account where the first one left it.
+function limitedUntil(key, text, now = Date.now()) {
+  const said = windowReset(text)
+  if (!key || !Number.isFinite(said)) return NaN
+  const held = limited.get(key)
+  const n = (held?.n ?? 0) + 1
+  let until = said
+  if (held && held.until > now && said <= held.until) until = held.until + Math.min(RESET_BACKOFF * 2 ** (n - 1), RESET_BACKOFF_MOST)
+  limited.set(key, { until, n })
+  if (limited.size > 64) limited.delete(limited.keys().next().value)
+  return until
+}
+
+// withReset is the refusal body with the reset magpie should hold the
+// account until in it, as resets_at (the seconds since the epoch): magpie
+// reads that before it reads the vendor's words for itself, and holds that
+// model on that account until that second. null when the body names no
+// object to put it in (a reply that isn't JSON): the Retry-After header is
+// then the only way to say it.
+function withReset(body, resetsAt) {
+  if (!resetsAt || !body || typeof body !== "object" || Array.isArray(body)) return null
+  const error = body.error
+  if (error && typeof error === "object" && !Array.isArray(error)) return { ...body, error: { ...error, resets_at: resetsAt } }
+  return { ...body, resets_at: resetsAt }
+}
+
+// limitKey names the account and the model a rest is about: the sign-in's
+// scope (the account it goes as) and the model it asked for. A sign-in
+// that names no account at all is left out: its rest would be every
+// account's.
+function limitKey(site, a, model) {
+  if (!model) return ""
+  const who = scopeOf(a)
+  if (!who.replace(/\|/g, "")) return ""
+  return `${site.id}|${who}|${model}`
+}
+
 // explained is res with REFUSED_HINT, RESTRICTED_HINT or EXHAUSTED_HINT added to that refusal's message.
 // Each refusal says the sign-in is kept: a 401 never comes here, it is
 // signedOut's. elseHint (messagesHint) is added to any other failure, which
 // then goes as the client's own mistake (400), as it is: a 500 it was
 // answered isn't the account's.
-async function explained(res, elseHint = "") {
+//
+// limit is the account and the model the answer is for (key) and the clock
+// read for it (now): a 429 that names its reset is answered with that
+// reset in it, so magpie holds that model on that account until that
+// second (limitedUntil).
+async function explained(res, elseHint = "", limit = {}) {
   const text = await res.text()
+  const now = limit.now ?? Date.now()
+  // the reset WorkBuddy's refusal names, and the instant magpie should hold
+  // this account's model until
+  const reset = limit.key && res.status === 429 ? limitedUntil(limit.key, text, now) : NaN
+  const resetsAt = Number.isFinite(reset) ? Math.floor(reset / 1000) : 0
+  // the seconds until it, for an agent that reads the header: WorkBuddy
+  // names no Retry-After of its own
+  const wait = resetsAt ? Math.max(1, resetsAt - Math.floor(now / 1000)) : 0
   const again = (b) => {
     const headers = new Headers(res.headers)
     headers.delete("content-length")
     headers.delete("content-encoding")
     headers.set("X-Magpie-Sign-In", "kept")
+    // the vendor's own Retry-After stands: it is the vendor's word, and the
+    // reset it named is in the body beside it
+    if (wait && !headers.has("retry-after")) headers.set("Retry-After", String(wait))
     return new Response(b, { status: res.status, statusText: res.statusText, headers })
   }
   let v
@@ -8143,8 +8221,13 @@ async function explained(res, elseHint = "") {
   const isRestricted = !isRefused && (codes.includes(RESTRICTED_CODE) || RESTRICTED_TEXT.test(text))
   const isExhausted = !isRestricted && (codes.includes(14018) || EXHAUSTED_TEXT.test(text))
   const said = saidOf(v)
-  // the envelope as it came, its msg saying what extError adds (saidOf)
-  if (!isRefused && !isRestricted && !isExhausted && !elseHint) return again(said ? JSON.stringify({ ...v, msg: said }) : text)
+  // the envelope as it came, its msg saying what extError adds (saidOf),
+  // and the reset it names (withReset) for magpie to hold the account until
+  if (!isRefused && !isRestricted && !isExhausted && !elseHint) {
+    const body = said ? { ...v, msg: said } : v
+    const held = withReset(body, resetsAt)
+    return again(held ? JSON.stringify(held) : said ? JSON.stringify(body) : text)
+  }
 
   let msg = text.trim()
   if (at && typeof at.message === "string") msg = at.message
@@ -8168,10 +8251,13 @@ async function explained(res, elseHint = "") {
   headers.delete("content-length")
   headers.delete("content-encoding")
   headers.set("X-Magpie-Sign-In", "kept")
+  if (wait && !headers.has("retry-after")) headers.set("Retry-After", String(wait))
   const status = other && res.status >= 500 ? 400 : res.status
   // the request id WorkBuddy gave it goes too, for the user to quote
   const requestId = requestIdOf(v, at)
-  const error = { message: msg, type, code: errCode, ...(requestId ? { request_id: requestId } : {}) }
+  // and the reset it named, so magpie holds this model on this account
+  // until that second (plugins#2668)
+  const error = { message: msg, type, code: errCode, ...(requestId ? { request_id: requestId } : {}), ...(resetsAt ? { resets_at: resetsAt } : {}) }
   return new Response(JSON.stringify({ error }), { status, statusText: status === res.status ? res.statusText : "Bad Request", headers })
 }
 
@@ -8179,4 +8265,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, limitedUntil, limitKey, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
