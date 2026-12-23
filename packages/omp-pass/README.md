@@ -90,7 +90,9 @@ the banked resets with their expiry, and the launch allowance while it
 is active. Where magpie supports card actions (`magpie.cardActions`), a
 **Use a banked reset** button spends one credit via `POST
 /v1/usage/resets/consume` with an idempotency key (`redeemRequestId`),
-clearing the 5-hour and weekly windows. A plan that isn't metered says
+clearing the 5-hour and weekly windows. When Stencil's answer is lost, the
+next press sends the same key, so a second credit isn't spent. An API key
+can't spend a reset, so its card has no button. A plan that isn't metered says
 so; no plan shows "No plan". Under the launch allowance an `sk-omp-` key
 is listed only the models of the included pool.
 

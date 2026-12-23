@@ -44,12 +44,14 @@ const RESET_ACTION = {
   label: "Use a banked reset",
   confirm: "Uses one of your banked resets now, clearing the 5-hour and weekly windows.",
 }
+// omp's words for it: Stencil spends a reset for a browser sign-in only
+const RESET_LOGIN = "a banked reset needs the browser sign-in, not an API key."
 const RESET_CODES = {
   already_redeemed: "that reset was already used.",
   no_credit: "there is no banked reset to use.",
   nothing_to_reset: "the 5-hour and weekly windows have no usage to reset.",
   plan_inactive: "the OMP Pass plan is not active.",
-  reset_requires_login: "sign in again to use a reset.",
+  reset_requires_login: RESET_LOGIN,
   billing_unavailable: "billing is unavailable right now; try again later.",
   invalid_request: "Stencil refused the reset request.",
 }
@@ -605,6 +607,10 @@ export async function createPlugin({ client, magpie } = {}, deps = {}) {
   const etags = new Map()
   // the last usage card per account, which held() reads a window back from
   const cards = new Map()
+  // the reset per account whose answer never came: {creditId, requestId}.
+  // It may have been spent, so the next press sends the same pair again,
+  // which Cloud answers without spending a second one (omp does the same).
+  const unanswered = new Map()
 
   const accountHash = (a) => sha(a.type === "oauth" ? text(a.accountId) || text(a.email) || bearerOf(a) : bearerOf(a))
 
@@ -724,7 +730,7 @@ export async function createPlugin({ client, magpie } = {}, deps = {}) {
     let body
     try { body = await r.json() } catch { return { error: `${NAME}: usage unreadable.`, windows: [], ...signIn } }
     let out
-    try { out = usageOf(body, text(a.email) || (a.type === "oauth" ? text(a.accountId) : ""), { cardActions }) } catch (e) { return { error: e.message, windows: [], ...signIn } }
+    try { out = usageOf(body, text(a.email) || (a.type === "oauth" ? text(a.accountId) : ""), { cardActions: cardActions && a.type === "oauth" }) } catch (e) { return { error: e.message, windows: [], ...signIn } }
     // keyed by the account, not the token, which renewal changes
     const who = accountHash(a)
     out = held(out, cards.get(who), now())
@@ -796,50 +802,62 @@ export async function createPlugin({ client, magpie } = {}, deps = {}) {
       async action(getAuth, _provider, { id, signal } = {}) {
         if (id !== RESET_ACTION.id) throw new Error(`${NAME}'s card has no action ${JSON.stringify(String(id))}`)
         let a = await abortable(() => auth.fresh(getAuth), signal)
-        const askUsage = (cur) => request(BASE + "/usage", {
-          headers: { Accept: "application/json", Authorization: "Bearer " + bearerOf(cur), "X-Stencil-Client": CLIENT },
-          redirect: "error", signal: withTimeout(signal, 20000),
-        })
-        let uRes = await askUsage(a)
-        if (uRes.status === 401 && a.type === "oauth") {
-          await uRes.body?.cancel()
-          a = await abortable(() => auth.fresh(getAuth, a.access), signal)
-          uRes = await askUsage(a)
+        if (a.type !== "oauth") throw new Error(`${NAME}: ${RESET_LOGIN}`)
+        // ask sends one request, and once more with a renewed token on a 401
+        const ask = async (path, init) => {
+          const send = () => request(BASE + path, {
+            ...init,
+            headers: { Accept: "application/json", ...init?.headers, Authorization: "Bearer " + bearerOf(a), "X-Stencil-Client": CLIENT },
+            redirect: "error", signal: withTimeout(signal, 20000),
+          })
+          let res = await send()
+          if (res.status === 401) {
+            await res.body?.cancel()
+            a = await abortable(() => auth.fresh(getAuth, a.access), signal)
+            res = await send()
+          }
+          if (res.status === 401) {
+            await res.body?.cancel()
+            throw new AuthError("not_signed_in", true, 401)
+          }
+          return res
         }
-        if (uRes.status === 401) {
-          await uRes.body?.cancel()
-          throw new AuthError("not_signed_in", a.type === "oauth", 401)
+        const who = accountHash(a)
+        let spend = unanswered.get(who)
+        if (!spend) {
+          const res = await ask("/usage")
+          if (!res.ok) {
+            await res.body?.cancel()
+            throw new Error(`${NAME}: could not read resets (HTTP ${res.status}).`)
+          }
+          let usageBody
+          try { usageBody = await res.json() } catch { throw new Error(`${NAME}: usage unreadable.`) }
+          const creditId = pickResetCredit(usageBody?.resets)
+          if (!creditId) throw new Error(`${NAME}: there is no banked reset to use.`)
+          spend = { creditId, requestId: randomBytes(16).toString("hex") }
         }
-        if (!uRes.ok) {
-          await uRes.body?.cancel()
-          throw new Error(`${NAME}: could not read resets (HTTP ${uRes.status}).`)
-        }
-        let usageBody
-        try { usageBody = await uRes.json() } catch { throw new Error(`${NAME}: usage unreadable.`) }
-        const creditId = pickResetCredit(usageBody?.resets)
-        if (!creditId) throw new Error(`${NAME}: there is no banked reset to use.`)
-
-        const consume = (cur) => request(BASE + "/usage/resets/consume", {
-          method: "POST",
-          headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: "Bearer " + bearerOf(cur), "X-Stencil-Client": CLIENT },
-          body: JSON.stringify({ creditId, redeemRequestId: randomBytes(16).toString("hex") }),
-          redirect: "error", signal: withTimeout(signal, 20000),
-        })
-        let res = await consume(a)
-        if (res.status === 401 && a.type === "oauth") {
-          await res.body?.cancel()
-          a = await abortable(() => auth.fresh(getAuth, a.access), signal)
-          res = await consume(a)
-        }
-        etags.delete(sha(bearerOf(a)))
-        cards.delete(accountHash(a))
-        if (res.status === 401) {
-          await res.body?.cancel()
-          throw new AuthError("not_signed_in", a.type === "oauth", 401)
+        const unsure = () => new Error(`${NAME}: couldn't confirm whether the reset was used. Trying again won't use a second one.`)
+        unanswered.set(who, spend)
+        let res
+        try {
+          res = await ask("/usage/resets/consume", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ creditId: spend.creditId, redeemRequestId: spend.requestId }),
+          })
+        } catch (e) {
+          throw e instanceof AuthError ? e : unsure()
+        } finally {
+          etags.delete(sha(bearerOf(a)))
+          cards.delete(who)
         }
         let body
         try { body = await res.json() } catch { body = undefined }
         const code = text(body?.code) || text(body?.error?.code)
+        // a 5xx, a 429 or an unreadable answer doesn't settle an earlier press
+        if (res.status >= 500 || res.status === 429 || (res.ok && !code))
+          throw RESET_CODES[code] || res.status === 429 ? new Error(resetErrorMessage(code, res.status)) : unsure()
+        unanswered.delete(who)
         if (!res.ok || code !== "reset") throw new Error(resetErrorMessage(code, res.status))
         return { message: "Reset used. The 5-hour and weekly windows are clear." }
       },

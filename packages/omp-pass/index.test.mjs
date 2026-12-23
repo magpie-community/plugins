@@ -500,6 +500,50 @@ test("auth.action rejects unknown actions, missing credits, and Cloud refusals c
   await expect(empty.auth.action(s2.get, {}, { id: "use-reset" })).rejects.toThrow(/no banked reset/)
 })
 
+test("a reset whose answer was lost is sent again under the same key, and a settled one isn't", async () => {
+  const answers = [
+    () => { throw new TypeError("socket hang up") },
+    () => json({ error: { code: "billing_unavailable" } }, 503),
+    () => json({ error: "slow down" }, 429),
+    () => json({ error: "unauthenticated" }, 401), // the token, then its renewal: the press before stays unsettled
+    () => new Response("<html>", { status: 200 }),
+    () => json({ code: "reset", cleared: ["5h", "7d"] }),
+    () => json({ code: "reset" }),
+  ]
+  let credit = 0
+  const { p, s, c } = await plugin(oauth(), (r) => {
+    if (r.url.endsWith("/v1/usage")) return json({ ...USAGE, resets: { available: 9, redeemable: 1, nextCreditId: "c" + credit, credits: [{ id: "c" + credit++ }] } })
+    if (r.url.endsWith("/v1/usage/resets/consume")) return answers.shift()()
+    throw new Error("unexpected " + r.url)
+  })
+  const press = () => p.auth.action(s.get, {}, { id: "use-reset" })
+  await expect(press()).rejects.toThrow(/couldn't confirm whether the reset was used/)
+  await expect(press()).rejects.toThrow(/billing is unavailable/)
+  await expect(press()).rejects.toThrow(/HTTP 429/)
+  await expect(press()).rejects.toThrow(/OMP Pass/)
+  await expect(press()).rejects.toThrow(/couldn't confirm/)
+  expect((await press()).message).toContain("Reset used")
+  const sent = () => c.seen.filter((r) => r.url.endsWith("/consume")).map((r) => JSON.parse(r.body))
+  expect(sent()).toHaveLength(6)
+  expect(new Set(sent().map((b) => b.creditId + " " + b.redeemRequestId)).size).toBe(1)
+  // answered: the next press picks afresh, under a key of its own
+  await press()
+  expect(sent().at(-1).creditId).toBe("c1")
+  expect(sent().at(-1).redeemRequestId).not.toBe(sent()[0].redeemRequestId)
+})
+
+test("an API key, which can't spend a reset, gets no button and sends nothing", async () => {
+  const sc = store({ type: "api", key: "sk-omp-synthetic" })
+  const cc = cloud(() => json({ ...USAGE, resets: { available: 1, redeemable: 1, credits: [{ id: "c1" }] } }))
+  const p = await mod.createPlugin({ client: sc.client, magpie: { cardActions: true } }, { now: () => NOW, request: cc.request })
+  const u = await p.auth.usage(sc.get, {})
+  expect(u.resets.count).toBe(1)
+  expect(u.actions).toBeUndefined()
+  const before = cc.seen.length
+  await expect(p.auth.action(sc.get, {}, { id: "use-reset" })).rejects.toThrow(/needs the browser sign-in/)
+  expect(cc.seen).toHaveLength(before)
+})
+
 test("inference Stencil-Limit-* headers refresh cached usage windows without inventing an unread card", async () => {
   const { p, s, loaded } = await plugin(oauth(), (r) => {
     if (r.url.endsWith("/v1/usage")) return json(USAGE, 200, { etag: '"u1"' })
