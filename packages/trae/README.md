@@ -79,7 +79,9 @@ Each provider has a second way, **Trae CN enterprise account (browser)** or
 realm's enterprise console's own authorization page
 (`console.enterprise.trae.cn/authorization` or
 `console.enterprise.trae.ai/authorization`) with the same parameters and
-callback. There the seat signs in with its TRAE enterprise email and
+callback, except `auth_from=trae` (since 0.2.87; `auth_from=solo` is refused
+on migrated DoubaoTeam/DoubaoFlagship enterprise plans with "TraeWork 已升级为全新的
+TRAE", #2823). There the seat signs in with its TRAE enterprise email and
 password, the Doubao/Feishu tab, or the company's SSO. Since November 2026
 trae.cn's own page sends a signed-out browser to a Doubao/Feishu account
 sign-in (accounts.doubao.com) that has no way to an enterprise seat, so an
