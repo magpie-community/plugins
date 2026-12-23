@@ -3,6 +3,7 @@ import { normalizeServiceBaseUrl } from "./endpoint.mjs"
 export const PROVIDER_ID = "inferyard"
 export const SDK_NPM = "@ai-sdk/openai-compatible"
 export const VIRTUAL_BASE_URL = "http://inferyard.local.invalid/v1"
+export const CURRENT_MODEL = "current"
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"])
 
@@ -91,13 +92,32 @@ function modelDescriptor(id, candidate) {
   }
 }
 
+// Studio's gateway sends "current" to the model selected in Studio, so a pick of it
+// survives switching models. It is listed even with nothing running, or the pick
+// would be dropped as gone. Studio versions without the gateway field have no "current".
+function currentRoute(gateway) {
+  if (gateway?.current_model !== CURRENT_MODEL) return null
+  try {
+    const target = normalizeServiceBaseUrl(cleanText(gateway.base_url), { allowWildcard: false })
+    return {
+      id: CURRENT_MODEL,
+      upstreamModel: CURRENT_MODEL,
+      baseURL: target.baseURL,
+      port: target.port,
+      scope: "gateway",
+    }
+  } catch {
+    return null
+  }
+}
+
 function safeKey(candidateId) {
   return FORBIDDEN_KEYS.has(candidateId) ? `model-${candidateId}` : candidateId
 }
 
 // Build OpenCode/Magpie model definitions and per-model loopback routing entries
 // from Studio MCP snapshots (local services + online remote nodes with active local tunnels).
-export function buildCatalog({ localServices = [], nodes = [], tunnels = [] } = {}) {
+export function buildCatalog({ localServices = [], nodes = [], tunnels = [], gateway } = {}) {
   const tunnelMap = new Map()
   for (const tunnel of Array.isArray(tunnels) ? tunnels : []) {
     const nodeId = cleanText(tunnel?.node_id)
@@ -191,6 +211,20 @@ export function buildCatalog({ localServices = [], nodes = [], tunnels = [] } = 
   const models = {}
   const routes = new Map()
 
+  const current = currentRoute(gateway)
+  if (current) {
+    const selected = gateway.current_target
+    const serving = candidates.find(
+      (c) => c.serviceId === cleanText(selected?.service_id) && c.nodeId === (cleanText(selected?.node_id) || "local"),
+    )
+    used.add(CURRENT_MODEL)
+    models[CURRENT_MODEL] = modelDescriptor(CURRENT_MODEL, {
+      upstreamModel: CURRENT_MODEL,
+      contextSize: serving?.contextSize,
+    })
+    routes.set(CURRENT_MODEL, current)
+  }
+
   candidates.forEach((candidate, idx) => {
     let id = safeKey(pass2Ids[idx])
     if (used.has(id)) {
@@ -233,5 +267,5 @@ export async function discoverCatalog(mcpClient, signal) {
   const remoteReady = nodesRes.status === "fulfilled" && tunnelsRes.status === "fulfilled"
   const nodes = remoteReady && Array.isArray(nodesRes.value?.nodes) ? nodesRes.value.nodes : []
   const tunnels = remoteReady && Array.isArray(tunnelsRes.value?.tunnels) ? tunnelsRes.value.tunnels : []
-  return buildCatalog({ localServices, nodes, tunnels })
+  return buildCatalog({ localServices, nodes, tunnels, gateway: servicesRes.value?.gateway })
 }

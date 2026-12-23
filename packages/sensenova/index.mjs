@@ -123,10 +123,12 @@ export function guardCovers(modelId, enabled = true) {
 }
 
 /** The browser method needs a Chromium and, on Linux, a display. */
-function browserAvailable() {
+function browserAvailable(explicit) {
   // A connected browser may be remote: its display and binaries are not this machine's.
   if (cdpConfig(process.env.SENSENOVA_BROWSER_CDP).cdp) return true;
   if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return false;
+  // the browser the user named: one that isn't there is said by its own error
+  if (explicit) return true;
   try {
     return browserCandidates().length > 0;
   } catch {
@@ -164,7 +166,8 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
     typeof chosen === "string" && chosen.trim() ? chosen.trim() : browserPath;
   /** 浏览器选择 prompt 的 options：本机真实存在的浏览器（Edge 优先）。 */
   const browserSelectOptions = (() => {
-    if (remote.cdp) return undefined;
+    // the plugin's `browser` option already says which
+    if (remote.cdp || browserPath) return undefined;
     try {
       const list = browserList ? browserList() : browserCandidates();
       if (Array.isArray(list) && list.length) return browserSelectEntries(list);
@@ -715,9 +718,9 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
           async authorize(inputs) {
             // through _internal so a test can stand in for the browser
             if (remote.error) throw new Error(remote.error);
-            if (!_internal.browserAvailable()) {
+            if (!_internal.browserAvailable(browserPathOf(inputs?.browser))) {
               throw new Error(
-                "No Chromium browser was found (or no display is available). Use the account password method or an API key instead.",
+                "No Chromium browser was found (or no display is available). Name yours in the plugin's options (`browser`: its executable or folder), or use the account password method or an API key instead.",
               );
             }
             const pkce = createPkce();

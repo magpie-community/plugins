@@ -46,7 +46,7 @@ const defaultCommand = () => execFileSync('powershell.exe', ['-NoProfile', '-Non
 export function windowsBrowserPath(command) {
   const match = /^(?:"([^"]+\.exe)"|(.+?\.exe))(?:\s|$)/i.exec(String(command ?? '').trim())
   const path = (match?.[1] ?? match?.[2] ?? '').trim()
-  return win32.isAbsolute(path) && /^(chrome|msedge|chromium|brave)\.exe$/i.test(win32.basename(path)) ? path : undefined
+  return win32.isAbsolute(path) && /^(chrome|msedge|chromium|brave|thorium)\.exe$/i.test(win32.basename(path)) ? path : undefined
 }
 
 export function browserCandidatePaths({ platform = process.platform, env = process.env } = {}) {
@@ -54,16 +54,16 @@ export function browserCandidatePaths({ platform = process.platform, env = proce
     const roots = [env.PROGRAMFILES || env.ProgramFiles, env['PROGRAMFILES(X86)'] || env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter(Boolean)
     const paths = ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe', 'BraveSoftware/Brave-Browser/Application/brave.exe']
     return paths.flatMap(file => roots.map(root => win32.join(root, file)))
-      .concat(env.LOCALAPPDATA ? [win32.join(env.LOCALAPPDATA, 'Chromium/Application/chrome.exe')] : [])
+      .concat(env.LOCALAPPDATA ? [win32.join(env.LOCALAPPDATA, 'Chromium/Application/chrome.exe'), win32.join(env.LOCALAPPDATA, 'Thorium/Application/thorium.exe')] : [])
   }
   if (platform === 'darwin') {
     const roots = ['/Applications']
     if (env.HOME) roots.push(posix.join(env.HOME, 'Applications'))
-    return ['Google Chrome', 'Microsoft Edge', 'Chromium', 'Brave Browser'].flatMap(name =>
+    return ['Google Chrome', 'Microsoft Edge', 'Chromium', 'Brave Browser', 'Thorium'].flatMap(name =>
       roots.map(root => posix.join(root, `${name}.app`, 'Contents', 'MacOS', name)))
   }
   return ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser',
-    '/usr/bin/microsoft-edge', '/snap/bin/chromium', '/opt/google/chrome/chrome', '/usr/bin/brave-browser', '/usr/bin/brave', '/opt/brave.com/brave/brave']
+    '/usr/bin/microsoft-edge', '/snap/bin/chromium', '/opt/google/chrome/chrome', '/usr/bin/brave-browser', '/usr/bin/brave', '/opt/brave.com/brave/brave', '/usr/bin/thorium-browser']
 }
 
 export function browserCandidates({ explicit, preferred, edgeFirst = false, platform = process.platform, env = process.env, exists = isFile, defaultBrowser } = {}) {
@@ -73,7 +73,7 @@ export function browserCandidates({ explicit, preferred, edgeFirst = false, plat
     if (!file) return []
     const one = path.resolve(/^~[\\/]/.test(file) ? path.join(env.HOME || env.USERPROFILE || homedir(), file.slice(2)) : file)
     if (exists(one)) return [one]
-    const names = platform === 'win32' ? ['chrome.exe', 'msedge.exe', 'chromium.exe', 'brave.exe'] : ['chrome', 'chromium', 'google-chrome', 'msedge', 'brave', 'chrome.exe', 'msedge.exe', 'chromium.exe']
+    const names = platform === 'win32' ? ['chrome.exe', 'msedge.exe', 'chromium.exe', 'brave.exe', 'thorium.exe'] : ['chrome', 'chromium', 'google-chrome', 'msedge', 'brave', 'thorium', 'thorium-browser', 'chrome.exe', 'msedge.exe', 'chromium.exe']
     if (/\.app$/i.test(one)) names.unshift(path.join('Contents', 'MacOS', path.basename(one).slice(0, -4)))
     return names.map(name => path.join(one, name)).filter(exists)
   }
@@ -117,6 +117,7 @@ export function browserName(path) {
   if (/^(msedge|microsoft-edge)(-(stable|beta|dev|canary))?$/.test(key)) return 'Edge'
   if (/^chromium(-browser)?$/.test(key) || (base.toLowerCase() === 'chrome.exe' && /(^|\/)chromium(\/|$)/.test(dirs))) return 'Chromium'
   if (/^(brave|brave-browser)(-(stable|beta|dev|nightly))?$/.test(key)) return 'Brave'
+  if (/^thorium(-browser)?$/.test(key)) return 'Thorium'
   if (key === 'chrome' || /^google-chrome(-(stable|beta|dev|unstable|canary|for-testing))?$/.test(key)) return 'Chrome'
   return stem
 }
@@ -466,7 +467,9 @@ async function stopTree(child, done, cdp, transport) {
         execFileSync('taskkill.exe', ['/PID', String(child.pid), '/T', ...(force ? ['/F'] : [])], { windowsHide: true, timeout: 3000, stdio: 'ignore' })
       } catch { if (force) child.kill('SIGKILL') }
     } else {
-      try { process.kill(-child.pid, force ? 'SIGKILL' : 'SIGTERM') } catch (error) { if (error.code !== 'ESRCH') throw error }
+      // macOS answers EPERM, not ESRCH, for a group that has exited and isn't
+      // reaped yet: its exit is on the way, and wait hears of it.
+      try { process.kill(-child.pid, force ? 'SIGKILL' : 'SIGTERM') } catch (error) { if (error.code !== 'ESRCH' && error.code !== 'EPERM') throw error }
     }
     if (await wait(2000)) return force
   }

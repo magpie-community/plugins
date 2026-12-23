@@ -55,6 +55,30 @@ test("a refresh sends no state", async () => {
   expect("state" in form).toBe(false)
 })
 
+test("the browser named in the plugin's options opens the sign-in, with no question which (#2844)", async () => {
+  const thorium = "D:\\普通软件\\Thorium\\Thorium\\thorium.exe"
+  let opened = ""
+  _internal.startLoginCapture = async ({ browserPath }) => {
+    opened = browserPath
+    return { result: new Promise(() => {}), close: async () => {} }
+  }
+  const p = await SenseNovaAuthPlugin(
+    { client: { auth: { set: async () => {} } } },
+    { browser: thorium, browserCandidates: () => ["/opt/chromium/chrome", "/opt/edge/msedge"] },
+  )
+  expect(p.auth.methods[0].prompts).toEqual([])
+  // on Linux without a display nothing can be opened, whatever is named
+  const display = process.env.DISPLAY
+  process.env.DISPLAY = display || ":0"
+  try {
+    await p.auth.methods[0].authorize({})
+  } finally {
+    if (display === undefined) delete process.env.DISPLAY
+    else process.env.DISPLAY = display
+  }
+  expect(opened).toBe(thorium)
+})
+
 test("the browser sign-in opens the browser the user picked", async () => {
   f = fakeSenseNova()
   f.route("POST " + TOKEN_PATH, consoleToken)
