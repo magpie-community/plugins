@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
-import { readSessionTitle } from "./office.hooks.mjs"
+import { readSessionTitle } from "./lib/session-title.mjs"
 
 const mkFrame = (obj) => zstdCompressSync(Buffer.from(JSON.stringify(obj) + "\n", "utf8"))
 

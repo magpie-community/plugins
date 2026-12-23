@@ -20,13 +20,14 @@
 // (lib/watch.mjs).
 import { mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
-import { zstdDecompressSync } from "node:zlib"
 import { fileURLToPath } from "node:url"
 import { createTracker } from "./lib/track.mjs"
 import { createScanner } from "./lib/scan.mjs"
 import { createJumper, judgeJump } from "./lib/jump.mjs"
 import { createReadWatch, due } from "./lib/watch.mjs"
 import { materializeAvatarImages } from "./lib/avatar-images.mjs"
+import { readSessionTitle } from "./lib/session-title.mjs"
+export { readSessionTitle }
 
 const here = dirname(fileURLToPath(import.meta.url))
 // the page's folder, where live.js goes; a test points this elsewhere so it
@@ -123,17 +124,12 @@ function fromFiles(s, text) {
 }
 
 
-// Resolve a target session id from group route.to to its Bot display name.
-// Host hooks layer only (readers.mjs stays pure): session directory index from directory names (no file I/O to build),
-// then lazy per-frame zstd decompression stopping at the first session/title (titles are not in frame 1).
 const targetTitleCache = new Map()
 const sessionDirIndexes = new Map()
 const TARGET_TITLE_POS_TTL = 600000
 const TARGET_TITLE_NEG_TTL = 20000
 const SESSION_INDEX_TTL = 60000
-function botNameFromSessionTitle(title) {
-  return String(title || "").replace(/\s+·\s+.*$/, "").trim().slice(0, 80)
-}
+
 function sessionDirFor(sid, roots) {
   if (typeof sid !== "string" || !/^session-[A-Za-z0-9-]{6,64}$/.test(sid)) return ""
   const now = Date.now()
@@ -162,39 +158,7 @@ function sessionDirFor(sid, roots) {
   }
   return ""
 }
-function titleFromLines(text) {
-  for (const line of text.split("\n")) {
-    if (!line.includes("title")) continue
-    let ev
-    try { ev = JSON.parse(line) } catch { continue }
-    const t = ev?.type === "session/title" ? ev?.data?.title : (ev?.type === "session" ? (ev?.data?.title || ev.title) : "")
-    if (typeof t === "string" && t.trim()) return botNameFromSessionTitle(t)
-  }
-  return ""
-}
-function zstdDecompressOne(buf) {
-  if (typeof Bun !== "undefined" && Bun.zstdDecompressSync) return Buffer.from(Bun.zstdDecompressSync(buf)).toString("utf8")
-  return zstdDecompressSync(buf).toString("utf8")
-}
-export function readSessionTitle(file) {
-  const raw = readFileSync(file)
-  if (!file.endsWith(".zstd")) return titleFromLines(raw.subarray(0, 524288).toString("utf8"))
-  const magic = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
-  let off = raw.indexOf(magic, 0)
-  let frames = 0
-  while (off >= 0 && off < raw.length && frames < 12) {
-    const next = raw.indexOf(magic, off + 4)
-    const end = next > off ? next : raw.length
-    const slice = raw.subarray(off, end)
-    off = next
-    frames++
-    try {
-      const name = titleFromLines(zstdDecompressOne(slice))
-      if (name) return name
-    } catch {}
-  }
-  return ""
-}
+
 function cachedTargetBotName(sid, roots) {
   if (typeof sid !== "string" || !/^session-[A-Za-z0-9-]{6,64}$/.test(sid)) return ""
   const now = Date.now()
