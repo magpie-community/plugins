@@ -1,8 +1,8 @@
-# Google AI Ultra (OpenCode)
+# Google AI Plan (OpenCode)
 
 **English** | [简体中文](./README.zh-CN.md)
 
-An unofficial [Magpie](https://github.com/magpie-ai) provider plugin (`google-ai-plan`, display name `Google AI Ultra (OpenCode)`) that bridges Anthropic Messages API requests (`/v1/messages`, streaming SSE & non-streaming JSON, `/v1/messages/count_tokens`) to a locally authenticated [OpenCode](https://opencode.ai) CLI running in ACP mode (`opencode acp`), exposing OpenCode's `google-ai-plan/*` models to Claude Code, OpenCode, and any Anthropic-compatible client connected to Magpie.
+An unofficial [Magpie](https://github.com/magpie-ai) provider plugin (`google-ai-plan`, display name `Google AI Plan (OpenCode)`) that bridges Anthropic Messages API requests (`/v1/messages`, streaming SSE & non-streaming JSON, `/v1/messages/count_tokens`) to a locally authenticated [OpenCode](https://opencode.ai) CLI running in ACP mode (`opencode acp`), exposing OpenCode's `google-ai-plan/*` models to Claude Code, OpenCode, and any Anthropic-compatible client connected to Magpie.
 
 ## Important Disclosures (Eligibility, Privacy, Account Risk & Local Behavior)
 
@@ -18,7 +18,7 @@ An unofficial [Magpie](https://github.com/magpie-ai) provider plugin (`google-ai
 
 | Provider | Endpoint & Client | Models | Quota / Allowance Pool |
 | --- | --- | --- | --- |
-| **`google-ai-plan`** (`Google AI Ultra (OpenCode)`) | Gemini API per-user Google AI Ultra quota through OpenCode's "Connect with Gemini" (`google-ai-plan`) client over `opencode acp` | OpenCode's `google-ai-plan/*` models (e.g., Gemini 4 Hydrogen, Gemini 4 Neon, Gemini 4 Carbon, Gemini 3.5 Flash Lite) | Google's per-user third-party app monthly allowance for Google AI Ultra (separate from Antigravity's pool) |
+| **`google-ai-plan`** (`Google AI Plan (OpenCode)`) | Gemini API per-user Google AI Ultra quota through OpenCode's "Connect with Gemini" (`google-ai-plan`) client over `opencode acp` | OpenCode's `google-ai-plan/*` models (Gemini Helium, Gemini 4 Hydrogen, Gemini 4 Neon, Gemini 4 Carbon, Gemini 3.5 Flash-Lite, Gemini Flash-Lite Latest) | Google's per-user third-party app monthly allowance for Google AI Ultra (separate from Antigravity's pool) |
 | **`agy-tui`** (Antigravity) | Antigravity's backend driven through `agy`'s interactive TUI | Models offered inside Antigravity (`agy`) | Antigravity's own quota pool |
 | **`gcp-ai`** (Vertex AI) | Google Cloud Vertex AI enterprise API | Vertex AI deployed Gemini & partner models | Paid GCP project billing / Vertex AI quotas |
 | **`gemini-web`** | Consumer `gemini.google.com` web app endpoint | Consumer Gemini web chat models | Consumer Gemini web app limits |
@@ -34,7 +34,7 @@ An unofficial [Magpie](https://github.com/magpie-ai) provider plugin (`google-ai
 
 ## Prerequisites
 
-1. **OpenCode CLI v2.5+** installed and signed in with an eligible Google AI Ultra account:
+1. **OpenCode CLI v2.6.5+** (or v2.5+ without Gemini Helium) installed and signed in with an eligible Google AI Ultra account:
    ```bash
    opencode auth login
    opencode auth list

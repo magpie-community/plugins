@@ -4,12 +4,18 @@
 #
 #   packages/factory/scripts/droid-check.sh [version] [out]
 #
-# version is a droid release (default: Factory's LATEST). It downloads that
-# release's droid for this OS and CPU from downloads.factory.ai, checks it
-# against the SHA-256 Factory publishes beside it, and runs it once, offline
-# and in a home of its own, with droid-models.mjs preloaded, which prints
-# droid's picker and registry and exits before droid's own code starts.
-# droid-diff.mjs then compares that with index.mjs's MODELS.
+# version is a droid release (default: npm's latest). droid's README has it
+# installed with `npm install -g droid`; that package's binary for each OS
+# and CPU is one of Factory's own @factory/cli-<os>-<arch> packages. This
+# downloads the one for this machine from npm's registry, checks it against
+# the SHA-512 the registry publishes for it, and runs it once, offline and in
+# a home of its own, with droid-models.mjs preloaded, which prints droid's
+# picker and registry and exits before droid's own code starts. droid-diff.mjs
+# then compares that with index.mjs's MODELS.
+#
+# Factory's own host isn't asked: its releases/LATEST, which this read the
+# version from, answers 403 from anywhere (seen since 2026-12-20), just as a
+# file that was never there does.
 #
 # out (default ./droid-check) gets:
 #   droid-<version>-models.json  what droid has, as the tests' testdata keeps it
@@ -25,7 +31,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 version=${1:-}
 out=${2:-$PWD/droid-check}
-base=https://downloads.factory.ai/factory-cli/releases
+registry=https://registry.npmjs.org
 
 fail() {
   echo "droid-check: $*" >&2
@@ -35,10 +41,7 @@ fail() {
 done=
 trap 'rc=$?; [ -n "${work:-}" ] && rm -rf "$work"; [ -z "$done" ] && [ $rc -ne 0 ] && exit 2; exit $rc' EXIT
 
-if [ -z "$version" ]; then
-  version=$(curl -fsSL --retry 3 "$base/LATEST" | tr -d '[:space:]') || fail "LATEST can't be read"
-fi
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "not a droid version: $version"
+[ -z "$version" ] || [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "not a droid version: $version"
 
 case $(uname -s) in
   Linux) os=linux ;;
@@ -56,16 +59,27 @@ out=$(cd "$out" && pwd)
 work=$(mktemp -d "$out/.work.XXXXXX")
 mkdir "$work/home"
 
-url=$base/$version/$os/$arch/droid
-curl -fsSL --retry 3 -o "$work/droid" "$url" || fail "$url can't be downloaded"
-want=$(curl -fsSL --retry 3 "$url.sha256" | awk '{print $1}') || fail "$url.sha256 can't be read"
-if command -v sha256sum >/dev/null; then
-  got=$(sha256sum "$work/droid" | awk '{print $1}')
-else
-  got=$(shasum -a 256 "$work/droid" | awk '{print $1}')
-fi
-[[ $want =~ ^[0-9a-f]{64}$ ]] || fail "$url.sha256 is not a SHA-256: $want"
-[ "$got" = "$want" ] || fail "$url is $got, Factory publishes $want"
+# npm's word on a package's version, "latest" included
+manifest() {
+  curl -fsSL --retry 3 "$registry/$1/$2" || fail "$registry/$1/$2 can't be read"
+}
+release=$(manifest droid "${version:-latest}")
+version=$(jq -r '.version // ""' <<<"$release") || fail "npm's droid is not JSON"
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "not a droid version: $version"
+# the binary's package is named and pinned by droid's own
+cli=cli-$os-$arch
+pinned=$(jq -r --arg p "@factory/$cli" '.optionalDependencies[$p] // ""' <<<"$release")
+[[ $pinned =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "droid $version pins no @factory/$cli: $pinned"
+want=$(manifest "@factory/$cli" "$pinned" | jq -r '.dist.integrity // ""') || fail "@factory/$cli $pinned has no manifest"
+[[ $want =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || fail "@factory/$cli $pinned has no SHA-512: $want"
+
+url=$registry/@factory/$cli/-/$cli-$pinned.tgz
+curl -fsSL --retry 3 -o "$work/cli.tgz" "$url" || fail "$url can't be downloaded"
+got=sha512-$(openssl dgst -sha512 -binary "$work/cli.tgz" | openssl base64 -A)
+[ "$got" = "$want" ] || fail "$url is $got, npm publishes $want"
+# the one file, by its content alone: nothing else in the tarball is written
+tar -xzOf "$work/cli.tgz" package/bin/droid >"$work/droid" || fail "$url has no bin/droid"
+[ -s "$work/droid" ] || fail "$url has an empty bin/droid"
 chmod +x "$work/droid"
 
 # offline runs a command with no network at all.
@@ -83,8 +97,12 @@ offline() {
   fi
 }
 
-# A probe first: what runs under offline must not reach anything.
-if offline curl -fsS -m 10 -o /dev/null "$base/LATEST" 2>/dev/null; then
+# A probe first: what runs under offline must not reach anything. The same
+# request has to answer with the network on, or its failing offline would say
+# nothing.
+probe=$registry/droid/latest
+curl -fsS -m 30 --retry 3 -o /dev/null "$probe" || fail "$probe doesn't answer, so it can't show that offline is offline"
+if offline curl -fsS -m 10 -o /dev/null "$probe" 2>/dev/null; then
   fail "the network is still reachable offline"
 fi
 

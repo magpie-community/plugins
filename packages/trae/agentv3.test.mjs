@@ -1,0 +1,308 @@
+// Trae CN's agent task (plugins#2204): the sealed body, the task asked
+// for a chat, its events read back, and the plugin asking it once
+// llm_utils_chat answers 4011.
+import "./nonet.mjs"
+import { afterEach, expect, test } from "bun:test"
+import { TraeCNAuthPlugin, _internal } from "./index.mjs"
+import { fakeTrae, json, signedIn, sse } from "./fake.mjs"
+import { flatten, seal, toolsOf, unseal, v3Body, v3Parts, V3_PATH } from "./agentv3.mjs"
+
+let f
+afterEach(() => f?.close())
+
+const CHAT = "POST /api/agent/v3/llm_utils_chat"
+const TASK = "POST " + V3_PATH
+const WEATHER = [{ type: "function", function: { name: "weather", description: "the weather", parameters: { type: "object", properties: { city: { type: "string" } } } } }]
+
+async function* events(list) {
+  for (const [event, data] of list) yield { event, data }
+}
+const helpers = { tokensOf: _internal.tokensOf ?? ((u) => u), callId: () => "call_new" }
+async function read(list, tools = []) {
+  const out = []
+  for await (const p of v3Parts(events(list), tools, helpers)) out.push(p)
+  return out
+}
+
+test("seal is the client's wire format: pin the salt, the nonce first, the time its AAD", () => {
+  const salt = Buffer.from([0, 1, 2, 3, 4, 5, 6, 7])
+  const nonce = Buffer.from([...Array(12).keys()])
+  const s = seal('{"hello":"world"}', { salt, nonce, at: 1700000000 })
+  expect(s.pin).toBe("0001020304050607")
+  expect(s.at).toBe("1700000000")
+  const blob = Buffer.from(s.body, "base64")
+  expect(blob.subarray(0, 12)).toEqual(nonce)
+  expect(blob.length).toBe(12 + 17 + 16)
+  expect(unseal(s.body, s.pin, s.at)).toBe('{"hello":"world"}')
+  expect(() => unseal(s.body, s.pin, "1700000001")).toThrow()
+  expect(() => unseal(s.body, "0001020304050608", s.at)).toThrow()
+  // a fresh salt and nonce each time
+  expect(seal("x").body).not.toBe(seal("x").body)
+})
+
+test("flatten: the system apart, the turns as the client writes them, a tool's call and result named", () => {
+  const flat = flatten([
+    { role: "system", content: "be brief" },
+    { role: "developer", content: [{ type: "text", text: "and kind" }] },
+    { role: "user", content: [{ type: "text", text: "look" }, { type: "image_url", image_url: { url: "data:image/png;base64,AA" } }] },
+    { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "weather", arguments: '{"city":"Rome"}' } }] },
+    { role: "tool", tool_call_id: "c1", content: "sunny" },
+  ])
+  expect(flat.system).toBe("be brief\n\nand kind")
+  expect(flat.prompt).toBe([
+    "User: look\n[历史图片（早前轮次已发过，本轮未重新附上）]",
+    'Assistant:\n[Assistant called tool weather (call_id=c1) with arguments: {"city":"Rome"}]',
+    "Tool result (call_id=c1, name=weather):\nsunny",
+  ].join("\n\n"))
+  // an image in the turn being asked needs an upload, which isn't made here
+  expect(flatten([{ role: "user", content: "a" }, { role: "assistant", content: "b" }, { role: "user", content: [{ type: "image_url", image_url: { url: "x" } }] }])).toBeNull()
+  expect(flatten([])).toBeNull()
+})
+
+test("v3Body asks the base model as a SOLO task, the tools as the client's MCP server", () => {
+  const req = { model: "glm-5", messages: [{ role: "system", content: "rules" }, { role: "user", content: "hi" }], tools: WEATHER }
+  const b = v3Body(req, { uid: "u-1", deviceId: "123456789012345", token: "jwt" }, "glm-5", { conv: "conv-1", effort: "high", now: new Date("2026-12-22T08:00:00Z") })
+  expect(b.config_name).toBe("glm-5")
+  expect(b.model_name).toBe("glm-5")
+  expect(b.agent_version).toBe("v3")
+  expect(b.agent_type).toBe("solo_agent")
+  expect(b.conversation_id).toBe("conv-1")
+  expect(b.session_id).toMatch(/^[0-9a-f]{24}$/)
+  expect(b.user_id).toBe("u-1")
+  expect(b.device_id).toBe("123456789012345")
+  expect(b.extra).toEqual({ auth_token: "jwt", user_scope: "marscode" })
+  expect(JSON.parse(b.query)).toEqual([{ type: "text", data: { content: "User: hi" } }])
+  expect(b.user_input.messages).toEqual([{ type: "text", text_content: "User: hi" }])
+  // a map: a list here is a 400
+  expect(b.mcp_tool_name).toEqual({ client: ["weather"] })
+  expect(b.mcp_tool_list[0].server_name).toBe("client")
+  expect(b.mcp_tool_list[0].tools[0]).toEqual({ name: "weather", full_label: "client_weather", description: "the weather", input_schema: JSON.stringify(WEATHER[0].function.parameters) })
+  expect(b.raw_rules).toEqual([{ file_path: "SYSTEM_INSTRUCTIONS.md", content: "rules", rule_type: "always_apply" }])
+  expect(b.reasoning_effort_level).toBe("high")
+  const vars = JSON.parse(b.render_context.variables)
+  expect(vars.custom_agent_prompt).toBe("rules")
+  expect(vars.powered_by).toBe("glm-5")
+  expect(vars.date).toBe("2026-12-22")
+  expect(vars.current_time).toBe("20261222 00:00:00, Tuesday")
+  expect(vars.input).toBe("User: hi")
+  // tool_choice none sends no tools; a named one only that one
+  expect(toolsOf({ tools: WEATHER, tool_choice: "none" })).toEqual({ list: [], names: {} })
+  expect(toolsOf({ tools: [...WEATHER, { type: "function", function: { name: "calc" } }], tool_choice: { type: "function", function: { name: "calc" } } }).names).toEqual({ client: ["calc"] })
+  expect(v3Body({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }, { uid: "u" }, "glm-5").raw_rules).toEqual([])
+  expect(v3Body({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }, { uid: "u" }, "glm-5").reasoning_effort_level).toBeUndefined()
+})
+
+test("v3Parts: thought is the answer, reasoning_content the reasoning, the bookkeeping left out", async () => {
+  const out = await read([
+    ["task_created", { task_id: "t", agent_run_id: "r" }],
+    ["model_config", { model_name: "deepseek-v4.1-flash-1214__max" }],
+    ["thought", { reasoning_content: "think-1" }],
+    ["thought", { thought: "Hel" }],
+    ["thought", { thought: "lo" }],
+    ["thought", { reasoning_content: "think-2" }],
+    ["token_usage", { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 }],
+    ["turn_completion", { task_completion: true }],
+  ])
+  expect(out.filter((p) => p.text).map((p) => p.text).join("")).toBe("Hello")
+  expect(out.filter((p) => p.reasoning).map((p) => p.reasoning).join("")).toBe("think-1think-2")
+  expect(out.some((p) => p.usage)).toBe(true)
+  expect(out.at(-1)).toEqual({ finish: "stop" })
+})
+
+test("v3Parts: run_mcp's calls unwrapped, their pieces put together, in order", async () => {
+  const mcp = (id, name, args) => ["tool_call", { toolcall_id: id, tool_name: "run_mcp", arguments: JSON.stringify({ server_name: "client", tool_name: name, args }) }]
+  const out = await read([
+    ["task_created", { task_id: "t" }],
+    mcp("call_1", "weather", { city: "Par" }),
+    mcp("call_1", "weather", { city: "Paris" }),
+    mcp("call_2", "calc", '{"expr":"1'),
+    mcp("call_2", "calc", '+1"}'),
+    mcp("call_3", "client_weather", { city: "Rome" }),
+    ["tool_call", { toolcall_id: "c4", tool_name: "web_search", arguments: { query: "x" } }],
+    ["turn_completion", { task_completion: true }],
+  ], [...WEATHER, { type: "function", function: { name: "calc" } }])
+  const calls = out.filter((p) => p.call).map((p) => p.call)
+  expect(calls.map((c) => [c.id, c.name, JSON.parse(c.arguments)])).toEqual([
+    ["call_1", "weather", { city: "Paris" }],
+    ["call_2", "calc", { expr: "1+1" }],
+    ["call_3", "weather", { city: "Rome" }],
+    ["c4", "web_search", { query: "x" }],
+  ])
+  expect(out.at(-1)).toEqual({ finish: "tool_calls" })
+})
+
+test("v3Parts: the task's error, an empty turn and a stream cut before its end are errors", async () => {
+  expect(await read([["error", { code: 4026, message: "context too long" }]])).toEqual([{ error: "context too long", code: 4026 }])
+  const silent = await read([["obtain_context", { contexts: ["chat_memory"] }], ["turn_completion", { task_completion: false }]])
+  expect(silent).toHaveLength(1)
+  expect(silent[0].error).toContain("nothing said")
+  const cut = await read([["thought", { thought: "partial" }]])
+  expect(cut.at(-1).error).toContain("ended before its turn did")
+})
+
+// the plugin: llm_utils_chat answers 4011 on every device, the task answers
+async function plugin(auth = signedIn()) {
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  const opts = await hooks.auth.loader(async () => auth)
+  return (body) => opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify(body) })
+}
+const opened = (r) => JSON.parse(unseal(r.text, r.headers.get("x-request-pin"), r.headers.get("x-requested-at")))
+
+test("a 4011 on llm_utils_chat is asked of the agent task, which then goes first for the account", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, () => sse([["task_created", { task_id: "t" }], ["thought", { thought: "hi from v3" }], ["token_usage", { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 }], ["turn_completion", { task_completion: true }]]))
+  const send = await plugin()
+  const res = await send({ model: "glm-5", messages: [{ role: "user", content: "hi" }] })
+  expect(res.status).toBe(200)
+  expect(res.headers.get("X-Magpie-Sign-In")).toBe("renewed")
+  expect((await res.json()).choices[0].message.content).toBe("hi from v3")
+  const tasks = f.seen.filter((r) => r.path === V3_PATH)
+  expect(tasks).toHaveLength(1)
+  const t = tasks[0]
+  expect(t.headers.get("authorization")).toBe("Cloud-IDE-JWT jwt-1")
+  expect(t.headers.get("x-device-id")).toMatch(/^[1-9]\d{14}$/)
+  expect(t.headers.get("x-machine-id")).toMatch(/^[0-9a-f]{64}$/)
+  const body = opened(t)
+  expect(body.model_name).toBe("glm-5")
+  expect(body.user_id).toBe("u-1")
+  expect(body.device_id).toBe(t.headers.get("x-device-id"))
+  const chats = f.seen.filter((r) => r.path === "/api/agent/v3/llm_utils_chat").length
+  expect(chats).toBeGreaterThan(0)
+  // the next chat goes to the task first, llm_utils_chat not asked
+  const again = await send({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] })
+  expect(again.status).toBe(200)
+  expect(await again.text()).toContain("hi from v3")
+  expect(f.seen.filter((r) => r.path === "/api/agent/v3/llm_utils_chat").length).toBe(chats)
+  expect(f.seen.filter((r) => r.path === V3_PATH)).toHaveLength(2)
+})
+
+test("a -max model is asked of the task as its base model", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, () => sse([["thought", { thought: "ok" }], ["turn_completion", { task_completion: true }]]))
+  const send = await plugin()
+  const res = await send({ model: "glm-5-max", messages: [{ role: "user", content: "hi" }] })
+  expect(res.status).toBe(200)
+  const tasks = f.seen.filter((r) => r.path === V3_PATH)
+  expect(tasks).toHaveLength(1)
+  expect(opened(tasks[0]).model_name).toBe("glm-5")
+  expect(opened(tasks[0]).config_name).toBe("glm-5")
+})
+
+test("a model whose own name ends in -max is asked of the task under that name, not cut to a model Trae doesn't have", async () => {
+  // MingZee_mz on X: Trae CN lists qwen4-max as itself (not a Max of
+  // "qwen4"); cut to "qwen4" the task refused it, and the chat's 4011
+  // went out as a rate limit while deepseek answered on the same account
+  f = fakeTrae()
+  const listed = ["qwen4-max", "qwen3.8-max", "deepseek-v4.1-flash"]
+  f.route("POST /api/ide/v1/batch_get_detail_param", () => json({ function_configs: [
+    { function: "solo_agent", config_info_list: listed.map((n) => ({ config_name: n, usage: "chat_completion", display_config: { display_name: n }, model_detail_list: [{ model_name: n + "__dev", max_tokens: 32000 }] })) },
+  ] }))
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, (r) => {
+    const name = opened(r).config_name
+    if (!listed.includes(name)) return sse([["error", { code: 4001, message: "config item is empty" }]])
+    return sse([["thought", { thought: "from " + name }], ["turn_completion", { task_completion: true }]])
+  })
+  const send = await plugin()
+  for (const model of listed) {
+    const res = await send({ model, messages: [{ role: "user", content: "hi" }] })
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("from " + model)
+  }
+  expect(f.seen.filter((r) => r.path === V3_PATH).map((r) => opened(r).config_name)).toEqual(listed)
+})
+
+test("the task refused too: the 4011 goes out as before, and the task isn't asked first next time", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, () => sse([["error", { code: 4011, message: "task limited" }]]))
+  const send = await plugin()
+  const res = await send({ model: "glm-5", messages: [{ role: "user", content: "hi" }] })
+  expect(res.status).toBe(429)
+  expect((await res.json()).error.message).toContain("limited (code 4011)")
+  expect(f.seen.filter((r) => r.path === V3_PATH)).toHaveLength(1)
+  const firstChat = f.seen.length
+  await send({ model: "glm-5", messages: [{ role: "user", content: "hi" }] })
+  // llm_utils_chat first again
+  expect(f.seen[firstChat].path).toBe("/api/agent/v3/llm_utils_chat")
+})
+
+test("the task refusing the request, not the account: its own refusal goes out, no rate limit, and the task stays first", async () => {
+  // llm_utils_chat answers the account 4011 whatever it is asked; the
+  // task answers deepseek and refuses a model it doesn't take with 4001.
+  // That 4001 is the reason, and a 429 would rest an account that works
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, (r) => opened(r).config_name === "deepseek-v4.1-flash"
+    ? sse([["thought", { thought: "ok" }], ["turn_completion", { task_completion: true }]])
+    : sse([["error", { code: 4001, message: "config item is empty" }]]))
+  const send = await plugin()
+  expect((await send({ model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] })).status).toBe(200)
+  const chats = () => f.seen.filter((r) => r.path === "/api/agent/v3/llm_utils_chat").length
+  const before = chats()
+  const res = await send({ model: "not-a-task-model", messages: [{ role: "user", content: "hi" }] })
+  expect(res.status).not.toBe(429)
+  expect(res.status).toBeGreaterThanOrEqual(400)
+  expect(res.headers.get("retry-after")).toBeNull()
+  const said = (await res.json()).error.message
+  expect(said).toContain("config item is empty (code 4001)")
+  expect(said).toContain("agent task")
+  // llm_utils_chat was still asked for it (it might have answered)
+  expect(chats()).toBeGreaterThan(before)
+  // the account still goes to the task first
+  const after = chats()
+  expect((await send({ model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] })).status).toBe(200)
+  expect(chats()).toBe(after)
+})
+
+test("the task's 4011 or a server error is not taken for a refusal of the request: the 4011 goes out as before", async () => {
+  for (const task of [
+    () => sse([["error", { code: 4011, message: "task limited" }]]),
+    () => sse([["error", { code: 4008, message: "no credits" }]]),
+    () => new Response("upstream down", { status: 503 }),
+    () => json({ code: 1001, message: "not logged in" }, 401),
+  ]) {
+    f?.close()
+    f = fakeTrae()
+    f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+    f.route(TASK, task)
+    const send = await plugin()
+    const res = await send({ model: "glm-5", messages: [{ role: "user", content: "hi" }] })
+    expect(res.status).toBe(429)
+    expect((await res.json()).error.message).toContain("limited (code 4011)")
+  }
+})
+
+test("the task answering 200 with a JSON error is a refusal, not an empty answer", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, () => new Response(JSON.stringify({ code: 4011, message: "rate limited" }), { headers: { "content-type": "application/json" } }))
+  const send = await plugin()
+  const res = await send({ model: "glm-5", messages: [{ role: "user", content: "hi" }] })
+  expect(res.status).toBe(429)
+})
+
+test("a task the client can't carry (an image in this turn) leaves the 4011 as it was", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, () => sse([["thought", { thought: "ok" }], ["turn_completion", { task_completion: true }]]))
+  const send = await plugin()
+  const res = await send({ model: "glm-5", messages: [{ role: "user", content: [{ type: "text", text: "see" }, { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } }] }] })
+  expect(res.status).not.toBe(200)
+  expect(f.seen.filter((r) => r.path === V3_PATH)).toHaveLength(0)
+})
+
+test("Trae Global and an enterprise seat never ask the task", async () => {
+  f = fakeTrae("trae-global")
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, () => sse([["thought", { thought: "ok" }], ["turn_completion", { task_completion: true }]]))
+  const { TraeGlobalAuthPlugin: TraeAuthPlugin } = await import("./index.mjs")
+  if (TraeAuthPlugin) {
+    const hooks = await TraeAuthPlugin({ client: {} })
+    const opts = await hooks.auth.loader(async () => signedIn())
+    await opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }) }).catch(() => null)
+  }
+  expect(f.seen.filter((r) => r.path === V3_PATH)).toHaveLength(0)
+})

@@ -15,7 +15,7 @@ let routingReads
 let routingParsed
 beforeAll(async () => {
   // as usage.test.mjs: run with HOME=$(mktemp -d) bun test
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   ;({ _internal } = await import("./index.mjs"))
   ;({ routingReads, routingParsed } = _internal)
 })

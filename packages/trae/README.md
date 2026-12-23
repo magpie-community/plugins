@@ -67,7 +67,8 @@ chat is asked with that stored device. After the model host answers it
 device once that answers. A 1001 on it is answered as the stored device's
 4011, and later chats use the stored device and are not asked that way
 again. Signing in again is what changes the device the token was
-issued for. An account refused on every device is unchanged (plugins#2409).
+issued for. An account refused on every device is then asked through Trae
+CN's agent task (below).
 The daily check-in uses a 15-digit id (the device itself when
 already 15 digits, else one made from it; see Daily check-in).
 
@@ -78,7 +79,9 @@ Each provider has a second way, **Trae CN enterprise account (browser)** or
 realm's enterprise console's own authorization page
 (`console.enterprise.trae.cn/authorization` or
 `console.enterprise.trae.ai/authorization`) with the same parameters and
-callback. There the seat signs in with its TRAE enterprise email and
+callback, except `auth_from=trae` (since 0.2.87; `auth_from=solo` is refused
+on migrated DoubaoTeam/DoubaoFlagship enterprise plans with "TraeWork 已升级为全新的
+TRAE", #2823). There the seat signs in with its TRAE enterprise email and
 password, the Doubao/Feishu tab, or the company's SSO. Since November 2026
 trae.cn's own page sends a signed-out browser to a Doubao/Feishu account
 sign-in (accounts.doubao.com) that has no way to an enterprise seat, so an
@@ -539,6 +542,36 @@ DeepSeek V4 Pro and DeepSeek V4 Flash; Trae Global's serves GPT-5.4,
 Gemini 3 Flash, Kimi K2.5, MiniMax M2 and DeepSeek V3.2. The live list
 replaces either.
 
+### Trae CN's agent task (0.2.83)
+
+From 2026-12-21 Trae CN answers 4011 to every `llm_utils_chat` of some
+accounts, on every model, device and function, while the official app keeps
+chatting on the same account. The app chats as a SOLO agent task,
+`POST /api/agent/v3/create_agent_task` on the billing host, and that task
+answered those accounts with 200 (plugins#2204). So when `llm_utils_chat`
+ends on a 4011, the same request is asked once of the task, as the account's
+15/64 chat device and the base model (never a Max's `-max` id; a model
+listed under a name of its own that ends in `-max`, such as `qwen4-max`, is
+asked under that name, 0.2.84). If it answers,
+that answer goes back, and the account's chats go to the task first for an
+hour, `llm_utils_chat` being asked again after that or as soon as the task
+fails. If the task refuses too with a 4011, a quota or sign-in code or a
+server error, the 4011 goes out as before. If it refuses the request itself
+(a code of its own, such as a 4001 for a model it doesn't take), that
+refusal goes out instead, with its code, as a 502 or Trae's own status and
+not a 429, and the account's chats still go to the task first (0.2.85).
+
+The task's body is sealed as the client seals it: AES-256-GCM under the
+client's key with its first 8 bytes XORed with a random salt (sent hex as
+`X-Request-Pin`), the request time in seconds (`X-Requested-At`) as the
+additional data. The conversation goes as one prompt, the system's words as
+an always-applied rule, the tools as an MCP server named `client`; a call
+comes back as `run_mcp` and is unwrapped to the tool the model called.
+Trae Global and enterprise seats don't use it. A turn that sends an image is
+not asked of the task (it takes a picture only uploaded, which the plugin
+doesn't do yet); images of earlier turns go as a placeholder line.
+`MAGPIE_TRAE_DEBUG=1` logs each task asked and how it answered.
+
 ### When an ask doesn't become an answer
 
 An ask that never becomes an answer is asked again, up to three asks
@@ -656,6 +689,7 @@ IDE may therefore ask you to sign in again after magpie renews.
 | 401 / code 1001 (both), 20101 (Global) | 401, and the account is marked for a new sign-in |
 | code 4008 / 1005 / 4011 (quota, plan, rate limit; both) | 429 |
 | Trae CN's 4008 once the account's credits page, read the same Beijing day, has no pack with credits left (0.2.82, plugins#2765) | 429 with Trae's words, `(code 4008)` and `resets_at` in the error: the next 00:00 Beijing time, when the day's check-in can give credits again. magpie rests the account until then instead of asking it every 15 minutes, and asks it again sooner when a reading finds credits (a check-in, a pack bought) |
+| Trae CN's 4011 from `llm_utils_chat` while the agent task refused the same request with a code of its own (0.2.85) | the task's words and code, as a 502 or Trae's status, saying it was asked of the agent task and that `llm_utils_chat` answers the account 4011 |
 | Trae CN's 4011, on every request of an account for 30 minutes with nothing answered between, or on its first request after 30 minutes with none asked (0.2.72) | 429 saying how long, that it isn't a short rate limit, and what others found (the app works, a new sign-in doesn't help; plugins#2409), with `Retry-After: 1800`; before that, Trae's words and `(code 4011)` |
 | code 1005 naming a plan (`extra` `{"plan":2}`), from any function | 403 "the model … is not available to this account's plan", naming the account's plan, the plans the model is on, up to six models the plan has, the code, the model and the functions tried; the model is left out of that account's list |
 | Anything else | Trae's message and code, as a 502 or Trae's own status. A chat's refusal with no message but an `extra` names the `extra` instead (its first 300 characters, 0.2.77, #2701): a code the plugin doesn't know (Trae CN enterprise's 4227) is an error, not a reason to move the seat onto the gateway |

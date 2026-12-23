@@ -177,6 +177,14 @@ first refusal and adds `first at <time>; not sent to WorkBuddy`, so in
 magpie's routing records a repeat reads apart from a new refusal. The first
 refusal's answer has no such words.
 
+Since 0.2.81 a renewal in a request is made only under magpie's renewal
+lock of the account. When magpie can't take the lock, or can't read the
+sign-in as it is saved now, nothing is renewed that time: the access token
+goes on, and renewal is tried again later. Before, such a renewal went on
+without the lock, and could spend a refresh token another magpie process
+had just spent and saved, so WorkBuddy revoked the sign-in (12153; five
+accounts at once in plugins#2156).
+
 ## Requests
 
 Chats are chat completions (`@ai-sdk/openai-compatible`) at `<API>/chat/completions`.

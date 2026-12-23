@@ -27,7 +27,7 @@ import {
   usersValidate,
   freeGrant,
 } from "./lib/protocol.mjs"
-import { DECISION_MODEL_ID, bootModels, createCatalog, decisionModel, liveRowsOf, publicRowsOf } from "./lib/models.mjs"
+import { DECISION_MODEL_ID, bootModels, createCatalog, decisionModel, liveRowsOf, mergeModel, publicRowsOf } from "./lib/models.mjs"
 import { systemOneFetch } from "./lib/decision.mjs"
 import { cardOf } from "./lib/quota.mjs"
 import { ensureKey, pruneKeys } from "./lib/keys.mjs"
@@ -643,7 +643,14 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
         try {
           const rows = await catalog.forKey(key)
           if (!rows.length) return {}
-          return { ...Object.fromEntries(rows.map((r) => [r.id, r.model])), [DECISION_MODEL_ID]: decisionModel() }
+          // Prices come from the public models page each time, read again
+          // after its 10 minutes, not from the key's list (kept 6 hours), so
+          // a price the console changes reaches the rate within minutes. A
+          // failed read keeps the last one it had (or the list's own).
+          const metas = await catalog.meta().catch(() => [])
+          const byId = new Map(metas.map((m) => [m.id, m]))
+          const models = rows.map((r) => [r.id, byId.has(r.id) ? mergeModel(r.live, byId.get(r.id)) ?? r.model : r.model])
+          return { ...Object.fromEntries(models), [DECISION_MODEL_ID]: decisionModel(byId.get(DECISION_MODEL_ID)) }
         } catch (e) {
           // A refused key calls nothing; a failed read keeps the known set.
           if (e?.refused || e?.status === 401 || e?.status === 403) return {}

@@ -148,3 +148,14 @@ test("local models do not reuse the shared catalog for a known different native 
     assert.deepEqual(processes(kit), spawned)
   }, { platform: "darwin", storedSignIn: stored })
 })
+
+test("local models keep the host list while agy hasn't said what the account is offered", async () => {
+  await withKit(async kit => {
+    const { offered: _, ...unasked } = entry([...neon, ...claude])
+    save(kit, { [kit.agyPath]: unasked })
+    const spawned = processes(kit)
+    const models = await kit.models({ local: true })
+    assert.equal(models[fellBack], true, `listed as the account's whole list: ${Object.keys(models)}`)
+    assert.deepEqual(processes(kit), spawned)
+  })
+})

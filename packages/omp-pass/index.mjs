@@ -215,19 +215,19 @@ const page = (title, line) => `<!doctype html><meta charset="utf-8"><title>${NAM
 // inLock runs fn(stored) holding magpie's renewal lock of the account
 // (client.auth.lock), stored being its sign-in as saved now. Without one
 // (OpenCode, an older magpie) fn runs as it is, with nothing stored.
+// A lock that fails before fn runs (magpie couldn't take it, or couldn't read
+// the sign-in as saved now) is thrown on, and nothing is renewed: run without
+// it, fn could spend a refresh token another host spent and saved a moment
+// before (plugins#2156).
 async function inLock(client, fn) {
   const lock = client?.auth?.lock
   if (typeof lock !== "function") return fn(undefined)
   let ran = false
   let out
-  try {
-    await lock.call(client.auth, { path: { id: ID } }, async (stored) => {
-      ran = true
-      out = await fn(stored)
-    })
-  } catch (e) {
-    if (ran) throw e
-  }
+  await lock.call(client.auth, { path: { id: ID } }, async (stored) => {
+    ran = true
+    out = await fn(stored)
+  })
   return ran ? out : fn(undefined)
 }
 
