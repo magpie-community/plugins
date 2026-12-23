@@ -155,7 +155,8 @@ permitted: …`）。magpie 对这种错误的处理是**问组里的下一个�
 控制台首页加载时会 `POST /users/free-grant` 领当月免费墨点（幂等，没有按钮）。
 本插件**不再自动调用这个接口**；改由 magpie 的 `auth.checkin` 钩子承接：
 只有你在 magpie 里为该供应商的「签到」开启时，magpie 才会每天执行一次（幂等，
-已领取返回 `done`）。未绑定手机号返回 `ineligible`，卡片不会因此报错。
+已领取返回 `done`）。未绑定手机号，或平台没有给这个账号发放（`has_received` 为
+`false`，原因取自 `grant_check.reason`）时返回 `ineligible`，第二天再问，卡片不会因此报错。
 
 ## 安装
 
@@ -291,7 +292,9 @@ holds a price, so before the page is first read a model has neither.
 
 The daily free ink points (`POST /users/free-grant`) run through magpie's
 check-in hook when you turn it on, once a day, idempotent; an account without a
-bound phone number reports `ineligible`.
+bound phone number, or one the platform grants nothing (`has_received: false`,
+with `grant_check.reason` as why), reports `ineligible` and is asked again the
+next day.
 
 ## License
 
