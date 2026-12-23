@@ -19,7 +19,7 @@ export async function checkLocation(token, project, location, timeout = 15000) {
   return {
     ok: response.ok, status: response.status, ms: Date.now() - started,
     ...(body?.locationId ? { locationId: body.locationId } : {}),
-    ...(body?.error?.message ? { error: String(body.error.message).split("\n")[0] } : {}),
+    ...saidOf(body, response.status),
   }
 }
 
@@ -41,8 +41,24 @@ export async function checkModel(token, project, location, model, timeout = 2000
   return {
     model, ok: response.ok, status: response.status, ms: Date.now() - started,
     ...(body?.totalTokens !== undefined ? { tokens: body.totalTokens } : {}),
-    ...(body?.error?.message ? { error: String(body.error.message).split("\n")[0] } : {}),
+    ...saidOf(body, response.status),
   }
+}
+
+// saidOf is what the vendor said, in its own words: a quota answer names
+// the quota (RESOURCE_EXHAUSTED) before the message, so a row reads as the
+// quota or capacity it is rather than as a plain failure (#2791).
+function saidOf(body, status) {
+  const message = body?.error?.message ? String(body.error.message).split("\n")[0] : ""
+  const named = body?.error?.status ? String(body.error.status) : ""
+  if (status === 429) {
+    return {
+      quota: true,
+      ...(named ? { quotaStatus: named } : {}),
+      ...(message ? { error: named ? `${named}: ${message}` : message } : {}),
+    }
+  }
+  return message ? { error: message } : {}
 }
 
 // A location that answers, or refuses for a reason about the project or the
@@ -59,7 +75,11 @@ export async function testEndpoint(settings = {}, { models = [], timeout = 20000
   try { locationTest = await checkLocation(token, identity.project, location) }
   catch (error) { locationTest = { ok: false, ms: 0, error: error.name === "TimeoutError" ? "no answer in time" : error.message } }
   if (!locationTest.ok) {
-    return { ...where, authMode: identity.authMode, reachable: !UNUSABLE.has(locationTest.status), locationTest, models: [] }
+    return {
+      ...where, authMode: identity.authMode, reachable: !UNUSABLE.has(locationTest.status),
+      ...(locationTest.quota ? { quota: true } : {}),
+      locationTest, models: [],
+    }
   }
   const candidates = models.length ? models : ["gemini-2.5-flash"]
   const probes = []
@@ -68,24 +88,26 @@ export async function testEndpoint(settings = {}, { models = [], timeout = 20000
     catch (error) { probes.push({ model, ok: false, ms: 0, error: error.name === "TimeoutError" ? "no answer in time" : error.message }) }
   }
   return {
-    ...where, authMode: identity.authMode, reachable: true, locationTest, models: probes,
+    ...where, authMode: identity.authMode, reachable: true,
+    ...(probes.some((p) => p.quota) ? { quota: true } : {}),
+    locationTest, models: probes,
     served: probes.filter((p) => p.ok).map((p) => p.model),
   }
 }
 
 export function summarize(report) {
   const line = report.locationTest
-    ? `Location ${report.locationTest.ok ? "ok" : `failed (${report.locationTest.status ?? "no answer"})`} · ${report.locationTest.ms}ms${report.locationTest.error ? `\n  ${report.locationTest.error}` : ""}`
+    ? `Location ${report.locationTest.ok ? "ok" : report.locationTest.quota ? `quota exhausted (${report.locationTest.status})` : `failed (${report.locationTest.status ?? "no answer"})`} · ${report.locationTest.ms}ms${report.locationTest.error ? `\n  ${report.locationTest.error}` : ""}`
     : "Location not tested"
   const lines = [
-    `Endpoint ${report.reachable ? "reachable" : "UNREACHABLE"}: ${locationUrl(report.project, report.location)}`,
+    `Endpoint ${report.reachable ? "reachable" : report.quota ? "reachable, but the quota is exhausted" : "UNREACHABLE"}: ${locationUrl(report.project, report.location)}`,
     `Project ${report.project} · ${report.location}${report.account ? ` · ${report.account}` : ""}`,
     line,
   ]
   for (const probe of report.models) {
-    const verdict = probe.ok ? "ok" : probe.status ? `failed (${probe.status})` : "failed"
+    const verdict = probe.ok ? "ok" : probe.quota ? `quota exhausted (${probe.status})` : probe.status ? `failed (${probe.status})` : "failed"
     lines.push(`  ${probe.model}: ${verdict} · ${probe.ms}ms${probe.tokens !== undefined ? ` · ${probe.tokens} tokens` : ""}${probe.error ? `\n    ${probe.error}` : ""}`)
   }
-  if (report.models.length) lines.push(report.served.length ? `${report.served.length} of ${report.models.length} models answered` : "No model answered")
+  if (report.models.length) lines.push(report.served.length ? `${report.served.length} of ${report.models.length} models answered` : report.quota ? "No model answered: the quota is exhausted" : "No model answered")
   return lines.join("\n")
 }
