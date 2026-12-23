@@ -256,6 +256,18 @@ test("an error in the stream before any answer is a status magpie moves on from"
   expect((await res.json()).error.message).toContain("CONTENT_LENGTH_EXCEEDS_THRESHOLD")
 })
 
+// plugins#2881: the same line, on this API too (restricted.test.mjs)
+test("a model Kiro has taken from the account is a status here too", async () => {
+  const NOTICE = "Your access to this model is restricted. You can continue using other available models. Contact support if you believe this is a mistake."
+  const filtered = { type: "response.incomplete", response: { status: "incomplete", incomplete_details: { reason: "content_filter" }, usage: {} } }
+  for (const stream of [true, false]) {
+    kiro({ answers: [sse({ type: "response.output_text.delta", delta: NOTICE.slice(0, 30) }, { type: "response.output_text.delta", delta: NOTICE.slice(30) }, filtered)] })
+    const res = await generate(creds, {}, req({ stream }))
+    expect(res.status).toBe(404)
+    expect((await res.json()).error.message).toBe("The model claude-haiku-5.5 is not available on this Kiro account: " + NOTICE)
+  }
+})
+
 test("CreateResponse's refusals read as generateAssistantResponse's", () => {
   expect(JSON.parse(crRefusal(429, JSON.stringify({ error: { message: "m", code: "rate_limit_exceeded" } })))).toEqual({ message: "m", reason: "USER_REQUEST_RATE_EXCEEDED" })
   expect(JSON.parse(crRefusal(429, JSON.stringify({ message: "m", reason: "kiro:monthly_request_count", retryAfterMilliseconds: 10 }))))
