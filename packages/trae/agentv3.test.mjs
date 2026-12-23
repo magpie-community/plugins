@@ -109,6 +109,33 @@ test("v3Parts: thought is the answer, reasoning_content the reasoning, the bookk
   expect(out.at(-1)).toEqual({ finish: "stop" })
 })
 
+// the two token_usage events of one turn of plugins#2860
+const counted = (prompt, completion, reasoning, more = {}) => ["token_usage", {
+  name: "", prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion, cache_creation_input_tokens: 0,
+  cache_read_input_tokens: 0, reasoning_tokens: reasoning, prompt_tokens_total: 0, completion_tokens_total: 0, cluster: "normal_context", ...more,
+}]
+const usageOf = async (...counts) => (await read([["thought", { thought: "ok" }], ...counts, ["turn_completion", { task_completion: true }]])).find((p) => p.usage)?.usage
+
+test("v3Parts: a turn of several model calls counts what each of them wrote, on the first one's prompt", async () => {
+  expect(await usageOf(counted(198631, 5377, 5332), counted(204168, 10901, 9713))).toEqual({
+    prompt_tokens: 198631,
+    completion_tokens: 16278,
+    total_tokens: 214909,
+    completion_tokens_details: { reasoning_tokens: 15045 },
+    magpie_cache_unknown: true,
+  })
+  // what the cache read is said of the first prompt, so it's no more than it
+  const cached = await usageOf(counted(1000, 200, 0, { cache_read_input_tokens: 900 }), counted(1210, 50, 0, { cache_read_input_tokens: 1200 }))
+  expect(cached).toEqual({ prompt_tokens: 1000, completion_tokens: 250, total_tokens: 1250, cache_read_input_tokens: 900 })
+})
+
+test("v3Parts: one call's count, said once or again, is that call's", async () => {
+  const one = { prompt_tokens: 5480, completion_tokens: 44056, total_tokens: 49536, completion_tokens_details: { reasoning_tokens: 42350 }, magpie_cache_unknown: true }
+  expect(await usageOf(counted(5480, 44056, 42350))).toEqual(one)
+  expect(await usageOf(counted(5480, 100, 90), counted(5480, 44056, 42350))).toEqual(one)
+  expect(await usageOf()).toBeUndefined()
+})
+
 test("v3Parts: run_mcp's calls unwrapped, their pieces put together, in order", async () => {
   const mcp = (id, name, args) => ["tool_call", { toolcall_id: id, tool_name: "run_mcp", arguments: JSON.stringify({ server_name: "client", tool_name: name, args }) }]
   const out = await read([
@@ -305,4 +332,30 @@ test("Trae Global and an enterprise seat never ask the task", async () => {
     await opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }) }).catch(() => null)
   }
   expect(f.seen.filter((r) => r.path === V3_PATH)).toHaveLength(0)
+})
+
+test("the agent task's answer is logged like a chat's, and its reply counts every model call", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, () => sse([["thought", { thought: "hi" }], counted(1000, 200, 150), counted(1210, 50, 10), ["turn_completion", { task_completion: true }]]))
+  const said = []
+  const was = console.error
+  const debug = process.env.MAGPIE_TRAE_DEBUG
+  process.env.MAGPIE_TRAE_DEBUG = "1"
+  console.error = (...a) => said.push(a.join(" "))
+  let body
+  try {
+    const send = await plugin()
+    body = await (await send({ model: "glm-5", messages: [{ role: "user", content: "hi" }] })).json()
+  } finally {
+    console.error = was
+    if (debug === undefined) delete process.env.MAGPIE_TRAE_DEBUG
+    else process.env.MAGPIE_TRAE_DEBUG = debug
+  }
+  expect(body.usage).toMatchObject({ prompt_tokens: 1000, completion_tokens: 250, total_tokens: 1250, completion_tokens_details: { reasoning_tokens: 160 } })
+  const id = said.find((l) => l.includes("(agent task, glm-5) answered"))?.match(/request (\S+)/)?.[1]
+  expect(id).toBeTruthy()
+  const reply = said.find((l) => l.includes(`reply ${id} `))
+  expect(reply).toContain('"completion_tokens":250')
+  expect(reply).toContain("text_chars=2")
 })

@@ -79,7 +79,9 @@ Each provider has a second way, **Trae CN enterprise account (browser)** or
 realm's enterprise console's own authorization page
 (`console.enterprise.trae.cn/authorization` or
 `console.enterprise.trae.ai/authorization`) with the same parameters and
-callback. There the seat signs in with its TRAE enterprise email and
+callback, except `auth_from=trae` (since 0.2.87; `auth_from=solo` is refused
+on migrated DoubaoTeam/DoubaoFlagship enterprise plans with "TraeWork 已升级为全新的
+TRAE", #2823). There the seat signs in with its TRAE enterprise email and
 password, the Doubao/Feishu tab, or the company's SSO. Since November 2026
 trae.cn's own page sends a signed-out browser to a Doubao/Feishu account
 sign-in (accounts.doubao.com) that has no way to an enterprise seat, so an
@@ -568,7 +570,13 @@ comes back as `run_mcp` and is unwrapped to the tool the model called.
 Trae Global and enterprise seats don't use it. A turn that sends an image is
 not asked of the task (it takes a picture only uploaded, which the plugin
 doesn't do yet); images of earlier turns go as a placeholder line.
-`MAGPIE_TRAE_DEBUG=1` logs each task asked and how it answered.
+The task may answer one turn with several calls to the model, each with a
+`token_usage` of its own whose prompt holds what the turn has written so far.
+The turn's prompt, and what the cache read of it, are the first call's; its
+reply and reasoning are all the calls' together (plugins#2860, 0.2.88; the
+last call's alone went on before).
+`MAGPIE_TRAE_DEBUG=1` logs each task asked, how it answered and how its reply
+ended.
 
 ### When an ask doesn't become an answer
 

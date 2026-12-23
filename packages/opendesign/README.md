@@ -109,7 +109,7 @@ vendor's official X gives the current Eco rate as 0.27×, so it is 0.27× too
 takes out of the Design Plan allowance — not the catalog's cost word. The
 table in `rates.mjs` is the vendor's published one,
 [模型额度与使用说明](https://open-design.ai/zh/model-credits/) (read
-2026-12-18, re-checked 2026-12-19; Go, Plus, Pro and Max carry the same table). It applies only to
+2026-12-18, re-checked 2026-12-22; Go, Plus, Pro and Max carry the same table). It applies only to
 Coding Plan allowance; the vendor says the 1214 snapshot's 0.42× rate is a
 limited-time one and may change:
 
@@ -117,6 +117,7 @@ limited-time one and may change:
 | --- | --- |
 | DeepSeek V4.1 Flash 1214 (`deepseek-v4.1-flash`, `deepseek-v4.1-flash-1214`) | 0.42× |
 | DeepSeek V4.1 Flash Eco (`deepseek-v4.1-flash-eco`, `deepseek-v4.1-flash-eco-1214`) | 0.27× |
+| Kimi K3.2 Flash (`kimi-k3.2-flash`) | 0.75× |
 | DeepSeek V4 Flash, DeepSeek V4 Flash Vision Exp, DeepSeek V4 Pro, GLM-5.3 Flash, Hy4 Preview, Hunyuan 4 Flash, Kimi K2.7 Code, MiniMax M3.1 Flash, MiniMax M4 | 1× |
 | Claude Haiku 5.5, GPT-6 Luna, MiMo V2.6 Flash, MiMo V2.6 Pro | 4× |
 
@@ -127,6 +128,8 @@ Flash was upgraded to the 1214 version, and the vendor's pricing page lists
 the unsuffixed id under that name, so `deepseek-v4.1-flash` is 0.42× too; its
 "限时谷价" row is a time-limited promotional price, not a model id.
 `glm-5.3-flashx` is no longer named, so it falls back to its catalog word.
+Kimi K3.2 Flash is 0.75× in the vendor's table; its catalog word "low" would
+fall back to 0.5×, so the table names it.
 
 ### Video generation
 

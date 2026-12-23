@@ -1152,7 +1152,10 @@ async function browserSignIn(site, { enterprise = false } = {}) {
   })
   const q = new URLSearchParams({
     login_version: "1",
-    auth_from: "solo",
+    // Enterprise seats on migrated DoubaoTeam (420) / DoubaoFlagship (430)
+    // plans are refused when auth_from is "solo" ("TraeWork 已升级为全新的
+    // TRAE", #2823); the IDE channel "trae" completes the console callback.
+    auth_from: enterprise ? "trae" : "solo",
     login_channel: "native_ide",
     plugin_version: site.pluginVersion,
     auth_type: "local",
@@ -6221,7 +6224,8 @@ const makePlugin = (site) => async ({ client }) => {
                 return null
               }
               say("answered")
-              const out = await openai(req, ask.done ? ask.held : chain(ask.held, ask.it), () => ac.abort(), site)
+              const answer = ask.done ? ask.held : chain(ask.held, ask.it)
+              const out = await openai(req, traeDebug() ? debugEnd(rid, answer, 0, 0) : answer, () => ac.abort(), site)
               out.headers.set("X-Magpie-Sign-In", "renewed")
               return out
             }

@@ -276,7 +276,7 @@ test("the seed gives the eco schedule the model V4.1 Flash is", () => {
 })
 
 // the plan's deduction multipliers, "额度扣除倍率", published at
-// https://open-design.ai/zh/model-credits/ (read 2026-12-18, re-checked 2026-12-19)
+// https://open-design.ai/zh/model-credits/ (read 2026-12-18, re-checked 2026-12-22)
 test("the plan's multipliers are the vendor's own table, not the catalog's cost words", () => {
   expect(RATES).toEqual({
     "claude-haiku-5.5": 4,
@@ -292,6 +292,7 @@ test("the plan's multipliers are the vendor's own table, not the catalog's cost 
     "hy4-flash": 1,
     "hy4-preview": 1,
     "kimi-k2.7-code": 1,
+    "kimi-k3.2-flash": 0.75,
     "mimo-v2.6-flash": 4,
     "mimo-v2.6-pro": 4,
     "minimax-m3.1-flash": 1,
@@ -314,6 +315,7 @@ test("the plan's multipliers are the vendor's own table, not the catalog's cost 
     "hy4-flash": ["low", "x1"],
     "mimo-v2.6-flash": ["low", "x4"],
     "mimo-v2.6-pro": ["medium", "x4"],
+    "kimi-k3.2-flash": ["low", "x0.75"],
     "minimax-m4": ["low", "x1"],
     "brand-new-9": ["high", "x2"],
   }

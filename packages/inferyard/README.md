@@ -59,6 +59,10 @@ Then run `opencode auth login` and select **InferYard**.
   - Includes services on online paired remote nodes only when an active local loopback tunnel matches `(node_id, service_id)`. Remote services without an active local tunnel are skipped.
   - Model ID: `<node-slug>/<model>` (with `@<engine>` / `@<port>` disambiguation when needed).
   - Display name: `[<nodeName>] <model> (<engine>)`.
+- **`current`** (needs an InferYard Studio release after v0.0.69):
+  - A fixed model ID for whichever model is current in Studio. Pick it once and keep it when you start or select another model there.
+  - Requests go through Studio's loopback gateway, so `current` works only while Studio is open. Its context size is read when the model list is fetched.
+  - Older Studio versions list only the running models, as before.
 - **Dynamic per-service routing**:
   - Each inference request is rewritten to the target service's local `/v1/...` endpoint with `body.model` restored to the engine's real served model identifier, preserving streaming, tools, reasoning, and all other request fields.
   - If a newly started service is missing from cache, or a cached port refuses connections after a service restart, the plugin refreshes Studio's live service list once. If the service is stopped, it returns an OpenAI-formatted HTTP `503` error locally without sending prompts to the wrong port.
