@@ -2519,18 +2519,21 @@ function configKey(key) {
 // ZCode is on first, else Z.ai's, as ZCode lists them; one of another
 // account the profile names is left alone (meraki7304, #410). ZCode 4.2
 // writes the same entry as v2 — the array and the value keep their shape;
-// both prefixes are read.
-const LOCATION = /^project-key-location:v[12]:/
+// both prefixes are read. An account whose v1 and v2 sit side by side has
+// the v2 of them: it is what 4.2 wrote last, where the key now lives, and
+// the v1 names what it replaced — so among one account's entries the v2
+// goes first, the file's order kept within a version.
+const LOCATION = /^project-key-location:v([12]):/
 function ownLocation(store, key) {
   const set = readJSON(join(settingDir(), "setting.json"))
   const fams = set?.providerFamilyDomain === "bigmodel" ? ["bigmodel", "zai"] : ["zai", "bigmodel"]
   const found = []
   for (const [name, v] of Object.entries(store)) {
-    const prefix = LOCATION.exec(name)?.[0]
-    if (!prefix) continue
+    const m = LOCATION.exec(name)
+    if (!m) continue
     let at
     try {
-      at = JSON.parse(decodeURIComponent(name.slice(prefix.length)))
+      at = JSON.parse(decodeURIComponent(name.slice(m[0].length)))
     } catch {
       continue
     }
@@ -2541,13 +2544,14 @@ function ownLocation(store, key) {
     } catch {}
     const org = first(loc?.organizationId), project = first(loc?.projectId), apiKeyId = first(loc?.apiKeyId)
     if (!org || !project || !apiKeyId) continue
-    found.push({ site: at[1], origin: typeof at[0] === "string" ? at[0] : "", account: String(at[2] ?? ""), org, project, apiKeyId })
+    found.push({ ver: Number(m[1]), site: at[1], origin: typeof at[0] === "string" ? at[0] : "", account: String(at[2] ?? ""), org, project, apiKeyId })
   }
   for (const site of fams) {
     const { token, ids } = familyToken(store, key, site)
     if (!token) continue
     const mine = found.filter((l) => l.site === site && (!ids.length || ids.includes(l.account)))
     if (!mine.length) continue
+    mine.sort((a, b) => b.ver - a.ver)
     const l = mine[0]
     // the origin ZCode asked, when it is the site's own; else the site's API
     let origin = SITES[site].api

@@ -319,20 +319,24 @@ test("ZCode 3.16's key location gives the coding plan its key", async () => {
 
 // ZCode 4.2 writes the key location as project-key-location:v2 — the same
 // array and value as v1, a new prefix alone. The account's v2 entry is read
-// where its v1 would be; another account's v2 is left alone.
+// where its v1 would be; another account's v2 is left alone; and an account
+// whose stale v1 sits beside its v2, first in the file, still has the v2
+// asked — it is what 4.2 wrote last, where the key now lives.
 test("ZCode 4.2's v2 key location gives the coding plan its key", async () => {
   const loc = (ver, fam, account) =>
     `project-key-location:${ver}:` + encodeURIComponent(JSON.stringify(["https://bigmodel.cn", fam, account, null, 1, "non-team"]))
   zcodeHas(
     {
       zcodejwttoken: "Bearer j1",
-      "oauth:bigmodel:access_token": "tok-bm",
-      "oauth:bigmodel:user_info": JSON.stringify({ id: "u7", email: "q@example.com" }),
-      [loc("v2", "bigmodel", "u7")]: JSON.stringify({ organizationId: "org7", projectId: "proj7", apiKeyId: "k7" }),
+      "oauth:bigmodel:access_token": "tok-b12",
+      "oauth:bigmodel:user_info": JSON.stringify({ id: "u12", email: "q12@example.com" }),
+      // the account's own stale v1, kept beside its v2 and first in the file
+      [loc("v1", "bigmodel", "u12")]: JSON.stringify({ organizationId: "org12", projectId: "proj12", apiKeyId: "k12old" }),
+      [loc("v2", "bigmodel", "u12")]: JSON.stringify({ organizationId: "org12", projectId: "proj12", apiKeyId: "k12" }),
       // another account's v2 location is left alone
-      [loc("v2", "bigmodel", "u8")]: JSON.stringify({ organizationId: "org8", projectId: "proj8", apiKeyId: "k8" }),
+      [loc("v2", "bigmodel", "u13")]: JSON.stringify({ organizationId: "org13", projectId: "proj13", apiKeyId: "k13" }),
       // another account's stale v1 too
-      [loc("v1", "bigmodel", "u9")]: JSON.stringify({ organizationId: "org9", projectId: "proj9", apiKeyId: "k9" }),
+      [loc("v1", "bigmodel", "u14")]: JSON.stringify({ organizationId: "org14", projectId: "proj14", apiKeyId: "k14" }),
     },
     { providerFamilyDomain: "bigmodel" },
   )
@@ -340,7 +344,7 @@ test("ZCode 4.2's v2 key location gives the coding plan its key", async () => {
   globalThis.fetch = async (input, init = {}) => {
     const url = String(input)
     sent.push([init.method ?? "GET", url])
-    if (url.includes("/api_keys/copy/k7")) return Response.json({ code: 200, data: { secretKey: "sec7" } })
+    if (url.includes("/api_keys/copy/k12")) return Response.json({ code: 200, data: { secretKey: "sec12" } })
     if (url.includes("/api/biz/subscription/list")) return Response.json({ code: 200, data: [{ productName: "GLM Coding Pro", status: "VALID" }] })
     if (url.includes("/zcode-plan/billing/balance")) return Response.json({ code: 0, data: { plans: [] } })
     return new Response("{}", { status: 404 })
@@ -350,10 +354,12 @@ test("ZCode 4.2's v2 key location gives the coding plan its key", async () => {
   const got = await (await m.authorize()).callback()
   expect(got.type).toBe("success")
   const s = await _internal.located(_internal.stateOf({ ...got, type: "oauth" }))
-  expect(s).toMatchObject({ key: "k7.sec7", site: "bigmodel", base: "https://open.bigmodel.cn/api/anthropic" })
+  expect(s).toMatchObject({ key: "k12.sec12", site: "bigmodel", base: "https://open.bigmodel.cn/api/anthropic" })
   const urls = sent.map(([, u]) => u).join(" ")
-  expect(urls).not.toContain("k8")
-  expect(urls).not.toContain("k9")
+  expect(urls).toContain("/api_keys/copy/k12")
+  expect(urls).not.toContain("k12old")
+  expect(urls).not.toContain("k13")
+  expect(urls).not.toContain("k14")
   _internal.routes.clear()
 })
 
