@@ -3012,9 +3012,40 @@ test("the onboarding grant on a day whose credits wait still says where to claim
   const calls = raccoon2211Server({ claim: claimable(), bills: () => [], granted: true })
   const hooks = await RaccoonAuthPlugin({ client: {} })
   const r = await hooks.auth.checkin(async () => ({ ...raccoonAuth1809(), onboardingSettled: false }))
-  expect(r).toMatchObject({ outcome: "claimed", credit: 3000 })
+  // captcha, not claimed: a claimed row keeps the message in its tooltip (plugins #2226)
+  expect(r).toMatchObject({ outcome: "captcha", credit: 3000 })
   expect(r.message).toContain("待领取")
   expect(calls.claimAsked).toEqual([])
+})
+
+// plugins #2226 (yetone): a claimed check-in's daily-claim hint showed only
+// in a tooltip. magpie's card row puts a plugin's message beside a captcha
+// row, but a claimed row keeps the message in its tooltip alone, so a day
+// whose credits wait was read as "Checked in today +N" and the user was never
+// told the day's credits still wait for their captcha. The check-in reads
+// captcha while they wait (plugins #2211), with the credit it did claim, so
+// the row says where.
+test("a claimed check-in still reads captcha while the day's credits wait, so the hint reaches the row (plugins #2226)", async () => {
+  const calls = raccoon2211Server({ claim: claimable(), bills: () => [], granted: true })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => ({ ...raccoonAuth1809(), onboardingSettled: false }))
+  // captcha, not claimed: a claimed row keeps the message in its tooltip
+  expect(r.outcome).toBe("captcha")
+  // the onboarding grant was credited, and the day's credits still wait
+  expect(r.credit).toBe(3000)
+  expect(r.message).toContain("待领取")
+  expect(r.message).toContain("24:00")
+  expect(calls.claimAsked).toEqual([])
+  server.stop(true)
+
+  // the same when the bills can't be read: the day's grant is unknown, the
+  // onboarding grant came
+  const calls2 = raccoon2211Server({ claim: claimable(), bills: () => [], granted: true, failBillsAfterOpen: true })
+  const r2 = await hooks.auth.checkin(async () => ({ ...raccoonAuth1809(), onboardingSettled: false }))
+  expect(r2.outcome).toBe("captcha")
+  expect(r2.credit).toBe(3000)
+  expect(r2.message).toContain("待领取")
+  expect(calls2.claimAsked).toEqual([])
 })
 
 test("an account whose credits aren't claimed by hand reads the bills as before (plugins #2211)", async () => {

@@ -1986,7 +1986,10 @@ async function performCheckIn(a, save) {
     // the onboarding grant answered for itself; the day's grant is unknown
     if (onboardingPts > 0) {
       return {
-        outcome: "claimed",
+        // the day's credits still wait for their captcha, so the check-in
+        // reads captcha (with the credit it did claim): a claimed row keeps
+        // the message in its tooltip alone (plugins #2226)
+        outcome: claim === "claimable" ? "captcha" : "claimed",
         credit: onboardingPts,
         message: `桌面端首次登录奖励 +${onboardingPts}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
       }
@@ -2024,7 +2027,10 @@ async function performCheckIn(a, save) {
   const totalCredit = newlyGranted
   if (totalCredit > 0) {
     return {
-      outcome: "claimed",
+      // the day's credits still wait for their captcha, so the check-in reads
+      // captcha (with the credit it did claim): a claimed row keeps the
+      // message in its tooltip alone (plugins #2226)
+      outcome: claim === "claimable" ? "captcha" : "claimed",
       credit: totalCredit,
       // the onboarding grant came, and the day's credits still wait
       message: `${names.join(" + ") || "今日积分"} +${totalCredit}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
