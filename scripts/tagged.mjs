@@ -71,6 +71,15 @@ const ownName = (said) => {
   const name = said.replaceAll("\u0085", "\n").trim()
   return Buffer.byteLength(name) <= 80 && !/\p{Cc}/u.test(name) ? name : ""
 }
+// Match ownSummary in magpie's internal/plugin/market.go.
+const ownSummary = (said) => {
+  if (!said || typeof said !== "object" || Array.isArray(said)) return undefined
+  const trim = (s) => s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
+  const valid = (s, max) => s && Buffer.byteLength(s) <= max && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(s)
+  const entries = Object.entries(said).filter(([, v]) => typeof v === "string")
+    .map(([k, v]) => [trim(k), trim(v)]).filter(([k, v]) => valid(k, 12) && valid(v, 300))
+  return entries.length ? Object.fromEntries(entries) : undefined
+}
 const repoOf = (v) => {
   let s = typeof v === "string" ? v : (v?.url ?? "")
   s = s.replace(/^git\+/, "").replace(/\.git$/, "").replace("git://", "https://").replace("ssh://git@", "https://")
@@ -125,8 +134,12 @@ async function read(it) {
   const icon = ownIcon(pj.magpie?.icon)
   if (icon) t.icon = icon
   let name = ownName(pj.magpie?.name)
+  let summary = ownSummary(pj.magpie?.summary)
   const kind = kindOf(pj)
-  if (kind) t.kind = kind
+  // Older clients drop unknown kinds, so keep the entry and advertise tools
+  // separately until clients understand this classification.
+  if (kind === "tools") t.toolKind = true
+  else if (kind) t.kind = kind
   // published to npm from this repository: npm's copy is installed
   let npmNames = false
   try {
@@ -135,6 +148,7 @@ async function read(it) {
       t.spec = pj.name
       t.version = l.version
       name = ownName(l.magpie?.name) || name
+      summary = ownSummary(l.magpie?.summary) || summary
       npmNames = !!l.main || named(l.exports)
     }
   } catch (e) {
@@ -156,6 +170,7 @@ async function read(it) {
     }
   }
   if (name) t.name = name
+  if (summary) t.summary = summary
   return t
 }
 

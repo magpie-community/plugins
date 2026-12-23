@@ -816,6 +816,15 @@ const quotaCode = (code) => QUOTA.includes(code)
 // limit is not ruled out. Trae Global's 4011 has no such reports and is
 // left as it was.
 const REFUSED = [4011, "4011"]
+// taskRefusedRequest: the agent task's refusal (askV3's v3Why) was of the
+// request, not the account: Trae named a code, and it is no 4011, quota
+// or sign-in code, nor a 401, 429 or server error, nor a 403 whose words
+// say the sign-in or a quota. A 4001 for a model the task doesn't take is
+// one. A 4011 or 4008 from the task is taken as the account's, and the
+// chat's 4011 goes out as before
+const taskRefusedRequest = (w, site) =>
+  !!w && w.code !== "" && w.code != null && !REFUSED.includes(w.code) && !quotaCode(w.code) && !lapsedCode(w.code, site) &&
+  w.status !== 401 && w.status !== 429 && w.status < 500 && !(w.status === 403 && (lapsedWords.test(w.message) || quotaWords.test(w.message)))
 // V3_HOLD is how long an account whose llm_utils_chat answered 4011 and
 // whose agent task answered instead chats on the task before
 // llm_utils_chat is asked first again
@@ -6161,14 +6170,23 @@ const makePlugin = (site) => async ({ client }) => {
               }
             }
             // Trae CN's agent task (agentv3.mjs), asked as the account's
-            // chat device for the base model (never a -max id): the
+            // chat device for the base model (never a Max's -max id): the
             // answer, or null when the task can't carry the request or
-            // refused it, the chat then going on as it would have
+            // refused it, the chat then going on as it would have. A
+            // model whose own name ends in -max (qwen4-max, qwen3.8-max)
+            // is asked under that name: cut to "qwen4" it was a model
+            // Trae doesn't have, refused, and the chat's 4011 went out
+            // instead (MingZee_mz on X)
             const v3able = site.id === "trae-cn" && !isEnterprise(a, site)
-            const v3Model = base.endsWith(MAX) ? base.slice(0, -MAX.length) : base
+            const v3Model = base.endsWith(MAX) && !entry ? base.slice(0, -MAX.length) : base
             let triedV3 = false
+            // v3Why: what the task last said when it refused, and whether
+            // that was about this request (taskRefusedRequest) and not the
+            // account, so the chat's 4011 isn't what goes out for it
+            let v3Why = null
             const askV3 = async () => {
               triedV3 = true
+              v3Why = null
               const dev = chatDevice(a, site)
               const task = v3Body(req, dev, v3Model, { conv: session, effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "" })
               if (!task) return null
@@ -6191,6 +6209,7 @@ const makePlugin = (site) => async ({ client }) => {
                 const text = await res.text().catch(() => "")
                 const e = errorOf(text)
                 say(`refused ${res.status} code=${e.code} message=${JSON.stringify(e.message || text.trim().slice(0, 300))}`)
+                v3Why = { status: res.status, code: e.code, message: e.message || text.trim().slice(0, 300) }
                 return null
               }
               const err = ask.held.find((p) => p.error)
@@ -6198,6 +6217,7 @@ const makePlugin = (site) => async ({ client }) => {
                 ask.it.return?.()
                 res.body?.cancel?.().catch(() => {})
                 say(`refused in the stream code=${err.code} message=${JSON.stringify(err.error)}`)
+                v3Why = { status: res.status, code: err.code ?? "", message: String(err.error) }
                 return null
               }
               say("answered")
@@ -6208,7 +6228,9 @@ const makePlugin = (site) => async ({ client }) => {
             if (v3able && Date.now() - (onV3.get(who) ?? -Infinity) < V3_HOLD) {
               const out = await askV3()
               if (out?.ok) return out
-              onV3.delete(who)
+              // the task refusing this request (a model it doesn't have)
+              // says nothing of the account: it still goes to the task first
+              if (!taskRefusedRequest(v3Why, site)) onV3.delete(who)
             }
             const askedFrom = Date.now()
             const askedBefore = askedAt.get(who)
@@ -6406,6 +6428,14 @@ const makePlugin = (site) => async ({ client }) => {
               // with the next day's check-in, not in a quarter of an hour
               const next = nextCheckIn(Date.now())
               last = errorResponse(429, `${site.realm}: ${why.message || statusLine(why.status)} (code ${why.code}); none of this account's packs has credits left, so it waits for the next check-in day, 00:00 Beijing time, or until credits are added`, null, {}, { resets_at: Math.floor(next / 1000) })
+            }
+            else if (why && last.status === 429 && site.id === "trae-cn" && REFUSED.includes(why.code) && taskRefusedRequest(v3Why, site)) {
+              // llm_utils_chat answers this account 4011 whatever it is
+              // asked, and the task, which does answer it, refused this
+              // request: the task's refusal is the one that says why, and
+              // it is no rate limit, so magpie doesn't take it for the
+              // account's limit
+              last = failure(site, v3Why.status, v3Why.code, v3Why.message, `asked of Trae CN's agent task as ${v3Model}, since llm_utils_chat answers this account 4011 (${why.message || statusLine(why.status)})`)
             }
             else if (why && last.status === 429 && site.id === "trae-cn" && REFUSED.includes(why.code)) {
               // Trae CN's 4011: Trae's words and its code, until the run

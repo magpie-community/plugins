@@ -1087,15 +1087,18 @@ function parseRetryAfterSeconds(text) {
     const sec = Number.parseInt(secMatch[1], 10)
     if (Number.isFinite(sec) && sec > 0) return sec
   }
-  const resetMatch = /\breset(?:s)?\s+(?:after|in)\s+(\d+)\s*(s|sec|seconds?|m|min|minutes?|h|hours?)\b/i.exec(text)
+  const resetMatch = /\breset(?:s)?\s+(?:after|in)\s+((?:\d+\s*(?:d|days?|h|hours?|m|min|minutes?|s|sec|seconds?)\b\s*)+)/i.exec(text)
   if (resetMatch) {
-    const value = Number.parseInt(resetMatch[1], 10)
-    const unit = resetMatch[2].toLowerCase()
-    if (Number.isFinite(value) && value > 0) {
-      if (unit.startsWith("h")) return value * 3600
-      if (unit.startsWith("m")) return value * 60
-      return value
+    let total = 0
+    for (const [, raw, unit] of resetMatch[1].matchAll(/(\d+)\s*(d|days?|h|hours?|m|min|minutes?|s|sec|seconds?)\b/gi)) {
+      const value = Number.parseInt(raw, 10)
+      const u = unit.toLowerCase()
+      if (u.startsWith("d")) total += value * 86400
+      else if (u.startsWith("h")) total += value * 3600
+      else if (u.startsWith("m")) total += value * 60
+      else total += value
     }
+    if (total > 0) return total
   }
   return undefined
 }
@@ -1104,7 +1107,7 @@ export function classifyAcpError(detail) {
   if (detail instanceof BridgeError) return detail
   const text = String(detail?.message ?? detail ?? "").trim()
   if (!text) return new BridgeError(502, "opencode acp failed without details", "acp_error")
-  if (/\b(?:not (?:logged|signed) in|authentication required|unauthorized|unauthenticated|invalid_grant|expired token|please (?:log|sign) in)\b/i.test(text)) {
+  if (/\b(?:not (?:logged|signed) in|authentication required|unauthorized|unauthenticated|invalid_grant|expired token|please (?:log|sign) in|sign[- ]in expired)\b/i.test(text)) {
     return new BridgeError(
       401,
       `opencode Google AI plan is not signed in (${text}). Run \`opencode auth login\` or sign in again.`,
@@ -1112,10 +1115,10 @@ export function classifyAcpError(detail) {
       { noRetry: false, headers: { "X-Magpie-Sign-In": "expired" } },
     )
   }
-  if (/\b(?:account(?: is)? disabled|permission_denied|forbidden|not eligible|ineligible|region not supported|location is not supported)\b/i.test(text)) {
+  if (/\b(?:account(?: is)? disabled|permission_denied|forbidden|not eligible|ineligible|doesn't have an eligible|region not supported|location is not supported|isn't available in your region)\b/i.test(text)) {
     return new BridgeError(403, `google-ai-plan: ${text}`, "permission_error", { noRetry: false })
   }
-  if (/\b(?:quota|rate[_ ]limit|too many requests|exhausted|429|resource_exhausted)\b/i.test(text)) {
+  if (/\b(?:quota|rate[_ ]limit|too many requests|exhausted|429|resource_exhausted|limiting requests)\b|monthly .*?allowance/i.test(text)) {
     const retryAfter = parseRetryAfterSeconds(text)
     return new BridgeError(429, `google-ai-plan: ${text}`, "rate_limit_error", {
       noRetry: false,
@@ -1125,7 +1128,7 @@ export function classifyAcpError(detail) {
   if (/\b(?:overloaded|service unavailable|503|529|capacity)\b/i.test(text)) {
     return new BridgeError(503, `google-ai-plan: ${text}`, "overloaded_error", { noRetry: false })
   }
-  if (/\b(?:invalid_argument|invalid request|bad request|prompt is too long|context length exceeded|exceeds maximum)\b/i.test(text)) {
+  if (/\b(?:invalid_argument|invalid request|bad request|prompt is too long|context length exceeded|exceeds maximum)\b|isn't available on the .*?google ai/i.test(text)) {
     return new BridgeError(400, `google-ai-plan: ${text}`, "invalid_request_error", { noRetry: true })
   }
   return new BridgeError(502, `google-ai-plan: ${text}`, "acp_error", { noRetry: false })

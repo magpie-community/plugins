@@ -83,3 +83,11 @@ test("magpie-plugin.json names a folder inside the repository (#2727)", () => {
   for (const path of ["", "/etc", "..", "../x", "a/../../x", "a b", "a\\b", "a?b", "a#b", "a%2fb", "a".repeat(201), 1, null]) expect(dirOf({ path })).toBeNull()
   for (const said of [{}, [], null, "x", 1]) expect(dirOf(said)).toBeNull()
 })
+
+test("a tool plugin with a host module uses its declared keyword", () => {
+  expect(kindOf({ main: "index.js", keywords: ["magpie-tools"] })).toBe("tools")
+  expect(kindOf({ main: "index.js", keywords: [" MAGPIE-TOOLS "] })).toBe("tools")
+  expect(kindOf({ main: "index.js" })).toBe("")
+  expect(kindOf({ keywords: ["magpie-tools"] })).toBe("")
+  expect(kindOf({ main: "index.js", keywords: ["magpie-tools"], magpie: { agent: "agent.js" } })).toBe("agent")
+})

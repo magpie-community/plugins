@@ -1,8 +1,8 @@
-# Google AI Ultra (OpenCode)
+# Google AI Plan (OpenCode)
 
 [English](./README.md) | **简体中文**
 
-一个面向 [Magpie](https://github.com/magpie-ai) 的非官方本地供应商插件（Provider ID：`google-ai-plan`，显示名称：`Google AI Ultra (OpenCode)`），将 Anthropic Messages API 请求（`/v1/messages` 流式 SSE 与非流式 JSON、`/v1/messages/count_tokens`）桥接到本机已登录的 [OpenCode](https://opencode.ai) CLI（ACP 模式：`opencode acp`），让 Claude Code、OpenCode 及任何接入 Magpie 网关的 Anthropic 兼容客户端使用 OpenCode 暴露的 `google-ai-plan/*` 模型。
+一个面向 [Magpie](https://github.com/magpie-ai) 的非官方本地供应商插件（Provider ID：`google-ai-plan`，显示名称：`Google AI Plan (OpenCode)`），将 Anthropic Messages API 请求（`/v1/messages` 流式 SSE 与非流式 JSON、`/v1/messages/count_tokens`）桥接到本机已登录的 [OpenCode](https://opencode.ai) CLI（ACP 模式：`opencode acp`），让 Claude Code、OpenCode 及任何接入 Magpie 网关的 Anthropic 兼容客户端使用 OpenCode 暴露的 `google-ai-plan/*` 模型。
 
 ## 重要说明（适用订阅、隐私条款、账号风险与本机行为披露）
 
@@ -18,7 +18,7 @@
 
 | 供应商 ID | 接入端点与客户端 | 可用模型 | 配额 / 额度池 |
 | --- | --- | --- | --- |
-| **`google-ai-plan`**（`Google AI Ultra (OpenCode)`） | 通过 `opencode acp` 调用 OpenCode 的“Connect with Gemini”（`google-ai-plan`）客户端，走 Gemini API 单用户 Google AI Ultra 配额通道 | OpenCode 暴露的 `google-ai-plan/*` 模型（如 Gemini 4 Hydrogen、Gemini 4 Neon、Gemini 4 Carbon、Gemini 3.5 Flash Lite） | Google 针对 Google AI Ultra 提供的第三方应用单用户月度额度（与 Antigravity 额度池相互独立） |
+| **`google-ai-plan`**（`Google AI Plan (OpenCode)`） | 通过 `opencode acp` 调用 OpenCode 的“Connect with Gemini”（`google-ai-plan`）客户端，走 Gemini API 单用户 Google AI Ultra 配额通道 | OpenCode 暴露的 `google-ai-plan/*` 模型（如 Gemini Helium、Gemini 4 Hydrogen、Gemini 4 Neon、Gemini 4 Carbon、Gemini 3.5 Flash-Lite、Gemini Flash-Lite Latest） | Google 针对 Google AI Ultra 提供的第三方应用单用户月度额度（与 Antigravity 额度池相互独立） |
 | **`agy-tui`**（Antigravity） | 通过驱动 `agy` 交互式 TUI 调用 Antigravity 后端 | Antigravity（`agy`）向该客户端提供的模型 | Antigravity 自身的独立配额池 |
 | **`gcp-ai`**（Vertex AI） | Google Cloud Vertex AI 企业级 API | Vertex AI 上架的 Gemini 与第三方模型 | GCP 项目计费 / Vertex AI 配额 |
 | **`gemini-web`** | 面向消费者的 `gemini.google.com` 网页端接口 | Gemini 网页版对话模型 | 消费者网页版对话限额 |
@@ -38,7 +38,7 @@
 
 ## 环境要求
 
-1. 已安装 **OpenCode CLI v2.5+** 并使用符合资格的 Google AI Ultra 账号完成登录：
+1. 已安装 **OpenCode CLI v2.6.5+**（不使用 Gemini Helium 可兼容 v2.5+）并使用符合资格的 Google AI Ultra 账号完成登录：
    ```bash
    opencode auth login
    opencode auth list

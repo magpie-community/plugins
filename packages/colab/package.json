@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-colab-auth",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Open-weight models on your own Google Colab runtime via official google-colab-cli: isolated ADC profiles and a localhost-only OpenAI-compatible /v1 tunnel",
   "type": "module",
   "main": "./opencode.mjs",

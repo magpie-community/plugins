@@ -104,7 +104,9 @@ describe("lib/opencode-cli.mjs & opencode.mjs", () => {
       }),
       "Duplicate error",
     )
-    assert.equal(FALLBACK_MODELS.length, 5)
+    assert.equal(FALLBACK_MODELS.length, 6)
+    assert.equal(FALLBACK_MODELS[0].id, "gemini-helium")
+    assert.deepEqual(FALLBACK_MODELS[0].efforts, ["minimal", "low", "medium", "high", "xhigh"])
     assert.equal(typeof opencodeV1.default?.server, "function")
   })
 
@@ -311,8 +313,16 @@ describe("lib/opencode-cli.mjs & opencode.mjs", () => {
           const models = await probeAcpCatalog(MOCK_ACP_PATH)
           assert.deepEqual(
             models.map(m => m.id),
-            ["gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite", "gemini-no-effort"],
+            ["gemini-helium", "gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite", "gemini-no-effort"],
           )
+          assert.equal(models.find(m => m.id === "gemini-helium").name, "Gemini Helium")
+          assert.deepEqual(models.find(m => m.id === "gemini-helium").efforts, [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+          ])
           assert.deepEqual(models.find(m => m.id === "gemini-3.5-flash-lite").efforts, [
             "minimal",
             "low",
@@ -330,7 +340,7 @@ describe("lib/opencode-cli.mjs & opencode.mjs", () => {
           writeCachedCatalog(models, "user@example.com")
           const cached = readCachedCatalog()
           assert.equal(cached.email, "user@example.com")
-          assert.equal(cached.models.length, 4)
+          assert.equal(cached.models.length, 5)
 
           // Expired cache (> 24h)
           fs.writeFileSync(
