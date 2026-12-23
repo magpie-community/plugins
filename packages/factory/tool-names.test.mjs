@@ -18,11 +18,15 @@ const SEEN_REFUSED = new Set([
   "agent", "bash", "edit", "glob", "grep", "read", "run_shell", "task", "write",
   "AgentTool", "BashTool", "WriteTool", "bash_tool", "edit_tool", "read_tool", "write_tool",
   "web_search", "read_file", "execute_command",
+  // plugins#2882 (poer2023), 2026-12-23
+  "AskUserQuestion", "ReportFindings", "ScheduleWakeup",
 ])
 // SEEN_REFUSED_PREFIX is what Factory refuses as a prefix (plugins#1676,
 // hahhforest, 2026-11-28): advisor and advisor_tool refused, ADVISOR and
 // Advisor taken, and the full-rename retry's advisor_3f9a refused again.
-const SEEN_REFUSED_PREFIX = ["advisor"]
+// On plugins#2882 ASKUSERQUESTION_3f9a and SCHEDULEWAKEUP_3f9a were refused
+// too, and the capitals alone taken.
+const SEEN_REFUSED_PREFIX = ["advisor", "ASKUSERQUESTION_", "SCHEDULEWAKEUP_"]
 const seenRefused = (n) => typeof n === "string" && (SEEN_REFUSED.has(n) || SEEN_REFUSED.has(n.replace(/^_+/, "")) ||
   SEEN_REFUSED_PREFIX.some((p) => n.replace(/^_+/, "").startsWith(p)))
 
@@ -489,4 +493,59 @@ test("a salted alias never begins with the name it stands for, nor with a refuse
     for (const r of SEEN_REFUSED) expect(alias.replace(/^_+/, "").startsWith(r)).toBe(false)
     expect(salted(name)).toBe(alias)
   }
+})
+
+// poer2023's Claude Code 2.1.357 (plugins#2882): thirteen tools, three of
+// them refused since 2026-12-23, the full rename refused with them.
+const CLAUDE_CODE_357 = ["Agent", "AskUserQuestion", "Bash", "Edit", "Glob", "Grep", "Read", "ReportFindings", "ScheduleWakeup", "Skill", "ToolSearch", "WebFetch", "Write"]
+for (const stream of [false, true]) {
+  test(`Claude Code's AskUserQuestion, ReportFindings and ScheduleWakeup go out on the first try, and their calls come back as declared (${stream ? "streamed" : "whole"})`, async () => {
+    const three = ["AskUserQuestion", "ReportFindings", "ScheduleWakeup"]
+    const { l, seen } = await loaded((sent) => {
+      const names = sent.tools.map((t) => t.name)
+      const refused = refusing(names)
+      if (refused) return refused
+      const calls = three.map((n, i) => ({ type: "tool_use", id: "c" + i, name: names[CLAUDE_CODE_357.indexOf(n)], input: {} }))
+      if (!stream) return Response.json({ id: "m", type: "message", role: "assistant", content: calls, stop_reason: "tool_use", usage: { input_tokens: 1, output_tokens: 1 } })
+      return sse(calls.map((content_block, index) => ({ type: "content_block_start", index, content_block })))
+    })
+    const res = await l.fetch(A, { method: "POST", body: JSON.stringify({
+      model: "claude-opus-5-6", max_tokens: 64, stream, system: [{ type: "text", text: _internal.DROID_LINE }],
+      tools: CLAUDE_CODE_357.map((name) => ({ name, input_schema: schema })),
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "AskUserQuestion", input: { command: "x" } }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "yes" }] },
+      ],
+    }) })
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    expect(seen.length).toBe(1)
+    const sent = JSON.parse(seen[0].body)
+    const names = sent.tools.map((t) => t.name)
+    expect(three.map((n) => names[CLAUDE_CODE_357.indexOf(n)])).toEqual(["AskUser", "ReviewFindings", "WakeTimer"])
+    expect(new Set(names).size).toBe(CLAUDE_CODE_357.length)
+    expect(sent.messages[1].content.find((b) => b.type === "tool_use").name).toBe("AskUser")
+    for (const n of three) expect(text).toContain(`"name":"${n}"`)
+    expect(text).not.toMatch(/AskUser"|ReviewFindings|WakeTimer/)
+  })
+}
+
+test("with AskUser and WakeTimer declared already, AskUserQuestion and ScheduleWakeup go out under a name with nothing of theirs in it", async () => {
+  const tools = ["AskUser", "WakeTimer", "AskUserQuestion", "ScheduleWakeup", "_AskUserQuestion"]
+  const { l, seen } = await loaded((sent) => refusing(sent.tools.map((t) => t.name)) ?? Response.json({
+    id: "m", type: "message", role: "assistant", stop_reason: "tool_use", usage: { input_tokens: 1, output_tokens: 1 },
+    content: sent.tools.map((t, i) => ({ type: "tool_use", id: "c" + i, name: t.name, input: {} })),
+  }))
+  const res = await l.fetch(A, { method: "POST", body: JSON.stringify({
+    model: "claude-opus-5-6", max_tokens: 64, system: [{ type: "text", text: _internal.DROID_LINE }],
+    tools: tools.map((name) => ({ name, input_schema: schema })), messages: [{ role: "user", content: "hi" }],
+  }) })
+  expect(res.status).toBe(200)
+  expect(seen.length).toBe(1)
+  const names = JSON.parse(seen[0].body).tools.map((t) => t.name)
+  expect(names.slice(0, 2)).toEqual(["AskUser", "WakeTimer"])
+  for (const n of names.slice(2)) expect(n).toMatch(/^Tool_[0-9a-f]{4}_*$/)
+  expect(new Set(names).size).toBe(tools.length)
+  expect((await res.json()).content.map((c) => c.name)).toEqual(tools)
 })
