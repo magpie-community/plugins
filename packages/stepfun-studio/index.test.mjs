@@ -4,6 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { _internal } from "./index.mjs"
+import { wrapFetch } from "./opencode2.mjs"
 
 const realFetch = globalThis.fetch
 async function withHooks(hooks, fn) {
@@ -699,7 +700,7 @@ function streamSseEnding(deltas, status) {
 
 function statefulFixture({ onStream } = {}) {
   const login = { accessToken: "a", refreshToken: "r", deviceId: "d", appId: "10300" }
-  const state = { createCount: 0, deleteCount: 0, streamBodies: [] }
+  const state = { createCount: 0, deleteCount: 0, stopped: [], streamBodies: [] }
   const fetchMock = async (url, init = {}) => {
     const u = String(url)
     if (u.includes("CreateConversation")) {
@@ -710,7 +711,10 @@ function statefulFixture({ onStream } = {}) {
       state.deleteCount += 1
       return jsonResponse({})
     }
-    if (u.includes("StopRun")) return jsonResponse({})
+    if (u.includes("StopRun")) {
+      state.stopped.push(JSON.parse(init.body).message_id)
+      return jsonResponse({})
+    }
     if (u.includes("/studio/stream")) {
       const body = JSON.parse(init.body)
       state.streamBodies.push(body)
@@ -725,6 +729,12 @@ function statefulFixture({ onStream } = {}) {
   return { login, state, fetchMock }
 }
 
+// 停止和删除会话在回复之后做，等到它做完再数。
+async function deleted(state, count) {
+  for (let i = 0; i < 200 && state.deleteCount < count; i += 1) await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.equal(state.deleteCount, count)
+}
+
 async function callPluginFetch(login, fetchMock, body) {
   const plugin = _internal.createPlugin({ client: { auth: { set: async () => {} } } })
   const auth = { type: "api", key: "stateful-test-key", metadata: { site: "cn", login } }
@@ -736,6 +746,710 @@ async function callPluginFetch(login, fetchMock, body) {
   const text = await res.text()
   return { status: res.status, text }
 }
+
+const firstTurn = [{ role: "user", content: "q1" }]
+const nextTurn = [...firstTurn, { role: "assistant", content: "ok" }, { role: "user", content: "q2" }]
+const readTool = { type: "function", function: { name: "Read" } }
+
+const editTool = { type: "function", function: { name: "Edit" } }
+const brokenEdit = '{"name":"Edit","arguments":{"file_path":"a.js","new_string":"return "tea""}}'
+const fixedEdit = { name: "Edit", arguments: { file_path: "a.js", new_string: 'return "tea"' } }
+const editRequest = { model: "step-5", messages: firstTurn, tools: [readTool, editTool], max_tokens: 512 }
+const editReply = (text, count = 60) => studioSuccessWithUsage(count, ["text_delta", { delta: text }])
+
+for (const stream of [false, true]) {
+  test('a malformed local Edit can be regenerated exactly once before dispatch, stream=' + stream, async () => {
+    const { login, state, fetchMock } = statefulFixture({
+      onStream: (_, st) => st.streamBodies.length === 1
+        ? studioSuccessWithUsage(100, ["reasoning_delta", { delta: "editing" }], ["text_delta", { delta: brokenEdit }])
+        : editReply(JSON.stringify(fixedEdit)),
+    })
+    await withHooks({ fetch: fetchMock }, async () => {
+      const res = await callPluginFetch(login, fetchMock, { ...editRequest, stream })
+      assert.doesNotMatch(res.text, /studio_invalid_tool_call/)
+      assert.equal(state.streamBodies.length, 2)
+      const [first, retry] = state.streamBodies
+      assert.equal(retry.conversation_id, first.conversation_id)
+      assert.equal(retry.chat.model.config.max_tokens, 412)
+      assert.match(retry.chat.content, /Edit/)
+      assert.doesNotMatch(retry.chat.content, /tea/)
+      assert.equal(state.deleteCount, 1)
+      assert.equal(state.stopped.length, 0)
+      const frames = stream
+        ? res.text.split("\n").filter(line => line.startsWith("data: {")).map(line => JSON.parse(line.slice(6)))
+        : [JSON.parse(res.text)]
+      const calls = frames.flatMap(f => (f.choices[0]?.delta ?? f.choices[0]?.message)?.tool_calls ?? [])
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0].function.name, "Edit")
+      assert.deepEqual(JSON.parse(calls[0].function.arguments), fixedEdit.arguments)
+      const usage = frames.at(-1).usage
+      assert.equal(usage.completion_tokens, 160)
+      assert.equal(usage.prompt_tokens, 4128)
+      assert.equal(usage.total_tokens, 4288)
+      assert.match(res.text, /"finish_reason":"tool_calls"/)
+    })
+  })
+}
+
+test("regeneration rejects changed names, duplicate keys, multiple calls, prose and invalid JSON", async () => {
+  const good = JSON.stringify(fixedEdit)
+  for (const text of [
+    '{"name":"Read","arguments":{"file_path":"b.js"}}',
+    '{"name":"Edit","arguments":{"file_path":"a","file_path":"b"}}',
+    good + good, "ok " + good, brokenEdit, good.slice(0, -1), '{"name":"Edit"}',
+  ]) {
+    const { login, state, fetchMock } = statefulFixture({
+      onStream: (_, st) => editReply(st.streamBodies.length === 1 ? brokenEdit : text),
+    })
+    await withHooks({ fetch: fetchMock }, async () => {
+      const res = await callPluginFetch(login, fetchMock, { ...editRequest, stream: true })
+      assert.match(res.text, /studio_invalid_tool_call/)
+      assert.doesNotMatch(res.text, /"tool_calls"|tea|b\.js/)
+      assert.equal(state.streamBodies.length, 2)
+      assert.equal(state.deleteCount, 1)
+    })
+  }
+})
+
+test("an incomplete, disallowed, mixed or ambiguous first response must not start regeneration", async () => {
+  for (const makeReply of [
+    () => editReply(brokenEdit.replace('"Edit"', '"Other"')),
+    () => editReply(brokenEdit + brokenEdit),
+    () => editReply("```json\n" + brokenEdit + "\n" + brokenEdit + "\n```"),
+    () => editReply('{"name":"Edit","arguments":{},"function":{"name":"Other","arguments":{}}}'),
+    () => editReply('{"name":"Edit","arguments":{"file_path":"a.js","new_string":"cut'),
+    () => editReply('note ' + brokenEdit),
+    () => editReply(brokenEdit, 512),
+    () => editReply(brokenEdit, 385),
+    () => editReply(brokenEdit, 0),
+    () => new Response(streamSseEnding([brokenEdit], "MESSAGE_STATUS_SUCCESS")),
+    () => new Response(streamSseEnding([brokenEdit], "MESSAGE_STATUS_PARTIAL")),
+    () => new Response(streamSseEnding([brokenEdit], undefined)),
+    () => studioSuccessWithUsage(40, ["tool_call_start", { tool_name: "remote" }], ["text_delta", { delta: brokenEdit }]),
+  ]) {
+    const { login, state, fetchMock } = statefulFixture({ onStream: makeReply })
+    await withHooks({ fetch: fetchMock }, async () => {
+      const res = await callPluginFetch(login, fetchMock, editRequest)
+      assert.doesNotMatch(res.text, /"tool_calls"/)
+      assert.equal(state.streamBodies.length, 1)
+    })
+  }
+})
+
+test("regeneration with 128 tokens left disables default thinking but preserves explicit effort", async () => {
+  for (const reasoning_effort of [undefined, "high"]) {
+    const { login, state, fetchMock } = statefulFixture({
+      onStream: (_, st) => st.streamBodies.length === 1 ? editReply(brokenEdit, 384) : editReply(JSON.stringify(fixedEdit)),
+    })
+    await withHooks({ fetch: fetchMock }, async () => {
+      const res = await callPluginFetch(login, fetchMock, { ...editRequest, reasoning_effort })
+      assert.equal(res.status, 200)
+      const config = state.streamBodies[1].chat.model.config
+      assert.equal(config.max_tokens, 128)
+      assert.equal(config.thinking, Boolean(reasoning_effort))
+    })
+  }
+})
+
+test("regeneration honors the remaining limit, native events, failures and HTTP status", async () => {
+  const good = JSON.stringify(fixedEdit)
+  for (const [reply, status, code] of [
+    [() => editReply(good, 452), 502, "studio_invalid_tool_call"],
+    [() => new Response(streamSseEnding([good], "MESSAGE_STATUS_SUCCESS")), 502, "studio_invalid_tool_call"],
+    [() => new Response(streamSseEnding([good], "MESSAGE_STATUS_CANCELLED")), 502, "studio_stream_error"],
+    [() => studioSuccessWithUsage(40, ["tool_call_start", { tool_name: "Edit" }], ["text_delta", { delta: good }]), 502, "studio_invalid_tool_call"],
+    [() => jsonResponse({ biz_code: "STUDIO_RATE_LIMITED" }, 429), 429, "STUDIO_RATE_LIMITED"],
+  ]) {
+    const { login, state, fetchMock } = statefulFixture({
+      onStream: (_, st) => st.streamBodies.length === 1 ? editReply(brokenEdit) : reply(),
+    })
+    await withHooks({ fetch: fetchMock }, async () => {
+      const res = await callPluginFetch(login, fetchMock, editRequest)
+      assert.equal(res.status, status)
+      assert.equal(JSON.parse(res.text).error.code, code)
+      assert.equal(state.streamBodies.length, 2)
+      assert.equal(state.deleteCount, 1)
+    })
+  }
+})
+
+test("cancelling regeneration stops only its own message and discards the conversation", async () => {
+  let started
+  const pending = new Promise(resolve => { started = resolve })
+  const { login, state, fetchMock } = statefulFixture({
+    onStream: (_, st) => st.streamBodies.length === 1 ? editReply(brokenEdit) : new Response(new ReadableStream({
+      start(controller) {
+        const chunk = events(["message_start", { message_id: "repair" }]) + "\n\n"
+        controller.enqueue(new TextEncoder().encode(chunk))
+      },
+      pull() { started() },
+    })),
+  })
+  await withHooks({ fetch: fetchMock }, async () => {
+    const loader = await _internal.createPlugin().auth.loader(async () => ({ key: "cancel-repair", metadata: { login } }))
+    const abort = new AbortController()
+    const task = loader.fetch("https://example.test/v1/chat/completions", {
+      method: "POST", signal: abort.signal, body: JSON.stringify(editRequest),
+    })
+    await pending
+    await new Promise(resolve => setTimeout(resolve, 0))
+    abort.abort()
+    assert.equal((await task).status, 499)
+    await deleted(state, 1)
+    assert.deepEqual(state.stopped, ["repair"])
+    assert.equal(state.streamBodies.length, 2)
+  })
+})
+
+function events(...items) {
+  return items.map(([type, data]) => "data: " + JSON.stringify({ type, data })).join("\r\n\r\n")
+}
+
+// 实测 Studio 输出用满时，message_stop 与 done 两处仍可能回报 SUCCESS。
+function studioSuccessWithUsage(outputTokens, ...chunks) {
+  return new Response(events(
+    ["message_start", { message_id: "m1" }],
+    ...chunks,
+    ["message_stop", { status: "MESSAGE_STATUS_SUCCESS" }],
+    ["final", { usage: { tokens_in: "2064", tokens_out: String(outputTokens) } }],
+    ["done", { final_status: "MESSAGE_STATUS_SUCCESS" }],
+  ))
+}
+
+for (const stream of [false, true]) {
+  const toolRequest = { model: "step-5", messages: firstTurn, tools: [readTool], max_tokens: 128, stream }
+
+  test(`a capped SUCCESS reports length and is not reused (stream=${stream})`, async () => {
+    const { login, state, fetchMock } = statefulFixture({
+      onStream: (_, st) => st.streamBodies.length === 1 ? studioSuccessWithUsage(128, ["text_delta", { delta: "ok" }]) : undefined,
+    })
+    await withHooks({ fetch: fetchMock }, async () => {
+      const send = (messages) => callPluginFetch(login, fetchMock, {
+        model: "step-5", max_tokens: 512, max_completion_tokens: 128, messages, stream,
+      })
+      const res = await send(firstTurn)
+      assert.match(res.text, /"finish_reason":"length"/)
+      assert.match(res.text, /"content":"ok"/)
+      assert.match(res.text, /"completion_tokens":128/)
+      assert.equal(state.stopped.length, 0)
+      assert.equal(state.deleteCount, 1)
+      await send(nextTurn)
+      assert.equal(state.createCount, 2)
+      assert.match(state.streamBodies[1].chat.content, /CONVERSATION SO FAR/)
+    })
+  })
+
+  test(`a capped empty response explains the budget without replay or StopRun (stream=${stream})`, async () => {
+    const { login, state, fetchMock } = statefulFixture({ onStream: () => studioSuccessWithUsage(64) })
+    await withHooks({ fetch: fetchMock }, async () => {
+      const res = await callPluginFetch(login, fetchMock, { model: "step-3.7-flash", messages: firstTurn, max_tokens: 64, stream })
+      assert.equal(res.status, stream ? 200 : 400)
+      assert.match(res.text, /studio_output_limit/)
+      assert.match(res.text, /invalid_request_error/)
+      assert.match(res.text, /64/)
+      assert.doesNotMatch(res.text, /"finish_reason":"stop"/)
+      assert.equal(state.streamBodies[0].chat.model.config.max_tokens, 64)
+      assert.equal(state.streamBodies.length, 1)
+      assert.equal(state.deleteCount, 1)
+      assert.equal(state.stopped.length, 0)
+    })
+  })
+
+  test(`hitting the budget never completes a tool call, including a native call (stream=${stream})`, async () => {
+    for (const chunk of [
+      ["text_delta", { delta: '{"name":"Read","arguments":{"file_path":"a"}' }],
+      ["text_delta", { delta: '{"name":"Read","arguments":{"file_path":"a"}}' }],
+      ["tool_call_start", { block_index: 1, tool_name: "Read", arguments_json: '{"file_path":"a"}' }],
+    ]) {
+      const { login, state, fetchMock } = statefulFixture({ onStream: () => studioSuccessWithUsage(128, chunk) })
+      await withHooks({ fetch: fetchMock }, async () => {
+        const res = await callPluginFetch(login, fetchMock, toolRequest)
+        assert.match(res.text, /studio_output_limit/)
+        assert.doesNotMatch(res.text, /"tool_calls"/)
+        assert.equal(state.stopped.length, 0)
+        assert.equal(state.deleteCount, 1)
+      })
+    }
+  })
+
+  test(`a native tool_unavailable event cannot override a reported output limit (stream=${stream})`, async () => {
+    const final = ["final", { usage: { tokens_out: 128 } }]
+    const unavailable = ["error", { code: "tool_unavailable" }]
+    for (const ending of [[final, unavailable], [unavailable, final], [unavailable, final, ["done", { final_status: "MESSAGE_STATUS_SUCCESS" }]]]) {
+      const { login, fetchMock } = statefulFixture({
+        onStream: () => new Response(events(
+          ["tool_call_start", { block_index: 1, tool_name: "Read", arguments_json: '{"file_path":"a"}' }],
+          ...ending,
+        )),
+      })
+      await withHooks({ fetch: fetchMock }, async () => {
+        const res = await callPluginFetch(login, fetchMock, toolRequest)
+        assert.match(res.text, /studio_output_limit/)
+        assert.doesNotMatch(res.text, /"tool_calls"/)
+      })
+    }
+  })
+
+  test(`an unclosed tool fence cannot leak a partial call as text (stream=${stream})`, async () => {
+    const { login, fetchMock } = statefulFixture({
+      onStream: () => studioSuccessWithUsage(128, ["text_delta", { delta: '```json\n{"name":"Read","arguments":{"file_path":"a' }]),
+    })
+    await withHooks({ fetch: fetchMock }, async () => {
+      const res = await callPluginFetch(login, fetchMock, toolRequest)
+      assert.match(res.text, /studio_output_limit/)
+      assert.doesNotMatch(res.text, /"tool_calls"|file_path|```/)
+    })
+  })
+
+  test(`an ordinary JSON value matching a tool name stays visible at the output limit (stream=${stream})`, async () => {
+    const text = '```json\n{"name":"Alice","permissions":["Read"]'
+    const { login, fetchMock } = statefulFixture({
+      onStream: () => studioSuccessWithUsage(128, ["text_delta", { delta: text }]),
+    })
+    await withHooks({ fetch: fetchMock }, async () => {
+      const res = await callPluginFetch(login, fetchMock, toolRequest)
+      assert.match(res.text, /"finish_reason":"length"/)
+      assert.ok(res.text.includes(JSON.stringify(text)))
+      assert.doesNotMatch(res.text, /"tool_calls"/)
+    })
+  })
+
+  test(`a finished native call is forwarded without stopping a completed run (stream=${stream})`, async () => {
+    const { login, state, fetchMock } = statefulFixture({
+      onStream: () => studioSuccessWithUsage(127,
+        ["tool_call_start", { block_index: 1, tool_name: "Read", arguments_json: "" }],
+        ["tool_call_delta", { block_index: 1, delta: '{"file_path":"a"}' }],
+        ["text_delta", { delta: "extra upstream text" }]),
+    })
+    await withHooks({ fetch: fetchMock }, async () => {
+      const res = await callPluginFetch(login, fetchMock, toolRequest)
+      assert.match(res.text, /"finish_reason":"tool_calls"/)
+      assert.doesNotMatch(res.text, /extra upstream text/)
+      assert.equal(state.stopped.length, 0)
+      assert.equal(state.deleteCount, 1)
+    })
+  })
+
+  test(`UTF-8 split across packets and a final line without newline survive (stream=${stream})`, async () => {
+    const bytes = new TextEncoder().encode(events(
+      ["text_delta", { delta: "你好🪶" }], ["final", { usage: { tokens_in: 4, tokens_out: 3 } }],
+      ["done", { final_status: "MESSAGE_STATUS_SUCCESS" }],
+    ))
+    const { login, state, fetchMock } = statefulFixture({
+      onStream: () => new Response(new ReadableStream({
+        start(controller) {
+          for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+          controller.close()
+        },
+      })),
+    })
+    await withHooks({ fetch: fetchMock }, async () => {
+      const res = await callPluginFetch(login, fetchMock, { model: "step-5", messages: firstTurn, stream })
+      assert.match(res.text, /你好🪶/)
+      assert.match(res.text, /"total_tokens":7/)
+      assert.match(res.text, /"finish_reason":"stop"/)
+      await callPluginFetch(login, fetchMock, {
+        model: "step-5", stream, messages: [firstTurn[0], { role: "assistant", content: "你好🪶" }, nextTurn[2]],
+      })
+      assert.equal(state.createCount, 1)
+    })
+  })
+
+  test(`partial text returns length, failed generations never release tools (stream=${stream})`, async () => {
+    const tool = '{"name":"Read","arguments":{"file_path":"a.txt"}}'
+    for (const [status, expected] of [
+      ["MESSAGE_STATUS_PARTIAL", /"finish_reason":"length"/],
+      ["MESSAGE_STATUS_FAILED", /studio_stream_error/],
+      ["MESSAGE_STATUS_CANCELLED", /studio_stream_error/],
+      ["MESSAGE_STATUS_CENSORED", /"finish_reason":"content_filter"/],
+      [undefined, /studio_incomplete_stream/],
+    ]) {
+      const { login, state, fetchMock } = statefulFixture({
+        onStream: () => new Response(streamSseEnding(["partial text", tool], status)),
+      })
+      await withHooks({ fetch: fetchMock }, async () => {
+        const res = await callPluginFetch(login, fetchMock, { model: "step-5", stream, tools: [readTool], messages: firstTurn })
+        assert.match(res.text, expected)
+        assert.doesNotMatch(res.text, /"tool_calls"|"finish_reason":"stop"/)
+        if (stream) assert.equal(res.text.match(/data: \[DONE\]/g)?.length, 1)
+        await deleted(state, 1)
+      })
+    }
+  })
+
+  test(`native calls need complete arguments and an unrelated upstream error wins (stream=${stream})`, async () => {
+    for (const [args, reason, expected] of [
+      ['{"file_path":', "tool_unavailable", /studio_invalid_tool_call/],
+      ['{"file_path":"a"}', "upstream model timeout", /upstream model timeout/],
+      ['{"file_path":"a"}', "tool_unavailable", /"finish_reason":"tool_calls"/],
+    ]) {
+      const { login, fetchMock } = statefulFixture({
+        onStream: () => new Response(events(
+          ["tool_call_start", { block_index: 1, tool_name: "Read", arguments_json: args }],
+          ["error", { message: reason }],
+        )),
+      })
+      await withHooks({ fetch: fetchMock }, async () => {
+        const res = await callPluginFetch(login, fetchMock, { model: "step-5", messages: firstTurn, stream, tools: [readTool] })
+        assert.match(res.text, expected)
+        if (reason !== "tool_unavailable" || !args.endsWith("}")) assert.doesNotMatch(res.text, /"tool_calls"/)
+      })
+    }
+  })
+
+  test(`a native call without arguments goes out as {} only for a tool that requires none (stream=${stream})`, async () => {
+    const list = { type: "function", function: { name: "TaskList", parameters: { type: "object", properties: {} } } }
+    const read = {
+      type: "function",
+      function: { name: "Read", parameters: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] } },
+    }
+    for (const [name, expected] of [["TaskList", /"name":"TaskList","arguments":"{}"/], ["Read", /studio_invalid_tool_call/]]) {
+      const { login, fetchMock } = statefulFixture({
+        onStream: () => new Response(events(
+          ["tool_call_start", { block_index: 0, tool_name: name }],
+          ["error", { message: "tool_unavailable" }],
+        )),
+      })
+      await withHooks({ fetch: fetchMock }, async () => {
+        const res = await callPluginFetch(login, fetchMock, { model: "step-5", messages: firstTurn, stream, tools: [list, read] })
+        assert.match(res.text, expected)
+        if (name === "Read") assert.doesNotMatch(res.text, /"tool_calls"/)
+      })
+    }
+  })
+
+  test(`a tool call is not held back while its Studio run is stopped, and keeps its slot until then (stream=${stream})`, async () => {
+    let letGo
+    const stopping = new Promise((resolve) => { letGo = resolve })
+    const { login, state, fetchMock } = statefulFixture({
+      onStream: () => new Response(events(
+        ["message_start", { message_id: "m1" }],
+        ["tool_call_start", { block_index: 0, tool_name: "Read", arguments_json: '{"file_path":"a"}' }],
+        ["error", { message: "tool_unavailable" }],
+      )),
+    })
+    const slow = async (url, init) => {
+      if (String(url).includes("StopRun")) await stopping
+      return fetchMock(url, init)
+    }
+    await withHooks({ fetch: slow }, async () => {
+      const ask = () => callPluginFetch(login, slow, { model: "step-5", messages: firstTurn, stream, tools: [readTool] })
+      const replies = await Promise.all(Array.from({ length: 6 }, ask))
+      for (const res of replies) assert.match(res.text, /"finish_reason":"tool_calls"/)
+      assert.equal(state.deleteCount, 0)
+      const queued = ask()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      assert.equal(state.createCount, 6)
+      letGo()
+      assert.match((await queued).text, /"finish_reason":"tool_calls"/)
+      await deleted(state, 7)
+    })
+  })
+
+  test(`usage alone does not authorize native calls before a failed done event (stream=${stream})`, async () => {
+    const { login, fetchMock } = statefulFixture({
+      onStream: () => new Response(events(
+        ["tool_call_start", { block_index: 0, tool_name: "Read", arguments_json: "{}" }],
+        ["final", { usage: { tokens_out: 5 } }],
+        ["done", { final_status: "MESSAGE_STATUS_FAILED" }],
+      )),
+    })
+    await withHooks({ fetch: fetchMock }, async () => {
+      const res = await callPluginFetch(login, fetchMock, { model: "step-5", messages: firstTurn, stream, tools: [readTool] })
+      assert.doesNotMatch(res.text, /"tool_calls"/)
+      assert.match(res.text, /studio_stream_error/)
+    })
+  })
+
+  test(`reasoning alone is not a successful reply or a reusable turn (stream=${stream})`, async () => {
+    const { login, state, fetchMock } = statefulFixture({
+      onStream: () => new Response(streamSse(["thinking"]).replace("text_delta", "reasoning_delta")),
+    })
+    await withHooks({ fetch: fetchMock }, async () => {
+      const res = await callPluginFetch(login, fetchMock, { model: "step-5", messages: firstTurn, stream, max_tokens: 16 })
+      assert.match(res.text, /studio_empty_reply/)
+      assert.doesNotMatch(res.text, /"finish_reason":"stop"/)
+      assert.equal(res.status, stream ? 200 : 502)
+      assert.equal(state.deleteCount, 1)
+    })
+  })
+
+  test(`an interrupted answer cannot end as stop or enter the cache (stream=${stream})`, async () => {
+    const { login, state, fetchMock } = statefulFixture({
+      onStream: () => new Response(streamSseEnding(["ok"])),
+    })
+    await withHooks({ fetch: fetchMock }, async () => {
+      const res = await callPluginFetch(login, fetchMock, { model: "step-5", stream, messages: firstTurn })
+      assert.match(res.text, /studio_incomplete_stream/)
+      assert.doesNotMatch(res.text, /"finish_reason":"stop"/)
+      await callPluginFetch(login, fetchMock, { model: "step-5", stream, messages: nextTurn })
+      assert.equal(state.createCount, 2)
+    })
+  })
+}
+
+test("system instructions and the assistant reply disambiguate otherwise identical histories", async () => {
+  const { login, state, fetchMock } = statefulFixture()
+  await withHooks({ fetch: fetchMock }, async () => {
+    const send = (system, messages) => callPluginFetch(login, fetchMock, {
+      model: "step-5", messages: [{ role: "system", content: system }, ...messages],
+    })
+    await send("project A", firstTurn)
+    await send("project B", nextTurn)
+    await send("project A", [firstTurn[0], { role: "assistant", content: "edited" }, nextTurn[2]])
+    await send("project A", nextTurn)
+    assert.deepEqual(state.streamBodies.map((p) => p.conversation_id), ["c1", "c2", "c3", "c1"])
+  })
+})
+
+test("all tool syntaxes respect the supplied tools", () => {
+  const calls = []
+  const parser = _internal.createToolCallStreamParser({
+    localToolNames: ["Read"], onContent: () => {}, onToolCall: (call) => calls.push(call.name),
+  })
+  parser.push('<<<TOOL_CALL>>>{"name":"Other","arguments":{}}<<<END_TOOL_CALL>>>')
+  parser.push('<tool_call_abcd><function=Other><parameter=x>1</parameter></function></tool_call_abcd>')
+  parser.push('{"name":"Read","arguments":{}}')
+  parser.finish()
+  assert.deepEqual(calls, ["Read"])
+})
+
+test("every two-part split of a tool call preserves the surrounding text and one exact call", () => {
+  const args = '{"file_path":"测试.md"}'
+  const json = '{"name":"Read","arguments":' + args + '}'
+  for (const wrapped of [
+    json, "<<<TOOL_CALL>>>" + json + "<<<END_TOOL_CALL>>>", "```json\n" + json + "\n```",
+    "<tool_call_abcd><function=Read><parameter=arguments>" + args + "</parameter></function></tool_call_abcd>",
+  ]) {
+    const sample = "intro\n" + wrapped + "\nend"
+    for (let cut = 1; cut < sample.length; cut += 1) {
+      const parts = []
+      const calls = []
+      const parser = _internal.createToolCallStreamParser({
+        localToolNames: ["Read"], onContent: (s) => parts.push(s), onToolCall: (call) => calls.push(call),
+      })
+      parser.push(sample.slice(0, cut))
+      parser.push(sample.slice(cut))
+      parser.finish({ complete: true })
+      assert.deepEqual(calls, [{ name: "Read", arguments: args }], "split at " + cut)
+      assert.equal(parts.join(""), "intro\n\nend", "split at " + cut)
+    }
+  }
+})
+
+test("short replies leave room for text without overriding explicit reasoning settings", () => {
+  const config = (options) => _internal.studioChatFromRequest({ model: "step-5", messages: firstTurn, ...options }).chat.model.config
+  for (const max_tokens of [16, 64, 128]) {
+    assert.deepEqual(config({ max_tokens }), { max_tokens, thinking: false })
+  }
+  assert.deepEqual(config({ max_tokens: 16, max_completion_tokens: 256 }), { max_tokens: 256 })
+  assert.deepEqual(config({ max_tokens: 16, reasoning: { effort: "high" } }), { max_tokens: 16, thinking: true, effort: "high" })
+  assert.deepEqual(config({ max_tokens: 64, reasoning_effort: "off" }), { max_tokens: 64, thinking: false })
+})
+
+test("OpenCode 2 preserves method and abort signal when a Request body is replaced", async () => {
+  const req = new Request("https://example.test/v1/chat/completions", { method: "POST", body: "original" })
+  const send = wrapFetch((url, init) => init, "", async () => ({}))
+  const init = await send(req, { body: "replacement", cache: "no-cache" })
+  assert.equal(init.method, "POST")
+  assert.equal(init.signal, req.signal)
+  assert.equal(init.cache, "no-cache")
+  assert.equal(init.body, "replacement")
+})
+
+test("provider accepts a Request with a query string and propagates cancellation before dispatch", async () => {
+  const { login, state, fetchMock } = statefulFixture()
+  await withHooks({ fetch: fetchMock }, async () => {
+    const loader = await _internal.createPlugin().auth.loader(async () => ({ key: "request-test", metadata: { login } }))
+    const request = (signal) => new Request("https://example.test/v1/chat/completions/?foo=bar", {
+      method: "POST", signal, body: JSON.stringify({ model: "step-5", messages: firstTurn }),
+    })
+    const res = await loader.fetch(request())
+    assert.equal(res.status, 200)
+    assert.equal((await res.json()).choices[0].message.content, "ok")
+    assert.equal((await loader.fetch(request(AbortSignal.abort()))).status, 499)
+    assert.equal(state.createCount, 1)
+  })
+})
+
+test("oversized parallel tool results keep each result and the original question within budget", async () => {
+  const calls = ["A", "B", "C"].map((name) => ({ id: name, type: "function", function: { name, arguments: "{}" } }))
+  const tools = calls.map(({ function: { name } }) => ({ type: "function", function: { name } }))
+  const history = [...firstTurn, { role: "assistant", content: "", tool_calls: calls }]
+  const results = calls.map(({ id }) => ({
+    role: "tool", tool_call_id: id, content: id === "B" ? "small result" : id + "开始" + "🧪".repeat(220000) + id + "结尾",
+  }))
+  const { login, state, fetchMock } = statefulFixture({
+    onStream: (_, st) => st.streamBodies.length === 1
+      ? new Response(streamSse(calls.map((call) => JSON.stringify({ name: call.id, arguments: {} })))) : undefined,
+  })
+  await withHooks({ fetch: fetchMock }, async () => {
+    await callPluginFetch(login, fetchMock, { model: "step-5", messages: firstTurn, tools })
+    await callPluginFetch(login, fetchMock, { model: "step-5", messages: [...history, ...results], tools })
+    assert.equal(state.createCount, 1)
+    const cold = _internal.studioChatFromRequest({ model: "step-5", messages: [...history, ...results], tools })
+    assert.match(cold.content, /q1/)
+    for (const chat of [state.streamBodies[1].chat, cold.chat]) {
+      assert.ok(Buffer.byteLength(JSON.stringify(chat)) < 1024 * 1024)
+      assert.match(chat.content, /A开始.*A结尾.*\[TOOL RESULT: B\]\nsmall result.*C开始.*C结尾/s)
+      assert.equal(chat.content.isWellFormed(), true)
+    }
+  })
+})
+
+test("cancelling a stream tears down its reader, stops the run and releases its slot", async () => {
+  let cancelled = 0
+  const { login, state, fetchMock } = statefulFixture({
+    onStream: () => new Response(new ReadableStream({
+      start(controller) {
+        const chunk = events(["message_start", { message_id: "m1" }], ["text_delta", { delta: "pending" }])
+        controller.enqueue(new TextEncoder().encode(chunk + "\n\n"))
+      },
+      cancel() { cancelled += 1 },
+    })),
+  })
+  await withHooks({ fetch: fetchMock }, async () => {
+    const loader = await _internal.createPlugin().auth.loader(async () => ({ key: "cancel-test", metadata: { login } }))
+    const send = (signal) => loader.fetch("https://example.test/v1/chat/completions", {
+      method: "POST", signal, body: JSON.stringify({ model: "step-5", stream: true, messages: firstTurn }),
+    })
+    const readers = await Promise.all(Array.from({ length: 6 }, async () => {
+      const reader = (await send()).body.getReader()
+      await reader.read()
+      assert.match(new TextDecoder().decode((await reader.read()).value), /pending/)
+      return reader
+    }))
+    const abort = new AbortController()
+    const queued = send(abort.signal)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    abort.abort()
+    assert.equal((await queued).status, 499)
+    assert.equal(state.createCount, 6)
+    const next = send(AbortSignal.timeout(2000))
+    await readers[0].cancel()
+    const nextResponse = await next
+    assert.equal(nextResponse.status, 200)
+    assert.equal(state.deleteCount, 1)
+    assert.deepEqual(state.stopped, ["m1"])
+    assert.equal(cancelled, 1)
+    await Promise.all([...readers.slice(1).map((reader) => reader.cancel()), nextResponse.body.cancel()])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(cancelled, 7)
+    assert.equal(state.deleteCount, 7)
+  })
+})
+
+test("concurrency backoff is bounded and reuses the original session after the limit clears", async () => {
+  let busy = true
+  const { login, state, fetchMock } = statefulFixture({
+    onStream: (_, st) => {
+      if (busy && st.streamBodies.length > 1) {
+        return jsonResponse({ message: "concurrency reached, current: 21, limit: 12" }, 502)
+      }
+    },
+  })
+  await withHooks({ fetch: fetchMock, retryDelayMs: 0 }, async () => {
+    const send = (messages) => callPluginFetch(login, fetchMock, { model: "step-5", messages })
+    await send(firstTurn)
+    const limited = await send(nextTurn)
+    assert.equal(limited.status, 429)
+    assert.equal(JSON.parse(limited.text).error.type, "rate_limit_error")
+    assert.equal(state.streamBodies.length, 10)
+    assert.equal(state.createCount, 1)
+    busy = false
+    assert.equal((await send(nextTurn)).status, 200)
+    assert.equal(state.streamBodies.at(-1).conversation_id, "c1")
+  })
+})
+
+test("a bare HTTP 429 remains a rate limit and a depleted quota is not retried", async () => {
+  for (const code of [undefined, "STUDIO_QUOTA_EXCEEDED"]) {
+    const { login, state, fetchMock } = statefulFixture({ onStream: () => jsonResponse({ biz_code: code }, 429) })
+    await withHooks({ fetch: fetchMock, retryDelayMs: 0 }, async () => {
+      const res = await callPluginFetch(login, fetchMock, { model: "step-5", messages: firstTurn })
+      assert.equal(res.status, 429)
+      assert.equal(state.streamBodies.length, code ? 1 : 9)
+      assert.equal(state.deleteCount, state.createCount)
+    })
+  }
+})
+
+test("a plain text concurrency limit retries without replaying history on a new conversation", async () => {
+  const { login, state, fetchMock } = statefulFixture({
+    onStream: (_, st) => st.streamBodies.length === 2
+      ? new Response("concurrency reached, current: 21, limit: 12", { status: 502 }) : undefined,
+  })
+  await withHooks({ fetch: fetchMock, retryDelayMs: 0 }, async () => {
+    await callPluginFetch(login, fetchMock, { model: "step-5", messages: firstTurn })
+    const res = await callPluginFetch(login, fetchMock, { model: "step-5", messages: nextTurn })
+    assert.equal(res.status, 200)
+    assert.deepEqual(state.streamBodies.map((item) => item.conversation_id), ["c1", "c1", "c1"])
+    assert.equal(state.streamBodies[2].chat.content, "q2")
+  })
+})
+
+test("a rate limit thrown by the transport also stops without replaying a cached turn", async () => {
+  const { login, state, fetchMock } = statefulFixture({
+    onStream: (_, st) => {
+      if (st.streamBodies.length > 1) throw Object.assign(new Error("too busy"), { httpStatus: 429 })
+    },
+  })
+  await withHooks({ fetch: fetchMock, retryDelayMs: 0 }, async () => {
+    await callPluginFetch(login, fetchMock, { model: "step-5", messages: firstTurn })
+    const res = await callPluginFetch(login, fetchMock, { model: "step-5", messages: nextTurn })
+    assert.equal(res.status, 429)
+    assert.equal(state.streamBodies.length, 10)
+    assert.equal(state.createCount, 1)
+    assert.equal(state.deleteCount, 0)
+  })
+})
+
+test("a changed tool definition does not inherit a previous project session", async () => {
+  const { login, state, fetchMock } = statefulFixture()
+  await withHooks({ fetch: fetchMock }, async () => {
+    await callPluginFetch(login, fetchMock, { model: "step-5", messages: firstTurn, tools: [readTool] })
+    await callPluginFetch(login, fetchMock, { model: "step-5", messages: nextTurn, tools: [readTool], tool_choice: "none" })
+    assert.equal(state.createCount, 2)
+    assert.match(state.streamBodies[1].chat.content, /CONVERSATION SO FAR/)
+  })
+})
+
+test("no text is duplicated before a split code fence and ordinary code is preserved", () => {
+  const parts = []
+  const parser = _internal.createToolCallStreamParser({
+    localToolNames: ["Read"], onContent: (s) => parts.push(s), onToolCall: () => assert.fail(),
+  })
+  parser.push("答案\n```js")
+  parser.push("\nconst n = 42\n```\n")
+  parser.finish()
+  assert.equal(parts.join(""), "答案\n```js\nconst n = 42\n```\n")
+})
+
+test("malformed arguments cannot turn into an empty or synthetic local tool invocation", () => {
+  const calls = []
+  const parser = _internal.createToolCallStreamParser({
+    localToolNames: ["Read"], onContent: () => {}, onToolCall: (call) => calls.push(call),
+  })
+  parser.push('{"name":"Read","arguments":"invalid json"}')
+  parser.push('{"name":"Read","arguments":[42]}')
+  parser.push('<tool_call_a1><function=Read><parameter=arguments>{"bad"</parameter></function></tool_call_a1>')
+  parser.finish({ complete: true })
+  assert.deepEqual(calls, [])
+})
+
+test("a specifically selected tool is the only permitted local call, even after a preamble", async () => {
+  const { login, fetchMock } = statefulFixture({
+    onStream: () => new Response(streamSse(["我先检查一下。", '{"name":"Write","arguments":{}}'])),
+  })
+  await withHooks({ fetch: fetchMock }, async () => {
+    const res = await callPluginFetch(login, fetchMock, {
+      model: "step-5", messages: firstTurn, tools: [readTool, { type: "function", function: { name: "Write" } }],
+      tool_choice: readTool,
+    })
+    assert.doesNotMatch(res.text, /"tool_calls"/)
+    assert.match(res.text, /studio_invalid_tool_call/)
+  })
+})
 
 test("stateful reuse sends only the new user message with the same conversation id", async () => {
   const { login, state, fetchMock } = statefulFixture()
@@ -760,7 +1474,7 @@ test("stateful reuse sends only the new user message with the same conversation 
       messages: [
         { role: "system", content: "SYSTEM RULES" },
         { role: "user", content: "q1" },
-        { role: "assistant", content: "a1" },
+        { role: "assistant", content: "ok" },
         { role: "user", content: "q2" },
       ],
     })
@@ -844,6 +1558,9 @@ test("stateful reuse keeps the conversation when a turn calls several tools in p
           streamSse(['{"name":"Read","arguments":{"file_path":"a.txt"}}\n{"name":"Bash","arguments":{"command":"ls"}}']),
           { status: 200, headers: { "content-type": "text/event-stream" } },
         )
+      }
+      if (st.streamBodies.length === 2) {
+        return new Response(streamSse(['{"name":"Bash","arguments":{"command":"pwd"}}']))
       }
       return undefined
     },
@@ -995,7 +1712,7 @@ test("stateful reuse works for non-streaming requests too", async () => {
       messages: [
         { role: "system", content: "SYSTEM RULES" },
         { role: "user", content: "q1" },
-        { role: "assistant", content: "a1" },
+        { role: "assistant", content: "ok" },
         { role: "user", content: "q2" },
       ],
     })
@@ -1091,7 +1808,7 @@ test("stateful reuse falls back to a fresh conversation when the stored conversa
       messages: [
         { role: "system", content: "SYSTEM RULES" },
         { role: "user", content: "q1" },
-        { role: "assistant", content: "a1" },
+        { role: "assistant", content: "ok" },
         { role: "user", content: "q2" },
       ],
     })
@@ -1128,7 +1845,7 @@ test("stateful cache expires old conversations after the TTL", async () => {
       messages: [
         { role: "system", content: "SYSTEM RULES" },
         { role: "user", content: "q1" },
-        { role: "assistant", content: "a1" },
+        { role: "assistant", content: "ok" },
         { role: "user", content: "q2" },
       ],
     })
@@ -1174,7 +1891,7 @@ test("a system prompt that triggered CENSORED is moved once and omitted from lat
       stream: true,
       messages: [
         ...messages,
-        { role: "assistant", content: "a1" },
+        { role: "assistant", content: "ok" },
         { role: "user", content: "q2" },
       ],
     })
@@ -1281,12 +1998,13 @@ test("a call missing its final bracket is delivered when the stream ends normall
       })
       await withHooks({ fetch: fetchMock }, async () => {
         const res = await callPluginFetch(login, fetchMock, request(stream))
-        assert.equal(res.status, 200, `${label}, stream=${stream}`)
+        assert.equal(res.status, stream || ending.delivered ? 200 : 502, `${label}, stream=${stream}`)
         if (ending.delivered) {
           assert.match(res.text, /"name":"Bash"/, `${label}, stream=${stream}`)
           assert.match(res.text, /"command\\":\\"ls\\"/, `${label}, stream=${stream}`)
         } else {
           assert.doesNotMatch(res.text, /"name":"Bash"/, `${label}, stream=${stream}`)
+          assert.match(res.text, /studio_invalid_tool_call|studio_incomplete_stream/)
         }
         assert.equal(state.streamBodies.length, 1)
       })
