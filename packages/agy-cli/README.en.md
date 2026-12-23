@@ -174,7 +174,12 @@ MCP server. The control port listens on loopback only, with a token per process.
   run as a request runs it (telemetry off, no default customizations). Until
   agy has said, only Gemini is listed. What agy listed and offered, and the
   account's tier, are kept in `models.json` beside the session state file and
-  served as they are after a restart, without asking agy again.
+  served as they are after a restart, without asking agy again. Magpie hosts
+  supporting local relisting recompute model metadata (context limits and
+  input capabilities) from that cache after a plugin update, without
+  starting agy, reading the keyring, renewing or copying a sign-in. A missing
+  or invalid cache, or an ambiguous native account, keeps the host's prior
+  list. An explicit refresh still asks agy.
   Models and thinking levels can be switched mid-conversation without losing
   history.
   `agy models` runs with `--settings '{"modelProvider":""}'`, so a
@@ -627,7 +632,7 @@ The plugin gets these from magpie's own process, so set them before magpie start
 | `AGY_CLI_IMPORT_CONCURRENCY` | 4 | Concurrent account checks across all file imports in one plugin host. Set a positive integer in Magpie's environment before startup. Invalid values use the default. |
 | `AGY_CLI_OAUTH_CONCURRENCY` | 8 | Concurrent “Add another Google account” sign-ins in one plugin host. Set a positive integer before startup. Invalid values use the default. Shared-keyring sign-in remains exclusive. |
 | `AGY_CLI_DISABLE_AUTO_UPDATE` | `true` for the plugin's agy processes | agy's own variable. When you set it, agy gets your value; see "Requirements" |
-| `AGY_CLI_AUTO_COMPACT_OVERRIDE` | `100%` for the plugin's agy processes | Follows agy-tui: let the client compact against the native context window. Neon lists 1,048,576 tokens, with its 65,536 output limit unchanged; this window was verified in agy 1.6.1's ACP reports. Explicit values are passed through (agy interprets custom thresholds); an empty value restores the server-default threshold and lists Neon at 524,288. Does not change the environment of standalone agy runs |
+| `AGY_CLI_AUTO_COMPACT_OVERRIDE` | `100%` for the plugin's agy processes | Follows agy-tui: let the client compact against the native context window. Neon and Helium list 1,048,576 tokens, with their 65,536 output limit unchanged; this window was verified in agy 1.6.1+ ACP reports. Explicit values are passed through (agy interprets custom thresholds); an empty value restores the server-default threshold and lists Neon and Helium at 524,288. Does not change the environment of standalone agy runs |
 | `AGY_BRIDGE_PREFILL` | on | Set to `0` to restore the stock 400 reject for assistant prefill tails; see "Assistant prefill" |
 | `AGY_BRIDGE_PREFILL_CARRIER_NOTE` | English system note | The note line rendered before a prefill fragment (sent to the model) |
 | `AGY_BRIDGE_NATIVE_SEARCH` | on | Set to `0` so a client's `web_search` is no longer answered by agy's `search_web`; see "Native web search" |
@@ -788,6 +793,10 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
   reported by yowynn). Its window may change, so it is matched by its shape,
   "⚠ N-hour … usage limit reached", as a line of its own that nothing
   follows; the model's own words about a usage limit are not.
+  A Google Workspace seat's (Gemini Teams Premium), "⚠ Your usage limit has
+  been reached. Contact your administrator to enable overages.", ends the
+  turn the same way (0.1.281, plugins#2857, reported by eveccc2010tw). It
+  names no reset, so the error has none.
   The "⚠ Our servers are experiencing high traffic right now …" ending
   (Google has no capacity for the model now, and agy's own retries met the
   same 503) ends the turn as `overloaded_error` (HTTP 503 without

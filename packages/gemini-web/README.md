@@ -8,11 +8,11 @@ text. Unofficial: Google can change or stop it at any time.
 ## How it works
 
 1. **Sign in.** "在单独的浏览器窗口登录 Google 账号" opens Chrome (or Edge,
-   Chromium, Brave) with a profile of the plugin's own, under
+   Chromium, Brave, Thorium) with a profile of the plugin's own, under
    `~/.config/magpie/gemini-web-browser/<id>` (`%LOCALAPPDATA%\magpie\gemini-web-browser`
    on Windows), at Google's sign-in page. The browsers are found in their
-   standard install locations (on Windows: Chrome, Edge and Brave; on macOS
-   and Linux: all four). When two or more are installed, the plugin asks
+   standard install locations (on Windows: Chrome, Edge, Brave and Thorium; on macOS
+   and Linux: all of them). When two or more are installed, the plugin asks
    which to open; the list starts with **自动选择** (automatic), which keeps
    following the default configuration and browser. A browser picked from
    the list is saved with the account and used for its renewal. With one

@@ -27,7 +27,7 @@ import {
   usersValidate,
   freeGrant,
 } from "./lib/protocol.mjs"
-import { DECISION_MODEL_ID, bootModels, createCatalog, decisionModel, liveRowsOf, publicRowsOf } from "./lib/models.mjs"
+import { DECISION_MODEL_ID, bootModels, createCatalog, decisionModel, liveRowsOf, mergeModel, publicRowsOf } from "./lib/models.mjs"
 import { systemOneFetch } from "./lib/decision.mjs"
 import { cardOf } from "./lib/quota.mjs"
 import { ensureKey, pruneKeys } from "./lib/keys.mjs"
@@ -643,7 +643,14 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
         try {
           const rows = await catalog.forKey(key)
           if (!rows.length) return {}
-          return { ...Object.fromEntries(rows.map((r) => [r.id, r.model])), [DECISION_MODEL_ID]: decisionModel() }
+          // Prices come from the public models page each time, read again
+          // after its 10 minutes, not from the key's list (kept 6 hours), so
+          // a price the console changes reaches the rate within minutes. A
+          // failed read keeps the last one it had (or the list's own).
+          const metas = await catalog.meta().catch(() => [])
+          const byId = new Map(metas.map((m) => [m.id, m]))
+          const models = rows.map((r) => [r.id, byId.has(r.id) ? mergeModel(r.live, byId.get(r.id)) ?? r.model : r.model])
+          return { ...Object.fromEntries(models), [DECISION_MODEL_ID]: decisionModel(byId.get(DECISION_MODEL_ID)) }
         } catch (e) {
           // A refused key calls nothing; a failed read keeps the known set.
           if (e?.refused || e?.status === 401 || e?.status === 403) return {}
@@ -889,8 +896,13 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
         try {
           const res = await freeGrant(token)
           // 控制台前端明确检查 has_received：为 true 表示已领到。
+          // 为 false 是平台这次没有发放，原因在 grant_check.reason（控制台读
+          // 同样的字段）。这是账号的状态，不是出错：报 ineligible，magpie 第二天
+          // 再问，不再每 30 分钟重试（#2878，一个账号四天失败了 17 次）。
           if (res?.data?.has_received === false) {
-            return { outcome: "failed", message: "free credits are not yet available" }
+            const reason = res.data.grant_check?.reason
+            const why = typeof reason === "string" ? cleanDetail(reason).trim().slice(0, 200) : ""
+            return { outcome: "ineligible", message: "InkStone gave this account no free credits" + (why ? `: ${why}` : ". Its console doesn't say why.") }
           }
           return { outcome: "done" }
         } catch (e) {

@@ -1,4 +1,4 @@
-import { PROVIDER_ID, SDK_NPM, VIRTUAL_BASE_URL, buildCatalog, discoverCatalog } from "./catalog.mjs"
+import { CURRENT_MODEL, PROVIDER_ID, SDK_NPM, VIRTUAL_BASE_URL, buildCatalog, discoverCatalog } from "./catalog.mjs"
 import { resolveEndpointPath, validateLoopbackHttpUrl } from "./endpoint.mjs"
 import { MCP_TIMEOUT_MS, createMcpClient } from "./mcp.mjs"
 
@@ -295,7 +295,9 @@ export function createPlugin({
             }
 
             const key = cacheKeyFor(explicitPath)
-            let route = routeCache.get(key)?.get(requestedModel)
+            // Studio's gateway may move to another port when Studio restarts, and its old port may
+            // then belong to another program: always ask Studio where "current" goes.
+            let route = requestedModel === CURRENT_MODEL ? undefined : routeCache.get(key)?.get(requestedModel)
             if (!route) {
               try {
                 const catalog = await refreshCatalog(explicitPath, signal)

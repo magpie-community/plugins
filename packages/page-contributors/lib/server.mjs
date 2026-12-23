@@ -4,6 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { addressesOf, createAvatars, imageType } from "./avatars.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.resolve(HERE, "../ui");
@@ -181,7 +182,21 @@ export function createCache({ cacheDir, siteUrl, fetchImpl = fetch, ttlMs = CACH
 export function createHandler({ cacheDir = defaultCacheDir(), siteUrl = DEFAULT_SITE_URL, fetchImpl = fetch, uiDir = UI_DIR } = {}) {
   const origin = normalizeSiteUrl(siteUrl);
   const cache = createCache({ cacheDir, siteUrl: origin, fetchImpl });
+  const avatars = createAvatars({ cacheDir, fetchImpl });
   const prefsFile = path.join(cacheDir, "prefs.json");
+
+  // The addresses of the replay's people: only these are ever fetched, so the
+  // server can't be made to ask for anything else.
+  let known = { body: null, list: [], set: new Set() };
+  async function faces() {
+    const { body } = await cache.get("replay", "/contributors/replay.json");
+    if (known.body !== body) {
+      const list = addressesOf(JSON.parse(body.toString("utf8")));
+      known = { body, list, set: new Set(list.map((x) => x.address)) };
+    }
+    return known;
+  }
+  let pruned = false;
 
   function readPrefs() {
     try {
@@ -298,6 +313,50 @@ export function createHandler({ cacheDir = defaultCacheDir(), siteUrl = DEFAULT_
         res.writeHead(502, { "content-type": MIME[".json"], "cache-control": "no-store" });
         res.end(JSON.stringify({ error: err?.message || "failed to fetch contributors data" }));
       }
+      return;
+    }
+
+    if (pathname === "/api/avatars" || pathname === "/api/avatars/hd") {
+      let who;
+      try {
+        who = await faces();
+      } catch (err) {
+        res.writeHead(502, { "content-type": MIME[".json"], "cache-control": "no-store" });
+        res.end(JSON.stringify({ error: err?.message || "failed to fetch contributors data" }));
+        return;
+      }
+      if (pathname === "/api/avatars/hd") {
+        const address = u.searchParams.get("u") || "";
+        const body = who.set.has(address) ? await avatars.get(address, "hd") : null;
+        if (!body) {
+          res.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+          res.end("not found");
+          return;
+        }
+        res.writeHead(200, {
+          "content-type": imageType(body),
+          "content-length": body.length,
+          "cache-control": "private, max-age=86400",
+          "x-content-type-options": "nosniff",
+        });
+        res.end(req.method === "HEAD" ? undefined : body);
+        return;
+      }
+      // a proxy in front (nginx) must not hold it back until it is whole
+      res.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
+      if (req.method === "HEAD") { res.end(); return; }
+      let gone = false, full = null, go = () => {};
+      const free = () => { full = null; go(); };
+      res.on("drain", free);
+      res.on("close", () => { gone = true; free(); });
+      res.flushHeaders();
+      await avatars.all(who.list, (rec) => {
+        if (gone) return undefined;
+        if (!res.write(rec) && !full) full = new Promise((ok) => { go = ok; });
+        return full;
+      }, () => gone);
+      if (!gone) res.end();
+      if (!pruned) { pruned = true; avatars.prune(who.list).catch(() => {}); }
       return;
     }
 

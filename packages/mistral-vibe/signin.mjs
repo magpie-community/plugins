@@ -62,8 +62,23 @@ async function ask(method, url, body, signal) {
   const text = await res.text()
   let json = null
   try { json = JSON.parse(text) } catch {}
-  return { status: res.status, json, text: text.slice(0, 200) }
+  return { status: res.status, json, text: text.slice(0, 200), retryAfter: retryAfter(res.headers.get("retry-after")) }
 }
+
+// retryAfter is a Retry-After header (seconds, or a date) in ms, 0 for none.
+function retryAfter(value) {
+  const v = String(value ?? "").trim()
+  const ms = /^\d+$/.test(v) ? Number(v) * 1000 : Date.parse(v) - Date.now()
+  return ms > 0 ? ms : 0
+}
+
+// slower is the wait after a 429: twice the last one, or as long as Mistral
+// asked for, up to SLOWEST. The console takes about 10 requests in 30
+// seconds from one address (mistralai/mistral-vibe#1723), which a poll every
+// 3 seconds is already at, so the slower pace is kept for the rest of the
+// sign-in.
+const SLOWEST = 30_000
+const slower = (ms, answer) => Math.min(SLOWEST, Math.max(ms * 2, answer.retryAfter))
 
 const sleep = (ms, signal) => new Promise((resolve, reject) => {
   const t = setTimeout(resolve, ms)
@@ -98,9 +113,10 @@ export async function startSignIn({ env = process.env, pollMs = 3000 } = {}) {
     const stop = AbortSignal.timeout(life)
     const expired = () => new Error("the sign-in page ran out before you signed in: sign in again")
     let failed = 0
+    let every = pollMs
     for (;;) {
       try {
-        await sleep(pollMs, stop)
+        await sleep(every, stop)
       } catch {
         throw expired()
       }
@@ -113,6 +129,12 @@ export async function startSignIn({ env = process.env, pollMs = 3000 } = {}) {
         continue
       }
       if (p.status === 410) throw expired()
+      // asked too often: that says nothing of the sign-in, which goes on
+      // until its page runs out (plugins#2854)
+      if (p.status === 429) {
+        every = slower(every, p)
+        continue
+      }
       if (p.status >= 300 || !p.json) {
         if (++failed >= 3) throw new Error(`Mistral didn't say how the sign-in goes: ${p.status} ${p.text}`)
         continue
@@ -123,7 +145,7 @@ export async function startSignIn({ env = process.env, pollMs = 3000 } = {}) {
           continue
         case "completed":
           if (!p.json.exchange_token) throw new Error("you signed in, but Mistral gave nothing to finish it with: sign in again")
-          return exchange(api, j.process_id, p.json.exchange_token, verifier)
+          return exchange(api, j.process_id, p.json.exchange_token, verifier, { every, stop })
         case "expired":
           throw expired()
         case "denied":
@@ -138,12 +160,22 @@ export async function startSignIn({ env = process.env, pollMs = 3000 } = {}) {
   return { url: j.sign_in_url, wait }
 }
 
-async function exchange(api, processId, token, verifier) {
+async function exchange(api, processId, token, verifier, { every, stop }) {
   let r
-  try {
-    r = await ask("POST", `${api}/vibe/sign-in/${encodeURIComponent(processId)}/exchange`, { exchange_token: token, code_verifier: verifier })
-  } catch (error) {
-    throw new Error(`couldn't reach Mistral to finish the sign-in: ${error?.message || error}`)
+  for (;;) {
+    try {
+      r = await ask("POST", `${api}/vibe/sign-in/${encodeURIComponent(processId)}/exchange`, { exchange_token: token, code_verifier: verifier })
+    } catch (error) {
+      throw new Error(`couldn't reach Mistral to finish the sign-in: ${error?.message || error}`)
+    }
+    if (r.status !== 429) break
+    // the polls used up the address's requests: the token waits for its turn
+    every = slower(every, r)
+    try {
+      await sleep(every, stop)
+    } catch {
+      break
+    }
   }
   if (r.status === 403 && r.json?.error_code === 9004) {
     throw new Error("this Mistral workspace can't make a Vibe key: sign in again and pick another workspace, or ask its admin")
