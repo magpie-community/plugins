@@ -5,7 +5,7 @@ Huawei Cloud **CodeArts** + **OfficeAce** provider plugin for magpie 0.1.6157. O
 Install (authoritative spec):
 
 ```powershell
-magpie plugin add github:nircikt/magpie-codearts#v0.3.12
+magpie plugin add github:nircikt/magpie-codearts#v0.3.14
 magpie provider on codearts
 ```
 

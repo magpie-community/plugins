@@ -6,7 +6,7 @@
 
 ---
 
-## 核心特性（v0.5.1）
+## 核心特性（v0.5.5）
 
 - **三合一单仓库**：一个仓库同时提供 **独立 Go 单二进制**（服务端 + 无头采集器）、**Orca 右侧栏插件** 与 **Magpie 页面插件**，三端共用同一套协议、3 参数语义与严格隐私脱敏规则。
 - **默认零 CLI 调用（零风控顾虑）**：三端客户端默认全部关闭自动调用 `agy usage --json`（`sync_official_quota` 默认 `false`），开箱即用时对 Google 服务器 **0 次额外请求**，100% 纯只读本地 JSONL 日志扫描。
@@ -65,23 +65,23 @@
 
 ### 方式 2：Orca 插件（右侧栏实时看板 + 后台常驻采集）
 
-如果你使用 Orca IDE，一条命令即可直接从本仓库安装：
+已接入 **Orca 官方插件市场**（`orca-plugin`）：可在 Orca 插件市场搜索 **AGY Quota** 直接安装，或通过命令行一条命令安装：
 
 ```bash
 orca plugin install robinkit/agy-quota
 ```
 
-在 Orca 右侧栏打开 **AGY Quota** 面板（或在 Orca 插件设置中）填入 3 个参数即可自动上车并持续静默上报。
+在 Orca 右侧栏打开 **AGY Quota** 面板（或在 Orca 插件设置中）填入 3 个参数即可自动上车、首屏自动加载全队看板并持续静默上报。
 
 ### 方式 3：Magpie 插件（托盘常驻采集 + 内嵌全队看板）
 
-如果你使用 Magpie，一条命令即可直接从本仓库安装：
+已接入 **Magpie 官方插件市场**（`magpie-plugin`）：可在 Magpie 插件市场搜索 **AGY Quota** 直接安装，或通过命令行一条命令安装：
 
 ```bash
 magpie plugin add github:robinkit/agy-quota
 ```
 
-在 Magpie 打开 **AGY 拼车额度** 页面（或通过 `magpie plugin options agy-quota`）填入 3 个参数即可无感上车。
+在 Magpie 打开 **AGY 拼车额度** 页面（或通过 `magpie plugin options agy-quota`）填入 3 个参数即可无感上车，全队看板与已保存配置自动同步渲染。
 
 ---
 
@@ -181,7 +181,7 @@ orca plugin release-entry . --json
 
 ```powershell
 # Windows PowerShell
-.\scripts\build-release.ps1 -Version 0.5.1
+.\scripts\build-release.ps1 -Version 0.5.5
 ```
 
 ---

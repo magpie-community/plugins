@@ -8,7 +8,10 @@ The page reuses Magpie’s configured models and gateway; the pinned
 `lmfpd-sdk` detector ranks nearby reference-bank models. Rankings are evidence
 for investigation, not proof of model identity.
 
-![Fingerprint workspace (explicit demo data)](docs/preview.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/dark.png">
+  <img src="docs/preview.png" alt="Fingerprint workspace with demo data">
+</picture>
 
 - Select up to 24 models across providers, with the same three challenges per batch.
 - Reuse Magpie authentication and native endpoint metadata; optionally pin an account.
@@ -18,7 +21,7 @@ for investigation, not proof of model identity.
 - Follow live sample counts, cancel work, and inspect the actual response route.
 - Compare ranked candidates, including partial and unscorable outcomes.
 - Keep raw replies and data versions in local history; export or copy JSON.
-- Magpie's native page bridge, controls and design tokens; follows the host's theme and language.
+- Follow Magpie’s language, theme and wallpaper. Recover after a local service restart.
 - Compact model lists, keyboard-accessible view tabs, and narrow-screen layouts.
 
 ## Install
@@ -45,7 +48,7 @@ After a source change, rebuild and commit the resulting `dist/` files. The
 `prepack` script rebuilds the package when preparing an npm archive.
 
 This version incorporates the community plugin through
-[`529929f`](https://github.com/magpie-community/plugins/commit/529929fd93432cbaf1e5e2d9a5cafb540383a733).
+[`8303a05`](https://github.com/magpie-community/plugins/commit/8303a05e871b1c7300c5ba676526ee1feae15c4a).
 
 ```sh
 bun run rebuild
@@ -53,19 +56,25 @@ bun start
 ```
 
 `rebuild` installs with `--frozen-lockfile --ignore-scripts` in an isolated
-copy, runs typecheck/tests/build, and copies `dist/` back. This avoids Bun
+copy, runs typecheck/build/tests, and copies `dist/` back. This avoids Bun
 resolving the parent monorepo's workspaces; its temporary directory is removed
 on completion. In a standalone copy of this package, `bun install
 --frozen-lockfile --registry https://registry.npmjs.org` and `bun run check`
 produce the same build.
 
-The plugin page service listens on `4388` by default and uses Magpie's gateway
-at `http://127.0.0.1:3425`. The service checks the reference catalog when the
-page opens and every 24 hours while it stays open. If the remote detector
-version changed, the plugin downloads and installs the new snapshot in the
-background. Without a cache, it downloads the initial snapshot. A failed
-check or download leaves any usable cache available for detection. The
-**Check for updates** button runs the check immediately. The default primary source is
+## Service and reference data
+
+The default port is `4388`. Magpie's gateway defaults to `http://127.0.0.1:3425`.
+If Windows blocks the launcher scripts, the page tries the default port after six
+seconds. For a custom port, open `http://127.0.0.1:<port>/` in a browser.
+
+The standalone plugin defaults to `autoCheckBank: true`. Set it to `false` to
+skip background checks. **Check for updates** runs a check immediately. The download icon next
+to it fetches a fresh copy even if the version is unchanged. A run
+also checks for missing data or a snapshot last checked at least 24 hours ago.
+If an update fails, the last usable snapshot stays available.
+
+The primary source is
 `https://lm.ikale.io/data/`; its fallback is
 `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/`. These hosts see the client's
 IP address. Reference downloads carry no provider credentials, model ids,
