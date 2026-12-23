@@ -725,7 +725,45 @@ async function currentAuth(client, auth, force = false, opts = {}) {
 
 // ---- Models catalog ---------------------------------------------------------
 
-let catalogCache = { origin: "", models: null, at: 0 }
+//
+// The catalog is the account's own. Raccoon lists a paid account's models with
+// a "-p" suffix on every id (`sn-qwen4-max-p`) and a free account's without one
+// (`sn-kimi-k3-1-pro`), and a paid account is listed models a free one is not
+// (`sn-qwen4-max`). magpie asks each account's list with that account's own
+// sign-in (host.js: `ph.models(given, { auth: authCopy(k) })`) and tries the
+// accounts that list a model first, so one account's list must never answer for
+// another: a cache shared by every account gave the free account's bare ids to
+// the paid ones, and the paid ones' `-p` ids to it, for as long as the entry
+// was fresh.
+const CATALOG_MAX_ACCOUNTS = 32
+// catalogs keeps each account's list: `${base}\n${accountKey}` → { models, at }.
+const catalogs = new Map()
+// catalogPending is the read under way for a key, so two asks share one fetch.
+const catalogPending = new Map()
+
+// accountKeyOf names the account a sign-in belongs to without keeping its
+// token: the account's own id or uid when the record has one, else a digest of
+// the access token (a record with neither, and a token renewed in between).
+function accountKeyOf(a) {
+  const id = String(a?.accountId ?? a?.uid ?? "").trim()
+  if (id) return id
+  const access = stripBearer(a?.access ?? "")
+  return access ? createHash("sha256").update(access).digest("hex").slice(0, 16) : ""
+}
+
+const catalogKey = (base, accountKey) => `${base}\n${accountKey}`
+
+function keepCatalog(key, models) {
+  catalogs.delete(key)
+  catalogs.set(key, { models, at: Date.now() })
+  // the least recently read accounts go first when the map is full
+  while (catalogs.size > CATALOG_MAX_ACCOUNTS) catalogs.delete(catalogs.keys().next().value)
+}
+
+// catalogOf is the account's own list as last read, or null when none was.
+function catalogOf(accountKey) {
+  return catalogs.get(catalogKey(llmBase(), accountKey))?.models ?? null
+}
 
 function numOf(v) {
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v.trim()) : NaN
@@ -879,7 +917,7 @@ function variantsFor(thinking) {
 // same model have to meet: the id the catalog carries (which some builds suffix
 // with "-p"), the bare id a client asks for, and the id the gateway prefixes with
 // its provider.
-function thinkingOf(modelId, models = catalogCache.models) {
+function thinkingOf(modelId, models) {
   const id = String(modelId ?? "").trim()
   if (!id) return null
   const bare = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id
@@ -888,6 +926,41 @@ function thinkingOf(modelId, models = catalogCache.models) {
   if (!wanted) return null
   const hit = (models ?? []).find((m) => norm(m.id) === wanted)
   return hit?.thinking ?? null
+}
+
+// modelFor names the model an account's own catalog gives a request: the id as
+// asked when the account lists it, the account's own spelling of it when it
+// lists the other one (a paid account's "-p" id for a bare one, a free
+// account's bare id for a "-p" one), and null when it lists neither. A
+// gateway's provider prefix (`raccoon/…`) is not part of a vendor's id.
+function modelFor(requestedModel, models) {
+  const asked = String(requestedModel ?? "").trim()
+  if (!asked) return null
+  const bare = asked.includes("/") ? asked.slice(asked.lastIndexOf("/") + 1) : asked
+  const ids = new Set((models ?? []).map((m) => String(m?.id ?? "")))
+  if (ids.has(bare)) return asked
+  const other = bare.endsWith("-p") ? bare.slice(0, -2) : `${bare}-p`
+  return ids.has(other) ? other : null
+}
+
+// unservedAnswer says an account does not serve a model, in the words magpie
+// reads as the model's own refusal (provider.ModelUnserved): a 403 or 404 that
+// names the model, with nothing of a quota, a balance or a rate limit, fails the
+// request over to the provider's next account and leaves the sign-in alone. A
+// 401 for a model marked every account as needing a new sign-in (plugins#468).
+function unservedAnswer(requestedModel, signInState) {
+  const named = String(requestedModel ?? "").slice(0, 120)
+  return new Response(
+    JSON.stringify({
+      error: {
+        message: `商汤小浣熊: this account does not serve model ${named} (model_not_found)`,
+        type: "invalid_request_error",
+        code: "model_not_found",
+        param: "model",
+      },
+    }),
+    { status: 404, headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": signInState } },
+  )
 }
 
 function parseCatalog(payload) {
@@ -938,23 +1011,33 @@ function parseCatalog(payload) {
   return out
 }
 
-async function fetchLiveModels(token) {
+async function fetchLiveModels(token, accountKey = "", { refresh = false } = {}) {
   const base = llmBase()
-  if (catalogCache.models && catalogCache.origin === base && Date.now() - catalogCache.at < CATALOG_TTL_MS) {
-    return catalogCache.models
+  const key = catalogKey(base, accountKey)
+  const kept = catalogs.get(key)
+  if (!refresh && kept && Date.now() - kept.at < CATALOG_TTL_MS) return kept.models
+  const running = catalogPending.get(key)
+  if (running) return running
+  const read = (async () => {
+    const headers = { Accept: "application/json" }
+    if (token) headers.Authorization = "Bearer " + stripBearer(token)
+    const res = await fetch(`${base}/model_catalog`, {
+      headers,
+      signal: AbortSignal.timeout(10_000),
+    })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const payload = await res.json()
+    const models = parseCatalog(payload)
+    if (!models.length) throw new Error("empty catalog")
+    keepCatalog(key, models)
+    return models
+  })()
+  catalogPending.set(key, read)
+  try {
+    return await read
+  } finally {
+    if (catalogPending.get(key) === read) catalogPending.delete(key)
   }
-  const headers = { Accept: "application/json" }
-  if (token) headers.Authorization = "Bearer " + stripBearer(token)
-  const res = await fetch(`${base}/model_catalog`, {
-    headers,
-    signal: AbortSignal.timeout(10_000),
-  })
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  const payload = await res.json()
-  const models = parseCatalog(payload)
-  if (!models.length) throw new Error("empty catalog")
-  catalogCache = { origin: base, models, at: Date.now() }
-  return models
 }
 
 // warmCatalog reads the catalog for a chat request that arrives before any model
@@ -963,16 +1046,22 @@ async function fetchLiveModels(token) {
 // request up for fetchLiveModels' 10s.
 const WARM_WAIT_MS = 2_000
 const WARM_RETRY_MS = 60_000
-let catalogWarm = { origin: "", retryAt: 0, pending: null }
+// catalogWarm keeps, per account, the read a chat is waiting for and when a read
+// that failed may be tried again.
+const catalogWarm = new Map()
 
-async function warmCatalog(token) {
-  const base = llmBase()
-  if (catalogCache.models && catalogCache.origin === base) return
-  if (catalogWarm.origin !== base) catalogWarm = { origin: base, retryAt: 0, pending: null }
-  const w = catalogWarm
+async function warmCatalog(token, accountKey = "") {
+  const key = catalogKey(llmBase(), accountKey)
+  if (catalogs.has(key)) return
+  let w = catalogWarm.get(key)
+  if (!w) {
+    w = { retryAt: 0, pending: null }
+    catalogWarm.set(key, w)
+    while (catalogWarm.size > CATALOG_MAX_ACCOUNTS) catalogWarm.delete(catalogWarm.keys().next().value)
+  }
   if (!w.pending) {
     if (Date.now() < w.retryAt) return
-    w.pending = fetchLiveModels(token)
+    w.pending = fetchLiveModels(token, accountKey)
       .catch(() => {
         w.retryAt = Date.now() + WARM_RETRY_MS
       })
@@ -2182,14 +2271,18 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
     },
     provider: {
       id: PROVIDER_ID,
-      async models(provider, { auth } = {}) {
+      async models(provider, { auth, refresh } = {}) {
         try {
           let token = ""
+          let accountKey = ""
           if (auth?.type === "oauth" && (auth.access || auth.source === "desktop")) {
             const { a } = await currentAuth(client, auth)
             token = a.access
+            accountKey = accountKeyOf(a)
           }
-          const ms = await fetchLiveModels(token)
+          // the user's own refresh asks the vendor again, as it does of every
+          // plugin that reads it (`refresh: true` beside `auth`)
+          const ms = await fetchLiveModels(token, accountKey, { refresh: refresh === true })
           if (!ms.length) return fellBack(provider.models)
           return Object.fromEntries(ms.map((m) => [m.id, runtimeModel(provider, m)]))
         } catch {
@@ -2298,11 +2391,26 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             // The levels a model takes come from the catalog. Warm it here, and
             // again when the base URL changed, so a request that arrives before
             // any model listing still gets levelled.
-            await warmCatalog(a.access)
-            const thinking = thinkingOf(requestedModel)
+            const accountKey = accountKeyOf(a)
+            await warmCatalog(a.access, accountKey)
+            const accountModels = catalogOf(accountKey)
+            const thinking = thinkingOf(requestedModel, accountModels)
             if (thinking) {
               const levelled = applyThinkingLevel(bodyText, thinking)
               if (levelled) bodyText = levelled
+            }
+            // What the account's own catalog says of the model asked for. Its own
+            // spelling goes out in place of the other one, and a model it lists
+            // neither way is not sent at all: on a paid account Raccoon answers an
+            // id it does not know with the account's default model (measured:
+            // `sn-does-not-exist` came back as `raccoon-090dd3-p`), which bills a
+            // request for one model as another.
+            if (chatPath && requestedModel && accountModels) {
+              const sent = modelFor(requestedModel, accountModels)
+              if (sent === null) return unservedAnswer(requestedModel, didRenew ? "renewed" : "kept")
+              let changed = sent !== requestedModel
+              if (changed) parsedBody.model = sent
+              if (changed) bodyText = JSON.stringify(parsedBody)
             }
 
             const sendOnce = (cred) => {
@@ -2478,6 +2586,11 @@ export const _internal = {
   extractUserId,
   extractDisplayName,
   parseCatalog,
+  accountKeyOf,
+  modelFor,
+  catalogs,
+  catalogPending,
+  catalogWarm,
   normalizeRaccoonThinking,
   levelForEffort,
   applyThinkingLevel,
