@@ -120,12 +120,24 @@ describe("page-contributors server", () => {
       expect(bootJsRes.status).toBe(200);
       const bootJs = await bootJsRes.text();
       expect(bootJs).toContain("../contributors/deck.json");
-      expect(bootJs).toContain("../magpie-small.svg");
       expect(bootJs).toContain("../api/prefs");
 
       const deckJsRes = await fetch(`${base}/cards/deck.js`, { headers: { origin: "null" } });
       expect(deckJsRes.status).toBe(200);
       expect(deckJsRes.headers.get("access-control-allow-origin")).toBe("*");
+
+      // The card's serif: every font card.js names is served, and a page of
+      // opaque origin may use it.
+      const cardJs = await (await fetch(`${base}/cards/card.js`)).text();
+      const fonts = [...new Set(cardJs.match(/newsreader[a-z-]*\.woff2/g))];
+      expect(fonts.sort()).toEqual(["newsreader-light.woff2", "newsreader.woff2"]);
+      for (const f of fonts) {
+        const r = await fetch(`${base}/cards/fonts/${f}`, { headers: { origin: "null" } });
+        expect(r.status).toBe(200);
+        expect(r.headers.get("content-type")).toBe("font/woff2");
+        expect(r.headers.get("access-control-allow-origin")).toBe("*");
+        expect(Buffer.from(await r.arrayBuffer()).subarray(0, 4).toString()).toBe("wOF2");
+      }
 
       // Persistent cross-version deck sound preference via /api/prefs (B21)
       const pref0 = await (await fetch(`${base}/api/prefs`, { headers: { origin: "null" } })).json();

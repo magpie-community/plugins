@@ -168,7 +168,6 @@
         builds: c.builds,
         none: c.none,
         deckUrl: "../contributors/deck.json",
-        birdUrl: "../magpie-small.svg",
         cardPrefix: backHref + "#",
         prefsUrl: "../api/prefs",
       });

@@ -27,6 +27,7 @@ const MIME = {
   ".svg": "image/svg+xml",
   ".json": "application/json; charset=utf-8",
   ".png": "image/png",
+  ".woff2": "font/woff2",
 };
 
 const STATIC_FILES = new Set([
@@ -42,6 +43,8 @@ const STATIC_FILES = new Set([
   "cards/deck.css",
   "cards/deck.js",
   "cards/card.js",
+  "cards/fonts/newsreader.woff2",
+  "cards/fonts/newsreader-light.woff2",
 ]);
 
 // How the contributors' list can be ordered (ui/wall.js SORTS)

@@ -1,14 +1,16 @@
-// A contributor's card (cards.js serves the page, its data in #cc-data),
-// cut as a gift card is: a picture that fills the front, the house's name
-// small in a corner and the person's name and number along the foot; on
-// the back, on plain card stock, who they are, what they built, newest
-// first, and since when. The picture is the house's own: a magpie flying
-// across a moon to a branch of plum in flower (喜鹊登梅), drawn in flat
-// colour, its branch, flowers and moon placed from the person's id, so no
-// two cards are alike. The colours are the card's edition (editionOf):
+// A contributor's card (cards.js serves the page, its data in #cc-data).
+// The front is one magpie's feather engraved in metal on lacquer: a few
+// hundred hair-thin lines, one a barb, each as bright as its angle to the
+// light makes it, so the sheen is the lines' own and no colour is blended
+// in. The feather is grown from the person's id (its curve, its width,
+// where its barbs part), so no two cards are alike; everything else is the
+// house's name, theirs, what magpie calls them and their number. The back,
+// in the same lacquer and metal, says what they built, newest first, and
+// since when. The lacquer and metal are the card's edition (editionOf):
 // night for those who built the most, snow for those who built a few
-// things, and one of four seasons for everyone else. It tilts under a
-// mouse, turns over on a click, and saves as one picture of both sides.
+// things, and one of four colours for everyone else. It tilts under a
+// mouse, the light moving along the feather, turns over on a click, and
+// saves as one picture of both sides.
 (function () {
   // the house's bird (img/magpie.svg), drawn as a path so it is sharp at
   // any size and needs nothing loaded; its first outline is the whole
@@ -33,21 +35,38 @@
     const t = tierOf(c);
     return t === "black" ? "night" : t === "plat" ? "snow" : SEASONS[hashOf(c.id) % SEASONS.length];
   };
-  // each edition's flat colours: the sky, the moon, two hills, the
-  // branch, its flowers and their hearts, the bird and its white, the
-  // lettering on the front and its quieter second; the back's stock and
-  // lettering; and the card's core, seen at its edge
+  // each edition's colours: the lacquer (sky the front's, paper the back's);
+  // the metal the feather is cut in, from the line in shadow to the line
+  // that catches the light; the lettering, its quieter second and its
+  // rules; and the card's core, seen at its edge, with the shade a face
+  // darkens to as it turns away
   const EDITION = {
-    night: { sky: "#17181b", moon: "#d9c08a", hill: ["#1f2125", "#26282d"], branch: "#3a352c", bloom: "#e8dcc0", heart: "#b8924c", bird: "#0b0b0d", white: "#ece6d8", ink: "#e3d3ad", dim: "#9b8b69", paper: "#141518", text: "#e6dcc6", soft: "#8f8670", rule: "rgba(217,192,138,0.16)", core: [22, 22, 24], shade: "#000" },
-    snow: { sky: "#dfe4e9", moon: "#f8f9fa", hill: ["#d0d7de", "#c4ccd4"], branch: "#47515b", bloom: "#ffffff", heart: "#94a2ae", bird: "#1d242b", white: "#ffffff", ink: "#1d242b", dim: "#5d6974", paper: "#fbfbfa", text: "#1d242b", soft: "#7a848d", rule: "rgba(29,36,43,0.1)", core: [236, 236, 234], shade: "#2c3239" },
-    pine: { sky: "#2d4a3e", moon: "#ebe2cd", hill: ["#36594a", "#3e6555"], branch: "#1b2d25", bloom: "#f4ede1", heart: "#d2a75b", bird: "#121d19", white: "#f4ede1", ink: "#f2ebdd", dim: "#b4c4b9", paper: "#fbfaf6", text: "#1d2a24", soft: "#6f7c75", rule: "rgba(29,42,36,0.1)", core: [236, 235, 230], shade: "#0f1a15" },
-    blush: { sky: "#ecd4cc", moon: "#f8eee8", hill: ["#e3c3b8", "#d9b3a6"], branch: "#5a3b33", bloom: "#fdf8f5", heart: "#b9584c", bird: "#291e1b", white: "#fdf8f5", ink: "#3a2824", dim: "#7e5f57", paper: "#fdfaf8", text: "#3a2824", soft: "#8c7670", rule: "rgba(58,40,36,0.1)", core: [240, 236, 234], shade: "#3a2420" },
-    sand: { sky: "#eadabf", moon: "#d98e5a", hill: ["#dec9a7", "#d3bb95"], branch: "#4d3927", bloom: "#fcf6ea", heart: "#c0653c", bird: "#231b15", white: "#fcf6ea", ink: "#3a2c1f", dim: "#7b6550", paper: "#fcfaf5", text: "#3a2c1f", soft: "#8a7b6c", rule: "rgba(58,44,31,0.1)", core: [240, 237, 230], shade: "#3a2a18" },
-    dusk: { sky: "#2c3a52", moon: "#eee3c8", hill: ["#34445e", "#3c4d69"], branch: "#18202e", bloom: "#f5efe2", heart: "#d79a6b", bird: "#121824", white: "#f5efe2", ink: "#f0e8d6", dim: "#aeb6c4", paper: "#fbfaf7", text: "#1f2635", soft: "#717989", rule: "rgba(31,38,53,0.1)", core: [236, 236, 232], shade: "#121824" },
+    night: { sky: "#0b0b0c", paper: "#0b0b0c", inks: ["#2a1e10", "#7a5a30", "#c39a5e", "#f0d59f", "#fff6dd"], ink: "#f3e6c8", dim: "#a88d5f", rule: "rgba(240,213,159,0.2)", core: [22, 22, 24], shade: "#000" },
+    snow: { sky: "#f4f3f0", paper: "#f4f3f0", inks: ["#d3d4d3", "#aeb2b4", "#7b8186", "#454b51", "#1d2126"], ink: "#1f2327", dim: "#6d7276", rule: "rgba(31,35,39,0.16)", core: [236, 236, 234], shade: "#2c3239" },
+    pine: { sky: "#0f221b", paper: "#0f221b", inks: ["#22301f", "#6d6337", "#b99b5f", "#ecd6a2", "#fff6de"], ink: "#f1e8cf", dim: "#a89d74", rule: "rgba(236,214,162,0.2)", core: [22, 44, 36], shade: "#040b08" },
+    blush: { sky: "#3a0f17", paper: "#3a0f17", inks: ["#4d1d1d", "#8c4f3d", "#cf946f", "#f3cfa9", "#fff1de"], ink: "#f8e6d3", dim: "#c4977e", rule: "rgba(243,207,169,0.2)", core: [70, 22, 31], shade: "#150407" },
+    sand: { sky: "#e4d6ba", paper: "#e4d6ba", inks: ["#d0bd97", "#b0935f", "#86653a", "#5b3f20", "#33210f"], ink: "#33241a", dim: "#6d5734", rule: "rgba(58,42,26,0.16)", core: [226, 212, 184], shade: "#3a2a18" },
+    dusk: { sky: "#111a30", paper: "#111a30", inks: ["#232c41", "#5d6272", "#a59f93", "#e2d6bb", "#fff9ea"], ink: "#efe8d8", dim: "#9a9ba0", rule: "rgba(226,214,187,0.2)", core: [26, 37, 64], shade: "#050812" },
   };
   // the ground a card lies on, in a picture of it and on its page: one
   // quiet stone colour for every card, as a card is shown on a counter
   const GROUND = "#e8e6e1";
+
+  // the serif everything is set in (Newsreader, OFL, fonts/), light for the
+  // name and number and regular for small text, loaded beside this script;
+  // a card drawn before it has come is drawn again once it has (fonts,
+  // below). Chinese and Japanese fall to the system's serif
+  const SERIF = '"Newsreader", "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "Noto Serif SC", "Hiragino Mincho ProN", "Yu Mincho", Georgia, serif';
+  let fonts = Promise.resolve();
+  try {
+    const here = document.currentScript && document.currentScript.src;
+    if (here && typeof FontFace === "function" && document.fonts) {
+      const faces = [["newsreader-light.woff2", "300"], ["newsreader.woff2", "400"]].map(([f, weight]) => new FontFace("Newsreader", `url(${new URL("fonts/" + f, here).href})`, { weight }));
+      faces.forEach((f) => document.fonts.add(f));
+      // never wait long: a card in the fallback serif beats no card
+      fonts = Promise.race([Promise.all(faces.map((f) => f.load().catch(() => null))), new Promise((ok) => setTimeout(ok, 2500))]);
+    }
+  } catch (e) { /* the system's serif */ }
 
   // the card's drawing: this page's two sides, its link preview and saved
   // picture, and every card in the deck (/cards, deck.js), which draws
@@ -56,8 +75,6 @@
   function art(c, w) {
     // the card in its own units; a canvas is these times its scale
     const W = 1000, H = 631, R = 38, M = 64;
-    const SANS = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif';
-    const MONO = 'ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace';
     const tier = tierOf(c), edition = editionOf(c), K = EDITION[edition];
     const no = String(c.no).padStart(4, "0");
 
@@ -80,181 +97,162 @@
       x.closePath();
     }
 
-    const quad = (a, b, d) => (t) => {
-      const u = 1 - t;
-      return [u * u * a[0] + 2 * u * t * b[0] + t * t * d[0], u * u * a[1] + 2 * u * t * b[1] + t * t * d[1]];
+    const smooth = (a, b, v) => { const t = Math.max(0, Math.min(1, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
+    // the metal in n tones, from its shadow to its light
+    const tones = (n) => {
+      const cs = K.inks.map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)));
+      return Array.from({ length: n }, (_, i) => {
+        const p = (i / (n - 1)) * (cs.length - 1), k = Math.min(cs.length - 2, Math.floor(p));
+        return `rgb(${cs[k].map((v, j) => Math.round(v + (cs[k + 1][j] - v) * (p - k))).join(",")})`;
+      });
     };
 
-    // the picture, placed once from the person's id: where the moon is,
-    // the bird crossing it, the line of the hills, and the branch with
-    // its twigs, flowers and buds
-    const scene = (() => {
-      const r = seeded(c.id + "/scene");
-      // clear of the card's lettering above it and of the edge
-      const mr = 140 + r() * 34;
-      const moon = { x: 640 + r() * (W - 70 - mr - 640), y: 128 + mr + r() * 24, r: mr };
-      const bird = { s: 250 + r() * 50 };
-      // the bird's middle (in its own 44 units, about 27, 25) a little
-      // ahead of the moon's
-      bird.x = moon.x - (27 / 44) * bird.s + (r() - 0.35) * 60;
-      bird.y = moon.y - (25 / 44) * bird.s + (r() - 0.5) * 40;
-      const hills = [0, 1].map((k) => {
-        const base = k ? 548 : 496, pts = [];
-        for (let i = 0; i <= 4; i++) pts.push([(W * i) / 4, base + (r() - 0.5) * (k ? 26 : 44)]);
-        return pts;
-      });
-      // the branch: in from the left edge, rising toward the bird
-      const b0 = [-30, 400 + r() * 60], b1 = [170 + r() * 60, 330 + r() * 50], b2 = [440 + r() * 90, 230 + r() * 60];
-      const at = (t) => {
-        const u = 1 - t;
-        return [u * u * b0[0] + 2 * u * t * b1[0] + t * t * b2[0], u * u * b0[1] + 2 * u * t * b1[1] + t * t * b2[1]];
+    // the feather, grown from the person's id: a shaft, quill at the foot
+    // and tip at the upper right, and n barbs down each side of it, each a
+    // curve from the shaft (p) by c1 to c2. A vane is wide on one side and
+    // narrow on the other; its barbs hold together in locks that part here
+    // and there, and are loose down at the quill
+    function grow(n) {
+      const g = seeded(c.id + "/pose"), a = g(), b = g(), d = g(), r = seeded(c.id + "/feather");
+      const P = [[505 + a * 60, 588], [575 + b * 60, 455 - b * 20], [735 + d * 40, 262 - a * 30], [890 + b * 34, 60 + d * 8]];
+      const broad = 112 + d * 24, narrow = 52 + a * 18, from = 0.15;
+      const at = (t) => { const u = 1 - t; return [0, 1].map((i) => u * u * u * P[0][i] + 3 * u * u * t * P[1][i] + 3 * u * t * t * P[2][i] + t * t * t * P[3][i]); };
+      const along = (t) => {
+        const u = 1 - t, v = [0, 1].map((i) => u * u * (P[1][i] - P[0][i]) + 2 * u * t * (P[2][i] - P[1][i]) + t * t * (P[3][i] - P[2][i])), l = Math.hypot(v[0], v[1]);
+        return [v[0] / l, v[1] / l];
       };
-      const twigs = [];
-      const n = 3 + Math.floor(r() * 2);
-      for (let i = 0; i < n; i++) {
-        const t = 0.22 + (i + 0.2 + r() * 0.6) * (0.7 / n);
-        const [sx, sy] = at(t), up = i % 2 ? 1 : -1;
-        const len = 60 + r() * 80, ang = -Math.PI / 2 + up * (0.45 + r() * 0.45) + (up > 0 ? Math.PI * 0.12 : 0);
-        const ex = sx + Math.cos(ang) * len, ey = sy + Math.sin(ang) * len;
-        twigs.push({ t, from: [sx, sy], mid: [(sx + ex) / 2 + (r() - 0.5) * 24, (sy + ey) / 2 + (r() - 0.5) * 16], to: [ex, ey], w: 9 - t * 5 });
+      const barbs = [];
+      for (const side of [1, -1]) {
+        const cuts = [0];
+        while (cuts[cuts.length - 1] < 1) { const v = cuts[cuts.length - 1] + 0.035 + 0.15 * r() * r(); cuts.push(v > 0.97 ? 1 : v); }
+        const lean = cuts.map(() => r() - 0.5), notch = cuts.map(() => 0.03 + 0.1 * r() * r());
+        const parted = new Set(Array.from({ length: side > 0 ? 2 : 1 }, () => 1 + Math.floor(r() * Math.max(1, cuts.length - 3))));
+        // the barbs' own small differences come from their own draws, so a
+        // small card's feather, with fewer, parts where the large one does
+        const w = seeded(c.id + "/barbs" + side);
+        for (let i = 0, k = 0; i < n; i++) {
+          const q = i / (n - 1);
+          while (k < cuts.length - 2 && q > cuts[k + 1]) k++;
+          const mid = (q - cuts[k]) / (cuts[k + 1] - cuts[k]), t = from + (0.985 - from) * q;
+          const p = at(t), T = along(t), N = [-T[1] * side, T[0] * side];
+          const tip = smooth(0.62, 1, q), down = 1 - smooth(0, 0.13, q);
+          const reach = (side > 0 ? broad : narrow) * (1 - tip) + (broad + narrow) * 0.42 * tip;
+          const body = smooth(-0.04, 0.34, q) * (0.78 + 0.22 * smooth(0.1, 0.7, q));
+          const end = Math.pow(Math.max(0, 1 - Math.pow(Math.max(0, (q - 0.5) / 0.5), 2.2)), 0.72);
+          const len = reach * (body * (0.1 + 0.9 * end) + 0.03) * (1 + (w() - 0.5) * 0.025) * (1 - notch[k] * Math.pow(Math.abs(mid * 2 - 1), 5)) + down * broad * 0.3 * w();
+          const open = (side > 0 ? 0.96 : 0.72) * (1 - 0.8 * smooth(0.45, 1, q)) + lean[k] * 0.1 * (1 - tip) + (0.5 - mid) * 0.06
+            + (parted.has(k) ? 0.13 * Math.pow(Math.max(0, 1 - mid * 1.6), 1.5) * (1 - tip * 0.7) : 0) + down * (w() - 0.35) * 0.9;
+          const to = (o, e, l) => [o[0] + (T[0] * Math.cos(e) + N[0] * Math.sin(e)) * l, o[1] + (T[1] * Math.cos(e) + N[1] * Math.sin(e)) * l];
+          const c1 = to(p, open + 0.34 * (1 - 0.7 * tip), len * 0.46), c2 = to(c1, open - 0.42 * (1 - 0.55 * tip), len * 0.64);
+          barbs.push({ p, c1, c2, q, side, down, hold: 0.72 + 0.28 * Math.sin(Math.min(1, Math.max(0, mid)) * Math.PI), j: w() });
+        }
       }
-      const blooms = [];
-      const put = (p, big, spread) => blooms.push({ x: p[0] + (r() - 0.5) * (spread || 12), y: p[1] + (r() - 0.5) * (spread || 12), s: big ? 17 + r() * 9 : 5 + r() * 3, turn: r() * Math.PI, bud: !big });
-      put(b2, true); put(b2, false, 40);
-      for (const tw of twigs) { put(tw.to, true); put(tw.to, r() < 0.5, 46); put(quad(tw.from, tw.mid, tw.to)(0.55), r() < 0.6, 16); }
-      for (let i = 0; i < 6; i++) put(at(0.3 + r() * 0.7), r() < 0.6, 16);
-      // what is in the air: stars by night, snow, or petals falling
-      const air = [];
-      for (let i = 0; i < 14; i++) air.push({ x: 60 + r() * (W - 120), y: 130 + r() * 330, s: 0.6 + r() * 0.8, turn: r() * Math.PI });
-      return { moon, bird, hills, branch: [b0, b1, b2], at, twigs, blooms, air };
-    })();
-
-    let birdPath = null, birdBody = null;
-    if (typeof Path2D === "function") {
-      birdPath = new Path2D(BIRD);
-      birdBody = new Path2D(BIRD.slice(0, BIRD.indexOf("Z") + 1));
+      // where the light stands: square to the barbs halfway up each side
+      const lit = (side, q, t) => {
+        const s = barbs.reduce((m, v) => (v.side === side && (!m || Math.abs(v.q - q) < Math.abs(m.q - q)) ? v : m), null), u = 1 - t;
+        return Math.atan2(u * (s.c1[1] - s.p[1]) + t * (s.c2[1] - s.c1[1]), u * (s.c1[0] - s.p[0]) + t * (s.c2[0] - s.c1[0])) + Math.PI / 2;
+      };
+      return { barbs, at, along, lights: [[lit(1, 0.5, 0.42), 9, 0.8], [lit(-1, 0.62, 0.5), 7, 0.62]] };
     }
-    // the bird at (px, py), size wide: its white first under the whole
-    // outline, then the bird with its patches cut out
-    function bird(x, px, py, size, ink, white) {
+
+    // the feather drawn: a barb is a fine cylinder of metal, brightest where
+    // it lies square to the light, so each is cut into short lengths and
+    // each length takes the tone its angle gives it, the brighter a little
+    // the heavier. No two neighbours are cut at the same places, or the cuts
+    // would line up into bands. turn moves the light (radians), as a tilt does
+    const grown = [];
+    function feather(x, lite, turn) {
+      const f = grown[+!!lite] || (grown[+!!lite] = grow(lite ? 120 : 330));
+      const inks = tones(lite ? 9 : 26), M1 = inks.length - 1, seg = lite ? 4 : 12, heavy = lite ? 2.3 : 0.95;
+      const lights = f.lights.map(([a, k, amt]) => [Math.cos(a + turn), Math.sin(a + turn), k, amt]);
+      const cut = inks.map(() => []);
+      for (const s of f.barbs) {
+        let px = s.p[0], py = s.p[1], was = 0;
+        for (let i = 1; i <= seg; i++) {
+          const t = i < seg ? (i - s.j * 0.9) / seg : 1, u = 1 - t, m = (was + t) / 2;
+          was = t;
+          const nx = u * u * s.p[0] + 2 * u * t * s.c1[0] + t * t * s.c2[0], ny = u * u * s.p[1] + 2 * u * t * s.c1[1] + t * t * s.c2[1];
+          const dx = nx - px, dy = ny - py, l = Math.hypot(dx, dy) || 1;
+          let v = 0.1;
+          for (const [lx, ly, k, amt] of lights) { const d = (dx * lx + dy * ly) / l; v += amt * Math.pow(Math.max(0, 1 - d * d), k); }
+          v *= (0.8 + 0.2 * s.j) * (1 - 0.3 * m * m * m) * (1 - 0.5 * s.down) * s.hold;
+          // a hair past its end, so no gap shows between two lengths
+          cut[Math.max(0, Math.min(M1, Math.round(v * M1)))].push(px, py, nx + dx * 0.04, ny + dy * 0.04);
+          px = nx; py = ny;
+        }
+      }
+      x.lineCap = "butt";
+      cut.forEach((e, i) => {
+        if (!e.length) return;
+        x.beginPath();
+        for (let j = 0; j < e.length; j += 4) { x.moveTo(e[j], e[j + 1]); x.lineTo(e[j + 2], e[j + 3]); }
+        x.lineWidth = heavy * (0.62 + (0.76 * i) / M1);
+        x.strokeStyle = inks[i];
+        x.stroke();
+      });
+      // the shaft, thinning to nothing at the tip
+      const n = lite ? 30 : 90, out = [], home = [];
+      for (let i = 0; i <= n; i++) {
+        const t = i / n, p = f.at(t), T = f.along(t);
+        const h = 2.3 * (0.18 + 0.82 * Math.pow(1 - t, 0.8)) * smooth(-0.01, 0.05, t) * Math.min(1, (1 - t) / 0.05);
+        out.push([p[0] - T[1] * h, p[1] + T[0] * h]);
+        home.unshift([p[0] + T[1] * h, p[1] - T[0] * h]);
+      }
+      x.beginPath();
+      out.concat(home).forEach((p, i) => (i ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1])));
+      x.closePath();
+      x.fillStyle = inks[Math.round(M1 * 0.86)];
+      x.fill();
+    }
+
+    const birdPath = typeof Path2D === "function" ? new Path2D(BIRD) : null;
+    // the house's bird at (px, py), size wide
+    function bird(x, px, py, size, ink) {
       if (!birdPath) return;
       x.save();
       x.translate(px, py);
       x.scale(size / 44, size / 44);
-      if (white) { x.fillStyle = white; x.fill(birdBody); }
       x.fillStyle = ink;
       x.fill(birdPath, "evenodd");
       x.restore();
     }
 
-    // a stroke that thins along its way, as a branch does: drawn in short
-    // pieces, each a little narrower
-    function taper(x, pt, w0, w1, steps) {
-      x.lineCap = "round";
-      let [px, py] = pt(0);
-      for (let i = 1; i <= steps; i++) {
-        const t = i / steps, [qx, qy] = pt(t);
-        x.lineWidth = w0 + (w1 - w0) * t;
-        x.beginPath();
-        x.moveTo(px, py);
-        x.lineTo(qx, qy);
-        x.stroke();
-        px = qx; py = qy;
-      }
-    }
-
-    // a plum flower: five round petals and a heart; a bud is one round
-    function flower(x, f) {
-      if (f.bud) {
-        x.fillStyle = K.bloom;
-        x.beginPath(); x.arc(f.x, f.y, f.s, 0, Math.PI * 2); x.fill();
-        return;
-      }
-      x.fillStyle = K.bloom;
-      for (let k = 0; k < 5; k++) {
-        const a = f.turn + (k * Math.PI * 2) / 5;
-        x.beginPath();
-        x.arc(f.x + Math.cos(a) * f.s * 0.58, f.y + Math.sin(a) * f.s * 0.58, f.s * 0.5, 0, Math.PI * 2);
-        x.fill();
-      }
-      x.fillStyle = K.heart;
-      x.beginPath(); x.arc(f.x, f.y, f.s * 0.26, 0, Math.PI * 2); x.fill();
-    }
-
-    // what is in the air: a few stars by night, snow on snow, and petals
-    // falling in the seasons, kept out of the moon
-    function air(x, list) {
-      for (const p of list) {
-        if (Math.hypot(p.x - scene.moon.x, p.y - scene.moon.y) < scene.moon.r + 14) continue;
-        if (edition === "night") {
-          x.fillStyle = K.moon;
-          x.globalAlpha = 0.35 + p.s * 0.3;
-          x.beginPath(); x.arc(p.x, p.y, 1.2 + p.s * 1.3, 0, Math.PI * 2); x.fill();
-        } else if (edition === "snow") {
-          x.fillStyle = K.white;
-          x.beginPath(); x.arc(p.x, p.y, 2.5 + p.s * 3, 0, Math.PI * 2); x.fill();
-        } else {
-          x.fillStyle = K.bloom;
-          x.globalAlpha = 0.9;
-          x.beginPath(); x.ellipse(p.x, p.y, 4 + p.s * 4, 2.6 + p.s * 2.2, p.turn, 0, Math.PI * 2); x.fill();
-        }
-        x.globalAlpha = 1;
-      }
-    }
-
-    function hill(x, pts, color) {
-      x.fillStyle = color;
-      x.beginPath();
-      x.moveTo(0, H);
-      x.lineTo(pts[0][0], pts[0][1]);
-      for (let i = 1; i < pts.length; i++) {
-        const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
-        x.bezierCurveTo(ax + (bx - ax) / 2, ay, ax + (bx - ax) / 2, by, bx, by);
-      }
-      x.lineTo(W, H);
-      x.closePath();
-      x.fill();
-    }
-
-    // letters set apart, as a card's small capitals are; text with no
-    // spaces between words (Chinese, Japanese) is set as written
+    const type = (size, weight) => `${weight || 400} ${size}px ${SERIF}`;
     const CJK = /[　-鿿＀-￯]/;
-    const caps = (s) => (CJK.test(s) ? s : s.toUpperCase());
-    function spaced(x, s, px, py, gap, align) {
-      if (CJK.test(s)) gap = 0;
-      const ws = Array.from(s, (ch) => x.measureText(ch).width);
-      const all = ws.reduce((a, b) => a + b, 0) + gap * (ws.length - 1);
-      let at = align === "right" ? px - all : align === "center" ? px - all / 2 : px;
-      const was = x.textAlign;
-      x.textAlign = "left";
-      Array.from(s).forEach((ch, i) => { x.fillText(ch, at, py); at += ws[i] + gap; });
-      x.textAlign = was;
-      return all;
-    }
     function fit(x, s, max) {
+      s = String(s || "");
       if (x.measureText(s).width <= max) return s;
-      let a = Array.from(s);
+      const a = Array.from(s);
       while (a.length > 1 && x.measureText(a.join("") + "…").width > max) a.pop();
       return a.join("").trimEnd() + "…";
     }
-    function span(x, s, gap) {
-      if (CJK.test(s)) return x.measureText(s).width;
-      const a = Array.from(s);
-      return a.reduce((n, ch) => n + x.measureText(ch).width, 0) + gap * (a.length - 1);
+    // a line with its letters gap apart; one that won't fit so is set close,
+    // and shortened if it still won't
+    function apart(x, s, px, py, gap, max) {
+      const a = Array.from(s), ws = a.map((ch) => x.measureText(ch).width);
+      if (ws.reduce((m, v) => m + v, 0) + gap * (a.length - 1) > max) return x.fillText(fit(x, s, max), px, py);
+      a.forEach((ch, i) => { x.fillText(ch, px, py); px += ws[i] + gap; });
     }
-    // small type in Chinese or Japanese is set a size up, as it reads smaller
-    const sm = (px, s) => (CJK.test(s) ? Math.round(px * 1.3) : px);
-    // a line set wide, shortened to fit when it won't
-    function line(x, s, px, py, gap, max, align) {
-      if (span(x, s, gap) <= max) return spaced(x, s, px, py, gap, align);
-      const t = fit(x, s, max), was = x.textAlign;
-      x.textAlign = align || "left";
-      x.fillText(t, px, py);
-      x.textAlign = was;
-      return x.measureText(t).width;
+    // text broken into lines no wider than max, at most n of them, the
+    // last shortened when the rest won't fit; words stay whole, and
+    // Chinese or Japanese breaks between any two characters
+    function wrap(x, s, max, n) {
+      const words = String(s || "").match(/[　-鿿＀-￯]|[^\s　-鿿＀-￯]+|\s+/g) || [];
+      const out = [];
+      let cur = "";
+      for (let i = 0; i < words.length; i++) {
+        const tok = words[i];
+        const next = cur + tok;
+        if (!cur.trim() || x.measureText(next.trimEnd()).width <= max) { cur = /^\s+$/.test(tok) && !cur ? "" : next; continue; }
+        out.push(cur.trimEnd());
+        if (out.length === n) { out[n - 1] = fit(x, out[n - 1] + " " + words.slice(i).join("").trim(), max); return out; }
+        cur = /^\s+$/.test(tok) ? "" : tok;
+      }
+      if (cur.trim()) out.push(cur.trimEnd());
+      return out.map((l) => fit(x, l, max));
     }
 
-    const assets = { bird: null, face: null };
+    const assets = { face: null };
 
     const since = (() => {
       if (!c.since) return "";
@@ -265,74 +263,54 @@
     })();
     const handle = c.github ? `@${c.github}` : c.x ? `@${c.x}` : "";
 
-    function front(x, lite) {
-      const s = scene;
-      x.save();
+    // the name, as large as it fits; one all in Chinese or Japanese is set
+    // a size down and a little apart, as its characters fill their squares
+    function name(x, px, py, size, max) {
+      const square = Array.from(c.name).every((ch) => CJK.test(ch));
+      if (square) size = Math.round(size * 0.82);
+      const gap = () => (square ? size * 0.1 : 0);
+      x.font = type(size, 300);
+      while (size > 32 && x.measureText(c.name).width + gap() * (c.name.length - 1) > max) { size -= 2; x.font = type(size, 300); }
+      if (square) apart(x, c.name, px, py, gap(), max);
+      else x.fillText(fit(x, c.name, max), px, py);
+    }
+
+    function lacquer(x, ground) {
       round(x, 0, 0, W, H, R);
       x.clip();
-      x.fillStyle = K.sky;
+      x.fillStyle = ground;
       x.fillRect(0, 0, W, H);
-      x.fillStyle = K.moon;
-      x.beginPath(); x.arc(s.moon.x, s.moon.y, s.moon.r, 0, Math.PI * 2); x.fill();
-      hill(x, s.hills[0], K.hill[0]);
-      // the branch and its twigs, then the flowers on them
-      x.strokeStyle = K.branch;
-      taper(x, s.at, 26, 6, lite ? 8 : 28);
-      for (const tw of s.twigs) taper(x, quad(tw.from, tw.mid, tw.to), tw.w, 2, lite ? 4 : 12);
-      for (const f of s.blooms) if (!lite || !f.bud) flower(x, f);
-      if (!lite) air(x, s.air);
-      bird(x, s.bird.x, s.bird.y, s.bird.s, K.bird, K.white);
-      hill(x, s.hills[1], K.hill[1]);
       x.textBaseline = "alphabetic";
-      // the house, small, and what the card is
-      x.fillStyle = K.ink;
-      x.font = `600 26px ${SANS}`;
-      spaced(x, "magpie", M, 92, 1.2);
-      x.font = `500 ${sm(12, w.contributor)}px ${SANS}`;
-      x.fillStyle = K.dim;
-      spaced(x, caps(w.contributor), W - M, 88, 4.5, "right");
-      // the person, along the foot
-      x.font = `400 17px ${MONO}`;
-      const nw = x.measureText(`No. ${no}`).width;
-      let size = 34;
-      x.font = `600 ${size}px ${SANS}`;
-      const room = W - 2 * M - nw - 40;
-      while (size > 22 && span(x, c.name, 0.5) > room) { size -= 2; x.font = `600 ${size}px ${SANS}`; }
-      x.fillStyle = K.ink;
-      line(x, c.name, M, w.role ? 540 : 566, 0.5, room);
-      if (w.role) {
-        x.font = `500 ${sm(13, w.role)}px ${SANS}`;
-        x.fillStyle = K.dim;
-        line(x, caps(w.role), M, 571, 2.6, room);
-      }
-      x.font = `400 17px ${MONO}`;
-      x.fillStyle = K.ink;
-      x.textAlign = "right";
-      x.fillText(`No. ${no}`, W - M, 571);
       x.textAlign = "left";
+    }
+
+    function front(x, lite, turn) {
+      x.save();
+      lacquer(x, K.sky);
+      feather(x, lite, turn || 0);
+      // the house
+      bird(x, M, 58, 40, K.inks[3]);
+      x.fillStyle = K.ink;
+      x.font = type(27, 300);
+      x.fillText("magpie", M + 52, 89);
+      // the person, and their number at the line's other end
+      name(x, M, H - 110, 66, 440);
+      x.fillStyle = K.dim;
+      if (w.role) {
+        x.font = type(20);
+        apart(x, w.role, M, H - 64, CJK.test(w.role) ? 4 : 0.6, 440);
+      }
+      x.font = type(23, 300);
+      x.textAlign = "right";
+      x.fillText("No. " + no, W - M, H - 64);
       x.restore();
     }
 
-    function back(x, lite) {
+    function back(x) {
       x.save();
-      round(x, 0, 0, W, H, R);
-      x.clip();
-      x.fillStyle = K.paper;
-      x.fillRect(0, 0, W, H);
-      // a band of the front's sky across the top, the house in it
-      x.fillStyle = K.sky;
-      x.fillRect(0, 0, W, 112);
-      bird(x, M - 4, 34, 46, K.ink);
-      x.textBaseline = "alphabetic";
-      x.font = `600 24px ${SANS}`;
-      x.fillStyle = K.ink;
-      spaced(x, "magpie", M + 52, 70, 1.1);
-      x.font = `400 17px ${MONO}`;
-      x.textAlign = "right";
-      x.fillText(`No. ${no}`, W - M, 68);
-      x.textAlign = "left";
+      lacquer(x, K.paper);
       // who: the picture, the name, what magpie calls them
-      const ay = 148, as = 76;
+      const as = 84, ay = 58, tx = M + as + 26, tw = W - M - tx;
       x.save();
       x.beginPath(); x.arc(M + as / 2, ay + as / 2, as / 2, 0, Math.PI * 2);
       x.fillStyle = K.rule;
@@ -340,69 +318,64 @@
       x.clip();
       if (assets.face) x.drawImage(assets.face, M, ay, as, as);
       else {
-        x.fillStyle = K.soft;
-        x.font = `500 32px ${SANS}`;
+        x.fillStyle = K.ink;
+        x.font = type(40, 300);
         x.textAlign = "center";
-        x.fillText(Array.from(c.name)[0].toUpperCase(), M + as / 2, ay + as / 2 + 11);
+        x.fillText(Array.from(c.name)[0].toUpperCase(), M + as / 2, ay + as / 2 + 13);
         x.textAlign = "left";
       }
       x.restore();
-      const tx = M + as + 22, tw = W - M - tx;
-      let size = 28;
-      x.font = `600 ${size}px ${SANS}`;
-      while (size > 20 && x.measureText(c.name).width > tw) { size -= 2; x.font = `600 ${size}px ${SANS}`; }
-      x.fillStyle = K.text;
-      x.fillText(fit(x, c.name, tw), tx, ay + 34);
-      const sub = [w.role, handle].filter(Boolean).join("  ·  ");
-      x.font = `400 ${sm(15, sub)}px ${SANS}`;
-      x.fillStyle = K.soft;
-      x.fillText(fit(x, sub, tw), tx, ay + 64);
-      // what they built, newest first
+      x.fillStyle = K.ink;
+      name(x, tx, ay + 42, 46, tw);
+      x.font = type(18);
+      x.fillStyle = K.dim;
+      x.fillText(fit(x, [w.role, handle].filter(Boolean).join("  ·  "), tw), tx, ay + 74);
+      // what they built, newest first: each its version, and its words on
+      // up to two lines, as many as the card has room for
       x.fillStyle = K.rule;
-      x.fillRect(M, 256, W - 2 * M, 1);
-      x.font = `500 ${sm(12, w.built)}px ${SANS}`;
-      x.fillStyle = K.soft;
-      spaced(x, caps(w.built), M, 292, 3.5);
-      const shown = c.lines.slice(0, 4);
-      x.font = `400 14px ${MONO}`;
-      const vw = Math.min(260, Math.max(118, ...shown.map((l) => x.measureText(l.v).width + 22)));
-      let y = 334;
-      for (const l of shown) {
-        x.font = `400 14px ${MONO}`;
-        x.fillStyle = K.soft;
-        x.fillText(fit(x, l.v, vw - 18), M, y);
-        x.font = `400 18px ${SANS}`;
-        x.fillStyle = K.text;
-        x.fillText(fit(x, l.t, W - 2 * M - vw), M + vw, y);
-        y += 40;
+      x.fillRect(M, 186, W - 2 * M, 1);
+      const lines = c.lines || [], foot = H - 116;
+      x.font = type(17);
+      const vw = Math.min(200, Math.max(120, ...lines.slice(0, 3).map((l) => x.measureText(l.v).width + 36)));
+      let y = 236, shown = 0;
+      for (const l of lines) {
+        x.font = type(20, 300);
+        const rows = wrap(x, l.t, W - 2 * M - vw, 2), need = (rows.length - 1) * 30;
+        if (shown === 3 || (shown && y + need > foot - 24)) break;
+        x.fillStyle = K.ink;
+        rows.forEach((row, i) => x.fillText(row, M + vw, y + i * 30));
+        x.font = type(17);
+        x.fillStyle = K.dim;
+        x.fillText(fit(x, l.v, vw - 20), M, y);
+        y += need + 48;
+        shown++;
       }
-      const more = (c.count || c.lines.length) - shown.length;
+      const more = (c.count || lines.length) - shown;
       if (more > 0) {
-        x.font = `400 14px ${SANS}`;
-        x.fillStyle = K.soft;
-        x.fillText(w.more.replace("{n}", String(more)), M + vw, y - 4);
+        x.font = type(17);
+        x.fillStyle = K.dim;
+        x.fillText(fit(x, w.more.replace("{n}", String(more)), W - 2 * M - vw), M + vw, Math.min(y - 4, foot));
       }
-      // the foot: since when, how many releases, and where the card lives
+      // the foot: where the card lives, since when, and how many releases
       x.fillStyle = K.rule;
-      x.fillRect(M, H - 92, W - 2 * M, 1);
-      x.font = `400 14px ${MONO}`;
-      x.fillStyle = K.soft;
-      x.fillText(fit(x, "usemagpie.ai/c/" + c.id, 360), M, H - 52);
-      const label = (s, v, px) => {
-        x.font = `400 15px ${MONO}`;
-        x.fillStyle = K.text;
-        x.textAlign = "right";
-        x.fillText(v, px, H - 52);
-        const vw2 = x.measureText(v).width;
-        x.font = `500 ${sm(11, s)}px ${SANS}`;
-        x.fillStyle = K.soft;
-        const lw = spaced(x, caps(s), px - vw2 - 12, H - 52, 2.4, "right");
-        x.textAlign = "left";
-        return vw2 + 12 + lw;
-      };
+      x.fillRect(M, H - 102, W - 2 * M, 1);
+      x.font = type(17);
+      x.textAlign = "right";
       let at = W - M;
-      at -= label(w.releases, String(c.n), at) + 36;
-      if (since) label(w.since, since, at);
+      const pair = (label, v) => {
+        x.fillStyle = K.ink;
+        x.fillText(v, at, H - 60);
+        at -= x.measureText(v).width + 10;
+        x.fillStyle = K.dim;
+        x.fillText(label, at, H - 60);
+        at -= x.measureText(label).width + 32;
+      };
+      pair(w.releases, String(c.n));
+      if (since) pair(w.since, since);
+      // the address has all the room the two leave it: cut short, it
+      // leads nowhere
+      x.textAlign = "left";
+      x.fillText(fit(x, "usemagpie.ai/c/" + c.id, at - M), M, H - 60);
       x.restore();
     }
 
@@ -435,9 +408,7 @@
     return o;
   }
 
-  // (GLSL was the old metal cards' foil light, which the deck lit its
-  // cards with; a printed card has none)
-  window.magpieCard = { art, tierOf, editionOf, EDITION, GROUND, load, portrait, GLSL: null };
+  window.magpieCard = { art, tierOf, editionOf, EDITION, GROUND, load, portrait, fonts };
 
   const data = document.getElementById("cc-data");
   const card = document.querySelector(".cc-card");
@@ -456,6 +427,16 @@
   card.style.setProperty("--paper", A.K.paper);
 
   const canvases = [card.querySelector(".cc-front canvas"), card.querySelector(".cc-back canvas")];
+  // how far the light on the feather has moved, in radians: none at rest
+  let gleam = 0;
+  const paint = (i) => {
+    const cv = canvases[i], x = cv.getContext("2d"), k = cv.width / W;
+    x.setTransform(k, 0, 0, cv.height / H, 0, 0);
+    // from clear: drawn over itself, the round corners' soft edge would
+    // harden a little more each time
+    x.clearRect(0, 0, W, H);
+    if (i) back(x); else front(x, false, gleam);
+  };
   function draw() {
     const scale = (card.clientWidth / W) * (window.devicePixelRatio || 1);
     if (!scale) return;
@@ -464,9 +445,7 @@
     canvases.forEach((cv, i) => {
       cv.width = Math.round(W * scale);
       cv.height = Math.round(H * scale);
-      const x = cv.getContext("2d");
-      x.setTransform(scale, 0, 0, scale, 0, 0);
-      (i ? back : front)(x);
+      paint(i);
     });
   }
 
@@ -478,6 +457,7 @@
     new ResizeObserver(() => { if (card.clientWidth !== was) { was = card.clientWidth; draw(); } }).observe(card);
   }
   const ready = Promise.all([
+    fonts,
     c.pic ? load(c.pic, true).then((im) => { if (im) assets.face = portrait(im); }) : null,
   ]).then(() => { draw(); card.dataset.ready = "1"; });
 
@@ -548,7 +528,7 @@
       const d = m[0] * L[0] + m[1] * L[1] + m[2] * L[2];
       const dx = m[0] - HALF[0], dy = m[1] - HALF[1];
       f.style.setProperty("--dim", Math.min(0.62, 0.62 * (1 - Math.max(0, d) / L[2])).toFixed(3));
-      // a printed card's gloss: a soft round highlight
+      // the lacquer's gloss: a soft round highlight
       // (none at rest: only as it tilts or turns)
       f.style.setProperty("--glare", Math.max(0, 0.3 * (spot(dx, dy) - REST) / (1 - REST)).toFixed(3));
       f.style.setProperty("--gx", `${(50 + (i ? 1 : -1) * dx * 260).toFixed(1)}%`);
@@ -556,8 +536,8 @@
     // the edge that shows is the one turned toward the screen
     const e = Math.sin(b) > 0 ? [-Math.cos(b), 0, Math.sin(b)] : [Math.cos(b), 0, -Math.sin(b)];
     const k = Math.max(0, e[0] * L[0] + e[2] * L[2]);
-    // the edge is the card's core, as a printed card's is: white, or
-    // black under night's print, a little lighter where the light meets it
+    // the edge is the card's core, a shade off its lacquer, and a little
+    // lighter where the light meets it
     const lit = 0.72 + 0.28 * k;
     flip.style.setProperty("--edge", `rgb(${A.K.core.map((v) => Math.round(Math.min(255, v * lit + (v < 60 ? 14 * k : 0)))).join(", ")})`);
     card.classList.toggle("cc-past", Math.cos(b) < 0);
@@ -595,6 +575,23 @@
   });
   light();
 
+  // the light on the feather follows the tilt: a barb shines where it lies
+  // square to the light, so as the card leans the bright band runs along
+  // the vane. Eased toward the tilt as the card itself is (.cc-flip), and
+  // back to none, where the front is what it was drawn as
+  let toward = 0, gleaming = 0;
+  function follow() {
+    gleaming = 0;
+    const d = toward - gleam;
+    gleam = Math.abs(d) < 0.004 ? toward : gleam + d * 0.22;
+    paint(0);
+    if (gleam !== toward) gleaming = requestAnimationFrame(follow);
+  }
+  function lean(v) {
+    toward = v;
+    if (!gleaming && gleam !== toward) gleaming = requestAnimationFrame(follow);
+  }
+
   // tilt under a mouse, the light following it
   stage.addEventListener("pointermove", (e) => {
     if (still.matches || !mouse.matches || e.pointerType !== "mouse") return;
@@ -609,6 +606,7 @@
     card.style.setProperty("--my", `${((py + 1) * 50).toFixed(1)}%`);
     rest(false);
     card.classList.add("cc-lit");
+    lean((ty - tx) * 0.022);
     light();
   });
   stage.addEventListener("pointerleave", () => {
@@ -618,6 +616,7 @@
     card.style.removeProperty("--ry");
     card.classList.remove("cc-lit");
     rest(true);
+    lean(0);
     light();
   });
 

@@ -395,6 +395,13 @@ try {
       assert.ok(cardsInfo.backHref.includes("theme=dark") && cardsInfo.backHref.includes("lang=zh") && cardsInfo.backHref.includes("wall=1"),
         `${ename}: back link lost query params: ${cardsInfo.backHref}`);
 
+      // The cards are set in their own serif: both weights load in the sandbox's opaque origin
+      const serif = await pf.evaluate(async () => {
+        await window.magpieCard.fonts;
+        return [...document.fonts].map((f) => `${f.family} ${f.weight} ${f.status}`).sort();
+      });
+      assert.deepEqual(serif, ["Newsreader 300 loaded", "Newsreader 400 loaded"], `${ename}: the cards' serif didn't load: ${serif}`);
+
       // B16: wait for initial book layout to settle, then verify book -> sky blooms radially from exact centre (0, 0)
       await pf.waitForFunction(() => {
         const d = window.__deck;
