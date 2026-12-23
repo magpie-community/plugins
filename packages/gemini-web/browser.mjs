@@ -117,7 +117,7 @@ function requireBrowser(browser) {
     const configured = process.env.GEMINI_WEB_BROWSER?.trim()
     const msg = configured
       ? `GEMINI_WEB_BROWSER 指定的路径无效：${configured}。请检查路径是否正确，或取消设置该环境变量以自动查找浏览器。`
-      : "没有找到 Chrome、Edge、Chromium 或 Brave。容器或共享内核部署请配置 GEMINI_WEB_BROWSER_CDP（参考 docker/compose.yaml），本机可安装浏览器或用 GEMINI_WEB_BROWSER 指定路径。"
+      : "没有找到 Chrome、Edge、Chromium、Brave 或 Thorium。容器或共享内核部署请配置 GEMINI_WEB_BROWSER_CDP（参考 docker/compose.yaml），本机可安装浏览器或用 GEMINI_WEB_BROWSER 指定路径。"
     throw Object.assign(new Error(msg), { code: "browser_missing" })
   }
 }

@@ -44,6 +44,12 @@ test("auth.import is there, with its wording and same() by uid", async () => {
   expect(auth.same({ uid: "1" }, { uid: "1" })).toBe(true)
   expect(auth.same({ uid: "1" }, { uid: "2" })).toBe(false)
   expect(auth.same({ accountId: "a" }, { uid: "2" })).toBeUndefined()
+  // a personal account and an enterprise seat, or two tenants' seats, of one
+  // id aren't said to be one account
+  const seat = (tenant) => jwtOf({ data: { id: "1", scope: "saas", tenant_id: tenant }, exp: nowSec() + 86400 })
+  expect(auth.same({ uid: "1", access: cloudJwt("1", nowSec() + 86400) }, { uid: "1", access: seat("tob_a") })).toBeUndefined()
+  expect(auth.same({ uid: "1", access: seat("tob_a") }, { uid: "1", access: seat("tob_b") })).toBeUndefined()
+  expect(auth.same({ uid: "1", access: seat("tob_a") }, { uid: "1", access: seat("tob_a") })).toBe(true)
 })
 
 test("a live token is bound to a fresh device and saved as a browser sign-in is", async () => {
@@ -301,4 +307,97 @@ test("an import that is called off stops before sending anything", async () => {
   ac.abort()
   await expect(auth.import([JSON.stringify([live])], { signal: ac.signal })).rejects.toThrow()
   expect(f.seen.length).toBe(0)
+})
+
+// magpie keeps 100 results of an import and nothing at all of one that runs
+// past its deadline, while Trae has spent every refresh token it renewed: an
+// account that can't be kept is never asked for
+const many = (n) => Array.from({ length: n }, (_, i) => {
+  const uid = String(1000000000000000 + i)
+  return { uid, name: "n" + i, token: cloudJwt(uid, nowSec() + 13 * 86400), refreshToken: "r-" + i, enabled: true }
+})
+const bindEach = () => f.route("POST /trae/api/v3/oauth/ExchangeToken", (r) => {
+  const i = Number(r.json.RefreshToken.slice(2))
+  return boundAnswer(String(1000000000000000 + i), "new-" + i)
+})
+
+test("more accounts than magpie keeps: the rest are named and never sent", async () => {
+  f = fakeTrae()
+  bindEach()
+  const auth = await cn()
+  const got = await auth.import([JSON.stringify({ accounts: many(130) })])
+  expect(got.length).toBe(100)
+  expect(got.slice(0, 99).every((a, i) => a.type === "success" && a.accountId === "n" + i && a.refresh === "new-" + i)).toBe(true)
+  expect(got[99].type).toBe("failed")
+  expect(got[99].error).toContain("31 more accounts weren't imported")
+  expect(new Set(f.seen.map((r) => r.json.RefreshToken)).size).toBe(99)
+})
+
+test("exactly 100 accounts are all imported", async () => {
+  f = fakeTrae()
+  bindEach()
+  const auth = await cn()
+  const got = await auth.import([JSON.stringify({ accounts: many(100) })])
+  expect(got.length).toBe(100)
+  expect(got.every((a) => a.type === "success")).toBe(true)
+})
+
+test("no account is begun once time is up; the ones done are kept", async () => {
+  f = fakeTrae()
+  // every answer is held until the first six are asked for, so the time runs
+  // out while they are on their way
+  let open
+  const gate = new Promise((r) => (open = r))
+  f.route("POST /trae/api/v3/oauth/ExchangeToken", async (r) => {
+    await gate
+    const i = Number(r.json.RefreshToken.slice(2))
+    return boundAnswer(String(1000000000000000 + i), "new-" + i)
+  })
+  const auth = await cn()
+  const ms = 1500
+  const at = Date.now()
+  const run = auth.import([JSON.stringify({ accounts: many(20) })], { ms })
+  while (f.seen.length < 6) await Bun.sleep(5)
+  while (Date.now() <= at + ms + 100) await Bun.sleep(20)
+  open()
+  const got = await run
+  expect(got.length).toBe(7)
+  expect(got.slice(0, 6).every((a, i) => a.type === "success" && a.refresh === "new-" + i)).toBe(true)
+  expect(got[6].type).toBe("failed")
+  expect(got[6].error).toContain("14 more accounts weren't imported")
+  expect(f.seen.length).toBe(6)
+})
+
+test("the token's own end counts, not the file's", async () => {
+  f = fakeTrae()
+  const uid = "8888888888888888"
+  f.route("POST /cloudide/api/v3/trae/oauth/ExchangeToken", () => exchangeAnswer(uid, "屏幕名", "r-2"))
+  const auth = await cn()
+  // the token ended an hour ago, the file says it lives another month
+  const got = await auth.import([JSON.stringify([{ name: "A", token: cloudJwt(uid, nowSec() - 3600), refreshToken: "r-1", expires: Date.now() + 30 * DAY_MS }])])
+  expect(got[0].type).toBe("success")
+  expect(got[0].refresh).toBe("r-2")
+  expect(got[0].expires).toBeLessThan(Date.now() + 15 * DAY_MS)
+})
+
+test("an entry with no name takes Trae's screen name", async () => {
+  f = fakeTrae()
+  const uid = "9999999999999999"
+  f.route("POST /cloudide/api/v3/trae/oauth/ExchangeToken", () => exchangeAnswer(uid, "屏幕名", "r-2"))
+  const auth = await cn()
+  const got = await auth.import([JSON.stringify([{ token: cloudJwt(uid, nowSec() - 3600), refreshToken: "r-1" }])])
+  expect(got[0].accountId).toBe("屏幕名")
+})
+
+test("the file's account fields are held to the ones a sign-in keeps", async () => {
+  f = fakeTrae()
+  const uid = "1212121212121212"
+  f.route("POST /trae/api/v3/oauth/ExchangeToken", () => boundAnswer(uid))
+  const auth = await cn()
+  const got = await auth.import([JSON.stringify({ "trae-cn": {
+    access: cloudJwt(uid, nowSec() + 13 * 86400), refresh: "r-1", expires: Date.now() + DAY_MS,
+    account: { TenantID: "t-1", LoginToken: "secret", Email: "someone", nested: { tenant: "x" } },
+  } })])
+  expect(got[0].type).toBe("success")
+  expect(got[0].account).toEqual({ TenantID: "t-1" })
 })

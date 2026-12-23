@@ -17,7 +17,7 @@ import {
 } from "./index.mjs"
 import { mcpToolsOf } from "./tools.mjs"
 import * as snapshotMod from "./snapshot.mjs"
-import { experimented, logMarks, turnLog } from "./seed.mjs"
+import { experimented, experimentsState, logMarks, turnLog } from "./seed.mjs"
 
 const isWin = process.platform === "win32"
 
@@ -143,6 +143,83 @@ describe("toolSummary and agy-stripped arguments", () => {
     const reqOnly = tools.find((t) => t.name === "required_only_summary")
     expect(reqOnly.inputSchema.properties?.toolSummary).toEqual({ type: "string" })
     expect(reqOnly.inputSchema.required).toEqual(["cmd"])
+  })
+
+  test("mcpToolsOf coerces Gemini proto3 stringified numeric bounds to Draft 2020-12 numbers", () => {
+    const tools = mcpToolsOf({
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "update_steps",
+            description: "Update steps",
+            parameters: {
+              type: "OBJECT",
+              properties: {
+                steps: {
+                  type: "ARRAY",
+                  maxItems: "12",
+                  items: {
+                    type: "OBJECT",
+                    properties: { title: { type: "STRING", minLength: "1" } },
+                    required: ["title"],
+                  },
+                },
+              },
+              required: ["steps"],
+            },
+          },
+        },
+        {
+          type: "function",
+          function: {
+            name: "write_file",
+            description: "Write a file",
+            parameters: {
+              type: "OBJECT",
+              properties: {
+                Path: { type: "STRING", minLength: "1", maxLength: "-5" },
+                Limit: { type: "NUMBER", minimum: "0", exclusiveMinimum: true, multipleOf: "0" },
+                MergedAllOf: {
+                  allOf: [
+                    { type: "STRING", minLength: "2", maxLength: "20" },
+                    { type: "STRING", minLength: "5", maxLength: "10" },
+                  ],
+                },
+                MergedUnion: {
+                  anyOf: [
+                    { type: "string", minLength: "2", maxLength: "8" },
+                    { type: "string", minLength: "4", maxLength: "12" },
+                  ],
+                },
+                ClosedTuple: {
+                  type: "ARRAY",
+                  prefixItems: [{ type: "STRING" }, { type: "STRING" }, { type: "STRING" }],
+                  items: false,
+                  maxItems: "2",
+                },
+              },
+              required: ["Path"],
+            },
+          },
+        },
+      ],
+    })
+    const updateSteps = tools.find((t) => t.name === "update_steps")
+    const writeFile = tools.find((t) => t.name === "write_file")
+    expect(updateSteps.inputSchema.properties.steps.maxItems).toBe(12)
+    expect(updateSteps.inputSchema.properties.steps.items.properties.title.minLength).toBe(1)
+    expect(writeFile.inputSchema.properties.Path.minLength).toBe(1)
+    expect(writeFile.inputSchema.properties.Path.maxLength).toBeUndefined()
+    expect(writeFile.inputSchema.properties.Limit.minimum).toBe(0)
+    expect(writeFile.inputSchema.properties.Limit.exclusiveMinimum).toBeUndefined()
+    expect(writeFile.inputSchema.properties.Limit.description).toContain("Must be > 0")
+    expect(writeFile.inputSchema.properties.Limit.multipleOf).toBeUndefined()
+    expect(writeFile.inputSchema.properties.MergedAllOf.minLength).toBe(5)
+    expect(writeFile.inputSchema.properties.MergedAllOf.maxLength).toBe(10)
+    expect(writeFile.inputSchema.properties.MergedUnion.minLength).toBe(2)
+    expect(writeFile.inputSchema.properties.MergedUnion.maxLength).toBe(12)
+    expect(writeFile.inputSchema.properties.ClosedTuple.maxItems).toBe(2)
   })
 
   test("textCalls restores missing or empty toolSummary for declared summarized tools", () => {
@@ -282,6 +359,51 @@ describe("seed log scanning", () => {
       expect(turnLog(dir, wsA, before, 256 * 1024, mark)).toBe("")
       fs.appendFileSync(logA, "E later line\n")
       expect(turnLog(dir, wsA, before, 256 * 1024, mark)).toBe("E later line\n")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("experimentsState distinguishes ready vs failed, ignores quoted chat text, and tracks recovery", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-expstate-"))
+    try {
+      const logDir = path.join(dir, ".gemini", "antigravity-cli", "log")
+      fs.mkdirSync(logDir, { recursive: true })
+      const before = new Set()
+      const ws = path.join(dir, "agy-tui-wsExp")
+      const log = path.join(logDir, "cli-exp.log")
+      fs.writeFileSync(log, `I1223 05:19:21.129000 10 server.go:1] workspaceDirs=[${ws}]\n`)
+      expect(experimentsState(dir, ws, before)).toBeNull()
+      // Quoted chat text mentioning the marker is not agy's own glog line.
+      fs.appendFileSync(log, "In the log, Experiments refreshed after login was mentioned\n")
+      fs.appendFileSync(log, "I saw Experiments refreshed after login earlier\n")
+      expect(experimentsState(dir, ws, before)).toBeNull()
+      expect(experimented(dir, ws, before)).toBe(false)
+      // Real glog failure line resolves to "failed" (and experimented() stays true).
+      fs.appendFileSync(log, "W1223 05:19:25.100000 226 experiment_manager.go:115] Failed to refresh experiments: UNAVAILABLE\n")
+      expect(experimentsState(dir, ws, before)).toBe("failed")
+      expect(experimented(dir, ws, before)).toBe(true)
+      // Repeated poll at the same file size stays "failed".
+      expect(experimentsState(dir, ws, before)).toBe("failed")
+      // Subsequent real glog refresh transitions the same log to "ready".
+      fs.appendFileSync(log, "I1223 05:19:38.698218 226 experiment_manager.go:118] Experiments refreshed after login\n")
+      expect(experimentsState(dir, ws, before)).toBe("ready")
+      // Once ready, a later refresh failure never downgrades state back to "failed".
+      fs.appendFileSync(log, "W1223 05:19:45.000000 226 experiment_manager.go:115] Failed to refresh experiments: UNAVAILABLE\n")
+      expect(experimentsState(dir, ws, before)).toBe("ready")
+      // Same check on a fresh before set where both lines are already in the file.
+      expect(experimentsState(dir, ws, new Set())).toBe("ready")
+
+      // Split-write across two polls past SCAN_OVERLAP_BYTES is still matched once complete.
+      const wsSplit = path.join(dir, "agy-tui-wsSplit")
+      const logSplit = path.join(logDir, "cli-split.log")
+      const beforeSplit = new Set(["cli-exp.log"])
+      fs.writeFileSync(logSplit, `I1223 05:19:21.129000 10 server.go:1] workspaceDirs=[${wsSplit}]\n${"I padding line\n".repeat(20)}`)
+      expect(experimentsState(dir, wsSplit, beforeSplit)).toBeNull()
+      fs.appendFileSync(logSplit, "I1223 05:19:38.698218 226 experiment_manager.go:118] Experiments ")
+      expect(experimentsState(dir, wsSplit, beforeSplit)).toBeNull()
+      fs.appendFileSync(logSplit, "refreshed after login\n")
+      expect(experimentsState(dir, wsSplit, beforeSplit)).toBe("ready")
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, rename, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
-import { agentIds, customProfile, jsonFile, openResearchHome } from './sources.mjs';
+import { agentIds, cindyFolders, customProfile, jsonFile, openResearchHome } from './sources.mjs';
 
 export class DirectoryError extends Error {
   constructor(message, english) {
@@ -46,13 +46,19 @@ export function createDirectories({
     if (path === builtIn || path === join(builtIn, 'agents')) {
       throw new DirectoryError('OpenResearch 已作为内置来源。', 'OpenResearch is already included.');
     }
+    for (const folder of cindyFolders(home)) {
+      const cindy = await realpath(folder).catch(() => folder);
+      if (['', 'codex-home', 'pi-agent-home', 'pi-agent-home/sessions'].some((name) => path === join(cindy, name))) {
+        throw new DirectoryError('Cindy 已作为内置来源。', 'Cindy is already included.');
+      }
+    }
     const leaf = basename(path);
     const label = leaf === 'agents' ? `${basename(dirname(path))}/agents` : leaf;
     const entry = { id: `custom-${randomUUID()}`, label, path };
     const profile = await customProfile(entry);
     if (!agentIds.some((agent) => profile[agent].length)) {
-      throw new DirectoryError('目录里没有识别到 Codex、Claude Code、OpenCode 或 Antigravity 的会话目录。',
-        'No Codex, Claude Code, OpenCode or Antigravity session directory was found.');
+      throw new DirectoryError('目录里没有识别到 Codex、Claude Code、Pi、OpenCode 或 Antigravity 的会话目录。',
+        'No Codex, Claude Code, Pi, OpenCode or Antigravity session directory was found.');
     }
     return [...roots, entry];
   }

@@ -1026,6 +1026,55 @@ test("60s renewed cache persists tokens via save without calling /refresh twice"
   expect(savesB.at(-1)?.refresh).toBe("RT-1")
 })
 
+// A browser sign-in's refresh token is its access token, and /refresh answers
+// 200 with that same token, its end unmoved (chenjianli1994, plugins#2827).
+test("a refresh that hands the same token back is no renewal: used to its end, then sign in again", async () => {
+  const token = (left) => fakeJwt({ iss: "xiaohuanxiong.com/iam", name: "Mason", exp: Math.floor(Date.now() / 1000) + left })
+  let asked = 0
+  startServer({
+    "POST /api/web/auth/v1/refresh": async (req) => {
+      asked++
+      const { refresh_token } = await req.json()
+      return Response.json({ code: 0, data: { access_token: refresh_token, refresh_token } })
+    },
+    "GET /api/web/points/v1/balance": () => Response.json({ code: 0, data: { available_points: 300 } }),
+    "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
+    "GET /api/web/points/v1/bills": () => Response.json({ code: 0, data: { items: [] } }),
+  })
+  const saved = []
+  const hooks = await RaccoonAuthPlugin({ client: { auth: { set: async ({ body }) => saved.push(body) } } })
+  const signIn = (left) => {
+    const t = token(left)
+    return { type: "oauth", access: t, refresh: t, expires: jwtEnd(t) }
+  }
+  const jwtEnd = (t) => JSON.parse(Buffer.from(t.split(".")[1], "base64url").toString()).exp * 1000
+
+  // four minutes left, when magpie asks for a renewal: none to report
+  expect(await hooks.auth.refresh(signIn(240))).toBeUndefined()
+  expect(asked).toBe(1)
+
+  // half a minute left: still used, asked for once and not at each read
+  const late = signIn(30)
+  for (let i = 0; i < 3; i++) {
+    const u = await hooks.auth.usage(async () => late)
+    expect(u.error).toBeUndefined()
+    expect(u.balance).toBe("300 credits")
+  }
+  expect(asked).toBe(2)
+  expect(saved).toEqual([])
+
+  // over: said as a sign-in that ended, not renewed, by the renewal, the card
+  // and a request alike
+  const over = signIn(-5)
+  const why = await hooks.auth.refresh(over).then(() => null, (e) => e)
+  expect(why?.signIn).toBe("expired")
+  expect(why.message).toContain("请重新登录")
+  const u = await hooks.auth.usage(async () => over)
+  expect(u.signIn).toBe("expired")
+  expect(u.error).toContain("无法自动续期")
+  expect(saved).toEqual([])
+})
+
 test("SenseNova 6.8 Flash chat drops only reasoning, keeps reasoning_content (magpie#7668)", async () => {
   const token = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
   const model = "sn-sensenova-6-8-flash-p"

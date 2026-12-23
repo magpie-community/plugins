@@ -14,9 +14,11 @@ Open **Skill Usage** in the Plugins sidebar. Magpie 0.1.6462 or newer is require
 
 ## Data and counting
 
-- Reads the local logs for Codex, Claude Code, OpenCode and Antigravity when the corresponding agent has session-reading permission in Magpie.
+- Reads the local logs for Codex, Claude Code, Pi, OpenCode and Antigravity when the corresponding agent has session-reading permission in Magpie.
 - Includes native subagent transcripts under supported session directories and child sessions in the supported native stores. Their usage follows the parent agent's permission and appears under the corresponding Agent and source filters.
 - Includes the OpenResearch data directory automatically, using `ORX_DATA_DIR`, OpenResearch's Storage setting or its default data directory. Its isolated `agents/` stores and recognizable native session IDs are assigned to the OpenResearch source.
+- Reads Pi's sessions from its agent folder (`PI_CODING_AGENT_DIR` or `~/.pi/agent`) and from the folder that `PI_CODING_AGENT_SESSION_DIR` or `sessionDir` in Pi's settings names.
+- Includes Cindy automatically, and its global build: the Codex, Pi and Antigravity homes it keeps in its own data folder, for every account signed in there. They are read when **Cindy** has session-reading permission in Magpie. Its Claude Code sessions are in `~/.claude` and count under the default directories. Conversations in Pi's `imported` folder are left out, since the agent they came from may count them already.
 - Add other directories in **Sources**. Paths are on the machine running Magpie. The plugin recognizes supported client directories under a supplied root or its `agents/` child. Removing a source removes the registration from the plugin's local settings.
 - Explicit events include recognized native skill-tool calls, injections and manual commands. Inferred reads come from structured `SKILL.md` accesses, including successful Codex command completions. Repeated reads count once per skill and native turn when a turn is identifiable, or once per skill, session and day otherwise. An explicit event takes precedence within the same turn or fallback day.
 - For file-based signals, the plugin uses the name of the directory containing `SKILL.md`. These reads also work for bundled skills and skills installed in custom locations.
@@ -29,7 +31,7 @@ The counting approach is informed by [skillusage](https://github.com/lovstudio/s
 
 ## 中文使用说明
 
-在 Magpie 的插件侧栏打开「技能用量」。页面可按时间、Agent、来源和技能名筛选。OpenResearch 是内置来源。其他本机 `agents/` 目录可从右上角「数据来源」添加，插件会沿用 Magpie Sessions 的读取权限。显式调用与读取推断分开展示。
+在 Magpie 的插件侧栏打开「技能用量」。页面可按时间、Agent、来源和技能名筛选。OpenResearch 和 Cindy 是内置来源，Cindy 要在 Magpie 里允许读取它的会话。其他本机 `agents/` 目录可从右上角「数据来源」添加，插件会沿用 Magpie Sessions 的读取权限。显式调用与读取推断分开展示。
 
 ## Tests
 

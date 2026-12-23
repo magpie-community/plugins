@@ -674,11 +674,11 @@ The credits above are not the only limit. `deepseek-v4.1-flash` is served at
 to continue using it.
 ```
 
-That is a token allowance of its own — per account, per 24 hours, about 1e8
+That is a token allowance of its own — per account, per 24 hours, about 5e7
 tokens, counted as prompt + cache-read + completion. Nothing the vendor
 answers with reports it, so the plugin rebuilds the current window from
 magpie's `usage.jsonl` and gives it to the card as
-**deepseek-v4.1-flash tokens (est.)** (~100M) beside **Credits**, while the
+**deepseek-v4.1-flash tokens (est.)** (~50M) beside **Credits**, while the
 account's model list has deepseek-v4.1-flash at x0.00. Once the list prices
 it or drops it, the card goes, and no other free model takes its count or
 cap: nothing has measured another model's window (plugins#1567). `quota alert` and `magpie quota` show it too; before,
@@ -694,12 +694,13 @@ What is measured, and what is easy to read wrongly:
 - **`deepseek-v4.1-flash-sg` shares the window.** It is the paid id of the
   same model (`ModelRateLimitCap` in the product config), not a second
   allowance — switching to it continues the same window, at `x0.03`.
-- **1e8 is an estimate within 0.2%.** The largest value seen to still be
-  answered is 100,183,315, and the next request is refused, so it cannot be
-  probed higher.
+- **5e7 is an estimate within 3%.** From 2026-12-15 to 12-23 four Free-plan
+  accounts were refused in 26 windows at 48,704,640 to 50,457,810 tokens
+  (plugins#2877). In October the cap was about 1e8, so WorkBuddy does move
+  it, and says nothing when it does.
 - **A refusal is exact, and the sum is not.** The ledger is this machine's
-  only: one window was refused at 92,792,962 because the rest of that
-  account's spending happened on another machine, which read as 93%. So a
+  only: one October window was refused at 92,792,962 of 1e8 because the rest of
+  that account's spending happened on another machine, which read as 93%. So a
   429 whose named reset is still ahead makes the window full — `used: 100`,
   `resetsAt` the reset the vendor named — whatever the rows add up to. The
   sum carries the window only until the first refusal.
@@ -865,6 +866,9 @@ that WorkBuddy answers 1001, 1002 or 1003 is `done`, `ineligible` or
 `inactive`. A claim turned away 401 while the account's credits still read
 is `ineligible`: that check-in takes WorkBuddy's own app. A transient
 billing failure is retried twice before the card shows the failure.
+A check-in WorkBuddy's security check turns away (*This check-in was
+blocked for security reasons*) stands for the day: the account isn't asked
+again until the next Beijing day, unless you press *Check in now* (#2845).
 Both builds check in. WorkBuddy AI added the same check-in in its 5.12.5
 (2026-12-15): its desktop asks the same `/v2` paths on www.workbuddy.ai,
 and the plugin does too (#2538). From 5.12.0 its desktop sends both

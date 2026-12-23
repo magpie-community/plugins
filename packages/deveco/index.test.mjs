@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DevEcoCodePlugin, _internal } from "./index.mjs"
 
-const { createPlugin, idFrom, freshId, sessionOf, openingOf, taskOf, modelsOf, agreementsAccepted, europeanTimezone, decodeJwt, listenLoopback, ENDPOINTS, CLIENT_VERSION } = _internal
+const { createPlugin, idFrom, freshId, sessionOf, openingOf, taskOf, modelsOf, agreementsAccepted, europeanTimezone, decodeJwt, suspensionOf, listenLoopback, ENDPOINTS, CLIENT_VERSION } = _internal
 const STUDIO = ENDPOINTS.studio
 const MAAS = `${STUDIO}/sse/codeGenie/maas/v2`
 
@@ -178,6 +178,8 @@ describe("sign-in", () => {
   test("no sign-in starts before DevEco Code's agreements are accepted", async () => {
     const p = plugin(fakeStudio(), { accepted: async () => false })
     await expect(p.auth.methods[0].authorize({}, {})).rejects.toThrow("product agreements")
+    // DevEco Code's own sign-in writes no record: the command that does is named (plugins#2886)
+    await expect(p.auth.methods[0].authorize({}, {})).rejects.toThrow("`deveco auth consent --accept`")
   })
 
   test("the agreement record is read from DevEco Code's state folder", async () => {
@@ -750,4 +752,115 @@ describe("paste-a-JWT input edge cases", () => {
     expect(api.prompts[0].validate(input)).toBeTruthy()
     expect(studio.calls).toEqual([])
   })
+})
+
+// plugins#2822: Huawei's words as three users' screenshots show them; the status
+// and the fields around them aren't known, so every shape a refusal comes in.
+describe("a suspended account", () => {
+  const SAID = "Your account has been temporarily suspended due to multiple anomalous usage records. Access will be restored at 2027-01-04 12:24."
+  const UNTIL = Date.UTC(2027, 0, 4, 4, 24) // 12:24 in Beijing
+  const NOW = Date.UTC(2026, 11, 21, 8, 0)
+  const auth = { type: "oauth", access: "at-1", refresh: JWT, expires: NOW + 365 * 24 * 60 * 60 * 1000, username: "alice" }
+  const CHAT = "POST /sse/codeGenie/maas/v2/chat/completions"
+  const call = async (p, a = auth) =>
+    (await p.auth.loader(async () => a)).fetch(`${MAAS}/chat/completions`, { method: "POST", body: JSON.stringify({ model: "deepseek-v4", stream: true, messages: [] }) })
+  const chats = (studio) => studio.calls.filter((c) => c.url.pathname.endsWith("/chat/completions")).length
+  const withFile = async (run) => {
+    const dir = await mkdtemp(join(tmpdir(), "deveco-"))
+    try {
+      await run(() => join(dir, "state", "suspended.json"))
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+  const sse = (body) => new Response(`data: ${JSON.stringify(body)}\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } })
+  const shapes = {
+    "200 JSON with a status": () => json(200, { error: { message: SAID, type: "Forbidden", code: "403" } }),
+    "200 JSON with a code of its own": () => json(200, { error: { message: SAID, code: "AccountSuspended" } }),
+    "a stream's first frame": () => sse({ error: { message: SAID, code: "403" } }),
+    "a stream's first frame with a code of its own": () => sse({ error: { message: SAID, code: "AccountSuspended" } }),
+    "a 403's JSON": () => json(403, { message: SAID }),
+    "a 429's plain text": () => new Response(SAID, { status: 429, headers: { "content-type": "text/plain" } }),
+  }
+  for (const [name, reply] of Object.entries(shapes))
+    test(`${name}: answered 403 with Huawei's words, and not asked again until then`, () =>
+      withFile(async (suspendedAt) => {
+        const studio = fakeStudio({ [CHAT]: reply })
+        let t = NOW
+        const p = plugin(studio, { now: () => t, suspendedAt })
+        const first = await call(p)
+        expect(first.status).toBe(403)
+        const { error } = await first.json()
+        expect(error.message).toStartWith(SAID)
+        expect(error.message).toContain("until 2027-01-04 12:24 (Beijing time)")
+        expect(studio.calls.some((c) => c.url.pathname.endsWith("/exitSessionQueue"))).toBe(true)
+        expect(chats(studio)).toBe(1)
+
+        // the next one, and one after a restart, answer the same without Huawei
+        t = UNTIL - 60_000
+        const again = plugin(studio, { now: () => t, suspendedAt })
+        for (const q of [p, again]) {
+          const res = await call(q)
+          expect(res.status).toBe(403)
+          expect((await res.json()).error.message).toBe(error.message)
+        }
+        expect(chats(studio)).toBe(1)
+
+        // its card says why, and its list stays, neither asking Huawei
+        const before = studio.calls.length
+        expect(await again.auth.usage(async () => auth)).toEqual({ error: error.message, windows: [], signIn: "kept", user: "alice" })
+        const kept = { "deepseek-v4": { id: "deepseek-v4" } }
+        expect(await again.provider.models({ models: kept }, { auth })).toBe(kept)
+        expect(studio.calls.length).toBe(before)
+
+        // at the time Huawei gave it is asked again
+        t = UNTIL
+        await call(again)
+        expect(chats(studio)).toBe(2)
+      }))
+
+  test("another account, and a new sign-in of this one, are asked at once", () =>
+    withFile(async (suspendedAt) => {
+      let refuse = true
+      const studio = fakeStudio({ [CHAT]: () => (refuse ? json(403, { message: SAID }) : sse({ choices: [{ delta: { content: "hi" } }] })) })
+      const p = plugin(studio, { now: () => NOW, suspendedAt })
+      expect((await call(p)).status).toBe(403)
+      refuse = false
+      const again = `${b64url({ alg: "HS256" })}.${b64url({ userId: "1234567", userName: "alice", exp: 2000000000 })}.sig2`
+      expect((await call(p, { ...auth, refresh: again })).status).toBe(200)
+      expect((await call(p)).status).toBe(403)
+      expect(chats(studio)).toBe(2)
+    }))
+
+  test("the model list's 403 with those words is no ended sign-in", () =>
+    withFile(async (suspendedAt) => {
+      const studio = fakeStudio({ "GET /codeGenie/modelConfig": () => json(403, { message: SAID }) })
+      const p = plugin(studio, { now: () => NOW, suspendedAt })
+      const kept = {}
+      expect(await p.provider.models({ models: kept }, { auth })).toBe(kept)
+      expect((await call(p)).status).toBe(403)
+      expect(chats(studio)).toBe(0)
+      const other = plugin(fakeStudio({ "GET /codeGenie/modelConfig": () => json(403, { message: "no" }) }), { now: () => NOW, suspendedAt: () => "/nowhere/x.json" })
+      await expect(other.provider.models({ models: {} }, { auth })).rejects.toThrow("sign in again")
+    }))
+
+  test("the time is Beijing's, a day without one, and other refusals and answers are not read so", () => {
+    const at = (said) => suspensionOf(JSON.stringify({ error: { message: said } }), NOW)?.until
+    expect(at(SAID)).toBe(UNTIL)
+    expect(at("您的账号因多次异常使用记录已被临时封禁，将于 2027-01-04 12:13 恢复")).toBe(Date.UTC(2027, 0, 4, 4, 13))
+    expect(at("Your account has been suspended.")).toBe(NOW + 24 * 60 * 60 * 1000)
+    expect(at("Your account has been temporarily suspended. Access will be restored at 2026-12-21 15:59.")).toBe(NOW + 10 * 60 * 1000)
+    expect(at("Your account has been temporarily suspended. Access will be restored at 2099-01-01 00:00.")).toBe(NOW + 60 * 24 * 60 * 60 * 1000)
+    for (const said of ["New session request rate exceeded. Please retry later.", "Model access forbidden.", "The model is currently under high demand."]) expect(at(said)).toBeUndefined()
+  })
+
+  test("a model that writes those words is answered as it came", () =>
+    withFile(async (suspendedAt) => {
+      const answer = { choices: [{ index: 0, message: { role: "assistant", content: SAID } }] }
+      const studio = fakeStudio({ "POST /sse/codeGenie/maas/v2/no-stream/chat/completions": () => json(200, answer) })
+      const p = plugin(studio, { now: () => NOW, suspendedAt })
+      const res = await (await p.auth.loader(async () => auth)).fetch(`${MAAS}/chat/completions`, { method: "POST", body: JSON.stringify({ model: "deepseek-v4", stream: false, messages: [] }) })
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual(answer)
+    }))
 })

@@ -3,16 +3,16 @@ import { createReadStream, lstatSync, readlinkSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { dateFormatter, readLog, summarize } from './statistics.mjs';
 import { openResearchSessions, readOpenCode } from './native-databases.mjs';
-import { agentIds, customProfile, jsonFile, nativeHome, openResearchHome, openResearchProfile, sessionFiles } from './sources.mjs';
+import { agentIds, cindyProfile, customProfile, jsonFile, nativeHome, openResearchHome, openResearchProfile, sessionFiles } from './sources.mjs';
 
 const exec = promisify(execFile);
 const days = 86400000;
 const relevant = /session_meta|SKILL\.md|\bskill\b|activate_skill|get_skill|skill_invocation|<skill>|<command-name>|\$[\w-]|function_call_output|tool_result/iu;
 const turnMarker = /"type"\s*:\s*"(?:turn_context|task_started|task_complete|turn_aborted|USER_INPUT)"/u;
+const piMarker = /"type"\s*:\s*"session"|"role"\s*:\s*"user"|"isError"\s*:\s*true/u;
 
 function hostTimeZone() {
   const localtime = '/etc/localtime';
@@ -39,14 +39,29 @@ async function sessionPermissions(home) {
   throw new Error('Magpie CLI unavailable');
 }
 
+// readline also breaks a line at U+2028 and U+2029, which a JSON string may hold as they are.
+async function* linesOf(stream) {
+  let rest = '';
+  for await (const chunk of stream) {
+    let from = 0;
+    for (let end = chunk.indexOf('\n'); end >= 0; end = chunk.indexOf('\n', from)) {
+      yield rest + chunk.slice(from, end);
+      rest = '';
+      from = end + 1;
+    }
+    rest += chunk.slice(from);
+  }
+  if (rest) yield rest;
+}
+
 async function decodeFile(agent, session, file) {
   const rows = [];
   let skipped = 0;
+  const marker = agent === 'pi' ? piMarker : turnMarker;
   const stream = createReadStream(file, { encoding: 'utf8' });
-  const lines = createInterface({ input: stream, crlfDelay: Infinity });
   try {
-    for await (const line of lines) {
-      if (!relevant.test(line) && !turnMarker.test(line)) continue;
+    for await (const line of linesOf(stream)) {
+      if (!relevant.test(line) && !marker.test(line)) continue;
       try {
         rows.push(JSON.parse(line));
       } catch {
@@ -55,7 +70,6 @@ async function decodeFile(agent, session, file) {
       }
     }
   } finally {
-    lines.close();
     stream.destroy();
   }
   return { log: readLog(agent, session, rows), skipped };
@@ -115,12 +129,17 @@ async function collectDatabaseFiles(context, profile, coverage) {
   }
 }
 
-async function collectAgent(context, agent, profiles, enabled) {
+// What an app such as Cindy keeps goes by the app's own permission, as in Magpie's Sessions.
+const readable = (profile, agent, permissions) => permissions.has(profile.permission ?? agent);
+
+async function collectAgent(context, agent, profiles, permissions) {
+  const enabled = permissions.has(agent)
+    || profiles.some((profile) => profile.permission && profile[agent].length && readable(profile, agent, permissions));
   const row = { agent, enabled, files: 0, errors: 0, skipped: 0, origins: {} };
   for (const profile of profiles) {
     const source = { files: 0, errors: 0, skipped: 0 };
     row.origins[profile.id] = source;
-    if (!enabled || !profile[agent].length) continue;
+    if (!profile[agent].length || !readable(profile, agent, permissions)) continue;
     try {
       if (agent === 'opencode') await collectDatabaseFiles(context, profile, source);
       else await collectSessionFiles(context, profile, agent, source);
@@ -139,6 +158,15 @@ async function attributedSessions(root, permissions) {
   } catch (error) {
     console.warn('[magpie-skill-usage] OpenResearch session attribution unavailable', error.code ?? error.name);
     return new Set();
+  }
+}
+
+async function inspectCindy(home) {
+  try {
+    return await cindyProfile(home);
+  } catch (error) {
+    console.warn('[magpie-skill-usage] Cindy source unavailable', error.code ?? error.name);
+    return null;
   }
 }
 
@@ -175,15 +203,18 @@ export function createCollector({
     const [permissions, library, orxRoot, custom] = await Promise.all([
       canRead(), jsonFile(join(configDir, 'library.json'), {}), openResearchDir || openResearchHome(home), readCustom(),
     ]);
-    const profiles = [nativeHome(home), openResearchProfile(orxRoot), ...await Promise.all(custom.map(inspectCustomProfile))];
+    const [native, cindy, ...added] = await Promise.all([nativeHome(home), inspectCindy(home), ...custom.map(inspectCustomProfile)]);
+    const profiles = [native, openResearchProfile(orxRoot), cindy, ...added].filter(Boolean);
     const orxSessions = await attributedSessions(orxRoot, permissions);
     const context = { start, cache, visited: new Set(), logs: [], orxSessions };
     const coverage = [];
-    for (const agent of agentIds) coverage.push(await collectAgent(context, agent, profiles, permissions.has(agent)));
+    for (const agent of agentIds) coverage.push(await collectAgent(context, agent, profiles, permissions));
     for (const key of cache.keys()) if (!context.visited.has(key)) cache.delete(key);
     return {
       generatedAt: now, timeZone,
-      coverage, origins: profiles.map(({ id, label, unavailable }) => ({ id, label, unavailable })),
+      coverage, origins: profiles.map(({ id, label, unavailable, permission }) => ({
+        id, label, unavailable, denied: permission && !permissions.has(permission) ? true : undefined,
+      })),
       ...summarize(context.logs, libraryInventory(library), { minTime: start, maxTime: now, minDay, timeZone }),
     };
   }

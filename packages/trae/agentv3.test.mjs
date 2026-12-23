@@ -4,8 +4,8 @@
 import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
 import { TraeCNAuthPlugin, _internal } from "./index.mjs"
-import { fakeTrae, signedIn, sse } from "./fake.mjs"
-import { flatten, seal, toolsOf, unseal, v3Body, v3Parts, V3_PATH } from "./agentv3.mjs"
+import { fakeTrae, json, signedIn, sse } from "./fake.mjs"
+import { flatten, seal, toolNote, toolsOf, unseal, v3Body, v3Parts, V3_PATH } from "./agentv3.mjs"
 
 let f
 afterEach(() => f?.close())
@@ -71,8 +71,10 @@ test("v3Body asks the base model as a SOLO task, the tools as the client's MCP s
   expect(b.user_id).toBe("u-1")
   expect(b.device_id).toBe("123456789012345")
   expect(b.extra).toEqual({ auth_token: "jwt", user_scope: "marscode" })
-  expect(JSON.parse(b.query)).toEqual([{ type: "text", data: { content: "User: hi" } }])
-  expect(b.user_input.messages).toEqual([{ type: "text", text_content: "User: hi" }])
+  // the tools there are close the prompt (tasktool.test.mjs)
+  const prompt = "User: hi\n\n" + toolNote(["weather"])
+  expect(JSON.parse(b.query)).toEqual([{ type: "text", data: { content: prompt } }])
+  expect(b.user_input.messages).toEqual([{ type: "text", text_content: prompt }])
   // a map: a list here is a 400
   expect(b.mcp_tool_name).toEqual({ client: ["weather"] })
   expect(b.mcp_tool_list[0].server_name).toBe("client")
@@ -84,7 +86,7 @@ test("v3Body asks the base model as a SOLO task, the tools as the client's MCP s
   expect(vars.powered_by).toBe("glm-5")
   expect(vars.date).toBe("2026-12-22")
   expect(vars.current_time).toBe("20261222 00:00:00, Tuesday")
-  expect(vars.input).toBe("User: hi")
+  expect(vars.input).toBe(prompt)
   // tool_choice none sends no tools; a named one only that one
   expect(toolsOf({ tools: WEATHER, tool_choice: "none" })).toEqual({ list: [], names: {} })
   expect(toolsOf({ tools: [...WEATHER, { type: "function", function: { name: "calc" } }], tool_choice: { type: "function", function: { name: "calc" } } }).names).toEqual({ client: ["calc"] })
@@ -107,6 +109,33 @@ test("v3Parts: thought is the answer, reasoning_content the reasoning, the bookk
   expect(out.filter((p) => p.reasoning).map((p) => p.reasoning).join("")).toBe("think-1think-2")
   expect(out.some((p) => p.usage)).toBe(true)
   expect(out.at(-1)).toEqual({ finish: "stop" })
+})
+
+// the two token_usage events of one turn of plugins#2860
+const counted = (prompt, completion, reasoning, more = {}) => ["token_usage", {
+  name: "", prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion, cache_creation_input_tokens: 0,
+  cache_read_input_tokens: 0, reasoning_tokens: reasoning, prompt_tokens_total: 0, completion_tokens_total: 0, cluster: "normal_context", ...more,
+}]
+const usageOf = async (...counts) => (await read([["thought", { thought: "ok" }], ...counts, ["turn_completion", { task_completion: true }]])).find((p) => p.usage)?.usage
+
+test("v3Parts: a turn of several model calls counts what each of them wrote, on the first one's prompt", async () => {
+  expect(await usageOf(counted(198631, 5377, 5332), counted(204168, 10901, 9713))).toEqual({
+    prompt_tokens: 198631,
+    completion_tokens: 16278,
+    total_tokens: 214909,
+    completion_tokens_details: { reasoning_tokens: 15045 },
+    magpie_cache_unknown: true,
+  })
+  // what the cache read is said of the first prompt, so it's no more than it
+  const cached = await usageOf(counted(1000, 200, 0, { cache_read_input_tokens: 900 }), counted(1210, 50, 0, { cache_read_input_tokens: 1200 }))
+  expect(cached).toEqual({ prompt_tokens: 1000, completion_tokens: 250, total_tokens: 1250, cache_read_input_tokens: 900 })
+})
+
+test("v3Parts: one call's count, said once or again, is that call's", async () => {
+  const one = { prompt_tokens: 5480, completion_tokens: 44056, total_tokens: 49536, completion_tokens_details: { reasoning_tokens: 42350 }, magpie_cache_unknown: true }
+  expect(await usageOf(counted(5480, 44056, 42350))).toEqual(one)
+  expect(await usageOf(counted(5480, 100, 90), counted(5480, 44056, 42350))).toEqual(one)
+  expect(await usageOf()).toBeUndefined()
 })
 
 test("v3Parts: run_mcp's calls unwrapped, their pieces put together, in order", async () => {
@@ -190,6 +219,30 @@ test("a -max model is asked of the task as its base model", async () => {
   expect(opened(tasks[0]).config_name).toBe("glm-5")
 })
 
+test("a model whose own name ends in -max is asked of the task under that name, not cut to a model Trae doesn't have", async () => {
+  // MingZee_mz on X: Trae CN lists qwen4-max as itself (not a Max of
+  // "qwen4"); cut to "qwen4" the task refused it, and the chat's 4011
+  // went out as a rate limit while deepseek answered on the same account
+  f = fakeTrae()
+  const listed = ["qwen4-max", "qwen3.8-max", "deepseek-v4.1-flash"]
+  f.route("POST /api/ide/v1/batch_get_detail_param", () => json({ function_configs: [
+    { function: "solo_agent", config_info_list: listed.map((n) => ({ config_name: n, usage: "chat_completion", display_config: { display_name: n }, model_detail_list: [{ model_name: n + "__dev", max_tokens: 32000 }] })) },
+  ] }))
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, (r) => {
+    const name = opened(r).config_name
+    if (!listed.includes(name)) return sse([["error", { code: 4001, message: "config item is empty" }]])
+    return sse([["thought", { thought: "from " + name }], ["turn_completion", { task_completion: true }]])
+  })
+  const send = await plugin()
+  for (const model of listed) {
+    const res = await send({ model, messages: [{ role: "user", content: "hi" }] })
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("from " + model)
+  }
+  expect(f.seen.filter((r) => r.path === V3_PATH).map((r) => opened(r).config_name)).toEqual(listed)
+})
+
 test("the task refused too: the 4011 goes out as before, and the task isn't asked first next time", async () => {
   f = fakeTrae()
   f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
@@ -203,6 +256,52 @@ test("the task refused too: the 4011 goes out as before, and the task isn't aske
   await send({ model: "glm-5", messages: [{ role: "user", content: "hi" }] })
   // llm_utils_chat first again
   expect(f.seen[firstChat].path).toBe("/api/agent/v3/llm_utils_chat")
+})
+
+test("the task refusing the request, not the account: its own refusal goes out, no rate limit, and the task stays first", async () => {
+  // llm_utils_chat answers the account 4011 whatever it is asked; the
+  // task answers deepseek and refuses a model it doesn't take with 4001.
+  // That 4001 is the reason, and a 429 would rest an account that works
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, (r) => opened(r).config_name === "deepseek-v4.1-flash"
+    ? sse([["thought", { thought: "ok" }], ["turn_completion", { task_completion: true }]])
+    : sse([["error", { code: 4001, message: "config item is empty" }]]))
+  const send = await plugin()
+  expect((await send({ model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] })).status).toBe(200)
+  const chats = () => f.seen.filter((r) => r.path === "/api/agent/v3/llm_utils_chat").length
+  const before = chats()
+  const res = await send({ model: "not-a-task-model", messages: [{ role: "user", content: "hi" }] })
+  expect(res.status).not.toBe(429)
+  expect(res.status).toBeGreaterThanOrEqual(400)
+  expect(res.headers.get("retry-after")).toBeNull()
+  const said = (await res.json()).error.message
+  expect(said).toContain("config item is empty (code 4001)")
+  expect(said).toContain("agent task")
+  // llm_utils_chat was still asked for it (it might have answered)
+  expect(chats()).toBeGreaterThan(before)
+  // the account still goes to the task first
+  const after = chats()
+  expect((await send({ model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] })).status).toBe(200)
+  expect(chats()).toBe(after)
+})
+
+test("the task's 4011 or a server error is not taken for a refusal of the request: the 4011 goes out as before", async () => {
+  for (const task of [
+    () => sse([["error", { code: 4011, message: "task limited" }]]),
+    () => sse([["error", { code: 4008, message: "no credits" }]]),
+    () => new Response("upstream down", { status: 503 }),
+    () => json({ code: 1001, message: "not logged in" }, 401),
+  ]) {
+    f?.close()
+    f = fakeTrae()
+    f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+    f.route(TASK, task)
+    const send = await plugin()
+    const res = await send({ model: "glm-5", messages: [{ role: "user", content: "hi" }] })
+    expect(res.status).toBe(429)
+    expect((await res.json()).error.message).toContain("limited (code 4011)")
+  }
 })
 
 test("the task answering 200 with a JSON error is a refusal, not an empty answer", async () => {
@@ -235,4 +334,30 @@ test("Trae Global and an enterprise seat never ask the task", async () => {
     await opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }) }).catch(() => null)
   }
   expect(f.seen.filter((r) => r.path === V3_PATH)).toHaveLength(0)
+})
+
+test("the agent task's answer is logged like a chat's, and its reply counts every model call", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, () => sse([["thought", { thought: "hi" }], counted(1000, 200, 150), counted(1210, 50, 10), ["turn_completion", { task_completion: true }]]))
+  const said = []
+  const was = console.error
+  const debug = process.env.MAGPIE_TRAE_DEBUG
+  process.env.MAGPIE_TRAE_DEBUG = "1"
+  console.error = (...a) => said.push(a.join(" "))
+  let body
+  try {
+    const send = await plugin()
+    body = await (await send({ model: "glm-5", messages: [{ role: "user", content: "hi" }] })).json()
+  } finally {
+    console.error = was
+    if (debug === undefined) delete process.env.MAGPIE_TRAE_DEBUG
+    else process.env.MAGPIE_TRAE_DEBUG = debug
+  }
+  expect(body.usage).toMatchObject({ prompt_tokens: 1000, completion_tokens: 250, total_tokens: 1250, completion_tokens_details: { reasoning_tokens: 160 } })
+  const id = said.find((l) => l.includes("(agent task, glm-5) answered"))?.match(/request (\S+)/)?.[1]
+  expect(id).toBeTruthy()
+  const reply = said.find((l) => l.includes(`reply ${id} `))
+  expect(reply).toContain('"completion_tokens":250')
+  expect(reply).toContain("text_chars=2")
 })
