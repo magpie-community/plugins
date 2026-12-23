@@ -19,14 +19,13 @@ import { HEADERS } from "./endpoints.mjs";
 const MAX_QUESTIONS = 32; // GitHub's decisions.ask limit, which its proxy enforces
 const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
-// Neither model gives text: output.text false keeps magpie from offering them to agents.
 export const DECISION_MODEL_IDS = ["microsoft-decision-1-1", "gpt-6-luna-decisions"];
 
-/** Fresh entries for the config hook, so the host may write on them. */
+/** Fresh entries for the config hook, so the host may write on them. `decides` keeps magpie from offering them to agents. */
 export function decisionModels() {
   return {
-    "microsoft-decision-1-1": { name: "Microsoft Decision 1.1 (Copilot)", decides: true, output: { text: false } },
-    "gpt-6-luna-decisions": { name: "GPT-6 Luna Decisions (Copilot)", decides: true, output: { text: false } },
+    "microsoft-decision-1-1": { name: "Microsoft Decision 1.1 (Copilot)", decides: true },
+    "gpt-6-luna-decisions": { name: "GPT-6 Luna Decisions (Copilot)", decides: true },
   };
 }
 
@@ -180,6 +179,7 @@ export function fromOpenAIResponse(upstream, request) {
 
 function refusal(status, message, headers) {
   const type = status === 400 ? "invalid_request_error"
+    : status === 401 ? "authentication_error"
     : status === 404 ? "not_found_error"
     : status === 429 ? "rate_limit_error"
     : "api_error";
@@ -196,9 +196,6 @@ function keptHeaders(headers) {
 
 async function upstreamError(upstream, headers, target) {
   const text = (await upstream.text()).trim().slice(0, 300);
-  if (upstream.status === 401) {
-    throw Object.assign(new Error(`GitHub Copilot turned the token away on /v1${target.path}`), { signIn: "expired" });
-  }
   const where = `GitHub Copilot answered ${upstream.status} on /v1${target.path} for ${target.model}`;
   return refusal(upstream.status, text ? `${where}: ${text}` : where, headers);
 }
@@ -209,8 +206,14 @@ async function upstreamError(upstream, headers, target) {
  * from /v1/decisions on the same host. Signed with the client headers alone,
  * as the decisions endpoints were checked with; the chat path's initiator
  * headers are not sent.
+ *
+ * A 401 is this short-lived token turned away, not the sign-in: `renew` gives
+ * a new one and the question is asked once more. GitHub turning the sign-in
+ * itself away is the token exchange's 401, which `renew` throws. A second 401
+ * is the endpoint's own answer and is passed on, so an experimental endpoint
+ * can't sign out an account whose chat models work.
  */
-export async function decisionFetch({ input, init, access }) {
+export async function decisionFetch({ input, init, access, renew }) {
   const request = new Request(input, init);
   if (request.method !== "POST") return refusal(405, "Only POST /v1/systemone is supported");
   let body;
@@ -235,17 +238,31 @@ export async function decisionFetch({ input, init, access }) {
       return refusal(400, error.message);
     }
   }
-  const headers = new Headers({ "content-type": "application/json", accept: "application/json", Authorization: `Bearer ${access}`, ...HEADERS });
   // the request's own host, as magpie posted it; the endpoint is GitHub's,
   // under /v1 (the loader's base has no /v1, as the chat endpoints sit at the root)
   const url = new URL(request.url);
   url.pathname = `/v1${target.path}`;
+  const ask = (token) => fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json", Authorization: `Bearer ${token}`, ...HEADERS },
+    body: JSON.stringify(payload), signal: request.signal, redirect: "error",
+  });
   let upstream;
   try {
-    upstream = await fetch(url, { method: "POST", headers, body: JSON.stringify(payload), signal: request.signal, redirect: "error" });
+    upstream = await ask(access);
   } catch (error) {
     if (request.signal.aborted) throw error;
     return refusal(502, `Could not reach GitHub Copilot on /v1${target.path}`);
+  }
+  if (upstream.status === 401 && renew) {
+    await upstream.body?.cancel();
+    const renewed = await renew(access);
+    try {
+      upstream = await ask(renewed);
+    } catch (error) {
+      if (request.signal.aborted) throw error;
+      return refusal(502, `Could not reach GitHub Copilot on /v1${target.path}`);
+    }
   }
   const kept = keptHeaders(upstream.headers);
   if (!upstream.ok) return upstreamError(upstream, kept, target);

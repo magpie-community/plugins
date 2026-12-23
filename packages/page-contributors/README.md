@@ -6,7 +6,8 @@ Bring Magpie's official **Contributors Wall** (`usemagpie.ai/docs/contributors`)
 
 - **Interactive Magpie bird replay** — watch every credited contributor arrive release by release to form the magpie bird, with timeline scrubbing, synthesized chime sound, and fullscreen mode.
 - **Native trackpad & mouse controls** — MacBook trackpad two-finger free 2D pan and pinch zoom, mouse wheel zoom about cursor, left/middle drag pan, and double-click / `0` to reset camera.
-- **Virtualized searchable wall** — instant search across all contributors, "In the bird" highlight jump, and expandable per-release details.
+- **Portraits kept on this computer** — every face is asked for as the page opens, small ones first, and kept in the plugin's cache for a week; the full-size ones load only once you zoom in.
+- **Virtualized searchable wall** — ordered by most contributions, newest contribution or A to Z (kept across versions), instant search across all contributors, "In the bird" highlight jump, and expandable per-release details.
 - **Zero idle overhead when uninstalled** — install on demand from Magpie's Plugins page; works on both desktop and Docker (`magpie web`) with local ETag caching and wallpaper translucency support.
 
 ## Options

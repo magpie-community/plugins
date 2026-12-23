@@ -581,7 +581,7 @@ async function subscriptionOf(key, timeout) {
   }
   if (d?.planId && d.status !== "canceled" && d.status !== "incomplete_expired") {
     const renew = typeof d.cancelAtPeriodEnd === "boolean" ? (d.cancelAtPeriodEnd ? "off" : "auto") : ""
-    return { id: d.planId, plan: planName(d.planId) || d.planId, until: when(d.currentPeriodEnd), renew }
+    return { id: d.planId, plan: planName(d.planId) || d.planId, since: when(d.currentPeriodStart), until: when(d.currentPeriodEnd), renew }
   }
   return { id: "", plan: NO_PLAN }
 }
@@ -669,10 +669,10 @@ function limits(c) {
 // as it does the Usage page's strip and a Routing fold (chen2652 on
 // magpie's Discord), rather than a mean of their shares. A reply with neither
 // windows nor a plan tells a balance: a key's money, not an allowance. The
-// month's credits come back at until, the end of the plan's period
-// (billing/subscriptions' currentPeriodEnd), when it is known
-// (yetone/magpie#2454).
-function allowanceOf(c, until) {
+// month's credits run from since to until, the plan's period
+// (billing/subscriptions' currentPeriodStart and currentPeriodEnd), when
+// they are known (yetone/magpie#2454).
+function allowanceOf(c, until, since) {
   const out = { windows: limits(c) }
   const [, name, planMonthly, unit] = planOf(c?.credits?.planId)
   if (name) out.plan = name
@@ -687,7 +687,7 @@ function allowanceOf(c, until) {
     left += n
     known = true
   }
-  const reset = until ? { resetsAt: until } : {}
+  const reset = { ...(since ? { startsAt: since } : {}), ...(until ? { resetsAt: until } : {}) }
   if (known && planMonthly > 0 && unit === "units") {
     const pool = Math.max(planMonthly, monthly)
     const extra = left - monthly
@@ -774,7 +774,7 @@ async function usage(key, saved) {
     // is made of is the subscription's plan's
     const c = credits.c ?? {}
     extraSeen.set(key, hasExtra(c))
-    out = allowanceOf({ ...c, credits: { ...(c.credits ?? {}), planId: c.credits?.planId || sub?.id || "" } }, sub?.until)
+    out = allowanceOf({ ...c, credits: { ...(c.credits ?? {}), planId: c.credits?.planId || sub?.id || "" } }, sub?.until, sub?.since)
   }
   if (sub) {
     out.plan = sub.plan

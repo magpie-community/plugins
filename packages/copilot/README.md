@@ -106,7 +106,7 @@ text) and listed as `github-copilot/microsoft-decision-1-1` and
 `github-copilot/gpt-6-luna-decisions`.
 
 ```sh
-curl -s http://127.0.0.1:13425/v1/systemone -H 'content-type: application/json' -d '{
+curl -s http://127.0.0.1:3425/v1/systemone -H 'content-type: application/json' -d '{
   "model": "github-copilot/microsoft-decision-1-1",
   "state": "Customer support ticket: my card was charged twice and the app crashes on startup.",
   "questions": {
@@ -127,11 +127,13 @@ Decisions API (translated both ways, adapted from this repository's
 `no model endpoints available given user constraints`, so the plugin routes by
 model. Decision calls are metered against the account's premium requests or
 credits like any other Copilot request (two calls cost 0.9 credits on an
-individual plan, checked 2026-12-22); a 429 is passed on with its `retry-after`,
-and a 401 on the token exchange marks the sign-in expired as before. A
-decision model is `decides: true` with `output.text: false`, and the provider
-is marked `decide: true`; OpenCode ignores those fields and lists the two
-models as chat models, where they do not answer.
+individual plan, checked 2026-12-22); a 429 is passed on with its `retry-after`.
+A 401 from a decision endpoint means the short-lived Copilot token was turned
+away: the plugin exchanges it for a new one and asks once more, and a second 401
+is passed on as it is. Only a 401 on the token exchange itself marks the sign-in
+expired, as before. A decision model is `decides: true` and the provider is
+marked `decide: true`. OpenCode has no decision API, so the plugin adds the two
+models on magpie only.
 
 ### Decision models: verified and not
 

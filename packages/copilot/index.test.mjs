@@ -37,7 +37,7 @@ function assertClientHeaders(input) {
 }
 
 test("one provider id, OAuth login, magpie's usage hook and the decision models", async () => {
-  const hooks = await CopilotAuthPlugin({ client: {} });
+  const hooks = await CopilotAuthPlugin({ client: {}, magpie: {} });
   assert.deepEqual(Object.keys(hooks), ["config", "auth"]);
   assert.equal(hooks.auth.provider, "github-copilot");
   assert.equal(typeof hooks.auth.usage, "function");
@@ -53,7 +53,6 @@ test("one provider id, OAuth login, magpie's usage hook and the decision models"
   assert.deepEqual(Object.keys(provider.models).sort(), ["gpt-6-luna-decisions", "microsoft-decision-1-1"]);
   for (const model of Object.values(provider.models)) {
     assert.equal(model.decides, true);
-    assert.equal(model.output.text, false);
   }
   // the user's own entry is kept, and the catalog's chat models are not named here
   const own = { provider: { "github-copilot": { name: "mine", models: { mine: {} } } } };
@@ -61,6 +60,10 @@ test("one provider id, OAuth login, magpie's usage hook and the decision models"
   assert.equal(own.provider["github-copilot"].name, "mine");
   assert.ok(own.provider["github-copilot"].models.mine);
   assert.ok(own.provider["github-copilot"].models["microsoft-decision-1-1"]);
+  // OpenCode has no decision API: it would list the two as chat models
+  const plain = { provider: {} };
+  await (await CopilotAuthPlugin({ client: {} })).config(plain);
+  assert.deepEqual(plain, { provider: {} });
 });
 
 test("host parsing accepts GHE domains or HTTPS origins, not credential-bearing URLs", () => {

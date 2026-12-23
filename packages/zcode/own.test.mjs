@@ -10,7 +10,7 @@ import { join } from "node:path"
 
 let ZCodeAuthPlugin, _internal
 beforeAll(async () => {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   process.env.ZCODE_CREDENTIAL_SECRET = "test-seed"
   ;({ ZCodeAuthPlugin, _internal } = await import("./index.mjs"))
 })
@@ -315,6 +315,52 @@ test("ZCode 3.16's key location gives the coding plan its key", async () => {
   expect(zs.key).toBe("")
   // asked at the site's own API, never the record's foreign origin, as a Bearer
   expect(sent[0]).toEqual(["GET", "https://api.z.ai/api/biz/v1/organization/o/projects/p/api_keys/copy/gone", "Bearer tok-z"])
+})
+
+// ZCode 4.2 writes the key location as project-key-location:v2 — the same
+// array and value as v1, a new prefix alone. The account's v2 entry is read
+// where its v1 would be; another account's v2 is left alone; and an account
+// whose stale v1 sits beside its v2, first in the file, still has the v2
+// asked — it is what 4.2 wrote last, where the key now lives.
+test("ZCode 4.2's v2 key location gives the coding plan its key", async () => {
+  const loc = (ver, fam, account) =>
+    `project-key-location:${ver}:` + encodeURIComponent(JSON.stringify(["https://bigmodel.cn", fam, account, null, 1, "non-team"]))
+  zcodeHas(
+    {
+      zcodejwttoken: "Bearer j1",
+      "oauth:bigmodel:access_token": "tok-b12",
+      "oauth:bigmodel:user_info": JSON.stringify({ id: "u12", email: "q12@example.com" }),
+      // the account's own stale v1, kept beside its v2 and first in the file
+      [loc("v1", "bigmodel", "u12")]: JSON.stringify({ organizationId: "org12", projectId: "proj12", apiKeyId: "k12old" }),
+      [loc("v2", "bigmodel", "u12")]: JSON.stringify({ organizationId: "org12", projectId: "proj12", apiKeyId: "k12" }),
+      // another account's v2 location is left alone
+      [loc("v2", "bigmodel", "u13")]: JSON.stringify({ organizationId: "org13", projectId: "proj13", apiKeyId: "k13" }),
+      // another account's stale v1 too
+      [loc("v1", "bigmodel", "u14")]: JSON.stringify({ organizationId: "org14", projectId: "proj14", apiKeyId: "k14" }),
+    },
+    { providerFamilyDomain: "bigmodel" },
+  )
+  const sent = []
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input)
+    sent.push([init.method ?? "GET", url])
+    if (url.includes("/api_keys/copy/k12")) return Response.json({ code: 200, data: { secretKey: "sec12" } })
+    if (url.includes("/api/biz/subscription/list")) return Response.json({ code: 200, data: [{ productName: "GLM Coding Pro", status: "VALID" }] })
+    if (url.includes("/zcode-plan/billing/balance")) return Response.json({ code: 0, data: { plans: [] } })
+    return new Response("{}", { status: 404 })
+  }
+  const hooks = await ZCodeAuthPlugin({ client: {} })
+  const m = hooks.auth.methods.find((x) => x.label === "ZCode app's sign-in")
+  const got = await (await m.authorize()).callback()
+  expect(got.type).toBe("success")
+  const s = await _internal.located(_internal.stateOf({ ...got, type: "oauth" }))
+  expect(s).toMatchObject({ key: "k12.sec12", site: "bigmodel", base: "https://open.bigmodel.cn/api/anthropic" })
+  const urls = sent.map(([, u]) => u).join(" ")
+  expect(urls).toContain("/api_keys/copy/k12")
+  expect(urls).not.toContain("k12old")
+  expect(urls).not.toContain("k13")
+  expect(urls).not.toContain("k14")
+  _internal.routes.clear()
 })
 
 // dinghao-8 (#439): the same ZCode 3.16 sign-in's model list. models() read

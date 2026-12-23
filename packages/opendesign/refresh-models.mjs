@@ -108,9 +108,9 @@ const header = `// The models an account is offered before anyone has signed in 
 // name: what the model is called; context/output: its token limits; input:
 // the non-text modalities it takes; cost and capability: the vendor's own
 // words, which the plugin turns into magpie's thinking flag (the rate is
-// rates.mjs's, the plan's own deduction multiplier); efforts: the reasoning
-// levels amr-link was seen to take and think at, measured, not read (#137),
-// so a refresh keeps them.
+// rates.mjs's, the plan's own deduction multiplier). A refresh keeps the
+// reasoning levels measured against amr-link (#137, #141). On V4.1 Flash
+// and Flash Eco, including both 1214 ids, none turns thinking off.
 
 export const MODELS = {
 ${lines.join("\n")}

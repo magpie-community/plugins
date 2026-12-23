@@ -323,6 +323,7 @@ if (args[0] !== "acp") {
 }
 
 const DEFAULT_MODELS = [
+  { value: "google-ai-plan/gemini-helium", name: "Google AI Ultra plan / Gemini Helium" },
   { value: "google-ai-plan/gemini-4-neon", name: "Google AI Plan / Gemini 4 Neon" },
   { value: "google-ai-plan/gemini-4-carbon", name: "Google AI Plan / Gemini 4 Carbon" },
   { value: "google-ai-plan/gemini-3.5-flash-lite", name: "Google AI Plan / Gemini 3.5 Flash Lite" },
@@ -340,6 +341,21 @@ function modelsForCurrentAccount() {
 function effortOptionsFor(modelValue, currentValue = "high") {
   if (modelValue.endsWith("gemini-no-effort")) {
     return null
+  }
+  if (modelValue.endsWith("gemini-helium")) {
+    const opts = [
+      { value: "minimal", name: "Minimal" },
+      { value: "low", name: "Low" },
+      { value: "medium", name: "Medium" },
+      { value: "high", name: "High" },
+      { value: "xhigh", name: "Extra High" },
+    ]
+    return {
+      id: "effort",
+      category: "thought_level",
+      currentValue: opts.some(o => o.value === currentValue) ? currentValue : "high",
+      options: opts,
+    }
   }
   if (modelValue.endsWith("gemini-3.5-flash-lite")) {
     const opts = [

@@ -19,6 +19,8 @@ import {
 
 const load = (name) => JSON.parse(readFileSync(new URL("./testdata/" + name, import.meta.url), "utf8"))
 const META = publicRowsOf(load("public-models.json"))
+// the same page on 2026-12-22, after 书生 and Atria stopped being free
+const META_DEC = publicRowsOf(load("public-models-2026-12.json"))
 
 test("the real public metadata has ten models, one of them a decision model", () => {
   expect(META.length).toBe(10)
@@ -43,6 +45,28 @@ test("paid models carry a rate derived from the input price (1000 credits/1M = x
     "qwen3.8-27b": 0.8,
   })
   for (const m of META.filter((m) => m.free)) expect(m.rate).toBeUndefined()
+})
+
+test("a cheap model's rate keeps its digits: 4 ink points/1M is 0.004x, not 0 (iwege on X)", () => {
+  const rates = Object.fromEntries(META_DEC.map((m) => [m.id, m.rate]))
+  expect(rates).toEqual({
+    "Atria-Dawn": 0.08,
+    "Sage-A1.5": 0.004,
+    "Sage-A1.5-1124": 0.004,
+    "Sage-A1.5-Taiyi": 0.032,
+    "Sage-S2.1-Flash": 0.008,
+    "deepseek-v4.1-flash-1214": 1,
+    "glm-5.3": 8,
+    "intern-decision-4b": 0.2,
+    "kimi-k3.1-pro": 13,
+    "qwen3.8-27b": 0.8,
+  })
+  expect(META_DEC.filter((m) => m.free)).toEqual([])
+  // every priced model reaches the picker with a rate, so none reads as unpriced
+  for (const m of META_DEC.filter((m) => m.type !== "decision")) expect(mergeModel({ id: m.id }, m).rate).toBeGreaterThan(0)
+  // the class: any positive price keeps a rate, at three significant digits
+  for (const [price, rate] of [[0.4, 0.0004], [1, 0.001], [12.34, 0.0123], [99, 0.099], [2150, 2.15]])
+    expect(normalizePublic({ id: "p", input_uncached_price: price, output_price: 1 }).rate).toBe(rate)
 })
 
 test("free and rate reach the merged model", () => {
@@ -138,25 +162,17 @@ test("the bootstrap list is non-empty, every entry has a usable limit and its pr
     expect(m.limit.context).toBeGreaterThan(0)
     expect(m.limit.output).toBe(DEFAULT_OUTPUT)
     expect(m.variants).toBeUndefined()
-    if (BOOT_MODELS[id].free) {
-      expect(m.free).toBe(true)
-      expect(m.rate).toBeUndefined()
-    } else {
-      expect(m.free).toBeUndefined()
-      expect(m.rate).toBeGreaterThan(0)
-    }
+    // no price is written down: before the console's page is read a model's
+    // price is unknown, so it has neither FREE nor a rate
+    expect(m.free).toBeUndefined()
+    expect(m.rate).toBeUndefined()
   }
 })
 
-test("the bootstrap list agrees with the captured catalogue on every id it shares", () => {
-  const byId = new Map(META.map((m) => [m.id, m]))
-  for (const [id, boot] of Object.entries(BOOT_MODELS)) {
-    const meta = byId.get(id)
-    expect(meta).toBeDefined()
-    // free/rate must not contradict the live prices: a bootstrap entry claiming
-    // free for a priced model would show a "free" badge on a paid model.
-    expect(Boolean(boot.free)).toBe(Boolean(meta.free))
-    if (!boot.free) expect(boot.rate).toBe(meta.rate)
+test("the bootstrap list holds no price of its own", () => {
+  for (const boot of Object.values(BOOT_MODELS)) {
+    expect(boot.free).toBeUndefined()
+    expect(boot.rate).toBeUndefined()
   }
 })
 

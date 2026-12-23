@@ -46,6 +46,7 @@ async function withCopilotApi(check, { decide = {} } = {}) {
       seen.push({ url: request.url, method: request.method, headers: Object.fromEntries(request.headers), body: body ? JSON.parse(body) : null });
       const path = new URL(request.url).pathname;
       const answer = decide[path];
+      if (typeof answer === "function") return answer(request);
       if (answer instanceof Response) return answer;
       if (path === "/v1/systemone") {
         return Response.json({ model: "microsoft-decision-1.1", answers: { urgent: { type: "noul", noul: 0.93 } }, usage: { input_tokens: 100, output_tokens: 3 } },
@@ -163,7 +164,7 @@ test("a decision with no live token exchanges first, saving it under the provide
   }, { decide: { "/copilot_internal/v2/token": Response.json({ token: "mock-new-token", expires_at: expires }) } });
 });
 
-test("GitHub's refusals come back as they are, as JSON; a token turned away marks the account", async () => {
+test("GitHub's refusals come back as they are, as JSON", async () => {
   const text = (status, body) => new Response(body, { status, headers: { "content-type": "text/plain" } });
   for (const [status, body, type] of [
     [400, "no model endpoints available given user constraints", "invalid_request_error"],
@@ -180,12 +181,40 @@ test("GitHub's refusals come back as they are, as JSON; a token turned away mark
       if (body) assert.ok(error.message.includes(body));
     }, { decide: { "/v1/systemone": text(status, body), "/v1/decisions": text(status, body) } });
   }
-  await withCopilotApi(async (baseURL) => {
-    const hooks = await CopilotAuthPlugin({ client: {} });
+});
+
+test("a token the decision endpoint turns away is exchanged once; only the exchange's 401 signs the account out", async () => {
+  const expires = Math.floor(Date.now() / 1000) + 1800;
+  const ask = (exchange, decide) => withCopilotApi(async (baseURL, seen) => {
+    globalThis.fetch = (url, init) => originalFetch(String(url).replace("https://api.github.com", baseURL), init);
+    const hooks = await CopilotAuthPlugin({ client: { auth: { set: async () => {} } } });
     const loader = await hooks.auth.loader(async () => signedIn(), { models: {} });
-    const err = await loader.fetch(`${baseURL}/v1/systemone`, { method: "POST", body: JSON.stringify(BODY) }).then(() => undefined, (e) => e);
-    assert.equal(err?.signIn, "expired");
-  }, { decide: { "/v1/systemone": text(401, "bad credentials") } });
+    const said = await loader.fetch(`${baseURL}/v1/systemone`, { method: "POST", body: JSON.stringify(BODY) }).catch((e) => e);
+    out = { said, asked: seen.map((r) => [new URL(r.url).pathname, r.headers.authorization]) };
+  }, { decide: { "/copilot_internal/v2/token": exchange, "/v1/systemone": decide } });
+  let out;
+  const token = () => Response.json({ token: "mock-new-token", expires_at: expires });
+  const refused = () => new Response("bad credentials", { status: 401 });
+
+  // the kept token was turned away, a new one is taken
+  await ask(token, (request) => request.headers.get("authorization") === "Bearer mock-new-token" ? Response.json({ answers: {} }) : refused());
+  assert.equal(out.said.status, 200);
+  assert.deepEqual(out.asked, [
+    ["/v1/systemone", "Bearer mock-copilot-token"],
+    ["/copilot_internal/v2/token", "Bearer mock-github-oauth"],
+    ["/v1/systemone", "Bearer mock-new-token"],
+  ]);
+
+  // the endpoint turns every token away: its own answer, and the account stays signed in
+  await ask(token, refused);
+  assert.equal(out.said.status, 401);
+  assert.equal(out.said.signIn, undefined);
+  assert.equal((await out.said.json()).error.type, "authentication_error");
+  assert.equal(out.asked.length, 3);
+
+  // GitHub turns the sign-in itself away
+  await ask(refused, refused);
+  assert.equal(out.said.signIn, "expired");
 });
 
 test("what magpie wouldn't post is refused before GitHub is asked", async () => {

@@ -8,7 +8,7 @@ import { decisionModels, decisionFetch, isDecisionCall } from "./decision.mjs";
 /**
  * @type {import('@opencode-ai/plugin').Plugin}
  */
-export async function CopilotAuthPlugin({ client }) {
+export async function CopilotAuthPlugin({ client, magpie }) {
   const CLIENT_ID = "Iv1.b507a08c87ecfe98";
   const RESPONSES_API_ALTERNATE_INPUT_TYPES = [
     "file_search_call",
@@ -32,8 +32,9 @@ export async function CopilotAuthPlugin({ client }) {
   // one kept has run out. GitHub's 401 here is the OAuth token itself turned
   // away: magpie marks the account to sign in again. Anything else (no seat,
   // a rate limit, an outage) leaves it as it is.
-  async function copilotToken(info) {
-    if (info.access && info.expires >= Date.now()) return info.access;
+  // `turnedAway` is a token the API just refused, not to be used again.
+  async function copilotToken(info, turnedAway = "") {
+    if (info.access && info.access !== turnedAway && info.expires >= Date.now()) return info.access;
     const domain = info.enterpriseUrl ? normalizeDomain(info.enterpriseUrl) : "github.com";
     const urls = getUrls(domain);
 
@@ -79,8 +80,11 @@ export async function CopilotAuthPlugin({ client }) {
     // magpie's own fields: the provider serves a decision API (System One),
     // and these two of its models answer questions rather than a
     // conversation. The chat models come from the host's github-copilot
-    // catalog; a provider the user configured isn't written over.
+    // catalog; a provider the user configured isn't written over. OpenCode
+    // has no decision API and would list the two as chat models that never
+    // answer, so they are added on magpie only.
     config: async (cfg) => {
+      if (!magpie) return;
       cfg.provider ??= {};
       const provider = (cfg.provider["github-copilot"] ??= {});
       // the catalog's own address and SDK, for a host that has no github-copilot entry
@@ -125,7 +129,12 @@ export async function CopilotAuthPlugin({ client }) {
             if (info?.type !== "oauth") return fetch(input, init);
             // magpie posting a decision: by the model named, to its own endpoint
             if (isDecisionCall(input)) {
-              return decisionFetch({ input, init, access: await copilotToken(info) });
+              return decisionFetch({
+                input,
+                init,
+                access: await copilotToken(info),
+                renew: (turnedAway) => copilotToken(info, turnedAway),
+              });
             }
             const access = await copilotToken(info);
             let isAgentCall = false;

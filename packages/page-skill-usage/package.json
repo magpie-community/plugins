@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/page-skill-usage",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "type": "module",
   "main": "./index.mjs",
   "description": "Local skill invocation statistics in Magpie",
@@ -17,8 +17,8 @@
   "magpie": {
     "name": "Skill Usage",
     "summary": {
-      "en": "Skill activity by agent and source, with built-in OpenResearch and custom local agent directories.",
-      "zh": "按 Agent 和来源查看技能调用，内置 OpenResearch，支持添加其他本地 agents 目录。"
+      "en": "Skill activity by agent and source, with built-in OpenResearch and Cindy and custom local agent directories.",
+      "zh": "按 Agent 和来源查看技能调用，内置 OpenResearch 和 Cindy，支持添加其他本地 agents 目录。"
     },
     "page": {
       "title": "Skill Usage",

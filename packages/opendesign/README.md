@@ -84,12 +84,16 @@ kind the seed declares (#829: the catalog left image out of DeepSeek V4.1
 Flash Eco, which takes images). A kind the catalog adds is added; a kind is
 removed only by changing `models.mjs`.
 
-Reasoning levels are not in the catalog, so `models.mjs` records the ones
-measured against `amr-link` (#137): every model took `reasoning_effort`
-`low` and `high`, and all but GPT-6 Luna thought at them, the ones the
-catalog calls `standard` too. Those models reason at `low` and `high`;
-GPT-6 Luna has no levels. A model the seed doesn't know reasons when its
-vendor tier is `advanced`, with no levels until it is measured.
+The catalog leaves out reasoning levels. `models.mjs` records the levels
+measured against `amr-link` (#137, #141). Even models the catalog calls
+`standard` can reason. GPT-6 Luna has no levels. A model the seed doesn't
+know reasons when its vendor tier is `advanced`, with no levels until it is
+measured.
+
+For DeepSeek V4.1 Flash and Flash Eco, including both `-1214` ids, send
+`"reasoning_effort": "none"` on Chat Completions to turn thinking off.
+The other levels are `low`, `high` and `max`. Without `none` in the model's
+variants, magpie can raise the request to `low`, which still thinks.
 
 `deepseek-v4.1-flash-eco` is the same model on the low-priority, high-quota
 schedule (the vendor's announcement: 模型效果完全无损), so `models.mjs` gives
@@ -105,7 +109,7 @@ vendor's official X gives the current Eco rate as 0.27×, so it is 0.27× too
 takes out of the Design Plan allowance — not the catalog's cost word. The
 table in `rates.mjs` is the vendor's published one,
 [模型额度与使用说明](https://open-design.ai/zh/model-credits/) (read
-2026-12-18, re-checked 2026-12-19; Go, Plus, Pro and Max carry the same table). It applies only to
+2026-12-18, re-checked 2026-12-22; Go, Plus, Pro and Max carry the same table). It applies only to
 Coding Plan allowance; the vendor says the 1214 snapshot's 0.42× rate is a
 limited-time one and may change:
 
@@ -113,6 +117,7 @@ limited-time one and may change:
 | --- | --- |
 | DeepSeek V4.1 Flash 1214 (`deepseek-v4.1-flash`, `deepseek-v4.1-flash-1214`) | 0.42× |
 | DeepSeek V4.1 Flash Eco (`deepseek-v4.1-flash-eco`, `deepseek-v4.1-flash-eco-1214`) | 0.27× |
+| Kimi K3.2 Flash (`kimi-k3.2-flash`) | 0.75× |
 | DeepSeek V4 Flash, DeepSeek V4 Flash Vision Exp, DeepSeek V4 Pro, GLM-5.3 Flash, Hy4 Preview, Hunyuan 4 Flash, Kimi K2.7 Code, MiniMax M3.1 Flash, MiniMax M4 | 1× |
 | Claude Haiku 5.5, GPT-6 Luna, MiMo V2.6 Flash, MiMo V2.6 Pro | 4× |
 
@@ -123,6 +128,8 @@ Flash was upgraded to the 1214 version, and the vendor's pricing page lists
 the unsuffixed id under that name, so `deepseek-v4.1-flash` is 0.42× too; its
 "限时谷价" row is a time-limited promotional price, not a model id.
 `glm-5.3-flashx` is no longer named, so it falls back to its catalog word.
+Kimi K3.2 Flash is 0.75× in the vendor's table; its catalog word "low" would
+fall back to 0.5×, so the table names it.
 
 ### Video generation
 
@@ -481,10 +488,14 @@ own routing reads them like any subscription's:
   window alone, which is how to leave headroom instead of spending the plan
   to the last credit.
 
-Since Open Design falls back to the wallet balance once the Design Plan
-allowance is out, an exhausted window holds the account rather than spending
-the wallet. Set the account to spend its credits, or cap the windows, to
-choose which of the two magpie does.
+Open Design bills a request to the wallet balance once a Design Plan window
+is used up. magpie (from v0.1.7063) never spends that wallet on its own: an
+account with a window used up is held till the window renews, even when it
+is the only Open Design account or every account is used up, and the
+request gets the usual all-used-up 429. To let one account go on past the
+plan on its wallet, turn on *Use wallet balance* on its Usage card or menu
+bar card (off by default). A cap on the windows still holds the account
+before 100%, wallet or not.
 
 Each window also tells its exact count, `amount` of `limit` in `credits`
 (16251 of 50000, where the card rounds to 16.3k / 50k), whenever both of the
