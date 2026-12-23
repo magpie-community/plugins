@@ -300,8 +300,13 @@ model and configuration-skill metadata in that shape too, preserving the
 message role, environment values and session instructions.
 Startup hooks (`SessionStart` or `SubagentStart`, including additional
 context) and deferred-tool announcements may precede that environment
-block. The adapter preserves the prefix verbatim and adapts the generated
-runtime context after it, including when folded into user text.
+block. The adapter preserves the prefix and adapts the generated runtime
+context after it, including when folded into user text. The one change to
+the prefix is the deferred tools' names: Factory refuses them one to a line,
+so they go on one line, separated by commas, in the system prompt too.
+For a Gemini, chat or Responses model magpie joins Claude Code's system
+messages into the system prompt. A restored file's note or `Read` call that
+is a line of its own there is adapted like the complete reminder below.
 After `/model` switches, Claude Code can send model-only system updates
 without the initial environment paragraph. Updates beginning with the known
 model paragraph and containing complete generated token metadata are

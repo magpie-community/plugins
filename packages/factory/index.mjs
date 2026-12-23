@@ -1468,7 +1468,8 @@ const SYSTEM_ENV_UPDATE = /^# Environment update\n(?: {1,2}- [^\n]*\n)+(?=\n|$)/
 const SYSTEM_TOKEN_CONTEXT = /(?:^|\n\n)<total_tokens>\d+ tokens left<\/total_tokens>(?=\n\n|$)/
 // Startup hooks and deferred-tool announcements can precede the generated
 // context in the same message (#634 and subagent startup). Adapt only the
-// environment suffix; keep the hook output and tool announcement verbatim.
+// environment suffix and the deferred tools' list (deferredTools); keep the
+// hook output verbatim.
 const HOOK_OUTPUT = /^(?:SessionStart|SubagentStart)(?::[^\n]* hook success:| hook additional context:)/
 // Other hook events can also own additional context inside a notification
 // bundle. This guard only stops rewriting; it does not adapt their output.
@@ -1479,8 +1480,48 @@ const SYSTEM_TOKEN_OPENING = /^<total_tokens>\d+ tokens left<\/total_tokens>\n\n
 // Skill updates can omit the opening token marker (for example on leaving
 // auto mode). Require the generated list opening and a complete token tail.
 const SYSTEM_SKILL_CONTEXT = /^The following skills are available for use with the Skill tool:\n\n- [\s\S]*\n\n<total_tokens>\d+ tokens left<\/total_tokens>$/
+// Factory refuses that announcement when the names follow one to a line, and
+// takes the same names in one comma-separated line (plugins#2885). A name
+// with its own hint ("Name: when to use it") keeps its line. Only a complete
+// list under the exact opening changes: any other line in it leaves it as
+// it was.
+const TOOL_NAME = /^[\w.:-]+$/
+const TOOL_HINTED = /^[\w.:-]+: \S/
+function deferredTools(text) {
+  const parts = text.split(DEFERRED_TOOLS_OPENING)
+  let out = parts[0]
+  for (const part of parts.slice(1)) {
+    const own = (out === "" || out.endsWith("\n")) && !insideFence(out, out.length)
+    out += DEFERRED_TOOLS_OPENING + (own ? namesOnOneLine(part) : part)
+  }
+  return out
+}
+function namesOnOneLine(text) {
+  const end = text.search(/\n\n|\n<\/system-reminder>|\n?$/)
+  const lines = text.slice(0, end).split("\n")
+  if (!lines.every((line) => TOOL_NAME.test(line) || TOOL_HINTED.test(line))) return text
+  const joined = lines.reduce((list, line, i) =>
+    list + (i === 0 ? "" : TOOL_NAME.test(line) && TOOL_NAME.test(lines[i - 1]) ? ", " : "\n") + line, "")
+  return joined + text.slice(end)
+}
+
+// A restored file's note, or its Read call, that isn't alone in a reminder:
+// magpie joins Claude Code's system messages into the system prompt for a
+// Gemini, chat or Responses model, where it is one line among others
+// (plugins#2885). Worded as compactContext words the whole reminder. A
+// system message that stays a message goes through restoredContext, which
+// asks for the complete generated turn.
+const RESTORED_LINE = /^(?:Note: ([^\n]+) was read before the last conversation was summarized, but the contents are too large to include\. Use Read tool if you need to access it\.|Called the Read tool with the following input: \{[^\n]*\})$/gm
+function restoredLines(text) {
+  return text.replace(RESTORED_LINE, (line, _path, at) => {
+    if (insideFence(text, at)) return line
+    const open = "<system-reminder>\n", close = "\n</system-reminder>"
+    return compactContext(open + line + close).slice(open.length, -close.length)
+  })
+}
+
 function systemContext(text) {
-  text = changedFileContext(text)
+  text = changedFileContext(deferredTools(text))
   text = announcedSkills(text)
   const restored = restoredContext(text)
   if (restored !== null) return restored
@@ -1977,7 +2018,7 @@ function claudeEnvironment(text) {
 
 // promptText adapts a system prompt's text.
 function promptText(text) {
-  return harnessText(configSkillText(clientOpening(systemModelLine(claudeIdentity(claudeEnvironment(zcodeRuntimeContext(text)))))))
+  return harnessText(configSkillText(clientOpening(systemModelLine(claudeIdentity(claudeEnvironment(restoredLines(deferredTools(zcodeRuntimeContext(text)))))))))
 }
 
 // systemMessageText adapts a system message's text after the prompt.
