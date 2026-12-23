@@ -570,7 +570,13 @@ comes back as `run_mcp` and is unwrapped to the tool the model called.
 Trae Global and enterprise seats don't use it. A turn that sends an image is
 not asked of the task (it takes a picture only uploaded, which the plugin
 doesn't do yet); images of earlier turns go as a placeholder line.
-`MAGPIE_TRAE_DEBUG=1` logs each task asked and how it answered.
+The task may answer one turn with several calls to the model, each with a
+`token_usage` of its own whose prompt holds what the turn has written so far.
+The turn's prompt, and what the cache read of it, are the first call's; its
+reply and reasoning are all the calls' together (plugins#2860, 0.2.88; the
+last call's alone went on before).
+`MAGPIE_TRAE_DEBUG=1` logs each task asked, how it answered and how its reply
+ended.
 
 ### When an ask doesn't become an answer
 

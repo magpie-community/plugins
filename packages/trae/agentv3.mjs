@@ -295,6 +295,30 @@ export function unwrapCall(name, args, declared) {
 
 const FINISH = { end_turn: "stop", tool_use: "tool_calls", max_tokens: "length", stop: "stop", tool_calls: "tool_calls", length: "length", content_filter: "content_filter" }
 
+// turnUsage is the usage of a turn the task answered with several calls to
+// the model, each with a token_usage of its own (seen on a long prompt,
+// plugins#2860: 198631 in and 5377 out, then 204168 in and 10901 out). A
+// later call's prompt is the first's with what the turn has written since,
+// so the turn's prompt, and what the cache read of it, are the first
+// call's, and what it wrote and thought is all of theirs together. With the
+// last call's taken alone, a turn lost most of its reply and its prompt
+// looked longer than the one that was sent. A count for the same prompt as
+// the one before it is that call's count again, not another call.
+export function turnUsage(calls) {
+  const each = calls.filter((u, i) => u.prompt_tokens !== calls[i + 1]?.prompt_tokens)
+  if (each.length < 2) return each[0] ?? null
+  const sum = (of) => each.reduce((n, u) => n + (Number(of(u)) || 0), 0)
+  const { completion_tokens_details: _, ...first } = each[0]
+  const written = sum((u) => u.completion_tokens)
+  const thought = sum((u) => u.completion_tokens_details?.reasoning_tokens)
+  return {
+    ...first,
+    completion_tokens: written,
+    total_tokens: first.prompt_tokens + written,
+    ...(thought ? { completion_tokens_details: { reasoning_tokens: thought } } : {}),
+  }
+}
+
 // v3Parts reads the task's events (sse's {event, data}) as the parts the
 // plugin's answer is made of: {reasoning}, {text}, {call}, {usage},
 // {finish}, or {error, code}. The calls come at the end, their pieces put
@@ -303,7 +327,7 @@ const FINISH = { end_turn: "stop", tool_use: "tool_calls", max_tokens: "length",
 export async function* v3Parts(events, tools, { tokensOf, callId }) {
   const declared = new Set((Array.isArray(tools) ? tools : []).map((t) => String(t?.function?.name ?? t?.name ?? "")).filter(Boolean))
   const calls = new Map()
-  let usage = null
+  const counts = []
   let finish = ""
   let done = false
   let text = false
@@ -339,7 +363,7 @@ export async function* v3Parts(events, tools, { tokensOf, callId }) {
     }
     if (event === "token_usage") {
       const u = tokensOf(d.usage && typeof d.usage === "object" ? d.usage : d)
-      if (u) usage = u
+      if (u) counts.push(u)
       continue
     }
     if (event === "turn_completion" || event === "done" || event === "chat_done") {
@@ -366,6 +390,7 @@ export async function* v3Parts(events, tools, { tokensOf, callId }) {
     return
   }
   for (const c of out) yield { call: c }
+  const usage = turnUsage(counts)
   if (usage) yield { usage }
   yield { finish: out.length && finish !== "length" ? "tool_calls" : finish || "stop" }
 }

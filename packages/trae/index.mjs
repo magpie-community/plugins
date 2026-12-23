@@ -6224,7 +6224,8 @@ const makePlugin = (site) => async ({ client }) => {
                 return null
               }
               say("answered")
-              const out = await openai(req, ask.done ? ask.held : chain(ask.held, ask.it), () => ac.abort(), site)
+              const answer = ask.done ? ask.held : chain(ask.held, ask.it)
+              const out = await openai(req, traeDebug() ? debugEnd(rid, answer, 0, 0) : answer, () => ac.abort(), site)
               out.headers.set("X-Magpie-Sign-In", "renewed")
               return out
             }
