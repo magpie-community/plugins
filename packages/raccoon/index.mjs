@@ -2434,12 +2434,24 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             // `sn-does-not-exist` came back as `raccoon-090dd3-p`), which bills a
             // request for one model as another.
             if (chatPath && requestedModel && accountModels) {
-              const sent = modelFor(requestedModel, accountModels)
+              let models = accountModels
+              let sent = modelFor(requestedModel, models)
+              if (sent === null) {
+                // the list may be from before the account was given the model:
+                // one past its time is read again first, and when that fails
+                // nothing is known, so the request goes as it came
+                models = await fetchLiveModels(a.access, accountKey).catch(() => null)
+                sent = models ? modelFor(requestedModel, models) : requestedModel
+              }
               if (sent === null) return unservedAnswer(requestedModel, didRenew ? "renewed" : "kept")
+              // changed on what goes out, its thinking level included:
+              // parsedBody is what the host sent
+              const out = JSON.parse(bodyText)
               let changed = sent !== requestedModel
-              if (changed) parsedBody.model = sent
-              if (capOutput(parsedBody, accountModels.find((m) => m.id === sent))) changed = true
-              if (changed) bodyText = JSON.stringify(parsedBody)
+              if (changed) out.model = sent
+              const vendorId = sent.slice(sent.lastIndexOf("/") + 1)
+              if (capOutput(out, models?.find((m) => m.id === vendorId))) changed = true
+              if (changed) bodyText = JSON.stringify(out)
             }
 
             const sendOnce = (cred) => {

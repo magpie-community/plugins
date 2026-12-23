@@ -224,6 +224,71 @@ test("the cap follows the model the request is sent as", async () => {
   expect(sent.max_completion_tokens).toBe(100000)
 })
 
+// ---- with a thinking level ------------------------------------------------------
+
+const LEVELS = {
+  supported: true,
+  can_disable: true,
+  default_level: "level_3",
+  display_levels: [
+    { value: "level_1", label: "Minimal" },
+    { value: "level_3", label: "Medium" },
+  ],
+}
+const withLevels = (name) => () =>
+  Response.json({ code: 0, data: { categories: [{ type: "chat", models: [{ name, params: { max_tokens: 1000, raccoon_thinking: LEVELS } }] }] } })
+
+test("a request sent as the account's own spelling keeps its thinking level", async () => {
+  startVendor({ catalog: withLevels("sn-kimi-k3-1-pro-p") })
+  const { sent } = await chatWith(paid(), { model: "sn-kimi-k3-1-pro", messages: [], reasoning_effort: "minimal" })
+  expect(sent).toEqual({ model: "sn-kimi-k3-1-pro-p", messages: [], raccoon_thinking_level: "level_1" })
+})
+
+test("a request whose output is capped keeps its thinking level", async () => {
+  startVendor({ catalog: withLevels("sn-kimi-k3-1-pro-p") })
+  const { sent } = await chatWith(paid(), { model: "sn-kimi-k3-1-pro-p", messages: [], reasoning_effort: "minimal", max_tokens: 5000 })
+  expect(sent).toEqual({ model: "sn-kimi-k3-1-pro-p", messages: [], raccoon_thinking_level: "level_1", max_tokens: 1000 })
+})
+
+test("a request with the gateway's provider prefix is capped too", async () => {
+  startVendor()
+  const { sent } = await chatWith(paid(), { model: "raccoon/sn-qwen4-max-p", messages: [], max_tokens: 4194304 })
+  expect(sent.max_tokens).toBe(100000)
+})
+
+// ---- a list read before the account was given the model -------------------------
+
+const ageLists = () => {
+  for (const kept of _internal.catalogs.values()) kept.at -= 11 * 60 * 1000
+}
+
+test("a list past its time is read again before a model is refused", async () => {
+  let models = [{ name: "sn-kimi-k3-1-pro-p" }]
+  startVendor({ catalog: () => Response.json({ code: 0, data: { categories: [{ type: "chat", models }] } }) })
+  expect((await chatWith(paid(), { model: "sn-new-model", messages: [] })).res.status).toBe(404)
+  models = [...models, { name: "sn-new-model-p" }]
+  ageLists()
+  const { res, sent } = await chatWith(paid(), { model: "sn-new-model", messages: [] })
+  expect(res.status).toBe(200)
+  expect(sent.model).toBe("sn-new-model-p")
+})
+
+test("a model is not refused on an old list that cannot be read again", async () => {
+  let broken = false
+  startVendor({
+    catalog: () =>
+      broken
+        ? new Response("{}", { status: 500 })
+        : Response.json({ code: 0, data: { categories: [{ type: "chat", models: PAID_CATALOG }] } }),
+  })
+  expect((await chatWith(paid(), { model: "sn-kimi-k3-1-pro", messages: [] })).res.status).toBe(200)
+  broken = true
+  ageLists()
+  const { res, sent } = await chatWith(paid(), { model: "sn-new-model", messages: [] })
+  expect(res.status).toBe(200)
+  expect(sent.model).toBe("sn-new-model")
+})
+
 // ---- the pieces ---------------------------------------------------------------
 
 test("modelFor names what the account's own catalog gives a request", () => {
