@@ -622,6 +622,11 @@ server error, the 4011 goes out as before. If it refuses the request itself
 refusal goes out instead, with its code, as a 502 or Trae's own status and
 not a 429, and the account's chats still go to the task first (0.2.85).
 
+A host still on 0.2.82 or older answers the same 4011: it needs this
+release or newer. Magpie holds a plugin's automatic update while requests
+keep going through the plugins (up to 12 hours); Update on the Plugins page
+is a user-asked update and is never held (plugins#2905).
+
 The task's body is sealed as the client seals it: AES-256-GCM under the
 client's key with its first 8 bytes XORed with a random salt (sent hex as
 `X-Request-Pin`), the request time in seconds (`X-Requested-At`) as the
