@@ -6,7 +6,7 @@
 
 ## 用法
 
-1. 安装 [Antigravity CLI](https://antigravity.google/docs/cli)（`agy`），需要 1.5.19 或更新；更旧的 agy 会被拒绝，并提示「Update agy」，登录时会提示运行 `agy update`（1.5.0 之前的 agy 没有 `agy acp --login`）。
+1. [Antigravity CLI](https://antigravity.google/docs/cli)（`agy`）需要 1.5.19 或更新。机器上没有时（比如 Magpie 的 Docker 容器里），登录时会替你装一份：从 Google 官方安装脚本用的同一个地址下载、校验 sha512，放在数据目录里（`$XDG_DATA_HOME/magpie-agy-cli/agy`，没设时是 `~/.local/share/magpie-agy-cli/agy`；Windows 是 `%LOCALAPPDATA%\magpie-agy-cli\agy.exe`），容器重启后还在。你自己装的 agy 优先。更旧的 agy 会被拒绝，并提示「Update agy」，登录时会提示运行 `agy update`（1.5.0 之前的 agy 没有 `agy acp --login`）。
 2. 在 magpie 的插件页安装本插件，然后在 Providers 里添加 **Antigravity (agy TUI)**，选「使用 Google 登录」：magpie 打开 agy 的登录链接，把页面上显示的代码粘贴回来即可。
 3. 模型列表来自 `agy models`：登录时问一次，存在账号目录里，之后只在你刷新列表时再问；同时会向 `agy acp` 询问该账号的套餐等级（`Google AI Pro`、`Google AI Ultra` 等），一并存进账号目录并写入账号元数据与额度结果（0.1.83 起；此前登录的老账号在首次手动刷新额度或重新获取模型时自动补齐）。插件声明 `provider.localModels: true`（0.1.88 起）：支持离线重算的 magpie 在插件更新后以 `ctx.local: true` 调用 `models` 时，仅读取本地 `magpie-models.json` 重新映射模型能力与窗口，不启动 `agy`、不请求 Google；无本地缓存时返回 `magpie.fellBack`。
 4. `agy models` 里按思考档位分成几个的模型（`claude-opus-5-5-low`、`-medium`、`-high`）只列一次，即 `claude-opus-5-5`，档位作为它的 variants。请求按 agent 要的档位（reasoning effort 或 thinking level；模型没有这一档时取最接近的，一样近取高的）运行 agy；没说档位时用 `high`，这是 Antigravity 自己默认的档位（没有 `high` 的模型用最高档）。以前选过、或在 agent、路由组里写的带档位 id 依然可用，跑的还是那一档。只有一个档位的模型和 Orchestrator 照 agy 列出的样子列。下次登录或刷新列表时才会合并。
