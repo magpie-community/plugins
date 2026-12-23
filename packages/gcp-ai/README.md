@@ -156,7 +156,7 @@ If Console's ID cannot be read and the shown email differs, you can map the save
 
 **Wrong account on the consent page?** Sign in again and pick the right one. Nothing that was already here is removed.
 
-**Credits don't match the billing page?** Promotional credits belong to the billing account and can be shared across projects, and the Console has billing latency.
+**Credits don't match the billing page?** Promotional credits belong to the billing account and can be shared across projects, and the Console has billing latency. The free trial's $300 (Welcome credit) is left out when its start date is November 16, 2026 or later: [Google no longer lets it pay for Gemini platform (Vertex AI)](https://docs.cloud.google.com/free/docs/free-cloud-features), though the billing page still shows it as available. The row says how much was left out.
 
 **"Cannot tell which billing account project … uses"?** The project's billing page showed no billing account, or more than one. Name it per project, so each of your projects keeps its own:
 

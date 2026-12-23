@@ -64,6 +64,43 @@ const isoDate = (value) => {
   return new Date(ms).toISOString()
 }
 
+// The free trial's credit can't pay for Gemini platform (Vertex AI), which is
+// all this plugin asks for, when the trial was signed up for, or the account
+// upgraded, on or after this day:
+// https://docs.cloud.google.com/free/docs/free-cloud-features
+// The Console still lists it as Available. An older one pays as before.
+const TRIAL_WITHOUT_GEMINI = Date.parse("2026-11-16")
+const cannotPay = (credit) => (/^FreeTrial/i.test(credit.id ?? "") || /\bfree trial\b/i.test(credit.scope ?? ""))
+  && Date.parse(credit.start) >= TRIAL_WITHOUT_GEMINI
+
+// What the credits that can be spent here come to. trialUnusable is the free
+// trial money left out of it, so a balance below the Console's says why.
+function balanceOf(credits, unit) {
+  const sum = (list, field) => list.reduce((total, credit) => total + Math.round(credit[field] * unit), 0)
+  const active = credits.filter((credit) => credit.eligible)
+  const remaining = sum(active, "remaining")
+  const original = sum(active, "original")
+  const soonest = active.filter((credit) => credit.remaining > 0 && credit.end).map((credit) => credit.end).sort()[0]
+  const unusable = sum(credits.filter((credit) => credit.trialUnusable), "remaining")
+  return {
+    remaining: remaining / unit, original: original / unit, used: (original - remaining) / unit,
+    usedPercent: original > 0 ? ((original - remaining) * 100) / original : 100,
+    ...(soonest ? { runsOutAt: soonest, runsOut: sum(active.filter((credit) => credit.end === soonest), "remaining") / unit } : {}),
+    ...(unusable > 0 ? { trialUnusable: unusable / unit } : {}),
+  }
+}
+
+const judged = (credit) => (credit.eligible && cannotPay(credit) ? { ...credit, eligible: false, trialUnusable: true } : credit)
+
+// A balance saved before the free trial's credit was left out is counted
+// again when it is read back, whatever the cache's age limit is set to.
+function judgedAgain(data) {
+  if (!CURRENCIES[data?.currency] || !Array.isArray(data.credits) || !data.credits.some((credit) => credit?.eligible && cannotPay(credit))) return data
+  const { runsOutAt, runsOut, ...rest } = data
+  const credits = data.credits.map(judged)
+  return { ...rest, ...balanceOf(credits, 10 ** CURRENCIES[data.currency].digits), credits }
+}
+
 // Column names are read from the rendered table, not token offsets or the
 // unrelated dollar amounts in overview widgets and expired-credit tooltips.
 export function parseCreditTables(tables, { now = Date.now(), currency = "USD", billingAccount } = {}) {
@@ -104,7 +141,7 @@ export function parseCreditTables(tables, { now = Date.now(), currency = "USD", 
       const start = isoDate(cell("start date"))
       const end = isoDate(cell("end date"))
       const eligible = (usable.includes(status) || expiring) && !(start && Date.parse(start) > now) && !(end && Date.parse(end) <= now)
-      credits.set(id, { id, name: cell("credit name"), status: cell("status"), remaining: remaining / unit, original: original / unit, start, end, scope: cell("usage scope"), eligible })
+      credits.set(id, judged({ id, name: cell("credit name"), status: cell("status"), remaining: remaining / unit, original: original / unit, start, end, scope: cell("usage scope"), eligible }))
     }
   }
   // A table with rows whose columns aren't the English ones is a page in
@@ -114,15 +151,8 @@ export function parseCreditTables(tables, { now = Date.now(), currency = "USD", 
     throw new Error(`The Cloud Console credits table's columns are not the English ones this plugin reads (it found: ${unread[0].slice(0, 6).join(", ")}); the page may have been translated or shown in another language. Turn off translation for console.cloud.google.com in the plugin's Chrome profile and retry`)
   }
   if (!recognized || !credits.size) throw new Error("Google Cloud Credits table was not found or is empty; the session may be expired, the page may still be loading, or its layout changed")
-  const active = [...credits.values()].filter((credit) => credit.eligible)
-  const remaining = active.reduce((sum, credit) => sum + Math.round(credit.remaining * unit), 0)
-  const original = active.reduce((sum, credit) => sum + Math.round(credit.original * unit), 0)
-  const ends = active.filter((credit) => credit.remaining > 0 && credit.end).map((credit) => credit.end).sort()
-  const soonest = ends[0]
   return {
-    currency, remaining: remaining / unit, original: original / unit, used: (original - remaining) / unit,
-    usedPercent: original > 0 ? ((original - remaining) * 100) / original : 100,
-    ...(soonest ? { runsOutAt: soonest, runsOut: active.filter((c) => c.end === soonest).reduce((s, c) => s + Math.round(c.remaining * unit), 0) / unit } : {}),
+    currency, ...balanceOf([...credits.values()], unit),
     credits: [...credits.values()], fetchedAt: new Date(now).toISOString(), cached: false,
   }
 }
@@ -448,7 +478,7 @@ export async function fetchCredits(options = {}) {
     if (data?.googleSubject && data.googleSubject !== settings.googleSubject) {
       throw new Error("Cached Google Cloud credits identify a different Google account; refusing to report that balance")
     }
-    return data
+    return judgedAgain(data)
   }
   const cached = (data) => {
     if (!data || settings.force) return undefined
@@ -516,7 +546,7 @@ export function usageOf(credits) {
     plan: "Google Cloud promotional credits", balance: `${amount(credits.remaining)} ${currency}`, signIn: "kept",
     windows: [{
       name: "Promotional Credits", used: credits.usedPercent,
-      display: `${amount(credits.remaining)} remaining / ${amount(credits.original)} ${currency}${credits.cached ? " (cached)" : ""}`,
+      display: `${amount(credits.remaining)} remaining / ${amount(credits.original)} ${currency}${credits.trialUnusable > 0 ? `, ${amount(credits.trialUnusable)} free trial credit can't pay for Gemini` : ""}${credits.cached ? " (cached)" : ""}`,
       amount: credits.used, limit: credits.original, unit: currency,
       ...(credits.runsOutAt ? { runsOutAt: credits.runsOutAt, runsOut: credits.runsOut } : {}),
     }],
