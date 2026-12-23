@@ -10,7 +10,7 @@ import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_S
 import { agyCandidates, agySpawnSpec } from "./platform.mjs"
 import { AGY_MANUAL as AGY_INSTALL, freshenAgy, installAgy, keepAgyCurrent, outdatedAgy, pickAgy } from "./install.mjs"
 import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep, modelStepStatus } from "./live.mjs"
-import { canSeed, chunks, experimented, logMarks, mendStores, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, turnLog, writeConversation } from "./seed.mjs"
+import { canSeed, chunks, experimentsState, logMarks, mendStores, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, turnLog, writeConversation } from "./seed.mjs"
 import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
 import { MAX_SNAPSHOTS, dropSnapshot, dropStage, hasSnapshot, putBack, stageSnapshot, stageSnapshotOffThread, sweepSnapshots, takeSnapshot, takeSnapshotOffThread } from "./snapshot.mjs"
 import { mcpToolsOf, unfit } from "./tools.mjs"
@@ -3314,13 +3314,30 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
     // sooner waits for them about 3s and goes without: the model has
     // agy's own tools and not the caller's, no hook turns them away, and
     // every call is refused by rule or waits at agy's prompt (agy 1.5.23,
-    // measured). An agy started for a carried-on chat is at its prompt in
-    // half a second, before them; its message waits, a bounded time, and
-    // goes on without them if they don't come or agy couldn't fetch them.
-    let fetched = false
-    await waitFor("experiments", () => fetched ||= experimented(home, ws, logsBefore), experimentsTimeout()).catch((error) => {
+    // measured). Without tools or staged PDFs, a turn still runs under
+    // permissions.deny and can go on once experiments fail or the bounded wait
+    // elapses. With tools or staged PDFs, going on without experiments silently
+    // drops the workspace's AGENTS.md, mcp_config.json (caller mcp_tools_*),
+    // and PreToolUse hooks and yields a 200 where the model believes no tools
+    // exist; keep waiting through transient fetch failures until "ready" or
+    // timeout, then fail with 503 so magpie retries or fails over.
+    let state = null
+    const needsWorkspace = withTools || readPdf
+    const timeoutMs = experimentsTimeout()
+    try {
+      await waitFor("experiments", () => {
+        state = experimentsState(home, ws, logsBefore)
+        return needsWorkspace ? state === "ready" : state !== null
+      }, timeoutMs)
+    } catch (error) {
       if (error.status !== 504) throw error
-    })
+      if (needsWorkspace) {
+        const waited = timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)}s` : `${timeoutMs}ms`
+        const what = withTools ? "starting a tool turn" : "reading PDF attachments"
+        const why = state === "failed" ? "couldn't refresh its experiments" : `didn't refresh its experiments within ${waited}`
+        throw Object.assign(new Failure(503, `agy-tui: agy ${why} before ${what}; retry shortly.`), { kind: "api_error" })
+      }
+    }
   }
 
   // pick moves agy's highlight onto the choice `want` finds, of those
