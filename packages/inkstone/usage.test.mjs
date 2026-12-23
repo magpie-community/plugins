@@ -350,6 +350,21 @@ test("a phone number missing before free credits is reported by auth.checkin", a
   })
 })
 
+// #2878: the console answers the claim, and gives the account nothing. As a
+// failure it was asked again every 30 minutes, 17 times over four days.
+test("an account InkStone grants nothing is ineligible, with the console's reason", async () => {
+  f = fakeInkStone()
+  serve({ free: ok({ has_received: false, grant_check: { passed: false, reason: "account too new" } }) })
+  const p = await plugin()
+  expect(await p.auth.checkin(async () => auth)).toEqual({ outcome: "ineligible", message: "InkStone gave this account no free credits: account too new" })
+  f.stop?.()
+  f = fakeInkStone()
+  serve({ free: ok({ has_received: false }) })
+  const r = await (await plugin()).auth.checkin(async () => auth)
+  expect(r.outcome).toBe("ineligible")
+  expect(r.message).toContain("no free credits")
+})
+
 // #826: the "API key + console token" method is an api method, and magpie's
 // host save() keeps its answers under metadata, not at the top level:
 // {type: "api", key, metadata: {...inputs, ...result.metadata}}.

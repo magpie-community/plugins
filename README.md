@@ -1,5 +1,18 @@
 # magpie-community plugins
 
+> [!IMPORTANT]
+> **You don't need to send your plugin here.** Keep it in your own GitHub
+> repository and give the repository the **`magpie-plugin`** topic. magpie's
+> Plugins page lists it within minutes, under your name
+> ([how](https://usemagpie.ai/docs/plugins#publish)). This repository holds
+> only the plugins magpie's maintainers look after, and a pull request that
+> adds a new plugin from outside is closed.
+>
+> **插件不用提交到这个仓库。** 放在你自己的 GitHub 仓库里，给仓库打上
+> **`magpie-plugin`** 这个 topic，几分钟内 magpie 的插件页就会列出它，署你自己的名字
+> （[怎么做](https://usemagpie.ai/docs/zh/plugins#publish)）。这个仓库只放 magpie
+> 维护者照看的插件，从外部新增插件的 PR 会被关闭。
+
 [OpenCode](https://opencode.ai) provider plugins for coding-plan
 subscriptions and decision APIs, and [gateway middleware](#gateway-middleware),
 [gateway hooks](#gateway-hooks), [routing strategies](#routing-strategies), [tools for every
@@ -39,7 +52,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [doubao-work](packages/doubao-work) | Doubao Work (豆包工作), whose agent runs in the cloud with no API, through the Doubao desktop app driven the way a person uses it (macOS, Windows) | `doubao-work` |
 | [gemini-web](packages/gemini-web) | The Gemini web app (gemini.google.com), not Google's API: sign in through a local browser window or an explicit external Chromium over loopback CDP, or continue as a guest; one streamed call per request. Signed-in cards link to Google’s instructions for monthly API credits | `gemini-web` |
 | [gemini-decision](packages/gemini-decision) | Google's Gemini Decision 1 API (generativelanguage.googleapis.com) as a System One decision provider, with an AI Studio key: free-tier input tokens, multimodal states (image, audio, video, PDF) and OpenRouter-schema question adaptation | `gemini-decision` |
-| [gemini-acp-opencode](packages/gemini-acp-opencode) | Google AI Ultra (OpenCode): unofficial bridge for Google AI Ultra only (1-month trial/preview with an unpublished monthly third-party app allowance) through your local OpenCode CLI over ACP (`opencode acp`), exposing OpenCode's `google-ai-plan/*` models (Gemini 4 Hydrogen, Neon, Carbon, Gemini 3.5 Flash Lite) on Google's per-user third-party app allowance (separate from `agy-tui`, `gcp-ai` and `gemini-web`). Requests follow Google's Unpaid Services Terms (prompts, code and responses logged for model improvement, including human review; full agent conversation sent), with no guarantee against account suspension/ban. Exports/imports local OpenCode `google-ai-plan` credentials (refresh token + DPoP key) into isolated profiles under `~/.local/state/magpie-google-ai-plan/accounts/`, reads Windows WinINET proxy from the registry, and multiplexes up to 3 warm sessions/account (6 total) over 1 shared `opencode acp` worker per active account with in-process HTTP MCP (5-min automatic idle exit, standby off by default) | `google-ai-plan` |
+| [gemini-acp-opencode](packages/gemini-acp-opencode) | Google AI Plan (OpenCode): unofficial bridge for Google AI Ultra only (1-month trial/preview with an unpublished monthly third-party app allowance) through your local OpenCode CLI over ACP (`opencode acp`), exposing OpenCode's `google-ai-plan/*` models (Gemini 4 Hydrogen, Neon, Carbon, Gemini 3.5 Flash Lite) on Google's per-user third-party app allowance (separate from `agy-tui`, `gcp-ai` and `gemini-web`). Requests follow Google's Unpaid Services Terms (prompts, code and responses logged for model improvement, including human review; full agent conversation sent), with no guarantee against account suspension/ban. Exports/imports local OpenCode `google-ai-plan` credentials (refresh token + DPoP key) into isolated profiles under `~/.local/state/magpie-google-ai-plan/accounts/`, reads Windows WinINET proxy from the registry, and multiplexes up to 3 warm sessions/account (6 total) over 1 shared `opencode acp` worker per active account with in-process HTTP MCP (5-min automatic idle exit, standby off by default) | `google-ai-plan` |
 | [kimi-work](packages/kimi-work) | Ordinary Kimi desktop Work subscription, through the desktop app's local sign-in; separate from Kimi Code | `kimi-work` |
 | [kiro](packages/kiro) | Kiro (Free, Pro, Pro+, Power), with Kiro's sign-in, kiro-cli's or the IDE's, or an API key | `kiro` |
 | [loomy](packages/loomy) | iFlytek's Loomy (loomyad.xunfei.cn), with SMS sign-in | `loomy` |
@@ -444,6 +457,10 @@ working.
 
 ## Write your own
 
+Keep it in your own repository and give it the `magpie-plugin` topic on
+GitHub ([A plugin from your own repository](#a-plugin-from-your-own-repository));
+it doesn't need to come here.
+
 The reference is [usemagpie.ai/docs/plugins](https://usemagpie.ai/docs/plugins): [tools](https://usemagpie.ai/docs/plugins#tools), [pages](https://usemagpie.ai/docs/plugins#pages), [gateway points](https://usemagpie.ai/docs/plugins#gateway-points) (routing strategies among them), [middleware](https://usemagpie.ai/docs/plugins#middleware) and [agents](https://usemagpie.ai/docs/plugins#agents). [Quick start](https://usemagpie.ai/docs/plugins#quick) is the shortest way in.
 
 Start from the package of the same kind here and rename it:
@@ -471,6 +488,23 @@ MAGPIE=/path/to/magpie scripts/try.sh <name> [login <id> | provider test <id>-pl
 
 `try.sh` runs magpie in a sandbox HOME (`.sandbox/<name>`), so your own
 magpie, agents and sign-ins are left alone.
+
+The tests run on Bun, from a checkout of this repository: some use helpers in
+`scripts/`, so a package folder copied out on its own can't run all of its own.
+Several refuse to run in your real home folder, so give them a new one:
+
+```sh
+HOME=$(mktemp -d) bun test packages/<name>   # leave the folder out for every package
+```
+
+On Windows `USERPROFILE` names the home folder, so set both, in a PowerShell
+window you close afterwards:
+
+```powershell
+$tmp = Join-Path $env:TEMP ("hometest-" + (Get-Random)); New-Item -ItemType Directory $tmp
+$env:HOME = $tmp; $env:USERPROFILE = $tmp
+bun test packages/<name>
+```
 
 ## License
 

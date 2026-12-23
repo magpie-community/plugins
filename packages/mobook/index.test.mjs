@@ -562,6 +562,92 @@ test('墨滴账本：只读获得流水，按余额倒推还有剩余的批次�
   }
 })
 
+// #2077 的重度账号：发放流水比读取上限还长（上限 200 × 12 = 2,400 行时是 2,401 行，
+// 生产上限 1000 × 30 = 30,000 行时是 30,001 行）。中间是早就过期的旧批次，
+// 最老的那一笔（已经花光、一天后到期）排在最后，读不到——而它正是最先要作废的一笔。
+function bigGrantLedger(nowSecs, total) {
+  const rows = [{ pointAmount: 1000, batchId: 902, desc: '充值', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 2592000, gmtCreated: nowSecs - 600 }]
+  for (let i = 1; i < total - 1; i += 1) {
+    rows.push({ pointAmount: 10, batchId: 1000 + i, desc: '充值', batchPointStatus: -1, batchPointExpiryDate: nowSecs - 86400, gmtCreated: nowSecs - 900000 - i })
+  }
+  rows.push({ pointAmount: 5000, batchId: 901, desc: '充值', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 86400, gmtCreated: nowSecs - 2592000 })
+  return rows
+}
+
+// 发放流水分页：最新的在前，每页 pageSize 行。
+function grantFlowRoute(rows) {
+  return (body) => {
+    const pageNo = Number(body.pageNo) || 1
+    const pageSize = Number(body.pageSize) || 200
+    return { code: 0, success: true, data: { pageNo, pageSize, totalCount: rows.length, list: rows.slice((pageNo - 1) * pageSize, pageNo * pageSize) } }
+  }
+}
+
+test('墨滴账本：发放流水读不全时不报批次的剩余与到期（#2077）', async () => {
+  const realNow = Date.now
+  const ANCHOR = Date.parse('2026-06-15T04:00:00Z')
+  Date.now = () => ANCHOR
+  try {
+    const nowSecs = Math.floor(Date.now() / 1000)
+    const rows = bigGrantLedger(nowSecs, 2401)
+    const { fetchImpl } = mockFetch({ '/point/getUserPointFlowInfo': grantFlowRoute(rows) })
+    // 上限 200 × 12 = 2,400 行，账本 2,401 行：读不全（truncated）。
+    const ledger = await fetchLedgerTotals({ tk: 'pu', uid: '6810' }, { accountId: 6478, balance: 800, pageSize: 200, maxPages: 12 }, { fetchImpl })
+    assert.equal(ledger.truncated, true)
+    // 读不全的账本说不清哪一笔还剩多少（余额可能属于没读到的那几笔），
+    // 也不说哪一笔最先到期（最先到期的那几笔正是没读到的）：都不报。
+    assert.equal(ledger.pools.length, 0, '读不全就不说哪一笔还剩多少')
+    assert.equal(ledger.nearestExpiry, 0, '读不全就不报到期')
+    // 读全了就照旧：余额摊到还剩着的批次上，最近一次到期照报。
+    const full = await fetchLedgerTotals({ tk: 'pu', uid: '6810' }, { accountId: 6478, balance: 800, pageSize: 200, maxPages: 13 }, { fetchImpl })
+    assert.equal(full.truncated, false)
+    assert.equal(full.pools.length, 1)
+    assert.equal(full.pools[0].batchId, 902)
+    assert.equal(full.pools[0].estimatedRemaining, 800)
+    assert.equal(full.nearestExpiry, (nowSecs + 2592000) * 1000)
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test('用量卡：发放流水读不全时不出到期，也不出充值/礼包行（#2077）', async () => {
+  const nowSecs = Math.floor(Date.now() / 1000)
+  // 生产上限 1000 × 30 = 30,000 行，账本 30,001 行：读不全。
+  const rows = bigGrantLedger(nowSecs, 30001)
+  const { fetchImpl } = mockFetch({
+    '/point/getUserPointAccount': { code: 0, success: true, data: { id: 6478, pointAmount: 800 } },
+    '/point/getUserPointFlowInfo': grantFlowRoute(rows),
+  })
+  const original = globalThis.fetch
+  globalThis.fetch = fetchImpl
+  try {
+    const plugin = await MoBookAuthPlugin({})
+    const usage = await plugin.auth.usage(async () => ({ type: 'api', key: 'pu', metadata: { tk: 'pu', uid: '6810' } }))
+    const ink = usage.windows.find((w) => w.name === '墨滴用量')
+    assert.ok(ink, '余额是权威值，用量行还在')
+    assert.equal(ink.span, undefined, '读不全的账本没有到期可言，不给它指挥路由的余地')
+    assert.ok(!/最近到期/.test(ink.display), '不报最近到期')
+    assert.match(ink.display, /流水超出读取上限，数字为近似/)
+    assert.ok(!usage.windows.some((w) => w.name.startsWith('充值/礼包')), '读不全就不说哪一笔还剩多少')
+    assert.equal(usage.balance, '800 墨滴')
+    // 账本短的时候照旧：到期、到期周期与充值/礼包行都在。
+    const fresh = mockFetch({
+      '/point/getUserPointAccount': { code: 0, success: true, data: { id: 6478, pointAmount: 800 } },
+      '/point/getUserPointFlowInfo': grantFlowRoute([
+        { pointAmount: 1000, batchId: 902, desc: '充值', batchPointStatus: 1, batchPointExpiryDate: nowSecs + 2592000, gmtCreated: nowSecs - 600 },
+      ]),
+    })
+    globalThis.fetch = fresh.fetchImpl
+    const freshUsage = await plugin.auth.usage(async () => ({ type: 'api', key: 'pu', metadata: { tk: 'pu', uid: '6810' } }))
+    const freshInk = freshUsage.windows.find((w) => w.name === '墨滴用量')
+    assert.match(freshInk.display, /最近到期 /)
+    assert.ok(freshInk.span > 0, '账本读全了才报得到期周期')
+    assert.ok(freshUsage.windows.some((w) => w.name.startsWith('充值/礼包')), '账本读全了才有充值/礼包行')
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
 test('墨滴账本：每日签到赠送计入充值池，加油站今日积分不计', async () => {
   const realNow = Date.now
   const ANCHOR = Date.parse('2026-06-15T04:00:00Z')

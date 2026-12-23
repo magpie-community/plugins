@@ -1620,13 +1620,33 @@ test("an ending still empty after asking again is an error, and the session is k
   })
 })
 
-test("a bare empty ending, with no thinking, is a reply and is not asked again", async () => {
+test("a bare empty ending, with no thinking, is asked again like any other empty ending", async () => {
   await withKit({}, async (kit) => {
-    kit.defaultPrompt = async () => ({ stopReason: "end_turn" })
+    kit.defaultPrompt = async (agent) => {
+      if (promptText({ prompt: agent.prompt }).includes("Your last reply was empty")) {
+        await agent.text("the answer after asking again")
+      }
+      return { stopReason: "end_turn" }
+    }
     const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "bare-empty" },
       messages: [{ role: "user", content: "say nothing" }] })))
     assert.equal(parsed.error, null)
     assert.equal(parsed.stopReason, "end_turn")
+    assert.equal(replyText(parsed).trim(), "the answer after asking again")
+    assert.equal(prompts(kit).length, 2, "asked once more")
+    assert.equal(sessionsOpened(kit), 1, "in the same session, not a replay")
+  })
+})
+
+test("an ending with only agy's own retry banners and nothing after them is not asked again", async () => {
+  await withKit({}, async (kit) => {
+    // agy retried by itself already (#892, #1454): its notice is all there was
+    markerAgent(kit, [CAP_NOTICE])
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "banner-only" },
+      messages: [{ role: "user", content: "write the long answer" }] })))
+    assert.equal(parsed.error, null)
+    assert.equal(parsed.stopReason, "end_turn")
+    assert.equal(replyText(parsed), "")
     assert.equal(prompts(kit).length, 1)
   })
 })
@@ -2200,6 +2220,65 @@ test("plugins#2730: model text that quotes the plan quota ending is the model's"
     await withKit({}, async (kit) => {
       markerAgent(kit, chunks)
       const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "plan-quoted" },
+        messages: [{ role: "user", content: "what did agy print?" }] })))
+      assert.equal(parsed.error, null, JSON.stringify(chunks))
+      assert.equal(replyText(parsed), chunks.join(""))
+    })
+  }
+})
+
+// plugins#2857 (eveccc2010tw): a Google Workspace seat's usage limit is
+// worded by Google's server, with no reset. It went out as the reply, a
+// 200, and the other accounts were never asked.
+const WORKSPACE_LINE = "⚠ Your usage limit has been reached. Contact your administrator to enable overages."
+test("plugins#2857: a Workspace seat's usage limit ending fails the turn as a rate limit, so the next account is asked", async () => {
+  const named = "⚠ Your Google Workspace Business Plus usage limit has been reached."
+  for (const line of [WORKSPACE_LINE, named]) {
+    const whole = "\n" + line + "\n"
+    for (const chunks of [
+      [whole],
+      [line],
+      // split in its opening and at every word of the notice's own shape
+      [whole.slice(0, 4), whole.slice(4, 8), ...whole.slice(8).split(/(?<= )/)],
+      [...whole],
+      [whole, "Error ID: 0f3c-redacted\n"],
+    ]) {
+      await withKit({}, async (kit) => {
+        markerAgent(kit, chunks)
+        const text = await (await kit.request(baseBody({ metadata: { user_id: "workspace-end" },
+          messages: [{ role: "user", content: "hello" }] }))).text()
+        const error = sseError(text)
+        assert.equal(error?.type, "rate_limit_error", text)
+        assert.equal(error.message, "agy bridge: Antigravity quota reached: " + line.replace(/^⚠ /, "") + " (individual quota reached)")
+        assert.match(error.message, OLD_POOL_QUOTA)
+        assert.match(error.message, BRIDGE_QUOTA)
+        assert.equal(error.resets_in_seconds, undefined, "the notice names no reset")
+        assert.ok(!text.includes("text_delta"), "nothing of it went as the reply")
+      })
+    }
+  }
+  // not a stream: an HTTP 429, with no Retry-After made up
+  await withKit({}, async (kit) => {
+    markerAgent(kit, ["\n" + WORKSPACE_LINE + "\n"])
+    const response = await kit.request(baseBody({ metadata: { user_id: "workspace-json" },
+      messages: [{ role: "user", content: "hello" }], stream: false }))
+    const body = await response.json()
+    assert.equal(response.status, 429, JSON.stringify(body))
+    assert.equal(body.error.type, "rate_limit_error")
+    assert.equal(response.headers.get("retry-after"), null)
+  })
+})
+
+test("plugins#2857: model text that starts like the Workspace ending, or quotes it, is the model's", async () => {
+  for (const chunks of [
+    ["agy says ⚠ Your usage limit", " has been reached. when the seat is out."],
+    ["agy said\n⚠ Your usage limit has been", " reached.\nThat line is agy's, not mine."],
+    ["Note:\n⚠ Your usage limit", " is close to its end."],
+    ["⚠ Your", " tests fail on the first run."],
+  ]) {
+    await withKit({}, async (kit) => {
+      markerAgent(kit, chunks)
+      const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "workspace-quoted" },
         messages: [{ role: "user", content: "what did agy print?" }] })))
       assert.equal(parsed.error, null, JSON.stringify(chunks))
       assert.equal(replyText(parsed), chunks.join(""))

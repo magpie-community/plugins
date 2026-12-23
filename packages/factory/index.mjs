@@ -87,7 +87,10 @@ const E4 = ["low", "medium", "high", "xhigh"]
 // 1.38.0's (testdata/droid-1.38.0-models.json) adds Gemini Helium, Inkling
 // 2 Small, Mistral 5 Flash, Mistral 5 Nano and GLM-5.4, each behind a
 // feature flag of Factory's, and all but Inkling 2 Small not in its US
-// region. scripts/droid-diff.mjs holds this table to such a dump
+// region. droid 1.39.0's (testdata/droid-1.39.0-models.json) adds Opus 5.6
+// and Sonnet 5.6, at their 5.5's limits and multipliers and with no Fast
+// Mode, and DeepSeek V4.1 Flash 1214, each behind a feature flag of
+// Factory's. scripts/droid-diff.mjs holds this table to such a dump
 // (droid-diff.test.mjs), and keeps the picker's models left out with why
 // (LEFT_OUT); the droid-models workflow runs it on each day's newest droid
 // and opens an issue for what differs.
@@ -167,6 +170,11 @@ const MODELS = [
   ["mistral-5-flash", "Mistral 5 Flash", CHAT, "mistral", 524288, 64000, ["low", "high", "max"], true, 0.084],
   ["mistral-5-nano", "Mistral 5 Nano", CHAT, "mistral", 524288, 64000, ["low", "high", "max"], true, 0.042],
   ["glm-5.4", "GLM-5.4", CHAT, "baseten", 1040000, 131072, ["low", "high", "max"], true, 0.56],
+  // droid 1.39.0's (testdata/droid-1.39.0-models.json), after the rest for
+  // the same reason, in droid's picker order
+  ["claude-opus-5-6", "Opus 5.6", ANTHROPIC, "anthropic", 872000, 128000, E5, true, 1.6],
+  ["claude-sonnet-5-6", "Sonnet 5.6", ANTHROPIC, "anthropic", 872000, 128000, E5, true, 0.8],
+  ["deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214", CHAT, "baseten", 1040000, 131072, ["none", "low", "high", "max"], true, 0.1],
   // The Fast Mode models come last: magpie shows a provider with no models
   // picked only the first 24 of its list, and placed beside their base
   // models in 0.1.27 they pushed GPT-5.3-Codex, Grok 4.7, Grok 4.6, GLM-5.3
@@ -446,21 +454,21 @@ async function storedNewer(getAuth, ...spent) {
 // sign-in under it, and WorkOS, which spends a refresh token once, signed
 // the account out when both spent it (plugins#332). Without one (OpenCode,
 // a magpie before it, whose client answers a method it lacks with a stub
-// that never calls fn, or a lock that failed before fn ran) fn runs as
+// that never calls fn) fn runs as
 // before, with nothing stored.
+// A lock that fails before fn runs (magpie couldn't take it, or couldn't read
+// the sign-in as saved now) is thrown on, and nothing is renewed: run without
+// it, fn could spend a refresh token another host spent and saved a moment
+// before (plugins#2156).
 async function inLock(client, fn) {
   const lock = client?.auth?.lock
   if (typeof lock !== "function") return fn(undefined)
   let ran = false
   let out
-  try {
-    await lock.call(client.auth, { path: { id: PROVIDER } }, async (stored) => {
-      ran = true
-      out = await fn(stored)
-    })
-  } catch (e) {
-    if (ran) throw e
-  }
+  await lock.call(client.auth, { path: { id: PROVIDER } }, async (stored) => {
+    ran = true
+    out = await fn(stored)
+  })
   return ran ? out : fn(undefined)
 }
 
@@ -1460,7 +1468,8 @@ const SYSTEM_ENV_UPDATE = /^# Environment update\n(?: {1,2}- [^\n]*\n)+(?=\n|$)/
 const SYSTEM_TOKEN_CONTEXT = /(?:^|\n\n)<total_tokens>\d+ tokens left<\/total_tokens>(?=\n\n|$)/
 // Startup hooks and deferred-tool announcements can precede the generated
 // context in the same message (#634 and subagent startup). Adapt only the
-// environment suffix; keep the hook output and tool announcement verbatim.
+// environment suffix and the deferred tools' list (deferredTools); keep the
+// hook output verbatim.
 const HOOK_OUTPUT = /^(?:SessionStart|SubagentStart)(?::[^\n]* hook success:| hook additional context:)/
 // Other hook events can also own additional context inside a notification
 // bundle. This guard only stops rewriting; it does not adapt their output.
@@ -1471,8 +1480,48 @@ const SYSTEM_TOKEN_OPENING = /^<total_tokens>\d+ tokens left<\/total_tokens>\n\n
 // Skill updates can omit the opening token marker (for example on leaving
 // auto mode). Require the generated list opening and a complete token tail.
 const SYSTEM_SKILL_CONTEXT = /^The following skills are available for use with the Skill tool:\n\n- [\s\S]*\n\n<total_tokens>\d+ tokens left<\/total_tokens>$/
+// Factory refuses that announcement when the names follow one to a line, and
+// takes the same names in one comma-separated line (plugins#2885). A name
+// with its own hint ("Name: when to use it") keeps its line. Only a complete
+// list under the exact opening changes: any other line in it leaves it as
+// it was.
+const TOOL_NAME = /^[\w.:-]+$/
+const TOOL_HINTED = /^[\w.:-]+: \S/
+function deferredTools(text) {
+  const parts = text.split(DEFERRED_TOOLS_OPENING)
+  let out = parts[0]
+  for (const part of parts.slice(1)) {
+    const own = (out === "" || out.endsWith("\n")) && !insideFence(out, out.length)
+    out += DEFERRED_TOOLS_OPENING + (own ? namesOnOneLine(part) : part)
+  }
+  return out
+}
+function namesOnOneLine(text) {
+  const end = text.search(/\n\n|\n<\/system-reminder>|\n?$/)
+  const lines = text.slice(0, end).split("\n")
+  if (!lines.every((line) => TOOL_NAME.test(line) || TOOL_HINTED.test(line))) return text
+  const joined = lines.reduce((list, line, i) =>
+    list + (i === 0 ? "" : TOOL_NAME.test(line) && TOOL_NAME.test(lines[i - 1]) ? ", " : "\n") + line, "")
+  return joined + text.slice(end)
+}
+
+// A restored file's note, or its Read call, that isn't alone in a reminder:
+// magpie joins Claude Code's system messages into the system prompt for a
+// Gemini, chat or Responses model, where it is one line among others
+// (plugins#2885). Worded as compactContext words the whole reminder. A
+// system message that stays a message goes through restoredContext, which
+// asks for the complete generated turn.
+const RESTORED_LINE = /^(?:Note: ([^\n]+) was read before the last conversation was summarized, but the contents are too large to include\. Use Read tool if you need to access it\.|Called the Read tool with the following input: \{[^\n]*\})$/gm
+function restoredLines(text) {
+  return text.replace(RESTORED_LINE, (line, _path, at) => {
+    if (insideFence(text, at)) return line
+    const open = "<system-reminder>\n", close = "\n</system-reminder>"
+    return compactContext(open + line + close).slice(open.length, -close.length)
+  })
+}
+
 function systemContext(text) {
-  text = changedFileContext(text)
+  text = changedFileContext(deferredTools(text))
   text = announcedSkills(text)
   const restored = restoredContext(text)
   if (restored !== null) return restored
@@ -1969,7 +2018,7 @@ function claudeEnvironment(text) {
 
 // promptText adapts a system prompt's text.
 function promptText(text) {
-  return harnessText(configSkillText(clientOpening(systemModelLine(claudeIdentity(claudeEnvironment(zcodeRuntimeContext(text)))))))
+  return harnessText(configSkillText(clientOpening(systemModelLine(claudeIdentity(claudeEnvironment(restoredLines(deferredTools(zcodeRuntimeContext(text)))))))))
 }
 
 // systemMessageText adapts a system message's text after the prompt.

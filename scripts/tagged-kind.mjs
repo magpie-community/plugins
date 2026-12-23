@@ -13,7 +13,8 @@ import { posix } from "node:path"
 // 4: a local masking model (magpie.privacyModels) without a module of its
 // own is kind "privacy".
 // 5: carry the package's own display name (magpie.name).
-export const READ = 5
+// 6: carry tool classification as a backwards-compatible hint and summaries.
+export const READ = 6
 
 export const named = (e) => !!e && (typeof e !== "object" || Object.keys(e).length > 0)
 
@@ -57,6 +58,7 @@ export function kindOf(pj) {
   if (said(mg.page?.file) && (!r || (Array.isArray(pj.keywords) && pj.keywords.some((k) => typeof k === "string" && k.trim().toLowerCase() === "magpie-page")))) return "page"
   if (!r && said(mg.hooks)) return "hooks"
   if (!r && (privacyModels(mg) || privacyRules(mg.privacyRules))) return "privacy"
+  if (r && Array.isArray(pj.keywords) && pj.keywords.some((k) => typeof k === "string" && k.trim().toLowerCase() === "magpie-tools")) return "tools"
   return ""
 }
 

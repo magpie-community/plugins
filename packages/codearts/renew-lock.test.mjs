@@ -199,16 +199,17 @@ test("a magpie without the lock answers with a stub that never runs fn: the rene
   assert.equal(sets[0].body.refresh, v.live)
 })
 
-test("a lock that fails before fn runs leaves the renewal as before", async () => {
+test("a lock that fails before fn runs renews nothing", async () => {
   const v = vendor(URN)
   v.ak = "AK0"
   const sets = []
   const client = { auth: { set: async (o) => sets.push(o), lock: async () => { throw new Error("no such route") } } }
   const stored = await codeArtsRecord()
   const r = await codeArtsSend(hostB, client, async () => stored, v.fetch)
-  assert.equal(r.status, 200)
-  assert.deepEqual(v.spent, ["R1"])
-  assert.equal(sets.length, 1)
+  // a failed renewal, as a network error is: not a sign-in gone
+  assert.equal(r.status, 503)
+  assert.deepEqual(v.spent, [])
+  assert.equal(sets.length, 0)
 })
 
 test("magpie's own renewal (auth.refresh) takes no lock of the plugin's", async () => {

@@ -7,7 +7,7 @@ import { realpathSync } from "node:fs"
 
 let mod
 beforeAll(async () => {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   mod = await import("./index.mjs")
 })
 const real = globalThis.fetch
@@ -436,4 +436,148 @@ test("a spent reset, another plan or a passed reset time takes Cloud's 0% as it 
   const some = { ...zero, windows: [{ name: "Weekly", used: 3, span: 604800 }] }
   expect(mod.held(some, last, NOW)).toEqual(some)
   expect(mod.held(zero, undefined, NOW)).toEqual(zero)
+})
+
+test("usage offers use-reset only when magpie supports card actions and a credit is redeemable", async () => {
+  const withNext = { ...USAGE, resets: { available: 2, redeemable: 1, nextCreditId: "c2", credits: [{ id: "c1" }, { id: "c2" }] } }
+  const { p: plain, s: s1 } = await plugin(oauth(), () => json(withNext))
+  expect((await plain.auth.usage(s1.get, {})).actions).toBeUndefined()
+
+  const sc = store(oauth())
+  const cc = cloud(() => json(withNext))
+  const withActions = await mod.createPlugin({ client: sc.client, magpie: { cardActions: true } }, { now: () => NOW, request: cc.request })
+  const u = await withActions.auth.usage(sc.get, {})
+  expect(u.actions).toEqual([
+    { id: "use-reset", label: "Use a banked reset", confirm: "Uses one of your banked resets now, clearing the 5-hour and weekly windows." },
+  ])
+
+  // no redeemable credits -> no action button
+  const sc2 = store(oauth())
+  const cc2 = cloud(() => json({ ...USAGE, resets: { available: 2, redeemable: 0, credits: [{ id: "c1" }] } }))
+  const noRedeem = await mod.createPlugin({ client: sc2.client, magpie: { cardActions: true } }, { now: () => NOW, request: cc2.request })
+  expect((await noRedeem.auth.usage(sc2.get, {})).actions).toBeUndefined()
+})
+
+test("auth.action consumes the next banked reset with an idempotency key and clears cached usage", async () => {
+  let step = 0
+  const sc = store(oauth())
+  const cc = cloud((r) => {
+    if (r.url.endsWith("/v1/usage")) {
+      step++
+      if (step <= 2) return json({ ...USAGE, resets: { available: 2, redeemable: 1, nextCreditId: "c2", credits: [{ id: "c1" }, { id: "c2" }] } }, 200, { etag: '"e1"' })
+      return json({ ...USAGE, windows: { rolling5h: { usedFraction: 0, resetsAt: NOW + 18000e3, state: "ok" }, weekly7d: { usedFraction: 0, resetsAt: NOW + 604800e3, state: "ok" } }, resets: { available: 1, redeemable: 0, credits: [{ id: "c1" }] } })
+    }
+    if (r.url.endsWith("/v1/usage/resets/consume")) return json({ code: "reset" })
+    throw new Error("unexpected " + r.url)
+  })
+  const p = await mod.createPlugin({ client: sc.client, magpie: { cardActions: true } }, { now: () => NOW, request: cc.request })
+  await p.auth.usage(sc.get, {})
+  const out = await p.auth.action(sc.get, {}, { id: "use-reset" })
+  expect(out.message).toContain("Reset used")
+
+  const consume = cc.seen.find((r) => r.url.endsWith("/v1/usage/resets/consume"))
+  expect(consume.method).toBe("POST")
+  expect(consume.redirect).toBe("error")
+  const payload = JSON.parse(consume.body)
+  expect(payload.creditId).toBe("c2")
+  expect(payload.redeemRequestId).toMatch(/^[0-9a-f]{32}$/)
+
+  // cache and etag were cleared so the next usage call hits Cloud fresh without If-None-Match
+  const after = await p.auth.usage(sc.get, {})
+  expect(after.resets).toEqual({ count: 1, each: [{}] })
+  expect(cc.seen.at(-1).headers.get("if-none-match")).toBeNull()
+})
+
+test("auth.action rejects unknown actions, missing credits, and Cloud refusals cleanly", async () => {
+  const { p, s } = await plugin(oauth(), (r) => {
+    if (r.url.endsWith("/v1/usage")) return json({ ...USAGE, resets: { available: 1, redeemable: 1, credits: [{ id: "c1" }] } })
+    return json({ error: { code: "nothing_to_reset" } }, 409)
+  })
+  await expect(p.auth.action(s.get, {}, { id: "other" })).rejects.toThrow(/no action/)
+  await expect(p.auth.action(s.get, {}, { id: "use-reset" })).rejects.toThrow(/no usage to reset/)
+
+  const { p: empty, s: s2 } = await plugin(oauth(), () => json({ ...USAGE, resets: { available: 1, redeemable: 0, credits: [{ id: "c1" }] } }))
+  await expect(empty.auth.action(s2.get, {}, { id: "use-reset" })).rejects.toThrow(/no banked reset/)
+})
+
+test("a reset whose answer was lost is sent again under the same key, and a settled one isn't", async () => {
+  const answers = [
+    () => { throw new TypeError("socket hang up") },
+    () => json({ error: { code: "billing_unavailable" } }, 503),
+    () => json({ error: "slow down" }, 429),
+    () => json({ error: "unauthenticated" }, 401), // the token, then its renewal: the press before stays unsettled
+    () => new Response("<html>", { status: 200 }),
+    () => json({ code: "reset", cleared: ["5h", "7d"] }),
+    () => json({ code: "reset" }),
+  ]
+  let credit = 0
+  const { p, s, c } = await plugin(oauth(), (r) => {
+    if (r.url.endsWith("/v1/usage")) return json({ ...USAGE, resets: { available: 9, redeemable: 1, nextCreditId: "c" + credit, credits: [{ id: "c" + credit++ }] } })
+    if (r.url.endsWith("/v1/usage/resets/consume")) return answers.shift()()
+    throw new Error("unexpected " + r.url)
+  })
+  const press = () => p.auth.action(s.get, {}, { id: "use-reset" })
+  await expect(press()).rejects.toThrow(/couldn't confirm whether the reset was used/)
+  await expect(press()).rejects.toThrow(/billing is unavailable/)
+  await expect(press()).rejects.toThrow(/HTTP 429/)
+  await expect(press()).rejects.toThrow(/OMP Pass/)
+  await expect(press()).rejects.toThrow(/couldn't confirm/)
+  expect((await press()).message).toContain("Reset used")
+  const sent = () => c.seen.filter((r) => r.url.endsWith("/consume")).map((r) => JSON.parse(r.body))
+  expect(sent()).toHaveLength(6)
+  expect(new Set(sent().map((b) => b.creditId + " " + b.redeemRequestId)).size).toBe(1)
+  // answered: the next press picks afresh, under a key of its own
+  await press()
+  expect(sent().at(-1).creditId).toBe("c1")
+  expect(sent().at(-1).redeemRequestId).not.toBe(sent()[0].redeemRequestId)
+})
+
+test("an API key, which can't spend a reset, gets no button and sends nothing", async () => {
+  const sc = store({ type: "api", key: "sk-omp-synthetic" })
+  const cc = cloud(() => json({ ...USAGE, resets: { available: 1, redeemable: 1, credits: [{ id: "c1" }] } }))
+  const p = await mod.createPlugin({ client: sc.client, magpie: { cardActions: true } }, { now: () => NOW, request: cc.request })
+  const u = await p.auth.usage(sc.get, {})
+  expect(u.resets.count).toBe(1)
+  expect(u.actions).toBeUndefined()
+  const before = cc.seen.length
+  await expect(p.auth.action(sc.get, {}, { id: "use-reset" })).rejects.toThrow(/needs the browser sign-in/)
+  expect(cc.seen).toHaveLength(before)
+})
+
+test("inference Stencil-Limit-* headers refresh cached usage windows without inventing an unread card", async () => {
+  const { p, s, loaded } = await plugin(oauth(), (r) => {
+    if (r.url.endsWith("/v1/usage")) return json(USAGE, 200, { etag: '"u1"' })
+    if (r.url.endsWith("/v1/chat/completions")) {
+      return json({ id: "1" }, 200, {
+        "stencil-limit-5h-used": "0.625",
+        "stencil-limit-5h-reset": String(Math.floor((NOW + 9000e3) / 1000)),
+        "stencil-limit-7d-used": "0.5",
+      })
+    }
+    throw new Error("unexpected " + r.url)
+  })
+  // before first usage read, inference headers do not invent a card
+  await loaded.fetch("https://cloud.stencil.so/v1/chat/completions", { method: "POST", body: "{}" })
+  // first usage read populates card & etag
+  const initial = await p.auth.usage(s.get, {})
+  expect(initial.windows[0].used).toBe(25)
+  // inference updates cached windows
+  await loaded.fetch("https://cloud.stencil.so/v1/chat/completions", { method: "POST", body: "{}" })
+  // 304 on next poll keeps the header-updated windows
+  const { p: p2, s: s2, loaded: loaded2 } = await plugin(oauth(), (r) => {
+    if (r.url.endsWith("/v1/usage")) {
+      return r.headers.get("if-none-match") === '"u1"'
+        ? new Response(null, { status: 304 })
+        : json(USAGE, 200, { etag: '"u1"' })
+    }
+    return json({ id: "1" }, 200, {
+      "stencil-limit-5h-used": "0.625",
+      "stencil-limit-5h-reset": String(Math.floor((NOW + 9000e3) / 1000)),
+    })
+  })
+  await p2.auth.usage(s2.get, {})
+  await loaded2.fetch("https://cloud.stencil.so/v1/chat/completions", { method: "POST", body: "{}" })
+  const polled = await p2.auth.usage(s2.get, {})
+  expect(polled.windows[0]).toEqual({ name: "5 Hour", used: 62.5, span: 18000, resetsAt: NOW + 9000e3 })
+  expect(polled.windows[1].used).toBe(100)
 })

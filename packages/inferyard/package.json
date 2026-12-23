@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/inferyard",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Local and remote-tunneled models started in InferYard Studio, with dynamic discovery and per-service routing",
   "type": "module",
   "main": "./opencode.mjs",

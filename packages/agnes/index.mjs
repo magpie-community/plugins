@@ -795,7 +795,7 @@ async function openChromeSession(
 ) {
   if (!browser) {
     throw new Error(
-      "Chrome, Edge, Chromium or Brave was not found; set AGNES_BROWSER or use the API key sign-in",
+      "Chrome, Edge, Chromium, Brave or Thorium was not found; set AGNES_BROWSER or use the API key sign-in",
     )
   }
   mkdirSync(profileDir, { recursive: true, mode: 0o700 })

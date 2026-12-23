@@ -23,7 +23,7 @@ const EARLY_MS = 60 * 1000 // a token this close to its end is refreshed before 
 const LEAD_MS = 5 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
 const AHEAD_MS = 10 * 86400 * 1000 // a sign-in this near its end is renewed before a request: its access token lives 28 days, its refresh token 30
 const LONG_MS = 2 * AHEAD_MS // a token minted to live this long takes AHEAD_MS; a shorter one keeps EARLY_MS, so a renewal never renews again at once
-const AGED_MS = 86400 * 1000 // and a long-lived sign-in whose access token is this old is renewed before a request too, as WorkBuddy's own app renews its sign-in each time it starts: each refresh gives a new refresh token with a new window, so a sign-in in use never comes near its end (plugins#1598)
+const AGED_MS = 86400 * 1000 // and a long-lived sign-in whose access token is this old is renewed before a request too, as WorkBuddy's own app renews its sign-in a day after its last renewal, at start too once that day is past (5.12.5's scheduleRefreshSession): each refresh gives a new refresh token with a new window, so a sign-in in use never comes near its end (plugins#1598)
 const AHEAD_RETRY_MS = 60 * 1000 // a failed ahead renewal waits this, doubled for each failure in a row
 const AHEAD_RETRY_MOST = 30 * 60 * 1000
 const KEEP_RENEWED_MS = 60 * 1000 // how long a refresh's result answers for the old refresh token
@@ -700,21 +700,22 @@ function spend(site, a, save, key) {
 // inLock runs fn(stored) holding magpie's renewal lock of the account
 // (client.auth.lock), stored being its sign-in as saved now. Without one
 // (OpenCode, a magpie before it, whose client answers a method it lacks
-// with a stub that never calls fn, or a lock that failed before fn ran)
-// fn runs as before, with nothing stored.
+// with a stub that never calls fn) fn runs as before, with nothing stored.
+// A lock that fails before fn runs (magpie couldn't take it, or couldn't
+// read the sign-in as saved now) is thrown on, and nothing is renewed: run
+// without it, fn spent the refresh token another host may have spent and
+// saved a moment before, and WorkBuddy revoked the sign-in (12153: five
+// accounts at once, plugins#2156). The renewal is a failed one then: the
+// access token goes on, and renewal is tried again later.
 async function inLock(client, site, fn) {
   const lock = client?.auth?.lock
   if (typeof lock !== "function") return fn(undefined)
   let ran = false
   let out
-  try {
-    await lock.call(client.auth, { path: { id: site.id } }, async (stored) => {
-      ran = true
-      out = await fn(stored)
-    })
-  } catch (e) {
-    if (ran) throw e
-  }
+  await lock.call(client.auth, { path: { id: site.id } }, async (stored) => {
+    ran = true
+    out = await fn(stored)
+  })
   return ran ? out : fn(undefined)
 }
 
@@ -4152,8 +4153,8 @@ function readDesktop(site) {
     return {
       access: t.accessToken,
       refresh: typeof t.refreshToken === "string" ? t.refreshToken : "",
-      expires: t.expiresAt > 0 ? t.expiresAt : t.expiresIn > 0 ? now + t.expiresIn * 1000 : 0,
-      refreshExpiresAt: t.refreshExpiresAt > 0 ? t.refreshExpiresAt : t.refreshExpiresIn > 0 ? now + t.refreshExpiresIn * 1000 : 0,
+      expires: atMs(t.expiresAt, t.expiresIn, now),
+      refreshExpiresAt: atMs(t.refreshExpiresAt, t.refreshExpiresIn, now),
       domain: typeof t.domain === "string" ? t.domain : "",
       tokenType: typeof t.tokenType === "string" ? t.tokenType : "",
       uid: acct.uid,
@@ -4221,7 +4222,11 @@ const sealed = (v) => !!(v && typeof v === "object" && v.$wbEncrypted)
 // plain is an account a file names with only its plain words: WorkBuddy 5.6
 // and later seal the nickname too ({ $wbEncrypted }), which isn't a name
 const plain = (who) => who && { ...who, nickname: str(who.nickname), phoneNumber: str(who.phoneNumber), uid: str(who.uid) }
-const atMs = (at, inSec, now) => (Number(at) > 0 ? Number(at) : Number(inSec) > 0 ? now + Number(inSec) * 1000 : 0)
+// atMs is the time a sign-in's file says a token ends: at in milliseconds
+// (what the desktop app writes here) or in seconds, as some files and the
+// tools that copy them have it (plugins#2879), else inSec from now. In
+// milliseconds a number under 1e11 is before March 1973.
+const atMs = (at, inSec, now) => (Number(at) > 0 ? (Number(at) < 1e11 ? Number(at) * 1000 : Number(at)) : Number(inSec) > 0 ? now + Number(inSec) * 1000 : 0)
 
 // signInsIn are the sign-ins a file's text holds, as found: WorkBuddy
 // desktop's .info ({ auth, account }), a plugin's or OpenCode's auth.json
@@ -4678,6 +4683,24 @@ async function meter(site, a, path, body = {}) {
 // code says nothing of who answered (plugins#2134).
 const vendorSaid = (e) => typeof e?.status === "number"
 
+// CHECKIN_BLOCKED is WorkBuddy's security check turning a check-in away:
+// "This check-in was blocked for security reasons. Please try again
+// later." (WorkBuddy AI, 2026-12-22, plugins#2845). Every retry that day
+// was refused the same way, the desktop app's own included.
+const CHECKIN_BLOCKED = /blocked for security/i
+
+// checkinRefused is WorkBuddy's own refusal e as the day's failed answer.
+// magpie asks a failed one again in 30 minutes, which a security refusal
+// must not be: it stands until the Beijing day turns, unless the user
+// presses Check in now.
+function checkinRefused(e, now = Date.now()) {
+  const out = { outcome: "failed", message: e.message }
+  if (!CHECKIN_BLOCKED.test(e.message)) return out
+  const day = 24 * 3600_000
+  const zone = 8 * 3600_000
+  return { ...out, until: (Math.floor((now + zone) / day) + 1) * day - zone }
+}
+
 // checkinOf claims the account's daily credits through the /v2 meter, on
 // both sites, after the activity status names an active, unchecked day.
 // WorkBuddy AI has the same check-in since its 5.12.5 (2026-12-15,
@@ -4696,7 +4719,7 @@ async function checkinOf(site, a, { waits = [0, 0] } = {}) {
     if (e?.code === 1001) return { outcome: "done" }
     // a reply WorkBuddy sent is the day's failed answer; only a request
     // that got no answer leaves as a throw, for magpie's offline backoff
-    if (vendorSaid(e)) return { outcome: "failed", message: e.message }
+    if (vendorSaid(e)) return checkinRefused(e)
     throw e
   }
   if (!status?.active) return { outcome: "inactive" }
@@ -4735,14 +4758,14 @@ async function checkinOf(site, a, { waits = [0, 0] } = {}) {
           return { outcome: "ineligible", message: `${site.name}'s check-in takes ${site.name}'s own app` }
         }
         if (e?.unreadable) return { outcome: "failed", message: `check-in: ${e.message}` }
-        const transient = e?.status >= 500 || e?.code === 10000
+        const transient = (e?.status >= 500 || e?.code === 10000) && !CHECKIN_BLOCKED.test(e.message)
         if (transient && attempt < waits.length) {
           await new Promise((r) => setTimeout(r, waits[attempt]))
           break
         }
         // a reply WorkBuddy sent is the day's failed answer; only a request
         // that got no answer leaves as a throw, for magpie's offline backoff
-        if (vendorSaid(e)) return { outcome: "failed", message: e.message }
+        if (vendorSaid(e)) return checkinRefused(e)
         throw e
       }
     }
@@ -4764,8 +4787,8 @@ function capacity(v) {
 const compact = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0+$/, "").replace(/\.$/, ""))
 
 // The window WorkBuddy rate limits deepseek-v4.1-flash by, which its credit
-// meter does not show: WorkBuddy AI measured at about 1e8 over ten days, the
-// China build at about 2e8 on 2026-11-02 (see CN_WINDOWS).
+// meter does not show: WorkBuddy AI measured at about 5e7 since 2026-12-15
+// (about 1e8 in October), the China build at about 2e8 on 2026-11-02 (see CN_WINDOWS).
 //
 // A free account's usage() reports only the credits window, so a plan with
 // 160 credits untouched reads 0% while chats to deepseek-v4.1-flash are
@@ -4782,15 +4805,19 @@ const compact = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/
 //   429 WorkBuddy: 您的使用量已超出频率限制，将在 2026-11-02 19:17:02
 //   UTC+8 重置，您也可以切换其他模型继续使用。
 //
-// Measured on a free plan over ten days (one account, deepseek-v4.1-flash
-// only), counting in + cache_read + out:
+// Measured on a free plan over ten days in October (one account,
+// deepseek-v4.1-flash only), counting in + cache_read + out:
 //
 //   10-15 15:40 → 100,183,315  429      10-18 19:52 →  92,792,962  429
 //   10-16 16:48 →  99,971,831  429      10-19 19:47 →  98,201,537  429
 //   10-14 15:38 →  71,687,717  lapsed
 //
-// so the cap is per account per 24 hours at about 1e8 tokens, the largest
-// value that still answered being 100,183,315. Three things about it are
+// so the cap was per account per 24 hours at about 1e8 tokens, the largest
+// value that still answered being 100,183,315. It is about half that now
+// (feixueck, plugins#2877): from 2026-12-15 to 12-23, four Free-plan
+// accounts were refused in 26 windows at 48,704,640 to 50,457,810 tokens
+// counted the same way, the largest being the last that still answered.
+// Three things about it are
 // easy to get wrong and were all checked:
 //
 //   - cache_read counts. In + out alone is 20× smaller (0.75M–3.9M a
@@ -4928,7 +4955,7 @@ function cnWindows(estimate) {
 // WorkBuddy AI's window is deepseek-v4.1-flash's while WorkBuddy AI serves
 // that model at x0.00. The card names the model and says its cap is an
 // estimate, as the China build's does (plugins#663): "Free model tokens"
-// read as an allowance for whatever model is free now, and the 1e8 was
+// read as an allowance for whatever model is free now, and the cap was
 // measured on deepseek only (plugins#1567). It is shown only while the
 // account's model list, when there is one, still has deepseek free
 // (aiWindowApplies).
@@ -4936,10 +4963,10 @@ const FREE_WINDOW_AI = {
   provider: "workbuddy-ai",
   model: "deepseek-v4.1-flash",
   aliases: ["deepseek-v4.1-flash-sg"],
-  cap: 1e8,
+  cap: 5e7,
   name: "deepseek-v4.1-flash tokens (est.)",
   refusedName: "deepseek-v4.1-flash tokens",
-  short: "~100M",
+  short: "~50M",
   unit: "",
 }
 
@@ -7858,7 +7885,7 @@ function makePlugin(site) {
           }
           const known = await spareFree(site, a, out.windows, () => usageList(a))
           // each measured model's own window, which the credit meter above
-          // does not show. WorkBuddy AI has one (deepseek, free there, 1e8,
+          // does not show. WorkBuddy AI has one (deepseek, free there, 5e7,
           // ten days of refusals): the ledger's sum, shown only, set aside.
           // The China build's (deepseek at about 2e8, charged in credits)
           // is a card only while WorkBuddy's refusal is in force
@@ -8152,4 +8179,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }

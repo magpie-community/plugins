@@ -12,7 +12,7 @@ let ZCodeAuthPlugin
 let server
 const got = []
 beforeAll(async () => {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   ;({ ZCodeAuthPlugin } = await import("./index.mjs"))
   server = Bun.serve({
     port: 0,

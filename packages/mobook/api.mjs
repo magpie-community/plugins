@@ -882,8 +882,10 @@ export async function fetchFlowPages(cred, { flowQueryType = 0, accountId = 0, p
 // 「先到期先扣」全部吻合、无一例外，按余额回填出的各批次剩余之和也与余额相等。
 // 归属不上批次（没有 batchId）且未过期的获得行单独计数（unattributed）：有这种行时
 // 发放总额与余额构成都无从得知，调用方据此不出行，不拿 0 或少算的数字冒充。
-export async function fetchLedgerTotals(cred, { accountId = 0, pageSize = 1000, balance = 0 } = {}, deps = {}) {
-  const income = await fetchFlowPages(cred, { flowQueryType: FLOW_QUERY.income, accountId, pageSize }, deps)
+// 发放流水读不全时（truncated）不出任何批次的剩余，也不报到期：最先到期的那几笔
+// 往往是最老的，正好被读取上限截掉。近似账本不能指挥路由（#2077）。
+export async function fetchLedgerTotals(cred, { accountId = 0, pageSize = 1000, maxPages = 30, balance = 0 } = {}, deps = {}) {
+  const income = await fetchFlowPages(cred, { flowQueryType: FLOW_QUERY.income, accountId, pageSize, maxPages }, deps)
   // 收入按批次记账：每条收入有自己的到期时间。没有 batchId 的收入无法归属到某一笔：
   // 未过期的这类行单独计数（unattributed），批次表里不收。
   const nowMs = Date.now()
@@ -946,15 +948,18 @@ export async function fetchLedgerTotals(cred, { accountId = 0, pageSize = 1000, 
     .map((batch) => batch.createdAt)
     .filter((ms) => Number.isFinite(ms) && ms > 0)
     .sort((x, y) => x - y)[0] || 0
+  // 读不全的账本不报批次也不报到期：余额摊到读到的批次上，已花光的旧批次会看着
+  // 还有余额，它的到期也会继续指挥路由。近似数字只留在卡片上说明是近似（#2077）。
+  const truncated = income.truncated
   return {
     income: incomeTotal,
-    nearestExpiry,
+    nearestExpiry: truncated ? 0 : nearestExpiry,
     earliestCreated,
     expiredCount: [...batches.values()].filter(isExpired).length,
-    pools,
+    pools: truncated ? [] : pools,
     poolIncome,
     unattributed,
-    truncated: income.truncated,
+    truncated,
   }
 }
 

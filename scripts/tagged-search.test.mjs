@@ -235,3 +235,14 @@ test("tagged.mjs reads a plugin from the folder magpie-plugin.json names, from n
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("a tool entry and summary are carried without an unknown kind for older clients", () => {
+  const repo = "star0/p"
+  const last = [{ repo, spec: "github:" + repo, package: "star0-p", pushed: manyTagged(1, 1)[0].pushed_at }]
+  const files = { [repo]: { "package.json": JSON.stringify({ name: "star0-p", main: "index.js", keywords: ["magpie-tools"], magpie: { summary: { en: "Dev version" } } }) } }
+  const npm = { "star0-p": { version: "1.2.0", main: "index.js", repository: "github:star0/p", magpie: { summary: { en: " Release version ", zh: "混合搜索", bad: "two\nlines", hidden: "\ufeffhidden", long: "字".repeat(101) } } } }
+  const { entries } = runTagged({ starred: 1, zero: 1, files, npm }, last, 5)
+  expect(entries[0].toolKind).toBe(true)
+  expect(entries[0]).not.toHaveProperty("kind")
+  expect(entries[0].summary).toEqual({ en: "Release version", zh: "混合搜索" })
+})

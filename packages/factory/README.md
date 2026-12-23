@@ -73,14 +73,14 @@ Each model is served on the one API droid uses for it:
 
 | API | Models |
 |---|---|
-| Anthropic Messages (`/api/llm/a`) | Fable 5.2, Fable 5.1, Fable 5, Opus 5.5, Opus 5, Opus 4.8 (each also in Fast Mode), Sonnet 5.5, Sonnet 5, Sonnet 4.6, Haiku 5.5, Haiku 4.5, MiniMax M2.7 |
+| Anthropic Messages (`/api/llm/a`) | Fable 5.2, Fable 5.1, Fable 5, Opus 5.6, Opus 5.5, Opus 5, Opus 4.8 (Opus 5.5, Opus 5 and Opus 4.8 also in Fast Mode), Sonnet 5.6, Sonnet 5.5, Sonnet 5, Sonnet 4.6, Haiku 5.5, Haiku 4.5, MiniMax M2.7 |
 | OpenAI Responses (`/api/llm/o/v1`) | GPT-6.3 Astra, GPT-6.2 Astra/Sol, GPT-6.1 Sol/Terra, GPT-6 Sol/Astra/Luna, GPT-5.6 Sol/Terra/Luna, GPT-5.5, GPT-5.4, GPT-5.3-Codex (GPT-6.3 Astra, GPT-6.2 Astra/Sol, GPT-6 Sol/Luna, GPT-5.6 Sol, GPT-5.5, GPT-5.4 and GPT-5.3-Codex also in Fast Mode), Grok 4.7, Grok 4.6 |
-| Chat completions (`/api/llm/o/v1`) | GLM-5.4, GLM-5.3, GLM-5.3-Flash, GLM-5.2, GLM-5.2 Fast, Kimi K3.1 Pro, Kimi K3, DeepSeek V4.1 Flash, DeepSeek V4.1 Flash 1017, Qwen3.8 Max, MiniMax M3.1 Flash, MiniMax M3, Mistral 5 Flash, Mistral 5 Nano, Mistral Large 4, Mistral Medium 3.5, Nemotron 3.5 Super, Nemotron 3 Ultra, Inkling 2 Small, Inkling, Muse Spark 1.2, Muse Spark Open, Beam 1.0 |
+| Chat completions (`/api/llm/o/v1`) | GLM-5.4, GLM-5.3, GLM-5.3-Flash, GLM-5.2, GLM-5.2 Fast, Kimi K3.1 Pro, Kimi K3, DeepSeek V4.1 Flash, DeepSeek V4.1 Flash 1214, DeepSeek V4.1 Flash 1017, Qwen3.8 Max, MiniMax M3.1 Flash, MiniMax M3, Mistral 5 Flash, Mistral 5 Nano, Mistral Large 4, Mistral Medium 3.5, Nemotron 3.5 Super, Nemotron 3 Ultra, Inkling 2 Small, Inkling, Muse Spark 1.2, Muse Spark Open, Beam 1.0 |
 | Gemini generate (`/api/llm/g/v1/generate`) | Gemini Helium, Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Argon, Gemini 4 Hydrogen, Gemini 3.1 Pro, Gemini 3.8/3.7/3.6/3.5 Flash, Gemini 3 Flash |
 
 Reasoning efforts are the variants droid offers for each model. DeepSeek V4.1
-Flash (1017 too), Kimi K3 and GLM-5.2 (GLM-5.2 Fast too) have `none`, droid's
-"off": they stop thinking.
+Flash (1214 and 1017 too), Kimi K3 and GLM-5.2 (GLM-5.2 Fast too) have
+`none`, droid's "off": they stop thinking.
 Reasoning is mandatory on GLM-5.3 and GLM-5.3-Flash (Fireworks turns `none`
 away), so `low` is their least.
 
@@ -121,13 +121,17 @@ Inkling 2 Small, Mistral 5 Flash, Mistral 5 Nano and GLM-5.4, each behind a
 Factory feature flag; Factory doesn't serve any of them but Inkling 2 Small
 in its US region. Gemini Helium, like Gemini 4 Neon, Argon and Carbon, goes
 without sampling parameters. Muse Spark 1.2 takes images, as droid gives it
-them now.
+them now. droid 1.39.0 adds Opus 5.6 and Sonnet 5.6, at Opus 5.5's and Sonnet
+5.5's limits, efforts and multipliers (1.6x and 0.8x) and with no Fast Mode,
+and DeepSeek V4.1 Flash 1214 (0.1x, on Baseten, in Droid Core), each behind a
+Factory feature flag too.
 
 Each day the repository's `droid-models` workflow reads droid's newest
-release the same way (`scripts/droid-check.sh`: the release is checked
-against Factory's SHA-256 and run offline) and opens an issue when its
+release on npm the same way (`scripts/droid-check.sh`: the download is
+checked against npm's SHA-512 and run offline) and opens an issue when its
 picker differs from the plugin's list, so a new model is noticed without
-anyone reporting it. The workflow only files the issue: the list is
+anyone reporting it, and another when the check itself fails. The workflow
+only files the issue: the list is
 changed, reviewed and published as any other change. Refreshing the model
 list in magpie reads this list again; a model droid adds reaches it with a
 new plugin version.
@@ -223,13 +227,16 @@ moves. As of 2026-11-18 it holds Claude Code's `Bash`, `Write`, `Agent` and
 `read_file` and `execute_command` refused, and each of these names behind
 leading underscores (`_read`); dsh declares seven of them. On 2026-11-28
 `advisor` and `advisor_tool` were refused while `ADVISOR` and `Advisor` were
-taken: Factory matches some names as a prefix, case-sensitively. The plugin
+taken: Factory matches some names as a prefix, case-sensitively. Since
+2026-12-23 Claude Code's `AskUserQuestion`, `ReportFindings` and
+`ScheduleWakeup` are refused, and the first and last in capitals with a
+suffix too; they go as `AskUser`, `ReviewFindings` and `WakeTimer`. The plugin
 declares such a tool under droid's own name for the job (`Execute` for `Bash`, `Create` for `Write`,
 `Task` for `Agent`, `Read` for `read`, ...), or, when droid has none or the
 request already declares it, under its name in capitals with a suffix drawn
 from the process (`TASKCREATE_3f9a`, `ADVISOR_3f9a`), so the alias never
 begins with a refused name (a name already in capitals goes in title case,
-`Advisor_3f9a`). It renames the tool's earlier calls and
+`Advisor_3f9a`, and one refused in capitals as well as `Tool_3f9a`). It renames the tool's earlier calls and
 `tool_choice` to match and gives the caller its own name back in every reply,
 streamed or not. The lists are in `tool-names.mjs`.
 
@@ -293,8 +300,13 @@ model and configuration-skill metadata in that shape too, preserving the
 message role, environment values and session instructions.
 Startup hooks (`SessionStart` or `SubagentStart`, including additional
 context) and deferred-tool announcements may precede that environment
-block. The adapter preserves the prefix verbatim and adapts the generated
-runtime context after it, including when folded into user text.
+block. The adapter preserves the prefix and adapts the generated runtime
+context after it, including when folded into user text. The one change to
+the prefix is the deferred tools' names: Factory refuses them one to a line,
+so they go on one line, separated by commas, in the system prompt too.
+For a Gemini, chat or Responses model magpie joins Claude Code's system
+messages into the system prompt. A restored file's note or `Read` call that
+is a line of its own there is adapted like the complete reminder below.
 After `/model` switches, Claude Code can send model-only system updates
 without the initial environment paragraph. Updates beginning with the known
 model paragraph and containing complete generated token metadata are

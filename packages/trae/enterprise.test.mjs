@@ -83,9 +83,10 @@ test("the enterprise way opens the console's authorization page with the IDE's p
     const u = new URL(a.url)
     expect(u.origin).toBe(site.hosts.console)
     expect(u.pathname).toBe("/authorization")
-    // what the console's page checks before it calls back
+    // what the console's page checks before it calls back; upgraded enterprise
+    // plans (ProductType 420/430) refuse auth_from=solo (#2823)
     for (const k of ["auth_from", "login_trace_id", "device_id", "auth_callback_url"]) expect(u.searchParams.get(k)).toBeTruthy()
-    expect(["trae", "solo"]).toContain(u.searchParams.get("auth_from"))
+    expect(u.searchParams.get("auth_from")).toBe("trae")
     expect(new URL(u.searchParams.get("auth_callback_url")).hostname).toBe("127.0.0.1")
     await fetch(u.searchParams.get("auth_callback_url") + "?error=x")
     expect(await a.callback()).toEqual({ type: "failed", error: "x" })

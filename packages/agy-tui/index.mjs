@@ -10,7 +10,7 @@ import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_S
 import { agyCandidates, agySpawnSpec } from "./platform.mjs"
 import { AGY_MANUAL as AGY_INSTALL, freshenAgy, installAgy, keepAgyCurrent, outdatedAgy, pickAgy } from "./install.mjs"
 import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep, modelStepStatus } from "./live.mjs"
-import { canSeed, chunks, experimented, logMarks, mendStores, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, turnLog, writeConversation } from "./seed.mjs"
+import { canSeed, chunks, experimentsState, logMarks, mendStores, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, turnLog, writeConversation } from "./seed.mjs"
 import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
 import { MAX_SNAPSHOTS, dropSnapshot, dropStage, hasSnapshot, putBack, stageSnapshot, stageSnapshotOffThread, sweepSnapshots, takeSnapshot, takeSnapshotOffThread } from "./snapshot.mjs"
 import { mcpToolsOf, unfit } from "./tools.mjs"
@@ -257,10 +257,12 @@ export function mcpCallSeconds() {
 }
 
 // how long a turn's message waits for agy to have its experiments
-// (experimented): agy fetches them a few seconds after it starts
-function experimentsTimeout() {
+// (experimented): agy fetches them a few seconds after it starts, 16s after
+// at the slowest seen. A turn that fails without them (needsWorkspace) waits
+// longer than one that goes on.
+export function experimentsTimeout(needsWorkspace) {
   const n = Number(process.env.AGY_TUI_EXPERIMENTS_MS)
-  return Number.isFinite(n) && n > 0 ? n : 10_000
+  return Number.isFinite(n) && n > 0 ? n : needsWorkspace ? 20_000 : 10_000
 }
 
 function attachTimeout() {
@@ -2265,7 +2267,10 @@ const CONTENT_SAFETY_NOTICE = /^⚠\s*(?:agent executor error:\s*)?(?:generating
 // agy 1.6.0 reworded the plan quota notice to "⚠ You've reached your
 // Google AI Pro quota limit. Resets Dec 20 at 4:34 AM." followed by a
 // two-line "Upgrade to AI Ultra:\nhttps://…" link and an Error ID.
-const QUOTA_NOTICE = /^⚠ (?:(?:Individual|Third-party) quota|(?:Usage|Quota) limit|\d+-(?:hour|day|week|month) (?:[A-Za-z-]+ ){0,3}usage limit) reached\b|^⚠ You(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
+// A Google Workspace seat's (Gemini Teams Premium) is worded by Google's
+// server, with no reset: "⚠ Your usage limit has been reached. Contact
+// your administrator to enable overages." (plugins#2857).
+const QUOTA_NOTICE = /^⚠ (?:(?:Individual|Third-party) quota|(?:Usage|Quota) limit|\d+-(?:hour|day|week|month) (?:[A-Za-z-]+ ){0,3}usage limit) reached\b|^⚠ You(?:(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit|r (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit has been reached)\b/i
 const CREDITS_NOTICE = /^⚠ Your AI credits balance is too low to continue\b/
 const VERIFY_NOTICE = /^⚠ Verification Required\.?$/
 const BUSY_NOTICE = /^⚠ Our servers are experiencing high traffic right now\b/
@@ -2273,7 +2278,7 @@ const AUTH_NOTICE = /^⚠ Authentication expired\. Please log back in\.?$/
 const STATUS_NOTICE = /^⚠ ([A-Z][A-Z0-9_]*) \(code (\d{3})\): ?(.*)$/
 const QUOTA_DETAIL = /QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|code 429\b/i
 const EXECUTOR_PREFIX = /^(?:agent executor error:\s*)?(?:generating and executing:\s*)?/i
-const LOG_QUOTA_SIGNAL = /(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED)[^\n]*(?:code 429|exhausted your capacity|quota will reset|usage limit)|\b(?:5-hour (?:third-party )?usage limit|Individual quota|Third-party quota|Usage limit|Quota limit) reached\b|\bYou(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
+const LOG_QUOTA_SIGNAL = /(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED)[^\n]*(?:code 429|exhausted your capacity|quota will reset|usage limit)|\b(?:5-hour (?:third-party )?usage limit|Individual quota|Third-party quota|Usage limit|Quota limit) reached\b|\bYou(?:(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit|r (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit has been reached)\b/i
 
 const RESET_MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 }
 
@@ -2360,7 +2365,7 @@ function limited(why, notice) {
 // Gemini waited out the Claude reset, up to days. It is named "individual
 // quota reached" (the model's own pool), which magpie from 0.1.6659 reads
 // the same as the bare banner: the model rests, the other pool is asked.
-const PLAN_BANNER = /\bYou(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit\b/i
+const PLAN_BANNER = /\bYou(?:(?:'ve| have) reached your (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit|r (?:[A-Za-z0-9.+_-]+ ){0,6}(?:quota|usage) limit has been reached)\b/i
 function thirdPartyWhy(why, notice) {
   if (/\bthird-party quota reached\b/i.test(why)) return why
   const text = `${why}\n${notice ?? ""}`
@@ -3311,13 +3316,30 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
     // sooner waits for them about 3s and goes without: the model has
     // agy's own tools and not the caller's, no hook turns them away, and
     // every call is refused by rule or waits at agy's prompt (agy 1.5.23,
-    // measured). An agy started for a carried-on chat is at its prompt in
-    // half a second, before them; its message waits, a bounded time, and
-    // goes on without them if they don't come or agy couldn't fetch them.
-    let fetched = false
-    await waitFor("experiments", () => fetched ||= experimented(home, ws, logsBefore), experimentsTimeout()).catch((error) => {
+    // measured). Without tools or staged PDFs, a turn still runs under
+    // permissions.deny and can go on once experiments fail or the bounded wait
+    // elapses. With tools or staged PDFs, going on without experiments silently
+    // drops the workspace's AGENTS.md, mcp_config.json (caller mcp_tools_*),
+    // and PreToolUse hooks and yields a 200 where the model believes no tools
+    // exist; keep waiting through transient fetch failures until "ready" or
+    // timeout, then fail with 503 so magpie retries or fails over.
+    let state = null
+    const needsWorkspace = withTools || readPdf
+    const timeoutMs = experimentsTimeout(needsWorkspace)
+    try {
+      await waitFor("experiments", () => {
+        state = experimentsState(home, ws, logsBefore)
+        return needsWorkspace ? state === "ready" : state !== null
+      }, timeoutMs)
+    } catch (error) {
       if (error.status !== 504) throw error
-    })
+      if (needsWorkspace) {
+        const waited = timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)}s` : `${timeoutMs}ms`
+        const what = withTools ? "starting a tool turn" : "reading PDF attachments"
+        const why = state === "failed" ? "couldn't refresh its experiments" : `didn't refresh its experiments within ${waited}`
+        throw Object.assign(new Failure(503, `agy-tui: agy ${why} before ${what}; retry shortly.`), { kind: "api_error" })
+      }
+    }
   }
 
   // pick moves agy's highlight onto the choice `want` finds, of those

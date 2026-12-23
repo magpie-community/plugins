@@ -792,6 +792,23 @@ describe("a chat too long for one message, as a conversation of agy's", () => {
       fs.rmSync(home, { recursive: true, force: true })
     }
   })
+  // agy's own logs have them 16.4s after the start at the slowest, and a
+  // turn with tools or a PDF fails without them
+  test("a turn that fails without agy's experiments waits longer for them than one that goes on", async () => {
+    const { experimentsTimeout } = await import("./index.mjs")
+    const was = process.env.AGY_TUI_EXPERIMENTS_MS
+    try {
+      delete process.env.AGY_TUI_EXPERIMENTS_MS
+      expect(experimentsTimeout(true)).toBe(20_000)
+      expect(experimentsTimeout(false)).toBe(10_000)
+      process.env.AGY_TUI_EXPERIMENTS_MS = "700"
+      expect(experimentsTimeout(true)).toBe(700)
+      expect(experimentsTimeout(false)).toBe(700)
+    } finally {
+      if (was === undefined) delete process.env.AGY_TUI_EXPERIMENTS_MS
+      else process.env.AGY_TUI_EXPERIMENTS_MS = was
+    }
+  })
   test("agy has its experiments, or couldn't fetch them, when its own log, new since it started and naming its folder, says so", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-log-"))
     try {
@@ -2626,6 +2643,23 @@ test("plugins#2678: agy's 5-hour third-party usage limit says third-party quota 
   expect(gemini).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: 1 * 3600 + 18 * 60 + 40, headers: { "Retry-After": String(1 * 3600 + 18 * 60 + 40) } })
   expect(gemini.message).toMatch(/individual quota reached/i)
   expect(gemini.message).not.toMatch(/third-party quota reached/i)
+})
+
+test("plugins#2857: a Workspace seat's usage limit notice fails as a 429 that rests the model, with no reset made up", () => {
+  const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
+  const line = "Your usage limit has been reached. Contact your administrator to enable overages."
+  const error = of(`⚠ ${line}`)
+  expect(error).toMatchObject({ status: 429, kind: "rate_limit_error" })
+  expect(error.message).toBe(`agy-tui: Antigravity quota reached: ${line} (individual quota reached)`)
+  expect(error.retryAfter).toBeFalsy()
+  expect(of(`⚠ ${line}\nError ID: 0f3c-redacted`)).toMatchObject({ status: 429 })
+  // agy's log of the same refusal, when the screen has no notice it knows
+  expect(logQuotaFailure("⚠ Future quota banner\nError ID: future-1", `E1222 04:52:58.722683 968 errorreport.go:271] ${line}`))
+    .toMatchObject({ status: 429, kind: "rate_limit_error" })
+  // the model's words, not agy's notice
+  expect(of(line)).toBeNull()
+  expect(of("⚠ Your usage limit is close to its end.")).toBeNull()
+  expect(of(`⚠ ${line}\nError ID: 0f3c-redacted\nand then the model went on`)).toBeNull()
 })
 
 test("plugins#2728: agy 1.6.0's same-day reset without \"at\" has its Retry-After, and its plan banner rests the model, not the sign-in", () => {
@@ -5978,8 +6012,13 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     // agy settles what a conversation takes of the workspace (the AGENTS.md
     // rule, the MCP servers, the hooks) by the experiments it fetches once
     // signed in; a message typed before them went without, and the model
-    // called agy's own tools, each refused by rule (agy 1.5.23, seen)
-    test("a carried-on turn's message waits for agy's experiments, and goes on without them after a while", async () => {
+    // called agy's own tools, each refused by rule (agy 1.5.23, seen).
+    // With tools, a turn waits through transient failures until ready and
+    // fails with 503 on timeout instead of silently dropping caller tools
+    // (preserving the kept conversation for retry, returning HTTP 503 on
+    // stream:true too, and never leaking a failed spare's 503); without
+    // tools, a turn still goes on after the bounded wait.
+    test("experiments gating: tool turns wait for recovery and fail 503 on timeout (stream + retry + spare safe), plain turns proceed", async () => {
       const withTools = { tools: [READ] }
       const m1 = [{ role: "user", content: "experiments first" }]
       await say("one", m1, withTools)
@@ -5993,16 +6032,63 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         await say("two", m2, withTools)
         expect(turnRec().conversation).toBe(id)
         expect(turnRec().experiments).toBe(true)
+
+        // transient failure followed by recovery within timeout -> succeeds (200)
+        set("FAKE_TUI_LOG", "W1223 05:19:25.100000 226 experiment_manager.go:115] Failed to refresh experiments: UNAVAILABLE")
+        set("AGY_TUI_EXPERIMENTS_MS", "3000")
+        const mRecover = [...m2, { role: "assistant", content: "two" }, { role: "user", content: "recovers after failure" }]
+        expect((await say("recovered", mRecover, withTools)).content).toBe("recovered")
+        expect(turnRec().conversation).toBe(id)
+        expect(turnRec().experiments).toBe(true)
+
+        // with tools + persistent failure through timeout + stream:true -> real HTTP 503
         set("FAKE_TUI_NO_EXPERIMENTS", "1")
         set("AGY_TUI_EXPERIMENTS_MS", "400")
-        const m3 = [...m2, { role: "assistant", content: "two" }, { role: "user", content: "without them" }]
-        const at = Date.now()
-        expect((await say("three", m3, withTools)).content).toBe("three")
+        const m3 = [...mRecover, { role: "assistant", content: "recovered" }, { role: "user", content: "without them" }]
+        const failAt = Date.now()
+        const failed = await chat(m3, { ...withTools, stream: true })
+        expect(failed.status).toBe(503)
+        expect((await failed.json()).error?.message).toContain("couldn't refresh its experiments")
+        expect(Date.now() - failAt).toBeGreaterThanOrEqual(400)
+
+        // with tools + no log line through timeout -> 503 naming elapsed ms
+        delete process.env.FAKE_TUI_LOG
+        const toAt = Date.now()
+        const timedOut = await chat(m3, withTools)
+        expect(timedOut.status).toBe(503)
+        expect((await timedOut.json()).error?.message).toContain("didn't refresh its experiments within 400ms")
+        expect(Date.now() - toAt).toBeGreaterThanOrEqual(400)
+
+        // once experiments recover, retrying the same m3 succeeds and keeps the same conversation id
+        delete process.env.FAKE_TUI_NO_EXPERIMENTS
+        set("FAKE_TUI_EXPERIMENTS_MS", "50")
+        expect((await say("retried ok", m3, withTools)).content).toBe("retried ok")
         expect(turnRec().conversation).toBe(id)
+        expect(turnRec().experiments).toBe(true)
+
+        // with spares enabled, a spare that fails experiments during background boot is discarded and does not poison the next request
+        set("AGY_TUI_SPARES", "1")
+        set("FAKE_TUI_NO_EXPERIMENTS", "1")
+        set("AGY_TUI_EXPERIMENTS_MS", "300")
+        const freshFail = await chat([{ role: "user", content: "spare seed fail" }], withTools)
+        expect(freshFail.status).toBe(503)
+        delete process.env.FAKE_TUI_NO_EXPERIMENTS
+        set("AGY_TUI_EXPERIMENTS_MS", "2000")
+        expect((await say("spare ok", [{ role: "user", content: "fresh after spare fail" }], withTools)).content).toBe("spare ok")
+        expect(turnRec().experiments).toBe(true)
+
+        // without tools + experiments timeout -> still proceeds after bounded wait
+        set("AGY_TUI_SPARES", "0")
+        set("FAKE_TUI_NO_EXPERIMENTS", "1")
+        set("AGY_TUI_EXPERIMENTS_MS", "400")
+        const plainAt = Date.now()
+        expect((await say("plain ok", [{ role: "user", content: "no tools without experiments" }])).content).toBe("plain ok")
         expect(turnRec().experiments).toBe(false)
-        expect(Date.now() - at).toBeGreaterThanOrEqual(400)
+        expect(Date.now() - plainAt).toBeGreaterThanOrEqual(400)
       } finally {
-        for (const k of ["FAKE_TUI_EXPERIMENTS_MS", "FAKE_TUI_NO_EXPERIMENTS", "AGY_TUI_EXPERIMENTS_MS"]) delete process.env[k]
+        await settled()
+        set("AGY_TUI_SPARES", "0")
+        for (const k of ["FAKE_TUI_EXPERIMENTS_MS", "FAKE_TUI_NO_EXPERIMENTS", "FAKE_TUI_LOG", "AGY_TUI_EXPERIMENTS_MS"]) delete process.env[k]
       }
     }, 30_000)
 
