@@ -925,3 +925,109 @@ test("uppercase Gemini JSON Schema types normalize to lowercase in scalar and un
   assert.equal(schema.properties.Items.items.type, "boolean")
   assert.equal(schema.properties.Count.type, "number")
 })
+
+test("Gemini proto3 stringified numeric bounds coerce to numbers and invalid bounds are dropped", () => {
+  const schema = fullPipeline({
+    type: "OBJECT",
+    minProperties: "1",
+    maxProperties: "10",
+    properties: {
+      steps: {
+        type: "ARRAY",
+        minItems: "0",
+        maxItems: "12",
+        items: {
+          type: "OBJECT",
+          properties: {
+            title: { type: "STRING", minLength: "1", maxLength: "80" },
+          },
+          required: ["title"],
+        },
+      },
+      ratio: {
+        type: "NUMBER",
+        minimum: "-1.5",
+        maximum: "100",
+        exclusiveMinimum: true,
+        exclusiveMaximum: "99.5",
+        multipleOf: "0.5",
+      },
+      badBounds: {
+        type: "STRING",
+        minLength: "-2",
+        maxLength: "1.5",
+        minContains: "abc",
+        maxContains: "999999999999999999999999",
+        multipleOf: "0",
+        minimum: "   ",
+        maximum: "0x10",
+      },
+      mergedAllOf: {
+        allOf: [
+          { type: "STRING", minLength: "2", maxLength: "20" },
+          { type: "STRING", minLength: "5", maxLength: "10" },
+        ],
+      },
+      mergedUnion: {
+        anyOf: [
+          { type: "string", minLength: "2", maxLength: "8" },
+          { type: "string", minLength: "4", maxLength: "12" },
+        ],
+      },
+      uppercaseUnion: {
+        anyOf: [
+          { type: "STRING", minLength: "2" },
+          { type: "NUMBER", minimum: "1.5" },
+        ],
+      },
+      closedTuple: {
+        type: "ARRAY",
+        prefixItems: [{ type: "STRING" }, { type: "STRING" }, { type: "STRING" }],
+        items: false,
+        maxItems: "2",
+      },
+    },
+    required: ["steps"],
+  })
+
+  assert.strictEqual(schema.minProperties, 1)
+  assert.strictEqual(schema.maxProperties, 10)
+  assert.strictEqual(schema.properties.steps.minItems, 0)
+  assert.strictEqual(schema.properties.steps.maxItems, 12)
+  assert.strictEqual(schema.properties.steps.items.properties.title.minLength, 1)
+  assert.strictEqual(schema.properties.steps.items.properties.title.maxLength, 80)
+
+  assert.strictEqual(schema.properties.ratio.minimum, -1.5)
+  assert.strictEqual(schema.properties.ratio.maximum, 100)
+  assert.strictEqual(schema.properties.ratio.exclusiveMinimum, undefined)
+  assert.match(schema.properties.ratio.description, /Must be > -1\.5/)
+  assert.strictEqual(schema.properties.ratio.exclusiveMaximum, 99.5)
+  assert.strictEqual(schema.properties.ratio.multipleOf, 0.5)
+
+  assert.strictEqual(schema.properties.badBounds.minLength, undefined)
+  assert.strictEqual(schema.properties.badBounds.maxLength, undefined)
+  assert.strictEqual(schema.properties.badBounds.minContains, undefined)
+  assert.strictEqual(schema.properties.badBounds.maxContains, undefined)
+  assert.strictEqual(schema.properties.badBounds.multipleOf, undefined)
+  assert.strictEqual(schema.properties.badBounds.minimum, undefined)
+  assert.strictEqual(schema.properties.badBounds.maximum, undefined)
+
+  assert.strictEqual(schema.properties.mergedAllOf.minLength, 5)
+  assert.strictEqual(schema.properties.mergedAllOf.maxLength, 10)
+  assert.strictEqual(schema.properties.mergedUnion.minLength, 2)
+  assert.strictEqual(schema.properties.mergedUnion.maxLength, 12)
+  assert.strictEqual(schema.properties.uppercaseUnion.anyOf[0].minLength, 2)
+  assert.strictEqual(schema.properties.uppercaseUnion.anyOf[1].minimum, 1.5)
+  assert.strictEqual(schema.properties.closedTuple.maxItems, 2)
+
+  // Idempotent on an already-sanitized schema, and fullPipeline is idempotent on normalized schemas.
+  assert.deepEqual(sanitizeInputSchema(schema), schema)
+  const normalizedSub = fullPipeline({
+    type: "object",
+    properties: {
+      steps: { type: "array", maxItems: "12", items: { type: "string", minLength: "1" } },
+      ratio: { type: "number", minimum: "0", exclusiveMinimum: true, multipleOf: "0.5" },
+    },
+  })
+  assert.deepEqual(fullPipeline(normalizedSub), normalizedSub)
+})
