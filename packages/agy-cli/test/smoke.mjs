@@ -189,8 +189,14 @@ function connectIde() {
     let error = ""
     mcp.stderr.on("data", data => { error += data })
     mcp.on("exit", code => { if (code) log({ type: "ncExit", code, error }) })
-    readline.createInterface({ input: mcp.stdout }).on("line", line => {
+    // agy reads this pipe apart from its stdin, and later than a prompt
+    // written there on a loaded machine (plugins#1707): each line waits, in order
+    readline.createInterface({ input: mcp.stdout }).on("line", line => setTimeout(() => {
       const message = JSON.parse(line)
+      if (message.method === "ping") {
+        mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {} }) + "\n")
+        return
+      }
       if (message.method === "notifications/tools/list_changed") {
         listTools("list_changed").catch(() => {})
         return
@@ -200,7 +206,7 @@ function connectIde() {
       mcpPending.delete(message.id)
       if (message.error) waiter.reject(new Error(message.error.message))
       else waiter.resolve(message.result)
-    })
+    }, 25))
     await mcpRequest("server/discover", { _meta: { "io.modelcontextprotocol/protocolVersion": "2025-11-25" } }).catch(() => {})
     await mcpRequest("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "antigravity-client", version: "v1.0.0" } })
     mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }) + "\n")
@@ -2435,7 +2441,10 @@ for (const location of ["inline", "system", "developer", "user"]) {
   check("the ToolSearch result reached agy in the first prompt",
     mcpResultText(old.convId).includes("Loaded tool: loaded_tool"))
   check("agy listed the grown catalog before the next prompt",
-    logs().some(event => event.type === "toolsList" && event.convId === old.convId && event.tools.includes("loaded_tool")))
+    ((events) => {
+      const listed = events.findIndex(event => event.type === "toolsList" && event.convId === old.convId && event.tools.includes("loaded_tool"))
+      return listed >= 0 && listed < events.findIndex(event => event.type === "user" && event.convId === old.convId && event.prompt === next.prompt)
+    })(logs()))
   check("no call to the loaded tool reaches agy's validator in the old prompt",
     !logs().some(event => event.type === "unknownTool"))
   const calls = toolCalls(secondEvents)

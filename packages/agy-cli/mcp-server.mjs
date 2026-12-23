@@ -14,8 +14,15 @@ const CONTROL_CONFIGURED = Number.isInteger(CONTROL_PORT)
   && typeof CONTROL_TOKEN === "string"
   && CONTROL_TOKEN.length > 0
 
+// how long a ping waits for agy's answer (readByClient)
+const PONG_WAIT_MS = 1000
+
 const activeControls = new Set()
 const pendingCalls = new Map()
+const pings = new Map()
+let nextPing = 0
+// null until agy answered one, or let the first go by
+let answersPings = null
 let inputChunks = []
 let inputLength = 0
 let discardingInput = false
@@ -234,11 +241,48 @@ async function listTools(message, hasId) {
     return
   }
 
-  const request = controlRequest({ token: CONTROL_TOKEN, kind: "list" })
+  // acks: the bridge takes the list as agy's once `listed` says so below.
+  const request = controlRequest({ token: CONTROL_TOKEN, kind: "list", acks: true })
   const outcome = await request.promise
   if (inputClosed || !hasId) return
-  if (outcome.error) sendError(message.id, outcome.error)
-  else sendResult(message.id, outcome.result)
+  if (outcome.error) {
+    sendError(message.id, outcome.error)
+    return
+  }
+  const { version, ...result } = isObject(outcome.result) ? outcome.result : {}
+  sendResult(message.id, result)
+  if (!Number.isInteger(version)) return
+  await readByClient()
+  if (!inputClosed) await controlRequest({ token: CONTROL_TOKEN, kind: "listed", version }).promise
+}
+
+// The next prompt goes to agy through its stdin, not through here: sent as
+// soon as the list was written, it could be read first, and agy checks a
+// prompt's calls against the tools it knew when the prompt began. agy reads
+// this pipe in order, so its answer to a ping sent after the list, an error
+// too, says it has read the list. One that never answered a ping is asked
+// once and waited for PONG_WAIT_MS.
+async function readByClient() {
+  if (answersPings === false) return
+  const id = `bridge-ping-${++nextPing}`
+  await new Promise(resolve => {
+    const timer = setTimeout(() => {
+      answersPings ??= false
+      resolve()
+    }, PONG_WAIT_MS)
+    pings.set(id, () => {
+      clearTimeout(timer)
+      resolve()
+    })
+    send({ jsonrpc: "2.0", id, method: "ping" })
+  })
+}
+
+function takeAnswer(id) {
+  const answered = pings.get(id)
+  pings.delete(id)
+  answersPings = true
+  answered()
 }
 
 async function callTool(message, hasId) {
@@ -341,6 +385,12 @@ function handleLine(line) {
     message = JSON.parse(text)
   } catch {
     sendError(null, { code: -32700, message: "Parse error" })
+    return
+  }
+
+  if (isObject(message) && message.method === undefined && pings.has(message.id)) {
+    trace("in", message)
+    takeAnswer(message.id)
     return
   }
 

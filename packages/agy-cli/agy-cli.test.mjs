@@ -48,6 +48,7 @@ for (const [name, mocks] of [
   ["import-concurrency.mjs", false],
   ["stateless-reuse.mjs", false],
   ["tools-listed.mjs", false],
+  ["mcp-list-read.mjs", false],
   ["long-tool-names.mjs", false],
   ["bridge-heal.mjs", false],
   ["slash-commands.mjs", false],

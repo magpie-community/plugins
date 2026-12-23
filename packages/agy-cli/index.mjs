@@ -134,6 +134,9 @@ const SELF_POLL_NOTE = "agy bridge: gave up waiting for this tool: the client ne
 // ide-tools MCP server. One whose agy never does fails rather than running a
 // turn the model sees none of the client's tools in (plugins#1239).
 const TOOL_LIST_WAIT_MS = positiveTimeout(process.env.AGY_BRIDGE_TOOL_LIST_WAIT_MS, 20_000)
+// How long the ide-tools server has to say agy read the list it was given: its
+// own ping waits half of that (mcp-server.mjs PONG_WAIT_MS).
+const TOOL_LIST_READ_MS = 2000
 // agy loads a session's MCP servers, the bridge's ide-tools among them, some
 // seconds after the session opens, and gives them 5s (agy 1.5's
 // session_handlers.go). One that misses it says so in its log
@@ -4867,13 +4870,23 @@ class Proc {
     return this.tools.find((tool) => agyToolName(tool.name) === name)?.name ?? name
   }
 
-  listTools() {
-    this.listedVersion = Math.max(this.listedVersion, this.toolsVersion)
+  // agy has the catalog of that version.
+  toolsRead(version) {
+    this.listedVersion = Math.max(this.listedVersion, version)
     for (const waiter of this.listWaiters.filter((item) => item.version <= this.listedVersion)) {
       clearTimeout(waiter.timer)
       waiter.resolve()
     }
     this.listWaiters = this.listWaiters.filter((item) => item.version > this.listedVersion)
+  }
+
+  // The catalog agy asks for. A server that `acks` says when agy has read it
+  // (toolsRead), and is taken to have after TOOL_LIST_READ_MS without a word;
+  // for one that doesn't, asking is all there is to go by.
+  listTools(acks = false) {
+    const version = this.toolsVersion
+    if (acks) setTimeout(() => this.toolsRead(version), TOOL_LIST_READ_MS).unref?.()
+    else this.toolsRead(version)
     // agy loads an MCP tool on demand, out of the model's function list, unless
     // the server marks it always loaded; tools with larger schemas were left out
     // and the model could not reach them (#989). Every client-declared tool is
@@ -12720,7 +12733,15 @@ function handleControlConnection(socket) {
     }
     try {
       if (message.kind === "list") {
-        socket.end(JSON.stringify({ result: { tools: proc.listTools() } }) + "\n")
+        const acks = message.acks === true
+        const version = proc.toolsVersion
+        socket.end(JSON.stringify({ result: { tools: proc.listTools(acks), ...(acks ? { version } : {}) } }) + "\n")
+        return
+      }
+      if (message.kind === "listed") {
+        // never one the bridge hasn't made
+        if (Number.isInteger(message.version)) proc.toolsRead(Math.min(message.version, proc.toolsVersion))
+        socket.end(JSON.stringify({ result: {} }) + "\n")
         return
       }
       if (message.kind === "watch") {
