@@ -174,7 +174,12 @@ MCP server. The control port listens on loopback only, with a token per process.
   run as a request runs it (telemetry off, no default customizations). Until
   agy has said, only Gemini is listed. What agy listed and offered, and the
   account's tier, are kept in `models.json` beside the session state file and
-  served as they are after a restart, without asking agy again.
+  served as they are after a restart, without asking agy again. Magpie hosts
+  supporting local relisting recompute model metadata (context limits and
+  input capabilities) from that cache after a plugin update, without
+  starting agy, reading the keyring, renewing or copying a sign-in. A missing
+  or invalid cache, or an ambiguous native account, keeps the host's prior
+  list. An explicit refresh still asks agy.
   Models and thinking levels can be switched mid-conversation without losing
   history.
   `agy models` runs with `--settings '{"modelProvider":""}'`, so a
