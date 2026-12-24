@@ -167,6 +167,12 @@ const DAILY_CHECKIN_TITLE = /签到|每日/
 const CLAIMED_STATUSES = ["CLAIMED", "CONFIRMED", "CONSUMED"]
 // Unsigned headers snap-access routes on (signing them breaks the signature).
 const SNAP_EXTRA_HEADERS = { "Agent-Type": "PromptCenter", "X-Language": "zh-cn" }
+// Official per-request credit (`ops/credit/usage`): keyed by the turn's own
+// `user-msg-id` header (`msg_...`), which is the official 使用明细 request id.
+const SNAP_CREDIT_USAGE_PATH = "/v1/ops/credit/usage"
+const OFFICIAL_CREDIT_BUDGET_MS = 8_000
+const OFFICIAL_CREDIT_INTERVALS_MS = [1200, 1800, 2500, 3000]
+const OFFICIAL_CREDIT_READ_TIMEOUT_MS = 5_000
 // OAuth portal (new IAM flow, each station's `portal`) and the STS token
 // endpoint, which answers both stations' codes and refresh tokens (#1090).
 const STS_TOKEN_ENDPOINT = "https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens"
@@ -1829,8 +1835,176 @@ function completionFromChunks(events) {
   }
 }
 
+/** `null` = endpoint answered JSON cleanly but the turn is not billed yet (retry); `undefined` = unreadable (give up). */
+function creditReadOutcome(text) {
+  const body = safeJson(text)
+  if (!body || body.code !== 0 || !("data" in body)) return undefined
+  const d = body.data
+  if (d && typeof d.creditCost === "number" && Number.isFinite(d.creditCost) &&
+      (Number(d.requestCount) > 0 || Number(d.totalTokenUsed) > 0 || Number(d.promptTokenUsed) > 0)) {
+    return d.creditCost
+  }
+  return null
+}
+
+/**
+ * The official credits one chat turn (`user-msg-id` = `turn.messageId`, the
+ * `msg_...` the official 使用明细 lists) cost, from
+ * `GET {snap}/v1/ops/credit/usage?id=<msg>&type=msg` with the account's AK/SK
+ * signature and unsigned `Agent-Type: PromptCenter` (signed `Agent-Type` is
+ * refused by APIG). The record lands a few seconds after the stream ends, so
+ * reads are spaced (never burst, which trips APIG's AK limit) inside
+ * `budgetMs`. Best effort: undefined on any failure, abort or timeout, never
+ * throws — a missing credit must never fail or hang a finished chat.
+ */
+async function officialMessageCredit(messageId, cred, fetcher, { budgetMs = OFFICIAL_CREDIT_BUDGET_MS, intervalsMs = OFFICIAL_CREDIT_INTERVALS_MS, signal } = {}) {
+  if (!messageId || !cred?.access_key_id) return undefined
+  const url = onStation(`${SNAP_HOST}${SNAP_CREDIT_USAGE_PATH}?id=${encodeURIComponent(messageId)}&type=msg`, cred)
+  const deadline = Date.now() + Math.max(0, budgetMs)
+  let attempt = 0
+  for (;;) {
+    const remaining = deadline - Date.now()
+    if (signal?.aborted || remaining <= 0) return undefined
+    const readBudget = Math.min(OFFICIAL_CREDIT_READ_TIMEOUT_MS, remaining)
+    let timer = null
+    const timeoutP = new Promise((resolve) => { timer = setTimeout(() => resolve(undefined), readBudget) })
+    const readP = (async () => {
+      try {
+        const timeoutSig = AbortSignal.timeout(readBudget)
+        const sig = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig
+        const r = await fetcher(url, { method: "GET", headers: await signCreditRead(url, cred), redirect: "error", signal: sig })
+        if (!r.ok) return undefined
+        return creditReadOutcome(await r.text())
+      } catch {
+        return undefined
+      }
+    })()
+    let outcome
+    try {
+      outcome = await Promise.race([readP, timeoutP])
+    } finally {
+      clearTimeout(timer)
+    }
+    if (outcome === undefined) return undefined
+    if (typeof outcome === "number") return outcome
+    const waitMs = intervalsMs[Math.min(attempt, intervalsMs.length - 1)] ?? 3000
+    attempt += 1
+    if (Date.now() + waitMs > deadline) return undefined
+    await delay(waitMs, signal)
+  }
+}
+
+/** AK/SK signature over the credit GET plus the unsigned PromptCenter headers. */
+async function signCreditRead(url, cred) {
+  const signed = await signFor(cred, "GET", url, new Uint8Array())
+  for (const [k, v] of Object.entries(SNAP_EXTRA_HEADERS)) signed.set(k, v)
+  return signed
+}
+
+/** One credit lookup shared by every caller of `run` (a promise that never rejects). */
+function onceCreditLookup(run) {
+  let pending = null
+  return () => (pending ??= Promise.resolve().then(run).catch(() => undefined))
+}
+
+/** `usage.credit` written into an SSE event (or whole JSON body) block, else the block unchanged. */
+function blockWithCredit(block, credit) {
+  if (credit === undefined) return block
+  return block.replace(/data:[ \t]*([^\r\n]+)/g, (full, payload) => {
+    const p = payload.trim()
+    if (!p || p === "[DONE]") return full
+    const obj = safeJson(p)
+    if (!obj || typeof obj !== "object" || !obj.usage || typeof obj.usage !== "object") return full
+    return `data: ${JSON.stringify({ ...obj, usage: { ...obj.usage, credit } })}`
+  })
+}
+
+const isCreditTailBlock = (block) =>
+  /data:\s*\[DONE\]/.test(block) || parseSseEvents(block).some((ev) => ev && typeof ev.usage === "object" && ev.usage !== null)
+
+/**
+ * Passes content SSE events through as they arrive, holds only the trailing
+ * usage / `[DONE]` events until the official credit lookup settles (or the
+ * budget runs out), then releases them with `usage.credit` written in. On
+ * timeout, abort or an unreadable answer the original events go out untouched.
+ */
+function injectCreditIntoSse(body, creditLookup) {
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let text = ""
+  let holding = false
+  let ended = false
+  let finished = false
+  let pending = []
+  let lookupPromise = null
+  const enc = new TextEncoder()
+
+  const takeBlocks = () => {
+    const out = []
+    const re = /\r?\n\r?\n/g
+    let last = 0
+    let m
+    while ((m = re.exec(text)) !== null) {
+      out.push(text.slice(last, m.index + m[0].length))
+      last = m.index + m[0].length
+    }
+    text = text.slice(last)
+    return out
+  }
+
+  const flushHeld = (controller, credit) => {
+    for (const block of pending) controller.enqueue(enc.encode(blockWithCredit(block, credit)))
+    pending = []
+    holding = false
+  }
+
+  return new ReadableStream({
+    async pull(controller) {
+      if (finished) return
+      try {
+        for (;;) {
+          for (const block of takeBlocks()) {
+            if (!holding && isCreditTailBlock(block)) {
+              holding = true
+              lookupPromise ??= creditLookup()
+            }
+            if (holding) pending.push(block)
+            else controller.enqueue(enc.encode(block))
+          }
+          if (ended) {
+            if (text) {
+              if (holding) pending.push(text)
+              else controller.enqueue(enc.encode(blockWithCredit(text, undefined)))
+              text = ""
+            }
+            const credit = lookupPromise ? await lookupPromise : undefined
+            flushHeld(controller, credit)
+            finished = true
+            controller.close()
+            return
+          }
+          const { done, value } = await reader.read()
+          if (done) {
+            ended = true
+            text += decoder.decode()
+          } else {
+            text += decoder.decode(value, { stream: true })
+          }
+        }
+      } catch (e) {
+        finished = true
+        controller.error(e)
+      }
+    },
+    cancel(reason) {
+      finished = true
+      void reader.cancel(reason).catch(() => {})
+    },
+  })
+}
+
 /** Answer a caller that asked for JSON: read the whole stream, fold it. */
-async function foldAnswer(res, head, names = null, onRefused = null) {
+async function foldAnswer(res, head, names = null, onRefused = null, creditLookup = null) {
   let text = head.text
   if (head.reader) {
     for (;;) {
@@ -1852,12 +2026,23 @@ async function foldAnswer(res, head, names = null, onRefused = null) {
   headers.set("content-type", "application/json")
   const events = parseSseEvents(text)
   if (events.some((ev) => Array.isArray(ev.choices) && ev.choices.length > 0)) {
+    if (creditLookup && events.some((ev) => ev?.usage)) {
+      const credit = await creditLookup()
+      if (credit !== undefined) {
+        for (let i = events.length - 1; i >= 0; i -= 1) {
+          if (events[i]?.usage) { events[i] = { ...events[i], usage: { ...events[i].usage, credit } }; break }
+        }
+      }
+    }
     return new Response(JSON.stringify(restoreToolNames(completionFromChunks(events), names)), { status: res.status, statusText: res.statusText, headers })
   }
   // The gateway answered JSON after all, or nothing at all.
   const whole = safeJson(text)
   if (Array.isArray(whole?.choices)) {
-    const body = names ? JSON.stringify(restoreToolNames(whole, names)) : text
+    const credit = creditLookup && whole.usage ? await creditLookup() : undefined
+    const body = names || credit !== undefined
+      ? JSON.stringify(restoreToolNames(credit !== undefined ? { ...whole, usage: { ...whole.usage, credit } } : whole, names))
+      : text
     return new Response(body, { status: res.status, statusText: res.statusText, headers })
   }
   const code = errorCodeOf(text)
@@ -2293,9 +2478,18 @@ async function signedFetch(cred, input, init, context) {
         const head = await peekAnswer(res)
         if (!head.code) {
           const refused = () => turn && context.turns.forget(turn)
-          if (chat.fold) return await foldAnswer(res, head, chat.names, refused)
+          const messageId = turn?.messageId
+          const creditLookup = messageId && context.officialCredit === true
+            ? onceCreditLookup(() => officialMessageCredit(messageId, active, context.fetcher, {
+              budgetMs: context.creditBudgetMs ?? OFFICIAL_CREDIT_BUDGET_MS,
+              intervalsMs: context.creditIntervalsMs ?? OFFICIAL_CREDIT_INTERVALS_MS,
+              signal,
+            }))
+            : null
+          if (chat.fold) return await foldAnswer(res, head, chat.names, refused, creditLookup)
           handedOver = true
-          const stream = restoreToolNamesInStream(watchContentRefusal(replayBody(head, release), refused), chat.names)
+          const body = creditLookup ? injectCreditIntoSse(replayBody(head, release), creditLookup) : replayBody(head, release)
+          const stream = restoreToolNamesInStream(watchContentRefusal(body, refused), chat.names)
           return new Response(stream, { status: res.status, statusText: res.statusText, headers: streamHeaders(res.headers) })
         }
         text = head.text
@@ -3854,6 +4048,12 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
   const retryBudgetMs = Number.isFinite(options?.retryBudgetMs) ? Math.max(0, options.retryBudgetMs) : SESSION_RETRY_BUDGET_MS
   const retryDelays = Array.isArray(options?.retryDelays) && options.retryDelays.length ? options.retryDelays : SESSION_RETRY_DELAYS_MS
   const queueBudgetMs = Number.isFinite(options?.queueBudgetMs) ? Math.max(0, options.queueBudgetMs) : QUEUE_BUDGET_MS
+  // Off unless asked for: the vendor books a turn's credits seconds after it
+  // ends, and a client starts its next step only at the reply's end, so every
+  // turn of an agent's loop would wait for the read (#2909).
+  const officialCredit = options?.officialCredit === true
+  const creditBudgetMs = Number.isFinite(options?.creditBudgetMs) ? Math.max(0, options.creditBudgetMs) : OFFICIAL_CREDIT_BUDGET_MS
+  const creditIntervalsMs = Array.isArray(options?.creditIntervalsMs) ? options.creditIntervalsMs : OFFICIAL_CREDIT_INTERVALS_MS
   const thinking = options?.thinking !== false
   const ledgerPath = typeof options?.ledgerPath === "string" && options.ledgerPath ? options.ledgerPath : defaultLedgerPath()
   // Test hooks: the clock and the sleep the retry budget runs on.
@@ -4314,6 +4514,9 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
           now,
           sleep,
           fetcher,
+          officialCredit,
+          creditBudgetMs,
+          creditIntervalsMs,
           retryBudgetMs,
           retryDelays,
           queueBudgetMs,
@@ -4477,6 +4680,7 @@ export const _internal = {
   TOOL_NAME_LIMIT, cutToolName, shortenToolNames, restoreToolNames, restoreToolNamesInStream,
   parseSseEvents, errorCodeOf, errorMessageOf, isStaleCredential, isRateLimitCode, embeddedErrorStatus, isNotMultimodal, classifyHead,
   peekAnswer, watchContentRefusal, refusedLineCode, completionFromChunks, createConcurrencyGate, delay, retryDelayMs,
+  SNAP_CREDIT_USAGE_PATH, officialMessageCredit, onceCreditLookup, blockWithCredit, injectCreditIntoSse, creditReadOutcome,
   isRegularModel, queueInfoOf, waitInQueue, TRACE_QUEUE_URL, SESSION_HEADER,
   snapRequest, dailyCheckin,
   parseModelInfo, extractArray, fetchRemoteModels, creditWindow, benefitWindow, usageFromStatistics,
