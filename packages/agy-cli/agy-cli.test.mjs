@@ -81,6 +81,7 @@ for (const [name, mocks] of [
   ["no-magpie-upstream.mjs", false],
   ["workspace-handoff.mjs", false],
   ["late-after-reply.mjs", false],
+  ["late-before-seen.mjs", false],
   ["restart-resume.mjs", false],
   ["idle-reuse.mjs", false],
   ["session-mcp.mjs", false],

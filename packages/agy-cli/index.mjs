@@ -3539,6 +3539,11 @@ class Turn {
     // call: answer text, thinking, and agy's "invalid output" retry. An
     // ending with thinking or that retry and no text is empty (emptyEnding).
     this.saidSinceCall = false
+    // how much of that text there is, for dropUnseenReply
+    this.saidLength = 0
+    // the reply agy is on has not read a client's result that is in: it goes
+    // to no one (muteReply)
+    this.muted = false
     this.thoughtSinceCall = false
     // anything at all came in this turn, agy's own banners and the results
     // of a hosted search or fetch included: an ending with none of it is
@@ -3716,6 +3721,7 @@ class Turn {
 
   push(event) {
     if (this.finalized) return
+    if (this.muted && (event.type === "text" || event.type === "thinking")) return
     // behind a search_web result still being read: in the order agy said it
     if (this.holds?.length) {
       this.holds.push({ events: [event] })
@@ -3989,6 +3995,7 @@ class Turn {
   emitText(text) {
     if (!text) return
     if (text.trim()) this.saidSinceCall = true
+    this.saidLength += text.length
     this.textTail = text.slice(-1)
     this.push({ type: "text", text })
   }
@@ -4175,6 +4182,44 @@ class Turn {
   // True while the client still owes a result, including calls agy stopped waiting for.
   hasPendingMcp() {
     return this.calls.some((call) => (call.mcpSeen && !call.mcpResponded) || (call.deferred && !call.result))
+  }
+
+  // While a deferred call is out, the model may go on and reply without that
+  // call's result. A client waiting for a person (an ask-the-user card) holds
+  // no response open meanwhile, so the reply is still queued here: sent once
+  // the result is in, it would answer the person's choice with "still waiting
+  // for you". Drops the reply; false when the client has some of it already.
+  dropUnseenReply() {
+    if (this.holds?.length) return false
+    let from = this.events.length
+    let unseen = 0
+    while (from > 0 && (this.events[from - 1].type === "text" || this.events[from - 1].type === "thinking")) {
+      from--
+      if (this.events[from].type === "text") unseen += this.events[from].text.length
+    }
+    if (unseen !== this.saidLength) return false
+    this.events.length = from
+    this.saidLength = 0
+    return true
+  }
+
+  // The result came while agy is still on that reply: the rest of it is
+  // dropped too, up to the end of the prompt or the model's next client call.
+  muteReply() {
+    if (this.dropUnseenReply()) this.muted = true
+  }
+
+  // The prompt ended with late results to give: true when what the model
+  // said since its last client call was dropped, so they need a new reply.
+  takeUnseenReply() {
+    const dropped = this.saidSinceCall && (this.muted || this.dropUnseenReply())
+    this.muted = false
+    if (dropped) {
+      this.saidSinceCall = false
+      this.saidLength = 0
+      this.textTail = ""
+    }
+    return dropped
   }
 
   waitLate() {
@@ -5067,6 +5112,7 @@ class Proc {
     call.done = true
     turn.flushText()
     turn.saidSinceCall = turn.thoughtSinceCall = turn.invalidOutput = turn.deniedSinceCall = turn.emptyAsked = false
+    turn.saidLength = 0
     turn.anyOutput = true // the client is given the search's results
     const fill = turn.hold()
     const useId = "srvtoolu_" + randomUUID().replace(/-/g, "").slice(0, 24)
@@ -5456,6 +5502,8 @@ class Proc {
           return
         }
         turn.arm()
+        // before the wait: the client's next request reads the queue
+        const unsent = turn.takeUnseenReply()
         await turn.waitLate()
         if (turn.done) return
         for (const call of late) call.lateDelivered = true
@@ -5471,7 +5519,8 @@ class Proc {
           turn.complete({ ...(result ?? {}), usage })
           return
         }
-        promptParts = renderLateResultParts(late, this.supportsImages)
+        if (unsent) logBridgeEvent(this, turn, "late_results", "unseen_reply", {}, { late_calls: late.length })
+        promptParts = renderLateResultParts(late, this.supportsImages, false, unsent)
         lateCalls = late
       }
     } catch (error) {
@@ -5868,6 +5917,8 @@ class Proc {
     }
     turn.flushText()
     turn.saidSinceCall = turn.thoughtSinceCall = turn.invalidOutput = turn.deniedSinceCall = turn.emptyAsked = false
+    turn.saidLength = 0
+    turn.muted = false
     turn.calls.push(call)
     toolCalls.set(call.id, { proc: this, turn, call })
     socket.once("close", () => {
@@ -5887,6 +5938,7 @@ class Proc {
   #runHostedToolCall(turn, hosted, args, socket) {
     turn.flushText()
     turn.saidSinceCall = turn.thoughtSinceCall = turn.invalidOutput = turn.deniedSinceCall = turn.emptyAsked = false
+    turn.saidLength = 0
     turn.anyOutput = true // the client is given the fetched pages
     turn.arm()
     const controller = new AbortController()
@@ -5989,6 +6041,11 @@ class Proc {
     }
     if (target.result) {
       target.lateDelivered = true
+      // the model has the result: what it says from here on is for the client
+      if (turn.muted) {
+        turn.muted = turn.saidSinceCall = false
+        turn.saidLength = 0
+      }
       reply(target.result)
       return null
     }
@@ -6047,7 +6104,11 @@ class Proc {
     turn.touchClient()
     this.keepWorkspace()
     let delivered = 0
-    for (const { call, result, rawKey } of this.validateResults(results).values()) {
+    // the prompt has ended and only waits for late results (waitLate)
+    const ended = turn.lateWaiters.length > 0
+    // deferred calls first: their results go in with another call's (withLateResults)
+    const items = [...this.validateResults(results).values()].sort((a, b) => Number(b.call.deferred) - Number(a.call.deferred))
+    for (const { call, result, rawKey } of items) {
       clearTimeout(call.deadline)
       if (call.deferred) {
         if (!call.result) {
@@ -6062,8 +6123,12 @@ class Proc {
       call.result = result
       call.rawResultKey = rawKey
       delivered++
-      this.#respondMcp(call, { result })
+      this.#respondMcp(call, { result: withLateResults(turn, result) })
     }
+    // agy is writing without a result that is in now. One held up on another
+    // call is not (hasPendingMcp): it reads the result with that call's.
+    if (!ended && !turn.done && !turn.hasPendingMcp() &&
+      turn.calls.some((call) => call.deferred && call.result && !call.lateDelivered)) turn.muteReply()
     if (delivered > 0) {
       turn.lastToolStep = null
       turn.stepSeq++
@@ -6434,18 +6499,29 @@ function textOnlyResult(result) {
   return { ...result, content }
 }
 
-function renderLateResults(calls, afterReply = false) {
+// A tool result as agy gets it, after the results of deferred calls that are
+// in by now and that agy has not had: the model reads them before it goes on,
+// not after its reply. One with an image waits for a prompt, which can carry it.
+function withLateResults(turn, result) {
+  const late = turn.calls.filter((call) => call.deferred && call.result && !call.lateDelivered && !resultHasImage(call.result))
+  if (!late.length) return result
+  for (const call of late) call.lateDelivered = true
+  return { ...result, content: [{ type: "text", text: renderLateResults(late) }, ...(result?.content || [])] }
+}
+
+function renderLateResults(calls, afterReply = false, unsent = false) {
   const parts = [afterReply
     ? "Client tool calls that were still running when you last replied have finished since. Their real results:"
     : "Client tool calls that were still running have finished. Their real results:"]
   for (const call of calls) {
     parts.push(`[tool result for ${call.name} call_id=${call.id}${call.result?.isError ? " (error)" : ""}]\n${resultText(call.result)}\n[end of tool result]`)
   }
+  if (unsent) parts.push("What you wrote while they were running was not sent. Reply now, with these results.")
   return parts.join("\n\n")
 }
 
-function renderLateResultParts(calls, includeImages = false, afterReply = false) {
-  const out = [{ type: "text", text: renderLateResults(calls, afterReply) }]
+function renderLateResultParts(calls, includeImages = false, afterReply = false, unsent = false) {
+  const out = [{ type: "text", text: renderLateResults(calls, afterReply, unsent) }]
   if (includeImages) {
     for (const call of calls) {
       for (const part of call.result?.content || []) {
