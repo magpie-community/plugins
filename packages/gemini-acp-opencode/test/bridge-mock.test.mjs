@@ -685,6 +685,76 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.match(prefillEcho, /Continue the assistant response directly/)
   })
 
+  it("handles ACP 402 unknown resets, clears on success and propagates structured burst timing", async () => {
+    const plugin = await OpencodeAcpBridgePlugin()
+    const client = await plugin.auth.loader()
+    const send = content => client.fetch("http://google-ai-plan.local/v1/messages", {
+      method: "POST",
+      body: JSON.stringify({ model: "gemini-4-neon", stream: false, messages: [{ role: "user", content }] }),
+    })
+    const monthly = await send("[TEST:ACP_MONTHLY]")
+    assert.equal(monthly.status, 429)
+    assert.equal(monthly.headers.has("Retry-After"), false)
+    assert.deepEqual((await plugin.auth.usage()).windows.map(w => w.display), ["Used up", "Unknown"])
+    assert.equal((await send("[TEST:MAX_TOKENS]")).status, 200)
+    assert.equal((await plugin.auth.usage()).windows[0].display, "No allowance reported")
+    const burst = await send("[TEST:ACP_BURST]")
+    assert.equal(burst.status, 429)
+    assert.equal(burst.headers.get("Retry-After"), "13")
+  })
+
+  it("restores an identified account's quota gate and usage card after bridge restart", async () => {
+    const profileId = "abcdef1234567890"
+    fs.mkdirSync(path.join(defaultAccountsDir, profileId), { recursive: true })
+    const auth = async () => ({ metadata: { profileId, email: "persistent@example.test" } })
+    const send = async (plugin, content) => (await plugin.auth.loader(auth)).fetch("http://google-ai-plan.local/v1/messages", {
+      method: "POST",
+      body: JSON.stringify({ model: "gemini-4-neon", stream: false, messages: [{ role: "user", content }] }),
+    })
+    const first = await OpencodeAcpBridgePlugin()
+    assert.equal((await send(first, "[TEST:MONTHLY_MID_STREAM]")).status, 429)
+    const card = await first.auth.usage(auth)
+    assert.equal(card.windows[0].used, 100)
+    await resetBridgeStateForTests()
+    const restarted = await OpencodeAcpBridgePlugin()
+    assert.equal((await send(restarted, "ordinary prompt")).status, 429)
+    await resetBridgeStateForTests()
+    assert.deepEqual(await restarted.auth.usage(auth), card)
+  })
+
+  for (const stream of [true, false]) {
+    it(`blocks other models after a mid-turn monthly limit (stream=${stream})`, async () => {
+      const plugin = await OpencodeAcpBridgePlugin()
+      const client = await plugin.auth.loader()
+      const send = (model, content) => client.fetch("http://google-ai-plan.local/v1/messages", {
+        method: "POST",
+        body: JSON.stringify({ model, stream, messages: [{ role: "user", content }] }),
+      })
+      const first = await send("gemini-4-neon", "[TEST:MONTHLY_MID_STREAM]")
+      if (stream) {
+        assert.equal(first.status, 200)
+        const events = await readSseEvents(first)
+        assert.equal(events.find(e => e.event === "error")?.data.error.type, "rate_limit_error")
+      } else {
+        assert.equal(first.status, 429)
+        assert.equal(first.headers.get("Retry-After"), "7800")
+      }
+      const card = await plugin.auth.usage(async () => ({ type: "oauth" }))
+      assert.equal(card.windows.length, 1)
+      assert.equal(card.windows[0].used, 100)
+      assert.ok(Date.parse(card.windows[0].resetsAt) > Date.now())
+      const other = await plugin.auth.usage(async () => ({ metadata: { email: "another@example.test" } }))
+      assert.equal(other.windows[0].display, "No allowance reported")
+      assert.equal(other.windows[0].used, undefined)
+      const unavailable = await plugin.auth.usage(async () => { throw new Error("private credential error") })
+      assert.deepEqual(unavailable.windows, [])
+      assert.doesNotMatch(unavailable.error, /private credential/)
+      const next = await send("gemini-4-carbon", "another model")
+      assert.equal(next.status, 429)
+      assert.match((await next.json()).error.message, /monthly account allowance exhausted/)
+    })
+  }
+
   it("propagates pre-stream HTTP errors, opencode/retry notices, max_tokens stop_reason, and pre/mid-stream process crashes", { timeout: 30_000 }, async () => {
     const plugin = await OpencodeAcpBridgePlugin()
     const client = await plugin.auth.loader()
@@ -725,7 +795,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       method: "POST",
       headers: { "x-magpie-session": "err-retry-meta" },
       body: JSON.stringify({
-        model: "gemini-4-neon",
+        model: "gemini-4-carbon",
         stream: false,
         messages: [{ role: "user", content: "[TEST:RETRY_NOTICE_ERROR]" }],
       }),
@@ -734,6 +804,22 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     const bRetry = await rRetry.json()
     assert.equal(bRetry.error.type, "rate_limit_error")
     assert.match(bRetry.error.message, /429 Too Many Requests/)
+
+    assert.equal(rRetry.headers.get("Retry-After"), "12")
+    const { windows } = await plugin.auth.usage()
+    assert.equal(windows.length, 2)
+    assert.deepEqual(windows[1].models, ["gemini-4-carbon"])
+    assert.equal(windows[1].display, "Rate limit")
+    assert.equal(windows[1].used, undefined)
+    assert.ok(Date.parse(windows[1].resetsAt) > Date.now())
+    const blocked = await client.fetch("http://google-ai-plan.local/v1/messages", {
+      method: "POST",
+      body: JSON.stringify({ model: "google-ai-plan/gemini-4-carbon", messages: [{ role: "user", content: "new request" }] }),
+    })
+    assert.equal(blocked.status, 429)
+    assert.match((await blocked.json()).error.message, /model rate limit reached/)
+    assert.ok(Number(blocked.headers.get("Retry-After")) > 0)
+    assert.equal(blocked.headers.has("X-Magpie-No-Retry"), false)
 
     // 400 Invalid request
     const r400 = await client.fetch("http://google-ai-plan.local/v1/messages", {
@@ -789,7 +875,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     })
     assert.equal(rMidJson.status, 503)
 
-    // Pre-stream child crash returns 502 with stderr detail and evicts dead session so next turn recovers
+    // Pre-stream child crash returns 502 without disclosing other sessions' stderr.
     const rCrashPre = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
       headers: { "x-magpie-session": "err-crash-recover" },
@@ -801,7 +887,9 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     })
     assert.equal(rCrashPre.status, 502)
     const bCrashPre = await rCrashPre.json()
-    assert.match(bCrashPre.error.message, /Simulated fatal pre-stream crash/)
+    assert.equal(bCrashPre.error.code, "worker_exited")
+    assert.match(bCrashPre.error.message, /worker exited/)
+    assert.doesNotMatch(bCrashPre.error.message, /Simulated fatal pre-stream crash/)
 
     const rRecovered = await client.fetch("http://google-ai-plan.local/v1/messages", {
       method: "POST",
@@ -833,7 +921,9 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     const crashErr = crashMidEvents.find(e => e.event === "error")
     assert.ok(crashErr)
     assert.equal(crashErr.data.error.type, "api_error")
-    assert.match(crashErr.data.error.message, /Simulated mid-stream crash/)
+    assert.equal(crashErr.data.error.code, "worker_exited")
+    assert.match(crashErr.data.error.message, /worker exited/)
+    assert.doesNotMatch(crashErr.data.error.message, /Simulated mid-stream crash/)
   })
 
   it("rejects concurrent active streams on the same conversation with 503 busy and cancels cleanly on AbortSignal", { timeout: 30_000 }, async () => {
@@ -1038,7 +1128,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
       }),
     })
 
-    // Burst 1: verify all 5 models succeed and start in parallel rather than serially
+    // Burst 1: only the first three models may start before one is ready.
     process.env.MOCK_ACP_START_DELAY_MS = "180"
     try {
       const resps = await Promise.all(
@@ -1066,10 +1156,7 @@ describe("OpencodeAcpBridgePlugin mock ACP integration", () => {
     assert.equal(readies.length, 5)
     const earliestReadyAt = Math.min(...readies.map(e => e.at))
     const startedBeforeFirstReady = starts.filter(e => e.at < earliestReadyAt).length
-    assert.ok(
-      startedBeforeFirstReady >= 3,
-      `expected parallel session starts before first ready, got ${startedBeforeFirstReady}/5`,
-    )
+    assert.equal(startedBeforeFirstReady, 3, "the other two models must wait for a slot")
 
     // Burst 2 in reversed order so a previously forked model claims the primary slot first
     const reversed = [...probeModels].reverse()

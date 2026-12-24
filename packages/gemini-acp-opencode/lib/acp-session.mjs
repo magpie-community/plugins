@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import { forgetMadeSession, recordMadeSession, scheduleOrphanPrune, windowsTreeKill } from "./session-ledger.mjs"
-import { historyRows, lastAssistantCalls, latestAssistantRunStart, matchesHistory, sameHistory } from "./history.mjs"
+import { appendHistory, historyRows, lastAssistantCalls, latestAssistantRunStart, matchesHistory, sameHistory } from "./history.mjs"
 import { randomUUID } from "node:crypto"
 import net from "node:net"
 import path from "node:path"
@@ -14,6 +14,7 @@ import {
   toolResultToMcpContent,
 } from "./anthropic.mjs"
 import { closeAllHttpMcpSync, registerHttpMcpRoute } from "./mcp-http.mjs"
+import { BRIDGE_INFO } from "./bridge-info.mjs"
 import {
   createIsolatedWorkspace,
   deleteOrphanSession,
@@ -34,26 +35,25 @@ const RPC_TIMEOUT_MS = 30_000
 const PROMPT_IDLE_WAIT_MS = 5000
 const DEFAULT_STANDBY_TTL_MS = 2 * 60 * 1000
 const MAX_CONTROL_LINE_BYTES = 16 * 1024 * 1024
-const MAX_STDERR_CHUNKS = 64
-const MAX_STDERR_CHARS = 16 * 1024
 
 export const activeSessions = new Set()
 export const standbyPool = new Map()
 export const workerPool = new Map()
+const workerFailures = new Map()
 
-function appendCappedStderr(chunks, chunk) {
-  let text = typeof chunk === "string" ? chunk : chunk.toString("utf8")
-  if (!text) return
-  if (text.length > MAX_STDERR_CHARS) {
-    text = text.slice(-MAX_STDERR_CHARS)
-  }
-  chunks.push(text)
-  let total = 0
-  for (const item of chunks) total += item.length
-  while (chunks.length > MAX_STDERR_CHUNKS || (chunks.length > 1 && total > MAX_STDERR_CHARS)) {
-    const removed = chunks.shift()
-    total -= removed.length
-  }
+function initTimeoutMs() {
+  const ms = Number(process.env.OPENCODE_ACP_INIT_TIMEOUT_MS)
+  return Number.isSafeInteger(ms) && ms > 0 && ms <= 0x7fffffff ? ms : RPC_TIMEOUT_MS
+}
+
+// Let the first crash recover immediately. Repeated crashes before a
+// completed prompt must not turn a backlog into a process restart loop.
+function recordWorkerFailure(key) {
+  const now = Date.now()
+  const last = workerFailures.get(key)
+  const count = last && now - last.at < 60_000 ? last.count + 1 : 1
+  const delay = count === 1 ? 0 : Math.min(30, 2 ** (count - 2)) * 1000
+  workerFailures.set(key, { count, at: now, until: now + delay })
 }
 
 function toolBatchWindowMs() {
@@ -198,6 +198,17 @@ async function closeAndDeleteRemoteSession(worker, sessionId, ledgerEntry, recor
   ])
 }
 
+// A prompt may wait for tools for up to 30 minutes. Keep the payload out
+// of the timer's closure once sendRaw has serialized it to the worker.
+function expireRpc(waiters, id) {
+  const waiter = waiters.get(id)
+  if (!waiter) return
+  waiters.delete(id)
+  waiter.reject(waiter.method === "initialize"
+    ? new BridgeError(503, "opencode acp initialize timed out", "worker_init_timeout", { retryAfter: 1 })
+    : new Error(`opencode acp ${waiter.method} timed out`))
+}
+
 class AcpProcess {
   constructor({ key, cliPath, accountKey, accountEnv }) {
     this.key = key
@@ -207,17 +218,24 @@ class AcpProcess {
 
     this.workerDir = createIsolatedWorkspace("Shared ACP worker")
     this.deferredDirs = new Set()
-    this.child = spawnOpencode(cliPath, ["acp"], {
-      cwd: this.workerDir,
-      ...(accountEnv ? { env: accountEnv } : {}),
-      accountEnv: false,
-      stdio: ["pipe", "pipe", "pipe"],
-    })
+    try {
+      this.child = spawnOpencode(cliPath, ["acp"], {
+        cwd: this.workerDir,
+        ...(accountEnv ? { env: accountEnv } : {}),
+        accountEnv: false,
+        // Worker stderr can include data from any of its conversations.
+        // Only session-scoped ACP responses may report provider errors.
+        stdio: ["pipe", "pipe", "ignore"],
+      })
+    } catch (error) {
+      removeDirSyncSafe(this.workerDir)
+      recordWorkerFailure(key)
+      throw error
+    }
 
     this.rpcSeq = 1
     this.rpcWaiters = new Map()
     this.stdoutBuffer = ""
-    this.stderrChunks = []
     this.holders = new Set()
     this.sessions = new Map()
 
@@ -231,14 +249,11 @@ class AcpProcess {
     this.disposePromise = null
 
     this.child.stdin?.on("error", () => {})
+    this.child.stdout?.setEncoding("utf8")
     this.child.stdout?.on("data", chunk => this.#onStdout(chunk))
-    this.child.stderr?.on("data", chunk => {
-      appendCappedStderr(this.stderrChunks, chunk)
-    })
     this.child.on("error", err => this.#onProcessClose(err))
-    this.child.on("close", code => {
-      const detail = this.stderrChunks.join("").trim()
-      this.#onProcessClose(new Error(detail || `opencode acp exited (${code})`))
+    this.child.on("close", (code, signal) => {
+      this.#onProcessClose(new Error(`opencode acp worker exited (${signal || code})`))
     })
   }
 
@@ -264,6 +279,14 @@ class AcpProcess {
   unregisterSession(sessionId, handler) {
     if (sessionId && this.sessions.get(sessionId) === handler) {
       this.sessions.delete(sessionId)
+      // A wedged prompt can outlive session/cancel by 30 minutes. Forget
+      // only this session's requests, leaving its worker siblings intact.
+      for (const [id, waiter] of this.rpcWaiters) {
+        if (waiter.sessionId !== sessionId) continue
+        this.rpcWaiters.delete(id)
+        clearTimeout(waiter.timer)
+        waiter.reject(new Error("opencode acp session closed"))
+      }
     }
   }
 
@@ -279,8 +302,8 @@ class AcpProcess {
       this.initPromise = this.rpc("initialize", {
         protocolVersion: 1,
         clientCapabilities: {},
-        clientInfo: { name: "magpie-google-ai-plan", version: "0.1.0" },
-      }).then(result => {
+        clientInfo: BRIDGE_INFO,
+      }, { timeoutMs: initTimeoutMs() }).then(result => {
         const caps = result?.agentCapabilities || {}
         this.supportsHttpMcp = Boolean(caps.mcpCapabilities?.http)
         this.supportsSessionClose = Boolean(caps.sessionCapabilities?.close)
@@ -311,12 +334,9 @@ class AcpProcess {
     if (!allowDead && this.dead) return Promise.reject(new Error("opencode acp session is closed"))
     const id = this.rpcSeq++
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.rpcWaiters.delete(id)
-        reject(new Error(`opencode acp ${method} timed out`))
-      }, timeoutMs)
+      const timer = setTimeout(expireRpc, timeoutMs, this.rpcWaiters, id)
       timer.unref?.()
-      this.rpcWaiters.set(id, { resolve, reject, timer })
+      this.rpcWaiters.set(id, { resolve, reject, timer, method, sessionId: params?.sessionId })
       if (!this.sendRaw({ jsonrpc: "2.0", id, method, params }, { allowDead })) {
         this.rpcWaiters.delete(id)
         clearTimeout(timer)
@@ -339,7 +359,7 @@ class AcpProcess {
       } catch {
         continue
       }
-      this.#handleIncoming(msg)
+      if (msg && typeof msg === "object" && !Array.isArray(msg)) this.#handleIncoming(msg)
     }
     this.stdoutBuffer = start < this.stdoutBuffer.length ? this.stdoutBuffer.slice(start) : ""
   }
@@ -350,8 +370,13 @@ class AcpProcess {
       if (!w) return
       this.rpcWaiters.delete(msg.id)
       clearTimeout(w.timer)
+      if (w.method === "session/prompt" && workerPool.get(this.key) === this) workerFailures.delete(this.key)
       if (msg.error) {
-        const err = new Error(formatRpcError(msg.error))
+        const data = msg.error.data
+        // Keep ACP service metadata out of message-based classification (e.g. provider.quota).
+        const serviceError = data?.service === "session" && !data.message && !data.details && !data.error
+          && typeof msg.error.message === "string" && msg.error.message.trim()
+        const err = new Error(serviceError || formatRpcError(msg.error))
         err.rpcCode = msg.error?.code
         err.rpcData = msg.error?.data
         w.reject(err)
@@ -400,17 +425,21 @@ class AcpProcess {
     this.disposing = true
     if (workerPool.get(this.key) === this) {
       workerPool.delete(this.key)
+      recordWorkerFailure(this.key)
     }
+    // Process-wide stderr is not a quota response for each active model.
+    const failure = err instanceof BridgeError ? err
+      : new BridgeError(502, err?.message || "opencode acp worker exited", "worker_exited")
     for (const [, w] of this.rpcWaiters) {
       clearTimeout(w.timer)
-      w.reject(err)
+      w.reject(failure)
     }
     this.rpcWaiters.clear()
     const holders = [...this.holders]
     this.holders.clear()
     this.sessions.clear()
     for (const holder of holders) {
-      try { holder._onWorkerClosed?.(err) } catch {}
+      try { holder._onWorkerClosed?.(failure) } catch {}
     }
     const dir = this.workerDir
     this.workerDir = null
@@ -439,7 +468,6 @@ class AcpProcess {
       this.child = null
       try { child?.stdin?.end() } catch {}
       if (child?.pid) await killProcessTree(child.pid)
-      this.stderrChunks.length = 0
       const dir = this.workerDir
       this.workerDir = null
       const extraDirs = [...this.deferredDirs]
@@ -466,7 +494,6 @@ class AcpProcess {
     this.child = null
     try { child?.stdin?.end() } catch {}
     if (killChild && child?.pid) killProcessTreeSync(child.pid)
-    this.stderrChunks.length = 0
     removeDirSyncSafe(this.workerDir)
     this.workerDir = null
     for (const d of this.deferredDirs) removeDirSyncSafe(d)
@@ -480,6 +507,16 @@ function acquireWorker(cliPath, accountKey, accountEnv, holder) {
   if (worker && worker.isAlive()) {
     worker.acquire(holder)
     return worker
+  }
+  const now = Date.now()
+  for (const [id, failure] of workerFailures) {
+    if (now - failure.at >= 60_000) workerFailures.delete(id)
+  }
+  const failure = workerFailures.get(key)
+  if (failure?.until > now) {
+    throw new BridgeError(503, "google-ai-plan: OpenCode worker failed repeatedly, retry shortly", "worker_backoff", {
+      retryAfter: Math.ceil((failure.until - now) / 1000),
+    })
   }
   worker = new AcpProcess({ key, cliPath, accountKey, accountEnv })
   worker.acquire(holder)
@@ -496,6 +533,7 @@ export async function stopWorkersForAccount(accountKey) {
 }
 
 export async function stopAllWorkers() {
+  workerFailures.clear()
   const workers = [...workerPool.values()]
   workerPool.clear()
   await Promise.allSettled(workers.map(w => w.dispose()))
@@ -560,6 +598,7 @@ function closeControlHost(host) {
 }
 
 function serializedToolsList(host) {
+  host.toolsListed = true
   const src = host.owner || host
   if (src.toolsListResponse === null) {
     src.toolsListResponse = JSON.stringify({ result: { tools: src.tools } }) + "\n"
@@ -586,6 +625,7 @@ async function startControlServerForHost(host) {
       if (!msg || typeof msg !== "object") return
 
       if (msg.kind === "list") {
+        host.toolsListed = true
         const src = host.owner || host
         try {
           if (!socket.destroyed) {
@@ -875,7 +915,13 @@ function createStandbyEntry(cliPath, account, profile = null) {
     },
   }
 
-  const worker = acquireWorker(cliPath, acctKey, env, entry)
+  let worker
+  try {
+    worker = acquireWorker(cliPath, acctKey, env, entry)
+  } catch (error) {
+    removeDirSyncSafe(workspaceDir)
+    throw error
+  }
   entry.worker = worker
   entry.child = worker.child
 
@@ -1050,9 +1096,14 @@ export function warmStandby(cliPath, account = currentAccount(), profile = null)
   if (existing && !existing.dead && !existing.claimed) {
     return existing.readyPromise
   }
-  const entry = createStandbyEntry(cliPath, account, profile)
-  standbyPool.set(key, entry)
-  return entry.readyPromise
+  try {
+    const entry = createStandbyEntry(cliPath, account, profile)
+    standbyPool.set(key, entry)
+    return entry.readyPromise
+  } catch {
+    // A speculative startup must never fail a prompt already in flight.
+    return Promise.resolve(false)
+  }
 }
 
 function claimStandby(cliPath, accountKey, wantProfile = null) {
@@ -1081,16 +1132,12 @@ export async function stopAllStandby() {
   await Promise.allSettled(entries.map(entry => disposeStandby(entry)))
 }
 
-function parseRetryAfterSeconds(text) {
-  const secMatch = /\bretry[- ]after[:\s]+(\d+)\b/i.exec(text)
-  if (secMatch) {
-    const sec = Number.parseInt(secMatch[1], 10)
-    if (Number.isFinite(sec) && sec > 0) return sec
-  }
-  const resetMatch = /\breset(?:s)?\s+(?:after|in)\s+((?:\d+\s*(?:d|days?|h|hours?|m|min|minutes?|s|sec|seconds?)\b\s*)+)/i.exec(text)
-  if (resetMatch) {
+function parseRetryAfterSeconds(text, valid) {
+  // A short automatic retry notice can precede a credible reset in the same error.
+  const duration = /\b(?:resets?\s+(?:after|in)|retry[- ]after|retry in)[:\s]+((?:\d+\s*(?:d|days?|h|hours?|m|mins?|minutes?|s|secs?|seconds?)\b\s*)+)/gi
+  for (const [, valueText] of text.matchAll(duration)) {
     let total = 0
-    for (const [, raw, unit] of resetMatch[1].matchAll(/(\d+)\s*(d|days?|h|hours?|m|min|minutes?|s|sec|seconds?)\b/gi)) {
+    for (const [, raw, unit] of valueText.matchAll(/(\d+)\s*([a-z]+)\b/gi)) {
       const value = Number.parseInt(raw, 10)
       const u = unit.toLowerCase()
       if (u.startsWith("d")) total += value * 86400
@@ -1098,9 +1145,12 @@ function parseRetryAfterSeconds(text) {
       else if (u.startsWith("m")) total += value * 60
       else total += value
     }
-    if (total > 0) return total
+    if (valid(total)) return total
   }
-  return undefined
+  // Do not reinterpret an invalid duration (e.g. 32 days or 500 ms) as seconds.
+  for (const [, raw] of text.matchAll(/\bretry[- ]after[:\s]+(\d+)\b(?!\.\d|\s*(?:[dhms]|days?|hours?|mins?|minutes?|secs?|seconds?|ms|msecs?|milliseconds?|weeks?|months?)\b)/gi)) {
+    if (valid(Number(raw))) return Number(raw)
+  }
 }
 
 export function classifyAcpError(detail) {
@@ -1118,17 +1168,32 @@ export function classifyAcpError(detail) {
   if (/\b(?:account(?: is)? disabled|permission_denied|forbidden|not eligible|ineligible|doesn't have an eligible|region not supported|location is not supported|isn't available in your region)\b/i.test(text)) {
     return new BridgeError(403, `google-ai-plan: ${text}`, "permission_error", { noRetry: false })
   }
-  if (/\b(?:quota|rate[_ ]limit|too many requests|exhausted|429|resource_exhausted|limiting requests)\b|monthly .*?allowance/i.test(text)) {
-    const retryAfter = parseRetryAfterSeconds(text)
-    return new BridgeError(429, `google-ai-plan: ${text}`, "rate_limit_error", {
-      noRetry: false,
-      ...(retryAfter ? { retryAfter } : {}),
+  // OpenCode wraps both unsupported models and exhausted plans as provider.quota (402).
+  // The error name alone must never trigger an account-wide limit.
+  if (/isn't available on the .*?google ai|not supported for per-user quota/i.test(text)) {
+    return new BridgeError(400, `google-ai-plan: ${text}`, "invalid_request_error", { noRetry: true })
+  }
+  const data = detail?.rpcData
+  const monthly = /\b(?:reached|exceeded|exhausted|used up) (?:your |the )?monthly\b[^.\n]*?\b(?:allowance|quota|limit)\b|\bmonthly\b[^.\n]*?\b(?:allowance|quota|limit) (?:has been |is )?(?:exhausted|reached|exceeded|depleted|used up)\b/i.test(text)
+  if (!monthly && (data?.status === 402 || /\bHTTP 402\b/i.test(text))) {
+    return new BridgeError(402, `google-ai-plan: ${text}`, "payment_required")
+  }
+  if (monthly || data?.status === 429 || /\b(?:quota|rate[_ ]limit|too many requests|exhausted|429|resource_exhausted|limiting requests)\b|monthly .*?allowance/i.test(text)) {
+    // A short default backoff is not a monthly reset. Validate before rounding.
+    const ms = data?.retryAfterMs
+    const minimum = monthly ? 300 : 0
+    const valid = seconds => Number.isFinite(seconds) && seconds > 0 && seconds >= minimum && seconds <= 31 * 86400
+    const seconds = Number.isFinite(ms) && valid(ms / 1000) ? ms / 1000 : parseRetryAfterSeconds(text, valid)
+    const error = new BridgeError(429, `google-ai-plan: ${text}`, "rate_limit_error", {
+      retryAfter: valid(seconds) ? Math.ceil(seconds) : undefined,
     })
+    error.monthly = monthly
+    return error
   }
   if (/\b(?:overloaded|service unavailable|503|529|capacity)\b/i.test(text)) {
     return new BridgeError(503, `google-ai-plan: ${text}`, "overloaded_error", { noRetry: false })
   }
-  if (/\b(?:invalid_argument|invalid request|bad request|prompt is too long|context length exceeded|exceeds maximum)\b|isn't available on the .*?google ai/i.test(text)) {
+  if (/\b(?:invalid_argument|invalid request|bad request|prompt is too long|context length exceeded|exceeds maximum)\b/i.test(text)) {
     return new BridgeError(400, `google-ai-plan: ${text}`, "invalid_request_error", { noRetry: true })
   }
   return new BridgeError(502, `google-ai-plan: ${text}`, "acp_error", { noRetry: false })
@@ -1176,10 +1241,10 @@ export class OpencodeAcpSession {
     this.watchSockets = new Set()
     this.listWaiters = new Set()
 
-    this.stderrChunks = []
     this.lastRetryNotice = ""
 
     this.turn = null
+    this.completedTurns = 0
     this.expectedMessages = []
     this.historyInvalid = false
     this.dead = false
@@ -1202,7 +1267,7 @@ export class OpencodeAcpSession {
     this.bgDeletes.add(task)
   }
 
-  async start() {
+  async start({ mark } = {}) {
     if (this.stopping || this.dead) {
       throw new BridgeError(503, "google-ai-plan session closed", "session_closed")
     }
@@ -1328,6 +1393,7 @@ export class OpencodeAcpSession {
     }
 
     if (adoptedSession) {
+      mark?.("standby")
       scheduleOrphanPrune({
         held: isSessionHeld,
         deleteSession: (entry, signal) => deleteOrphanSession(this.cliPath, entry, signal),
@@ -1344,7 +1410,9 @@ export class OpencodeAcpSession {
       if (!reusedWorkspace) {
         this.workspaceDir = createIsolatedWorkspace(this.instructions, this.workDir, { model: this.initialModel })
       }
+      mark?.("worker")
       await this.worker.ensureReady()
+      mark?.("initialize")
       if (this.stopping || this.dead) {
         throw new BridgeError(503, "google-ai-plan session closed", "session_closed")
       }
@@ -1365,10 +1433,15 @@ export class OpencodeAcpSession {
         throw new BridgeError(503, "google-ai-plan session closed", "session_closed")
       }
 
+      mark?.("mcp")
+      // An abort releases this.worker immediately. The worker may still
+      // serve other sessions and return a new session we must close.
+      const creatingWorker = this.worker
       const created = await this.#rpc("session/new", {
         cwd: this.workspaceDir,
         mcpServers,
       })
+      mark?.("session")
 
       if (this.pendingBgDelete) {
         const bg = this.pendingBgDelete
@@ -1384,8 +1457,8 @@ export class OpencodeAcpSession {
       this.ledgerEntry.sessionId = this.sessionId
       this.ledgerRecordPromise = recordMadeSession(this.ledgerEntry).catch(() => {})
       if (this.stopping || this.dead) {
-        if (this.worker && !this.worker.dead) {
-          await closeAndDeleteRemoteSession(this.worker, this.sessionId, this.ledgerEntry, this.ledgerRecordPromise)
+        if (!creatingWorker.dead) {
+          await closeAndDeleteRemoteSession(creatingWorker, this.sessionId, this.ledgerEntry, this.ledgerRecordPromise)
         }
         throw new BridgeError(503, "google-ai-plan session closed", "session_closed")
       }
@@ -1583,10 +1656,9 @@ export class OpencodeAcpSession {
       id: randomUUID(),
       sse,
       thinkingEnabled,
-      baseMessages: Array.isArray(baseMessages) ? [...baseMessages] : [],
+      baseMessages: historyRows(baseMessages),
       assistantBlocks: [],
       currentText: "",
-      currentThinking: "",
       pendingBatch: [],
       batchTimer: null,
       waitingCalls: new Map(),
@@ -1628,7 +1700,6 @@ export class OpencodeAcpSession {
     turn.thinkingEnabled = thinkingEnabled
     turn.assistantBlocks = []
     turn.currentText = ""
-    turn.currentThinking = ""
     this.#resetStepReady(turn)
     this.#bindAbort(turn, signal)
   }
@@ -1644,7 +1715,7 @@ export class OpencodeAcpSession {
     turn.batchTimer.unref?.()
   }
 
-  startTurn(promptParts, baseMessages, sse, { thinkingEnabled = true, signal = null } = {}) {
+  startTurn(promptParts, baseMessages, sse, { thinkingEnabled = true, signal = null, onQuotaResult, onSettled } = {}) {
     if (this.dead || !this.sessionId) {
       throw new BridgeError(502, "opencode acp session is not running")
     }
@@ -1655,6 +1726,8 @@ export class OpencodeAcpSession {
     this.lastUsedAt = Date.now()
     this.lastRetryNotice = ""
     const turn = this.#createTurn(baseMessages, sse, { thinkingEnabled, signal })
+    turn.onQuotaResult = onQuotaResult
+    turn.onSettled = onSettled
     if (turn.cancelRequested) return turn
 
     turn.promptPromise = this.#rpc("session/prompt", {
@@ -1677,7 +1750,7 @@ export class OpencodeAcpSession {
     if (!turn || turn !== this.turn || turn.done || turn.cancelRequested) return 0
     this.lastUsedAt = Date.now()
     if (Array.isArray(baseMessages)) {
-      turn.baseMessages = [...baseMessages]
+      turn.baseMessages = historyRows(baseMessages)
     }
 
     const matchingBlocks = []
@@ -1786,6 +1859,7 @@ export class OpencodeAcpSession {
     }
 
     if (turn.waitingCalls.size === 0) return
+    turn.toolsDispatched = true
 
     // Pause HTTP stream with stop_reason: "tool_use" while holding MCP sockets open.
     turn.abortCleanup?.()
@@ -1813,11 +1887,15 @@ export class OpencodeAcpSession {
       role: "assistant",
       content: turn.assistantBlocks.length ? turn.assistantBlocks : [{ type: "text", text: "" }],
     }
-    this.expectedMessages = historyRows([...turn.baseMessages, assistantMsg])
+    this.expectedMessages = appendHistory(turn.baseMessages, assistantMsg)
     this.turn = null
     this.lastUsedAt = Date.now()
-    this.stderrChunks.length = 0
 
+    if (result?.stopReason === "end_turn" || result?.stopReason === "max_tokens") {
+      this.completedTurns++
+      turn.onQuotaResult?.(null)
+    }
+    turn.onSettled?.()
     const stopReason = result?.stopReason === "max_tokens" ? "max_tokens" : "end_turn"
     if (turn.sse && !turn.sse.isClosed()) {
       turn.sse.finish({
@@ -1844,8 +1922,20 @@ export class OpencodeAcpSession {
 
     const detail = err instanceof BridgeError
       ? err
-      : [err?.message, this.lastRetryNotice].filter(Boolean).join(" — ")
-    const classified = classifyAcpError(detail)
+      : {
+          message: [err?.message, err?.rpcData?.status === 402 ? null : this.lastRetryNotice].filter(Boolean).join(" — "),
+          rpcData: err?.rpcData,
+        }
+    let classified = classifyAcpError(detail)
+    // A worker exit can be shared by unrelated turns. Do not mutate the
+    // shared error when only this turn has already handed tools to the client.
+    if (turn.toolsDispatched && !classified.noRetry) {
+      const original = classified
+      classified = new BridgeError(original.statusCode, original.message, original.code, { ...original, noRetry: true })
+      classified.monthly = original.monthly
+    }
+    if (classified.statusCode === 429) turn.onQuotaResult?.(classified)
+    turn.onSettled?.()
     const wasStarted = Boolean(turn.sse?.isStarted())
 
     if (!wasStarted && !turn.stepSettled) {
@@ -1854,7 +1944,7 @@ export class OpencodeAcpSession {
     }
 
     if (turn.sse && !turn.sse.isClosed()) {
-      turn.sse.fail(classified.message, anthropicErrorType(classified.statusCode))
+      turn.sse.fail(classified.message, anthropicErrorType(classified.statusCode), classified)
     }
     turn.resolveStep?.({ ok: true })
   }
@@ -1905,6 +1995,7 @@ export class OpencodeAcpSession {
         this.onCancelled?.()
         return
       }
+      if (turn.done) return
       turn.done = true
       turn.abortCleanup?.()
       turn.abortCleanup = null
@@ -1914,6 +2005,7 @@ export class OpencodeAcpSession {
       }
       if (turn.sse && !turn.sse.isClosed()) turn.sse.finish({ stopReason: "end_turn" })
       turn.resolveStep?.({ ok: true })
+      turn.onSettled?.()
       this.onCancelled?.()
     })()
     return turn.cancelPromise
@@ -1953,7 +2045,6 @@ export class OpencodeAcpSession {
     if (update.sessionUpdate === "agent_thought_chunk") {
       const text = update.content?.type === "text" ? update.content.text : ""
       if (text && turn.thinkingEnabled && !/^(?:0|false|off)$/i.test(process.env.OPENCODE_ACP_THINKING?.trim() ?? "")) {
-        turn.currentThinking += text
         turn.sse.pushThinking(text)
         turn.resolveStep?.({ ok: true })
       }
@@ -1996,6 +2087,7 @@ export class OpencodeAcpSession {
     }
     this.#closeControlResources()
     activeSessions.delete(this)
+    this.onClosed?.()
     const dir = this.workspaceDir
     const standbyDir = this.standbyWorkspaceDir
     this.workspaceDir = null
@@ -2044,6 +2136,7 @@ export class OpencodeAcpSession {
     if (this.turn && !this.turn.done) {
       const turn = this.turn
       this.#rejectWaitingCalls(turn, "Session stopped")
+      clearTimeout(turn.batchTimer)
       turn.done = true
       turn.abortCleanup?.()
       turn.abortCleanup = null
@@ -2057,6 +2150,7 @@ export class OpencodeAcpSession {
         turn.resolveStep?.({ ok: true })
       }
       this.turn = null
+      turn.onSettled?.()
     }
     const worker = this.worker
     if (worker && this.sessionId) {
@@ -2110,7 +2204,6 @@ export class OpencodeAcpSession {
       try { syntheticChild.stdin?.end() } catch {}
       await killProcessTree(syntheticChild.pid)
     }
-    this.stderrChunks.length = 0
     activeSessions.delete(this)
     const dir = this.workspaceDir
     const standbyDir = this.standbyWorkspaceDir
@@ -2151,7 +2244,6 @@ export class OpencodeAcpSession {
       try { syntheticChild.stdin?.end() } catch {}
       if (killChild && syntheticChild.pid) killProcessTreeSync(syntheticChild.pid)
     }
-    this.stderrChunks.length = 0
     activeSessions.delete(this)
     removeDirSyncSafe(this.workspaceDir)
     removeDirSyncSafe(this.standbyWorkspaceDir)
