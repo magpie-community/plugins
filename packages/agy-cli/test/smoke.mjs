@@ -1854,13 +1854,13 @@ for (const [title, tools, want, name] of [
   await new Promise(resolve => setTimeout(resolve, 400))
   const quitCont = continuation(quitBody, quitEvents, "late-output")
   const quitFinal = (await readSSE(await callFetch(quitCont))).events
-  // agy replied after it stopped waiting: the turn ends on that reply, never
-  // a second reply glued onto it (plugins#1961), and the result opens the
-  // next prompt
-  check("a result agy stopped waiting for after it replied leaves the reply alone", stopOf(quitFinal) === "end_turn" && textOf(quitFinal) === "I will not wait. deferred", textOf(quitFinal))
+  // agy replied after it stopped waiting, and the client was not sent that
+  // reply: one that has read the result takes its place, never both glued
+  // together (plugins#1961)
+  check("a reply without the result, not sent yet, gives way to one that has it", stopOf(quitFinal) === "end_turn" && textOf(quitFinal) === "Late result seen: late-output", textOf(quitFinal))
   const quitNext = { ...quitCont, messages: [...quitCont.messages, { role: "assistant", content: textOf(quitFinal) }, { role: "user", content: "what did it print?" }] }
   const quitNextEvents = (await readSSE(await callFetch(quitNext))).events
-  check("a result agy stopped waiting for is delivered in the next prompt", stopOf(quitNextEvents) === "end_turn" && textOf(quitNextEvents).includes("Late result seen: late-output"), textOf(quitNextEvents))
+  check("a result already given does not open the next prompt again", stopOf(quitNextEvents) === "end_turn" && !textOf(quitNextEvents).includes("Late result seen"), textOf(quitNextEvents))
 
   const renamedLongBody = { model, messages: [{ role: "user", content: "LONGTOOL renamed id" }], tools: [echoTool] }
   const renamedLongEvents = (await readSSE(await callFetch(renamedLongBody))).events
