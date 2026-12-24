@@ -3029,10 +3029,10 @@ function ownCharge(record, usage) {
 // is asked again within the wait, and a turn that never moved reports nothing
 // rather than a false 0: its share is then taken with the next turn's, which
 // is what keeps a real cache hit from reading as a 0% miss.
-async function turnBilling(a, site, session, { usage = null, signal = null, wait = BILLING_WAIT.body } = {}) {
+async function turnBilling(a, site, session, { usage = null, signal = null, wait = BILLING_WAIT.body, fresh = false } = {}) {
   if (!session) return null
   const key = (a.uid || a.accountId || "") + "|" + session
-  const before = readings.get(key) ?? null
+  const before = fresh ? null : (readings.get(key) ?? null)
   const saw = before ? total(before) : null
   // Trae's commercial record updates fields asynchronously: input_token can
   // grow before cache_read_token and credits land (plugins#2565). Accepting
@@ -3040,11 +3040,14 @@ async function turnBilling(a, site, session, { usage = null, signal = null, wait
   // so require cacheRead or credits to have moved before calling it settled.
   // With no baseline, a record that isn't this turn's own charge (a
   // conversation this plugin hasn't read) reports nothing either way: it is
-  // only the baseline, and is taken at once rather than waited on.
+  // only the baseline, and is taken at once rather than waited on. A fresh
+  // single-turn session (askV3's random task.session_id) has no prior turns
+  // in it, so it always waits for cacheRead or credits and never needs the
+  // readings baseline map.
   const settled = (r) =>
     before
       ? (r.cacheRead ?? 0) > (before.cacheRead ?? 0) || (r.credits ?? 0) > (before.credits ?? 0)
-      : (r.cacheRead ?? 0) > 0 || (r.credits ?? 0) > 0 || !ownCharge(r, usage)
+      : (r.cacheRead ?? 0) > 0 || (r.credits ?? 0) > 0 || (!fresh && !ownCharge(r, usage))
   const moved = (r) => r && (saw === null || total(r) > saw)
   const deadline = Date.now() + wait
   let record = null
@@ -3071,10 +3074,10 @@ async function turnBilling(a, site, session, { usage = null, signal = null, wait
     // half-written becomes the baseline, so the next turn has one to take
     // its share from (what is still to come of this turn goes into it), and
     // this turn reports nothing.
-    if (saw === null && moved(record)) remember(key, record)
+    if (!fresh && saw === null && moved(record)) remember(key, record)
     return null
   }
-  remember(key, record)
+  if (!fresh) remember(key, record)
   const asked = Number(usage?.prompt_tokens) || 0
   const clampCache = (n) => (n == null ? null : asked > 0 ? Math.min(n, asked) : n)
   if (!before) {
@@ -3083,7 +3086,7 @@ async function turnBilling(a, site, session, { usage = null, signal = null, wait
     // has not read before, or one whose session names the turn (a caller that
     // names no conversation) - and is reported as it is. One that holds more
     // is the conversation's, and is only the baseline of the turns after it.
-    return ownCharge(record, usage) ? { credits: record.credits, cacheRead: clampCache(record.cacheRead) } : null
+    return fresh || ownCharge(record, usage) ? { credits: record.credits, cacheRead: clampCache(record.cacheRead) } : null
   }
   const share = (now, then) => Math.max(0, (now ?? 0) - (then ?? 0))
   const cacheRead = record.cacheRead == null ? null : clampCache(share(record.cacheRead, before.cacheRead))
@@ -6548,7 +6551,11 @@ const makePlugin = (site) => async ({ client }) => {
               }
               say("answered")
               const answer = ask.done ? ask.held : chain(ask.held, ask.it)
-              const out = await openai(req, traeDebug() ? debugEnd(rid, answer, 0, 0) : answer, () => ac.abort(), site)
+              // Trae books each agent-v3 turn under its own fresh task.session_id
+              // rather than conversation_id (plugins#2904): read its settled charge
+              // and cache_read_token the same way llm_utils_chat does.
+              const bill = (usage) => turnBilling(a, site, task.session_id, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: true })
+              const out = await openai(req, traeDebug() ? debugEnd(rid, answer, 0, 0) : answer, () => ac.abort(), site, 0, 0, bill)
               out.headers.set("X-Magpie-Sign-In", "renewed")
               return out
             }

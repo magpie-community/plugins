@@ -462,3 +462,74 @@ test("the agent task's answer is logged like a chat's, and its reply counts ever
   expect(reply).toContain('"completion_tokens":250')
   expect(reply).toContain("text_chars=2")
 })
+
+// plugins#2904: Trae CN's agent task settles its credits and cache_read_token
+// under task.session_id (not conversation_id); backfill both stream and body.
+for (const stream of [false, true]) {
+  test(`the agent task backfills credits and cache_read_token from task.session_id (${stream ? "streamed" : "one body"})`, async () => {
+    f = fakeTrae()
+    f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+    let taskSession = ""
+    f.route(TASK, (r) => {
+      taskSession = opened(r).session_id
+      return sse([["thought", { thought: "ok" }], counted(8092, 3, 0), ["turn_completion", { task_completion: true }]])
+    })
+    f.route("POST /api/v1/commercial/get_session_usage", (r) => {
+      expect(r.headers.get("authorization")).toBe("Cloud-IDE-JWT jwt-1")
+      expect(r.json.session_id).toBe(taskSession)
+      return json({
+        user_usage_group_by_session: {
+          session_id: taskSession,
+          credits_float: 0.02,
+          credits_by_source: { trae: "0.02000" },
+          extra_info: { cache_read_token: 8064, input_token: 8092, output_token: 3 },
+        },
+      })
+    })
+    const send = await plugin()
+    const res = await send({ model: "deepseek-v4.1-flash", stream, messages: [{ role: "user", content: "hi" }] })
+    expect(res.status).toBe(200)
+    const raw = await res.text()
+    const usage = stream
+      ? raw.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6))).filter((x) => x.usage).at(-1)?.usage
+      : JSON.parse(raw).usage
+    expect(usage.credit).toBe(0.02)
+    expect(usage.credits).toBe(0.02)
+    expect(usage.prompt_tokens_details.cached_tokens).toBe(8064)
+    expect(usage.magpie_cache_unknown).toBeUndefined()
+  })
+}
+
+// A multi-call agent-v3 turn (plugins#2860) sums both calls in its commercial
+// record so record.input exceeds turnUsage's first prompt_tokens: fresh
+// single-turn billing must still wait past a half-settled read, report the
+// settled credits, and clamp cached_tokens to the turn's prompt_tokens.
+test("the agent task's multi-call turn waits for settlement and clamps cached_tokens", async () => {
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
+  f.route(TASK, () => sse([["thought", { thought: "ok" }], counted(1000, 200, 150), counted(1210, 50, 10), ["turn_completion", { task_completion: true }]]))
+  let asks = 0
+  f.route("POST /api/v1/commercial/get_session_usage", () => {
+    asks++
+    if (asks === 1) {
+      return json({
+        user_usage_group_by_session: {
+          credits_float: 0,
+          extra_info: { cache_read_token: 0, input_token: 2210, output_token: 250 },
+        },
+      })
+    }
+    return json({
+      user_usage_group_by_session: {
+        credits_by_source: { trae: "0.18000" },
+        extra_info: { cache_read_token: 1800, input_token: 2210, output_token: 250 },
+      },
+    })
+  })
+  const send = await plugin()
+  const body = await (await send({ model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] })).json()
+  expect(asks).toBe(2)
+  expect(body.usage.credit).toBe(0.18)
+  expect(body.usage.prompt_tokens_details.cached_tokens).toBe(1000)
+  expect(body.usage.magpie_cache_unknown).toBeUndefined()
+})
