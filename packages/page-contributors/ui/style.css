@@ -518,6 +518,33 @@ html[data-magpie-wall] .cw details[open] > summary {
   font-size: 13px; font-weight: 600; color: var(--ink2);
   object-fit: cover; margin-top: 0;
 }
+/* Someone's picture, large, in the middle of the page (chen, B007) */
+.cw-list img.cw-av { cursor: zoom-in; }
+.cw-zoom {
+  position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
+  margin: 0; padding: 0; border: 0; background: none; overflow: hidden; outline: none;
+  cursor: zoom-out; touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.cw-zoom[open] { display: grid; place-items: center; }
+.cw-zoom::backdrop { background: none; }
+.cw-zoom-bg {
+  position: absolute; inset: 0;
+  background: color-mix(in srgb, var(--bg) 62%, transparent);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+}
+html[data-no-frost] .cw-zoom-bg {
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.cw-zoom-pic {
+  position: relative; width: min(320px, 72vmin); aspect-ratio: 1; overflow: hidden;
+  border-radius: 20px; background: var(--card); box-shadow: var(--shadow);
+}
+.cw-zoom-pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.cw-zoom-pic .lg { opacity: 0; transition: opacity .18s ease; }
+.cw-zoom-pic .lg.on { opacity: 1; }
 .cw-t { color: var(--ink2); font-size: 12px; font-weight: 500; }
 .cw-via { color: var(--ink3); font-size: 11.5px; }
 .cw-count { margin-left: 1px; color: var(--ink3); font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }

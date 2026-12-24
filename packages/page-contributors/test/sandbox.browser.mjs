@@ -309,7 +309,18 @@ try {
       assert.ok(elapsed >= 250 && elapsed < 3000, `${ename}: smooth scroll duration out of range (${elapsed}ms)`);
 
       // B10 + B20-3 + B20-4: left list row click highlights bird, NEVER shows .cw-bird button, and paints NO dark background slab over wallpaper
-      await frame.locator("#dev_0320").click({ position: { x: 20, y: 15 } });
+      // (beside the picture: a click on the picture itself opens it large, chen's
+      // B007, which has to work in this opaque-origin frame too)
+      await frame.locator("#dev_0320 img.cw-av").click();
+      await pf.waitForFunction(() => {
+        const d = document.querySelector("dialog.cw-zoom[open]");
+        const pic = d && d.querySelector(".cw-zoom-pic");
+        return pic && pic.getBoundingClientRect().width > 200 && !pic.getAnimations().length;
+      }, null, { timeout: 5000 });
+      assert.equal(await pf.evaluate(() => !!window.magpieBird.where()), false, `${ename}: B007 a click on a picture must not call the bird`);
+      await page.keyboard.press("Escape");
+      await pf.waitForFunction(() => !document.querySelector("dialog.cw-zoom"), null, { timeout: 5000 });
+      await frame.locator("#dev_0320 .cw-count").click();
       await pf.waitForFunction(() => {
         const w = window.magpieBird && window.magpieBird.where();
         return w && Number.isFinite(w.x) && Number.isFinite(w.y);
