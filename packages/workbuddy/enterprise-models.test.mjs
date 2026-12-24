@@ -4,7 +4,7 @@
 // with the plan's; the plugin asks that list for an enterprise account too
 // and appends its "custom:<name>|<name>" entries.
 import { afterEach, expect, test } from "bun:test"
-import { _internal } from "./index.mjs"
+import { WorkBuddyAuthPlugin, _internal } from "./index.mjs"
 
 const real = globalThis.fetch
 afterEach(() => (globalThis.fetch = real))
@@ -116,4 +116,49 @@ test("an enterprise model the plan already lists is listed once, where the plan 
   }
   const out = await _internal.liveModels(_internal.SITES.workbuddy, { access: "a", uid: "u", enterpriseId: "ent-1" })
   expect(out.map((m) => m.id)).toEqual(["auto", "glm-5.3-flash", "custom:deepseek/deepseek-flash|ds4.1-flash"])
+})
+
+// plugins#2915 (lumiarna): a cloud-hosted enterprise's /v3/config holds its
+// switches alone, no agents and no models, while the console lists its
+// custom: models and the enterprise serves them
+const switches = { code: 0, data: { agentControl: {}, cloudShare: {}, enterpriseId: "ent-1", productFeatures: {}, securityAuditLog: {} } }
+
+const offered = async (site, consoleAnswer) => {
+  const sent = []
+  globalThis.fetch = async (url) => {
+    sent.push(new URL(String(url)).pathname)
+    if (String(url).endsWith("/v3/config")) return Response.json(switches)
+    if (String(url).endsWith("/config/models")) return consoleAnswer()
+    return new Response("not found", { status: 404 })
+  }
+  const hooks = await WorkBuddyAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const config = {}
+  await hooks.config(config)
+  const provider = { id: site, models: config.provider[site].models }
+  const auth = { type: "oauth", access: "a", refresh: "r", expires: Date.now() + 3600_000, uid: "u", enterpriseId: "ent-1" }
+  const models = await hooks.provider.models(provider, { auth })
+  return { sent, models, own: Object.keys(provider.models) }
+}
+
+test("an enterprise whose config names no models lists its custom: ones beside the plugin's own list", async () => {
+  const { sent, models, own } = await offered("workbuddy", () => Response.json(enterprise))
+  expect(sent).toContain("/console/enterprises/ent-1/config/models")
+  const id = "custom:deepseek/deepseek-flash|ds4.1-flash"
+  expect(Object.keys(models).sort()).toEqual([...own, id].sort())
+  expect(own).toContain("kimi-k3.1-pro")
+  expect(models[id].name).toBe("ds4.1-flash")
+  expect(models[id].limit).toEqual({ context: 1000000, output: 384000 })
+  // the plan's models read as they do with no list
+  const kimi = models["kimi-k3.1-pro"]
+  expect(kimi.name).toBe("Kimi-K3.1-Pro")
+  expect(kimi.limit).toEqual({ context: 1000000, output: 32000 })
+  expect(Object.keys(kimi.variants)).toEqual(["low", "high", "max"])
+  expect(kimi.capabilities.input.image).toBe(true)
+})
+
+test("such an enterprise with no custom: models, or a console that fails, keeps the plugin's own list", async () => {
+  for (const answer of [() => Response.json({ code: 0, data: [] }), () => new Response("oops", { status: 500 })]) {
+    const { models, own } = await offered("workbuddy", answer)
+    expect(Object.keys(models)).toEqual(own)
+  }
 })
