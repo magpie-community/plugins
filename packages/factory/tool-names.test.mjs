@@ -1,12 +1,13 @@
 import { afterEach, expect, test } from "bun:test"
 import { FactoryAuthPlugin, _internal } from "./index.mjs"
-import { calledIn, nameless, refusedName, salted } from "./tool-names.mjs"
+import { calledIn, DROID_NAMES, nameless, refusedName } from "./tool-names.mjs"
 
 const real = globalThis.fetch
 afterEach(() => { globalThis.fetch = real; _internal.renamedInFull.clear() })
 const A = "https://api.factory.ai/api/llm/a/v1/messages"
 const R = "https://api.factory.ai/api/llm/o/v1/responses"
 const C = "https://api.factory.ai/api/llm/o/v1/chat/completions"
+const G = "https://api.factory.ai/api/llm/g/v1/models/gemini-helium:streamGenerateContent?alt=sse"
 const schema = { type: "object", properties: { command: { type: "string" } }, required: ["command"] }
 const sse = (events) => new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } })
 
@@ -20,16 +21,17 @@ const SEEN_REFUSED = new Set([
   "web_search", "read_file", "execute_command",
   // plugins#2882 (poer2023), 2026-12-23
   "AskUserQuestion", "ReportFindings", "ScheduleWakeup",
-  // plugins#2921 (gengyubo), 2026-12-24
-  "tool_search",
+  // plugins#2921 (gengyubo, lin-jona), 2026-12-24
+  "tool_search", "exec_command", "write_stdin", "ReviewFindings", "WakeTimer",
 ])
 // SEEN_REFUSED_PREFIX is what Factory refuses as a prefix (plugins#1676,
 // hahhforest, 2026-11-28): advisor and advisor_tool refused, ADVISOR and
 // Advisor taken, and the full-rename retry's advisor_3f9a refused again.
 // On plugins#2882 ASKUSERQUESTION_3f9a and SCHEDULEWAKEUP_3f9a were refused
 // too, and the capitals alone taken; on plugins#2921 the retry's
-// TOOL_SEARCH_3f9a.
-const SEEN_REFUSED_PREFIX = ["advisor", "ASKUSERQUESTION_", "SCHEDULEWAKEUP_", "TOOL_SEARCH_"]
+// TOOL_SEARCH_3f9a, then REPORTFINDINGS_4d48, Tool_1234, Tool_ab12,
+// Tool_0eb8 and Fn_1234, with Op_1234 and Act_1234 taken.
+const SEEN_REFUSED_PREFIX = ["advisor", "ASKUSERQUESTION_", "SCHEDULEWAKEUP_", "TOOL_SEARCH_", "REPORTFINDINGS_", "Tool_", "Fn_"]
 const seenRefused = (n) => typeof n === "string" && (SEEN_REFUSED.has(n) || SEEN_REFUSED.has(n.replace(/^_+/, "")) ||
   SEEN_REFUSED_PREFIX.some((p) => n.replace(/^_+/, "").startsWith(p)))
 
@@ -158,9 +160,9 @@ test("chat completions: a refused function name and its history are renamed and 
   expect((await res.json()).choices[0].message.tool_calls[0].function.name).toBe("edit")
 })
 
-test("an alias never takes a name the request already declares: the droid name taken, the tool goes out salted", async () => {
-  const alias = salted("Bash")
-  expect(alias).toMatch(/^BASH_[0-9a-f]{4}$/)
+test("an alias never takes a name the request already declares: the droid name taken, the tool goes out nameless", async () => {
+  const alias = nameless("Bash")
+  expect(alias).toMatch(/^Op_[0-9a-f]{4}$/)
   const { l, seen } = await loaded((sent) => refusing(sent.tools.map((t) => t.name)) ?? Response.json({
     type: "message", content: [{ type: "tool_use", id: "a", name: alias, input: {} }, { type: "tool_use", id: "b", name: "Execute", input: {} }],
   }))
@@ -169,13 +171,13 @@ test("an alias never takes a name the request already declares: the droid name t
   expect((await res.json()).content.map((b) => b.name)).toEqual(["Bash", "Execute"])
 })
 
-test("a refused tool droid has no name for goes out salted, the same in every request of the process", async () => {
+test("a refused tool droid has no name for goes out nameless, the same in every request of the process", async () => {
   const { l, seen } = await loaded((sent) => refusing(sent.tools.map((t) => t.name)) ?? Response.json({ type: "message", content: [] }))
   const body = JSON.stringify({ model: "claude-opus-5-5", max_tokens: 8, tools: [{ name: "TaskCreate", input_schema: schema }, { name: "bash", input_schema: schema }, { name: "run_shell", input_schema: schema }], messages: [{ role: "user", content: "hi" }] })
   for (let i = 0; i < 2; i++) expect((await l.fetch(A, { method: "POST", body })).status).toBe(200)
   const names = seen.map((s) => JSON.parse(s.body).tools.map((t) => t.name))
   // two refused tools with one droid name: the first takes it
-  expect(names[0]).toEqual([salted("TaskCreate"), "Execute", salted("run_shell")])
+  expect(names[0]).toEqual([nameless("TaskCreate"), "Execute", nameless("run_shell")])
   expect(names[1]).toEqual(names[0])
   expect(names[0].some((n) => seenRefused(n))).toBe(false)
 })
@@ -318,14 +320,14 @@ test("a request refused for a name not listed yet goes once more with every tool
   const second = JSON.parse(seen[1].body).tools.map((t) => t.function.name)
   expect(first).toContain("web_fetch")
   expect(second).not.toContain("web_fetch")
-  expect(second).toContain(nameless("web_fetch"))
+  expect(second).toContain(nameless("web_fetch", true))
   // droid's names stay as they are; dsh's others are renamed too
   expect(second).toContain("Execute")
   expect(second.filter((n) => dshNames.includes(n))).toEqual([])
   // only names change, and a nameless tool's description says its own
   expect(JSON.parse(seen[1].body).tools.map((t) => t.function.description)).toEqual(dsh.tools.map((t, i) => {
     const description = _internal.harnessText(t.function.description)
-    return second[i].startsWith("Tool_") ? calledIn(t.function.name, description) : description
+    return second[i].startsWith("Act_") ? calledIn(t.function.name, description) : description
   }))
   expect((await res.json()).choices[0].message.tool_calls[0].function.name).toBe("create_goal")
   // the next turn of the same tool set is renamed in full at once
@@ -378,7 +380,7 @@ test("Cowork's five built-in MCP tool names go through full retry, and their cal
   const second = JSON.parse(seen[1].body).tools.map((t) => t.name)
   expect(first).toEqual(COWORK_MCP_NAMES)
   expect(second).not.toEqual(first)
-  expect(second).toEqual(COWORK_MCP_NAMES.map(nameless))
+  expect(second).toEqual(COWORK_MCP_NAMES.map((n) => nameless(n, true)))
   expect(second.some((name, i) => name.startsWith(COWORK_MCP_NAMES[i]))).toBe(false)
   expect((await res.json()).content[0].name).toBe(COWORK_MCP_NAMES[0])
 })
@@ -396,9 +398,8 @@ test("a refused request that declares no tools is not sent again", async () => {
 // prefix; ADVISOR and Advisor were taken.
 const advisorTool = { name: "advisor", description: "", input_schema: { type: "object", properties: {} } }
 
-test("advisor goes out in capitals on the first try, and its call comes back as advisor, whole and streamed", async () => {
-  const alias = salted("advisor")
-  expect(alias).toMatch(/^ADVISOR_[0-9a-f]{4}$/)
+test("advisor goes out nameless on the first try, and its call comes back as advisor, whole and streamed", async () => {
+  const alias = nameless("advisor")
   for (const stream of [false, true]) {
     const { l, seen } = await loaded((sent) => {
       const names = sent.tools.map((t) => t.name)
@@ -448,13 +449,13 @@ test("a name Factory refuses as a prefix, not listed yet, is taken on the full-r
   const res = await l.fetch(A, { method: "POST", body: JSON.stringify({ model: "claude-opus-5-5", max_tokens: 64, stream: true, tools, messages: [{ role: "user", content: "hi" }] }) })
   expect(res.status).toBe(200)
   expect(seen.length).toBe(2)
-  expect(JSON.parse(seen[1].body).tools.map((t) => t.name)).toEqual([nameless("consult"), nameless("consult_docs"), "Read"])
+  expect(JSON.parse(seen[1].body).tools.map((t) => t.name)).toEqual([nameless("consult", true), nameless("consult_docs", true), "Read"])
   const got = (await res.text()).split("\n").filter((x) => x.startsWith("data: ")).map((x) => JSON.parse(x.slice(6)))
   expect(got.find((e) => e.type === "content_block_start").content_block.name).toBe("consult_docs")
 })
 
 test("tools that differ from advisor only by case, or are named as its alias, each keep a name of their own and come back as themselves", async () => {
-  const declared = ["advisor", "Advisor", "ADVISOR", salted("advisor"), "web_fetch"]
+  const declared = ["advisor", "Advisor", "ADVISOR", nameless("advisor"), "web_fetch"]
   // web_fetch, refused by this fake only, sends the request renamed in full
   for (const every of [false, true]) {
     _internal.renamedInFull.clear()
@@ -488,17 +489,21 @@ test("tools that differ from advisor only by case, or are named as its alias, ea
   }
 })
 
-test("a salted alias never begins with the name it stands for, nor with a refused name", () => {
-  const names = ["advisor", "ADVISOR", "Advisor", "_ADVISOR", "advisor_tool", "TaskCreate", "write_file", "WRITE", "Writer", "mcp__workspace__bash", "123", "Tool_", "Fn_Tool_", ""]
-  for (const name of names) {
-    const alias = salted(name)
-    expect(alias).toMatch(/_[0-9a-f]{4}$/)
-    if (name) expect(alias.startsWith(name)).toBe(false)
-    expect(refusedName(alias)).toBe(false)
-    expect(seenRefused(alias)).toBe(false)
-    for (const r of SEEN_REFUSED) expect(alias.replace(/^_+/, "").startsWith(r)).toBe(false)
-    expect(salted(name)).toBe(alias)
+test("no name the plugin sends in a tool's place is one Factory refuses, on the first try or the second", () => {
+  for (const alias of DROID_NAMES.values()) expect([alias, refusedName(alias), seenRefused(alias)]).toEqual([alias, false, false])
+  for (const name of [...SEEN_REFUSED, "mcp__workspace__bash", "Op_1234", "Act_1234", "Tool_", "Fn_Tool_", ""]) {
+    const [first, second] = [nameless(name), nameless(name, true)]
+    expect(first).toMatch(/^Op_[0-9a-f]{4}$/)
+    expect(second).toMatch(/^Act_[0-9a-f]{4}$/)
+    for (const alias of [first, second]) expect([alias, refusedName(alias), seenRefused(alias)]).toEqual([alias, false, false])
+    expect([nameless(name), nameless(name, true)]).toEqual([first, second])
   }
+})
+
+test("the plugin's list holds every name and beginning seen refused, and none seen taken", () => {
+  expect([...SEEN_REFUSED].filter((n) => !refusedName(n))).toEqual([])
+  expect(["advisor_3f9a", "Tool_1234", "Tool_ab12", "Fn_1234", "_Tool_1234"].filter((n) => !refusedName(n))).toEqual([])
+  expect(["Execute", "apply_patch", "search_available_tools", "AskUser", "Op_1234", "Act_1234", "Action_1234", "ADVISOR", "Toolbox", "exec_command_output"].filter(refusedName)).toEqual([])
 })
 
 // poer2023's Claude Code 2.1.357 (plugins#2882): thirteen tools, three of
@@ -529,15 +534,16 @@ for (const stream of [false, true]) {
     expect(seen.length).toBe(1)
     const sent = JSON.parse(seen[0].body)
     const names = sent.tools.map((t) => t.name)
-    expect(three.map((n) => names[CLAUDE_CODE_357.indexOf(n)])).toEqual(["AskUser", "ReviewFindings", "WakeTimer"])
+    expect(three.map((n) => names[CLAUDE_CODE_357.indexOf(n)])).toEqual(["AskUser", nameless("ReportFindings"), nameless("ScheduleWakeup")])
+    expect(sent.tools[CLAUDE_CODE_357.indexOf("ReportFindings")].description).toBe(calledIn("ReportFindings"))
     expect(new Set(names).size).toBe(CLAUDE_CODE_357.length)
     expect(sent.messages[1].content.find((b) => b.type === "tool_use").name).toBe("AskUser")
     for (const n of three) expect(text).toContain(`"name":"${n}"`)
-    expect(text).not.toMatch(/AskUser"|ReviewFindings|WakeTimer/)
+    expect(text).not.toMatch(/AskUser"|Op_/)
   })
 }
 
-test("with AskUser and WakeTimer declared already, AskUserQuestion and ScheduleWakeup go out under a name with nothing of theirs in it", async () => {
+test("tools declared as AskUser and WakeTimer beside AskUserQuestion and ScheduleWakeup: each has a name of its own that Factory takes", async () => {
   const tools = ["AskUser", "WakeTimer", "AskUserQuestion", "ScheduleWakeup", "_AskUserQuestion"]
   const { l, seen } = await loaded((sent) => refusing(sent.tools.map((t) => t.name)) ?? Response.json({
     id: "m", type: "message", role: "assistant", stop_reason: "tool_use", usage: { input_tokens: 1, output_tokens: 1 },
@@ -550,16 +556,17 @@ test("with AskUser and WakeTimer declared already, AskUserQuestion and ScheduleW
   expect(res.status).toBe(200)
   expect(seen.length).toBe(1)
   const names = JSON.parse(seen[0].body).tools.map((t) => t.name)
-  expect(names.slice(0, 2)).toEqual(["AskUser", "WakeTimer"])
-  for (const n of names.slice(2)) expect(n).toMatch(/^Tool_[0-9a-f]{4}_*$/)
+  expect(names[0]).toBe("AskUser")
+  for (const n of names.slice(1)) expect(n).toMatch(/^Op_[0-9a-f]{4}_*$/)
   expect(new Set(names).size).toBe(tools.length)
   expect((await res.json()).content.map((c) => c.name)).toEqual(tools)
 })
 
 // plugins#2921 (gengyubo, Codex Desktop on deepseek-v4.1-flash-1017 and
 // -1214, factory 0.1.74): Factory refused tool_search alone, and the other
-// thirteen tools together, each taken alone, as written and with the retry's
-// names in capitals.
+// thirteen tools together, as written and with the retry's names in
+// capitals. On 0.1.75, later the same day, exec_command was refused alone,
+// and the set with write_stdin in it.
 const CODEX_TOOLS = ["exec_command", "write_stdin", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
   "update_plan", "clock__sleep", "apply_patch", "view_image", "list_agent_models", "collaboration__spawn_agent", "mcp__cua_repl__js", "web_search"]
 const functions = (names) => names.map((name) => ({ type: "function", function: { name, description: name + " does its job.", parameters: schema } }))
@@ -576,7 +583,7 @@ test("Codex's tool_search goes as search_available_tools, its earlier calls with
   expect(res.status).toBe(200)
   expect(seen.length).toBe(1)
   const sent = JSON.parse(seen[0].body)
-  expect(sent.tools.map((t) => t.function.name)).toEqual(["exec_command", "search_available_tools"])
+  expect(sent.tools.map((t) => t.function.name)).toEqual(["Execute", "search_available_tools"])
   expect(sent.messages.find((m) => m.tool_calls).tool_calls[0].function.name).toBe("search_available_tools")
   expect((await res.json()).choices[0].message.tool_calls.map((c) => c.function.name)).toEqual(["exec_command", "tool_search"])
 })
@@ -594,23 +601,138 @@ test("tool_search beside a tool already named search_available_tools goes namele
 })
 
 test("one name refused as written and another only in capitals: the retry has neither, and each tool says its own name", async () => {
-  // update_plan is refused as written, exec_command only in capitals: what
+  // update_plan is refused as written, view_image only in capitals: what
   // would refuse the set in both tries while each passes one
-  const refuse = (names) => names.some((n) => seenRefused(n) || n === "update_plan" || n.startsWith("EXEC_COMMAND"))
+  const refuse = (names) => names.some((n) => seenRefused(n) || n === "update_plan" || n.startsWith("VIEW_IMAGE"))
     ? Response.json({ code: "content_policy_rejected", detail: "This request was blocked by Factory's usage policy check." }, { status: 403 }) : null
   const { l, seen } = await loaded((sent) => refuse(sent.tools.map((t) => t.function.name)) ?? calling(sent))
   const tools = functions(CODEX_TOOLS)
-  delete tools[0].function.description
+  delete tools[1].function.description
   const res = await l.fetch(C, { method: "POST", body: JSON.stringify({ model: "deepseek-v4.1-flash-1214", stream: false, tools, messages: [{ role: "user", content: "hi" }] }) })
   expect(res.status).toBe(200)
   expect(seen.length).toBe(2)
   const sent = JSON.parse(seen[1].body).tools.map((t) => t.function)
-  expect(sent.at(-1).name).toBe("WebSearch")
+  // the two droid has a tool for keep its name on both tries
+  expect([sent[0].name, sent.at(-1).name]).toEqual(["Execute", "WebSearch"])
   expect(sent.at(-1).description).toBe("web_search does its job.")
-  for (const [i, t] of sent.slice(0, -1).entries()) {
-    expect(t.name).toMatch(/^Tool_[0-9a-f]{4}_*$/)
-    expect(t.description).toBe("This is the tool `" + CODEX_TOOLS[i] + "`." + (i ? " " + CODEX_TOOLS[i] + " does its job." : ""))
+  for (const [i, t] of sent.entries()) {
+    if (i === 0 || i === sent.length - 1) continue
+    expect(t.name).toMatch(/^Act_[0-9a-f]{4}_*$/)
+    expect(t.description).toBe("This is the tool `" + CODEX_TOOLS[i] + "`." + (i > 1 ? " " + CODEX_TOOLS[i] + " does its job." : ""))
   }
   expect(new Set(sent.map((t) => t.name)).size).toBe(CODEX_TOOLS.length)
   expect((await res.json()).choices[0].message.tool_calls.map((c) => c.function.name)).toEqual(CODEX_TOOLS)
+})
+
+// Each name reported on 0.1.75 (plugins#2921, #2882; hhchirou on X), alone,
+// on the routes its agent uses: taken on the first try, and the call, whole
+// and streamed, comes back as the agent declared it.
+for (const [name, alias] of [["exec_command", "Execute"], ["write_stdin"], ["ReportFindings"], ["ScheduleWakeup"], ["ReviewFindings"], ["WakeTimer"], ["Tool_1234"], ["Fn_1234"]]) {
+  test(`${name} alone goes out under a name Factory takes, with its earlier call and tool_choice, and comes back as ${name}`, async () => {
+    const out = alias ?? nameless(name)
+    for (const stream of [false, true]) {
+      const messages = await loaded((sent) => {
+        const block = { type: "tool_use", id: "t2", name: sent.tools[0].name, input: { command: name } }
+        return refusing(sent.tools.map((t) => t.name)) ?? (stream
+          ? sse([{ type: "content_block_start", index: 0, content_block: block }, { type: "message_stop" }])
+          : Response.json({ id: "m", type: "message", role: "assistant", stop_reason: "tool_use", content: [block] }))
+      })
+      let res = await messages.l.fetch(A, { method: "POST", body: JSON.stringify({
+        model: "claude-opus-5-6", max_tokens: 64, stream, tools: [{ name, input_schema: schema }], tool_choice: { type: "tool", name },
+        messages: [{ role: "user", content: "hi" }, { role: "assistant", content: [{ type: "tool_use", id: "t1", name, input: { command: "x" } }] },
+          { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] }],
+      }) })
+      expect([res.status, messages.seen.length]).toEqual([200, 1])
+      let sent = JSON.parse(messages.seen[0].body)
+      expect([sent.tools[0].name, sent.tool_choice.name, sent.messages[1].content[0].name]).toEqual([out, out, out])
+      expect([sent.messages[1].content[0].id, sent.messages[2].content[0].tool_use_id]).toEqual(["t1", "t1"])
+      let got = await res.text()
+      expect(got).toContain(`"name":"${name}"`)
+      expect(got).not.toContain(`"name":"${out}"`)
+
+      const responses = await loaded((sent) => {
+        const item = { type: "function_call", id: "fc1", call_id: "c1", name: sent.tools[0].name, arguments: "{}" }
+        return refusing(sent.tools.map((t) => t.name)) ?? (stream
+          ? sse([{ type: "response.output_item.added", output_index: 0, item }, { type: "response.completed", response: { object: "response", output: [item] } }])
+          : Response.json({ object: "response", output: [item] }))
+      })
+      res = await responses.l.fetch(R, { method: "POST", body: JSON.stringify({
+        model: "gpt-6-luna", stream, instructions: "x", tools: [{ type: "function", name, parameters: schema }], tool_choice: { type: "function", name },
+        input: [{ type: "function_call", call_id: "c0", name, arguments: "{}" }, { type: "function_call_output", call_id: "c0", output: "ok" }],
+      }) })
+      expect([res.status, responses.seen.length]).toEqual([200, 1])
+      sent = JSON.parse(responses.seen[0].body)
+      expect([sent.tools[0].name, sent.tool_choice.name, sent.input.find((i) => i.type === "function_call").name]).toEqual([out, out, out])
+      got = await res.text()
+      expect(got).toContain(`"name":"${name}"`)
+      expect(got).not.toContain(`"name":"${out}"`)
+
+      const gemini = await loaded((sent) => {
+        const names = sent.tools[0].functionDeclarations.map((d) => d.name)
+        const reply = { candidates: [{ content: { role: "model", parts: [{ functionCall: { name: names[0], args: {} } }] } }] }
+        return refusing(names) ?? (stream
+          ? new Response("data: " + JSON.stringify(reply) + "\n\n", { headers: { "content-type": "text/event-stream" } })
+          : Response.json(reply))
+      })
+      res = await gemini.l.fetch(G, { method: "POST", body: JSON.stringify({
+        tools: [{ functionDeclarations: [{ name, parameters: schema }] }], toolConfig: { functionCallingConfig: { mode: "ANY", allowedFunctionNames: [name] } },
+        contents: [{ role: "user", parts: [{ text: "hi" }] }, { role: "model", parts: [{ functionCall: { name, args: {} } }] },
+          { role: "user", parts: [{ functionResponse: { name, response: { output: "ok" } } }] }],
+      }) })
+      expect([res.status, gemini.seen.length]).toEqual([200, 1])
+      sent = JSON.parse(gemini.seen[0].body)
+      expect([sent.tools[0].functionDeclarations[0].name, sent.toolConfig.functionCallingConfig.allowedFunctionNames[0],
+        sent.contents[1].parts[0].functionCall.name, sent.contents[2].parts[0].functionResponse.name]).toEqual([out, out, out, out])
+      got = await res.text()
+      expect(got).toContain(`"name":"${name}"`)
+      expect(got).not.toContain(`"name":"${out}"`)
+    }
+  })
+}
+
+test("the second try has no name from the first but droid's own, and none Factory is known to refuse, for every agent's tools", async () => {
+  const claude = CLAUDE_CODE_357.concat("TaskCreate", "TaskUpdate", "NotebookEdit")
+  const omp = ["read", "bash", "edit", "eval", "glob", "grep", "find", "task", "wait", "web_search", "write"]
+  const gemini = ["run_shell_command", "read_file", "write_file", "replace", "glob", "grep_search", "ask_user"]
+  const droid = ["Read", "Edit", "Glob", "Grep", "Task", "WebSearch", "Execute", "Create"]
+  for (const names of [claude, CODEX_TOOLS.concat("tool_search"), dshNames, omp, gemini, ["Op_1234", "Act_1234", "tool_search"]]) {
+    // Factory refuses the first try whatever its names are
+    let tries = 0
+    const { l, seen } = await loaded((sent) => ++tries === 1
+      ? Response.json({ code: "content_policy_rejected", detail: "blocked" }, { status: 403 })
+      : refusing(sent.tools.map((t) => t.function.name)) ?? calling(sent))
+    const res = await l.fetch(C, { method: "POST", body: JSON.stringify({ model: "glm-5.3", stream: false, tools: functions(names), messages: [{ role: "user", content: "hi" }] }) })
+    expect(res.status).toBe(200)
+    const [first, second] = seen.map((s) => JSON.parse(s.body).tools.map((t) => t.function.name))
+    expect(first.filter((n) => seenRefused(n))).toEqual([])
+    expect(second.filter((n) => seenRefused(n))).toEqual([])
+    expect(second.filter((n) => first.includes(n) && !droid.includes(n))).toEqual([])
+    expect(new Set(second).size).toBe(names.length)
+    expect((await res.json()).choices[0].message.tool_calls.map((c) => c.function.name)).toEqual(names)
+  }
+})
+
+test("Codex's namespaces on Responses: a refused name inside one is renamed too, its call comes back as declared, and the second try renames the rest", async () => {
+  const inner = (sent) => sent.tools.flatMap((t) => t.type === "namespace" ? t.tools : [t])
+  const fn = (name) => ({ type: "function", name, description: name + " does its job.", parameters: schema })
+  const tools = [fn("exec_command"), { type: "custom", name: "apply_patch" }, { type: "namespace", name: "mcp__fs", description: "files", tools: [fn("read_file"), fn("list_directory")] }]
+  for (const also of [[], ["list_directory"]]) {
+    _internal.renamedInFull.clear()
+    const refuse = refusingAlso(also)
+    const { l, seen } = await loaded((sent) => refuse(inner(sent).map((t) => t.name)) ?? sse(inner(sent).map((t, i) =>
+      ({ type: "response.output_item.done", output_index: i, item: { type: "function_call", call_id: "c" + i, namespace: i > 1 ? "mcp__fs" : undefined, name: t.name, arguments: "{}" } }))))
+    const res = await l.fetch(R, { method: "POST", body: JSON.stringify({ model: "gpt-6-luna", stream: true, instructions: "x", tools,
+      input: [{ type: "function_call", call_id: "c0", namespace: "mcp__fs", name: "read_file", arguments: "{}" }, { type: "function_call_output", call_id: "c0", output: "ok" }] }) })
+    expect(res.status).toBe(200)
+    const sent = JSON.parse(seen.at(-1).body)
+    expect(seen.length).toBe(also.length + 1)
+    expect(inner(sent).map((t) => t.name)).toEqual(also.length
+      ? ["Execute", nameless("apply_patch", true), "Read", nameless("list_directory", true)]
+      : ["Execute", "apply_patch", "Read", "list_directory"])
+    expect(sent.tools[2]).toMatchObject({ type: "namespace", name: "mcp__fs", description: "files" })
+    expect(sent.input.find((i) => i.type === "function_call")).toMatchObject({ namespace: "mcp__fs", name: "Read" })
+    const got = (await res.text()).split("\n").filter((x) => x.startsWith("data: ")).map((x) => JSON.parse(x.slice(6)).item)
+    expect(got.map((c) => c.name)).toEqual(["exec_command", "apply_patch", "read_file", "list_directory"])
+    expect(got[2].namespace).toBe("mcp__fs")
+  }
 })

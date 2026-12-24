@@ -229,28 +229,27 @@ leading underscores (`_read`); dsh declares seven of them. On 2026-11-28
 `advisor` and `advisor_tool` were refused while `ADVISOR` and `Advisor` were
 taken: Factory matches some names as a prefix, case-sensitively. Since
 2026-12-23 Claude Code's `AskUserQuestion`, `ReportFindings` and
-`ScheduleWakeup` are refused, and the first and last in capitals with a
-suffix too; they go as `AskUser`, `ReviewFindings` and `WakeTimer`. Since
-2026-12-24 Codex's `tool_search` is refused; it goes as
-`search_available_tools`. The plugin
-declares such a tool under droid's own name for the job (`Execute` for `Bash`, `Create` for `Write`,
-`Task` for `Agent`, `Read` for `read`, ...), or, when droid has none or the
-request already declares it, under its name in capitals with a suffix drawn
-from the process (`TASKCREATE_3f9a`, `ADVISOR_3f9a`), so the alias never
-begins with a refused name (a name already in capitals goes in title case,
-`Advisor_3f9a`, and one refused in capitals as well as `Tool_3f9a`). It renames the tool's earlier calls and
+`ScheduleWakeup` are refused, and since 2026-12-24 Codex's `tool_search`,
+`exec_command` and `write_stdin`, along with names earlier versions of the
+plugin sent instead (`ReviewFindings`, `WakeTimer`, `Tool_3f9a`, and capitals
+with a suffix such as `REPORTFINDINGS_3f9a`). The plugin declares such a tool
+under droid's own name for the job (`Execute` for `Bash` and `exec_command`,
+`Create` for `Write`, `Task` for `Agent`, `Read` for `read`, ...), or under
+one seen taken (`AskUser`, `search_available_tools`), or, when there is none
+or the request already declares it, as `Op_3f9a`: a suffix drawn from the
+process, with the tool's own name put before its description so the model
+still knows which one the prompt means. Tools inside a Codex namespace are
+renamed the same way. It renames the tool's earlier calls and
 `tool_choice` to match and gives the caller its own name back in every reply,
 streamed or not. The lists are in `tool-names.mjs`.
 
 Factory adds names without notice. A request refused while it declares tools
 goes once more with every tool renamed (droid's own names kept): to droid's
-name for the job, or to `Tool_3f9a`, with the tool's own name put before its
-description so the model still knows which one the prompt means. The capitals
-aren't used there, since Factory refuses some names only in capitals. That
-includes MCP tools, because Factory can start refusing one of their
-exact names too. If that is taken, the same tool set goes renamed in full for
-the rest of the process; if it is refused again, the refusal is about what the
-request says, and that is the answer.
+name for the job, or to `Act_3f9a`, so apart from droid's names it sends none
+the first try did. That includes MCP tools, because Factory can start refusing
+one of their exact names too. If that is taken, the same tool set goes renamed
+in full for the rest of the process; if it is refused again, the refusal is
+about what the request says, and that is the answer.
 
 ## DeepSeek Harness (dsh)
 

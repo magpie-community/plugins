@@ -12,6 +12,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { FactoryAuthPlugin } from "./index.mjs"
+import { nameless } from "./tool-names.mjs"
 
 const real = globalThis.fetch
 afterEach(() => (globalThis.fetch = real))
@@ -51,7 +52,10 @@ test("Codex's real request for a Gemini model reaches Factory with its prompt ad
   // the user's turn and the tools go on as Codex sent them otherwise
   const before = JSON.parse(CODEX)
   expect(body.contents).toEqual(before.contents)
-  expect(body.tools[0].functionDeclarations.map((d) => d.name)).toEqual(before.tools[0].functionDeclarations.map((d) => d.name))
+  // but for the two names Factory refuses since 2026-12-24 (plugins#2921)
+  const sent = { exec_command: "Execute", write_stdin: nameless("write_stdin") }
+  expect(before.tools[0].functionDeclarations.map((d) => d.name)).toEqual(expect.arrayContaining(Object.keys(sent)))
+  expect(body.tools[0].functionDeclarations.map((d) => d.name)).toEqual(before.tools[0].functionDeclarations.map((d) => sent[d.name] ?? d.name))
 })
 
 test("a client's prompt reads the same to Factory on the Gemini route as on the Responses route", async () => {
