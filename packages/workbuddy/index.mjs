@@ -5031,6 +5031,34 @@ const FREE_WINDOW_AI = {
   unit: "",
 }
 
+// WorkBuddy AI has a second free token window, kimi-k3.2-flash's (free at
+// x0.00): a fifth as long as deepseek's and about half its size. Measured
+// 2026-12-24 on eleven Free-plan accounts, refused at 24,915,440 to
+// 25,622,150 tokens counted the same way (in + cache_read + out; 93% of it
+// cache_read). All eleven refusals named a reset exactly 5 hours after the
+// account's first request in the window, and one account answered again at
+// 16:47:23 after a reset it named 16:30:58: the window is fixed, 5 hours
+// from its first request, and the next opens at the first request after it
+// ends, as deepseek's does. Only kimi-k3.2-flash was measured:
+// kimi-k3.2-flash-paid (x0.10) was not, and nothing says it shares this
+// window.
+const KIMI_WINDOW_AI = {
+  provider: "workbuddy-ai",
+  model: "kimi-k3.2-flash",
+  aliases: [],
+  cap: 25e6,
+  // its window's length in ms (FREE_WINDOW_SPAN is the default, 24h)
+  span: 5 * 3600 * 1000,
+  name: "kimi-k3.2-flash tokens (est.)",
+  refusedName: "kimi-k3.2-flash tokens",
+  short: "~25M",
+  unit: "",
+}
+
+// AI_WINDOWS are the WorkBuddy AI windows, each counted on its own rows and
+// each its own card.
+const AI_WINDOWS = [FREE_WINDOW_AI, KIMI_WINDOW_AI]
+
 // aiWindowApplies says whether a model's window still applies to an account
 // whose model list is `list` (liveModels' shape), or null for no list read.
 // With a list it applies only while the model is in it and not priced: once
@@ -5120,15 +5148,18 @@ function freeWindowOf(rows, account, now = Date.now(), win = FREE_WINDOW_AI) {
   )
   if (!mine.length) return null
 
+  // the window's length: deepseek's default 24h, kimi-k3.2-flash's 5h
+  const span = win.span ?? FREE_WINDOW_SPAN
+
   const at = (r) => {
     const t = Date.parse(r.t)
     return Number.isFinite(t) ? t : 0
   }
   const counted = (r) => (r.in ?? 0) + (r.cache_read ?? 0) + (r.out ?? 0)
-  // two rows a day apart: the first of them opened a window that has ended by
-  // the second. Written as a function so that no minifier folds the
+  // two rows a span apart: the first of them opened a window that has ended
+  // by the second. Written as a function so that no minifier folds the
   // subtraction into the comparison.
-  const apart = (a, b) => a - b >= FREE_WINDOW_SPAN
+  const apart = (a, b) => a - b >= span
 
   // a refusal names the end of the window it refused in
   const edges = []
@@ -5176,7 +5207,7 @@ function freeWindowOf(rows, account, now = Date.now(), win = FREE_WINDOW_AI) {
     if (i && !apart(at(answered[i]), at(answered[i - 1]))) continue
     const h = head(i)
     if (h === null) continue
-    if (h.start + FREE_WINDOW_SPAN <= now) continue // lapsed before now
+    if (h.start + span <= now) continue // lapsed before now
     w = h
     break
   }
@@ -5184,7 +5215,7 @@ function freeWindowOf(rows, account, now = Date.now(), win = FREE_WINDOW_AI) {
   const used = w?.used
   if (!(start > 0)) return null
 
-  const end = start + FREE_WINDOW_SPAN
+  const end = start + span
   if (now >= end) return null // lapsed: nothing is exhausted, a new window opens on the next request
 
   const card = (amount, resetsAt, refused) => windowCard(win, amount, resetsAt, refused)
@@ -5228,7 +5259,7 @@ function windowCard(win, amount, resetsAt, refused) {
           display: `${tokensShort(amount)} / ${win.short}`,
         }),
     resetsAt: new Date(resetsAt).toISOString(),
-    span: FREE_WINDOW_SPAN / 1000,
+    span: (win.span ?? FREE_WINDOW_SPAN) / 1000,
     // the window's own model and the ids that share it, so magpie's exact
     // match finds every id it limits
     models: [win.model, ...win.aliases],
@@ -5664,7 +5695,7 @@ function drained(reader, then) {
 }
 
 // LEDGER_TRACKS are the windows the ledger is read for, all in one read
-const LEDGER_TRACKS = [FREE_WINDOW_AI, ...CN_WINDOWS]
+const LEDGER_TRACKS = [...AI_WINDOWS, ...CN_WINDOWS]
 
 function trackOf(win) {
   return `${win.provider}|${win.model}`
@@ -7968,7 +7999,7 @@ function makePlugin(site) {
             // known is the list spareFree read for this poll: no request
             // of its own (none read: shown, as the card names its model and
             // says it is an estimate)
-            const wins = site.ai ? [FREE_WINDOW_AI].filter((w) => aiWindowApplies(known, w)) : cnWindows(cnEstimate())
+            const wins = site.ai ? AI_WINDOWS.filter((w) => aiWindowApplies(known, w)) : cnWindows(cnEstimate())
             for (const win of wins) {
               const rows = await freeWindowRows(account, Date.now(), process.cwd(), process.env, homedir(), win)
               // CN_ESTIMATE on: a routed card from the sum, or unknown
@@ -8251,4 +8282,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }

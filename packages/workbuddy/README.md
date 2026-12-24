@@ -671,7 +671,7 @@ credits are read from the enterprise meter
 page reads: the cycle's credits used of its limit, and when the cycle
 resets (magpie #1904).
 
-## The free model's daily window (both builds)
+## The free models' token windows (both builds)
 
 The credits above are not the only limit. `deepseek-v4.1-flash` is served at
 `x0.00` and costs the plan nothing, yet WorkBuddy AI refuses it long before
@@ -690,14 +690,15 @@ magpie's `usage.jsonl` and gives it to the card as
 **deepseek-v4.1-flash tokens (est.)** (~50M) beside **Credits**, while the
 account's model list has deepseek-v4.1-flash at x0.00. Once the list prices
 it or drops it, the card goes, and no other free model takes its count or
-cap: nothing has measured another model's window (plugins#1567). `quota alert` and `magpie quota` show it too; before,
+cap: each measured model has a window of its own (plugins#1567; the
+kimi-k3.2-flash window is below). `quota alert` and `magpie quota` show it too; before,
 the card read 0% on an account that was already refused.
 
 What is measured, and what is easy to read wrongly:
 
 - **`cache_read` counts.** Prompt and completion alone are 20× smaller and
   never approach the cap, so a window read that way looks empty while full.
-- **The window is fixed, not sliding.** It runs 24 hours from the first
+- **The window is fixed, not sliding.** It runs 24 hours (kimi's 5, below) from the first
   request answered after the previous window ended, not from the reset
   instant; a gap between the two means the new window starts later.
 - **`deepseek-v4.1-flash-sg` shares the window.** It is the paid id of the
@@ -764,6 +765,23 @@ What is measured, and what is easy to read wrongly:
 
 A window that has lapsed reports nothing rather than 0%: nothing is
 exhausted, and the next request opens a fresh one.
+
+### kimi-k3.2-flash's 5-hour window
+
+`kimi-k3.2-flash` is served at `x0.00` too and has a token window of its
+own, measured 2026-12-24: eleven Free-plan accounts on WorkBuddy AI were
+refused at 24,915,440 to 25,622,150 tokens, counted the same way (in +
+cache_read + out; 93% of it cache_read). The window is **5 hours**, not 24:
+all eleven refusals named a reset exactly 5h after the account's first
+request in the window, and one account answered again 16 minutes after the
+reset it named, opening the next window. Its card is
+**kimi-k3.2-flash tokens (est.)** (~25M) beside **Credits** and the deepseek
+card: the sum is shown and set aside, and a refusal still wins, as above.
+25e6 is an estimate within 3% — the eleven accounts were refused at
+24.92M–25.62M — and WorkBuddy can move it without saying so.
+
+Only `kimi-k3.2-flash` was measured; `kimi-k3.2-flash-paid` (`x0.10`) was
+not, and nothing says it shares this window.
 
 ### The China build's windows (measured, shown only when refused)
 
