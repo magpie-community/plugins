@@ -813,6 +813,11 @@ page the realm bills on:
 - **What it shows:** one Credits window: the credits used of the packs'
   total, with the share, which magpie shows as used or left like
   WorkBuddy's.
+- **Packs that end later (since 0.2.91):** the window's reset is the
+  soonest end of a pack with credits left, and it says how many credits are
+  in packs that end after it (`outlasts`). magpie's Use before expiry then
+  hurries only the credits that end first; it took all of them as lost at
+  that end before (plugins#2910). A pack that names no end isn't counted.
 - **Free credits (since 0.2.70):** the window says `free` while a live pack
   with credits left was given for nothing: Trae charged nothing for it
   (`charge_amount` 0, as the monthly 每月登录赠送 pack and each 签到奖励

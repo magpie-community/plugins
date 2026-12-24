@@ -241,7 +241,7 @@ const SITES = {
               aside: true,
             }
             if (c.until) w.resetsAt = new Date(c.until).toISOString()
-            if (c.until && c.lapsing > 0) Object.assign(w, { runsOutAt: new Date(c.until).toISOString(), runsOut: round(c.lapsing) })
+            if (c.until && c.lapsing > 0) Object.assign(w, { runsOutAt: new Date(c.until).toISOString(), runsOut: round(c.lapsing), ...(round(c.outlasts) > 0 ? { outlasts: round(c.outlasts) } : {}) })
             windows.push(w)
           }
           if (windows.length) out.windows = windows
@@ -263,7 +263,7 @@ const SITES = {
           // English balance line beside it (yetone/magpie#694)
           const w = { name: "Credits", used: Math.max(0, Math.min(100, (c.used / c.limit) * 100)), amount: round(c.used), limit: round(c.limit), unit: "credits" }
           if (c.until) w.resetsAt = new Date(c.until).toISOString()
-          if (c.until && c.lapsing > 0) Object.assign(w, { runsOutAt: new Date(c.until).toISOString(), runsOut: round(c.lapsing) })
+          if (c.until && c.lapsing > 0) Object.assign(w, { runsOutAt: new Date(c.until).toISOString(), runsOut: round(c.lapsing), ...(round(c.outlasts) > 0 ? { outlasts: round(c.outlasts) } : {}) })
           // no pack with credits left: they can come again with the next
           // day's check-in, so the window turns over then (OUT), and a
           // reading after a check-in or a pack bought, its reset later,
@@ -5034,12 +5034,19 @@ const effortOf = (levels, effort) => {
 // paid plan's own pack (plans: the realm's [product_type, identity] table,
 // identity 0 being Free). A paid plan's pack is never counted free, so an
 // answer that left charge_amount at 0 on one can't make a paid account free.
+//
+// outlasts is the credits left in packs that end after until, at most all
+// that is left. The window's reset is until, and magpie takes everything
+// left as lost at a window's reset unless told what outlasts it, so 2.51
+// credits ending first made it hurry the other 300 too (#2910). A pack
+// naming no end it can read isn't counted, as in the WorkBuddy plugin.
 function credits(v, now = Date.now(), plans = []) {
   let limit = 0
   let used = 0
   let unlimited = false
   let soonest = 0
   let lapsing = 0
+  let dated = 0 // left in every live pack that names its end
   let free = false
   // a pack with credits left that hasn't ended (one naming no end counts)
   let live = false
@@ -5062,10 +5069,12 @@ function credits(v, now = Date.now(), plans = []) {
     // (#718: a TraeCode CN account's sign-in rewards are 31-day packs of
     // 100, one a day)
     const rest = l === -1 ? 0 : Math.max(0, l - Math.max(0, u))
+    dated += rest
     if (!soonest || end < soonest) (soonest = end), (lapsing = rest)
     else if (end === soonest) lapsing += rest
   }
-  return { limit, used, unlimited, until: soonest, lapsing, free, live }
+  const outlasts = Math.max(0, Math.min(dated - lapsing, limit - used))
+  return { limit, used, unlimited, until: soonest, lapsing, outlasts, free, live }
 }
 
 // drainedOf is whether a credits page has packs and none with credits left
