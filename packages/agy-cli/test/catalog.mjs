@@ -1576,6 +1576,7 @@ test("Orchestrator 开放时列出并带 limit，会话放行 exit_plan_mode / e
     assert.match(seen[0].gate, /exit_plan_mode/)
     assert.match(seen[0].gate, /enter_plan_mode/)
     assert.match(seen[0].agents, /exit_plan_mode and enter_plan_mode/)
+    assert.match(seen[0].agents, /due to a server restart is about Antigravity's own process only/)
     assert.equal(seen[0].exitPerm, "allow")
     assert.equal(seen[0].enterPerm, "allow")
     assert.equal(seen[0].shellPerm, "deny")
