@@ -3086,6 +3086,11 @@ async function turnBilling(a, site, session, { usage = null, signal = null, wait
     // has not read before, or one whose session names the turn (a caller that
     // names no conversation) - and is reported as it is. One that holds more
     // is the conversation's, and is only the baseline of the turns after it.
+    // A fresh session's turn of several calls is booked with every call's
+    // prompt together, while its usage has the first one's (turnUsage), so
+    // its cache is taken at that share: clamped alone, it would read as a
+    // prompt that came from the cache whole.
+    if (fresh && record.cacheRead != null && asked > 0 && record.input > asked) return { credits: record.credits, cacheRead: clampCache(Math.round((record.cacheRead * asked) / record.input)) }
     return fresh || ownCharge(record, usage) ? { credits: record.credits, cacheRead: clampCache(record.cacheRead) } : null
   }
   const share = (now, then) => Math.max(0, (now ?? 0) - (then ?? 0))

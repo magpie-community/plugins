@@ -503,8 +503,8 @@ for (const stream of [false, true]) {
 // A multi-call agent-v3 turn (plugins#2860) sums both calls in its commercial
 // record so record.input exceeds turnUsage's first prompt_tokens: fresh
 // single-turn billing must still wait past a half-settled read, report the
-// settled credits, and clamp cached_tokens to the turn's prompt_tokens.
-test("the agent task's multi-call turn waits for settlement and clamps cached_tokens", async () => {
+// settled credits, and take cached_tokens at the first prompt's share.
+test("the agent task's multi-call turn waits for settlement and shares cached_tokens out", async () => {
   f = fakeTrae()
   f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
   f.route(TASK, () => sse([["thought", { thought: "ok" }], counted(1000, 200, 150), counted(1210, 50, 10), ["turn_completion", { task_completion: true }]]))
@@ -530,6 +530,7 @@ test("the agent task's multi-call turn waits for settlement and clamps cached_to
   const body = await (await send({ model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] })).json()
   expect(asks).toBe(2)
   expect(body.usage.credit).toBe(0.18)
-  expect(body.usage.prompt_tokens_details.cached_tokens).toBe(1000)
+  // 1800 of the 2210 both calls sent, at the first one's 1000
+  expect(body.usage.prompt_tokens_details.cached_tokens).toBe(814)
   expect(body.usage.magpie_cache_unknown).toBeUndefined()
 })
