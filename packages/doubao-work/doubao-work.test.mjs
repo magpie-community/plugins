@@ -596,17 +596,60 @@ test("READ reads the device the 147 build mentions in the editor where the mode 
   expect(both.mode).toBe("本地电脑")
 })
 
-// A build with no mode button must not fail the request before sending: the
-// 147 build keeps the device in the editor, and there is nothing to switch.
-test("a build with no mode button still sends the request (#2618)", async () => {
-  const page = fakePage([{ sends: 1, reply: true, acts: [], mode: "本地电脑", text: "好", reasoning: "", finished: true }], {
-    steps: { cloud: "" },
-  })
+// fakeEditor is the 147 build's new task: no mode button, the device a
+// mention in the editor. devices are the labels it reads in turn (the last
+// one kept, null for none); written is what insertContent put there.
+function fakeEditor({ devices, drops = false }) {
+  const mention = (label) => ({ type: "inputEngineMention", attrs: { id: "environment://device?did=&app_id=0&device_class=1", label, mentionType: "device" } })
+  let reads = 0, written = null
+  const editor = {
+    getJSON() {
+      if (written) return { type: "doc", content: written }
+      const label = devices[Math.min(reads++, devices.length - 1)]
+      return { type: "doc", content: [{ type: "paragraph", content: label ? [mention(label)] : [] }] }
+    },
+    getText: () => (written ?? []).map((p) => p.content.map((n) => n.text ?? "").join("")).join("\n"),
+    chain() {
+      const c = { clearContent: () => ((written = []), c), insertContent: (v) => ((written = JSON.parse(JSON.stringify(drops ? v.map((p) => ({ ...p, content: p.content.filter((n) => n.type === "text") })) : v))), c), focus: () => c, run: () => true }
+      return c
+    },
+  }
+  const document = { querySelectorAll: (s) => (s === ".ProseMirror" ? [{ editor }] : []), querySelector: (s) => (s === ".ProseMirror" ? { editor } : null), body: {} }
+  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, setTimeout: (f) => setTimeout(f, 0), Promise, JSON, String, Object, Set, Array, location: { href: "" }, performance: { getEntriesByType: () => [] } })
+  return { run, written: () => written, mention }
+}
+
+test("CLOUD goes on where the 147 build's editor names 云电脑, and on nothing else (#2618)", async () => {
+  expect(await fakeEditor({ devices: ["云电脑"] }).run(CLOUD)).toBe("")
+  // the mention can come after the editor does, or change as the task opens
+  expect(await fakeEditor({ devices: [null, null, "本地电脑", "云电脑"] }).run(CLOUD)).toBe("")
+  expect(await fakeEditor({ devices: ["云电脑", "本地电脑"] }).run(CLOUD)).toBe("the editor's device is 本地电脑, not 云电脑")
+  expect(await fakeEditor({ devices: ["Mac"] }).run(CLOUD)).toBe("the editor's device is Mac, not 云电脑")
+  expect(await fakeEditor({ devices: [null] }).run(CLOUD)).toBe("no mode button")
+})
+
+test("a request whose device isn't the cloud is refused before anything is typed (#2618)", async () => {
+  const page = fakePage([{ sends: 1, reply: true, acts: [], mode: "本地电脑", text: "好", reasoning: "", finished: true }], { steps: { cloud: "the editor's device is 本地电脑, not 云电脑" } })
   const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1 })
-  const out = await d.ask("hi")
-  expect(out.text).toBe("好")
-  // nothing was clicked to switch the mode: there was no button to click
-  expect(page.calls).toContain(CLOUD)
+  await expect(d.ask("hi")).rejects.toThrow("the editor's device is 本地电脑, not 云电脑")
+  expect(page.calls.some((c) => c.includes("insertContent"))).toBe(false)
+  expect(page.calls).not.toContain(SEND)
+})
+
+test("the prompt goes in after the editor's device, which stays (#2618)", async () => {
+  const cloud = fakeEditor({ devices: ["云电脑"] })
+  expect(await cloud.run(fill("one\n\ntwo"))).toBe(8)
+  expect(cloud.written()).toEqual([
+    { type: "paragraph", content: [cloud.mention("云电脑"), { type: "text", text: "one" }] },
+    { type: "paragraph", content: [] },
+    { type: "paragraph", content: [{ type: "text", text: "two" }] },
+  ])
+  // an editor with no device in it is written as before
+  const old = fakeEditor({ devices: [null] })
+  expect(await old.run(fill("one"))).toBe(3)
+  expect(old.written()).toEqual([{ type: "paragraph", content: [{ type: "text", text: "one" }] }])
+  // a device the editor doesn't take back is said, and nothing is sent
+  expect(await fakeEditor({ devices: ["云电脑"], drops: true }).run(fill("one"))).toBe(-2)
 })
 
 // The 147 build renamed the 推理强度 levels (较快 / 均衡 / 深度): the same

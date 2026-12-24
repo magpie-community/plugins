@@ -536,14 +536,19 @@ export const CLOUD = js(`
     }
     return last;
   };
-  // The 147 build of 豆包工作 has no mode button: the device the task runs
-  // on is a mention in the editor, and there is nothing to switch then
-  // (#2618). The plugin claims no cloud either: where the task runs is what
-  // the task's own messages say (READ), and a task that leaves the cloud is
-  // stopped there. The button is looked for a moment first: the page
-  // replaces it as it renders (#1908).
-  for (let i = 0; i < 5 && !modeBtn(); i++) await wait(100);
-  if (!modeBtn()) return "";
+  // The 147 build of 豆包工作 has no mode button: the device a task runs on
+  // is a mention in the editor (#2618). A request goes on only once that
+  // names the cloud, read the same three times as the button is. This
+  // computer, another device or none at all is said before anything is
+  // typed: a task sent there could act here before READ sees where it runs.
+  // The button is looked for as well meanwhile, as the page replaces it
+  // while it renders (#1908).
+  for (let i = 0, same = 0; i < 30 && !modeBtn(); i++) {
+    same = cloud(device()) ? same + 1 : 0;
+    if (same >= 3) return "";
+    await wait(100);
+  }
+  if (!modeBtn()) return device() ? "the editor's device is " + device() + ", not 云电脑" : "no mode button";
   const now = await settled();
   if (now === null) return "no mode button";
   if (cloud(now)) return "";
@@ -707,8 +712,8 @@ export const EFFORT = (name) =>
   // every request once the model's name left the button. The 147 build
   // renamed the levels (较快 / 均衡 / 深度), so the readback knows both
   // their names (#2618).
-  const LEVELS = ["低", "中", "高", "极高", "最高", "较快", "均衡", "深度"];
-  const CANON = {"较快":"低","均衡":"中","深度":"高"};
+  const CANON = ${JSON.stringify(ALIASES)};
+  const LEVELS = ${JSON.stringify([...EFFORTS.map(([n]) => n), ...Object.keys(ALIASES)])};
   const now = () => { const t = b.innerText.split("\\n").map((x) => x.trim()).filter(Boolean).find((x) => LEVELS.includes(x)); return t ? (CANON[t] || t) : ""; };
   if (now() === want) return "";
   const esc = () => { for (let i = 0; i < 2; i++) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); };
@@ -845,11 +850,14 @@ export const fill = (text) =>
   if (!ed) return -1;
   const lines = ${JSON.stringify(String(text).split("\n"))};
   // the device the task runs on is a mention in the editor on the 147 build
-  // of 豆包工作 (#2618): clearing the editor would drop it, so the device
-  // mentions are written again with the prompt
-  const kept = devices().map((n) => ({ type: "paragraph", content: [n] }));
-  const paragraphs = lines.map((l) => ({ type: "paragraph", content: l ? [{ type: "text", text: l }] : [] }));
-  ed.chain().clearContent(true).insertContent(kept.concat(paragraphs)).focus("end").run();
+  // of 豆包工作 (#2618): clearing the editor drops it, so it is written again
+  // before the prompt's first line, where a person types after it. -2 is a
+  // device that didn't come back: the task could run anywhere then.
+  const kept = devices();
+  const at = device();
+  const paragraphs = lines.map((l, i) => ({ type: "paragraph", content: [...(i ? [] : kept), ...(l ? [{ type: "text", text: l }] : [])] }));
+  ed.chain().clearContent(true).insertContent(paragraphs).focus("end").run();
+  if (device() !== at) return -2;
   return ed.getText({ blockSeparator: "\\n" }).length;
 `)
 
@@ -2069,6 +2077,7 @@ export class Doubao {
       if (failed) throw new DoubaoError(`豆包设置推理强度失败：${failed}`, "doubao_ui")
     }
     const n = await page.eval(fill(prompt))
+    if (n === -2) throw new DoubaoError("写入内容后，豆包输入框里的云电脑标记不见了，没有发送。", "doubao_ui")
     if (n < 0) throw new DoubaoError("豆包的输入框没有找到。", "doubao_ui")
     signal?.throwIfAborted()
     // the send button, as a person sends; Enter when there is none. Enter
