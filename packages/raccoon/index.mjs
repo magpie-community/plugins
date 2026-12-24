@@ -1057,6 +1057,40 @@ function parseCatalog(payload) {
   return out
 }
 
+// Raccoon refuses the model service itself with code 200114, HTTP 403
+// "当前请求无权访问模型服务": on 2026-12-23 six accounts and Raccoon's own
+// desktop client stopped getting a catalog while the balance, the sign-in and
+// the account's other routes all answered 200 (plugins#2917). It is not the
+// 429 family (200108 a rate limit, 200109 a restriction), so no account is
+// rested for it: the read is told apart from a broken answer and the vendor's
+// own words are kept.
+const NO_SERVICE_CODE = 200114
+
+// catalogSaid is the refusal last logged, so a listing refreshed every few
+// minutes doesn't repeat one line each time (plugins#2917).
+let catalogSaid = ""
+
+// refusedCatalog is the error for an answer that is no catalog: Raccoon's
+// 200114 and its words when it declined to serve the model list, the status
+// alone for any other. The list is what a user takes for the plugin working,
+// so the message says which side refused.
+async function refusedCatalog(res) {
+  let text = ""
+  try {
+    text = await res.clone().text()
+  } catch {}
+  let payload = null
+  try {
+    payload = JSON.parse(text)
+  } catch {}
+  const code = [payload?.code, payload?.error?.code].find((c) => c != null && String(c).trim() === String(NO_SERVICE_CODE))
+  if (code != null) {
+    const said = vendorErrorText(payload, "当前请求无权访问模型服务")
+    return new Error(`HTTP ${res.status} [${NO_SERVICE_CODE}] 上游拒绝模型服务：${said}`)
+  }
+  return new Error(`HTTP ${res.status}`)
+}
+
 async function fetchLiveModels(token, accountKey = "", { refresh = false } = {}) {
   const base = llmBase()
   const key = catalogKey(base, accountKey)
@@ -1074,10 +1108,18 @@ async function fetchLiveModels(token, accountKey = "", { refresh = false } = {})
       headers,
       signal: AbortSignal.timeout(10_000),
     })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    if (!res.ok) {
+      const refused = await refusedCatalog(res)
+      if (refused.message !== catalogSaid) {
+        catalogSaid = refused.message
+        console.warn(`raccoon: the account's model list was refused (${refused.message}); serving the built-in list until it reads`)
+      }
+      throw refused
+    }
     const payload = await res.json()
     const models = parseCatalog(payload)
     if (!models.length) throw new Error("empty catalog")
+    catalogSaid = ""
     noteKind(models)
     keepCatalog(key, models)
     return models
