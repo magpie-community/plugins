@@ -23,6 +23,43 @@ In OpenCode, `opencode.json`:
 
 then `opencode auth login`.
 
+## Two sites: `opendesign` and `opendesign-cn`
+
+This package serves two separate Open Design services. Install it once and
+magpie / OpenCode shows two provider ids, each with its own sign-in, API host
+and model catalog:
+
+| Provider id | Site | Sign-in here | This package offers |
+| --- | --- | --- | --- |
+| `opendesign` | Open Design Cloud — open-design.ai (international) | account device sign-in, or a pasted API key | chat and image/video models, the plan's allowance windows and reset cards |
+| `opendesign-cn` | OpenDesign Router — opendesign.cn (China) | a pasted China-site API key | 24 text models over OpenAI-compatible Chat Completions; no allowance card, reset cards or media |
+
+The two sites' accounts, keys, balances and model catalogs are independent: a
+key from either site answers HTTP 401 on the other. The plugin never guesses a
+site from a key — use the provider id of the site the key came from.
+
+### Open Design 中国站 (`opendesign-cn`)
+
+1. Create an API key at [opendesign.cn/cloud/api-keys](https://opendesign.cn/cloud/api-keys).
+   The China console lets an account create one only when its API wallet has
+   credit or a Coding Plan is available.
+2. `magpie plugin login opendesign-cn` and paste the key.
+3. Call `opendesign-cn/<model>` in OpenCode, or pick this provider in magpie.
+
+The base URL is `https://api.opendesign.cn/v1`. Before a key is entered the
+provider seeds the 24 LLM ids from the China catalog (see `models-cn.mjs`);
+with a key it reads `GET /v1/models` at that host and returns only those
+seeded text ids (the site also lists image, video, audio and 3D models, which
+this chat-only first cut does not serve). The reasoning-effort levels in the
+seed are the ones documented on each China model page; they have not been
+exercised with a live key, and neither has the exact `/v1/models` response
+shape. The provider has no allowance or reset-card readout (the China console
+has no API-key-readable allowance endpoint), and it does not declare the
+Responses or Messages protocols. Only the pasted-key method exists — a device
+code or phone-code login is not implemented.
+
+The rest of this README documents `opendesign`, the international provider.
+
 ## What it signs in to
 
 Open Design's cloud is two planes:
@@ -466,6 +503,13 @@ magpie provider test opendesign
 magpie quota                          # opendesign · Design Plan Go · 5h 32% ↻3h
 ```
 
+For the China-site provider:
+
+```
+magpie plugin login opendesign-cn     # paste a key from opendesign.cn/cloud/api-keys
+magpie provider test opendesign-cn
+```
+
 ### Replacing a custom provider
 
 The plugin signs in to the provider id `opendesign`. A **custom provider**
@@ -660,6 +704,19 @@ card. The same blind spot covers another OS user, a different home directory and
 WSL, because the record lives in one user's own directory. The file holds no
 plain key: the account names, the card, workspace and operation ids, and the
 first 16 hex digits of a hash.
+
+## 中文：两个站点
+
+本包同时提供两个互不相同的 provider；安装一次，按凭据所属站点各自登录：
+
+| provider id | 站点 | 登录方式 | 本包提供 |
+| --- | --- | --- | --- |
+| `opendesign` | Open Design Cloud（open-design.ai，国际站） | 账号设备码登录，或粘贴 API Key | 聊天与图像/视频模型、套餐额度窗口与重置卡 |
+| `opendesign-cn` | OpenDesign Router 中国站（opendesign.cn） | 粘贴中国站 API Key | 24 个文本模型，OpenAI 兼容 Chat Completions；没有额度卡、重置卡或媒体模型 |
+
+两站的账号、API Key、余额和模型目录互不互通：任一站点的 key 打到另一站都会得到 HTTP 401。插件不会按 key 猜站点。
+
+中国站：在 https://opendesign.cn/cloud/api-keys 创建 API Key（需要 API 钱包有余额或可用套餐），再执行 `magpie plugin login opendesign-cn` 粘贴。Base URL 是 `https://api.opendesign.cn/v1`。首版只接入 24 个文本模型：登录后用它读取 `GET /v1/models`，只保留 `models-cn.mjs` 里这 24 个 id（中国站另外还有图像、视频、音频和 3D 模型，本版不支持）。seed 里的 reasoning 档位抄自每个中国站模型页的文档，尚未用有效 key 实测；`/v1/models` 的响应形状也未实测。本版不提供额度和重置卡（中国站控制台没有可用 API Key 读取的额度接口），不声明 Responses / Messages 协议，也没有设备码或手机号登录。下面的中文说明属于国际站重置卡功能。
 
 ## 中文
 
