@@ -622,6 +622,11 @@ server error, the 4011 goes out as before. If it refuses the request itself
 refusal goes out instead, with its code, as a 502 or Trae's own status and
 not a 429, and the account's chats still go to the task first (0.2.85).
 
+A host still on 0.2.82 or older answers the same 4011: it needs this
+release or newer. Magpie holds a plugin's automatic update while requests
+keep going through the plugins (up to 12 hours); Update on the Plugins page
+is a user-asked update and is never held (plugins#2905).
+
 The task's body is sealed as the client seals it: AES-256-GCM under the
 client's key with its first 8 bytes XORed with a random salt (sent hex as
 `X-Request-Pin`), the request time in seconds (`X-Requested-At`) as the
@@ -640,9 +645,22 @@ knowing only its prompt (never a fork, and neither when there are two), `query`
 going to `prompt`. Trae's own agent type and reply language are left out where
 the tool has no place for them. Any other call, or one missing something the
 tool requires, goes on as the model made it.
-Trae Global and enterprise seats don't use it. A turn that sends an image is
-not asked of the task (it takes a picture only uploaded, which the plugin
-doesn't do yet); images of earlier turns go as a placeholder line.
+Trae Global and enterprise seats don't use it.
+
+The task takes an image only uploaded, so the plugin uploads it first, as the
+same account (0.2.92, plugins#2836): `get_resource_upload_url` on the billing
+host says where, the bytes are PUT there with the key it gave, and
+`commit_resource_upload_result` says it is there. The task is then asked with
+the image's id, and the prompt says `[Image #N]` where the image stood. That
+is done for the user's newest images, which stay through the tool calls made
+for them, and for those that came since the model last spoke, a tool's result
+too; any earlier one goes as a placeholder line. An id is kept an hour, so an
+image sent again isn't uploaded again. Only a PNG, JPEG, WebP or GIF sent
+inline is uploaded. A turn that asks about an image given as a link, or whose
+upload fails or takes over 30 seconds, is left to `llm_utils_chat` as before,
+and the account's other chats still go to the task first. The calls are those
+of the MIT-licensed trae2api-hub, tried on two accounts by @changjun-zheng;
+**this plugin's own code hasn't been tried on a real account**.
 The task may answer one turn with several calls to the model, each with a
 `token_usage` of its own whose prompt holds what the turn has written so far.
 The turn's prompt, and what the cache read of it, are the first call's; its
@@ -808,6 +826,11 @@ page the realm bills on:
 - **What it shows:** one Credits window: the credits used of the packs'
   total, with the share, which magpie shows as used or left like
   WorkBuddy's.
+- **Packs that end later (since 0.2.91):** the window's reset is the
+  soonest end of a pack with credits left, and it says how many credits are
+  in packs that end after it (`outlasts`). magpie's Use before expiry then
+  hurries only the credits that end first; it took all of them as lost at
+  that end before (plugins#2910). A pack that names no end isn't counted.
 - **Free credits (since 0.2.70):** the window says `free` while a live pack
   with credits left was given for nothing: Trae charged nothing for it
   (`charge_amount` 0, as the monthly 每月登录赠送 pack and each 签到奖励

@@ -1,12 +1,13 @@
 {
   "name": "@magpie-community/opencode-gemini-web-auth",
-  "version": "0.2.17",
+  "version": "0.2.18",
   "type": "module",
   "main": "./opencode.mjs",
   "files": [
     "index.mjs",
     "enterprise-page.mjs",
     "enterprise-http.mjs",
+    "files.mjs",
     "neon-page.mjs",
     "gemini.mjs",
     "browser.mjs",

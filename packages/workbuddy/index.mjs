@@ -52,6 +52,10 @@ const CN_MODELS = [
   ["glm-5.1", "GLM-5.1", 200000],
   ["glm-5v-turbo", "GLM-5v-Turbo", 200000],
   ["minimax-m3", "MiniMax-M3", 512000],
+  // the plan's current Kimi, as both sites' configs name them (2026-12-24);
+  // an enterprise whose config names no models serves both (plugins#2915)
+  ["kimi-k3.1-pro", "Kimi-K3.1-Pro", 1000000, ["low", "high", "max"], 32000],
+  ["kimi-k3.1-pro-highspeed", "Kimi-K3.1-Pro-Highspeed", 1000000, ["low", "high", "max"], 32000],
   ["kimi-k3-1", "Kimi-K3", 1000000, ["low", "high", "xhigh"]],
   ["kimi-k2.7", "Kimi-K2.7-Code", 256000],
   ["kimi-k2.6", "Kimi-K2.6", 256000],
@@ -6705,7 +6709,10 @@ async function liveModels(site, a) {
   // entries ("custom:<name>|<name>") with the plan's models (plugins#1015).
   // /v3/config does not carry them for every enterprise, so reading only it
   // left these models unlisted. A failure here keeps the plan's models.
-  if (cli && typeof a?.enterpriseId === "string" && a.enterpriseId.trim()) {
+  // It is asked with no cli agent in the config too: a cloud-hosted
+  // enterprise's /v3/config can hold its switches alone, neither agents nor
+  // models, while the console lists its custom: ones (plugins#2915).
+  if (typeof a?.enterpriseId === "string" && a.enterpriseId.trim()) {
     try {
       const headers = new Headers()
       sign(site, a, headers)
@@ -6720,6 +6727,14 @@ async function liveModels(site, a) {
     } catch {
       // no enterprise model list: the plan's models still stand
     }
+  }
+  // With no cli agent the config named none of the plan's models, so models
+  // would offer the site's own list (configModels). The custom: ones just
+  // read are added to that list; alone they would take its place.
+  if (!cli && out.length) {
+    out.unshift(...site.models.map(([id, name, context, efforts, output]) => ({
+      id, name, context, output, images: !textOnly(site, id), ...(efforts ? { efforts } : {}),
+    })))
   }
   // tell apart models the config names alike: deepseek-v4.1-flash and
   // deepseek-v4.1-flash-sg are both "Deepseek-V4.1-Flash". The bare name

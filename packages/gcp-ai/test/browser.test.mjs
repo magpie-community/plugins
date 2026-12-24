@@ -352,7 +352,7 @@ test("renamed Console emails use a resolved identity or explicit alias and keep 
 // A failed read is remembered, so a project that cannot read its credits does
 // not open a browser on every usage poll: the cache is what stands in for a
 // switch here, since asking again would cost a browser for the same answer.
-test("a failed credit read is cached instead of opening a browser each poll", { timeout: 30000, ...needsBrowser }, async () => {
+test("a failed credit read is cached instead of opening a browser each poll", { timeout: 60000, ...needsBrowser }, async () => {
   const directory = await mkdtemp(join(tmpdir(), "vertex-browser-failure-"))
   const previousCache = process.env.XDG_CACHE_HOME
   let browser
@@ -373,6 +373,11 @@ test("a failed credit read is cached instead of opening a browser each poll", { 
     assert.ok(afterFirst > 0)
     // The second poll answers from the remembered failure without a browser.
     await assert.rejects(fetchCredits(options), /Credits table was not found/)
+    assert.equal(requests, afterFirst)
+    // A page with no table is a page still loading as often as an account
+    // without credits: it is asked again after the short wait, not the
+    // twenty minutes a failure of the account is remembered for.
+    await assert.rejects(fetchCredits({ ...options, failureTtl: 0 }), /Credits table was not found/)
     assert.equal(requests, afterFirst)
     // Asking again on purpose does try again.
     await assert.rejects(fetchCredits({ ...options, force: true }), /Credits table was not found/)
@@ -417,6 +422,36 @@ async function consoleFixture(name, serve, use) {
 const creditsTable = (rows, { html = "", head = ["Credit name", "Status", "Remaining value", "Original value", "Credit ID"] } = {}) => `<html${html}><body>
   <table><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead>
   <tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></body></html>`
+
+// The Console loads the credits page again itself once it knows the billing
+// account's organization, and a read across that finds no rows (Yaka88, #2828).
+test("a credits page with no rows is loaded once more, with the organization the Console settled on", { timeout: 60000, ...needsBrowser }, async () => {
+  const loads = []
+  const serve = (url) => {
+    if (!url.pathname.endsWith("/credits/all")) return ""
+    loads.push(url.search)
+    return loads.length === 1
+      ? `${creditsTable([])}<script>history.replaceState(null, "", "?organizationId=123456")</script>`
+      : creditsTable([["Trial", "Available", "$12.00", "$20.00", "one"]])
+  }
+  await consoleFixture("reload", serve, async ({ profile, browser }) => {
+    const credits = await fetchCredits({ profile, browser, billingAccount: "AAAAAA-BBBBBB-CCCCCC", account: "reader@example.com", scrapeTimeout: 2000 })
+    assert.equal(credits.remaining, 12)
+    assert.deepEqual(loads, ["?hl=en&authuser=reader%40example.com", "?hl=en&authuser=reader%40example.com&organizationId=123456"])
+  })
+})
+
+test("a number in a table without columns is not taken for the credits having loaded", { timeout: 60000, ...needsBrowser }, async () => {
+  let loads = 0
+  const row = "<tr><td>Trial</td><td>Available</td><td>$12.00</td><td>$20.00</td><td>one</td></tr>"
+  const serve = (url) => (url.pathname.endsWith("/credits/all") && loads++, creditsTable([]).replace("</body>", `<table id="budgets"><tbody><tr><td>3 budgets</td></tr></tbody></table>
+    <script>setTimeout(() => { document.querySelector("tbody").innerHTML = ${JSON.stringify(row)} }, 1500)</script></body>`))
+  await consoleFixture("widget", serve, async ({ profile, browser }) => {
+    const credits = await fetchCredits({ profile, browser, billingAccount: "AAAAAA-BBBBBB-CCCCCC", account: "reader@example.com", scrapeTimeout: 10000 })
+    assert.equal(credits.remaining, 12)
+    assert.equal(loads, 1)
+  })
+})
 
 test("a JPY billing account is read in yen, and read as USD it names its currency at once", { timeout: 60000, ...needsBrowser }, async () => {
   await consoleFixture("jpy", () => creditsTable([["Trial", "Available", "¥8,500", "¥10,000", "one"]]), async ({ profile, browser }) => {

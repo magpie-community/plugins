@@ -64,6 +64,43 @@ const isoDate = (value) => {
   return new Date(ms).toISOString()
 }
 
+// The free trial's credit can't pay for Gemini platform (Vertex AI), which is
+// all this plugin asks for, when the trial was signed up for, or the account
+// upgraded, on or after this day:
+// https://docs.cloud.google.com/free/docs/free-cloud-features
+// The Console still lists it as Available. An older one pays as before.
+const TRIAL_WITHOUT_GEMINI = Date.parse("2026-11-16")
+const cannotPay = (credit) => (/^FreeTrial/i.test(credit.id ?? "") || /\bfree trial\b/i.test(credit.scope ?? ""))
+  && Date.parse(credit.start) >= TRIAL_WITHOUT_GEMINI
+
+// What the credits that can be spent here come to. trialUnusable is the free
+// trial money left out of it, so a balance below the Console's says why.
+function balanceOf(credits, unit) {
+  const sum = (list, field) => list.reduce((total, credit) => total + Math.round(credit[field] * unit), 0)
+  const active = credits.filter((credit) => credit.eligible)
+  const remaining = sum(active, "remaining")
+  const original = sum(active, "original")
+  const soonest = active.filter((credit) => credit.remaining > 0 && credit.end).map((credit) => credit.end).sort()[0]
+  const unusable = sum(credits.filter((credit) => credit.trialUnusable), "remaining")
+  return {
+    remaining: remaining / unit, original: original / unit, used: (original - remaining) / unit,
+    usedPercent: original > 0 ? ((original - remaining) * 100) / original : 100,
+    ...(soonest ? { runsOutAt: soonest, runsOut: sum(active.filter((credit) => credit.end === soonest), "remaining") / unit } : {}),
+    ...(unusable > 0 ? { trialUnusable: unusable / unit } : {}),
+  }
+}
+
+const judged = (credit) => (credit.eligible && cannotPay(credit) ? { ...credit, eligible: false, trialUnusable: true } : credit)
+
+// A balance saved before the free trial's credit was left out is counted
+// again when it is read back, whatever the cache's age limit is set to.
+function judgedAgain(data) {
+  if (!CURRENCIES[data?.currency] || !Array.isArray(data.credits) || !data.credits.some((credit) => credit?.eligible && cannotPay(credit))) return data
+  const { runsOutAt, runsOut, ...rest } = data
+  const credits = data.credits.map(judged)
+  return { ...rest, ...balanceOf(credits, 10 ** CURRENCIES[data.currency].digits), credits }
+}
+
 // Column names are read from the rendered table, not token offsets or the
 // unrelated dollar amounts in overview widgets and expired-credit tooltips.
 export function parseCreditTables(tables, { now = Date.now(), currency = "USD", billingAccount } = {}) {
@@ -104,7 +141,7 @@ export function parseCreditTables(tables, { now = Date.now(), currency = "USD", 
       const start = isoDate(cell("start date"))
       const end = isoDate(cell("end date"))
       const eligible = (usable.includes(status) || expiring) && !(start && Date.parse(start) > now) && !(end && Date.parse(end) <= now)
-      credits.set(id, { id, name: cell("credit name"), status: cell("status"), remaining: remaining / unit, original: original / unit, start, end, scope: cell("usage scope"), eligible })
+      credits.set(id, judged({ id, name: cell("credit name"), status: cell("status"), remaining: remaining / unit, original: original / unit, start, end, scope: cell("usage scope"), eligible }))
     }
   }
   // A table with rows whose columns aren't the English ones is a page in
@@ -114,15 +151,8 @@ export function parseCreditTables(tables, { now = Date.now(), currency = "USD", 
     throw new Error(`The Cloud Console credits table's columns are not the English ones this plugin reads (it found: ${unread[0].slice(0, 6).join(", ")}); the page may have been translated or shown in another language. Turn off translation for console.cloud.google.com in the plugin's Chrome profile and retry`)
   }
   if (!recognized || !credits.size) throw new Error("Google Cloud Credits table was not found or is empty; the session may be expired, the page may still be loading, or its layout changed")
-  const active = [...credits.values()].filter((credit) => credit.eligible)
-  const remaining = active.reduce((sum, credit) => sum + Math.round(credit.remaining * unit), 0)
-  const original = active.reduce((sum, credit) => sum + Math.round(credit.original * unit), 0)
-  const ends = active.filter((credit) => credit.remaining > 0 && credit.end).map((credit) => credit.end).sort()
-  const soonest = ends[0]
   return {
-    currency, remaining: remaining / unit, original: original / unit, used: (original - remaining) / unit,
-    usedPercent: original > 0 ? ((original - remaining) * 100) / original : 100,
-    ...(soonest ? { runsOutAt: soonest, runsOut: active.filter((c) => c.end === soonest).reduce((s, c) => s + Math.round(c.remaining * unit), 0) / unit } : {}),
+    currency, ...balanceOf([...credits.values()], unit),
     credits: [...credits.values()], fetchedAt: new Date(now).toISOString(), cached: false,
   }
 }
@@ -243,6 +273,8 @@ const currencyOf = (currencies, billingAccount) => currencies.get(String(billing
 const TRANSLATED = "The Cloud Console page was translated by Chrome, so its credits table can't be read; turn off translation for console.cloud.google.com in the plugin's Chrome profile and retry"
 const translated = (page) => page.evaluate(() => location.origin === "https://console.cloud.google.com" && /\btranslated-(?:ltr|rtl)\b/.test(document.documentElement?.className ?? ""))
 
+const EMPTY = /Credits table was not found or is empty/
+
 async function readPage(page, options) {
   // How long the Console is given to show the credits table. The first wait is
   // only a hint that the page has started answering: what decides the read is
@@ -253,16 +285,47 @@ async function readPage(page, options) {
   const account = options.billingAccount ? validateBillingAccount(options.billingAccount) : await discoverBillingAccount(page, options.project, consoleAccount)
   const source = `https://console.cloud.google.com/billing/${account}/credits/all?hl=en${consoleAccount ? `&authuser=${encodeURIComponent(consoleAccount)}` : ""}`
   const currency = currencyOf(options.currencies ?? billingCurrenciesOf(options.billingCurrencies), account)
-  await safeGoto(page, source)
-  await page.waitForFunction(() => location.hostname === "accounts.google.com" || /\btranslated-(?:ltr|rtl)\b/.test(document.documentElement?.className ?? "") || [...document.querySelectorAll("th, [role='columnheader']")].some((cell) => cell.innerText.trim() === "Remaining value"), undefined, { timeout: wait(45000) }).catch(() => {})
+  // The Console can open the credits page and then load it again itself, adding
+  // organizationId to the URL once it knows the billing account's organization.
+  // A table read across that second load has no rows, which says nothing about
+  // the account. So a page with no credits on it is loaded once more, with the
+  // organization the Console settled on, before that is reported (Yaka88, #2828).
+  for (let again = false; ; again = true) {
+    await safeGoto(page, again ? await withOrganization(page, source) : source)
+    await page.waitForFunction(() => location.hostname === "accounts.google.com" || /\btranslated-(?:ltr|rtl)\b/.test(document.documentElement?.className ?? "") || [...document.querySelectorAll("th, [role='columnheader']")].some((cell) => cell.innerText.trim() === "Remaining value"), undefined, { timeout: wait(45000) }).catch(() => {})
+    try {
+      return await readConsole(page, { ...options, consoleAccount, account, source, currency, wait })
+    } catch (error) {
+      if (!EMPTY.test(error.message)) throw error
+      // Still empty: asked again soon, and later each time it stays so.
+      if (again) throw Object.assign(error, { retryDelay: 0 })
+    }
+  }
+}
+
+// The credits page's own URL, in English and for this account, with the
+// organization in the URL the Console moved to.
+async function withOrganization(page, source) {
+  const url = new URL(source)
+  try {
+    const organization = new URL(await page.url()).searchParams.get("organizationId")
+    if (/^\d+$/.test(organization ?? "")) url.searchParams.set("organizationId", organization)
+  } catch {}
+  return url.href
+}
+
+async function readConsole(page, { consoleAccount, account, source, currency, wait, ...options }) {
   if (await translated(page)) throw new Error(TRANSLATED)
   await assertConsoleSession(page, { timeout: wait(20000) })
   // The table is the read: a page that never shows one is not a balance, and
   // the error says which of the two waits ran out. A row is ready when its
   // cells hold a number, in whatever currency: waiting for a "$" left a yen
-  // account waiting out the whole timeout before its currency was named.
+  // account waiting out the whole timeout before its currency was named. It is
+  // a row of a table with columns: a number in a widget beside it isn't one.
+  // The columns are counted, not named: parseCreditTables says which it found.
   await page.waitForFunction(() => /\btranslated-(?:ltr|rtl)\b/.test(document.documentElement?.className ?? "")
-    || [...document.querySelectorAll("tbody tr, [role='row']")].some((row) => row.querySelector("td, [role='gridcell'], [role='cell']") && /\d/.test(row.innerText)), undefined, { timeout: wait(30000) })
+    || [...document.querySelectorAll("table, [role='grid'], [role='table']")].some((table) => table.querySelectorAll("thead th, [role='columnheader']").length >= 3
+      && [...table.querySelectorAll("tbody tr, [role='row']")].some((row) => row.querySelector("td, [role='gridcell'], [role='cell']") && /\d/.test(row.innerText))), undefined, { timeout: wait(30000) })
     .catch(async (error) => {
       // A redirect can replace the Console while the credits table is loading.
       if (error.name !== "TimeoutError" || !(await checkConsoleSession(page))) throw error
@@ -448,7 +511,7 @@ export async function fetchCredits(options = {}) {
     if (data?.googleSubject && data.googleSubject !== settings.googleSubject) {
       throw new Error("Cached Google Cloud credits identify a different Google account; refusing to report that balance")
     }
-    return data
+    return judgedAgain(data)
   }
   const cached = (data) => {
     if (!data || settings.force) return undefined
@@ -516,7 +579,7 @@ export function usageOf(credits) {
     plan: "Google Cloud promotional credits", balance: `${amount(credits.remaining)} ${currency}`, signIn: "kept",
     windows: [{
       name: "Promotional Credits", used: credits.usedPercent,
-      display: `${amount(credits.remaining)} remaining / ${amount(credits.original)} ${currency}${credits.cached ? " (cached)" : ""}`,
+      display: `${amount(credits.remaining)} remaining / ${amount(credits.original)} ${currency}${credits.trialUnusable > 0 ? `, ${amount(credits.trialUnusable)} free trial credit can't pay for Gemini` : ""}${credits.cached ? " (cached)" : ""}`,
       amount: credits.used, limit: credits.original, unit: currency,
       ...(credits.runsOutAt ? { runsOutAt: credits.runsOutAt, runsOut: credits.runsOut } : {}),
     }],

@@ -156,7 +156,7 @@ If Console's ID cannot be read and the shown email differs, you can map the save
 
 **Wrong account on the consent page?** Sign in again and pick the right one. Nothing that was already here is removed.
 
-**Credits don't match the billing page?** Promotional credits belong to the billing account and can be shared across projects, and the Console has billing latency.
+**Credits don't match the billing page?** Promotional credits belong to the billing account and can be shared across projects, and the Console has billing latency. The free trial's $300 (Welcome credit) is left out when its start date is November 16, 2026 or later: [Google no longer lets it pay for Gemini platform (Vertex AI)](https://docs.cloud.google.com/free/docs/free-cloud-features), though the billing page still shows it as available. The row says how much was left out.
 
 **"Cannot tell which billing account project … uses"?** The project's billing page showed no billing account, or more than one. Name it per project, so each of your projects keeps its own:
 
@@ -201,7 +201,7 @@ These go in the `gcp-ai` provider's `options` or the plugin's options (the provi
 | `VERTEX_CHROME_GAP` | `0` seconds between one process closing Chrome and the next opening the profile |
 | `VERTEX_CREDITS_CACHE_TTL` | `300` seconds |
 | `VERTEX_CREDITS_FAILURE_TTL` | `1200` seconds for other errors, also used for expired sessions on hosts without a retry button |
-| `VERTEX_CREDITS_TRANSIENT_TTL` | `900` seconds before retrying a network or Chrome failure, doubling up to four hours by default |
+| `VERTEX_CREDITS_TRANSIENT_TTL` | `900` seconds before retrying a network or Chrome failure, or a credits page that stayed empty, doubling up to four hours by default |
 | `VERTEX_MODELS_CACHE_TTL` | `21600` seconds (6 hours) |
 
 A machine-wide `CLOUDSDK_CONFIG` is never read. It would point every account at one ADC, and a sign-in there would overwrite credentials the plugin didn't write; the plugin only uses its own `<config>/gcp-ai/adc-<account>` directories.

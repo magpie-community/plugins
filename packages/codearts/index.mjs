@@ -1835,8 +1835,6 @@ function completionFromChunks(events) {
   }
 }
 
-/** Answer a caller that asked for JSON: read the whole stream, fold it. */
-
 /** `null` = endpoint answered JSON cleanly but the turn is not billed yet (retry); `undefined` = unreadable (give up). */
 function creditReadOutcome(text) {
   const body = safeJson(text)
@@ -2005,6 +2003,7 @@ function injectCreditIntoSse(body, creditLookup) {
   })
 }
 
+/** Answer a caller that asked for JSON: read the whole stream, fold it. */
 async function foldAnswer(res, head, names = null, onRefused = null, creditLookup = null) {
   let text = head.text
   if (head.reader) {
@@ -2480,7 +2479,7 @@ async function signedFetch(cred, input, init, context) {
         if (!head.code) {
           const refused = () => turn && context.turns.forget(turn)
           const messageId = turn?.messageId
-          const creditLookup = messageId && context.officialCredit !== false
+          const creditLookup = messageId && context.officialCredit === true
             ? onceCreditLookup(() => officialMessageCredit(messageId, active, context.fetcher, {
               budgetMs: context.creditBudgetMs ?? OFFICIAL_CREDIT_BUDGET_MS,
               intervalsMs: context.creditIntervalsMs ?? OFFICIAL_CREDIT_INTERVALS_MS,
@@ -4049,7 +4048,10 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
   const retryBudgetMs = Number.isFinite(options?.retryBudgetMs) ? Math.max(0, options.retryBudgetMs) : SESSION_RETRY_BUDGET_MS
   const retryDelays = Array.isArray(options?.retryDelays) && options.retryDelays.length ? options.retryDelays : SESSION_RETRY_DELAYS_MS
   const queueBudgetMs = Number.isFinite(options?.queueBudgetMs) ? Math.max(0, options.queueBudgetMs) : QUEUE_BUDGET_MS
-  const officialCredit = options?.officialCredit !== false
+  // Off unless asked for: the vendor books a turn's credits seconds after it
+  // ends, and a client starts its next step only at the reply's end, so every
+  // turn of an agent's loop would wait for the read (#2909).
+  const officialCredit = options?.officialCredit === true
   const creditBudgetMs = Number.isFinite(options?.creditBudgetMs) ? Math.max(0, options.creditBudgetMs) : OFFICIAL_CREDIT_BUDGET_MS
   const creditIntervalsMs = Array.isArray(options?.creditIntervalsMs) ? options.creditIntervalsMs : OFFICIAL_CREDIT_INTERVALS_MS
   const thinking = options?.thinking !== false
@@ -4764,11 +4766,10 @@ const OA_FALLBACK_MODELS = {
 
 /**
  * Registry ids that answer `404 ModelArts.81009 Invalid model` on chat whatever
- * the headers (measured; `deepseek-v4.1-flash-1017` stays 404 even with
- * `maas_type: benefit`). Never listed, whatever the catalog says.
+ * the headers (measured). `deepseek-v4.1-flash-1017` used to be one of these and
+ * answers 200 again, so it is listed like any other catalog model.
  */
 const OA_UNAVAILABLE_IDS = new Set([
-  "deepseek-v4.1-flash-1017",
   "deepseek-v4.1-flash-bnt",
   "deepseek-v4-pro",
 ])

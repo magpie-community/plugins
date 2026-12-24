@@ -1243,7 +1243,7 @@ test("TM.00001041 as a 400 is retried, re-signed, until a session frees", async 
     calls += 1
     return calls <= 2 ? new Response(capBody, { status: 400 }) : sseResponse(okStream)
   }
-  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, ...fastRetry, officialCredit: false })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, ...fastRetry })
   const loaded = await plugin.auth.loader(async () => makeAuth(cred))
   const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
   assert.equal(calls, 3)
@@ -1841,7 +1841,7 @@ test("a 429 that queues the request is waited out the agent's way, then sent aga
       ? new Response("{}", { status: 429, headers: { "queue-status": "queued", "trace-id": "T1", "retry-after": "0" } })
       : sseResponse(okStream)
   }
-  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, officialCredit: false })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
   const loaded = await plugin.auth.loader(async () => makeAuth(cred))
   const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
   assert.equal(res.status, 200)
@@ -2362,7 +2362,7 @@ const wafFetcher = (seen) => async (url, init) => {
 test("every request goes out as CodeArts Agent's own user-agent, never the caller's magpie/<version> (#1900)", async () => {
   const cred = await makeCred()
   const seen = []
-  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: wafFetcher(seen), officialCredit: false })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: wafFetcher(seen) })
   const loaded = await plugin.auth.loader(async () => makeAuth(cred))
   // as magpie's plugin host hands a request over: its own user-agent among
   // the request's headers
@@ -4453,7 +4453,7 @@ test("models are the billable list: the multiplier is trimmed, and an id that al
   await plugin.config(cfg)
   const models = await plugin.provider.models(cfg.provider.officeace, { auth: record })
 
-  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash-0930", "glm-5.3", "kimi-k3"])
+  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash-0930", "deepseek-v4.1-flash-1017", "glm-5.3", "kimi-k3"])
   // the name the vendor sent carries a trailing newline; the rate is trimmed too
   assert.equal(models["kimi-k3"].name, "Kimi-K3")
   assert.equal(models["glm-5.3"].name, "GLM-5.3 · x0.18")
@@ -4462,6 +4462,8 @@ test("models are the billable list: the multiplier is trimmed, and an id that al
   assert.equal(models["glm-5.3"].rate, 0.18)
   assert.equal(models["kimi-k3"].rate, 1)
   assert.equal(models["deepseek-v4.1-flash-0930"].rate, 1.5)
+  assert.equal(models["deepseek-v4.1-flash-1017"].name, "DeepSeek-V4.1-Flash-1017 · x0.1")
+  assert.equal(models["deepseek-v4.1-flash-1017"].rate, 0.1)
   assert.equal(models["glm-5.3"].api.url, "https://api.modelarts-maas.com/v2")
   assert.equal(models["glm-5.3"].limit.context, 1_000_000)
   // the registry's un-callable placeholders are gone even though the rates list has one
@@ -4489,7 +4491,7 @@ test("a failed rates read keeps the last good table; one that never read it fall
   await plugin.config(cfg)
 
   const before = await plugin.provider.models(cfg.provider.officeace, { auth: first.record })
-  assert.deepEqual(Object.keys(before).sort(), ["deepseek-v4.1-flash-0930", "glm-5.3", "kimi-k3"])
+  assert.deepEqual(Object.keys(before).sort(), ["deepseek-v4.1-flash-0930", "deepseek-v4.1-flash-1017", "glm-5.3", "kimi-k3"])
   // the rates endpoint goes down: the last table stands. An empty one would put
   // the registry's un-callable ids back in front of the user.
   ratesDown = true
@@ -4533,7 +4535,7 @@ test("a rates read that fails once at start-up is tried again, and the account g
   const cfg = { provider: {} }
   await plugin.config(cfg)
   const models = await plugin.provider.models(cfg.provider.officeace, { auth: record })
-  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash-0930", "glm-5.3", "kimi-k3"])
+  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash-0930", "deepseek-v4.1-flash-1017", "glm-5.3", "kimi-k3"])
   assert.equal(ratesCalls, 2)
 })
 
@@ -6435,7 +6437,7 @@ test("streamed chat carries the official creditCost in usage.credit, queried by 
     userMsgId = new Headers(init.headers).get("user-msg-id")
     return sseResponse(creditTail)
   }
-  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, officialCredit: true })
   const loaded = await plugin.auth.loader(async () => makeAuth(cred))
   const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
   assert.equal(res.status, 200)
@@ -6469,7 +6471,7 @@ test("content chunks stream out before the official credit read settles", async 
     }
     return sseResponse(creditTail)
   }
-  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, officialCredit: true })
   const loaded = await plugin.auth.loader(async () => makeAuth(cred))
   const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
   const reader = res.body.getReader()
@@ -6500,7 +6502,7 @@ test("folded (non-stream) chat also gets usage.credit from the official read", a
     }
     return sseResponse(creditTail)
   }
-  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, officialCredit: true })
   const loaded = await plugin.auth.loader(async () => makeAuth(cred))
   const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: false }))
   assert.equal(res.status, 200)
@@ -6519,7 +6521,7 @@ test("official credit retries while the record is not billed yet, then stops", a
     }
     return sseResponse(creditTail)
   }
-  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, creditIntervalsMs: [25, 25] })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, officialCredit: true, creditIntervalsMs: [25, 25] })
   const loaded = await plugin.auth.loader(async () => makeAuth(cred))
   const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
   const usage = x.parseSseEvents(await res.text()).filter((ev) => ev.usage).at(-1).usage
@@ -6543,7 +6545,7 @@ test("an unreadable or slow official credit lookup never fails or drops a chat's
       }
       return sseResponse(creditTail)
     }
-    const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: slowFetcher, creditBudgetMs: 120, creditIntervalsMs: [30] })
+    const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: slowFetcher, officialCredit: true, creditBudgetMs: 120, creditIntervalsMs: [30] })
     const loaded = await plugin.auth.loader(async () => makeAuth(cred))
     const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
     assert.equal(res.status, 200)
@@ -6554,14 +6556,14 @@ test("an unreadable or slow official credit lookup never fails or drops a chat's
   }
 })
 
-test("officialCredit: false leaves usage untouched and never calls the credit endpoint", async () => {
+test("unless officialCredit is switched on, usage is left as it came and the credit endpoint is never asked", async () => {
   const cred = await makeCred()
   let creditCalls = 0
   const fetcher = async (url) => {
     if (isCreditUrl(url)) { creditCalls += 1; return new Response(creditBody(), { status: 200 }) }
     return sseResponse(creditTail)
   }
-  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, officialCredit: false })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
   const loaded = await plugin.auth.loader(async () => makeAuth(cred))
   const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
   const usage = x.parseSseEvents(await res.text()).filter((ev) => ev.usage).at(-1).usage

@@ -2,8 +2,8 @@
 
 **This is not Google's Gemini API.** It is the Gemini web app,
 gemini.google.com, on your Google account (or on none), used the way the
-app's own page uses it. Text only; the client's tools are asked for as
-text. Unofficial: Google can change or stop it at any time.
+app's own page uses it. Text only, but for a Google Workspace account; the
+client's tools are asked for as text. Unofficial: Google can change or stop it at any time.
 
 ## How it works
 
@@ -106,7 +106,8 @@ No browser is opened for a reply. Consequences:
 
 - one request at a time per account (serialised per account lane), with a
   short gap between turns (`GEMINI_WEB_ENTERPRISE_MIN_GAP_MS`, default 250);
-  same 600,000-character prompt cap;
+  a prompt over 1,500,000 characters is refused before it is sent, and what
+  fits below that depends on the content (see below);
 - a 429/5xx before any text is shown is retried at most twice with backoff
   (`GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS`, default `1500,4000`); a 401/403
   is a signed-out error (`signIn`) so the app can ask to sign in again;
@@ -120,6 +121,26 @@ No browser is opened for a reply. Consequences:
   older page-created task's `spec.scope` and cached for 6 hours;
 - frames the task sends as narration (role `model`, usage all zero) are not
   the answer; only real answer text is returned;
+- the answer deadline is 1200 s, and the long poll is opened again whenever
+  the server closes it (about once a minute) or the socket dies mid-
+  generation, telling the server which event was read last (`AID`); measured
+  completions reach 43,255 tokens in 854 s (about 50 tokens/s). An answer the
+  deadline cuts ends with `finish_reason: "length"`;
+- when the agent runs past its own limits the server ends the run and writes
+  `Error: Agent execution terminated due to error.` where the answer goes;
+  that is reported as `context_length_exceeded`, not as a reply;
+- sizes measured here: 1,520,000 characters of English filler were read in
+  full as 317,960 prompt tokens and 1,545,000 were refused, while a dense
+  Chinese prompt was refused at 600,000 characters, so the ceiling follows
+  the content (about 320k tokens). The model limits a Workspace account is
+  given keep headroom (262,144 context, 40,000 output); a consumer account
+  keeps 128,000 and 32,768;
+- an image or a file sent as a data URL (`image_url`, `input_image`,
+  `file_data`) is uploaded into a task workspace first (`{task}:upload` with
+  the resumable `X-Goog-Upload-*` headers, then a `PUT`), once however often
+  the conversation repeats it, and the prompt has
+  `[Task file: /workspace/userdata/<name>]` where it stood. That task is
+  archived after the answer. A consumer account's models read text only;
 - the model list is normally read from the page HTML; the `enterpriseModels`
   picker menu read stays only as a fallback.
 
@@ -134,8 +155,8 @@ time to start answering.
 
 ## Limits
 
-- Prompts over 600,000 characters are refused with HTTP 413 before they are
-  sent. Measured: 315K characters were answered in full, 900K came back but
+- Prompts over 600,000 characters (1,500,000 on a Workspace account) are
+  refused with HTTP 413 before they are sent. Measured: 315K characters were answered in full, 900K came back but
   ignored the request, and 1.8M was refused by Google (error 3).
 - Google's refusal (error 3) also comes back when the model is not on your
   plan or requests come too fast; the message says so.
@@ -147,7 +168,8 @@ time to start answering.
   Either goes back as an HTTP error that says which, never as the model's
   text. Only 1037 says a usage limit.
 - Two requests at a time per account.
-- Text only: images and files in a request are left out.
+- Text only on a consumer account: images and files in a request are left
+  out. A Workspace account reads them (see Gemini Enterprise above).
 
 ## Not tried
 
@@ -269,12 +291,16 @@ Google Workspace 账号登录后，Google 会把 `gemini.google.com/app` 以 302
 
 Enterprise 的回答不走消费版的 `StreamGenerate` 表单 POST，而是 `aiplatform.clients6.google.com` 的 `TaskService/CreateTaskBidiStream`（Google WebChannel v8 双向流）。插件用该账号自己的 cookies，照页面的 headers 加 SAPISIDHASH 签名，直接说这套协议：`count=0` 握手拿到 WebChannel 会话，`CreateTask` protobuf 里放压平的提示词、所选模型、effort 和时区，`GET RID=rpc` 长轮询持续推回 task 事件，其 base64 protobuf 里是思考、说明和回答文本，直到 task 结束。默认 agent 的 id 从 assistant 的 `listAvailableAgentViews` 取得。回答不需要开浏览器。因此：
 
-- 每个账号同时只处理一个请求（按账号车道串行），两轮之间留最小间隔（`GEMINI_WEB_ENTERPRISE_MIN_GAP_MS`，默认 250）；提示词同样 60 万字符上限；
+- 每个账号同时只处理一个请求（按账号车道串行），两轮之间留最小间隔（`GEMINI_WEB_ENTERPRISE_MIN_GAP_MS`，默认 250）；超过 150 万字符的提示词不会发出，低于它时能不能放下要看内容（见下）；
 - 还没有任何文本输出时遇到 429/5xx 最多重试两次并退避（`GEMINI_WEB_ENTERPRISE_RETRY_BACKOFF_MS`，默认 `1500,4000`）；401/403 是带 `signIn` 的未登录错误，应用可以引导重新登录；
 - 成功后把这次 task 归档（`labels.archived = "true"`，尽力而为），不留在 Enterprise 历史里堆着；
 - cookies 每 10 分钟经 `RotateCookies` 轮换一次（和消费版 `generate()` 里的调用一样）；
 - 请求带上页面 HTML 里的 `x-server-token` 和浏览器的 client hints；CreateTask 也会带上工作区环境（skill 源、unauthorizedTools）和 a2ui catalog 列表，来自一个较早的页面创建的 task 的 `spec.scope`（缓存 6 小时）；
 - 带 role `model` 但 usage 全为 0 的帧是说明（narration），不是答案；只返回真正的回答文本；
+- 回答时限 1200 秒；服务端大约每分钟关掉一次长轮询、或者生成中途 socket 断开时，都会重新打开继续收，并用 `AID` 告诉服务端读到了哪一条；实测 43,255 tokens 用了 854 秒（约 50 tokens/秒）。被时限截断的回答以 `finish_reason: "length"` 结束；
+- agent 超出自己的上限时，服务端会把 `Error: Agent execution terminated due to error.` 写在答案的位置；插件把它报成 `context_length_exceeded`，不当成回答；
+- 这里实测的尺寸：英文填充 152 万字符能完整读完（317,960 prompt tokens）、154.5 万字符被拒，而中文密集文本 60 万字符就被拒，所以天花板跟内容走（约 32 万 tokens）。Workspace 账号的模型限额留了余量（上下文 262,144、输出 40,000）；消费版账号仍是 128,000 和 32,768；
+- 以 data URL 发来的图片或文件（`image_url`、`input_image`、`file_data`）会先上传进任务 workspace（`{task}:upload` 带可续传 `X-Goog-Upload-*` 头，然后 `PUT`），同一份内容在对话里重复多少次都只传一次，提示词里它原来的位置写着 `[Task file: /workspace/userdata/<名字>]`；回答完成后这个任务会归档。消费版账号的模型只读文字；
 - 模型列表正常从页面 HTML 读；`enterpriseModels` 读选择器菜单只留作回退。
 ### 可选的 4 Neon 浏览器生成
 
@@ -304,7 +330,7 @@ Enterprise 的回答不走消费版的 `StreamGenerate` 表单 POST，而是 `ai
 - **保持登录**：Google 回复里更新的 Cookie 会存回账号；每十分钟按网页的方式续期；失效时先续期，再无窗口地打开同一个配置让浏览器自己续期，都不行才请你重新登录。登录时选定的浏览器被卸载或不可执行时，续期会指出该路径并要求重新登录，不会改用其他浏览器打开同一个配置。
 - **工具**：4 Neon 在工具循环里会回"本轮可用工具调用次数已耗尽"而不发下一个调用，把客户端的工具当成了网页版自带、有次数限制的工具。提示词里写明这些工具没有次数限制；仍这样回、又没有调用的短回复，会带上纠正再请求一次，不会显示出来。为此带工具的回复前 240 个字符会先留住，确认不是这句再发出。
 - **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。读不到时，插件认识的模型（内置三个和 `gemini-neon`、`gemini-carbon`）照常发给 Google，由 Google 决定；其他模型会被拒绝，并说明列表为什么没读到。
-- **限制**：超过 60 万字符的请求直接返回 413；每个账号同时两个请求；图片和文件不会发出。
+- **限制**：超过 60 万字符（Workspace 账号是 150 万）的请求直接返回 413；每个账号同时两个请求；消费版账号的图片和文件不会发出，Workspace 账号可以。
 - **出错时**：Gemini 没生成出回答时会用固定文字当回复（如 "I encountered an error doing what you asked. Could you try again?"，HTTP 200），或在回复里带错误码（1030 服务器繁忙、1031 存储已满、1033 需要验证、1037 用量到顶、1052 模型不可用、1060 出口被限、1061 账号不支持该模型）；插件都按 HTTP 错误返回并说明原因，不会当成模型的回答。只有 1037 是用量到顶。
 - **尚未验证**：通过本机两阶段流程登录真实 Google 账号、DBSC 对续期的影响、思考输出和付费模型。Google 可能拒绝在由软件自动化控制的浏览器中登录（“此浏览器或应用可能不安全”）。本机手动登录阶段已停用 DevTools，外部 CDP 浏览器仍可能遇到此提示。[Google 登录说明](https://support.google.com/accounts/answer/7675428)
 

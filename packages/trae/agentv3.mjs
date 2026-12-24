@@ -25,11 +25,16 @@
 // that can be run here (toolNote), and a call to another name is read back
 // as the declared tool it plainly is (declaredCall).
 //
-// What this file doesn't do: upload an image. A request whose last user
-// turn carries one is left to llm_utils_chat (v3Body says null); images
-// of earlier turns go as a placeholder, as the client sends them.
+// An image goes to the task uploaded, never as an image_url: its id beside
+// the prompt, which says [Image #N] where it stood (uploadImage; the calls
+// are trae2api-hub's upload_image, tried on two accounts by
+// @changjun-zheng, plugins#2836). Only the user's newest images and those
+// that came since the model last spoke are uploaded; an earlier one goes as
+// a placeholder, as the client sends it. An image that can't be uploaded leaves the request to
+// llm_utils_chat.
 
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto"
+import { crc32 } from "node:zlib"
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto"
 
 export const V3_PATH = "/api/agent/v3/create_agent_task"
 // the client this task is asked as: the version both reporters' captures
@@ -38,6 +43,12 @@ export const V3_CLIENT = { version: "3.4.38", code: "20261124" }
 // Trae CN's client's own key (also in trae2api-hub, from the client)
 const BASE_KEY = Buffer.from("6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955", "hex")
 const OLD_IMAGE = "[历史图片（早前轮次已发过，本轮未重新附上）]"
+// what llm_utils_chat's turns say too (partText in index.mjs)
+const UNSEEN_IMAGE = "[an image, which this model can't see]"
+const UPLOAD_URL = "/api/ide/v1/get_resource_upload_url"
+const UPLOAD_DONE = "/api/ide/v1/commit_resource_upload_result"
+// the kinds of image the client uploads, and the ending it names each by
+const IMAGE_KINDS = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" }
 
 // seal is the body the client sends: {body, pin, at}, pin and at going as
 // x-request-pin and x-requested-at
@@ -63,13 +74,14 @@ export function unseal(body, pin, at) {
 }
 
 // v3Headers are the client's for the account a and its device, with the
-// sealed body's pin and time
-export function v3Headers(a, site, sealed) {
+// sealed body's pin and time; without one they are those of a plain JSON
+// call (an image's upload)
+export function v3Headers(a, site, sealed = null) {
   const trace = randomBytes(16).toString("hex")
   const span = randomBytes(8).toString("hex")
   return {
     "Content-Type": "application/json",
-    Accept: "text/event-stream",
+    Accept: sealed ? "text/event-stream" : "application/json",
     "User-Agent": "TraeClient/TTNet",
     Authorization: `Cloud-IDE-JWT ${a.token}`,
     "X-Cloudide-Token": a.token,
@@ -101,9 +113,7 @@ export function v3Headers(a, site, sealed) {
     "X-Flow-Traceparent": `04-${trace}-${span}-01`,
     "X-Request-Id": "req_" + randomUUID(),
     "X-Trae-Request-Id": randomUUID(),
-    "X-Request-Pin": sealed.pin,
-    "X-Requested-At": sealed.at,
-    "X-Requested-At-Ms": String(Date.now()),
+    ...(sealed ? { "X-Request-Pin": sealed.pin, "X-Requested-At": sealed.at, "X-Requested-At-Ms": String(Date.now()) } : {}),
   }
 }
 
@@ -115,21 +125,52 @@ const textOf = (p) => {
   return ""
 }
 const partsOf = (c) => c == null ? [] : typeof c === "string" ? [c] : Array.isArray(c) ? c : [c]
-const said = (c) => partsOf(c).map((p) => isImage(p) ? OLD_IMAGE : textOf(p)).filter(Boolean).join("\n").trim()
 
-// flatten is the conversation as the one prompt the task takes, and the
-// system's words apart; null when the turn being asked carries an image
-// (the task takes one only uploaded, which this file doesn't do)
-export function flatten(messages) {
+// imageOf is an image part's {data, mime}, or null when it isn't one the
+// task's upload takes: only a picture sent inline is, a link being left to
+// llm_utils_chat, which hands it to Trae as it is
+function imageOf(p) {
+  const url = typeof p.image_url === "string" ? p.image_url : p.image_url?.url ?? p.url
+  const m = typeof url === "string" ? /^data:([^;,]+)(?:;[^;,]*)*;base64,/i.exec(url) : null
+  const mime = m?.[1].toLowerCase().replace("image/jpg", "image/jpeg")
+  if (!IMAGE_KINDS[mime]) return null
+  const data = Buffer.from(url.slice(m[0].length), "base64")
+  return data.length ? { data, mime } : null
+}
+
+// flatten is the conversation as the one prompt the task takes, the
+// system's words apart, and the images that go with it, each [Image #N] in
+// the prompt: the user's newest, which stay through the tool calls made for
+// them, and what came since the model last spoke, a tool's result too. sees
+// false is a model that takes none: it is told one was there. null when an
+// image being asked about can't be uploaded.
+export function flatten(messages, { sees = true } = {}) {
   if (!Array.isArray(messages)) return null
-  let turn = messages.length
-  while (turn > 0 && messages[turn - 1]?.role === "user") turn--
-  for (let i = turn; i < messages.length; i++) if (partsOf(messages[i]?.content).some(isImage)) return null
+  const back = (i, on) => {
+    while (i > 0 && on(String(messages[i - 1]?.role ?? "").toLowerCase())) i--
+    return i
+  }
+  const end = back(messages.length, (r) => r === "assistant")
+  const asked = back(end, (r) => r !== "assistant")
+  const userEnd = back(end, (r) => r !== "user")
+  const userFrom = back(userEnd, (r) => r === "user")
+  const images = []
+  let lost = false
+  let at = 0
+  const picture = (p) => {
+    if (!sees) return UNSEEN_IMAGE
+    const image = at >= asked || (at >= userFrom && at < userEnd) ? imageOf(p) : null
+    if (image) return `[Image #${images.push(image)}]`
+    if (at >= asked) lost = true
+    return OLD_IMAGE
+  }
+  const said = (c) => partsOf(c).map((p) => isImage(p) ? picture(p) : textOf(p)).filter(Boolean).join("\n").trim()
   const names = new Map()
   for (const m of messages) for (const c of Array.isArray(m?.tool_calls) ? m.tool_calls : []) if (c?.id && c.function?.name) names.set(String(c.id), String(c.function.name))
   const blocks = []
   const system = []
-  for (const m of messages) {
+  for (at = 0; at < messages.length; at++) {
+    const m = messages[at]
     if (!m || typeof m !== "object") continue
     const role = String(m.role ?? "user").toLowerCase()
     if (role === "system" || role === "developer") {
@@ -154,8 +195,65 @@ export function flatten(messages) {
       blocks.push(`Tool result (call_id=${id}${name ? ", name=" + name : ""}):\n` + said(m.content))
     } else blocks.push(`${role}: ${said(m.content)}`)
   }
-  if (!blocks.length) return null
-  return { prompt: blocks.join("\n\n"), system: system.join("\n\n") }
+  if (!blocks.length || lost) return null
+  return { prompt: blocks.join("\n\n"), system: system.join("\n\n"), images }
+}
+
+// uploaded: the ids of the images each account has put up, so one that is
+// sent again with every tool call of a turn goes up once
+const uploaded = new Map()
+const UPLOADED_KEPT = 60 * 60 * 1000
+const UPLOADED_MOST = 500
+
+// uploadImage puts one of flatten's images in Trae's store as the account a
+// and gives the id the task names it by. The store's own host takes the
+// picture with the key Trae gave for it, never the account's token. Telling
+// Trae it is there may rename it; that call failing doesn't undo the upload.
+export async function uploadImage(a, site, { data, mime }, { signal, now = Date.now() } = {}) {
+  const key = `${a.uid || a.token}|${createHash("sha256").update(data).digest("hex")}`
+  const had = uploaded.get(key)
+  if (had && now - had.at < UPLOADED_KEPT) return had.id
+  const ask = async (path, body) => {
+    const res = await fetch(site.hosts.billing + path, { method: "POST", headers: v3Headers(a, site), body: JSON.stringify(body), signal })
+    const text = await res.text()
+    if (!res.ok) throw new Error(`${path} answered ${res.status} ${text.slice(0, 200)}`)
+    const d = JSON.parse(text)
+    return { ...d, ...(d?.Result ?? d?.result ?? d?.data), text }
+  }
+  const to = await ask(UPLOAD_URL, { targets: [`${randomUUID()}.${IMAGE_KINDS[mime]}`], biz_type: "image" })
+  const store = to.store_infos?.[0]
+  const host = [to.upload_hosts].flat()[0]
+  if (!store?.store_uri || !host) throw new Error(`${UPLOAD_URL} gave no place to upload to: ${to.text.slice(0, 200)}`)
+  const put = await fetch(`${/^https?:/.test(host) ? host : "https://" + host}/${store.store_uri}`, {
+    method: "PUT",
+    headers: { Authorization: String(store.auth ?? ""), "Content-CRC32": crc32(data).toString(16).padStart(8, "0"), "Content-Type": mime },
+    body: data,
+    signal,
+  })
+  if (!put.ok) throw new Error(`the image's upload answered ${put.status} ${(await put.text().catch(() => "")).slice(0, 200)}`)
+  put.body?.cancel?.().catch(() => {})
+  const oids = [store.store_uri]
+  const done = await ask(UPLOAD_DONE, { oids, success_oids: oids, session_key: to.session_key, biz_type: "image" }).catch((e) => {
+    if (signal?.aborted) throw e
+    return null
+  })
+  const id = renamed(done) || renamed(to) || store.store_uri
+  uploaded.delete(key)
+  uploaded.set(key, { id, at: now })
+  if (uploaded.size > UPLOADED_MOST) uploaded.delete(uploaded.keys().next().value)
+  return id
+}
+
+// renamed is the id Trae gives a picture in place of its store_uri,
+// wherever in its answer it stands
+function renamed(v) {
+  if (!v || typeof v !== "object") return ""
+  if (typeof v.override_resource_id === "string" && v.override_resource_id) return v.override_resource_id
+  for (const x of Object.values(v)) {
+    const id = renamed(x)
+    if (id) return id
+  }
+  return ""
 }
 
 // offeredOf are the request's tools the model may call, each its function:
@@ -230,13 +328,14 @@ function variablesOf(a, model, prompt, system, now) {
 
 // v3Body is the task for the chat req, asked of model (the base model,
 // never a -max id) by the account a in the conversation conv; effort the
-// level its list spells, or "". null when the task can't carry it.
-export function v3Body(req, a, model, { conv = "", effort = "", now = new Date() } = {}) {
-  const flat = flatten(req.messages)
-  if (!flat) return null
+// level its list spells, or "". flat is flatten's reading of it and
+// imageIds the ids of its images, in order. null when the task can't carry
+// it, an image not uploaded among the reasons.
+export function v3Body(req, a, model, { conv = "", effort = "", now = new Date(), flat = flatten(req.messages), imageIds = [] } = {}) {
+  if (!flat || flat.images.length !== imageIds.length) return null
   const tools = toolsOf(req)
   const prompt = [flat.prompt, toolNote(tools.names.client)].filter(Boolean).join("\n\n")
-  const query = JSON.stringify([{ type: "text", data: { content: prompt } }])
+  const query = JSON.stringify([{ type: "text", data: { content: prompt } }, ...imageIds.map((image_id) => ({ type: "image", data: { image_id } }))])
   const body = {
     agent_id: null, tunnel_id: null, is_custom_model: false, provider: "",
     conversation_id: conv || randomUUID(),
@@ -247,7 +346,7 @@ export function v3Body(req, a, model, { conv = "", effort = "", now = new Date()
     agent_version: "v3", mode_type: 2, is_solo_mode: true, session_type: "side_chat", permission_profile_id: "auto_approval",
     extra: { auth_token: a.token, user_scope: "marscode" },
     query,
-    user_input: { id: randomBytes(12).toString("hex"), messages: [{ type: "text", text_content: prompt }], query },
+    user_input: { id: randomBytes(12).toString("hex"), messages: [{ type: "text", text_content: prompt }, ...imageIds.map((image_id) => ({ type: "image", image_id }))], query },
     history_id_list: [], missing_history: null, available_tool_list: [],
     mcp_tool_list: tools.list, mcp_tool_name: tools.names,
     render_context: { variables: JSON.stringify(variablesOf(a, model, prompt, flat.system, now)), references: {} },
