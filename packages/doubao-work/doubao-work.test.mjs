@@ -2878,6 +2878,8 @@ test("710010702 with complete query reports Doubao server error and logId, not c
   expect(r1.message).toContain("710010702")
   expect(r1.message).toContain("20261220091908375B058D395F315421C4")
   expect(r1.message).not.toContain("窗口打开后重试")
+  // days of it in this window alone (plugins#2935): the user's own app is the way
+  expect(r1.message).toContain("请在你平时用的豆包客户端里登录同一账号签到")
 
   const r2 = await checkinOf(callComplete, { complete: false })
   expect(r2.outcome).toBe("failed")

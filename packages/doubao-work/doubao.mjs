@@ -1303,11 +1303,14 @@ function refusal(read, what, { complete = true } = {}) {
       // actually lacked the app's own query (complete === false). When the
       // complete query was sent and Doubao still answered 710010702 系统错误
       // (as Doubao's own app does during server errors, plugins#2799), report
-      // it as Doubao's server error with code/logId instead.
+      // it as Doubao's server error with code/logId instead. It can last for
+      // days in the plugin's window, a press by hand there included, while
+      // the user's own Doubao app checks the same account in (plugins#2935):
+      // say that way too, not only "later".
       if (!complete) {
         return { outcome: "failed", message: `${what}失败：豆包没有认这次请求（系统错误，code ${b.code}）。请在豆包工作窗口打开后重试。` }
       }
-      return { outcome: "failed", message: `${what}失败：豆包服务端返回系统错误${tag}，请稍后重试。` }
+      return { outcome: "failed", message: `${what}失败：豆包服务端返回系统错误${tag}。稍后再试还是这样时，请在你平时用的豆包客户端里登录同一账号签到，额度是同一份。` }
     }
     return { outcome: "failed", message: `${what}失败：${b.msg || b.message || "code " + b.code}${logId ? `（logId ${logId}）` : ""}` }
   }
