@@ -77,6 +77,18 @@ correction = clamp((目标份额 / 实际份额)^strength, 0.8, 1.25)   # streng
   的组只记日志不删组。
 - 配置：`pruneStale`（默认 `true`）、`staleProviderListMaxHours`（默认 24）。
 
+### 反向：新暴露的成员（补入）
+
+自动组一旦被写权重就成 stored 组，magpie 不再从派生表里给它长新成员
+（`buildGroupsIn` 跳过同 id 的 `foundGroups`）；供应商后来新暴露了本组模型时，
+`route-tuner` 每轮对比 `providers-state.json` 里各 provider 的 `on` 模型
+（= 已暴露给 agent 的模型，不是 Available 全表）、按 magpie 的 `sameModel` 归并规则
+（小写、去 vendor 前缀、数字间 `.`/`p`→`-`、空白/`_`/`-` 并成 `-`、去快照日期后缀）
+匹配组内模型，缺的 provider 连续两轮确认后 `magpie group set <id> models+=<member>`
+补进来（只补 `auto/*` 组，跳过 `skipProviders`；要求 provider ready、未 off、
+清单新鲜）。新成员第一轮按未测试成员拿 `minWeight` 探针权重。
+配置：`addMissing`（默认 `true`）。
+
 ## 健康判定与恢复
 
 `degraded` 需要 `calls >= health.minSamples`（默认 5），且满足下面任一条：
@@ -110,8 +122,11 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
 - 额度有两个来源，合并去重：① `newapi-checkin/state.json` 的 `tempQuota`（非 nativeProvider 站）；② 网关 `quotas.json` 的「临时额度」窗口（igrok 这类 nativeProvider 站——newapi-checkin 的轮询跳过它们，但网关轮询 per-site usage 把额度写进了 quotas.json）。也可在 `expiring.manual` 手写。
 - 24h 内到期 → 只做有限权重加成（最多 1.2 倍）。
 - 只有显式开启 `hardPriority` 时，2h 内到期才切 `routing=order` 置顶。默认关闭，防止单站集中消耗。
-- **快用完就停调**：临时额度 `available` 低于 `expiring.stopUsd`（默认 $0.3）→ 该站组成员权重压到 minWeight，不再往它调。设 `stopUsd: 0` 关闭。
-- `newapi-checkin` 只采集额度并管理 provider `off`；组配置始终由 `route-tuner` 写。
+- **额度不够一次调用就暂停路由（供应商保持启用）**：per-provider 阈值 = 该站近期单次调用成本（`(in + out + cache_read×0.1 + cache_write×1.25) × 倍率 / 500000`，下限 $0.02），临时额度 `available` 低于它时对 `quotas.json` 的 nativeProvider 站执行 `magpie provider models <pid> none`（magpie 原生的 Select none；供应商列表上显示「仅看用量」）。**不关供应商**：卡片照常启用、余额与用量照常刷新，但它的所有模型不算 served —— 不列出、不进任何路由组/回退、也不被 `provider/model` 直连命中，所以不再发请求、不扣永久额度。暂停记录含暂停前的模型选择与 `edited`，记在 `state.tempQuotaPaused`，命令成功后立即落盘。
+  - 恢复时按暂停前记下的模型选择还原（`all` / `best` / `free` / 原来的命名列表）；条件是读到新鲜的「临时额度」读数 `>= 暂停前算出的阈值`。provider 一直启用，usage 卡照常刷新（约每分钟），不需要定时唤醒。
+  - 只接管本插件自己按成「仅看用量」的 provider：人工把模型选回来（`noModels` 不再是 true）或被人工 off → 放弃接管并清账（不看 `edited`，别的操作顺手保存 provider 不会让站永远停在仅看用量）；人工 off、人工 Select none 的站不接管；provider 自带 `match` 图案的站不接管（magpie 存盘时会清掉 NoModels，Select none 对它不生效，只记一次跳过原因）；`providers.json` 读不到时整轮跳过、不清记录；newapi-checkin 自己管的 tempQuota 站不碰。`stopRouting: false`（或 `stopUsd: 0`）关闭暂停路由并还原本插件暂停的站。还原保存的模型列表时，含 `+/-` 开头或 `none/best/free/all` 关键字的走 `provider set models=a,b`，避开 `provider models` 的增删/关键字语义。旧版 `state.tempQuotaOff` 仅当 `edited` 一致时 `provider on`，否则放弃接管。
+  - `scoreGroup` 的 `depletedTemp` 仍把该站权重压到 minWeight 作第二道闸。
+- `newapi-checkin` 采集签到/grants 并管理自己 tempQuota 站的 `off`；nativeProvider 站的临时额度暂停路由与恢复由 route-tuner 负责；组配置始终由 `route-tuner` 写。
 
 ## 配置 `config.json`
 
@@ -139,10 +154,12 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
   "stays": "turn",          // turn 一轮一换 / session 整段会话不换 / off 每次重选 / auto 缓存优先
   "exponents": { "quality": 1, "balance": 1, "price": 1 },
   "balanceRefUsd": 20,
-  "expiring": { "hardHours": 2, "boostHours": 24, "boost": 1.2, "minUsd": 0.3, "stopUsd": 0.3, "hardPriority": false, "manual": [] },
+  "expiring": { "hardHours": 2, "boostHours": 24, "boost": 2, "minUsd": 0.3, "stopUsd": 0.3, "hardPriority": false, "stopRouting": true, "manual": [] },
   "skipProviders": [],
   "onlyGroups": [],
   "pruneStale": true,               // 摘除上游已下线的自动组成员（见上）
+  "addMissing": true,               // 补入供应商新暴露的自动组成员（见上）
+  "addRetryCooldownMinutes": 30,    // models+= 失败后的冷却，避免每轮重试
   "staleProviderListMaxHours": 24,  // provider 模型清单 fetched 超过这么久的不用来判下线
   "rates": { "example": 0.05 },   // 覆盖自动读到的倍率（插件 provider 没有 · Nx 标签，可用这里手工指定）
   "balances": { "example": 12.5 },      // 覆盖自动读到的 USD 余额
@@ -168,6 +185,11 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
     },
     "aliases": {
       "caic-metapi/deepseek-v4.1-flash": "ds-flash"
+    },
+    "patterns": {
+      "auto/deepseek-v4.1-flash": [
+        "re:.*/(deepseek-flash|deepseek-v4[.]1-flash(-1017|-1214)?)$"
+      ]
     }
   }
 }
@@ -175,6 +197,7 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
 
 - **组**：几个模型路由成一个——agent 请求 `group/<id>`，magpie 按 routing 在成员里分发。成员顺序即 `order` 的优先序。
 - **别名**：A 模型按 B 的名字路由——`magpie model name <target> <alias>` 全局生效（magpie、网关、模型列表都认）。
+- **模型规则（`patterns`）**：按模型 id 的 glob 或 `re:` 正则声明合并规则，写在组的 `match` 里，不绑定任何站点；magpie 每次读组都从当前服务目录算出成员，后续新增站点暴露了同名/变体模型会自动并入，上游下线自动离开；tuner 对带 pattern 的组只调权重，不摘不补。reconcile 用 `models+=` / `models-=` 单独增删规则，不动命名成员。
 - diff 只看：组成员（顺序+内容）、`routing`、`stays`；spec 没写 routing/stays 就只盯成员。
 
 ## 上下文极限是本地状态

@@ -1,0 +1,115 @@
+# magpie-cli-identity
+
+一个 Magpie 社区 **Provider 插件包**（Bun plugin host，OpenCode v1 插件形态），在一个包里注册 **6 个互相独立的 CLI 画像供应商卡片**，把普通中转站/API 请求包装成对应官方 CLI 的请求头与请求体指纹，用来解决部分供应商只放行指定客户端（如 `403 client_not_allowed`、“仅支持最新 Claude Code / Codex / Gemini CLI 客户端使用”）的问题。
+
+参考实现：
+
+- **CLIProxyAPI（CPA）**：Claude Code / Codex 等客户端的请求头、请求体字段、billing `cc_version` 3 位指纹与 `cch` xxHash64 签名算法。
+- **Aether**：CLI 版本画像与请求热路径解耦——后台定时从 npm / 官方 stable 通道拉取最新版本，严格校验包名、semver 与同版本平台包后才原子替换内存版本并落盘缓存；校验失败或网络失败保留旧版本，**请求路径从不发版本查询请求、从不阻塞**。
+
+## 为什么用 Provider 插件（`loader().fetch`）而不是纯 moejs 中间件
+
+Magpie 的 JS 网关中间件（moejs）`onRequest` / `onProvider` 只能改请求体，拿不到也改不了发往上游的 HTTP 请求头；而 Magpie 核心只在客户端本来就是 Claude Code 时才透传 `claude-cli/*`、`x-stainless-*` 等头。
+
+Provider 插件的 `auth.loader().fetch` 在 Bun 进程里直接发出上游 HTTP 请求，**请求头、请求体、URL 路径与鉴权方式都能完整重写**，同时覆盖：
+
+- 网关正常转发（Chat / Responses / Anthropic Messages / Gemini 客户端协议会自动翻译到该供应商声明的上游协议）；
+- Providers 页面的「Test / 测试」探针与模型测试。
+
+## 六个供应商卡片
+
+| 卡片名称（中文） | Provider ID | 声明 `npm` / 上游协议 | 出站端点（相对于 Base URL） | 默认 Base URL | 版本画像来源 |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code 画像中转 | `claude-code-relay` | `@ai-sdk/anthropic` → Anthropic Messages | `<root>/v1/messages` | `https://api.anthropic.com/v1` | npm `@anthropic-ai/claude-code`（校验 8 个平台包一致），内置 `2.1.354` |
+| Codex CLI 画像中转 | `codex-cli-relay` | `@ai-sdk/openai` → OpenAI Responses | `<base>/responses` | `https://chatgpt.com/backend-api/codex` | npm `@openai/codex`（校验 6 个 npm-alias 平台包一致），内置 `0.180.0` |
+| Gemini CLI 画像中转 | `gemini-cli-relay` | `@ai-sdk/google` → Code Assist | `<root>/v1internal:streamGenerateContent?alt=sse` | `https://cloudcode-pa.googleapis.com` | npm `@google/gemini-cli`（纯 JS 包），内置 `0.74.1` |
+| Antigravity 画像中转 | `antigravity-cli-relay` | `@ai-sdk/google` → Code Assist | `<root>/v1internal:streamGenerateContent?alt=sse` | `https://cloudcode-pa.googleapis.com` | Antigravity IDE 不走 npm，固定模板 `4.3.0`（可用 `profiles.antigravity.cliVersion` 改） |
+| Grok CLI 画像中转 | `grok-cli-relay` | `@ai-sdk/openai` → OpenAI Responses | `<base>/responses` | `https://cli-chat-proxy.grok.com/v1` | `https://x.ai/cli/stable` 优先，回退 npm `@xai-official/grok`（6 平台包校验），内置 `1.0.116` |
+| OpenCode CLI 画像中转 | `opencode-cli-relay` | `@ai-sdk/openai-compatible` → Chat Completions | `<base>/chat/completions` | `https://opencode.ai/zen/v1` | `https://opencode.ai/update/api/latest/cli/npm` 优先（最低 `2.4.4`），回退 npm `@opencode/cli`，内置 `2.6.7` |
+
+各画像要点：
+
+- **Claude Code**：`User-Agent: claude-cli/<ver> (external, cli)`、`x-app: cli`、全套 `x-stainless-*`、按模型与请求内容动态排序的 `anthropic-beta`、system 注入 billing block（`cc_version=<ver>.<3hex>; cc_entrypoint=cli; cch=<5hex>`）与 Claude Code 身份块、迁移原 system、`metadata.user_id`、固定首日期的 `currentDate` reminder。默认 `passthrough: true` 与 `deferredTools: true`（可分别用 `passthrough: false` / `deferredTools: false` 关闭）。默认 API Key 只用 `x-api-key` 头发送；`authHeader: "bearer"` 时只发 `Authorization: Bearer`（不会同时残留 `x-api-key`）。普通 API Key **默认不带** `oauth-2025-04-20` beta（对齐 CPA "OAuth credentials only" 规则；确为 OAuth 凭据时可设 `oauthBetas: true`）。非 `count_tokens` 请求默认补 `stream: true`，显式 `stream: false` 的请求保留非流式并配 `accept: application/json`。
+- **Codex CLI**：`originator: codex_cli_rs`、`User-Agent: codex_cli_rs/<ver> (Mac OS 26.5.2; arm64) Apple_Terminal/455`、`version`、`session-id` / `thread-id` / `x-client-request-id` / `x-codex-window-id` / `x-codex-routing-hint`；body 设 `store: false`、`stream: true`、去掉 `max_output_tokens`/采样参数、`service_tier: fast→priority`、`prompt_cache_key` 与 `client_metadata.x-codex-installation-id`。**上游必须是支持 Responses 协议且接受 `stream: true` 的中转**（官方 Codex 后端或兼容中转）。
+- **Gemini CLI / Antigravity**：请求体包装为 Code Assist 外层信封 `{model, request, ...}`（Gemini CLI 带 `user_prompt_id`、`session_id`；Antigravity 带 `userAgent: vscode/1.X.X (Antigravity/<ver>)`、`requestId` 及 `x-client-name` / `x-client-version` / `x-vscode-sessionid` 头）。上游返回标准 Code Assist SSE（`data: {"response":{...}}`）或裸 Gemini SSE chunk 均可被 magpie 解码。若中转要求 `x-goog-api-key` 头，设 `authHeader: "x-goog-api-key"`。Gemini/Antigravity 官方端点通常要求 OAuth token 或已开通 Code Assist 的中转 key，普通 AI Studio key 不一定适用。
+- **Grok CLI**：`User-Agent: xai-grok-workspace/<ver>`、`x-grok-client-version`、`x-xai-token-auth: xai-grok-cli`、`x-grok-client-identifier: grok-shell`，Responses 请求体带 `store:false`、`stream:true`、`prompt_cache_key`。**上游需支持 Responses 协议**。
+- **OpenCode CLI**：`User-Agent: opencode/latest/<ver>/cli`、`x-opencode-client: cli`、`x-opencode-project`、`x-opencode-session-id` / `x-session-affinity`、`b3` / `traceparent`；目标 URL 含 `opencode.ai` 时按 OpenCode 2.4.3+ 行为 gzip 压缩请求体（`content-encoding: gzip`），其它自建中转默认不压缩以免不兼容（`gzip` option 只控制总开关）。
+
+## 安装与使用
+
+```bash
+# 从 GitHub 安装（推荐）
+magpie plugin add github:GoblinHonest/magpie-cli-identity
+
+# 或在 Magpie 窗口 Plugins → Discover → Unofficial, on GitHub 中搜索 CLI Identity 安装
+# 本地开发目录安装：
+# magpie plugin add C:\Users\asus\magpie-plugins\magpie-cli-identity
+```
+
+安装后：
+
+1. 打开 Magpie 窗口 **Providers（供应商）** 页，会出现上面 6 个独立供应商（只会列出你添加过账号的那几个）。
+2. 给要用的卡片添加 API Key 账号：除了 API Key 外，按提示填写**上游 Base URL**（支持裸域名自动补 `/v1`（OpenAI 系）或 `/v1`（Claude 系），也可带子路径如 `/backend-api/codex`）。同一卡片可加多个不同 Key/Base URL 的账号；插件通过 `auth.same` 按「Key + 归一化 Base URL」判重，**同一个 Key 配两个不同 Base URL 不会被合并覆盖**。
+
+会话一致性与后台任务：
+- 插件通过 `chat.headers` 把 Magpie 的会话 ID 以内部头桥接进 `fetch`，出站前剥掉；Codex 画像据此统一 `session-id` / `thread-id` / `x-codex-window-id` / `prompt_cache_key` / `client_metadata.x-codex-window-id`，多轮对话缓存归属一致。
+- 版本刷新器按需启动：只有某张卡片真正发生请求（`loader`）或手动刷新模型时，它对应的 `VersionManager` 才会启动后台定时轮询；仅仅安装插件不会同时打 5 家 npm/stable 接口。
+- 「拉取模型」成功时会合并上游模型与已配置的自定义模型（不会冲掉手动添加的模型 id）；拉取失败返回带 `magpie.fellBack` 标记的本地列表，让 Magpie 保留上次成功拉到的模型列表。
+3. 默认自带常用模型列表；Claude Code / Codex / Grok / OpenCode 卡片支持点「拉取模型」调用上游 `/v1/models`（Gemini/Antigravity 卡片使用配置的模型列表，可在 options 的 `models` 里改）。
+4. 客户端任选协议（Anthropic Messages / OpenAI Chat / Responses / Gemini）请求对应 `<provider-id>/<model>`，Magpie 会翻译成该卡片声明的上游协议后进入插件 `fetch`，再由插件打上对应 CLI 的出站指纹。
+
+## 配置（Plugin Options）
+
+支持全局字段和按画像覆盖字段 `profiles.<key>`（`key` 为 `claudeCode` / `codex` / `geminiCli` / `antigravity` / `grok` / `openCode`）：
+
+```jsonc
+{
+  "cliVersion": "",                 // 固定版本 semver；非空时跳过自动刷新（全局或按 profile）
+  "refreshIntervalMs": 86400000,    // 版本刷新周期（最小 1 分钟，默认 24h）
+  "discoverModels": true,           // 手动刷新模型时是否请求上游 /models
+  "extraHeaders": {},               // 附加自定义头（不允许覆盖 auth / UA / content-type）
+  "profiles": {
+    "claudeCode": {
+      "authHeader": "x-api-key",     // 或 "bearer"
+      "packageVersion": "0.128.0",   // x-stainless-package-version
+      "runtimeVersion": "v26.12.1",  // x-stainless-runtime-version
+      "entrypoint": "cli",
+      "cchSigning": true
+    },
+    "codex": { "dropSampling": true, "chatgptAccountId": "" },
+    "geminiCli": { "project": "", "upstreamPath": "/v1internal:streamGenerateContent" },
+    "antigravity": { "cliVersion": "4.3.0", "project": "" },
+    "openCode": { "gzip": true }
+  }
+}
+```
+
+也可以写 `cliVersions: { codex: "0.180.0" }` 或环境变量 `<KEY大写>_CLI_VERSION`（如 `CODEX_CLI_VERSION`）固定单个 CLI 版本。
+
+版本缓存写在 `~/.config/magpie/plugins/cli-identity/<key>-cli-version.json`（若设置了 `XDG_CONFIG_HOME` 则在其 `magpie/plugins/cli-identity/` 下），重启后先读缓存，未命中用内置基线版本。
+
+## 边界与安全
+
+- **不做 uTLS / TLS 指纹伪装**：出站 TLS 由 Bun `fetch` 的 TLS 栈决定；若供应商严格校验 JA3/JA4，需要在原生代理层（如 CPA 的 uTLS 传输）解决。
+- **上游协议要匹配**：Codex / Grok 画像强制向上游发 `stream: true` 的 Responses 请求；Claude Code 画像发 Anthropic Messages；Gemini / Antigravity 画像发 Code Assist `v1internal` 流式信封。把只支持 Chat Completions 的中转填给 Codex 卡片会收到上游 404/400，这是上游协议限制而非指纹问题。
+- **凭证安全**：`loader().fetch` 校验目标 origin 必须与该账号 Base URL 的 origin 一致，跨 origin 直接返回 403，绝不把 API Key 发往其它域名；出站前剥掉 `x-magpie-*`、`cookie`、网关自己的 `authorization` / `x-api-key`。
+- **失败开放**：版本刷新失败保留上一次有效版本；单个供应商加载或请求失败不影响其它卡片。
+- 模拟指定客户端可能违反部分上游的服务条款，请仅用于你自己有权使用的中转与账号。
+
+## 开发与测试
+
+Node 22+（测试全离线，不访问外网）：
+
+```bash
+npm run check   # node --check 全部源文件 + node --test
+```
+
+覆盖内容：
+- CPA xxHash64 / `cch` 官方向量、`cc_version` 3 位指纹、beta 门控与顺序、system 幂等；
+- 6 家 CLI 的请求头、请求体 / Code Assist 信封、OpenCode gzip 往返；
+- 各 CLI 版本校验规则（Claude 8 平台包、Codex npm-alias、Grok stable 文本、OpenCode stable JSON 与 `2.4.4` 下限、Gemini 纯 JS 包）及 `VersionManager` 失败保留旧版本；
+- 本地 `http` 桩服务器端到端验证各卡片 `loader().fetch` 的 URL、UA、API Key 转发与跨 origin 拒绝。
+
+## License
+
+MIT（见 `LICENSE`）。CPA 相关算法移植遵循其 MIT License，原文见 `THIRD_PARTY_NOTICES.md`；归属说明见 `NOTICE`。

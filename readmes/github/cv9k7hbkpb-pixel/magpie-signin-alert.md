@@ -78,7 +78,7 @@ magpie plugin options /opt/magpie-plugins/magpie-signin-alert '{
 | 签到记录 | `plugin-checkin.json` | 最近 4 天内 `signIn === "expired"`，或 `msg` 命中重新登录措辞 |
 | 额度快照 | `quotas.json` | `signIn === "expired"`，或 `error` 命中重新登录措辞 |
 | 账号列表 | `logins.json` | `lapsed` 非空、`signIn === "expired"`，或 `error` 命中重新登录措辞 |
-| 登录凭据 | `plugin-auth.json` | oauth 凭据缺失、`refreshExpiresAt` 已过期、访问令牌过期且无 refresh 可续期 |
+| 登录凭据 | `plugin-auth.json` | oauth 凭据缺失、`refreshExpiresAt` 已过期、访问令牌过期且无 refresh 可续期；`source: "desktop"` 的桌面端登录凭据由供应商插件每次请求时读取，为空属正常，不判定失效 |
 | 实时事件 | `onSignIn` | magpie 推送 `state: "signed-out"` 的账号；`ending`（即将过期）和 `renewed` 忽略 |
 
 重新登录措辞匹配「重新登录 / 登录失效 / 授权过期 / 令牌过期 / Cookie 已失效 / signed-out / session expired / refresh token / invalid_grant / NEED_LOGIN」等明确失效描述，避免把网络错误、限流、额度耗尽误报成掉登录。

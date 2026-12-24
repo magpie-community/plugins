@@ -1,5 +1,8 @@
 # Posit Assistant for Magpie
 
+[![CI](https://github.com/niheaven/magpie-agent-posit-assistant/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/niheaven/magpie-agent-posit-assistant/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/github/package-json/v/niheaven/magpie-agent-posit-assistant?label=version)](CHANGELOG.md)
+
 English | [中文](README.zh-CN.md)
 
 [Posit Assistant](https://assistant.posit.co) as a [Magpie](https://usemagpie.ai) agent. Pick one of magpie's models for it on magpie's Agents page, and its own provider and default model point at magpie's gateway.
@@ -41,13 +44,17 @@ magpie plugin add github:niheaven/magpie-agent-posit-assistant
 }
 ```
 
+Each Magpie model uses `openai-responses`. Posit Assistant sends requests to `/v1/responses`, and Magpie translates them to the upstream protocol when needed.
+
 `~/.posit/assistant/settings.json`: `defaultModel.id` (the model picked) and `defaultModel.provider: "magpie"`.
 
 The Magpie provider stays enabled even if `providers.default.enabled` is false. For your other providers, the Agents picker respects provider defaults, explicit `enabled` settings and the `models.allow` and `models.deny` lists in `providers.json`. If two providers declare the same model ID, the first visible entry wins.
 
 If the selected Magpie model disappears from the list, sync stops before replacing the provider or startup settings. The existing list may be stale, and the gateway may no longer serve that model. Restore its visibility or choose another model on the Agents page to resume syncing.
 
-Magpie puts back what you had in both places when it lets go of the agent. Your other providers, your own models, and `defaultModel.thinkingEffort` and `defaultModel.webSearch` are never touched.
+Disconnecting restores the previous provider and startup model. Sync leaves your other providers, your own models and Posit Assistant’s conversation defaults alone.
+
+All Magpie models advertise native web search. **Web search** and **Thinking effort** edit Posit Assistant’s defaults for new conversations (`defaultModel.webSearch` and `defaultModel.thinkingEffort`). You can change either in a conversation. If you set a separate **Effort** override in Magpie, clear it before upgrading so the gateway honors Posit Assistant’s choice.
 
 **Key.** Posit Assistant strips reserved headers such as `Authorization`, so the key is supplied through `apiKeyHelper`, a shell one-liner. Use a named gateway key of letters, digits and `. _ : @ + = / -`; any other character is refused rather than written.
 

@@ -62,9 +62,18 @@ To refresh a one-time import, generate a new folder, disconnect the old plugin a
 
 ## Visual settings and session roles
 
-Prepare and install a [live profile](#live-profiles) first. A direct npm or ZIP root install provides catalog sync only. To use the npm archive, run `npm pack @diwu507/magpie-agent-pi-roam@1.2.0` in an empty folder, extract the `.tgz` and run setup inside `package/`.
+Prepare and install a [live profile](#live-profiles) first. A direct npm or ZIP root install provides catalog sync only. To use the npm archive, run `npm pack @diwu507/magpie-agent-pi-roam@1.3.0` in an empty folder, extract the `.tgz` and run setup inside `package/`.
 
-Open **Magpie → Settings → Plugins → Pi Roam · Preferences & Roles**. The editor is in Chinese. Search for a model, edit fields, clear overrides or choose fields to follow. Save waits for the host receipt. On a conflict, keep a copy of your draft and reopen the panel to check the current settings. Reopen after changing model visibility. While disconnected, preferences take effect on the next connection.
+| Where | What you can change |
+| --- | --- |
+| **Agents → Pi Roam → Details → Settings** | Choose a model, enable each role and pick a length limit. Pause CLI sync or personal overrides. Expand Advanced for single-line instructions. Enter `-` to clear them. |
+| **Settings → Plugins → Pi Roam · Preferences & Roles** | Edit the same values, all 13 model fields and CLI field selections. Search the full visible catalog or enter custom length limits. The editor is in Chinese. |
+
+Connect first. Pick a model before enabling a role. Each native list holds up to 23 models including the current choice, plus an unset option. The CLI switch appears only with `--cli`. Both `syncCli` and `useOverrides` default to `true`. Pausing a source preserves its selections and values.
+
+Native edits save automatically. In the advanced editor, save and wait for the host receipt. Return to Agents to see changes. Refresh a detail view left open in another window if needed. The visible editor reads local state every 15 seconds and on focus. When an external change conflicts with a draft, merge or discard the draft. Merging keeps local edits on overlapping fields for review before saving. Offline model preferences apply at the next connection.
+
+**Upgrading from 1.2**. Save drafts and back up your private profile, server `models.json` and `diwu.roam-roles.json`. Prepare a fresh live profile with the same instance and CLI arguments. Disable the old plugin, copy `preferences.json`, `previous.json` and `last-command.json` if present into the new directory, then run `node sync.mjs init` there before registering and connecting it. The same instance retains its roles and can keep Roam Roles 1.2.0. Native edits use `providers.Magpie.xRoam` and the private `native.json` tracks processed values. Role instructions also appear in the generated `roam.agent.js` as local defaults. Keep these files private. When disconnected, use the advanced editor. Stale offline inputs cannot enable roles. If a catalog refresh coincides with an edit, stops take priority. Recheck other changes in Details. If the CLI source is unavailable, both views flag pending model changes. Role edits remain available and catalog sync resumes when the source recovers.
 
 For the two optional roles, run these commands from a permanent release folder. Pass the matching `--pi NAME` or `--dir PATH` to Pi Roam for non-default instances. Check `pi-roam paths --json` against your setup target. `--machine` alone does not relocate a Pi.
 

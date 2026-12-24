@@ -121,6 +121,8 @@
 2. 找到 **Gruu6y** 发布的 **Clean Login**，点击 **Install**（列表未同步时点 **Retry**）。
 3. 从左侧栏打开 **Clean Login**，进入插件页面。
 
+> **关于安装页的「本地规则检查」提示：** magpie 会在插件详情页列出源码中的网络调用（「访问网络」）。这些均为插件正常工作的必要逻辑（浏览器组件下载、本地代理桥接、登录出口路由、代理测速与本地 API 通信），逐文件说明见 [隐私、数据目录与环境变量](#privacy)。
+
 ### 关于 npm 包 `@gruu6y/page-clean-login`
 
 - 本仓库通过标签 `vX.Y.Z` 自动发布至 npm：[`@gruu6y/page-clean-login`](https://www.npmjs.com/package/@gruu6y/page-clean-login)（[版本历史 / Tags](https://github.com/Gruu6y/magpie-clean-login/tags)）。
@@ -359,6 +361,18 @@ bun bin/clean-login.mjs score cancel
   - 市场目录读取自 `~/.cache/magpie/`；单账号出口同步写入 `~/.config/magpie/providers.json`。
   - 登录浏览器与指纹模型缓存位置：Windows `%LOCALAPPDATA%/magpie-clean-login/camoufox` · macOS `~/Library/Caches/magpie-clean-login/camoufox` · Linux `$XDG_CACHE_HOME/magpie-clean-login/camoufox`。
 - **凭据安全**：代理密码仅存本机且永不回传页面或写入日志；每进程生成独立页面 token，且页面仅允许嵌入 magpie 沙箱 frame 中运行。
+
+### magpie「本地规则检查」网络访问项说明
+
+magpie 插件详情页的本地静态扫描会标记以下文件的「访问网络」（`Network`），它们全部对应你显式触发的正常功能，无任何后台遥测或数据上报：
+
+| 扫描文件 | 命中调用 | 实际用途 |
+| --- | --- | --- |
+| [`lib/browser-environment.mjs`](lib/browser-environment.mjs) | `fetch` / `client.fetch`（4 处） | 仅在首次点击 **准备浏览器** 时下载 `fpgen` 指纹模型（含进度流包装）与 GeoIP `.mmdb` 数据库（含直连、指定代理与 `impit` 代理回退分支）。 |
+| [`lib/local-proxy-bridge.mjs`](lib/local-proxy-bridge.mjs) | `net.connect`、`http.request` | 按需在本地 `127.0.0.1` 启动临时 HTTP-to-SOCKS5 桥接代理，连接你配置的上游 SOCKS5 代理并复用该隧道转发隔离浏览器与登录请求。 |
+| [`lib/signin-egress.mjs`](lib/signin-egress.mjs) | `fetch` 包装器 | 仅在登录与续期托管上下文中，将非本机回环的 OAuth 授权/换码请求路由到你为该账号指定的代理出口。 |
+| [`lib/proxy-test.mjs`](lib/proxy-test.mjs) | `net.connect` | 仅在你点击代理 **测试** / **全部测试** 时，向所配代理服务器或测速目标发起 TCP/TLS 连通性探测。 |
+| [`ui/app.js`](ui/app.js) | `fetch` | 插件前端页面在沙箱内请求本插件自身的本地回环 `/api/*` 服务（携带每进程随机 token）。 |
 
 ### 环境变量一览
 

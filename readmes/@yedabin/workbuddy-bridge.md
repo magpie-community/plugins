@@ -27,13 +27,14 @@
 - **实时模型列表**：读取你账号自己的最新列表，标出积分倍率；名字后面带「（限免）」的当前 0 积分，带「（Pro）」的只有付费套餐能用。
 - **仅限免模型**开关：付费模型的请求在本机就被拦下，不消耗积分。
 - **积分卡片**：套餐积分、额外积分、团队积分和重置时间。
+- **每日签到**：在 Magpie「用量」页的 WorkBuddy Bridge 账号下点「自动签到」，每天自动领一次签到积分，也可以点「立即签到」。供应商编辑页的「高级 → 路由」里也有同一个开关。默认关闭；WorkBuddy 没有签到活动时不会领取。
 - **团队账号**：在登录页选团队即可，和个人账号互不覆盖。
 
 ### 限制
 
 - **Claude Code、Codex、DSH 可能用不了**：WorkBuddy 会拒绝它识别出的其他客户端提示词（错误 11128），本插件不改写提示词。
 - 只支持国际版 workbuddy.ai，不支持国内版。
-- 没有自动签到。
+- 签到要用浏览器登录的账号，API Key 不行。如果被 WorkBuddy 的安全检查拦下，当天不再重试，请到官方客户端签到。
 - API Key 登录看不到积分，请到 [用量页](https://www.workbuddy.ai/profile/usage) 查看。
 
 ### 体检 / 排障
@@ -72,13 +73,14 @@ A **reverse proxy plugin for [workbuddy.ai](https://www.workbuddy.ai/)**: use yo
 - **Live model list** from your own account, with credit multipliers. 「（限免）」 after a name means it currently costs 0 credits; 「（Pro）」 means paid plans only.
 - **Free models only** switch: requests for paid models are stopped locally, so no credits are spent.
 - **Credits card**: plan, extra and team credits, with the reset time.
+- **Daily check-in**: click Auto check-in under the WorkBuddy Bridge account on Magpie's Usage page and it claims the daily credits once a day; Check in now does it right away. The same switch is in the provider's editor under Advanced → Routing. Off by default, and it claims nothing when WorkBuddy has no check-in event.
 - **Team accounts**: pick the team on the sign-in page; it stays separate from your personal account.
 
 ### Limits
 
 - **Claude Code, Codex and DSH may not work**: WorkBuddy rejects prompts it recognizes from other clients (error 11128), and this plugin doesn't reword prompts.
 - International workbuddy.ai only, not the China build.
-- No automatic check-in.
+- Check-in needs a browser sign-in, not an API key. If WorkBuddy's security check blocks it, the plugin doesn't retry that day; check in from the official app instead.
 - Credits aren't available with an API key; see the [usage page](https://www.workbuddy.ai/profile/usage).
 
 ### Diagnostics
@@ -109,7 +111,7 @@ Contact: X [@yedabinbinah](https://x.com/yedabinbinah)
 ## 致谢 / Credits
 
 - [morning-start/magpie-workbuddy](https://github.com/morning-start/magpie-workbuddy)（MIT）：接口协议的参考 / protocol reference
-- [magpie-community/plugins](https://github.com/magpie-community/plugins)（MIT）：接口协议的参考，`opencode2.mjs` 适配层来自这里 / protocol reference and source of the `opencode2.mjs` adapter
+- [magpie-community/plugins](https://github.com/magpie-community/plugins)（MIT）：接口协议和每日签到的参考，`opencode2.mjs` 适配层来自这里 / reference for the protocol and daily check-in, and source of the `opencode2.mjs` adapter
 - [sabercomo/magpie-workbuddy-plus](https://github.com/sabercomo/magpie-workbuddy-plus)（MIT）：国际版模型与 Pro 专属标记的参考 / reference for international models and Pro-only marks
 
 WorkBuddy 及其图标归腾讯所有 / WorkBuddy and its logo belong to Tencent.

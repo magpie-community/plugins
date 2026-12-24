@@ -1,5 +1,8 @@
 # ZenMux Builder Plan & PAYG for Magpie
 
+[![CI](https://github.com/niheaven/magpie-zenmux/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/niheaven/magpie-zenmux/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/github/package-json/v/niheaven/magpie-zenmux/main?label=version)](CHANGELOG.md)
+
 English | [中文](README.zh-CN.md)
 
 ZenMux Builder Plan and Pay As You Go for [Magpie](https://usemagpie.ai). One provider (`zenmux`) with native protocol routing, plan-filtered models, quota and balance cards, optional auto warm-up, and a configurable API origin.

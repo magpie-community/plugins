@@ -6,7 +6,11 @@
 
 **Universal Multi-IDE & Multi-Agent Component Orchestrator with Dynamic Intent-Based Tool Gateway for [Magpie](https://usemagpie.ai).**
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [Changelog](CHANGELOG.md)
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/terenceooi99/agent-space-manager/master/assets/screenshot.png" alt="Agent Space Manager Dashboard" width="100%">
+</p>
 
 ---
 

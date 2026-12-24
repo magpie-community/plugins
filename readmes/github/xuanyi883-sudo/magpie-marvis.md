@@ -73,12 +73,11 @@ appKey 和版本号可能会变。macOS 上重跑一次 `sh scripts/install-nati
 | 在 magpie 里选的名字（显示名） | 发给上游的槽位 | 是什么 | 能力 | 上下文 |
 | --- | --- | --- | --- | --- |
 | deepseek-v4.1-flash-official | 同名 | DeepSeek V4.1 Flash（默认模型） | 思考、工具、看图 | 1M |
-| deepseek-v4.1-flash-external | 同名 | DeepSeek V4.1 Flash，另一条通道 | 思考、工具、看图 | 1M |
-| deepseek-v4-flash-official | 同名 | DeepSeek V4 Flash（上一代） | 思考、工具、看图 | 1M |
-| deepseek-v4.1-flash-external-antidowngrade | deepseek-v4-pro-official | DeepSeek V4.1 Flash 外部版的固定通道（防降级） | 思考、工具、看图 | 1M |
+| deepseek-v4.1-flash-external | 同名 | DeepSeek V4.1 Flash 外部版（已合并重名条目） | 思考、工具、看图 | 1M |
+| deepseek-v4-flash-official | 同名 | DeepSeek V4 Flash（上一代，官方通道，能看图） | 思考、工具、看图 | 1M |
 | deepseek-v4-flash-volcengine | 同名 | DeepSeek V4 Flash 火山引擎通道 | 思考、工具（不能看图） | 1M |
 | hy4 | 同名 | 腾讯混元 Hy4 | 思考、工具、看图 | 1M |
-| hy4-flash | 同名 | 腾讯混元 Hy4 Flash（更快） | 思考、工具、看图 | 1M |
+| hy4.1-flash | hy4-flash | 腾讯混元 Hy4.1 Flash（更快，2026-12-24 由 Hy4 Flash 升级） | 思考、工具、看图 | 1M |
 | HY-Vision-2.0-instruct | hunyuan-turbos-vision | 腾讯混元视觉模型 HY-Vision 2.0 | 只看图（不思考、不调工具） | 32k |
 | qwen3-vision | venus-vision-llm | 通义千问视觉模型（上游响应里叫 server:279790） | 看图、工具（不思考） | 32k |
 
@@ -88,12 +87,12 @@ appKey 和版本号可能会变。macOS 上重跑一次 `sh scripts/install-nati
 
 这些词是上游槽位名自带的，Marvis 自己起的名字，不是我们加的：
 
-- **official（官方版）/ external（外部版）**：同一个 DeepSeek V4.1 Flash 的两条独立槽位（两条固定通道）。上游没公开说明两者的区别；实测两边行为一样 —— 都能看图、调工具、三挡思考强度，响应体里的 model 也还是槽位同名。选哪条都行，默认用 official。
+- **official（官方版）/ external（外部版）**：同一个 DeepSeek V4.1 Flash 的两条独立通道，实测响应体里分别是 `deepseek-v4.1-flash-official` 和 `deepseek-v4.1-flash-external`。2026-12-24 合并了重复的那对：`deepseek-v4.1-flash-external-antidowngrade` 与 `deepseek-v4-pro-official` 实测都回同一个模型 `deepseek-v4.1-flash-external`，对外只留同名的一条，发同一个名字。
+- **V4 Flash 的两条通道不一样**：`deepseek-v4-flash-official`（官方通道）实测能看图；`deepseek-v4-flash-volcengine`（火山引擎通道）是纯文本，不能看图。两条都是上一代 V4 Flash，和 V4.1 Flash 不是同一个模型，所以各自保留。
 - **volcengine（火山引擎）**：名字里带 volcengine，指火山引擎通道。实测这条是纯文本（不能看图），支持思考、工具。
-- **antidowngrade（防降级）**：这个后缀是我们加的，上游槽位名是 `deepseek-v4-pro-official`。它固定服务 `deepseek-v4.1-flash-external`。有些账号会被服务端改路由、落到旧快照上；这个槽位是固定映射，不受影响，可以拿来兜底。
 - **HY-Vision-2.0-instruct / qwen3-vision**：视觉模型。`qwen3-vision` 这个名字是沿用社区叫法，上游响应里的模型名是 `server:279790`（模型自报 Qwen）。
 
-`hy4` 和 `hy4-flash` 是腾讯自己的模型。
+`hy4` 和 `hy4.1-flash` 是腾讯自己的模型。2026-12-24 腾讯云文档确认「Hy4 flash 已升级为 Hy4.1 flash，调用方式保持不变」：上游槽位仍是 `hy4-flash`，新名字直接传给上游会 4130001，所以插件显示名写成 `hy4.1-flash`、实际请求仍发 `hy4-flash`；老路由里写 `hy4-flash` 会自动归一到这个槽位。
 
 auto 家族（`main-auto`、`app-auto`、`file-auto` 等）按账号改路由、落点会漂，所以不在列表里。旧路由里写着的这些名字会自动改指向上表对应的模型，升级后不用手动改。
 

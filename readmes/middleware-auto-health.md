@@ -2,6 +2,9 @@
 
 # Auto Health (`middleware-auto-health`)
 
+[![npm version](https://img.shields.io/npm/v/middleware-auto-health?style=flat-square&logo=npm&logoColor=67E8F9&label=npm&labelColor=0F172A&color=0284C7)](https://www.npmjs.com/package/middleware-auto-health)
+[![npm downloads](https://img.shields.io/npm/dt/middleware-auto-health?style=flat-square&logo=npm&logoColor=67E8F9&label=downloads&labelColor=0F172A&color=0E7490)](https://www.npmjs.com/package/middleware-auto-health)
+
 **Stall-aware, quota-evicting weighted routing middleware for [Magpie AI Gateway](https://github.com/yetone/magpie).**
 
 面向 Magpie AI 网关的 **Auto Health** 路由中间件：自动降级无余额 / 无积分 / 额度耗尽账号直到恢复积分，融合断流分级健康衰减、成功快速回血与首字延迟（TTFT）加权路由。
