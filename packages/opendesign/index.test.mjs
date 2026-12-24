@@ -276,7 +276,7 @@ test("the seed gives the eco schedule the model V4.1 Flash is", () => {
 })
 
 // the plan's deduction multipliers, "额度扣除倍率", published at
-// https://open-design.ai/zh/model-credits/ (read 2026-12-18, re-checked 2026-12-22)
+// https://open-design.ai/zh/model-credits/ (read 2026-12-24)
 test("the plan's multipliers are the vendor's own table, not the catalog's cost words", () => {
   expect(RATES).toEqual({
     "claude-haiku-5.5": 4,
@@ -291,8 +291,9 @@ test("the plan's multipliers are the vendor's own table, not the catalog's cost 
     "gpt-6-luna": 4,
     "hy4-flash": 1,
     "hy4-preview": 1,
+    "hy4.1-flash": 1,
     "kimi-k2.7-code": 1,
-    "kimi-k3.2-flash": 0.75,
+    "kimi-k3.2-flash": 0.6,
     "mimo-v2.6-flash": 4,
     "mimo-v2.6-pro": 4,
     "minimax-m3.1-flash": 1,
@@ -313,9 +314,10 @@ test("the plan's multipliers are the vendor's own table, not the catalog's cost 
     "deepseek-v4.1-flash-eco": ["low", "x0.27"],
     "deepseek-v4.1-flash-eco-1214": ["low", "x0.27"],
     "hy4-flash": ["low", "x1"],
+    "hy4.1-flash": ["low", "x1"],
     "mimo-v2.6-flash": ["low", "x4"],
     "mimo-v2.6-pro": ["medium", "x4"],
-    "kimi-k3.2-flash": ["low", "x0.75"],
+    "kimi-k3.2-flash": ["low", "x0.6"],
     "minimax-m4": ["low", "x1"],
     "brand-new-9": ["high", "x2"],
   }
@@ -329,6 +331,7 @@ test("a kept model's rate is re-declared, so a charge an earlier version wrote c
       opendesign: {
         models: {
           "gpt-6-luna": { id: "gpt-6-luna", name: "GPT-6 Luna", rate: "x0.5" },
+          "kimi-k3.2-flash": { id: "kimi-k3.2-flash", name: "Kimi K3.2 Flash", rate: "x0.75" },
           "brand-new-9": { id: "brand-new-9", name: "brand-new-9", rate: "x1" },
         },
       },
@@ -337,6 +340,7 @@ test("a kept model's rate is re-declared, so a charge an earlier version wrote c
   await (await OpenDesignAuthPlugin({})).config(kept)
   const models = kept.provider.opendesign.models
   expect(models["gpt-6-luna"].rate).toBe("x4")
+  expect(models["kimi-k3.2-flash"].rate).toBe("x0.6")
   // a kept name is still kept
   expect(models["gpt-6-luna"].name).toBe("GPT-6 Luna")
   // a model the table doesn't name keeps the rate it had
