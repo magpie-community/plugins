@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { createCache, normalizeSiteUrl, startServer } from "../lib/server.mjs";
@@ -207,5 +208,43 @@ describe("page-contributors server", () => {
       await srv.close();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  // magpie calls the plugin's server() once a host, so a service that stops
+  // trying for its port stays unanswered until the next restart.
+  test("takes its port however long the host before it holds it", async () => {
+    const holder = http.createServer((_req, res) => res.end("old host"));
+    await new Promise((r) => holder.listen(0, "127.0.0.1", r));
+    const { port } = holder.address();
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "contrib-busy-"));
+    const svc = await startServer({ cacheDir, options: { port }, retryMs: 5 });
+    let failed;
+    svc.ready.catch((e) => { failed = e; });
+    try {
+      await new Promise((r) => setTimeout(r, 600));
+      expect(svc.listening).toBe(false);
+      expect(failed).toBeUndefined();
+      await new Promise((r) => { holder.close(r); holder.closeAllConnections(); });
+      expect(await svc.ready).toBe(port);
+      expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(200);
+    } finally {
+      await svc.close();
+      holder.close();
+      fs.rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  test("closed while its port is taken, it never takes it", async () => {
+    const holder = http.createServer();
+    await new Promise((r) => holder.listen(0, "127.0.0.1", r));
+    const { port } = holder.address();
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "contrib-busy-"));
+    const svc = await startServer({ cacheDir, options: { port }, retryMs: 5 });
+    await svc.close();
+    expect(await svc.ready).toBe(0);
+    await new Promise((r) => holder.close(r));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(svc.listening).toBe(false);
+    fs.rmSync(cacheDir, { recursive: true, force: true });
   });
 });

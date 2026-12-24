@@ -8,7 +8,7 @@ import { gatewayUrl, gatewayPortFromConfig, readServedModels } from "./gateway.j
 import { emptyChanges, trackModelChanges } from "./changes.js";
 
 const PAGE_ROOT = fileURLToPath(new URL("../page/", import.meta.url));
-export const SERVICE_BUILD = "model-pricing@1.1.1";
+export const SERVICE_BUILD = "model-pricing@1.1.2";
 export const SERVICE_LIMITS = Object.freeze({
   bodyBytes: 64 * 1024,
   bodyBytesMax: 1024 * 1024,
@@ -300,8 +300,8 @@ export async function probeExistingService(port, {
   return null;
 }
 
-async function listenServer(server, port) {
-  const deadline = Date.now() + PORT_RETRY_WINDOW_MS;
+async function listenServer(server, port, waitMost = PORT_RETRY_WINDOW_MS) {
+  const deadline = Date.now() + waitMost;
   let lastError = null;
   for (let attempt = 0; attempt < 100; attempt += 1) {
     try {
@@ -886,7 +886,7 @@ export async function startFeesService(options = {}) {
   server.headersTimeout = headersTimeoutMs;
   server.keepAliveTimeout = keepAliveTimeoutMs;
 
-  await listenServer(server, port);
+  await listenServer(server, port, options.portWaitMs);
   void refresh();
   const refreshTimer = setInterval(() => {
     void refresh();

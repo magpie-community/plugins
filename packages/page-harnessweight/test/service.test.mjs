@@ -4,7 +4,7 @@ import { createServer } from "node:http"
 import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createHandler, TOKEN_HEADER } from "../service.mjs"
+import { createHandler, serve, TOKEN_HEADER } from "../service.mjs"
 
 async function start() {
   const dir = await mkdtemp(join(tmpdir(), "al-svc-"))
@@ -77,4 +77,23 @@ test("the page in magpie's frame reaches no network and declares no reads", asyn
     const src = await readFile(new URL(f, dir), "utf8")
     assert.doesNotMatch(src, /\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource|sendBeacon|magpie\.read\s*\(/, f)
   }
+})
+
+// magpie calls the plugin's server() once a host, so a service that stops
+// trying for its port stays unanswered until the next restart.
+test("serve takes its port however long the host before it holds it", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "al-busy-"))
+  const holder = createServer()
+  await new Promise((r) => holder.listen(0, "127.0.0.1", r))
+  const { port } = holder.address()
+  const s = serve({ port, retryMs: 5, dataDir: dir, usageLog: join(dir, "usage.jsonl"), token: "t".repeat(64), gatewayUrl: "http://127.0.0.1:9" })
+  let settled = false
+  s.ready.then(() => { settled = true })
+  try {
+    await new Promise((r) => setTimeout(r, 600))
+    assert.equal(settled, false, "it stopped trying while the port was held")
+    await new Promise((r) => holder.close(r))
+    assert.equal(await s.ready, port)
+    assert.equal((await get(port, "/api/health")).status, 200)
+  } finally { s.server.close(); holder.close() }
 })

@@ -431,7 +431,7 @@ export function createHandler({ cacheDir = defaultCacheDir(), siteUrl = DEFAULT_
   };
 }
 
-export async function startServer({ cacheDir = defaultCacheDir(), options = {}, fetchImpl = fetch, uiDir = UI_DIR } = {}) {
+export async function startServer({ cacheDir = defaultCacheDir(), options = {}, fetchImpl = fetch, uiDir = UI_DIR, retryMs = 1000 } = {}) {
   const port = Number.isFinite(Number(options.port)) && Number(options.port) >= 0 ? Number(options.port) : DEFAULT_PORT;
   const siteUrl = normalizeSiteUrl(options.siteUrl || DEFAULT_SITE_URL);
   const server = http.createServer(createHandler({ cacheDir, siteUrl, fetchImpl, uiDir }));
@@ -460,10 +460,15 @@ export async function startServer({ cacheDir = defaultCacheDir(), options = {}, 
       rejectReady(err);
       throw err;
     }
-    // Port held briefly by a restarting plugin host: retry every second.
+    // The port is held by the plugin host this one replaces. That host leaves
+    // once its last request is done, which can take minutes, and this function
+    // is asked only once: keep trying every second until the port is free.
+    // Giving up after 30 of them left the wall unanswered until the next
+    // restart (chen on Discord).
     const retry = async () => {
-      for (let i = 0; i < 30 && !closed; i++) {
-        await new Promise((r) => setTimeout(r, 1000));
+      for (let i = 0; !closed; i++) {
+        if (i === 30) console.warn(`[page-contributors] port ${port} is still taken, waiting for it`);
+        await new Promise((r) => setTimeout(r, retryMs));
         if (closed) break;
         try {
           await tryListen();
@@ -475,7 +480,7 @@ export async function startServer({ cacheDir = defaultCacheDir(), options = {}, 
           if (e?.code !== "EADDRINUSE") { rejectReady(e); return; }
         }
       }
-      if (!listening && !closed) rejectReady(err);
+      if (!listening) resolveReady(0); // closed before the port was free
     };
     retry();
   }

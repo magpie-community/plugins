@@ -97,3 +97,42 @@ test("config resolution follows portable cwd, XDG and explicit overrides", (t) =
   assert.equal(hiddenFile(), path.join(root, "state", "magpie-model-pricing", "hidden.json"));
   assert.equal(defaultSnapshotFile(), path.join(root, "state", "magpie-model-pricing", "model-snapshot.json"));
 });
+
+// magpie calls server() once a host, so a service that stops trying for its
+// port stays unanswered until the next restart.
+test("the service takes its port however long the host before it holds it", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "model-pricing-busy-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const holder = net.createServer((socket) => socket.destroy());
+  await new Promise((resolve) => holder.listen(0, "127.0.0.1", resolve));
+  t.after(() => holder.close());
+  const { port } = holder.address();
+  const result = await plugin.server({}, { port, refreshMs: 10000, magpieDir: dir, hiddenFile: path.join(dir, "hidden.json"), gateway: false, portWaitMs: 50, retryMs: 10 });
+  try {
+    assert.equal(result.ok, false);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await new Promise((resolve) => holder.close(resolve));
+    let health;
+    for (let attempt = 0; attempt < 200 && !health; attempt++) {
+      health = await fetch(`http://127.0.0.1:${port}/_health`, { headers: { connection: "close" } }).then((value) => value.json()).catch(() => null);
+      if (!health) await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(health?.plugin, "model-pricing");
+  } finally {
+    await result.close();
+  }
+});
+
+test("closed while its port is taken, the service never takes it", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "model-pricing-busy-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const holder = net.createServer((socket) => socket.destroy());
+  await new Promise((resolve) => holder.listen(0, "127.0.0.1", resolve));
+  t.after(() => holder.close());
+  const { port } = holder.address();
+  const result = await plugin.server({}, { port, refreshMs: 10000, magpieDir: dir, hiddenFile: path.join(dir, "hidden.json"), gateway: false, portWaitMs: 50, retryMs: 10 });
+  await result.close();
+  await new Promise((resolve) => holder.close(resolve));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/_health`));
+});
