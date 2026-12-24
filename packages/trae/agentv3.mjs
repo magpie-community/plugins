@@ -520,6 +520,84 @@ export function turnUsage(calls) {
   }
 }
 
+// deepSeekBlocks are tool calls a model wrote as DSML text instead of a
+// tool_call event (Trae's task gives the model DeepSeek's own markup; the
+// -1214 lanes write the call the turn means to end with as the answer's
+// text): a <|DSML|invoke name="…"> block or a plain <invoke name="…"> with
+// <parameter name="k">v</parameter> inside it, the close possibly cut short
+// at the turn's end. blocksOf takes the blocks the turn's last held text
+// holds; the text around them stays the answer.
+const DSML_OPEN = String.raw`<\s*[|｜][\s|｜]*DSML[\s|｜]*`
+const DSML_CLOSE = String.raw`<\s*\/?\s*[|｜][\s|｜]*DSML[\s|｜]*`
+const INVOKE_AT = /<(?:antml:)?invoke\s+name\s*=\s*"([^"]+)"\s*>/
+const DSML_INVOKE_AT = new RegExp(DSML_OPEN + String.raw`invoke\s+name\s*=\s*"([^"]+)"\s*>`)
+const BLOCK_AT = new RegExp(INVOKE_AT.source + "|" + DSML_INVOKE_AT.source, "g")
+const PARAM_AT = new RegExp(String.raw`<(?:antml:)?parameter\s+name\s*=\s*"([^"]+)"((?:\s+\w+\s*=\s*"[^"]*")*)\s*>([\s\S]*?)<\/(?:antml:)?parameter\s*>|` + DSML_OPEN + String.raw`parameter\s+name\s*=\s*"([^"]+)"((?:\s+\w+\s*=\s*"[^"]*")*)\s*>([\s\S]*?)` + DSML_CLOSE + String.raw`parameter\s*>`, "g")
+const PIPE_LINE = /<[|｜][^\n<>]*>\s*/g
+// the < marks that can open a call block: DeepSeek's pipe tags, an
+// <invoke name="…">, its close, a function= or a tool call close
+const HOLD_MARKS = ["<|DSML|", "<|tool", "<｜tool", "<|function", "<invoke", "<antml:invoke", "</invoke", "</antml:invoke", "<function=", "<toolcall", "</toolcall", "<tool_call", "</tool_call"]
+const argsOf = (body) => {
+  const args = {}
+  for (const p of body.matchAll(PARAM_AT)) {
+    const name = p[1] ?? p[4]
+    const attrs = p[2] ?? p[5] ?? ""
+    const raw = p[3] ?? p[6] ?? ""
+    if (!name) continue
+    if (/string\s*=\s*"true"/.test(attrs)) args[name] = raw
+    else { try { args[name] = JSON.parse(raw.trim()) } catch { args[name] = raw } }
+  }
+  return args
+}
+const blockCall = (name, args, declared, offered) => {
+  let call = declaredCall({ name, args }, declared, offered)
+  if (call.name === "run_mcp" && args && typeof args === "object") call = unwrapCall("run_mcp", args, declared)
+  if (call.name && !declared.has(call.name)) {
+    // a shortened name for a declared tool that takes these arguments
+    const n = plain(call.name)
+    const same = offered.filter((f) => {
+      const p = plain(f.name)
+      return p !== n && (p.startsWith(n) || n.startsWith(p)) && fits(call.args, shapeOf(f))
+    })
+    if (same.length === 1) call = { name: same[0].name, args: call.args }
+  }
+  return call
+}
+const blocksOf = (s, declared, offered) => {
+  let i = 0
+  let text = ""
+  const calls = []
+  BLOCK_AT.lastIndex = 0
+  for (;;) {
+    const m = BLOCK_AT.exec(s)
+    if (!m) break
+    const j = m.index
+    // a block quoted in a code fence is prose about one, not a call
+    if ((s.slice(0, j).match(/```/g) || []).length % 2 === 1) return { text: s, calls: [] }
+    const name = m[1] ?? m[2]
+    if (i < j) text += s.slice(i, j).replace(PIPE_LINE, "")
+    if (!name) { i = j + m[0].length; BLOCK_AT.lastIndex = i; continue }
+    const from = j + m[0].length
+    BLOCK_AT.lastIndex = from
+    const next = BLOCK_AT.exec(s)
+    const beforeNext = next ? next.index : -1
+    let end = s.indexOf("</invoke", from)
+    if (beforeNext >= 0 && (end < 0 || beforeNext < end)) end = beforeNext
+    if (end < 0) end = s.length
+    calls.push(blockCall(name, argsOf(s.slice(from, end)), declared, offered))
+    if (s.startsWith("</invoke", end)) {
+      const g = s.indexOf(">", end)
+      i = g >= 0 ? g + 1 : Math.min(end + "</invoke".length, s.length)
+    } else {
+      i = end
+    }
+    BLOCK_AT.lastIndex = i
+  }
+  if (!calls.length) return { text: s, calls: [] }
+  if (i < s.length) text += s.slice(i).replace(PIPE_LINE, "")
+  return { text, calls }
+}
+
 // v3Parts reads the task's events (sse's {event, data}) as the parts the
 // plugin's answer is made of: {reasoning}, {text}, {call}, {usage},
 // {finish}, or {error, code}. The calls come at the end, their pieces put
@@ -534,6 +612,7 @@ export async function* v3Parts(events, tools, { tokensOf, callId, offered = offe
   let done = false
   let text = false
   let completed = null
+  let held = "" // text that may end with a DSML call, held until the turn is over
   for await (const { event, data } of events) {
     const d = data && typeof data === "object" ? data : {}
     if (event === "error" || (!event && (d.code != null || d.error != null) && !d.thought && !d.content)) {
@@ -547,7 +626,8 @@ export async function* v3Parts(events, tools, { tokensOf, callId, offered = offe
       const t = event === "thought" ? d.thought : d.response ?? d.content
       if (typeof t === "string" && t) {
         text = true
-        yield { text: t }
+        if (held || HOLD_MARKS.some((k) => t.includes(k))) held += t
+        else yield { text: t }
       }
       continue
     }
@@ -586,6 +666,13 @@ export async function* v3Parts(events, tools, { tokensOf, callId, offered = offe
   for (const c of calls.values()) {
     const u = declaredCall(unwrapCall(c.name, mergeArgs(c.pieces), declared), declared, offered)
     if (u.name) out.push({ id: c.id, name: u.name, arguments: JSON.stringify(u.args) })
+  }
+  if (held) {
+    // a call the model wrote as DSML text (the -1214 lanes do this at the
+    // turn's end): read as one here, the text around it the answer
+    const blocks = blocksOf(held, declared, offered)
+    for (const b of blocks.calls) out.push({ id: callId(), name: b.name, arguments: JSON.stringify(b.args) })
+    if (blocks.text.trim()) yield { text: blocks.text }
   }
   if (!out.length && !text) {
     yield { error: completed === false ? "Trae's agent task ended its turn unfinished, with nothing said" : "Trae's agent task answered nothing", code: null }
