@@ -1125,7 +1125,14 @@ function extractOpeningHumanContent(msg) {
     if (!b || typeof b !== "object") continue
     if (b.type === "text" && typeof b.text === "string") {
       const cleaned = stripInjectedWrapperTags(b.text).trim()
-      if (cleaned) parts.push(cleaned)
+      if (cleaned) {
+        const lines = cleaned.split("\n").map(function (l) { return l.trim() }).filter(Boolean)
+        if (lines.length && lines.every(function (l) { return /^\[Image(?:\s*#?\d+)?(?::\s*source:[^\]]*)?\]$/.test(l) })) {
+          hasMedia = true
+        } else {
+          parts.push(cleaned)
+        }
+      }
     } else if (b.type === "image" || b.type === "document") {
       hasMedia = true
     }
