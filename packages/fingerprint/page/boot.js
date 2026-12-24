@@ -135,7 +135,7 @@
       }
     });
     if (localFallback) {
-      setTimeout(() => {
+      const showFallback = () => {
         status.textContent = text.fallback;
         const field = document.getElementById('service-url');
         field.value = localFallback;
@@ -155,9 +155,21 @@
           }
         };
         document.getElementById('fallback').hidden = false;
-      }, 4000);
+      };
+      // The desktop host can still be restarting when the bridge is ready.
+      // WKWebView keeps this document after a refused subframe navigation.
+      // Once navigation succeeds, this document and its timers go away.
+      const retryDelays = [1000, 2000, 4000];
+      const connect = (attempt) => {
+        location.replace(url.href);
+        if (attempt < retryDelays.length)
+          setTimeout(() => connect(attempt + 1), retryDelays[attempt]);
+        else setTimeout(showFallback, 4000);
+      };
+      connect(0);
+    } else {
+      location.replace(url.href);
     }
-    location.replace(url.href);
   })().catch((error) => {
     status.textContent = `${text.failed}: ${String(error?.message || error)}`;
   });

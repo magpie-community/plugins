@@ -25,8 +25,9 @@ On Windows, a TCP port can be in an excluded range. Check
 `netsh interface ipv4 show excludedportrange protocol=tcp` and the Magpie
 plugin host log if the service cannot bind. Bun can report a Windows exclusion
 as `EADDRINUSE`, `EACCES` or `EPERM`. Check for another listener too. Configure the plugin's `port` option to an available port.
-If the launcher remains on "Connecting" after its handshake, the page shows
-the local service address and a copy action after four seconds. Magpie's
+On desktop, a launch that stays on "Connecting" retries the same local address
+while the plugin host starts. If it still cannot navigate, the launcher shows
+the address and a copy action. Magpie's
 plugin iframe currently has no popup or top-level navigation permission, so
 opening the system browser requires an upstream native bridge. Magpie's "page
 didn't answer" message instead means the page did not complete the initial
