@@ -1,76 +1,126 @@
-// Qoder CN refuses a request whose tool schema holds a $ref it cannot
-// resolve: "Execution failed: illegal ref" (plugins#2887). The plugin sent a
-// tool's schema as it came, so a schema that pointed at its own definitions
-// went out with the pointer, and the vendor's validator answered it. The
-// schema's own references are resolved before the request goes out: what a
-// pointer names is inlined where the pointer stood, and a pointer that names
-// nothing in the schema is left out.
-import { afterEach, expect, test } from "bun:test"
-import { QoderCNAuthPlugin, _internal } from "./index.mjs"
+// Qoder CN's oa_qwen-plus-main refuses a request whose tools' schemas hold
+// a $ref: a 400 "Execution failed: illegal ref, {" (plugins#2887). It is
+// asked again once with each pointer resolved, and sent later requests that
+// way from the start. Every other model gets the schema as the client wrote
+// it.
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import { QoderAuthPlugin, QoderCNAuthPlugin, _internal } from "./index.mjs"
 
-const { decodeBody } = _internal
+const { decodeBody, resolvedRefs, REFLESS } = _internal
 const real = globalThis.fetch
 afterEach(() => (globalThis.fetch = real))
+beforeEach(() => REFLESS.clear())
 
-const frame = (body) => `data: ${JSON.stringify({ headers: {}, body: typeof body === "string" ? body : JSON.stringify(body), statusCodeValue: 200, statusCode: "OK" })}\n\n`
-const delta = (d, finish_reason = null) => ({ choices: [{ index: 0, delta: d, finish_reason }], object: "chat.completion.chunk" })
+// the issue's own words
+const SAID = "[FAIL]node:oa_qwen-plus-main msg:Execution failed: illegal ref, {"
+const OK = `data: ${JSON.stringify({ body: JSON.stringify({ choices: [{ delta: { content: "OK" }, finish_reason: "stop" }] }) })}\n\ndata: ${JSON.stringify({ body: "[DONE]" })}\n\n`
+const pointers = (tools) => (JSON.stringify(tools).match(/"\$ref":"[^"]*"/g) ?? []).map((s) => s.slice(8, -1))
 
-// the plugin's own fetch, with the requests it sent
-async function loader(create) {
+// a loader whose oa_qwen-plus-main refuses a $ref, in the HTTP reply or in
+// the stream's envelope; stubborn refuses it with none left too
+async function loader(create, { inStream = false, stubborn = false } = {}) {
   const sent = []
   globalThis.fetch = async (url, init = {}) => {
     const u = new URL(String(url))
-    if (u.pathname.endsWith("/model/list")) return Response.json({ chat: [{ key: "dfmodel", display_name: "DeepSeek-Flash", enable: true, max_input_tokens: 1048576 }] })
+    if (u.pathname.endsWith("/model/list")) return Response.json({ chat: ["oa_qwen-plus-main", "dfmodel"].map((key) => ({ key, display_name: key, enable: true, max_input_tokens: 1048576 })) })
     if (u.pathname === "/api/v1/jobToken/refresh") return Response.json({ token: "jt", refresh_token: "rt", expires_in: 3_600_000 })
     if (!String(url).includes("agent_chat_generation")) throw new Error("unexpected " + url)
-    sent.push(JSON.parse(decodeBody(init.body)))
-    return new Response(frame(delta({ content: "ok" }, "stop")) + frame("[DONE]"), { headers: { "Content-Type": "text/event-stream" } })
+    const body = JSON.parse(decodeBody(init.body))
+    sent.push({ model: body.model_config.key, tools: body.tools, id: body.request_id })
+    if (body.model_config.key === "oa_qwen-plus-main" && (stubborn || pointers(body.tools).length)) {
+      const text = JSON.stringify({ message: SAID })
+      if (inStream) return new Response(`data: ${JSON.stringify({ headers: {}, body: text, statusCodeValue: 400, statusCode: "BAD_REQUEST" })}\n\n`, { headers: { "Content-Type": "text/event-stream" } })
+      return new Response(text, { status: 400 })
+    }
+    return new Response(OK, { headers: { "Content-Type": "text/event-stream" } })
   }
   const auth = { type: "oauth", access: "jt", refresh: "rt", expires: Date.now() + 3_600_000, uid: "u1", machineId: "m1" }
   const hooks = await create({ client: { auth: { set: async () => {} } } })
   const l = await hooks.auth.loader(async () => auth)
-  const ask = (tools) => l.fetch("https://test.invalid/chat/completions", { method: "POST", body: JSON.stringify({ model: "dfmodel", messages: [{ role: "user", content: "hi" }], tools }) })
+  const ask = (model, parameters) =>
+    l.fetch("https://test.invalid/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }], tools: [{ type: "function", function: { name: "t", description: "T.", parameters } }] }),
+    })
   return { ask, sent }
 }
 
-// the pointers a value holds, wherever they are
-const pointersIn = (v, at = "") => {
-  if (Array.isArray(v)) return v.flatMap((x, i) => pointersIn(x, `${at}[${i}]`))
-  if (!v || typeof v !== "object") return []
-  return Object.entries(v).flatMap(([k, x]) => (k === "$ref" ? [`${at}.$ref = ${x}`] : pointersIn(x, `${at}.${k}`)))
-}
+const item = { type: "object", properties: { name: { type: "string" } }, required: ["name"] }
+const schema = { type: "object", properties: { item: { $ref: "#/$defs/Item" } }, $defs: { Item: item } }
 
-const item = { type: "object", properties: { name: { type: "string" } }, required: ["name"], description: "An item." }
-const plain = { type: "object", properties: { path: { type: "string" } } }
-const local = {
-  type: "object",
-  properties: { item: { $ref: "#/$defs/Item" }, gone: { $ref: "#/$defs/Nope" } },
-  $defs: { Item: item },
-}
-const legacy = {
-  type: "object",
-  properties: { item: { $ref: "#/definitions/Item" }, part: { $ref: "#/components/schemas/Part" } },
-  definitions: { Item: item },
-  components: { schemas: { Part: { type: "string", description: "A part." } } },
-}
-const tool = (name, parameters) => ({ type: "function", function: { name, description: `${name} tool.`, parameters } })
+for (const [site, create] of [["qoder-cn", QoderCNAuthPlugin], ["qoder", QoderAuthPlugin]])
+  for (const inStream of [false, true])
+    test(`${site}: a model that refuses a $ref ${inStream ? "in the stream" : "with a 400"} is asked again with it resolved, and later ones from the start`, async () => {
+      const { ask, sent } = await loader(create, { inStream })
+      const res = await ask("oa_qwen-plus-main", schema)
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].message.content).toBe("OK")
+      expect(sent.map((s) => pointers(s.tools))).toEqual([["#/$defs/Item"], []])
+      expect(sent[1].tools[0].function.parameters).toEqual({ type: "object", properties: { item } })
+      expect(sent[1].id).not.toBe(sent[0].id)
+      expect((await ask("oa_qwen-plus-main", schema)).status).toBe(200)
+      expect(sent.length).toBe(3)
+      expect(pointers(sent[2].tools)).toEqual([])
+    })
 
-test("a tool's schema reaches Qoder without a pointer the vendor cannot resolve", async () => {
+test("every other model gets the schema as the client wrote it, before and after one refused", async () => {
   const { ask, sent } = await loader(QoderCNAuthPlugin)
-  await ask([tool("plain", plain), tool("local", local), tool("legacy", legacy)])
-  const sent1 = sent[0].tools.map((t) => t.function)
-  expect(sent1.map((t) => t.name)).toEqual(["plain", "local", "legacy"])
-  // no pointer is left for the vendor to resolve
-  expect(pointersIn(sent[0].tools)).toEqual([])
-  // the schema that had none goes out as it came
-  expect(sent1[0].parameters).toEqual(plain)
-  // what a pointer named is inlined where the pointer stood
-  expect(sent1[1].parameters.properties.item).toEqual(item)
-  expect(sent1[2].parameters.properties.item).toEqual(item)
-  expect(sent1[2].parameters.properties.part).toEqual({ type: "string", description: "A part." })
-  // a pointer that names nothing in the schema is left out, and the tool
-  // stays usable
-  expect(sent1[1].parameters.properties.gone).toEqual({})
-  expect(sent1[1].parameters.properties.item).toEqual(item)
-  expect(sent1[1].parameters.$defs.Item).toEqual(item)
+  await ask("dfmodel", schema)
+  await ask("oa_qwen-plus-main", schema)
+  await ask("dfmodel", schema)
+  expect(sent.filter((s) => s.model === "dfmodel").map((s) => s.tools[0].function.parameters)).toEqual([schema, schema])
+})
+
+test("a refusal with no pointer to resolve, or after they are, is said once", async () => {
+  const { ask, sent } = await loader(QoderCNAuthPlugin, { stubborn: true })
+  const res = await ask("oa_qwen-plus-main", { type: "object", properties: { a: { type: "string" } } })
+  expect(res.status).toBeGreaterThanOrEqual(400)
+  expect((await res.json()).error.message).toContain("illegal ref")
+  expect(sent.length).toBe(1)
+  expect(REFLESS.size).toBe(0)
+  expect((await ask("oa_qwen-plus-main", schema)).status).toBeGreaterThanOrEqual(400)
+  expect(sent.length).toBe(3)
+})
+
+test("resolvedRefs puts what a pointer names in its place", () => {
+  const s = {
+    type: "object",
+    properties: {
+      list: { type: "array", items: { $ref: "#/definitions/Item" } },
+      either: { anyOf: [{ $ref: "#/$defs/a~1b" }, { type: "null" }] },
+      worded: { $ref: "#/$defs/Item", description: "This one." },
+      chained: { $ref: "#/$defs/Chain" },
+      gone: { $ref: "#/$defs/Nope" },
+      outside: { $ref: "https://example.com/s.json" },
+      $ref: { type: "string", description: "a parameter named $ref" },
+    },
+    $defs: { Item: { ...item, description: "An item." }, "a/b": { type: "number" }, Chain: { $ref: "#/$defs/Item" } },
+    definitions: { Item: item },
+  }
+  const before = structuredClone(s)
+  expect(resolvedRefs(s)).toEqual({
+    type: "object",
+    properties: {
+      list: { type: "array", items: item },
+      either: { anyOf: [{ type: "number" }, { type: "null" }] },
+      worded: { ...item, description: "This one." },
+      chained: { ...item, description: "An item." },
+      gone: {},
+      outside: {},
+      $ref: { type: "string", description: "a parameter named $ref" },
+    },
+  })
+  expect(s).toEqual(before)
+})
+
+test("resolvedRefs ends on definitions that name themselves, and on ones that multiply", () => {
+  const tree = { type: "object", properties: { root: { $ref: "#/$defs/Node" } }, $defs: { Node: { type: "object", properties: { v: { type: "string" }, kids: { type: "array", items: { $ref: "#/$defs/Node" } } } } } }
+  expect(resolvedRefs(tree)).toEqual({ type: "object", properties: { root: { type: "object", properties: { v: { type: "string" }, kids: { type: "array", items: {} } } } } })
+  expect(resolvedRefs({ type: "object", properties: { self: { $ref: "#" } }, $defs: { Item: item } })).toEqual({ type: "object", properties: { self: { type: "object", properties: { self: {} } } } })
+  // each names the next ten times: 10^12 with no end to it
+  const $defs = { d12: { type: "string" } }
+  for (let i = 0; i < 12; i++) $defs[`d${i}`] = { type: "object", properties: Object.fromEntries(Array.from({ length: 10 }, (_, j) => [`p${j}`, { $ref: `#/$defs/d${i + 1}` }])) }
+  const out = JSON.stringify(resolvedRefs({ type: "object", properties: { a: { $ref: "#/$defs/d0" } }, $defs }))
+  expect(out).not.toContain('"$ref":')
+  expect(out.length).toBeLessThan(2_000_000)
 })
