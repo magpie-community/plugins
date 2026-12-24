@@ -981,7 +981,7 @@ const fileEditTool = {
   },
 }
 
-test("r3 a file Edit and Write guide small changes both initially and after a failing test", () => {
+test("file tools do not impose an edit size or a multi-turn writing plan", () => {
   const req = {
     model: "step-5", tools: [fileTool, fileEditTool, writeTool],
     messages: [{ role: "user", content: "Implement the parser" }],
@@ -991,34 +991,97 @@ test("r3 a file Edit and Write guide small changes both initially and after a fa
     ...req, messages: [{ role: "tool", name: "Bash", content: "not ok 6 - blank" }],
   }, { omitSystemPrompt: true })
   for (const text of [initial.systemPrompt, next.chat.content]) {
-    assert.match(text, /Edit.*old_string.*唯一/)
-    assert.match(text, /Write.*首段.*Edit/)
-    assert.match(text, /Write.*覆盖/)
+    assert.doesNotMatch(text, /20\s*行|小范围修改|分段添加|完整首段/)
+    assert.match(text, /content_lines/)
   }
   assert.match(next.chat.content, /not ok 6 - blank/)
   assert.equal(next.chat.system_prompt, undefined)
 })
 
+const bashFileTool = {
+  type: "function",
+  function: {
+    name: "Bash",
+    parameters: {
+      type: "object", properties: { command: { type: "string" }, description: { type: "string" } },
+      required: ["command"], additionalProperties: false,
+    },
+  },
+}
+const editBase = { file_path: "a.js", old_string: "one" }
+const completeCalls = [
+  [fileEditTool, "string boolean", { ...editBase, new_string: "two", replace_all: "true" }],
+  [fileEditTool, "absent new_string", editBase],
+  [fileEditTool, "explicit deletion", { ...editBase, new_string: "" }],
+  [fileTool, "path alias", { path: "a.js" }],
+  [fileTool, "blank file_path", { file_path: "" }],
+  [fileTool, "unexpected type", { file_path: 4 }],
+  [fileTool, "missing file_path", { limit: 3 }],
+  [bashFileTool, "repeated description", '{"command":"echo ok","description":"same","description":"same"}'],
+  [bashFileTool, "last value wins", '{"command":"echo ok","description":"one","descrip\\u0074ion":"two"}'],
+]
+
+function nativeReply(name, args) {
+  return studioSuccessWithUsage(45, ["tool_call_start", { tool_name: name, arguments_json: args }])
+}
+
 for (const stream of [false, true]) {
-  test("r3 a missing Edit field must not be treated as a deletion, stream=" + stream, async () => {
-    const tools = [fileEditTool, writeTool]
-    const base = { file_path: "src/a.js", old_string: "const old = 1" }
-    for (const args of [base, { ...base, new_string: null }, { file_path: "src/a.js", new_string: "x" },
-      { ...base, file_path: " ", new_string: "x" }, { ...base, new_string: "x", replace_all: "false" }]) {
+  for (const [tool, label, input] of completeCalls) {
+    const name = tool.function.name
+    test(name + " hands complete arguments to the client: " + label + ", stream=" + stream, async () => {
+      const raw = typeof input === "string" ? input : JSON.stringify(input)
       for (const reply of [
-        () => editReply(JSON.stringify({ name: "Edit", arguments: args })),
-        () => studioSuccessWithUsage(54, ["tool_call_start", { tool_name: "Edit", arguments_json: JSON.stringify(args) }]),
+        () => editReply('{"name":"' + name + '","arguments":' + raw + '}'),
+        () => nativeReply(name, raw),
       ]) {
-        const { calls, text } = await toolResponse(stream, tools, [reply])
+        const { calls, text } = await toolResponse(stream, [tool], [reply])
+        assert.doesNotMatch(text, /studio_invalid_tool_call/)
+        assert.deepEqual(calls, [{ name, args: JSON.parse(raw) }])
+      }
+    })
+  }
+
+  test("incomplete or mistyped fields still reject an unwrapped Edit, stream=" + stream, async () => {
+    for (const args of [editBase, { ...editBase, new_string: "x", replace_all: "false" }]) {
+      const wrapped = { arguments: args }
+      for (const reply of [
+        () => editReply(JSON.stringify({ name: "Edit", arguments: wrapped })),
+        () => nativeReply("Edit", JSON.stringify(wrapped)),
+      ]) {
+        const { calls, text } = await toolResponse(stream, [fileEditTool], [reply])
         assert.deepEqual(calls, [])
         assert.match(text, /studio_invalid_tool_call/)
       }
     }
-    const deletion = { ...base, new_string: "" }
-    const { calls } = await toolResponse(stream, tools, [
-      () => editReply(JSON.stringify({ name: "Edit", arguments: deletion })),
+  })
+
+  test("encoded arguments keep the distinction between original JSON and repairs, stream=" + stream, async () => {
+    const args = '{"command":"echo ok","description":"one","description":"two"}'
+    const text = JSON.stringify({ name: "Bash", arguments: args })
+    const r = await toolResponse(stream, [bashFileTool], [() => editReply(text)])
+    assert.deepEqual(r.calls, [{ name: "Bash", args: JSON.parse(args) }])
+    for (const raw of [
+      JSON.stringify({ name: "Read", arguments: '{"path":"a",}' }),
+      '{"name":"Read","arguments":{"path":"a",}}',
+      '{"name":"Read","arguments":{"file_path":"a","file_path":"b",}}',
+      JSON.stringify({ name: "Read", arguments: '{"arguments":{"file_path":"a","file_path":"b"}}' }),
+    ]) {
+      const result = await toolResponse(stream, [fileTool], [() => editReply(raw)])
+      assert.deepEqual(result.calls, [])
+      assert.match(result.text, /studio_invalid_tool_call/)
+    }
+  })
+
+  test("XML arguments preserve original keys but validate repaired JSON, stream=" + stream, async () => {
+    const xml = (name, raw) => () => editReply('<tool_call_a><function=' + name + '><parameter=arguments>' +
+      raw + '</parameter></function></tool_call_a>')
+    const plain = await toolResponse(stream, [bashFileTool], [
+      xml("Bash", '{"command":"echo ok","description":"one","description":"two"}'),
     ])
-    assert.deepEqual(calls, [{ name: "Edit", args: deletion }])
+    assert.deepEqual(plain.calls, [{ name: "Bash", args: { command: "echo ok", description: "two" } }])
+    const repaired = await toolResponse(stream, [fileTool], [xml("Read", '{"path":"a",}')])
+    assert.deepEqual(repaired.calls, [])
+    assert.match(repaired.text, /studio_invalid_tool_call/)
   })
 }
 
@@ -1065,9 +1128,9 @@ for (const stream of [false, true]) {
     })
   })
 
-  test("r2 empty Read may never become a different tool, another blank read or a batch, stream=" + stream, async () => {
+  test("failed empty Read correction returns the original call, stream=" + stream, async () => {
     for (const raw of [
-      emptyRead, '{"name":"TaskList","arguments":{}}', JSON.stringify(properRead) + emptyRead,
+      "null", emptyRead, '{"name":"TaskList","arguments":{}}', JSON.stringify(properRead) + emptyRead,
       '{"name":"Read","arguments":{"file_path":"   "}}',
       '{"name":"Read","arguments":{"file_path":"a","unknown":1}}',
       '{"name":"Read","arguments":{"file_path":"a","file_path":"b"}}',
@@ -1075,34 +1138,41 @@ for (const stream of [false, true]) {
       const result = await toolResponse(stream, [fileTool, noArgTool], [
         () => editReply(emptyRead), () => editReply(raw),
       ])
-      assert.deepEqual(result.calls, [])
-      assert.match(result.text, /studio_invalid_tool_call/)
+      assert.deepEqual(result.calls, [{ name: "Read", args: {} }])
+      assert.doesNotMatch(result.text, /studio_invalid_tool_call/)
+      assert.equal(result.usage.completion_tokens, 120)
     }
   })
 
-  test("r2 never dispatch a missing required path or rerun native calls, stream=" + stream, async () => {
+  test("empty Read needs no extra request when correction is unavailable, stream=" + stream, async () => {
     for (const input of [
-      () => editReply('{"name":"Read","arguments":{"file_path":" "}}'),
-      () => editReply('{"name":"Read","arguments":{"limit":3}}'),
-      () => editReply('{"name":"Read","arguments":{"file_path":4}}'),
-      () => editReply('{"name":"Read","file_path":"a","arguments":{"file_path":"b"}}'),
       () => editReply('<tool_call_a><function=Read></function></tool_call_a>'),
       () => editReply(emptyRead, 385),
-      () => editReply(emptyRead + emptyRead),
-      () => studioSuccessWithUsage(40, ["tool_call_start", { tool_name: "Read", arguments_json: "{}" }]),
+      () => nativeReply("Read", "{}"),
       () => new Response(streamSseEnding([emptyRead], "MESSAGE_STATUS_SUCCESS")),
     ]) {
       const r = await toolResponse(stream, [fileTool], [input])
-      assert.deepEqual(r.calls, [])
-      assert.match(r.text, /studio_invalid_tool_call/)
+      assert.deepEqual(r.calls, [{ name: "Read", args: {} }])
     }
   })
 
-  test("r2 missing Read path in a batch never executes, valid siblings are preserved, stream=" + stream, async () => {
-    for (const empty of [emptyRead, '{"arguments":{},"name":"Read"}']) {
-      const r = await toolResponse(stream, [fileTool], [() => editReply(empty + JSON.stringify(properRead))])
-      assert.deepEqual(r.calls, [{ name: "Read", args: properRead.arguments }])
+  test("failed transport or empty reply during correction keeps Read without a third request, stream=" + stream, async () => {
+    for (const [reply, tokens] of [
+      [() => jsonResponse({ message: "unavailable" }, 502), 60],
+      [() => studioSuccessWithUsage(15), 75],
+      [() => editReply("cut", 452), 512],
+    ]) {
+      const result = await toolResponse(stream, [fileTool], [() => editReply(emptyRead), reply])
+      assert.deepEqual(result.calls, [{ name: "Read", args: {} }])
+      assert.equal(result.usage.completion_tokens, tokens)
     }
+  })
+
+  test("a batch keeps empty Read calls in order for client validation, stream=" + stream, async () => {
+    const calls = [{ name: "Read", args: {} }, { name: "Read", args: properRead.arguments }, { name: "Read", args: {} }]
+    const raw = emptyRead + JSON.stringify(properRead) + '{"arguments":{},"name":"Read"}'
+    const r = await toolResponse(stream, [fileTool], [() => editReply(raw)])
+    assert.deepEqual(r.calls, calls)
   })
 
   test("r2 keep a uniquely placed top-level Read file_path, stream=" + stream, async () => {
@@ -1136,8 +1206,8 @@ test("r2 an empty Read correction cannot introduce a new path or borrow one from
       const res = await callPluginFetch(login, fetchMock, { ...editRequest, messages, tools: [fileTool] })
       assert.equal(state.streamBodies.length, 2)
       assert.doesNotMatch(state.streamBodies[1].chat.content, /实际路径/)
-      assert.match(res.text, /studio_invalid_tool_call/)
-      assert.doesNotMatch(res.text, /"tool_calls"/)
+      const calls = JSON.parse(res.text).choices[0].message.tool_calls
+      assert.deepEqual(calls.map(call => call.function), [{ name: "Read", arguments: "{}" }])
     })
   }
 })
@@ -1280,31 +1350,6 @@ test("r3 an unfinished Edit cannot be displaced by a native Write", async () => 
     assert.deepEqual(calls, [])
     assert.match(text, /studio_invalid_tool_call/)
   }
-})
-
-test("r3 Edit guidance follows selected file tools and the continuation budget", () => {
-  const custom = structuredClone(fileEditTool)
-  custom.function.parameters.properties.arguments = { type: "object" }
-  const more = structuredClone(fileEditTool)
-  more.function.parameters.required.push("revision")
-  const edits = [fileEditTool, writeTool, fileTool]
-  const before = structuredClone(edits)
-  const build = patch => _internal.studioChatFromRequest({
-    model: "step-5", tools: edits,
-    messages: [{ role: "tool", name: "Read", content: "边界".repeat(9000) }], ...patch,
-  }, { omitSystemPrompt: true, maxBodyBytes: 4096 })
-  for (const patch of [
-    { tools: [custom, writeTool] }, { tools: [more, writeTool] }, { tools: [editTool] },
-    { tool_choice: "none" }, { tool_choice: writeTool }, { tool_choice: fileTool },
-  ]) assert.doesNotMatch(build(patch).content, /小范围修改|完整首段/)
-  const editOnly = build({ tool_choice: fileEditTool })
-  assert.match(editOnly.content, /小范围修改/)
-  assert.doesNotMatch(editOnly.content, /Write|首段/)
-  const result = build({})
-  assert.match(result.content, /边界/)
-  assert.match(result.content, /完整首段/)
-  assert.ok(Buffer.byteLength(JSON.stringify({ conversation_id: "0".repeat(20), kind: "chat", chat: result.chat })) <= 4096)
-  assert.deepEqual(edits, before)
 })
 
 test("a Write repair using the original line-array schema is decoded just once", async () => {
@@ -1663,33 +1708,35 @@ test("regeneration honors the remaining limit, native events, failures and HTTP 
   }
 })
 
-test("cancelling regeneration stops only its own message and discards the conversation", async () => {
-  let started
-  const pending = new Promise(resolve => { started = resolve })
-  const { login, state, fetchMock } = statefulFixture({
-    onStream: (_, st) => st.streamBodies.length === 1 ? editReply(brokenEdit) : new Response(new ReadableStream({
-      start(controller) {
-        const chunk = events(["message_start", { message_id: "repair" }]) + "\n\n"
-        controller.enqueue(new TextEncoder().encode(chunk))
-      },
-      pull() { started() },
-    })),
-  })
-  await withHooks({ fetch: fetchMock }, async () => {
-    const loader = await _internal.createPlugin().auth.loader(async () => ({ key: "cancel-repair", metadata: { login } }))
-    const abort = new AbortController()
-    const task = loader.fetch("https://example.test/v1/chat/completions", {
-      method: "POST", signal: abort.signal, body: JSON.stringify(editRequest),
+for (const [name, original] of [["Edit", brokenEdit], ["Read", emptyRead]]) {
+  test("cancelling regeneration discards the conversation without fallback for " + name, async () => {
+    let started
+    const pending = new Promise(resolve => { started = resolve })
+    const { login, state, fetchMock } = statefulFixture({
+      onStream: (_, st) => st.streamBodies.length === 1 ? editReply(original) : new Response(new ReadableStream({
+        start(controller) {
+          const chunk = events(["message_start", { message_id: "repair" }]) + "\n\n"
+          controller.enqueue(new TextEncoder().encode(chunk))
+        },
+        pull() { started() },
+      })),
     })
-    await pending
-    await new Promise(resolve => setTimeout(resolve, 0))
-    abort.abort()
-    assert.equal((await task).status, 499)
-    await deleted(state, 1)
-    assert.deepEqual(state.stopped, ["repair"])
-    assert.equal(state.streamBodies.length, 2)
+    await withHooks({ fetch: fetchMock }, async () => {
+      const loader = await _internal.createPlugin().auth.loader(async () => ({ key: "cancel-repair", metadata: { login } }))
+      const abort = new AbortController()
+      const task = loader.fetch("https://example.test/v1/chat/completions", {
+        method: "POST", signal: abort.signal, body: JSON.stringify({ ...editRequest, tools: [fileTool, editTool] }),
+      })
+      await Promise.race([pending, task.then(() => assert.fail("request ended without starting correction"))])
+      await new Promise(resolve => setTimeout(resolve, 0))
+      abort.abort()
+      assert.equal((await task).status, 499)
+      await deleted(state, 1)
+      assert.deepEqual(state.stopped, ["repair"])
+      assert.equal(state.streamBodies.length, 2)
+    })
   })
-})
+}
 
 function events(...items) {
   return items.map(([type, data]) => "data: " + JSON.stringify({ type, data })).join("\r\n\r\n")

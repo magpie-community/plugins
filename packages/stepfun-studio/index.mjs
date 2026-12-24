@@ -961,16 +961,6 @@ function isFileEdit(schema) {
     required.every(key => fields.includes(key) || (key === "replace_all" && properties.replace_all?.type === "boolean"))
 }
 
-// 每段都是客户端独立执行的真实操作。Write 是覆盖，不能当作追加。
-function fileEditHint(tools) {
-  if (!tools.some(tool => tool.name === "Edit" && isFileEdit(tool.parameters))) return ""
-  let hint = "已有文件（包括只有 TODO 的文件）用 Edit 小范围修改，old_string 必须逐字匹配且唯一。测试失败只改错行，不重写整份文件。"
-  if (tools.some(usesWriteLines)) {
-    hint += "新文件用一次 Write 写完整首段，接着用 Edit 分段添加。Write 会覆盖文件，不能追加。长代码先写短主函数，再逐次添加辅助函数或测试，建议每次不超过 20 行。添加时令 new_string 保留原定位行并加入新段。"
-  }
-  return hint + "每次只发一个完整调用，等工具返回成功后再继续。"
-}
-
 // 仅给模型展示逐行传输的编码。保留原工具声明供派发时核对。
 function bridgeSchema(tool) {
   const schema = tool.parameters
@@ -1004,8 +994,6 @@ function buildToolBridgePrompt(tools, toolChoice) {
   if (tools.some(usesWriteLines)) {
     lines.push('多行 Write 示例：{"name":"Write","arguments":{"file_path":"example.txt","content_lines":["first line","second line",""]}}。')
   }
-  const editHint = fileEditHint(tools)
-  if (editHint) lines.push(editHint)
   lines.push("规则：")
   lines.push("1. 每次回复最多调用一个本地工具。需要多个工具时，先调用第一个，等工具结果返回后再调用下一个。不要并行调用多个工具，不要使用 multi_tool_use、并行工具调用或任何原生函数调用；不要输出任何尖括号标记或 XML/HTML 标签。")
   lines.push("2. arguments 必须是符合该工具 schema 的合法、完整 JSON 对象；JSON 字符串里的反斜杠必须写成两个（Windows 路径推荐直接用正斜杠，如 C:/Users/...），引号要转义；不要截断、省略或写“... bytes truncated ...”之类的占位符。")
@@ -1041,9 +1029,10 @@ function isToolArgumentsObject(value) {
 }
 
 // 必须在 JSON.parse 成功后检查原文，重新序列化已无法分辨重名的键。
-function parseUniqueJson(text) {
+function parseUniqueJson(text, options) {
   const value = JSON.parse(text)
-  return hasDuplicateJsonKeys(text) ? undefined : value
+  if (!hasDuplicateJsonKeys(text)) return value
+  options?.onDuplicate?.()
 }
 
 // 额外包装和重写结果使用严格解析。参数里可能含有源码，不猜测缺失的引号或字段。
@@ -1089,7 +1078,7 @@ function decodeWriteLines(args) {
 
 // Studio 有时把工具参数又包了一层 {"arguments": ...}。只有外层不可能满足
 // 声明、内层的字段和必填项明确匹配时才解一层。工具本身的 arguments 字段不能动。
-function decodeArguments(name, outer, schema) {
+function decodeArguments(name, outer, schema, repaired = false) {
   const fields = schema?.properties
   const required = schema?.required
   if (!isToolArgumentsObject(fields) || Object.hasOwn(fields, "arguments")) return outer
@@ -1105,24 +1094,15 @@ function decodeArguments(name, outer, schema) {
   let args = wrapped ? outer.arguments : outer
   if (wrapped && typeof args === "string") args = strictObject(args)
   if (!isToolArgumentsObject(args)) throw invalidToolCall()
-  if (name === "Read" && isFileRead(schema) &&
-      (typeof args.file_path !== "string" || !args.file_path.trim())) {
-    throw invalidToolCall("Read 缺少非空的 file_path")
-  }
-  // 显式的空 new_string 是删除。缺少这个字段则不能执行。
-  if (name === "Edit" && isFileEdit(schema)) {
-    const invalid = Object.entries(args).some(([key, value]) => {
-      const type = fields[key]?.type
-      return type && !matchesField(value, type)
-    })
-    if (invalid || !required.every(key => Object.hasOwn(args, key)) || !args.file_path.trim()) {
-      throw invalidToolCall("Edit 缺少完整的路径或替换参数，或参数类型不符")
-    }
-  }
   if (name === "Write" && isFileWrite(schema) && (Object.hasOwn(args, "content_lines") || Array.isArray(args.content))) {
     args = decodeWriteLines(args)
   }
-  if (args === outer) return outer
+  // 完整的原始调用交给客户端校验。只有插件解包、转码或修复过的参数需要额外核对。
+  if (!repaired && args === outer) return outer
+  if ((isFileRead(schema) && name === "Read" || isFileEdit(schema) && name === "Edit") &&
+      (typeof args.file_path !== "string" || !args.file_path.trim())) {
+    throw invalidToolCall(name + " 缺少非空的 file_path")
+  }
   if (!required.every(key => Object.hasOwn(args, key))) throw invalidToolCall()
   for (const [key, value] of Object.entries(args)) {
     if (!Object.hasOwn(fields, key)) throw invalidToolCall()
@@ -1133,13 +1113,27 @@ function decodeArguments(name, outer, schema) {
 }
 
 function normalizeCallArguments(call, schema, parsed) {
-  // 原生调用已经严格解析过，文本桥接调用则来自本地 JSON.stringify。
   const outer = parsed ?? JSON.parse(call.arguments)
-  const args = decodeArguments(call.name, outer, schema)
-  return args === outer ? call : { name: call.name, arguments: JSON.stringify(args) }
+  const args = decodeArguments(call.name, outer, schema, call.origin?.repaired)
+  if (args !== outer || call.origin?.repaired) {
+    if (call.origin?.duplicates ?? hasDuplicateJsonKeys(call.arguments)) throw invalidToolCall()
+  }
+  return { name: call.name, arguments: args === outer ? call.arguments : JSON.stringify(args) }
 }
 
-function callFromObject(obj, localTools) {
+// 外层调用和字符串形式的 arguments 都可能需要单独修复。记录两层的来源，
+// 避免 JSON.stringify 丢失重复键，也不对原样转交的参数施加额外限制。
+function parseToolJson(text, origin, options) {
+  try {
+    const value = JSON.parse(text)
+    if (hasDuplicateJsonKeys(text)) origin.duplicates = true
+    return value
+  } catch {}
+  origin.repaired = true
+  return tryParseJsonLoose(text, options)
+}
+
+function callFromObject(obj, localTools, origin = {}) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return undefined
   const fn = obj.function && typeof obj.function === "object" ? obj.function : obj
   let name = fn.name ?? obj.name ?? obj.tool ?? obj.tool_name
@@ -1153,20 +1147,20 @@ function callFromObject(obj, localTools) {
     }
   }
   let args = fn.arguments ?? fn.parameters ?? obj.arguments ?? obj.args ?? obj.input ?? obj.parameters ?? {}
-  if (typeof args === "string") args = tryParseJsonLoose(args)
+  if (typeof args === "string") args = parseToolJson(args, origin)
   if (!isToolArgumentsObject(args)) return undefined
   return { name, arguments: JSON.stringify(args) }
 }
 
 // options.complete：模型是正常写完的（流以 MESSAGE_STATUS_SUCCESS 结束）。只有这时才会补结尾缺的右括号。
-function parseToolCallBlock(raw, localTools, options = {}) {
+function parseToolCallBlock(raw, localTools, options = {}, origin = {}) {
   if (typeof raw !== "string") return undefined
   const text = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim()
   if (!text) return undefined
-  const value = tryParseJsonLoose(text, options)
-  // 这两种结构需要等流完整结束再决定是否能恢复。不能直接下发空对象。
-  if (options.fileRead && value?.name === "Read" && (Object.hasOwn(value, "file_path") || isEmptyRead(value))) return
-  return callFromObject(value, localTools)
+  const value = parseToolJson(text, origin, options)
+  if (options.fileRead && value?.name === "Read" && Object.hasOwn(value, "file_path") && !Object.hasOwn(value, "arguments")) return
+  if (options.fileRead && !origin.repaired && !origin.duplicates && isEmptyRead(value)) origin.emptyRead = true
+  return callFromObject(value, localTools, origin)
 }
 
 function isEmptyRead(value) {
@@ -1216,7 +1210,7 @@ function xmlToolName(raw) {
   return name
 }
 
-function parseXmlToolCall(raw) {
+function parseXmlToolCall(raw, origin = {}) {
   const name = xmlToolName(raw)
   if (!name) return undefined
   let args = {}
@@ -1229,9 +1223,11 @@ function parseXmlToolCall(raw) {
     const key = attr.split(/[\s=]/)[0]
     const value = m[2].trim()
     if (!value) continue
-    const parsedJson = tryParseJsonLoose(value)
+    const part = {}
+    const parsedJson = parseToolJson(value, part)
     if (key === "arguments" || key === "args") {
       if (foundArgs || !isToolArgumentsObject(parsedJson)) return undefined
+      Object.assign(origin, part)
       args = { ...args, ...parsedJson }
       foundArgs = true
       continue
@@ -1239,11 +1235,14 @@ function parseXmlToolCall(raw) {
     if (!key || key === "name") continue
     if (parsedJson && typeof parsedJson === "object" && !Array.isArray(parsedJson) && Object.prototype.hasOwnProperty.call(parsedJson, key)) {
       if (Object.keys(parsedJson).some(field => Object.hasOwn(args, field))) return undefined
+      Object.assign(origin, part)
       args = { ...args, ...parsedJson }
       foundArgs = true
     } else {
       if (Object.hasOwn(args, attrRaw || key)) return undefined
-      args = { ...args, [attrRaw || key]: parsedJson !== undefined && value.startsWith("{") ? parsedJson : value }
+      const useJson = parsedJson !== undefined && value.startsWith("{")
+      if (useJson) Object.assign(origin, part)
+      args = { ...args, [attrRaw || key]: useJson ? parsedJson : value }
       foundArgs = true
     }
   }
@@ -1303,26 +1302,25 @@ function createToolCallStreamParser({ onContent, onToolCall, onMalformed, localT
     malformed += 1
     if (onMalformed) onMalformed(raw)
   }
+  const emitJson = (raw) => {
+    const origin = { duplicates: false }
+    const call = parseToolCallBlock(raw, localTools, parseOptions(), origin)
+    if (call) onToolCall(call, origin)
+    return Boolean(call)
+  }
   const emitToolFromRaw = (raw) => {
-    const call = parseToolCallBlock(raw, localTools, parseOptions())
-    if (call) {
-      onToolCall(call)
-      return true
-    }
+    if (emitJson(raw)) return true
     failCall(raw)
     return false
   }
   const emitXmlTool = (raw) => {
-    const call = callFromObject(parseXmlToolCall(raw), localTools)
-    if (call) onToolCall(call)
+    const origin = { duplicates: false }
+    const call = callFromObject(parseXmlToolCall(raw, origin), localTools, origin)
+    if (call) onToolCall(call, origin)
     else failCall(raw)
   }
   const handleJsonCandidate = (candidate) => {
-    const call = parseToolCallBlock(candidate, localTools.size ? localTools : undefined, parseOptions())
-    if (call) {
-      onToolCall(call)
-      return
-    }
+    if (emitJson(candidate)) return
     if (looksLikeToolJson(candidate, localTools)) {
       failCall(candidate)
       return
@@ -1421,10 +1419,8 @@ function createToolCallStreamParser({ onContent, onToolCall, onMalformed, localT
             ? inner.slice(marker.index + marker[0].length, marker.index + marker[0].length + end.index)
             : inner.slice(marker.index + marker[0].length)
           emitToolFromRaw(raw)
-        } else {
-          const call = parseToolCallBlock(inner, localTools.size ? localTools : undefined, parseOptions())
-          if (call) onToolCall(call)
-          else if (looksLikeToolJson(inner, localTools)) failCall(inner)
+        } else if (!emitJson(inner)) {
+          if (looksLikeToolJson(inner, localTools)) failCall(inner)
           else emitContent(fenceText)
         }
         pending = pending.slice(closeEnd)
@@ -1637,12 +1633,12 @@ function tryParseJsonLoose(text, options = {}) {
   const sanitized = []
   for (const candidate of candidates) {
     try {
-      return parseUniqueJson(candidate)
+      return parseUniqueJson(candidate, options)
     } catch {}
     const clean = sanitizeJsonText(candidate)
     sanitized.push(clean)
     try {
-      return parseUniqueJson(clean)
+      return parseUniqueJson(clean, options)
     } catch {}
   }
   // 前面都失败，才看是不是漏了逗号、多了一个逗号、结尾少了右括号（只动标点，改完要过 JSON.parse）。
@@ -1689,7 +1685,10 @@ function repairJsonPunctuation(text, options = {}) {
   if (parsed === undefined) return undefined
   if (!fixes) return parsed
   // 真正的漏逗号、多逗号不会造出重复的键；补完出现重复键，多半是某个值里没转义的引号被错当成了成员边界。
-  if (hasDuplicateJsonKeys(candidate)) return undefined
+  if (hasDuplicateJsonKeys(candidate)) {
+    options.onDuplicate?.()
+    return undefined
+  }
   // 补了右括号时，“少的是哪一个”必须没有别的可能，见 isCompletableToolCall。
   return closedBrackets && !isCompletableToolCall(parsed) ? undefined : parsed
 }
@@ -1901,7 +1900,7 @@ function toolContinuation(tools) {
   if (tools.some(usesWriteLines)) {
     suffix += " 若需写文件，Write 的 content_lines 用字符串数组，每行一项，包括空行。先写 file_path，再写 content_lines，用 ]}} 收尾。一次只写一个文件，立即停止并等待真实工具结果，不要模拟后续步骤。"
   }
-  return suffix + fileEditHint(tools)
+  return suffix
 }
 
 function historyHeader(omittedCount) {
@@ -2189,8 +2188,9 @@ function cleanupConversation(auth, cid, messageId, aborted) {
 function nativeToolCalls(blocks, { bareTools, toolSchemas }) {
   return [...blocks.entries()].sort(([a], [b]) => Number(a) - Number(b)).map(([, call]) => {
     if (!call.args.trim() && bareTools.includes(call.name)) return { name: call.name, arguments: "{}" }
-    const args = strictObject(call.args)
-    if (!args) {
+    let args
+    try { args = JSON.parse(call.args) } catch {}
+    if (!isToolArgumentsObject(args)) {
       throw replyError("studio_invalid_tool_call", "StepFun Studio 原生工具参数不完整，已停止本轮调用。")
     }
     return normalizeCallArguments({ name: call.name, arguments: call.args.trim() }, toolSchemas.get(call.name), args)
@@ -2240,7 +2240,6 @@ function mixedWritePath(tail, schema) {
 function inspectMalformedCall(raw, tools, schemas) {
   if (tools.has("Read") && isFileRead(schemas.get("Read")) && raw.includes('"Read"')) {
     const obj = strictObject(raw)
-    if (isEmptyRead(obj)) return { name: "Read", emptyRead: true }
     if (obj?.name === "Read" && Object.hasOwn(obj, "file_path")) {
       if (Object.keys(obj).length !== 2) return { reason: "Read 路径与其他参数冲突" }
       return { complete: { name: "Read", arguments: { file_path: obj.file_path } } }
@@ -2269,7 +2268,9 @@ function inspectMalformedCall(raw, tools, schemas) {
     JSON.parse(raw)
     return { reason: "工具调用的字段重复或结构不符" }
   } catch {}
-  if (tryParseJsonLoose(raw) === undefined) return { name: head[1] }
+  let duplicate = false
+  const recovered = tryParseJsonLoose(raw, { onDuplicate() { duplicate = true } })
+  if (recovered === undefined && !duplicate) return { name: head[1] }
   return { reason: "工具调用的参数结构不符" }
 }
 
@@ -2288,18 +2289,16 @@ async function readStudioReply({ upstream, signal, payload, onDelta, run, prompt
   let intercepted = false
   let malformed
   let exclusive = false
-  let emptyRead = false
   const onContent = (content) => {
     message.content += content
     onDelta?.({ content })
   }
   const parser = payload.hasTools
     ? createToolCallStreamParser({
-        onContent, onToolCall: (call) => calls.push(call), localToolNames: payload.toolNames,
+        onContent, onToolCall: (call, origin) => calls.push({ ...call, origin }), localToolNames: payload.toolNames,
         fileRead: isFileRead(payload.toolSchemas.get("Read")),
         onMalformed(raw) {
           malformed = inspectMalformedCall(raw, tools, payload.toolSchemas)
-          if (malformed.emptyRead) emptyRead = true
           if (malformed.complete || malformed.path || (/<\/tool_call_/i.test(raw) && /"Write"/.test(raw))) exclusive = true
         },
       })
@@ -2340,6 +2339,7 @@ async function readStudioReply({ upstream, signal, payload, onDelta, run, prompt
         else onContent(data.delta)
       } else if (type === "final") {
         usage = usageOf(data.usage)
+        if (rewriting) run.usage = usage
       }
     }
   } catch (error) {
@@ -2364,9 +2364,10 @@ async function readStudioReply({ upstream, signal, payload, onDelta, run, prompt
   if (!intercepted || partial) parser?.finish({ complete: success })
   if (success && !run.sawNative && !message.content.trim() && !calls.length &&
       parser?.malformedCount() === 1 && malformed?.complete) {
-    calls.push({ name: malformed.complete.name, arguments: JSON.stringify(malformed.complete.arguments) })
+    calls.push({ name: malformed.complete.name, arguments: JSON.stringify(malformed.complete.arguments), origin: { repaired: true } })
     exclusive = false
   }
+  const emptyRead = calls.length === 1 && calls[0].origin?.emptyRead
   if (partial) {
     calls.length = 0
   } else {
@@ -2374,12 +2375,16 @@ async function readStudioReply({ upstream, signal, payload, onDelta, run, prompt
       calls[index] = normalizeCallArguments(call, payload.toolSchemas.get(call.name))
     }
     if (intercepted) calls.push(...nativeToolCalls(native, payload))
-    if (emptyRead && calls.some(call => call.name !== "Read")) {
-      throw invalidToolCall("空 Read 与其他工具调用同时出现")
-    }
     if ((exclusive && calls.length) || (intercepted && parser?.hasPendingFileCall(isFileEdit(payload.toolSchemas.get("Edit"))))) {
       throw invalidToolCall("存在不能与其他调用同时恢复的工具参数")
     }
+  }
+  const canCorrect = success && !message.content.trim() && !run.sawNative &&
+    Number.isSafeInteger(usage?.completion_tokens) && usage.completion_tokens > 0 && limit - usage.completion_tokens >= 128
+  if (emptyRead && canCorrect && !parser.malformedCount()) {
+    // 先保留真实调用。修正失败时客户端仍有机会将参数错误反馈给模型。
+    message.tool_calls = calls.map(openAiToolCall)
+    return { retryTool: "Read", emptyRead, remaining: limit - usage.completion_tokens, message, usage }
   }
   if (!calls.length && (!message.content.trim() || (success && payload.toolRequired))) {
     if (capped) {
@@ -2391,10 +2396,8 @@ async function readStudioReply({ upstream, signal, payload, onDelta, run, prompt
     }
     // 只允许完整结束、没有正文和原生工具、单次损坏且名字明确的调用重写一次。
     // 缺少实际用量时无法计算剩余预算，短回复也不追加请求。
-    if (success && !message.content.trim() && !run.sawNative && parser?.malformedCount() === 1 &&
-        malformed?.name && Number.isSafeInteger(usage?.completion_tokens) &&
-        usage.completion_tokens > 0 && limit - usage.completion_tokens >= 128) {
-      return { retryTool: malformed.name, writePath: malformed.path, emptyRead, remaining: limit - usage.completion_tokens, message, usage }
+    if (canCorrect && parser?.malformedCount() === 1 && malformed?.name) {
+      return { retryTool: malformed.name, writePath: malformed.path, remaining: limit - usage.completion_tokens, message, usage }
     }
     if (parser?.malformedCount() > 1) throw invalidToolCall("收到多条损坏的工具调用")
     if (malformed?.reason) throw invalidToolCall(malformed.reason)
@@ -2447,6 +2450,15 @@ function userNamedFile(messages, path) {
   return false
 }
 
+function combinedUsage(first, next) {
+  if (!next) return first
+  return usageOf({
+    tokens_in: first.prompt_tokens + next.prompt_tokens,
+    tokens_out: first.completion_tokens + next.completion_tokens,
+    cached_tokens: first.prompt_tokens_details.cached_tokens + next.prompt_tokens_details.cached_tokens,
+  })
+}
+
 // 重写在同一个 Studio 会话和并发槽内进行。只接受一个严格 JSON 对象，不流出中间内容。
 async function regenerateToolCall({ auth, cid, payload, first, signal, run, messages }) {
   signal?.throwIfAborted()
@@ -2494,19 +2506,14 @@ async function regenerateToolCall({ auth, cid, payload, first, signal, run, mess
   if (writePath) {
     if (args.file_path !== writePath || Object.keys(args).length !== 2) throw invalidToolCall("重写后的 Write 路径或字段不符")
   }
-  args = decodeArguments(name, args, payload.toolSchemas.get(name))
+  args = decodeArguments(name, args, payload.toolSchemas.get(name), true)
   if (emptyRead && (Object.keys(args).length !== 1 || !userNamedFile(messages, args.file_path))) {
     throw invalidToolCall("Read 修正结果无法与本轮指定路径核对")
   }
   if (writePath && (typeof args.content !== "string" || !args.content.trim())) throw invalidToolCall("Write 重写结果缺少文件内容")
   message.tool_calls = [openAiToolCall({ name, arguments: JSON.stringify(args) })]
-  const combined = usageOf({
-    tokens_in: usage.prompt_tokens + next.usage.prompt_tokens,
-    tokens_out: usage.completion_tokens + next.usage.completion_tokens,
-    cached_tokens: usage.prompt_tokens_details.cached_tokens + next.usage.prompt_tokens_details.cached_tokens,
-  })
   // 隐藏的重写轮不属于客户端历史。清理这条会话，下次从客户端真实历史重建。
-  return { message, usage: combined, finishReason: "tool_calls", reusable: false }
+  return { message, usage: combinedUsage(usage, next.usage), finishReason: "tool_calls", reusable: false }
 }
 
 function createOpenAIStream({ meta, signal, readReply, releaseSlot }) {
@@ -3021,7 +3028,14 @@ async function chatCompletionsInner(auth, body, signal, control) {
       })
       if (reply.retryTool) {
         run = { ended: false }
-        reply = await regenerateToolCall({ auth, cid, payload, first: reply, signal: activeSignal, run, messages: nonSystemMessages })
+        try {
+          reply = await regenerateToolCall({ auth, cid, payload, first: reply, signal: activeSignal, run, messages: nonSystemMessages })
+        } catch (error) {
+          activeSignal?.throwIfAborted()
+          if (!reply.emptyRead) throw error
+          // 只回传原始空 Read。保留已报告的用量，丢弃包含隐藏修正轮的会话。
+          reply = { message: reply.message, usage: combinedUsage(reply.usage, run.usage), finishReason: "tool_calls", reusable: false }
+        }
       }
       activeSignal?.throwIfAborted()
       if (reply.reusable) {
