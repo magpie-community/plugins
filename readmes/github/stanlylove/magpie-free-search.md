@@ -2,7 +2,7 @@
 
 通过 Magpie 原生 `search` hook 注册 **51 个独立搜索来源**和 **1 个聚合来源**，共 52 个搜索入口。无需为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
 
-当前版本：`0.13.1`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.4.5`（提交 `533efae`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
+当前版本：`0.14.0`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.4.7`（提交 `5b9eef6`）。完整更新历史见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 - **30 个免密钥来源**：20 个网页来源可参与聚合、自动回退和语言池；10 个学术垂直来源作为独立搜索 API 使用。AnySearch、Tavily、Firecrawl、You.com、Exa、Parallel、Keenable 也接受可选密钥。
 - **21 个需密钥来源**：只作为独立搜索 API 提供，默认关闭，不进入聚合、回退链或语言池；缺少密钥时不会发起请求。
@@ -13,6 +13,7 @@
 - **搜索总预算**：`searchBudgetMs` 为 0 时跟随档位（`off` / `deep` 30 秒、`balanced` 15 秒、`fast` 8 秒），显式值夹在 1–120 秒。
 - **结果质量信号**：每次搜索返回 `meta`（`engineUsed`、`latencyMs`、`degraded`、`fallbackChain`、`failureReason`、`resultCount`、`quality`），只作可观测信息，不改变引擎解析结果。
 - **质量门控（可选）**：`qualityGate: on` 时，单引擎结果若明显低质（空结果 / 查询词覆盖率 < 0.2 / 高度重复 / 全为垃圾域名）且仍有候选来源，会记录失败并继续回退，最后保留得分最高的一份并在 `meta.quality` 标注原因；默认 `off` 以保持既有行为。
+- **取消与预算传播**：调用方取消时立即中止正在进行的引擎请求，不伪装成失败或回退到单引擎链；Multi 到达总预算后保留已完成来源并停止等待迟到引擎；已取消请求不会命中或写入缓存。逐引擎缓存键覆盖影响结果的全部引擎专属设置。
 - **Keenable MCP**：兼容上游 `#229` 的 `[srh_…] Title:/URL:/Published:/Snippets:` 前缀结果块（含 CRLF），并保留无前缀的旧格式。
 - **扩展工具**：网页抓取、研究、视频、天气、学术全文与引用图谱等 13 个工具默认关闭，可在设置页逐个选择；打开 `toolbox` 后 10 个长尾工具收进单个 `extra_search({mode, args})` 工具。
 - **抓取正文抽取**：可选开启（`extract: simple`），抓取后剔除导航、侧栏、页脚与评论区；代码块里的内联标注标签（twoslash、MDN 一类 `<button>`）只保留文字，不会丢标识符；抽取失败自动回退原内容，默认关闭。

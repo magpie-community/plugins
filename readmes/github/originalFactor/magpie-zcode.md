@@ -58,7 +58,18 @@ over Anthropic's Messages API. Provider id: `zcode`.
     same 405 and words, so magpie still uses the group's other providers,
     and free first keeps a dual account on its coding plan. The first
     request after the three minutes asks again. A GLM Coding Plan key, on
-    api.z.ai, is never held.
+    api.z.ai, is never held. Since 0.1.85 a 3012 that says the account's
+    Start Plan was suspended for misuse ("Your account has been suspended
+    for misusing the Start Plan…", "你的start plan 因违规使用…") holds that
+    account off zcode.z.ai for 24 hours, kept in
+    `$XDG_STATE_HOME/opencode-zcode-auth/suspended.json` (or
+    `~/.local/state/…`) across restarts: its requests are answered with
+    the same 405, what it means and the restricted words above, and its
+    daily check-in asks nothing. The plugin's other ZCode accounts send no
+    Start Plan or gift requests until then either, so they are not
+    flagged the same way: they answer a 429 with Retry-After, and free
+    first keeps dual accounts on their coding plan. Signing the suspended
+    account in again lifts both holds.
   - The Start Plan's token can't be refreshed. When it runs out, sign in
     again.
   - Every request, on any plan, names its conversation in `x-session-id`,
@@ -539,8 +550,12 @@ otherwise is asked again a minute later, not ten.
 
 The models are the ones ZCode offers for the account's plan. They come
 from ZCode's provider config: the release zcode.z.ai names, or an
-installed ZCode's copy if that one is newer. The list is kept for 10
-minutes. When the config can't be read, the plugin falls back to this list
+installed ZCode's copy if that one is newer (since **0.1.86**, each
+model's `inputFormat` flags — `supportsImage`, `supportsVideo`,
+`supportsAudio`, `supportsPdf` — are carried into `capabilities.input` and
+`modalities.input`, so multimodal models such as `GLM-5.4` and
+`GLM-5.3-Flash` accept video and PDF input in magpie). The list is kept for
+10 minutes. When the config can't be read, the plugin falls back to this list
 (and magpie keeps the list it was told last, unless the account's gift
 plans add `-Trial` entries, which are told as read):
 

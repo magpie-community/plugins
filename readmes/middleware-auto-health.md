@@ -68,6 +68,12 @@ Official Magpie seat keys are used:
   - **Tip for slower heavy/reasoning model pools** (e.g. typical decode rate `25–40 tok/s`): lower `tpsBase` to match the pool's normal throughput (or set `tpsBase: 0` to disable) to avoid brief cold-start traffic skew between unsampled seats and already-sampled ones. / 对于正常解码速率较低的重模型或满血推理模型池（如平均 `25–40 tok/s`），建议将 `tpsBase` 调低至该模型的典型吞吐（或设为 `0` 关闭），避免冷启动阶段新节点相对已采样节点出现短暂流量倾斜。
 - Weighted random ordering respects configured seat `weight`; penalty is normalized relative to the healthiest active seat so weight ratios remain intact instead of collapsing to uniform random.
 
+### 5. Account-Order Routing (opt-in) / 账号顺序优先（可选）
+
+- With `orderMode: 'account'`, the healthy tier is returned in **configured account order** (ascending seat index) instead of a weighted shuffle: the first healthy account takes the traffic and the next one is only used once the earlier one is demoted (`exhausted`, circuit-open, or waiting for a probe). / 开启 `orderMode: 'account'` 后，健康层按账号配置顺序输出：前面的账号健康时独占流量，只有它被降级（额度耗尽、熔断、等待试探）后才会轮到下一个账号。
+- Health still governs *membership* of the healthy tier — demotion, probes and recovery behave exactly as in `weighted` mode. Inside the healthy tier `seat.weight`, `ttftBaseMs` and `tpsBase` no longer affect the order; failover is driven strictly by quota exhaustion and `circuitThreshold`. / 健康度只决定座位是否属于健康层，进入健康层后 `weight`、`ttftBaseMs`、`tpsBase` 不再影响排序，切换完全由额度耗尽与 `circuitThreshold` 决定。
+- `orderMode: 'weighted'` is the default and keeps the current weighted-random behaviour; any other / empty value falls back to it. / 默认 `weighted`，其它值一律回退为 `weighted`。
+
 ---
 
 ## Installation / 安装方式
@@ -120,6 +126,17 @@ Recommended low-latency / high-throughput preset (verified against multi-provide
 
 Then select the routing strategy **`auto-health/weight-health`** (or the registered strategy name shown in Magpie's **Plugins** page) on your routing group.
 
+### Sidebar settings page / 侧边栏设置页
+
+Once the plugin is enabled, Magpie adds an **Auto Health** tab in the sidebar's **Plugins** group (after the built-in pages). It is the plugin's visual settings entry:
+
+- **健康层排序模式**：加权随机 `weighted` ↔ 账号顺序 `account`（`orderMode`）一键切换
+- 常用 / 高级参数的数值表单（`exhaustedThreshold`、`circuitThreshold` 等）
+- 「保存并生效」把表单写回 `plugins.json` 的 `options`（与 Plugins › Installed → Options 同一份），保存后下一次路由即生效，无需重启
+- 「填入默认值」把表单填成插件默认值；页面底部显示当前生效的 options JSON
+
+The page is a sandboxed iframe (no network); it reads and writes only this plugin's own `options` via Magpie's plugin-page bridge (`_magpie/bridge.js`).
+
 ---
 
 ## Options / 可配置参数
@@ -131,6 +148,7 @@ Then select the routing strategy **`auto-health/weight-health`** (or the registe
 | `halfLifeMin` | `number` | `3` | Half-life in minutes for exponential fault penalty decay / 健康惩罚分指数衰减半衰期（分钟） |
 | `ttftBaseMs` | `number` | `4000` | Baseline TTFT in milliseconds for speed weighting / 首字延迟速度调权基准（毫秒） |
 | `tpsBase` | `number` | `100` | Baseline decode throughput in tokens/sec for EWMA TPS weighting and slow-decoder guard (`0` disables) / 纯解码吞吐加权基准（token/s，`0` 为关闭） |
+| `orderMode` | `'weighted' \| 'account'` | `'weighted'` | Healthy-tier ordering: `weighted` shuffles by `seat.weight × speedFactor × healthFactor`; `account` keeps the configured account order so the first healthy account takes the traffic and later accounts are only used once it is demoted. In `account` mode `seat.weight`, `ttftBaseMs` and `tpsBase` do not affect ordering / 健康层排序模式：`account` 下按账号配置顺序固定输出，前面的账号健康时独占流量；该模式下 `weight`、`ttftBaseMs`、`tpsBase` 不影响排序 |
 | `circuitThreshold` | `number` | `2` | Consecutive faults before tripping the per-seat circuit breaker (`0` disables) / 连续几次故障触发临时熔断（`0` 为关闭） |
 | `circuitCooldownMin` | `number` | `3` | Initial circuit-breaker cooldown minutes before a single half-open probe (exponentially backs off up to 15m) / 临时熔断初始冷却分钟数（试探仍失败则指数退避，上限 15 分钟） |
 | `balanceProbeMin` | `number` | `15` | Minutes between balance probes for a host-quota-evicted seat (doubles on a failed probe up to 120 min) / 宿主额度降级座位的复核试探间隔（分钟），试探仍失败则翻倍，上限 120 分钟 |
@@ -148,6 +166,7 @@ Then select the routing strategy **`auto-health/weight-health`** (or the registe
 - **No request-body or SSE-stream inspection.** Because request hooks run in isolated per-request runtimes and cannot share state with the strategy runtime, classification relies solely on official `usageRow` fields delivered to `onUsage`.
 - **`onUsage` delivery is asynchronous** through Magpie's bounded queue; under extreme bursts rows may be dropped, so health updates are best-effort and eventually consistent.
 - **Single-candidate groups** are not routed through the strategy by Magpie, so demotion ordering cannot affect them.
+- **Account-order mode and session affinity / 账号顺序模式与会话亲和**：`orderMode: 'account'` only shapes the order this strategy returns; Magpie's session affinity still runs afterwards, so a warm conversation keeps the seat that answered last. Fixed account order therefore takes effect on new sessions and cache-miss requests. / 会话亲和会让热会话继续粘住上一轮座位，固定账号顺序主要作用于新会话与未命中缓存的请求。
 - **In-memory state** is lost on plugin/runtime restart.
 - **Magpie's session affinity runs after the strategy.** For a warm conversation Magpie keeps the seat that answered last ahead of the order this strategy returns (`internal/gateway/affinity.go`, `session`/`turn`/`cache`), so a demoted seat is not always the one a probe request reaches. The probe therefore matches any usage row that *started* inside its window, is re-promoted on a throttle (see above), and an empty window does not escalate the backoff.
 
@@ -160,6 +179,15 @@ npm test
 ```
 
 The suite imports a fresh module instance per test (simulating Magpie's isolated runtimes) and uses official seat and usage-row shapes.
+
+## Releasing / 发布
+
+```bash
+npm version minor -m "chore(release): v%s"   # or patch / major
+git push origin main --follow-tags
+```
+
+Pushing the `v*` tag runs [`.github/workflows/release.yml`](.github/workflows/release.yml): it verifies the tag against `package.json`, runs the test suite, publishes to npm with provenance via npm Trusted Publishing (no token secret needed) and creates the GitHub Release with generated notes. Pull requests and pushes to `main` are tested by [`.github/workflows/ci.yml`](.github/workflows/ci.yml) on Node.js 20 and 22. / 推送 `v*` 标签即自动跑测试、发布 npm 并生成 GitHub Release；PR 与 `main` 推送由 CI 在 Node 20/22 上测试。
 
 ## Observing Logs / 查看运行日志
 

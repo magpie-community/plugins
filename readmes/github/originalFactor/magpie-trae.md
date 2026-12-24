@@ -47,12 +47,34 @@ identity; cached models and other plugin state are ignored. Choose the matching
 Trae realm for the account.
 
 At sign-in the plugin creates the account's device and names it to the
-authorization page: `device_id` and `machine_id` (32 hex). Every
-request then sends that same device. The relays saw requests dropped when the
-device was new each time. A Trae CN `device_id` is 16 digits since 0.2.16, the
-shape of the ids Trae's device service gives its clients (15 or 16 digits);
-Trae Global's stays 19. The daily check-in goes on a 15-digit id made from it
-(see Daily check-in).
+authorization page: `device_id` and `machine_id` (64-hex for Trae CN, 32-hex
+for Trae Global). Every request then sends that same device. The relays saw
+requests dropped when the device was new each time. A Trae CN `device_id` is
+15 digits since 0.2.71, the shape the client's device service registers,
+with a 64-hex machine id; Trae Global's stays 19 digits and 32 hex. Before
+0.2.71 the plugin made a 16-digit id and a 32-hex machine id (19/32 before
+0.2.16), and Trae CN's model host answered those 4011 (shown as 429) while
+the same account worked in the official app. A controlled pair on
+2026-12-11 — same account, same hour, no client — made a fresh 15/64
+sign-in answer `llm_utils_chat` 200 and a fresh 16/32 one answer 4011 on
+both hosts, plain and encrypted, so **no Trae client installation is
+needed**. The shape is not all that decides, though: on another account
+(plugins#2409) a fresh 15/64 sign-in was answered 4011 too, as was every
+device tried, while the official app answered in the same minute; and on
+one machine some 16/32 auths kept working beside others refused (#2358).
+See Errors for what the plugin says then. An auth stored with the old
+16/32 shape is left as stored, because the renewal is bound to it, and is
+not signed out, so an old auth that still works is not interrupted. Its
+chat is asked with that stored device. After the model host answers it
+4011, the same request is asked once more as a stable 15-digit id and
+64-hex machine id made from it, and later chats of that account use that
+device once that answers. A 1001 on it is answered as the stored device's
+4011, and later chats use the stored device and are not asked that way
+again. Signing in again is what changes the device the token was
+issued for. An account refused on every device is then asked through Trae
+CN's agent task (below).
+The daily check-in uses a 15-digit id (the device itself when
+already 15 digits, else one made from it; see Daily check-in).
 
 ### Enterprise (SaaS) accounts
 
@@ -61,7 +83,9 @@ Each provider has a second way, **Trae CN enterprise account (browser)** or
 realm's enterprise console's own authorization page
 (`console.enterprise.trae.cn/authorization` or
 `console.enterprise.trae.ai/authorization`) with the same parameters and
-callback. There the seat signs in with its TRAE enterprise email and
+callback, except `auth_from=trae` (since 0.2.87; `auth_from=solo` is refused
+on migrated DoubaoTeam/DoubaoFlagship enterprise plans with "TraeWork 已升级为全新的
+TRAE", #2823). There the seat signs in with its TRAE enterprise email and
 password, the Doubao/Feishu tab, or the company's SSO. Since November 2026
 trae.cn's own page sends a signed-out browser to a Doubao/Feishu account
 sign-in (accounts.doubao.com) that has no way to an enterprise seat, so an
@@ -109,6 +133,67 @@ usage page to `api-us-east.trae.ai`; the SG account uses
 `coresg-normal.trae.ai` and `api-sg-central.trae.ai`. Nothing has to be
 configured: the region rides in the saved sign-in.
 
+### Importing accounts from a file
+
+Since 0.2.90, magpie can bring accounts in from a JSON file instead of the
+browser: **Import accounts from a file…** on the provider, or
+`magpie accounts import trae-cn <file>…` (and `trae-global`). The hook is
+magpie's `auth.import`; OpenCode has none.
+
+The file is a JSON export of Trae accounts: a list, an object with `accounts`
+(or `bundle.accounts`), one account object, or magpie's own
+`plugin-auth.json` (only the entries kept under the provider's id,
+`trae-cn` / `trae-cn#…`, are read, so no other provider's tokens are sent to
+Trae):
+
+```json
+{
+  "accounts": [
+    {
+      "name": "账号516",
+      "token": "<Cloud-IDE-JWT>",
+      "refreshToken": "…",
+      "deviceId": "",
+      "machineId": "",
+      "enabled": true,
+      "cookies": [ … ]
+    }
+  ]
+}
+```
+
+- `token` (or `access` / `accessToken` / `access_token`) is the account's
+  Cloud-IDE-JWT; `refreshToken` (or `refresh` / `refresh_token`) its refresh
+  token. An entry with only a refresh token is exchanged for a pair at
+  `/cloudide/…`, as an older sign-in page's was. `name` (or `accountId` /
+  `screenName` / `nickname` / `email`) labels the account; the uid is the
+  JWT's `data.id`, and its end the JWT's `exp`, whatever the file says.
+- **Trae spends a refresh token when it renews with it.** Importing renews an
+  account at once, so the tool the file came from may have to sign that account
+  in again. An account that isn't tried (see the next point) keeps its tokens.
+- At most 100 accounts are taken at a time, and none is begun after 100
+  seconds; the last result says how many are left to import on their own.
+- `cookies` are not kept: the host they are for (`trae.cn` or `trae.ai`) only
+  says which realm the account belongs to, and a file brought in under the
+  other provider is a failed result naming the right one. An entry the export
+  marks `enabled: false` is left out, and the same account twice in one file is
+  imported once.
+- Each account gets a fresh device and its ECDSA P-256 key pair at import, as
+  a browser sign-in makes them (15-digit device id and 64-hex machine id for
+  Trae CN, 19 and 32 for Trae Global). An entry from a magpie export that
+  already carries its device and key keeps them.
+- A token that still lives is bound to the fresh device as the browser
+  sign-in binds it (`/trae/api/v3/oauth/ExchangeToken`, with the `DeviceProof`
+  its key signs); when Trae won't take that, the token is kept as it came. A
+  token that has run out (or nearly) is renewed first: bound to its device
+  where the site can, else at `/cloudide/api/v3/trae/oauth/ExchangeToken`, so
+  a dead refresh token is a failed result with Trae's words. Trae Global has
+  no device-bound exchange: its expired tokens are renewed at `/cloudide/…`.
+- `auth.same` matches two sign-ins by their Trae user id (`uid`), so importing
+  an account already signed in through the browser (or importing it again)
+  updates that account in place, keeping the name it had. A personal account
+  and an enterprise seat of one id stay two.
+
 ## Requests
 
 Chat completions (`@ai-sdk/openai-compatible`) are translated for the IDE
@@ -142,6 +227,17 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     its `session_id` when magpie restarts the plugin (on any update). If that
     file can't be read or made, each run of the plugin has a salt of its own,
     as before 0.2.32. `request_id` is the request's own, fresh on every one.
+  - `conversation_id` is that same conversation, under the name the IDE's own
+    client sends it by: Trae CN 3.4.38's agent (libharness) names it beside
+    `session_id`, `access_type`, `metadata`, `scene_params`, `usage`,
+    `queue_id`, `request_seq` and `is_remote_req` in the request it puts to
+    `llm_utils_chat`. Trae's support asks a reporter for it by name when it
+    looks for a request in its logs, and a request that names no conversation
+    is one it cannot see as part of any conversation — it is booked as a
+    nameless one-off, which is what the usage detail shows for it. It is the
+    very conversation the `session_id` above names, so it is that id and not a
+    second one of its own (a second would make Trae read one conversation as
+    two).
 - **Headers:** TRAE SOLO CN 0.1.69's (`x-ide-version`/`x-app-version`
   0.1.69, version code 20260917; Trae offers a model only to clients new
   enough for it): `Authorization: Cloud-IDE-JWT …`, `X-Cloudide-Token`,
@@ -175,7 +271,14 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     written — it holds the earlier turns already — so it is read again within
     the wait; a turn whose record never moves reports nothing, no `credit`
     and no `cached_tokens`, rather than a false 0, and the next turn's share
-    then covers both. Its `credits_by_source` (a string, where `credits_float` rounds
+    then covers both. A record that moved is not settled either until its
+    cache read or its credits moved too: Trae writes a turn's tokens first
+    and its cache read and charge a moment later, and a record read between
+    the two gave the turn a false `cached_tokens: 0` and became the baseline
+    (plugins#2565, 0.2.75). One still half-written when the wait is over
+    reports nothing and leaves the baseline as it was; a conversation's first
+    turn, which has none, takes it as the baseline (0.2.76). A share's cache
+    read is no more than the prompt of the turn reporting it. Its `credits_by_source` (a string, where `credits_float` rounds
     a small charge to 0) goes on the response as `usage.credit` (and
     `usage.credits`): magpie's ledger reads the singular `credit`, as kiro
     reports it (yetone/magpie#4328), and its
@@ -186,10 +289,14 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     one realm that has one: Trae Global's commercial host is not known
     (`api5-normal.trae.ai` does not resolve), so its turns read no settlement
     at all rather than ask a host that never answers. A read has a
-    timeout of its own (2 s), and an answer's end waits for it only as long
-    as its wait allows: 400 ms for a stream, whose end must not be held back
-    by a record that settles slowly, and 2.5 s for a body, which closes
-    nothing early. An enterprise model asked at its own endpoint (0.2.53) is
+    timeout of its own (1.5 s), and is asked again after one while the wait
+    lasts (0.2.76). An answer's end waits for the record 3 s at most, for a
+    stream and a body alike, since Trae settles a turn a second or more after
+    it ends (0.2.75; it was 400 ms for a stream). The reads go on to the end
+    of the wait, with the last one kept for it (0.2.76), and stop as soon as
+    the record settles. A stream's answer and its finish are out before the
+    wait: only its usage frame and `[DONE]` wait, and the stream is sent an
+    SSE `: keepalive` comment after 2 seconds of quiet while they do. An enterprise model asked at its own endpoint (0.2.53) is
     the tenant's own service, which Trae books nothing for: its usage is that
     endpoint's own, and no settlement is read.
     Two requests of one conversation in flight together (a title asked
@@ -500,6 +607,117 @@ DeepSeek V4 Pro and DeepSeek V4 Flash; Trae Global's serves GPT-5.4,
 Gemini 3 Flash, Kimi K2.5, MiniMax M2 and DeepSeek V3.2. The live list
 replaces either.
 
+### Trae CN's agent task (0.2.83)
+
+From 2026-12-21 Trae CN answers 4011 to every `llm_utils_chat` of some
+accounts, on every model, device and function, while the official app keeps
+chatting on the same account. The app chats as a SOLO agent task,
+`POST /api/agent/v3/create_agent_task` on the billing host, and that task
+answered those accounts with 200 (plugins#2204). So when `llm_utils_chat`
+ends on a 4011, the same request is asked once of the task, as the account's
+15/64 chat device and the base model (never a Max's `-max` id; a model
+listed under a name of its own that ends in `-max`, such as `qwen4-max`, is
+asked under that name, 0.2.84). If it answers,
+that answer goes back, and the account's chats go to the task first for an
+hour, `llm_utils_chat` being asked again after that or as soon as the task
+fails. If the task refuses too with a 4011, a quota or sign-in code or a
+server error, the 4011 goes out as before. If it refuses the request itself
+(a code of its own, such as a 4001 for a model it doesn't take), that
+refusal goes out instead, with its code, as a 502 or Trae's own status and
+not a 429, and the account's chats still go to the task first (0.2.85).
+
+A host still on 0.2.82 or older answers the same 4011: it needs this
+release or newer. Magpie holds a plugin's automatic update while requests
+keep going through the plugins (up to 12 hours); Update on the Plugins page
+is a user-asked update and is never held (plugins#2905).
+
+The task's body is sealed as the client seals it: AES-256-GCM under the
+client's key with its first 8 bytes XORed with a random salt (sent hex as
+`X-Request-Pin`), the request time in seconds (`X-Requested-At`) as the
+additional data. The conversation goes as one prompt, the system's words as
+an always-applied rule, the tools as an MCP server named `client`; a call
+comes back as `run_mcp` and is unwrapped to the tool the model called.
+The task is an agent of Trae's own, whose prompt teaches the model Trae's
+built-in tools as well, so a model may call one that the agent asking never
+declared: `Task`, again and again, where DeepSeek Harness has `subagent`
+(0.2.89). So a prompt with tools ends with a note naming them, the same for the
+same tools, after any failed call the conversation already holds. And a call to
+an undeclared name is read back as the declared tool it plainly is: the one
+whose name differs only in case or punctuation, if it takes the very same
+arguments (`Read` for `read`), or for `Task` the one tool that starts an agent
+knowing only its prompt (never a fork, and neither when there are two), `query`
+going to `prompt`. Trae's own agent type and reply language are left out where
+the tool has no place for them. Any other call, or one missing something the
+tool requires, goes on as the model made it.
+Trae Global and enterprise seats don't use it.
+
+The task takes an image only uploaded, so the plugin uploads it first, as the
+same account (0.2.92, plugins#2836): `get_resource_upload_url` on the billing
+host says where, the bytes are PUT there with the key it gave, and
+`commit_resource_upload_result` says it is there. The task is then asked with
+the image's id, and the prompt says `[Image #N]` where the image stood. That
+is done for the user's newest images, which stay through the tool calls made
+for them, and for those that came since the model last spoke, a tool's result
+too; any earlier one goes as a placeholder line. An id is kept an hour, so an
+image sent again isn't uploaded again. Only a PNG, JPEG, WebP or GIF sent
+inline is uploaded. A turn that asks about an image given as a link, or whose
+upload fails or takes over 30 seconds, is left to `llm_utils_chat` as before,
+and the account's other chats still go to the task first. The calls are those
+of the MIT-licensed trae2api-hub, tried on two accounts by @changjun-zheng;
+**this plugin's own code hasn't been tried on a real account**.
+The task may answer one turn with several calls to the model, each with a
+`token_usage` of its own whose prompt holds what the turn has written so far.
+The turn's prompt, and what the cache read of it, are the first call's; its
+reply and reasoning are all the calls' together (plugins#2860, 0.2.88; the
+last call's alone went on before).
+`MAGPIE_TRAE_DEBUG=1` logs each task asked, how it answered and how its reply
+ended.
+
+### When an ask doesn't become an answer
+
+An ask that never becomes an answer is asked again, up to three asks
+(0.2.74). That is the fetch throwing before it reaches Trae (no route, a
+connection reset, a socket closed under it), Trae's own edge answering
+502/503/504, or the answer's stream staying quiet through its head wait
+before writing a single event. None of the three is a word about the account
+or the model; all three come and go on Trae's side. The waits between asks
+are 400 ms and 1200 ms, with a little jitter so two agents that met one
+failure don't come back on the same millisecond, and the agent cancelling the
+turn cuts them short.
+
+The retried ask is the same request — same `session_id`, same tools, same
+pictures — so Trae reads the attempts as one conversation. That is why it is
+asked again rather than started over: a fresh `session_id` per attempt is
+what Trae's usage detail shows as extra rows, and what its rate limit counts
+against the account. A 429 is never asked again: that is the account's own
+rate limit, and coming back at it is what builds the run of 4011 that the
+plugin reports as a long refusal rather than a short one.
+
+An ask whose stream wrote its first event is never asked again. From there
+the agent is reading one answer, and a second copy is that answer twice — and
+a turn Trae bills twice — while half a reply followed by a whole one is worse
+than the break. A break after that point ends the stream with its error and
+`[DONE]`, as a failed reply always has.
+
+Two waits bound a body that stays open with nothing in it, which was
+otherwise a turn that never ended: `MAGPIE_TRAE_STREAM_HEAD_MS` (300000) for
+the answer to start, and `MAGPIE_TRAE_STREAM_IDLE_MS` (120000) between events
+once it has started. The answer to start is two waits of that length, one
+after the other: the headers (on the request itself, since no read of a body
+can see headers that never come; a cut reply's next ask is held to this too)
+and then the first event. The header wait is over the moment the headers are
+in — an early `token_usage` inside it is followed by the answer under this
+same length again, so a body that has started is not cut by a timer meant for
+headers that never came. Only a wait that runs out before anything was read
+is asked again: one that runs out after an event — a `token_usage` on its
+own, say, which the first read goes past — ends the turn saying "the answer
+stopped", and a break after the answer started ends it as it always has. A
+wait that runs out lets the connection go. 0 turns either off, and the answer
+is then read to its own end as before.
+`MAGPIE_TRAE_ASK_TRIES` (3) bounds the asks; 1 turns the retries off. With
+`MAGPIE_TRAE_DEBUG=1` each retried ask's line says what became of the one
+before it.
+
 ## Renewal
 
 Trae CN (since 0.2.3) renews the JWT as its clients do, bound to the
@@ -529,6 +747,33 @@ magpie renews the JWT ten minutes before it ends (`refreshLead`) through
 `auth.refresh`. Each request also checks it, two minutes before the end, for
 OpenCode.
 
+**The refresh token's own end (0.2.68).** A lapse exactly at the JWT's
+14-day end fits a refresh token that ends sooner, and it fits just as well a
+refresh token another client's renewal ended — which only shows when magpie
+first renews at the JWT's end. So the sign-in's refresh-token end is now
+read from the callback (`refreshExpireAt`) and from a renewal's answer
+(`RefreshExpireAt`), kept with the sign-in (`refreshExpiresAt`), and a
+request renews before it when it falls first, though the access token still
+has days left. The lead is a day (`REFRESH_LEAD_MS`), but never more than
+half the life the last renewal gave, so a refresh token that lives under a
+day renews at its halfway point rather than on every request. That lead is
+kept with the sign-in (`refreshLead`) too, so a second magpie process, or a
+restart, renews at the same point instead of once more on its first request.
+A renewal gives a fresh pair, so its end moves ahead and nothing renews
+again at once. A device-bound renewal (Trae CN's own) keeps the refresh
+token, so its end can't move: once it was renewed for that end, the end
+isn't due again for that token (`refreshEndSettled`, kept with the sign-in
+like `refreshLead`), or every request would renew until it passed. A new
+token, or an end that moved later, clears it — including through magpie's
+own renewal, since `auth.refresh` always sends the flag. An answered end
+that isn't in the future is read as unknown (`0`), like a missing one, so a
+past end can't renew on every request. A renewal that was due only for the
+refresh token's end, refused while the JWT still has life, serves the
+request with that JWT and doesn't spend the refused token again: the
+sign-in prompt is left to the JWT's own end, as before. Once this ships, a
+reporter's stored `refreshExpiresAt` against the JWT's `exp` settles which
+of the two it was (plugins#2247).
+
 The account is marked for a new sign-in in these cases:
 
 - the refresh token is turned away;
@@ -544,8 +789,11 @@ IDE may therefore ask you to sign in again after magpie renews.
 | --- | --- |
 | 401 / code 1001 (both), 20101 (Global) | 401, and the account is marked for a new sign-in |
 | code 4008 / 1005 / 4011 (quota, plan, rate limit; both) | 429 |
+| Trae CN's 4008 once the account's credits page, read the same Beijing day, has no pack with credits left (0.2.82, plugins#2765) | 429 with Trae's words, `(code 4008)` and `resets_at` in the error: the next 00:00 Beijing time, when the day's check-in can give credits again. magpie rests the account until then instead of asking it every 15 minutes, and asks it again sooner when a reading finds credits (a check-in, a pack bought) |
+| Trae CN's 4011 from `llm_utils_chat` while the agent task refused the same request with a code of its own (0.2.85) | the task's words and code, as a 502 or Trae's status, saying it was asked of the agent task and that `llm_utils_chat` answers the account 4011 |
+| Trae CN's 4011, on every request of an account for 30 minutes with nothing answered between, or on its first request after 30 minutes with none asked (0.2.72) | 429 saying how long, that it isn't a short rate limit, and what others found (the app works, a new sign-in doesn't help; plugins#2409), with `Retry-After: 1800`; before that, Trae's words and `(code 4011)` |
 | code 1005 naming a plan (`extra` `{"plan":2}`), from any function | 403 "the model … is not available to this account's plan", naming the account's plan, the plans the model is on, up to six models the plan has, the code, the model and the functions tried; the model is left out of that account's list |
-| Anything else | Trae's message and code, as a 502 or Trae's own status |
+| Anything else | Trae's message and code, as a 502 or Trae's own status. A chat's refusal with no message but an `extra` names the `extra` instead (its first 300 characters, 0.2.77, #2701): a code the plugin doesn't know (Trae CN enterprise's 4227) is an error, not a reason to move the seat onto the gateway |
 
 ### Seeing what is sent
 
@@ -582,6 +830,21 @@ page the realm bills on:
 - **What it shows:** one Credits window: the credits used of the packs'
   total, with the share, which magpie shows as used or left like
   WorkBuddy's.
+- **Packs that end later (since 0.2.91):** the window's reset is the
+  soonest end of a pack with credits left, and it says how many credits are
+  in packs that end after it (`outlasts`). magpie's Use before expiry then
+  hurries only the credits that end first; it took all of them as lost at
+  that end before (plugins#2910). A pack that names no end isn't counted.
+- **Free credits (since 0.2.70):** the window says `free` while a live pack
+  with credits left was given for nothing: Trae charged nothing for it
+  (`charge_amount` 0, as the monthly 每月登录赠送 pack and each 签到奖励
+  reward are) and it is no paid plan's own pack. A magpie group spending
+  free quota first then spends the account first, whatever its plan.
+- **No credits left (since 0.2.82):** with packs listed but none holding
+  credits that hasn't ended, the window's reset is the next 00:00 Beijing
+  time, when the day's check-in can give credits again (plugins#2765). A
+  reading after a check-in or a pack bought names a later reset, so magpie
+  reads the window started again.
 
 **Trae CN, an enterprise (SaaS) account** — Trae's enterprise console, which
 bills in yuan rather than in the credits the consumer page counts. The
@@ -594,18 +857,24 @@ as its console's with no new sign-in (plugins#1516):
 - **Source:** `console.enterprise.trae.cn/trae/gtm/tob/api/v1/config/get_personal_quota`
   for the allowance and `…/get_user_model_usage` for the spend, both POST
   with an empty body; `…/get_personal_core_data` for the period's
-  `ResetTime`; and the consumer credits page above for the second row.
+  `ResetTime` and, when the pay-as-you-go quota is a real one,
+  `PayAsYouGoUsed`; and the consumer credits page above for the credits row.
 - **What it adds up:** the seat pool in yuan (`seat_pool_currency_quota`;
   the console's pay-as-you-go sentinel is no limit), and the models' own
-  `total_cost_currency` summed — the console gives no total of its own. The
-  console answers an empty body with the current period's spend, which is
-  what the pool resets on; a real account's sum matches its usage page. Only
-  the account's own seat is counted: an administrator's answer carries every
-  seat in the tenant.
+  `total_cost_currency` summed — the console gives no total of its own. A
+  `paygo_currency_quota` below that sentinel is a second allowance (the
+  core page's `PayAsYouGoTotal` stays 0 and is not the limit); what was
+  spent of it is `PayAsYouGoUsed`. The console answers an empty body with
+  the current period's spend, which is what the pool resets on; a real
+  account's sum matches its usage page. Only the account's own seat is
+  counted: an administrator's answer carries every seat in the tenant.
 - **What it shows:** a Seat Usage window, `¥used / ¥total` and the share,
-  resetting when the console says the period does, then a Credits window of
-  the consumer page's allowance, marked `aside`. A spend page that fails
-  leaves the row saying `? / ¥total` rather than reading as nothing spent.
+  resetting when the console says the period does, then a Pay-as-you-go
+  window when that quota is a real one, then a Credits window of the
+  consumer page's allowance, marked `aside`. A spend page that fails
+  leaves the seat row saying `? / ¥total` rather than reading as nothing
+  spent; a pay-as-you-go figure the core page does not give says
+  `? / ¥total` the same way.
 - **Which accounts:** the sign-in named `console.enterprise.trae.cn` as the
   account's host. A personal account, and any account whose usage pages
   answer nothing, is read as before.
@@ -639,8 +908,9 @@ deployment's own enterprise console, which bills in dollars:
   console's pay-as-you-go sentinel is no limit) and the models' own
   `total_cost_currency` summed.
 - **What it shows:** one Seat Usage window, `$used / $total` and the share,
-  resetting when the console says the period does. The international realm
-  has no consumer credits page, so there is no second row.
+  resetting when the console says the period does, and a Pay-as-you-go
+  window when that quota is a real one, as on Trae CN. The international
+  realm has no consumer credits page, so there is no credits row.
 - **Which accounts:** the sign-in named `console.enterprise.trae.ai` as the
   account's host. Any other account is read as before.
 
@@ -663,6 +933,16 @@ clear it.
 
 A 200 carrying an error code is shown as Trae's own message rather than as
 an empty answer.
+
+A read with no error was made with the token requests send, so it says the
+sign-in works (`signIn: "renewed"`): a "sign in again" mark magpie set
+before, from a request's 401, goes (0.2.79; before, the account stayed
+signed out in magpie while its usage read fine). A working chat reply on
+Trae's own endpoint says `X-Magpie-Sign-In: renewed` as well (0.2.80,
+plugins#2749); a failed reply, or a direct enterprise-model endpoint using
+its own key, leaves the mark as it is. A failed read leaves the mark as it
+is, and so does an enterprise read where one of the console's other pages,
+or the credits page, turned the token away.
 
 ## Daily check-in
 
@@ -741,9 +1021,9 @@ answered it 9074 even with the client's headers.
   0.2.30 every account checks in on a 15-digit id made from its own device
   id and uid (one already 15 digits goes as it is): the same id every day,
   never rotated, never starting with 0, and no other account's. Its chat
-  requests and renewals keep the device it signed in with (16 digits, or
-  19 before 0.2.16): nothing measured asks for another there, and the
-  device is bound into the renewed sign-in.
+  requests and renewals keep the device it signed in with (15 digits and
+  64 hex since 0.2.71; 16/32 since 0.2.16; 19/32 before): nothing measured
+  asks for another there, and the device is bound into the renewed sign-in.
 - **What comes back:** Trae's answer as it is. A 401 or code 1001 marks
   the account for a new sign-in. Code 9095 means this device has checked
   in today, and that holds for the day. Code 9074 means Trae did not take

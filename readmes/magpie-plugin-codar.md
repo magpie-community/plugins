@@ -18,7 +18,9 @@ claims the daily check-in, and shows the account's points on the usage card.
 - **Sign-in.** Three ways: read this machine's Codar login, draw the vendor's
   QR code or walk the phone-plus-SMS flow on a page the plugin serves, or sign
   in with the account's own name and password. The token is kept with the
-  expiry the vendor states, and magpie renews it before it runs out.
+  expiry the vendor states; magpie asks for a renewal as it runs down, and the
+  vendor answers that — an early request is refused and the same token is kept,
+  which is why a sign-in can still be needed (the note below says what to do).
 - **Check-in.** `POST /v1/daily-sign`, once per rolling 24 hours. The answer
   says what was claimed (with the points it added) or that the day was already
   claimed, and carries `until` so magpie re-asks exactly when the next window
@@ -62,8 +64,11 @@ a config Codar wrote on Windows carries a UTF-8 BOM, so open it as `utf-8-sig`.
 
 The vendor refuses an SMS code without a solved captcha, which is why that tab
 is a page rather than a prompt. A sign-in is kept with the token's own expiry;
-when it runs out the card asks for a sign-in instead of calling the API — open
-Codar once to refresh the token there, then sign in again.
+when it runs out the card asks for a sign-in instead of calling the API. Renewal
+is the vendor's decision, not the plugin's: it answers `400 Token is not close
+to expiration` to an early request, so the hook hands the same token back and a
+lapsed sign-in is ended by signing in again — the quickest road is to open Codar
+once, which writes a fresh token this plugin reads.
 
 ### What the sign-in page holds
 
@@ -114,10 +119,14 @@ app. Error messages are scrubbed of both the account and the password.
 - **The plugin states no concurrency limit.** magpie reads a stated number as a
   queue, and the vendor's own limit cannot be read per model or per account
   from its 429. A queue can be set in magpie's provider settings.
-- **Fallback list.** If the live catalog cannot be fetched, the plugin hands
-  back the list magpie already had, marked as a fallback; the embedded
-  `lib/catalog.mjs` may trail the vendor's count. A model's reply ceiling comes
-  from the vendor's own `max_tokens.maximum`.
+- **Fallback list.** Two different lists answer a failed fetch, and the
+  distinction matters: with a live catalog out of reach, the plugin hands magpie
+  back the very table the host gave it, marked as a fallback, so an outage never
+  replaces the account's models with someone else's list; `lib/catalog.mjs` is
+  the separate list built into the package (generated from the vendor's public
+  catalog, refreshed weekly) and is what answers when the host has no table of
+  its own to hand back. It may trail the vendor's current count. A model's reply
+  ceiling comes from the vendor's own `max_tokens.maximum`.
 - **The check-in is a text row, not a percentage** — it is not an allowance
   that runs out. A wait the plugin cannot use is left off rather than guessed,
   so magpie asks again at its own retry instead of waiting out a wrong window.
@@ -160,8 +169,8 @@ app. Error messages are scrubbed of both the account and the password.
 ## Development
 
 ```bash
-node --test                        # the whole suite; no vendor calls
-bun test                           # the runtime magpie loads plugins on
+npm test                           # the whole suite; no vendor calls
+bun test test/guarded.test.mjs test/native.test.mjs test/plugin.test.mjs test/signinpage-ui.test.mjs test/style.test.mjs test/token-rules.test.mjs  # the runtime magpie loads plugins on
 node scripts/catalog.mjs --check   # is lib/catalog.mjs still what the vendor says?
 node scripts/catalog.mjs           # regenerate it from the vendor
 node scripts/build-native.mjs      # rebuild native/bin for this machine (needs Go)

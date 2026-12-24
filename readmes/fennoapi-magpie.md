@@ -1,40 +1,59 @@
-# FennoAPI 插件 · Magpie 和 OpenCode
+# FennoAPI for Magpie and OpenCode
 
-用一条 FennoAPI 密钥在 Magpie 或 OpenCode 里加载可用模型。插件默认连接 `https://api.fenno.ai`，按当前密钥的模型列表选择请求协议。[创建或复制密钥](https://api.fenno.ai/keys)
+Use a FennoAPI key to load the chat models available to your account. The plugin connects to `https://api.fenno.ai` by default and selects the API protocol for each model. [Create or copy a FennoAPI key](https://api.fenno.ai/keys).
 
 ## Magpie
 
-在终端依次运行以下命令，从 GitHub 安装插件、登录并刷新模型列表。
+Install the plugin from npm and sign in. Paste your FennoAPI key when prompted.
 
 ```sh
-magpie plugin add github:fennoai/fenno-magpie-plugin
+magpie plugin add npm:fennoapi-magpie
 magpie plugin login fennoapi
+```
+
+Refresh the model list to see which models your key can access.
+
+```sh
 magpie provider models fennoapi
 ```
 
-第二步按提示粘贴密钥，第三步会列出当前密钥可用的模型。在 Magpie 的模型选择器中选中 FennoAPI 下的模型，再分配给 Codex、Claude Code 等客户端。
+In Magpie’s model picker, select a model under **FennoAPI** and assign it to a client such as Codex or Claude Code.
 
-macOS 只安装了桌面版时，可以将命令中的 `magpie` 换成 `/Applications/magpie.app/Contents/MacOS/magpie`。
+On macOS, if you installed only the desktop app, replace `magpie` in these commands with `/Applications/magpie.app/Contents/MacOS/magpie`.
 
-- 在 Magpie 的用量页面或运行 `magpie quota` 查看钱包余额、订阅用量或密钥限额。可见内容由密钥的计费方式决定。
-- 运行 `magpie plugin login fennoapi` 可添加其他密钥。Magpie 管理每个账号的登录信息，插件按账号分别读取模型。
-- 登录时提示没有可用的对话模型，可在密钥页面核对分组、订阅有效期和模型权限。
+If your npm mirror returns a 404 during Magpie’s security advisory check, run `magpie plugin registry https://registry.npmjs.org/` and retry the install. Run `magpie plugin registry default` afterward to restore Magpie’s default registry selection.
 
-### 从本地目录安装
+### Usage and accounts
 
-也可以克隆仓库或解压下载的 ZIP，在含有 `package.json` 的目录中运行 `magpie plugin add .`，然后执行上面的登录和刷新命令。Magpie 会直接从该目录加载插件，请保留该目录。
+- Open **Usage** in Magpie or run `magpie quota fennoapi` to check your wallet balance, subscription usage, or key limits. The details depend on how your key is billed.
+- To add another key, run `magpie plugin login fennoapi` again. Magpie saves each account separately, and the plugin loads the models available to each key.
+- If sign-in reports that no chat models are available, check your key’s group, subscription status, and model permissions on the [API keys page](https://api.fenno.ai/keys).
+
+The plugin displays errors and usage labels in Chinese when Magpie’s language is Chinese and in English for all other languages. Refresh **Usage** after switching languages. Custom plan names appear as configured in FennoAPI.
+
+### Install from GitHub or a local directory
+
+To install from GitHub, use the following command, then sign in and refresh the model list as described above.
+
+```sh
+magpie plugin add github:fennoai/fenno-magpie-plugin
+```
+
+For a local installation, clone the repository or extract the ZIP archive. Run `magpie plugin add .` in the directory containing `package.json`, then sign in and refresh the model list. Keep the directory in place because Magpie loads the plugin directly from it.
 
 ## OpenCode
 
-先将仓库克隆到本地，再将下方对应版本的路径加入 `opencode.json` 的 `plugin` 数组。请把示例路径改为实际绝对路径，保留已有插件。
+Clone the plugin repository.
 
 ```sh
 git clone https://github.com/fennoai/fenno-magpie-plugin.git
 ```
 
+Add the entry for your version of OpenCode to the `plugin` array in `opencode.json`. Replace the example path with the absolute path to your clone and keep any existing plugins. Error messages follow your system language.
+
 ### OpenCode 2.x
 
-使用插件目录。
+Point OpenCode to the plugin directory.
 
 ```json
 {
@@ -42,11 +61,17 @@ git clone https://github.com/fennoai/fenno-magpie-plugin.git
 }
 ```
 
-运行 `opencode auth login fennoapi --method key` 并粘贴密钥，也可在启动前设置环境变量 `FENNO_API_KEY`。运行 `opencode models` 查看 `fennoapi/` 开头的模型。
+Run the following command and paste your FennoAPI key when prompted. You can also set the `FENNO_API_KEY` environment variable before starting OpenCode.
+
+```sh
+opencode auth login fennoapi --method key
+```
+
+Run `opencode models` and look for model IDs starting with `fennoapi/`.
 
 ### OpenCode 1.x
 
-使用入口文件，并在启动 OpenCode 的环境中设置 `FENNO_API_KEY`。
+Point OpenCode to the `index.mjs` entry file.
 
 ```json
 {
@@ -54,4 +79,4 @@ git clone https://github.com/fennoai/fenno-magpie-plugin.git
 }
 ```
 
-运行 `opencode models fennoapi` 查看可用模型。切换环境变量后重新启动 OpenCode。
+Set `FENNO_API_KEY` in the environment where you start OpenCode. Run `opencode models fennoapi` to list available models. Restart OpenCode after changing the key.

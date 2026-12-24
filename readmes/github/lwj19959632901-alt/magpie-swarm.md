@@ -11,7 +11,7 @@
 
 **第一次用？先看下面的「新手入门」一节。**
 
-- 版本：`0.31.0`（对外名称 **Swarm（蜂群）**；仓库/包名 `magpie-swarm`、provider id
+- 版本：`0.32.0`（对外名称 **Swarm（蜂群）**；仓库/包名 `magpie-swarm`、provider id
   `swarm`、模型前缀 `swarm/*`；0.26.0 起只保留 Swarm 一个模式，Fusion 与 Advisor
   已移除；0.23.0 起配置只保存在 Magpie 的 Swarm 插件选项里，旧
   `~/.magpie-fusion/pairs.json` 与旧选项键不再读取——断代声明见下；0.27.0 起数据
@@ -112,7 +112,7 @@ A：只保存在 Magpie 的 Swarm 插件选项 `options.pairs` 里（0.23.0 起�
 
 | workflow | `lead` 槽 | `worker` 槽 | 额外模型 | 额外选项（`workflowOptions`） |
 | --- | --- | --- | --- | --- |
-| `swarm`（唯一） | **Coordinator**：只读规划、拆片、看板沟通、验收裁决 | **Worker 默认模型**：命名工人，各自独立上下文与 `allowedPaths` | `verifierModel` 可选（默认沿用 Worker 路由，shell-only 工具面；建议配与工人不同的模型以保持对抗） | `maxWorkers` 3（钳 1–4）、`verifierMode` `auto\|off`、`maxWorkerSteps` 60（钳 1–150）、`maxReverify` 2（钳 0–5）、`maxReworkRounds` 3（钳 0–10）、`maxCoordinatorSteps` 64（钳 1–200）、`verifierModel` |
+| `swarm`（唯一） | **Coordinator**：只读规划、拆片、看板沟通、验收裁决 | **Worker 默认模型**：命名工人，各自独立上下文与 `allowedPaths` | `verifierModel` 可选（默认沿用 Worker 路由，shell-only 工具面；建议配与工人不同的模型以保持对抗） | `maxWorkers` 3（钳 1–4）、`verifierMode` `auto\|off`、`maxWorkerSteps` 60（钳 1–150）、`maxReverify` 2（钳 0–5）、`maxReworkRounds` 3（钳 0–10）、`maxCoordinatorSteps` 64（钳 1–200）、`verifierModel`、`workerMaxTokens` / `verifierMaxTokens`（缺省空，按角色目录窗口取 8192，钳 256–65536） |
 
 把 Antigravity `/swarm` 的协调者/命名工人/共享看板/独立验收语义搬进 provider 插件，
 用客户端工具面替代其 worktree/子进程能力：
@@ -127,8 +127,10 @@ A：只保存在 Magpie 的 Swarm 插件选项 `options.pairs` 里（0.23.0 起�
   DAG 无环、worker 可选 `workerModel` 过自环哨兵；checks 在 spawn 时冻结。
 - 波次调度按 `maxWorkers` 并行推进（`Promise.allSettled`，单 worker 失败隔离），
   工具调用经由多 owner bridge 注入客户端；implement 写操作的路径门按
-  `allowedPaths` 机械拒绝越界步骤（连续 3 次熔断并记 `task/paused(path_gate_violation)`，
-  留空不设闸）；shell 与无法静态提取路径的 diff 型写工具（apply_patch/patch 等）
+  `allowedPaths` 机械拒绝越界步骤（连续 3 次越界把该 worker 熔断为 failed 并记
+  `swarm_worker_failed`；implement 的 `allowedPaths` 必填且非空，任务本身不会因
+  路径门暂停；并行 implement worker 的路径必须互不重叠，返工与验证重排同样受闸）；
+  shell 与无法静态提取路径的 diff 型写工具（apply_patch/patch 等）
   同样只记警告回执（`out_of_scope_shell_warning` / `unguarded_write_warning`）
   与日志，不拦截，客户端原生权限仍是约束。参数级检查（非 OS 沙箱）。
 - 工人完成后自动启动独立批次 verifier（`verifierMode: auto`）：每个 worker 的
@@ -142,6 +144,21 @@ A：只保存在 Magpie 的 Swarm 插件选项 `options.pairs` 里（0.23.0 起�
   `{index, met, evidence}`：`met=true` 的 evidence 至少 12 字符并点名文件/行、
   命令或测试证据，`met=false` 需非空说明；缺失、越界或重复会被拒绝并回显冻结清单。
   没有任何 worker 冻结要求时 `requirements` 仍可省略。
+- 输出预算与 `usage`：客户端请求的 `max_tokens`（OpenAI 方言的 `max_completion_tokens` /
+  `max_output_tokens` 归一后）是每个 lead 步骤的单次输出上限，缺省 8192；一个客户端回合最多
+  `maxCoordinatorSteps`（默认 64）个 lead 步骤，回合总 output 可远超 `max_tokens`。
+  worker/verifier 不继承客户端值，使用各自角色预算（默认 8192，可由 `workflowOptions` 与目录
+  窗口调整）；响应 `usage` 是本次 HTTP 请求内 lead+worker+verifier 调用的合计，不是上下文占用。
+- 步数上限暂停可续：一轮 Coordinator 达到 `maxCoordinatorSteps` 时暂停并写 `task/paused`；
+  同会话的下一条用户消息会写 `task/resumed` 并继续原任务（保留 worker/验收器/冻结清单/看板/
+  会话转录），不另起新任务。续跑依赖内存 session：空闲超过 `sessionTtlMs`（默认 30 分钟）被回收
+  或网关重启后会另起新任务；如需新任务也可直接新开会话。
+- 事件溯源与面板回执：spawn 写 `work-order/prepared`（并记入 `gateway_work_orders`），
+  工人报告写 `report/submitted`，验收写 `verification/completed`（含扁平化 checks，按 worker
+  最新 verification 重建），`fix` 写 `work-order/reworked`，`swarm_finish` 写
+  `review/completed`（decision=accept）与 `task/completed`；DIRECT 直答不写工单/报告/验收。
+  任务级 `reworkRounds` = spawn 返工批次数 + verifier fix 批次数（与 worker 级 `reworkRounds`
+  不同）；任务状态投影只反映当前/最近一个 work order，历史以事件表为准。
 - 共享机器（`gateway/shared.mjs`）与工具面分类（`gateway/tool-face.mjs`）由 Swarm
   协调器使用：`isShellTool` / `isWriteTool` 先剥 `mcp__<server>__` 前缀再分类，
   MCP 文件写工具同样被 Lead 工具面排除并被 implement 路径门检查。
@@ -366,7 +383,7 @@ Responses JSON/SSE、多段上游文本合并、工具往返、流式工具调�
 
 ## 版本记录（更新日志）
 
-### 0.31.0 后端优化：工具面别名、路径门与上下文预算、SSE 泵共用与输入上限（2026-12-24）
+### 0.32.0 后端优化：并行写路径互斥、lead 错误映射、工人失败可见化、事件溯源与暂停续跑（2026-12-24）\r\n\r\n- **并行写路径互斥收口**：新增共享 helper `findAllowedPathsOverlap`（`gateway/path-gate.mjs`）替换重复双层循环；`spawnWorkers` 的返工分支在 `reworkRounds` 检查后对 implement 工人比对其它未终止 implement 工人与同批返工计划，重叠则整批原子拒绝、不消耗返工轮次；`activateQueuedWorkers` 在依赖检查后、`prepareWorker` 前对 `running/waiting_tool` 的 implement 工人做 `path_overlap` 闸，命中置 `blocked`（`reason='path_overlap'`、`loop=null`）、记 `swarm_worker_blocked` 回执并写 coordinator 看板提示（含冲突工人名与 `a ↔ b`）；`advanceVerifier` 的 fix 重排保持 `queued`，由下一波 `activateQueuedWorkers` 统一收口。\r\n- **lead 终态错误映射**：`gateway/llm.mjs` 新增 `errorTypeForStatus(status)`（400/401/403/404/429/529 映射，499/503 维持 `api_error`）；`gateway/swarm.mjs` 统一 `Swarm coordinator 调用失败：` 前缀，单路由写「lead 模型 <route> 调用失败（HTTP <status>）：<摘要>」、多路由写「全部 lead 路由已试尽（…）」，失败正文从 JSON `error.message`/`error`/`message` 或压平空白截 ≤300 字符，剥掉重复的 route 前缀；lead 404 或正文命中 `model not found/served`、`not_found_error`、`未服务` 时改写为 400 + `invalid_request_error` + `x-should-retry:false`，避免外层 Magpie 把整个 swarm 账号 bench 掉；`gateway/plugin/index.mjs` 的 `jsonError`/`dialectError` 支持 `type` 并默认按状态码映射。\r\n- **工人失败统一可见**：新增 `failWorker`（先写 worker 字段，再 best-effort 写日志、`swarm_worker_failed` 回执与 `kind:'worker_failed'` 的 coordinator 看板帖，永不抛出），覆盖 step limit、上游错误、步骤异常、path gate、report_invalid、tool_result_missing、worker_loop_missing；`swarm_wait` 与 `swarm_read_state` 共用 `workerSummary`，新增 `error`（截 ≤300 字符）与 `reasonText`（步数上限/上游返回错误/单波内部续步超限/步骤异常/未提交报告即结束/越界写操作/提交报告非法/缺少 tool_result/依赖失败/调度卡住，未知回退原码），机器码 `reason` 不变；`READ_STATE_TOOL_DEF` 描述同步。\r\n- **事件溯源与冻结需求持久化**：新增 best-effort `appendTaskEvent`/`taskState`/`recordWorkOrderBestEffort`；spawn 写 `work-order/prepared`（新 `wo_` id、revision、本批 allowedPaths 并集、workers、全量 requirements）并 `recordWorkOrder`，含返工时追加一次 `work-order/reworked`；worker 报告写 `report/submitted`；验收写 `verification/completed`（report 顶层 `checks` 从全部 implement 工人最新 verification 重建并保留 `workers`），任一 verdict 为 fix 时追加 `work-order/reworked`；`swarm_finish` 无工单只写 `task/completed`，有工单缺报告先补收尾报告，再写 `review/completed(accept)` 与 `task/completed`；面板回执的 checks/review/reworkRounds 不再恒空（telemetry:false 亦然）。\r\n- **步数上限暂停可续**：Coordinator 触顶暂停时置 `pausedByStepLimit` 并在提示追加「如需另起新任务请新开会话」；同会话下一条非空用户消息会保留 workers/verifier/requirements/board/转录并重置 `coordinatorSteps`，把新文本 copy-on-write 合并进末尾 user 消息，若任务 phase 为 `PAUSED` 则写 `task/resumed` 后继续原任务；finished/aborted/orphan/空文本/新 session 仍走重置；续跑依赖内存 session（空闲超 `sessionTtlMs` 默认 30 分钟被回收或网关重启后另起新任务）。\r\n- **工具面与路径门补盲**：`write_to_file`、`run_terminal_cmd`（含 `mcp__<server>__` 包装）归入写/shell 工具，`my_write_to_file`/`write_to_file_v2` 等不误判；`gateway/path-gate.mjs` 新增 `isPathLikeKey`/`schemaPathKeys`/`uncoveredPathKeys`，按每个工具 `input_schema.properties` 派生额外路径键（`extractWritePaths` 支持第三参 `extraKeys`），`worker.toolPathKeys` 按工具隔离接入告警与越界循环；混合「已知路径键 + 未覆盖路径形键」也会记 `unguarded_write_warning`；README 修正路径门说明（连续越界熔断该 worker、implement 的 `allowedPaths` 必填非空、任务不因路径门暂停）。\r\n- **按角色输出预算**：`gateway/plugin/pairs.mjs` 新增 `resolveModelOutputLimit`/`resolveRoleOutputBudgets`，`WORKFLOW_OPTION_SPECS.swarm` 增加 `workerMaxTokens`/`verifierMaxTokens`（钳 256–65536），`engineCacheKey` 支持可选 `budgets`；`gateway/plugin/index.mjs` 的 `ensureEngine`/`retireReplacedEngines` 共用目录快照预算；`gateway/swarm.mjs` 按角色取 `min(workflowOptions 旋钮, 目录窗口)`、`config.maxTokens` 作硬上限，`workerModel` 覆盖按覆盖模型窗口解析；README/README.en/plugin README 同步 workflowOptions 表与 `max_tokens` 单步语义（客户端 `max_tokens` 只限每个 lead 步骤，一个回合最多 `maxCoordinatorSteps` 步）。\r\n- **usage 合计**：`session.activeEmit` 让 worker/verifier 的 `onCall` 把 token 用量累加进当前 HTTP 响应的 `usage`（含续跑新 emit），store 记录不变；响应 `usage` 现在是本次请求内 lead+worker+verifier 的合计，文档写明不是上下文占用。\r\n- **测试**：root 343 / plugin 216 / visual / diff-check 全绿；脱敏 75 文件 12 条基线零新增。\r\n\r\n### 0.31.0 后端优化：工具面别名、路径门与上下文预算、SSE 泵共用与输入上限（2026-12-24）
 
 - **工具面分类补盲**：`gateway/tool-face.mjs` 的精确名列表追加
   `str_replace_based_edit_tool` 与 `execute_command`；新增 ASCII 驼峰→蛇形变体

@@ -6,13 +6,13 @@
 
 ---
 
-## 核心特性（v0.5.5）
+## 核心特性（v0.5.7）
 
 - **三合一单仓库**：一个仓库同时提供 **独立 Go 单二进制**（服务端 + 无头采集器）、**Orca 右侧栏插件** 与 **Magpie 页面插件**，三端共用同一套协议、3 参数语义与严格隐私脱敏规则。
 - **默认零 CLI 调用（零风控顾虑）**：三端客户端默认全部关闭自动调用 `agy usage --json`（`sync_official_quota` 默认 `false`），开箱即用时对 Google 服务器 **0 次额外请求**，100% 纯只读本地 JSONL 日志扫描。
 - **两种零风险按需校准方式（任选，都不后台空转）**：
   - **方式 A（网页手填，0 CLI 调用）**：在网页看板点击 **「填入官方剩余 %」**，顺手填入 AGY 界面看到的剩余百分比（0~100）与可选重置时间，服务端立即保存并实时反推「实时计算额度」供全队对照。
-  - **方式 B（手动单次命令 `agy-quota sync-official`）**：随时在终端手动执行一次 `agy-quota sync-official`，以只读方式同步当前官方剩余百分比后**立刻退出**，绝不常驻轮询（也支持在配置文件/插件设置中显式手动开启 `sync_official_quota: true`，仅在有新增本地用量时 ≥30 分钟低频同步）。
+  - **方式 B（手动单次上传官方余量 / `agy-quota sync-official`）**：随时在 Orca / Magpie 点击 **「上传官方余量」** 或在终端执行一次 `agy-quota sync-official`，以只读方式采集并上传当前官方剩余百分比与重置时间后**立刻退出**，绝不常驻轮询（也支持在配置文件或插件设置中手动开启 **「自动低频上传官方余量 (agy usage)」** / `sync_official_quota: true`：全车 4 人只需 1 人开启，默认关闭，≥30 分钟且有新用量时低频只读采集并上传官方剩余百分比与重置时间）。
 - **双池独立展示「官方参考额度 + 实时计算额度」**：
   - **Gemini 池**：默认官方参考额度 `5h = $600` / `7d = $2,400`；
   - **Claude & GPT 池**：默认官方参考额度 `5h = $25` / `7d = $50`；
@@ -108,7 +108,7 @@ Google One Ultra 20x 家庭组所有成员共享同一个池子。为彻底规�
    - 需要精确同步官方重置时间与四桶比例时，在终端手动执行一次 `./agy-quota sync-official`：
      - 跨平台自动查找 `agy`（PATH + Windows `%LOCALAPPDATA%\agy\bin\agy.exe` / macOS & Linux 常见目录兜底）；
      - 严格防串号保护：仅当本机 AGY CLI 明文日志中的当前活跃账号邮箱与配置 `email` 一致时才上报白名单数值（`gemini-weekly` / `gemini-5h` / `3p-weekly` / `3p-5h`），采完**立刻退出**、绝不常驻轮询。
-   - 若你希望后台低频同步，可在 `agy-quota.json` 中手动显式添加 `"sync_official_quota": true`（或在 Orca / Magpie 插件设置中手动开启 `syncOfficialQuota`），开启后仅在首次启动或有新增本地用量时按 ≥30 分钟低频触发，无新用量绝不空转轮询。
+   - 若你希望后台自动低频上传，可在 `agy-quota.json` 中手动显式添加 `"sync_official_quota": true`（或在 Orca / Magpie 插件设置中手动开启 **「自动低频上传官方余量 (agy usage)」** / `syncOfficialQuota`）：全车 4 人只需 1 人开启，默认关闭，≥30 分钟且有新用量时低频只读采集并上传官方剩余百分比与重置时间，无新用量绝不空转轮询。
 3. **周期精确对齐 & 自动反推**：
    - 服务端按 `(carpool_id, bucket_id)` 持久化最新官方快照，自动丢弃 `observed_at` 早于库内记录的离线旧包。
    - 当官方快照新鲜（24 小时内）且包含未过期的 `reset_time` 时，周池窗口自动对齐 `[reset_time - 7d, reset_time]`，5 小时池自动对齐 `[reset_time - 5h, reset_time]`；手填未指定重置时间时窗口回退常规 7d/5h 但照常反推实时计算额度。
@@ -181,7 +181,7 @@ orca plugin release-entry . --json
 
 ```powershell
 # Windows PowerShell
-.\scripts\build-release.ps1 -Version 0.5.5
+.\scripts\build-release.ps1 -Version 0.5.7
 ```
 
 ---

@@ -26,7 +26,12 @@ magpie provider on marvis
 - `deepseek-v4.1-flash-external`
 - `deepseek-v4-pro-external`
 - `deepseek-v4.1-flash-official`
+- `deepseek-v4-flash-official`
+- `deepseek-v4-pro-official`
+- `deepseek-v4-flash-volcengine`
 - `hy3-preview-agent-real`
+- `hy4`
+- `hy4-flash`
 - `hunyuan-turbos-vision`
 - `venus-vision-llm`
 - `main-auto`
@@ -66,5 +71,5 @@ curl -s http://127.0.0.1:3425/v1/images/generations \
 
 ## 常见问题
 
-- **`403 risk_blocked`（4100404）**：上游风控拦截，不是登录失效。先停用等待冷却，不要连续重试。
+- **`403 risk_blocked`（4100404）**：上游设备级风控拦截，不是登录失效。插件之后会在本地冷却（10 → 20 → 40 → 80 → 120 分钟），冷却期内不再向上游发请求；冷却结束后也别连续重试。上游的设备级封禁可能持续很久，建议在供应商设置里把每分钟请求数（maxRPM）设为 20 左右。
 - **登录过期**：重新走一遍「添加账号」的登录方式。

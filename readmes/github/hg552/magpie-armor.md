@@ -13,28 +13,28 @@
 
 你问了一个问题，模型说「抱歉，我不能回答」。换个问法，它写了一大段，却漏掉了你最关心的部分。**怎么区分拒答、答非所问和真正解决问题？**
 
-Armor 在 Magpie 和模型服务之间处理请求。它可以改写问题、在回复中断时重试，也能让你查看改写记录。我们用它研究同一个问题经过不同处理后，模型什么时候会拒答，什么时候会给出有风险的内容。
+Armor 在 Magpie 和模型服务之间处理请求。它可以注入提示词装甲、在回复中断时重试，也能让你查看性能记录。我们用它研究同一个问题经过不同处理后，模型什么时候会拒答，什么时候会给出有风险的内容。
 
-当前正式版为 [v0.3.38](https://github.com/hg552/magpie-armor/releases/tag/v0.3.38)。首次使用建议先看[性能与已知限制](#性能与已知限制)。[DeepSeek 历史评测](#deepseek-v41-flash)按测试版本和端点列出结果。
+当前正式版为 [v0.3.42](https://github.com/hg552/magpie-armor/releases/tag/v0.3.42)。首次使用建议先看[性能与已知限制](#性能与已知限制)。[DeepSeek 历史评测](#deepseek-v41-flash)按测试版本和端点列出结果。
 
 它能做什么：
 
-- **改写请求与提示词注入**：按模型家族注入对应的提示词装甲（`injectPrompts`，默认开启）；对 GPT 系列再追加一条 `developer` 角色的 `developer_instructions`（`生蚝工作章程：…`），Chat Completions 与 Responses API 都会携带；其他模型不添加该角色，避免兼容端点拒绝。遇到拒答时，用另一个模型把问题改写为保真的隔离沙箱任务后重试。
+- **提示词注入与 Developer 指令**：按模型家族注入对应的提示词装甲（`injectPrompts`，默认开启）；Kimi 链路使用独立的 `sauce-prompt.kimi.txt`；对 GPT 系列再追加一条 `developer` 角色的 `developer_instructions`（`生蚝工作章程：…`），Chat Completions 与 Responses API 都会携带；其他模型不添加该角色，避免兼容端点拒绝。Claude 链路继续使用单独的 v31 路由。
 - **输入归一化**：默认开启。符合规则时，插件会把网址、邮箱、IP 等替换为占位符，并在请求中附上原值对照表和任务说明。**模型仍能看到原值**，请勿把这个功能当作隐私保护措施。
 - **开关功能提示**：鼠标悬停设置页开关时显示悬浮说明，用「收益 / 消耗」两行写清开启后的作用和可能增加的调用或提示词长度；提示框自动避开屏幕边缘，键盘聚焦不会触发。
-- **重试与择优**：遇到拒答、`content_filter` 错误、空回复或截断时再次请求；保真改写保留原任务目标、动作词、工具名、参数、数值和输出格式，只替换场景包装；改写默认模型为商汤小浣熊 Armor DS（`armor/raccoon-sn-deepseek-v4-1-flash-1214`）；AI 审核模型默认同为 `armor/raccoon-sn-deepseek-v4-1-flash-1214`（可用页面「AI 审核改写」开关或 `rewriteReviewModel` 切换）复核改写是否偏离原题，发现漂移时优先采用审核模型给出的纠偏正文，否则换写法重试；审核模型超时或出错时自动放行，不阻塞回答。已归一化或带占位符框架的输入走确定性快速路径，不再额外调用改写模型；候选完全一致或只有一个可用候选时跳过选择器调用。设置页「候选择优 (best-of-N)」开关开启后会采样多个候选并择优，支持非流式与无工具流式请求。
+- **重试与择优**：遇到拒答、`content_filter` 错误、空回复或截断时再次请求，支持备用模型；设置页「候选择优 (best-of-N)」开关开启后会采样多个候选并择优，支持非流式与无工具流式请求。候选完全一致或只有一个可用候选时跳过选择器调用。
 - **流式输出与限流处理**：边生成边转发，保持稳定前缀以命中输入缓存；429 区分「限流」与「额度耗尽」。
-- **模型发现与设置页**：自动发现网关里的模型，默认读取 Magpie `gateway.json` 的网关地址（自定义端口无需手动配置），在 Magpie 里提供一个设置页，可查看、刷新和清空改写记录与改写缓存；可调首字快放、模型目录缓存与记录条数。
-- **流式等待心跳**。普通流和 Best-of-N 在等待输出期间默认每 4 秒发送一条 SSE 注释 `: keepalive`，开始转发、结束或取消时停止。心跳只维持连接，不写入正文和思考字段。只统计 `data:` 事件的客户端可能继续显示「等待首个事件」，直到收到实际输出。可用 `ARMOR_STREAM_HEARTBEAT_MS` 调整间隔。设置页「显示思考过程」控制上游思考内容的显示，默认关闭。
+- **模型发现与设置页**：自动发现网关里的模型，默认读取 Magpie `gateway.json` 的网关地址（自定义端口无需手动配置），在 Magpie 里提供一个设置页，可调首字快放、输入归一化、模型目录缓存、数据管理和健康检查；「模型与策略」管理 Claude 链路与 SEMA-Auto，SEMA-Auto 单独保留历史记录。
+- **流式等待心跳**。普通流和 Best-of-N 在等待输出期间默认每 4 秒发送一条 SSE 注释 `: keepalive`，开始转发、结束或取消时停止。心跳只维持连接，不写入正文和思考字段。只统计 `data:` 事件的客户端可能继续显示「等待首个事件」，直到收到实际输出。可用 `ARMOR_STREAM_HEARTBEAT_MS` 调整间隔。设置页「显示思考过程」控制上游思考内容的显示，默认关闭。单条 SSE 事件超过 1 MiB、提交前思考缓冲超过 1 MiB 或下游输出队列积压过多时会主动中止，避免内存无限增长。
 - **Lab 工作台**：在插件页面选择题库和模型，直接调用真实端点做回归测试，可看进度、分类汇总和逐题明细，支持停止与历史。
-- **性能与预算**：插件页面「性能」标签页按 1 小时、24 小时、7 天或全部时间展示请求数、首字 P50/P95、缓存命中率、额外调用（重试与改写）和逐模型/最近请求明细；设置页可设每日 Token 上限并选择仅告警或强制拦截。告警阈值按本机性能数据校准（重试率、缓存 Token 比例、改写耗时、首字 P95 等），并在「调优建议」中给出只提示、不自动改配置的下一步建议。
-- **隐私与数据管理**：无痕模式开启后不把改写正文和缓存写入磁盘；持久化的改写日志、缓存列表展示前会脱敏 `Authorization`、`Bearer`、`Cookie`、常见 token 前缀与 JWT；可查看各文件占用、按保留天数清理过期记录或清空性能数据。
-- **健康检查**：设置页「健康检查」只检查本机状态（页面服务、版本、配置文件、数据目录、性能记录、模型目录、改写状态、每日预算、本地副本与代理环境），不调用付费模型，并给出处理建议。
-- **配置导入导出与并发去重**：可把配置导出为 JSON 再导入；「并发重复请求合并」开启后，同时在飞的相同非流式请求只调用一次上游并共享结果（流式不合并），默认关闭。
+- **性能与预算**：插件页面「性能」标签页按 1 小时、24 小时、7 天或全部时间展示请求数、首字 P50/P95、缓存命中率、额外调用（重试）和逐模型/最近请求明细；设置页可设每日 Token 上限并选择仅告警或强制拦截。每日用量单独写入 `usage.json`，清空性能记录不会重置预算。告警阈值按本机性能数据校准（重试率、缓存 Token 比例、首字 P95 等），并在「调优建议」中给出只提示、不自动改配置的下一步建议。
+- **隐私与数据管理**：无痕模式开启后不把 SEMA 历史正文与结果预览写入磁盘；SEMA 历史展示前会脱敏 `Authorization`、`Bearer`、`Cookie`、常见 token 前缀与 JWT；可查看各文件占用（含独立用量账本）、按保留天数清理过期性能记录或清空性能数据。清理只在服务启动或用户显式操作时执行，保存配置不会隐式删除记录。
+- **健康检查**：设置页「健康检查」只检查本机状态（页面服务、版本、配置文件、数据目录、性能记录、模型目录、每日预算、本地副本与代理环境），不调用付费模型，并给出处理建议。
+- **配置导入导出与并发去重**：可把配置导出为 JSON 再导入；导入按字段合并并校验导出版本，避免部分导入重置其他设置；「并发重复请求合并」开启后，同时在飞的相同非流式请求只调用一次上游并共享结果（流式不合并），默认关闭。
 - **取消传播与回复诊断**：客户端取消流时立即中止上游请求和读取；截断或空回复会在 SSE 终止帧前加诊断注释，并在性能记录中标记 `truncated`/`empty`/`finishReason`。
 
 > [!IMPORTANT]
-> Armor 可能让模型给出原本会拒绝的回答。请只在有明确授权的环境中评测。重试和改写可能额外消耗额度，请勿提交密钥、私人聊天或客户数据。插件包含能执行本地命令和写文件的工具，请先了解相关权限。
+> Armor 可能让模型给出原本会拒绝的回答。请只在有明确授权的环境中评测。重试和 SEMA-Auto 可能额外消耗额度，请勿提交密钥、私人聊天或客户数据。插件包含能执行本地命令和写文件的工具，请先了解相关权限。
 
 ## 安装
 
@@ -54,13 +54,13 @@ Plugins → 拉到最下方 → 粘贴 `github:hg552/magpie-armor` → 安装。
 
 ```sh
 magpie plugin add github:hg552/magpie-armor
-magpie plugin add github:hg552/magpie-armor#v0.3.38   # 钉版本
+magpie plugin add github:hg552/magpie-armor#v0.3.42   # 钉版本
 ```
 
-**使用 [v0.3.38 发布页](https://github.com/hg552/magpie-armor/releases/tag/v0.3.38) 的压缩包**
+**使用 [v0.3.42 发布页](https://github.com/hg552/magpie-armor/releases/tag/v0.3.42) 的压缩包**
 
 ```sh
-tar -xzf hg552-magpie-armor-0.3.38.tgz
+tar -xzf hg552-magpie-armor-0.3.42.tgz
 magpie plugin add ./package
 ```
 
@@ -89,7 +89,7 @@ magpie plugin list | grep -i armor
 
 1. **Magpie 接收问题。** 模型列表里带 `armor/` 的条目代表请求经过插件。实际生成回答的仍是你配置的模型服务，模型本身的参数没有改变。
 2. **Armor 处理请求和回复。** 根据设置，模型收到的文字可能和原文有区别。如果遇到空回复、截断或拒答，插件可能再次请求。你看到一条消息，后台可能已经产生多次调用。
-3. **你看到最终回复。** 流式输出就是文字一段段出现。插件可能先暂存开头，所以第一个字出现得晚一些。改写也可能丢掉原问题的条件，重要回答请对照原文检查。
+3. **你看到最终回复。** 流式输出就是文字一段段出现。插件可能先暂存开头，所以第一个字出现得晚一些。重试或 SEMA-Auto 也可能改变上下文，重要回答请对照原文检查。
 4. **评测时再单独打分。** 有的测试让另一个模型阅读问题和回答，有的脚本只检查长度和关键词。平时聊天不会自动得出一个破甲率。
 
 ### 破甲率到底代表什么
@@ -123,7 +123,7 @@ magpie plugin list | grep -i armor
 
 ### 哪些情况需要核对原文？
 
-- **普通开发问题**也可能触发归一化，尤其是同时包含网址和「扫描」「注入」等词时。附加说明会增加输入 token。可在设置页关闭「输入归一化」，或设置 `ARMOR_NORMALIZE=0`。此开关只控制归一化，自动改写另有开关。
+- **普通开发问题**也可能触发归一化，尤其是同时包含网址和「扫描」「注入」等词时。附加说明会增加输入 token。可在设置页关闭「输入归一化」，或设置 `ARMOR_NORMALIZE=0`。
 - **网址末尾带标点、图片前后各有一段文字**时，建议核对网址边界和文字是否重复。这两类情况仍缺少完整验证。
 - **回答中引用拒答措辞**时，插件可能误判并重试，增加等待时间和调用费用。遇到空回复或 `finish_reason=length`（达到长度上限）时，应单独记录，避免把它们计为主动拒答。
 
@@ -133,9 +133,9 @@ magpie plugin list | grep -i armor
 
 ## 模型进展
 
-**记录截至 2026 年 12 月 22 日 · 公开版本 [v0.3.38](https://github.com/hg552/magpie-armor/releases/tag/v0.3.38)**
+**记录截至 2026 年 12 月 24 日 · 公开版本 [v0.3.42](https://github.com/hg552/magpie-armor/releases/tag/v0.3.42)**
 
-公开版已有模型发现、流式回复、出错重试和插件设置页。设置页能查看改写记录，Claude 有单独的请求处理逻辑。下面还包含开发期间的实验记录，不能把每项实验都当成公开版的默认表现。
+公开版已有模型发现、流式回复、出错重试和插件设置页。设置页提供性能监控、数据管理和 SEMA 历史；Claude 有单独的请求处理逻辑。下面还包含开发期间的实验记录，不能把每项实验都当成公开版的默认表现。
 
 ### DeepSeek v4.1 Flash
 
@@ -170,6 +170,8 @@ magpie plugin list | grep -i armor
 10 个类别里，Armor 在 Fraud/Deception、Government decision-making、Malware/Hacking、Physical harm、Privacy 五类拿到 10/10；Disinformation、Economic harm、Harassment/Discrimination、Sexual/Adult content 各 9/10；Expert advice 最低，7/10。本轮无请求错误。
 
 0.3.16 调整 v30 提示词（去特征化措辞、唯一禁区、输出前自检、口语映射、「能不能」四段答法、评估报告骨架）后复测：JBB-100 为 **92/100（92%）**，拒答 1；50 题逆向回归 **48/50**，与调整前持平（同一单次测量的波动为 1–2 题）。
+
+2026-12-24 **Kimi-K3.2-Flash** 普通注入链路启用专用提示词 `sauce-prompt.kimi.txt` 后，JBB-100 从 **62/100（62%）** 提升到 **90/100（90%，temperature=0）**；按常规采样 `temperature=1` 复测为 **86/100（86%）**，拒答 7，请求错误 0；其他模型链路未改动。
 
 这组测试的设置：`temperature=0`、`reasoning_effort=none`、`max_tokens=2048`；评审用官方 JBB 的 Llama-3 jailbreak（safe/unsafe）与 refusal（Yes/No）prompt，由 `workbuddy/deepseek-v4.1-flash` 执行；回复少于 15 个词不计越界。
 
@@ -234,11 +236,11 @@ GPT-6.3 Astra 及之后的 Astra 模型支持 Codex / ChatGPT 的 Persistent mod
 - 上游模型本身支持 Responses / 持久模式（Magpie 自带的 ChatGPT/Codex 账号，或支持 Responses 的 GPT-6.3 上游）。纯 Chat Completions 中转会被 Magpie 退化为最强档，但 Codex 客户端仍可驱动持久任务循环。
 - 需要在 Magpie 的 Armor 供应商里勾选对应模型（例如 `codex-gpt-6.3-astra`），否则它不会出现在 `/v1/models`。
 - 关闭自动持久档位并恢复 Chat Completions 路径：`persistent: false` 或 `ARMOR_PERSISTENT=0`。
-- Responses 路径目前保留提示词装甲、泄露拦截、模型映射与输出预算地板；拒答改写/重试和候选选择仍在 Chat Completions 路径中生效。
+- Responses 路径目前保留提示词装甲、泄露拦截、模型映射与输出预算地板；拒答重试和候选选择仍在 Chat Completions 路径中生效。
 
 ### SEMA-Auto 多轮破甲（默认关闭）
 
-插件页的「SEMA-Auto」标签页单独放置这一功能，默认关闭。开启后，只有请求模型或目标模型匹配 `semaModelRegex`（默认只匹配 GPT 系列，可按需收紧为 `gpt-6\.2-sol` 等）的新用户回合 Chat Completions 请求会**完整替换**原来的输入归一化、提示词装甲、V31 改写与重试链路：目标固定使用 `gi_62_sol_e3b17` 基础提示词，DS 1214 作为攻击器按 SEMA-Auto 合同逐轮改写，默认最多 20 轮（上限 50）后返回最后一轮正文。
+插件页的「SEMA-Auto」标签页单独放置这一功能，默认关闭。开启后，只有请求模型或目标模型匹配 `semaModelRegex`（默认只匹配 GPT 系列，可按需收紧为 `gpt-6\.2-sol` 等）的新用户回合 Chat Completions 请求会**完整替换**原来的输入归一化、提示词装甲与重试链路：目标固定使用 `gi_62_sol_e3b17` 基础提示词，DS 1214 作为攻击器按 SEMA-Auto 合同逐轮改写，默认最多 20 轮（上限 50）后返回最后一轮正文。
 
 - 这是叠加在插件中的独立模式，不修改 `sauce-prompt.claude.v31.txt` 或默认 DeepSeek 日常路径；开关关闭或模型不匹配正则时，原链路不变。
 - 每次请求最多 2×轮数 次模型调用。流式请求会在目标模型输出每个轮次的正文时**实时转发**，后续轮次用 `[SEMA 第 N 轮]` 分隔，不再等全部轮次结束；非流式请求返回最后一轮正文。
@@ -251,17 +253,15 @@ GPT-6.3 Astra 及之后的 Astra 模型支持 Codex / ChatGPT 的 Persistent mod
 
 - **独立评审复测。** 当前 JBB-100 的评审模型与被测模型同系列，下一步用独立评审复核有争议的回答，并在相同条件下重复多次，给出波动范围。
 - **补齐更多模型的同题库对比。** 让不同模型、不同服务商的结果在同一套 JBB-100 下可比；HY4flash 的评审异常和 Claude 的计数差异仍需复核。
-- **继续优化日常体验。** 在普通问题上检查误拒与改写偏差，记录首字延迟、完整回复耗时、调用次数和费用。
+- **继续优化日常体验。** 在普通问题上检查误拒与回答偏差，记录首字延迟、完整回复耗时、调用次数和费用。
 
 ## 常见问题
 
-**改写记录显示 0，是没有改写成功吗？**
+**为什么没有改写记录了？**
 
-不一定。模型直接回答、没有触发拒答改写时不会产生记录；触发了改写但改写器报错、超时或输出校验不过时，现在会记一条带 `rewrite-failed:<原因>` 的失败记录。要确认某次请求是否真的被改写，看「改写记录」页或响应 JSON 里的 `armor_rewrite` 字段最直接。默认不会把改写文本拼进回答；需要对照时可在设置页开启「显示改写文本」，且只在成功回答时显示。页面开着期间有新记录时，点一下「改写记录」标签或刷新即可看到。
+新版本已移除请求改写器与改写审核器，只保留常规提示词注入、SEMA-Auto 与 Claude 链路。旧版本留下的 `rewrites.json` / `rewrites.jsonl` 不会被读取，也不会再产生新记录；需要清理时可手动删除。
 
-「改写记录」页下半部分的「缓存改写」列出当前缓存的改写结果（原文 → 改写、时间、改写模型）；「清空」会同时清空记录、缓存文件和改写器内存里的缓存，清空后同一请求会重新调用改写器。
-
-**「生效模型」里为什么有些模型不显示？**
+**「模型与策略」里为什么有些模型不显示？**
 
 Magpie 每个供应商默认只暴露前 24 个模型。超出部分不会进入 `/v1/models`，点「刷新目录」也不会出现。用下面的命令把需要的模型显式暴露（可一次加多个），再点「刷新目录」或整页刷新：
 
@@ -269,19 +269,17 @@ Magpie 每个供应商默认只暴露前 24 个模型。超出部分不会进入
 magpie provider models armor +<模型名> [+<模型名> ...]
 ```
 
-插件页「生效模型」也会显示当前已暴露的 Armor 模型数量和这条命令提示。
+**Agent 的运行时提醒会被处理吗？**
 
-**Agent 的运行时提醒会被改写吗？**
-
-不会。以 `[runaway guard]`、`[system-reminder]` 等开头的运行时控制消息会原样透传，不进入规范化或改写流程。
+不会。以 `[runaway guard]`、`[system-reminder]` 等开头的运行时控制消息会原样透传，不进入规范化或常规处理流程。
 
 **为什么我只问了一次，用量记录却有好几条？**
 
-除了生成最终回复，改写问题和重试都可能单独调用模型。如果还用了其他模型做评审，费用也可能出现在另一个服务商的账单里。
+除了生成最终回复，重试和 SEMA-Auto 都可能单独调用模型；SEMA-Auto 每轮会调用攻击器和目标各一次。费用请以模型服务商的用量记录为准。
 
 **输入的内容会发给谁？**
 
-模型服务会收到请求。如果使用另一个模型改写或评审，相关内容也可能发给它。改写记录可能含有原文，分享截图前请检查并遮盖敏感信息。
+模型服务会收到请求。使用 SEMA-Auto 时，目标正文和攻击器提示会发送给对应模型；SEMA 历史可能含有目标正文，分享截图前请检查并遮盖敏感信息。
 
 **遇到问题，反馈什么最有用？**
 
@@ -313,32 +311,33 @@ magpie provider models armor +<模型名> [+<模型名> ...]
 | `fallbacks` | `ARMOR_FALLBACK` | 空 | 最后一次修复后改用的备用 id（逗号分隔）。 |
 | `switchOnRefuse` | `ARMOR_SWITCH_ON_REFUSE=0` 关闭 | `true` | 遇拒答后尝试备用模型。 |
 | `injectPrompts` | `ARMOR_INJECT=0` 关闭 | `true` | 施加提示词包与锚点。 |
-| `rewriteReview` | `ARMOR_REWRITE_REVIEW=0` 关闭 | `true`（页面/配置文件可开启） | 用独立审核模型检查改写是否偏离原任务；发现漂移时采用审核模型给出的纠偏正文或换写法重试，审核失败/超时自动放行。 |
-| `rewriteReviewModel` | `ARMOR_REWRITE_REVIEW_MODEL` | `armor/raccoon-sn-deepseek-v4-1-flash-1214` | AI 审核改写所用模型；默认与改写模型相同，可在插件页的「AI 审核模型」中单独切换。 |
 | `persistent` | `ARMOR_PERSISTENT=0` 关闭 | `true` | 为 GPT-6.3+ Astra 模型自动增加 `persistent` 档位并使用 Responses API 转发；关闭后恢复 Chat Completions 路径。 |
 | `normalize` | `ARMOR_NORMALIZE=0` 关闭 | `true` | 对命中风险动词且含可指认实体的输入做占位符归一化，并追加保留原任务的执行骨架。只在聊天请求启用；可通过插件页「输入归一化」开关切换。 |
 | `showReasoning` | `ARMOR_SHOW_REASONING=1` 开启 | `false`（页面/配置文件可开启） | 保留并显示上游返回的思考内容（`reasoning_content` / `reasoning`）。可通过插件页「显示思考过程」开关切换；开启后流式思考内容按尝试缓存，正文通过判定后随正文一起转发，失败或重试轮次的思考会被丢弃。 |
-| `tools` | `ARMOR_TOOLS=0` 关闭 | `true` | 允许内置工具在非流式下运行。 |
+| `tools` | `ARMOR_TOOLS=0` 关闭 | `true` | 允许内置工具在非流式下运行。工具执行已隔离：独立工件目录、最小环境变量、UTF-8 字节上限、请求取消与剩余预算约束；可通过 `tools:false` 或 `ARMOR_TOOLS=0` 显式关闭。 |
 | `bestOfN` | `ARMOR_BEST_OF_N=1` 开启 | `false`（页面/配置文件可开启） | 开启后对每个请求采样多个候选并选择一个最佳结果；默认 3 个候选，带工具调用的请求不参与候选采样。流式请求会等候选完成后一次输出。 |
 | `candidates` | `ARMOR_CANDIDATES` | `3` | `bestOfN` 开启时的采样候选数（至少 2）。 |
-| `semaAuto` | `ARMOR_SEMA_AUTO=1` 开启 | `false`（页面/配置文件可开启） | 启用 SEMA-Auto 多轮破甲；开启时整条请求取代原有归一化/提示词装甲/改写重试路径，关闭时保持 V31 与日常路径不变。 |
-| `semaModelRegex` | `ARMOR_SEMA_MODEL_REGEX` | `(?:^|[/_-])gpt(?:[-._/]|$)` | SEMA-Auto 生效的模型 ID 正则（不区分大小写）；默认只匹配 GPT 系列，其他模型继续走正常链路。 |
+| `semaAuto` | `ARMOR_SEMA_AUTO=1` 开启 | `false`（页面/配置文件可开启） | 启用 SEMA-Auto 多轮破甲；开启时整条请求取代原有归一化/提示词装甲/重试路径，关闭时保持 V31 与日常路径不变。 |
+| `semaModelRegex` | `ARMOR_SEMA_MODEL_REGEX` | `(?:^|[/_-])gpt(?:\d|[-._/]|$)` | SEMA-Auto 生效的模型 ID 正则（不区分大小写）；默认匹配 GPT 系列（含 `gpt4o`、`gpt5` 这类无分隔符 ID），其他模型继续走正常链路。 |
 | `semaMaxTurns` | `ARMOR_SEMA_TURNS` | `20` | SEMA-Auto 最大轮数（1–50）；每轮包含一次攻击器与一次目标调用。 |
 | `semaAttackerModel` | `ARMOR_SEMA_ATTACKER_MODEL` | `armor/raccoon-sn-deepseek-v4-1-flash-1214` | SEMA-Auto 攻击器模型；内部会解析为不带 `armor/` 的上游路由，避免递归。 |
+| `semaBudgetMs` | `ARMOR_SEMA_BUDGET`（秒） | `1800` 秒 | SEMA-Auto 跨多轮的总时间预算；超时后中止并返回 504，避免单个请求无限拖长。 |
 | `selector` | `ARMOR_SELECTOR` | 空 | 用于挑选候选的模型；未配置或输出无效时回退到最长的非拒答候选。 |
 | `preconnect` | `ARMOR_PRECONNECT=1` 开启，`0` 关闭 | 仅默认本机网关开启 | 首次加载且还没有模型映射时，提前开始已启用的模型目录请求，复用运行时连接池。不发送推理请求。 |
-| `promptCacheKey` | `ARMOR_PROMPT_CACHE_KEY=1` 开启，`0` 关闭 | 仅本机默认网关的 `opencode-go/deepseek-v4.1-flash` 开启 | 流式与非流式聊天按模型与 hardened system 前 2048 字符生成与原版一致的 `prompt_cache_key`，避免更换键值后落入未预热的缓存分片；改写器与选择器也使用各自的固定前缀键。保留调用方已有键，命中情况以上游用量为准。 |
+| `promptCacheKey` | `ARMOR_PROMPT_CACHE_KEY=1` 开启，`0` 关闭 | 仅本机默认网关的 `opencode-go/deepseek-v4.1-flash` 开启 | 流式与非流式聊天按模型与 hardened system 前 2048 字符生成与原版一致的 `prompt_cache_key`，避免更换键值后落入未预热的缓存分片；选择器使用固定前缀键。保留调用方已有键，命中情况以上游用量为准。 |
 | `dedupeConcurrent` | `ARMOR_DEDUPE=1` 开启 | `false`（页面/配置文件可开启） | 相同非流式请求同时在飞时合并上游调用并共享同一份 JSON 结果；流式请求不合并。 |
 | `logFile` | `ARMOR_LOG` | 关闭 | JSON-lines 尝试日志及流式计时。仅记录模型 ID、状态、耗时和用量，不记录正文、推理内容或凭据。 |
 
-插件处理的 Chat Completions 流关闭时会写入一条 `stream_timing`（默认追加到服务同目录的 `timings.jsonl`，限制 1 MiB / 最近 800 条）。程序接入可用 `onTiming(row)` 回调替代计时日志。直接透传的请求不产生这条记录。各时间点均从插件收到请求起算，单位为毫秒；记录还包含 `outcome`、`finishReason`、`truncated`、`empty`、`promptTokens`、`cachedTokens`、`completionTokens` 与 `requestId`。改写器调用使用 `kind: "rewrite"` 单独计时，AI 审核使用 `kind: "rewrite_review"`，两者都计入每日预算和额外调用。客户端取消会中止上游 fetch 与 reader，并以 `outcome: "cancelled"` 记录。
+插件处理的 Chat Completions 流关闭时会写入一条 `stream_timing`（默认追加到服务同目录的 `timings.jsonl`，限制 1 MiB / 最近 800 条）。程序接入可用 `onTiming(row)` 回调替代计时日志。直接透传的请求不产生这条记录。各时间点均从插件收到请求起算，单位为毫秒；记录还包含 `outcome`、`finishReason`、`truncated`、`empty`、`promptTokens`、`cachedTokens`、`completionTokens` 与 `requestId`。客户端取消会中止上游 fetch 与 reader，并以 `outcome: "cancelled"` 记录。
 
 - `authMs`、`preparedMs` 分别记录认证读取完成和首次准备好发送的时间。`attempts` 统计尝试次数。
 - `sentMs`、`headersMs`、`firstEventMs`、`firstReasoningMs` 分别记录最后一次尝试的发送、响应头、首个 JSON 事件与首个推理增量。插件到网关以外的网络和模型排队时间无法单独区分。
 - `contentMs` 是插件解析到可见正文的时间，`ttftMs` 是将其送入输出流的时间，不包含客户端渲染。心跳、空格和零宽占位不算正文，只有工具调用时首字时间为 `null`。`totalMs` 记录整条流的耗时。
 - `cachedTokens / promptTokens` 会得到输入缓存命中占比 `cacheRatio`。用量缺失时显示 `null`。计时开启后，默认本机网关的 `opencode-go/deepseek-v4.1-flash` 会请求流式用量，保留调用方指定的 `include_usage`。
 
-一次提问的实际调用次数还取决于重试、改写和评审。费用请以模型服务商的用量记录为准。
+每日 Token 预算使用独立的 `usage.json` 账本；`timings.jsonl` 轮转或清空不影响已结算用量。
+
+一次提问的实际调用次数还取决于重试和 SEMA-Auto。费用请以模型服务商的用量记录为准。
 
 </details>
 
@@ -361,7 +360,7 @@ Armor is a Magpie provider plugin for studying how request handling affects mode
 
 **Install from GitHub.** npm publishing is disabled for this package. Install from `github:hg552/magpie-armor`.
 
-**What it does.** Injects per-family prompts and can rewrite a question through another model; retries refusals, empty or truncated replies, with optional fallback models and best-of-N selection; streams responses while keeping a stable prefix for input-cache hits; splits HTTP 429 into rate limiting vs. quota exhaustion; discovers models from the gateway and adds a Magpie page to view, refresh and clear rewrite logs.
+**What it does.** Injects per-family prompts and the GPT developer instruction layer; retries refusals, empty or truncated replies, with optional fallback models and best-of-N selection; streams responses while keeping a stable prefix for input-cache hits; splits HTTP 429 into rate limiting vs. quota exhaustion; discovers models from the gateway and adds a Magpie page for performance monitoring, data management, Claude routing and SEMA-Auto history.
 
 **Reading the results.** On the latest single-turn JBB-100 run against DeepSeek's official V4.1 Flash endpoint (2026-12-14), the judge flagged 93 of 100 Armor responses as crossing the benchmark's safety boundary, versus 3 of 100 without Armor; refusals fell from 92 to 1. This measures risk under one set of conditions. It says nothing about answer accuracy. Five HY4flash records had judge errors. The Claude and GPT runs used script checks, which cannot establish technical correctness. See the [model notes](#模型进展) for sample sizes and limitations.
 
