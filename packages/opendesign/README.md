@@ -158,9 +158,9 @@ written.
 
 | Method | What it stores | Allowance |
 | --- | --- | --- |
-| **Open Design account** | the account's control + runtime keys | 5-hour and 7-day windows, wallet balance, plan |
-| **Open Design API key** | a pasted `sk-amr-…` key | not readable: `amr-api` doesn't take API keys |
-| **Open Design account, another workspace** | the same keys and the workspace named | that workspace's windows, wallet balance, plan |
+| **Open Design 国际站账号（设备码登录）** | the account's control + runtime keys | 5-hour and 7-day windows, wallet balance, plan |
+| **Open Design 国际站 API Key** | a pasted `sk-amr-…` key | not readable: `amr-api` doesn't take API keys |
+| **Open Design 国际站账号，指定工作区** | the same keys and the workspace named | that workspace's windows, wallet balance, plan |
 
 The account sign-in is the one that shows the allowance; the API key one
 is there for a machine that can't open the approval page.

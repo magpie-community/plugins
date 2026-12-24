@@ -1953,7 +1953,7 @@ export const OpenDesignAuthPlugin = async (input) => {
         models[id] = { ...m, ...limit, api: { ...(m.api ?? {}), npm: wireOf(id) }, provider: { ...(m.provider ?? {}), npm: wireOf(id) }, also: alsoOf(id), ...(rate && { rate }) }
       }
       cfg.provider[ID] = {
-        name: "Open Design",
+        name: "Open Design 国际站",
         api: LINK,
         ...was,
         npm: NPM,
@@ -2025,14 +2025,14 @@ export const OpenDesignAuthPlugin = async (input) => {
       methods: [
         {
           type: "oauth",
-          label: "Open Design account",
+          label: "Open Design 国际站账号（设备码登录）",
           authorize: () => deviceSignIn(),
         },
         {
           // magpie's own key prompt: the key it saves is taken as it is, so
           // a key that isn't right is the vendor's own answer to say
           type: "api",
-          label: "Open Design API key",
+          label: "Open Design 国际站 API Key",
           placeholder: "sk-amr-…",
         },
         {
@@ -2040,8 +2040,8 @@ export const OpenDesignAuthPlugin = async (input) => {
           // workspace is signed in to as an account of its own. Last, so the
           // usual sign-in stays the first and asks nothing.
           type: "oauth",
-          label: "Open Design account, another workspace",
-          labels: { zh: "Open Design 账号，指定工作区", "zh-TW": "Open Design 帳號，指定工作區", ja: "Open Design アカウント（ワークスペースを指定）" },
+          label: "Open Design 国际站账号，指定工作区",
+          labels: { zh: "Open Design 国际站账号，指定工作区", "zh-TW": "Open Design 國際站帳號，指定工作區", ja: "Open Design 国际版アカウント（ワークスペースを指定）" },
           prompts: [
             {
               type: "text",
