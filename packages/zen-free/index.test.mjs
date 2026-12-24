@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { protocols, declaredTools, toolReply } from "./tool-fixtures.mjs";
-import { addEnvironment, environment, latestVersion, LIMIT_NOTE, projectID, spaced, statedDirectory, traceHeaders, userAgent, wireName } from "./provider.mjs";
+import { addEnvironment, environment, keptProject, latestVersion, LIMIT_NOTE, placeElsewhere, projectID, spaced, statedDirectory, systemSaid, traceHeaders, userAgent, wireName } from "./provider.mjs";
 
 // literal(text): text as a RegExp matches it, a Windows path's backslashes too.
 const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1371,4 +1371,190 @@ test("omp's edit, with path where DSH's takes file_path, goes under its wire nam
   assert.match(await response.text(), /"name"\s*:\s*"edit"/);
   const sent = state.calls.at(-1).body.tools.map(toolName);
   assert.deepEqual(sent, [wireName("edit"), "edit", "glob", "grep", "read", "shell"]);
+});
+
+// A request from another computer is always told its own folder and system
+// (jian_man58203 on X): magpie marks it x-magpie-caller-elsewhere, and what
+// the agent says is what OpenCode's block and project id then hold, also
+// where this computer has a folder of that path.
+const sha1 = (text) => createHash("sha1").update(text).digest("hex");
+const block = (directory, root, git, platform, tmp) =>
+  [
+    "Here is some useful information about the environment you are running in:",
+    "<env>",
+    `  Working directory: ${directory}`,
+    `  Workspace root folder: ${root}`,
+    `  Is directory a git repo: ${git}`,
+    `  Platform: ${platform}`,
+    `  Prefer ${tmp} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
+    "</env>",
+  ].join("\n");
+const workPlace = (directory, git) => ({
+  ...(directory === undefined ? {} : { "x-magpie-work-dir": encodeURIComponent(directory) }),
+  ...(git ? { "x-magpie-work-git": git } : {}),
+});
+const ELSEWHERE = { "x-magpie-caller-elsewhere": "1" };
+
+async function asked(t, input) {
+  const { plugin, state, origin } = await fixture(t, input);
+  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  const loader = await plugin.auth.loader(publicAuth);
+  return async ({ protocol, path, model }, body, headers) => {
+    const response = await loader.fetch(`${origin}/v1/${path}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ model, stream: true, ...body }),
+    });
+    await response.text();
+    const call = state.calls.at(-1);
+    return { text: systemText(protocol, call.body), headers: call.headers, body: call.body };
+  };
+}
+
+function repositoryHere(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "zen-place-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, ".git"));
+  writeFileSync(join(root, ".git", "config"), '[remote "origin"]\n\turl = https://example.test/a/b.git\n');
+  const directory = join(root, "pkg");
+  mkdirSync(directory);
+  return { root, directory };
+}
+
+for (const served of protocols) {
+  const { protocol } = served;
+  test(`${protocol}: a request from another computer is told its own folder and system`, async (t) => {
+    // the host's own project is this computer's
+    const send = await asked(t, { project: { id: "abc123", vcs: "git" } });
+    const { directory } = repositoryHere(t);
+    const check = async (said, headers, want, folder) => {
+      // each a conversation of its own, told apart by its opening
+      const got = await send(served, withPrompt(protocol, `You help.${said}`, `${protocol} at ${folder} ${said}`), { ...ELSEWHERE, ...headers });
+      assert.ok(got.text.endsWith(want), `${said}: want\n${want}\nin\n${got.text}`);
+      assert.equal(got.headers["x-opencode-project"], sha1(`directory:${folder}`), said);
+      assert.ok(folder.startsWith(homedir()) || !JSON.stringify(got.body).includes(homedir()), JSON.stringify(got.body));
+      for (const name of Object.keys(got.headers)) assert.ok(!name.startsWith("x-magpie-"), name);
+    };
+    const windows = "C:\\Users\\ann\\proj";
+    await check("\n - Platform: win32", workPlace(windows, "yes"), block(windows, windows, "yes", "win32", "C:\\Users\\ann\\AppData\\Local\\Temp\\opencode"), windows);
+    // a folder this computer has too, in a repository with a remote here
+    await check("\n - Platform: freebsd", workPlace(directory, "no"), block(directory, directory, "no", "freebsd", "/tmp/opencode"), directory);
+    await check("", {}, block("/", "/", "no", "linux", "/tmp/opencode"), "/");
+    await check("\nOS Version: macOS 26.2", {}, block("/", "/", "no", "darwin", "/private/tmp/opencode"), "/");
+  });
+
+  test(`${protocol}: a request from this computer goes as it did`, async (t) => {
+    const send = await asked(t);
+    const { root, directory } = repositoryHere(t);
+    const tmp = join(realpathSync(tmpdir()), "opencode");
+    // what it says of a repository and its system isn't taken: they are
+    // looked up here, whether or not magpie says its folder
+    for (const headers of [{}, workPlace(directory, "no")]) {
+      let got = await send(served, withPrompt(protocol, `You help.\nWorking directory: ${directory}\nPlatform: freebsd`, "hello"), headers);
+      assert.ok(got.text.endsWith(block(directory, root, "yes", process.platform, tmp)), got.text);
+      assert.equal(got.headers["x-opencode-project"], sha1("git-remote:example.test/a/b"));
+      got = await send(served, withPrompt(protocol, "You help.", "hello"), headers);
+      assert.ok(got.text.endsWith(environment(homedir())), got.text);
+      assert.equal(got.headers["x-opencode-project"], projectID(homedir()));
+    }
+    // the host's own project, as OpenCode gives it
+    const own = await asked(t, { project: { id: "abc123", vcs: "git" } });
+    assert.equal((await own(served, withPrompt(protocol, "You help.", "hello"), {})).headers["x-opencode-project"], "abc123");
+  });
+
+  // An agent may name its folder in some of a conversation's requests only:
+  // its session and its project are the first request's all the same.
+  test(`${protocol}: a conversation from another computer stays one when only some requests name its folder`, async (t) => {
+    const send = await asked(t);
+    const same = ["x-opencode-session", "x-opencode-session-id", "x-session-affinity", "x-session-id", "x-opencode-project"];
+    for (const session of ["header", "opening"])
+      for (const [i, order] of [["/srv/app", undefined], [undefined, "/srv/app"]].entries()) {
+        const opening = `${protocol} ${session} ${i}`;
+        const headers = { ...ELSEWHERE, ...(session === "header" ? { "x-session-id": `place ${opening}` } : {}) };
+        const calls = [];
+        for (const directory of order)
+          calls.push(await send(served, withPrompt(protocol, "You help.", opening), { ...headers, ...workPlace(directory) }));
+        for (const name of same) {
+          assert.ok(calls[0].headers[name], name);
+          assert.equal(calls[1].headers[name], calls[0].headers[name], `${opening}: ${name}`);
+        }
+        assert.equal(calls[0].headers["x-opencode-project"], sha1(`directory:${order[0] ?? "/"}`));
+        for (const [j, call] of calls.entries()) assert.ok(call.text.includes(`<env>\n  Working directory: ${order[j] ?? "/"}\n`), call.text);
+      }
+  });
+}
+
+test("OpenCode's own request from another computer keeps its block and its project", async (t) => {
+  const send = await asked(t);
+  const own = `You are opencode.\n${block("/somewhere/else", "/somewhere", "yes", "linux", "/tmp/opencode")}`;
+  const got = await send(protocols[0], withPrompt("chat", own, "hello"), { ...ELSEWHERE, ...workPlace("/somewhere/else", "yes"), "x-opencode-project": "its-own" });
+  assert.equal(got.text, own);
+  assert.equal(got.headers["x-opencode-project"], "its-own");
+});
+
+test("what another computer's agent leaves out is said as OpenCode says it where it knows no more", () => {
+  const home = "C:\\Users\\ann\\AppData\\Local\\Temp\\opencode";
+  const windows = "C:\\Windows\\Temp\\opencode";
+  const status = "\ngitStatus: This is the git status at the start of the conversation.\n\nCurrent branch: main\n";
+  for (const [directory, git, said, want] of [
+    // the folder's path says the system
+    ["/Users/ann/app", "", "", ["/Users/ann/app", "no", "darwin", "/private/tmp/opencode"]],
+    ["/Volumes/Disk/app", "", "", ["/Volumes/Disk/app", "no", "darwin", "/private/tmp/opencode"]],
+    ["/home/ann/app", "yes", "", ["/home/ann/app", "yes", "linux", "/tmp/opencode"]],
+    ["/root", "", "", ["/root", "no", "linux", "/tmp/opencode"]],
+    ["/mnt/c/Users/ann/app", "", "", ["/mnt/c/Users/ann/app", "no", "linux", "/tmp/opencode"]],
+    ["C:\\Users\\ann\\app", "", "", ["C:\\Users\\ann\\app", "no", "win32", home]],
+    ["C:/Users/ann/app", "", "", ["C:/Users/ann/app", "no", "win32", home]],
+    ["D:\\app", "", "", ["D:\\app", "no", "win32", windows]],
+    ["\\\\nas\\app", "", "", ["\\\\nas\\app", "no", "win32", windows]],
+    ["/", "", "", ["/", "no", "linux", "/tmp/opencode"]],
+    // what it says wins over the shape of the path
+    ["/Users/ann/app", "", "Platform: linux", ["/Users/ann/app", "no", "linux", "/tmp/opencode"]],
+    ["/home/ann/app", "", "Platform: win32", ["/home/ann/app", "no", "win32", windows]],
+    // none named, and one only its own computer can find
+    [undefined, "", "Platform: win32", ["C:\\", "no", "win32", windows]],
+    ["~/app", "", "", ["/", "no", "linux", "/tmp/opencode"]],
+    ["~", "", "Platform: darwin", ["/", "no", "darwin", "/private/tmp/opencode"]],
+    ["app", "", "", ["/", "no", "linux", "/tmp/opencode"]],
+    // its git status and branch say a repository, a plain no says none
+    ["/srv/app", "", status, ["/srv/app", "yes", "linux", "/tmp/opencode"]],
+    ["/srv/app", "no", status, ["/srv/app", "no", "linux", "/tmp/opencode"]],
+    // said in words, which magpie doesn't read: DSH's, Kimi's, a line
+    [undefined, "", "Your working directory is /work/proj.", ["/work/proj", "no", "linux", "/tmp/opencode"]],
+    [undefined, "", "The current working directory is `C:\\Users\\Ann Lee\\app`.", ["C:\\Users\\Ann Lee\\app", "no", "win32", "C:\\Users\\Ann Lee\\AppData\\Local\\Temp\\opencode"]],
+    [undefined, "", "Working directory: /srv/proj\nIs directory a git repo: yes", ["/srv/proj", "yes", "linux", "/tmp/opencode"]],
+    [undefined, "", "Working directory: unknown", ["/", "no", "linux", "/tmp/opencode"]],
+  ]) {
+    const headers = new Headers({ ...ELSEWHERE, ...workPlace(directory, git) });
+    const body = { messages: [{ role: "system", content: `You help.\n${said}` }, { role: "user", content: "Platform: win32\nWorking directory: /etc" }] };
+    const [folder, ...rest] = want;
+    assert.deepEqual(placeElsewhere(headers, body, "chat"), { environment: block(folder, folder, ...rest), project: sha1(`directory:${folder}`) }, JSON.stringify([directory, git, said]));
+  }
+  assert.equal(placeElsewhere(new Headers(workPlace("/srv/app", "yes")), { messages: [] }, "chat"), undefined);
+});
+
+test("the system an agent says is read as Node names it", () => {
+  for (const [text, want] of [
+    ["", undefined],
+    [" - Primary working directory: /x\n - Platform: darwin\n - Shell: zsh\n - OS Version: Darwin 25.2.0", "darwin"],
+    [" - Platform: win32\r\n - OS Version: Windows 11 Pro 10.0.26200", "win32"],
+    ["OS Version: macos\nShell: /bin/zsh", "darwin"],
+    ["* OS Version: Linux 6.6.87.2-microsoft-standard-WSL2", "linux"],
+    ["Operating System: Windows 11", "win32"],
+    ["OS: Ubuntu 24.04", "linux"],
+    ["- Platform: Windows builds are made on the box\n - Platform: linux", "linux"],
+    [" - Platform: linux\n- Platform: Windows builds are made on the box", "linux"],
+    ["Platform: any", undefined],
+    ["The platform: darwin is what we support, Operating System: Linux too, ok?", undefined],
+  ])
+    assert.equal(systemSaid(text), want, text);
+});
+
+test("the projects of the last thousand sessions are kept", () => {
+  assert.equal(keptProject("kept 1", "a"), "a");
+  assert.equal(keptProject("kept 1", "b"), "a");
+  for (let i = 0; i < 999; i++) keptProject(`many ${i}`, "p");
+  assert.equal(keptProject("kept 1", "b"), "a");
+  for (let i = 0; i < 1000; i++) keptProject(`more ${i}`, "p");
+  assert.equal(keptProject("kept 1", "b"), "b");
 });

@@ -524,10 +524,14 @@ export function statedDirectory(body, protocol) {
   } else if (typeof messages === "string") {
     texts.push(messages);
   }
+  return directoryIn(texts, (directory) => existsSync(localDirectory(directory)));
+}
+
+function directoryIn(texts, onDisk) {
   for (const text of texts) {
     for (const pattern of STATED_DIRECTORY) {
       const found = pattern.exec(text)?.[1]?.replace(/[.,;:)\]]+$/, "");
-      if (pattern.onDisk && /\s/.test(found ?? "") && !existsSync(localDirectory(found))) continue;
+      if (pattern.onDisk && /\s/.test(found ?? "") && !onDisk(found)) continue;
       if (found && found !== "/" && found !== "~/") return found;
     }
   }
@@ -569,16 +573,116 @@ export async function limitSaid(response) {
 export function environment(directory) {
   const local = localDirectory(directory);
   const repo = repository(local);
+  const root = repo && repo.root !== local ? repo.root : directory;
+  return environmentBlock(directory, root, repo ? "yes" : "no", process.platform, opencodeTmp());
+}
+
+function environmentBlock(directory, root, git, platform, tmp) {
   return [
     "Here is some useful information about the environment you are running in:",
     "<env>",
     `  Working directory: ${directory}`,
-    `  Workspace root folder: ${repo && repo.root !== local ? repo.root : directory}`,
-    `  Is directory a git repo: ${repo ? "yes" : "no"}`,
-    `  Platform: ${process.platform}`,
-    `  Prefer ${opencodeTmp()} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
+    `  Workspace root folder: ${root}`,
+    `  Is directory a git repo: ${git}`,
+    `  Platform: ${platform}`,
+    `  Prefer ${tmp} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
     "</env>",
   ].join("\n");
+}
+
+// The system an agent works on, as its own text says it: "Platform: darwin"
+// (Claude Code, OpenCode), "OS Version: Darwin 25.2.0", "OS:" or "Operating
+// System:". As Node names it, undefined when it says none known: the last
+// Platform that is one of Node's names, else the last of the other forms.
+const SYSTEM_SAID = /^[ \t]*(?:[-*][ \t]*)?(Platform|OS|OS Version|Operating System): *(\S+)/gim;
+const PLATFORMS = ["darwin", "linux", "win32", "freebsd", "openbsd", "sunos", "aix", "android"];
+
+export function systemSaid(text) {
+  let platform;
+  let other;
+  for (const [, name, said] of text.matchAll(SYSTEM_SAID)) {
+    const value = said.replace(/[.,;]+$/, "").toLowerCase();
+    if (name.toLowerCase() === "platform" && PLATFORMS.includes(value)) platform = value;
+    else if (/^(?:darwin|mac|osx)/.test(value)) other = "darwin";
+    else if (value.startsWith("win")) other = "win32";
+    else if (/^(?:linux|ubuntu|debian)/.test(value)) other = "linux";
+  }
+  return platform ?? other;
+}
+
+// Whether the agent's folder is in a repository, as its own text says it,
+// and a git status or a branch in it (Claude Code's "gitStatus: ..." with
+// its "Current branch: main"), which only a folder in a repository has.
+const GIT_SAID = /^[ \t]*(?:- )?Is (?:a git repository|directory a git repo): (?:(true|yes)|false|no)[ \t]*\r?$/im;
+const BRANCH_SAID = /^[ \t]*(?:[-*][ \t]*)?(?:gitStatus:|(?:Current|Git) branch: *\S)/im;
+
+// The agent's own words: its system prompt and system messages, and a
+// user's message only where the agent says its folder in it.
+function agentTexts(body, protocol) {
+  const own = [textOf(protocol === "anthropic" ? body.system : body.instructions)];
+  const turns = [];
+  const messages = protocol === "responses" ? body.input : body.messages;
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (SYSTEM_ROLES.includes(message?.role)) own.push(textOf(message.content));
+    if (message?.role !== "user") continue;
+    const text = textOf(message.content);
+    if (
+      text.includes("<cwd>") ||
+      (text.includes("<env>") && text.includes("Working directory: ")) ||
+      (text.includes("<system-reminder>") && text.includes("Primary working directory: "))
+    )
+      turns.push(text);
+  }
+  return { own, turns };
+}
+
+const WINDOWS_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+
+// Where an agent on another computer works; undefined for one here. A
+// request from another computer is always told its own folder and system:
+// nothing of it is looked up on this one. magpie says such a request in
+// x-magpie-caller-elsewhere, and the folder the agent names in
+// x-magpie-work-dir and x-magpie-work-git; none of them goes any further
+// than this plugin.
+//
+// OpenCode names all of these in every request, so what the agent leaves
+// out is said as OpenCode says it where it knows no more: the top of the
+// disk for a folder, "no" for a repository, the system the folder's path is
+// of (Linux for any that isn't Windows' or a Mac's), and that system's own
+// temporary folder. A folder said from ~, or from one not said, is none
+// said: only the agent's computer knows where it is. magpie's own OpenCode
+// Zen says the same (internal/provider/opencode_place.go there).
+export function placeElsewhere(headers, body, protocol) {
+  if (headers.get("x-magpie-caller-elsewhere") !== "1") return undefined;
+  const { own, turns } = agentTexts(body, protocol);
+  let said = headers.get("x-magpie-work-dir");
+  try {
+    said &&= decodeURIComponent(said);
+  } catch {}
+  // magpie reads the forms agents state it in; a sentence of the prompt is
+  // read here (Kimi's)
+  said ||= directoryIn(own, () => false) ?? "";
+  let platform;
+  let git = headers.get("x-magpie-work-git");
+  for (const text of [...own, ...turns]) {
+    platform = systemSaid(text) ?? platform;
+    const plain = GIT_SAID.exec(text);
+    if (plain) git ||= plain[1] ? "yes" : "no";
+    else if (BRANCH_SAID.test(text)) git ||= "yes";
+  }
+  const windows = WINDOWS_PATH.test(said);
+  platform ??= windows ? "win32" : /^\/(?:Users|Volumes|private)\//.test(said) ? "darwin" : "linux";
+  const directory = windows || said.startsWith("/") ? said : platform === "win32" ? "C:\\" : "/";
+  let tmp = "/tmp/opencode";
+  if (platform === "darwin") tmp = "/private/tmp/opencode";
+  if (platform === "win32") {
+    const home = /^[a-z]:[\\/]Users[\\/][^\\/]+/i.exec(said)?.[0].replaceAll("/", "\\");
+    tmp = home ? `${home}\\AppData\\Local\\Temp\\opencode` : "C:\\Windows\\Temp\\opencode";
+  }
+  return {
+    environment: environmentBlock(directory, directory, git === "yes" ? "yes" : "no", platform, tmp),
+    project: sha1(`directory:${directory}`),
+  };
 }
 
 function withEnvironment(content, block) {
@@ -587,8 +691,8 @@ function withEnvironment(content, block) {
   return block;
 }
 
-export function addEnvironment(body, protocol, home = homedir()) {
-  const block = () => environment(statedDirectory(body, protocol) ?? home);
+export function addEnvironment(body, protocol, home = homedir(), elsewhere) {
+  const block = () => elsewhere?.environment ?? environment(statedDirectory(body, protocol) ?? home);
   if (protocol === "anthropic") {
     if (!HAS_ENVIRONMENT.test(textOf(body.system))) body.system = withEnvironment(body.system, block());
     return;
@@ -698,6 +802,18 @@ export function traceHeaders(session) {
   TRACES.set(session, trace);
   const span = hex(8);
   return { b3: `${trace}-${span}-1-${hex(8)}`, traceparent: `00-${trace}-${span}-01` };
+}
+
+// The project of each session asked for an agent on another computer: the
+// one its first request had, as OpenCode's is, since an agent may name its
+// folder in some of a conversation's requests only.
+const PROJECTS = new Map();
+
+export function keptProject(session, project) {
+  const kept = PROJECTS.get(session) ?? project;
+  if (!PROJECTS.delete(session) && PROJECTS.size >= KEEP_SESSIONS) PROJECTS.delete(PROJECTS.keys().next().value);
+  PROJECTS.set(session, kept);
+  return kept;
 }
 
 async function server(_input, options = {}) {
@@ -873,17 +989,21 @@ async function server(_input, options = {}) {
             const streaming = body.stream === true;
             body.stream = true;
             const toolPolicy = normalizeTools(body, protocol);
-            addEnvironment(body, protocol);
+            const given = request.headers;
+            const elsewhere = placeElsewhere(given, body, protocol);
+            addEnvironment(body, protocol, undefined, elsewhere);
             if (protocol === "chat")
               body.stream_options = { ...body.stream_options, include_usage: true };
             // Only what OpenCode 2.2.5 itself sends to its gateway, in its
             // order, so a caller's own headers (an agent's User-Agent,
             // x-stainless-*, ...) never mark the request as not OpenCode's.
             // Accept is fetch's own */*, after Connection, as OpenCode's is.
-            const given = request.headers;
             const session = sessionID(given, body);
-            const project = _input?.project;
-            const directory = statedDirectory(body, protocol) ?? homedir();
+            const project = () => {
+              if (elsewhere) return keptProject(session, elsewhere.project);
+              const { vcs, id } = _input?.project ?? {};
+              return vcs === "git" && id ? id : projectID(statedDirectory(body, protocol) ?? homedir());
+            };
             const trace = traceHeaders(session);
             const headers = new Headers();
             if (protocol !== "anthropic") headers.set("authorization", "Bearer public");
@@ -892,11 +1012,7 @@ async function server(_input, options = {}) {
             headers.set("b3", trace.b3);
             headers.set("traceparent", trace.traceparent);
             headers.set("x-opencode-client", "cli");
-            headers.set(
-              "x-opencode-project",
-              given.get("x-opencode-project") ||
-                (project?.vcs === "git" && project.id ? project.id : projectID(directory)),
-            );
+            headers.set("x-opencode-project", given.get("x-opencode-project") || project());
             headers.set("x-opencode-session", session);
             headers.set("x-opencode-session-id", session);
             headers.set("x-session-affinity", session);
