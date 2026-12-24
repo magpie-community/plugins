@@ -6073,6 +6073,82 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       }
     }, 30_000)
 
+    // An agy started with --conversation tells its model that its subagents
+    // and background tasks "have been stopped due to server restart": that
+    // agy's own, never what the model started with the user's tools
+    // (distinceeeee on X). The instructions say so, ahead of the chat, so a
+    // conversation that began without the words goes on without them: new
+    // ones there would miss the model's cache for all of it.
+    test("with tools the instructions say agy's restart notice isn't about them; a conversation from before goes on with the words it began with", async () => {
+      set("AGY_PATH", resumes)
+      const account = path.join(tmp, "restart-note-account")
+      fs.mkdirSync(path.dirname(tokenFile(account)), { recursive: true })
+      fs.writeFileSync(tokenFile(account), "")
+      const withTools = { tools: [READ] }
+      const before = "agy's own tools are turned off in this session. The user's tools are given to you as mcp_tools_<name>: each is the tool the conversation calls <name>, run on the user's computer. Call them when the task needs one."
+      const now = `${before} A notice that your subagents and background tasks have been stopped due to a server restart is about agy's own process only: the user's tools, and any work started with them, were not stopped by it, so don't stop or start any of that work again because of it.\n`
+      // it goes to Google: agy and the tools are all it names
+      expect(now).not.toMatch(/magpie|opencode/i)
+
+      await say("no tools", [{ role: "user", content: "nothing to call" }], {}, account)
+      expect(startRec().agentsMd).toBe("Answer in text. Every tool is turned off in this session.\n")
+
+      const m1 = [{ role: "user", content: "start the subagents" }]
+      await say("note one", m1, withTools, account)
+      const first = startRec()
+      expect(first.agentsMd).toBe(now)
+      const id = `fake-conversation-${turnRec().pid}`
+      await settled()
+      const m2 = [...m1, { role: "assistant", content: "note one" }, { role: "user", content: "how are they?" }]
+      await say("note two", m2, withTools, account)
+      expect(startRec().args).toContain("--conversation")
+      expect(startRec()).toMatchObject({ dir: first.dir, agentsMd: now })
+      await settled()
+
+      // read back from the list, in a new process: the one that has the words
+      // keeps them, and the same list as an older version wrote it doesn't
+      const keptFile = path.join(account, "agy-tui-conversations.json")
+      const list = JSON.parse(fs.readFileSync(keptFile, "utf8"))
+      const places = (file) => JSON.parse(fs.readFileSync(file, "utf8")).kept.filter((e) => e.id === id).map((e) => e.place)
+      expect(places(keptFile).at(-1)).toEqual({ ws: first.dir, ownHome: first.home, noticeNote: true })
+      const m3 = [...m2, { role: "assistant", content: "note two" }, { role: "user", content: "and now?" }]
+      const m4 = [...m3, { role: "assistant", content: "note three" }, { role: "user", content: "still?" }]
+      for (const old of [false, true]) {
+        fs.writeFileSync(keptFile, JSON.stringify({ ...list, kept: list.kept.map((e) => old ? { ...e, place: { ws: e.place.ws, ownHome: e.place.ownHome } } : e) }))
+        const restarted = await import(`./index.mjs?restart-note-${old}`)
+        const next = async (answer, messages) => {
+          set("FAKE_TUI_ANSWER", answer)
+          fs.rmSync(record, { force: true })
+          const res = await restarted.handle(account, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", messages, ...withTools }) })
+          expect(res.status).toBe(200)
+          expect((await res.json()).choices[0].message.content).toBe(answer)
+          expect(turnRec().conversation).toBe(id)
+          await restarted.settled()
+        }
+        try {
+          // and so on each turn, not only the first after the update
+          for (const [answer, messages] of [["note three", m3], ["note four", m4]]) {
+            await next(answer, messages)
+            expect(startRec()).toMatchObject({ dir: first.dir, agentsMd: old ? `${before}\n` : now })
+          }
+          if (!old) continue
+          // its folder taken: another path is in the instructions and the
+          // cache is lost already, so the words cost nothing now
+          fs.mkdirSync(first.dir)
+          try {
+            await next("note five", [...m4, { role: "assistant", content: "note four" }, { role: "user", content: "elsewhere?" }])
+            expect(startRec().dir).not.toBe(first.dir)
+            expect(startRec().agentsMd).toBe(now)
+            expect(places(keptFile).at(-1)).toMatchObject({ ws: startRec().dir, noticeNote: true })
+          } finally {
+            fs.rmSync(first.dir, { recursive: true, force: true })
+          }
+        } finally {
+          await restarted.settled()
+        }
+      }
+    }, 60_000)
+
     // agy settles what a conversation takes of the workspace (the AGENTS.md
     // rule, the MCP servers, the hooks) by the experiments it fetches once
     // signed in; a message typed before them went without, and the model
