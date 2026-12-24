@@ -154,6 +154,34 @@ test("planNeedsClaim：expires_at 过期超 24h → 需要重领；24h 宽限内
   );
 });
 
+test("planNeedsClaim：status-v2 未生效占位套餐（remaining_days/expires_at 均为 null）→ 需要重领", () => {
+  const status = {
+    codingplan_free: {
+      plan_name: "CodingPlan Lite",
+      plan_type: null,
+      status: -1,
+      claimed_at: null,
+      expires_at: null,
+      remaining_days: null,
+      total_days: 30,
+      apply_id: null,
+    },
+    current_usage: { placeholder: true, window_tokens_used: 0, usage_percent: 0 },
+    rate_limit_windows: [],
+    audit_status: -1,
+  };
+  assert.equal(planNeedsClaim(status), true);
+  // 占位套餐只认这一种样子：有一个日期、或已领取且状态正常的都不重领
+  const plan = status.codingplan_free;
+  for (const own of [
+    { remaining_days: 12 },
+    { expires_at: "2099-01-01" },
+    { status: 1, claimed_at: "2026-12-01T10:00:00Z" },
+  ]) {
+    assert.equal(planNeedsClaim({ ...status, codingplan_free: { ...plan, ...own } }), false, JSON.stringify(own));
+  }
+});
+
 test("claim：网络异常只尝试一次，不把三档当三次重试", async () => {
   let calls = 0;
   const r = await claimCodingPlan("https://gitcode.example", "tok", {

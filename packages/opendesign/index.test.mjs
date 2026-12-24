@@ -379,6 +379,8 @@ test("a kind the seed declares stays when the catalog leaves it out (#829)", () 
     data: [
       // listed, text only
       { id: "deepseek-v4.1-flash-eco", architecture: { input_modalities: ["text"] }, metadata: { cost: "low", capability: "advanced", context_limit: 1048000, context_budget: 232000 } },
+      // its 1214 release, listed text only too (xiancrong on X)
+      { id: "deepseek-v4.1-flash-eco-1214", architecture: { input_modalities: ["text"] } },
       // no architecture at all, nor limits or words
       { id: "glm-5.3-flashx" },
       // the catalog's own kinds add to the seed's
@@ -392,6 +394,7 @@ test("a kind the seed declares stays when the catalog leaves it out (#829)", () 
   const input = (id) => Object.entries(models[id].capabilities.input).filter(([, on]) => on).map(([k]) => k)
   expect(asMagpieReads(models["deepseek-v4.1-flash-eco"]).image).toBe(true)
   expect(input("deepseek-v4.1-flash-eco")).toEqual(["text", "image"])
+  expect(input("deepseek-v4.1-flash-eco-1214")).toEqual(["text", "image"])
   expect(input("glm-5.3-flashx")).toEqual(["text", "image", "video"])
   expect(input("kimi-k2.7-code")).toEqual(["text", "image", "video"])
   expect(input("deepseek-v4-pro")).toEqual(["text"])

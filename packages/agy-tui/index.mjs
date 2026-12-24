@@ -2864,7 +2864,29 @@ const MODEL_FLAG_UNRESOLVED = new RegExp(`${LOG_HEAD.source}(Failed to resolve m
 // the model agy settles on, by its name, once it has the account's models
 // (agy 1.6.1, a known model and an unknown one alike)
 const MODEL_SETTLED = new RegExp(`${LOG_HEAD.source}Propagating selected model override to backend: label="([^"\\n]+)"`, "gm")
+// agy's fetch of the account's models (the loadCodeAssist call) and the
+// network trouble it ended in: agy has no models then, so it resolves no
+// model flag and says so as it starts (plugins#2926)
+const MODEL_FETCH_FAILED = new RegExp(`${LOG_HEAD.source}[^\\n]*loadCodeAssist[^\\n]*`, "gm")
+const NETWORK_FAILED = /(EOF|connection reset|connection refused|i\/o timeout|deadline exceeded|no such host|TLS handshake|UNAVAILABLE|50[234]\b)/i
 const sameName = (a, b) => String(a ?? "").replace(/\s+/g, " ").trim().toLowerCase() === String(b ?? "").replace(/\s+/g, " ").trim().toLowerCase()
+
+// namesModel is whether agy's label for a model ("Gemini Neon (High)") can
+// be the model id asked for: every word of it is one of the id's. It is
+// asked only where the account's list isn't kept, so its name isn't known.
+export function namesModel(label, id) {
+  const words = (x) => String(x ?? "").toLowerCase().match(/[a-z0-9.]+/g) ?? []
+  const own = new Set([...words(id), ...words(String(id ?? "").replace(/(\d)-(?=\d)/g, "$1."))])
+  const said = words(label)
+  return said.length > 0 && said.every((w) => own.has(w))
+}
+
+// modelFetchFailed is whether agy's log says its fetch of the account's
+// models (the loadCodeAssist call) failed on the network: agy has no
+// models then, and resolves no model flag (plugins#2926)
+export function modelFetchFailed(log) {
+  return [...String(log ?? "").matchAll(MODEL_FETCH_FAILED)].some((m) => NETWORK_FAILED.test(m[0]))
+}
 
 // modelSwapOf is what agy, started on a model whose name (in the account's
 // list) is name, says it runs instead: { asked, used, said } or null. The
@@ -2872,14 +2894,24 @@ const sameName = (a, b) => String(a ?? "").replace(/\s+/g, " ").trim().toLowerCa
 // go when agy's last word on the model, later in the log, is the model
 // asked for: what agy logs before it has the account's models is not
 // what it runs.
-export function modelSwapOf(screen, log, name = "") {
+//
+// A flag agy could not resolve, with no model it settled on after it, is
+// no swap but agy's own trouble at the start of a turn: it had not the
+// account's models (their fetch failed, plugins#2926). It is told apart
+// as transient, and the turn is worth retrying. listed says the
+// account's own list names the model: it does serve it, so a flag agy
+// could not resolve is not the account's answer either.
+export function modelSwapOf(screen, log, name = "", listed = false) {
   const drawn = MODEL_UNRECOGNIZED.exec(String(screen ?? "").replace(/\s+/g, " "))
   if (drawn) return { asked: drawn[1], used: drawn[2], said: drawn[0].slice(2) }
   const text = String(log ?? "")
-  const gone = MODEL_UNAVAILABLE.exec(text) ?? MODEL_FLAG_UNRESOLVED.exec(text)
+  const unavailable = MODEL_UNAVAILABLE.exec(text)
+  const flag = unavailable ? null : MODEL_FLAG_UNRESOLVED.exec(text)
+  const gone = unavailable ?? flag
   if (!gone) return null
   const settled = [...text.slice(gone.index).matchAll(MODEL_SETTLED)].at(-1)?.[1] ?? ""
-  if (settled && name && sameName(settled, name)) return null
+  if (settled && (name ? sameName(settled, name) : namesModel(settled, gone[2]))) return null
+  if (flag && !settled && (listed || modelFetchFailed(text))) return { asked: flag[2].trim(), used: "", said: flag[1].trim(), transient: true }
   return { asked: gone[2].trim(), used: (gone[3] ?? settled).trim(), said: gone[1].trim() }
 }
 
@@ -2887,6 +2919,28 @@ export function modelSwapOf(screen, log, name = "") {
 // what says so
 export function modelUnserved(model, why) {
   return Object.assign(new Failure(400, `agy-tui: model ${model} is not available to this agy account: ${why}`), { kind: "invalid_request_error" })
+}
+
+// modelUnresolved is the failure of a turn whose agy could not resolve the
+// model it was started on: agy's own trouble at the start of the turn (it
+// had not the account's models), not an account that cannot serve the
+// model. It is worth retrying, so magpie asks again instead of resting
+// this account for the model for a day (plugins#2926).
+export function modelUnresolved(model, why) {
+  return Object.assign(new Failure(503, `agy-tui: model ${model} could not be resolved by agy: ${why}; retry shortly.`), { kind: "api_error" })
+}
+
+// modelFailureOf is the failure of a turn whose agy did not run the model
+// asked (modelSwapOf): the 400 for a model this account doesn't serve, or
+// the retryable error for a model flag agy could not resolve (plugins#2926).
+// settling says agy hasn't named the model it runs yet: it may still
+// settle on the one asked.
+export function modelFailureOf(model, swap) {
+  if (!swap) return null
+  const failure = swap.transient
+    ? modelUnresolved(model, swap.said)
+    : modelUnserved(model, `agy runs ${swap.used ? `"${swap.used}"` : "its default model"} instead (agy: ${swap.said})`)
+  return Object.assign(failure, { settling: !swap.used })
 }
 
 // unlistedModel is why the account's kept list (cachedModels) rules out
@@ -3668,9 +3722,13 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
   // the message is typed (onScreen), when nothing on it is the chat's
   const swapped = (onScreen) => {
     if (!model) return null
-    const name = (modelLists.get(home) ?? readModelList(home))?.list?.find((m) => m.id === model)?.name ?? ""
-    const swap = modelSwapOf(onScreen ? screen : "", turnLog(home, ws, logsBefore), name)
-    return swap ? modelUnserved(model, `agy runs ${swap.used ? `"${swap.used}"` : "its default model"} instead (agy: ${swap.said})`) : null
+    const entry = (modelLists.get(home) ?? readModelList(home))?.list?.find((m) => m.id === model) ?? null
+    const swap = modelSwapOf(onScreen ? screen : "", turnLog(home, ws, logsBefore), entry?.name ?? "", Boolean(entry))
+    // a model flag agy could not resolve, with no model it settled on, is
+    // agy's own trouble at the start of the turn: the turn is worth
+    // retrying, and the account is not one that cannot serve the model
+    // (plugins#2926)
+    return modelFailureOf(model, swap)
   }
 
   // begin types a request into this agy, its files and then its message,
@@ -3767,7 +3825,16 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
       if (kept) throw kept
       // agy that runs another model than the one it was started on says so
       // as it starts: nothing is typed then (modelSwapOf)
-      const swappedFirst = swapped(!conversation)
+      let swappedFirst = swapped(!conversation)
+      // the flag it couldn't resolve it tries again once it has the
+      // account's models, 0.7 to 3.8 s later in plugins#2926's logs, and
+      // mostly settles on the model asked: that is waited for before the
+      // turn fails
+      if (swappedFirst?.settling) {
+        await waitFor("model", () => !(swappedFirst = swapped(!conversation))?.settling, KEY_MS, true).catch((error) => {
+          if (error.status === 499) throw error
+        })
+      }
       if (swappedFirst) throw swappedFirst
       let files
       try {

@@ -1,5 +1,5 @@
-import { agyCandidates, childEnv, ownAgyPath, removeMeiSubdirs, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
-import { spawn, spawnSync } from "node:child_process"
+import { agyCandidates, childEnv, childSpawn, ownAgyPath, removeMeiSubdirs, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
+import { spawnSync } from "node:child_process"
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import { once } from "node:events"
 import { isDeepStrictEqual } from "node:util"
@@ -889,7 +889,7 @@ function execOnce(file, args, opts = {}) {
   return new Promise((resolve) => {
     let child
     try {
-      const launch = file === "taskkill" ? spawn : spawnAgy
+      const launch = file === "taskkill" ? childSpawn.spawn : spawnAgy
       const { unrefTimer: _unrefTimer, ...spawnOpts } = opts
       child = launch(file, args, {
         stdio: ["ignore", "pipe", "pipe"],
