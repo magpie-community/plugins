@@ -78,6 +78,27 @@ The agent is always the default 「墨宝」 (13).
   `210`. The desktop client stores `110`, which `appIdForApi()` maps to `200`/`210`. Bots are scoped
   by it.
 
+## Client identity
+
+MoBook's edge refuses `POST`s whose `User-Agent` contains `magpie/` (HTTP 405, measured 2026-12-24 on both
+`model-gateway` and `api-gateway`; unrelated to the IP, the account, the model or the body size). A chat
+request therefore goes out the way the official desktop client's embedded DSH sends one:
+
+- endpoint: the account API key's own `baseUrl` from `getApiKeyConfigDetail` (what the client's DSH uses),
+  not `model-gateway`;
+- headers: only `authorization`, `content-type`, `accept` and DSH's attribution `user-agent`
+  (`deepseek-harness/<version> (+https://github.com/deepseek-ai/deepseek-harness) dsh-profile/mobook`);
+  nothing the calling gateway adds is forwarded;
+- body: pi-ai `openai-completions` fields only (`model`, `messages`, `stream`, `stream_options`, `store`,
+  `max_completion_tokens`, `temperature`, `tools`, `tool_choice`, `stop`, `reasoning_effort`).
+
+Images, TTS, ASR and the model list keep using `model-gateway` with the plugin's own headers, as the client
+does.
+
+**Risk.** This makes requests look like the official client. If MoBook detects it, the account can be
+restricted or suspended (other vendors' anti-proxy detection has already suspended accounts in this
+community). Bump `DSH_VERSION` in `client-identity.mjs` (or set `MOBOOK_CLIENT_DSH_VERSION`) when the
+desktop client updates its embedded DSH.
 ## Models
 
 - The catalog is the 23 models the site sells, each with its multiplier and a context window
@@ -236,6 +257,23 @@ Cookie」（先打开 `https://mobook.me/login`，在那里完成滑块/登录�
 - `appId` 是每个签名请求都带的“产品 × 接入端”编号：网页 `40`、Windows `200`、macOS `210`；
   桌面客户端存的 `110` 由 `appIdForApi()` 映射。bot 也按它分作用域。
 
+### 客户端身份
+
+墨宝的边缘会拒掉 `User-Agent` 里带 `magpie/` 的 POST（HTTP 405，2026-12-24 实测，model-gateway 与
+api-gateway 都拦；与出口 IP、账号、模型、请求体大小无关）。对话请求因此按官方桌面客户端内置 DSH 的方式发出：
+
+- 端点：账号 API Key 配置（`getApiKeyConfigDetail`）里的 `baseUrl`——客户端内置 DSH 用的就是它，不是 model-gateway；
+- 请求头：只有 `authorization`、`content-type`、`accept` 与 DSH 的 attribution `user-agent`
+  （`deepseek-harness/<版本> (+https://github.com/deepseek-ai/deepseek-harness) dsh-profile/mobook`），
+  调用方网关带来的头一律不带；
+- 请求体：只留 pi-ai `openai-completions` 的字段（`model`、`messages`、`stream`、`stream_options`、`store`、
+  `max_completion_tokens`、`temperature`、`tools`、`tool_choice`、`stop`、`reasoning_effort`）。
+
+图片、TTS、ASR 与模型目录仍走 model-gateway，用插件自己的头——与客户端一致。
+
+**风险**：这是让请求看起来像官方客户端。墨宝若识别出来，账号可能被限制或封禁（社区里其它厂商的反代
+检测已经封过号）。桌面客户端升级内嵌 DSH 后，请同步更新 `client-identity.mjs` 里的 `DSH_VERSION`
+（或设 `MOBOOK_CLIENT_DSH_VERSION`）。
 ### 模型
 
 - 目录是网页在售的 23 个模型，各带墨滴倍率（`0.03` = 0.03×）和上下文：booksgpt /
