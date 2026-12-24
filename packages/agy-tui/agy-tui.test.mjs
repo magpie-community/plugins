@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, unlistedModel, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, modelSwapOf, modelUnserved, modelFailureOf, modelFetchFailed, noToolsHelper, magpieHelper, oldMagpie, maxParked, park, parkTimeout, pauseAfter, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, unlistedModel, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, modelSwapOf, namesModel, modelUnserved, modelFailureOf, modelFetchFailed, noToolsHelper, magpieHelper, oldMagpie, maxParked, park, parkTimeout, pauseAfter, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { RETRIED, callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -3512,6 +3512,32 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(fs.existsSync(record + ".turn")).toBe(false)
     } finally {
       delete process.env.FAKE_TUI_LOG
+    }
+  }, 60_000)
+
+  // the same report's other logs: the flag not resolved, then the model
+  // asked settled on 0.7 to 3.8 s later. The turn waits for that, and
+  // runs; one that settles on another model is still a swap
+  test("plugins#2926: agy that settles on the model asked a moment after it could not resolve the flag runs the turn; on another one, it is a swap", async () => {
+    const settles = (label) => `I1222 12:35:16.864702     435 model_config_manager.go:379] Propagating selected model override to backend: label="${label}"`
+    const ask = () => handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-4-neon-high", messages: [hello] }) })
+    set("AGY_PATH", resumes)
+    set("FAKE_TUI_LOG", TRANSIENT_FLAG_LOG)
+    try {
+      set("FAKE_TUI_LOG_LATER", settles("Gemini 4 Neon (High)"))
+      clearRecords()
+      const res = await ask()
+      expect(`${res.status} ${await res.clone().text()}`).toStartWith("200 ")
+      expect((await res.json()).choices[0].message.content).toBe("the fake's answer")
+
+      set("FAKE_TUI_LOG_LATER", settles("Gemini 3.1 Pro (Low)"))
+      clearRecords()
+      const message = await unservedBody(await ask())
+      expect(message).toContain('agy runs "Gemini 3.1 Pro (Low)" instead')
+      expect(fs.existsSync(record + ".turn")).toBe(false)
+    } finally {
+      delete process.env.FAKE_TUI_LOG
+      delete process.env.FAKE_TUI_LOG_LATER
     }
   }, 60_000)
 
@@ -8298,6 +8324,14 @@ describe("a model agy swapped", () => {
     expect(modelSwapOf("", `${early}\n${SETTLED("Gemini 4 Neon (High)")}`, "Gemini 4 Neon (High)")).toBeNull()
     const flag = `${HEAD(8)}Failed to resolve model flag gemini-4-neon-high: retrying\n${SETTLED("Gemini 4 Neon  (High)")}`
     expect(modelSwapOf("", flag, "gemini 4 neon (high)")).toBeNull()
+  })
+
+  test("plugins#2926: with no list kept, the label agy settles on is matched to the id asked by its words", () => {
+    const flag = `${HEAD(8)}Failed to resolve model flag gemini-4-neon-high: retrying\n`
+    for (const label of ["Gemini 4 Neon (High)", "Gemini Neon (High)"]) expect(modelSwapOf("", flag + SETTLED(label), "")).toBeNull()
+    for (const label of ["Gemini 4 Neon (Low)", "Gemini 3.1 Pro (High)"]) expect(modelSwapOf("", flag + SETTLED(label), "")).toMatchObject({ used: label })
+    expect(namesModel("Claude Opus 4.6 (Thinking)", "claude-opus-4-6-thinking")).toBe(true)
+    expect(namesModel("", "gemini-4-neon-high")).toBe(false)
   })
 
   // plugins#2926: a model flag agy could not resolve, with no model it
