@@ -42,13 +42,14 @@ function startBoot(
         : elements[id],
   };
   let destination: URL | undefined;
-  let fallback: (() => void) | undefined;
+  const navigations: URL[] = [];
+  const timers: { callback: () => void; delay: number }[] = [];
   // magpie hands no service to its desktop window, only to magpie web
   const service = overrides.service ?? (remote || desktopHost ? '' : `http://127.0.0.1:${port}/`);
   const run = runInNewContext(source, {
     URL,
-    setTimeout: (callback: () => void) => {
-      fallback = callback;
+    setTimeout: (callback: () => void, delay: number) => {
+      timers.push({ callback, delay });
     },
     document,
     window: {
@@ -68,6 +69,7 @@ function startBoot(
       href: 'http://127.0.0.1/boot/index.html',
       replace: (url: string) => {
         destination = new URL(url);
+        navigations.push(destination);
       },
     },
   });
@@ -77,9 +79,8 @@ function startBoot(
     get destination() {
       return destination;
     },
-    get fallback() {
-      return fallback;
-    },
+    navigations,
+    timers,
     get startupCalls() {
       return startupCalls;
     },
@@ -191,7 +192,18 @@ test('boot does not stop ordinary pages without the static refresh', async () =>
 test('a stalled desktop navigation offers the local service address', async () => {
   const result = await boot('zh-CN', false, 4388, 'wails.localhost');
   expect(result.elements.fallback.hidden).toBe(true);
-  result.fallback?.();
+  const start = result.destination!.href;
+  for (const delay of [1000, 2000, 4000]) {
+    const timer = result.timers.shift();
+    expect(timer?.delay).toBe(delay);
+    timer?.callback();
+    expect(result.elements.fallback.hidden).toBe(true);
+  }
+  expect(result.navigations.map((url) => url.href)).toEqual(Array(4).fill(start));
+  const fallback = result.timers.shift();
+  expect(fallback?.delay).toBe(4000);
+  fallback?.callback();
+  expect(result.timers).toHaveLength(0);
   expect(result.elements.fallback.hidden).toBe(false);
   expect(result.elements['service-url'].value).toBe('http://127.0.0.1:4388/');
   expect(result.elements.status.textContent).toContain('本机浏览器');
@@ -199,14 +211,14 @@ test('a stalled desktop navigation offers the local service address', async () =
   const withClipboard = await boot('en', false, 4388, 'wails.localhost', {
     writeText: async (value) => void copied.push(value),
   });
-  withClipboard.fallback?.();
+  while (withClipboard.timers.length) withClipboard.timers.shift()!.callback();
   await withClipboard.elements['copy-service-url'].onclick();
   expect(copied).toEqual(['http://127.0.0.1:4388/']);
   expect(withClipboard.elements.status.textContent).toBe('Address copied.');
   await result.elements['copy-service-url'].onclick();
   expect(result.elements.status.textContent).toContain('已选中地址');
   const remote = await boot('en');
-  expect(remote.fallback).toBeUndefined();
+  expect(remote.timers).toHaveLength(0);
 });
 
 test('boot localizes remote-service guidance and invalid-port errors', async () => {

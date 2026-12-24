@@ -81,7 +81,8 @@ input modalities come from that same catalog; the quota multiplier (`rate`)
 comes from `rates.mjs`, the plan's own table (below). What the catalog leaves
 out of a model `models.mjs` knows is the seed's: its limits, and every input
 kind the seed declares (#829: the catalog left image out of DeepSeek V4.1
-Flash Eco, which takes images). A kind the catalog adds is added; a kind is
+Flash Eco, which takes images; its `-1214` id is listed text only as well and
+is given image like the other three V4.1 Flash ids, not measured). A kind the catalog adds is added; a kind is
 removed only by changing `models.mjs`.
 
 The catalog leaves out reasoning levels. `models.mjs` records the levels

@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
 import { App, Page, copies, portIn, bundleOf } from "./cdp.mjs"
-import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, RUNTIME, STATE, MODELS, EFFORT, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, QUOTA_PATH, replayOf, quotaReplay, quotaOf, OWN_QUERY, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf, drawPrompt, ratioOf, IMAGES_MAX, SESSION_AGE } from "./doubao.mjs"
+import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, RUNTIME, STATE, MODELS, EFFORT, fill, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, effortOf, levelOf, namesOf, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, QUOTA_PATH, replayOf, quotaReplay, quotaOf, OWN_QUERY, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf, drawPrompt, ratioOf, IMAGES_MAX, SESSION_AGE } from "./doubao.mjs"
 import { Streamer, sse, completion } from "./openai.mjs"
 import { flatten, parse, heldFrom } from "./prompt.mjs"
 import { _internal as I } from "./index.mjs"
@@ -533,14 +533,18 @@ test("the plugin answers an agent that acts with an error, whole and streamed, n
 
 // fakeDom is a page's document as READ and STOP read it: receive_message
 // elements carrying their message on a React fiber, and the mode button.
-function fakeDom({ messages = [], mode = "云电脑", mode240 = null, sends = 1, sent = [], buttons = [], dialog = [] }) {
+function fakeDom({ messages = [], mode = "云电脑", mode240 = null, sends = 1, sent = [], buttons = [], dialog = [], device = null }) {
   const pressed = []
   const el = (props) => ({ ...props, dispatchEvent(e) { if (e.type === "click") pressed.push(props.name) }, getAttribute: (k) => (k === "class" ? props.cls ?? "" : null) })
   const fiber = (m) => ({ __reactFiber$x: { memoizedProps: {}, return: { memoizedProps: { message: m } } } })
   const received = messages.map((m) => el({ name: "reply", ...fiber(m) }))
   const modeButton = mode240 == null && mode != null ? el({ name: "mode", innerText: mode }) : null
   const mode240Button = mode240 == null ? null : el({ name: "mode240", innerText: mode240 })
+  // the device the task runs on, as the 147 build of 豆包工作 mentions it in
+  // the editor (#2618)
+  const mention = device ? { type: "inputEngineMention", attrs: { id: "environment://device?did=&app_id=0&device_class=1", label: device, mentionType: "device" } } : null
   const all = {
+    ".ProseMirror": [{ editor: { getJSON: () => ({ type: "doc", content: mention ? [{ type: "paragraph", content: [mention] }] : [] }) } }],
     "[data-testid=send_message]": Array.from({ length: Math.max(sends, sent.length) }, (_, i) => el({ name: "sent", ...(sent[i] ? fiber(sent[i]) : {}) })),
     "[data-testid=receive_message]": received,
     "[data-testid=chat_input_action_mode]": modeButton ? [modeButton] : [],
@@ -577,6 +581,96 @@ test("READ names what the agent did, from every reply of the task, and reads the
   // before any reply: still what the mode is
   expect(await fakeDom({ messages: [], mode: "本地电脑", sends: 0 }).run(READ)).toMatchObject({ reply: false, acts: [], mode: "本地电脑" })
 })
+
+// The 147 build of 豆包工作 has no mode button at all: the device the task
+// runs on sits in the editor as a mention (plugins#2618).
+test("READ reads the device the 147 build mentions in the editor where the mode button used to be (#2618)", async () => {
+  const here = await fakeDom({ messages: [], mode: null, device: "本地电脑", sends: 0 }).run(READ)
+  expect(here.mode).toBe("本地电脑")
+  expect(local(here.mode)).toBe(true)
+  const cloud = await fakeDom({ messages: [], mode: null, device: "云电脑", sends: 0 }).run(READ)
+  expect(cloud.mode).toBe("云电脑")
+  expect(local(cloud.mode)).toBe(false)
+  // a build with a mode button keeps reading the button, not the mention
+  const both = await fakeDom({ messages: [], mode: "本地电脑", device: "云电脑", sends: 0 }).run(READ)
+  expect(both.mode).toBe("本地电脑")
+})
+
+// fakeEditor is the 147 build's new task: no mode button, the device a
+// mention in the editor. devices are the labels it reads in turn (the last
+// one kept, null for none); written is what insertContent put there.
+function fakeEditor({ devices, drops = false }) {
+  const mention = (label) => ({ type: "inputEngineMention", attrs: { id: "environment://device?did=&app_id=0&device_class=1", label, mentionType: "device" } })
+  let reads = 0, written = null
+  const editor = {
+    getJSON() {
+      if (written) return { type: "doc", content: written }
+      const label = devices[Math.min(reads++, devices.length - 1)]
+      return { type: "doc", content: [{ type: "paragraph", content: label ? [mention(label)] : [] }] }
+    },
+    getText: () => (written ?? []).map((p) => p.content.map((n) => n.text ?? "").join("")).join("\n"),
+    chain() {
+      const c = { clearContent: () => ((written = []), c), insertContent: (v) => ((written = JSON.parse(JSON.stringify(drops ? v.map((p) => ({ ...p, content: p.content.filter((n) => n.type === "text") })) : v))), c), focus: () => c, run: () => true }
+      return c
+    },
+  }
+  const document = { querySelectorAll: (s) => (s === ".ProseMirror" ? [{ editor }] : []), querySelector: (s) => (s === ".ProseMirror" ? { editor } : null), body: {} }
+  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, setTimeout: (f) => setTimeout(f, 0), Promise, JSON, String, Object, Set, Array, location: { href: "" }, performance: { getEntriesByType: () => [] } })
+  return { run, written: () => written, mention }
+}
+
+test("CLOUD goes on where the 147 build's editor names 云电脑, and on nothing else (#2618)", async () => {
+  expect(await fakeEditor({ devices: ["云电脑"] }).run(CLOUD)).toBe("")
+  // the mention can come after the editor does, or change as the task opens
+  expect(await fakeEditor({ devices: [null, null, "本地电脑", "云电脑"] }).run(CLOUD)).toBe("")
+  expect(await fakeEditor({ devices: ["云电脑", "本地电脑"] }).run(CLOUD)).toBe("the editor's device is 本地电脑, not 云电脑")
+  expect(await fakeEditor({ devices: ["Mac"] }).run(CLOUD)).toBe("the editor's device is Mac, not 云电脑")
+  expect(await fakeEditor({ devices: [null] }).run(CLOUD)).toBe("no mode button")
+})
+
+test("a request whose device isn't the cloud is refused before anything is typed (#2618)", async () => {
+  const page = fakePage([{ sends: 1, reply: true, acts: [], mode: "本地电脑", text: "好", reasoning: "", finished: true }], { steps: { cloud: "the editor's device is 本地电脑, not 云电脑" } })
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1 })
+  await expect(d.ask("hi")).rejects.toThrow("the editor's device is 本地电脑, not 云电脑")
+  expect(page.calls.some((c) => c.includes("insertContent"))).toBe(false)
+  expect(page.calls).not.toContain(SEND)
+})
+
+test("the prompt goes in after the editor's device, which stays (#2618)", async () => {
+  const cloud = fakeEditor({ devices: ["云电脑"] })
+  expect(await cloud.run(fill("one\n\ntwo"))).toBe(8)
+  expect(cloud.written()).toEqual([
+    { type: "paragraph", content: [cloud.mention("云电脑"), { type: "text", text: "one" }] },
+    { type: "paragraph", content: [] },
+    { type: "paragraph", content: [{ type: "text", text: "two" }] },
+  ])
+  // an editor with no device in it is written as before
+  const old = fakeEditor({ devices: [null] })
+  expect(await old.run(fill("one"))).toBe(3)
+  expect(old.written()).toEqual([{ type: "paragraph", content: [{ type: "text", text: "one" }] }])
+  // a device the editor doesn't take back is said, and nothing is sent
+  expect(await fakeEditor({ devices: ["云电脑"], drops: true }).run(fill("one"))).toBe(-2)
+})
+
+// The 147 build renamed the 推理强度 levels (较快 / 均衡 / 深度): the same
+// levels by other names (plugins#2618).
+test("a renamed 推理强度 level is the level it means (#2618)", () => {
+  expect(effortOf("较快")).toBe("low")
+  expect(effortOf("均衡")).toBe("medium")
+  expect(effortOf("深度")).toBe("high")
+  // a level a build kept keeps its own name
+  expect(effortOf("低")).toBe("low")
+  expect(effortOf("最高")).toBe("max")
+  // the client's effort still picks one of the levels the model has, by
+  // whichever name that build uses, and answers the level's own name (what
+  // EFFORT / effortAt then look for, with every name it goes by)
+  expect(effortFor("high", ["较快", "均衡", "深度"])).toBe("高")
+  expect(effortFor("low", ["较快", "均衡", "深度"])).toBe("低")
+  // a build that kept its own names answers them
+  expect(effortFor("high", ["低", "高"])).toBe("高")
+  // a name that is no level is none
+  expect(effortOf("medium-ish")).toBe("")
+});
 
 test("READ reads Doubao 2.40's mode button, labelled 本地运行 / 云端运行 without the old testid", async () => {
   const cloud = await fakeDom({ messages: [], mode240: "云端运行", sends: 0 }).run(READ)
@@ -2784,6 +2878,8 @@ test("710010702 with complete query reports Doubao server error and logId, not c
   expect(r1.message).toContain("710010702")
   expect(r1.message).toContain("20261220091908375B058D395F315421C4")
   expect(r1.message).not.toContain("窗口打开后重试")
+  // days of it in this window alone (plugins#2935): the user's own app is the way
+  expect(r1.message).toContain("请在你平时用的豆包客户端里登录同一账号签到")
 
   const r2 = await checkinOf(callComplete, { complete: false })
   expect(r2.outcome).toBe("failed")

@@ -2,6 +2,10 @@
 
 OpenCode & Magpie provider plugin for **SenseTime Raccoon (商汤小浣熊, `xiaohuanxiong.com`)**.
 
+> **Unofficial, and the account risk is yours.** SenseTime acts on accounts it sees used outside its own client: it has answered with a temporary restriction ("检测到异常调用或非官方客户端访问", code `200109`), and since 2026-12-23 users report accounts whose every chat is refused (403, code `200114`), Raccoon's own desktop client included ([#2917](https://github.com/magpie-community/plugins/issues/2917)). The plugin can't undo either. Use an account you can afford to lose.
+>
+> 非官方插件，账号风险自负。商汤会限制在官方客户端之外使用的账号；2026-12-23 起有用户反馈账号的对话全部被拒绝（403，`200114`），官方桌面端里也一样。插件无法解除，请不要用你在意的账号。
+
 ## Features
 
 - **Sign-in methods**:

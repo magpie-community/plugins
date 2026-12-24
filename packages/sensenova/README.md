@@ -19,6 +19,13 @@ SenseNova（商汤日日新）**Token Plan** 的积分额度与模型，接进 O
 | **账号密码** | 控制台自己的 OIDC 授权码流，密码在本机封成 JWE 后才离开，明文不上网、不落盘。可同时粘贴一个已有的 API Key | 无（无头可用） |
 | **仅 API Key** | 只用粘贴的 key 服务模型；额度不可见 | 一个 API Key |
 
+账号密码登录必须拿到控制台的 `refresh_token`：服务端不返回时登录会直接失败，
+不会再留下一个 access token 过期后读不到额度、也永远续不了期的账号。控制台用
+401 或 403 拒绝过期会话，额度读取在两者上都会续期一次。
+
+会话真的结束（平台不再接受这个登录态）时，插件会说明是什么结束的、该怎么做：
+插件从不保存密码，所以不能自己重新登录；浏览器登录会用保存的会话静默续期。
+
 设置 `SENSENOVA_BROWSER_CDP` 后，浏览器登录改为连接这个专用 Chromium
 （`http(s)://` 或 `ws(s)://`，不能带用户名密码），不再启动本机浏览器。
 每个账号的登录标签页在独立的 `BrowserContext` 里，默认上下文既不读也不写。
@@ -130,6 +137,15 @@ use — CDP capture of the OAuth redirect, then reuse or
 create a Token Plan API key), the console password walk (headless fallback; the
 password is sealed to a JWE before it leaves the machine), and API key only
 (models, no credit pools).
+
+The account-password sign-in must get the console's `refresh_token`: when the
+server returns none the sign-in fails outright, so no account is saved that
+reads credits for three hours and then can never renew. The console refuses an
+expired session with 401 or 403; a credit read renews once on either.
+
+When the session really ends (the platform no longer accepts it), the plugin
+says what ended it and what to do: it keeps no password, so it cannot sign in
+by itself; the browser sign-in renews itself from the session it saved.
 
 `SENSENOVA_BROWSER_CDP` switches browser sign-in to that dedicated Chromium
 (`http(s)://` or `ws(s)://`, no credentials in the URL) and never launches a

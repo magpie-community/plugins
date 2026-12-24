@@ -1232,41 +1232,56 @@ const MODELS = [{ id: "auto", name: "Auto" }]
 const FELL_BACK = Symbol.for("magpie.fellBack")
 const FELL_BACK_WHY = Symbol.for("magpie.fellBackWhy")
 
-// keyModels is an API key's list, asked as kiro-cli asks it: Kiro's
-// control plane's ListAvailableModels, with no profile, each page.
-async function keyModels(a) {
+// PAGES is how many pages of a model list are read at most.
+const PAGES = 20
+
+// pages reads a model list's pages, each with the nextToken of the one
+// before. A read that didn't finish is no list of the account's: the models
+// on the pages left out are the ones it still has, and handing back what
+// came before them would leave them out of magpie's list, and the picks on
+// them with it, for a read that never read them. So a read that didn't
+// finish is a failed one: the list magpie had stays, and the picks on it
+// (plugins#2924).
+async function pages(read) {
   const out = { models: [] }
   const seen = new Set()
   let next
-  for (let i = 0; i < 20; i++) {
-    const page = await controlCall(a.region, a, "KiroControlPlaneBearerService.ListAvailableModels",
-      { origin: "KIRO_CLI", ...(next ? { nextToken: next } : {}) }, { origin: "KIRO_CLI" })
-    out.models.push(...(page?.models ?? []))
-    out.defaultModel ??= page?.defaultModel
-    next = page?.nextToken
-    if (!next || seen.has(next)) break
+  for (let i = 1; i <= PAGES; i++) {
+    const page = await read(next)
+    if (!Array.isArray(page?.models)) {
+      // the first page that isn't a page of models (an answer holding a
+      // message instead, a proxy's page read as JSON) is no list at all:
+      // the read hands back nothing, and magpie keeps the list it had
+      if (i === 1) return out
+      // a later page that isn't one ends the read with the models before
+      // it, and the ones it should have held are lost
+      throw new Error("the list's page " + i + " isn't a page of models")
+    }
+    out.models.push(...page.models)
+    out.defaultModel ??= page.defaultModel
+    next = page.nextToken
+    if (!next) return out
+    // the same token again: the pages go in a circle and the list never
+    // ends
+    if (seen.has(next)) throw new Error("the list pages in a circle")
     seen.add(next)
   }
-  return out
+  throw new Error("the list is longer than " + PAGES + " pages")
+}
+
+// keyModels is an API key's list, asked as kiro-cli asks it: Kiro's
+// control plane's ListAvailableModels, with no profile, each page.
+async function keyModels(a) {
+  return pages((next) => controlCall(a.region, a, "KiroControlPlaneBearerService.ListAvailableModels",
+    { origin: "KIRO_CLI", ...(next ? { nextToken: next } : {}) }, { origin: "KIRO_CLI" }))
 }
 
 // oauthModels is an OAuth/Identity Center account's list, following
 // List-Available-Models pagination (nextToken) just like keyModels so
 // models on later pages (e.g. Enterprise Claude Fable 5.2) are never dropped.
 async function oauthModels(a) {
-  const out = { models: [] }
-  const seen = new Set()
-  let next
-  for (let i = 0; i < 20; i++) {
-    const page = await managementCall(a.region, a, "List-Available-Models",
-      { origin: "KIRO_CLI", profileArn: a.profile, ...(next ? { nextToken: next } : {}) })
-    out.models.push(...(page?.models ?? []))
-    out.defaultModel ??= page?.defaultModel
-    next = page?.nextToken
-    if (!next || seen.has(next)) break
-    seen.add(next)
-  }
-  return out
+  return pages((next) => managementCall(a.region, a, "List-Available-Models",
+    { origin: "KIRO_CLI", profileArn: a.profile, ...(next ? { nextToken: next } : {}) }))
 }
 
 // rateOf is the credits a model's request costs as a multiple, as Kiro's

@@ -666,6 +666,12 @@ The task may answer one turn with several calls to the model, each with a
 The turn's prompt, and what the cache read of it, are the first call's; its
 reply and reasoning are all the calls' together (plugins#2860, 0.2.88; the
 last call's alone went on before).
+The task's stream always says nothing was read from the cache. What a turn
+really read, and its credits, are in Trae's session usage under the task's own
+random session id, so the plugin reads them there once the answer is done,
+waiting up to 3 seconds for them (0.2.93, plugins#2904, measured by @Xzz13: 99%
+from the cache on a second turn). A turn of several calls is booked there with
+all their prompts, so its cache is taken at the first prompt's share.
 `MAGPIE_TRAE_DEBUG=1` logs each task asked, how it answered and how its reply
 ended.
 

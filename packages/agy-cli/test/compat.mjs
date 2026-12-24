@@ -1,13 +1,12 @@
 import assert from "node:assert/strict"
-import childProcess from "node:child_process"
 import { EventEmitter } from "node:events"
-import { syncBuiltinESMExports } from "node:module"
 import { PassThrough } from "node:stream"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { after, test } from "node:test"
+import { childSpawn } from "../platform.mjs"
 
 // Expose private seams from an isolated copy, without adding production exports.
 // The smoke suite covers the fetch/ACP/MCP path; these cases cover batched
@@ -139,7 +138,7 @@ test("state lock recovers a stale lock only after its owning process has exited"
 })
 
 async function captureExec(callback, mode = "close") {
-  const originalSpawn = childProcess.spawn
+  const originalSpawn = childSpawn.spawn
   const originalEnv = process.env
   const originalSetTimeout = globalThis.setTimeout
   const calls = []
@@ -151,7 +150,7 @@ async function captureExec(callback, mode = "close") {
       delays.push(delay)
       return originalSetTimeout(callback, mode === "timeout" ? 0 : delay, ...args)
     }
-    childProcess.spawn = (file, args, options) => {
+    childSpawn.spawn = (file, args, options) => {
       calls.push({ file, args, options })
       if (mode === "throw") throw new Error("fixture spawn failure")
       const child = new EventEmitter()
@@ -169,12 +168,10 @@ async function captureExec(callback, mode = "close") {
       })
       return child
     }
-    syncBuiltinESMExports()
     await callback(calls, delays, inherited)
     assert.equal(inherited.AGY_CLI_DISABLE_AUTO_UPDATE, "false")
   } finally {
-    childProcess.spawn = originalSpawn
-    syncBuiltinESMExports()
+    childSpawn.spawn = originalSpawn
     process.env = originalEnv
     globalThis.setTimeout = originalSetTimeout
   }

@@ -36,7 +36,9 @@ same, works too:
    mode button to 本地运行 / 云端运行 and moved 推理强度 into a card shown
    when a model row is hovered; 0.1.30 opens that model menu and its card
    with trusted pointer input through DevTools, while older builds keep the
-   page-script path.
+   page-script path. A build with no mode button (Chromium 147) names the
+   device in the input itself; the request is refused before anything is
+   typed unless that is the cloud.
 3. It reads the reply from the message Doubao renders, as it streams: the
    raw markdown, and the thinking as `reasoning_content`.
 4. The client's tools are asked for as text, `<tool_call>{"name": …,
@@ -190,6 +192,11 @@ claims nothing twice, and magpie reports that answer as done rather than claimed
   with Doubao's own words.
 - Like usage, it runs only in a window already open: a check-in never starts
   the app. With the window closed it fails and magpie asks again later.
+- `系统错误` (code 710010702) is Doubao's own refusal. It can go on for days in
+  the plugin's window, pressing 签到 there by hand included, while your own
+  Doubao app checks the same account in (#2935). Check in from that app then:
+  the allowance is the account's, and the plugin shows the day as done. The
+  plugin doesn't try to pass its window off as another device.
 - Doubao has no make-up check-in (补签): its app has no such request, so
   there is nothing to press for a missed day.
 - Every `/alice/` call carries the common query the app puts on its own calls

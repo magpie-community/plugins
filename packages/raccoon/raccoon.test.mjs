@@ -2378,6 +2378,35 @@ test("a model list the vendor refused is marked fallen back", async () => {
   expect(got[Symbol.for("magpie.fellBack")]).toBe(true)
 })
 
+// plugins#2917: on 2026-12-23 Raccoon stopped serving the model list to six
+// accounts and to its own desktop client with 200114, HTTP 403, while the
+// balance, the sign-in and its other routes all answered 200. Bare "HTTP 403"
+// read as the plugin failing, and every listing asked again; the line now names
+// the code and Raccoon's own words, once.
+test("a 200114 refusal names the vendor code and its words, once", async () => {
+  startServer({
+    "/api/web/llm/v2/model_catalog": () =>
+      Response.json({ error: { code: 200114, message: "当前请求无权访问模型服务", type: "invalid_request_error" } }, { status: 403 }),
+  })
+  const said = []
+  const warn = console.warn
+  console.warn = (line) => said.push(String(line))
+  try {
+    const hooks = await RaccoonAuthPlugin({ client: {} })
+    const given = { "sn-kimi-k3": { id: "sn-kimi-k3" } }
+    const tok = fakeJwt({ iss: "74350b", exp: Math.floor(Date.now() / 1000) + 3600 })
+    const auth = { type: "oauth", access: tok, refresh: "r", expires: Date.now() + 3_600_000 }
+    const got = await hooks.provider.models({ models: given }, { auth })
+    expect(got[Symbol.for("magpie.fellBack")]).toBe(true)
+    await hooks.provider.models({ models: given }, { auth })
+  } finally {
+    console.warn = warn
+  }
+  expect(said.length).toBe(1)
+  expect(said[0]).toContain("200114")
+  expect(said[0]).toContain("当前请求无权访问模型服务")
+})
+
 test("a model list the vendor gave is the account's own", async () => {
   startServer({
     "/api/web/llm/v2/model_catalog": () =>
