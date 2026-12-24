@@ -273,6 +273,8 @@ const currencyOf = (currencies, billingAccount) => currencies.get(String(billing
 const TRANSLATED = "The Cloud Console page was translated by Chrome, so its credits table can't be read; turn off translation for console.cloud.google.com in the plugin's Chrome profile and retry"
 const translated = (page) => page.evaluate(() => location.origin === "https://console.cloud.google.com" && /\btranslated-(?:ltr|rtl)\b/.test(document.documentElement?.className ?? ""))
 
+const EMPTY = /Credits table was not found or is empty/
+
 async function readPage(page, options) {
   // How long the Console is given to show the credits table. The first wait is
   // only a hint that the page has started answering: what decides the read is
@@ -283,16 +285,47 @@ async function readPage(page, options) {
   const account = options.billingAccount ? validateBillingAccount(options.billingAccount) : await discoverBillingAccount(page, options.project, consoleAccount)
   const source = `https://console.cloud.google.com/billing/${account}/credits/all?hl=en${consoleAccount ? `&authuser=${encodeURIComponent(consoleAccount)}` : ""}`
   const currency = currencyOf(options.currencies ?? billingCurrenciesOf(options.billingCurrencies), account)
-  await safeGoto(page, source)
-  await page.waitForFunction(() => location.hostname === "accounts.google.com" || /\btranslated-(?:ltr|rtl)\b/.test(document.documentElement?.className ?? "") || [...document.querySelectorAll("th, [role='columnheader']")].some((cell) => cell.innerText.trim() === "Remaining value"), undefined, { timeout: wait(45000) }).catch(() => {})
+  // The Console can open the credits page and then load it again itself, adding
+  // organizationId to the URL once it knows the billing account's organization.
+  // A table read across that second load has no rows, which says nothing about
+  // the account. So a page with no credits on it is loaded once more, with the
+  // organization the Console settled on, before that is reported (Yaka88, #2828).
+  for (let again = false; ; again = true) {
+    await safeGoto(page, again ? await withOrganization(page, source) : source)
+    await page.waitForFunction(() => location.hostname === "accounts.google.com" || /\btranslated-(?:ltr|rtl)\b/.test(document.documentElement?.className ?? "") || [...document.querySelectorAll("th, [role='columnheader']")].some((cell) => cell.innerText.trim() === "Remaining value"), undefined, { timeout: wait(45000) }).catch(() => {})
+    try {
+      return await readConsole(page, { ...options, consoleAccount, account, source, currency, wait })
+    } catch (error) {
+      if (!EMPTY.test(error.message)) throw error
+      // Still empty: asked again soon, and later each time it stays so.
+      if (again) throw Object.assign(error, { retryDelay: 0 })
+    }
+  }
+}
+
+// The credits page's own URL, in English and for this account, with the
+// organization in the URL the Console moved to.
+async function withOrganization(page, source) {
+  const url = new URL(source)
+  try {
+    const organization = new URL(await page.url()).searchParams.get("organizationId")
+    if (/^\d+$/.test(organization ?? "")) url.searchParams.set("organizationId", organization)
+  } catch {}
+  return url.href
+}
+
+async function readConsole(page, { consoleAccount, account, source, currency, wait, ...options }) {
   if (await translated(page)) throw new Error(TRANSLATED)
   await assertConsoleSession(page, { timeout: wait(20000) })
   // The table is the read: a page that never shows one is not a balance, and
   // the error says which of the two waits ran out. A row is ready when its
   // cells hold a number, in whatever currency: waiting for a "$" left a yen
-  // account waiting out the whole timeout before its currency was named.
+  // account waiting out the whole timeout before its currency was named. It is
+  // a row of a table with columns: a number in a widget beside it isn't one.
+  // The columns are counted, not named: parseCreditTables says which it found.
   await page.waitForFunction(() => /\btranslated-(?:ltr|rtl)\b/.test(document.documentElement?.className ?? "")
-    || [...document.querySelectorAll("tbody tr, [role='row']")].some((row) => row.querySelector("td, [role='gridcell'], [role='cell']") && /\d/.test(row.innerText)), undefined, { timeout: wait(30000) })
+    || [...document.querySelectorAll("table, [role='grid'], [role='table']")].some((table) => table.querySelectorAll("thead th, [role='columnheader']").length >= 3
+      && [...table.querySelectorAll("tbody tr, [role='row']")].some((row) => row.querySelector("td, [role='gridcell'], [role='cell']") && /\d/.test(row.innerText))), undefined, { timeout: wait(30000) })
     .catch(async (error) => {
       // A redirect can replace the Console while the credits table is loading.
       if (error.name !== "TimeoutError" || !(await checkConsoleSession(page))) throw error
