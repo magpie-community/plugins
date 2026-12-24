@@ -50,13 +50,42 @@ test("flatten: the system apart, the turns as the client writes them, a tool's c
   ])
   expect(flat.system).toBe("be brief\n\nand kind")
   expect(flat.prompt).toBe([
-    "User: look\n[历史图片（早前轮次已发过，本轮未重新附上）]",
+    "User: look\n[Image #1]",
     'Assistant:\n[Assistant called tool weather (call_id=c1) with arguments: {"city":"Rome"}]',
     "Tool result (call_id=c1, name=weather):\nsunny",
   ].join("\n\n"))
-  // an image in the turn being asked needs an upload, which isn't made here
-  expect(flatten([{ role: "user", content: "a" }, { role: "assistant", content: "b" }, { role: "user", content: [{ type: "image_url", image_url: { url: "x" } }] }])).toBeNull()
+  expect(flat.images).toEqual([{ data: Buffer.from("AA", "base64"), mime: "image/png" }])
   expect(flatten([])).toBeNull()
+})
+
+const picture = (b64, mime = "image/png") => ({ type: "image_url", image_url: { url: `data:${mime};base64,${b64}` } })
+
+test("flatten: the user's newest images and those since the model last spoke go along, an earlier one as a placeholder", () => {
+  const OLD = "[历史图片（早前轮次已发过，本轮未重新附上）]"
+  const call = (id) => ({ role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name: "shot", arguments: "{}" } }] })
+  const flat = flatten([
+    { role: "user", content: [{ type: "text", text: "first" }, picture("AAAA")] },
+    { role: "assistant", content: "seen" },
+    { role: "user", content: [picture("BBBB"), { type: "text", text: "fix this" }] },
+    call("c1"),
+    { role: "tool", tool_call_id: "c1", content: [picture("CCCC")] },
+    call("c2"),
+    { role: "tool", tool_call_id: "c2", content: [{ type: "text", text: "now" }, picture("DDDD", "image/jpeg")] },
+  ])
+  expect(flat.images.map((i) => [i.mime, i.data.toString("base64")])).toEqual([["image/png", "BBBB"], ["image/jpeg", "DDDD"]])
+  expect(flat.prompt).toContain("User: first\n" + OLD)
+  expect(flat.prompt).toContain("User: [Image #1]\nfix this")
+  expect(flat.prompt).toContain("(call_id=c1, name=shot):\n" + OLD)
+  expect(flat.prompt).toContain("(call_id=c2, name=shot):\nnow\n[Image #2]")
+  // a link isn't uploaded: asked about, it is the chat's to send; from
+  // before the model spoke, it is a placeholder
+  const link = { role: "user", content: [{ type: "image_url", image_url: { url: "https://example.com/a.png" } }] }
+  expect(flatten([{ role: "user", content: "a" }, { role: "assistant", content: "b" }, link])).toBeNull()
+  expect(flatten([link, call("c1"), { role: "tool", tool_call_id: "c1", content: "ok" }]).prompt).toContain("User: " + OLD)
+  // a model that takes no images is told one was there
+  const blind = flatten([link], { sees: false })
+  expect(blind.prompt).toBe("User: [an image, which this model can't see]")
+  expect(blind.images).toEqual([])
 })
 
 test("v3Body asks the base model as a SOLO task, the tools as the client's MCP server", () => {
@@ -313,14 +342,86 @@ test("the task answering 200 with a JSON error is a refusal, not an empty answer
   expect(res.status).toBe(429)
 })
 
-test("a task the client can't carry (an image in this turn) leaves the 4011 as it was", async () => {
-  f = fakeTrae()
+// where Trae takes a turn's images before the task is asked (plugins#2836)
+const PLACE = "/api/ide/v1/get_resource_upload_url"
+const THERE = "/api/ide/v1/commit_resource_upload_result"
+function takesImages(over = {}) {
+  let n = 0
+  f.route("POST " + PLACE, () => json({ session_key: "sk", store_infos: [{ auth: "key-" + ++n, store_uri: "store/" + n }], upload_hosts: [f.origin] }))
+  for (const i of [1, 2, 3]) f.route("PUT /store/" + i, over.put ?? (() => json({ code: 2000 })))
+  f.route("POST " + THERE, over.there ?? (() => json({ Result: { success_oids: [] } })))
+}
+const limitedChat = () => {
   f.route(CHAT, () => sse([["error", { code: 4011, message: "limited" }]]))
-  f.route(TASK, () => sse([["thought", { thought: "ok" }], ["turn_completion", { task_completion: true }]]))
+  f.route(TASK, () => sse([["thought", { thought: "blue" }], ["turn_completion", { task_completion: true }]]))
+}
+const seeing = (url) => ({ model: "doubao-seed-1.8", messages: [{ role: "user", content: [{ type: "text", text: "what colour?" }, { type: "image_url", image_url: { url } }] }] })
+const PIXEL = "data:image/png;base64,"
+const at = (path) => f.seen.filter((r) => r.path === path)
+
+test("an image in the turn is uploaded as the account, and the task asked with its id", async () => {
+  f = fakeTrae()
+  limitedChat()
+  takesImages()
   const send = await plugin()
-  const res = await send({ model: "glm-5", messages: [{ role: "user", content: [{ type: "text", text: "see" }, { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } }] }] })
-  expect(res.status).not.toBe(200)
-  expect(f.seen.filter((r) => r.path === V3_PATH)).toHaveLength(0)
+  const res = await send(seeing(PIXEL + "iVBORw0KGgox"))
+  expect(res.status).toBe(200)
+  expect((await res.json()).choices[0].message.content).toBe("blue")
+  const [place] = at(PLACE)
+  expect(place.json.biz_type).toBe("image")
+  expect(place.json.targets[0]).toMatch(/^[0-9a-f-]{36}\.png$/)
+  expect(place.headers.get("authorization")).toBe("Cloud-IDE-JWT jwt-1")
+  expect(place.headers.get("x-request-pin")).toBeNull()
+  const [put] = at("/store/1")
+  expect(put.bytes.toString("base64")).toBe("iVBORw0KGgox")
+  expect(put.headers.get("authorization")).toBe("key-1")
+  expect(put.headers.get("content-type")).toBe("image/png")
+  expect(put.headers.get("content-crc32")).toBe("521d8f4f")
+  expect(put.headers.get("x-cloudide-token")).toBeNull()
+  expect(at(THERE)[0].json).toEqual({ oids: ["store/1"], success_oids: ["store/1"], session_key: "sk", biz_type: "image" })
+  const task = opened(at(V3_PATH)[0])
+  expect(task.user_input.messages[1]).toEqual({ type: "image", image_id: "store/1" })
+  expect(task.user_input.messages[0].text_content).toContain("what colour?\n[Image #1]")
+  expect(JSON.parse(task.user_input.query)[1]).toEqual({ type: "image", data: { image_id: "store/1" } })
+  // the same image again goes by the id it has
+  expect((await send(seeing(PIXEL + "iVBORw0KGgox"))).status).toBe(200)
+  expect(at(PLACE)).toHaveLength(1)
+  expect(at(V3_PATH)).toHaveLength(2)
+})
+
+test("an image Trae renames goes by its new name, and one it doesn't answer for by its place", async () => {
+  for (const [bytes, there, id] of [
+    ["iVBORw0KGgoy", () => json({ data: { results: [{ override_resource_id: "renamed" }] } }), "renamed"],
+    ["iVBORw0KGgoz", () => new Response("down", { status: 503 }), "store/1"],
+  ]) {
+    f?.close()
+    f = fakeTrae()
+    limitedChat()
+    takesImages({ there })
+    const send = await plugin()
+    expect((await send(seeing(PIXEL + bytes))).status).toBe(200)
+    expect(opened(at(V3_PATH)[0]).user_input.messages[1].image_id).toBe(id)
+  }
+})
+
+test("an image that can't be uploaded leaves the 4011 as it was, and the next words still go to the task first", async () => {
+  f = fakeTrae()
+  limitedChat()
+  takesImages({ put: () => new Response("no", { status: 403 }) })
+  const send = await plugin()
+  const words = { model: "doubao-seed-1.8", messages: [{ role: "user", content: "hi" }] }
+  expect((await send(words)).status).toBe(200)
+  const chats = at(CHAT.slice(5)).length
+  for (const url of [PIXEL + "iVBORw0KGgo0", "https://example.com/a.png"]) {
+    const res = await send(seeing(url))
+    expect(res.status).toBe(429)
+    expect((await res.json()).error.message).toContain("limited (code 4011)")
+  }
+  expect(at(V3_PATH)).toHaveLength(1)
+  const after = at(CHAT.slice(5)).length
+  expect(after).toBeGreaterThan(chats)
+  expect((await send(words)).status).toBe(200)
+  expect(at(CHAT.slice(5))).toHaveLength(after)
 })
 
 test("Trae Global and an enterprise seat never ask the task", async () => {

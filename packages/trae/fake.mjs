@@ -20,8 +20,9 @@ export function fakeTrae(siteId = "trae-cn") {
     hostname: "127.0.0.1",
     async fetch(req) {
       const url = new URL(req.url)
-      const text = await req.text()
-      const r = { method: req.method, path: url.pathname, query: url.searchParams, headers: req.headers, text }
+      const bytes = Buffer.from(await req.arrayBuffer())
+      const text = bytes.toString()
+      const r = { method: req.method, path: url.pathname, query: url.searchParams, headers: req.headers, text, bytes }
       if (text) try { r.json = JSON.parse(text) } catch {}
       seen.push(r)
       const h = routes.get(req.method + " " + url.pathname)

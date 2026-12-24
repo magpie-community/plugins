@@ -645,9 +645,22 @@ knowing only its prompt (never a fork, and neither when there are two), `query`
 going to `prompt`. Trae's own agent type and reply language are left out where
 the tool has no place for them. Any other call, or one missing something the
 tool requires, goes on as the model made it.
-Trae Global and enterprise seats don't use it. A turn that sends an image is
-not asked of the task (it takes a picture only uploaded, which the plugin
-doesn't do yet); images of earlier turns go as a placeholder line.
+Trae Global and enterprise seats don't use it.
+
+The task takes an image only uploaded, so the plugin uploads it first, as the
+same account (0.2.92, plugins#2836): `get_resource_upload_url` on the billing
+host says where, the bytes are PUT there with the key it gave, and
+`commit_resource_upload_result` says it is there. The task is then asked with
+the image's id, and the prompt says `[Image #N]` where the image stood. That
+is done for the user's newest images, which stay through the tool calls made
+for them, and for those that came since the model last spoke, a tool's result
+too; any earlier one goes as a placeholder line. An id is kept an hour, so an
+image sent again isn't uploaded again. Only a PNG, JPEG, WebP or GIF sent
+inline is uploaded. A turn that asks about an image given as a link, or whose
+upload fails or takes over 30 seconds, is left to `llm_utils_chat` as before,
+and the account's other chats still go to the task first. The calls are those
+of the MIT-licensed trae2api-hub, tried on two accounts by @changjun-zheng;
+**this plugin's own code hasn't been tried on a real account**.
 The task may answer one turn with several calls to the model, each with a
 `token_usage` of its own whose prompt holds what the turn has written so far.
 The turn's prompt, and what the cache read of it, are the first call's; its
