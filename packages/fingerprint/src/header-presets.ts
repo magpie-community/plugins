@@ -7,7 +7,14 @@ export interface HeaderPreset {
   sources: readonly string[];
 }
 
-/** Client identity snapshots, not complete SDK or authentication configurations. */
+/**
+ * Client identity snapshots, not complete SDK or authentication configurations.
+ *
+ * Claude Code is left out on purpose: Magpie never makes up its identity. The
+ * gateway keeps the headers of the last Claude Code request it relayed and
+ * tests a relay "as Claude Code" with them, so a made-up one would take the
+ * place of the real client's.
+ */
 export const headerPresets: readonly HeaderPreset[] = [
   {
     id: 'codex-cli',
@@ -20,21 +27,6 @@ export const headerPresets: readonly HeaderPreset[] = [
     },
     sources: [
       'https://github.com/openai/codex/blob/d32063f96c2dff1dc96af839b3952abb6acfeda4/codex-rs/login/src/auth/default_client.rs',
-    ],
-  },
-  {
-    id: 'claude-code',
-    name: 'Claude Code (headless)',
-    version: '2.1.326',
-    scope: 'agent',
-    headers: {
-      'User-Agent': 'claude-cli/2.1.326 (external, sdk-cli)',
-      'x-app': 'cli',
-    },
-    sources: [
-      'https://registry.npmjs.org/@anthropic-ai/claude-code/2.1.326',
-      'https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-arm64/2.1.326',
-      'https://code.claude.com/docs/en/llm-gateway-protocol',
     ],
   },
   {

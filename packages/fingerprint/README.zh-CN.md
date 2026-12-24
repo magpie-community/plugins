@@ -12,7 +12,7 @@
 - 一批最多选择 24 个模型，共用三个挑战，便于横向比较。
 - 实时显示采样数量与状态，支持取消、总超时和并发设置。
 - 保存实际路由、原始回答、推理参数与参考库版本。
-- 高级设置提供 Codex CLI、Claude Code、OpenCode、Cline、Roo Code 的可编辑请求头预设，也支持手动填写；额外头需在 Magpie 供应商中配置 `passHeaders`。
+- 高级设置提供 Codex CLI、OpenCode、Cline、Roo Code 的可编辑请求头预设，也支持手动填写；额外头需在 Magpie 供应商中配置 `passHeaders`。
 - 展示候选排名、模型家族和部分样本等状态。
 - 跟随 Magpie 的语言、主题和壁纸，支持本地服务重启后自动恢复。
 - 本地历史、JSON 导出与复制；紧凑列表、键盘切换与窄屏布局。

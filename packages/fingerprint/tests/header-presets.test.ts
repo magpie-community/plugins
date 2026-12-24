@@ -3,7 +3,7 @@ import { headerPresets, presetHeaderText } from '../src/header-presets';
 import { parseRequestHeaders } from '../src/request-headers';
 
 test('every client preset produces valid, bounded inference headers with source provenance', () => {
-  for (const id of ['codex-cli', 'claude-code', 'opencode', 'cline', 'roo-code'])
+  for (const id of ['codex-cli', 'opencode', 'cline', 'roo-code'])
     expect(headerPresets.some((preset) => preset.id === id)).toBe(true);
   expect(new Set(headerPresets.map((preset) => preset.id)).size).toBe(headerPresets.length);
   for (const preset of headerPresets) {
@@ -18,6 +18,14 @@ test('every client preset produces valid, bounded inference headers with source 
     expect(preset.version).toMatch(/^\d+\.\d+\.\d+/);
     expect(preset.sources.length).toBeGreaterThan(0);
     for (const source of preset.sources) expect(new URL(source).protocol).toBe('https:');
+  }
+});
+
+test('no preset passes a batch off as Claude Code', () => {
+  for (const preset of headerPresets) {
+    const headers = parseRequestHeaders(presetHeaderText(preset));
+    expect(headers['user-agent']).not.toMatch(/^claude/i);
+    expect(headers['x-app']).toBeUndefined();
   }
 });
 
