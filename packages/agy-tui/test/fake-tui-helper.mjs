@@ -194,6 +194,9 @@ rl.on("line", (line) => {
     // FAKE_TUI_LOG: more of agy's log, as it writes it while starting (its
     // renewal of the sign-in, plugins#2305)
     if (process.env.FAKE_TUI_LOG) fs.appendFileSync(logFile, process.env.FAKE_TUI_LOG.replace(/\n?$/, "\n"))
+    // FAKE_TUI_LOG_LATER: what it logs 2 s after that (the model it settles
+    // on once it has the account's models, plugins#2926)
+    if (process.env.FAKE_TUI_LOG_LATER) setTimeout(() => fs.appendFileSync(logFile, process.env.FAKE_TUI_LOG_LATER.replace(/\n?$/, "\n")), 2_000)
     const fetched = () => { fs.appendFileSync(logFile, "I Experiments refreshed after login\n"); experiments = true }
     const after = Number(process.env.FAKE_TUI_EXPERIMENTS_MS) || 0
     if (!process.env.FAKE_TUI_NO_EXPERIMENTS) after ? setTimeout(fetched, after) : fetched()
