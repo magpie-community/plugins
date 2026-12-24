@@ -87,7 +87,7 @@ const OMP_EVAL = { name: "eval", description: "Run code", input_schema: { type: 
 const OMP_BASH = { name: "bash", description: "Run a command", input_schema: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } }
 const HUNDRED_TWENTY = Array.from({ length: 120 }, (_, i) => `row ${i + 1}`).join("\n") + "\n"
 
-async function callThrough(kit, name, args, system = "You are a test agent.") {
+async function callThrough(kit, name, args, system = "You are a test agent.", headers = {}) {
   let reply
   kit.prompts.push(async (agent) => {
     const [proc] = [...kit.module.__agyTestAllProcs]
@@ -95,7 +95,7 @@ async function callThrough(kit, name, args, system = "You are a test agent.") {
     if (reply?.result) await agent.text("read it")
   })
   const body = baseBody({ system, tools: [OMP_READ, OMP_EVAL, OMP_BASH] })
-  const result = await readSse(await kit.request(body))
+  const result = await readSse(await kit.request(body, { headers }))
   return { reply, result }
 }
 
@@ -157,6 +157,42 @@ test("a command that does more than read a saved output is told how to read it, 
       assert.match(reply.result.content[0].text, /output\.txt is where this session saves tool outputs[\s\S]* with read on that path/, place)
     } finally {
       await kit.dispose()
+    }
+  }
+})
+
+// magpie says which requests come from another computer (jian_man58203 on X):
+// the folder such a one names is that computer's
+test("a request from another computer is always told its own folder and system", async () => {
+  for (const said of ["header", "prompt"]) {
+    for (const from of ["here", "elsewhere"]) {
+      const kit = await createBridgeKit()
+      try {
+        const system = said === "prompt" ? `You are a test agent.\n - Primary working directory: ${kit.tmp}` : undefined
+        const headers = {
+          ...(said === "header" ? { "x-magpie-work-dir": encodeURIComponent(kit.tmp) } : {}),
+          ...(from === "elsewhere" ? { "x-magpie-caller-elsewhere": "1" } : {}),
+        }
+        let folder
+        const { reply, result } = await callThrough(kit, "bash", (dir, session) => {
+          folder = [...kit.module.__agyTestAllProcs][0].workDir
+          return { command: `grep -n 'row 7' ${spill(dir, HUNDRED_TWENTY, session)}` }
+        }, system, headers)
+        const label = `${said}, ${from}`
+        const call = result.content.find((item) => item.type === "tool_use")
+        assert.equal(folder, from === "here" ? kit.tmp : null, label)
+        const sent = kit.acpLog.filter((entry) => entry.method === "session/prompt").flatMap((entry) => entry.params.prompt).map((part) => part.text ?? "").join("\n")
+        assert.ok(sent.includes(JSON.stringify(kit.tmp)) && sent.includes("where every tool runs"), label)
+        if (from === "here") {
+          assert.equal(reply, undefined, label)
+          assert.equal(call?.name, "bash", label)
+        } else {
+          assert.equal(call, undefined, label)
+          assert.match(reply?.result?.content?.[0]?.text ?? "", /output\.txt is where this session saves tool outputs/, label)
+        }
+      } finally {
+        await kit.dispose()
+      }
     }
   }
 })

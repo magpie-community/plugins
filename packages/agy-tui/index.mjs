@@ -76,13 +76,29 @@ const INSTRUCTIONS = "Answer in text. Every tool is turned off in this session."
 // tool's), each the tool the conversation calls <name>. This text goes to
 // Google as a workspace rule, so it names nothing but agy and the tools.
 const MCP_FUNCTIONS = `mcp_${MCP_SERVER}_*`
-const TOOL_INSTRUCTIONS = `agy's own tools are turned off in this session. The user's tools are given to you as ${MCP_FUNCTIONS.slice(0, -1)}<name>: each is the tool the conversation calls <name>, run on the user's computer. Call them when the task needs one.`
-function sessionInstructions(withTools, pdfDir) {
-  if (!pdfDir) return withTools ? TOOL_INSTRUCTIONS : INSTRUCTIONS
+const TOOL_INSTRUCTIONS = `The user's tools are given to you as ${MCP_FUNCTIONS.slice(0, -1)}<name>: each is the tool the conversation calls <name>, run on the user's computer. Call them when the task needs one.`
+// An agy started with a conversation that has anything in it (--conversation:
+// a chat carried on, or a long one seeded) tells its model, before the
+// message, "[Notice] All your subagents and background tasks have been
+// stopped due to server restart ...". agy 1.5.32 goes by the conversation
+// having steps, not by anything having run, so nothing left in its store
+// keeps the notice away. It is about that agy alone: the user's tools, and
+// the subagents and commands the model started with them, run on in the
+// client. Models took it for theirs, and stopped or started again work that
+// was going well (distinceeeee on X).
+const RESTART_NOTE = "A notice that your subagents and background tasks have been stopped due to a server restart is about agy's own process only: the user's tools, and any work started with them, were not stopped by it, so don't stop or start any of that work again because of it."
+// noticeNote: false for a conversation that began before RESTART_NOTE was
+// in this text, which goes on with the words it began with (launch).
+function sessionInstructions(withTools, pdfDir, noticeNote) {
   if (!withTools) {
-    return `Answer in text. Every tool is turned off in this session except read_file, which is enabled only to read the attached PDF files under ${pdfDir}. Read any attached PDF with read_file before answering.`
+    return pdfDir
+      ? `Answer in text. Every tool is turned off in this session except read_file, which is enabled only to read the attached PDF files under ${pdfDir}. Read any attached PDF with read_file before answering.`
+      : INSTRUCTIONS
   }
-  return `agy's own tools are turned off in this session except read_file, which is enabled only to read the attached PDF files under ${pdfDir}. Read any attached PDF with read_file before answering. The user's tools are given to you as ${MCP_FUNCTIONS.slice(0, -1)}<name>: each is the tool the conversation calls <name>, run on the user's computer. Call them when the task needs one.`
+  const own = pdfDir
+    ? `agy's own tools are turned off in this session except read_file, which is enabled only to read the attached PDF files under ${pdfDir}. Read any attached PDF with read_file before answering.`
+    : "agy's own tools are turned off in this session."
+  return [own, TOOL_INSTRUCTIONS, ...(noticeNote ? [RESTART_NOTE] : [])].join(" ")
 }
 
 // What agy 1.5's footer says: waiting for a message, and in a turn.
@@ -3171,6 +3187,13 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
   }).filter(([, keys]) => keys.length > 0))
   const ws = folderAt(place?.ws, "agy-tui-")
   const pdfDir = readPdf ? path.join(ws, "attachments") : null
+  // The instructions are ahead of the chat, so new words in them miss the
+  // model's cache for all of it: a conversation that began without
+  // RESTART_NOTE (its place, kept by an older version, doesn't say it has
+  // it) goes on without, as long as it has its folder. In another one the
+  // cache is lost anyway. The mark's name has no word a chat would: the
+  // list is checked to keep none of a chat's words.
+  const noticeNote = !place || place.noticeNote === true || ws !== place.ws
   // agy's default agent, never --agent: the instructions in AGENTS.md, agy's
   // bundled skills left out, and a PreToolUse hook that denies every call of
   // agy's own tools (what the old agent's `tools: []` did); with tools, the
@@ -3181,7 +3204,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
   try {
     if (pdfDir) fs.mkdirSync(pdfDir, { recursive: true, mode: 0o700 })
     hookEnv = await writeDefaultAgentFiles(ws, {
-      instructions: sessionInstructions(withTools, pdfDir),
+      instructions: sessionInstructions(withTools, pdfDir, noticeNote),
       allowed: withTools ? [MCP_FUNCTIONS] : [],
       geminiDir: path.join(home, ".gemini"),
       pdfDir,
@@ -4354,7 +4377,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
           // one whose screen is drawn wrong would wait for its prompt again
           // Never keep a readPdf terminal alive as a spare past its own turn.
           const reused = !readPdf && !ended && !cleaning && !drifted && leaveSpare(key, next, terminal, promptKind(screen) === "question")
-          keep(home, scope, turn.messages, id, [last.text, joined(since(turn, live.text), last.more)], { ws, ownHome }, reused ? key : null, reused ? null : leaving(cleanup()))
+          keep(home, scope, turn.messages, id, [last.text, joined(since(turn, live.text), last.more)], { ws, ownHome, ...(noticeNote ? { noticeNote } : {}) }, reused ? key : null, reused ? null : leaving(cleanup()))
         } else {
           await leaving(cleanup().then(() => forgetOwned(id)))
         }
@@ -5832,7 +5855,7 @@ function keptOf(home) {
         continue
       }
       if (typeof e?.key !== "string" || !CONVERSATION_ID.test(String(e?.id ?? "")) || !Array.isArray(e.replies) || !Number.isFinite(e.at)) continue
-      const place = { ws: typeof e.place?.ws === "string" ? e.place.ws : null, ownHome: typeof e.place?.ownHome === "string" ? e.place.ownHome : null }
+      const place = { ws: typeof e.place?.ws === "string" ? e.place.ws : null, ownHome: typeof e.place?.ownHome === "string" ? e.place.ownHome : null, ...(e.place?.noticeNote === true ? { noticeNote: true } : {}) }
       // a lent checkpoint whose snapshot is gone has nothing to give
       if (e.lent === true && !hasSnapshot(home, e.id)) continue
       // no agy of this process has had it: nothing to wait for (plugins#2589)

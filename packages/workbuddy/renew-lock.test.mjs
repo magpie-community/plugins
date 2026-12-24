@@ -26,6 +26,7 @@ afterEach(() => {
     h._internal.refusedRefresh.clear()
     h._internal.renewed.clear()
     h._internal.aheadHeld.clear()
+    h._internal.agedTurns.clear()
     h._internal.unsavedSignIns.clear()
   }
 })
@@ -178,6 +179,7 @@ test("a day-old sign-in another host renewed: a host whose lock fails spends not
   // the lock holds again, and B's wait is over: it takes the saved r2
   failing = false
   hostB._internal.aheadHeld.clear()
+  hostB._internal.agedTurns.clear()
   const rb2 = await opts.fetch("https://copilot.tencent.com/v2/chat/completions", { method: "POST", body: "{}" })
   expect(rb2.status).toBe(200)
   expect(v.spent).toEqual(["r1"])

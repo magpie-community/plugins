@@ -466,9 +466,12 @@ html[data-magpie-wall] .cw details[open] > summary {
   .cw-head-wrap { position: absolute; top: 0; left: 0; right: 0; }
   .cw-virt .cw-scroll::before { content: ""; display: block; height: var(--cw-head, 36px); }
   .cw-virt .cw-rail { top: calc(var(--cw-head, 36px) + 4px); }
-  .cw-virt .cw details[open] > summary { top: calc(var(--cw-head, 36px) + 4px); }
+  .cw-virt .cw :is(details[open] > summary, tr:has(details[open]) .cw-who) { top: calc(var(--cw-head, 36px) + 4px); }
 }
 @media (max-width: 899px) {
+  /* The page scrolls here: a box that could scroll would keep the pill and the
+     contributor from staying at the page's top */
+  .table-wrap { overflow: clip; }
   .cw-scroll { overflow: visible; padding-right: 0; }
   .cw-rail { display: none !important; }
 }
@@ -496,6 +499,9 @@ html[data-magpie-wall] .cw details[open] > summary {
 .cw-err-retry:hover { border-color: var(--ink3); }
 /* Avatar + name stay side-by-side; title & source/card/bird sit flush-left aligned with avatar (chen B19-3) */
 .cw-who { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+/* Whose list it is stays beside it while an opened one scrolls by, level with
+   its pill, until the next contributor pushes it off (chen, B005) */
+.cw tr:has(details[open]) .cw-who { position: sticky; top: 4px; }
 .cw-who-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .cw-who-name { min-width: 0; line-height: 1.3; }
 .cw-who-meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
@@ -512,6 +518,33 @@ html[data-magpie-wall] .cw details[open] > summary {
   font-size: 13px; font-weight: 600; color: var(--ink2);
   object-fit: cover; margin-top: 0;
 }
+/* Someone's picture, large, in the middle of the page (chen, B007) */
+.cw-list img.cw-av { cursor: zoom-in; }
+.cw-zoom {
+  position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
+  margin: 0; padding: 0; border: 0; background: none; overflow: hidden; outline: none;
+  cursor: zoom-out; touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.cw-zoom[open] { display: grid; place-items: center; }
+.cw-zoom::backdrop { background: none; }
+.cw-zoom-bg {
+  position: absolute; inset: 0;
+  background: color-mix(in srgb, var(--bg) 62%, transparent);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+}
+html[data-no-frost] .cw-zoom-bg {
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.cw-zoom-pic {
+  position: relative; width: min(320px, 72vmin); aspect-ratio: 1; overflow: hidden;
+  border-radius: 20px; background: var(--card); box-shadow: var(--shadow);
+}
+.cw-zoom-pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.cw-zoom-pic .lg { opacity: 0; transition: opacity .18s ease; }
+.cw-zoom-pic .lg.on { opacity: 1; }
 .cw-t { color: var(--ink2); font-size: 12px; font-weight: 500; }
 .cw-via { color: var(--ink3); font-size: 11.5px; }
 .cw-count { margin-left: 1px; color: var(--ink3); font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }

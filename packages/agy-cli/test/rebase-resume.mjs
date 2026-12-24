@@ -307,6 +307,8 @@ test("a host that starts while the old one stops resumes the rebase entry only o
     assert.match(seen.prompts[0], /not in the client's conversation/)
     assert.equal(seen.prompts[0].split("start the task").length, 2, "no replay")
     await (await pending).text()
+    // it keeps the words its instructions began with (session-continuity)
+    assert.match(fs.readFileSync(path.join(entry.workspace, "AGENTS.md"), "utf8"), /due to a server restart is about Antigravity's own process only/)
     // the old host left the folder to the host that resumed in it
     assert.ok(fs.existsSync(entry.workspace), "the resumed session's folder is not removed by the old host")
   })

@@ -38,6 +38,9 @@ on the request's answer). A clean usage read takes the mark off.
   asks, `POST /v1/generate`, in the CLI's own format (command-code
   1.96.1 and its headers). The plugin's `fetch` handles this:
   - It turns OpenCode's chat completion into that format.
+  - The working directory and the git repository it names are the agent's,
+    as magpie tells them, and the system is the one it runs on: a request
+    from another computer is always told its own folder and system.
   - It turns the line-by-line reply back into a chat completion, streamed
     or not.
   - Failures keep their statuses: a model the plan lacks is a 403, running

@@ -366,6 +366,24 @@ describe.skipIf(isWin)("handle() end-to-end PDF staging and least-privilege perm
     const replyPdf = await resPdf.json()
     expect(replyPdf.choices[0].message.content).toBe("the fake's answer")
 
+    // without tools nothing is said of agy's restart notice; with the user's
+    // tools the same PDF text says it isn't about them
+    const readsOnly = `is turned off in this session except read_file, which is enabled only to read the attached PDF files under ${expectedAtt}. Read any attached PDF with read_file before answering.`
+    expect(recPdf.agentsMd).toBe(`Answer in text. Every tool ${readsOnly}\n`)
+    fs.rmSync(record, { force: true })
+    const resTools = await handle(home, "agy-tui://local/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "gemini-4-neon",
+        messages: [{ role: "user", content: [{ type: "text", text: "Summarize, with tools." }, { type: "file", file: { filename: "spec.pdf", file_data: `data:application/pdf;base64,${SAMPLE_B64}` } }] }],
+        tools: [{ type: "function", function: { name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } } } } }],
+      }),
+    })
+    expect(resTools.status).toBe(200)
+    await resTools.text()
+    const recTools = JSON.parse(fs.readFileSync(record, "utf8"))
+    expect(recTools.agentsMd).toBe(`agy's own tools are turned off in this session except read_file, which is enabled only to read the attached PDF files under ${path.join(recTools.dir, "attachments")}. Read any attached PDF with read_file before answering. The user's tools are given to you as mcp_tools_<name>: each is the tool the conversation calls <name>, run on the user's computer. Call them when the task needs one. A notice that your subagents and background tasks have been stopped due to a server restart is about agy's own process only: the user's tools, and any work started with them, were not stopped by it, so don't stop or start any of that work again because of it.\n`)
+
     // 2. Normal text turn on Gemini: read_file(*) stays denied and no --pdf-dir
     fs.rmSync(record, { force: true })
     const resPlain = await handle(home, "agy-tui://local/chat/completions", {

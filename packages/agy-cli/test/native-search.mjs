@@ -133,6 +133,7 @@ for (const stream of [true, false]) {
       assert.match(gate(seen), /'search_web'/)
       assert.doesNotMatch(gate(seen), /'run_command'|'view_file'/)
       assert.match(seen.agent, /but for search_web/)
+      assert.match(seen.agent, /due to a server restart is about Antigravity's own process only/)
       // the blocks in the order agy said them
       assert.deepEqual(parsed.content.map((b) => b.type), ["text", "server_tool_use", "web_search_tool_result", "text"])
       const [, use, result, answer] = parsed.content

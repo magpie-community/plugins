@@ -91,6 +91,7 @@ test("view_file is agy's tool only in a conversation that carries a video or aud
     assert.equal(kit.acpSpawns.length, 2)
     assert.equal(agentTools(kit, prompts(kit).at(-1)), WITH_MEDIA)
     assert.match(promptText(prompts(kit).at(-1)), /hello[\s\S]*The user attached a video/)
+    assert.match(fs.readFileSync(path.join(workspaceOf(kit, prompts(kit).at(-1)), "AGENTS.md"), "utf8"), /but for read_file[\s\S]*due to a server restart is about Antigravity's own process only/)
 
     // a request with no video never runs in an agy that has view_file
     const stateless = (content) => baseBody({ stream: false, tools: [], messages: [{ role: "user", content }] })
