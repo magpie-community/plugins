@@ -42,13 +42,39 @@ export const EFFORTS = [
   ["最高", "max"],
 ]
 
+// ALIASES are the names other builds of Doubao give a level it already had:
+// the 147 build of 豆包工作 renamed them 较快 / 均衡 / 深度 (#2618).
+export const ALIASES = { "较快": "低", "均衡": "中", "深度": "高" }
+
+// levelOf is the name of the level a build of Doubao means: its own name for
+// a level it knows, "" for a name that is none.
+export function levelOf(name) {
+  const n = String(name ?? "").trim()
+  if (EFFORTS.some(([x]) => x === n)) return n
+  return ALIASES[n] ?? ""
+}
+
+// namesOf are the names a level goes by: its own, and the ones other builds
+// use for it.
+export function namesOf(name) {
+  const l = levelOf(name)
+  if (!l) return []
+  return [l, ...Object.keys(ALIASES).filter((a) => ALIASES[a] === l)]
+}
+
+// effortOf is the OpenAI reasoning_effort of a level, by any of its names.
+export function effortOf(name) {
+  const l = levelOf(name)
+  return EFFORTS.find(([x]) => x === l)?.[1] ?? ""
+}
+
 // effortFor turns a client's reasoning_effort into one of a model's
 // 推理强度 names: the same level when the model has it, else the nearest,
 // the higher one on a tie. none and minimal ask for the lowest. "" when the
 // client asked for nothing (or the model has no levels): the model's own
 // default stays.
 export function effortFor(asked, efforts) {
-  const list = (efforts ?? []).filter((e) => EFFORTS.some(([n]) => n === e))
+  const list = (efforts ?? []).map((e) => levelOf(e)).filter(Boolean)
   const want = String(asked ?? "").trim().toLowerCase()
   if (!want || !list.length) return ""
   const rank = (name) => EFFORTS.findIndex(([n]) => n === name)
@@ -368,6 +394,31 @@ const dismiss = async () => {
   for (const t of ["pointerdown", "mousedown", "pointerup", "mouseup"]) at.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, view: window, pointerType: "mouse" }));
   await wait(200);
 };
+// devices are the device mentions in the editor: the 147 build of 豆包工作
+// keeps the mode there (an inputEngineMention node with a device's label)
+// instead of on a button (#2618).
+const devices = () => {
+  const out = [];
+  const ed = $(".ProseMirror") && $(".ProseMirror").editor;
+  if (!ed || typeof ed.getJSON !== "function") return out;
+  let doc = null;
+  try { doc = ed.getJSON(); } catch { return out; }
+  const walk = (n) => {
+    if (!n || typeof n !== "object") return;
+    if (n.type === "inputEngineMention") {
+      const a = n.attrs || {};
+      const id = String(a.id || "");
+      if (a.mentionType === "device" || id.startsWith("environment://device")) out.push(n);
+      return;
+    }
+    for (const c of n.content || []) walk(c);
+  };
+  walk(doc);
+  return out;
+};
+// device is the label of the device the editor mentions, "" when it mentions
+// none.
+const device = () => String((devices()[0] || {}).attrs?.label ?? "").trim();
 const message = (el) => {
   if (!el) return null;
   const k = Object.keys(el).find((k) => k.startsWith("__reactFiber"));
@@ -485,6 +536,14 @@ export const CLOUD = js(`
     }
     return last;
   };
+  // The 147 build of 豆包工作 has no mode button: the device the task runs
+  // on is a mention in the editor, and there is nothing to switch then
+  // (#2618). The plugin claims no cloud either: where the task runs is what
+  // the task's own messages say (READ), and a task that leaves the cloud is
+  // stopped there. The button is looked for a moment first: the page
+  // replaces it as it renders (#1908).
+  for (let i = 0; i < 5 && !modeBtn(); i++) await wait(100);
+  if (!modeBtn()) return "";
   const now = await settled();
   if (now === null) return "no mode button";
   if (cloud(now)) return "";
@@ -532,7 +591,7 @@ const escapeMenus = async (page) => {
 // sits at the top level; a model's submenu (推理强度, 上下文窗口) is narrower.
 const MAIN_MENU = '(() => { const ms = $$("[role=menu]").filter((m) => { const r = m.getBoundingClientRect(); return r.width > 0 && r.height > 0 && $$("[role=menuitem]", m).length; }); return ms.reduce((a, b) => (!a || b.getBoundingClientRect().width > a.getBoundingClientRect().width ? b : a), null); })()'
 const EFFORT_ROW = '(() => { const ms = $$("[role=menu]").filter((m) => { const r = m.getBoundingClientRect(); return r.width > 0 && r.height > 0 && $$("[role=menuitem]", m).length; }); for (const m of ms) { const it = $$("[role=menuitem]", m).find((e) => e.innerText.includes("推理强度")); if (it) return it; } return null; })()'
-const levelExpr = (name) => `(() => { const ms = $$("[role=menu]").filter((m) => { const r = m.getBoundingClientRect(); return r.width > 0 && r.height > 0 && $$("[role=menuitem]", m).length; }); for (const m of ms) { const it = $$("[role=menuitem]", m).find((e) => (e.innerText.split("\\n")[0] || "").trim() === ${JSON.stringify(name)}); if (it) return it; } return null; })()`
+const levelExpr = (names) => `(() => { const NAMES = ${JSON.stringify(names)}; const ms = $$("[role=menu]").filter((m) => { const r = m.getBoundingClientRect(); return r.width > 0 && r.height > 0 && $$("[role=menuitem]", m).length; }); for (const m of ms) { const it = $$("[role=menuitem]", m).find((e) => NAMES.includes((e.innerText.split("\\n")[0] || "").trim())); if (it) return it; } return null; })()`
 // centre gives the point in the page to click or hover for the element expr
 // finds; with scroll the element is first scrolled into view (a long model
 // list scrolls inside its own popup).
@@ -578,13 +637,16 @@ export const pickModel = (label) =>
   const first = (e) => e.innerText.split("\\n")[0].trim();
   const badge = (t) => t.startsWith(label + " ") && /^(限时|优惠|小额|免费|新|热|推荐|hot|new|beta|[\\d.]+\\s*[x×倍]|[x×]\\s*[\\d.]+)/i.test(t.slice(label.length + 1).trim());
   press(b);
-  let it;
+  let it, open = false;
   for (let i = 0; i < 20 && !it; i++) {
     await wait(100);
     const rows = $$("[role=menu] [role=menuitem]").filter((e) => e.getAttribute("aria-haspopup") !== "menu");
+    open = open || rows.length > 0;
     it = rows.find((e) => first(e) === label) || rows.find((e) => badge(first(e)));
   }
-  if (!it) { esc(); return "no " + label + " in the model menu"; }
+  // the menu never opened: the page opens it only on a trusted click, and
+  // the caller drives it through DevTools then (#2618)
+  if (!it) { esc(); return open ? "no " + label + " in the model menu" : "trusted"; }
   if (it.innerText.includes("升级")) { esc(); return "upgrade"; }
   press(it);
   await wait(200);
@@ -635,69 +697,93 @@ const pickModelAt = async (page, label) => {
 // input: such a page answers "trusted" here and effortAt below drives it.
 export const EFFORT = (name) =>
   js(`
-  const name = ${JSON.stringify(name)};
+  const want = ${JSON.stringify(levelOf(name) || name)};
+  const NAMES = ${JSON.stringify(namesOf(name))};
   const b = $("[data-testid=chat_input_action_model]");
   if (!b) return "no model button";
   if (!$("[data-testid=chat_input_action_mode]") && $("[data-testid=config-action-toolbar] button[aria-haspopup=menu]")) return "trusted";
   // the level is the line that names one, whichever of the button's layouts
   // Doubao uses: reading the second line alone said "stayed " and failed
-  // every request once the model's name left the button
-  const LEVELS = ["低", "中", "高", "极高", "最高"];
-  const now = () => b.innerText.split("\\n").map((x) => x.trim()).filter(Boolean).find((x) => LEVELS.includes(x)) || "";
-  if (now() === name) return "";
+  // every request once the model's name left the button. The 147 build
+  // renamed the levels (较快 / 均衡 / 深度), so the readback knows both
+  // their names (#2618).
+  const LEVELS = ["低", "中", "高", "极高", "最高", "较快", "均衡", "深度"];
+  const CANON = {"较快":"低","均衡":"中","深度":"高"};
+  const now = () => { const t = b.innerText.split("\\n").map((x) => x.trim()).filter(Boolean).find((x) => LEVELS.includes(x)); return t ? (CANON[t] || t) : ""; };
+  if (now() === want) return "";
   const esc = () => { for (let i = 0; i < 2; i++) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); };
+  const first = (e) => (e.innerText.split("\\n")[0] || "").trim();
   press(b);
-  let row;
-  for (let i = 0; i < 20 && !row; i++) { await wait(100); row = $$("[role=menu] [role=menuitem]").find((e) => e.getAttribute("aria-haspopup") === "menu" && e.innerText.includes("推理强度")); }
-  if (!row) { esc(); return "no 推理强度 in the model menu"; }
-  for (const t of ["pointerenter", "pointermove", "pointerover"]) row.dispatchEvent(new PointerEvent(t, { bubbles: true, pointerType: "mouse" }));
-  row.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-  let it;
-  for (let i = 0; i < 20 && !it; i++) { await wait(100); it = $$("[role=menu]").filter((m) => !m.contains(row)).flatMap((m) => $$("[role=menuitem]", m)).find((e) => e.innerText.split("\\n")[0].trim() === name); }
-  if (!it) { esc(); return "no " + name + " under 推理强度"; }
+  // the 推理强度 submenu of the older builds, or a row of the model menu
+  // itself: the 147 build moved the levels into the menu (#2618)
+  let row, it, open = false;
+  for (let i = 0; i < 20 && !row && !it; i++) {
+    await wait(100);
+    const items = $$("[role=menu] [role=menuitem]");
+    open = open || items.length > 0;
+    it = items.find((e) => NAMES.includes(first(e)));
+    if (!it) row = items.find((e) => e.getAttribute("aria-haspopup") === "menu" && e.innerText.includes("推理强度"));
+  }
+  if (!it) {
+    // the menu never opened: the page opens it only on a trusted click, and
+    // the caller drives it through DevTools then (#2618)
+    if (!row) { esc(); return open ? "no 推理强度 in the model menu" : "trusted"; }
+    for (const t of ["pointerenter", "pointermove", "pointerover"]) row.dispatchEvent(new PointerEvent(t, { bubbles: true, pointerType: "mouse" }));
+    row.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    for (let i = 0; i < 20 && !it; i++) { await wait(100); it = $$("[role=menu]").filter((m) => !m.contains(row)).flatMap((m) => $$("[role=menuitem]", m)).find((e) => NAMES.includes(first(e))); }
+    if (!it) { esc(); return "no " + want + " under 推理强度"; }
+  }
   press(it);
-  for (let i = 0; i < 10 && now() !== name; i++) await wait(100);
+  for (let i = 0; i < 10 && now() !== want; i++) await wait(100);
   await dismiss();
-  return now() === name ? "" : "推理强度 stayed " + now();
+  return now() === want ? "" : "推理强度 stayed " + now();
 `)
 
 // effortAt is EFFORT for Doubao 2.40: 推理强度 sits in the hovered model
 // row's own card and opens its levels on hover; the level is clicked there.
 const effortAt = async (page, name) => {
-  const levelOf = () => page.eval(js(`
+  const want = levelOf(name) || name
+  const NAMES = namesOf(name)
+  const level = async () => {
+    const t = await page.eval(js(`
     const b = $("[data-testid=chat_input_action_model]");
     if (!b) return null;
-    const LEVELS = ${JSON.stringify(EFFORTS.map(([n]) => n))};
+    const LEVELS = ${JSON.stringify([...EFFORTS.map(([n]) => n), ...Object.keys(ALIASES)])};
     return b.innerText.split("\\n").map((x) => x.trim()).filter(Boolean).find((x) => LEVELS.includes(x)) || "";
   `))
-  const now = await levelOf()
+    return t === null ? null : ALIASES[t] || t
+  }
+  const now = await level()
   if (now === null) return "no model button"
-  if (now === name) return ""
+  if (now === want) return ""
   const opened = await openModelMenu(page)
   if (opened) return opened
-  let rowAt = await centre(page, EFFORT_ROW)
-  if (!rowAt) {
-    const model = await page.eval(js(`const b = $("[data-testid=chat_input_action_model]"); return b ? (b.innerText.split("\\n")[0] || "").trim() : "";`))
-    const cur = await centre(page, `(() => { const menu = ${MAIN_MENU}; if (!menu) return null; const rows = $$("[role=menuitem]", menu); const first = (e) => (e.innerText.split("\\n")[0] || "").trim(); return rows.find((e) => first(e) === ${JSON.stringify(model)}) || rows.find((e) => e.querySelectorAll("svg").length > 1); })()`, true)
-    if (!cur) { await escapeMenus(page); return "no 推理强度 in the model menu" }
-    await pointerHover(page, cur.x, cur.y)
-    for (let i = 0; i < 20 && !rowAt; i++) {
+  // the 147 build: the levels are rows of the model menu themselves (#2618)
+  let opt = await centre(page, levelExpr(NAMES))
+  if (!opt) {
+    let rowAt = await centre(page, EFFORT_ROW)
+    if (!rowAt) {
+      const model = await page.eval(js(`const b = $("[data-testid=chat_input_action_model]"); return b ? (b.innerText.split("\\n")[0] || "").trim() : "";`))
+      const cur = await centre(page, `(() => { const menu = ${MAIN_MENU}; if (!menu) return null; const rows = $$("[role=menuitem]", menu); const first = (e) => (e.innerText.split("\\n")[0] || "").trim(); return rows.find((e) => first(e) === ${JSON.stringify(model)}) || rows.find((e) => e.querySelectorAll("svg").length > 1); })()`, true)
+      if (!cur) { await escapeMenus(page); return "no 推理强度 in the model menu" }
+      await pointerHover(page, cur.x, cur.y)
+      for (let i = 0; i < 20 && !rowAt; i++) {
+        await sleep(100)
+        rowAt = await centre(page, EFFORT_ROW)
+      }
+    }
+    if (!rowAt) { await escapeMenus(page); return "no 推理强度 in the model menu" }
+    await pointerHover(page, rowAt.x, rowAt.y)
+    for (let i = 0; i < 20 && !opt; i++) {
       await sleep(100)
-      rowAt = await centre(page, EFFORT_ROW)
+      opt = await centre(page, levelExpr(NAMES))
     }
   }
-  if (!rowAt) { await escapeMenus(page); return "no 推理强度 in the model menu" }
-  await pointerHover(page, rowAt.x, rowAt.y)
-  let opt
-  for (let i = 0; i < 20 && !opt; i++) {
-    await sleep(100)
-    opt = await centre(page, levelExpr(name))
-  }
-  if (!opt) { await escapeMenus(page); return "no " + name + " under 推理强度" }
+  if (!opt) { await escapeMenus(page); return "no " + want + " under 推理强度" }
   await pointerClick(page, opt.x, opt.y)
-  for (let i = 0; i < 15 && (await levelOf()) !== name; i++) await sleep(100)
+  for (let i = 0; i < 15 && (await level()) !== want; i++) await sleep(100)
   await escapeMenus(page)
-  return (await levelOf()) === name ? "" : "推理强度 stayed " + (await levelOf())
+  return (await level()) === want ? "" : "推理强度 stayed " + (await level())
 }
 
 // MENU reads the model list off the app's own menu: press the model button,
@@ -718,8 +804,10 @@ export const MENU = js(`
   }
   if (!menu) return { error: "no model menu" };
   await wait(250);
+  const LEVELS = ${JSON.stringify([...EFFORTS.map(([n]) => n), ...Object.keys(ALIASES)])};
   const rows = $$("[role=menuitem]", menu)
     .filter((e) => e.getAttribute("aria-haspopup") !== "menu")
+    .filter((e) => !LEVELS.includes((e.innerText.split("\\n")[0] || "").trim()))
     .map((e) => { const l = e.innerText.split("\\n").map((x) => x.trim()).filter(Boolean); return { label: l[0] || "", lines: l.slice(1), upgrade: e.innerText.includes("升级") }; })
     .filter((r) => r.label);
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -737,8 +825,9 @@ const readMenuAt = async (page) => {
     const menu = ${MAIN_MENU};
     if (!menu) return { error: "no model menu" };
     await wait(250);
+    const LEVELS = ${JSON.stringify([...EFFORTS.map(([n]) => n), ...Object.keys(ALIASES)])};
     const rows = $$("[role=menuitem]", menu)
-      .filter((e) => { const l = (e.innerText.split("\\n")[0] || "").trim(); return l && !/^(推理强度|上下文窗口|更多|查看更多)/.test(l); })
+      .filter((e) => { const l = (e.innerText.split("\\n")[0] || "").trim(); return l && !/^(推理强度|上下文窗口|更多|查看更多)/.test(l) && !LEVELS.includes(l); })
       .map((e) => { const l = e.innerText.split("\\n").map((x) => x.trim()).filter(Boolean); return { label: l[0] || "", lines: l.slice(1), upgrade: e.innerText.includes("升级") }; })
       .filter((r) => r.label);
     return { rows };
@@ -755,7 +844,12 @@ export const fill = (text) =>
   const ed = $(".ProseMirror") && $(".ProseMirror").editor;
   if (!ed) return -1;
   const lines = ${JSON.stringify(String(text).split("\n"))};
-  ed.chain().clearContent(true).insertContent(lines.map((l) => ({ type: "paragraph", content: l ? [{ type: "text", text: l }] : [] }))).focus("end").run();
+  // the device the task runs on is a mention in the editor on the 147 build
+  // of 豆包工作 (#2618): clearing the editor would drop it, so the device
+  // mentions are written again with the prompt
+  const kept = devices().map((n) => ({ type: "paragraph", content: [n] }));
+  const paragraphs = lines.map((l) => ({ type: "paragraph", content: l ? [{ type: "text", text: l }] : [] }));
+  ed.chain().clearContent(true).insertContent(kept.concat(paragraphs)).focus("end").run();
   return ed.getText({ blockSeparator: "\\n" }).length;
 `)
 
@@ -895,10 +989,13 @@ export const READ = js(`
     }
   }
   // 2.40 renamed the mode button's label to 本地运行 / 云端运行 and dropped
-  // its testid; local() still tells them apart by the 云 in 云端运行.
+  // its testid; local() still tells them apart by the 云 in 云端运行. The
+  // 147 build has no mode button at all: the device the task runs on is a
+  // mention in the editor, and that is what is read then (#2618). A device
+  // that is missing says nothing: it is never taken for the cloud.
   const MODE = /^(本地运行|云端运行|本地电脑|云电脑)$/;
   const mb = $("[data-testid=chat_input_action_mode]") || $$("[data-testid=config-action-toolbar] button[aria-haspopup=menu]").find((b) => MODE.test((b.innerText || "").trim()) || MODE.test((b.getAttribute("aria-label") || "").trim()));
-  const mode = mb ? ((mb.innerText || "").trim() || (mb.getAttribute("aria-label") || "").trim()) : "";
+  const mode = mb ? ((mb.innerText || "").trim() || (mb.getAttribute("aria-label") || "").trim()) : device();
   // where the task runs (RUNTIME), from its sent message and its replies:
   // "local" when one says this computer, "cloud" when they say the cloud,
   // "" when none says
@@ -1965,7 +2062,7 @@ export class Doubao {
     if (picked) throw new DoubaoError(`豆包选择模型失败：${picked}`, "doubao_ui")
     // no effort asked: the model's own default, not the level the last
     // request left the app on (the app keeps that)
-    const level = effortFor(effort, m.efforts) || (m.efforts?.includes(m.effort) ? m.effort : "")
+    const level = effortFor(effort, m.efforts) || (m.efforts?.includes(m.effort) ? levelOf(m.effort) || m.effort : "")
     if (level) {
       const why = await page.eval(EFFORT(level))
       const failed = why === "trusted" ? await effortAt(page, level) : why
