@@ -33,6 +33,9 @@ modelInfo.geometryGenerationRsp 的 glbUrl / fbxUrl / plyUrl / 封面 URL 返回
 当前只开 文生3D（text2ModelV3.6，1 次 1 个模型）；图片/多视图类模型需要上传图片，未开放。
 注意：同一账号有任务在跑时再提交会 429（errNo 200013 提交的任务过多），等 pipelineStatus=2 再提交；一次约 3–7 分钟，消耗 1 次今日生成次数。
 
+## 不选模型也能用（普通对话模型 + 工具）
+不用把模型选择器切到「混元3D 文生3D」。选任意普通对话模型，只要 Magpie 的 MCP 路由开着，插件的 3 个工具会通过「插件工具」MCP 服务器（`/mcp/magpie/tools`，服务器名带插件短名前缀）自动出现在 Agent 的工具列表里。对 Agent 说「用混元3D 生成一个…」，它会调 generate → 拿 worksId → 调 status 轮询到 pipelineStatus=2。不会消耗 3D 模型之外的对话额度。
+
 ## 生成工具
 - hunyuan3d_generate：参数 prompt 必填。按已登录账号顺序尝试，成功返回该账号和 worksId。
 - hunyuan3d_status：参数 worksId，返回 get_works_list 的该任务数据。
