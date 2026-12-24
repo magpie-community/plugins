@@ -30,7 +30,7 @@ async function sessionPermissions(home) {
   const binaries = [process.env.MAGPIE_BIN, join(home, '.local/bin/magpie'), 'magpie'].filter(Boolean);
   for (const bin of new Set(binaries)) {
     try {
-      const { stdout } = await exec(bin, ['sessions', 'read'], { timeout: 5000 });
+      const { stdout } = await exec(bin, ['sessions', 'read'], { timeout: 30000 });
       return new Set(Array.from(stdout.matchAll(/^\s*on\s+[^\r\n]+\(([\w-]+)\)\s*$/gmu), (match) => match[1]));
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
