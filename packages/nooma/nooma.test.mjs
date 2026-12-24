@@ -24,6 +24,7 @@ test("points Nooma at magpie with the gateway key and models magpie sends", () =
     gateway: { url: "http://127.0.0.1:3425", v1: "http://127.0.0.1:3425/v1", key: "magpie-key-123" },
     models: [
       { id: "deepseek/deepseek-flash", name: "DeepSeek Flash", context: 128000, output: 8192, images: false, efforts: ["low", "high"] },
+      { id: "google/gemini-2.5-pro", name: "Gemini 2.5 Pro", context: 1000000, output: 65536, images: true, video: true, audio: true, efforts: ["medium"] },
       { id: "", name: "dropped" },
     ],
     agent: { id: "nooma", config: "/home/u/.nooma/magpie-agent.json" },
@@ -35,6 +36,7 @@ test("points Nooma at magpie with the gateway key and models magpie sends", () =
     apiKey: "magpie-key-123",
     models: [
       { id: "deepseek/deepseek-flash", name: "DeepSeek Flash", context: 128000, output: 8192, images: false, efforts: ["low", "high"] },
+      { id: "google/gemini-2.5-pro", name: "Gemini 2.5 Pro", context: 1000000, output: 65536, images: true, video: true, audio: true, efforts: ["medium"] },
     ],
   })
 })

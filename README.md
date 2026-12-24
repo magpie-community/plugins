@@ -321,7 +321,7 @@ it off puts the config back.
 | [finch](packages/finch) | [Finch](https://finchwork.app/): Magpie's chosen model written into Finch's supported external-model integration file (`~/.finch/config/integrations/magpie.json`), which Finch imports and syncs on the file change with no restart |
 | [reeve](packages/reeve) | [Reeve](https://github.com/MokitaStark/reeve-releases): `~/.config/reeve/models.json`, with automatic model sync, cache pricing, and local fallback |
 | [freehand](packages/agent-freehand) | [FreeHand](https://github.com/microsoft/FreeHand): `~/.freehand/config.json` through its `gateway` route; Library gives it instructions and skills; restart freehand after a change |
-| [nooma](packages/nooma) | Nooma: `~/.nooma/magpie-agent.json`, letting each Nooma assistant pick its chat and sub-agent model from the ones enabled on the Agents page; syncs on the file change with no restart |
+| [nooma](packages/nooma) | [Nooma](https://nooma.now/): `~/.nooma/magpie-agent.json` ([docs](https://nooma.now/magpie.html)), connect-only toggle + model filter with `fs.watch` live reload; each assistant picks its own chat and sub-agent model |
 
 ```sh
 magpie plugin add @magpie-community/agent-<name>

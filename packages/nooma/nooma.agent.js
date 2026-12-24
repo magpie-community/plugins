@@ -1,5 +1,6 @@
-// Nooma reads magpie's address, key and allowed models from
+// Nooma (https://nooma.now) reads magpie's address, key and allowed models from
 // ~/.nooma/magpie-agent.json, after Nooma has created ~/.nooma on first launch.
+// See https://nooma.now/magpie.html for schema, fs.watch reload, loopback & /api/hello verification.
 //
 // No `model` key: magpie shows a switch and a model filter on Nooma's row,
 // and every Nooma assistant picks its own chat and sub-agent model from the
@@ -13,17 +14,25 @@ export const agent = {
   config: "~/.nooma/magpie-agent.json",
   format: "json",
   ua: ["nooma"],
-}
+};
 
 export function connect({ gateway, models }) {
-  if (!gateway || typeof gateway.url !== "string" || !gateway.url || typeof gateway.key !== "string" || !gateway.key) {
-    throw new Error("Nooma requires a local Magpie gateway URL and gateway key")
-  }
+  const gatewayUrl = gateway && gateway.url ? String(gateway.url).trim() : "";
+  const v1Url =
+    gateway && gateway.v1
+      ? String(gateway.v1).trim()
+      : gatewayUrl
+        ? gatewayUrl.replace(/\/+$/, "") + "/v1"
+        : "";
+  const apiKey = gateway && gateway.key ? String(gateway.key).trim() : "";
+  if (!gatewayUrl) throw new Error("Nooma requires gateway.url from magpie.");
+  if (!apiKey) throw new Error("Nooma requires gateway.key from magpie.");
+
   return {
     enabled: true,
-    gatewayUrl: gateway.url,
-    v1Url: typeof gateway.v1 === "string" && gateway.v1 ? gateway.v1 : gateway.url.replace(/\/+$/, "") + "/v1",
-    apiKey: gateway.key,
+    gatewayUrl,
+    v1Url,
+    apiKey,
     models: Array.isArray(models)
       ? models
           .map((m) => ({
@@ -32,9 +41,11 @@ export function connect({ gateway, models }) {
             context: Number(m.context || 0),
             output: Number(m.output || 0),
             images: Boolean(m.images),
+            ...(m.video ? { video: true } : {}),
+            ...(m.audio ? { audio: true } : {}),
             efforts: Array.isArray(m.efforts) ? m.efforts.map(String) : [],
           }))
           .filter((m) => m.id)
       : [],
-  }
+  };
 }
