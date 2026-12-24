@@ -21,9 +21,11 @@
 //
 // The task is an agent of Trae's own: its server gives the model Trae's
 // built-in tools beside ours, and the model may call one the request never
-// declared (Task, riciruci40885 on X). So the prompt ends with the tools
-// that can be run here (toolNote), and a call to another name is read back
-// as the declared tool it plainly is (declaredCall).
+// declared (Task, riciruci40885 on X). A call to another name is read back
+// as the declared tool it plainly is (declaredCall). The prompt is the
+// conversation alone: the tool note 0.2.89 appended to it was read as
+// conversation text by some models and contradicted the client's prompt
+// (plugins#2956), so 0.2.94 no longer sends it.
 //
 // An image goes to the task uploaded, never as an image_url: its id beside
 // the prompt, which says [Image #N] where it stood (uploadImage; the calls
@@ -284,15 +286,6 @@ export function toolsOf(req) {
   return { list: [{ server_name: "client", defer_loading_server_name: "client", tools }], names: { client: tools.map((t) => t.name) } }
 }
 
-// toolNote is what the prompt ends with when the request has tools: which
-// there are and how one is called. It comes last, after any call to a tool
-// that isn't there that the conversation already holds, and is the same for
-// the same tools, so what comes before it is the same prompt turn to turn.
-export function toolNote(names) {
-  if (!names?.length) return ""
-  return `Available tools: ${names.join(", ")}.\nOnly these can be run in this conversation. Call one through run_mcp, with server_name "client" and tool_name exactly as written here. A call to any other name fails, even if an earlier turn made one.`
-}
-
 // dayOf is the date and weekday in Beijing time: the rendered prompt's
 // clock, held to the day so it doesn't change the prompt every second
 function dayOf(now) {
@@ -334,7 +327,7 @@ function variablesOf(a, model, prompt, system, now) {
 export function v3Body(req, a, model, { conv = "", effort = "", now = new Date(), flat = flatten(req.messages), imageIds = [] } = {}) {
   if (!flat || flat.images.length !== imageIds.length) return null
   const tools = toolsOf(req)
-  const prompt = [flat.prompt, toolNote(tools.names.client)].filter(Boolean).join("\n\n")
+  const prompt = String(flat.prompt ?? "")
   const query = JSON.stringify([{ type: "text", data: { content: prompt } }, ...imageIds.map((image_id) => ({ type: "image", data: { image_id } }))])
   const body = {
     agent_id: null, tunnel_id: null, is_custom_model: false, provider: "",
