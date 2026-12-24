@@ -21,7 +21,7 @@ export const MODELS = {
   // the same model on the low-priority, high-quota schedule: same limits, same
   // measured levels as V4.1 Flash (its rate, 0.27×, is rates.mjs's)
   "deepseek-v4.1-flash-eco": { name: "DeepSeek V4.1 Flash Eco", context: 1048000, output: 232000, input: ["image"], cost: "low", capability: "advanced", efforts: ["none", "low", "high", "max"] },
-  "deepseek-v4.1-flash-eco-1214": { name: "DeepSeek V4.1 Flash Eco 1214", context: 1048000, output: 328000, cost: "low", capability: "advanced", efforts: ["none", "low", "high", "max"] },
+  "deepseek-v4.1-flash-eco-1214": { name: "DeepSeek V4.1 Flash Eco 1214", context: 1048000, output: 328000, input: ["image"], cost: "low", capability: "advanced", efforts: ["none", "low", "high", "max"] },
   "glm-5.3-flash": { name: "GLM 5.3 Flash", context: 1048000, output: 232000, input: ["image", "video"], cost: "low", capability: "advanced", efforts: ["low", "high", "max"] },
   "glm-5.3-flashx": { name: "GLM 5.3 FlashX", context: 1000000, output: 232000, input: ["image", "file", "video"], cost: "medium", capability: "advanced", efforts: ["low", "high", "max"] },
   "gpt-6-luna": { name: "GPT-6 Luna", context: 1050000, output: 304000, input: ["image", "file"], cost: "low", capability: "standard", efforts: [] },
