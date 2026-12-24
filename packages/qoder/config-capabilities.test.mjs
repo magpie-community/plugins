@@ -45,7 +45,8 @@ test("every model a site ships says, either way, whether it takes images", async
     const cfg = {}
     await plugin.config(cfg)
     const models = Object.entries(cfg.provider[id]?.models ?? {})
-    expect(models.length, `${id}: the config hook lists models`).toBeGreaterThan(0)
+    // qwenwork-intl ships no static pre-sign-in list; models come from chat-modes.
+    if (id !== "qwenwork-intl") expect(models.length, `${id}: the config hook lists models`).toBeGreaterThan(0)
     for (const [key, m] of models) {
       const where = `${id}/${key}`
       expect(Array.isArray(m.modalities?.input), `${where}: modalities.input is a list`).toBe(true)

@@ -695,29 +695,23 @@ wallets of a real account are not yet carried through.
 
 ### Models
 
-The catalog is three **tiers**, and the site carries those and nothing else:
-`qwork-auto` (`Standard｜Qwen3.8-Flash`), `qwork-advanced` (`Pro`) and
-`qwork-ultimate` (`Flagship`). The gateway's `/algo/api/v2/model/list`
-fills only the `qwork` scene, and the public cloud's named ids (`flash`,
-`pro`, `qwen4-max`, `deepseek-flash`, `glm-5.3`, `kimi-k3.1-pro` and the
-rest) are `unknown or disabled model` there, so the site ships its own
-three rather than inheriting the public cloud's list.
+The signed-in account's catalog is read from
+`GET /api/desktop/chat-modes` (schema version 2), the same dynamic endpoint
+the desktop client uses. It returns named models across several formats
+(`openai/chat-completions` and `anthropic/messages`), localized display names,
+context windows and price factors. Disabled entries and formats magpie cannot
+route are skipped; a later entry with the same key replaces an earlier one.
+The site ships no static pre-sign-in models.
 
-All three carry `price_factor: 0`, and on this site that is not "free". The
-factor is the multiple of credits a request costs where 0 means the plan is
-not charged per token; here it means only that no per-token surcharge is
-added on top of a subscription. Measured on one Free account: 700 credits at
-the start of a session, 552.33 after it, while every tier was listed at 0. So
-the site sets `freePricing: false`: magpie reads `is_free` alone there, and
-no tier is labelled 免费 beside a balance that is falling. The public cloud
-keeps the price-based rule, where 0× genuinely means no credits are spent.
-
-A tier is a routing pool, not a single model. The upstream answer to a
-`qwork-advanced` call echoes the tier's own name (`Pro`), the pool cannot be
-enumerated (each tier's `strategies` is null and no endpoint lists its
-candidates), and relayed answers have named models from more than one vendor
-behind these tiers. So do not read a tier's name as the base model it is
-serving at any given moment.
+Chat requests go to the desktop client's MaaS endpoint rather than Qoder's
+`agent_chat_generation` (which refuses these models with `403 Model is not
+available for this user`): the plugin mints a short-lived session token at
+`POST /api/desktop-sessions` with the sign-in token, caches it per session,
+and forwards the request to `<base_url>/v1/chat/completions` or
+`<base_url>/v1/messages`. Each model declares its protocol (`api.npm`) so
+magpie converts client protocols natively. A 401 from MaaS re-mints the
+session token once; if it still fails, the plugin answers 401 with
+`X-Magpie-Sign-In: kept`, never marking the account's sign-in lapsed.
 
 ## Daily check-in
 
