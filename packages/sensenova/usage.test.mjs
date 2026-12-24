@@ -174,6 +174,34 @@ test("a 403 from the console is renewed like a 401", async () => {
   expect(calls).toBe(2) // refused, renewed, tried again
 })
 
+test("a 403 a renewed token gets too renews nothing more until a read passes", async () => {
+  // a 403 for another reason than the token (an account the console bars):
+  // renewed at each read, it would spend a refresh token every time
+  f = fakeSenseNova()
+  let barredNow = true
+  let renewals = 0
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", (r) =>
+    barredNow || r.headers.get("authorization") === "Bearer spent"
+      ? json({ code: 7 }, barredNow ? 403 : 401)
+      : json({ plan: { name: "Free Plan" }, pools: [pool()] }),
+  )
+  f.route("POST " + TOKEN_PATH, () => json({ access_token: "tok" + ++renewals, refresh_token: "r" + renewals, expires_in: 3600 }))
+  let saved = { type: "oauth", access: "tok", refresh: "r0", expires: Date.now() + 3600_000, accountId: "yiheng13" }
+  const plugin = await SenseNovaAuthPlugin({ client: { auth: { set: async ({ body }) => void (saved = body) } } })
+  const read = () => plugin.auth.usage(async () => saved)
+  for (let i = 0; i < 3; i++) {
+    const u = await read()
+    expect(u.signIn).toBe("kept")
+    expect(u.error).toContain("403")
+  }
+  expect(renewals).toBe(1)
+  // a 401 is still renewed: the token itself is refused then
+  barredNow = false
+  saved = { ...saved, access: "spent" }
+  expect((await read()).signIn).toBe("renewed")
+  expect(renewals).toBe(2)
+})
+
 test("a session the console ended says why, and that the plugin keeps no password", async () => {
   // the platform ended the session: the account has to sign in again, and
   // the message says so, with what to do (the plugin keeps no password, so
