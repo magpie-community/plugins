@@ -55,12 +55,21 @@ const said = (body, key = "") => {
   return (s ? s.replaceAll(key, "…") : "").slice(0, 300)
 }
 
+// China phone accounts carry a generated placeholder email
+// (u_…@phone.opendesign.invalid) that is not an address anyone can write to:
+// it must not become the account's display name. A real email still wins.
+const PLACEHOLDER_EMAIL = /@phone\.opendesign\.invalid$/i
+const realEmail = (user) => {
+  const email = text(user?.email)
+  return email && !PLACEHOLDER_EMAIL.test(email) ? email : ""
+}
+
 // authOf keeps a successful device sign-in the way magpie saves an oauth one.
 function authOf(user, keys = {}) {
   const access = text(keys.runtimeKey) || text(user?.runtimeKey)
   const control = text(keys.controlKey) || text(user?.controlKey)
   if (!access || !control) return null
-  const email = text(user?.email)
+  const email = realEmail(user)
   const name = text(user?.name)
   const uid = text(user?.id) || text(user?.appUserId)
   const label = email || name || uid
@@ -146,7 +155,7 @@ async function chooseWorkspace(controlKey, wanted, { signal } = {}) {
 }
 
 function pinned(auth, ws) {
-  const who = text(auth.email) || text(auth.uid)
+  const who = text(auth.email) || text(auth.name) || text(auth.uid)
   return { ...auth, workspace: { id: ws.id, name: ws.name }, ...(who && { accountId: `${who} · ${ws.name || ws.id}` }) }
 }
 
@@ -259,7 +268,7 @@ async function usageOf(getAuth) {
     const plan = preflight.body?.codingPlan ?? null
     const out = {
       plan: thePlan(summary.ok ? summary.body : null, ""),
-      user: pin ? text(a?.accountId) || text(a?.email) : text(a?.email) || text(a?.accountId),
+      user: pin ? text(a?.accountId) || text(a?.email) || text(a?.name) : text(a?.email) || text(a?.name) || text(a?.accountId),
       balance: money(preflight.body?.balanceUsd ?? (summary.ok ? summary.body?.balanceUsd : "")),
       windows: allowances(plan),
       signIn: "kept",
