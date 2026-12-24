@@ -129,6 +129,46 @@ const FALLBACK_MODELS = [
   { id: "raccoon-chat-ml-5-5", name: "Raccoon Chat (默认)", context: 180_000, output: 80_000, images: false, reasoning: true, rate: 1, free: false },
 ]
 
+// VERIFIED_CONTEXT is what a model's context window is known to be, for the
+// models whose catalog number is not it: the catalog gives 512,000 for every
+// one of them (262,144 for the 6.8 Flash Lite), which is neither what the
+// vendors' own model lists give nor what the endpoints take. An entry is keyed
+// by the bare id (a paid account's catalog adds "-p") and is either
+//   - the cap the endpoint stated when it refused a 2,000,010-token input
+//     (raccoon-405a1c: "Input tokens exceed the configured limit of 922000
+//     tokens"; sn-qwen4-max: "Range of input length should be [1, 991808]";
+//     sn-deepseek-v4-1-flash-1017: "Input exceeds the context limit (1048568
+//     tokens)"), or
+//   - the longest window the vendor's own model list gives, where a
+//     1,000,000-token input was answered (sn-kimi-k3-1-pro and
+//     sn-deepseek-v4-1-flash-1214: 1,048,576, from Moonshot's and DeepSeek's
+//     /v1/models; sn-minimax-m4: 1,000,000, the longer of the two windows
+//     MiniMax Code's model list offers), or
+//   - the 1,000,000 tokens that were answered where the vendor's model list
+//     gives no window (sn-glm-5-4, sn-glm-5-3-flash).
+// A model that is not listed keeps the catalog's number: the two SenseNova
+// models refused 1,048,576 and 262,144 tokens with a bare "inference request
+// is invalid", and the other two Raccoon-Work models refused 2,000,010 with
+// no number at all, so none of them has a measured window (measured
+// 2026-12-24).
+const VERIFIED_CONTEXT = {
+  "raccoon-405a1c": 922_000,
+  "sn-qwen4-max": 991_808,
+  "sn-minimax-m4": 1_000_000,
+  "sn-glm-5-4": 1_000_000,
+  "sn-kimi-k3-1-pro": 1_048_576,
+  "sn-glm-5-3-flash": 1_000_000,
+  "sn-deepseek-v4-1-flash-1017": 1_048_568,
+  "sn-deepseek-v4-1-flash-1214": 1_048_576,
+}
+
+// verifiedContext is the window VERIFIED_CONTEXT gives an id, or undefined
+// when it has none: the catalog's own number stands then.
+function verifiedContext(id) {
+  const bare = String(id ?? "").trim().replace(/-p$/, "")
+  return Object.hasOwn(VERIFIED_CONTEXT, bare) ? VERIFIED_CONTEXT[bare] : undefined
+}
+
 // ---- JWT helpers ------------------------------------------------------------
 
 function stripBearer(value) {
@@ -1020,7 +1060,10 @@ function parseCatalog(payload) {
       const displayName = String(entry?.display_name ?? "").trim() || (codename && codename.length <= 64 ? codename : id)
       const tags = (Array.isArray(entry?.tags) ? entry.tags : []).map((t) => String(t ?? "").trim().toLowerCase()).filter(Boolean)
       const images = tags.some((t) => t === "vision" || t === "image" || t === "image-understanding")
-      const context = Math.floor(numOf(entry?.context_window ?? entry?.contextWindow ?? entry?.params?.context_window ?? entry?.params?.contextWindow) || 200_000)
+      const listedContext = Math.floor(numOf(entry?.context_window ?? entry?.contextWindow ?? entry?.params?.context_window ?? entry?.params?.contextWindow) || 200_000)
+      // a window that was verified is what the endpoint takes; the catalog's
+      // number is only what it says
+      const context = verifiedContext(id) ?? listedContext
       const listedOutput = numOf(entry?.max_tokens ?? entry?.maxTokens ?? entry?.params?.max_tokens ?? entry?.params?.maxTokens)
       const output = Math.floor(listedOutput || 64_000)
       const baseRate = numOf(entry?.billing_multiplier)
@@ -1196,7 +1239,7 @@ function configModels() {
       m.id,
       {
         name: m.name,
-        limit: { context: m.context, output: m.output },
+        limit: { context: verifiedContext(m.id) ?? m.context, output: m.output },
         tool_call: true,
         reasoning: !!m.reasoning,
         attachment: !!m.images,
@@ -2813,6 +2856,7 @@ export const _internal = {
   extractUserId,
   extractDisplayName,
   parseCatalog,
+  verifiedContext,
   accountKeyOf,
   modelFor,
   listedModels,
