@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.37
+
+- A request from another computer, through a magpie here, is always told
+  its own folder and system: on Go's `/v1/generate`, `workingDir`,
+  `isGitRepo`, `environment` and `x-project-slug` hold what its agent says
+  of them. What it leaves out is `/` (`C:\` on Windows) for the folder, no
+  git repository, and the system the folder's path is of. A request from
+  this computer goes as before.
+
 ## 0.1.36
 
 - The monthly `Credits` window now passes `billing/subscriptions`'s

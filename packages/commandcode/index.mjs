@@ -1077,10 +1077,16 @@ function parseArgs(s) {
 const WORK_DIR = "x-magpie-work-dir"
 const WORK_GIT = "x-magpie-work-git"
 
-// workPlace takes WORK_DIR and WORK_GIT off h: {dir?, git?}, what magpie
-// said of where the agent works.
+// ELSEWHERE is "1" on a request from an agent on another computer
+// (magpie's provider.CallerElsewhereHeader), for the plugin alone too.
+const ELSEWHERE = "x-magpie-caller-elsewhere"
+
+// workPlace takes WORK_DIR, WORK_GIT and ELSEWHERE off h: {dir?, git?,
+// elsewhere?}, what magpie said of where the agent works.
 function workPlace(h) {
   const place = {}
+  if (h.get(ELSEWHERE) === "1") place.elsewhere = true
+  h.delete(ELSEWHERE)
   const dir = h.get(WORK_DIR)
   if (dir) {
     try {
@@ -1092,6 +1098,72 @@ function workPlace(h) {
   h.delete(WORK_DIR)
   h.delete(WORK_GIT)
   return place
+}
+
+// SYSTEM_SAID is the system an agent works on, as its own text says it:
+// "Platform: darwin" (Claude Code, OpenCode), "OS Version: Darwin 25.2.0",
+// "OS:" or "Operating System:".
+const SYSTEM_SAID = /^[ \t]*(?:[-*][ \t]*)?(Platform|OS|OS Version|Operating System): *(\S+)/gim
+const PLATFORMS = ["darwin", "linux", "win32", "freebsd", "openbsd", "sunos", "aix", "android"]
+
+// systemSaid is that system as Node names it, undefined when text says none
+// known: the last Platform that is one of Node's names, else the last of
+// the other forms.
+function systemSaid(text) {
+  let platform
+  let other
+  for (const [, name, said] of text.matchAll(SYSTEM_SAID)) {
+    const value = said.replace(/[.,;]+$/, "").toLowerCase()
+    if (name.toLowerCase() === "platform" && PLATFORMS.includes(value)) platform = value
+    else if (/^(?:darwin|mac|osx)/.test(value)) other = "darwin"
+    else if (value.startsWith("win")) other = "win32"
+    else if (/^(?:linux|ubuntu|debian)/.test(value)) other = "linux"
+  }
+  return platform ?? other
+}
+
+// DIR_SAID is a folder said in words, which magpie doesn't read: Kimi's
+// "The current working directory is `/x`.", a prompt's "Working directory:
+// /x". GIT_SAID says whether it is in a git repository, and BRANCH_SAID is a
+// git status or a branch in it, which only a folder in one has.
+const DIR_SAID = /\bworking directory(?: is)?:?[ \t]+(?:`([^`\n]+)`|((?:\/|[a-z]:[\\/]|\\\\)[^\s`'"<>]*))/i
+const GIT_SAID = /^[ \t]*(?:- )?Is (?:a git repository|directory a git repo): (?:(true|yes)|false|no)[ \t]*\r?$/im
+const BRANCH_SAID = /^[ \t]*(?:[-*][ \t]*)?(?:gitStatus:|(?:Current|Git) branch: *\S)/im
+const WINDOWS_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)/
+
+// placeSaid is place for the request chat: as it is for an agent on this
+// computer. A request from another computer is always told its own folder
+// and system, so nothing of it is looked up here: what magpie said, then
+// what the agent's own text says (its system prompt, and a user's message
+// that holds its environment), then what the CLI says where it knows no
+// more: the top of the disk for a folder, no git repository, and the system
+// the folder's path is of, Linux for any that isn't Windows' or a Mac's. A
+// folder said from ~, or from one not said, is none said: only the agent's
+// computer knows where it is.
+function placeSaid(place, chat) {
+  if (!place.elsewhere) return place
+  let { dir = "", git } = place
+  let platform
+  for (const m of Array.isArray(chat?.messages) ? chat.messages : []) {
+    const own = m?.role === "system" || m?.role === "developer"
+    if (!own && m?.role !== "user") continue
+    const text = textOf(m.content)
+    if (!own && !(text.includes("<cwd>") || (text.includes("<env>") && text.includes("Working directory: ")) || (text.includes("<system-reminder>") && text.includes("Primary working directory: ")))) continue
+    if (own && !dir) {
+      const [, quoted, plain] = DIR_SAID.exec(text) ?? []
+      dir = (quoted ?? plain ?? "").replace(/[.,;:)\]]+$/, "")
+    }
+    platform = systemSaid(text) ?? platform
+    const said = GIT_SAID.exec(text)
+    if (said) git ||= said[1] ? "yes" : "no"
+    else if (BRANCH_SAID.test(text)) git ||= "yes"
+  }
+  const windows = WINDOWS_PATH.test(dir)
+  platform ??= windows ? "win32" : /^\/(?:Users|Volumes|private)\//.test(dir) ? "darwin" : "linux"
+  if (!windows && !dir.startsWith("/")) dir = platform === "win32" ? "C:\\" : "/"
+  // the CLI's name for the top of any disk
+  const slug = /^[A-Za-z]:[\\/]$/.test(dir) ? "root" : projectSlug(dir)
+  return { ...place, dir, git, platform, slug }
 }
 
 // googleSchema is a tool's parameters as Command Code's gateway takes them
@@ -1219,7 +1291,8 @@ function noSurrogatePatterns(schema) {
 // /v1/generate, with no structure, branch or status behind it. The
 // working directory and whether it is a git repository are the agent's as
 // magpie tells them (place, yetone magpie-community/plugins#86); untold,
-// the CLI's config outside a git repository, in the user's home.
+// the CLI's config outside a git repository, in the user's home. The system
+// is this computer's, or the agent's own when it is on another (placeSaid).
 function generateBody(chat, place = {}) {
   const system = []
   const messages = []
@@ -1301,7 +1374,7 @@ function generateBody(chat, place = {}) {
     config: {
       workingDir: place.dir || homedir(),
       date,
-      environment: process.platform,
+      environment: place.platform ?? process.platform,
       structure: [],
       isGitRepo: place.git === "yes",
       currentBranch: "",
@@ -1353,7 +1426,7 @@ const generateHeaders = (key, zdr = false, place = {}) => ({
   "x-command-code-version": CLI_VERSION,
   "x-cli-environment": "production",
   "x-cli-surface": "cli",
-  "x-project-slug": projectSlug(place.dir),
+  "x-project-slug": place.slug ?? projectSlug(place.dir),
   "x-taste-learning": "false",
   "x-session-id": place.session ?? sessionOf(new Headers(), key),
   Authorization: `Bearer ${key}`,
@@ -1874,7 +1947,7 @@ async function billingLineGone(input, init = {}) {
 
 // ---- the plugin ---------------------------------------------------------------
 
-export const _internal = { sessionOf, uuidOf, fallbacks, googleSchema, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH }
+export const _internal = { sessionOf, uuidOf, fallbacks, googleSchema, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, placeSaid, systemSaid, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH }
 
 export async function CommandCodePlugin({ client, magpie } = {}) {
   // isGo keeps a key as Go's, for its models and endpoint: in the
@@ -1921,7 +1994,7 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
             // a decision model's question (magpie's System One), as the
             // CLI sends it: with the CLI's headers, not the chat's
             if (/\/systemone\/?$/.test(path)) {
-              const { res, go } = await systemOne(key, init, input, place, zdr)
+              const { res, go } = await systemOne(key, init, input, placeSaid(place), zdr)
               if (go) await isGo(key, (await getAuth()) ?? auth)
               return res
             }
@@ -1940,7 +2013,7 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
               const sent = chat
               chat = withoutBillingLine(chat)
               stripped = chat !== sent
-              if ((await planNow(key, saved)) === "Go") return told(key, await generate(key, chat, init.signal, place, zdr))
+              if ((await planNow(key, saved)) === "Go") return told(key, await generate(key, chat, init.signal, placeSaid(place, chat), zdr))
             }
             // the Provider API's answer goes on as it came, the account
             // kept, unless it is a 401 for a key whoami refuses (told)
@@ -1972,7 +2045,7 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
             // again where Go is served
             if (GO_NO_API.test(text)) {
               await isGo(key, (await getAuth()) ?? auth)
-              if (chatting) return told(key, await generate(key, chat, init.signal, place, zdr))
+              if (chatting) return told(key, await generate(key, chat, init.signal, placeSaid(place, chat), zdr))
             }
             return told(key, new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers }))
           },
