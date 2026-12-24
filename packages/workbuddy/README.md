@@ -67,6 +67,13 @@ that fails is tried again after a minute, and after twice as long for each
 failure in a row. Since 0.2.64 each such failure is a warning in magpie's
 app.log (`renewing the WorkBuddy sign-in … failed`), with WorkBuddy's words
 and code or the network's error (ECONNRESET), never a token (plugins#2156).
+Since 0.2.86 a renewal that went well has a line there too, and so has one
+that a refused request led to. Each says what asked for it (`a chat was
+refused (401)`, `a usage read was refused (401)`, `a day old`, `near its
+end`, `magpie's own renewal`), how old the access token was, and `sign-in
+1a2b3c4d`: a hash of the account, the same on every line of that account,
+which names nobody. Sign-ins renewed for being a day old go one at a time,
+five minutes apart, instead of all at magpie's start.
 
 In magpie (0.1.684 or later) the plugin also gives `auth.refresh` with
 `refreshLead` of 5 minutes: magpie renews a browser sign-in 5 minutes

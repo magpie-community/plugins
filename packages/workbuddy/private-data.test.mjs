@@ -13,7 +13,7 @@ const real = globalThis.fetch
 afterEach(() => {
   globalThis.fetch = real
   // the renewal below is the plugin's to remember; other files start clean
-  for (const k of ["renewing", "refusedRefresh", "renewed", "aheadHeld", "desktopHeld"]) _internal[k]?.clear()
+  for (const k of ["renewing", "refusedRefresh", "renewed", "aheadHeld", "agedTurns", "desktopHeld"]) _internal[k]?.clear()
 })
 
 function record(answer) {

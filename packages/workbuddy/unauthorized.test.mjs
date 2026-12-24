@@ -313,7 +313,8 @@ test("a renewal whose save fails is said in the log and saved at the next use (p
       saves.push(x)
       stored = x.body
     } },
-    app: { log: async (x) => void logs.push(x.body) },
+    // a renewal that went well has its line too (renew-log.test.mjs)
+    app: { log: async (x) => void (x.body.level !== "info" && logs.push(x.body)) },
   }
   try {
     const hooks = await WorkBuddyAIAuthPlugin({ client })

@@ -20,6 +20,7 @@ afterEach(() => {
   _internal.refusedRefresh.clear()
   _internal.renewed.clear()
   _internal.aheadHeld.clear()
+  _internal.agedTurns.clear()
 })
 
 const ok = (data) => Response.json({ code: 0, msg: "ok", data })
