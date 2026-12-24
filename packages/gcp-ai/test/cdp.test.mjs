@@ -3,13 +3,14 @@ import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash, X509Certificate } from "node:crypto"
-import { once } from "node:events"
+import { EventEmitter, once } from "node:events"
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { createServer } from "node:https"
 import { createServer as httpServer } from "node:http"
 import net from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { PassThrough } from "node:stream"
 import test from "./serial.mjs"
 import { chromeExecutable, openSignInWindow } from "../lib/browser.mjs"
 import { openBrowser } from "../lib/browser-runtime.mjs"
@@ -23,7 +24,9 @@ const subjects = { a: "111111111111111111111", b: "222222222222222222222" }
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "gcp-cdp-"))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  // A Chrome that has just exited still holds its profile on Windows (EBUSY), as
+  // openBrowser says for DevToolsActivePort (plugins#2769): removing tries again.
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
   for (const name of ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "GCP_AI_BROWSER_CDP", "VERTEX_CHROME_PATH", "VERTEX_GCLOUD_ACCOUNT"]) {
     const previous = process.env[name]
     t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous })
@@ -242,3 +245,69 @@ test("closing the consent tab cancels the external sign-in and discards the isol
   } finally { await flow.close() }
   assert.deepEqual(await remote.contexts(), [])
 })
+
+// A DevTools connection to a browser that answers when asked, with no Chromium
+// and no socket: the pipe transport's two ends are streams this file writes to
+// and reads from. Answers go through the same client a launched browser uses,
+// so a wait is measured without any load (plugins#2591).
+const CDP_WAIT = 200
+function fakeBrowser({ silent = [], slow, delay = 0 } = {}) {
+  const child = new EventEmitter()
+  const toBrowser = new PassThrough(), fromBrowser = new PassThrough()
+  child.pid = 999999
+  child.exitCode = null
+  child.signalCode = null
+  child.silent = silent
+  child.stderr = new PassThrough()
+  child.stdio = [null, null, child.stderr, toBrowser, fromBrowser]
+  child.kill = () => { child.exitCode = 0; child.emit("exit") }
+  let buffer = ""
+  const answer = (id, result = {}) => fromBrowser.write(`${JSON.stringify({ id, result })}\0`)
+  toBrowser.setEncoding("utf8")
+  toBrowser.on("data", chunk => {
+    const messages = (buffer + chunk).split("\0")
+    buffer = messages.pop()
+    for (const message of messages) {
+      const { id, method } = JSON.parse(message)
+      // A browser that is stopping still answers: its exit waits on that.
+      if (method === "Browser.close") { answer(id); child.exitCode = 0; child.emit("exit"); continue }
+      if (child.silent.includes(method)) continue
+      if (method === slow) { setTimeout(() => answer(id, { cookies: [] }), delay); continue }
+      answer(id, method === "Storage.getCookies" ? { cookies: [] } : {})
+    }
+  })
+  return child
+}
+
+async function fakeRuntime(t, options) {
+  const root = await mkdtemp(join(tmpdir(), "gcp-cdp-wait-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const child = fakeBrowser(options)
+  const runtime = await openBrowser({
+    browser: process.execPath, profile: join(root, "profile"), transport: "pipe",
+    timeout: CDP_WAIT, lockRoot: join(root, "locks"),
+    // OpenBrowser registers its spawn listener right after this returns.
+    spawnProcess: () => { queueMicrotask(() => child.emit("spawn")); return child },
+  })
+  t.after(() => runtime.close())
+  return { child, runtime }
+}
+
+test("a CDP answer slower than the wait is still waited for while the browser answers", async t => {
+  const { runtime } = await fakeRuntime(t, { slow: "Storage.getCookies", delay: CDP_WAIT * 3 })
+  const started = Date.now()
+  // The browser is up and answers; only the cookie answer is late, as it is on a
+  // loaded machine (#2591). A fixed wait would have given up on it.
+  assert.deepEqual(await runtime.cookies(), [])
+  assert.ok(Date.now() - started >= CDP_WAIT * 3)
+})
+
+test("a browser that stops answering is given up on, before the last resort", async t => {
+  const { child, runtime } = await fakeRuntime(t)
+  // It answered at launch; from here it is a browser that never comes back.
+  child.silent = ["Storage.getCookies", "Browser.getVersion"]
+  const started = Date.now()
+  await assert.rejects(runtime.cookies(), error => error.code === "cdp_timeout")
+  assert.ok(Date.now() - started < CDP_WAIT * 8)
+})
+
