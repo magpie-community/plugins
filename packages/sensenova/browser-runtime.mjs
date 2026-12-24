@@ -11,6 +11,9 @@ import { processExists } from './proc.mjs'
 
 const fail = (code, message) => Object.assign(new Error(message), { code })
 const timedOut = (message) => Object.assign(fail('cdp_timeout', message), { name: 'TimeoutError' })
+// How many waits a command may take while the browser keeps answering: a last
+// resort for one that answers a probe but never the command, not a deadline.
+const PATIENCE = 8
 const isFile = (file) => { try { return statSync(file).isFile() } catch { return false } }
 
 // Edge on Windows may relaunch itself through its compatibility layer
@@ -233,18 +236,41 @@ function client(write, disconnect, timeout) {
   }
   const sessions = new Map()
   function subscribe(sessionId, events) { sessions.set(sessionId, events) }
-  function send(method, params = {}, sessionId, wait = timeout) {
+  // A CDP round trip is not a wall clock: a loaded machine can starve Chromium
+  // for far longer than any fixed wait while it is only slow, and one slow
+  // Storage.getCookies then reads as a dead browser (plugins#2591: two reds at
+  // load 25-40 on 14 cores, at main and alone). So the wait says how often the
+  // connection must prove the browser is still there, by answering a cheap
+  // command of its own: while it answers, a late answer is still waited for,
+  // and only a browser that stops answering at all is given up on.
+  function send(method, params = {}, sessionId, wait) {
     if (closed) return Promise.reject(fail('cdp_closed', 'DevTools connection closed'))
     const id = ++nextId
+    const interval = wait ?? timeout
+    // A wait the caller chose stays a deadline: Browser.close must not wait for
+    // the browser it is closing. Patience is only for a browser that answers.
+    const patience = wait === undefined ? interval * PATIENCE : interval
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => finish(timedOut(`${method} timed out`)), wait)
+      const lastResort = Date.now() + patience
+      let timer
       function finish(error, value) {
+        if (!pending.has(id)) return
         pending.delete(id)
         clearTimeout(timer)
         if (error) reject(error)
         else resolve(value)
       }
+      function arm() {
+        clearTimeout(timer)
+        timer = setTimeout(prove, interval)
+      }
+      function prove() {
+        if (!pending.has(id)) return
+        if (Date.now() >= lastResort) return finish(timedOut(`${method} timed out`))
+        send('Browser.getVersion', {}, undefined, interval).then(arm, () => finish(timedOut(`${method} timed out`)))
+      }
       pending.set(id, finish)
+      arm()
       try { write(JSON.stringify({ id, method, params, sessionId })) } catch (error) { finish(error) }
     })
   }
