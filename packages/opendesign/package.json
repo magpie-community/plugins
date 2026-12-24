@@ -1,7 +1,7 @@
 {
   "name": "@magpie-community/opencode-opendesign-auth",
-  "description": "Open Design Cloud (Design Plan) in OpenCode and magpie: the account's device sign-in, chat and native video models, the plan's 5-hour and 7-day allowance, and its reset cards. Also OpenDesign Router (opendesign.cn, China) as a separate API-key provider for its text models",
-  "version": "0.2.0",
+  "description": "Open Design Cloud (Design Plan) in OpenCode and magpie: account device sign-in, chat and native image/video models, the plan's 5-hour and 7-day allowance, and its reset cards. Also OpenDesign Router (opendesign.cn, China) as its own provider: device sign-in or API key, China text/image/video models, allowance windows and wallet balance",
+  "version": "0.3.0",
   "type": "module",
   "main": "./opencode.mjs",
   "files": [

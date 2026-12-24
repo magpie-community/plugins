@@ -32,7 +32,7 @@ and model catalog:
 | Provider id | Site | Sign-in here | This package offers |
 | --- | --- | --- | --- |
 | `opendesign` | Open Design Cloud — open-design.ai (international) | account device sign-in, or a pasted API key | chat and image/video models, the plan's allowance windows and reset cards |
-| `opendesign-cn` | OpenDesign Router — opendesign.cn (China) | a pasted China-site API key | 24 text models over OpenAI-compatible Chat Completions; no allowance card, reset cards or media |
+| `opendesign-cn` | OpenDesign Router — opendesign.cn (China) | China account device sign-in, or a pasted China-site API key | its own 24 text models over OpenAI-compatible Chat Completions, 3 Seedream text-to-image models and 7 video models; Coding Plan windows, wallet balance and reset cards from the account sign-in |
 
 The two sites' accounts, keys, balances and model catalogs are independent: a
 key from either site answers HTTP 401 on the other. The plugin never guesses a
@@ -40,23 +40,94 @@ site from a key — use the provider id of the site the key came from.
 
 ### Open Design 中国站 (`opendesign-cn`)
 
-1. Create an API key at [opendesign.cn/cloud/api-keys](https://opendesign.cn/cloud/api-keys).
-   The China console lets an account create one only when its API wallet has
-   credit or a Coding Plan is available.
-2. `magpie plugin login opendesign-cn` and paste the key.
-3. Call `opendesign-cn/<model>` in OpenCode, or pick this provider in magpie.
+The China site is its own service: its own accounts, keys, prices and model
+catalog. Two sign-in methods exist, the same two the international provider
+has:
 
-The base URL is `https://api.opendesign.cn/v1`. Before a key is entered the
-provider seeds the 24 LLM ids from the China catalog (see `models-cn.mjs`);
-with a key it reads `GET /v1/models` at that host and returns only those
-seeded text ids (the site also lists image, video, audio and 3D models, which
-this chat-only first cut does not serve). The reasoning-effort levels in the
-seed are the ones documented on each China model page; they have not been
-exercised with a live key, and neither has the exact `/v1/models` response
-shape. The provider has no allowance or reset-card readout (the China console
-has no API-key-readable allowance endpoint), and it does not declare the
-Responses or Messages protocols. Only the pasted-key method exists — a device
-code or phone-code login is not implemented.
+1. **Account device sign-in** (recommended): `magpie plugin login opendesign-cn`
+   chooses the account flow and opens https://opendesign.cn/cloud/cli/activate.
+   Approve the CLI request on that page with the China account; the plugin
+   receives a runtime key (`sk-…`, for models) and a control key
+   (`vela_ctrl_…`, for the account's allowance) and saves both. The token is
+   one-time: approving twice does not issue it again; sign in again instead.
+   An account with plans in more than one workspace signs in once more per
+   workspace with the third method, **Open Design 中国站账号，指定工作区**,
+   naming it by name or ID; that account is shown as `email · workspace` and
+   sends `x-vela-workspace-id` on the model catalog and the allowance reads.
+2. **API key**: paste a China-site key created at
+   [opendesign.cn/cloud/api-keys](https://opendesign.cn/cloud/api-keys) (the
+   console lets an account create one only when its API wallet has credit or
+   a Coding Plan is available). An API-key sign-in can use models but has no
+   control key, so it cannot read the allowance — the same limit as the
+   international provider.
+
+Then call `opendesign-cn/<model>` in OpenCode, or pick this provider in magpie.
+The base URL is `https://api.opendesign.cn/v1`.
+
+The model tables are China's own (`models-cn.mjs`), never the international
+ones: the live `GET /v1/models` at the China host answered 34 rows for a free
+account — 24 text rows (including `deepseek-v4.1-flash-1214`), 3 Seedream
+image models (`seedream-5.5`, `seedream-5.0-pro`, `seedream-5.0-flash`) and 7
+video models (`doubao-seedance-2-6-261215`, `-2-5-260628`,
+`-2-5-flash-261115`, `-2-0-260128`, `wan3.0-video`, `wan-2.7`, `magi-2`). The
+seed ids are those tables before a sign-in; with a key the provider reads
+`GET /v1/models` and serves what that account's catalog lists (text rows keep
+the gateway's `context_length` / `max_completion_tokens` as limits and the
+China model pages' reasoning levels; image and video rows are served only for
+ids in the China tables). Text is OpenAI-compatible Chat Completions; China's
+`/v1/responses` and `/v1/messages` are not declared (the plugin does not
+advertise them). The China model pages also list `minimax-m4` (text),
+`byteplus-tts-2` (speech) and `tripo-3.0` (3D); none is in the live catalog
+this package was written against, so none is served.
+
+Media: **text-to-image** goes straight through China's own
+`POST /v1/images/generations` (Bearer). **Text-to-video** has no `/v1/videos`
+at the China gateway, so the plugin translates the OpenAI-shaped
+`POST /v1/videos` (`prompt`, `seconds` or `duration`, `size` as a ratio, a
+resolution or WIDTHxHEIGHT, `ratio`/`aspect_ratio`, `resolution`,
+`generate_audio`) into `POST /api/v1/media/videos/tasks` (duration 4–30s for
+Seedance / MAGI-2, 2–30s for Wan; each model's own resolutions and ratios),
+polls `GET /v1/videos/{id}` and streams `GET /v1/videos/{id}/content`. This
+first media cut does **not** wire image edits (reference uploads) or
+reference images/videos for video: the served models do not advertise those
+inputs, and a video request carrying them is refused with 400 instead of
+being sent without them. (The China pages document edits, up to 10 reference
+images for Seedream and `images[].role` for video, but those flows need the
+upload/commit steps and have not been exercised with a key that can pay.)
+
+Allowance: an account sign-in's usage hook reads the China control plane —
+`/api/v1/workspaces/current`, `/api/v1/workspaces/{id}/billing/preflight`,
+`/api/v1/billing/summary` and `/api/v1/reset-cards` — and returns the Coding
+Plan's 5-hour and 7-day windows, wallet balance, period end and reset cards,
+the same shape as the international provider. A free plan with no allowance
+reads as `$0.00` with a note that its requests draw on the wallet balance.
+Only the usage readout is provided; spending a reset card is not (the
+international `action` hook is not implemented for China).
+
+An account's `/v1/models` on the China site is not a plan-entitlement list.
+A live Go Coding Plan (2026-12-24) saw 35 rows there — 26 text, 3 image and
+6 video (no `magi-2`) — while `GET /api/v1/media/models` answered
+`{ "models": [] }`. This provider follows the media catalog, so a Go account
+is served its text rows only. Of those 26 text ids the Go plan's Coding Plan
+allowed 10 in a live probe: `deepseek-v4.1-flash`, `deepseek-v4.1-flash-1214`,
+`deepseek-v4.1-flash-eco`, `deepseek-v4-pro`, `glm-5.4`, `hy4`, `hy4-flash`,
+`kimi-k2.7-code`, `mimo-v2.6-flash`, `mimo-v2.6-pro`. The other 16 answered HTTP
+402 `insufficient_balance` (`first_recharge_required`) until the API wallet
+has a balance; image and video need Plus or higher (or a wallet): a Go key
+gets 402 on `/v1/images/generations` and 403 `tier_request_kind_not_entitled`
+on the native media task API. The provider serves `/v1/models` as it answers,
+so on a Go account it lists those 26 text ids; the 16 the plan does not cover
+are the site's own 402 answer, not hidden by this plugin.
+
+Verified with live China accounts (2026-12-24): a free account — device
+authorization and token exchange, control-plane workspace / billing /
+preflight / reset-card reads, `GET /v1/models` (34 rows), and the error paths
+(text chat 402, image generation 402, video task submission 403); a Go
+Coding Plan — its usage readout (5-hour 330k credits and 7-day 1M credits
+windows, `Design Plan Go`, period end), a streaming chat that returned text,
+and all 26 text ids probed for plan eligibility (10 answered 200, 16 answered
+402). The paid media success path (submission → `succeeded` → content
+download) has not been exercised because Go does not include image or video.
 
 The rest of this README documents `opendesign`, the international provider.
 
@@ -506,8 +577,9 @@ magpie quota                          # opendesign · Design Plan Go · 5h 32% �
 For the China-site provider:
 
 ```
-magpie plugin login opendesign-cn     # paste a key from opendesign.cn/cloud/api-keys
+magpie plugin login opendesign-cn     # account device sign-in, or paste a China-site API key
 magpie provider test opendesign-cn
+magpie quota                          # opendesign-cn · Coding Plan windows and wallet balance
 ```
 
 ### Replacing a custom provider
@@ -712,11 +784,21 @@ first 16 hex digits of a hash.
 | provider id | 站点 | 登录方式 | 本包提供 |
 | --- | --- | --- | --- |
 | `opendesign` | Open Design Cloud（open-design.ai，国际站） | 账号设备码登录，或粘贴 API Key | 聊天与图像/视频模型、套餐额度窗口与重置卡 |
-| `opendesign-cn` | OpenDesign Router 中国站（opendesign.cn） | 粘贴中国站 API Key | 24 个文本模型，OpenAI 兼容 Chat Completions；没有额度卡、重置卡或媒体模型 |
+| `opendesign-cn` | OpenDesign Router 中国站（opendesign.cn） | 中国站账号设备码登录，或粘贴中国站 API Key | 自己的 24 个文本模型（OpenAI 兼容 Chat Completions）、3 个 Seedream 文生图模型、7 个视频模型；账号登录后可读 Coding Plan 额度窗口、钱包余额和重置卡 |
 
 两站的账号、API Key、余额和模型目录互不互通：任一站点的 key 打到另一站都会得到 HTTP 401。插件不会按 key 猜站点。
 
-中国站：在 https://opendesign.cn/cloud/api-keys 创建 API Key（需要 API 钱包有余额或可用套餐），再执行 `magpie plugin login opendesign-cn` 粘贴。Base URL 是 `https://api.opendesign.cn/v1`。首版只接入 24 个文本模型：登录后用它读取 `GET /v1/models`，只保留 `models-cn.mjs` 里这 24 个 id（中国站另外还有图像、视频、音频和 3D 模型，本版不支持）。seed 里的 reasoning 档位抄自每个中国站模型页的文档，尚未用有效 key 实测；`/v1/models` 的响应形状也未实测。本版不提供额度和重置卡（中国站控制台没有可用 API Key 读取的额度接口），不声明 Responses / Messages 协议，也没有设备码或手机号登录。下面的中文说明属于国际站重置卡功能。
+中国站：登录都在 `magpie plugin login opendesign-cn` 里选，三种方式跟国际站一致。账号设备码登录会打开 https://opendesign.cn/cloud/cli/activate，用中国站账号确认后插件保存两把钥匙：runtime key（`sk-…`，发模型请求）和 control key（`vela_ctrl_…`，读账号额度）。这个 token 只能用一次，重复确认不会再发；要换账号请重新登录。一个账号在多个工作区有套餐时，用第三项「Open Design 中国站账号，指定工作区」按名称或 ID 再登录一次，该账号显示为 `邮箱 · 工作区`，模型目录和额度读取都会带 `x-vela-workspace-id`。也可以在 https://opendesign.cn/cloud/api-keys 创建中国站 API Key 后粘贴（需要 API 钱包有余额或可用套餐）：API Key 能用模型，但没有 control key，读不到额度，这点和国际站一样。
+
+模型表是中国站自己的 `models-cn.mjs`：实测中国站 `GET /v1/models` 对免费账号返回 34 行——24 个文本（含 `deepseek-v4.1-flash-1214`）、3 个 Seedream 图像（`seedream-5.5`、`seedream-5.0-pro`、`seedream-5.0-flash`）和 7 个视频（`doubao-seedance-2-6-261215`、`-2-5-260628`、`-2-5-flash-261115`、`-2-0-260128`、`wan3.0-video`、`wan-2.7`、`magi-2`）。登录后用该账号的 `/v1/models` 返回为准（文本的上下文与输出上限取网关的 `context_length` / `max_completion_tokens`，思考档位取中国站模型页的说明；图像和视频只保留中国站表里的 id）。文本走 OpenAI 兼容 Chat Completions，不声明 Responses / Messages。公开目录里还有 `minimax-m4`（文本）、`byteplus-tts-2`（语音）、`tripo-3.0`（3D），实测 live 目录没有它们，本包不提供。
+
+媒体：文生图直接走中国站的 `POST /v1/images/generations`（Bearer）。文生视频中国站网关没有 `/v1/videos`，插件把 OpenAI 形状的 `POST /v1/videos`（`prompt`，`seconds` 或 `duration`，`size` 可以是比例、分辨率或 WIDTHxHEIGHT，`ratio`/`aspect_ratio`，`resolution`，`generate_audio`）翻译成 `POST /api/v1/media/videos/tasks`（Seedance / MAGI-2 时长 4–30 秒，Wan 2–30 秒，分辨率和比例按各模型的中国站规格校验），轮询 `GET /v1/videos/{id}`，下载 `GET /v1/videos/{id}/content`。这版媒体还没接图像编辑（参考图上传）和视频的参考图/参考视频：对外不声明这些输入，带参考内容的视频请求会返回 400，而不是悄悄去掉参考再发。
+
+额度：账号登录后的 usage 读中国站控制面 `/api/v1/workspaces/current`、`/api/v1/workspaces/{id}/billing/preflight`、`/api/v1/billing/summary`、`/api/v1/reset-cards`，返回 Coding Plan 的 5 小时 / 7 天窗口、钱包余额、周期结束时间和重置卡，形状与国际站一致。免费或没有额度的账号显示 `$0.00` 并提示走钱包余额。只提供额度读取，不提供消耗重置卡（中国站没实现 `action`）。
+
+中国站账号的 `/v1/models` 不是套餐权益表：实测 Go 套餐（2026-12-24）在 `/v1/models` 看到 35 行（26 文本、3 图像、6 视频，没有 `magi-2`），而 `GET /api/v1/media/models` 返回 `{ "models": [] }`。本插件按媒体目录过滤，所以 Go 账号只显示文本模型。这 26 个文本 id 里，Go 套餐的 Coding Plan 实测只有 10 个能用：`deepseek-v4.1-flash`、`deepseek-v4.1-flash-1214`、`deepseek-v4.1-flash-eco`、`deepseek-v4-pro`、`glm-5.4`、`hy4`、`hy4-flash`、`kimi-k2.7-code`、`mimo-v2.6-flash`、`mimo-v2.6-pro`；其余 16 个在 API 钱包有余额之前都会返回 HTTP 402 `insufficient_balance`（`first_recharge_required`）。图像和视频要 Plus 及以上（或钱包有钱才按量）：Go 的 key 打 `/v1/images/generations` 得 402，打原生媒体任务接口得 403 `tier_request_kind_not_entitled`。插件按 `/v1/models` 的实际返回列模型，所以 Go 账号会列出这 26 个文本 id，套餐不覆盖的 16 个由站点自己回 402，插件不隐藏它们。
+
+已用真实中国站账号验证（2026-12-24）：免费账号——设备码授权与 token 换取、控制面 workspace / billing / preflight / 重置卡读取、`GET /v1/models`（34 行）及错误路径（文本 402、图像生成 402、视频任务提交 403）；Go 套餐——额度读数（5 小时 330k / 7 天 1M credits 窗口，`Design Plan Go`，到期时间）、返回正文的流式对话，以及 26 个文本 id 的逐个探测（10 个 200，16 个 402）。付费媒体的成功路径（提交 → `succeeded` → 下载内容）没有实测，因为 Go 不含图像和视频。
 
 ## 中文
 
@@ -756,65 +838,3 @@ magpie 每跑一次 `magpie quota action` 都是一个独立的插件宿主进�
 会看不到命令行宿主写进去的记录，回写时还会把它整个覆盖掉。旁边另有一个锁文件，
 它是整个文件一把锁、不是每个账号一把：这个文件装着所有账号的记录，改一个账号就会
 重写整份，所以只要有一笔在跑，别的点击（包括另一个账号的）都会被直接拒绝，而不是
-排队等着。
-
-卡花掉就退不回来，所以「答复丢了算什么」这件事上的规矩故意定得很笨：
-
-* 没收到答复的花卡请求，会用**同一个** id 再问一次，绝不新开一个——新开就等于
-  再花一张卡去清已经清过的窗口；
-* 上一次悬着没结算时再点，会先读 `GET /api/v1/reset-operations/{id}`。返回
-  `state: "used"` 且卡、操作、工作区三项都对得上，就是已经生效；返回 404 表示控
-  制面没有这笔记录，这是**唯一**允许用同一个 id 重发的情形；
-* 控制面明确拒绝（400、401、402、403、404、409、422）只在它回答**第一次**发出的
-  新花卡请求时算终局，会清掉记录。重发或续跑时收到的拒绝不算终局：那里的 409 很
-  可能就是厂商在说「这张卡已经被用掉了」，指的正是这笔操作，所以要改由操作记录来
-  判定；
-* 其余情况——连接断开、网关 5xx、记录还没结算、返回形状对不上——一律当作「结果
-  未知」，如实报告，不会说成「被拒绝」，因为卡可能已经花掉了。下一次点击会续上同
-  一笔，不会另起一笔；
-* 记录读不出来、或者写不进去，都会在花卡之前停下，并在报错里给出文件路径。只有
-  「文件不存在」才等于「这个账号没有悬着的记录」；
-* 记录里有一条本插件认不出来的条目——缺了身份、卡号、操作号、工作区里任意一项——
-  同样在花卡之前停下，而且**文件原样不动**。丢掉这种条目会抹掉一笔可能已经落地的
-  记录；用账号当前的卡去补全更糟：那张卡的命运正是未知的，补上的会是**另一张**卡，
-  却沿用旧的操作号，于是又花掉一张。
-
-只有同时满足 `state: "used"` **且** `cardId`、`operationId`、`workspaceId` 三项
-都对得上，才算成功（官方控制台校验的也是这四项）。官方控制台还要求 `windows`
-非空，但卡已经被标成 used 时，缺 `windows` 只是没列出清了哪几个窗口；把它当成
-未结算会让记录和之后的用卡一直卡住。有 `windows` 时照实转述。一次点击只在两个
-地方认定成功：它自己那笔花卡请求的回答，或者点击开头读到的操作记录。**它绝不在
-拒绝之后回头补读记录来判定已结算**——在那里猜错一次，下一次点击就会花掉第二张
-卡。代价是答复丢失时要多点一次：那一次报「未确认」，再下一次读记录结算，全程不
-多花卡。
-
-同一时间只允许一笔在跑，跨窗口宿主和命令行宿主都成立，所以两次点击不会各花一张
-卡。同一个宿主里、同一个账号的第二次点击，直接拿到第一次的结果，不另起一笔；其余
-的重叠——换一个宿主，或者在同一个宿主里换一个账号——都会**当场**被告知还有一笔在
-进行，既不排队，也不花卡。排队是行不通的：等锁释放时，那一笔已经把记录结算清空，
-排队进来的点击会把空读成「没有悬着的记录」，于是再花一张。宿主进程死掉留下的锁，
-只要老过三次点击的时间预算就会被接管。记录在结算后删除，且**不会因为过期而自动
-丢弃**——一条旧记录正是阻止「答复丢失的那笔被重复花掉」的唯一凭据，所以清掉它必须
-是人主动做的事，不能交给定时器。记录里的账号名用这家登录方式能提供的全部身份（id、
-邮箱、uid）再加上密钥的哈希；磁盘上不会出现密钥本身。
-
-```
-# 读数会打印它这次会选择的那张卡的 id；原样复制
-magpie quota action opendesign <那个 id>
-magpie quota action opendesign/<账号> <那个 id>   # 这个供应商下有多个账号时
-```
-
-不会因为定时、读用量或任何请求自动花卡，只有点 **用一张重置卡** 或敲上面这条
-命令时才会花。**获取重置卡** 只是打开一个页面，不花卡。用 API key 登录的账号会
-被告知需要账号登录，因为控制面不接受 API key。
-
-有两件事没有验证过，因为写这个插件的账号手上没有卡：一次真正成功的花卡，以及
-`/api/v1/reset-operations/{id}` 的真实响应体。上面的形状是从官方控制台读出来的。
-如果真实返回体是另一种形状，插件会一直报「未确认」并保留记录——它宁可卡在这里让
-人去查，也不会把读不懂的当「没花掉」再花一张。要恢复，删掉
-`opendesign-reset-pending.json` 里对应那条即可——但删之前先去控制台核对：那条记录
-可能就对应一张**确实已经用掉**的卡，删掉之后，下一次点击就没有东西拦着它再花一张
-了。
-
-
-另有一条已知限制，它会真的多花一张卡。记录是按「这次登录有哪几个名字」去找的，而粘贴的控制密钥只有它自己的哈希当名字。同一个 OpenDesign 账号先用 OAuth 登录（有邮箱或账号 id），再用另一把控制密钥登进第二个 magpie 账号，两边名字没有交集——在一边丢了答复的那一笔，另一边看不见，点下去就花掉下一张。换一个操作系统用户、换一个 home 目录、或者走 WSL，也是同一个盲区，因为记录只存在某个用户自己的目录里。文件里没有任何明文密钥：存的是账号名、卡号、工作区号、操作号，以及一段哈希的前 16 位。
