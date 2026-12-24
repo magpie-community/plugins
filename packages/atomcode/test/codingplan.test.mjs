@@ -123,25 +123,37 @@ test("planNeedsClaim：remaining_days ≤ 0 → 需要重领", () => {
   );
 });
 
-test("planNeedsClaim：remaining_days 为 null/undefined 时视为未知，不误触发", () => {
-  for (const remaining_days of [null, undefined]) {
-    assert.equal(
-      planNeedsClaim({
-        codingplan_free: {
-          plan_name: "CodingPlan Pro",
-          remaining_days,
-          expires_at: "2099-01-01",
-        },
-      }),
-      false,
-    );
-  }
+test("planNeedsClaim：remaining_days 为 null → 需要重领；undefined 视为未知不误触发", () => {
+  assert.equal(
+    planNeedsClaim({
+      codingplan_free: {
+        plan_name: "CodingPlan Pro",
+        remaining_days: null,
+        expires_at: "2099-01-01",
+      },
+    }),
+    true,
+  );
+  assert.equal(
+    planNeedsClaim({
+      codingplan_free: {
+        plan_name: "CodingPlan Pro",
+        remaining_days: undefined,
+        expires_at: "2099-01-01",
+      },
+    }),
+    false,
+  );
 });
 
-test("planNeedsClaim：expires_at 过期超 24h → 需要重领；24h 宽限内 → false", () => {
+test("planNeedsClaim：expires_at 过期超 24h 或为 null → 需要重领；24h 宽限内 → false", () => {
   const now = Date.parse("2026-10-16T12:00:00Z");
   assert.equal(
     planNeedsClaim({ codingplan_free: { plan_name: "Lite", expires_at: "2026-10-14T00:00:00Z" } }, now),
+    true,
+  );
+  assert.equal(
+    planNeedsClaim({ codingplan_free: { plan_name: "Lite", remaining_days: 4, expires_at: null } }, now),
     true,
   );
   assert.equal(
@@ -152,6 +164,25 @@ test("planNeedsClaim：expires_at 过期超 24h → 需要重领；24h 宽限内
     planNeedsClaim({ codingplan_free: { plan_name: "Lite", expires_at: "2099-01-01T00:00:00Z" } }, now),
     false,
   );
+});
+
+test("planNeedsClaim：status-v2 未生效占位套餐（remaining_days/expires_at 均为 null）→ 需要重领", () => {
+  const status = {
+    codingplan_free: {
+      plan_name: "CodingPlan Lite",
+      plan_type: null,
+      status: -1,
+      claimed_at: null,
+      expires_at: null,
+      remaining_days: null,
+      total_days: 30,
+      apply_id: null,
+    },
+    current_usage: { placeholder: true, window_tokens_used: 0, usage_percent: 0 },
+    rate_limit_windows: [],
+    audit_status: -1,
+  };
+  assert.equal(planNeedsClaim(status), true);
 });
 
 test("claim：网络异常只尝试一次，不把三档当三次重试", async () => {
