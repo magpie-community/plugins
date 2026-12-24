@@ -122,6 +122,16 @@ export function guardCovers(modelId, enabled = true) {
   return /^sensenova-/i.test(id);
 }
 
+/**
+ * The sign-in as it is gone: the platform will not take it any more, so the
+ * account has to sign in again. The message says what ended it and what to
+ * do, instead of a bare "sign in again": the plugin keeps no password (it
+ * never stores one), so it cannot sign in by itself; the browser sign-in
+ * renews itself from the session it saved.
+ */
+const ended = (why) =>
+  `${why}; sign in again. The plugin keeps no password, so it cannot sign in by itself; the browser sign-in renews itself.`;
+
 /** The browser method needs a Chromium and, on Linux, a display. */
 function browserAvailable(explicit) {
   // A connected browser may be remote: its display and binaries are not this machine's.
@@ -199,6 +209,8 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
 
   const catalog = createCatalog({ baseURL });
   const quotaCache = new Map(); // sealed access -> { at, value }
+  // the accounts whose read got a 403 with a token just renewed, until one passes
+  const barred = new Set();
   const planCache = new Map(); // sealed access -> { at, ids }
 
   const log = (level, message) => {
@@ -318,11 +330,12 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
     }
   };
 
-  /** The usage card, with a 401 recovery that only spends a refresh token once. */
+  /** The usage card, with a 401/403 recovery that only spends a refresh token once. */
   const readUsage = async (getAuth, auth) => {
     const sealed = auth?.access ?? "";
     const hit = quotaCache.get(sealed);
     if (hit && Date.now() - hit.at < quotaTtlMs) return hit.value;
+    const who = auth?.accountId || auth?.username || "";
     let access = "";
     try {
       access = await unseal(sealed);
@@ -333,10 +346,17 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
       const value = toUsage(await fetchPoolUsage(access), { username: auth.username || auth.accountId || "" });
       quotaCache.set(sealed, { at: Date.now(), value });
       if (quotaCache.size > 8) quotaCache.clear();
+      barred.delete(who);
       return value;
     } catch (e) {
-      if (e?.status !== 401) return { error: cleanDetail(e?.message ?? e), signIn: "kept" };
-      return inLock((held) => recover(getAuth, auth, held));
+      // The console refuses an expired session with 401 or 403 (fetchPoolUsage
+      // treats both as a refused session): either one may mean the token is
+      // spent, and the renewal is what the read needs. A 403 a new token got
+      // too isn't about the token: renewing at each read would spend a
+      // refresh token each time for the same answer.
+      const kept = { error: cleanDetail(e?.message ?? e), signIn: "kept" };
+      if (e?.status !== 401 && (e?.status !== 403 || barred.has(who))) return kept;
+      return inLock((held) => recover(getAuth, auth, held, who));
     }
   };
 
@@ -367,12 +387,12 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
   };
 
   /**
-   * A usage read turned away (401): the sign-in renewed and the read made
+   * A usage read turned away (401 or 403): the sign-in renewed and the read made
    * again, under the lock when there is one. held is the sign-in as stored
    * under it: one another host renewed and saved meanwhile is read with,
    * not spent again.
    */
-  const recover = async (getAuth, auth, held) => {
+  const recover = async (getAuth, auth, held, who) => {
     // A 401 may be a token the host already renewed; look before spending one.
     const stored = held?.type === "oauth" && held.access && held.refresh ? held : await getAuth();
     const now = await withUnsaved(stored);
@@ -384,12 +404,19 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         quotaCache.set(other.access, { at: Date.now(), value });
         return { ...value, signIn: "renewed" };
       } catch (e2) {
+        if (e2?.status === 403) barred.add(who);
         return { error: cleanDetail(e2?.message ?? e2), signIn: "kept" };
       }
     };
     if (now?.access && now.access !== auth.access) return readWith(now);
-    if (!now?.refresh) return { error: "no refresh token; sign in again", signIn: "expired" };
+    if (!now?.refresh) {
+      return {
+        error: ended("this sign-in cannot renew: the console gave no refresh token, so it ends when the access token does"),
+        signIn: "expired",
+      };
+    }
     let spent = "";
+    let renewed = false;
     try {
       spent = await unseal(now.refresh);
       const t = await refreshTokensFor(now, spent);
@@ -408,6 +435,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         return { error: "renewed, but the new tokens could not be saved; tried again at the next use", signIn: "kept" };
       }
       unsaved.delete(stored?.refresh || now.refresh);
+      renewed = true;
       const value = toUsage(await fetchPoolUsage(t.access_token), {
         username: next.username || next.accountId || "",
       });
@@ -420,8 +448,9 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         const stale = [spent, await unseal(stored?.refresh ?? "").catch(() => "")].filter(Boolean);
         const newer = await storedNewer(getAuth, stale);
         if (newer) return readWith(newer);
-        return { error: `${cleanDetail(e2?.message ?? e2)}; sign in again`, signIn: "expired" };
+        return { error: ended(`the console ended this session: ${cleanDetail(e2?.message ?? e2)}`), signIn: "expired" };
       }
+      if (renewed && e2?.status === 403) barred.add(who);
       return { error: cleanDetail(e2?.message ?? e2), signIn: "kept" };
     }
   };
@@ -988,7 +1017,12 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         } catch (e) {
           throw Object.assign(new Error(cleanDetail(e?.message ?? e)), { signIn: "expired" });
         }
-        if (!refreshToken) throw Object.assign(new Error("no refresh token; sign in again"), { signIn: "expired" });
+        if (!refreshToken) {
+          throw Object.assign(
+            new Error(ended("this sign-in cannot renew: the console gave no refresh token, so it ends when the access token does")),
+            { signIn: "expired" },
+          );
+        }
         try {
           const t = await refreshTokensFor(auth, refreshToken);
           if (!t?.access_token) throw new Error("refresh returned no access_token");
@@ -1006,7 +1040,10 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
               return recovered;
             }
           }
-          const error = new Error(`refresh failed: ${cleanDetail(e?.message ?? e)}`);
+          const why = cleanDetail(e?.message ?? e);
+          const error = new Error(
+            e?.invalidGrant ? ended(`the console ended this session: ${why}`) : `refresh failed: ${why}`,
+          );
           error.dead = Boolean(e?.invalidGrant);
           if (e?.invalidGrant) error.signIn = "expired";
           throw error;
