@@ -101,8 +101,15 @@ Allowance: an account sign-in's usage hook reads the China control plane —
 Plan's 5-hour and 7-day windows, wallet balance, period end and reset cards,
 the same shape as the international provider. A free plan with no allowance
 reads as `$0.00` with a note that its requests draw on the wallet balance.
-Only the usage readout is provided; spending a reset card is not (the
-international `action` hook is not implemented for China).
+Reset cards: where magpie offers card actions (`magpie.cardActions`), the
+account's usage card carries the same buttons as the international provider —
+`Use a reset card · 用一张重置卡` (spends the soonest-expiring card for the active
+workspace; the operation id is written under `~/.magpie/opendesign/` before the
+POST so an ambiguous outcome is settled on the next click, never by spending a
+second card), `Settle the last reset · 结算上一笔重置` while a spend is
+unconfirmed, and `Get reset cards · 获取重置卡` (opens the China dashboard's
+reset-card panel; spends nothing). Older magpie builds and OpenCode get the
+readout only and no spend action.
 
 An account's `/v1/models` on the China site is not a plan-entitlement list.
 A live Go Coding Plan (2026-12-24) saw 35 rows there — 26 text, 3 image and
@@ -794,7 +801,7 @@ first 16 hex digits of a hash.
 
 媒体：文生图直接走中国站的 `POST /v1/images/generations`（Bearer）。文生视频中国站网关没有 `/v1/videos`，插件把 OpenAI 形状的 `POST /v1/videos`（`prompt`，`seconds` 或 `duration`，`size` 可以是比例、分辨率或 WIDTHxHEIGHT，`ratio`/`aspect_ratio`，`resolution`，`generate_audio`）翻译成 `POST /api/v1/media/videos/tasks`（Seedance / MAGI-2 时长 4–30 秒，Wan 2–30 秒，分辨率和比例按各模型的中国站规格校验），轮询 `GET /v1/videos/{id}`，下载 `GET /v1/videos/{id}/content`。这版媒体还没接图像编辑（参考图上传）和视频的参考图/参考视频：对外不声明这些输入，带参考内容的视频请求会返回 400，而不是悄悄去掉参考再发。
 
-额度：账号登录后的 usage 读中国站控制面 `/api/v1/workspaces/current`、`/api/v1/workspaces/{id}/billing/preflight`、`/api/v1/billing/summary`、`/api/v1/reset-cards`，返回 Coding Plan 的 5 小时 / 7 天窗口、钱包余额、周期结束时间和重置卡，形状与国际站一致。免费或没有额度的账号显示 `$0.00` 并提示走钱包余额。只提供额度读取，不提供消耗重置卡（中国站没实现 `action`）。
+额度：账号登录后的 usage 读中国站控制面 `/api/v1/workspaces/current`、`/api/v1/workspaces/{id}/billing/preflight`、`/api/v1/billing/summary`、`/api/v1/reset-cards`，返回 Coding Plan 的 5 小时 / 7 天窗口、钱包余额、周期结束时间和重置卡，形状与国际站一致。免费或没有额度的账号显示 `$0.00` 并提示走钱包余额。重置卡：当 magpie 提供卡片操作（`magpie.cardActions`）时，中国站额度卡上会有和国际站一样的按钮——「用一张重置卡」（花最早到期的那张，清空当前工作区的套餐窗口；operation id 在 POST 前写入 `~/.magpie/opendesign/`，结果不确定时下次点击只结算同一笔，不会多花一张）、待结算时的「结算上一笔重置」，以及「获取重置卡」（打开中国站 dashboard 的重置卡面板，不花卡）。旧版 magpie 或 OpenCode 只有读数，不会出现花卡操作。
 
 中国站账号的 `/v1/models` 不是套餐权益表：实测 Go 套餐（2026-12-24）在 `/v1/models` 看到 35 行（26 文本、3 图像、6 视频，没有 `magi-2`），而 `GET /api/v1/media/models` 返回 `{ "models": [] }`。本插件按媒体目录过滤，所以 Go 账号只显示文本模型。这 26 个文本 id 里，Go 套餐的 Coding Plan 实测只有 10 个能用：`deepseek-v4.1-flash`、`deepseek-v4.1-flash-1214`、`deepseek-v4.1-flash-eco`、`deepseek-v4-pro`、`glm-5.4`、`hy4`、`hy4-flash`、`kimi-k2.7-code`、`mimo-v2.6-flash`、`mimo-v2.6-pro`；其余 16 个在 API 钱包有余额之前都会返回 HTTP 402 `insufficient_balance`（`first_recharge_required`）。图像和视频要 Plus 及以上（或钱包有钱才按量）：Go 的 key 打 `/v1/images/generations` 得 402，打原生媒体任务接口得 403 `tier_request_kind_not_entitled`。插件按 `/v1/models` 的实际返回列模型，所以 Go 账号会列出这 26 个文本 id，套餐不覆盖的 16 个由站点自己回 402，插件不隐藏它们。
 
