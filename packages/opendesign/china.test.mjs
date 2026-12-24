@@ -123,6 +123,11 @@ test('loader returns the China base URL, runtime key and a fetch for video', asy
 test('authOf keeps both China keys; a control key is not a runtime key', () => {
   const got = I.authOf({ id: 'u1', email: 'ada@example.com', name: 'Ada' }, { runtimeKey: 'sk-cn-b', controlKey: 'vela_ctrl_a' })
   expect(got).toMatchObject({ type: 'success', refresh: '', expires: 0, access: 'sk-cn-b', control: 'vela_ctrl_a', accountId: 'ada@example.com', email: 'ada@example.com', uid: 'u1' })
+  // phone accounts: the generated placeholder email is not a display name
+  const phone = I.authOf({ id: 'u2', email: 'u_abc123@phone.opendesign.invalid', name: '科比 布莱恩特' }, { runtimeKey: 'sk-cn-b', controlKey: 'vela_ctrl_a' })
+  expect(phone).toMatchObject({ accountId: '科比 布莱恩特', name: '科比 布莱恩特', uid: 'u2', access: 'sk-cn-b', control: 'vela_ctrl_a' })
+  expect(phone.email).toBeUndefined()
+  expect(I.pinned(phone, { id: 'w1', name: '团队' }).accountId).toBe('科比 布莱恩特 · 团队')
   expect(I.authOf({}, { runtimeKey: 'sk-cn-b' })).toBe(null)
   expect(I.runtimeKeyOf({ key: 'vela_ctrl_a' })).toBe('')
   expect(I.controlKeyOf({ control: 'vela_ctrl_a' })).toBe('vela_ctrl_a')
