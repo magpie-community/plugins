@@ -5,6 +5,17 @@
 
 ## 在 magpie 里安装
 
+<p>
+  <a href="https://usemagpie.ai/p/@zhuweiyou/magpie-marvis">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://usemagpie.ai/img/add-to-magpie-light.svg">
+      <img src="https://usemagpie.ai/img/add-to-magpie.svg" alt="Add to magpie" width="176" height="40">
+    </picture>
+  </a>
+</p>
+
+点击上面的按钮会打开 magpie 的插件页并弹出 `@zhuweiyou/magpie-marvis` 的详情，确认后点「安装」即可（链接本身不会自动安装）。
+
 1. 打开 magpie → **设置 → 插件 → 添加插件**
 2. 在安装地址里填 npm 包名 `@zhuweiyou/magpie-marvis`（也可以直接填 GitHub 仓库地址 `https://github.com/zhuweiyou/magpie-marvis`）
 3. 装好后到 **设置 → 供应商**，启用 **腾讯 Marvis TENCENT**

@@ -1,6 +1,6 @@
 # KroWork
 
-> 包名 / 安装 spec：`magpie-krowork`
+> npm 包名：`@pigman18/magpie-krowork`
 
 [OpenCode](https://opencode.ai) / [magpie](https://usemagpie.ai) provider 插件：把 **Krow（KroWork）** 账号变成 Magpie 上可用的模型。
 
@@ -11,7 +11,8 @@
 ## 安装
 
 ```sh
-magpie plugin add github:pigman18/magpie-krowork
+magpie plugin add @pigman18/magpie-krowork
+# 或从 GitHub 安装：magpie plugin add github:pigman18/magpie-krowork
 magpie plugin login krowork
 ```
 

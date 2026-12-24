@@ -39,6 +39,8 @@ copy(JSON.stringify({
 
 每个 OpenAI 分组使用一把启用中的现有 Key。模型目录只读取 OpenAI 分组；同名模型优先低倍率分组，模型请求按目录选择的分组 Key 路由。模型刷新只读取，不创建或更改 Key。
 
+站点的 GPT-5.6 / GPT-6 系列模型会在 Magpie 中提供思考级别 `low`、`medium`、`high`、`xhigh`、`max`。网页登录时，如果分组配置了 `max_reasoning_effort`，只列出不超过该上限的档位；字段留空时提供全部档位。所选档位通过 Responses 的 `reasoning.effort` 或 Chat Completions 的 `reasoning_effort` 传给站点。
+
 ## 额度与每日签到
 
 启用后，Magpie 可在供应商用量卡片显示 API Key 额度、今日消费，以及网页会话可读取的账户余额、用量和签到状态。纯 API Key 登录无法查询网页会话数据或签到。

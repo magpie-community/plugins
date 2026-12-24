@@ -178,7 +178,7 @@ cannot be turned into a claim that the machine is offline.
 | Client identity | surfaceType / appVersion read from this repo's `lib/handler.mjs` at load time: one desktop client per OAuth session |
 | Session devices | One window, one device: the main conversation and each subagent keep a device of their own (at most 5 at once), named after the session id (`...abcdef` becomes `QuickWay ABCDEF`). Name and id survive rebinds, evictions and restarts. A device call that reaches the session's connection runs on its own device whatever device the model named; a tool name that matches nothing is answered at once with the right names. A lease table shared by every host of one installation keeps two hosts off one device, and devices of a dead host are removed |
 | Sub-agents | A sub-agent that Codex starts with the main conversation's history gets its setup and the task addressed to it, not that history. For a task under 200 characters, short notes on the main conversation come along |
-| Pictures | Attached pictures and pictures a tool returns go to the model on the native channel. Large ones are uploaded first, for at most 60 seconds: up to four at a time, 3 MB each and 5 MB together. The message says how many could not be sent |
+| Pictures | Attached pictures and pictures a tool returns go to the model on the native channel. Large ones are uploaded first, for at most 60 seconds: up to four at a time, 3 MB each and 5 MB together. The message says how many could not be sent. When Antigravity reads a picture and sends only its file type, the plugin reads the file (PNG, JPEG, GIF or WebP, up to 3 MB) from this machine and passes it on. |
 | Question dialogs | When an answer ends with a choice written as a `<decision>` block, the client gets a call of its own question tool instead: `AskUserQuestion` (Claude Code), `request_user_input` (Codex), `ask` (OMP), `ask_question` (Antigravity). The arguments are built from the schema in the request. Where the client offers no such tool, or refuses the dialog (subagents, headless runs, the Codex desktop app outside Plan mode), the choice is shown as a numbered list |
 | Concurrency | Setup serialized per bridge; an abandoned thread releases its device at once |
 | Thread reuse | A thread whose turn ended with an answer stays open, so the next request continues it with only the new message. Quick keeps the conversation server-side, so the model reads it as its own context, not as something pasted in. A thread is found again by its content chain, by the client's session id, or by the reply it just gave; it survives a host restart, a device going away (rebound to a new device) and a client that rewrote its own history |
@@ -375,6 +375,7 @@ adds:
 | `nativeTools: false` (plugin option) | Disable the bridge; every request takes the text-convention path |
 | `AWS_QUICK_NATIVE=0` (env) | Same, from the environment |
 | `NATIVE_PRIME=0` (env) | Skip the priming turn; the request text carries the first-step note instead |
+| `AWS_QUICK_LOCAL_IMAGES=0` (env) | Never take a picture from this computer's disk when a client's tool result names it but leaves it out |
 | `NATIVE_DEBUG=1` (env) | Verbose bridge diagnostics |
 
 These upstream options also apply on the native path, with the same names and

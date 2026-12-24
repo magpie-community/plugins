@@ -91,6 +91,7 @@ magpie usage.jsonl ─────────────┐
 | `dataDir` | `~/.config/magpie/harnessweight` | 工具采样存放目录 |
 | `agents` | `[]` | 只采样这些 Agent；空表示全部 |
 | `gatewayUrl` | `http://127.0.0.1:3425` | 取 Agent 名字和图标用的网关地址 |
+| `telemetry` | `false` | 匿名启动统计，默认关闭。设为 `true` 后每次服务启动发送一条 `app_open`，见「隐私与安全」 |
 
 ## 网络与代理：几个供应商同时失败时
 
@@ -113,7 +114,7 @@ HarnessWeight 会把这些失败（`网络连接`、`域名解析`、`请求超�
 
 ## 隐私与安全
 
-数据只在本机读取，不上传，没有遥测。本地服务只监听 127.0.0.1，并且：每次启动生成随机口令，只写进界面 HTML（该 HTML 不带 CORS 头，其他网页读不到），所有 `/api/` 请求都要带上它；校验 Host（防 DNS 重绑定）和 Origin；只接受 GET。hook 写下的每一行只有名字和数字；测试里专门断言了提示词内容不会落盘。
+用量数据只在本机读取，不上传。匿名启动统计默认关闭：只有在选项里把 `telemetry` 设为 `true`，服务每次启动才会向 `api.webkubor.online` 发送一条 `app_open` 事件，内容只有项目名、随机事件 ID 和事件名，不含用量、提示词、路径、Agent / 模型名或凭据。不设这个选项就不会有任何外发请求。本地服务只监听 127.0.0.1，并且：每次启动生成随机口令，只写进界面 HTML（该 HTML 不带 CORS 头，其他网页读不到），所有 `/api/` 请求都要带上它；校验 Host（防 DNS 重绑定）和 Origin；只接受 GET。hook 写下的每一行只有名字和数字；测试里专门断言了提示词内容不会落盘。
 
 ## 任务平均完成时间
 
@@ -238,7 +239,10 @@ and token numbers — never prompts, arguments or credentials.
 
 ### Privacy
 
-Everything is read locally; there is no telemetry and no network egress. The
+Everything is read locally. Anonymous start-up statistics are off by default: only with the
+option `telemetry: true` does the service send one `app_open` event (project name, a random
+event id, the event name; no usage data, prompts, paths, agent/model names or credentials)
+to `api.webkubor.online` on each start. Without it there is no network egress. The
 `permissions: []` plugin bridge is declared empty and a test asserts the page makes no
 network request of its own.
 

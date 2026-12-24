@@ -125,6 +125,11 @@ not add up if it did:
   in a day.
 - **Nothing is retried on its own.** A start that fails is reported, with what
   to do, and the pasted way is always there.
+- **Minimum verified build on Windows.** The plugin only starts a browser
+  whose version is `159.0.8154.113` or newer (compared by numeric version
+  parts, so Chrome's own auto-updates keep working); an unreadable or older
+  build is refused with a reason, and pasted-Cookie sign-in stays available.
+  Off Windows this gate does not apply.
 - **Every start is written down**: time, process, parent process, profile,
   port, browser version, in `browser-launches.jsonl` — for whoever reads the
   Security log afterwards.
@@ -132,10 +137,12 @@ not add up if it did:
   window is not started until it is removed.
 
 **What is verified, and what is not.** The plugin's side of it is tested
-against a stand-in for the browser, under Node and under Magpie's Bun. The
-stand-in is not a browser: whether Edge or Chrome on *your* Windows makes the
-try anyway on the first start has not been measured by this package. If your
-account locks after failed sign-ins, check it once around the first sign-in,
+against a stand-in for the browser, under Node and under Magpie's Bun. A real
+window sign-in with Chrome `159.0.8154.113` on this machine succeeded on
+2026-12-23 (73 seconds, Windows `BadPasswordAttempts=0`, `Lockout=False`); other
+builds (and older Edge with the earlier integer preference) are refused by the
+minimum-version gate above rather than assumed safe. If you want an extra check
+around a future browser start, `scripts/security-log.ps1` reads the Security log
 from a PowerShell opened as administrator:
 
 ```powershell

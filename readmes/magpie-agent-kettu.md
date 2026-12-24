@@ -8,7 +8,7 @@
 
 - **无默认模型纯代理**：在 Magpie「智能体」页提供无默认 LLM 下拉框的 `Kettu` 开关，Kettu 保持自主选模，并与终端原生 `Claude Code` / `Codex` 共存零冲突。
 - **独立配置目录 + 共享资产软链**：为 Kettu 准备隔离的 `~/.kettu/claude-config` 与 `~/.kettu/codex-home`，自动软链共享 rules、skills、plugins、hooks 等资产，并将请求经 `/agent/kettu` 统一归入 `Kettu` 实时路由与用量分类。
-- **内置秒级实时用量上报**：随 Magpie 自动启停，零额外配置；直接只读监听 `~/.kettu/agents/antigravity~*/.gemini/*/conversations/*.db`，自动补齐规范模型名、`effort`、首字耗时与生成速度。
+- **内置秒级实时用量上报**：随 Magpie 自动启停，零额外配置；直接只读监听 `~/.kettu/agents/antigravity~*/.gemini/*/conversations/*.db`，自动补齐规范模型名、`effort`、首字耗时与生成速度，并支持动态学习新模型与推理强度。
 
 ## 2. 快速安装
 
@@ -32,7 +32,7 @@ magpie plugin add magpie-agent-kettu
 
 ### 步骤 2：初始化 Kettu 独立配置目录（用于 Claude Code / Codex 共存）
 
-直接运行随插件安装的幂等同步脚本（无需 clone 仓库，且不会修改原 `~/.claude/*` 与 `~/.codex/*`）：
+直接运行随插件安装的同步脚本。同步 Codex 配置需要 Python 3.11+，较早版本可先安装 `tomli`。显式指定网关时，请为预演和正式命令追加相同参数，例如 `--gateway-url http://127.0.0.1:4567`。
 
 ```bash
 # macOS
@@ -46,7 +46,11 @@ python "$env:USERPROFILE\.config\magpie\plugins\node_modules\magpie-agent-kettu\
 python "$env:USERPROFILE\.config\magpie\plugins\node_modules\magpie-agent-kettu\sync-kettu-homes.py"
 ```
 
-脚本会生成 `~/.kettu/claude-config/settings.json` 与 `~/.kettu/codex-home/config.toml`，软链共享 rules / skills / plugins / hooks 等资产，并将网关前缀重写至 `/agent/kettu`。在 Windows 无管理员或开发者模式权限时，目录会自动回退为 NTFS Junction，文件会回退为硬链或复制。
+脚本会生成 `~/.kettu/claude-config/settings.json` 与 `~/.kettu/codex-home/config.toml`，共享 rules、skills、plugins 和 hooks 等资产。重复运行时优先保留 Kettu 已有字段，补入源配置缺失项。重建 TOML 表时会重新排版并移除注释。Claude 优先保留已有 Kettu 网关，源鉴权仅在网关同源时继承。Codex 仅为匹配指定网关的顶层 `openai_base_url` 和 Magpie provider 添加 `/agent/kettu` 前缀。Windows 无法创建软链时，目录回退到 NTFS Junction，文件回退到硬链或带状态跟踪的复制。
+
+Claude 优先使用已配置的 Kettu 网关。目标地址为空且省略 `--gateway-url` 时，脚本可从本机 `/agent/claude`、`/agent/claude-code`、`/agent/claude_code` 或 `/agent/kettu` 地址继承端口。Codex 自定义端口需显式指定。
+
+升级时，脚本会识别仍与源文件相连的硬链。Windows 上内容和修改时间均与源文件一致的旧副本也会纳入后续同步。其余来源不明的文件会保留并报告冲突。
 
 ### 步骤 3：在 Kettu 中添加自定义智能体并开启开关
 

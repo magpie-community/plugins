@@ -54,11 +54,10 @@
 
 ## 安装
 
+```sh
+magpie plugin add @pigman18/magpie-loomy
+# 或从 GitHub 安装：magpie plugin add github:pigman18/magpie-loomy
 ```
-magpie plugin add ./magpie-loomy
-```
-
-或发布到 npm/仓库后按 magpie 的插件地址安装。
 
 登录：在 magpie 里选择 **从本机 Loomy 客户端导入**（需先打开并登录 Loomy 客户端）；也可用短信验证码或手动粘贴 session ——
 但模型请求始终需要本机 Loomy 客户端在运行（提供设备令牌与原生签名）。

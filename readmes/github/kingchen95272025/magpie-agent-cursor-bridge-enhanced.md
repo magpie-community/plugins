@@ -2,11 +2,11 @@
 
 **无需 Grok Build（Cursor）订阅也能用**：本插件把 **Magpie** 中配置的模型与路由组接入 Grok Build 的模型菜单，默认隐藏 Grok Build Auto 入口，保留 Grok Build 原有登录与 Tab 补全；也可开启「显示 Grok Build 官方模型」，让官方模型与 Magpie 模型同时可选。
 
-- **当前版本**：`0.3.22`（本地增强版；引擎 `0.2.62`）
+- **当前版本**：`0.3.23`（本地增强版；引擎 `0.2.63`）
 - **适配范围**：Grok Build（Cursor）3.28.x ～ 3.36.4（已适配 3.34.23 / 3.35.4 / 3.36.4）；控制台会读取本机实际版本，超出范围时标记「未验证」并建议先运行自检
 - **平台支持**：macOS（Apple Silicon / Intel x64）、Windows x64、Linux x64 / arm64；守护方式、证书信任、自启动与平台差异见 [docs/install.md](docs/install.md)
-- **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.62`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
-- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.22`，也支持本机源码安装
+- **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.63`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
+- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.23`，也支持本机源码安装
 - **变更记录**：[CHANGELOG.md](CHANGELOG.md)
 - **文档入口**：[图文教程](docs/plugin-usage.md) · [安装与平台](docs/install.md) · [控制台](docs/console.md) · [客户端接入](docs/integrations.md) · [原理详解](docs/architecture.md) · [常见问题](docs/faq.md) · [能力清单](docs/capabilities.md) · [升级原理](docs/upgrade-from-upstream.md) · [开发指南](docs/development.md) · [文档中心](docs/README.md)
 
@@ -153,7 +153,7 @@ Grok Build ◀──POST /agent.v1.AgentService/RunSSE────── 桥接
 从 Magpie 插件页安装（推荐）：在 **Magpie → Plugins** 添加固定版本地址：
 
 ```text
-github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.22
+github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.23
 ```
 
 本机源码安装：
@@ -269,7 +269,7 @@ bash setup.command uninstall
 ## 四、如何开发
 
 - 测试：`node --test test/*.test.js`；CI 在 macOS、Ubuntu、Windows 三平台运行。
-- 构建与发布：`scripts/build-native*.sh` 构建五平台引擎，`scripts/upload-engine-assets.sh` 上传 Release 资产。
+- 构建与发布：`scripts/build-native*.sh` 构建五平台引擎（Windows 主机可用 `bash scripts/engine-build-common.sh windows-host` 经 Docker 并行构建 win32-x64 + linux-x64 + linux-arm64），`scripts/upload-engine-assets.sh` 上传 Release 资产。
 - 引擎源码位于 `cursor-byok-enhanced`，不要直接改编译产物或在仓库给上游打补丁；版本号变更需同步 `version.js`、`package.json`、`integrity.json`。
 
 目录结构、构建流程、发布引擎资产、修改引擎、测试覆盖与调试方法见 [docs/development.md](docs/development.md)。

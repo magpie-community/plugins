@@ -12,7 +12,7 @@
 
 | 部分 | 作用 |
 |---|---|
-| `bin/probe.mjs` 后台检测 | 每隔一段时间请求各厂商 API 域名的 `/cdn-cgi/trace`，得到出口 IP、国家、Cloudflare 机房；如有 mihomo（Clash Verge 等）控制器，再查这条连接实际走的代理链。结果写进插件 options |
+| `bin/probe.mjs` 后台检测 | 每隔一段时间请求各厂商 API 域名的 `/cdn-cgi/trace`，得到出口 IP、国家、Cloudflare 机房；如有 mihomo / clash 内核的控制器（Unix socket 或 HTTP，自动探测，不限客户端），再查这条连接实际走的代理链。结果写进插件 options |
 | `egress-guard.middleware.js` 网关中间件 | 在 magpie 网关里，按实际 provider 找到厂商规则；`onAccount` 对线路不符的订阅账号返回 `{skip:true}`，让它跳过这次请求 |
 | `page/` 出口拦截页面 | 在 magpie 侧边栏「插件」里。编辑规则、超时，查看每条线路，点「检测」立即重测 |
 
@@ -26,7 +26,7 @@
 |---|---|
 | 开关 | 开启后才管这家 AI 对应的 provider |
 | 地区 | 「只允许」或「禁止」一组国家代码；留空不限 |
-| 节点 | 线路须经过的代理名（mihomo 代理链里任意一个），可用 `*` 通配；需要 mihomo 控制器 |
+| 节点 | 线路须经过的代理名（代理链里任意一个），可用 `*` 通配；需要内核的外部控制器（自动探测，Unix socket 或 HTTP 均可） |
 | 出口 IP | IP 或 CIDR，IPv4/IPv6 都行 |
 | 机房 | Cloudflare 机房代码，如 `FRA` |
 | 无法确认时 | 「拦截」或「放行」 |
@@ -62,7 +62,7 @@
 
 ### 怎么测 Gemini
 
-Google 的 API 不在 Cloudflare 后面，没有 trace。probe 先连 `generativelanguage.googleapis.com`，在 mihomo 里查这条连接的代理链，再找一个代理链完全相同的 Cloudflare 域名，用它的 trace 作为出口。没有 mihomo 控制器或找不到同链路的域名时为「无法确认」。
+Google 的 API 不在 Cloudflare 后面，没有 trace。probe 先连 `generativelanguage.googleapis.com`，在内核控制器里查这条连接的代理链，再找一个代理链完全相同的 Cloudflare 域名，用它的 trace 作为出口。没有控制器或找不到同链路的域名时为「无法确认」。
 
 ## 安装
 
@@ -83,7 +83,9 @@ node bin/install-agent.mjs          # 安装后台检测（LaunchAgent），立�
 ### probe 参数
 
 - `--proxy host:port | none`：默认读 macOS 系统 HTTPS 代理；`none` 直连（由 TUN 接管）
-- `--mihomo <unix socket>`：默认自动查找 Clash Verge 的 socket，也可用 `MIHOMO_SOCKET` 环境变量
+- `--controller <unix 路径 | http://host:port>`：mihomo / clash 内核的外部控制器。默认**自动探测**：从正在运行的内核进程参数（`-ext-ctl-unix`、`-ext-ctl`、`-f`）及其配置里的 `external-controller` / `external-controller-unix` / `secret` 读取，找不到再试 Clash Verge 的常见 socket 路径。也可用环境变量 `EGRESS_GUARD_CONTROLLER`。所以换客户端（Clash Verge、Mlash 等）不需要改配置。
+- `--controller-secret <s>`：HTTP 控制器需要密钥时使用，也可用 `EGRESS_GUARD_CONTROLLER_SECRET`；不设时自动取内核配置里的 `secret`。密钥只在检测时使用，不会写进插件 options 或检测结果。
+- `--mihomo <unix socket>`：`--controller` 的旧名字，仍然可用
 - `--magpie <path>`：magpie 可执行文件，默认 `/Applications/magpie.app/...`，也可用 `MAGPIE_BIN`
 - `--interval`、`--timeout`：仅首次作为默认值，之后以页面设置为准
 - `--once`、`--dry`

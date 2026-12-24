@@ -14,6 +14,11 @@
 
 Windows 已验证。自定义安装位置可在插件选项中设置 `appDir`。本机页面默认使用 `127.0.0.1:33883`，端口可通过 `port` 设置。从旧版升级时，请在喜鹊的插件列表移除旧登记，再添加新目录。已有独立版的缓存和原版备份可继续使用。独立版将汉化包缓存保存在喜鹊配置目录下的 `antigravity-localization/downloads`，并可识别客户端安装目录中已有的同版本原版备份。
 
+## 其他喜鹊语言插件
+
+- [Kiro 中文](https://github.com/polang233/kiro-zh) 支持预览和切换简体中文、繁體中文、日语和韩语。在喜鹊中添加 `github:polang233/kiro-zh`。
+- [Claude 中文](https://github.com/polang233/claude-desktop-zh) 为 Claude Desktop 第三方模式加载中文界面。
+
 ## 来源与许可
 
 插件代码采用 [MIT 许可证](LICENSE)。下载、校验、安装和还原模块改编自社区汉化项目，保留原作者和社区的版权声明。汉化包按需从[社区发布页](https://github.com/antigravity-cn-community/Antigravity-Chinese-Localization/releases)获取。

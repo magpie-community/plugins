@@ -3,8 +3,8 @@
 
   <h1>Magpie Perch · 栖木</h1>
 
-  <p><b>Windows 原生毛玻璃额度悬浮窗插件，为 <a href="https://usemagpie.ai">Magpie</a> 本地 AI 网关而生</b></p>
-  <p>把每个订阅、Coding Plan 与余额 Key 的剩余额度常驻桌面：不抢焦点、零 WebView、单 exe 分发。</p>
+  <p><b>原生额度悬浮窗插件，为 <a href="https://usemagpie.ai">Magpie</a> 本地 AI 网关而生</b></p>
+  <p>把每个订阅、Coding Plan 与余额 Key 的剩余额度常驻桌面：不抢焦点、零 WebView。支持 Windows、macOS 与 Linux（X11 / XWayland）。</p>
 
   <p>
     <b>简体中文</b> | <a href="README.en.md">English</a>
@@ -14,7 +14,7 @@
     <a href="https://www.npmjs.com/package/magpie-perch"><img src="https://img.shields.io/npm/v/magpie-perch?style=flat-square&label=version&color=blue" alt="npm version" /></a>
     <a href="https://www.npmjs.com/package/magpie-perch"><img src="https://img.shields.io/npm/dm/magpie-perch?style=flat-square&label=downloads%2Fmonth" alt="npm downloads" /></a>
     <img src="https://img.shields.io/badge/Magpie-plugin-8b5cf6?style=flat-square" alt="Magpie plugin" />
-    <img src="https://img.shields.io/badge/Platform-Windows%2011-0078d7?style=flat-square&logo=windows&logoColor=white" alt="Platform" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078d7?style=flat-square" alt="Platform" />
     <img src="https://img.shields.io/badge/Go-1.27-00add8?style=flat-square&logo=go&logoColor=white" alt="Go" />
     <img src="https://img.shields.io/badge/UI-MyGo%20(no%20WebView)-34e094?style=flat-square" alt="MyGo" />
     <img src="https://img.shields.io/badge/License-MIT-yellow?style=flat-square" alt="License" />
@@ -225,7 +225,7 @@ magpie plugin list
 环境要求：`Go >= 1.27`（纯 Go，无需 CGO / MSVC）、`Bun >= 1.2`。
 
 ```powershell
-# 1. 构建 Windows 原生单 exe helper（默认 windows/amd64，可选 --arch arm64）
+# 1. 构建当前平台 helper（可用 --os windows|darwin|linux 与 --arch amd64|arm64）
 bun run build:helper
 
 # 2. 运行全部单元测试（Bun 插件契约测试 + Go helper 核心逻辑测试）
@@ -250,7 +250,7 @@ git tag v0.2.1
 git push origin v0.2.1
 ```
 
-`.github/workflows/release.yml` 会在 Windows runner 上校验版本、运行测试、重建 exe、发布 npm（npm Trusted Publishing，需在 npm 包设置中绑定本仓库与 `release.yml`）并创建 GitHub Release。
+`.github/workflows/release.yml` 会先在 Windows runner 上校验版本并运行测试，再分别在 Windows / macOS / Linux runner 上构建各平台 helper，把 Windows exe 打进 npm 包，并把全部平台二进制与 `SHA256SUMS` 上传到 GitHub Release。npm Trusted Publishing 需在 npm 包设置中绑定本仓库与 `release.yml`。
 
 ## 目录结构
 
@@ -274,7 +274,9 @@ magpie-perch/
 
 ## 已知限制
 
-- **平台范围**：第一版仅预编译与运行 Windows（`win32/x64`）原生悬浮窗；代码已按 `win32_windows.go` / `win32_other.go` 分层，不阻塞后续扩展 macOS / Linux。
+- **平台范围**：Windows 继续随 npm 包附带 `win32/x64` exe。macOS（arm64 / x64）与 Linux（x64 / arm64）helper 发布在对应 GitHub Release；首次启动若本地 `bin/` 没有当前平台二进制，会下载并校验 `SHA256SUMS`。
+- **Linux**：需要 GTK 4（有 GPU 时自动使用 Vulkan，无 GPU 时自动回退到 Cairo/CPU 渲染）。正式支持 X11 / XWayland；插件在未设置 `GDK_BACKEND` 时默认 `GDK_BACKEND=x11`。原生 Wayland 下全局鼠标坐标、置顶与贴边不可靠（GNOME 无 layer-shell），视为不支持。Linux 没有系统毛玻璃，悬浮窗回退为高不透明度卡片。
+- **macOS**：helper 以 accessory 应用运行（无 Dock 图标）。CI 做 ad-hoc 签名；若下载文件带有隔离属性，Gatekeeper 可能拦截，需自行允许或等待后续公证。
 - **Windows 10 与远程桌面（RDP）**：Windows 10 不支持 Win11 `DWMWA_SYSTEMBACKDROP_TYPE`，Windows 11 在 RDP 会话或关闭系统透明效果时也会按系统策略禁用 Acrylic；上述环境下悬浮窗会优雅回退为半透明 / 半哑光圆角深浅色卡片。
 - **设置页账号清单同步时机**：沙箱设置页无法直连网关，首次启用时由 helper 拉取后将脱敏账号清单同步回插件选项；如打开设置页时列表为空，等待 1–2 秒重新打开即可。
 - **写限流节流**：受 `magpie.options.set()` 每秒 1 次限制，拖动透明度或阈值滑杆时以 `1.1s` 节流合并保存。

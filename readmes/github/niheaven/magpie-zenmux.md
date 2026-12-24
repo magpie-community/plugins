@@ -77,7 +77,11 @@ Models come from ZenMux's frontend model catalog, enriched by its OpenAI-compati
 
 Chat models also support protocol relays where ZenMux offers several protocols. Image, video, decision, speech, transcription, embedding and rerank models are listed with their appropriate capabilities. Models with ZenMux hosted web search carry `searchTool` on Responses or Messages; chat models expose ZenMux's `service_tiers` values. Requests also send `X-ZenMux-Prompt-Cache: on` through Magpie's `chat.headers` hook, enabling ZenMux automatic prompt caching for Claude models on Chat Completions and Responses.
 
-If a catalog refresh fails, the plugin reuses the last successful response from that source while the plugin stays loaded. With a Management key Builder accounts use their tier's model list; without one, the intersection of paid tiers is used. If the plan catalog is unavailable, every text model is listed and Magpie shows the fallback reason. Video models carry a flattened price tag from ZenMux's live video pricing; free and discounted models are tagged in pickers.
+Use **Fetch models** to refresh the ZenMux model lists immediately. For Builder, this also checks the plan catalog and, when a Management key is available, your current tier. Rate limits still apply.
+
+Refresh requests run in parallel. Check the log or the **Model list** row on the usage card for unavailable sources. If a tier lookup fails temporarily, the plugin can reuse the last tier for that key pair for up to 30 minutes or until the plan expires, whichever comes first. A 401 or 403 clears the saved tier.
+
+If a catalog refresh fails, the plugin reuses the last successful response from that source while the plugin stays loaded. With a Management key Builder accounts use their tier's model list; without one, the intersection of paid tiers is used. If the plugin cannot determine entitlements from the plan catalog, it reports only chat models, including multimodal models with text output. Magpie may keep the previous list and show the fallback reason. Video models carry a flattened price tag from ZenMux's live video pricing; free and discounted models are tagged in pickers.
 
 ## Usage and auto warm-up
 
@@ -88,9 +92,12 @@ The plugin caches quotas and balances for 5 minutes. Without a Management key, y
 
 **Today** and **This month** summarize cost, requests and tokens. If the cost service is unavailable, you may see just request and token counts. If the summaries take too long, the card shows the quota or balance without them.
 
+Magpie ≥ v0.1.7188 may label Builder as PAYG because the plugin signs in with an API key. If you use only Builder, set **Billing** to **Plan** in the provider’s advanced settings. This setting applies to the whole provider. It does not change your ZenMux subscription or quota.
+
 Builder-only options:
 
 - **Extra Usage via ZenMux** — provider switch under **Plugin options**; match the ZenMux console switch, routing the account as credits/aside while allowing overage.
+- **Warm up now** appears on the Builder usage card in Magpie versions that support actions. It requires a Management key. Turn off Extra Usage in both the plugin and ZenMux, and confirm both keys belong to the same account. After confirmation, an eligible idle window can start with one short request that may consume quota. Automatic warm-up can stay off.
 - **Auto warm-up 7-day window** / **Auto warm-up 5-hour window** — provider switches under **Plugin options**; send one short request when an idle window resets. State is kept in `zenmux-warmup.json` with hashed account refs, never when Extra Usage is on. Each switch has at most 3 retries and exponential backoff.
 - **`dailyWarmupTimes`** — plugin option in the **ZenMux options** panel; start an idle 5-hour window at local times (1-hour slack).
 

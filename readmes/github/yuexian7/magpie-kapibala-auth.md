@@ -117,6 +117,7 @@ default/deepseek-chat
 
 Kapibala 的签到接口挂着 Cloudflare Turnstile，插件发不出那个验证票据，所以：
 
+- 站点没开签到活动 → 只显示「暂无签到活动」，不会当成失败反复重试；
 - 站点这次没要求验证 → 插件直接帮你签下来；
 - 站点要求人机验证 → 插件返回「需要验证」，Magpie 会提示你去 `kapibala.asia/profile` 手动点一下签到。
 

@@ -130,7 +130,7 @@ Then select the routing strategy **`auto-health/weight-health`** (or the registe
 
 Once the plugin is enabled, Magpie adds an **Auto Health** tab in the sidebar's **Plugins** group (after the built-in pages). It is the plugin's visual settings entry:
 
-- **健康层排序模式**：加权随机 `weighted` ↔ 账号顺序 `account`（`orderMode`）一键切换
+- **排序方式**：健康度优先 `weighted`（默认） ↔ 账号顺序优先 `account`（`orderMode`）开关切换
 - 常用 / 高级参数的数值表单（`exhaustedThreshold`、`circuitThreshold` 等）
 - 「保存并生效」把表单写回 `plugins.json` 的 `options`（与 Plugins › Installed → Options 同一份），保存后下一次路由即生效，无需重启
 - 「填入默认值」把表单填成插件默认值；页面底部显示当前生效的 options JSON

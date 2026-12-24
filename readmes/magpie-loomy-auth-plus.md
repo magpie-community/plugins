@@ -3,37 +3,50 @@
 把讯飞 Loomy 的模型接进 magpie 的**原生 API Key 体验**：纯网络登录、逐头复刻官方聊天请求、
 不依赖官方客户端、不注入官方系统提示词。
 
-> 本仓库是 `magpie-loomy-auth` 的增强 fork，独立发布为 `magpie-loomy-auth-plus`。
+> 本仓库是 [Johorion/magpie-loomy-auth](https://github.com/Johorion/magpie-loomy-auth) 的增强分支，
+> 独立发布为 `magpie-loomy-auth-plus`（npm 包 `magpie-loomy-auth-plus`）。
+> 原 `xiaobaozheng/magpie-loomy-auth` 已暂停维护，后续改动都在本仓库。
 > 第三方实现，与讯飞官方无关；请自行评估使用风险。
 
-## 它和上游版有什么区别
+## 它和上游 Johorion/magpie-loomy-auth 有什么区别
 
-| | 上游 `magpie-loomy-auth` | 本仓库 `magpie-loomy-auth-plus` |
+上游指 [Johorion/magpie-loomy-auth](https://github.com/Johorion/magpie-loomy-auth)（npm `@johorion/magpie-loomy-auth`，当前 0.5.7）。
+本仓库保留上游的全部能力（四种登录方式、请求头、提示词处理、安全加固、团队积分、锁住永久积分），
+改动集中在**积分查询预算**、**跨重启缓存**和**一次性奖励开关**：
+
+| | 上游 `Johorion/magpie-loomy-auth` | 本仓库 `magpie-loomy-auth-plus` |
 |---|---|---|
-| 登录 | 微信扫码 / 短信 / 粘贴 session | 同左，另可从本机客户端找回有效 session（401 时自动续期） |
-| 官方客户端 | 可从中导入登录态 | 不依赖；仅在 session 失效时可选地找回 |
-| 系统提示词 | 不注入（与官方共存时可能被客户端注入） | 不注入，且会把误抄进来的官方 soul prompt 剥掉 |
-| 积分查询 | 定时轮询，按剩余量分档 TTL | **本地推算 + 长缓存**（真读只跨档 / 2 小时 / 400 / 跨日触发），查询通道 429 退避，避免上游风控 |
-| 身份查询 | 每 10 分钟确认团队身份 | 三态缓存：纯个人 7 天、有团队 24 小时 |
-| 安全 | 基础 | 凭据脱敏、上游白名单、redirect 拒绝、隐私扫描（见 `docs/security.md`） |
-| 请求头 | 官方 7 个追踪头 | 同左，逐头一致 |
+| 登录 | 微信扫码 / 短信 / 读取本机客户端登录态（自动续期）/ 粘贴 session | 同左，四种方式一致 |
+| 官方客户端 | 不依赖；可选从本机客户端读取登录态，401 时自动续期 | 同左 |
+| 系统提示词 | 不注入，并剥掉误抄进来的官方 soul prompt | 同左 |
+| 请求头 | 官方 7 个追踪头，逐头一致 | 同左 |
+| 积分查询（展示） | 进程内缓存 60 秒；每次刷新额度都查余额，新手任务按 10 分钟缓存 | **按剩余量分档长缓存**：>1000 分 2 小时、500~1000 分 30 分钟、≤500 分 5 分钟；团队读数最多 30 分钟；卡片显示「读数于 N 分钟前」 |
+| 聊天前额度闸 | 复用 60 秒额度缓存 | **本地推算**：上次真读 − 放行聊天数 × α；只在跨档 / 超 2 小时 / 上游 400 / 跨日 / 手动刷新时真读；「锁住永久积分」保持 60 秒真读 |
+| 身份查询 | 每次拉取模型目录都查一次 `GET /user/identity` | **三态缓存**：纯个人 7 天、有团队 24 小时；拨开关 / 手动刷新 / 401 时立即重查 |
+| 查询通道 | 无统一节奏器 | **串行 + 900ms 间隔 + 抖动 + 令牌桶**（20 次/分钟，突发 8）；429/403/503 冷却 90 秒起指数退避、20 分钟封顶；跨业务日错峰 0~600 秒 |
+| 跨重启缓存 | 仅进程内缓存，重启后重新查询 | 额度 / 身份 / 团队状态按账号指纹落盘 `cache.json`，TTL 内重启直接复用（不存 session / token / 手机号） |
+| 一次性奖励（新手任务 + 邀请码） | 每次刷新额度时后台自动领取，按账号 12 小时节流；内置两枚社区兜底邀请码 | **手动开关**（默认关）：关闭时零奖励请求；打开后 8 小时 / 7 天 / 失败 30 分钟节流；删除内置兜底码，只用本地码库或 `LOOMY_INVITE_CODE` |
+| 查询日志 | 无 | `usage-requests.jsonl` + 统计，卡片与开关显示今日 / 本小时 / 累计次数（可关） |
+| 版本 | 0.5.7 | 0.5.8-fork.14 |
 
 ## 安装
 
 ```bash
-magpie plugin add github:xiaobaozheng/magpie-loomy-auth-plus
+magpie plugin add magpie-loomy-auth-plus                        # npm
+magpie plugin add github:xiaobaozheng/magpie-loomy-auth-plus    # 或直接从 GitHub 安装
 magpie plugin list            # 应看到 loomy (讯飞 Loomy)
 ```
 
-> npm 上的 `@johorion/magpie-loomy-auth` 是上游版，不包含本 fork 的改动。
+> 上游版是 [Johorion/magpie-loomy-auth](https://github.com/Johorion/magpie-loomy-auth)（npm `@johorion/magpie-loomy-auth`），不包含本仓库的改动。
 
 ## 登录
 
-只走网络，三条路（都不读本机客户端、都不装官方客户端）：
+四种方式（都不需要安装官方客户端；只有第 3 种会读取本机已装客户端的登录态）：
 
 1. **微信扫码登录**：选这条会给出二维码页地址，用手机微信扫一扫；首次使用需在页内绑定手机号。**装在 NAS 上时地址是 NAS 的局域网地址（如 `http://192.168.5.14:4399/wechat/qr`），用同网段的电脑打开即可**；本地桌面则自动开浏览器。
 2. **手机号 + 短信验证码**：输入手机号，收到验证码填入。
-3. **粘贴 session**：已经有 session 的话直接粘。
+3. **读取本机 Loomy 客户端登录态（自动续期）**：本机装过官方客户端并登录过时，直接读取它的登录态；session 失效（401）时也会自动从客户端找回有效 session。
+4. **粘贴 session**：已经有 session 的话直接粘。
 
 拿到的 session 就是凭据，等价于「原生 API Key」。
 
@@ -124,12 +137,13 @@ GET（`onboarding` / `activation` / `invitations`）。为了不让没需求的�
 ## 额度
 
 今日池 / 永久池 / 团队池按 magpie 的路由语义上报（见 `docs/internals.md`）。
-额度读数按剩余量分档缓存：剩余 >1000 分时展示轮询 30 分钟一次，500 < 剩余 ≤ 1000 分时 5 分钟一次，
-剩余 ≤500 分退回 60 秒。聊天前的额度闸用同一份分档但更紧：>1000 分容忍 10 分钟旧读数，
-500 < 剩余 ≤ 1000 分容忍 5 分钟，剩余 ≤500 分则每次请求前现查一次。
-插件在聊天前用缓存的额度读数做本地闸，耗尽直接 429，不去撞上游报错。
+展示读数按剩余量分档缓存：剩余 >1000 分时 2 小时，500 < 剩余 ≤ 1000 分时 30 分钟，
+剩余 ≤500 分时 5 分钟；团队读数最多缓存 30 分钟。卡片在读数旧过 10 分钟时追加「读数于 N 分钟前」。
+聊天前的额度闸走本地推算（`估算剩余 = 上次真读 − 放行聊天数 × α`），只在跨 1000/500/100 档、
+超过 2 小时、上游返回 400、跨业务日或手动刷新时真读；「锁住永久积分」打开时固定 60 秒真读。
+插件在聊天前用额度读数做本地闸，耗尽直接 429，不去撞上游报错。
 
-额度缓存、`personalIdentity`（12 小时）和 `teamMode`（10 分钟）按账号指纹落盘到
+额度缓存、身份读数（纯个人 7 天 / 有团队 24 小时）和团队状态按账号指纹落盘到
 `%APPDATA%\magpie-plugin-loomy-auth\cache.json`（其它平台 `~/.config/magpie-plugin-loomy-auth/cache.json`，
 可用 `LOOMY_CACHE_STORE` 覆盖）：宿主重启后仍在 TTL 内就直接复用，不再重复打
 identity / balance / records。磁盘只存指纹、时间戳与读数（含额度窗口文案与团队 ID，`plan` 文案里可能带团队名），不存 session / token / 手机号；

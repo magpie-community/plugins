@@ -16,11 +16,12 @@ The earlier npm name `magpie-opencode-n33-auth` is deprecated; use `magpie-n33`.
 
 ## Sign-in
 
-`magpie plugin login n33` offers three methods:
+`magpie plugin login n33` offers four methods:
 
 1. **N33 AI account (browser, automatic)** — opens a local page (`http://127.0.0.1:<port>/`). If you are already signed in to n33.ai in a local Chromium-family browser (Chrome / Edge / Brave / Chromium), the plugin detects the session and connects automatically in ~2 seconds. Otherwise click **打开 n33.ai 登录** and sign in with Google; the page polls and connects without any copy-paste. Email + password and pasting a session token are kept as fallbacks.
-2. **Free guest session** — calls `POST /api/auth/sign-in/anonymous` and gets a 30-day bearer token with no account.
-3. **Existing N33 bearer token** — paste a token from your browser session.
+2. **N33 AI remote sign-in (servers / Docker)** — no `127.0.0.1` callback page is needed. magpie shows a paste box (`method: "code"`): open `https://n33.ai/chat` in your own browser, sign in, then paste the `__Secure-n33.session_token` cookie value (32-char token or `<token>.<signature>`), or paste `email:password` for the plugin to exchange for a session token. The password is never saved.
+3. **Free guest session** — calls `POST /api/auth/sign-in/anonymous` and gets a 30-day bearer token with no account.
+4. **Existing N33 bearer token** — paste a token from your browser session.
 
 The plugin reads **only** the `n33.ai` `__Secure-n33.session_token` cookie from the local Chromium cookie store, decrypts it with that browser's own Safe Storage key (macOS Keychain, Windows DPAPI, Linux fixed key), and validates it against `/api/v1/me`. Passwords are never saved. Sign-ins are stored by magpie in `~/.config/magpie/plugin-auth.json` as session tokens only. `auth.refresh` re-reads the same account's cookie from the browser before the 30-day session expires, and `auth.same` deduplicates repeated sign-ins of the same uid/email. Multiple accounts are supported (`n33`, `n33#xxxxxx`).
 
@@ -39,7 +40,13 @@ The plugin reads **only** the `n33.ai` `__Secure-n33.session_token` cookie from 
 | `n33/n33-grok-4-6` | Grok 4.6 — ~2 energy/reply |
 | `n33/n33-grok-4-7` | Grok 4.7 — ~10 energy/reply |
 
-Guest sessions see the 3 free models; signed-in accounts also see the 7 Pro models (billed from the account's energy balance). `auth.usage` shows the live balance and remaining daily allowance from `/api/v1/energy`, and `auth.checkin` reports the automatic daily energy grant.
+Guest sessions see the 3 free models; signed-in accounts also see the 7 Pro models (billed from the account's energy balance). `auth.usage` shows the live balance and remaining daily allowance from `/api/v1/energy`, and `auth.checkin` claims the daily +10 energy grant.
+
+## Daily check-in
+
+N33 gives signed-in accounts +10 energy once a day through the "Your daily +10 energy is ready" banner on n33.ai. The plugin implements `auth.checkin` against the same endpoints (`GET /api/v1/energy/availability` and `POST /api/v1/energy/claims` with `{"kind":"daily"}`), returning `claimed`, `done`, or `ineligible`.
+
+In magpie, open **Settings → Daily check-in** and turn on **N33** (stored as `"pluginCheckins": { "n33": true }` in `~/.config/magpie/settings.json`). magpie then claims the daily bonus automatically once a day for each signed-in N33 account, and its **Check in now** button asks immediately. Guest sessions have no daily energy to claim.
 
 ## Options and hooks
 

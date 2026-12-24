@@ -8,7 +8,7 @@
 
 - 展示名：**Codebuddy CLI**
 - Provider ID：`codebuddy-cli`
-- 当前发布：**v0.1.8**
+- 当前发布：**v0.1.9**
 - 安装源：本 GitHub 仓库，**不是 npm 安装地址**
 
 这是独立社区项目，与腾讯、CodeBuddy、WorkBuddy 官方无隶属关系。来源、授权和 logo 说明见 [NOTICE.md](NOTICE.md)。
@@ -53,13 +53,13 @@ Magpie 管理自己的插件运行时，不需要单独安装 Bun。CLI 必须�
 推荐安装已发布的固定版本：
 
 ```sh
-magpie plugin add github:liubaicai/magpie-codebuddy-cli#v0.1.8
+magpie plugin add github:liubaicai/magpie-codebuddy-cli#v0.1.9
 ```
 
 也可以在 Magpie 的插件添加入口中粘贴：
 
 ```text
-github:liubaicai/magpie-codebuddy-cli#v0.1.8
+github:liubaicai/magpie-codebuddy-cli#v0.1.9
 ```
 
 安装后显示为 **Codebuddy CLI**，带有随包内置的 logo，不需要联网下载图标。
@@ -102,7 +102,7 @@ magpie plugin add github:liubaicai/magpie-codebuddy-cli
 ### 版本与下载
 
 - [所有发布版本](https://github.com/liubaicai/magpie-codebuddy-cli/releases)
-- [v0.1.8](https://github.com/liubaicai/magpie-codebuddy-cli/releases/tag/v0.1.8)
+- [v0.1.9](https://github.com/liubaicai/magpie-codebuddy-cli/releases/tag/v0.1.9)
 - [更新记录](CHANGELOG.md)
 
 每个本次发布的附件包含 npm 格式 `.tgz` 安装包和 SHA-256 校验文件。直接在 Magpie 安装时使用上面的 `github:` 地址即可，无需自行解压。
@@ -164,9 +164,9 @@ magpie quota codebuddy-cli --json
 
 | 请求方式 | 输出行为 |
 |---|---|
-| `thinking.type = "enabled"` 或 `"adaptive"` | 以独立的 `thinking` 块流式返回 |
+| `thinking.type = "enabled"` 或 `"adaptive"` | 以独立的 `thinking` 块流式返回（默认在首个真实思考前附带单空格正文块以兼容 Magpie 思考缓冲） |
 | `thinking.type = "disabled"` | 不转发思考内容，只返回回答 |
-| 未指定 `thinking` | 将 CLI 提供的思考内容并入正文，避免客户端过滤后看不到进展 |
+| 未指定 `thinking` | 仍以独立的 `thinking` 块返回（不添加前置空格，也不再将思考内容拼入正文） |
 
 `disabled` 控制思考内容的转发，不保证关闭模型服务端的推理计算。
 
@@ -187,6 +187,7 @@ CODEBUDDY_BRIDGE_THINKING_LEAD=0
 - `output_config.effort`
 - `reasoning_effort`
 - `reasoning.effort`
+- `X-Magpie-Effort` 请求头
 
 未指定显式档位时，才将 `thinking.budget_tokens` 映射为档位。最终通过 `--effort` 传给 CLI；会根据账户目录提供的档位选择最接近的受支持值。
 

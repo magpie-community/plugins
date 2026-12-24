@@ -45,15 +45,37 @@ correction = clamp((目标份额 / 实际份额)^strength, 0.8, 1.25)   # streng
 
 ## 谁不拿正经权重
 
-- **magpie 标了 `(not served)` 的成员**（额度用尽被 off、上游不提供）：权重 1。
-  只信 magpie 自己的标注——按 `magpie provider` 的模型名单判会误伤：那份输出会截断
-  （`… 4 more`）、会过期、站点随时加模型。
+- **magpie 标了 `(not served)` 的成员**（额度用尽被 off、模型未暴露）：权重 1。
+  临时不可用只信 magpie 自己的标注——按 `magpie provider` 的截断输出判会误伤
+  （`… 4 more`）。真正下线的成员由下面的「上游已下线的成员」摘掉。
 - **未测试成员**：权重 `minWeight`（默认 8），用自然业务流量积累证据，不额外发送合成提示。
 - **已有失败记录且无成功 / 已降级成员**：权重从 `restingWeight`（默认 4）起步，每连续成功一次按 `recoverySuccesses` 线性回升，最多到 `minWeight`；连续成功达到 `recoverySuccesses` 即解除降级、回到正常打分。
 - **成功次数不足 `warmupSuccesses`（默认 3）**：最高 `minWeight × warmupMaxRatio`（默认 16），闭环后也守住上限。
 - **余额小于 `lowBalanceUsd`（默认 $1）**：只将权重封顶到 `minWeight`，不会提升失败成员。
 - **credits 账户 runway 小于 `lowBalanceRunwayDays`（默认 2 天）或剩余不大于 `creditFloor`**：同样只封顶到 `minWeight`，并移出闭环 feedback 池。credits 余额取 `quotas.json` 里 `Total credits` 窗口的 `limit - amount`（不把多个窗口相加），日均消耗取 `usage.jsonl` 该 provider 的 `credits` 在 `windowHours` 内的和；同 provider 多账号取最小剩余。没有消耗记录时 runway 视为无穷，不误伤。
 - 保留原健康阈值；余额多不能把故障站变成健康站。
+
+## 上游已下线的成员（摘除）
+
+站点把某个模型下掉之后，`provider/model` 这种成员名在 magpie 里仍然能解析成 served
+（那是留给 agent 临时写没列出的模型用的），所以组里旧成员不会被 magpie 自己清掉，
+权重照样会把它选出来、请求到上游报"无可用渠道"。`route-tuner` 每轮用各 provider
+当前的模型清单核对自动组（`auto/*`）的成员：
+
+- 清单来源：magpie 页面状态缓存 `~/.cache/magpie/providers-state.json` 里
+  `providers[].models`（该站可用模型全表，带 `ready`/`off`/`fetched`）。清单为空、
+  站点 off/未就绪、该 provider 的 `fetched` 超过 `staleProviderListMaxHours` 的都不判。
+- 保守否决：`config/plugin-providers.json` 的插件清单和 `providers.json` 里用户挑过的
+  `models`（picks，magpie 对清单外 pick 照样暴露给 agent）里还有这个模型就不摘；
+  模型名按大小写不敏感比对；成员 id 末尾的 `:high`/`:fast` 等固定档位后缀会先剥掉。
+- 带 `(not served...)` 标注的成员不在此列：那是临时状态（站点 off / 额度尽 / 模型未
+  暴露），继续走权重 1 的探针逻辑。
+- **连续两轮**（`state.staleWatch` 带时间戳，两轮相隔超过 30 分钟就作废）都看到同一
+  成员不在 provider 的模型清单里才 `magpie group set <id> models-=<member>` 摘掉，
+  逐个摘（某个成员靠 pattern 在组里时 magpie 会拒，不连坐其它成员），并从已应用权重
+  里删掉它；单轮缺失只记 watch 不动（插件重载/列表刷新到一半的瞬时缺口）。成员全下线
+  的组只记日志不删组。
+- 配置：`pruneStale`（默认 `true`）、`staleProviderListMaxHours`（默认 24）。
 
 ## 健康判定与恢复
 
@@ -120,6 +142,8 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
   "expiring": { "hardHours": 2, "boostHours": 24, "boost": 1.2, "minUsd": 0.3, "stopUsd": 0.3, "hardPriority": false, "manual": [] },
   "skipProviders": [],
   "onlyGroups": [],
+  "pruneStale": true,               // 摘除上游已下线的自动组成员（见上）
+  "staleProviderListMaxHours": 24,  // provider 模型清单 fetched 超过这么久的不用来判下线
   "rates": { "example": 0.05 },   // 覆盖自动读到的倍率（插件 provider 没有 · Nx 标签，可用这里手工指定）
   "balances": { "example": 12.5 },      // 覆盖自动读到的 USD 余额
   "creditBalances": { "example": 391 }, // 手工覆盖 credits 剩余（quotas.json 没给时用）
