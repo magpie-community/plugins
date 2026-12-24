@@ -1,4 +1,7 @@
 import { test, expect, mock, afterEach } from 'bun:test'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { OpenDesignCNAuthPlugin, _internal as I } from './china.mjs'
 import { OpenDesignAuthPlugin } from './index.mjs'
 import { MODELS_CN, IMAGE_MODELS_CN, VIDEO_MODELS_CN } from './models-cn.mjs'
@@ -217,6 +220,31 @@ test('usage without a control key explains it; 401/403 marks the sign-in expired
   globalThis.fetch = async () => json({ error: 'unauthenticated' }, 401)
   const bad = await hooks.auth.usage(async () => ({ type: 'oauth', access: 'sk-a', control: 'vela_ctrl_a' }))
   expect(bad.signIn).toBe('expired')
+})
+
+test('usage with magpie card actions lists use-reset and help; help opens the China page', async () => {
+  const stateDirectory = join(tmpdir(), 'odcn-card-actions-' + randomUUID())
+  const withActions = await OpenDesignCNAuthPlugin({ magpie: { cardActions: true }, stateDirectory })
+  globalThis.fetch = async (url) => {
+    const u = new URL(String(url))
+    if (u.pathname === '/api/v1/workspaces/current') return json({ workspaceId: 'w1' })
+    if (u.pathname === '/api/v1/workspaces/w1/billing/preflight') return json({ balanceUsd: '1.5000', codingPlan: { eligible: true, tier: 'go', windows: [] } })
+    if (u.pathname === '/api/v1/billing/summary') return json({ membershipTier: 'go' })
+    if (u.pathname === '/api/v1/reset-cards') return json({ items: [{ id: 'c1', state: 'available', expiresAt: '2027-02-01T00:00:00.000Z' }] })
+    return json({}, 404)
+  }
+  const auth = { type: 'oauth', access: 'sk-cn-b', control: 'vela_ctrl_a', accountId: 'ada@example.com', uid: 'u1' }
+  const out = await withActions.auth.usage(async () => auth)
+  expect(out.actions).toHaveLength(2)
+  expect(out.actions[0].label).toContain('Use a reset card')
+  expect(out.actions[1]).toMatchObject({ id: 'reset-cards-help', label: 'Get reset cards · 获取重置卡' })
+  expect(out.actions[0].confirm).toContain('Spend 1 of the 1 reset card')
+  // without magpie's switch: no actions are listed, and a spend is refused
+  const plain = await OpenDesignCNAuthPlugin({})
+  const out2 = await plain.auth.usage(async () => auth)
+  expect(out2.actions).toBeUndefined()
+  await expect(withActions.auth.action(async () => auth, {}, { id: 'reset-cards-help' })).resolves.toEqual({ url: 'https://opendesign.cn/cloud/dashboard#od-modal=reset-cards' })
+  await expect(plain.auth.action(async () => auth, {}, { id: 'use-reset' })).rejects.toThrow(/card actions/)
 })
 
 test('models reads the China catalog with the runtime key and classifies text, image and video', async () => {
