@@ -1007,6 +1007,29 @@ test("a WorkBuddy AI card carries the free model's window from the ledger", asyn
   }
 })
 
+// kimi-k3.2-flash has a 5-hour window of its own (measured 2026-12-24): its
+// card comes beside Credits and the deepseek one, and counts only its rows.
+test("a WorkBuddy AI card carries kimi-k3.2-flash's 5-hour window too", async () => {
+  const dir = join(home, ".config", "magpie")
+  mkdirSync(dir, { recursive: true })
+  const ledger = join(dir, "usage.jsonl")
+  const t = new Date(Date.now() - 3600_000).toISOString()
+  writeFileSync(
+    ledger,
+    JSON.stringify({ provider: "workbuddy-ai", providerAccount: "me@example.com", model: "kimi-k3.2-flash", t, status: 200, in: 1_000_000, cache_read: 23_000_000, out: 50_000 }) + "\n",
+  )
+  try {
+    serve({ "/billing/meter/get-user-resource-summary": () =>
+      ok({ IsPaidUser: false, Packages: [{ CycleTotalCapacity: "160", CycleUsedCapacity: "0" }] }) })
+    const auth = { type: "oauth", access: "ai-access", expires: later(), uid: "ai-kimi", accountId: "me@example.com", domain: "www.codebuddy.ai" }
+    const out = await usageOf(WorkBuddyAIAuthPlugin, auth)
+    expect(out.windows.map((w) => w.name)).toEqual(["Credits", "kimi-k3.2-flash tokens (est.)"])
+    expect(out.windows[1]).toMatchObject({ amount: 24_050_000, limit: 25e6, span: 18000, unit: "", aside: true })
+  } finally {
+    rmSync(ledger, { force: true })
+  }
+})
+
 // Dazzle_sys on X (2026-11-30): a China account with every credit spent
 // read "deepseek-v4.1-flash token（估算）" with 40% left beside it, for a
 // model the China build charges credits for. The China card is WorkBuddy's
@@ -1084,6 +1107,10 @@ test("aiWindowApplies reads only the window's own model", () => {
   expect(aiWindowApplies([{ id: "deepseek-v4.1-flash-sg", free: true }])).toBe(false)
   expect(aiWindowApplies([{ id: "deepseek-v4.1-flash-x", free: true }])).toBe(false)
   expect(aiWindowApplies([])).toBe(false)
+  // kimi-k3.2-flash's window is its own, and only for the free id
+  expect(aiWindowApplies([{ id: "kimi-k3.2-flash", free: true }], _internal.KIMI_WINDOW_AI)).toBe(true)
+  expect(aiWindowApplies([{ id: "kimi-k3.2-flash", free: false, rate: 0.1 }], _internal.KIMI_WINDOW_AI)).toBe(false)
+  expect(aiWindowApplies([{ id: "kimi-k3.2-flash-paid", free: true }], _internal.KIMI_WINDOW_AI)).toBe(false)
 })
 
 // cdredfox on X (2026-11-11): the Credits card said only the plan's end,
