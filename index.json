@@ -98317,9 +98317,77 @@
               }
             }
           }
+        },
+        "0.1.20": {
+          "file": "tgz/magpie-community-page-contributors-0.1.20.tgz",
+          "integrity": "sha512-uV5CB8N5s1aQxVwE70WfZlMWFCAFTLKLdCP0gtgQ5rGngZtsP7p/tt3EU68MR/SA52B55KkK4i5TvmGtRcwczA==",
+          "time": "2026-12-24T02:46:36.559Z",
+          "manifest": {
+            "name": "@magpie-community/page-contributors",
+            "version": "0.1.20",
+            "description": "在 magpie 窗口里直接打开官方「贡献墙」：把会飞的喜鹊与按版本生长的头像鸟搬进 magpie 内，支持搜索贡献者、在鸟里定位、MacBook 触控板双指自由平移与捏合缩放，按需安装不占核心内存。Contributors Wall inside Magpie's window: interactive magpie bird replay and searchable contributors list, installed on demand.",
+            "type": "module",
+            "main": "./index.mjs",
+            "files": [
+              "index.mjs",
+              "lib/",
+              "page/",
+              "ui/",
+              "README.md"
+            ],
+            "scripts": {
+              "test": "bun test test/"
+            },
+            "keywords": [
+              "magpie",
+              "magpie-page",
+              "magpie-plugin",
+              "contributors",
+              "wall",
+              "bird"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/page-contributors"
+            },
+            "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/page-contributors",
+            "bugs": {
+              "url": "https://github.com/magpie-community/plugins/issues"
+            },
+            "magpie": {
+              "name": "贡献墙 / Contributors Wall",
+              "summary": {
+                "en": "Bring Magpie's official Contributors Wall and interactive bird replay into Magpie's window: watch the bird build face-by-face across releases, pan and zoom (including MacBook trackpad two-finger pan and pinch), and search every credited contributor. Installed on demand so it uses zero memory when uninstalled.",
+                "zh": "把 magpie 官方「贡献墙」和按版本生长的喜鹊头像鸟直接搬进 magpie 窗口：支持播放回放、MacBook 触控板双指自由平移与捏合缩放、按名字搜索并定位在鸟里的位置。按需安装，不装不占内存。"
+              },
+              "page": {
+                "title": "Contributors wall",
+                "titles": {
+                  "en": "Contributors wall",
+                  "zh": "贡献墙",
+                  "zh-TW": "貢獻牆",
+                  "ja": "コントリビューター",
+                  "de": "Mitwirkende"
+                },
+                "file": "page/index.html",
+                "icon": "page/icon.svg",
+                "service": {
+                  "port": 3498,
+                  "option": "port"
+                }
+              },
+              "permissions": [],
+              "options": {
+                "port": 3498,
+                "siteUrl": "https://usemagpie.ai"
+              }
+            }
+          }
         }
       },
-      "latest": "0.1.19",
+      "latest": "0.1.20",
       "readme": "# @magpie-community/page-contributors\n\nBring Magpie's official **Contributors Wall** (`usemagpie.ai/docs/contributors`) directly inside Magpie's window as an optional page plugin.\n\n## Features\n\n- **Interactive Magpie bird replay** — watch every credited contributor arrive release by release to form the magpie bird, with timeline scrubbing, synthesized chime sound, and fullscreen mode.\n- **Native trackpad & mouse controls** — MacBook trackpad two-finger free 2D pan and pinch zoom, mouse wheel zoom about cursor, left/middle drag pan, and double-click / `0` to reset camera.\n- **Portraits kept on this computer** — every face is asked for as the page opens, small ones first, and kept in the plugin's cache for a week; the full-size ones load only once you zoom in.\n- **Virtualized searchable wall** — ordered by most contributions, newest contribution or A to Z (kept across versions), instant search across all contributors, \"In the bird\" highlight jump, and expandable per-release details.\n- **Zero idle overhead when uninstalled** — install on demand from Magpie's Plugins page; works on both desktop and Docker (`magpie web`) with local ETag caching and wallpaper translucency support.\n\n## Options\n\n| Option | Default | Description |\n| --- | --- | --- |\n| `port` | `3498` | Local loopback port (`127.0.0.1`) for the page's HTTP service. |\n| `siteUrl` | `https://usemagpie.ai` | Base URL for the read-only `/contributors/*` JSON feeds. |\n"
     },
     "@magpie-community/page-day-card": {
@@ -100096,10 +100164,115 @@
             },
             "packageManager": "bun@1.4.4"
           }
+        },
+        "0.2.9": {
+          "file": "tgz/magpie-community-page-fingerprint-0.2.9.tgz",
+          "integrity": "sha512-xSMbU71vpGg0/9WERLonisqOVaOJeDXs7RbBweaT5FTSMnTYHgK2MGqN6s/QdnBzj2MgFDWJKYwdtBNHzFc5hQ==",
+          "time": "2026-12-24T02:46:36.288Z",
+          "manifest": {
+            "name": "@magpie-community/page-fingerprint",
+            "version": "0.2.9",
+            "description": "Check for suspected model substitution with numeric response fingerprints in Magpie, powered by lm-detector.",
+            "type": "module",
+            "license": "MIT",
+            "main": "dist/plugin.js",
+            "files": [
+              "dist",
+              "page",
+              "README.md",
+              "README.zh-CN.md",
+              "LICENSE",
+              "integration.md",
+              "THIRD_PARTY_NOTICES.md"
+            ],
+            "engines": {
+              "bun": ">=1.4.2"
+            },
+            "scripts": {
+              "dev": "bun --watch src/cli.ts",
+              "start": "bun src/cli.ts",
+              "build": "bun scripts/build.ts",
+              "typecheck": "tsc --noEmit",
+              "test": "bun test",
+              "check": "bun run typecheck && bun run build && bun run test",
+              "format": "prettier --write src web scripts tests page *.json *.ts *.md",
+              "rebuild": "bun scripts/rebuild.ts"
+            },
+            "magpie": {
+              "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMTY4NzdkIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KICA8cGF0aCBkPSJNNC4yIDEyYTcuOCA3LjggMCAwIDEgMTUuNiAwYzAgMy4xLS40IDUuNS0xLjIgNy43Ii8+CiAgPHBhdGggZD0iTTIuMiAxMmE5LjggOS44IDAgMCAxIDIuMi02LjJNNy4xIDMuNUE5LjggOS44IDAgMCAxIDIxLjggMTIiLz4KICA8cGF0aCBkPSJNNy4zIDEyYTQuNyA0LjcgMCAwIDEgOS40IDBjMCA0LjEtLjcgNy4xLTEuOSA5LjMiLz4KICA8cGF0aCBkPSJNMTAuNCAxMmExLjYgMS42IDAgMCAxIDMuMiAwYzAgNC0uOCA3LjUtMi4zIDkuOE03LjMgMTUuMWMtLjIgMi4yLS44IDQuMi0xLjcgNS45TTQuMiAxNS40Yy0uMiAxLjItLjUgMi4zLTEgMy4zIi8+Cjwvc3ZnPgo=",
+              "page": {
+                "title": "Fingerprint",
+                "titles": {
+                  "zh": "模型指纹",
+                  "zh-TW": "模型指紋",
+                  "ja": "モデル指紋",
+                  "de": "Modell-Fingerabdruck"
+                },
+                "file": "page/index.html",
+                "icon": "page/icon.svg",
+                "service": {
+                  "port": 3488,
+                  "option": "port"
+                }
+              },
+              "actions": [
+                {
+                  "id": "fingerprint",
+                  "menu": "provider",
+                  "title": "Fingerprint",
+                  "titles": {
+                    "zh": "检测指纹",
+                    "zh-TW": "檢測指紋",
+                    "ja": "指紋を検査",
+                    "de": "Fingerabdruck prüfen"
+                  }
+                }
+              ],
+              "options": {
+                "port": 3488,
+                "autoCheckBank": false
+              },
+              "permissions": []
+            },
+            "devDependencies": {
+              "react": "19.3.1",
+              "react-dom": "19.3.1",
+              "@phosphor-icons/react": "2.1.10",
+              "@types/bun": "1.4.4",
+              "@types/react": "19.3.0",
+              "@types/react-dom": "19.3.0",
+              "@vitejs/plugin-react": "5.2.0",
+              "prettier": "3.9.10",
+              "typescript": "5.9.3",
+              "vite": "7.3.8"
+            },
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/fingerprint"
+            },
+            "bugs": {
+              "url": "https://github.com/magpie-community/plugins/issues"
+            },
+            "author": "KaranocaVe (https://github.com/KaranocaVe)",
+            "homepage": "https://github.com/KaranocaVe/magpie-fingerprint#readme",
+            "keywords": [
+              "magpie",
+              "magpie-page",
+              "magpie-plugin",
+              "llm",
+              "fingerprint",
+              "model-detection"
+            ],
+            "publishConfig": {
+              "access": "public"
+            },
+            "packageManager": "bun@1.4.4"
+          }
         }
       },
-      "latest": "0.2.8",
-      "readme": "# Magpie Fingerprint\n\n[简体中文](README.zh-CN.md) · [Magpie](https://github.com/yetone/magpie) · [lm-detector](https://github.com/Ikaleio/lm-detector)\n\nInvestigate suspected model substitution directly in Magpie. Compare numeric\nresponse fingerprints across providers or repeat a run after a service changes.\nThe page reuses Magpie’s configured models and gateway; the pinned\n`lmfpd-sdk` detector ranks nearby reference-bank models. Rankings are evidence\nfor investigation, not proof of model identity.\n\n![Fingerprint workspace (explicit demo data)](docs/preview.png)\n\n- Select up to 24 models across providers, with the same three challenges per batch.\n- Reuse Magpie authentication and native endpoint metadata; optionally pin an account.\n- Follow live sample counts, cancel work, and inspect the actual response route.\n- Compare ranked candidates, including partial and unscorable outcomes.\n- Keep raw replies and data versions in local history; export or copy JSON.\n- Magpie's native page bridge, controls and design tokens; follows the host's theme and language.\n- Compact model lists, keyboard-accessible view tabs, and narrow-screen layouts.\n\n## Install\n\nInstall **Fingerprint** from **Plugins → Discover**, or use the CLI. Requires\na current Magpie release with `page.service` support and Bun 1.4.2+:\n\n```sh\nmagpie plugin add @magpie-community/page-fingerprint\n```\n\nOpen **Fingerprint** in the sidebar, or choose **Fingerprint** from a provider's menu.\nStarting a detection sends three requests per selected model and uses that provider's quota.\n\n## Development\n\nRun these commands from `packages/fingerprint/`. Source, tests and the built\n`dist/` assets are checked in. Installation and the offline tests do not need\npackage downloads: `vendor/lmfpd-sdk` pins the MIT SDK at 0.2.0. Only rebuilding\nthe UI and running the type checker require the development dependencies.\nDirect build-tool versions are exact in `package.json`; `bun.lock` fixes the\ncomplete dependency graph using `registry.npmjs.org`. Builds use Bun 1.4.4.\nThere are no install/pack lifecycle scripts. After a source change, rebuild\nand commit the resulting `dist/` files.\n\nThe standalone project and release history are at\n[KaranocaVe/magpie-fingerprint](https://github.com/KaranocaVe/magpie-fingerprint).\n\n```sh\nbun run rebuild\nbun start\n```\n\n`rebuild` installs with `--frozen-lockfile --ignore-scripts` in an isolated\ncopy, runs typecheck/tests/build, and copies `dist/` back. This avoids Bun\nresolving the parent monorepo's workspaces; its temporary directory is removed\non completion. In a standalone copy of this package, `bun install\n--frozen-lockfile --registry https://registry.npmjs.org` and `bun run check`\nproduce the same build.\n\nThe plugin page service listens on `3488` by default and uses Magpie's gateway\nat `http://127.0.0.1:3425`. Opening or refreshing the page never downloads\nreference data. **Download reference data** explicitly fetches a fresh snapshot.\nStarting a run downloads one when no usable snapshot is cached, and when the\ncached one was last checked over a day ago it first asks the source whether a\nnewer one exists (bundle.json, about 10 KB) and downloads it if so. A source\nthat can't be reached leaves the run on the cached snapshot. There is no\nbackground refresh. The default primary source is\n`https://lm.ikale.io/data/`; its fallback is\n`https://cdn.jsdmirror.com/npm/lmfpd-data@latest/`. These hosts see the client's\nIP address. Reference downloads carry no provider credentials, model ids,\nprompts or replies. Only an explicitly started job sends sampling prompts\nthrough the configured gateway. See [integration.md](integration.md) for gateway\nauthentication, `magpie web`, environment variables, local reference sources,\nand the explicit `--demo` fixture.\n\n## Scope and limits\n\nThe first release supports numeric fingerprinting. Each run retains its loaded\nreference snapshot and records its `builtAt` value. The remote reference data\nis not version-pinned or authenticated by a locally pinned hash; the fallback\nuses `@latest`. Runs use three shared challenges per batch, bounded work, and\ncancellation. It records proposed, observed, and failed evidence separately;\nit does not prove provider identity, authenticate a model, or infer hidden\ntokenizers. `--demo` runs an isolated illustrative workflow without model calls.\n\nMagpie middleware and protocol adapters still apply. A changed actual provider/model\ninvalidates that target's aggregate score. Account pinning is optional; it does not\nturn a routed channel into an upstream identity guarantee. Tokenizer probing is deferred.\n\nMIT licensed. Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).\n"
+      "latest": "0.2.9",
+      "readme": "# Magpie Fingerprint\n\n[简体中文](README.zh-CN.md) · [Magpie](https://github.com/yetone/magpie) · [lm-detector](https://github.com/Ikaleio/lm-detector)\n\nInvestigate suspected model substitution directly in Magpie. Compare numeric\nresponse fingerprints across providers or repeat a run after a service changes.\nThe page reuses Magpie’s configured models and gateway; the pinned\n`lmfpd-sdk` detector ranks nearby reference-bank models. Rankings are evidence\nfor investigation, not proof of model identity.\n\n<picture>\n  <source media=\"(prefers-color-scheme: dark)\" srcset=\"docs/dark.png\">\n  <img src=\"docs/preview.png\" alt=\"Fingerprint workspace with demo data\">\n</picture>\n\n- Select up to 24 models across providers, with the same three challenges per batch.\n- Reuse Magpie authentication and native endpoint metadata; optionally pin an account.\n- Choose editable Codex CLI, OpenCode, Cline or Roo Code header presets,\n  or enter per-batch headers in Advanced settings;\n  other headers require the provider's `passHeaders` setting in Magpie.\n- Follow live sample counts, cancel work, and inspect the actual response route.\n- Compare ranked candidates, including partial and unscorable outcomes.\n- Keep raw replies and data versions in local history; export or copy JSON.\n- Follow Magpie’s language, theme and wallpaper. Recover after a local service restart.\n- Compact model lists, keyboard-accessible view tabs, and narrow-screen layouts.\n\n## Install\n\nInstall **Fingerprint** from **Plugins → Discover**, or use the CLI. Requires\na current Magpie release with `page.service` support and Bun 1.4.2+:\n\n```sh\nmagpie plugin add @magpie-community/page-fingerprint\n```\n\nOpen **Fingerprint** in the sidebar, or choose **Fingerprint** from a provider's menu.\nStarting a detection sends three requests per selected model and uses that provider's quota.\n\n## Development\n\nRun these commands from `packages/fingerprint/`. Source, tests and the built\n`dist/` assets are checked in. Installation and the offline tests do not need\npackage downloads: `vendor/lmfpd-sdk` pins the MIT SDK at 0.2.0. Only rebuilding\nthe UI and running the type checker require the development dependencies.\nDirect build-tool versions are exact in `package.json`; `bun.lock` fixes the\ncomplete dependency graph using `registry.npmjs.org`. Builds use Bun 1.4.4.\nThere are no install/pack lifecycle scripts. After a source change, rebuild\nand commit the resulting `dist/` files.\n\nThe standalone project and release history are at\n[KaranocaVe/magpie-fingerprint](https://github.com/KaranocaVe/magpie-fingerprint).\n\n```sh\nbun run rebuild\nbun start\n```\n\n`rebuild` installs with `--frozen-lockfile --ignore-scripts` in an isolated\ncopy, runs typecheck/build/tests, and copies `dist/` back. This avoids Bun\nresolving the parent monorepo's workspaces; its temporary directory is removed\non completion. In a standalone copy of this package, `bun install\n--frozen-lockfile --registry https://registry.npmjs.org` and `bun run check`\nproduce the same build.\n\n## Service and reference data\n\nThe default port is `3488`. Magpie's gateway defaults to `http://127.0.0.1:3425`.\nIf Windows blocks the launcher scripts, the page tries the default port after six\nseconds. For a custom port, open `http://127.0.0.1:<port>/` in a browser.\n\nThe community plugin defaults to `autoCheckBank: false`. Opening or refreshing\nthe page leaves reference servers untouched. Set it to `true` for background\nchecks. **Check for updates** runs a check immediately. The download icon next\nto it fetches a fresh copy even if the version is unchanged. A run\nalso checks for missing data or a snapshot last checked at least 24 hours ago.\nIf an update fails, the last usable snapshot stays available.\n\nThe primary source is\n`https://lm.ikale.io/data/`; its fallback is\n`https://cdn.jsdmirror.com/npm/lmfpd-data@latest/`. These hosts see the client's\nIP address. Reference downloads carry no provider credentials, model ids,\nprompts or replies. Only an explicitly started job sends sampling prompts\nthrough the configured gateway. See [integration.md](integration.md) for gateway\nauthentication, `magpie web`, environment variables, local reference sources,\nand the explicit `--demo` fixture.\n\n## Scope and limits\n\nThe first release supports numeric fingerprinting. Each run retains its loaded\nreference snapshot and records its `builtAt` value. The remote reference data\nis not version-pinned or authenticated by a locally pinned hash; the fallback\nuses `@latest`. Runs use three shared challenges per batch, bounded work, and\ncancellation. It records proposed, observed, and failed evidence separately;\nit does not prove provider identity, authenticate a model, or infer hidden\ntokenizers. `--demo` runs an isolated illustrative workflow without model calls.\n\nMagpie middleware and protocol adapters still apply. A changed actual provider/model\ninvalidates that target's aggregate score. Account pinning is optional; it does not\nturn a routed channel into an upstream identity guarantee. Tokenizer probing is deferred.\n\nMIT licensed. Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).\n"
     },
     "@magpie-community/page-fleet": {
       "versions": {
@@ -100854,9 +101027,86 @@
             "homepage": "https://github.com/webkubor/harnessweight",
             "author": "webkubor"
           }
+        },
+        "0.4.3": {
+          "file": "tgz/magpie-community-page-harnessweight-0.4.3.tgz",
+          "integrity": "sha512-HqqVfXV3NNyBcizHIlmmdPpGqSz1vdGYkEXlNv3dkDXiRrpA43FEbHFRefHX+TrsXaZYh8vVVeJrRad8ZNHCkQ==",
+          "time": "2026-12-24T02:46:36.840Z",
+          "manifest": {
+            "name": "@magpie-community/page-harnessweight",
+            "version": "0.4.3",
+            "description": "HarnessWeight: a magpie page that weighs every agent harness behind your gateway, by agent rather than by model: input tokens, cache hit rate, tokens at full price, failures, latency, and the tool definitions each harness re-sends every turn",
+            "type": "module",
+            "files": [
+              "index.mjs",
+              "harnessweight.hooks.mjs",
+              "service.mjs",
+              "lib",
+              "page",
+              "app",
+              "brand/assets",
+              "lib/proc.mjs",
+              "README.md",
+              "LICENSE"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-plugin",
+              "agent-harness",
+              "harness",
+              "token-usage",
+              "claude-code",
+              "codex",
+              "cost",
+              "llm-gateway"
+            ],
+            "license": "MIT",
+            "magpie": {
+              "hooks": "./harnessweight.hooks.mjs",
+              "page": {
+                "title": "HarnessWeight",
+                "titles": {
+                  "zh": "HarnessWeight",
+                  "zh-TW": "HarnessWeight",
+                  "ja": "HarnessWeight"
+                },
+                "file": "page/index.html",
+                "icon": "page/icon.svg",
+                "service": {
+                  "port": 3496,
+                  "option": "port"
+                }
+              },
+              "options": {
+                "port": 3496,
+                "dataDir": "",
+                "usageLog": "",
+                "agents": [],
+                "gatewayTimeoutMs": 2000,
+                "gatewayUrl": ""
+              },
+              "permissions": [],
+              "summary": {
+                "en": "Compare agent harnesses behind your gateway by input tokens, cache, failures, latency and estimated tool-definition size. Its local service reads this machine's usage ledger; a read-only hook samples tool sizes and tracks in-flight requests.",
+                "zh": "按 Agent 对比网关后面的输入 token、缓存、失败率、延迟与工具定义体积估算。本机服务读取用量记录，只读 hook 采样工具大小并追踪进行中的请求。"
+              }
+            },
+            "main": "./index.mjs",
+            "scripts": {
+              "test": "node --test test/*.test.mjs",
+              "dev": "node service.mjs"
+            },
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/page-harnessweight"
+            },
+            "homepage": "https://github.com/webkubor/harnessweight",
+            "author": "webkubor"
+          }
         }
       },
-      "latest": "0.4.2",
+      "latest": "0.4.3",
       "readme": "# HarnessWeight\n\nA magpie page for comparing the agents behind your gateway: requests, input and output tokens, cache reads, failures, latency and estimated tool-definition size. The dashboard groups requests by agent, not model. A read-only gateway hook records tool counts and JSON sizes after each response and observes in-flight request counts in memory.\n\n[Project, screenshots and demo](https://github.com/webkubor/harnessweight)\n\n## Install\n\n```sh\nmagpie plugin add @magpie-community/page-harnessweight\n```\n\nOpen **HarnessWeight** in magpie. Usage history is read from magpie's existing local ledger; tool-size samples accumulate after installation. The service listens on loopback, port **3496** by default. Change the `port` plugin option if that port is in use.\n\n## Reading the dashboard\n\n- **Input** includes fresh input, cache reads and cache writes. Cache rates and input tokens are usage measurements, not a currency amount; pricing depends on the model and provider.\n- **Tool-definition tokens** are an estimate: the serialized JSON byte count divided by 3.5. They are not measured with the model's tokenizer. Tool definitions may be cached; their size is not a direct bill.\n- **In flight** is derived from hook start and response callbacks. Missing callbacks may leave counts visible until expiry (15 minutes). It does not reflect activity outside the gateway.\n- **Session duration** is the span between the first and last recorded request for a session in the chosen period, including idle time. Sessions longer than six hours are excluded from duration aggregates; a missing session ID cannot be measured.\n- Protocols are inferred from recorded endpoints for the selected period. They are not a list of the agent's current configuration.\n\n## Data and security\n\nThe sandboxed page asks for no bridge reads; it navigates to the plugin's local service. The service reads magpie's local usage ledger and queries its local gateway for agent display names and icon keys. The hook writes request metadata, tool names, counts and sizes locally. It does not store prompts, tool arguments or credentials and does not modify the request.\n\nThe local service validates Host and Origin and requires a per-process random token on data APIs. No telemetry is sent by this plugin.\n\nConfiguration options include `port`, `usageLog`, `dataDir`, `gatewayUrl` and `agents`; see the [project documentation](https://github.com/webkubor/harnessweight) for details.\n\n## Development\n\n```sh\nbun test\n```\n\nAgent icons are from the community page-agent-office icon collection and LobeHub; see [app/icons/NOTICE](app/icons/NOTICE). Brand marks belong to their respective owners.\n\nMIT © webkubor\n"
     },
     "@magpie-community/page-model-pricing": {
@@ -101061,9 +101311,76 @@
               }
             }
           }
+        },
+        "1.1.2": {
+          "file": "tgz/magpie-community-page-model-pricing-1.1.2.tgz",
+          "integrity": "sha512-/REIczxVEu5CZme6TZ9rTpOjjFDsZVgsdtnQPovMQlyqP8AN8blPL39GxbXtVL4z9RNtdRAstG3wVd7KB91zCw==",
+          "time": "2026-12-24T02:46:37.101Z",
+          "manifest": {
+            "name": "@magpie-community/page-model-pricing",
+            "version": "1.1.2",
+            "description": "Browse Magpie model rates, capabilities, exposure status and route groups. Detect newly added or removed models and hide models locally within this page.",
+            "type": "module",
+            "main": "./index.js",
+            "files": [
+              "index.js",
+              "src/",
+              "page/",
+              "scripts/",
+              "README.md",
+              "NOTICE",
+              "LICENSE",
+              "test/"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-page",
+              "magpie-plugin",
+              "opencode",
+              "opencode-plugin",
+              "model",
+              "pricing",
+              "catalog"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/page-model-pricing"
+            },
+            "scripts": {
+              "check:version": "node scripts/check-version.mjs",
+              "verify": "npm run check:version && npm test",
+              "test": "node --test"
+            },
+            "magpie": {
+              "name": "模型费率",
+              "summary": {
+                "en": "Browse Magpie model rates, capabilities, exposure status and route groups, with local-only model hiding.",
+                "zh": "查看 Magpie 模型费率、能力、暴露状态与路由组，检测新增和下架模型，并仅在本页隐藏模型。"
+              },
+              "page": {
+                "title": "模型费率",
+                "file": "page/index.html",
+                "icon": "page/icon.svg",
+                "service": {
+                  "port": 8793,
+                  "option": "port"
+                },
+                "titles": {
+                  "en": "Model Pricing",
+                  "zh": "模型费率"
+                }
+              },
+              "options": {
+                "port": 8793,
+                "refreshMs": 60000
+              }
+            }
+          }
         }
       },
-      "latest": "1.1.1",
+      "latest": "1.1.2",
       "readme": "# 模型费率 · Model Pricing\n\n一个 Magpie 页面插件：在本机查看各渠道的模型费率、上下文、能力、暴露状态与路由组归属，检测渠道新增 / 下架模型，并可仅在本页隐藏模型。\n\n## 与价格管理插件的区别\n\n本插件**只读 Magpie 已有配置**，不抓取公价、不修改 Magpie 价格、不计算 API 账单。它关注的是“这个渠道现在有哪些模型、倍率是多少、agent 能不能用、属于哪些路由组”。需要公价匹配、自定义改价或实际支出统计时，请使用市场中的 `magpie-models-price`。\n\n## 功能\n\n- 按渠道浏览模型目录，显示 Magpie 模型名、ID、倍率、免费状态、上下文 / 最大输出、图像 / 推理 / 工具能力。\n- 渠道列表与模型分组默认按名称 A–Z 排列（英文在前，中文随后）；未添加渠道不再单独置底，仍以淡化样式标记。\n- 渠道头像优先读取 Magpie 自己提供的图标（目录 data URI 或 `icons/` 中的自定义图标），其次使用随插件打包的官方品牌标识；加载失败时回退为名称首字头像。不会下载第三方图片。\n- 展示模型是否暴露给 agent，以及未暴露原因：未添加、未登录、未勾选、渠道选择无模型、网关未提供等。\n- 查看路由池成员和候选顺序；实际路由结果仍以 Magpie 运行时为准。\n- 每个渠道完整展示当前筛选后的模型；这是产品行为调整，旧的 8 行折叠入口已移除。\n- 新增 / 下架模型按渠道分组，默认展开前 3 个渠道、每渠道直接展示 5 个模型预览；其余渠道可展开。搜索时自动打开匹配渠道并展示每渠道前 20 个结果，也可单渠道展开全部或收起。渠道展开与模型展开互相独立。\n- 检测并展示渠道新增 / 下架模型；首次运行只建立基线，不把所有模型误报为新增。\n- 搜索模型、渠道、备注或路由池，按费率、能力组合筛选并排序。\n- 隐藏 / 恢复模型仅写入插件自己的列表，不修改 Magpie 的 `settings.json`，不影响其他 agent 或 Magpie 路由。\n- 网关不可用时保留可用配置数据；配置读取失败时保留上次缓存并明确提示。\n\n## 安装\n\n在 Magpie 插件市场搜索“模型费率”，或执行：\n\n```powershell\nmagpie plugin add @magpie-community/page-model-pricing\nmagpie plugin on @magpie-community/page-model-pricing\n```\n\n随后打开 Magpie 侧栏的“模型费率”页面。\n\n## 本地服务与数据\n\n页面需要本机回环服务读取配置并提供写入接口：\n\n- 默认监听 `127.0.0.1:8793`，可在插件选项中修改 `port`。\n- 仅访问本机 Magpie 网关 `http://127.0.0.1:3425/v1/models`；网关端口由 Magpie 的 `gateway.json` 决定。\n- 读取 `<magpieDir>/plugin-providers.json`、`<magpieDir>/providers.json` 及图标解析所需的 `<magpieDir>/icons/`，不读取账号密钥。\n- 隐藏列表与模型快照保存在用户本地数据目录，不进入插件包。\n- 服务运行在 Magpie 插件宿主进程内，随宿主启动和退出，不创建 detached 子进程、计划任务或其他 OS 级持久化。\n- 页面每次启动使用新的随机密钥；密钥只注入本插件页面，不写入共享临时目录。\n- 配置目录依次支持显式 `magpieDir`、`MAGPIE_CONFIG_DIR`、Magpie 便携模式的当前目录、`XDG_CONFIG_HOME/magpie` 和 `~/.config/magpie`。\n\n### 选项\n\n| 选项 | 默认值 | 说明 |\n| --- | --- | --- |\n| `port` | `8793` | 本机页面服务端口 |\n| `refreshMs` | `60000` | 自动刷新间隔，最小 10000 毫秒 |\n\n### 环境变量\n\n| 变量 | 用途 |\n| --- | --- |\n| `MAGPIE_CONFIG_DIR` | 覆盖 Magpie 配置目录 |\n| `MAGPIE_MODEL_PRICING_HIDDEN` | 覆盖隐藏模型文件路径 |\n| `MAGPIE_MODEL_PRICING_SNAPSHOT` | 覆盖模型快照路径 |\n| `XDG_STATE_HOME` | 插件隐藏列表与快照的默认目录（Windows 使用 `%LOCALAPPDATA%`，macOS 使用 Application Support） |\n\n## 隐私与安全\n\n- 不包含、不上传账号密钥、模型配置、隐藏列表或模型快照。\n- 不调用模型，不向第三方服务发送数据。\n- API 需要页面密钥，并校验 Host / Origin；仅监听回环地址。\n- 隐藏模型只影响本插件页面，不改变 Magpie 原生模型可见性。\n\n## 故障排查\n\n1. 页面提示服务未就绪：确认 8793 未被其他插件占用，或在选项中更换端口。\n2. 提示端口被占用：Magpie 会为页面服务分配端口；请优先使用默认选项，不要与其他服务共用同一端口。\n3. 显示“缓存数据”：确认 Magpie 正在运行且配置目录可读。\n4. 隐藏操作返回 409：极少数模型 ID 与渠道组合存在歧义，请根据提示手工检查插件隐藏列表。\n\n健康检查：\n\n```powershell\nInvoke-RestMethod http://127.0.0.1:8793/_health\n```\n\n## 开发\n\n需要 Node.js 24 或更高版本。\n\n```powershell\nnpm run verify\nnode --check index.js\nnode --check src/service.js\nnode --check page/app.js\n```\n\n`verify` 会校验版本一致性并运行完整测试。测试使用临时目录，不读取真实 Magpie 配置；宿主集成测试验证第二参数端口绑定、便携目录与 XDG 路径解析，且不启动任何 OS 级任务。\n\n真实浏览器回归默认跳过。设置 `MODEL_PRICING_PLAYWRIGHT` 为 Playwright 模块路径后，可用 `node --test test/change-panel.browser.test.mjs` 验证变更面板的可见预览、展开、搜索与窄屏点击；可选 `MODEL_PRICING_BROWSER_PATH` 用于指定本机浏览器。\n\n## 许可证\n\nMIT\n"
     },
     "@magpie-community/page-model-quota": {
