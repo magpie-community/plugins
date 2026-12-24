@@ -33,6 +33,38 @@ export async function CopilotAuthPlugin({ client, magpie }) {
   // away: magpie marks the account to sign in again. Anything else (no seat,
   // a rate limit, an outage) leaves it as it is.
   // `turnedAway` is a token the API just refused, not to be used again.
+  // A model the list advertises but Copilot refuses with 400 "The requested
+  // model is not supported" (plugins#1751) cost the caller the whole round-trip
+  // (17–21 s in the report) and ended the turn with a 400 that magpie read as
+  // the request's own fault. Answered instead as the model's own refusal — the
+  // 404 naming it, which magpie reads as provider.ModelUnserved and fails over
+  // to the provider's next account, as Raccoon's unservedAnswer does. Only a
+  // 400 whose words say so is read; every other answer goes on as it came.
+  const UNSERVED_MODEL = /requested model is not supported/i
+
+  async function unservedModel(res) {
+    if (res.status !== 400) return res;
+    let text = "";
+    try {
+      text = await res.clone().text();
+    } catch {
+      return res;
+    }
+    if (!UNSERVED_MODEL.test(text)) return res;
+    res.body?.cancel().catch(() => {});
+    return new Response(
+      JSON.stringify({
+        error: {
+          message: "GitHub Copilot: this account does not serve the requested model (model_not_found)",
+          type: "invalid_request_error",
+          code: "model_not_found",
+          param: "model",
+        },
+      }),
+      { status: 404, headers: { "Content-Type": "application/json" } },
+    );
+  }
+
   async function copilotToken(info, turnedAway = "") {
     if (info.access && info.access !== turnedAway && info.expires >= Date.now()) return info.access;
     const domain = info.enterpriseUrl ? normalizeDomain(info.enterpriseUrl) : "github.com";
@@ -183,10 +215,12 @@ export async function CopilotAuthPlugin({ client, magpie }) {
               headers.set("Copilot-Vision-Request", "true");
             }
 
-            return fetch(input, {
-              ...init,
-              headers,
-            });
+            return unservedModel(
+              await fetch(input, {
+                ...init,
+                headers,
+              }),
+            );
           },
         };
       },

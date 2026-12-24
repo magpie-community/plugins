@@ -127,6 +127,26 @@ test("request signing preserves body, initiator and vision headers without a quo
   }
 });
 
+// plugins#1751: Copilot's list advertises models it then refuses with 400 "The
+// requested model is not supported" — four in two days, each after a 17-21 s
+// round-trip. Answered as the model's own refusal (the 404 that names it, which
+// magpie reads as an unserved model and fails over), and left alone for any
+// other 400.
+test("a model Copilot says it does not support is the model's own refusal", async () => {
+  for (const [said, status, code] of [
+    ["Copilot: The requested model is not supported.", 404, "model_not_found"],
+    ["Copilot: messages must not be empty.", 400, undefined],
+  ]) {
+    globalThis.fetch = async () => Response.json({ error: { message: said } }, { status: 400 });
+    const hooks = await CopilotAuthPlugin({ client: {} });
+    const loader = await hooks.auth.loader(async () => signedIn(), { models: {} });
+    const res = await loader.fetch("https://api.githubcopilot.com/chat/completions", { method: "POST", body: "{}", headers: {} });
+    assert.equal(res.status, status, said);
+    const sent = await res.json();
+    assert.equal(sent.error?.code, code, said);
+  }
+});
+
 test("outgoing requests preserve host Headers, objects and tuples without duplicate signing headers", async () => {
   await withLocalEndpoint(async (url) => {
     const hooks = await CopilotAuthPlugin({ client: {} });
