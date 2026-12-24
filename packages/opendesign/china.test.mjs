@@ -326,7 +326,7 @@ test('a 401 or 403 marks the sign-in expired and never returns the previous list
   }
 })
 
-test('no key, a network error, a 500, a malformed or empty catalog all return the given list unchanged', async () => {
+test('no key, a network error, a 500 and a malformed catalog return the given list unchanged', async () => {
   const { hooks, cfg } = await configOf()
   const given = cfg.provider[ID]
   const previous = given.models
@@ -339,13 +339,37 @@ test('no key, a network error, a 500, a malformed or empty catalog all return th
   for (const make of [
     () => json({ error: { message: 'boom' } }, 500),
     () => new Response('{not json', { status: 200 }),
-    () => json({ data: [] }),
     () => json({ data: {} }),
-    () => json({ data: [{ id: 'brand-new-model' }] }),
   ]) {
     globalThis.fetch = async () => make()
     expect(await hooks.provider.models(given, { auth: { type: 'api', key: 'cn-key' } })).toBe(previous)
   }
+})
+
+test('a readable but empty catalog is authoritative: the account is served no models', async () => {
+  const { hooks, cfg } = await configOf()
+  const given = cfg.provider[ID]
+  for (const make of [
+    () => json({ object: 'list', data: [] }),
+    () => json({ data: [{ id: 'brand-new-model' }] }),
+    () => json({ data: [{ id: 'minimax-m4' }, { id: 'tripo-3.0' }] }),
+  ]) {
+    globalThis.fetch = async () => make()
+    expect(await hooks.provider.models(given, { auth: { type: 'api', key: 'cn-key' } })).toEqual({})
+  }
+})
+
+test('a plan whose media catalog is empty is served no model when only media rows are listed', async () => {
+  const { hooks, cfg } = await configOf()
+  const given = cfg.provider[ID]
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/api/v1/media/models')) return json({ models: [] })
+    return json({ data: [
+      { id: 'seedream-5.5', architecture: { input_modalities: ['text'], output_modalities: ['image'] } },
+      { id: 'wan3.0-video', architecture: { input_modalities: ['text'], output_modalities: ['video'] } },
+    ] })
+  }
+  expect(await hooks.provider.models(given, { auth: { type: 'api', key: 'cn-key' } })).toEqual({})
 })
 
 test('models sends the chosen China workspace on x-vela-workspace-id', async () => {
@@ -357,6 +381,68 @@ test('models sends the chosen China workspace on x-vela-workspace-id', async () 
   expect(seen.get('x-vela-workspace-id')).toBe('w9')
   await hooks.provider.models(given, { auth: { type: 'oauth', access: 'sk-cn-key', control: 'vela_ctrl_a' } })
   expect(seen.get('x-vela-workspace-id')).toBeNull()
+})
+test('loader sends the chosen workspace on chat, images and every video call; none when no workspace was chosen', async () => {
+  const { hooks } = await configOf()
+  const seen = []
+  globalThis.fetch = async (url, init) => {
+    const href = url instanceof Request ? url.url : String(url)
+    const headers = new Headers(init?.headers ?? (url instanceof Request ? url.headers : undefined))
+    seen.push({ url: href, method: String(init?.method ?? (url instanceof Request ? url.method : 'GET')).toUpperCase(), headers })
+    const u = new URL(href)
+    if (u.pathname === '/api/v1/media/videos/tasks') return json({ task_id: 't1', status: 'queued' }, 202)
+    if (u.pathname === '/api/v1/media/videos/tasks/t1/content') return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'video/mp4' } })
+    if (u.pathname === '/api/v1/media/videos/tasks/t1') return json({ task_id: 't1', status: 'succeeded', model: 'magi-2' })
+    return json({ ok: true })
+  }
+  const call = { authorization: 'Bearer sk-cn-key', 'content-type': 'application/json', 'x-keep': 'me' }
+  const loader = await hooks.auth.loader(async () => ({ type: 'oauth', access: 'sk-cn-key', control: 'vela_ctrl_a', workspace: { id: 'w9', name: 'Team' } }))
+  await loader.fetch('https://api.opendesign.cn/v1/chat/completions', { method: 'POST', headers: call, body: '{}' })
+  await loader.fetch('https://api.opendesign.cn/v1/images/generations', { method: 'POST', headers: call, body: '{}' })
+  const created = await (await loader.fetch('https://api.opendesign.cn/v1/videos', { method: 'POST', headers: call, body: JSON.stringify({ model: 'magi-2', prompt: 'a clip', duration: 8 }) })).json()
+  expect(created.object).toBe('video')
+  const got = await (await loader.fetch('https://api.opendesign.cn/v1/videos/' + created.id, { method: 'GET', headers: { authorization: 'Bearer sk-cn-key' } })).json()
+  expect(got.status).toBe('completed')
+  const content = await loader.fetch('https://api.opendesign.cn/v1/videos/' + created.id + '/content', { method: 'GET', headers: { authorization: 'Bearer sk-cn-key' } })
+  expect(content.status).toBe(200)
+  // a Request input carries its headers in the Request itself
+  await loader.fetch(new Request('https://api.opendesign.cn/v1/chat/completions', { method: 'POST', headers: call, body: '{}' }))
+  // a request to another host is passed through untouched
+  await loader.fetch('https://elsewhere.example/v1/chat/completions', { method: 'POST', headers: call, body: '{}' })
+  expect(seen.map((s) => s.url)).toEqual([
+    'https://api.opendesign.cn/v1/chat/completions',
+    'https://api.opendesign.cn/v1/images/generations',
+    'https://api.opendesign.cn/api/v1/media/videos/tasks',
+    'https://api.opendesign.cn/api/v1/media/videos/tasks/t1',
+    'https://api.opendesign.cn/api/v1/media/videos/tasks/t1/content',
+    'https://api.opendesign.cn/v1/chat/completions',
+    'https://elsewhere.example/v1/chat/completions',
+  ])
+  for (const s of seen.slice(0, 6)) {
+    expect(s.headers.get('x-vela-workspace-id')).toBe('w9')
+    expect(s.headers.get('authorization')).toBe('Bearer sk-cn-key')
+  }
+  expect(seen[0].headers.get('x-keep')).toBe('me')
+  expect(seen[0].headers.get('content-type')).toBe('application/json')
+  expect(seen[6].headers.get('x-vela-workspace-id')).toBeNull()
+  expect(call['x-vela-workspace-id']).toBeUndefined()
+  // an account signed in without a chosen workspace sends no workspace header
+  seen.length = 0
+  const plain = await hooks.auth.loader(async () => ({ type: 'oauth', access: 'sk-cn-key', control: 'vela_ctrl_a' }))
+  await plain.fetch('https://api.opendesign.cn/v1/chat/completions', { method: 'POST', headers: call, body: '{}' })
+  const made = await (await plain.fetch('https://api.opendesign.cn/v1/videos', { method: 'POST', headers: call, body: JSON.stringify({ model: 'magi-2', prompt: 'a clip', duration: 8 }) })).json()
+  await plain.fetch('https://api.opendesign.cn/v1/videos/' + made.id, { method: 'GET', headers: { authorization: 'Bearer sk-cn-key' } })
+  await plain.fetch('https://api.opendesign.cn/v1/videos/' + made.id + '/content', { method: 'GET', headers: { authorization: 'Bearer sk-cn-key' } })
+  expect(seen.map((s) => s.url)).toEqual([
+    'https://api.opendesign.cn/v1/chat/completions',
+    'https://api.opendesign.cn/api/v1/media/videos/tasks',
+    'https://api.opendesign.cn/api/v1/media/videos/tasks/t1',
+    'https://api.opendesign.cn/api/v1/media/videos/tasks/t1/content',
+  ])
+  for (const s of seen) {
+    expect(s.headers.get('x-vela-workspace-id')).toBeNull()
+    expect(s.headers.get('authorization')).toBe('Bearer sk-cn-key')
+  }
 })
 
 test('video requests translate into the China task API and validate China ranges', () => {

@@ -26,6 +26,7 @@ import { homedir, hostname } from "node:os"
 import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { MODELS_CN, IMAGE_MODELS_CN, VIDEO_MODELS_CN } from "./models-cn.mjs"
+import { workspaceHeaders } from "./video.mjs"
 
 const ID = "opendesign-cn"
 const NAME = "Open Design 中国站"
@@ -1074,10 +1075,12 @@ const statusOfVideo = (s) => {
   return "queued"
 }
 
-async function handleVideo(url, init, key) {
+async function handleVideo(url, init, key, workspace = "") {
   const path = new URL(url).pathname
   const method = String(init?.method ?? "GET").toUpperCase()
-  const headers = { accept: "application/json", authorization: `Bearer ${key}` }
+  // the workspace an account was signed in to bills the task, as the international
+  // handler's transport carries it on every media request
+  const headers = { accept: "application/json", authorization: `Bearer ${key}`, ...workspaceHeaders(workspace) }
   if (path === "/v1/videos" || path === "/v1/videos/") {
     if (method !== "POST") return errorJSON(405, "use POST to start a video")
     let body; try { body = JSON.parse(String(init?.body ?? "{}")) } catch { return errorJSON(400, "body must be JSON") }
@@ -1116,15 +1119,29 @@ async function handleVideo(url, init, key) {
 }
 
 // cnFetch is the provider's fetch: video requests are handled by the China
-// task translation above; everything else goes straight to the China host.
-async function cnFetch(url, init) {
-  const u = new URL(String(url))
-  if (u.origin === ORIGIN && u.pathname.startsWith("/v1/videos")) {
-    const key = text(String(new Headers(init?.headers).get("authorization") ?? "").replace(/^Bearer\s+/i, ""))
-    const out = await handleVideo(u.href, init ?? {}, key)
+// task translation above; a request to the China host carries the workspace the
+// account was signed in to (x-vela-workspace-id), and a request to any other host
+// is passed through exactly as it came.
+async function cnFetch(url, init, workspace = "") {
+  const req = url instanceof Request ? url : null
+  const u = new URL(req ? req.url : String(url))
+  if (u.origin !== ORIGIN) return globalThis.fetch(url, init)
+  // the caller's headers, from init or from a Request input; copied before the
+  // workspace is set, so every other header the SDK sent stays as it was
+  const headers = new Headers(init?.headers ?? req?.headers ?? undefined)
+  const pin = workspaceHeaders(workspace)
+  const pinned = Object.keys(pin).length > 0
+  if (pinned) for (const [name, value] of Object.entries(pin)) headers.set(name, value)
+  // a pinned sign-in hands the merged headers on to the global fetch; with no
+  // workspace chosen the request is passed through exactly as it came
+  const outgoing = pinned ? { ...(init ?? {}), headers } : init
+  if (u.pathname.startsWith("/v1/videos")) {
+    const key = text(String(headers.get("authorization") ?? "").replace(/^Bearer\s+/i, ""))
+    const videoInit = { ...(req ? { method: req.method, signal: req.signal } : {}), ...(outgoing ?? {}), headers }
+    const out = await handleVideo(u.href, videoInit, key, workspace)
     if (out) return out
   }
-  return globalThis.fetch(url, init)
+  return globalThis.fetch(url, outgoing)
 }
 
 export const OpenDesignCNAuthPlugin = async (input) => {
@@ -1370,10 +1387,12 @@ export const OpenDesignCNAuthPlugin = async (input) => {
       }
       if (!res.ok) return provider.models
       const rows = modelsOf(body)
-      if (!rows || !Object.keys(rows).length) return provider.models
+      // a catalog this plugin cannot read keeps the list it had; a readable
+      // catalog is authoritative even when it is empty or holds no row this
+      // plugin serves (a plan with no models must not be shown the seed)
+      if (rows === null) return provider.models
       const media = mediaRes.ok ? mediaIdsOf(mediaRes.body) : mediaRes.status === 401 || mediaRes.status === 403 ? new Set() : null
-      const kept = onlyEntitledMedia(rows, media)
-      return Object.keys(kept).length ? kept : provider.models
+      return onlyEntitledMedia(rows, media)
     },
   },
   auth: {
@@ -1383,7 +1402,10 @@ export const OpenDesignCNAuthPlugin = async (input) => {
     loader: async (getAuth) => {
       const a = await getAuth().catch(() => null)
       const key = runtimeKeyOf(a)
-      return key ? { baseURL: LINK, apiKey: key, fetch: cnFetch } : {}
+      // the chosen workspace rides every request the loader's fetch makes to the
+      // China host, as the international provider's signFor does: the catalog,
+      // chat, images and video tasks are all billed there
+      return key ? { baseURL: LINK, apiKey: key, fetch: (url, init) => cnFetch(url, init, pinOf(a)) } : {}
     },
     methods: [
       { type: "oauth", label: "Open Design 中国站账号（设备码登录）", authorize: () => deviceSignIn() },
