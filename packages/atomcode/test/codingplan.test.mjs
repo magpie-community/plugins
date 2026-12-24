@@ -123,37 +123,25 @@ test("planNeedsClaim：remaining_days ≤ 0 → 需要重领", () => {
   );
 });
 
-test("planNeedsClaim：remaining_days 为 null → 需要重领；undefined 视为未知不误触发", () => {
-  assert.equal(
-    planNeedsClaim({
-      codingplan_free: {
-        plan_name: "CodingPlan Pro",
-        remaining_days: null,
-        expires_at: "2099-01-01",
-      },
-    }),
-    true,
-  );
-  assert.equal(
-    planNeedsClaim({
-      codingplan_free: {
-        plan_name: "CodingPlan Pro",
-        remaining_days: undefined,
-        expires_at: "2099-01-01",
-      },
-    }),
-    false,
-  );
+test("planNeedsClaim：remaining_days 为 null/undefined 时视为未知，不误触发", () => {
+  for (const remaining_days of [null, undefined]) {
+    assert.equal(
+      planNeedsClaim({
+        codingplan_free: {
+          plan_name: "CodingPlan Pro",
+          remaining_days,
+          expires_at: "2099-01-01",
+        },
+      }),
+      false,
+    );
+  }
 });
 
-test("planNeedsClaim：expires_at 过期超 24h 或为 null → 需要重领；24h 宽限内 → false", () => {
+test("planNeedsClaim：expires_at 过期超 24h → 需要重领；24h 宽限内 → false", () => {
   const now = Date.parse("2026-10-16T12:00:00Z");
   assert.equal(
     planNeedsClaim({ codingplan_free: { plan_name: "Lite", expires_at: "2026-10-14T00:00:00Z" } }, now),
-    true,
-  );
-  assert.equal(
-    planNeedsClaim({ codingplan_free: { plan_name: "Lite", remaining_days: 4, expires_at: null } }, now),
     true,
   );
   assert.equal(
@@ -183,6 +171,15 @@ test("planNeedsClaim：status-v2 未生效占位套餐（remaining_days/expires_
     audit_status: -1,
   };
   assert.equal(planNeedsClaim(status), true);
+  // 占位套餐只认这一种样子：有一个日期、或已领取且状态正常的都不重领
+  const plan = status.codingplan_free;
+  for (const own of [
+    { remaining_days: 12 },
+    { expires_at: "2099-01-01" },
+    { status: 1, claimed_at: "2026-12-01T10:00:00Z" },
+  ]) {
+    assert.equal(planNeedsClaim({ ...status, codingplan_free: { ...plan, ...own } }), false, JSON.stringify(own));
+  }
 });
 
 test("claim：网络异常只尝试一次，不把三档当三次重试", async () => {

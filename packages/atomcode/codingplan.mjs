@@ -59,21 +59,28 @@ export function planTier(planName) {
  * （`claim-v2`），"限量 1000 人/日""每日 10:00 放量"是平台侧的放量节奏。
  * 因此插件里的"签到" = 套餐缺失或到期后的自动重领：
  *   - 没有 `codingplan_free`（从未领取或已彻底失效）→ 需要领取；
- *   - `remaining_days` 明确为 0 或为 null → 需要重领；
- *   - `expires_at` 已过且超出 1 天宽限（到期日当天仍算有效）或为 null → 需要重领。
+ *   - `remaining_days` 明确为 0 → 需要重领；
+ *   - `expires_at` 已过且超出 1 天宽限（到期日当天仍算有效）→ 需要重领；
+ *   - 未生效的占位套餐（#2918）：两个日期都是 null，且 `status` 为 -1 或
+ *     `claimed_at` 为 null → 需要领取。单个日期为 null 只是未知，不重领。
  * 判定保持保守：拿不准时一律返回 false，绝不因误判多打领取接口。
  */
 export function planNeedsClaim(status, now = Date.now()) {
   const plan = planOf(status);
   if (!plan) return true;
   if (typeof plan.plan_name !== "string" || !plan.plan_name.trim()) return true;
-  if (plan.remaining_days === null) return true;
+  if (
+    plan.remaining_days === null &&
+    plan.expires_at === null &&
+    (Number(plan.status) === -1 || plan.claimed_at === null)
+  ) {
+    return true;
+  }
   const remaining =
-    plan.remaining_days === undefined
+    plan.remaining_days === null || plan.remaining_days === undefined
       ? undefined
       : Number(plan.remaining_days);
   if (Number.isFinite(remaining) && remaining <= 0) return true;
-  if (plan.expires_at === null) return true;
   const expires = parseAtomInstant(plan.expires_at);
   if (Number.isFinite(expires) && now > expires + 24 * 3600_000) return true;
   return false;
