@@ -13921,14 +13921,14 @@ function withoutAnswered(messages, answered) {
     : message)
 }
 
-async function beginTurn(proc, history, body, callerWorkDir, model, selection, answered, grownTools = null) {
+async function beginTurn(proc, history, body, callerWorkDir, workDir, model, selection, answered, grownTools = null) {
   const reminder = outputFormatReminder(body)
   let flattened = proc.pendingFlattenedTurn
   proc.pendingFlattenedTurn = null
   const isFirstTurn = !proc.hasSentFirstTurn
   // the client's folder is on this machine: it can open agy's saved outputs
   // itself (spilledOutput)
-  proc.clientHere = !!(callerWorkDir && workDirectory(callerWorkDir))
+  proc.clientHere = !!workDir
   proc.keepWorkspace()
   // the prompt names each video or audio by its file; the session is still
   // matched by body.messages
@@ -14860,7 +14860,10 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
             // magpie going on from a reply its stream cut after a tool round:
             // the round's results, then what the reply had said (plugins#1512)
             const prefillAfterResults = resultBlocks.length > 0 && prefillTailEnabled() && !!prefillRun(body.messages)
-            const workDir = workDirectory(callerWorkDir)
+            // a request from another computer is always told its own folder and
+            // system: the folder it names is that computer's
+            const elsewhere = requestHeader(fetchInput, init, "x-magpie-caller-elsewhere") === "1"
+            const workDir = elsewhere ? null : workDirectory(callerWorkDir)
             const instructions = sessionInstructions(body, callerWorkDir)
 
             try {
@@ -14893,7 +14896,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
               let answeredIds = null
               // tools the steered prompt names as callable now (grown mid-turn)
               let grownTools = null
-              const begin = (proc, history) => beginTurn(proc, history, body, callerWorkDir, model, selection, answeredIds, grownTools)
+              const begin = (proc, history) => beginTurn(proc, history, body, callerWorkDir, workDir, model, selection, answeredIds, grownTools)
               let acquireKey = convKey
               const retryFresh = () => inAccount(home, async () => {
                 forgetStoredSignIn()
@@ -14908,7 +14911,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                   { ...acquireOpts, dropReason: "auth_retry" },
                   isFresh,
                   true,
-                  (p, h) => beginTurn(p, h, body, callerWorkDir, model, selection, null),
+                  (p, h) => beginTurn(p, h, body, callerWorkDir, workDir, model, selection, null),
                 )
               })
               let keptSession = false
