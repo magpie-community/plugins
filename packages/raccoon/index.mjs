@@ -1337,6 +1337,66 @@ async function restrictedAnswer(res, signInState, secret) {
   )
 }
 
+// ---- Credits short -----------------------------------------------------------
+//
+// CREDITS_CODE is Raccoon's 1000007 ("积分余额不足，请充值后重试"): the account's
+// credits do not cover the request. It is the vendor's own code for a short
+// balance, and it says nothing about the sign-in: the account is neither
+// signed out nor banned (plugins#2792).
+//
+// The catalog may call the model free (billing_effective_multiplier 0, a
+// promo), and the vendor refuses it all the same on an account whose balance
+// is short: the reporter was refused on sn-sensenova-6-9-flash, a model the
+// catalog marks free, with 85 credits on the account. So the refusal is about
+// the balance, not about what the model costs.
+const CREDITS_CODE = 1000007
+
+// creditsSaid says a refusal's body is Raccoon's 1000007: as its code, at the
+// top or under error, or written in its words ("… [1000007]").
+function creditsSaid(payload, text) {
+  if ([payload?.code, payload?.error?.code].some((c) => c != null && String(c).trim() === String(CREDITS_CODE))) return true
+  return text.includes(`[${CREDITS_CODE}]`)
+}
+
+// creditsAnswer is the answer for res when Raccoon's 400 carries code
+// 1000007, and null for any other answer, which goes on as it came. Only a
+// 400's body is read here: it is the status the refusal comes with, and any
+// other answer, a stream above all, is left unread.
+//
+// Raccoon's own words are kept, and the plugin's are added beside them: the
+// account's credits are short, and a model the catalog marks free may be
+// refused as well unless the account holds a balance (plugins#2792). A user
+// on a free model is told what the refusal means instead of reading a bare
+// "insufficient credits". The sign-in is left alone.
+async function creditsAnswer(res, signInState, secret) {
+  if (res.status !== 400) return null
+  let text = ""
+  try {
+    text = await res.clone().text()
+  } catch {
+    return null
+  }
+  let payload = null
+  try {
+    payload = JSON.parse(text)
+  } catch {}
+  if (!creditsSaid(payload, text)) return null
+  res.body?.cancel().catch(() => {})
+  const fromJson = vendorErrorText(payload, "")
+  const said = (fromJson ? maskSaid(fromJson, secret) : replySaid(text, secret)) || "积分余额不足，请充值后重试"
+  const message = `${said}${said.includes(String(CREDITS_CODE)) ? "" : ` [${CREDITS_CODE}]`}（这个账号的积分不够这次请求；目录里标为限免（免费）的模型，也可能需要账户里有余额才会放行）`
+  return new Response(
+    JSON.stringify({ error: { message, type: "insufficient_quota", code: CREDITS_CODE } }),
+    {
+      status: 400,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Magpie-Sign-In": signInState,
+      },
+    },
+  )
+}
+
 // ---- SSE model rewrite ------------------------------------------------------
 
 function rewriteSseModel(res, requestedModel, signInHeader) {
@@ -2611,6 +2671,8 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             const signInState = res.status === 401 ? "expired" : didRenew && res.ok ? "renewed" : "kept"
             const restricted = await restrictedAnswer(res, signInState, a?.access)
             if (restricted) return restricted
+            const short = await creditsAnswer(res, signInState, a?.access)
+            if (short) return short
             return rewriteSseModel(res, requestedModel, signInState)
           },
         }
