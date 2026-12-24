@@ -111,6 +111,18 @@ describe("catalog mapping", () => {
 		expect(m.cost.cache.read).toBeCloseTo(0.0027, 8)
 	})
 
+	test("falls back to the catalog's cached cents price", () => {
+		const m = _internal.modelsOf([
+			{
+				id: "deeprelay/cached-cents",
+				modality: "chat",
+				status: "active",
+				pricing: { input_per_1m_tokens_cents: 1, output_per_1m_tokens_cents: 2, cached_input_per_1m_tokens_cents: 0.5 },
+			},
+		])["cached-cents"]
+		expect(m.cost.cache.read).toBeCloseTo(0.005, 8)
+	})
+
 	test("keeps both models when two ids would share a key", () => {
 		const models = _internal.modelsOf([
 			{ id: "deeprelay/x", modality: "chat", status: "active" },
@@ -127,7 +139,7 @@ describe("catalog mapping", () => {
 describe("usage windows", () => {
 	test("builds the plan's meters in order", () => {
 		const windows = _internal.windowsOf(SUBSCRIPTION)
-		expect(windows.map((w) => w.name)).toEqual(["月输入", "月输出", "周输入", "周输出", "网络搜索（本月）"])
+		expect(windows.map((w) => w.name)).toEqual(["月输入", "月输出", "周输入", "周输出"])
 
 		const monthly = windows[0]
 		expect(monthly.amount).toBe(18.2)
@@ -137,38 +149,25 @@ describe("usage windows", () => {
 		expect(monthly.display).toBe("18.2M / 2,500M")
 		expect(monthly.span).toBe(30 * 86400)
 
-		// one reset for the monthly windows, on the second, so the account
-		// row ends with it
-		expect(monthly.resetsAt).toBeUndefined()
+		expect(monthly.resetsAt).toBe("2026-12-17T10:54:49Z")
 		expect(windows[1].resetsAt).toBe("2026-12-17T10:54:49Z")
 		expect(windows[1].amount).toBe(0.34)
 		expect(windows[1].limit).toBe(250)
 		expect(windows[1].display).toBe("0.34M / 250M")
 
 		const weekly = windows[2]
-		expect(weekly.resetsAt).toBeUndefined()
+		expect(weekly.resetsAt).toBe("2026-12-24T10:54:49Z")
 		expect(weekly.span).toBe(7 * 86400)
 		expect(weekly.display).toBe("18.2M / 625M")
 
-		const search = windows[4]
-		expect(search.used).toBeCloseTo(0.8, 2)
-		expect(search.amount).toBe(4)
-		expect(search.limit).toBe(500)
-		expect(search.unit).toBe("次")
-		expect(search.display).toBe("4 / 500 次搜索")
-		expect(search.span).toBe(30 * 86400)
-		expect(search.aside).toBe(true)
+		const weeklyOutput = windows[3]
+		expect(weeklyOutput.resetsAt).toBe("2026-12-24T10:54:49Z")
 	})
 
 	test("leaves out a cap the deployment does not configure", () => {
 		const sub = { ...SUBSCRIPTION, quota: { ...SUBSCRIPTION.quota, weekly_input_tokens: 0 } }
 		const names = _internal.windowsOf(sub).map((w) => w.name)
-		expect(names).toEqual(["月输入", "月输出", "周输出", "网络搜索（本月）"])
-	})
-
-	test("leaves out the search meter when the plan has none", () => {
-		const sub = { ...SUBSCRIPTION, quota: { ...SUBSCRIPTION.quota, searches_monthly: 0 } }
-		expect(_internal.windowsOf(sub).map((w) => w.name)).toEqual(["月输入", "月输出", "周输入", "周输出"])
+		expect(names).toEqual(["月输入", "月输出", "周输出"])
 	})
 
 	test("says when calls were billed to the wallet", () => {
@@ -192,7 +191,7 @@ describe("usage hook", () => {
 		expect(u.until).toBe("2026-12-17T10:54:49Z")
 		expect(u.renew).toBe("auto")
 		expect(u.balance).toBe("$12.40")
-		expect(u.windows.length).toBe(5)
+		expect(u.windows.length).toBe(4)
 		expect(u.error).toBeUndefined()
 	})
 
@@ -209,6 +208,13 @@ describe("usage hook", () => {
 		expect(u.windows).toEqual([])
 		expect(u.until).toBeUndefined()
 		expect(u.balance).toBe("$12.40")
+	})
+
+	test("reports an unavailable subscription meter", async () => {
+		fake.state.subscription = { ...SUBSCRIPTION, usage: null }
+		const u = await (await hooks()).auth.usage(auth)
+		expect(u.windows).toEqual([])
+		expect(u.error).toBe("DeepRelay 用量暂时不可用")
 	})
 
 	test("a key without billing:read says which scope to add", async () => {
@@ -230,7 +236,7 @@ describe("usage hook", () => {
 	test("a balance read without billing:read keeps the meters", async () => {
 		fake.state.balanceStatus = 403
 		const u = await (await hooks()).auth.usage(auth)
-		expect(u.windows.length).toBe(5)
+		expect(u.windows.length).toBe(4)
 		expect(u.balance).toBeUndefined()
 		expect(u.error).toContain("billing:read")
 	})
@@ -238,7 +244,7 @@ describe("usage hook", () => {
 	test("a balance HTTP failure says so", async () => {
 		fake.state.balanceStatus = 500
 		const u = await (await hooks()).auth.usage(auth)
-		expect(u.windows.length).toBe(5)
+		expect(u.windows.length).toBe(4)
 		expect(u.balance).toBeUndefined()
 		expect(u.error).toContain("余额：HTTP 500")
 	})
@@ -268,15 +274,14 @@ describe("usage hook", () => {
 // ---- the plugin hooks ------------------------------------------------------------
 
 describe("config hook", () => {
-	test("declares the provider with the plan's coding models", async () => {
+	test("declares the provider without a static model snapshot", async () => {
 		const cfg = {}
 		await (await hooks()).config(cfg)
 		const p = cfg.provider.deeprelay
 		expect(p.name).toBe("DeepRelay")
 		expect(p.npm).toBe("@ai-sdk/openai-compatible")
 		expect(p.api).toBe(fake.base)
-		expect(Object.keys(p.models)).toEqual(["deepseek-v4.1-flash", "glm-5.3", "kimi-k3.1-pro", "glm-5.3-flash"])
-		expect(p.models["deepseek-v4.1-flash"].id).toBe("deeprelay/deepseek-v4.1-flash")
+		expect(p.models).toEqual({})
 	})
 
 	test("keeps what the user configured", async () => {
@@ -285,7 +290,6 @@ describe("config hook", () => {
 		expect(cfg.provider.deeprelay.name).toBe("Mine")
 		expect(cfg.provider.deeprelay.api).toBe("https://example.test/v1")
 		expect(cfg.provider.deeprelay.models.custom).toEqual({ name: "Custom" })
-		expect(cfg.provider.deeprelay.models["glm-5.3"]).toBeDefined()
 	})
 })
 
@@ -467,3 +471,4 @@ describe("helpers", () => {
 		expect(_internal.usd(-0.0014)).toBe("-$0.0014")
 	})
 })
+

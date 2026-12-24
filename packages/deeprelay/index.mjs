@@ -2,7 +2,7 @@
 //
 // The plugin turns a DeepRelay subscription into a provider:
 //
-//   config            declares `deeprelay` and the plan's coding models
+//   config            declares the `deeprelay` provider
 //   auth.loader       sends every request with the account's key
 //   provider.models   reads DeepRelay's live catalog for that account
 //   auth.usage        reports the plan's meters and the wallet balance
@@ -125,7 +125,10 @@ function costOf(pricing) {
 	const tier = (period && pricing?.[period]) || pricing || {}
 	const input = per1m(tier.input_per_1m_tokens_microcents) ?? (num(tier.input_per_1m_tokens_cents) ?? 0) / 100
 	const output = per1m(tier.output_per_1m_tokens_microcents) ?? (num(tier.output_per_1m_tokens_cents) ?? 0) / 100
-	const read = per1m(tier.cached_input_per_1m_tokens_microcents) ?? per1m(pricing?.cached_input_per_1m_tokens_microcents) ?? 0
+	const read =
+		per1m(tier.cached_input_per_1m_tokens_microcents) ??
+		per1m(pricing?.cached_input_per_1m_tokens_microcents) ??
+		(num(tier.cached_input_per_1m_tokens_cents) ?? num(pricing?.cached_input_per_1m_tokens_cents) ?? 0) / 100
 	return { input, output, cache: { read, write: 0 } }
 }
 
@@ -274,12 +277,8 @@ const millions = (n) => Math.round((n / 1e6) * 100) / 100
 const millionText = (n) => `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(n / 1e6)}M`
 
 // windowsOf is the plan's meters as magpie shows them: the monthly and
-// rolling-week weighted-token caps, the monthly web-search allowance (an
-// aside: using it up does not stop the account), and wallet calls. A cap the
-// deployment does not configure (0) is left out rather than shown as 0. The
-// usage backstop (quota.max_usage_micro_cents) is not shown: it is an
-// anti-abuse ceiling on the list-price value of plan traffic, not an
-// allowance. `deeprelay quota --short` shows it.
+// fixed-week weighted-token caps, plus wallet calls when they occurred. A cap
+// the deployment does not configure (0) is left out rather than shown as 0.
 function windowsOf(sub) {
 	const out = []
 	const q = sub?.quota ?? {}
@@ -290,28 +289,12 @@ function windowsOf(sub) {
 	const push = (w) => {
 		if (w) out.push(w)
 	}
-	push(tokenWindow("月输入", num(u.weighted_input_tokens), num(q.input_tokens_monthly), { span }))
-	// the monthly windows share one reset; it is attached to the second window.
+	push(tokenWindow("月输入", num(u.weighted_input_tokens), num(q.input_tokens_monthly), { resetsAt, span }))
 	push(tokenWindow("月输出", num(u.weighted_output_tokens), num(q.output_tokens_monthly), { resetsAt, span }))
-	// the weekly caps roll: they have no reset moment, only a window length
-	push(tokenWindow("周输入", num(u.weekly_weighted_input_tokens), num(q.weekly_input_tokens), { span: 7 * 86400 }))
-	push(tokenWindow("周输出", num(u.weekly_weighted_output_tokens), num(q.weekly_output_tokens), { span: 7 * 86400 }))
-	// the search allowance is a plan meter too, but using it up does not stop
-	// the account, so it goes as an aside, as the wallet calls do.
-	const searches = num(u.searches)
-	const searchLimit = num(q.searches_monthly)
-	if (Number.isFinite(searches) && Number.isFinite(searchLimit) && searchLimit > 0) {
-		out.push({
-			name: "网络搜索（本月）",
-			used: pct(searches, searchLimit),
-			amount: searches,
-			limit: searchLimit,
-			unit: "次",
-			display: `${searches} / ${searchLimit} 次搜索`,
-			...(span ? { span } : {}),
-			aside: true,
-		})
-	}
+	// both weekly caps reset together at the subscription's fixed weekly boundary
+	const weeklyResetsAt = u.week_resets_at
+	push(tokenWindow("周输入", num(u.weekly_weighted_input_tokens), num(q.weekly_input_tokens), { resetsAt: weeklyResetsAt, span: 7 * 86400 }))
+	push(tokenWindow("周输出", num(u.weekly_weighted_output_tokens), num(q.weekly_output_tokens), { resetsAt: weeklyResetsAt, span: 7 * 86400 }))
 	const payg = num(u.recent_payg_calls_24h)
 	if (Number.isFinite(payg) && payg > 0) {
 		out.push({ name: "钱包调用（24 小时）", display: `${payg} 次调用按量计费`, aside: true })
@@ -339,7 +322,8 @@ async function usageOf(auth, base = API, fetchImpl = httpFetch, signal) {
 				out.plan = s.plan?.name ?? "DeepRelay"
 				if (s.current_period_end) out.until = s.current_period_end
 				out.renew = s.cancel_at_period_end ? "off" : "auto"
-				out.windows = windowsOf(s)
+				if (s.usage) out.windows = windowsOf(s)
+				else out.error = "DeepRelay 用量暂时不可用"
 			} else {
 				// the quota on an unsubscribed org describes the Base plan it would
 				// get, not a meter it has: showing it as 0% used would be a lie
@@ -374,41 +358,6 @@ async function usageOf(auth, base = API, fetchImpl = httpFetch, signal) {
 
 // ---- the plugin ------------------------------------------------------------------
 
-// DEFAULT_MODELS is what the provider offers before an account answered: the
-// plan's four coding models, in the catalog's coding_agent_rank order, with the
-// limits DeepRelay's setup quotes. The README's plan table names the same four;
-// change both together. provider.models replaces the list once a key is in.
-const defaultModels = () => ({
-	"deepseek-v4.1-flash": {
-		id: "deeprelay/deepseek-v4.1-flash",
-		name: "DeepSeek V4.1 Flash",
-		limit: { context: 1048576, output: 32768 },
-		reasoning: true,
-		tool_call: true,
-	},
-	"glm-5.3": {
-		id: "deeprelay/glm-5.3",
-		name: "GLM 5.3",
-		limit: { context: 1048576, output: 32768 },
-		reasoning: true,
-		tool_call: true,
-	},
-	"kimi-k3.1-pro": {
-		id: "deeprelay/kimi-k3.1-pro",
-		name: "Kimi K3.1 Pro",
-		limit: { context: 1048576, output: 32768 },
-		reasoning: true,
-		tool_call: true,
-	},
-	"glm-5.3-flash": {
-		id: "deeprelay/glm-5.3-flash",
-		name: "GLM 5.3 Flash",
-		limit: { context: 1048576, output: 32768 },
-		reasoning: true,
-		tool_call: true,
-	},
-})
-
 export const DeepRelayPlugin = async (_input, options = {}) => {
 	const base = baseOf(options)
 
@@ -421,7 +370,7 @@ export const DeepRelayPlugin = async (_input, options = {}) => {
 				npm: "@ai-sdk/openai-compatible",
 				api: base,
 				...was,
-				models: { ...defaultModels(), ...(was.models ?? {}) },
+				models: { ...(was.models ?? {}) },
 			}
 		},
 
@@ -531,3 +480,4 @@ export const _internal = {
 // this over the named exports, so also exporting DeepRelayPlugin by name (as
 // the tests import it) changes nothing the host does.
 export default { id: PROVIDER, server: DeepRelayPlugin }
+

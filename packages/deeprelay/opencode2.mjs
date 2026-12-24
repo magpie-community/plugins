@@ -618,3 +618,4 @@ export async function setup(ctx, mod = v1) {
 }
 
 export default { id: pkg.name, setup: (ctx) => setup(ctx) }
+

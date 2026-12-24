@@ -3,3 +3,4 @@
 // so index.mjs (which also exports _internal for the tests and the default
 // { id, server } shape magpie reads) is not the 1.x entry.
 export { DeepRelayPlugin } from "./index.mjs"
+

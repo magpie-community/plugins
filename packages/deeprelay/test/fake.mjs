@@ -98,9 +98,7 @@ export const SUBSCRIPTION = {
 		output_tokens_monthly: 250000000,
 		weekly_input_tokens: 625000000,
 		weekly_output_tokens: 62500000,
-		max_usage_micro_cents: 50000000000,
 		payg_discount_bp: 0,
-		searches_monthly: 500,
 	},
 	usage: {
 		period_start: "2026-11-17T10:54:49Z",
@@ -109,9 +107,8 @@ export const SUBSCRIPTION = {
 		weighted_output_tokens: 336991,
 		weekly_weighted_input_tokens: 18196365,
 		weekly_weighted_output_tokens: 336991,
-		cost_micro_cents: 15479495,
+		week_resets_at: "2026-12-24T10:54:49Z",
 		recent_payg_calls_24h: 0,
-		searches: 4,
 	},
 	plans: [],
 	renew_from_balance: false,
@@ -171,3 +168,4 @@ export function startFake() {
 
 	return { server, state, base: `http://127.0.0.1:${server.port}/v1`, stop: () => server.stop(true) }
 }
+
