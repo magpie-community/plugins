@@ -52,7 +52,9 @@ export class Gateway {
   }
   async catalog(): Promise<{ models: Model[]; accounts: Account[] }> {
     const res = await fetch(`${this.url}/v1/models`, {
-      headers: this.headers(),
+      // Magpie's peer catalog keeps provider-qualified IDs even in Bare IDs Only mode.
+      // It also includes image models, which we filter below.
+      headers: this.headers({ 'X-Magpie-Drawers': '1' }),
       signal: AbortSignal.timeout(5000),
       redirect: 'error',
     });
@@ -63,34 +65,45 @@ export class Gateway {
     const data = JSON.parse(await boundedText(res, 4 * 1024 * 1024)) as {
       data?: Record<string, any>[];
     };
-    const models = (data.data || [])
-      .filter((m) => {
-        if (typeof m.id !== 'string' || !m.id.includes('/') || m.id.startsWith('group/'))
-          return false;
-        if (/^(embedding|image|audio)(_|$)/.test(m.type || '')) return false;
-        if (Array.isArray(m.modalities?.output) && !m.modalities.output.includes('text'))
-          return false;
-        const native = Array.isArray(m.native_endpoints) ? m.native_endpoints : [];
-        return (
-          !native.length ||
-          !native.every(
-            (endpoint: unknown) =>
-              typeof endpoint === 'string' && /\/(images|embeddings|audio)\b/.test(endpoint),
-          )
-        );
-      })
-      .map((m) => ({
-        id: m.id,
-        name: String(m.display_name || m.name || m.id),
-        provider: m.id.split('/')[0],
+    const raw = Array.isArray(data.data) ? data.data : [];
+    const seen = new Set<string>();
+    const models: Model[] = [];
+    for (const m of raw) {
+      const id = m?.id;
+      if (typeof id !== 'string' || id.startsWith('group/') || seen.has(id)) continue;
+      const separator = id.indexOf('/');
+      if (separator < 1 || separator === id.length - 1) continue;
+      if (m.kind === 'image') continue;
+      if (/^(embedding|image|audio)(_|$)/.test(m.type || '')) continue;
+      if (
+        Array.isArray(m.modalities?.output) &&
+        m.modalities.output.length > 0 &&
+        !m.modalities.output.includes('text')
+      )
+        continue;
+      const native = Array.isArray(m.native_endpoints) ? m.native_endpoints : [];
+      if (
+        native.length &&
+        native.every(
+          (endpoint: unknown) =>
+            typeof endpoint === 'string' && /\/(images|embeddings|audio)\b/.test(endpoint),
+        )
+      )
+        continue;
+      seen.add(id);
+      models.push({
+        id,
+        name: String(m.display_name || m.name || id),
+        provider: id.slice(0, separator),
         efforts: (Array.isArray(m.reasoning_levels)
           ? m.reasoning_levels
-          : (m.supported_reasoning_levels || []).map((v: any) => v.effort)
+          : Array.isArray(m.supported_reasoning_levels)
+            ? m.supported_reasoning_levels.map((v) => (typeof v === 'string' ? v : v?.effort))
+            : []
         ).filter((v: unknown) => typeof v === 'string'),
-        nativeEndpoints: Array.isArray(m.native_endpoints)
-          ? m.native_endpoints.filter((v: unknown) => typeof v === 'string')
-          : [],
-      }));
+        nativeEndpoints: native.filter((v: unknown) => typeof v === 'string'),
+      });
+    }
     // kept=1 reads Magpie's cached report; opening this page must never probe
     // upstream accounts just to populate a selector.
     const accounts: Account[] = [];
