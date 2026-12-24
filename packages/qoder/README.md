@@ -138,11 +138,15 @@ itself.
     as text in the user's turn.
   - Your tools become Qoder's native function tools. A model that
     refuses a tool's schema for a `$ref` in it (Qoder CN's
-    `oa_qwen-plus-main`: "Execution failed: illegal ref") is asked again
-    once with what each `$ref` names put in its place, and is sent later
-    requests that way from the start (since 0.2.113, #2887). A `$ref` to
-    nothing in the schema, or to a definition it is itself inside of, is
-    left out. Every other model gets the schema as your client wrote it.
+    `oa_qwen-plus-main`: "Execution failed: illegal ref") is asked again,
+    and is sent later requests that way from the start (#2887). A property
+    that is itself named `$ref`, as in SigNoz's dashboard tools, is what
+    that model refuses: the key is said in its object's description
+    instead, so the model can still write it (since 0.2.114). If it refuses
+    again, what each `$ref` names is put in its place (since 0.2.113); one
+    that names nothing in the schema, or a definition it is itself inside
+    of, is left out. Every other model gets the schema as your client
+    wrote it.
   - A structured output (`response_format`, which magpie also makes of
     Responses' `text.format` and Anthropic's `output_config.format`)
     reaches the model (since 0.2.86, #1854). Qoder's request has no field
