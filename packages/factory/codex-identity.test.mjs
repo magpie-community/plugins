@@ -67,7 +67,7 @@ test("Codex's real request for DeepSeek reaches Factory without Codex's identity
   const system = b.messages[0].content
   expect(b.messages[0].role).toBe("system")
   expect(system).not.toMatch(IDENTITY)
-  expect(system.startsWith(DROID + "\nYou are a coding agent running in a terminal-based coding assistant. You are expected to be precise, safe, and helpful.\n\nYour capabilities:")).toBe(true)
+  expect(system.startsWith(DROID + "\nYou are an AI software engineering agent. You are expected to be precise, safe, and helpful.\n\nYour capabilities:")).toBe(true)
   expect(system).toContain("approval before running. More on this in the \"Sandbox and approvals\" section.\n\n# How you work")
   // the rest of Codex's prompt goes as written: its skills still say Codex
   expect(system).toContain("Create or update a Codex skill")
@@ -114,7 +114,7 @@ test("Codex's prompt reads the same to Factory on the Gemini route", async () =>
   const send = await loaded()
   const g = await send(gemini, GEMINI)
   const si = g.systemInstruction.parts[0].text
-  expect(si.startsWith(DROID + "\nYou are a coding agent running in a terminal-based coding assistant. You are expected")).toBe(true)
+  expect(si.startsWith(DROID + "\nYou are an AI software engineering agent. You are expected")).toBe(true)
   expect(si).not.toMatch(IDENTITY)
   for (const [prompt, want] of GPT) {
     const r = await send(gemini, { contents: [{ role: "user", parts: [{ text: "hi" }] }], systemInstruction: { role: "user", parts: [{ text: prompt }] } })

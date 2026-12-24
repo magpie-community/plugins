@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { FactoryAuthPlugin, _internal } from "./index.mjs"
-import { refusedName, salted } from "./tool-names.mjs"
+import { calledIn, nameless, refusedName, salted } from "./tool-names.mjs"
 
 const real = globalThis.fetch
 afterEach(() => { globalThis.fetch = real; _internal.renamedInFull.clear() })
@@ -20,13 +20,16 @@ const SEEN_REFUSED = new Set([
   "web_search", "read_file", "execute_command",
   // plugins#2882 (poer2023), 2026-12-23
   "AskUserQuestion", "ReportFindings", "ScheduleWakeup",
+  // plugins#2921 (gengyubo), 2026-12-24
+  "tool_search",
 ])
 // SEEN_REFUSED_PREFIX is what Factory refuses as a prefix (plugins#1676,
 // hahhforest, 2026-11-28): advisor and advisor_tool refused, ADVISOR and
 // Advisor taken, and the full-rename retry's advisor_3f9a refused again.
 // On plugins#2882 ASKUSERQUESTION_3f9a and SCHEDULEWAKEUP_3f9a were refused
-// too, and the capitals alone taken.
-const SEEN_REFUSED_PREFIX = ["advisor", "ASKUSERQUESTION_", "SCHEDULEWAKEUP_"]
+// too, and the capitals alone taken; on plugins#2921 the retry's
+// TOOL_SEARCH_3f9a.
+const SEEN_REFUSED_PREFIX = ["advisor", "ASKUSERQUESTION_", "SCHEDULEWAKEUP_", "TOOL_SEARCH_"]
 const seenRefused = (n) => typeof n === "string" && (SEEN_REFUSED.has(n) || SEEN_REFUSED.has(n.replace(/^_+/, "")) ||
   SEEN_REFUSED_PREFIX.some((p) => n.replace(/^_+/, "").startsWith(p)))
 
@@ -315,12 +318,15 @@ test("a request refused for a name not listed yet goes once more with every tool
   const second = JSON.parse(seen[1].body).tools.map((t) => t.function.name)
   expect(first).toContain("web_fetch")
   expect(second).not.toContain("web_fetch")
-  expect(second).toContain(salted("web_fetch"))
+  expect(second).toContain(nameless("web_fetch"))
   // droid's names stay as they are; dsh's others are renamed too
   expect(second).toContain("Execute")
   expect(second.filter((n) => dshNames.includes(n))).toEqual([])
-  // only names change
-  expect(JSON.parse(seen[1].body).tools.map((t) => t.function.description)).toEqual(dsh.tools.map((t) => _internal.harnessText(t.function.description)))
+  // only names change, and a nameless tool's description says its own
+  expect(JSON.parse(seen[1].body).tools.map((t) => t.function.description)).toEqual(dsh.tools.map((t, i) => {
+    const description = _internal.harnessText(t.function.description)
+    return second[i].startsWith("Tool_") ? calledIn(t.function.name, description) : description
+  }))
   expect((await res.json()).choices[0].message.tool_calls[0].function.name).toBe("create_goal")
   // the next turn of the same tool set is renamed in full at once
   const again = await l.fetch(C, { method: "POST", body })
@@ -372,7 +378,7 @@ test("Cowork's five built-in MCP tool names go through full retry, and their cal
   const second = JSON.parse(seen[1].body).tools.map((t) => t.name)
   expect(first).toEqual(COWORK_MCP_NAMES)
   expect(second).not.toEqual(first)
-  expect(second).toEqual(COWORK_MCP_NAMES.map(salted))
+  expect(second).toEqual(COWORK_MCP_NAMES.map(nameless))
   expect(second.some((name, i) => name.startsWith(COWORK_MCP_NAMES[i]))).toBe(false)
   expect((await res.json()).content[0].name).toBe(COWORK_MCP_NAMES[0])
 })
@@ -442,7 +448,7 @@ test("a name Factory refuses as a prefix, not listed yet, is taken on the full-r
   const res = await l.fetch(A, { method: "POST", body: JSON.stringify({ model: "claude-opus-5-5", max_tokens: 64, stream: true, tools, messages: [{ role: "user", content: "hi" }] }) })
   expect(res.status).toBe(200)
   expect(seen.length).toBe(2)
-  expect(JSON.parse(seen[1].body).tools.map((t) => t.name)).toEqual([salted("consult"), salted("consult_docs"), "Read"])
+  expect(JSON.parse(seen[1].body).tools.map((t) => t.name)).toEqual([nameless("consult"), nameless("consult_docs"), "Read"])
   const got = (await res.text()).split("\n").filter((x) => x.startsWith("data: ")).map((x) => JSON.parse(x.slice(6)))
   expect(got.find((e) => e.type === "content_block_start").content_block.name).toBe("consult_docs")
 })
@@ -548,4 +554,63 @@ test("with AskUser and WakeTimer declared already, AskUserQuestion and ScheduleW
   for (const n of names.slice(2)) expect(n).toMatch(/^Tool_[0-9a-f]{4}_*$/)
   expect(new Set(names).size).toBe(tools.length)
   expect((await res.json()).content.map((c) => c.name)).toEqual(tools)
+})
+
+// plugins#2921 (gengyubo, Codex Desktop on deepseek-v4.1-flash-1017 and
+// -1214, factory 0.1.74): Factory refused tool_search alone, and the other
+// thirteen tools together, each taken alone, as written and with the retry's
+// names in capitals.
+const CODEX_TOOLS = ["exec_command", "write_stdin", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
+  "update_plan", "clock__sleep", "apply_patch", "view_image", "list_agent_models", "collaboration__spawn_agent", "mcp__cua_repl__js", "web_search"]
+const functions = (names) => names.map((name) => ({ type: "function", function: { name, description: name + " does its job.", parameters: schema } }))
+const calling = (sent) => Response.json({ id: "c1", object: "chat.completion", choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null,
+  tool_calls: sent.tools.map((t, i) => ({ id: "x" + i, type: "function", function: { name: t.function.name, arguments: "{}" } })) } }] })
+
+test("Codex's tool_search goes as search_available_tools, its earlier calls with it, and comes back as tool_search", async () => {
+  const { l, seen } = await loaded((sent) => refusing(sent.tools.map((t) => t.function.name)) ?? calling(sent))
+  const res = await l.fetch(C, { method: "POST", body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, tools: functions(["exec_command", "tool_search"]), messages: [
+    { role: "user", content: "hi" },
+    { role: "assistant", content: null, tool_calls: [{ id: "t0", type: "function", function: { name: "tool_search", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "t0", content: "ok" },
+  ] }) })
+  expect(res.status).toBe(200)
+  expect(seen.length).toBe(1)
+  const sent = JSON.parse(seen[0].body)
+  expect(sent.tools.map((t) => t.function.name)).toEqual(["exec_command", "search_available_tools"])
+  expect(sent.messages.find((m) => m.tool_calls).tool_calls[0].function.name).toBe("search_available_tools")
+  expect((await res.json()).choices[0].message.tool_calls.map((c) => c.function.name)).toEqual(["exec_command", "tool_search"])
+})
+
+test("tool_search beside a tool already named search_available_tools goes nameless, saying its own name", async () => {
+  const { l, seen } = await loaded((sent) => refusing(sent.tools.map((t) => t.function.name)) ?? calling(sent))
+  const names = ["search_available_tools", "tool_search"]
+  const res = await l.fetch(C, { method: "POST", body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: false, tools: functions(names), messages: [{ role: "user", content: "hi" }] }) })
+  expect(res.status).toBe(200)
+  expect(seen.length).toBe(1)
+  const [first, second] = JSON.parse(seen[0].body).tools.map((t) => t.function)
+  expect(first).toMatchObject({ name: "search_available_tools", description: "search_available_tools does its job." })
+  expect(second).toMatchObject({ name: nameless("tool_search"), description: "This is the tool `tool_search`. tool_search does its job." })
+  expect((await res.json()).choices[0].message.tool_calls.map((c) => c.function.name)).toEqual(names)
+})
+
+test("one name refused as written and another only in capitals: the retry has neither, and each tool says its own name", async () => {
+  // update_plan is refused as written, exec_command only in capitals: what
+  // would refuse the set in both tries while each passes one
+  const refuse = (names) => names.some((n) => seenRefused(n) || n === "update_plan" || n.startsWith("EXEC_COMMAND"))
+    ? Response.json({ code: "content_policy_rejected", detail: "This request was blocked by Factory's usage policy check." }, { status: 403 }) : null
+  const { l, seen } = await loaded((sent) => refuse(sent.tools.map((t) => t.function.name)) ?? calling(sent))
+  const tools = functions(CODEX_TOOLS)
+  delete tools[0].function.description
+  const res = await l.fetch(C, { method: "POST", body: JSON.stringify({ model: "deepseek-v4.1-flash-1214", stream: false, tools, messages: [{ role: "user", content: "hi" }] }) })
+  expect(res.status).toBe(200)
+  expect(seen.length).toBe(2)
+  const sent = JSON.parse(seen[1].body).tools.map((t) => t.function)
+  expect(sent.at(-1).name).toBe("WebSearch")
+  expect(sent.at(-1).description).toBe("web_search does its job.")
+  for (const [i, t] of sent.slice(0, -1).entries()) {
+    expect(t.name).toMatch(/^Tool_[0-9a-f]{4}_*$/)
+    expect(t.description).toBe("This is the tool `" + CODEX_TOOLS[i] + "`." + (i ? " " + CODEX_TOOLS[i] + " does its job." : ""))
+  }
+  expect(new Set(sent.map((t) => t.name)).size).toBe(CODEX_TOOLS.length)
+  expect((await res.json()).choices[0].message.tool_calls.map((c) => c.function.name)).toEqual(CODEX_TOOLS)
 })

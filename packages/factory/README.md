@@ -230,7 +230,9 @@ leading underscores (`_read`); dsh declares seven of them. On 2026-11-28
 taken: Factory matches some names as a prefix, case-sensitively. Since
 2026-12-23 Claude Code's `AskUserQuestion`, `ReportFindings` and
 `ScheduleWakeup` are refused, and the first and last in capitals with a
-suffix too; they go as `AskUser`, `ReviewFindings` and `WakeTimer`. The plugin
+suffix too; they go as `AskUser`, `ReviewFindings` and `WakeTimer`. Since
+2026-12-24 Codex's `tool_search` is refused; it goes as
+`search_available_tools`. The plugin
 declares such a tool under droid's own name for the job (`Execute` for `Bash`, `Create` for `Write`,
 `Task` for `Agent`, `Read` for `read`, ...), or, when droid has none or the
 request already declares it, under its name in capitals with a suffix drawn
@@ -241,8 +243,11 @@ begins with a refused name (a name already in capitals goes in title case,
 streamed or not. The lists are in `tool-names.mjs`.
 
 Factory adds names without notice. A request refused while it declares tools
-goes once more with every tool renamed the same way (droid's own names kept).
-That includes MCP tools, because Factory can start refusing one of their
+goes once more with every tool renamed (droid's own names kept): to droid's
+name for the job, or to `Tool_3f9a`, with the tool's own name put before its
+description so the model still knows which one the prompt means. The capitals
+aren't used there, since Factory refuses some names only in capitals. That
+includes MCP tools, because Factory can start refusing one of their
 exact names too. If that is taken, the same tool set goes renamed in full for
 the rest of the process; if it is refused again, the refusal is about what the
 request says, and that is the answer.
@@ -264,8 +269,9 @@ few at a time, to find which.
 Codex names itself in its prompt's fixed identity sentences, as dsh does.
 The plugin sends "You are a coding agent running in the Codex CLI, …
 Codex CLI is an open source project led by OpenAI." (the prompt every
-non-OpenAI model gets) as "You are a coding agent running in a
-terminal-based coding assistant.", drops "Within this context, Codex refers
+non-OpenAI model gets) as "You are an AI software engineering agent."
+(Factory refuses "You are a coding agent running in a terminal-based coding
+assistant." too), drops "Within this context, Codex refers
 to …", and sends "You are Codex, an agent based on GPT-6.", "As Codex, you
 are …" and its other GPT openings without the name. Only these sentences,
 each at the start of a line of a system or developer prompt, change: the

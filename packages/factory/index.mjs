@@ -698,11 +698,15 @@ const OMP_SUBAGENT_COMPAT = "Your assignment comes from the main agent."
 // check refuses other agents' fixed identity sentences (pi's and omp's
 // openings, dsh's identity line above, Claude Code's, which droidChat sends
 // as droid's line), and from 11-17 it refused Codex's own tool names, so
-// these sentences go without the name. Only they change, each at the start
+// these sentences go without the name. The CLI opening went as "You are a
+// coding agent running in a terminal-based coding assistant." until Factory
+// refused that sentence as well, sent alone (plugins#2921, 2026-12-24, both
+// DeepSeek V4.1 Flash models); on the same account the whole prompt with the
+// sentence below in its place was answered. Only they change, each at the start
 // of a line of a system or developer prompt; the rest of Codex's prompt,
 // its skill list and the user's own words go as written.
 const CODEX_CLI_OPENING = /(^|\n)You are a coding agent running in the Codex CLI, a terminal-based coding assistant\. Codex CLI is an open source project led by OpenAI\./
-const CODEX_CLI_COMPAT = "You are a coding agent running in a terminal-based coding assistant."
+const CODEX_CLI_COMPAT = "You are an AI software engineering agent."
 const CODEX_REFERS = /\n\nWithin this context, Codex refers to the open-source agentic coding interface \(not the old Codex language model built by OpenAI\)\.(?=\n|$)/
 const CODEX_GPT_OPENING = /(^|\n)You are Codex, (?:(an? (?:coding |AI )?agent) )?based on (GPT-[0-9][0-9.]*?)\.(?=\s|$)/
 const CODEX_RUNNING = "You are running as a coding agent in the Codex CLI on a user's computer."
