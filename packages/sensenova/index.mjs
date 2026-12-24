@@ -122,6 +122,16 @@ export function guardCovers(modelId, enabled = true) {
   return /^sensenova-/i.test(id);
 }
 
+/**
+ * The sign-in as it is gone: the platform will not take it any more, so the
+ * account has to sign in again. The message says what ended it and what to
+ * do, instead of a bare "sign in again": the plugin keeps no password (it
+ * never stores one), so it cannot sign in by itself; the browser sign-in
+ * renews itself from the session it saved.
+ */
+const ended = (why) =>
+  `${why}; sign in again. The plugin keeps no password, so it cannot sign in by itself; the browser sign-in renews itself.`;
+
 /** The browser method needs a Chromium and, on Linux, a display. */
 function browserAvailable(explicit) {
   // A connected browser may be remote: its display and binaries are not this machine's.
@@ -318,7 +328,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
     }
   };
 
-  /** The usage card, with a 401 recovery that only spends a refresh token once. */
+  /** The usage card, with a 401/403 recovery that only spends a refresh token once. */
   const readUsage = async (getAuth, auth) => {
     const sealed = auth?.access ?? "";
     const hit = quotaCache.get(sealed);
@@ -335,7 +345,10 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
       if (quotaCache.size > 8) quotaCache.clear();
       return value;
     } catch (e) {
-      if (e?.status !== 401) return { error: cleanDetail(e?.message ?? e), signIn: "kept" };
+      // The console refuses an expired session with 401 or 403 (fetchPoolUsage
+      // treats both as a refused session): either one means the token is
+      // spent, and the renewal is what the read needs.
+      if (e?.status !== 401 && e?.status !== 403) return { error: cleanDetail(e?.message ?? e), signIn: "kept" };
       return inLock((held) => recover(getAuth, auth, held));
     }
   };
@@ -388,7 +401,12 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
       }
     };
     if (now?.access && now.access !== auth.access) return readWith(now);
-    if (!now?.refresh) return { error: "no refresh token; sign in again", signIn: "expired" };
+    if (!now?.refresh) {
+      return {
+        error: ended("this sign-in cannot renew: the console gave no refresh token, so it ends when the access token does"),
+        signIn: "expired",
+      };
+    }
     let spent = "";
     try {
       spent = await unseal(now.refresh);
@@ -420,7 +438,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         const stale = [spent, await unseal(stored?.refresh ?? "").catch(() => "")].filter(Boolean);
         const newer = await storedNewer(getAuth, stale);
         if (newer) return readWith(newer);
-        return { error: `${cleanDetail(e2?.message ?? e2)}; sign in again`, signIn: "expired" };
+        return { error: ended(`the console ended this session: ${cleanDetail(e2?.message ?? e2)}`), signIn: "expired" };
       }
       return { error: cleanDetail(e2?.message ?? e2), signIn: "kept" };
     }
@@ -988,7 +1006,12 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         } catch (e) {
           throw Object.assign(new Error(cleanDetail(e?.message ?? e)), { signIn: "expired" });
         }
-        if (!refreshToken) throw Object.assign(new Error("no refresh token; sign in again"), { signIn: "expired" });
+        if (!refreshToken) {
+          throw Object.assign(
+            new Error(ended("this sign-in cannot renew: the console gave no refresh token, so it ends when the access token does")),
+            { signIn: "expired" },
+          );
+        }
         try {
           const t = await refreshTokensFor(auth, refreshToken);
           if (!t?.access_token) throw new Error("refresh returned no access_token");
@@ -1006,7 +1029,10 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
               return recovered;
             }
           }
-          const error = new Error(`refresh failed: ${cleanDetail(e?.message ?? e)}`);
+          const why = cleanDetail(e?.message ?? e);
+          const error = new Error(
+            e?.invalidGrant ? ended(`the console ended this session: ${why}`) : `refresh failed: ${why}`,
+          );
           error.dead = Boolean(e?.invalidGrant);
           if (e?.invalidGrant) error.signIn = "expired";
           throw error;

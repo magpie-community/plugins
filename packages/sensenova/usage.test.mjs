@@ -156,6 +156,55 @@ test("a token the console refuses is renewed and the read tried again", async ()
   expect(calls).toBe(2) // refused, renewed, tried again
 })
 
+test("a 403 from the console is renewed like a 401", async () => {
+  // the console refuses an expired session with 401 or 403; a 403 that is
+  // not renewed leaves the credit read broken until the host renews on its
+  // own, and the account's own renewal is what keeps the sign-in alive
+  f = fakeSenseNova()
+  let calls = 0
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", (r) => {
+    calls++
+    if (r.headers.get("authorization") === "Bearer tok") return json({ code: 16 }, 403)
+    return json({ plan: { name: "Free Plan" }, pools: [pool()] })
+  })
+  f.route("POST " + TOKEN_PATH, () => json({ access_token: "tok2", refresh_token: "r2", expires_in: 3600 }))
+  const u = await usage()
+  expect(u.error).toBeUndefined()
+  expect(u.signIn).toBe("renewed")
+  expect(calls).toBe(2) // refused, renewed, tried again
+})
+
+test("a session the console ended says why, and that the plugin keeps no password", async () => {
+  // the platform ended the session: the account has to sign in again, and
+  // the message says so, with what to do (the plugin keeps no password, so
+  // it cannot sign in by itself; the browser sign-in renews itself)
+  f = fakeSenseNova()
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", () => json({ code: 16, message: "Unauthenticated" }, 401))
+  f.route("POST " + TOKEN_PATH, () => json({ error: "invalid_grant" }, 400))
+  const u = await usage()
+  expect(u.signIn).toBe("expired")
+  expect(u.error).toContain("sign in again")
+  expect(u.error).toContain("keeps no password")
+})
+
+test("a sign-in with no refresh token says the session cannot renew", async () => {
+  // an account saved without a refresh token (a password sign-in the
+  // console gave no refresh token to) reads the credits until the access
+  // token's end and then cannot renew: the message says that, not a bare
+  // "sign in again"
+  f = fakeSenseNova()
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", () => json({ code: 16 }, 401))
+  const plugin = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const u = await plugin.auth.usage(async () => ({
+    type: "oauth",
+    access: "tok",
+    expires: Date.now() + 3600_000,
+    accountId: "yiheng13",
+  }))
+  expect(u.signIn).toBe("expired")
+  expect(u.error).toContain("cannot renew")
+})
+
 test("not signed in says so", async () => {
   const plugin = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
   const u = await plugin.auth.usage(async () => ({ type: "oauth" }))
