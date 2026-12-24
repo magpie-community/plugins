@@ -1,6 +1,9 @@
+import { magpie } from '../package.json';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+export const DEFAULT_PORT = magpie.page.service.port;
 export interface Options {
+  autoCheckBank?: boolean;
   port?: number;
   gateway?: string;
   apiKey?: string;
@@ -30,10 +33,13 @@ export function options(
     throw new Error(
       'Gateway must be an HTTP(S) origin without credentials, path, query or fragment.',
     );
-  const port = input.port ?? Number(process.env.MAGPIE_FINGERPRINT_PORT || 3488);
+  if (input.autoCheckBank !== undefined && typeof input.autoCheckBank !== 'boolean')
+    throw new Error('autoCheckBank must be true or false.');
+  const port = input.port ?? Number(process.env.MAGPIE_FINGERPRINT_PORT || DEFAULT_PORT);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid service port.');
   return {
     port,
+    autoCheckBank: input.autoCheckBank ?? magpie.options.autoCheckBank,
     gateway,
     apiKey: input.apiKey || process.env.MAGPIE_FINGERPRINT_API_KEY || '',
     dataDir:

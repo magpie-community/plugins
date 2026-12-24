@@ -29,7 +29,7 @@ function place(trigger: HTMLElement, list: HTMLElement) {
   const width = document.documentElement.clientWidth;
   const height = document.documentElement.clientHeight;
   list.style.fontSize = getComputedStyle(trigger).fontSize;
-  list.style.minWidth = `${Math.round(r.width)}px`;
+  list.style.minWidth = `${Math.min(Math.round(r.width), Math.max(0, width - EDGE * 2))}px`;
   list.style.maxWidth = `${Math.max(0, width - EDGE * 2)}px`;
   list.style.maxHeight = `${TALLEST}px`;
   // measured at the window's left edge, where nothing narrows it
@@ -55,6 +55,7 @@ export function AppMenu({ label, value, options, onChange, disabled = false }: A
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const keyboardNavigation = useRef(true);
   const [open, setOpen] = useState(false);
   const selected = Math.max(
     0,
@@ -87,11 +88,24 @@ export function AppMenu({ label, value, options, onChange, disabled = false }: A
   }, [open]);
 
   useEffect(() => {
+    if (!open || !list.current || !keyboardNavigation.current) return;
+    const option = list.current.querySelector<HTMLElement>(`[id="${listId}-option-${active}"]`);
+    if (!option) return;
+    const top = option.offsetTop;
+    const bottom = top + option.offsetHeight;
+    if (top < list.current.scrollTop) list.current.scrollTop = top;
+    else if (bottom > list.current.scrollTop + list.current.clientHeight)
+      list.current.scrollTop = bottom - list.current.clientHeight;
+  }, [active, listId, open]);
+
+  useEffect(() => {
     if (!open) return;
-    const inside = (node: EventTarget | null) =>
-      node instanceof Node && !!(root.current?.contains(node) || list.current?.contains(node));
     const closeOutside = (event: MouseEvent | PointerEvent) => {
-      if (!inside(event.target)) setOpen(false);
+      if (
+        !root.current?.contains(event.target as Node) &&
+        !list.current?.contains(event.target as Node)
+      )
+        setOpen(false);
     };
     document.addEventListener('pointerdown', closeOutside);
     return () => document.removeEventListener('pointerdown', closeOutside);
@@ -103,7 +117,7 @@ export function AppMenu({ label, value, options, onChange, disabled = false }: A
     setActive(next);
     onChange(option.value);
     setOpen(false);
-    button.current?.focus();
+    button.current?.focus({ preventScroll: true });
   };
 
   const move = (delta: number) => {
@@ -112,10 +126,11 @@ export function AppMenu({ label, value, options, onChange, disabled = false }: A
   };
 
   const onListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    keyboardNavigation.current = true;
     if (event.key === 'Escape') {
       event.preventDefault();
       setOpen(false);
-      button.current?.focus();
+      button.current?.focus({ preventScroll: true });
       return;
     }
     if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
@@ -123,7 +138,6 @@ export function AppMenu({ label, value, options, onChange, disabled = false }: A
       move(1);
     } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
       event.preventDefault();
-      if (!open) setOpen(true);
       move(-1);
     } else if (event.key === 'Home') {
       event.preventDefault();
@@ -151,6 +165,7 @@ export function AppMenu({ label, value, options, onChange, disabled = false }: A
         aria-expanded={open}
         disabled={disabled}
         onClick={() => {
+          keyboardNavigation.current = true;
           setActive(selected);
           setOpen((current) => !current);
         }}
@@ -162,6 +177,7 @@ export function AppMenu({ label, value, options, onChange, disabled = false }: A
             event.key === ' '
           ) {
             event.preventDefault();
+            keyboardNavigation.current = true;
             setActive(selected);
             setOpen(true);
           } else if (event.key === 'Escape') {
@@ -174,43 +190,53 @@ export function AppMenu({ label, value, options, onChange, disabled = false }: A
           ⌄
         </span>
       </button>
-      {createPortal(
-        <div
-        id={listId}
-        ref={list}
-        className="app-menu-list"
-        role="listbox"
-        aria-label={label}
-        aria-activedescendant={`${listId}-option-${active}`}
-        tabIndex={open ? 0 : -1}
-        hidden={!open}
-        onKeyDown={onListKeyDown}
-        onBlur={(event) => {
-          const next = event.relatedTarget as Node | null;
-          if (!root.current?.contains(next) && !list.current?.contains(next)) setOpen(false);
-        }}
-      >
-        {options.map((option, index) => (
-          <button
-            key={option.value}
-            id={`${listId}-option-${index}`}
-            type="button"
-            role="option"
-            aria-selected={option.value === value}
-            className={[option.value === value ? 'selected' : '', index === active ? 'active' : '']
-              .filter(Boolean)
-              .join(' ')}
-            tabIndex={-1}
-            onMouseEnter={() => setActive(index)}
-            onClick={() => choose(index)}
+      {open &&
+        createPortal(
+          <div
+            id={listId}
+            ref={list}
+            className="app-menu-list"
+            role="listbox"
+            aria-label={label}
+            aria-activedescendant={`${listId}-option-${active}`}
+            tabIndex={0}
+            onKeyDown={onListKeyDown}
+            onBlur={(event) => {
+              if (
+                !root.current?.contains(event.relatedTarget as Node) &&
+                !list.current?.contains(event.relatedTarget as Node)
+              )
+                setOpen(false);
+            }}
           >
-            <span>{option.label}</span>
-            {option.value === value && <span aria-hidden="true">✓</span>}
-          </button>
-        ))}
-        </div>,
-        document.body,
-      )}
+            {options.map((option, index) => (
+              <button
+                key={option.value}
+                id={`${listId}-option-${index}`}
+                type="button"
+                role="option"
+                aria-selected={option.value === value}
+                className={[
+                  option.value === value ? 'selected' : '',
+                  index === active ? 'active' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+                tabIndex={-1}
+                onMouseMove={(event) => {
+                  if (!event.movementX && !event.movementY) return;
+                  keyboardNavigation.current = false;
+                  setActive(index);
+                }}
+                onClick={() => choose(index)}
+              >
+                <span>{option.label}</span>
+                {option.value === value && <span aria-hidden="true">✓</span>}
+              </button>
+            ))}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

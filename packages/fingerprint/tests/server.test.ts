@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../src/server';
 import { Store } from '../src/store';
+import { version, magpie } from '../package.json';
 import { demoHistory } from '../src/demo';
 let dir: string, base: string, token: string, service: Awaited<ReturnType<typeof startServer>>;
 const api = (path: string, init: RequestInit = {}) =>
@@ -18,7 +19,10 @@ const api = (path: string, init: RequestInit = {}) =>
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'magpie-fingerprint-test-'));
   await mkdir(join(dir, 'ui'));
-  await writeFile(join(dir, 'ui/index.html'), '<!doctype html><head></head><body>Test</body>');
+  await writeFile(
+    join(dir, 'ui/index.html'),
+    '<!doctype html><html lang="en"><head></head><body>Test</body>',
+  );
   await mkdir(join(dir, 'ui/assets'));
   await writeFile(join(dir, 'ui/assets/app.js'), 'export {};');
   await writeFile(join(dir, 'outside.txt'), 'not served');
@@ -31,6 +35,13 @@ afterAll(async () => {
   await service?.close();
   await rm(dir, { recursive: true, force: true });
 });
+test('only a requested wallpaper starts transparent before the bridge is ready', async () => {
+  expect(await (await fetch(base)).text()).not.toContain('data-magpie-wall');
+  expect(await (await fetch(base + '/?wall=1')).text()).toContain(
+    '<html data-magpie-wall lang="en">',
+  );
+});
+
 test('requires bearer token and rejects cross-site origins and rebinding hosts', async () => {
   expect((await fetch(`${base}/api/bootstrap`)).status).toBe(401);
   expect((await fetch(base, { headers: { origin: 'https://attacker.example' } })).status).toBe(403);
@@ -99,12 +110,20 @@ test('serves the interface assets on every system, and nothing outside them', as
   expect(asset.status).toBe(200);
   expect(asset.headers.get('content-type')).toBe('text/javascript');
   expect(await asset.text()).toBe('export {};');
-  for (const path of ['/assets/missing.js', '/%2e%2e/outside.txt', '/assets/%2e%2e/%2e%2e/outside.txt', '/..%5coutside.txt'])
+  for (const path of [
+    '/assets/missing.js',
+    '/%2e%2e/outside.txt',
+    '/assets/%2e%2e/%2e%2e/outside.txt',
+    '/..%5coutside.txt',
+  ])
     expect((await fetch(`${base}${path}`)).status).toBe(404);
 });
 test('demo is explicitly identified; catalog and history never pretend to be measurements', async () => {
   const boot = await (await api('bootstrap')).json();
   expect(boot.demo).toBe(true);
+  expect(boot.version).toBe(version);
+  expect(boot.autoCheckBank).toBe(magpie.options.autoCheckBank);
+  expect((await (await fetch(base + '/_fingerprint/health')).json()).version).toBe(version);
   expect(boot.models.length).toBeGreaterThan(0);
   expect(boot.jobs.every((j: any) => j.demo === true)).toBe(true);
 });
