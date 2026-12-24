@@ -12,13 +12,15 @@ const ab = [
 ]
 const nested = { type: "object", properties: { x: { $ref: "#/$defs/X" } }, $defs: { X: { type: "object", properties: { y: { oneOf: ab } }, required: ["y"] } } }
 
-test("a oneOf of objects with no type goes typed object, the client's tool untouched", () => {
+test("a oneOf of objects with no type goes typed object, the client's own schema untouched", () => {
   const parameters = { type: "object", properties: { x: { $ref: "#/$defs/X" } }, $defs: { X: { oneOf: ab } } }
   const chat = { messages: [{ role: "user", content: "Do not call tools. Reply exactly OK." }], tools: [{ type: "function", function: { name: "probe", description: "Diagnostic placeholder.", parameters } }] }
   const before = structuredClone(chat)
   const sent = qoderBody(chat, m).tools[0].function.parameters
   expect(sent.$defs.X).toEqual({ oneOf: ab, type: "object" })
-  expect(sent.properties.x).toEqual({ $ref: "#/$defs/X" })
+  // the pointer is resolved before the request goes out (#2887): what it
+  // named stands where the pointer stood
+  expect(sent.properties.x).toEqual({ oneOf: ab, type: "object" })
   expect(chat).toEqual(before)
   expect(typedUnions(nested).$defs.X.properties.y.type).toBe("object")
 })

@@ -1633,6 +1633,50 @@ function typedUnions(schema) {
   return root
 }
 
+// Qoder CN refuses a request whose tool schema holds a $ref it cannot
+// resolve ("Execution failed: illegal ref", plugins#2887): the pointer went
+// out as the client wrote it, and the vendor's validator answered it. A
+// schema's own references (to its $defs, its definitions or its components)
+// are resolved before the request goes out: what a pointer names is inlined
+// where the pointer stood, so what the vendor sees is the schema itself. A
+// pointer that names nothing in the schema (or something out of it) is left
+// out, for the vendor cannot resolve it either, and the tool stays usable.
+const REF_MAX = 512
+function resolvedRefs(schema) {
+  if (!schema || typeof schema !== "object") return schema
+  const root = structuredClone(schema)
+  const isObj = (v) => v && typeof v === "object" && !Array.isArray(v)
+  // target is what a pointer names in the schema itself
+  const target = (ref) => {
+    if (ref === "#") return root
+    if (typeof ref !== "string" || !ref.startsWith("#/")) return undefined
+    let at = root
+    for (const k of ref.slice(2).split("/")) {
+      const key = k.replaceAll("~1", "/").replaceAll("~0", "~")
+      at = Array.isArray(at) ? at[Number(key)] : isObj(at) ? at[key] : undefined
+      if (at === undefined) return undefined
+    }
+    return at
+  }
+  // left is how many pointers may still be inlined
+  let left = REF_MAX
+  // walk is the schema with every pointer replaced by what it names
+  const walk = (node, chain, depth) => {
+    if (depth > 64) return node
+    if (Array.isArray(node)) return node.map((v) => walk(v, chain, depth + 1))
+    if (!isObj(node)) return node
+    const out = {}
+    for (const [k, v] of Object.entries(node)) if (k !== "$ref") out[k] = walk(v, chain, depth + 1)
+    const ref = node.$ref
+    if (typeof ref !== "string" || chain.includes(ref) || left-- <= 0) return out
+    const at = target(ref)
+    if (at === undefined) return out
+    const inlined = walk(at, [...chain, ref], depth + 1)
+    return isObj(inlined) ? { ...inlined, ...out } : out
+  }
+  return walk(root, [], 0)
+}
+
 // modelConfig is the model_config a request carries for model m, built as
 // Qoder's own client builds it (Qoder CN's CLI 1.1.81 and desktop 0.4.3,
 // the qoder-agent-sdk worker's model resolution): the listing entry's key,
@@ -1823,7 +1867,7 @@ function qoderBody(chat, m, named = "", task, site) {
   if (tools.length)
     body.tools = tools.map((t) => ({
       type: "function",
-      function: { name: t.function.name, description: t.function.description ?? "", parameters: typedUnions(t.function.parameters) ?? { type: "object", properties: {} } },
+      function: { name: t.function.name, description: t.function.description ?? "", parameters: resolvedRefs(typedUnions(t.function.parameters)) ?? { type: "object", properties: {} } },
     }))
   return body
 }
@@ -5451,4 +5495,4 @@ export async function QwenWorkEnterpriseAuthPlugin({ client }) {
 export const protocol = { makePlugin, deviceSignIn, openapi, siteOf }
 
 // for tests
-export const _internal = { settleMs: SETTLE_MS, spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, refreshDevice, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, campaignMachine, runtimeSpawnSpec, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, packageTitle, gfmt, when, failure, modelInfo, qoderBody, formatted, formatLine, formatAnswer, FORMAT_TOOL, answer, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }
+export const _internal = { settleMs: SETTLE_MS, spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, refreshDevice, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, resolvedRefs, Splitter, campaignRuntime, campaignMachine, runtimeSpawnSpec, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, packageTitle, gfmt, when, failure, modelInfo, qoderBody, formatted, formatLine, formatAnswer, FORMAT_TOOL, answer, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }

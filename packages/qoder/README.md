@@ -136,7 +136,13 @@ itself.
     (since 0.2.22, #277): Qoder refuses a whole request with a result that
     answers no call before it. A result with no call left to answer goes
     as text in the user's turn.
-  - Your tools become Qoder's native function tools.
+  - Your tools become Qoder's native function tools. A schema that points
+    at its own definitions (a `$ref` to its `$defs`, its `definitions` or
+    its `components`) goes out with the pointer resolved: what it names is
+    inlined where the pointer stood, and a pointer that names nothing in
+    the schema is left out (since 0.2.113, #2887). Qoder CN refuses a
+    request whose tool schema holds a pointer it cannot resolve
+    ("Execution failed: illegal ref").
   - A structured output (`response_format`, which magpie also makes of
     Responses' `text.format` and Anthropic's `output_config.format`)
     reaches the model (since 0.2.86, #1854). Qoder's request has no field
