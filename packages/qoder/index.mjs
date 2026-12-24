@@ -1633,6 +1633,61 @@ function typedUnions(schema) {
   return root
 }
 
+// resolvedRefs is a tool's schema with no $ref left in it, for a model that
+// refuses one (inlineRefs): what a pointer names in the schema itself (its
+// $defs, its definitions, its components) stands where the pointer stood,
+// with the words beside the pointer kept over it. A pointer that names
+// nothing in the schema, something outside it, or a definition it is
+// already inside of (a tree's node naming itself) is left out, which allows
+// anything there: the tool stays usable. REF_NODES is how much may be
+// inlined in all, for definitions that name each other many times over
+// would grow without end; past it a pointer is left out too.
+const REF_NODES = 20_000
+function resolvedRefs(schema) {
+  if (!schema || typeof schema !== "object") return schema
+  const isObj = (v) => v && typeof v === "object" && !Array.isArray(v)
+  // nothing points at the definitions once this is done
+  const { $defs, definitions, ...rest } = schema
+  const target = (ref) => {
+    if (ref === "#") return rest
+    if (!ref.startsWith("#/")) return undefined
+    let at = schema
+    for (const k of ref.slice(2).split("/")) at = at?.[k.replaceAll("~1", "/").replaceAll("~0", "~")]
+    return isObj(at) ? at : undefined
+  }
+  let left = REF_NODES
+  const walk = (node, chain) => {
+    if (Array.isArray(node)) return node.map((v) => walk(v, chain))
+    if (!isObj(node)) return node
+    if (chain.length) left--
+    // a property may itself be named $ref: its value is a schema, no string
+    const ref = typeof node.$ref === "string" ? node.$ref : undefined
+    const out = {}
+    for (const [k, v] of Object.entries(node)) if (k !== "$ref" || ref === undefined) out[k] = walk(v, chain)
+    if (ref === undefined || chain.includes(ref) || left <= 0) return out
+    const at = target(ref)
+    return at ? { ...walk(at, [...chain, ref]), ...out } : out
+  }
+  return walk(rest, [])
+}
+
+// REFLESS are the models, by key, that refused a $ref in a tool's schema:
+// Qoder CN's oa_qwen-plus-main answers a 400 "Execution failed: illegal
+// ref, {" (plugins#2887). A tool's schema goes out as the client wrote it
+// to every other model, as a pointer is valid JSON Schema and the others
+// take it. inlineRefs is whether the request body was refused for one, its
+// tools' pointers resolved if so: the model is remembered, for later
+// requests to go without from the start, and the caller asks again once.
+const REFLESS = new Set()
+const ILLEGAL_REF = /\billegal ref\b/i
+function inlineRefs(f, body, m) {
+  if (!ILLEGAL_REF.test(f?.message ?? "")) return false
+  if (!JSON.stringify(body?.tools ?? []).includes('"$ref":"')) return false
+  if (m?.key) REFLESS.add(m.key)
+  for (const t of body.tools) t.function.parameters = resolvedRefs(t.function.parameters)
+  return true
+}
+
 // modelConfig is the model_config a request carries for model m, built as
 // Qoder's own client builds it (Qoder CN's CLI 1.1.81 and desktop 0.4.3,
 // the qoder-agent-sdk worker's model resolution): the listing entry's key,
@@ -1820,10 +1875,11 @@ function qoderBody(chat, m, named = "", task, site) {
     system: [sys],
     messages: [{ role: "system", content: [sys] }, ...cacheMarked(qoderMessages(chat.messages ?? [], { callText: kimiModel(m) ? " " : "" }))],
   }
+  const schema = REFLESS.has(m?.key) ? resolvedRefs : (v) => v
   if (tools.length)
     body.tools = tools.map((t) => ({
       type: "function",
-      function: { name: t.function.name, description: t.function.description ?? "", parameters: typedUnions(t.function.parameters) ?? { type: "object", properties: {} } },
+      function: { name: t.function.name, description: t.function.description ?? "", parameters: schema(typedUnions(t.function.parameters)) ?? { type: "object", properties: {} } },
     }))
   return body
 }
@@ -4809,6 +4865,7 @@ const makePlugin = (site) => async (input) => {
     let relogged = false
     let renamed = false
     let reclamped = false
+    let inlined = false
     // paid: Qoder asked to confirm paying with Credits (145/146) and the
     // user's switch says yes, so the request goes once more with
     // Cosy-Paid-Confirmed, and its queue resends with it too
@@ -4994,6 +5051,11 @@ const makePlugin = (site) => async (input) => {
           reclamped = true
           continue
         }
+        // a tool's $ref the model refuses: asked again once with it resolved
+        if (!inlined && inlineRefs(f, body, m)) {
+          inlined = true
+          continue
+        }
         // an answered call moves its task on, as Qoder's client moves it
         if (!f) task.answered = true
         // with another account, provider or group member after this one
@@ -5062,6 +5124,7 @@ const makePlugin = (site) => async (input) => {
     const tools = chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function") : []
     let relogged = false
     let reclamped = false
+    let inlined = false
     for (let i = 0; ; ) {
       const m = order[i]
       const s = siteOf(site, cred)
@@ -5102,6 +5165,10 @@ const makePlugin = (site) => async (input) => {
       }
       if (!reclamped && reclamp(f, body, m)) {
         reclamped = true
+        continue
+      }
+      if (!inlined && inlineRefs(f, body, m)) {
+        inlined = true
         continue
       }
       if (f && LINGMA_NOT_HERE.test(f.message) && i + 1 < order.length) {
@@ -5451,4 +5518,4 @@ export async function QwenWorkEnterpriseAuthPlugin({ client }) {
 export const protocol = { makePlugin, deviceSignIn, openapi, siteOf }
 
 // for tests
-export const _internal = { settleMs: SETTLE_MS, spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, refreshDevice, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, campaignMachine, runtimeSpawnSpec, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, packageTitle, gfmt, when, failure, modelInfo, qoderBody, formatted, formatLine, formatAnswer, FORMAT_TOOL, answer, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }
+export const _internal = { settleMs: SETTLE_MS, spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, refreshDevice, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, resolvedRefs, REFLESS, Splitter, campaignRuntime, campaignMachine, runtimeSpawnSpec, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, packageTitle, gfmt, when, failure, modelInfo, qoderBody, formatted, formatLine, formatAnswer, FORMAT_TOOL, answer, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }
