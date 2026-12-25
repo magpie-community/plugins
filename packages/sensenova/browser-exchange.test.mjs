@@ -66,7 +66,7 @@ test("the browser named in the plugin's options opens the sign-in, with no quest
     { client: { auth: { set: async () => {} } } },
     { browser: thorium, browserCandidates: () => ["/opt/chromium/chrome", "/opt/edge/msedge"] },
   )
-  expect(p.auth.methods[0].prompts).toEqual([])
+  expect(p.auth.methods[0].prompts.filter((x) => x.key === "browser")).toEqual([])
   // on Linux without a display nothing can be opened, whatever is named
   const display = process.env.DISPLAY
   process.env.DISPLAY = display || ":0"
@@ -312,6 +312,57 @@ test("local browser renewal tries the refresh token before any headless recovery
   })
   expect(launches).toBe(0)
   expect(await unseal(renewed.refresh)).toBe("r-live-2")
+})
+
+test("browser sign-in with a pasted API key reuses it without creating a new key", async () => {
+  f = fakeSenseNova()
+  let createCalls = 0
+  let probeAuth = ""
+  f.route("GET /models", (r) => {
+    probeAuth = r.headers.get("authorization") ?? ""
+    return json({ data: [] })
+  })
+  f.route("POST " + TOKEN_PATH, () => json({ access_token: "a-reuse", refresh_token: "r-reuse", expires_in: 3600 }))
+  f.route("POST /lite/console/v1/metered/api-keys", () => {
+    createCalls++
+    return json({ api_key_plain: "sk-should-not-create" })
+  })
+  _internal.browserAvailable = () => true
+  const origLaunch = _internal.startLoginCapture
+  _internal.startLoginCapture = async ({ authorizeUrl, expectedState }) => {
+    const state = new URL(authorizeUrl).searchParams.get("state")
+    expect(expectedState).toBe(state)
+    return { result: Promise.resolve({ code: "c-reuse", state, redirectUrl: "" }), close: async () => {} }
+  }
+  try {
+    const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const out = await (await p.auth.methods[0].authorize({ apiKey: "sk-existing-123" })).callback()
+    expect(out.type).toBe("success")
+    expect(await unseal(out.apiKey)).toBe("sk-existing-123")
+    expect(probeAuth).toBe("Bearer sk-existing-123")
+    expect(createCalls).toBe(0)
+  } finally {
+    _internal.startLoginCapture = origLaunch
+  }
+})
+
+test("browser sign-in rejects a refused pasted API key before launching the browser", async () => {
+  f = fakeSenseNova()
+  let launched = false
+  f.route("GET /models", () => json({ error: "unauthorized" }, 401))
+  _internal.browserAvailable = () => true
+  const origLaunch = _internal.startLoginCapture
+  _internal.startLoginCapture = async () => {
+    launched = true
+    return { result: Promise.resolve({ code: "x", state: "y" }), close: async () => {} }
+  }
+  try {
+    const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
+    await expect(p.auth.methods[0].authorize({ apiKey: "sk-bad-key" })).rejects.toThrow("API key was refused")
+    expect(launched).toBe(false)
+  } finally {
+    _internal.startLoginCapture = origLaunch
+  }
 })
 
 const chromium = process.env.BROWSER_TEST
