@@ -176,7 +176,14 @@ magpie login aws-quick        # pick a sign-in method when prompted
   tool schemas / history are compacted automatically (schema de-annotation,
   compact typed signatures / lite / names-only fallback, oldest-first history
   trimming, water-filling per-block budgets across single or parallel tool
-  results); truncation is surfaced as a `> [quick] …truncated` note.
+  results, and on fresh tool-calling turns shrinking `custom_prompt` when a
+  large user turn competes for the frame); truncation is surfaced as a
+  `> [quick] …truncated` note. When an individual current user message still
+  exceeds the available frame budget (on either a new or reused thread), it is
+  **tail-preserved (head-clipped)** on the assumption that long context
+  precedes the actual question at the end — a deliberate trade-off: prompts
+  that put instructions at the very start before an oversized document (e.g.,
+  `"Summarize the following:\n<huge doc>"`) will lose the leading instruction.
 
 ## Security & credentials
 

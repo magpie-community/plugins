@@ -54,8 +54,9 @@ magpie plugin add github:GoblinHonest/magpie-cli-identity
 会话一致性与后台任务：
 - 插件通过 `chat.headers` 把 Magpie 的会话 ID 以内部头桥接进 `fetch`，出站前剥掉；Codex 画像据此统一 `session-id` / `thread-id` / `x-codex-window-id` / `prompt_cache_key` / `client_metadata.x-codex-window-id`，多轮对话缓存归属一致。
 - 版本刷新器按需启动：只有某张卡片真正发生请求（`loader`）或手动刷新模型时，它对应的 `VersionManager` 才会启动后台定时轮询；仅仅安装插件不会同时打 5 家 npm/stable 接口。
-- 「拉取模型」成功时会合并上游模型与已配置的自定义模型（不会冲掉手动添加的模型 id）；拉取失败返回带 `magpie.fellBack` 标记的本地列表，让 Magpie 保留上次成功拉到的模型列表。
-3. 默认自带常用模型列表；Claude Code / Codex / Grok / OpenCode 卡片支持点「拉取模型」调用上游 `/v1/models`（Gemini/Antigravity 卡片使用配置的模型列表，可在 options 的 `models` 里改）。
+- 6 张卡片**没有任何写死的预置模型**：添加账号后插件直接请求中转站的 `/models` 接口（Anthropic 走 `<base>/models`，OpenAI 系走 `<base>/models`），上游返回什么模型 ID 和名称就原样显示什么（包括上游带 `group/…` 或 `<provider>/…` 前缀的 ID，不做重命名或模拟）。拉取请求不带 `anthropic-version` 或 `claude-cli/` UA，避免触发上游 Magpie 网关的「Claude Code 模型发现模式」改写非 Claude 模型 ID。
+- 上次拉取到的真实列表缓存在 `~/.config/magpie/plugins/cli-identity/<key>-models-*.json`，供纯本地查询（`ctx.local`）或上游暂时不可达时兜底（失败兜底带 `magpie.fellBack` 标记，不会覆盖 Magpie 已保存的列表）。用户在卡片里手动「添加模型 ID」依然可用（由 Magpie 核心合并）。
+3. 添加账号后自动从中转站 `/models` 拉取真实模型列表，也可以随时点「重新获取模型」刷新；若上游不提供 `/models`（部分纯 Code Assist 上游），可在「添加模型 ID…」手动输入。
 4. 客户端任选协议（Anthropic Messages / OpenAI Chat / Responses / Gemini）请求对应 `<provider-id>/<model>`，Magpie 会翻译成该卡片声明的上游协议后进入插件 `fetch`，再由插件打上对应 CLI 的出站指纹。
 
 ## 配置（Plugin Options）

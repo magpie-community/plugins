@@ -26,6 +26,8 @@
 
 签到读取沿用旧站点日历、全局/站点时区、claim 和调度锁；Magpie 原生签到与旧调度共享账本，防止重复 POST。签到状态未知、身份不符或站点需要浏览器验证时 fail-closed。明确关闭签到的账号、anyrouter 域名一律不自动签到，只显示手动签到状态。
 
+站点可在 `accounts.json` 配置可选的 `checkinSite`（如 `https://checkin.example.com`；校验规则与 `siteUrl` 相同：HTTPS、无 userinfo/query/hash）：签到状态、签到领取、Turnstile sitekey 与签到临时额度改走该地址；留空时与 API 站点同源。添加站点时也会询问该字段（可留空）。
+
 ## 兼容、安全与回退
 
 - 保留插件 ID `newapi-checkin` 和 `<Magpie config>/newapi-checkin/` 数据目录、全部既有站点、签到历史、旧 provider 和路由组；插件注册不改写 `providers.json`。

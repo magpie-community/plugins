@@ -43,7 +43,8 @@
   * 支持鼠标框选任意特征词段，一键转为屏蔽规则。
 * **实时拦截与替换历史对比**：
   * 提供完整的替换前后（Before / After）文本对比；
-  * 准确显示发往的真实供应商渠道及命中的脱敏特征数。
+  * 准确显示发往的真实供应商渠道及命中的脱敏特征数；
+  * 插件选项 `logBodies: false` 可关闭正文留存：只写一条元信息（`bodiesOmitted: true`、`bodyParts` 为 0/0），不发任何 `[CAMOUFLAGE_BODY]` 正文分片，时间、模型、供应商、状态与命中规则仍照常入库。
 * **按真实供应商注入（v1.0.20）**：Magpie 在 `onRequest` 阶段不提供 `ctx.provider`（只有 protocol/model/agent/caller），真实目标只在每次尝试发送前的 `onProvider` 里给出。供应商提示词因此在 `onProvider` 按 `ctx.provider` 的 id / account / name 精确匹配（路由组配置优先，其次供应商，最后通配符 `*`），不再拿模型别名当供应商。同时修正：OpenAI system 消息的数组 content 不再静默不注入；Responses 缺 instructions 时写入 `instructions`、Gemini 缺 `systemInstruction` 时新建系统指令，都不再把伪装词塞进用户消息；递归清洗保留 role/type/id/签名等协议结构字段。
 
 ---

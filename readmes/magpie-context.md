@@ -67,9 +67,9 @@ magpie plugin add /path/to/magpie-context
 magpie plugin add github:zrtzrt/magpie-context
 ```
 
-安装后 Magpie 会加载插件内置的 `page.service`，后台首次生成索引（首次全量通常约 1 分钟，后续增量通常 1–3 秒）。页面会先显示「还没有本地数据」的引导；服务完成后重开页面即可。
+安装后 Magpie 会加载插件内置的 `page.service`，后台首次生成索引（首次全量通常约 1 分钟，后续增量通常 1–3 秒）。页面会先显示「正在生成本地索引…」的等待态并自动检查；索引生成完成后**自动显示真实数据**，无需重新打开页面，也无需手动运行命令。已有索引时页面每 30 秒自动检查一次，切回标签页时会立即检查；在 Magpie 内配色跟随官方主题 token 实时变化。
 
-也可以手动触发或诊断：
+通常不需要手动操作；以下命令仅用于立即刷新或排查：
 
 ```bash
 npx magpie-context sync     # 立即生成/刷新索引（升级后或服务未启动时有用）
@@ -85,7 +85,7 @@ npx magpie-context doctor   # 检查数据源与输出是否就绪
 > Magpie 的页面插件跑在 `sandbox="allow-scripts"` 的沙盒里，CSP 是 `connect-src 'none'`：
 > 页面既读不了磁盘，也发不出任何请求（连同源 `fetch` 都被拦）。因此数据由插件自带的本地 service
 > 在后台调用 CLI 生成到 `page/`，页面再用自己的 `<script src>` 加载。service 不接收任何供应商权限，
-> 页面本身仍然零网络请求；手动 `npx magpie-context sync` 只在需要立即刷新或排查时使用。
+> 页面本身仍然零网络请求；正常使用完全自动，`npx magpie-context sync` 只在排查问题或不想等待下一次自动刷新时使用。
 
 > **service 的生命周期**（出问题时先看这里）
 > - 后台同步进程是 **detached** 的，故意比插件宿主活得久：一次全量同步要 11–46 秒，而 Magpie
@@ -142,6 +142,8 @@ DSH 会话直接折叠 `~/.dsh/sessions/**/session.v4.jsonl.zstd` 事件流（`t
 
 早期版本里公式化或常量兜底的数字（`stepsCount = turns × 3`、`speed = 179`、`cacheHitRate = 97.39`、mock 命令 / mock 文件列表等）已全部移除。
 
+**Token 构成口径（v1.2.10 对齐 dsh-context）**：当前上下文的 7 分类与每步构成都是按内容长度估算的值（与 dsh-context 缓存里的估算口径一致），不再按服务商回报的 prompt 总量等比放大；精确的 `promptTokens` / `usage` 仍单独保留展示。工具定义在系统提示词不变时保持稳定，不随对话历史增长而递减；工具结果按唯一 `toolCallId` 取最后一次出现（重放/裁剪后的最终内容），PTC 子调用只用于调用明细、文件活动与命令统计，不重复计入上下文；多条存活的 system/message 求和。`usage.jsonl` 里没有对应真实日志的未关联网关请求不再合成「XX 网关交互」伪会话，页面只展示能从真实日志还原的会话。
+
 ### 开发与测试
 
 ```bash
@@ -165,7 +167,7 @@ npm test       # 含真实会话数据真值对照 + 插件规范一致性检查
 | `connect-src 'none'`：禁 fetch / WebSocket / beacon | 页面**零网络调用**，数据全部走 `<script src>` |
 | 脚本必须是文件，不能内联 | `index.html` 只有 `<script src>`，无内联脚本、无内联事件处理器 |
 | `permissions` 只声明真正用到的读取 | **不声明任何权限** —— 本插件不读用量/供应商，只读本地生成的索引文件 |
-| 页面拿不到磁盘，数据需预先产出 | 插件内置 `page.service` 后台增量生成索引；也可手动 `npx magpie-context sync`；无数据时显示明确引导，而非「加载失败」 |
+| 页面拿不到磁盘，数据需预先产出 | 插件内置 `page.service` 后台增量生成索引；占位态显示「正在生成本地索引…」并自动轮询，就绪后自动重绘列表，无需手动命令；也可用 `npx magpie-context sync` 排查 |
 | 不把机密数据发给页面 | 打包时用占位索引替换真实数据，`page/data/` 永不出包（见下） |
 
 ### 私有数据保护

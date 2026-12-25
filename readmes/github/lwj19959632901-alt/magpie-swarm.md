@@ -11,7 +11,7 @@
 
 **第一次用？先看下面的「新手入门」一节。**
 
-- 版本：`0.48.0`（对外名称 **Swarm（蜂群）**；仓库/包名 `magpie-swarm`、provider id
+- 版本：`0.49.0`（对外名称 **Swarm（蜂群）**；仓库/包名 `magpie-swarm`、provider id
   `swarm`、模型前缀 `swarm/*`；0.26.0 起只保留 Swarm 一个模式，Fusion 与 Advisor
   已移除；0.23.0 起配置只保存在 Magpie 的 Swarm 插件选项里，旧
   `~/.magpie-fusion/pairs.json` 与旧选项键不再读取——断代声明见下；0.27.0 起数据
@@ -415,6 +415,46 @@ Responses JSON/SSE、多段上游文本合并、工具往返、流式工具调�
 均为 0 行。
 
 ## 版本记录（更新日志）
+
+### 0.49.0 验证失败回执带真实原因与组合名、worker_failures reason 钉 32 值机读词表、组合行全部无法解析拒绝为 swarm_pairs_all_invalid、image 块透传设计理由钉注释（2026-12-25）
+
+- **验证失败的面板回执显示真实原因**：验证报告新增 `reason` 字段
+  （`gateway/swarm.mjs` 的 buildVerificationEventReport）——检查失败时为「批次结论 +
+  失败检查标识」（形如 `failed: w/check-1`，最多 10 条，只点名工人/检查、不引用检查
+  摘要文本），验证器批次失败时为批次失败的机器原因码（从 failVerifierBatch 摘要
+  「verification unavailable (<reason>)」解析，如 `verifier_error`）；验证非 verified
+  时回执投影带 `failureReason`（截 300 字符），面板「最近一次运行」回执条显示
+  「原因 …」。回执只带元数据、绝不带任务内容/报告正文，隐私边界不变。
+- **回执按组合命名**：引擎构造带 `comboId`（组合的派生调用 id 后缀），回执投影带
+  `combo` 字段，面板回执条显示「组合 <combo>」——多组合并存时能看出回执是哪个组合
+  产生的；0.49.0 之前写的旧快照没有该字段，照常不显示。
+- **worker_failures 的 reason 钉 32 值机读词表**：新增导出常量
+  `SWARM_WORKER_REASONS`（`gateway/swarm.mjs`，冻结 32 值）；`failWorker`（终态
+  reason 的唯一漏斗）与三处中止路径直写统一经 `normalizeWorkerReason` 收口——词表内
+  原样通过，词表外（如意外的抛出码）一律归一为机读兜底 `worker_error`，原始细节保留
+  在 `worker.error`；`worker_failures` 信号不再出现临时词，自报 blocked 的固定
+  `"blocked"` 不变。
+- **组合行全部无法解析与「完全没配置」区分**：`loadPairs` 返回新增 `droppedCount`；
+  选项里已配置组合行、但每一行都无法解析时，拒绝为新错误码
+  `swarm_pairs_all_invalid`（「Swarm 已配置 N 个组合，但全部无效、无法解析。请打开
+  Swarm 面板，修正各组合的 lead/worker（provider/model 全限定 id 或路由组名）后
+  重试。」），与未配置的 `swarm_mode_not_configured` 区分——修法是修正已有组合行而
+  不是新建组合；同样走 400 + `x-should-retry: false` 契约（错误体带各自 code），未
+  配置与部分畸形的既有报错形状逐字不变。
+- **image 块透传设计理由钉注释**：安全复核结论——四条 anthropic 形状 image 块透传
+  路径（`gateway/plugin/index.mjs` 的 anthropic 恒等方言、`gateway/client-codec.mjs` 与
+  `gateway/responses-codec.mjs` 的已是 Anthropic 形状透传分支）不重复校验 `source.url`
+  是有意的：插件从不抓取 image URL，唯一网络出口是回环 Magpie 宿主，抓取时门禁是宿主
+  `netguard.Public`（按解析后地址判定），编解码器的 public-URL 检查只是它自己改写的
+  `image_url`/`input_image` 字段的提前礼遇、不是重复的安全边界。四条路径各钉一段
+  注释；行为零变化。
+- **测试**：root 422 → 427（+5：gateway-swarm 115 → 120）；plugin 297 → 303（+6：
+  mode-contract 5 → 7、pairs 31 → 32、panel 19 → 20、receipts 8 → 10）；网络一律假
+  fetch、文件一律临时目录，不起真实网关；面板仅回执条文本变化（新增组合名与失败原因
+  两段）。详见 `gateway/plugin/README.md`「测试（0.49.0）」。
+- **文档同步**：`gateway/plugin/README.md` 两处回执字段口径补 `combo` /
+  `failureReason`；README.en.md 补「Repository layout」结构节（对齐中文「仓库布局」）；
+  `gateway/UPSTREAM.md` 顶部加 0.49.0 注记。
 
 ### 0.48.0 Magpie 0.1.7503 适配：/v1/models 分页续翻（每页 1000、上限 20 页）、variants 跟随 Lead 目录档位、X-Magpie-Effort 统一为 thinking + output_config.effort 并贯穿 worker/verifier/lead 出站、有意不声明 localFolder 与 risk 封号标记（2026-12-25）
 
