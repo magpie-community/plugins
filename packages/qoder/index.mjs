@@ -3899,23 +3899,6 @@ const QWORK_FALLBACK_LISTING = {
     { key: "qwen3.8-max-preview", display_name: "Qwen3.8-Max", is_vl: false, is_reasoning: false, max_input_tokens: 131072 },
   ],
 }
-// The international site's catalog is three tiers and nothing else: the
-// gateway's /algo/api/v2/model/list answers its 11 scenes with only `qwork`
-// filled, holding qwork-auto / qwork-advanced / qwork-ultimate, and every
-// named id the public cloud has (flash, pro, qwen3.8-max-preview, qwen4-max,
-// deepseek-flash, glm-5.3, kimi-k3.1-pro …) answers `unknown or disabled
-// model` there. So this site must not inherit QWENWORK_MODELS: before a
-// sign-in magpie would offer models the gateway refuses. Each tier is a
-// routing pool, not a model — the upstream answer echoes the tier's own name
-// ("Pro"), never the base model behind it.
-// images: true is the listing's own is_vl, true on all three. The context
-// each offers (200K / 400K / 1M, 180K max_input_tokens when a request names
-// none) is left to the signed-in listing, which carries it.
-const QWENWORK_INTL_MODELS = [
-  { id: "qwork-auto", name: "Standard｜Qwen3.8-Flash", images: true },
-  { id: "qwork-advanced", name: "Pro", images: true },
-  { id: "qwork-ultimate", name: "Flagship", images: true },
-]
 const QWENWORK_RSA_KEY = `-----BEGIN PUBLIC KEY-----
 MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDA8iMH5c02LilrsERw9t6Pv5Nc
 4k6Pz1EaDicBMpdpxKduSZu5OANqUq8er4GM95omAGIOPOh+Nx0spthYA2BqGz+l
@@ -4186,14 +4169,8 @@ const SITES = {
     // answers 401 INVALID_TOKEN there without a token and 404 to a path it
     // doesn't have (12-23)
     walletsPath: "/api/v1/adapter/user/wallets",
-    // the site's catalog, read off its own gateway: three tiers, and none of
-    // the public cloud's named models are accepted here
-    models: QWENWORK_INTL_MODELS,
-    // all three tiers carry price_factor 0, which on this site means "no
-    // per-token surcharge", not "free": a Free account pays from its credit
-    // pool on every call (700 → 552 observed in one session), and nothing in
-    // the catalog states that. So freeOf reads is_free alone here, and magpie
-    // stops labelling tiers 免费 while the balance falls
+    // no fixed pre-sign-in list: models come from /api/desktop/chat-modes
+    models: [],
     freePricing: false,
   },
   // QwenWork's enterprise flagship (企业旗舰版): the enterprise's own
@@ -5495,7 +5472,87 @@ export const QoderAuthPlugin = makePlugin(SITES.qoder)
 export const QoderCNAuthPlugin = makePlugin(SITES["qoder-cn"])
 export const QoderTeamAuthPlugin = makePlugin(SITES["qoder-team"])
 export const QwenWorkAuthPlugin = makePlugin(SITES.qwenwork)
-export const QwenWorkIntlAuthPlugin = makePlugin(SITES["qwenwork-intl"])
+
+// QwenWork Global's desktop app reads chat-modes-v2 and talks to MaaS with a
+// short-lived session token, not Qoder's model/list and agent_chat_generation.
+export const QwenWorkIntlAuthPlugin = async (input) => {
+  const site = SITES["qwenwork-intl"]
+  const hooks = await makePlugin(site)(input)
+  const sessions = new Map()
+
+  hooks.provider.models = async (_provider, { auth } = {}) => {
+    if (auth?.type !== "oauth") return {}
+    const res = await fetch(site.api + "/api/desktop/chat-modes", {
+      headers: { ...qwenworkClientHeaders(), Authorization: `Bearer ${auth.access}` },
+      signal: AbortSignal.timeout(15_000),
+    })
+    if (!res.ok) throw new Error(`${site.name} models: HTTP ${res.status}`)
+    const data = await res.json()
+    if (data.schema_version !== 2 || !Array.isArray(data.catalog)) throw new Error(`${site.name}: invalid chat-modes catalog`)
+    // Later entries with the same key name a concrete model over a tier.
+    const out = {}
+    for (const m of data.catalog) {
+      if (!m?.key || m.enable === false || !["openai/chat-completions", "anthropic/messages"].includes(m.format)) continue
+      const model = runtimeModel(site, modelInfo(m, site))
+      model.api.npm = m.format === "anthropic/messages" ? "@ai-sdk/anthropic" : CHAT
+      out[m.key] = model
+    }
+    return out
+  }
+
+  const baseLoader = hooks.auth.loader
+  hooks.auth.loader = async (getAuth) => ({
+    ...(await baseLoader(getAuth)),
+    async fetch(input, init = {}) {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+      const endpoint = new URL(url).pathname.match(/\/(chat\/completions|messages)$/)?.[1]
+      if (!endpoint) return errorResponse({ status: 404, message: "unsupported model endpoint" })
+      const body = JSON.parse(await bodyText(input, init))
+      const cred = await getAuth()
+      const h = new Headers(input instanceof Request ? input.headers : init.headers)
+      const sessionId = h.get(SESSION)?.trim() || randomUUID()
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const key = `${cred.access}:${sessionId}`
+        let s = sessions.get(key)
+        if (!s || s.until <= Date.now()) {
+          const mint = await fetch(site.api + "/api/desktop-sessions", {
+            method: "POST",
+            headers: { ...qwenworkClientHeaders(), Authorization: `Bearer ${cred.access}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ session_id: sessionId }),
+            signal: init.signal,
+          })
+          if (!mint.ok) return mint
+          const data = await mint.json()
+          const u = new URL(data.base_url)
+          if (u.protocol !== "https:") return errorResponse({ status: 502, message: "desktop-sessions returned non-HTTPS base_url" })
+          s = { token: data.access_token, sessionId: data.session_id, base: u.href.replace(/\/+$/, ""), until: Date.now() + Number(data.ttl_ms || 600_000) / 2 }
+          sessions.set(key, s)
+        }
+        const res = await fetch(`${s.base}/v1/${endpoint}`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${s.token}`, "Content-Type": "application/json",
+            Accept: body.stream ? "text/event-stream" : "application/json",
+            "User-Agent": "ai-sdk/provider-utils/4.0.33 runtime/node.js/v22.14.0",
+            "x-session-id": s.sessionId,
+            ...(endpoint === "messages" && { "anthropic-version": "2023-06-01" }),
+          },
+          body: JSON.stringify(body),
+          signal: init.signal,
+        })
+        if (res.status !== 401) return res
+        sessions.delete(key)
+        if (attempt === 1) {
+          // A MaaS token 401 is about the session token, not the sign-in.
+          const headers = new Headers(res.headers)
+          headers.set("X-Magpie-Sign-In", "kept")
+          return new Response(res.body, { status: 401, headers })
+        }
+      }
+    },
+  })
+  return hooks
+}
 
 // enterpriseDomain reads what the user entered as their enterprise's
 // address, as the desktop client's enterprise mode reads its endpoint
