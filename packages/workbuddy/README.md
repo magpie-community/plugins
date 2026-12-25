@@ -441,6 +441,8 @@ models to each shape below and Kimi's, GPT's, Gemini's and GLM's to some:
   (`additionalProperties` is left); a `required` that isn't a list, and a
   `type` JSON Schema doesn't name, are left out, and `"String"` is
   `"string"`;
+- a number given as a string, as Gemini's JSON writes an int64
+  (`"minLength": "1"`), is the number (DeepSeek, Antigravity's tools, #2957);
 - a tool's name with a character other than letters, digits, `_` and `-`
   (`.`, `:`, `/`, a space, CJK) is sent with `_` there, and the model's
   calls come back under the tool's own name.

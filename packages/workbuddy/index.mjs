@@ -2422,6 +2422,13 @@ const SUB_LIST = ["anyOf", "oneOf", "allOf", "prefixItems"]
 const SUB_MAP = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]
 const BOOL_OK = new Set(["additionalProperties", "unevaluatedProperties"])
 
+// NUMBERS are the keywords whose value is a number. Gemini's JSON writes an
+// int64 as a string ("minLength": "1"), and the tools of a client that speaks
+// it (Antigravity) come here with theirs still strings, which WorkBuddy's
+// DeepSeek answers 400002 (KwongHing, #2957).
+const NUMBERS = ["minLength", "maxLength", "minItems", "maxItems", "minContains", "maxContains", "minProperties", "maxProperties", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"]
+const DECIMAL = /^-?\d+(\.\d+)?$/
+
 // valueType is the JSON Schema type of an enum's value.
 function valueType(v) {
   if (v === null) return "null"
@@ -2490,6 +2497,11 @@ function fitShape(s, depth = 0) {
       else s.type = want
       changed = true
     }
+  }
+  for (const k of NUMBERS) {
+    if (typeof s[k] !== "string" || !DECIMAL.test(s[k])) continue
+    s[k] = Number(s[k])
+    changed = true
   }
   if ("required" in s && !Array.isArray(s.required)) {
     delete s.required
