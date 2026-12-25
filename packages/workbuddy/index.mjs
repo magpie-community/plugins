@@ -6485,6 +6485,55 @@ function lapsing(sum, packages, only, site) {
   return out
 }
 
+// dayPacksOf is the day's check-in packs, each a window of its own: WorkBuddy
+// hands the reward out a pack at a time (PackageCode 001), each ending at its
+// own hour (03:02, 12:30), and the totals folded them into one line, so the
+// card said neither which pack ends when nor how much of each is left
+// (Bluesea80, #2890). Only the 001 packs: the day's slice (CapacityType 4)
+// already has the plan's line, and ends at the same midnight on every
+// account. Set aside, as the totals count them and they are no window's own,
+// so routing goes on judging the account by Total credits.
+//
+// A window says what the pack holds now, not what it granted (astudio's
+// batch, #2076): 0 / 100 for one with all of its hundred left, and one spent
+// to nothing says 40 / 40 and no expiry — nothing of it lapses, so the
+// soonest pack that still holds something is the one a lapse names
+// (raccoon's nextToRunOut, #1776: a grant spent to 0 read "300 about to
+// expire"). The name carries the pack's own end (its DeductionEndTime,
+// UTC+8, not a midnight); two ending at the same moment are told apart by
+// what they granted, as one name twice would be one line and one history
+// series for two packs.
+function dayPacksOf(packages, now = Date.now()) {
+  const of = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0 }
+  const packs = []
+  for (const p of packages ?? []) {
+    if (p?.PackageCode !== DAILY_CODE) continue
+    // a pack past its end is left out, as the panel leaves it out
+    const end = endOf(p)
+    if (!(end > now)) continue
+    const size = of(p?.CycleCapacitySizePrecise) || of(p?.CycleTotalCapacity)
+    if (!(size > 0)) continue
+    const remain = Number(p?.CycleCapacityRemainPrecise ?? p?.CycleCapacityRemain)
+    const left = Math.min(size, Number.isFinite(remain) && remain > 0 ? remain : 0)
+    packs.push({ end, size, left })
+  }
+  // the larger pack first where two end together: what a pack granted never
+  // changes, what is left does, so a name doesn't move between readings
+  packs.sort((a, b) => a.end - b.end || b.size - a.size)
+  const ties = new Map()
+  for (const p of packs) ties.set(p.end, (ties.get(p.end) ?? 0) + 1)
+  const seen = new Map()
+  return packs.map(({ end, size, left }) => {
+    const at = `Day pack ${beijing(end).slice(5, 16)}`
+    const name = ties.get(end) > 1 ? `${at} · ${compact(size)}` : at
+    const n = (seen.get(name) ?? 0) + 1
+    seen.set(name, n)
+    const w = { name: n > 1 ? `${name} #${n}` : name, used: (100 * (size - left)) / size, display: `${compact(size - left)} / ${compact(size)}`, amount: size - left, limit: size, unit: "credits", aside: true }
+    if (left > 0) Object.assign(w, { runsOutAt: new Date(end).toISOString(), runsOut: left })
+    return w
+  })
+}
+
 // cycleOf is when the plan's credits start again, as WorkBuddy's own client
 // says it (getCurrentPlan's refreshAt): the cycle end of the package the
 // summary names as the subscription (SubscriptionPackageCode), in UTC+8,
@@ -7984,6 +8033,9 @@ function makePlugin(site) {
                   out.windows.splice(out.windows.indexOf(credits) + 1, 0, w, totalOf(credits, w, lasting))
                 }
               }
+              // the day's check-in packs, a line each (dayPacksOf): set
+              // aside, so the totals and routing read as before
+              out.windows.push(...dayPacksOf(packages))
             } catch {}
           }
           const known = await spareFree(site, a, out.windows, () => usageList(a))
@@ -8282,4 +8334,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }
+export const _internal = { agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, dayPacksOf, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }

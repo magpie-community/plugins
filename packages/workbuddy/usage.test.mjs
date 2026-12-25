@@ -1153,6 +1153,66 @@ test("check-in rewards the summary doesn't list still say when they lapse (cdred
   expect(total.runsOutAt).toBe(lapse)
 })
 
+// Bluesea80 (#2890): WorkBuddy hands the day's credits out as packs — a
+// check-in grant ending at 03:02, two ending at 12:30 — and the totals
+// folded them into one line, so the card said neither which pack ends when
+// nor how much of each is left. Each is a window of its own, set aside
+// (the totals already count them), and it says what the pack holds now: a
+// pack spent to nothing says that and no expiry, and the soonest pack that
+// still holds something is the one a lapse names.
+test("the day's credit packs are told apart, each with what is left of it (#2890)", async () => {
+  const now = Date.now()
+  const at = (h) => now + h * 3600_000
+  const end9 = at(9)
+  const DAILY = "TCACA_code_001_PqouKr6QWV"
+  const pack = (size, left, end, status = 0) => ({ PackageCode: DAILY, PackageName: "每日签到", CapacityType: 1, Status: status,
+    CycleCapacitySizePrecise: String(size), CycleCapacityRemainPrecise: String(left),
+    CycleStartTime: "2036-12-01 00:00:00", CycleEndTime: "2036-12-31 23:59:59", DeductionEndTime: end, ExpiredTime: "" })
+  // the plan's credits, the totals the packs sit inside
+  const summary = { IsPaidUser: true, Packages: [
+    { PackageCode: "TCACA_code_002_AkiJS3ZHF5", CycleTotalCapacity: "1000", CycleRemainCapacity: "1000", CycleUsedCapacity: "0" },
+    { PackageCode: "TCACA_code_037_WxOD3MpI2o", CycleTotalCapacity: "1000", CycleRemainCapacity: "1000", CycleUsedCapacity: "0" },
+  ] }
+  // spent at 03:02, 100 left at 06:02, and two that end together at 12:30
+  const spent = pack(40, 0, at(3))
+  const hundred = pack(100, 100, end9)
+  const nine = pack(9, 7, end9)
+  const gone = pack(5, 5, at(-1))
+  // the day's slice has the plan's line already, and no end of its own
+  const slice = { ...pack(500, 500, at(22)), PackageCode: "TCACA_code_008_cfWoLwvjU4", CapacityType: 4, CycleCapacitySizePrecise: "500",
+    SlicePeriodUsageDetails: [{ SlicePeriodCapacitySizePrecise: "500", SlicePeriodCapacityRemainPrecise: "500" }] }
+  serve({
+    "/billing/meter/get-user-resource-summary": () => ok(summary),
+    "/billing/meter/get-user-resource-paid-packages": () => ok({ TotalCount: 0, Accounts: [] }),
+    "/billing/meter/get-user-resource-free-packages": () => ok({ TotalCount: 5, Accounts: [spent, hundred, nine, gone, slice] }),
+  })
+  const u = await usageOf(WorkBuddyAuthPlugin, { type: "oauth", access: "a", refresh: "r", expires: later(), uid: "u" })
+  const packs = u.windows.filter((w) => /^Day pack \d{2}-\d{2} \d{2}:\d{2}/.test(w.name))
+  // one line each, in the order they end, saying what the pack holds now —
+  // not what it granted (astudio's batch, #2076)
+  expect(packs.map((w) => w.display)).toEqual(["40 / 40", "0 / 100", "2 / 9"])
+  // the pack's own end, and what is still in it
+  expect(packs[1].runsOutAt).toBe(new Date(end9).toISOString())
+  expect(packs[1].runsOut).toBe(100)
+  expect(packs[2].runsOutAt).toBe(new Date(end9).toISOString())
+  expect(packs[2].runsOut).toBe(7)
+  // spent: nothing left, and no expiry it can't back — the soonest pack
+  // that still holds something is the one named (raccoon's #1776)
+  expect(packs[0].runsOutAt).toBeUndefined()
+  expect(packs[0].runsOut).toBeUndefined()
+  expect(Math.min(...packs.filter((w) => w.runsOutAt).map((w) => Date.parse(w.runsOutAt)))).toBe(end9)
+  // told apart even ending at the same moment (the same name twice would be
+  // one line and one history series for two packs)
+  expect(new Set(packs.map((w) => w.name)).size).toBe(3)
+  expect(packs[1].name.endsWith(" · 100")).toBe(true)
+  expect(packs[2].name.endsWith(" · 9")).toBe(true)
+  // set aside: the totals count them already, and routing goes by those
+  expect(packs.every((w) => w.aside === true)).toBe(true)
+  expect(u.windows.find((w) => w.name === "Total credits").runsOutAt).toBeUndefined()
+  // a pack past its end, or the day's slice, is no line of its own
+  expect(packs.length).toBe(3)
+})
+
 // plugins#1806 (zane668): the China build's switch, off unless the user
 // turns it on. Off, the card is 0.2.49's to the byte; on, the
 // deepseek-v4.1-flash window is a routed card from the ledger's sum against
