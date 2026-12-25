@@ -163,24 +163,22 @@ export const MODELS = {
   "gemini-3.1-pro": { name: "3.1 Pro", hex: "9d8ca3786ebdfbea", mode: 3 },
 }
 
-const NEON = "e6fa609c3fa255c0", CARBON = "95a4c0abcba24364"
+const CARBON = "95a4c0abcba24364"
 // Paid Carbon model is rejected unless these extra request slots are populated.
 const CARBON_SLOTS = { 6: [1], 30: [], 49: 40, 68: 2, 83: 1, 91: 1, 96: 1, 98: 1 }
 const BASE_SLOTS = { 1: ["en"], 2: ["", "", "", null, null, null, null, null, null, ""], 6: [0], 7: 1, 10: 1, 11: 0, 17: [[0]], 18: 0, 27: 1, 30: [4], 41: [1], 45: 1, 53: 0, 61: [], 68: 1 }
 
 // Fallback catalog when otAQ7b cannot be read; lets Google decide eligibility (#1968).
-export const KNOWN = { ...MODELS, "gemini-neon": { name: "Neon", hex: NEON, mode: 3 }, "gemini-carbon": { name: "Carbon", hex: CARBON, mode: 8 } }
+export const KNOWN = { ...MODELS, "gemini-neon": { name: "Neon", hex: "e6fa609c3fa255c0", mode: 3 }, "gemini-carbon": { name: "Carbon", hex: CARBON, mode: 8 } }
 
 export const slug = (name) => "gemini-" + String(name).toLowerCase().replace(/^gemini\s*/, "").replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "")
 const uuid = () => crypto.randomUUID().toUpperCase()
 const reqId = () => String(10000 + Math.floor(Math.random() * 90000))
 
-export function innerRequest(prompt, model = {}) {
+export function innerRequest(prompt, model = {}, slot49 = false) {
   const inner = Object.assign(new Array(99).fill(null), BASE_SLOTS, { 0: [prompt, 0, null, null, null, null, 0], 59: uuid() })
   if (model.hex) { inner[79] = model.mode ?? 1; inner[80] = 1 }
-  // Without it Google answers a Neon request with 3.5 Flash-Lite (#1983). Not sent for every
-  // model: Google refuses a visitor's request that has it (1061), and a free account's may be too.
-  if (model.hex === NEON) inner[49] = 40
+  if (slot49) inner[49] = 40
   if (model.hex === CARBON) Object.assign(inner, CARBON_SLOTS)
   return inner
 }
@@ -493,16 +491,30 @@ export class Session {
     }
     throw new GeminiError(failure.message + " Gemini Web retry budget exhausted.", { status: failure.status, code: failure.code })
   }
-  async generate(prompt, { model, signal, onUpdate, onActivity }) {
+  async generate(prompt, { model, signal, onUpdate, onActivity, refused49 = false }) {
     if (prompt.length > MAX_PROMPT)
       throw new GeminiError(`请求有 ${prompt.length} 个字符，超过 Gemini 网页版能可靠读完的 ${MAX_PROMPT}。请压缩上下文（如 /compact）后再试。`, { code: "context_length_exceeded", status: 413 })
     this.rotateIfDue()
-    const mh = modelHeader(model)
-    const { res, t } = await this.retryWithTokens(
-      (tok) => this.rpc(GENERATE, tok, {}, JSON.stringify([null, JSON.stringify(innerRequest(prompt, model))]), { "x-goog-ext-525005358-jspb": JSON.stringify([uuid(), 1]), ...(mh ? { "x-goog-ext-525001261-jspb": mh } : {}) }, signal),
-      { signal, renewOnAuth: true },
-    )
-    if (res.ok) { const f = new Frames(); try { return await this.read(res, onUpdate, f, slug(model.name) === "gemini-neon", onActivity) } finally { this.forget(f.cid, t) } }
+    const mh = modelHeader(model), id = slug(model.name), auto = id === "gemini-auto"
+    // On a paid account Google answers a Gemini 4 request without slot 49 with 3.5 Flash-Lite
+    // (#1983). It refuses a visitor's request that has the slot (1061), and may refuse a free account's.
+    const gemini4 = this.signedIn && !id.startsWith("gemini-3.")
+    let slot49
+    const { res, t } = await this.retryWithTokens((tok) => {
+      slot49 = gemini4 && !(auto && (refused49 || tok.refused49))
+      return this.rpc(GENERATE, tok, {}, JSON.stringify([null, JSON.stringify(innerRequest(prompt, model, slot49))]), { "x-goog-ext-525005358-jspb": JSON.stringify([uuid(), 1]), ...(mh ? { "x-goog-ext-525001261-jspb": mh } : {}) }, signal)
+    }, { signal, renewOnAuth: true })
+    if (res.ok) {
+      const f = new Frames()
+      try { return await this.read(res, onUpdate, f, id === "gemini-neon", onActivity) }
+      catch (e) {
+        // Only Auto leaves the model to Google; a picked model must not be answered by another.
+        if (!auto || !slot49 || e?.code !== "gemini_model_unsupported" || f.content || f.reasoning) throw e
+      } finally { this.forget(f.cid, t) }
+      // Kept with the page's tokens, so an upgraded account is asked with the slot again.
+      t.refused49 = true
+      return this.generate(prompt, { model, signal, onUpdate, onActivity, refused49: true })
+    }
     const body = await res.text().catch(() => "")
     if (res.status === 429) throw new GeminiError("Gemini 网页版说请求太多（HTTP 429），过一会儿再试。", { code: "rate_limited", status: 429 })
     throw new GeminiError(`StreamGenerate 回复 HTTP ${res.status}：${body.slice(0, 200)}`, { status: 502 })
@@ -532,7 +544,7 @@ export class Session {
     }
     return result
   }
-  // Delete temporary chats (notably Carbon with slot 49) that still appear in history; never fail the request.
+  // Delete the temporary chat a request made: Google still lists some in history. Never fail the request.
   forget(cid, t) {
     if (!cid || !this.cookies || !t?.at) return
     const p = this.rpc(BATCH, t, { rpcids: "GzXR5e", "source-path": "/app" }, JSON.stringify([[["GzXR5e", JSON.stringify([cid]), null, "generic"]]]), {}, AbortSignal.timeout(20_000))

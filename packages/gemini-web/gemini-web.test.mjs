@@ -1141,26 +1141,131 @@ test("a list that can't be read lets a model the plugin knows through, as the ap
   expect(KNOWN["gemini-neon"]).toMatchObject({ hex: app[4], mode: app[14] })
 })
 
-// #1983: measured on a paid account on 2026-12-25. Google answers a Neon
-// request with 3.5 Flash-Lite, HTTP 200, unless slot 49 is 40; it refuses a
-// visitor's request that has it (1061).
-test("Neon is asked for so that Google serves Neon, and a visitor's request stays as it was (#1983)", async () => {
-  const slot49 = (call) => JSON.parse(JSON.parse(call.body["f.req"])[1])[49]
-  const google = () => fakeGoogle({ models: "<html>500</html>", generate: (calls) => {
-    const call = calls.at(-1), asked = slot49(call)
-    if (!call.headers.cookie) return [asked == null ? modelFrame("3.5 Flash-Lite", "visitor") : errorFrame(1061)]
-    return [asked === 40 ? modelFrame("Neon", "pong") : modelFrame("3.5 Flash-Lite", "wrong")]
-  } })
-  const messages = [{ role: "user", content: "ping" }]
+// #1983, measured on 2026-12-25. On a paid account Google answers a Gemini 4
+// request with 3.5 Flash-Lite, HTTP 200, unless slot 49 is 40. It refuses a
+// visitor's request that has the slot (1061), with no text and no chat id.
+const PICKER = `)]}'\n\n${JSON.stringify([["wrb.fr", "otAQ7b", JSON.stringify(Object.assign([], { 15: [
+  ["8c46e95b1a07cecc", "Auto", 6], ["56fdd199312815e2", "Helium", 1], ["e6fa609c3fa255c0", "Neon", 3], ["95a4c0abcba24364", "Carbon", 8], ["fbb127bbb056c959", "3.6 Flash", 1], ["9d8ca3786ebdfbea", "3.1 Pro", 3],
+].map(([hex, name, mode]) => Object.assign([hex, name], { 17: mode })) }))]])}\n`
+const slot49 = (call) => JSON.parse(JSON.parse(call.body["f.req"])[1])[49]
+// a 1061, until so many were sent that the resend must have lost its bound: then an
+// answer, so the test fails instead of hanging
+const refusal = (calls, error = 1061) => calls.length > 20 ? PONG : errorFrame(error)
+const answered = async (res) => { const b = await res.json(); return [res.status, b.choices?.[0].message.content ?? b.error.type] }
+const ping = (model) => ({ model, messages: [{ role: "user", content: "ping" }] })
 
-  const g = google(), { ask } = await load(g, SIGNED_IN)
-  const res = await ask({ model: "gemini-neon", messages })
-  expect([res.status, (await res.json()).choices?.[0].message.content]).toEqual([200, "pong"])
-  expect(g.generates().length).toBe(1)
-
-  const visitor = await (await load(google(), VISITOR)).ask({ model: "gemini-auto", messages })
-  expect([visitor.status, (await visitor.json()).choices?.[0].message.content]).toEqual([200, "visitor"])
+test("signed in, every Gemini 4 model is asked for so that Google serves Gemini 4 (#1983)", async () => {
+  const generate = (calls) => [slot49(calls.at(-1)) === 40 ? modelFrame("Neon", "gemini 4") : modelFrame("3.5 Flash-Lite", "downgraded")]
+  const g = fakeGoogle({ models: PICKER, generate }), { ask } = await load(g, SIGNED_IN)
+  for (const model of ["gemini-auto", "gemini-helium", "gemini-neon", "gemini-carbon"])
+    expect([model, ...(await answered(await ask(ping(model))))]).toEqual([model, 200, "gemini 4"])
+  expect(g.generates()).toHaveLength(4)
+  for (const model of ["gemini-3.6-flash", "gemini-3.1-pro"]) {
+    await ask(ping(model))
+    expect([model, slot49(g.generates().at(-1))]).toEqual([model, null])
+  }
+  // the built-in Auto, used while the account's list can't be read
+  const unread = await load(fakeGoogle({ models: "<html>500</html>", generate }), SIGNED_IN)
+  expect(await answered(await unread.ask(ping("gemini-auto")))).toEqual([200, "gemini 4"])
 }, 60_000)
+
+test("a visitor's request goes without slot 49, which Google refuses", async () => {
+  const g = fakeGoogle({ generate: (calls) => [slot49(calls.at(-1)) == null ? modelFrame("3.5 Flash-Lite", "visitor") : errorFrame(1061)] })
+  expect(await answered(await (await load(g, VISITOR)).ask(ping("gemini-auto")))).toEqual([200, "visitor"])
+  expect(g.generates()).toHaveLength(1)
+})
+
+test("Auto is still answered on an account Google refuses slot 49 for, and not asked with it again while the page's tokens last", async () => {
+  let now = 0
+  const g = fakeGoogle({ models: PICKER, generate: (calls) => [slot49(calls.at(-1)) == null ? modelFrame("3.5 Flash-Lite", "pong") : refusal(calls)] })
+  const s = new Session({ cookies: COOKIES, fetchImpl: g, now: () => now }), table = await s.models()
+  const sent = async (id) => { const from = g.generates().length; const { text } = await s.ask("ping", { model: table[id] }); return [text, ...g.generates().slice(from).map(slot49)] }
+  expect(await sent("gemini-auto")).toEqual(["pong", 40, null])
+  expect(await sent("gemini-auto")).toEqual(["pong", null])
+  // Auto's refusal doesn't send a picked model without the slot
+  await expect(s.ask("ping", { model: table["gemini-helium"] })).rejects.toMatchObject({ code: "gemini_model_unsupported" })
+  expect(slot49(g.generates().at(-1))).toBe(40)
+  // an account that was upgraded gets Gemini 4 without a restart
+  now = 7 * 60 * 60_000
+  expect(await sent("gemini-auto")).toEqual(["pong", 40, null])
+})
+
+test("Auto is sent again only for a 1061, and only once", async () => {
+  for (const [error, code, slots] of [[1061, "gemini_model_unsupported", [40, null]], [1037, "rate_limited", [40]]]) {
+    const g = fakeGoogle({ generate: (calls) => [refusal(calls, error)] })
+    await expect(new Session({ cookies: COOKIES, fetchImpl: g }).ask("ping", { model: MODELS["gemini-auto"] })).rejects.toMatchObject({ code })
+    expect(g.generates().map(slot49)).toEqual(slots)
+  }
+})
+
+// resent answers Auto's first request with a 1061 and leaves the second one's
+// reply open, so a test decides what comes and when
+async function resent(options) {
+  const s = new Session({ cookies: COOKIES }), signals = []
+  let stream
+  s.tokens = async () => ({ at: "at", bl: "bl" })
+  s.rpc = async (url, _t, _query, _fReq, _headers, signal) => {
+    if (!url.endsWith("/StreamGenerate")) return new Response("")
+    signals.push(signal)
+    return new Response(signals.length === 1 ? errorFrame(1061) : new ReadableStream({ start(controller) { stream = controller } }))
+  }
+  const result = s.ask("ping", { model: MODELS["gemini-auto"], ...options })
+  result.catch(() => {})
+  for (let i = 0; i < 20 && !stream; i++) await nextTurn()
+  return { result, signals, stream }
+}
+
+test("the request Auto is sent again with streams, and held text stops its first-output timer", async () => {
+  jest.useFakeTimers()
+  try {
+    const seen = [], { result, signals, stream } = await resent({ onUpdate: (r) => seen.push(r.text) })
+    stream.enqueue(Buffer.from(modelFrame("3.5 Flash-Lite", "I")))
+    await nextTurn()
+    jest.advanceTimersByTime(95_000)
+    expect([seen, signals[1].aborted]).toEqual([[], false])
+    stream.enqueue(Buffer.from(modelFrame(null, "I agree")))
+    await nextTurn()
+    expect(seen).toEqual(["I agree"])
+    stream.close()
+    expect((await result).text).toBe("I agree")
+    expect(signals).toHaveLength(2)
+  } finally { jest.useRealTimers() }
+})
+
+test("canceling stops the request Auto is sent again with", async () => {
+  const caller = new AbortController(), { result, signals } = await resent({ signal: caller.signal })
+  caller.abort()
+  await expect(result).rejects.toMatchObject({ name: "AbortError" })
+  expect(signals.map((signal) => signal.aborted)).toEqual([true, true])
+})
+
+test("Auto is sent again without slot 49 even when the page's tokens were replaced meanwhile", async () => {
+  const g = fakeGoogle({ generate: (calls) => {
+    if (slot49(calls.at(-1)) == null) return [modelFrame("3.5 Flash-Lite", "pong")]
+    s.tok = { ...s.tok }
+    return [refusal(calls)]
+  } })
+  const s = new Session({ cookies: COOKIES, fetchImpl: g })
+  expect((await s.ask("ping", { model: MODELS["gemini-auto"] })).text).toBe("pong")
+  expect(g.generates().map(slot49)).toEqual([40, null])
+})
+
+test("a refused request for a picked model fails at once instead of being answered by another model", async () => {
+  for (const model of ["gemini-helium", "gemini-neon", "gemini-carbon"]) {
+    const g = fakeGoogle({ models: PICKER, generate: (calls) => [refusal(calls)] }), { ask } = await load(g, SIGNED_IN)
+    expect(await answered(await ask(ping(model)))).toEqual([403, "gemini_model_unsupported"])
+    expect(g.generates()).toHaveLength(1)
+  }
+})
+
+test("a refusal that comes after output is not answered twice", async () => {
+  for (const [text, reasoning] of [["half an answer", ""], [undefined, "thinking"]]) {
+    const g = fakeGoogle({ models: PICKER, generate: () => [modelFrame("Helium", text, reasoning), errorFrame(1061)] }), seen = []
+    const s = new Session({ cookies: COOKIES, fetchImpl: g }), model = MODELS["gemini-auto"]
+    await expect(s.ask("ping", { model, onUpdate: (r) => seen.push(r) })).rejects.toMatchObject({ code: "gemini_model_unsupported" })
+    expect([seen.length, g.generates().length]).toEqual([1, 1])
+  }
+})
 
 test("an account whose list was read and has no Neon is told so, without it going to Google", async () => {
   const g = fakeGoogle()

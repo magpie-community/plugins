@@ -166,7 +166,10 @@ time to start answering.
   storage full, 1033 verification, 1037 usage limit, 1052 model
   unavailable, 1060 network blocked, 1061 model not on the account).
   Either goes back as an HTTP error that says which, never as the model's
-  text. Only 1037 says a usage limit.
+  text. Only 1037 says a usage limit. Auto is the exception for 1061: if
+  Google refuses a signed-in account's Auto request before any output, the
+  plugin sends it once more without the field that asks for Gemini 4, and
+  Google may answer with an older model.
 - Two requests at a time per account.
 - Text only on a consumer account: images and files in a request are left
   out. A Workspace account reads them (see Gemini Enterprise above).
@@ -181,6 +184,8 @@ time to start answering.
 - Whether the browser's device-bound sessions (DBSC) stop `RotateCookies`; the
   windowless renewal is there for that case.
 - Thinking output.
+- How Google answers a free signed-in account's request with the field that
+  asks for Gemini 4. The second try for Auto (see Limits) is there for that.
 
 ## Monthly Gemini API credits
 
@@ -329,8 +334,8 @@ Enterprise 的回答不走消费版的 `StreamGenerate` 表单 POST，而是 `ai
 - **工具**：4 Neon 在工具循环里会回"本轮可用工具调用次数已耗尽"而不发下一个调用，把客户端的工具当成了网页版自带、有次数限制的工具。提示词里写明这些工具没有次数限制；仍这样回、又没有调用的短回复，会带上纠正再请求一次，不会显示出来。为此带工具的回复前 240 个字符会先留住，确认不是这句再发出。
 - **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。读不到时，插件认识的模型（内置三个和 `gemini-neon`、`gemini-carbon`）照常发给 Google，由 Google 决定；其他模型会被拒绝，并说明列表为什么没读到。
 - **限制**：超过 60 万字符（Workspace 账号是 150 万）的请求直接返回 413；每个账号同时两个请求；消费版账号的图片和文件不会发出，Workspace 账号可以。
-- **出错时**：Gemini 没生成出回答时会用固定文字当回复（如 "I encountered an error doing what you asked. Could you try again?"，HTTP 200），或在回复里带错误码（1030 服务器繁忙、1031 存储已满、1033 需要验证、1037 用量到顶、1052 模型不可用、1060 出口被限、1061 账号不支持该模型）；插件都按 HTTP 错误返回并说明原因，不会当成模型的回答。只有 1037 是用量到顶。
-- **尚未验证**：通过本机两阶段流程登录真实 Google 账号、DBSC 对续期的影响、思考输出。Google 可能拒绝在由软件自动化控制的浏览器中登录（“此浏览器或应用可能不安全”）。本机手动登录阶段已停用 DevTools，外部 CDP 浏览器仍可能遇到此提示。[Google 登录说明](https://support.google.com/accounts/answer/7675428)
+- **出错时**：Gemini 没生成出回答时会用固定文字当回复（如 "I encountered an error doing what you asked. Could you try again?"，HTTP 200），或在回复里带错误码（1030 服务器繁忙、1031 存储已满、1033 需要验证、1037 用量到顶、1052 模型不可用、1060 出口被限、1061 账号不支持该模型）；插件都按 HTTP 错误返回并说明原因，不会当成模型的回答。只有 1037 是用量到顶。1061 对 Auto 有一处例外：已登录账号的 Auto 请求在输出前收到 1061 时，插件会去掉请求里要求 Gemini 4 的字段再发一次，这时 Google 可能用较旧的模型回答。
+- **尚未验证**：通过本机两阶段流程登录真实 Google 账号、DBSC 对续期的影响、思考输出，以及免费账号登录后 Google 如何回应带有 Gemini 4 字段的请求（Auto 的再发一次就是为此准备的）。Google 可能拒绝在由软件自动化控制的浏览器中登录（“此浏览器或应用可能不安全”）。本机手动登录阶段已停用 DevTools，外部 CDP 浏览器仍可能遇到此提示。[Google 登录说明](https://support.google.com/accounts/answer/7675428)
 
 ### 每月 Gemini API 抵扣金
 
