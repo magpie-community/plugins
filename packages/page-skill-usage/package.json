@@ -1,19 +1,33 @@
 {
   "name": "@magpie-community/page-skill-usage",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "type": "module",
   "main": "./index.mjs",
   "description": "Local skill invocation statistics in Magpie",
   "license": "MIT",
-  "files": ["index.mjs", "src", "page", "README.md", "LICENSE"],
-  "engines": {"magpie": ">=0.1.6462"},
+  "files": [
+    "index.mjs",
+    "src",
+    "page",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "magpie": ">=0.1.6462"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/magpie-community/plugins.git",
     "directory": "packages/page-skill-usage"
   },
-  "keywords": ["magpie-plugin", "magpie-page", "skill-usage"],
-  "scripts": {"test": "node --test"},
+  "keywords": [
+    "magpie-plugin",
+    "magpie-page",
+    "skill-usage"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
   "magpie": {
     "name": "Skill Usage",
     "summary": {
@@ -22,11 +36,18 @@
     },
     "page": {
       "title": "Skill Usage",
-      "titles": {"zh": "技能用量"},
+      "titles": {
+        "zh": "技能用量"
+      },
       "file": "page/index.html",
-      "service": {"port": 3473, "option": "port"}
+      "service": {
+        "port": 3473,
+        "option": "port"
+      }
     },
-    "options": {"port": 3473},
+    "options": {
+      "port": 3473
+    },
     "permissions": []
   }
 }
