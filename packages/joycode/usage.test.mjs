@@ -97,7 +97,9 @@ test('multiple pools preserve balances without one exhausted pool blocking the a
   assert.equal(result.balance, undefined)
   assert.equal(result.until, '2026-11-11T15:59:59.000Z')
   assert.deepEqual(result.windows.map(w => w.used), [100, 25])
-  assert.ok(result.windows.every(w => w.aside === true))
+  // The windows carry their share (used/amount/limit) without aside, so the
+  // routing page knows the account's usage instead of "usage not known".
+  assert.ok(result.windows.every(w => w.aside === undefined))
 })
 
 test('missing numeric values never become fake zero quota', async (t) => {
