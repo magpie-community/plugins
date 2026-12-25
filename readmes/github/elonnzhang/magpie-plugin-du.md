@@ -22,7 +22,7 @@ magpie plugin add github:elonnzhang/magpie-plugin-du   # 或本地目录；固�
 | `ducc`、`ducx` | 运行对应客户端 | 客户端已登录、能用 |
 | `generate-ducc`、`generate-ducx`、`generate-dush`、`generate-dupi` | `scripts/du-generate-auth` 向鉴权服务取，计费记为对应的 agent | `~/.comate/login-user` 下的登录态；macOS/Linux 需要 `bash`、`curl`、`jq`，Windows 使用随插件提供的 Node.js 版本；插件目录里 `cp .env.example .env` 后填好 |
 | 其他源（`dush`、`hermes`、`duoc` 等） | 用 ducc 签（签不了用 ducx），只把 `source` 改成所选的源 | 同 ducc/ducx |
-| 额度查询 | 用来显示今日、本周和各客户端的用量，以及模型状态页上各模型的倍率。取 cookie：先从 ego lite 导入（它已登录 OneAPI，并打开了 cookie 读取开关），导入不了再打开浏览器走统一认证 | `ego-browser` 能运行，或 Chrome、Edge、Brave、Chromium |
+| 额度查询 | 用来显示今日、本周和各客户端的用量，以及模型状态页上各模型的倍率。取 cookie：先从运行中的 ego lite 导入（未启动时不拉起；需已登录 OneAPI 并打开 cookie 读取开关），导入不了再打开浏览器走统一认证 | `ego-browser` 能运行，或 Chrome、Edge、Brave、Chromium |
 
 借用 header 的规则（哪些源能借、`untrusted` 和来源为空的不算）见 `docs/SOURCES.md`。
 
@@ -41,6 +41,7 @@ magpie plugin add github:elonnzhang/magpie-plugin-du   # 或本地目录；固�
 - 面板保存 `modelSourceRules` 有序数组。精确模型名优先，通配符 `*` 按数组顺序匹配，均忽略大小写。`source` 设为 `""` 或 `null` 可沿用当前账号，`"modelSourceRules": []` 可关闭所有规则。仍支持旧版 `modelSources` 对象，详见 [使用说明](docs/USAGE.md)。
 - 命中可借用源（`dush`、`duoc`、`dupi`、`hermes` 等）时直接复用当前账号签名并改写 `source`；命中另一个强校验源（如当前为 `ducc` 账号、模型指定 `ducx`）时，自动调用对应签名方并缓存到数据目录的 `signer-creds.json`。
 - 目标签名方不可用或外部凭证重签后仍遇到 401 时，默认回退到当前账号。设置 `"modelSourceFallback": "error"` 可改为返回 503。外部源返回 403 时保留上游响应。
+- 同一面板也提供 **ego lite 导入 Cookie**（`"egoLiteImport"`）：默认 `"running"`（仅 ego lite 已运行时导入，不自动拉起），可切为 `"launch"`（允许自动拉起）或 `"off"`（关闭 ego lite 导入）。
 
 ## 脚本
 

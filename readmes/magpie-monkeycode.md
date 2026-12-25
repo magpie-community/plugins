@@ -263,8 +263,8 @@ magpie plugin list
 
 | 来源 | 用在哪 |
 |---|---|
-| [magpie 插件脚手架](https://github.com/usemagpie/magpie-plugin-scaffold) | 钩子契约、`src/` 通用件（`session-login` / `browser-login` / `quota` / `store` 等） |
-| [dsh-providers-hub](https://github.com/iJetLi/dsh-providers-hub) | MonkeyCode 供应商的协议取证（端点、签名头、错误码） |
+| [magpie 插件脚手架](https://github.com/johorion/magpie-plugin-scaffold) | 钩子契约、`src/` 通用件（`session-login` / `browser-login` / `quota` / `store` 等） |
+| [dsh-providers-hub](https://github.com/johorion/dsh-providers-hub) | MonkeyCode 供应商的协议取证（端点、签名头、错误码） |
 | MonkeyCode 桌面客户端（`com.chaitin.baizhi.monkeycode`） | cookie 落盘位置与字段形态（用于「从本机客户端导入」） |
 | Anthropic Messages API | 推理报文形态（MonkeyCode 走 `/v1/messages`） |
 

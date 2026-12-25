@@ -53,6 +53,8 @@ magpie plugin add @magpie-community/page-harnessweight
 # 或直接装本仓最新版：magpie plugin add github:webkubor/harnessweight
 ```
 
+本仓发布的版本也在 npm 上，包名 [`harnessweight-magpie`](https://www.npmjs.com/package/harnessweight-magpie)：`npm view harnessweight-magpie version` 可查看最新版本。
+
 装好后，magpie 侧栏「插件」里会多一个「HarnessWeight」页。历史数据马上能看到，因为它读的是 magpie 已有的用量记录；工具定义重量从安装后的下一次请求开始采样。
 
 ## 工作方式
@@ -231,6 +233,8 @@ Full method, all seven harnesses and the caveats:
 ```sh
 magpie plugin add @magpie-community/page-harnessweight
 ```
+
+Releases from this repository are also on npm as [`harnessweight-magpie`](https://www.npmjs.com/package/harnessweight-magpie).
 
 Zero runtime dependencies. The local service binds 127.0.0.1 only, generates a random
 token per start, and validates `Host` and `Origin`. It reads nothing outside your

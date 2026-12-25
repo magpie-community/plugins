@@ -78,7 +78,7 @@ magpie plugin options /opt/magpie-plugins/magpie-checkin-digest '{
 
 - 模块加载时读取 `checkin-digest-state.json`（`lastSentDay`、`lastSentAt`）；
 - 到达当天发送时间且尚未发送：生成日报并推送；已过发送时间且当天未发送（例如当时不在线）：加载后 5 秒补发；
-- 推送失败：每 10 分钟重试一次，最多 6 次，之后当天不再尝试；
+- 推送失败：每 10 分钟重试一次，最多 6 次（计数写入 `checkin-digest-state.json`，宿主重启不会清零），之后当天不再尝试；
 - 发送成功（或未配置 `sendKey` 跳过）后记录当天日期，安排到次日同一时间。
 
 ### 3. 推送内容

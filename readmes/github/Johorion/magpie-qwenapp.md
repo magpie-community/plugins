@@ -27,15 +27,15 @@ magpie plugin add "D:\DeepSeek Harness\反代\qwenapp"
 magpie plugin login qwenapp 1
 ```
 
-私密组织成员通过 SSH 安装与追更：
+通过 SSH 安装与追更：
 
 ```bash
-magpie plugin add git+ssh://git@github.com/providers-aaaa/magpie-qwenapp.git
+magpie plugin add git+ssh://git@github.com/johorion/magpie-qwenapp.git
 magpie plugin login qwenapp 1
 magpie plugin update
 ```
 
-访问者需要该私有仓库的读取权限和已配置的 GitHub SSH key；每位使用者导入自己的千问账号，不共享仓库作者的凭据或额度。
+访问者需要已配置的 GitHub SSH key；每位使用者导入自己的千问账号，不共享仓库维护者 johorion 的凭据或额度。
 
 `dist/magpie-qwenapp-0.2.0-beta.2.tgz` 是标准 npm 打包交付物；当前 magpie CLI 对直接传入本地 `tgz` 的模块展开存在已知问题，不使用它做本机直装。
 
@@ -105,4 +105,4 @@ node scripts/privacy-scan.mjs
 npm pack --dry-run
 ```
 
-逆向证据、开源轮子、精确协议限制和最终验收记录见 [HANDOFF.md](HANDOFF.md) 与 `reference/`、`recon/`。仓库为 `providers-aaaa` 组织的 Private 仓库，安装与更新由成员在本机通过 SSH 执行。
+逆向证据、开源轮子、精确协议限制和最终验收记录见 [HANDOFF.md](HANDOFF.md) 与 `reference/`、`recon/`。仓库为 johorion 的公开仓库，安装与更新由使用者在本机通过 Git/SSH 执行。

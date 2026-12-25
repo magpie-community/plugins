@@ -203,8 +203,9 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
 ## 上下文极限是本地状态
 
 `onProvider`（moejs middleware）压顶用的每站每模型上下文极限存在 `tuner-limits.mjs`——**本地状态，gitignore，不进仓库**。`plugin update` 会把它删掉（仓库里没有），但：
-- middleware 用**动态 import**，文件不在也能编译（不再 "didn't load"），首轮 onProvider 拿不到就空着不压顶；
-- Bun 侧 hooks 每轮（和加载时）把学到的极限写回这个文件，值变了就 bump `tuner.gateway.js` 的 mtime → middleware stamp 变 → 下次请求重编译拿到新极限。
+- middleware 用**静态 import**；仓库提交空 stub，文件不在也不会编译失败。首轮没有快照时不压顶，hooks 写回后 bump `tuner.gateway.js` 的 mtime，触发 middleware 重编译；
+- Bun 侧 hooks 每轮（和加载时）把学到的极限及上下文开关写回这个文件，值或开关变了就 bump mtime；
+- Pirten 的“当前会话上下文已接近 250K 上限”会学习为该站模型 `250000` 上限并回写 Magpie context；“当前会话已达 100 轮上限”不会误记成模型上下文窗口。会话级新会话隔离由 Magpie 核心处理，route-tuner 不全局摘站。
 
 ## 验证与观测
 

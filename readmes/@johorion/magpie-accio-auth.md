@@ -154,13 +154,14 @@ magpie plugin list
 
 ---
 
-## 参考源
+## 版权与来源
+
+本项目由 Johorion 独立实现与维护，版权归 Johorion 所有。
 
 | 来源 | 用在哪 |
 |---|---|
-| [Gyl1219/magpie-providers-hub](https://github.com/Gyl1219/magpie-providers-hub)（MIT） | Accio 渠道的协议实现与回归断言；本仓库把它拆成一个独立供应商插件 |
-| [dsh-providers-hub](https://github.com/Johorion/dsh-providers-hub)（MIT） | 渠道对象的接口形状（经上一条间接） |
-| [Johorion/magpie-plugin-scaffold](https://github.com/Johorion/magpie-plugin-scaffold)（MIT） | 九项钩子骨架、额度窗口构造器、合规检查器 |
+| [dsh-providers-hub](https://github.com/Johorion/dsh-providers-hub)（MIT） | 渠道对象的接口形状 |
+| [magpie-plugin-scaffold](https://github.com/Johorion/magpie-plugin-scaffold)（MIT） | 九项钩子骨架、额度窗口构造器、合规检查器 |
 | [magpie](https://usemagpie.ai)（MIT） | 钩子契约 |
 
 完整版权声明见 [NOTICE.md](./NOTICE.md)。

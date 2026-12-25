@@ -91,7 +91,7 @@ magpie plugin options /opt/magpie-plugins/magpie-signin-alert '{
 - 已推送且未到 `repeatHours`：不重复推送；
 - 持续失效到期：再次推送；
 - 账号恢复（不再被任何来源判定为失效）：自动从状态中删除，不再提醒；
-- 推送失败（如 Server酱 当日次数用尽）：不更新发送时间，下一轮继续重试。
+- 推送失败（如 Server酱 当日次数用尽）：记录 `lastFailedAt` 与 `lastError` 并落盘，按 `repeatHours` 退避后再试，不会在下一轮扫描立刻重发。
 
 ### 4. onSignIn 事件
 

@@ -133,12 +133,34 @@ Then select the routing strategy **`auto-health/weight-health`** (or the registe
 
 Once the plugin is enabled, Magpie adds an **Auto Health** tab in the sidebar's **Plugins** group (after the built-in pages). It is the plugin's visual settings entry:
 
-- **排序方式**：健康度优先 `weighted`（默认） ↔ 账号顺序优先 `account`（`orderMode`）开关切换
-- 常用 / 高级参数的数值表单（`exhaustedThreshold`、`circuitThreshold` 等）
-- 「保存并生效」把表单写回 `plugins.json` 的 `options`（与 Plugins › Installed → Options 同一份），保存后下一次路由即生效，无需重启
-- 「填入默认值」把表单填成插件默认值；页面底部显示当前生效的 options JSON
+在 Magpie 侧边栏打开 **Auto Health**，使用顶部标签切换视图。也可以用方向键切换标签。
 
-The page is a sandboxed iframe (no network); it reads and writes only this plugin's own `options` via Magpie's plugin-page bridge (`_magpie/bridge.js`).
+- **路由设置** 支持切换健康度优先和账号顺序优先。按额度管理、熔断与恢复、速度权重分组调整参数。展开「高级试探设置」可调整试探行为，展开「已保存的配置」可查看 JSON。
+- **提速对比** 支持选择或拖入本机日志，按分组和模型查看首字延迟与生成速度的变化。
+- **保存并生效** 将设置写回插件自己的 `options`，下次路由生效。「填入默认值」只修改当前表单，需要保存才会生效。两个标签共用同一份表单，切换时保留修改。
+
+如需在浏览器预览，可以直接打开 [page/index.html](./page/index.html)。预览模式支持切换策略、调整表单和分析本地日志，保存配置需要在 Magpie 中操作。
+
+The page runs in a sandboxed iframe without network access. It reads and writes only this plugin's own `options` through Magpie's bridge. A usage log you select is analyzed in the page and never uploaded.
+
+### Speed comparison / 提速对比
+
+在 **Auto Health → 提速对比** 查看路由分组启用策略前后的响应表现。整个过程不改变路由，也不会额外调用模型。
+
+1. 填写分组实际切换到 `auto-health/weight-health` 的本地时间。想记住这个时间，可以点击页面底部的「保存并生效」，它会随其他表单设置一起保存。仅查看对比无需保存。
+2. 选择前后各 1、7 或 30 天，选取网关主机的 `~/.config/magpie/usage.jsonl`（使用自定义配置目录时，在相应目录中查找）。请使用同时包含切换前后请求的日志。
+3. 从「请求名 → 模型」中选择实际启用策略的分组。系统优先展示前后两段都有较多样本的分组。括号内依次为前后首字样本数。重新选择文件即可更新结果，「清除数据」会释放本次选择和统计结果。
+
+按请求开始时间划分，恰好在切换时刻的请求计入启用后。按请求名 `req` 和模型 `served`（缺失时用 `model`）分组。缺少请求名时单独显示，这部分记录无法区分路由分组。仅计入 HTTP 200、有输出且首字时间有效的记录，跳过网关拒绝和已转交重试的记录。
+
+| 指标 | 计算方法 |
+|---|---|
+| 首字等待中位数、P90 | 以 `ttft_ms` 统计。P90 对应从小到大排序后第 ⌈0.9 × 样本数⌉ 条。缩短比例为（启用前 − 启用后）÷ 启用前 |
+| 生成速度中位数 | 先按请求计算输出 token 数 ÷ 解码秒数，再取中位数。提高比例为（启用后 − 启用前）÷ 启用前 |
+
+速度估算使用日志中的 `out`（已含推理 token），从首字或更早的推理开始时间算起。未记录推理开始时间的推理回复，只统计首段文字之后的可见输出，缺失相应时间则跳过。输出少于 50 tokens、解码不足 300 ms 或速率超过 2000 tok/s 的请求不计入速度样本。
+
+**每项指标前后各至少 20 条有效样本才展示变化幅度。** 页面不会补齐缺失时段或推测策略启用时间。这是日志中的前后差异，无法证明变化全部由插件带来。请求长度、缓存、上游负载等都会影响结果。日志和统计结果不写入配置。
 
 ---
 
@@ -146,6 +168,7 @@ The page is a sandboxed iframe (no network); it reads and writes only this plugi
 
 | Option | Type | Default | Description |
 |---|---|---|---|
+| `comparisonSince` | `number` | unset | Optional switch time (Unix ms) for the comparison page only / 可选的策略切换时间，仅供页面比较使用，不影响路由 |
 | `exhaustedThreshold` | `number` | `99.5` | Quota `used` percentage threshold at or above which a seat is host-blocked / 实时额度已用百分比达到该值即降级 |
 | `probeCooldownMin` | `number` | `60` | Cooldown minutes before a single half-open probe for error-exhausted seats / 报错耗尽后的半开试探冷却时间（分钟） |
 | `halfLifeMin` | `number` | `3` | Half-life in minutes for exponential fault penalty decay / 健康惩罚分指数衰减半衰期（分钟） |

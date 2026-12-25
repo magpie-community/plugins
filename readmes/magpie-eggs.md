@@ -5,7 +5,7 @@
 
 - **包名（slug）**：`magpie-dumate-plus`
 - **provider id**：`dumate`（agent 里用 `dumate/<model>` 选模型）
-- **许可**：MIT（正文见 [LICENSE](./LICENSE)，第三方归属与官方依赖说明见 [NOTICE.md](./NOTICE.md)）
+- **许可**：MIT（正文见 [LICENSE](./LICENSE)，版权与许可说明见 [NOTICE.md](./NOTICE.md)）
 
 ## 它签入什么
 

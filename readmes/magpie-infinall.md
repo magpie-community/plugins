@@ -81,7 +81,7 @@ magpie plugin add Johorion/magpie-infinall     # 或本地目录 / npm 包
 
 ### 3 · 没有原生工具调用
 
-上游把 multipart 里的 `tools` 字段**静默忽略**（bridge 作者 2026-12-01 实测）。所以模型声明 `toolcall: false`：在 Claude Code / Codex 里它只能**用文字告诉你改什么**，不会自己动文件。
+上游把 multipart 里的 `tools` 字段**静默忽略**（2026-12-01 实测）。所以模型声明 `toolcall: false`：在 Claude Code / Codex 里它只能**用文字告诉你改什么**，不会自己动文件。
 
 桥模式（粘 `bridge_key`）有 prompt 级 shim（模型吐 ` ```tool_call ` 块再翻成 OpenAI `tool_calls`），**浏览器登录的直连模式没有**。
 

@@ -1,6 +1,6 @@
 # magpie-plugin-gateways
 
-星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI、KEY RUO 与 JarvisAI 编程网关的 magpie / OpenCode 供应商插件。
+星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI、KEY RUO、Pirten 与 JarvisAI 编程网关的 magpie / OpenCode 供应商插件。
 
 | 站点 | API 网关 | 账号面板 |
 | --- | --- | --- |
@@ -13,10 +13,11 @@
 | OpenMinds | <https://openminds.one> | <https://openminds.one> |
 | AGI | <https://api.duduplus.cv> | <https://api.duduplus.cv> |
 | KEY RUO | <https://api.keyruo.com> | <https://api.keyruo.com> |
+| Pirten | <https://free.pirten.com> | <https://free.pirten.com> |
 | JarvisAI | <https://jarvisai.to> | <https://jarvisai.to> |
 
-十个站点共用 Responses 协议适配、余额读取与签到处理（AGI、KEY RUO 没有签到活动，OpenMinds 为每日领取）；动态对话限制只用于需要的站点，
-Apifuli、Apikey Casa、轻享AI、OpenMinds 与 JarvisAI 关闭轮次学习与历史封装；AGI 与 KEY RUO 启用自适应的轮数学习与历史封装。下面带日期的线上实测记录来自星驰，
+十一个站点共用 Responses 协议适配、余额读取与签到处理（AGI、KEY RUO、Pirten 没有签到活动，OpenMinds 为每日领取）；动态对话限制只用于需要的站点，
+Apifuli、Apikey Casa、轻享AI、OpenMinds 与 JarvisAI 关闭轮次学习与历史封装；AGI、KEY RUO 与 Pirten 启用自适应的轮数学习与历史封装（Pirten 另启用执行批次切换）。下面带日期的线上实测记录来自星驰，
 不代表其他站点也已完成真实账号验证；各站点的具体模型、分组、签到活动及轮次上限以上游返回为准。
 
 网关是 OpenAI Responses 兼容的编程客户端网关，只放行已知的编程客户端；插件负责
@@ -26,7 +27,7 @@ Apifuli、Apikey Casa、轻享AI、OpenMinds 与 JarvisAI 关闭轮次学习与�
 
 ```sh
 magpie plugin add kaipol/magpie-plugin-gateways      # 从 GitHub 装
-magpie plugin login xingchi                        # 或 chatflowsai / omniai / apifuli / apikey-casa / qingxiang / openminds / agi / keyruo / jarvisai
+magpie plugin login xingchi                        # 或 chatflowsai / omniai / apifuli / apikey-casa / qingxiang / openminds / agi / keyruo / pirten / jarvisai
 magpie provider test xingchi                       # 冒烟
 magpie quota                                       # 看额度
 ```
@@ -37,7 +38,7 @@ magpie quota                                       # 看额度
 magpie plugin add ./magpie-plugin-gateways
 ```
 
-插件向 Magpie 提供十个**独立供应商**，分别登录、分别保存账号：
+插件向 Magpie 提供十一个**独立供应商**，分别登录、分别保存账号：
 
 | 供应商 | 登录命令 | 模型 id 前缀 |
 | --- | --- | --- |
@@ -50,17 +51,20 @@ magpie plugin add ./magpie-plugin-gateways
 | `openminds` | `magpie plugin login openminds` | `openminds/…` |
 | `agi` | `magpie plugin login agi` | `agi/…` |
 | `keyruo` | `magpie plugin login keyruo` | `keyruo/…` |
+| `pirten` | `magpie plugin login pirten` | `pirten/…` |
 | `jarvisai` | `magpie plugin login jarvisai` | `jarvisai/…` |
 
-每个供应商都有浏览器登录、API key 和网页令牌三种方式；账号、额度、签到、
-分组模型列表和请求转发都只属于该供应商。同一邮箱在不同站点是两个独立账号，互不覆盖。
+每个供应商都有浏览器登录、API key 和网页令牌三种方式；也可以统一用
+`magpie plugin login <供应商id> <1|2|3>`（1 浏览器登录、2 API key、3 网页令牌）完成命令登录，
+命令提示和过期错误都会使用实际供应商 id 与名称。账号、额度、签到、分组模型列表和请求转发都只属于该供应商。同一邮箱在不同站点是两个独立账号，互不覆盖。
 Apifuli、Apikey Casa、轻享AI、OpenMinds 与 JarvisAI 只适配签到/余额和常规供应商能力，
-**不使用对话轮次学习与历史封装**；AGI 与 KEY RUO 使用自适应的轮次学习与历史封装。
+**不使用对话轮次学习与历史封装**；AGI 与 KEY RUO 使用自适应的轮次学习与历史封装；
+Pirten 使用 80 轮预设、78 轮/180K tokens 续接与执行批次切换。
 
 浏览器登录会打开对应站点的 `/login`，每次使用独立的临时 profile。网页令牌格式
 与下文相同，需从对应站点获取；只有 API key 时选择该供应商的「API key」方式。
 
-`userAgent`、`historyPacking` 等通用选项作用于十个供应商。`baseUrl`、`panelBaseUrl`
+`userAgent`、`historyPacking` 等通用选项作用于十一个供应商。`baseUrl`、`panelBaseUrl`
 只覆盖星驰地址，不会把其他站点的账号改道到这个地址。
 浏览器登录默认使用站点面板地址；自定义网关对应其他登录面板时，需同时设置 `panelBaseUrl`。
 
@@ -188,6 +192,7 @@ magpie quota        # 额度窗口上会多一个「每日签到」条目
 | OpenMinds | `GET /claim/api/status`、`POST /claim/api/daily` | 每日领取页 `/custom/claim` 的接口；北京时间 23:59 窗口自动领取，手动领取不受时段限制 |
 | AGI | 无签到活动 | 只接入供应商、余额与计费 |
 | KEY RUO | 无签到活动 | 只接入供应商、余额与计费 |
+| Pirten | 无签到活动 | 只接入供应商、余额与计费 |
 | JarvisAI | `GET /perks/api/status`、`POST /perks/api/checkin` | 福利页 `/perks/` 的接口；状态在 `checkin` 子对象，金额与连签看状态；北京时间 0 点重置 |
 
 所有有签到的站点（星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI、JarvisAI，以及 OpenMinds 每日领取）都会在额度刷新时
@@ -463,6 +468,10 @@ Claude 的 `max` 不套用 GPT 的 `preserveMax`/`xhigh` 规则。
   中英文轮数措辞识别并学习。
 - AGI 带一个模型轮数预设 105：上游报错同为“当前会话模型已回复 105 轮，达到上限”。
   与 KEY RUO 同样按 105 轮提前打包，并从 `invalid_request_error` 消息里学习更紧的上限。
+- Pirten 带一个模型轮数预设 80：长会话接近 78~80 轮时由 Codex 续接钩子自动交接，
+  上下文接近 180K tokens 也会触发。上游除了模型轮数，还会按会话指纹/历史前缀累计
+  “本会话累计调用已达 100 次上限”与“当前会话已达 100 轮上限”；插件为 Pirten 默认开启
+  执行批次切换（见下），并识别这两种错误消息后切到下一批次重试一次。
 - 预设是冷启动预算：一旦上游给出更紧的轮数反馈，学习值优先；学习值到期后回落到预设。
   不想使用预设时把插件选项 `presetTurnLimits` 设为 `false`，只按上游报错动态学习。
 - 上限未知或缓存过期时，发送原始历史。收到明确的 `session_turn_limit_exceeded` 后，
@@ -479,7 +488,7 @@ Claude 的 `max` 不套用 GPT 的 `preserveMax`/`xhigh` 规则。
   1.5s / 3s / 5s 的短退避重试（见下文“Too many pending requests”一节）。
 - 流式请求只预读至首个输出事件，最多等待一秒、检查 64 KiB。开头的明确超限可以重试；
   流已经开始转发后，只更新下一次请求的观察值，保留当前的失败事件，不重放已输出的内容或工具调用。
-- **路由区分**：限轮数供应商（星驰、OmniAI、AGI、KEY RUO）与不限轮数供应商
+- **路由区分**：限轮数供应商（星驰、OmniAI、AGI、KEY RUO、Pirten）与不限轮数供应商
   （ChatflowsAI、Apifuli、Apikey Casa、轻享AI、OpenMinds）分开处理。在限轮数
   供应商上，原文能打包压进预算的长会话照常提前打包发送；打包后仍超预算（含未完成工具
   调用无法安全打包、关闭 `historyPacking` 直接撞限）时，在调用上游之前就返回零输出 502
@@ -493,6 +502,13 @@ Claude 的 `max` 不套用 GPT 的 `preserveMax`/`xhigh` 规则。
 触发，只数 user 消息会漏掉。插件对两者分别处理：
 
 - 两种观察值分别缓存，互不覆盖。用户轮次的上限照上文的规则学习。
+- **执行批次切换（Pirten 默认开启；`batchSwitching: true` 可为其他站点开启，`false` 可关闭）**：
+  当出站 Responses `input` 的工具调用达到约 20 次（`EXECUTION_BATCH_TOOL_CALLS`）时，
+  插件按批次改写为一条新的用户任务摘要（带 `[EXECUTION BATCH N · ref]` 标记与最新请求），
+  后面只保留最近 10 对原生工具调用/返回；旧的首条用户消息前缀不再发送。批次号按工具调用数
+  确定性推进，并据此轮换 `prompt_cache_key`、`session-id`、`thread-id`、`x-client-request-id`
+  等会话标识，避免同一台机器/同一项目的会话被上游合并到同一条 100 次/100 轮记录。
+  上游报调用上限或会话轮数上限时，也会强制推进到下一批次再试一次。
 - 模型回复的反馈只有给出明确上限时才当作上限；只说“已回复 N 轮”时，N 是被拒绝时的次数，
   不是上限。插件把保留的原生模型条目减到 N 与本次已发送条目两者较小值的一半，再重试一次。
   这是有余量的预算，不是对上游上限的断言。
@@ -664,7 +680,8 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
 | 选项 | 默认值 | 用途 |
 | --- | --- | --- |
 | `historyPacking` | `true` | 在原会话内合并较早的原文；无需 Codex 钩子。 |
-| `presetTurnLimits` | `true` | 使用站点已知的模型轮数上限提前压缩（星驰 100、OmniAI 100、AGI 105、KEY RUO 105，归档按 `repackQuantum` 对齐留余量）。设为 `false` 后只按上游报错动态学习。 |
+| `presetTurnLimits` | `true` | 使用站点已知的模型轮数上限提前压缩（星驰 100、OmniAI 100、AGI 105、KEY RUO 105、Pirten 80，归档按 `repackQuantum` 对齐留余量）。设为 `false` 后只按上游报错动态学习。 |
+| `batchSwitching` | Pirten 开启 | 执行批次切换：每约 20 次工具调用改写为任务摘要 + 最近 10 对原生工具并轮换会话标识。设为 `true` 可对其他站点开启，设为 `false` 可关闭（含 Pirten）。 |
 | `repackQuantum` | `15` | 归档边界对齐粒度（模型条目）。粒度越大同一归档撑得越久、前缀缓存命中更久；实际上限为预算的 1/4。 |
 | `routeAwayLongSessions` | `true` | 路由区分：限轮数供应商上打包后仍超预算、或关打包撞限时，零输出 502 让路由组换不限轮数成员。设为 `false` 后恢复原样透传轮次错误。仅影响启用轮次限制的供应商。 |
 | `upstreamRecovery` | `false` | 上游故障有界恢复（仅同源 GPT POST /responses 且未交付输出前重试临时错误/loop/连接级失败；默认仅 loop 与连接级失败各补一次）。设为 `true` 时临时错误最多再试两次、总退避 ≤15 秒。 |
@@ -682,7 +699,7 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
 1. 确认本机能运行 `node` 和支持 `app-server`、`Stop` 钩子的 `codex`。
 2. 将 [示例](examples/codex-handoff.hooks.json) 的 `Stop` 条目合并进 Codex 的 `hooks.json`
    （默认 `~/.codex/hooks.json`），保留已有钩子，并把脚本路径改成实际的绝对路径。示例的 `--all-projects`
-   覆盖所有通过 Magpie 使用 `xingchi/`、`chatflowsai/`、`omniai/`、`apifuli/`、`apikey-casa/`、`qingxiang/`、`openminds/`、`agi/`、`keyruo/` 或 `jarvisai/` 模型的本机 Codex 会话，
+   覆盖所有通过 Magpie 使用 `xingchi/`、`chatflowsai/`、`omniai/`、`apifuli/`、`apikey-casa/`、`qingxiang/`、`openminds/`、`agi/`、`keyruo/`、`pirten/` 或 `jarvisai/` 模型的本机 Codex 会话，
    包括其他项目和 Git worktree。
    如需限制在单个目录，把 `--all-projects` 换成该目录的绝对路径。重新打开 Codex，并在钩子管理界面审核此命令。
 3. 在 Magpie 中保存 `codexAutoHandoff: true`。示例中的 `magpie` 模式会在每次运行时读取插件的已保存选项，
@@ -692,8 +709,10 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
    但 `preview` 和 `auto` 仍读取已保存的网关地址，以匹配对应的上限缓存。
 
 钩子读取同一缓存中当前模型、分组及已登录账号的有效观察值，取其中较小的上限。
-没有观察值时不自动创建会话。它按本地 Codex 用户回合计数，阈值为“已观察上限减 5”，
-至少为 2，避免交接自身的第一轮再次触发交接；上限为 1 时不自动续接。
+按本地 Codex 用户回合计数，默认阈值为“已观察上限减 5”，至少为 2，避免交接自身的第一轮再次触发交接；
+上限为 1 时不自动续接。Pirten 使用站点预设：78 个用户回合或上下文达到 180000 tokens
+（读取 Codex 转录里的 `token_count` / `last_token_usage` / `model_context_window`）任一满足即触发。
+其他站点没有观察值时仍不自动创建会话。
 例如上限为 20 时，达到 15 回合后，在回复结束时创建一个新的
 Codex 会话，沿用当前会话的工作目录和 Magpie 模型路由，发出一条带交接资料的消息。新会话以只读权限启动，
 交接回复只整理状态并等待下一条用户指令。交接完成后，标题会设为 `网关续接 · YYYY-MM-DD HH:mm:ss`

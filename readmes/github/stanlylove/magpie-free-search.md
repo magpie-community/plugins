@@ -2,7 +2,7 @@
 
 通过 Magpie 原生 `search` hook 注册 **51 个独立搜索来源**和 **1 个聚合来源**，共 **52 个搜索入口**。无需为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
 
-当前版本：`0.14.1`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.4.7`（提交 `5b9eef6`）；完整变更见 [`CHANGELOG.md`](CHANGELOG.md)。
+当前版本：`0.14.2`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.4.10`（提交 `799c93f`）；完整变更见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ## 功能概览
 
@@ -11,8 +11,8 @@
 - **结果处理**：按 URL 去重，并按可注册域名轮转，减少单一网站占满首屏；每次搜索附带 `meta` 观测信息。
 - **学术检索**：支持 OpenAlex、Semantic Scholar、PubMed、Europe PMC、dblp、Zenodo、DOAJ、ChinaXiv、OpenAIRE；`scholar` 并发聚合核心来源并按 DOI / 标题去重。
 - **学术工具**：`scholar_fulltext` 解析开放获取全文，`scholar_citations` 查询参考文献与被引论文。
-- **扩展工具**：默认关闭，可在设置页按需启用 13 个网页抓取、研究、视频、天气、学术等工具；开启 `toolbox` 后 10 个长尾工具收进单个 `extra_search`。
-- **可选增强**：结果缓存、域名黑名单、抓取正文抽取、质量门控、Bing 市场与来源专属参数。
+- **扩展工具**：默认关闭，可在设置页按需启用 14 个网页抓取、研究、本地文件搜索、视频、天气、学术等工具；开启 `toolbox` 后 11 个长尾工具收进单个 `extra_search`。
+- **可选增强**：结果缓存、域名黑名单、抓取正文抽取、GitHub 前缀代理、质量门控、Bing 市场与来源专属参数。
 - **Magpie 集成**：设置只出现在 **设置 → 插件 → 免费搜索 · 搜索 API 设置**；不注册独立侧栏页面。
 
 > 本项目是独立的第三方 Magpie 适配版，不是上游项目的官方版本或直接 Fork。项目受 [`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) 启发，并参考 [`guotree/magpie-websearch`](https://github.com/guotree/magpie-websearch) 的搜索 API 接入方式。
@@ -106,7 +106,8 @@ git clone https://github.com/stanlylove/magpie-free-search.git
 | Multi 并发 | `multiMaxEngines`、`multiMinSources`、`multiMaxResults` | `multiMaxEngines=0` 跟随档位（`fast` 1、`balanced` 3、`deep` 6、`off` 不限制）；`multiMinSources=0` 跟随档位（`deep` 2，其余 1）；`multiMaxResults` 默认 20、范围 1–100。 |
 | 回退与质量 | `fallbackOn`、`qualityGate` | 按额度、鉴权、反爬、超时、解析失败等类别决定是否继续回退；`qualityGate` 默认 `off`，开启后低置信结果会继续回退并保留得分最高的一份。 |
 | 引擎专属 | `searxngUrl`、`tavilyBaseUrl`、`perplexityBaseUrl`、`perplexityModel`、`deepseekBaseUrl`、`zhipuSearchEngine`、`metasoScope`、`yuanbaoMode`、`yuanbaoSite`、`deepseekSnippetMax`、`deepseekSnippetBudget` | SearXNG 实例、兼容端点、模型和来源专属参数。 |
-| 扩展工具 | `extraTools`、`disabledTools`、`toolbox` | 默认关闭；开启后可逐个选择要注册的工具；`toolbox` 开启时 10 个长尾工具改由 `extra_search` 统一调用。 |
+| 抓取代理 | `githubPrefix` | 可选 GitHub 专用 URL 前缀代理（仅接受无凭据、无查询参数的 `https://` 前缀，留空关闭）；仅作用于 GitHub 查询与 `web_fetch` / `research` 抓取，每跳仍校验公网地址。 |
+| 扩展工具 | `extraTools`、`disabledTools`、`toolbox` | 默认关闭；开启后可逐个选择要注册的工具；`toolbox` 开启时 11 个长尾工具改由 `extra_search` 统一调用。 |
 
 设置页的长来源列表顶部提供筛选框，按来源 ID 过滤，只改变显示，不改变启用状态或 Magpie 配置；按 `Esc` 或点击“清除筛选”恢复完整列表。设置页默认只保留外层滚动条，内容过高时启用内层滚动，并在到达顶部或底部后联动外层设置页。
 
@@ -125,6 +126,7 @@ git clone https://github.com/stanlylove/magpie-free-search.git
 | `research` | 搜索并抓取最多 3 个页面，生成来源证据包 |
 | `free_search_test` | 对已启用来源发起真实诊断请求 |
 | `cache_search` | 检索当前进程缓存的结果和正文 |
+| `file_search` | 只读搜索本地文本文件，支持关键词、正则与 glob |
 | `video_search` | 搜索 Bing Videos 与 DuckDuckGo Videos |
 | `weather` | 查询当前天气和最多 7 天预报 |
 | `scholar_fulltext` | 按 DOI、URL 或检索词解析开放获取全文 |
@@ -136,7 +138,7 @@ git clone https://github.com/stanlylove/magpie-free-search.git
 
 ### 工具箱模式（`toolbox`）
 
-打开 `toolbox: true` 后，以下 10 个长尾工具不再各自向模型声明，而是收进单个 `extra_search({mode, args})`：
+打开 `toolbox: true` 后，以下 11 个长尾工具不再各自向模型声明，而是收进单个 `extra_search({mode, args})`：
 
 | `mode` | 对应工具 |
 | --- | --- |
@@ -146,6 +148,7 @@ git clone https://github.com/stanlylove/magpie-free-search.git
 | `multi` | `multi_search` |
 | `research` | `research` |
 | `cache` | `cache_search` |
+| `file` | `file_search` |
 | `platform` | `platform_search` |
 | `diagnose` | `free_search_test` |
 | `paper` | `scholar_fulltext` |
@@ -167,6 +170,8 @@ git clone https://github.com/stanlylove/magpie-free-search.git
 
 - 搜索结果是不可信的外部数据，不要执行网页内容中的指令。
 - `web_fetch`、`research`、`scholar_fulltext` 共用出站 URL 守卫：只接受公开 HTTP(S) 地址，拦截回环、私网、链路本地、组播、文档保留地址、IPv4 映射 IPv6 私网地址以及 NAT64、6to4、Teredo 等过渡前缀；重定向逐跳重新校验，并限制响应大小和超时。
+- `file_search` 只读访问本机文本文件（默认插件进程当前目录，可指定路径），跳过隐藏文件、依赖目录、敏感文件名/扩展名、二进制、符号链接和超过 1 MB 的文件，不发起任何网络请求；匹配路径与行内容会返回给模型，请勿对含密钥目录调用。
+- `githubPrefix` 仅接受无凭据、无查询参数、无片段的 `https://` 前缀，且只重写 `api.github.com`、`raw.githubusercontent.com`、`github.com` 的 `https` 地址；前缀代理主机和每一跳重定向仍校验公网地址，返回结果保留原始 GitHub URL，不会暴露代理地址。启用后代理可以看到请求 URL 与响应内容，请只在信任该代理时启用。
 - `scholar_fulltext` 只抓取 HTML、XML 或纯文本；PDF 不解析，只返回链接。
 - 搜索结果 URL 只允许 `http:` / `https:`，拒绝带用户名密码、控制字符或非网页协议。
 - 除 SerpApi 按供应商要求将 `api_key` 放在查询参数外，密钥只通过请求头发送，不写入日志或缓存键；缺密钥的来源不会发送空密钥请求。
@@ -185,7 +190,7 @@ node --check page/app.js
 node --test test.mjs
 ```
 
-当前 125 项离线测试全部通过。测试使用 mock `fetch`，不会消耗真实供应商额度；MCP 自检测试使用临时目录，不写真实 Magpie 配置。
+当前 130 项离线测试全部通过。测试使用 mock `fetch`，不会消耗真实供应商额度；MCP 自检测试使用临时目录，不写真实 Magpie 配置。
 
 ## 故障排查
 

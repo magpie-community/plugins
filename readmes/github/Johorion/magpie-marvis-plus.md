@@ -6,12 +6,12 @@
 
 ### QQ / 微信登录，本机 / 远程 uskey 签票；DeepSeek V4.1 Flash 1214、HY4-Flash 与 Qwen 3.8 27B 三条模型直连 Marvis 网关。
 
-[![version](https://img.shields.io/badge/version-0.3.0-111111)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.3.3-111111)](CHANGELOG.md)
 [![channel](https://img.shields.io/badge/channel-Marvis%20gateway-2f81f7)](#通道)
 [![models](https://img.shields.io/badge/models-3-6ea8fe)](#模型目录)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
-<sub>magpie-marvis-plus · 保留本地五种登录方式 · 支持 Windows 本机与 NAS / Linux 远程签票 · 基于独立重写版</sub>
+<sub>magpie-marvis-plus · 保留本地五种登录方式 · 支持 Windows 本机与 NAS / Linux 远程签票 · 独立实现版</sub>
 
 </div>
 
@@ -134,12 +134,12 @@ docs/                    架构、上游契约、模型目录、运维手册、�
 
 ## 已知限制
 
-- 非官方插件，上游协议来自桌面端分析、社区实现与本机实测，上游随时可能变更。
+- 非官方插件，上游协议来自桌面端分析与本机实测，上游随时可能变更。
 - uskey 真票在 Windows 上依赖本机 Python 3 worker 与厂商 SDK 动态库；动态库放在 `native/`，worker 启动前按 `native-manifest.json` 校验，缺失或校验失败时返回明确错误；没有 Python 时需要用 `MARVIS_PYTHON` 指定路径或先安装 Python 3。NAS / Linux 可设置 `MARVIS_USKEY_URL` 走远程签票。
 - 上游响应 `model` 字段曾从假标签改成槽位名，未来可能再次变化；回显映射只认目录里列出的假标签与槽位名，其它值透传，由 magpie 的 swapped 提示暴露真实变化。
 - 模型指纹结论来自 2026-12-16/17 的实测；上游路由变化后需要重新指纹验证。
 - 真实链路烟测通过 `scripts/probe-live.mjs` 人工触发，未在 CI 覆盖；本版离线测试与语法检查已通过，真实链路验收见 CHANGELOG。
 
-## 许可与来源
+## 许可
 
-MIT，见 [LICENSE](LICENSE)；修改与参考来源见 [NOTICE.md](NOTICE.md)。变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+MIT，见 [LICENSE](LICENSE)；Copyright (c) 2026 Johorion。资产与使用声明见 [NOTICE.md](NOTICE.md)。变更记录见 [CHANGELOG.md](CHANGELOG.md)。

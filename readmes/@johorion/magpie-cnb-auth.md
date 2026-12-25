@@ -215,7 +215,6 @@ CNB 的 AI Credit 按**组织**发放，AI 端点也挂在 `/{org}/{repo}/-/ai/.
 
 | 来源 | 用了什么 |
 |---|---|
-| [`411304344/opencode-cnb-account`](https://github.com/411304344/opencode-cnb-account)（MIT） | CNB 的设备码授权参数、双域名鉴权分工、AI 端点的 header 与「只吃流式」、额度三个接口的字段名、徽章判定字典、Cloudflare 的 UA 要求 —— 全部协议结论来自这份参考实现的实测记录 |
 | [`Johorion/magpie-plugin-scaffold`](https://github.com/Johorion/magpie-plugin-scaffold)（MIT） | 仓库结构、九钩子装配方式、`src/quota.mjs` / `refresh-lock.mjs` / `usage-cache.mjs` / `openai-sse.mjs`、检查与打分脚本 |
 | [magpie 插件文档](https://usemagpie.ai/docs/zh/plugins) | 钩子契约本身 |
 

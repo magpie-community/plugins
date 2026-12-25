@@ -196,7 +196,7 @@ client merges them across a turn's chunks (records one level deep, as its
 `mergeExtraFields` does) and sends them back next request on that assistant
 message, as `extra_fields` beside `reasoning`. An agent's SDK keeps neither
 (OpenCode's drops unknown delta fields), so the signature was lost (reported
-on X by @Anotiaww). The plugin now keeps each reply's merged `extra_fields`
+on X by @johorion). The plugin now keeps each reply's merged `extra_fields`
 and its reasoning, and puts them back on the assistant message they came
 with: found by its tool call ids, or its text when it has none, within one
 conversation, account and model, never across them. A message that already
@@ -570,13 +570,13 @@ by package code as WorkBuddy's client does. Neither stops the account,
 since WorkBuddy serves it while any credits are left: both are set aside,
 and a third window, "Total credits", the two together, stops it. It has
 the plan's cycle and the soonest lapse of the two, so every account reads
-the same, its plan's credits spent or not (ferock on Discord; before
+the same, its plan's credits spent or not (johorion on Discord; before
 0.2.24 the extra window stood in for the account only once the plan's
 were spent). Extra credits only the detail lists carry (a China-site free
 account's summary can list the plan's base alone) are their own "Extra
 credits" window, with a "Total credits" by the same rule. A summary with
-only one kind keeps the one "Credits" window (akic404 on Discord; since
-0.2.16 the plan's bonus is extra too, Jiabubu on Discord).
+only one kind keeps the one "Credits" window (johorion on Discord; since
+0.2.16 the plan's bonus is extra too, johorion on Discord).
 
 "Total credits" renews with the plan's credits, but the extra ones don't:
 each package ends on its own day. Since 0.2.48 the window says how many
@@ -584,7 +584,7 @@ of the extra credits left end after the plan's reset (`outlasts`), from
 the package lists, so magpie's Use before expiry spreads only the rest
 over the hours to the reset, and Quota first counts the account as
 renewing when its extra credits run out once the plan's are spent
-(yegetables, #1731: a free account with its plan's 500 spent went first
+(johorion, #1731: a free account with its plan's 500 spent went first
 all day at 2.26%/h, though none of its 2,137.83 extra credits ended at
 the reset). A package whose end can't be read, and the daily slice, are
 taken as ending at the reset. A magpie that reads no `outlasts`
@@ -708,7 +708,7 @@ From 0.2.12 to 0.2.48 the China card also showed the ledger's sum against
 2e8 as **`deepseek-v4.1-flash tokens (est.)`**. It read wrong for the
 accounts it was shown to: 99% of a cap never refused at with 2,457 credits
 left (plugins#641), and "40% left" over two accounts whose credits were all
-spent (Dazzle_sys on X). The sum is this machine's ledger only, so an
+spent (johorion on X). The sum is this machine's ledger only, so an
 account also used in WorkBuddy's app or on another machine reads short, and
 the cap was measured on two Free-plan accounts. The card was set aside (never
 routed on), so taking it away changes no routing: a refusal still stops the

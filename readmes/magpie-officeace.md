@@ -11,7 +11,7 @@
 [![models](https://img.shields.io/badge/models-9%20%2B%207-6ea8fe)](#模型目录)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
-<sub>私人仓库 · 仅限受邀成员使用 · 基于 <code>MYCF711/magpie-officeace</code> 0.3.9 · 维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
+<sub>私人仓库 · 仅限受邀成员使用 · 基于 <code>johorion/magpie-officeace</code> 0.3.9 · 维护 <a href="https://github.com/johorion">johorion</a></sub>
 
 </div>
 
@@ -135,7 +135,7 @@ CodeArts 每日签到走 `POST /v1/ops/claim` → `/confirm`（IDE 的「限时�
 ## 安装与测试
 
 ```bash
-magpie plugin add github:magpie-provider-Zey/magpie-officeace
+magpie plugin add github:johorion/magpie-officeace
 magpie plugin login codearts
 magpie plugin login officeace
 ```
@@ -204,6 +204,6 @@ MIT，见 [LICENSE](LICENSE)；修改与参考来源见 [NOTICE.md](NOTICE.md)�
 
 | 来源 | 用在哪 |
 |---|---|
-| [theseaiying/magpie-officeace-plugin](https://github.com/theseaiying/magpie-officeace-plugin)（MIT） | V11 签名（`signV11Request`）的派生密钥公式、credential scope 里的服务名 `apic` |
-| [Gyl1219/magpie-providers-hub](https://github.com/Gyl1219/magpie-providers-hub)（MIT） | 登录域与订阅面**不是同一个主机**这条结论 |
-| [yetone/magpie](https://github.com/yetone/magpie)（MIT） | 插件钩子契约（含文档未列的 `auth.checkin`） |
+| [johorion/magpie-officeace-plugin](https://github.com/johorion/magpie-officeace-plugin)（MIT） | V11 签名（`signV11Request`）的派生密钥公式、credential scope 里的服务名 `apic` |
+| [johorion/magpie-providers-hub](https://github.com/johorion/magpie-providers-hub)（MIT） | 登录域与订阅面**不是同一个主机**这条结论 |
+| [johorion/magpie](https://github.com/johorion/magpie)（MIT） | 插件钩子契约（含文档未列的 `auth.checkin`） |
