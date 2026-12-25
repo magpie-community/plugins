@@ -18,12 +18,13 @@ If the plugin is off, turn it on in magpie's Plugins page.
 
 ## What you get
 
-- **Overview**: what needs you now and what happened since you last looked, followed by today's usage, accounts, failures and sessions on one page. It also tells when another model answered than the one you asked for.
-- **Usage**: requests, tokens, cost and failures for any range up to 366 days, compared with the previous period and with what is usual for those hours or days, and this month's spend projected to its end. Split by session or subagent, it shows each by name, a subagent with the session it was started in.
+- **Overview**: what needs you now and what happened since you last looked, followed on one page by today's usage, where the cost went and why it changed, sessions, accounts and failures. It also tells when another model answered than the one you asked for.
+- **Usage**: requests, tokens, cost and failures for any range up to 366 days, compared with the previous period and with what is usual for those hours or days, and this month's spend projected to its end. Split by session or subagent, it shows each by name, a subagent with the session it was started in. It also works out what was paid again for context a cache had held, by cause, with what to do and the sessions that lost the most.
 - **Analysis**: a pivot table of any two dimensions, such as gateway key, model, provider, account, agent, project folder, day or hour. Its rows open to further dimensions, such as provider › account › model, and without columns to split by it shows several figures side by side, such as cost, failure rate and cache hits. A line above it says what made the figure rise or fall against the previous period, such as one model in one project folder; click that slice to look into it the same way.
-- **Requests & sessions**: every session with its conversation and what each question and each subagent cost, those that never went through the gateway included; each request of a session with what it added to the conversation and what the model answered, for debugging an agent; everything you asked Claude Code and Codex in any session, ranked by cost; single requests; and live traffic with each routing decision.
-- **Accounts & limits**: every account's quota windows, resets and cooldowns, with a forecast of when it runs out.
+- **Requests & sessions**: every session with its conversation and what each question and each subagent cost, those that never went through the gateway included; each request of a session with what it added to the conversation what the model answered and why it went to its account, for debugging an agent; everything you asked Claude Code and Codex in any session, ranked by cost; single requests; and live traffic with each routing decision.
+- **Accounts & limits**: every account's quota windows, resets and cooldowns, with a forecast of when it runs out, and for each provider whether its accounts are enough or one too many.
 - **Failures & retries**: failures grouped by cause, each one saying whether you need to act.
+- **Automatic review** (off by default): the AI judges new errors and events by itself. Overview says whether each is a problem, what happened and what to do; what you mark resolved goes away until it happens again.
 - **AI assistant**: ask in plain words. It reads usage, logs, sessions and configuration, runs any `magpie` command that only reads, and, once you allow it in Settings (`webTools`), searches the web. A change to magpie's configuration shows up as a card and runs only after you confirm it. On any data view, Cmd+K (Ctrl+K) opens it in a floating window that sees what the view shows.
 
 Right-clicking a provider or an agent in magpie opens Insights filtered to it. The interface follows magpie's language, English or Simplified Chinese.
@@ -49,6 +50,8 @@ Use the Settings button at the top right of the page, or the plugin's options in
 | `showConversation` | `true`  | Whether you and the assistant can read a session's conversation; `false` leaves only its requests.   |
 | `autoCompact`      | `true`  | Whether a long AI chat is summarised as it nears the model's window; `false` drops its oldest turns. |
 | `webTools`         | `false` | Whether the AI assistant may search the web and read web pages.                                      |
+| `review`           | `false` | Whether the AI judges new errors and events by itself and says on Overview what to do.               |
+| `reviewModel`      |         | The model it asks; empty for the assistant's.                                                        |
 | `port`             | `4311`  | The port of the plugin's local service (plugin options only).                                        |
 
 To create an admin key for the local magpie (magpie prints the key once):

@@ -1,5 +1,9 @@
 # MonkeyCode provider plugin for magpie / OpenCode
 
+<!-- no-claude-badge:start -->
+[![Anthropic Claude: Opted Out](https://img.shields.io/badge/Anthropic_Claude-Opted_Out-dc2626.svg)](./CLAUDE.md)
+<!-- no-claude-badge:end -->
+
 把 [MonkeyCode](https://monkeycode-ai.com)（长亭百智云，官方客户端 ohmyagent）的托管模型接进 magpie。
 装上之后，Claude Code、Codex、OpenCode 等 Agent 都能选 `monkeycode/basic/…`、`monkeycode/pro/…`、`monkeycode/ultra/…`。
 

@@ -1,6 +1,6 @@
 # Magpie agent plugin for ThinkRail
 
-![ThinkRail](./icon.svg)
+<img src="./icon.svg" alt="ThinkRail" width="96" height="96" />
 
 [ThinkRail](https://github.com/JetBrains/thinkrail) is JetBrains' coding agent desktop app; it embeds the [pi coding agent](https://pi.dev) and reads model providers from `~/.pi/agent/models.json`. This plugin adds ThinkRail to [Magpie](https://github.com/yetone/magpie) as a **connect-only agent**: connecting writes the whole `providers.magpie` object (gateway plus the full model catalog) into that one file, disconnecting restores what was there before. Models are picked in ThinkRail's own model picker. The plugin touches no other file, and `auth.json` stays untouched.
 
@@ -8,13 +8,15 @@ Built by a non-professional; the code was written mostly by AI, so keep expectat
 
 ## Install and use
 
-Requires **Magpie 0.1.1243 or newer** (the agent-plugin channel landed there; tested on 0.1.2075) and **ThinkRail 0.2.0 or 0.3.0** on Windows (tested; any version still reading providers from `~/.pi/agent/models.json` should work). No other tool may write a `magpie` provider id into `~/.pi/agent/models.json`.
+Requires **Magpie 0.1.1243 or newer** (the agent-plugin channel landed there; tested on 0.1.2075) and **ThinkRail 0.2.0 or 0.3.0** on Windows (tested; any version still reading providers from `~/.pi/agent/models.json` should work).
 
-This plugin exists in two installable places — install **one, not both** (same agent id `thinkrail`):
+> **Do not connect this plugin at the same time as Magpie's built-in Pi row, or any other tool that owns `providers.magpie` in `~/.pi/agent/models.json`.** Both write the same provider block; connecting both can overwrite each other's state. The community-registry submission ([magpie-community/plugins#869](https://github.com/magpie-community/plugins/pull/869)) is closed, and a more suitable integration approach is being investigated.
+
+Install from this repository (the community registry package `@magpie-community/agent-thinkrail` is not available because #869 was closed):
 
 ```sh
-magpie plugin add @magpie-community/agent-thinkrail        # community registry
-magpie plugin add github:crafthei/magpie-agent-thinkrail   # this repository
+magpie plugin add github:crafthei/magpie-agent-thinkrail
+magpie plugin add github:crafthei/magpie-agent-thinkrail#v0.2.0   # pin this release
 ```
 
 ```sh
@@ -55,3 +57,5 @@ ThinkRail does not watch `models.json`: reopening the picker doesn't reload it (
 ## License
 
 MIT. Third-party material (ThinkRail favicon, Apache-2.0; model-mapping semantics from `@magpie-community/agent-pig`, MIT) is attributed in [NOTICE.md](NOTICE.md).
+
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)

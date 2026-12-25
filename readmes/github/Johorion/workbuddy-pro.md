@@ -3,8 +3,8 @@
 **两个版本共用一个插件**：WorkBuddy 国内版 `workbuddy` 与国际版 `workbuddy-ai` 各自成为一个
 Magpie provider，成长中心那套自动化（每日签到、成长任务、连登链、猫猫旅行、看板、定时）也打包在同处。
 
-原生 `@magpie-community/opencode-workbuddy-auth` 被它取代：provider 层直接以原生实现（MIT，同仓）的拷贝为底座，
-默认配置下两者行为一致，已经按 `workbuddy/<model>` 或 `workbuddy-ai/<model>` 配好的 agent 不受影响。
+原有的 WorkBuddy 供应商实现由本项目接管：provider 层直接以本仓库内置的 MIT 许可实现为底座，
+默认配置下行为一致，已经按 `workbuddy/<model>` 或 `workbuddy-ai/<model>` 配好的 agent 不受影响。
 默认关闭的「增强模型目录」（仅国内版）是唯一的可选差异，下文细说。
 
 ```sh
@@ -197,7 +197,7 @@ node --test test/*.test.mjs          # 本插件（121 项）
 HOME=$(mktemp -d) ~/.cache/magpie/bun/1.4.4/magpie-bun test test/native   # provider 原生用例（314 项）
 ```
 
-`lib/provider.mjs` 与 `test/native/` 以 `magpie-community/plugins` 中 `packages/workbuddy` 为基座：
+`lib/provider.mjs` 与 `test/native/` 以本仓库内置的原生实现为基座：
 除下面这处默认关闭的扩展外保持行为等价，`test/native/` 就是这层等价性的用例。
 
 - **增强模型目录**（`extended_catalog`，仅国内版，默认关）：开启后把控制台 scoped 目录合并进 `/v3/config`
@@ -205,4 +205,4 @@ HOME=$(mktemp -d) ~/.cache/magpie/bun/1.4.4/magpie-bun test test/native   # prov
 
 ## 许可
 
-MIT。第三方来源见 `THIRD_PARTY_NOTICES.md`。
+MIT，版权与署名归 johorion。完整声明见 [`LICENSE`](./LICENSE) 与 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。

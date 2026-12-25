@@ -14,8 +14,11 @@
 - 票面的店面名称、小票标题、周期与时间、费用总额、模块标题、明细正文、明细数值、条码与落款共 8 个区域可以分别指定字体或跟随默认字体。
 - 最多上传 12 个自定义 WOFF2、WOFF、TTF、OTF 字体，支持预览、移除与自动回退；字体会保存为插件资源并在预览和导出时加载。
 - 支持 PNG、JPEG、WebP 和 SVG 导出。票面以 720 px 固定排版，1×、2×、3×、4× 分别导出 720、1440、2160、2880 px 宽度，所有文字、间距与条码等比例放大。
-- 设置面板按导出、内容、字体、外观、模块五类组织，支持键盘切换；手机优先显示筛选和小票，设置默认收起，预览随屏幕等比例缩放。
+- 支持将当前渲染的小票 PNG 直接复制到剪贴板。
+- 设置面板按导出、内容、字体、外观、模块和模型六类组织，支持键盘切换；窄屏使用精简区间按钮和上下布局，桌面面板悬停在页首且超出视口时独立滚动。
 - 相同模型 ID 跨供应商、跨应用合并费用、调用次数与 Token，模型分项只显示模型 ID。
+- 在“模块”设置中可从 Magpie 实际用量和 new-api 模型目录下拉选择上游 ID，用可删除标签归并并自动匹配官方价格模型（例如 `deepseek` → `deepseek-flash`）；卡片展示模型说明、标签、当前时段单价和归并后的区间估算。价格表可手动重新读取，且支持改选价格模型。
+- 模型目录、供应商目录与价格表通过本地页面服务的会话保护接口读取；按 new-api 的表达式规则估算已知模型费用。按 UTC 时段变化的表达式只能按当前时段估算聚合用量，无法从日汇总还原逐次调用的历史费率。
 - 默认小票标题会随日、周、月、全部和自定义区间变化，填写其他标题时保留用户文案。
 
 ## 安装
@@ -36,33 +39,47 @@ magpie plugin add https://github.com/ikenxuan/magpie-plugin-receipt.git
 
 安装后，在 Magpie 侧边栏的插件页面中打开“费用小票”。插件会自己启动页面服务，用户不需要单独启动 Node 服务。
 
-### 克隆后使用
+### 从开发分支本地构建
 
 ~~~bash
-git clone https://github.com/ikenxuan/magpie-plugin-receipt.git
-magpie plugin add ./magpie-plugin-receipt
+git clone --branch dev https://github.com/ikenxuan/magpie-plugin-receipt.git
+cd magpie-plugin-receipt
+npm ci
+npm run build
+magpie plugin add ./dist
 ~~~
 
-仓库已经包含编译后的 page/app.js，因此克隆后可以直接交给 Magpie 使用。只有修改页面源码或扩展时才需要安装开发依赖并重新构建。
+Magpie 安装 `main` 分支上的构建产物。开发分支只保留 TypeScript 源码；本地调试时先构建，再将 `dist` 目录交给 Magpie。
 
 ## 开发
 
-要求 Node.js 20 或更高版本。
+使用 `package.json` 中列出的 Node.js 版本范围。
 
 ~~~bash
-npm install
+npm ci
+npm run typecheck
 npm run build
 npm test
+npm run test:ui
 npm run check
+npm run verify
 ~~~
 
-npm run build 使用 esbuild 将 page/app.mjs、page/core.mjs 和扩展入口编译成 Magpie 页面可加载的经典脚本 page/app.js。
+页面与服务源码使用严格 TypeScript。`npm run build` 使用 `tsdown` 分包生成 `dist` 中的 Magpie 安装包；`npm run verify` 执行类型检查、核心和服务测试、隔离浏览器页面测试与构建产物检查。
+
+### 分支与自动发布
+
+- `dev` 是开发源码分支，包含 TypeScript、样式、测试和构建工具。
+- 推送 `dev` 后，GitHub Actions 安装锁定依赖并运行 `npm run verify`。
+- 验证成功后，工作流把 `dist` 内容发布到 `main` 根目录。`main` 只保留 Magpie 所需的 `package.json`、入口、服务、页面资源、README 和许可证。
+- Magpie 的 GitHub 安装命令使用默认分支 `main`。不要直接把开发源码推到 `main`。
+- GitHub 仓库 Actions 设置需要允许工作流写入内容；若 `main` 有分支保护规则，需要允许该工作流更新分支。
 
 ## 扩展模块
 
-在 page/extensions.mjs 中注册本地数据源和小票模块。数据源只应读取用户明确配置的本地数据，页面会给每个数据源 10 秒超时，并把异常显示在对应模块中。
+在 `page/extensions.ts` 中注册本地数据源和小票模块。数据源只应读取用户明确配置的本地数据，页面会给每个数据源 10 秒超时，并把异常显示在对应模块中。
 
-~~~js
+~~~ts
 export const dataSources = [
   {
     id: "billing",
@@ -126,20 +143,22 @@ npm run build
 ## 目录
 
 ~~~text
-index.mjs                 Magpie PageService 入口
-server.mjs                页面服务、资源上传和导出接口
+index.ts                  Magpie PageService 源码入口
+server.ts                 页面服务、资源上传和导出接口
 page/index.html           页面跳转入口
 page/app.html             小票页面结构和侧边栏设置
-page/app.mjs              页面交互、Magpie 读取和导出逻辑
-page/app.js               已构建的 Magpie 可加载脚本
-page/core.mjs             日期、汇总、模块和条形码逻辑
-page/extensions.mjs       可插拔数据源和模块入口
+page/app.tsx              React 页面交互、Magpie 读取和导出逻辑
+page/core.ts              日期、汇总、模块和条形码逻辑
+page/extensions.ts        可插拔数据源和模块入口
 page/style.css            小票和控制栏视觉样式
 page/fonts/               随插件分发的字体及许可证
+page/workspace.tsx        HeroUI 设置控制面板
 tests/                    核心逻辑和页面服务测试
-scripts/build.mjs         页面构建脚本
-scripts/check.mjs         发行文件检查
+scripts/build.ts          tsdown 页面与服务构建脚本
+scripts/check.ts          发行文件检查
 ~~~
+
+`dist/` 是本地构建输出；GitHub Actions 会把其内容同步到发布用的 `main` 分支。开发工作从 `dev` 分支开始。
 
 ## 许可
 

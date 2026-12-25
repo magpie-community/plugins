@@ -4,9 +4,10 @@ A magpie provider plugin that makes **QwenWork** desktop subscription models ava
 agent as `qwenwork/<model>`. It adopts the signed-in QwenWork desktop app account, mints a MaaS
 access key from the gateway, and routes each model to the endpoint family it speaks.
 
-> Status: v0.3.0. 110 offline tests green on node 20/22/24 and bun. Live checks on 2026-11-27 passed
-> for credential adoption, minting, chat streaming, tool calls, Anthropic Messages, the quota card
-> and the daily check-in hook.
+> Status: v0.4.0. 119 offline tests green (1 live-gated skip) on node 20/22/24 and bun. Live checks on
+> 2026-11-27 passed for credential adoption, minting, chat streaming, tool calls, Anthropic Messages,
+> the quota card and the daily check-in hook; re-validated on 2026-12-25 against QwenWork 2.1.0
+> (adopt, mint, catalog, quota pass; model calls blocked mid-pass by the account's credit expiry).
 
 ## Models
 
@@ -17,6 +18,7 @@ access key from the gateway, and routes each model to the endpoint family it spe
 | `gpt-6.1-sol`        | openai chat-completions | 1x      | `@ai-sdk/openai-compatible` |
 | `qwen4-max`          | anthropic messages      | 1.4x    | `@ai-sdk/anthropic`         |
 | `qwen3.8-max`        | openai chat-completions | 1.9x    | `@ai-sdk/openai-compatible` |
+| `minimax-m4`         | anthropic messages      | 0.72x   | `@ai-sdk/anthropic`         |
 | `deepseek-flash`     | openai chat-completions | 0.2x    | `@ai-sdk/openai-compatible` |
 | `glm-5.3-flash`      | openai chat-completions | 0.2x    | `@ai-sdk/openai-compatible` |
 | `kimi-k3.1-pro`      | openai chat-completions | 2.6x    | `@ai-sdk/openai-compatible` |
@@ -24,9 +26,9 @@ access key from the gateway, and routes each model to the endpoint family it spe
 
 The live catalog comes from `GET /api/desktop/chat-modes` (60 second cache). The catalog contains
 duplicate keys across tiers (standard + frontier); the plugin keeps the first enabled entry per key
-in server order, which matches the account's tier defaults. A 2026-11-27 snapshot is built in as a
-fallback for the signed-out state and for catalog outages, stamped with the
-`magpie.fellBack` marker.
+in server order, which matches the account's tier defaults. A 2026-12-25 snapshot (QwenWork 2.1.0,
+10 unique models incl. `minimax-m4`) is built in as a fallback for the signed-out state and for
+catalog outages, stamped with the `magpie.fellBack` marker.
 
 ## Install
 
@@ -47,10 +49,25 @@ In the app: **Plugins -> Add plugin** -> paste the folder path or package name.
 | **Paste a session token** | the session token from `auth-v2.dat`    | validates the token by minting a MaaS key (costs no credits); useful for non-standard installs                                                          |
 
 The adopted session is reread from disk on every mint, so as long as the desktop app keeps
-`auth-v2.dat` fresh the plugin keeps working without re-login. A disk session is trusted while it
-has more than 5 minutes of validity left; adoption during sign-in requires 2 minutes, so a dying
-session always gets re-verified by a fresh mint. Nothing is ever written to QwenWork
-files, and the refresh-token flow is never called (the app owns it).
+`auth-v2.dat` fresh the plugin keeps working without re-login. A disk session is only used for the
+Magpie account it belongs to (matched by email, or by the stored token's claims when metadata has no
+email); when the desktop app is signed into another account, the account falls back to the token
+captured at its own sign-in. Mints, usage, catalog and check-in state are kept per account. The
+desktop app holds one signed-in account at a time, so to add another account sign into it in the
+desktop app first, then add it in Magpie. A disk session is trusted while it has more than 5 minutes
+of validity left; adoption during sign-in requires 2 minutes, so a dying session always gets
+re-verified by a fresh mint. Nothing is ever written to QwenWork files, and the refresh-token flow is
+never called (the app owns it).
+
+**Re-authenticating an existing account:** the **Read the desktop app** method always adopts
+whichever account is currently signed into the desktop app. If you click "Sign in again" on a
+Magpie account while the desktop app is signed into a different account, the plugin adopts that
+other account and the host replaces the Magpie account's stored key and metadata with it, so both
+Magpie accounts point to the same QwenWork account. Before re-authenticating an existing account,
+switch the desktop app to that account first, or use **Paste a session token** for that account.
+Cache expiry on its own is safe: each account refreshes with its own stored token and ignores a
+desktop session that belongs to another account; only the sign-in flow adopts the current desktop
+account.
 
 ## Daily check-in
 

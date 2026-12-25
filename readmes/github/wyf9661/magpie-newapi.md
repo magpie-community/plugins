@@ -28,6 +28,8 @@
 
 站点可在 `accounts.json` 配置可选的 `checkinSite`（如 `https://checkin.example.com`；校验规则与 `siteUrl` 相同：HTTPS、无 userinfo/query/hash）：签到状态、签到领取、Turnstile sitekey 与签到临时额度改走该地址；留空时与 API 站点同源。添加站点时也会询问该字段（可留空）。
 
+签到搬进同源网页表单的站点（例如 Birdman 的 `/quest/`）可设 `checkinFormat: "quest"` 并配 `checkinCookie`（登录后的 Cookie 头，可打印 ASCII、≤4096 字符），或改配 `checkinUsername` + `checkinPassword`（两者必须同时给）——两者至少有一样；写回的新 cookie 固定带 `new_api_has_session=1` 提示位。该格式不调 `/api/user/checkin`：GET `{checkinSite 或 siteUrl}/quest/`，页面出现「已签 … 明天零点」即今日已签；否则从服务端渲染的 `form#checkin` 取 action 与隐藏字段，用 `solver` 解页面 `data-sitekey` 的 Turnstile，把 token 填进 `cf-turnstile-response` 后按 `application/x-www-form-urlencoded` POST，只跟随同源跳转并读回已签文案才算成功。`checkinCookie` 只发给签到站同源请求；`checkinFormat` 缺省为 NewAPI 标准流程。Cookie 只在 `accounts.json`/hub.update 配置，列表只回显 `checkinCookieConfigured`，不返回明文。 会话过期（401/跳转/登录墙）时，如配了 `checkinUsername` + `checkinPassword`（两者同时给，仅 quest 格式；列表只回显 `checkinLoginConfigured`），插件会用 `solver` 解 `/api/user/login` 的 Turnstile 重新登录，再用面板 access_token 调 `/quest/site-login` 换新的 `quest` cookie，写回 `accounts.json` 后重试一次签到；没配凭据时仍报 login 让用户更新 cookie。
+
 ## 兼容、安全与回退
 
 - 保留插件 ID `newapi-checkin` 和 `<Magpie config>/newapi-checkin/` 数据目录、全部既有站点、签到历史、旧 provider 和路由组；插件注册不改写 `providers.json`。

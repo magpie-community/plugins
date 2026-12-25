@@ -98,11 +98,14 @@ Amazon Quick chat service (direct OAuth session)
   context block is lifted by its tag name, whatever language the user writes
   in.
 - Lifts a reminder block off the request message too. Claude Code opens every
-  turn with a fresh reminder (hook output, task notices, the instruction file
-  again) and puts the user's words after it; a reminder left in the request
-  became the text of the turn and the model answered the reminder instead of
-  the question. A reminder that sits after the user's own words is lifted as a
-  block and the user's words stay the request.
+  turn with a fresh reminder (hook output, the instruction file again) and
+  puts the user's words after it; a reminder left in the request became the
+  text of the turn and the model answered the reminder instead of the
+  question. A reminder that sits after the user's own words is lifted as a
+  block and the user's words stay the request. One kind of reminder is not
+  lifted: a reminder that holds nothing but background task notices is an
+  event of the conversation and stays where it arrived, written out as plain
+  text (the "Background task notices" row of the feature list).
 - Lifts the client's context out of every user message in the history, not
   only the first one: hook reports (`PreToolUse:Write hook additional
   context: …`) and the client's own "You are powered by the model …" line.
@@ -186,7 +189,9 @@ cannot be turned into a claim that the machine is offline.
 | Account change mid-conversation | The gateway moves a conversation to another account when the one that served it rests, runs out of its allowance or fails; Quick keeps a thread on its own account's tenant only. The session entry is also stored under a key shared by every account, so the next request finds it, and sees which account holds the thread. If that account can still serve, the request is passed to it and goes on in the same thread; if not, the conversation is carried on as a thread of the asked account: the new thread is opened with a work log of the conversation so far (see History replay). Verified live on a two-turn session moved between two accounts of two tenants |
 | Tool set changes | When the client's tool list changes mid-conversation (an MCP server connects, a subagent runs with fewer tools), the device is re-registered in place under the same outpost id and the skill is reloaded on the same thread, so the history is not replayed |
 | History replay | When a request really has to start a new thread, the conversation goes there in one message after the priming turn: a work log of what the user asked, what the model said and what its tools returned, then the newest user message, or a request to go on when tools have already run for it. The opening message and the newest entries are kept; what does not fit the frame is left out between them and counted in the text |
-| Long instructions | An oversized client system text is clipped keeping both ends, with the cut stated; the lifted instruction file (AGENTS.md / CLAUDE.md) is reserved whole up to half of the budget |
+| Long instructions | A client system text over the frame budget is fitted section by section, split at its headings and tags. The longest sections are shortened first: a list keeps the opening of each long entry, prose keeps its opening and its end, and each carries a note with the bytes left out. Native path, when the request carries tools: the note also gives a part number, a line at the top names the shortened sections by part number and heading, and the model reads any part back in full with the tool `read_omitted_instructions`, which the plugin answers itself in pages of at most 16 KB; nothing runs on your machine. When there are too many sections to keep 700 bytes of each, the longest keep only their heading and the note, and the text is clipped in its middle only when not even the headings fit. Without the read-back tool, and on the text-convention path, a text whose sections cannot keep 700 bytes each is clipped in its middle. The lifted instruction file (AGENTS.md / CLAUDE.md) is fitted the same way within its own share: at least half of the budget, more when the rules behind it need less, and never more than 32 KB |
+| Background task notices | Claude Code reports a finished subagent or background task in a message that holds only a reminder. That notice stays in the conversation where it arrived, as `Result of background task <id> (<status>):` followed by the summary and the result, and is not lifted into the instruction channel. Native path: a notice that arrives together with a tool result is sent as a turn of its own after the waiting turn has its result |
+| Message sent mid-turn | Native path: when a new user message arrives while the model is still working, the plugin waits for the running turn to end (up to 90 seconds) and then sends the message as a new turn. The sentence of Claude Code's wrapper that names the client is not sent upstream |
 | Usage limit | Quick's "You've reached your usage limit" reply and upstream quota errors return 429 `rate_limit_error`; the account cools down until its usage window resets, so the gateway moves to the next account at once. The text names the bucket that binds: `(session window)` or `(monthly allowance)` |
 | Content check | Native path: Quick's "did not pass our automated check" reply returns 400 `content_filter`; it is not re-sent and the account is not switched. Text-convention path: a reply that is only that message returns 400 `content_filter` (`invalid_request_error`) instead of a 200 reply; if stream headers were already sent, the stream ends with a `content_filter` error event; the blocked turn is never re-sent on a fresh thread |
 | Offline claims | Routing text states the session's device name and the exact prefix of its tools, says the device is connected and working, and forbids calling it offline. A turn that opens by calling the connected device offline, or that ends without a tool call after Quick's `no connector id` error, is repaired on the same thread first: the device is registered again under its id and the model is told the exact names. Only if that fails too is the request started over on a fresh thread (once). After the error shows up in the reasoning, a turn has 45 seconds to call a tool before it is repaired; reasoning that quotes the error and then calls a tool is a recovery and is delivered unchanged |
@@ -256,7 +261,7 @@ magpie-aws-quick-native/
 ├── serve-isolated.mjs  # standalone test proxy (three endpoints, private session copy)
 ├── probe-e2e.mjs       # scripted agent-loop probe against the isolated proxy
 ├── real-tools-core.mjs # realistic client tool catalog used by the probe
-├── test/               # 135 files, 1080 node --test regression cases
+├── test/               # 140 files, 1140 node --test regression cases
 └── docs/               # project mark
 ```
 
@@ -394,7 +399,7 @@ explicitly passed `log` option still wins.
 ## Testing
 
 ```bash
-npm test    # node --test test/*.test.mjs (1080 cases, no real account needed)
+npm test    # node --test test/*.test.mjs (1140 cases, no real account needed)
 bun test    # the same suite under bun
 ```
 

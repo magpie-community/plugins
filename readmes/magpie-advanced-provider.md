@@ -116,6 +116,9 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `headers` | 固定上游请求头，全局 < 模板 < 供应商按名称覆盖；签到请求同样沿用 |
 | `models` | 模型列表与别名；省略时从上游获取 |
 | `maxMessages` | 超过该消息数时压缩，`0` 关闭 |
+| `maxRequests` | 每个上游 session ID 可用的模型调用次数，`0` 关闭轮换 |
+| `postCompactionInput` | 设为 `true` 发送「继续」，或填写自定义文本。默认关闭 |
+| `postCompactionEvents` | 追加时机，可选压缩后 `compaction`、轮换后 `sessionRotation` 或两者，默认仅压缩后 |
 | `contextWindowPrompt` | 节约上下文提示词，`{n}` 替换为 `maxMessages` |
 | `compactionTargetRatio` | 压缩后保留比例，默认 `0.5` |
 | `balance` | 余额查询方式，见[余额](#余额) |
@@ -190,14 +193,24 @@ NewAPI / AnyRouter 必须填写 `balance_key`。填用户 ID 时写成 JSON：
 
 ## 压缩
 
-消息数超过 `maxMessages` 时压缩，顺序为原生压缩 → 摘要 → 打包。
+消息数超过 `maxMessages` 时，Responses 依次尝试原生压缩、摘要和打包。Chat 与 Anthropic 从摘要开始。上游 session ID 按 `maxRequests` 独立轮换，同供应商的压缩、摘要也消耗调用次数。
+
+在配置页的「压缩策略」中，将「追加用户输入」设为「内置提示词」或「自定义」，再选择「追加时机」。以下配置在压缩或轮换后发送一条内容为「继续」的用户消息。
 
 ```json
-"maxMessages": 80,
-"contextWindowPrompt": "当前自动压缩窗口为 {n} 条消息。超过窗口后历史会自动压缩。"
+{
+  "maxMessages": 80,
+  "maxRequests": 80,
+  "postCompactionInput": "继续",
+  "postCompactionEvents": ["compaction", "sessionRotation"],
+  "contextWindowPrompt": true
+}
 ```
 
-- 连续空文本消息在转发前移除。
+- 用户新指令触发压缩时，插件保留原指令，跳过自动追加。强制压缩、压缩时同时轮换 session ID 也遵守此规则。
+- 工具结果全部返回后触发压缩，或单独轮换 session ID 时，按所选时机追加。同一次请求最多追加一次。
+- 消息窗口已满时，插件会把追加内容合并到末条用户消息。末条消息无法合并，或仍有工具结果待返回时，跳过本次追加。
+- 压缩通知仅向客户端显示。转发历史前会清理通知和空文本消息，保留空的工具结果。
 - 压缩期间流式请求会发送保活。
 - 压缩详情见[开发文档](docs/development.md)。
 

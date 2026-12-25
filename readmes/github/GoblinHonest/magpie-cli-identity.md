@@ -55,8 +55,10 @@ magpie plugin add github:GoblinHonest/magpie-cli-identity
 - 插件通过 `chat.headers` 把 Magpie 的会话 ID 以内部头桥接进 `fetch`，出站前剥掉；Codex 画像据此统一 `session-id` / `thread-id` / `x-codex-window-id` / `prompt_cache_key` / `client_metadata.x-codex-window-id`，多轮对话缓存归属一致。
 - 版本刷新器按需启动：只有某张卡片真正发生请求（`loader`）或手动刷新模型时，它对应的 `VersionManager` 才会启动后台定时轮询；仅仅安装插件不会同时打 5 家 npm/stable 接口。
 - 6 张卡片**没有任何写死的预置模型**：添加账号后插件直接请求中转站的 `/models` 接口（Anthropic 走 `<base>/models`，OpenAI 系走 `<base>/models`），上游返回什么模型 ID 和名称就原样显示什么（包括上游带 `group/…` 或 `<provider>/…` 前缀的 ID，不做重命名或模拟）。拉取请求不带 `anthropic-version` 或 `claude-cli/` UA，避免触发上游 Magpie 网关的「Claude Code 模型发现模式」改写非 Claude 模型 ID。
-- 上次拉取到的真实列表缓存在 `~/.config/magpie/plugins/cli-identity/<key>-models-*.json`，供纯本地查询（`ctx.local`）或上游暂时不可达时兜底（失败兜底带 `magpie.fellBack` 标记，不会覆盖 Magpie 已保存的列表）。用户在卡片里手动「添加模型 ID」依然可用（由 Magpie 核心合并）。
-3. 添加账号后自动从中转站 `/models` 拉取真实模型列表，也可以随时点「重新获取模型」刷新；若上游不提供 `/models`（部分纯 Code Assist 上游），可在「添加模型 ID…」手动输入。
+- **模型能力元数据来自 models.dev 目录**，不依赖中转站 `/models` 是否返回这些字段：上下文长度、最大输出、推理能力、思考强度档位（映射为 Magpie 的 `variants`）、图片/PDF 输入与温度支持，按归一化后的模型 ID（去掉 `provider/`/`group/` 前缀、日期后缀、`[1m]`、Bedrock 前缀、点/横线差异）查询。插件内置一份精简快照，并在后台按周期从 `https://models.dev/api.json` 刷新后原子替换内存与磁盘缓存（默认 7 天，失败保留旧快照）；请求路径只读内存快照，从不等待网络。查不到目录的模型回退到中转站 `/models` 返回的字段，再回退到保守默认值（上下文 200000 / 输出 64000，不默认声明推理或图片能力）。
+- 中转站完全不提供 `/models`（404/405/501）且本地没有任何模型记录时，回退到 models.dev 对应官方 provider 的模型列表（Claude → `anthropic`，Codex → `openai`，Gemini/Antigravity → `google`，Grok → `xai`，OpenCode → `opencode`）；临时故障仍按失败兜底处理。
+- 上次拉取到的真实列表缓存在 `~/.config/magpie/plugins/cli-identity/<key>-models-*.json`（v2 格式，只保存中转站实际返回的字段），供纯本地查询（`ctx.local`）或上游暂时不可达时兜底（失败兜底带 `magpie.fellBack` 标记，不会覆盖 Magpie 已保存的列表）。用户在卡片里手动「添加模型 ID」依然可用（由 Magpie 核心合并）。
+3. 添加账号后自动从中转站 `/models` 拉取真实模型列表，也可以随时点「重新获取模型」刷新；若上游不提供 `/models`（部分纯 Code Assist 上游），会回退到 models.dev 官方列表，也可以在「添加模型 ID…」手动输入。
 4. 客户端任选协议（Anthropic Messages / OpenAI Chat / Responses / Gemini）请求对应 `<provider-id>/<model>`，Magpie 会翻译成该卡片声明的上游协议后进入插件 `fetch`，再由插件打上对应 CLI 的出站指纹。
 
 ## 配置（Plugin Options）
@@ -68,6 +70,9 @@ magpie plugin add github:GoblinHonest/magpie-cli-identity
   "cliVersion": "",                 // 固定版本 semver；非空时跳过自动刷新（全局或按 profile）
   "refreshIntervalMs": 86400000,    // 版本刷新周期（最小 1 分钟，默认 24h）
   "discoverModels": true,           // 手动刷新模型时是否请求上游 /models
+  "catalog": true,                  // 是否用 models.dev 目录补全模型能力；false 时只用中转站字段
+  "catalogRefreshMs": 604800000,    // 目录后台刷新周期（最小 1 小时，默认 7 天）
+  "catalogList": true,              // 中转站没有 /models 时用 models.dev 官方列表兜底
   "extraHeaders": {},               // 附加自定义头（不允许覆盖 auth / UA / content-type）
   "profiles": {
     "claudeCode": {
@@ -89,12 +94,15 @@ magpie plugin add github:GoblinHonest/magpie-cli-identity
 
 版本缓存写在 `~/.config/magpie/plugins/cli-identity/<key>-cli-version.json`（若设置了 `XDG_CONFIG_HOME` 则在其 `magpie/plugins/cli-identity/` 下），重启后先读缓存，未命中用内置基线版本。
 
+models.dev 目录快照缓存写在同目录的 `models-dev-catalog.json`；仓库内置快照为 `src/catalog-data.json`，随包发布以便离线首次使用。目录数据来自 [models.dev](https://models.dev)（MIT License，Copyright (c) 2025 models.dev），归属说明见 `THIRD_PARTY_NOTICES.md`。
+
 ## 边界与安全
 
 - **不做 uTLS / TLS 指纹伪装**：出站 TLS 由 Bun `fetch` 的 TLS 栈决定；若供应商严格校验 JA3/JA4，需要在原生代理层（如 CPA 的 uTLS 传输）解决。
 - **上游协议要匹配**：Codex / Grok 画像强制向上游发 `stream: true` 的 Responses 请求；Claude Code 画像发 Anthropic Messages；Gemini / Antigravity 画像发 Code Assist `v1internal` 流式信封。把只支持 Chat Completions 的中转填给 Codex 卡片会收到上游 404/400，这是上游协议限制而非指纹问题。
 - **凭证安全**：`loader().fetch` 校验目标 origin 必须与该账号 Base URL 的 origin 一致，跨 origin 直接返回 403，绝不把 API Key 发往其它域名；出站前剥掉 `x-magpie-*`、`cookie`、网关自己的 `authorization` / `x-api-key`。
-- **失败开放**：版本刷新失败保留上一次有效版本；单个供应商加载或请求失败不影响其它卡片。
+- **模型能力是官方口径**：models.dev 给的是模型目录中的名义能力（例如某些 1M 上下文可能需要凭据或 beta 头支持），中转站实际限制可能更小；`/models` 返回更准确字段时可通过 `catalog: false` 改用中转站字段。
+- **失败开放**：版本刷新失败保留上一次有效版本；目录刷新失败保留上一次有效快照；单个供应商加载或请求失败不影响其它卡片。
 - 模拟指定客户端可能违反部分上游的服务条款，请仅用于你自己有权使用的中转与账号。
 
 ## 开发与测试
@@ -109,6 +117,7 @@ npm run check   # node --check 全部源文件 + node --test
 - CPA xxHash64 / `cch` 官方向量、`cc_version` 3 位指纹、beta 门控与顺序、system 幂等；
 - 6 家 CLI 的请求头、请求体 / Code Assist 信封、OpenCode gzip 往返；
 - 各 CLI 版本校验规则（Claude 8 平台包、Codex npm-alias、Grok stable 文本、OpenCode stable JSON 与 `2.4.4` 下限、Gemini 纯 JS 包）及 `VersionManager` 失败保留旧版本；
+- models.dev 目录查找（前缀/日期/`[1m]`/Bedrock/点横线归一化、Claude 上下文与输出、图片模态、思考强度 `variants`）、无 `/models` 时的官方列表兜底、目录刷新校验与失败保留旧快照；
 - 本地 `http` 桩服务器端到端验证各卡片 `loader().fetch` 的 URL、UA、API Key 转发与跨 origin 拒绝。
 
 ## License

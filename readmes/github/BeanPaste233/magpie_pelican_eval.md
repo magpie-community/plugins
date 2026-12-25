@@ -63,7 +63,11 @@
 
 到期后沿用判定降智时的模型和思考等级。复测期间保持停调。遇到限额按重置提示等待，网络错误、测试中断或无法匹配原模型时保留标记并稍后重试。服务重启后会继续检查过期任务。人工复评通过或明确恢复插件关闭的账号可以提前解除停调。
 
-**限额恢复复测**　普通账号触发限额时保留原有评分和开关，周期任务跳过该账号。默认启用，优先读取上游重置时间，其次使用 `Retry-After`，没有时间提示时约 15 分钟后试一次。仍限额会重新排期。模型选「自动」时沿用最近一次测试，也可指定模型与思考等级。手动成功后取消尚未发出的重复复测。
+**用量与限流**　插件根据本次请求返回的错误判断，无法直接读取订阅的 5 小时或每周剩余额度。Magpie 的[会话数限制](https://github.com/yetone/magpie/blob/887970dc4d294ebede6d8f3d15aeab95b1c78653/internal/gateway/gateway.go#L5284-L5299)和[并发队列已满](https://github.com/yetone/magpie/blob/887970dc4d294ebede6d8f3d15aeab95b1c78653/internal/gateway/gateway.go#L6265-L6274)也会返回 HTTP 429。普通 429、请求过频和容量不足只记录当次失败，不影响原评分，不加入限额复测，不阻止后续周期测试。点「查看」可核对网关响应状态及用量判定依据。
+
+**限额恢复复测**　上游明确返回 `usage_limit_reached` 等用量错误码或提示用量已达上限时，保留原有评分和开关，周期任务跳过该账号。复测默认启用，优先采用上游重置时间，其次采用 `Retry-After`。没有时间提示时，插件默认约 15 分钟后试一次，这只是复测时间。复测再次确认用量受限才会重新排期。模型选「自动」时沿用最近一次测试，也可指定模型与思考等级。手动成功后取消尚未发出的重复复测。
+
+**从 v0.9.2 或更早版本升级**　旧版未保留限额判定依据。升级后会清除旧的活动标记并取消相应的待执行复测，保留历史、评分、降智冷却和周期配置。旧记录显示「旧版标记待核实」。原本真正受限的账号也可能在下一次正常测试时重新被识别。
 
 ## 安装
 
@@ -88,7 +92,7 @@ magpie plugin list
 
 ```sh
 C=magpie
-PKG=magpie-pelican-eval-0.9.2.tgz
+PKG=magpie-pelican-eval-0.9.3.tgz
 (cd /tmp && sha256sum -c "$PKG.sha256") &&
 docker exec -i "$C" sh -ec '
   dir=/config/magpie/plugin-sources/pelican-eval
@@ -178,7 +182,7 @@ node scripts/ui-smoke.mjs --screenshots
 在 Linux 或 WSL 的 Docker 环境中验证打包结果。脚本使用固定摘要的 Magpie 官方 amd64 镜像，容器没有外部网络，只挂载安装包和测试夹具。测试使用镜像内的 Node.js 和模拟账号，无法代替真实订阅的端到端验证。
 
 ```sh
-bash scripts/docker-check.sh dist/magpie-pelican-eval-0.9.2.tgz
+bash scripts/docker-check.sh dist/magpie-pelican-eval-0.9.3.tgz
 ```
 
 [维护者发布指南](https://github.com/BeanPaste233/magpie_pelican_eval/blob/main/docs/releasing.md) · [设计与首次实机验证](https://github.com/BeanPaste233/magpie_pelican_eval/blob/main/docs/pelican-eval-scheduling-final-plan.md) · [Magpie 插件开发文档](https://usemagpie.ai/docs/zh/plugins)

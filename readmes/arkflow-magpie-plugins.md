@@ -1,10 +1,10 @@
-# ArkFlow for Magpie 2.0.24
+# ArkFlow for Magpie 2.0.26
 
 在官方 Magpie 中使用 ArkFlow 分组模型、插件内置技能和公司技能。建议使用 Magpie 0.1.5235 或更新版本。
 
 ## 安装和登录
 
-1. 在 Magpie 的插件发现页搜索 `arkflow`，安装 `arkflow-magpie-plugins`。若提示无法读取社区插件清单，清空搜索框，在发现页底部的安装框粘贴 `npm:arkflow-magpie-plugins` 并点击「安装」。命令行可运行 `magpie plugin add npm:arkflow-magpie-plugins`。也可以解压 `arkflow-magpie-plugins-2.0.24-production.zip` 到可长期保留的位置。打开 Magpie 的插件页面，选择解压后包含 `package.json` 的文件夹。升级旧版目录安装时，先停用并移除旧插件条目，再添加新目录。
+1. 在 Magpie 的插件发现页搜索 `arkflow`，安装 `arkflow-magpie-plugins`。若提示无法读取社区插件清单，清空搜索框，在发现页底部的安装框粘贴 `npm:arkflow-magpie-plugins` 并点击「安装」。命令行可运行 `magpie plugin add npm:arkflow-magpie-plugins`。也可以解压 `arkflow-magpie-plugins-2.0.26-production.zip` 到可长期保留的位置。打开 Magpie 的插件页面，选择解压后包含 `package.json` 的文件夹。升级旧版目录安装时，先停用并移除旧插件条目，再添加新目录。
 2. 打开侧栏「ArkFlow」，点击「登录 ArkFlow」，在系统浏览器登录并确认。浏览器未弹出时，点击「复制登录链接」并粘贴到本机浏览器。旧版 Magpie 会选中链接，供手动复制。从 1.7.1 升级的用户需要重新授权一次。
 3. 返回 Magpie 查看同步进度。模型与技能同步后，插件自动配置生图工具。点击「完成」进入插件页。每把已获授权的模型 Key 对应一个原生供应商。插件按平台分组配置对话协议。没有可用分组时请查看平台账户授权。
 
@@ -40,6 +40,6 @@ ArkFlow 服务端启用分组同步后，插件会和客户端一样同步账号
 
 ## Magpie 设置
 
-每次登录后，插件仅为上述已接入的 Agent 添加 `magpie-image` MCP 关联，并优先选择可用的 `gpt-image-2.6`。初始化会关闭 Magpie 的「自动创建路由组」，开启开机自启，并选用每日版，开启自动更新、自动下载更新和自动重启更新。侧栏未显示时请在插件列表检查该目录是否启用。本机页面暂时失联可重新进入或点「重新连接」。
+登录后会自动初始化配置。也可点击「立即同步」左侧的「配置初始化」手动执行同一流程。初始化会将 Magpie 的「最长上下文」设为 300K，并将 Codex、Claude Code 的「长对话压缩」设为「默认窗口」。插件仅为上述已接入的 Agent 添加 `magpie-image` MCP 关联，并优先选择可用的 `gpt-image-2.6`。初始化会关闭 Magpie 的「自动创建路由组」，开启开机自启，并选用每日版，开启自动更新、自动下载更新和自动重启更新。侧栏未显示时请在插件列表检查该目录是否启用。本机页面暂时失联可重新进入或点「重新连接」。
 
 第三方社区插件，授权与来源见 [LICENSE](LICENSE)、[NOTICE](NOTICE) 和 [Magpie 样式许可](docs/MAGPIE-LICENSE)。[English](README.en.md)

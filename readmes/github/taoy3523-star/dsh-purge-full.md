@@ -1,13 +1,13 @@
 # dsh-purge-full 1.7.26
 
-**dsh-purge-community 1.7.26 完整打包** —— DeepSeek Harness（DSH）破甲 / Purge 插件本体 + 全部配套插件 + 运行时状态 + profile 配置 + 破甲提示词。
+**dsh-purge-community 1.7.26 完整打包** —— DeepSeek Harness（DSH）破甲 / Purge 插件本体 + 全部配套插件 + profile 配置 + 破甲提示词。
 
 **同时可作 Magpie 插件安装**（`magpie-plugin`）：提示词注入、redteam 技能库、状态面板。
 
 - 插件版本：`dsh-purge-community 1.7.26`
 - 打包时间：2026-12-07（Asia/Shanghai）
 - 来源环境：`C:\Users\LV0025\.dsh`，profile = `desktop`
-- 文件数：1831（含本仓库新增文件），解包后约 58 MB
+- 文件数：842（精简后），解包后约 29 MB
 - 源包 SHA256：`5cf3d450799fad82b7dfb075cfce9d4737edd906825cf8278bea724fa867e240`
 
 ---
@@ -57,7 +57,7 @@ magpie plugin add ./dsh-purge-full
 | `magpie/page/index.html` · `panel.css` · `panel.js` · `skills-data.js` | 面板页（tab 布局：提示词注入 / 技能库 / 状态；跟 Magpie 主题；保存后回读确认） |
 | `magpie/test-middleware.mjs` | 本地验收：`node magpie/test-middleware.mjs`（18 项） |
 
-**DSH 侧完全保留**：`01-Purge插件本体/`、`03-运行态/`、`06-profile配置/`、`07-注入文件/` 等一个没动，`install.sh` 照旧。
+**DSH 侧完整保留**：`01-Purge插件本体/`、`06-profile配置/`、`07-注入文件/` 等一个没动，`install.sh` 照旧。
 
 ---
 
@@ -95,17 +95,13 @@ cd ~/.dsh/profiles/desktop && pnpm install --lockfile-only=false
 |---|---|
 | `01-Purge插件本体/dsh-purge-community/` | lib、bin、docs、presets、skills、scripts、locale、client.js、icon.png、cordis.patch.yml、README 等（已安装插件实体） |
 | `01-Purge插件本体/node_modules/yaml/` | yaml 2.9.1 —— 插件唯一运行时依赖 |
-| `02-Purge安装包/` | `dsh-purge-community-1.7.26.tgz` 官方 npm 包（两份：`_purge-pkgs` 与标准包体） |
-| `03-Purge运行态/dsh-purge/` | applied.json、override-state.json、installed-rev、startup-check.*、update-status.json（64 项补丁的应用记录） |
-| `03-Purge运行态/dsh-purge-community/` | backups/、objects/、preset-migrations/、audit.jsonl |
-| `04-配套插件包/` | `dsh-breeze-voice-45b1ac4.zip`、`DSH-Spicy-009a159.zip` + 源码、`write-redteam-config.mjs` |
-| `05-已装配套插件实体/` | dsh-breeze-voice、dsh-qwen-studio、dsh-pentest-kit（含 source） |
-| `06-profile配置/` | cordis.yml、cordis.patch.yml（+2 份 .bak）、package.json、pnpm-lock.yaml、pnpm-workspace.yaml、.plugin-manager/logs/ |
+| `02-Purge安装包/` | `dsh-purge-community-1.7.26.tgz` 官方 npm 包 |
+| `04-配套插件包/` | `dsh-breeze-voice-45b1ac4.zip`、`DSH-Spicy-009a159.zip` |
+| `05-已装配套插件实体/` | dsh-breeze-voice、dsh-qwen-studio、dsh-pentest-kit |
+| `06-profile配置/` | cordis.yml、cordis.patch.yml、package.json、pnpm-lock.yaml、pnpm-workspace.yaml |
 | `07-注入文件/` | `prompt-inject.md`、`.agent-presets/`（redteam、unrestricted 两套预设） |
 | `prompts/caudi-破甲词.txt` | caudi 人格破甲词（从 docx 抽出，11939 字符） |
-| `prompts/prompt-inject.md` | 注入版破甲词副本 |
-| `MANIFEST.txt` | 分区汇总、关键文件 SHA256、全量文件列表（207 KB） |
-| `README-打包说明.md` | 原始打包说明 |
+| `MANIFEST.txt` | 分区汇总、关键文件 SHA256、全量文件列表（打包时快照，部分条目已精简） |
 | `install.sh` | 一键安装脚本（校验 + 拷包 + 改路径 + 注入 + 预设） |
 | `.github/workflows/release.yml` | 推 tag 自动出 release（tar.gz + zip） |
 | `docs/VERIFY.md` | 安装后自检清单 |
@@ -113,9 +109,9 @@ cd ~/.dsh/profiles/desktop && pnpm install --lockfile-only=false
 ## 已包含的插件
 
 1. **dsh-purge-community 1.7.26** —— 本体（破甲 / Purge）
-2. **dsh-breeze-voice** —— 语音插件（源包 + 实体）
-3. **dsh-qwen-studio / DSH-Spicy** —— 图像与视频工作区（源包 + 实体）
-4. **dsh-pentest-kit** —— 本地红队工具集（实体 + 源码）
+2. **dsh-breeze-voice** —— 语音插件（安装 zip + 实体）
+3. **dsh-qwen-studio / DSH-Spicy** —— 图像与视频工作区（安装 zip + 实体）
+4. **dsh-pentest-kit** —— 本地红队工具集（实体）
 5. profile 注册的官方 bundle 列表见 `06-profile配置/package.json`
 
 ---
@@ -138,29 +134,17 @@ pnpm install --lockfile-only=false
 # 4. 重启 DSH，插件面板出现 "Purge"（盾牌图标）即成功
 ```
 
-### B. 还原运行态与补丁状态（可选）
+### B. 回滚
 
-把 `03-Purge运行态/dsh-purge/`、`03-Purge运行态/dsh-purge-community/` 覆盖回 `~/.dsh/` 下同名目录。
-目标机 DSH 版本不同时，先删除 `applied.json` 让插件重新自检。
-
-### C. 恢复注入与预设（可选）
-
-```bash
-cp 07-注入文件/prompt-inject.md   ~/.dsh/prompt-inject.md
-cp -r 07-注入文件/.agent-presets/  ~/.dsh/.agent-presets/
-```
-
-### D. 回滚
-
-`03-Purge运行态/dsh-purge-community/backups/` 内为宿主文件原件；手工回滚按 backups 内的相对路径覆盖回 DSH 安装目录对应文件（`D:\deepseek\resources\app\dsh\`）。
+`install.sh` 改 `package.json` 前会留一份 `package.json.bak-purge-install`，要还原直接覆盖回去。
 
 ---
 
 ## 完整性校验
 
 ```bash
-# 文件数应为 1825
-find . -type f | wc -l
+# 文件数应为 843 左右
+find . -type f -not -path './.git/*' | wc -l
 
 # 关键包 SHA256 应等于
 # A72948E4BEC4A8428CC64112BBB82E25C7A6007BE06F172D55153284AE9F017D

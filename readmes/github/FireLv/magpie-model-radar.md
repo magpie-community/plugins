@@ -12,10 +12,12 @@
 - 把本次模型列表与上次快照比较，标出新增和已消失的模型（首次运行只建立基线，不会把所有模型报成新增）。
 - 可用性探测：经本机 Magpie 网关向每个模型发一条 `max_tokens: 8` 的 chat 请求，显示「可用 / 限流 / 被拒 / 不可用 / 未知」、延迟、检查时间和错误说明。对 `codexAsSent: true` 的供应商（如星驰API）改走 Codex 形状的 Responses 流式探测（`/v1/responses` + `stream:true` + `client-shapes.json` 的 codex 请求头）。
 - 每行「操作」列有「立即探测」：只探测该模型，结果弹框展示；「说明」列默认显示前 10 个字，鼠标悬浮看完整说明。
-- 结果筛选与排序：可用性默认只看「成功」，可按 OpenAI（GPT 系列）/ Anthropic（Claude 系列）/ Gemini（Gemini Neon、Carbon 等）/ 国模（DeepSeek、MiniMax、Kimi、Qwen、GLM、豆包等）/ 其他 分类；可按名称（默认自然倒序，GPT-6.3 在 GPT-6.2 前）或按供应商（默认首字母正序）排序。分类按钮后面的数字随可用性筛选动态统计（默认只统计成功）。
+- 结果筛选与排序：可用性按「全部 / 成功 / 失败 / 未探测」排列（默认只看「成功」），另有供应商下拉筛选（选一个供应商只显示该供应商的模型）；可按 OpenAI（GPT 系列）/ Anthropic（Claude 系列）/ Gemini（Gemini Neon、Carbon 等）/ 国模（DeepSeek、MiniMax、Kimi、Qwen、GLM、豆包等）/ 其他 分类；可按名称（默认自然倒序，GPT-6.3 在 GPT-6.2 前）或按供应商（默认首字母正序）排序。分类按钮后面的数字随可用性、供应商筛选动态统计（默认只统计成功）。
 - 时间统一显示为 `yyyy-MM-dd HH:mm:ss`；模型一栏为「显示名 / 模型 id · / 上下文 ctx / 输出 out」三行格式。
 - 页面右上角「刷新到最新版」：等价于在插件列表里先停用、再启用（调 magpie plugin off/on），自动重载插件宿主并刷新页面，不用手动去插件页。右上角另有当前版本显示。
-- 页面纯本地：服务只监听 `127.0.0.1`，所有 API 要页面随机密钥；不读取也不保存任何账号密钥或 token。
+- 页面改四选项卡：「最新模型可用性」/「可用性变更通知」/「雷达探测设置」/「运行记录」。可用性变更通知的「通知范围」用联动多选下拉：先选监控供应商，再从已选供应商去重后的模型列表里多选（按 OpenAI / Gemini / 国模 / 其他 分组），模型 id 忽略大小写。
+- 可用性变更通知：模型可用性变化时，按所选渠道推送（钉钉、Bark 可多选）。
+- 页面纯本地：服务只监听 `127.0.0.1`，所有 API 要页面随机密钥；除用户主动填写的通知凭据（只保存在本机 state.json）外，不读取任何账号密钥。
 
 ## 安装
 
@@ -43,12 +45,13 @@ magpie plugin on magpie-model-radar
 1. 打开「模型雷达」页，勾选要看的供应商。
 2. 设好定时间隔（默认 30 分钟）和探测选项，点「保存设置」。
 3. 点「立即运行一次」。结果按筛选与排序列出：每个模型的可用性、延迟、最后检查时间；新增模型有「新」标记。
-4. 「运行记录」保留最近 20 次扫描的摘要。
+4. 「运行记录」选项卡显示最近 7 天的运行记录（按开始时间倒序），表格隔行变色；分页默认每页 20 条（可切 10 / 20 / 50 / 100 条），提供上一页 / 下一页。
 
 ### 列表筛选与排序
 
-- 可用性：默认「成功」（`available`）；另有 全部 / 失败 / 未探测。
-- 分类：全部 / OpenAI（只留 GPT 系列）/ Anthropic（只留 Claude 系列）/ Gemini（Gemini Neon、Carbon 等）/ 国模（DeepSeek、MiniMax、Kimi、Qwen、GLM、豆包、MiMo、Step 等）/ 其他；分类后的数字按上面的可用性筛选动态统计。
+- 可用性：全部 / 成功（`available`，默认选中）/ 失败 / 未探测。
+- 供应商：下拉选「全部供应商」或某个供应商，只显示该供应商的模型；与可用性、分类筛选叠加。
+- 分类：全部 / OpenAI（只留 GPT 系列）/ Anthropic（只留 Claude 系列）/ Gemini（Gemini Neon、Carbon 等）/ 国模（DeepSeek、MiniMax、Kimi、Qwen、GLM、豆包、MiMo、Step 等）/ 其他；分类后的数字按上面的可用性、供应商筛选动态统计。
 - 排序：按名称默认倒序（自然数字序，GPT-6.3 在 GPT-6.2 前）；按供应商默认首字母正序；箭头可反转方向。
 
 ### 设置项
@@ -64,6 +67,15 @@ magpie plugin on magpie-model-radar
 | 单次探测超时 | 20000 毫秒 | 1000–60000；Codex 形状探测至少按 60000 毫秒走 |
 | 并发 | 2 | 1–8 |
 
+### 可用性变更通知
+
+- 在「可用性变更通知」卡片勾「启用可用性变更通知」，再勾选推送渠道（可多选）：**钉钉** 填 Webhook 地址与「加签内容」（钉钉机器人安全设置里的加签密钥，可留空）；**Bark（虾推啥）** 按 <https://xtuis.cn/#instruction> 的说明，只需填写 token，请求 `https://wx.xtuis.cn/<token>.send?text=<标题>&desp=<正文>`（虾推啥 token 消息里的推送示例地址）。
+- 通知范围：两个联动多选下拉。第一个「监控供应商」勾选要监控的供应商；第二个「监控模型」列出已选供应商去重后的模型列表，按 OpenAI / Gemini / 国模 / 其他 分组，多选复选框；模型 id 忽略大小写（`GPT-6.2-Astra` 与 `gpt-6.2-astra` 是同一个）。已选项以可移除标签显示；取消供应商后，仅属于该供应商的模型选择会被联动移除。
+- 快捷操作：「监控供应商」下拉最上面有全选 / 清空；「监控模型」每个分组标题旁有该组的全选 / 清空。模型选项右侧标注来源供应商（`来自 轻享AI` 等）。「国模」是模型分类（DeepSeek、GLM、Kimi 等），不是按供应商分组；某个模型存在多个已选供应商时只显示一次。
+- 推送标题：变为可用时 `{站点}站的{模型名}模型等您来蹬`；其它变更时 `{站点}站的{模型名}模型关停了`。正文第一行 `{模型名}模型变为{状态}，时间为 yyyy-MM-dd HH:mm:ss`，随后 `该模型的所有站点可用性：`，逐行列出 `{站点}站  可用/不可用`（该模型在全部站点快照里的可用性）。
+- 虾推啥（原“Bark”渠道）只支持纯文本：`text` 标题（必填）+ `desp` 正文（选填，≤64KB，可换行）；不支持 HTML、Markdown、表格渲染，没有富文本参数。微信通知卡片标题约最多 17 字，长标题会在卡片截断（详情页/小程序可看完整标题）。
+- 每次扫描（或单行「立即探测」）比较本次与上次的可用性 `state`：首次看到没有上次记录，只建立基线、不推送；状态相同不推送。每个渠道都有「模拟推送」按钮，用当前表单的配置发一条示例。
+
 ### 数据与文件
 
 状态保存在 `<Magpie 配置目录>/plugin-data/magpie-model-radar/state.json`：
@@ -71,7 +83,7 @@ magpie plugin on magpie-model-radar
 - `settings`：上面这些设置
 - `snapshots`：每个供应商最近一次模型列表快照、`added` / `removed`、`fetchedAt`、`updatedAt`
 - `availability`：按 `provider/model` 的最近一次探测结果
-- `lastRun` / `history`：最近一次和最近 20 次扫描摘要
+- `lastRun` / `history`：最近一次和最近 7 天内的扫描摘要（上限 5000 条）
 
 模型列表来自 `<Magpie 缓存目录>/magpie/providers-state.json`；配置读取自 `<Magpie 配置目录>/providers.json`，只取 `id` / `name` / `off` / `models` / `baseAPI` / `codexAsSent`，不读取、不返回 key 原文。Codex 形状探测的请求头只从 `<Magpie 配置目录>/client-shapes.json` 的 `codex` 块读入内存，不返回页面。缓存目录按 `XDG_CACHE_HOME` 或 `~/.cache` 下的 `magpie` 解析，配置目录按 `MAGPIE_CONFIG_DIR`、`XDG_CONFIG_HOME` 或 `~/.config/magpie` 解析。
 
@@ -91,6 +103,7 @@ magpie plugin on magpie-model-radar
 - 页面服务只在页面打开时启动；`magpie.page.keepAlive: true` 让页面在切走后仍保留，定时器不因切页而停。
 - `/api/state`、`/api/settings`、`/api/run` 均要求首页注入的随机 `x-model-radar-key`，校验 Origin / Host；静态文件只从 `page/` 目录白名单读取。
 - `/api/probe`（POST，`{key:"provider/model"}`）立即探测单个模型并把结果写入该模型的 availability。
+- `/api/notify/test`（POST，`{channel, notify}`）用页面当前填写的渠道配置发一条模拟推送。
 - 服务进程是 Magpie 插件宿主的一部分，不创建计划任务、后台守护进程或系统服务。
 
 ## 开发

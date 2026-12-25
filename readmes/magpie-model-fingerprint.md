@@ -1,8 +1,12 @@
+<p align="center">
+  <img src="page/icon.png" width="96" height="96" alt="Model Fingerprint">
+</p>
+
 # Model Fingerprint · 模型指纹
 
 [简体中文](README.zh-CN.md) · [npm](https://www.npmjs.com/package/magpie-model-fingerprint) · [Magpie](https://github.com/yetone/magpie) · [lm-detector](https://github.com/Ikaleio/lm-detector)
 
-Check for suspected model substitution, capability nerfing, and account degradation in Magpie or any external OpenAI/Anthropic-compatible API. Compare numeric fingerprints, tool-calling & vision anti-drop probes, and reasoning tests across accounts and routing groups, schedule checks, and automate Codex pool governance.
+Check for suspected model substitution, capability nerfing, and account degradation in Magpie or any external OpenAI/Anthropic-compatible relay. Compare standard 3-round numeric fingerprints, Ciallo / Dingdong quick probes, and curated capability checks across accounts and routing groups, schedule checks, and automate Codex pool governance.
 
 Investigate suspected model substitution directly in Magpie. Compare numeric
 response fingerprints across providers or repeat a run after a service changes.
@@ -12,12 +16,18 @@ for investigation, not proof of model identity.
 
 ![Fingerprint workspace (explicit demo data)](docs/preview.png)
 
-- **Online reference bank & direct external API testing**: Live reference bank freshness pill in the top bar (snapshot date, model count, one-click refresh) and in-bank/out-of-bank badges. Test any OpenAI/Anthropic-compatible external endpoint outside Magpie with saved endpoint presets (API key kept strictly in memory), multi-model sequential checks, and in-session re-run.
-- **Four-state fingerprint verdicts, zero-request protocol audit & auto-escalate**: Normalized model-stem comparison (`match` / `family-downgrade` / `cross-family` / `out-of-bank`), Top-1 vs Top-2 margin, one-click **Copy summary**, zero-extra-request protocol audit (missing `usage`, foreign provider fields, stream termination, **fake-streaming detection**, route mismatch), Top-10 candidates, 5-language sample cards (`ms`/`s`, `↑/↓ tok`, `tok/s`, `resp`), **auto-escalating 1→3 rounds**, and single-sample **Redraw**.
-- **Anti-nerf capability probes & routing-group unpack**: Lightweight 1-request **Tool calling** (`tool_calls` across Chat/Responses/Messages) and dynamic 4-digit PNG **Vision anti-drop** probes (standalone or in Custom mix); unpack Magpie **routing groups** into individual member targets in one click, plus a cross-provider anomaly summary strip on the Overview page.
-- **Magpie-native Card Matrix UI, Liquid Glass & Smooth Motion**: KPI summary strip, adaptive 1–3 column card & compact list views across `420px`–`4K`, live `5h / 7d` remaining quota progress bars, **60-cell `PAST → NOW` health timeline strip** (plus 20-cell strips in stability rankings), dedicated **Progress** tab with pacing countdown & ETA, Magpie-style sliding segmented pills, and Magpie 2.4+ Liquid Glass (`--magpie-glass-*`) theme adaptation with automatic solid fallback.
-- **All-mode status badges, Codex remarks & pool governance**: Any test mode updates colored-dot remarks (`🟠降智` / `🔴限流降智`) beside Codex emails with inline custom note editing, automatic healthy-first pool sorting, optional `--for <N>h` auto-quarantine (retaining ≥1 healthy account), and quota-recovery / quarantine-expiry auto-recheck.
-- **Privacy, retention protection & push alerts**: Record **Protect** toggle (skips retention cleanup), one-click **Re-run**, default-on **Redact for sharing** export (hides emails, names, external host, and session IDs), safe `1×1` serial pacing defaults, and optional push alerts to Bark, ntfy, Feishu, WeCom, DingTalk, Discord, or generic Webhooks.
+- **High-Contrast Anime Discover Icon (v2.1)**: `magpie.icon` ships an inline `128×128` quantized PNG data URI (loads instantaneously even on domestic mirrors), while the in-app `page/scan-01.svg` stays monochrome and native to Magpie.
+- **Minimalist Full-Width Magpie-Native UI (v2.0 Architecture)**: All four tabs (**Overview**, **Manual Test**, **Auto Monitor**, **History**) share one unified full-width layout and top toolbar grammar, paired with a scroll-locked slide-over **Progress** drawer, clean account cards + detail drawer, and light/dark + Magpie 2.4+ **Liquid Glass** theme support.
+- **3 Core Test Categories, Zero Bloat**:
+  - **Model Fingerprint (Standard 3 rounds)**: Identifies the exact underlying model (e.g., `gpt-6.3-astra → 5.6-luna`) with four-state normalized conclusions, Top-1/Top-2 margin, zero-request protocol & fake-streaming audit, and one-click online reference bank updates.
+  - **Quick Test (1 req · Minimal)**: `Ciallo` and `Dingdong` (`叮咚鸡 → 大狗叫`) single-turn probes for ultra-cheap degradation and rate-limit screening.
+  - **Capability Probes (5 Curated)**: `Tool calling`, `Vision anti-drop`, `Candy puzzle`, `Pelican SVG`, and `Animated pelican`.
+- **Unified Manual Test & External Relay**: Switch cleanly between **All accounts**, **Selected / Routing groups**, and **External Relay** inside Manual Test (auto-selecting the newest flagship model), unpack Magpie routing groups in one click, and test external OpenAI/Anthropic endpoints with API keys kept strictly in memory.
+- **Codex Pool Governance & Background Monitoring**: Safe `1×1` serial pacing defaults, automatic colored remarks (`🟠降智` / `🔴限流降智`) preserving custom notes, healthy-first account sorting, optional auto-quarantine (retaining ≥1 healthy account), quota-recovery rechecks, and Bark / ntfy / Feishu / WeCom / DingTalk / Discord Webhooks.
+- **Privacy, Sandbox Safety & Coexistence**: Exports, copy summaries, and outbound alerts pass through `stripSecrets` redaction (default-on redaction for emails/names/URLs/session IDs), and the plugin never reads `providers.json` or credential files. Runs on isolated default port (`4389`) and data directory side-by-side with other fingerprint plugins.
+- **Date-Snapshot Verdicts & Native Desktop Alerts**: Distinguishes bare-to-dated matches (`Matches model (dated snapshot)`), cross-date mismatches (`Date snapshot mismatch`), and undated insufficient evidence. Auto-monitor supports opt-in Windows Toast / macOS `osascript` / Linux `notify-send` popups with independent per-channel cooldowns (30s retry on failure), plus explicit user-triggered npm version checks in **About**.
+
+> **Disclaimer**: Fingerprint conclusions reflect closed-set statistical ranking against the Dubias / `lmfpd-sdk` reference bank. Rankings are diagnostic evidence, not deterministic proof of model identity.
 
 ## Install
 
@@ -51,23 +61,13 @@ After enabling, open **Model Fingerprint** in the sidebar, or choose **Model Fin
 
 ## Test methods
 
-New manual runs and schedules default to **Smart check**. Existing schedules keep their method, with **Fingerprint** as the legacy default. Smart check starts with Ciallo. A style miss, unresolved prior issue or random audit (10% by default) adds two distinct questions shared across the round. Any score below 100 adds three fingerprint samples, for 1, 3 or 6 requests per pair. Two incorrect answers without a contradictory normal fingerprint can flag a suspected issue. Style and formatting alone cannot confirm it.
+Manual runs and automatic monitors default to **Model Fingerprint (standard 3 rounds)**. Each probe runs in a fresh chat without conversation history:
 
-**Custom mix** runs the chosen checks in order, up to 17 requests. Fingerprinting uses three requests. Each standalone prompt below uses a fresh session.
+- **Model Fingerprint** (3 requests): Identifies the exact underlying model against the online reference bank, paired with four-state conclusions and protocol/fake-stream auditing.
+- **Quick Test** (1 request, minimal usage): **Ciallo** (checks for a kaomoji reply) or **Dingdong** (sends `叮咚鸡` and checks for `大狗叫`). Missing replies flag rate-limiting (`🔴限流降智`); off-pattern replies flag suspected degradation (`🟠降智`).
+- **Capability Probes** (1 request each): **Tool calling** (`fp_echo_code` across Chat / Responses / Messages), **Vision anti-drop** (dynamic 4-digit PNG), **Candy puzzle** (minimum 21 candies), **Pelican SVG**, and **Animated pelican**.
 
-- **Ciallo** (minimal estimated usage) sends only `ciallo`. A reply with a kaomoji passes; a reply without a kaomoji flags suspected degradation (`🟠降智`); no reply (other than confirmed quota exhaustion) flags rate-limiting (`🔴限流降智`).
-- **Car wash** (low) asks how to take a car to a wash 50 metres away.
-- **Instructions** (low) checks sorting, odd-number filtering, squaring and a one-line JSON response.
-- **Candy puzzle** (medium) checks the minimum guaranteed draw of 21 candies.
-- **Structured questions** cover ice, truth tellers, probability, code tracing, seating, a long ledger and scheduling. Field checks separate answers from format.
-- **Tool calling** (minimal) sends a lightweight tool schema (`fp_echo_code`) across Chat / Responses / Messages to verify `tool_calls` are not stripped or broken.
-- **Vision anti-drop** (low) renders a dynamic 4-digit PNG image on the fly to verify vision input works without image dropping.
-- **Custom questions** support exact, substring, JSON and manual assessment. Only the prompt goes to the model. Local history and exports may contain answers. Saved questions use browser storage.
-- **Pelican SVG** and **animated SVG** (high) shows the image and source for manual inspection.
-
-Usage estimates depend on the model, reasoning effort, output and billing policy. These checks have separate history and alerts. They do not change fingerprint baselines. Failed requests and incomplete replies are excluded from answer checks.
-
-The overview compares results across batches in a round. Usage is based on reported tokens and same-window cached quota changes, which may include other activity. All runs count toward the local daily per-account budget for each provider. The tighter nonzero limit from the run and saved schedule applies. Cooldowns, exhausted quota and insufficient budgets skip checks. Clearing history preserves counters. Age-based history cleanup is disabled by default (0 days).
+Optional per-account daily limits default to `0` (unlimited) and apply only to background automatic monitoring—never silently blocking explicit manual tests or retests. Age-based history cleanup is disabled by default (`0` days).
 
 ## Automatic tests
 
@@ -83,7 +83,7 @@ The monitor supports overnight windows in local time, up to 50% additional rando
 
 Model selections, intervals and limits persist as a local draft until you save. You can exclude accounts from automatic tests and set a result lifetime in hours. Zero disables expiry. Optional delayed fingerprint rechecks are off by default. An automatic round can recheck newly suspected pairs and substantial baseline drops once after five minutes, within the daily cap and time window. An earlier regular run takes precedence.
 
-In-app alerts report new failures, suspected degradation and recovery per account and model. The first monitored run also reports existing issues. Unread alerts persist with history. Repeated anomalies are indicators, not proof of a model change.
+In-app alerts report new failures, suspected degradation and recovery per account and model. The first monitored run also reports existing issues. Unread alerts persist with history. Optional **native desktop popups** (Windows Toast, macOS `osascript`, Linux `notify-send`) and **Webhook** pushes (Bark / ntfy / Feishu / WeCom / DingTalk / Discord) track cooldowns independently (cooldown starts only after success; failures retry after 30s), with `stripSecrets` redaction. Repeated anomalies are indicators, not proof of a model change.
 
 ## Manual test
 
@@ -176,20 +176,12 @@ and the explicit `--demo` fixture.
 
 ## Scope and limits
 
-Each fingerprint run retains its loaded
-reference snapshot and records its `builtAt` value. The remote reference data
-is not version-pinned or authenticated by a locally pinned hash; the fallback
-uses `@latest`. Fingerprint runs use three shared challenges per batch, bounded work, and
-cancellation. It records proposed, observed, and failed evidence separately;
-it does not prove provider identity, authenticate a model, or infer hidden
-tokenizers. `--demo` runs an isolated illustrative workflow without model calls.
+Fingerprint verdicts represent closed-set statistical ranking against the loaded reference bank, not deterministic proof of model identity. Each fingerprint run retains its loaded reference snapshot and records its `builtAt` value. The remote reference data is not version-pinned or authenticated by a locally pinned hash; the fallback uses `@latest`. The plugin never reads `providers.json` or credential files, and copy summaries, exports, and outbound alerts pass through `stripSecrets` redaction. The **Check updates** button inside **About** queries `registry.npmjs.org` only when explicitly clicked.
 
-Magpie middleware and protocol adapters still apply. A changed actual provider/model
-invalidates that target's aggregate score. Account pinning is optional; it does not
-turn a routed channel into an upstream identity guarantee. Tokenizer probing is deferred.
+Magpie middleware and protocol adapters still apply. A changed actual provider/model invalidates that target's aggregate score. Account pinning is optional; it does not turn a routed channel into an upstream identity guarantee. Tokenizer probing is deferred.
 
 ## Acknowledgments
 
-Thank you to [KaranocaVe](https://github.com/KaranocaVe/magpie-fingerprint) for the original Magpie Fingerprint plugin and to the [lm-detector](https://github.com/Ikaleio/lm-detector) contributors for the fingerprinting engine.
+Thank you to [KaranocaVe](https://github.com/KaranocaVe/magpie-fingerprint) for the original Magpie Fingerprint plugin, to [MyRemme/magpie-fingerprint](https://github.com/MyRemme/magpie-fingerprint) (MIT) for UX and safety inspiration (date-snapshot verdict refinement, independent desktop/Webhook cooldowns, and secret scrubbing), and to the [lm-detector](https://github.com/Ikaleio/lm-detector) contributors for the fingerprinting engine.
 
 MIT licensed. Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

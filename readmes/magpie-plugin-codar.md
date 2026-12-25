@@ -207,6 +207,16 @@ CODAR_PROXY_BIN=…               # name a different executable
 `CODAR_NATIVE_OUT` moves where `native:all` writes and where the release
 scripts check; the plugin still looks in `native/bin` and the platform package.
 
+### Proxies
+
+Neither road asks the environment about a proxy. The proxy build reaches the
+vendor's four hosts directly, because the desktop's own sidecar does (the
+official-host set it routes is routed with `Proxy` cleared), and the ordinary
+fetch is handed `proxy: false` for every request — Bun's `fetch` would otherwise
+follow `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` where Node's does not. On a machine
+whose only way out is a proxy, this plugin cannot reach the vendor at all, and
+neither can the desktop: that is the vendor client's shape, not a setting here.
+
 ## The native proxy binaries
 
 Each platform's build ships in its own npm package, named in
