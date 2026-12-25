@@ -39,7 +39,9 @@ test("a window the plan does not have is observation-only: no capacity of its ow
 });
 
 test("a plan's other names resolve to it: team seats, prolite, a bare max", () => {
-  assert.equal(cap("codex", "team", "five_hour"), PLAN_CAPACITY.codex.plus.five_hour.capacity_usd, "team seats use the Plus prior");
+  // Team seats read their own row's five-hour measurement in the shipped data. `alias_of` on that row is a note of the
+  // calibration tool (audit/calibration), which no runtime script reads, so it is no longer a Plus prior.
+  assert.equal(cap("codex", "team", "five_hour"), PLAN_CAPACITY.codex.team.five_hour.capacity_usd, "team seats use their own row");
   assert.equal(cap("codex", "prolite", "usage"), PLAN_CAPACITY.codex.pro100.usage.capacity_usd);
   assert.equal(entry("claude", "max").planKnown, true);
   assert.equal(cap("claude", "max", "seven_day"), PLAN_CAPACITY.claude.max.seven_day.capacity_usd);
