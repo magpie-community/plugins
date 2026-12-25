@@ -4423,17 +4423,74 @@ test("0.2.30: the task side failing never hides the card's claim, and the day is
   expect(up.claims().length).toBe(1)
 })
 
-test("0.2.30: the card refusing the token (the real 410000 bytes) fails the day but keeps the task's +400", async () => {
-  const up = cardUpstream({ card: () => new Response(CARD_UNAUTH, { headers: { "content-type": "application/json" } }) })
+test("0.2.48: the card refusing the token (the real 410000 bytes) renews once, then the claim stands", async () => {
+  // HTTP 200 + 410000 是当前 AT 被拒：以前只记 failed，refresh 永不触发，账号整轮
+  // 只报失败；现在抛 expired → 续期 → 整轮重试，用新 token 领到卡片。
+  let renewed = 0
+  const up = cardUpstream({ card: (url) => renewed === 0 ? new Response(CARD_UNAUTH, { headers: { "content-type": "application/json" } }) : Response.json(visibleCard()) })
+  const inner = up.fetch
+  up.fetch = async (input, init) => {
+    if (String(input).includes("refresh")) {
+      renewed++
+      return Response.json({ code: 0, data: { access_token: "at-new", refresh_token: claimJwt("rt-new"), expires_in: 3600 } })
+    }
+    return inner(input, init)
+  }
   const r = await withUpstream(up, async () => {
     const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
     return hooks.auth.checkin(async () => claimAuth("card-410000"))
   })
-  expect(r.outcome).toBe("failed")
+  expect(renewed).toBe(1)
+  expect(r.outcome).toBe("claimed")
   expect(r.message).toContain("已签到 +400")
-  expect(r.message).toContain("用户未登录，请重新登录")
-  expect(r.message).toContain("410000")
-  expect(up.claims().length).toBe(0)
+  expect(r.message).toContain("连续签到 +300")
+  expect(up.claims().length).toBe(1)
+})
+
+test("0.2.48: a card still saying 410000 after a renewal is a plain failed day, never a sign-out", async () => {
+  let renewed = 0
+  const up = cardUpstream({ card: () => new Response(CARD_UNAUTH, { headers: { "content-type": "application/json" } }) })
+  const inner = up.fetch
+  up.fetch = async (input, init) => {
+    if (String(input).includes("refresh")) {
+      renewed++
+      return Response.json({ code: 0, data: { access_token: "at-new", refresh_token: claimJwt("rt-new"), expires_in: 3600 } })
+    }
+    return inner(input, init)
+  }
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-410000-twice"))
+  }).catch((e) => ({ threw: e }))
+  expect(renewed).toBe(1)
+  // 续期后仍被拒：降级成普通失败（30 分钟后重试），不带 signIn 标记 → magpie 不登出
+  expect(r.threw?.signIn).toBeUndefined()
+  expect(String(r.threw?.message ?? "")).toContain("续期后仍被拒")
+  expect(String(r.threw?.message ?? "")).toContain("410000")
+})
+
+test("0.2.48 (CN, #2706): with the task routes gone, a card 410000 renews once instead of failing the day on the same token", async () => {
+  let renewed = 0
+  const up = cardUpstream({
+    task: () => new Response("404 page not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } }),
+    complete: () => new Response("404 page not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } }),
+    card: () => renewed === 0 ? new Response(CARD_UNAUTH, { headers: { "content-type": "application/json" } }) : Response.json(visibleCard()),
+  })
+  const inner = up.fetch
+  up.fetch = async (input, init) => {
+    if (String(input).includes("refresh")) {
+      renewed++
+      return Response.json({ code: 0, data: { access_token: "at-new", refresh_token: claimJwt("rt-new"), expires_in: 3600 } })
+    }
+    return inner(input, init)
+  }
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("cn-card-410000"))
+  })
+  expect(renewed).toBe(1)
+  expect(r.outcome).toBe("claimed")
+  expect(r.message).toContain("连续签到 +300")
 })
 
 test("0.2.30: a claim that grants only part of the day is failed, so magpie comes back for the rest", async () => {
