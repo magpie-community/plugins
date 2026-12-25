@@ -115,7 +115,11 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `key` | 密钥、多账号或密钥池 |
 | `headers` | 固定上游请求头，全局 < 模板 < 供应商按名称覆盖；签到请求同样沿用 |
 | `models` | 模型列表与别名；省略时从上游获取 |
-| `maxMessages` | 超过该消息数时压缩，`0` 关闭 |
+| `compactionMode` | `off` 关闭、`responses` 原生压缩、`model` 使用模型压缩。省略时沿用分阶段策略 |
+| `maxMessages` | 超过该消息数时压缩，`0` 关闭消息数限制 |
+| `messageLimitFormat` | 消息超限时的压缩格式，`line` 为一行，`dialogue` 为对话 |
+| `sessionRotationFormat` | SID 轮换时，`off` 仅轮换，`line` 或 `dialogue` 按所选格式压缩 |
+| `sessionRotationNotice` | 轮换时向客户端显示「会话 ID 已轮换。」，默认关闭 |
 | `maxRequests` | 每个上游 session ID 可用的模型调用次数，`0` 关闭轮换 |
 | `postCompactionInput` | 设为 `true` 发送「继续」，或填写自定义文本。默认关闭 |
 | `postCompactionEvents` | 追加时机，可选压缩后 `compaction`、轮换后 `sessionRotation` 或两者，默认仅压缩后 |
@@ -193,7 +197,25 @@ NewAPI / AnyRouter 必须填写 `balance_key`。填用户 ID 时写成 JSON：
 
 ## 压缩
 
-消息数超过 `maxMessages` 时，Responses 依次尝试原生压缩、摘要和打包。Chat 与 Anthropic 从摘要开始。上游 session ID 按 `maxRequests` 独立轮换，同供应商的压缩、摘要也消耗调用次数。
+在配置页的「压缩策略」中选择压缩模式。选择「使用模型压缩」后，可用本次请求的模型，也可以选择其他供应商和模型别名，或直接填写模型 ID。选择「Responses 压缩」时，上游须支持原生压缩。选「关」仍可轮换 session ID 和显示轮换提示。
+
+选择「使用模型压缩」时，压缩内容只放在发给模型的历史中。客户端保留原始对话。下面的配置每 40 次调用轮换 SID，只有有效消息超过 80 条时才把旧历史压成一轮用户和助手对话。同供应商的压缩调用也计入 `maxRequests`。
+
+```json
+{
+  "compactionMode": "model",
+  "summary": { "useCurrentModel": true },
+  "maxMessages": 80,
+  "messageLimitFormat": "dialogue",
+  "maxRequests": 40,
+  "sessionRotationFormat": "off",
+  "sessionRotationNotice": true
+}
+```
+
+「SID 轮换后」选「仅轮换，不压缩」时，插件在历史匹配时复用上次的压缩结果，接上新增消息。若轮换时恰好超限，按「消息超限后」的格式压缩一次。选「一行」或「对话」时，轮换也会触发压缩，同时触发时优先使用轮换格式。两种压缩模式的默认格式均为「一行」。
+
+Responses 原生压缩返回加密上下文。「一行」尽量只保留加密结果与当前输入，「对话」在窗口允许时额外保留最近的完整对话。旧配置省略 `compactionMode` 时，Responses 依次尝试原生压缩、摘要和打包，Chat 与 Anthropic 从摘要开始。
 
 在配置页的「压缩策略」中，将「追加用户输入」设为「内置提示词」或「自定义」，再选择「追加时机」。以下配置在压缩或轮换后发送一条内容为「继续」的用户消息。
 
@@ -210,7 +232,7 @@ NewAPI / AnyRouter 必须填写 `balance_key`。填用户 ID 时写成 JSON：
 - 用户新指令触发压缩时，插件保留原指令，跳过自动追加。强制压缩、压缩时同时轮换 session ID 也遵守此规则。
 - 工具结果全部返回后触发压缩，或单独轮换 session ID 时，按所选时机追加。同一次请求最多追加一次。
 - 消息窗口已满时，插件会把追加内容合并到末条用户消息。末条消息无法合并，或仍有工具结果待返回时，跳过本次追加。
-- 压缩通知仅向客户端显示。转发历史前会清理通知和空文本消息，保留空的工具结果。
+- 轮换和压缩提示仅向客户端显示。转发历史前会清理提示和空文本消息，保留空的工具结果。
 - 压缩期间流式请求会发送保活。
 - 压缩详情见[开发文档](docs/development.md)。
 

@@ -17,7 +17,7 @@
 | JarvisAI | <https://jarvisai.to> | <https://jarvisai.to> |
 
 十一个站点共用 Responses 协议适配、余额读取与签到处理（AGI、KEY RUO、Pirten 没有签到活动，OpenMinds 为每日领取）；动态对话限制只用于需要的站点，
-Apifuli、Apikey Casa、轻享AI、OpenMinds 与 JarvisAI 关闭轮次学习与历史封装；AGI、KEY RUO 与 Pirten 启用自适应的轮数学习与历史封装（Pirten 另启用执行批次切换）。下面带日期的线上实测记录来自星驰，
+Apifuli、Apikey Casa、轻享AI、OpenMinds 与 JarvisAI 关闭轮次学习与历史封装；AGI 与 KEY RUO 启用自适应的轮数学习与历史封装；Pirten 默认保留原始会话与工具记录（preserve），不做打包和自动批次切换。下面带日期的线上实测记录来自星驰，
 不代表其他站点也已完成真实账号验证；各站点的具体模型、分组、签到活动及轮次上限以上游返回为准。
 
 网关是 OpenAI Responses 兼容的编程客户端网关，只放行已知的编程客户端；插件负责
@@ -59,7 +59,7 @@ magpie plugin add ./magpie-plugin-gateways
 命令提示和过期错误都会使用实际供应商 id 与名称。账号、额度、签到、分组模型列表和请求转发都只属于该供应商。同一邮箱在不同站点是两个独立账号，互不覆盖。
 Apifuli、Apikey Casa、轻享AI、OpenMinds 与 JarvisAI 只适配签到/余额和常规供应商能力，
 **不使用对话轮次学习与历史封装**；AGI 与 KEY RUO 使用自适应的轮次学习与历史封装；
-Pirten 使用 80 轮预设、78 轮/180K tokens 续接与执行批次切换。
+Pirten 默认保留原始会话（preserve）、支持 `ultra`/`persistent` 推理档位，并可在 78 轮或 180K tokens 时通过 Codex 钩子交接。
 
 浏览器登录会打开对应站点的 `/login`，每次使用独立的临时 profile。网页令牌格式
 与下文相同，需从对应站点获取；只有 API key 时选择该供应商的「API key」方式。
@@ -468,10 +468,21 @@ Claude 的 `max` 不套用 GPT 的 `preserveMax`/`xhigh` 规则。
   中英文轮数措辞识别并学习。
 - AGI 带一个模型轮数预设 105：上游报错同为“当前会话模型已回复 105 轮，达到上限”。
   与 KEY RUO 同样按 105 轮提前打包，并从 `invalid_request_error` 消息里学习更紧的上限。
-- Pirten 带一个模型轮数预设 80：长会话接近 78~80 轮时由 Codex 续接钩子自动交接，
-  上下文接近 180K tokens 也会触发。上游除了模型轮数，还会按会话指纹/历史前缀累计
-  “本会话累计调用已达 100 次上限”与“当前会话已达 100 轮上限”；插件为 Pirten 默认开启
-  执行批次切换（见下），并识别这两种错误消息后切到下一批次重试一次。
+- **Pirten 默认不打包、不提前路由转走（`preserveHistory: true`）**：Pirten 按会话长度与
+  真实工具使用考核账号「通过率」，把结构化工具调用折叠成文本摘要或自动拆分会话会影响通过率。
+  因此 Pirten 普通请求原样保留 user/assistant 消息、原生 `function_call` 工具记录、首问和
+  `prompt_cache_key` / `session-id` 等会话标识，上游报「会话累计调用已达 N 次上限」
+  （400 或 429，`本会话`/`当前会话`/`单个会话` 均识别；`账号每日累计调用`、`每分钟 N 轮` 不误判）
+  或「当前会话已达 N 轮上限」时**原样透传，不重排历史重试、不改写成 502**。可选的
+  78 轮 / 180K tokens Codex 续接钩子可用于长会话跨会话续接；若确实需要提前打包或自动拆批次，
+  把插件选项 `preserveHistory` 设为 `false`（或只把 `batchSwitching` 设为 `true`）即可恢复。
+  - 本地 `historyPacking` / `batchSwitching` 若开启，由于改写的是模型可见上下文，模型在 20 次工具调用后
+    可能只看到最近 10 对工具与摘要、难以准确自数已完成的助手轮数，因此不适合「同一会话内连续完成
+    15~100 轮助手回复（含工具调用）」这类精确轮数要求——默认 `preserve` 模式不会触发这些改写。
+  - **通过率暂停保护**：上游返回 HTTP 403「通过率过低…暂停 API 调用」（如
+    `账号因长期对话通过率过低已暂停 API 调用`）时，插件在本地按凭据缓存该响应 2 分钟，
+    冷却期内直接返回本地副本、不再向 Pirten 发请求（避免宿主重连反复打上游），冷却结束后
+    自动恢复透传。暂停本身只能由 Pirten 官方解除；该 403 原样交给 Magpie，路由组可按原状态码切换其他成员。
 - 预设是冷启动预算：一旦上游给出更紧的轮数反馈，学习值优先；学习值到期后回落到预设。
   不想使用预设时把插件选项 `presetTurnLimits` 设为 `false`，只按上游报错动态学习。
 - 上限未知或缓存过期时，发送原始历史。收到明确的 `session_turn_limit_exceeded` 后，
@@ -502,13 +513,12 @@ Claude 的 `max` 不套用 GPT 的 `preserveMax`/`xhigh` 规则。
 触发，只数 user 消息会漏掉。插件对两者分别处理：
 
 - 两种观察值分别缓存，互不覆盖。用户轮次的上限照上文的规则学习。
-- **执行批次切换（Pirten 默认开启；`batchSwitching: true` 可为其他站点开启，`false` 可关闭）**：
-  当出站 Responses `input` 的工具调用达到约 20 次（`EXECUTION_BATCH_TOOL_CALLS`）时，
-  插件按批次改写为一条新的用户任务摘要（带 `[EXECUTION BATCH N · ref]` 标记与最新请求），
-  后面只保留最近 10 对原生工具调用/返回；旧的首条用户消息前缀不再发送。批次号按工具调用数
-  确定性推进，并据此轮换 `prompt_cache_key`、`session-id`、`thread-id`、`x-client-request-id`
-  等会话标识，避免同一台机器/同一项目的会话被上游合并到同一条 100 次/100 轮记录。
-  上游报调用上限或会话轮数上限时，也会强制推进到下一批次再试一次。
+- **执行批次切换（默认全部站点关闭；显式 `batchSwitching: true` 才开启，且不依赖 `historyPacking`）**：
+  开启后，当出站 Responses `input` 的工具调用达到约 20 次（`EXECUTION_BATCH_TOOL_CALLS`）时，
+  插件把出站 `input` 改写为一条新的用户任务摘要（`[EXECUTION BATCH N · ref]`，含最近与较早的用户要求摘要），
+  保留最近 10 对原生工具调用/返回，并据此轮换 `prompt_cache_key`、`session-id`、`thread-id`、
+  `x-client-request-id` 等标识；显式开启时若上游报累计调用上限，会推进批次再试一次。注意它会把原生工具调用
+  换成摘要文本，只建议在专门规避上游历史前缀指纹的场景手动开启，不建议在考核真实工具使用/轮数的任务上开启。
 - 模型回复的反馈只有给出明确上限时才当作上限；只说“已回复 N 轮”时，N 是被拒绝时的次数，
   不是上限。插件把保留的原生模型条目减到 N 与本次已发送条目两者较小值的一半，再重试一次。
   这是有余量的预算，不是对上游上限的断言。
@@ -679,9 +689,10 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
 
 | 选项 | 默认值 | 用途 |
 | --- | --- | --- |
-| `historyPacking` | `true` | 在原会话内合并较早的原文；无需 Codex 钩子。 |
-| `presetTurnLimits` | `true` | 使用站点已知的模型轮数上限提前压缩（星驰 100、OmniAI 100、AGI 105、KEY RUO 105、Pirten 80，归档按 `repackQuantum` 对齐留余量）。设为 `false` 后只按上游报错动态学习。 |
-| `batchSwitching` | Pirten 开启 | 执行批次切换：每约 20 次工具调用改写为任务摘要 + 最近 10 对原生工具并轮换会话标识。设为 `true` 可对其他站点开启，设为 `false` 可关闭（含 Pirten）。 |
+| `historyPacking` | `true` | 在原会话内合并较早的原文；无需 Codex 钩子（Pirten 因默认 `preserveHistory: true` 不受影响）。 |
+| `preserveHistory` | Pirten 为 `true` | 保留原始历史与真实工具记录：不打包、不预拦截长会话，累计调用上限原样透传。设为 `false` 可为 Pirten 恢复打包与路由区分。 |
+| `presetTurnLimits` | `true` | 使用站点已知的模型轮数上限提前压缩（星驰 100、OmniAI 100、AGI 105、KEY RUO 105，归档按 `repackQuantum` 对齐留余量）。设为 `false` 后只按上游报错动态学习。 |
+| `batchSwitching` | `false` | 执行批次切换（可选）：每约 20 次工具调用改写为任务摘要 + 最近 10 对原生工具并轮换会话标识。所有站点默认关闭，显式设为 `true` 开启。 |
 | `repackQuantum` | `15` | 归档边界对齐粒度（模型条目）。粒度越大同一归档撑得越久、前缀缓存命中更久；实际上限为预算的 1/4。 |
 | `routeAwayLongSessions` | `true` | 路由区分：限轮数供应商上打包后仍超预算、或关打包撞限时，零输出 502 让路由组换不限轮数成员。设为 `false` 后恢复原样透传轮次错误。仅影响启用轮次限制的供应商。 |
 | `upstreamRecovery` | `false` | 上游故障有界恢复（仅同源 GPT POST /responses 且未交付输出前重试临时错误/loop/连接级失败；默认仅 loop 与连接级失败各补一次）。设为 `true` 时临时错误最多再试两次、总退避 ≤15 秒。 |

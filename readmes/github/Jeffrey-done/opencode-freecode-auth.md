@@ -40,7 +40,10 @@ magpie plugin login freecode
 1. **设备码登录（推荐）**——终端给出激活链接与设备码，在任意浏览器打开
    [freecode.sh/activate](https://freecode.sh/activate) 登录自己的 freecode
    账号并输入设备码。适合 magpie 跑在服务器/VM、浏览器在另一台机器的场景。
-2. **浏览器登录（PKCE）**——本机起 loopback 回调，浏览器完成 Google / GitHub
+2. **设备码登录（复制链接）**——同上，但 magpie 不自动打开浏览器，
+   你自己复制链接到想用的浏览器/账号里打开。多账号时用这个，
+   不会被弹到已登录的那个窗口。
+3. **浏览器登录（PKCE）**——本机起 loopback 回调，浏览器完成 Google / GitHub
    OAuth 后自动回到 magpie。
 
 无头环境下 `magpie plugin login` 的交互式选择可能卡住，可用仓库里的
@@ -133,7 +136,7 @@ node test/translate.test.mjs   # 翻译层 / DPoP / 指纹单测
 
 - freecode 仍是 rc 版，协议随时可能变；插件的客户端版本头可在
   options 里覆盖：`{ "version": "0.1.0-rc.2035" }`。
-- 每日额度只显示百分比，`usage()` 不返回具体窗口数值。
+- 每日额度只显示百分比（上游 `/api/workspace/usage` 的 usedRatio），插件在 magpie 里显示每日额度与 Gemini 促销额度的已用百分比和重置时间。
 - 数据授权：freecode 账号的 Data licensing 默认开启，建议在
   freecode 设置里关闭后再用插件跑真实代码。
 

@@ -47,13 +47,14 @@ relay 再用 Freecode 自己的 OAuth DPoP 凭证转发到 `https://api.freecode
 
 从 `opencode.json` 的 `providers.freecode.models` 动态读取（没有本机 Freecode 时用默认列表）：
 
-| 模型 id | 名称 |
-|---|---|
-| `free` | DeepSeek 4.1 Flash 12-14 |
-| `muse-ember` | Muse Ember 1.1 |
-| `gemini-neon` | Gemini Helium |
+| 模型 id | 名称 | 上游 `model` 字段（插件自动改写） |
+|---|---|---|
+| `deepseek-4.1-flash` | DeepSeek 4.1 Flash 12-14 | `free` |
+| `muse-ember` | Muse Ember 1.1 | `muse-ember` |
+| `gemini-neon` | Gemini Helium | `gemini-neon` |
 
-在 agent 里用 `freecode/free`、`freecode/muse-ember`、`freecode/gemini-neon` 指代。
+在 agent 里用 `freecode/deepseek-4.1-flash`、`freecode/muse-ember`、`freecode/gemini-neon` 指代。
+旧 id `freecode/free` 仍保留为隐藏别名，已有配置无需修改也能继续调用。
 
 ## 安装
 
@@ -104,7 +105,7 @@ magpie accounts            # 会列出 freecode、freecode#xxxxxx 两个账号
 示例（把三个免费模型组成一个按额度调度的路由组，agent 选 `group/freecode-all`）：
 
 ```bash
-magpie group add freecode-all models=freecode/free,freecode/muse-ember,freecode/gemini-neon routing=usage
+magpie group add freecode-all models=freecode/deepseek-4.1-flash,freecode/muse-ember,freecode/gemini-neon routing=usage
 ```
 
 注意：relay 账号的额度依赖本机 Freecode 桌面端在运行（`~/.freecode` 与 `%APPDATA%\freecode-desktop\Local State` 存在）；桌面端未运行/未登录时该项显示为空，不影响正常调用（调用走 relay）。

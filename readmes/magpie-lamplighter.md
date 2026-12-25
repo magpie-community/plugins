@@ -17,7 +17,7 @@ Lamplighter（点灯人）是 [Magpie](https://github.com/yetone/magpie) 的插�
 ## 功能
 
 - **额度监控**：定时查询 Codex 账号的额度，读取 Magpie 记下的各账号额度，用额度卡和图表显示。Claude 账号的额度只来自 Magpie，见[已知限制](#已知限制)。
-- **通知**：经 Bark 或 webhook 推送。剩余额度降到 50%、20%、10% 和耗尽时提醒；可选恢复通知、重置前提醒和转发 [Did Codex Reset](https://didcodexreset.com/zh.html) 的重置信号。
+- **通知**：经 Bark 或 webhook 推送。剩余额度降到 50%、20%、10% 和耗尽时提醒；可选恢复通知、重置前提醒，以及转发 [Did Codex Reset](https://didcodexreset.com/zh.html) 和 [Agy Reset](https://agyreset.com/zh) 的重置信号。
 - **自动点火**（默认关闭）：每天在固定的时刻向每个账号发送一个最小请求，让 5 小时窗口连续滚动。
 - **MCP**：编码 Agent 可以查询额度、历史和事件，并刷新额度。
 
@@ -197,9 +197,9 @@ Codex CLI（密钥放在环境变量 `LAMPLIGHTER_MCP_KEY` 中）：`codex mcp a
 | `{{title}}` | 通知标题 |
 | `{{body}}` | 通知正文 |
 | `{{text}}` | 标题和正文，中间换行 |
-| `{{url}}` | 跳转链接：Did Codex Reset 通知为历史页面，账号停用通知为 https 申诉链接，其余为空 |
+| `{{url}}` | 跳转链接：Did Codex Reset 和 Agy Reset 通知为历史页面，账号停用通知为 https 申诉链接，其余为空 |
 | `{{priority}}` | 额度降到第三档或耗尽、套餐变化、点火暂停、凭证失效、账号停用、被限流时为 `high`，其余为 `normal` |
-| `{{kind}}` | 通知类型：`quota` 额度下降、`recovery` 额度恢复、`reminder` 重置提醒、`plan` 套餐变化、`circuit` 点火暂停、`credential` 凭证失效、`suspended` 账号已停用、`rate_limited` 被限流、`credential_ok` 凭证已恢复、`codex_reset` Did Codex Reset、`test` 测试推送 |
+| `{{kind}}` | 通知类型：`quota` 额度下降、`recovery` 额度恢复、`reminder` 重置提醒、`plan` 套餐变化、`circuit` 点火暂停、`credential` 凭证失效、`suspended` 账号已停用、`rate_limited` 被限流、`credential_ok` 凭证已恢复、`codex_reset` Did Codex Reset、`agy_reset` Agy Reset、`test` 测试推送 |
 | `{{label}}` | 额度组，例如 `GPT#rk` 或 `GPT#主力号`；与额度组无关的通知为空 |
 | `{{time}}` | 发送时间，RFC 3339 格式，使用插件时区 |
 
@@ -230,12 +230,13 @@ Codex CLI（密钥放在环境变量 `LAMPLIGHTER_MCP_KEY` 中）：`codex mcp a
 
 ## 安全与风险
 
+- Magpie 的插件页给本插件标出“程序文件”警告，因为包中带有各平台的编译程序，Magpie 的本地检查无法读取其中的内容。这些程序由本仓库的 GitHub Actions 从源码构建，npm 上的[构建来源证明](https://www.npmjs.com/package/magpie-lamplighter#provenance)列出对应的提交和构建记录。
 - 插件读取 Magpie 配置目录中的 Codex 账号登录、代理设置和预热设置。Codex 的 token 只在内存中使用，用于查询额度，不写入日志或磁盘。插件不读取 Claude 账号的 token 和凭证文件。Antigravity 账号的 agy 登录文件只用于核对身份和计算指纹，其中的 token 不用于任何请求，也不写入日志或磁盘。读取的具体文件见架构文档的[凭证](./docs/architecture.md#凭证)、[网络出口](./docs/architecture.md#网络出口)和[Magpie 的预热](./docs/architecture.md#magpie-的预热)。
 - Codex 的额度直接向 OpenAI 的额度接口查询，不经过 Magpie 网关，使用与 Magpie 对同一账号相同的代理；代理无法解析时跳过这次查询，不改用直连。
 - Claude 的额度和套餐只经 Magpie 网关读取，插件不向 Anthropic 发请求。Magpie 重新读取 Claude 账号时可能运行 Claude Code，所以空闲的 Claude 账号最多大约每 6 小时运行一次 Claude Code。
 - 插件只读取、不刷新 Codex 的 token：刷新 token 时会更换 refresh token，插件刷新会让 Magpie 掉线。token 过期时，插件请 Magpie 重新读取这个账号的额度，自动查询时每个账号每 30 分钟最多一次。
 - 插件不向 Google 发请求。Antigravity 的额度只经 Magpie 网关读取；只有在页面上单独刷新 Antigravity 账号时，插件才请 Magpie 读取，Magpie 每次读取都通过官方 agy 客户端向 Google 发请求。
-- 插件连接的外部地址：`chatgpt.com`（Codex 额度）、`api.github.com`（检查新版本）、`didcodexreset.com`（开启 Did Codex Reset 转发时），配置的 Bark 和 webhook 地址，以及所配置的代理服务器。点火请求和 Claude 额度的读取只发给 Magpie 网关。额度查询、GitHub、Did Codex Reset、Bark 和 webhook 的请求跟随重定向，Magpie 网关的请求不跟随。
+- 插件连接的外部地址：`chatgpt.com`（Codex 额度）、`api.github.com`（检查新版本）、`didcodexreset.com`（开启 Did Codex Reset 转发时）、`agyreset.com`（开启 Agy Reset 转发时），配置的 Bark 和 webhook 地址，以及所配置的代理服务器。点火请求和 Claude 额度的读取只发给 Magpie 网关。额度查询、GitHub、Did Codex Reset、Agy Reset、Bark 和 webhook 的请求跟随重定向，Magpie 网关的请求不跟随。
 - 错误文字写入日志、状态、事件和历史，以及在页面、接口、MCP 和推送中显示之前，邮箱只留用户名的最后两个字符（如 `***rk`），网址去掉查询参数和用户信息，看起来像 token 的字符串换成省略号。规则见[错误文本的脱敏](./docs/architecture.md#错误文本的脱敏)。
 - `bark_url`、`webhook`、`admin_key` 和 `mcp_key` 以明文保存在 `config.json` 中（文件权限 600），能读取数据目录、能访问内部监听或持有管理密钥的人都可以读取。
 - 内部监听只供 Magpie 使用，只绑定回环地址，只接受 Host 为回环地址的请求。它的接口要求令牌，令牌每次启动时重新生成，保存在数据目录的 `api-token` 中（文件权限 600）。浏览器中的其他网页拿不到令牌，不能调用接口。内部监听的页面不需要令牌，页面中带有令牌，所以同一台机器（Docker 部署时为同一个容器）上的程序仍可以从页面或 `api-token` 取得令牌并访问接口。

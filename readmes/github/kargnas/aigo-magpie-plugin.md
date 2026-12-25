@@ -67,6 +67,8 @@ computer. Signing in here again updates the same device and takes the place of t
   the copy the plugin keeps for up to 5 minutes. `magpie quota action aigo` lists and runs them in a terminal.
 - **Projects**: the plugin tells AIGO which folder an agent works in and which git repository that folder
   belongs to. Your statistics then count the worktrees and the subfolders of one repository as one project.
+- **Subagent cache**: a Claude Code subagent's prompt cache lasts the five minutes Claude Code asks for, or an
+  hour when you set `subagentPromptCacheTtl` to `1h` in Claude Code. A five-minute cache costs less to write.
 - **Sign-in**: magpie renews the sign-in by itself.
 
 ## Settings
@@ -92,7 +94,8 @@ Its console shows the working folder and the project name to you and to AIGO's a
 adds nothing else to a request: no project name, no command line, no file name and no branch name.
 
 The request itself goes to AIGO as the agent wrote it, at the speed you picked in magpie, and AIGO's
-[privacy policy](https://aigo.sh/legal/privacy) covers what happens to it there. The reads of the remaining
+[privacy policy](https://aigo.sh/legal/privacy) covers what happens to it there. In a subagent's request, a
+prompt cache mark that names no lifetime names the five minutes it stands for. The reads of the remaining
 usage and of your statistics carry the access token, and the statistics read also carries the period, the
 breakdown and your time zone’s name.
 

@@ -53,6 +53,7 @@ magpie plugin add github:GoblinHonest/magpie-cli-identity
 
 会话一致性与后台任务：
 - 插件通过 `chat.headers` 把 Magpie 的会话 ID 以内部头桥接进 `fetch`，出站前剥掉；Codex 画像据此统一 `session-id` / `thread-id` / `x-codex-window-id` / `prompt_cache_key` / `client_metadata.x-codex-window-id`，多轮对话缓存归属一致。
+- Prompt cache：调用方经 Anthropic Messages 传入的 `cache_control`（含 `ttl: "1h"`）以及 Magpie 为 Chat/Responses 翻译补上的缓存断点都会原样保留；请求里已有调用方标记时，插件不再给注入的 Claude Code 身份块追加断点，避免触发 Anthropic 的「最多 4 个 `cache_control`」上限和「`1h` 不能排在 `5m` 之后」顺序校验。只有调用方完全没有缓存标记时，才默认给身份块加 5 分钟标记。
 - 版本刷新器按需启动：只有某张卡片真正发生请求（`loader`）或手动刷新模型时，它对应的 `VersionManager` 才会启动后台定时轮询；仅仅安装插件不会同时打 5 家 npm/stable 接口。
 - 6 张卡片**没有任何写死的预置模型**：添加账号后插件直接请求中转站的 `/models` 接口（Anthropic 走 `<base>/models`，OpenAI 系走 `<base>/models`），上游返回什么模型 ID 和名称就原样显示什么（包括上游带 `group/…` 或 `<provider>/…` 前缀的 ID，不做重命名或模拟）。拉取请求不带 `anthropic-version` 或 `claude-cli/` UA，避免触发上游 Magpie 网关的「Claude Code 模型发现模式」改写非 Claude 模型 ID。
 - **模型能力元数据来自 models.dev 目录**，不依赖中转站 `/models` 是否返回这些字段：上下文长度、最大输出、推理能力、思考强度档位（映射为 Magpie 的 `variants`）、图片/PDF 输入与温度支持，按归一化后的模型 ID（去掉 `provider/`/`group/` 前缀、日期后缀、`[1m]`、Bedrock 前缀、点/横线差异）查询。插件内置一份精简快照，并在后台按周期从 `https://models.dev/api.json` 刷新后原子替换内存与磁盘缓存（默认 7 天，失败保留旧快照）；请求路径只读内存快照，从不等待网络。查不到目录的模型回退到中转站 `/models` 返回的字段，再回退到保守默认值（上下文 200000 / 输出 64000，不默认声明推理或图片能力）。
