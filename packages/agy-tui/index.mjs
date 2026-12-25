@@ -2638,7 +2638,10 @@ export function retryQuotaFailure(logText, retrying = false) {
 // upstream retry countdown before first output without a 429 already caught
 // by retryQuotaFailure (e.g. 503 MODEL_CAPACITY_EXHAUSTED or an unrecognized
 // retry log line). Only inspect this step's incremental turn log and an
-// explicit ⚠ notice line (never arbitrary model output in screenTail).
+// explicit ⚠ notice line (never arbitrary model output in screenTail), and
+// say why with those alone too, the log first: what agy drew last while it
+// counts down is the end of the chat it was given, or a notice about
+// something else, which the 503 quoted in place of Antigravity's reason.
 export function retryAbortFailure(tail, stepLog, secs) {
   const recent = String(stepLog ?? "").slice(-16 * 1024)
   const notice = noticeIn(tail)
@@ -2653,7 +2656,8 @@ export function retryAbortFailure(tail, stepLog, secs) {
     }
     return limited(`Antigravity quota or rate limit reached (aborted upstream retry after ${secs}s)`, signalText)
   }
-  return failed(503, "overloaded_error", `Antigravity upstream unavailable (aborted retry after ${secs}s)${tail ? `:\n${tail}` : ""}`)
+  const why = recent.split("\n").map((l) => RETRY_ATTEMPT.exec(l)?.[1]).findLast(Boolean)?.trim() ?? (notice.startsWith("⚠") ? notice : "")
+  return failed(503, "overloaded_error", `Antigravity upstream unavailable (aborted retry after ${secs}s)${why ? `: ${why.slice(0, 500)}` : ""}`)
 }
 
 const bare429Entries = new Map()

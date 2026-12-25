@@ -441,6 +441,9 @@ describe("seed log scanning", () => {
   })
 })
 
+// agy 1.6.4's log line for a refused try it asks again
+const BUSY_TRY = "E1218 10:00:00.000 1 run.go:88] Run: attempt 3 failed (UNAVAILABLE (code 503): No capacity available for model gemini-3.1-pro-low on the server), retrying in 17s"
+
 describe.skipIf(isWin)("end-to-end reliability against fake-tui-helper", () => {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-rel-")))
   const state = path.join(tmp, "state")
@@ -1152,6 +1155,20 @@ describe.skipIf(isWin)("end-to-end reliability against fake-tui-helper", () => {
     })
     resetPoisonState()
   }, 45_000)
+
+  test("a turn given up while agy retries a 503 ends with the 503's reason", async () => {
+    await withOverrides({
+      FAKE_TUI_RETRYING: "1",
+      FAKE_TUI_RETRY_LOG: JSON.stringify([BUSY_TRY]),
+      AGY_TUI_RETRY_TIMEOUT_MS: "3000",
+    }, async () => {
+      const res = await post({ messages: [{ role: "user", content: "words only the chat has" }] })
+      expect(res.status).toBe(503)
+      const text = await res.text()
+      expect(text).toContain("No capacity available for model")
+      expect(text).not.toContain("words only the chat has")
+    })
+  }, 60_000)
 })
 
 describe("retry abort classification and bare-429 poison circuit breaker", () => {
@@ -1172,6 +1189,18 @@ describe("retry abort classification and bare-429 poison circuit breaker", () =>
     const screenChatter = retryAbortFailure("Model output: let us debug code 429 and RESOURCE_EXHAUSTED\n⣯ Model unavailable (attempt 3/9), retrying in 17s...", "I server busy", 20)
     expect(screenChatter.status).toBe(503)
     expect(screenChatter.kind).toBe("overloaded_error")
+  })
+
+  // what the user saw was the end of their own chat, not why
+  test("retryAbortFailure says why with Antigravity's reason, never with the chat on the screen", () => {
+    const said = (tail, log) => retryAbortFailure(tail, log, 20).message
+    const chat = "words of the chat\n● Used read (Executed x)\n⣯ Model unavailable (attempt 3/9), retrying in 17s..."
+    expect(said(chat, `${BUSY_TRY.replace("503): No capacity", "500): An earlier")}\n${BUSY_TRY}\nI1218 10:00:01.000 1 run.go:90] waiting`))
+      .toBe("agy-tui: Antigravity upstream unavailable (aborted retry after 20s): UNAVAILABLE (code 503): No capacity available for model gemini-3.1-pro-low on the server")
+    // a notice about something else, still on the screen
+    expect(said("⚠ Invalid Project\n⎿ The project associated with this conversation is no longer valid.", BUSY_TRY)).toContain("(aborted retry after 20s): UNAVAILABLE (code 503): No capacity")
+    expect(said("⚠ Our servers are experiencing high traffic right now", "")).toBe("agy-tui: Antigravity upstream unavailable (aborted retry after 20s): ⚠ Our servers are experiencing high traffic right now")
+    expect(said(chat, "I server busy")).toBe("agy-tui: Antigravity upstream unavailable (aborted retry after 20s)")
   })
 
   test("noticeFailure and logQuotaFailure use failRate wording without quota for bare RESOURCE_EXHAUSTED, and never tag CREDITS_NOTICE, timed QUOTA_NOTICE, workspace limits, or QUOTA_EXHAUSTED/MODEL_CAPACITY_EXHAUSTED", () => {
