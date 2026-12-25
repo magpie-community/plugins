@@ -192,10 +192,10 @@ test("a refusal's line says the account's last good answer and how many others w
   const settle = _internal.settleMs
   _internal.settleMs = [0]
   try {
-    expect((await usage(0)).signIn).toBe("kept")
+    expect((await usage(0)).signIn).toBe("renewed")
     ahead = 2 * 60_000
     expect((await chat(ms[1])).status).toBe(200)
-    expect((await usage(2)).signIn).toBe("kept")
+    expect((await usage(2)).signIn).toBe("renewed")
     good = false
     ahead = 5 * 60_000
     expect((await chat(ms[0])).status).toBe(401)

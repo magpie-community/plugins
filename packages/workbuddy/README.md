@@ -202,6 +202,15 @@ words is dropped, and its sign-in tried again. Requests that waited for a
 renewal which was refused take that refusal rather than spending the token
 again.
 
+Since 0.2.90 an access token refused right after it was renewed leaves the
+account as it is too: WorkBuddy had just taken its refresh token. It is renewed
+again after the same waits, and the account is shown as needing a sign-in after
+six such refusals in a row, its tokens kept; it isn't renewed for a refusal
+after that until it is signed in again, its access token is taken, or magpie
+restarts. And a chat or a usage read that goes through takes magpie's "sign in
+again" off the account. Before, one such refusal marked the account, and only
+signing in again took the mark off.
+
 Since 0.2.81 a renewal in a request is made only under magpie's renewal
 lock of the account. When magpie can't take the lock, or can't read the
 sign-in as it is saved now, nothing is renewed that time: the access token

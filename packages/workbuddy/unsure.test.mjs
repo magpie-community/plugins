@@ -165,7 +165,7 @@ for (const [id, ed] of Object.entries(EDITIONS)) {
       expect(await ask(old)).toMatchObject({ status: 200 })
       expect(asked(more)).toBe(1)
       expect(marked(old)).toBeUndefined()
-      expect((await (await hooksOf()).auth.usage(async () => old)).signIn).toBe("kept")
+      expect((await (await hooksOf()).auth.usage(async () => old)).signIn).toBe("renewed")
       expect(asked(more)).toBe(1)
     })
 
@@ -231,7 +231,7 @@ for (const [id, ed] of Object.entries(EDITIONS)) {
         expect(await ask(auth)).toMatchObject({ status: 200 })
       }
       expect(asked(calls)).toBe(6)
-      expect((await (await hooksOf()).auth.usage(async () => auth)).signIn).toBe("kept")
+      expect((await (await hooksOf()).auth.usage(async () => auth)).signIn).toBe("renewed")
       // another account's turn isn't taken by it (agedTurns)
       const next = dayOld(uid("its neighbour"))
       const more = serve({ refresh: renewedAnswer, good: [next.access] })
@@ -264,7 +264,6 @@ for (const [id, ed] of Object.entries(EDITIONS)) {
       const calls = serve({ refresh: () => { throw new Error("asked") }, good: [passing.access, dead.access] })
       const hooks = await hooksOf({}, m)
       expect((await hooks.auth.usage(async () => passing)).signIn).toBe("renewed")
-      expect((await hooks.auth.usage(async () => passing)).signIn).toBe("kept")
       expect(await ask(passing, {}, m)).toMatchObject({ status: 200 })
       expect(marked(passing)).toBeUndefined()
       expect((await hooks.auth.usage(async () => dead)).signIn).toBe("expired")

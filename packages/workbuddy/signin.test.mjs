@@ -40,11 +40,12 @@ test("the channel refusal keeps the account too", async () => {
   expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
 })
 
-// nor cleared one: a reply that went through leaves the mark as it is
-test("a reply that went through keeps the sign-in too", async () => {
+// nor cleared one. Since 0.2.90 a reply that went through takes a mark off:
+// WorkBuddy took the sign-in (anew.test.mjs)
+test("a reply that went through takes a mark off the account", async () => {
   const res = await ask(() => new Response("data: [DONE]\n\n", { status: 200 }))
   expect(res.status).toBe(200)
-  expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
+  expect(res.headers.get("X-Magpie-Sign-In")).toBe("renewed")
   expect(await res.text()).toBe("data: [DONE]\n\n")
 })
 

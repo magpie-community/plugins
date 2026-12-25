@@ -675,6 +675,62 @@ function refusedSignIn(site, a) {
   return undefined
 }
 
+// refusedAnew is each account whose access token WorkBuddy refused right
+// after giving it out (renewedRefused), by site and account (nearKey): how
+// many times in a row (n), the token refused (access), what was refused it
+// (of: "a chat", "a usage read"), and until when the sign-in isn't renewed
+// for a refusal again. WorkBuddy has just taken its refresh token, so one
+// such answer doesn't say the sign-in is gone; it marked the account at
+// once, and while WorkBuddy took no access token for a moment, every
+// account whose usage was read in it was signed out, unused ones too. The
+// account is kept and renewed again after unsure's waits, and needs a
+// sign-in after UNSURE_MOST in a row (ended), its tokens still kept. An
+// answer to what was refused ends the count (accepted). It is this
+// process's own: a restart starts afresh.
+const refusedAnew = new Map()
+const anewSaid = (h) => ({
+  why: `it refused the token renewed for it too${h.ended ? `, ${h.n} times in a row` : "; tried again after a wait"}`,
+  kind: h.ended ? "renewed refused" : "unknown",
+})
+
+// anewHeld is a's hold in refusedAnew while it isn't to be renewed for a
+// refusal. One that ended is of the token it ended with: a sign-in made
+// since has another and starts afresh.
+function anewHeld(site, a) {
+  const key = nearKey(site, a)
+  const h = key && refusedAnew.get(key)
+  if (!h) return undefined
+  if (h.ended && h.access !== a.access) {
+    refusedAnew.delete(key)
+    return undefined
+  }
+  return h.until > Date.now() ? h : undefined
+}
+
+// renewedRefused notes that WorkBuddy refused a, the sign-in reissued gave
+// for a request it had refused (asked), with a 401 too, and says what that
+// makes of the account as reissued does ({ why, kind }). tokenRefused is
+// whether the 401 is about the access token (invalidToken); one that isn't
+// says nothing of the sign-in. Those that come within the wait are told
+// what is known, and are not counted again.
+function renewedRefused(site, client, a, asked, tokenRefused) {
+  if (a.source === "desktop" || !tokenRefused) return { why: "it refused the token renewed for it too", kind: "unknown" }
+  const key = nearKey(site, a)
+  let h = anewHeld(site, a)
+  if (!h) {
+    // an account that can't be told from another has no count to keep
+    const was = key ? refusedAnew.get(key) : undefined
+    const n = (was?.n ?? 0) + 1
+    const ended = !key || n >= UNSURE_MOST
+    h = { n, ended, access: a.access, of: new Set(was?.of), until: ended ? Infinity : Date.now() + retryWait(n) }
+    if (key) noted(refusedAnew, key, h)
+    const next = ended ? `it needs a sign-in, refused so ${n} time${n === 1 ? "" : "s"} in a row` : "the account is kept, and renewed again after a wait"
+    renewalSaid(site, { client, why: `${asked} was refused (401)` }, `${site.name} refused the token it had just renewed the sign-in with; ${next}`, a, "warn", nearRefusal(site, a))
+  }
+  h.of.add(asked)
+  return anewSaid(h)
+}
+
 // aheadHeld is each sign-in whose ahead renewal failed, by site and the
 // refresh token it spends: as the reference project's keepalive records a
 // failed refresh and tries it again later rather than dropping the account,
@@ -807,7 +863,8 @@ function whose(a) {
 
 // answeredAt is when each account (its site and invalidKey) last had a good
 // answer from WorkBuddy, and to what; refusedAt is when each was refused for
-// good (signInGone, refreshRefused). They are this process's own, in memory
+// good (signInGone, refreshRefused), or right after it was renewed
+// (renewedRefused). They are this process's own, in memory
 // and in magpie's log alone: a refusal's line says both (nearRefusal), so a
 // report tells accounts that went together from one that went by itself,
 // and how close before it each still worked (plugins#2156).
@@ -826,6 +883,27 @@ function noted(map, key, value) {
 function answered(site, a, what) {
   const key = nearKey(site, a)
   if (key) noted(answeredAt, key, { at: Date.now(), what })
+}
+
+// accepted notes that WorkBuddy took a's access token for what was asked
+// (answered), which ends a count of refusals right after a renewal
+// (refusedAnew), and is what that says of the sign-in to magpie:
+// "renewed", which takes a mark off the account. It was "kept", which
+// leaves one on: an account marked for an answer that was only passing
+// stayed signed out in magpie while every read of it went through, until
+// it was signed in again. One that needs a sign-in all the same keeps its
+// mark: what was refused so often is another thing than this, or the
+// sign-in was refused (refusedSignIn) while this answer was on its way.
+function accepted(site, a, what) {
+  answered(site, a, what)
+  const key = nearKey(site, a)
+  const h = key && refusedAnew.get(key)
+  if (h) {
+    h.of.delete(what)
+    if (!h.of.size) refusedAnew.delete(key)
+    else if (h.ended && h.access === a.access) return "kept"
+  }
+  return refusedSignIn(site, a) ? "kept" : "renewed"
 }
 
 // nearRefusal notes that a's sign-in was refused and says what was known
@@ -1488,16 +1566,10 @@ function invalidAt(site, a) {
   // words that don't say the sign-in is gone: its tokens are tried again
   if (reason && held.gone !== true && !GONE_WORDS.test(reason)) {
     dropInvalid(site, key)
-    noted(unmarked, siteId(site) + "\n" + key, true)
     return undefined
   }
   return { at: typeof held.at === "number" ? held.at : 0, reason }
 }
-
-// unmarked is each account whose mark was taken off for its words
-// (invalidAt), by its site and invalidKey, until a usage read goes through:
-// magpie holds the account signed out until it is told otherwise.
-const unmarked = new Map()
 
 // keepInvalid marks a's sign-in in the state file: when WorkBuddy refused
 // its tokens, and why, no token. It is read again at the next start
@@ -4722,8 +4794,9 @@ const signInUnsure = (e) =>
 //     once more;
 //   { why, kind }: none to be had, why, and of what kind: "refresh
 //     refused" (WorkBuddy turned the refresh token away too), "nothing to
-//     renew with" (no refresh token, or one past its end), or "unknown"
-//     (the refresh failed for another reason, the desktop's token is the
+//     renew with" (no refresh token, or one past its end), "renewed
+//     refused" (it refused the token of UNSURE_MOST renewals in a row,
+//     refusedAnew), or "unknown" (the refresh failed for another reason, the desktop's token is the
 //     one refused).
 // began is the access token the request read at its start: a stored one
 // that isn't it was saved since by someone else (magpie's renewal,
@@ -4752,6 +4825,9 @@ async function reissued(site, client, getAuth, a, began, asked) {
   const saved = await newer()
   if (saved) return { a: saved }
   if (!refreshable(a)) return { why: a.refresh ? "its refresh token has ended" : "there is no refresh token to renew it with", kind: "nothing to renew with" }
+  // its last renewal's token was refused a moment ago, or too many were
+  const held = anewHeld(site, a)
+  if (held) return anewSaid(held)
   const said = { client, why: `${asked} was refused (401)` }
   try {
     const next = await renew(site, a, (n) => saveRenewed(site, client, n, a.refresh), client, said)
@@ -4784,11 +4860,12 @@ async function reissued(site, client, getAuth, a, began, asked) {
 
 // gone says whether a sign-in reissued (r) couldn't renew is gone, on
 // WorkBuddy's word: it turned the refresh token away, or refused the access
-// token itself (tokenRefused, invalidToken) with none to renew it with. A
+// token itself (tokenRefused, invalidToken) with none to renew it with, or
+// after so many renewals that it isn't renewed any more (refusedAnew). A
 // desktop sign-in never is: the app's file is read on each request, and
 // signing in to the app again is all it takes.
 const gone = (a, r, tokenRefused) =>
-  a.source !== "desktop" && (r.kind === "refresh refused" || (r.kind === "nothing to renew with" && !!tokenRefused))
+  a.source !== "desktop" && (r.kind === "refresh refused" || (["nothing to renew with", "renewed refused"].includes(r.kind) && !!tokenRefused))
 
 // refusedText says WorkBuddy refused a's sign-in, why it wasn't renewed,
 // and what to do.
@@ -7688,16 +7765,23 @@ function makePlugin(site) {
     }
     const signed = async (send) => {
       const res = await send()
-      if (res.status !== 401 || !invalidToken(res)) return res
+      if (res.status !== 401 || !invalidToken(res)) {
+        if (res.ok) accepted(site, a, "a speech request")
+        return res
+      }
       await res.body?.cancel().catch(() => {})
       if (a.source === "key") return mark(keyRefused(site, true))
       const r = await reissued(site, client, getAuth, a, stored?.access, "a speech request")
       if (!r.a) return mark(signedOut(site, a, r.why, gone(a, r, true)))
       a = r.a
       const again = await send()
-      if (again.status !== 401 || !invalidToken(again)) return again
+      if (again.status !== 401 || !invalidToken(again)) {
+        if (again.ok) accepted(site, a, "a speech request")
+        return again
+      }
       await again.body?.cancel().catch(() => {})
-      return mark(signedOut(site, a, "it refused the token renewed for it too", a.source !== "desktop"))
+      const too = renewedRefused(site, client, a, "a speech request", true)
+      return mark(signedOut(site, a, too.why, gone(a, too, true)))
     }
     if (route === "speech") {
       const asked = speechAsk(body)
@@ -7996,6 +8080,13 @@ function makePlugin(site) {
               ours.add(r)
               return r
             }
+            // the token just renewed refused too: kept, but for so many of
+            // them in a row (renewedRefused)
+            const refusedToo = (res) => {
+              const tokenRefused = invalidToken(res)
+              const r = renewedRefused(site, client, a, "a chat", tokenRefused)
+              return out(r.why, gone(a, r, tokenRefused), res)
+            }
             const resendable = (b) => b == null || typeof b === "string" || b instanceof ArrayBuffer || ArrayBuffer.isView(b)
             const send = async (b) => {
               // a sign-in WorkBuddy refused, its refresh token turned away
@@ -8004,12 +8095,12 @@ function makePlugin(site) {
               if (known) return out(known, true)
               const res = await post(b)
               if (res.ok) {
-                answered(site, a, "a chat")
+                accepted(site, a, "a chat")
                 const pack = packs.get(listKey(a))
                 if (pack) pack.chatted = Date.now()
               } else relist(a) // out of credits, it may be
               if (res.status !== 401) return res
-              if (renewed) return out("it refused the token renewed for it too", invalidToken(res), res)
+              if (renewed) return refusedToo(res)
               // a key isn't renewed: the 401 says the key was refused
               if (a.source === "key") {
                 const r = keyRefused(site, invalidToken(res), edgeNotes.get(res))
@@ -8026,8 +8117,8 @@ function makePlugin(site) {
               chatHeaders(site, headers, model)
               ids = reattend(headers, ids, who, (who = scopeOf(a)))
               const again = await post(b)
-              if (again.status !== 401) return again
-              return out("it refused the token renewed for it too", invalidToken(again), again)
+              if (again.ok) accepted(site, a, "a chat")
+              return again.status === 401 ? refusedToo(again) : again
             }
             // a model known to turn tool results then the user's message away
             // gets the empty reply between them up front (see endsAfterTools)
@@ -8146,13 +8237,14 @@ function makePlugin(site) {
             // the ids are the ones the chat went with, after any renewal
             const conv = headers.get("X-Conversation-ID") ?? ""
             const t = step && conv ? { ...step, conv, turn: headers.get("X-Conversation-Request-ID") ?? "", message: headers.get("X-Conversation-Message-ID") ?? "" } : null
-            return kept(t ? reporting(site, a, t, told) : told, renewed ? "renewed" : "kept")
+            return kept(t ? reporting(site, a, t, told) : told, res.ok ? accepted(site, a, "a chat") : renewed ? "renewed" : "kept")
           },
         }
       },
       // the account's credits, as magpie's built-in showed them; each
-      // read keeps the sign-in (signIn), as the built-in's neither marked
-      // an account lapsed nor cleared it, but for a 401 (gone, below).
+      // read says what it means for the sign-in (signIn): one WorkBuddy
+      // took takes a mark off the account (accepted), a 401 can put one on
+      // (gone, below), and anything else leaves it as it is.
       // timed says magpie reads by itself, not for the user (LISTS_KEPT); a
       // magpie that doesn't say it has everything read each time
       async usage(getAuth, _provider, { timed = false } = {}) {
@@ -8175,8 +8267,7 @@ function makePlugin(site) {
           const SUMMARY = "/billing/meter/get-user-resource-summary"
           // a 401 is answered as a chat's is: once, by a sign-in with
           // another access token, else the card says WorkBuddy refused
-          // the sign-in and what to do; renewed, a mark comes off
-          let said = "kept"
+          // the sign-in and what to do
           let sum
           try {
             sum = await meter(site, a, SUMMARY)
@@ -8189,15 +8280,12 @@ function makePlugin(site) {
               sum = await meter(site, a, SUMMARY)
             } catch (e) {
               if (e?.status !== 401) throw e
-              const why = "it refused the token renewed for it too"
-              return { error: refusedText(site, a, why), signIn: a.source !== "desktop" && e.invalidToken ? "expired" : "kept" }
+              const too = renewedRefused(site, client, a, "a usage read", e.invalidToken)
+              return { error: refusedText(site, a, too.why), signIn: gone(a, too, e.invalidToken) ? "expired" : "kept" }
             }
-            said = "renewed"
           }
-          answered(site, a, "a usage read")
-          // the account whose mark was taken off for its words (invalidAt):
-          // its sign-in was just accepted, so magpie's mark comes off too
-          if (unmarked.delete(site.id + "\n" + invalidKey(a))) said = "renewed"
+          // WorkBuddy took the sign-in: a mark on the account comes off
+          const said = accepted(site, a, "a usage read")
           const pack = packOf(a, sum)
           const out = usageOf(sum, auth.plan, site)
           // an enterprise account's summary has no packages: its credits
@@ -8556,4 +8644,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { answeredAt, refusedAt, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, LISTS_KEPT, CHAT_SETTLES, repriced, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, signInUnsure, unsure, failed, UNSURE_MOST, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }
+export const _internal = { answeredAt, refusedAt, refusedAnew, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, LISTS_KEPT, CHAT_SETTLES, repriced, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, signInUnsure, unsure, failed, UNSURE_MOST, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }

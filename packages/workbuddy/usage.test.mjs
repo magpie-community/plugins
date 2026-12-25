@@ -50,7 +50,7 @@ const usageOf = async (plugin, auth, client = {}) => (await plugin({ client })).
 test("a paid WorkBuddy account's credits", async () => {
   const calls = serve({ "/billing/meter/get-user-resource-summary": () => ok(PAID) })
   const auth = { type: "oauth", access: "two-access", refresh: "r", expires: later(), uid: "u2", domain: "" }
-  expect(await usageOf(WorkBuddyAuthPlugin, auth)).toEqual({ signIn: "kept", plan: "Pro", windows: [{ name: "Credits", used: 25, display: "2500 / 10000", amount: 2500, limit: 10000, unit: "credits" }] })
+  expect(await usageOf(WorkBuddyAuthPlugin, auth)).toEqual({ signIn: "renewed", plan: "Pro", windows: [{ name: "Credits", used: 25, display: "2500 / 10000", amount: 2500, limit: 10000, unit: "credits" }] })
   const c = calls[0]
   expect(c.url.origin).toBe("https://copilot.tencent.com")
   expect(c.init.method).toBe("POST")
@@ -68,7 +68,7 @@ test("a free WorkBuddy AI account, at its own site and domain", async () => {
   const calls = serve({ "/billing/meter/get-user-resource-summary": () =>
     ok({ IsPaidUser: false, Packages: [{ CycleTotalCapacity: "1000", CycleUsedCapacity: "100" }] }) })
   const auth = { type: "oauth", access: "ai-access", expires: later(), uid: "ai2", domain: "www.codebuddy.ai" }
-  expect(await usageOf(WorkBuddyAIAuthPlugin, auth)).toEqual({ signIn: "kept", plan: "Free plan", windows: [{ name: "Credits", used: 10, display: "100 / 1000", amount: 100, limit: 1000, unit: "credits" }] })
+  expect(await usageOf(WorkBuddyAIAuthPlugin, auth)).toEqual({ signIn: "renewed", plan: "Free plan", windows: [{ name: "Credits", used: 10, display: "100 / 1000", amount: 100, limit: 1000, unit: "credits" }] })
   expect(calls[0].url.origin).toBe("https://www.workbuddy.ai")
   // WorkBuddy AI's desktop asks its credit reads in English (plugins#2732)
   // with the WorkBuddy/<app> it asks every credit read with
@@ -154,8 +154,8 @@ test("a token near its end is renewed and saved, as the loader does", async () =
   const auth = { type: "oauth", access: "old-access", refresh: "old-refresh", expires: Date.now() + 1000, uid: "u2" }
   const out = await usageOf(WorkBuddyAuthPlugin, auth, { auth: { set: async (x) => sets.push(x) } })
   expect(out.windows[0].used).toBe(25)
-  // the built-in's renewal took no mark off: the read keeps the sign-in
-  expect(out.signIn).toBe("kept")
+  // WorkBuddy took the sign-in: a mark on the account comes off
+  expect(out.signIn).toBe("renewed")
   expect(calls[0].headers.get("x-refresh-token")).toBe("old-refresh")
   expect(calls[1].headers.get("authorization")).toBe("Bearer new-access")
   expect(sets.length).toBe(1)
@@ -178,7 +178,7 @@ test("the desktop's sign-in is renewed in memory only", async () => {
   })
   const auth = { type: "oauth", access: "", refresh: "", expires: 0, source: "desktop", uid: "u1" }
   const client = { auth: { set: async (x) => sets.push(x) } }
-  expect(await usageOf(WorkBuddyAuthPlugin, auth, client)).toEqual({ signIn: "kept", plan: "Pro", windows: [{ name: "Credits", used: 25, display: "2500 / 10000", amount: 2500, limit: 10000, unit: "credits" }] })
+  expect(await usageOf(WorkBuddyAuthPlugin, auth, client)).toEqual({ signIn: "renewed", plan: "Pro", windows: [{ name: "Credits", used: 25, display: "2500 / 10000", amount: 2500, limit: 10000, unit: "credits" }] })
   expect(calls[1].headers.get("authorization")).toBe("Bearer desk-new")
   expect(calls[1].headers.get("x-domain")).toBe("www.codebuddy.cn")
   expect(sets).toEqual([]) // never saved,
@@ -836,7 +836,7 @@ test("an enterprise account's credits are the enterprise meter's, as WorkBuddy's
     "/billing/meter/get-enterprise-user-usage": () => new Response(ENT_USAGE),
   })
   const auth = { type: "oauth", access: "ent-access", refresh: "r", expires: later(), uid: "u9", domain: "www.workbuddy.cn", enterpriseId: "ent-1" }
-  expect(await usageOf(WorkBuddyAuthPlugin, auth)).toEqual({ signIn: "kept", plan: "Enterprise", windows: [{
+  expect(await usageOf(WorkBuddyAuthPlugin, auth)).toEqual({ signIn: "renewed", plan: "Enterprise", windows: [{
     name: "Credits", used: (100 * 196.13) / 2000, display: "196.13 / 2000", amount: 196.13, limit: 2000, unit: "credits",
     resetsAt: "2026-11-08T16:00:00.000Z", span: 32 * 86400 }] })
   const ent = calls.find((c) => c.url.pathname === "/billing/meter/get-enterprise-user-usage")
@@ -852,7 +852,7 @@ test("a personal account with no credits isn't given the enterprise's, and its r
     "/billing/meter/get-enterprise-user-usage": () => new Response(PERSONAL_ENT, { status: 400 }),
   })
   const auth = { type: "oauth", access: "a", refresh: "r", expires: later(), uid: "u" }
-  expect(await usageOf(WorkBuddyAuthPlugin, auth)).toEqual({ signIn: "kept", plan: "Free plan", windows: [] })
+  expect(await usageOf(WorkBuddyAuthPlugin, auth)).toEqual({ signIn: "renewed", plan: "Free plan", windows: [] })
 })
 
 test("a personal account with credits never asks the enterprise meter", async () => {
@@ -890,7 +890,7 @@ test("credits used up don't count the free models (plugins#138, hheei)", async (
   for (const plugin of [WorkBuddyAuthPlugin, WorkBuddyAIAuthPlugin]) {
     serve({ "/billing/meter/get-user-resource-summary": () => ok(SPENT), "/v3/config": FREE_CFG })
     const auth = { type: "oauth", access: "a", refresh: "r", expires: later(), uid: "u", domain: "" }
-    expect(await usageOf(plugin, auth)).toEqual({ signIn: "kept", plan: "Free plan", windows: [{
+    expect(await usageOf(plugin, auth)).toEqual({ signIn: "renewed", plan: "Free plan", windows: [{
       name: "Credits", used: 100, display: "560 / 560", amount: 560, limit: 560, unit: "credits", notModels: ["deepseek-v4.1-flash"] }] })
   }
 })
