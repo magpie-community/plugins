@@ -202,6 +202,31 @@ test("a 403 a renewed token gets too renews nothing more until a read passes", a
   expect(renewals).toBe(2)
 })
 
+test("unnamed accounts do not share the barred set entry", async () => {
+  f = fakeSenseNova()
+  let renewals = 0
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", (r) => {
+    const authz = r.headers.get("authorization")
+    if (authz === "Bearer tok-b") return json({ plan: { name: "P" }, pools: [pool()] })
+    return json({ code: 7 }, 403)
+  })
+  f.route("POST " + TOKEN_PATH, (r) => {
+    renewals++
+    return json({ access_token: r.form?.refresh_token === "r-a" ? "tok-a" : "tok-b", refresh_token: `rn-${renewals}`, expires_in: 3600 })
+  })
+  const acctA = { type: "oauth", access: "old-a", refresh: "r-a", expires: Date.now() + 3600_000 }
+  const acctB = { type: "oauth", access: "old-b", refresh: "r-b", expires: Date.now() + 3600_000 }
+  const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
+  // First unnamed account hits 403 even after renewing
+  const uA = await p.auth.usage(async () => acctA)
+  expect(uA.signIn).toBe("kept")
+  expect(renewals).toBe(1)
+  // Second unnamed account must still be allowed to renew on 403
+  const uB = await p.auth.usage(async () => acctB)
+  expect(uB.signIn).toBe("renewed")
+  expect(renewals).toBe(2)
+})
+
 test("a session the console ended says why, and that the plugin keeps no password", async () => {
   // the platform ended the session: the account has to sign in again, and
   // the message says so, with what to do (the plugin keeps no password, so

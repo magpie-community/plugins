@@ -380,7 +380,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
       const value = toUsage(await fetchPoolUsage(access), { username: auth.username || auth.accountId || "" });
       quotaCache.set(sealed, { at: Date.now(), value });
       if (quotaCache.size > 8) quotaCache.clear();
-      barred.delete(who);
+      if (who) barred.delete(who);
       if (auth?.refresh) deadRefresh.delete(auth.refresh);
       return value;
     } catch (e) {
@@ -390,7 +390,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
       // too isn't about the token: renewing at each read would spend a
       // refresh token each time for the same answer.
       const kept = { error: cleanDetail(e?.message ?? e), signIn: "kept" };
-      if (e?.status !== 401 && (e?.status !== 403 || barred.has(who))) return kept;
+      if (e?.status !== 401 && (e?.status !== 403 || (who && barred.has(who)))) return kept;
       return inLock((held) => recover(getAuth, auth, held, who));
     }
   };
@@ -437,9 +437,11 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
           username: other.username || other.accountId || "",
         });
         quotaCache.set(other.access, { at: Date.now(), value });
+        if (quotaCache.size > 8) quotaCache.clear();
+        if (who) barred.delete(who);
         return { ...value, signIn: "renewed" };
       } catch (e2) {
-        if (e2?.status === 403) barred.add(who);
+        if (e2?.status === 403 && who) barred.add(who);
         return { error: cleanDetail(e2?.message ?? e2), signIn: "kept" };
       }
     };
@@ -483,6 +485,8 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         username: next.username || next.accountId || "",
       });
       quotaCache.set(next.access, { at: Date.now(), value });
+      if (quotaCache.size > 8) quotaCache.clear();
+      if (who) barred.delete(who);
       return { ...value, signIn: "renewed" };
     } catch (e2) {
       if (e2?.invalidGrant) {
@@ -498,7 +502,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         }
         return { error: ended(why), signIn: "expired" };
       }
-      if (renewed && e2?.status === 403) barred.add(who);
+      if (renewed && e2?.status === 403 && who) barred.add(who);
       return { error: cleanDetail(e2?.message ?? e2), signIn: "kept" };
     }
   };

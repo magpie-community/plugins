@@ -327,6 +327,15 @@ test("a catalogue that refuses with 403 keeps the declared models, not an empty 
   expect(models[Symbol.for("magpie.fellBackWhy")]).toContain("403")
 })
 
+test("a catalogue wrapped in { models: [...] } is read as raw rows too", async () => {
+  f = fakeSenseNova()
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", () => json(PLAN(["glm-5.3"])))
+  f.route("GET /models", () => json({ models: CATALOGUE.data }))
+  const p = await plugin()
+  const models = await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth })
+  expect(Object.keys(models)).toEqual(["glm-5.3"])
+})
+
 test("an empty live catalogue marks fellBackWhy with the reason (plugins#2089)", async () => {
   f = fakeSenseNova()
   serve()

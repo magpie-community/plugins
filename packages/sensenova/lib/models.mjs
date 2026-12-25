@@ -253,6 +253,7 @@ export function normalizeModel(raw) {
     contextLength:
       positive(raw.context_length ?? raw.contextLength ?? raw.max_context_tokens) ??
       curated?.contextLength ??
+      image?.contextLength ??
       DEFAULT_CONTEXT,
     maxCompletionTokens:
       MEASURED_OUTPUT_LIMITS[id]?.value ??
@@ -260,10 +261,10 @@ export function normalizeModel(raw) {
         raw.max_output_length ??
           raw.max_output_tokens ??
           raw.maxCompletionTokens ??
-          raw.max_completion_tokens ??
-          raw.max_output_tokens,
+          raw.max_completion_tokens,
       ) ??
       curated?.maxCompletionTokens ??
+      image?.maxCompletionTokens ??
       DEFAULT_OUTPUT,
     inputModalities: inputModalities.length ? inputModalities : ["text"],
     outputModalities: outputModalities.length ? outputModalities : ["text"],
@@ -398,6 +399,7 @@ export function createCatalog({ baseURL = DEFAULT_BASE_URL, timeoutMs = 15_000, 
       bucket.inflight = (async () => {
         try {
           const res = await doFetch(`${root}/models`, {
+            redirect: "manual",
             headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
             signal: AbortSignal.timeout(timeoutMs),
           });
@@ -409,7 +411,15 @@ export function createCatalog({ baseURL = DEFAULT_BASE_URL, timeoutMs = 15_000, 
           const body = await res.json();
           // raw rows keep the catalogue as authority for the listing path;
           // normalized rows (curated ∪ live) stay for the bootstrap config.
-          const rawRows = (Array.isArray(body) ? body : Array.isArray(body?.data) ? body.data : []).filter(Boolean);
+          const rawRows = (
+            Array.isArray(body)
+              ? body
+              : Array.isArray(body?.data)
+                ? body.data
+                : Array.isArray(body?.models)
+                  ? body.models
+                  : []
+          ).filter(Boolean);
           const models = extractModels(body);
           if (models.length) {
             bucket.cached = models;
