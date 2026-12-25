@@ -432,3 +432,46 @@ test("/auth/poll keeps sending only Content-Type across retries even when cli-co
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+// usage-summary answers for the account's default web team unless the team
+// rides in the query (plugins#2951). An Enterprise account in two teams had
+// its card read from the other team's spend and showed as used up.
+const SUMMARY = "https://cursor.com/api/usage-summary"
+async function enterpriseCard(configContent) {
+  const dir = await mkdtemp(join(tmpdir(), "cursor-team-"))
+  try {
+    await writeFile(join(dir, "cli-config.json"), JSON.stringify(configContent))
+    process.env.CURSOR_CONFIG_DIR = dir
+    _internal.expireTeam()
+    const seen = []
+    globalThis.fetch = async (url, init) => {
+      seen.push({ url: String(url), method: init.method, headers: init.headers })
+      if (String(url) === PLAN) return Response.json({ planInfo: { planName: "Enterprise" } })
+      if (String(url).startsWith(SUMMARY)) {
+        return Response.json({
+          membershipType: "enterprise",
+          individualUsage: { overall: { enabled: true, used: 8153, limit: 25000 } },
+          teamUsage: { onDemand: { enabled: false, used: 0, limit: 0 } },
+        })
+      }
+      return Response.json({ billingCycleEnd: "1792833042000" })
+    }
+    const hooks = await CursorAuthPlugin()
+    const u = await hooks.auth.usage(async () => auth1, { models: {} })
+    return { u, asked: seen.filter((r) => r.url.startsWith(SUMMARY)).map((r) => r.url) }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+test("the enterprise allowance is read for the team requests are billed to", async () => {
+  const { u, asked } = await enterpriseCard({ authInfo: { authId: "auth0|user_abc", activeTeamId: 42 } })
+  expect(asked).toEqual([SUMMARY + "?teamId=42"])
+  expect(u.windows[0]).toMatchObject({ name: "Enterprise", display: "$81.53 / $250.00", amount: 81.53, limit: 250 })
+})
+
+test("without a team in cli-config, the enterprise allowance is asked as before", async () => {
+  const { u, asked } = await enterpriseCard({ authInfo: { authId: "auth0|user_abc" } })
+  expect(asked).toEqual([SUMMARY])
+  expect(u.windows[0]).toMatchObject({ name: "Enterprise", display: "$81.53 / $250.00" })
+})
