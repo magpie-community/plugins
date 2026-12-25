@@ -6741,7 +6741,10 @@ export async function handle(home, input, init = {}) {
       const changes = fallback ? fallback.changes : []
       const same = fallback ? true : parkedPrefixMatches(waiting.messages, body.messages, changes, at)
       const cut = !same && waiting.holding?.() === true && parkedHistoryCut(waiting.messages, body.messages, entry.calls, at)
-      const prefixMatches = same || cut
+      // the last of the calls it held is answered: its next step would be
+      // the model reading all the client cut, and reporting it (below)
+      const over = waiting.historyCut === true && waiting.holding?.() !== true
+      const prefixMatches = (same || cut) && !over
       const idOf = (cid) => (fallback ? fallback.idMap.get(cid) : cid)
       let replies
       let imaged = false
@@ -6816,11 +6819,11 @@ export async function handle(home, input, init = {}) {
       if (replies && waiting.replyAll(replies)) {
         waiting.messages = body.messages
         // agy still has the history the client cut, and would report all
-        // of it again: this turn finishes there for the calls agy holds,
-        // but is not kept to carry on. The next request starts over from
-        // the client's history, as any other compacted chat does (#1991),
-        // or the client sees its fold undone and folds again
-        // (plugins#2490, as agy-cli's).
+        // of it again: it goes on for the calls it holds alone. The request
+        // with the last one's result starts over from the client's history
+        // (over), as any other compacted chat does (#1991), or the client
+        // sees its fold undone and folds again, every step (magpie#11505,
+        // plugins#2490, as agy-cli's).
         if (cut) waiting.historyCut = true
         waiting.watch(signal)
         const steerTag = imaged || hasHeldImage ? "image" : "output"
@@ -6831,7 +6834,7 @@ export async function handle(home, input, init = {}) {
         id,
         "replay",
         !prefixMatches
-          ? "history_changed"
+          ? over ? "history_cut" : "history_changed"
           : replies
             ? "tool_call_no_longer_pending"
             : imaged || hasHeldImage

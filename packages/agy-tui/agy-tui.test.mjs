@@ -5570,6 +5570,65 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  // netfishx, magpie#11505: a chat its client compacted is another chat.
+  // Whether a request goes on in a conversation is whether every message
+  // the conversation was given is in it still, from the first on
+  describe("which chats go on in a kept conversation", () => {
+    const system = "Be brief.\nFollow the rules of the project.\nSay when something failed.\nUse the tools you are given.\nToday is 2026-12-24."
+    const head = [
+      { role: "system", content: system },
+      { role: "user", content: "the first task" },
+      { role: "assistant", content: "the first is done" },
+      { role: "user", content: "the second task" },
+      { role: "assistant", content: "the second is done" },
+    ]
+    const tail = [{ role: "user", content: "the third task" }]
+    const SUMMARY = { role: "user", content: "The conversation history before this point was compacted into the following summary:\n\n<summary>\nTwo tasks are done.\n</summary>" }
+    const shapes = {
+      "one message more": { goesOn: true, chat: (m) => m },
+      "the head replaced by a summary, the tail the same": { chat: (m) => [m[0], SUMMARY, ...m.slice(5)] },
+      "a summary in place of one message, as many as before": { chat: (m) => m.with(1, SUMMARY) },
+      "the head cut": { chat: (m) => [m[0], ...m.slice(3)] },
+      "all but the newest answer cut": { chat: (m) => [m[0], SUMMARY, ...m.slice(-2)] },
+      "only the instructions changed": { chat: (m) => m.with(0, { role: "system", content: "Answer in French, at length." }) },
+    }
+    for (const [ends, env, status] of [["answered", { FAKE_TUI_ANSWER: "the third is done" }, 200], ["refused", { FAKE_TUI_NOTICE: "⚠ Our servers are experiencing high traffic right now, please try again in a minute. (UNAVAILABLE (code 503): No capacity available for model gemini-3.1-pro-low on the server)" }, 503]]) {
+      for (const [shape, { chat, goesOn = false }] of Object.entries(shapes)) {
+        test(`${shape}, after a turn ${ends}: ${goesOn ? "on in it, nothing sent again" : "a conversation of its own"}`, async () => {
+          set("AGY_PATH", resumes)
+          const headers = { "x-magpie-session": `${ends}: ${shape}` }
+          const ask = async (messages, env) => {
+            for (const [k, v] of Object.entries(env)) process.env[k] = v
+            try {
+              const res = await handle(home, "agy-tui://local/chat/completions", { method: "POST", headers, body: JSON.stringify({ model: "gemini-3.1-pro-low", messages }) })
+              return { status: res.status, message: (await res.json()).choices?.[0]?.message }
+            } finally {
+              for (const k of Object.keys(env)) delete process.env[k]
+            }
+          }
+          const typed = () => JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+          const first = await ask([...head, ...tail], env)
+          expect(first.status).toBe(status)
+          const was = typed()
+          const more = [...head, ...tail, ...(first.message ? [first.message] : []), { role: "user", content: "the fourth task" }]
+          expect((await ask(chat(more), { FAKE_TUI_ANSWER: "ok" })).message.content).toBe("ok")
+          const now = typed()
+          expect(now.pid).not.toBe(was.pid)
+          if (goesOn) {
+            expect(now.conversation).toBe(`fake-conversation-${was.pid}`)
+            expect(now.prompt).toBe("the fourth task")
+          } else {
+            expect(now.conversation ?? null).toBeNull()
+            expect(now.prompt).toContain("the third")
+            expect(now.prompt).toContain("the fourth task")
+            if (chat(more).includes(SUMMARY)) expect(now.prompt).toContain("Two tasks are done.")
+          }
+          await settled()
+        }, 30_000)
+      }
+    }
+  })
+
   // plugins#2206: one generation made calls agy runs one at a time (read,
   // read, read, fold, dispatch). The client folds its earlier steps before
   // it sends fold's result; dispatch, which agy still holds, must reach it.
@@ -5618,7 +5677,6 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       }
       throw new Error("no fold in the batch")
     }
-    const results = () => JSON.parse(fs.readFileSync(`${record}.results`, "utf8")).map((r) => r.id)
     const typed = () => JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
 
     for (const [shape, fold] of Object.entries({
@@ -5626,7 +5684,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       "older steps taken out": (steps) => [...initial, ...steps.slice(4)],
       "tool results cleared in place": (steps) => [...initial, ...steps.map((m) => m.role === "tool" ? { ...m, content: "[cleared]" } : m)],
     })) {
-      test(`${shape}: the parked turn goes on, and the call agy holds still comes`, async () => {
+      test(`${shape}: the parked turn goes on for the call agy holds, whose result starts over from the client's chat`, async () => {
         await withCall(async () => {
           try {
             const { next, folded, parkedRec, turn } = await foldMidTurn(fold)
@@ -5635,10 +5693,17 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
             delete process.env.FAKE_TUI_CALL
             const last = await ask([...folded, next.message, { role: "tool", tool_call_id: "call_fake5", content: "dispatched" }])
             expect(last.finish_reason).toBe("stop")
-            expect(last.message.content).toBe("the fake's answer after the tool")
-            expect(results()).toEqual(["call_fake1", "call_fake2", "call_fake3", "call_fake4", "call_fake5"])
-            // one agy for the whole turn: nothing typed in again
-            expect(typed()).toEqual(turn)
+            expect(last.message.content).toBe("the fake's answer")
+            // magpie#11505: agy, which has all the client cut, isn't given
+            // the last result to read it all again
+            expect(fs.existsSync(`${record}.results`)).toBe(false)
+            const over = typed()
+            expect(over.pid).not.toBe(turn.pid)
+            expect(over.conversation ?? null).toBeNull()
+            expect(over.prompt).toContain("dispatched")
+            const text = JSON.stringify(folded)
+            for (const said of ["[Summary] read a, b and c", "[cleared]"]) expect(over.prompt.includes(said)).toBe(text.includes(said))
+            expect(over.prompt.includes(content(1))).toBe(text.includes(content(1).slice(0, 40)))
             expect(await gone(parkedRec.dir)).toBe(true)
           } finally {
             delete process.env.FAKE_TUI_SERIAL_CALLS
@@ -5652,7 +5717,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     // context again; the client, which folded for room, folds again. The
     // same turn with nothing cut is carried on, as any answered chat is.
     for (const [shape, { fold, carried }] of Object.entries({
-      "the turn that went on past the cut is not carried on: the next request starts over from the client's chat": { fold: () => [...initial, { role: "user", content: "[Summary] read a, b and c" }], carried: false },
+      "the chat goes on from the conversation started over at the cut": { fold: () => [...initial, { role: "user", content: "[Summary] read a, b and c" }], carried: false },
       "the same turn with nothing cut is carried on in its conversation": { fold: (steps) => [...initial, ...steps], carried: true },
     })) {
       test(`${shape} (plugins#2490)`, async () => {
@@ -5666,20 +5731,15 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
             const answered = [...folded, next.message, { role: "tool", tool_call_id: "call_fake5", content: "dispatched" }]
             const last = await ask(answered)
             expect(last.finish_reason).toBe("stop")
-            expect(typed()).toEqual(turn)
+            const ended = typed()
+            if (carried) expect(ended).toEqual(turn)
+            else expect(ended.pid).not.toBe(turn.pid)
             await settled()
             const after = await ask([...answered, { role: "assistant", content: last.message.content }, { role: "user", content: "what next?" }])
             expect(after.finish_reason).toBe("stop")
-            const replay = typed()
-            if (carried) {
-              expect(replay.conversation).toBe(`fake-conversation-${turn.pid}`)
-              expect(replay.prompt).toBe("what next?")
-            } else {
-              expect(replay.conversation ?? null).toBeNull()
-              expect(replay.pid).not.toBe(turn.pid)
-              expect(replay.prompt).toContain("[Summary] read a, b and c")
-              expect(replay.prompt).toContain("what next?")
-            }
+            const next2 = typed()
+            expect(next2.conversation).toBe(`fake-conversation-${ended.pid}`)
+            expect(next2.prompt).toBe("what next?")
           } finally {
             delete process.env.FAKE_TUI_SERIAL_CALLS
             await settled()
@@ -5687,6 +5747,59 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         })
       }, 60_000)
     }
+
+    // netfishx, magpie#11505: Pi compacts between two results of one step,
+    // the summary another model's. agy went on in the conversation that has
+    // it all, for as long as each step made more than one call: every step
+    // read more than the one before, and Pi compacted after each
+    test("Pi's compaction mid-step, twice: each step after it is asked of the chat Pi sends, which is no longer than Pi made it", async () => {
+      await withCall(async () => {
+        const system = { role: "system", content: "You are Pi." }
+        const old = Array.from({ length: 12 }, (_, i) => [
+          { role: "user", content: `old task ${i}: ${"x".repeat(2000)}` },
+          { role: "assistant", content: `old task ${i} is done` },
+        ]).flat()
+        const compacted = (words, kept) => [system, { role: "user", content: `The conversation history before this point was compacted into the following summary:\n\n<summary>\n${words}\n</summary>` }, ...kept]
+        const reads = Array.from({ length: 8 }, (_, i) => ({ name: "read", arguments: { path: `${i}.txt` } }))
+        set("FAKE_TUI_SERIAL_CALLS", "1")
+        try {
+          let messages = [system, ...old, ...asked]
+          let pid = null
+          const lengths = []
+          for (const round of ["the first summary", "the second summary"]) {
+            set("FAKE_TUI_CALL", JSON.stringify(reads))
+            for (let i = 0; i < reads.length; i++) {
+              const choice = await ask(messages)
+              expect(choice.finish_reason).toBe("tool_calls")
+              // one agy for a step and its calls, which end in it
+              if (i === 0) {
+                const turn = typed()
+                expect(turn.pid).not.toBe(pid)
+                expect(turn.conversation ?? null).toBeNull()
+                pid = turn.pid
+                lengths.push(turn.prompt.length)
+              }
+              expect(typed().pid).toBe(pid)
+              messages = [...messages, choice.message, { role: "tool", tool_call_id: choice.message.tool_calls[0].id, content: `${round}, file ${i}` }]
+              // Pi has the first call's usage, and compacts once it ran
+              if (i === 0) messages = compacted(round, messages.slice(-3))
+            }
+          }
+          delete process.env.FAKE_TUI_CALL
+          expect((await ask(messages)).finish_reason).toBe("stop")
+          const end = typed()
+          expect(end.pid).not.toBe(pid)
+          expect(end.prompt).toContain("the second summary")
+          expect(end.prompt).not.toContain("old task")
+          lengths.push(end.prompt.length)
+          expect(lengths[0]).toBeGreaterThan(24_000)
+          for (const n of lengths.slice(1)) expect(n).toBeLessThan(6_000)
+        } finally {
+          delete process.env.FAKE_TUI_SERIAL_CALLS
+          delete process.env.FAKE_TUI_CALL
+        }
+      })
+    }, 90_000)
 
     for (const [shape, { fold, batch }] of Object.entries({
       "a summary longer than what it folds": { fold: () => [...initial, { role: "user", content: "[Summary] " + "every line of every file, ".repeat(400) }] },
