@@ -116,7 +116,18 @@ channel: Antigravity's models over ACP. The differences:
   same way when the client asks again or the user types on: only that step's
   tool results, or that message, are sent once more. After eight failures in
   a row, a second time-out in a row, or once what was sent twice is over half
-  the conversation, a new session is opened and the history replays. agy cuts
+  the conversation, a new session is opened and the history replays. A
+  client may take an old tool result out of the chat in place and leave one
+  line in brackets for it: omp, at the end of every prompt, a file's read once
+  it was read again (`[Superseded by a newer read of this file]`), others an
+  old one (`[Old tool result content cleared]`). The session goes on, the
+  result still in it, while all it has that the client took out, added up over
+  its turns, is at most 25% of the client's chat; before, every such prompt
+  sent the whole chat into a new session (0.1.291). More than that is a chat
+  cut down to make room, and opens a new session, as does anything else put
+  in the result's place, or a user's or the model's words taken out so. It
+  needs what the plugin host holds in memory, so after a restart such a
+  change opens a new session. agy cuts
   one prompt at 128 KiB, so with agy 1.5.17 or later a longer replay (or a
   long paste) goes in over as many prompts as it takes, each but the last
   cancelled before the model answers it, up to the model's window
