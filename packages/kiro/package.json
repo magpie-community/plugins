@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-kiro-auth",
-  "version": "0.1.61",
+  "version": "0.1.62",
   "description": "Kiro subscriptions (Free, Pro, Pro+, Power) in OpenCode and magpie",
   "type": "module",
   "main": "./opencode.mjs",
@@ -8,5 +8,18 @@
   "files": ["index.mjs", "opencode.mjs", "opencode2.mjs", "README.md"],
   "keywords": ["opencode", "opencode-plugin", "magpie", "kiro"],
   "license": "MIT",
+  "magpie": {
+    "options": {
+      "guard": {
+        "maxConcurrent": 2,
+        "minGapMs": 800,
+        "jitterMs": 400,
+        "maxPerMinute": 20,
+        "maxPerHour": 180,
+        "maxPerDay": 600,
+        "suspendMs": 259200000
+      }
+    }
+  },
   "repository": { "type": "git", "url": "git+https://github.com/magpie-community/plugins.git", "directory": "packages/kiro" }
 }
