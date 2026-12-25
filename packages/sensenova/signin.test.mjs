@@ -64,10 +64,11 @@ test("a password is sealed into a JWE and the tokens come back", async () => {
   f.route("GET " + AUTH_PATH, (r) => authRedirect(r))
   f.route("POST " + IAM_PATH, (r) => iamAccept(r))
   f.route("POST " + TOKEN_PATH, (r) => {
-    // the code is exchanged with the PKCE verifier and the client id
+    // the code is exchanged with the PKCE verifier, state and client id
     expect(r.form?.grant_type).toBe("authorization_code")
     expect(r.form?.code).toBe("auth-code-123")
     expect(r.form?.code_verifier).toBeTruthy()
+    expect(r.form?.state).toBe(authState)
     return json({ access_token: "jwt-123", refresh_token: "r-123", expires_in: 10800 })
   })
   const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })

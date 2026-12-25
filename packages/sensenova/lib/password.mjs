@@ -47,12 +47,22 @@ function allowedHost(url) {
   return PLATFORM_HOSTS.some((re) => re.test(u.hostname));
 }
 
+/** Strip query/fragment before putting a URL into an error message. */
+function safeUrl(value) {
+  try {
+    const u = new URL(value);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return cleanDetail(String(value ?? "").split(/[?#]/)[0]);
+  }
+}
+
 /**
- * A cookie jar that honours Domain, Path and expiry. The console's Hydra
- * cookies can be domain-scoped, and a Max-Age=0 must delete one.
+ * A cookie jar that honours Domain, Path, host-only, Secure and expiry.
+ * The console's Hydra cookies can be domain-scoped, and a Max-Age=0 must delete one.
  */
 function newJar() {
-  return new Map(); // name -> { value, domain, path, expires }
+  return new Map(); // `${domain}\0${path}\0${name}` -> { name, value, domain, path, hostOnly, secure, expires }
 }
 
 function collectCookies(response, jar, url) {
@@ -68,14 +78,25 @@ function collectCookies(response, jar, url) {
     const name = pair.slice(0, eq).trim();
     const value = pair.slice(eq + 1).trim();
     let domain = host;
+    let hostOnly = true;
     let path = "/";
+    let secure = false;
     let expires = Infinity;
+    let domainRejected = false;
     for (const raw of attrs) {
       const [k, ...rest] = raw.trim().split("=");
       const v = rest.join("=").trim();
       const key = k.toLowerCase();
-      if (key === "domain" && v) domain = v.replace(/^\./, "").toLowerCase();
-      else if (key === "path" && v) path = v;
+      if (key === "domain" && v) {
+        const candidate = v.replace(/^\./, "").toLowerCase();
+        if (host === candidate || host.endsWith(`.${candidate}`)) {
+          domain = candidate;
+          hostOnly = false;
+        } else {
+          domainRejected = true;
+        }
+      } else if (key === "path" && v) path = v;
+      else if (key === "secure") secure = true;
       else if (key === "max-age" && /^-?\d+$/.test(v)) {
         const s = Number(v);
         expires = s <= 0 ? 0 : Date.now() + s * 1000;
@@ -84,8 +105,10 @@ function collectCookies(response, jar, url) {
         if (Number.isFinite(t)) expires = t;
       }
     }
-    if (expires <= Date.now()) jar.delete(name);
-    else jar.set(name, { value, domain, path, expires });
+    if (domainRejected) continue;
+    const jarKey = `${domain}\0${path}\0${name}`;
+    if (expires <= Date.now()) jar.delete(jarKey);
+    else jar.set(jarKey, { name, value, domain, path, hostOnly, secure, expires });
   }
 }
 
@@ -98,22 +121,26 @@ function cookieHeader(jar, url) {
   }
   const host = u.hostname.toLowerCase();
   const path = u.pathname || "/";
+  const isHttps = u.protocol === "https:";
   const now = Date.now();
   const out = [];
-  for (const [name, c] of jar) {
+  for (const [jarKey, c] of jar) {
     if (c.expires <= now) {
-      jar.delete(name);
+      jar.delete(jarKey);
       continue;
     }
-    const domainOk = host === c.domain || host.endsWith(`.${c.domain}`);
+    if (c.secure && !isHttps) continue;
+    const domainOk = c.hostOnly
+      ? host === c.domain
+      : host === c.domain || host.endsWith(`.${c.domain}`);
     const pathOk = path === c.path || path.startsWith(c.path.endsWith("/") ? c.path : `${c.path}/`);
-    if (domainOk && pathOk) out.push(`${name}=${c.value}`);
+    if (domainOk && pathOk) out.push(`${c.name}=${c.value}`);
   }
   return out.join("; ");
 }
 
 async function httpGet(url, jar) {
-  if (!allowedHost(url)) throw new Error(`refusing to visit ${url}: outside the SenseNova hosts`);
+  if (!allowedHost(url)) throw new Error(`refusing to visit ${safeUrl(url)}: outside the SenseNova hosts`);
   const headers = { "user-agent": UA, accept: "*/*" };
   const cookie = cookieHeader(jar, url);
   if (cookie) headers.cookie = cookie;
@@ -153,7 +180,7 @@ function nextFromBody(body, wanted, base) {
 async function followUntil(start, wanted, jar) {
   let location = start;
   for (let hop = 0; hop < MAX_HOPS && location; hop++) {
-    if (!allowedHost(location)) throw new Error(`the sign-in walk left the SenseNova hosts for ${location}`);
+    if (!allowedHost(location)) throw new Error(`the sign-in walk left the SenseNova hosts for ${safeUrl(location)}`);
     if (wanted.test(location)) return location;
     const res = await httpGet(location, jar);
     collectCookies(res, jar, location);
@@ -161,7 +188,7 @@ async function followUntil(start, wanted, jar) {
     location = next !== "" ? resolveUrl(next, location) : nextFromBody(await res.text(), wanted, location);
   }
   if (location && wanted.test(location)) {
-    if (!allowedHost(location)) throw new Error(`the sign-in walk left the SenseNova hosts for ${location}`);
+    if (!allowedHost(location)) throw new Error(`the sign-in walk left the SenseNova hosts for ${safeUrl(location)}`);
     return location;
   }
   return "";
@@ -170,6 +197,7 @@ async function followUntil(start, wanted, jar) {
 /** Seal the password into the 5-segment compact JWE the IAM endpoint wants. */
 async function sealPassword(password) {
   const res = await fetch(ENDPOINTS.jwks, {
+    redirect: "manual",
     headers: { accept: "application/json", "user-agent": UA },
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
@@ -288,6 +316,7 @@ export async function passwordLogin(username, password) {
       client_id: CLIENT_ID,
       redirect_uri: REDIRECT_URI,
       scope: SCOPE,
+      state: nonce,
     }).toString(),
     redirect: "manual",
     signal: AbortSignal.timeout(TIMEOUT_MS),
