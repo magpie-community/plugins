@@ -989,9 +989,10 @@ function quotaFromData(data) {
         unit: item.unit || '积分',
         display: `${format(item.used)} / ${format(item.total)} · 剩余 ${format(item.remain)}${item.expireText ? ` · ${item.expireText}` : ''}`,
         // The card composes its own "used / limit" line and ignores display.
-        // runsOutAt is the hover line "N 积分 将于 … 过期". resetsAt would
-        // be mislabeled "重置于".
-        ...(expires ? { runsOutAt: expires, runsOut: item.remain } : {}),
+        // runsOutAt is the hover line "N 积分 将于 … 过期". resetsAt mirrors
+        // the expiry: credits do not renew, but magpie's routing page shows a
+        // window's date beside "N% used" from its reset (renews).
+        ...(expires ? { runsOutAt: expires, resetsAt: expires, runsOut: item.remain } : {}),
         // Bucket applicability is unspecified, and free models can remain usable,
         // so this stays a detail window (aside) and is not taken as the whole
         // account's share. The routing page still needs the share: with aside

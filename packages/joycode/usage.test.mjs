@@ -42,10 +42,11 @@ test('maps actual IDE quota schema including zero usage and expiry text', async 
   assert.equal(result.windows[0].limit, 10000)
   assert.match(result.windows[0].display, /剩余 10,000/)
   assert.match(result.windows[0].display, /2026年11月11日/)
-  assert.equal(result.windows[0].resetsAt, undefined)
-  // 23:59:59 on 2026-11-11 in China, shown as "将于 … 过期", not a reset.
+  // 23:59:59 on 2026-11-11 in China, shown as "将于 … 过期". resetsAt mirrors
+  // the expiry so the routing page can show the date beside the usage share.
   assert.equal(result.until, '2026-11-11T15:59:59.000Z')
   assert.equal(result.windows[0].runsOutAt, '2026-11-11T15:59:59.000Z')
+  assert.equal(result.windows[0].resetsAt, '2026-11-11T15:59:59.000Z')
   assert.equal(result.windows[0].runsOut, 10000)
 })
 
@@ -64,7 +65,7 @@ test('plan expiry accepts the IDE date phrases and ignores text that is not a da
     assert.equal(result.until, until, expireText)
     assert.equal(result.windows[0].runsOutAt, until, expireText)
     assert.equal(result.windows[0].runsOut, until ? 10000 : undefined, expireText)
-    assert.equal(result.windows[0].resetsAt, undefined)
+    assert.equal(result.windows[0].resetsAt, until)
     assert.match(result.windows[0].display, new RegExp(expireText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
   }
 })
@@ -80,7 +81,7 @@ test('plan expiry follows the package row, and otherwise the earliest pool', asy
   assert.equal(packaged.windows[0].runsOut, 10000)
   assert.equal(packaged.windows[1].runsOutAt, '2026-11-01T15:59:59.000Z')
   assert.equal(packaged.windows[1].runsOut, 100)
-  assert.ok(packaged.windows.every(window => window.resetsAt === undefined))
+  assert.ok(packaged.windows.every(window => window.resetsAt === window.runsOutAt))
 
   const pools = await run(() => Response.json({ code: 0, data: { usageItems: [
     { title: '套餐积分', used: 0, total: 100, remain: 100, usedPercent: 0, expireText: '2026-12-01' },
