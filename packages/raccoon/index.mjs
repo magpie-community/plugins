@@ -1736,8 +1736,12 @@ async function queryUsage(token, account = "") {
     const pts = Math.floor(Number(item?.points) || 0)
     if (pts <= 0) continue
     grantKeys.push(billKey(item))
+    // reward grants come back without expire_at, only a subtitle that says
+    // how long the grant lasts ("2026-12-24 09:03 · 有效期 1 年"); without
+    // this they had no expiry, so the Credits window carried no runsOutAt
+    // and expiring routing could not tell when the rest of the balance goes.
     const expStr = typeof item?.expire_at === "string" ? item.expire_at : ""
-    const expMs = expStr ? Date.parse(expStr) : 0
+    const expMs = expStr ? Date.parse(expStr) : grantExpiryMs(item)
     if (expMs > 0 && expMs <= now) {
       expired.push({ pts, expMs })
       continue
@@ -1905,6 +1909,36 @@ function usageAccount(a) {
 
 function billKey(item) {
   return String(item?.bill_id || item?.biz_id || `${item?.created_at ?? ""}:${item?.points ?? 0}:${item?.event_name ?? ""}`)
+}
+
+// grantExpiryMs is when a grant bill lapses when the bill carries no
+// expire_at. Reward grants (invite reward, mobile/desktop sign-in reward, the
+// new-user pack) come back with only a subtitle: "2026-12-24 09:03 · 有效期 1 年"
+// (or "… 有效期 7 天" for daily grants). The subtitle's own timestamp is
+// Beijing time (the vendor's local clock, no offset written), so it is parsed
+// as +08:00, then the stated span is added: N 天 / N 个月 / N 年. A bill with
+// no such subtitle gives 0, which the caller reads as no known expiry.
+function grantExpiryMs(item) {
+  const sub = typeof item?.subtitle === "string" ? item.subtitle : ""
+  if (!sub) return 0
+  const m = sub.match(/有效期\s*(\d+)\s*(天|个月|月|年)/)
+  if (!m) return 0
+  const n = Number(m[1])
+  if (!Number.isFinite(n) || n <= 0) return 0
+  const when = sub.match(/(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?/)
+  const base = when ? Date.parse(`${when[1]}T${when[2]}:${when[3] ?? "00"}+08:00`) : NaN
+  if (!Number.isFinite(base)) return 0
+  const unit = m[2]
+  if (unit === "天") return base + n * 86_400_000
+  if (unit === "个月" || unit === "月") {
+    const d = new Date(base + 8 * 3_600_000)
+    d.setUTCMonth(d.getUTCMonth() + n)
+    return d.getTime() - 8 * 3_600_000
+  }
+  // 年
+  const d = new Date(base + 8 * 3_600_000)
+  d.setUTCFullYear(d.getUTCFullYear() + n)
+  return d.getTime() - 8 * 3_600_000
 }
 
 function isCheckinGrantBill(item, today) {
@@ -2813,6 +2847,7 @@ export const _internal = {
   extractUserId,
   extractDisplayName,
   parseCatalog,
+  grantExpiryMs,
   accountKeyOf,
   modelFor,
   listedModels,
