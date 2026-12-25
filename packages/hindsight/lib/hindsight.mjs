@@ -45,7 +45,12 @@ export class Hindsight {
     try {
       const response = await this.fetcher(this.config.hindsight_api + path, {
         method,
-        headers: method === "GET" ? { Accept: "application/json" } : { "Content-Type": "application/json" },
+        headers: {
+          ...(method === "GET" ? { Accept: "application/json" } : { "Content-Type": "application/json" }),
+          // a remote Hindsight with its ApiKeyTenantExtension turns away anything
+          // without it; empty means none is sent (plugins#2944)
+          ...(this.config.api_key ? { Authorization: "Bearer " + this.config.api_key } : {})
+        },
         body: payload === undefined ? undefined : JSON.stringify(payload),
         redirect: "error",
         signal: combined

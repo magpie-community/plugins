@@ -1,5 +1,6 @@
 export const DEFAULTS = Object.freeze({
   hindsight_api: "http://127.0.0.1:8888",
+  api_key: "",
   bank: "hermes",
   recall_max_tokens: 1024,
   recall_budget: "low",
@@ -71,6 +72,15 @@ export function configuration(options = {}) {
   if (!loopback && !allowRemote) invalid("allowRemote");
   if (!loopback && url.protocol === "http:" && !allowInsecureHttp) invalid("allowInsecureHttp");
 
+  // A remote Hindsight can require an API key (its ApiKeyTenantExtension):
+  // every request then carries Authorization: Bearer <key>. Empty by default,
+  // so a local Hindsight that wants none is unaffected. It is never logged and
+  // never put in a message (plugins#2944).
+  const rawKey = options.api_key ?? DEFAULTS.api_key;
+  if (typeof rawKey !== "string") invalid("api_key");
+  const api_key = rawKey.trim();
+  if (api_key.length > 512 || /[\x00-\x1f\x7f]/.test(api_key)) invalid("api_key");
+
   const bank = bankId(options.bank ?? DEFAULTS.bank, "bank");
 
   const capture = options.capture ?? DEFAULTS.capture;
@@ -116,6 +126,7 @@ export function configuration(options = {}) {
 
   return {
     hindsight_api: url.toString().replace(/\/$/, ""),
+    api_key,
     bank,
     recall_max_tokens: integer(options.recall_max_tokens ?? DEFAULTS.recall_max_tokens, 1, 16384, "recall_max_tokens"),
     recall_budget,

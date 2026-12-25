@@ -316,6 +316,10 @@
         <label class="toggle"><input id="allowRemote" type="checkbox"> 允许连接远端 Hindsight 服务</label>
         <small>召回会发送当前问题（最多 8192 字节）；若开启网关写入，还会发送模型最终回答。</small>
         <label class="toggle"><input id="allowInsecureHttp" type="checkbox"> 允许远端明文 HTTP（不推荐）</label>
+        <label>远端 Hindsight 的 API Key
+          <input id="api_key" type="password" autocomplete="off" spellcheck="false" placeholder="留空表示不发送">
+        </label>
+        <small>开启 Hindsight 的 ApiKeyTenantExtension 时填入；每个请求都会带 Authorization: Bearer，不会写进日志或报错。</small>
       </div>
       <details>
         <summary>本地服务与故障排查</summary>
