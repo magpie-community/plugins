@@ -6477,6 +6477,36 @@ function endOf(p) {
   return 0
 }
 
+// changeOf is the next moment after now that the packages' own dates say
+// the card changes: one begins, renews or is lost, or WorkBuddy's day ends
+// (UTC+8), with the daily slice.
+function changeOf(packages, now) {
+  let next = Date.parse(beijing(now).slice(0, 10) + "T00:00:00+08:00") + 24 * 3600_000
+  for (const p of packages) {
+    const dates = [p?.CycleStartTime, p?.CycleEndTime].map((v) => (typeof v === "string" ? Date.parse(v.trim().replace(" ", "T") + "+08:00") : 0))
+    for (const t of [endOf(p), ...dates]) if (t > now && t < next) next = t
+  }
+  return next
+}
+
+// unsummed says whether the lists hold extra credits left that the summary
+// doesn't list (listedExtra, and runsOutOf's site): spending those changes
+// the lists alone.
+function unsummed(sum, packages, site) {
+  const summed = new Set((sum?.Packages ?? []).map((p) => p?.PackageCode))
+  const codes = site?.ai ? [...EXTRA_CODES, ...EXTRA_AI] : EXTRA_CODES
+  return packages.some((p) => codes.includes(p?.PackageCode) && !summed.has(p.PackageCode) &&
+    (String(p?.CapacityType) === SLICE || capacity(p?.CycleCapacityRemainPrecise ?? p?.CycleCapacityRemain) > 0))
+}
+
+// heldTo is a lapse (runsOutOf) told by lists read a while ago, at most
+// what the summary, read now, says is left in window w: null with nothing
+// left.
+function heldTo(lapse, w) {
+  const left = w.limit - w.amount
+  return lapse && left > 0 ? { ...lapse, runsOut: Math.min(lapse.runsOut, left) } : null
+}
+
 // runsOutOf is the soonest moment credits left in one of the account's
 // packages are lost, and how many (cdredfox on X): smart routing spends
 // the account whose credits expire first. Only packages the summary
@@ -6689,6 +6719,27 @@ function priceOf(d, promotions, now = Date.now()) {
   return { free: base === 0, rate: base }
 }
 
+// pricedFrom is what a list's prices were read from (liveModels), and when
+// the next of its promotions starts or ends, for a list used for a while:
+// past that moment it is read again (priceHolds), and when it can't be, its
+// prices are said again from the same promotions (repriced), so no model
+// stays free past the end WorkBuddy gave.
+const pricedFrom = new WeakMap()
+function priceChange(promotions, now) {
+  const times = (Array.isArray(promotions) ? promotions : []).filter((p) => p && p.enabled !== false)
+    .flatMap((p) => [Date.parse(p.schedule?.validFrom ?? ""), Date.parse(p.schedule?.validUntil ?? "")])
+  return Math.min(Infinity, ...times.filter((t) => t > now))
+}
+const priceHolds = (list, now) => now < (pricedFrom.get(list)?.next ?? Infinity)
+function repriced(list, now) {
+  if (priceHolds(list, now)) return list
+  const { models, promotions } = pricedFrom.get(list)
+  return list.map(({ free, rate, rateWas, ...m }) => {
+    const d = models.find((x) => x?.id === m.id)
+    return d ? { ...m, ...priceOf(d, promotions, now) } : m
+  })
+}
+
 // effortsOf are the levels a config model takes. Most list them in
 // reasoning.supportedEfforts; some (fast-model, deepseek-v4.1-flash, kimi-k3,
 // gemini-3.5-flash … on both sites, plugins#255) say only supportsReasoning
@@ -6787,6 +6838,7 @@ async function liveModels(site, a) {
   if (env.code) throw new Error(`${site.name}'s config: ${env.msg} (${env.code})`)
   const cfg = env.data ?? {}
   const models = Array.isArray(cfg.models) ? cfg.models : []
+  const now = Date.now()
   const out = []
   const seen = new Set()
   const add = (id, d) => {
@@ -6796,7 +6848,7 @@ async function liveModels(site, a) {
       m.context = d.maxInputTokens
       m.output = d.maxOutputTokens
       m.images = d.supportsImages === true && !textOnly(site, id)
-      Object.assign(m, priceOf(d, cfg.modelPromotions))
+      Object.assign(m, priceOf(d, cfg.modelPromotions, now))
       const es = effortsOf(d, site, id)
       if (es.length) {
         const canOff = d.reasoning?.canDisableThinking
@@ -6880,6 +6932,7 @@ async function liveModels(site, a) {
       m.name = `${name} (${rest ? rest.toUpperCase() : m.id})`
     }
   }
+  pricedFrom.set(out, { models, promotions: cfg.modelPromotions, next: priceChange(cfg.modelPromotions, now) })
   return out
 }
 
@@ -7040,6 +7093,18 @@ const FREE_ONLY = "free_only"
 // PRICE_TTL is how long a list read for that check is used before it is
 // read again: a promotion that ends stops counting as free within it.
 const PRICE_TTL = 60_000
+
+// LISTS_KEPT is how long the lists behind the usage card, the paid and
+// free packages and the model list with its prices, stand for a read
+// magpie makes by itself (usage's timed): the menu bar's, an alert's,
+// routing's, the open page's own. They change when credits are granted,
+// bought or lost and when a promotion starts or ends, and each of those is
+// seen without them (relist, changeOf, priceHolds), so such a read asks for
+// the resource summary alone. Any other read asks for all of them.
+const LISTS_KEPT = 30 * 60_000
+// CHAT_SETTLES is how long after a chat began its credits may still be
+// taken: lists read sooner may not show it.
+const CHAT_SETTLES = 10 * 60_000
 
 // notFree is the answer to a request the switch keeps from WorkBuddy. Its
 // words say the model, not the account, is what is turned away, so magpie
@@ -7385,25 +7450,73 @@ function makePlugin(site) {
   const listed = async (a, fresh = false) => {
     const k = listKey(a)
     const was = lists.get(k)
-    if (!fresh && was && Date.now() - was.at < PRICE_TTL) return was.list
+    if (!fresh && was && Date.now() - was.at < PRICE_TTL && priceHolds(was.list, Date.now())) return was.list
     const list = await liveModels(site, a)
     lists.set(k, { at: Date.now(), list })
-    if (lists.size > 64) lists.delete(lists.keys().next().value)
+    if (lists.size > 256) lists.delete(lists.keys().next().value)
     return list
   }
   // usageList reads the account's live model list for spareFree/aiWindowApplies:
   // reuses the cached list within PRICE_TTL and falls back to the last known
   // list (up to 24h) on a transient /v3/config failure so credit windows don't
   // flicker between excluding free models (notModels) and counting them (chen
-  // on Discord).
+  // on Discord). A read magpie makes by itself (timed) takes one read in the
+  // last LISTS_KEPT.
   const STALE_LIST_TTL = 24 * 3600_000
-  const usageList = async (a) => {
+  const usageList = async (a, timed = false) => {
     const k = listKey(a)
+    const was = lists.get(k)
+    const now = Date.now()
+    if (timed && a.uid && was && !was.due && now - was.at < LISTS_KEPT && priceHolds(was.list, now)) return was.list
     try {
-      return await listed(a)
+      return await listed(a, was?.due)
     } catch {
       const was = lists.get(k)
-      return was && Date.now() - was.at < STALE_LIST_TTL ? was.list : null
+      return was && Date.now() - was.at < STALE_LIST_TTL ? repriced(was.list, Date.now()) : null
+    }
+  }
+  // packs is each account's package lists as last read for its card, by
+  // listKey, with the token and the summary's credits of its last usage
+  // read. An account with no uid has none: nothing tells it from another.
+  const packs = new Map()
+  // relist has the account's next usage read ask for all its lists,
+  // whoever makes it: something happened that they may show
+  const relist = (a) => {
+    for (const kept of [packs.get(listKey(a)), lists.get(listKey(a))]) if (kept) kept.due = true
+  }
+  // packOf is the account's entry in packs, told what the summary says now:
+  // more credits than at the last read, fewer used (a new cycle), or
+  // another access token (signed in again, renewed) have the lists read
+  const packOf = (a, sum) => {
+    if (!a.uid) return null
+    const { plan, extra, left } = kindsOf(sum, site)
+    const now = { token: tokenDigest(a), total: plan.total + extra.total, used: plan.used + extra.used, left }
+    const k = listKey(a)
+    const was = packs.get(k)
+    if (was && (was.token !== now.token || now.total > was.total || now.left > was.left || now.used < was.used)) relist(a)
+    const pack = Object.assign(was ?? {}, now)
+    packs.set(k, pack)
+    if (packs.size > 256) packs.delete(packs.keys().next().value)
+    return pack
+  }
+  // cardPackages is packagesOf for the usage card: the lists as last read
+  // for a timed read, unless something says they changed. Lists that can't
+  // be read leave those of the same day (UTC+8) standing, as old as they
+  // were, so the next read asks again. kept says they weren't read now.
+  const cardPackages = async (a, pack, sum, timed) => {
+    const now = Date.now()
+    const chatted = pack?.unsummed && pack.at < (pack.chatted ?? 0) + CHAT_SETTLES
+    if (timed && pack?.packages && !pack.due && !chatted && now - pack.at < LISTS_KEPT && now < pack.next) return { packages: pack.packages, kept: true }
+    const due = pack?.due
+    if (pack) pack.due = false // what happens while they are read is asked for again
+    try {
+      const packages = await packagesOf(site, a, now)
+      if (pack) Object.assign(pack, { packages, at: now, next: changeOf(packages, now), unsummed: unsummed(sum, packages, site) })
+      return { packages, kept: false }
+    } catch (e) {
+      if (pack) pack.due ||= due
+      if (!pack?.packages || beijing(pack.at).slice(0, 10) !== beijing(now).slice(0, 10)) throw e
+      return { packages: pack.packages, kept: true }
     }
   }
   // effortList is the list a chat's default effort is read from
@@ -7609,7 +7722,10 @@ function makePlugin(site) {
           throw e
         }
         const got = await checkinOf(site, a, { waits: [2000, 4000] })
-        if (got.outcome === "claimed" || got.outcome === "done") answered(site, a, "a check-in")
+        if (got.outcome === "claimed" || got.outcome === "done") {
+          answered(site, a, "a check-in")
+          relist(a) // its credits are a package of their own
+        }
         return got
       },
       options: [
@@ -7786,7 +7902,11 @@ function makePlugin(site) {
               const known = !renewed && refusedSignIn(site, a)
               if (known) return out(known, true)
               const res = await post(b)
-              if (res.ok) answered(site, a, "a chat")
+              if (res.ok) {
+                answered(site, a, "a chat")
+                const pack = packs.get(listKey(a))
+                if (pack) pack.chatted = Date.now()
+              } else relist(a) // out of credits, it may be
               if (res.status !== 401) return res
               if (renewed) return out("it refused the token renewed for it too", invalidToken(res), res)
               // a key isn't renewed: the 401 says the key was refused
@@ -7931,8 +8051,10 @@ function makePlugin(site) {
       },
       // the account's credits, as magpie's built-in showed them; each
       // read keeps the sign-in (signIn), as the built-in's neither marked
-      // an account lapsed nor cleared it, but for a 401 (gone, below)
-      async usage(getAuth) {
+      // an account lapsed nor cleared it, but for a 401 (gone, below).
+      // timed says magpie reads by itself, not for the user (LISTS_KEPT); a
+      // magpie that doesn't say it has everything read each time
+      async usage(getAuth, _provider, { timed = false } = {}) {
         const auth = await getAuth()
         // WorkBuddy's own CLI reads no credits with a key, and what the
         // billing API answers one is unknown, so a key's card says so
@@ -7945,8 +8067,9 @@ function makePlugin(site) {
         const seen = withUnsaved(site, client, auth)
         const known = refusedSignIn(site, seen)
         if (known) return { error: refusedText(site, seen, known), signIn: "expired" }
+        let a = seen
         try {
-          let a = await current(site, client, auth, getAuth)
+          a = await current(site, client, auth, getAuth)
           // the meter has no /v2 prefix, on either site
           const SUMMARY = "/billing/meter/get-user-resource-summary"
           // a 401 is answered as a chat's is: once, by a sign-in with
@@ -7971,6 +8094,7 @@ function makePlugin(site) {
             said = "renewed"
           }
           answered(site, a, "a usage read")
+          const pack = packOf(a, sum)
           const out = usageOf(sum, auth.plan, site)
           // an enterprise account's summary has no packages: its credits
           // are the enterprise meter's (#1904). A personal account's
@@ -7982,7 +8106,7 @@ function makePlugin(site) {
               ent = enterpriseUsageOf(await meter(site, a, "/billing/meter/get-enterprise-user-usage"))
             } catch {}
             if (ent) {
-              await spareFree(site, a, [ent], () => usageList(a))
+              await spareFree(site, a, [ent], () => usageList(a, timed))
               return { plan: auth.plan || "Enterprise", windows: [ent], signIn: said }
             }
           }
@@ -7998,14 +8122,17 @@ function makePlugin(site) {
           const extra = out.windows.find((w) => w.name === "Extra credits")
           if (credits) {
             try {
-              const packages = await packagesOf(site, a)
+              const { packages, kept } = await cardPackages(a, pack, sum, timed)
+              // lists read a while ago never say more is lost than the
+              // summary has left; credits it doesn't list aren't held to it
+              const lapse = (w, ...of) => (kept && !pack.unsummed ? heldTo(runsOutOf(sum, packages, Date.now(), ...of), w) : runsOutOf(sum, packages, Date.now(), ...of)) ?? {}
               Object.assign(credits, cycleOf(sum, packages) ?? {})
               const ofPlan = planCodes(sum, site)
               if (extra) {
                 // split by the summary (usageOf): each says its own
                 // packages' soonest lapse, the whole the soonest of both
-                Object.assign(credits, runsOutOf(sum, packages, Date.now(), ofPlan) ?? {})
-                Object.assign(extra, runsOutOf(sum, packages, Date.now(), (code) => !ofPlan(code), site) ?? {})
+                Object.assign(credits, lapse(credits, ofPlan))
+                Object.assign(extra, lapse(extra, (code) => !ofPlan(code), site))
                 // how many of the extra ones outlast the plan's reset (#1731)
                 const lasting = outlastsOf(sum, packages, Date.parse(credits.resetsAt ?? ""), (code) => !ofPlan(code), site)
                 out.windows.splice(out.windows.findIndex((w) => w.name === "Total credits"), 1, totalOf(credits, extra, lasting))
@@ -8018,7 +8145,7 @@ function makePlugin(site) {
                 const kinds = kindsOf(sum, site)
                 const more = kinds.plan.total > 0 && kinds.extra.total === 0 ? listedExtra(sum, packages, site) : null
                 // with no window of their own, their lapse is the one window's
-                Object.assign(credits, runsOutOf(sum, packages, Date.now(), () => true, more ? null : site) ?? {})
+                Object.assign(credits, lapse(credits, () => true, more ? null : site))
                 if (more) {
                   const { runsOutAt, runsOut, ...counts } = more
                   const w = { ...creditWindow("Extra credits", counts), ...(runsOutAt ? { runsOutAt, runsOut } : {}) }
@@ -8028,7 +8155,7 @@ function makePlugin(site) {
               }
             } catch {}
           }
-          const known = await spareFree(site, a, out.windows, () => usageList(a))
+          const known = await spareFree(site, a, out.windows, () => usageList(a, timed))
           // each measured model's own window, which the credit meter above
           // does not show. WorkBuddy AI has one (deepseek, free there, 5e7,
           // ten days of refusals): the ledger's sum, shown only, set aside.
@@ -8052,6 +8179,7 @@ function makePlugin(site) {
           }
           return { ...out, signIn: said }
         } catch (e) {
+          relist(a) // back from a failure, all of it is read
           if (e?.signIn === "expired" && auth?.source !== "desktop") return { error: refusedText(site, auth, e?.why ?? e?.message ?? String(e)), signIn: "expired" }
           return { error: e?.message ?? String(e), signIn: "kept" }
         }
@@ -8324,4 +8452,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { answeredAt, refusedAt, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }
+export const _internal = { answeredAt, refusedAt, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, LISTS_KEPT, CHAT_SETTLES, repriced, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }

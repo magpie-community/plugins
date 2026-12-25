@@ -635,6 +635,19 @@ client reads. The daily Free Plan slice isn't counted: it ends at the same
 midnight on every account. magpie's smart routing spends the account whose
 credits run out first.
 
+A read of the card takes up to four requests: the summary, the two package
+lists and `/v3/config` (which models are free). Since 0.2.88 a read magpie
+makes by itself (the menu bar, an alert, routing, the open Usage page) asks
+for the summary alone while the other three are under 30 minutes old. They
+are read at once when you refresh, when the account has just signed in or
+its last read failed, after a check-in or a refused chat, when the summary
+shows new credits, when a package begins, renews or ends, at midnight
+(UTC+8), and when a model's free time starts or ends. Extra credits that
+only the lists carry are read again while chats spend them. Updating the
+plugin alone saves no request: it takes a newer magpie too, one that tells
+the plugin which reads are its own (`timed`). With an older magpie every
+read asks for everything, as before.
+
 The plan's own credits and the rest are two windows. "Credits" is the
 plan's base credits: what the subscription grants each cycle (Pro monthly
 or yearly, youth, advanced, flagship, the Pro trials, the free plan's
