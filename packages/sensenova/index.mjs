@@ -197,6 +197,10 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         type: "select",
         key: "browser",
         message: "Which browser should open for the sign-in?",
+        messages: {
+          zh: "登录时使用哪个浏览器？",
+          "zh-TW": "登入時使用哪個瀏覽器？",
+        },
         options: browserSelectOptions,
       }]
     : [];
@@ -599,8 +603,12 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         try {
           apiKey = await apiKeyOf(auth);
         } catch (e) {
-          log("warn", `sensenova: ${e?.message ?? e}`);
-          return fellBack(declared);
+          const detail = cleanDetail(e?.message ?? e);
+          log("warn", `sensenova: ${detail}`);
+          return fellBack(
+            declared,
+            detail ? `couldn't read the saved API key (${detail})` : "couldn't read the saved API key — sign in again to replace it",
+          );
         }
         // Signed in for quota only: this account serves no models.
         if (!apiKey) return {};
@@ -629,7 +637,9 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             images: hostIsMagpie,
             protocol: wire.protocol,
           });
-          if (!live.length) return fellBack(declared);
+          if (!live.length) {
+            return fellBack(declared, "the vendor's catalogue listed no Token Plan models for this protocol");
+          }
           const filtered = covered ? filterByPlan(live, covered) : live;
           if (!filtered.length) return {};
           return Object.fromEntries(
@@ -656,14 +666,25 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             ]),
           );
         } catch (e) {
-          // The user's own pins survive a failed listing untouched.
-          if (e?.planFailed && provider?.models && Object.keys(provider.models).length) return provider.models;
+          // The user's own pins survive a failed listing untouched, marked with
+          // fellBackWhy so the host explains why the live list isn't shown.
+          if (e?.planFailed && provider?.models && Object.keys(provider.models).length) {
+            return fellBack(
+              provider.models,
+              "couldn't read the account's Token Plan coverage (the console session may have expired)",
+            );
+          }
           // A 401 says this key is refused: advertising models would be a lie.
-          // A 403 (the request was refused, e.g. a plan read against a model the
-          // key cannot use) keeps the declared models rather than clearing them.
+          // A 403 from /models (e.g. WAF or catalogue permission_denied) keeps
+          // the declared models rather than clearing them.
           if (e?.status === 401) return {};
           log("warn", `sensenova: keeping the declared models (${e?.message ?? e})`);
-          return fellBack(declared);
+          const why = e?.planFailed
+            ? "couldn't read the account's Token Plan coverage (the console session may have expired)"
+            : e?.status === 403
+              ? "the vendor refused the catalogue request (HTTP 403)"
+              : cleanDetail(e?.message ?? e);
+          return fellBack(declared, why);
         }
       },
     },
@@ -782,6 +803,10 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         {
           type: "oauth",
           label: "Browser sign-in (credit pools + API key)",
+          labels: {
+            zh: "浏览器登录（看额度；留空新建 Key，粘贴则复用）",
+            "zh-TW": "瀏覽器登入（看額度；留空新建 Key，貼上則重用）",
+          },
           /**
            * The plugin opens a one-off Chromium itself, captures the OAuth
            * redirect before the console SPA consumes the code, and returns
@@ -794,6 +819,10 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
               key: "apiKey",
               required: false,
               message: "Existing Token Plan API key (optional; paste to reuse, leave empty to create a new one)",
+              messages: {
+                zh: "已有 Token Plan API Key（可选；粘贴则直接复用不新建，留空会新建一个）",
+                "zh-TW": "已有 Token Plan API Key（選填；貼上則直接重用不新建，留空會新建一個）",
+              },
               placeholder: "sk-...",
               validate: (v) => {
                 const raw = String(v ?? "").trim();
@@ -896,17 +925,29 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         {
           type: "oauth",
           label: "Account password (headless fallback)",
+          labels: {
+            zh: "账号密码登录（无头环境备用，不保存密码）",
+            "zh-TW": "帳號密碼登入（無頭環境備用，不儲存密碼）",
+          },
           prompts: [
             {
               type: "input",
               key: "username",
               message: "Your SenseNova console account",
+              messages: {
+                zh: "商汤日日新控制台账号",
+                "zh-TW": "商湯日日新主控台帳號",
+              },
               validate: (v) => (String(v ?? "").trim() ? undefined : "account is required"),
             },
             {
               type: "password",
               key: "password",
               message: "Your SenseNova console password (sealed to a JWE before it leaves this machine)",
+              messages: {
+                zh: "控制台密码（离开本机前加密为 JWE，不保存）",
+                "zh-TW": "主控台密碼（離開本機前加密為 JWE，不儲存）",
+              },
               validate: (v) => (String(v ?? "").trim() ? undefined : "password is required"),
             },
             {
@@ -914,6 +955,10 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
               key: "apiKey",
               required: false,
               message: "A Token Plan API key (optional; keeps models running after the ~2.3-day OAuth session ends)",
+              messages: {
+                zh: "Token Plan API Key（可选；额度会话约 2.3 天到期后模型仍可调用）",
+                "zh-TW": "Token Plan API Key（選填；額度工作階段約 2.3 天到期後模型仍可呼叫）",
+              },
               placeholder: "sk-...",
               validate: (v) => {
                 const raw = String(v ?? "").trim();
@@ -966,12 +1011,20 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         {
           type: "api",
           label: "API key only (models, no credit pools)",
+          labels: {
+            zh: "仅 API Key（长期可用；不显示额度）",
+            "zh-TW": "僅 API Key（長期可用；不顯示額度）",
+          },
           keyless: true,
           prompts: [
             {
               type: "password",
               key: "apiKey",
               message: "Token Plan API key (console → API Keys; not affected by the ~2.3-day OAuth session cap)",
+              messages: {
+                zh: "Token Plan API Key（控制台 → API Keys；不受 ~2.3 天会话上限影响）",
+                "zh-TW": "Token Plan API Key（主控台 → API Keys；不受 ~2.3 天工作階段上限影響）",
+              },
               placeholder: "sk-...",
               validate: (v) => (normalizeApiKey(v) ? undefined : "API key is required"),
             },

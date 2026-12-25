@@ -397,3 +397,22 @@ test("optional API key prompts accept pasted Bearer keys and mark required: fals
     expect(pr.validate("not-a-key")).toBeTruthy()
   }
 })
+
+test("sign-in methods and prompts carry bounded zh/zh-TW translations beside English defaults", async () => {
+  const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
+  expect(p.auth.methods.length).toBe(3)
+  for (const m of p.auth.methods) {
+    expect(typeof m.label).toBe("string")
+    expect(m.label.length).toBeGreaterThan(0)
+    expect(m.labels?.zh?.length).toBeGreaterThan(0)
+    expect(m.labels?.["zh-TW"]?.length).toBeGreaterThan(0)
+    expect(m.labels.zh.length).toBeLessThanOrEqual(300)
+    expect(m.labels["zh-TW"].length).toBeLessThanOrEqual(300)
+    for (const pr of m.prompts ?? []) {
+      expect(pr.messages?.zh?.length).toBeGreaterThan(0)
+      expect(pr.messages?.["zh-TW"]?.length).toBeGreaterThan(0)
+      expect(pr.messages.zh.length).toBeLessThanOrEqual(300)
+      expect(pr.messages["zh-TW"].length).toBeLessThanOrEqual(300)
+    }
+  }
+})

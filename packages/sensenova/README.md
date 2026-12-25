@@ -73,7 +73,7 @@ Flash-Lite。
 ## 模型
 
 模型列表是**账号目录 ∩ 计划覆盖**：计划不覆盖的模型（平台会回 403）不会列出。
-目录请求返回 403 时保留已声明的模型（401 才算登录失效、清空）。DeepSeek 系列的输出上限用实测值（393,216 / 384,000，2026-10-29 在真实账号上
+目录请求返回 403 时保留已声明的模型（401 才算登录失效、清空）。`deepseek-flash` 的输出上限用实测值（393,216，2026-10-29 在真实账号上
 测到），而不是目录里偏保守的 `max_output_length`。没有 API Key 的账号不列
 模型；被平台拒绝的 key 也不列。官方文档逐个写明档位的模型给文档里的档位
 （`sensenova-6.9-flash` none/low/high/max，`sensenova-6.8-flash-lite` none/low/medium/high/max，`sensenova-6.8-flash` none/low/high/max，`deepseek-flash`
