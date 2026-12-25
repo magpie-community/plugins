@@ -613,3 +613,128 @@ test("Brave's wrapper and its own binary in one install directory count as one b
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("cancelling sign-in during key creation deletes the newly created orphan key", async () => {
+  f = fakeInkStone()
+  const keys = []
+  const ac = new AbortController()
+  f.route("GET /api/tokenplan/v1/users/validate", () => ok({ name: "张三", phone: "12345678901" }))
+  f.route("GET /api/tokenplan/v1/keys", () => ok({ total: keys.length, items: keys }))
+  f.route("POST /api/tokenplan/v1/keys", (r) => {
+    const id = `ak_${keys.length + 1}`
+    keys.push({ id, name: r.json?.name, status: "active", created_at: new Date().toISOString() })
+    f.route(`DELETE /api/tokenplan/v1/keys/${id}`, () => {
+      const idx = keys.findIndex((k) => k.id === id)
+      if (idx >= 0) keys.splice(idx, 1)
+      return ok({})
+    })
+    // user cancels right after the POST created the key on the server
+    ac.abort()
+    return ok({ key: "sk-orphan" })
+  })
+  f.route("GET /v1/models", () => json({ object: "list", data: [] }))
+  const p = await plugin({
+    browserCandidates: () => ["/opt/edge/msedge"],
+    signInWithBrowser: async () => "uaa-fresh-token",
+  })
+  const saved = process.env.DISPLAY
+  if (process.platform === "linux") process.env.DISPLAY = ":0"
+  try {
+    const flow = p.auth.methods[0].authorize({})
+    const res = await flow.callback("", { signal: ac.signal })
+    expect(res.type).toBe("failed")
+    expect(res.error).toContain("cancelled")
+    expect(keys.length).toBe(0)
+  } finally {
+    if (process.platform === "linux") {
+      if (saved === undefined) delete process.env.DISPLAY
+      else process.env.DISPLAY = saved
+    }
+  }
+})
+
+test("chatFetch strips compression headers on rebuilt 400/502, skips reading 500, drops stale content-length, and handles URL + /systemone?query", async () => {
+  f = fakeInkStone()
+  const logs = []
+  const p = await InkStoneAuthPlugin(
+    { client: { auth: { set: async () => {} }, app: { log: ({ body }) => logs.push(body?.message ?? "") } } },
+  )
+  const loader = await p.auth.loader(async () => auth)
+  const realFetch = globalThis.fetch
+  try {
+    // 1. Untranslated 400 with content-encoding: gzip must strip encoding/length headers on rebuilt Response
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ error: { message: "bad param" } }), {
+        status: 400,
+        headers: { "content-type": "application/json", "content-encoding": "gzip", "content-length": "999", "x-req-id": "r1" },
+      })
+    const r400 = await loader.fetch(`${f.origin}/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+    })
+    expect(r400.status).toBe(400)
+    expect(r400.headers.get("content-encoding")).toBeNull()
+    expect(r400.headers.get("content-length")).toBeNull()
+    expect(r400.headers.get("x-req-id")).toBe("r1")
+    expect((await r400.json()).error.message).toBe("bad param")
+
+    // 2. Non-400/502 error (e.g. 500) must NOT read/consume body stream
+    let textRead = false
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 500,
+      statusText: "Internal Server Error",
+      headers: new Headers({ "content-type": "text/plain" }),
+      text: async () => {
+        textRead = true
+        return "boom"
+      },
+    })
+    const r500 = await loader.fetch(`${f.origin}/v1/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+    })
+    expect(r500.status).toBe(500)
+    expect(textRead).toBe(false)
+
+    // 3. Rewritten body deletes stale content-length; URL instance works for chat/completions
+    let seenContentLength = "untouched"
+    let seenBody = null
+    globalThis.fetch = async (_u, init) => {
+      const h = new Headers(init?.headers)
+      seenContentLength = h.get("content-length")
+      seenBody = JSON.parse(String(init?.body ?? "{}"))
+      return json({ ok: true })
+    }
+    const rRewrite = await loader.fetch(new URL(`${f.origin}/v1/chat/completions`), {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": "99999" },
+      body: JSON.stringify({ model: "Sage-A1.5", reasoning_effort: "high", messages: [{ role: "user", content: "hi" }] }),
+    })
+    expect(rRewrite.status).toBe(200)
+    expect(seenContentLength).toBeNull()
+    expect("reasoning_effort" in seenBody).toBe(false)
+
+    // 4. /systemone?trace=1 (and URL instance) routes through systemOneFetch
+    let seenSysUrl = ""
+    let seenSysBody = null
+    globalThis.fetch = async (u, init) => {
+      seenSysUrl = typeof u === "string" ? u : u?.url ?? ""
+      seenSysBody = JSON.parse(String(init?.body ?? "{}"))
+      return json({ answers: {} })
+    }
+    const rSys = await loader.fetch(new URL(`${f.origin}/v1/systemone?trace=1`), {
+      method: "POST",
+      body: JSON.stringify({ model: "intern-inkstone/intern-decision-4b", questions: { q1: { type: "noul" } } }),
+    })
+    expect(rSys.status).toBe(200)
+    expect(seenSysUrl).toContain("/v1/systemone?trace=1")
+    expect(seenSysBody.model).toBe("intern-decision-4b")
+    expect(seenSysBody.questions.q1.criteria).toEqual({
+      true: "The stated condition is true.",
+      false: "The stated condition is false.",
+    })
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
