@@ -232,15 +232,18 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
 
 ## 安装
 
-从 Magpie 社区插件市场安装（推荐）：在 Magpie 的 Plugins 页找到「Antigravity (local agy CLI)」点安装，或在终端运行：
+Magpie 不再向新用户提供本插件：它没有发布到 npm，所以在「插件」页的「发现」里找不到，`magpie plugin add`
+也会拒绝安装。新用户请改用 [Antigravity (agy TUI)](../agy-tui)：在「插件」页安装，或在终端运行：
 
 ```sh
-magpie plugin add @magpie-community/opencode-agy-cli-auth
+magpie plugin add @magpie-community/opencode-agy-tui-auth
 ```
 
-装好后 provider id 是 `agy-cli`，模型写成 `agy-cli/<模型>`。默认并发 16，可在 Magpie 的 Providers 页 Concurrency 里改（0 表示不限）。
+已经装了本插件的可以继续用，新版本由 Magpie 从本仓库的 `dist` 分支更新，不经过 npm。
 
-安装完成后在 Magpie 里登录即可，不需要先开终端。
+本插件的 provider id 是 `agy-cli`，模型写成 `agy-cli/<模型>`。默认并发 16，可在 Magpie 的 Providers 页 Concurrency 里改（0 表示不限）。
+
+在 Magpie 里登录即可，不需要先开终端。
 
 ## 使用
 
