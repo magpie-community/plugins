@@ -19,6 +19,9 @@ import path from "node:path"
 import { pathToFileURL } from "node:url"
 
 const MODEL_STEP = 15
+// the step a message the user steered in is written as: it sits between two
+// model steps and is no model step itself (plugins#2958)
+const USER_STEP = 14
 const require = createRequire(import.meta.url)
 
 let opener
@@ -255,14 +258,25 @@ export function liveReply(home, id, after = -1, called = null) {
   const file = conversationDb(home, id)
   if (!file) return null
   return withStore(file, (db) => {
-    const rows = db.all(`SELECT idx, step_payload FROM steps WHERE step_type = ${MODEL_STEP} AND idx > ${Number.isFinite(Number(after)) ? Number(after) : -1} ORDER BY idx`)
+    // the user's own steered-in message (a step of its own, 14) is read too: it
+    // is what tells a model step that follows it apart from one agy turned
+    // down and the model wrote again (plugins#2958)
+    const rows = db.all(`SELECT idx, step_type, step_payload FROM steps WHERE step_type IN (${MODEL_STEP}, ${USER_STEP}) AND idx > ${Number.isFinite(Number(after)) ? Number(after) : -1} ORDER BY idx`)
     const texts = []
     const thoughts = []
     let bytes = 0
     let last = -1
+    let steered = false
     for (const row of rows) {
+      if (Number(row.step_type) !== MODEL_STEP) {
+        // the message went in between the two model steps: the next one is
+        // the model answering it, not a retry of the one before
+        steered = true
+        continue
+      }
       const idx = Number(row.idx)
-      if (called && last >= 0 && !called.has(last)) thoughts.push(RETRIED)
+      if (called && last >= 0 && !called.has(last) && !steered) thoughts.push(RETRIED)
+      steered = false
       bytes += bytesOf(row.step_payload)?.length ?? 0
       last = idx
       const step = stepOf(row.step_payload)
