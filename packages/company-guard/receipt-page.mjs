@@ -11,7 +11,7 @@ import {readDetails} from "./src/receipt-details.mjs";
 import {stateRoot, secureDir, listAuthorizationRequests, closeAuthorizationRequest, legacyTaskGrants, revokeGrant, queueAuthorizationRequest} from "./src/grant-store.mjs";
 import {retainReceipts, readTail, receiptAgent} from "./src/receipts.mjs";
 import {validName,namePattern} from "./src/policy.js";
-import {readAuthorization, planAuthorizationEntries, AUTHORIZATION_ENTRY_LIMIT, receiptAuthorizationTarget, receiptAuthorizationSessions, reapplicationTarget} from "./src/session-authorization.js";
+import {readAuthorization, signAuthorization, planAuthorizationEntries, AUTHORIZATION_ENTRY_LIMIT, receiptAuthorizationTarget, receiptAuthorizationSessions, reapplicationTarget} from "./src/session-authorization.js";
 import {initializeOptions,validateCompanyRules,companyRulesRevision} from "./src/local-options.mjs";
 
 const services = new Map();
@@ -152,9 +152,9 @@ export const ReceiptPage = async (_input, options = {}) => {
       if(op.created<Date.now()-120000||body.entryMac!==op.entryMac)return send(409,{error:"operation_expired"});
       if(url.pathname==="/authorization/commit"){
         // A confirmed page operation replaces the old independent registration.
-        await revokeGrant(root,op.session);
+        if(op.action==="approve" || op.action==="revoke") await revokeGrant(root,op.session);
         if(op.requestId)await closeAuthorizationRequest(root,op.requestId);
-        await recordAuthorizationEvent(root,{session:op.session,action:op.action,coverage:op.coverage,nameCount:op.nameCount,operationId:op.id});
+        await recordAuthorizationEvent(root,{session:op.session,action:op.action,coverage:op.coverage,nameCount:op.nameCount,allowApprovalReview:op.allowApprovalReview,operationId:op.id});
       }
       await fs.unlink(operationFile(op.id));
       await fs.rm(path.join(root,"authorization-operations","lock.json"),{force:true});
@@ -190,28 +190,44 @@ export const ReceiptPage = async (_input, options = {}) => {
     }
     if(!Array.isArray(body.entries)||body.entries.length>AUTHORIZATION_ENTRY_LIMIT||body.entries.some(e=>!readAuthorization(e,options.authKey)))return send(400,{error:"invalid_registry"});
     const ids=new Set(body.entries.map(e=>e.session));if(ids.size!==body.entries.length)return send(400,{error:"invalid_registry"});
-    if(url.pathname==="/authorization/state")return send(200,{active:await withTaskTitles(body.entries.map(e=>readAuthorization(e,options.authKey)).filter(r=>r.state==="active").map(r=>({session:r.session,workspace:r.workspace,coverage:r.coverage,nameCount:r.names.length,names:r.names,created:r.created,requestId:r.requestId})))});
+    if(url.pathname==="/authorization/state")return send(200,{active:await withTaskTitles(body.entries.map(e=>readAuthorization(e,options.authKey)).filter(r=>r.state==="active").map(r=>({session:r.session,workspace:r.workspace,coverage:r.coverage,nameCount:r.names.length,names:r.names,created:r.created,requestId:r.requestId,allowApprovalReview:r.allowApprovalReview===true})))});
     if(url.pathname!=="/authorization/plan")return send(404,{error:"not_found"});
     let request, prior;
     const legacy=await legacyTaskGrants(root);
-    if(body.action==="approve"){
+    if (body.allowApprovalReview !== undefined && typeof body.allowApprovalReview !== "boolean") return send(400,{error:"invalid_scope"});
+    if (body.action === "review_scope") {
+      const entries = options.sessionAuthorizations || [];
+      if (typeof body.allowApprovalReview !== "boolean" || entries.length !== body.entries.length ||
+          body.entries.some((e,i) => e.mac !== entries[i]?.mac)) return send(409,{error:"invalid_registry"});
+      prior = entries.map(e => readAuthorization(e,options.authKey)).find(r => r?.session === body.session && r.state === "active");
+      if (!prior || prior.requestId !== body.expectedRequestId || prior.created !== body.expectedCreated ||
+          (prior.allowApprovalReview === true) === body.allowApprovalReview) return send(409,{error:"authorization_not_found"});
+    } else if(body.action==="approve"){
       request=(await listAuthorizationRequests(root)).find(r=>r.id===body.requestId);
       if(!request)return send(409,{error:"request_expired"});
     }else if(body.action==="revoke"){
       prior=body.entries.map(e=>readAuthorization(e,options.authKey)).find(r=>r.session===body.session&&r.state==="active")||legacy.find(r=>r.session===body.session);
       if(!prior)return send(409,{error:"authorization_not_found"});
     }else return send(400,{error:"invalid_action"});
-    const coverage=body.action==="revoke"?"all":body.coverage;
+    const editingReview = body.action === "review_scope";
+    const coverage=editingReview ? prior.coverage : body.action==="revoke"?"all":body.coverage;
     if(!["all","names"].includes(coverage))return send(400,{error:"invalid_scope"});
-    const names=coverage==="names"&&Array.isArray(body.names)?[...new Set(body.names.map(n=>typeof n==="string"?n.trim():n))]:[];
+    const names=editingReview ? prior.names : coverage==="names"&&Array.isArray(body.names)?[...new Set(body.names.map(n=>typeof n==="string"?n.trim():n))]:[];
     if(coverage==="names"&&(!names.length||names.length>32||names.some(n=>!validName(n))))return send(400,{error:"invalid_names"});
     const target=request||prior;
-    const record={v:1,session:target.session,workspace:target.workspace,requestId:request?.id,coverage,names,pattern:coverage==="names"?namePattern(names):"",state:body.action==="revoke"?"revoked":"active",created:Date.now()};
+    const record=editingReview ? {...prior,allowApprovalReview:body.allowApprovalReview} : {v:1,allowApprovalReview:body.action==="approve" && body.allowApprovalReview===true,session:target.session,workspace:target.workspace,requestId:request?.id,coverage,names,pattern:coverage==="names"?namePattern(names):"",state:body.action==="revoke"?"revoked":"active",created:Date.now()};
     let plan;
-    try{plan=planAuthorizationEntries(body.entries,record,options.authKey,new Set(legacy.map(r=>r.session)));}
+    try{
+      if (editingReview) {
+        const entry = signAuthorization(record, options.authKey);
+        const entries = body.entries.map(e => e.session === record.session ? entry : e);
+        if (JSON.stringify(entries).length > 3*1024*1024) throw new Error("authorization_too_large");
+        plan = {entry,entries};
+      } else plan=planAuthorizationEntries(body.entries,record,options.authKey,new Set(legacy.map(r=>r.session)));
+    }
     catch(error){if(error.message==="authorization_too_large")return send(413,{error:"authorization_too_large"});throw error;}
     const {entry,entries}=plan;
-    const op={id:randomUUID(),action:body.action,session:record.session,requestId:request?.id,entryMac:entry.mac,coverage:record.coverage,nameCount:names.length,created:Date.now()};
+    const op={id:randomUUID(),action:editingReview?(body.allowApprovalReview?"review_on":"review_off"):body.action,allowApprovalReview:record.allowApprovalReview===true,session:record.session,requestId:request?.id,entryMac:entry.mac,coverage:record.coverage,nameCount:names.length,created:Date.now()};
     if(!await acquireOperationLock(op))return send(409,{error:"operation_busy"});
     if(request&&!(await listAuthorizationRequests(root)).some(r=>r.id===request.id)){await releaseOperationLock(op.id);return send(409,{error:"request_expired"});}
     await fs.writeFile(operationFile(op.id),JSON.stringify(op)+"\n",{flag:"wx",mode:0o600});

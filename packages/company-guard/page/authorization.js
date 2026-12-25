@@ -61,6 +61,16 @@ function showRange(row,tr,button,id){
   cell.append(el('p','会话 '+row.session,'mono muted'));
   if(row.coverage==='all')cell.append(el('p','此会话内全部公司名称，包括后续历史和工具文字。'));
   else {const list=el('ul',undefined,'authorization-name-list');for(const name of row.names||[])list.append(el('li',name));cell.append(list,el('p','仅上述写法放行；简称与别名不会自动随全称放行。'));}
+  if(!row.legacy){
+    const label=el('label'),toggle=el('input'),save=el('button','保存审批设置');
+    toggle.type='checkbox';toggle.checked=row.allowApprovalReview===true;
+    label.append(toggle,document.createTextNode('允许本会话的后台审批查看上述范围内的公司原名'));
+    save.type='button';save.disabled=true;
+    toggle.addEventListener('change',()=>{save.disabled=toggle.checked===(row.allowApprovalReview===true);});
+    save.addEventListener('click',event=>{if(event.isTrusted && !authorizationBusy && !save.disabled)
+      saveAuthorization({action:'review_scope',session:row.session,expectedCreated:row.created,expectedRequestId:row.requestId,allowApprovalReview:toggle.checked});});
+    const controls=el('div',undefined,'review-scope-controls');controls.append(label,save);cell.append(controls);
+  }
   detail.append(cell);tr.after(detail);button.setAttribute('aria-expanded','true');button.textContent='收起范围';rangeOpen=true;
 }
 function authorizationTable(rows){
@@ -91,7 +101,7 @@ function renderRecentSessions(recent){
     const item=el('li',undefined,'recent-session-item'),footer=el('div',undefined,'recent-session-footer'),meta=el('div',undefined,'recent-session-meta'),state=row.authorizationState==='all'?'all':row.pending?'pending':row.authorizationState==='names'?'names':'masked',status=el('div',undefined,'recent-session-status'),action=el('div',undefined,'recent-session-action');
     const title=el('h3',row.taskTitle||'会话名称暂未获取','recent-session-title'),agent=el('span',row.agentLabel||'来源未记录','session-agent'),count=el('span',row.requestCount+' 条回执','recent-session-count');
     title.title=title.textContent;agent.setAttribute('aria-label','智能体：'+(row.agentLabel||'来源未记录'));meta.append(agent,count);
-    const badge=el('span',({all:'已放行',pending:'待确认',names:'部分放行',masked:'默认脱敏'})[state],'session-state session-state-'+state);badge.title='当前授权设置；逐条请求的实际处理结果见脱敏回执明细';status.append(badge);
+    const badge=el('span',({all:'主会话已放行',pending:'待确认',names:'主会话部分放行',masked:'默认脱敏'})[state],'session-state session-state-'+state);badge.title='当前授权设置；逐条请求的实际处理结果见脱敏回执明细';status.append(badge);
     if(state==='pending'){const link=el('a','查看申请','session-action-link');link.href='#authorization-pending-section';action.append(link);}
     else if(state!=='all'){
       if(row.receiptId||row.reapplyRequestId){const button=el('button','申请取消脱敏');button.type='button';button.title=row.reapplyRequestId?'沿用上次已核验的申请目录，仍须重新确认放行范围':'只创建待确认申请，不改变当前脱敏';button.setAttribute('aria-label','申请取消脱敏 '+(row.taskTitle||row.session));button.addEventListener('click',event=>{if(event.isTrusted)requestFromReceipt(row,button);});action.append(button);}
@@ -144,7 +154,7 @@ function closeAuthorization(){$('authorization-editor').close();editingRequest=n
 function updateAuthorizationScope(){
   const all=$('authorization-form').elements.coverage.value==='all';$('authorization-names').hidden=all;
   $('authorization-approve').disabled=authorizationBusy||!$('authorization-consent').checked;
-  $('authorization-scope-note').textContent=all?'此会话后续发送的历史和工具文字也会保留公司原名。其他会话、分叉和子任务照常脱敏。':'按填写的具体名称放行，简称和别名需逐项填写，不会随全称自动放行。名单外名称继续脱敏；其他会话、分叉和子任务不会自动取得授权。';
+  $('authorization-scope-note').textContent=all?'此会话后续发送的历史和工具文字也会保留公司原名。其他会话和普通子任务照常脱敏。':'按填写的具体名称放行，简称和别名需逐项填写，不会随全称自动放行。名单外名称继续脱敏；其他会话、分叉和子任务不会自动取得授权。';
 }
 function openRevocation(row,tr,trigger){
   document.querySelector('.revocation-confirm')?.remove();closeRanges();revocationOpen=true;const confirm=el('tr',undefined,'revocation-confirm'),cell=el('td');cell.colSpan=5;
@@ -177,7 +187,7 @@ async function saveAuthorization(action){
     // report this revision before committing its persisted operation.
     await waitForAuthorizationReload(plan);
     await authorizationPost('commit',{operationId:plan.operationId,entryMac:plan.entryMac});
-    closeAuthorization();message=action.action==='revoke'?'已恢复此会话的默认脱敏。':'已启用。仅上述会话和确认范围允许原名。';
+    closeAuthorization();message=action.action==='review_scope'?(action.allowApprovalReview?'本会话的后台审批已按相同范围放行。':'本会话的后台审批已恢复默认脱敏。'):action.action==='revoke'?'已恢复此会话的默认脱敏。':'已启用。仅上述会话和确认范围允许原名。';
   }catch(error){message=error.message||'保存未完成，请刷新核对当前状态。';errorState=true;if(plan){try{const state=await api('authorization');authorizationNonce=state.nonce;await authorizationPost('cancel',{operationId:plan.operationId,entryMac:plan.entryMac});}catch{}}}
   finally{authorizationBusy=false;document.querySelectorAll('#authorization-panel button,#authorization-form input,#authorization-form textarea').forEach(b=>b.disabled=false);await refreshAuthorizations();if(editingRequest)updateAuthorizationScope();if(message)authorizationNotice(message,errorState);}
 }
@@ -192,7 +202,7 @@ $('authorization-file').addEventListener('change',async()=>{const file=$('author
 // The service deliberately disallows native form submission in its sandbox.
 // A trusted button click uses the existing explicit-consent and signed API path.
 $('authorization-form').addEventListener('submit',event=>event.preventDefault());
-$('authorization-approve').addEventListener('click',event=>{if(!event.isTrusted||!editingRequest||!$('authorization-consent').checked)return;const coverage=$('authorization-form').elements.coverage.value,names=$('authorization-name-list').value.split(/[\n；;]/).map(n=>n.trim()).filter(Boolean);saveAuthorization({action:'approve',requestId:editingRequest.id,coverage,names:coverage==='names'?names:[]});});
+$('authorization-approve').addEventListener('click',event=>{if(!event.isTrusted||!editingRequest||!$('authorization-consent').checked)return;const coverage=$('authorization-form').elements.coverage.value,names=$('authorization-name-list').value.split(/[\n；;]/).map(n=>n.trim()).filter(Boolean);saveAuthorization({action:'approve',requestId:editingRequest.id,coverage,names:coverage==='names'?names:[],allowApprovalReview:$('approval-review-scope').checked});});
 
 async function start(){try{await magpie.ready;const options=await magpie.options.get();readKey=options.receiptReadKey;authorizationKey=options.authorizationKey;if(!/^[a-f0-9]{64}$/.test(readKey||"")||!/^[a-f0-9]{64}$/.test(authorizationKey||""))throw new Error("授权服务尚未配置，请联系维护。");base=new URL(".",location.href).href;await refreshAuthorizations();magpie.onVisibility?.(visible=>{if(visible&&canAutoRefresh())refreshAuthorizations();});setInterval(()=>{if(canAutoRefresh())refreshAuthorizations();},10000);}catch(error){authorizationNotice(error.message||"授权服务暂不可用，请重新打开此页。",true);}}
 start();
@@ -201,7 +211,7 @@ async function refreshAuthorizationHistory(){
   if(!$('authorization-history').parentElement.open)return;
   try{const data=await api('audit');$('authorization-history').replaceChildren();
     for(const row of data.authorizations){const line=el('p',undefined,'history-row'),time=el('time',new Date(row.at).toLocaleString('zh-CN'));time.dateTime=row.at;
-      const content=el('span',({approve:'批准放行',revoke:'恢复脱敏',reject:'拒绝申请'}[row.action]||row.action)+' · 会话 '+short(row.session)+' · '+(row.action==='reject'?'保持原有授权设置':row.action==='revoke'?'恢复默认脱敏':row.coverage==='all'?'全部名称':row.nameCount+' 个名称'));
+      const content=el('span',({review_on:'后台审批启用原名',review_off:'后台审批恢复脱敏',approve:'批准放行',revoke:'恢复脱敏',reject:'拒绝申请'}[row.action]||row.action)+' · 会话 '+short(row.session)+' · '+(row.action==='reject'?'保持原有授权设置':row.action==='revoke'?'恢复默认脱敏':row.coverage==='all'?'全部名称':row.nameCount+' 个名称')+(row.action==='approve'&&row.allowApprovalReview?' · 含本会话后台审批':''));
       if(row.reapplyRequestId){const button=el('button','重新申请','view history-reapply');button.type='button';button.setAttribute('aria-label','重新申请 '+row.session);button.title='沿用上次已核验的工作目录，仅创建新申请，仍须重新确认';button.addEventListener('click',event=>{if(event.isTrusted)requestFromReceipt(row,button);});content.append(button);}
       line.append(time,content);$('authorization-history').append(line);}
     if(!data.authorizations.length)$('authorization-history').textContent='暂无可用记录。';

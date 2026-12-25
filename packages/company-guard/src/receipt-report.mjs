@@ -36,14 +36,31 @@ export async function getReceiptReport({day = new Date().toISOString().slice(0,1
   }
   const log = await readTail(appLog || path.join(os.homedir(),"Library","Logs","magpie","app.log"),4*1024*1024);
   for (const row of await readReceiptConfirmations(grouped.keys(), appLog, log)) grouped.get(row.id)[row.phase] = row;
-  const middleware = " middleware " + path.resolve(fileURLToPath(new URL("..", import.meta.url))) + " [error]: ";
-  const errors = [];
+  const owner = " middleware " + path.resolve(fileURLToPath(new URL("..", import.meta.url)));
+  const middleware = owner + " [error]: ", marker = owner + " [info]: NERO_COMPANY_GUARD_DIAGNOSTIC ";
+  const errors = [], counts = {}, recoveries = {};
+  const count = (group,code) => { group[code]=(group[code]||0)+1; };
   for (const line of log.split("\n")) {
     const errorAt = line.indexOf(middleware);
+    const codeAt = line.indexOf(marker);
+    if (errorAt < 0 && codeAt < 0) continue;
+    const at = new Date(line.slice(0,19).replaceAll("/","-").replace(" ","T"));
+    if (!Number.isFinite(at.getTime()) || at.toISOString().slice(0,10)!==day) continue;
+    if (codeAt >= 0) {
+      const code = line.slice(codeAt + marker.length);
+      if (["expiry_remasked","legacy_remasked"].includes(code)) count(recoveries,code);
+      else if (["version_mismatch","grant_changed","identity_changed","expired","signature_invalid","check_failed"].includes(code)) {
+        count(counts,code);
+        errors.push({at:at.toISOString(),hook:"onRequest",code,requestId:null});
+      }
+      continue;
+    }
     if (errorAt >= 0) {
       const match = /^(onRequest|onAccount|onProvider|onEvent|onResponse): (.*)$/.exec(line.slice(errorAt + middleware.length));
-      const at = new Date(line.slice(0,19).replaceAll("/","-").replace(" ","T"));
-      if (match && Number.isFinite(at.getTime()) && at.toISOString().slice(0,10) === day) errors.push({at:at.toISOString(), hook:match[1], code:match[2] === "took too long" ? "callback_timeout" : "callback_error", requestId:null});
+      if (!match) continue;
+      const code=match[2] === "took too long" ? "callback_timeout" : "callback_error";
+      count(counts,code==="callback_timeout" ? match[1]+"_timeout" : code);
+      errors.push({at:at.toISOString(), hook:match[1], code, requestId:null});
     }
   }
   const rows = [...grouped.entries()].map(([id,g]) => {
@@ -64,6 +81,9 @@ export async function getReceiptReport({day = new Date().toISOString().slice(0,1
       statusCode = "call_incomplete"; statusLabel = "调用未完成"; statusReason = "宿主未取得完整回复；可能为调用取消、上游失败、回复不完整或采集超限，不能直接判为还原故障。";
     } else if (!p) {
       statusCode = "preparation_missing"; statusLabel = "准备回执缺失"; statusReason = "未取得输入保护的准备记录。";
+    } else if (p.confirmationMode === "combined" && !reply && !g.reply_processed && !g.request_checked &&
+               Date.now()-Date.parse(p.startedAt) < 10*60*1000) {
+      statusCode = "awaiting_completion"; statusLabel = "等待完成通知"; statusReason = "已记录输入准备，等待同步检查与回复处理一并确认。";
     } else if (!g.request_checked?.ok) {
       statusCode = "request_confirmation_missing"; statusLabel = "同步确认缺失"; statusReason = "缺少同步检查确认，不能认定输入保护已完成。";
     } else if (reply?.hostCompletionObserved && !reply.replyCaptured) {
@@ -73,7 +93,7 @@ export async function getReceiptReport({day = new Date().toISOString().slice(0,1
     } else {
       statusCode = "awaiting_completion"; statusLabel = "等待完成通知"; statusReason = g.reply_processed?.ok ? "插件已确认回复处理，尚未取得宿主完整完成通知。" : "输入已检查，尚未取得完整的回复处理及宿主完成通知；这不证明请求仍在运行。";
     }
-    return {authorizationWorkspace:p?.authorizationWorkspace||null,rulesRevision:p?.rulesRevision||null,taskAliases:p?.taskAliases??null,aliasConflicts:p?.aliasConflicts??null,aliasLimitReached:p?.aliasLimitReached===true,id, task:p?.task || reply?.task, thread:p?.thread || reply?.thread, agent:receiptAgent(p?.agent || reply?.agent), at:p?.startedAt || reply?.startedAt, version:p?.version || reply?.version, status, statusCode, statusLabel, statusReason, completionSource, preparedStatus:p?.status || "not_observed", authorization:p?.authorization || "unknown", authorizationCoverage:p?.authorizationCoverage || "none", authorizationReason:p?.authorizationReason || "unknown", allowedOccurrences:p?.allowedOccurrences ?? null, matchedNames:p?.matchedNames ?? null, replacedNames:p?.replacedNames ?? null, replacements:p?.replacements ?? null, scopes:p?.scopes || {}, processingMs:p?.processingMs ?? null, requestChecked:!!g.request_checked?.ok, replyProcessingObserved:!!g.reply_processed, replyProcessingOK:g.reply_processed?.ok ?? null, replyProcessingReason:["processed","upstream_incomplete","restoration_incomplete"].includes(g.reply_processed?.reason) ? g.reply_processed.reason : null, replyEventType:["response.completed","response.failed","response.incomplete","message_stop","chat.completed","gemini.completed","error"].includes(g.reply_processed?.eventType) ? g.reply_processed.eventType : null, requestCheckpoint:receiptCheckpoint(g.request_checked), replyCheckpoint:receiptCheckpoint(g.reply_processed), restoredNames:g.reply_processed?.restoredNames ?? null, hostCompletionObserved:reply?.hostCompletionObserved ?? null, replyCaptured:reply?.replyCaptured ?? null, remainingCurrentPlaceholders:reply?.remainingCurrentPlaceholders ?? (streamComplete ? 0 : null)};
+    return {requestSource:(p?.requestSource || reply?.requestSource)==="guardian_review" ? "guardian_review" : null,authorizationWorkspace:p?.authorizationWorkspace||null,rulesRevision:p?.rulesRevision||null,taskAliases:p?.taskAliases??null,aliasConflicts:p?.aliasConflicts??null,aliasLimitReached:p?.aliasLimitReached===true,id, task:p?.task || reply?.task, thread:p?.thread || reply?.thread, agent:receiptAgent(p?.agent || reply?.agent), at:p?.startedAt || reply?.startedAt, version:p?.version || reply?.version, status, statusCode, statusLabel, statusReason, completionSource, preparedStatus:p?.status || "not_observed", authorization:p?.authorization || "unknown", authorizationCoverage:p?.authorizationCoverage || "none", authorizationReason:p?.authorizationReason || "unknown", allowedOccurrences:p?.allowedOccurrences ?? null, matchedNames:p?.matchedNames ?? null, replacedNames:p?.replacedNames ?? null, replacements:p?.replacements ?? null, scopes:p?.scopes || {}, processingMs:p?.processingMs ?? null, requestChecked:!!g.request_checked?.ok, replyProcessingObserved:!!g.reply_processed, replyProcessingOK:g.reply_processed?.ok ?? null, replyProcessingReason:["processed","upstream_incomplete","restoration_incomplete"].includes(g.reply_processed?.reason) ? g.reply_processed.reason : null, replyEventType:["response.completed","response.failed","response.incomplete","message_stop","chat.completed","gemini.completed","error"].includes(g.reply_processed?.eventType) ? g.reply_processed.eventType : null, requestCheckpoint:receiptCheckpoint(g.request_checked), replyCheckpoint:receiptCheckpoint(g.reply_processed), restoredNames:g.reply_processed?.restoredNames ?? null, hostCompletionObserved:reply?.hostCompletionObserved ?? null, replyCaptured:reply?.replyCaptured ?? null, remainingCurrentPlaceholders:reply?.remainingCurrentPlaceholders ?? (streamComplete ? 0 : null)};
   }).sort((a,b)=>(b.at||"").localeCompare(a.at||""));
-  return {health:await receiptHealth(root),date:day,rows,diagnostics:{events:errors.slice(-25), observed:errors.length, omitted:Math.max(0,errors.length-25), requestAttribution:"unavailable"},limits:["未命中不代表没有敏感名称", "无回执或宿主回调、日志缺失均不能视为已保护", "本地检查和还原记录不证明所有名称均被识别", "status保留兼容分组；statusCode、statusLabel和statusReason说明当前分类及证据缺口", "回调错误日志没有请求编号，不能据此归因到某一条回执", "本工具读取每日回执末尾8MiB及应用日志末尾4MiB；日志轮转或宿主限流可能造成确认缺失"]};
+  return {health:await receiptHealth(root),date:day,rows,diagnostics:{counts,recoveries,events:errors.slice(-25), observed:errors.length, omitted:Math.max(0,errors.length-25), requestAttribution:"unavailable"},limits:["未命中不代表没有敏感名称", "无回执或宿主回调、日志缺失均不能视为已保护", "本地检查和还原记录不证明所有名称均被识别", "status保留兼容分组；statusCode、statusLabel和statusReason说明当前分类及证据缺口", "回调错误日志没有请求编号，不能据此归因到某一条回执", "本工具读取每日回执末尾8MiB及应用日志末尾4MiB；日志轮转或宿主限流可能造成确认缺失"]};
 }

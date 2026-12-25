@@ -7,10 +7,14 @@ function remove(key) {
   const entry = entries.get(key); if (!entry) return;
   clearTimeout(entry.timer); used -= entry.bytes; entries.delete(key);
 }
-export function rememberDetails(root, receipt, reverse) {
+export function rememberDetails(root, receipt, reverse, recognition) {
   try {
-    const pairs = Object.entries(reverse || {}).map(([token, original]) => ({original, token}));
-    const bytes = pairs.reduce((n,p) => n + 2 * (p.original.length + p.token.length), 0);
+    const sources = new Set(["configured","explicit_field","automatic","declared_alias","turn_directive"]);
+    const boundaries = new Set(["sentence_prefix","numbering","leading_digits","chinese_length_limit","whole_field","request_anchor","linked_subject","uncertain"]);
+    const pairs = Object.entries(reverse || {}).map(([token, original]) => ({original, token,
+      sources:(recognition?.[token]?.sources || []).filter(s=>sources.has(s)),
+      boundaries:(recognition?.[token]?.boundaries || []).filter(s=>boundaries.has(s))}));
+    const bytes = pairs.reduce((n,p) => n + 2 * (p.original.length + p.token.length + p.sources.join("").length + p.boundaries.join("").length), 0);
     if (bytes > maxBytes) return;
     const key = root + "\0" + receipt.id;
     remove(key);
