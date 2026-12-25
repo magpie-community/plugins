@@ -718,6 +718,7 @@ function spend(site, a, save, key, said) {
       if (!got?.accessToken) throw Object.assign(new Error("WorkBuddy gave no refreshed token"), { bare: true })
       const next = merge(a, got)
       renewed.set(key, { next, at: Date.now() })
+      answered(site, a, "a renewal")
       renewalSaid(site, said, `renewed the ${site.name} sign-in: ${next.access === a.access ? "the same" : "a new"} access token, ${next.refresh === a.refresh ? "the same" : "a new"} refresh token`, a)
       // saved only when WorkBuddy gave another token: a refresh that hands
       // back the same one changes nothing worth a save, and a save in a
@@ -742,11 +743,48 @@ function whose(a) {
   return `${named ? `sign-in ${named}, ` : ""}its access token ${age ? `issued ${(age / 3600_000).toFixed(1)} h ago` : "names no time of issue"}`
 }
 
+// answeredAt is when each account (its site and invalidKey) last had a good
+// answer from WorkBuddy, and to what; refusedAt is when each was refused for
+// good (signInGone, refreshRefused). They are this process's own, in memory
+// and in magpie's log alone: a refusal's line says both (nearRefusal), so a
+// report tells accounts that went together from one that went by itself,
+// and how close before it each still worked (plugins#2156).
+const answeredAt = new Map()
+const refusedAt = new Map()
+const REFUSED_NEAR = 10 * 60_000
+const nearKey = (site, a) => {
+  const key = invalidKey(a)
+  return key && site.id + "\n" + key
+}
+function noted(map, key, value) {
+  map.delete(key)
+  map.set(key, value)
+  if (map.size > 256) map.delete(map.keys().next().value)
+}
+function answered(site, a, what) {
+  const key = nearKey(site, a)
+  if (key) noted(answeredAt, key, { at: Date.now(), what })
+}
+
+// nearRefusal notes that a's sign-in was refused and says what was known
+// near it: its last good answer, and how many of the site's other accounts
+// were refused in the ten minutes before. A time and a count: it names no
+// account.
+function nearRefusal(site, a, now = Date.now()) {
+  const key = nearKey(site, a)
+  if (!key) return ""
+  noted(refusedAt, key, now)
+  const last = answeredAt.get(key)
+  let others = 0
+  for (const [k, at] of refusedAt) if (k !== key && k.startsWith(site.id + "\n") && now - at < REFUSED_NEAR) others++
+  return `; ${last ? `last good answer ${stampOf(last.at)} (${last.what})` : "no good answer since this magpie started"}; ${others || "no"} other account${others === 1 ? "" : "s"} refused in the last 10 min`
+}
+
 // renewalSaid puts what a renewal came to in magpie's log, with what it was
 // made for (said.why): one line each time a refresh token is spent.
-function renewalSaid(site, said, what, a, level = "info") {
+function renewalSaid(site, said, what, a, level = "info", near = "") {
   try {
-    const r = said?.client?.app?.log?.({ body: { service: site.id, level, message: `${what} (${said.why}; ${whose(a)})` } })
+    const r = said?.client?.app?.log?.({ body: { service: site.id, level, message: `${what} (${said.why}; ${whose(a)}${near})` } })
     r?.catch?.(() => {})
   } catch {}
 }
@@ -953,7 +991,7 @@ async function goneSaid(site, client, e, early, a) {
   const why = `${e?.message ?? e}${!(e instanceof WBError) && typeof net === "string" && !String(e?.message).includes(net) ? ` (${net})` : ""}`
   const when = early ? "ahead of its end" : "near its end"
   try {
-    await client?.app?.log?.({ body: { service: site.id, level: "warn", message: `renewing the ${site.name} sign-in ${when} failed: ${why}; WorkBuddy said the sign-in is gone, so it is marked and its requests are answered signed out until it is signed in again (${whose(a)})` } })
+    await client?.app?.log?.({ body: { service: site.id, level: "warn", message: `renewing the ${site.name} sign-in ${when} failed: ${why}; WorkBuddy said the sign-in is gone, so it is marked and its requests are answered signed out until it is signed in again (${whose(a)}${nearRefusal(site, a)})` } })
   } catch {}
 }
 
@@ -4634,7 +4672,7 @@ async function reissued(site, client, getAuth, a, began, asked) {
       // the chat went and was refused now, but the refresh token's refusal
       // is the one known before: said with its time, not as a new one
       const at = refusedRefresh.get(k)?.at
-      if (!e.known) renewalSaid(site, said, `renewing the ${site.name} sign-in failed: ${e.message}`, a, "warn")
+      if (!e.known) renewalSaid(site, said, `renewing the ${site.name} sign-in failed: ${e.message}`, a, "warn", nearRefusal(site, a))
       if (e.known) return { why: `${why}${at ? `, first at ${stampOf(at)}` : ""}; the refresh token was not spent again`, kind: "refresh refused" }
       return { why, kind: "refresh refused" }
     }
@@ -7570,7 +7608,9 @@ function makePlugin(site) {
           if (e?.signIn === "expired") return { outcome: "ineligible", message: refusedText(site, auth, e?.why ?? e?.message ?? String(e)) }
           throw e
         }
-        return await checkinOf(site, a, { waits: [2000, 4000] })
+        const got = await checkinOf(site, a, { waits: [2000, 4000] })
+        if (got.outcome === "claimed" || got.outcome === "done") answered(site, a, "a check-in")
+        return got
       },
       options: [
         {
@@ -7746,6 +7786,7 @@ function makePlugin(site) {
               const known = !renewed && refusedSignIn(site, a)
               if (known) return out(known, true)
               const res = await post(b)
+              if (res.ok) answered(site, a, "a chat")
               if (res.status !== 401) return res
               if (renewed) return out("it refused the token renewed for it too", invalidToken(res), res)
               // a key isn't renewed: the 401 says the key was refused
@@ -7929,6 +7970,7 @@ function makePlugin(site) {
             }
             said = "renewed"
           }
+          answered(site, a, "a usage read")
           const out = usageOf(sum, auth.plan, site)
           // an enterprise account's summary has no packages: its credits
           // are the enterprise meter's (#1904). A personal account's
@@ -8282,4 +8324,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }
+export const _internal = { answeredAt, refusedAt, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }

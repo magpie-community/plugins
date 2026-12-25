@@ -72,7 +72,10 @@ that a refused request led to. Each says what asked for it (`a chat was
 refused (401)`, `a usage read was refused (401)`, `a day old`, `near its
 end`, `magpie's own renewal`), how old the access token was, and `sign-in
 1a2b3c4d`: a hash of the account, the same on every line of that account,
-which names nobody. Sign-ins renewed for being a day old go one at a time,
+which names nobody. Since 0.2.88 the line of a refused sign-in also says when
+the account last had a good answer and to what, and how many other accounts
+were refused in the ten minutes before it: a time and a count, kept in memory
+and naming no account. Sign-ins renewed for being a day old go one at a time,
 five minutes apart, instead of all at magpie's start.
 
 In magpie (0.1.684 or later) the plugin also gives `auth.refresh` with

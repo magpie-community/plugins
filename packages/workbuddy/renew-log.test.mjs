@@ -16,7 +16,7 @@ const offline = async () => { throw new Error("no network in tests") }
 const real = globalThis.fetch
 globalThis.fetch = offline
 const clear = () => {
-  for (const k of ["renewing", "refusedRefresh", "renewed", "aheadHeld", "agedTurns"]) _internal[k].clear()
+  for (const k of ["renewing", "refusedRefresh", "renewed", "aheadHeld", "agedTurns", "answeredAt", "refusedAt"]) _internal[k]?.clear()
 }
 afterAll(() => (globalThis.fetch = real))
 afterEach(() => {
@@ -171,4 +171,99 @@ test("requests of the account whose turn it is share its renewal, none sent with
   expect(spent.length).toBe(1)
   expect(sent.length).toBeGreaterThanOrEqual(3)
   expect(sent.every(Boolean)).toBe(true)
+})
+
+// A refusal's line says how close before it the account still worked and
+// whether others went with it, so a report no longer needs a day's log to
+// tell (plugins#2156).
+const NEAR = /; last good answer \d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d\d:\d\d \((a chat|a usage read|a check-in|a renewal)\); (no|\d+) other accounts? refused in the last 10 min\)$/
+test("a refusal's line says the account's last good answer and how many others went with it", async () => {
+  // four accounts that work, then all refused; every value of a sign-in is one the line must not hold
+  let good = true
+  serve(revoked, () => good)
+  const id = (n) => ({ uid: `8f3c-${n}-user-uid`, refresh: `secret-refresh-${n}`, access: jwt(3 * HOUR, 27 * DAY, n), accountId: `1380013800${n}`, user: `Zhang San ${n}`, enterpriseId: n === 4 ? "ent-77120" : undefined, email: `zhang${n}@example.com` })
+  const ms = [1, 2, 3, 4].map((n) => magpie(signIn(id(n))))
+  const hooks = await Promise.all(ms.map((m) => WorkBuddyAuthPlugin({ client: m.client })))
+  const usage = (i) => hooks[i].auth.usage(async () => ms[i].stored)
+  const now = Date.now
+  const t0 = now()
+  let ahead = 0
+  Date.now = () => t0 + ahead
+  const settle = _internal.settleMs
+  _internal.settleMs = [0]
+  try {
+    expect((await usage(0)).signIn).toBe("kept")
+    ahead = 2 * 60_000
+    expect((await chat(ms[1])).status).toBe(200)
+    expect((await usage(2)).signIn).toBe("kept")
+    good = false
+    ahead = 5 * 60_000
+    expect((await chat(ms[0])).status).toBe(401)
+    ahead = 6 * 60_000
+    expect((await usage(1)).signIn).toBe("expired")
+    // eleven minutes after the first, ten less a second after the second
+    ahead = 16 * 60_000 - 1000
+    expect((await usage(2)).signIn).toBe("expired")
+    // never answered here, and refused an hour later by itself
+    ahead = 80 * 60_000
+    expect((await usage(3)).signIn).toBe("expired")
+  } finally {
+    _internal.settleMs = settle
+    Date.now = now
+  }
+  const said = ms.map((m) => m.logs.map((l) => l.message))
+  expect(said.map((l) => l.length)).toEqual([1, 1, 1, 1])
+  const [a, b, c, d] = said.map((l) => l[0])
+  for (const l of [a, b, c]) expect(l).toMatch(NEAR)
+  const at = (l) => Date.parse(l.match(/last good answer (\S+) (\S+) ([+-]\d\d:\d\d)/).slice(1).join(" ").replace(" ", "T").replace(" ", ""))
+  const sec = (ms) => Math.floor(ms / 1000) * 1000
+  expect([a, b, c].map(at)).toEqual([sec(t0), sec(t0 + 2 * 60_000), sec(t0 + 2 * 60_000)])
+  expect(a).toContain("(a usage read); no other accounts refused in the last 10 min)")
+  expect(b).toContain("(a chat); 1 other account refused in the last 10 min)")
+  expect(c).toContain("(a usage read); 1 other account refused in the last 10 min)")
+  expect(d).toContain("; no good answer since this magpie started; no other accounts refused in the last 10 min)")
+  // nothing of any sign-in, whole or in part (four characters running), is
+  // in any line: only the plugin's own number for it, the head of a hash
+  for (const [i, l] of [a, b, c, d].entries()) {
+    expect(l).toContain(`sign-in ${_internal.invalidKey(ms[i].stored).slice(0, 8)}, `)
+    const plain = l.replace(/sign-in [0-9a-f]{8}/, "").replace(/\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d\d:\d\d/g, "").replace("12153", "")
+    for (const m of ms) for (const k of ["uid", "accountId", "user", "enterpriseId", "email", "access", "refresh"]) {
+      const v = String(m.stored[k] ?? "")
+      for (let j = 0; j + 5 <= v.length; j++) {
+        const part = v.slice(j, j + 5)
+        // words the lines are written in ("refresh" of the made-up token)
+        if (/^[a-z-]+$/.test(part) && "a refresh token was refused; the renewing sign-in failed user".includes(part.replace(/-/g, " ").trim())) continue
+        expect(plain).not.toContain(part)
+      }
+    }
+  }
+})
+
+test("a check-in and a renewal count as good answers, a refused day-old renewal says them too", async () => {
+  let answer = renewal
+  serve(() => answer(), () => true)
+  const m = magpie(signIn({ access: jwt(25 * HOUR, 27 * DAY) }))
+  await chat(m)
+  const key = `workbuddy\n${_internal.invalidKey(m.stored)}`
+  expect(_internal.answeredAt.get(key).what).toBe("a chat")
+  const plain = globalThis.fetch
+  globalThis.fetch = async (url, init) => (String(url instanceof Request ? url.url : url).includes("checkin-activity-status") ? json(200, { code: 0, data: { active: true, today_checked_in: true } }) : plain(url, init))
+  const hooks = await WorkBuddyAuthPlugin({ client: m.client })
+  expect((await hooks.auth.checkin(async () => m.stored)).outcome).toBe("done")
+  expect(_internal.answeredAt.get(key).what).toBe("a check-in")
+  // a day later its renewal ahead is refused: the other line that says a sign-in is gone
+  answer = revoked
+  const now = Date.now
+  try {
+    Date.now = () => now() + 25 * HOUR
+    m.stored.access = jwt(25 * HOUR, 27 * DAY, "later")
+    await chat(m)
+  } finally {
+    Date.now = now
+  }
+  const gone = m.logs.map((l) => l.message).filter((l) => l.includes("the sign-in is gone"))
+  expect(gone.length).toBe(1)
+  expect(gone[0]).toMatch(NEAR)
+  expect(gone[0]).toContain("(a check-in)")
+  noSecrets(m)
 })
