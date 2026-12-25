@@ -4586,7 +4586,7 @@ function withBilling(usage, bill) {
 // moment the agent goes away (a tool call made, a request cancelled): a
 // generator's return can't break a read that is already waiting, so the
 // fetch itself is what has to be stopped
-async function openai(req, it, abort, site, limit = 0, cut = 0, billing = null) {
+async function openai(req, it, abort, site, limit = 0, cut = 0, billing = null, { commitAtFirstWord = false } = {}) {
   const id = "chatcmpl-" + randomBytes(12).toString("hex")
   const created = Math.floor(Date.now() / 1000)
   const model = req.model
@@ -4612,6 +4612,40 @@ async function openai(req, it, abort, site, limit = 0, cut = 0, billing = null) 
     const body = { id, object: "chat.completion", created, model, choices: [{ index: 0, message, finish_reason: end.finish }] }
     if (usage) body.usage = usage
     return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  // A stream is committed the moment its Response is made: its status cannot
+  // change after that, so an error can only go in-band and no host can retry
+  // the turn (plugins#2961). Trae's agent task can reach its end having said
+  // nothing at all - reasoning only, or nothing - and that turn arrived as a
+  // started 200 with an error inside it. So the turn is read until it says
+  // something (text, thinking, a call) before the stream is made: an error, or
+  // an end before anything was said, is answered as a failed request, which a
+  // host retries.
+  const head = []
+  let said = !commitAtFirstWord
+  for (; commitAtFirstWord;) {
+    const step = await it.next()
+    if (step.done) break
+    head.push(step.value)
+    // thinking alone is not "said": a turn can stream reasoning and then end
+    // with nothing, which is the report's case, so the reasoning waits with
+    // the rest until the turn has text or a call
+    if (step.value?.error || step.value?.text || step.value?.call) {
+      said = Boolean(!step.value?.error && (step.value?.text || step.value?.call))
+      break
+    }
+  }
+  const lead = head.find((p) => p?.error)
+  if (lead) return failure(site, 502, lead.code ?? null, lead.error)
+  if (!said) return failure(site, 502, null, "Trae's agent task ended its turn having said nothing")
+  // what was read before the stream was made, then the rest of the turn
+  async function* turn() {
+    yield* head
+    for (;;) {
+      const step = await it.next()
+      if (step.done) return
+      yield step.value
+    }
   }
   const enc = new TextEncoder()
   const chunk = (delta, finish = null, extra = {}) => enc.encode(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finish }], ...extra })}\n\n`)
@@ -4653,7 +4687,7 @@ async function openai(req, it, abort, site, limit = 0, cut = 0, billing = null) 
       }
       try {
         put(chunk({ role: "assistant", content: "" }))
-        for await (const p of it) {
+        for await (const p of turn()) {
           if (gone) break
           if (p.error) {
             put(error(p.error, p.code ?? null))
@@ -6560,7 +6594,12 @@ const makePlugin = (site) => async ({ client }) => {
               // rather than conversation_id (plugins#2904): read its settled charge
               // and cache_read_token the same way llm_utils_chat does.
               const bill = (usage) => turnBilling(a, site, task.session_id, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: true })
-              const out = await openai(req, traeDebug() ? debugEnd(rid, answer, 0, 0) : answer, () => ac.abort(), site, 0, 0, bill)
+              // an agent task can stream reasoning and then end with nothing said:
+              // this path holds its turn until it has text or a call, so such a turn
+              // is answered as a failed request a host retries, rather than written
+              // into a stream that has already begun (plugins#2961). The chat path
+              // keeps its in-band error, which its own rounds tests pin.
+              const out = await openai(req, traeDebug() ? debugEnd(rid, answer, 0, 0) : answer, () => ac.abort(), site, 0, 0, bill, { commitAtFirstWord: true })
               out.headers.set("X-Magpie-Sign-In", "renewed")
               return out
             }
@@ -6831,4 +6870,4 @@ export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 // refused token after them (plugins#1909).
 const SETTLE_MS = [250, 500, 750]
 
-export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, nextCheckIn, drainedOf, dollarUsageOf, seatPoolOf, seatSpentOf, paygoSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, BILLING_WAIT, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet, tokensOf, importEntriesIn, importTraeAccounts, IMPORT_FROM, jwtClaims }
+export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, nextCheckIn, drainedOf, dollarUsageOf, seatPoolOf, seatSpentOf, paygoSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, BILLING_WAIT, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet, openai, tokensOf, importEntriesIn, importTraeAccounts, IMPORT_FROM, jwtClaims }
