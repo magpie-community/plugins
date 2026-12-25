@@ -188,6 +188,36 @@ test("a free trial credit from November 16, 2026 on isn't money for Gemini, and 
   assert.equal(read(trial("FreeTrial:0123", "November 22, 2026", "$0.00"), developer).trialUnusable, undefined)
 })
 
+// An upgraded trial's money moves into a FreeTrialUpgrade: row whose own start
+// is the day the account upgraded, not the day its trial began: a trial begun
+// before the cutoff and upgraded after it keeps paying (plugins#2960).
+test("an upgraded trial begun before November 16, 2026 keeps its money (#2960)", () => {
+  const later = Date.parse("2026-12-24T00:00:00Z")
+  const credit = (id, status, remaining, start, end) =>
+    ["Welcome credit", status, "0%", remaining, "$300.00", "One-time", id, "Certain usage; see the terms for free trial.", start, end]
+  const upgrade = credit("FreeTrialUpgrade:CreditId-FreeTrial:Credit-<billing>", "Available", "$213.07", "November 16, 2026", "February 15, 2027")
+  const before = credit("FreeTrial:Credit-<billing>", "Expired", "$300.00", "November 15, 2026", "November 16, 2026")
+  const after = credit("FreeTrial:Credit-<billing>", "Expired", "$300.00", "November 17, 2026", "November 18, 2026")
+  const read = (...rows) => parseCreditTables([{ headers, rows }], { now: later })
+
+  // the trial began before the cutoff, so the money it was upgraded into pays
+  const kept = read(upgrade, before)
+  assert.equal(kept.remaining, 213.07)
+  assert.equal(kept.original, 300)
+  assert.equal(kept.trialUnusable, undefined)
+  assert.equal(kept.credits.find((credit) => /^FreeTrialUpgrade:/.test(credit.id)).eligible, true)
+
+  // its trial began on or after the cutoff, so the upgraded money is left out
+  const excluded = read(upgrade, after)
+  assert.equal(excluded.remaining, 0)
+  assert.equal(excluded.trialUnusable, 213.07)
+
+  // no trial row left to date it by: the upgrade row's own start is all there is
+  const alone = read(upgrade)
+  assert.equal(alone.remaining, 0)
+  assert.equal(alone.trialUnusable, 213.07)
+})
+
 test("the Windows command line quotes the program and every argument", () => {
   const program = "C:\\Program Files\\Google\\Cloud SDK\\google-cloud-sdk\\bin\\gcloud.cmd"
   assert.deepEqual(windowsCommand(program, ["auth", "application-default", "login"]), ["/d", "/s", "/c", `""${program}" "auth" "application-default" "login""`])
