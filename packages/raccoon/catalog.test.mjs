@@ -60,6 +60,7 @@ beforeEach(() => {
   _internal.catalogs.clear()
   _internal.catalogPending.clear()
   _internal.catalogWarm.clear()
+  _internal.deniedCooldowns.clear()
   _internal.kinds.clear()
   _internal.kindsWait.ms = 60
 })
@@ -71,6 +72,7 @@ afterEach(() => {
   _internal.catalogs.clear()
   _internal.catalogPending.clear()
   _internal.catalogWarm.clear()
+  _internal.deniedCooldowns.clear()
   _internal.kinds.clear()
   _internal.kindsWait.ms = 150
 })
@@ -91,6 +93,38 @@ test("each account is listed the catalog its own token is given", async () => {
   expect(Object.keys(b).filter((k) => k.endsWith("-p"))).toEqual([])
   expect(a[Symbol.for("magpie.fellBack")]).toBeUndefined()
   expect(b[Symbol.for("magpie.fellBack")]).toBeUndefined()
+})
+
+test("an empty 403 catalog is classified, falls back, and cools before one probe", async () => {
+  let calls = 0
+  startVendor({
+    catalog: () => {
+      calls += 1
+      return new Response("", { status: 403 })
+    },
+  })
+  const hooks = await plugin()
+  const auth = paid()
+  const said = []
+  const warn = console.warn
+  console.warn = (line) => said.push(String(line))
+  try {
+    const first = await listOf(hooks, auth)
+    expect(first[Symbol.for("magpie.fellBack")]).toBe(true)
+    const second = await listOf(hooks, auth)
+    expect(second[Symbol.for("magpie.fellBack")]).toBe(true)
+    expect(calls).toBe(1)
+    expect(said.length).toBe(1)
+    expect(said[0]).toContain("upstream_edge_denied")
+    expect(said[0]).toContain("空响应")
+
+    _internal.deniedCooldowns.get(_internal.accountKeyOf(auth)).until = Date.now() - 1
+    const probed = await listOf(hooks, auth)
+    expect(probed[Symbol.for("magpie.fellBack")]).toBe(true)
+    expect(calls).toBe(2)
+  } finally {
+    console.warn = warn
+  }
 })
 
 test("the account listed first does not decide what the next one is given", async () => {
