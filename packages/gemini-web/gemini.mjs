@@ -163,13 +163,13 @@ export const MODELS = {
   "gemini-3.1-pro": { name: "3.1 Pro", hex: "9d8ca3786ebdfbea", mode: 3 },
 }
 
-const CARBON = "95a4c0abcba24364"
+const NEON = "e6fa609c3fa255c0", CARBON = "95a4c0abcba24364"
 // Paid Carbon model is rejected unless these extra request slots are populated.
 const CARBON_SLOTS = { 6: [1], 30: [], 49: 40, 68: 2, 83: 1, 91: 1, 96: 1, 98: 1 }
 const BASE_SLOTS = { 1: ["en"], 2: ["", "", "", null, null, null, null, null, null, ""], 6: [0], 7: 1, 10: 1, 11: 0, 17: [[0]], 18: 0, 27: 1, 30: [4], 41: [1], 45: 1, 53: 0, 61: [], 68: 1 }
 
 // Fallback catalog when otAQ7b cannot be read; lets Google decide eligibility (#1968).
-export const KNOWN = { ...MODELS, "gemini-neon": { name: "Neon", hex: "e6fa609c3fa255c0", mode: 3 }, "gemini-carbon": { name: "Carbon", hex: CARBON, mode: 8 } }
+export const KNOWN = { ...MODELS, "gemini-neon": { name: "Neon", hex: NEON, mode: 3 }, "gemini-carbon": { name: "Carbon", hex: CARBON, mode: 8 } }
 
 export const slug = (name) => "gemini-" + String(name).toLowerCase().replace(/^gemini\s*/, "").replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "")
 const uuid = () => crypto.randomUUID().toUpperCase()
@@ -178,6 +178,9 @@ const reqId = () => String(10000 + Math.floor(Math.random() * 90000))
 export function innerRequest(prompt, model = {}) {
   const inner = Object.assign(new Array(99).fill(null), BASE_SLOTS, { 0: [prompt, 0, null, null, null, null, 0], 59: uuid() })
   if (model.hex) { inner[79] = model.mode ?? 1; inner[80] = 1 }
+  // Without it Google answers a Neon request with 3.5 Flash-Lite (#1983). Not sent for every
+  // model: Google refuses a visitor's request that has it (1061), and a free account's may be too.
+  if (model.hex === NEON) inner[49] = 40
   if (model.hex === CARBON) Object.assign(inner, CARBON_SLOTS)
   return inner
 }

@@ -1141,6 +1141,27 @@ test("a list that can't be read lets a model the plugin knows through, as the ap
   expect(KNOWN["gemini-neon"]).toMatchObject({ hex: app[4], mode: app[14] })
 })
 
+// #1983: measured on a paid account on 2026-12-25. Google answers a Neon
+// request with 3.5 Flash-Lite, HTTP 200, unless slot 49 is 40; it refuses a
+// visitor's request that has it (1061).
+test("Neon is asked for so that Google serves Neon, and a visitor's request stays as it was (#1983)", async () => {
+  const slot49 = (call) => JSON.parse(JSON.parse(call.body["f.req"])[1])[49]
+  const google = () => fakeGoogle({ models: "<html>500</html>", generate: (calls) => {
+    const call = calls.at(-1), asked = slot49(call)
+    if (!call.headers.cookie) return [asked == null ? modelFrame("3.5 Flash-Lite", "visitor") : errorFrame(1061)]
+    return [asked === 40 ? modelFrame("Neon", "pong") : modelFrame("3.5 Flash-Lite", "wrong")]
+  } })
+  const messages = [{ role: "user", content: "ping" }]
+
+  const g = google(), { ask } = await load(g, SIGNED_IN)
+  const res = await ask({ model: "gemini-neon", messages })
+  expect([res.status, (await res.json()).choices?.[0].message.content]).toEqual([200, "pong"])
+  expect(g.generates().length).toBe(1)
+
+  const visitor = await (await load(google(), VISITOR)).ask({ model: "gemini-auto", messages })
+  expect([visitor.status, (await visitor.json()).choices?.[0].message.content]).toEqual([200, "visitor"])
+}, 60_000)
+
 test("an account whose list was read and has no Neon is told so, without it going to Google", async () => {
   const g = fakeGoogle()
   const { ask } = await load(g, SIGNED_IN)

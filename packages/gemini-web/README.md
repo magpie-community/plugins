@@ -180,9 +180,7 @@ time to start answering.
   [Google sign-in guidance](https://support.google.com/accounts/answer/7675428)
 - Whether the browser's device-bound sessions (DBSC) stop `RotateCookies`; the
   windowless renewal is there for that case.
-- Thinking output and paid-plan models (4 Carbon, 4 Neon).
-- The delete after each reply against a real account: its request is the
-  one the app and gemini-webapi send, and was not sent from here.
+- Thinking output.
 
 ## Monthly Gemini API credits
 
@@ -332,7 +330,7 @@ Enterprise 的回答不走消费版的 `StreamGenerate` 表单 POST，而是 `ai
 - **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。读不到时，插件认识的模型（内置三个和 `gemini-neon`、`gemini-carbon`）照常发给 Google，由 Google 决定；其他模型会被拒绝，并说明列表为什么没读到。
 - **限制**：超过 60 万字符（Workspace 账号是 150 万）的请求直接返回 413；每个账号同时两个请求；消费版账号的图片和文件不会发出，Workspace 账号可以。
 - **出错时**：Gemini 没生成出回答时会用固定文字当回复（如 "I encountered an error doing what you asked. Could you try again?"，HTTP 200），或在回复里带错误码（1030 服务器繁忙、1031 存储已满、1033 需要验证、1037 用量到顶、1052 模型不可用、1060 出口被限、1061 账号不支持该模型）；插件都按 HTTP 错误返回并说明原因，不会当成模型的回答。只有 1037 是用量到顶。
-- **尚未验证**：通过本机两阶段流程登录真实 Google 账号、DBSC 对续期的影响、思考输出和付费模型。Google 可能拒绝在由软件自动化控制的浏览器中登录（“此浏览器或应用可能不安全”）。本机手动登录阶段已停用 DevTools，外部 CDP 浏览器仍可能遇到此提示。[Google 登录说明](https://support.google.com/accounts/answer/7675428)
+- **尚未验证**：通过本机两阶段流程登录真实 Google 账号、DBSC 对续期的影响、思考输出。Google 可能拒绝在由软件自动化控制的浏览器中登录（“此浏览器或应用可能不安全”）。本机手动登录阶段已停用 DevTools，外部 CDP 浏览器仍可能遇到此提示。[Google 登录说明](https://support.google.com/accounts/answer/7675428)
 
 ### 每月 Gemini API 抵扣金
 
