@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, unlistedModel, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, modelSwapOf, namesModel, modelUnserved, modelFailureOf, modelFetchFailed, noToolsHelper, magpieHelper, oldMagpie, maxParked, park, parkTimeout, pauseAfter, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, GO_ON_NOTE, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, unlistedModel, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, modelSwapOf, namesModel, modelUnserved, modelFailureOf, modelFetchFailed, noToolsHelper, magpieHelper, oldMagpie, maxParked, park, parkTimeout, pauseAfter, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { RETRIED, callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -6808,6 +6808,278 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       back.release()
       await settled()
     }, 30_000)
+  })
+
+  // nowXono on X: a chat whose step was refused or stopped was typed whole
+  // into a new conversation, nothing of it in the model's cache
+  describe("a turn that ended without its answer", () => {
+    const keptFile = (account = home) => path.join(account, "agy-tui-conversations.json")
+    const turnRec = () => JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+    const startRec = () => JSON.parse(fs.readFileSync(record, "utf8"))
+    const carriedTo = () => { const { args } = startRec(); return args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : null }
+    const madeId = () => `fake-conversation-${turnRec().pid}`
+    const BUSY = "⚠ Our servers are experiencing high traffic right now, please try again in a minute. (UNAVAILABLE (code 503): No capacity available for model gemini-3.1-pro-low on the server)"
+    const QUOTA = "⚠ RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 45m0s."
+    const REFUSED = "⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use."
+    const READ = { FAKE_TUI_CALL: JSON.stringify({ name: "read", arguments: { path: "a.txt" } }) }
+    const tools = [{ type: "function", function: { name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } } } } }]
+    // one request against an agy started with env; `on` is given it while
+    // it runs
+    const send = async (env, messages, { account = home, headers, on, stream } = {}) => {
+      fs.rmSync(record, { force: true })
+      fs.rmSync(`${record}.turn`, { force: true })
+      const was = {}
+      for (const [k, v] of Object.entries(env)) { was[k] = process.env[k]; process.env[k] = v }
+      try {
+        const cut = new AbortController()
+        const going = handle(account, "agy-tui://local/chat/completions", { method: "POST", ...(headers ? { headers } : {}), signal: cut.signal, body: JSON.stringify({ model: "gemini-3.1-pro-low", messages, tools, ...(stream ? { stream } : {}) }) })
+        if (on) return await on(going, cut)
+        const res = await going
+        return { status: res.status, message: (await res.json()).choices?.[0]?.message }
+      } finally {
+        for (const [k, v] of Object.entries(was)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+      }
+    }
+    const answered = (content) => ({ FAKE_TUI_ANSWER: content })
+    const user = (content) => ({ role: "user", content })
+    const result = (content) => ({ role: "tool", tool_call_id: "call_fake1", content })
+    // a chat up to a call's result, the step after it ending as env says:
+    // its messages, its conversation and what the step came to
+    const stepEnds = async (words, env, opts = {}) => {
+      const m = [{ role: "system", content: "Be brief." }, user(words)]
+      const first = await send({ ...READ, ...env }, m, { ...opts, on: undefined, stream: undefined })
+      expect(first.message.tool_calls).toHaveLength(1)
+      const id = madeId()
+      const { dir } = startRec()
+      const messages = [...m, first.message, result(`${words}: the file`)]
+      return { messages, id, dir, end: await send({}, messages, opts) }
+    }
+    // a streamed request its client leaves: what of it was heard
+    const cutOff = async (going, cut) => {
+      const res = await going
+      const body = res.text().catch(() => "")
+      cut.abort()
+      return body
+    }
+    // the client leaves once agy has the results and its step is coming
+    const leaves = (ms = 400) => async (going, cut) => {
+      going.catch(() => {})
+      const end = Date.now() + 5_000
+      fs.rmSync(`${record}.results`, { force: true })
+      while (!fs.existsSync(`${record}.results`) && Date.now() < end) await new Promise((r) => setTimeout(r, 20))
+      await new Promise((r) => setTimeout(r, ms))
+      return { left: await cutOff(going, cut) }
+    }
+    beforeAll(() => set("AGY_PATH", resumes))
+    afterAll(settled)
+
+    test("a step refused for no capacity or no quota goes on in the same conversation when the request comes again, again and again, and the chat goes on in it", async () => {
+      for (const [words, notice, status] of [["busy one", BUSY, 503], ["quota one", QUOTA, 429]]) {
+        const { messages, id, end } = await stepEnds(words, { FAKE_TUI_AFTER_CALL_NOTICE: notice })
+        expect(end.status).toBe(status)
+        // the same request twice more, refused both times
+        for (let i = 0; i < 2; i++) {
+          expect((await send({ FAKE_TUI_NOTICE: notice }, messages)).status).toBe(status)
+          expect(carriedTo()).toBe(id)
+          // nothing of the chat, which the conversation has
+          expect(turnRec().prompt).toBe(GO_ON_NOTE)
+        }
+        const last = await send(answered(`${words} done`), messages)
+        expect(last.message.content).toBe(`${words} done`)
+        expect(carriedTo()).toBe(id)
+        expect(turnRec().prompt).toBe(GO_ON_NOTE)
+        // and on from its answer, as from any other
+        await send(answered(`${words} more`), [...messages, last.message, user(`${words}, and then?`)])
+        expect(carriedTo()).toBe(id)
+        expect(turnRec().prompt).toBe(`${words}, and then?`)
+      }
+    }, 60_000)
+
+    test("the user's next message after a refused step is all the conversation is given", async () => {
+      const { messages, id } = await stepEnds("continue one", { FAKE_TUI_AFTER_CALL_NOTICE: BUSY })
+      await send(answered("continued"), [...messages, user("continue")])
+      expect(carriedTo()).toBe(id)
+      expect(turnRec().prompt).toBe("continue")
+    }, 30_000)
+
+    test("a stopped step: the next message goes on in the same conversation, what the client has of the reply typed once", async () => {
+      const { messages, id, end } = await stepEnds("stopped one", { FAKE_TUI_AFTER_CALL_HANG: "1", FAKE_TUI_AFTER_CALL_STEP: JSON.stringify({ status: 8, text: "I will now" }) }, { on: leaves(), stream: true })
+      expect(end.left).toContain("I will now")
+      const next = [...messages, { role: "assistant", content: "I will now" }, user("no, the other file")]
+      await send(answered("the other file it is"), next)
+      expect(carriedTo()).toBe(id)
+      const { prompt } = turnRec()
+      expect(prompt).toBe(turnOf(next.slice(-2), Infinity).prompt)
+      expect(prompt.split("I will now")).toHaveLength(2)
+      expect(prompt).not.toContain("stopped one")
+    }, 30_000)
+
+    test("a first message refused or stopped is sent again after the answer before it, not after itself", async () => {
+      const m1 = [user("again one")]
+      const a1 = (await send(answered("again answer"), m1)).message
+      const id = madeId()
+      const m2 = [...m1, a1, user("again two")]
+      for (let i = 0; i < 2; i++) {
+        expect((await send({ FAKE_TUI_NOTICE: BUSY }, m2)).status).toBe(503)
+        expect(carriedTo()).toBe(id)
+        expect(turnRec().prompt).toBe("again two")
+      }
+      // the user's next message instead: after the one that was refused
+      await send(answered("again both"), [...m2, user("again three")])
+      expect(carriedTo()).toBe(id)
+      expect(turnRec().prompt).toBe("again three")
+    }, 30_000)
+
+    test("a step that left a whole message or call behind is never gone on with: the client never had it, or sends it again", async () => {
+      const { messages, end } = await stepEnds("whole one", { FAKE_TUI_AFTER_CALL_NOTICE: BUSY, FAKE_TUI_AFTER_CALL_STEP: JSON.stringify({ status: 3, text: "Reading another file." }) })
+      expect(end.status).toBe(503)
+      await send(answered("whole again"), messages)
+      expect(carriedTo()).toBeNull()
+      expect(turnRec().prompt).toContain("whole one: the file")
+      // a call the client had, its wait given up for another chat's
+      set("AGY_TUI_MAX_PARKED", "1")
+      try {
+        const m = [user("given up one")]
+        const { message } = await send(READ, m, { headers: { "x-magpie-session": "one" } })
+        expect(message.tool_calls).toHaveLength(1)
+        await send(READ, [user("the other chat")], { headers: { "x-magpie-session": "two" } })
+        await send(answered("typed whole"), [...m, message, result("given up: the file")], { headers: { "x-magpie-session": "one" } })
+        expect(carriedTo()).toBeNull()
+        expect(turnRec().prompt).toContain("given up one")
+      } finally {
+        delete process.env.AGY_TUI_MAX_PARKED
+      }
+    }, 60_000)
+
+    test("a step that left a whole message behind after an answer: the chat goes on from that answer, as it was", async () => {
+      const m = [user("asked before")]
+      const a = (await send(answered("the answer before"), m)).message
+      const id = madeId()
+      const asked = [...m, a, user("asked after it")]
+      expect((await send({ FAKE_TUI_NOTICE: BUSY, FAKE_TUI_NOTICE_STEP: "Reading a file." }, asked)).status).toBe(503)
+      expect(carriedTo()).toBe(id)
+      await send(answered("gone on"), [...asked, user("go on")])
+      expect(carriedTo()).toBe(id)
+      const { prompt } = turnRec()
+      expect(prompt).toContain("asked after it")
+      expect(prompt).toContain("go on")
+      expect(prompt).not.toContain("asked before")
+    }, 60_000)
+
+    test("a call given up and taken out of the chat: the chat goes on from the answer before it, as it was", async () => {
+      set("AGY_TUI_MAX_PARKED", "1")
+      try {
+        const one = { headers: { "x-magpie-session": "back-one" } }
+        const m = [user("back one")]
+        const a = (await send(answered("back answer"), m, one)).message
+        const id = madeId()
+        const asked = [...m, a, user("back two")]
+        expect((await send(READ, asked, one)).message.tool_calls).toHaveLength(1)
+        expect(carriedTo()).toBe(id)
+        await send(READ, [user("a chat beside it")], { headers: { "x-magpie-session": "back-two" } })
+        await send(answered("back again"), [...asked, user("back three")], one)
+        expect(carriedTo()).toBe(id)
+        const { prompt } = turnRec()
+        expect(prompt).toContain("back two")
+        expect(prompt).toContain("back three")
+        expect(prompt).not.toContain("back one")
+      } finally {
+        delete process.env.AGY_TUI_MAX_PARKED
+      }
+    }, 60_000)
+
+    test("a call cut off while its arguments came was never the client's: the next message goes on without it", async () => {
+      const m = [user("half a call")]
+      const left = await send({ ...READ, FAKE_TUI_CALL_GROW_MS: "20000" }, m, {
+        stream: true,
+        on: async (going, cut) => {
+          going.catch(() => {})
+          const end = Date.now() + 8_000
+          while (!fs.existsSync(`${record}.turn`) && Date.now() < end) await new Promise((r) => setTimeout(r, 20))
+          await new Promise((r) => setTimeout(r, 1200))
+          return { id: madeId(), heard: await cutOff(going, cut) }
+        },
+      })
+      expect(left.heard).not.toContain("tool_calls")
+      await send(answered("without it"), [...m, user("never mind, say hi")])
+      expect(carriedTo()).toBe(left.id)
+      expect(turnRec().prompt).toBe("never mind, say hi")
+    }, 30_000)
+
+    test("never another account's or another session's, nor a chat edited before the step; the first account goes on in its own", async () => {
+      const other = path.join(state, "agy-tui", "accounts", "5031503150315031")
+      fs.mkdirSync(path.dirname(tokenFile(other)), { recursive: true })
+      fs.writeFileSync(tokenFile(other), "")
+      const one = { headers: { "x-magpie-session": "scope-one" } }
+      const { messages, id } = await stepEnds("apart one", { FAKE_TUI_AFTER_CALL_NOTICE: BUSY }, one)
+      // the same request, moved to another account: that account's own
+      await send({ FAKE_TUI_NOTICE: BUSY }, messages, { ...one, account: other })
+      expect(carriedTo()).toBeNull()
+      expect(turnRec().prompt).toContain("apart one: the file")
+      expect(turnRec().conversation ?? null).not.toBe(id)
+      // another session with the same words
+      await send(answered("two's"), messages, { headers: { "x-magpie-session": "scope-two" } })
+      expect(carriedTo()).toBeNull()
+      // the user's message, the call's result or the instructions changed
+      for (const [i, m] of [[0, { role: "system", content: "Be long." }], [1, user("apart one, edited")], [3, result("another file")]]) {
+        await send(answered("edited"), [...messages.with(i, m), user("go on")], one)
+        expect(carriedTo()).toBeNull()
+      }
+      // back on the first account: where it was
+      await send(answered("one's"), [...messages, user("go on")], one)
+      expect(carriedTo()).toBe(id)
+      expect(turnRec().prompt).toBe("go on")
+    }, 60_000)
+
+    test("a refusal that may be about the chat itself isn't gone on with, nor what was kept before it", async () => {
+      const { messages, end } = await stepEnds("refused one", { FAKE_TUI_AFTER_CALL_NOTICE: REFUSED })
+      expect(end.status).toBe(400)
+      await send(answered("refused again"), messages)
+      expect(carriedTo()).toBeNull()
+      const b = await stepEnds("refused two", { FAKE_TUI_AFTER_CALL_NOTICE: BUSY })
+      expect((await send({ FAKE_TUI_NOTICE: REFUSED }, b.messages)).status).toBe(400)
+      expect(carriedTo()).toBe(b.id)
+      await send(answered("refused whole"), b.messages)
+      expect(carriedTo()).toBeNull()
+      expect(turnRec().prompt).toContain("refused two: the file")
+    }, 60_000)
+
+    test("the eighth request to come again has its chat typed whole", async () => {
+      const { messages, id } = await stepEnds("eighth one", { FAKE_TUI_AFTER_CALL_NOTICE: BUSY })
+      const went = []
+      for (let i = 0; i < 8; i++) {
+        await send({ FAKE_TUI_NOTICE: BUSY }, messages)
+        went.push(carriedTo())
+      }
+      expect(went).toEqual([...Array(7).fill(id), null])
+    }, 90_000)
+
+    test("kept across a restart, under hashes alone; its agy is gone, and so are its files once it is dropped", async () => {
+      const { messages, id, dir } = await stepEnds("restarted step", { FAKE_TUI_AFTER_CALL_NOTICE: BUSY })
+      const pid = Number(id.split("-").at(-1))
+      await settled()
+      expect(() => process.kill(pid, 0)).toThrow()
+      const saved = fs.readFileSync(keptFile(), "utf8")
+      expect(saved).not.toContain("restarted step")
+      expect(JSON.parse(saved).kept.find((e) => e.id === id)).toMatchObject({ stopped: "step" })
+      const again = await import("./index.mjs?stopped-restarted")
+      set("FAKE_TUI_ANSWER", "after the restart")
+      const res = await again.handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", messages, tools }), signal: new AbortController().signal })
+      expect((await res.json()).choices[0].message.content).toBe("after the restart")
+      delete process.env.FAKE_TUI_ANSWER
+      expect(carriedTo()).toBe(id)
+      expect(turnRec().prompt).toBe(GO_ON_NOTE)
+      expect(startRec().dir).toBe(dir)
+      await again.settled()
+      // kept no longer than the others: past a day it goes, its files too
+      const other = path.join(state, "agy-tui", "accounts", "5032503250325032")
+      const brain = path.join(other, ".gemini", "antigravity-cli", "brain", "old-stopped")
+      fs.mkdirSync(brain, { recursive: true })
+      saveKept(other, new Map([[chatKey(messages), { id: "old-stopped", at: Date.now() - 25 * 3600_000, stopped: "step", base: 2, ...keptReplies([]) }]]))
+      expect(await carriedOn(other, messages, { agy: resumes, tools })).toBeNull()
+      await settled()
+      expect(fs.existsSync(brain)).toBe(false)
+    }, 60_000)
   })
 
   test("tools turned off, or none, start agy as before; a magpie whose terminal has no tools is told to update", async () => {

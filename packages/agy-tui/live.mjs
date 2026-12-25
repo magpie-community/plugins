@@ -296,6 +296,15 @@ export function modelStepStatus(home, id, after = -1) {
   })
 }
 
+// finishedStep is whether the conversation has a whole model step past the
+// step `after`: a message or a call the model finished; null when the
+// store can't be read.
+export function finishedStep(home, id, after = -1) {
+  const file = conversationDb(home, id)
+  if (!file || !Number.isFinite(after)) return null
+  return withStore(file, (db) => db.all(`SELECT 1 AS n FROM steps WHERE step_type = ${MODEL_STEP} AND status = 3 AND idx > ${Math.trunc(after)} LIMIT 1`).length > 0)
+}
+
 // liveText is liveReply's text alone.
 export function liveText(home, id) {
   return liveReply(home, id)?.text ?? null

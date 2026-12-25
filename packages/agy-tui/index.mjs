@@ -9,7 +9,7 @@ import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
 import { agyCandidates, agySpawnSpec } from "./platform.mjs"
 import { AGY_MANUAL as AGY_INSTALL, freshenAgy, installAgy, keepAgyCurrent, outdatedAgy, pickAgy } from "./install.mjs"
-import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep, modelStepStatus } from "./live.mjs"
+import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep, modelStepStatus, finishedStep } from "./live.mjs"
 import { canSeed, chunks, experimentsState, logMarks, mendStores, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, turnLog, writeConversation } from "./seed.mjs"
 import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
 import { MAX_SNAPSHOTS, dropSnapshot, dropStage, hasSnapshot, putBack, stageSnapshot, stageSnapshotOffThread, sweepSnapshots, takeSnapshot, takeSnapshotOffThread } from "./snapshot.mjs"
@@ -1286,6 +1286,10 @@ function unanswered(m, calls) {
   return m.tool_calls.filter((c) => !calls.answered.has(c?.id)).map((c) => `[the assistant's call ${callNamed(c)} has no result]`).join("\n")
 }
 
+// what a conversation whose last step was cut off is typed when its request
+// comes again with nothing new (stoppedAt): agy sends the model nothing
+// until it is given a message
+export const GO_ON_NOTE = "(system note: your last step was cut off before it was done. Go on from there.)"
 // what a chat that ends on the assistant's own words (a client going on
 // from a cut or finished reply) is typed with, as opencode-agy-cli-auth's
 // continuation carrier says it
@@ -3321,6 +3325,10 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
   // whether stepBase is where this turn starts in the store (a carried-on
   // conversation's store that can't be read leaves it unknown)
   let storeBaselineKnown = true
+  // the last step the store had when the request the turn answers now
+  // began: a whole model step past it is one a cut-off turn leaves behind
+  // (keepStopped); null when it isn't known
+  let askedFrom = -1
   // Negative workspace cache: once a conversation's store names a different
   // workspace, never re-open its SQLite store or re-read its transcript.
   const notMine = new Set()
@@ -3811,6 +3819,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
       const store = conversationDb(home, activeConversation)
       storeBaselineKnown = base !== null || !(store && fs.existsSync(store))
       stepBase = base ?? -1
+      askedFrom = storeBaselineKnown ? stepBase : null
       let baseline = callsAfter(home, activeConversation)
       for (let i = 0; baseline === null && i < 3; i++) {
         await new Promise((r) => setTimeout(r, USAGE_POLL_MS))
@@ -4076,6 +4085,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
         if (!found?.id) look()
         if (found?.id) {
           stepFrom = { id: found.id, line: transcriptLines(brain, found.id), afterTool: true }
+          askedFrom = lastStep(home, found.id)
           found = { id: found.id, answer: "" }
         }
         for (const result of replies) {
@@ -4378,6 +4388,9 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
           // Never keep a readPdf terminal alive as a spare past its own turn.
           const reused = !readPdf && !ended && !cleaning && !drifted && leaveSpare(key, next, terminal, promptKind(screen) === "question")
           keep(home, scope, turn.messages, id, [last.text, joined(since(turn, live.text), last.more)], { ws, ownHome, ...(noticeNote ? { noticeNote } : {}) }, reused ? key : null, reused ? null : leaving(cleanup()))
+        } else if (resumable && !readPdf && CONVERSATION_ID.test(id ?? "") && turn.messages && carrying() && !turn.historyCut &&
+          keepStopped(home, scope, turn.messages, id, last.error, { first: !stepFrom, base: askedFrom }, { ws, ownHome, ...(noticeNote ? { noticeNote } : {}) }, (last) => leaving(last ? cleanup().then(() => forgetOwned(id)) : cleanup()))) {
+          // kept, for the request that comes again
         } else {
           await leaving(cleanup().then(() => forgetOwned(id)))
         }
@@ -5616,7 +5629,7 @@ export function keptReplies(replies) {
 const HASH = /^[0-9a-f]{64}$/
 export function matchRecord(e) {
   const out = {}
-  for (const name of ["scope", "hashes", "roles", "turn", "bare", "stripped"]) if (e?.[name] !== undefined) out[name] = e[name]
+  for (const name of ["scope", "hashes", "roles", "turn", "bare", "stripped", "stopped", "base"]) if (e?.[name] !== undefined) out[name] = e[name]
   return out
 }
 export function matchFields(e) {
@@ -5628,6 +5641,7 @@ export function matchFields(e) {
   const stripped = typeof e?.stripped?.tags === "string" && Array.isArray(e.stripped.replies) && e.stripped.replies.every((h) => HASH.test(h)) ? { tags: e.stripped.tags, replies: e.stripped.replies } : null
   return {
     ...(stripped ? { stripped } : {}),
+    ...(e?.stopped === "step" || e?.stopped === "message" ? { stopped: e.stopped, base: Number.isInteger(e.base) ? e.base : null } : {}),
     ...(typeof e?.scope === "string" && HASH.test(e.scope) && hashes && roles && bare && turn != null ? { scope: e.scope, hashes, roles, bare, turn } : {}),
   }
 }
@@ -5927,7 +5941,7 @@ function rowsKey(scope, rows) {
   return scope ? sha(JSON.stringify([scope, history])) : history
 }
 
-function keep(home, scope, messages, id, replies, place, spare, gone) {
+function keep(home, scope, messages, id, replies, place, spare, gone, more = {}) {
   pendingForget.delete(id)
   const list = keptOf(home)
   const key = keptKey(scope, messages)
@@ -5937,10 +5951,53 @@ function keep(home, scope, messages, id, replies, place, spare, gone) {
     if (old.id !== id) dropKept(home, list, old)
     else if (old.lent) dropSnapshot(home, id)
   }
-  const e = { id, ...keptReplies(replies), at: Date.now(), place, spare, cloak: CLOAK_VERSION, ready: Promise.resolve(gone).catch(() => {}), scope: sha(scope), ...keptRows(normalizeCallIds(messages), replies) }
+  const e = { id, ...keptReplies(replies), at: Date.now(), place, spare, cloak: CLOAK_VERSION, ready: Promise.resolve(gone).catch(() => {}), scope: sha(scope), ...keptRows(normalizeCallIds(messages), replies), ...more }
   list.set(key, e)
   prune(home, list)
   saveKept(home, list)
+}
+
+// goesOn is whether a turn that failed so can go on in its conversation:
+// Antigravity had no room or no quota for the step, or never answered it,
+// or the client left. Anything else (a refused request, a filter, a
+// sign-in) may be about what the conversation holds.
+const goesOn = (error) => [429, 499, 503, 504].includes(error?.status)
+
+// wholeTurn is whether the n-th request to come again to one stopped
+// conversation has its chat typed in whole after all: the 8th, the 16th,
+// the 32nd, since what the conversation holds may be why it fails
+const wholeTurn = (n) => n >= 8 && Number.isInteger(Math.log2(n))
+
+// keepStopped keeps the conversation of a turn that ended without its
+// answer, under the request's chat, for the request that comes again: the
+// same one, retried, or the user's next message ("continue"). The whole
+// chat typed into a conversation of its own is all new to the model's
+// cache; this one has it. Whether it is on the list (else the caller
+// forgets it). first: it stopped at the turn's own message, before any
+// call's result; base: the last step the conversation had before the
+// request (lent).
+function keepStopped(home, scope, messages, id, error, { first, base }, place, close) {
+  const list = keptOf(home)
+  const mine = [...list].filter(([, e]) => e.id === id && e.stopped)
+  if (!goesOn(error)) {
+    // what the chat holds may be why: it isn't gone on with again
+    for (const [k, e] of mine) {
+      list.delete(k)
+      dropKept(home, list, e)
+    }
+    if (mine.length) saveKept(home, list)
+    return false
+  }
+  const key = keptKey(scope, messages)
+  // stopped again at the same place: the one lent has its snapshot from
+  // before, which the next request is given (restored) once this agy is gone
+  const before = list.get(key)
+  if (first && before?.id === id && before.lent) {
+    before.ready = Promise.all([before.ready, close(true)]).then(() => {}, () => {})
+    return true
+  }
+  keep(home, scope, messages, id, [], place, null, close(false), { stopped: first ? "message" : "step", base })
+  return true
 }
 
 function carrying() {
@@ -5999,6 +6056,50 @@ function anchored(list, scope, messages, views, j, older) {
   return first
 }
 
+// stoppedAt is the kept conversation whose turn ended without its answer
+// (keepStopped) at the j-th message, the chat up to it as that turn had
+// it: [key, kept, changes, put] as anchored has it, or null. What comes
+// after it is new to the conversation; when nothing does, the request is
+// the one that failed, come again: one that failed at its own message is
+// left to the answer before it, which is put back and sent it again.
+function stoppedAt(list, scope, messages, views, j, older) {
+  const scoped = sha(scope)
+  for (const [k, o] of [...list].reverse()) {
+    if (!o.stopped || !o.hashes || o.scope !== scoped || o.claiming || (older && o.lent)) continue
+    if (o.stopped === "message" && j === messages.length - 1) continue
+    for (const [rows, hashes] of views) {
+      const changes = []
+      if (!rowsMatched(o, rows.slice(0, j + 1), hashes.slice(0, j + 1), changes)) continue
+      o.asked = (o.asked ?? 0) + 1
+      return wholeTurn(o.asked) ? null : [k, o, changes, []]
+    }
+  }
+  return null
+}
+
+// cutShort is whether a conversation whose turn was cut off (keepStopped)
+// can be gone on with, once that turn's agy is gone. One with a whole step
+// of the model's past the turn's start holds a message or a call the
+// client may never have had, or has had and sends again: it is taken off
+// the list, as one that can't be read is, and its files go, unless an
+// answer before it is kept there, which is put back as it was (restored).
+async function cutShort(home, list, key, e, signal) {
+  // its snapshot is from when it was found so
+  if (e.lent) return true
+  e.claiming = true
+  try {
+    await raceAbort(e.ready, signal)
+  } finally {
+    e.claiming = false
+  }
+  if (finishedStep(home, e.id, e.base) === false) return true
+  if (list.get(key) !== e) return false
+  list.delete(key)
+  dropKept(home, list, e)
+  saveKept(home, list)
+  return false
+}
+
 // carriedOn is the kept conversation a request's chat carries on, and
 // the prompt of its new messages ({ id, prompt, media, place, release }),
 // or null. The chat carries on from the newest of its answers (an
@@ -6030,7 +6131,11 @@ export async function carriedOn(home, messages, { agy, model, tools, scope = "",
   while (!found && --at >= 0) {
     const m = messages[at]
     if (m?.role === "system" || m?.role === "developer") return null
-    if (m?.role !== "assistant") continue
+    if (m?.role !== "assistant") {
+      do found = stoppedAt(list, scope, messages, views, at, older)
+      while (found && !(await cutShort(home, list, found[0], found[1], signal)))
+      continue
+    }
     if (!(Array.isArray(m.tool_calls) && m.tool_calls.length)) found = anchored(list, scope, messages, views, at, older)
     older = true
   }
@@ -6046,7 +6151,8 @@ export async function carriedOn(home, messages, { agy, model, tools, scope = "",
   traceCarry({ messages: messages.length, anchor: at, inserted: put.length, changes: changes.length })
   let turn
   try {
-    turn = turnOf([...put.map((i) => messages[i]), ...messages.slice(at + 1)], Infinity)
+    const fresh = [...put.map((i) => messages[i]), ...messages.slice(at + 1)]
+    turn = turnOf(fresh.length ? fresh : [{ role: "user", content: GO_ON_NOTE }], Infinity)
   } catch {
     return null
   }
