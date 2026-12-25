@@ -301,3 +301,43 @@ test("a refused token exchange says the sign-in expired, another failure doesn't
     assert.equal(seen.length, 1);
   }
 });
+
+// The device flow runs over the machine's own network for minutes, so one
+// dropped connection at either step must not end the sign-in.
+test("device flow rides out a dropped connection at both steps", async () => {
+  let codeTries = 0;
+  let pollTries = 0;
+  globalThis.fetch = async (url) => {
+    if (url.endsWith("/login/device/code")) {
+      if (++codeTries === 1) throw new Error("ECONNRESET");
+      return reply({
+        verification_uri: "https://github.com/login/device", user_code: "MOCK-CODE",
+        device_code: "mock-device-code", interval: 1, expires_in: 899,
+      });
+    }
+    if (++pollTries === 1) throw new Error("ECONNRESET");
+    return reply({ access_token: "mock-github-oauth" });
+  };
+  const hooks = await CopilotAuthPlugin({ client: {} });
+  const flow = await hooks.auth.methods[0].authorize({});
+  assert.equal(flow.url, "https://github.com/login/device");
+  const result = await flow.callback();
+  assert.equal(result.type, "success");
+  assert.equal(result.refresh, "mock-github-oauth");
+  assert.equal(codeTries, 2);
+  assert.equal(pollTries, 2);
+});
+
+test("device flow gives up once the code expired instead of polling forever", async () => {
+  globalThis.fetch = async (url) => {
+    if (url.endsWith("/login/device/code")) return reply({
+      verification_uri: "https://github.com/login/device", user_code: "MOCK-CODE",
+      device_code: "mock-device-code", interval: 1, expires_in: 1,
+    });
+    throw new Error("ECONNRESET");
+  };
+  const hooks = await CopilotAuthPlugin({ client: {} });
+  const flow = await hooks.auth.methods[0].authorize({});
+  const result = await flow.callback();
+  assert.equal(result.type, "failed");
+});
