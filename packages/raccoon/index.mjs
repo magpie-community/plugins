@@ -1821,7 +1821,9 @@ async function queryUsage(token, account = "") {
       limit,
       unit: "credits",
       aside: true,
-      ...(dailyNext ? { runsOutAt: new Date(dailyNext.at).toISOString(), runsOut: dailyNext.left } : {}),
+      ...(dailyNext
+        ? { runsOutAt: new Date(dailyNext.at).toISOString(), resetsAt: new Date(dailyNext.at).toISOString(), runsOut: dailyNext.left }
+        : {}),
     })
   }
 
@@ -1834,7 +1836,10 @@ async function queryUsage(token, account = "") {
       amount: used,
       limit: grantedFromBills,
       unit: "credits",
-      ...(runsOutAt ? { runsOutAt, runsOut } : {}),
+      // resetsAt mirrors the expiry: the credits do not renew, but magpie's
+      // routing page shows a window's date beside "N% used" from its reset
+      // (renews), so the expiry is given there too.
+      ...(runsOutAt ? { runsOutAt, resetsAt: runsOutAt, runsOut } : {}),
     })
   } else if (dailyRemain !== null) {
     // The bills can't settle the total (unread, or a balance far over every
@@ -1844,7 +1849,7 @@ async function queryUsage(token, account = "") {
       name: "Credits",
       balance: avail,
       unit: "credits",
-      ...(runsOutAt ? { runsOutAt, runsOut } : {}),
+      ...(runsOutAt ? { runsOutAt, resetsAt: runsOutAt, runsOut } : {}),
     })
   }
 
