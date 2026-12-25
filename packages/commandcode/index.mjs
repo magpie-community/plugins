@@ -1895,7 +1895,8 @@ function withoutMuseNoneTools(body) {
 // (noSurrogatePatterns). Before 0.1.34 a model on chat completions and
 // Responses was listed on chat completions alone, so Codex's requests
 // reached providerBody translated; they come here as they were sent now.
-// The same object when nothing changes.
+// The custom calls of one without tools are a function's
+// (customCallsAsFunctions). The same object when nothing changes.
 function responsesBody(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return body
   let out = body
@@ -1920,7 +1921,40 @@ function responsesBody(body) {
     })
     if (changed) out = { ...out, tools }
   }
-  return out
+  return customCallsAsFunctions(out)
+}
+
+// customCallsAsFunctions is a Responses request that offers no tool, with
+// the custom tool calls of its history (Codex's exec and apply_patch) and
+// their results written as a function's: the call's input as {"input": …},
+// as magpie writes one it translates. Codex's compaction sends the whole
+// history with tools [], and an open model there answers such an item 400
+// "invalid_request_error", param "input", or a response.failed, so a long
+// Codex task could never be compacted (plugins#2959, shiinakaze, on
+// deepseek/deepseek-v4.1-flash; a request that offers the tools passes).
+// A result of text parts alone is their text, and one with an image keeps
+// its parts. The items' own ids (ctc_…) name the kind they were and are
+// left out. OpenAI's models know the kind and keep it. The same object
+// when nothing changes.
+const OPENAI_MODEL = /^(openai\/)?gpt-/
+function customCallsAsFunctions(body) {
+  if (!Array.isArray(body.input) || (Array.isArray(body.tools) && body.tools.length) || OPENAI_MODEL.test(String(body.model ?? ""))) return body
+  let changed = false
+  const input = body.input.map((item) => {
+    if (item?.type === "custom_tool_call") {
+      changed = true
+      const { id: _id, input: said, ...rest } = item
+      return { ...rest, type: "function_call", arguments: JSON.stringify({ input: said ?? "" }) }
+    }
+    if (item?.type === "custom_tool_call_output") {
+      changed = true
+      const { id: _id, output, ...rest } = item
+      const text = Array.isArray(output) && output.every((p) => typeof p?.text === "string")
+      return { ...rest, type: "function_call_output", output: text ? output.map((p) => p.text).join("") : (output ?? "") }
+    }
+    return item
+  })
+  return changed ? { ...body, input } : body
 }
 
 async function billingLineGone(input, init = {}) {

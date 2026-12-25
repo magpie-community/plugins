@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.38
+
+- Codex's compaction works on an open model again (DeepSeek and the
+  others): it sends the whole history and no tools, and Command Code
+  answered 400 `invalid_request_error`, param `input`, to the custom tool
+  calls in it (`exec`, `apply_patch`). In a request that offers no tool
+  they now go as function calls, the results with them. OpenAI's models
+  and every request with tools go as before. (#2959)
+
 ## 0.1.37
 
 - A request from another computer, through a magpie here, is always told
