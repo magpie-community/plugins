@@ -59,6 +59,13 @@ const CATALOG = [
   { ...PICKER[0], variants: [{ parameterValues: [], isDefaultNonMaxConfig: true }] },
   OPUS55, OPUS48, SONNET46, SONNET4, HAIKU45, OLD,
 ]
+const GPT_NEW = {
+  ...OPUS55,
+  name: "gpt-new",
+  clientDisplayName: "GPT New",
+  legacySlugs: OPUS55.legacySlugs.map((id) => id.replace("claude-opus-5-5", "gpt-new")),
+  vendor: { id: "MODEL_VENDOR_ID_OPENAI" },
+}
 
 const u = (modelId, displayName = modelId, o = {}) => ({ modelId, displayModelId: modelId, displayName, maxMode: false, ...o })
 // Cursor names them as "Claude Opus 4.8 1M Medium Thinking Fast"
@@ -389,4 +396,183 @@ test("kurobaRemu: fresh start with failed GetUsableModels and Auto-only picker t
   const recovered = await usable(tokenPartial)
   expect(calls).toBe(2)
   expect(recovered.some((m) => m.id === "claude-opus-5-5@300k")).toBe(true)
+})
+
+test("Full model catalog is declared off by default for magpie's provider editor", async () => {
+  const o = (await CursorAuthPlugin()).auth.options.find((x) => x.key === "full_model_catalog")
+  expect(o).toBeDefined()
+  expect(o.default).toBeUndefined()
+  expect(/^[a-z0-9_-]{1,40}$/.test(o.key)).toBe(true)
+  expect(o.label).toBe("Full model catalog")
+  expect(o.labels?.zh).toBe("完整模型目录")
+  expect(o.description.length).toBeGreaterThan(0)
+  expect((o.descriptions?.zh ?? "").length).toBeGreaterThan(0)
+  expect([...o.label].length).toBeLessThanOrEqual(60)
+  expect([...(o.labels?.zh ?? "")].length).toBeLessThanOrEqual(60)
+  expect([...o.description].length).toBeLessThanOrEqual(300)
+  expect([...(o.descriptions?.zh ?? "")].length).toBeLessThanOrEqual(300)
+})
+
+test("full_model_catalog adds missing models from every vendor, keeps usable variants and drops unmappable ones", async () => {
+  const mixed = {
+    ...GPT_NEW,
+    name: "gpt-mixed",
+    clientDisplayName: "GPT Mixed",
+    legacySlugs: ["gpt-mixed-medium"],
+    variants: [
+      {
+        parameterValues: [
+          { id: "context", value: "300k" },
+          { id: "effort", value: "medium" },
+          { id: "fast", value: "false" },
+        ],
+        isDefaultNonMaxConfig: true,
+        legacySlug: "gpt-mixed-medium",
+      },
+      {
+        parameterValues: [
+          { id: "context", value: "300k" },
+          { id: "effort", value: "high" },
+          { id: "fast", value: "false" },
+        ],
+      },
+    ],
+  }
+  const unmappable = { ...GPT_NEW, name: "gpt-unmappable", legacySlugs: [], variants: [{ parameterValues: [] }] }
+  const catalog = [
+    ...CATALOG,
+    GPT_NEW,
+    mixed,
+    unmappable,
+    { ...GPT_NEW, name: "gpt-hidden", isHidden: true },
+    { ...GPT_NEW, name: "gpt-chat", isChatOnly: true },
+    { ...GPT_NEW, name: "gpt-tab", onlySupportsCmdK: true },
+    { ...GPT_NEW, name: "gpt-no-agent", supportsAgent: false },
+  ]
+
+  fakeAPI(catalog)
+  const raw = await usable(tok(), { fullCatalog: true })
+  expect(raw.filter((m) => m.run === "gpt-new").map((m) => m.id)).toEqual(["gpt-new@300k", "gpt-new@1m"])
+  const gpt = raw.find((m) => m.id === "gpt-new@300k")
+  expect(levels(gpt)).toEqual(["low", "medium", "high"])
+  expect(run(raw, "gpt-new@300k", "high", true)).toEqual({
+    id: "gpt-new-high-fast",
+    maxMode: false,
+    params: { context: "300k", effort: "high", fast: "true" },
+  })
+  // A catalog model with some usable variants keeps only those variants.
+  const sonnet = raw.find((m) => m.id === "claude-sonnet-4-6@200k")
+  expect(levels(sonnet)).toEqual(["medium"])
+  expect(run(raw, "claude-sonnet-4-6@200k", "low").id).toBe("claude-4.6-sonnet-medium-thinking")
+  // A variant without an id Cursor can name is never offered.
+  expect(levels(raw.find((m) => m.id === "gpt-mixed@300k"))).toEqual(["medium"])
+  expect(run(raw, "gpt-mixed@300k", "high").id).toBe("gpt-mixed-medium")
+  for (const gone of ["gpt-unmappable", "gpt-hidden", "gpt-chat", "gpt-tab", "gpt-no-agent"])
+    expect(raw.some((m) => m.run === gone)).toBe(false)
+  expect(raw.filter((m) => m.run === "composer-2.5")).toHaveLength(1)
+})
+
+test("full_model_catalog redraws the model list when toggled without waiting for the cache", async () => {
+  const token = tok()
+  let asks = 0
+  globalThis.fetch = async (url, init) => {
+    const s = String(url)
+    if (s.endsWith("/agent.v1.AgentService/GetUsableModels")) return Response.json({ models: USABLE })
+    if (s.endsWith("/aiserver.v1.AiService/AvailableModels")) {
+      asks++
+      return Response.json({ models: JSON.parse(init.body).scope === 3 ? [...CATALOG, GPT_NEW] : PICKER })
+    }
+    throw new Error("the test asked " + s)
+  }
+  let on = false
+  const hooks = await CursorAuthPlugin({
+    magpie: { option: (p, k) => (p === "cursor" && k === "full_model_catalog" ? on : undefined) },
+  })
+  const auth = { type: "oauth", access: token, refresh: "", expires: 0 }
+  const off = await hooks.provider.models({}, { auth })
+  expect("gpt-new@300k" in off).toBe(false)
+  expect(asks).toBe(2)
+  on = true
+  const full = await hooks.provider.models({}, { auth })
+  expect("gpt-new@300k" in full).toBe(true)
+  expect(asks).toBe(4)
+  on = false
+  const offAgain = await hooks.provider.models({}, { auth })
+  expect("gpt-new@300k" in offAgain).toBe(false)
+  expect(asks).toBe(4)
+})
+
+test("full_model_catalog handles empty GetUsableModels and guards fresh-start scope:3 failures", async () => {
+  const token = tok()
+  globalThis.fetch = async (url, init) => {
+    const s = String(url)
+    if (s.endsWith("/agent.v1.AgentService/GetUsableModels")) return Response.json({ models: [] })
+    if (s.endsWith("/aiserver.v1.AiService/AvailableModels")) {
+      return Response.json({ models: JSON.parse(init.body).scope === 3 ? [PICKER[0], GPT_NEW] : PICKER })
+    }
+    throw new Error("the test asked " + s)
+  }
+  const raw = await usable(token, { fullCatalog: true })
+  expect(raw.find((m) => m.id === "gpt-new@300k")).toBeDefined()
+  expect(run(raw, "gpt-new@300k", "medium").id).toBe("gpt-new-medium")
+
+  // Fresh start with Auto-only picker: scope:3 failure throws so keepListed keeps prior disk cache.
+  const tokenFail = tok()
+  globalThis.fetch = async (url, init) => {
+    const s = String(url)
+    if (s.endsWith("/agent.v1.AgentService/GetUsableModels")) return Response.json({ models: [] })
+    if (s.endsWith("/aiserver.v1.AiService/AvailableModels")) {
+      if (JSON.parse(init.body).scope === 3) return new Response("timeout", { status: 504 })
+      return Response.json({ models: AUTO_ONLY_PICKER })
+    }
+    throw new Error("the test asked " + s)
+  }
+  await expect(usable(tokenFail, { fullCatalog: true })).rejects.toThrow()
+
+  // When scope:3 genuinely succeeds with no extra models, Auto-only still succeeds.
+  const tokenEmpty = tok()
+  globalThis.fetch = async (url, init) => {
+    const s = String(url)
+    if (s.endsWith("/agent.v1.AgentService/GetUsableModels")) return Response.json({ models: [] })
+    if (s.endsWith("/aiserver.v1.AiService/AvailableModels")) {
+      return Response.json({ models: JSON.parse(init.body).scope === 3 ? [] : AUTO_ONLY_PICKER })
+    }
+    throw new Error("the test asked " + s)
+  }
+  const autoOnly = await usable(tokenEmpty, { fullCatalog: true })
+  expect(autoOnly.map((m) => m.id)).toEqual(["auto-smart", "auto-smart-intelligence", "auto-smart-balanced", "auto-smart-cost"])
+})
+
+test("usage falls back to the other full_model_catalog cache entry before models refresh", async () => {
+  const token = tok()
+  const jwt = ["e30", Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 7200, sub: token })).toString("base64url"), "sig"].join(".")
+  const auth = { type: "oauth", access: jwt, refresh: "", expires: 0 }
+  globalThis.fetch = async (url, init) => {
+    const s = String(url)
+    if (s.endsWith("/agent.v1.AgentService/GetUsableModels")) return Response.json({ models: [{ modelId: "auto-smart", displayName: "Auto" }] })
+    if (s.endsWith("/aiserver.v1.AiService/AvailableModels")) {
+      return Response.json({ models: JSON.parse(init.body).scope === 3 ? [] : AUTO_ONLY_PICKER })
+    }
+    if (s.endsWith("/aiserver.v1.DashboardService/GetCurrentPeriodUsage")) {
+      return Response.json({
+        billingCycleEnd: "1792833042000",
+        planUsage: { autoPercentUsed: 25, apiPercentUsed: 50, totalPercentUsed: 40 },
+        autoBucketModels: ["default", "auto-smart"],
+      })
+    }
+    if (s.endsWith("/aiserver.v1.DashboardService/GetPlanInfo")) return Response.json({ planInfo: { planName: "Teams" } })
+    return new Response("not here", { status: 404 })
+  }
+  let on = true
+  const hooks = await CursorAuthPlugin({
+    magpie: { option: (p, k) => (p === "cursor" && k === "full_model_catalog" ? on : undefined) },
+  })
+  // Populate only the full-catalog cache entry, then turn the switch off before provider.models runs again.
+  const models = await hooks.provider.models({ id: "cursor", models: {} }, { auth })
+  on = false
+  const read = await hooks.auth.usage(async () => auth, { models })
+  const [cursorWindow] = read.windows
+  for (const id of ["auto-smart", "auto-smart-intelligence", "auto-smart-balanced", "auto-smart-cost"]) {
+    expect([id, cursorWindow.models.includes(id)]).toEqual([id, true])
+  }
 })

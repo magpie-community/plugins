@@ -1189,6 +1189,13 @@ const ESTIMATE_STEPS = "estimate_tool_steps"
 // them as outside calls.
 const REPORT_CALLS = "report_calls"
 
+// FULL_MODEL_CATALOG is the switch (magpie's plugin options, off by default)
+// that adds Cursor's full catalog models the account's usual list leaves out,
+// for every vendor rather than only Anthropic. Off, only the catalog's
+// Anthropic models with a usable variant are added, as before. On, a listed
+// model still may not be available to the account, so a request can fail.
+const FULL_MODEL_CATALOG = "full_model_catalog"
+
 // allowedTools is x-cursor-agent-allowed-tools: names of ToolCall's oneof
 // fields. Only the caller's tools (MCP), and Cursor's web search and fetch
 // (web_search_tool_call 18, web_fetch_tool_call 37) when search is on for
@@ -1296,7 +1303,7 @@ function cycleSpan(start, end) {
 // allowance comes from usage-summary instead.
 // plan is planOf's answer, asked alongside (a promise): a merged plan's
 // included usage is one window, Weekly on a weekly plan, for every model.
-async function usage(tok, ids, includedOnly = false, plan = undefined) {
+async function usage(tok, ids, includedOnly = false, plan = undefined, fullCatalog = false) {
   const [res, hard] = await Promise.all([
     fetch(API + "/aiserver.v1.DashboardService/GetCurrentPeriodUsage", {
       method: "POST",
@@ -1309,7 +1316,7 @@ async function usage(tok, ids, includedOnly = false, plan = undefined) {
   const grants = creditGrants(tok)
   // a mode (auto-smart-cost) counts as the model it is a mode of
   // (auto-smart), which is what Cursor runs and its pool and grants name
-  const listed = lists.get(createHash("sha256").update(tok).digest("hex"))?.raw ?? []
+  const listed = lists.get(listKey(tok, fullCatalog))?.raw ?? lists.get(listKey(tok, !fullCatalog))?.raw ?? []
   const baseOf = (id) => listed.find((e) => e.id === id && e.mode)?.mode.base ?? id
   if (!res.ok) return { error: statusText(res.status), windows: [] }
   const data = await res.json()
@@ -1580,9 +1587,10 @@ function effortsOf(defs) {
 // usable list at hand (the ids cursor-agent models shows), a variant whose
 // own id isn't in it is one the account hasn't got (Sonnet 4.6 at any effort
 // but medium, say). A model the usable list has nothing of is the picker's
-// alone (GLM-5.3), and is kept whole.
+// alone (GLM-5.3), and is kept whole. A variant with no id Cursor can name
+// (NO_ID) is never offered.
 function served(m, ids) {
-  const vs = m.variants ?? []
+  const vs = (m.variants ?? []).filter((v) => v.legacySlug !== NO_ID)
   if (!ids) return vs
   const got = vs.filter((v) => !v.legacySlug || ids.has(v.legacySlug))
   return got.some((v) => v.legacySlug) ? got : vs
@@ -1769,23 +1777,30 @@ function withSlugs(m) {
 
 // fromCatalog is the live models of Cursor's full catalog (AvailableModels
 // with scope 3, which also lists the models Cursor hides from some accounts:
-// Claude, from a Pro one) that the picker lacks, as picker models, with only
-// the variants the account can run (withSlugs). modelsOf lists them as it
-// does the picker's: once for each context size, thinking a parameter, the
-// efforts the account is served. Only Anthropic's are taken: the models the
-// picker lists, and every other id of the usable list, stay as they are.
-// Not offered: one the picker has or lists under another name, a hidden one
-// (isHidden: no longer offered), Auto, one the picker leaves out (chat-only,
-// Tab-only, no agent), and one with no variant the account has an id for.
-function fromCatalog(picker, catalog, ids) {
+// Claude, from a Pro one) that the picker lacks, as picker models, with
+// variant ids filled in (withSlugs). modelsOf lists them as it does the
+// picker's: once for each context size, thinking a parameter, the efforts
+// served. Off, only Anthropic's models with a variant the account has an id
+// for are taken, as before. On (full_model_catalog), models from every
+// vendor are taken when at least one variant has an id Cursor can name, even
+// when the account's usable list has none. modelsOf still keeps only usable
+// variants when the usable list has some of that model. Not offered: one the
+// picker has, a hidden one (isHidden: no longer offered), Auto, one the
+// picker leaves out (chat-only, Tab-only, no agent), and one with no variant
+// Cursor can name.
+function fromCatalog(picker, catalog, ids, fullCatalog = false) {
   const have = new Set(picker.map((m) => m?.name))
   const out = []
   for (const m of Array.isArray(catalog) ? catalog : []) {
     if (!m?.name || have.has(m.name) || m.isHidden || m.name === "default") continue
-    if (m.vendor?.id !== "MODEL_VENDOR_ID_ANTHROPIC") continue
+    if (!fullCatalog && m.vendor?.id !== "MODEL_VENDOR_ID_ANTHROPIC") continue
     if (m.isChatOnly || m.onlySupportsCmdK || m.supportsAgent === false || PICKER_SKIP.has(m.name)) continue
     const full = withSlugs(m)
-    if (full.variants.some((v) => ids.has(v.legacySlug))) out.push(full)
+    if (fullCatalog) {
+      if (full.variants.some((v) => v.legacySlug && v.legacySlug !== NO_ID)) out.push(full)
+    } else if (full.variants.some((v) => ids.has(v.legacySlug))) {
+      out.push(full)
+    }
   }
   return out
 }
@@ -1905,24 +1920,29 @@ function fitEffort(want, levels) {
 
 // usable is the account's list, kept a while, by token: Cursor's picker,
 // less the variants the usable list (AgentService/GetUsableModels, what
-// cursor-agent models shows) says the account hasn't got. A picker Cursor
-// can't give is a failure: magpie keeps the list it had. If a secondary
-// RPC (GetUsableModels or scope 3) fails and drops models from an earlier
-// fuller list — or leaves only Auto entries on a fresh start — that fails
-// too so magpie's keepListed keeps the prior list rather than delisting
-// user picks (kurobaRemu on X). Passing refresh: true bypasses the cache.
+// cursor-agent models shows) says the account hasn't got, plus the full
+// catalog's additions when full_model_catalog is on. The cache key also
+// carries that switch, so toggling it does not reuse the other list. A
+// picker Cursor can't give is a failure: magpie keeps the list it had. If a
+// secondary RPC (GetUsableModels or scope 3) fails and drops models from an
+// earlier fuller list — or leaves only Auto entries on a fresh start — that
+// fails too so magpie's keepListed keeps the prior list rather than
+// delisting user picks (kurobaRemu on X). Passing refresh: true bypasses
+// the cache.
+const listKey = (tok, fullCatalog = false) =>
+  createHash("sha256").update(tok).digest("hex") + (fullCatalog ? ":full" : "")
 const lists = new Map()
-// listings are the lists being asked for now, by token: callers at once
-// share one ask; listFailed when a token's last ask failed
+// listings are the lists being asked for now, by token and mode: callers
+// at once share one ask; listFailed when a token's last ask failed
 const listings = new Map()
 const listFailed = new Map()
-async function usable(tok, { refresh = false } = {}) {
-  const h = createHash("sha256").update(tok).digest("hex")
+async function usable(tok, { refresh = false, fullCatalog = false } = {}) {
+  const h = listKey(tok, fullCatalog)
   const had = lists.get(h)
   if (!refresh && had && !had.partial && Date.now() - had.at < MODELS_KEEP) return had.raw
-  return listing(tok, h)
+  return listing(tok, h, fullCatalog)
 }
-function listing(tok, h) {
+function listing(tok, h, fullCatalog = false) {
   let p = listings.get(h)
   if (p) return p
   p = (async () => {
@@ -1944,7 +1964,8 @@ function listing(tok, h) {
     const catalog = catalogRes.models
     const ids = new Set(listed.flatMap((m) => [m?.modelId, m?.displayModelId]).filter(Boolean))
     const picker = Array.isArray(j?.models) ? j.models : []
-    const raw = modelsOf(ids.size ? [...picker, ...fromCatalog(picker, catalog, ids)] : picker, ids.size ? ids : null, listed)
+    const extra = ids.size || fullCatalog ? fromCatalog(picker, catalog, ids, fullCatalog) : []
+    const raw = modelsOf([...picker, ...extra], ids.size ? ids : null, listed)
     if (!raw.length) throw new Error("Cursor listed no models")
     const had = lists.get(h)
     const partialErr = !usableRes.ok ? usableRes.err : !catalogRes.ok ? catalogRes.err : null
@@ -1952,8 +1973,9 @@ function listing(tok, h) {
       const nextIds = new Set(raw.map((m) => m.id))
       if (had.raw.some((m) => !nextIds.has(m.id))) throw partialErr
     }
-    if (!usableRes.ok && raw.every((m) => autoEntry(m.id) || autoEntry(m.run))) {
-      throw usableRes.err
+    const autoOnlyErr = !usableRes.ok ? usableRes.err : fullCatalog && !catalogRes.ok ? catalogRes.err : null
+    if (autoOnlyErr && raw.every((m) => autoEntry(m.id) || autoEntry(m.run))) {
+      throw autoOnlyErr
     }
     lists.set(h, { at: Date.now(), raw, partial: !!partialErr })
     listFailed.delete(h)
@@ -1980,17 +2002,17 @@ const LIST_RETRY = 5 * 60_000
 // 30 s again before its Run (ysm119 on Discord: 33–36 s to the first
 // token on every Opus request). Only a token with no list at all, and no
 // failure lately, waits for it.
-async function listFor(tok) {
-  const h = createHash("sha256").update(tok).digest("hex")
+async function listFor(tok, { fullCatalog = false } = {}) {
+  const h = listKey(tok, fullCatalog)
   const had = lists.get(h)
   if (had && Date.now() - had.at < MODELS_KEEP) return had.raw
   if (had) {
-    listing(tok, h).catch(() => {})
+    listing(tok, h, fullCatalog).catch(() => {})
     return had.raw
   }
   const failed = listFailed.get(h)
   if (failed && Date.now() - failed < LIST_RETRY) return []
-  return listing(tok, h).catch(() => [])
+  return listing(tok, h, fullCatalog).catch(() => [])
 }
 
 // named is the model and variant an id the list doesn't have stands for,
@@ -4524,7 +4546,7 @@ const refusesAccount = (e) => [401, 403, 429].includes(e?.status) || regional(St
 
 // answerOf runs a chat completion on Cursor and answers it as one, streamed
 // or not.
-async function answerOf(auth, chat, signal, session = "", { chatSearches = false, searchCards = false } = {}) {
+async function answerOf(auth, chat, signal, session = "", { chatSearches = false, searchCards = false, fullCatalog = false } = {}) {
   let tok
   try {
     tok = await tokenOf(auth)
@@ -4541,7 +4563,7 @@ async function answerOf(auth, chat, signal, session = "", { chatSearches = false
   if (prepared.owner) r = prepared.owner.resume({ ...prepared, estimate: conversation(chat, tools).estimate }, signal)
   const model = String(chat.model ?? "")
   if (!r) {
-    const raw = await listFor(tok)
+    const raw = await listFor(tok, { fullCatalog })
     // fast only when asked: a service_tier of priority or fast is on; any
     // other tier, or none, is off, unless the id is a fast one of Cursor's own
     const tier = chat.service_tier
@@ -4725,6 +4747,13 @@ export async function CursorAuthPlugin(input) {
       return true
     }
   }
+  const fullCatalog = () => {
+    try {
+      return input?.magpie?.option?.(ID, FULL_MODEL_CATALOG) === true
+    } catch {
+      return false
+    }
+  }
   // the folder a failed Run's trace goes to, read at each Run's start;
   // "" with Wire trace off, and outside magpie, which has no such option
   // (OpenCode's directory is the project's, never written to)
@@ -4783,7 +4812,7 @@ export async function CursorAuthPlugin(input) {
               return errorResponse({ status: 400, message: "a request that isn't JSON" })
             }
             const session = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined)).get(SESSION) ?? ""
-            return answer((await getAuth()) ?? auth, chat, init.signal ?? (input instanceof Request ? input.signal : undefined), session, { chatSearches, searchCards })
+            return answer((await getAuth()) ?? auth, chat, init.signal ?? (input instanceof Request ? input.signal : undefined), session, { chatSearches, searchCards, fullCatalog: fullCatalog() })
           },
         }
       },
@@ -4828,6 +4857,16 @@ export async function CursorAuthPlugin(input) {
             "Reads this Cursor account's calls made outside magpie (Cursor editor, cursor-agent) into magpie's Usage page. Turn off to opt out of external Cursor usage and its notional cost. Magpie's reading still moves on while off, so turning it back on reports calls from then on, not earlier ones.",
           default: true,
         },
+        {
+          key: FULL_MODEL_CATALOG,
+          label: "Full model catalog",
+          labels: { zh: "完整模型目录" },
+          description:
+            "Adds models from Cursor's full catalog that the account's usual model list leaves out. Availability is not guaranteed; requests may fail.",
+          descriptions: {
+            zh: "将 Cursor 完整目录中、账号常规模型列表未包含的模型一并列出。这些模型不保证可用，请求可能失败。",
+          },
+        },
       ],
       // magpie's: how much of the plan's included usage is gone (the plan
       // is the one the sign-in read). The built-in's read, clean or not,
@@ -4840,7 +4879,7 @@ export async function CursorAuthPlugin(input) {
           return { error: e.message, windows: [], signIn: "kept" }
         }
         const info = planOf(tok)
-        const [u, { plan }, bot] = await Promise.all([usage(tok, Object.keys(provider?.models ?? {}), includedOnly(), info), info, botUsage(tok)])
+        const [u, { plan }, bot] = await Promise.all([usage(tok, Object.keys(provider?.models ?? {}), includedOnly(), info, fullCatalog()), info, botUsage(tok)])
         // Bot goes among magpie's three menu-bar rings: before Total, and
         // before an On-demand with no limit, which is only a dollar figure on
         // a ring that never fills (magpie #2213, Morganwan90). An On-demand
@@ -4898,7 +4937,7 @@ export async function CursorAuthPlugin(input) {
         // a list Cursor couldn't give is a failure, not the few models
         // configured: magpie keeps the list it had
         const tok = await tokenOf(auth)
-        return Object.fromEntries((await usable(tok, { refresh: refresh === true })).map((m) => [m.id, runtimeModel(m)]))
+        return Object.fromEntries((await usable(tok, { refresh: refresh === true, fullCatalog: fullCatalog() })).map((m) => [m.id, runtimeModel(m)]))
       },
     },
   }

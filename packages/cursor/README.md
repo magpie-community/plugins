@@ -640,6 +640,27 @@ Only the estimate this switch reports is scaled; a guess magpie records is
 not. Loaded straight into OpenCode,
 without magpie, there are no plugin options, so it stays off.
 
+### Full model catalog (optional)
+
+**Full model catalog** under **Plugin options** is off by default. Turn it
+on (or set `"pluginOptions": {"cursor": {"full_model_catalog": true}}` in
+magpie's `settings.json`) to add models from Cursor's full catalog that the
+account's usual list leaves out.
+
+When off, the full catalog only fills Anthropic models that have a variant
+in the account's usable list, as before. When on, models from every vendor
+are added when Cursor's full catalog gives at least one variant an id the
+plugin can send. Hidden, chat-only, Tab-only, non-agent and malformed
+entries stay out. If the usable list has some variants of a model, only
+those variants are offered; otherwise the catalog's named variants are
+offered.
+
+The switch only fills the model list: listing a model does not grant
+access. Availability is not guaranteed, and a request for an unavailable
+model can fail. Leave it off unless the account's usual list is missing
+models you expect it to have. Loaded straight into OpenCode, there are no
+plugin options, so it stays off.
+
 ## Not included
 
 - Web search and web fetch on OpenCode or older magpie without `chatSearches`:
