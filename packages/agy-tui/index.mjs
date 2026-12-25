@@ -19,6 +19,7 @@ import { agyModelOf, foldModels } from "./efforts.mjs"
 import { readUsage } from "./usage.mjs"
 import { readTokenText, signedIn } from "./account.mjs"
 import { ACCOUNT_DISABLED_REFUSED, agyRefusal as googleRefusal, isEligibilityRefusal, VERIFY_ADVICE, verifyLinkIn, verifyRefused } from "./usage-report.mjs"
+import { IMAGE_MODEL_ID, handleImageFetch, imageModelEntry, imageRoute } from "./image.mjs"
 import {
   cloakUser,
   DEFAULT_SLASH_COMMANDS,
@@ -32,6 +33,9 @@ import {
 } from "./cloak.mjs"
 
 export {
+  IMAGE_MODEL_ID,
+  imageModelEntry,
+  imageRoute,
   cloakUser,
   DEFAULT_SLASH_COMMANDS,
   defuseSlashCommands,
@@ -647,6 +651,37 @@ export async function agyHelp(agy) {
   return helps.get(key)
 }
 
+const acpHelps = new Map()
+async function acpHelp(agy) {
+  let key = agy
+  try {
+    const st = fs.statSync(agy)
+    key = `${agy}\0${st.size}\0${st.mtimeMs}`
+  } catch {}
+  if (!acpHelps.has(key)) {
+    const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^MAGPIE_/i.test(k)))
+    cleanEnv.AGY_CLI_DISABLE_AUTO_UPDATE = "true"
+    acpHelps.set(key, run(agy, ["acp", "--help"], { env: cleanEnv }).then((r) => {
+      const out = r.stdout + r.stderr
+      if (r.code !== 0 || !out.trim()) {
+        acpHelps.delete(key)
+        return ""
+      }
+      return out
+    }))
+  }
+  return acpHelps.get(key)
+}
+
+async function noDefaultCustomizationsArgs(agy) {
+  return /--include-default-customizations\b/.test(await acpHelp(agy)) ? ["--include-default-customizations=false"] : []
+}
+
+async function telemetryArgs(agy, env = process.env) {
+  if (/^(?:1|true|on|yes|enabled)$/i.test(env.AGY_TUI_TELEMETRY || "")) return []
+  return /--disable[-_]telemetry\b/.test(await acpHelp(agy)) ? ["--disable-telemetry"] : []
+}
+
 // parseModels reads `agy models`: one "<id>  <name>" a line.
 export function parseModels(stdout) {
   const out = []
@@ -827,6 +862,7 @@ function probeAcpSession(agy, home, { timeoutMs = 15_000, signal } = {}) {
         if (!line) continue
         let msg
         try { msg = JSON.parse(line) } catch { continue }
+        if (!msg || typeof msg !== "object") continue
         if (msg.id === 1) {
           if (msg.error) { finish(EMPTY_ACP_PROBE); return }
           const caps = msg.result?.agentCapabilities ?? {}
@@ -6357,6 +6393,133 @@ function failureResponse(error) {
   return jsonError(error.status ?? 502, error.message, error.headers, error.kind, error.retryAfter ? { resets_in_seconds: error.retryAfter } : {})
 }
 
+const ACP_CLIENT_INFO = { name: "agy-tui", version: "1" }
+
+// Shared failure classification for one-shot agy ACP sessions (image.mjs),
+// built from the same refusal, busy, credit and quota wording that agy-tui's
+// own turn handling uses. Account-state classifications (signed-out, disabled,
+// verify, refusal) inspect ONLY ACP errors, stderr and agy.log — never model
+// replyText — so prose quoting "Please sign in" (even prefixed with "⚠"/"⚠️")
+// can never mark a healthy account as expired or disabled.
+export function classifyAgyFailure(detail, home = "") {
+  const isStructured = detail && typeof detail === "object"
+  const replyText = isStructured ? String(detail.replyText ?? "") : ""
+  const systemText = isStructured
+    ? [detail.errMessage, detail.stderrTail, detail.logTail].filter(Boolean).join("\n")
+    : String(detail ?? "")
+  const stripped = (line) => line.replace(LOG_HEAD, "").replace(/^⚠\uFE0F?\s*/, "").replace(EXECUTOR_PREFIX, "")
+  const systemLines = systemText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  const replyLines = replyText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  if (!systemText && !replyText) return null
+
+  if (/\b(?:authentication required|not (?:logged|signed) in|please (?:log|sign) in|invalid_grant)\b/i.test(systemText) || /Authentication expired\. Please log back in\b/i.test(systemText)) {
+    if (stalledRenewal(systemText, home)) {
+      return {
+        status: 503,
+        code: "api_error",
+        message: `agy-tui: ${RENEWAL_STALLED} Retry shortly.`,
+        headers: { "X-Magpie-Sign-In": "kept" },
+        noRetry: false,
+      }
+    }
+    return {
+      status: 401,
+      code: "authentication_error",
+      message: "agy-tui: Antigravity is not signed in: sign in again in magpie, or run `agy` in a terminal",
+      headers: { "X-Magpie-Sign-In": "expired" },
+      signIn: "expired",
+      noRetry: true,
+    }
+  }
+  if (systemLines.some((l) => DISABLED_NOTICE.test(`⚠ ${stripped(l)}`)) || /This service has been disabled in this account for violation of Terms of Service/i.test(systemText)) {
+    return { status: 403, code: "permission_error", message: `agy-tui: ${ACCOUNT_DISABLED_REFUSED}`, noRetry: true }
+  }
+  if (systemLines.some((l) => CONTENT_SAFETY_NOTICE.test(`⚠ ${stripped(l)}`)) || /A response attempt was blocked by content safety filters\b/i.test(systemText)) {
+    return {
+      status: 400,
+      code: "content_filter",
+      message: "agy-tui: A response attempt was blocked by content safety filters — Google's content safety filters refused this request; sent again unchanged it is refused again, so change what was refused or start a new request",
+      noRetry: true,
+    }
+  }
+  if (systemLines.some((l) => VERIFY_NOTICE.test(`⚠ ${stripped(l)}`)) || /\bverification required\b/i.test(systemText)) {
+    return { status: 403, code: "permission_error", message: `agy-tui: ${verifyRefused(verifyLinkIn(systemText), { request: true })}`, noRetry: true }
+  }
+  const refused = googleRefusal(systemText)
+  if (refused) {
+    return { status: 403, code: "permission_error", message: `agy-tui: ${refused}`, noRetry: true }
+  }
+  if (
+    systemLines.some((l) => CREDITS_NOTICE.test(`⚠ ${stripped(l)}`)) ||
+    /Your AI credits balance is too low to continue\b/i.test(systemText) ||
+    replyLines.some((l) => CREDITS_NOTICE.test(`⚠ ${stripped(l)}`))
+  ) {
+    return {
+      status: 429,
+      code: "rate_limit_error",
+      message: "agy-tui: Antigravity AI credits balance is too low to continue",
+      noRetry: true,
+    }
+  }
+  if (
+    systemLines.some((l) => BUSY_NOTICE.test(`⚠ ${stripped(l)}`)) ||
+    /Our servers are experiencing high traffic right now\b/i.test(systemText) ||
+    /\bUNAVAILABLE\s*\(code 503\)|\bcode 503\b/i.test(systemText) ||
+    replyLines.some((l) => BUSY_NOTICE.test(`⚠ ${stripped(l)}`))
+  ) {
+    return {
+      status: 503,
+      code: "overloaded_error",
+      message: "agy-tui: Antigravity has no capacity for this model now (503). Retry shortly.",
+      noRetry: false,
+    }
+  }
+  const systemQuotaLine = systemLines.find((l) => {
+    const core = stripped(l)
+    return QUOTA_NOTICE.test(`⚠ ${core}`) || LOG_QUOTA_SIGNAL.test(core) || QUOTA_DETAIL.test(core) || /You have exhausted your capacity|quota will reset after/i.test(core)
+  })
+  const replyQuotaLine = !systemQuotaLine
+    ? replyLines.find((l) => QUOTA_NOTICE.test(`⚠ ${stripped(l)}`))
+    : undefined
+  const quotaLine = systemQuotaLine || replyQuotaLine
+  const quotaText = systemQuotaLine || QUOTA_DETAIL.test(systemText) || LOG_QUOTA_SIGNAL.test(systemText) || /You have exhausted your capacity|quota will reset after/i.test(systemText)
+    ? systemText
+    : replyQuotaLine || ""
+  if (quotaLine || quotaText) {
+    const core = quotaLine ? stripped(quotaLine) : ""
+    const reset = resetSeconds(quotaText)
+    if (!reset && isBareResourceExhausted(quotaText)) {
+      return {
+        status: 429,
+        code: "rate_limit_error",
+        message: "agy-tui: Antigravity rate limited (RESOURCE_EXHAUSTED, no reset given)",
+        noRetry: false,
+      }
+    }
+    const base = core
+      ? `agy-tui: Antigravity quota reached: ${core}`
+      : "agy-tui: Antigravity quota or rate limit reached (429)"
+    const msg = thirdPartyWhy(base, core || quotaText)
+    return {
+      status: 429,
+      code: "rate_limit_error",
+      message: msg,
+      ...(reset ? { headers: { "Retry-After": String(reset) }, retryAfter: reset } : {}),
+      noRetry: false,
+    }
+  }
+  return null
+}
+
+function imageJsonError(status, message, code, { headers, noRetry = false, retryAfter } = {}) {
+  const mergedHeaders = {
+    ...(noRetry ? { "x-should-retry": "false" } : {}),
+    ...(headers ?? {}),
+  }
+  const type = code || (status === 400 ? "invalid_request_error" : status === 401 ? "authentication_error" : status === 403 ? "permission_error" : status === 429 ? "rate_limit_error" : "agy_tui_error")
+  return jsonError(status, message, mergedHeaders, type, retryAfter ? { resets_in_seconds: retryAfter } : {})
+}
+
 const toolCallOf = (call, index) => ({ ...(index === undefined ? {} : { index }), id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(restoreSlashCommands(call.arguments ?? {})) } })
 
 // since is what of text is new to this response: past what the turn's
@@ -6704,7 +6867,35 @@ function respond(id, model, turn, body) {
 
 export async function handle(home, input, init = {}) {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url || ""
-  if (!/\/chat\/completions(?:$|[?#])/.test(url)) return jsonError(404, `agy-tui serves chat completions, not ${url}`)
+  const imgKind = imageRoute(url)
+  if (!imgKind && !/\/chat\/completions(?:$|[?#])/.test(url)) return jsonError(404, `agy-tui serves chat completions and images, not ${url}`)
+  if (imgKind) {
+    const imgHeaders = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined) ?? {})
+    const imgCaller = imgHeaders.get("x-magpie-caller-id") ?? ""
+    if (process.env.AGY_TUI_REQUIRE_CALLER === "1" && !imgCaller) {
+      return jsonError(403, "agy-tui shared mode requires an authenticated Magpie gateway caller key")
+    }
+    if (!home) return jsonError(401, "agy-tui: no account; sign in again", { "X-Magpie-Sign-In": "expired" })
+    if (!signedIn(home)) return jsonError(401, "agy-tui: the account's agy is signed out; sign in again", { "X-Magpie-Sign-In": "expired" })
+    return handleImageFetch(imgKind, input, init, {
+      resolveAgy: async () => {
+        const { agy, why: noAgy } = await agyOrInstall()
+        if (!agy) return { response: jsonError(503, noAgy) }
+        const refusal = await agyRefusal(agy)
+        if (refusal) return { response: jsonError(503, refusal) }
+        settleHome(home)
+        return { agyPath: agy }
+      },
+      home,
+      env: agyEnv(home),
+      agyTooOld,
+      clientInfo: ACP_CLIENT_INFO,
+      noDefaultCustomizationsArgs,
+      telemetryArgs,
+      classifyAgyFailure: (detail) => classifyAgyFailure(detail, home),
+      jsonError: imageJsonError,
+    })
+  }
   let body
   try {
     const raw = init.body != null ? (typeof init.body === "string" ? init.body : new TextDecoder().decode(init.body)) : await input.text()
@@ -6725,6 +6916,9 @@ export async function handle(home, input, init = {}) {
   if (!home) return jsonError(401, "agy-tui: no account; sign in again", { "X-Magpie-Sign-In": "expired" })
   if (!signedIn(home)) return jsonError(401, "agy-tui: the account's agy is signed out; sign in again", { "X-Magpie-Sign-In": "expired" })
   const model = String(body.model ?? "")
+  if (model === IMAGE_MODEL_ID || model.endsWith(`/${IMAGE_MODEL_ID}`)) {
+    return jsonError(400, `agy-tui: ${IMAGE_MODEL_ID} is an image-only model; use /images/generations or /images/edits`, { "x-should-retry": "false" }, "invalid_request_error")
+  }
   // the level of a model listed with its levels as variants, as the
   // agent asked (efforts.mjs); a level's own id is run as it is
   const said = headers.get("x-magpie-effort") ?? ""
@@ -7187,7 +7381,8 @@ export const AgyTuiPlugin = async ({ client } = {}) => {
           const list = await cachedModels(agy, home, { refresh: !local && ctx?.refresh === true, local })
           if (!list) return fellBack()
           const out = {}
-          for (const m of foldModels(list).models) out[m.id] = modelEntry(m)
+          for (const m of foldModels(list.filter((m) => m.id !== IMAGE_MODEL_ID)).models) out[m.id] = modelEntry(m)
+          out[IMAGE_MODEL_ID] = imageModelEntry(PROVIDER_ID)
           return out
         } finally {
           if (home && !local) await rememberAccount(ctx?.auth, home)

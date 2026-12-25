@@ -2010,23 +2010,23 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
 
   test("listed once, then served from what was kept, across a restart too; a refresh asks agy again", async () => {
     const first = await import("./index.mjs?models-first")
-    expect(await list(first)).toEqual(["gemini-3.1-pro-low"])
+    expect(await list(first)).toEqual(["gemini-3.1-flash-image", "gemini-3.1-pro-low"])
     expect(runs()).toBe(1)
     expect(fs.readFileSync(count, "utf8").trim()).toBe(home)
     fs.writeFileSync(rows, "gemini-3.1-pro-low  Gemini 3.1 Pro (Low)\nclaude-sonnet-4-6  Claude Sonnet 4.6\n")
-    expect(await list(first)).toEqual(["gemini-3.1-pro-low"])
+    expect(await list(first)).toEqual(["gemini-3.1-flash-image", "gemini-3.1-pro-low"])
     expect(runs()).toBe(1)
     // a host restarted: the list kept in the account's home, agy not asked
     const restarted = await import("./index.mjs?models-restarted")
-    expect(await list(restarted)).toEqual(["gemini-3.1-pro-low"])
+    expect(await list(restarted)).toEqual(["gemini-3.1-flash-image", "gemini-3.1-pro-low"])
     expect(runs()).toBe(1)
     const kept = JSON.parse(fs.readFileSync(path.join(home, "magpie-models.json"), "utf8"))
     expect(kept.list).toEqual([{ id: "gemini-3.1-pro-low", name: "Gemini 3.1 Pro (Low)" }])
     expect(Number.isFinite(kept.fetchedAt)).toBe(true)
     // the user refreshes: agy is asked, and the new list kept
-    expect(await list(restarted, { refresh: true })).toEqual(["claude-sonnet-4-6", "gemini-3.1-pro-low"])
+    expect(await list(restarted, { refresh: true })).toEqual(["claude-sonnet-4-6", "gemini-3.1-flash-image", "gemini-3.1-pro-low"])
     expect(runs()).toBe(2)
-    expect(await list(restarted)).toEqual(["claude-sonnet-4-6", "gemini-3.1-pro-low"])
+    expect(await list(restarted)).toEqual(["claude-sonnet-4-6", "gemini-3.1-flash-image", "gemini-3.1-pro-low"])
     expect(runs()).toBe(2)
     expect(fs.readdirSync(home).filter((f) => f.endsWith(".tmp"))).toEqual([])
   })
@@ -2035,7 +2035,7 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
     const mod = await import("./index.mjs?models-folded")
     fs.writeFileSync(rows, AGY_MODELS)
     const models = await (await mod.AgyTuiPlugin()).provider.models(undefined, { auth: { type: "oauth", metadata: { agyHome: id } }, refresh: true })
-    expect(Object.keys(models).sort()).toEqual(["claude-opus-5-5", "gemini-3.8-flash", "gemini-4-orchestrator-argon", "gemini-4-orchestrator-carbon", "gpt-oss-120b-medium"])
+    expect(Object.keys(models).sort()).toEqual(["claude-opus-5-5", "gemini-3.1-flash-image", "gemini-3.8-flash", "gemini-4-orchestrator-argon", "gemini-4-orchestrator-carbon", "gpt-oss-120b-medium"])
     expect(models["claude-opus-5-5"]).toMatchObject({ id: "claude-opus-5-5", name: "Claude Opus 5.5", reasoning: true, variants: { low: { reasoningEffort: "low" }, medium: { reasoningEffort: "medium" }, high: { reasoningEffort: "high" } }, former: ["claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high"], api: { id: "claude-opus-5-5" } })
     expect(models["claude-opus-5-5"].capabilities.input.image).toBe(true)
     expect(models["gemini-3.8-flash"].capabilities.input.video).toBe(true)
@@ -2048,13 +2048,13 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
   test("a list file torn by another write keeps the last good read; a refresh agy fails keeps the list", async () => {
     const mod = await import("./index.mjs?models-torn")
     fs.writeFileSync(path.join(home, "magpie-models.json"), JSON.stringify({ version: 1, fetchedAt: 1, list: [{ id: "gemini-3.1-pro-low", name: "Gemini 3.1 Pro (Low)" }] }))
-    expect(await list(mod)).toEqual(["gemini-3.1-pro-low"])
+    expect(await list(mod)).toEqual(["gemini-3.1-flash-image", "gemini-3.1-pro-low"])
     fs.writeFileSync(path.join(home, "magpie-models.json"), "{\"version\":1,\"li")
     const before = runs()
-    expect(await list(mod)).toEqual(["gemini-3.1-pro-low"])
+    expect(await list(mod)).toEqual(["gemini-3.1-flash-image", "gemini-3.1-pro-low"])
     expect(runs()).toBe(before)
     fs.writeFileSync(rows, "")
-    expect(await list(mod, { refresh: true })).toEqual(["gemini-3.1-pro-low"])
+    expect(await list(mod, { refresh: true })).toEqual(["gemini-3.1-flash-image", "gemini-3.1-pro-low"])
     expect(runs()).toBe(before + 1)
     // a new process with no good read and a torn file asks agy, and says why it can't list
     const fresh = await import("./index.mjs?models-fresh")
@@ -2092,7 +2092,8 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
       expect(runs()).toBe(before)
       expect(writes).toHaveLength(0)
       expect(models[Symbol.for("magpie.fellBack")]).toBeUndefined()
-      expect(Object.keys(models).sort()).toEqual(["claude-opus-5-5", "gemini-4-carbon"])
+      expect(Object.keys(models).sort()).toEqual(["claude-opus-5-5", "gemini-3.1-flash-image", "gemini-4-carbon"])
+      expect(models["gemini-3.1-flash-image"].capabilities.output).toEqual({ text: false, image: true, audio: false, video: false, pdf: false })
       expect(models["gemini-4-carbon"].capabilities.input.pdf).toBe(true)
       expect(models["claude-opus-5-5"].capabilities.input.pdf).toBe(false)
     } finally {
@@ -2176,7 +2177,7 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
       process.env.FAKE_ACP_MODE = "pro"
       delete process.env.FAKE_MODELS_ERR
       const mod1 = await import("./index.mjs?acp-pro")
-      expect(await list(mod1)).toEqual(["claude-opus-5-5-high", "gemini-4-neon"])
+      expect(await list(mod1)).toEqual(["claude-opus-5-5-high", "gemini-3.1-flash-image", "gemini-4-neon"])
       expect(fs.readFileSync(acpRuns, "utf8").trim().split("\n").length).toBe(1)
 
       // 2. No tier from agy acp -> keeps original eligibility error, never fakes models
