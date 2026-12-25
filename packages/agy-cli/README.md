@@ -78,7 +78,14 @@ plugins#2490；之前 agy 的会话保留所有被折叠的轮次，在 85% 时�
   agy 进程池，同一段对话复用同一个 agy 会话，重启后用 `session/resume` 接上；只有接不上时
   才重放历史。客户端中断或改写了一步（拒绝的工具调用、改过的历史），或下一条请求里没有空闲会话已经答过的一次性侧问时，也不开新会话：会话停在
   双方仍相同的那几行，用 `session/resume` 接上，只发之后的内容；相差的部分超过 64 KiB 或
-  超过整段对话的一半时照旧重放。agy 会把一条提示词截在 128 KiB，所以 agy 1.5.17 起，更长的重放（或很长的粘贴）
+  超过整段对话的一半时照旧重放。工具循环中的一步，或有历史的对话里的一条新消息，被 Antigravity 暂时拒绝
+  （429、503、504）或等到超时，客户端重试或用户接着输入时也这样接上：只再发这一步的工具结果或这条消息。连续失败
+  八次、连续两次超时，或重复发过的内容超过整段对话的一半时，才开新会话重放历史。客户端为了省地方，可能把旧的工具结果原地拿掉，
+  只留一行方括号说明：omp 每轮结束时，同一个文件重新读过，旧的那次就换成
+  `[Superseded by a newer read of this file]`，别的客户端有 `[Old tool result content cleared]`。
+  只要会话里比客户端多出来的内容（各轮累计）不超过客户端对话的 25%，就照样接着原来的会话，结果仍留在会话里；
+  以前每遇到一次都要把整段对话发进新会话（0.1.291 起）。超过 25% 就当作客户端在压缩对话，开新会话；换成别的内容，
+  或者被拿掉的是用户、模型的话，也开新会话。判断要用插件宿主内存里的记录，重启后遇到这种改动会开新会话。agy 会把一条提示词截在 128 KiB，所以 agy 1.5.17 起，更长的重放（或很长的粘贴）
   分几条提示词发完，除最后一条外每条都在模型回答前取消，直到模型的窗口
   （`AGY_BRIDGE_MAX_REPLAY_BYTES`）；放不下的较早历史会明确告诉模型。magpie 的 image-slim 把较早的图片换成占位文字（Codex 上是整段
   view_image 结果换成一行字），或 magpie 为满足大小、图片数上限省去较早的图片时，会话照常复用。
@@ -232,15 +239,18 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
 
 ## 安装
 
-从 Magpie 社区插件市场安装（推荐）：在 Magpie 的 Plugins 页找到「Antigravity (local agy CLI)」点安装，或在终端运行：
+Magpie 不再向新用户提供本插件：它没有发布到 npm，所以在「插件」页的「发现」里找不到，`magpie plugin add`
+也会拒绝安装。新用户请改用 [Antigravity (agy TUI)](../agy-tui)：在「插件」页安装，或在终端运行：
 
 ```sh
-magpie plugin add @magpie-community/opencode-agy-cli-auth
+magpie plugin add @magpie-community/opencode-agy-tui-auth
 ```
 
-装好后 provider id 是 `agy-cli`，模型写成 `agy-cli/<模型>`。默认并发 16，可在 Magpie 的 Providers 页 Concurrency 里改（0 表示不限）。
+已经装了本插件的可以继续用，新版本由 Magpie 从本仓库的 `dist` 分支更新，不经过 npm。
 
-安装完成后在 Magpie 里登录即可，不需要先开终端。
+本插件的 provider id 是 `agy-cli`，模型写成 `agy-cli/<模型>`。默认并发 16，可在 Magpie 的 Providers 页 Concurrency 里改（0 表示不限）。
+
+在 Magpie 里登录即可，不需要先开终端。
 
 ## 使用
 

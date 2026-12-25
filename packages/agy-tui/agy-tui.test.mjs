@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, unlistedModel, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, modelSwapOf, namesModel, modelUnserved, modelFailureOf, modelFetchFailed, noToolsHelper, magpieHelper, oldMagpie, maxParked, park, parkTimeout, pauseAfter, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, GO_ON_NOTE, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, unlistedModel, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, modelSwapOf, namesModel, modelUnserved, modelFailureOf, modelFetchFailed, noToolsHelper, magpieHelper, oldMagpie, maxParked, park, parkTimeout, pauseAfter, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { RETRIED, callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -1196,6 +1196,42 @@ describe("a kept chat matched tolerantly", () => {
     expect(carries(m, "the answer", m.slice(0, -1))).toBe(false)
   })
 
+  // omp takes a file's read out of the chat once it was read again, at the
+  // end of every prompt, and leaves a line in its place
+  test("an old tool result taken out in place, a line in brackets left for it, carries on while little of the chat was", () => {
+    const text = "one line of the file, ".repeat(40)
+    const long = { role: "system", content: `Be brief. ${"A rule to keep. ".repeat(300)}` }
+    const m = [long, u("the first question"), asked, result(text), { role: "assistant", content: "the first answer" }, u("the second question")]
+    const now = (content, more = {}) => m.map((x, i) => i === 3 ? { ...x, content, ...more } : x)
+    for (const note of ["[Superseded by a newer read of this file]", "[Uneventful result elided]", "[Old tool result content cleared]"]) {
+      expect([note, carries(m, "the answer", now(note))]).toEqual([note, true])
+    }
+    // in the last turn too, where the client took it out before the next
+    const last = [long, u("the first question"), asked, result(text)]
+    expect(carries(last, "the answer", [...last.slice(0, 3), result("[Superseded by a newer read of this file]")])).toBe(true)
+    // anything else in its place is another result: no line in brackets, a
+    // list, a line and more, a longer one, or none
+    for (const other of ["Superseded", "[]", "[1]", '["a.txt"]', "[Superseded]\nand the file", "[Superseded] by [another]", `[${"long ".repeat(50)}]`, "", null]) {
+      expect([other, carries(m, "the answer", now(other))]).toEqual([other, false])
+    }
+    expect(carries([...m.slice(0, 3), result("ok"), ...m.slice(4)], "the answer", now("[Superseded by a newer read of this file]"))).toBe(false)
+    // nor another call's, nor a user's or the model's words taken out so
+    expect(carries(m, "the answer", now("[Superseded]", { tool_call_id: "c2" }))).toBe(false)
+    expect(carries(m, "the answer", m.map((x, i) => i === 2 ? { ...x, tool_calls: [{ ...asked.tool_calls[0], function: { name: "read", arguments: '{"path":"b.txt"}' } }] } : i === 3 ? result("[Superseded]") : x))).toBe(false)
+    const said = [long, u(text), { role: "assistant", content: text }, u("the second question")]
+    expect(carries(said, "the answer", said.map((x, i) => i === 1 ? u("[Superseded]") : x))).toBe(false)
+    expect(carries(said, "the answer", said.map((x, i) => i === 2 ? { ...x, content: "[Superseded]" } : x))).toBe(false)
+    // a chat cut down to make room: more than a quarter of what is left
+    const small = m.map((x, i) => i === 0 ? sys : x)
+    expect(carries(small, "the answer", small.map((x, i) => i === 3 ? result("[Superseded]") : x))).toBe(false)
+    // counted with what was taken out before it
+    const kept = (cleared) => ({ replies: [], ...keptRows(m, ["the answer"]), cleared })
+    expect(matchesRows(kept(200), now("[Superseded]"))).toBe(true)
+    expect(matchesRows(kept(900), now("[Superseded]"))).toBe(false)
+    // and what was before is no reason to stop when nothing more is
+    expect(matchesRows(kept(9000), m)).toBe(true)
+  })
+
   // yetone's probe (a): a [...] line's section ends only at the next [...]
   // line that stays, never at the message's end
   test("a [...] line and the prose after it to the message's end are never taken out", () => {
@@ -1653,6 +1689,9 @@ describe("a kept chat matched tolerantly", () => {
       expect(matchFields({ ...JSON.parse(text), ...bad }).hashes).toBeUndefined()
     }
     expect(matchFields(null)).toEqual({})
+    // how much agy has that the client took out, a number or nothing
+    expect(matchFields(JSON.parse(JSON.stringify(matchRecord({ ...rec, cleared: 900 })))).cleared).toBe(900)
+    for (const bad of [-1, 0, 1.5, "900", null]) expect(matchFields({ ...rec, cleared: bad }).cleared).toBeUndefined()
   })
 
   test("read back after a restart: the same chat, or its last turn without all its closed blocks, carries on; anything else starts its own", () => {
@@ -5570,6 +5609,65 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  // netfishx, magpie#11505: a chat its client compacted is another chat.
+  // Whether a request goes on in a conversation is whether every message
+  // the conversation was given is in it still, from the first on
+  describe("which chats go on in a kept conversation", () => {
+    const system = "Be brief.\nFollow the rules of the project.\nSay when something failed.\nUse the tools you are given.\nToday is 2026-12-24."
+    const head = [
+      { role: "system", content: system },
+      { role: "user", content: "the first task" },
+      { role: "assistant", content: "the first is done" },
+      { role: "user", content: "the second task" },
+      { role: "assistant", content: "the second is done" },
+    ]
+    const tail = [{ role: "user", content: "the third task" }]
+    const SUMMARY = { role: "user", content: "The conversation history before this point was compacted into the following summary:\n\n<summary>\nTwo tasks are done.\n</summary>" }
+    const shapes = {
+      "one message more": { goesOn: true, chat: (m) => m },
+      "the head replaced by a summary, the tail the same": { chat: (m) => [m[0], SUMMARY, ...m.slice(5)] },
+      "a summary in place of one message, as many as before": { chat: (m) => m.with(1, SUMMARY) },
+      "the head cut": { chat: (m) => [m[0], ...m.slice(3)] },
+      "all but the newest answer cut": { chat: (m) => [m[0], SUMMARY, ...m.slice(-2)] },
+      "only the instructions changed": { chat: (m) => m.with(0, { role: "system", content: "Answer in French, at length." }) },
+    }
+    for (const [ends, env, status] of [["answered", { FAKE_TUI_ANSWER: "the third is done" }, 200], ["refused", { FAKE_TUI_NOTICE: "⚠ Our servers are experiencing high traffic right now, please try again in a minute. (UNAVAILABLE (code 503): No capacity available for model gemini-3.1-pro-low on the server)" }, 503]]) {
+      for (const [shape, { chat, goesOn = false }] of Object.entries(shapes)) {
+        test(`${shape}, after a turn ${ends}: ${goesOn ? "on in it, nothing sent again" : "a conversation of its own"}`, async () => {
+          set("AGY_PATH", resumes)
+          const headers = { "x-magpie-session": `${ends}: ${shape}` }
+          const ask = async (messages, env) => {
+            for (const [k, v] of Object.entries(env)) process.env[k] = v
+            try {
+              const res = await handle(home, "agy-tui://local/chat/completions", { method: "POST", headers, body: JSON.stringify({ model: "gemini-3.1-pro-low", messages }) })
+              return { status: res.status, message: (await res.json()).choices?.[0]?.message }
+            } finally {
+              for (const k of Object.keys(env)) delete process.env[k]
+            }
+          }
+          const typed = () => JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+          const first = await ask([...head, ...tail], env)
+          expect(first.status).toBe(status)
+          const was = typed()
+          const more = [...head, ...tail, ...(first.message ? [first.message] : []), { role: "user", content: "the fourth task" }]
+          expect((await ask(chat(more), { FAKE_TUI_ANSWER: "ok" })).message.content).toBe("ok")
+          const now = typed()
+          expect(now.pid).not.toBe(was.pid)
+          if (goesOn) {
+            expect(now.conversation).toBe(`fake-conversation-${was.pid}`)
+            expect(now.prompt).toBe("the fourth task")
+          } else {
+            expect(now.conversation ?? null).toBeNull()
+            expect(now.prompt).toContain("the third")
+            expect(now.prompt).toContain("the fourth task")
+            if (chat(more).includes(SUMMARY)) expect(now.prompt).toContain("Two tasks are done.")
+          }
+          await settled()
+        }, 30_000)
+      }
+    }
+  })
+
   // plugins#2206: one generation made calls agy runs one at a time (read,
   // read, read, fold, dispatch). The client folds its earlier steps before
   // it sends fold's result; dispatch, which agy still holds, must reach it.
@@ -5618,7 +5716,6 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       }
       throw new Error("no fold in the batch")
     }
-    const results = () => JSON.parse(fs.readFileSync(`${record}.results`, "utf8")).map((r) => r.id)
     const typed = () => JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
 
     for (const [shape, fold] of Object.entries({
@@ -5626,7 +5723,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       "older steps taken out": (steps) => [...initial, ...steps.slice(4)],
       "tool results cleared in place": (steps) => [...initial, ...steps.map((m) => m.role === "tool" ? { ...m, content: "[cleared]" } : m)],
     })) {
-      test(`${shape}: the parked turn goes on, and the call agy holds still comes`, async () => {
+      test(`${shape}: the parked turn goes on for the call agy holds, whose result starts over from the client's chat`, async () => {
         await withCall(async () => {
           try {
             const { next, folded, parkedRec, turn } = await foldMidTurn(fold)
@@ -5635,10 +5732,17 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
             delete process.env.FAKE_TUI_CALL
             const last = await ask([...folded, next.message, { role: "tool", tool_call_id: "call_fake5", content: "dispatched" }])
             expect(last.finish_reason).toBe("stop")
-            expect(last.message.content).toBe("the fake's answer after the tool")
-            expect(results()).toEqual(["call_fake1", "call_fake2", "call_fake3", "call_fake4", "call_fake5"])
-            // one agy for the whole turn: nothing typed in again
-            expect(typed()).toEqual(turn)
+            expect(last.message.content).toBe("the fake's answer")
+            // magpie#11505: agy, which has all the client cut, isn't given
+            // the last result to read it all again
+            expect(fs.existsSync(`${record}.results`)).toBe(false)
+            const over = typed()
+            expect(over.pid).not.toBe(turn.pid)
+            expect(over.conversation ?? null).toBeNull()
+            expect(over.prompt).toContain("dispatched")
+            const text = JSON.stringify(folded)
+            for (const said of ["[Summary] read a, b and c", "[cleared]"]) expect(over.prompt.includes(said)).toBe(text.includes(said))
+            expect(over.prompt.includes(content(1))).toBe(text.includes(content(1).slice(0, 40)))
             expect(await gone(parkedRec.dir)).toBe(true)
           } finally {
             delete process.env.FAKE_TUI_SERIAL_CALLS
@@ -5652,7 +5756,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     // context again; the client, which folded for room, folds again. The
     // same turn with nothing cut is carried on, as any answered chat is.
     for (const [shape, { fold, carried }] of Object.entries({
-      "the turn that went on past the cut is not carried on: the next request starts over from the client's chat": { fold: () => [...initial, { role: "user", content: "[Summary] read a, b and c" }], carried: false },
+      "the chat goes on from the conversation started over at the cut": { fold: () => [...initial, { role: "user", content: "[Summary] read a, b and c" }], carried: false },
       "the same turn with nothing cut is carried on in its conversation": { fold: (steps) => [...initial, ...steps], carried: true },
     })) {
       test(`${shape} (plugins#2490)`, async () => {
@@ -5666,20 +5770,15 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
             const answered = [...folded, next.message, { role: "tool", tool_call_id: "call_fake5", content: "dispatched" }]
             const last = await ask(answered)
             expect(last.finish_reason).toBe("stop")
-            expect(typed()).toEqual(turn)
+            const ended = typed()
+            if (carried) expect(ended).toEqual(turn)
+            else expect(ended.pid).not.toBe(turn.pid)
             await settled()
             const after = await ask([...answered, { role: "assistant", content: last.message.content }, { role: "user", content: "what next?" }])
             expect(after.finish_reason).toBe("stop")
-            const replay = typed()
-            if (carried) {
-              expect(replay.conversation).toBe(`fake-conversation-${turn.pid}`)
-              expect(replay.prompt).toBe("what next?")
-            } else {
-              expect(replay.conversation ?? null).toBeNull()
-              expect(replay.pid).not.toBe(turn.pid)
-              expect(replay.prompt).toContain("[Summary] read a, b and c")
-              expect(replay.prompt).toContain("what next?")
-            }
+            const next2 = typed()
+            expect(next2.conversation).toBe(`fake-conversation-${ended.pid}`)
+            expect(next2.prompt).toBe("what next?")
           } finally {
             delete process.env.FAKE_TUI_SERIAL_CALLS
             await settled()
@@ -5687,6 +5786,59 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         })
       }, 60_000)
     }
+
+    // netfishx, magpie#11505: Pi compacts between two results of one step,
+    // the summary another model's. agy went on in the conversation that has
+    // it all, for as long as each step made more than one call: every step
+    // read more than the one before, and Pi compacted after each
+    test("Pi's compaction mid-step, twice: each step after it is asked of the chat Pi sends, which is no longer than Pi made it", async () => {
+      await withCall(async () => {
+        const system = { role: "system", content: "You are Pi." }
+        const old = Array.from({ length: 12 }, (_, i) => [
+          { role: "user", content: `old task ${i}: ${"x".repeat(2000)}` },
+          { role: "assistant", content: `old task ${i} is done` },
+        ]).flat()
+        const compacted = (words, kept) => [system, { role: "user", content: `The conversation history before this point was compacted into the following summary:\n\n<summary>\n${words}\n</summary>` }, ...kept]
+        const reads = Array.from({ length: 8 }, (_, i) => ({ name: "read", arguments: { path: `${i}.txt` } }))
+        set("FAKE_TUI_SERIAL_CALLS", "1")
+        try {
+          let messages = [system, ...old, ...asked]
+          let pid = null
+          const lengths = []
+          for (const round of ["the first summary", "the second summary"]) {
+            set("FAKE_TUI_CALL", JSON.stringify(reads))
+            for (let i = 0; i < reads.length; i++) {
+              const choice = await ask(messages)
+              expect(choice.finish_reason).toBe("tool_calls")
+              // one agy for a step and its calls, which end in it
+              if (i === 0) {
+                const turn = typed()
+                expect(turn.pid).not.toBe(pid)
+                expect(turn.conversation ?? null).toBeNull()
+                pid = turn.pid
+                lengths.push(turn.prompt.length)
+              }
+              expect(typed().pid).toBe(pid)
+              messages = [...messages, choice.message, { role: "tool", tool_call_id: choice.message.tool_calls[0].id, content: `${round}, file ${i}` }]
+              // Pi has the first call's usage, and compacts once it ran
+              if (i === 0) messages = compacted(round, messages.slice(-3))
+            }
+          }
+          delete process.env.FAKE_TUI_CALL
+          expect((await ask(messages)).finish_reason).toBe("stop")
+          const end = typed()
+          expect(end.pid).not.toBe(pid)
+          expect(end.prompt).toContain("the second summary")
+          expect(end.prompt).not.toContain("old task")
+          lengths.push(end.prompt.length)
+          expect(lengths[0]).toBeGreaterThan(24_000)
+          for (const n of lengths.slice(1)) expect(n).toBeLessThan(6_000)
+        } finally {
+          delete process.env.FAKE_TUI_SERIAL_CALLS
+          delete process.env.FAKE_TUI_CALL
+        }
+      })
+    }, 90_000)
 
     for (const [shape, { fold, batch }] of Object.entries({
       "a summary longer than what it folds": { fold: () => [...initial, { role: "user", content: "[Summary] " + "every line of every file, ".repeat(400) }] },
@@ -6506,6 +6658,83 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       }
     }, 30_000)
 
+    // omp, a file read again every prompt, the read before it taken out of
+    // the chat: each prompt used to be the whole chat pasted into a new
+    // conversation
+    const SUPERSEDED = "[Superseded by a newer read of this file]"
+    const reads = (n) => [
+      { role: "assistant", content: null, tool_calls: [{ id: `read_${n}`, type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] },
+      { role: "tool", tool_call_id: `read_${n}`, content: `reading ${n} of the file, `.repeat(40) },
+    ]
+    const superseded = (messages) => {
+      const newest = messages.findLastIndex((m) => m.role === "tool")
+      return messages.map((m, i) => m.role === "tool" && i !== newest ? { ...m, content: SUPERSEDED } : m)
+    }
+
+    test("a client that takes a file's old read out once it is read again: the chat goes on in its conversation, until a quarter is out", async () => {
+      // what each prompt went on in, the instructions so long
+      const prompts = async (name, rules, n) => {
+        let messages = [{ role: "system", content: `${name}. ${"A rule to keep. ".repeat(rules)}` }]
+        const seen = []
+        for (let i = 1; i <= n; i++) {
+          messages = superseded([...messages, { role: "user", content: `${name}: look again, ${i}` }, ...reads(i)])
+          const answer = await say(`${name}: looked ${i} times`, messages)
+          const { conversation, pid, prompt } = turnRec()
+          seen.push({ on: conversation ?? null, id: conversation ?? `fake-conversation-${pid}`, prompt })
+          await settled()
+          messages.push({ role: "assistant", content: answer.content })
+        }
+        return seen
+      }
+      // little of a long chat: one conversation, given the new messages alone
+      const long = await prompts("a long chat", 1500, 4)
+      expect(long.map((s) => s.on)).toEqual([null, long[0].id, long[0].id, long[0].id])
+      expect(long[3].prompt).toContain("a long chat: look again, 4")
+      expect(long[3].prompt).toContain("reading 4 of the file")
+      for (const w of ["A rule to keep", "look again, 3", "reading 3", SUPERSEDED]) expect(long[3].prompt).not.toContain(w)
+      // a short one: the second read taken out makes it more than a quarter,
+      // and it starts over from the client's chat, what is out counted anew
+      const short = await prompts("a short chat", 250, 4)
+      expect(short.map((s) => s.on)).toEqual([null, short[0].id, null, short[2].id])
+      expect(short[2].prompt).toContain("A rule to keep")
+      expect(short[2].prompt).toContain(SUPERSEDED)
+      expect(short[2].prompt).not.toContain("reading 2")
+    }, 60_000)
+
+    test("a read taken out while a call is parked: the same agy goes on with the result, and what is out counts for the next prompt", async () => {
+      const tools = [{ type: "function", function: { name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } } } } }]
+      const run = async (name, rules) => {
+        const messages = [{ role: "system", content: `${name}. ${"A rule to keep. ".repeat(rules)}` }, { role: "user", content: `${name}: look` }, ...reads(1), ...reads(2)]
+        set("FAKE_TUI_CALL", JSON.stringify({ name: "read", arguments: { path: "a.txt" } }))
+        let called
+        try {
+          called = await say(`${name}: the last look`, messages, { tools })
+        } finally {
+          delete process.env.FAKE_TUI_CALL
+        }
+        expect(called.tool_calls).toHaveLength(1)
+        const { pid } = turnRec()
+        fs.rmSync(`${record}.results`, { force: true })
+        fs.rmSync(record, { force: true })
+        const third = [...messages.slice(0, 3), { ...messages[3], content: SUPERSEDED }, ...messages.slice(4), called, { ...reads(3)[1], tool_call_id: called.tool_calls[0].id }]
+        const res = await chat(third, { tools })
+        expect(res.status).toBe(200)
+        const answer = (await res.json()).choices[0].message
+        expect(answer.tool_calls).toBeUndefined()
+        // no agy started: the one that waited was given the result
+        expect(fs.existsSync(record)).toBe(false)
+        expect(JSON.stringify(JSON.parse(fs.readFileSync(`${record}.results`, "utf8")))).toContain("reading 3 of the file")
+        await settled()
+        await say(`${name}: done`, [...superseded(third), { role: "assistant", content: answer.content }, { role: "user", content: `${name}: go on` }], { tools })
+        const next = turnRec().conversation ?? null
+        await settled()
+        return { next, id: `fake-conversation-${pid}` }
+      }
+      const long = await run("a long chat, parked", 1500)
+      expect(long.next).toBe(long.id)
+      expect((await run("a short chat, parked", 270)).next).toBeNull()
+    }, 60_000)
+
     // plugins#2234 (sinsoul): agy wrote the whole answer and sat idle at
     // its prompt, but the screen magpie's terminal drew of it had drifted
     // (yetone/magpie#9557), so the turn waited out its 1200s
@@ -6808,6 +7037,278 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       back.release()
       await settled()
     }, 30_000)
+  })
+
+  // nowXono on X: a chat whose step was refused or stopped was typed whole
+  // into a new conversation, nothing of it in the model's cache
+  describe("a turn that ended without its answer", () => {
+    const keptFile = (account = home) => path.join(account, "agy-tui-conversations.json")
+    const turnRec = () => JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+    const startRec = () => JSON.parse(fs.readFileSync(record, "utf8"))
+    const carriedTo = () => { const { args } = startRec(); return args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : null }
+    const madeId = () => `fake-conversation-${turnRec().pid}`
+    const BUSY = "⚠ Our servers are experiencing high traffic right now, please try again in a minute. (UNAVAILABLE (code 503): No capacity available for model gemini-3.1-pro-low on the server)"
+    const QUOTA = "⚠ RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 45m0s."
+    const REFUSED = "⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use."
+    const READ = { FAKE_TUI_CALL: JSON.stringify({ name: "read", arguments: { path: "a.txt" } }) }
+    const tools = [{ type: "function", function: { name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } } } } }]
+    // one request against an agy started with env; `on` is given it while
+    // it runs
+    const send = async (env, messages, { account = home, headers, on, stream } = {}) => {
+      fs.rmSync(record, { force: true })
+      fs.rmSync(`${record}.turn`, { force: true })
+      const was = {}
+      for (const [k, v] of Object.entries(env)) { was[k] = process.env[k]; process.env[k] = v }
+      try {
+        const cut = new AbortController()
+        const going = handle(account, "agy-tui://local/chat/completions", { method: "POST", ...(headers ? { headers } : {}), signal: cut.signal, body: JSON.stringify({ model: "gemini-3.1-pro-low", messages, tools, ...(stream ? { stream } : {}) }) })
+        if (on) return await on(going, cut)
+        const res = await going
+        return { status: res.status, message: (await res.json()).choices?.[0]?.message }
+      } finally {
+        for (const [k, v] of Object.entries(was)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+      }
+    }
+    const answered = (content) => ({ FAKE_TUI_ANSWER: content })
+    const user = (content) => ({ role: "user", content })
+    const result = (content) => ({ role: "tool", tool_call_id: "call_fake1", content })
+    // a chat up to a call's result, the step after it ending as env says:
+    // its messages, its conversation and what the step came to
+    const stepEnds = async (words, env, opts = {}) => {
+      const m = [{ role: "system", content: "Be brief." }, user(words)]
+      const first = await send({ ...READ, ...env }, m, { ...opts, on: undefined, stream: undefined })
+      expect(first.message.tool_calls).toHaveLength(1)
+      const id = madeId()
+      const { dir } = startRec()
+      const messages = [...m, first.message, result(`${words}: the file`)]
+      return { messages, id, dir, end: await send({}, messages, opts) }
+    }
+    // a streamed request its client leaves: what of it was heard
+    const cutOff = async (going, cut) => {
+      const res = await going
+      const body = res.text().catch(() => "")
+      cut.abort()
+      return body
+    }
+    // the client leaves once agy has the results and its step is coming
+    const leaves = (ms = 400) => async (going, cut) => {
+      going.catch(() => {})
+      const end = Date.now() + 5_000
+      fs.rmSync(`${record}.results`, { force: true })
+      while (!fs.existsSync(`${record}.results`) && Date.now() < end) await new Promise((r) => setTimeout(r, 20))
+      await new Promise((r) => setTimeout(r, ms))
+      return { left: await cutOff(going, cut) }
+    }
+    beforeAll(() => set("AGY_PATH", resumes))
+    afterAll(settled)
+
+    test("a step refused for no capacity or no quota goes on in the same conversation when the request comes again, again and again, and the chat goes on in it", async () => {
+      for (const [words, notice, status] of [["busy one", BUSY, 503], ["quota one", QUOTA, 429]]) {
+        const { messages, id, end } = await stepEnds(words, { FAKE_TUI_AFTER_CALL_NOTICE: notice })
+        expect(end.status).toBe(status)
+        // the same request twice more, refused both times
+        for (let i = 0; i < 2; i++) {
+          expect((await send({ FAKE_TUI_NOTICE: notice }, messages)).status).toBe(status)
+          expect(carriedTo()).toBe(id)
+          // nothing of the chat, which the conversation has
+          expect(turnRec().prompt).toBe(GO_ON_NOTE)
+        }
+        const last = await send(answered(`${words} done`), messages)
+        expect(last.message.content).toBe(`${words} done`)
+        expect(carriedTo()).toBe(id)
+        expect(turnRec().prompt).toBe(GO_ON_NOTE)
+        // and on from its answer, as from any other
+        await send(answered(`${words} more`), [...messages, last.message, user(`${words}, and then?`)])
+        expect(carriedTo()).toBe(id)
+        expect(turnRec().prompt).toBe(`${words}, and then?`)
+      }
+    }, 60_000)
+
+    test("the user's next message after a refused step is all the conversation is given", async () => {
+      const { messages, id } = await stepEnds("continue one", { FAKE_TUI_AFTER_CALL_NOTICE: BUSY })
+      await send(answered("continued"), [...messages, user("continue")])
+      expect(carriedTo()).toBe(id)
+      expect(turnRec().prompt).toBe("continue")
+    }, 30_000)
+
+    test("a stopped step: the next message goes on in the same conversation, what the client has of the reply typed once", async () => {
+      const { messages, id, end } = await stepEnds("stopped one", { FAKE_TUI_AFTER_CALL_HANG: "1", FAKE_TUI_AFTER_CALL_STEP: JSON.stringify({ status: 8, text: "I will now" }) }, { on: leaves(), stream: true })
+      expect(end.left).toContain("I will now")
+      const next = [...messages, { role: "assistant", content: "I will now" }, user("no, the other file")]
+      await send(answered("the other file it is"), next)
+      expect(carriedTo()).toBe(id)
+      const { prompt } = turnRec()
+      expect(prompt).toBe(turnOf(next.slice(-2), Infinity).prompt)
+      expect(prompt.split("I will now")).toHaveLength(2)
+      expect(prompt).not.toContain("stopped one")
+    }, 30_000)
+
+    test("a first message refused or stopped is sent again after the answer before it, not after itself", async () => {
+      const m1 = [user("again one")]
+      const a1 = (await send(answered("again answer"), m1)).message
+      const id = madeId()
+      const m2 = [...m1, a1, user("again two")]
+      for (let i = 0; i < 2; i++) {
+        expect((await send({ FAKE_TUI_NOTICE: BUSY }, m2)).status).toBe(503)
+        expect(carriedTo()).toBe(id)
+        expect(turnRec().prompt).toBe("again two")
+      }
+      // the user's next message instead: after the one that was refused
+      await send(answered("again both"), [...m2, user("again three")])
+      expect(carriedTo()).toBe(id)
+      expect(turnRec().prompt).toBe("again three")
+    }, 30_000)
+
+    test("a step that left a whole message or call behind is never gone on with: the client never had it, or sends it again", async () => {
+      const { messages, end } = await stepEnds("whole one", { FAKE_TUI_AFTER_CALL_NOTICE: BUSY, FAKE_TUI_AFTER_CALL_STEP: JSON.stringify({ status: 3, text: "Reading another file." }) })
+      expect(end.status).toBe(503)
+      await send(answered("whole again"), messages)
+      expect(carriedTo()).toBeNull()
+      expect(turnRec().prompt).toContain("whole one: the file")
+      // a call the client had, its wait given up for another chat's
+      set("AGY_TUI_MAX_PARKED", "1")
+      try {
+        const m = [user("given up one")]
+        const { message } = await send(READ, m, { headers: { "x-magpie-session": "one" } })
+        expect(message.tool_calls).toHaveLength(1)
+        await send(READ, [user("the other chat")], { headers: { "x-magpie-session": "two" } })
+        await send(answered("typed whole"), [...m, message, result("given up: the file")], { headers: { "x-magpie-session": "one" } })
+        expect(carriedTo()).toBeNull()
+        expect(turnRec().prompt).toContain("given up one")
+      } finally {
+        delete process.env.AGY_TUI_MAX_PARKED
+      }
+    }, 60_000)
+
+    test("a step that left a whole message behind after an answer: the chat goes on from that answer, as it was", async () => {
+      const m = [user("asked before")]
+      const a = (await send(answered("the answer before"), m)).message
+      const id = madeId()
+      const asked = [...m, a, user("asked after it")]
+      expect((await send({ FAKE_TUI_NOTICE: BUSY, FAKE_TUI_NOTICE_STEP: "Reading a file." }, asked)).status).toBe(503)
+      expect(carriedTo()).toBe(id)
+      await send(answered("gone on"), [...asked, user("go on")])
+      expect(carriedTo()).toBe(id)
+      const { prompt } = turnRec()
+      expect(prompt).toContain("asked after it")
+      expect(prompt).toContain("go on")
+      expect(prompt).not.toContain("asked before")
+    }, 60_000)
+
+    test("a call given up and taken out of the chat: the chat goes on from the answer before it, as it was", async () => {
+      set("AGY_TUI_MAX_PARKED", "1")
+      try {
+        const one = { headers: { "x-magpie-session": "back-one" } }
+        const m = [user("back one")]
+        const a = (await send(answered("back answer"), m, one)).message
+        const id = madeId()
+        const asked = [...m, a, user("back two")]
+        expect((await send(READ, asked, one)).message.tool_calls).toHaveLength(1)
+        expect(carriedTo()).toBe(id)
+        await send(READ, [user("a chat beside it")], { headers: { "x-magpie-session": "back-two" } })
+        await send(answered("back again"), [...asked, user("back three")], one)
+        expect(carriedTo()).toBe(id)
+        const { prompt } = turnRec()
+        expect(prompt).toContain("back two")
+        expect(prompt).toContain("back three")
+        expect(prompt).not.toContain("back one")
+      } finally {
+        delete process.env.AGY_TUI_MAX_PARKED
+      }
+    }, 60_000)
+
+    test("a call cut off while its arguments came was never the client's: the next message goes on without it", async () => {
+      const m = [user("half a call")]
+      const left = await send({ ...READ, FAKE_TUI_CALL_GROW_MS: "20000" }, m, {
+        stream: true,
+        on: async (going, cut) => {
+          going.catch(() => {})
+          const end = Date.now() + 8_000
+          while (!fs.existsSync(`${record}.turn`) && Date.now() < end) await new Promise((r) => setTimeout(r, 20))
+          await new Promise((r) => setTimeout(r, 1200))
+          return { id: madeId(), heard: await cutOff(going, cut) }
+        },
+      })
+      expect(left.heard).not.toContain("tool_calls")
+      await send(answered("without it"), [...m, user("never mind, say hi")])
+      expect(carriedTo()).toBe(left.id)
+      expect(turnRec().prompt).toBe("never mind, say hi")
+    }, 30_000)
+
+    test("never another account's or another session's, nor a chat edited before the step; the first account goes on in its own", async () => {
+      const other = path.join(state, "agy-tui", "accounts", "5031503150315031")
+      fs.mkdirSync(path.dirname(tokenFile(other)), { recursive: true })
+      fs.writeFileSync(tokenFile(other), "")
+      const one = { headers: { "x-magpie-session": "scope-one" } }
+      const { messages, id } = await stepEnds("apart one", { FAKE_TUI_AFTER_CALL_NOTICE: BUSY }, one)
+      // the same request, moved to another account: that account's own
+      await send({ FAKE_TUI_NOTICE: BUSY }, messages, { ...one, account: other })
+      expect(carriedTo()).toBeNull()
+      expect(turnRec().prompt).toContain("apart one: the file")
+      expect(turnRec().conversation ?? null).not.toBe(id)
+      // another session with the same words
+      await send(answered("two's"), messages, { headers: { "x-magpie-session": "scope-two" } })
+      expect(carriedTo()).toBeNull()
+      // the user's message, the call's result or the instructions changed
+      for (const [i, m] of [[0, { role: "system", content: "Be long." }], [1, user("apart one, edited")], [3, result("another file")]]) {
+        await send(answered("edited"), [...messages.with(i, m), user("go on")], one)
+        expect(carriedTo()).toBeNull()
+      }
+      // back on the first account: where it was
+      await send(answered("one's"), [...messages, user("go on")], one)
+      expect(carriedTo()).toBe(id)
+      expect(turnRec().prompt).toBe("go on")
+    }, 60_000)
+
+    test("a refusal that may be about the chat itself isn't gone on with, nor what was kept before it", async () => {
+      const { messages, end } = await stepEnds("refused one", { FAKE_TUI_AFTER_CALL_NOTICE: REFUSED })
+      expect(end.status).toBe(400)
+      await send(answered("refused again"), messages)
+      expect(carriedTo()).toBeNull()
+      const b = await stepEnds("refused two", { FAKE_TUI_AFTER_CALL_NOTICE: BUSY })
+      expect((await send({ FAKE_TUI_NOTICE: REFUSED }, b.messages)).status).toBe(400)
+      expect(carriedTo()).toBe(b.id)
+      await send(answered("refused whole"), b.messages)
+      expect(carriedTo()).toBeNull()
+      expect(turnRec().prompt).toContain("refused two: the file")
+    }, 60_000)
+
+    test("the eighth request to come again has its chat typed whole", async () => {
+      const { messages, id } = await stepEnds("eighth one", { FAKE_TUI_AFTER_CALL_NOTICE: BUSY })
+      const went = []
+      for (let i = 0; i < 8; i++) {
+        await send({ FAKE_TUI_NOTICE: BUSY }, messages)
+        went.push(carriedTo())
+      }
+      expect(went).toEqual([...Array(7).fill(id), null])
+    }, 90_000)
+
+    test("kept across a restart, under hashes alone; its agy is gone, and so are its files once it is dropped", async () => {
+      const { messages, id, dir } = await stepEnds("restarted step", { FAKE_TUI_AFTER_CALL_NOTICE: BUSY })
+      const pid = Number(id.split("-").at(-1))
+      await settled()
+      expect(() => process.kill(pid, 0)).toThrow()
+      const saved = fs.readFileSync(keptFile(), "utf8")
+      expect(saved).not.toContain("restarted step")
+      expect(JSON.parse(saved).kept.find((e) => e.id === id)).toMatchObject({ stopped: "step" })
+      const again = await import("./index.mjs?stopped-restarted")
+      set("FAKE_TUI_ANSWER", "after the restart")
+      const res = await again.handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", messages, tools }), signal: new AbortController().signal })
+      expect((await res.json()).choices[0].message.content).toBe("after the restart")
+      delete process.env.FAKE_TUI_ANSWER
+      expect(carriedTo()).toBe(id)
+      expect(turnRec().prompt).toBe(GO_ON_NOTE)
+      expect(startRec().dir).toBe(dir)
+      await again.settled()
+      // kept no longer than the others: past a day it goes, its files too
+      const other = path.join(state, "agy-tui", "accounts", "5032503250325032")
+      const brain = path.join(other, ".gemini", "antigravity-cli", "brain", "old-stopped")
+      fs.mkdirSync(brain, { recursive: true })
+      saveKept(other, new Map([[chatKey(messages), { id: "old-stopped", at: Date.now() - 25 * 3600_000, stopped: "step", base: 2, ...keptReplies([]) }]]))
+      expect(await carriedOn(other, messages, { agy: resumes, tools })).toBeNull()
+      await settled()
+      expect(fs.existsSync(brain)).toBe(false)
+    }, 60_000)
   })
 
   test("tools turned off, or none, start agy as before; a magpie whose terminal has no tools is told to update", async () => {
