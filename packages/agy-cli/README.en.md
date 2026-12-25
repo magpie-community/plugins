@@ -110,7 +110,13 @@ channel: Antigravity's models over ACP. The differences:
   answered, gets no new session either: the session is resumed with
   `session/resume` at the rows both sides still share, and only what
   follows is sent, unless that is over 64 KiB or over half the
-  conversation, which replays as before. agy cuts
+  conversation, which replays as before. A step of a tool loop that
+  Antigravity refused for now (429, 503, 504) or that ran past the time
+  limit, and a new message refused in a chat that has a history, go on the
+  same way when the client asks again or the user types on: only that step's
+  tool results, or that message, are sent once more. After eight failures in
+  a row, a second time-out in a row, or once what was sent twice is over half
+  the conversation, a new session is opened and the history replays. agy cuts
   one prompt at 128 KiB, so with agy 1.5.17 or later a longer replay (or a
   long paste) goes in over as many prompts as it takes, each but the last
   cancelled before the model answers it, up to the model's window

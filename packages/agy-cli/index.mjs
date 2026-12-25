@@ -5335,7 +5335,12 @@ class Proc {
     this.expectedMessages = messages.map((message) => ({ ...message }))
     turn.rowMarks?.push(this.expectedMessages.slice())
     // the results agy took so far are in these rows (parkRebase)
-    for (const call of turn.calls) if (call.mcpResponded) call.marked = true
+    for (const call of turn.calls) {
+      if (call.mcpResponded) call.marked = true
+      if (call.result) call.answeredIn ??= messages.length
+    }
+    // the model answered: what failed before is behind it (parkFailed)
+    if (this.failed) this.failed.tries = 0
     parkStep(this)
   }
 
@@ -5386,6 +5391,7 @@ class Proc {
       // Content a cancelled turn never delivered still belongs to the session.
       // So do the late results of a turn that ended on its reply (plugins#1961).
       let promptParts = mergePromptParts(mergePromptParts(this.lateUnsent, this.unsentPrompt), toPromptParts(content))
+      turn.openedLate = !!(this.lateUnsent || this.unsentPrompt)
       this.unsentPrompt = this.lateUnsent = null
       let usage = null
       let lateCalls = null
@@ -5472,13 +5478,14 @@ class Proc {
         }
         if (!late.length) {
           await logWatch.close()
+          if (this.failed) this.failed.tries = 0
           turn.complete({ ...(result ?? {}), usage })
           return
         }
         turn.arm()
         await turn.waitLate()
         if (turn.done) return
-        for (const call of late) call.lateDelivered = true
+        for (const call of late) call.lateDelivered = call.latePrompted = true
         if (turn.saidSinceCall && !turn.cancelRequested) {
           // The model has already answered since its last client call, and
           // the client has that text. A follow-up prompt here would add a
@@ -5500,7 +5507,11 @@ class Proc {
         return
       }
       if (isDisabledRefusal(error)) holdDisabled(this.home, this.signIn ?? inAccount(this.home, () => storedSignInNow()))
-      if (error instanceof AgentTurnError && error.keepProcess !== false && !this.dead && !turn.calls.length) {
+      // A step of a tool loop is parked at its request (parkFailed), and this
+      // agy goes: its retry brings the step's results, which no call here
+      // waits for any more.
+      const parkedStep = (turn.calls.length || endsWithResults(this.expectedMessages)) && parkFailed(this, turn, error)
+      if (!parkedStep && error instanceof AgentTurnError && error.keepProcess !== false && !this.dead && !turn.calls.length) {
         // agy kept the session; a retry of the same request continues in it.
         this.expectedMessages = turn.baseHistory
         // the conversation's opening failed: its retry is that opening again,
@@ -5713,7 +5724,9 @@ class Proc {
       if (turn.promptInFlight || this.seeding) this.conn.notify("session/cancel", { sessionId })
       const reset = /(?:quota will reset after|resets in) ((?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?)/i.exec(fallback)?.[1]
       const message = `agy bridge: Antigravity safety pre-check was rate limited (code 429)${reset ? `. Your quota will reset after ${reset}.` : ""}`
-      this.fail(withReset(new AgentTurnError(message, "rate_limit_error"), message)).catch(() => {})
+      const error = withReset(new AgentTurnError(message, "rate_limit_error"), message)
+      parkFailed(this, turn, error)
+      this.fail(error).catch(() => {})
     }
     const scan = async () => {
       if (!cursor) return
@@ -5790,20 +5803,25 @@ class Proc {
       waited_ms: turn.promptSentAt != null ? Date.now() - turn.promptSentAt : null,
       detail,
     }, "no_capacity")
-    turn.fail(new AgentTurnError(`agy bridge: Antigravity has no capacity for this model now: ${detail}`, "overloaded_error"))
+    const error = new AgentTurnError(`agy bridge: Antigravity has no capacity for this model now: ${detail}`, "overloaded_error")
+    parkFailed(this, turn, error)
+    turn.fail(error)
     dropFromPool(this)
     this.stop().catch(() => {})
   }
 
   refuseTurn(turn, detail) {
     if (this.turn !== turn || turn.done) return
-    turn.fail(this.#formatAgentError(detail))
+    const error = this.#formatAgentError(detail)
+    parkFailed(this, turn, error)
+    turn.fail(error)
     dropFromPool(this)
     this.stop().catch(() => {})
   }
 
   timeoutTurn(turn, error) {
     if (this.turn !== turn || turn.done) return
+    parkFailed(this, turn, error, true)
     turn.fail(error)
     dropFromPool(this)
     this.stop().catch(() => {})
@@ -5882,6 +5900,8 @@ class Proc {
       rawResultKey: null,
       deferred: false,
       lateDelivered: false,
+      latePrompted: false, // the late result went in with a prompt of its own
+      answeredIn: null, // how many messages the request that brought its result had
       deadline: null,
       stillRunning: 0,
       clientSeen: false,
@@ -6973,6 +6993,7 @@ function writeParked(proc, midTurn, rebase = null, keepFolder = true) {
     ...rebase ? {
       rebase: true, count: rebase.rows.length, beyond: !!rebase.beyond,
       requestHash: digest(historyKey(rebase.messages)), requestCount: rebase.messages.length,
+      ...rebase.failed ? { failed: rebase.failed, requestBlocks: contentBlocks(rebase.messages.at(-1)).length } : {},
       stopping: true, holder: { pid: proc.child?.pid ?? null, host: HOST_ID },
       workspaceOwner: proc.workspaceOwner,
     }
@@ -7085,7 +7106,7 @@ async function rebaseHolderGone(resume) {
 // client's history begins with, and the next acquire resumes it in its own
 // folder and sends what the client has after them (renderRebasedParts).
 // False when there are no such rows; the caller then replays, as before.
-function parkRebase(proc, turn, messages, history, opts, convKey) {
+function parkRebase(proc, turn, messages, history, opts, convKey, failed = null) {
   if (!proc.resumable || !proc.sessionId || !proc.hasSentFirstTurn || proc.historyInvalid || proc.seeding ||
     proc.dead || proc.stopping || proc.retiring || proc.convKey !== convKey ||
     proc.workDir !== opts.workDir || proc.media !== opts.media || proc.search !== !!opts.search ||
@@ -7106,12 +7127,69 @@ function parkRebase(proc, turn, messages, history, opts, convKey) {
   const rows = sessionPrefix(proc, turn, messages, messages.length - 1)
   if (!rows) return null
   if (rebaseTailTooBig(messages, rows.length, history.length)) return null
+  // A row whose results stand elsewhere in the session, or nowhere yet: those
+  // of a call that outran agy's deadline (deferCall), which agy hasn't taken
+  // or was handed in a prompt after the row. The note a resumed session opens
+  // with would have the model pass them over.
+  if (turn?.calls?.some((call) => call.deferred && call.answeredIn != null && call.answeredIn <= rows.length && (!call.lateDelivered || call.latePrompted))) return null
+  // So with results an earlier turn left for this one's prompt (lateUnsent):
+  // the rows must go past that prompt, into what the model said to it.
+  if (turn?.openedLate && !rows.slice(turn.baseHistory.length).some((row) => row.role === "assistant")) return null
   // the session holds a step past the rows the client never kept
   const expected = Array.isArray(proc.expectedMessages) ? proc.expectedMessages : []
   const beyond = rows.length < expected.length || !samePrefix(expected, rows, rows.length)
-  writeParked(proc, false, { rows, beyond, messages })
+  writeParked(proc, false, { rows, beyond, messages, failed })
   proc.rebaseParked = true
   return rows
+}
+
+// Whether a turn's error says only that Antigravity didn't answer for now: a
+// quota or rate limit (429), no capacity (503) or its own time limit (504).
+// Not one that may be about the conversation itself (a 400, a 500, a content
+// filter, a reply that ended empty twice), which a new session may get past,
+// nor one about the sign-in or the account.
+function failsForNow(error) {
+  if (!(error instanceof AgentTurnError) || error.keepProcess === false) return false
+  if (error.kind === "rate_limit_error" || error.kind === "overloaded_error") return true
+  return error.kind === "api_error" && ([503, 504].includes(error.httpStatus) || /\((?:code|HTTP) 50[34]\)/.test(error.message))
+}
+
+// The client's last messages answer the model's tool calls.
+function endsWithResults(messages) {
+  return Array.isArray(messages) && trailingMessages({ messages }).messages
+    .some((message) => Array.isArray(message.content) && message.content.some((block) => block?.type === "tool_result"))
+}
+
+// How often in a row a session is gone on with after its turn failed.
+const FAILED_TRIES = 8
+
+// A turn that failed for now (failsForNow), or that agy never ended
+// (timedOut), is parked at its request before its agy is stopped, as a
+// session a request left is (parkRebase): the same request come again, or the
+// user's next message after it, resumes the session and brings only what
+// follows the rows it holds. Before, its session was dropped with its agy, and
+// each further try sent the whole conversation again into a new one.
+// What comes again stands in the session twice, so once those copies are over
+// half the conversation a new session is opened, and so it is when the session
+// itself may be the trouble: FAILED_TRIES failures in a row, or a turn agy
+// never ended in a session gone on with already.
+function parkFailed(proc, turn, error, timedOut = false) {
+  if (proc.turn !== turn || turn.done || turn.cancelRequested || proc.rebaseParked) return false
+  // a call the client has still to answer: its results come back to that
+  if (turn.hasPendingMcp()) return false
+  if (!timedOut && !failsForNow(error)) return false
+  const messages = proc.expectedMessages
+  if (!Array.isArray(messages) || messages.length < 2) return false
+  const { history } = trailingMessages({ messages })
+  const size = (rows) => Buffer.byteLength(JSON.stringify(rows))
+  const tries = (proc.failed?.tries ?? 0) + 1
+  const bytes = (proc.failed?.bytes ?? 0) + size(messages.slice(history.length))
+  if (tries >= FAILED_TRIES || (timedOut && tries > 1) || bytes * 2 > size(messages)) return false
+  const rows = parkRebase(proc, turn, messages.slice(), history, proc, proc.convKey, { tries, bytes })
+  if (!rows) return false
+  proc.forgetCalls(turn)
+  logSessionEvent(proc, proc.sessionReason ?? null, { rows: rows.length, messages: messages.length, tries, timed_out: timedOut }, "failed_kept")
+  return true
 }
 
 // Only a folder this bridge makes: the state file is never a way to run agy
@@ -7124,13 +7202,24 @@ function resumeWorkspace(workspace) {
 }
 
 // A rebase entry (parkRebase) is the request's that left the session: the
-// messages go on from all of it.
+// messages go on from all of it. After a turn that failed (parkFailed) the
+// user's next message may stand in the request's own last one, after what it
+// had (requestBlocks): a client joins two user messages in a row.
 function rebaseRequestTakes(entry, opts) {
   const messages = opts.messages
-  return Array.isArray(messages) && Number.isSafeInteger(entry.count) && entry.count >= 1 &&
-    entry.count < messages.length && Number.isSafeInteger(entry.requestCount) &&
-    entry.requestCount >= entry.count && entry.requestCount <= messages.length &&
-    entry.requestHash === digest(historyKey(messages.slice(0, entry.requestCount)))
+  if (!Array.isArray(messages) || !Number.isSafeInteger(entry.count) || entry.count < 1 ||
+    entry.count >= messages.length || !Number.isSafeInteger(entry.requestCount) ||
+    entry.requestCount < entry.count || entry.requestCount > messages.length) return false
+  const request = messages.slice(0, entry.requestCount)
+  if (entry.requestHash === digest(historyKey(request))) return true
+  const last = request.at(-1)
+  const blocks = contentBlocks(last)
+  if (!(entry.requestBlocks >= 1) || entry.requestBlocks >= blocks.length) return false
+  return entry.requestHash === digest(historyKey([...request.slice(0, -1), { ...last, content: blocks.slice(0, entry.requestBlocks) }]))
+}
+
+function contentBlocks(message) {
+  return Array.isArray(message?.content) ? message.content : [{ type: "text", text: String(message?.content ?? "") }]
 }
 
 // Why no parked session was taken goes in `miss.reason`: counts and names
@@ -7209,6 +7298,7 @@ function takeParked(convKey, opts, miss = {}) {
       sessionId: entry.sessionId, expectedMessages: prefix, workspace, restartNote, rebase: true, beyond: entry.beyond !== false,
       holder: entry.holder ?? null,
       workspaceOwner: entry.workspaceOwner,
+      failed: Number.isSafeInteger(entry.failed?.tries) && Number.isSafeInteger(entry.failed?.bytes) ? entry.failed : null,
     }
   }
   // A step parked mid-turn is taken only by its results: the request goes
@@ -7926,7 +8016,8 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
   // traced to the check that failed (#1058). Counts only, never content.
   proc.sessionReason = why
   proc.resumedStep = !!(proc.resumed && resume?.step)
-  proc.resumedRebase = proc.resumed && resume?.rebase ? { beyond: resume.beyond } : null
+  proc.resumedRebase = proc.resumed && resume?.rebase ? { beyond: resume.beyond, failed: !!resume.failed } : null
+  proc.failed = proc.resumed && resume?.failed ? { ...resume.failed } : null
   logSessionEvent(proc, why, {
     fresh: !!isFreshConversation, resumed: !!proc.resumed, spare: !!spare,
     parked: !!resume, history: Array.isArray(opts.history) ? opts.history.length : null,
@@ -12216,15 +12307,17 @@ function rebaseAnchor(rows) {
 // `after`, and, when `anchor` is given (those rows), steps of
 // its own past them that the client never kept: the prompt says where the
 // two part. What the client has after the rows goes in as the replay
-// renders it, with the request's own messages as the current turn.
-function renderRebasedParts(after, currentCount, anchor = null) {
+// renders it, with the request's own messages as the current turn. failed: a
+// step that failed for now left them there (parkFailed), not the user.
+function renderRebasedParts(after, currentCount, anchor = null, failed = false) {
   const count = Math.max(0, Math.min(currentCount, after.length))
   const tail = after.slice(0, after.length - count)
   const current = after.slice(after.length - count)
   const hasResults = current.some((message) => Array.isArray(message.content) &&
     message.content.some((block) => block?.type === "tool_result"))
   const note = anchor
-    ? `Everything in this session after ${rebaseAnchor(anchor)} is not in the client's conversation (the user interrupted or rewrote it); treat it as never done. `
+    ? `Everything in this session after ${rebaseAnchor(anchor)} ${failed ? "was cut off before it was done"
+      : "is not in the client's conversation (the user interrupted or rewrote it)"}; treat it as never done. `
     : ""
   if (!tail.length) {
     const parts = hasResults ? renderResumedStepParts(current) : renderContinuedTurnParts(current)
@@ -13940,10 +14033,10 @@ async function beginTurn(proc, history, body, callerWorkDir, workDir, model, sel
     proc.resumedStep = false
     baseParts = renderResumedStepParts(messages.slice(history.length))
   } else if (!isFirstTurn && proc.resumedRebase) {
-    const { beyond } = proc.resumedRebase
+    const { beyond, failed } = proc.resumedRebase
     proc.resumedRebase = null
     baseParts = renderRebasedParts(messages.slice(history.length), trailingMessages(body).messages.length,
-      beyond ? history : null)
+      beyond ? history : null, failed)
   } else if (!isFirstTurn) {
     baseParts = renderContinuedTurnParts(flattened
       ? [flattened, ...messages.slice(1)]
