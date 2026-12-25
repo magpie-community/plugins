@@ -5,6 +5,9 @@ import {
   credentialsOf,
   originOf,
   readCappedResponseText,
+  redactDiagnosticBody,
+  redactDiagnosticHeaders,
+  redactDiagnosticURL,
   redactText,
   trustedServiceURL,
   trustedURL,
@@ -131,4 +134,52 @@ test("readCappedResponseText：流式读取超过上限时立即取消", async (
     /metadata exceeds 1 MiB/,
   );
   assert.ok(pulls <= 30, `read too far: ${pulls} chunks`);
+});
+
+test("诊断脱敏：URL、请求头、请求体保留定位信息并移除凭证与提示词", () => {
+  const url = redactDiagnosticURL(
+    "https://llm-api.atomgit.com/v1/chat/completions?access_token=short-secret&model=glm5.3-flash",
+  );
+  assert.match(url, /https:\/\/llm-api\.atomgit\.com\/v1\/chat\/completions/);
+  assert.match(url, /model=glm5\.3-flash/);
+  assert.match(url, /access_token=xxxxx/);
+  assert.doesNotMatch(url, /short-secret/);
+
+  const headers = redactDiagnosticHeaders(new Headers({
+    authorization: "Bearer short-token",
+    "x-atomcode-sig": "v1:" + "a".repeat(64),
+    "x-atomcode-ver": "5.3.1",
+    "user-agent": "atomcode/5.3.1",
+    "x-atomcode-session-id": "session-123",
+    "x-custom-note": "Bearer embedded-token",
+  }));
+  assert.match(headers, /authorization: xxxxx/);
+  assert.match(headers, /x-atomcode-sig: xxxxx/);
+  assert.match(headers, /x-custom-note: Bearer xxxxx/);
+  assert.match(headers, /x-atomcode-ver: 5\.3\.1/);
+  assert.match(headers, /user-agent: atomcode\/5\.3\.1/);
+  assert.match(headers, /x-atomcode-session-id: session-123/);
+  assert.doesNotMatch(headers, /short-token|embedded-token/);
+  assert.doesNotMatch(headers, new RegExp("a".repeat(64)));
+
+  const body = redactDiagnosticBody(JSON.stringify({
+    model: "glm5.3-flash",
+    max_tokens: 100,
+    stream: true,
+    access_token: "short-secret",
+    messages: [{ role: "user", content: "private prompt" }],
+  }));
+  const parsed = JSON.parse(body);
+  assert.equal(parsed.model, "glm5.3-flash");
+  assert.equal(parsed.max_tokens, 100);
+  assert.equal(parsed.stream, true);
+  assert.equal(parsed.access_token, "xxxxx");
+  assert.equal(parsed.messages[0].content, "[redacted-prompt]");
+  assert.doesNotMatch(body, /short-secret|private prompt/);
+
+  const response = redactDiagnosticBody(
+    JSON.stringify({ message: "Forbidden: access disabled by request policy", code: "ATOMCODE_403" }),
+  );
+  assert.match(response, /access disabled by request policy/);
+  assert.match(response, /ATOMCODE_403/);
 });

@@ -103,10 +103,117 @@ export function redactText(value, max = 200) {
   return String(value ?? "")
     .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "[redacted]")
     .replace(/\bBearer\s+[^\s,;"']+/gi, "Bearer [redacted]")
-    .replace(/\b((?:access|refresh|id)_token)\s*[:=]\s*[^\s,;"']+/gi, "$1=[redacted]")
+    .replace(/\b((?:access|refresh|id)_token)\s*[:=]\s*[^\s,;"'&]+/gi, "$1=[redacted]")
     .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[redacted-email]")
     .replace(/\b[A-Za-z0-9_-]{48,}\b/g, "[redacted]")
     .slice(0, max);
+}
+
+/** Mask applied to credentials in diagnostic records and redacted reports. */
+const REDACTED = "xxxxx";
+
+/** Redact credentials in diagnostic text, using the same mask as headers and body. */
+function redactDiagnosticText(value, max = 200) {
+  return redactText(value, max)
+    .replace(/Bearer \[redacted\]/gi, `Bearer ${REDACTED}`)
+    .replace(/\[redacted-email\]/g, REDACTED)
+    .replace(/\[redacted\]/g, REDACTED);
+}
+
+/** Header names whose value is a credential or a derived signature. */
+const SENSITIVE_HEADER =
+  /^(?:authorization|proxy-authorization|cookie|set-cookie|x-atomcode-sig|x-atomcode-token|x-api-key|api-key|apikey|x-auth-token|x-access-token|authentication)$/i;
+
+/** Body key names whose value is a credential, not a request parameter. */
+const SENSITIVE_BODY_KEY =
+  /(?:^|_|-)(?:access|refresh|id)?_?token$|^token$|^api[_-]?key$|^apikey$|secret|password|authorization|cookie|signature|x-atomcode-sig|master[_-]?key/i;
+
+const SENSITIVE_QUERY_KEY = /token|key|secret|sig|auth|password|credential/i;
+
+/** Redact credentials embedded in a URL without hiding its endpoint. */
+export function redactDiagnosticURL(value) {
+  const textValue = String(value ?? "");
+  if (!textValue) return "";
+  try {
+    const url = new URL(textValue);
+    for (const [key] of [...url.searchParams]) {
+      if (SENSITIVE_QUERY_KEY.test(key)) url.searchParams.set(key, REDACTED);
+    }
+    return redactDiagnosticText(url.href, 500);
+  } catch {
+    return redactDiagnosticText(textValue, 500);
+  }
+}
+
+/** Render headers as readable, credential-free lines for diagnostics. */
+export function redactDiagnosticHeaders(headers) {
+  const entries = headers instanceof Headers
+    ? [...headers.entries()]
+    : headers && typeof headers === "object"
+      ? Object.entries(headers)
+      : [];
+  return entries
+    .slice(0, 40)
+    .map(([name, value]) => {
+      const key = String(name);
+      const raw = String(value ?? "").replace(/[\r\n]+/g, " ");
+      const masked = SENSITIVE_HEADER.test(key) ||
+        /token|secret|key|sig|password|credential/i.test(key);
+      return `${key}: ${masked ? REDACTED : redactDiagnosticText(raw, 300)}`;
+    })
+    .join("\n");
+}
+
+function redactJsonValue(value, inMessageList = false) {
+  if (Array.isArray(value)) {
+    return value.map((item) => {
+      const promptMessage =
+        item && typeof item === "object" && !Array.isArray(item) &&
+        Object.hasOwn(item, "role") && Object.hasOwn(item, "content");
+      return redactJsonValue(item, promptMessage);
+    });
+  }
+  if (!value || typeof value !== "object") return value;
+  const out = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (SENSITIVE_BODY_KEY.test(key)) out[key] = REDACTED;
+    else if (/^prompt$/i.test(key)) out[key] = "[redacted-prompt]";
+    else if (inMessageList && /^content$/i.test(key)) out[key] = "[redacted-prompt]";
+    else out[key] = redactJsonValue(entry);
+  }
+  return out;
+}
+
+/**
+ * A redacted request/response body for diagnostics: keeps the shape (model,
+ * stream, usage, error codes) while removing credentials, emails and prompts.
+ */
+export function redactDiagnosticBody(value, max = 1200) {
+  if (value === undefined || value === null) return "";
+  let raw;
+  if (typeof value === "string") raw = value;
+  else if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    raw = Buffer.from(value).toString("utf8");
+  } else if (typeof value === "object") {
+    try {
+      raw = JSON.stringify(value);
+    } catch {
+      return "[unreadable body]";
+    }
+  } else {
+    raw = String(value);
+  }
+  if (!raw) return "";
+  let redacted;
+  try {
+    redacted = JSON.stringify(redactJsonValue(JSON.parse(raw)));
+  } catch {
+    redacted = raw.replace(
+      /\b(access_token|refresh_token|id_token|api_key|apikey|client_secret|password|authorization)\s*["']?\s*[:=]\s*["']?[^\s,;"'}&]+/gi,
+      `$1=${REDACTED}`,
+    );
+  }
+  return redactDiagnosticText(redacted, max);
 }
 
 /** The useful message from an upstream JSON error, never the raw body. */
@@ -115,7 +222,7 @@ export function upstreamMessage(text, token) {
     const body = JSON.parse(String(text ?? ""));
     const message = [body?.message, body?.error_description, body?.error, body?.code]
       .find((field) => typeof field === "string" && field);
-    if (message) return redactText(token?.length >= 8 ? message.split(token).join("[redacted]") : message);
+    if (message) return redactDiagnosticText(token?.length >= 8 ? message.split(token).join(REDACTED) : message);
   } catch {
     /* not JSON */
   }

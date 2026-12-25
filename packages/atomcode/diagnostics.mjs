@@ -196,7 +196,23 @@ export async function diagnosticsSnapshot({
         }
       : undefined,
     version: version ?? state?.versionSource,
-    lastError: account?.lastError,
+    lastError: account?.lastError
+      ? Object.fromEntries(
+          [
+            "category",
+            "status",
+            "message",
+            "at",
+            "url",
+            "method",
+            "requestHeaders",
+            "requestBody",
+            "responseBody",
+          ]
+            .filter((key) => account.lastError[key] !== undefined)
+            .map((key) => [key, account.lastError[key]]),
+        )
+      : undefined,
     selfCheck: account?.selfCheck,
     config: {
       locale: config.locale,
