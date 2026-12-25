@@ -80,7 +80,8 @@ test("a sign-in WorkBuddy never confirms ends at its deadline", async () => {
   const r = await (await _internal.browserSignIn(site)).callback()
   expect(r.type).toBe("failed")
   expect(r.error).toContain('answered "not finished yet" for 0 minutes')
-  expect(r.error).toContain("sign out on www.workbuddy.cn or use a private window")
+  expect(r.error).toContain("open the sign-in page in a private window")
+  expect(r.error).not.toContain("sign out")
 })
 
 test("a sign-in whose page WorkBuddy confirmed, but whose account it never named, says it timed out", async () => {

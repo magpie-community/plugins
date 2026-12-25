@@ -4276,7 +4276,7 @@ async function poll(site, path, headers, retry, deadline, signal, page = "") {
       if (notYet && page)
         throw new Error(
           `${site.name} answered "not finished yet" for ${mins} minutes (${notYet} checks): its page never finished this sign-in. ` +
-            `If the page said you were signed in without asking you to, sign out on ${page} or use a private window, then sign in again.`,
+            `If the page said you were signed in without asking you to, sign in again and open the sign-in page in a private window.`,
         )
       throw new Error(`${site.name} didn't confirm the sign-in within ${mins} minutes; sign in again`)
     }
