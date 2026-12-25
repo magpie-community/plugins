@@ -383,18 +383,23 @@ turn); the models a client gets remain agy's decision.
 
 ## Install
 
-From the Magpie community plugins: find "Antigravity (local agy CLI)" on
-Magpie's Plugins page and install it, or run:
+Magpie doesn't offer this plugin to new users: it was never published to npm,
+so Discover on the Plugins page doesn't list it and `magpie plugin add` refuses
+it. New users install [Antigravity (agy TUI)](../agy-tui) instead, on the
+Plugins page or with:
 
 ```sh
-magpie plugin add @magpie-community/opencode-agy-cli-auth
+magpie plugin add @magpie-community/opencode-agy-tui-auth
 ```
 
-The provider id is `agy-cli`, so models are named `agy-cli/<model>`. The
-default concurrency is 16; change it under Concurrency on Magpie's Providers
-page (0 means no limit).
+Whoever has this plugin keeps it: Magpie updates it from this repo's `dist`
+branch, not from npm.
 
-After installing, sign in from Magpie; no terminal needed.
+This plugin's provider id is `agy-cli`, so models are named `agy-cli/<model>`.
+The default concurrency is 16; change it under Concurrency on Magpie's
+Providers page (0 means no limit).
+
+Sign in from Magpie; no terminal needed.
 
 ## Usage
 
