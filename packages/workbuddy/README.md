@@ -170,24 +170,37 @@ token, ends in a 401 that says to sign in again (Providers → WorkBuddy →
 this account's Sign in again in magpie; WorkBuddy desktop for a desktop
 sign-in). The plugin marks the account expired in magpie
 (`X-Magpie-Sign-In: expired`, usage's `signIn`) only on WorkBuddy's word
-that the sign-in is gone: the refresh token refused (401, `invalid_grant`),
+that the sign-in is gone: the refresh token refused as `invalid_grant`,
 or the access token refused (`WWW-Authenticate: … error="invalid_token"`)
 with no refresh token left to renew it with or just after renewing. A
 failed renewal for another reason, or a bare 401 without `invalid_token`,
 leaves the account as it is; a desktop sign-in is never marked. A 401
 after a renewal takes a mark off (`renewed`).
 
-Since 0.2.72 a refresh WorkBuddy says is gone — 12153, `refresh token
-revoked` on a 401, or `invalid_grant` — marks the account and keeps the mark
-in `state.json`: its requests are answered 401 unsent, its usage card and
-check-in say so, and a restart doesn't try it again. The mark is dropped
-when the account is signed in again (other tokens); a network error, a
-timeout, a 429 or a 5xx marks nothing.
+Since 0.2.72 a refresh WorkBuddy says is gone (its words: 0.2.89 below) marks
+the account and keeps the mark in `state.json`: its requests are answered 401
+unsent, its usage card and check-in say so, and a restart doesn't try it
+again. The mark is dropped when the account is signed in again (other tokens);
+a network error, a timeout, a 429 or a 5xx marks nothing.
 
 Since 0.2.74 an unsent answer says so: it keeps WorkBuddy's words from the
 first refusal and adds `first at <time>; not sent to WorkBuddy`, so in
 magpie's routing records a repeat reads apart from a new refusal. The first
 refusal's answer has no such words.
+
+Since 0.2.89 it is WorkBuddy's words that say a sign-in is gone, not its code:
+`invalid_grant`, or `revoked` with code 12153 or on a 401. 12153 says only
+that a refresh failed and its text says why, so a passing fault under it
+signed the account out until the user signed in again. A refresh refused in
+other words leaves the account as it is: its access token goes on, and the
+refresh is asked again after 1, 2, 4, 8 and 16 minutes. The same words six
+times in a row (or any twelve) end the asking: the refresh token is kept, but
+not asked for again until the account is signed in again or magpie restarts,
+and the account is shown as needing a sign-in once WorkBuddy refuses its
+access token as well. A mark an older version kept in `state.json` for such
+words is dropped, and its sign-in tried again. Requests that waited for a
+renewal which was refused take that refusal rather than spending the token
+again.
 
 Since 0.2.81 a renewal in a request is made only under magpie's renewal
 lock of the account. When magpie can't take the lock, or can't read the
