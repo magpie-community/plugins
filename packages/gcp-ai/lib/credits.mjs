@@ -70,8 +70,41 @@ const isoDate = (value) => {
 // https://docs.cloud.google.com/free/docs/free-cloud-features
 // The Console still lists it as Available. An older one pays as before.
 const TRIAL_WITHOUT_GEMINI = Date.parse("2026-11-16")
-const cannotPay = (credit) => (/^FreeTrial/i.test(credit.id ?? "") || /\bfree trial\b/i.test(credit.scope ?? ""))
-  && Date.parse(credit.start) >= TRIAL_WITHOUT_GEMINI
+// An upgraded trial's money moves into a FreeTrialUpgrade: row whose own start
+// is the day the account upgraded, not the day its trial began: a trial begun
+// before the cutoff and upgraded after it keeps paying (plugins#2960). The
+// trial's own day is on its FreeTrial: row, so it is read from the table the
+// upgrade row was found in. With that row gone there is nothing to date the
+// trial by, and the upgrade row's own start is all there is.
+const trialStart = (credits) => {
+  const starts = credits
+    .filter((credit) => /^FreeTrial:/i.test(credit.id ?? ""))
+    .map((credit) => Date.parse(credit.start))
+    .filter((ms) => Number.isFinite(ms))
+  return starts.length ? Math.min(...starts) : NaN
+}
+
+// The statuses a Console row can carry, and what each says about spending it.
+const SPENT = ["exhausted", "used up", "used"]
+const USABLE = ["available", "active", ...SPENT]
+
+// paysByStatus is what a credit's own status says about spending it now, the
+// test parseCreditTables makes before the trial's cutoff is applied. A balance
+// written by an older rule has its eligible already turned down, so the status
+// is what a row read back is judged by again (plugins#2960).
+const paysByStatus = (credit, now = Date.now()) => {
+  const status = String(credit?.status ?? "").toLowerCase()
+  const start = credit?.start ? Date.parse(credit.start) : NaN
+  const end = credit?.end ? Date.parse(credit.end) : NaN
+  return (USABLE.includes(status) || /^(?:expiring|expires)\b/.test(status)) && !(start && start > now) && !(end && end <= now)
+}
+
+const cannotPay = (credit, startedAt = NaN) => {
+  const upgrade = /^FreeTrialUpgrade:/i.test(credit.id ?? "")
+  if (!upgrade && !/^FreeTrial/i.test(credit.id ?? "") && !/\bfree trial\b/i.test(credit.scope ?? "")) return false
+  const start = upgrade && Number.isFinite(startedAt) ? startedAt : Date.parse(credit.start)
+  return start >= TRIAL_WITHOUT_GEMINI
+}
 
 // What the credits that can be spent here come to. trialUnusable is the free
 // trial money left out of it, so a balance below the Console's says why.
@@ -90,14 +123,21 @@ function balanceOf(credits, unit) {
   }
 }
 
-const judged = (credit) => (credit.eligible && cannotPay(credit) ? { ...credit, eligible: false, trialUnusable: true } : credit)
+// judged is the credit as the cutoff leaves it. pays is what its status alone
+// says, kept so the judgement can be made again — and taken back — when a
+// balance written by an older rule is read (plugins#2960).
+const judged = (credit, startedAt = NaN) => {
+  const pays = credit.pays ?? paysByStatus(credit)
+  const unusable = Boolean(pays) && cannotPay(credit, startedAt)
+  return { ...credit, pays, eligible: Boolean(pays) && !unusable, ...(unusable ? { trialUnusable: true } : { trialUnusable: undefined }) }
+}
 
 // A balance saved before the free trial's credit was left out is counted
 // again when it is read back, whatever the cache's age limit is set to.
 function judgedAgain(data) {
-  if (!CURRENCIES[data?.currency] || !Array.isArray(data.credits) || !data.credits.some((credit) => credit?.eligible && cannotPay(credit))) return data
-  const { runsOutAt, runsOut, ...rest } = data
-  const credits = data.credits.map(judged)
+  if (!CURRENCIES[data?.currency] || !Array.isArray(data.credits)) return data
+  const { runsOutAt, runsOut, trialUnusable, ...rest } = data
+  const credits = data.credits.map((credit) => judged(credit, trialStart(data.credits)))
   return { ...rest, ...balanceOf(credits, 10 ** CURRENCIES[data.currency].digits), credits }
 }
 
@@ -116,8 +156,8 @@ export function parseCreditTables(tables, { now = Date.now(), currency = "USD", 
   // spendable, with the end date deciding eligibility) instead of being
   // refused as a status this parser has never seen. "Expired" stays a
   // different state.
-  const spent = ["exhausted", "used up", "used"]
-  const usable = ["available", "active", ...spent]
+  const spent = SPENT
+  const usable = USABLE
   const known = [...usable, "expired", "pending"]
   for (const table of tables) {
     const headers = table.headers.map(normalize)
@@ -141,9 +181,13 @@ export function parseCreditTables(tables, { now = Date.now(), currency = "USD", 
       const start = isoDate(cell("start date"))
       const end = isoDate(cell("end date"))
       const eligible = (usable.includes(status) || expiring) && !(start && Date.parse(start) > now) && !(end && Date.parse(end) <= now)
-      credits.set(id, judged({ id, name: cell("credit name"), status: cell("status"), remaining: remaining / unit, original: original / unit, start, end, scope: cell("usage scope"), eligible }))
+      credits.set(id, { id, name: cell("credit name"), status: cell("status"), remaining: remaining / unit, original: original / unit, start, end, scope: cell("usage scope"), eligible, pays: eligible })
     }
   }
+  // every row judged once the whole table is read: an upgrade row's cutoff
+  // depends on the trial row beside it (plugins#2960)
+  const startedAt = trialStart([...credits.values()])
+  for (const [id, credit] of credits) credits.set(id, judged(credit, startedAt))
   // A table with rows whose columns aren't the English ones is a page in
   // another language (Chrome's translation, or a Console that ignored hl=en),
   // not a lapsed session: say what was there.
