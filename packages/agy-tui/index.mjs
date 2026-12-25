@@ -7020,15 +7020,19 @@ function signIn(agy) {
       callback: async (code, opts = {}) => {
         const done = await login.finish(code, { signal: opts.signal })
         if (done.error) return fail(done.error)
-        let listed
+        // agy traded the code and wrote the token into the account's home:
+        // from here on it is the account, and the sign-in is kept even when
+        // the model list can't be read right now (Google slow, a proxy 502,
+        // an eligibility check). models() asks for the list again and keeps
+        // it then; before, a failed list deleted the home and its new token
+        // and told the user the sign-in had failed.
+        let listed = null
         try {
           listed = await listModels(agy, account.home)
           saveModelList(account.home, listed.list, listed)
-        } catch (error) {
-          return fail(`agy signed in, but ${error.message}`)
-        }
+        } catch {}
         const email = storedEmail(account.home)
-        const plan = tierPlan(listed.tier, listed.tierName)
+        const plan = listed ? tierPlan(listed.tier, listed.tierName) : null
         return {
           type: "success",
           key: `agy-tui:${account.id}`,

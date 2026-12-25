@@ -19,6 +19,20 @@ const SIGN_IN_LINK = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/
 const NO_LOGIN = /Prompts are read only from|unexpected argument "acp|Usage:/
 
 let pending = null
+// loginCode is what the sign-in page hands back: the code alone, `code=…`,
+// or the whole redirect URL (approve the page, copy the address bar). The
+// code is percent-encoded in a URL and agy compares it literally, so it is
+// decoded here before it goes to agy's stdin.
+export function loginCode(value) {
+  const raw = String(value ?? "").trim().replace(/^["']+|["']+$/g, "").trim()
+  if (!raw || /[\r\n]/.test(raw)) return ""
+  const fromUrl = /[?&#]code=([^&#\s]+)/i.exec(raw)
+  let code = fromUrl ? fromUrl[1] : raw.replace(/^code=/i, "")
+  try {
+    code = decodeURIComponent(code)
+  } catch {}
+  return code.trim()
+}
 
 function lastLine(text) {
   return String(text).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1) ?? ""
@@ -93,10 +107,10 @@ export function startLogin(agy, env, { waitMs = LOGIN_WAIT_MS, startMs = LOGIN_S
 
     // finish hands agy the code and waits for it to trade it.
     async function finish(code, { signal, finishMs = LOGIN_FINISH_MS } = {}) {
-      const value = String(code ?? "").trim()
-      if (!value || /[\r\n]/.test(value)) {
+      const value = loginCode(code)
+      if (!value) {
         stop(child)
-        return { error: "paste the code the sign-in page shows" }
+        return { error: "paste the code the sign-in page shows (or the address it shows in)" }
       }
       if (exited) return { error: "this sign-in is over (its link waits 15 minutes); start it again" }
       const before = out.length
