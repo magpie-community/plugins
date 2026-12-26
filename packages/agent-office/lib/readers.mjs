@@ -55,6 +55,12 @@ function parseArgs(a) {
 }
 
 const INTER_TOOLS = /^(?:delegate_work|note_bot|ask_back|answer_work|cancel_work)$/i
+function peerForTool(name, a) {
+  const n = String(name || "").split(/__|[.:/]/).filter(Boolean).pop() || ""
+  if (n === "answer_work" || n === "ask_back") return ""
+  if (n === "cancel_work") { const t = String(a.target || "").trim(); return /^#?W\d+$/i.test(t) ? "" : t }
+  return a.to || a.target || ""
+}
 function isInterTool(name) {
   const n = String(name || "").split(/__|[.:/]/).filter(Boolean).pop() || ""
   return INTER_TOOLS.test(n)
@@ -63,9 +69,11 @@ function workRef(v) {
   const m = /#?\bW(\d+)\b/i.exec(String(v ?? ""))
   return m ? `#W${m[1]}` : ""
 }
-function interEvent(s, dir, kind, peer, ref, t) {
+function interEvent(s, dir, kind, peer, ref, t, peerKey, toKey) {
   if (!Array.isArray(s.inter)) s.inter = []
   const e = { dir, kind: String(kind || ""), peer: clip(peer, 80), workRef: ref || "", at: t || 0 }
+  if (peerKey) e.peerKey = String(peerKey).slice(0, 80)
+  if (toKey) e.toKey = String(toKey).slice(0, 80)
   s.inter.push(e)
   while (s.inter.length > INTER_MAX) s.inter.shift()
   return e
@@ -234,7 +242,7 @@ function called(s, id, name, args, t) {
   const line = toolLine(name, args)
   const a = parseArgs(args)
   const pending = { id: String(id || line), name: String(name), line, at: t }
-  if (isInterTool(name)) pending.inter = interEvent(s, "out", name, a.to || a.target || a.work || a.workId || a.work_id, workRef(a.work || a.workId || a.work_id), t)
+  if (isInterTool(name)) pending.inter = interEvent(s, "out", name, peerForTool(name, a), workRef(a.work || a.workId || a.work_id || a.target), t)
   s.pending.push(pending)
   s.step = line
   s.stepName = String(name)
@@ -481,7 +489,23 @@ function dshEvents(s, opts) {
       case "model/selection": if (x.model) s.model = x.model; break
       case "user/message":
         if (x.source?.kind === "bot") {
-          interEvent(s, "in", x.source.role || "bot", x.source.senderName || "", workRef(textOf(x.content)), t)
+          {
+            const src = x.source
+            const ref = workRef(src.workRef || "") || workRef(textOf(x.content))
+            const role = String(src.role || "bot")
+            if (role === "post") {
+              const routeKind = String(src.route?.kind || "visible")
+              const kind = routeKind === "result" ? "reply" : routeKind === "request" ? "request" : "post"
+              const rawTo = Array.isArray(src.route?.to) ? src.route.to.filter((v) => typeof v === "string" && v) : []
+              const targets = rawTo.length ? rawTo.slice(0, 8) : [""]
+              for (const toKey of targets) {
+                const e = interEvent(s, "in", kind, src.senderName || "", ref, t, src.senderSessionId || "", toKey || undefined)
+                if (src.senderSessionId) e.fromKey = String(src.senderSessionId).slice(0, 80)
+              }
+            } else {
+              interEvent(s, "in", role, src.senderName || "", ref, t, src.senderSessionId || "")
+            }
+          }
           touch(s, t)
         } else if (x.source?.kind === "user") prompted(s, textOf(x.content), t)
         break
