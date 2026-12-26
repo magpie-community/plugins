@@ -3860,6 +3860,16 @@ export async function DevinAuthPlugin({ client, magpie } = {}, options = {}) {
             md.email = who.user
             changed = true
           }
+          // Sync plan changes (e.g. Devin Max -> Devin Free) without replacing
+          // a CLI-prefixed label ("Devin Pro") with a bare planName ("Pro").
+          if (who.plan) {
+            const cur = String(md.plan || "").trim().toLowerCase()
+            const next = who.plan.trim().toLowerCase()
+            if (cur !== next && cur !== `devin ${next}`) {
+              md.plan = who.plan
+              changed = true
+            }
+          }
           const orgId = who.orgId || who.teamId
           if (orgId && md.orgId !== orgId) {
             md.orgId = orgId
