@@ -260,6 +260,8 @@ Like middleware, these run on the requests agents send, but in magpie's Bun host
 | [powercontext](packages/powercontext) | [PowerContext](https://github.com/oceanbase/powercontext) recall and opt-in completed-conversation capture; no client MCP or skill required |
 | [nowledge-mem](packages/nowledge-mem) | [Nowledge Mem](https://mem.nowledge.co) recall, Context Bundle or Working Memory, per-harness provenance and opt-in conversation import as Mem Threads, automatic for every harness behind Magpie |
 | [aelios](packages/aelios) | [Aelios](https://github.com/Aelios-project/Aelios) recall before each turn from your own Aelios on Cloudflare, and opt-in recording of each turn so Aelios can remember it |
+| [everos](packages/everos) | [EverOS](https://evermind.ai/everos) recall before each turn through the EverOS Cloud API or your own server, and opt-in saving of each completed turn; no client MCP or skill required |
+| [everme](packages/everme) | [EverMe](https://everme.evermind.ai), one memory for all your AI tools: recall before each turn from your EverMe account, and opt-in saving of each completed turn; no client MCP or skill required |
 | [respire-memory](packages/respire-memory) | [Respire](https://github.com/risense-ai/respire-magpie): per-turn recall and complete policy reads, automatic process diaries, and grounded experience archival with readback; storage runs after reply completion |
 | [notify](packages/notify) | A push to ntfy, Bark, Gotify, Server酱, Feishu, DingTalk, WeCom, Telegram or a webhook when an agent's turn is done or fails, after it ran `minMinutes` or longer, and when a subscription account needs signing in again |
 | [page-harnessweight](packages/page-harnessweight) | Tracks in-flight request counts in memory and records tool-definition sizes and usage metadata after responses; never modifies requests |
@@ -270,6 +272,8 @@ Use the same plugin management commands as middleware:
 magpie plugin add @magpie-community/gateway-powercontext
 magpie plugin add @magpie-community/gateway-nowledge-mem
 magpie plugin add @magpie-community/gateway-aelios
+magpie plugin add @magpie-community/gateway-everos
+magpie plugin add @magpie-community/gateway-everme
 magpie plugin add @magpie-community/gateway-notify
 ```
 
