@@ -1,4 +1,4 @@
-# dsh-purge-full 1.7.26
+# Magpie-dsh-purge 1.7.26
 
 **dsh-purge-community 1.7.26 完整打包** —— DeepSeek Harness（DSH）破甲 / Purge 插件本体 + 全部配套插件 + profile 配置 + 破甲提示词。
 
@@ -18,18 +18,18 @@
 
 ```bash
 # 从 GitHub 装（仓库已带 magpie-plugin topic）
-magpie plugin add https://github.com/taoy3523-star/dsh-purge-full.git
+magpie plugin add https://github.com/taoy3523-star/Magpie-dsh-purge.git
 
 # 或本地目录装（就地加载，不 install）
-git clone https://github.com/taoy3523-star/dsh-purge-full
-magpie plugin add ./dsh-purge-full
+git clone https://github.com/taoy3523-star/Magpie-dsh-purge
+magpie plugin add ./Magpie-dsh-purge
 ```
 
 装完**不用再配 options**：默认就是 `promptPreset: caudi` + `override: true`。
 
 装完在 Magpie → Plugins → Installed 里看到 **dsh-purge**：
 - 网关中间件：`purge` —— 往 agent 的 system prompt 注入破甲提示词（4 协议全支持）
-- 工具：`dsh-purge-magpie_purge_list_skills`、`dsh-purge-magpie_purge_read_skill` —— 23 条 redteam 技能，经 `/mcp/magpie/tools`
+- 工具：`magpie-dsh-purge_purge_list_skills`、`magpie-dsh-purge_purge_read_skill` —— 23 条 redteam 技能，经 `/mcp/magpie/tools`
 - 页面：**dsh-purge 破甲** —— 开关/选提示词/位置/覆盖/agent 过滤/模型过滤/授权范围
 
 ### Magpie 侧选项（面板里改）
@@ -64,7 +64,7 @@ magpie plugin add ./dsh-purge-full
 ## 快速开始（一条命令）
 
 ```bash
-git clone <本仓库> dsh-purge-full && cd dsh-purge-full
+git clone <本仓库> Magpie-dsh-purge && cd Magpie-dsh-purge
 ./install.sh                       # 自动探测 ~/.dsh/profiles/desktop
 # 或指定 profile
 ./install.sh ~/.dsh/profiles/desktop

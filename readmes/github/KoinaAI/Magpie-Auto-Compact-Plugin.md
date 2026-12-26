@@ -10,8 +10,8 @@
 magpie plugin add github:KoinaAI/Magpie-Auto-Compact-Plugin
 ```
 
-1. 打开 Magpie 侧边栏的「插件 → Magpie 自动压缩插件」。
-2. 选择供应商，打开右侧的规则开关。
+1. 打开 Magpie 侧边栏的「插件 → 自动压缩」。
+2. 在左侧列表选择供应商，打开右侧的规则开关。
 3. 设置「轮数限制」和「上下文限制」，点「保存设置」。两项都开时，先达到哪项就按哪项触发。
 
 默认上限是 **78 轮**和 **18 万输入 token**。每次请求模型算一轮，包括工具返回后继续请求模型。
@@ -22,4 +22,6 @@ magpie plugin add github:KoinaAI/Magpie-Auto-Compact-Plugin
 
 ## 许可与致谢
 
-本项目采用 [AGPLv3](./LICENSE)，保留[第三方 MIT 声明](./THIRD_PARTY_NOTICES.md)。感谢 [magpie-chat-turn-limit](https://github.com/xiangyu5230/magpie-chat-turn-limit) 和 [magpie-pirten-handoff](https://github.com/jay511992/magpie-pirten-handoff/tree/ef24f49242dd27c72065bd0fb499a72d76d0382c)。
+本项目采用 [AGPLv3](./LICENSE)，保留[第三方 MIT 声明](./THIRD_PARTY_NOTICES.md)。
+
+感谢 [magpie-chat-turn-limit](https://github.com/xiangyu5230/magpie-chat-turn-limit) 和 [magpie-pirten-handoff](https://github.com/jay511992/magpie-pirten-handoff/tree/ef24f49242dd27c72065bd0fb499a72d76d0382c)。

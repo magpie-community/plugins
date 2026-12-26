@@ -1,6 +1,6 @@
 # Magpie Live Compact
 
-为 [Magpie](https://github.com/yetone/magpie) 网关提供的 Codex 上下文压缩插件（Layer 2 投影压缩）。基于 [codex-live-compact](https://github.com/MerkyorLynn/codex-live-compact) 核心算法实现，以原生异步请求钩子（Request Hook）运行，无需额外启动本地代理端口或修改 `base_url`。
+为 [Magpie](https://github.com/yetone/magpie) 网关提供的 Codex 上下文压缩插件（Layer 2 投影压缩）。基于 [codex-live-compact](https://github.com/MerkyorLynn/codex-live-compact) v0.2.2 核心算法实现，以原生异步请求钩子（Request Hook）运行，无需额外启动本地代理端口或修改 `base_url`。
 
 English summary: Layer 2 context compaction for Codex sessions routed through Magpie. Large tool outputs are replaced with recallable Shadow previews, and completed work is folded into concise summaries via `live_compact_context` — working alongside Codex's official Layer 1 hooks and MCP.
 

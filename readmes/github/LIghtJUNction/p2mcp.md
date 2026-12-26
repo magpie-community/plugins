@@ -239,7 +239,7 @@ bearer_token_env_var = "P2MCP_MCP_TOKEN"
 "/p2mcp" = "resource:/local/p2mcp"
 ```
 
-Once p2mcp is running and you publish with `ssmcp user@ssmcp.example.com`, SSMCP forwards requests to the local `/mcp` endpoint. External clients can connect to `https://ssmcp.example.com/mcp/p2mcp` through the publisher serving the account's root endpoint. To select a specific device on that account, use `https://ssmcp.example.com/mcp/_hosts/DEVICE/p2mcp`.
+Once p2mcp is running and you publish with `ssmcp user@ssmcp.example.com`, SSMCP forwards requests to the local `/mcp` endpoint. External clients can connect to `https://ssmcp.example.com/mcp/p2mcp` through the publisher serving the account's root endpoint. To select a specific device on that account, use `https://ssmcp.example.com/mcp/_users/<owner>/DEVICE/p2mcp`.
 
 From SSMCP's root `shell`, select the mount and reuse its returned `context`.
 
@@ -251,7 +251,7 @@ resume CONTEXT call receive {"request_id":"REQUEST_ID"}
 
 Replace `CONTEXT` with the context from `exec` and `REQUEST_ID` with the target session's current request ID. Reply with `resume CONTEXT call respond {...}` using the formats in the next section. The SSMCP `context` identifies the selected mount, while the p2mcp `session_hash` identifies one model request. The first `receive` gets tool definitions. Subsequent calls can reuse the returned `cursor` for deltas, which include any changed tool definitions.
 
-For multiple devices on the same account, run `ls /_hosts` to find a device, then select it with `exec /_hosts/DEVICE/p2mcp`. Use the returned `DEVICE:context` verbatim in later commands. SSMCP 0.30.7 and later support the explicit `publisher_name = "${HOSTNAME}"` marker, which resolves the publisher's operating-system hostname at startup. To keep a device path fixed independently of its hostname, explicitly choose a unique `publisher_name` (supported since 0.12.18). Device listing and naming require an SSMCP version that supports them. [SSMCP device documentation](https://github.com/LIghtJUNction/ssmcp/blob/main/README.zh-CN.md)
+For multiple devices on the same account, run `ls /_users` to find a device, then select it with `exec /_users/<owner>/DEVICE/p2mcp`. Use the returned `DEVICE:context` verbatim in later commands. SSMCP 0.30.7 and later support the explicit `publisher_name = "${HOSTNAME}"` marker, which resolves the publisher's operating-system hostname at startup. To keep a device path fixed independently of its hostname, explicitly choose a unique `publisher_name` (supported since 0.12.18). Device listing and naming require an SSMCP version that supports them. [SSMCP device documentation](https://github.com/LIghtJUNction/ssmcp/blob/main/README.zh-CN.md)
 
 Foreground and regular `ssmcp --background` publishers reload mounts after reading the same configuration in two consecutive polls. An `--system-background` publisher that uses systemd credentials requires a service restart. Changes to the destination, port, CA, device name, or `tunnel_connect` also require a publisher restart. If the mount is missing, verify the running publisher's configuration path, destination, and version, then check the logs for `reloaded mounts` or `reload rejected`. Older binaries may reject fields introduced in newer configuration formats.
 
@@ -447,7 +447,7 @@ Anthropic history fingerprints ignore the `cache_control` hint on each `messages
 
 A native Responses SSE completion event must contain a string `response.id`. A malformed reply returns an MCP error and keeps the request active for a corrected reply. On timeout, Codex receives a `response.failed` event with the reason.
 
-An identical streaming Responses retry within 60 seconds of a disconnect or timeout reopens the buffered request with its original ID and hash. Call `receive` with `conversation_id` and `wait_ms` to wait for a retry or the next turn. Through SSMCP, use the device path `/_hosts/DEVICE/p2mcp` to reach the same inbox. An active controller still needs to reply.
+An identical streaming Responses retry within 60 seconds of a disconnect or timeout reopens the buffered request with its original ID and hash. Call `receive` with `conversation_id` and `wait_ms` to wait for a retry or the next turn. Through SSMCP, use the device path `/_users/<owner>/DEVICE/p2mcp` to reach the same inbox. An active controller still needs to reply.
 
 p2mcp buffers requests in memory. An unread request remains available through `receive` with `active: false` after a harness disconnects or times out. Set `response_timeout_secs` to change the default 300-second timeout. Each model can buffer up to 64 requests, with up to 32 awaiting responses. Pending and unread requests share a 16 MiB raw-body budget, and each request body is limited to 4 MiB. When a new request needs space, the oldest ended requests are evicted first. If active requests leave too little space, the new request receives HTTP 429. Reading an active request keeps its body available for rereading and continues to count it toward the budget.
 

@@ -1,6 +1,6 @@
 # magpie-qwenapp
 
-**千问 5.2.7.307** 的模型，在 magpie 里按 OpenAI Chat Completions 协议调用。登录有两条：手机短信（Beta），或导入 Windows 本机的登录态。跑起来以后既不起 `qianwen.exe`，也不加载官方 DLL、不读浏览器 DOM，magpie 的全局代理设置同样不动。
+千问 Windows 客户端（聊天协议按 **5.2.7.307**，额度接口已按 **5.5.3.357** 自带前端 4.20.6 核对）的模型，在 magpie 里按 OpenAI Chat Completions 协议调用。登录有两条：手机短信（Beta），或导入 Windows 本机的登录态。跑起来以后既不起 `qianwen.exe`，也不加载官方 DLL、不读浏览器 DOM，magpie 的全局代理设置同样不动。
 
 ## 功能
 
@@ -12,7 +12,8 @@
 - **原生工具调用**：cowork 通道保留标准 `tools`、`tool_choice`、`tool_call_id` 与流式 `tool_calls` 分片，不做提示词模拟。
 - **识图（图片输入）**：`content` 支持 `image_url` / `input_image` part，图片按官方格式转成 `ext.attachment` 投递（data URL 或 http(s) 均可），消息正文只保留文本。不支持的 part 类型显式报错，不静默丢弃。
 - **真流式**：UTF-8 增量解码，处理 CRLF、多行 `data`、正文快照去重、提前取消与空闲超时；非流式复用同一状态机。
-- **动态模型目录**：优先读取账号模型 panel，失败时使用受控回退，不用未知模型继承第一项元数据。
+- **动态模型目录**：优先读取账号模型 panel，失败时使用受控回退，不用未知模型继承第一项元数据；上游返回的 `show:false` 隐藏模型也保留并标注“（隐藏）”。
+- **真实额度**：读取千问积分/额度接口，显示 5 小时额度、7 天额度、各自重置时间和可用积分，不再写死“额度未知”。
 - **安全默认**：固定 HTTPS origin/path allowlist、禁 userinfo 与非默认端口、`redirect: error`、有界错误/响应体、敏感头隔离、日志脱敏、按账号隔离的原子缓存。
 
 ## 环境与安装
@@ -43,7 +44,7 @@ magpie plugin update
 
 1. **手机号 + 短信验证码（Beta）**：`magpie plugin login qwenapp 1`。无需客户端、二维码或浏览器；依次输入手机号和 6 位验证码，输入 `0` 可重发。凭据完整后由 magpie 保存。**首次实网测试已完成 Web 短信登录，但原生字段签发返回不完整；第二次诊断由用户取消，因此此入口暂不保证所有账号能直接启用原生聊天。**
 2. **导入千问 Windows 客户端（稳定）**：`magpie plugin login qwenapp 2`。自动解密本地账号并生成独立设备标识；不联网、不打印凭据，无需手填设备 JSON。
-3. **粘贴 Cookie / 完整凭据（兼容）**：`magpie plugin login qwenapp 3`。纯 Cookie 需含 `tongyi_sso_ticket`、`tongyi_sso_ticket_hash`、`XSRF-TOKEN`；只有完整凭据才进入原生 cowork 模式。
+3. **粘贴 Cookie / 完整凭据（兼容）**：`magpie plugin login qwenapp 3`。纯 Cookie 需含 `tongyi_sso_ticket`、`tongyi_sso_ticket_hash`（`XSRF-TOKEN` 可选）；只有完整凭据才进入原生 cowork 模式。
 
 ## 调用
 
@@ -81,7 +82,7 @@ curl.exe http://127.0.0.1:3425/v1/models \
 - 原生 cowork 的 `tools` / `tool_calls` 已做真实验证并原样映射；Web 备用路径没有已核实的原生 tools 协议，会返回 `400 unsupported_tools`，不会把工具 schema 注入 system 或静默丢弃工具结果。
 - 图片、音频和文件 content parts 不会被静默丢弃；未支持时返回明确的 `400`。
 - 上游限流、风控验证或登录失效按真实错误返回，不伪造成功文本。`401` 只用于明确登录失效；模型错误不会误停用整个账号。
-- 额度接口没有稳定真实读数时，界面明确标记未知，不把占位值伪装成真实用量。
+- 额度读取失败或登录失效时返回明确错误，不把占位值伪装成真实用量；正常时显示接口返回的百分比、重置时间与积分。
 
 ## 安全说明
 
@@ -89,7 +90,7 @@ curl.exe http://127.0.0.1:3425/v1/models \
 - register 派生 token 缓存按账号指纹隔离，使用原子替换与最小文件权限。
 - **账号显示名**：优先显示脱敏手机号（如 `199****0001`），其次非手机号昵称，最后 `千问用户-<uid 后四位>`；完整手机号、Cookie、ticket、token 绝不进入 accountId、metadata、日志或错误正文。
 - **账号隔离**：缓存文件、会话映射与 token 池一律以完整登录 Cookie 指纹为键。即使两个账号带有相同 uid，也不会共用缓存或会话；同一账号重复登录只多留一份独立缓存，不会串号。
-- 已有旧的 Windows 导入账号若显示成 `API key …`，说明该记录没有 accountId；重新执行一次 `magpie plugin login qwenapp 2` 就会补上脱敏手机号显示名。
+- 已有旧的 Windows/API 导入账号若缺少 `accountId`，首次读取额度或模型目录时会自动从原生账号信息补全并写回，显示名同步为脱敏手机号或可读名称；宿主已设置的自定义名称保持不变。
 - 不修改 `~/.config/magpie/settings.json`，不把 magpie 全局 `proxy` 指向临时代理。
 - 本地测试使用合成凭据；真实验证脚本必须显式设置 `QIANWEN_LIVE=1`，默认不访问账号或网络。
 

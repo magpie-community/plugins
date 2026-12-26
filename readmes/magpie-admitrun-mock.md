@@ -15,10 +15,12 @@
 ```
 Cursor Private Inference 3.36.4（未修改）
   Cursor 用户设置：http.proxy / https.proxy = http://127.0.0.1:3427（插件托管）
-  launchd 环境：HTTPS_PROXY / HTTP_PROXY = http://127.0.0.1:3427
+  launchd 环境：不设置 HTTP_PROXY / HTTPS_PROXY（代理只通过 Cursor 用户设置生效）
                 NO_PROXY = localhost,127.0.0.1,::1,*.local
                 NODE_EXTRA_CA_CERTS = ~/.config/magpie/admitrun-mock/ca.crt
                 CURSOR_PRIVATE_INFERENCE_CONFIG = ~/.config/magpie/private-inference.toml
+                CURSOR_LOCAL_AGENT_BASE_URL = http://127.0.0.1:3425/v1
+                CURSOR_LOCAL_AGENT_API_KEY = <magpie local gateway key>
         │  Cursor 自身 HTTP(S)（Chromium + extension host）走插件代理
         ▼
 magpie-admitrun-mock（运行在现有 magpie-bun 插件宿主）
@@ -54,14 +56,14 @@ Cursor 本地模型对话仍走
    - 停用/卸载时，仅当当前值仍是插件写入值时恢复原值（原本不存在的键删除）；如果用户已手动改成其他值则不覆盖并记录跳过。
    - 旧版本插件写入的 `http.noProxy` 会继续清理；用户自定义的代理值/其他设置原样保留。
 3. **持久化环境变量**
-   - 生成 `~/.config/magpie/admitrun-mock/set-cursor-env.sh`，动态读取 `~/.config/magpie/cursor-local.env` 中的 `CURSOR_LOCAL_AGENT_API_KEY`（不打印 key）。
+   - 生成 `~/.config/magpie/admitrun-mock/set-cursor-env.sh`，动态读取 `~/.config/magpie/cursor-local.env` 中的 `CURSOR_LOCAL_AGENT_BASE_URL` / `CURSOR_LOCAL_AGENT_API_KEY`（不打印 key）。
    - 插件写入并加载 `~/Library/LaunchAgents/com.magpie.admitrun-mock.env.plist`，同时立即执行环境脚本，通过 `launchctl setenv` 设置：
-     - `HTTPS_PROXY=http://127.0.0.1:3427`
-     - `HTTP_PROXY=http://127.0.0.1:3427`
      - `NO_PROXY=localhost,127.0.0.1,::1,*.local`
      - `NODE_EXTRA_CA_CERTS=<ca.crt>`
      - `CURSOR_PRIVATE_INFERENCE_CONFIG=~/.config/magpie/private-inference.toml`
+     - `CURSOR_LOCAL_AGENT_BASE_URL=http://127.0.0.1:3425/v1`
      - `CURSOR_LOCAL_AGENT_API_KEY=<magpie local gateway key>`
+   - **不设置** `HTTP_PROXY` / `HTTPS_PROXY`：这两个变量会进入 launchd 用户环境并被所有 GUI 应用继承。环境脚本还会执行 `launchctl unsetenv HTTPS_PROXY`、`launchctl unsetenv HTTP_PROXY` 清理旧版本遗留的值。Cursor 的代理只通过上面的 `http.proxy` / `https.proxy` 用户设置生效。
 4. **私有推理配置**
    - 如 `~/.config/magpie/private-inference.toml` 不存在，自动写入指向 `http://127.0.0.1:3425/v1` 的 magpie 配置；已存在则保留用户内容。
 5. **Git 提交信息扩展（修复 Private Inference 下 Generate Commit Message 被禁用）**
@@ -140,10 +142,11 @@ launchctl getenv HTTP_PROXY
 launchctl getenv NO_PROXY
 launchctl getenv NODE_EXTRA_CA_CERTS
 launchctl getenv CURSOR_PRIVATE_INFERENCE_CONFIG
+launchctl getenv CURSOR_LOCAL_AGENT_BASE_URL
 cat ~/.config/magpie/admitrun-mock/state.json
 ```
 
-期望 `HTTPS_PROXY=http://127.0.0.1:3427`，`state.json` 的 `integration.envApplied`、`integration.launchAgentLoaded`、`integration.caTrusted` 为 `true`，`integration.cursorProxy.active` 为 `true` 且记录了备份路径与原值，`integration.gitCommitExtension.installed` 为 `true`；`~/.cursor/extensions/extensions.json` 中包含 `magpie-local.magpie-git-commit` 条目。
+期望 `HTTPS_PROXY` / `HTTP_PROXY` 为空（不设置；Cursor 的代理在其用户设置 `http.proxy` / `https.proxy` 中），`NO_PROXY`、`NODE_EXTRA_CA_CERTS`、`CURSOR_PRIVATE_INFERENCE_CONFIG`、`CURSOR_LOCAL_AGENT_BASE_URL`、`CURSOR_LOCAL_AGENT_API_KEY` 已设置，`state.json` 的 `integration.envApplied`、`integration.launchAgentLoaded`、`integration.caTrusted` 为 `true`，`integration.cursorProxy.active` 为 `true` 且记录了备份路径与原值，`integration.gitCommitExtension.installed` 为 `true`；`~/.cursor/extensions/extensions.json` 中包含 `magpie-local.magpie-git-commit` 条目。
 
 ### Cursor 端到端
 
@@ -180,8 +183,8 @@ PROXY_PORT=3427 bun scripts/standalone.mjs
 
 ## 已知限制与风险
 
-- `HTTPS_PROXY`/`HTTP_PROXY` 环境变量会影响 Cursor 及其子进程（如 MCP 子进程）的网络；可通过插件 `upstreamProxy`（未配置时沿用 magpie 的 `proxy` 设置）配置上游或设置 `manageEnvironment: false` 手动控制。
-- 首次安装后已运行的 magpie 进程不会自动获得新的 launchd 环境，需要重启一次 magpie；重启登录后由 LaunchAgent 自动提供。重启后的 magpie 可能继承 `HTTPS_PROXY=127.0.0.1:3427`，插件本身已通过显式上游 socket 规避自循环，但若网络需要代理出站，建议同时设置 magpie 的 `proxy` 设置或在插件 options 显式设置 `upstreamProxy`。
+- 插件会通过 launchd 用户环境变量提供 Cursor 所需变量（`NO_PROXY`、`NODE_EXTRA_CA_CERTS`、`CURSOR_PRIVATE_INFERENCE_CONFIG`、`CURSOR_LOCAL_AGENT_BASE_URL`、`CURSOR_LOCAL_AGENT_API_KEY`），其它 GUI 应用也会继承这些变量；其中 `NODE_EXTRA_CA_CERTS` 会让其它 Node 应用额外信任插件 CA。插件**不**导出 `HTTP_PROXY` / `HTTPS_PROXY`（这两个会改变所有应用的联网代理），Cursor 的代理只通过其用户设置 `http.proxy` / `https.proxy` 生效；插件自身出站上游可通过 `upstreamProxy`（未配置时沿用 magpie 的 `proxy` 设置）或设置 `manageEnvironment: false` 手动控制。
+- 首次安装后已运行的 magpie 进程不会自动获得新的 launchd 环境，需要重启一次 magpie；重启登录后由 LaunchAgent 自动提供。若网络需要代理出站，请设置 magpie 的 `proxy` 设置或在插件 options 显式设置 `upstreamProxy`。
 - 自动修改 Cursor 用户设置（托管 `http.proxy` / `https.proxy`，首次接管前备份并记录原值）、安装本地扩展并登记 `extensions.json`、登录钥匙串信任、LaunchAgent 与用户 launchctl 环境属于本地集成行为；卸载请按上节清理。
 - Git 提交信息扩展依赖 Cursor 内置命令 ID `cursor.generateGitCommitMessage` 与 Git 扩展 API `vscode.git`；Cursor 升级后如果改名/改签名需要重新适配。该扩展仅接管命令，不修改 Cursor.app 文件。
 - TLS 拦截与本地 CA 信任具有侵入性；存在服务条款与版本变更风险。

@@ -302,11 +302,19 @@ gwm connect agy  # preview only, no --write or --remove
 gwm launch agy
 ```
 
+For a hand-written `providers.gwm` entry in Pi 1.9.1, set `apiKey` to `"$GWM_GATEWAY_TOKEN"` or `"${GWM_GATEWAY_TOKEN}"`. [Pi reads plain strings as literal keys](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md). `gwm launch pi` supplies the current token to the child process and checks the endpoint and model without rewriting the file. The configuration from `gwm connect pi --write` also works with its saved key.
+
 See [extensions/antigravity/README.md](extensions/antigravity/README.md). For prompts exceeding AGY's 192 KB inline limit, write the prompt to `$GWM_PROMPT_REF_DIR/<32-hex-id>` (`chmod 0600`) and send the 80-byte pointer `GW_PROMPT_REF:<id>:<sha256>` via `/raw/`.
 
 ### 4. Magpie Native Plugin
 
 Link `magpie-plugin/` (`GwmPlugin`, default console port `14330`) into Magpie's plugin directory. It acts as a thin adapter supervising `gwm gateway` locally or forwarding to a remote gateway over SSH. See [magpie-plugin/README.md](magpie-plugin/README.md).
+
+For an existing sign-in, select the local method in **Providers → gemini-web-mcp**, enter `local` once, and enable **Local Rust Gateway**. For a remote account, enter the SSH-forwarded URL first, then enter the gateway token in the masked key field. Configured mode follows saved settings. Use a `-regular` model to request a saved chat explicitly.
+
+For a fixed level through Magpie, select e.g. `gemini-web-mcp/gemini-4-neon-regular` and choose `low`, `medium` or `high`. Hydrogen may appear as Helium or 氦 in the browser. Resuming a CLI conversation can resend its history into a new saved chat. To append to one Gemini thread, use the session receipt and base model on the GWM HTTP endpoint as described above.
+
+Auto uses temporary chat and has no manual level. With AGY 1.6.4, Magpie 0.1.7041 translates the automatic thinking budget into `medium`, which Auto rejects. On the Magpie host, run `magpie model efforts gemini-web-mcp/gemini-auto off` once to omit the field for Auto. Use `--reset` in place of `off` to undo this setting.
 
 ### 5. MCP Host (`gwm mcp` & `gwm agents`) + Subagent Relay
 

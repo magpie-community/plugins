@@ -1,6 +1,6 @@
 # magpie-freecode — Agent2API 的 freecode.sh 脚本插件
 
-![version](https://img.shields.io/badge/version-0.2.6-blue) [![license](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
+![version](https://img.shields.io/badge/version-0.2.9-blue) [![license](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
 
 仓库：<https://github.com/zhq734/magpie-freecode>（打有 `magpie-plugin` topic，可在 Agent2API / Magpie 插件市场第三方区发现）
 
@@ -77,7 +77,7 @@
   或试图调用 freecode 内置工具（提示词已禁止）。会话内工具定义变化时会在下一轮增量里重发定义。
 - **单次提示词 16,000 字符上限**：freecode `/prompt` 超过 16,000 字符会返回 400（`Enter a request under 16,000 characters.`）。
   插件提交前自动压缩：先换紧凑工具定义（去噪 schema、截断描述），仍超限则保留头尾截断正文/历史；工具定义本身过大时截断工具块；
-  系统提示等固定内容本身就超限时直接返回 400 说明原因。
+  系统提示等固定内容本身超限时优先裁剪 system 提示（保留头 30% 与尾 70%，至少给正文与工具定义留出最小空间），不再直接报 400。
 - **会话映射只在提交成功后写入**：避免提交失败留下空项目映射，下次请求会重新建项目。
 - **图片限制**：单张解码后 ≤ 2MB，超出直接返回 400（插件不做压缩）；远程 http(s) 图片由插件下载（10 秒超时）。
 - **会话复用**：按 `system + 首条 user` 的哈希把会话映射到 freecode 项目（存 `sessions.json`）：新建项目时发送

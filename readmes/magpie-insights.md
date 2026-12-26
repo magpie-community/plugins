@@ -10,6 +10,8 @@ Insights is a page plugin for [magpie](https://usemagpie.ai), the local gateway 
 
 Requires magpie 0.1.2836 or later.
 
+**[Open Insights in magpie](https://usemagpie.ai/p/magpie-insights)** and press Install, or run:
+
 ```sh
 magpie plugin add magpie-insights
 ```

@@ -15,18 +15,21 @@
 - 票面的店面名称、小票标题、周期与时间、费用总额、模块标题、明细正文、明细数值、条码与落款共 8 个区域可以分别指定字体或跟随默认字体。
 - 最多上传 12 个自定义 WOFF2、WOFF、TTF、OTF 字体，支持预览、移除与自动回退；字体会保存为插件资源并在预览和导出时加载。
 - 支持 PNG、JPEG、WebP 和 SVG 导出。票面以 720 px 固定排版，1×、2×、3×、4× 分别导出 720、1440、2160、2880 px 宽度，所有文字、间距与条码等比例放大。
-- 点击「复制渲染图片」可直接粘贴 PNG。HTTPS 和本机回环地址优先使用剪贴板 API；局域网 HTTP 下使用浏览器的图片文档复制功能（建议 Chrome 或 Edge）。浏览器不允许自动复制时，可在弹出的原图上右键或长按选择「复制图片」。
-- 设置面板按导出、内容、字体、外观、模块和模型六类组织，支持键盘切换；窄屏使用精简区间按钮和上下布局，桌面面板悬停在页首且超出视口时独立滚动。
+- 点击「复制渲染图片」可直接粘贴 PNG。新版 Magpie 优先使用官方 `image.copy` bridge；独立 Web、旧版 bridge 或局域网 HTTP 下回退到剪贴板 API 与浏览器图片文档复制功能（建议 Chrome 或 Edge）。浏览器不允许自动复制时，可在弹出的原图上右键或长按选择「复制图片」。
+- 设置面板分为概览、模型、内容、外观、模块和导出，支持键盘切换。GSAP 让前后两页同时横向滑动；系统开启“减少动态效果”时直接切换。
+- 窄屏使用上下布局，桌面面板固定在页首，超出视口时可独立滚动。默认隐藏滚动条，避免切换标签页时内容宽度跳变。
 - 相同模型 ID 跨供应商、跨应用合并费用、调用次数与 Token，模型分项只显示模型 ID。
 - 默认小票标题会随日、周、月、全部和自定义区间变化，填写其他标题时保留用户文案。
 
 ## 归并上游模型并估算费用
 
-1. 在“模型”中从当前用量和官方目录选择上游模型 ID。选中的 ID 会显示为标签，可逐个移除，无需手输。
-2. 例如，将多个供应商的 DeepSeek ID 归为 `deepseek`，自动匹配 `deepseek-flash`。核对卡片中的模型资料、单价和区间估算，也可手动改选计价模型或保留上游原始费用。
-3. 添加规则后，小票会合并对应的调用量、Token 和费用。需要更新价格时，选择“重新读取价格和模型目录”。
+1. 在“模型 → 新建模型归并”中，从“上游供应商”或“模型接口”分组选择模型 ID。选中的 ID 会显示为标签，可逐个移除。
+2. 例如，将多个供应商的 DeepSeek ID 归为 `deepseek`，自动匹配 `deepseek-flash`。核对模型资料、单价和区间估算，也可在“计价方式”中按供应商选择官方模型或保留上游原始费用。
+3. 点击“添加归并规则”，小票会合并对应的调用量、Token 和费用。修改时，在“已保存的模型归并”中展开对应规则即可就地编辑、保存或删除，支持同时展开多条规则独立编辑。
 
-默认数据来自 BaseLLM 的[供应商目录](https://basellm.github.io/llm-metadata/api/i18n/zh/newapi/vendors.json)、[模型目录](https://basellm.github.io/llm-metadata/api/i18n/zh/newapi/models.json)和[价格表](https://basellm.github.io/llm-metadata/api/newapi/ratio_config-v1-base.json)。插件通过本地服务读取并缓存默认目录和价格；独立 Web 应用直接从浏览器读取。自定义 HTTPS 价格接口需允许浏览器跨域访问并返回 New API 的 `billing_expr` 价格表。
+“选择模型 ID”和“计价方式”均采用分组虚拟列表，显示图标和说明，可按模型 ID、供应商或说明搜索。图标未能精确匹配时会尝试模糊匹配。
+
+数据源固定为 BaseLLM 的[供应商目录](https://basellm.github.io/llm-metadata/api/i18n/zh/newapi/vendors.json)、[模型目录](https://basellm.github.io/llm-metadata/api/i18n/zh/newapi/models.json)和[价格表](https://basellm.github.io/llm-metadata/api/newapi/ratio_config-v1-base.json)，不支持自定义地址。将鼠标悬停在“模型目录与价格”的刷新按钮上可查看三个接口的文件名和用途，点击即可重新请求并按 New API 的 `billing_expr` 重算费用。插件通过本地服务读取并缓存数据；独立 Web 应用由浏览器直接请求。
 
 价格按汇总用量估算。时段定价使用当前时间计算，不能从日汇总还原逐次请求的时间、上下文和历史费率。需核对实际账单时，请选择“保留上游原始费用”。
 
@@ -62,6 +65,10 @@ pnpm dev
 ### 构建和验证
 
 插件和页面都使用严格 TypeScript。Vite 构建 Node.js 插件入口、本地服务、页面启动脚本和 React 应用。界面使用 HeroUI React v3 和 Tailwind CSS v4。
+
+文件选择遵循 HeroUI 组件边界：`@heroui/react@3.2.9` 没有导出 FileTrigger，因此上传入口只使用 `react-aria-components` 的 `FileTrigger` 打开文件对话框；可见按钮仍由 HeroUI Button 渲染，不另外封装原生文件输入或交互组件。
+
+组件组合以安装版 HeroUI 官方示例为准，示例中的布局类按原样使用并通过测试核对，不覆盖控件皮肤。Magpie bridge 会为未自行设计界面的插件注入 `style[data-magpie="base"]`；这份未分层的兜底控件样式会压过 HeroUI 的 CSS 层，造成内部输入框双边框、箭头按钮被裁和日历挤压。因此页面连接时只从这份样式表移除通用控件规则，保留 Magpie 壁纸和面板透明规则、bridge API、主题通知及 `--magpie-*` 变量。浏览器回归使用 [Magpie 官方 bridge](https://github.com/yetone/magpie/blob/main/internal/gui/pagebridge.js) 的基础样式片段模拟该环境，不连接正在运行的 Magpie。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -158,7 +165,8 @@ web/app.html              插件页面入口
 web/index.html            独立 Web 应用入口
 web/app.tsx               React 应用入口
 web/workspace.tsx         HeroUI 控制面板与预览布局
-web/model-config.tsx      模型归并与价格选择
+web/model-config.tsx      归并规则编辑、价格估算与目录刷新
+web/model-pickers.tsx     模型与计价选择器、分组搜索和虚拟列表
 web/receipt.tsx           小票组件和格式化
 web/trend.tsx             趋势聚合与图表
 web/core.ts               用量汇总、计价、日期和模块逻辑

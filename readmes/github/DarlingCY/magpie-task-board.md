@@ -29,13 +29,15 @@ no install-time hook, so each install is one command; both are covered below.
   following live theme changes. UI text is set in Inter for Latin and
   思源黑体 (Noto Sans SC) for Chinese, both bundled under the SIL OFL.
 - **A standalone web board** at `http://127.0.0.1:8787` for use outside Magpie.
-- **An MCP server over HTTP** at `http://127.0.0.1:3478/mcp` with twelve
+- **An MCP server over HTTP** at `http://127.0.0.1:3478/mcp` with thirteen
   tools: list and register projects, read a board, create/edit/delete tasks,
-  add comments, and five intent tools (`start_task`, `request_confirmation`,
-  `confirm_task`, `submit_task`, `complete_task`) that move a task through the
-  workflow for agents. `submit_task` delivers work to 待验收 and keeps it;
-  `complete_task` removes delivered work only after the user accepts it. A
-  stdio entry remains for command-only clients.
+  add comments, and six intent tools (`start_task`, `request_confirmation`,
+  `confirm_task`, `submit_task`, `reject_task`, `complete_task`) that move a
+  task through the workflow for agents. `submit_task` delivers work to 待验收
+  and keeps it; `reject_task` sends delivered work back to 进行中 with a
+  required comment when the user rejects it; `complete_task` removes delivered
+  work only after the user accepts it. A stdio entry remains for command-only
+  clients.
 - **A Library plugin** whose import registers the MCP server in Magpie and
   writes it into the agents you choose.
 - **An agent skill** at `skills/taskboard/SKILL.md` so agents know when and how
@@ -269,6 +271,7 @@ an error asking for one.
 | `request_confirmation` | Ask the human to decide: To Do/In Progress → 待确认; `question` is required and recorded as a comment; never for finished work (use `submit_task`); rejected in 待验收 |
 | `confirm_task` | Apply the user's confirmation: 待确认 → To Do, only after the user actually answered the pending question (`userConfirmed: true` required, set only then); the optional `comment` records their answer; only applies to a task in 待确认, rejected in 待验收 |
 | `submit_task` | Deliver finished work: In Progress → 待验收 (`acceptance`); the task, its comments and screenshots are kept, `summary` is optional and only echoed in the result, and calling it again in 待验收 changes nothing; rejected from To Do (start it first) and from 待确认 (confirm it with `confirm_task`, then start it) |
+| `reject_task` | Send delivered work back for fixes: 待验收 → In Progress (`in-progress`) when the user rejects the delivered work or asks to send it back; `comment` is required, recorded as a task comment in the same write, and the task is kept (not deleted); rejected in 待办, 待确认 and 进行中; has no `userConfirmed` argument; after rework, `submit_task` delivers it again |
 | `complete_task` | Complete a task the user has accepted in 待验收: deletes the task and its comments and returns `{ deleted: true, task }`; requires `userConfirmed: true`, set only after the user explicitly accepts the delivered work (never assumed); managed screenshots are removed only when this was their last reference; rejected in To Do, 待确认 and In Progress, and when confirmation is missing or false |
 
 The columns are `confirm` (待确认, the first column: a blocking gate that needs
@@ -289,6 +292,7 @@ sign-off and requires `userConfirmed: true`.
 | apply the user's confirmation | `confirm_task` with `userConfirmed: true` | 待确认 → 待办; the optional `comment` records the user's answer |
 | ask for a decision | `request_confirmation` with `question` | 待办/进行中 → 待确认, the question recorded as a comment |
 | finish delivered work | `submit_task` | 进行中 → 待验收 (no-op if already in 待验收; task, comments and screenshots kept) |
+| reject delivered work | `reject_task` with `comment` | 待验收 → 进行中 (comment required and recorded on the task; the task is kept; after rework, deliver it again with `submit_task`) |
 | complete accepted work | `complete_task` with `userConfirmed: true` | 待验收 → removed (returns `{ deleted: true, task }`; only after the user explicitly accepts) |
 
 `confirm` is never a "done, please review/sign off" state: finished work never
@@ -304,18 +308,24 @@ returns a migration error.
 
 待验收 is the end of the agent's part for delivery: calling `submit_task` again
 on a task already there changes nothing, while `start_task`,
-`request_confirmation` and `confirm_task` are rejected. Only the user can move
-the task back to 进行中 on the board (for example when more work is needed).
-Once the user accepts the delivered work, call `complete_task` with
-`userConfirmed: true`; never assume acceptance. A missing or false
-`userConfirmed` is rejected.
+`request_confirmation` and `confirm_task` are rejected. A task leaves 待验收
+only when the user accepts it or rejects it for fixes. Once the user accepts
+the delivered work, call `complete_task` with `userConfirmed: true`; never
+assume acceptance. A missing or false `userConfirmed` is rejected.
 `complete_task` deletes the task and its comments and returns
 `{ "deleted": true, "task": ... }`; managed screenshots are removed only when
 this was their last reference. It is rejected for tasks in 待办, 待确认 or
-进行中. On the web board a task can enter 待验收 only from 进行中, and new tasks
-cannot be created in that column. `delete_task` removes a task only when the
-user explicitly asks to delete it, independent of acceptance; delivered work is
-never deleted by `submit_task`.
+进行中. When the user rejects the delivered work or asks to send it back, call
+`reject_task` with a required non-empty `comment`: it moves the task from
+待验收 to 进行中, records the comment on the task in the same write, and keeps
+the task (it is never deleted); `reject_task` has no `userConfirmed` argument
+and is rejected in 待办, 待确认 and 进行中. After rework, call `submit_task`
+again to deliver it to 待验收. On the web board a task can enter 待验收 only
+from 进行中, and new tasks cannot be created in that column; a task in 待验收
+can only leave acceptance through 打回, which requires a comment and moves it
+to 进行中, while manual drag or edit out of acceptance is blocked. `delete_task`
+removes a task only when the user explicitly asks to delete it, independent of
+acceptance; delivered work is never deleted by `submit_task`.
 
 For example: `request_confirmation` with
 `{"project":"stock","taskId":"202612230001","question":"Which date should we launch on?"}`,
@@ -325,9 +335,13 @@ then `start_task` with `{"taskId":"202612230001"}` to resume work, and when the
 work is delivered, `submit_task` with
 `{"taskId":"202612230001","summary":"Shipped the launch post"}`, which moves
 the task to 待验收 and returns `{ "deleted": false, "task": ..., "summary":
-"Shipped the launch post" }`. After the user accepts the delivered work,
-`complete_task` with `{"taskId":"202612230001","userConfirmed":true}` deletes
-the task and returns `{ "deleted": true, "task": ... }`.
+"Shipped the launch post" }`. If the user rejects the delivered work,
+`reject_task` with `{"taskId":"202612230001","comment":"Add the rollback
+notes"}` records the comment on the task and moves it back to 进行中; after
+fixing it, call `submit_task` again to deliver it to 待验收 once more. After
+the user accepts the delivered work, `complete_task` with
+`{"taskId":"202612230001","userConfirmed":true}` deletes the task and returns
+`{ "deleted": true, "task": ... }`.
 
 Invalid input and missing tasks come back as MCP tool results with
 `isError: true`, not as protocol errors, so an agent can read and correct them.
@@ -429,14 +443,18 @@ The UI is served by the same Node process and uses this JSON API:
 | `PATCH` | `/api/tasks/:taskId?project=<id>` | Update a task |
 | `DELETE` | `/api/tasks/:taskId?project=<id>` | Delete a task |
 | `POST` | `/api/tasks/:taskId/move?project=<id>` | `{ status, position? }` |
+| `POST` | `/api/tasks/:taskId/reject?project=<id>` | `{ comment }` move a 待验收 task back to 进行中; requires a non-empty comment recorded on the task |
 | `POST` | `/api/tasks/:taskId/comments?project=<id>` | `{ body }` |
 | `DELETE` | `/api/tasks/:taskId/comments/:commentId?project=<id>` | Delete a comment |
 | `GET` | `/api/health` | Liveness check |
 
 This API is the human surface: the web board can move and edit tasks between
 columns (a task can enter 待验收 only from 进行中, and new tasks cannot be
-created there), because the human is the authority. The intent tools above are
-the agent surface on top of the same store.
+created there), because the human is the authority. A task in 待验收 can only
+leave acceptance through the 打回 action (`POST /api/tasks/:taskId/reject`),
+which requires a comment and moves it to 进行中; manual drag or edit out of
+acceptance is blocked. The intent tools above are the agent surface on top of
+the same store.
 
 The UI server binds to `127.0.0.1` by default. It is a local single-user tool;
 there is no authentication, so do not expose it to an untrusted network.

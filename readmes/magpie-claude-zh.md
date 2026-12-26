@@ -48,7 +48,7 @@
 
 ## 其他喜鹊语言插件
 
-- [Kiro 中文](https://github.com/polang233/kiro-zh) 支持预览和切换简体中文、繁體中文、日语和韩语。在喜鹊中添加 `github:polang233/kiro-zh`。
+- [Kiro 中文](https://github.com/polang233/kiro-language-pack/tree/main/integrations/magpie) 支持预览和切换简体中文、繁體中文、日语和韩语。在喜鹊中添加 `github:polang233/kiro-language-pack`。
 - [Antigravity 中文](https://github.com/polang233/antigravity-zh) 可以检查、应用和还原社区汉化包。
 
 ## 说明

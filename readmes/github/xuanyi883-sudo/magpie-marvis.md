@@ -2,7 +2,7 @@
 
 把腾讯 Marvis 的模型接进 [magpie](https://usemagpie.ai) 的非官方供应商插件。不用 API key，用 QQ 或微信登录。
 
-本仓库基于 [MYCF711/magpie-marvis](https://github.com/MYCF711/magpie-marvis)，上游已停更。Marvis 是腾讯的产品，本插件与腾讯无关。
+本仓库基于 [MYCF711/magpie-marvis](https://github.com/MYCF711/magpie-marvis)（上游已停更）继续维护。Marvis 是腾讯的产品，本插件与腾讯无关。
 
 ## 安装
 
@@ -51,6 +51,8 @@ Windows 版用的是另一套 SDK（`beacon_napi.node` + `qimei.dll` + `beacon_s
 ### 官方客户端升级后
 
 appKey 和版本号可能会变。macOS 上重跑一次 `sh scripts/install-native.sh` 即可：它从官方安装包读三处并同步到 `native/`，不用改代码。`src/marvis/protocol.mjs` 和 `src/marvis/fingerprint.mjs` 优先读 `native/keys.json`，没有该文件才退回内置默认值。
+
+Windows 版本对齐 2026-12-25 实测值：`Application 1.60.3800.108` / `MarvisAgent 1.60.3800.870` / `MarvisHost 1.60.3800.89`。**0.2.85 起插件运行时自动读本机客户端版本**：Windows 从 `MarvisHost.log` 读 Agent 版本，从安装目录（如 `C:\Program Files\Tencent\Marvis\Application\1.60.3800.108\`）读版本号最高的平台版本；安装根目录优先从 Windows 卸载项 `DisplayIcon` 反推，再扫常见路径与 `MARVIS_CLIENT_ROOT`。macOS 从 `Contents/Resources/build.json` 读。读不到才退回 `native/keys.json` 的默认值；环境变量 `MARVIS_CLIENT_VERSION` / `MARVIS_PLATFORM_VERSION` 优先级最高。
 
 ### 配置文件（备用）
 
@@ -125,7 +127,7 @@ Claude 和 GPT 那几个槽位已经从代码里删干净了：实测免费账�
 
 ## 风控
 
-上游返回 `4100404` 表示按设备指纹或出口拦了。插件会记一次设备级暂停（首次 10 分钟，之后按 20 / 40 / 80 / 120 分钟退避，封顶 120 分钟），暂停期内所有账号的请求都在本地拒绝，不再出网。
+上游返回 `4100404` 表示按设备指纹或出口拦了。插件会记一次设备级暂停（首次 10 分钟，之后按 20 / 40 / 80 / 120 分钟退避，封顶 120 分钟）；冷却到期后退避轮次还保留 2 小时，这期间再撞不会从 10 分钟重来。暂停期内所有账号的请求都在本地拒绝，不再出网。详细实测与排错见 [FIX-4100404.md](./FIX-4100404.md)。
 
 社区实测的几条（2026-12-24 汇总）：
 

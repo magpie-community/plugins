@@ -16,7 +16,7 @@ Windows 已验证。自定义安装位置可在插件选项中设置 `appDir`。
 
 ## 其他喜鹊语言插件
 
-- [Kiro 中文](https://github.com/polang233/kiro-zh) 支持预览和切换简体中文、繁體中文、日语和韩语。在喜鹊中添加 `github:polang233/kiro-zh`。
+- [Kiro 中文](https://github.com/polang233/kiro-language-pack/tree/main/integrations/magpie) 支持预览和切换简体中文、繁體中文、日语和韩语。在喜鹊中添加 `github:polang233/kiro-language-pack`。
 - [Claude 中文](https://github.com/polang233/claude-desktop-zh) 为 Claude Desktop 第三方模式加载中文界面。
 
 ## 来源与许可
