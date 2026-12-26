@@ -82,3 +82,38 @@ test("the loader's fetch takes {baseURL}/systemone, with the key and the normali
   expect(f.seen[0].headers.get("authorization")).toBe("Bearer sk-test")
   expect(f.seen[0].json.model).toBe(DECISION_MODEL_ID)
 })
+
+test("systemOneFetch keeps Request headers and signal when init.body overrides the body", async () => {
+  const ac = new AbortController()
+  const realFetch = globalThis.fetch
+  let seenUrl = null
+  let seenHeaders = null
+  let seenSignal = null
+  globalThis.fetch = async (u, init) => {
+    seenUrl = u
+    seenHeaders = new Headers(init?.headers)
+    seenSignal = init?.signal
+    return json({ ok: true })
+  }
+  try {
+    const req = new Request("http://127.0.0.1:9999/v1/systemone", {
+      method: "POST",
+      headers: { "x-trace": "keep-me", "content-length": "999" },
+      body: JSON.stringify({ model: "old", questions: {} }),
+      signal: ac.signal,
+    })
+    const res = await systemOneFetch(
+      req,
+      { body: JSON.stringify({ model: "p/intern-decision-4b", questions: {} }) },
+      "sk-test",
+    )
+    expect(res.status).toBe(200)
+    expect(typeof seenUrl).toBe("string")
+    expect(seenHeaders.get("x-trace")).toBe("keep-me")
+    expect(seenHeaders.get("content-length")).toBeNull()
+    expect(seenHeaders.get("authorization")).toBe("Bearer sk-test")
+    expect(seenSignal).toBe(ac.signal)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})

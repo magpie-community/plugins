@@ -260,3 +260,106 @@ test("the stored browser reaches the silent renewal", async () => {
   await r.read()
   expect(r.renewedBrowser).toBe("/opt/edge/msedge")
 })
+
+test("non-CDP renewal fails closed when users/validate errors and never saves an unverified token", async () => {
+  const fresh = token(T0 + 8 * MIN * 60, "unverified")
+  const expired = token(T0 - MIN)
+  const r = await rig({
+    auth: account(expired),
+    answer: () => ({ token: fresh, reason: "" }),
+    validate: () => new Response("server error", { status: 500 }),
+  })
+  r.good.add(fresh)
+  const u = await r.read()
+  expect(u.error).toContain("console session expired")
+  expect(r.stored.uaaToken).toBe(expired)
+  // backs off like a transient failure, rather than hammering on the next minute
+  r.clock += 5 * MIN
+  await r.read()
+  expect(r.launches).toBe(1)
+})
+
+test("non-CDP renewal rejects a different user with the same display name when consoleId is known", async () => {
+  const fresh = token(T0 + 8 * 60 * MIN, "other-same-name")
+  const expired = token(T0 - MIN)
+  const r = await rig({
+    auth: account(expired, { consoleId: "inkstone-expected-owner" }),
+    answer: () => ({ token: fresh, reason: "" }),
+    validate: () => ok({ name: "张三", phone: "13900009999" }),
+  })
+  r.good.add(fresh)
+  const u = await r.read()
+  expect(u.error).toContain("console session expired")
+  expect(r.stored.uaaToken).toBe(expired)
+  // confirmed mismatch holds as gone until next sign-in
+  r.clock += 6 * 60 * MIN
+  await r.read()
+  expect(r.launches).toBe(1)
+})
+
+test("non-CDP renewal does not overwrite a newer token saved concurrently while the browser ran", async () => {
+  const expired = token(T0 - MIN)
+  const renewed = token(T0 + 8 * 60 * MIN, "renewed")
+  const concurrent = token(T0 + 12 * 60 * MIN, "pasted-mid-flight")
+  let r
+  r = await rig({
+    auth: account(expired),
+    answer: () => {
+      // user re-signed in while headless browser was fetching a token
+      r.stored = account(concurrent)
+      return { token: renewed, reason: "" }
+    },
+  })
+  r.good.add(concurrent)
+  r.good.add(renewed)
+  await r.read()
+  expect(r.stored.uaaToken).toBe(concurrent)
+})
+
+test("non-CDP renewal does not clear hold or return an unsaved token when client.auth.set fails", async () => {
+  const expired = token(T0 - MIN)
+  const renewed = token(T0 + 8 * 60 * MIN, "renewed")
+  f = fakeInkStone()
+  f.route("GET /api/tokenplan/v1/credits/balance", () => new Response("", { status: 401 }))
+  f.route("GET /api/tokenplan/v1/credits/packages", () => ok(packagesFixture()))
+  f.route("GET /api/tokenplan/v1/users/validate", () => ok({ name: "张三", phone: "12345678901" }))
+  let launches = 0
+  let clock = T0
+  const stored = account(expired)
+  const p = await InkStoneAuthPlugin(
+    { client: { auth: { set: async () => ({ data: false }) } } },
+    {
+      now: () => clock,
+      quotaTtlMs: 1,
+      renewSession: async () => {
+        launches++
+        return { token: renewed, reason: "" }
+      },
+    },
+  )
+  const u = await p.auth.usage(async () => structuredClone(stored))
+  expect(u.error).toContain("console session expired")
+  expect(stored.uaaToken).toBe(expired)
+  // save failure triggers backoff instead of retrying immediately
+  clock += 5 * MIN
+  await p.auth.usage(async () => structuredClone(stored))
+  expect(launches).toBe(1)
+})
+
+test("CDP account without INKSTONE_BROWSER_CDP skips renewal without entering failure backoff spam", async () => {
+  const old = process.env.INKSTONE_BROWSER_CDP
+  delete process.env.INKSTONE_BROWSER_CDP
+  try {
+    const lines = []
+    const r = await rig({
+      auth: account(token(T0 - MIN), { accountId: "inkstone-cdp1", metadata: { browserContextId: "ctx-1" } }),
+      answer: () => ({ token: "", reason: "launch" }),
+      clientLogs: lines,
+    })
+    await r.read()
+    expect(r.launches).toBe(0)
+    expect(lines.some((m) => m.includes("silent renewal failed"))).toBe(false)
+  } finally {
+    if (old !== undefined) process.env.INKSTONE_BROWSER_CDP = old
+  }
+})

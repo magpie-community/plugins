@@ -34,12 +34,17 @@ export function systemOneBody(text) {
 
 /** 用插件持有的 key 把决策请求发给端砚，回包原样给回去。 */
 export function systemOneFetch(input, init = {}, apiKey) {
-  const isRequest = typeof input === "object" && typeof input?.text === "function" && init.body === undefined
-  const url = isRequest ? input.url : input
-  const raw = isRequest ? input.text() : Promise.resolve(init.body ?? "")
+  const req = typeof input === "object" && input !== null && !(input instanceof URL) && typeof input.text === "function" ? input : null
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : req?.url ?? String(input)
+  const raw = init.body !== undefined ? Promise.resolve(init.body) : req ? req.text() : Promise.resolve("")
   return raw.then((data) => {
-    const text = typeof data === "string" ? data : new TextDecoder().decode(data)
-    const headers = new Headers(isRequest ? input.headers : init.headers)
+    const text =
+      typeof data === "string"
+        ? data
+        : data instanceof ArrayBuffer || ArrayBuffer.isView(data)
+          ? new TextDecoder().decode(data)
+          : String(data ?? "")
+    const headers = new Headers(init.headers ?? req?.headers ?? undefined)
     headers.delete("content-length")
     headers.set("authorization", `Bearer ${apiKey}`)
     headers.set("content-type", "application/json")
@@ -47,7 +52,7 @@ export function systemOneFetch(input, init = {}, apiKey) {
       method: "POST",
       headers,
       body: systemOneBody(text),
-      signal: init.signal ?? (isRequest ? input.signal : undefined),
+      signal: init.signal ?? req?.signal,
     })
   })
 }

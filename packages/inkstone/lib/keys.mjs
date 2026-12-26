@@ -82,7 +82,7 @@ export async function keyCount(token) {
  * 返回是否**真的删掉了一把**：调用方只有在 true 时才能说「已移除」
  * （第三轮 review：列表读不到时这里只记日志返回，不能对外宣称删了）。
  */
-async function deleteKeyByName(token, name, log) {
+export async function deleteKeyByName(token, name, log) {
   try {
     const listed = await listKeys(token)
     const match = keyItems(listed).find((k) => k.name === name)
@@ -142,7 +142,7 @@ export async function pruneKeys(token, username, { freeSlots = 0, keep = 2, prot
  *   - 没粘且允许创建 → 数一下，满了先清理（可选），再创建并探活。
  * 抛错时带 `code`：`key_limit`（满了且没开清理）、`refused`（Key 被平台拒）。
  */
-export async function ensureKey(token, username, { apiKey = "", create = true, prune = false, log, probeDelays, softRetryDelays = [2500, 2500] } = {}) {
+export async function ensureKey(token, username, { apiKey = "", create = true, prune = false, log, probeDelays, softRetryDelays = [2500, 2500], onCreated } = {}) {
   const pasted = String(apiKey ?? "").trim()
   if (pasted) {
     await probeWithRetry(pasted, log)
@@ -281,5 +281,6 @@ export async function ensureKey(token, username, { apiKey = "", create = true, p
     log?.("warn", `inkstone: the new key's check did not finish (${e?.message ?? e})`)
   }
   if (prune) await pruneKeys(token, username, { protectName: name, log })
+  onCreated?.(name)
   return created
 }
