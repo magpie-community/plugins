@@ -90,6 +90,14 @@ test("invalid/legacy session IDs are ignored, including before a valid alternate
   }
 })
 
+test("cold miss walks many rewritten prefixes and still finds the stored first turn", () => {
+  const state = createTurnState("long-miss")
+  const a = state.resolve([user("start")])
+  const history = [user("start")]
+  for (let i = 0; i < 60; i++) history.push({ role: "assistant", content: `step ${i}` }, user(`unsent ${i}`))
+  assert.equal(state.resolve([...history, user("final")]).sessionId, a.sessionId)
+})
+
 test("TTL expires exactly at the idle boundary and successful access extends it", () => {
   let now = 1000
   const state = createTurnState("ttl", { now: () => now, ttl: 10 })

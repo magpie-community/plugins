@@ -179,14 +179,27 @@ function toolImageContinuation(messages, index) {
     call.id === result.tool_call_id && ["read", "read_file"].includes(call.function?.name))
 }
 
-// Only the hashing copy is normalized. Never rewrite inference messages or
-// tool arguments; preserve array order, tool IDs, images and ordinary text.
-function canonicalMessages(messages, { keepSynthetic = false } = {}) {
+function canonicalList(messages, { keepSynthetic = false } = {}) {
   const normalized = messages.filter(message => message?.role !== "system" &&
     (keepSynthetic || message?.role !== "user" || realUserMessage(message)))
     .map(message => message?.role === "user" && Object.hasOwn(message, "content")
       ? { ...message, content: normalizedContent(message.content) } : message)
-  return JSON.stringify(canonicalValue(normalized))
+  return canonicalValue(normalized)
+}
+
+// Walk the history once and remember where each real user turn lands: the
+// cold-miss path below needs those positions to reuse one hash state (#2198).
+function canonicalHistory(messages) {
+  const list = []
+  const users = new Map()
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]
+    if (message?.role === "system" || (message?.role === "user" && !realUserMessage(message))) continue
+    if (message?.role === "user" && !toolImageContinuation(messages, index)) users.set(index, list.length)
+    list.push(message?.role === "user" && Object.hasOwn(message, "content")
+      ? { ...message, content: normalizedContent(message.content) } : message)
+  }
+  return { list: canonicalValue(list), users }
 }
 const hash = (value) => createHash("sha256").update(value).digest("hex")
 const SESSION_ID = /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/
@@ -205,16 +218,28 @@ export function createTurnState(namespace, { now = Date.now, ttl = 6 * 60 * 60 *
       for (const [key, turn] of turns) if (at - turn.touched >= ttl) turns.delete(key)
       const explicit = [headers.get("x-ot-session-id"), headers.get("user-session-id")]
         .find(value => value && SESSION_ID.test(value)) ?? ""
-      const users = messages.flatMap((message, index) =>
-        realUserMessage(message) && !toolImageContinuation(messages, index) ? [index] : [])
-      const prefixKey = (index) => hash(`${namespace}\n${explicit}\n${canonicalMessages(messages.slice(0, index + 1))}`)
+      const { list: canonical, users: userPositions } = canonicalHistory(messages)
+      const users = [...userPositions.keys()]
+      const base = `${namespace}\n${explicit}\n`
       // Standalone auxiliary requests still get content-specific state rather
       // than sharing an empty normalized prefix with every background task.
-      const key = users.length ? prefixKey(users.at(-1)) : hash(`${namespace}\n${explicit}\nauxiliary\n${canonicalMessages(messages, { keepSynthetic: true })}`)
+      const key = users.length ? hash(`${base}${JSON.stringify(canonical.slice(0, userPositions.get(users.at(-1)) + 1))}`) : hash(`${base}auxiliary\n${JSON.stringify(canonicalList(messages, { keepSynthetic: true }))}`)
       const found = turns.get(key)
       if (found) { turns.delete(key); turns.set(key, { ...found, touched: at }); return found }
       let sessionId = explicit
-      for (let i = users.length - 2; !sessionId && i >= 0; i--) sessionId = turns.get(prefixKey(users[i]))?.sessionId
+      if (!sessionId && users.length > 1) {
+        // Rehash prefixes with copies of one rolling state, not a fresh hash of
+        // every earlier slice: a cold miss stays linear in the history size.
+        const keyByPosition = new Map([...userPositions].map(([original, position]) => [position, original]))
+        const prefixKeys = new Map()
+        const rolling = createHash("sha256").update(`${base}[`)
+        for (let position = 0; position < canonical.length; position++) {
+          if (position) rolling.update(",")
+          rolling.update(JSON.stringify(canonical[position]))
+          if (keyByPosition.has(position)) prefixKeys.set(keyByPosition.get(position), rolling.copy().update("]").digest("hex"))
+        }
+        for (let i = users.length - 2; !sessionId && i >= 0; i--) sessionId = turns.get(prefixKeys.get(users[i]))?.sessionId
+      }
       const turn = {
         sessionId: sessionId || createOpenCodeId("ses", at),
         messageId: createOpenCodeId("msg", at), traceId: randomBytes(16).toString("hex"), at, touched: at,
