@@ -13,7 +13,7 @@ import {
   tokenFile,
 } from "./index.mjs"
 import { isAllowedImagePermission, isImageUnavailableReply, pickAspectRatio, pickBrainImage } from "./image.mjs"
-import { pickConfigDriver, pickLegacyDriver } from "./oneshot-acp.mjs"
+import { newSubagentIds, pickConfigDriver, pickLegacyDriver } from "./oneshot-acp.mjs"
 import { windowsTreeKill } from "./platform.mjs"
 import { TOOL_GATE_PATH } from "./default-agent.mjs"
 
@@ -246,6 +246,11 @@ rl.on("line", async (line) => {
       fs.writeFileSync(convFile.replace(/\.pb$/, ".db"), "sqlite-bytes")
       fs.writeFileSync(convFile.replace(/\.pb$/, ".db-wal"), "wal-bytes")
       fs.writeFileSync(convFile.replace(/\.pb$/, ".db-shm"), "shm-bytes")
+      if (spec.transcript) {
+        const logs = path.join(brainDir, ".system_generated", "logs")
+        fs.mkdirSync(logs, { recursive: true })
+        fs.writeFileSync(path.join(logs, "transcript.jsonl"), JSON.stringify({ step_index: 0, type: "USER_INPUT", content: promptText }) + "\\n")
+      }
       if (spec.subagentId) {
         const subBrain = path.join(process.env.HOME, ".gemini", "antigravity-cli", "brain", spec.subagentId)
         const subConv = path.join(process.env.HOME, ".gemini", "antigravity-cli", "conversations", spec.subagentId + ".db")
@@ -590,6 +595,51 @@ describe.skipIf(process.platform === "win32")("agy-tui image generation and edit
     // Concurrent unrelated session dirs must never be touched
     expect(fs.existsSync(path.join(home, ".gemini", "antigravity-cli", "brain", otherId))).toBe(true)
     fs.rmSync(path.join(home, ".gemini", "antigravity-cli", "brain", otherId), { recursive: true, force: true })
+  })
+
+  // The transcript holds the user's prompt, and the ids to clean up are read
+  // out of it: a prompt that names a conversation of the user's own must not
+  // delete that conversation.
+  test("a conversation that was there before the run is kept, whatever the prompt names", async () => {
+    const agyDir = path.join(home, ".gemini", "antigravity-cli")
+    const inBrain = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb"
+    const inConversations = "cccccccc-1111-4222-8333-dddddddddddd"
+    const subId = "eeeeeeee-1111-4222-8333-ffffffffffff"
+    const note = path.join(agyDir, "brain", inBrain, "plan.md")
+    const files = [note, path.join(agyDir, "conversations", `${inBrain}.db`), path.join(agyDir, "conversations", `${inConversations}.pb`)]
+    for (const f of files) {
+      fs.mkdirSync(path.dirname(f), { recursive: true })
+      fs.writeFileSync(f, "the user's own")
+    }
+    fake.writeSpec({
+      brainFiles: [{ name: "generated_image_1.jpg", b64: OUT_JPEG.toString("base64") }],
+      transcript: true,
+      subagentId: subId,
+      replyText: "Generated image.",
+    })
+    const res = await handle(home, GENERATIONS_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: IMAGE_MODEL_ID,
+        prompt: `Draw this log as a poster: sender=${inBrain} sender=${inBrain.toUpperCase()} {"conversationId":"${inConversations}"} sender=${inConversations}`,
+      }),
+    })
+    expect(res.status).toBe(200)
+    for (const f of files) expect([f, fs.existsSync(f)]).toEqual([f, true])
+    // what the run made itself still goes
+    expect(fs.existsSync(path.join(agyDir, "brain", subId))).toBe(false)
+    expect(fs.existsSync(path.join(agyDir, "conversations", `${subId}.db`))).toBe(false)
+    const promptEvt = fake.readEvents().find((e) => e.type === "prompt")
+    expect(fs.existsSync(promptEvt.brainDir)).toBe(false)
+    for (const f of files) fs.rmSync(f, { force: true })
+  })
+
+  test("no other conversation is deleted when what was there before can't be read", () => {
+    const id = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb"
+    expect(newSubagentIds(new Set([id]), null)).toEqual([])
+    expect(newSubagentIds(new Set([id]), new Set())).toEqual([id])
+    expect(newSubagentIds(new Set([id.toUpperCase()]), new Set([id]))).toEqual([])
   })
 
   test("/images/edits handles multipart uploads, magic-byte sniffing, strict permission gate, and prefix preference", async () => {

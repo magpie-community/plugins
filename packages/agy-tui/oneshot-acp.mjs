@@ -49,12 +49,39 @@ async function readHead(filePath, maxBytes = 2_048) {
   }
 }
 
-async function collectSubagentIdsBySender(agyDir, sessionId, beforeBrain, out) {
+// heldSessionIds is the ids of the conversations agyDir holds, or null when
+// that can't be read. A folder that isn't there yet holds none.
+async function heldSessionIds(agyDir) {
+  const ids = new Set()
+  for (const dir of ["brain", "conversations"]) {
+    let names
+    try {
+      names = await fs.promises.readdir(path.join(agyDir, dir))
+    } catch (err) {
+      if (err?.code === "ENOENT") continue
+      return null
+    }
+    for (const name of names) ids.add(name.split(".")[0].toLowerCase())
+  }
+  return ids
+}
+
+// newSubagentIds is which of the ids found belong to this run. They are read
+// out of a transcript that also holds the user's prompt and the model's words,
+// so one of them may name a conversation of the user's own: only one that
+// wasn't there before the run is this run's to delete, and none is when what
+// was there couldn't be read.
+export function newSubagentIds(found, before) {
+  return before ? [...found].filter((id) => !before.has(id.toLowerCase())) : []
+}
+
+async function collectSubagentIdsBySender(agyDir, sessionId, before, out) {
+  if (!before) return
   const brainRoot = path.join(agyDir, "brain")
   const entries = await fs.promises.readdir(brainRoot).catch(() => [])
   const needle = `sender=${sessionId}`
   for (const name of entries) {
-    if (name === sessionId || beforeBrain.has(name) || !SAFE_UUID_RE.test(name)) continue
+    if (name === sessionId || before.has(name.toLowerCase()) || !SAFE_UUID_RE.test(name)) continue
     const head = await readHead(path.join(brainRoot, name, ".system_generated", "logs", "transcript.jsonl"), 2_048)
     if (head.includes(needle)) out.add(name)
   }
@@ -449,7 +476,7 @@ export async function runOneshotAgySession({
   let replyText = ""
   let stderrTail = ""
   const subagentSessionIds = new Set()
-  let beforeBrain = new Set()
+  let before = null
   const tracked = { child: null, root }
 
   try {
@@ -459,7 +486,7 @@ export async function runOneshotAgySession({
     const accountHome = home || currentHome() || os.homedir()
     const geminiDir = own?.dir || path.join(accountHome, ".gemini")
     agyDir = path.join(geminiDir, "antigravity-cli")
-    beforeBrain = new Set(await fs.promises.readdir(path.join(agyDir, "brain")).catch(() => []))
+    before = await heldSessionIds(agyDir)
     const resolvedAllowed = typeof allowedTools === "function" ? allowedTools(wd) : allowedTools
     const hookEnv = await writeDefaultAgentFiles(wd, { instructions, allowed: resolvedAllowed, geminiDir })
 
@@ -673,8 +700,8 @@ export async function runOneshotAgySession({
     const rmOpts = { recursive: true, force: true, maxRetries: process.platform === "win32" ? 5 : 0, retryDelay: 50 }
     if (agyDir && sessionId) {
       await collectSubagentIdsFromTranscript(agyDir, sessionId, subagentSessionIds).catch(() => {})
-      await collectSubagentIdsBySender(agyDir, sessionId, beforeBrain, subagentSessionIds).catch(() => {})
-      const idsToClean = new Set([sessionId, ...subagentSessionIds])
+      await collectSubagentIdsBySender(agyDir, sessionId, before, subagentSessionIds).catch(() => {})
+      const idsToClean = new Set([sessionId, ...newSubagentIds(subagentSessionIds, before)])
       const convDir = path.join(agyDir, "conversations")
       const convEntries = await fs.promises.readdir(convDir).catch(() => [])
       for (const id of idsToClean) {
