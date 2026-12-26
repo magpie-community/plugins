@@ -381,3 +381,101 @@ test("auth.refresh given the spent token after a renewal whose save failed hands
   expect(sets).toEqual([])
   expect(spent).toBe(1)
 })
+
+test("an invalid_grant in auth.refresh clears any unsaved renewal for that refresh token", async () => {
+  f = fakeSenseNova()
+  let spent = 0
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", () => json({ code: 16 }, 401))
+  f.route("POST " + TOKEN_PATH, (r) => {
+    spent++
+    if (r.form?.refresh_token === "r1") {
+      return json({ access_token: "tok2", refresh_token: "r2", expires_in: 60 })
+    }
+    return json({ error: "invalid_grant" }, 400)
+  })
+  let stored = {
+    type: "oauth",
+    access: "old",
+    refresh: "r1",
+    expires: Date.now() + 1000,
+    accountId: "yiheng13",
+    apiKey: "sk-keep-me",
+  }
+  const sets = []
+  let busy = true
+  const client = {
+    app: { log: async () => {} },
+    auth: {
+      set: async ({ body }) => {
+        if (busy) throw new Error("EBUSY")
+        sets.push(body)
+        stored = body
+      },
+    },
+  }
+  const p = await SenseNovaAuthPlugin({ client })
+  // usage renews r1 -> { tok2, r2 }, but save fails so unsaved keeps r1 -> { tok2, r2 }
+  await p.auth.usage(async () => stored)
+  expect(spent).toBe(1)
+  // r2 is near expiry (expires_in: 60 < EARLY_MS), so auth.refresh spends r2 and gets invalid_grant
+  expect(await p.auth.refresh({ ...stored })).toBeUndefined()
+  expect(spent).toBe(2)
+  // store is writable again; usage must not write back the dead { tok2, r2 }
+  busy = false
+  const u = await p.auth.usage(async () => stored)
+  expect(u.signIn).toBe("kept")
+  expect(sets).toEqual([])
+})
+
+test("an ended OAuth session with a usable API key returns kept and stops retrying the dead refresh token", async () => {
+  f = fakeSenseNova()
+  let tokenCalls = 0
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", (r) =>
+    r.headers.get("authorization") === "Bearer fresh-tok"
+      ? json({ plan: { name: "Free Plan" }, pools: [pool()] })
+      : json({ code: 16, message: "Unauthenticated" }, 401),
+  )
+  f.route("POST " + TOKEN_PATH, (r) => {
+    tokenCalls++
+    if (r.form?.refresh_token === "dead-r") return json({ error: "invalid_grant" }, 400)
+    return json({ access_token: "fresh-tok", refresh_token: "fresh-r2", expires_in: 3600 })
+  })
+  let saved = {
+    type: "oauth",
+    access: "old-tok",
+    refresh: "dead-r",
+    expires: Date.now() + 3600_000,
+    accountId: "yiheng13",
+    apiKey: "sk-still-works",
+  }
+  const p = await SenseNovaAuthPlugin({ client: { auth: { set: async ({ body }) => void (saved = body) } } })
+  const u1 = await p.auth.usage(async () => saved)
+  expect(u1.signIn).toBe("kept")
+  expect(u1.error).toContain("API key")
+  expect(tokenCalls).toBe(1)
+  // Repeating usage with the same dead token does not hit /oauth2/token again
+  const u2 = await p.auth.usage(async () => saved)
+  expect(u2.signIn).toBe("kept")
+  expect(tokenCalls).toBe(1)
+  // Re-signing in with a new refresh token resumes quota reads
+  saved = { ...saved, access: "fresh-tok", refresh: "fresh-r" }
+  const u3 = await p.auth.usage(async () => saved)
+  expect(u3.error).toBeUndefined()
+  expect(u3.plan).toBe("Free Plan")
+})
+
+test("a sign-in with no refresh token but a usable API key stays kept", async () => {
+  f = fakeSenseNova()
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", () => json({ code: 16 }, 401))
+  const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const u = await p.auth.usage(async () => ({
+    type: "oauth",
+    access: "tok",
+    expires: Date.now() + 3600_000,
+    accountId: "yiheng13",
+    apiKey: "sk-still-works",
+  }))
+  expect(u.signIn).toBe("kept")
+  expect(u.error).toContain("no refresh token")
+  expect(u.error).toContain("API key")
+})

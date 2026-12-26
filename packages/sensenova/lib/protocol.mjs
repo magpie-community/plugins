@@ -14,8 +14,6 @@ export const ENDPOINTS = {
   iam: "https://iam.sensecoreapi.cn",
   token: "https://signin.sensecore.cn/oauth2/token",
   jwks: "https://signin.sensecore.cn/.well-known/jwks.json",
-  // The browser sign-in's token host, which is the console origin.
-  platformToken: "https://platform.sensenova.cn/oauth2/token",
   api: "https://token.sensenova.cn/v1",
 };
 
@@ -59,7 +57,7 @@ export class ProtocolError extends Error {
  * credential. Only token-shaped runs are masked; the diagnostic words stay.
  */
 const SECRETISH =
-  /(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9._-]{10,}[A-Za-z0-9._-]*|Bearer\s+(?:eyJ[A-Za-z0-9._-]{10,}|sk-[A-Za-z0-9-]{8,})|(?:refresh|access|id)_token["'=:\s]*[A-Za-z0-9._-]{20,}|sk-[A-Za-z0-9-]{20,})/gi;
+  /(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9._-]{10,}[A-Za-z0-9._-]*|Bearer\s+[A-Za-z0-9._-]{12,}|ory_(?:rt|at)_[A-Za-z0-9._-]{10,}|(?:refresh|access|id)_token["'=:\s]*[A-Za-z0-9._-]{20,}|sk-[A-Za-z0-9_-]{20,})/gi;
 
 export function cleanDetail(value) {
   return String(value ?? "").replace(SECRETISH, "***");
@@ -176,7 +174,7 @@ async function postToken(url, form, { timeoutMs = 20_000 } = {}) {
   }
   if (!res.ok || json?.error) {
     const code = typeof json?.error === "string" ? json.error : "";
-    const detail = cleanDetail(json?.error_description || text.slice(0, 200).trim() || `HTTP ${res.status}`);
+    const detail = cleanDetail(json?.error_description || text).slice(0, 200).trim() || `HTTP ${res.status}`;
     throw new ProtocolError(`token endpoint: ${detail}`, { status: res.status, code });
   }
   if (!json || typeof json !== "object") {
@@ -205,6 +203,7 @@ export async function fetchPoolUsage(accessToken, { timeoutMs = 20_000 } = {}) {
   let res;
   try {
     res = await fetch(poolUsageUrl(), {
+      redirect: "manual",
       headers: quotaHeaders(accessToken),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -269,6 +268,7 @@ export function normalizeApiKey(value) {
 /** A best-effort key check: only 401/403 says the key is invalid. */
 export async function probeApiKey(apiKey, baseURL = apiBase(), { timeoutMs = 10_000 } = {}) {
   const res = await fetch(`${String(baseURL).replace(/\/+$/, "")}/models`, {
+    redirect: "manual",
     headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" },
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -285,6 +285,7 @@ async function consoleJson(url, accessToken, init = {}, { timeoutMs = 20_000 } =
   try {
     res = await fetch(url, {
       ...init,
+      redirect: "manual",
       headers: consoleHeaders(accessToken),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -300,8 +301,8 @@ async function consoleJson(url, accessToken, init = {}, { timeoutMs = 20_000 } =
   }
   if (!res.ok) {
     const detail = cleanDetail(
-      json?.message || json?.error_description || json?.error || text.slice(0, 200).trim() || `HTTP ${res.status}`,
-    );
+      json?.message || json?.error_description || json?.error || text,
+    ).slice(0, 200).trim() || `HTTP ${res.status}`;
     throw new ProtocolError(`console refused the request (HTTP ${res.status}): ${detail}`, { status: res.status });
   }
   if (!json || typeof json !== "object") {
@@ -329,6 +330,7 @@ export async function deleteApiKey(accessToken, id, { timeoutMs = 20_000 } = {})
   try {
     res = await fetch(`${apiKeysUrl()}/${encodeURIComponent(id)}`, {
       method: "DELETE",
+      redirect: "manual",
       headers: consoleHeaders(accessToken),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -339,7 +341,7 @@ export async function deleteApiKey(accessToken, id, { timeoutMs = 20_000 } = {})
   if (res.status === 404) return false;
   const text = await res.text().catch(() => "");
   throw new ProtocolError(
-    `delete API key failed (HTTP ${res.status}): ${cleanDetail(text.slice(0, 200).trim())}`,
+    `delete API key failed (HTTP ${res.status}): ${cleanDetail(text).slice(0, 200).trim()}`,
     { status: res.status },
   );
 }
