@@ -4788,10 +4788,19 @@ export async function CursorAuthPlugin(input) {
         }
       },
       methods: [
-        { type: "oauth", label: "Cursor (browser)", authorize: browserSignIn },
-        { type: "oauth", label: "Cursor desktop app's sign-in", authorize: editorSignIn },
-        { type: "oauth", label: "cursor-agent's sign-in", authorize: cliSignIn },
-        { type: "api", label: "Cursor API key (cursor.com/dashboard → Integrations)" },
+        { type: "oauth", label: "Cursor (browser)", labels: { zh: "Cursor（浏览器）" }, authorize: browserSignIn },
+        {
+          type: "oauth",
+          label: "Cursor desktop app's sign-in",
+          labels: { zh: "Cursor 桌面应用登录" },
+          authorize: editorSignIn,
+        },
+        { type: "oauth", label: "cursor-agent's sign-in", labels: { zh: "cursor-agent 登录" }, authorize: cliSignIn },
+        {
+          type: "api",
+          label: "Cursor API key (cursor.com/dashboard → Integrations)",
+          labels: { zh: "Cursor API 密钥（cursor.com/dashboard → Integrations）" },
+        },
       ],
       // magpie's own switches (input.magpie.option), read at each usage
       // reading
@@ -4799,33 +4808,53 @@ export async function CursorAuthPlugin(input) {
         {
           key: INCLUDED_ONLY,
           label: "Included usage only",
+          labels: { zh: "仅使用套餐内额度" },
           description:
             "Keeps an account in routing only while its included usage lasts: once an included pool (Cursor Models, Other Models, a newer plan's Weekly) is used up, magpie moves its models to the next account until it resets, even if on-demand or free credit could pay.",
+          descriptions: {
+            zh: "仅在该账号的套餐内额度仍可用时，才让它参与路由：任一套餐内额度池（Cursor Models、Other Models，或新版套餐的 Weekly）用完，magpie 就会将该账号的模型切到下一个账号，直到该额度池重置；即使按需用量（On-demand）或免费额度仍足以支付，也不会继续使用该账号。",
+          },
         },
         {
           key: WIRE_TRACE,
           label: "Wire trace",
+          labels: { zh: "协议跟踪" },
           description:
             "For a bug report: when a Cursor request fails, saves the shape of what Cursor sent and what was sent back (each frame's kind, field numbers, size and time) to the cursor-traces folder in magpie's folder. No prompt or reply text, tool names or arguments, tokens, headers or account ids are written. The newest 20 are kept.",
+          descriptions: {
+            zh: "用于提交 bug 报告：当 Cursor 请求失败时，把 Cursor 发出与返回内容的结构（每一帧的类型、字段编号、大小和时间）保存到 magpie 配置目录下的 cursor-traces 文件夹。不会写入提示词或回复文本、工具名称或参数、令牌、请求头或账号 ID。最多保留最近 20 份。",
+          },
         },
         {
           key: CHECKPOINT_RESUME,
           label: "Checkpoint resume",
+          labels: { zh: "检查点续接" },
           description:
             "A conversation's next message goes on from what Cursor kept of the turn before, so its tool results stay in Cursor's prompt cache (plugins#1402). Anything else (an edited or compacted history, an image, a changed system prompt or tools) goes from the history. Off: every message goes from the history. X-Magpie-Cursor-Continuity says whether it was used.",
+          descriptions: {
+            zh: "对话的下一条消息会从 Cursor 保留的上一轮检查点继续，因此工具结果仍留在 Cursor 的提示词缓存中（plugins#1402）。任何其他情况（历史被编辑或压缩、出现图片、系统提示词或工具发生变化）都会从历史记录重新构建。关闭后，每条消息都从历史记录重新构建。响应头 X-Magpie-Cursor-Continuity 会说明是否使用了检查点。",
+          },
           default: true,
         },
         {
           key: ESTIMATE_STEPS,
           label: "Estimate tool steps",
+          labels: { zh: "估算工具步骤" },
           description:
             "A tool step Cursor hasn't counted yet reports an estimate of its prompt instead of 0, so a client that compacts by prompt size (OpenCode) sees how full the context is. The estimate is scaled by how Cursor counted the conversation's last counted step, or after a compaction the session's or the model's. magpie still records only Cursor's own counts. Needs magpie v0.1.5137 or later.",
+          descriptions: {
+            zh: "Cursor 尚未统计的某个工具步骤会改为上报该步骤提示词用量的估算值，而不是 0，从而让按提示词大小进行压缩的客户端（OpenCode）能看出上下文已有多满。估算值会按 Cursor 对同一对话最近一个已统计步骤的计数与估算值之比进行缩放；发生压缩后，则按该会话或该模型的相应比例缩放。magpie 仍只记录 Cursor 自己给出的计数。需要 magpie v0.1.5137 或更高版本。",
+          },
         },
         {
           key: REPORT_CALLS,
           label: "Report external calls",
+          labels: { zh: "统计外部调用" },
           description:
             "Reads this Cursor account's calls made outside magpie (Cursor editor, cursor-agent) into magpie's Usage page. Turn off to opt out of external Cursor usage and its notional cost. Magpie's reading still moves on while off, so turning it back on reports calls from then on, not earlier ones.",
+          descriptions: {
+            zh: "读取该 Cursor 账号在 magpie 之外（Cursor 编辑器、cursor-agent）产生的调用，并显示在 magpie 的用量页面中。关闭后，将不再统计外部 Cursor 用量及其估算费用。关闭期间 magpie 的读取进度仍会继续前进，因此重新开启后只统计此后的调用，不会补报之前的调用。",
+          },
           default: true,
         },
       ],
