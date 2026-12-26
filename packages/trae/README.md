@@ -698,7 +698,10 @@ no tool to call. A whole call of a declared tool written out with none of
 those marks round it can't be told from a real one, and is taken as one.
 
 Users reported on 2026-12-26 that Trae CN answers 4011 to the task as well.
-0.2.94 doesn't change that.
+0.2.94 doesn't change that. Since then the task's gateway refuses a request
+that lacks either of two headers, `X-Helios` and `X-Medusa`, with
+`4011 access_rejected [U002]` before it looks at the model (plugins#2998).
+0.2.95 sends both in `v3Headers()`; any value passes, and both must be there.
 
 Trae Global and enterprise seats don't use it.
 
