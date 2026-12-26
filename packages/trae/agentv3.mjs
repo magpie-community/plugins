@@ -363,7 +363,10 @@ function variablesOf(a, model, prompt, system, now) {
 export function v3Body(req, a, model, { conv = "", effort = "", now = new Date(), flat = flatten(req.messages), imageIds = [] } = {}) {
   if (!flat || flat.images.length !== imageIds.length) return null
   const tools = toolsOf(req)
-  const prompt = String(flat.prompt ?? "")
+  // the system prompt rides in the prompt: Trae drops raw_rules past its
+  // size limit (a coding agent's system prompt, a classifier's rules) and
+  // reads custom_agent_prompt for no solo_agent task
+  const prompt = flat.system ? `${flat.system}\n\n${flat.prompt ?? ""}` : String(flat.prompt ?? "")
   const query = JSON.stringify([{ type: "text", data: { content: prompt } }, ...imageIds.map((image_id) => ({ type: "image", data: { image_id } }))])
   const body = {
     agent_id: null, tunnel_id: null, is_custom_model: false, provider: "",
@@ -388,7 +391,7 @@ export function v3Body(req, a, model, { conv = "", effort = "", now = new Date()
     },
     skill_list: [], skill_list_changed: false, access_type: 0, is_remote_req: false, mcp_folder_base_path: "",
     enable_decouple_model_extra_config: true, history_message_limit: 600,
-    raw_rules: flat.system ? [{ file_path: "SYSTEM_INSTRUCTIONS.md", content: flat.system, rule_type: "always_apply" }] : [],
+    raw_rules: [],
   }
   if (effort) body.reasoning_effort_level = String(effort)
   return body

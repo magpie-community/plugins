@@ -100,16 +100,16 @@ test("v3Body asks the base model as a SOLO task, the tools as the client's MCP s
   expect(b.user_id).toBe("u-1")
   expect(b.device_id).toBe("123456789012345")
   expect(b.extra).toEqual({ auth_token: "jwt", user_scope: "marscode" })
-  // the prompt is the conversation alone; the tools go as the MCP list, not
+  // the system prompt leads the prompt; the tools go as the MCP list, not
   // a note after the prompt (plugins#2956, tasktool.test.mjs)
-  const prompt = "User: hi"
+  const prompt = "rules\n\nUser: hi"
   expect(JSON.parse(b.query)).toEqual([{ type: "text", data: { content: prompt } }])
   expect(b.user_input.messages).toEqual([{ type: "text", text_content: prompt }])
   // a map: a list here is a 400
   expect(b.mcp_tool_name).toEqual({ client: ["weather"] })
   expect(b.mcp_tool_list[0].server_name).toBe("client")
   expect(b.mcp_tool_list[0].tools[0]).toEqual({ name: "weather", full_label: "weather", description: "the weather", input_schema: JSON.stringify(WEATHER[0].function.parameters) })
-  expect(b.raw_rules).toEqual([{ file_path: "SYSTEM_INSTRUCTIONS.md", content: "rules", rule_type: "always_apply" }])
+  expect(b.raw_rules).toEqual([])
   expect(b.reasoning_effort_level).toBe("high")
   const vars = JSON.parse(b.render_context.variables)
   expect(vars.custom_agent_prompt).toBe("rules")
@@ -121,6 +121,12 @@ test("v3Body asks the base model as a SOLO task, the tools as the client's MCP s
   expect(toolsOf({ tools: WEATHER, tool_choice: "none" })).toEqual({ list: [], names: {} })
   expect(toolsOf({ tools: [...WEATHER, { type: "function", function: { name: "calc" } }], tool_choice: { type: "function", function: { name: "calc" } } }).names).toEqual({ client: ["calc"] })
   expect(v3Body({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }, { uid: "u" }, "glm-5").raw_rules).toEqual([])
+  // a long system prompt (a coding agent's system prompt, a classifier's
+  // rules) is past Trae's raw_rules size limit: it goes in the prompt itself
+  const long = "r".repeat(150000)
+  const big = v3Body({ model: "glm-5", messages: [{ role: "system", content: long }, { role: "user", content: "hi" }] }, { uid: "u" }, "glm-5")
+  expect(JSON.parse(big.query)[0].data.content).toBe(`${long}\n\nUser: hi`)
+  expect(big.raw_rules).toEqual([])
   expect(v3Body({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }, { uid: "u" }, "glm-5").reasoning_effort_level).toBeUndefined()
 })
 
