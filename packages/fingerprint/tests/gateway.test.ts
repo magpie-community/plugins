@@ -154,6 +154,10 @@ test('rejects confirmed routing groups and cannot sample from a stale catalog', 
                   ? [
                       { id: 'auto/without-cards', owned_by: 'vendor', magpie_by: 'routing group' },
                       { id: 'auto/empty-cards', owned_by: 'vendor', magpie_cards: [] },
+                      { id: 'office/group/fast', owned_by: 'office', magpie_cards: ['office/a'] },
+                      { id: 'office/group/old', owned_by: 'office', magpie_by: 'routing group' },
+                      { id: 'far/office/auto/model', owned_by: 'far', magpie_by: 'routing group' },
+                      { id: 'office/auto/model', owned_by: 'office', magpie_by: 'Auto' },
                     ]
                   : []),
               ];
@@ -205,8 +209,14 @@ test('rejects confirmed routing groups and cannot sample from a stale catalog', 
     const stale = await api('jobs', config);
     expect(stale.status).toBe(400);
     expect((await stale.json()).error).toContain(`unknown model: ${target}`);
+    const remote = await api('jobs', { ...config, targets: [{ model: 'far/office/auto/model' }] });
+    expect(remote.status).toBe(400);
+    expect((await remote.json()).error).toContain('unknown model: far/office/auto/model');
     const { models } = await (await api('models')).json();
-    expect(models.map((model: { id: string }) => model.id)).toEqual([primary.id]);
+    expect(models.map((model: { id: string }) => model.id)).toEqual([
+      primary.id,
+      'office/auto/model',
+    ]);
     expect(await (await api('jobs')).json()).toEqual([]);
     expect(sampleRequests).toBe(0);
   } finally {

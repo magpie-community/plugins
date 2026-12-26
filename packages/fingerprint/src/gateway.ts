@@ -73,11 +73,14 @@ export class Gateway {
       if (typeof id !== 'string' || id.startsWith('group/') || seen.has(id)) continue;
       const separator = id.indexOf('/');
       if (separator < 1 || separator === id.length - 1) continue;
-      // A real provider can be named "auto". Use Magpie's group metadata.
+      // Magpie only sends member cards for groups. Older peers can omit them.
+      if (Array.isArray(m.magpie_cards)) continue;
+      // Remote gateways prefix group IDs with their own paths. A provider can be named "auto".
       if (
-        id.startsWith('auto/') &&
-        (Array.isArray(m.magpie_cards) ||
-          (m.magpie_by === 'routing group' && m.owned_by !== 'auto'))
+        m.magpie_by === 'routing group' &&
+        ((id.startsWith('auto/') && m.owned_by !== 'auto') ||
+          id.includes('/group/') ||
+          id.includes('/auto/'))
       )
         continue;
       if (m.kind === 'image') continue;
