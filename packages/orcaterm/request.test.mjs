@@ -47,8 +47,31 @@ test("tool calls and their results become text, nothing is lost", () => {
   const all = up.input.input
   expect(all).toContain("get_weather")
   expect(all).toContain("sunny 30C")
-  // the tool result is the last turn, so it is what gets asked
-  expect(up.input.input).toContain("tool result")
+  // the call is not the assistant's own text: it goes with its result, in the
+  // turn that brings it (#2025)
+  expect(all).toContain('[result of the assistant\'s call get_weather {"city":"SZ"} (c1)]')
+  expect(all).not.toContain('{"tool_calls":[{"name":"get_weather"')
+})
+
+// plugins#2025: a long replay used to show each past call as an assistant
+// text turn; the model copied that shape and wrote its next call as text.
+test("each past call travels with its own result, in order, never as the assistant's text", () => {
+  const up = turn([
+    { role: "user", content: "start" },
+    { role: "assistant", content: "looking", tool_calls: [{ id: "c1", function: { name: "read", arguments: '{"path":"a.txt"}' } }] },
+    { role: "tool", tool_call_id: "c1", content: "A" },
+    { role: "assistant", content: "", tool_calls: [{ id: "c2", function: { name: "grep", arguments: '{"q":"x"}' } }] },
+    { role: "tool", tool_call_id: "c2", content: "B" },
+    { role: "user", content: "next" },
+  ])
+  const text = up.input.input
+  const first = text.indexOf('[result of the assistant\'s call read {"path":"a.txt"} (c1)]\nA')
+  const second = text.indexOf('[result of the assistant\'s call grep {"q":"x"} (c2)]\nB')
+  expect(first).toBeGreaterThan(-1)
+  expect(second).toBeGreaterThan(first)
+  expect(text).toContain("assistant: looking")
+  expect(text).not.toContain('{"tool_calls":[{"name":"read"')
+  expect(text).not.toContain('{"tool_calls":[{"name":"grep"')
 })
 
 // An empty input is answered with a 400 by the assistant, so an empty

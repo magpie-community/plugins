@@ -211,7 +211,7 @@ test("with no tools, or tool_choice none, nothing is read as a call", async () =
   }
 })
 
-test("the request carries the tools as instructions, and past calls in the instructed shape", () => {
+test("the request carries the tools as instructions, and past calls with their results", () => {
   const body = {
     tools: [EXEC, PATCH],
     messages: [
@@ -231,7 +231,9 @@ test("the request carries the tools as instructions, and past calls in the instr
   expect(input).toContain("- exec_command:")
   expect(input).toContain("cmd: string*")
   expect(input).toContain('{"tool_calls":[{"name":"ToolName","arguments":{"arg":"value"}}]}')
-  expect(input).toContain(JSON.stringify({ tool_calls: [{ name: "exec_command", arguments: ARGS }] }))
+  // the past call is not an assistant text turn; its result brings it (#2025)
+  expect(input).toContain(`[result of the assistant's call exec_command ${JSON.stringify(ARGS)} (c1)]\nREADME.md`)
+  expect(input).not.toContain(JSON.stringify({ tool_calls: [{ name: "exec_command", arguments: ARGS }] }))
   expect(input).not.toContain("[called tool]")
   expect(input).not.toContain("exec_command({")
   // nothing goes up as tools: the chat takes none
