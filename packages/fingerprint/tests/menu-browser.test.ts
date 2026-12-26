@@ -260,6 +260,28 @@ for (const [name, engine] of engines) {
           for (const p of problems) failures.push(`${size.width}×${size.height}+${scroll} ${p}`);
           await page.close();
         }
+        for (const theme of ['light', 'dark']) {
+          const page = await browser.newPage();
+          const url = `http://127.0.0.1:${service.port}/?lang=en&theme=${theme}`;
+          for (const wallpaper of [false, true]) {
+            await page.goto(wallpaper ? `${url}&wall=1` : url);
+            await page.locator('.workspace-grid').waitFor({ timeout: 5000 });
+            await page.locator(`html[data-theme="${theme}"]`).waitFor({ timeout: 5000 });
+            const colors = await page.evaluate(() => {
+              const root = getComputedStyle(document.documentElement);
+              return {
+                canvas: root.backgroundColor,
+                body: getComputedStyle(document.body).backgroundColor,
+              };
+            });
+            const transparent = 'rgba(0, 0, 0, 0)';
+            expect(colors.body).toBe(transparent);
+            expect(colors.canvas).toBe(
+              wallpaper ? transparent : theme === 'dark' ? 'rgb(26, 26, 30)' : 'rgb(244, 244, 246)',
+            );
+          }
+          await page.close();
+        }
       } finally {
         await browser.close();
         await service.close();
