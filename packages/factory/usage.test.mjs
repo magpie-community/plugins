@@ -53,6 +53,7 @@ test("standard's windows, Droid Core's, and the extra usage", async () => {
   const p = await plugin(account(), (path, h) => {
     expect(h.get("Authorization")).toBe("Bearer tok-a")
     expect(h.get("X-Factory-Client")).toBe("cli")
+    expect(h.get("X-Factory-Request-Surface")).toBe("cli_tui")
     return path === "/api/billing/limits" ? json(LIMITS) : new Response("", { status: 404 })
   })
   expect(await p.usage()).toEqual({
