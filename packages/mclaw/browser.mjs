@@ -283,7 +283,7 @@ export async function browserRefreshHarvest({ profilePath, browser: executable, 
       cookie = next ?? cookie
       if (browser.exited) break
     }
-    if (!cookie?.value) throw new Error('profile 里没有移动云登录态（请先完成浏览器登录）')
+    if (!cookie?.value) throw Object.assign(new Error('profile 里没有移动云登录态（请先完成浏览器登录）'), { signIn: 'expired' })
     return { cookie, profilePath: used }
   } finally {
     await browser.close().catch(() => {})

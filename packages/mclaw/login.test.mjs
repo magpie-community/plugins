@@ -73,6 +73,34 @@ test('续期：只开账号自己的 profile；票换了 key 跟着刷', async (
   expect(out.metadata.profile).toBe('profile-of-A')
 })
 
+test('续期没有换票且票已过期 → expired，不再每 30s 重试', async () => {
+  f = fakeUpstream()
+  const past = 'Basic ' + Buffer.from(`pc:13112349239:x|1|RCS|${Date.now() - 1000}|sig`, 'utf8').toString('base64')
+  fb = fakeBrowserModule({ ticket: past })
+  const plugin = await MclawAuthPlugin({}, { browserModule: fb.module })
+  const auth = { type: 'oauth', refresh: 'browser', access: past, expires: Date.now() - 1000, metadata: { apiKey: 'na-old', email: PHONE_A, profile: 'profile-of-A' } }
+  let caught
+  try {
+    await plugin.auth.refresh(auth)
+  } catch (error) {
+    caught = error
+  }
+  expect(caught?.signIn).toBe('expired')
+  expect(caught?.message).toContain('重新登录')
+})
+
+test('同一张未过期的票 → 退避期内不再开浏览器', async () => {
+  f = fakeUpstream()
+  fb = fakeBrowserModule({ ticket: TICKET_A })
+  const plugin = await MclawAuthPlugin({}, { browserModule: fb.module })
+  const auth = { type: 'oauth', refresh: 'browser', access: TICKET_A, expires: Date.now() - 1000, metadata: { apiKey: 'na-a', email: PHONE_A, profile: 'profile-of-A' } }
+  const out = await plugin.auth.refresh(auth)
+  expect(out.metadata.browserRefreshAfter).toBeGreaterThan(Date.now())
+  const again = await plugin.auth.refresh({ ...auth, metadata: out.metadata })
+  expect(again).toEqual({})
+  expect(fb.state.refreshes).toBe(1)
+})
+
 test('续期收割到别人的票 → 拒写（expired），绝不张冠李戴', async () => {
   f = fakeUpstream()
   fb = fakeBrowserModule({ ticket: TICKET_B })
