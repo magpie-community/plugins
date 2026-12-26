@@ -12,7 +12,7 @@ afterEach(() => {
 
 const NOTE = "(The reply was cut short: Command Code closed the stream before it finished. Ask again to go on.)"
 
-async function ask(lines, stream) {
+async function ask(lines, stream, headers = {}) {
   globalThis.fetch = async (url) => {
     if (new URL(String(url)).pathname === "/v1/generate") return new Response(lines.map((l) => JSON.stringify(l)).join("\n") + "\n")
     return new Response("", { status: 404 })
@@ -21,6 +21,7 @@ async function ask(lines, stream) {
   const opts = await hooks.auth.loader(async () => ({ type: "api", key: "go-key", metadata: { plan: "Go" } }))
   const res = await opts.fetch("https://api.commandcode.ai/provider/v1/chat/completions", {
     method: "POST",
+    headers,
     body: JSON.stringify({ model: "deepseek/deepseek-v4-pro", stream, messages: [{ role: "user", content: "hi" }] }),
   })
   return { status: res.status, text: await res.text() }
@@ -58,4 +59,24 @@ test("a reply cut short before saying anything, or not streamed, is still a 502"
   const whole = await ask([{ type: "text-delta", text: "Half" }], false)
   expect(whole.status).toBe(502)
   expect(JSON.parse(whole.text).error.message).toBe("the reply ended before it was complete")
+})
+
+// #2685: the note and a stop are for a client that speaks Chat. Claude Code
+// and Codex, whose request magpie made over into a Chat one, end the turn on
+// them; an error they ask again on.
+test("a reply cut short is an error for an agent that speaks another API", async () => {
+  for (const api of ["anthropic", "responses", "gemini"]) {
+    const said = { "x-magpie-caller-api": api }
+    for (const lines of [[{ type: "text-delta", text: "Half an ans" }], [{ type: "reasoning-delta", text: "hm" }]]) {
+      const f = frames((await ask(lines, true, said)).text)
+      expect(f.at(-1).error?.message).toBe("the reply ended before it was complete")
+      expect(f.some((x) => x.choices?.[0]?.finish_reason)).toBe(false)
+      expect(JSON.stringify(f)).not.toContain("cut short")
+    }
+    // a tool call comes whole, so the agent runs it and goes on by itself
+    const f = frames((await ask([{ type: "tool-call", toolCallId: "c1", toolName: "read", input: { path: "a" } }], true, said)).text)
+    expect(f.at(-2).choices[0].finish_reason).toBe("tool_calls")
+  }
+  const chat = frames((await ask([{ type: "text-delta", text: "Half" }], true, { "x-magpie-caller-api": "chat" })).text)
+  expect(chat.at(-2).choices[0].finish_reason).toBe("stop")
 })

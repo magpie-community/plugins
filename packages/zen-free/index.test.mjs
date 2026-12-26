@@ -899,9 +899,10 @@ test("a Chat stream Zen closes before its [DONE] ends cut short for a streaming 
     'data: {"id":"x2","object":"chat.completion.chunk","created":1,"model":"chat-free","choices":[{"index":0,"delta":{"role":"assistant"}}],"usage":null}\n\n' +
     'data: {"id":"x2","object":"chat.completion.chunk","created":1,"model":"chat-free","choices":[{"index":0,"delta":{"content":"Installed successfully and all"}}],"usage":null}\n\n' +
     'data: {"id":"x2","object":"chat.completion.chunk","created":1,"model":"chat-free","choices":[{"index":0,"delta":{"content":" other plugins are intact."}}],"usage":null}\n\n';
-  const send = (stream) =>
+  const send = (stream, headers) =>
     loader.fetch(`${origin}/v1/chat/completions`, {
       method: "POST",
+      headers,
       body: JSON.stringify({ model: "chat-free", stream, messages: [{ role: "user", content: "hi" }] }),
     });
   const streamed = await send(true);
@@ -914,6 +915,11 @@ test("a Chat stream Zen closes before its [DONE] ends cut short for a streaming 
   const whole = await send(false);
   assert.notEqual(whole.status, 200);
   assert.match(await whole.text(), /without a completion marker \(reply x2, 3 events/);
+  // Claude Code's, which magpie made over into Chat, is told the error (#2685)
+  const claude = await (await send(true, { "x-magpie-caller-api": "anthropic" })).text();
+  assert.match(claude, /other plugins are intact\..*"error"/s);
+  assert.doesNotMatch(claude, /cut short|"finish_reason":"stop"|\[DONE\]/);
+  assert.match(await (await send(true, { "x-magpie-caller-api": "chat" })).text(), /The reply was cut short/);
 });
 
 // Zen's free tier answers only at the inference API since mid-October 2026

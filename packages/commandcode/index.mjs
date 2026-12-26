@@ -1539,8 +1539,16 @@ const FINISH = { "tool-calls": "tool_calls", length: "length", "content-filter":
 // CUT_SHORT_NOTE ends a streamed reply Command Code stopped sending
 // before its finish line (as zen-free does, #91): magpie's gateway can't go
 // on with a Chat Completions reply, and failing it would throw away what
-// the client was already shown.
+// the client was already shown. Only for a client that speaks Chat
+// (speaksChat): one that speaks another API is given the error, which its
+// agent asks again on, where the note and a stop end its turn (#2685).
 const CUT_SHORT_NOTE = "(The reply was cut short: Command Code closed the stream before it finished. Ask again to go on.)"
+
+// speaksChat says whether the agent that asked speaks Chat Completions
+// itself: magpie names the API it speaks (x-magpie-caller-api), as it makes
+// a Messages (Claude Code), Responses (Codex) or Gemini request over into a
+// Chat one. With no such header (OpenCode, an older magpie) it does.
+const speaksChat = (headers) => (new Headers(headers ?? {}).get("x-magpie-caller-api") || "chat") === "chat"
 
 // events turns the reply's lines into chat completion pieces: text,
 // reasoning, whole tool calls, then the finish with the usage. A reply
@@ -1612,8 +1620,11 @@ async function* events(body) {
   yield said ? { cut: tools > 0 ? "tool_calls" : "stop", wrote, error } : { error }
 }
 
-// generate answers a chat completion through /v1/generate.
-async function generate(key, chat, signal, place, zdr = false) {
+// generate answers a chat completion through /v1/generate. noted says that
+// a streamed reply cut short after its text ends with CUT_SHORT_NOTE. One
+// cut short after a tool call does either way: its calls come whole, so the
+// agent runs them and goes on by itself.
+async function generate(key, chat, signal, place, zdr = false, noted = true) {
   const res = await fetch(API + "/v1/generate", {
     method: "POST",
     headers: generateHeaders(key, zdr, place),
@@ -1670,7 +1681,7 @@ async function generate(key, chat, signal, place, zdr = false) {
       else if (e.reasoning) ctl.enqueue(chunk({ reasoning_content: e.reasoning }))
       else if (e.tool) ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: e.tool.args } }] }))
       else if (e.stop) ctl.enqueue(chunk({}, e.stop, e.usage ? { usage: e.usage } : {}))
-      else if (e.cut) {
+      else if (e.cut && (noted || e.cut === "tool_calls")) {
         // the client has its start: a shorter turn that says so, not a lost one
         ctl.enqueue(chunk({ content: (e.wrote ? "\n\n" : "") + CUT_SHORT_NOTE }))
         ctl.enqueue(chunk({}, e.cut))
@@ -2033,6 +2044,7 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
               return res
             }
             const chatting = /\/chat\/completions$/.test(path)
+            const noted = speaksChat(headers)
             let chat
             let stripped = false
             if (chatting) {
@@ -2047,7 +2059,7 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
               const sent = chat
               chat = withoutBillingLine(chat)
               stripped = chat !== sent
-              if ((await planNow(key, saved)) === "Go") return told(key, await generate(key, chat, init.signal, placeSaid(place, chat), zdr))
+              if ((await planNow(key, saved)) === "Go") return told(key, await generate(key, chat, init.signal, placeSaid(place, chat), zdr, noted))
             }
             // the Provider API's answer goes on as it came, the account
             // kept, unless it is a 401 for a key whoami refuses (told)
@@ -2079,7 +2091,7 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
             // again where Go is served
             if (GO_NO_API.test(text)) {
               await isGo(key, (await getAuth()) ?? auth)
-              if (chatting) return told(key, await generate(key, chat, init.signal, placeSaid(place, chat), zdr))
+              if (chatting) return told(key, await generate(key, chat, init.signal, placeSaid(place, chat), zdr, noted))
             }
             return told(key, new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers }))
           },

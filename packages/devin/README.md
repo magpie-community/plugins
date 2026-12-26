@@ -106,6 +106,13 @@ The plugin's `fetch` handles this:
   #275): Devin turns a body past 10 MiB away with 413.
 - It turns the streamed reply back into a chat completion, streamed or
   not: text, reasoning, tool calls and usage.
+- A reply Devin breaks off is an error. One streamed to an agent that
+  speaks Chat Completions itself, and that has said something with no tool
+  call begun, ends cut short instead, with a note saying so, a `stop` and
+  `[DONE]` (#91). Claude Code, Codex and any other agent whose request
+  magpie made over into a chat one get the error and ask again, since
+  0.1.58 (#2685). That needs a magpie that names the API the agent speaks
+  (`x-magpie-caller-api`).
 - A Gemini model's reply goes back with its thought signature, as the CLI
   sends it: on the prompt with the reply's calls (or its words), with
   `signature_type` "gemini" and the model that wrote it (since 0.1.41).

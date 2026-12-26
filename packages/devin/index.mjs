@@ -2392,8 +2392,19 @@ function windowOf(families, uid) {
   return 0
 }
 
-// complete answers a chat completion through GetChatMessage.
-async function complete({ key, server, families, keep }, chat, signal) {
+// speaksChat says whether the agent that asked speaks Chat Completions
+// itself: magpie names the API it speaks (x-magpie-caller-api), as it makes
+// a Messages (Claude Code), Responses (Codex) or Gemini request over into a
+// Chat one. With no such header (OpenCode, an older magpie) it does.
+const speaksChat = (headers) => (new Headers(headers ?? {}).get("x-magpie-caller-api") || "chat") === "chat"
+
+// complete answers a chat completion through GetChatMessage. A streamed
+// reply Devin broke off after some text ends as whole, with a note, for a
+// client that speaks Chat (#91): many of those drop what they were given on
+// an error. noted false is a client that speaks another API: it is given
+// the error, which its agent asks again on, where the note and a stop made
+// Claude Code and Codex end the turn at half a sentence (#2685).
+async function complete({ key, server, families, keep, noted = true }, chat, signal) {
   const rt = await roundtrip({ key, server, families, keep }, chat, signal)
   if (!rt.it) return errorResponse(rt)
   const it = rt.it
@@ -2437,7 +2448,7 @@ async function complete({ key, server, families, keep }, chat, signal) {
     else if (e.tool) ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: "" }, ...(extra ? { extra_content: extra } : {}) }] }))
     else if (e.args) ctl.enqueue(chunk({ tool_calls: [{ index: e.args.index, function: { arguments: e.args.text } }] }))
     else if (e.stop) ctl.enqueue(chunk({}, e.stop, { usage: e.usage }))
-    else if (e.cutShort) {
+    else if (e.cutShort && noted) {
       const note = "(The reply was cut short when Devin closed the stream. Ask again to continue.)"
       ctl.enqueue(chunk({ content: (e.wrote ? "\n\n" : "") + note }))
       ctl.enqueue(chunk({}, "stop"))
@@ -3759,7 +3770,8 @@ export async function DevinAuthPlugin({ client, magpie } = {}, options = {}) {
             }
             const { key, server } = await live(now)
             const families = await familiesFor(key, server)
-            return (messages ? completeMessages : complete)({ key, server, families, keep }, chat, init.signal)
+            const noted = speaksChat(init.headers ?? (input instanceof Request ? input.headers : undefined))
+            return (messages ? completeMessages : complete)({ key, server, families, keep, noted }, chat, init.signal)
           },
         }
       },

@@ -944,13 +944,22 @@ function eventError(wire, ev) {
 // broke off after it said something, as zen-free does (#91): magpie's
 // gateway can go on with an Anthropic or Responses reply cut short, not
 // with a Chat one, and failing it would throw away what the client was
-// already shown.
+// already shown. Only for a client that speaks Chat (speaksChat): one that
+// speaks another API is given the error, which its agent asks again on,
+// where the note and a stop end its turn (#2685).
 const CUT_SHORT_NOTE = "(The reply was cut short: Zed closed the stream before it finished. Ask again to go on.)"
+
+// speaksChat says whether the agent that asked speaks Chat Completions
+// itself: magpie names the API it speaks (x-magpie-caller-api), as it makes
+// a Messages (Claude Code), Responses (Codex) or Gemini request over into a
+// Chat one. With no such header (OpenCode, an older magpie) it does.
+const speaksChat = (headers) => (new Headers(headers ?? {}).get("x-magpie-caller-api") || "chat") === "chat"
 
 // chatSaid follows a streamed chat reply's choices: which wrote text,
 // which have finished, and whether a tool call was begun (its arguments
 // may be half written, so a reply cut short after one stays an error).
-function chatSaid() {
+// noted false: a choice still open is never ended with the note.
+function chatSaid(noted) {
   const wrote = new Set()
   const open = new Set()
   const tools = new Set()
@@ -970,12 +979,14 @@ function chatSaid() {
       }
     },
     // the frames that end the reply cut short, or undefined when it must
-    // fail: nothing said, or a tool call begun and not finished
+    // fail: nothing said, a tool call begun and not finished, or a choice
+    // still open for a client that takes no note
     end() {
       if (!open.size && !tools.size && !done.size) return undefined
       if ([...tools].some((i) => !done.has(i))) return undefined
       const left = [...open].filter((i) => !done.has(i)).sort((a, b) => a - b)
       if (!left.length) return ["data: [DONE]\n\n"]
+      if (!noted) return undefined
       const chunk = (choices) => sse("chat", { id: meta?.id ?? "chatcmpl-cut-short", object: "chat.completion.chunk", created: meta?.created ?? Math.floor(Date.now() / 1000), model: meta?.model, choices })
       return [
         chunk(left.map((index) => ({ index, delta: { content: (wrote.has(index) ? "\n\n" : "") + CUT_SHORT_NOTE }, finish_reason: null }))),
@@ -992,7 +1003,7 @@ function chatSaid() {
 // provider's own error event, a reply that broke off or ended without an
 // answer — is answered as a refused request with its status (a 429, a 402
 // is another account's turn), not a 200 whose stream carries it.
-async function streamed(wire, res) {
+async function streamed(wire, res, noted) {
   const wrapped = !!res.headers.get("x-zed-server-supports-status-messages")
   const it = lines(res.body, wrapped)
   const head = []
@@ -1036,7 +1047,7 @@ async function streamed(wire, res) {
         else if (wire === "responses") put(`event: error\ndata: ${JSON.stringify(errorBody(wire, status, message))}\n\n`)
         else put(`data: ${JSON.stringify(errorBody(wire, status, message))}\n\n`)
       }
-      const chat = wire === "chat" ? chatSaid() : null
+      const chat = wire === "chat" ? chatSaid(noted) : null
       for (const ev of head) {
         chat?.see(ev)
         put(sse(wire, ev))
@@ -1277,7 +1288,7 @@ async function complete(s, url, init) {
     const [status, msg] = refusal(res.status, await res.text())
     return errorResponse(w.wire, status, msg)
   }
-  return stream ? streamed(w.wire, res) : whole(w.wire, res)
+  return stream ? streamed(w.wire, res, speaksChat(init?.headers)) : whole(w.wire, res)
 }
 
 // ---- usage ----------------------------------------------------------------------------

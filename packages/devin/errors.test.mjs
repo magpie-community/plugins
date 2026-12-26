@@ -257,3 +257,50 @@ test("a Connect end's error with no code is a failure, not the reply's end", asy
   expect(chunks.at(-1)).toEqual({ error: { message: "stream reset", code: 502 } })
   expect(chunks).not.toContain("[DONE]")
 })
+
+// #2685: the note and a stop are for a client that speaks Chat. Claude Code
+// and Codex, whose request magpie made over into a Chat one, end the turn on
+// them; an error they ask again on. Through the loader, as magpie asks.
+test("a reply broken off is an error for an agent that speaks another API", async () => {
+  const { DevinAuthPlugin } = await import("./index.mjs")
+  const hooks = await DevinAuthPlugin()
+  const opts = await hooks.auth.loader(async () => ({ type: "api", key: "k", metadata: {} }))
+  const thinking = frame(new PB().str(9, "Let me check the").done())
+  const reply = async (bytes, headers) => {
+    const seen = []
+    globalThis.fetch = async (url, init) => {
+      seen.push(Object.keys(Object.fromEntries(new Headers(init?.headers))).join(" "))
+      return new Response(bytes)
+    }
+    const res = await opts.fetch("https://devin.test/v1/chat/completions", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ model: "swe-2", stream: true, messages: [{ role: "user", content: "hi" }] }),
+    })
+    const body = await res.text()
+    expect(seen.join(" ")).not.toContain("magpie")
+    return chunksOf({ body })
+  }
+  const broke = { "the reply broke off: EOF": (b) => b, "the reply broke off: Devin ended the stream without the reply's token count": (b) => join(b, end({})) }
+  for (const [message, cut] of Object.entries(broke)) {
+    for (const api of ["anthropic", "responses", "gemini"]) {
+      for (const said of [textFrame, thinking]) {
+        const chunks = await reply(cut(said), { "x-magpie-caller-api": api })
+        expect(chunks.at(-1)).toEqual({ error: { message, code: 502 } })
+        expect(chunks.some((c) => c.choices?.[0]?.finish_reason)).toBe(false)
+        expect(JSON.stringify(chunks)).not.toContain("cut short")
+      }
+    }
+    // a Chat client, and one magpie didn't name, keep the note and the stop
+    for (const headers of [{ "x-magpie-caller-api": "chat" }, {}]) {
+      const chunks = await reply(cut(textFrame), headers)
+      expect(chunks.at(-3)?.choices?.[0]?.delta.content).toMatch(/^\n\n\(The reply was cut short\b/)
+      expect(chunks.at(-2)?.choices?.[0]?.finish_reason).toBe("stop")
+      expect(chunks.at(-1)).toBe("[DONE]")
+    }
+  }
+  // a whole reply ends as it did
+  const whole = await reply(join(textFrame, stopFrame, end({})), { "x-magpie-caller-api": "anthropic" })
+  expect(whole.at(-2)?.choices?.[0]?.finish_reason).toBe("stop")
+  expect(whole.at(-1)).toBe("[DONE]")
+})

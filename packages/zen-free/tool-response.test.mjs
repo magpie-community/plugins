@@ -1665,3 +1665,22 @@ test("Chat streaming keeps two ids at one tool index as two calls", async () => 
     { index: 0, id: "call_fixture_A", function: { arguments: '"A"}' } },
   ]), [[0, "call_fixture_A", "Read", '{"key":"A"}']]);
 });
+
+// #2685: the note and a stop are for a client that speaks Chat. Claude Code
+// and Codex, whose request magpie made over into a Chat one, end the turn on
+// them; an error they ask again on.
+test("chat: a stream cut short takes no note for an agent that speaks another API (#2685)", async () => {
+  const other = { endCutShort: true, cutShortNote: false };
+  const reasoning = event(chat({ role: "assistant" })) + event(chat({ reasoning_content: "Let me think" }));
+  for (const text of [cutFrames, reasoning]) {
+    const out = await (await guardToolResponse(sse(text), "chat", policy, other)).text();
+    assert.ok(out.startsWith(text), "what was said goes on unchanged");
+    assert.doesNotMatch(out, /cut short|"finish_reason":"stop"|\[DONE\]/);
+    const data = parse(out).at(-1).data;
+    assertError("chat", data);
+    assert.match(data.error.message, /^Upstream SSE ended without a completion marker \(/);
+  }
+  // one whose every choice finished is whole, and only missing its [DONE]
+  const whole = cutFrames + event(chat({}, "stop"));
+  assert.equal(await (await guardToolResponse(sse(whole), "chat", policy, other)).text(), whole + "data: [DONE]\n\n");
+});

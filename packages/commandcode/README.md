@@ -47,7 +47,12 @@ on the request's answer). A clean usage read takes the mark off.
     out of credits is a 402, and a usage-window limit is a 429.
   - A reply that stops before its finish line is a 502, unless it was
     streamed and had already said something. Then it ends cut short, with
-    a note saying so, and `[DONE]` (#91).
+    a note saying so, and `[DONE]` (#91). An agent that doesn't speak Chat
+    Completions itself (Claude Code, Codex) gets an error there and asks
+    again, since 0.1.39 (#2685), with a magpie that names the API the
+    agent speaks (`x-magpie-caller-api`). One that stops after a whole
+    tool call ends as `tool_calls` for every agent, which runs the call
+    and goes on.
 
 Claude Code's billing line (`x-anthropic-billing-header: …`), which opens
 its system prompt and whose `cch` and turn fields change every turn, is

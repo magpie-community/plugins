@@ -1032,6 +1032,9 @@ async function server(_input, options = {}) {
             });
             const guarded = await guardToolResponse(await limitSaid(response), protocol, toolPolicy, {
               endCutShort: streaming,
+              // the API the agent speaks, as magpie names it; OpenCode and
+              // an older magpie name none
+              cutShortNote: (given.get("x-magpie-caller-api") || "chat") === "chat",
             });
             return streaming ? guarded : collapseResponse(guarded, protocol);
           },
