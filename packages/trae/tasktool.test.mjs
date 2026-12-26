@@ -68,7 +68,7 @@ const AS_SUBAGENT = { description: "Find the callers", prompt: "List every calle
 
 const end = ["turn_completion", { task_completion: true }]
 const native = (name, args, id = "c1") => ["tool_call", { toolcall_id: id, tool_name: name, arguments: JSON.stringify(args) }]
-const helpers = { tokensOf: _internal.tokensOf, callId: () => "call_new" }
+const helpers = { tokensOf: _internal.tokensOf, callId: () => "call_new", TextTools: _internal.TextTools }
 async function called(tools, name, args, more) {
   const out = []
   const events = async function* () {

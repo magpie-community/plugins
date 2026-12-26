@@ -17,7 +17,7 @@ const WEATHER = [{ type: "function", function: { name: "weather", description: "
 async function* events(list) {
   for (const [event, data] of list) yield { event, data }
 }
-const helpers = { tokensOf: _internal.tokensOf ?? ((u) => u), callId: () => "call_new" }
+const helpers = { tokensOf: _internal.tokensOf ?? ((u) => u), callId: () => "call_new", TextTools: _internal.TextTools }
 async function read(list, tools = []) {
   const out = []
   for await (const p of v3Parts(events(list), tools, helpers)) out.push(p)

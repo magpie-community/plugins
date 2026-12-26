@@ -155,3 +155,27 @@ test("through the plugin, streamed and not: sample 2's three calls, finished as 
   expect(m.message.tool_calls.map((t) => [t.function.name, JSON.parse(t.function.arguments)])).toEqual(S2_CALLS)
   expect(m.finish_reason).toBe("tool_calls")
 })
+
+test("a call shown in a fence of either kind, in backticks or in a block quote stays text, DeepSeek's tags too", () => {
+  const shapes = [
+    '<｜DSML｜function_calls>\n<｜DSML｜invoke name="bash">\n<｜DSML｜parameter name="command" string="true">ls</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>',
+    '<invoke name="bash">\n<parameter name="command">ls</parameter>\n</invoke>',
+  ]
+  for (const call of shapes) {
+    for (const s of ["As:\n```\n" + call + "\n```\nDone.", "As:\n~~~xml\n" + call + "\n~~~\nDone.", "Write `" + call.replace(/\n/g, "") + "` there.", "As:\n> " + call.replace(/\n/g, "\n> ") + "\nDone."]) {
+      for (const pieces of [[s], [...s]]) expect(readPieces(pieces)).toEqual({ text: s, calls: [], error: null })
+    }
+    // after the fence is closed it is a call again
+    for (const s of ["As:\n```\nls\n```\n" + call, "As:\n~~~\nls\n~~~\n" + call]) {
+      for (const pieces of [[s], [...s]]) expect(readPieces(pieces).calls).toEqual([["bash", { command: "ls" }]])
+    }
+  }
+})
+
+test("a stray > between two calls is no block quote, and a parameter may carry attributes", () => {
+  const one = '<tool_call>{"name":"bash","arguments":{"command":"ls"}}</tool_call>'
+  const two = '<invoke name="bash"><parameter name="command" string="true">pwd</parameter></invoke>'
+  for (const s of [one + ">" + two, one + "\n>" + two]) {
+    for (const pieces of [[s], [...s]]) expect(readPieces(pieces).calls).toEqual([["bash", { command: "ls" }], ["bash", { command: "pwd" }]])
+  }
+})

@@ -2416,7 +2416,7 @@ function accountWho(a) {
   const c = jwtClaims(a?.token)?.data ?? {}
   const fromToken = String(c.id ?? c.user_id ?? c.email ?? "").trim()
   if (fromToken) return fromToken
-  return String(a?.deviceId ?? a?.machineId ?? "").trim()
+  return String(a?.deviceId || a?.machineId || "").trim()
 }
 
 // uuidOf is a version 4 UUID made of a hash's first 16 bytes: the shape
@@ -3252,7 +3252,8 @@ class TextTools {
           this.buf = at.slice(opener.length)
           continue
         }
-        text += head
+        // DeepSeek's line before it (<｜tool invokes>) is the call's
+        text += head.replace(PIPE_TAIL, "")
         if (b.error) {
           this.buf = ""
           this.sent += text
@@ -3265,7 +3266,14 @@ class TextTools {
         continue
       }
       if (d >= 0 && (i < 0 || d < i)) {
-        text += this.buf.slice(0, d)
+        const head = this.buf.slice(0, d)
+        if (quoted(this.sent + text + head)) {
+          // shown in a code fence or backticks: an example, not a call
+          text += head + "<"
+          this.buf = this.buf.slice(d + 1)
+          continue
+        }
+        text += head
         this.buf = this.buf.slice(d)
         const tag = this.buf.match(DSML_TAG)
         if (!tag) {
@@ -3357,6 +3365,9 @@ class TextTools {
       const at = [this.buf.search(OPEN_AT), this.buf.search(OPEN_HOLD), this.buf.search(DSML_AT), this.buf.search(REASON_AT), this.buf.search(XML_AT), this.buf.search(XML_HOLD), jsonCallAt(this.buf, this.sent + text), jsonHoldAt(this.buf, this.sent + text)].filter((x) => x >= 0)
       let keep = at.length ? this.buf.length - Math.min(...at) : 0
       if (!keep) for (let k = Math.min(MARK_MAX - 1, this.buf.length); k > 0; k--) if (MARKS.some((m) => m.startsWith(this.buf.slice(-k)))) { keep = k; break }
+      // and DeepSeek's <｜tool invokes>, which goes with a call after it
+      const pt = this.buf.slice(0, this.buf.length - keep).match(PIPE_HOLD)
+      if (pt) keep = this.buf.length - pt.index
       // and braces, brackets, quotes or a > a close may still come after
       const sh = this.buf.slice(0, this.buf.length - keep).match(STRAY_HOLD)
       if (sh) keep = this.buf.length - sh.index
@@ -3577,14 +3588,14 @@ function closeAt(s, i = 0) {
 // DeepSeek's half-and-half call: {"name":"x"} (or its brace or > left
 // out), then <parameter name="k">v</parameter> or Qwen's <parameter=k>
 const PARAM_HEAD = /^\s*\{\s*"name"\s*:\s*"([^"]+)"\s*\}?\s*>?\s*(?=<parameter\b)/
-const PARAM_OPEN = /<parameter(?:\s+name\s*=\s*"([^"]+)"|=([^\s>]+))\s*>/g
+const PARAM_OPEN = /<parameter(?:\s+name\s*=\s*"([^"]+)"(?:\s+\w+\s*=\s*"[^"]*")*|=([^\s>]+))\s*>/g
 
-// quoted says text ends inside a code fence or inline code: what comes
-// next is shown, not done
+// quoted says text ends inside a code fence, inline code or a block quote:
+// what comes next is shown, not done
 function quoted(text) {
-  if ((text.match(/```/g)?.length ?? 0) % 2) return true
+  if ((text.match(/```/g)?.length ?? 0) % 2 || (text.match(/^[ \t]*~~~/gm)?.length ?? 0) % 2) return true
   const line = text.slice(text.lastIndexOf("\n") + 1).replace(/```/g, "")
-  return (line.match(/`/g)?.length ?? 0) % 2 === 1
+  return /^\s*>./.test(line) || (line.match(/`/g)?.length ?? 0) % 2 === 1
 }
 
 // paramArgs reads <parameter name="k">v</parameter> (or <parameter=k>)
@@ -3953,6 +3964,10 @@ const XML_AT = /<(?:antml:)?(?:function_calls>|invoke\s+name\s*=|function=)/
 const XML_HOLD = /<(?:antml:)?(?:invoke\s[^<>]{0,300}|function=[^<>]{0,300})$/
 const XML_STARTS = ["<invoke ", "<antml:invoke ", "<function="]
 const XML_NEXT = /<(?:antml:)?invoke\s+name\s*=|<function=/
+// a DeepSeek tag other than DSML's before a call in Anthropic's tags,
+// <｜tool invokes> on a line of its own, whole or still being written
+const PIPE_TAIL = /<[|｜][^<>\n]{0,60}>\s*$/
+const PIPE_HOLD = /<[|｜](?:[^<>\n]{0,60}|[^<>\n]{0,60}>\s*)$/
 // what is left after a call: blanks, our close, DeepSeek's tags but the
 // next call's, the closes of Anthropic's and Qwen's
 const LEFTOVER = new RegExp(String.raw`^(?:\s+|<\/tool_?calls?>|<tool_?calls>|<\/(?:antml:)?(?:function_calls|invoke|function)>|` + DSML + String.raw`(?![\s|｜]*invoke\b)[^<>]*>)+`)
@@ -6547,7 +6562,7 @@ const makePlugin = (site) => async ({ client }) => {
               v3Asked = true
               let ask
               try {
-                ask = await askTrae(url, { method: "POST", headers: v3Headers(dev, site, sealed), body: sealed.body, signal: ac.signal }, { signal: ac.signal, note: rid, open: (b) => v3Parts(sse(b), Array.isArray(req.tools) ? req.tools : [], { tokensOf, callId, offered: offeredOf(req) }) })
+                ask = await askTrae(url, { method: "POST", headers: v3Headers(dev, site, sealed), body: sealed.body, signal: ac.signal }, { signal: ac.signal, note: rid, open: (b) => v3Parts(sse(b), Array.isArray(req.tools) ? req.tools : [], { tokensOf, callId, TextTools, offered: offeredOf(req) }) })
               } catch (e) {
                 if (ac.signal.aborted) throw e
                 say(`not answered (${e?.message ?? e})`)
