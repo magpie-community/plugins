@@ -177,6 +177,7 @@ test("an API key account is the bearer, with no org and no renewal", async () =>
     expect(r.headers.get("authorization")).toBe("Bearer fk-test-0123456789")
     expect(r.headers.get("x-factory-org-id")).toBe(null)
     expect(r.headers.get("x-factory-client")).toBe("cli")
+    expect(r.headers.get("x-factory-request-surface")).toBe("cli_tui")
   }
   expect(seen.some((s) => s.host === "api.workos.com")).toBe(false)
   expect(saved).toEqual({ type: "api", key: "fk-test-0123456789", metadata: { email: "k@example.com", userId: "user_k", region: "eu", premBaseHost: "" } })
