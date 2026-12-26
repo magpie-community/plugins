@@ -5824,12 +5824,38 @@ const makePlugin = (site) => async ({ client }) => {
     return new Response(text, { status: res.status, headers })
   }
 
+  // Magpie presses a whole pool's check-ins at once — 88 seats have been
+  // seen landing in the same second — and Trae's growth page answers a
+  // burst that size with WAF's HTML "Access Denied" page, not with an
+  // answer about the day. So a check-in takes a slot on a shared queue
+  // and waits a random gap before its first request: a pool's presses
+  // spread over seconds instead of landing together. The gap is held
+  // only for the wait — the requests themselves still overlap.
+  const CHECKIN_GAP_MS = 300
+  let checkinTurn = Promise.resolve()
+  const spacedStart = async () => {
+    const prev = checkinTurn
+    let release
+    checkinTurn = new Promise((r) => { release = r })
+    await prev
+    setTimeout(release, CHECKIN_GAP_MS + Math.floor(Math.random() * 400)).unref?.()
+  }
+
   // checkinStatus reads the check-in's status page: its body, or an outcome
   // to give back as it is (a turned-away sign-in, Trae's own error, a reply
   // that isn't one). checkin reads it before the claim, and again after it.
+  // A WAF page (HTML) is not an answer about the day — it is the burst
+  // being turned away — so the read is retried with a growing wait before
+  // it is reported as unreadable. The claim is never retried here: a claim
+  // that landed must not be sent twice.
   const checkinStatus = async (getAuth, a0) => {
-    const res = await ownRequest(getAuth, a0, site.hosts.auth + site.checkin.status.path, "POST", "{}")
-    const text = await res.text()
+    let res, text
+    for (let attempt = 1; ; attempt++) {
+      res = await ownRequest(getAuth, a0, site.hosts.auth + site.checkin.status.path, "POST", "{}")
+      text = await res.text()
+      if (attempt >= 3 || !/^\s*<(!doctype|html)/i.test(text)) break
+      await sleep(700 * attempt + Math.floor(Math.random() * 400))
+    }
     let body
     try { body = JSON.parse(text) } catch {}
     if (!body || typeof body !== "object" || Array.isArray(body)) return { outcome: { outcome: "failed", message: `check-in status: unreadable reply ${text.trim().slice(0, 120) || "(empty)"}` } }
@@ -5843,6 +5869,7 @@ const makePlugin = (site) => async ({ client }) => {
     if (!site.checkin) return { outcome: "inactive", message: `${site.realm} has no daily check-in` }
     const a0 = fromAuth(await getAuth(), site)
     if (!a0) return { outcome: "failed", message: "not signed in" }
+    await spacedStart()
     const first = await checkinStatus(getAuth, a0)
     if (first.outcome) return first.outcome
     const body = first.body
