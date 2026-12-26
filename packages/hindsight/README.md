@@ -69,6 +69,7 @@
 | `injection_max_bytes` | `16384` | 单次请求允许附加的总记忆字节数（含历史轮次重放，`1024–131072`）。 |
 | `gatewayTimeoutMs` | `5000` | 宿主给钩子的总等待时间（预留 200ms 给宿主，实际召回上限最多 8000ms）。 |
 | `allowRemote` / `allowInsecureHttp` | `false` | 连接非本机地址需显式开启；远端明文 HTTP 需再开第二项。 |
+| `api_key` | `""` | 远端 Hindsight 开启 `ApiKeyTenantExtension` 时填入：每个请求都带 `Authorization: Bearer <key>`（召回、写入、记忆库与工作台的检查共用同一个客户端）。留空则不带该头，本机无鉴权照旧。**不会写进日志或报错信息。** 也可在工作台「连接与召回设置」里填写。 |
 | `port` | `3482` | 本地工作台服务端口，冲突时可在启动页直接换端口恢复。 |
 
 <details>
