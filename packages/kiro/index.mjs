@@ -22,10 +22,10 @@
 import { createServer } from "node:http"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { execFile } from "node:child_process"
-import { existsSync, statSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { readFile, rename, writeFile } from "node:fs/promises"
 import { homedir, hostname, platform, release } from "node:os"
-import { delimiter, join } from "node:path"
+import { delimiter, dirname, join } from "node:path"
 
 const ID = "kiro"
 
@@ -2088,22 +2088,268 @@ const timing = {
 // as a 429 (onemezao on Discord). A wait Kiro says is longer than PACE.max
 // isn't held here: the 429 goes back with it, for magpie to rest the
 // account. The answer of the last try is the answer.
-async function paced(a, body, signal) {
-  const invocation = randomUUID()
-  // the IDE's own choice of API for the account (createResponseFor): its
-  // CreateResponse arm is asked at /v1/responses, the rest as ever
-  const cr = await createResponseFor(a, signal)
-  const sent = cr ? JSON.stringify(responsesBody(JSON.parse(body))) : body
-  for (let n = 1; ; n++) {
-    const res = cr ? await sendResponses(a, sent, signal, n) : await sendKiro(a, sent, signal, n, invocation)
-    if (res.status !== 429 || n >= TRIES) return res
-    const text = (await res.text()).slice(0, 1 << 20)
-    const again = () => new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })
-    if (!throttleSaid(text)) return again()
-    const said = saidWait(res.headers, text)
-    if (said > PACE.max) return again()
-    await timing.sleep(said ?? paceOf(n), signal)
+async function paced(a, body, signal, guard, key) {
+  const slot = guard ? await guard.enter(key, signal) : null
+  if (slot?.response) return slot.response
+  let held = false
+  // the slot is held while Kiro is still answering (its body streams), not
+  // just while the headers are read
+  const hold = (res) => {
+    if (!slot || !res.body) return res
+    held = true
+    const reader = res.body.getReader()
+    let done = false
+    const release = () => {
+      if (done) return
+      done = true
+      slot.release()
+    }
+    const stream = new ReadableStream({
+      async pull(c) {
+        try {
+          const r = await reader.read()
+          if (r.done) {
+            release()
+            c.close()
+          } else c.enqueue(r.value)
+        } catch (e) {
+          release()
+          c.error(e)
+        }
+      },
+      cancel(reason) {
+        release()
+        return reader.cancel(reason)
+      },
+    })
+    const out = new Response(stream, { status: res.status, statusText: res.statusText, headers: res.headers })
+    if (responses.has(res)) responses.add(out)
+    return out
   }
+  try {
+    const invocation = randomUUID()
+    // the IDE's own choice of API for the account (createResponseFor): its
+    // CreateResponse arm is asked at /v1/responses, the rest as ever
+    const cr = await createResponseFor(a, signal)
+    const sent = cr ? JSON.stringify(responsesBody(JSON.parse(body))) : body
+    for (let n = 1; ; n++) {
+      const res = cr ? await sendResponses(a, sent, signal, n) : await sendKiro(a, sent, signal, n, invocation)
+      if (res.status !== 429 || n >= TRIES) return hold(res)
+      const text = (await res.text()).slice(0, 1 << 20)
+      const again = () => new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })
+      if (!throttleSaid(text)) return hold(again())
+      const said = saidWait(res.headers, text)
+      if (said > PACE.max) return hold(again())
+      await timing.sleep(said ?? paceOf(n), signal)
+    }
+  } finally {
+    if (!held) slot?.release()
+  }
+}
+
+// ---- Guard: pacing and rests ---------------------------------------------------------
+//
+// Kiro suspends accounts it takes for automated use: 403
+// TEMPORARILY_SUSPENDED, "We detected unusual user activity". Every call
+// made while suspended is another refusal on the account. The guard keeps
+// one account to what the Kiro IDE does at most — two calls in flight, one
+// starting every 800ms to 1.2s, 20 a minute, 180 an hour and 600 a day —
+// and rests an account Kiro suspended for 72 hours instead of asking it
+// again; the rest is kept in magpie's config folder so a restart doesn't
+// ask it again either. It is on where magpie's sessions share an account
+// (magpie passes input.magpie); OpenCode's own session is left as it was.
+// magpie's package options change the limits: {"guard": {"maxConcurrent":
+// 2, "minGapMs": 800, "jitterMs": 400, "maxPerMinute": 20, "maxPerHour":
+// 180, "maxPerDay": 600, "suspendMs": 259200000}}.
+const GUARD = { maxConcurrent: 2, minGapMs: 800, jitterMs: 400, maxPerMinute: 20, maxPerHour: 180, maxPerDay: 600, suspendMs: 72 * 60 * 60 * 1000 }
+const SUSPENDED = /TEMPORARILY_SUSPENDED|temporarily suspended|unusual user activity/i
+const GUARD_WINDOWS = [[60_000, "maxPerMinute"], [3_600_000, "maxPerHour"], [86_400_000, "maxPerDay"]]
+const GUARD_WAIT = 65_000 // a longer wait goes to magpie as a 429 instead of being held
+const guardStatePath = () => join(env("XDG_CONFIG_HOME") || join(home(), ".config"), "magpie", "kiro-guard.json")
+
+function guardSettings(options = {}) {
+  const g = options?.guard && typeof options.guard === "object" ? options.guard : {}
+  const n = (v, d, lo = 0) => {
+    const x = Number(v)
+    return Number.isFinite(x) && x >= lo ? x : d
+  }
+  return {
+    maxConcurrent: Math.max(1, Math.floor(n(g.maxConcurrent, GUARD.maxConcurrent))),
+    minGapMs: n(g.minGapMs, GUARD.minGapMs),
+    jitterMs: n(g.jitterMs, GUARD.jitterMs),
+    maxPerMinute: Math.floor(n(g.maxPerMinute, GUARD.maxPerMinute)),
+    maxPerHour: Math.floor(n(g.maxPerHour, GUARD.maxPerHour)),
+    maxPerDay: Math.floor(n(g.maxPerDay, GUARD.maxPerDay)),
+    suspendMs: n(g.suspendMs, GUARD.suspendMs),
+  }
+}
+
+// guardKey names an account as magpie does, without a key's own text in
+// the state file.
+function guardKey(auth, a) {
+  const id = auth?.accountId || auth?.profileArn || a?.profile
+  if (id) return String(id)
+  const key = auth?.key ?? a?.key
+  return key ? "key:" + createHash("sha256").update(String(key)).digest("hex") : "kiro"
+}
+
+// guardResponse is a refusal the guard itself answers with, in the shape
+// ask() reads Kiro's own: {"message": "..."}.
+const guardResponse = (status, message, wait, kind) =>
+  new Response(JSON.stringify({ message }), {
+    status,
+    headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "kept", "X-Kiro-Guard": kind,
+      ...(wait > 0 ? { "Retry-After": String(Math.ceil(wait / 1000)) } : {}) },
+  })
+
+function makeGuard(options = {}, env = {}) {
+  const limits = guardSettings(options)
+  const path = env.statePath ?? guardStatePath()
+  const now = env.now ?? (() => Date.now())
+  const sleep = env.sleep ?? ((ms, signal) => timing.sleep(ms, signal))
+  const random = env.random ?? Math.random
+  const accounts = new Map()
+  const stateOf = (key) => {
+    let s = accounts.get(key)
+    if (!s) accounts.set(key, (s = { active: 0, waiters: [], next: 0, starts: [], until: 0, why: "" }))
+    return s
+  }
+  const readFileState = () => {
+    try {
+      const data = JSON.parse(readFileSync(path, "utf8"))
+      return data && typeof data === "object" && data.accounts && typeof data.accounts === "object" ? data : { accounts: {} }
+    } catch {
+      return null
+    }
+  }
+  const writeFileState = (data) => {
+    try {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+      const tmp = path + "." + process.pid + "." + randomBytes(4).toString("hex")
+      writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 })
+      renameSync(tmp, path)
+    } catch {}
+  }
+  // rest is the account's suspension, if it is still resting: the state
+  // file is read each time, so editing or deleting its entry clears it
+  // without restarting magpie.
+  const rest = (key) => {
+    const s = stateOf(key)
+    const file = readFileState()
+    let until = 0
+    let why = ""
+    if (file) {
+      const e = file.accounts[key]
+      if (e) {
+        until = Number(e.until) || 0
+        why = String(e.why ?? "")
+        s.until = until
+        s.why = why
+      }
+    } else {
+      until = s.until
+      why = s.why
+    }
+    return until > now() ? { until, why } : null
+  }
+  const message = (r) =>
+    `Kiro temporarily suspended this account (${r.why || "unusual user activity"}); it is resting until ${new Date(r.until).toISOString()} and no request is sent to Kiro meanwhile`
+  const wait = (r) => Math.max(0, r.until - now())
+  const suspend = (key, text) => {
+    const at = now()
+    const until = at + limits.suspendMs
+    let why = String(text ?? "").trim()
+    try {
+      const e = JSON.parse(why)
+      if (e?.message) why = e.message + (e.reason ? ` (${e.reason})` : "")
+    } catch {}
+    why = why.slice(0, 300)
+    const s = stateOf(key)
+    s.until = until
+    s.why = why
+    const file = readFileState() ?? { accounts: {} }
+    writeFileState({ version: 1, accounts: { ...(file.accounts ?? {}), [key]: { at, until, why } } })
+  }
+  const acquire = async (s, signal) => {
+    while (s.active >= limits.maxConcurrent) {
+      await new Promise((resolve, reject) => {
+        const wake = () => {
+          cleanup()
+          resolve()
+        }
+        const stop = () => {
+          cleanup()
+          reject(signal?.reason instanceof Error ? signal.reason : aborted())
+        }
+        const cleanup = () => {
+          signal?.removeEventListener("abort", stop)
+          const i = s.waiters.indexOf(wake)
+          if (i >= 0) s.waiters.splice(i, 1)
+        }
+        s.waiters.push(wake)
+        if (signal?.aborted) stop()
+        else signal?.addEventListener("abort", stop, { once: true })
+      })
+    }
+    s.active++
+  }
+  // earliest is the first time a call may start: at least minGapMs after
+  // the last one, and after enough earlier starts have left each window.
+  const earliest = (s, t) => {
+    let at = Math.max(t, s.next)
+    for (const [windowMs, capKey] of GUARD_WINDOWS) {
+      const cap = limits[capKey]
+      if (!cap) continue
+      const list = s.starts.filter((x) => x > at - windowMs)
+      if (list.length >= cap) at = Math.max(at, list[list.length - cap] + windowMs)
+    }
+    return at
+  }
+  // enter waits for the account's turn and holds its slot until release.
+  // A resting account, or one whose next turn is too far off to hold, is
+  // answered with a refusal instead (no request to Kiro).
+  const enter = async (key, signal) => {
+    const r0 = rest(key)
+    if (r0) return { response: guardResponse(403, message(r0), r0.until - now(), "rest") }
+    const s = stateOf(key)
+    await acquire(s, signal)
+    let done = false
+    const release = () => {
+      if (done) return
+      done = true
+      s.active--
+      const wake = s.waiters.shift()
+      if (wake) wake()
+    }
+    try {
+      const r1 = rest(key)
+      if (r1) {
+        release()
+        return { response: guardResponse(403, message(r1), r1.until - now(), "rest") }
+      }
+      const t = now()
+      const at = earliest(s, t)
+      if (at - t > GUARD_WAIT) {
+        release()
+        return { response: guardResponse(429, `Kiro calls for this account are paced: the next one fits in ${Math.ceil((at - t) / 1000)}s`, at - t, "limit") }
+      }
+      if (at > t) await sleep(at - t, signal)
+      const r2 = rest(key)
+      if (r2) {
+        release()
+        return { response: guardResponse(403, message(r2), r2.until - now(), "rest") }
+      }
+      const start = now()
+      s.starts = s.starts.filter((x) => x > start - 86_400_000)
+      s.starts.push(start)
+      s.next = start + limits.minGapMs + Math.floor(random() * (limits.jitterMs + 1))
+      return { release }
+    } catch (e) {
+      release()
+      throw e
+    }
+  }
+  return { limits, path, rest, suspend, message, wait, enter }
 }
 
 // ---- CreateResponse: the Kiro IDE's other chat API ------------------------------------
@@ -3236,20 +3482,20 @@ function searchAnswer(text, hosted) {
 // refreshed, when Kiro turns the token down (403). As the built-in: no
 // credentials is a 401, a failed refresh after the 403 a 502; none marks
 // the account.
-async function generate(creds, auth, req, signal, conversation) {
+async function generate(creds, auth, req, signal, conversation, guard) {
   const model = String(req.model ?? "auto")
   const budget = thinking(req, model)
   const hosted = hostedSearch(req)
   if (hosted?.error) return errorResponse(400, hosted.error)
-  const first = await ask(creds, auth, req, model, budget, signal, conversation)
+  const first = await ask(creds, auth, req, model, budget, signal, conversation, guard)
   if (!first.res) return errorResponse(first.status, first.message, first.wait)
-  const it = hosted ? searching(creds, auth, req, model, budget, signal, hosted, first, conversation) : events(first.res.body, model, budget, responses.has(first.res), first.a.scope, prompted.get(first.res))
+  const it = hosted ? searching(creds, auth, req, model, budget, signal, hosted, first, conversation, guard) : events(first.res.body, model, budget, responses.has(first.res), first.a.scope, prompted.get(first.res))
   return kept(await reply(it, model, req.stream === true, toolNames(req)))
 }
 
 // ask sends one turn to Kiro: { res, a }, a 200, or the { status, message }
 // of a failure.
-async function ask(creds, auth, req, model, budget, signal, conversation) {
+async function ask(creds, auth, req, model, budget, signal, conversation, guard) {
   let a
   try {
     a = await creds(auth)
@@ -3257,11 +3503,16 @@ async function ask(creds, auth, req, model, budget, signal, conversation) {
     return { status: 401, message: e.message }
   }
   if (a.pinned) return { status: 429, message: pinnedUnavailable(a) }
+  const gk = guard ? guardKey(auth, a) : ""
+  if (guard) {
+    const r = guard.rest(gk)
+    if (r) return { status: 403, message: guard.message(r), wait: guard.wait(r) }
+  }
   const send = async () => {
     const catalog = thinks(model) ? undefined : await loadModelCatalog(a, auth)
     a.scope = reasoningScope(auth, a, model)
     const out = await kiroSent(req, model, a.profile, budget, conversation, a.scope, catalog)
-    const res = await paced(a, JSON.stringify(out), signal)
+    const res = await paced(a, JSON.stringify(out), signal, guard, gk)
     prompted.set(res, promptTokens(out))
     return res
   }
@@ -3273,7 +3524,11 @@ async function ask(creds, auth, req, model, budget, signal, conversation) {
     return { status: 502, message: e.message }
   }
   if (res.status === 403) {
-    await res.body?.cancel()
+    const text = (await res.text()).slice(0, 1 << 20)
+    if (guard && SUSPENDED.test(text)) {
+      if (res.headers.get("x-kiro-guard") !== "rest") guard.suspend(gk, text)
+      return { ...failure(res.status, text, requestID(res.headers)), wait: waitOf(res.headers, text) }
+    }
     try {
       a = await creds(auth, true)
     } catch (e) {
@@ -3291,6 +3546,10 @@ async function ask(creds, auth, req, model, budget, signal, conversation) {
   if (res.status === 403 && a.key && creds.refuse) {
     const text = (await res.text()).slice(0, 1 << 20)
     const f = { ...failure(res.status, text, requestID(res.headers)), wait: waitOf(res.headers, text) }
+    if (guard && SUSPENDED.test(text)) {
+      guard.suspend(gk, text)
+      return f
+    }
     creds.refuse(a.key, a.region)
     let next
     try {
@@ -3314,6 +3573,10 @@ async function ask(creds, auth, req, model, budget, signal, conversation) {
   while (!res.ok && a.key && creds.spend) {
     const text = (await res.text()).slice(0, 1 << 20)
     const f = { ...failure(res.status, text, requestID(res.headers)), wait: waitOf(res.headers, text) }
+    if (guard && SUSPENDED.test(text)) {
+      guard.suspend(gk, text)
+      return f
+    }
     if (!usedUpSaid(f.message)) return f
     tried.add(a.region)
     creds.spend(a.key, a.region)
@@ -3336,7 +3599,9 @@ async function ask(creds, auth, req, model, budget, signal, conversation) {
   if (!res.ok) {
     // Kiro's own 401 is passed on, as the built-in did, the sign-in kept
     const text = (await res.text()).slice(0, 1 << 20)
-    return { ...failure(res.status, text, requestID(res.headers)), wait: waitOf(res.headers, text) }
+    const f = { ...failure(res.status, text, requestID(res.headers)), wait: waitOf(res.headers, text) }
+    if (guard && SUSPENDED.test(text)) guard.suspend(gk, text)
+    return f
   }
   return { res, a }
 }
@@ -3367,7 +3632,7 @@ const aborted = () => Object.assign(new Error("the request was cancelled"), { na
 // caller's (passed on as ever, the searches of its turn with it), or has
 // taken hosted.uses + 2 turns (pause_turn, which the caller may send back
 // to go on). Searches past hosted.uses are max_uses_exceeded.
-async function* searching(creds, auth, req, model, budget, signal, hosted, first, conversation) {
+async function* searching(creds, auth, req, model, budget, signal, hosted, first, conversation, guard) {
   let { res, a } = first
   const messages = [...(req.messages ?? [])]
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reported: false, searches: 0 }
@@ -3486,7 +3751,7 @@ async function* searching(creds, auth, req, model, budget, signal, hosted, first
       return
     }
     messages.push({ role: "assistant", content: said })
-    const next = await ask(creds, auth, { ...req, messages }, model, budget, signal, conversation)
+    const next = await ask(creds, auth, { ...req, messages }, model, budget, signal, conversation, guard)
     if (!next.res) {
       yield { kind: "error", status: next.status, text: `Kiro, after its web search: ${next.message} (${next.status})` }
       return
@@ -3938,8 +4203,11 @@ async function bodyOf(input, init) {
   return JSON.parse(typeof b === "string" ? b : new TextDecoder().decode(b))
 }
 
-export async function KiroAuthPlugin({ client, magpie } = {}) {
+export async function KiroAuthPlugin({ client, magpie } = {}, options = {}) {
   const creds = account(client, magpie)
+  // the guard paces and rests one account's calls where magpie's sessions
+  // share it; OpenCode's own session is left as it was
+  const guard = magpie ? makeGuard(options) : null
   return {
     auth: {
       provider: ID,
@@ -3977,7 +4245,7 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
             // magpie's header carries the user's selected effort and takes precedence over the body.
             const effort = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined)).get("x-magpie-effort")
             if (effort) req.output_config = { ...req.output_config, effort }
-            return generate(creds.reading(getAuth), (await getAuth()) ?? auth, req, init.signal, sessionOf(input, init))
+            return generate(creds.reading(getAuth), (await getAuth()) ?? auth, req, init.signal, sessionOf(input, init), guard)
           },
         }
       },
@@ -3988,6 +4256,10 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
       async usage(getAuth, _provider, options) {
         const auth = await getAuth()
         if (!(auth?.type === "api" && auth.key) && auth?.type !== "oauth") return { error: "not signed in", signIn: "kept" }
+        if (guard) {
+          const r = guard.rest(guardKey(auth))
+          if (r) return { error: guard.message(r), signIn: "kept" }
+        }
         // a refresh the user asked for (magpie's asked) lists the regions'
         // profiles again at once, so a region an admin just enabled shows
         // without signing in again
@@ -4098,6 +4370,10 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
       id: ID,
       async models(provider, { auth } = {}) {
         if (!(auth?.type === "api" && auth.key) && auth?.type !== "oauth") return provider.models
+        if (guard) {
+          const r = guard.rest(guardKey(auth))
+          if (r) return { ...provider.models, [FELL_BACK]: true, [FELL_BACK_WHY]: guard.message(r) }
+        }
         try {
           const list = await listedModels(creds, auth)
           return Object.fromEntries(list.map((m) => [m.id, runtimeModel(m)]))
@@ -4115,4 +4391,4 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
 }
 
 // for tests
-export const _internal = { settleMs: SETTLE_MS, promptTokens, kiroSent, backoff, generate, responsesBody, crMessages, crRefusal, features, FEATURES, featureKey, waitOf, timing, TRIES, refresh, usageOf, buildKiro, kiroBody, IMAGE_LIMIT, events, reply, failure, toolID, toolName, toolNames, thinking, nativeFields, listModels, rateOf, contextFirst, configModel, runtimeModel, readCLI, readIDE, regionOf, planName, frames, sealReasoning, unsealReasoning, reasoningScope }
+export const _internal = { settleMs: SETTLE_MS, promptTokens, kiroSent, backoff, generate, responsesBody, crMessages, crRefusal, features, FEATURES, featureKey, waitOf, timing, TRIES, refresh, usageOf, buildKiro, kiroBody, IMAGE_LIMIT, events, reply, failure, toolID, toolName, toolNames, thinking, nativeFields, listModels, rateOf, contextFirst, configModel, runtimeModel, readCLI, readIDE, regionOf, planName, frames, sealReasoning, unsealReasoning, reasoningScope, GUARD, SUSPENDED, guardSettings, guardKey, guardResponse, makeGuard, guardStatePath }
