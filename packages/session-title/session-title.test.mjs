@@ -916,6 +916,29 @@ describe("shortPromptFallback (opt-in Claude Desktop short opening turn fallback
     expect(outImg).toBeDefined()
     expect(outImg.messages[0].content.length).toBe(2)
   })
+
+  test("counts CLI image placeholder text blocks as media rather than opening message text", () => {
+    const opts = { today: "12.24", shortPromptFallback: true }
+    const withImage = deferredDesktopTurn("去解决一下")
+    withImage.messages[0].content.push(
+      { type: "image", source: { type: "base64", media_type: "image/webp", data: "AA==" } },
+      { type: "text", text: "[Image: source: /private/tmp/claude-501/ws/images/1.webp]" },
+    )
+    const out = mod.onRequest(withImage, { protocol: "anthropic", options: opts, state: {} })
+    expect(out).toBeDefined()
+    const blocks = out.messages[0].content
+    expect(blocks[blocks.length - 1].text).toContain("Session title fallback:")
+
+    const hashPlaceholder = deferredDesktopTurn("[Image #1]")
+    expect(mod.onRequest(hashPlaceholder, { protocol: "anthropic", options: opts, state: {} })).toBeDefined()
+
+    const longWithImage = deferredDesktopTurn("帮我排查一下登录按钮为什么在手机上点不动")
+    longWithImage.messages[0].content.push({
+      type: "text",
+      text: "[Image: source: /private/tmp/claude-501/ws/images/2.webp]",
+    })
+    expect(mod.onRequest(longWithImage, { protocol: "anthropic", options: opts, state: {} })).toBeUndefined()
+  })
 })
 
 describe("icons and metadata sync", () => {
