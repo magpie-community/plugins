@@ -68,7 +68,7 @@ magpie plugin add magpie-fingerprint
 
 ## 测试
 
-维护入口、判定规则和发布前复核步骤见 [开发与运维交接](https://github.com/MyRemme/magpie-fingerprint/blob/v0.5.1/docs/HANDOVER.md)。
+维护入口、判定规则和发布前复核步骤见 [开发与运维交接](https://github.com/MyRemme/magpie-fingerprint/blob/v0.5.2/docs/HANDOVER.md)。
 
 ```sh
 bun install --frozen-lockfile

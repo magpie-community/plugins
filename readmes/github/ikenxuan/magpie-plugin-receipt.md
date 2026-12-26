@@ -1,29 +1,36 @@
 # Magpie 费用小票
 
-一个显示在 Magpie 侧边栏中的页面插件。它把网关调用费用排成可自定义的小票，Token 统计作为次级信息展示，并在网关用量记录变化时自动刷新。
+将网关费用、Token 用量和调用趋势排成可自定义的小票。作为 Magpie 侧边栏插件使用时，账单随网关记录自动刷新；也可以独立运行 Web 应用，使用示例数据或导入 `usage:day` JSON，不需要启动 Magpie。
 
 ## 功能
 
-- 通过 Magpie 的 usage:day 权限读取日、周、月、全部历史数据。
-- 支持指定日期和自定义日期区间，统计区间按用户当前时区计算。
-- 实时监听 Magpie 的 usage.jsonl 变化，并以 30 秒轮询作为兜底。
-- 费用总额作为主信息，Token、调用数、缓存、模型、应用、每日趋势、自定义备注、条码和落款都可以从组件库添加或移除，并能即时改名、上下移动、拖拽排序或使用键盘调整顺序。
+- 通过 Magpie 的 `usage:day` 权限读取今日、近 7 日、近 30 日或全部历史数据，也可按当前时区指定日期和区间。
+- 趋势图按区间长度选择日、周、月、季度或年，显示所选区间的起止时间。长区间只减少横轴标签，不截去早期用量。
+- 插件监听 `usage.jsonl` 变化，并以 30 秒轮询作为兜底。
+- 费用总额、Token、调用数、缓存、模型、应用、趋势、备注、条码和落款都能从组件库添加或移除，支持改名、拖拽和键盘排序。
+- 在“内容”中选择 Token 的分组数字、紧凑单位或完整单位格式，按原值、千、百万、十亿换算，或自动选择单位。
 - 票面底部提供可调高度的 Code 39 仿条形码。条码数据由当前日期和调用次数生成。
 - 支持暖白纸张、纯色、自定义 PNG/JPEG/WebP 图片和透明背景。
 - 内置 8 款字体，分为现代无衬线、编辑衬线、打印小票和像素复古四类，覆盖 Instrument Sans、Instrument Serif、IBM Plex Mono、Courier Prime、Space Mono、Press Start 2P、Silkscreen 和 VT323。
 - 票面的店面名称、小票标题、周期与时间、费用总额、模块标题、明细正文、明细数值、条码与落款共 8 个区域可以分别指定字体或跟随默认字体。
 - 最多上传 12 个自定义 WOFF2、WOFF、TTF、OTF 字体，支持预览、移除与自动回退；字体会保存为插件资源并在预览和导出时加载。
 - 支持 PNG、JPEG、WebP 和 SVG 导出。票面以 720 px 固定排版，1×、2×、3×、4× 分别导出 720、1440、2160、2880 px 宽度，所有文字、间距与条码等比例放大。
-- 支持将当前渲染的小票 PNG 直接复制到剪贴板。
+- 点击「复制渲染图片」可直接粘贴 PNG。HTTPS 和本机回环地址优先使用剪贴板 API；局域网 HTTP 下使用浏览器的图片文档复制功能（建议 Chrome 或 Edge）。浏览器不允许自动复制时，可在弹出的原图上右键或长按选择「复制图片」。
 - 设置面板按导出、内容、字体、外观、模块和模型六类组织，支持键盘切换；窄屏使用精简区间按钮和上下布局，桌面面板悬停在页首且超出视口时独立滚动。
 - 相同模型 ID 跨供应商、跨应用合并费用、调用次数与 Token，模型分项只显示模型 ID。
-- 在“模块”设置中可从 Magpie 实际用量和 new-api 模型目录下拉选择上游 ID，用可删除标签归并并自动匹配官方价格模型（例如 `deepseek` → `deepseek-flash`）；卡片展示模型说明、标签、当前时段单价和归并后的区间估算。价格表可手动重新读取，且支持改选价格模型。
-- 模型目录、供应商目录与价格表通过本地页面服务的会话保护接口读取；按 new-api 的表达式规则估算已知模型费用。按 UTC 时段变化的表达式只能按当前时段估算聚合用量，无法从日汇总还原逐次调用的历史费率。
 - 默认小票标题会随日、周、月、全部和自定义区间变化，填写其他标题时保留用户文案。
 
-## 安装
+## 归并上游模型并估算费用
 
-### 从 GitHub 安装
+1. 在“模型”中从当前用量和官方目录选择上游模型 ID。选中的 ID 会显示为标签，可逐个移除，无需手输。
+2. 例如，将多个供应商的 DeepSeek ID 归为 `deepseek`，自动匹配 `deepseek-flash`。核对卡片中的模型资料、单价和区间估算，也可手动改选计价模型或保留上游原始费用。
+3. 添加规则后，小票会合并对应的调用量、Token 和费用。需要更新价格时，选择“重新读取价格和模型目录”。
+
+默认数据来自 BaseLLM 的[供应商目录](https://basellm.github.io/llm-metadata/api/i18n/zh/newapi/vendors.json)、[模型目录](https://basellm.github.io/llm-metadata/api/i18n/zh/newapi/models.json)和[价格表](https://basellm.github.io/llm-metadata/api/newapi/ratio_config-v1-base.json)。插件通过本地服务读取并缓存默认目录和价格；独立 Web 应用直接从浏览器读取。自定义 HTTPS 价格接口需允许浏览器跨域访问并返回 New API 的 `billing_expr` 价格表。
+
+价格按汇总用量估算。时段定价使用当前时间计算，不能从日汇总还原逐次请求的时间、上下文和历史费率。需核对实际账单时，请选择“保留上游原始费用”。
+
+## 安装 Magpie 插件
 
 已安装 Magpie 的用户可以直接运行：
 
@@ -39,64 +46,64 @@ magpie plugin add https://github.com/ikenxuan/magpie-plugin-receipt.git
 
 安装后，在 Magpie 侧边栏的插件页面中打开“费用小票”。插件会自己启动页面服务，用户不需要单独启动 Node 服务。
 
-### 从开发分支本地构建
+## 开发与独立 Web 应用
+
+源码在 `dev`，默认分支 `main` 只包含可安装的插件产物。推荐使用 Node.js 26 和 `package.json` 的 `packageManager` 指定的 pnpm 版本。
 
 ~~~bash
 git clone --branch dev https://github.com/ikenxuan/magpie-plugin-receipt.git
 cd magpie-plugin-receipt
-npm ci
-npm run build
-magpie plugin add ./dist
+pnpm install --frozen-lockfile
+pnpm dev
 ~~~
 
-Magpie 安装 `main` 分支上的构建产物。开发分支只保留 TypeScript 源码；本地调试时先构建，再将 `dist` 目录交给 Magpie。
+打开 Vite 输出的本机地址。独立应用默认展示示例用量，可导入 `usage:day` 返回的 JSON；设置保存在当前站点的浏览器存储中，与 Magpie 的插件选项分开。调试页面无需安装插件或连接已有的 Magpie 服务。
 
-## 开发
+### 构建和验证
 
-使用 `package.json` 中列出的 Node.js 版本范围。
+插件和页面都使用严格 TypeScript。Vite 构建 Node.js 插件入口、本地服务、页面启动脚本和 React 应用。界面使用 HeroUI React v3 和 Tailwind CSS v4。
 
-~~~bash
-npm ci
-npm run typecheck
-npm run build
-npm test
-npm run test:ui
-npm run check
-npm run verify
-~~~
+| 命令 | 用途 |
+| --- | --- |
+| `pnpm build` | 同时生成 `dist/` 插件安装包和 `dist-web/` 独立静态站点 |
+| `pnpm preview` | 预览已构建的独立站点，先运行 `pnpm build` |
+| `pnpm typecheck` | 检查源码、脚本和测试的类型 |
+| `pnpm test` | 构建并运行核心逻辑与服务测试 |
+| `pnpm test:ui` | 构建并在隔离浏览器中测试页面 |
+| `pnpm check` | 检查类型、构建并验证产物结构 |
+| `pnpm verify` | 一次完成类型检查、构建、单元与浏览器测试和产物验证 |
 
-页面与服务源码使用严格 TypeScript。`npm run build` 使用 `tsdown` 分包生成 `dist` 中的 Magpie 安装包；`npm run verify` 执行类型检查、核心和服务测试、隔离浏览器页面测试与构建产物检查。
+浏览器测试使用 Chrome，可通过 `RECEIPT_BROWSER` 指定浏览器可执行文件路径。测试使用临时目录、随机回环端口、模拟的 Magpie 桥接接口和元数据，不会读取或更改现有 Magpie 配置。
+
+需要手动安装本地构建的插件时，运行 `magpie plugin add ./dist`。仅部署独立网页时，将 `dist-web/` 的内容放在静态服务器上即可。
 
 ### 分支与自动发布
 
-- `dev` 是开发源码分支，包含 TypeScript、样式、测试和构建工具。
-- 推送 `dev` 后，GitHub Actions 安装锁定依赖并运行 `npm run verify`。
-- 验证成功后，工作流把 `dist` 内容发布到 `main` 根目录。`main` 只保留 Magpie 所需的 `package.json`、入口、服务、页面资源、README 和许可证。
-- Magpie 的 GitHub 安装命令使用默认分支 `main`。不要直接把开发源码推到 `main`。
+- 推送 `dev` 后，GitHub Actions 按 `pnpm-lock.yaml` 安装依赖，运行 `pnpm verify`，分别上传插件与独立网页产物。
+- 发布任务核对 `dev` 的最新提交，只将验证过的 `dist/` 内容同步到 `main` 根目录，清理旧产物并保留提交历史，不强制推送。独立网页从对应工作流的 Artifacts 下载，不写入 `main`。
 - GitHub 仓库 Actions 设置需要允许工作流写入内容；若 `main` 有分支保护规则，需要允许该工作流更新分支。
 
 ## 扩展模块
 
-在 `page/extensions.ts` 中注册本地数据源和小票模块。数据源只应读取用户明确配置的本地数据，页面会给每个数据源 10 秒超时，并把异常显示在对应模块中。
+在 `web/extensions.ts` 中注册本地数据源和小票模块。数据源只应读取用户明确配置的本地数据，页面会给每个数据源 10 秒超时，并把异常显示在对应模块中。
 
 ~~~ts
-export const dataSources = [
+import type { ExtensionDataSource, ExtensionModuleDefinition } from "./core.ts";
+
+export const dataSources: ExtensionDataSource[] = [
   {
     id: "billing",
-    async load({ summary, usage, signal }) {
-      // 这里可以读取本地数据或调用用户自己的本地服务。
-      // signal 用于在页面筛选变化时停止仍未完成的读取。
+    async load({ summary }) {
       return {
         invoices: summary.calls ? 1 : 0,
         balance: 12.5,
-        sourceDate: usage.date,
-        signalWasProvided: Boolean(signal),
+        sourceDate: summary.date,
       };
     },
   },
 ];
 
-export const receiptModules = [
+export const receiptModules: ExtensionModuleDefinition[] = [
   {
     id: "invoices",
     label: "账单份数",
@@ -123,12 +130,12 @@ field 支持点号路径，例如 account.balance。format 可以是 text、numb
 扩展修改后运行：
 
 ~~~bash
-npm run build
+pnpm build
 ~~~
 
 ## 页面服务和数据存储
 
-插件的 PageService 在 index.mjs 中启动本地服务。服务读取 Magpie 配置目录中的 usage.jsonl，并将上传的字体与背景放入该目录下的 magpie-plugin-receipt/fonts 和 magpie-plugin-receipt/backgrounds。资源以内容哈希命名，设置只保存资源 ID，不会把字体或图片的 Base64 内容写入 Magpie 的页面选项。旧版本保存的单个自定义字体会在首次读取设置时迁移到资源目录。
+插件入口 `index.mjs` 导出的 `PageService` 启动本地服务，监听 Magpie 配置目录中的 `usage.jsonl` 变化；实际用量通过 `usage:day` 接口读取。上传的字体与背景保存在该目录下的 `magpie-plugin-receipt/fonts` 和 `magpie-plugin-receipt/backgrounds`。资源以内容哈希命名，设置只保存资源 ID，不会把字体或图片的 Base64 内容写入 Magpie 的页面选项。旧版本保存的单个自定义字体会在首次读取设置时迁移到资源目录。
 
 服务接口使用页面会话令牌保护。字体、背景和导出的文件会校验扩展名与文件签名，导出文件写入当前用户的 Downloads 目录。页面服务只接受本机回环请求或 Magpie 页面允许的 Origin。
 
@@ -143,23 +150,27 @@ npm run build
 ## 目录
 
 ~~~text
-index.ts                  Magpie PageService 源码入口
-server.ts                 页面服务、资源上传和导出接口
-page/index.html           页面跳转入口
-page/app.html             小票页面结构和侧边栏设置
-page/app.tsx              React 页面交互、Magpie 读取和导出逻辑
-page/core.ts              日期、汇总、模块和条形码逻辑
-page/extensions.ts        可插拔数据源和模块入口
-page/style.css            小票和控制栏视觉样式
-page/fonts/               随插件分发的字体及许可证
-page/workspace.tsx        HeroUI 设置控制面板
-tests/                    核心逻辑和页面服务测试
-scripts/build.ts          tsdown 页面与服务构建脚本
+src/index.ts              Magpie PageService 源码入口
+src/server.ts             页面服务、模型元数据、资源上传和导出接口
+web/plugin.html           插件跳转入口，构建后为 dist/page/index.html
+web/bootstrap.ts          连接 Magpie 本地页面服务
+web/app.html              插件页面入口
+web/index.html            独立 Web 应用入口
+web/app.tsx               React 应用入口
+web/workspace.tsx         HeroUI 控制面板与预览布局
+web/model-config.tsx      模型归并与价格选择
+web/receipt.tsx           小票组件和格式化
+web/trend.tsx             趋势聚合与图表
+web/core.ts               用量汇总、计价、日期和模块逻辑
+web/extensions.ts         可插拔数据源和模块入口
+web/style.css             Tailwind CSS、HeroUI 样式和字体入口
+web/fonts/                随插件分发的字体及许可证
+tests/                    核心逻辑、页面服务和浏览器测试
+vite.config.ts            Vite 开发、样式和分包配置
+scripts/build.ts          生成插件与独立站点的 Vite 构建脚本
 scripts/check.ts          发行文件检查
 ~~~
 
-`dist/` 是本地构建输出；GitHub Actions 会把其内容同步到发布用的 `main` 分支。开发工作从 `dev` 分支开始。
-
 ## 许可
 
-本项目使用 MIT License。随插件分发的 Instrument Serif、Instrument Sans、IBM Plex Mono、Courier Prime、Space Mono、Press Start 2P、Silkscreen 和 VT323 字体保留各自的 OFL 许可证，许可证文件位于对应的 page/fonts/* 目录。
+本项目使用 MIT License。随插件分发的 Instrument Serif、Instrument Sans、IBM Plex Mono、Courier Prime、Space Mono、Press Start 2P、Silkscreen 和 VT323 字体保留各自的 OFL 许可证，许可证文件位于源码的 `web/fonts/` 和插件安装包的 `page/fonts/` 对应子目录中。

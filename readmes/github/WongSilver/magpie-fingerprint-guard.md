@@ -4,6 +4,12 @@
 
 一个零第三方依赖的 [Magpie](https://github.com/yetone/magpie) 侧栏页面插件：直接调用已安装的社区「模型指纹」插件（`@magpie-community/page-fingerprint`），为多账号订阅池提供 **定时巡检、二次确认、异常推送、自动熔断** 全闭环防护。
 
+## 界面预览
+
+![总览与账号监控](https://raw.githubusercontent.com/WongSilver/magpie-fingerprint-guard/main/docs/preview-overview.png)
+
+![异常推送与分组配置](https://raw.githubusercontent.com/WongSilver/magpie-fingerprint-guard/main/docs/preview-notify.png)
+
 ---
 
 ## 为什么做这个插件（解耦复用原则）

@@ -294,6 +294,10 @@ shapes per file:
 
 - the camelCase exporter JSON (`email`, `accessToken`, `refreshToken`,
   `clientId`, `clientSecret`, `issuerUrl`, `wsHost`, `accountId`, `region`, …);
+- an exporter row that carries its sign-in in `apiKey` (`"apiKey":
+  "oauth:<base64>"`, with only `email`/`accountId`/`region`/`password` beside
+  it): the packed camelCase credential is decoded and imported; a file that is
+  just one `oauth:…` key, with no JSON around it, works too;
 - one stored session record (`tokens`/`client` shape);
 - a whole `oauth-sessions.json` dump (`{accounts:{…}}`) — every record inside;
 - a JSON array of any of the above (e.g. a multi-account camelCase export,

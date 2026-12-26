@@ -4,7 +4,7 @@
 
 [magpie](https://usemagpie.ai) 供应商 + 页面插件：**一个供应商 id（`free-translate`）、无需登录，聚合多种免费翻译模型，并自带一个翻译页面**。
 
-当前 v0.3.1 已接入两个引擎、共 10 个模型，并带翻译页面：
+当前 v0.3.2 已接入两个引擎、共 10 个模型，并带翻译页面：
 
 | 引擎 | 模型（`free-translate/<模型>`） | 能力 |
 | --- | --- | --- |
@@ -16,7 +16,7 @@
 | | `hunyuan-translate-pro` | LLM 翻译，长句/复杂句质量更好 |
 | | `hunyuan-chat` | 免费通用对话模型（有每日提问上限） |
 
-> 状态：**v0.3.1**。两个匿名免费引擎已实现、符合 magpie 插件规范并有离线单测；豆包 / 火山 / 微软翻译引擎（参考
+> 状态：**v0.3.2**。两个匿名免费引擎已实现、符合 magpie 插件规范并有离线单测；豆包 / 火山 / 微软翻译引擎（参考
 > [magpie-doubao-translate](https://github.com/mu-zi-lee/magpie-doubao-translate)）尚未接入，见[路线图](#路线图)。
 
 ## 为什么合成一个插件
@@ -92,6 +92,10 @@ magpie 的页面沙箱不允许联网（`connect-src 'none'`），因此 `page/i
   `free-translate/` 前缀，所以请求会走本插件的供应商、出现在 magpie 的用量与调用记录里；
 - 服务只绑定 `127.0.0.1`，校验 Host 与 Origin；每个 `/api` 请求必须带着页面 HTML 里的
   随机口令（请求头 `x-magpie-free-translate-token`，`timingSafeEqual` 校验），其他网页无法借它调用网关；
+- 页面在 magpie 的沙盒 iframe 里运行（`sandbox="allow-scripts"`，不透明源）：服务的 CSP 必须用
+  `frame-ancestors` 显式允许 magpie 窗口的源（Windows `http://wails.localhost`、macOS/Linux
+  `wails://localhost`，以及 magpie web 的本机源），只写 `'self'` 会被窗口拒绝（界面显示
+  “127.0.0.1 拒绝连接”）；`/api` 需回应 `Origin: null` 的 CORS 预检并回显允许的源；
 - 插件宿主重启时如果旧实例还占着 `pagePort`，新实例不会因 `EADDRINUSE` 直接放弃，而是持续重试并在旧实例退出后接管端口；
 - 代码围栏直通、非流式文本分块等提示词与分段思路参考
   [aqiu817/magpie-translate](https://github.com/aqiu817/magpie-translate)（Apache-2.0）。

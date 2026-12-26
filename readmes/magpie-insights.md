@@ -25,7 +25,7 @@ If the plugin is off, turn it on in magpie's Plugins page.
 - **Accounts & limits**: every account's quota windows, resets and cooldowns, with a forecast of when it runs out, and for each provider whether its accounts are enough or one too many.
 - **Failures & retries**: failures grouped by cause, each one saying whether you need to act.
 - **Automatic review** (off by default): the AI judges new errors and events by itself. Overview says whether each is a problem, what happened and what to do; what you mark resolved goes away until it happens again.
-- **AI assistant**: ask in plain words. It reads usage, logs, sessions and configuration, runs any `magpie` command that only reads, and, once you allow it in Settings (`webTools`), searches the web. A change to magpie's configuration shows up as a card and runs only after you confirm it. On any data view, Cmd+K (Ctrl+K) opens it in a floating window that sees what the view shows.
+- **AI assistant**: ask in plain words. It reads usage, logs, sessions and configuration, runs any `magpie` command that only reads, and, once you allow it in Settings (`webTools`), searches the web. It can also do for you whatever `magpie` can, such as creating a gateway key, adding a provider or signing in to an account: each change shows up as a card and runs only after you confirm it, and the model never sees a key. On any data view, Cmd+K (Ctrl+K) opens it in a floating window that sees what the view shows.
 
 Right-clicking a provider or an agent in magpie opens Insights filtered to it. The interface follows magpie's language, English or Simplified Chinese.
 

@@ -2,9 +2,9 @@
 
 A local-first task board for project folders. A project is a folder you
 register with the plugin; its tasks live in a plain `TaskBoard.md` beside the
-code. A browser UI gives you Awaiting Confirmation / To Do / In Progress columns
-with comments, and an MCP server lets Magpie or any other MCP client read and
-update the same file.
+code. A browser UI gives you Awaiting Confirmation / To Do / In Progress /
+Awaiting Acceptance columns with comments, and an MCP server lets Magpie or any
+other MCP client read and update the same file.
 
 The repository ships two Magpie integrations that share the same `TaskBoard.md`
 files: a **sidebar page** (a provider plugin that starts a local service) and a
@@ -18,9 +18,9 @@ no install-time hook, so each install is one command; both are covered below.
   add a project by its absolute folder path, and removing one only unregisters
   it — the board file is never deleted.
 - **A task board page in Magpie's sidebar** (Plugins → Task Board), with a
-  left rail (project list), 待确认 / 待办 / 进行中 (Awaiting Confirmation /
-  To Do / In Progress) columns, drag and drop, priorities, descriptions, and
-  comments.
+  left rail (project list), 待确认 / 待办 / 进行中 / 待验收 (Awaiting
+  Confirmation / To Do / In Progress / Awaiting Acceptance) columns, drag and
+  drop, priorities, descriptions, and comments.
 - **An all-tasks board.** The page opens on 所有任务, which merges every
   project's board into one. Cards name their project; a task created there
   asks which project it belongs to, and choosing a project narrows the board.
@@ -29,12 +29,13 @@ no install-time hook, so each install is one command; both are covered below.
   following live theme changes. UI text is set in Inter for Latin and
   思源黑体 (Noto Sans SC) for Chinese, both bundled under the SIL OFL.
 - **A standalone web board** at `http://127.0.0.1:8787` for use outside Magpie.
-- **An MCP server over HTTP** at `http://127.0.0.1:3478/mcp` with eleven
+- **An MCP server over HTTP** at `http://127.0.0.1:3478/mcp` with twelve
   tools: list and register projects, read a board, create/edit/delete tasks,
-  add comments, and four intent tools (`start_task`,
-  `request_confirmation`, `confirm_task`, `complete_task`) that move a task
-  through the workflow for agents. A stdio entry remains for command-only
-  clients.
+  add comments, and five intent tools (`start_task`, `request_confirmation`,
+  `confirm_task`, `submit_task`, `complete_task`) that move a task through the
+  workflow for agents. `submit_task` delivers work to 待验收 and keeps it;
+  `complete_task` removes delivered work only after the user accepts it. A
+  stdio entry remains for command-only clients.
 - **A Library plugin** whose import registers the MCP server in Magpie and
   writes it into the agents you choose.
 - **An agent skill** at `skills/taskboard/SKILL.md` so agents know when and how
@@ -257,50 +258,76 @@ an error asking for one.
 
 | Tool | Purpose |
 | --- | --- |
-| `list_projects` | List projects and their task counts (`confirm`, `todo`, `in-progress`, `total`) |
-| `get_board` | Read one board grouped into the three columns (`confirm`, `todo`, `in-progress`), including comments |
+| `list_projects` | List projects and their task counts (`confirm`, `todo`, `in-progress`, `acceptance`, `total`) |
+| `get_board` | Read one board grouped into the four columns (`confirm`, `todo`, `in-progress`, `acceptance`), including comments |
 | `create_project` | Register a folder (`directory` required, absolute; `name` optional; creates the folder and board if missing) |
-| `create_task` | Add a task (`title`, `description`, `priority`); every new task starts in To Do, and there is no `status` argument |
+| `create_task` | Add a task (`title`, `description`, `priority`); every new task starts in To Do (never in 待验收), and there is no `status` argument |
 | `update_task` | Edit an existing task's title, description, or priority; there is no `status` argument |
-| `add_comment` | Append a comment to a task |
-| `delete_task` | Delete a task and its comments; use it when the user asks to drop a task |
-| `start_task` | Start work: To Do → In Progress (a no-op when already In Progress); a 待确认 task is rejected and the error points at `confirm_task` — it no longer takes `userConfirmed` |
-| `request_confirmation` | Ask the human to decide: To Do/In Progress → 待确认; `question` is required and recorded as a comment |
-| `confirm_task` | Apply the user's confirmation: 待确认 → To Do, only after the user actually answered the pending question (`userConfirmed: true` required, set only then); the optional `comment` records their answer; only applies to a task in 待确认 |
-| `complete_task` | Finish delivered work: In Progress → the task is deleted; `summary` is optional and only echoed in the result; rejected from To Do ("start it first") and from 待确认 (confirm it with `confirm_task`, then start it) |
+| `add_comment` | Append a comment to a task (allowed in any column, including 待确认 and 待验收) |
+| `delete_task` | Delete a task and its comments, in any column; managed screenshots are removed only when this was their last reference. Use only when the user explicitly asks to delete a task; distinct from `complete_task`, which deletes delivered work only after the user accepts it in 待验收 |
+| `start_task` | Start work: To Do → In Progress (a no-op when already In Progress); rejected in 待确认 (the error points at `confirm_task`; it no longer takes `userConfirmed`) and in 待验收 |
+| `request_confirmation` | Ask the human to decide: To Do/In Progress → 待确认; `question` is required and recorded as a comment; never for finished work (use `submit_task`); rejected in 待验收 |
+| `confirm_task` | Apply the user's confirmation: 待确认 → To Do, only after the user actually answered the pending question (`userConfirmed: true` required, set only then); the optional `comment` records their answer; only applies to a task in 待确认, rejected in 待验收 |
+| `submit_task` | Deliver finished work: In Progress → 待验收 (`acceptance`); the task, its comments and screenshots are kept, `summary` is optional and only echoed in the result, and calling it again in 待验收 changes nothing; rejected from To Do (start it first) and from 待确认 (confirm it with `confirm_task`, then start it) |
+| `complete_task` | Complete a task the user has accepted in 待验收: deletes the task and its comments and returns `{ deleted: true, task }`; requires `userConfirmed: true`, set only after the user explicitly accepts the delivered work (never assumed); managed screenshots are removed only when this was their last reference; rejected in To Do, 待确认 and In Progress, and when confirmation is missing or false |
 
 The columns are `confirm` (待确认, the first column: a blocking gate that needs
-a human decision before work can continue), `todo` (待办), and `in-progress`
-(进行中). **Agents do not write those values.** The MCP surface is a state
-machine: agents say what they intend and the program performs the transition.
+a human decision before work can continue), `todo` (待办), `in-progress`
+(进行中), and `acceptance` (待验收, Awaiting Acceptance, the last column:
+delivered work kept for the user to accept or return for more work).
+**Agents do not write those values.** The MCP surface is a state machine:
+agents say what they intend and the program performs the transition.
 `move_task` no longer exists, `create_task`/`update_task` take no `status`, and
 `delete_comment` is not an agent tool: agents append comments, the user removes
-them on the board.
+them on the board. MCP clients that used `complete_task` to deliver work must
+call `submit_task` instead; `complete_task` is now the user's acceptance
+sign-off and requires `userConfirmed: true`.
 
 | You want | Call | Result |
 | --- | --- | --- |
-| begin work | `start_task` | 待办 → 进行中 (no-op if already there) |
+| begin work | `start_task` | 待办 → 进行中 (no-op if already there; rejected in 待确认 and 待验收) |
 | apply the user's confirmation | `confirm_task` with `userConfirmed: true` | 待确认 → 待办; the optional `comment` records the user's answer |
 | ask for a decision | `request_confirmation` with `question` | 待办/进行中 → 待确认, the question recorded as a comment |
-| finish delivered work | `complete_task` | 进行中 → deleted |
+| finish delivered work | `submit_task` | 进行中 → 待验收 (no-op if already in 待验收; task, comments and screenshots kept) |
+| complete accepted work | `complete_task` with `userConfirmed: true` | 待验收 → removed (returns `{ deleted: true, task }`; only after the user explicitly accepts) |
 
-`confirm` is never a "done, please review/sign off" state, and completed work
-is deleted rather than parked somewhere; finished work never enters 待确认.
-Waiting in 待确认 does not lock the task: while it waits, its comments can be
-read and added, and its title/description/priority can be edited (the agent may
-need to analyse the comments). Only the user's confirmation lets it leave, via
-`confirm_task` with `userConfirmed: true`; the task returns to 待办, and
-`start_task` enters work again. `start_task` no longer takes `userConfirmed`:
-a 待确认 task is rejected with an error pointing at `confirm_task`, and a
-legacy `userConfirmed` argument returns a migration error.
+`confirm` is never a "done, please review/sign off" state: finished work never
+enters 待确认; it is delivered with `submit_task` into 待验收, where the
+task, its comments and its screenshots are kept. Waiting in 待确认 does not
+lock the task: while it waits, its comments can be read and added, and its
+title/description/priority can be edited (the agent may need to analyse the
+comments). Only the user's confirmation lets it leave, via `confirm_task` with
+`userConfirmed: true`; the task returns to 待办, and `start_task` enters work
+again. `start_task` no longer takes `userConfirmed`: a 待确认 task is rejected
+with an error pointing at `confirm_task`, and a legacy `userConfirmed` argument
+returns a migration error.
+
+待验收 is the end of the agent's part for delivery: calling `submit_task` again
+on a task already there changes nothing, while `start_task`,
+`request_confirmation` and `confirm_task` are rejected. Only the user can move
+the task back to 进行中 on the board (for example when more work is needed).
+Once the user accepts the delivered work, call `complete_task` with
+`userConfirmed: true`; never assume acceptance. A missing or false
+`userConfirmed` is rejected.
+`complete_task` deletes the task and its comments and returns
+`{ "deleted": true, "task": ... }`; managed screenshots are removed only when
+this was their last reference. It is rejected for tasks in 待办, 待确认 or
+进行中. On the web board a task can enter 待验收 only from 进行中, and new tasks
+cannot be created in that column. `delete_task` removes a task only when the
+user explicitly asks to delete it, independent of acceptance; delivered work is
+never deleted by `submit_task`.
 
 For example: `request_confirmation` with
 `{"project":"stock","taskId":"202612230001","question":"Which date should we launch on?"}`,
 then after the user answers, `confirm_task` with
 `{"taskId":"202612230001","userConfirmed":true,"comment":"Launch on the 20th"}`,
 then `start_task` with `{"taskId":"202612230001"}` to resume work, and when the
-work is delivered, `complete_task` with
-`{"taskId":"202612230001","summary":"Shipped the launch post"}`.
+work is delivered, `submit_task` with
+`{"taskId":"202612230001","summary":"Shipped the launch post"}`, which moves
+the task to 待验收 and returns `{ "deleted": false, "task": ..., "summary":
+"Shipped the launch post" }`. After the user accepts the delivered work,
+`complete_task` with `{"taskId":"202612230001","userConfirmed":true}` deletes
+the task and returns `{ "deleted": true, "task": ... }`.
 
 Invalid input and missing tasks come back as MCP tool results with
 `isError: true`, not as protocol errors, so an agent can read and correct them.
@@ -339,11 +366,19 @@ Short post for the changelog.
 
 ## In Progress
 
+## Awaiting Acceptance
+
 ```
 
-Column headings are authoritative: `## Awaiting Confirmation`, `## To Do`, and
-`## In Progress` (aliases such as `Confirm`, `Needs confirmation`, `Todo`,
-`Doing`, `WIP`, and `待确认` are accepted). New tasks default to To Do.
+Column headings are authoritative: `## Awaiting Confirmation`, `## To Do`,
+`## In Progress`, and `## Awaiting Acceptance` (aliases such as `Confirm`,
+`Needs confirmation`, `Todo`, `Doing`, `WIP`, `待确认`, and `待验收` are
+accepted). New tasks default to To Do.
+
+Before you start using 待验收, update every service and client that writes the
+same board (the page plugin, the standalone server, and MCP clients): older
+versions drop `##` headings they do not recognize, so an older writer would
+drop the Awaiting Acceptance column when it rewrites the file.
 `priority` is optional. Unknown metadata lines such as
 `- estimate: 2d` are preserved.
 
@@ -366,7 +401,7 @@ write.
 
 A legacy `## Done` / `## Completed` section is not a column: the one-time board
 migration (at service start and when a project is added) deletes that section
-and its tasks, then rewrites the file with the three columns.
+and its tasks, then rewrites the file with the four columns.
 
 Comments are list items under `#### Comments`, with an ISO timestamp in bold
 after the dash. The board UI and MCP server write this canonical form; files
@@ -398,9 +433,10 @@ The UI is served by the same Node process and uses this JSON API:
 | `DELETE` | `/api/tasks/:taskId/comments/:commentId?project=<id>` | Delete a comment |
 | `GET` | `/api/health` | Liveness check |
 
-This API is the human surface: the web board can move and edit tasks between any
-columns, because the human is the authority. The intent tools above are the
-agent surface on top of the same store.
+This API is the human surface: the web board can move and edit tasks between
+columns (a task can enter 待验收 only from 进行中, and new tasks cannot be
+created there), because the human is the authority. The intent tools above are
+the agent surface on top of the same store.
 
 The UI server binds to `127.0.0.1` by default. It is a local single-user tool;
 there is no authentication, so do not expose it to an untrusted network.
@@ -435,7 +471,7 @@ web UI, so both surfaces consume and produce identical files.
 
 - Single-user and local by design; concurrent processes coordinate through a
   lock directory next to `TaskBoard.md`.
-- Fixed three-column workflow.
+- Fixed four-column workflow.
 - `#### Comments` and `##` column headings are reserved; put other section
   headings in the intro or task descriptions.
 - Magpie's sync carries the plugin record and MCP entry, not the boards; boards

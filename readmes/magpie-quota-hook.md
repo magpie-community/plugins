@@ -30,7 +30,13 @@ Whether you call `codex/gpt-6.3-astra` (or bare `gpt-6.3-astra` from Codex Deskt
 
 ## Install
 
-From GitHub:
+From npm (recommended — enables the `♡` like button and version history in Magpie):
+
+```bash
+magpie plugin add magpie-quota-hook
+```
+
+Or from GitHub:
 
 ```bash
 magpie plugin add github:ThoXmasDev/magpie-quota-hook

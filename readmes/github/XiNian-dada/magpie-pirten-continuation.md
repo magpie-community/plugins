@@ -19,10 +19,11 @@
 ## 架构与分层
 
 - [pirten-continuation.middleware.js](pirten-continuation.middleware.js)（运行于 Magpie 内置 `moejs` 引擎，同步、ES2019、零依赖、无 I/O）：
-  - 仅作用于 `provider.id === "pirten"` 且 `protocol === "responses"` 的请求。
+  - 仅作用于 `providerIds`（默认 `["pirten", "pirten-2"]`）且 `protocol === "responses"` 的请求。
   - 当可见模型输出段（`assistant` 与连续 `reasoning` / 工具调用等）达到 `triggerTurns`（默认 `90`）时，将较早历史无损序列化为单条 `user` checkpoint，保留最近 `maxRetainedTurns`（默认 `14`）段完整上下文、工具调用配对及尾部 `reasoning`（含 `encrypted_content`）。
   - 同时从 `message.content` 与 `function_call_output` / `custom_tool_call_output` / `local_shell_call_output` 的数组 `output` 中提取 `input_image` / `input_file` 至 checkpoint 附件区，避免把数 MB 图片的 base64 文本直接序列化进 checkpoint 文本造成 token 爆炸。
   - 所有 `system` / `developer` 消息与最新 `compaction` / 严格匹配完整头部与尾部的既有 checkpoint 作为硬屏障不被跨越（用户粘贴代码片段含标签名不会误触发屏障）；未知结构或孤立工具输出保守跳过（返回 `undefined`）。
+  - 默认启用出站脱敏过滤（`redactSecrets: true`），仅在请求体文本字段（`instructions`、`message.content`、`reasoning.summary`、工具调用参数与文本输出、`local_shell_call.action.command`）中将疑似密钥（如 `sk-...`、`gh[pousr]_...`、`github_pat_...`、`glpat-...`、`AKIA`/`ASIA`、`AIza...`、`xox*-...`、JWT、PEM 私钥、长 `Bearer` token）替换为 JSON 安全占位符（如 `[REDACTED_KEY]`），不修改 `encrypted_content`、图片/文件/音视频 base64 与 ID 字段；并支持通过 `redactTerms`（不区分大小写字面量）与 `redactPatterns`（自定义正则）过滤私有域名或敏感词（避免在公开配置中硬编码个人域名）。
   - 默认仅在真正发生折叠时移除 `previous_response_id` / `conversation`；配合中继时建议开启 `stripContinuationFields: true`（仅适用于始终重发完整 `input` 的客户端）。
   - **注意**：配合 `pirten-relay` 使用时请保持 `rotatePromptCacheKey: false`，避免无会话头时中继将其误判为新会话、或在有会话头时被中继直接覆盖为 `alias`。
 - [service.mjs](service.mjs) + [lib/status-snapshot.mjs](lib/status-snapshot.mjs) + [page/](page/)（Magpie 插件宿主托管中继与监控页）：
@@ -33,8 +34,8 @@
   - 仅绑定 `127.0.0.1`，仅开放 `POST /v1/responses` 与 `GET /health`（仅返回脱敏计数，无正文、凭据或原始会话 ID），并带并发上限（默认 32）。
   - 拒绝带 `Origin` 的浏览器来源请求（403）和缺失 `Authorization` 的请求（401）；遇到非空 `previous_response_id` / `conversation` 默认返回 409（拒绝静默丢弃）。
   - 持久化文件 `~/.config/magpie/pirten-continuation/sessions.json`（目录 `0700` / 文件 `0600`，原子写 + 带 `O_EXCL` 互斥保护的 PID 死锁回收，会话条目上限 `1024`），仅保存原会话标识的 SHA-256、随机 UUID `alias` 与计数；损坏 JSON 启动失败且不覆盖原文件。
-  - 当命中高优先级会话头或 `prompt_cache_key` 时，不再覆盖 `x-client-request-id`。
-  - 默认每 `90` 次请求前轮换 `alias`；仅当 HTTP 400 的 JSON `error.message`（或非 JSON 原文）匹配精准中文 100 次上限且尚未向客户端发送响应头时，换新 `alias` 重试一次（并发同批请求共用已轮换的新 `alias`，避免双倍轮换）。其他 400 / 403 / 429 一律原样透传不重试。
+  - 默认每 `90` 次请求前轮换 `alias`；同步轮换 `session_id` / `session-id` / `x-session-id` / `x-session-affinity`、`thread_id` / `thread-id` / `x-thread-id`、`conversation_id` / `conversation-id` / `x-conversation-id`、`x-codex-window-id`（保留 `:suffix`）、`x-codex-turn-metadata` 与 `body.client_metadata` 中的会话/线程/窗口/轮次标识（保留 `installation_id`）、`body.metadata` 中与原会话一致的标识、`prompt_cache_key`，以及与原会话 ID 相同的 `x-client-request-id`（独立请求 ID 保持原样）。
+  - 仅当 HTTP 400 的 JSON `error.message`（或非 JSON 原文）匹配精准中文会话上限（`本会话累计调用已达 100 次上限`、`当前会话已达 100 轮上限`、`当前会话上下文已接近 250K 上限`）且尚未向客户端发送响应头时，换新 `alias` 重试一次（并发同批请求共用已轮换的新 `alias`，避免双倍轮换）。其他 400 / 403 / 429 一律原样透传不重试。若上游按单次请求体本身强校验 250K 上限而非会话状态锁定，则仅靠轮换别名无法通过，需另行精简或新开会话。
 - [lib/media.mjs](lib/media.mjs)（供 `pirten-relay` 可选调用的 `message` 媒体预处理）：
   - **仅改写 `message` 项**（`user` 与 checkpoint 附件），**保留 `custom_tool_call_output.output` 中的媒体块原样不变**，避免破坏模型主动调用 `view_image` 读图。
   - 仅处理内联 base64 载荷（严格 MIME/格式白名单 + 解码大小上限 + `0600` 文件权限，不走命令行参数传递 base64，不抓取远程 URL，不读取任意本地路径；`input_file.filename` 仅经清洗后用于提示文本，落盘路径固定为 `<sha256>.<ext>`）。
@@ -71,7 +72,10 @@ npm test
   "triggerTurns": 90,
   "maxRetainedTurns": 14,
   "rotatePromptCacheKey": false,
-  "stripContinuationFields": true
+  "stripContinuationFields": true,
+  "redactSecrets": true,
+  "redactTerms": ["git.example.com"],
+  "redactPatterns": [{ "pattern": "\\bexample-cli\\b", "flags": "gi", "replacement": "[REDACTED_TERM]" }]
 }'
 ```
 
@@ -120,10 +124,14 @@ node <repo-dir>/bin/pirten-relay.mjs status --port 18886
 | 选项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `enabled` | `true` | 是否启用中间件 |
+| `providerIds` | `["pirten", "pirten-2"]` | 生效的 Magpie 供应商 ID 列表 |
 | `triggerTurns` | `90` | 触发原文折叠的可见模型输出段阈值（范围 `2..99`） |
 | `maxRetainedTurns` | `14` | 折叠后保留的近期模型输出段数（范围 `1..triggerTurns-1`） |
 | `rotatePromptCacheKey` | `false` | 是否在每次折叠时按递增 epoch 生成新的 `prompt_cache_key` |
 | `stripContinuationFields` | `false` | 是否在未达折叠阈值时也移除 `previous_response_id` 与 `conversation` |
+| `redactSecrets` | `true` | 是否在出站文本字段中脱敏常见密钥/令牌模式（如 `sk-...`、PAT、JWT、私钥、长 `Bearer`），跳过 `encrypted_content` 与媒体数据 |
+| `redactTerms` | `[]` | 自定义敏感词字面量数组（最多 64 项，不区分大小写，统一替换为 `[REDACTED_TERM]`），适合过滤私有域名/内部工具名 |
+| `redactPatterns` | `[]` | 自定义正则规则数组（最多 32 项，支持字符串或 `{ pattern, flags, replacement }`；非法正则自动忽略不阻塞请求） |
 
 ### `pirten-relay` CLI 选项
 

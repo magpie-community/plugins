@@ -11,7 +11,7 @@ client. It needs no browser at request time.
 - Display name: Microsoft 365 Copilot
 - Models: `m365-copilot/auto`, `m365-copilot/quick`, `m365-copilot/thinking`
 - Input: text and images
-- Output: text, including streaming
+- Output: text, including streaming and OpenAI tool calls
 
 ## Requirements
 
@@ -169,11 +169,36 @@ curl -s "$MAGPIE_URL/v1/chat/completions" \
   }'
 ```
 
-Each image is uploaded with `POST /m365Copilot/UploadFile`. The returned
-`docId` is attached to the chat message as `imageUrl` and an `ImageFile`
-annotation. Multiple images in one user message are supported. Images from
-earlier turns are not resent. The prompt shows `[image N omitted]` in their
-place.
+ Each image is uploaded with `POST /m365Copilot/UploadFile`. The returned
+ `docId` is attached to the chat message as `imageUrl` and an `ImageFile`
+ annotation. Multiple images in one user message are supported. Images from
+ earlier turns are not resent. The prompt shows `[image N omitted]` in their
+ place.
+
+### Tool calling
+
+The plugin accepts OpenAI `tools` and `tool_choice` fields. ChatHub does not
+have a native tool-call frame, so the plugin injects the function schemas and a
+strict JSON reply protocol into the prompt. The model replies with one JSON
+object: `{"name":"<tool>","arguments":{...}}` to call a tool, an array of those
+for multiple calls, or `{"name":null,"content":"<answer>"}` when no tool is
+needed. Tool calls become OpenAI `tool_calls` with `finish_reason:
+"tool_calls"`; content envelopes are unwrapped back to normal assistant text.
+Streaming requests emit `delta.tool_calls` chunks for calls and one content
+chunk for text. Assistant `tool_calls` and `role: "tool"` results are included
+in the next request's transcript as `[tool_call ...]` and `Tool
+(call_id=...): ...`.
+
+`tool_choice: "none"` omits the tool prompt. `"required"` and a named function
+choice are stated in the prompt. Tool replies are buffered before translation,
+so a tool-enabled request streams its answer only after the full upstream turn
+completes. If the model emits malformed JSON or names a tool outside the
+allowed set, the text is returned as ordinary assistant text with
+`finish_reason: "stop"`.
+
+The tool rules are placed both before and after the flattened conversation.
+The closing reminder restates the JSON contract and requires tool calls for
+reporting/advise tools, since long advisor transcripts bury leading rules.
 
 ## Behaviour and limits
 
@@ -196,8 +221,31 @@ place.
 - **Turn timeouts.** A turn may keep streaming for up to 10 minutes. Three
   minutes without a progress frame fails it as `turn_timeout`; SignalR pings do
   not count as progress.
+- **Tool calls.** Schema injection is prompt-based, not upstream-native. The
+  plugin accepts one JSON object or a JSON array of tool calls; malformed or
+  unknown-tool JSON is treated as plain text.
 - **Cancellation.** Aborting an in-flight request sends a `stop` invocation to
   the hub and closes the WebSocket.
+
+## Upstream capability evidence and limits
+
+This table separates observed behavior from flags that only suggest upstream
+features. Evidence comes from this plugin's Chathub request path and free
+consumer MSA accounts; it is not an exhaustive audit of Microsoft's backend,
+and availability can vary by account, rollout, locale, and request shape.
+
+| Evidence level | Capability | Notes |
+|---|---|---|
+| Verified working | Text chat and streaming | Through this plugin |
+| Verified working | Image input | `UploadFile` + `ImageFile` annotations; single and multiple images |
+| Verified working | Prompt-injected tool calls | `src/tools.mjs` translates model JSON to OpenAI `tool_calls`; not a native Chathub frame |
+| Verified working | 10-minute turn cap | `deepleo_networking_timeout_10minutes_canmore` |
+| Observed | Code interpreter / sandbox | An 8000-number prompt returned `sandbox://mnt/data/integers_1_to_8000.txt`; the plugin returns text only and does not resolve file cards or attachments |
+| Verified unavailable in a live test | Web search | A live `m365-copilot/auto` request asking for current web news returned `live web search is currently unavailable`. The accumulator also skips `InternalSearchQuery`, `InternalSearchResult`, `SearchQuery`, `SemanticSerp`, `Suggestion`, `ConfirmationCard`, and related messages, so citations and search metadata are not exposed |
+| Flags / meters only, not proof of availability | Search, image generation, memory, enterprise connectors | `optionsSets` contains search flags (`enable_search_result_progress_messages`, `search_result_progress_messages_with_search_queries`), image-generation flags (`enterprise_flux_image`, `flux_v3_image_gen_*`), memory flags (`enable_inferred_memory_read`, `update_memory_plugin`), and enterprise connector/toolbox flags |
+| Flags / meters only, not proof of availability | UsageStatus quotas | Meters include `CostQuota` (charged), `TotalTurnUsage` (not charged in the free flow), `ReasoningModelTurnUsage`, `VisionRealTime` 300, `ImageGeneration` 15, and `DeepResearch` 1; a meter is a quota clue, not proof the path is usable through this plugin |
+| Not wired by this plugin | Image generation output, deep research mode, realtime vision, non-image file upload | Model `modalities.output` is text-only; no request paths exist for these features |
+| Not exposed by this plugin | Memory API | Memory flags exist and probes saw hidden `MemoryUpdate` messages, but there is no dedicated memory API |
 
 ## Multiple accounts
 

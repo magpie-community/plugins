@@ -1,6 +1,5 @@
 # magpie-freecode-auth
 
-[![GitHub Stars](https://img.shields.io/github/stars/ATRI-1-I/magpie-freecode-auth?style=flat-square)](https://github.com/ATRI-1-I/magpie-freecode-auth/stargazers)
 [![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-blue.svg)](./LICENSE)
 [![Magpie Plugin](https://img.shields.io/badge/Magpie-Plugin-purple.svg)](https://usemagpie.ai)
 
@@ -27,7 +26,7 @@ magpie provider test freecode
 GitHub 直接安装：
 
 ```sh
-magpie plugin add github:ATRI-1-I/magpie-freecode-auth
+magpie plugin add github:<你的GitHub用户名>/magpie-freecode-auth
 ```
 
 本地目录安装：
@@ -68,7 +67,7 @@ An unofficial freecode provider for [Magpie](https://usemagpie.ai) and [OpenCode
 ### Install from the Magpie marketplace or GitHub
 
 ```sh
-magpie plugin add github:ATRI-1-I/magpie-freecode-auth
+magpie plugin add github:<your-github-username>/magpie-freecode-auth
 magpie plugin login freecode
 magpie provider test freecode
 ```

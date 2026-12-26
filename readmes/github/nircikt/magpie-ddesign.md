@@ -22,9 +22,10 @@ magpie provider test ddesign qwen4-max
 
 ## 登录
 
-- 浏览器登录（手机号 / 扫码）：起独立临时 Chromium，CDP 走本机回环直连（不走系统代理），同名 Cookie 按域更具体者优先、跳过已过期；Cookie 不变时不重复打站点校验（≥10s 一次）。
+- 浏览器登录（手机号 / 扫码）：起独立 Chromium，CDP 走本机回环直连（不走系统代理），同名 Cookie 按域更具体者优先、跳过已过期；Cookie 不变时不重复打站点校验（≥10s 一次）。**profile 默认持久化**到 `~/.config/magpie/ddesign-profile`（用它才能免扫码续期；`DDESIGN_PROFILE` 改位置，`DDESIGN_KEEP_PROFILE=0` 回到「临时 profile、用完即删」）。
+- 会话自愈：请求遇 `401` 时用该 profile 无头读一次当前会话（约 8s，不弹窗、不扫码），成功就换新 Cookie 重试**一次**；读到的会话写进 `~/.config/magpie/ddesign-session.json`（带 userId、12h 信任期），后续请求直接用更新的那份。`DDESIGN_HEAL=0` 关闭，`DDESIGN_HEAL_COOLDOWN_MS` 调冷却（默认 60000）。站点 API 不下发 `Set-Cookie`（4 个接口实测 0 条），所以自愈只能靠这个 profile，不是「响应回写」。
 - 粘贴 Cookie：`Cookie: ...` 或裸 `name=value; ...` 均可，同名去重保留最后一次值。
-- 环境变量：`DDESIGN_BROWSER` 指定浏览器路径，`DDESIGN_LOGIN_TIMEOUT_MS` 登录超时（默认 5 分钟），`DDESIGN_DEBUG=1` 打诊断日志，`DDESIGN_DISCOVER=1` 开启新模型探测（见下）。
+- 环境变量：`DDESIGN_BROWSER` 指定浏览器路径，`DDESIGN_LOGIN_TIMEOUT_MS` 登录超时（默认 5 分钟），`DDESIGN_PROFILE` / `DDESIGN_KEEP_PROFILE` / `DDESIGN_HEAL` / `DDESIGN_HEAL_COOLDOWN_MS` 控制会话自愈，`DDESIGN_DEBUG=1` 打诊断日志，`DDESIGN_DISCOVER=1` 开启新模型探测（见下）。
 
 ## 模型目录
 
@@ -79,6 +80,7 @@ magpie provider test ddesign qwen4-max
 - `response_format:"b64_json"` 仅支持图片，单张上限 32MB；视频请用 `url`。
 - 文本模型价格是静态表数值，已映射到宿主 `cost`；站点计价变化时需要更新 `src/models.mjs`。
 - 浏览器登录依赖本机 Chrome / Edge / Brave / Chromium 与全局 `WebSocket`（Node 22+ 或 Bun 宿主）。
+- 持久 profile 会在 `~/.config/magpie/ddesign-profile` 占几十到几百 MB（浏览器自己的缓存）。删掉它不影响已登录的凭据，只是下次 401 时插件没法自动续、需要重新登录。
 - 共享 publicId 的视频模型（同时有 V2V 与 I2V 两套规格）必须传带 `(V2V)` / `(I2V)` 的展示名；裸 32 位 id 会 400 `AMBIGUOUS_MODEL`。
 
 ## 模块结构
@@ -91,7 +93,8 @@ magpie provider test ddesign qwen4-max
 | `src/media-handlers.mjs` | 图片 / 视频请求处理（上传约束前置、首尾帧与参考分流、歧义 id 拦截） |
 | `src/catalog.mjs` | 动态目录（实时 `/models` 元数据刷新 + 可选新模型探测） |
 | `src/media.mjs` / `src/asset.mjs` / `src/sse.mjs` / `src/http.mjs` | 任务生命周期、上传与 OSS、SSE 解析、错误 IR 与请求 |
-| `src/points.mjs` / `src/models.mjs` / `src/credential.mjs` / `src/browser-login.mjs` | 站点积分接口、静态模型表、凭据解析、CDP 登录 |
+| `src/session.mjs` | 会话自愈：本地会话缓存、401 换会话重试、刷新单飞与冷却 |
+| `src/points.mjs` / `src/models.mjs` / `src/credential.mjs` / `src/browser-login.mjs` | 站点积分接口、静态模型表、凭据解析、CDP 登录与 profile 无头读取 |
 | `scripts/check.mjs` / `scripts/verify-release.mjs` / `tests/` | 自检、发布七项门、行为回归 |
 
 ## 开发与发布

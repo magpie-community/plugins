@@ -125,3 +125,10 @@ m provider test freecode
 - `index.mjs` — 插件实现（`config` / `auth`（两种 method + refresh）/ `provider.models`，relay 与直连两种 fetch）
 - `package.json` — 包描述与 `magpie` 字段（`magpie.icon` 内嵌 Freecode 桌面端图标）
 - `icon.png` — 从 `resources/freecode.ico` 转出的 256×256 PNG（即 `magpie.icon` 的 data URI 来源）
+
+---
+
+## 致谢
+
+感谢 [LinuxDO 论坛](https://linux.do/) 提供交流与分享平台。
+
