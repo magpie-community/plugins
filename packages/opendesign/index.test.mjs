@@ -548,9 +548,17 @@ test("the account's models are read at its own key", async () => {
   expect(Object.keys(models)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", "magi-2"])
   expect(models["magi-2"].capabilities).toMatchObject({ toolcall: false, output: { text: false, video: true } })
 
-  // a vendor that refuses the key marks the account
+  // a vendor that refuses the key marks the account, and says so in the log
   globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: "invalid_api_key" } }), { status: 401 })
-  await expect(hooks.provider.models(given, { auth: { access: "sk-amr-b" } })).rejects.toThrow(/invalid_api_key/)
+  const said = []
+  const write = console.error
+  console.error = (...a) => said.push(a.join(" "))
+  try {
+    await expect(hooks.provider.models(given, { auth: { access: "sk-amr-b" } })).rejects.toThrow(/invalid_api_key/)
+  } finally {
+    console.error = write
+  }
+  expect(said.join("\n")).toMatch(/Open Design.*sign in again/)
   globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
     ? new Response(JSON.stringify({ error: "forbidden" }), { status: 403 })
     : new Response(JSON.stringify(CATALOG), { status: 200 })
