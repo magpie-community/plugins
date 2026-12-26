@@ -636,15 +636,28 @@ comes back as `run_mcp` and is unwrapped to the tool the model called.
 The task is an agent of Trae's own, whose prompt teaches the model Trae's
 built-in tools as well, so a model may call one that the agent asking never
 declared: `Task`, again and again, where DeepSeek Harness has `subagent`
-(0.2.89). So a prompt with tools ends with a note naming them, the same for the
-same tools, after any failed call the conversation already holds. And a call to
-an undeclared name is read back as the declared tool it plainly is: the one
-whose name differs only in case or punctuation, if it takes the very same
-arguments (`Read` for `read`), or for `Task` the one tool that starts an agent
-knowing only its prompt (never a fork, and neither when there are two), `query`
-going to `prompt`. Trae's own agent type and reply language are left out where
-the tool has no place for them. Any other call, or one missing something the
-tool requires, goes on as the model made it.
+(0.2.89). A call to an undeclared name is read back as the declared tool it
+plainly is: the one whose name differs only in case or punctuation, if it
+takes the very same arguments (`Read` for `read`), or for `Task` the one tool
+that starts an agent knowing only its prompt (never a fork, and neither when
+there are two), `query` going to `prompt`. Trae's own agent type and reply
+language are left out where the tool has no place for them. Any other call,
+or one missing something the tool requires, goes on as the model made it.
+0.2.89 to 0.2.93 also ended a prompt with tools with a note naming them and
+telling the model to call one through `run_mcp`. That note is gone in 0.2.94
+(plugins#2956): some models read the appended note as conversation text and
+repeated it in their reasoning, and its `run_mcp` instruction contradicted
+the client's own prompt and flattened history, which name the tool directly.
+On DeepSeek Harness in PTC mode with `run_code`, `deepseek-v4.1-flash` kept
+calling the bare name, which Trae refused as invalid until the turn failed
+with `consecutive invalid tool call 5 times`. The tools still go as the MCP
+server `client` and a `run_mcp` call is still unwrapped. Verified through
+Magpie on a real Trae CN account with `deepseek-v4.1-flash-1214` (0.2.94
+tree): before the change, a tool-carrying probe answered YES when asked
+whether its prompt ended with an `Available tools` note and repeated the note
+in its reasoning; after, the same probe answered NO, and a request carrying
+tools returned the tool calls (`shell`, and `run_code` under a PTC-style
+client prompt).
 Trae Global and enterprise seats don't use it.
 
 The task takes an image only uploaded, so the plugin uploads it first, as the
