@@ -618,6 +618,15 @@ const blockCall = (name, args, declared, offered) => {
   }
   return call
 }
+// quotedAt says the block at j is quoted in code: inside a code fence, or
+// inside backticks on its line — index.mjs's quoted(), for the text the chat
+// path reads. Such a block is prose about a call, not one.
+const quotedAt = (s, j) => {
+  const before = s.slice(0, j)
+  if ((before.match(/```/g)?.length ?? 0) % 2 === 1) return true
+  const line = before.slice(before.lastIndexOf("\n") + 1)
+  return (line.match(/`/g)?.length ?? 0) % 2 === 1
+}
 const blocksOf = (s, declared, offered) => {
   let i = 0
   let text = ""
@@ -627,8 +636,17 @@ const blocksOf = (s, declared, offered) => {
     const m = BLOCK_AT.exec(s)
     if (!m) break
     const j = m.index
-    // a block quoted in a code fence is prose about one, not a call
-    if ((s.slice(0, j).match(/```/g) || []).length % 2 === 1) return { text: s, calls: [] }
+    // a block quoted in code is prose about a call, not one: it stays text,
+    // and what follows it is read on
+    if (quotedAt(s, j)) {
+      const close = s.indexOf("</invoke", j)
+      const end = close >= 0 ? s.indexOf(">", close) : -1
+      const to = end >= 0 ? end + 1 : j + m[0].length
+      text += s.slice(i, to)
+      i = to
+      BLOCK_AT.lastIndex = i
+      continue
+    }
     const name = m[1] ?? m[2]
     if (i < j) text += s.slice(i, j).replace(PIPE_LINE, "")
     if (!name) { i = j + m[0].length; BLOCK_AT.lastIndex = i; continue }

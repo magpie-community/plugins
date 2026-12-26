@@ -209,6 +209,22 @@ test("v3Parts: a call a model wrote as DSML text at the turn's end is read as a 
   expect(out.at(-1)).toEqual({ finish: "tool_calls" })
 })
 
+test("v3Parts: an <invoke> block quoted in code is an example, not a call; the real one at the end still is", async () => {
+  const TODO = [{ type: "function", function: { name: "todo", description: "the todo list", parameters: { type: "object", properties: { todos: { type: "array" } } } } }]
+  const block = '<invoke name="todo">\n<parameter name="todos">[{"content":"x","status":"pending"}]</parameter>\n</invoke>'
+  const flat = block.replace(/\n/g, " ")
+  for (const example of ["Example of the format:\n\n```xml\n" + block + "\n```\n\nThat is how it looks.", "The model writes `" + flat + "` when it calls the tool."]) {
+    const out = await read([["output", { response: example }], ["turn_completion", { task_completion: true, finish_reason: "stop" }]], TODO)
+    expect(out.filter((p) => p.call)).toEqual([])
+    expect(out.filter((p) => p.text).map((p) => p.text).join("")).toBe(example)
+    expect(out.at(-1)).toEqual({ finish: "stop" })
+  }
+  // not quoted: the call the turn means to end with, read as one
+  const out = await read([["output", { response: "working on it\n\n" + block }], ["turn_completion", { task_completion: true, finish_reason: "stop" }]], TODO)
+  expect(out.filter((p) => p.call).map((p) => [p.call.name, JSON.parse(p.call.arguments)])).toEqual([["todo", { todos: [{ content: "x", status: "pending" }] }]])
+  expect(out.filter((p) => p.text).map((p) => p.text).join("").trim()).toBe("working on it")
+})
+
 // Trae's own agent loop runs inside the task beside the client's turn: a
 // discovery step (ToolSearch, then DeferExecuteTool to load the client's
 // tools), sub-agents, and tools its cloud executes itself. The shapes are
