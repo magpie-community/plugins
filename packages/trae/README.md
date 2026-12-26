@@ -638,9 +638,15 @@ is a user-asked update and is never held (plugins#2905).
 The task's body is sealed as the client seals it: AES-256-GCM under the
 client's key with its first 8 bytes XORed with a random salt (sent hex as
 `X-Request-Pin`), the request time in seconds (`X-Requested-At`) as the
-additional data. The conversation goes as one prompt, the system's words as
-an always-applied rule, the tools as an MCP server named `client`; a call
-comes back as `run_mcp` and is unwrapped to the tool the model called.
+additional data. The conversation goes as one prompt, the system's words at
+its top, the tools as an MCP server named `client`; a call comes back as
+`run_mcp` and is unwrapped to the tool the model called. Up to 0.2.95 the
+system's words went as an always-applied rule (`raw_rules`), which Trae
+leaves out when it is long: a contributor measured on Trae CN that 70,000
+characters arrived and 90,000 didn't, so a coding agent's system prompt, or
+Claude Code's auto-mode rules, never reached the model (plugins#3011,
+0.2.96).
+
 The task is an agent of Trae's own, whose prompt teaches the model Trae's
 built-in tools as well, so a model may call one that the agent asking never
 declared: `Task`, again and again, where DeepSeek Harness has `subagent`

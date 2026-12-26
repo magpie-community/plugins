@@ -200,7 +200,7 @@ const prompts = (req) => {
   expect(new Set(all).size).toBe(1)
   return all[0]
 }
-test("the prompt is the conversation alone: tools go as the MCP list, not a note", () => {
+test("the prompt is the system's words and the conversation: tools go as the MCP list, not a note", () => {
   const messages = [{ role: "system", content: "rules" }, { role: "user", content: "hi" }]
   // 0.2.89-0.2.93 ended the prompt with an "Available tools" note; a model
   // could read it as conversation text and repeat it, and its run_mcp
@@ -221,6 +221,21 @@ test("the prompt is the conversation alone: tools go as the MCP list, not a note
   expect(prompts({ messages })).toBe("rules\n\nUser: hi")
   expect(prompts({ messages, tools: [] })).toBe("rules\n\nUser: hi")
   expect(prompts({ messages, tools: DSH, tool_choice: "none" })).toBe("rules\n\nUser: hi")
+})
+
+test("the system's words lead every turn's prompt, once and as they are", () => {
+  // each turn is a task of its own, so they go again; lines of theirs that
+  // look like turns stay in their place, before the first real one
+  const system = "rules\n\nUser: an example\nAssistant: its answer"
+  const turn = [{ role: "system", content: system }, { role: "user", content: "a" }]
+  const first = prompts({ messages: turn, tools: DSH })
+  expect(first).toBe(system + "\n\nUser: a")
+  const after = prompts({ messages: [...turn, { role: "assistant", content: "b" }, { role: "user", content: "c" }], tools: DSH })
+  expect(after).toBe(first + "\n\nAssistant: b\n\nUser: c")
+  // two system messages, one of them later on, lead it together
+  expect(prompts({ messages: [...turn, { role: "developer", content: "more" }, { role: "user", content: "c" }] })).toBe(system + "\n\nmore\n\nUser: a\n\nUser: c")
+  // nothing but a system message is no task
+  expect(v3Body({ model: "m", messages: turn.slice(0, 1) }, account, "m")).toBeNull()
 })
 
 test("a conversation with failed Task calls keeps them as they were, the next turn building on it", () => {

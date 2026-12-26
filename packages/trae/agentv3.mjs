@@ -12,10 +12,10 @@
 //     bytes XORed with a random 8-byte salt (sent hex as x-request-pin),
 //     a 12-byte nonce, x-requested-at (unix seconds) as the AAD, and
 //     base64(nonce ‖ ciphertext ‖ tag) as the body;
-//   * the conversation goes as one prompt (user_input), the system's
-//     words as an always-applied rule, the tools as an MCP server named
-//     "client" (mcp_tool_name a map, a list is a 400), and a call comes
-//     back as run_mcp {server_name, tool_name, args}, unwrapped here;
+//   * the conversation goes as one prompt (user_input), the tools as an
+//     MCP server named "client" (mcp_tool_name a map, a list is a 400), and
+//     a call comes back as run_mcp {server_name, tool_name, args},
+//     unwrapped here;
 //   * config_name and model_name are the base model, never its -max id
 //     (4001 "config item is empty").
 //
@@ -23,9 +23,17 @@
 // built-in tools beside ours, and the model may call one the request never
 // declared (Task, riciruci40885 on X). A call to another name is read back
 // as the declared tool it plainly is (declaredCall). The prompt is the
-// conversation alone: the tool note 0.2.89 appended to it was read as
-// conversation text by some models and contradicted the client's prompt
-// (plugins#2956), so 0.2.94 no longer sends it.
+// system's words and the conversation, nothing of ours: the tool note 0.2.89
+// appended to it was read as conversation text by some models and
+// contradicted the client's prompt (plugins#2956), so 0.2.94 no longer
+// sends it.
+//
+// The system's words lead the prompt, on every turn, as each turn is a task
+// of its own. trae2api-hub sends them as an always-applied rule (raw_rules),
+// as this did up to 0.2.95: @michaelliunsky measured on trae-cn that Trae
+// leaves the rules out when they are long (70,000 characters arrived, 90,000
+// didn't), so the model never saw a coding agent's system prompt
+// (plugins#3011).
 //
 // Trae's agent loop is not the client's turn: it runs its own discovery
 // (ToolSearch, DeferExecuteTool), sub-agents (events carrying
