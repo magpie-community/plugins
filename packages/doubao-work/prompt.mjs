@@ -141,7 +141,13 @@ const inCode = (text, at) => (text.slice(0, at).match(/```/g)?.length ?? 0) % 2 
 const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v)
 const toolNameOf = (t) => (t?.function ?? t)?.name ?? ""
 const toolParamsOf = (t) => (t?.function ?? t)?.parameters
-const compactName = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, "")
+// a name without its separators. Letters of every script stay, so 读取2 and
+// 写入2 are two names; one with no a-z or digit in it (读取) has no such form
+// ("") and is matched only exactly
+const compactName = (s) => {
+  const l = String(s).toLowerCase()
+  return /[a-z0-9]/.test(l) ? l.replace(/[^\p{L}\p{M}\p{N}]/gu, "") : ""
+}
 
 function resolveToolName(rawName, tools) {
   const wanted = String(rawName ?? "").trim()
@@ -151,7 +157,8 @@ function resolveToolName(rawName, tools) {
   const declared = tools.map(toolNameOf).filter(Boolean)
   const exact = declared.find((n) => n.toLowerCase() === lower)
   if (exact) return exact
-  const same = declared.filter((n) => compactName(n) === compactName(lower))
+  const key = compactName(lower)
+  const same = key ? declared.filter((n) => compactName(n) === key) : []
   if (same.length === 1) return same[0]
   return null
 }
