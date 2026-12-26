@@ -5,7 +5,7 @@ import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
 import { TraeCNAuthPlugin, _internal } from "./index.mjs"
 import { fakeTrae, json, signedIn, sse } from "./fake.mjs"
-import { flatten, seal, toolNote, toolsOf, unseal, v3Body, v3Parts, V3_PATH } from "./agentv3.mjs"
+import { flatten, seal, toolsOf, unseal, v3Body, v3Parts, V3_PATH } from "./agentv3.mjs"
 
 let f
 afterEach(() => f?.close())
@@ -100,8 +100,9 @@ test("v3Body asks the base model as a SOLO task, the tools as the client's MCP s
   expect(b.user_id).toBe("u-1")
   expect(b.device_id).toBe("123456789012345")
   expect(b.extra).toEqual({ auth_token: "jwt", user_scope: "marscode" })
-  // the tools there are close the prompt (tasktool.test.mjs)
-  const prompt = "User: hi\n\n" + toolNote(["weather"])
+  // the prompt is the conversation alone; the tools go as the MCP list, not
+  // a note after the prompt (plugins#2956, tasktool.test.mjs)
+  const prompt = "User: hi"
   expect(JSON.parse(b.query)).toEqual([{ type: "text", data: { content: prompt } }])
   expect(b.user_input.messages).toEqual([{ type: "text", text_content: prompt }])
   // a map: a list here is a 400
@@ -186,6 +187,25 @@ test("v3Parts: run_mcp's calls unwrapped, their pieces put together, in order", 
     ["call_3", "weather", { city: "Rome" }],
     ["c4", "web_search", { query: "x" }],
   ])
+  expect(out.at(-1)).toEqual({ finish: "tool_calls" })
+})
+
+test("v3Parts: a call a model wrote as DSML text at the turn's end is read as a call", async () => {
+  const payload = '继续收尾。第 2 步已过：`sync-ui` 生成的 `ui/index.html` 已含 `ui-build content="1.2.5"` 与页脚戳，clippy 零警告。现在补 CHANGELOG、准备提交信息，然后构建安装包。\n\n<｜tool invokes>\n<invoke name="todo">\n<parameter name="todos">[{"content":"构建标记单一化：sync-ui.js 从 tauri.conf.json 注入版本，去掉 ui.html 硬编码","priority":"high","status":"completed"},{"content":"sync-ui + build.rs 校验通过（stamp==1.2.5）+ clippy","priority":"high","status":"completed"},{"content":"tauri build 1.2.5 安装包并静默安装本机","priority":"high","status":"in_progress"},{"content":"清 WebView2 缓存，启动，真机截图验收：标题雅黑/编号01/Dirac音效/点降噪生效","priority":"high","status":"pending"},{"content":"提交 1.2.5、打 v1.2.5 tag、push、确认 CI 与 Release 资产","priority":"high","status":"pending"}]</parameter>\n</invoke'
+  const TODO = [{ type: "function", function: { name: "todo", description: "the todo list", parameters: { type: "object", properties: { todos: { type: "array" } } } } }]
+  const out = await read([
+    ["output", { response: payload }],
+    ["turn_completion", { task_completion: true, finish_reason: "stop" }],
+  ], TODO)
+  const calls = out.filter((p) => p.call).map((p) => p.call)
+  expect(calls).toHaveLength(1)
+  expect(calls[0].name).toBe("todo")
+  const args = JSON.parse(calls[0].arguments)
+  expect(args.todos).toHaveLength(5)
+  expect(args.todos[2]).toMatchObject({ content: "tauri build 1.2.5 安装包并静默安装本机", status: "in_progress" })
+  const text = out.filter((p) => p.text).map((p) => p.text).join("")
+  expect(text).toContain("继续收尾")
+  expect(text).not.toContain("<invoke")
   expect(out.at(-1)).toEqual({ finish: "tool_calls" })
 })
 
