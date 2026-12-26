@@ -969,11 +969,12 @@ function repairJsonControlChars(text) {
 // declared todowrite, AaronWong1999's plugins#2153); then a prefix drift —
 // the model wrote read_file for a declared read, or powershell_command for
 // powershell. The longest declared name that matches wins; two equally
-// good matches stay unknown (ambiguous beats wrong)
+// good matches stay unknown (ambiguous beats wrong). White space round the
+// name is no part of it, and white space alone names no tool (plugins#3002)
 const compactName = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, "")
 
 function resolveToolName(rawName, tools) {
-  const wanted = String(rawName ?? "").toLowerCase()
+  const wanted = String(rawName ?? "").trim().toLowerCase()
   if (!wanted) return null
   const declared = tools.map(toolNameOf).filter(Boolean)
   const exact = declared.find((n) => n.toLowerCase() === wanted)
@@ -1594,7 +1595,7 @@ function toolCallsFromText(text, tools, toolChoice) {
 // its required arguments either way (strict): there, a whole call is what
 // tells it apart from an example
 function missesRequired(rawName, name, args, tools, strict = false) {
-  if (!strict && String(rawName ?? "").toLowerCase() === name.toLowerCase()) return false
+  if (!strict && String(rawName ?? "").trim().toLowerCase() === name.toLowerCase()) return false
   const schema = toolParamsOf(tools.find((t) => toolNameOf(t) === name))
   const required = Array.isArray(schema?.required) ? schema.required : []
   return required.some((k) => args[k] === undefined)

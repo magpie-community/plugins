@@ -151,7 +151,11 @@ export function buildNativeHistory(messages, idFactory = () => crypto.randomUUID
         else content.push({ type: "text", text: "", reasoningContent: msg.reasoning_content })
       }
       for (const call of msg.tool_calls || []) {
-        const name = call?.function?.name
+        // the white space a model wrote round a name is no part of it. Any
+        // other name TOOL_NAME turns away sends the request by the text path,
+        // which carries a name as text
+        const given = call?.function?.name
+        const name = typeof given === "string" ? given.trim() : given
         const id = call?.id
         if (!validName(name)) throw invalid(`invalid native tool name: ${String(name)}`)
         if (typeof id !== "string" || !id.trim()) throw invalid("assistant tool_call missing id")
@@ -210,6 +214,7 @@ export function parseNativeSnapshot(message) {
   if (!message || typeof message !== "object" || !Array.isArray(message.content)) throw invalid("native snapshot message requires content[]")
   const calls = []
   const seen = new Set()
+  let nameless = false
   let text = ""
   let reasoning = ""
   for (const block of message.content) {
@@ -220,10 +225,14 @@ export function parseNativeSnapshot(message) {
       continue
     }
     if (block.type === "tool_use") {
+      // a model writes white space round a tool's name now and then
+      // (plugins#3002); white space alone names no tool, so it is no call
+      const toolName = typeof block.toolName === "string" ? block.toolName.trim() : block.toolName
+      if (toolName === "") { nameless = true; continue }
       if (typeof block.toolCallId !== "string" || !block.toolCallId) throw invalid("native tool_use missing toolCallId")
       if (seen.has(block.toolCallId)) throw invalid("native snapshot has duplicate toolCallId")
       seen.add(block.toolCallId)
-      if (!validName(block.toolName)) throw invalid("native tool_use has invalid toolName")
+      if (!validName(toolName)) throw invalid("native tool_use has invalid toolName")
       if (typeof block.toolParams !== "string") throw invalid("native toolParams must be JSON text")
       let args, partial = false
       try { args = JSON.parse(block.toolParams) } catch {
@@ -231,12 +240,12 @@ export function parseNativeSnapshot(message) {
         partial = true
       }
       if (!partial && (!args || typeof args !== "object" || Array.isArray(args))) throw invalid("native toolParams must be a JSON object")
-      calls.push({ id: block.toolCallId, type: "function", function: { name: block.toolName, arguments: block.toolParams }, partial })
+      calls.push({ id: block.toolCallId, type: "function", function: { name: toolName, arguments: block.toolParams }, partial })
       continue
     }
     throw invalid(`unsupported native block type: ${String(block.type)}`)
   }
-  return { text, reasoning, calls, finished: Boolean(message.finished) }
+  return { text, reasoning, calls, finished: Boolean(message.finished), ...(nameless ? { nameless } : {}) }
 }
 
 function sameCallShape(a, b) {
@@ -304,7 +313,7 @@ export class NativeConversation {
         if (!sameCallShape(parsed.calls[i], this.lastSnapshot.calls[i])) throw this._fail("an earlier native tool call changed while streaming")
       }
     }
-    this.lastSnapshot = { messageId: message.id, finished: parsed.finished, text: parsed.text, reasoning: parsed.reasoning, calls: parsed.calls }
+    this.lastSnapshot = { messageId: message.id, finished: parsed.finished, text: parsed.text, reasoning: parsed.reasoning, calls: parsed.calls, nameless: parsed.nameless }
     return { text: parsed.text, reasoning: parsed.reasoning, calls: parsed.calls, finished: parsed.finished }
   }
 
@@ -322,6 +331,9 @@ export class NativeConversation {
     this.revision += 1
     this.lastTurn = { requestId: this.turnRequestId, text: this.lastSnapshot.text, reasoning: this.lastSnapshot.reasoning, calls }
     if (calls.some((c) => c.partial)) throw this._fail("native turn ended with incomplete tool parameters")
+    // the turn's only call had no name: nothing for the agent to run, and no
+    // answer that finished
+    if (!calls.length && this.lastSnapshot.nameless) throw this._fail("the model called a tool without naming it, so no tool ran")
     if (calls.length) {
       this.phase = "awaiting_tools"
       return { status: "tool_calls", calls, text: this.lastSnapshot.text, reasoning: this.lastSnapshot.reasoning, revision: this.revision }
