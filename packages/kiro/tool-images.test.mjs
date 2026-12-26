@@ -67,7 +67,7 @@ test("only the latest tool image is sent again, as Kiro's own agent sends only t
   for (const e of s.history) expect(e.userInputMessage?.images).toBeUndefined()
   // the call whose image isn't sent again says so, not that it is attached
   const old = s.history.find((e) => e.userInputMessage?.userInputMessageContext?.toolResults?.[0]?.toolUseId === "call_view1").userInputMessage
-  expect(old.userInputMessageContext.toolResults[0].content).toEqual([{ text: "(this tool returned an image, no longer attached; call the tool again to see it)" }])
+  expect(old.userInputMessageContext.toolResults[0].content).toEqual([{ text: "(this tool returned an image, no longer attached to save space; earlier images were already shown, rely on what you saw unless the file changed)" }])
   expect(s.currentMessage.userInputMessage.userInputMessageContext.toolResults[0].content).toEqual([{ text: "(this tool returned an image, attached to this message)" }])
 })
 
@@ -106,7 +106,7 @@ test("Claude Code's Read of an image goes with the message, and its result says 
 
 test("two Reads: the latest says attached, the earlier says it can be read again", () => {
   const s = sent(claudeCodeRead(["toolu_a", [png]], ["toolu_b", [jpg]]))
-  expect(resultOf(s, "toolu_a").content).toEqual([{ text: "(this tool returned an image, no longer attached; call the tool again to see it)" }])
+  expect(resultOf(s, "toolu_a").content).toEqual([{ text: "(this tool returned an image, no longer attached to save space; earlier images were already shown, rely on what you saw unless the file changed)" }])
   expect(resultOf(s, "toolu_b").content).toEqual([{ text: "(this tool returned an image, attached to this message)" }])
   expect(s.currentMessage.userInputMessage.images).toEqual([{ format: "jpeg", source: { bytes: JPG } }])
 })
@@ -122,12 +122,54 @@ test("a result of several images counts them; an error keeps its status; an empt
 
 test("a result with text keeps it, and says when its image is no longer sent", () => {
   const s = sent(claudeCodeRead(["toolu_a", [{ type: "text", text: "a.png" }, png]], ["toolu_b", [jpg]]))
-  expect(resultOf(s, "toolu_a").content).toEqual([{ text: "a.png\n\n(this tool returned an image, no longer attached; call the tool again to see it)" }])
+  expect(resultOf(s, "toolu_a").content).toEqual([{ text: "a.png\n\n(this tool returned an image, no longer attached to save space; earlier images were already shown, rely on what you saw unless the file changed)" }])
 })
 
 test("a user's own image later on: the Read's image isn't sent again, and its result says so", () => {
   const r = claudeCodeRead(["toolu_a", [png]])
   r.messages.push({ role: "assistant", content: [{ type: "text", text: "A red dot." }] }, { role: "user", content: [{ type: "text", text: "and this?" }, jpg] })
   const s = sent(r)
-  expect(resultOf(s, "toolu_a").content).toEqual([{ text: "(this tool returned an image, no longer attached; call the tool again to see it)" }])
+  expect(resultOf(s, "toolu_a").content).toEqual([{ text: "(this tool returned an image, no longer attached to save space; earlier images were already shown, rely on what you saw unless the file changed)" }])
+})
+
+// OpenCode's AI SDK puts a tool's image beside its result, not inside it
+// (#3010): the image is on the message, so no result stub exists to say it
+// was dropped, and the empty "Attached media" line looked like a failed read.
+test("OpenCode's image beside a result: the earlier message says it was shown and is now omitted", () => {
+  const r = {
+    model: "claude-sonnet-5.6",
+    system: [{ type: "text", text: "You are OpenCode." }],
+    messages: [
+      { role: "user", content: [
+        { type: "tool_result", tool_use_id: "call_a", content: "Image read successfully: img_a.png [image/png]" },
+        { type: "text", text: "Attached media from tool result:" },
+        png,
+      ] },
+      { role: "assistant", content: [{ type: "tool_use", id: "call_b", name: "read", input: { path: "img_b.png" } }] },
+      { role: "user", content: [
+        { type: "tool_result", tool_use_id: "call_b", content: "Image read successfully: img_b.png [image/png]" },
+        { type: "text", text: "Attached media from tool result:" },
+        jpg,
+      ] },
+    ],
+  }
+  const s = sent(r)
+  const old = [...s.history, { userInputMessage: s.currentMessage.userInputMessage }]
+    .map((e) => e.userInputMessage)
+    .find((u) => u?.content?.includes("Attached media from tool result:"))
+  expect(old.images).toBeUndefined()
+  expect(old.content).toContain("Attached media from tool result:")
+  expect(old.content).toContain("[an image from earlier in this conversation was already shown and is left out of later requests to save space; rely on what you saw unless the file changed.]")
+  expect(s.currentMessage.userInputMessage.images).toEqual([{ format: "jpeg", source: { bytes: JPG } }])
+})
+
+test("a plain user image on an earlier message is named when it is no longer sent", () => {
+  const s = sent({ model: "claude-sonnet-5.6", messages: [
+    { role: "user", content: [{ type: "text", text: "first" }, png] },
+    { role: "assistant", content: [{ type: "text", text: "seen" }] },
+    { role: "user", content: [{ type: "text", text: "second" }, jpg] },
+  ] })
+  expect(s.history[0].userInputMessage.content).toContain("first")
+  expect(s.history[0].userInputMessage.content).toContain("[an image from earlier in this conversation was already shown and is left out of later requests to save space; rely on what you saw unless the file changed.]")
+  expect(s.currentMessage.userInputMessage.images).toEqual([{ format: "jpeg", source: { bytes: JPG } }])
 })
