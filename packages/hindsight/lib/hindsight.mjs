@@ -3,15 +3,24 @@ export class ApiError extends Error {
 }
 
 export async function readJson(response, maxBytes = 1048576) {
-  const chunks = [];
-  let size = 0;
   if (!response.body) throw new ApiError("invalid");
-  for await (const chunk of response.body) {
-    size += chunk.byteLength;
-    if (size > maxBytes) throw new ApiError("invalid");
-    chunks.push(Buffer.from(chunk));
-  }
-  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  let text = "", size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        // Returning from for-await would wait for the peer to finish cancel.
+        void reader.cancel().catch(() => {});
+        throw new ApiError("invalid");
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally { reader.releaseLock(); }
+  try { return JSON.parse(text + decoder.decode()); }
   catch { throw new ApiError("invalid"); }
 }
 
@@ -22,6 +31,7 @@ export function recallTimeout(gatewayTimeoutMs) {
 export function statusCode(status) {
   if ([401, 403].includes(status)) return "unauthorized";
   if (status === 404) return "not-found";
+  if (status === 405) return "method-not-allowed";
   if (status === 409) return "conflict";
   if (status === 429) return "rate-limited";
   return status >= 500 ? "unavailable" : "invalid";
@@ -45,7 +55,11 @@ export class Hindsight {
     try {
       const response = await this.fetcher(this.config.hindsight_api + path, {
         method,
-        headers: method === "GET" ? { Accept: "application/json" } : { "Content-Type": "application/json" },
+        headers: {
+          Accept: "application/json",
+          ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
+          ...(this.config.api_key ? { Authorization: "Bearer " + this.config.api_key } : {})
+        },
         body: payload === undefined ? undefined : JSON.stringify(payload),
         redirect: "error",
         signal: combined

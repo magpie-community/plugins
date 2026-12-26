@@ -19,7 +19,7 @@ async function launch() {
   const base = (service || "http://127.0.0.1:" + port).replace(/\/+$/, "");
   find("status").textContent = "正在等待本地工作台 " + base + " …";
   try {
-    for (let attempt = 0; attempt < 30; attempt++) {
+    for (let attempt = 0; attempt < 36; attempt++) {
       try {
         const response = await fetch(base + "/ready", {
           credentials: "omit", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(800)
@@ -29,7 +29,7 @@ async function launch() {
           return;
         }
       } catch { /* Magpie restarts the plugin host after a settings change. */ }
-      await new Promise(resolve => setTimeout(resolve, 400));
+      await new Promise(resolve => setTimeout(resolve, attempt < 5 ? 400 : 1000));
       // Some Magpie launchers have connect-src 'none'. Navigation to the
       // declared service still works there. Let plugin handoff settle first.
       if (restricted && attempt >= 4) {
@@ -62,9 +62,35 @@ find("save-port").addEventListener("click", async () => {
   find("save-port").disabled = find("open").disabled = true;
   try {
     current = await magpie.options.get() || {};
-    await magpie.options.set({ ...current, port });
-    current.port = port;
-    service = "";
+    const next = { ...current, port };
+    if (current.api_key) {
+      find("legacy-auth").hidden = false;
+      if (!find("migrate-auth").checked) {
+        find("status").textContent = "旧密钥不会写回。请先迁移密钥再保存端口。";
+        return;
+      }
+      next.api_key_env = "MAGPIE_HINDSIGHT_API_KEY";
+    }
+    delete next.api_key;
+    try { await magpie.options.set(next); }
+    catch {
+      // The bridge can disappear while the plugin is being restarted.
+      const actual = await magpie.options.get().catch(() => null);
+      if (!actual || actual.port !== port || actual.api_key || actual.api_key_env !== next.api_key_env) {
+        find("status").textContent = actual ? "端口更改未生效，请检查当前配置。" :
+          "暂时无法确认保存结果，请重新打开插件核对端口。";
+        return;
+      }
+    }
+    current = next;
+    find("legacy-auth").hidden = true;
+    find("migrate-auth").checked = false;
+    // A Magpie proxy has its own origin and forwards to the new plugin port.
+    if (/^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/*$/i.test(service)) {
+      const direct = new URL(service);
+      direct.port = port;
+      service = direct.origin;
+    }
     find("status").textContent = "端口已保存。";
     await launch();
   } catch {
@@ -77,6 +103,7 @@ find("save-port").addEventListener("click", async () => {
 window.magpie?.ready.then(async () => {
   service = magpie.service;
   current = await magpie.options.get() || {};
+  find("legacy-auth").hidden = !current.api_key;
   find("port").value = current.port ?? 3482;
   find("save-port").disabled = false;
   find("open").disabled = false;

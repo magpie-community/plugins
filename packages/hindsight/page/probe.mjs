@@ -4,6 +4,19 @@ import { ApiError, Hindsight } from "../lib/hindsight.mjs";
 const HEALTHY = new Set(["healthy", "ok", "ready", "up"]);
 const numeric = value => Number.isFinite(value) && value >= 0 ? value : null;
 
+// This endpoint makes paid provider calls. Only the explicit, confirmed action uses it.
+export async function testModels(config, fetcher = fetch) {
+  const client = new Hindsight(config, fetcher);
+  const data = await client.request(client.bankPath("/health/llm"), {}, { timeoutMs: 30000 });
+  if (data?.bank_id !== config.bank || !Array.isArray(data.operations)) throw new ApiError("invalid");
+  const operations = data.operations.filter(row =>
+    ["retain", "consolidation", "reflect"].includes(row?.operation) &&
+    ["connected", "not_configured", "auth_failed", "unreachable", "timeout"].includes(row.status)
+  ).map(({ operation, status, latency_ms }) => ({ operation, status, ms: numeric(latency_ms) }));
+  if (!operations.length) throw new ApiError("invalid");
+  return { operations };
+}
+
 export async function testConnection(options = {}, fetcher = fetch) {
   const start = Date.now();
   let config;

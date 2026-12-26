@@ -213,3 +213,19 @@ test("inventory detects Hindsight MCP config without suppressing gateway policy"
   assert.equal(agy?.mcp, true);
   assert.notEqual(agy?.native?.recall, "active");
 });
+
+test("activity windows use exactly 24 hourly buckets including the current hour", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "magpie-hindsight-window-"));
+  const hour = 3600000;
+  let now = Date.UTC(2026, 11, 17, 10, 30);
+  const events = createActivity({ dir, clock: () => now });
+  for (let i = 0; i <= 24; i++) {
+    if (i) now += hour;
+    events.observe({ agent: "codex", action: "recall", code: "reused", bank: "hermes" });
+    if (i === 10) await events.flush();
+  }
+  const stats = await events.summary(24);
+  assert.equal(stats.series.length, 24);
+  assert.equal(stats.since, Math.floor(now / hour) * hour - 23 * hour);
+  assert.equal(stats.rows.reduce((sum, row) => sum + row.n, 0), 24);
+});

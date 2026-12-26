@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { configuration } from "../lib/config.mjs";
 import { createPlugin } from "../lib/plugin.mjs";
-import { OPEN } from "../lib/protocol.mjs";
+import { memoryBlock, OPEN } from "../lib/protocol.mjs";
 
 const request = () => ({ model: "cheap", messages: [{ role: "user", content: "What is the codeword?" }] });
 const reply = { choices: [{ finish_reason: "stop", message: { role: "assistant", content: "synthetic answer" } }] };
@@ -146,6 +146,46 @@ test("agent filter skips both recall and capture", async () => {
   assert.ok(ctx.reports.some(r => r.code === "skipped"));
 });
 
+test("failed bank checks and pre-dispatch cancellation release the retain reservation", async () => {
+  for (const failure of ["missing", "throw", "cancel"]) {
+    const calls = [];
+    let checks = 0;
+    const plugin = createPlugin({
+      fetcher: mockHindsight(calls),
+      checkBank: async () => {
+        if (++checks > 1 || failure === "cancel") return true;
+        if (failure === "throw") throw new Error("verification failed");
+        return false;
+      }
+    });
+    const ctx = context({ capture: true });
+    await plugin.onRequest(request(), ctx);
+    if (failure === "cancel") ctx.signal = AbortSignal.abort();
+    await plugin.onResponse(reply, ctx);
+    assert.equal(calls.length, 1);
+    delete ctx.signal;
+    await plugin.onResponse(reply, ctx);
+    await plugin.onResponse(reply, ctx);
+    assert.equal(calls.filter(c => c.url.endsWith("/memories")).length, 1);
+  }
+});
+
+test("an uncertain retain result keeps its reservation", async () => {
+  let writes = 0;
+  const plugin = createPlugin({
+    fetcher: async url => {
+      if (url.endsWith("/recall")) return Response.json({ results: [] });
+      writes++;
+      throw new Error("connection lost after dispatch");
+    }
+  });
+  const ctx = context({ capture: true });
+  await plugin.onRequest(request(), ctx);
+  await plugin.onResponse(reply, ctx);
+  await plugin.onResponse(reply, ctx);
+  assert.equal(writes, 1);
+});
+
 test("Hindsight failure leaves the model request unchanged", async () => {
   const calls = [];
   const plugin = createPlugin({ fetcher: async (url, init) => {
@@ -236,12 +276,38 @@ test("capture follows incremental Responses tool calls and ignores their preambl
   assert.doesNotMatch(calls[1].payload.items[0].content, /private result|Checking/);
 });
 
+test("an incremental Responses continuation cannot cross credentials", async t => {
+  const env = process.env;
+  process.env = { ...env, MAGPIE_HINDSIGHT_API_URL: "http://127.0.0.1:8888" };
+  t.after(() => { process.env = env; });
+  const calls = [];
+  const plugin = createPlugin({ fetcher: mockHindsight(calls) });
+  const responses = key => {
+    process.env.MAGPIE_HINDSIGHT_API_KEY = key;
+    return context({ capture: true, api_key_env: "MAGPIE_HINDSIGHT_API_KEY" }, { protocol: "responses", agent: "codex" });
+  };
+  const start = responses("first-key");
+  await plugin.onRequest({ input: "Original question" }, start);
+  await plugin.onResponse({ id: "resp_1", status: "completed", output: [
+    { type: "function_call", call_id: "call_1" }
+  ] }, start);
+  const result = { previous_response_id: "resp_1",
+    input: [{ type: "function_call_output", call_id: "call_1", output: "result" }] };
+  const wrong = responses("other-key");
+  await plugin.onRequest(result, wrong);
+  assert.equal(wrong.state.hindsight, undefined);
+  const right = responses("first-key");
+  await plugin.onRequest(result, right);
+  assert.equal(right.state.hindsight.query, "Original question");
+  assert.doesNotMatch(JSON.stringify(right.state), /first-key|api_key/);
+});
+
 test("an already-injected turn skips recall but still captures with fresh state", async () => {
   const calls = [];
   const plugin = createPlugin({ fetcher: mockHindsight(calls) });
   const ctx = context({ capture: true });
   const body = request();
-  body.messages[0].content += `\n\n${OPEN}\n previously recalled \n</hindsight-memories>`;
+  body.messages[0].content += "\n\n" + memoryBlock(["previously recalled"], 128);
   const changed = await plugin.onRequest(body, ctx);
   assert.ok(changed);
   assert.equal(calls.length, 0);
@@ -249,6 +315,7 @@ test("an already-injected turn skips recall but still captures with fresh state"
   assert.ok(ctx.reports.some(r => r.code === "skipped"));
   await plugin.onResponse(reply, ctx);
   assert.equal(calls.filter(c => c.url.endsWith("/memories")).length, 1);
+  assert.doesNotMatch(calls[0].payload.items[0].content, /previously recalled|hindsight-memories/);
 });
 
 test("capture survives the tool loop's final request", async () => {

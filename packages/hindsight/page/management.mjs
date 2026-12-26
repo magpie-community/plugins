@@ -4,14 +4,13 @@ import { basename, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { apiInstallation, checkApiLock, parseLocalApiUrl } from "./local.mjs";
+import { apiInstallation, checkApiLock, maintenanceEnv, parseLocalApiUrl } from "./local.mjs";
 
 const run = promisify(execFile);
 const script = fileURLToPath(new URL("local.mjs", import.meta.url));
-const LATEST_TTL = 10 * 60 * 1000;
 const ROOT_TTL = 5 * 60 * 1000;
 const NODE_TTL = 5 * 60 * 1000;
-const ALLOWED_ACTIONS = new Set(["status", "start", "stop", "open", "update", "copy-maintenance"]);
+const ALLOWED_ACTIONS = new Set(["status", "latest", "start", "stop", "open", "update", "copy-maintenance"]);
 
 let cachedNodePath = "";
 let nodeAt = 0;
@@ -26,7 +25,7 @@ export async function resolveNodePath() {
   }
   if (process.platform === "win32") {
     try {
-      const { stdout } = await run("where.exe", ["node.exe"], { windowsHide: true, timeout: 3000 });
+      const { stdout } = await run("where.exe", ["node.exe"], { env: maintenanceEnv(), windowsHide: true, timeout: 3000 });
       const found = stdout.split(/\r?\n/).map(s => s.trim()).find(p => p && isAbsolute(p) && existsSync(p));
       if (found) {
         cachedNodePath = found;
@@ -61,7 +60,7 @@ function copyClipboard(text) {
     const child = spawn("powershell.exe", [
       "-NoProfile", "-NonInteractive", "-STA", "-Command",
       "[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"
-    ], { windowsHide: true, stdio: ["pipe", "ignore", "pipe"] });
+    ], { env: maintenanceEnv(), windowsHide: true, stdio: ["pipe", "ignore", "pipe"] });
     const timer = setTimeout(() => { child.kill(); reject(Error("timeout")); }, 6000);
     let stderr = "";
     child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-512); });
@@ -80,12 +79,12 @@ async function local(action, onProgress) {
   const nodeExe = await resolveNodePath();
   if (!onProgress) {
     const { stdout } = await run(nodeExe, [script, action], {
-      windowsHide: true, timeout: action === "update" ? 1100000 : action === "start" ? 300000 : 12000
+      env: maintenanceEnv(), windowsHide: true, timeout: action === "update" ? 1100000 : action === "start" ? 300000 : 12000
     });
     return JSON.parse(stdout);
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(nodeExe, [script, action, "--stream"], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(nodeExe, [script, action, "--stream"], { env: maintenanceEnv(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     const timeout = setTimeout(() => { child.kill(); reject(Error("timeout")); },
       action === "update" ? 1100000 : action === "start" ? 300000 : 12000);
     let finalResult;
@@ -115,7 +114,8 @@ export function createManagement(execute = local, platform = process.platform, c
   let rootAt = 0;
   let pending;
   let cachedLatest;
-  let latestAt = 0;
+  let latestCheckedAt = 0;
+  let pendingLatest;
 
   async function readApi() {
     if (execute === local) {
@@ -125,12 +125,13 @@ export function createManagement(execute = local, platform = process.platform, c
       if (api?.root) {
         if (!useCache || api.root !== cachedRoot) rootAt = now;
         cachedRoot = api.root;
-      } else if (!useCache) {
+      } else {
         cachedRoot = "";
       }
       const locked = api ? await checkApiLock(api.root).catch(() => "") : "";
       return {
         version: api?.version,
+        ambiguous: api?.ambiguous,
         root: api?.root || "",
         sitePackages: api?.sitePackages || "",
         locked: Boolean(locked),
@@ -140,6 +141,7 @@ export function createManagement(execute = local, platform = process.platform, c
     const api = await execute("version").catch(() => ({}));
     return {
       version: api?.version,
+      ambiguous: api?.ambiguous,
       root: api?.root || "",
       sitePackages: api?.sitePackages || "",
       locked: Boolean(api?.locked),
@@ -147,14 +149,20 @@ export function createManagement(execute = local, platform = process.platform, c
     };
   }
 
-  return async function manage(input, options) {
+  return async function manage(input, options = {}) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return { error: "invalid-action" };
     const { action } = input;
     if (!ALLOWED_ACTIONS.has(action) || Object.keys(input).length !== 1)
       return { error: "invalid-action" };
     if (platform !== "win32") return { error: "unsupported" };
-    const { localApi, port } = parseLocalApiUrl(options.hindsight_api);
+    // This helper controls a fixed unauthenticated loopback deployment. Refuse
+    // even status/clipboard requests before discovering local paths or jobs.
+    const { localApi, port } = parseLocalApiUrl(options?.hindsight_api);
+    if (!options || !localApi || port !== 8888 || options.api_key || options.api_key_env)
+      return { error: "not-local" };
     if (action === "copy-maintenance") {
       const [api, nodePath] = await Promise.all([readApi(), getNodePath()]);
+      if (api.ambiguous) return { error: "api-unverified" };
       const commands = buildMaintenanceCommand({
         root: api.root,
         script,
@@ -173,16 +181,18 @@ export function createManagement(execute = local, platform = process.platform, c
         return { error: "copy-failed", detail: String(error?.message || "").slice(0, 200) };
       }
     }
-    if (action === "status") {
-      const now = Date.now();
-      if (now - latestAt > LATEST_TTL) {
-        latestAt = now;
-        void execute("latest").then(data => {
-          if (data?.api || data?.web) cachedLatest = data;
-        }).catch(() => {});
+    if (action === "status" || action === "latest") {
+      // Only the explicit check contacts package registries. A failed retry
+      // replaces both fields so stale results cannot pass as a fresh check.
+      if (action === "latest") {
+        pendingLatest ??= execute("latest").catch(() => null).then(data => {
+          cachedLatest = { api: data?.api || "", web: data?.web || "" };
+          latestCheckedAt = Date.now();
+        }).finally(() => { pendingLatest = undefined; });
       }
       pending ??= execute("status").finally(() => { pending = undefined; });
-      const [api, web, nodePath] = await Promise.all([readApi(), pending, getNodePath()]);
+      const [api, web, nodePath] = await Promise.all([readApi(), pending, getNodePath(), action === "latest" ? pendingLatest : undefined]);
+      if (api.ambiguous) return { error: "api-unverified" };
       const { maintenanceCommand, diagnosticCommand } = buildMaintenanceCommand({
         root: api.root,
         script,
@@ -202,11 +212,12 @@ export function createManagement(execute = local, platform = process.platform, c
         maintenanceCommand,
         diagnosticCommand,
         latest: cachedLatest,
+        latestCheckedAt,
+        checkingLatest: Boolean(pendingLatest),
         job
       };
     }
     if (job?.running) return { error: "busy" };
-    if (action === "update" && !localApi) return { error: "not-local" };
     job = { action, running: true, startedAt: Date.now(), step: 0, total: action === "update" ? 5 : action === "start" ? 2 : 1,
       label: action === "update" ? "正在准备更新…" : action === "start" ? "正在启动 Web…" : action === "stop" ? "正在停止 Web…" : "正在打开浏览器…", detail: "" };
     const onProgress = progress => {
@@ -219,7 +230,7 @@ export function createManagement(execute = local, platform = process.platform, c
         action, running: false, startedAt: job.startedAt, finishedAt: Date.now(),
         step: result.error ? job.step : job.total, total: job.total,
         error: result.error, detail: result.detail || "",
-        changed: result.changed, pins: result.pins, web: result.web, webSkipped: result.webSkipped
+        changed: result.changed, apiVersion: result.apiVersion, pins: result.pins, web: result.web, webSkipped: result.webSkipped
       };
     }).catch(error => {
       job = { action, running: false, startedAt: job.startedAt, finishedAt: Date.now(),

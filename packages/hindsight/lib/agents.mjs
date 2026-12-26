@@ -53,35 +53,105 @@ function safeBank(value) {
   return typeof value === "string" && /^[\p{L}\p{N}_.:@-]{1,128}$/u.test(value) ? value : "";
 }
 
-function commands(groups, action) {
-  return Array.isArray(groups) && groups.some(group => {
-    const hooks = Array.isArray(group?.hooks) ? group.hooks : [group];
-    return hooks.some(hook => typeof hook?.command === "string" && /hindsight/i.test(hook.command) &&
-      (action === "recall" ? !/(?:retain|stop-hook)/i.test(hook.command) : /retain|stop-hook|after[-_]agent/i.test(hook.command)));
-  });
+// Match the executable or the script, never a mention in an argument, description or another event.
+function commandKind(command, name, action) {
+  if (typeof command !== "string") return;
+  const tokens = command.match(/"[^"]*"|'[^']*'|[^\s]+/g) ?? [];
+  const basename = token => token?.replace(/^["']|["']$/g, "").split(/[\\/]/).at(-1).toLowerCase();
+  const executable = basename(tokens[0]);
+  const file = /^(node|nodejs|bun|python[\d.]*|py)(\.exe)?$/.test(executable)
+    ? basename(tokens[1]) : executable;
+  const stem = name + (action === "recall" ? "-hook" : "-stop-hook");
+  if (file === stem + ".js" || file?.replace(/\.(cmd|ps1|exe|js)$/, "") === "hindsight-" + stem)
+    return "official";
+  if ((action === "recall" ? /^hindsight[-_]recall(?:\.\w+)?$/ : /^hindsight[-_](?:retain|capture)(?:\.\w+)?$/).test(file))
+    return "custom";
+  if (/hindsight|coding-agents/i.test(command)) return "unknown";
+}
+
+function wiring(maps, name, events, action) {
+  let result;
+  const keys = Array.isArray(events) ? events : [events];
+  for (const groups of maps.flatMap(map => keys.map(event => map?.[event]))) {
+    if (groups === undefined) continue;
+    if (!Array.isArray(groups)) {
+      result = "unknown";
+      continue;
+    }
+    for (const group of groups) {
+      for (const hook of Array.isArray(group?.hooks) ? group.hooks : [group]) {
+        const kind = commandKind(hook?.command, name, action);
+        if (kind && [group, hook].some(item => item.disabled === true || item.enabled === false)) {
+          // Per-entry switches differ between hosts. Never infer a running command from a flagged entry.
+          result = "unknown";
+          continue;
+        }
+        if (kind === "custom") return kind;
+        if (kind === "unknown" || !result) result = kind;
+      }
+    }
+  }
+  return result;
+}
+
+function codexFeatures(toml, registered) {
+  // Only [features] controls the hook runtime. Other sections may also have a "hooks" key.
+  let section = "";
+  const flags = new Set();
+  for (const line of toml.split(/\r?\n/)) {
+    const header = /^\s*\[{1,2}\s*([^\]]+)\]/.exec(line);
+    if (header) section = header[1].trim();
+    // Inline registrations can add a second handler. Leave just that event pending rather
+    // than trying to interpret arbitrary TOML, and ignore [hooks.state] trust records.
+    const inline = section === "hooks" ? /^\s*(UserPromptSubmit|Stop)\s*=/.exec(line)
+      : header && /^hooks\.(UserPromptSubmit|Stop)(?:\.|$)/.exec(section);
+    if (inline) registered[inline[1] === "Stop" ? "capture" : "recall"] = "unknown";
+    const flag = /^\s*(features\s*\.\s*)?(?:codex_hooks|hooks)\s*=\s*(true|false)\s*(?:#.*)?$/.exec(line);
+    if (flag && (flag[1] ? section === "" : section === "features")) flags.add(flag[2]);
+  }
+  if (flags.size > 1) return "unknown";
+  return flags.has("false") ? "disabled" : "enabled";
+}
+
+// The coding agent reads these as fallbacks. Do not read credentials or expose environment values.
+function codingSettings(text, env) {
+  const flag = key => env[key]?.trim() ? /^(1|true|yes|on)$/i.test(env[key].trim()) : undefined;
+  return {
+    disabled: flag("HINDSIGHT_DISABLED"), retainSessions: flag("HINDSIGHT_RETAIN_SESSIONS"),
+    autoReflect: flag("HINDSIGHT_AUTO_REFLECT"), autoInject: env.HINDSIGHT_AUTO_INJECT?.trim() || undefined,
+    optInOnly: flag("HINDSIGHT_OPT_IN_ONLY"), requireGitRepo: flag("HINDSIGHT_REQUIRE_GIT_REPO"),
+    bankId: env.HINDSIGHT_BANK_ID, dynamicBankId: flag("HINDSIGHT_DYNAMIC_BANK_ID"),
+    ...json(text)
+  };
 }
 
 function codingBank(config) {
-  if (config.mapPathToBank || config.paths || config.banks) return "";
+  if (config.dynamicBankId || config.mapPathToBank || config.paths || config.banks) return "";
   return safeBank(config.bankId);
 }
 
 function codingPolicy(harness, seen, registered, config, allowInactive) {
   const settings = { ...config, ...config.harnesses?.[harness] };
-  const scoped = Boolean(config.paths || config.banks);
+  const scoped = Boolean(Object.keys(settings.paths ?? {}).length || Object.keys(settings.banks ?? {}).length);
   const hasEvidence = registered.recall || registered.capture;
   const absent = allowInactive && !hasEvidence && !seen;
-  if (settings.disabled === true && hasEvidence && !scoped)
+  const independent = Object.values(registered).some(kind => kind === "custom" || kind === "unknown");
+  if (settings.disabled === true && hasEvidence && !scoped && !independent)
     return { recall: "inactive", capture: "inactive", evidence: "disabled" };
-  const state = (wired, off, assumeAbsent) => wired
-    ? (off ? (scoped ? "unknown" : "inactive") : "active")
-    : (assumeAbsent ? "inactive" : "unknown");
+  const state = (wired, off, assumeAbsent) => {
+    if (wired === "custom") return "active";
+    if (wired === "unknown") return "unknown";
+    if (!wired) return assumeAbsent ? "inactive" : "unknown";
+    if (scoped) return "unknown";
+    if (off || settings.disabled === true) return "inactive";
+    return settings.optInOnly || settings.requireGitRepo ? "unknown" : "active";
+  };
   return {
     recall: state(registered.recall, settings.autoInject === "none" || (settings.autoInject === undefined && settings.autoReflect === false), allowInactive && !seen),
     capture: state(registered.capture, settings.retainSessions === false, false),
-    bank: hasEvidence ? codingBank(settings) : "",
-    variableBank: hasEvidence && !codingBank(settings),
-    evidence: hasEvidence ? (scoped ? "scoped" : "wired") : absent ? "no-supported-integration" : seen ? "observed" : "unknown"
+    bank: hasEvidence && !independent ? codingBank(settings) : "",
+    variableBank: Boolean(hasEvidence && (independent || !codingBank(settings))),
+    evidence: independent ? "custom-hook" : hasEvidence ? (scoped ? "scoped" : "wired") : absent ? "no-supported-integration" : seen ? "observed" : "unknown"
   };
 }
 
@@ -104,11 +174,15 @@ function opencodePlugin(config) {
     typeof value === "string" && /(?:@vectorize-io[\\/]|[\\/]\.?hindsight[\\/]).*coding-agents|hindsight.*opencode\.js/i.test(value));
 }
 
-function hooked(config, { recall, capture }) {
-  const hooks = config?.hooks ?? {};
+function hooked(configs, name, prompt = "UserPromptSubmit", stop = "Stop") {
+  const maps = configs.map(config => config?.hooks);
+  if (name === "antigravity") {
+    // Antigravity stores each bundle under its own top-level namespace.
+    for (const config of configs) maps.push(config, ...Object.values(config));
+  }
   return {
-    recall: recall.some(event => commands(hooks[event], "recall")),
-    capture: capture.some(event => commands(hooks[event], "capture"))
+    recall: wiring(maps, name, prompt, "recall"),
+    capture: wiring(maps, name, stop, "capture")
   };
 }
 
@@ -170,24 +244,37 @@ export async function discoverAgents({ home = homedir(), env = process.env, conf
   const dsh = env.DSH_HOME || join(home, ".dsh");
   const codex = env.CODEX_HOME || join(home, ".codex");
   const nativeLogDir = join(home, ".hindsight", "coding-agents-logs");
-  const read = path => file(path);
+  // Some hook and MCP declarations share one settings file. Read once per
+  // scan, without retaining file contents across inventory refreshes.
+  const reads = new Map();
+  const read = path => {
+    if (!reads.has(path)) reads.set(path, file(path));
+    return reads.get(path);
+  };
   const dshProfiles = await readdir(join(dsh, "profiles"), { withFileTypes: true }).catch(() => []);
   const dshPaths = dshProfiles.filter(entry => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules")
     .slice(0, 32).map(entry => join(dsh, "profiles", entry.name));
   const ocRoot = env.OPENCODE_CONFIG_DIR || join(configRoot, "opencode");
   const mimoRoot = join(configRoot, "mimocode");
+  // Event names and harness keys follow the upstream hook-lifecycle and installer declarations.
   const knownHooks = {
-    agy: [".gemini/antigravity-cli/settings.json", ".antigravity/settings.json"],
-    codebuddy: [".codebuddy/settings.json"],
-    gemini: [".gemini/config/hooks.json", ".gemini/settings.json"],
-    cursor: [".cursor/hooks.json"],
-    copilot: [".copilot/hooks/hindsight-coding-agents.json"]
+    agy: { files: [".gemini/config/hooks.json", ".gemini/antigravity-cli/settings.json", ".antigravity/settings.json"],
+      harness: "antigravity-cli", name: "antigravity", prompt: "PreInvocation" },
+    codebuddy: { files: [".codebuddy/settings.json"] },
+    workbuddy: { files: [".workbuddy/settings.json"] },
+    gemini: { files: [".gemini/settings.json"], prompt: "BeforeAgent", stop: "AfterAgent" },
+    cursor: { files: [".cursor/hooks.json"], harness: "cursor-cli", prompt: "beforeSubmitPrompt", stop: "stop" },
+    copilot: { files: [".copilot/hooks/hindsight-coding-agents.json"], harness: "copilot-cli",
+      prompt: ["userPromptTransformed", "userPromptSubmitted"], stop: ["agentStop", "sessionEnd"] }
   };
   const mcpFiles = {
     agy: [".gemini/config/mcp_config.json", ".gemini/antigravity/mcp_config.json"],
     claude: [".claude.json"],
     cursor: [".cursor/mcp.json"],
-    gemini: [".gemini/settings.json"]
+    gemini: [".gemini/settings.json"],
+    codebuddy: [".codebuddy/.mcp.json", ".codebuddy/mcp.json", ".codebuddy.json"],
+    workbuddy: [".workbuddy/mcp.json"],
+    copilot: [".copilot/mcp-config.json"]
   };
   const hasHindsightMcp = text => {
     const parsed = jsonConfig(text);
@@ -211,7 +298,7 @@ export async function discoverAgents({ home = homedir(), env = process.env, conf
     read(env.OPENCODE_CONFIG || join(ocRoot, "opencode.json")), read(join(ocRoot, "opencode.jsonc")),
     read(join(mimoRoot, "mimocode.json")), read(join(mimoRoot, "mimocode.jsonc")),
     read(join(home, ".pi", "agent", "settings.json")),
-    Promise.all(Object.values(knownHooks).map(paths => Promise.all(paths.map(path => read(join(home, path)))))),
+    Promise.all(Object.values(knownHooks).map(({ files }) => Promise.all(files.map(path => read(join(home, path)))))),
     Promise.all(Object.values(mcpFiles).map(paths => Promise.all(paths.map(path => read(join(home, path)))))),
     nativeLogs ? file(env.HINDSIGHT_USAGE_FILE || join(nativeLogDir, "usage.jsonl"), 512 * 1024, true) : "",
     nativeLogs ? file(env.HINDSIGHT_DIAG_FILE || join(nativeLogDir, "diag.jsonl"), 1024 * 1024, true) : "",
@@ -230,14 +317,12 @@ export async function discoverAgents({ home = homedir(), env = process.env, conf
   const connected = new Set(Object.keys(json(applied)).map(agentId).filter(Boolean));
   const discovered = new Set(local.filter(Boolean));
   const nativeStats = counts({ usage, diag });
-  const cfg = json(coding);
+  const cfg = codingSettings(coding, env);
   // Only static booleans and wiring are returned. Per-project overrides remain visible as scoped.
-  const standard = { recall: ["UserPromptSubmit", "userPromptSubmitted", "BeforeAgent"], capture: ["Stop", "sessionEnd", "AfterAgent"] };
   const claudeData = jsonConfig(claude);
   const codexData = jsonConfig(codexHooks);
-  const codexDisabled = /^\s*(?:codex_hooks|hooks)\s*=\s*false\s*(?:#.*)?$/m.test(codexSettings);
-  const codexWiring = hooked(codexData, standard);
-  const codexCustom = codexWiring.recall && !/codex-hook\.js/i.test(codexHooks);
+  const codexWiring = hooked([codexData], "codex");
+  const features = codexFeatures(codexSettings, codexWiring);
   const primaryProvider = hermesProvider(hermesYaml);
   const desktopProvider = hermesProvider(desktopYaml);
   const dshWired = [dshRoot, dshSettings, ...profiles].some(dshPlugin) || dshPackages.some(dshBundleEnabled);
@@ -257,23 +342,25 @@ export async function discoverAgents({ home = homedir(), env = process.env, conf
     dsh: !dshWired && dshInstalled
       ? { ...unknown, bank: codingBank({ ...cfg, ...cfg.harnesses?.dsh }), evidence: "installed-profile" }
       : codingPolicy("dsh", nativeStats.dsh, { recall: dshWired, capture: dshWired }, cfg, profiles.some(Boolean) || Boolean(dshRoot)),
-    claude: claudeData?.disableAllHooks ? { recall: "inactive", capture: "inactive", evidence: "disabled" }
-      : codingPolicy("claude-code", nativeStats.claude, hooked(claudeData, standard), cfg, Boolean(claudeData)),
-    codex: codexDisabled ? { recall: "inactive", capture: "inactive", evidence: "disabled" }
-      : codexCustom ? { recall: "active", capture: codexWiring.capture ? "active" : "unknown", evidence: "custom-hook" }
+    claude: claudeData?.disableAllHooks === true ? { recall: "inactive", capture: "inactive", evidence: "disabled" }
+      : codingPolicy("claude-code", nativeStats.claude, hooked([claudeData], "claude"), cfg, Boolean(claudeData)),
+    codex: features === "disabled" ? { recall: "inactive", capture: "inactive", evidence: "disabled" }
+      : features === "unknown" ? unknown
       : codingPolicy("codex", nativeStats.codex, codexWiring, cfg, Boolean(codexData)),
     opencode: codingPolicy("opencode", nativeStats.opencode, { recall: ocWired, capture: ocWired }, cfg, ocSettings.some(Boolean)),
     pi: codingPolicy("pi", nativeStats.pi, { recall: piWired, capture: piWired }, cfg, Boolean(piSettings)),
     ...(mimoSettings.length ? { mimocode: codingPolicy("mimocode", nativeStats.mimocode, { recall: mimoWired, capture: mimoWired }, cfg, true) } : {})
   };
-  Object.keys(knownHooks).forEach((id, index) => {
+  Object.entries(knownHooks).forEach(([id, spec], index) => {
     const configs = hookConfigs[index].map(jsonConfig).filter(Boolean);
-    const registered = configs.map(config => hooked(config, standard));
-    const wiring = { recall: registered.some(item => item.recall), capture: registered.some(item => item.capture) };
-    const harness = id === "agy" ? "antigravity" : id;
+    const registered = hooked(configs, spec.name ?? id, spec.prompt, spec.stop);
+    const harness = spec.harness ?? id;
+    const seen = nativeStats[id] ?? nativeStats[harness];
     native[id] = configs.length
-      ? codingPolicy(harness, nativeStats[id], wiring, cfg, true)
-      : nativeStats[id] ? { ...unknown, evidence: "observed" } : unsupported;
+      ? codingPolicy(harness, seen, registered, cfg, true)
+      : seen ? { ...unknown, evidence: "observed" } : unsupported;
+    if (harness !== id) native[harness] = native[id];
+    if (registered.recall || registered.capture) discovered.add(id);
   });
   const ids = new Set([...connected, ...discovered, ...Object.keys(nativeStats)]);
   if (primaryProvider || desktopProvider) ids.add("hermes");
@@ -282,9 +369,9 @@ export async function discoverAgents({ home = homedir(), env = process.env, conf
     const variant = id.slice("claude#".length);
     const data = jsonConfig(await read(join(home, ".claude-" + variant, "settings.json")));
     if (!data) return;
-    native[id] = data.disableAllHooks
+    native[id] = data.disableAllHooks === true
       ? { recall: "inactive", capture: "inactive", evidence: "disabled" }
-      : codingPolicy("claude-code", nativeStats[id], hooked(data, standard), cfg, true);
+      : codingPolicy("claude-code", nativeStats[id], hooked([data], "claude"), cfg, true);
   }));
   for (const id of ids) {
     const base = native[id.split("#")[0]];

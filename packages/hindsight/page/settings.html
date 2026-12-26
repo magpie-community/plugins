@@ -10,13 +10,21 @@
 </head>
 <body>
   <main class="launcher">
-    <h1>Hindsight Memory</h1>
+    <div class="identity"><svg class="brand" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+          <rect width="48" height="48" rx="15" fill="#3482ff"/>
+          <path d="M10 29 24 37 38 29M10 23 24 31 38 23" stroke="#b9deff" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+          <path d="M10 17 24 9 38 17 24 25Z" fill="white" stroke="white" stroke-width="2.4" stroke-linejoin="round"/>
+        </svg><h1>Hindsight Memory</h1></div>
     <p id="status" role="status">正在读取 Magpie 插件配置…</p>
     <button id="open" type="button" disabled>打开工作台</button>
     <button id="direct" type="button" class="secondary" hidden>直接打开工作台</button>
     <details id="recovery">
       <summary>工作台打不开</summary>
       <p>如果本地服务端口被占用，可以从这里更换。更换端口不影响网关召回。</p>
+      <div id="legacy-auth" hidden>
+        <p>检测到旧版明文密钥。建议打开工作台，在设置中迁移并验证。如果端口冲突，请先把原密钥和服务地址分别存入启动环境的 MAGPIE_HINDSIGHT_API_KEY 和 MAGPIE_HINDSIGHT_API_URL，重启 Magpie 后再继续。</p>
+        <label class="pref"><span>更换端口时移除旧密钥并改用环境变量<small>端口恢复页不能验证密钥。环境变量不正确时会暂停网关记忆。</small></span><input id="migrate-auth" type="checkbox" role="switch"></label>
+      </div>
       <label for="port">本地服务端口</label>
       <input id="port" type="number" min="1024" max="65535" value="3482" required>
       <button id="save-port" type="button" class="secondary" disabled>保存端口并打开</button>

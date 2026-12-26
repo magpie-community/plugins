@@ -1,5 +1,7 @@
 export const DEFAULTS = Object.freeze({
   hindsight_api: "http://127.0.0.1:8888",
+  api_key_env: "",
+  max_replay_blocks: 8,
   bank: "hermes",
   recall_max_tokens: 1024,
   recall_budget: "low",
@@ -21,7 +23,8 @@ const owners = new Set(["auto", "gateway", "native", "off"]);
 const budgets = new Set(["low", "mid", "high"]);
 const factTypes = new Set(["world", "experience", "observation"]);
 const tagsMatches = new Set(["any_strict", "all_strict", "any", "all", "exact"]);
-const observationScopes = new Set(["", "combined", "per_tag", "shared"]);
+const observationScopes = new Set(["", "combined", "per_tag", "shared", "all_combinations"]);
+const serviceAgents = new Set(["hindsight", "hindsight-memory"]);
 const legacyNativeAgents = new Set(["hermes", "dsh"]);
 // Also embedded in the workbench, so keep this function self-contained.
 export function agentId(value) {
@@ -54,17 +57,37 @@ export function bankId(value, field) {
   return value;
 }
 
+// Also embedded in the page. A proxy path is part of the credential boundary.
+export function apiBase(value) {
+  if (typeof value !== "string" || value.length > 2048 || /[?#\\\x00-\x1f\x7f]/.test(value)) return "";
+  try {
+    const url = new URL(value);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return "";
+    return url.origin + url.pathname.replace(/\/+$/, "");
+  } catch { return ""; }
+}
+
+function credential(options, base) {
+  // Never accept a secret from plugin options, page drafts, or an arbitrary env name.
+  if (options.api_key !== undefined && options.api_key !== "") invalid("api_key");
+  const source = options.api_key_env ?? "";
+  if (source === "") return "";
+  if (source !== "MAGPIE_HINDSIGHT_API_KEY" ||
+      apiBase(process.env.MAGPIE_HINDSIGHT_API_URL) !== base) invalid("api_key_env");
+  const key = process.env.MAGPIE_HINDSIGHT_API_KEY ?? "";
+  const value = key.trim();
+  if (!value || value.length > 512 || /[^\x20-\x7e]/.test(key) || value.includes(" ")) invalid("api_key_env");
+  return value;
+}
+
 export function configuration(options = {}) {
   options ??= {};
   if (typeof options !== "object" || Array.isArray(options)) invalid("options");
 
   const rawApi = options.hindsight_api ?? DEFAULTS.hindsight_api;
-  if (typeof rawApi !== "string" || rawApi.length > 2048) invalid("hindsight_api");
-  let url;
-  try { url = new URL(rawApi); } catch { invalid("hindsight_api"); }
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash)
-    invalid("hindsight_api");
-  url.pathname = url.pathname.replace(/\/+$/, "");
+  const base = apiBase(rawApi);
+  if (!base) invalid("hindsight_api");
+  const url = new URL(base);
   const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   const allowRemote = options.allowRemote === true;
   const allowInsecureHttp = options.allowInsecureHttp === true;
@@ -84,14 +107,17 @@ export function configuration(options = {}) {
   if (!modes.has(agent_mode)) invalid("agent_mode");
   const rules = options.agent_policies ?? {};
   if (typeof rules !== "object" || Array.isArray(rules) || Object.keys(rules).length > 128) invalid("agent_policies");
-  const agent_policies = Object.create(null);
+  const normalized = Object.create(null);
   for (const [name, policy] of Object.entries(rules)) {
     const id = agentId(name);
     if (!id || !policy || typeof policy !== "object" || Array.isArray(policy)) invalid("agent_policies");
     const { recall = "auto", capture = "auto", bank } = policy;
     if (!owners.has(recall) || !owners.has(capture)) invalid("agent_policies");
-    agent_policies[id] = { recall, capture, ...(bank != null && bank !== "" ? { bank: bankId(bank, "agent_policies") } : {}) };
+    normalized[id] = { recall, capture, ...(bank != null && bank !== "" ? { bank: bankId(bank, "agent_policies") } : {}) };
   }
+  // Host JSON maps can reorder keys on save. Keep the revision stable after alias resolution.
+  const agent_policies = Object.create(null);
+  for (const id of Object.keys(normalized).sort()) agent_policies[id] = normalized[id];
   const recall_tags = options.recall_tags ?? [];
   if (!Array.isArray(recall_tags) || recall_tags.length > 16 ||
     recall_tags.some(tag => typeof tag !== "string" || !tag.trim() || tag !== tag.trim() ||
@@ -115,7 +141,8 @@ export function configuration(options = {}) {
     invalid("retain_observation_scopes");
 
   return {
-    hindsight_api: url.toString().replace(/\/$/, ""),
+    hindsight_api: base,
+    api_key: credential(options, base),
     bank,
     recall_max_tokens: integer(options.recall_max_tokens ?? DEFAULTS.recall_max_tokens, 1, 16384, "recall_max_tokens"),
     recall_budget,
@@ -123,6 +150,7 @@ export function configuration(options = {}) {
     recall_tags_match,
     recall_prefer_observations,
     retain_observation_scopes,
+    max_replay_blocks: integer(options.max_replay_blocks ?? DEFAULTS.max_replay_blocks, 1, 64, "max_replay_blocks"),
     injection_max_bytes: integer(options.injection_max_bytes ?? DEFAULTS.injection_max_bytes, 1024, 131072, "injection_max_bytes"),
     capture,
     agents: [...new Set(agents.map(a => a.toLowerCase()))],
@@ -166,6 +194,11 @@ function decision(config, source, action, native, evidence) {
 }
 
 export function agentPolicy(config, agent, native = {}) {
+  // These agents route Hindsight's own model calls. Avoid recursive capture.
+  if (serviceAgents.has(agentId(agent))) {
+    const excluded = { owner: "off", reason: "service-agent" };
+    return { recall: excluded, capture: excluded };
+  }
   if (config.agent_mode === "legacy") {
     const allowed = agentAllowed(config, agent);
     const legacyReason = action => native[action] === "active" ? "native-conflict" : "legacy-selected";

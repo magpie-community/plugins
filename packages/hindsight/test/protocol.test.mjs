@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CLOSE, finalAnswer, memoryBlock, OPEN } from "../lib/protocol.mjs";
+import { CLOSE, finalAnswer, memoryBlock, OPEN, utf8Prefix } from "../lib/protocol.mjs";
 
 test("memory delimiters in recalled text cannot escape the wrapper", () => {
   const wrapped = memoryBlock([`before ${OPEN} inside ${CLOSE} after`], 1024);
@@ -35,4 +35,12 @@ test("only completed final answers are eligible for capture", () => {
   assert.equal(finalAnswer({ candidates: [{ finishReason: "STOP", content: { parts: [
     { text: "Checking" }, { functionCall: { name: "search" } }
   ] } }] }, "gemini"), "");
+});
+
+test("a detached UTF-8 prefix preserves BOM, non-BMP and unpaired code units within budget", () => {
+  for (const text of ["\ufeff开头", "a😀b", "x\ud800z", "q\udc00u"]) {
+    assert.equal(utf8Prefix(text, Buffer.byteLength(text)), text);
+  }
+  assert.equal(utf8Prefix("界😀", 6), "界");
+  assert.equal(utf8Prefix("界😀", 7), "界😀");
 });
