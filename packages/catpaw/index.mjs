@@ -970,8 +970,19 @@ function repairJsonControlChars(text) {
 // the model wrote read_file for a declared read, or powershell_command for
 // powershell. The longest declared name that matches wins; two equally
 // good matches stay unknown (ambiguous beats wrong). White space round the
-// name is no part of it, and white space alone names no tool (plugins#3002)
-const compactName = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, "")
+// name is no part of it, and white space alone names no tool (plugins#3002).
+// Neither a prefix nor a dropped separator makes one tool of two names
+// whose letters outside a-z differ (写入 is no 读取): a call that runs the
+// wrong tool is worse than one that fails
+//
+// a name without its separators. Letters of every script stay, so 读取2 and
+// 写入2 are two names; one with no a-z or digit in it (读取) has no such form
+// ("") and is matched only exactly
+const compactName = (s) => {
+  const l = String(s).toLowerCase()
+  return /[a-z0-9]/.test(l) ? l.replace(/[^\p{L}\p{M}\p{N}]/gu, "") : ""
+}
+const otherLetters = (s) => compactName(s).replace(/[a-z0-9]/g, "")
 
 function resolveToolName(rawName, tools) {
   const wanted = String(rawName ?? "").trim().toLowerCase()
@@ -979,11 +990,15 @@ function resolveToolName(rawName, tools) {
   const declared = tools.map(toolNameOf).filter(Boolean)
   const exact = declared.find((n) => n.toLowerCase() === wanted)
   if (exact) return exact
-  const same = declared.filter((n) => compactName(n) === compactName(wanted))
+  const key = compactName(wanted)
+  if (!key) return null
+  const same = declared.filter((n) => compactName(n) === key)
   if (same.length === 1) return same[0]
+  const others = otherLetters(wanted)
+  if (same.length && others) return null
   const matches = declared.filter((n) => {
     const l = n.toLowerCase()
-    return l.startsWith(wanted) || wanted.startsWith(l)
+    return (l.startsWith(wanted) || wanted.startsWith(l)) && compactName(n) && otherLetters(n) === others
   })
   if (matches.length === 0) return null
   const best = matches.reduce((a, b) => (b.length > a.length ? b : a))
@@ -1077,7 +1092,8 @@ function inSchemaSpelling(args, call, name, tools) {
   const declared = Object.keys(props)
   const declaredAs = (k) => {
     if (Object.hasOwn(props, k)) return k
-    const hits = declared.filter((d) => compactName(d) === compactName(k))
+    const key = compactName(k)
+    const hits = key ? declared.filter((d) => compactName(d) === key) : []
     return hits.length === 1 ? hits[0] : null
   }
   let out = args

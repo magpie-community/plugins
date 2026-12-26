@@ -168,4 +168,75 @@ describe("the text path", () => {
     expect(await called([fn("读取", "path")], "  ", '{"path":"a"}')).toBeUndefined()
     expect(resolveToolName("\n", [fn("读取", "path")])).toBeNull()
   })
+
+  // a reply that is the call as the prompt asks for it, with the tools of a request
+  const wrote = async (offered, name, args, stream = false) => {
+    fake.state.reset()
+    const frames = [frame(true, say(JSON.stringify({ tool_calls: [{ name, arguments: args }] })))]
+    fake.state.turnFramesQueue = [frames, frames]
+    return ask(text, { tools: offered, stream })
+  }
+  const reached = async (offered, name, args) => (await (await wrote(offered, name, args)).json()).choices[0].message.tool_calls?.map((c) => [c.function.name, JSON.parse(c.function.arguments)])
+
+  test("a call to 写入, with 读取 and read offered, gets what any tool it wasn't given gets", async () => {
+    const offered = [fn("读取", "path"), fn("read", "path")]
+    for (const name of ["写入", "write"]) {
+      const res = await wrote(offered, name, { path: "a" })
+      expect(res.status).toBe(200)
+      const choice = (await res.json()).choices[0]
+      expect(choice.message.tool_calls).toBeUndefined()
+      expect(choice.finish_reason).toBe("stop")
+      expect(choice.message.content).toContain(name)
+      // asked once more, with the names it has
+      expect(fake.state.turns).toBe(2)
+      expect(fake.state.conversations.at(-1).prompt).toContain("Call only these tools, by their exact names: 读取, read.")
+      const got = await read(await wrote(offered, name, { path: "a" }, true))
+      expect([got.calls, got.finish, got.error]).toEqual([[], "stop", null])
+      expect(got.text).toContain(name)
+      // as a tool_use block
+      expect(await called(offered, name, '{"path":"a"}')).toBeUndefined()
+    }
+  })
+
+  test("two tools with no Latin letter in their names: each is reached by its own call", async () => {
+    const offered = [fn("读取", "path"), fn("写入", "path")]
+    for (const name of ["读取", "写入", " 写入\n"]) {
+      expect(await reached(offered, name, { path: "a" })).toEqual([[name.trim(), { path: "a" }]])
+      expect(await called(offered, name, '{"path":"a"}')).toEqual([{ name: name.trim(), arguments: '{"path":"a"}' }])
+    }
+  })
+
+  test("a name is near a tool's only when their letters outside a-z are the same", () => {
+    const to = (name, ...names) => resolveToolName(name, names.map((n) => fn(n, "path")))
+    // partly Latin: 读取2 and 写入2 differ by more than a separator
+    expect(to("写入2", "读取2")).toBeNull()
+    expect(to("写入2", "读取2", "写入2")).toBe("写入2")
+    expect(to("读取-2", "写入_2", "读取_2")).toBe("读取_2")
+    expect(to("Read_文件", "read写入", "read文件")).toBe("read文件")
+    // near two tools is near none
+    expect(to("读取2", "读取_2", "读取2_")).toBeNull()
+    // no a-z or digit in the name: itself or nothing, by a prefix neither
+    expect(to("读取", "读取并删除")).toBeNull()
+    expect(to("读取并删除", "读取")).toBeNull()
+    expect(to("读取2", "读取")).toBeNull()
+    expect(to("📁", "📂")).toBeNull()
+    expect(to("📁read", "📁")).toBeNull()
+    // a prefix whose rest is letters outside a-z is another name
+    expect(to("read写入", "read")).toBeNull()
+    expect(to("读取file", "读取file_text")).toBe("读取file_text")
+    // vowel signs are letters too: กิน and กัน are two words
+    expect(to("กิน2", "กัน2")).toBeNull()
+  })
+
+  test("Latin names go where they went", () => {
+    const names = ["todowrite", "read", "powershell", "mcp__a__get_item", "web_fetch", "webfetch2", "readx", "v2_run"].map((n) => fn(n, "path"))
+    const went = { todo_write: "todowrite", "Todo-Write": "todowrite", read_file: "read", READ: "read", powershell_command: "powershell", power: "powershell", mcp_a_get_item: "mcp__a__get_item", "web.fetch": "web_fetch", webfetch: "web_fetch", web: null, V2run: "v2_run", grep: null, "2": null }
+    expect(Object.fromEntries(Object.keys(went).map((n) => [n, resolveToolName(n, names)]))).toEqual(went)
+  })
+
+  test("an argument with no Latin letter in its name stays under it, and a Latin one still finds its spelling", async () => {
+    const write = fn("write", "内容")
+    write.function.parameters.properties.filePath = { type: "string" }
+    expect(await reached([write], "write", { 路径: "a", file_path: "b" })).toEqual([["write", { 路径: "a", filePath: "b" }]])
+  })
 })
