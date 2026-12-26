@@ -152,6 +152,33 @@ test("text after a tag the answer names streams on, not held to the turn's end",
 const AGENT = fn("Agent", { description: str, prompt: str, subagent_type: str }, ["description", "prompt"])
 const SEND = fn("SendMessage", { to: str, message: str }, ["to", "message"])
 const SEARCH = fn("ToolSearch", { query: str, max_results: { type: "number" } }, ["query"])
+const raw = (id, name, args, more = {}) => ["tool_call", { toolcall_id: id, tool_name: name, arguments: JSON.stringify(args), ...more }]
+const GO = { description: "look", prompt: "find it" }
+
+test("the client's Agent or SendMessage called by its bare name is the client's when the arguments are its", async () => {
+  const tools = [AGENT, SEND, SEARCH]
+  expect(await parts([raw("a", "Agent", GO)], tools)).toEqual({ text: "", calls: [["Agent", GO]], error: null, finish: "tool_calls" })
+  expect((await parts([raw("s", "SendMessage", { to: "x", message: "hi" })], tools)).calls).toEqual([["SendMessage", { to: "x", message: "hi" }]])
+})
+
+test("Trae's own loop calls stay Trae's", async () => {
+  const tools = [AGENT, SEND, SEARCH, BASH]
+  for (const own of [
+    raw("a", "Agent", { description: "x", query: "trae's own" }), // Trae's arguments
+    raw("a", "Agent", {}),
+    raw("a", "Agent", GO, { require_local_execution: false }), // run in Trae's cloud
+    raw("a", "ToolSearch", { query: "select:Bash" }), // the discovery every turn begins with
+    raw("a", "DeferExecuteTool", { query: "Bash" }),
+    raw("a", "new_context", {}),
+  ]) {
+    expect((await parts([own, ["thought", { thought: "done" }]], tools)).calls).toEqual([])
+  }
+  // not declared by the client
+  expect((await parts([raw("a", "Agent", GO), ["thought", { thought: "done" }]])).calls).toEqual([])
+  // the turn went on to call a tool of the client's: that one alone
+  expect((await parts([raw("a", "Agent", GO), raw("b", "client_Agent", GO)], tools)).calls).toEqual([["Agent", GO]])
+  expect((await parts([raw("a", "Agent", GO), raw("b", "Bash", { command: "ls" })], tools)).calls).toEqual([["Bash", { command: "ls" }]])
+})
 
 // the plugin, its account on the task
 async function plugin() {

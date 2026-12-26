@@ -576,6 +576,17 @@ export function turnUsage(calls) {
   }
 }
 
+// CLIENT_TOO are Trae's loop tools a client may have one of its own of
+// (Claude Code's Agent and SendMessage), whose arguments tell the two apart.
+// ToolSearch and new_context don't: the discovery a turn begins with asks
+// ToolSearch the {query} Claude Code's takes, and new_context takes nothing.
+const CLIENT_TOO = new Set(["Agent", "SendMessage"])
+
+// clientsOwn says whether a call to one of those by its bare name, not its
+// client_ label, has the declared tool's arguments
+const clientsOwn = (name, args, offered) =>
+  CLIENT_TOO.has(name) && Object.keys(args).length > 0 && offered.some((fn) => fn.name === name && fits(args, shapeOf(fn)))
+
 // writable are the tools a call written as text may name: the request's,
 // the labels the task shows for them, and run_mcp, which calls them
 const writable = (offered) => {
@@ -748,9 +759,10 @@ export async function* v3Parts(events, tools, { tokensOf, callId, TextTools, off
     if (got.error) return
   }
   const out = []
-  const push = (id, name, args) => {
+  const bare = []
+  const push = (id, name, args, to = out) => {
     const u = declaredCall(unwrapCall(name, args, declared), declared, offered)
-    if (u.name) out.push({ id, name: u.name, arguments: JSON.stringify(u.args) })
+    if (u.name) to.push({ id, name: u.name, arguments: JSON.stringify(u.args) })
   }
   for (const c of calls.values()) {
     const args = mergeArgs(c.pieces)
@@ -758,6 +770,7 @@ export async function* v3Parts(events, tools, { tokensOf, callId, TextTools, off
     // not the client's: the client's tool of such a name is labelled
     // client_<name>, and run_mcp's wrapper is unwrapped
     if (!TRAE_OWN.has(c.name)) push(c.id, c.name, args)
+    else if (clientsOwn(c.name, args, offered)) push(c.id, c.name, args, bare)
   }
   for (const c of written) {
     let args = null
@@ -768,6 +781,10 @@ export async function* v3Parts(events, tools, { tokensOf, callId, TextTools, off
     if (args && typeof args === "object" && !Array.isArray(args)) push(callId(), c.name, args)
     else out.push({ id: callId(), name: c.name, arguments: c.arguments })
   }
+  // the client's own tool called by the bare name, in a turn that calls
+  // nothing else: without it the turn would end there, the call lost. In one
+  // that went on to a call of the client's, the model has moved past it.
+  if (!out.length) out.push(...bare)
   if (!out.length && !text) {
     yield { error: completed === false ? "Trae's agent task ended its turn unfinished, with nothing said" : "Trae's agent task answered nothing", code: null }
     return
