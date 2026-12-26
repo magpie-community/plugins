@@ -737,7 +737,7 @@ function regionsUsage(reads, now = Date.now(), only = "") {
     if (!counted) {
       shown.push(own(plan, plan.name))
       if (over) shown.push(own(stop, stop.name))
-      regions.push({ region: r.region, full: stop.amount >= stop.limit, overage: over && plan.amount >= plan.limit,
+      regions.push({ region: r.region, full: stop.amount >= stop.limit, credits: stop.credits === true, overage: over && plan.amount >= plan.limit,
         resetsAt: Date.parse(stop.resetsAt ?? "") > 0 ? Date.parse(stop.resetsAt) : 0 })
       continue
     }
@@ -755,7 +755,7 @@ function regionsUsage(reads, now = Date.now(), only = "") {
     const at = Date.parse(stop.resetsAt ?? "")
     if (at > 0 && (!resets || at < resets)) resets = at
     ownOf.push([own(plan, plan.name), ...(over ? [own(stop, stop.name)] : [])])
-    regions.push({ region: r.region, full: stop.amount >= stop.limit, overage: over && plan.amount >= plan.limit, resetsAt: at > 0 ? at : 0 })
+    regions.push({ region: r.region, full: stop.amount >= stop.limit, credits: stop.credits === true, overage: over && plan.amount >= plan.limit, resetsAt: at > 0 ? at : 0 })
   }
   // overage on in one counted region and off in another: what stops each
   // differs (one's overage, the other's plan), so the sum is every plan and
@@ -940,7 +940,7 @@ function account(client, magpie) {
   const regionStates = new Map()
   const stateOf = (key) => {
     let st = regionStates.get(key)
-    if (!st) regionStates.set(key, (st = { profiles: {}, probed: 0, spent: {}, overage: {}, refused: {}, recheck: new Set(), builderID: false }))
+    if (!st) regionStates.set(key, (st = { profiles: {}, probed: 0, spent: {}, overage: {}, bonus: {}, refused: {}, recheck: new Set(), builderID: false }))
     return st
   }
   const refusedNow = (st, r) => st.refused[r] > Date.now()
@@ -1071,7 +1071,9 @@ function account(client, magpie) {
       // every region refusing says the token is at fault, not a region
       const taking = open.filter((r) => !refusedNow(st, r))
       const live = (taking.length ? taking : open).filter((r) => !(st.spent[r] > now))
-      const pick = live.find((r) => !st.overage[r]) ?? live[0]
+      // a month used up with its own bonus left is still asked, but behind
+      // every region with plan credits left: those don't roll over (#2006)
+      const pick = live.find((r) => !st.overage[r] && !st.bonus[r]) ?? live.find((r) => !st.overage[r] && st.bonus[r]) ?? live.find((r) => !st.overage[r]) ?? live[0]
       if (pick) Object.assign(a, { region: pick, profile: c.profiles[pick] })
       // pinned to a region this account lacks, or has used up: no region to
       // send to, which ask() answers as every region used up
@@ -1091,6 +1093,13 @@ function account(client, magpie) {
     const st = stateOf(key)
     if (on) st.overage[region] = true
     else delete st.overage[region]
+  }
+  // bonus marks a region whose month is used up while its own bonus has
+  // credits left: not spent, but after regions with plan credits left
+  creds.bonus = (key, region, on) => {
+    const st = stateOf(key)
+    if (on) st.bonus[region] = true
+    else delete st.bonus[region]
   }
   // reprobe has a region with no profile asked for again on the next call,
   // PROBE_MS or not: the user refreshed the account, as after an admin
@@ -4029,8 +4038,9 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
               }
             const got = regionsUsage(reads, Date.now(), onlyRegion(magpie))
             for (const r of got.regions) {
-              creds.spend(a.key, r.region, r.full ? r.resetsAt || 0 : -1)
+              creds.spend(a.key, r.region, r.full && !r.credits ? r.resetsAt || 0 : -1)
               creds.overage(a.key, r.region, r.overage)
+              creds.bonus(a.key, r.region, r.credits)
             }
             u = got.usage
           } else u = usageOf(await usageLimits(a, true))
