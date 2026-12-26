@@ -69,6 +69,26 @@ test("reuse picks this account's newest working key, never another account's", a
   expect(reused).not.toContain(bob)
 })
 
+test("masked api_key rows containing * are skipped without probing", async () => {
+  f = fakeSenseNova()
+  const alice = keyPrefix("alice")
+  const rows = [
+    { id: "k1", displayname: `${alice}20260102`, api_key: "sk-****1234", create_time: day(2) },
+    { id: "k2", displayname: `${alice}20260101`, api_key: `sk-${alice}plain`, create_time: day(1) },
+  ]
+  f.route("GET " + KEYS_PATH, () => json({ api_keys: rows, total_count: 2 }))
+  let probes = 0
+  f.route("GET /models", (r) => {
+    probes++
+    expect(r.headers.get("authorization")).toBe(`Bearer sk-${alice}plain`)
+    return json({ data: [] })
+  })
+
+  const reused = await findReusableKey("tok", f.origin, { username: "alice" })
+  expect(reused).toBe(`sk-${alice}plain`)
+  expect(probes).toBe(1)
+})
+
 test("a full account with no key to reuse is a key_limit error, not a deletion", async () => {
   f = fakeSenseNova()
   const alice = keyPrefix("alice")

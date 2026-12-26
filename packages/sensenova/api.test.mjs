@@ -295,7 +295,10 @@ test("a plan read that fails keeps the bootstrap list rather than the catalogue"
   f.route("GET /models", () => json(CATALOGUE))
   const p = await plugin()
   const given = { "glm-5.2": {} }
-  expect(await p.provider.models({ id: "sensenova-token-plan", models: given }, { auth })).toEqual(given)
+  const models = await p.provider.models({ id: "sensenova-token-plan", models: given }, { auth })
+  expect(Object.fromEntries(Object.entries(models))).toEqual(given)
+  expect(models[Symbol.for("magpie.fellBack")]).toBe(true)
+  expect(models[Symbol.for("magpie.fellBackWhy")]).toContain("Token Plan coverage")
 })
 
 test("a key the platform has refused lists nothing, not the bootstrap set", async () => {
@@ -321,6 +324,26 @@ test("a catalogue that refuses with 403 keeps the declared models, not an empty 
   const models = await p.provider.models({ id: "sensenova-token-plan", models: given }, { auth })
   expect(models["glm-5.2"]).toEqual({})
   expect(models[Symbol.for("magpie.fellBack")]).toBe(true)
+  expect(models[Symbol.for("magpie.fellBackWhy")]).toContain("403")
+})
+
+test("a catalogue wrapped in { models: [...] } is read as raw rows too", async () => {
+  f = fakeSenseNova()
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", () => json(PLAN(["glm-5.3"])))
+  f.route("GET /models", () => json({ models: CATALOGUE.data }))
+  const p = await plugin()
+  const models = await p.provider.models({ id: "sensenova-token-plan", models: {} }, { auth })
+  expect(Object.keys(models)).toEqual(["glm-5.3"])
+})
+
+test("an empty live catalogue marks fellBackWhy with the reason (plugins#2089)", async () => {
+  f = fakeSenseNova()
+  serve()
+  f.route("GET /models", () => json({ data: [] }))
+  const p = await plugin()
+  const models = await p.provider.models({ id: "sensenova-token-plan", models: { "glm-5.2": {} } }, { auth })
+  expect(models[Symbol.for("magpie.fellBack")]).toBe(true)
+  expect(models[Symbol.for("magpie.fellBackWhy")]).toContain("no Token Plan models")
 })
 
 test("a 200 that carries no pools is a failed read, so the bootstrap list stands", async () => {
@@ -332,7 +355,10 @@ test("a 200 that carries no pools is a failed read, so the bootstrap list stands
   f.route("GET /models", () => json(CATALOGUE))
   const p = await plugin()
   const given = { "glm-5.2": {} }
-  expect(await p.provider.models({ id: "sensenova-token-plan", models: given }, { auth })).toEqual(given)
+  const models = await p.provider.models({ id: "sensenova-token-plan", models: given }, { auth })
+  expect(Object.fromEntries(Object.entries(models))).toEqual(given)
+  expect(models[Symbol.for("magpie.fellBack")]).toBe(true)
+  expect(models[Symbol.for("magpie.fellBackWhy")]).toContain("Token Plan coverage")
 })
 
 test("an account with no API key advertises no models and serves no chat", async () => {

@@ -57,18 +57,15 @@ export async function readBodyText(input, init) {
     if (typeof b === "string") return b;
     if (b instanceof ArrayBuffer) return new TextDecoder().decode(b);
     if (ArrayBuffer.isView(b)) return new TextDecoder().decode(b);
-    if (typeof b?.text === "function") {
-      const text = await b.text();
-      // Blob/URLSearchParams/FormData are re-readable, but a ReadableStream
-      // (and any one-shot body with .text()) is consumed by the read above.
-      // The guard reads the body to decide scope *before* it knows whether
-      // the model is covered; when it is not, the upstream must still get
-      // the original bytes. Put the text back as a plain string body —
-      // fetch accepts it, and it is re-readable by any later reader.
-      if (b instanceof ReadableStream || b.getReader) {
-        init.body = text;
-      }
+    if (b instanceof ReadableStream || typeof b?.getReader === "function") {
+      const text = typeof b?.text === "function" ? await b.text() : await new Response(b).text();
+      // A ReadableStream is consumed by the read above; put the text back as a
+      // plain string so the guard and upstream both see the original bytes.
+      init.body = text;
       return text;
+    }
+    if (typeof b?.text === "function") {
+      return await b.text();
     }
   }
   if (input instanceof Request) {
@@ -248,10 +245,10 @@ export function estimateNeed(body, protocol = "chat", { high = false } = {}) {
   if (!body || typeof body !== "object") return 0;
   const tokens = high ? estimateTokensHigh : estimateTokens;
   let n = STRUCTURAL_BY_WIRE[protocol] ?? STRUCTURAL_BY_WIRE.chat;
-  for (const m of body?.messages ?? []) {
+  for (const m of Array.isArray(body?.messages) ? body.messages : []) {
     n += tokens(messageText(m));
     // assistant tool calls: the arguments are JSON the model must reason over
-    for (const call of m?.tool_calls ?? []) {
+    for (const call of Array.isArray(m?.tool_calls) ? m.tool_calls : []) {
       n += tokens(typeof call?.function?.arguments === "string"
         ? call.function.arguments : "");
     }

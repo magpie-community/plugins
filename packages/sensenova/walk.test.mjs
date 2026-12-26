@@ -5,6 +5,7 @@
 import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
 import { _internal } from "./index.mjs"
+import { cleanDetail } from "./lib/protocol.mjs"
 
 const { allowedHost, newJar, cookieHeader, collectCookies, followUntil, ENDPOINTS } = _internal
 
@@ -62,6 +63,32 @@ test("a cookie goes back only to the host that set it", () => {
   // dropping the url is what once sent the IAM request out with no cookie: the
   // answer is an empty header, never every cookie in the jar
   expect(cookieHeader(jar, undefined)).toBe("")
+})
+
+test("cookie jar scopes cookies by host, rejects foreign Domain, enforces host-only and Secure", () => {
+  const jar = newJar()
+  const set = (url, line) => collectCookies(new Response(null, { headers: { "set-cookie": line } }), jar, url)
+  // Foreign Domain= must be ignored instead of planting a cookie on another host
+  set("https://iam.sensecoreapi.cn/login", "session=evil; Domain=platform.sensenova.cn; Path=/")
+  expect(cookieHeader(jar, "https://platform.sensenova.cn/")).toBe("")
+  // Host-only cookie must not leak to subdomains
+  set("https://platform.sensenova.cn/", "ho=1; Path=/")
+  expect(cookieHeader(jar, "https://sub.platform.sensenova.cn/")).toBe("")
+  expect(cookieHeader(jar, "https://platform.sensenova.cn/")).toBe("ho=1")
+  // Same-name cookies on different hosts do not overwrite each other
+  set("https://iam.sensecoreapi.cn/", "ho=2; Path=/")
+  expect(cookieHeader(jar, "https://platform.sensenova.cn/")).toBe("ho=1")
+  expect(cookieHeader(jar, "https://iam.sensecoreapi.cn/")).toBe("ho=2")
+  // Secure cookie is withheld over plain http://
+  set("https://platform.sensenova.cn/", "sec=s; Secure; Path=/")
+  expect(cookieHeader(jar, "http://platform.sensenova.cn/")).toBe("ho=1")
+  expect(cookieHeader(jar, "https://platform.sensenova.cn/")).toContain("sec=s")
+})
+
+test("cleanDetail masks underscore API keys and Ory opaque tokens", () => {
+  expect(cleanDetail("bad sk-abc_def_1234567890123456")).toBe("bad ***")
+  expect(cleanDetail("bad ory_rt_opaqueToken123456")).toBe("bad ***")
+  expect(cleanDetail("Bearer opaqueToken123456")).toBe("***")
 })
 
 test("a walk that runs out of hops does not hand back an off-site target", async () => {

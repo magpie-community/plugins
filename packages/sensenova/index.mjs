@@ -126,11 +126,13 @@ export function guardCovers(modelId, enabled = true) {
  * The sign-in as it is gone: the platform will not take it any more, so the
  * account has to sign in again. The message says what ended it and what to
  * do, instead of a bare "sign in again": the plugin keeps no password (it
- * never stores one), so it cannot sign in by itself; the browser sign-in
- * renews itself from the session it saved.
+ * never stores one), so it cannot sign in by itself.
  */
 const ended = (why) =>
-  `${why}; sign in again. The plugin keeps no password, so it cannot sign in by itself; the browser sign-in renews itself.`;
+  `${why}; sign in again. The plugin keeps no password, so it cannot sign in by itself. Note: SenseNova caps console OAuth sessions at ~2.3 days (54-58 h) even with browser sign-in.`;
+
+const quotaEnded = (why) =>
+  `${why} — credit pools are unavailable until you sign in again (SenseNova caps OAuth sessions at ~2.3 days, and the plugin keeps no password). Model calls keep using your API key.`;
 
 /** The browser method needs a Chromium and, on Linux, a display. */
 function browserAvailable(explicit) {
@@ -191,7 +193,16 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
   // one; none -> the host maps a select prompt's options list, and authorize's
   // "No Chromium browser" error is the message worth showing.
   const browserPrompt = Array.isArray(browserSelectOptions) && browserSelectOptions.length >= 2
-    ? [{ type: "select", key: "browser", message: "Which browser should open for the sign-in?", options: browserSelectOptions }]
+    ? [{
+        type: "select",
+        key: "browser",
+        message: "Which browser should open for the sign-in?",
+        messages: {
+          zh: "登录时使用哪个浏览器？",
+          "zh-TW": "登入時使用哪個瀏覽器？",
+        },
+        options: browserSelectOptions,
+      }]
     : [];
   const quotaTtlMs =
     Number.isFinite(Number(options.quotaTtlMs)) && Number(options.quotaTtlMs) > 0
@@ -211,6 +222,17 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
   const quotaCache = new Map(); // sealed access -> { at, value }
   // the accounts whose read got a 403 with a token just renewed, until one passes
   const barred = new Set();
+  // Sealed refresh tokens the vendor already answered invalid_grant for on an
+  // account that still has a working API key. Keeps host.js from retrying the
+  // dead token (or relaunching headless recovery) every 30 min until re-login.
+  const deadRefresh = new Set();
+  const markDeadRefresh = (...tokens) => {
+    for (const t of tokens) {
+      if (!t) continue;
+      deadRefresh.add(t);
+    }
+    while (deadRefresh.size > 64) deadRefresh.delete(deadRefresh.values().next().value);
+  };
   const planCache = new Map(); // sealed access -> { at, ids }
 
   const log = (level, message) => {
@@ -230,6 +252,14 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
     if (!raw) return "";
     if (String(raw).startsWith("dpapi:")) return unseal(raw);
     return normalizeApiKey(raw);
+  };
+
+  const hasUsableApiKey = async (auth) => {
+    try {
+      return Boolean(await apiKeyOf(auth));
+    } catch {
+      return false;
+    }
   };
 
   const refreshTokensFor = (auth, refreshToken) =>
@@ -332,6 +362,9 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
 
   /** The usage card, with a 401/403 recovery that only spends a refresh token once. */
   const readUsage = async (getAuth, auth) => {
+    if (auth?.refresh && deadRefresh.has(auth.refresh) && (await hasUsableApiKey(auth))) {
+      return { error: quotaEnded("the console ended this session"), signIn: "kept" };
+    }
     const sealed = auth?.access ?? "";
     const hit = quotaCache.get(sealed);
     if (hit && Date.now() - hit.at < quotaTtlMs) return hit.value;
@@ -340,13 +373,15 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
     try {
       access = await unseal(sealed);
     } catch (e) {
-      return { error: cleanDetail(e?.message ?? e), signIn: "expired" };
+      const signIn = (await hasUsableApiKey(auth)) ? "kept" : "expired";
+      return { error: cleanDetail(e?.message ?? e), signIn };
     }
     try {
       const value = toUsage(await fetchPoolUsage(access), { username: auth.username || auth.accountId || "" });
       quotaCache.set(sealed, { at: Date.now(), value });
       if (quotaCache.size > 8) quotaCache.clear();
-      barred.delete(who);
+      if (who) barred.delete(who);
+      if (auth?.refresh) deadRefresh.delete(auth.refresh);
       return value;
     } catch (e) {
       // The console refuses an expired session with 401 or 403 (fetchPoolUsage
@@ -355,7 +390,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
       // too isn't about the token: renewing at each read would spend a
       // refresh token each time for the same answer.
       const kept = { error: cleanDetail(e?.message ?? e), signIn: "kept" };
-      if (e?.status !== 401 && (e?.status !== 403 || barred.has(who))) return kept;
+      if (e?.status !== 401 && (e?.status !== 403 || (who && barred.has(who)))) return kept;
       return inLock((held) => recover(getAuth, auth, held, who));
     }
   };
@@ -402,14 +437,22 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
           username: other.username || other.accountId || "",
         });
         quotaCache.set(other.access, { at: Date.now(), value });
+        if (quotaCache.size > 8) quotaCache.clear();
+        if (who) barred.delete(who);
         return { ...value, signIn: "renewed" };
       } catch (e2) {
-        if (e2?.status === 403) barred.add(who);
+        if (e2?.status === 403 && who) barred.add(who);
         return { error: cleanDetail(e2?.message ?? e2), signIn: "kept" };
       }
     };
     if (now?.access && now.access !== auth.access) return readWith(now);
     if (!now?.refresh) {
+      if (await hasUsableApiKey(now)) {
+        return {
+          error: quotaEnded("this sign-in has no refresh token, so credit reads stopped when the access token expired"),
+          signIn: "kept",
+        };
+      }
       return {
         error: ended("this sign-in cannot renew: the console gave no refresh token, so it ends when the access token does"),
         signIn: "expired",
@@ -435,11 +478,15 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         return { error: "renewed, but the new tokens could not be saved; tried again at the next use", signIn: "kept" };
       }
       unsaved.delete(stored?.refresh || now.refresh);
+      deadRefresh.delete(stored?.refresh);
+      deadRefresh.delete(now.refresh);
       renewed = true;
       const value = toUsage(await fetchPoolUsage(t.access_token), {
         username: next.username || next.accountId || "",
       });
       quotaCache.set(next.access, { at: Date.now(), value });
+      if (quotaCache.size > 8) quotaCache.clear();
+      if (who) barred.delete(who);
       return { ...value, signIn: "renewed" };
     } catch (e2) {
       if (e2?.invalidGrant) {
@@ -448,9 +495,14 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         const stale = [spent, await unseal(stored?.refresh ?? "").catch(() => "")].filter(Boolean);
         const newer = await storedNewer(getAuth, stale);
         if (newer) return readWith(newer);
-        return { error: ended(`the console ended this session: ${cleanDetail(e2?.message ?? e2)}`), signIn: "expired" };
+        const why = `the console ended this session: ${cleanDetail(e2?.message ?? e2)}`;
+        if (await hasUsableApiKey(now)) {
+          markDeadRefresh(stored?.refresh, now.refresh);
+          return { error: quotaEnded(why), signIn: "kept" };
+        }
+        return { error: ended(why), signIn: "expired" };
       }
-      if (renewed && e2?.status === 403) barred.add(who);
+      if (renewed && e2?.status === 403 && who) barred.add(who);
       return { error: cleanDetail(e2?.message ?? e2), signIn: "kept" };
     }
   };
@@ -555,8 +607,12 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         try {
           apiKey = await apiKeyOf(auth);
         } catch (e) {
-          log("warn", `sensenova: ${e?.message ?? e}`);
-          return fellBack(declared);
+          const detail = cleanDetail(e?.message ?? e);
+          log("warn", `sensenova: ${detail}`);
+          return fellBack(
+            declared,
+            detail ? `couldn't read the saved API key (${detail})` : "couldn't read the saved API key — sign in again to replace it",
+          );
         }
         // Signed in for quota only: this account serves no models.
         if (!apiKey) return {};
@@ -585,7 +641,9 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             images: hostIsMagpie,
             protocol: wire.protocol,
           });
-          if (!live.length) return fellBack(declared);
+          if (!live.length) {
+            return fellBack(declared, "the vendor's catalogue listed no Token Plan models for this protocol");
+          }
           const filtered = covered ? filterByPlan(live, covered) : live;
           if (!filtered.length) return {};
           return Object.fromEntries(
@@ -612,14 +670,25 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             ]),
           );
         } catch (e) {
-          // The user's own pins survive a failed listing untouched.
-          if (e?.planFailed && provider?.models && Object.keys(provider.models).length) return provider.models;
+          // The user's own pins survive a failed listing untouched, marked with
+          // fellBackWhy so the host explains why the live list isn't shown.
+          if (e?.planFailed && provider?.models && Object.keys(provider.models).length) {
+            return fellBack(
+              provider.models,
+              "couldn't read the account's Token Plan coverage (the console session may have expired)",
+            );
+          }
           // A 401 says this key is refused: advertising models would be a lie.
-          // A 403 (the request was refused, e.g. a plan read against a model the
-          // key cannot use) keeps the declared models rather than clearing them.
+          // A 403 from /models (e.g. WAF or catalogue permission_denied) keeps
+          // the declared models rather than clearing them.
           if (e?.status === 401) return {};
           log("warn", `sensenova: keeping the declared models (${e?.message ?? e})`);
-          return fellBack(declared);
+          const why = e?.planFailed
+            ? "couldn't read the account's Token Plan coverage (the console session may have expired)"
+            : e?.status === 403
+              ? "the vendor refused the catalogue request (HTTP 403)"
+              : cleanDetail(e?.message ?? e);
+          return fellBack(declared, why);
         }
       },
     },
@@ -737,13 +806,36 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
       methods: [
         {
           type: "oauth",
-          label: "Browser sign-in (creates an API key)",
+          label: "Browser sign-in (credit pools + API key)",
+          labels: {
+            zh: "浏览器登录（看额度；留空新建 Key，粘贴则复用）",
+            "zh-TW": "瀏覽器登入（看額度；留空新建 Key，貼上則重用）",
+          },
           /**
            * The plugin opens a one-off Chromium itself, captures the OAuth
            * redirect before the console SPA consumes the code, and returns
            * opened:true with url:"" so magpie does not open a second page.
            */
-          prompts: browserPrompt,
+          prompts: [
+            ...browserPrompt,
+            {
+              type: "password",
+              key: "apiKey",
+              required: false,
+              message: "Existing Token Plan API key (optional; paste to reuse, leave empty to create a new one)",
+              messages: {
+                zh: "已有 Token Plan API Key（可选；粘贴则直接复用不新建，留空会新建一个）",
+                "zh-TW": "已有 Token Plan API Key（選填；貼上則直接重用不新建，留空會新建一個）",
+              },
+              placeholder: "sk-...",
+              validate: (v) => {
+                const raw = String(v ?? "").trim();
+                if (!raw) return undefined;
+                const key = normalizeApiKey(raw);
+                return key.startsWith("sk-") ? undefined : "the key starts with sk-";
+              },
+            },
+          ],
           async authorize(inputs) {
             // through _internal so a test can stand in for the browser
             if (remote.error) throw new Error(remote.error);
@@ -751,6 +843,17 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
               throw new Error(
                 "No Chromium browser was found (or no display is available). Name yours in the plugin's options (`browser`: its executable or folder), or use the account password method or an API key instead.",
               );
+            }
+            const apiKeyInput = normalizeApiKey(inputs?.apiKey);
+            if (apiKeyInput) {
+              try {
+                await probeApiKey(apiKeyInput, baseURL);
+              } catch (e) {
+                if (e?.status === 401 || e?.status === 403) {
+                  throw new Error("the API key was refused; check it and try again");
+                }
+                log("warn", `sensenova: API key probe did not finish (${e?.message ?? e})`);
+              }
             }
             const pkce = createPkce();
             const authorizeUrl = buildAuthorizeUrl(pkce);
@@ -762,14 +865,17 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
               browserPath: remote.cdp ? undefined : browserPathOf(inputs?.browser),
               log: (message) => log("info", `sensenova: ${message}`),
             });
+            const keyNote = apiKeyInput
+              ? "the pasted API key will be reused without creating a new key."
+              : createKeyOn()
+                ? "the plugin creates an API key named magpie-* on this account (or reuses an unmasked one if the console returns it; older magpie-* keys are only deleted when pruning is enabled)."
+                : "automatic API key creation is turned off, so this sign-in reads credit pools only.";
             return {
               url: "",
               opened: true,
               instructions: remote.cdp
-                ? "An isolated login tab is open in the connected Chromium. Sign in to the SenseNova console there (password, SMS code or QR code); " +
-                  "the plugin captures the redirect and creates an API key named magpie-* on this account (it may reuse or delete older keys it created)."
-                : "A one-off browser window is open. Sign in to the SenseNova console there (password, SMS code or QR code); " +
-                  "the plugin captures the redirect and creates an API key named magpie-* on this account (it may reuse or delete older keys it created).",
+                ? `An isolated login tab is open in the connected Chromium. Sign in to the SenseNova console there (password, SMS code or QR code); the plugin captures the redirect and ${keyNote}`
+                : `A one-off browser window is open. Sign in to the SenseNova console there (password, SMS code or QR code); the plugin captures the redirect and ${keyNote}`,
               method: "auto",
               async callback() {
                 let keep = false;
@@ -781,8 +887,8 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
                   const { username, uid } = identityFromTokens(tokens);
                   // Display names can collide even when the issuer assigns distinct subjects.
                   const accountId = (remote.cdp && uid) || username || uid || `sensenova-${keyFingerprint(tokens.refresh_token)}`;
-                  let apiKey = "";
-                  if (createKeyOn()) {
+                  let apiKey = apiKeyInput;
+                  if (!apiKey && createKeyOn()) {
                     apiKey = await ensureKey(tokens.access_token, accountId, {
                       baseURL,
                       prune: pruneOn(),
@@ -823,27 +929,46 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         {
           type: "oauth",
           label: "Account password (headless fallback)",
+          labels: {
+            zh: "账号密码登录（无头环境备用，不保存密码）",
+            "zh-TW": "帳號密碼登入（無頭環境備用，不儲存密碼）",
+          },
           prompts: [
             {
               type: "input",
               key: "username",
               message: "Your SenseNova console account",
+              messages: {
+                zh: "商汤日日新控制台账号",
+                "zh-TW": "商湯日日新主控台帳號",
+              },
               validate: (v) => (String(v ?? "").trim() ? undefined : "account is required"),
             },
             {
               type: "password",
               key: "password",
               message: "Your SenseNova console password (sealed to a JWE before it leaves this machine)",
+              messages: {
+                zh: "控制台密码（离开本机前加密为 JWE，不保存）",
+                "zh-TW": "主控台密碼（離開本機前加密為 JWE，不儲存）",
+              },
               validate: (v) => (String(v ?? "").trim() ? undefined : "password is required"),
             },
             {
               type: "password",
               key: "apiKey",
-              message: "A Token Plan API key (optional; the browser method creates one for you)",
+              required: false,
+              message: "A Token Plan API key (optional; keeps models running after the ~2.3-day OAuth session ends)",
+              messages: {
+                zh: "Token Plan API Key（可选；额度会话约 2.3 天到期后模型仍可调用）",
+                "zh-TW": "Token Plan API Key（選填；額度工作階段約 2.3 天到期後模型仍可呼叫）",
+              },
               placeholder: "sk-...",
               validate: (v) => {
-                const s = String(v ?? "").trim();
-                return s === "" || s.startsWith("sk-") ? undefined : "the key starts with sk-";
+                const raw = String(v ?? "").trim();
+                if (!raw) return undefined;
+                const key = normalizeApiKey(raw);
+                return key.startsWith("sk-") ? undefined : "the key starts with sk-";
               },
             },
           ],
@@ -866,6 +991,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
                       if (e?.status === 401 || e?.status === 403) {
                         return { type: "failed", error: "the API key was refused; check it and try again" };
                       }
+                      log("warn", `sensenova: API key probe did not finish (${e?.message ?? e})`);
                     }
                   }
                   return {
@@ -889,12 +1015,20 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         {
           type: "api",
           label: "API key only (models, no credit pools)",
+          labels: {
+            zh: "仅 API Key（长期可用；不显示额度）",
+            "zh-TW": "僅 API Key（長期可用；不顯示額度）",
+          },
           keyless: true,
           prompts: [
             {
               type: "password",
               key: "apiKey",
-              message: "Token Plan API key (console → API Keys)",
+              message: "Token Plan API key (console → API Keys; not affected by the ~2.3-day OAuth session cap)",
+              messages: {
+                zh: "Token Plan API Key（控制台 → API Keys；不受 ~2.3 天会话上限影响）",
+                "zh-TW": "Token Plan API Key（主控台 → API Keys；不受 ~2.3 天工作階段上限影響）",
+              },
               placeholder: "sk-...",
               validate: (v) => (normalizeApiKey(v) ? undefined : "API key is required"),
             },
@@ -957,7 +1091,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         if (!auth) return { error: "not signed in" };
         if (auth.type === "api") {
           return {
-            error: "This account signed in with an API key only: models work, credit pools are not visible.",
+            error: "This account uses an API key only: models stay available without the ~2.3-day console session limit; credit pools are not visible.",
             signIn: "kept",
           };
         }
@@ -971,6 +1105,12 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
 
       async refresh(stored) {
         if (stored?.type !== "oauth" || !stored.access || !stored.refresh) return undefined;
+        // If this refresh token already hit invalid_grant on an account with a
+        // working API key, stay silent until the user re-signs in with a new
+        // refresh token (no 30-min retry loop, no headless browser popup).
+        if (deadRefresh.has(stored.refresh) && (await hasUsableApiKey(stored))) {
+          return undefined;
+        }
         // a renewal whose save failed, the store still holding the token it
         // spent: handed over here, and magpie saves it, or renewed from when
         // near its end, never the spent token again (plugins#1909). No longer
@@ -1007,6 +1147,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
           const recovered = await tryRecover();
           if (recovered) {
             unsaved.delete(stored.refresh);
+            deadRefresh.delete(stored.refresh);
             return recovered;
           }
         }
@@ -1015,9 +1156,11 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         try {
           refreshToken = await unseal(auth.refresh);
         } catch (e) {
+          if (await hasUsableApiKey(auth)) return undefined;
           throw Object.assign(new Error(cleanDetail(e?.message ?? e)), { signIn: "expired" });
         }
         if (!refreshToken) {
+          if (await hasUsableApiKey(auth)) return undefined;
           throw Object.assign(
             new Error(ended("this sign-in cannot renew: the console gave no refresh token, so it ends when the access token does")),
             { signIn: "expired" },
@@ -1027,16 +1170,24 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
           const t = await refreshTokensFor(auth, refreshToken);
           if (!t?.access_token) throw new Error("refresh returned no access_token");
           if (kept) unsaved.delete(stored.refresh);
+          deadRefresh.delete(stored.refresh);
+          deadRefresh.delete(auth.refresh);
           return {
             access: await seal(t.access_token, { log }),
             refresh: await seal(t.refresh_token || refreshToken, { log }),
             expires: Date.now() + lifetimeOf(t.expires_in),
           };
         } catch (e) {
+          if (e?.invalidGrant) unsaved.delete(stored.refresh);
+          if (e?.invalidGrant && (await hasUsableApiKey(auth))) {
+            markDeadRefresh(stored.refresh, auth.refresh);
+            return undefined;
+          }
           if (!remote.cdp && stored.tokenHost === "browser" && stored.browserSession) {
             const recovered = await tryRecover().catch(() => null);
             if (recovered) {
               unsaved.delete(stored.refresh);
+              deadRefresh.delete(stored.refresh);
               return recovered;
             }
           }
