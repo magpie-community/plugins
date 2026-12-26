@@ -127,6 +127,11 @@ export function v3Headers(a, site, sealed = null) {
     "X-Flow-Traceparent": `04-${trace}-${span}-01`,
     "X-Request-Id": "req_" + randomUUID(),
     "X-Trae-Request-Id": randomUUID(),
+    // Trae CN's create_agent_task gateway refuses a request without both of
+    // these with 403 4011 "access_rejected [U002]" before it looks at the
+    // model; any value passes (plugins#2998).
+    "X-Helios": `1:${trace}:${span}`,
+    "X-Medusa": `m${span}`,
     ...(sealed ? { "X-Request-Pin": sealed.pin, "X-Requested-At": sealed.at, "X-Requested-At-Ms": String(Date.now()) } : {}),
   }
 }
