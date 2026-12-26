@@ -276,6 +276,15 @@ export function defuseSlashCommands(text, commands = DEFAULT_SLASH_COMMANDS) {
   return text.replace(re, `$1/${JOINER}$2`)
 }
 
+// guardEdges is a message agy takes for a message: one that starts with "/"
+// is run as an agy command (/help opens its Quick Reference), one that ends
+// with "@" opens its file picker, and the turn ends "no turn in 60s" (#2005).
+// A word joiner at the edge keeps agy out of both without changing the text.
+export function guardEdges(text) {
+  if (typeof text !== "string" || !text) return text
+  return `${text.startsWith("/") ? JOINER : ""}${text}${text.endsWith("@") ? JOINER : ""}`
+}
+
 // restoreSlashCommands is value (a tool call's arguments) with the word
 // joiner defuseSlashCommands puts in taken out of every string in it: a
 // model that copies "/\u2060plan" out of a replayed file or command into an
