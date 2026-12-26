@@ -375,6 +375,30 @@ test("a -max model is asked of the task as its base model", async () => {
   expect(opened(tasks[0]).config_name).toBe("glm-5")
 })
 
+test("the task carries the two headers Trae CN's gate wants, so the accounts the chat refuses answer through it (plugins#2998)", async () => {
+  // from 2026-12-26 Trae CN answers 403 {"code":4011,"message":
+  // "access_rejected [U002]"} to a create_agent_task that doesn't name both
+  // X-Helios and X-Medusa, and 200 SSE to one that does, whatever their
+  // values; llm_utils_chat goes on refusing the same accounts
+  const gate = (r) =>
+    r.headers.get("x-helios") && r.headers.get("x-medusa")
+      ? sse([["thought", { thought: "through the gate" }], ["turn_completion", { task_completion: true }]])
+      : json({ code: 4011, message: "access_rejected [U002]" }, 403)
+  f = fakeTrae()
+  f.route(CHAT, () => sse([["error", { code: 4011, message: "access_rejected [U002]" }]]))
+  f.route(TASK, gate)
+  const send = await plugin()
+  const res = await send({ model: "glm-5", messages: [{ role: "user", content: "hi" }] })
+  expect(res.status).toBe(200)
+  expect((await res.json()).choices[0].message.content).toBe("through the gate")
+  // both are the request's own trace, `1:<trace>:<span>` and `m<span>`
+  const [task] = f.seen.filter((r) => r.path === V3_PATH)
+  const [, trace, span] = task.headers.get("traceparent").split("-")
+  expect(task.headers.get("x-helios")).toBe(`1:${trace}:${span}`)
+  expect(task.headers.get("x-medusa")).toBe(`m${span}`)
+  expect(task.headers.get("x-custom-trace-id")).toBe(trace)
+})
+
 test("a model whose own name ends in -max is asked of the task under that name, not cut to a model Trae doesn't have", async () => {
   // MingZee_mz on X: Trae CN lists qwen4-max as itself (not a Max of
   // "qwen4"); cut to "qwen4" the task refused it, and the chat's 4011

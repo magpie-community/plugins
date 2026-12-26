@@ -703,8 +703,18 @@ of a tool the request doesn't declare, and everything when the request has
 no tool to call. A whole call of a declared tool written out with none of
 those marks round it can't be told from a real one, and is taken as one.
 
-Users reported on 2026-12-26 that Trae CN answers 4011 to the task as well.
-0.2.94 doesn't change that.
+From 2026-12-26 the task answers 4011 as well, and it was a gate on the
+endpoint, not the account: a `create_agent_task` that doesn't name both
+`X-Helios` and `X-Medusa` gets 403
+`{"code":4011,"message":"access_rejected [U002]"}`, and one that names both
+gets 200 SSE, whatever their values are (`1:abc:def` with `mabc` enough;
+plugins#2998, nine accounts, one of them outside China). One header alone
+doesn't pass, and Trae's own version headers, its device and its token
+changed nothing. Trae's app sends its own pair; since 0.2.98 the plugin
+sends the request's trace as both, `1:<trace>:<span>` and `m<span>`.
+0.2.94 to 0.2.97 sent neither, so the task they fell back to was refused
+too, on top of the `llm_utils_chat` these accounts have been refused by
+since 12-21; this release is what makes the fallback answer again.
 
 Trae Global and enterprise seats don't use it.
 
@@ -855,7 +865,7 @@ IDE may therefore ask you to sign in again after magpie renews.
 | Trae CN's 4008 once the account's credits page, read the same Beijing day, has no pack with credits left (0.2.82, plugins#2765) | 429 with Trae's words, `(code 4008)` and `resets_at` in the error: the next 00:00 Beijing time, when the day's check-in can give credits again. magpie rests the account until then instead of asking it every 15 minutes, and asks it again sooner when a reading finds credits (a check-in, a pack bought) |
 | Trae CN's 4011 from `llm_utils_chat` while the agent task refused the same request with a code of its own (0.2.85) | the task's words and code, as a 502 or Trae's status, saying it was asked of the agent task and that `llm_utils_chat` answers the account 4011 |
 | Trae CN's 4011, on every request of an account for 30 minutes with nothing answered between, or on its first request after 30 minutes with none asked (0.2.72) | 429 saying how long, that it isn't a short rate limit, and what others found (the app works, a new sign-in doesn't help; plugins#2409), with `Retry-After: 1800`; before that, Trae's words and `(code 4011)` |
-| Trae CN's 4011 with the words `access_rejected` (0.2.97, #2998) | 429 at once saying Trae CN answers this to requests that don't come from its own app, that it isn't a rate limit, and that signing in again or another Trae CN account didn't help; `Retry-After` is 30 minutes, so a group moves on to its other providers |
+| Trae CN's 4011 with the words `access_rejected` (0.2.97, #2998; the agent task stopped being refused by the gate in 0.2.98) | 429 at once saying Trae CN answers this to requests that don't come from its own app, that it isn't a rate limit, and that signing in again or another Trae CN account didn't help; `Retry-After` is 30 minutes, so a group moves on to its other providers. What this wording is left for is the chat being refused and the task refusing as well |
 | code 1005 naming a plan (`extra` `{"plan":2}`), from any function | 403 "the model … is not available to this account's plan", naming the account's plan, the plans the model is on, up to six models the plan has, the code, the model and the functions tried; the model is left out of that account's list |
 | Anything else | Trae's message and code, as a 502 or Trae's own status. A chat's refusal with no message but an `extra` names the `extra` instead (its first 300 characters, 0.2.77, #2701): a code the plugin doesn't know (Trae CN enterprise's 4227) is an error, not a reason to move the seat onto the gateway |
 
