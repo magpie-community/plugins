@@ -680,8 +680,12 @@ text), skips `require_local_execution` false calls, and passes on no raw call
 to Trae's own loop tools (`ToolSearch`, `DeferExecuteTool`, `Agent`,
 `SendMessage`, `new_context`; `run_mcp` is unwrapped as before, and one for
 another server than `client` is dropped). The reading is trae2api-hub's
-(`_visible_events`, `_iter_deltas_core`, `_unwrap_tool_call`, MIT). Not
-tried: a real Trae CN account; the shapes are its tests' captures.
+(`_visible_events`, `_iter_deltas_core`, `_unwrap_tool_call`, MIT). Tried on
+one Trae CN account on 2026-12-26 (`deepseek-v4.1-flash-1214`, one tool): the
+task ran `ToolSearch` then `DeferExecuteTool` and called `run_mcp` for the
+tool; 0.2.93's reading leaked 1,048 chars of that discovery step's reasoning
+as the model's, the new reading none, and the call came out as `run_code`;
+a turn without tools reads the same in both.
 
 A declared tool is now labelled with its own name — `full_label`, the name
 the model sees when it discovers the client's tools — which is the name the
@@ -701,6 +705,12 @@ restored 200 on four accounts — so the task answers again, and a 4011 from
 `llm_utils_chat` falls back to it as before. Tried on one Trae CN account on
 2026-12-26: without the two headers the task answers 403 `4011 access_rejected
 [U002]`, with them 200.
+
+Since 0.2.94 an agent task's turn that ends having said nothing — reasoning
+only, or nothing at all — is answered as a failed request (502), not written
+into a 200 stream that has already begun, which no host can retry
+(plugins#2961, #2979). The turn is read until it has text or a call before
+its stream is made; the chat path keeps its error in the stream, as before.
 
 Trae Global and enterprise seats don't use it.
 

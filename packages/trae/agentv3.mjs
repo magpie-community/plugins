@@ -431,23 +431,33 @@ export function mergeArgs(pieces) {
   return out
 }
 
+// resolveName reads a name the model called a declared tool by back to the
+// tool: a label of one of Trae's loop tools the client declared too
+// (client_<reserved>, doubled when the client declared that label as well)
+// is the reserved tool, and a client_ prefix over a declared name is that
+// name. A declared name is kept as it is, so a client's own tool named
+// client_Agent is not read as Agent (the reference's _unwrap_tool_call).
+function resolveName(name, declared) {
+  if (declared.has(name)) return name
+  const reserved = [...DISPATCH].find((n) => declared.has(n) && name === toolLabel(n, declared))
+  if (reserved) return reserved
+  if (name.startsWith("client_") && declared.has(name.slice(7))) return name.slice(7)
+  return name
+}
+
 // unwrapCall is run_mcp's own call: the tool the model called (its label
-// "client_<name>" read back as the name) and its arguments. A run_mcp call
-// for another server than the client's, or one naming no tool, is Trae's own
-// and comes back with no name (dropped). A call naming a client_<declared>
-// label directly is read back as the declared tool it labels.
+// read back as the name, resolveName) and its arguments. A run_mcp call for
+// another server than the client's, or one naming no tool, is Trae's own
+// and comes back with no name (dropped). A call naming a label directly is
+// read back the same way.
 export function unwrapCall(name, args, declared) {
   const obj = args && typeof args === "object" ? args : null
-  if (name !== "run_mcp") {
-    const n = String(name ?? "")
-    return { name: !declared.has(n) && n.startsWith("client_") && declared.has(n.slice(7)) ? n.slice(7) : n, args: obj ?? {} }
-  }
+  if (name !== "run_mcp") return { name: resolveName(String(name ?? ""), declared), args: obj ?? {} }
   // run_mcp without an object of arguments, for another server than the
   // client's, or naming no tool, is Trae's own: dropped
   if (!obj || (obj.server_name != null && !["", "client"].includes(String(obj.server_name)))) return { name: "", args: {} }
-  let inner = String(obj.tool_name ?? obj.name ?? "").trim()
+  const inner = String(obj.tool_name ?? obj.name ?? "").trim()
   if (!inner) return { name: "", args: {} }
-  if (!declared.has(inner) && inner.startsWith("client_") && declared.has(inner.slice(7))) inner = inner.slice(7)
   let a = obj.args ?? obj.arguments
   if (typeof a === "string") {
     try {
@@ -456,7 +466,7 @@ export function unwrapCall(name, args, declared) {
       a = { arguments: a }
     }
   }
-  return { name: inner, args: a && typeof a === "object" && !Array.isArray(a) ? a : {} }
+  return { name: resolveName(inner, declared), args: a && typeof a === "object" && !Array.isArray(a) ? a : {} }
 }
 
 const plain = (name) => String(name).toLowerCase().replace(/[\s_.-]+/g, "")
