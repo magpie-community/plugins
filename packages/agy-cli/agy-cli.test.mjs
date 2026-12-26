@@ -39,6 +39,7 @@ for (const [name, mocks] of [
   ["failed-step-kept.mjs", false],
   ["superseded-result.mjs", false],
   ["repeat-batch.mjs", false],
+  ["planned-tools.mjs", false],
   ["bare-empty-ending.mjs", false],
   ["compaction-loop.mjs", false],
   ["unmatched-results.mjs", false],
