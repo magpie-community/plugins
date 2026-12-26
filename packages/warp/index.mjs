@@ -984,7 +984,7 @@ async function* turnEvents(body) {
               if (h.num === 1) callId = str(h)
               else if (h.num === 12 && h.data) {
                 for (const k of fields(h.data)) {
-                  if (k.num === 1) name = str(k)
+                  if (k.num === 1) name = str(k).trim() // " read" is no agent's tool (plugins#3002)
                   else if (k.num === 2 && k.data) args = structOf(k.data)
                 }
               }

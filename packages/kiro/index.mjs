@@ -2780,7 +2780,8 @@ async function* events(body, model, budget, sse = false, scope, prompt = 0) {
           yield* think.end() // the text before a call is all said
           tool = m.toolUseId
           tools++
-          yield { kind: "toolStart", id: m.toolUseId, name: m.name ?? "" }
+          // a model names one " read" now and then: no agent's tool (plugins#3002)
+          yield { kind: "toolStart", id: m.toolUseId, name: m.name?.trim() || m.name || "" }
         }
         if (m.input !== undefined && m.input !== null) {
           if (typeof m.input === "string") {

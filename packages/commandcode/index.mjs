@@ -1584,7 +1584,9 @@ async function* events(body) {
         let input = l.input ?? l.args
         input = typeof input === "string" ? parseArgs(input) : input ?? {}
         said = true
-        yield { tool: { index: tools++, id: l.toolCallId || "call_" + randomBytes(12).toString("hex"), name: l.toolName, args: JSON.stringify(input) } }
+        // a model names one " read" now and then: no agent's tool (plugins#3002)
+        const name = l.toolName?.trim() || l.toolName
+        yield { tool: { index: tools++, id: l.toolCallId || "call_" + randomBytes(12).toString("hex"), name, args: JSON.stringify(input) } }
         break
       }
       case "cache-write-tokens":

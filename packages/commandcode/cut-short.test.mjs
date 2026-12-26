@@ -80,3 +80,11 @@ test("a reply cut short is an error for an agent that speaks another API", async
   const chat = frames((await ask([{ type: "text-delta", text: "Half" }], true, { "x-magpie-caller-api": "chat" })).text)
   expect(chat.at(-2).choices[0].finish_reason).toBe("stop")
 })
+
+// Gemini names a call " read" now and then, which no agent has (#3002).
+test("a call's name comes in without the white space round it, streamed or not", async () => {
+  const lines = [{ type: "tool-call", toolCallId: "c1", toolName: " mcp__example__get_item\n", input: { path: " a " } }, { type: "finish", finishReason: "tool-calls" }]
+  const calls = frames((await ask(lines, true)).text).flatMap((x) => x.choices?.[0]?.delta?.tool_calls ?? [])
+  const whole = JSON.parse((await ask(lines, false)).text).choices[0].message.tool_calls
+  for (const c of [calls, whole]) expect(c.map((x) => [x.id, x.function.name, x.function.arguments])).toEqual([["c1", "mcp__example__get_item", '{"path":" a "}']])
+})

@@ -96,3 +96,15 @@ test("a call Kiro makes under the short name comes back under the caller's, stre
   expect(sse).toContain(`"name":"${LONG}"`)
   expect(sse).not.toContain(`"name":"${short}"`)
 })
+
+// A model names a call " read" now and then, which no agent has (#3002).
+test("a call's name comes in without the white space round it, and still finds the caller's", async () => {
+  const short = toolName(LONG)
+  const names = toolNames(req())
+  for (const [given, want] of [[" read\n", "read"], [` ${short}`, LONG]]) {
+    const whole = await (await reply(events(call(given), "claude-opus-4.5", 0), "claude-opus-4.5", false, names)).json()
+    expect(whole.content).toEqual([{ type: "tool_use", id: "tooluse_x", name: want, input: { q: "r2" } }])
+    const sse = await (await reply(events(call(given), "claude-opus-4.5", 0), "claude-opus-4.5", true, names)).text()
+    expect(sse).toContain(`"name":"${want}"`)
+  }
+})
