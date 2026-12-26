@@ -20,7 +20,7 @@ If the plugin is off, turn it on in magpie's Plugins page.
 
 ## What you get
 
-- **Overview**: what needs you now and what happened since you last looked, followed on one page by today's usage, where the cost went and why it changed, sessions, accounts and failures. It also tells when another model answered than the one you asked for.
+- **Overview**: what needs you now and what happened since you last looked, followed on one page by today's usage, where the cost went and why it changed, sessions, accounts and failures. It also tells when another model answered than the one you asked for. **Your report card** turns your records into a set of pictures to share, like a music app's yearly recap: a title you earned, the project and the session you kept going back to, your latest night, your top models, a calendar, a wall of achievements. Point at a bar or a day for its figures, and let it play with music. It can be of one gateway key too, for a friend or a teammate. Pick the background, bring your own or have AI paint one; the words come from your computer or from AI, in a style you pick. No account is on it, and project names, session titles and costs can each be left out.
 - **Usage**: requests, tokens, cost and failures for any range up to 366 days, compared with the previous period and with what is usual for those hours or days, and this month's spend projected to its end. Split by session or subagent, it shows each by name, a subagent with the session it was started in. It also works out what was paid again for context a cache had held, by cause, with what to do and the sessions that lost the most.
 - **Analysis**: a pivot table of any two dimensions, such as gateway key, model, provider, account, agent, project folder, day or hour. Its rows open to further dimensions, such as provider › account › model, and without columns to split by it shows several figures side by side, such as cost, failure rate and cache hits. A line above it says what made the figure rise or fall against the previous period, such as one model in one project folder; click that slice to look into it the same way.
 - **Requests & sessions**: every session with its conversation and what each question and each subagent cost, those that never went through the gateway included; each request of a session with what it added to the conversation what the model answered and why it went to its account, for debugging an agent; everything you asked Claude Code and Codex in any session, ranked by cost; single requests; and live traffic with each routing decision.
@@ -100,4 +100,4 @@ To install a checkout, run `magpie plugin add ./magpie-insights` after building 
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The report card's music is a part of [First Light Particles](https://opengameart.org/content/first-light-particles-%E2%80%93-cc0-atmospheric-pianoambient-track) by Yoiyami, CC0 1.0.

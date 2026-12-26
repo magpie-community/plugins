@@ -27,7 +27,7 @@
 | npm | [`@fish-under-sea/magpie-purge`](https://www.npmjs.com/package/@fish-under-sea/magpie-purge) |
 | 仓库 | <https://github.com/Fish-under-sea/magpie-purge> |
 | 侧栏名字 | 破甲&注入（`magpie.page.titles`） |
-| 当前版本 | `0.9.2` |
+| 当前版本 | `0.9.3` |
 | 许可 | MIT |
 
 ## ✨ 核心特性与解决的问题
@@ -150,6 +150,11 @@ magpie plugin options magpie-purge '{"refusalWatch":false}'
 - **`replace`**：人设放最前，宿主 system 里「自称 + 点名模型/厂商」的行删掉（近似）；
 - **`append`**：人设放最前，宿主 system 原样保留。
 
+**注入限值（两层，注意区分）**：
+- **单条上限**：非内置条目（导入的 `.md` / `.markdown` / `.txt` / ZIP 内 markdown，以及页面 `inline` 条目）的正文按 `lib/inventory.mjs` 的 `LIMITS.textBytes`（**`64 * 1024` = 65536 个 UTF-16 字符**，按 JS `.slice()` 计；纯 ASCII 约 64 KiB，中文等 BMP 字符按 UTF-8 约 3 字节/字符）截断。扫描与回退现读阶段实际发生截断时，会记一条 `[purge] truncated` 日志（`inline` 条目在页面保存阶段已按同样上限校验）。内置技能（随包 22 份）与内置人设不受单条字符上限约束（`lib/bundled.mjs` 单文件读取上限为 `256 KiB` 字节）。
+- **总量上限**：`compose()`（`lib/rewrite.mjs`）把人设与已启用技能拼成一段后，默认按 `limit = 64 * 1024`（**65536 个 UTF-16 字符**）执行 `.slice(0, limit)`。`hooks.js` 调用时未传覆盖值，当前**没有**环境变量可调总量上限，超出部分会被静默截断（例如同时启用全部 22 份内置技能约 8.9 万字符时，尾部会被截掉）。
+- 两者目前数值同为 `65536` 字符，但作用于不同阶段（单条入表/现读 vs 拼接注入），且均未暴露为配置项。
+
 ### 页面、回复侧与安全边界
 
 - **状态条与导入**：顶部状态条用绿点/红点直给结论与下一步；导入采用「选择 → 确认导入」两步防误触，支持绝对路径复制与手动改判人设/技能。
@@ -200,10 +205,11 @@ node tools/scan.mjs --json
 > 两个图标不要混淆：`magpie.icon` 用于插件卡片（必须是 `https://` 或 `data:image/`，由 `tools/card-icon.mjs` 内联 `page/card.png`）；`magpie.page.icon` 用于侧栏与标签页（`page/icon-lock.svg`）。
 
 <details>
-<summary>展开查看版本变更记录（0.1.0 – 0.9.2）</summary>
+<summary>展开查看版本变更记录（0.1.0 – 0.9.3）</summary>
 
 | 版本 | 要点 |
 | --- | --- |
+| `0.9.3` | 合并 PR #6 并补齐修正：非内置条目超过 `LIMITS.textBytes`（65536 个 UTF-16 字符）时记录 `[purge] truncated` 日志（`hooks.js` / `lib/inventory.mjs`，`inlineEntries` 统一复用常量并保持 fail-open）；中英文 README 写明两层限值口径（单条上限 vs `compose()` 默认 65536 字符总量上限，当前无环境变量开关）；新增最小权限 GitHub Actions CI（`npm test` + `publint`）与回归测试 |
 | `0.9.2` | 修复 catalog 重建后前 30 秒与落盘重载后注入正文不一致导致 prompt cache 前缀失效（Closes #5）：`hooks.js` 的 `builtinText()` 改为统一通过 `frontmatter(raw).body` 剥离 YAML 头（非内置条目同步按 `LIMITS.textBytes` 截断），与 `lib/bundled.mjs` / `lib/inventory.mjs` 扫描口径完全一致；落盘 `state/catalog.json` 仍不保存正文 |
 | `0.9.1` | 修复 Claude Desktop / Claude Code 下按 `groupId` 路由定向不生效（Closes #4）：后端原生解析 Desktop 别名（基础 + 4 档位与 `auto/<model>` 自动组）并优先兼容未来核心 `ctx.group`；修复 `providerScoped` 严格隔离组目标；设置页新增「按路由组定向注入」选择器 |
 | `0.9.0` | 合并路由定向注入（PR #3，Closes #1）与回复侧处理（PR #2）：新增 `middleware.js` 两阶段供应商/模型精确注入、`onResponse`/`onEvent` 剥离回复开头 `<think>` 与空推脱观测日志；二级页「外观与选项」补齐官方无修改 Magpie 原生可用的 Agent / 供应商 / 模型定向规则配置与回复侧开关 |

@@ -41,6 +41,7 @@ docker compose up -d
 | `AGY_SCOUT_ADDR` | `127.0.0.1:8096`（Docker 内 `0.0.0.0:8096`） | HTTP 监听地址 |
 | `AGY_SCOUT_DB` | `./agy-scout.db`（Docker 内 `/data/agy-scout.db`） | SQLite 数据库路径 |
 | `AGY_SCOUT_OWNER_KEY` | 自动生成 | 站长口令 |
+| `AGY_SCOUT_CODE_SECRET` | 空 | 可选；拼车码静态加密密钥（AES-256-GCM），留空则自动生成并持久化在数据库 |
 | `AGY_SCOUT_TRUST_PROXY` | `127.0.0.1,::1` | 可信反向代理 IP / CIDR |
 | `AGY_SCOUT_TG_BOT_TOKEN` | 空 | 全局默认 Telegram Bot Token |
 
@@ -50,7 +51,7 @@ docker compose up -d
 
 ```bash
 # 1. 初始化配置文件（server_url / carpool_code / email）
-agy-scout init --server https://scout.example.com --code AGYS-XXXX-XXXX-XXXX --email alice@gmail.com
+agy-scout init --server https://gg.example.com --code AGYS-XXXX-XXXX-XXXX --email member@gmail.com
 
 # 2. 启动纯后台只读采集器（默认 0 次调用 agy CLI，零本地端口占用）
 agy-scout agent

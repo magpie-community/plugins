@@ -1,14 +1,48 @@
 # Grok Build（Cursor）· Magpie Bridge（增强版）
 
-**无需 Grok Build（Cursor）订阅也能用**：本插件把 **Magpie** 中配置的模型与路由组接入 Grok Build 的模型菜单，默认隐藏 Grok Build Auto 入口，保留 Grok Build 原有登录与 Tab 补全；也可开启「显示 Grok Build 官方模型」，让官方模型与 Magpie 模型同时可选。
+**无需 Grok Build（Cursor）账号或订阅，自由接入 Magpie 模型，还能用手机扫码远程控制会话。**
 
-- **当前版本**：`0.3.35`（本地增强版；引擎 `0.2.68`）
-- **适配范围**：Grok Build（Cursor）3.28.x ～ 3.36.4（已适配 3.34.23 / 3.35.4 / 3.36.4）；控制台会读取本机实际版本，超出范围时标记「未验证」并建议先运行自检
-- **平台支持**：macOS（Apple Silicon / Intel x64）、Windows x64、Linux x64 / arm64；守护方式、证书信任、自启动与平台差异见 [docs/install.md](docs/install.md)
-- **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.68`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
-- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.35`，也支持本机源码安装
-- **变更记录**：[CHANGELOG.md](CHANGELOG.md)
-- **文档入口**：[图文教程](docs/plugin-usage.md) · [安装与平台](docs/install.md) · [控制台](docs/console.md) · [客户端接入](docs/integrations.md) · [原理详解](docs/architecture.md) · [常见问题](docs/faq.md) · [能力清单](docs/capabilities.md) · [升级原理](docs/upgrade-from-upstream.md) · [开发指南](docs/development.md) · [文档中心](docs/README.md)
+**它是什么**：「Grok Build（Cursor）· Magpie Bridge」是一个 Magpie 插件：把 **Magpie** 中配置的模型与路由组接进 **Grok Build（Cursor）** 的模型菜单，并在本机完成协议转译——Grok Build 以为自己在和官方后端对话，实际请求全部走 Magpie。同时附带内置控制台与**手机 / 浏览器远程控制（Beta）**。
+
+**它解决什么问题**：Grok Build（Cursor）默认只认自家账号、订阅与官方后端。本插件让你无需 Grok Build（Cursor）账号或订阅即可直接使用：自由选择 Magpie 的任意模型（计费与路由走 Magpie），还能用手机扫码远程控制会话。
+
+**为什么用它**
+
+- **手机扫码远程控制（Beta）** —— 控制台一键配置连接密钥与局域网 / 公网访问；手机扫码即可查看执行流、继续输入、停止与回答提问；公网用 Cloudflare 快速隧道（免账号）或固定域名
+- **无需账号、无需订阅** —— 不需要自己的 Grok Build（Cursor）账号或订阅即可对话：虚拟账号免登录 / 真实账号一键切换；保留 Grok Build 原有 Tab 补全
+- **自由接入模型** —— Magpie 里的模型与路由组（Opus、Sonnet、Fable 或任意已接入模型）全部进入模型菜单，计费与路由走 Magpie
+- **内置控制台** —— 启停与自检、日志与脱敏诊断包、模型管理、数据库清理、版本更新
+- **多任务子代理与虚拟账号** —— Multitask 后台子代理；虚拟账号免登录 / 真实账号一键切换
+- **跨平台** —— macOS（Apple Silicon / Intel x64）、Windows x64、Linux x64 / arm64
+
+> 当前版本 `0.3.38`（引擎 `0.2.69`）· 适配 Grok Build（Cursor）3.28.x ～ 3.36.4 · 变更记录见 [CHANGELOG.md](CHANGELOG.md)
+
+## 快速开始
+
+1. **安装插件** —— Magpie → Plugins，添加固定版本地址：
+   ```text
+   github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.38
+   ```
+2. **连接模型** —— 安装后自动初始化并启动后台；在 **Magpie → Agents** 选择 **Grok Build（Cursor）· Magpie Bridge** 并分配模型或路由组，重启 Grok Build 即可在模型菜单选择 Magpie 模型
+3. **打开控制台** —— 在该 Agent 行菜单选择「桥接控制台」（本机 `127.0.0.1:3580`）；也可以在控制台「连接模型」卡片直接选择并连接模型，无需重启 Grok Build
+
+> 前置条件、平台差异、源码安装与更新卸载见 [docs/install.md](docs/install.md) 与 [3. 快速上手](#三快速上手)。
+
+## 手机远程控制（Beta）
+
+![控制台远程控制卡片：连接密钥、公网访问与二维码](docs/images/remote-control/console-remote-card.png)
+
+1. **配置连接密钥** —— 控制台「远程控制」卡片 →「① 连接密钥」→ 点「新增连接密钥」（自动生成 32 位随机密钥，可改名，如「我的手机」）
+2. **启动执行服务** —— 「执行服务」点「启动服务」，出现本机 / 局域网链接与二维码（默认端口 `3590`）
+3. **公网访问（可选）** —— 「② 公网访问」选择方式并「开启远程访问」：快速隧道免账号、重启换随机地址；固定域名（Token 或本地 `config.yml`）地址不变
+
+随后用手机扫描「手机扫码访问」二维码或打开带 `#k=` 的链接，扫码即自动登录。手机上可以查看执行过程、继续发消息、停止当前回合、回答 AskQuestion；连接密钥统一校验本机 / 局域网 / 公网，禁用、删除或轮换后下一个请求即失效。
+
+| 手机端列表 | 手机端详情 |
+|---|---|
+| ![手机端执行列表](docs/images/remote-control/execution-mobile-list.png) | ![手机端执行详情](docs/images/remote-control/execution-mobile-detail.png) |
+
+完整步骤、密钥管理、三种隧道与排障见 [docs/remote-control.md](docs/remote-control.md)；原理见 [2.4 网页端远程控制会话原理](#24-网页端远程控制会话原理) 与 [2.5 远程隧道控制原理](#25-远程隧道控制原理)。
 
 ---
 
@@ -21,7 +55,6 @@
 5. [与原版的升级点](#五与原版的升级点)
 6. [致谢与免责声明](#六致谢与免责声明)
 7. [文档导航](#文档导航)
-8. [变更记录](CHANGELOG.md)
 
 ---
 
@@ -29,7 +62,7 @@
 
 ### 1.1 它解决什么问题
 
-Grok Build 的 Agent / Composer 默认只认自家订阅与官方后端。通过 Magpie 已经可以接入多家模型提供商，但 Grok Build 客户端并不会直接读 Magpie 的模型目录。
+Grok Build（Cursor）的 Agent / Composer 默认只认自家订阅与官方后端；通过 Magpie 虽然可以接入多家模型提供商，但 Grok Build 客户端并不读 Magpie 的模型目录。
 
 本桥接在两者之间加了一层**本地协议转译**：
 
@@ -37,7 +70,7 @@ Grok Build 的 Agent / Composer 默认只认自家订阅与官方后端。通过
 - 实际请求被本机代理截获，转成 Magpie 网关的 OpenAI 兼容请求；
 - 模型的返回再被翻译回 Grok Build 的流式协议，渲染成正常的回复、工具调用与思考过程。
 
-最终效果：在 Grok Build 里直接选择 `Opus`、`Sonnet`、`Fable` 或任意 Magpie 模型，计费与路由全部走 Magpie。同样的模型也可以在 Cursor CLI（`cursor-agent`）与 Grok CLI（`grok`）中使用，见 [3.9 扩展接入](#39-扩展接入)。
+最终效果：在 Grok Build 里直接选择 `Opus`、`Sonnet`、`Fable` 或任意 Magpie 模型，计费与路由全部走 Magpie；同样的模型也可以用在 Cursor CLI（`cursor-agent`）与 Grok CLI（`grok`）中，见 [3.9 扩展接入](#39-扩展接入)。
 
 ### 1.2 它不是什么
 
@@ -48,13 +81,11 @@ Grok Build 的 Agent / Composer 默认只认自家订阅与官方后端。通过
 
 ### 1.3 核心能力
 
-- Agent / Composer 对话（含流式文本、思考过程）与工具调用循环（读写文件、执行命令、MCP）。
-- Magpie 模型目录（每 15 秒同步）、路由组，以及模型（显示名、顺序、菜单显示、请求格式与默认 Context / Effort / Fast 预设）控制。
-- 官方模型与 Magpie 模型共存（控制台开关，默认关闭；Magpie 模型带 `MAGPIE` 角标）。
-- 多代理与上下文：Multitask 后台子代理、Task 子代理继承推理强度 / Fast / 上下文档位、MCP 目录精简与默认 Context 跟随模型声明窗口。
-- 控制台：启停与强制重置、分层自检、日志归类与脱敏诊断包、数据库清理与自动保留、Grok Build 存储浏览与清理、版本更新。
-- 运行模式：默认 / 轻量（SQLite 不落盘）。
-- 平台与客户端接入：Cursor CLI、Grok CLI、Orca、Agents Window、Remote-SSH（含独立窗口反向隧道）、Windows 证书安装与启动入口。
+- **模型与菜单**：Magpie 模型目录（每 15 秒同步）、路由组；模型显示名、顺序、菜单显示、请求格式与默认 Context / Effort / Fast 预设；官方模型与 Magpie 模型共存（默认关闭，Magpie 模型带 `MAGPIE` 角标）。
+- **对话与工具**：Agent / Composer 对话（流式文本、思考过程）与工具调用循环（读写文件、执行命令、MCP）；Multitask 后台子代理、Task 子代理继承推理强度 / Fast / 上下文档位、MCP 目录精简与默认 Context 跟随声明窗口。
+- **远程控制（Beta）**：独立执行服务 + 连接密钥 + 局域网 / Cloudflare 公网隧道；手机端查看执行流、发消息、停止、回答提问、管理会话与工作区，偏好跨设备同步。
+- **控制台**：启停与强制重置、分层自检、日志归类与脱敏诊断包、数据库清理与自动保留、Grok Build 存储浏览与清理、版本更新。
+- **运行与平台**：默认 / 轻量（SQLite 不落盘）两种运行模式；macOS / Windows / Linux；Cursor CLI、Grok CLI、Orca、Agents Window、Remote-SSH 接入。
 
 逐项能力、引入版本与验证状态见 [docs/capabilities.md](docs/capabilities.md)。
 
@@ -129,7 +160,55 @@ Grok Build ◀──POST /agent.v1.AgentService/RunSSE────── 桥接
 - `RunSSE` 是**服务端流式响应**，客户端持续读取直到 `turn_ended`；
 - 工具调用的执行方仍然是 Grok Build：桥接发出 `ExecServerMessage`，Grok Build 执行后通过下一条 `BidiAppend` 回传结果。
 
-### 2.4 更多原理
+### 2.4 网页端远程控制会话原理
+
+远程控制页是一个**独立的本机 HTTP 服务**（`control/execution-server.js`，默认 `0.0.0.0:3590`，由桥接监管器托管）。执行流数据来自原生桥接引擎写入的 `bridge.db`（只读），控制动作经**本机 Cursor Agent Host daemon** 下发——不经原生桥接引擎，也不写 Cursor 数据库。
+
+```text
+手机 / 另一台电脑（浏览器）
+  │  https://<公网地址>/#k=<连接密钥>        或  http://<局域网IP>:3590/
+  ▼
+执行服务 control/execution-server.js（0.0.0.0:3590）
+  ├─ 读：只读 SQLite 读取 data/bridge.db（会话 / 运行 / 工具轮次 / 调用）
+  │       /api/execution/state 带 ETag，文件与交互未变化时返回 unchanged
+  ├─ 控：Cursor 本机 Agent Host daemon（agent.v1.AgentHostService）
+  │       新建会话 · 发消息 · InterruptTurn 停止 · AskQuestion 回答 · 消息队列
+  └─ 鉴权：Host → Origin → 连接密钥 / 会话 Cookie → 页面令牌
+```
+
+- **读（只读数据库）**：执行服务以只读方式打开 `data/bridge.db`，把会话、运行、工具轮次与模型调用折叠成时间线；页面约每 1.2 秒带 ETag 轮询，`bridge.db`（含 WAL / SHM）和交互、队列都未变化时直接返回 `unchanged`，跳过整次重读；长字段按上限截断。不写库，不会打扰正在进行的对话。
+- **控（经 Cursor Agent Host）**：输入消息、停止回合、回答 AskQuestion、新建会话与消息队列，都经本机 **Cursor Agent Host daemon** 的 `agent.v1.AgentHostService` Connect 接口下发（macOS / Linux：`~/.grok/agent-host-daemon/daemon.sock`；Windows：命名管道）——这是 IDE 本身在用的同一个进程，因此不修改 Cursor 数据库，也不依赖 Magpie 宿主。
+- **页面**：`control/execution.html` + `execution-ui.js` 静态资源，移动端两级页面（列表 → 详情）；项目布局、主题、折叠等偏好保存在服务端 `execution-ui-settings.json` 并跨设备同步；文件引用预览限定在会话工作区内（`realpath` 校验，拒绝越界、二进制与超大文件）。
+- **鉴权链**：`#k=<连接密钥>` 是 URL fragment，不会发送给服务器、不进入访问日志；页面读取后立即清掉地址栏 hash，再向 `POST /api/execution/auth` 换取 **HttpOnly 会话 Cookie**（30 天，公网 https 下带 `Secure`）和只存在内存中的页面令牌。之后每个请求依次校验 Host → Origin → 连接密钥 / Cookie → 页面令牌；配置密钥后本机 / 局域网 / 公网统一校验，禁用、删除或重新生成密钥后下一个请求即返回 401（fail-closed）。
+- **托管**：控制台只记录意图 `executionService: on/off`；桥接监管器在配置端口拉起执行服务、崩溃按 1s→30s 退避重启、端口变化时重启，状态发布在 `execution-service.json`。
+
+### 2.5 远程隧道控制原理
+
+公网访问由桥接监管器托管的 **cloudflared** 子进程实现（`lib/execution-tunnel.js`）：控制台只记录意图 `executionTunnel: on/off` 与方式（provider），隧道进程由监管器拉起与回收，生命周期与桥接后台一致。
+
+```text
+手机浏览器 ──HTTPS──▶ Cloudflare 边缘（TLS 终止）══加密隧道（QUIC/HTTP2）══▶ cloudflared（本机，监管器托管）
+                                                                              │ http://127.0.0.1:<executionPort>
+                                                                              ▼
+                                                                        执行服务（Host / Origin + 密钥校验）
+```
+
+| 方式 | cloudflared 命令 | 公网地址 |
+|---|---|---|
+| 快速隧道 `quick` | `cloudflared tunnel --url http://127.0.0.1:<port>` | 随机 `https://<x>.trycloudflare.com`（免账号；重启会换地址） |
+| 固定域名 · Token `named-token` | `cloudflared tunnel run`，Token 经 `TUNNEL_TOKEN_FILE` 环境变量传入（不进命令行） | `https://<hostname>`（路由在 Cloudflare 后台配置） |
+| 固定域名 · 本地配置 `named-config` | `cloudflared tunnel --config <config.yml> run` | `https://<hostname>`（ingress 在用户配置文件） |
+| 外部入口 | 不托管进程 | 手动填写 `executionRemoteUrl`（仅接受 `https://`），自建隧道或反代 |
+
+- **三层安全闸**：① 控制台只在「访问控制已启用 + 至少一个启用的连接密钥（`armed`）+ 执行服务运行 + cloudflared 可用」时允许开启；② 监管器 reconcile 再校验一次，并用回环 `/healthz` 确认执行服务健康，不健康就等待、不拉起；③ 执行服务只在 `armed` 时把 `executionRemoteUrl` 的 https origin 精确加入 Host / Origin 白名单（拒绝 `Origin: null` 与其它域名，非回环 `/healthz` 只回 `{ok:true}`）。
+- **单一真相源 `executionRemoteUrl`**：托管隧道开启期间由监管器回填——快速隧道从 cloudflared 日志抓到随机地址，固定域名写入 `https://<hostname>`，控制台输入框只读。执行服务的远程放行、二维码、链接与页头按钮都只读这一个字段；停止隧道时清空自动回填值，手填的外部入口保留。
+- **生命周期**：配置签名（provider | hostname | configPath | binary | 端口 | Token 摘要 | armed）变化即停旧起新；崩溃按 1s→30s 退避重启；关闭访问控制、禁用或删除全部密钥会自动停隧道。cloudflared 以 `--no-autoupdate`、参数数组方式拉起；快速隧道重启换地址后，二维码与链接自动更新。
+- **cloudflared 获取**：`CURSOR_BRIDGE_CLOUDFLARED` 环境变量 → `executionTunnelBinary` 设置 → `<config>/tools/cloudflared`（控制台一键下载）→ `PATH`。一键下载从 GitHub Release API 取当前平台资产，必须取得 `digest: sha256:…` 并校验通过，安全解包、`--version` 探测后原子落盘（0700）。
+- **安全边界**：TLS 在 Cloudflare 边缘终止，Cloudflare 可见明文（已接受的取舍）；代理节点只见加密隧道。控制台始终只监听 `127.0.0.1`，密钥与隧道的管理只在控制台进行。
+
+完整接口、字段与验收清单见 [docs/remote-control-design.md](docs/remote-control-design.md)；面向使用的说明见 [docs/remote-control.md](docs/remote-control.md)。
+
+### 2.6 更多原理
 
 协议字段细节、模型目录与显示名规则、数据目录与安全说明见 [docs/architecture.md](docs/architecture.md)。
 
@@ -141,19 +220,16 @@ Grok Build ◀──POST /agent.v1.AgentService/RunSSE────── 桥接
 
 ### 3.1 前置条件
 
-- 支持 macOS（Apple Silicon 或 Intel x64）、Windows 10/11 x64 与 Linux x64/arm64；Linux 随包产物以 glibc 2.34 为基线（Debian 12 / Ubuntu 22.04 及以上），需 systemd 用户实例（无 systemd 时回退为分离进程）。
-- macOS 要求 Magpie 与 Grok Build 均安装在 `/Applications`；Windows 使用默认安装位置（Magpie 在 `%LOCALAPPDATA%\Programs\magpie`，Grok Build 在 `%LOCALAPPDATA%\Programs\cursor`）；Linux 安装位置与更多依赖说明见 [docs/install.md](docs/install.md)。
-- Magpie 中已配置至少一个可用模型。
-- 无需安装 Cursor BYOK 或 Rust，各平台运行时都直接复用 Magpie 自带的 Bun；Linux 可选安装 `nss-tools`（Debian/Ubuntu 为 `libnss3-tools`）以获得用户 NSS 证书库导入。
-
-完整前置条件、初始化流程与平台差异见 [docs/install.md](docs/install.md)。
+- 支持 macOS（Apple Silicon 或 Intel x64）、Windows 10/11 x64 与 Linux x64/arm64（glibc 2.34 基线，需 systemd 用户实例，无 systemd 时回退为分离进程）。
+- macOS 要求 Magpie 与 Grok Build 均安装在 `/Applications`；Windows 使用默认安装位置；Linux 安装位置与依赖见 [docs/install.md](docs/install.md)。
+- Magpie 中已配置至少一个可用模型；无需安装 Cursor BYOK 或 Rust（复用 Magpie 自带的 Bun）。
 
 ### 3.2 安装
 
-从 Magpie 插件页安装（推荐）：在 **Magpie → Plugins** 添加固定版本地址：
+推荐在 **Magpie → Plugins** 添加固定版本地址：
 
 ```text
-github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.35
+github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.38
 ```
 
 本机源码安装：
@@ -163,11 +239,11 @@ cd <项目目录>
 bash setup.command
 ```
 
-安装或升级后，插件宿主会在首次安装或版本变化时**自动执行初始化并启动后台服务**，无需先手动点「启动」；未配置供应商模型时引擎以「等待模型」就绪运行，之后在 Magpie 添加供应商并连接模型会自动热同步。自动初始化失败时控制台会显示原因并可点「启动」重试。
+安装或升级后，插件宿主会在首次安装或版本变化时**自动执行初始化并启动后台**，无需先手动点「启动」；尚未配置模型时引擎以「等待模型」就绪运行，之后在 Magpie 添加供应商并连接模型会自动热同步。自动初始化失败时控制台会显示原因，可点「启动」重试。
 
 完成后在 **Magpie → Agents** 选择 **Grok Build（Cursor）· Magpie Bridge** 和一个模型，再重启 Grok Build；也可以直接在控制台「连接模型」卡片从 Magpie 模型目录选择并连接（引擎已在运行，无需重启）。
 
-完整初始化步骤、Windows / Linux 平台差异、手动初始化命令与上游插件冲突处理见 [docs/install.md](docs/install.md)。
+完整初始化流程、Windows / Linux 平台差异、手动初始化命令与上游插件冲突处理见 [docs/install.md](docs/install.md)。
 
 ### 3.3 连接与断开
 
@@ -180,24 +256,21 @@ magpie cursor-bridge default        # 断开，Grok Build 恢复原代理
 
 ### 3.4 切换模型
 
-- 在 **Grok Build 模型菜单** 或 **Magpie Agents 页面**切换；
-- Magpie 中当前选中的模型会排在列表首位；
-- 新增模型后桥接会在 15 秒内同步，Grok Build 菜单可能需要重新打开才能看到；
-- 已有聊天若仍显示 Auto，手动改选一次即可；
-- 在控制台「显示 Grok Build 官方模型」开启后，菜单会同时列出 Grok Build 官方模型与带 `MAGPIE` 角标的 Magpie 模型：官方模型按 Grok Build 订阅计费，Magpie 模型按 Magpie 计费；关闭后恢复为只显示 Magpie 模型。切换开关会就地重启引擎（通常 3–4 秒，代理端口不变），当前对话可能中断一次；切换后若菜单未变化，重新打开模型选择器，仍不更新时重启一次 Grok Build。
+- 在 **Grok Build 模型菜单** 或 **Magpie Agents 页面**切换；Magpie 中当前选中的模型排在列表首位。
+- 新增模型后桥接会在 15 秒内同步，Grok Build 菜单可能需要重新打开才能看到；已有聊天若仍显示 Auto，手动改选一次即可。
+- 控制台开启「显示 Grok Build 官方模型」后，菜单会同时列出官方模型与带 `MAGPIE` 角标的 Magpie 模型（官方模型按 Grok Build 订阅计费）；切换开关会就地重启引擎（约 3–4 秒），菜单未更新时重新打开模型选择器或重启 Grok Build。关闭后只显示 Magpie 模型。详见 [docs/console.md](docs/console.md#模型显示名顺序隐藏请求格式与预设)。
 
 ### 3.5 控制台（Agent 行菜单）
 
-Magpie 的代理卡片内部是内置 UI，插件无法把控件插进那张卡片。本插件通过 Magpie 的 **Agent 行菜单**提供入口（Magpie 0.1.3830 实测）：
+Magpie 的代理卡片内部是内置 UI，插件无法把控件插进那张卡片；本插件通过 Magpie 的 **Agent 行菜单**提供入口（Magpie 0.1.3830 实测）：
 
 - 在 **Grok Build（Cursor）· Magpie Bridge** 行的把手（或右键）选择「桥接控制台」；侧栏「插件」组也会出现同名页面。
-- Agent 行与侧栏页使用 Grok Build（Cursor）官方图标（`ui/cursor.svg`，沿用原图标）。
-- 打开后跳转到本机控制台 `127.0.0.1:3580`（首次进入的引导页可修改端口）。
+- Agent 行与侧栏页使用 Grok Build（Cursor）官方图标（`ui/cursor.svg`，沿用原图标）；打开后跳转到本机控制台 `127.0.0.1:3580`（首次进入的引导页可修改端口）。
 - `magpie.actions` 的菜单项对全部 Agent 行生效；从其他 Agent 行打开时会提示该入口只服务于 Grok Build（Cursor）· Magpie Bridge。
 
-控制台提供启动 / 停止 / 状态 / 重启、强制重置、运行模式、可编辑参数、模型（显示名、菜单显示、顺序、请求格式与默认 Context / Effort / Fast 预设）、快捷入口、日志与诊断、Grok Build 存储、最近调用、版本更新、分层自检与 Grok Build 版本检查；各卡片详细说明见 [docs/console.md](docs/console.md)。
+控制台提供启动 / 停止 / 状态 / 重启、强制重置、运行模式、可编辑参数、模型管理、快捷入口、日志与诊断、Grok Build 存储、最近调用、版本更新、分层自检与远程控制等；各卡片详细说明见 [docs/console.md](docs/console.md)。
 
-控制服务只监听 `127.0.0.1:3580`（可在引导页修改，约 2 秒切换），每次启动生成随机口令，并校验 `Host` 与 `Origin`。它由 Magpie 插件宿主拉起，**后台桥接停止时仍能点「启动」**。`magpie web`（浏览器远程）下无法访问本机环回地址，控制台不可用。顶部「刷新页面」右侧的 GitHub 链接通过本机默认浏览器打开本项目仓库；地址取自 `package.json` 的 `homepage` / `repository`，未配置时自动隐藏。
+控制服务只监听 `127.0.0.1:3580`（可在引导页修改，约 2 秒切换），每次启动生成随机口令，并校验 `Host` 与 `Origin`。它由 Magpie 插件宿主拉起，**后台桥接停止时仍能点「启动」**。`magpie web`（浏览器远程）下无法访问本机环回地址，控制台不可用。
 
 > 从旧版本升级后，需要在 Magpie 插件页**关闭再开启**本插件（或重启 Magpie），宿主才会加载新的 `control/host.js`、页面与菜单清单。
 
@@ -207,29 +280,15 @@ Magpie 的代理卡片内部是内置 UI，插件无法把控件插进那张卡�
 bash setup.command status    # 输出 status.json 原文
 ```
 
-典型的 `status.json`：
-
-```json
-{
-  "version": "0.3.9",
-  "state": "connected",
-  "mode": "lite",
-  "engineMode": "lite",
-  "model": "group/opus",
-  "models": 4,
-  "proxy": "http://127.0.0.1:58160",
-  "backend": "http://127.0.0.1:53902",
-  "pid": 32668
-}
-```
-
 `state` 取值：`connected` / `disconnected` / `paused` / `error` / `stopped`。`mode` 是控制台保存的运行模式，`engineMode` 是当前引擎实际使用的模式；两者短暂不一致表示切换尚未完成。
 
-排障时优先查看：
+排障时优先查看（macOS 默认目录 `~/.config/magpie-cursor-bridge/`，Windows 为 `%APPDATA%\magpie-cursor-bridge\`）：
 
-- `~/.config/magpie-cursor-bridge/engine.log`（原生桥接诊断；0.2.7 起默认记录 `info` 级事件，可用 `RUST_LOG=cursor_server=debug` 提高详细度；轻量模式仅保留 error 级日志）
-- `~/.config/magpie-cursor-bridge/supervisor-error.log`
-- `~/Library/Application Support/Cursor/logs/<时间戳>/`（Grok Build 侧）
+- `engine.log`——原生桥接诊断（`info` 级，`RUST_LOG=cursor_server=debug` 可提高详细度；轻量模式仅保留 error 级）
+- `supervisor-error.log`——后台监视器错误
+- `~/Library/Application Support/Cursor/logs/<时间戳>/`——Grok Build 侧日志
+
+按现象整理的排障手册见 [docs/faq.md](docs/faq.md)。
 
 ### 3.7 更新
 
@@ -262,7 +321,7 @@ bash setup.command uninstall
 
 ### 3.10 常见问题
 
-按现象整理的排障手册见 [docs/faq.md](docs/faq.md)，涵盖协议、对话与续聊，模型、目录与计费，代理与网络，账号与官方功能，Auto-Review，控制台，升级、安装与引擎，Windows，Linux，CLI 接管与 Remote-SSH 等问题。
+按现象整理的排障手册见 [docs/faq.md](docs/faq.md)，涵盖协议、对话与续聊，模型、目录与计费，代理与网络，账号与官方功能，Auto-Review，控制台，远程控制，升级、安装与引擎，Windows，Linux，CLI 接管与 Remote-SSH 等问题。
 
 ---
 
@@ -270,7 +329,7 @@ bash setup.command uninstall
 
 - 测试：`node --test test/*.test.js`；CI 在 macOS、Ubuntu、Windows 三平台运行。
 - 构建与发布：`scripts/build-native*.sh` 构建五平台引擎（Windows 主机可用 `bash scripts/engine-build-common.sh windows-host` 经 Docker 并行构建 win32-x64 + linux-x64 + linux-arm64），`scripts/upload-engine-assets.sh` 上传 Release 资产。
-- 引擎源码位于 `cursor-byok-enhanced`，不要直接改编译产物或在仓库给上游打补丁；版本号变更需同步 `version.js`、`package.json`、`integrity.json`。
+- 引擎源码位于 [cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)，不要直接改编译产物或在仓库给上游打补丁；版本号变更需同步 `version.js`、`package.json`、`integrity.json`。
 
 目录结构、构建流程、发布引擎资产、修改引擎、测试覆盖与调试方法见 [docs/development.md](docs/development.md)。
 
@@ -278,7 +337,7 @@ bash setup.command uninstall
 
 ## 五、与原版的升级点
 
-相对上游 0.2.2，增强版核心改动集中在一个载荷字段、一段显示名处理与一处诊断转储，分别对应 Grok Build 私有协议上的具体断点；并在运行模式、子代理接管与跨平台分发上做了增强。完整差异总览、0.2.3 / 0.2.4 / 0.2.7 原理详解、沿用上游原理与差异边界见 [docs/upgrade-from-upstream.md](docs/upgrade-from-upstream.md)。
+相对上游 0.2.2，增强版核心改动集中在一个载荷字段、一段显示名处理与一处诊断转储，分别对应 Grok Build 私有协议上的具体断点；并在运行模式、子代理接管、跨平台分发与远程控制上做了增强。完整差异总览、0.2.3 / 0.2.4 / 0.2.7 原理详解、沿用上游原理与差异边界见 [docs/upgrade-from-upstream.md](docs/upgrade-from-upstream.md)。
 
 | 项目 | 上游 0.2.2 | 当前增强版 |
 |---|---|---|
@@ -291,6 +350,12 @@ bash setup.command uninstall
 
 ## 六、致谢与免责声明
 
+### 与上游的关系
+
+基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.69`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)。
+
+本仓库是公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装（`github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.38`），也支持本机源码安装。
+
 ### 致谢
 
 - 原生核心：[leookun/cursor-byok](https://github.com/leookun/cursor-byok) v1.0.1（MIT）
@@ -300,7 +365,7 @@ bash setup.command uninstall
 
 ### 免责声明
 
-本项目用于本机在 Magpie 与 Grok Build 之间做协议适配。Grok Build 的私有协议可能随版本变化，升级 Grok Build 前建议先确认桥接版本兼容性。使用本桥接产生的模型调用费用由 Magpie 侧的配置决定。
+本项目用于本机在 Magpie 与 Grok Build 之间做协议适配。Grok Build 的私有协议可能随版本变化，升级 Grok Build 前建议先确认桥接版本兼容性。使用本桥接产生的模型调用费用由 Magpie 侧的配置决定；远程控制公网流量的边界与限制见 [docs/remote-control.md](docs/remote-control.md)。
 
 ---
 
@@ -311,12 +376,15 @@ bash setup.command uninstall
 | 图文上手教程（Magpie 基础概念、供应商维护、控制台截图） | [docs/plugin-usage.md](docs/plugin-usage.md) |
 | 安装步骤、初始化与 Windows / Linux 平台差异 | [docs/install.md](docs/install.md) |
 | 控制台各卡片详细说明 | [docs/console.md](docs/console.md) |
+| 远程控制：连接密钥、公网隧道、手机访问与排障 | [docs/remote-control.md](docs/remote-control.md) |
+| 远程控制实现技术方案（接口、字段、安全与测试） | [docs/remote-control-design.md](docs/remote-control-design.md) |
 | Cursor CLI / Grok CLI、Agents Window、Remote-SSH 接管 | [docs/integrations.md](docs/integrations.md) |
 | 协议细节、模型目录与显示名、数据与安全 | [docs/architecture.md](docs/architecture.md) |
 | 常见问题与排障（按类别分组） | [docs/faq.md](docs/faq.md) |
 | 完整能力清单与版本对照 | [docs/capabilities.md](docs/capabilities.md) |
 | 与原版的差异总览与原理详解 | [docs/upgrade-from-upstream.md](docs/upgrade-from-upstream.md) |
 | 开发、构建、发布、测试与调试 | [docs/development.md](docs/development.md) |
+| 测试蓝图与发版回归计划（issue #62） | [docs/test-blueprint.md](docs/test-blueprint.md) |
 | cursor-agent 接管调研与验证报告 | [docs/cursor-agent-takeover.md](docs/cursor-agent-takeover.md) |
 | 复核报告（2026-12-03） | [docs/review-2026-12-03.md](docs/review-2026-12-03.md) |
 | 全部文档索引（按目标查找） | [docs/README.md](docs/README.md) |

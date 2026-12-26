@@ -44,6 +44,8 @@ magpie plugin add github:jliushi/magpie-pirten-turn-guard
 
 当前标签页支持 Codex 左侧会话栏展开和收起两种布局。插件只在对话区核对上限报错、输入框和工作区选择。焦点停在侧栏或输入框已有内容时，不会发送 `/new`。如果等待超时，可以在 Magpie 日志中查找 `[pirten-handoff]` 和会话编号前八位。常见原因包括 `composer-not-focused`（焦点或光标不符）、`composer-not-empty`（未看到空输入框）、`limit-not-visible`（未看到完整上限提示）和 `layout-unrecognized`（布局无法确认）。
 
+插件逐行读取终端。若日志中出现类似 `terminal-io-read-6` 的记录，中间的英文标识对应出错步骤，末尾数字为 Windows 错误码。日志不会记录终端正文。额度栏可能显示后台记忆整理使用的模型，插件会单独识别这类额度信息，并继续核对主会话的请求记录和模型。
+
 每条旧会话最多自动交接一次。Magpie 须记录所选供应商返回 HTTP 400，同一条 Codex 会话须因达到 100 次或 100 轮上限、或接近 250K 上下文上限而明确要求新开会话。两种限制独立生效。正常完成、用户停止、普通限流和网络错误都会跳过。
 
 ## 交接内容

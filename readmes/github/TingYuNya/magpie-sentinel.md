@@ -113,6 +113,35 @@ bun dist/cli.js --demo
 
 ---
 
+## Remote `magpie web` & Reverse Proxy Notes
+
+If you expose `magpie web` behind a reverse proxy (Nginx, Caddy, Cloudflare Access, etc.) with **HTTP Basic Auth** or **cookie authentication**, you must exempt `/_magpie/plugin/` from proxy-level auth. Magpie renders every page plugin (including Chat and Magpie Sentinel) inside `<iframe sandbox="allow-scripts">` with an opaque `Origin: null`; browsers do not send Basic Auth or SameSite=Lax cookies on CORS preflights or module subrequests from `Origin: null`, which causes the proxy to return `401` before reaching Magpie.
+
+Magpie already protects `/_magpie/plugin/<32-hex-token>/` with a 128-bit per-session HMAC token and strict `Origin: null` + sandbox enforcement (`internal/gui/web.go`), so bypassing proxy auth on that prefix alone is safe and matches Magpie's own `webGuard`.
+
+**Nginx example:**
+```nginx
+location ^~ /_magpie/plugin/ {
+    auth_basic off;
+    proxy_pass http://127.0.0.1:3426; # replace with your magpie web port
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_buffering off;
+}
+```
+
+**Caddy example:**
+```caddyfile
+@not_plugin_page not path /_magpie/plugin/*
+basic_auth @not_plugin_page {
+    # your user and bcrypt hash
+}
+```
+
+---
+
 ## Data Security & Privacy
 
 - **100% Local Storage**: Detection history, settings, and baselines are stored locally in native Bun SQLite (`sentinel.db`, WAL mode, `0600` permissions) with automatic schema migrations and configurable retention pruning.
