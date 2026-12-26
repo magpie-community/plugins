@@ -108,7 +108,7 @@ test("v3Body asks the base model as a SOLO task, the tools as the client's MCP s
   // a map: a list here is a 400
   expect(b.mcp_tool_name).toEqual({ client: ["weather"] })
   expect(b.mcp_tool_list[0].server_name).toBe("client")
-  expect(b.mcp_tool_list[0].tools[0]).toEqual({ name: "weather", full_label: "client_weather", description: "the weather", input_schema: JSON.stringify(WEATHER[0].function.parameters) })
+  expect(b.mcp_tool_list[0].tools[0]).toEqual({ name: "weather", full_label: "weather", description: "the weather", input_schema: JSON.stringify(WEATHER[0].function.parameters) })
   expect(b.raw_rules).toEqual([{ file_path: "SYSTEM_INSTRUCTIONS.md", content: "rules", rule_type: "always_apply" }])
   expect(b.reasoning_effort_level).toBe("high")
   const vars = JSON.parse(b.render_context.variables)
@@ -207,6 +207,72 @@ test("v3Parts: a call a model wrote as DSML text at the turn's end is read as a 
   expect(text).toContain("继续收尾")
   expect(text).not.toContain("<invoke")
   expect(out.at(-1)).toEqual({ finish: "tool_calls" })
+})
+
+// Trae's own agent loop runs inside the task beside the client's turn: a
+// discovery step (ToolSearch, then DeferExecuteTool to load the client's
+// tools), sub-agents, and tools its cloud executes itself. The shapes are
+// trae2api-hub's ToolHistoryTests and DeltaParserTests captures.
+const history = (hid, role, more = {}) => ["history", { history_data: { history_id: hid, messages: JSON.stringify({ raw_messages: [{ role, ...more }] }) } }]
+const mcpCall = (id, name, args, more = {}) => ["tool_call", { toolcall_id: id, tool_name: "run_mcp", require_local_execution: true, arguments: JSON.stringify({ server_name: "client", tool_name: name, args }), ...more }]
+
+test("v3Parts: Trae's discovery and dispatch steps are not the answer: their reasoning is dropped, the progress kept", async () => {
+  const WRITE = [{ type: "function", function: { name: "write", parameters: { type: "object", properties: { v: { type: "number" } } } } }]
+  const out = await read([
+    history("u", "user"),
+    ["thought", { thought: "discovery", reasoning_content: "lookup" }],
+    history("a", "assistant", { tool_calls: [{ id: "q", function_call: { name: "ToolSearch" } }] }),
+    history("t", "tool", { tool_call_id: "q" }),
+    ["thought", { thought: "working", reasoning_content: "dispatch" }],
+    mcpCall("c", "write", { v: 1 }),
+    history("b", "assistant", { tool_calls: [{ id: "c", function_call: { name: "DeferExecuteTool" } }] }),
+    ["turn_completion", { task_completion: true }],
+  ], WRITE)
+  expect(out.filter((p) => p.text).map((p) => p.text).join("")).toBe("working")
+  expect(out.filter((p) => p.reasoning)).toEqual([])
+  expect(out.filter((p) => p.call).map((p) => [p.call.id, p.call.name, JSON.parse(p.call.arguments)])).toEqual([["c", "write", { v: 1 }]])
+  expect(out.at(-1)).toEqual({ finish: "tool_calls" })
+})
+
+test("v3Parts: a long thought streams at once, not held for the next history step", async () => {
+  const long = "a".repeat(160)
+  const out = await read([history("u", "user"), ["thought", { thought: long }], ["turn_completion", { task_completion: true }]], WEATHER)
+  expect(out.filter((p) => p.text).map((p) => p.text).join("")).toBe(long)
+})
+
+test("v3Parts: a sub-agent's own run, a call Trae's cloud runs, and Trae's loop tools are not the client's", async () => {
+  const out = await read([
+    ["thought", { thought: "mine", parent_agent_run_id: "sub-1" }],
+    mcpCall("sub", "weather", { city: "x" }, { parent_agent_run_id: "sub-1" }),
+    mcpCall("cloud", "weather", { city: "x" }, { require_local_execution: false }),
+    ["tool_call", { toolcall_id: "own", tool_name: "Agent", arguments: "{}" }],
+    ["tool_call", { toolcall_id: "own2", tool_name: "ToolSearch", arguments: "{}" }],
+    ["tool_call", { toolcall_id: "other", tool_name: "run_mcp", arguments: JSON.stringify({ server_name: "other", tool_name: "weather", args: {} }) }],
+    ["thought", { thought: "visible" }],
+    ["turn_completion", { task_completion: true }],
+  ], WEATHER)
+  expect(out.filter((p) => p.text).map((p) => p.text).join("")).toBe("visible")
+  expect(out.filter((p) => p.call)).toEqual([])
+  expect(out.at(-1)).toEqual({ finish: "stop" })
+})
+
+test("toolsOf: a declared tool keeps its name; only one colliding with Trae's dispatch names is labelled client_", async () => {
+  const AGENT = { type: "function", function: { name: "Agent", description: "claude code's agent", parameters: { type: "object", properties: { prompt: { type: "string" } } } } }
+  const NEW = { type: "function", function: { name: "new_context", description: "codex's", parameters: { type: "object", properties: {} } } }
+  const list = toolsOf({ tools: [...WEATHER, AGENT, NEW] }).list[0].tools
+  expect(list.map((t) => [t.name, t.full_label])).toEqual([["weather", "weather"], ["Agent", "client_Agent"], ["new_context", "client_new_context"]])
+  // the client's Agent is reached through run_mcp by its label, or by the
+  // label itself; Trae's own Agent call is not the client's
+  const out = await read([
+    ["tool_call", { toolcall_id: "c1", tool_name: "run_mcp", arguments: JSON.stringify({ server_name: "client", tool_name: "client_Agent", args: { prompt: "go" } }) }],
+    ["tool_call", { toolcall_id: "c2", tool_name: "client_Agent", arguments: JSON.stringify({ prompt: "again" }) }],
+    ["tool_call", { toolcall_id: "c3", tool_name: "Agent", arguments: JSON.stringify({ description: "x", query: "trae's own" }) }],
+    ["turn_completion", { task_completion: true }],
+  ], [AGENT])
+  expect(out.filter((p) => p.call).map((p) => [p.call.id, p.call.name, JSON.parse(p.call.arguments)])).toEqual([
+    ["c1", "Agent", { prompt: "go" }],
+    ["c2", "Agent", { prompt: "again" }],
+  ])
 })
 
 test("v3Parts: the task's error, an empty turn and a stream cut before its end are errors", async () => {
