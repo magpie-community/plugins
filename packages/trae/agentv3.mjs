@@ -21,9 +21,22 @@
 //
 // The task is an agent of Trae's own: its server gives the model Trae's
 // built-in tools beside ours, and the model may call one the request never
-// declared (Task, riciruci40885 on X). So the prompt ends with the tools
-// that can be run here (toolNote), and a call to another name is read back
-// as the declared tool it plainly is (declaredCall).
+// declared (Task, riciruci40885 on X). A call to another name is read back
+// as the declared tool it plainly is (declaredCall). The prompt is the
+// conversation alone: the tool note 0.2.89 appended to it was read as
+// conversation text by some models and contradicted the client's prompt
+// (plugins#2956), so 0.2.94 no longer sends it.
+//
+// Trae's agent loop is not the client's turn: it runs its own discovery
+// (ToolSearch, DeferExecuteTool), sub-agents (events carrying
+// parent_agent_run_id) and tools its cloud executes itself
+// (require_local_execution false). visible() keeps those out of the answer:
+// their thoughts and reasoning are not the model's reply to the client, and
+// their calls are not the client's tools (plugins#2965, #2966). The tool
+// labels the model discovers are the transcript's own names (toolLabel); only
+// a declared tool that collides with one of Trae's dispatch names gets the
+// client_ prefix. The reference (trae2api-hub's _visible_events, _tool_label,
+// _DISPATCH_TOOLS) reads the task the same way.
 //
 // An image goes to the task uploaded, never as an image_url: its id beside
 // the prompt, which says [Image #N] where it stood (uploadImage; the calls
@@ -113,6 +126,12 @@ export function v3Headers(a, site, sealed = null) {
     "X-Flow-Traceparent": `04-${trace}-${span}-01`,
     "X-Request-Id": "req_" + randomUUID(),
     "X-Trae-Request-Id": randomUUID(),
+    // the SDK's own two headers: since 2026-12-26 04:41 CST Trae CN's
+    // gateway answers a create_agent_task without them 4011 access_rejected
+    // [U002] (plugins#2998). Their values aren't read: any non-empty value
+    // passes (the report's 1:abc:def / mabc restored 200 on four accounts).
+    "X-Helios": "1:abc:def",
+    "X-Medusa": "mabc",
     ...(sealed ? { "X-Request-Pin": sealed.pin, "X-Requested-At": sealed.at, "X-Requested-At-Ms": String(Date.now()) } : {}),
   }
 }
@@ -272,25 +291,40 @@ export function offeredOf(req) {
   return [...out.values()]
 }
 
+// DISPATCH are the tools Trae's own agent loop carries in the task: its
+// discovery (ToolSearch, DeferExecuteTool), sub-agents (Agent, SendMessage)
+// and the context/tool bridge (new_context, run_mcp). The model sees their
+// names in its function list, so a declared tool of the client's with one of
+// these names is labelled client_<name> to keep the two apart (the
+// reference's _DISPATCH_TOOLS / _tool_label). Every other tool keeps its own
+// name: the model discovers its tools by full_label, and that name is the one
+// the transcript's calls carry, so teaching it client_<name> for a tool the
+// transcript calls <name> had it call a name Trae does not take
+// (plugins#2956, #2966).
+const DISPATCH = new Set(["ToolSearch", "DeferExecuteTool", "Agent", "SendMessage", "new_context", "run_mcp"])
+// TRAE_OWN are the dispatch tools that are Trae's own loop alone: a raw call
+// to one of them (not run_mcp's wrapper, which is unwrapped) is not a call of
+// any tool the client declared, and is not passed on. run_mcp is left out: it
+// is how the model calls the client's tools.
+const TRAE_OWN = new Set([...DISPATCH].filter((n) => n !== "run_mcp"))
+function toolLabel(name, declared) {
+  let label = name
+  if (DISPATCH.has(name)) while (declared.has(label)) label = "client_" + label
+  return label
+}
+
 // toolsOf are the request's tools as the task's MCP server "client":
 // {list, names}, names the map mcp_tool_name takes
 export function toolsOf(req) {
-  const tools = offeredOf(req).map((fn) => {
+  const offered = offeredOf(req)
+  const declared = new Set(offered.map((fn) => fn.name))
+  const tools = offered.map((fn) => {
     let schema = fn.parameters ?? { type: "object", properties: {} }
     if (typeof schema !== "string") schema = JSON.stringify(schema)
-    return { name: fn.name, full_label: "client_" + fn.name, description: String(fn.description ?? ""), input_schema: schema }
+    return { name: fn.name, full_label: toolLabel(fn.name, declared), description: String(fn.description ?? ""), input_schema: schema }
   })
   if (!tools.length) return { list: [], names: {} }
   return { list: [{ server_name: "client", defer_loading_server_name: "client", tools }], names: { client: tools.map((t) => t.name) } }
-}
-
-// toolNote is what the prompt ends with when the request has tools: which
-// there are and how one is called. It comes last, after any call to a tool
-// that isn't there that the conversation already holds, and is the same for
-// the same tools, so what comes before it is the same prompt turn to turn.
-export function toolNote(names) {
-  if (!names?.length) return ""
-  return `Available tools: ${names.join(", ")}.\nOnly these can be run in this conversation. Call one through run_mcp, with server_name "client" and tool_name exactly as written here. A call to any other name fails, even if an earlier turn made one.`
 }
 
 // dayOf is the date and weekday in Beijing time: the rendered prompt's
@@ -334,7 +368,7 @@ function variablesOf(a, model, prompt, system, now) {
 export function v3Body(req, a, model, { conv = "", effort = "", now = new Date(), flat = flatten(req.messages), imageIds = [] } = {}) {
   if (!flat || flat.images.length !== imageIds.length) return null
   const tools = toolsOf(req)
-  const prompt = [flat.prompt, toolNote(tools.names.client)].filter(Boolean).join("\n\n")
+  const prompt = String(flat.prompt ?? "")
   const query = JSON.stringify([{ type: "text", data: { content: prompt } }, ...imageIds.map((image_id) => ({ type: "image", data: { image_id } }))])
   const body = {
     agent_id: null, tunnel_id: null, is_custom_model: false, provider: "",
@@ -397,14 +431,34 @@ export function mergeArgs(pieces) {
   return out
 }
 
+// resolveName reads a name the model called a declared tool by back to the
+// tool: a label of one of Trae's loop tools the client declared too
+// (client_<reserved>, doubled when the client declared that label as well)
+// is the reserved tool, and a client_ prefix over a declared name is that
+// name. A declared name is kept as it is, so a client's own tool named
+// client_Agent is not read as Agent (the reference's _unwrap_tool_call).
+function resolveName(name, declared) {
+  if (declared.has(name)) return name
+  const reserved = [...DISPATCH].find((n) => declared.has(n) && name === toolLabel(n, declared))
+  if (reserved) return reserved
+  if (name.startsWith("client_") && declared.has(name.slice(7))) return name.slice(7)
+  return name
+}
+
 // unwrapCall is run_mcp's own call: the tool the model called (its label
-// "client_<name>" read back as the name) and its arguments
+// read back as the name, resolveName) and its arguments. A run_mcp call for
+// another server than the client's, or one naming no tool, is Trae's own
+// and comes back with no name (dropped). A call naming a label directly is
+// read back the same way.
 export function unwrapCall(name, args, declared) {
-  if (name !== "run_mcp" || !args || typeof args !== "object") return { name, args: args && typeof args === "object" ? args : {} }
-  let inner = String(args.tool_name ?? args.name ?? "").trim()
-  if (!inner) return { name, args }
-  if (!declared.has(inner) && inner.startsWith("client_") && declared.has(inner.slice(7))) inner = inner.slice(7)
-  let a = args.args ?? args.arguments
+  const obj = args && typeof args === "object" ? args : null
+  if (name !== "run_mcp") return { name: resolveName(String(name ?? ""), declared), args: obj ?? {} }
+  // run_mcp without an object of arguments, for another server than the
+  // client's, or naming no tool, is Trae's own: dropped
+  if (!obj || (obj.server_name != null && !["", "client"].includes(String(obj.server_name)))) return { name: "", args: {} }
+  const inner = String(obj.tool_name ?? obj.name ?? "").trim()
+  if (!inner) return { name: "", args: {} }
+  let a = obj.args ?? obj.arguments
   if (typeof a === "string") {
     try {
       a = JSON.parse(a)
@@ -412,7 +466,7 @@ export function unwrapCall(name, args, declared) {
       a = { arguments: a }
     }
   }
-  return { name: inner, args: a && typeof a === "object" && !Array.isArray(a) ? a : {} }
+  return { name: resolveName(inner, declared), args: a && typeof a === "object" && !Array.isArray(a) ? a : {} }
 }
 
 const plain = (name) => String(name).toLowerCase().replace(/[\s_.-]+/g, "")
@@ -527,6 +581,178 @@ export function turnUsage(calls) {
   }
 }
 
+// deepSeekBlocks are tool calls a model wrote as DSML text instead of a
+// tool_call event (Trae's task gives the model DeepSeek's own markup; the
+// -1214 lanes write the call the turn means to end with as the answer's
+// text): a <|DSML|invoke name="…"> block or a plain <invoke name="…"> with
+// <parameter name="k">v</parameter> inside it, the close possibly cut short
+// at the turn's end. blocksOf takes the blocks the turn's last held text
+// holds; the text around them stays the answer.
+const DSML_OPEN = String.raw`<\s*[|｜][\s|｜]*DSML[\s|｜]*`
+const DSML_CLOSE = String.raw`<\s*\/?\s*[|｜][\s|｜]*DSML[\s|｜]*`
+const INVOKE_AT = /<(?:antml:)?invoke\s+name\s*=\s*"([^"]+)"\s*>/
+const DSML_INVOKE_AT = new RegExp(DSML_OPEN + String.raw`invoke\s+name\s*=\s*"([^"]+)"\s*>`)
+const BLOCK_AT = new RegExp(INVOKE_AT.source + "|" + DSML_INVOKE_AT.source, "g")
+const PARAM_AT = new RegExp(String.raw`<(?:antml:)?parameter\s+name\s*=\s*"([^"]+)"((?:\s+\w+\s*=\s*"[^"]*")*)\s*>([\s\S]*?)<\/(?:antml:)?parameter\s*>|` + DSML_OPEN + String.raw`parameter\s+name\s*=\s*"([^"]+)"((?:\s+\w+\s*=\s*"[^"]*")*)\s*>([\s\S]*?)` + DSML_CLOSE + String.raw`parameter\s*>`, "g")
+const PIPE_LINE = /<[|｜][^\n<>]*>\s*/g
+// the < marks that can open a call block: DeepSeek's pipe tags, an
+// <invoke name="…">, its close, a function= or a tool call close
+const HOLD_MARKS = ["<|DSML|", "<|tool", "<｜tool", "<|function", "<invoke", "<antml:invoke", "</invoke", "</antml:invoke", "<function=", "<toolcall", "</toolcall", "<tool_call", "</tool_call"]
+const argsOf = (body) => {
+  const args = {}
+  for (const p of body.matchAll(PARAM_AT)) {
+    const name = p[1] ?? p[4]
+    const attrs = p[2] ?? p[5] ?? ""
+    const raw = p[3] ?? p[6] ?? ""
+    if (!name) continue
+    if (/string\s*=\s*"true"/.test(attrs)) args[name] = raw
+    else { try { args[name] = JSON.parse(raw.trim()) } catch { args[name] = raw } }
+  }
+  return args
+}
+const blockCall = (name, args, declared, offered) => {
+  let call = declaredCall({ name, args }, declared, offered)
+  if (call.name === "run_mcp" && args && typeof args === "object") call = unwrapCall("run_mcp", args, declared)
+  if (call.name && !declared.has(call.name)) {
+    // a shortened name for a declared tool that takes these arguments
+    const n = plain(call.name)
+    const same = offered.filter((f) => {
+      const p = plain(f.name)
+      return p !== n && (p.startsWith(n) || n.startsWith(p)) && fits(call.args, shapeOf(f))
+    })
+    if (same.length === 1) call = { name: same[0].name, args: call.args }
+  }
+  return call
+}
+// quotedAt says the block at j is quoted in code: inside a code fence, or
+// inside backticks on its line — index.mjs's quoted(), for the text the chat
+// path reads. Such a block is prose about a call, not one.
+const quotedAt = (s, j) => {
+  const before = s.slice(0, j)
+  if ((before.match(/```/g)?.length ?? 0) % 2 === 1) return true
+  const line = before.slice(before.lastIndexOf("\n") + 1)
+  return (line.match(/`/g)?.length ?? 0) % 2 === 1
+}
+const blocksOf = (s, declared, offered) => {
+  let i = 0
+  let text = ""
+  const calls = []
+  BLOCK_AT.lastIndex = 0
+  for (;;) {
+    const m = BLOCK_AT.exec(s)
+    if (!m) break
+    const j = m.index
+    // a block quoted in code is prose about a call, not one: it stays text,
+    // and what follows it is read on
+    if (quotedAt(s, j)) {
+      const close = s.indexOf("</invoke", j)
+      const end = close >= 0 ? s.indexOf(">", close) : -1
+      const to = end >= 0 ? end + 1 : j + m[0].length
+      text += s.slice(i, to)
+      i = to
+      BLOCK_AT.lastIndex = i
+      continue
+    }
+    const name = m[1] ?? m[2]
+    if (i < j) text += s.slice(i, j).replace(PIPE_LINE, "")
+    if (!name) { i = j + m[0].length; BLOCK_AT.lastIndex = i; continue }
+    const from = j + m[0].length
+    BLOCK_AT.lastIndex = from
+    const next = BLOCK_AT.exec(s)
+    const beforeNext = next ? next.index : -1
+    let end = s.indexOf("</invoke", from)
+    if (beforeNext >= 0 && (end < 0 || beforeNext < end)) end = beforeNext
+    if (end < 0) end = s.length
+    calls.push(blockCall(name, argsOf(s.slice(from, end)), declared, offered))
+    if (s.startsWith("</invoke", end)) {
+      const g = s.indexOf(">", end)
+      i = g >= 0 ? g + 1 : Math.min(end + "</invoke".length, s.length)
+    } else {
+      i = end
+    }
+    BLOCK_AT.lastIndex = i
+  }
+  if (!calls.length) return { text: s, calls: [] }
+  if (i < s.length) text += s.slice(i).replace(PIPE_LINE, "")
+  return { text, calls }
+}
+
+// historyStep reads what a history event records of one step of Trae's agent
+// loop: the role of the message and the names of the tools it called. null
+// when the event isn't one (a malformed one leaves nothing held).
+function historyStep(data) {
+  try {
+    let h = data.history_data
+    if (typeof h === "string") h = JSON.parse(h)
+    let m = h.messages
+    if (typeof m === "string") m = JSON.parse(m)
+    const [msg] = m.raw_messages
+    const calls = msg.tool_calls ?? []
+    if (!Array.isArray(calls) || !calls.every((c) => c && typeof c === "object")) return null
+    return { role: msg.role ?? null, names: calls.map((c) => (c.function_call && typeof c.function_call === "object" ? c.function_call.name ?? null : null)) }
+  } catch {
+    return null
+  }
+}
+
+// visible separates Trae's own agent loop from the turn the client asked for
+// (the reference's _visible_events does the same):
+//
+//   * events of a sub-agent's own run (parent_agent_run_id) are not the
+//     client's answer;
+//   * the discovery step the task runs before the model sees the client's
+//     tools (ToolSearch, then DeferExecuteTool to load them) streams its own
+//     thoughts and reasoning through the same thought events as the answer.
+//     The thoughts held before a ToolSearch step are dropped with its
+//     reasoning; for a DeferExecuteTool step only the thought text stays, as
+//     progress the client may show. A short preamble is held after a user or
+//     tool history step until the next one says whose it is; a long one (160
+//     chars of thought, 4096 of reasoning) goes out at once so answers stream.
+//
+// Without tools none of this runs: the model has no discovery step to take.
+async function* visible(events, hasTools) {
+  let pending = []
+  let hold = false
+  let chars = 0
+  let shown = 0
+  let started = 0
+  const flush = function* () {
+    for (const p of pending) yield p
+    pending = []
+  }
+  for await (const ev of events) {
+    const event = ev.event
+    const data = ev.data
+    const d = data && typeof data === "object" ? data : null
+    if (hasTools && d && d.parent_agent_run_id && ["history", "thought", "tool_call", "message", "output"].includes(event)) continue
+    if (hasTools && event === "history") {
+      const step = historyStep(d ?? {}) ?? { role: null, names: [] }
+      if (step.role === "assistant" && step.names.length && step.names.every((n) => n === "ToolSearch")) pending = []
+      else if (step.role === "assistant" && step.names.includes("DeferExecuteTool")) pending = pending.filter((p) => p.data?.thought).map((p) => ({ event: "thought", data: { thought: p.data.thought } }))
+      yield* flush()
+      hold = step.role === "user" || step.role === "tool"
+      chars = 0
+      shown = 0
+      continue
+    }
+    if (hold && event === "thought" && d) {
+      if (!pending.length) started = Date.now()
+      pending.push(ev)
+      shown += String(d.thought ?? "").length
+      chars += String(d.reasoning_content ?? "").length
+      if (shown < 160 && chars < 4096 && pending.length < 1024 && Date.now() - started < 2000) continue
+      hold = false
+      yield* flush()
+      continue
+    }
+    if (event === "output" || event === "message" || event === "turn_completion" || event === "done" || event === "chat_done") {
+      hold = false
+      yield* flush()
+    }
+    yield ev
+  }
+}
+
 // v3Parts reads the task's events (sse's {event, data}) as the parts the
 // plugin's answer is made of: {reasoning}, {text}, {call}, {usage},
 // {finish}, or {error, code}. The calls come at the end, their pieces put
@@ -541,7 +767,8 @@ export async function* v3Parts(events, tools, { tokensOf, callId, offered = offe
   let done = false
   let text = false
   let completed = null
-  for await (const { event, data } of events) {
+  let held = "" // text that may end with a DSML call, held until the turn is over
+  for await (const { event, data } of visible(events, offered.length > 0)) {
     const d = data && typeof data === "object" ? data : {}
     if (event === "error" || (!event && (d.code != null || d.error != null) && !d.thought && !d.content)) {
       const e = d.error && typeof d.error === "object" ? d.error : {}
@@ -554,11 +781,15 @@ export async function* v3Parts(events, tools, { tokensOf, callId, offered = offe
       const t = event === "thought" ? d.thought : d.response ?? d.content
       if (typeof t === "string" && t) {
         text = true
-        yield { text: t }
+        if (held || HOLD_MARKS.some((k) => t.includes(k))) held += t
+        else yield { text: t }
       }
       continue
     }
     if (event === "tool_call") {
+      // a call Trae's cloud runs itself (its own search, todo, sub-agent
+      // steps) is not one the client's tools can answer
+      if (d.require_local_execution === false) continue
       const id = String(d.toolcall_id ?? d.tool_call_id ?? d.toolCallId ?? "").trim()
       const name = String(d.tool_name ?? d.name ?? "").trim()
       if (!id && !name) continue
@@ -591,8 +822,19 @@ export async function* v3Parts(events, tools, { tokensOf, callId, offered = offe
   }
   const out = []
   for (const c of calls.values()) {
+    // Trae's own loop tools (its discovery, sub-agents, context bridge) are
+    // not the client's: the client's tool of such a name is labelled
+    // client_<name>, and run_mcp's wrapper is unwrapped below
+    if (TRAE_OWN.has(c.name)) continue
     const u = declaredCall(unwrapCall(c.name, mergeArgs(c.pieces), declared), declared, offered)
     if (u.name) out.push({ id: c.id, name: u.name, arguments: JSON.stringify(u.args) })
+  }
+  if (held) {
+    // a call the model wrote as DSML text (the -1214 lanes do this at the
+    // turn's end): read as one here, the text around it the answer
+    const blocks = blocksOf(held, declared, offered)
+    for (const b of blocks.calls) out.push({ id: callId(), name: b.name, arguments: JSON.stringify(b.args) })
+    if (blocks.text.trim()) yield { text: blocks.text }
   }
   if (!out.length && !text) {
     yield { error: completed === false ? "Trae's agent task ended its turn unfinished, with nothing said" : "Trae's agent task answered nothing", code: null }

@@ -111,6 +111,13 @@ One enterprise sign-in has since been seen to name
 from that console (see Usage). The tenant and login-type fields are still
 kept and never sent.
 
+An enterprise seat's sign-in carries no uid or name (the console's
+`userInfo` returns neither). Since 0.2.94 the account a `conversation_id`
+is made for, and the per-account state beside it, come from the id (or
+email) the seat's token names, else its device: two enterprise seats no
+longer share one `conversation_id` (or one remembered console refusal /
+renewal), which Trae answers with 4011 on the second seat to use it.
+
 Such a seat chats on that console, where a chat bills the seat pool. Not
 every tenant's console takes chats: one that answers 4245 marks the
 account, and from then on it chats on the consumer gateway, which takes
@@ -636,15 +643,75 @@ comes back as `run_mcp` and is unwrapped to the tool the model called.
 The task is an agent of Trae's own, whose prompt teaches the model Trae's
 built-in tools as well, so a model may call one that the agent asking never
 declared: `Task`, again and again, where DeepSeek Harness has `subagent`
-(0.2.89). So a prompt with tools ends with a note naming them, the same for the
-same tools, after any failed call the conversation already holds. And a call to
-an undeclared name is read back as the declared tool it plainly is: the one
-whose name differs only in case or punctuation, if it takes the very same
-arguments (`Read` for `read`), or for `Task` the one tool that starts an agent
-knowing only its prompt (never a fork, and neither when there are two), `query`
-going to `prompt`. Trae's own agent type and reply language are left out where
-the tool has no place for them. Any other call, or one missing something the
-tool requires, goes on as the model made it.
+(0.2.89). A call to an undeclared name is read back as the declared tool it
+plainly is: the one whose name differs only in case or punctuation, if it
+takes the very same arguments (`Read` for `read`), or for `Task` the one tool
+that starts an agent knowing only its prompt (never a fork, and neither when
+there are two), `query` going to `prompt`. Trae's own agent type and reply
+language are left out where the tool has no place for them. Any other call,
+or one missing something the tool requires, goes on as the model made it.
+0.2.89 to 0.2.93 also ended a prompt with tools with a note naming them and
+telling the model to call one through `run_mcp`. That note is gone in 0.2.94
+(plugins#2956): some models read the appended note as conversation text and
+repeated it in their reasoning, and its `run_mcp` instruction contradicted
+the client's own prompt and flattened history, which name the tool directly.
+On DeepSeek Harness in PTC mode with `run_code`, `deepseek-v4.1-flash` kept
+calling the bare name, which Trae refused as invalid until the turn failed
+with `consecutive invalid tool call 5 times`. The tools still go as the MCP
+server `client` and a `run_mcp` call is still unwrapped. Verified through
+Magpie on a real Trae CN account with `deepseek-v4.1-flash-1214` (0.2.94
+tree): before the change, a tool-carrying probe answered YES when asked
+whether its prompt ended with an `Available tools` note and repeated the note
+in its reasoning; after, the same probe answered NO, and a request carrying
+tools returned the tool calls (`shell`, and `run_code` under a PTC-style
+client prompt).
+
+Since 0.2.94 the task's answer is the client's own turn only (plugins#2965,
+#2966). The task is an agent of Trae's own and runs its own loop in the same
+stream: a discovery step that loads the client's tools (`ToolSearch`, then
+`DeferExecuteTool`), sub-agents (events carrying `parent_agent_run_id`) and
+tools its cloud runs itself (`require_local_execution` false). Their thoughts
+and reasoning were read as the answer's, and their calls were passed to the
+client as calls to tools it never declared. `visible()` now drops the
+sub-agent events, holds a short thought after a user or tool step until the
+next `history` event says whose it is (a `ToolSearch` step's preamble is
+dropped with its reasoning, a `DeferExecuteTool` step keeps only its thought
+text), skips `require_local_execution` false calls, and passes on no raw call
+to Trae's own loop tools (`ToolSearch`, `DeferExecuteTool`, `Agent`,
+`SendMessage`, `new_context`; `run_mcp` is unwrapped as before, and one for
+another server than `client` is dropped). The reading is trae2api-hub's
+(`_visible_events`, `_iter_deltas_core`, `_unwrap_tool_call`, MIT). Tried on
+one Trae CN account on 2026-12-26 (`deepseek-v4.1-flash-1214`, one tool): the
+task ran `ToolSearch` then `DeferExecuteTool` and called `run_mcp` for the
+tool; 0.2.93's reading leaked 1,048 chars of that discovery step's reasoning
+as the model's, the new reading none, and the call came out as `run_code`;
+a turn without tools reads the same in both.
+
+A declared tool is now labelled with its own name — `full_label`, the name
+the model sees when it discovers the client's tools — which is the name the
+flattened history's calls carry; only a declared tool named as one of Trae's
+loop tools (`Agent` and `SendMessage` in Claude Code, `new_context` in
+Codex) is labelled `client_<name>`, and a call by that label reaches the
+declared tool. Before, every tool was labelled `client_<name>`, so the model
+discovered a different name from the one its prompt and history named
+(plugins#2956, #2966).
+
+Since 2026-12-26 04:41 CST Trae CN's gateway answers a `create_agent_task`
+without the SDK's two headers `X-Helios` and `X-Medusa` 4011
+`access_rejected [U002]`, before the model is looked at, on every account;
+`llm_utils_chat` is refused the same way (plugins#2998). `v3Headers()` sends
+both — any non-empty value passes, the report's `1:abc:def` and `mabc`
+restored 200 on four accounts — so the task answers again, and a 4011 from
+`llm_utils_chat` falls back to it as before. Tried on one Trae CN account on
+2026-12-26: without the two headers the task answers 403 `4011 access_rejected
+[U002]`, with them 200.
+
+Since 0.2.94 an agent task's turn that ends having said nothing — reasoning
+only, or nothing at all — is answered as a failed request (502), not written
+into a 200 stream that has already begun, which no host can retry
+(plugins#2961, #2979). The turn is read until it has text or a call before
+its stream is made; the chat path keeps its error in the stream, as before.
+
 Trae Global and enterprise seats don't use it.
 
 The task takes an image only uploaded, so the plugin uploads it first, as the

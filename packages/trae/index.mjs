@@ -2404,6 +2404,21 @@ function conversationID(chat, session, who = "") {
   return text.trim() ? uuidOf("magpie-trae-first|" + account + "|" + text) : ""
 }
 
+// accountWho names the account a request is made as, for the conversation_id
+// and the per-account state beside it. An enterprise seat signed in on its
+// console often carries no uid or name (its sign-in returns neither): the id
+// (or email) its token names, else its device, keeps its conversations and
+// per-account state its own. With "" every such seat shared one
+// conversation_id, one console refusal and one renewal.
+function accountWho(a) {
+  const named = String(a?.uid ?? "").trim() || String(a?.name ?? "").trim()
+  if (named) return named
+  const c = jwtClaims(a?.token)?.data ?? {}
+  const fromToken = String(c.id ?? c.user_id ?? c.email ?? "").trim()
+  if (fromToken) return fromToken
+  return String(a?.deviceId ?? a?.machineId ?? "").trim()
+}
+
 // uuidOf is a version 4 UUID made of a hash's first 16 bytes: the shape
 // randomUUID() returns, since that is what session_id carried before.
 function uuidOf(s) {
@@ -3031,7 +3046,7 @@ function ownCharge(record, usage) {
 // is what keeps a real cache hit from reading as a 0% miss.
 async function turnBilling(a, site, session, { usage = null, signal = null, wait = BILLING_WAIT.body, fresh = false } = {}) {
   if (!session) return null
-  const key = (a.uid || a.accountId || "") + "|" + session
+  const key = accountWho(a) + "|" + session
   const before = fresh ? null : (readings.get(key) ?? null)
   const saw = before ? total(before) : null
   // Trae's commercial record updates fields asynchronously: input_token can
@@ -4586,7 +4601,7 @@ function withBilling(usage, bill) {
 // moment the agent goes away (a tool call made, a request cancelled): a
 // generator's return can't break a read that is already waiting, so the
 // fetch itself is what has to be stopped
-async function openai(req, it, abort, site, limit = 0, cut = 0, billing = null) {
+async function openai(req, it, abort, site, limit = 0, cut = 0, billing = null, { commitAtFirstWord = false } = {}) {
   const id = "chatcmpl-" + randomBytes(12).toString("hex")
   const created = Math.floor(Date.now() / 1000)
   const model = req.model
@@ -4612,6 +4627,40 @@ async function openai(req, it, abort, site, limit = 0, cut = 0, billing = null) 
     const body = { id, object: "chat.completion", created, model, choices: [{ index: 0, message, finish_reason: end.finish }] }
     if (usage) body.usage = usage
     return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  // A stream is committed the moment its Response is made: its status cannot
+  // change after that, so an error can only go in-band and no host can retry
+  // the turn (plugins#2961). Trae's agent task can reach its end having said
+  // nothing at all - reasoning only, or nothing - and that turn arrived as a
+  // started 200 with an error inside it. So the turn is read until it says
+  // something (text, thinking, a call) before the stream is made: an error, or
+  // an end before anything was said, is answered as a failed request, which a
+  // host retries.
+  const head = []
+  let said = !commitAtFirstWord
+  for (; commitAtFirstWord;) {
+    const step = await it.next()
+    if (step.done) break
+    head.push(step.value)
+    // thinking alone is not "said": a turn can stream reasoning and then end
+    // with nothing, which is the report's case, so the reasoning waits with
+    // the rest until the turn has text or a call
+    if (step.value?.error || step.value?.text || step.value?.call) {
+      said = Boolean(!step.value?.error && (step.value?.text || step.value?.call))
+      break
+    }
+  }
+  const lead = head.find((p) => p?.error)
+  if (lead) return failure(site, 502, lead.code ?? null, lead.error)
+  if (!said) return failure(site, 502, null, "Trae's agent task ended its turn having said nothing")
+  // what was read before the stream was made, then the rest of the turn
+  async function* turn() {
+    yield* head
+    for (;;) {
+      const step = await it.next()
+      if (step.done) return
+      yield step.value
+    }
   }
   const enc = new TextEncoder()
   const chunk = (delta, finish = null, extra = {}) => enc.encode(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finish }], ...extra })}\n\n`)
@@ -4653,7 +4702,7 @@ async function openai(req, it, abort, site, limit = 0, cut = 0, billing = null) 
       }
       try {
         put(chunk({ role: "assistant", content: "" }))
-        for await (const p of it) {
+        for await (const p of turn()) {
           if (gone) break
           if (p.error) {
             put(error(p.error, p.code ?? null))
@@ -5456,7 +5505,7 @@ const makePlugin = (site) => async ({ client }) => {
   // lapse is worth reading again for (the host wants the truth; a request does
   // not pay a round trip to learn it).
   const readList = async (a, { strict = false } = {}) => {
-    const who = a.uid || a.name || String(site.id)
+    const who = accountWho(a) || String(site.id)
     const was = readAt.get(who)
     let rec
     if (was === undefined) rec = await runRead(a, who)
@@ -5474,7 +5523,7 @@ const makePlugin = (site) => async ({ client }) => {
   const planAt = new Map()
   const accountPlan = (a) => {
     if (!site.plans || isEnterprise(a, site)) return Promise.resolve(null)
-    const who = a.uid || a.name || String(site.id)
+    const who = accountWho(a) || String(site.id)
     const was = planAt.get(who)
     if (was && Date.now() - was.at < REREAD_MS) return was.p
     const p = (async () => {
@@ -5515,7 +5564,7 @@ const makePlugin = (site) => async ({ client }) => {
   // hostOf is the account's model host, with that mark applied
   const hostOf = (a) => {
     const h = apiOf(a, site)
-    if (site.hosts.console && h === site.hosts.console && consoleRefused.has(a.uid || a.name)) return site.hosts.api
+    if (site.hosts.console && h === site.hosts.console && consoleRefused.has(accountWho(a))) return site.hosts.api
     return h
   }
   // onConsole: the host is the enterprise console, where a 4245 is the
@@ -5605,7 +5654,7 @@ const makePlugin = (site) => async ({ client }) => {
         const movedLater = (x.refreshExpiresAt || 0) > (a.refreshExpiresAt || 0)
         const got = { ...a, token: x.token, refresh: x.refresh, expires: x.expires || jwtExp(x.token) || Date.now() + DAY, refreshExpiresAt: x.refreshExpiresAt || 0, refreshLead: x.refreshLead || 0, refreshEndSettled: sameToken && !!x.refreshExpiresAt && !movedLater, clientId: x.clientId || a.clientId, renewed: true }
         if (x.devicePrivateKey) Object.assign(got, { devicePublicKey: x.devicePublicKey, devicePrivateKey: x.devicePrivateKey })
-        renewed.set(a.uid || a.name, { was: a.refresh, got })
+        renewed.set(accountWho(a), { was: a.refresh, got })
         if (keep && (await saveRenewal(toAuth(got, site))) === false) {
           // with the token it replaced: a device-bound renewal keeps the
           // refresh token, so that alone doesn't tell the store unchanged
@@ -5646,7 +5695,7 @@ const makePlugin = (site) => async ({ client }) => {
     if (!a) throw new Expired(`${site.realm}: not signed in`)
     // a renewal the sign-in doesn't hold yet. A device-bound one keeps the
     // refresh token, so the token tells it, and it is renewed in its turn
-    if (newerHere(a)) a = { ...renewed.get(a.uid || a.name).got, renewed: false }
+    if (newerHere(a)) a = { ...renewed.get(accountWho(a)).got, renewed: false }
     // a renewal is due near the access token's end (EARLY_MS), or near the
     // refresh token's own end (refreshLead, kept with the sign-in: at most
     // REFRESH_LEAD_MS and never more than half the life the last renewal
@@ -5686,7 +5735,7 @@ const makePlugin = (site) => async ({ client }) => {
   const refresh = async (auth) => {
     const a = fromAuth(auth, site)
     if (!a || !a.refresh) return undefined
-    const last = renewed.get(a.uid || a.name)
+    const last = renewed.get(accountWho(a))
     // a device key made for the account is kept with the sign-in. The
     // refresh-token end is always sent, 0 when the renewal named none:
     // magpie merges what refresh gives over the stored sign-in
@@ -5739,7 +5788,7 @@ const makePlugin = (site) => async ({ client }) => {
   // newerHere: this account was renewed here since the sign-in a was read
   // from, to a token that runs longer
   const newerHere = (a) => {
-    const last = renewed.get(a.uid || a.name)
+    const last = renewed.get(accountWho(a))
     return !!last && last.was === a.refresh && last.got.token !== a.token && (last.got.expires || 0) > (a.expires || 0)
   }
 
@@ -6022,7 +6071,7 @@ const makePlugin = (site) => async ({ client }) => {
     if (r.status === 401 || lapsedCode(e.code, site)) return { error: `${a.name || a.uid}: ${site.realm}'s sign-in has expired — sign in again`, signIn: "expired" }
     if (r.status !== 200 || (e.code && String(e.code) !== "0")) return { error: `${site.realm} ${site.usage.label}: ${e.message || statusLine(r.status)}`, signIn, user: a.name }
     if (site.usage.kind === "credits") {
-      const who = a.uid || a.name || String(site.id)
+      const who = accountWho(a) || String(site.id)
       if (drainedOf(credits(r.v, Date.now(), site.plans))) drainedAt.set(who, Date.now())
       else drainedAt.delete(who)
     }
@@ -6232,7 +6281,7 @@ const makePlugin = (site) => async ({ client }) => {
     // again, and a request arriving meanwhile joins this read instead of
     // asking — the catalog read a host makes counts as that read too
     const models = [...out.values()].map((x) => x.m)
-    const who = a.uid || a.name || String(site.id)
+    const who = accountWho(a) || String(site.id)
     const at = readAt.get(who)
     // a readList run records itself; a read nobody recorded (a caller reaching
     // liveModels directly) is recorded here, unless a read is in flight
@@ -6336,7 +6385,7 @@ const makePlugin = (site) => async ({ client }) => {
           // identities leave the plan out — asked anyway, Trae answers 1005
           // (yetone/magpie: Kimi-K3.1-Pro on a Lite account, plan 5). One
           // Trae turned away for this plan stays out too, its Max with it.
-          const who = a.uid || a.name || String(site.id)
+          const who = accountWho(a) || String(site.id)
           const ms = all.filter((m) => onPlan(m, identity) && !refusedOnPlan(who, idOf(m), identity))
           const ids = new Set(ms.map(idOf))
           const listed = Object.fromEntries(ms.flatMap((m) => {
@@ -6395,7 +6444,7 @@ const makePlugin = (site) => async ({ client }) => {
               throw e
             }
             const signIn = a.renewed ? "renewed" : "kept"
-            const who = a.uid || a.name
+            const who = accountWho(a)
             // a twin id asked before the list was read here: Trae knows it by
             // no name, so the list is read (once per REREAD_MS) for its entry.
             // So is a model the site's fallback list doesn't name, on a site
@@ -6560,7 +6609,12 @@ const makePlugin = (site) => async ({ client }) => {
               // rather than conversation_id (plugins#2904): read its settled charge
               // and cache_read_token the same way llm_utils_chat does.
               const bill = (usage) => turnBilling(a, site, task.session_id, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: true })
-              const out = await openai(req, traeDebug() ? debugEnd(rid, answer, 0, 0) : answer, () => ac.abort(), site, 0, 0, bill)
+              // an agent task can stream reasoning and then end with nothing said:
+              // this path holds its turn until it has text or a call, so such a turn
+              // is answered as a failed request a host retries, rather than written
+              // into a stream that has already begun (plugins#2961). The chat path
+              // keeps its in-band error, which its own rounds tests pin.
+              const out = await openai(req, traeDebug() ? debugEnd(rid, answer, 0, 0) : answer, () => ac.abort(), site, 0, 0, bill, { commitAtFirstWord: true })
               out.headers.set("X-Magpie-Sign-In", "renewed")
               return out
             }
@@ -6755,7 +6809,7 @@ const makePlugin = (site) => async ({ client }) => {
               // list from now on, and the answer says which plans have it
               // and which models this one does
               const identity = await accountPlan(a)
-              const owner = a.uid || a.name || String(site.id)
+              const owner = accountWho(a) || String(site.id)
               const by = planRefused.get(owner) ?? new Map()
               by.set(String(req.model), { at: Date.now(), identity })
               planRefused.set(owner, by)
@@ -6831,4 +6885,4 @@ export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 // refused token after them (plugins#1909).
 const SETTLE_MS = [250, 500, 750]
 
-export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, nextCheckIn, drainedOf, dollarUsageOf, seatPoolOf, seatSpentOf, paygoSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, BILLING_WAIT, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet, tokensOf, importEntriesIn, importTraeAccounts, IMPORT_FROM, jwtClaims }
+export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, nextCheckIn, drainedOf, dollarUsageOf, seatPoolOf, seatSpentOf, paygoSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, chatDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, BILLING_WAIT, twinId, identityOf, identitiesOf, askTrae, askTries, askWait, gatewayFailed, pause, readWithin, until, streamHead, streamIdle, Quiet, openai, tokensOf, importEntriesIn, importTraeAccounts, IMPORT_FROM, jwtClaims }

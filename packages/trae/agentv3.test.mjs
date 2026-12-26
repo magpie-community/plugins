@@ -5,7 +5,7 @@ import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
 import { TraeCNAuthPlugin, _internal } from "./index.mjs"
 import { fakeTrae, json, signedIn, sse } from "./fake.mjs"
-import { flatten, seal, toolNote, toolsOf, unseal, v3Body, v3Parts, V3_PATH } from "./agentv3.mjs"
+import { flatten, seal, toolsOf, unseal, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
 
 let f
 afterEach(() => f?.close())
@@ -100,14 +100,15 @@ test("v3Body asks the base model as a SOLO task, the tools as the client's MCP s
   expect(b.user_id).toBe("u-1")
   expect(b.device_id).toBe("123456789012345")
   expect(b.extra).toEqual({ auth_token: "jwt", user_scope: "marscode" })
-  // the tools there are close the prompt (tasktool.test.mjs)
-  const prompt = "User: hi\n\n" + toolNote(["weather"])
+  // the prompt is the conversation alone; the tools go as the MCP list, not
+  // a note after the prompt (plugins#2956, tasktool.test.mjs)
+  const prompt = "User: hi"
   expect(JSON.parse(b.query)).toEqual([{ type: "text", data: { content: prompt } }])
   expect(b.user_input.messages).toEqual([{ type: "text", text_content: prompt }])
   // a map: a list here is a 400
   expect(b.mcp_tool_name).toEqual({ client: ["weather"] })
   expect(b.mcp_tool_list[0].server_name).toBe("client")
-  expect(b.mcp_tool_list[0].tools[0]).toEqual({ name: "weather", full_label: "client_weather", description: "the weather", input_schema: JSON.stringify(WEATHER[0].function.parameters) })
+  expect(b.mcp_tool_list[0].tools[0]).toEqual({ name: "weather", full_label: "weather", description: "the weather", input_schema: JSON.stringify(WEATHER[0].function.parameters) })
   expect(b.raw_rules).toEqual([{ file_path: "SYSTEM_INSTRUCTIONS.md", content: "rules", rule_type: "always_apply" }])
   expect(b.reasoning_effort_level).toBe("high")
   const vars = JSON.parse(b.render_context.variables)
@@ -121,6 +122,18 @@ test("v3Body asks the base model as a SOLO task, the tools as the client's MCP s
   expect(toolsOf({ tools: [...WEATHER, { type: "function", function: { name: "calc" } }], tool_choice: { type: "function", function: { name: "calc" } } }).names).toEqual({ client: ["calc"] })
   expect(v3Body({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }, { uid: "u" }, "glm-5").raw_rules).toEqual([])
   expect(v3Body({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }, { uid: "u" }, "glm-5").reasoning_effort_level).toBeUndefined()
+})
+
+test("v3Headers carries X-Helios and X-Medusa: Trae CN's gateway refuses a task without them (plugins#2998)", () => {
+  const site = _internal.SITES["trae-cn"]
+  const a = { token: "jwt", uid: "u-1", deviceId: "123456789012345", machineId: "m" }
+  const sealed = v3Headers(a, site, { pin: "0001020304050607", at: "1700000000" })
+  expect(sealed["X-Helios"]).toBeTruthy()
+  expect(sealed["X-Medusa"]).toBeTruthy()
+  // the plain JSON calls (an image's upload) carry them too
+  const plain = v3Headers(a, site)
+  expect(plain["X-Helios"]).toBeTruthy()
+  expect(plain["X-Medusa"]).toBeTruthy()
 })
 
 test("v3Parts: thought is the answer, reasoning_content the reasoning, the bookkeeping left out", async () => {
@@ -189,6 +202,126 @@ test("v3Parts: run_mcp's calls unwrapped, their pieces put together, in order", 
   expect(out.at(-1)).toEqual({ finish: "tool_calls" })
 })
 
+test("v3Parts: a call a model wrote as DSML text at the turn's end is read as a call", async () => {
+  const payload = '继续收尾。第 2 步已过：`sync-ui` 生成的 `ui/index.html` 已含 `ui-build content="1.2.5"` 与页脚戳，clippy 零警告。现在补 CHANGELOG、准备提交信息，然后构建安装包。\n\n<｜tool invokes>\n<invoke name="todo">\n<parameter name="todos">[{"content":"构建标记单一化：sync-ui.js 从 tauri.conf.json 注入版本，去掉 ui.html 硬编码","priority":"high","status":"completed"},{"content":"sync-ui + build.rs 校验通过（stamp==1.2.5）+ clippy","priority":"high","status":"completed"},{"content":"tauri build 1.2.5 安装包并静默安装本机","priority":"high","status":"in_progress"},{"content":"清 WebView2 缓存，启动，真机截图验收：标题雅黑/编号01/Dirac音效/点降噪生效","priority":"high","status":"pending"},{"content":"提交 1.2.5、打 v1.2.5 tag、push、确认 CI 与 Release 资产","priority":"high","status":"pending"}]</parameter>\n</invoke'
+  const TODO = [{ type: "function", function: { name: "todo", description: "the todo list", parameters: { type: "object", properties: { todos: { type: "array" } } } } }]
+  const out = await read([
+    ["output", { response: payload }],
+    ["turn_completion", { task_completion: true, finish_reason: "stop" }],
+  ], TODO)
+  const calls = out.filter((p) => p.call).map((p) => p.call)
+  expect(calls).toHaveLength(1)
+  expect(calls[0].name).toBe("todo")
+  const args = JSON.parse(calls[0].arguments)
+  expect(args.todos).toHaveLength(5)
+  expect(args.todos[2]).toMatchObject({ content: "tauri build 1.2.5 安装包并静默安装本机", status: "in_progress" })
+  const text = out.filter((p) => p.text).map((p) => p.text).join("")
+  expect(text).toContain("继续收尾")
+  expect(text).not.toContain("<invoke")
+  expect(out.at(-1)).toEqual({ finish: "tool_calls" })
+})
+
+test("v3Parts: an <invoke> block quoted in code is an example, not a call; the real one at the end still is", async () => {
+  const TODO = [{ type: "function", function: { name: "todo", description: "the todo list", parameters: { type: "object", properties: { todos: { type: "array" } } } } }]
+  const block = '<invoke name="todo">\n<parameter name="todos">[{"content":"x","status":"pending"}]</parameter>\n</invoke>'
+  const flat = block.replace(/\n/g, " ")
+  for (const example of ["Example of the format:\n\n```xml\n" + block + "\n```\n\nThat is how it looks.", "The model writes `" + flat + "` when it calls the tool."]) {
+    const out = await read([["output", { response: example }], ["turn_completion", { task_completion: true, finish_reason: "stop" }]], TODO)
+    expect(out.filter((p) => p.call)).toEqual([])
+    expect(out.filter((p) => p.text).map((p) => p.text).join("")).toBe(example)
+    expect(out.at(-1)).toEqual({ finish: "stop" })
+  }
+  // not quoted: the call the turn means to end with, read as one
+  const out = await read([["output", { response: "working on it\n\n" + block }], ["turn_completion", { task_completion: true, finish_reason: "stop" }]], TODO)
+  expect(out.filter((p) => p.call).map((p) => [p.call.name, JSON.parse(p.call.arguments)])).toEqual([["todo", { todos: [{ content: "x", status: "pending" }] }]])
+  expect(out.filter((p) => p.text).map((p) => p.text).join("").trim()).toBe("working on it")
+})
+
+// Trae's own agent loop runs inside the task beside the client's turn: a
+// discovery step (ToolSearch, then DeferExecuteTool to load the client's
+// tools), sub-agents, and tools its cloud executes itself. The shapes are
+// trae2api-hub's ToolHistoryTests and DeltaParserTests captures.
+const history = (hid, role, more = {}) => ["history", { history_data: { history_id: hid, messages: JSON.stringify({ raw_messages: [{ role, ...more }] }) } }]
+const mcpCall = (id, name, args, more = {}) => ["tool_call", { toolcall_id: id, tool_name: "run_mcp", require_local_execution: true, arguments: JSON.stringify({ server_name: "client", tool_name: name, args }), ...more }]
+
+test("v3Parts: Trae's discovery and dispatch steps are not the answer: their reasoning is dropped, the progress kept", async () => {
+  const WRITE = [{ type: "function", function: { name: "write", parameters: { type: "object", properties: { v: { type: "number" } } } } }]
+  const out = await read([
+    history("u", "user"),
+    ["thought", { thought: "discovery", reasoning_content: "lookup" }],
+    history("a", "assistant", { tool_calls: [{ id: "q", function_call: { name: "ToolSearch" } }] }),
+    history("t", "tool", { tool_call_id: "q" }),
+    ["thought", { thought: "working", reasoning_content: "dispatch" }],
+    mcpCall("c", "write", { v: 1 }),
+    history("b", "assistant", { tool_calls: [{ id: "c", function_call: { name: "DeferExecuteTool" } }] }),
+    ["turn_completion", { task_completion: true }],
+  ], WRITE)
+  expect(out.filter((p) => p.text).map((p) => p.text).join("")).toBe("working")
+  expect(out.filter((p) => p.reasoning)).toEqual([])
+  expect(out.filter((p) => p.call).map((p) => [p.call.id, p.call.name, JSON.parse(p.call.arguments)])).toEqual([["c", "write", { v: 1 }]])
+  expect(out.at(-1)).toEqual({ finish: "tool_calls" })
+})
+
+test("v3Parts: a long thought streams at once, not held for the next history step", async () => {
+  const long = "a".repeat(160)
+  const out = await read([history("u", "user"), ["thought", { thought: long }], ["turn_completion", { task_completion: true }]], WEATHER)
+  expect(out.filter((p) => p.text).map((p) => p.text).join("")).toBe(long)
+})
+
+test("v3Parts: a sub-agent's own run, a call Trae's cloud runs, and Trae's loop tools are not the client's", async () => {
+  const out = await read([
+    ["thought", { thought: "mine", parent_agent_run_id: "sub-1" }],
+    mcpCall("sub", "weather", { city: "x" }, { parent_agent_run_id: "sub-1" }),
+    mcpCall("cloud", "weather", { city: "x" }, { require_local_execution: false }),
+    ["tool_call", { toolcall_id: "own", tool_name: "Agent", arguments: "{}" }],
+    ["tool_call", { toolcall_id: "own2", tool_name: "ToolSearch", arguments: "{}" }],
+    ["tool_call", { toolcall_id: "other", tool_name: "run_mcp", arguments: JSON.stringify({ server_name: "other", tool_name: "weather", args: {} }) }],
+    ["thought", { thought: "visible" }],
+    ["turn_completion", { task_completion: true }],
+  ], WEATHER)
+  expect(out.filter((p) => p.text).map((p) => p.text).join("")).toBe("visible")
+  expect(out.filter((p) => p.call)).toEqual([])
+  expect(out.at(-1)).toEqual({ finish: "stop" })
+})
+
+test("toolsOf: a declared tool keeps its name; only one colliding with Trae's dispatch names is labelled client_", async () => {
+  const AGENT = { type: "function", function: { name: "Agent", description: "claude code's agent", parameters: { type: "object", properties: { prompt: { type: "string" } } } } }
+  const NEW = { type: "function", function: { name: "new_context", description: "codex's", parameters: { type: "object", properties: {} } } }
+  const list = toolsOf({ tools: [...WEATHER, AGENT, NEW] }).list[0].tools
+  expect(list.map((t) => [t.name, t.full_label])).toEqual([["weather", "weather"], ["Agent", "client_Agent"], ["new_context", "client_new_context"]])
+  // the client's Agent is reached through run_mcp by its label, or by the
+  // label itself; Trae's own Agent call is not the client's
+  const out = await read([
+    ["tool_call", { toolcall_id: "c1", tool_name: "run_mcp", arguments: JSON.stringify({ server_name: "client", tool_name: "client_Agent", args: { prompt: "go" } }) }],
+    ["tool_call", { toolcall_id: "c2", tool_name: "client_Agent", arguments: JSON.stringify({ prompt: "again" }) }],
+    ["tool_call", { toolcall_id: "c3", tool_name: "Agent", arguments: JSON.stringify({ description: "x", query: "trae's own" }) }],
+    ["turn_completion", { task_completion: true }],
+  ], [AGENT])
+  expect(out.filter((p) => p.call).map((p) => [p.call.id, p.call.name, JSON.parse(p.call.arguments)])).toEqual([
+    ["c1", "Agent", { prompt: "go" }],
+    ["c2", "Agent", { prompt: "again" }],
+  ])
+})
+
+test("v3Parts: dispatch collisions resolve only the client's own calls (trae2api-hub's case)", async () => {
+  // the client declared both Agent and a tool named client_Agent: Agent's
+  // label is doubled (client_client_Agent), client_Agent keeps its name, and
+  // Trae's own Agent call, another server's and a cloud-run call are dropped
+  const names = ["Agent", "client_Agent"]
+  const tools = names.map((name) => ({ type: "function", function: { name, parameters: { type: "object", properties: {} } } }))
+  expect(toolsOf({ tools }).list[0].tools.map((t) => [t.name, t.full_label])).toEqual([["Agent", "client_client_Agent"], ["client_Agent", "client_Agent"]])
+  const call = (id, name, server = "client", local = true) => ["tool_call", { toolcall_id: id, tool_name: "run_mcp", require_local_execution: local, arguments: JSON.stringify({ server_name: server, tool_name: name, args: {} }) }]
+  const out = await read([
+    ["tool_call", { toolcall_id: "builtin", tool_name: "Agent" }],
+    call("other", "Agent", "other"),
+    call("remote", "Agent", "client", false),
+    call("first", "client_client_Agent"),
+    call("second", "client_Agent"),
+    ["turn_completion", { task_completion: true }],
+  ], tools)
+  expect(out.filter((p) => p.call).map((p) => [p.call.id, p.call.name])).toEqual([["first", "Agent"], ["second", "client_Agent"]])
+})
+
 test("v3Parts: the task's error, an empty turn and a stream cut before its end are errors", async () => {
   expect(await read([["error", { code: 4026, message: "context too long" }]])).toEqual([{ error: "context too long", code: 4026 }])
   const silent = await read([["obtain_context", { contexts: ["chat_memory"] }], ["turn_completion", { task_completion: false }]])
@@ -221,6 +354,9 @@ test("a 4011 on llm_utils_chat is asked of the agent task, which then goes first
   expect(t.headers.get("authorization")).toBe("Cloud-IDE-JWT jwt-1")
   expect(t.headers.get("x-device-id")).toMatch(/^[1-9]\d{14}$/)
   expect(t.headers.get("x-machine-id")).toMatch(/^[0-9a-f]{64}$/)
+  // the SDK headers Trae CN's gateway now requires (plugins#2998)
+  expect(t.headers.get("x-helios")).toBeTruthy()
+  expect(t.headers.get("x-medusa")).toBeTruthy()
   const body = opened(t)
   expect(body.model_name).toBe("glm-5")
   expect(body.user_id).toBe("u-1")
