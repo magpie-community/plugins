@@ -4037,7 +4037,7 @@ async function checkDesktopCredential(cred, fetcher) {
 
 // ---- the plugin -------------------------------------------------------------
 
-export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
+export const CodeArtsAuthPlugin = async ({ client, magpie } = {}, options = {}) => {
   const fetcher = typeof options?.fetch === "function" ? options.fetch : fetch
   const profile = clientOptions(options)
   // Tunables (magpie: `magpie plugin options <name> '{…}'`). `maxInflight` can
@@ -4051,7 +4051,9 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
   // Off unless asked for: the vendor books a turn's credits seconds after it
   // ends, and a client starts its next step only at the reply's end, so every
   // turn of an agent's loop would wait for the read (#2909).
-  const officialCredit = options?.officialCredit === true
+  // magpie's Plugins -> Options switch ("officialCredit"), read live at each
+  // request; the plugin options JSON's officialCredit works too when set.
+  const officialCredit = (magpie?.options?.(PROVIDER)?.["officialCredit"] ?? options?.officialCredit) === true
   const creditBudgetMs = Number.isFinite(options?.creditBudgetMs) ? Math.max(0, options.creditBudgetMs) : OFFICIAL_CREDIT_BUDGET_MS
   const creditIntervalsMs = Array.isArray(options?.creditIntervalsMs) ? options.creditIntervalsMs : OFFICIAL_CREDIT_INTERVALS_MS
   const thinking = options?.thinking !== false
@@ -4393,6 +4395,23 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
       rotating: true,
       // The gateway's own cap: more in flight only queues in the plugin.
       maxConcurrency: maxInflight,
+
+      // magpie's own switch (Plugins -> Options). Read each turn's official
+      // credits into usage.credit, so the native Requests page shows them.
+      // Off by default: when on, a turn can end up to creditBudgetMs later
+      // while the official bill is read.
+      options: [
+        {
+          key: "officialCredit",
+          label: "Per-request official credits",
+          description: "Read each turn's official credit cost from CodeArts and write it into usage.credit, so magpie's Requests page shows per-request credits. Off by default: when on, a turn can end up to 8 seconds later while the official bill is read.",
+          labels: { zh: "逐请求官方积分" },
+          descriptions: {
+            zh: "每回合结束后向 CodeArts 读取该请求的官方积分消耗并写入 usage.credit，magpie「用量 → 请求」页即可显示逐请求积分。默认关闭：开启后每回合末尾最多会多等 8 秒等待官方出账。",
+          },
+          default: false,
+        },
+      ],
 
       // magpie's own hook: renew the temporary credentials before they expire.
       async refresh(auth) {
@@ -6163,5 +6182,4 @@ export const _officeace = {
   renewalGates, withOfficeAceMaas, persistOfficeAceRecord,
   OFFICEACE_ICON,
 }
-
 

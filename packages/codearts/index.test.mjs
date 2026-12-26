@@ -6589,3 +6589,41 @@ test("unless officialCredit is switched on, usage is left as it came and the cre
   assert.equal("credit" in usage, false)
   assert.equal(creditCalls, 0)
 })
+
+test("the provider declares an officialCredit switch for magpie's editor, off by default", async () => {
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, {})
+  const opt = (plugin.auth.options || []).find((o) => o.key === "officialCredit")
+  assert.ok(opt, "officialCredit is declared for magpie's Plugins -> Options")
+  assert.equal(opt.default, false)
+  assert.equal(opt.labels?.zh, "逐请求官方积分")
+})
+
+test("magpie's editor switch turns official credits on without the options JSON", async () => {
+  const cred = await makeCred()
+  const fetcher = async (url) => {
+    if (isCreditUrl(url)) return new Response(creditBody(), { status: 200 })
+    return sseResponse(creditTail)
+  }
+  const magpie = { options: () => ({ officialCredit: true }) }
+  const plugin = await CodeArtsAuthPlugin({ client: {}, magpie }, { fetch: fetcher })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
+  const usage = x.parseSseEvents(await res.text()).filter((ev) => ev.usage).at(-1).usage
+  assert.equal(usage.credit, 0.52)
+})
+
+test("magpie's switch set to false keeps the credit lookup off even if the options JSON says on", async () => {
+  const cred = await makeCred()
+  let creditCalls = 0
+  const fetcher = async (url) => {
+    if (isCreditUrl(url)) { creditCalls += 1; return new Response(creditBody(), { status: 200 }) }
+    return sseResponse(creditTail)
+  }
+  const magpie = { options: () => ({ officialCredit: false }) }
+  const plugin = await CodeArtsAuthPlugin({ client: {}, magpie }, { fetch: fetcher, officialCredit: true })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }))
+  const usage = x.parseSseEvents(await res.text()).filter((ev) => ev.usage).at(-1).usage
+  assert.equal("credit" in usage, false)
+  assert.equal(creditCalls, 0)
+})
