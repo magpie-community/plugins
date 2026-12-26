@@ -27,7 +27,13 @@ function hostTimeZone() {
 }
 
 async function sessionPermissions(home) {
-  const binaries = [process.env.MAGPIE_BIN, join(home, '.local/bin/magpie'), 'magpie'].filter(Boolean);
+  const binaries = [
+    process.env.MAGPIE_BIN,
+    join(home, '.local/bin/magpie'),
+    'magpie',
+    '/Applications/magpie.app/Contents/MacOS/magpie',
+    '/Applications/Magpie.app/Contents/MacOS/magpie',
+  ].filter(Boolean);
   for (const bin of new Set(binaries)) {
     try {
       const { stdout } = await exec(bin, ['sessions', 'read'], { timeout: 30000 });
