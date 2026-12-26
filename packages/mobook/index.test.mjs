@@ -178,7 +178,7 @@ test('modelRow 只声明厂商配置里的能力', () => {
 
 test('credOf 从凭据与 metadata 还原会话', () => {
   assert.equal(credOf(null), null)
-  assert.deepEqual(credOf({ type: 'api', key: 'pu1' }), { tk: 'pu1', apiKey: '', uid: '', orgId: 1000, appId: 0, agentId: 13, botToken: '', platform: 'web', expiresAt: 0, source: '', name: '', mobile: '' })
+  assert.deepEqual(credOf({ type: 'api', key: 'pu1' }), { tk: 'pu1', apiKey: '', apiKeyBaseUrl: '', uid: '', orgId: 1000, appId: 0, agentId: 13, botToken: '', platform: 'web', expiresAt: 0, source: '', name: '', mobile: '' })
   const cred = credOf({ type: 'api', key: 'pu1', metadata: { tk: 'pu1', uid: '6810', name: '阿宝', agentId: 13 } })
   assert.equal(cred.uid, '6810')
   assert.equal(cred.name, '阿宝')
