@@ -201,6 +201,33 @@ test("true and false where a schema goes are {} and {not: {}}; additionalPropert
   expect(ps.additionalProperties).toBe(false)
 })
 
+// Gemini's JSON writes an int64 as a string, and Antigravity's tools keep it
+// so on their way here: WorkBuddy's DeepSeek answers 400002 to them (#2957).
+test("a number given as a string is the number, at any depth", () => {
+  const ps = params({ type: "OBJECT", minProperties: "1", properties: {
+    Message: { type: "STRING", minLength: "1", maxLength: "4000" },
+    Steps: { type: "ARRAY", minItems: "2", maxItems: "12", items: { type: "STRING", minLength: "1" } },
+    Ratio: { type: "NUMBER", minimum: "-1.5", exclusiveMaximum: "100", multipleOf: "0.5" },
+    Either: { anyOf: [{ type: "STRING", maxLength: "8" }, { type: "INTEGER", maximum: "9" }] },
+  }, $defs: { d: { type: "OBJECT", maxProperties: "3" } } })
+  expect(ps).toEqual({ type: "object", minProperties: 1, properties: {
+    Message: { type: "string", minLength: 1, maxLength: 4000 },
+    Steps: { type: "array", minItems: 2, maxItems: 12, items: { type: "string", minLength: 1 } },
+    Ratio: { type: "number", minimum: -1.5, exclusiveMaximum: 100, multipleOf: 0.5 },
+    Either: { anyOf: [{ type: "string", maxLength: 8 }, { type: "integer", maximum: 9 }] },
+  }, $defs: { d: { type: "object", maxProperties: 3 } } })
+})
+
+test("a string that is no number, a value and a property's name are left", () => {
+  const p = { type: "object", properties: {
+    minLength: { type: "string", default: "1" },
+    limits: { type: "object", default: { maximum: "5" }, examples: [{ minItems: "2" }], const: { minimum: "1" } },
+    odd: { type: "string", minLength: "", maxLength: "ten" },
+  } }
+  const body = chat([tool("t", p)])
+  expect(fitted(body).body).toBe(body)
+})
+
 test("a property named enum, type or required is a name, not a keyword", () => {
   const p = { type: "object", properties: { enum: { type: "string" }, type: { type: "string", enum: ["a"] }, required: { type: "boolean" } }, required: ["enum"] }
   const body = chat([tool("t", structuredClone(p))])
