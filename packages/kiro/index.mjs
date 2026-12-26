@@ -1381,7 +1381,13 @@ const imagesSaid = (n, kept) =>
       ? `(this tool returned ${imagesWord(n)}, left out of this message, which says why)`
       : `(this tool returned ${imagesWord(n)}: ${kept} attached to this message, ${n - kept} left out of it, which says why)`
 // imagesGone is what it says when its message's images aren't sent again.
-const imagesGone = (n) => `(this tool returned ${imagesWord(n)}, no longer attached; call the tool again to see ${n === 1 ? "it" : "them"})`
+const imagesGone = (n) =>
+  `(this tool returned ${imagesWord(n)}, no longer attached to save space; earlier images were already shown, rely on what you saw unless the file changed)`
+// imagesOmitted is said for images on the message itself (OpenCode attaches a
+// tool's picture beside its result): unlike a result's images they have no stub
+// to replace, so the message says they were shown and are left out now (#3010).
+const imagesOmitted = (n) =>
+  `[${imagesWord(n)} from earlier in this conversation ${n === 1 ? "was" : "were"} already shown and ${n === 1 ? "is" : "are"} left out of later requests to save space; rely on what you saw unless the file changed.]`
 const sayImages = (r, said) => {
   const t = toolImages.get(r)
   if (t) r.content = [{ text: joinNonEmpty(t.text, said(t.images)) }]
@@ -1897,6 +1903,10 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
     const u = e.userInputMessage
     if (!u || (i === latest && u.images.length)) return
     for (const r of u.userInputMessageContext?.toolResults ?? []) sayImages(r, (images) => imagesGone(images.length))
+    // the result's stub already says its own images are gone; anything else on
+    // the message (a sibling image OpenCode attaches) had no stub at all
+    const onResults = (u.userInputMessageContext?.toolResults ?? []).reduce((n, r) => n + (toolImages.get(r)?.images.length ?? 0), 0)
+    if (u.images.length > onResults) u.content = joinNonEmpty(u.content, imagesOmitted(u.images.length - onResults))
     delete u.images
   })
   for (const e of entries) if (e.assistantResponseMessage && !e.assistantResponseMessage.toolUses.length) delete e.assistantResponseMessage.toolUses
