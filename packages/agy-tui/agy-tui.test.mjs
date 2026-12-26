@@ -1991,6 +1991,8 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
 
   beforeAll(() => {
     fs.mkdirSync(home, { recursive: true })
+    fs.mkdirSync(path.dirname(path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")), { recursive: true })
+    fs.writeFileSync(path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "")
     fs.writeFileSync(rows, "gemini-3.1-pro-low  Gemini 3.1 Pro (Low)\n")
     fs.writeFileSync(agy, [
       "#!/bin/sh",
@@ -2058,7 +2060,9 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
     expect(runs()).toBe(before + 1)
     // a new process with no good read and a torn file asks agy, and says why it can't list
     const fresh = await import("./index.mjs?models-fresh")
-    await expect(list(fresh)).rejects.toThrow(/agy lists no models/)
+    const models = await (await fresh.AgyTuiPlugin()).provider.models(undefined, { auth: { type: "oauth", metadata: { agyHome: id } }, refresh: true })
+    expect(Object.keys(models)).toEqual([])
+    expect(models[Symbol.for("magpie.fellBack")]).toBe(true)
   })
 
   test("localModels: true recomputes model capabilities from local magpie-models.json without spawning agy or writing auth metadata", async () => {
@@ -2126,6 +2130,20 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
       expect(Object.keys(models)).toEqual([])
     }
     expect(runs()).toBe(before)
+  })
+
+  test("a signed-out account's list is never asked of agy, which would start its Google sign-in", async () => {
+    const mod = await import("./index.mjs?models-signed-out")
+    const outId = "0f0f0f0f0f0f0f0f"
+    fs.mkdirSync(path.join(state, "agy-tui", "accounts", outId), { recursive: true })
+    const before = runs()
+    const models = await (await mod.AgyTuiPlugin()).provider.models(undefined, {
+      auth: { type: "oauth", metadata: { agyHome: outId } },
+      refresh: true,
+    })
+    expect(runs()).toBe(before)
+    expect(Object.keys(models)).toEqual([])
+    expect(models[Symbol.for("magpie.fellBack")]).toBe(true)
   })
 
   test("plugins#2483: when agy models fails with an eligibility refusal, falls back to agy acp when it reports a tier and models", async () => {
