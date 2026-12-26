@@ -78,6 +78,12 @@ The plugin's `fetch` handles this:
     the id kept 30 days in `$XDG_DATA_HOME/opencode-devin-auth/call-ids/`
     on this machine. A session from before 0.1.54 keeps the long `dv_` ids
     it already has, which OpenAI still turns away.
+  - A call's name goes back as one the model's vendor takes (0.1.59,
+    #3002): without the white space round it, and any other name the
+    vendor would refuse (a space or brackets in it, too long, none) as its
+    letters and a hash of the whole, the same on every turn and never an
+    offered tool's. Devin answers a request that holds a refused name with
+    a 400, and a conversation keeps its calls, so one such call ended it.
   - Images must be inline (`data:` URLs). The images a tool returned go
     with its result, as magpie's built-in sends them: a tool message's own
     `image_url` parts, and the ones magpie's gateway puts in the user
@@ -113,6 +119,10 @@ The plugin's `fetch` handles this:
   magpie made over into a chat one get the error and ask again, since
   0.1.58 (#2685). That needs a magpie that names the API the agent speaks
   (`x-magpie-caller-api`).
+- A call's name comes in without the white space round it: Gemini 4 names
+  one " mcp__example__get_item" now and then (0.1.59, #3002). A name of
+  white space alone is no call, and its arguments go nowhere. A turn whose
+  only call has none is an error, told as a reply broken off is.
 - A Gemini model's reply goes back with its thought signature, as the CLI
   sends it: on the prompt with the reply's calls (or its words), with
   `signature_type` "gemini" and the model that wrote it (since 0.1.41).

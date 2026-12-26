@@ -1919,6 +1919,31 @@ function build(chat, uid, key, opts = {}) {
   return encodeRequest(msgs, tools, { max: chat.max_completion_tokens || chat.max_tokens, temperature: chat.temperature, top_p: chat.top_p }, uid, key)
 }
 
+// nameTaken says whether a function may have the name: Google's rule for
+// its Gemini models, Anthropic's for its Claude ones, and OpenAI's, the
+// narrowest, for every other model.
+const nameTaken = (uid, name) => (isGemini(uid) ? /^[A-Za-z_][A-Za-z0-9_.:-]{0,63}$/ : isClaude(uid) ? /^[A-Za-z0-9_-]{1,128}$/ : /^[A-Za-z0-9_-]{1,64}$/).test(name)
+
+// callName is the name a call of the conversation goes to Devin under.
+// Devin answers a name the model's vendor doesn't take with a 400, and the
+// call stays in the conversation, so every turn after it failed (#3002).
+// An offered tool's name goes as it is, and so does any the vendor takes.
+// One with white space around it is the tool it names. Anything else (a
+// space or brackets in it, too long, none at all) becomes a name every
+// vendor takes, with a hash of the one given: the same on every turn, for
+// the prompt cache, and no offered tool's.
+function callName(raw, offered, uid) {
+  if (offered.has(raw)) return raw
+  const given = typeof raw === "string" ? raw.trim() : ""
+  if (offered.has(given) || nameTaken(uid, given)) return given
+  const plain = given.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^[_-]+|[_-]+$/g, "")
+  const word = (/^[A-Za-z]/.test(plain) ? plain : "tool_" + plain).slice(0, 55).replace(/[_-]+$/, "")
+  for (let n = 0; ; n++) {
+    const name = `${word}_${createHash("sha256").update(`${raw ?? ""}${n || ""}`).digest("hex").slice(0, 8)}`
+    if (!offered.has(name)) return name
+  }
+}
+
 // encodeRequest is the GetChatMessage request of msgs, with tools offered
 // and the sampling asked, to the model uid. Its cache keepalive ping
 // (keepalivePing) is the same request, byte for byte, with one more user
@@ -1926,6 +1951,8 @@ function build(chat, uid, key, opts = {}) {
 // (plugins#592): each prompt is encoded once, so both carry the same bytes.
 function encodeRequest(msgs, tools, chat, uid, key) {
   const head = metadata(key).done()
+  const declared = new Set(tools.map((t) => t.name))
+  msgs = msgs.map((m) => (m.calls?.length ? { ...m, calls: m.calls.map((c) => ({ ...c, name: callName(c.name, declared, uid) })) } : m))
   const prompts = msgs.map(encodeMsg)
   // Devin answers "an internal error occurred" to a temperature or top_p of
   // exactly 0 (on every model: its Claude ones and swe-2), where 1e-6 goes
@@ -2154,6 +2181,8 @@ function failure(status, text) {
 // pieces after, then the finish with the usage.
 async function* events(it, uid = "") {
   let tools = -1
+  let nameless = false // a call came with no name, and was left out
+  let dropping = false // what comes now is that call's arguments
   let stop = 0
   let said = 0
   // a Gemini reply's thought signature, to go back with it (thoughts)
@@ -2224,13 +2253,22 @@ async function* events(it, uid = "") {
           else if (g.num === 2) name = dec.decode(g.data ?? new Uint8Array())
           else if (g.num === 3) args += dec.decode(g.data ?? new Uint8Array())
         }
+        // Gemini 4 names a call " mcp__example__get_item" now and then: an
+        // agent knows no such tool, and Devin turns away every later
+        // request that holds the name (#3002). A call named with white
+        // space alone is none, and its arguments are not the call's before
+        // it; an empty name goes on with the open one.
+        const spaces = name
+        name = name.trim()
+        if (name) dropping = false
+        else if (spaces || (tools < 0 && (id || args))) nameless = dropping = true
         if (name) {
           tools++
           const tool = { index: tools, id: id ? outID(id) : "call_" + randomBytes(12).toString("hex"), name }
           own.calls.push(inID(tool.id))
           yield { tool }
         }
-        if (args && tools >= 0) yield { args: { index: tools, text: args } }
+        if (args && tools >= 0 && !dropping) yield { args: { index: tools, text: args } }
       } else if (x.num === 5 && x.wire === 0) stop = x.n
       else if (x.num === 7 && x.wire === 2) {
         for (const g of fields(x.data)) {
@@ -2243,6 +2281,13 @@ async function* events(it, uid = "") {
         counted ||= usage.input + usage.output + usage.cacheWrite + usage.cacheRead > 0
       }
     }
+  }
+  // The turn's only call had no name: nothing for the agent to run, and no
+  // reply that finished. It is told as one broken off is (brokeOff).
+  if (nameless && tools < 0) {
+    const error = { status: 502, message: "the model called a tool without naming it, so no tool ran" }
+    yield said ? { error, cutShort: true, wrote: !!own.text, note: "(The model called a tool without naming it, so no tool ran. Ask again to continue.)" } : { error }
+    return
   }
   if (!said && tools < 0) {
     yield { error: { status: 502, message: "an empty reply (Devin returned no text, reasoning or tool call)" } }
@@ -2449,7 +2494,7 @@ async function complete({ key, server, families, keep, noted = true }, chat, sig
     else if (e.args) ctl.enqueue(chunk({ tool_calls: [{ index: e.args.index, function: { arguments: e.args.text } }] }))
     else if (e.stop) ctl.enqueue(chunk({}, e.stop, { usage: e.usage }))
     else if (e.cutShort && noted) {
-      const note = "(The reply was cut short when Devin closed the stream. Ask again to continue.)"
+      const note = e.note ?? "(The reply was cut short when Devin closed the stream. Ask again to continue.)"
       ctl.enqueue(chunk({ content: (e.wrote ? "\n\n" : "") + note }))
       ctl.enqueue(chunk({}, "stop"))
     } else if (e.error) {
