@@ -275,6 +275,25 @@ test("toolsOf: a declared tool keeps its name; only one colliding with Trae's di
   ])
 })
 
+test("v3Parts: dispatch collisions resolve only the client's own calls (trae2api-hub's case)", async () => {
+  // the client declared both Agent and a tool named client_Agent: Agent's
+  // label is doubled (client_client_Agent), client_Agent keeps its name, and
+  // Trae's own Agent call, another server's and a cloud-run call are dropped
+  const names = ["Agent", "client_Agent"]
+  const tools = names.map((name) => ({ type: "function", function: { name, parameters: { type: "object", properties: {} } } }))
+  expect(toolsOf({ tools }).list[0].tools.map((t) => [t.name, t.full_label])).toEqual([["Agent", "client_client_Agent"], ["client_Agent", "client_Agent"]])
+  const call = (id, name, server = "client", local = true) => ["tool_call", { toolcall_id: id, tool_name: "run_mcp", require_local_execution: local, arguments: JSON.stringify({ server_name: server, tool_name: name, args: {} }) }]
+  const out = await read([
+    ["tool_call", { toolcall_id: "builtin", tool_name: "Agent" }],
+    call("other", "Agent", "other"),
+    call("remote", "Agent", "client", false),
+    call("first", "client_client_Agent"),
+    call("second", "client_Agent"),
+    ["turn_completion", { task_completion: true }],
+  ], tools)
+  expect(out.filter((p) => p.call).map((p) => [p.call.id, p.call.name])).toEqual([["first", "Agent"], ["second", "client_Agent"]])
+})
+
 test("v3Parts: the task's error, an empty turn and a stream cut before its end are errors", async () => {
   expect(await read([["error", { code: 4026, message: "context too long" }]])).toEqual([{ error: "context too long", code: 4026 }])
   const silent = await read([["obtain_context", { contexts: ["chat_memory"] }], ["turn_completion", { task_completion: false }]])

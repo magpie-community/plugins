@@ -3046,7 +3046,7 @@ function ownCharge(record, usage) {
 // is what keeps a real cache hit from reading as a 0% miss.
 async function turnBilling(a, site, session, { usage = null, signal = null, wait = BILLING_WAIT.body, fresh = false } = {}) {
   if (!session) return null
-  const key = (a.uid || a.accountId || "") + "|" + session
+  const key = accountWho(a) + "|" + session
   const before = fresh ? null : (readings.get(key) ?? null)
   const saw = before ? total(before) : null
   // Trae's commercial record updates fields asynchronously: input_token can
