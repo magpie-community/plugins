@@ -111,6 +111,13 @@ One enterprise sign-in has since been seen to name
 from that console (see Usage). The tenant and login-type fields are still
 kept and never sent.
 
+An enterprise seat's sign-in carries no uid or name (the console's
+`userInfo` returns neither). Since 0.2.94 the account a `conversation_id`
+is made for, and the per-account state beside it, come from the id (or
+email) the seat's token names, else its device: two enterprise seats no
+longer share one `conversation_id` (or one remembered console refusal /
+renewal), which Trae answers with 4011 on the second seat to use it.
+
 Such a seat chats on that console, where a chat bills the seat pool. Not
 every tenant's console takes chats: one that answers 4245 marks the
 account, and from then on it chats on the consumer gateway, which takes
