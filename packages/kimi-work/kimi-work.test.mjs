@@ -293,7 +293,9 @@ test('independent QR sign-in launches a private profile and binds its own Work c
     expect(flow).toMatchObject({url:'',method:'auto',opened:true});
     expect(launchArgs).toEqual([`--user-data-dir=${profileDir}`]);
     expect(path.dirname(profileDir)).toBe(profileRoot);
-    expect(fs.statSync(profileDir).mode&0o777).toBe(0o700);
+    // a POSIX mode is no window's: NTFS reports 0o666 for a folder the plugin
+    // made 0o700 (plugins#2404, the class of #1584)
+    if (process.platform !== "win32") expect(fs.statSync(profileDir).mode&0o777).toBe(0o700);
     const result=await flow.callback(undefined,{signal:new AbortController().signal});
     expect(result).toMatchObject({type:'success',source:'kimi-work-profile',profileDir,
       access:'profile-web-token',refresh:'profile-web-refresh'});
