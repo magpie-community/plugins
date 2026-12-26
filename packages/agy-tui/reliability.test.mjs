@@ -6,8 +6,10 @@ import {
   DEFAULT_SLASH_COMMANDS,
   checkPoisonedRequest,
   defuseSlashCommands,
+  guardEdges,
   handle,
   logQuotaFailure,
+  pickerOpen,
   maybeTripPoisonedRequest,
   noticeFailure,
   poisonAccounts,
@@ -55,6 +57,19 @@ describe("slash command defusal and retry-redraw detection", () => {
       list: ["a /plan b"],
       keep: "/\u2060other",
     })
+  })
+
+  // plugins#2005: a leading "/" runs an agy command and a trailing "@" opens
+  // its file picker; both leave the turn with no answer.
+  test("guardEdges keeps agy from taking the message's first / or last @ as its own input", () => {
+    expect(guardEdges("/help me read this")).toBe("\u2060/help me read this")
+    expect(guardEdges("look at this @")).toBe("look at this @\u2060")
+    expect(guardEdges("/help @")).toBe("\u2060/help @\u2060")
+    expect(guardEdges("plain /path and mail@example.com")).toBe("plain /path and mail@example.com")
+    expect(guardEdges("")).toBe("")
+    // the picker the trailing "@" may still draw is closed before Enter
+    expect(pickerOpen("assistant: hello\n  ↑/↓ Navigate · enter Select · tab Complete\n  esc to cancel")).toBe(true)
+    expect(pickerOpen("plain agy screen\nuser: next")).toBe(false)
   })
 
   test("retryingDraw detects active retry countdown spinners and ignores normal progress or quoted text", () => {

@@ -24,6 +24,7 @@ import {
   cloakUser,
   DEFAULT_SLASH_COMMANDS,
   defuseSlashCommands,
+  guardEdges,
   outgoing,
   restoreSlashCommands,
   REWORDED,
@@ -39,6 +40,7 @@ export {
   cloakUser,
   DEFAULT_SLASH_COMMANDS,
   defuseSlashCommands,
+  guardEdges,
   outgoing,
   restoreSlashCommands,
   REWORDED,
@@ -2148,6 +2150,14 @@ export function promptKind(screen) {
   return ""
 }
 
+// pickerOpen is agy's file or command picker at the foot of the screen: the
+// plugin leaves pickers alone as answers, but before Enter it must close one
+// the message's "@" or "/" opened, or the turn never starts (#2005)
+export function pickerOpen(screen) {
+  const foot = String(screen ?? "").split("\n").filter((l) => l.trim()).slice(-4)
+  return foot.some((l) => /^\s*↑\/↓ Navigate · /.test(l) && l.includes("tab Complete"))
+}
+
 const ASKED = {
   approval: "asked to approve one of its own tools",
   question: "asked a question of its own (its ask_question tool)",
@@ -3767,7 +3777,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
       await pick("question", from, (c) => c.n === choice.n)
       if (!/^Write-in/.test(choice.text)) continue
       await waitFor("question", () => /Your answer:/.test(screen), KEY_MS, true)
-      for (const paste of textPastes(defuseSlashCommands(cloakUser(answers[i - 1])), ws)) send({ write: paste })
+      for (const paste of textPastes(guardEdges(defuseSlashCommands(cloakUser(answers[i - 1]))), ws)) send({ write: paste })
       await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
       send({ write: "\r" })
     }
@@ -3947,9 +3957,14 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
         }
       }
       if (!answering) {
-        prompt = defuseSlashCommands(prompt)
+        prompt = guardEdges(defuseSlashCommands(prompt))
         for (const paste of textPastes(prompt, ws)) send({ write: paste })
         await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
+        // a trailing "@" may still draw the file picker after the joiner
+        if (pickerOpen(screen)) {
+          send({ write: "\x1b" })
+          await new Promise((r) => setTimeout(r, 50))
+        }
         send({ write: "\r" })
       }
       // agy has the message once it is in a turn, or its transcript has it
@@ -4183,7 +4198,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
                 await waitFor("attachment", () => attached(screen) >= sent, attachTimeout())
               }
             }
-            const safe = defuseSlashCommands(pieces[i].includes("\x1b[201~") ? pieces[i].replaceAll("\x1b[201~", "") : pieces[i])
+            const safe = guardEdges(defuseSlashCommands(pieces[i].includes("\x1b[201~") ? pieces[i].replaceAll("\x1b[201~", "") : pieces[i]))
             for (const paste of textPastes(safe, ws)) send({ write: paste })
             await waitFor("paste rendered", () => promptHasInput(screen) || !ids.every((id) => pending.has(id)), KEY_MS).catch((error) => {
               if (error?.status !== 504) throw error
