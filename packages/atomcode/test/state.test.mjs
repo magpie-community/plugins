@@ -142,6 +142,37 @@ test("state store persists models, quota, errors and a private atomic file", asy
   assert.equal(account.selfCheck.ms, 2);
 });
 
+test("sanitizeState 保留脱敏后的错误请求详情并剔除额外字段", () => {
+  const state = sanitizeState({
+    accounts: {
+      [accountDigest("42")]: {
+        digest: accountDigest("42"),
+        lastError: {
+          category: "forbidden",
+          status: 403,
+          message: "HTTP 403",
+          url: "https://llm-api.atomgit.com/v1/chat/completions",
+          method: "POST",
+          requestHeaders: "authorization: xxxxx\nuser-agent: atomcode/5.3.1",
+          requestBody: '{"model":"glm5.3-flash"}',
+          responseBody: "Forbidden: policy disabled",
+          stack: "secret-stack",
+          prompt: "private prompt",
+        },
+      },
+    },
+  });
+  const error = state.accounts[accountDigest("42")].lastError;
+  assert.equal(error.status, 403);
+  assert.equal(error.url, "https://llm-api.atomgit.com/v1/chat/completions");
+  assert.equal(error.method, "POST");
+  assert.match(error.requestHeaders, /user-agent: atomcode\/5\.3\.1/);
+  assert.equal(error.requestBody, '{"model":"glm5.3-flash"}');
+  assert.equal(error.responseBody, "Forbidden: policy disabled");
+  assert.equal(error.stack, undefined);
+  assert.equal(error.prompt, undefined);
+});
+
 test("a corrupt state file is ignored and replaced by the next write", async () => {
   const directory = await mkdtemp(join(tmpdir(), "atomcode-state-corrupt-"));
   const path = join(directory, STATE_FILE_NAME);

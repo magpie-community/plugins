@@ -107,6 +107,61 @@ test("snapshot exposes only redacted persisted account data", async () => {
   assert.doesNotMatch(JSON.stringify(snapshot), /access|refresh|email/i);
 });
 
+test("snapshot and page expose redacted request/response details for the last error", async () => {
+  const snapshot = await diagnosticsSnapshot({
+    state: {
+      version: 1,
+      accounts: {
+        abcdef0123456789: {
+          digest: "abcdef0123456789",
+          lastError: {
+            category: "forbidden",
+            status: 403,
+            message: "access disabled by request policy",
+            url: "https://llm-api.atomgit.com/v1/chat/completions",
+            method: "POST",
+            requestHeaders: "authorization: xxxxx\nuser-agent: atomcode/5.3.1",
+            requestBody: '{"model":"glm5.3-flash"}',
+            responseBody: "Forbidden: access disabled by request policy",
+            stack: "secret-stack",
+          },
+        },
+      },
+    },
+  });
+  const error = snapshot.lastError;
+  assert.equal(error.status, 403);
+  assert.equal(error.url, "https://llm-api.atomgit.com/v1/chat/completions");
+  assert.equal(error.method, "POST");
+  assert.match(error.requestHeaders, /authorization: xxxxx/);
+  assert.match(error.requestHeaders, /user-agent: atomcode\/5\.3\.1/);
+  assert.equal(error.requestBody, '{"model":"glm5.3-flash"}');
+  assert.equal(error.responseBody, "Forbidden: access disabled by request policy");
+  assert.equal(error.stack, undefined);
+
+  const html = await readFile(new URL("../page/diagnostics.html", import.meta.url), "utf8");
+  for (const id of [
+    "last-error-url",
+    "last-error-request-headers",
+    "last-error-request-body",
+    "last-error-status",
+    "last-error-response-body",
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `${id} is rendered on the page`);
+  }
+  const app = await readFile(new URL("../page/app.js", import.meta.url), "utf8");
+  for (const key of [
+    "reportErrorUrl",
+    "reportErrorRequestHeaders",
+    "reportErrorRequestBody",
+    "reportErrorStatus",
+    "reportErrorResponseBody",
+  ]) {
+    assert.ok(app.includes(key), `${key} is included in the redacted report`);
+  }
+  assert.match(app, /reportDetail\(lines, text\.reportErrorRequestHeaders, data\.lastError\.requestHeaders\)/);
+});
+
 test("loopback service serves a read-only page and token-gated APIs", async () => {
   const directory = await mkdtemp(join(tmpdir(), "atomcode-diagnostics-"));
   const stateStore = createStateStore({ directory });
