@@ -61,10 +61,11 @@ upstream revision is documented in `THIRD_PARTY_NOTICES.md`.
 
 ## Gateway reads
 
-The service reads `GET /v1/models` with `X-Magpie-Drawers: 1` for Magpie's
-provider-qualified catalog, including when its client-facing list uses bare
-IDs only. Fingerprint uses the returned IDs for sampling and filters out
-`group/` entries and image-only models.
+The service reads `GET /v1/models` with `X-Magpie-Drawers: 1` and
+`User-Agent: magpie` for Magpie's provider-qualified catalog and routing-group
+metadata, including when its client-facing list uses bare IDs only. Fingerprint
+uses the returned IDs for sampling and filters out routing groups and image-only
+models. It validates batch targets against a fresh catalog before sampling.
 
 It reads `GET /v1/magpie/quotas?kept=1` for cached subscription account labels. The
 `kept=1` form does not ask vendors for a fresh quota reading. Account rows are

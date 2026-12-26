@@ -126,6 +126,96 @@ test('requests the full provider catalog when Magpie lists bare IDs only', async
   }
 });
 
+test('rejects confirmed routing groups and cannot sample from a stale catalog', async () => {
+  const target = 'auto/maker/model';
+  const primary = { id: 'vendor/maker/model', owned_by: 'vendor' };
+  let mode: 'provider' | 'group' | 'offline' = 'provider';
+  let sampleRequests = 0;
+  const dir = await mkdtemp(join(tmpdir(), 'fingerprint-routing-group-'));
+  const gateway = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      const { pathname } = new URL(req.url);
+      if (pathname === '/v1/models') {
+        if (mode === 'offline') return new Response(null, { status: 502 });
+        const peer =
+          req.headers.get('User-Agent') === 'magpie' && req.headers.get('X-Magpie-Drawers') === '1';
+        const rows =
+          mode === 'provider'
+            ? [{ id: target, owned_by: 'auto', magpie_by: 'routing group' }]
+            : [
+                {
+                  id: target,
+                  owned_by: 'vendor',
+                  ...(peer ? { magpie_by: 'routing group', magpie_cards: ['vendor'] } : {}),
+                },
+                ...(peer
+                  ? [
+                      { id: 'auto/without-cards', owned_by: 'vendor', magpie_by: 'routing group' },
+                      { id: 'auto/empty-cards', owned_by: 'vendor', magpie_cards: [] },
+                    ]
+                  : []),
+              ];
+        return Response.json({ data: [primary, { id: 'group/fast' }, ...rows] });
+      }
+      if (req.method === 'POST') sampleRequests++;
+      return Response.json({ data: [] });
+    },
+  });
+  let service: Awaited<ReturnType<typeof startServer>> | undefined;
+  try {
+    await mkdir(join(dir, 'ui'));
+    await writeFile(join(dir, 'ui/index.html'), '<head></head>');
+    await writeFile(join(dir, 'reference.bin'), cacheFixture());
+    service = await startServer({
+      port: 0,
+      dataDir: dir,
+      uiDir: join(dir, 'ui'),
+      gateway: `http://127.0.0.1:${gateway.port}`,
+      autoCheckBank: false,
+    });
+    const base = `http://127.0.0.1:${service.port}`;
+    const html = await (await fetch(base)).text();
+    const token = JSON.parse(html.match(/window\.__FINGERPRINT__=(.*?)<\/script>/)![1]).token;
+    const api = (path: string, config?: object) =>
+      fetch(`${base}/api/${path}`, {
+        method: config ? 'POST' : 'GET',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: config && JSON.stringify(config),
+      });
+    const config = {
+      targets: [{ model: target }],
+      api: 'auto',
+      effort: '',
+      serviceTier: 'default',
+      strict: false,
+      targetParallel: 1,
+      sampleParallel: 3,
+      deadlineSeconds: 10,
+    };
+
+    const boot = await (await api('bootstrap')).json();
+    expect(boot.models.map((model: { id: string }) => model.id)).toEqual([primary.id, target]);
+    mode = 'offline';
+    const unavailable = await api('jobs', config);
+    expect(unavailable.status).toBe(503);
+    expect((await unavailable.json()).error).toContain('Magpie model catalog returned HTTP 502');
+    mode = 'group';
+    const stale = await api('jobs', config);
+    expect(stale.status).toBe(400);
+    expect((await stale.json()).error).toContain(`unknown model: ${target}`);
+    const { models } = await (await api('models')).json();
+    expect(models.map((model: { id: string }) => model.id)).toEqual([primary.id]);
+    expect(await (await api('jobs')).json()).toEqual([]);
+    expect(sampleRequests).toBe(0);
+  } finally {
+    await service?.close();
+    gateway.stop(true);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 // fetch refuses a header value that isn't ASCII (StockRabbit's 北冥,
 // plugins#615): such a name goes percent-encoded, an ASCII one as it is
 test('X-Magpie-Account carries a name that is not ASCII percent-encoded', async () => {

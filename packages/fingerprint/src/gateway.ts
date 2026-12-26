@@ -53,8 +53,8 @@ export class Gateway {
   async catalog(): Promise<{ models: Model[]; accounts: Account[] }> {
     const res = await fetch(`${this.url}/v1/models`, {
       // Magpie's peer catalog keeps provider-qualified IDs even in Bare IDs Only mode.
-      // It also includes image models, which we filter below.
-      headers: this.headers({ 'X-Magpie-Drawers': '1' }),
+      // The peer user agent also keeps routing-group metadata on remote gateway reads.
+      headers: this.headers({ 'X-Magpie-Drawers': '1', 'User-Agent': 'magpie' }),
       signal: AbortSignal.timeout(5000),
       redirect: 'error',
     });
@@ -73,6 +73,13 @@ export class Gateway {
       if (typeof id !== 'string' || id.startsWith('group/') || seen.has(id)) continue;
       const separator = id.indexOf('/');
       if (separator < 1 || separator === id.length - 1) continue;
+      // A real provider can be named "auto". Use Magpie's group metadata.
+      if (
+        id.startsWith('auto/') &&
+        (Array.isArray(m.magpie_cards) ||
+          (m.magpie_by === 'routing group' && m.owned_by !== 'auto'))
+      )
+        continue;
       if (m.kind === 'image') continue;
       if (/^(embedding|image|audio)(_|$)/.test(m.type || '')) continue;
       if (
