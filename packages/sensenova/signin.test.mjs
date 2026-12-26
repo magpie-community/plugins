@@ -320,3 +320,99 @@ test("a Windows session whose DPAPI refuses still refreshes, storing plaintext a
     _setCryptoForTests(null)
   }
 })
+
+test("an invalid_grant on an account with an API key stays silent and keeps the account alive", async () => {
+  f = fakeSenseNova()
+  let tokenCalls = 0
+  f.route("POST " + TOKEN_PATH, (r) => {
+    tokenCalls++
+    if (r.form?.refresh_token === "dead-with-key") return json({ error: "invalid_grant" }, 400)
+    return json({ access_token: "jwt-new", refresh_token: "fresh-r2", expires_in: 10800 })
+  })
+  const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const acct = {
+    type: "oauth",
+    access: "old",
+    refresh: "dead-with-key",
+    expires: Date.now() + 1000,
+    tokenHost: "password",
+    apiKey: "sk-keep-me",
+  }
+  expect(await p.auth.refresh(acct)).toBeUndefined()
+  expect(tokenCalls).toBe(1)
+  // Subsequent refresh calls with the same spent token do not hit the vendor again
+  expect(await p.auth.refresh(acct)).toBeUndefined()
+  expect(tokenCalls).toBe(1)
+  // Re-signing in with a new refresh token clears the hold automatically
+  const renewed = await p.auth.refresh({ ...acct, refresh: "fresh-r" })
+  expect(await unseal(renewed.refresh)).toBe("fresh-r2")
+  expect(tokenCalls).toBe(2)
+})
+
+test("an invalid_grant on a browser account with an API key skips headless recovery and stays silent", async () => {
+  f = fakeSenseNova()
+  let tokenCalls = 0
+  f.route("POST " + TOKEN_PATH, () => {
+    tokenCalls++
+    return json({ error: "invalid_grant" }, 400)
+  })
+  const origLaunch = _internal.startLoginCapture
+  let launches = 0
+  _internal.startLoginCapture = async () => {
+    launches++
+    throw new Error("headless recovery must not launch when an API key is present")
+  }
+  try {
+    const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const browserSession = await _internal.seal(
+      JSON.stringify([{ name: "sso", value: "v1", domain: "127.0.0.1", path: "/" }]),
+    )
+    const acct = {
+      type: "oauth",
+      access: "old",
+      refresh: "dead-browser-with-key",
+      expires: Date.now() + 1000,
+      tokenHost: "browser",
+      browserSession,
+      apiKey: "sk-keep-me",
+    }
+    expect(await p.auth.refresh(acct)).toBeUndefined()
+    expect(tokenCalls).toBe(1)
+    expect(launches).toBe(0)
+    expect(await p.auth.refresh(acct)).toBeUndefined()
+    expect(tokenCalls).toBe(1)
+  } finally {
+    _internal.startLoginCapture = origLaunch
+  }
+})
+
+test("optional API key prompts accept pasted Bearer keys and mark required: false", async () => {
+  const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
+  for (const m of p.auth.methods.filter((x) => x.type === "oauth")) {
+    const pr = (m.prompts ?? []).find((x) => x.key === "apiKey")
+    expect(pr).toBeTruthy()
+    expect(pr.required).toBe(false)
+    expect(pr.validate("")).toBeUndefined()
+    expect(pr.validate("Bearer sk-test-123")).toBeUndefined()
+    expect(pr.validate("not-a-key")).toBeTruthy()
+  }
+})
+
+test("sign-in methods and prompts carry bounded zh/zh-TW translations beside English defaults", async () => {
+  const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
+  expect(p.auth.methods.length).toBe(3)
+  for (const m of p.auth.methods) {
+    expect(typeof m.label).toBe("string")
+    expect(m.label.length).toBeGreaterThan(0)
+    expect(m.labels?.zh?.length).toBeGreaterThan(0)
+    expect(m.labels?.["zh-TW"]?.length).toBeGreaterThan(0)
+    expect(m.labels.zh.length).toBeLessThanOrEqual(300)
+    expect(m.labels["zh-TW"].length).toBeLessThanOrEqual(300)
+    for (const pr of m.prompts ?? []) {
+      expect(pr.messages?.zh?.length).toBeGreaterThan(0)
+      expect(pr.messages?.["zh-TW"]?.length).toBeGreaterThan(0)
+      expect(pr.messages.zh.length).toBeLessThanOrEqual(300)
+      expect(pr.messages["zh-TW"].length).toBeLessThanOrEqual(300)
+    }
+  }
+})
