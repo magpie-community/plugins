@@ -1212,13 +1212,18 @@ function chatRequestsSearch(chat) {
 // the account's membership. The CLI JWT is also the website's dashboard
 // session, as botUsage builds it. undefined when the summary says nothing
 // this can show, so a failed read stays an empty card, as before.
+// The team rides in the query (plugins#2951): without it the dashboard answers
+// for the account's default web team, which on an account in several teams is
+// not the one requests are billed to (x-cursor-team-id), so one team's spend
+// was read as another's and a used-up default team showed the account as spent.
 async function enterpriseUsage(tok, includedOnly = false) {
   try {
     const subject = JSON.parse(Buffer.from(tok.split(".")[1], "base64url").toString()).sub
     if (typeof subject !== "string") return undefined
     const user = subject.split("|").filter(Boolean).at(-1)
     if (!user || !/^[a-zA-Z0-9._-]+$/.test(user)) return undefined
-    const res = await fetch(WEBSITE + "/api/usage-summary", {
+    const team = await activeTeamId(tok)
+    const res = await fetch(WEBSITE + "/api/usage-summary" + (team ? "?teamId=" + team : ""), {
       method: "GET",
       headers: {
         Accept: "application/json",
