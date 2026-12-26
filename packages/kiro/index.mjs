@@ -1432,7 +1432,11 @@ function imageFormat(mediaType) {
 // addImage puts an Anthropic image block in images as Kiro takes it: the
 // bytes inline. One named only by a URL has no bytes to send and is left out.
 function addImage(images, p) {
-  if (p.source?.type === "base64" && p.source.data) images.push({ format: imageFormat(p.source.media_type), source: { bytes: p.source.data } })
+  if (p.source?.type === "base64" && p.source.data) {
+    const image = { format: imageFormat(p.source.media_type), source: { bytes: p.source.data } }
+    images.push(image)
+    return image
+  }
 }
 
 // ---- images over Kiro's size limit ---------------------------------------------------
@@ -1819,12 +1823,22 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
     const u = user()
     u.images = []
     const results = []
+    const resultText = new Map()
+    // AI SDK clients (OpenCode) put a tool's image after its result, not in
+    // it: `tool_result`, "Attached media from tool result:", then an image.
+    // It belongs to that result, or a later step drops it without saying so.
+    let attached = false
+    let attachedTo = null
     for (const p of parts) {
       if (p?.type === "text") {
         if (p.text) texts.push(p.text)
+        attached = p.text === "Attached media from tool result:"
       } else if (p?.type === "document") texts.push(documentText(p))
-      else if (p?.type === "image") addImage(u.images, p)
-      else if (p?.type === "tool_result") {
+      else if (p?.type === "image") {
+        const image = addImage(u.images, p)
+        if (image && attached && results.length) (attachedTo ??= new Map()).set(results.at(-1), [...(attachedTo.get(results.at(-1)) ?? []), image])
+      } else if (p?.type === "tool_result") {
+        attached = false
         let out = textOf(p.content)
         if (out.length > RESULT_LIMIT) out = out.slice(0, RESULT_LIMIT) + "\n… (cut)"
         // a tool's images (a screenshot, Codex's view_image, Claude Code's
@@ -1834,9 +1848,17 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
         const images = u.images.slice(before)
         const text = images.length ? joinNonEmpty(out, imagesSaid(images.length, images.length)) : out || "(no output)"
         const result = { toolUseId: toolID(p.tool_use_id), status: p.is_error ? "error" : "success", content: [{ text }] }
+        resultText.set(result, out)
         if (images.length) toolImages.set(result, { text: out, images })
         results.push(result)
       }
+    }
+    for (const [r, images] of attachedTo ?? []) {
+      const t = toolImages.get(r)
+      const text = t?.text ?? resultText.get(r) ?? ""
+      const all = [...(t?.images ?? []), ...images]
+      toolImages.set(r, { text, images: all })
+      r.content = [{ text: joinNonEmpty(text, imagesSaid(all.length, all.length)) }]
     }
     u.content = texts.join("\n\n")
     if (results.length) u.userInputMessageContext = { toolResults: results }
