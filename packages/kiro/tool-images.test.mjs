@@ -131,3 +131,28 @@ test("a user's own image later on: the Read's image isn't sent again, and its re
   const s = sent(r)
   expect(resultOf(s, "toolu_a").content).toEqual([{ text: "(this tool returned an image, no longer attached; call the tool again to see it)" }])
 })
+
+// OpenCode's AI SDK puts a tool's image after the result, as its own block:
+// tool_result, "Attached media from tool result:", image (#3010). Without the
+// image counted on the result, an older step dropped it silently.
+const openCodeRead = (...calls) => ({
+  model: "claude-sonnet-5.6",
+  messages: [
+    { role: "user", content: [{ type: "text", text: "Read a.png then b.png" }] },
+    ...calls.flatMap(([id, data]) => [
+      { role: "assistant", content: [{ type: "tool_use", id, name: "Read", input: { file_path: `/${id}.png` } }] },
+      { role: "user", content: [
+        { type: "tool_result", tool_use_id: id, content: `Image read successfully: ${id}.png [image/png]` },
+        { type: "text", text: "Attached media from tool result:" },
+        { type: "image", source: { type: "base64", media_type: "image/png", data } },
+      ] },
+    ]),
+  ],
+  tools: [{ name: "Read", description: "Reads a file.", input_schema: { type: "object", properties: { file_path: { type: "string" } } } }],
+})
+
+test("OpenCode's sibling tool image is counted on its result, and says when it is no longer sent", () => {
+  const s = sent(openCodeRead(["toolu_a", PNG], ["toolu_b", JPG]))
+  expect(resultOf(s, "toolu_a").content).toEqual([{ text: "Image read successfully: toolu_a.png [image/png]\n\n(this tool returned an image, no longer attached; call the tool again to see it)" }])
+  expect(resultOf(s, "toolu_b").content).toEqual([{ text: "Image read successfully: toolu_b.png [image/png]\n\n(this tool returned an image, attached to this message)" }])
+})
