@@ -363,6 +363,158 @@ function vendorSaid(payload, fallback, text, secret) {
   return more ? `${said}：${more}` : said
 }
 
+// ---- Upstream 403 classification & per-account cooldowns --------------------
+//
+// An empty HTTP 403 is an edge/WAF refusal, not Raccoon's model-service denial
+// (200114), and neither is an expired sign-in. They stay 403 and never refresh
+// or retry. The account is rested here so a host that asks again at once does
+// not turn one refusal into a burst; the first truly concurrent batch can still
+// get through before the refusal has been recorded.
+const NO_SERVICE_CODE = 200114
+const DENIED_CATEGORY = Object.freeze({
+  EDGE: "upstream_edge_denied",
+  MODEL_SERVICE: "upstream_model_service_denied",
+  BODY_UNREADABLE: "upstream_body_unreadable",
+})
+const DENIED_COOLDOWN_MS = Object.freeze({
+  [DENIED_CATEGORY.EDGE]: 60_000,
+  [DENIED_CATEGORY.MODEL_SERVICE]: 5 * 60_000,
+})
+const DENIED_MAX_ACCOUNTS = 32
+const deniedCooldowns = new Map()
+
+// Only short opaque trace ids are copied. Upstream headers are never logged,
+// and values that could be a token or URL are not echoed.
+function requestIdOf(res) {
+  for (const name of ["x-request-id", "x-correlation-id", "x-amzn-requestid"]) {
+    const value = String(res?.headers?.get?.(name) ?? "").trim()
+    if (/^[A-Za-z0-9_-]{8,128}$/.test(value) && !/^eyJ/i.test(value)) return value
+  }
+  return undefined
+}
+
+function plainSaid(text) {
+  const head = String(text ?? "").trim().slice(0, 16384)
+  return head
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+function safeVendorSaid(payload, fallback, text, secret) {
+  const fromJson = vendorErrorText(payload, "")
+  const raw = decodeHtmlEntities(fromJson || replySaid(text, secret) || fallback)
+  const said = maskSaid(plainSaid(raw), secret)
+  return plainSaid(said) || fallback
+}
+
+function unreadableDenied(res) {
+  return {
+    category: DENIED_CATEGORY.BODY_UNREADABLE,
+    message: `HTTP 403 [${DENIED_CATEGORY.BODY_UNREADABLE}] 无法读取上游响应正文`,
+    requestId: requestIdOf(res),
+  }
+}
+
+// classify403 reads only a clone, and only for a 403. A successful stream is
+// never touched. null means an ordinary 403 that keeps Raccoon's original answer.
+async function classify403(res, secret = "", textOverride) {
+  if (res?.status !== 403) return null
+  let text = ""
+  if (textOverride !== undefined) {
+    text = String(textOverride ?? "")
+  } else {
+    try {
+      text = await res.clone().text()
+    } catch {
+      return unreadableDenied(res)
+    }
+  }
+  const requestId = requestIdOf(res)
+  if (!text.trim()) {
+    return {
+      category: DENIED_CATEGORY.EDGE,
+      message: `HTTP 403 [${DENIED_CATEGORY.EDGE}] 上游边缘节点拒绝请求（空响应）`,
+      requestId,
+    }
+  }
+  let payload = null
+  try {
+    payload = JSON.parse(text)
+  } catch {}
+  const modelService = [payload?.code, payload?.error?.code].some(
+    (code) => code != null && String(code).trim() === String(NO_SERVICE_CODE),
+  )
+  if (!modelService) return null
+  const said = safeVendorSaid(payload, "当前请求无权访问模型服务", text, secret)
+  return {
+    category: DENIED_CATEGORY.MODEL_SERVICE,
+    upstreamCode: NO_SERVICE_CODE,
+    message: `HTTP ${res.status} [${NO_SERVICE_CODE}] 上游拒绝模型服务：${said}`,
+    requestId,
+  }
+}
+
+function deniedError(denied, extra = {}) {
+  const err = new Error(denied.message)
+  err.status = 403
+  err.category = denied.category
+  err.code = denied.upstreamCode ?? denied.category
+  if (denied.requestId) err.requestId = denied.requestId
+  return Object.assign(err, extra)
+}
+
+function deniedResponse(denied, signInState, extra = {}) {
+  const remaining = Math.max(0, Number(extra.cooldownRemainingMs) || 0)
+  const message = remaining > 0 ? `${denied.message}（账号冷却中，约 ${Math.ceil(remaining / 1000)} 秒后可探测）` : denied.message
+  const error = {
+    message,
+    type: denied.category,
+    code: denied.upstreamCode ?? denied.category,
+    category: denied.category,
+  }
+  if (denied.upstreamCode != null) error.upstream_code = denied.upstreamCode
+  if (denied.requestId) error.request_id = denied.requestId
+  if (extra.cooldownUntil) error.cooldown_until = new Date(extra.cooldownUntil).toISOString()
+  if (remaining > 0) error.cooldown_remaining_ms = remaining
+  return new Response(JSON.stringify({ error }), {
+    status: 403,
+    headers: {
+      "Content-Type": "application/json",
+      "X-Magpie-Sign-In": signInState,
+    },
+  })
+}
+
+function activeDenied(accountKey, now = Date.now()) {
+  if (!accountKey) return null
+  const kept = deniedCooldowns.get(accountKey)
+  if (!kept) return null
+  if (kept.until <= now) {
+    if (deniedCooldowns.get(accountKey) === kept) deniedCooldowns.delete(accountKey)
+    return null
+  }
+  return kept
+}
+
+function noteDenied(accountKey, denied, now = Date.now()) {
+  if (!accountKey) return null
+  const cooldownMs = DENIED_COOLDOWN_MS[denied.category]
+  if (!cooldownMs) return null
+  const previous = deniedCooldowns.get(accountKey)
+  if (previous && previous.until > now + cooldownMs) return previous
+  const kept = { ...denied, cooldownMs, until: now + cooldownMs }
+  deniedCooldowns.delete(accountKey)
+  deniedCooldowns.set(accountKey, kept)
+  while (deniedCooldowns.size > DENIED_MAX_ACCOUNTS) deniedCooldowns.delete(deniedCooldowns.keys().next().value)
+  return kept
+}
+
+function clearDenied(accountKey) {
+  if (accountKey) deniedCooldowns.delete(accountKey)
+}
+
 // ---- Desktop auth.json (read-only) ------------------------------------------
 //
 // The desktop app has moved this file between releases. Builds that keep a
@@ -760,12 +912,15 @@ const kinds = new Set()
 const kindsWait = { ms: 150 }
 
 // accountKeyOf names the account a sign-in belongs to without keeping its
-// token: the account's own id or uid when the record has one, else a digest of
-// the access token (a record with neither, and a token renewed in between).
+// token: the account's own id or uid when the record has one, the JWT's user id
+// when only the token names it, else a digest of the access token. A renewed
+// token therefore does not lose the account's cooldown or catalog.
 function accountKeyOf(a) {
   const id = String(a?.accountId ?? a?.uid ?? "").trim()
   if (id) return id
   const access = stripBearer(a?.access ?? "")
+  const claimsId = extractUserId(decodeJwtClaims(access))
+  if (claimsId) return claimsId
   return access ? createHash("sha256").update(access).digest("hex").slice(0, 16) : ""
 }
 
@@ -1061,39 +1216,38 @@ function parseCatalog(payload) {
 // "当前请求无权访问模型服务": on 2026-12-23 six accounts and Raccoon's own
 // desktop client stopped getting a catalog while the balance, the sign-in and
 // the account's other routes all answered 200 (plugins#2917). It is not the
-// 429 family (200108 a rate limit, 200109 a restriction), so no account is
-// rested for it: the read is told apart from a broken answer and the vendor's
-// own words are kept.
-const NO_SERVICE_CODE = 200114
+// 429 family (200108 a rate limit, 200109 a restriction). The shared classifier
+// above keeps its wording and rests only this account; an empty 403 is the
+// separate edge refusal.
 
 // catalogSaid is the refusal last logged, so a listing refreshed every few
 // minutes doesn't repeat one line each time (plugins#2917).
 let catalogSaid = ""
 
-// refusedCatalog is the error for an answer that is no catalog: Raccoon's
-// 200114 and its words when it declined to serve the model list, the status
-// alone for any other. The list is what a user takes for the plugin working,
-// so the message says which side refused.
-async function refusedCatalog(res) {
-  let text = ""
-  try {
-    text = await res.clone().text()
-  } catch {}
-  let payload = null
-  try {
-    payload = JSON.parse(text)
-  } catch {}
-  const code = [payload?.code, payload?.error?.code].find((c) => c != null && String(c).trim() === String(NO_SERVICE_CODE))
-  if (code != null) {
-    const said = vendorErrorText(payload, "当前请求无权访问模型服务")
-    return new Error(`HTTP ${res.status} [${NO_SERVICE_CODE}] 上游拒绝模型服务：${said}`)
+// refusedCatalog is the error for an answer that is no catalog. Classified 403s
+// carry their category and per-account cooldown; every other failure keeps the
+// catalog's existing status-only wording.
+async function refusedCatalog(res, token = "", accountKey = "") {
+  if (res.status === 403) {
+    const denied = await classify403(res, token)
+    if (denied) return deniedError(noteDenied(accountKey, denied) || denied)
   }
-  return new Error(`HTTP ${res.status}`)
+  const err = new Error(`HTTP ${res.status}`)
+  err.category = "upstream_catalog_failed"
+  return err
 }
 
 async function fetchLiveModels(token, accountKey = "", { refresh = false } = {}) {
   const base = llmBase()
   const key = catalogKey(base, accountKey)
+  const denied = activeDenied(accountKey)
+  if (denied) {
+    throw deniedError(denied, {
+      cooldownMs: denied.cooldownMs,
+      cooldownUntil: denied.until,
+      cooldownRemainingMs: Math.max(0, denied.until - Date.now()),
+    })
+  }
   const kept = catalogs.get(key)
   if (!refresh && kept && Date.now() - kept.at < CATALOG_TTL_MS) {
     noteKind(kept.models)
@@ -1109,7 +1263,7 @@ async function fetchLiveModels(token, accountKey = "", { refresh = false } = {})
       signal: AbortSignal.timeout(10_000),
     })
     if (!res.ok) {
-      const refused = await refusedCatalog(res)
+      const refused = await refusedCatalog(res, token, accountKey)
       if (refused.message !== catalogSaid) {
         catalogSaid = refused.message
         console.warn(`raccoon: the account's model list was refused (${refused.message}); serving the built-in list until it reads`)
@@ -1120,6 +1274,7 @@ async function fetchLiveModels(token, accountKey = "", { refresh = false } = {})
     const models = parseCatalog(payload)
     if (!models.length) throw new Error("empty catalog")
     catalogSaid = ""
+    clearDenied(accountKey)
     noteKind(models)
     keepCatalog(key, models)
     return models
@@ -1170,8 +1325,8 @@ async function warmCatalog(token, accountKey = "") {
   if (!w.pending) {
     if (Date.now() < w.retryAt) return
     w.pending = fetchLiveModels(token, accountKey)
-      .catch(() => {
-        w.retryAt = Date.now() + WARM_RETRY_MS
+      .catch((e) => {
+        w.retryAt = Date.now() + (Number(e?.cooldownMs) || WARM_RETRY_MS)
       })
       .finally(() => {
         w.pending = null
@@ -1471,11 +1626,21 @@ async function apiGetJson(path, token, extraHeaders = {}, method = "GET") {
     },
     signal: AbortSignal.timeout(20_000),
   })
-  const text = await res.text()
+  let text = ""
+  try {
+    text = await res.text()
+  } catch (e) {
+    if (res.status === 403) throw deniedError(unreadableDenied(res))
+    throw e
+  }
   let payload = {}
   try {
     payload = JSON.parse(text) ?? {}
   } catch {}
+  if (res.status === 403) {
+    const denied = await classify403(res, stripBearer(token), text)
+    if (denied) throw deniedError(denied)
+  }
   if (res.status === 401) {
     const err = new Error(vendorSaid(payload, "登录态已过期", text, stripBearer(token)))
     err.status = 401
@@ -1609,7 +1774,7 @@ async function availablePoints(token) {
       // past expire_at but not swept yet, so it is the authoritative "free
       // credits still left"; the bills only say when the next slice expires.
       const d = Number(points?.daily_points)
-      return { avail: Math.floor(n), daily: Number.isFinite(d) ? Math.floor(d) : null }
+      return { avail: Math.floor(n), daily: Number.isFinite(d) ? Math.floor(d) : null, claim: "" }
     }
     first = new Error("balance has no available_points")
   } catch (e) {
@@ -1625,7 +1790,7 @@ async function availablePoints(token) {
   }
   const n = Number(info?.available_points)
   if (!Number.isFinite(n)) throw first
-  return { avail: Math.floor(n), daily: null }
+  return { avail: Math.floor(n), daily: null, claim: dailyClaimOf(info) }
 }
 
 // topBalance holds, per account and per set of grants, the highest balance
@@ -1704,12 +1869,32 @@ async function queryUsage(token, account = "") {
   ])
 
   const avail = pool.avail
+  const today = beijingTodayKey()
+  const checkedAt = new Date().toISOString()
 
-  // a daily_grant created today is the day's credits claimed: the claim
-  // button (CLAIM_ACTION) goes, without waiting for the next day's check-in
-  if (claimWaitsToday(account) && Array.isArray(bills?.items)) {
-    const today = beijingTodayKey()
-    if (bills.items.some((x) => String(x?.biz_type ?? "") === "daily_grant" && isCheckinGrantBill(x, today))) setClaimWait(account, "")
+  // The claim state reuses the bills and the persisted check-in observation.
+  // setting_info is used only when the balance read already had to call it.
+  const dailyGrantToday = Array.isArray(bills?.items) && bills.items.some(
+    (item) => String(item?.biz_type ?? "") === "daily_grant" && isCheckinGrantBill(item, today),
+  )
+  if (dailyGrantToday && claimWaitsToday(account)) setClaimWait(account, "")
+  const settingClaim = pool.claim || ""
+  if (!dailyGrantToday && settingClaim === "claimable") setClaimWait(account, today)
+  else if (settingClaim === "claimed") setClaimWait(account, "")
+  const waiting = claimWaitsToday(account)
+  const claimStatus = dailyGrantToday || settingClaim === "claimed"
+    ? "claimed"
+    : waiting || settingClaim === "claimable" ? "claimable" : "unknown"
+  const claimSource = dailyGrantToday
+    ? "bills"
+    : settingClaim ? "setting_info" : waiting ? "claimWaiting" : "unknown"
+  const dailyClaim = {
+    status: claimStatus,
+    date: today,
+    deadline: new Date(`${today}T15:59:59.999Z`).toISOString(),
+    url: CLAIM_PAGE,
+    source: claimSource,
+    checkedAt,
   }
 
   // entitlement_info answers 403 too (plugins #520): an unread plan is
@@ -1850,12 +2035,14 @@ async function queryUsage(token, account = "") {
       ...(proEnable && expireAt ? { until: new Date(expireAt).toISOString() } : {}),
       balance: `${avail} credits`,
       windows,
+      dailyClaim,
     }
   }
   return {
     ...(plan ? { plan } : {}),
     ...(proEnable && expireAt ? { until: new Date(expireAt).toISOString() } : {}),
     windows,
+    dailyClaim,
   }
 }
 
@@ -1972,6 +2159,32 @@ const CLAIM_OPENED = {
   },
 }
 
+// A claim click must say which plugin account to match in the browser without
+// exposing a full phone, name or account id. It reads only the auth record.
+function accountHintOf(a) {
+  const phone = String(a?.phone || a?.cardName || "").trim()
+  if (/^\d{3}\*{4}\d{4}$/.test(phone)) return phone
+  const masked = maskPhone(phone)
+  if (masked) return masked
+  const raw = String(a?.accountId || a?.name || a?.uid || "").trim()
+  if (!raw) return "当前账号"
+  if (/^Raccoon-/i.test(raw)) return `Raccoon-…${raw.slice(-4)}`
+  const chars = [...raw]
+  return chars.length === 1 ? `${chars[0]}…` : `${chars[0]}…${chars.at(-1)}`
+}
+
+function claimOpenedFor(a) {
+  const account = accountHintOf(a)
+  return {
+    message: `${CLAIM_OPENED.message} Plugin account: ${account}.`,
+    messages: Object.fromEntries(
+      Object.entries(CLAIM_OPENED.messages).map(([locale, message]) => [locale, `${message}（插件账号：${account}）`]),
+    ),
+    account,
+    accountHint: account,
+  }
+}
+
 // claimWaiting is the Beijing day each account's credits were last seen
 // waiting to be claimed (the check-in's claimable), "" when not, by
 // usageAccount. It is kept on disk beside the top balances, so a restarted
@@ -2028,6 +2241,14 @@ function dailyClaimOf(info) {
   const c = info?.daily_point_claim
   if (!c || typeof c !== "object" || c.enabled !== true) return ""
   return c.status === "claimable" || c.status === "claimed" ? c.status : ""
+}
+
+function checkinReason(category) {
+  if (category === DENIED_CATEGORY.EDGE) return "upstream_edge_403"
+  if (category === DENIED_CATEGORY.MODEL_SERVICE) return "upstream_model_service_denied"
+  if (category === DENIED_CATEGORY.BODY_UNREADABLE) return "upstream_body_unreadable"
+  if (category === "upstream_catalog_failed") return "upstream_error"
+  return ""
 }
 
 // performCheckIn calls setting_info, which the vendor's clients call on
@@ -2093,13 +2314,15 @@ async function performCheckIn(a, save) {
         // the message in its tooltip alone (plugins #2226)
         outcome: claim === "claimable" ? "captcha" : "claimed",
         credit: onboardingPts,
+        reason: claim === "claimable" ? "captcha_required" : claim === "claimed" ? "daily_claim_done" : "bills_unavailable",
         message: `桌面端首次登录奖励 +${onboardingPts}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
       }
     }
-    if (claim === "claimable") return { outcome: "captcha", message: DAILY_CLAIM_HINT }
-    if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
+    if (claim === "claimable") return { outcome: "captcha", reason: "captcha_required", message: DAILY_CLAIM_HINT }
+    if (claim === "claimed") return { outcome: "done", reason: "daily_claim_done", message: "今日每日积分已领取" }
     return {
       outcome: "failed",
+      reason: e?.signIn === "expired" ? "auth_expired" : checkinReason(e?.category) || "bills_unavailable",
       message: `读不到积分账单，无法确认今日是否已签到：${e?.message ?? String(e)}`,
     }
   }
@@ -2134,20 +2357,23 @@ async function performCheckIn(a, save) {
       // message in its tooltip alone (plugins #2226)
       outcome: claim === "claimable" ? "captcha" : "claimed",
       credit: totalCredit,
+      reason: claim === "claimable" ? "captcha_required" : "daily_grant_present",
       // the onboarding grant came, and the day's credits still wait
       message: `${names.join(" + ") || "今日积分"} +${totalCredit}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
     }
   }
-  if (claim === "claimable") return { outcome: "captcha", message: DAILY_CLAIM_HINT }
-  if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
+  if (claim === "claimable") return { outcome: "captcha", reason: "captcha_required", message: DAILY_CLAIM_HINT }
+  if (claim === "claimed") return { outcome: "done", reason: "daily_claim_done", message: "今日每日积分已领取" }
   if (after.some((item) => String(item?.biz_type ?? "") === "daily_grant")) {
     return {
       outcome: "done",
+      reason: "daily_grant_present",
       message: "今日已签到",
     }
   }
   return {
     outcome: "inactive",
+    reason: "daily_grant_missing",
     message: "今日每日积分未入账：收入账单里还没有今天的每日发放（daily_grant）",
     until: new Date(Date.now() + CHECKIN_RECHECK_MS).toISOString(),
   }
@@ -2485,6 +2711,8 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
       id: PROVIDER_ID,
       async models(provider, { auth, refresh } = {}) {
         try {
+          const beforeAuth = activeDenied(accountKeyOf(auth))
+          if (beforeAuth) throw deniedError(beforeAuth)
           let token = ""
           let accountKey = ""
           if (auth?.type === "oauth" && (auth.access || auth.source === "desktop")) {
@@ -2581,7 +2809,15 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             let a
             let didRenew = false
             try {
-              ;({ a, didRenew } = await currentAuth(client, await getAuth(), false, { getAuth }))
+              const latestAuth = await getAuth()
+              const beforeAuth = activeDenied(accountKeyOf(latestAuth))
+              if (beforeAuth) {
+                return deniedResponse(beforeAuth, "kept", {
+                  cooldownUntil: beforeAuth.until,
+                  cooldownRemainingMs: Math.max(0, beforeAuth.until - Date.now()),
+                })
+              }
+              ;({ a, didRenew } = await currentAuth(client, latestAuth, false, { getAuth }))
             } catch (e) {
               const expired = e?.signIn === "expired"
               return new Response(
@@ -2604,7 +2840,21 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             // again when the base URL changed, so a request that arrives before
             // any model listing still gets levelled.
             const accountKey = accountKeyOf(a)
+            const deniedBeforeCatalog = activeDenied(accountKey)
+            if (deniedBeforeCatalog) {
+              return deniedResponse(deniedBeforeCatalog, didRenew ? "renewed" : "kept", {
+                cooldownUntil: deniedBeforeCatalog.until,
+                cooldownRemainingMs: Math.max(0, deniedBeforeCatalog.until - Date.now()),
+              })
+            }
             await warmCatalog(a.access, accountKey)
+            const deniedAfterCatalog = activeDenied(accountKey)
+            if (deniedAfterCatalog) {
+              return deniedResponse(deniedAfterCatalog, didRenew ? "renewed" : "kept", {
+                cooldownUntil: deniedAfterCatalog.until,
+                cooldownRemainingMs: Math.max(0, deniedAfterCatalog.until - Date.now()),
+              })
+            }
             const accountModels = catalogOf(accountKey)
             const thinking = thinkingOf(requestedModel, accountModels)
             if (thinking) {
@@ -2626,6 +2876,13 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
                 // nothing is known, so the request goes as it came
                 models = await fetchLiveModels(a.access, accountKey).catch(() => null)
                 sent = models ? modelFor(requestedModel, models) : requestedModel
+              }
+              const deniedBeforeSend = activeDenied(accountKey)
+              if (deniedBeforeSend) {
+                return deniedResponse(deniedBeforeSend, didRenew ? "renewed" : "kept", {
+                  cooldownUntil: deniedBeforeSend.until,
+                  cooldownRemainingMs: Math.max(0, deniedBeforeSend.until - Date.now()),
+                })
               }
               if (sent === null) return unservedAnswer(requestedModel, didRenew ? "renewed" : "kept")
               // changed on what goes out, its thinking level included:
@@ -2669,6 +2926,18 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               } catch {}
             }
             const signInState = res.status === 401 ? "expired" : didRenew && res.ok ? "renewed" : "kept"
+            if (res.ok) clearDenied(accountKey)
+            if (res.status === 403) {
+              const denied = await classify403(res, a?.access)
+              if (denied) {
+                res.body?.cancel().catch(() => {})
+                const kept = noteDenied(accountKey, denied)
+                return deniedResponse(kept || denied, signInState, kept ? {
+                  cooldownUntil: kept.until,
+                  cooldownRemainingMs: Math.max(0, kept.until - Date.now()),
+                } : {})
+              }
+            }
             const restricted = await restrictedAnswer(res, signInState, a?.access)
             if (restricted) return restricted
             const short = await creditsAnswer(res, signInState, a?.access)
@@ -2727,12 +2996,16 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
       // page runs its captcha and claims; nothing is sent from here
       async action(getAuth, provider, { id } = {}) {
         if (id !== CLAIM_ACTION.id) throw new Error(`Raccoon's card has no action ${JSON.stringify(String(id))}`)
-        return { url: CLAIM_PAGE, ...CLAIM_OPENED }
+        let auth
+        try {
+          auth = await getAuth()
+        } catch {}
+        return { url: CLAIM_PAGE, ...claimOpenedFor(auth) }
       },
       async checkin(getAuth) {
         const auth = await getAuth()
         if (auth?.type !== "oauth" || !(auth.access || auth.source === "desktop")) {
-          return { outcome: "failed", message: "not signed in" }
+          return { outcome: "failed", reason: "auth_expired", message: "not signed in" }
         }
         try {
           let { a } = await currentAuth(client, auth, false, { getAuth })
@@ -2746,7 +3019,11 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             throw e
           }
         } catch (e) {
-          return { outcome: "failed", message: e?.message ?? String(e) }
+          return {
+            outcome: "failed",
+            reason: e?.signIn === "expired" ? "auth_expired" : checkinReason(e?.category) || "upstream_error",
+            message: e?.message ?? String(e),
+          }
         }
       },
       methods: [
@@ -2843,6 +3120,13 @@ export const _internal = {
   desktopOnboardingSettled,
   maskSaid,
   replySaid,
+  classify403,
+  deniedCooldowns,
+  activeDenied,
+  noteDenied,
+  clearDenied,
+  accountHintOf,
+  checkinReason,
   renewed,
   renewing,
 }
