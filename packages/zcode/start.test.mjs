@@ -86,10 +86,10 @@ const start = (site, computer) => {
 // send makes a request as @ai-sdk/anthropic does, to the URL it was made for
 // place is what magpie tells the fetch of where the agent works, as its
 // headers: {dir, git}
-async function send(auth, body, { url = "https://api.z.ai/api/anthropic/v1/messages", asRequest = false, place = {}, extra = {}, requests = 1 } = {}) {
+async function send(auth, body, { url = "https://api.z.ai/api/anthropic/v1/messages", asRequest = false, place = {}, extra = {}, requests = 1, plugin = {}, magpie, provider = {} } = {}) {
   routeToFake()
-  const hooks = await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } })
-  const opts = await hooks.auth.loader(async () => auth, { id: "zcode" })
+  const hooks = await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } }, ...(magpie ? { magpie } : {}) }, plugin)
+  const opts = await hooks.auth.loader(async () => auth, { id: "zcode", ...provider })
   const headers = { "content-type": "application/json", "x-api-key": "zcode", "anthropic-version": "2023-06-01", "user-agent": "ai-sdk/anthropic/3.0.81", ...extra }
   if (place.dir !== undefined) headers["x-magpie-work-dir"] = place.dir
   if (place.git !== undefined) headers["x-magpie-work-git"] = place.git
@@ -296,6 +296,52 @@ test("a client system text without a known opener goes out unchanged", async () 
     got.length = 0
     const r = await send(start("zai"), JSON.stringify({ model: "GLM-5.3", max_tokens: 8, system: text, messages: [{ role: "user", content: "hi" }] }))
     const b = JSON.parse(r.body)
+    expect(b.system).toEqual(zcodeSystem([text]))
+  }
+})
+
+test("the client identity switch is declared in magpie's provider options, on by default", async () => {
+  const hooks = await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const o = hooks.auth.options.find((x) => x.key === "neutral_opener")
+  expect(o).toBeTruthy()
+  expect(o.label).toBe("Hide Agent Client's Identity")
+  expect(o.label.length).toBeLessThanOrEqual(60)
+  expect(o.default).toBe(true)
+  expect(o.description.length).toBeLessThanOrEqual(300)
+  expect(o.description).toContain("Currently only supports pi, omp and codex CLI")
+  for (const l of ["zh", "zh-TW", "ja", "de"]) {
+    expect(o.labels[l]).toBeTruthy()
+    expect(o.descriptions[l]).toBeTruthy()
+    expect(o.descriptions[l].length).toBeLessThanOrEqual(300)
+  }
+})
+
+test("turned off, the client's opening identity sentence goes out as sent", async () => {
+  const cases = [
+    [
+      "plugin option",
+      "You are omp's trusted coding assistant.\n\n# Engineering\n\nOther omp instances use omp://x",
+      [{ type: "text", text: "You are omp's trusted coding assistant.\n\n# Engineering\n\nOther omp instances use omp://x" }],
+      { plugin: { neutralOpener: false } },
+    ],
+    [
+      "provider option",
+      "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\npi tools",
+      "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\npi tools",
+      { provider: { options: { neutralOpener: false } } },
+    ],
+    [
+      "magpie switch",
+      "You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI.",
+      "You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI.",
+      { magpie: { options: (provider) => (provider === "zcode" ? { neutral_opener: false } : {}) } },
+    ],
+  ]
+  for (const [, text, system, extra] of cases) {
+    got.length = 0
+    const r = await send(start("zai"), JSON.stringify({ model: "GLM-5.3", max_tokens: 8, system, messages: [{ role: "user", content: "hi" }] }), extra)
+    const b = JSON.parse(r.body)
+    expect(b.system.length).toBe(3)
     expect(b.system).toEqual(zcodeSystem([text]))
   }
 })

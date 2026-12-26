@@ -25,8 +25,10 @@ import { dirname, isAbsolute, join } from "node:path"
 import PROMPT from "./prompt.mjs"
 
 const PROVIDER = "zcode"
-// FREE_FIRST is magpie's switch for free first in the provider's editor
+// FREE_FIRST and NEUTRAL_OPENER_SWITCH are magpie's switches in the
+// provider's editor
 const FREE_FIRST = "free_first"
+const NEUTRAL_OPENER_SWITCH = "neutral_opener"
 const ZCODE = "https://zcode.z.ai"
 const ZAI_API = "https://api.z.ai"
 const BIGMODEL_API = "https://bigmodel.cn" // BigModel's business API, where ZCode asks it
@@ -3982,8 +3984,9 @@ function contextPrefix(place, model, computer, provider) {
 
 // The opening identity sentence three clients write at the head of their own
 // system prompt; zcode.z.ai's risk control suspends an account whose request
-// names a non-ZCode client there, so each goes out as one generic opener and
-// the rest of the client's system text is left as sent.
+// names a non-ZCode client there, so each goes out as one generic opener
+// unless NEUTRAL_OPENER_SWITCH turns the replacement off, and the rest of
+// the client's system text is left as sent.
 const CLIENT_OPENERS = [
   "You are omp's trusted coding assistant.",
   "You are a coding assistant running inside pi, a coding agent harness.",
@@ -4001,9 +4004,10 @@ const neutralOpener = (text) => {
 // prefix as the first turn; no cache mark in the turns but on the last
 // block of the last; none on the tools; metadata.user_id naming the
 // sign-in's device. provider is the powered-by line's provider id, place where
-// the agent works (workPlace). A body that isn't a Messages request goes as
-// it is.
-function dress(text, device, place, session, computer, provider) {
+// the agent works (workPlace). hideIdentity replaces a known opening
+// identity sentence with the neutral opener when true. A body that isn't a
+// Messages request goes as it is.
+function dress(text, device, place, session, computer, provider, hideIdentity) {
   if (typeof text !== "string" || !text.includes("messages")) return text
   let b
   try {
@@ -4022,11 +4026,12 @@ function dress(text, device, place, session, computer, provider) {
   // sections are the unheaded behavior paragraphs, the slash-skill
   // guidance when the request has a Skill tool, context management,
   // finishing work and the memory notes, as the app's start-plan system does.
+  const ownText = (t) => (hideIdentity ? neutralOpener(t) : t)
   const own = []
   if (typeof b.system === "string") {
-    if (b.system.trim()) own.push(neutralOpener(b.system))
+    if (b.system.trim()) own.push(ownText(b.system))
   } else if (Array.isArray(b.system)) {
-    for (const x of b.system) if (x?.type === "text" && typeof x.text === "string" && x.text.trim()) own.push(neutralOpener(x.text))
+    for (const x of b.system) if (x?.type === "text" && typeof x.text === "string" && x.text.trim()) own.push(ownText(x.text))
   }
   const skill = Array.isArray(b.tools) && b.tools.some((t) => t && typeof t === "object" && t.name === "Skill")
   const dynamic = [
@@ -4118,6 +4123,14 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
   const freeFirst = (providerOptions) =>
     magpie?.options?.(PROVIDER)?.[FREE_FIRST] !== false &&
     (providerOptions?.freeFirst !== undefined ? providerOptions.freeFirst !== false : options?.freeFirst !== false)
+  // hideClientIdentity reads the option the same way freeFirst does: the
+  // provider config's options first, then the plugin's own options, with
+  // magpie's switch in the provider's editor (NEUTRAL_OPENER_SWITCH,
+  // auth.options below) turning it off too. It is on unless one of them
+  // says false, so the opener goes out as the generic one by default.
+  const hideClientIdentity = (providerOptions) =>
+    magpie?.options?.(PROVIDER)?.[NEUTRAL_OPENER_SWITCH] !== false &&
+    (providerOptions?.neutralOpener !== undefined ? providerOptions.neutralOpener !== false : options?.neutralOpener !== false)
   const oauth = (login) => ({
     type: "oauth",
     label: labelOf(login),
@@ -4220,6 +4233,19 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
             "zh-TW": "開啟後，一般的 GLM 模型先用 ZCode 的免費 Start Plan 額度（即 -Trial 項目的額度），用完或被拒時再用 GLM Coding Plan。關閉後只有 -Trial 項目會用它。選項 JSON 裡的 freeFirst: false 也會關閉它。",
             ja: "オンにすると、通常の GLM モデルは GLM Coding Plan より先に ZCode の無料 Start Plan 枠（-Trial 項目の枠）を使い、使い切るか拒否されるとプランに戻ります。オフでは -Trial 項目だけが使います。オプション JSON の freeFirst: false でもオフになります。",
             de: "Ist dies an, nutzen die normalen GLM-Modelle zuerst ZCodes freies Start-Plan-Kontingent (das der -Trial-Einträge) und erst danach den GLM Coding Plan. Aus: nur die -Trial-Einträge nutzen es. freeFirst: false im Optionen-JSON schaltet es auch aus.",
+          },
+          default: true,
+        },
+        {
+          key: NEUTRAL_OPENER_SWITCH,
+          label: "Hide Agent Client's Identity",
+          description: "When on, replaces the opening identity sentence of pi, omp or codex CLI's system prompt with \"You are a coding assistant.\" before a Start Plan request goes to z.ai; the rest of the prompt stays as sent. Currently only supports pi, omp and codex CLI. Off sends the prompt as written.",
+          labels: { zh: "隐藏 Agent 客户端身份", "zh-TW": "隱藏 Agent 用戶端身分", ja: "エージェントクライアントの身元を隠す", de: "Identität des Agent-Clients verbergen" },
+          descriptions: {
+            zh: "开启后，会把 pi、omp 或 codex CLI 系统提示词开头的身分句替换成「You are a coding assistant.」再送给 z.ai 的 Start Plan；其他内容照原样送出。目前只支持 pi、omp 和 codex CLI。关闭后系统提示词原样送出。选项 JSON 里的 neutralOpener: false 也会关闭它。",
+            "zh-TW": "開啟後，會把 pi、omp 或 codex CLI 系統提示詞開頭的身分句替換成「You are a coding assistant.」再送給 z.ai 的 Start Plan；其他內容照原樣送出。目前只支援 pi、omp 和 codex CLI。關閉後系統提示詞原樣送出。選項 JSON 裡的 neutralOpener: false 也會關閉它。",
+            ja: "オンにすると、pi、omp、codex CLI のシステムプロンプト冒頭の身元を示す一文を「You are a coding assistant.」に置き換えてから z.ai の Start Plan に送ります。ほかの内容はそのままです。現在対応するのは pi、omp、codex CLI のみです。オフではプロンプトをそのまま送ります。オプション JSON の neutralOpener: false でもオフになります。",
+            de: "Ist dies an, ersetzt den ersten Satz in pi-, omp- oder codex-CLI-Systemprompts, der den Client nennt, durch „You are a coding assistant.“, bevor der Prompt an z.ai (Start Plan) geht; der Rest bleibt. Nur pi, omp, codex CLI. Aus: Prompt unverändert; neutralOpener: false schaltet ebenfalls aus.",
           },
           default: true,
         },
@@ -4459,7 +4485,7 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
               h.set("x-session-id", sid)
               if (opts.body != null) {
                 const text = orig ?? (typeof opts.body === "string" ? opts.body : await new Response(opts.body).text())
-                opts.body = dress(text, s.device, place, sid, s.computer, startPlanID(s.site))
+                opts.body = dress(text, s.device, place, sid, s.computer, startPlanID(s.site), hideClientIdentity(provider?.options))
                 const q = queryOf(text, sid)
                 if (q) h.set("x-query-id", q)
                 delete opts.duplex
