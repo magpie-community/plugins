@@ -22,7 +22,14 @@ client. It needs no browser at request time.
 
 ## Install
 
-Copy this directory to the magpie host, then register it:
+Install straight from GitHub:
+
+```sh
+magpie plugin add github:anton1615/magpie-m365-copilot
+magpie plugin autoupdate github:anton1615/magpie-m365-copilot on
+```
+
+Or point magpie at a local checkout:
 
 ```sh
 magpie plugin add /path/to/magpie-m365-copilot
@@ -55,13 +62,16 @@ client. `email` and `object_id` identify the account. `object_id` is the
 substrate account id used in the ChatHub path. `tenant_id` is optional and
 defaults to the consumer substrate tenant shown above.
 
-Import the bundle through the `m365-copilot` sign-in method, or add this entry
-to magpie's `plugin-auth.json`:
+Import the bundle through the `m365-copilot` sign-in method. magpie stores the
+exchange result as an OAuth record and renews it before expiry:
 
 ```json
 {
   "m365-copilot": {
-    "type": "api",
+    "type": "oauth",
+    "access": "substrate-access-token",
+    "refresh": "refresh-token-from-sign-in",
+    "expires": 1767139200000,
     "key": "{\"refresh_token\":\"refresh-token-from-sign-in\",\"email\":\"user@example.com\",\"object_id\":\"00000000-0000-0000-0000-000000000000\",\"tenant_id\":\"84df9e7f-e9f6-40af-b435-aaaaaaaaaaaa\"}",
     "accountId": "00000000-0000-0000-0000-000000000000",
     "metadata": {
@@ -75,7 +85,13 @@ to magpie's `plugin-auth.json`:
 
 During sign-in, the plugin exchanges the refresh token and checks
 `UsageStatus`. Microsoft rotates the refresh token on each exchange. The plugin
-writes the newest token back to magpie's auth store.
+declares `auth.refresh`, `auth.refreshLead` (10 minutes) and `auth.rotating`.
+magpie calls `auth.refresh` before the access token expires, from its background
+keep-alive or before a request, models or usage read, and saves the returned
+`access`, `refresh`, `expires`, `key` and `metadata` atomically. The loader uses
+the saved `access` token and never exchanges the refresh token itself, so a
+rotating token is spent once. A legacy `type: "api"` record has no `access`
+field and asks for a fresh sign-in.
 
 ## Models
 
@@ -177,18 +193,18 @@ place.
   responses map to HTTP 400, 401, 403, 429, and 429. Quota exhaustion returns
   429 so magpie can rotate to another account. A `ChallengeProofRequired`
   response, which is the browser Turnstile gate, maps to HTTP 403.
+- **Turn timeouts.** A turn may keep streaming for up to 10 minutes. Three
+  minutes without a progress frame fails it as `turn_timeout`; SignalR pings do
+  not count as progress.
 - **Cancellation.** Aborting an in-flight request sends a `stop` invocation to
   the hub and closes the WebSocket.
 
 ## Multiple accounts
 
-Add extra accounts as `m365-copilot#<slot>` entries in `plugin-auth.json`, with
-the same bundle shape. Magpie runs each request in the selected account scope.
-Before writing a rotated refresh token, the plugin re-reads the active account
-with `getAuth()` and verifies that its `oid` and `email` match the account that
-rotated. A mismatch skips the write. Failed or skipped writes remain pending
-and retry on later requests with one in-flight write per account. If another
-rotation happens during a write, the loop persists the newest token.
+Add extra accounts as `m365-copilot#<slot>` entries in `plugin-auth.json`, each
+as an OAuth record. magpie runs each request in the selected account scope and
+serializes renewal per account under its `plugin-auth.json.renew-*` lock, so
+concurrent requests cannot spend the same rotating refresh token twice.
 
 Distribute requests by remaining quota:
 
@@ -209,8 +225,8 @@ Check which account served a request with `magpie usage --csv` or
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `M365_COPILOT_CONTEXT` | `131072` | Context window reported in model metadata |
-| `M365_COPILOT_OUTPUT` | `32768` | Maximum output tokens reported in model metadata |
+| `M365_COPILOT_CONTEXT` | `200000` | Conservative context window reported in model metadata (black-box probe processed a 1M-char prompt) |
+| `M365_COPILOT_OUTPUT` | `8192` | Conservative output token limit reported in model metadata (black-box probe completed 5,000 numbered items; 5,500 refused) |
 
 ## Development
 
@@ -221,21 +237,22 @@ bun test
 The suite has 29 offline tests. They use a fake `fetch` and WebSocket and cover
 credential parsing, prompt flattening, image resolution, request and URL
 building, the streaming answer accumulator, error mapping, model metadata and
-tone mapping, auth rotation persistence, single-flight writeback retry,
-newest-token safety, SSE streaming, and usage windows.
+tone mapping, OAuth-refresh renewal, a stale 401 left for magpie to renew, SSE
+streaming, and usage windows.
 
 ### Files
 
 | Path | Purpose |
 | --- | --- |
 | `index.mjs` | Magpie plugin hooks: config, provider models, auth, OpenAI response shaping |
-| `src/api.mjs` | Token exchange and rotation, `UploadFile`, SignalR chat, usage |
+| `src/api.mjs` | Token exchange, `UploadFile`, SignalR chat, usage |
 | `src/creds.mjs` | Auth bundle parsing and formatting |
 | `src/prompt.mjs` | OpenAI messages to Copilot prompt and image attachments |
 | `src/models.mjs` | Model rows and tone mapping |
 | `tests/plugin.test.mjs` | Offline tests |
 | `GLOSSARY.md` | Protocol and plugin terms |
-| `docs/adr/0001-stateless-transcript-and-image-upload.md` | Design decisions |
+| `docs/adr/0001-stateless-transcript-and-image-upload.md` | Transcript and image pipeline decisions |
+| `docs/adr/0002-magpie-managed-oauth-renewal.md` | Host-managed OAuth renewal decision |
 
 ## License
 

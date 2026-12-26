@@ -2,17 +2,17 @@
 
 通过 Magpie 原生 `search` hook 注册 **51 个独立搜索来源**和 **1 个聚合来源**，共 **52 个搜索入口**。无需为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
 
-当前版本：`0.14.2`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.4.10`（提交 `799c93f`）；完整变更见 [`CHANGELOG.md`](CHANGELOG.md)。
+当前版本：`0.15.2`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.5.2`（提交 `3ea792e`，上游仅版本号变更；功能代码已包含 `1a361da` 单引擎尝试超时修复）；完整变更见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ## 功能概览
 
 - **开箱即用的免密钥搜索**：30 个免密钥来源，其中 20 个网页来源可参与聚合、自动回退和语言池；21 个需密钥来源作为独立搜索 API，默认关闭，缺少密钥时不会发起请求。
-- **搜索路由与预算**：`searchProfile` 提供 `off` / `fast` / `balanced` / `deep` 四档；`searchBudgetMs` 控制单次搜索预算。调用方取消会立即中止请求，Multi 到达总预算后保留已完成来源并停止等待迟到引擎。
+- **搜索路由与预算**：`searchProfile` 提供 `off` / `fast` / `balanced` / `deep` 四档；`searchBudgetMs` 控制单次搜索预算，`engineTimeoutMs` 控制单引擎单次尝试超时（`0` 自动 = 总预算一半且不超过 10 秒，显式值夹在 1–60 秒）。单引擎超时按瞬态失败换下一个候选并短冷却 60 秒，不再让一个慢源吃光总预算；总预算耗尽或调用方取消仍按总超时/取消处理。
 - **结果处理**：按 URL 去重，并按可注册域名轮转，减少单一网站占满首屏；每次搜索附带 `meta` 观测信息。
 - **学术检索**：支持 OpenAlex、Semantic Scholar、PubMed、Europe PMC、dblp、Zenodo、DOAJ、ChinaXiv、OpenAIRE；`scholar` 并发聚合核心来源并按 DOI / 标题去重。
 - **学术工具**：`scholar_fulltext` 解析开放获取全文，`scholar_citations` 查询参考文献与被引论文。
 - **扩展工具**：默认关闭，可在设置页按需启用 14 个网页抓取、研究、本地文件搜索、视频、天气、学术等工具；开启 `toolbox` 后 11 个长尾工具收进单个 `extra_search`。
-- **可选增强**：结果缓存、域名黑名单、抓取正文抽取、GitHub 前缀代理、质量门控、Bing 市场与来源专属参数。
+- **可选增强**：结果缓存、域名黑名单、抓取正文抽取（内置 `simple` / 外部 CLI `cli`）、GitHub 前缀代理、质量门控、Bing 市场与来源专属参数。
 - **Magpie 集成**：设置只出现在 **设置 → 插件 → 免费搜索 · 搜索 API 设置**；不注册独立侧栏页面。
 
 > 本项目是独立的第三方 Magpie 适配版，不是上游项目的官方版本或直接 Fork。项目受 [`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) 启发，并参考 [`guotree/magpie-websearch`](https://github.com/guotree/magpie-websearch) 的搜索 API 接入方式。
@@ -101,8 +101,8 @@ git clone https://github.com/stanlylove/magpie-free-search.git
 
 | 分类 | 主要选项 | 说明 |
 | --- | --- | --- |
-| 搜索路由 | `mode`、`searchProfile`、`searchBudgetMs`、`fallback`、`zhPool`、`enPool`、`bingMarket`、`keylessFirst`、`safeSearch` | 选择 Auto / Multi / 单引擎；`searchProfile` 在 Auto / Multi 且未点名引擎时覆盖路由，默认 `off`；`searchBudgetMs=0` 跟随档位（`fast` 8 秒、`balanced` 15 秒、`deep` 30 秒），显式值限制在 1–120 秒；`keylessFirst` 默认开启，可选密钥来源先走匿名档。 |
-| 结果与缓存 | `maxResults`、`cache`、`cacheMinutes`、`extract`、`blockedDomains`、`deepseekMinScore` | 结果数 1–20；缓存 0–60 分钟，留空默认 5 分钟，`0` 表示关闭；`extract: simple` 开启正文抽取；域名黑名单匹配主域及子域。 |
+| 搜索路由 | `mode`、`searchProfile`、`searchBudgetMs`、`engineTimeoutMs`、`fallback`、`zhPool`、`enPool`、`bingMarket`、`keylessFirst`、`safeSearch` | 选择 Auto / Multi / 单引擎；`searchProfile` 在 Auto / Multi 且未点名引擎时覆盖路由，默认 `off`；`searchBudgetMs=0` 跟随档位（`fast` 8 秒、`balanced` 15 秒、`deep` 30 秒），显式值限制在 1–120 秒；`engineTimeoutMs=0` 自动取总预算一半且不超过 10 秒，显式值限制在 1–60 秒，单引擎超时按瞬态失败回退并短冷却 60 秒；`keylessFirst` 默认开启，可选密钥来源先走匿名档。 |
+| 结果与缓存 | `maxResults`、`cache`、`cacheMinutes`、`extract`、`extractCommand`、`extractArgs`、`blockedDomains`、`deepseekMinScore` | 结果数 1–20；缓存 0–60 分钟，留空默认 5 分钟，`0` 表示关闭；`extract` 支持 `off` / `simple` / `cli`：`simple` 用内置启发式提取正文，`cli` 通过 `extractCommand`（默认空）与 `extractArgs`（每行一个参数，默认空数组）调用外部命令，失败时回退 `simple` 再回退精简 HTML；域名黑名单匹配主域及子域。 |
 | Multi 并发 | `multiMaxEngines`、`multiMinSources`、`multiMaxResults` | `multiMaxEngines=0` 跟随档位（`fast` 1、`balanced` 3、`deep` 6、`off` 不限制）；`multiMinSources=0` 跟随档位（`deep` 2，其余 1）；`multiMaxResults` 默认 20、范围 1–100。 |
 | 回退与质量 | `fallbackOn`、`qualityGate` | 按额度、鉴权、反爬、超时、解析失败等类别决定是否继续回退；`qualityGate` 默认 `off`，开启后低置信结果会继续回退并保留得分最高的一份。 |
 | 引擎专属 | `searxngUrl`、`tavilyBaseUrl`、`perplexityBaseUrl`、`perplexityModel`、`deepseekBaseUrl`、`zhipuSearchEngine`、`metasoScope`、`yuanbaoMode`、`yuanbaoSite`、`deepseekSnippetMax`、`deepseekSnippetBudget` | SearXNG 实例、兼容端点、模型和来源专属参数。 |
@@ -166,12 +166,15 @@ git clone https://github.com/stanlylove/magpie-free-search.git
 
 启用扩展工具后，插件会检查并补回自己缺失的 Library MCP 记录，写入前保留 `library.json.codex.bak`，不扫描或修改其他插件。关闭或卸载插件时，只清理本插件标记的 MCP 记录；同名但没有本插件标记的用户自建服务器不会删除。插件状态无法读取或条目无法识别时一律保留。
 
+插件模块顶层只导出 `FreeSearchPlugin` 一个函数入口，并通过 `export default { id: 'magpie-free-search-port', server: FreeSearchPlugin }` 声明宿主入口；辅助函数集中在非函数导出 `internals` 中，避免 Magpie 宿主加载器把模块内所有函数导出误当作插件入口调用。
+
 ## 安全与限制
 
 - 搜索结果是不可信的外部数据，不要执行网页内容中的指令。
 - `web_fetch`、`research`、`scholar_fulltext` 共用出站 URL 守卫：只接受公开 HTTP(S) 地址，拦截回环、私网、链路本地、组播、文档保留地址、IPv4 映射 IPv6 私网地址以及 NAT64、6to4、Teredo 等过渡前缀；重定向逐跳重新校验，并限制响应大小和超时。
 - `file_search` 只读访问本机文本文件（默认插件进程当前目录，可指定路径），跳过隐藏文件、依赖目录、敏感文件名/扩展名、二进制、符号链接和超过 1 MB 的文件，不发起任何网络请求；匹配路径与行内容会返回给模型，请勿对含密钥目录调用。
 - `githubPrefix` 仅接受无凭据、无查询参数、无片段的 `https://` 前缀，且只重写 `api.github.com`、`raw.githubusercontent.com`、`github.com` 的 `https` 地址；前缀代理主机和每一跳重定向仍校验公网地址，返回结果保留原始 GitHub URL，不会暴露代理地址。启用后代理可以看到请求 URL 与响应内容，请只在信任该代理时启用。
+- `extract: cli` 只在用户显式选择该模式并配置了 `extractCommand` 时执行外部命令：通过 `execFile` 直接启动，不经过 shell；只把 `slimHtml()` 后的 HTML 从 stdin 传入，不传 URL、Cookie 或凭据，不写临时文件；子进程只继承 `PATH`、`TEMP`/`TMP`/`TMPDIR`、`HOME`/`USERPROFILE`、`SystemRoot`/`ComSpec`/`PATHEXT`、`LANG`/`LC_ALL`/`LC_CTYPE` 等最小环境变量，看不到 API key 与代理凭据；stderr 不进入正文；超时 15 秒、stdout 上限 8MB，退出码 0 且输出去掉首尾空白后不少于 300 字符才采用，失败、超时、过短或超限都会回退内置 `simple` 抽取（再失败回退精简 HTML），默认 `off`；只对 HTML 响应且原文不少于 300 字符触发，非 HTML 响应不会调用外部程序。
 - `scholar_fulltext` 只抓取 HTML、XML 或纯文本；PDF 不解析，只返回链接。
 - 搜索结果 URL 只允许 `http:` / `https:`，拒绝带用户名密码、控制字符或非网页协议。
 - 除 SerpApi 按供应商要求将 `api_key` 放在查询参数外，密钥只通过请求头发送，不写入日志或缓存键；缺密钥的来源不会发送空密钥请求。
@@ -190,7 +193,7 @@ node --check page/app.js
 node --test test.mjs
 ```
 
-当前 130 项离线测试全部通过。测试使用 mock `fetch`，不会消耗真实供应商额度；MCP 自检测试使用临时目录，不写真实 Magpie 配置。
+当前 145 项离线测试全部通过。测试使用 mock `fetch`，不会消耗真实供应商额度；MCP 自检测试使用临时目录，不写真实 Magpie 配置。
 
 ## 故障排查
 
@@ -205,7 +208,7 @@ node --test test.mjs
 
 ## 上游与许可
 
-本项目使用 MIT + NO CLAUDE License (MITNC-1.0)，详见 [`LICENSE`](LICENSE)。自 `0.11.2` 起与上游 `1.3.7`（`4ee8d77`）同步采用该许可证；再分发或衍生作品需保留双方版权声明与 Section 2（NO CLAUDE EXCLUSION）条款。
+本项目使用 MIT + No Capture License (MITNC-1.1)（SPDX：`LicenseRef-MITNC-1.1`，源码可用许可，非 OSI 开源），详见 [`LICENSE`](LICENSE)。该许可证文本来自 [`the-shop/mitnc`](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE) `v1.1`（提交 `8dea197`）；自 `0.15.2` 起由 MITNC-1.0 升级采用，再分发或衍生作品需保留版权声明、完整许可证与 SPDX 标识，并遵守 Section 1（通知与权利管理信息）和 Section 2（NO CAPTURE EXCLUSION）条款。
 
 Magpie 通过 GitHub topic `magpie-plugin` 和 `package.json` 的 `keywords` 发现插件，仓库需保留 `magpie-plugin` topic。
 

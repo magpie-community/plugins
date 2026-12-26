@@ -479,6 +479,30 @@ Claude 的 `max` 不套用 GPT 的 `preserveMax`/`xhigh` 规则。
   - 本地 `historyPacking` / `batchSwitching` 若开启，由于改写的是模型可见上下文，模型在 20 次工具调用后
     可能只看到最近 10 对工具与摘要、难以准确自数已完成的助手轮数，因此不适合「同一会话内连续完成
     15~100 轮助手回复（含工具调用）」这类精确轮数要求——默认 `preserve` 模式不会触发这些改写。
+  - **上下文窗口按 250K 声明**：Pirten 官网单会话输入硬上限为 250,000 tokens（另有累计 100 次调用上限），
+    插件把 Pirten 模型的 `limit` 声明为 `{ context: 250000, input: 250000, output: 128000 }`，
+    而不是通用的 1,050,000，避免客户端按百万窗口一直堆到上游拒绝。
+  - **不启用 `ultra` 档位**：Codex 的 `ultra` 会发送 `multi_agent_reasoning_effort` 并自行派生子代理，
+    与 Pirten「禁子代理」规则冲突。Pirten 模型只列出 `low/medium/high/xhigh/max/persistent` 档位；
+    即使请求显式带 `reasoning.effort: "ultra"` 也会降为 `max`，并从 `tools` 中剔除常见的多代理/子代理工具定义
+    （`multi_agent*`、`spawn_agent`、`spawn_subagent` 等）。`persistent` 保留。
+  - **压缩请求改道到备用模型（`compactModel`，默认 `qingxiang/gpt-6.1-sol`）**：
+    Pirten 不支持上下文压缩（压缩请求会返回 400「本站不支持上下文压缩」甚至 503「未知模型」），
+    因此本包通过 `package.json` 的 `magpie.middleware` 注册了一个轻量网关中间件
+    （`pirten-compact.middleware.mjs`，只运行在 Magpie 网关进程内，不参与 provider 导出）：
+    - 在选供应商之前（`onRequest`）识别发往 Pirten 的压缩请求（`/responses/compact` 路径、
+      `request_kind: "compaction"`、`compaction_trigger`、标准 `CONTEXT CHECKPOINT COMPACTION` 提示等；
+      **不会**因为历史回放里带有旧 `type: "compaction"` 结果项而误判后续普通轮次），
+      直接把 `body.model` 改为 `compactModel`（`provider/model` 格式），交给 Magpie 用该备用供应商的
+      账号池和路由执行压缩，不消耗 Pirten 调用、也不接触 Pirten 的 API key。
+    - 默认值为 `qingxiang/gpt-6.1-sol`（对应插件内置的轻享AI供应商）。**请确保你在 Magpie 中已登录该供应商
+      且它有这个模型**；如果没有，在插件「选项」中把 `compactModel` 改成你已登录的不限轮数供应商模型
+      （例如 `xingchi/gpt-6.1-sol`、`apifuli/gpt-6.1-sol` 等）。设为 `"passthrough"` 表示显式允许压缩请求发往 Pirten；
+      设为空串或其他非法值/指回 `pirten/...` 时，中间件返回本地 409 拒绝。
+    - 双保险：若压缩请求绕过中间件直达 Pirten 的 `loader.fetch`，插件在本地返回
+      HTTP 400（`pirten_compaction_blocked`）而不发出上游请求（显式 `compactModel: "passthrough"` 除外）。
+      压缩改道成功后，后续普通轮次里若带着 `type: "compaction"` 的检查点结果项，插件也会把它展开为
+      普通文本消息再发给 Pirten。
   - **通过率暂停保护**：上游返回 HTTP 403「通过率过低…暂停 API 调用」（如
     `账号因长期对话通过率过低已暂停 API 调用`）时，插件在本地按凭据缓存该响应 2 分钟，
     冷却期内直接返回本地副本、不再向 Pirten 发请求（避免宿主重连反复打上游），冷却结束后
@@ -690,7 +714,9 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
 | 选项 | 默认值 | 用途 |
 | --- | --- | --- |
 | `historyPacking` | `true` | 在原会话内合并较早的原文；无需 Codex 钩子（Pirten 因默认 `preserveHistory: true` 不受影响）。 |
-| `preserveHistory` | Pirten 为 `true` | 保留原始历史与真实工具记录：不打包、不预拦截长会话，累计调用上限原样透传。设为 `false` 可为 Pirten 恢复打包与路由区分。 |
+| `preserveHistory` | `true`（其他站点默认不开启此强制保护） | Pirten 默认开启：不打包、不预拦截长会话，累计调用上限原样透传。设为 `false` 可为 Pirten 恢复打包与路由区分。 |
+| `compactModel` | `qingxiang/gpt-6.1-sol` | Pirten 压缩请求改道目标（`provider/model` 格式，经 Magpie 备用供应商执行）；设为 `"passthrough"` 允许发往 Pirten；非法值在本地 409 拒绝。 |
+| `codexHandoffDirectPirten` | `false` | 允许 Codex 自动续接钩子处理不经 Magpie、直接以 `OpenAI` provider 连 `free.pirten.com` 的会话（需配合钩子参数 `--direct-pirten`）。 |
 | `presetTurnLimits` | `true` | 使用站点已知的模型轮数上限提前压缩（星驰 100、OmniAI 100、AGI 105、KEY RUO 105，归档按 `repackQuantum` 对齐留余量）。设为 `false` 后只按上游报错动态学习。 |
 | `batchSwitching` | `false` | 执行批次切换（可选）：每约 20 次工具调用改写为任务摘要 + 最近 10 对原生工具并轮换会话标识。所有站点默认关闭，显式设为 `true` 开启。 |
 | `repackQuantum` | `15` | 归档边界对齐粒度（模型条目）。粒度越大同一归档撑得越久、前缀缓存命中更久；实际上限为预算的 1/4。 |
@@ -711,7 +737,12 @@ Magpie 三项的响应头及对应的用量记录均确认服务商为 `xingchi`
 2. 将 [示例](examples/codex-handoff.hooks.json) 的 `Stop` 条目合并进 Codex 的 `hooks.json`
    （默认 `~/.codex/hooks.json`），保留已有钩子，并把脚本路径改成实际的绝对路径。示例的 `--all-projects`
    覆盖所有通过 Magpie 使用 `xingchi/`、`chatflowsai/`、`omniai/`、`apifuli/`、`apikey-casa/`、`qingxiang/`、`openminds/`、`agi/`、`keyruo/`、`pirten/` 或 `jarvisai/` 模型的本机 Codex 会话，
-   包括其他项目和 Git worktree。
+   包括其他项目和 Git worktree。如果 Codex **直连** `https://free.pirten.com/v1`（配置里 `model_provider = "OpenAI"`、
+   `base_url = "https://free.pirten.com/v1"`，不经过 Magpie 插件），请把钩子命令加上 `--direct-pirten`（或开启插件选项
+   `codexHandoffDirectPirten: true`），命令形如 `node ".../scripts/codex-handoff.mjs" auto --all-projects --direct-pirten`
+   （参考 [直连示例](examples/codex-handoff-pirten-direct.hooks.json)）。为避免劫持官方 OpenAI 会话，只有在显式开启
+   `--direct-pirten` 且模型为 `gpt-6.3-astra` 时，钩子才会接管非 `magpie` provider 的转录，并按原 `modelProvider` 创建续接线程。
+   直连模式不经 Magpie，因此 `compactModel` 改道中间件不会生效（Pirten 上游会直接拒绝压缩，需要客户端或交接钩子换会话）。
    如需限制在单个目录，把 `--all-projects` 换成该目录的绝对路径。重新打开 Codex，并在钩子管理界面审核此命令。
 3. 在 Magpie 中保存 `codexAutoHandoff: true`。示例中的 `magpie` 模式会在每次运行时读取插件的已保存选项，
    之后把它改回 `false` 即可停止续接，无需删除钩子。用非默认 Magpie 数据目录时，
