@@ -90,7 +90,7 @@ test('X-Magpie-Model and X-Magpie-Provider decode raw UTF-8 wire bytes without f
   expect(decodeHeaderValue('vendor/model%20raw')).toBe('vendor/model%20raw');
   expect(decodeHeaderValue('\xff')).toBe('\xff');
 
-  const model = 'vendor/model-标准版';
+  const model = 'model-标准版';
   const wireModel = Buffer.from(model, 'utf8').toString('latin1');
   const dir = await mkdtemp(join(tmpdir(), 'fingerprint-utf8-header-'));
   const gateway = Bun.serve({
