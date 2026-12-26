@@ -658,6 +658,33 @@ whether its prompt ended with an `Available tools` note and repeated the note
 in its reasoning; after, the same probe answered NO, and a request carrying
 tools returned the tool calls (`shell`, and `run_code` under a PTC-style
 client prompt).
+
+Since 0.2.94 the task's answer is the client's own turn only (plugins#2965,
+#2966). The task is an agent of Trae's own and runs its own loop in the same
+stream: a discovery step that loads the client's tools (`ToolSearch`, then
+`DeferExecuteTool`), sub-agents (events carrying `parent_agent_run_id`) and
+tools its cloud runs itself (`require_local_execution` false). Their thoughts
+and reasoning were read as the answer's, and their calls were passed to the
+client as calls to tools it never declared. `visible()` now drops the
+sub-agent events, holds a short thought after a user or tool step until the
+next `history` event says whose it is (a `ToolSearch` step's preamble is
+dropped with its reasoning, a `DeferExecuteTool` step keeps only its thought
+text), skips `require_local_execution` false calls, and passes on no raw call
+to Trae's own loop tools (`ToolSearch`, `DeferExecuteTool`, `Agent`,
+`SendMessage`, `new_context`; `run_mcp` is unwrapped as before, and one for
+another server than `client` is dropped). The reading is trae2api-hub's
+(`_visible_events`, `_iter_deltas_core`, `_unwrap_tool_call`, MIT). Not
+tried: a real Trae CN account; the shapes are its tests' captures.
+
+A declared tool is now labelled with its own name — `full_label`, the name
+the model sees when it discovers the client's tools — which is the name the
+flattened history's calls carry; only a declared tool named as one of Trae's
+loop tools (`Agent` and `SendMessage` in Claude Code, `new_context` in
+Codex) is labelled `client_<name>`, and a call by that label reaches the
+declared tool. Before, every tool was labelled `client_<name>`, so the model
+discovered a different name from the one its prompt and history named
+(plugins#2956, #2966).
+
 Trae Global and enterprise seats don't use it.
 
 The task takes an image only uploaded, so the plugin uploads it first, as the

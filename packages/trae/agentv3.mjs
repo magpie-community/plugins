@@ -27,6 +27,17 @@
 // conversation text by some models and contradicted the client's prompt
 // (plugins#2956), so 0.2.94 no longer sends it.
 //
+// Trae's agent loop is not the client's turn: it runs its own discovery
+// (ToolSearch, DeferExecuteTool), sub-agents (events carrying
+// parent_agent_run_id) and tools its cloud executes itself
+// (require_local_execution false). visible() keeps those out of the answer:
+// their thoughts and reasoning are not the model's reply to the client, and
+// their calls are not the client's tools (plugins#2965, #2966). The tool
+// labels the model discovers are the transcript's own names (toolLabel); only
+// a declared tool that collides with one of Trae's dispatch names gets the
+// client_ prefix. The reference (trae2api-hub's _visible_events, _tool_label,
+// _DISPATCH_TOOLS) reads the task the same way.
+//
 // An image goes to the task uploaded, never as an image_url: its id beside
 // the prompt, which says [Image #N] where it stood (uploadImage; the calls
 // are trae2api-hub's upload_image, tried on two accounts by
@@ -274,13 +285,37 @@ export function offeredOf(req) {
   return [...out.values()]
 }
 
+// DISPATCH are the tools Trae's own agent loop carries in the task: its
+// discovery (ToolSearch, DeferExecuteTool), sub-agents (Agent, SendMessage)
+// and the context/tool bridge (new_context, run_mcp). The model sees their
+// names in its function list, so a declared tool of the client's with one of
+// these names is labelled client_<name> to keep the two apart (the
+// reference's _DISPATCH_TOOLS / _tool_label). Every other tool keeps its own
+// name: the model discovers its tools by full_label, and that name is the one
+// the transcript's calls carry, so teaching it client_<name> for a tool the
+// transcript calls <name> had it call a name Trae does not take
+// (plugins#2956, #2966).
+const DISPATCH = new Set(["ToolSearch", "DeferExecuteTool", "Agent", "SendMessage", "new_context", "run_mcp"])
+// TRAE_OWN are the dispatch tools that are Trae's own loop alone: a raw call
+// to one of them (not run_mcp's wrapper, which is unwrapped) is not a call of
+// any tool the client declared, and is not passed on. run_mcp is left out: it
+// is how the model calls the client's tools.
+const TRAE_OWN = new Set([...DISPATCH].filter((n) => n !== "run_mcp"))
+function toolLabel(name, declared) {
+  let label = name
+  if (DISPATCH.has(name)) while (declared.has(label)) label = "client_" + label
+  return label
+}
+
 // toolsOf are the request's tools as the task's MCP server "client":
 // {list, names}, names the map mcp_tool_name takes
 export function toolsOf(req) {
-  const tools = offeredOf(req).map((fn) => {
+  const offered = offeredOf(req)
+  const declared = new Set(offered.map((fn) => fn.name))
+  const tools = offered.map((fn) => {
     let schema = fn.parameters ?? { type: "object", properties: {} }
     if (typeof schema !== "string") schema = JSON.stringify(schema)
-    return { name: fn.name, full_label: "client_" + fn.name, description: String(fn.description ?? ""), input_schema: schema }
+    return { name: fn.name, full_label: toolLabel(fn.name, declared), description: String(fn.description ?? ""), input_schema: schema }
   })
   if (!tools.length) return { list: [], names: {} }
   return { list: [{ server_name: "client", defer_loading_server_name: "client", tools }], names: { client: tools.map((t) => t.name) } }
@@ -391,13 +426,23 @@ export function mergeArgs(pieces) {
 }
 
 // unwrapCall is run_mcp's own call: the tool the model called (its label
-// "client_<name>" read back as the name) and its arguments
+// "client_<name>" read back as the name) and its arguments. A run_mcp call
+// for another server than the client's, or one naming no tool, is Trae's own
+// and comes back with no name (dropped). A call naming a client_<declared>
+// label directly is read back as the declared tool it labels.
 export function unwrapCall(name, args, declared) {
-  if (name !== "run_mcp" || !args || typeof args !== "object") return { name, args: args && typeof args === "object" ? args : {} }
-  let inner = String(args.tool_name ?? args.name ?? "").trim()
-  if (!inner) return { name, args }
+  const obj = args && typeof args === "object" ? args : null
+  if (name !== "run_mcp") {
+    const n = String(name ?? "")
+    return { name: !declared.has(n) && n.startsWith("client_") && declared.has(n.slice(7)) ? n.slice(7) : n, args: obj ?? {} }
+  }
+  // run_mcp without an object of arguments, for another server than the
+  // client's, or naming no tool, is Trae's own: dropped
+  if (!obj || (obj.server_name != null && !["", "client"].includes(String(obj.server_name)))) return { name: "", args: {} }
+  let inner = String(obj.tool_name ?? obj.name ?? "").trim()
+  if (!inner) return { name: "", args: {} }
   if (!declared.has(inner) && inner.startsWith("client_") && declared.has(inner.slice(7))) inner = inner.slice(7)
-  let a = args.args ?? args.arguments
+  let a = obj.args ?? obj.arguments
   if (typeof a === "string") {
     try {
       a = JSON.parse(a)
@@ -598,6 +643,82 @@ const blocksOf = (s, declared, offered) => {
   return { text, calls }
 }
 
+// historyStep reads what a history event records of one step of Trae's agent
+// loop: the role of the message and the names of the tools it called. null
+// when the event isn't one (a malformed one leaves nothing held).
+function historyStep(data) {
+  try {
+    let h = data.history_data
+    if (typeof h === "string") h = JSON.parse(h)
+    let m = h.messages
+    if (typeof m === "string") m = JSON.parse(m)
+    const [msg] = m.raw_messages
+    const calls = msg.tool_calls ?? []
+    if (!Array.isArray(calls) || !calls.every((c) => c && typeof c === "object")) return null
+    return { role: msg.role ?? null, names: calls.map((c) => (c.function_call && typeof c.function_call === "object" ? c.function_call.name ?? null : null)) }
+  } catch {
+    return null
+  }
+}
+
+// visible separates Trae's own agent loop from the turn the client asked for
+// (the reference's _visible_events does the same):
+//
+//   * events of a sub-agent's own run (parent_agent_run_id) are not the
+//     client's answer;
+//   * the discovery step the task runs before the model sees the client's
+//     tools (ToolSearch, then DeferExecuteTool to load them) streams its own
+//     thoughts and reasoning through the same thought events as the answer.
+//     The thoughts held before a ToolSearch step are dropped with its
+//     reasoning; for a DeferExecuteTool step only the thought text stays, as
+//     progress the client may show. A short preamble is held after a user or
+//     tool history step until the next one says whose it is; a long one (160
+//     chars of thought, 4096 of reasoning) goes out at once so answers stream.
+//
+// Without tools none of this runs: the model has no discovery step to take.
+async function* visible(events, hasTools) {
+  let pending = []
+  let hold = false
+  let chars = 0
+  let shown = 0
+  let started = 0
+  const flush = function* () {
+    for (const p of pending) yield p
+    pending = []
+  }
+  for await (const ev of events) {
+    const event = ev.event
+    const data = ev.data
+    const d = data && typeof data === "object" ? data : null
+    if (hasTools && d && d.parent_agent_run_id && ["history", "thought", "tool_call", "message", "output"].includes(event)) continue
+    if (hasTools && event === "history") {
+      const step = historyStep(d ?? {}) ?? { role: null, names: [] }
+      if (step.role === "assistant" && step.names.length && step.names.every((n) => n === "ToolSearch")) pending = []
+      else if (step.role === "assistant" && step.names.includes("DeferExecuteTool")) pending = pending.filter((p) => p.data?.thought).map((p) => ({ event: "thought", data: { thought: p.data.thought } }))
+      yield* flush()
+      hold = step.role === "user" || step.role === "tool"
+      chars = 0
+      shown = 0
+      continue
+    }
+    if (hold && event === "thought" && d) {
+      if (!pending.length) started = Date.now()
+      pending.push(ev)
+      shown += String(d.thought ?? "").length
+      chars += String(d.reasoning_content ?? "").length
+      if (shown < 160 && chars < 4096 && pending.length < 1024 && Date.now() - started < 2000) continue
+      hold = false
+      yield* flush()
+      continue
+    }
+    if (event === "output" || event === "message" || event === "turn_completion" || event === "done" || event === "chat_done") {
+      hold = false
+      yield* flush()
+    }
+    yield ev
+  }
+}
+
 // v3Parts reads the task's events (sse's {event, data}) as the parts the
 // plugin's answer is made of: {reasoning}, {text}, {call}, {usage},
 // {finish}, or {error, code}. The calls come at the end, their pieces put
@@ -613,7 +734,7 @@ export async function* v3Parts(events, tools, { tokensOf, callId, offered = offe
   let text = false
   let completed = null
   let held = "" // text that may end with a DSML call, held until the turn is over
-  for await (const { event, data } of events) {
+  for await (const { event, data } of visible(events, offered.length > 0)) {
     const d = data && typeof data === "object" ? data : {}
     if (event === "error" || (!event && (d.code != null || d.error != null) && !d.thought && !d.content)) {
       const e = d.error && typeof d.error === "object" ? d.error : {}
@@ -632,6 +753,9 @@ export async function* v3Parts(events, tools, { tokensOf, callId, offered = offe
       continue
     }
     if (event === "tool_call") {
+      // a call Trae's cloud runs itself (its own search, todo, sub-agent
+      // steps) is not one the client's tools can answer
+      if (d.require_local_execution === false) continue
       const id = String(d.toolcall_id ?? d.tool_call_id ?? d.toolCallId ?? "").trim()
       const name = String(d.tool_name ?? d.name ?? "").trim()
       if (!id && !name) continue
@@ -664,6 +788,10 @@ export async function* v3Parts(events, tools, { tokensOf, callId, offered = offe
   }
   const out = []
   for (const c of calls.values()) {
+    // Trae's own loop tools (its discovery, sub-agents, context bridge) are
+    // not the client's: the client's tool of such a name is labelled
+    // client_<name>, and run_mcp's wrapper is unwrapped below
+    if (TRAE_OWN.has(c.name)) continue
     const u = declaredCall(unwrapCall(c.name, mergeArgs(c.pieces), declared), declared, offered)
     if (u.name) out.push({ id: c.id, name: u.name, arguments: JSON.stringify(u.args) })
   }
