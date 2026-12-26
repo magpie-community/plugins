@@ -419,6 +419,49 @@ test("capOutput caps only what the catalog names as the model's limit", () => {
   expect(capOutput(null, named)).toBe(false)
 })
 
+test("a model's context is its verified window, or the catalog's where it has none", () => {
+  const { parseCatalog, verifiedContext } = _internal
+  const models = parseCatalog({
+    data: {
+      categories: [
+        {
+          models: [
+            // a paid account's "-p" spelling is the same model
+            { name: "sn-kimi-k3-1-pro-p", params: { context_window: 512_000, max_tokens: 100_000 } },
+            { name: "sn-qwen4-max", params: { context_window: 512_000 } },
+            { name: "sn-deepseek-v4-1-flash-1017", params: { context_window: 512_000 } },
+            { name: "sn-sensenova-6-9-flash", params: { context_window: 512_000 } },
+            { name: "sn-sensenova-6-8-flash-lite", params: { context_window: 262_144 } },
+            { name: "sn-nothing-known", params: {} },
+          ],
+        },
+      ],
+    },
+  })
+  const byId = Object.fromEntries(models.map((m) => [m.id, m]))
+  expect(byId["sn-kimi-k3-1-pro-p"].context).toBe(1_048_576)
+  expect(byId["sn-qwen4-max"].context).toBe(991_808)
+  expect(byId["sn-deepseek-v4-1-flash-1017"].context).toBe(1_048_568)
+  // no measured window: the catalog's number stands, and so does the guess
+  // for a catalog that names none
+  expect(byId["sn-sensenova-6-9-flash"].context).toBe(512_000)
+  expect(byId["sn-sensenova-6-8-flash-lite"].context).toBe(262_144)
+  expect(byId["sn-nothing-known"].context).toBe(200_000)
+  expect(verifiedContext("sn-glm-5-4-p")).toBe(1_000_000)
+  expect(verifiedContext("sn-glm-5-4")).toBe(1_000_000)
+  expect(verifiedContext("sn-nothing-known")).toBeUndefined()
+  expect(verifiedContext(undefined)).toBeUndefined()
+})
+
+test("the fallback models are given the verified window too", async () => {
+  const hooks = await plugin()
+  const config = {}
+  await hooks.config(config)
+  expect(config.provider.raccoon.models["raccoon-405a1c"].limit.context).toBe(922_000)
+  // one with no verified window keeps its own number
+  expect(config.provider.raccoon.models["raccoon-chat-ml-5-5"].limit.context).toBe(180_000)
+})
+
 test("accountKeyOf names an account without keeping its token", () => {
   const { accountKeyOf } = _internal
   expect(accountKeyOf({ accountId: "Raccoon-pu-1", access: "secret" })).toBe("Raccoon-pu-1")
