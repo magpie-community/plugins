@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { createPlugin } from "../lib/plugin.mjs";
 import { agentPolicy, configuration } from "../lib/config.mjs";
 import { bankVerifier } from "../lib/banks.mjs";
-import { CLOSE, OPEN, utf8Prefix } from "../lib/protocol.mjs";
-import { createConversationStore, injected, userText } from "../lib/turns.mjs";
+import { CLOSE, memoryBlock, OPEN, utf8Prefix } from "../lib/protocol.mjs";
+import { conversationIdentity, createConversationStore, hash, injected, userText } from "../lib/turns.mjs";
 
 const request = text => ({ messages: [{ role: "user", content: text }] });
 const answer = { id: "chatcmpl-fixture", choices: [{ finish_reason: "stop", message: { content: "Final answer" } }] };
@@ -27,6 +27,32 @@ function stub({ result = query => query, service = null } = {}) {
   });
   return { plugin, calls, events };
 }
+
+test("anonymous option reuse respects nested mutation, invalid numbers and live native policy", async () => {
+  const { plugin, calls, events } = stub();
+  const options = { agent_mode: "manual", agent_policies: { claude: { recall: "gateway" } },
+    recall_max_tokens: null };
+  await plugin.onRequest(request("one"), context({ options }));
+  await plugin.onRequest(request("two"), context({ options: structuredClone(options) }));
+  const seen = () => events.filter(e => e.action === "request").map(e => e.revision);
+  assert.equal(seen().length, 2);
+  assert.equal(seen()[0], seen()[1]);
+  await plugin.onRequest(request("invalid"), context({ options: { ...options, recall_max_tokens: NaN } }));
+  assert.equal(events.at(-1).code, "invalid");
+  await plugin.onRequest(request("three"), context({ options }));
+  options.agent_policies.claude.recall = "off";
+  await plugin.onRequest(request("four"), context({ options }));
+  assert.notEqual(seen()[0], seen().at(-1));
+  assert.deepEqual(calls.map(call => call.query), ["one", "two", "three"]);
+
+  let owner = "active", reads = 0;
+  const auto = createPlugin({ nativePolicy: () => ({ recall: owner }),
+    fetcher: async () => { reads++; return Response.json({ results: [] }); } });
+  for (owner of ["active", "inactive", "active"]) {
+    await auto.onRequest(request(owner), context({ options: { agent_mode: "auto" } }));
+  }
+  assert.equal(reads, 1);
+});
 
 test("automatic ownership is evidence-based for all agents; legacy options preserve exact choices", () => {
   const legacy = configuration({ agents: ["dsh"] });
@@ -81,6 +107,98 @@ test("changed effective queries and subagents do not reuse other recalled conten
   assert.match(worker.messages[0].content, /\[1\] Second/);
 });
 
+test("a credential rotation isolates recall, retention and cooldown without exposing credentials in state", async t => {
+  const env = process.env;
+  process.env = { ...env, MAGPIE_HINDSIGHT_API_URL: "http://127.0.0.1:8888", MAGPIE_HINDSIGHT_API_KEY: "fixture-one" };
+  t.after(() => { process.env = env; });
+  const calls = [];
+  const events = [];
+  const plugin = createPlugin({
+    fetcher: async (url, init) => {
+      const body = JSON.parse(init.body);
+      const auth = new Headers(init.headers).get("authorization");
+      calls.push({ auth, body });
+      if (body.query === "outage") return Response.json({}, { status: 429 });
+      return body.items ? Response.json({ success: true })
+        : Response.json({ results: [{ text: "result " + calls.length }] });
+    },
+    observe: event => events.push(event)
+  });
+  const options = { agents: ["claude"], capture: true, api_key_env: "MAGPIE_HINDSIGHT_API_KEY" };
+  const first = context({ options });
+  await plugin.onRequest(request("same"), first);
+  assert.doesNotMatch(JSON.stringify(first.state), /api_key|fixture-one/);
+  assert.equal(events[0].revision, hash(configuration(options)).slice(0, 12));
+  process.env.MAGPIE_HINDSIGHT_API_KEY = "fixture-two";
+  await plugin.onResponse(answer, first);
+  const second = context({ options });
+  const changed = await plugin.onRequest(request("same"), second);
+  assert.match(changed.messages[0].content, /result 3/);
+  await plugin.onResponse(answer, second);
+  assert.deepEqual(calls.map(c => c.auth), ["Bearer fixture-one", "Bearer fixture-one", "Bearer fixture-two", "Bearer fixture-two"]);
+  assert.notEqual(calls[1].body.operation_id, calls[3].body.operation_id);
+  await plugin.onRequest(request("outage"), context({ options }));
+  await plugin.onRequest(request("next"), context({ options }));
+  assert.equal(calls.length, 5);
+  process.env.MAGPIE_HINDSIGHT_API_KEY = "fixture-one";
+  await plugin.onRequest(request("next"), context({ options }));
+  assert.equal(calls.length, 6);
+  assert.doesNotMatch(JSON.stringify(events), /fixture-one|fixture-two/);
+});
+
+test("keyless sessions retain the previous identity", () => {
+  const ctx = context();
+  const config = configuration(ctx.options);
+  const original = hash([ctx.origin, ctx.protocol, undefined, undefined, ctx.agent,
+    ctx.session, undefined, undefined, config.hindsight_api, config.bank, config.recall_max_tokens,
+    config.recall_budget, config.recall_types, config.recall_tags_match, config.recall_prefer_observations,
+    config.injection_max_bytes, config.recall_tags]);
+  assert.equal(conversationIdentity(ctx, config), original);
+  assert.equal(conversationIdentity(ctx, { ...config, api_key: "" }), original);
+});
+
+test("tool continuations retain only the cleaned query even without a successful gateway recall", async () => {
+  for (const recall of ["native", "gateway"]) {
+    const options = { capture: true, agent_mode: "manual", agent_policies: { claude: { recall, capture: "gateway" } } };
+    const { plugin, calls } = stub({ service: (_url, body) => body.items
+      ? Response.json({ success: true }) : Response.json({}, { status: 503 }) });
+    const body = request("question with private attachment");
+    await plugin.onRequest(body, context({ options, query: "clean question" }));
+    const follow = structuredClone(body);
+    follow.messages.push({ role: "assistant", tool_calls: [{ id: "fixture" }] }, { role: "tool", content: "private result" });
+    const final = context({ options, query: "private result" });
+    await plugin.onRequest(follow, final);
+    await plugin.onResponse(answer, final);
+    assert.equal(calls.at(-1).items[0].content, "User:\nclean question\n\nAssistant:\nFinal answer");
+    assert.equal(calls.length, recall === "native" ? 1 : 2);
+    // Query-only entries cannot suppress a later legitimate retry.
+    await plugin.onRequest(body, context({ options, query: "clean question" }));
+    assert.equal(calls.length, recall === "native" ? 1 : 3);
+    const cold = context({ options, session: "unrelated", query: "private result" });
+    await plugin.onRequest(follow, cold);
+    assert.equal(cold.state.hindsight, undefined);
+  }
+});
+
+test("literal tags survive while gateway blocks never feed back into recall or capture", async () => {
+  const literal = `Explain ${OPEN}\n[1] example\n${CLOSE}`;
+  const block = memoryBlock(["private fixture"], 128);
+  assert.equal(injected({ text: literal }), false);
+  assert.equal(userText(block + "\n" + literal + "\n" + block), literal);
+  assert.equal(userText("question\n" + block.slice(0, -CLOSE.length)), "question");
+  const { plugin, calls } = stub({ result: () => "private fixture" });
+  const ctx = context({ options: { agents: ["claude"], capture: true }, query: literal });
+  const raw = literal + "\nprivate attachment";
+  const body = await plugin.onRequest(request(raw), ctx);
+  assert.equal(calls[0].query, literal);
+  assert.equal(body.messages[0].content, raw + "\n\n" + block);
+  ctx.query = body.messages[0].content;
+  await plugin.onRequest(body, ctx);
+  await plugin.onResponse({ choices: [{ finish_reason: "stop", message: { content: "answer\n\n" + block } }] }, ctx);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].items[0].content, "User:\n" + literal + "\n\nAssistant:\nanswer");
+});
+
 test("cancelling the first waiter leaves its shared recall alive", async () => {
   let complete;
   const { plugin, calls } = stub({ result: query => new Promise(resolve => { complete = () => resolve(query); }) });
@@ -110,6 +228,27 @@ test("long UTF-8 conversations retain the current turn within one whole-request 
     assert.deepEqual(continued.slice(0, history.length), changed.messages);
     history.push({ role: "assistant", content: "completed" });
   }
+});
+
+test("stateless histories recall the latest question once per request without replaying earlier users or capturing tools", async () => {
+  const { plugin, calls } = stub();
+  const extra = { session: undefined, options: { agents: ["claude"], capture: true } };
+  const history = Array.from({ length: 192 }, (_, i) => ({ role: "user", content: "old " + i }));
+  for (let i = 0; i < 2; i++) {
+    const body = { messages: [...history, ...request("visible").messages] };
+    const run = context({ ...extra, query: "clean " + i });
+    await plugin.onRequest(body, run);
+    assert.ok(body.messages.at(-1).content.includes("clean " + i));
+    assert.ok(history.every((msg, n) => msg.content === "old " + n));
+    await plugin.onResponse({ ...answer, id: "final-" + i }, run);
+  }
+  const follow = { messages: [...history, { role: "tool", content: "secret tool output", tool_call_id: "gone" }] };
+  const run = context({ ...extra, query: "secret tool output" });
+  assert.equal(await plugin.onRequest(follow, run), undefined);
+  await plugin.onResponse({ ...answer, id: "unmatched" }, run);
+  assert.deepEqual(calls.filter(x => x.query).map(x => x.query), ["clean 0", "clean 1"]);
+  assert.deepEqual(calls.filter(x => x.items).map(x => x.items[0].content),
+    ["User:\nclean 0\n\nAssistant:\nFinal answer", "User:\nclean 1\n\nAssistant:\nFinal answer"]);
 });
 
 test("a repeated final callback enqueues one stable async operation, including stateless reply IDs", async () => {
@@ -265,7 +404,7 @@ test("edge cases: null body, utf8Prefix bounds/surrogates, trailing-text injecti
   assert.ok(!cut.includes("\uFFFD"));
 
   // userText / injected detects wrapped blocks even when trailing text is appended after </hindsight-memories>.
-  const wrapped = `Hello\n\n${OPEN}\n[1] fact\n${CLOSE}\n\n[trailing plugin note]`;
+  const wrapped = `Hello\n\n${memoryBlock(["fact"], 128)}\n\n[trailing plugin note]`;
   assert.equal(injected({ text: wrapped }), true);
   assert.equal(userText(wrapped), "Hello\n\n[trailing plugin note]");
 
@@ -301,4 +440,16 @@ test("conversation cache sweeps expired entries and preserves the active convers
   c2.set("k3", { query: "q3", text: "c".repeat(600) }, 5000);
   assert.equal(c2.get("k3")?.query, "q3");
   assert.equal(c2.get("k2"), undefined);
+});
+
+test("a late operation cannot displace a replacement conversation at the 64-session limit", () => {
+  const store = createConversationStore();
+  const cache = session => store({ session }, configuration());
+  const first = cache("0");
+  first.set("id", { query: "expired" });
+  for (let i = 1; i <= 64; i++) cache(String(i)).set("id", { query: "active" });
+  assert.equal(cache("64").get("id").query, "active");
+  cache("0").set("id", { query: "replacement" });
+  first.set("id", { query: "late" });
+  assert.equal(cache("0").get("id").query, "replacement");
 });

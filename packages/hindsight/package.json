@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/gateway-hindsight",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Magpie gateway plugin for Hindsight long-term memory — automatic pre-turn recall, opt-in turn capture, and a visual workbench.",
   "type": "module",
   "license": "Apache-2.0",
@@ -30,11 +30,15 @@
     "lib/",
     "README.md",
     "LICENSE",
-    "page"
+    "page/",
+    "!page/*.test.mjs"
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs page/page.test.mjs",
-    "check": "node scripts/check.mjs"
+    "check": "node scripts/check.mjs",
+    "prepack": "node scripts/check.mjs",
+    "benchmark": "node scripts/benchmark.mjs",
+    "test:browser": "node scripts/browser.mjs"
   },
   "magpie": {
     "name": "Hindsight Memory",
@@ -42,6 +46,9 @@
     "options": {
       "hindsight_api": "http://127.0.0.1:8888",
       "bank": "hermes",
+      "api_key_env": "",
+      "max_replay_blocks": 8,
+      "injection_max_bytes": 16384,
       "recall_max_tokens": 1024,
       "capture": false,
       "gatewayTimeoutMs": 5000,

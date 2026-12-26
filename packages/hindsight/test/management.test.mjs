@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,6 +10,11 @@ import { buildMaintenanceCommand, createManagement } from "../page/management.mj
 import {
   formatMaintainProgress,
   formatMaintainSummary,
+  defaultPollHealth,
+  defaultInspectTask,
+  apiInstallation,
+  maintenanceEnv,
+  update,
   installWeb,
   latestVersions,
   parseLocalApiUrl,
@@ -17,6 +23,19 @@ import {
   runMaintainCli,
   upgradeApi
 } from "../page/local.mjs";
+
+test("Windows task discovery runs both PowerShell branches without contacting the scheduler",
+  { skip: process.platform !== "win32" }, async () => {
+    const inspect = task => defaultInspectTask(async (exe, args, opts) => {
+      const script = args.pop();
+      const fake = "function Get-ScheduledTask { " + task + " }\n";
+      const stdout = execFileSync(exe, [...args, fake + script], { ...opts, encoding: "utf8" });
+      return { stdout };
+    });
+    assert.deepEqual(await inspect("return $null"), { exists: false, enabled: false, state: "", root: "" });
+    const task = await inspect(String.raw`[pscustomobject]@{State='Ready'; Actions=@(@{ Arguments='"C:\My Server\start-hidden.vbs"' })}`);
+    assert.deepEqual(task, { exists: true, enabled: true, state: "Ready", root: "C:\\My Server" });
+  });
 
 test("a handoff returns before the old listener exits and retries without another server call", async () => {
   let occupied = true, closed = 0, attempts = 0;
@@ -79,7 +98,127 @@ test("management refuses arbitrary arguments, other platforms, concurrent starts
   const status = await manage({ action: "status" }, {});
   assert.equal(status.apiVersion, "1.2.3");
   assert.equal(status.job.running, false);
-  assert.deepEqual(calls.slice().sort(), ["latest", "start", "status", "version"]);
+  assert.equal(status.latest, undefined);
+  assert.equal(status.latestCheckedAt, 0);
+  assert.deepEqual(calls.slice().sort(), ["start", "status", "version"]);
+});
+
+test("local status never contacts registries and explicit checks share in-flight work", async () => {
+  const calls = [];
+  let resolveStatus, resolveLatest;
+  const run = async action => {
+    calls.push(action);
+    if (action === "status") return new Promise(resolve => { resolveStatus = resolve; });
+    if (action === "latest") return new Promise(resolve => { resolveLatest = resolve; });
+    if (action === "version") return { version: "1.3.3" };
+  };
+  const manage = createManagement(run, "win32", undefined, async () => "node");
+  const status = manage({ action: "status" });
+  const first = manage({ action: "latest" });
+  const second = manage({ action: "latest" });
+  resolveStatus({ online: true });
+  assert.equal((await status).checkingLatest, true);
+  assert.equal(calls.filter(a => a === "status").length, 1);
+  assert.equal(calls.filter(a => a === "latest").length, 1);
+  resolveLatest({ api: "1.4.1", web: "1.4.1" });
+  const result = await first;
+  assert.deepEqual(result, await second);
+  assert.deepEqual(result.latest, { api: "1.4.1", web: "1.4.1" });
+  assert.equal(result.apiVersion, "1.3.3");
+  assert.ok(result.latestCheckedAt > 0);
+  assert.equal(result.checkingLatest, false);
+  const cached = manage({ action: "status" });
+  resolveStatus({ online: true });
+  assert.deepEqual(await cached, result);
+  assert.equal(calls.filter(a => a === "latest").length, 1);
+  const retry = manage({ action: "latest" });
+  resolveStatus({ online: true });
+  resolveLatest(Promise.reject(Error("offline")));
+  assert.deepEqual((await retry).latest, { api: "", web: "" });
+});
+
+test("update needs no prior online check and reports the confirmed API version on the job", async () => {
+  const calls = [];
+  const manage = createManagement(async action => {
+    calls.push(action);
+    if (action === "update") return { changed: true, apiVersion: "1.4.1" };
+    return {};
+  }, "win32", undefined, async () => "node");
+  assert.equal((await manage({ action: "update" })).job.running, true);
+  await wait(0);
+  const { job } = await manage({ action: "status" });
+  assert.equal(job.apiVersion, "1.4.1");
+  assert.equal(job.changed, true);
+  assert.deepEqual(calls.sort(), ["status", "update", "version"]);
+});
+
+test("maintenance children receive no plugin credential regardless of environment key casing", async () => {
+  const fake = Object.freeze({ PATH: "test", MAGPIE_HINDSIGHT_API_KEY: "fake", Magpie_Hindsight_Api_Key: "fake2" });
+  assert.deepEqual(maintenanceEnv(fake), { PATH: "test" });
+  await upgradeApi("fake", async (_cmd, args, options) => {
+    assert.ok(options.env && !Object.keys(options.env).some(key => key.toUpperCase() === "MAGPIE_HINDSIGHT_API_KEY"));
+    assert.ok(args.includes("--dry-run"));
+    return { stdout: '{"install":[]}' };
+  });
+});
+
+test("every local action fails closed before inspection, job disclosure or clipboard access for unsupported targets", async () => {
+  const calls = [];
+  const spy = async (...args) => { calls.push(args); return {}; };
+  const manage = createManagement(spy, "win32", spy, spy);
+  for (const config of [
+    { hindsight_api: "https://remote.example" }, { hindsight_api: "http://localhost:8899/" },
+    { hindsight_api: "http://127.0.0.1" }, { hindsight_api: "http://127.0.0.1:8888/v1" },
+    { hindsight_api: "http://key@127.0.0.1:8888" }, { hindsight_api: "https://localhost:8888" },
+    { hindsight_api: "http://localhost:8888", api_key: "fake-key" }, { api_key_env: "MISSING_VAR" }
+  ]) {
+    for (const action of ["status", "latest", "start", "stop", "open", "update", "copy-maintenance"]) {
+      assert.deepEqual(await manage({ action }, config), { error: "not-local" });
+    }
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await manage(null, {}), { error: "invalid-action" });
+  assert.equal((await manage({ action: "status" }, { hindsight_api: "http://localhost:8888/" })).localApi, true);
+});
+
+test("maintenance accepts both /version formats and rejects a disconnected database", async () => {
+  for (const version of [{ version: "1.4.1" }, { api_version: "1.3.3" }]) {
+    const check = database => defaultPollHealth(8888, async (url, options) => {
+      assert.equal(options.redirect, "error");
+      return Response.json(url.endsWith("/version") ? version : { status: "healthy", database });
+    });
+    assert.equal((await check("connected")).ready, true);
+    assert.equal((await check("error")).ready, false);
+  }
+});
+
+test("1.4.1 slim-only installations stay slim and ambiguous installations cannot update", async () => {
+  const root = await mkdtemp(join(tmpdir(), "hindsight-venv-"));
+  try {
+    const site = join(root, ".venv", "Lib", "site-packages");
+    await mkdir(join(root, ".venv", "Scripts"), { recursive: true });
+    await writeFile(join(root, ".venv", "Scripts", "python.exe"), "");
+    await mkdir(join(site, "hindsight_api_slim-1.4.1.dist-info"), { recursive: true });
+    const api = await apiInstallation(root);
+    assert.equal(api.version, "1.4.1");
+    assert.equal(api.distribution, "hindsight-api-slim");
+    assert.equal(api.ambiguous, false);
+    const requests = [];
+    const execute = async (_, args) => { requests.push(args); return { stdout: '{"install":[]}' }; };
+    await upgradeApi(api.python, execute, true, undefined, api.distribution);
+    assert.equal(requests[0].at(-1), "hindsight-api-slim");
+    await mkdir(join(site, "hindsight_api-1.4.1.dist-info"));
+    const full = await apiInstallation(root);
+    assert.equal(full.distribution, "hindsight-api");
+    assert.equal(full.ambiguous, false);
+    await mkdir(join(site, "hindsight_api-1.3.3.dist-info"));
+    const mixed = await apiInstallation(root);
+    assert.equal(mixed.ambiguous, true);
+    assert.equal((await update(undefined, { apiInstallation: async () => mixed, execute })).error, "api-unverified");
+    assert.equal(requests.length, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 function pipFixture(dependency, existing, suffix = "none-any") {
@@ -189,7 +328,7 @@ test("parseLocalApiUrl accepts local ports and rejects remote or invalid URLs", 
   assert.deepEqual(parseLocalApiUrl(), { localApi: true, port: 8888 });
   assert.deepEqual(parseLocalApiUrl("http://127.0.0.1:8888/"), { localApi: true, port: 8888 });
   assert.deepEqual(parseLocalApiUrl("http://localhost:8899"), { localApi: true, port: 8899 });
-  assert.deepEqual(parseLocalApiUrl("http://localhost"), { localApi: true, port: 8888 });
+  assert.deepEqual(parseLocalApiUrl("http://localhost"), { localApi: true, port: 80 });
   assert.deepEqual(parseLocalApiUrl("https://remote.example:8888"), { localApi: false, port: 8888 });
   assert.deepEqual(parseLocalApiUrl("http://127.0.0.1:99999"), { localApi: false, port: 8888 });
   assert.deepEqual(parseLocalApiUrl("http://127.0.0.1:0"), { localApi: false, port: 8888 });
@@ -210,14 +349,14 @@ test("copy-maintenance enforces allowlist, platform, fresh status, and copies ex
   const manage = createManagement(run, "win32", async text => { copied.push(text); }, async () => "E:\\nodejs\\node.exe");
   assert.equal((await manage({ action: "copy-maintenance", text: "whoami" }, {})).error, "invalid-action");
   assert.equal((await createManagement(run, "linux", async () => {})({ action: "copy-maintenance" }, {})).error, "unsupported");
-  const ok = await manage({ action: "copy-maintenance" }, { hindsight_api: "http://127.0.0.1:8899" });
+  const ok = await manage({ action: "copy-maintenance" }, { hindsight_api: "http://127.0.0.1:8888" });
   assert.deepEqual(ok, { copied: true });
   assert.equal(copied.length, 1);
   assert.ok(copied[0].startsWith("& 'E:\\nodejs\\node.exe' "));
-  assert.ok(copied[0].endsWith(" maintain --port 8899"));
+  assert.ok(copied[0].endsWith(" maintain"));
   assert.ok(!copied[0].includes("Stop-Process"));
   assert.ok(!copied[0].includes("--stream"));
-  const before = await manage({ action: "status" }, { hindsight_api: "http://127.0.0.1:8899" });
+  const before = await manage({ action: "status" }, { hindsight_api: "http://127.0.0.1:8888" });
   assert.equal(before.apiLocked, true);
   assert.equal(before.maintenanceCommand, copied[0]);
   assert.equal(before.job, undefined);
@@ -229,6 +368,13 @@ test("copy-maintenance enforces allowlist, platform, fresh status, and copies ex
   assert.equal(versionCalls, 3);
   assert.equal((await manage({ action: "copy-maintenance" }, {})).error, "no-command");
 });
+
+function runningSnapshot(root = "C:\\Hindsight") {
+  const launcher = { pid: 40, path: root + "\\.venv\\Scripts\\hindsight-api.exe", born: 1 };
+  const venv = { pid: 41, path: root + "\\.venv\\Scripts\\python.exe", born: 2, parent: 40 };
+  const listener = { pid: 42, name: "python", path: "C:\\Python\\python.exe", born: 3, parent: 41 };
+  return { named: [launcher, venv, listener], listeners: [listener] };
+}
 
 function makeMaintainDeps(overrides = {}) {
   const lines = [];
@@ -242,7 +388,7 @@ function makeMaintainDeps(overrides = {}) {
     write: line => lines.push(line),
     acquireLock: async () => async () => {},
     onSigint: handler => { sigintHandler = handler; return () => { sigintHandler = null; }; },
-    apiInstallation: async () => ({ root: "C:\\Hindsight", python: "C:\\Hindsight\\.venv\\Scripts\\python.exe", sitePackages: "C:\\Hindsight\\.venv\\Lib\\site-packages", version: "1.3.1", broken: [] }),
+    apiInstallation: async () => ({ root: "C:\\Hindsight", python: "C:\\Hindsight\\.venv\\Scripts\\python.exe", sitePackages: "C:\\Hindsight\\.venv\\Lib\\site-packages", version: calls.upgrade ? "1.3.3" : "1.3.1", broken: [] }),
     checkApiLock: async () => "",
     latestVersions: async () => ({ api: "1.3.3", web: "1.3.3" }),
     webPackage: async () => ({ version: "1.3.3" }),
@@ -253,16 +399,20 @@ function makeMaintainDeps(overrides = {}) {
       return { changed: true, pins: ["hindsight-api==1.3.3"] };
     },
     isAdmin: async () => true,
-    inspectTask: async () => ({ exists: true, state: "Ready", enabled: true }),
+    inspectTask: async () => ({ exists: true, state: "Ready", enabled: true, root: "C:\\Hindsight" }),
     startTask: async () => { calls.start++; },
-    listProcesses: async () => ({ named: [], venvPython: [], listeners: [] }),
+    listProcesses: async () => overrides.checkApiLock && !calls.stop ? runningSnapshot() : { named: [], listeners: [] },
     stopProcesses: async () => { calls.stop++; },
     pollHealth: async () => {
       calls.health++;
       return { ready: true, version: "1.3.3", status: "healthy", database: "connected" };
     }
   };
-  return { deps: { ...base, ...overrides }, lines, calls, triggerSigint: () => sigintHandler?.() };
+  const deps = { ...base, ...overrides };
+  const install = deps.upgradeApi;
+  deps.upgradeApi = async (py, run, dry, progress, distribution, beforeInstall) =>
+    await beforeInstall() || install(py, run, dry, progress, distribution);
+  return { deps, lines, calls, triggerSigint: () => sigintHandler?.() };
 }
 
 test("runMaintain formats human output without raw JSON and handles CLI arg errors", async () => {
@@ -347,9 +497,9 @@ test("runMaintain restarts State=Ready task when python listener ran, skips miss
       version: apiCalls++ === 0 ? "1.3.1" : "1.3.3", broken: []
     }),
     checkApiLock: async () => (lockChecks++ === 0 ? "hindsight-api.exe" : ""),
-    inspectTask: async () => ({ exists: true, state: "Ready", enabled: true }),
+    inspectTask: async () => ({ exists: true, state: "Ready", enabled: true, root: "C:\\H" }),
     listProcesses: async () => (lockChecks <= 1
-      ? { named: [], venvPython: [{ pid: 42, name: "python", path: "C:\\H\\.venv\\Scripts\\python.exe" }], listeners: [{ pid: 42, name: "python", path: "C:\\H\\.venv\\Scripts\\python.exe" }] }
+      ? runningSnapshot("C:\\H")
       : { named: [], venvPython: [], listeners: [] })
   });
   const res = await runMaintain(ready.deps, { port: 8899, lockTimeoutMs: 2000, lockIntervalMs: 100, healthTimeoutMs: 4000, healthIntervalMs: 100 });
@@ -371,7 +521,9 @@ test("runMaintain restarts State=Ready task when python listener ran, skips miss
       inspectTask: async () => task,
       listProcesses: async () => ({ named: [], venvPython: [], listeners: [] })
     });
-    assert.equal((await runMaintain(t.deps, { lockTimeoutMs: 500, lockIntervalMs: 50 })).exitCode, 0);
+    assert.equal((await runMaintain(t.deps, { lockTimeoutMs: 500, lockIntervalMs: 50 })).exitCode, 1);
+    assert.equal(t.calls.stop, 0);
+    assert.equal(t.calls.upgrade, 0);
     assert.equal(t.calls.start, 0);
   }
 
@@ -388,9 +540,10 @@ test("runMaintain restarts State=Ready task when python listener ran, skips miss
 test("runMaintain aborts without duplicate start on lock timeout and restarts on update/web/health failure or SIGINT", async () => {
   const stuck = makeMaintainDeps({
     checkApiLock: async () => "hindsight-api.exe",
-    listProcesses: async () => ({ named: [], venvPython: [], listeners: [{ pid: 7, name: "python", path: "" }] })
+    listProcesses: async () => runningSnapshot()
   });
   assert.equal((await runMaintain(stuck.deps, { lockTimeoutMs: 200, lockIntervalMs: 50 })).exitCode, 1);
+  assert.equal(stuck.calls.stop, 1);
   assert.equal(stuck.calls.upgrade, 0);
   assert.equal(stuck.calls.start, 0);
 
@@ -440,6 +593,156 @@ test("runMaintain aborts without duplicate start on lock timeout and restarts on
   assert.equal(sig.calls.start, 1);
 });
 
+test("unknown python listeners, other virtual environments, hidden owners and mismatched tasks are never stopped", async () => {
+  for (const snapshot of [
+    runningSnapshot("C:\\Hindsight2"),
+    { named: [], listeners: [{ pid: 123, name: "python", path: "C:\\Hindsight\\.venv\\Scripts\\python.exe" }] },
+    { named: [], listeners: [{ pid: 123, name: "", path: "" }] },
+    { named: [], listeners: [{ pid: 123, name: "hindsight-api", path: "C:\\Hindsight\\.venv-other\\Scripts\\hindsight-api.exe" }] },
+    { named: [], listeners: [] }
+  ]) {
+    const t = makeMaintainDeps({ checkApiLock: async () => "locked", listProcesses: async () => snapshot });
+    assert.equal((await runMaintain(t.deps)).exitCode, 1);
+    assert.equal(t.calls.stop + t.calls.start + t.calls.upgrade, 0);
+  }
+  const t = makeMaintainDeps({
+    listProcesses: async () => runningSnapshot(),
+    inspectTask: async () => ({ exists: true, enabled: true, state: "Ready", root: "C:\\other" })
+  });
+  assert.equal((await runMaintain(t.deps)).exitCode, 1);
+  assert.equal(t.calls.stop + t.calls.start + t.calls.upgrade, 0);
+});
+
+test("maintenance checks the actual pip plan before any interruption, including pure GPU meta-packages", async () => {
+  for (const dep of ["azure-core", "nvidia-cuda-runtime-cu12", "torch", "onnxruntime_gpu", "cuda-python"]) {
+    const fixture = pipFixture(dep, ["azure-core"]);
+    const t = makeMaintainDeps({
+      checkApiLock: async () => "locked",
+      execute: fixture.run
+    });
+    t.deps.upgradeApi = upgradeApi;
+    assert.equal((await runMaintain(t.deps)).exitCode, 1);
+    assert.equal(t.calls.stop + t.calls.start, 0);
+    assert.equal(fixture.calls.length, 2);
+    assert.ok(t.lines.some(line => line.includes("dependency-change")));
+  }
+});
+
+test("the validated plan stops only its listener and rejects a healthy but stale running version", async () => {
+  const order = [];
+  const fixture = pipFixture("azure-core", []);
+  const snapshot = runningSnapshot();
+  snapshot.named.push({ pid: 11, path: "C:\\other\\.venv\\Scripts\\hindsight-api.exe" });
+  let stopped = false;
+  const t = makeMaintainDeps({
+    checkApiLock: async () => stopped ? "" : "locked",
+    listProcesses: async () => stopped ? { named: [], listeners: [] } : snapshot,
+    apiInstallation: async () => ({ root: "C:\\Hindsight", python: "fake", version: stopped ? "1.3.3" : "1.3.1" }),
+    execute: async (python, args) => {
+      order.push(args.includes("--dry-run") ? "plan" : args.includes("--no-deps") ? "install" : args.at(-1));
+      return fixture.run(python, args);
+    },
+    stopProcesses: async pids => { order.push(pids); stopped = true; },
+    startTask: async () => order.push("restart"),
+    pollHealth: async () => ({ ready: true, version: "1.3.1", status: "healthy", database: "connected" })
+  });
+  t.deps.upgradeApi = upgradeApi;
+  const result = await runMaintain(t.deps, { healthTimeoutMs: 150, healthIntervalMs: 50 });
+  assert.equal(result.exitCode, 1);
+  assert.match(result.health, /运行版本不符/);
+  assert.deepEqual(order, ["plan", "--format=json", [42], "install", "check", "restart"]);
+});
+
+test("workbench checks the listener again between pip planning and installation", async () => {
+  const fixture = pipFixture("azure-core", []);
+  let checks = 0;
+  const result = await update(undefined, {
+    apiInstallation: async () => ({ root: "C:\\Hindsight", python: "fake", broken: [] }),
+    checkApiLock: async () => "",
+    listProcesses: async () => checks++ ? runningSnapshot("C:\\other") : { named: [], listeners: [] },
+    execute: fixture.run
+  });
+  assert.equal(result.error, "api-unverified");
+  assert.equal(fixture.calls.length, 2);
+});
+
+test("empty pip plans distinguish confirmed currency from offline and incompatible environments", async () => {
+  for (const [version, error] of [
+    ["1.4.1", "api-incompatible"], ["", "api-version-unknown"], ["1.3.3", undefined], ["1.3.2", undefined]
+  ]) {
+    const { deps, calls } = makeMaintainDeps({
+      apiInstallation: async () => ({ root: "C:\\Hindsight", python: "fake", version: "1.3.3", broken: [] }),
+      latestVersions: async () => ({ api: version, web: "1.4.1" }),
+      execute: async (_cmd, args) => {
+        assert.ok(args.includes("--dry-run"));
+        return { stdout: '{"install":[]}' };
+      },
+      upgradeApi: async () => ({ changed: false })
+    });
+    const result = await update(undefined, deps);
+    assert.equal(result.error, error);
+    assert.equal(result.apiVersion, "1.3.3");
+    assert.equal(calls.installWeb, error ? 0 : 1);
+    if (!error) assert.equal(result.changed, false);
+    if (error) {
+      const cli = await runMaintain(deps);
+      assert.equal(cli.exitCode, 1);
+      assert.ok(cli.status.includes(error));
+      assert.equal(calls.installWeb, 0);
+    }
+  }
+});
+
+test("workbench checks the actual API install before staging Web, including slim-only 1.4.1", async () => {
+  for (const [distribution, after, valid] of [
+    ["hindsight-api", { version: "1.3.3" }, false],
+    ["hindsight-api", { version: "1.4.0" }, false],
+    ["hindsight-api", { version: "1.4.1", ambiguous: true }, false],
+    ["hindsight-api", { version: "1.4.1", broken: ["~indsight"] }, false],
+    ["hindsight-api", { version: "1.4.1", distribution: "hindsight-api-slim" }, false],
+    ["hindsight-api", null, false],
+    ["hindsight-api", { version: "1.4.1" }, true],
+    ["hindsight-api-slim", { version: "1.4.1" }, true]
+  ]) {
+    const reads = [];
+    const root = "C:\\Hindsight";
+    const api = { root, python: "fake", version: "1.3.3", broken: [], distribution };
+    const { calls, deps } = makeMaintainDeps({
+      apiInstallation: async knownRoot => {
+        reads.push(knownRoot);
+        return reads.length === 1 ? api : after && { ...api, ...after };
+      },
+      latestVersions: async () => ({ api: "1.4.1", web: "1.4.1" }),
+      execute: async (_cmd, args) => {
+        if (args.includes("--dry-run")) return { stdout: JSON.stringify({ install: [
+          { metadata: { name: distribution, version: "1.4.1" } }
+        ] }) };
+        if (args.includes("list")) return { stdout: "[]" };
+        return { stdout: "" };
+      }
+    });
+    const result = await update(undefined, deps);
+    assert.deepEqual(reads, [undefined, root]);
+    assert.equal(calls.installWeb, valid ? 1 : 0);
+    if (valid) {
+      assert.equal(result.changed, true);
+      assert.equal(result.apiVersion, "1.4.1");
+    } else {
+      assert.equal(result.error, "api-unverified");
+      assert.equal(result.changed, undefined);
+    }
+  }
+});
+
+test("a newer local version cannot trigger an automatic downgrade", async () => {
+  const t = makeMaintainDeps({
+    latestVersions: async () => ({ api: "1.2.9", web: "1.3.2" }),
+    checkApiLock: async () => "locked"
+  });
+  assert.equal((await runMaintain(t.deps)).exitCode, 0);
+  assert.equal(t.calls.stop + t.calls.start + t.calls.upgrade + t.calls.installWeb, 0);
+});
+
 test("copy-maintenance reports copy-failed cleanly when clipboard helper rejects", async () => {
   const run = async action => action === "version"
     ? { version: "1.3.1", root: "C:\\Hindsight", locked: true, broken: [] }
@@ -456,13 +759,14 @@ test("installWeb cleans up leaked pending staging directory on failure", async (
     const events = [];
     await assert.rejects(() => installWeb(e => events.push(e), {
       step: 1, total: 2, runtimeDir: dir,
-      runner: async (_cmd, args) => {
+      runner: async (_cmd, args, options) => {
+        assert.ok(options.env && !Object.keys(options.env).some(key => key.toUpperCase() === "MAGPIE_HINDSIGHT_API_KEY"));
         const prefixIdx = args.indexOf("--prefix");
         const { mkdir } = await import("node:fs/promises");
         await mkdir(args[prefixIdx + 1], { recursive: true });
         throw Error("npm-failed");
       }
-    }));
+    }), /npm-failed/);
     assert.equal(events[0].step, 1);
     assert.equal(events[0].total, 2);
     assert.deepEqual(await readdir(dir), []);

@@ -6,7 +6,8 @@ const BUDGETS = new Set(["low", "mid", "high"]);
 const TAGS_MATCH = new Set(["any_strict", "all_strict", "any", "all", "exact"]);
 const MODES = new Set([
   "stats", "list", "documents", "recall", "reflect", "memory", "document",
-  "tags", "mental-models", "directives", "pages", "page", "operations", "profile"
+  "tags", "mental-models", "directives", "pages", "page", "operations", "profile",
+  "sessions", "session-activity"
 ]);
 const MAX_LIMIT = 30;
 const MAX_TEXT = 600;
@@ -30,6 +31,17 @@ function validEntityId(value) {
   const id = value.trim();
   if (!ENTITY_ID.test(id) || id === "." || id === "..") throw new ApiError("invalid");
   return id;
+}
+
+// Provider exceptions may quote a prompt, endpoint or credential. Only send
+// a category to the workbench, even for a previously failed operation.
+function operationError(detail) {
+  if (!detail) return "";
+  const message = typeof detail === "string" ? detail : "";
+  if (/\b(?:401|403|unauthorized|forbidden|AuthenticationError)\b|invalid api key/i.test(message)) return "授权失败，请检查模型或服务凭据及访问权限。";
+  if (/\b(?:429|quota)\b|rate.?limit/i.test(message)) return "请求受限，请检查配额或稍后重试。";
+  if (/timed? ?out|\b(?:408|504)\b/i.test(message)) return "任务超时，请检查服务连通性。";
+  return "请按任务 ID 检查服务端日志。";
 }
 
 function clip(text, max = MAX_TEXT) {
@@ -61,16 +73,92 @@ function cleanTags(tags) {
 function cleanTagFilter(tags) {
   if (tags === undefined || tags === null) return [];
   const list = Array.isArray(tags) ? tags : typeof tags === "string" ? tags.split(/[,，]/) : null;
-  if (!list) return [];
+  if (!list) throw new ApiError("invalid");
   const out = [];
   for (const raw of list) {
-    if (typeof raw !== "string") continue;
+    if (typeof raw !== "string") throw new ApiError("invalid");
     const tag = raw.trim();
-    if (!tag || tag.length > 80 || /[\x00-\x1f\x7f]/.test(tag)) continue;
+    if (!tag) continue;
+    if (tag.length > 80 || /[\x00-\x1f\x7f]/.test(tag)) throw new ApiError("invalid");
     if (!out.includes(tag)) out.push(tag);
-    if (out.length >= 8) break;
+    if (out.length > 16) throw new ApiError("invalid");
   }
   return out;
+}
+
+function addTags(params, tags, match, simple = false) {
+  for (const tag of tags) params.append("tags", tag);
+  // Models and directives accept only any/all/exact, including global directives.
+  if (tags.length || match === "exact") params.set("tags_match", simple ? match.replace(/_strict$/, "") : match);
+}
+
+const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
+const timestamp = value => typeof value === "string" && /^\d{4}-\d\d-\d\dT/.test(value) &&
+  Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : "";
+
+async function sessionData(client, base, input, { mode, bank, started, q, limit, offset }) {
+  const result = () => ({ mode, bank, ms: Date.now() - started });
+  const params = new URLSearchParams();
+  for (const key of ["start_date", "end_date"]) {
+    if (input[key] == null || input[key] === "") continue;
+    const date = timestamp(input[key]);
+    if (!date) throw new ApiError("invalid");
+    params.set(key, date);
+  }
+  if (params.has("start_date") && params.has("end_date") && params.get("start_date") >= params.get("end_date"))
+    throw new ApiError("invalid");
+  const get = path => client.request(path, undefined, { timeoutMs: 5000 });
+  try {
+    if (mode === "sessions") {
+      if (q) params.set("q", q);
+      params.set("limit", String(limit));
+      params.set("offset", String(offset));
+      const data = await get(base + "/sessions?" + params);
+      if (!Array.isArray(data?.items)) throw new ApiError("invalid");
+      const items = data.items.slice(0, limit).map(item => ({
+        id: clip(item?.session_id, 256),
+        messageCount: count(item?.message_count), checkedCount: count(item?.checked_count),
+        thoughtCount: count(item?.thought_count), turnCount: count(item?.turn_count),
+        savedTurnCount: count(item?.saved_turn_count), unsavedTurnCount: count(item?.unsaved_turn_count),
+        checking: item?.checking === true, createdAt: timestamp(item?.created_at), at: timestamp(item?.last_event_at)
+      }));
+      return { ...result(), total: count(data.total ?? items.length), limit, offset, items,
+        totals: { thoughtCount: count(data.totals?.thought_count) } };
+    }
+
+    const role = input.role ?? "user";
+    const bucket = input.bucket_minutes ?? 5;
+    if (!["user", "assistant", "tool", "any"].includes(role) ||
+        !Number.isInteger(bucket) || bucket < 1 || bucket > 60) throw new ApiError("invalid");
+    params.set("role", role);
+    params.set("bucket_minutes", String(bucket));
+    if (input.session_id != null && input.session_id !== "") {
+      const id = input.session_id;
+      if (typeof id !== "string" || !id.trim() || id.length > 256 || /[\x00-\x1f\x7f]/.test(id))
+        throw new ApiError("invalid");
+      params.set("session_id", id);
+    }
+    // In 1.3 the same URL can return details for a session named "activity".
+    // Never probe this route before verifying it is an aggregate endpoint.
+    const version = await get("/version");
+    const match = /^v?(\d+)\.(\d+)\./.exec(version?.api_version);
+    if (!match || Number(match[1]) < 1 || (Number(match[1]) === 1 && Number(match[2]) < 4) ||
+        version?.features?.sessions === false) return { ...result(), unsupported: true };
+    const data = await get(base + "/sessions/activity?" + params);
+    if (!Array.isArray(data?.turns) || !Array.isArray(data.thoughts) ||
+        !Number.isInteger(data.bucket_minutes) || data.bucket_minutes < 1 || data.bucket_minutes > 60)
+      throw new ApiError("invalid");
+    const point = row => ({ at: timestamp(row?.at), count: count(row?.count) });
+    const verdicts = ["used", "known", "all_clear", "outdated"];
+    return { ...result(), bucketMinutes: data.bucket_minutes,
+      turns: data.turns.map(point).filter(row => row.at),
+      thoughts: data.thoughts.map(row => ({ ...point(row),
+        verdict: verdicts.includes(row?.verdict) ? row.verdict : null })).filter(row => row.at) };
+  } catch (error) {
+    if (error instanceof ApiError && ["not-found", "method-not-allowed"].includes(error.code))
+      return { ...result(), unsupported: true };
+    throw error;
+  }
 }
 
 function cleanEntities(value) {
@@ -153,6 +241,14 @@ export async function browseMemories(config, input = {}, { fetcher = fetch } = {
   const client = new Hindsight({ ...config, bank }, fetcher);
   const base = "/v1/default/banks/" + encodeURIComponent(bank);
   const started = Date.now();
+  const maxLimit = mode === "tags" ? 50 : MAX_LIMIT;
+  const limit = Math.min(maxLimit, Math.max(1, Number.isInteger(input.limit) ? input.limit : (mode === "tags" ? 50 : 15)));
+  const offset = Math.min(5000, Math.max(0, Number.isInteger(input.offset) ? input.offset : 0));
+  const q = typeof input.q === "string" ? input.q.trim().slice(0, 256) : "";
+  const pagination = () => new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  if (mode === "sessions" || mode === "session-activity") {
+    return sessionData(client, base, input, { mode, bank, started, q, limit, offset });
+  }
 
   if (mode === "stats") {
     const data = await client.request(base + "/stats", undefined, { timeoutMs: 4000 });
@@ -192,10 +288,15 @@ export async function browseMemories(config, input = {}, { fetcher = fetch } = {
     };
   }
 
+  const tags = cleanTagFilter(input.tags);
+  const tagsMatch = TAGS_MATCH.has(input.tags_match) ? input.tags_match : (config.recall_tags_match || "any_strict");
   if (mode === "mental-models") {
-    const data = await client.request(base + "/mental-models", undefined, { timeoutMs: 5000 });
+    const params = pagination();
+    params.set("detail", "content");
+    addTags(params, tags, tagsMatch, true);
+    const data = await client.request(base + "/mental-models?" + params, undefined, { timeoutMs: 5000 });
     const raw = Array.isArray(data?.items) ? data.items : [];
-    const items = raw.slice(0, 100).map(item => ({
+    const items = raw.slice(0, limit).map(item => ({
       id: typeof item?.id === "string" ? item.id : "",
       name: clip(item?.name || item?.id || "", 120),
       sourceQuery: clip(item?.source_query || "", 240),
@@ -205,13 +306,15 @@ export async function browseMemories(config, input = {}, { fetcher = fetch } = {
       isPage: item?.is_page === true || item?.is_knowledge_page === true,
       at: typeof item?.last_refreshed_at === "string" ? item.last_refreshed_at : (typeof item?.created_at === "string" ? item.created_at : "")
     }));
-    return { mode, bank, ms: Date.now() - started, total: items.length, items };
+    return { mode, bank, ms: Date.now() - started, total: count(data?.total ?? items.length), limit, offset, items };
   }
 
   if (mode === "directives") {
-    const data = await client.request(base + "/directives", undefined, { timeoutMs: 5000 });
+    const params = pagination();
+    addTags(params, tags, tagsMatch, true);
+    const data = await client.request(base + "/directives?" + params, undefined, { timeoutMs: 5000 });
     const raw = Array.isArray(data?.items) ? data.items : [];
-    const items = raw.slice(0, 100).map(item => ({
+    const items = raw.slice(0, limit).map(item => ({
       id: typeof item?.id === "string" ? item.id : "",
       name: clip(item?.name || item?.id || "", 120),
       content: clip(item?.content || "", MAX_TEXT),
@@ -220,17 +323,19 @@ export async function browseMemories(config, input = {}, { fetcher = fetch } = {
       tags: cleanTags(item?.tags),
       at: typeof item?.updated_at === "string" ? item.updated_at : (typeof item?.created_at === "string" ? item.created_at : "")
     }));
-    return { mode, bank, ms: Date.now() - started, total: items.length, items };
+    return { mode, bank, ms: Date.now() - started, total: count(data?.total ?? items.length), limit, offset, items };
   }
 
   if (mode === "pages") {
-    const data = await client.request(base + "/pages/tree", undefined, { timeoutMs: 5000 });
+    const params = new URLSearchParams();
+    addTags(params, tags, tagsMatch);
+    const data = await client.request(base + "/pages/tree" + (params.size ? "?" + params : ""), undefined, { timeoutMs: 5000 });
     const all = flattenPages(data?.roots);
-    const qLower = typeof input.q === "string" ? input.q.trim().toLowerCase() : "";
+    const qLower = q.toLowerCase();
     const filtered = qLower
       ? all.filter(p => (p.name + " " + p.path + " " + p.description).toLowerCase().includes(qLower))
       : all;
-    return { mode, bank, ms: Date.now() - started, total: filtered.length, items: filtered };
+    return { mode, bank, ms: Date.now() - started, total: filtered.length, limit, offset, items: filtered.slice(offset, offset + limit) };
   }
 
   if (mode === "page") {
@@ -252,24 +357,22 @@ export async function browseMemories(config, input = {}, { fetcher = fetch } = {
   }
 
   if (mode === "operations") {
-    const opLimit = Math.min(MAX_LIMIT, Math.max(1, Number.isInteger(input.limit) ? input.limit : 15));
-    const opOffset = Math.min(5000, Math.max(0, Number.isInteger(input.offset) ? input.offset : 0));
-    const params = new URLSearchParams({ limit: String(opLimit), offset: String(opOffset) });
+    const params = pagination();
     const data = await client.request(base + "/operations?" + params, undefined, { timeoutMs: 5000 });
     const raw = Array.isArray(data?.operations) ? data.operations : (Array.isArray(data?.items) ? data.items : []);
-    const items = raw.map(op => ({
+    const items = raw.slice(0, limit).map(op => ({
       id: typeof op?.id === "string" ? op.id : (typeof op?.operation_id === "string" ? op.operation_id : ""),
       type: typeof op?.operation_type === "string" ? op.operation_type : (typeof op?.task_type === "string" ? op.task_type : ""),
       status: typeof op?.status === "string" ? op.status : "",
       itemsCount: Number(op?.items_count) || 0,
       documentId: typeof op?.document_id === "string" ? op.document_id : "",
       mentalModelId: typeof op?.mental_model_id === "string" ? op.mental_model_id : "",
-      error: clip(op?.error_message || op?.error || "", 240),
+      error: operationError(op?.error_message || op?.error),
       at: typeof op?.updated_at === "string" ? op.updated_at : (typeof op?.created_at === "string" ? op.created_at : "")
     }));
     return {
       mode, bank, ms: Date.now() - started,
-      total: Number(data?.total) || items.length, offset: opOffset, limit: opLimit, items
+      total: Number(data?.total) || items.length, offset, limit, items
     };
   }
 
@@ -324,20 +427,15 @@ export async function browseMemories(config, input = {}, { fetcher = fetch } = {
     };
   }
 
-  const limit = Math.min(mode === "tags" ? 50 : MAX_LIMIT, Math.max(1, Number.isInteger(input.limit) ? input.limit : (mode === "tags" ? 50 : 15)));
-  const offset = Math.min(5000, Math.max(0, Number.isInteger(input.offset) ? input.offset : 0));
-  const q = typeof input.q === "string" ? input.q.trim().slice(0, 256) : "";
-  const tags = cleanTagFilter(input.tags);
-
   if (mode === "tags") {
-    const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    const params = pagination();
     if (q) params.set("q", q);
     const data = await client.request(base + "/tags?" + params, undefined, { timeoutMs: 5000 });
     const raw = Array.isArray(data?.items) ? data.items : [];
     return {
       mode, bank, ms: Date.now() - started,
-      total: Number(data?.total) || raw.length,
-      items: raw
+      total: Number(data?.total) || raw.length, limit, offset,
+      items: raw.slice(0, limit)
         .filter(item => typeof item?.tag === "string" && item.tag.trim() && item.tag.length <= 80)
         .map(item => ({ tag: item.tag.replace(/[\x00-\x1f\x7f]/g, "").trim(), count: Number(item?.count) || 0 }))
     };
@@ -347,7 +445,6 @@ export async function browseMemories(config, input = {}, { fetcher = fetch } = {
     if (!q) return { mode, bank, ms: 0, total: 0, items: [] };
     const budget = BUDGETS.has(input.budget) ? input.budget : (config.recall_budget || "low");
     const types = cleanTypesFilter(input.types ?? (TYPES.has(input.type) ? [input.type] : []));
-    const tagsMatch = TAGS_MATCH.has(input.tags_match) ? input.tags_match : (config.recall_tags_match || "any_strict");
     const preferObservations = input.prefer_observations === true;
     const data = await client.request(base + "/memories/recall", {
       query: q,
@@ -377,12 +474,11 @@ export async function browseMemories(config, input = {}, { fetcher = fetch } = {
   if (mode === "reflect") {
     if (!q) return { mode, bank, ms: 0, text: "", abstained: false, basedOn: null };
     const budget = input.budget === "mid" ? "mid" : "low";
-    const tagsMatch = TAGS_MATCH.has(input.tags_match) ? input.tags_match : (config.recall_tags_match || "any_strict");
     const data = await client.request(base + "/reflect", {
       query: q,
       budget,
       max_tokens: Math.min(2048, Math.max(256, config.recall_max_tokens || 1024)),
-      ...(tags.length ? { tags, tags_match: tagsMatch } : {})
+      ...(tags.length ? { tags, tags_match: tagsMatch } : tagsMatch === "exact" ? { tags_match: "exact" } : {})
     }, { timeoutMs: 30000 });
     const full = clipFull(data?.text || "");
     const basedOn = data?.based_on && typeof data.based_on === "object" ? {
@@ -398,19 +494,16 @@ export async function browseMemories(config, input = {}, { fetcher = fetch } = {
     };
   }
 
+  const params = pagination();
+  if (q) params.set("q", q);
+  addTags(params, tags, tagsMatch);
   if (mode === "documents") {
-    const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
-    if (q) params.set("q", q);
-    if (tags.length) {
-      for (const tag of tags) params.append("tags", tag);
-      params.set("tags_match", "any_strict");
-    }
     const data = await client.request(base + "/documents?" + params, undefined, { timeoutMs: 5000 });
     const raw = Array.isArray(data?.items) ? data.items : [];
     return {
       mode, bank, ms: Date.now() - started,
       total: Number(data?.total) || raw.length, offset, limit,
-      items: raw.map(item => ({
+      items: raw.slice(0, limit).map(item => ({
         id: typeof item?.id === "string" ? item.id : "",
         context: clip(item?.retain_params?.context || "", 180),
         textLength: Number(item?.text_length) || 0,
@@ -421,21 +514,15 @@ export async function browseMemories(config, input = {}, { fetcher = fetch } = {
     };
   }
 
-  const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
-  if (q) params.set("q", q);
   if (TYPES.has(input.type)) params.set("type", input.type);
   const documentId = cleanDocumentFilter(input.document_id ?? input.documentId);
   if (documentId) params.set("document_id", documentId);
-  if (tags.length) {
-    for (const tag of tags) params.append("tags", tag);
-    params.set("tags_match", "any_strict");
-  }
   const data = await client.request(base + "/memories/list?" + params, undefined, { timeoutMs: 5000 });
   const raw = Array.isArray(data?.items) ? data.items : [];
   return {
     mode: "list", bank, ms: Date.now() - started,
     total: Number(data?.total) || raw.length, offset, limit,
-    items: raw.map(item => ({
+    items: raw.slice(0, limit).map(item => ({
       id: typeof item?.id === "string" ? item.id : "",
       text: clip(item?.text),
       type: typeof item?.fact_type === "string" ? item.fact_type : "",

@@ -5,6 +5,15 @@ import { browseMemories } from "../lib/memories.mjs";
 
 const cfg = configuration({ hindsight_api: "http://127.0.0.1:8888", bank: "hermes" });
 
+test("operation results expose categories without forwarding exception details", async () => {
+  const operations = ["HTTP 401", "quota exceeded", "timeout", "another error"].map((reason, i) => ({
+    id: String(i), status: "failed", error_message: reason + " private prompt, Bearer fixture-key"
+  }));
+  const result = await browseMemories(cfg, { mode: "operations" }, { fetcher: async () => Response.json({ operations }) });
+  assert.doesNotMatch(JSON.stringify(result), /private prompt|fixture-key/);
+  for (const [i, category] of [/授权/, /配额/, /超时/, /日志/].entries()) assert.match(result.items[i].error, category);
+});
+
 test("browseMemories reads stats, list, documents and semantic recall cleanly", async () => {
   const seen = [];
   const fetcher = async (url, init) => {
@@ -157,10 +166,10 @@ test("browseMemories supports reflect, mental-models, directives, pages, operati
     if (url.endsWith("/config")) {
       return Response.json({ bank_id: "hermes", config: { reflect_mission: "be exact", disposition_skepticism: 4, enable_reranking: true } });
     }
-    if (url.endsWith("/mental-models")) {
+    if (url.includes("/mental-models?")) {
       return Response.json({ items: [{ id: "mm-1", name: "Rules", source_query: "rules?", content: "Always verify.", tags: ["core"], is_stale: false }] });
     }
-    if (url.endsWith("/directives")) {
+    if (url.includes("/directives?")) {
       return Response.json({ items: [{ id: "dir-1", name: "no-guess", content: "Do not guess.", priority: 100, is_active: true }] });
     }
     if (url.endsWith("/pages/tree")) {

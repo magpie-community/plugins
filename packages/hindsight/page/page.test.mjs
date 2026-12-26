@@ -43,7 +43,9 @@ async function tokenFor(handle) {
   return html.match(/name="hindsight-token" content="([a-f0-9]+)"/)?.[1];
 }
 
-test("settings launcher keeps a sandbox-safe options bridge and port recovery", async () => {
+const proxy = "https://magpie.example/api/plugin-page/service/ref";
+for (const [entry, target] of [[base, "http://127.0.0.1:4382"], [proxy, proxy]]) {
+test("settings launcher preserves the Magpie service route after port recovery at " + entry, async () => {
   const html = await load("settings.html");
   assert.match(html, /_magpie\/bridge\.js/);
   const script = await load("settings.js");
@@ -54,11 +56,11 @@ test("settings launcher keeps a sandbox-safe options bridge and port recovery", 
   };
   const opened = [];
   let options = { bank: "hermes", agents: ["claude"], unrelated: true };
-  const magpie = { ready: Promise.resolve(), service: base, options: { get: async () => options, set: async next => { options = next; } } };
+  const magpie = { ready: Promise.resolve(), service: entry, options: { get: async () => options, set: async next => { options = next; } } };
   new Script(script).runInNewContext({
     document: { getElementById: field }, window: { magpie }, magpie, AbortSignal,
     fetch: async url => {
-      assert.equal(url, "http://127.0.0.1:4382/ready");
+      assert.equal(url, target + "/ready");
       return server().handle("/ready", { headers: { origin: "null" } });
     },
     URL, URLSearchParams, location: { search: "?recovery=1", assign: url => opened.push(url) }
@@ -66,9 +68,34 @@ test("settings launcher keeps a sandbox-safe options bridge and port recovery", 
   await new Promise(resolve => setImmediate(resolve));
   field("port").valueAsNumber = 4382;
   await field("save-port").events.click();
-  assert.deepEqual(opened, ["http://127.0.0.1:4382/workbench"]);
+  assert.deepEqual(opened, [target + "/workbench"]);
   assert.equal(options.port, 4382);
   assert.equal(options.unrelated, true);
+});
+}
+
+test("port recovery never persists a legacy key or silently switches to anonymous", async () => {
+  const fields = {};
+  const field = id => fields[id] ??= { addEventListener(name, fn) { this[name] = fn; } };
+  const writes = [];
+  const magpie = { ready: Promise.resolve(), service: proxy, options: {
+    get: async () => ({ bank: "demo", port: 3482, api_key: "old-fixture" }),
+    set: async options => writes.push(options)
+  } };
+  new Script(await load("settings.js")).runInNewContext({
+    document: { getElementById: field }, window: { magpie }, magpie, AbortSignal, URL, URLSearchParams,
+    fetch: () => server().handle("/ready"), location: { search: "?recovery=1", assign() {} }
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(field("legacy-auth").hidden, false);
+  field("port").valueAsNumber = 4382;
+  await field("save-port").click();
+  assert.equal(writes.length, 0);
+  field("migrate-auth").checked = true;
+  await field("save-port").click();
+  assert.deepEqual(JSON.parse(JSON.stringify(writes)), [
+    { bank: "demo", port: 4382, api_key_env: "MAGPIE_HINDSIGHT_API_KEY" }
+  ]);
 });
 
 test("a launcher that blocks fetch can navigate to the declared Magpie service", async () => {
@@ -104,13 +131,29 @@ test("workbench response has scoped CSP, a nonce and no unresolved assets", asyn
   assert.doesNotThrow(() => new Script(html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1]));
 });
 
-test("workbench loads alias rules and saves only the verified snapshot before switching ports", async () => {
+for (const scenario of ["direct", "proxy", "slow-restart", "offline", "old-revision", "other-service",
+                        "lost-ack", "late-write", "rejected", "readback-offline", "restricted-retry"]) {
+test("workbench saves only the verified snapshot and checks restart: " + scenario, async () => {
+  const entry = ["proxy", "other-service"].includes(scenario) ? proxy : base;
+  const target = entry === proxy ? proxy : "http://127.0.0.1:4382";
+  let now = 0, writes = 0, restartAt, allowRetry = false, delayedWrite;
+  const timers = new Map();
   const tick = () => new Promise(resolve => setImmediate(resolve));
   const listing = Response.json({ banks: ["hermes", "fixture-existing", "fixture-shared"].map(bank_id => ({ bank_id })), total: 3 });
   let release;
   let verifying = false;
+  let validations = 0;
   const workbench = server((url) => {
-    if (verifying && url.includes("/banks?limit=")) return new Promise(resolve => { release = () => resolve(listing); });
+    if (scenario === "restricted-retry") {
+      if (url.includes("/hermes/tags?")) return Response.json({ items: [{ tag: "only-in-first", count: 1 }] });
+      if (url.endsWith("/hermes/config")) return Response.json({ config: { reflect_mission: "first-bank" } });
+      if (url.includes("/fixture-existing/")) return new Response(null, { status: 403 });
+    }
+    if (verifying && url.includes("/banks?limit=")) {
+      validations++;
+      if (scenario === "restricted-retry" && validations === 1) return new Response(null, { status: 403 });
+      return new Promise(resolve => { release = () => resolve(listing); });
+    }
   });
   let options = { capture: true, agent_mode: "manual", agent_policies: {
     "Claude Code": { recall: "gateway", capture: "gateway", bank: "fixture-existing" }
@@ -127,7 +170,7 @@ test("workbench loads alias rules and saves only the verified snapshot before sw
       replaceChildren(...children) { this.children = children; },
       querySelectorAll(name) { return this.children.flatMap(child => child.tag === name ? [child] : child.querySelectorAll?.(name) ?? []); },
       add(child) { this.append(child); },
-      setAttribute() {}, removeAttribute() {},
+      setAttribute() {}, removeAttribute() {}, focus() {},
       addEventListener(name, callback) { this.events[name] = callback; }
     };
   }
@@ -142,33 +185,97 @@ test("workbench loads alias rules and saves only the verified snapshot before sw
   field("filter-policy").value = "all";
   const opened = [];
   const fetched = [];
+  const panels = ["agents", "service", "memories"].map(id => {
+    const button = element("button");
+    button.dataset.panel = id;
+    return button;
+  });
   const window = element("window");
   const origin = "http://host.example";
   const parent = { postMessage({ id, method, params }) {
     const respond = result => window.events.message({ source: parent, origin, data: { magpie: 1, id, result } });
     if (method === "hello") respond({ service: base });
-    else if (method === "options.get") respond(options);
+    else if (method === "options.get") {
+      if (writes && scenario === "readback-offline" && !allowRetry)
+        window.events.message({ source: parent, origin, data: { magpie: 1, id, error: "offline" } });
+      else respond(options);
+    }
     else if (method === "options.set") {
-      options = JSON.parse(JSON.stringify(params.options));
-      workbench.options(options);
+      writes++;
+      if (scenario === "rejected")
+        return window.events.message({ source: parent, origin, data: { magpie: 1, id, error: "rejected" } });
+      delayedWrite = () => {
+        options = JSON.parse(JSON.stringify(params.options));
+        workbench.options(options);
+      };
+      if (scenario !== "late-write") delayedWrite();
+      if (["lost-ack", "late-write", "readback-offline", "other-service"].includes(scenario)) {
+        assert.equal(timers.has(30000), true);
+        return queueMicrotask(timers.get(30000));
+      }
       respond(options);
     } else respond({});
   } };
   new Script(script).runInNewContext({
     window, parent, URL, URLSearchParams, AbortSignal, structuredClone,
-    setTimeout() {}, clearTimeout() {}, setInterval() {},
+    Date: class extends Date { static now() { return now; } },
+    setTimeout(fn, ms) {
+      if (restartAt !== undefined && ms >= 250 && ms <= 1200) {
+        now += ms;
+        queueMicrotask(fn);
+      } else timers.set(ms, fn);
+      return ms;
+    },
+    clearTimeout(ms) { timers.delete(ms); }, setInterval() {},
     Option: class { constructor(label, value) { Object.assign(this, { label, value }); } },
-    document: { getElementById: field, createElement: element, querySelectorAll: () => [], querySelector: () => ({ content: token }) },
-    location: { href: base + "/workbench", search: "", replace: url => opened.push(url) },
+    document: { getElementById: field, createElement: element, querySelectorAll: name => name === "[data-panel]" ? panels : [], querySelector: () => ({ content: token }) },
+    location: { href: entry + "/workbench", search: "", replace: url => opened.push(url) },
     fetch: async (url, init) => {
       fetched.push(url.href);
-      return workbench.handle(url.pathname + url.search, init);
+      if (url.pathname.endsWith("/ready") && !allowRetry) {
+        restartAt ??= now;
+        if (scenario === "offline") throw new TypeError("offline");
+        // A proxy can serve the previous revision, then an unrelated listener.
+        if (scenario === "other-service" && now - restartAt >= 17000) return new Response(null, { status: 204 });
+        if (["old-revision", "other-service"].includes(scenario) || (scenario === "slow-restart" && now - restartAt < 17000))
+          return new Response(null, { status: 425, headers: { "X-Hindsight-Workbench": "ready" } });
+      }
+      return workbench.handle(url.pathname.slice(new URL(entry + "/").pathname.length - 1) + url.search, init);
     }
   });
+  await tick();
+  assert.equal(fetched.some(url => url.endsWith("/api/local")), false);
+  if (scenario === "restricted-retry") {
+    field("mem-mode").value = "sessions";
+    const bankMenu = field("mem-bank");
+    const replace = bankMenu.replaceChildren.bind(bankMenu);
+    let rebuilds = 0;
+    bankMenu.replaceChildren = (...children) => { rebuilds++; replace(...children); };
+    const reads = () => fetched.filter(url => url.endsWith("/api/memories")).length;
+    panels[2].events.click();
+    await tick();
+    assert.match(field("mem-status").textContent, /未提供会话列表/);
+    assert.equal(workbench.used.filter(req => req.url.includes("/sessions?")).length, 1);
+    assert.deepEqual([reads(), rebuilds], [4, 1]);
+    panels[2].events.click();
+    await tick();
+    assert.deepEqual([reads(), rebuilds], [4, 1]);
+    assert.equal(field("mem-tag-options").children.length, 1);
+    assert.match(field("mem-profile").textContent, /first-bank/);
+    bankMenu.value = "fixture-existing";
+    bankMenu.events.change();
+    assert.equal(field("mem-profile").hidden, true);
+    await tick();
+    assert.equal(field("mem-tag-options").children.length, 0);
+    assert.equal(field("mem-profile").textContent, "");
+    assert.equal(field("mem-query").value, "");
+  }
+  panels[1].events.click();
   await tick();
   assert.equal(field("web-toggle").textContent, "停止 Web");
   assert.equal(field("web-open").disabled, false);
   assert.equal(field("update").disabled, false);
+  panels[0].events.click();
   const control = action => field("agent-rows").querySelectorAll("select").find(menu => menu.dataset.agent === "claude" && menu.dataset.action === action);
   assert.equal(control("recall").value, "gateway");
   assert.equal(control("bank").value, "fixture-existing");
@@ -179,6 +286,14 @@ test("workbench loads alias rules and saves only the verified snapshot before sw
   verifying = true;
   field("save").events.click();
   await tick();
+  if (scenario === "restricted-retry") {
+    assert.equal(writes, 0);
+    assert.match(field("status").textContent, /无权/);
+    assert.equal(field("save").disabled, false);
+    assert.equal(field("port").value, "4382");
+    field("save").events.click();
+    await tick();
+  }
   const bank = control("bank");
   assert.equal(bank.disabled, true);
   bank.value = "";
@@ -186,10 +301,44 @@ test("workbench loads alias rules and saves only the verified snapshot before sw
   assert.equal(typeof release, "function");
   release();
   await tick();
+  assert.equal(writes, 1);
+  if (scenario === "rejected") {
+    assert.match(field("status").textContent, /未保存/);
+    assert.equal(field("save").disabled, false);
+    assert.equal(field("port").value, "4382");
+    assert.equal(opened.length, 0);
+    return;
+  }
+  if (scenario === "slow-restart") assert.ok(now >= 17000 && now < 35000);
+  if (["offline", "old-revision", "other-service", "late-write", "readback-offline"].includes(scenario)) {
+    assert.equal(opened.length, 0);
+    assert.equal(field("reconnect").hidden, false);
+    assert.equal(field("save").disabled, true);
+    assert.equal(field("port").disabled, true);
+    if (["late-write", "readback-offline"].includes(scenario)) {
+      assert.match(field("status").textContent, /确认是否保存/);
+      assert.equal(field("port").value, "4382");
+      delayedWrite();
+    } else {
+      assert.ok(now >= 35000 && now < 37000);
+      assert.match(field("status").textContent, scenario === "other-service" ? /端口/ : /配置已保存/);
+    }
+    field("save").events.click();
+    allowRetry = true;
+    field("reconnect").events.click();
+    field("reconnect").events.click();
+    await tick();
+    assert.equal(writes, 1);
+  }
   assert.deepEqual(options.agent_policies, { claude: { recall: "native", capture: "gateway", bank: "fixture-existing" } });
-  assert.ok(fetched.some(url => url.startsWith("http://127.0.0.1:4382/ready?revision=")));
-  assert.equal(opened[0], "http://127.0.0.1:4382/workbench?saved=1&panel=agents");
+  assert.equal(validations, scenario === "restricted-retry" ? 2 : 1);
+  assert.equal(opened.length, 1);
+  const firstProbe = fetched.findIndex(url => url.includes("/ready?"));
+  assert.ok(firstProbe >= 0 && fetched[firstProbe].startsWith(target + "/ready?revision="));
+  assert.ok(fetched.slice(firstProbe).every(url => url === fetched[firstProbe]), "only poll the saved revision during restart");
+  assert.equal(opened[0], target + "/workbench?saved=1&panel=" + (scenario === "restricted-retry" ? "connection" : "agents"));
 });
+}
 
 test("draft probe distinguishes API, database and the exact existing bank without a recall", async () => {
   const calls = [];
@@ -254,7 +403,8 @@ test("sandboxed pages can wait for the saved revision without reusing a service 
   const initial = server();
   initial.options({ bank: "hermes", agents: ["claude"] });
   const token = await tokenFor(initial.handle);
-  const next = { bank: "hermes", agents: ["claude"], agent_mode: "auto" };
+  const next = { bank: "hermes", agents: ["claude"], agent_mode: "auto",
+    agent_policies: { zed: { recall: "gateway" }, claude: { capture: "off" } } };
   const preview = await initial.handle("/api/preview", {
     method: "POST", headers: { "x-hindsight-token": token, origin: "null" },
     body: JSON.stringify({ options: next })
@@ -263,9 +413,11 @@ test("sandboxed pages can wait for the saved revision without reusing a service 
   const sandbox = { headers: { origin: "null" } };
   assert.equal((await initial.handle(path, sandbox)).status, 425);
   const replacement = server();
-  replacement.options(next);
+  replacement.options({ ...next, agent_policies: Object.fromEntries(Object.entries(next.agent_policies).reverse()) });
   const ready = await replacement.handle(path, sandbox);
   assert.equal(ready.status, 204);
+  assert.equal(ready.headers.get("x-hindsight-workbench"), "ready");
+  assert.match(ready.headers.get("access-control-expose-headers"), /X-Hindsight-Workbench/i);
   assert.equal(ready.headers.get("access-control-allow-origin"), "null");
   assert.equal(await ready.text(), "");
   assert.equal((await replacement.handle(path, { headers: { origin: "https://foreign.example" } })).status, 403);
@@ -389,7 +541,7 @@ test("workbench copyText falls back to server copy-maintenance and manual Ctrl+C
       getElementById: field, createElement: element, querySelectorAll: () => [],
       querySelector: () => ({ content: token })
     },
-    location: { href: base + "/workbench?panel=memories", search: "?panel=memories", replace() {} },
+    location: { href: base + "/workbench?panel=service", search: "?panel=service", replace() {} },
     fetch: async (url, init) => handle(url.pathname + url.search, init)
   });
   await tick();
