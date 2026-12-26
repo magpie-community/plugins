@@ -200,6 +200,25 @@ test("a region used up per the usage read is skipped by the next request", async
   expect(seen.chat).toEqual([["eu-central-1", EU]])
 })
 
+// plugins#2006: us-east-1 is used up with no bonus, eu-central-1 is used up
+// with its own bonus credits left. The second must not be marked spent: it
+// goes on on the bonus once no region has plan credits left.
+test("a region used up with its own bonus left is asked last, not skipped", async () => {
+  const promo = { bonusCode: "PROMO#0", bonusType: null, displayName: "Bonus credits", description: "Usage credits granted via a promotion",
+    status: "ACTIVE", currentUsage: 320, usageLimit: 10000, expiresAt: RESET + 31 * 86400, redeemedAt: RESET - 30 * 86400 }
+  const withBonus = (bonus) => {
+    const l = limits(12000)
+    l.usageBreakdownList[0].bonuses = [bonus]
+    return l
+  }
+  const seen = kiro({ usage: { "us-east-1": limits(12000), "eu-central-1": withBonus(promo) } })
+  const h = await hooks()
+  const u = await h.auth.usage(async () => auth())
+  expect(u.windows[1]).toMatchObject({ used: 100, credits: true })
+  await ask(h, auth())
+  expect(seen.chat).toEqual([["eu-central-1", EU]])
+})
+
 // with no plan credits left in another region: one that has them goes first
 // ("every region's plan credits are spent before any region's overage")
 test("a region past its plan with overage left is still used", async () => {
