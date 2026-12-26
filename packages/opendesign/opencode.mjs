@@ -3,3 +3,4 @@
 // package whose exports include anything but plugins). OpenCode 2.x
 // loads opencode2.mjs, which runs these.
 export { OpenDesignAuthPlugin } from "./index.mjs"
+export { OpenDesignCNAuthPlugin } from "./china.mjs"
