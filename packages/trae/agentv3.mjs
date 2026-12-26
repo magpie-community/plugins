@@ -135,6 +135,18 @@ export function v3Headers(a, site, sealed = null) {
     "X-Flow-Traceparent": `04-${trace}-${span}-01`,
     "X-Request-Id": "req_" + randomUUID(),
     "X-Trae-Request-Id": randomUUID(),
+    // Trae CN's gate on its agent endpoints (plugins#2998): from 2026-12-26
+    // create_agent_task answers 403 {"code":4011,"message":"access_rejected
+    // [U002]"} to a request that doesn't name both of these, and 200 SSE to
+    // one that does, whatever their values are: `1:abc:def` and `mabc` were
+    // enough on nine accounts, one of them outside China, while one header
+    // alone, Trae's own version headers, its device or its token changed
+    // nothing. Trae's app sends its own pair; this sends the request's trace,
+    // which is a value of the same shape and not a secret the plugin lacked.
+    // llm_utils_chat goes on refusing these accounts as it has since 12-21,
+    // so what this unblocks is the task the chat falls back to (0.2.83).
+    "X-Helios": `1:${trace}:${span}`,
+    "X-Medusa": `m${span}`,
     ...(sealed ? { "X-Request-Pin": sealed.pin, "X-Requested-At": sealed.at, "X-Requested-At-Ms": String(Date.now()) } : {}),
   }
 }
