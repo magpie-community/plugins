@@ -207,7 +207,7 @@ test("the prompt is the conversation alone: tools go as the MCP list, not a note
   // instruction contradicted the client's own prompt (plugins#2956, 0.2.94)
   for (const req of [{ messages, tools: DSH }, { messages, tools: DSH, tool_choice: { type: "function", function: { name: "read" } } }]) {
     const p = prompts(req)
-    expect(p).toBe("User: hi")
+    expect(p).toBe("rules\n\nUser: hi")
     expect(p).not.toMatch(/Available tools|run_mcp/)
   }
   // the tools are still declared as the client's MCP server
@@ -215,11 +215,12 @@ test("the prompt is the conversation alone: tools go as the MCP list, not a note
   expect(b.mcp_tool_name).toEqual({ client: DSH.map((t) => t.function.name) })
   expect(b.mcp_tool_list[0].server_name).toBe("client")
   expect(b.mcp_tool_list[0].tools.map((t) => t.name)).toEqual(DSH.map((t) => t.function.name))
-  // the system's words as they were
-  expect(b.raw_rules[0].content).toBe("rules")
-  expect(prompts({ messages })).toBe("User: hi")
-  expect(prompts({ messages, tools: [] })).toBe("User: hi")
-  expect(prompts({ messages, tools: DSH, tool_choice: "none" })).toBe("User: hi")
+  // the system prompt leads the prompt, not raw_rules: Trae drops raw_rules
+  // past its size limit, and a coding agent's system prompt is past it
+  expect(b.raw_rules).toEqual([])
+  expect(prompts({ messages })).toBe("rules\n\nUser: hi")
+  expect(prompts({ messages, tools: [] })).toBe("rules\n\nUser: hi")
+  expect(prompts({ messages, tools: DSH, tool_choice: "none" })).toBe("rules\n\nUser: hi")
 })
 
 test("a conversation with failed Task calls keeps them as they were, the next turn building on it", () => {
