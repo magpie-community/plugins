@@ -977,6 +977,9 @@ export async function cachedModels(agy, home, { refresh = false, local = false }
   const kept = modelLists.get(home) ?? readModelList(home)
   if (kept && !refresh) return kept.list
   if (local) return null
+  // a signed-out account's agy starts its own Google sign-in for models; no
+  // kept list is all it can be told (agy-cli's backgroundBlocked)
+  if (!signedIn(home)) return kept?.list ?? null
   try {
     const got = await listModels(agy, home)
     const tier = got.tier ?? kept?.tier ?? null
