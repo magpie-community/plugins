@@ -12,7 +12,8 @@
     "agentv3.mjs",
     "opencode.mjs",
     "opencode2.mjs",
-    "README.md"
+    "README.md",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "keywords": [
     "opencode",
