@@ -126,6 +126,12 @@ export function v3Headers(a, site, sealed = null) {
     "X-Flow-Traceparent": `04-${trace}-${span}-01`,
     "X-Request-Id": "req_" + randomUUID(),
     "X-Trae-Request-Id": randomUUID(),
+    // the SDK's own two headers: since 2026-12-26 04:41 CST Trae CN's
+    // gateway answers a create_agent_task without them 4011 access_rejected
+    // [U002] (plugins#2998). Their values aren't read: any non-empty value
+    // passes (the report's 1:abc:def / mabc restored 200 on four accounts).
+    "X-Helios": "1:abc:def",
+    "X-Medusa": "mabc",
     ...(sealed ? { "X-Request-Pin": sealed.pin, "X-Requested-At": sealed.at, "X-Requested-At-Ms": String(Date.now()) } : {}),
   }
 }

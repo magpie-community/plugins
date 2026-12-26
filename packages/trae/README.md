@@ -685,6 +685,16 @@ declared tool. Before, every tool was labelled `client_<name>`, so the model
 discovered a different name from the one its prompt and history named
 (plugins#2956, #2966).
 
+Since 2026-12-26 04:41 CST Trae CN's gateway answers a `create_agent_task`
+without the SDK's two headers `X-Helios` and `X-Medusa` 4011
+`access_rejected [U002]`, before the model is looked at, on every account;
+`llm_utils_chat` is refused the same way (plugins#2998). `v3Headers()` sends
+both — any non-empty value passes, the report's `1:abc:def` and `mabc`
+restored 200 on four accounts — so the task answers again, and a 4011 from
+`llm_utils_chat` falls back to it as before. Tried on one Trae CN account on
+2026-12-26: without the two headers the task answers 403 `4011 access_rejected
+[U002]`, with them 200.
+
 Trae Global and enterprise seats don't use it.
 
 The task takes an image only uploaded, so the plugin uploads it first, as the

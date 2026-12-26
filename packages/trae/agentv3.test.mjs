@@ -5,7 +5,7 @@ import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
 import { TraeCNAuthPlugin, _internal } from "./index.mjs"
 import { fakeTrae, json, signedIn, sse } from "./fake.mjs"
-import { flatten, seal, toolsOf, unseal, v3Body, v3Parts, V3_PATH } from "./agentv3.mjs"
+import { flatten, seal, toolsOf, unseal, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
 
 let f
 afterEach(() => f?.close())
@@ -122,6 +122,18 @@ test("v3Body asks the base model as a SOLO task, the tools as the client's MCP s
   expect(toolsOf({ tools: [...WEATHER, { type: "function", function: { name: "calc" } }], tool_choice: { type: "function", function: { name: "calc" } } }).names).toEqual({ client: ["calc"] })
   expect(v3Body({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }, { uid: "u" }, "glm-5").raw_rules).toEqual([])
   expect(v3Body({ model: "glm-5", messages: [{ role: "user", content: "hi" }] }, { uid: "u" }, "glm-5").reasoning_effort_level).toBeUndefined()
+})
+
+test("v3Headers carries X-Helios and X-Medusa: Trae CN's gateway refuses a task without them (plugins#2998)", () => {
+  const site = _internal.SITES["trae-cn"]
+  const a = { token: "jwt", uid: "u-1", deviceId: "123456789012345", machineId: "m" }
+  const sealed = v3Headers(a, site, { pin: "0001020304050607", at: "1700000000" })
+  expect(sealed["X-Helios"]).toBeTruthy()
+  expect(sealed["X-Medusa"]).toBeTruthy()
+  // the plain JSON calls (an image's upload) carry them too
+  const plain = v3Headers(a, site)
+  expect(plain["X-Helios"]).toBeTruthy()
+  expect(plain["X-Medusa"]).toBeTruthy()
 })
 
 test("v3Parts: thought is the answer, reasoning_content the reasoning, the bookkeeping left out", async () => {
@@ -307,6 +319,9 @@ test("a 4011 on llm_utils_chat is asked of the agent task, which then goes first
   expect(t.headers.get("authorization")).toBe("Cloud-IDE-JWT jwt-1")
   expect(t.headers.get("x-device-id")).toMatch(/^[1-9]\d{14}$/)
   expect(t.headers.get("x-machine-id")).toMatch(/^[0-9a-f]{64}$/)
+  // the SDK headers Trae CN's gateway now requires (plugins#2998)
+  expect(t.headers.get("x-helios")).toBeTruthy()
+  expect(t.headers.get("x-medusa")).toBeTruthy()
   const body = opened(t)
   expect(body.model_name).toBe("glm-5")
   expect(body.user_id).toBe("u-1")
