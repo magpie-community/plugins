@@ -3916,12 +3916,20 @@ function decode(src) {
 // (Read for read, list-files for list_files); name itself when the request
 // has none like it. A tool it has none of goes on as named: the agent tells
 // the model there's no such tool, which it can act on, where a call
-// dropped here would end the turn with nothing.
+// dropped here would end the turn with nothing. Letters of every script
+// count, so 读取2 is no 写入2, and a name with no a-z or digit in it (读取)
+// is only ever itself.
 function toolNamed(name, tools) {
   const names = tools.map((t) => (t.function ?? t)?.name).filter(Boolean)
   if (!names.length || names.includes(name)) return name
-  const norm = (n) => String(n).toLowerCase().replace(/[^a-z0-9]/g, "")
-  return names.find((n) => norm(n) === norm(name)) ?? name
+  const norm = (n) => {
+    const l = String(n).toLowerCase()
+    return /[a-z0-9]/.test(l) ? l.replace(/[^\p{L}\p{M}\p{N}]/gu, "") : ""
+  }
+  const key = norm(name)
+  const fits = key ? names.filter((n) => norm(n) === key) : []
+  if (fits.length > 1 && /[^a-z0-9]/.test(key)) return name
+  return fits[0] ?? name
 }
 
 // unwrapped is a call's arguments with the layer a model put around them
