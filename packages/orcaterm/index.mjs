@@ -1422,10 +1422,15 @@ function brokenToolRetryMessage(toolChoice) {
   ].join("\n")
 }
 
+/** Of a lower-cased name: whether it has an a-z letter or a digit, and its other letters (read_写入 → 写入). */
+const hasLatin = (l) => /[a-z0-9]/.test(l)
+const otherLetters = (l) => l.replace(/[^\p{L}\p{M}\p{N}]|[a-z0-9]/gu, "")
+
 /**
  * The declared tool a written name means: exact (case-insensitive) first, then
  * one declared name that it drifted from by a prefix. Two equally good matches
- * stay unknown: ambiguous beats wrong.
+ * stay unknown: ambiguous beats wrong. Letters outside a-z are never drift, so
+ * 读取 is not 读取并删除, and a name with no a-z or digit is only itself.
  */
 function resolveToolName(rawName, tools) {
   const wanted = String(rawName ?? "").toLowerCase()
@@ -1433,9 +1438,11 @@ function resolveToolName(rawName, tools) {
   const declared = tools.map(toolNameOf).filter(Boolean)
   const exact = declared.find((n) => n.toLowerCase() === wanted)
   if (exact) return exact
+  if (!hasLatin(wanted)) return null
+  const others = otherLetters(wanted)
   const matches = declared.filter((n) => {
     const l = n.toLowerCase()
-    return l.startsWith(wanted) || wanted.startsWith(l)
+    return (l.startsWith(wanted) || wanted.startsWith(l)) && hasLatin(l) && otherLetters(l) === others
   })
   if (matches.length === 0) return null
   const best = matches.reduce((a, b) => (b.length > a.length ? b : a))
