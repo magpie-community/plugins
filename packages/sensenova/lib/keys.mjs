@@ -74,7 +74,8 @@ export async function keyCount(access) {
  * An existing key this machine can reuse: the newest key of this account
  * (`magpie-<host>-<account>-*`) whose plaintext the list returned and which
  * the vendor still accepts. Scoped by the account tag so a key that belongs
- * to another saved account is never borrowed.
+ * to another saved account is never borrowed. Masked rows containing `*`
+ * (as current SenseNova console listings return) are skipped without probing.
  */
 export async function findReusableKey(access, baseURL, { username = "" } = {}) {
   let listed;
@@ -83,7 +84,9 @@ export async function findReusableKey(access, baseURL, { username = "" } = {}) {
   } catch {
     return "";
   }
-  const rows = (listed?.api_keys ?? []).filter((k) => k && k.id && typeof k.api_key === "string" && k.api_key);
+  const rows = (listed?.api_keys ?? []).filter(
+    (k) => k && k.id && typeof k.api_key === "string" && k.api_key && !k.api_key.includes("*"),
+  );
   const ours = rows
     .filter((k) => String(k.displayname ?? "").startsWith(keyPrefix(username)))
     .sort((a, b) => at(b.create_time) - at(a.create_time));
