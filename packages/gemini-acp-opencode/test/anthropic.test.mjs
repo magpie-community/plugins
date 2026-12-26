@@ -24,6 +24,20 @@ import {
 } from "../lib/anthropic.mjs"
 
 describe("lib/anthropic.mjs", () => {
+  it("preserves response metadata after partial output in non-streaming mode", async () => {
+    const stream = makeAnthropicSseController({ mode: "json" })
+    stream.pushText("already started")
+    stream.fail("expired", "authentication_error", new BridgeError(401, "expired", "auth_expired", {
+      retryAfter: 12, headers: { "X-Magpie-Sign-In": "expired" }, noRetry: true,
+    }))
+    const response = await stream.toJsonResponse()
+    assert.equal(response.status, 401)
+    assert.equal(response.headers.get("retry-after"), "12")
+    assert.equal(response.headers.get("x-magpie-sign-in"), "expired")
+    assert.equal(response.headers.get("x-magpie-no-retry"), "true")
+    assert.equal((await response.json()).error.code, "auth_expired")
+  })
+
   it("validates request bodies and maps status codes to Anthropic error types", async () => {
     assert.throws(() => validateBody(null), err => err instanceof BridgeError && err.statusCode === 400)
     assert.throws(() => validateBody([]), err => err instanceof BridgeError && err.statusCode === 400)

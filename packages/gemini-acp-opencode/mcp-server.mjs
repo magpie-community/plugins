@@ -1,8 +1,8 @@
 import fs from "node:fs"
 import net from "node:net"
+import { BRIDGE_INFO as SERVER_INFO } from "./lib/bridge-info.mjs"
 
 const PROTOCOL_VERSION = "2025-11-25"
-const SERVER_INFO = { name: "magpie-google-ai-plan", version: "0.1.0" }
 const CAPABILITIES = { tools: { listChanged: true } }
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 const CONTROL_PORT = Number(process.env.OPENCODE_BRIDGE_CONTROL_PORT)

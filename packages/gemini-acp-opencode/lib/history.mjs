@@ -172,6 +172,14 @@ export function historyRows(messages) {
   return rows
 }
 
+// Reuse the already normalized prefix. In particular, avoid hashing old
+// attachments again or holding their raw data while a tool round is paused.
+export function appendHistory(messages, message) {
+  const rows = historyRows(messages).concat(historyRows([message]))
+  Object.defineProperty(rows, HISTORY_ROWS, { value: true })
+  return rows
+}
+
 export function messageDigest(message) {
   return message ? signature(historyRows([message])[0]) : ""
 }
@@ -483,6 +491,7 @@ export function sameToolUseIdentities(expected, actual) {
 export function matchesHistory(expected, actual) {
   const leftRows = historyRows(expected)
   const rightRows = historyRows(actual)
+  if (sameValueExact(leftRows, rightRows)) return true
   const leftCollapsed = collapsed(leftRows)
   const rightCollapsed = collapsed(rightRows)
   if (leftCollapsed.length === rightCollapsed.length) {

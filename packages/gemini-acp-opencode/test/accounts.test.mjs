@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { EventEmitter } from "node:events"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -395,6 +396,35 @@ describe("lib/accounts.mjs & multi-account CLI helpers", () => {
     await login5.cancel()
   })
 
+  it("waits for an aborted OAuth child to release its working directory before dropping the profile", async () => {
+    const child = new EventEmitter()
+    child.pid = 1
+    const profile = newProfile()
+    const controller = new AbortController()
+    const events = []
+    const result = await startOAuthLogin(MOCK_CLI, profile.dir, {
+      signal: controller.signal,
+      spawnOpencode: () => {
+        queueMicrotask(() => controller.abort())
+        return child
+      },
+      killProcessTree: async () => {
+        events.push("kill requested")
+        setImmediate(() => {
+          events.push("closed")
+          child.emit("close", 1)
+        })
+      },
+      onAbandon: () => {
+        events.push("abandoned")
+        dropProfile(profile.dir)
+      },
+    })
+    assert.match(result.error, /cancelled/i)
+    assert.deepEqual(events, ["kill requested", "closed", "abandoned"])
+    assert.equal(fs.existsSync(profile.dir), false)
+  })
+
   it("injects prompt=select_account, manages kept/profile metadata, excludes kept catalogs, and aborts OAuth startup cleanly", { timeout: 30_000 }, async () => {
     // 1. withSelectAccountPrompt URL handling
     const googleUrl = "https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&redirect_uri=http%3A%2F%2F127.0.0.1%3A9999%2Fcb"
@@ -450,15 +480,17 @@ describe("lib/accounts.mjs & multi-account CLI helpers", () => {
     process.env.MOCK_OAUTH_SUB = "sub-default-oauth"
     process.env.MOCK_OAUTH_PENDING_POLLS = "0"
 
+    const loginSignal = new AbortController().signal
     const loginWithPrompt = await startOAuthLogin(MOCK_CLI, null, {
       spawnOpencode,
       killProcessTree,
       pollIntervalMs: 25,
       selectAccount: true,
+      signal: loginSignal,
     })
     assert.equal(loginWithPrompt.error, undefined)
     assert.equal(new URL(loginWithPrompt.url).searchParams.get("prompt"), "select_account")
-    const doneDefault = await loginWithPrompt.finish()
+    const doneDefault = await loginWithPrompt.finish("", { signal: loginSignal })
     assert.equal(doneDefault.ok, true)
     const defaultAuth = await probeAuth(MOCK_CLI, { standalone: false })
     assert.equal(defaultAuth.signedIn, true)

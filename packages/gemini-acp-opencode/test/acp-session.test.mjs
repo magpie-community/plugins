@@ -6,6 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { resetSessionLedgerForTests } from "../lib/session-ledger.mjs"
 import { inAccount } from "../lib/accounts.mjs"
+import { QuotaCooldowns } from "../lib/quota.mjs"
 import {
   BridgeError,
   makeAnthropicSseController,
@@ -51,6 +52,28 @@ function rawControlSend(port, payloadStr) {
   })
 }
 
+it("isolates quota deadlines, ignores unknown resets and never shortens concurrent limits", () => {
+  const quota = new QuotaCooldowns()
+  const record = (message, now = 0) => quota.record("a", "neon", classifyAcpError(message), now)
+  record("quota exhausted")
+  record("429 retry-after: 999999999")
+  record("503 overloaded")
+  quota.check("a", "neon", 0)
+  record("429 retry-after: 10")
+  record("429 retry-after: 2", 500)
+  quota.check("a", "carbon", 1000)
+  assert.throws(() => quota.check("a", "neon", 1500), { statusCode: 429, retryAfter: 9 })
+  record("429 retry-after: 310")
+  record("monthly allowance exhausted; resets in 5m", 2000)
+  quota.check("b", "neon", 2000)
+  assert.throws(() => quota.check("a", "carbon", 301999), { retryAfter: 1 })
+  assert.equal(quota.usage("a", 301999).windows[0].resetsAt, new Date(302000).toISOString())
+  assert.equal(quota.usage("a", 302000).windows[0].used, undefined)
+  quota.check("a", "carbon", 302000)
+  assert.throws(() => quota.check("a", "neon", 302000), { retryAfter: 8 })
+  quota.check("a", "neon", 310000)
+})
+
 describe("lib/acp-session.mjs unit & session lifecycle", () => {
   const previousStateDir = process.env.OPENCODE_ACP_STATE_DIR
   let stateDir
@@ -71,6 +94,100 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
     await stopAllStandby()
     assert.equal(activeSessions.size, 0)
     assert.equal(standbyPool.size, 0)
+  })
+
+  it("shares quota deadlines across readers, ignores malformed markers and prunes only expired limits", () => {
+    const a = "a".repeat(64)
+    const b = "b".repeat(64)
+    const dir = path.join(stateDir, "quota", a)
+    const reader = new QuotaCooldowns()
+    assert.equal(reader.usage(a, 0).windows.length, 1)
+    const limit = classifyAcpError("429 retry-after: 15 private@example.test")
+    new QuotaCooldowns().record(a, "gemini-4-neon", limit, 0)
+    new QuotaCooldowns().record(a, "gemini-4-neon", classifyAcpError("429 retry-after: 5"), 0)
+    new QuotaCooldowns().record(a, "carbon", classifyAcpError("Monthly allowance exhausted; resets in 5m"), 0)
+    const files = fs.readdirSync(dir)
+    assert.equal(files.length, 3)
+    for (const name of files) {
+      assert.doesNotMatch(name, /private/)
+      assert.equal(fs.statSync(path.join(dir, name)).size, 0)
+    }
+    fs.writeFileSync(path.join(dir, "broken.limit"), "invalid")
+    fs.writeFileSync(path.join(dir, "99999999999999-monthly.limit"), "")
+    assert.equal(reader.usage(b, 1).windows[0].used, undefined)
+    assert.equal(reader.usage(a, 1).windows[0].used, 100)
+    const restarted = new QuotaCooldowns()
+    restarted.refresh(a, 11000)
+    assert.throws(() => restarted.check(a, "carbon", 11000), { retryAfter: 289 })
+    assert.equal(restarted.usage(a, 11000).windows[1].resetsAt, new Date(15000).toISOString())
+    assert.equal(reader.usage(a, 300000).windows.length, 1)
+    assert.deepEqual(fs.readdirSync(dir).sort(), ["99999999999999-monthly.limit", "broken.limit"])
+  })
+
+  it("keeps anonymous and unwritable quota state in memory only", () => {
+    const blocked = "c".repeat(64)
+    fs.mkdirSync(path.join(stateDir, "quota"), { recursive: true })
+    fs.writeFileSync(path.join(stateDir, "quota", blocked), "not a directory")
+    for (const key of [blocked, "default"]) {
+      const quota = new QuotaCooldowns()
+      quota.record(key, "neon", classifyAcpError("429 retry-after: 10"), 0)
+      assert.equal(quota.usage(key, 1).windows.length, 2)
+      assert.equal(new QuotaCooldowns().usage(key, 1).windows.length, 1)
+    }
+  })
+
+  it("classifies structured 402 failures and validates retryAfterMs before rounding", () => {
+    const classify = (message, retryAfterMs, status = 402) => classifyAcpError({ message, rpcData: { status, retryAfterMs } })
+    const monthly = "You've reached your monthly Google AI Ultra allowance in third-party apps."
+    assert.equal(classify(monthly, 299999).retryAfter, undefined)
+    assert.equal(classify(monthly, 300001).retryAfter, 301)
+    assert.equal(classify(monthly + " It resets in 2h.", 15000).retryAfter, 7200)
+    assert.equal(classify(monthly + " It resets in 2h.", 3600000).retryAfter, 3600)
+    assert.equal(classify(monthly + " Retry in 30s. It resets in 1h 15 mins.", 30000).retryAfter, 4500)
+    assert.equal(classify(monthly + " Retry-After: 7. Retry-After: 1200").retryAfter, 1200)
+    assert.equal(classify("retry-after: 32 days", null, 429).retryAfter, undefined)
+    assert.equal(classify("retry-after: 500 ms", null, 429).retryAfter, undefined)
+    assert.equal(classify("Slow down", 1250, 429).retryAfter, 2)
+    for (const ms of [NaN, Infinity, -1, 0, "5000", 32 * 86400000]) {
+      assert.equal(classify("retry-after: 13", ms, 429).retryAfter, 13)
+    }
+    assert.equal(classify("Payment required", 900000).statusCode, 402)
+    assert.equal(classify("This model or feature isn't available on the Google AI plan.", 900000).statusCode, 400)
+    assert.equal(classify("Your Google account doesn't have an eligible Google AI plan.", 900000).statusCode, 403)
+  })
+
+  it("displays unknown monthly resets across readers without blocking or guessing a deadline", () => {
+    const account = "d".repeat(64)
+    const reader = new QuotaCooldowns()
+    const error = classifyAcpError("Monthly allowance exhausted. Retry-After: 30")
+    new QuotaCooldowns().record(account, "neon", error, 100)
+    const card = reader.usage(account, 101).windows
+    assert.deepEqual(card, [
+      { name: "Monthly", display: "Used up", aside: true },
+      { name: "Reset time", display: "Unknown", aside: true },
+    ])
+    reader.check(account, "neon", 101)
+    reader.clearObservation(account, 99)
+    assert.deepEqual(reader.usage(account, 102).windows, card)
+    assert.deepEqual(reader.usage(account, 100 + 86400000).windows, [
+      { name: "Monthly", display: "No allowance reported", aside: true },
+    ])
+  })
+
+  it("does not resurrect unknown reset notices after a different host observed a deadline or success", () => {
+    const account = "e".repeat(64)
+    const unknown = classifyAcpError("Monthly allowance exhausted")
+    const known = classifyAcpError("Monthly allowance exhausted. Resets in 5 minutes")
+    const reader = new QuotaCooldowns()
+    new QuotaCooldowns().record(account, "neon", unknown, 100)
+    new QuotaCooldowns().record(account, "neon", known, 200)
+    new QuotaCooldowns().record(account, "carbon", unknown, 300)
+    assert.equal(reader.usage(account, 400).windows[0].used, 100)
+    assert.equal(reader.usage(account, 300200).windows[0].display, "No allowance reported")
+    new QuotaCooldowns().record(account, "carbon", unknown, 300201)
+    assert.equal(reader.usage(account, 300202).windows[0].display, "Used up")
+    new QuotaCooldowns().clearObservation(account, 300203)
+    assert.equal(reader.usage(account, 300204).windows[0].display, "No allowance reported")
   })
 
   it("classifies ACP errors accurately into BridgeError HTTP status codes and retry headers", () => {
@@ -125,6 +242,7 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
       assert.match(err.message, /^google-ai-plan: /)
     }
     assert.equal(classifyAcpError("429 Too Many Requests: retry-after: 45").retryAfter, 45)
+    assert.equal(classifyAcpError("429 retry after 2 minutes").retryAfter, 120)
     assert.equal(classifyAcpError("quota exhausted, resets after 2m").retryAfter, 120)
     assert.equal(classifyAcpError("quota exhausted, resets in 1h").retryAfter, 3600)
     assert.equal(classifyAcpError("quota exhausted, resets after 15s").retryAfter, 15)
@@ -726,7 +844,7 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
     })
   })
 
-  it("trims retained stderrChunks after a clean turn and clears toolsListResponse caches on updateTools and stop", { timeout: 30_000 }, async () => {
+  it("discards shared worker stderr and clears toolsListResponse caches on updateTools and stop", { timeout: 30_000 }, async () => {
     const toolsA = [{ name: "ToolA", description: "Tool A", inputSchema: { type: "object", properties: {} } }]
     const toolsB = [{ name: "ToolB", description: "Tool B", inputSchema: { type: "object", properties: {} } }]
     const session = new OpencodeAcpSession({
@@ -766,12 +884,7 @@ describe("lib/acp-session.mjs unit & session lifecycle", () => {
       await queryListOnce()
       assert.ok(typeof session.toolsListResponse === "string" && session.toolsListResponse.includes("ToolB"))
 
-      session.stderrChunks.push("non-fatal warning line 1\n", "non-fatal warning line 2\n")
-      assert.equal(session.stderrChunks.length, 2)
-      const sse = makeAnthropicSseController({ model: "gemini-4-neon", inputTokens: 4, mode: "json" })
-      const turn = session.startTurn([{ type: "text", text: "clean turn" }], [{ role: "user", content: "clean turn" }], sse)
-      await turn.promptPromise
-      assert.equal(session.stderrChunks.length, 0, "stderrChunks must be cleared after a turn finishes cleanly")
+      assert.ok(!session.worker.child.stderr)
     } finally {
       await session.stop()
     }

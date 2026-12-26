@@ -732,6 +732,19 @@ async function handlePrompt(id, params) {
     mcpTransport: state.mcpClient?.transport || "none",
   })
 
+  if (activePromptText.includes("[TEST:SPLIT_UTF8]")) {
+    const frame = Buffer.from(JSON.stringify({
+      jsonrpc: "2.0", method: "session/update",
+      params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "分段测试 🧰" } } },
+    }) + "\n")
+    const cut = frame.indexOf("段") + 1
+    process.stdout.write(frame.subarray(0, cut))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    process.stdout.write(frame.subarray(cut))
+    sendAcp({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } })
+    return
+  }
+
   if (activePromptText.includes("[TEST:ECHO_SYSTEM]")) {
     sendText(sessionId, `SYS=${state.systemPrompt} SESSION=${sessionId} MODEL=${state.model}`)
     sendAcp({
@@ -832,6 +845,22 @@ async function handlePrompt(id, params) {
     return
   }
 
+  if (activePromptText.includes("[TEST:ACP_MONTHLY]") || activePromptText.includes("[TEST:ACP_BURST]")) {
+    const monthly = activePromptText.includes("[TEST:ACP_MONTHLY]")
+    sendAcp({ jsonrpc: "2.0", id, error: {
+      code: -32003,
+      message: monthly ? "You've reached your monthly Google AI Ultra allowance in third-party apps." : "Slow down",
+      data: { service: "session", errorName: "provider.quota", status: monthly ? 402 : 429, retryAfterMs: monthly ? 15000 : 12001 },
+    } })
+    return
+  }
+
+  if (activePromptText.includes("[TEST:MONTHLY_MID_STREAM]")) {
+    sendText(sessionId, "Partial output")
+    sendAcp({ jsonrpc: "2.0", id, error: { code: -32000, message: "Monthly Google AI Ultra allowance reached. Resets in 2h 10m." } })
+    return
+  }
+
   if (activePromptText.includes("[TEST:ERROR_MID_STREAM]")) {
     sendText(sessionId, "Partial stream before failure...")
     await new Promise(r => setTimeout(r, 20))
@@ -893,6 +922,10 @@ async function handlePrompt(id, params) {
       state.mcpClient.rpc("tools/call", { name: "Grep", arguments: { pattern: "foo" } }),
     ])
     recordLog({ event: "parallel_tool_results", sessionId, resA, resB })
+    if (activePromptText.includes("[TEST:EXIT_AFTER_TOOLS]")) {
+      sendText(sessionId, "Tools submitted")
+      process.exit(1)
+    }
     const hasImage = Array.isArray(resA?.content) && resA.content.some(c => c.type === "image")
     const combinedText = [
       ...(resA?.content || []).filter(c => c.type === "text").map(c => c.text),
@@ -1009,6 +1042,12 @@ async function handleAcpMessage(msg) {
 
   switch (msg.method) {
     case "initialize": {
+      recordLog({ event: "acp_initialize" })
+      if (process.env.MOCK_ACP_NOISY === "1") process.stdout.write("starting\nnull\n[]\n42\n")
+      if (process.env.MOCK_ACP_INIT_HANG === "1") {
+        recordLog({ event: "init_hang" })
+        return
+      }
       if (process.env.MOCK_ACP_CATALOG_FAIL === "1") {
         sendAcp({
           jsonrpc: "2.0",
@@ -1085,7 +1124,7 @@ async function handleAcpMessage(msg) {
           OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: process.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS ?? null,
         },
       })
-      if (firstMcp) {
+      if (firstMcp && process.env.MOCK_ACP_SKIP_MCP !== "1") {
         await startSessionMcp(state, firstMcp)
       }
       const startDelayMs = Number(process.env.MOCK_ACP_START_DELAY_MS || 0)
@@ -1106,6 +1145,10 @@ async function handleAcpMessage(msg) {
     case "session/set_config_option": {
       const { sessionId, configId, value } = msg.params || {}
       const state = getSessionState(sessionId)
+      if (configId === "model" && process.env.MOCK_ACP_HANG_MODEL && value?.includes(process.env.MOCK_ACP_HANG_MODEL)) {
+        recordLog({ event: "model_hang", sessionId })
+        return
+      }
       if (
         configId === "model"
         && process.env.MOCK_ACP_FAIL_SET_MODEL

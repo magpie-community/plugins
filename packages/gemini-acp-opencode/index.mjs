@@ -1,5 +1,8 @@
-import { AGENT_SUMMARY_SCOPE, agentSummaryAsk, canonicalBody, historyRows, movedOnVerdict, namedWorkDirectory, outputFormatReminder, promptSuggestionAsk, replayHistoryProblem, requestSessionScope } from "./lib/history.mjs"
+import { AGENT_SUMMARY_SCOPE, agentSummaryAsk, appendHistory, canonicalBody, historyRows, matchesHistory, movedOnVerdict, namedWorkDirectory, outputFormatReminder, promptSuggestionAsk, replayHistoryProblem, requestSessionScope } from "./lib/history.mjs"
 import { createHash } from "node:crypto"
+import { QuotaCooldowns } from "./lib/quota.mjs"
+import { requestTiming } from "./lib/timing.mjs"
+import { abortedRequest, maxPoolSize, maxTotalPoolSize, TurnQueue } from "./lib/turn-queue.mjs"
 import {
   accountKeyOf,
   cancelPendingOAuthLogin,
@@ -94,18 +97,16 @@ export const PROVIDER_ID = "google-ai-plan"
 export const PROVIDER_NAME = "Google AI Plan (OpenCode)"
 const NPM_ANTHROPIC = "@ai-sdk/anthropic"
 const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000
-function idleTtlMs() {
+function idleTtlMs(proc) {
   const raw = process.env.OPENCODE_ACP_IDLE_TTL_MS
   if (raw === undefined || raw === "") return DEFAULT_IDLE_TTL_MS
+  if (raw.trim().toLowerCase() === "auto") {
+    if (!proc.expectedMessages.length || proc.completedTurns < 2) return 60_000
+    return proc.completedTurns >= 5 ? 900_000 : DEFAULT_IDLE_TTL_MS
+  }
   const parsed = Number(raw)
   return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_IDLE_TTL_MS
 }
-function positiveProcessLimit(value, fallback) {
-  const parsed = Number(value)
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback
-}
-const maxPoolSize = () => positiveProcessLimit(process.env.OPENCODE_ACP_MAX_PROCS, 3)
-const maxTotalPoolSize = () => Math.max(maxPoolSize(), positiveProcessLimit(process.env.OPENCODE_ACP_MAX_TOTAL_PROCS, 6))
 const DEFAULT_AUTH_CACHE_MS = 5 * 60 * 1000
 function defaultAuthCacheMs() {
   const raw = process.env.OPENCODE_ACP_AUTH_CACHE_MS
@@ -116,8 +117,10 @@ function defaultAuthCacheMs() {
 
 const sessionPool = new Map()
 const startingSlots = new Map()
+const preparingSessions = new Set()
 const pendingStops = new Set()
-const convLocks = new Map()
+let turns = new TurnQueue()
+let cooldowns = new QuotaCooldowns()
 const catalogStates = new Map()
 const defaultAccountSeen = new Set()
 let defaultAuthCache = { cliPath: "", checkedAt: 0, promise: null, controller: null, value: null }
@@ -148,7 +151,14 @@ function hasOtherDefaultAccount(email, sub, credentialId) {
   return false
 }
 
-async function accountOfAuth(getAuth) {
+function quotaKeyOf(account) {
+  // A local CLI login can change identities without changing its pool key.
+  const identity = account.sub || account.email?.toLowerCase() || account.credentialId || (account.profileId && accountKeyOf(account))
+  if (!identity) return "default"
+  return createHash("sha256").update(identity).digest("hex")
+}
+
+async function accountOfAuth(getAuth, { observe = true } = {}) {
   let auth = null
   try {
     auth = typeof getAuth === "function" ? await getAuth() : (getAuth ?? null)
@@ -161,7 +171,7 @@ async function accountOfAuth(getAuth) {
   const email = emailOfAuth(auth)
   const sub = subOfAuth(auth)
   const credentialId = credentialIdOfAuth(auth)
-  if (!hasProfileField && auth) {
+  if (observe && !hasProfileField && auth) {
     defaultAccountSeen.add(identityKeyOf(email, sub, credentialId))
   }
   return {
@@ -391,6 +401,12 @@ async function resolveEffectiveAccount(cliPath, account, { allowStale = true } =
 }
 
 function closeAccountSessions(accountKey) {
+  turns.cancel(accountKey)
+  for (const [slotKey, reservation] of startingSlots) {
+    if (reservation.accountKey !== accountKey) continue
+    startingSlots.delete(slotKey)
+    stopSessionInBackground(reservation.proc)
+  }
   for (const [slotKey, proc] of [...sessionPool]) {
     if ((proc.accountKey || "default") === accountKey) {
       sessionPool.delete(slotKey)
@@ -463,18 +479,20 @@ export function conversationKey(body, sessionScope, workDir, instructions = "") 
   return createHash("sha256").update(seed).digest("hex").slice(0, 24)
 }
 
-async function withConvLock(convKey, fn) {
-  const prev = convLocks.get(convKey) || Promise.resolve()
-  let release
-  const next = new Promise(resolve => { release = resolve })
-  const queued = prev.then(() => next, () => next)
-  convLocks.set(convKey, queued)
-  await prev
+// Cancel the caller's wait even if the underlying ACP operation is shared.
+// The owner of a partially configured session must retire it on cancellation.
+async function duringSetup(signal, run) {
+  if (!signal) return run()
+  if (signal.aborted) throw abortedRequest()
+  let onAbort
+  const aborted = new Promise((_, reject) => {
+    onAbort = () => reject(abortedRequest())
+    signal.addEventListener("abort", onAbort, { once: true })
+  })
   try {
-    return await fn()
+    return await Promise.race([run(), aborted])
   } finally {
-    release()
-    if (convLocks.get(convKey) === queued) convLocks.delete(convKey)
+    signal.removeEventListener("abort", onAbort)
   }
 }
 
@@ -483,6 +501,37 @@ function stopSessionInBackground(proc) {
   const stopTask = proc.stop().catch(() => {})
   pendingStops.add(stopTask)
   stopTask.finally(() => pendingStops.delete(stopTask))
+  return stopTask
+}
+
+// These callbacks outlive fetch(), sometimes for the whole idle TTL. Create
+// them outside its scope so neither the raw request nor its parsed attachments
+// are retained by a pooled session or a pending tool round.
+function bindSessionLifecycle(proc, slotKey) {
+  proc.onClosed = () => {
+    if (sessionPool.get(slotKey) === proc) sessionPool.delete(slotKey)
+    scheduleIdleReap()
+  }
+  proc.onCancelled = () => {
+    if (proc.historyInvalid && !proc.turn && sessionPool.get(slotKey) === proc) {
+      sessionPool.delete(slotKey)
+      stopSessionInBackground(proc)
+    }
+    scheduleIdleReap()
+  }
+}
+
+function turnHooks({ release, accountKey, quota, quotaKey, modelId, startedAt }) {
+  return {
+    onQuotaResult(error) {
+      if (error) quota.record(quotaKey, modelId, error)
+      else quota.clearObservation(quotaKey, startedAt)
+    },
+    onSettled() {
+      release()
+      trimIdleOverflow(accountKey)
+    },
+  }
 }
 
 function clearIdleReapTimer() {
@@ -494,11 +543,10 @@ function clearIdleReapTimer() {
 
 function scheduleIdleReap() {
   clearIdleReapTimer()
-  const ttl = idleTtlMs()
   let earliestExpiry = Infinity
   for (const proc of sessionPool.values()) {
-    if (proc.dead || proc.turn) continue
-    const expiry = proc.lastUsedAt + ttl
+    if (proc.dead || proc.turn || preparingSessions.has(proc)) continue
+    const expiry = proc.lastUsedAt + idleTtlMs(proc)
     if (expiry < earliestExpiry) earliestExpiry = expiry
   }
   if (!Number.isFinite(earliestExpiry)) return
@@ -512,13 +560,12 @@ function scheduleIdleReap() {
 
 function pruneIdleSessions() {
   const now = Date.now()
-  const ttl = idleTtlMs()
   for (const [key, proc] of [...sessionPool]) {
     if (proc.dead) {
       sessionPool.delete(key)
       continue
     }
-    if (!proc.turn && now - proc.lastUsedAt >= ttl) {
+    if (!proc.turn && !preparingSessions.has(proc) && now - proc.lastUsedAt >= idleTtlMs(proc)) {
       sessionPool.delete(key)
       stopSessionInBackground(proc)
     }
@@ -552,18 +599,14 @@ function startsForBase(baseConvKey) {
 }
 
 function isActiveStream(proc) {
-  return Boolean(
-    proc
-    && !proc.dead
-    && proc.turn
-    && !proc.turn.done
-    && !proc.turn.waitingCalls.size
-    && !proc.turn.cancelRequested
-  )
+  // A tool continuation is busy even while the preceding results are still
+  // present in waitingCalls during MCP tools/list refresh.
+  if (preparingSessions.has(proc)) return true
+  return isOccupiedTurn(proc) && !proc.turn.waitingCalls.size
 }
 
 function isOccupiedTurn(proc) {
-  return Boolean(
+  return preparingSessions.has(proc) || Boolean(
     proc
     && !proc.dead
     && proc.turn
@@ -603,26 +646,12 @@ function activePoolAccounts(extraAccountKey = null) {
   return accounts
 }
 
-function cappedTotalPoolCount(spawningAccountKey = null, claimableOwn = 0) {
-  const perAcctCap = maxPoolSize()
-  let total = 0
-  for (const key of activePoolAccounts(spawningAccountKey)) {
-    if (spawningAccountKey && key === spawningAccountKey) {
-      const ownEffective = Math.max(0, countPoolForAccount(key) - claimableOwn)
-      total += Math.min(ownEffective, perAcctCap - 1)
-    } else {
-      total += Math.min(countPoolForAccount(key), perAcctCap)
-    }
-  }
-  return total
-}
-
 function findOldestIdleKey(accountKey = null) {
   let oldestKey = null
   let oldestTime = Infinity
   for (const [key, proc] of sessionPool) {
     if (accountKey && (proc.accountKey || "default") !== accountKey) continue
-    if (!proc.turn && proc.lastUsedAt < oldestTime) {
+    if (!proc.turn && !preparingSessions.has(proc) && proc.lastUsedAt < oldestTime) {
       oldestTime = proc.lastUsedAt
       oldestKey = key
     }
@@ -667,7 +696,7 @@ function collectEvictionsForSpawn(toStop, accountKey = "default", cliPath = null
     sessionPool.delete(oldestKey)
     if (victim) toStop.push(victim)
   }
-  while (cappedTotalPoolCount(accountKey, claimableOwnStandby()) >= maxTotalPoolSize()) {
+  while (totalPoolCount() - claimableOwnStandby() >= maxTotalPoolSize()) {
     const standbyVictim = takeEvictableStandby({
       excludeAccountKey: standbyEnabled ? accountKey : null,
     })
@@ -702,7 +731,7 @@ function trimIdleOverflow(accountKey = null) {
       stopSessionInBackground(victim)
     }
   }
-  while (cappedTotalPoolCount() > maxTotalPoolSize()) {
+  while (totalPoolCount() > maxTotalPoolSize()) {
     const standbyVictim = takeEvictableStandby()
     if (standbyVictim) {
       stopSessionInBackground(standbyVictim)
@@ -739,22 +768,11 @@ function startCatalogWarm(cliPath, account = currentAccount()) {
   return state.warmingPromise
 }
 
-async function loadModelCatalog(cliPath, { refresh = false, account = currentAccount() } = {}) {
+async function loadModelCatalog(cliPath, { refresh = false, warm = true, account = currentAccount() } = {}) {
   const key = accountKeyOf(account)
   const state = getCatalogState(key)
-  if (refresh && cliPath) {
-    try {
-      const models = await inAccount(account, () => probeAcpCatalog(cliPath))
-      if (models.length > 0) {
-        state.cachedCatalog = { models, isFallback: false, fetchedAt: Date.now() }
-        state.lastCatalogError = ""
-        writeCachedCatalog(models, account?.email || "", account?.dir || null)
-        return state.cachedCatalog
-      }
-    } catch (err) {
-      state.lastCatalogError = err?.message || "Failed to refresh opencode acp models"
-    }
-  }
+  // Manual refresh and background discovery share a single per-account probe.
+  if (refresh && cliPath) await startCatalogWarm(cliPath, account)
 
   if (freshCatalog(state.cachedCatalog)) return state.cachedCatalog
 
@@ -764,7 +782,7 @@ async function loadModelCatalog(cliPath, { refresh = false, account = currentAcc
     return state.cachedCatalog
   }
 
-  if (cliPath) startCatalogWarm(cliPath, account)
+  if (cliPath && warm && !refresh) startCatalogWarm(cliPath, account)
   state.cachedCatalog = { models: FALLBACK_MODELS, isFallback: true, fetchedAt: 0 }
   return state.cachedCatalog
 }
@@ -844,6 +862,9 @@ function streamResponse(sse, body, rawModel) {
 
 export async function resetBridgeStateForTests() {
   poolGeneration++
+  turns.cancel()
+  turns = new TurnQueue()
+  cooldowns = new QuotaCooldowns()
   clearIdleReapTimer()
   await cancelPendingOAuthLogin()
   const activeWarmups = [...catalogStates.values()].map(s => s.warmingPromise).filter(Boolean)
@@ -856,6 +877,7 @@ export async function resetBridgeStateForTests() {
   ])
   sessionPool.clear()
   startingSlots.clear()
+  preparingSessions.clear()
   for (const proc of procs) {
     await proc.stop().catch(() => {})
   }
@@ -864,7 +886,6 @@ export async function resetBridgeStateForTests() {
     await Promise.allSettled([...pendingStops])
   }
   clearIdleReapTimer()
-  convLocks.clear()
   catalogStates.clear()
   defaultAccountSeen.clear()
   const pendingAuthProbe = defaultAuthCache.promise
@@ -1292,6 +1313,14 @@ export async function OpencodeAcpBridgePlugin() {
           },
         },
       ],
+      // Magpie polls this hook. Never start the CLI or probe Google for a card read.
+      usage: async getAuth => {
+        const account = await accountOfAuth(getAuth, { observe: false })
+        if (account.missingProfile || (typeof getAuth === "function" && !account.given)) {
+          return { windows: [], error: "Account unavailable; cannot read local quota status." }
+        }
+        return cooldowns.usage(quotaKeyOf(account))
+      },
       loader: async getAuth => {
         const savedAccount = await accountOfAuth(getAuth)
         warmWinSystemProxy()
@@ -1321,11 +1350,18 @@ export async function OpencodeAcpBridgePlugin() {
               }
             }
 
-            const { cliPath, why } = await opencodeOrInstall({ signal: init?.signal })
+            const signal = init.signal ?? fetchInput?.signal
+            if (signal?.aborted) {
+              return jsonError(499, "google-ai-plan: request aborted", "request_aborted", { noRetry: true })
+            }
+            const timing = requestTiming()
+            const { cliPath, why } = await opencodeOrInstall({ signal })
+            timing?.mark("cli")
             if (!cliPath) {
               return jsonError(503, why, "cli_not_found")
             }
             const resolved = await resolveEffectiveAccount(cliPath, savedAccount, { allowStale: true })
+            timing?.mark("account")
             if (!resolved.ok) {
               return jsonError(401, resolved.error, "auth_expired", {
                 headers: { "X-Magpie-Sign-In": "expired" },
@@ -1352,11 +1388,17 @@ export async function OpencodeAcpBridgePlugin() {
               sse.finish({ stopReason: "end_turn" })
               return streamResponse(sse, body, rawModel)
             }
-            const catalog = await loadModelCatalog(cliPath, { account })
+            // A prompt already names its model. On a cold cache, do not start
+            // a second CLI to enumerate every model alongside the real turn.
+            const catalog = await loadModelCatalog(cliPath, { account, warm: false })
+            timing?.mark("catalogAndBody")
             if (rawModel && freshCatalog(catalog) && !catalogLists(catalog, rawModel) && anotherAccountLists(accountKey, rawModel)) {
               return jsonError(400, "google-ai-plan: model " + rawModel + " is unavailable to this account; another signed-in account lists it", "model_unavailable")
             }
             const { model, suffixEffort } = resolveModelSpec(catalog, rawModel)
+            const quotaKey = quotaKeyOf(savedAccount)
+            const quota = cooldowns
+            const startedAt = Date.now()
             const effortHeader = requestHeader(fetchInput, init, "x-magpie-effort")
             const { thinkingEnabled, effort } = requestedEffort(body, effortHeader, suffixEffort)
 
@@ -1371,19 +1413,46 @@ export async function OpencodeAcpBridgePlugin() {
             const inputTokens = estimateInputTokens(body)
             const { history, toolResults, nonToolBlocks, lastBlocks, isUserLast } = trailingMessages(body.messages)
             const historyKey = historyRows(history)
+            const turnHistory = () => appendHistory(historyKey, body.messages.at(-1))
             const effectiveModelId = rawModel || model.id
-            const signal = init.signal ?? fetchInput?.signal
             const requestModelKey = suffixEffort ? `${model.acpId}#${suffixEffort}` : model.acpId
             const forkedSlotKey = `${convKey}#m:${requestModelKey}`
             const isFreshOpening = history.length === 0 && isUserLast && toolResults.length === 0
 
+            const generation = poolGeneration
+            let releaseSlot
             try {
               const tools = normalizeToolCatalog(body.tools, body.tool_choice)
               const directive = toolChoiceDirective(body.tool_choice, tools)
               const reminders = outputFormatReminder(body)
               if (directive) reminders.push({ type: "text", text: directive })
-              const lockKey = JSON.stringify([accountKey, sessionScope, workDir, instructions])
-              const step = await withConvLock(lockKey, async () => {
+              const reserveTurn = () => {
+                if (releaseSlot) return
+                timing?.mark("prepare")
+                const ticket = turns.acquire(accountKey, convKey, requestModelKey, signal)
+                if (ticket.wait) return ticket
+                releaseSlot = ticket.release
+              }
+              const startTurn = (proc, parts, sse) => {
+                if (signal?.aborted) throw abortedRequest()
+                // An account in another process may have hit a limit during startup.
+                quota.refresh(quotaKey)
+                quota.check(quotaKey, model.id)
+                const turn = proc.startTurn(parts, turnHistory(), sse, {
+                  thinkingEnabled, signal,
+                  ...turnHooks({ release: releaseSlot, accountKey, quota, quotaKey, modelId: model.id, startedAt }),
+                })
+                releaseSlot = null // the turn owns it through the final tool result
+                return turn
+              }
+              const stopTasks = []
+              // Selection and reservation must be synchronous. Waiting for an ACP
+              // reply here would also stall unrelated prompts and tool results.
+              const selectStep = () => {
+                if (signal?.aborted) throw abortedRequest()
+                if (generation !== poolGeneration) {
+                  throw new BridgeError(503, "google-ai-plan: session startup cancelled", "startup_cancelled", { noRetry: true })
+                }
                 pruneIdleSessions()
                 const local = sessionsForBase(convKey)
                 const liveSessions = [...local]
@@ -1410,20 +1479,11 @@ export async function OpencodeAcpBridgePlugin() {
                   }
                   if (matches.length === 1) {
                     const { slotKey, proc, selected } = matches[0]
-                    const turn = proc.turn
-                    await proc.updateTools(tools)
-                    const sse = makeAnthropicSseController({
-                      model: effectiveModelId,
-                      inputTokens,
-                      mode: responseMode,
-                      onCancel: () => void proc.cancelTurn(turn),
-                      onFirstEvent: () => proc.notifyStreamStarted(turn),
-                    })
-                    proc.attachTurnStream(turn, sse, { thinkingEnabled, signal })
-                    const continuationExtras = reminders.length ? [...nonToolBlocks, ...reminders] : nonToolBlocks
-                    if (proc.continueWith(turn, selected, continuationExtras, body.messages) > 0) {
-                      return { kind: "ready", slotKey, proc, sse, stepReady: turn.stepReady }
+                    if (preparingSessions.has(proc)) {
+                      throw new BridgeError(503, "google-ai-plan: tool results already being delivered", "busy", { noRetry: true })
                     }
+                    preparingSessions.add(proc)
+                    return { kind: "tool", slotKey, proc, selected, turn: proc.turn }
                   }
                   const problem = replayHistoryProblem(body, toolResults)
                   if (problem) {
@@ -1431,10 +1491,24 @@ export async function OpencodeAcpBridgePlugin() {
                   }
                 }
 
+                // Keep live tool continuations above the gate; only block new prompts.
+                quota.refresh(quotaKey)
+                quota.check(quotaKey, model.id)
+
+                // A retransmission of the same prompt is not a new user
+                // message abandoning pending tools. Keep their owner alive.
+                if (!toolResults.length && local.some(([, proc]) =>
+                  proc.turn?.toolsDispatched && !proc.turn.cancelRequested
+                  && proc.activeModelKey === requestModelKey && matchesHistory(proc.turn.baseMessages, turnHistory())
+                )) {
+                  throw new BridgeError(503, "google-ai-plan: tools already dispatched for this prompt", "busy", { noRetry: true })
+                }
+
                 // 2. Reuse idle session if prefix history, instructions, and workDir match.
                 if (isUserLast && toolResults.length === 0 && history.length > 0) {
                   const idleCandidates = liveSessions.filter(([, proc]) =>
                     !proc.turn
+                    && !preparingSessions.has(proc)
                     && proc.workDir === workDir
                     && proc.instructions === instructions
                     && (tools.length === 0 || proc.mcpEnabled)
@@ -1443,47 +1517,16 @@ export async function OpencodeAcpBridgePlugin() {
                   const chosen = idleCandidates.find(([, proc]) => proc.activeModelKey === requestModelKey)
                     || idleCandidates[0]
                   if (chosen) {
+                    const waiting = reserveTurn()
+                    if (waiting) return waiting
                     const [slotKey, proc] = chosen
-                    await proc.updateTools(tools)
-                    await proc.configureModelAndEffort(model.acpId, { thinkingEnabled, effort })
+                    preparingSessions.add(proc)
                     proc.activeModelKey = requestModelKey
-                    let turn = null
-                    const sse = makeAnthropicSseController({
-                      model: effectiveModelId,
-                      inputTokens,
-                      mode: responseMode,
-                      onCancel: () => void proc.cancelTurn(turn || undefined),
-                      onFirstEvent: () => proc.notifyStreamStarted(turn || undefined),
-                    })
-                    const parts = [...blockToAcpParts(lastBlocks), ...reminders]
-                    turn = proc.startTurn(
-                      parts.length ? parts : [{ type: "text", text: "" }],
-                      body.messages,
-                      sse,
-                      { thinkingEnabled, signal },
-                    )
-                    turn.promptPromise?.finally(() => trimIdleOverflow(accountKey))
-                    return { kind: "ready", slotKey, proc, sse, stepReady: turn.stepReady }
+                    return { kind: "reuse", slotKey, proc }
                   }
                 }
 
-                // 3. Guard against concurrent active turns, pick slot, and reserve spawn outside the lock.
-                if (signal?.aborted) {
-                  throw new BridgeError(499, "google-ai-plan: request aborted", "request_aborted", { noRetry: true })
-                }
-
-                const toStop = []
-                for (const [key, proc] of liveSessions) {
-                  if (
-                    proc.turn?.cancelRequested
-                    || (tools.length > 0 && !proc.turn && !proc.mcpEnabled && proc.matchesIdlePrefix(historyKey))
-                    || (toolResults.length && !isActiveStream(proc) &&
-                      proc.turn?.waitingCalls.size && movedOnVerdict(proc.turn.waitingCalls.keys(), body.messages))
-                  ) {
-                    if (sessionPool.get(key) === proc) sessionPool.delete(key)
-                    toStop.push(proc)
-                  }
-                }
+                // 3. Guard against concurrent active turns, pick a slot and reserve startup.
                 const primary = sessionPool.get(convKey)
                 let slotKey = convKey
 
@@ -1514,10 +1557,32 @@ export async function OpencodeAcpBridgePlugin() {
                   }
                 }
 
-                if (startingSlots.has(slotKey)) {
+                if (startingSlots.has(slotKey) || preparingSessions.has(sessionPool.get(slotKey))) {
                   throw new BridgeError(503, "google-ai-plan: this conversation already has an active response", "busy")
                 }
 
+                // A client can abandon a tool round. Free that turn before
+                // waiting, or at capacity its replacement would wait on itself.
+                for (const [key, proc] of liveSessions) {
+                  if (preparingSessions.has(proc)) continue
+                  if (proc.turn?.cancelRequested || (proc.turn?.waitingCalls.size && (
+                    key === slotKey || (toolResults.length && movedOnVerdict(proc.turn.waitingCalls.keys(), body.messages))
+                  ))) {
+                    if (sessionPool.get(key) === proc) sessionPool.delete(key)
+                    stopTasks.push(stopSessionInBackground(proc))
+                  }
+                }
+                const waiting = reserveTurn()
+                if (waiting) return waiting
+
+                const toStop = []
+                for (const [key, proc] of liveSessions) {
+                  if (tools.length && !proc.turn && !preparingSessions.has(proc) && !proc.mcpEnabled && proc.matchesIdlePrefix(historyKey)
+                    && sessionPool.get(key) === proc) {
+                    sessionPool.delete(key)
+                    toStop.push(proc)
+                  }
+                }
                 const replaced = sessionPool.get(slotKey)
                 if (replaced) {
                   sessionPool.delete(slotKey)
@@ -1526,7 +1591,7 @@ export async function OpencodeAcpBridgePlugin() {
 
                 if (slotKey === convKey && forkedSlotKey !== convKey) {
                   const staleForked = sessionPool.get(forkedSlotKey)
-                  if (staleForked && (staleForked.dead || !staleForked.turn)) {
+                  if (staleForked && !preparingSessions.has(staleForked) && (staleForked.dead || !staleForked.turn)) {
                     sessionPool.delete(forkedSlotKey)
                     toStop.push(staleForked)
                   }
@@ -1543,28 +1608,80 @@ export async function OpencodeAcpBridgePlugin() {
                 }
                 startingSlots.set(slotKey, reservation)
                 return { kind: "spawn", slotKey, reservation, toStop }
-              })
+              }
 
-              if (step.kind === "spawn") {
+              let step = selectStep()
+              if (step.wait) {
+                releaseSlot = await step.wait
+                timing?.mark("queue")
+                step = selectStep()
+              }
+
+              if (step.kind === "tool") {
+                const { proc, turn, selected } = step
+                try {
+                  await duringSetup(signal, () => proc.updateTools(tools))
+                  if (signal?.aborted) throw abortedRequest()
+                  if (proc.turn !== turn || !proc.matchesWaitingToolResults(selected)) {
+                    throw new BridgeError(503, "google-ai-plan: tool session closed", "session_closed", { noRetry: true })
+                  }
+                  step.sse = makeAnthropicSseController({
+                    model: effectiveModelId, inputTokens, mode: responseMode,
+                    onCancel: () => void proc.cancelTurn(turn),
+                    onFirstEvent: () => proc.notifyStreamStarted(turn),
+                  })
+                  proc.attachTurnStream(turn, step.sse, { thinkingEnabled, signal })
+                  const extras = reminders.length ? [...nonToolBlocks, ...reminders] : nonToolBlocks
+                  timing?.mark("tools")
+                  proc.continueWith(turn, selected, extras, turnHistory())
+                  step.stepReady = turn.stepReady
+                } finally {
+                  preparingSessions.delete(proc)
+                  if (!proc.turn) scheduleIdleReap()
+                }
+              } else if (step.kind === "reuse") {
+                const { slotKey, proc } = step
+                try {
+                  await duringSetup(signal, async () => {
+                    await proc.updateTools(tools)
+                    if (signal?.aborted) throw abortedRequest()
+                    await proc.configureModelAndEffort(model.acpId, { thinkingEnabled, effort })
+                  })
+                  if (sessionPool.get(slotKey) !== proc) {
+                    throw new BridgeError(503, "google-ai-plan: session closed during setup", "session_closed")
+                  }
+                  let turn
+                  step.sse = makeAnthropicSseController({
+                    model: effectiveModelId, inputTokens, mode: responseMode,
+                    onCancel: () => void proc.cancelTurn(turn),
+                    onFirstEvent: () => proc.notifyStreamStarted(turn),
+                  })
+                  const parts = [...blockToAcpParts(lastBlocks), ...reminders]
+                  timing?.mark("configure")
+                  turn = startTurn(proc, parts.length ? parts : [{ type: "text", text: "" }], step.sse)
+                  step.stepReady = turn.stepReady
+                } catch (error) {
+                  if (sessionPool.get(slotKey) === proc) {
+                    sessionPool.delete(slotKey)
+                    stopSessionInBackground(proc)
+                  }
+                  throw error
+                } finally {
+                  preparingSessions.delete(proc)
+                  scheduleIdleReap()
+                }
+              } else {
                 const { slotKey, reservation, toStop } = step
                 const ensureReservationActive = () => {
-                  if (signal?.aborted) {
-                    throw new BridgeError(499, "google-ai-plan: request aborted", "request_aborted", { noRetry: true })
-                  }
+                  if (signal?.aborted) throw abortedRequest()
                   if (poolGeneration !== reservation.generation || startingSlots.get(slotKey) !== reservation) {
                     throw new BridgeError(503, "google-ai-plan: session startup cancelled", "startup_cancelled", { noRetry: true })
                   }
                 }
 
                 let proc = null
-                let onAbortDuringStart = null
-                const stopTasks = toStop.map(p => {
-                  const task = p.stop().catch(() => {})
-                  pendingStops.add(task)
-                  task.finally(() => pendingStops.delete(task))
-                  return task
-                })
-                step.stopTasks = stopTasks
+                let starting = null
+                for (const p of toStop) stopTasks.push(stopSessionInBackground(p))
                 try {
                   ensureReservationActive()
 
@@ -1580,32 +1697,19 @@ export async function OpencodeAcpBridgePlugin() {
                   proc.activeModelKey = requestModelKey
                   proc.accountKey = accountKey
                   proc.sessionScope = sessionScope
-                  proc.onCancelled = () => {
-                    if (proc.historyInvalid && !proc.turn && sessionPool.get(slotKey) === proc) {
-                      sessionPool.delete(slotKey)
-                      stopSessionInBackground(proc)
-                    }
-                    scheduleIdleReap()
-                  }
+                  bindSessionLifecycle(proc, slotKey)
                   reservation.proc = proc
 
-                  if (signal) {
-                    onAbortDuringStart = () => {
-                      void proc.stop().catch(() => {})
-                    }
-                    signal.addEventListener("abort", onAbortDuringStart, { once: true })
-                  }
-
-                  await proc.start()
+                  // A late session/new on a shared worker is cleaned up by start().
+                  await duringSetup(signal, async () => {
+                    starting = proc.start({ mark: timing?.mark })
+                    await starting
+                    starting = null
+                    ensureReservationActive()
+                    await proc.configureModelAndEffort(model.acpId, { thinkingEnabled, effort })
+                    timing?.mark("configure")
+                  })
                   ensureReservationActive()
-
-                  await proc.configureModelAndEffort(model.acpId, { thinkingEnabled, effort })
-                  ensureReservationActive()
-
-                  if (onAbortDuringStart && signal) {
-                    signal.removeEventListener("abort", onAbortDuringStart)
-                    onAbortDuringStart = null
-                  }
 
                   let turn = null
                   const sse = makeAnthropicSseController({
@@ -1616,11 +1720,7 @@ export async function OpencodeAcpBridgePlugin() {
                     onFirstEvent: () => proc.notifyStreamStarted(turn || undefined),
                   })
                   const replayParts = [...formatConversationReplay(body.messages), ...reminders]
-                  turn = proc.startTurn(replayParts, body.messages, sse, {
-                    thinkingEnabled,
-                    signal,
-                  })
-                  turn.promptPromise?.finally(() => trimIdleOverflow(accountKey))
+                  turn = startTurn(proc, replayParts, sse)
 
                   startingSlots.delete(slotKey)
                   sessionPool.set(slotKey, proc)
@@ -1645,9 +1745,11 @@ export async function OpencodeAcpBridgePlugin() {
                   step.sse = sse
                   step.stepReady = turn.stepReady
                 } catch (err) {
-                  if (onAbortDuringStart && signal) {
-                    signal.removeEventListener("abort", onAbortDuringStart)
-                    onAbortDuringStart = null
+                  // Return 499 promptly, but don't let repeated aborts pile up
+                  // unlimited session/new requests on a still-shared worker.
+                  if (starting && signal?.aborted && releaseSlot) {
+                    starting.then(releaseSlot, releaseSlot)
+                    releaseSlot = null
                   }
                   if (startingSlots.get(slotKey) === reservation) {
                     startingSlots.delete(slotKey)
@@ -1659,15 +1761,16 @@ export async function OpencodeAcpBridgePlugin() {
                     await Promise.all(stopTasks)
                   }
                   if (signal?.aborted && !(err instanceof BridgeError && err.statusCode === 499)) {
-                    throw new BridgeError(499, "google-ai-plan: request aborted", "request_aborted", { noRetry: true })
+                    throw abortedRequest()
                   }
                   throw err
                 }
               }
 
               const ready = await step.stepReady
-              if (step.stopTasks?.length > 0 && body.stream === false) {
-                await Promise.all(step.stopTasks)
+              if (ready.ok) timing?.report(step.kind)
+              if (stopTasks.length > 0 && body.stream === false) {
+                await Promise.all(stopTasks)
               }
               if (!ready.ok) {
                 if (step.proc?.dead && sessionPool.get(step.slotKey) === step.proc) {
@@ -1689,6 +1792,8 @@ export async function OpencodeAcpBridgePlugin() {
                 retryAfter: error.retryAfter,
                 headers: error.headers,
               })
+            } finally {
+              releaseSlot?.()
             }
            })
           },
@@ -1707,18 +1812,25 @@ export async function OpencodeAcpBridgePlugin() {
     provider: {
       id: PROVIDER_ID,
       npm: NPM_ANTHROPIC,
+      localModels: true,
       warming: () => {
         const active = [...catalogStates.values()].map(s => s.warmingPromise).filter(Boolean)
         if (active.length === 0) return null
         return active.length === 1 ? active[0] : Promise.allSettled(active)
       },
       models: async (_given, ctx) => {
-        const savedAccount = await accountOfAuth(ctx?.auth)
+        const local = ctx?.local === true
+        const savedAccount = await accountOfAuth(ctx?.auth, { observe: !local })
+        const localFallback = () => ({ [Symbol.for("magpie.fellBack")]: true })
         if (savedAccount.missingProfile || (savedAccount.profileId && (!savedAccount.dir || !isExistingProfileDir(savedAccount.dir)))) {
+          if (local) return localFallback()
           throw new Error("Isolated OpenCode account profile directory is missing; sign in again in Magpie.")
         }
-        const cliPath = findOpencodeCli()
-        let account = savedAccount
+        const cliPath = local ? null : findOpencodeCli()
+        let account = local ? findKeptBackupAccount(savedAccount) || savedAccount : savedAccount
+        // With no isolated profile a local-only read cannot verify a CLI
+        // login. Keep Magpie's own last listing instead of guessing its owner.
+        if (local && !account.profileId) return localFallback()
         if (cliPath && !savedAccount.profileId && ctx?.auth) {
           const resolved = await resolveEffectiveAccount(cliPath, savedAccount, { allowStale: ctx?.refresh !== true })
           if (!resolved.ok) throw new Error(resolved.error)
@@ -1728,7 +1840,8 @@ export async function OpencodeAcpBridgePlugin() {
         const state = getCatalogState(accountKeyOf(account))
         const catalog = await loadModelCatalog(cliPath, { refresh: ctx?.refresh === true, account })
         const out = {}
-        if (!cliPath || catalog.isFallback) {
+        if (local && catalog.isFallback) return localFallback()
+        if ((!local && !cliPath) || catalog.isFallback) {
           out[Symbol.for("magpie.fellBack")] = true
           out[Symbol.for("magpie.fellBackWhy")] = !cliPath
             ? "opencode CLI not found on this machine; the next sign-in or request installs it"

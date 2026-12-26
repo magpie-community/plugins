@@ -2,6 +2,7 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import path from "node:path"
 import {
+  PLUGIN_VERSION,
   readJsonl,
   spawnMcpClient,
   startMockControlServer,
@@ -26,7 +27,7 @@ describe("mcp-server.mjs stdio MCP bridge", () => {
       assert.deepEqual(initCustom.result, {
         protocolVersion: "2024-11-05",
         capabilities: { tools: { listChanged: true } },
-        serverInfo: { name: "magpie-google-ai-plan", version: "0.1.0" },
+        serverInfo: { name: "magpie-google-ai-plan", version: PLUGIN_VERSION },
       })
 
       const initDefault = await client.request("initialize", { protocolVersion: 999 }, "init-2")

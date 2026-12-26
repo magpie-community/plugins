@@ -1,6 +1,7 @@
 import { afterEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import http from "node:http"
+import { PLUGIN_VERSION } from "./helpers/test-utils.mjs"
 import {
   closeAllHttpMcpSync,
   getHttpMcpStats,
@@ -184,7 +185,7 @@ describe("lib/mcp-http.mjs in-process Streamable HTTP MCP server", () => {
     assert.ok(rInit.headers["mcp-session-id"])
     const initJson = JSON.parse(rInit.text)
     assert.equal(initJson.result.capabilities.tools.listChanged, true)
-    assert.deepEqual(initJson.result.serverInfo, { name: "magpie-google-ai-plan", version: "0.1.0" })
+    assert.deepEqual(initJson.result.serverInfo, { name: "magpie-google-ai-plan", version: PLUGIN_VERSION })
 
     const rNotif = await httpReq(route.url, {
       headers: authHeaders,
