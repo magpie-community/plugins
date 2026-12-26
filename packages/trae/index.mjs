@@ -855,6 +855,22 @@ function refusedLong(site, message, run, now) {
     { "Retry-After": String(REFUSED_REST / 1000) },
   )
 }
+// access_rejected is Trae CN's 4011 for a request it doesn't take for its
+// own app's (plugins#2998): from 2026-12-26 on every account met it, on
+// llm_utils_chat and on the agent task, while Trae's app went on working.
+// The words alone read as a rate limit in a 429, and people waited, signed
+// in again or bought another account for it, so the error says what it is.
+// It stays a 429 with REFUSED_REST: the account is good, and a group moves
+// on to its other providers
+const accessRejected = /access_rejected/i
+const refusedApp = (site, message, code) =>
+  errorResponse(
+    429,
+    `${site.realm}: ${message} (code ${code}): Trae CN answers this to requests that don't come from its own app, so it isn't a rate limit and waiting won't clear it. ` +
+      `It has met every account reported since 2026-12-26 (plugins#2998): signing in again or another Trae CN account didn't help, and Trae's own app still worked. Use another provider's model here meanwhile.`,
+    null,
+    { "Retry-After": String(REFUSED_REST / 1000) },
+  )
 const quotaWords = /quota|credit|insufficient|exceed|limit|额度|积分|次数|上限|用完/i
 
 // errorResponse is an OpenAI-style error, as the agent reads one; said
@@ -6824,9 +6840,11 @@ const makePlugin = (site) => async ({ client }) => {
                 refusals.set(who, run)
               }
               const message = why.message || statusLine(why.status)
-              last = now - run.since >= REFUSED_LONG || run.idle >= REFUSED_LONG
-                ? refusedLong(site, message, run, now)
-                : errorResponse(429, `${site.realm}: ${message} (code ${why.code})`)
+              last = accessRejected.test(message)
+                ? refusedApp(site, message, why.code)
+                : now - run.since >= REFUSED_LONG || run.idle >= REFUSED_LONG
+                  ? refusedLong(site, message, run, now)
+                  : errorResponse(429, `${site.realm}: ${message} (code ${why.code})`)
             }
             if (!last.headers.has("X-Magpie-Sign-In")) last.headers.set("X-Magpie-Sign-In", signIn)
             return last
