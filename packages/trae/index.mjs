@@ -6883,7 +6883,14 @@ const makePlugin = (site) => async ({ client }) => {
                 // this turn's share of the conversation's record, read when the
                 // answer ends: a stream waits only a little for it, a body as
                 // long as the record may settle
-                const bill = v5on ? null : (usage) => turnBilling(a, site, sent.session_id, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body })
+                // a v5 turn's settled record is keyed by its own
+                // user_message_id (its conversation_id is made fresh for
+                // every request), and that record is the only place the
+                // turn's cache read and credits are named: v5's token_usage
+                // answers cache_read_input_tokens 0 while Trae bills the turn
+                // at its cache price
+                const billSession = v5on ? (v5?.obj?.turn?.user_message_id ?? "") : sent.session_id
+                const bill = (usage) => turnBilling(a, site, billSession, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: !!v5on })
                 const out = await openai(req, cut ? continued(got, sent.max_tokens || 0, cut, more, req.model) : got, () => ac.abort(), site, sent.max_tokens || 0, cut, bill)
                 // a working reply proves the sign-in (even when the refresh
                 // fell back to the token already held and signIn is "kept",

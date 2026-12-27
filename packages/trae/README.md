@@ -792,9 +792,13 @@ over the budget keeps its tail beside the system's text. The model is told that 
 the start of the message, were omitted. `4026` answers `400`, not a retried
 `502`.
 
-A v5 turn carries `token_usage` like the task's; the task's settlement read
-of credits is not made on v5 yet, so a v5 turn shows the stream's own count
-but not Trae's credits or cache_read.
+A v5 turn carries `token_usage` like the task's, and its settled record is read
+too, by the turn's own `user_message_id`: its `conversation_id` is made fresh
+for every request, so it names no record. That record is where the turn's
+cache read and credits are — v5's `token_usage` answers
+`cache_read_input_tokens` 0 while Trae bills the turn at its cache price — so
+the hit rate and the credits a v5 turn reports come from the record, as
+v3's do (0.2.99).
 
 ### When an ask doesn't become an answer
 
