@@ -20,6 +20,11 @@ export function fakeTrae(siteId = "trae-cn") {
     hostname: "127.0.0.1",
     async fetch(req) {
       const url = new URL(req.url)
+      // Trae CN's v5/generate (v5bridge.mjs) is asked first; this fake is a
+      // v3 host, so it answers no route, the plugin falls back to
+      // llm_utils_chat below, and the v5 probe stays out of `seen` so the
+      // tests that check what the v3 request carried see only the v3 ones
+      if (url.pathname === "/api/agent/v5/generate") return new Response("no route", { status: 404 })
       const bytes = Buffer.from(await req.arrayBuffer())
       const text = bytes.toString()
       const r = { method: req.method, path: url.pathname, query: url.searchParams, headers: req.headers, text, bytes }

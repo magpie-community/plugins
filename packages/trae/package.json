@@ -9,7 +9,9 @@
   },
   "files": [
     "index.mjs",
+    "v5bridge.mjs",
     "agentv3.mjs",
+    "v5template.json",
     "opencode.mjs",
     "opencode2.mjs",
     "README.md",
