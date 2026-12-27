@@ -15,18 +15,19 @@
 
 - 本插件按 Marvis `1.60.3800.x` 适配；2026-12-25 实测最新客户端版本：`Application 1.60.3800.108`（`win32-native` 1.60.3800.813）/ `MarvisAgent 1.60.3800.870` / `MarvisHost 1.60.3800.89`。
 - 客户端会静默升级；请保持客户端自动更新，插件每次请求会重新解析当前版本、安装目录和 `qimei36`。
-- 默认的纯 JS 本地 uskey 需要客户端安装目录/数据里的真实 `qimei36` 和客户端版本；没有安装客户端时默认无法正常出票。
+- 默认（`MARVIS_USKEY_MODE=auto`）在 Windows + 最新客户端环境下会走**官方沙箱链路**现签 524 字符 uskey（`sandbox_launcher.exe` + 名为 `MarvisAgent.exe` 的 helper + 官方 `busiid=7800255`，2026-12-27 实测对齐官方客户端）；沙箱不可用时优先用**纯 JS 离线 524**（只需要 `qimei36`，不加载 DLL），再失败才回落旧 504。
 - 自定义安装路径请设置 `MARVIS_CLIENT_ROOT` 指向**安装根目录**（不要写带版本号的 `Application\<版本>`）。
+- 没有 Windows 客户端时：设置 `MARVIS_QIMEI36`（36 位 hex）并使用 `MARVIS_USKEY_MODE=offline`，纯 JS 在 Linux / macOS 也能生成同形状 uskey（2026-12-27 单次实测：经 magpie 请求 `deepseek-v4.1-flash-official` 返回 200；其他模型与长期稳定性未验证）。
 
-> 高级用法：如果确实无法安装客户端，可以自行提供 `MARVIS_QIMEI36`（36 位 hex）或使用 `MARVIS_USKEY_MODE=native` / `MARVIS_USKEY_URL` 外部出票；这不受官方支持，详见下文环境变量。
+> 高级用法：如果确实无法安装客户端，可以自行提供 `MARVIS_QIMEI36`（36 位 hex）并使用 `MARVIS_USKEY_MODE=offline`（纯 JS 524）或 `MARVIS_USKEY_URL`；纯 JS 签名不受官方支持，详见下文环境变量。
 
 ---
 
 ## 特性
 
-- **8 个模型槽位**：`deepseek-v4.1-flash-official`（**默认 / 优先派遣**）、`deepseek-v4.1-flash-external`、`auto`（`main-auto` 动态路由）、`deepseek-v4-flash-volcengine`、`hy4`、`hy4-flash`、`HY-Vision-2.0-instruct`、`qwen3-vision`。
-- **图片能力**（2026-12-19 实测）：
-  - 原生支持图片：`deepseek-v4.1-flash-official`、`deepseek-v4.1-flash-external`、`hy4`、`hy4-flash`、`HY-Vision-2.0-instruct`、`qwen3-vision`
+- **11 个模型槽位**：`deepseek-v4.1-flash-official`（**默认 / 优先派遣**）、`deepseek-v4.1-flash-external`、`deepseek-v4.1-flash-router`（2026-12-27 官方 main-auto 实际路由标签）、`deepseek-v4-pro-external`、`deepseek-v4.1-flash-h20`、`auto`（`main-auto` 动态路由）、`deepseek-v4-flash-volcengine`、`hy4`、`hy4-flash`、`HY-Vision-2.0-instruct`、`qwen3-vision`。
+- **图片能力**（2026-12-19 / 2026-12-27 实测）：
+  - 原生支持图片：`deepseek-v4.1-flash-official`、`deepseek-v4.1-flash-external`、`deepseek-v4.1-flash-router`（待单测）、`deepseek-v4-pro-external`、`deepseek-v4.1-flash-h20`、`hy4`、`hy4-flash`、`HY-Vision-2.0-instruct`、`qwen3-vision`
   - 不支持图片：`deepseek-v4-flash-volcengine`、`main-auto`（动态路由，落点不保证原生识图）；插件不做视觉桥接
 - **流式** SSE、**思考** `reasoning_content`、**工具调用** function calling、**系统提示词**可替换。
 - **多账号**：QQ / 微信 OAuth、从本机 Marvis 导入、从客户端登录日志导入、无浏览器粘贴回调登录。
@@ -70,6 +71,9 @@ magpie plugin add pigman18/magpie-marvis
 |---|---|---:|---|---|
 | `deepseek-v4.1-flash-official` | 同名 | ✅ **优先派遣** | ✅ 原生 | vision + tools + reasoning（low/high/max） |
 | `deepseek-v4.1-flash-external` | 同名 |  | ✅ 原生 | vision + tools + reasoning（low/high/max） |
+| `deepseek-v4.1-flash-router` | 同名 |  | 待实测 | 官方 `main-auto` 实际路由标签；能力暂按 V4.1 Flash 家族声明 |
+| `deepseek-v4-pro-external` | 同名 |  | ✅ 原生 | 客户端真实槽位；vision + tools 已实测，reasoning 按 V4.1 Flash 家族声明 |
+| `deepseek-v4.1-flash-h20` | 同名 |  | ✅ 原生 | vision + tools 已实测，reasoning 按 V4.1 Flash 家族声明 |
 | `main-auto` | `auto` |  | ❌ 不保证 | 服务端按难度动态路由（L1/L2）；工具 + 思考 |
 | `deepseek-v4-flash-volcengine` | 同名 |  | ❌ 纯文本 | 工具 + 思考（low/high/max）；不支持图片 |
 | `hy4` | 同名 |  | ✅ 原生 | vision + tools + reasoning（low/high/max） |
@@ -100,14 +104,20 @@ magpie plugin add pigman18/magpie-marvis
 
 | 模式 | 说明 |
 |---|---|
-| `local`（默认） | 纯 JS 本地签名 504 字符。需要真实 36 位 hex `qimei36`；缺失/格式错误直接报错，不静默随机 |
-| `native` | 官方 Beacon SDK 现签（需要客户端 `win32-native` 四件套） |
-| `MARVIS_USKEY_URL` | 外部出票服务；可作 `local` 失败时的兜底 |
+| `auto`（默认） | 先走**官方沙箱链路**现签 524 字符 uskey（`sandbox_launcher.exe` + `MarvisAgent.exe` helper，`busiid=7800255`）；沙箱不可用时优先用**纯 JS 离线 524**，再失败才回落 `local` 504 |
+| `official`（`native` 为兼容别名） | 强制官方沙箱链路；失败不回退纯 JS，只允许外部出票/开发兜底 |
+| `offline`（`js` / `js524` 为别名） | 强制纯 JS 离线 524：按已还原的官方 TLV 布局现签，不加载 DLL、不启动 sandbox；需要真实 36 位 hex `qimei36` |
+| `local` | 纯 JS 本地签名 504 字符。需要真实 36 位 hex `qimei36`；缺失/格式错误直接报错，不静默随机 |
+| `MARVIS_USKEY_URL` | 外部出票服务；可作 `local` / 官方链路失败时的兜底 |
 | `MARVIS_ALLOW_RANDOM_USKEY=1` | 仅开发兜底；真实上游会 `4100404` |
+
+> 官方链路说明（2026-12-27 实测）：官方 `_internal/CONFIG` 里 `client_env.uskey.busiid=7800255`；同样的 `getUskey("7800255", busInfo)` 在普通进程里返回 504，在官方 `sandbox_launcher.exe` 沙箱里以 `MarvisAgent.exe` 进程名运行返回 524（解码 392 字节）。插件因此通过官方 sandbox 启动一个名为 `MarvisAgent.exe` 的运行时 hardlink（缓存到 `%LOCALAPPDATA%\magpie-marvis\uskey-runtime\`）执行 `src/marvis/uskey-helper.mjs`。helper 会把 SDK `common_params.guid` 对齐账号的 guid（QQ/微信虚拟设备 guid 与客户端本机 guid 不同，不对齐会让 uskey 设备标识与请求头/Token 不一致而触发 4100404）；qimei36 为空时直接失败不回传异常串；uskey 长度必须严格等于 524，否则 `official` 模式报错、`auto` 模式告警并回落纯 JS。
+>
+> 纯 JS 524 说明（2026-12-27 实测）：官方 524 的 TLV 已完整还原；默认 10 字符产品版本（`1.60.38.12`）下 TLV 为 336 字节、uskey 为 524 字符，产品版本字符串长度变化时 TLV/uskey 长度会随之变化。外层加密与旧 504 相同；用抓包样本的 qimei36 / busInfo / 随机量可**逐字节复现**官方 uskey（样本值不入库）。实现见 `src/marvis/official-uskey.mjs`，只依赖 `qimei36` 与本次请求的 busInfo，不读客户端 DLL。`appVersion` 默认读注册表 `HKCU\Software\Tencent\Marvis\Version`（2026-12-27 = `1.60.38.12`），可用 `MARVIS_APP_VERSION` 覆盖。2026-12-27 单次实测：`offline` 模式经 magpie 请求 `deepseek-v4.1-flash-official` 返回 HTTP 200（日志 `actual=deepseek-v4.1-flash-external`），未触发 `4100404`；其他模型、多账号与长期稳定性未验证。
 
 `qimei36` 读取顺序：`MARVIS_QIMEI36` → `native/qimei36.txt` / `native/qimei.txt` → 客户端数据目录 → Beacon `getQimei()`。如果来源是 40 位 hex，本地签名要求 36 位（请直接提供 36 位）。
 
-`clientVersion` 读取顺序：`MARVIS_CLIENT_VERSION` → 客户端日志 → `1.60.3800.870`。
+`clientVersion` 读取顺序：`MARVIS_CLIENT_VERSION` → `MarvisAgent\<版本>` 目录 → `1.60.3800.870`（不要用 `MarvisHost.log` 的 `clientVersion`，那是应用版本）。`osVersion` 在 Windows 上取当前系统 release（如 `Windows-10-10.0.19045`），可用 `MARVIS_OS_VERSION` 覆盖。
 `clientPlatformVersion`：`MARVIS_PLATFORM_VERSION` → 安装目录 `Application\<版本>` → `1.60.3800.92`。
 
 ---
@@ -146,13 +156,14 @@ magpie plugin add pigman18/magpie-marvis
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `MARVIS_USKEY_MODE` | `local` | `local` 纯 JS 签名 / `native` Beacon SDK |
-| `MARVIS_QIMEI36` | 自动读取 | 36 位 hex qimei36（本地签名必需） |
+| `MARVIS_USKEY_MODE` | `auto` | `auto` 先官方沙箱（524）→ 纯 JS 524 → 旧 `local`（504）/ `official`（`native` 别名）强制官方 / `offline`（`js` 别名）强制纯 JS 524 / `local` 强制旧 504 |
+| `MARVIS_QIMEI36` | 自动读取 | 36 位 hex qimei36（纯 JS 524 / 本地签名必需） |
+| `MARVIS_APP_VERSION` | 注册表 / `1.60.38.12` | 纯 JS 524 的 TLV 客户端产品版本（不是 Agent 版本） |
 | `MARVIS_USKEY_URL` | 空 | 外部出票服务地址 |
 | `MARVIS_CLIENT_ROOT` | 自动发现 | Marvis 安装根目录 |
 | `MARVIS_CLIENT_VERSION` | 客户端/`1.60.3800.870` | Agent 版本 |
 | `MARVIS_PLATFORM_VERSION` | 客户端/`1.60.3800.92` | 平台/应用版本 |
-| `MARVIS_OS_VERSION` | `Windows-10-10.0.26200` | `MarvisExt.osVersion` |
+| `MARVIS_OS_VERSION` | Windows 当前系统 release（fallback `Windows-10-10.0.19045`） | `MarvisExt.osVersion` |
 | `MARVIS_LOG_SERVED` | 开 | 设为 `0` 关闭 `[marvis-served]` 响应头日志 |
 | `MARVIS_MODEL_ROUTE` | 关 | 设为 `1` 启用实验性 `/v3/marvis_model_route`（未实测，默认关闭） |
 | `MARVIS_MODEL_LEVEL` | 空（不发送） | 显式设置后请求头才带 `Marvis-Model-Level`；默认不发 |
@@ -184,7 +195,7 @@ Marvis 免费账号每天 **1000 万计费 token**：
 - **设备级自动冷却**：首次 4100404 冷却 10 分钟，上一轮结束后再次触发翻倍（20 / 40 / 80，封顶 2 小时；同一轮冷却内的并发重复不升级）；冷却期内同一设备（guid）的所有账号本地直接返回 `403 risk_blocked`、不再向上游发请求；补全请求上游成功（2xx，含流式）后清除冷却。状态文件在系统临时目录 `magpie-marvis-cooldown.json`，可用 `MARVIS_COOLDOWN_FILE` 覆盖，`MARVIS_COOLDOWN_DISABLE=1` 仅测试用。
 - 先确认：**最新版 Marvis 客户端已安装并登录**、`qimei36` 可读取、`MARVIS_USKEY_MODE` 正确；再只发**一次**请求验证，不要连续重试或并发压测。
 - 如果仍然 `4100404`：停用并等待冷却（数分钟到数小时，严重时 1–3 天），先在本机官方客户端确认恢复。
-- 官方客户端当前仍可用原生 Beacon 协议；插件默认用纯 JS 本地 uskey。两者实现不同，真实风控下的放行情况以直连实测为准。
+- 官方客户端当前仍可用原生 Beacon 协议；插件默认（`auto`）优先走官方 sandbox 链路复现 524 字符 uskey，找不到官方沙箱时才回落纯 JS 本地 uskey。真实风控下的放行情况仍以直连实测为准。
 - 其他排错：`503 header_unavailable` = qimei36/出票缺失；`401` = 登录态过期（重新登录）；`403 非法请求` = 内容过滤（可看首行改写）。
 
 详细说明见 [FIX-4100404.md](./FIX-4100404.md)。

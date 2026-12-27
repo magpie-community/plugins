@@ -67,11 +67,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-magpie.ps1 -Uninstall
   - **动态指纹库热更新**：内置离线指纹库开箱即用；支持定时/手动同步三方上游，校验 SHA-256 与结构干跑通过后原子热切换（检测进行中自动延后切换，校验失败自动回退）。未来上游新增模型无需改动插件代码即可自动识别与评分。
 
 - **三种工作模式（统一结果与汇报工作台）**
-  1. **Magpie 账号批检**：拉取 `/v1/magpie/accounts?models=full` 与 `/v1/magpie/quotas`，默认聚焦 Codex 订阅并支持切换至任意供应商（含订阅账号与 API Key）；支持 `X-Magpie-Account` 精确路由钉住与 `/v1/magpie/trace` 路由核验、HTTP 400 `reasoning_effort` 自动回退、一键复检未启用账号。
-  2. **外部中转站 / 第三方 API 检测**：支持 `auto` 自动探测、OpenAI Chat（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`）与 Anthropic Messages（`/v1/messages`）；支持拉取 `/v1/models`、多站多模型队列批检、响应 `model` 虚标检测及 TTFT / 耗时 / `tok/s` 统计。
+  1. **Magpie 账号批检**：拉取 `/v1/magpie/accounts?models=full` 与 `/v1/magpie/quotas`，默认聚焦 Codex 订阅并支持切换至任意供应商（含订阅账号与 API Key）；默认启用 **SSE 流式探测**（`stream: true` + `stream_options`）与真实 TTFT 统计，支持 `X-Magpie-Account` 精确路由钉住与 `/v1/magpie/trace` 路由核验、HTTP 400（`stream_options` / `reasoning_effort` / `stream`）自动阶梯回退、一键复检未启用账号。
+  2. **外部中转站 / 第三方 API 检测**：支持 `auto` 自动探测、OpenAI Chat（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`）与 Anthropic Messages（`/v1/messages`）全协议 **SSE 流式**与无感 JSON 回退（含推理模型 `lowEffort` HTTP 400 自动回退）；支持拉取 `/v1/models`、多站多模型队列批检、响应 `model` 虚标检测及真实 TTFT / 耗时 / `tok/s` 统计。
   3. **手动盲测（免 Key）**：一键生成并复制探针，粘贴网页或 IDE 中的模型回答即可在本地运行三引擎评分并导出汇报。
 
 - **高效批检与低噪体验**
+  - **流式看门狗、单轮自动重试与部分轮次兜底**：内置两级流式看门狗（首包无响应快速熔断，流中途静默卡死但已收到 `≥ 80` 有效整数时保留截断样本继续评分）；多轮协议（Dubias / ModelTrace）有界并发执行并保持结果有序；单轮超时、上游 5xx 或短回复自动重试一次（`429` 限流与配额达限不重试并立即跳过）；3 轮中若部分轮次在重试后仍超时，自动按已采集的有效轮次评分并标注（如 `2/3 轮有效`），绝不丢弃已完成轮次。
   - **自动跳过额度已用完与限流（默认开启）**：扫描前自动跳过额度已用完/冷却中的账号或模型，扫描中遇到 HTTP 429 立即标记为「已跳过」并继续下一项，避免整批阻塞。
   - **快捷分组 + 全选 / 取消全选**：账号区提供供应商切换、启用状态筛选与快捷芯片（`全部可用`、`上次异常` 及自定义分组）；模型区按当前供应商动态展示有模型的系列芯片并提供显式 **「全选 / 取消全选」** 与自定义分组。
   - **自动备注（绝不覆盖手动备注）**：批次完成后自动写入简短结论备注，与用户手动备注独立存储，支持按备注搜索。
@@ -183,7 +184,7 @@ magpie-plugin-modeldial-detector/
 │   ├── install-magpie.ps1       # Windows 本地安装、只读核验与卸载脚本
 │   ├── sync-upstream.ps1        # 上游指纹库同步脚本（PowerShell）
 │   └── sync-upstream.mjs        # 上游指纹库同步脚本（跨平台 Node / Bun）
-└── test/                        # 引擎、别名同步、后端 E2E、中转站零泄露与前端安全自动化测试
+└── test/                        # 自动化测试（含 streaming-timeout.test.mjs、引擎、别名同步、后端 E2E、中转站零泄露与前端安全）
 ```
 
 ---

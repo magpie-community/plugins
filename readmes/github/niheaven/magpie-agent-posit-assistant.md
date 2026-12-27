@@ -44,7 +44,7 @@ magpie plugin add github:niheaven/magpie-agent-posit-assistant
 }
 ```
 
-Each Magpie model uses `openai-responses`. Posit Assistant sends requests to `/v1/responses`, and Magpie translates them to the upstream protocol when needed.
+The Magpie provider uses `openai-responses` unless **Wire protocol** in its settings chooses `openai-chat`, `anthropic-messages` or `google-generative`. `endpoints` gives each protocol its gateway base URL (`/v1` except Gemini's `/v1beta`), and Magpie translates the protocol to the upstream one when needed. A Magpie model that `images` sets gets `supportedInputMediaTypes` (`image/png`, `image/jpeg`, `image/gif`, `image/webp`) so Posit Assistant keeps image attachments. A model whose id or name says `claude`, `gemini` or `gpt`/`o1`/`o3`/`o4` gets `family` (`claude`, `gemini`, `gpt`) for Posit Assistant's prompt selection.
 
 `~/.posit/assistant/settings.json`: `defaultModel.id` (the model picked) and `defaultModel.provider: "magpie"`.
 
@@ -54,7 +54,7 @@ If the selected Magpie model disappears from the list, sync stops before replaci
 
 Disconnecting restores the previous provider and startup model. Sync leaves your other providers, your own models and Posit Assistant’s conversation defaults alone.
 
-All Magpie models advertise native web search. **Web search** and **Thinking effort** edit Posit Assistant’s defaults for new conversations (`defaultModel.webSearch` and `defaultModel.thinkingEffort`). You can change either in a conversation. If you set a separate **Effort** override in Magpie, clear it before upgrading so the gateway honors Posit Assistant’s choice.
+All Magpie models advertise native web search. **Web search** edits Posit Assistant’s default for new conversations (`defaultModel.webSearch`); you can change it in a conversation. **Effort** sits beside the model and asks the gateway for that effort; Posit Assistant’s own thinking effort picker stays in its conversation UI. **Wire protocol** edits `providers.custom.magpie.protocol` in `providers.json`.
 
 **Key.** Posit Assistant strips reserved headers such as `Authorization`, so the key is supplied through `apiKeyHelper`, a shell one-liner. Use a named gateway key of letters, digits and `. _ : @ + = / -`; any other character is refused rather than written.
 

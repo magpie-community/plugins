@@ -9,13 +9,14 @@
 
 > 适合排查这些问题：API 中转站有没有偷换模型 / 掺假 / 混池？DeepSeek、GPT、Claude、Grok、Gemini 是不是官版或同族降级？协议、SSE、计费与 usage 是否被改写？是不是「降智」了？
 
-检测站报告中心是独立运行的本机服务（默认 `http://127.0.0.1:8795`）。本插件只做 Magpie 侧的连接层：不打包检测引擎，**不读取或保存 Magpie 的 API Key / 账号凭据**。
+检测站报告中心是独立运行的本机服务（默认 `http://127.0.0.1:8795`）。本插件负责 Magpie 侧的连接与展示，并提供 **一键安装便携检测引擎**（Windows x64，约 263 MB，从 GitHub Releases 下载并校验 SHA-256）：首次打开工作台点一下就能自动装好并启动，不需要自己装 Python、Node 或 13 个上游工具。插件**不读取或保存 Magpie 的 API Key / 账号凭据**。
 
 ## 目录
 
 - [为什么用它](#为什么用它)
 - [17 个检测项目](#17-个检测项目)
 - [安装](#安装)
+- [首次使用：一键安装检测引擎](#首次使用一键安装检测引擎)
 - [前置条件](#前置条件)
 - [使用](#使用)
 - [配置](#配置)
@@ -85,13 +86,29 @@ magpie plugin add D:\magpie-detection-station
 
 > 在 Magpie 的「已安装」里，插件行会显示「页面 / 工具」标签和自动生成的提示：“为侧边栏添加一个页面；运行本地服务，可读取本地文件，包括你的 Agent 会话”。这是 Magpie 对所有**带本地页面服务**的插件统一显示的说明（因为工作台会监听 `127.0.0.1:43882`）。本插件实际只读取你配置的检测站与 Magpie 网关地址，不读取 Agent 会话，也不读取 Magpie 的提供商名单或凭据。
 
+## 首次使用：一键安装检测引擎
+
+新用户不需要自己准备 Python 环境或克隆 13 个上游工具：
+
+1. 在 Magpie 里安装本插件，打开 **检测站** 页面。
+2. 如果本机还没有可用的检测站，工作台顶部会显示 **「首次使用：先安装本地检测引擎」**，点 **一键安装并启动**。
+3. 插件会自动完成：从 [GitHub Releases](https://github.com/lianghua1/ai-relay-detection-station/releases/tag/engine-v1) 下载 `detection-station-engine-win-x64-v1.zip`（约 263 MB，页面显示进度，可取消）→ 校验 SHA-256 → 解压到 `%LOCALAPPDATA%\magpie\magpie-detection-station\engine\` → 在本机 `127.0.0.1:8795` 启动检测站（只监听回环地址）。
+4. 启动完成后页面自动加载 17 个检测项目，可以直接选择 Magpie 模型或填写外部接口发起检测；报告库、备注、Key 存档都在引擎目录里。
+
+引擎由插件托管：插件启动时如果发现引擎已安装但没在运行，会自动拉起；插件/Magpie 退出时一并关闭。
+
+- **已经装过检测站报告中心？** 先启动它，工作台会自动连上；也可以在「设置」里把地址改成你的报告中心。插件只托管本机回环 HTTP 地址（`http://127.0.0.1:<端口>` / `localhost`），填了外部地址就不会去启动本地引擎。
+- **一键引擎目前只提供 Windows x64**（便携包内含 Python 3.13、Node、Bun、17 个项目的运行文件与公开题库，约 263 MB）。macOS / Linux 请手动运行检测站报告中心，再把地址填到「设置」里。
+- **手动安装引擎**：下载 [引擎压缩包](https://github.com/lianghua1/ai-relay-detection-station/releases/download/engine-v1/detection-station-engine-win-x64-v1.zip)，解压到 `%LOCALAPPDATA%\magpie\magpie-detection-station\engine\`（使 `engine\station\报告中心\server.py` 存在），再回工作台点「重新检查」或「启动检测引擎」。
+- 引擎日志在 `engine\logs\station.log`，数据在 `engine\data\`，报告库在 `engine\station\报告库\`。
+
 ## 前置条件
 
-1. **[检测站报告中心](https://github.com/lianghua1/ai-relay-detection-station) 正在运行**，默认监听 `http://127.0.0.1:8795`。可用检测站自带的桌面快捷方式或 `报告中心/启动.bat` 启动。
+1. **本地检测引擎或检测站报告中心**：首次使用在工作台点「一键安装并启动」即可（Windows x64）；已有自己的检测站报告中心时需先启动它（默认 `http://127.0.0.1:8795`，可用检测站自带的桌面快捷方式或 `报告中心/启动.bat`）。
 2. **Magpie** 已安装并运行（页面服务需要较新的版本；`magpie.page.service` 在 Magpie 0.1.7xxx 已支持）。
 3. 通过 Magpie 网关检测时，Magpie 网关需运行（默认 `http://127.0.0.1:3425`），且所选模型在 Magpie 里可用。
 
-检测站未启动时，工作台会显示离线提示和地址设置入口，不会偷偷启动其他程序。
+检测站未启动时，工作台会显示一键安装/启动引导；插件不会偷偷下载或启动其他程序，下载与启动都由你点击触发（已安装的引擎会在插件启动时自动拉起）。
 
 ## 使用
 
@@ -147,6 +164,14 @@ magpie plugin options magpie-detection-station '{"port":43882,"stationUrl":"http
 
 `port` 改动后需要让插件重载（`magpie plugin on/off magpie-detection-station` 或重启 Magpie）。工作台里“端口被占？随机换一个”按钮在插件页设置表单中。
 
+### 检测引擎
+
+- 默认安装目录：`%LOCALAPPDATA%\magpie\magpie-detection-station\engine\`（可用环境变量 `DS_ENGINE_DIR` 改到别处）。
+- 目录结构：`station\报告中心\server.py`（报告中心）、`station\_env\`（便携 Python）、`station\_tools\`（便携 Node/Bun）、`station\01-fingerprint\…` 等项目文件、`station\报告库\`（报告）、`data\`（Key 存档/备注等设置）、`logs\station.log`（引擎日志）。
+- 引擎包：`detection-station-engine-win-x64-v1.zip`（276,175,290 字节，SHA-256 `a25c6046aebe0f80823da33e84aa65856f080576fad222f9b4f029e5bb7150ef`），发布在 [ai-relay-detection-station Releases](https://github.com/lianghua1/ai-relay-detection-station/releases)。
+- 引擎启动的端口取自「检测站地址」的端口（默认 `8795`）；插件用 `REPORT_CENTER_STATION_ROOT` / `REPORT_CENTER_DATA_DIR` / `REPORT_CENTER_PORT` 把它限定在插件数据目录与回环地址上。
+- 一键安装只在点击按钮时下载；下载完成后校验 SHA-256，不匹配会删除并报错。
+
 ### 数据目录
 
 插件只在本地保存设置与运行所需的小文件：
@@ -160,7 +185,7 @@ magpie plugin options magpie-detection-station '{"port":43882,"stationUrl":"http
 
 - **不读 Magpie 密钥**：只调用 Magpie 网关的模型目录接口（`/v1/models`、`/v1/magpie/accounts?models=full`，返回的都是模型元数据与账号展示名）；不读取 `providers.json`、`plugin-auth.json` 等凭据文件，也不声明任何读取 Magpie 数据的页面权限。
 - **外部 API Key 不落盘**：仅用于当次检测请求，转发给本机检测站后不保存；检测站的报告本身不会包含 Key。
-- **网络边界**：工作台只连接你配置的检测站与 Magpie 网关（默认回环），不加载任何外部脚本 / 字体 / 统计。
+- **网络边界**：工作台只连接你配置的检测站与 Magpie 网关（默认回环）；一键安装引擎时只访问 GitHub Releases 下载经过 SHA-256 校验的压缩包；不加载任何外部脚本 / 字体 / 统计。
 - **检测结果含义**：检测站报告是模型指纹、协议一致性、计费与能力题目的综合线索，不等于数学意义上的身份证明；请结合报告内容与复核标记使用。
 
 ## 已知限制
@@ -188,10 +213,10 @@ magpie plugin options magpie-detection-station '{"port":43882,"stationUrl":"http
 插件不读取 Magpie 的账号凭据文件；经 Magpie 网关检测时使用占位 key `magpie-local`，由 Magpie 网关替换成账号凭据。外部接口模式填写的 Key 只随当次 `POST /api/detect/start` 转发给本机检测站，不落盘、不回显。
 
 **检测失败 / 显示检测站离线怎么办？**
-确认检测站报告中心已启动并在 `http://127.0.0.1:8795/api/health` 可访问；如改过端口或部署在别处，在工作台“设置”里修改检测站地址。Magpie 网关默认 `http://127.0.0.1:3425`。
+如果本机还没有检测引擎，工作台会显示 **一键安装并启动**，点一下等它下载解压启动即可（约 263 MB）；如果已经装过，点 **启动检测引擎** 或 **重新检查**。如果用的是自己的检测站报告中心，确认它已启动且 `http://127.0.0.1:8795/api/health` 可访问；需要看引擎日志时打开 `%LOCALAPPDATA%\magpie\magpie-detection-station\engine\logs\station.log`。Magpie 网关默认 `http://127.0.0.1:3425`。
 
 **支持 macOS / Linux 吗？**
-插件本体只使用 Bun/Node 原生 API，工作台只监听 `127.0.0.1`。检测站报告中心需另行安装并在本机运行（当前主要验证环境为 Windows）。
+插件本体只使用 Bun/Node 原生 API，工作台只监听 `127.0.0.1`。一键安装的便携检测引擎目前只提供 Windows x64；macOS / Linux 需要自行运行检测站报告中心，再把检测站地址填到「设置」里（当前主要验证环境为 Windows）。
 
 **页面服务端口 43882 被占用怎么办？**
 在插件页面选择“端口被占？随机换一个”并保存，或 `magpie plugin options magpie-detection-station '{"port":43900}'`，然后重载插件。若端口暂时被旧实例占用，插件会在后台重试几分钟。
@@ -207,8 +232,9 @@ Magpie 插件 · Magpie plugin · AI 中转站检测 · API 中转站检测 · �
 
 **Detection Station for Magpie** (`magpie-detection-station`) connects your local Detection Station report center to Magpie. Run 17 AI-relay and model-authenticity checks — fingerprinting, protocol conformance, channel audit, billing/usage consistency and capability benchmarks — against models behind Magpie's gateway or any external OpenAI/Anthropic-compatible endpoint (New API, One API, custom relays). It ships a loopback workbench page for live progress, report browsing and review flags, plus 8 MCP tools (`status`, `projects`, `detect_start`, `detect_status`, `detect_cancel`, `reports`, `report`, `flag`) so every agent can run and read detections.
 
+- One-click engine: on first use the workbench offers to download a portable detection engine for Windows x64 (~263 MB) from [GitHub Releases](https://github.com/lianghua1/ai-relay-detection-station/releases/tag/engine-v1), verify its SHA-256, extract it under `%LOCALAPPDATA%\magpie\magpie-detection-station\engine\` and start it locally — no manual Python / Node / 13-tool setup. Existing report centers keep working via the station URL setting.
 - Install: `magpie plugin add magpie-detection-station` (or `github:lianghua1/magpie-detection-station`)
-- Requires: Detection Station report center on `http://127.0.0.1:8795`; Magpie gateway on `http://127.0.0.1:3425` for gateway-mode detections.
+- Requires: Magpie (for the page service and gateway); gateway-mode detections also need Magpie's gateway on `http://127.0.0.1:3425`.
 - Privacy: never reads or stores Magpie API keys; external API keys are forwarded once to the local Detection Station and are not persisted; the workbench binds `127.0.0.1` only and requires a per-start token.
 - Detections send real requests and consume quota. Results are combined evidence, not mathematical proof of model identity.
 
@@ -217,7 +243,7 @@ Magpie 插件 · Magpie plugin · AI 中转站检测 · API 中转站检测 · �
 仓库零运行时依赖（只需要 Bun，Magpie 自带宿主）：
 
 ```sh
-bun test tests/      # 25 个单元/集成测试
+bun test tests/      # 31 个单元/集成测试
 bun run check        # 发布前自检
 npm pack --dry-run   # 查看 npm 包内容
 ```
@@ -225,6 +251,7 @@ npm pack --dry-run   # 查看 npm 包内容
 - `tests/unit.test.mjs`：配置解析、URL 校验、报告筛选、检测请求构造、路径/来源安全等纯逻辑测试。
 - `tests/service.test.mjs`：起一个临时回环工作台服务，验证 token / Host / Origin 防护、设置读写、以及使用假的检测站/网关桩验证 `health`、`catalog`、`projects`、`start/status/cancel`、`reports/report/meta` 与工具函数。
 - `tests/report-view.test.mjs`：报告详情渲染——结论卡、关键指标、逐项结果、Markdown 排版、无结论时的回退，以及 XSS 转义。
+- `tests/engine.test.mjs`：便携检测引擎管理——回环地址判定、状态上报、SHA-256 校验失败处理、从压缩包安装/启动/停止/重装（用假引擎包）以及 `/api/engine*` 端点。
 - `tests/check.mjs`（`bun run check`）：发布前自检——`package.json` 的 `magpie` 元数据（精简的 summary、无额外权限/动作声明）、各文件版本号一致性、页面服务端口、8 个工具契约，以及运行时代码不引用 Magpie 凭据文件。
 
 ### 目录结构
@@ -232,6 +259,7 @@ npm pack --dry-run   # 查看 npm 包内容
 ```
 index.mjs              插件入口：启动工作台服务 + 返回 tool 钩子
 lib/config.mjs         默认值、URL 清洗、settings.json 存储
+lib/engine.mjs         便携检测引擎：下载、SHA-256 校验、解压、启停与托管
 lib/station.mjs        检测站 HTTP 客户端、报告筛选与检测参数构造
 lib/magpie.mjs         读取 Magpie 网关模型目录
 lib/tools.mjs          8 个 MCP 工具定义

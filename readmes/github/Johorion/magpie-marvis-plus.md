@@ -4,11 +4,11 @@
 
 # 腾讯 Marvis for magpie
 
-### QQ / 微信登录，本机 / 远程 uskey 签票；DeepSeek V4.1 Flash 1214、HY4-Flash 与 Qwen 3.8 27B 三条模型直连 Marvis 网关。
+### QQ / 微信登录，本机 / 远程 uskey 签票；DeepSeek V4.1 Flash 1214 / 1017、DeepSeek V4 Flash 0731、HY4-Flash 与 Qwen 3.8 27B 五条模型直连 Marvis 网关。
 
 [![version](https://img.shields.io/badge/version-0.3.3-111111)](CHANGELOG.md)
 [![channel](https://img.shields.io/badge/channel-Marvis%20gateway-2f81f7)](#通道)
-[![models](https://img.shields.io/badge/models-3-6ea8fe)](#模型目录)
+[![models](https://img.shields.io/badge/models-5-6ea8fe)](#模型目录)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
 <sub>magpie-marvis-plus · 保留本地五种登录方式 · 支持 Windows 本机与 NAS / Linux 远程签票 · 独立实现版</sub>
@@ -28,19 +28,21 @@
 - 模型请求使用 Marvis agent UA 与 `Ual-Access-*` 身份头；每次请求向本机常驻 worker 申请一张一次性 uskey 票据，随 `Ual-Access-MarvisExt` 发出。worker 加载厂商 SDK 动态库，票据按请求上下文现签现用。
 - 请求体进入插件后统一做模型槽位归一：magpie 列表模型 ID、槽位名和旧数字下标都能落到上游槽位；工具 schema 与图片输入在转发前归一。
 - 内容过滤返回 403 时，可按选项把 system 提示词首行换成兜底句重试一次；模型级失败映射为 404、登录态失效映射为 401（带 `X-Magpie-Sign-In: expired`）、风控拦截映射为 503。
-- 成功响应支持非流式 JSON 与 SSE：响应里的 `model` 字段会把已知假标签（`deepseek-v4-flash-202605`）或 TABLE 槽位名回显为 magpie 列表模型 ID（例如 `deepseek-v4.1-flash-official` → `deepseek-v4.1-flash-1214`）；其它模型值原样透传，不掩盖真实换模型。SSE 按行实时转换，保留 `[DONE]`、空行、LF/CRLF 与跨 chunk 切开的半行。
+- 成功响应支持非流式 JSON 与 SSE：响应里的 `model` 字段会把已知假标签（`deepseek-v4-flash-202605`）或 TABLE 槽位名回显为 magpie 列表模型 ID（例如 `deepseek-v4-flash-official` → `deepseek-v4.1-flash-1214`）；其它模型值原样透传，不掩盖真实换模型。SSE 按行实时转换，保留 `[DONE]`、空行、LF/CRLF 与跨 chunk 切开的半行。
 - 明确不可用名单（目前 `kimi-k2.5`）在本地返回 404，不发出网络请求。
 
 ## 模型目录
 
 | 模型 id | 显示名 | 上游槽位 | 上下文 | 能力 |
 |---|---|---|---|---|
-| `deepseek-v4.1-flash-1214` | DeepSeek V4.1 Flash 1214 | `deepseek-v4.1-flash-official` | 1M | 推理 / 工具 / 图片 |
+| `deepseek-v4.1-flash-1214` | DeepSeek V4.1 Flash 1214 | `deepseek-v4-flash-official` | 1M | 推理 / 工具 / 图片 |
 | `hy4-flash` | HY4-Flash | `hy3-preview-agent-real` | 1M | 推理 / 工具 |
 | `qwen3.8-27b` | Qwen 3.8 27B | `hunyuan-turbos-vision` | 32K | 图片 |
+| `deepseek-v4.1-flash-1017` | DeepSeek V4.1 Flash 1017 | `deepseek-v4.1-flash-official` | 1M | 推理 / 工具 / 图片 |
+| `deepseek-v4-flash-0731` | DeepSeek V4 Flash 0731 | `deepseek-v4-flash-volcengine` | 1M | 推理 / 工具 |
 
 - 模型原始表、槽位映射、旧别名、不可用名单集中在 `src/marvis/catalog.mjs`，`config` 与 `provider.models` 两个钩子都从这里生成，避免两套形状漂移。
-- 上游响应体的 `model` 字段不可信：`deepseek-v4.1-flash-official` 的指纹结论是 `deepseek-v4.1-flash-1214`（Fingerprint 3/3、p=0.9996；模型实验室 3/3、p=0.8875），旧假标签是 `deepseek-v4-flash-202605`；2026-12-17 起上游改为回槽位名，插件两种都映射回 magpie 模型 ID。
+- 上游响应体的 `model` 字段不可信，以指纹为准。2026-12-27 实测：`deepseek-v4-flash-official` 3/3 样本判 1214（`deepseek-v4.1-flash-1214`，p=0.9882）；`deepseek-v4.1-flash-official` 判 1017（p=0.9836）；`deepseek-v4-flash-volcengine` 判 0731（p=0.9981）。`deepseek-v4-pro-official`、`deepseek-v4.1-flash-external`、`deepseek-v4-pro-external` 实际都回 `deepseek-v4.1-flash-external`（1017），在 `SLOT_ALIASES` 里归到 `deepseek-v4.1-flash-official`。旧假标签是 `deepseek-v4-flash-202605`，插件把它和已知槽位名都映射回 magpie 模型 ID。
 - 能力字段同时生成两套形状：`config` 用 `modalities` 数组与 `tool_call`，`provider.models` 用五键 `capabilities` 对象与 `toolcall`；改能力时只改目录一处。
 
 ## 登录与续期

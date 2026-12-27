@@ -7,55 +7,24 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-**Manage Pi Roam models, global instructions, Skills, and MCP servers in [Magpie](https://github.com/yetone/magpie).** This third-party Magpie plugin syncs your settings so you can choose a model and start a session in Pi Roam as usual.
+Use **Pi Roam Library** in [Magpie](https://github.com/yetone/magpie) to assign global instructions, Skills and MCP servers. Use Magpie’s built-in **Pi Roam** for models. Bridge leaves `models.json` untouched.
 
-| What you do in Magpie | What changes in Pi Roam |
-| --- | --- |
-| Choose which models to show | Each model gets its context window, output limit, image support, reasoning levels, and pricing for input, output, and caching. |
-| Use Claude, GPT, and compatible models together | The bridge selects Anthropic Messages, OpenAI Responses, or Chat Completions for each model based on the available endpoints. |
-| Assign global instructions and Skills in the Library | Instructions go into `AGENTS.md`. Skills can be exclusive to Pi Roam or shared with other agents. |
-| Assign MCP servers in the Library | Pi Roam loads tools from the machine-wide `mcp.json`. |
+## Setup
 
-## Installation and setup
+1. Start Pi Roam once. Install **Bridge for Pi Roam** from the Magpie marketplace or GitHub.
 
-Start Pi Roam locally at least once using the `default` server.
+   ```sh
+   # Changes files — install Bridge for Pi Roam
+   magpie plugin add github:JupiterD/magpie-pi-roam-bridge
+   ```
 
-Search for **Bridge for Pi Roam** in the Magpie plugin marketplace or install it from GitHub.
+2. In Magpie Library, assign resources to **Pi Roam Library**. No model connection is required. Clicking Connect for this entry only writes an `enabled` flag to `~/.config/pi/magpie-library.json`.
+3. For models, connect **Pi Roam** in Agents. Use a Magpie version with built-in Pi Roam support (verified on 0.1.7864).
 
-```sh
-# Changes files — install Bridge for Pi Roam from GitHub
-magpie plugin add github:JupiterD/magpie-pi-roam-bridge
-```
+**Upgrading from the original bridge?** The Library target changed from `pi-roam` to `pi-roam-library`. Reassign your resources to the new target and check the built-in agent’s connection. Existing files alone do not confirm that sync is active.
 
-> To avoid conflicts, enable only one plugin with the agent ID `pi-roam` at a time.
+## Machine-wide files
 
-1. Open **Agents** in Magpie, connect **Pi Roam**, and select the models you want to use.
-2. In the Magpie Library, assign global instructions, Skills, and MCP servers as needed. Skip this step if you only need models.
-3. In Pi Roam, choose a model under the `magpie` provider.
-
-The protocol and available reasoning levels depend on the model information Magpie provides. Pi Roam manages the default model.
-
-**Data handling** — Requests sent through the `magpie` provider pass through Magpie Gateway. Magpie may store request content, model responses, and usage records locally. The bridge does not read your Pi Roam session history.
-
-## Configuration paths
-
-The bridge uses the standard configuration paths for the local `default` server. In `models.json`, it manages only `providers.magpie`. The Windows and Linux paths follow Pi Roam’s conventions and have yet to be verified on those systems.
-
-| Platform | Model configuration | Directory containing `AGENTS.md`, `skills/`, and `mcp.json` |
-| --- | --- | --- |
-| Windows | `%USERPROFILE%\.config\pi\server\default\models.json` | `%USERPROFILE%\.config\pi` |
-| Linux and macOS | `~/.config/pi/server/default/models.json` | `~/.config/pi` |
-
-On Linux, the bridge does not automatically detect a custom `XDG_CONFIG_HOME`.
-
-## Magpie Library
-
-- **Global instructions** update only the section of `AGENTS.md` managed by Magpie.
-- **Skills** can go in Pi Roam’s own directory or in `~/.agents/skills/` to share them across agents.
-- **MCP servers** are written to the machine-wide `mcp.json`. The bridge supports stdio and Streamable HTTP and leaves project and server MCP settings unchanged.
-
-> 💡 We recommend [MCP Better](https://github.com/JupiterD/pi-roam-mcp-better) for loading the Claude Code-style MCP configuration exported by Magpie. It supports stdio, Streamable HTTP, SSE, custom headers, and environment variables. Disable Pi Roam’s built-in **MCP servers** plugin before installing MCP Better.
-
-## Acknowledgments
-
-Parts of the model configuration logic were adapted from [Magpie](https://github.com/yetone/magpie). This project is independently maintained and is unaffiliated with Magpie or Earendil.
+- Global instructions update the Magpie-managed section of `~/.config/pi/AGENTS.md`.
+- Skills go to `~/.config/pi/skills/` or the shared `~/.agents/skills/` directory.
+- MCP servers go to `~/.config/pi/mcp.json` in Claude Code’s `mcpServers` format. To load them with [MCP Better](https://github.com/JupiterD/pi-roam-mcp-better), disable Pi Roam’s built-in **MCP servers** plugin (`pi.mcp`) first.

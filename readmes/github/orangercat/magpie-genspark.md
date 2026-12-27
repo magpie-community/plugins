@@ -57,7 +57,7 @@ magpie plugin update
 | 工具名（本地文件夹安装） | 用途 |
 | --- | --- |
 | `magpie-genspark_image_models` | 实时查询服务端生图模型、参数及积分余额，不生成图片 |
-| `magpie-genspark_image_generate` | 文生图，先保存结果，再下载图片，返回路径、前后余额及差额 |
+| `magpie-genspark_image_generate` | 文生图或参考图编辑，先保存结果，再下载图片，返回路径、前后余额及差额 |
 | `magpie-genspark_image_download` | 使用生成结果的 `receipt` 路径补下载，不重新生图 |
 
 完整工具名前缀由 Magpie 按安装来源生成，GitHub 安装时可能不同，以插件页或 MCP `tools/list` 为准。将插件页提供的服务器地址接入支持 MCP 的智能体；本机默认地址为 `http://127.0.0.1:3425/mcp/magpie/tools`。例如：
@@ -66,9 +66,17 @@ magpie plugin update
 claude mcp add --transport http magpie-tools http://127.0.0.1:3425/mcp/magpie/tools
 ```
 
-对智能体说：“用 Genspark 生图工具画一只橘猫，下载图片并告诉我积分变化。”默认模型为 `nano-banana-2-flash-lite`，1:1、1k。可传入 `model`、`aspect_ratio`、`image_size`（先查 `image_models`）及绝对路径 `output_dir`。本轮接入文生图，未接入参考图编辑。
+对智能体说：“用 Genspark 生图工具画一只橘猫，下载图片并告诉我积分变化。”默认模型为 `nano-banana-2-flash-lite`，1:1、1k。可传入 `model`、`aspect_ratio`、`image_size`（先查 `image_models`）及绝对路径 `output_dir`。
 
-默认保存到 `~/Pictures/Genspark/<随机 ID>/`。图片及 `receipt.json` 只保存在本机；记录权限 600、任务目录权限 700。记录含提示词、账号与私有图片地址，不含 App API Key；**不要提交公开仓库**。`receipt` 可供 `image_download` 重试，必须使用生成时的 App 账号。下载先用官方 `/file/download` 获取带令牌的地址，保留完整参数并使用浏览器 User-Agent，避免本次实测的 403/1010；下载请求不附加 App API Key。
+编辑时每次都传参考图。可单独或同时传 `image_urls`（公开 HTTPS 图片地址数组）和 `image_paths`（本机 PNG、JPEG、WebP 绝对路径数组），单图也用数组。先按顺序使用网络图，再追加本地图。示例：
+
+```json
+{"prompt":"把第一张图的背景换成第二张图的颜色","image_urls":["https://example.org/source.png"],"image_paths":["/absolute/path/palette.png"]}
+```
+
+本地图文件名和内容会发送到 Genspark，插件通过官方 `/file/upload_url` 获取签名地址，直接上传到其 Azure 存储。只传允许分享的素材。空数组、无效地址、本地读取或上传失败会停止请求。远程图片由 Genspark 读取，失败后插件不会自动改用纯文本重试。
+
+默认保存到 `~/Pictures/Genspark/<随机 ID>/`。下载的图片及 `receipt.json` 保存在本机；记录权限 600、任务目录权限 700。记录含提示词、账号与私有图片地址，不含 App API Key；**不要提交公开仓库**。`receipt` 可供 `image_download` 重试，必须使用生成时的 App 账号。下载先用官方 `/file/download` 获取带令牌的地址，保留完整参数并使用浏览器 User-Agent，避免本次实测的 403/1010；下载请求不附加 App API Key。
 
 结果的 `credits` 包含 `before`、`after`、`difference`、`unit`。差额是账户余额变化，若同时运行其他任务，不是此图的逐笔账单；`estimated_credits` 为服务端预估值。现有 `magpie quota genspark-llm-proxy` 仍显示账号实时积分。Magpie 每次工具调用最多 55 秒；慢模型或网络可能超时。已有生成结果时只补下载；没有结果时先在 App 核对任务与余额，避免自动重试导致重复扣费。
 
@@ -144,6 +152,6 @@ magpie plugin login genspark-gemini-proxy
 - App 换号时插件会拒绝继续使用旧账号绑定，需要重新连接两个供应商。目录在内存最多缓存 60 秒；密钥变化立即重新校验账号。
 - 凭据过期由 App 负责更新；插件不自行申请或刷新凭据。模型目录返回 401 时，插件会报告登录失效；推理请求的响应直接交给 Magpie 处理。
 - 目录返回的价格单位是 Genspark 积分，不是美元。因此不把它写成美元单价，Magpie 中的美元费用估算为零，**不代表免费**。实际计费以 Genspark 为准。
-- 聊天请求仅发往 `https://www.genspark.ai` 对应模型代理路径；生图使用该站的工具 API 和文件入口，均禁止跟随重定向。真实密钥不落盘；生图记录会保存提示词与私有文件地址。
+- 聊天请求仅发往 `https://www.genspark.ai` 对应模型代理路径；生图使用该站的工具 API、文件入口及其签发的 Azure 上传地址，均禁止跟随重定向。真实密钥不落盘；生图记录会保存提示词与私有文件地址。
 - 当前只适配 macOS；Windows、Linux 尚未适配和验证。
 - 插件不会修改任何 Agent 的模型选择，也不新增依赖。本项目为非官方插件。
