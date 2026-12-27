@@ -1,6 +1,6 @@
 # Hindsight Memory
 
-[中文](#中文) · [English](#english) · v0.3.0 · Apache-2.0
+[中文](#中文) · [English](#english) · v0.3.1 · Apache-2.0
 
 ## 中文
 
