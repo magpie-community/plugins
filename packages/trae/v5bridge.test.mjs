@@ -369,6 +369,29 @@ test("a stream that ends before request_completion is an error, not an answer", 
   expect(ev.at(-1)?.event).toBe("error")
 })
 
+test("a v5 turn that stops with a status other than completed keeps the status", async () => {
+  const v5 = ask()
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["request_completion", { status: "compaction_required" }],
+  ]), v5)
+  expect(ev.at(-1)?.event).toBe("error")
+  expect(ev.at(-1)?.data?.message).toContain("compaction_required")
+  expect(ev.at(-1)?.data?.code).toBe("V5_COMPACTION_REQUIRED")
+})
+
+test("code and tool output count at their measured token cost, so a dense conversation is fitted", () => {
+  // 250k ASCII chars of JSON-ish text measure ~0.36 a char on v5 (~90k
+  // tokens); at the old 0.2 it read as 50k and two of these slipped over
+  const dense = '{"k":1234567890,"v":"abcdefghij"},'.repeat(8000)
+  const messages = [{ role: "user", content: "the task" }]
+  for (let i = 0; i < 6; i++) messages.push({ role: i % 2 ? "assistant" : "user", content: `turn ${i} ` + dense })
+  messages.push({ role: "user", content: "final question" })
+  const text = textOf(ask({ messages }))
+  expect(text).toContain("final question")
+  expect(text.length).toBeLessThan(700_000)
+})
+
 test("sealV5 puts the salt in the pin header's key and the time in the AAD", () => {
   const sealed = sealV5('{"a":1}')
   const headers = v5Headers(A, SITE, sealed)
@@ -410,4 +433,129 @@ test("a v5 turn's cache read and credits come from its settled record, keyed by 
   // and its credits, which v5's own count names none of
   expect(usage.credits).toBeCloseTo(0.01, 6)
   expect(f.seen.filter((r) => r.path === "/api/v1/commercial/get_session_usage").map((r) => r.json.session_id)).toEqual([umid])
+})
+
+// a round that reasoned and stopped with no answer text and no tool call is
+// asked again with a follow-up user_message on the stream's context_id +
+// history_id_list, as the v3 path does with THINK_ON
+const fakeV5 = () => {
+  const site = { ...SITE, hosts: { billing: f.origin } }
+  const v5 = v5Request({ model: "glm-5.3-flash", messages: HI }, A, site, "glm-5.3-flash", {})
+  return { site, v5 }
+}
+const v5asked = () => f.seen.filter((r) => r.path === "/api/agent/v5/generate")
+
+test("a round that reasons and writes nothing is asked again on the same context", async () => {
+  f = fakeTrae()
+  f.route(V5, () => v5sse([
+    ["output_text_delta", { delta: "the answer" }],
+    ["token_usage", { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]))
+  const { site, v5 } = fakeV5()
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["history", { history: { history_id: "h1" } }],
+    ["reasoning_delta", { delta: "thinking only" }],
+    ["token_usage", { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14, reasoning_tokens: 4 }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5, { site })
+  expect(ev.filter((e) => e.event === "output" && e.data.response).map((e) => e.data.response).join("")).toBe("the answer")
+  const asks = v5asked()
+  expect(asks).toHaveLength(1)
+  const again = body5(asks[0])
+  expect(again.context_id).toBe("ctx_1")
+  expect(again.history_id_list).toEqual(["h1"])
+  expect(again.input.user_message.messages[0].text_content).toMatch(/reasoning only/i)
+  expect(ev.find((e) => e.event === "token_usage")?.data).toMatchObject({ prompt_tokens: 10, completion_tokens: 7, total_tokens: 17 })
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
+})
+
+test("a model that reasons only is asked again at most three times", async () => {
+  f = fakeTrae()
+  f.route(V5, () => v5sse([
+    ["reasoning_delta", { delta: "still thinking" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]))
+  const { site, v5 } = fakeV5()
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["reasoning_delta", { delta: "thinking only" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5, { site })
+  expect(v5asked()).toHaveLength(3)
+  expect(ev.some((e) => e.event === "output" && e.data.response)).toBe(false)
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
+})
+
+test("a round that wrote text is not asked again", async () => {
+  f = fakeTrae()
+  f.route(V5, () => answered("should not be asked"))
+  const { site, v5 } = fakeV5()
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["output_text_delta", { delta: "done" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5, { site })
+  expect(v5asked()).toHaveLength(0)
+  expect(ev.filter((e) => e.event === "output" && e.data.response).map((e) => e.data.response).join("")).toBe("done")
+})
+
+test("a round with no context_id is not asked again", async () => {
+  f = fakeTrae()
+  f.route(V5, () => answered("nope"))
+  const { site, v5 } = fakeV5()
+  const ev = await collect(sse([
+    ["reasoning_delta", { delta: "thinking only" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5, { site })
+  expect(v5asked()).toHaveLength(0)
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
+})
+
+test("a chat with tools tells the model the ToolSearch -> DeferExecuteTool form", () => {
+  const tools = [{ type: "function", function: { name: "bash", description: "run a shell command", parameters: { type: "object", properties: { command: { type: "string" } } } } }]
+  const text = textOf(ask({ messages: [{ role: "user", content: "list files" }], tools }))
+  expect(text).toContain("[Tool use in this session]")
+  expect(text).toContain('ToolSearch({"tool_names":["bash"]})')
+  expect(text).toContain('DeferExecuteTool({"toolName":"bash"')
+  expect(textOf(ask({ messages: [{ role: "user", content: "hello" }] }))).not.toContain("ToolSearch")
+})
+
+test("a bare-name tool call v5 refuses is asked again through ToolSearch", async () => {
+  f = fakeTrae()
+  let n = 0
+  f.route(V5, () => {
+    n++
+    if (n === 1) return v5sse([
+      ["tool_call_delta", { tool_call_id: "tc1", tool_name: "bash", arguments_delta: '{"command":"ls"}' }],
+      ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+    ])
+    return v5sse([
+      ["reasoning_delta", { delta: "make the call" }],
+      ["request_completion", { status: "completed", finish_reason: "stop" }],
+    ])
+  })
+  const tools = [{ type: "function", function: { name: "bash", description: "run a shell command", parameters: { type: "object", properties: { command: { type: "string" } } } } }]
+  const site = { ...SITE, hosts: { billing: f.origin } }
+  const v5 = v5Request({ model: "glm-5.3-flash", messages: HI, tools }, A, site, "glm-5.3-flash", {})
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_r" }],
+    ["history", { history: { history_id: "h1" } }],
+    ["output_text_delta", { delta: "我先查一下" }],
+    ["history", { history: { history_id: "h2", source: "bash", messages: JSON.stringify({ role: "tool", content: "Tool's name bash is not available in given tool list" }) } }],
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), v5, { site, req: { tools }, tools })
+  expect(v5asked()).toHaveLength(1)
+  const again = body5(v5asked()[0])
+  expect(again.context_id).toBe("ctx_r")
+  expect(again.history_id_list).toEqual(["h1", "h2"])
+  expect(again.input.user_message.messages[0].text_content).toContain("ToolSearch")
+  expect(again.input.user_message.messages[0].text_content).toContain("bash")
+  expect(ev.filter((e) => e.event === "output" && e.data.response).map((e) => e.data.response).join("")).toBe("我先查一下")
+  const call = ev.find((e) => e.event === "output" && e.data.tool_calls)?.data.tool_calls
+  expect(call).toHaveLength(1)
+  expect(call[0].function.name).toBe("bash")
+  expect(JSON.parse(call[0].function.arguments)).toEqual({ command: "ls" })
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "tool_calls" } })
 })
