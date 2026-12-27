@@ -145,6 +145,32 @@ const declaredTools = (req) => new Map(offeredOf(req ?? {}).map((fn) => [fn.name
   name: fn.name, description: String(fn.description ?? ""), parameters: fn.parameters ?? { type: "object", properties: {} },
 }]))
 
+// toolRule is the two-step tool protocol v5 expects, appended when the chat
+// declares tools. v5 loads the declared tools on demand and refuses a call
+// made by a bare tool name: no tool_call_delta is sent, only a "Tool's name
+// X is not available in given tool list" result in the next history, and
+// the turn ends finish_reason tool_calls. On a long flattened history full
+// of earlier "[Assistant called tool ...]" records the model sometimes
+// imitates that bare form and the client sees a turn with no tool call.
+// Trae-mouth's native_v5 measured 5/5 failing turns like that before this
+// rule and 6/6 working with it.
+function toolRule(tools) {
+  const first = [...tools.values()][0]
+  const name = String(first?.name || "ToolName").trim() || "ToolName"
+  const prop = Object.keys(first?.parameters?.properties ?? {})[0]
+  const params = prop ? `{"${prop}":"..."}` : "{...}"
+  return [
+    "",
+    "",
+    "[Tool use in this session]",
+    "The tools of this session are loaded on demand: to use any tool you call ToolSearch first and then DeferExecuteTool, in exactly this form:",
+    '1. ToolSearch({"tool_names":["<ToolName>"]})',
+    '2. DeferExecuteTool({"toolName":"<ToolName>","params":{<arguments of the tool>}})',
+    `Example: for the tool named ${name}, call ToolSearch({"tool_names":["${name}"]}) and then DeferExecuteTool({"toolName":"${name}","params":${params}}).`,
+    "Every tool call goes through ToolSearch first and then DeferExecuteTool, even when the conversation above shows earlier tool calls in another form. Never write a tool call as plain text, and never end your turn with only a description of what you intend to do. If the task needs a tool, finish this turn with the DeferExecuteTool call.",
+  ].join("\n")
+}
+
 const imageKey = (image) => createHash("sha256").update(image.data).digest("hex")
 
 // v5Images puts the pictures the conversation asks about in Trae's store with
@@ -262,8 +288,9 @@ function fitV5(messages, sees, imageIds, tools) {
 export function v5Request(req, a, site, model, { effort = "", sees = true, imageIds = null, log = null, fn = "" } = {}) {
   const tools = declaredTools(req)
   const asked = fitV5(req?.messages, sees, imageIds, tools)
-  const prompt = wholeOf(asked)
-  if (!prompt.trim()) return null
+  const base = wholeOf(asked)
+  if (!base.trim()) return null
+  const prompt = base + (tools.size ? toolRule(tools) : "")
   const t = JSON.parse(TEMPLATE_TEXT)
   const umid = randomBytes(12).toString("hex")
   t.turn = { user_message_id: umid, conversation_id: randomUUID().replace(/-/g, ""), agent_run_id: "arun_" + randomBytes(10).toString("hex") }
@@ -544,19 +571,23 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
   // every round on it.
   const THOUGHT_ROUNDS = 3
   const THINK_ON = "Your previous reply ended after reasoning only, before you wrote any answer or made any tool call. Do not start your reasoning over: keep it short and write the answer or make the tool call directly now."
+  // REJECT_ROUNDS bounds the follow-ups after a tool call v5 refused because
+  // the model used a bare tool name instead of ToolSearch -> DeferExecuteTool
+  const REJECT_ROUNDS = 2
   let saidText = false // any non-blank answer text written so far
   let thinkRounds = 0 // rounds in a row that reasoned and wrote nothing
+  let toolRounds = 0 // follow-ups after a refused / missing tool call
   // continueTurn asks the same conversation to go on after a round that
   // reasoned and wrote nothing: a follow-up user_message on the stream's
   // context_id + history_id_list, the shape the client sends for a
   // follow-up turn. The history stays on Trae's side, so the follow-up
   // does not resend it.
-  const continueTurn = async () => {
+  const continueTurn = async (text = THINK_ON) => {
     if (!ctxState.ctx) return null
     const payload = {
       context_id: ctxState.ctx,
       history_id_list: [...ctxState.hist],
-      input: { user_message: { messages: [{ type: "text", text_content: THINK_ON }] } },
+      input: { user_message: { messages: [{ type: "text", text_content: text }] } },
       turn_context: turnContext, options, render_state: renderState, turn, biz_context: bizContext,
       compaction_capabilities: compaction, output_length_recovery_supported: true, trustlayer_context: {},
     }
@@ -578,6 +609,7 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
     let usage = null
     let streamErr = null
     const calls = new Map()
+    const roundRejected = []
     let stalled = false
     let lastProgress = Date.now()
     try {
@@ -599,6 +631,12 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
       if (event === "history") {
         const hid = d.history?.history_id
         if (hid && !ctxState.hist.includes(hid)) ctxState.hist.push(String(hid))
+        // a bare-name tool call v5 refused: the refusal rides that call's
+        // history entry, with the tool's name as its source
+        const src = String(d.history?.source ?? "").trim()
+        if (src && !roundRejected.includes(src) && /not available in given tool list/i.test(String(d.history?.messages ?? ""))) {
+          roundRejected.push(src)
+        }
         continue
       }
       // text and reasoning stream on as they arrive (a reader waiting on
@@ -726,7 +764,24 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
     // as the v3 path does with THINK_ON. A reply that still wrote nothing
     // after THOUGHT_ROUNDS falls through as before, the empty reply left
     // for the gateway to see and fail over on.
-    if (!real.length && !saidText && thinkRounds < THOUGHT_ROUNDS) {
+    // a bare-name tool call v5 refused (or a tool_calls finish with no call
+    // parsed at all): the client would see a turn that stopped with no tool
+    // call. Ask the same context to make the call through ToolSearch ->
+    // DeferExecuteTool, as Trae-mouth's native_v5 retries with a reminder.
+    if (!real.length && (roundRejected.length || finish === "tool_calls") && toolRounds < REJECT_ROUNDS) {
+      toolRounds++
+      const named = roundRejected.slice(0, 3)
+      const text = named.length
+        ? `Your previous turn called the tool ${named.join(", ")} directly by its bare name and the call was refused. Every tool call in this session goes through ToolSearch first and then DeferExecuteTool. Make the call now in exactly that form: ToolSearch({"tool_names":["${named[0]}"]}) and then DeferExecuteTool({"toolName":"${named[0]}","params":{<arguments of the tool>}}).`
+        : 'Your previous turn ended as a tool call turn without a tool call being made. Every tool call in this session goes through ToolSearch first and then DeferExecuteTool. If the task needs a tool, make the call now in exactly that form: ToolSearch({"tool_names":["<ToolName>"]}) and then DeferExecuteTool({"toolName":"<ToolName>","params":{<arguments of the tool>}}).'
+      const next = await continueTurn(text)
+      if (next) {
+        say(`round ${round + 1}: tool call refused or missing, asking again (${toolRounds}/${REJECT_ROUNDS})`)
+        resp = next
+        continue
+      }
+    }
+    if (!real.length && !saidText && finish !== "tool_calls" && thinkRounds < THOUGHT_ROUNDS) {
       thinkRounds++
       const next = await continueTurn()
       if (next) {

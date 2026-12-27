@@ -477,3 +477,50 @@ test("a round with no context_id is not asked again", async () => {
   expect(v5asked()).toHaveLength(0)
   expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
 })
+
+test("a chat with tools tells the model the ToolSearch -> DeferExecuteTool form", () => {
+  const tools = [{ type: "function", function: { name: "bash", description: "run a shell command", parameters: { type: "object", properties: { command: { type: "string" } } } } }]
+  const text = textOf(ask({ messages: [{ role: "user", content: "list files" }], tools }))
+  expect(text).toContain("[Tool use in this session]")
+  expect(text).toContain('ToolSearch({"tool_names":["bash"]})')
+  expect(text).toContain('DeferExecuteTool({"toolName":"bash"')
+  expect(textOf(ask({ messages: [{ role: "user", content: "hello" }] }))).not.toContain("ToolSearch")
+})
+
+test("a bare-name tool call v5 refuses is asked again through ToolSearch", async () => {
+  f = fakeTrae()
+  let n = 0
+  f.route(V5, () => {
+    n++
+    if (n === 1) return v5sse([
+      ["tool_call_delta", { tool_call_id: "tc1", tool_name: "bash", arguments_delta: '{"command":"ls"}' }],
+      ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+    ])
+    return v5sse([
+      ["reasoning_delta", { delta: "make the call" }],
+      ["request_completion", { status: "completed", finish_reason: "stop" }],
+    ])
+  })
+  const tools = [{ type: "function", function: { name: "bash", description: "run a shell command", parameters: { type: "object", properties: { command: { type: "string" } } } } }]
+  const site = { ...SITE, hosts: { billing: f.origin } }
+  const v5 = v5Request({ model: "glm-5.3-flash", messages: HI, tools }, A, site, "glm-5.3-flash", {})
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_r" }],
+    ["history", { history: { history_id: "h1" } }],
+    ["output_text_delta", { delta: "我先查一下" }],
+    ["history", { history: { history_id: "h2", source: "bash", messages: JSON.stringify({ role: "tool", content: "Tool's name bash is not available in given tool list" }) } }],
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), v5, { site, req: { tools }, tools })
+  expect(v5asked()).toHaveLength(1)
+  const again = body5(v5asked()[0])
+  expect(again.context_id).toBe("ctx_r")
+  expect(again.history_id_list).toEqual(["h1", "h2"])
+  expect(again.input.user_message.messages[0].text_content).toContain("ToolSearch")
+  expect(again.input.user_message.messages[0].text_content).toContain("bash")
+  expect(ev.filter((e) => e.event === "output" && e.data.response).map((e) => e.data.response).join("")).toBe("我先查一下")
+  const call = ev.find((e) => e.event === "output" && e.data.tool_calls)?.data.tool_calls
+  expect(call).toHaveLength(1)
+  expect(call[0].function.name).toBe("bash")
+  expect(JSON.parse(call[0].function.arguments)).toEqual({ command: "ls" })
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "tool_calls" } })
+})
