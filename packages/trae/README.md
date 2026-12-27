@@ -764,9 +764,18 @@ arrive. v5 routes by the agent the request is asked as (`solo_agent`,
 `chat_v3`, `solo_work_lite`, …): a model the request's function refuses with
 `500 5900000` is asked as the next function that lists it, `solo_agent`
 first. A host that answers `404` to `v5/generate` still gets its v3
-`llm_utils_chat`.
+`llm_utils_chat`, and isn't asked on v5 again in that turn.
 
-A turn that makes no progress for 30 s — only `progress_notice` or silence —
+The tools a request offers are the ones it declares, only the named one when
+`tool_choice` names it, and none with `"none"`. A `DeferExecuteTool` call for
+a name that isn't declared goes back to the agent under that name, never as
+a tool with a similar one. `max_tokens` isn't sent on v5.
+
+Pictures go up to Trae's store as the agent task's do (above), once a turn,
+and the message names them by id. When one can't go up, none is sent and the
+text says at each place that there was an image the model can't see.
+
+A turn that makes no progress for 120 s — only `progress_notice` or silence —
 ends with a `400` `V5_STALL` instead of holding the request open;
 `MAGPIE_TRAE_V5_STALL_MS` overrides the wait. Two hidden entries,
 `Doubao_1_6` and `doubao-for-auto`, are aliases of `Doubao-Seed-Code` and
@@ -777,9 +786,11 @@ v5 compacts a prompt past ~190k input tokens, and refuses with `4026` "no
 consumed history prefix available for compaction" when the request has no
 server-side history — as a flattened v5 turn never has. The bridge keeps a
 flattened prompt under 180k input tokens (`MAGPIE_TRAE_V5_INPUT_TOKENS`
-overrides it): the oldest turns are dropped (the first message kept beside
-the newest when it fits), and a single message over the budget keeps its
-tail. `4026` answers `400`, not a retried `502`.
+overrides it): the oldest turns are dropped, the first message kept beside
+the newest unless it alone takes a quarter of the room, and a single message
+over the budget keeps its tail beside the system's text. The model is told that earlier messages, or
+the start of the message, were omitted. `4026` answers `400`, not a retried
+`502`.
 
 A v5 turn carries `token_usage` like the task's; the task's settlement read
 of credits is not made on v5 yet, so a v5 turn shows the stream's own count

@@ -13,7 +13,7 @@ import { createDecipheriv, createHash, generateKeyPairSync, randomBytes, randomU
 import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { flatten, offeredOf, seal, uploadImage, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
-import { v5Events, v5Request } from "./v5bridge.mjs"
+import { v5Events, v5Images, v5Request, v5Status } from "./v5bridge.mjs"
 import { createServer, STATUS_CODES } from "node:http"
 import { homedir, release, version as osVersion } from "node:os"
 import { dirname, join } from "node:path"
@@ -4652,7 +4652,7 @@ async function openai(req, it, abort, site, limit = 0, cut = 0, billing = null) 
     let usage = null
     let finish = ""
     for await (const p of it) {
-      if (p.error) return failure(site, 502, p.code, p.error)
+      if (p.error) return failure(site, v5Status(p.code, 502), p.code, p.error)
       if (p.text) text += p.text
       if (p.reasoning) reasoning += p.reasoning
       if (p.call) calls.push(p.call)
@@ -6657,6 +6657,19 @@ const makePlugin = (site) => async ({ client }) => {
               // the loop asks solo_agent first; a host without v5 then starts
               // over in the order the plugin has always used
               let v5absent = false
+              // the pictures of the turn go up once, before v5 is asked. One
+              // that doesn't leaves the model told it can't see them
+              let v5ids = null
+              const imagesUp = async (dev, say) => {
+                const up = AbortSignal.any([ac.signal, AbortSignal.timeout(UPLOAD_WAIT)])
+                try {
+                  return await v5Images(req.messages, (image) => uploadImage(dev, site, image, { signal: up }))
+                } catch (e) {
+                  if (ac.signal.aborted) throw e
+                  say(`asked without its images, one wasn't uploaded (${e?.message ?? e})`)
+                  return new Map()
+                }
+              }
               const fnList = () => [...new Set(v5absent ? fns : fnOrder)]
               fns: for (let fi = 0; fi < fnList().length; fi++) {
                 const fn = fnList()[fi]
@@ -6696,7 +6709,10 @@ const makePlugin = (site) => async ({ client }) => {
                 const rid = randomUUID()
                 // Trae CN: its v3 chat is refused (4011, plugins#2998), its own v5
                 // generate (v5bridge.mjs) answers
-                const v5 = site.id === "trae-cn" ? v5Request(req, dev, site, sent.config_name || req.model, { effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", sees, fn, log: (m) => traeDebug() && console.error("trae debug: request " + rid + " v5 " + m) }) : null
+                const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${rid} v5 ${m}`) }
+                const v5able = site.id === "trae-cn" && !v5absent
+                if (v5able && sees) v5ids ??= await imagesUp(dev, v5say)
+                const v5 = v5able ? v5Request(req, dev, site, sent.config_name || req.model, { effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say }) : null
                 if (!v5) debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
                 // an ask that never became an answer throws, as one that never
                 // reached Trae always has: the turn is not told a model failed
@@ -6714,7 +6730,7 @@ const makePlugin = (site) => async ({ client }) => {
                       headers: v5.headers,
                       body: v5.body,
                       signal: ac.signal,
-                    }, { signal: ac.signal, note: rid, open: (body) => parts(v5Events(body, { dev, site, v5, req, tools: Array.isArray(req.tools) ? req.tools : [], signal: ac.signal }), Array.isArray(req.tools) ? req.tools : []) })
+                    }, { signal: ac.signal, note: rid, open: (body) => parts(v5Events(body, { dev, site, v5, req, tools: Array.isArray(req.tools) ? req.tools : [], signal: ac.signal, log: v5say }), Array.isArray(req.tools) ? req.tools : []) })
                   : await askV3()
                 // a host without the v5 endpoint (a service that predates it,
                 // the tests' fake) answers 404: its v3 chat still answers
@@ -6740,7 +6756,7 @@ const makePlugin = (site) => async ({ client }) => {
                   const text = await res.text()
                   const e = errorOf(text)
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused ${res.status} code=${e.code} message=${JSON.stringify(e.message)}`)
-                  why = keptRefusal(why, { status: res.status, code: e.code, message: e.message || text.trim().slice(0, 300), host, plan: planOfText(text) })
+                  why = keptRefusal(why, { status: v5on ? v5Status(e.code, res.status) : res.status, code: e.code, message: e.message || text.trim().slice(0, 300), host, plan: planOfText(text) })
                   last = failure(site, why.status, why.code, why.message)
                   // v5 refuses (500 5900000) a model asked as an agent it is
                   // not listed for: the next function that lists it may take it
@@ -6768,10 +6784,7 @@ const makePlugin = (site) => async ({ client }) => {
                 const err = held.find((p) => p.error)
                 if (err) {
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused in the stream code=${err.code} message=${JSON.stringify(err.error)} extra=${JSON.stringify(err.extra ?? null)}`)
-                  // a stalled v5 turn answers 400 (not 502): magpie's gateway
-                  // retries a 5xx on another account, which would only stall
-                  // again; V5_STALL is this model making no progress at all
-                  why = keptRefusal(why, { status: String(err.code) === "V5_STALL" ? 400 : 502, code: err.code, message: err.error, host, plan: err.plan ?? null })
+                  why = keptRefusal(why, { status: v5on ? v5Status(err.code, 502) : 502, code: err.code, message: err.error, host, plan: err.plan ?? null })
                   last = failure(site, why.status, why.code, why.message)
                   if (v5on && String(err.code) === "5900000") {
                     // another function that lists the model may take it
@@ -6823,7 +6836,8 @@ const makePlugin = (site) => async ({ client }) => {
                   }
                   const body = chatBody(again, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
                   const id = randomUUID()
-                  const v5again = site.id === "trae-cn" ? v5Request(again, dev, site, body.config_name || again.model, { effort: effortOf(levels, again.reasoning_effort ?? again.reasoningEffort) || "", sees, fn, log: (m) => traeDebug() && console.error("trae debug: request " + id + " v5 " + m) }) : null
+                  const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${id} v5 ${m}`) }
+                  const v5again = site.id === "trae-cn" && !v5absent ? v5Request(again, dev, site, body.config_name || again.model, { effort: effortOf(levels, again.reasoning_effort ?? again.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say }) : null
                   if (!v5again) debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
                   // a next ask is asked again when it never became an answer,
                   // as the first one is: nothing has been read of it yet, and
@@ -6862,7 +6876,7 @@ const makePlugin = (site) => async ({ client }) => {
                     return null
                   }
                   const p = v5more
-                    ? parts(v5Events(r.body, { dev, site, v5: v5again, req: again, tools: Array.isArray(req.tools) ? req.tools : [], signal: ac.signal }), Array.isArray(req.tools) ? req.tools : [])
+                    ? parts(v5Events(r.body, { dev, site, v5: v5again, req: again, tools: Array.isArray(req.tools) ? req.tools : [], signal: ac.signal, log: v5say }), Array.isArray(req.tools) ? req.tools : [])
                     : parts(sse(r.body), Array.isArray(req.tools) ? req.tools : [])
                   return traeDebug() ? debugEnd(id, p, body.max_tokens || 0, cut) : p
                 }

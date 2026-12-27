@@ -21,8 +21,8 @@
 import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createCipheriv, randomBytes, randomUUID } from "node:crypto"
-import { flatten } from "./agentv3.mjs"
+import { createCipheriv, createHash, randomBytes, randomUUID } from "node:crypto"
+import { flatten, offeredOf } from "./agentv3.mjs"
 
 export const V5_PATH = "/api/agent/v5/generate"
 export const V5_CLIENT = { version: "3.4.44", code: "20261222" }
@@ -52,7 +52,7 @@ const levelOf = (effort) => LEVELS[String(effort ?? "").toLowerCase()] || "high"
 // on their progress_notice forever); MAGPIE_TRAE_V5_STALL_MS overrides
 const STALL_MS = (() => {
   const n = Number(process.env.MAGPIE_TRAE_V5_STALL_MS)
-  return Number.isFinite(n) && n > 0 ? n : 30000
+  return Number.isFinite(n) && n > 0 ? n : 120000
 })()
 const PROGRESS = new Set(["output_text_delta", "reasoning_delta", "tool_call_delta", "request_completion", "error", "token_usage"])
 
@@ -120,8 +120,8 @@ function beijingClock(now = new Date()) {
   return { date: `${p.year}-${p.month}-${p.day}`, stamp: `${p.year}${p.month}${p.day} ${hh}:${p.minute}:${p.second}, ${p.weekday}` }
 }
 
-// plainPrompt is flatten's reading, or for a conversation flatten can't carry
-// (an image it couldn't place) the text of its messages joined as they stand
+// plainPrompt is the text of a conversation flatten has nothing to read in
+// (one of system messages alone), joined as it stands
 function plainPrompt(messages) {
   if (!Array.isArray(messages)) return ""
   const text = (c) => {
@@ -140,17 +140,38 @@ function plainPrompt(messages) {
   return blocks.join("\n\n")
 }
 
-const declaredTools = (req) => {
-  const out = new Map()
-  if (!Array.isArray(req?.tools) || req.tool_choice === "none") return out
-  for (const t of req.tools) {
-    const fn = t?.function && typeof t.function === "object" ? t.function : t
-    const name = String(fn?.name ?? "").trim()
-    if (!name || out.has(name)) continue
-    out.set(name, { name, description: String(fn?.description ?? ""), parameters: fn?.parameters ?? { type: "object", properties: {} } })
-  }
-  return out
+// declaredTools are the tools the model may call (offeredOf), by name
+const declaredTools = (req) => new Map(offeredOf(req ?? {}).map((fn) => [fn.name, {
+  name: fn.name, description: String(fn.description ?? ""), parameters: fn.parameters ?? { type: "object", properties: {} },
+}]))
+
+const imageKey = (image) => createHash("sha256").update(image.data).digest("hex")
+
+// v5Images puts the pictures the conversation asks about in Trae's store with
+// put (agentv3's uploadImage) and gives the id each got, by its content: the
+// message names them by id. Throws when one didn't go up.
+export async function v5Images(messages, put) {
+  const flat = flatten(messages, { sees: true })
+  const ids = new Map()
+  await Promise.all((flat?.images ?? []).map(async (image) => { ids.set(imageKey(image), await put(image)) }))
+  return ids
 }
+
+// readV5 is the conversation as v5's one message: its text, the system's part
+// apart, and the ids of its pictures. When one of them has no id (it couldn't
+// be uploaded, or is a link flatten can't place) none is sent, and the text
+// says at each place that the model can't see it: never a picture that is
+// silently gone.
+function readV5(messages, sees, imageIds) {
+  let flat = flatten(messages, { sees })
+  let ids = (flat?.images ?? []).map((image) => imageIds?.get(imageKey(image)))
+  if (!flat || ids.some((id) => !id)) {
+    flat = flatten(messages, { sees: false })
+    ids = []
+  }
+  return flat ? { system: flat.system, prompt: flat.prompt, ids } : { system: "", prompt: plainPrompt(messages), ids: [] }
+}
+const wholeOf = (r) => r.system ? `${r.system}\n\n${r.prompt}` : r.prompt
 
 // v5 compacts a prompt past roughly 190k input tokens, and refuses with 4026
 // "no consumed history prefix available for compaction" when the request has
@@ -159,68 +180,86 @@ const declaredTools = (req) => {
 // ever consumed. Measured on deepseek-v4.1-flash: 189,825 prompt tokens
 // answered, 193,190 refused. Keep the flattened prompt under 180k tokens:
 // oldest turns are dropped (the first one kept beside the newest when it
-// fits), and the tail of the text is kept when one message alone is over.
+// fits), and when one message alone is over, its tail is kept beside the
+// system's text (the tail of both when the system's takes half the budget).
 // MAGPIE_TRAE_V5_INPUT_TOKENS overrides the budget.
 const INPUT_TOKENS = (() => {
   const n = Number(process.env.MAGPIE_TRAE_V5_INPUT_TOKENS)
   return Number.isFinite(n) && n > 0 ? n : 180000
 })()
-const CJK_CHAR = /[\u2e80-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]/g
 // rough token count: CJK ~0.56 a char (340k CJK chars = 189,825 tokens),
 // other text ~0.18 (1M ASCII chars = 180,604), both rounded up
+const charCost = (c) => (c >= 0x2e80 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xffef) ? 0.6 : 0.2
 function v5Tokens(text) {
-  const s = String(text ?? "")
-  const cjk = (s.match(CJK_CHAR) || []).length
-  return Math.ceil(cjk * 0.6 + (s.length - cjk) * 0.2)
+  let n = 0
+  for (let i = 0; i < text.length; i++) n += charCost(text.charCodeAt(i))
+  return Math.ceil(n)
 }
-function fitV5(req, flat, prompt, sees, tools) {
+
+// tailOf is the end of text that fits in budget
+function tailOf(text, budget) {
+  let at = text.length
+  for (let left = budget; at > 0; at--) {
+    left -= charCost(text.charCodeAt(at - 1))
+    if (left < 0) break
+  }
+  // not from the second half of a surrogate pair
+  const c = text.charCodeAt(at)
+  return text.slice(c >= 0xdc00 && c <= 0xdfff ? at + 1 : at)
+}
+
+const OMITTED = "[Earlier messages were omitted.]"
+const CUT_START = "[The start of this message was omitted.]\n"
+
+// fitV5 is readV5 within the budget. Every message is counted once, so a long
+// conversation costs its length, not its square.
+function fitV5(messages, sees, imageIds, tools) {
+  const read = (list) => readV5(list, sees, imageIds)
+  const all = read(messages)
   // tool schemas ride the request as mcp_tools; JSON is token-dense
-  const toolText = tools?.size ? JSON.stringify([...tools.values()]) : ""
-  const budget = INPUT_TOKENS - Math.ceil(toolText.length * 0.35) - 200
-  if (v5Tokens(prompt) <= budget || !Array.isArray(req?.messages)) return prompt
-  const msgs = req.messages.filter((m) => m && typeof m === "object")
+  const toolText = tools.size ? JSON.stringify([...tools.values()]) : ""
+  const budget = Math.max(INPUT_TOKENS - Math.ceil(toolText.length * 0.35) - 200, Math.ceil(INPUT_TOKENS / 4))
+  if (v5Tokens(wholeOf(all)) <= budget || !Array.isArray(messages)) return all
+  const msgs = messages.filter((m) => m && typeof m === "object")
   const isSys = (m) => /^(system|developer)$/i.test(String(m.role ?? ""))
   const sys = msgs.filter(isSys)
   const rest = msgs.filter((m) => !isSys(m))
-  const notice = { role: "system", content: "[Earlier messages were omitted: Trae CN's v5 input limit is about 190k tokens, and this bridge flattens the conversation into one message without server-side history.]" }
-  const build = (kept) => {
-    const f = flatten([...sys, notice, ...kept], { sees })
-    return f ? (f.system ? `${f.system}\n\n${f.prompt ?? ""}` : String(f.prompt ?? "")) : plainPrompt([...sys, notice, ...kept])
+  // a message read alone, and a little for what joins it to the others
+  const cost = (m) => v5Tokens(wholeOf(readV5([m], false))) + 10
+  const costs = rest.map(cost)
+  let left = budget - sys.reduce((n, m) => n + cost(m), 0) - 10
+  // the first message is the task itself: its room is set aside, unless it
+  // would take the room of what was said last
+  let first = rest.length > 1 && costs[0] <= left / 4
+  if (first) left -= costs[0]
+  let from = rest.length
+  while (from > (first ? 1 : 0) && costs[from - 1] <= left) left -= costs[--from]
+  if (rest.length && from === rest.length) from--
+  const kept = () => read([
+    ...sys,
+    ...(from > (first ? 1 : 0) ? [{ role: "system", content: OMITTED }] : []),
+    ...(first ? [rest[0]] : []),
+    ...rest.slice(from),
+  ])
+  let out = kept()
+  for (let over; (over = v5Tokens(wholeOf(out)) - budget) > 0 && (first || from < rest.length - 1); out = kept()) {
+    if (from === rest.length - 1) first = false
+    while (over > 0 && from < rest.length - 1) over -= costs[from++]
   }
-  let kept = []
-  for (let i = rest.length - 1; i >= 0; i--) {
-    const trial = [rest[i], ...kept]
-    if (v5Tokens(build(trial)) > budget) break
-    kept = trial
-  }
-  if (rest.length && kept.length && kept[0] !== rest[0] && !kept.includes(rest[0])) {
-    const trial = [rest[0], ...kept]
-    if (v5Tokens(build(trial)) <= budget) kept = trial
-  }
-  if (!kept.length && rest.length) kept = [rest[rest.length - 1]]
-  let out = build(kept)
-  if (v5Tokens(out) <= budget) return out
-  // system plus the newest message alone exceed the budget: keep the tail
-  const chars = [...out]
-  let lo = 0
-  let hi = chars.length
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1
-    if (v5Tokens(chars.slice(mid).join("")) <= budget) hi = mid
-    else lo = mid + 1
-  }
-  return chars.slice(lo).join("")
+  if (v5Tokens(wholeOf(out)) <= budget) return out
+  const system = v5Tokens(out.system)
+  if (out.system && system <= budget / 2) return { ...out, prompt: CUT_START + tailOf(out.prompt, budget - system - 20) }
+  return { ...out, system: "", prompt: CUT_START + tailOf(wholeOf(out), budget - 20) }
 }
 
 // v5Request builds the sealed v5/generate request for the chat req asked of
 // model (the config name, never its -max id) by account a. null when the
-// conversation has nothing to ask.
-export function v5Request(req, a, site, model, { effort = "", sees = true, log = null, fn = "" } = {}) {
-  const flat = flatten(req?.messages, { sees })
-  const whole = flat ? (flat.system ? `${flat.system}\n\n${flat.prompt ?? ""}` : String(flat.prompt ?? "")) : plainPrompt(req?.messages)
-  if (!whole || !whole.trim()) return null
+// conversation has nothing to ask. imageIds are v5Images' ids.
+export function v5Request(req, a, site, model, { effort = "", sees = true, imageIds = null, log = null, fn = "" } = {}) {
   const tools = declaredTools(req)
-  const prompt = fitV5(req, flat, whole, sees, tools)
+  const asked = fitV5(req?.messages, sees, imageIds, tools)
+  const prompt = wholeOf(asked)
+  if (!prompt.trim()) return null
   const t = JSON.parse(TEMPLATE_TEXT)
   const umid = randomBytes(12).toString("hex")
   t.turn = { user_message_id: umid, conversation_id: randomUUID().replace(/-/g, ""), agent_run_id: "arun_" + randomBytes(10).toString("hex") }
@@ -252,7 +291,7 @@ export function v5Request(req, a, site, model, { effort = "", sees = true, log =
   }
   t.options.reasoning_effort_level = levelOf(effort)
   const um = t.input.user_message
-  um.messages = [{ type: "text", text_content: prompt }]
+  um.messages = [{ type: "text", text_content: prompt }, ...asked.ids.map((image_id) => ({ type: "image", image_id }))]
   um.skill_list_changed = false
   um.materials.chat_memory_context = { user_profile: null, project_memory: null, recent_topics: [] }
   um.materials.session_initial_items = null
@@ -357,10 +396,12 @@ async function* readSSE(stream, { idleMs = 0 } = {}) {
 
 // resolveDeclared reads a name the model used (in ToolSearch's tool_names or
 // DeferExecuteTool's toolName) to the client's declared tool: as written, by
-// case, then as a label Trae's own agent knows (Read -> read_file) when one
-// declared tool's name holds it or is held by it. null when none does.
+// case, then, when loose, as a label Trae's own agent knows (Read ->
+// read_file) when one declared tool's name holds it or is held by it. null
+// when none does. Loose is for showing the model a tool's schema, never for
+// a call: Bash would run a client's kill_bash.
 const normName = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "")
-function resolveDeclared(tools, raw) {
+function resolveDeclared(tools, raw, { loose = false } = {}) {
   const key = String(raw ?? "").trim()
   if (!key) return null
   const all = [...tools.values()]
@@ -369,9 +410,9 @@ function resolveDeclared(tools, raw) {
   const hit = all.find((x) => x.name.toLowerCase() === k)
     ?? (n ? all.find((x) => normName(x.name) === n) : null)
   if (hit) return hit
-  if (n.length >= 2) {
-    const loose = all.filter((x) => { const xn = normName(x.name); return xn.includes(n) || n.includes(xn) })
-    if (loose.length === 1) return loose[0]
+  if (loose && n.length >= 2) {
+    const near = all.filter((x) => { const xn = normName(x.name); return xn.includes(n) || n.includes(xn) })
+    if (near.length === 1) return near[0]
   }
   return null
 }
@@ -381,7 +422,7 @@ function toolSearchText(names, tools) {
   const items = []
   const seen = new Set()
   for (const n of Array.isArray(names) ? names : [names]) {
-    const fn = resolveDeclared(tools, n)
+    const fn = resolveDeclared(tools, n, { loose: true })
     if (!fn || seen.has(fn.name)) continue
     seen.add(fn.name)
     let schema = fn.parameters
@@ -449,6 +490,11 @@ function mergeV5Value(dst, src) {
 }
 
 function mergeV5Args(pieces) {
+  // pieces of one JSON text, cut anywhere, as most APIs stream arguments
+  try {
+    const whole = JSON.parse(pieces.join(""))
+    if (whole && typeof whole === "object" && !Array.isArray(whole)) return whole
+  } catch {}
   let out = {}
   for (const p of pieces) {
     let o = p
@@ -464,6 +510,11 @@ function mergeV5Args(pieces) {
   }
   return out
 }
+
+// v5Status is the status a v5 refusal goes out with: a prompt too long for v5
+// (4026) and a model that never starts are the request's own, and another
+// account would answer them the same
+export const v5Status = (code, status) => ["4026", "V5_STALL"].includes(String(code)) ? 400 : status
 
 // v5Events reads one v5/generate answer (body, first response) as the v3
 // events parts() reads: output {response|reasoning_content|tool_calls},
@@ -549,8 +600,8 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
       else throw e
     }
     if (stalled) {
-      // status maps to 500 in index.mjs, not 502: a gateway retries 502 on
-      // another account, which would just wait out another stall
+      // answered as a 400 (v5Status): a gateway asks a 5xx of another
+      // account, which would just wait out another stall
       yield { event: "error", data: { code: "V5_STALL", message: `Trae CN v5 made no progress for ${Math.round(STALL_MS / 1000)}s (model ${v5.cfg ?? ""})` } }
       return
     }
