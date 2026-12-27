@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.41
+
+- A Google model's tool schema whose parts name each other several times
+  over no longer fills the memory: three fields that each name the next part
+  are three of it, then nine, and 2 KB of schema came to gigabytes. What is
+  written out of a request's tools has a bound; past it a part goes as its
+  type alone. A schema of many loops is no longer read again for each of
+  them. Every other schema goes as before.
+
 ## 0.1.38
 
 - Codex's compaction works on an open model again (DeepSeek and the
