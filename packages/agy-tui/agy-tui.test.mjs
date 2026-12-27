@@ -8539,8 +8539,31 @@ describe("one model for each of agy's models, its levels as variants", () => {
     expect(routes.get("x-1").defaultEffort).toBe("medium")
     expect(agyModelOf("x-1", parseModels("x-1-low  X 1 (Low)\nx-1-medium  X 1 (Medium)\n"), {})).toBe("x-1-medium")
   })
-  test("left as agy lists them: a model whose id without its level agy lists too, one named at another level than its id, levels said twice", () => {
-    expect(foldModels(parseModels("y-high  Y (High)\ny-low  Y (Low)\ny  Y\n")).models.map((m) => m.id)).toEqual(["y-high", "y-low", "y"])
+  // GoldenLoaf12h on X: "Gemini Helium" and its four levels, five models
+  test("a model agy lists without a level too is one all the same, and a request that names none runs that id", () => {
+    const helium = parseModels("gemini-helium  Gemini Helium\ngemini-helium-high  Gemini Helium (High)\ngemini-helium-xhigh  Gemini Helium (XHigh)\ngemini-helium-medium  Gemini Helium (Medium)\ngemini-helium-low  Gemini Helium (Low)\n")
+    for (const list of [helium, helium.toReversed()]) {
+      expect(foldModels(list).models).toEqual([{ id: "gemini-helium", name: "Gemini Helium", variants: ["low", "medium", "high", "xhigh"], former: ["gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh"] }])
+      expect(agyModelOf("gemini-helium", list, {})).toBe("gemini-helium")
+      expect(agyModelOf("gemini-helium", list, { thinking: { type: "disabled" } })).toBe("gemini-helium")
+      expect(agyModelOf("gemini-helium", list, { reasoning_effort: "none" })).toBe("gemini-helium")
+      expect(agyModelOf("gemini-helium", list, { reasoning_effort: "medium" })).toBe("gemini-helium-medium")
+      expect(agyModelOf("gemini-helium", list, {}, "max")).toBe("gemini-helium-xhigh")
+      expect(agyModelOf("gemini-helium", list, {}, "minimal")).toBe("gemini-helium-low")
+      expect(agyModelOf("gemini-helium-low", list, {}, "high")).toBe("gemini-helium-low")
+    }
+  })
+  test("one level beside the id without one is its variant when its name says it is a level", () => {
+    const one = parseModels("one  One\none-high  One (High)\n")
+    expect(foldModels(one).models).toEqual([{ id: "one", name: "One", variants: ["high"], former: ["one-high"] }])
+    expect(agyModelOf("one", one, {})).toBe("one")
+    expect(agyModelOf("one", one, {}, "low")).toBe("one-high")
+    expect(foldModels(parseModels("two  Two\ntwo-max  Two Max\n")).models.map((m) => m.id)).toEqual(["two", "two-max"])
+  })
+  test("left as agy lists them: one named at another level than its id, levels said twice, Orchestrator", () => {
+    expect(foldModels(parseModels("y-high  Y (High)\ny-low  Y (Low)\ny  Y (High)\n")).models.map((m) => m.id)).toEqual(["y-high", "y-low", "y"])
+    expect(foldModels(parseModels("y-high  Y (High)\ny-low  Y (Medium)\ny  Y\n")).models.map((m) => m.id)).toEqual(["y-high", "y-low", "y"])
+    expect(foldModels(parseModels("orchestrator-x  Orchestrator (X)\norchestrator-x-high  Orchestrator (X) (High)\norchestrator-x-low  Orchestrator (X) (Low)\n")).models).toHaveLength(3)
     // Antigravity's own config names gemini-3.5-flash-low "(Medium)"
     expect(foldModels(parseModels("gemini-3.5-flash-low  Gemini 3.5 Flash (Medium)\ngemini-3.5-flash-high  Gemini 3.5 Flash (High)\n")).models.map((m) => m.id)).toEqual(["gemini-3.5-flash-low", "gemini-3.5-flash-high"])
     expect(foldModels([{ id: "z-low", name: "Z" }, { id: "z-low", name: "Z" }]).models.map((m) => m.id)).toEqual(["z-low", "z-low"])

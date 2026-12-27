@@ -1862,65 +1862,97 @@ function catalogOf(entry) {
   return entry.catalog
 }
 
-function modelFamilyId(model) {
-  if (!model.effort) return ""
-  return model.id.slice(0, -(model.effort.length + 1))
+const LEVEL_ID = /-(minimal|low|medium|high|xhigh|max)$/i
+const LEVEL_NAME = /\s*\((minimal|low|medium|high|xhigh|max)\)\s*$/i
+
+// levelOf is the thinking level a row is, by the end of its id. A row of
+// `agy models` has it as effort; one only a session offered (withOffered),
+// or models.json kept as offered, has none.
+function levelOf(model) {
+  return model.effort || LEVEL_ID.exec(model.id)?.[1].toLowerCase() || ""
 }
 
+function modelFamilyId(model) {
+  const level = levelOf(model)
+  return level && model.id.slice(0, -(level.length + 1))
+}
+
+// a name that says a level, and another than the id's (Antigravity's own
+// gemini-3.5-flash-low is named "(Medium)")
+function saysOther(model) {
+  const said = LEVEL_NAME.exec(model.name ?? "")?.[1].toLowerCase()
+  return Boolean(said) && said !== levelOf(model)
+}
+
+// buildModelCatalog lists each of agy's models once, by the id without its
+// thinking level, with the levels as variants, and says which of agy's ids a
+// request for it runs (routes). The levels' own ids stay the model's
+// (former): a pick, a routing group or an agent left on one is still served,
+// at that level.
+//
+// agy may list the id without a level too (gemini-helium beside
+// gemini-helium-high, GoldenLoaf12h on X, five rows of one model), and a
+// session may offer levels `agy models` doesn't have. It is one model all
+// the same: a request that names a level runs that one, and a request that
+// names none runs the id without a level (effort ""), as agy lists it. One
+// level is enough for that when its name says it is one; a level agy lists
+// alone stays as it is. So does a model with a name that says another level
+// than its id.
 function buildModelCatalog(list) {
   // gemini-3.1-flash-image is image-only (README, image.mjs): it is
   // exposed separately for the image path (models() adds imageModelEntry),
   // so a stale listing or offer must not put it in the chat catalog.
   list = list.filter(model => model.id !== IMAGE_MODEL_ID && modelFamilyId(model) !== IMAGE_MODEL_ID)
   const rawIds = new Set(list.map(model => model.id))
-  const families = new Map()
+  const levelsOf = new Map()
   for (const model of list) {
     const id = modelFamilyId(model)
     if (!id) continue
-    if (!families.has(id)) families.set(id, [])
-    families.get(id).push(model)
+    if (!levelsOf.has(id)) levelsOf.set(id, [])
+    levelsOf.get(id).push(model)
   }
-  for (const [id, variants] of families) {
-    const efforts = new Set(variants.map(model => model.effort))
-    if (variants.length < 2 || efforts.size !== variants.length || rawIds.has(id)) {
-      families.delete(id)
-    }
+  const families = new Map()
+  const familyOf = new Map()
+  for (const [id, levels] of levelsOf) {
+    const plain = list.find(model => model.id === id)
+    // two levels or more in `agy models` itself, and no plain id: what a
+    // session adds to them doesn't change the level run when none is named
+    const own = levels.filter(model => model.effort)
+    const listed = !plain && own.length > 1
+    const variants = listed ? levels.filter(model => model.effort || !saysOther(model)) : levels
+    if (new Set(variants.map(levelOf)).size !== variants.length) continue
+    if (!listed && [...variants, ...(plain ? [plain] : [])].some(saysOther)) continue
+    // agy lists gpt-oss-120b at medium alone, and serves it by its bare name
+    if (variants.length < 2 && !(plain ? LEVEL_NAME.test(variants[0].name ?? "") : id === "gpt-oss-120b")) continue
+    variants.sort((a, b) => EFFORT_ORDER.indexOf(levelOf(a)) - EFFORT_ORDER.indexOf(levelOf(b)))
+    families.set(id, { plain, variants, listed, own })
+    for (const raw of [id, ...variants.map(model => model.id)]) familyOf.set(raw, id)
   }
 
   const models = []
   const routes = new Map()
-  const added = new Set()
   for (const model of list) {
-    const id = modelFamilyId(model)
-    const family = families.get(id)
-    if (!family) {
+    const id = familyOf.get(model.id)
+    if (!id) {
       models.push(model)
       continue
     }
-    if (added.has(id)) continue
-    added.add(id)
-    const sorted = [...family].sort((a, b) => EFFORT_ORDER.indexOf(a.effort) - EFFORT_ORDER.indexOf(b.effort))
-    const efforts = sorted.map(variant => variant.effort)
-    const byEffort = new Map(sorted.map(variant => [variant.effort, variant.id]))
-    const defaultEffort = byEffort.has("high") ? "high" : efforts[efforts.length - 1]
-    const defaultModel = sorted.find(variant => variant.effort === defaultEffort)
-    const baseName = defaultModel.name.replace(/\s+\((?:minimal|low|medium|high|xhigh|max)\)$/i, "").trim()
+    if (routes.has(id)) continue
+    const { plain, variants, listed, own } = families.get(id)
+    const efforts = variants.map(levelOf)
+    const byEffort = new Map(variants.map(variant => [levelOf(variant), variant.id]))
+    const usual = listed ? efforts.filter(effort => own.some(model => model.effort === effort)) : efforts
+    const usualEffort = usual.includes("high") ? "high" : usual.at(-1)
+    if (plain) byEffort.set("", id)
+    const usualModel = variants.find(variant => levelOf(variant) === usualEffort)
+    const baseName = String((plain?.name !== id && plain?.name) || usualModel.name || "").replace(LEVEL_NAME, "").trim()
     models.push({
       id,
-      name: baseName && baseName !== defaultModel.id ? baseName : id,
+      name: baseName && baseName !== usualModel.id ? baseName : id,
       variants: efforts,
+      former: variants.map(variant => variant.id),
     })
-    routes.set(id, { byEffort, efforts, defaultEffort })
-  }
-  // agy publishes only medium for this family, so the generic multi-variant
-  // grouping above cannot supply its verified bare-name alias.
-  if (rawIds.has("gpt-oss-120b-medium") && !rawIds.has("gpt-oss-120b") && !routes.has("gpt-oss-120b")) {
-    models.push({ id: "gpt-oss-120b", name: "GPT-OSS 120B" })
-    routes.set("gpt-oss-120b", {
-      byEffort: new Map([["medium", "gpt-oss-120b-medium"]]),
-      efforts: ["medium"],
-      defaultEffort: "medium",
-    })
+    routes.set(id, { byEffort, efforts, defaultEffort: plain ? "" : usualEffort, listed })
   }
   return { models, routes, rawIds }
 }
@@ -2022,6 +2054,9 @@ function modelEntries(catalog) {
       ...(model.variants ? {
         reasoning: true,
         variants: Object.fromEntries(model.variants.map(effort => [effort, {}])),
+        // the ids it was listed by before, one for each level: magpie keeps
+        // a pick, group or agent setting of one, and sends it here as it is
+        former: model.former,
       } : {}),
     }
   }
@@ -2388,7 +2423,9 @@ function resolveCatalogAlias(catalog, model) {
   if (catalog.routes.has(base) || catalog.rawIds?.has(base)) {
     return { id: base, inlineEffort }
   }
-  const routeKeys = [...catalog.routes.keys()]
+  // a family only a session's levels or the plain id makes doesn't come
+  // before the ones agy lists by level: a stand-in stays what it was
+  const routeKeys = [...catalog.routes].filter(([, route]) => route.listed).map(([id]) => id)
   // a -preview or -exp id rides the same family: agy asks its own title and
   // summary model "gemini-3.1-flash-lite-preview", which no account serves.
   // Any other suffix (-image, -tts) is another kind of model and stays.
@@ -2424,8 +2461,9 @@ function resolveAgyModel(listed, model, body, said = "") {
   const { id: resolvedId, inlineEffort } = resolveCatalogAlias(catalog, model)
   const family = catalog.routes.get(resolvedId)
   if (!family) return resolvedId
-  // a level in the model's id beats one guessed from a thinking budget
-  const requested = namedEffort(body, said) || inlineEffort || budgetEffort(body)
+  // a level in the model's id beats one guessed from a thinking budget, and
+  // a guess doesn't move a request off the id agy lists without a level
+  const requested = namedEffort(body, said) || inlineEffort || (family.defaultEffort && budgetEffort(body))
   const effort = requested ? closestEffort(requested, family.efforts) : family.defaultEffort
   return family.byEffort.get(effort)
 }
