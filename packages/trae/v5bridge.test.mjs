@@ -376,3 +376,38 @@ test("sealV5 puts the salt in the pin header's key and the time in the AAD", () 
   expect(headers["x-requested-at"]).toBe(sealed.at)
   expect(openV5(sealed.body, headers["x-request-pin"], headers["x-requested-at"])).toEqual({ a: 1 })
 })
+
+test("a v5 turn's cache read and credits come from its settled record, keyed by user_message_id (0.2.99)", async () => {
+  // v5's token_usage answers cache_read_input_tokens 0 while Trae bills the
+  // turn at its cache price, and the record that says what it read is the
+  // turn's own: its conversation_id is made fresh for every request, so the
+  // record is asked by user_message_id
+  f = fakeTrae()
+  const U = "POST /api/v1/commercial/get_session_usage"
+  const COUNT = { prompt_tokens: 2906, completion_tokens: 2, total_tokens: 2908, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+  let umid = ""
+  f.route(V5, (r) => {
+    umid = body5(r).turn.user_message_id
+    f.route(U, (q) => {
+      const settled = String(q.json?.session_id ?? "") === umid
+      return json({ code: 0, user_usage_group_by_session: {
+        credits_float: settled ? 0.01 : 0,
+        extra_info: settled
+          ? { cache_read_token: 2816, cache_write_token: 0, cache_creation_input_tokens: 0, input_token: 2906, output_token: 2 }
+          : { cache_read_token: 0, cache_write_token: 0, input_token: 0, output_token: 0 },
+        model_name: settled ? "DeepSeek-V4.1-Flash" : "",
+      } })
+    })
+    return v5sse([["token_usage", COUNT], ["output_text_delta", { delta: "OK" }], ["request_completion", { status: "completed", finish_reason: "stop" }]])
+  })
+  const send = await plugin()
+  const res = await send({ model: "deepseek-v4.1-flash", messages: HI })
+  expect(res.status).toBe(200)
+  const usage = (await res.json()).usage
+  // the record's cache_read_token, not the stream's 0
+  expect(usage.prompt_tokens_details).toEqual({ cached_tokens: 2816 })
+  expect(usage.magpie_cache_unknown).toBeUndefined()
+  // and its credits, which v5's own count names none of
+  expect(usage.credits).toBeCloseTo(0.01, 6)
+  expect(f.seen.filter((r) => r.path === "/api/v1/commercial/get_session_usage").map((r) => r.json.session_id)).toEqual([umid])
+})
