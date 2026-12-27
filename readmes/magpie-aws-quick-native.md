@@ -184,7 +184,7 @@ cannot be turned into a claim that the machine is offline.
 | Pictures | Attached pictures and pictures a tool returns go to the model on the native channel. Large ones are uploaded first, for at most 60 seconds: up to four at a time, 3 MB each and 5 MB together. The message says how many could not be sent. When Antigravity reads a picture and sends only its file type, the plugin reads the file (PNG, JPEG, GIF or WebP, up to 3 MB) from this machine and passes it on. |
 | Question dialogs | When an answer ends with a choice written as a `<decision>` block, the client gets a call of its own question tool instead: `AskUserQuestion` (Claude Code), `request_user_input` (Codex), `ask` (OMP), `ask_question` (Antigravity). The arguments are built from the schema in the request. Where the client offers no such tool, or refuses the dialog (subagents, headless runs, the Codex desktop app outside Plan mode), the choice is shown as a numbered list |
 | Concurrency | Setup serialized per bridge; an abandoned thread releases its device at once |
-| Thread reuse | A thread whose turn ended with an answer stays open, so the next request continues it with only the new message. Quick keeps the conversation server-side, so the model reads it as its own context, not as something pasted in. A thread is found again by its content chain, by the client's session id, or by the reply it just gave; it survives a host restart, a device going away (rebound to a new device) and a client that rewrote its own history |
+| Thread reuse | A thread whose turn ended with an answer stays open, so the next request continues it with only the new message. Quick keeps the conversation server-side, so the model reads it as its own context, not as something pasted in. Quick does not keep it forever: a thread left alone for many hours answers as if the conversation had just begun. The plugin therefore does not continue a thread that was idle for more than four hours and forty-five minutes (285 minutes), on the native path or the text path; the conversation moves to a new thread with the history the client sent. A thread is found again by its content chain, by the client's session id, or by the reply it just gave; it survives a host restart, a device going away (rebound to a new device) and a client that rewrote its own history |
 | Thread continuity | The thread store is one file shared by every host and account: instances merge on read and on write, so one instance can no longer erase another's entry and lose the conversation mid-session. A failed turn puts its thread back for the retry |
 | Account change mid-conversation | The gateway moves a conversation to another account when the one that served it rests, runs out of its allowance or fails; Quick keeps a thread on its own account's tenant only. The session entry is also stored under a key shared by every account, so the next request finds it, and sees which account holds the thread. If that account can still serve, the request is passed to it and goes on in the same thread; if not, the conversation is carried on as a thread of the asked account: the new thread is opened with a work log of the conversation so far (see History replay). Verified live on a two-turn session moved between two accounts of two tenants |
 | Tool set changes | When the client's tool list changes mid-conversation (an MCP server connects, a subagent runs with fewer tools), the device is re-registered in place under the same outpost id and the skill is reloaded on the same thread, so the history is not replayed |
@@ -261,7 +261,7 @@ magpie-aws-quick-native/
 ├── serve-isolated.mjs  # standalone test proxy (three endpoints, private session copy)
 ├── probe-e2e.mjs       # scripted agent-loop probe against the isolated proxy
 ├── real-tools-core.mjs # realistic client tool catalog used by the probe
-├── test/               # 140 files, 1140 node --test regression cases
+├── test/               # 152 files, 1262 node --test regression cases
 └── docs/               # project mark
 ```
 
@@ -403,7 +403,7 @@ explicitly passed `log` option still wins.
 ## Testing
 
 ```bash
-npm test    # node --test test/*.test.mjs (1140 cases, no real account needed)
+npm test    # node --test test/*.test.mjs (1262 cases, no real account needed)
 bun test    # the same suite under bun
 ```
 
