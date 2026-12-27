@@ -22,7 +22,7 @@ import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createCipheriv, randomBytes, randomUUID } from "node:crypto"
-import { flatten, mergeArgs } from "./agentv3.mjs"
+import { flatten } from "./agentv3.mjs"
 
 export const V5_PATH = "/api/agent/v5/generate"
 export const V5_CLIENT = { version: "3.4.44", code: "20261222" }
@@ -431,6 +431,40 @@ function cleanUsage(u) {
   return out
 }
 
+// v5's tool_call_delta pieces can split a string inside nested arguments
+// (DeferExecuteTool's {"params":{"command":"..."}} arrives one fragment per
+// delta), where agentv3's mergeArgs only joins top-level strings: a nested
+// value would be replaced by its last piece. mergeV5Value joins strings at
+// any depth the same way (a piece that starts with what is already there is
+// the cumulative form), and merges plain objects key by key.
+function mergeV5Value(dst, src) {
+  for (const [k, v] of Object.entries(src)) {
+    const cur = dst[k]
+    if (typeof v === "string") dst[k] = typeof cur === "string" && cur ? (v.startsWith(cur) ? v : cur + v) : v
+    else if (v && typeof v === "object" && !Array.isArray(v))
+      dst[k] = mergeV5Value(cur && typeof cur === "object" && !Array.isArray(cur) ? cur : {}, v)
+    else dst[k] = v
+  }
+  return dst
+}
+
+function mergeV5Args(pieces) {
+  let out = {}
+  for (const p of pieces) {
+    let o = p
+    if (typeof o === "string") {
+      try {
+        o = JSON.parse(o)
+      } catch {
+        continue
+      }
+    }
+    if (!o || typeof o !== "object" || Array.isArray(o)) continue
+    out = mergeV5Value(out, o)
+  }
+  return out
+}
+
 // v5Events reads one v5/generate answer (body, first response) as the v3
 // events parts() reads: output {response|reasoning_content|tool_calls},
 // token_usage, done, error. ToolSearch/DeferExecuteTool rounds of the v5
@@ -530,7 +564,7 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
     }
     agg = sumUsage(agg, usage)
     const parsed = [...calls.values()].filter((c) => c.name).map((c) => ({
-      id: c.id, name: c.name, target: c.target, args: mergeArgs(c.pieces),
+      id: c.id, name: c.name, target: c.target, args: mergeV5Args(c.pieces),
     }))
     const isReal = (c) => {
       if (c.name === "DeferExecuteTool") return true

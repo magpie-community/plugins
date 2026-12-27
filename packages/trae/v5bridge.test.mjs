@@ -173,6 +173,28 @@ test("a declared tool called directly comes back as its tool call", async () => 
   expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "tool_calls" } })
 })
 
+test("DeferExecuteTool arguments split across tool_call_delta pieces are joined at any depth", async () => {
+  const tools = [{ type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } }]
+  const v5 = ask({ tools })
+  // the fragments the v5 stream sends for one multi-line bash command: one
+  // delta per piece, each a whole object carrying a piece of params.command
+  const pieces = [
+    { params: "", toolName: "bash" },
+    { params: { command: "python3 - <<'EOF" } },
+    { params: { command: "'\nfor i in range(1," } },
+    { params: { command: " 6):\n    print(i)\nEOF" } },
+  ]
+  const ev = await collect(sse([
+    ...pieces.map((p) => ["tool_call_delta", { tool_call_id: "tc1", tool_name: "DeferExecuteTool", arguments_delta: JSON.stringify(p) }]),
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), v5, { req: { tools }, tools })
+  const call = ev.find((e) => e.event === "output" && e.data.tool_calls)?.data.tool_calls
+  expect(call).toHaveLength(1)
+  expect(call[0].function.name).toBe("bash")
+  expect(JSON.parse(call[0].function.arguments)).toEqual({ command: "python3 - <<'EOF'\nfor i in range(1, 6):\n    print(i)\nEOF" })
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "tool_calls" } })
+})
+
 test("a v5 error event reaches the plugin with its code", async () => {
   const v5 = ask()
   const ev = await collect(sse([
