@@ -22,6 +22,8 @@ magpie plugin add github:xiaopeng66/magpie-model-lab
 
 也可下载发行页面中的 ZIP，核对同页 SHA-256 校验文件后解压到固定目录。在插件页添加**直接包含 `package.json` 的文件夹**，或在该目录运行 `magpie plugin add .`。Windows 安装脚本及渠道规则见发布与发现指南。[GitHub Releases](https://github.com/xiaopeng66/magpie-model-lab/releases) · [发布与发现指南](docs/publishing.md)
 
+**Docker 独立试用**：在解压目录运行 `docker compose -f tools/compose.yaml up -d`，首次自动准备 Bun 并安装插件。仅发布本机 `127.0.0.1:3431`，使用独立卷，不会读取已有实例的模型。登录、离线运行时和已有容器升级见 [Docker 安装与验证](docs/runtime-verification.md#docker-安装与验证)。
+
 ### 第一次测试
 
 1. 从 Magpie 侧栏打开「模型实验室」，选择鹈鹕动画、模型指纹或糖果测试。
@@ -41,7 +43,7 @@ magpie plugin add github:xiaopeng66/magpie-model-lab
 
 ### 模型、账号与参数
 
-- **跨供应商、多账号对比**：搜索并多选模型；同一模型可由 Magpie 自动分配账号，或同时选择多个固定账号。普通供应商的主 Key 和附加 Key 也可分别测试，计划、历史和复测保留目标身份。
+- **跨供应商、多账号对比**：搜索并多选模型；同一模型可由 Magpie 自动分配账号，或同时选择多个固定账号。普通供应商的主 Key 和附加 Key 也可分别测试，计划、历史和复测保留目标身份。携带凭据的远程 HTTP 端点会被拒绝；远程端点请使用 HTTPS，本机回环 HTTP 仍可用。
 - **接口与客户端**共同决定实际请求。自动匹配考虑模型目录、当前账号真实端点和客户端设置；手动指定保持协议不变。目录中的模型有启用的 Key 和对应 HTTP(S) 端点即可直连，即使该 Key 的模型列表中未勾选它。自动分配优先匹配模型范围，没有匹配时按主 Key、附加 Key 顺序选择首个可用 Key。固定账号不会换 Key，未勾选该模型的固定 Key 仅用于直连。
 - **客户端模拟**：Responses、Messages、Gemini 可分别模拟 Codex、Claude Code、Antigravity。缺少所选直连接口时，能走网关的目标使用同协议的标准 API；不能走网关时会阻止提交。直连使用默认 HTTPS 证书校验；`insecureTLS`、协议标记及宿主专用改写不阻止直连。
 - **直连核账**使用实验室本地用量。Magpie 全局用量与中间件可能不包含直连请求。排队期间变更地址、Key 或模型限制会阻止未发请求，原条件复测也会检查原绑定。
@@ -106,6 +108,7 @@ magpie plugin add github:xiaopeng66/magpie-model-lab
 
 ## 常见问题
 
+- **Docker 能看到页面，按钮和分页没反应？** 先核对插件页面顶部的实际版本，再用同一浏览器比较直连和反向代理。网页在 Bun 下随页面加载界面脚本。若提示 `api/bootstrap` 失败，检查反代、前置登录和请求类型，处理后点「重试连接」。无需 Wine，也不要对外开放 3489。[逐步排查](docs/runtime-verification.md#网页故障排查)
 - **供应商或模型列表为空、未更新？** 先在 Magpie 中配置并启用供应商。列表每 5 分钟自动刷新，也可手动刷新；刷新失败时保留上一次的列表。
 - **为什么显示「账号未核实」？** 只有网关返回可信且一致的路由证据才显示「账号已核实」。普通供应商 Key 通常不返回明确的身份信息，未核实本身不表示测试失败。
 - **GIF 复制后无法粘贴？** 剪贴板中是 GIF 文件，需要在支持文件粘贴的应用中使用；清理或过期后该临时文件无法继续粘贴，需要长期保存时请使用「另存为 GIF」。
@@ -125,6 +128,7 @@ magpie plugin add github:xiaopeng66/magpie-model-lab
 ```sh
 node serve.mjs --port 3489 --data-dir .local-data --gateway http://127.0.0.1:3425
 ```
+远程网关会发送 Bearer Key，必须使用 HTTPS；HTTP 仅允许回环地址。
 
 运行回归与静态检查：
 

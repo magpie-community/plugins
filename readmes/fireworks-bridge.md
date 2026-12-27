@@ -4,6 +4,7 @@
   <a href="https://x.com/yedabinbinah"><img src="https://img.shields.io/badge/Follow-%40yedabinbinah-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow @yedabinbinah on X"></a>
   <a href="https://github.com/DaBinBinah"><img src="https://img.shields.io/badge/GitHub-DaBinBinah-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub DaBinBinah"></a>
 </p>
+<p align="center">👋 作者 <b>DaBin</b>，欢迎在 X（推特）关注我，第一时间获取插件更新，也欢迎交流和反馈！</p>
 
 ---
 
@@ -15,7 +16,7 @@
 
 ### 怎么用（3 步）
 
-1. **安装**：在 Magpie 搜 `fireworks-bridge` 安装，或运行 `magpie plugin add fireworks-bridge`。
+1. **安装**：在 Magpie 搜 `fireworks-bridge` 安装，或运行 `magpie plugin add fireworks-bridge`。国内网络装不上时，先打开 Magpie 插件页的「国内镜像」开关再装。
 2. **登录**：运行 `magpie plugin login fireworks-bridge`，三选一：
    - **浏览器登录（推荐）**：网页上点同意，自动登录。
    - **粘贴授权码**：SSH 或没有桌面的机器用，任意设备打开链接，把页面显示的授权码贴回来。
@@ -40,6 +41,7 @@ npx -p fireworks-bridge fireworks-bridge-doctor --chat   # 再真实发一条消
 
 - 只看到 `auto` 一个模型？Pro / Team 套餐默认只能用 Auto，这是 Fireworks 的套餐限制。
 - 浏览器和授权码登录拿到的 Key **7 天过期**，不能自动续期，到期前卡片会提醒；想长期用请选 API Key。
+- 提示「拒绝了当前网络的访问」？这是 Fireworks 不接受你所在的网络或地区，与登录和 Key 无关，重新登录没有用。
 - 余额只显示「可用 / 已用完」，具体金额请点卡片上的「账单」查看。
 - Key 只会发给 `api.fireworks.ai`，由 Magpie 保存在本机。
 - 非官方插件，与 Fireworks AI 无关，使用时请遵守 Fireworks 的条款，风险自负。
@@ -56,7 +58,7 @@ A **reverse proxy plugin for [nexus.fireworks.ai](https://nexus.fireworks.ai/)**
 
 ### Quick Start (3 Steps)
 
-1. **Install**: search `fireworks-bridge` in Magpie, or run `magpie plugin add fireworks-bridge`.
+1. **Install**: search `fireworks-bridge` in Magpie, or run `magpie plugin add fireworks-bridge`. If it won't install from mainland China, turn on the China mirror switch (国内镜像) on Magpie's Plugins page first.
 2. **Sign in**: run `magpie plugin login fireworks-bridge` and pick one:
    - **Browser sign-in (recommended)**: approve on the web page and you're done.
    - **Paste a code**: for SSH or headless machines. Open the link on any device and paste back the code it shows.
@@ -81,6 +83,7 @@ npx -p fireworks-bridge fireworks-bridge-doctor --chat   # also send one real me
 
 - Only see `auto`? Fireworks limits Pro and Team plans to Auto by default.
 - Keys from the browser and paste-a-code sign-ins **expire after 7 days** and can't be renewed automatically. The card reminds you beforehand; use an API key for long-term use.
+- Told that Fireworks refused your network (HTTP 403)? Fireworks isn't accepting your network or region. Your sign-in and key are fine, so signing in again won't help.
 - Credit status shows only available or used up. Click Billing on the card for the amount.
 - Your key is only sent to `api.fireworks.ai`, and Magpie stores it on your machine.
 - Unofficial and not affiliated with Fireworks AI. Follow Fireworks' terms; use at your own risk.
@@ -108,6 +111,11 @@ Fireworks、Nexus 及其图标归 Fireworks AI 所有 / Fireworks, Nexus and the
 
 ## Author
 
-**DaBin** — X [@yedabinbinah](https://x.com/yedabinbinah) · GitHub [DaBinBinah](https://github.com/DaBinBinah)
+Made with ❤️ by **DaBin**. Questions, bug reports and ideas are welcome. Say hi on [X](https://x.com/yedabinbinah) or [open an issue](https://github.com/DaBinBinah/fireworks-bridge/issues).
+
+- GitHub · [@DaBinBinah](https://github.com/DaBinBinah)
+- X (Twitter) · [@yedabinbinah](https://x.com/yedabinbinah)
+
+作者 **DaBin**，欢迎在 GitHub 或 X（推特）上找我反馈问题、交流想法，我会持续更新。也可以直接[提 issue](https://github.com/DaBinBinah/fireworks-bridge/issues)。如果这个项目帮到了你，欢迎点个 ⭐。
 
 MIT License

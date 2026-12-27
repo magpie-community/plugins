@@ -15,13 +15,13 @@
 - **多任务子代理与虚拟账号** —— Multitask 后台子代理；虚拟账号免登录 / 真实账号一键切换
 - **跨平台** —— macOS（Apple Silicon / Intel x64）、Windows x64、Linux x64 / arm64
 
-> 当前版本 `0.3.41`（引擎 `0.2.69`）· 适配 Grok Build（Cursor）3.28.x ～ 3.36.4 · 变更记录见 [CHANGELOG.md](CHANGELOG.md)
+> 当前版本 `0.3.44`（引擎 `0.2.70`）· 适配 Grok Build（Cursor）3.28.x ～ 3.36.4 · 变更记录见 [CHANGELOG.md](CHANGELOG.md)
 
 ## 快速开始
 
 1. **安装插件** —— Magpie → Plugins，添加固定版本地址：
    ```text
-   github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.41
+   github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.44
    ```
 2. **连接模型** —— 安装后自动初始化并启动后台；在 **Magpie → Agents** 选择 **Grok Build（Cursor）· Magpie Bridge** 并分配模型或路由组，重启 Grok Build 即可在模型菜单选择 Magpie 模型
 3. **打开控制台** —— 在该 Agent 行菜单选择「桥接控制台」（本机 `127.0.0.1:3580`）；也可以在控制台「连接模型」卡片直接选择并连接模型，无需重启 Grok Build
@@ -179,7 +179,7 @@ Grok Build ◀──POST /agent.v1.AgentService/RunSSE────── 桥接
 
 - **读（只读数据库）**：执行服务以只读方式打开 `data/bridge.db`，把会话、运行、工具轮次与模型调用折叠成时间线；页面约每 1.2 秒带 ETag 轮询，`bridge.db`（含 WAL / SHM）和交互、队列都未变化时直接返回 `unchanged`，跳过整次重读；长字段按上限截断。不写库，不会打扰正在进行的对话。
 - **控（经 Cursor Agent Host）**：输入消息、停止回合、回答 AskQuestion、新建会话与消息队列，都经本机 **Cursor Agent Host daemon** 的 `agent.v1.AgentHostService` Connect 接口下发（macOS / Linux：`~/.grok/agent-host-daemon/daemon.sock`；Windows：命名管道）——这是 IDE 本身在用的同一个进程，因此不修改 Cursor 数据库，也不依赖 Magpie 宿主。
-- **页面**：`control/execution.html` + `execution-ui.js` 静态资源，移动端两级页面（列表 → 详情）；项目布局、主题、折叠等偏好保存在服务端 `execution-ui-settings.json` 并跨设备同步；文件引用预览限定在会话工作区内（`realpath` 校验，拒绝越界、二进制与超大文件）。
+- **页面**：`control/execution.html` + `execution-ui.js` 静态资源，移动端两级页面（列表 → 详情）；项目布局、主题、折叠等偏好（含显示设置的字体大小与缩放比例、手机双指捏合缩放）保存在服务端 `execution-ui-settings.json` 并跨设备同步；文件引用预览限定在会话工作区内（`realpath` 校验，拒绝越界、二进制与超大文件）。
 - **鉴权链**：链接与二维码不含密钥；打开后先在登录遮罩选择模式（「连接密钥」/「动态密码」/「连接密钥 + 动态密码」）并输入；只输动态码时仅匹配已启用的仅动态密码设备，恢复码同样可用，`POST /api/execution/auth` 通过后换取 **HttpOnly 会话 Cookie**（30 天，公网 https 下带 `Secure`）和只存在内存中的页面令牌。旧的 `#k=<连接密钥>` URL fragment 链接仍兼容（不会发送给服务器，页面读取后立即清掉地址栏 hash）。之后每个请求依次校验 Host → Origin → 连接密钥 / Cookie → 页面令牌；配置密钥后本机 / 局域网 / 公网统一校验，禁用、删除或重新生成密钥后下一个请求即返回 401（fail-closed）。执行页提供「退出」按钮，可随时结束当前浏览器的连接并回到登录遮罩重新连接。
 - **托管**：控制台只记录意图 `executionService: on/off`；桥接监管器在配置端口拉起执行服务、崩溃按 1s→30s 退避重启、端口变化时重启，状态发布在 `execution-service.json`。
 
@@ -232,7 +232,7 @@ Grok Build ◀──POST /agent.v1.AgentService/RunSSE────── 桥接
 推荐在 **Magpie → Plugins** 添加固定版本地址：
 
 ```text
-github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.41
+github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.44
 ```
 
 本机源码安装：
@@ -355,9 +355,9 @@ bash setup.command uninstall
 
 ### 与上游的关系
 
-基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.69`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)。
+基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补；底层引擎直接使用 [kingchen95272025/cursor-byok-enhanced](https://github.com/kingchen95272025/cursor-byok-enhanced)（其本身基于 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1) 归档版的独立分支），构建时固定克隆其对应引擎标签（当前 `engine-0.2.70`），不再对上游打补丁；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)。
 
-本仓库是公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装（`github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.41`），也支持本机源码安装。
+本仓库是公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装（`github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.3.44`），也支持本机源码安装。
 
 ### 致谢
 

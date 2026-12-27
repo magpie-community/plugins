@@ -18,7 +18,7 @@
 
 ## 3 步快速开始
 
-1. **安装并登录插件**：在 Magpie「发现」搜索并安装 **`gemini-mcp-bridge`**（或运行 `magpie plugin add gemini-mcp-bridge@1.3.8`），登录时输入 `local`。
+1. **安装并登录插件**：在 Magpie「发现」搜索并安装 **`gemini-mcp-bridge`**（或运行 `magpie plugin add gemini-mcp-bridge@1.3.9`），登录时输入 `local`。
 2. **登录 Gemini 网页**：打开 Magpie 侧边栏的 **Gemini MCP Bridge**，点 **「打开 Gemini」**，在弹出的 Chrome 窗口登录你的 Google 账号（看到聊天输入框即可，无需开 MCP 隧道）。
 3. **在 Antigravity 里启用**：打开 Magpie 左侧 **Agent → Antigravity**（注意不是 Antigravity CLI），打开开关并选择模型，再按 **Ctrl+Q（Windows）/ ⌘Q（macOS）完全退出** Antigravity 重开即可使用：
    - `gemini-web-auto` → 保持网页当前选择
@@ -46,9 +46,11 @@ Run `npm test` and `node --test test/text-attachment.test.mjs` for the upstream 
 
 原生接口支持模型列表、文本对话、SSE 流式回复和函数调用，不是完整的 Gemini API。实际模型以 Gemini 网页当前选择为准，不支持控制采样参数。
 
-1.3.4 起插件把完整提示词（含全部工具说明）原样发给 Gemini 网页，不再压缩到 2.4 万字；实测 10 万字的首轮提示可以完整送达并正确调用工具。想让提示词更短、首轮更快，可以把 [web-editor 示例](https://github.com/DaBinBinah/gemini-mcp-bridge/blob/v1.3.8/examples/web-editor/agent.md) 放在项目的 `.agents/agents/web-editor/agent.md`，在 Antigravity 中选择 `web-editor`。该示例只开放读取和修改文件，关闭命令执行，并关闭默认提示组件以避免提示词过长；项目内容可能发送至 Google。建议先在样例项目中试用。
+1.3.4 起插件把完整提示词（含全部工具说明）原样发给 Gemini 网页，不再压缩到 2.4 万字；实测 10 万字的首轮提示可以完整送达并正确调用工具。想让提示词更短、首轮更快，可以把 [web-editor 示例](https://github.com/DaBinBinah/gemini-mcp-bridge/blob/v1.3.9/examples/web-editor/agent.md) 放在项目的 `.agents/agents/web-editor/agent.md`，在 Antigravity 中选择 `web-editor`。该示例只开放读取和修改文件，关闭命令执行，并关闭默认提示组件以避免提示词过长；项目内容可能发送至 Google。建议先在样例项目中试用。
 
-Windows 首次安装 Magpie 时，如果安装器提示缺少 Microsoft Edge WebView2 Runtime，需要先安装 WebView2 Runtime 再重新运行 Magpie 安装器。1.3.7 起控制台在 Windows 上提示按 Ctrl+Q 退出 Antigravity；`gemini-dot` 可在 Windows 上启动 npm 安装的 Codex CLI（`codex.cmd`）；MCP 隧道模式也会在 winget / MSI 的默认安装目录里查找 `cloudflared.exe`。
+Windows 首次安装 Magpie 时，如果安装器提示缺少 Microsoft Edge WebView2 Runtime，需要先安装 WebView2 Runtime 再重新运行 Magpie 安装器。1.3.9 起，`gemini-dot` 可在 Windows 上使用 npm 安装的 Codex CLI；MCP 隧道模式会在 winget / MSI 的默认安装目录里查找 `cloudflared.exe`。
+
+Windows 上第一次点「打开 Gemini」时，Chrome 冷启动可能要十几秒，请等窗口出现。浏览器没开时直接发消息也可以，插件会自动打开它，等网页加载好再发送。
 
 ## 常见问题
 
@@ -90,13 +92,13 @@ Gemini 网页会把 SVG 代码块直接渲染成预览图，页面上没有源�
 2. 安装 Codex CLI 和 Node.js 22 或更新版，在项目目录执行下列命令。默认连接 `127.0.0.1:3425`，自定义端口加 `--port 端口号`。仅支持本机无需额外密钥的 Magpie 网关。
 
 ```bash
-npx --package=gemini-mcp-bridge@1.3.8 gemini-dot --file src/calc.js '检查边界条件' '设计两个单元测试'
-npx --package=gemini-mcp-bridge@1.3.8 gemini-dot --edit src/calc.js '将 double 函数修正为返回输入的两倍'
+npx --package=gemini-mcp-bridge@1.3.9 gemini-dot --file src/calc.js '检查边界条件' '设计两个单元测试'
+npx --package=gemini-mcp-bridge@1.3.9 gemini-dot --edit src/calc.js '将 double 函数修正为返回输入的两倍'
 ```
 
 每次传 1～2 个独立任务。父模型为 `gemini-mcp-bridge/gemini-web-auto`，由它向 `dot-review`（`codex-aeon/gpt-6.3-astra`）派单。每轮使用新的后台 Gemini 对话，关闭标签页不会删除网页历史。脚本只接受本次 Codex 记录里匹配角色、模型和任务名的最终消息；结果缺失时报错，Gemini 汇总仅供参考，以子任务原文为准。
 
-父子会话只读、禁用 Shell，使用临时 HOME 和空工作区，不修改用户 Codex 配置。`--file` 可重复；文件内容会发给 Google，并可能经 Dot 发给 OpenAI，请勿选择含凭据的文件。`--edit` 仅限单任务单文件，在终端预览并手动确认后由本地脚本写回。只支持当前目录内已有的小型 UTF-8 文本，不接受绝对路径、`..` 或链接。长提示可能被网页截断。
+父子会话只读、禁用 Shell，使用临时 HOME 和空工作区，不修改用户 Codex 配置。Windows 上 Codex 不支持限制读取范围，改用它的只读沙箱（不能写文件）。`--file` 可重复；文件内容会发给 Google，并可能经 Dot 发给 OpenAI，请勿选择含凭据的文件。`--edit` 仅限单任务单文件，在终端预览并手动确认后由本地脚本写回。只支持当前目录内已有的小型 UTF-8 文本，不接受绝对路径、`..` 或链接。长提示可能被网页截断。
 
 ## 其他用法（可选）
 

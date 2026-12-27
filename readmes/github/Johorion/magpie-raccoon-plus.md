@@ -1,3 +1,13 @@
+## 0.2.31 · 上下文长度对齐官方客户端 + 本机风控闸门
+
+- 起因：商汤会悄悄改模型的上下文长度，第三方客户端若还按旧长度发请求，会被判成非官方调用（200109）。本版把限额的来源收回到官方桌面端 1.3.7 的同一套规则。
+- 官方默认：目录里没写限额时，`contextWindow = 256_000`、`maxTokens = 80_000`（官方 `shared/client/hosted-model-limits.js`）；输入预算按 `derive_context_token_limit`：有输出上限 `floor((context - output) * 0.9)`，没有则 `floor(context * 0.8)`。
+- 目录解析：`params.context_window` / `params.max_tokens` 优先，缺失才用官方默认 `256k/80k`（旧的 200k/64k 兜底已删）。静态回退表对齐官方目录快照（2026-12-27）：多数模型 512k/100k，flash-lite 262,144/65,536，GLM-5.3 1,000,000/100,000；补齐 Kimi-K3.2-Flash、DeepSeek-V4.1-Flash-1214、GLM-5.4。
+- 模型列表新增 `limit.input`（如 256k/80k → 158400），宿主与官方 box-agent 用同一输入预算裁剪上下文。
+- 目录缓存 TTL 改为 30 秒，聊天下一次请求就能读到商汤静默改过的长度。
+- 上下文闸门：估算输入（messages、tools、图片 payload 不计 base64、每图 4096 tokens）超过当前目录模型预算时，本地 400 `context_length_exceeded` 并提示 `/compact`，不把这次调用发给商汤；缓存判超会先重读一次目录再拦。`RACCOON_CONTEXT_GUARD=0` 可关。
+- 回归：新增 `context-guard.test.mjs` 9 项，全套 328 项（`bun test --max-concurrency 1`）全过。
+
 ## 0.2.30 · 流式超时、429 静默期、报错带模型 id
 
 - 流式不再无限等：聊天流按「首包 120 秒 / 包间空闲 300 秒」卡（`RACCOON_STREAM_FIRST_MS`、`RACCOON_STREAM_IDLE_MS` 可改），超时往流里补一条 `upstream_timeout` 错误帧再补 `data: [DONE]`，客户端能看到原因而不是一直转圈；长回答只要还在吐 token 就不会被总时长掐断。

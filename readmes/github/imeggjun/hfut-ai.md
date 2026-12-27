@@ -1,12 +1,75 @@
 # HFUT AI
 
-在 [Magpie](https://usemagpie.ai/) 或其他 OpenAI 兼容客户端中使用合肥工业大学 AI4S 平台的模型。社区维护，非学校官方客户端。
+在 [Magpie](https://usemagpie.ai/) 或任何 OpenAI 兼容客户端中使用合肥工业大学 AI4S 平台的模型。社区维护，非学校官方客户端。
+
+支持 **macOS / Windows 独立运行**（不需要 Magpie），也保留完整的 Magpie 插件模式；两种模式共用同一套本地代理、配置与登录态。
 
 **使用前请准备好学校账号和 AI4S API Key。** 学校统一认证用于访问平台，API Key 用于调用模型。两者都需要。
 
+## 独立运行（无需 Magpie）
+
+需要 Google Chrome、Node.js 22+，并按学校要求连接校园网。macOS 与 Windows 均已通过真实 Chrome + 模拟网关的端到端测试（`npm run test:e2e`），真实学校环境仍需自行验证。
+
+```bash
+# macOS / Linux
+git clone https://github.com/imeggjun/hfut-ai.git
+cd hfut-ai
+npm ci
+node bin/hfut-ai.mjs doctor --network   # 检查 Node、Chrome、校园网连通性
+node bin/hfut-ai.mjs start --daemon     # 后台启动代理（日志写入数据目录/daemon.log）
+node bin/hfut-ai.mjs login              # 打开专用 Chrome 完成学校统一认证
+node bin/hfut-ai.mjs models --api-key <AI4S_KEY>  # 查看可用模型与上限
+```
+
+Windows PowerShell 中把上述 `node` 命令直接执行即可（例如 `node .\bin\hfut-ai.mjs start --daemon`）。也可以在浏览器打开 `http://127.0.0.1:8787/login` 使用本地控制台登录 / 打开 AI4S 平台。
+
+独立模式下任意 OpenAI 兼容客户端的配置：
+
+| 设置 | 填写内容 |
+| --- | --- |
+| Base URL | `http://127.0.0.1:8787/v1` |
+| API Key | AI4S 平台签发的密钥（密钥本身，不加 `Bearer`） |
+| Model | 平台返回的原始模型 ID，例如 `GLM-5.3`，**不加** `hfut-ai/` 前缀 |
+
+常用命令：
+
+```bash
+node bin/hfut-ai.mjs status --json   # 自动从状态文件发现端口，查看登录与并发状态
+node bin/hfut-ai.mjs usage [--json]  # 查看额度，需要代理运行
+node bin/hfut-ai.mjs logs --lines 50 # 查看后台日志（已脱敏）
+node bin/hfut-ai.mjs doctor          # 排障
+node bin/hfut-ai.mjs stop            # 关闭代理和专用 Chrome，保留登录资料
+node bin/hfut-ai.mjs logout          # 清除专用 Chrome 的学校登录状态
+```
+
+### 配置与数据目录
+
+配置优先级：**命令行参数 > 环境变量 > `<数据目录>/config.json` > 默认值**。可用 `node bin/hfut-ai.mjs config show|get|set|unset|path` 管理，无需在启动终端里长期设置环境变量。
+
+```bash
+node bin/hfut-ai.mjs config set maxConcurrency 2
+node bin/hfut-ai.mjs config set loginHoldMs 180000   # 登录过期时挂起等待，登录后自动继续
+node bin/hfut-ai.mjs config set webRecovery true
+node bin/hfut-ai.mjs config set bufferChat false
+```
+
+| 配置项 | 说明 | 默认 |
+| --- | --- | --- |
+| `port` / `target` / `gateway` | 本地端口、内网目标、学校 WebVPN 网关 | `8787` / `http://172.31.243.207` / `https://webvpn.hfut.edu.cn` |
+| `chromePath` / `nodePath` | 找不到 Chrome 或 Node.js 时手动指定 | 自动探测 |
+| `bufferChat` | 缓冲完整 chat 响应以保证工具调用完整 | `true` |
+| `webRecovery` | 网页工具 400 时降级恢复 | `false` |
+| `maxConcurrency` | 代理并发上限（1-16） | `4` |
+| `loginHoldMs` | 登录过期挂起等待毫秒数（`0` 为立即 401） | `0` |
+| `watchdogMs` | 浏览器断连自动恢复检查间隔（`0` 关闭） | `30000` |
+| `logRequests` | 请求日志开关 | `true` |
+| `apiKey` | 可选：显式写入本地配置（0600）；通常建议由客户端或 Magpie 管理 | 空 |
+
+数据目录：`HFUT_AI_DATA_DIR` > `~/.local/share/hfut-ai`（macOS 新安装为 `~/Library/Application Support/hfut-ai`，已有旧目录会继续沿用）；内含独立 Chrome profile、`config.json`、`daemon.json`（运行状态）和 `daemon.log`。
+
 ## 接入 Magpie
 
-需要 Google Chrome、Node.js 22+ 和 Magpie。请按学校要求连接校园网。macOS 已通过模拟网关测试，Windows 已补充常见安装路径识别，仍需实机验证。
+需要 Google Chrome、Node.js 22+ 和 Magpie。请按学校要求连接校园网。macOS 与 Windows 均已通过模拟网关端到端测试；真实 Windows 校园网环境仍需实机验证。
 
 ### 1. 安装插件
 
@@ -49,6 +112,9 @@ magpie plugin add "$($PWD.Path)"
 | 学校会话过期，或误关登录窗口 | 在插件卡片点「切换登录窗口」，完成认证后重试。无需更换有效密钥。 |
 | 能看到模型，但对话失败 | 在平台检查该模型的调用权限、剩余额度和限流提示。 |
 | 代理版本或目标不匹配 | 确认端口上运行的是旧版 HFUT AI 后，在项目目录执行 `node bin/hfut-ai.mjs stop`，再重试。 |
+| 找不到 Chrome 或 Node.js | 运行 `node bin/hfut-ai.mjs doctor` 定位；用 `config set chromePath` / `config set nodePath` 或 `HFUT_AI_CHROME_PATH` / `HFUT_AI_NODE` 指定路径。 |
+| 登录过期导致 Agent 任务中断 | 设置 `loginHoldMs`（例如 180000）后，等待中的请求会在重新登录完成后自动继续。 |
+| 并发高时请求失败 | 调低 `maxConcurrency`（建议 1–2），并开启 `watchdogMs` 自动恢复浏览器。 |
 
 ## 长对话、工具调用与流式兼容
 
@@ -78,25 +144,12 @@ node bin/hfut-ai.mjs start
 
 ## 其他 OpenAI 兼容客户端
 
-在项目目录执行 `node bin/hfut-ai.mjs start`，按提示登录，并保持终端运行。若 Magpie 已启动代理，可直接使用以下配置。
-
-| 设置 | 填写内容 |
-| --- | --- |
-| Base URL | `http://127.0.0.1:8787/v1` |
-| API Key | AI4S 平台签发的密钥 |
-| Model | 平台返回的原始模型 ID，例如 `GLM-5.3`，不加 `hfut-ai/` |
-
-```bash
-node bin/hfut-ai.mjs status  # 检查学校登录状态
-node bin/hfut-ai.mjs usage   # 查看额度，需要代理运行
-node bin/hfut-ai.mjs stop    # 关闭代理和专用 Chrome，保留登录资料
-node bin/hfut-ai.mjs logout  # 清除专用 Chrome 的学校登录状态
-```
+独立运行方式见上文「独立运行（无需 Magpie）」。若 Magpie 已启动代理，直接用 `http://127.0.0.1:8787/v1`、AI4S 密钥与原始模型 ID（不加 `hfut-ai/` 前缀）即可。独立模式与 Magpie 模式共用同一份 `daemon.json` 状态，不会互相启动第二个代理。
 
 ## 隐私与开发
 
-代理仅监听本机 `127.0.0.1`。学校登录使用独立的 Chrome 用户目录，插件不读取日常浏览器的 Cookie。API Key 由 Magpie 或调用方管理，请勿将密钥、Cookie 或含凭据的截图提交到仓库或 Issue。
+代理仅监听本机 `127.0.0.1`，校验 Host/Origin，不读取日常浏览器的 Cookie，不使用 macOS Keychain。学校登录使用独立的 Chrome 用户目录，登录态只保存在该 profile 中。API Key 由 Magpie、调用方或可选的配置文件管理，请勿将密钥、Cookie 或含凭据的截图提交到仓库或 Issue。
 
-运行 `npm test` 检查插件和代理逻辑。运行 `npm run test:e2e` 使用真实 Chrome、模拟网关和测试凭据验证登录、四路并发、流式响应及会话恢复，无需学校账号。
+运行 `npm test` 检查插件、代理、配置与状态逻辑（33 项）。运行 `npm run test:e2e` 使用真实 Chrome、模拟网关和测试凭据验证登录、四路并发、流式响应、会话恢复、独立守护模式及状态自动发现，无需学校账号（16 项）。
 
 代码采用 [MIT 许可](LICENSE)。[校徽](assets/hfut-logo.png)来自[合肥工业大学官网](https://www.hfut.edu.cn/images/favicon.ico)，版权归学校所有。

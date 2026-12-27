@@ -1,6 +1,6 @@
 # Hindsight Memory
 
-[中文](#中文) · [English](#english) · v0.3.0 · Apache-2.0
+[中文](#中文) · [English](#english) · v0.3.1 · Apache-2.0
 
 ## 中文
 
@@ -11,7 +11,7 @@
 1. 在 Magpie 插件市场安装，或在本地仓库执行 `magpie plugin add /path/to/magpie-hindsight`。打开 **插件 → Hindsight Memory → 设置**。
 2. 填写服务根地址和已有记忆库 ID。默认使用 `http://127.0.0.1:8888` 与 `hermes`。可填写反向代理前缀，省略末尾的 `/v1`。插件不会创建库。远端需开启「允许远端连接」，建议使用 HTTPS。
 3. 选择身份验证方式，点「测试当前连接」。通过后保存。顶部的连接状态与「服务」页反映已保存的连接。服务端需允许列出目标库和读取统计。
-4. 在 **Agent** 展开工具行，分别确认召回、写入和记忆库。用「测试网关召回」验证草稿策略。模拟会把测试问题发送给 Hindsight，强制预览可临时绕过策略，不会写库或改变已保存策略。
+4. 在 **Agent** 展开工具行，分别确认召回、写入和记忆库。用「测试网关召回」检查草稿。默认按所选 Agent 的召回策略执行，也可以只在本次测试中忽略策略。只有执行查询时才会发送问题，不会写入记忆或更改已保存的策略。
 
 ### API 密钥
 
@@ -65,7 +65,7 @@
 ### 查看记忆与诊断
 
 - **记忆库** 可浏览记忆、文档、心智模型、指令、知识页面和后台任务。语义召回和反思问答需要主动提交。反思会调用模型，可能产生费用。会话列表只展示 ID、计数、时间和检查状态。会话活动按时间聚合，不拉取会话正文。
-- **活动** 中的命中率以实际发起的网关召回为分母。原生接管、复用与跳过均单独记录。写入已提交后还要看后台任务结果。
+- **活动** 只统计插件观察到的请求。命中率以实际发起的网关召回为分母。网关让给原生处理的次数不能证明原生召回成功。原生日志样本单独展示，只按 Agent 筛选。网关跳过召回不会计为写入失败。写入是否完成请查看后台任务。
 - **服务** 分开显示 API、数据库、记忆库任务和模型检查。连接正常时模型授权仍可能失效。仅在确认「测试模型」后才主动探测写入、整理、反思模型，可能产生费用。若模型授权失败，请检查供应商套餐与 Hindsight 启动环境，避免连续重试。
 
 | 参考接口 | 会话列表 | 会话活动 |
@@ -78,7 +78,17 @@
 
 ### 本机维护
 
-Windows 下，仅当已保存连接指向无密钥的本机 HTTP 8888 且没有代理路径时，工作台才提供本机维护。Docker、远端、其他端口及带认证的部署请通过部署方维护。Web 控制台优先使用 9999，无法绑定时尝试 19999。工作台自身默认使用 3482，冲突时可在启动页改端口。 普通状态检查只读取本机状态。「检查更新」会访问 PyPI 和 npm，「更新选项」会显示安装计划。
+**Web 控制台**在各页顶部，可以直接刷新状态、启动、打开或停止。关闭浏览器标签页后 Web 服务仍会运行。停止 Web 只关闭插件启动的网页服务，Hindsight API 仍可处理召回和写入。
+
+| 用途 | 默认端口 | 如何排查 |
+| --- | --- | --- |
+| 插件工作台 | 3482 | 打不开工作台时，在插件启动页重试或更换工作台端口。 |
+| Hindsight Web 控制台 | 9999，备用 19999 | 网页暂未就绪时先刷新。其他程序启动的 Web 请到原启动器停止。 |
+| Hindsight API | 8888 | 网页可用但没有连上 API 时，检查「服务」中的 API、数据库和默认记忆库。 |
+
+工作台只管理 Windows 本机免密 HTTP 8888、没有代理路径的连接，始终以已保存的设置为准。Docker、远端、其他端口及带认证的部署请在原部署环境管理。首次手动启动 Web 可能从 npm 下载控制台。平时检查状态不会查询软件源。「服务 → 检查更新」会访问 PyPI 和 npm，「查看更新方案」同时说明 API 和 Web 的更新范围。
+
+Windows 可能在 Magpie 重载插件时一并结束 Web。只要仍是同一次 Magpie 运行，插件确认旧宿主和所管理的 Web 都已退出，且原端口可用，就会尝试用本机已有安装恢复一次。手动停止后不会恢复。退出并重新打开 Magpie、无法核实进程归属或端口被占用时，请检查顶部提示。插件不会按端口强行关闭进程，也不设置开机自启。
 
 更新前请备份数据库、启动配置和 Python 环境。本机 API 助手识别 `Hindsight_Server` 计划任务与虚拟环境，预检依赖并拒绝替换 GPU 栈或其他已安装的非目标依赖。若可执行文件被占用，请在「服务」核实安装目录和维护命令，再由管理员执行。无法核实进程归属时请通过原部署方式更新。升级后分别检查运行版本、数据库、记忆库与模型。
 
@@ -87,6 +97,8 @@ Windows 下，仅当已保存连接指向无密钥的本机 HTTP 8888 且没有�
 Install **one** copy of the gateway plugin from Magpie or run `magpie plugin add /path/to/magpie-hindsight` from a checkout. Use an existing bank on your Hindsight HTTP server. Defaults are `http://127.0.0.1:8888` and `hermes`. Capture is disabled by default. Auto mode evaluates native recall and capture independently. Check the Agent panel before overriding uncertain detection.
 
 Under **设置** enter the base URL without the trailing API suffix `/v1`. Remote hosts require `allowRemote`. Use HTTPS. For Bearer authentication, set both `MAGPIE_HINDSIGHT_API_URL` and `MAGPIE_HINDSIGHT_API_KEY` in the Magpie process environment, restart Magpie and select 环境变量. Inline `api_key` values are rejected. Migrate any legacy key to the environment, verify the connection and save to remove the old field. The service URL must match the environment including its proxy path. Authenticated saves, endpoint changes and switching to anonymous access revalidate the selected banks. These credentials authenticate Hindsight HTTP requests. Provider keys belong in the server configuration.
+
+The **Web 控制台** bar is available on all panels. The plugin workbench (3482), Web dashboard (9999 or 19999) and API (8888) are separate services. Stopping a plugin-managed dashboard leaves the API running. If a Windows plugin-host reload takes the dashboard down during the same Magpie session, the plugin can try to restore it once on its original port using the installed package. Explicit stops and app restarts do not trigger recovery.
 
 **记忆库** offers read-only browsing, semantic recall and explicit Reflect requests. Session lists require API support. Activity aggregation requires a verified 1.4+ API with sessions enabled. **活动** separates gateway requests, reuse, native ownership and submitted writes. **服务** shows connection status separately from the optional provider probe. Reflect and confirmed model tests may incur charges. The Windows maintenance UI is restricted to unauthenticated local HTTP on port 8888. Back up your deployment before updating it. A matching tool result can restore the current turn after compaction. Replay defaults to 8 memory blocks and 16,384 UTF-8 bytes. Reuse in the activity panel does not measure provider cache hits.
 
