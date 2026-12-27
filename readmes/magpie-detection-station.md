@@ -32,7 +32,7 @@
 - **也测任意外部接口**：填 Base URL / API Key / 模型 / 声明型号，直接测外部中转站（New API、One API、各种 OpenAI / Anthropic 兼容中转都行）。Key 只在本次请求里转发给本机检测站，不落盘、不回显。
 - **17 个检测项目按型号推荐**：从检测站读取项目清单与参考库支持情况（`exact` 有该型号参考样本 / `generic` 通用 / `family` 仅同族 / `none` 无样本），按型号默认勾选推荐项目；高成本项目、多项目或非快速强度会二次确认。
 - **页面工作台**：选择提供商/模型，查看逐项状态（等待 / 运行 / 完成 / 失败 / 已取消）、耗时与摘要；可随时停止检测；完成后自动刷新报告库。
-- **报告库与复核**：默认只统计/展示“有效报告”（排除标记为误报的报告），支持按复核标记、项目、判定、关键词筛选，查看报告正文，设置 **误报 / 已复核** 标记与备注。
+- **报告库与复核**：默认只统计/展示“有效报告”（排除标记为误报的报告），优先用检测站给出的结论（未见异常 / 存疑 / 有问题 / 无法判定 / 不适用）筛选，支持按复核标记、项目、结论、关键词筛选，列表底部可“显示更多”（首屏 30 份，每次 +50，最多 300 份）；打开报告后先看**通俗结论卡**、关键指标、逐项结果和排版后的 Markdown 正文，原始 JSON / Markdown 收在“查看原始报告（技术细节）”里，设置 **误报 / 已复核** 标记与备注。
 - **给 Agent 的 MCP 工具**：8 个工具出现在 Magpie 的插件工具服务器（`http://127.0.0.1:3425/mcp/magpie/tools`）里，所有可接入的 Agent 都能调用。
 
 ## 17 个检测项目
@@ -65,7 +65,7 @@
 magpie plugin add magpie-detection-station
 ```
 
-或者在 Magpie 里打开 **插件 → 发现**，搜索 `magpie-detection-station`、`detection`、`relay`、`model` 或「检测站」，在 **npm 上的插件** / **非官方插件 · GitHub** 里找到 **检测站 Detection Station** 点安装。
+或者在 Magpie 里打开 **插件 → 发现**，搜索 `magpie-detection-station`、`detection`、`relay`、`model` 或「检测站」，在 **npm 上的插件** / **非官方插件 · GitHub** 里找到 **检测站** 点安装。
 
 也可以直接指定 GitHub 仓库（仓库带 `magpie-plugin` topic）：
 
@@ -81,9 +81,9 @@ magpie plugin add github:lianghua1/magpie-detection-station
 magpie plugin add D:\magpie-detection-station
 ```
 
-安装后在 Magpie 的插件页面打开 **检测站**（侧栏插件分组），或右键某个提供商选择 **用检测站检测**（会预选该提供商并打开工作台）。
+安装后在 Magpie 的插件页面打开 **检测站**（侧栏插件分组）即可进入工作台，在页面里选择要检测的提供商/模型或外部接口。
 
-> 在 Magpie 的「已安装」里，插件行会显示「页面 / 工具」标签和一句自动生成的提示：“为侧边栏添加一个页面；运行本地服务，可读取本地文件，包括你的 Agent 会话”。这是 Magpie 对所有**带本地页面服务**的插件统一显示的说明（因为工作台会监听 `127.0.0.1:43882`）。本插件实际只读取你配置的检测站与 Magpie 网关地址，不读取 Agent 会话；权限只声明了 `providers:list`。
+> 在 Magpie 的「已安装」里，插件行会显示「页面 / 工具」标签和自动生成的提示：“为侧边栏添加一个页面；运行本地服务，可读取本地文件，包括你的 Agent 会话”。这是 Magpie 对所有**带本地页面服务**的插件统一显示的说明（因为工作台会监听 `127.0.0.1:43882`）。本插件实际只读取你配置的检测站与 Magpie 网关地址，不读取 Agent 会话，也不读取 Magpie 的提供商名单或凭据。
 
 ## 前置条件
 
@@ -101,7 +101,8 @@ magpie plugin add D:\magpie-detection-station
 2. 打开 **检测站** 页面。顶部两个状态胶囊会显示 `检测站在线` / `Magpie 网关在线`。
 3. 在“发起检测”里选择提供商，再从 `/v1/models` 与账号模型列表中选一个模型（也可以直接在“模型 ID”里手填 `provider/model` 或路由组 `auto/...`）。
 4. 插件会调用检测站的 `/api/detect/support`，自动按型号勾选推荐项目；按需调整项目、协议（自动 / OpenAI / Anthropic）、强度（快速 / 标准 / 完整）和声明型号。
-5. 点击 **开始检测**。检测站会异步执行，页面每 1.5 秒刷新进度；完成后在“报告库”里查看报告正文、写备注或标记误报/已复核。
+5. 点击 **开始检测**。检测站会异步执行，页面每 1.5 秒刷新进度；完成后在“报告库”里按复核标记 / 项目 / 结论 / 关键词筛选，报告超过首屏 30 份时点列表下方 **显示更多** 继续加载（最多 300 份）。点开报告会先显示通俗结论卡（结论、风险、评分、需要注意的问题）、关键指标、逐项结果；Markdown 报告会排版成标题 / 表格 / 列表，原始内容收在底部“查看原始报告（技术细节）”里。可写备注或标记误报 / 已复核。
+6. 工作台“发起检测”里填写的模型 ID 会经检测站查询参考库支持情况；换模型或切换 Magpie 网关 / 外部接口后会立即重新查询并刷新推荐项目（手动改过勾选后不会再自动覆盖，可点 **按型号推荐** 恢复）。
 
 > **额度提示**：通过 Magpie 网关检测会用 Magpie 的账号向真实上游发请求，消耗对应额度；默认强度为“快速”。同一轮检测内部最多同时运行 6 个项目（由检测站控制），同时最多存在 2 个检测会话。
 
@@ -111,7 +112,7 @@ magpie plugin add D:\magpie-detection-station
 
 ### 让 Agent 调用检测
 
-安装插件后，8 个工具会出现在 Magpie 的插件工具服务器里，Agent 可以直接调用（例如对 Agent 说“用检测站测一下 `a6api/grok-4.6`”）。也可以把 MCP 地址 `http://127.0.0.1:3425/mcp/magpie/tools` 加到支持 MCP 的 Agent 里。
+安装插件后，8 个工具会出现在 Magpie 的插件工具服务器里，Agent 可以直接调用（例如对 Agent 说“用检测站测一下 `auto/deepseek-v4.1-flash-1214`”）。也可以把 MCP 地址 `http://127.0.0.1:3425/mcp/magpie/tools` 加到支持 MCP 的 Agent 里。
 
 | 工具 | 作用 |
 |---|---|
@@ -120,7 +121,7 @@ magpie plugin add D:\magpie-detection-station
 | `detect_start` | 发起一轮检测（异步，立即返回 `runId`）；默认经 Magpie 网关，也可 `source=external` |
 | `detect_status` | 查询检测状态与逐项进度（可带 `runId`） |
 | `detect_cancel` | 停止正在运行的检测 |
-| `reports` | 查询报告库摘要（默认排除误报，可按项目/判定/关键词筛选） |
+| `reports` | 查询报告库摘要（默认排除误报，可按项目/结论/关键词筛选） |
 | `report` | 读取单份报告正文（可限制返回字符数） |
 | `flag` | 设置报告的 `reviewed` / `ignore` 标记与备注 |
 
@@ -157,7 +158,7 @@ magpie plugin options magpie-detection-station '{"port":43882,"stationUrl":"http
 
 ## 安全与边界
 
-- **不读 Magpie 密钥**：只调用 Magpie 网关的模型目录接口（`/v1/models`、`/v1/magpie/accounts?models=full`，返回的都是模型元数据与账号展示名）；页面只通过 `magpie.permissions` 声明的 `providers:list` 读取提供商名称列表用于显示数量。不读取 `providers.json`、`plugin-auth.json` 等凭据文件。
+- **不读 Magpie 密钥**：只调用 Magpie 网关的模型目录接口（`/v1/models`、`/v1/magpie/accounts?models=full`，返回的都是模型元数据与账号展示名）；不读取 `providers.json`、`plugin-auth.json` 等凭据文件，也不声明任何读取 Magpie 数据的页面权限。
 - **外部 API Key 不落盘**：仅用于当次检测请求，转发给本机检测站后不保存；检测站的报告本身不会包含 Key。
 - **网络边界**：工作台只连接你配置的检测站与 Magpie 网关（默认回环），不加载任何外部脚本 / 字体 / 统计。
 - **检测结果含义**：检测站报告是模型指纹、协议一致性、计费与能力题目的综合线索，不等于数学意义上的身份证明；请结合报告内容与复核标记使用。
@@ -216,14 +217,15 @@ Magpie 插件 · Magpie plugin · AI 中转站检测 · API 中转站检测 · �
 仓库零运行时依赖（只需要 Bun，Magpie 自带宿主）：
 
 ```sh
-bun test tests/      # 17 个单元/集成测试
+bun test tests/      # 25 个单元/集成测试
 bun run check        # 发布前自检
 npm pack --dry-run   # 查看 npm 包内容
 ```
 
 - `tests/unit.test.mjs`：配置解析、URL 校验、报告筛选、检测请求构造、路径/来源安全等纯逻辑测试。
 - `tests/service.test.mjs`：起一个临时回环工作台服务，验证 token / Host / Origin 防护、设置读写、以及使用假的检测站/网关桩验证 `health`、`catalog`、`projects`、`start/status/cancel`、`reports/report/meta` 与工具函数。
-- `tests/check.mjs`（`bun run check`）：发布前自检——`package.json` 的 `magpie` 元数据、页面服务端口、`providers:list` 权限、8 个工具契约，以及运行时代码不引用 Magpie 凭据文件。
+- `tests/report-view.test.mjs`：报告详情渲染——结论卡、关键指标、逐项结果、Markdown 排版、无结论时的回退，以及 XSS 转义。
+- `tests/check.mjs`（`bun run check`）：发布前自检——`package.json` 的 `magpie` 元数据（精简的 summary、无额外权限/动作声明）、各文件版本号一致性、页面服务端口、8 个工具契约，以及运行时代码不引用 Magpie 凭据文件。
 
 ### 目录结构
 
@@ -235,7 +237,7 @@ lib/magpie.mjs         读取 Magpie 网关模型目录
 lib/tools.mjs          8 个 MCP 工具定义
 lib/server.mjs         回环工作台服务、静态资源与 /api 路由
 page/                  Magpie 页面壳（探测并跳转到工作台 / 设置表单）
-ui/                    工作台页面与前端逻辑（原生 HTML/CSS/JS）
+ui/                    工作台页面与前端逻辑（原生 HTML/CSS/JS，report-view.js 负责报告排版）
 tests/                 单元与集成测试
 ```
 

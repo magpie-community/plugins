@@ -115,6 +115,7 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `key` | 密钥、多账号或密钥池 |
 | `headers` | 固定上游请求头，全局 < 模板 < 供应商按名称覆盖；签到请求同样沿用 |
 | `models` | 模型列表与别名；省略时从上游获取 |
+| `enableImageReadTool` | 将用户粘贴或上传的图片作为 `view_image` 工具结果发送，默认关闭。上游需支持在工具结果中接收图片 |
 | `maxMessages` | 消息数上限，`0` 或省略时关闭 |
 | `compactionMode` | 消息超限后使用 Responses 原生压缩（`responses`）、模型压缩（`model`）或本地打包（`pack`）。省略时按顺序尝试，`off` 关闭消息超限压缩 |
 | `maxRequests` | 每个上游会话 ID 的调用次数上限，`0` 或省略时关闭轮换 |
