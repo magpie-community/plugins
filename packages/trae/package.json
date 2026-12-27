@@ -15,7 +15,8 @@
     "opencode.mjs",
     "opencode2.mjs",
     "README.md",
-    "THIRD_PARTY_NOTICES.md"
+    "THIRD_PARTY_NOTICES.md",
+    "LICENSES"
   ],
   "keywords": [
     "opencode",

@@ -153,7 +153,8 @@ const declaredTools = (req) => new Map(offeredOf(req ?? {}).map((fn) => [fn.name
 // of earlier "[Assistant called tool ...]" records the model sometimes
 // imitates that bare form and the client sees a turn with no tool call.
 // Trae-mouth's native_v5 measured 5/5 failing turns like that before this
-// rule and 6/6 working with it.
+// rule and 6/6 working with it; the wording is adapted from it (Apache-2.0,
+// THIRD_PARTY_NOTICES.md).
 function toolRule(tools) {
   const first = [...tools.values()][0]
   const name = String(first?.name || "ToolName").trim() || "ToolName"
@@ -575,6 +576,7 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
   // the model used a bare tool name instead of ToolSearch -> DeferExecuteTool
   const REJECT_ROUNDS = 2
   let saidText = false // any non-blank answer text written so far
+  let reasoned = false // any reasoning so far
   let thinkRounds = 0 // rounds in a row that reasoned and wrote nothing
   let toolRounds = 0 // follow-ups after a refused / missing tool call
   // continueTurn asks the same conversation to go on after a round that
@@ -634,7 +636,8 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
         // a bare-name tool call v5 refused: the refusal rides that call's
         // history entry, with the tool's name as its source
         const src = String(d.history?.source ?? "").trim()
-        if (src && !roundRejected.includes(src) && /not available in given tool list/i.test(String(d.history?.messages ?? ""))) {
+        const said = typeof d.history?.messages === "string" ? d.history.messages : JSON.stringify(d.history?.messages ?? "")
+        if (src && !roundRejected.includes(src) && /not available in given tool list/i.test(said)) {
           roundRejected.push(src)
         }
         continue
@@ -642,7 +645,10 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
       // text and reasoning stream on as they arrive (a reader waiting on
       // the first token gets it at once, not at the end of the turn)
       if (event === "reasoning_delta") {
-        if (typeof d.delta === "string" && d.delta) yield { event: "output", data: { reasoning_content: d.delta } }
+        if (typeof d.delta === "string" && d.delta) {
+          reasoned = true
+          yield { event: "output", data: { reasoning_content: d.delta } }
+        }
         continue
       }
       if (event === "output_text_delta") {
@@ -759,16 +765,14 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
       yield { event: "error", data: { code: null, message: `Trae CN v5 called a tool this client did not declare: ${names}` } }
       return
     }
-    // a round that reasoned and stopped with no answer text and no tool
-    // call is not an answer (plugins#2961): ask the conversation to go on,
-    // as the v3 path does with THINK_ON. A reply that still wrote nothing
-    // after THOUGHT_ROUNDS falls through as before, the empty reply left
-    // for the gateway to see and fail over on.
     // a bare-name tool call v5 refused (or a tool_calls finish with no call
     // parsed at all): the client would see a turn that stopped with no tool
     // call. Ask the same context to make the call through ToolSearch ->
     // DeferExecuteTool, as Trae-mouth's native_v5 retries with a reminder.
-    if (!real.length && (roundRejected.length || finish === "tool_calls") && toolRounds < REJECT_ROUNDS) {
+    // Only when the client has tools, or the model is told to use one that
+    // isn't there; and a round that went on after the refusal to write its
+    // answer and stop is an answer, not to be written a second time.
+    if (!real.length && tools.size && (finish === "tool_calls" || (roundRejected.length && !saidText)) && toolRounds < REJECT_ROUNDS) {
       toolRounds++
       const named = roundRejected.slice(0, 3)
       const text = named.length
@@ -781,7 +785,12 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
         continue
       }
     }
-    if (!real.length && !saidText && finish !== "tool_calls" && thinkRounds < THOUGHT_ROUNDS) {
+    // a round that reasoned and stopped with no answer text and no tool
+    // call is not an answer (plugins#2961): ask the conversation to go on,
+    // as the v3 path does with THINK_ON. A reply that still wrote nothing
+    // after THOUGHT_ROUNDS, or one with no reasoning in it either, is left
+    // empty as before, for the gateway to see and fail over on.
+    if (!real.length && !saidText && reasoned && finish !== "tool_calls" && thinkRounds < THOUGHT_ROUNDS) {
       thinkRounds++
       const next = await continueTurn()
       if (next) {

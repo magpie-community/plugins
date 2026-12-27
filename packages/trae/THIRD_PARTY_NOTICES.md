@@ -1,7 +1,8 @@
 # Third-party notices
 
 This package is MIT-licensed. Part of `agentv3.mjs` is ported from another
-MIT-licensed project, whose notice follows.
+MIT-licensed project, and part of `v5bridge.mjs` is adapted from an
+Apache-2.0 one. Their notices follow.
 
 ## shuishuipingan/trae2api-hub
 
@@ -32,3 +33,16 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## taylorpelisse/Trae-mouth
+
+- https://github.com/taylorpelisse/Trae-mouth, `app/upstream/native_v5.py`
+- The wording of the tool rule at the end of a v5 prompt (`toolRule`, from
+  `TOOL_PROTOCOL_RULE`), how a refused call is told apart in the history
+  events, and the reminder sent after one (from `retry_rule`).
+- Changed here: rewritten in JavaScript, tools go by the client's own names,
+  the example uses the first declared tool, and the reminder is a follow-up
+  message on the same context.
+
+Licensed under the Apache License, Version 2.0. Its text is in
+`LICENSES/Apache-2.0.txt`.

@@ -559,3 +559,43 @@ test("a bare-name tool call v5 refuses is asked again through ToolSearch", async
   expect(JSON.parse(call[0].function.arguments)).toEqual({ command: "ls" })
   expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "tool_calls" } })
 })
+
+test("a round is asked on only when there is something to ask for", async () => {
+  // no tools declared, an answer already written, or nothing reasoned: a
+  // follow-up would name tools the client hasn't got, write the answer
+  // twice, or tell the model it reasoned when it didn't
+  const tools = [{ type: "function", function: { name: "bash", description: "run a shell command", parameters: { type: "object", properties: { command: { type: "string" } } } } }]
+  const refused = ["history", { history: { history_id: "h2", source: "bash", messages: "Tool's name bash is not available in given tool list" } }]
+  const cases = [
+    { say: "no tools", events: [refused, ["request_completion", { status: "completed", finish_reason: "tool_calls" }]], finish: "tool_calls" },
+    { say: "answered after the refusal", tools, events: [refused, ["output_text_delta", { delta: "the answer" }], ["request_completion", { status: "completed", finish_reason: "stop" }]], finish: "stop", text: "the answer" },
+    { say: "nothing at all", tools, events: [["request_completion", { status: "completed", finish_reason: "stop" }]], finish: "stop" },
+  ]
+  for (const c of cases) {
+    f = fakeTrae()
+    f.route(V5, () => answered("a second answer"))
+    const site = { ...SITE, hosts: { billing: f.origin } }
+    const v5 = v5Request({ model: "glm-5.3-flash", messages: HI, tools: c.tools }, A, site, "glm-5.3-flash", {})
+    const ev = await collect(sse([["context_config", { context_id: "ctx_1" }], ...c.events]), v5, { site, req: { tools: c.tools }, tools: c.tools ?? [] })
+    expect([c.say, v5asked().length]).toEqual([c.say, 0])
+    expect(ev.filter((e) => e.event === "output" && e.data.response).map((e) => e.data.response).join("")).toBe(c.text ?? "")
+    expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: c.finish } })
+    f.close()
+  }
+})
+
+test("a refusal whose history entry is an object, with nothing written, is asked again", async () => {
+  f = fakeTrae()
+  f.route(V5, () => answered("the answer"))
+  const tools = [{ type: "function", function: { name: "bash", description: "run a shell command", parameters: { type: "object", properties: {} } } }]
+  const site = { ...SITE, hosts: { billing: f.origin } }
+  const v5 = v5Request({ model: "glm-5.3-flash", messages: HI, tools }, A, site, "glm-5.3-flash", {})
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["history", { history: { history_id: "h1", source: "bash", messages: [{ role: "tool", content: "Tool's name bash is not available in given tool list" }] } }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5, { site, req: { tools }, tools })
+  expect(v5asked()).toHaveLength(1)
+  expect(body5(v5asked()[0]).input.user_message.messages[0].text_content).toContain("bash")
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
+})

@@ -762,18 +762,18 @@ the stream's `context_id` and `history_id_list`, and unwraps the calls as
 the task's are (0.2.98). Text and reasoning reach the agent as their deltas
 arrive. A round that reasoned and stopped with no answer text and no tool call
 is asked again on the same conversation with a follow-up user message, at most
-three times (0.2.100), instead of ending as an empty reply. With tools declared,
-the prompt ends with the two-step `ToolSearch` -> `DeferExecuteTool` form: v5
-refuses a tool called by its bare name without a `tool_call_delta` (only a
-`Tool's name X is not available in given tool list` result in the next history,
-finish `tool_calls`), which reached the agent as a stop with no tool call. A
-round refused that way, or a `tool_calls` finish with no call parsed, is asked
-again on the same context with that reminder, at most twice (0.2.100). v5 routes by the
-agent the request is asked as (`solo_agent`,
-`chat_v3`, `solo_work_lite`, …): a model the request's function refuses with
-`500 5900000` is asked as the next function that lists it, `solo_agent`
-first. A host that answers `404` to `v5/generate` still gets its v3
-`llm_utils_chat`, and isn't asked on v5 again in that turn.
+three times (0.2.100), instead of ending as an empty reply. With tools
+declared, the prompt ends with the two-step `ToolSearch` -> `DeferExecuteTool`
+form: v5 refuses a tool called by its bare name without a `tool_call_delta`
+(only a `Tool's name X is not available in given tool list` result in the next
+history, finish `tool_calls`), which reached the agent as a stop with no tool
+call. A round refused that way, or a `tool_calls` finish with no call parsed,
+is asked again on the same context with that reminder, at most twice (0.2.100).
+v5 routes by the agent the request is asked as (`solo_agent`, `chat_v3`,
+`solo_work_lite`, …): a model the request's function refuses with `500 5900000`
+is asked as the next function that lists it, `solo_agent` first. A host that
+answers `404` to `v5/generate` still gets its v3 `llm_utils_chat`, and isn't
+asked on v5 again in that turn.
 
 The tools a request offers are the ones it declares, only the named one when
 `tool_choice` names it, and none with `"none"`. A `DeferExecuteTool` call for
