@@ -20,6 +20,7 @@ import { documentRefusal, documentText } from "./documents.mjs"
 import { ensureGeminiArrayItems } from "./array-items.mjs"
 import { expandToolSchema } from "./tool-schema.mjs"
 import { processExists } from "./proc.mjs"
+import { strangersPath } from "./unc.mjs"
 import { fitTools } from "./tool-budget.mjs"
 import { cloakUser, DEFAULT_SLASH_COMMANDS, defuseSlashCommands, hint, outgoing, restoreSlashCommands, turnsAway } from "./cloak.mjs"
 import { modelUsageCursor, modelUsageAfter, sessionDbPath } from "./step-usage.mjs"
@@ -12945,17 +12946,19 @@ function unquotedDirectory(value) {
   return value.replace(/^[`'"]+|[`'"]+$/g, "")
 }
 
-function workDirectory(directory) {
+export function workDirectory(directory, platform = process.platform, stat = fs.statSync) {
   if (!directory) return null
   let candidate = directory
-  if (process.platform === "win32" && candidate.startsWith("/")) {
+  const paths = platform === "win32" ? path.win32 : path.posix
+  if (platform === "win32" && candidate.startsWith("/")) {
     const wsl = /^\/mnt\/([a-zA-Z])(?:\/(.*))?$/.exec(candidate)
     if (!wsl) return null
     candidate = `${wsl[1].toUpperCase()}:\\${(wsl[2] || "").replace(/\//g, "\\")}`
   }
-  if (!path.isAbsolute(candidate)) return null
+  // a share of a computer that is not the user's own is not looked at
+  if (!paths.isAbsolute(candidate) || strangersPath(candidate, { platform })) return null
   try {
-    if (fs.statSync(candidate).isDirectory()) return path.resolve(candidate)
+    if (stat(candidate).isDirectory()) return paths.resolve(candidate)
   } catch {}
   return null
 }

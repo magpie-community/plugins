@@ -4,6 +4,7 @@
 // `agy acp` sessions.
 import fs from "node:fs"
 import path from "node:path"
+import { strangersPath } from "./unc.mjs"
 import { OneshotAgyError, runOneshotAgySession } from "./oneshot-acp.mjs"
 
 export const IMAGE_MODEL_ID = "gemini-3.1-flash-image"
@@ -355,7 +356,7 @@ export function buildImagePrompt({ prompt, ratio, refPaths }) {
 }
 
 function isInsideDir(candidatePath, baseDir) {
-  if (typeof candidatePath !== "string" || !candidatePath.trim() || !baseDir) return false
+  if (typeof candidatePath !== "string" || !candidatePath.trim() || !baseDir || strangersPath(candidatePath.trim())) return false
   const win = process.platform === "win32" || /^[A-Za-z]:[\\/]/.test(baseDir)
   const p = win ? path.win32 : path.posix
   const resolveCanonical = (v) => {

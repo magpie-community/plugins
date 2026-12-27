@@ -4079,6 +4079,33 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     expect(pastes("C:\\a\\d.png", "win32").length).toBe(1)
   })
 
+  test("a path on a stranger's computer is not looked at on Windows, nor pasted whole", () => {
+    const looked = []
+    const exists = (f) => { looked.push(f); return f.endsWith("here.png") }
+    const strip = (p) => p.replace(/^\x1b\[200~|\x1b\[201~$/g, "")
+    const said = (t) => textPastes(t, "C:\\w", "win32", exists).map((p) => p.replace(/\x1b\[0+;0+;(\d+);0*1;0+;0*1_/g, (_, n) => String.fromCharCode(Number(n))).replace(/\x1b\[0+;0+;\d+;0+;0+;0*1_/g, "")).map(strip)
+    for (const [t, first] of [
+      ["\\\\evil.example\\share\\x.png", "\\\\"],
+      ["//evil.example/share/x.png", "//"],
+      ['"\\\\evil.example\\share\\x y.png"', '"\\\\'],
+      ["\\\\evil.example\\share\\x.png what is it", "\\\\"],
+      ["\\\\evil.example\\share\\x.png\nwhat is it", "\\\\"],
+      ["here.png \\\\evil.example\\share\\x.png", "here.png \\\\"],
+      ["here.png\n\\\\evil.example\\share\\x.png", "here.png\n\\\\"],
+      ["file://evil.example/share/x.png", "file://"],
+      ["\\\\?\\UNC\\evil.example\\share\\x.png", "\\\\"],
+    ]) {
+      looked.length = 0
+      expect(said(t), t).toEqual([first, t.slice(first.length)])
+      // here a whole line is asked of as one path too, a drive's
+      expect(looked.filter((f) => /^(?:[\\/]{2}|file:|.*evil\.example)/.test(f) && !/here\.png /.test(f)), t).toEqual([])
+    }
+    expect(said("what is \\\\evil.example\\share\\x.png")).toEqual(["what is \\\\evil.example\\share\\x.png"])
+    looked.length = 0
+    textPastes("//evil.example/share/x.png", "/w", "darwin", exists)
+    expect(looked).toContain(path.resolve("/w", "//evil.example/share/x.png"))
+  })
+
   test("the paste of paths is split at 20 lines, each a bracketed paste of its own", () => {
     const files = Array.from({ length: 45 }, (_, i) => `/t/a/image-${i + 1}.png`)
     const pastes = attachmentPastes(files, "darwin")

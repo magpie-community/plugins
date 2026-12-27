@@ -937,6 +937,10 @@ export async function createBridgeKit(options = {}) {
     else if (key === "./agy-version.mjs") {
       const file = path.join(REPO_DIR, "agy-version.mjs")
       module = sourceModule(file, "", pathToFileURL(file).href)
+    }
+    else if (key === "./unc.mjs") {
+      const file = path.join(REPO_DIR, "unc.mjs")
+      module = sourceModule(file, "", pathToFileURL(file).href)
     } else if (key.startsWith("node:")) module = builtinModule(key, overrides[key])
     else throw new Error(`testkit: 未登记的依赖 ${specifier}`)
     cache.set(key, module)
