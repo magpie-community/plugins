@@ -736,6 +736,66 @@ all their prompts, so its cache is taken at the first prompt's share.
 `MAGPIE_TRAE_DEBUG=1` logs each task asked, how it answered and how its reply
 ended.
 
+### Trae CN's v5 channel (0.2.98)
+
+From 2026-12-26 04:41 CST Trae CN answers 4011 `access_rejected [U002]` to
+both v3 endpoints — `llm_utils_chat` and `create_agent_task` — on every
+account reported (plugins#2998), while its own app keeps chatting on the same
+account. The 3.4.44 app chats on `POST /api/agent/v5/generate` (the billing
+host `api5-normal.mchost.guru`), with its body sealed as the agent task's
+is: AES-256-GCM under the client's key, its first 8 bytes XORed with a
+random salt sent hex as `x-request-pin`, a 12-byte nonce, the request time
+(`x-requested-at`, seconds) as the additional data, and the body
+`base64(nonce || ciphertext || tag)`. v5 takes no `X-Helios` / `X-Medusa`;
+it checks the app version headers (`3.4.44`, code `20261222`) — a wrong pair
+is `500 5900000`.
+
+So a `trae-cn` chat is now asked on v5 first (`v5bridge.mjs`); the
+conversation goes as one user message in an agent-run envelope captured
+from the 3.4.44 app (`v5template.json`; the account, prompt, time, model and
+tools are filled in per request). `reasoning_effort_level` takes `light` /
+`high` / `extra_high` for low/minimal, medium/high and max/xhigh; the
+client's tools go as the MCP server `client`'s deferred tools, which the
+model loads through `ToolSearch` and calls through `DeferExecuteTool`. The
+bridge answers each `ToolSearch` round itself and continues the turn with
+the stream's `context_id` and `history_id_list`, and unwraps the calls as
+the task's are (0.2.98). Text and reasoning reach the agent as their deltas
+arrive. v5 routes by the agent the request is asked as (`solo_agent`,
+`chat_v3`, `solo_work_lite`, …): a model the request's function refuses with
+`500 5900000` is asked as the next function that lists it, `solo_agent`
+first. A host that answers `404` to `v5/generate` still gets its v3
+`llm_utils_chat`, and isn't asked on v5 again in that turn.
+
+The tools a request offers are the ones it declares, only the named one when
+`tool_choice` names it, and none with `"none"`. A `DeferExecuteTool` call for
+a name that isn't declared goes back to the agent under that name, never as
+a tool with a similar one. `max_tokens` isn't sent on v5.
+
+Pictures go up to Trae's store as the agent task's do (above), once a turn,
+and the message names them by id. When one can't go up, none is sent and the
+text says at each place that there was an image the model can't see.
+
+A turn that makes no progress for 120 s — only `progress_notice` or silence —
+ends with a `400` `V5_STALL` instead of holding the request open;
+`MAGPIE_TRAE_V5_STALL_MS` overrides the wait. Two hidden entries,
+`Doubao_1_6` and `doubao-for-auto`, are aliases of `Doubao-Seed-Code` and
+are asked as it; seven hidden entries that are not chat models (auto-routing
+channels and sub-agent models) are no longer listed.
+
+v5 compacts a prompt past ~190k input tokens, and refuses with `4026` "no
+consumed history prefix available for compaction" when the request has no
+server-side history — as a flattened v5 turn never has. The bridge keeps a
+flattened prompt under 180k input tokens (`MAGPIE_TRAE_V5_INPUT_TOKENS`
+overrides it): the oldest turns are dropped, the first message kept beside
+the newest unless it alone takes a quarter of the room, and a single message
+over the budget keeps its tail beside the system's text. The model is told that earlier messages, or
+the start of the message, were omitted. `4026` answers `400`, not a retried
+`502`.
+
+A v5 turn carries `token_usage` like the task's; the task's settlement read
+of credits is not made on v5 yet, so a v5 turn shows the stream's own count
+but not Trae's credits or cache_read.
+
 ### When an ask doesn't become an answer
 
 An ask that never becomes an answer is asked again, up to three asks
