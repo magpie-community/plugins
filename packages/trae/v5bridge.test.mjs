@@ -376,3 +376,81 @@ test("sealV5 puts the salt in the pin header's key and the time in the AAD", () 
   expect(headers["x-requested-at"]).toBe(sealed.at)
   expect(openV5(sealed.body, headers["x-request-pin"], headers["x-requested-at"])).toEqual({ a: 1 })
 })
+
+// a round that reasoned and stopped with no answer text and no tool call is
+// asked again with a follow-up user_message on the stream's context_id +
+// history_id_list, as the v3 path does with THINK_ON
+const fakeV5 = () => {
+  const site = { ...SITE, hosts: { billing: f.origin } }
+  const v5 = v5Request({ model: "glm-5.3-flash", messages: HI }, A, site, "glm-5.3-flash", {})
+  return { site, v5 }
+}
+const v5asked = () => f.seen.filter((r) => r.path === "/api/agent/v5/generate")
+
+test("a round that reasons and writes nothing is asked again on the same context", async () => {
+  f = fakeTrae()
+  f.route(V5, () => v5sse([
+    ["output_text_delta", { delta: "the answer" }],
+    ["token_usage", { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]))
+  const { site, v5 } = fakeV5()
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["history", { history: { history_id: "h1" } }],
+    ["reasoning_delta", { delta: "thinking only" }],
+    ["token_usage", { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14, reasoning_tokens: 4 }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5, { site })
+  expect(ev.filter((e) => e.event === "output" && e.data.response).map((e) => e.data.response).join("")).toBe("the answer")
+  const asks = v5asked()
+  expect(asks).toHaveLength(1)
+  const again = body5(asks[0])
+  expect(again.context_id).toBe("ctx_1")
+  expect(again.history_id_list).toEqual(["h1"])
+  expect(again.input.user_message.messages[0].text_content).toMatch(/reasoning only/i)
+  expect(ev.find((e) => e.event === "token_usage")?.data).toMatchObject({ prompt_tokens: 10, completion_tokens: 7, total_tokens: 17 })
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
+})
+
+test("a model that reasons only is asked again at most three times", async () => {
+  f = fakeTrae()
+  f.route(V5, () => v5sse([
+    ["reasoning_delta", { delta: "still thinking" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]))
+  const { site, v5 } = fakeV5()
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["reasoning_delta", { delta: "thinking only" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5, { site })
+  expect(v5asked()).toHaveLength(3)
+  expect(ev.some((e) => e.event === "output" && e.data.response)).toBe(false)
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
+})
+
+test("a round that wrote text is not asked again", async () => {
+  f = fakeTrae()
+  f.route(V5, () => answered("should not be asked"))
+  const { site, v5 } = fakeV5()
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["output_text_delta", { delta: "done" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5, { site })
+  expect(v5asked()).toHaveLength(0)
+  expect(ev.filter((e) => e.event === "output" && e.data.response).map((e) => e.data.response).join("")).toBe("done")
+})
+
+test("a round with no context_id is not asked again", async () => {
+  f = fakeTrae()
+  f.route(V5, () => answered("nope"))
+  const { site, v5 } = fakeV5()
+  const ev = await collect(sse([
+    ["reasoning_delta", { delta: "thinking only" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5, { site })
+  expect(v5asked()).toHaveLength(0)
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
+})

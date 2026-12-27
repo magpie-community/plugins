@@ -533,6 +533,41 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
   let resp = { body, status: 200 }
   let agg = null
   const MAX_ROUNDS = 10
+  // THOUGHT_ROUNDS bounds the asks in a row that reasoned and wrote
+  // nothing, as the v3 path's THOUGHT_ROUNDS does: a model that stopped
+  // after reasoning only is asked to go on with the answer. Its reasoning
+  // is not sent back, so a model that never gets past it would spend
+  // every round on it.
+  const THOUGHT_ROUNDS = 3
+  const THINK_ON = "Your previous reply ended after reasoning only, before you wrote any answer or made any tool call. Do not start your reasoning over: keep it short and write the answer or make the tool call directly now."
+  let saidText = false // any non-blank answer text written so far
+  let thinkRounds = 0 // rounds in a row that reasoned and wrote nothing
+  // continueTurn asks the same conversation to go on after a round that
+  // reasoned and wrote nothing: a follow-up user_message on the stream's
+  // context_id + history_id_list, the shape the client sends for a
+  // follow-up turn. The history stays on Trae's side, so the follow-up
+  // does not resend it.
+  const continueTurn = async () => {
+    if (!ctxState.ctx) return null
+    const payload = {
+      context_id: ctxState.ctx,
+      history_id_list: [...ctxState.hist],
+      input: { user_message: { messages: [{ type: "text", text_content: THINK_ON }] } },
+      turn_context: turnContext, options, render_state: renderState, turn, biz_context: bizContext,
+      compaction_capabilities: compaction, output_length_recovery_supported: true, trustlayer_context: {},
+    }
+    const sealed = sealV5(JSON.stringify(payload))
+    try {
+      const res = await fetch(v5.url, { method: "POST", headers: v5Headers(dev, site, sealed), body: sealed.body, signal })
+      if (!res.ok) {
+        res.body?.cancel?.().catch(() => {})
+        return null
+      }
+      return res
+    } catch {
+      return null
+    }
+  }
   for (let round = 0; round < MAX_ROUNDS; round++) {
     let finish = ""
     let status = "completed"
@@ -569,7 +604,10 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
         continue
       }
       if (event === "output_text_delta") {
-        if (typeof d.delta === "string" && d.delta) yield { event: "output", data: { response: d.delta } }
+        if (typeof d.delta === "string" && d.delta) {
+          if (d.delta.trim()) saidText = true
+          yield { event: "output", data: { response: d.delta } }
+        }
         continue
       }
       if (event === "tool_call_delta") {
@@ -670,6 +708,20 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
       const names = parsed.map((c) => c.name).join(", ")
       yield { event: "error", data: { code: null, message: `Trae CN v5 called a tool this client did not declare: ${names}` } }
       return
+    }
+    // a round that reasoned and stopped with no answer text and no tool
+    // call is not an answer (plugins#2961): ask the conversation to go on,
+    // as the v3 path does with THINK_ON. A reply that still wrote nothing
+    // after THOUGHT_ROUNDS falls through as before, the empty reply left
+    // for the gateway to see and fail over on.
+    if (!real.length && !saidText && thinkRounds < THOUGHT_ROUNDS) {
+      thinkRounds++
+      const next = await continueTurn()
+      if (next) {
+        say(`round ${round + 1}: reasoning only, asking again (${thinkRounds}/${THOUGHT_ROUNDS})`)
+        resp = next
+        continue
+      }
     }
     // text and reasoning were yielded as they arrived
     if (real.length) {

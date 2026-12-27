@@ -760,7 +760,10 @@ model loads through `ToolSearch` and calls through `DeferExecuteTool`. The
 bridge answers each `ToolSearch` round itself and continues the turn with
 the stream's `context_id` and `history_id_list`, and unwraps the calls as
 the task's are (0.2.98). Text and reasoning reach the agent as their deltas
-arrive. v5 routes by the agent the request is asked as (`solo_agent`,
+arrive. A round that reasoned and stopped with no answer text and no tool call
+is asked again on the same conversation with a follow-up user message, at most
+three times (0.2.99), instead of ending as an empty reply. v5 routes by the
+agent the request is asked as (`solo_agent`,
 `chat_v3`, `solo_work_lite`, …): a model the request's function refuses with
 `500 5900000` is asked as the next function that lists it, `solo_agent`
 first. A host that answers `404` to `v5/generate` still gets its v3
