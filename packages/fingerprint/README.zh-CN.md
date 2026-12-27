@@ -27,6 +27,8 @@ magpie plugin add @magpie-community/page-fingerprint
 
 需要支持 `page.service` 的当前 Magpie 版本和 Bun 1.4.2+。启用后，从侧栏「模型指纹」或 provider 菜单「检测指纹」进入。点击开始会为每个模型发送三条采样请求，消耗对应通道的额度。
 
+检测历史最多保存 200 批。在「检测历史」中点「导出全部」可复制 JSON 数组，独立浏览器还可下载文件。导出内容可能包含账号信息和原始回答，请妥善保管。导出后记录仍会保留，删除单条记录或确认「清空历史」即可腾出空间。
+
 ## 开发
 
 在 `packages/fingerprint/` 中运行以下命令。源码、测试和可安装的 `dist/` 均纳入版本控制；MIT SDK 0.2.0 固定在 `vendor/lmfpd-sdk/`。安装插件及运行离线测试无需下载包，仅重建 UI、执行类型检查需要开发依赖。直接构建依赖在 `package.json` 中固定为精确版本，`bun.lock` 锁定完整依赖树并使用 `registry.npmjs.org`，构建使用 Bun 1.4.4；源码更新后重建并提交 `dist/`，不依赖安装或打包时执行脚本。

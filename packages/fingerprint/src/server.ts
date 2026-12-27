@@ -10,6 +10,7 @@ import {
 import { options, type Options } from './config';
 import { Gateway, accountHeader, decodeHeaderValue } from './gateway';
 import { Store } from './store';
+import { exportJob, HISTORY_LIMIT } from './history';
 import { boundedText, BodyTooLargeError } from './http';
 import { normalizeChatStream } from './sse';
 import { requestHeaders } from './request-headers';
@@ -564,16 +565,46 @@ export async function startServer(input: Options = {}) {
             } else if (path === '/api/models' && req.method === 'GET')
               response = json(await catalog());
             else if (path === '/api/jobs' && req.method === 'GET') response = json(store.list());
-            else if (path === '/api/jobs' && req.method === 'POST') {
+            else if (path === '/api/jobs/clear' && req.method === 'POST') {
+              const ids = JSON.parse(await boundedText(req, 16384))?.ids;
+              if (!Array.isArray(ids) || !ids.length || ids.some((id) => typeof id !== 'string'))
+                return json({ error: 'Expected a list of batch IDs.' }, 400, cors);
+              // Another window can start a run or change history after confirmation.
+              // Never delete a batch the user didn't see, even if the count is unchanged.
+              if (
+                creatingJob ||
+                active.size ||
+                ids.length !== store.jobs.size ||
+                new Set(ids).size !== ids.length ||
+                ids.some((id) => !store.jobs.has(id))
+              )
+                return json(
+                  {
+                    code: 'history_changed',
+                    error: 'History changed or a batch is running. Refresh and try again.',
+                  },
+                  409,
+                  cors,
+                );
+              let failed = 0;
+              for (const id of ids) {
+                try {
+                  await store.remove(id);
+                } catch {
+                  failed++;
+                }
+              }
+              response = json({ jobs: store.list(), failed });
+            } else if (path === '/api/jobs' && req.method === 'POST') {
               if (active.size || creatingJob)
                 return json({ error: 'A detection batch is already running.' }, 409, cors);
               creatingJob = true;
               try {
-                if (store.jobs.size >= 200)
+                if (store.jobs.size >= HISTORY_LIMIT)
                   return json(
                     {
-                      error:
-                        'History limit reached (200 batches). Export and delete older batches first.',
+                      code: 'history_full',
+                      error: `History limit reached (${HISTORY_LIMIT} batches). Export and delete older batches first.`,
                     },
                     409,
                     cors,
@@ -642,15 +673,12 @@ export async function startServer(input: Options = {}) {
                 active.get(job.id)?.abort(new Error('Cancelled by user'));
                 response = json(job);
               } else if (m![2] === 'export' && req.method === 'GET')
-                response = new Response(
-                  JSON.stringify({ schema: 'magpie-fingerprint/v1', ...job }, null, 2),
-                  {
-                    headers: {
-                      'content-type': 'application/json',
-                      'content-disposition': `attachment; filename="fingerprint-${job.id}.json"`,
-                    },
+                response = new Response(JSON.stringify(exportJob(job), null, 2), {
+                  headers: {
+                    'content-type': 'application/json',
+                    'content-disposition': `attachment; filename="fingerprint-${job.id}.json"`,
                   },
-                );
+                });
               else if (m![2] === 'events' && req.method === 'GET') {
                 if ((listeners.get(job.id)?.size || 0) >= 6)
                   return json({ error: 'Too many event subscribers.' }, 429, cors);

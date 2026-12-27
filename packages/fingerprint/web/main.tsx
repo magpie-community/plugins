@@ -23,6 +23,7 @@ import {
 } from '@phosphor-icons/react';
 import type { BankCheckResponse, Bootstrap, Job, RunRequest, TargetResult } from '../src/types';
 import { parseRequestHeaders } from '../src/request-headers';
+import { exportJob, HISTORY_LIMIT } from '../src/history';
 import { headerPresets, presetHeaderText } from '../src/header-presets';
 import { embedded, subscribeTheme } from './magpie';
 import { AppMenu } from './AppMenu';
@@ -40,6 +41,7 @@ const apiUrl = (path: string) => new URL(path, document.baseURI).toString();
 // at least once before a second service restart can trigger another reload.
 let tokenAccepted = false;
 let reloading = false;
+class HistoryConflict extends Error {}
 async function request(path: string, init?: RequestInit) {
   const headers = new Headers(init?.headers);
   const token = window.__FINGERPRINT__?.token;
@@ -57,6 +59,8 @@ async function request(path: string, init?: RequestInit) {
   }
   if (!response.ok) {
     const data = await response.json().catch(() => null);
+    if (data?.code === 'history_full' || data?.code === 'history_changed')
+      throw new HistoryConflict(data.error);
     throw new Error(data?.error || `${response.status} ${response.statusText}`);
   }
   tokenAccepted = true;
@@ -255,11 +259,14 @@ function App() {
     } catch {}
     return value === 'light' || value === 'dark' ? value : 'system';
   });
-  const [boot, setBoot] = useState<Bootstrap | null>(null);
+  const [boot, setBoot] = useState<Omit<Bootstrap, 'jobs'> | null>(null);
   const [error, setError] = useState('');
   const [section, setSection] = useState<'detect' | 'history' | 'about'>('detect');
   const [job, setJob] = useState<Job | null>(null);
   const [history, setHistory] = useState<Job[]>([]);
+  const [clearing, setClearing] = useState(false);
+  const historyFull = history.length >= HISTORY_LIMIT;
+  const running = history.some((j) => !terminal(j.state));
   const [query, setQuery] = useState('');
   const [provider, setProvider] = useState(() => window.__FINGERPRINT__?.initialProvider || 'all');
   const [selected, setSelected] = useState<string[]>([]);
@@ -391,13 +398,19 @@ function App() {
         );
     }
   };
+  const replaceHistory = (jobs: Job[]) => {
+    setHistory(jobs);
+    setJob(
+      (current) =>
+        jobs.find((j) => !terminal(j.state)) || jobs.find((j) => j.id === current?.id) || null,
+    );
+  };
   const load = async () => {
     setError('');
     try {
-      const b = await api<Bootstrap>('api/bootstrap');
+      const { jobs, ...b } = await api<Bootstrap>('api/bootstrap');
       setBoot(b);
-      setHistory(b.jobs || []);
-      setJob((current) => current || b.jobs.find((j) => !terminal(j.state)) || null);
+      replaceHistory(jobs);
       if (b.gateway.reachable) {
         const ids = new Set(b.models.map((m) => m.id));
         setSelected((selection) => selection.filter((id) => ids.has(id)));
@@ -493,7 +506,15 @@ function App() {
   const setField = <K extends keyof typeof config>(key: K, value: (typeof config)[K]) =>
     setConfig((current) => ({ ...current, [key]: value }));
   const start = async () => {
-    if (!selected.length || !configValid || starting || headerConfig.error) return;
+    if (
+      !selected.length ||
+      !configValid ||
+      starting ||
+      headerConfig.error ||
+      historyFull ||
+      clearing
+    )
+      return;
     if (account && new Set(selectedModels.map((m) => m.provider)).size > 1) {
       setError(
         localize(
@@ -527,7 +548,9 @@ function App() {
       setHistory((h) => [j, ...h.filter((x) => x.id !== j.id)]);
       setExpanded(j.results[0]?.id || null);
     } catch (e) {
-      setError(String(e));
+      // Another window may have filled the last slot since bootstrap.
+      if (e instanceof HistoryConflict) await load();
+      else setError(String(e));
     } finally {
       setStarting(false);
     }
@@ -541,17 +564,38 @@ function App() {
       setError(String(e));
     }
   };
-  const download = async (id: string) => {
+  const clearHistory = async () => {
+    setClearing(true);
+    setError('');
     try {
-      const r = await request(`api/jobs/${id}/export`);
-      const blob = await r.blob();
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `fingerprint-${id}.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      const { jobs, failed } = await api<{ jobs: Job[]; failed: number }>('api/jobs/clear', {
+        method: 'POST',
+        body: JSON.stringify({ ids: history.map((j) => j.id) }),
+      });
+      replaceHistory(jobs);
+      if (failed)
+        setError(
+          localize(
+            t,
+            `有 ${failed} 条记录未能删除，请重试。`,
+            `有 ${failed} 筆紀錄無法刪除，請重試。`,
+            `Could not delete ${failed} ${failed === 1 ? 'batch' : 'batches'}. Please retry.`,
+          ),
+        );
     } catch (e) {
-      setError(String(e));
+      if (e instanceof HistoryConflict) {
+        await load();
+        setError(
+          localize(
+            t,
+            '历史已变更，请核对最新记录后再清空。',
+            '歷史已變更，請核對最新紀錄後再清空。',
+            'History changed. Review the updated list before clearing it.',
+          ),
+        );
+      } else setError(String(e));
+    } finally {
+      setClearing(false);
     }
   };
   const deleteJob = async (id: string) => {
@@ -640,6 +684,7 @@ function App() {
           <button
             className="icon icon-button"
             onClick={load}
+            disabled={clearing}
             aria-label={localize(
               t,
               '刷新模型与检测历史',
@@ -694,12 +739,29 @@ function App() {
             </button>
           </div>
         )}
+        {section === 'detect' && historyFull && (
+          <div className="notice history-full" role="status">
+            <WarningCircle size={18} />
+            <span>
+              {localize(
+                t,
+                `检测历史已满（${HISTORY_LIMIT} 批）。请先导出需要保留的记录，再删除部分或清空历史。`,
+                `檢測歷史已滿（${HISTORY_LIMIT} 批）。請先匯出需要保留的紀錄，再刪除部分或清空歷史。`,
+                `History is full (${HISTORY_LIMIT} batches). Export what you need, then delete a batch or clear history.`,
+              )}
+            </span>
+            <button onClick={() => setSection('history')}>
+              {localize(t, '管理历史', '管理歷史', 'Manage history')}
+            </button>
+          </div>
+        )}
         {section === 'history' ? (
           <History
             history={history}
             t={t}
             onCancel={cancel}
-            onDownload={download}
+            busy={starting || clearing}
+            onClear={clearHistory}
             onDelete={deleteJob}
           />
         ) : section === 'about' ? (
@@ -1096,7 +1158,9 @@ function App() {
                       !configValid ||
                       !!headerConfig.error ||
                       starting ||
-                      history.some((j) => !terminal(j.state))
+                      clearing ||
+                      historyFull ||
+                      running
                     }
                     onClick={start}
                   >
@@ -1113,7 +1177,6 @@ function App() {
                 expanded={expanded}
                 setExpanded={setExpanded}
                 onCancel={() => cancel(job.id)}
-                onDownload={() => download(job.id)}
               />
             )}
           </>
@@ -1129,45 +1192,19 @@ function JobView({
   expanded,
   setExpanded,
   onCancel,
-  onDownload,
 }: {
   job: Job;
   t: Text;
   expanded: string | null;
   setExpanded: (x: string | null) => void;
   onCancel: () => void;
-  onDownload: () => void;
 }) {
   const [showExport, setShowExport] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [manualCopy, setManualCopy] = useState(false);
-  const exportArea = useRef<HTMLTextAreaElement>(null);
   const total = job.results.length || job.config.targets.length;
   const done = job.results.filter((r) => r.state === 'completed').length;
   const finishedSamples = job.results
     .flatMap((r) => r.samples)
     .filter((s) => !['queued', 'waiting', 'streaming'].includes(s.state)).length;
-  const json = useMemo(
-    () => (showExport ? JSON.stringify({ schema: 'magpie-fingerprint/v1', ...job }, null, 2) : ''),
-    [showExport, job],
-  );
-  const copy = async () => {
-    setManualCopy(false);
-    try {
-      if (!navigator.clipboard) throw new Error('Clipboard unavailable');
-      await navigator.clipboard.writeText(json);
-      setCopied(true);
-    } catch {
-      exportArea.current?.focus();
-      exportArea.current?.select();
-      let success = false;
-      try {
-        success = document.execCommand('copy');
-      } catch {}
-      setCopied(success);
-      setManualCopy(!success);
-    }
-  };
   return (
     <section className="results">
       <div className="results-head">
@@ -1185,14 +1222,7 @@ function JobView({
               {t.cancel}
             </button>
           ) : (
-            <button
-              className="ghost-button"
-              onClick={() => {
-                setCopied(false);
-                setManualCopy(false);
-                setShowExport(true);
-              }}
-            >
+            <button className="ghost-button" onClick={() => setShowExport(true)}>
               <DownloadSimple size={16} />
               {t.export}
             </button>
@@ -1268,54 +1298,113 @@ function JobView({
           toggle={() => setExpanded(expanded === r.id ? null : r.id)}
         />
       ))}
-      {showExport && (
-        <div
-          className="export-sheet"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t.export}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') setShowExport(false);
-          }}
-        >
-          <div className="export-head">
-            <strong>{t.export}</strong>
-            <button
-              className="icon icon-button"
-              aria-label={localize(t, '关闭导出', '關閉匯出', 'Close export')}
-              onClick={() => setShowExport(false)}
-            >
-              ×
-            </button>
-          </div>
-          <textarea ref={exportArea} aria-label="JSON" autoFocus readOnly value={json} />
-          <div>
-            <button className="primary-button" onClick={copy}>
-              <Clipboard size={16} />{' '}
-              {copied
-                ? localize(t, '已复制', '已複製', 'Copied')
-                : localize(t, '复制 JSON', '複製 JSON', 'Copy JSON')}
-            </button>
-            {window.self === window.top && (
-              <button className="ghost-button" onClick={onDownload}>
-                <DownloadSimple size={16} />
-                {localize(t, '下载文件', '下載檔案', 'Download file')}
-              </button>
-            )}
-            {manualCopy && (
-              <small role="status">
-                {localize(
-                  t,
-                  '已选中，请手动复制。',
-                  '已選取，請手動複製。',
-                  'Text selected. Copy it manually.',
-                )}
-              </small>
-            )}
-          </div>
-        </div>
-      )}
+      {showExport && <ExportSheet data={job} t={t} onClose={() => setShowExport(false)} />}
     </section>
+  );
+}
+
+function ExportSheet({ data, t, onClose }: { data: Job | Job[]; t: Text; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  const [copied, setCopied] = useState(false);
+  const [manualCopy, setManualCopy] = useState(false);
+  const exportArea = useRef<HTMLTextAreaElement>(null);
+  const title = Array.isArray(data)
+    ? localize(
+        t,
+        `导出全部（${data.length} 批）`,
+        `匯出全部（${data.length} 批）`,
+        `Export all (${data.length} batches)`,
+      )
+    : t.export;
+  const json = useMemo(
+    () =>
+      Array.isArray(data)
+        ? '[\n' + data.map((job) => JSON.stringify(exportJob(job))).join(',\n') + '\n]'
+        : JSON.stringify(exportJob(data), null, 2),
+    [data],
+  );
+  const download = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    a.download = Array.isArray(data) ? 'fingerprint-history.json' : `fingerprint-${data.id}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  const copy = async () => {
+    setManualCopy(false);
+    try {
+      if (!navigator.clipboard) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(json);
+      setCopied(true);
+    } catch {
+      exportArea.current?.focus();
+      exportArea.current?.select();
+      let success = false;
+      try {
+        success = document.execCommand('copy');
+      } catch {}
+      setCopied(success);
+      setManualCopy(!success);
+    }
+  };
+  return (
+    <dialog ref={dialog} className="export-sheet" aria-label={title} onClose={onClose}>
+      <div className="export-head">
+        <strong>{title}</strong>
+        <button
+          className="icon icon-button"
+          aria-label={localize(t, '关闭导出', '關閉匯出', 'Close export')}
+          onClick={() => dialog.current?.close()}
+        >
+          ×
+        </button>
+      </div>
+      {Array.isArray(data) && (
+        <small>
+          {localize(
+            t,
+            '包含原始回答，可能含账号信息，请妥善保管。',
+            '包含原始回答，可能含帳號資訊，請妥善保管。',
+            'Contains raw replies and may include account details. Keep this file private.',
+          )}
+        </small>
+      )}
+      <textarea
+        wrap={Array.isArray(data) ? 'off' : 'soft'}
+        ref={exportArea}
+        aria-label="JSON"
+        autoFocus
+        readOnly
+        value={json}
+      />
+      <div>
+        <button className="primary-button" onClick={copy}>
+          <Clipboard size={16} />{' '}
+          {copied
+            ? localize(t, '已复制', '已複製', 'Copied')
+            : localize(t, '复制 JSON', '複製 JSON', 'Copy JSON')}
+        </button>
+        {window.self === window.top && (
+          <button className="ghost-button" onClick={download}>
+            <DownloadSimple size={16} />
+            {localize(t, '下载文件', '下載檔案', 'Download file')}
+          </button>
+        )}
+        {manualCopy && (
+          <small role="status">
+            {localize(
+              t,
+              '已选中，请手动复制。',
+              '已選取，請手動複製。',
+              'Text selected. Copy it manually.',
+            )}
+          </small>
+        )}
+      </div>
+    </dialog>
   );
 }
 function ResultRow({
@@ -1465,19 +1554,88 @@ function History({
   history,
   t,
   onCancel,
-  onDownload,
+  busy,
+  onClear,
   onDelete,
 }: {
   history: Job[];
   t: Text;
   onCancel: (id: string) => void;
-  onDownload: (id: string) => void;
+  busy: boolean;
+  onClear: () => void;
   onDelete: (id: string) => void;
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [showExport, setShowExport] = useState(false);
+  const [confirm, setConfirm] = useState<Job[] | null>(null);
+  const running = history.some((j) => !terminal(j.state));
   return (
     <div className="history-page">
+      {history.length > 0 && (
+        <div
+          className="history-tools"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setConfirm(null);
+          }}
+        >
+          {confirm === history ? (
+            <>
+              <span role="alert">
+                {localize(
+                  t,
+                  `永久删除全部 ${history.length} 批记录？此操作无法撤销。`,
+                  `永久刪除全部 ${history.length} 批紀錄？此操作無法復原。`,
+                  `Permanently delete all ${history.length} batches? This cannot be undone.`,
+                )}
+              </span>
+              <button
+                className="danger-button"
+                disabled={busy || running}
+                onClick={() => {
+                  setConfirm(null);
+                  onClear();
+                }}
+              >
+                {localize(t, '确认清空', '確認清空', 'Confirm clear')}
+              </button>
+              <button className="ghost-button" autoFocus onClick={() => setConfirm(null)}>
+                {localize(t, '取消', '取消', 'Cancel')}
+              </button>
+            </>
+          ) : (
+            <>
+              <span>
+                {history.length} / {HISTORY_LIMIT} {localize(t, '批', '批', 'batches')}
+                {running &&
+                  localize(
+                    t,
+                    ' · 请等待检测结束',
+                    ' · 請等待檢測結束',
+                    ' · Wait for detection to finish',
+                  )}
+              </span>
+              <button
+                className="ghost-button"
+                disabled={busy || running}
+                onClick={() => setShowExport(true)}
+              >
+                <DownloadSimple size={16} />
+                {localize(t, '导出全部', '匯出全部', 'Export all')}
+              </button>
+              <button
+                className="danger-button"
+                disabled={busy || running}
+                onClick={() => setConfirm(history)}
+              >
+                <Trash size={16} />
+                {localize(t, '清空历史', '清空歷史', 'Clear history')}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {showExport && <ExportSheet data={history} t={t} onClose={() => setShowExport(false)} />}
       <div className="list history-list">
         {history.length ? (
           history.map((j) => (
@@ -1512,6 +1670,7 @@ function History({
                 </span>
                 <button
                   className="icon icon-button danger-icon"
+                  disabled={busy || !terminal(j.state)}
                   title={localize(t, '删除', '刪除', 'Delete')}
                   aria-label={`${localize(t, '删除检测记录', '刪除檢測紀錄', 'Delete run')} ${j.id.slice(0, 8)}`}
                   onClick={() => {
@@ -1530,7 +1689,6 @@ function History({
                     expanded={expanded}
                     setExpanded={setExpanded}
                     onCancel={() => onCancel(j.id)}
-                    onDownload={() => onDownload(j.id)}
                   />
                 </div>
               )}
@@ -1547,7 +1705,7 @@ function History({
   );
 }
 
-function About({ t, boot }: { t: Text; boot: Bootstrap | null }) {
+function About({ t, boot }: { t: Text; boot: Omit<Bootstrap, 'jobs'> | null }) {
   const [copied, setCopied] = useState('');
   const [copyFailed, setCopyFailed] = useState('');
   const links = [
