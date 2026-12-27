@@ -1761,6 +1761,11 @@ export class Doubao {
     const old = this.modelList()
     let rows = null
     try { rows = listOf(await page.eval(LIST)) } catch {}
+    // the list sends a model's tags whole, so a model it gives tags but no
+    // rate in (小额免费) has none, and the rate it showed before is not kept
+    // (#1798). The menu can still miss a row, so from it the earlier rate is
+    // the best answer there is.
+    const saidNoRate = new Set((rows ?? []).filter((r) => r.lines?.length).map((r) => String(r.label ?? "").trim()))
     let menu = null
     if (!rows || inTask) {
       if (!inTask) {
@@ -1778,6 +1783,7 @@ export class Doubao {
     // a model whose multiple the menu didn't show this time keeps the one
     // it showed before
     for (const m of Object.values(table)) {
+      if (saidNoRate.has(m.label)) continue
       const was = Object.values(old).find((o) => o?.label === m.label)
       if (!(m.rate > 0) && was?.rate > 0) m.rate = was.rate
     }
