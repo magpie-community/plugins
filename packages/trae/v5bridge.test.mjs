@@ -369,6 +369,29 @@ test("a stream that ends before request_completion is an error, not an answer", 
   expect(ev.at(-1)?.event).toBe("error")
 })
 
+test("a v5 turn that stops with a status other than completed keeps the status", async () => {
+  const v5 = ask()
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["request_completion", { status: "compaction_required" }],
+  ]), v5)
+  expect(ev.at(-1)?.event).toBe("error")
+  expect(ev.at(-1)?.data?.message).toContain("compaction_required")
+  expect(ev.at(-1)?.data?.code).toBe("V5_COMPACTION_REQUIRED")
+})
+
+test("code and tool output count at their measured token cost, so a dense conversation is fitted", () => {
+  // 250k ASCII chars of JSON-ish text measure ~0.36 a char on v5 (~90k
+  // tokens); at the old 0.2 it read as 50k and two of these slipped over
+  const dense = '{"k":1234567890,"v":"abcdefghij"},'.repeat(8000)
+  const messages = [{ role: "user", content: "the task" }]
+  for (let i = 0; i < 6; i++) messages.push({ role: i % 2 ? "assistant" : "user", content: `turn ${i} ` + dense })
+  messages.push({ role: "user", content: "final question" })
+  const text = textOf(ask({ messages }))
+  expect(text).toContain("final question")
+  expect(text.length).toBeLessThan(700_000)
+})
+
 test("sealV5 puts the salt in the pin header's key and the time in the AAD", () => {
   const sealed = sealV5('{"a":1}')
   const headers = v5Headers(A, SITE, sealed)

@@ -188,8 +188,12 @@ const INPUT_TOKENS = (() => {
   return Number.isFinite(n) && n > 0 ? n : 180000
 })()
 // rough token count: CJK ~0.56 a char (340k CJK chars = 189,825 tokens),
-// other text ~0.18 (1M ASCII chars = 180,604), both rounded up
-const charCost = (c) => (c >= 0x2e80 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xffef) ? 0.6 : 0.2
+// other text ~0.18 for prose but ~0.36 for code, JSON and tool output:
+// one long session's 734,696 non-CJK chars came back as 266,585 prompt
+// tokens (0.363 a char), while the old 0.2 let a fitted prompt reach 298k
+// and end the stream. 0.4 leaves headroom under v5's compaction size
+// (~190k tokens). Both rounded up.
+const charCost = (c) => (c >= 0x2e80 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xffef) ? 0.6 : 0.4
 function v5Tokens(text) {
   let n = 0
   for (let i = 0; i < text.length; i++) n += charCost(text.charCodeAt(i))
@@ -648,7 +652,15 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
       return
     }
     if (!finish) {
-      yield { event: "error", data: { code: null, message: "Trae's v5 stream ended before its turn did" } }
+      // a request_completion whose status is not "completed" says why v5
+      // stopped; keep it in the message instead of blaming a cut stream
+      const stopped = status && status !== "completed"
+      yield {
+        event: "error",
+        data: stopped
+          ? { code: `V5_${String(status).toUpperCase()}`, message: `Trae's v5 turn ended as ${status}` }
+          : { code: null, message: "Trae's v5 stream ended before its turn did" },
+      }
       return
     }
     agg = sumUsage(agg, usage)
