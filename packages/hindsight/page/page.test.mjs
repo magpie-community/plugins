@@ -58,7 +58,7 @@ test("settings launcher preserves the Magpie service route after port recovery a
   let options = { bank: "hermes", agents: ["claude"], unrelated: true };
   const magpie = { ready: Promise.resolve(), service: entry, options: { get: async () => options, set: async next => { options = next; } } };
   new Script(script).runInNewContext({
-    document: { getElementById: field }, window: { magpie }, magpie, AbortSignal,
+    document: { getElementById: field }, window: { magpie }, magpie, AbortSignal, setTimeout, clearTimeout,
     fetch: async url => {
       assert.equal(url, target + "/ready");
       return server().handle("/ready", { headers: { origin: "null" } });
@@ -83,7 +83,7 @@ test("port recovery never persists a legacy key or silently switches to anonymou
     set: async options => writes.push(options)
   } };
   new Script(await load("settings.js")).runInNewContext({
-    document: { getElementById: field }, window: { magpie }, magpie, AbortSignal, URL, URLSearchParams,
+    document: { getElementById: field }, window: { magpie }, magpie, AbortSignal, setTimeout, clearTimeout, URL, URLSearchParams,
     fetch: () => server().handle("/ready"), location: { search: "?recovery=1", assign() {} }
   });
   await new Promise(resolve => setImmediate(resolve));
@@ -98,21 +98,59 @@ test("port recovery never persists a legacy key or silently switches to anonymou
   ]);
 });
 
-test("a launcher that blocks fetch can navigate to the declared Magpie service", async () => {
-  const opened = [], events = {};
-  const magpie = { ready: Promise.resolve(), service: base, options: { get: async () => ({}) } };
-  new Script(await load("settings.js")).runInNewContext({
-    document: { getElementById: () => ({ addEventListener() {} }) },
-    window: { magpie, addEventListener(name, fn) { events[name] = fn; } },
-    magpie, AbortSignal, URLSearchParams, setTimeout: fn => fn(),
-    location: { search: "", assign: url => opened.push(url) },
-    fetch: async () => {
-      events.securitypolicyviolation({ effectiveDirective: "connect-src" });
-      throw new TypeError("blocked");
+test("launcher only offers manual navigation on a blocked declared route, never on an unverified 204", async () => {
+  const source = new Script(await load("settings.js"));
+  for (const mode of ["blocked", "missing-service", "wrong-service", "slow", "no-bridge", "stuck-bridge"]) {
+    const opened = [], events = {}, fields = {};
+    const find = id => fields[id] ??= { hidden: true, addEventListener(name, fn) { this[name] = fn; } };
+    const magpie = { ready: mode === "stuck-bridge" ? new Promise(() => {}) : Promise.resolve(),
+      service: mode === "missing-service" ? "" : base, options: { get: async () => ({}) } };
+    let attempts = 0, clock = 0, expiry;
+    const window = { magpie: mode === "no-bridge" ? undefined : magpie, addEventListener(name, fn) { events[name] = fn; } };
+    source.runInNewContext({
+      document: { getElementById: find }, window, AbortSignal, URLSearchParams,
+      setTimeout(fn, ms) {
+        if (ms === 12000) expiry = fn;
+        else { clock += ms; fn(); }
+        return ms;
+      }, clearTimeout() { expiry = null; },
+      location: { search: "", assign: url => opened.push(url) },
+      fetch: async () => {
+        attempts++;
+        if (mode === "wrong-service") return new Response(null, { status: 204 });
+        if (mode === "slow") {
+          if (clock < 17000) throw new TypeError("reloading");
+          return server().handle("/ready");
+        }
+        events.securitypolicyviolation({ effectiveDirective: "connect-src" });
+        throw new TypeError("blocked");
+      }
+    });
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    await tick();
+    if (mode === "stuck-bridge") { expiry(); await tick(); }
+    if (mode === "slow") {
+      assert.ok(clock >= 17000);
+      assert.deepEqual(opened, [base + "/workbench"]);
+      continue;
     }
-  });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(opened, [base + "/workbench"]);
+    assert.deepEqual(opened, []);
+    assert.equal(find("open").disabled, false);
+    if (mode.endsWith("bridge")) {
+      assert.equal(find("save-port").disabled, true);
+      assert.equal(attempts, 0);
+      assert.match(find("status").textContent, /Magpie/);
+      window.magpie = { ...magpie, ready: Promise.resolve() };
+      await find("open").click();
+      assert.equal(find("save-port").disabled, false);
+    }
+    assert.equal(attempts, 1);
+    const canOpen = !["wrong-service", "missing-service"].includes(mode);
+    assert.equal(find("direct").hidden, !canOpen);
+    find("direct").click();
+    assert.deepEqual(opened, canOpen ? [base + "/workbench"] : []);
+    if (mode === "wrong-service") assert.match(find("status").textContent, /其他服务/);
+  }
 });
 
 test("workbench response has scoped CSP, a nonce and no unresolved assets", async () => {
@@ -132,7 +170,7 @@ test("workbench response has scoped CSP, a nonce and no unresolved assets", asyn
 });
 
 for (const scenario of ["direct", "proxy", "slow-restart", "offline", "old-revision", "other-service",
-                        "lost-ack", "late-write", "rejected", "readback-offline", "restricted-retry"]) {
+                        "lost-ack", "late-write", "rejected", "readback-offline", "restricted-retry", "dirty-restart", "clean-restart", "foreign-403"]) {
 test("workbench saves only the verified snapshot and checks restart: " + scenario, async () => {
   const entry = ["proxy", "other-service"].includes(scenario) ? proxy : base;
   const target = entry === proxy ? proxy : "http://127.0.0.1:4382";
@@ -184,7 +222,7 @@ test("workbench saves only the verified snapshot and checks restart: " + scenari
   }
   field("filter-policy").value = "all";
   const opened = [];
-  const fetched = [];
+  const fetched = [], localActions = [];
   const panels = ["agents", "service", "memories"].map(id => {
     const button = element("button");
     button.dataset.panel = id;
@@ -229,9 +267,14 @@ test("workbench saves only the verified snapshot and checks restart: " + scenari
     clearTimeout(ms) { timers.delete(ms); }, setInterval() {},
     Option: class { constructor(label, value) { Object.assign(this, { label, value }); } },
     document: { getElementById: field, createElement: element, querySelectorAll: name => name === "[data-panel]" ? panels : [], querySelector: () => ({ content: token }) },
-    location: { href: entry + "/workbench", search: "", replace: url => opened.push(url) },
+    location: { href: entry + "/workbench", search: "", replace: url => opened.push(url), reload: () => opened.push("reload") },
     fetch: async (url, init) => {
       fetched.push(url.href);
+      if (url.pathname.endsWith("/api/local")) localActions.push(JSON.parse(init.body).action);
+      if (verifying && url.pathname.endsWith("/api/local") && ["dirty-restart", "clean-restart", "foreign-403"].includes(scenario)) {
+        if (scenario === "foreign-403") return new Response(null, { status: 403 });
+        return server().handle("/api/local", init);
+      }
       if (url.pathname.endsWith("/ready") && !allowRetry) {
         restartAt ??= now;
         if (scenario === "offline") throw new TypeError("offline");
@@ -244,7 +287,9 @@ test("workbench saves only the verified snapshot and checks restart: " + scenari
     }
   });
   await tick();
-  assert.equal(fetched.some(url => url.endsWith("/api/local")), false);
+  assert.deepEqual(localActions, ["web"]);
+  assert.equal(field("web-toggle").textContent, "停止 Web");
+  assert.equal(field("web-open").disabled, false);
   if (scenario === "restricted-retry") {
     field("mem-mode").value = "sessions";
     const bankMenu = field("mem-bank");
@@ -272,6 +317,7 @@ test("workbench saves only the verified snapshot and checks restart: " + scenari
   }
   panels[1].events.click();
   await tick();
+  assert.deepEqual(localActions, ["web", "status"]);
   assert.equal(field("web-toggle").textContent, "停止 Web");
   assert.equal(field("web-open").disabled, false);
   assert.equal(field("update").disabled, false);
@@ -279,11 +325,35 @@ test("workbench saves only the verified snapshot and checks restart: " + scenari
   const control = action => field("agent-rows").querySelectorAll("select").find(menu => menu.dataset.agent === "claude" && menu.dataset.action === action);
   assert.equal(control("recall").value, "gateway");
   assert.equal(control("bank").value, "fixture-existing");
+  if (scenario === "clean-restart" || scenario === "foreign-403") {
+    verifying = true;
+    field("web-refresh").events.click();
+    await tick();
+    assert.deepEqual(opened, scenario === "clean-restart" ? ["reload"] : []);
+    if (scenario === "foreign-403") assert.equal(field("web-state").textContent, "状态待确认");
+    return;
+  }
   control("recall").value = "native";
   control("recall").events.change();
   field("bank").value = "fixture-shared";
   field("port").value = "4382";
   verifying = true;
+  if (scenario === "dirty-restart") {
+    field("web-refresh").events.click();
+    await tick();
+    assert.equal(field("web-state").textContent, "工作台已重载");
+    assert.equal(field("web-toggle").hidden, true);
+    assert.equal(field("web-open").hidden, true);
+    assert.equal(field("save").disabled, true);
+    assert.equal(field("port").value, "4382");
+    assert.equal(control("recall").value, "native");
+    assert.match(field("status").textContent, /草稿/);
+    assert.deepEqual(opened, []);
+    await field("discard").events.click();
+    assert.deepEqual(opened, ["reload"]);
+    assert.equal(writes, 0);
+    return;
+  }
   field("save").events.click();
   await tick();
   if (scenario === "restricted-retry") {
@@ -475,7 +545,7 @@ test("workbench UI removes window.prompt, uses multi-tier copy fallback, inline 
   assert.match(html, /<textarea id="local-maint-cmd" class="command-text" readonly rows="1"/);
   assert.match(html, /<textarea id="dialog-maint-cmd" class="command-text" readonly rows="1"/);
   assert.match(css, /min-height:\s*40px/);
-  assert.match(js, /已是最新则不会停止服务/);
+  assert.match(js, /仅更新 Web 时不会停止 API/);
   assert.match(css, /width:\s*min\(560px,\s*calc\(100vw - 24px\)\)/);
   assert.match(css, /max-height:\s*calc\(100dvh - 32px\)/);
   assert.match(css, /overflow-y:\s*auto/);
@@ -549,7 +619,7 @@ test("workbench copyText falls back to server copy-maintenance and manual Ctrl+C
   assert.equal(field("local-maint-cmd").value, "");
   await field("update").events.click();
   await tick();
-  assert.match(field("update-warning").textContent, /已是最新则不会停止服务/);
+  assert.match(field("update-warning").textContent, /仅更新 Web 时不会停止 API/);
   assert.equal(field("dialog-maint-box").hidden, false);
   assert.equal(field("dialog-maint-cmd").value, "& 'E:\\nodejs\\node.exe' 'F:\\magpie-hindsight\\page\\local.mjs' maintain");
   await field("dialog-copy-maint").events.click();
@@ -611,4 +681,37 @@ test("gateway simulator respects policy, supports forceGateway preview, and chec
   assert.equal(healthCalls, 1);
   assert.equal(r1.api, "connected");
   assert.equal(r2.api, "connected");
+});
+
+test("legacy allowlists preview and simulate the original IDs; known display names never change routing", async () => {
+  const { options, handle } = server();
+  const aliases = { "claude-code": "claude", "Hermes Agent": "hermes", "deepseek-harness": "dsh", "open-code": "opencode" };
+  const saved = { bank: "hermes", agents: Object.keys(aliases) };
+  options(saved);
+  const token = await tokenFor(handle);
+  const post = async (name, body) => (await handle("/api/" + name, { method: "POST",
+    headers: { "x-hindsight-token": token }, body: JSON.stringify(body) })).json();
+  const hints = [...Object.values(aliases), "vscode", "claude#lab", "Hindsight", "loopback", "Python-urllib"];
+  const { agents } = await post("status", { hints });
+  const row = id => agents.find(a => a.id === id);
+  assert.equal(row("vscode").name, "VS Code");
+  assert.equal(row("claude#lab").name, "Claude Code · lab");
+  assert.equal(row("hindsight").name, "Hindsight 服务");
+  assert.equal(row("hindsight").policy.recall.reason, "service-agent");
+  assert.equal(row("loopback").name, "本机回环请求");
+  assert.equal(row("python-urllib").name, "Python urllib 客户端");
+  for (const [agent, canonical] of Object.entries(aliases)) {
+    const id = agent.toLowerCase();
+    assert.equal(row(id).name, row(canonical).name);
+    assert.equal(row(id).policy.recall.owner, "gateway");
+    assert.equal(row(id).fromUsage, false);
+    assert.equal(row(canonical).policy.recall.owner, "off");
+    const simulation = await post("simulate", { agent, query: "test" });
+    assert.equal(simulation.agent, id);
+    assert.equal(simulation.policy.recall.owner, "gateway");
+    assert.equal((await post("simulate", { agent: canonical, query: "test" })).executed, false);
+  }
+  const auto = await post("preview", { options: { ...saved, agent_mode: "auto" }, hints });
+  assert.equal(auto.agents.some(a => Object.hasOwn(aliases, a.id)), false);
+  assert.equal(auto.agents.filter(a => a.id === "hermes").length, 1);
 });

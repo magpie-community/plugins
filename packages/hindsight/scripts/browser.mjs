@@ -19,7 +19,7 @@ process.env.MAGPIE_HINDSIGHT_API_URL = "http://127.0.0.1:8888";
 const initial = { agent_mode: "auto", capture: false, bank: "hermes", api_key_env: "MAGPIE_HINDSIGHT_API_KEY", gatewayTimeoutMs: 8000 };
 const rows = [
   ["request", "seen", 17], ["recall", "hit", 9], ["recall", "empty", 3],
-  ["recall", "reused", 5], ["injection", "applied", 14]
+  ["recall", "reused", 5], ["injection", "applied", 14], ["recall", "budget", 1], ["recall", "cooldown", 1]
 ].map(([action, code, n]) => ({
   action, code, n, agent: "claude", bank: "hermes", last: now,
   ms: ["hit", "empty"].includes(code) ? n * 384 : 0, bytes: action === "injection" ? n * 418 : 0
@@ -27,12 +27,23 @@ const rows = [
 const series = rows.flatMap(row => Array.from({ length: row.n }, (_, i) => ({
   ...row, n: 1, hour: now - (i % 7) * 3600000
 })));
-let localChecks = 0, latestChecks = 0;
+let localChecks = 0, latestChecks = 0, lightChecks = 0;
+const webIdle = { available: 9999, instance: "free-9999", online: false };
+const webOwned = { port: 9999, managed: true, online: true, connected: true, instance: "12345678-1234-1234-1234-123456789abc.json" };
+let webStatus = webIdle;
+const commands = [];
 const service = createService({
-  manage: async ({ action }) => {
+  manage: async ({ action, instance }) => {
+    if (action === "web") { lightChecks++; return webStatus; }
+    if (["start", "open", "stop"].includes(action)) {
+      commands.push([action, instance]);
+      if (instance !== webStatus.instance) return { error: "instance-changed" };
+      webStatus = action === "stop" ? webIdle : webOwned;
+      return { job: { action, running: true, startedAt: Date.now() } };
+    }
     localChecks++;
     if (action === "latest") latestChecks++;
-    return { online: false, installed: "1.4.1", available: 9999, localApi: true, apiVersion: "1.3.3",
+    return { ...webStatus, installed: "1.4.1", available: 9999, localApi: true, apiVersion: "1.3.3", apiRunning: "1.4.1",
       apiLocked: true, maintenanceCommand: "& 'node.exe' 'C:\\Example\\page\\local.mjs' maintain",
       ...(latestChecks ? { latest: { api: "1.4.1", web: "1.4.1" }, latestCheckedAt: Date.now() } : {}) };
   },
@@ -122,19 +133,31 @@ try {
   const panel = id => frame.locator('[data-panel="' + id + '"]').click();
   for (const [width, height, theme] of [[1152,900,"dark"], [1000,900,"light"], [700,920,"dark"], [360,780,"light"]]) {
     await page.setViewportSize({width,height});
-    const before = localChecks;
+    const before = localChecks, previous = lightChecks;
+    webStatus = width === 1152 || width === 700 ? webOwned : webIdle;
     await page.goto(base + "/fixture?" + theme);
-    await field("api-state").getByText("已连接").or(frame.getByText("已连接", {exact:true})).first().waitFor();
+    await field("api-state").getByText("API 已连接", {exact: true}).waitFor();
+    await field("web-toggle").waitFor();
+    assert.equal(lightChecks - previous, 1);
+    assert.equal(await field("web-toggle").textContent(), webStatus.managed ? "停止 Web" : "启动 Web");
     await frame.locator(".agent").first().waitFor();
+    assert.equal(await frame.locator('.agent[data-conflict="false"] .owner').first().textContent(), "网关召回 · 写入已关闭");
     for (const name of ["agents","connection","service","memories","activity"]) {
       if (name === "service") assert.equal(localChecks, before, "local inspection outside Service panel");
       await panel(name);
       if (name === "service") {
-        await field("versions").getByText(/1\.3\.3/).or(frame.getByText(/本机 API 8888 1\.3\.3/)).first().waitFor();
+        await field("versions").getByText(/已安装 API 1\.3\.3/).waitFor();
+        assert.match(await field("versions").textContent(), /运行中 API 1\.4\.1/);
         assert.ok(await field("copy-maint").isHidden());
       }
       await frame.locator('[data-panel="' + name + '"][aria-current="page"]').waitFor();
-      if (name === "activity") await frame.locator(".trend-bar-hit").first().waitFor();
+      assert.ok(await field("web-panel").isVisible());
+      if (name === "activity") {
+        await frame.locator(".trend-bar-hit").first().waitFor();
+        const metric = regexp => field("activity-totals").locator("article").filter({ hasText: regexp }).locator("p").textContent();
+        assert.equal(await metric(/写入失败/), "0");
+        assert.equal(await metric(/召回受限或取消/), "2");
+      }
       const excess = await frame.locator("body").evaluate(el => el.scrollWidth - el.clientWidth);
       assert.ok(excess <= 1, name + " overflowing by " + excess + " at " + width);
       if (output) await page.screenshot({path: output + "/" + name + "-" + width + ".png"});
@@ -152,6 +175,39 @@ try {
     await field("discard").click();
     await frame.getByText("草稿已放弃。").waitFor();
   }
+  const seeWeb = async (status, title) => {
+    webStatus = status;
+    await field("web-refresh").click();
+    await field("web-state").getByText(title, { exact: true }).waitFor();
+  };
+  await field("manage-banks").click();
+  assert.ok(await field("bank").evaluate(el => el.matches(":focus")));
+  await panel("agents");
+  await field("web-toggle").click();
+  await field("web-state").getByText("运行中").waitFor();
+  await field("web-open").click();
+  await field("local-progress").waitFor({ state: "hidden" });
+  await field("web-toggle").click();
+  await field("web-state").getByText("未运行").waitFor();
+  assert.deepEqual(commands, [["start", webIdle.instance], ["open", webOwned.instance], ["stop", webOwned.instance]]);
+  await seeWeb({ ...webOwned, managed: false, instance: "external-9999" }, "由其他程序管理");
+  assert.ok(await field("web-toggle").isHidden());
+  assert.ok(await field("web-open").isVisible());
+  await seeWeb({ ...webOwned, online: false }, "网页暂未就绪");
+  assert.ok(await field("web-open").isHidden());
+  assert.equal(await field("web-toggle").textContent(), "停止 Web");
+  await seeWeb({ ...webIdle, uncertain: true }, "端口待确认");
+  assert.equal(await field("web-toggle").textContent(), "在 9999 启动");
+  await seeWeb({ ...webOwned, connected: false, job: { action: "start", error: "web-pending", finishedAt: Date.now() } }, "运行中");
+  assert.ok(await field("local-result").isHidden());
+  assert.match(await field("web-detail").textContent(), /未连上 API/);
+  await seeWeb({ error: "not-local" }, "请在部署端管理");
+  assert.ok(await field("web-toggle").isHidden() && await field("web-open").isHidden());
+  await seeWeb({ ...webIdle, interrupted: true, job: { action: "resume", running: true, startedAt: Date.now() } },
+    "正在检查上次运行");
+  assert.ok(await field("web-toggle").isDisabled());
+  await seeWeb({ ...webIdle, interrupted: true }, "上次运行已中断");
+  await seeWeb(webIdle, "未运行");
   await panel("memories");
   // A late response from a closed dialog must not change what the next one copies.
   await field("memory-dialog").evaluate(() => Object.defineProperty(navigator, "clipboard", {

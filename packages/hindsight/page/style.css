@@ -66,7 +66,7 @@ meter { width: 100%; height: 8px; accent-color: var(--accent); }
 .tabs button, .summary-strip button { background: none; color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 7px; }
 .tabs button { flex: 1; border-radius: 14px; padding: 8px 4px; min-height: 42px; font-weight: 550; }
 .tabs button[aria-current] { background: var(--surface); color: var(--accent); box-shadow: 0 1px 6px var(--shadow); }
-.tabs svg, #check svg { width: 19px; height: 19px; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+.tabs svg, #check svg, #web-refresh svg { width: 19px; height: 19px; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; fill: none; }
 #check svg { width: 16px; height: 16px; }
 #agent-count { font-variant-numeric: tabular-nums; font-size: 12px; }
 .panel { min-height: 55vh; padding-bottom: 24px; }
@@ -119,7 +119,7 @@ details[open] > summary::after { transform: rotate(45deg); }
 .glyph[data-color="3"] { background: #d07948; }
 .glyph[data-color="4"] { background: #52769c; }
 .glyph[data-color="5"] { background: #b25178; }
-.owner { font-size: 13px; }
+.owner { font-size: 13px; max-width: 48%; text-align: right; text-wrap: balance; }
 .owner[data-tone=""] { color: var(--muted); }
 .agent-body { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 3px 0 16px; }
 .decision { font-size: 13px; }
@@ -139,7 +139,15 @@ details[open] > summary::after { transform: rotate(45deg); }
 .field > :is(input, select) { width: 100%; font-weight: 400; }
 .fields > .controls, .fields > button, .fields > small { margin-bottom: 12px; }
 .fields > .pref { border-top: 1px solid var(--line); }
-.web-panel { padding-block: 20px; }
+.web-panel { margin-top: 16px; padding-block: 14px; }
+.web-panel + .tabs { margin-top: 12px; }
+.web-summary { flex: 1 1 250px; }
+.web-panel .controls { flex: none; max-width: 100%; }
+#web-refresh { display: inline-grid; place-items: center; padding: 0; width: 38px; height: 38px; }
+#web-state { display: inline-flex; align-items: center; gap: 6px; vertical-align: middle; }
+#web-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+#web-detail { user-select: text; }
+#web-panel:has(#web-open[hidden]):has(#web-toggle[hidden]) .web-summary { flex-basis: 70%; }
 .web-panel h2 { font-size: 16px; }
 .callout { padding: 14px 16px; font-size: 13px; margin: 10px 0; }
 .metric-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); padding: 16px; gap: 14px; margin: 15px 0; font-variant-numeric: tabular-nums; }
@@ -252,6 +260,12 @@ dialog::backdrop { background: #0009; }
   .brand { width: 32px; height: 32px; }
   #check { padding: 6px 10px; gap: 5px; flex: none; font-size: 12px; }
   .tabs { margin: 16px 0; }
+  .web-panel { margin-top: 12px; padding-block: 12px; }
+  .web-panel .controls { gap: 6px; }
+  .web-panel .controls button:not(#web-refresh) { padding-inline: 14px; }
+  .web-panel .controls:has(#web-toggle:not([hidden]), #web-open:not([hidden])) { width: 100%; }
+  #web-open, #web-toggle { flex: 1; }
+  #web-refresh { flex: none; }
   .tabs button { flex-direction: column; font-size: 12px; gap: 3px; }
   #agent-count { display: none; }
   .split aside { display: block; }

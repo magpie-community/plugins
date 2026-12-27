@@ -19,23 +19,24 @@
   const optionsText = {
     connected: "已连接", unavailable: "服务不可用", timeout: "请求超时", unauthorized: "鉴权被拒", "rate-limited": "触发限流",
     "method-not-allowed": "服务不支持此操作", conflict: "操作冲突", invalid: "返回无法识别", "invalid-options": "配置无效", "not-found": "接口不存在",
+    "check-busy": "刚检查过或正在检查，请稍后重试", "service-unavailable": "工作台暂时不可用",
     unverified: "待验证", "not-listed": "未找到该记忆库", accessible: "可正常访问", listed: "已找到"
   };
   const explanations = {
     "service-agent": "服务内部请求，跳过网关",
-    "native-active": "原生已启用，网关自动退让", "manual-native": "已手动指定由原生处理", "policy-off": "已手动关闭",
-    "capture-off": "网关写入总开关未开启", "legacy-selected": "沿用旧名单（网关处理）", "legacy-excluded": "旧名单未包含",
-    "native-unknown": "原生状态尚未确认", "native-unsupported": "暂未接入原生检测",
+    "native-active": "发现有效的原生配置，网关跳过", "manual-native": "已选择原生处理，网关会跳过", "policy-off": "已手动关闭",
+    "capture-off": "网关写入总开关未开启", "legacy-selected": "沿用旧名单（网关处理）", "legacy-excluded": "旧名单规则已排除",
+    "native-unknown": "原生状态尚未确认", "native-unsupported": "暂时无法自动识别原生配置",
     "native-history-only": "有原生日志，但未找到当前配置",
-    "native-installed-unverified": "已安装插件，启用状态待确认",
+    "native-installed-unverified": "发现原生插件配置，尚未确认是否启用",
     "native-profile-unknown": "存在多套配置，建议手动确认",
-    "gateway-enabled": "由网关接管", "gateway-fallback": "原生未启用，由网关接管", "native-conflict": "警告：原生与网关同时启用"
+    "gateway-enabled": "由网关接管", "gateway-fallback": "未发现生效的原生配置，由网关处理", "native-conflict": "网关和原生配置可能重复处理"
   };
   const evidence = {
     disabled: "原生插件已关闭", wired: "已检测到原生插件", scoped: "已检测到原生插件（按项目生效）",
     "other-provider": "Hermes 当前使用其他记忆后端", "hermes-provider": "Hermes 原生 Hindsight 后端",
-    "no-supported-integration": "已检查常见配置目录，未装原生插件",
-    "custom-hook": "已检测到自定义召回 Hook",
+    "no-supported-integration": "在常见目录中未发现原生插件配置",
+    "custom-hook": "发现自定义召回钩子",
     "installed-profile": "配置目录里有 Hindsight 插件",
     "multiple-profiles": "存在多套本机配置",
     "separate-profile": "使用独立配置目录",
@@ -43,19 +44,20 @@
     observed: "仅有历史原生日志", unknown: "暂未核实本机配置"
   };
   const codes = {
-    hit: "命中", empty: "无相关记忆", reused: "复用本轮缓存", restored: "历史变化后恢复本轮", "already-injected": "请求已有记忆块", timeout: "超时", unavailable: "服务不可用",
-    "rate-limited": "触发限流", conflict: "操作冲突", "not-found": "接口不存在", budget: "等待时间不足", cooldown: "故障冷却中", busy: "达到并发上限",
-    cancelled: "请求已取消", unauthorized: "鉴权失败", invalid: "配置或响应无效", continuation: "工具续接跳过", skipped: "跳过",
+    seen: "收到请求", applied: "已注入", hit: "命中", empty: "无相关记忆", reused: "复用本轮缓存", restored: "历史变化后恢复了本轮记忆", "already-injected": "请求已有记忆块", timeout: "超时", unavailable: "服务不可用",
+    "rate-limited": "触发限流", conflict: "操作冲突", "not-found": "接口不存在", budget: "等待时间不足", cooldown: "刚才请求失败，稍后重试", busy: "达到并发上限",
+    cancelled: "请求已取消", unauthorized: "鉴权失败", invalid: "配置或响应无效", continuation: "工具返回后未找到对应记忆", skipped: "跳过",
     submitted: "已提交", processing: "整理中", completed: "已入库", failed: "入库失败", duplicate: "已去重",
     unconfirmed: "待确认提交结果", unidentified: "缺少轮次标识", pending: "排队中", unknown: "状态未知",
     "method-not-allowed": "服务不支持此操作", "bank-unverified": "无法核实目标记忆库",
     ...explanations
   };
-  const phases = { recall: "召回", capture: "写入", policy: "策略" };
+  const phases = { request: "请求", injection: "注入", recall: "召回", capture: "写入", policy: "策略" };
   const failures = new Set(["timeout", "unavailable", "rate-limited", "unauthorized", "not-found", "method-not-allowed", "conflict", "invalid", "budget", "bank-unverified"]);
   const queryOutcomes = new Set(["hit", "empty", ...failures].filter(code => code !== "budget"));
   const hardRecallFailures = [...failures].filter(code => code !== "budget");
-  const skippedRecallCodes = ["cooldown", "busy", "cancelled", "budget"];
+  const skippedRecallCodes = new Set(["cooldown", "busy", "cancelled", "budget"]);
+  const nativeReasons = new Set(["native-active", "manual-native"]);
   const date = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
   const shortHour = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" });
   const shortDay = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit" });
@@ -115,6 +117,7 @@
     if (message.event === "visibility") {
       visible = message.data?.visible !== false;
       if (visible) { void refresh(); void local(); }
+      else clearTimeout(localTimer);
       return;
     }
     const entry = waiting.get(message.id);
@@ -125,17 +128,30 @@
     else entry.resolve({ data: message.result, origin: event.origin !== "null" ? event.origin : "" });
   });
 
+  const staleDraft = "工作台已重载。草稿仍在本页，请先记下改动，再点「放弃更改并刷新」。";
+
   async function api(path, data) {
+    if (stale) throw new Error("expired");
     const response = await fetch(new URL("./api/" + path, location.href), {
       method: "POST", credentials: "omit", cache: "no-store", redirect: "error",
       headers: { "x-hindsight-token": token, "content-type": "application/json" },
       body: JSON.stringify(data ?? {}), signal: AbortSignal.timeout(path === "models" || data?.mode === "reflect" ? 32000 : 12000)
     });
-    if (response.status === 403 && !stale) {
+    if (response.status === 403 && response.headers.get("x-hindsight-workbench") === "expired" && !stale && !pendingReconnect) {
+      // Another listener on the same port can also respond with 403. Only
+      // reload a recognized workbench and keep unsaved edits on screen.
       stale = true;
-      // A replacement host issues a fresh token. Preserve unsaved edits.
-      if (!pendingReconnect && !busy && !dirty) location.reload();
-      else if (!pendingReconnect) show("status", "工作台已重载。草稿仍在，请先记录改动再重新打开。", "warn");
+      if (!busy && !dirty) location.reload();
+      else {
+        clearTimeout(localTimer);
+        renderWeb({ error: "expired" });
+        renderJob(null);
+        show("api-state", "连接待刷新", "warn");
+        $("web-refresh").disabled = $("update").disabled = $("check-updates").disabled = true;
+        $("discard").textContent = "放弃更改并刷新";
+        buttons();
+        show("status", staleDraft, "warn");
+      }
     }
     if (!response.ok) throw new Error("local-service");
     return response.json();
@@ -149,8 +165,15 @@
       if (selected) button.setAttribute("aria-current", "page");
       else button.removeAttribute("aria-current");
     }
+    // Sandboxed Magpie frames may have an opaque origin.
+    try {
+      const url = new URL(location.href);
+      url.searchParams.set("panel", id);
+      url.searchParams.delete("saved");
+      history.replaceState(null, "", url.href);
+    } catch { /* Saving still preserves the active page explicitly. */ }
     if (id === "activity") void refreshStats();
-    if (id === "service") void local();
+    if (id === "service") void local("status");
     if (id === "memories") {
       syncMemoryBanks();
       refreshMemoryPanel();
@@ -158,9 +181,9 @@
   }
 
   function buttons() {
-    $("save").disabled = !saved || !dirty || busy;
-    $("discard").disabled = !saved || !dirty || busy;
-    $("check-draft").disabled = !saved || busy;
+    $("save").disabled = !saved || !dirty || busy || stale;
+    $("discard").disabled = !saved || (!dirty && !stale) || busy;
+    $("check-draft").disabled = !saved || busy || stale;
     for (const id of ["agent_mode", "auth-mode"]) $(id).disabled = !saved || busy;
     $("save").disabled ||= !!authError();
     for (const id of [...Object.keys(defaults), "recall_tags", ...recallTypeBoxes.map(([, boxId]) => boxId)]) $(id).disabled = !saved || busy;
@@ -241,8 +264,8 @@
   function renderCatalog(banks, partial = false) {
     bankCatalog = banks;
     $("bank-options").replaceChildren(...banks.map(bank => new Option(bank.name || bank.id, bank.id)));
-    show("bank-catalog-note", "可选择 " + fmt(banks.length) + " 个可见记忆库" +
-      (partial ? " · 也可输入已知的完整 ID" : "") + "。保存会验证新选择。");
+    show("bank-catalog-note", "可选择 " + fmt(banks.length) + " 个可用记忆库" +
+      (partial ? "，也可输入完整的记忆库 ID" : "") + "。保存时将验证所选记忆库。");
   }
 
   function fill(options) {
@@ -289,9 +312,9 @@
 
   function renderMode() {
     const help = {
-      legacy: "兼容旧版名单。想单独控制每个 Agent 的召回、写入或记忆库，建议切到「自动识别」或「手动选择」。",
-      auto: "优先使用原生插件。无法确认时暂停接管。",
-      manual: "完全手动控制。新出现的 Agent 默认不走网关，需要哪个就自己开哪个。"
+      legacy: saved?.agents?.length ? "按原始 Agent ID 匹配旧名单，忽略大小写。别名不会合并。" : "旧名单为空时，默认排除 hermes 和 dsh。可切换至自动识别或手动选择。",
+      auto: "优先使用原生插件。无法确认原生配置时，网关会跳过对应操作。",
+      manual: "只为手动指定的 Agent 启用网关召回或写入。"
     };
     show("mode-help", help[$("agent_mode").value] || "正在读取策略…");
     const timeout = Math.max(0, Math.min(8000, ($("gatewayTimeoutMs").valueAsNumber || 0) - 200));
@@ -302,10 +325,10 @@
     renderAuth();
     $("draft-result").hidden = true;
     previewSeq++;
-    const nextDirty = normalizedDraft(values()) !== baselineSnapshot;
-    dirty = nextDirty;
+    dirty = normalizedDraft(values()) !== baselineSnapshot;
     buttons();
     renderMode();
+    if (stale) return show("status", staleDraft, "warn");
     if (!dirty) {
       previewRows = undefined;
       previewSeq++;
@@ -336,7 +359,7 @@
       if (seq !== previewSeq || !dirty || result.error) return;
       previewRows = result.agents;
       renderAgents();
-    } catch { if (stale) show("status", "工作台服务已更新。请重新打开页面后继续。", "error"); }
+    } catch { if (stale) show("status", staleDraft, "warn"); }
   }
 
   function sum(rows, action, codes) {
@@ -351,12 +374,25 @@
     return rows.reduce((n, row) => n + (row.action === action && (!codeSet || codeSet.has(row.code)) ? (Number(row[field]) || 0) : 0), 0);
   }
 
+  let checkIssue;
   function renderOverview() {
     const connection = snapshot.connection;
-    if (connection?.api) {
-      show("api-state", optionsText[connection.api] || connection.api, connection.api === "connected" ? "good" : "error");
-      show("api-detail", "数据库 " + (optionsText[connection.database] || "待校验") + " · 探活 " + fmt(connection.ms) + " ms");
-      show("bank-state", connection.bank ?? $("bank").value, connection.bankStatus === "accessible" ? "good" : "warn");
+    if (checkIssue) {
+      show("api-state", checkIssue.label, "warn");
+      show("api-detail", checkIssue.detail, "warn");
+      show("bank-state", saved?.bank || snapshot.defaultBank || defaults.bank);
+      show("bank-detail", "本次未能核实记忆库");
+      show("operation-state", "本次未能读取任务");
+    } else if (connection?.api) {
+      const connected = connection.api === "connected";
+      const dbDown = connection.database === "unavailable";
+      const status = dbDown ? "数据库不可用" : connection.api === "unavailable" ? "API 不可用" : "API " + (optionsText[connection.api] || "状态未知");
+      show("api-state", status, !connected || dbDown ? "error" : connection.bankStatus === "accessible" ? "good" : "warn");
+      const duration = Number.isFinite(connection.ms) ? " · 检查耗时 " + fmt(connection.ms) + " ms" : "";
+      const db = connected ? "API 已连接 · " + (dbDown ? "数据库不可用" : "数据库" + (optionsText[connection.database] || "待检查"))
+        : status + " · 数据库未检查";
+      show("api-detail", connection.field === "api_key_env" ? "请检查密钥环境变量及服务地址。" : db + duration);
+      show("bank-state", connection.bank ?? saved?.bank ?? snapshot.defaultBank ?? defaults.bank, connection.bankStatus === "accessible" ? "good" : "warn");
       const stats = connection.stats;
       const label = value => Number.isFinite(value) ? fmt(value) : "未知";
       show("operation-state", stats ? "待处理 " + label(stats.pending) + " · 失败 " + label(stats.failed)
@@ -364,12 +400,13 @@
       const memories = connection.stats?.memories;
       const documents = connection.stats?.documents;
       const countPart = Number.isFinite(memories)
-        ? " · " + fmt(memories) + " 条记忆" + (Number.isFinite(documents) ? " / " + fmt(documents) + " 文档" : "")
-        : Number.isFinite(documents) ? " · " + fmt(documents) + " 篇文档" : "";
+        ? " · " + fmt(memories) + " 条记忆" + (Number.isFinite(documents) ? " / " + fmt(documents) + " 份文档" : "")
+        : Number.isFinite(documents) ? " · " + fmt(documents) + " 份文档" : "";
       show("bank-detail", (optionsText[connection.bankStatus] || "状态未知") + countPart);
     } else {
-      show("api-state", "等待检查");
-      show("api-detail", "点右上角「检查连接」验证服务");
+      show("api-state", snapshot.invalid ? "配置有误" : "API 待检查", snapshot.invalid ? "warn" : "");
+      show("api-detail", "点击“检查连接”验证已保存的地址和默认库");
+      show("operation-state", "等待检查");
       show("bank-state", saved?.bank ?? defaults.bank);
       show("bank-detail", "等待检查记忆库状态");
     }
@@ -379,7 +416,7 @@
       show("hook-detail", "最近请求 " + time(last.last));
     } else {
       show("hook-state", snapshot.invalid ? "配置有误" : last ? "等待下次请求确认" : "尚未收到请求", "warn");
-      show("hook-detail", last ? "上次请求 " + time(last.last) + " · 新配置待触发" : "用任意接了 Magpie 的工具发一条消息后更新");
+      show("hook-detail", last ? "上次请求 " + time(last.last) + " · 等待新请求" : "从接入 Magpie 的工具发条消息即可检查");
     }
     const rows = snapshot.activity?.rows ?? [];
     const hits = sum(rows, "recall", new Set(["hit"]));
@@ -391,8 +428,8 @@
     const hitRate = attempted ? Math.round((hits / attempted) * 100) : 0;
     show("recall-state", attempted ? `${fmt(hits)} / ${fmt(attempted)}（${hitRate}%）` : rows.length ? "暂无网关召回" : "—");
     show("recall-detail", attempted
-      ? `均耗时 ${fmt(avgMs)} ms · 注入 ${fmtBytes(injectedBytes)}` + (reused ? ` · 复用 ${fmt(reused)} 次` : "")
-      : rows.length ? `收到 ${fmt(sum(rows, "request", new Set(["seen"])))} 个请求（当前均由原生处理或跳过）` : "等待网关请求");
+      ? `平均耗时 ${fmt(avgMs)} ms · 注入 ${fmtBytes(injectedBytes)}` + (reused ? ` · 复用 ${fmt(reused)} 次` : "")
+      : rows.length ? `收到 ${fmt(sum(rows, "request", new Set(["seen"])))} 个请求，未记录网关召回查询` : "等待网关请求");
     $("hit-meter").hidden = !attempted;
     $("hit-meter").value = attempted ? hits / attempted : 0;
   }
@@ -436,9 +473,11 @@
   }
 
   function hasPolicy(agent, key) {
-    if (key === "unsupported") return agent.policy?.recall.reason === "native-unsupported";
-    if (key === "pending" && agent.policy?.recall.reason === "native-unsupported") return false;
-    return Object.values(agent.policy ?? {}).some(item => key === "conflict" ? item.reason === "native-conflict" : item.owner === key);
+    return Object.values(agent.policy ?? {}).some(item => {
+      if (key === "unsupported") return item.reason === "native-unsupported";
+      if (key === "conflict") return item.reason === "native-conflict";
+      return item.owner === key && !(key === "pending" && item.reason === "native-unsupported");
+    });
   }
 
   function bankCell(agent, activeBank) {
@@ -470,15 +509,21 @@
       bank.append(selector);
     } else if (activeBank) {
       bank.append(node("strong", agent.gatewayBank ?? shared));
-      bank.append(node("small", agent.bankOverride ? "网关 · 单独指定" : "网关 · 继承共享库"));
+      bank.append(node("small", agent.bankOverride ? "为此 Agent 单独指定的库" : "网关使用默认记忆库"));
     }
     if (agent.native?.bank) bank.append(node("small",
-      (agent.native.evidence === "installed-profile" ? "原生设定 " : "原生 ") + agent.native.bank));
+      (agent.native.evidence === "installed-profile" ? "原生插件指定的库 " : "原生记忆库 ") + agent.native.bank));
     else if (hasPolicy(agent, "native") || agent.native?.variableBank)
-      bank.append(node("small", agent.native?.variableBank ? "原生随会话或项目变化" : "原生库待确认"));
-    const proof = evidence[agent.native?.evidence] ?? "未核实当前接线";
+      bank.append(node("small", agent.native?.variableBank ? "原生记忆库随会话或项目变化" : "尚未确认原生记忆库"));
+    const proof = evidence[agent.native?.evidence] ?? "尚未确认原生插件配置";
     bank.append(node("small", agent.native?.evidence === "observed" && agent.activity?.last ? proof + " · " + time(agent.activity.last) : proof));
     return bank;
+  }
+
+  function actionLabel(owner, action) {
+    if (owner === "gateway") return "网关" + action;
+    if (owner === "native") return "原生" + action;
+    return action + (owner === "off" ? "已关闭" : "待确认");
   }
 
   const expandedAgents = new Set();
@@ -507,8 +552,10 @@
     }
     const gateways = agents.filter(agent => hasPolicy(agent, "gateway"));
     const overrides = gateways.filter(agent => agent.bankOverride).length;
-    show("shared-bank", (dirty ? $("bank").value : saved?.bank ?? snapshot.defaultBank) || defaults.bank);
-    show("bank-coverage", fmt(gateways.length - overrides) + " 个网关 Agent 继承 · " + fmt(overrides) + " 个单独指定");
+    const shared = saved?.bank || snapshot.defaultBank || defaults.bank;
+    const nextBank = $("bank").value || defaults.bank;
+    show("shared-bank", dirty && nextBank !== shared ? nextBank + "（未保存）" : shared);
+    show("bank-coverage", fmt(gateways.length - overrides) + " 个 Agent 使用默认库，" + fmt(overrides) + " 个单独指定了库");
     const byAgent = new Map();
     for (const row of snapshot.activity?.rows ?? []) {
       if (!byAgent.has(row.agent)) byAgent.set(row.agent, []);
@@ -529,11 +576,11 @@
       glyph.dataset.color = String(agent.id.charCodeAt(0) % 6);
       const custom = node("div", undefined, "agent-footer");
       const titleSpan = node("span", agent.name, "agent-name");
-      if (agent.mcp) titleSpan.append(node("span", "已装 MCP", "mcp-pill"));
+      if (agent.mcp) titleSpan.append(node("span", "发现 MCP 配置", "mcp-pill"));
       identity.append(titleSpan);
       const agentRows = byAgent.get(agent.id) ?? [];
       identity.append(node("small", (agent.name === agent.id ? "" : agent.id + " · ") +
-        (agentRows.length || agent.fromUsage ? "有网关请求" : agent.connected ? "已在 Magpie 接入" : agent.installed ? "本机已安装" : "等待网关请求")));
+        (agentRows.length || agent.fromUsage ? "有网关请求" : agent.connected ? "已有 Magpie 接入记录" : agent.installed ? "发现配置目录" : "等待网关请求")));
       if ($("agent_mode").value !== "legacy" && saved && agent.id !== "unknown" && Object.hasOwn(draftRules, agent.id)) {
         const isCustom = !agent.installed && !agent.connected && !agent.fromUsage && !agent.activity && !agentRows.length;
         const actionBtn = node("button", isCustom ? "移除" : "重置", "secondary compact row-action");
@@ -554,19 +601,23 @@
       const requests = sum(agentRows, "request", new Set(["seen"]));
       const hits = sum(agentRows, "recall", new Set(["hit"]));
       const avgMs = queries ? Math.round(sumField(agentRows, "ms", "recall", queryOutcomes) / queries) : 0;
-      const runtime = node("div", queries ? `${fmt(hits)} 命中 / ${fmt(queries)} 查询`
+      const runtime = node("div", queries ? `查询 ${fmt(queries)} 次，命中 ${fmt(hits)} 次`
         : requests ? "未触发网关召回" : "暂无请求");
       if (agentRows.length) {
         const injected = sum(agentRows, "injection", new Set(["applied"]));
         const retained = sum(agentRows, "capture", new Set(["completed"]));
-        if (queries || injected || retained) runtime.append(node("small", (avgMs ? `均 ${fmt(avgMs)} ms · ` : "") + "注入 " + fmt(injected) + " · 入库 " + fmt(retained)));
-        else if (agent.policy?.recall.owner === "native") runtime.append(node("small", fmt(requests) + " 个请求（已交给原生）"));
+        const yielded = sum(agentRows, "policy", nativeReasons);
+        if (queries || injected || retained) runtime.append(node("small", (avgMs ? `平均 ${fmt(avgMs)} ms · ` : "") + "注入 " + fmt(injected) + " 次 · 写入 " + fmt(retained) + " 次"));
+        else if (yielded) runtime.append(node("small", "网关按原生策略跳过 " + fmt(yielded) + " 次召回"));
         else if (requests) runtime.append(node("small", fmt(requests) + " 个网关请求"));
         runtime.append(node("small", "最近 " + time(Math.max(...agentRows.map(row => row.last || 0)))));
       }
       const owner = agent.policy?.recall?.owner || "pending";
-      const state = node("span", hasPolicy(agent, "conflict") ? "可能重复" : owners[owner] || "待确认", "owner");
-      state.dataset.tone = hasPolicy(agent, "conflict") || owner === "pending" ? "warn" : owner === "gateway" ? "accent" : "";
+      const captureOwner = agent.policy?.capture?.owner || "pending";
+      const label = owner === captureOwner ? owners[owner] || "待确认"
+        : actionLabel(owner, "召回") + " · " + actionLabel(captureOwner, "写入");
+      const state = node("span", hasPolicy(agent, "conflict") ? "可能重复 · " + label : label, "owner");
+      state.dataset.tone = hasPolicy(agent, "conflict") || hasPolicy(agent, "pending") ? "warn" : hasPolicy(agent, "gateway") ? "accent" : "";
       header.append(glyph, identity, state);
       const body = node("div", undefined, "agent-body");
       custom.append(runtime);
@@ -586,7 +637,7 @@
       tbody.append(node("p", agents.length ? (foldedCount ? "可展开下方分组查看其他 Agent。" : "没有符合筛选条件的 Agent。") : "暂无识别结果，可重新识别或添加自定义 Agent。", "empty"));
     }
     unsupGroup.hidden = foldedCount === 0;
-    show("unsupported-summary", "检测未覆盖且无活动（" + fmt(foldedCount) + "）· 点击展开");
+    show("unsupported-summary", "暂不支持自动检测且无网关记录（" + fmt(foldedCount) + "）· 点击展开");
     if (focused?.agent) {
       [...$("panel-agents").querySelectorAll("select")].find(input => input.dataset.agent === focused.agent && input.dataset.action === focused.action)?.focus({ preventScroll: true });
     }
@@ -594,7 +645,7 @@
     const agentFilter = $("stats-agent");
     const savedFilter = agentFilter.value;
     agentFilter.replaceChildren(new Option("全部 Agent", ""));
-    for (const agent of agents) agentFilter.add(new Option(agent.name, agent.id));
+    for (const agent of agents) agentFilter.add(new Option($("agent_mode").value === "legacy" && agent.id !== agent.name ? agent.name + " (" + agent.id + ")" : agent.name, agent.id));
     agentFilter.value = agents.some(agent => agent.id === savedFilter) ? savedFilter : "";
 
     const simAgent = $("sim-agent");
@@ -630,7 +681,7 @@
       const entry = map.get(slot) ?? { slot, req: 0, hit: 0, miss: 0 };
       if (row.action === "request" && row.code === "seen") entry.req += row.n;
       else if (row.action === "recall" && row.code === "hit") entry.hit += row.n;
-      else if (row.action === "recall" && (row.code === "empty" || failures.has(row.code))) entry.miss += row.n;
+      else if (row.action === "recall" && row.code !== "hit" && queryOutcomes.has(row.code)) entry.miss += row.n;
       map.set(slot, entry);
     }
     const points = [...map.values()].sort((a, b) => a.slot - b.slot).slice(-24);
@@ -705,15 +756,15 @@
       const top = node("div", undefined, "breakdown-top");
       top.append(node("strong", nameMap.get(item.id) || item.id));
       const avg = item.attempted ? Math.round(item.ms / item.attempted) : 0;
-      const rate = item.attempted ? Math.round((item.hit / item.attempted) * 100) + "% 命中" : "未走网关召回";
+      const rate = item.attempted ? Math.round((item.hit / item.attempted) * 100) + "% 命中" : "无网关召回记录";
       top.append(node("small", `${fmt(item.req)} 请求 · ${rate}`));
       const meter = node("meter");
       meter.setAttribute("min", "0");
       meter.setAttribute("max", String(item.attempted ? item.attempted : maxReq));
       meter.setAttribute("value", String(item.attempted ? item.hit : item.req));
       const detail = item.attempted
-        ? `命中 ${fmt(item.hit)}/${fmt(item.attempted)} · 均耗时 ${fmt(avg)} ms · 注入 ${fmtBytes(item.bytes)}` + (item.completed ? ` · 入库 ${fmt(item.completed)}` : "")
-        : `收到 ${fmt(item.req)} 次请求（由原生接管或当前策略跳过）`;
+        ? `命中 ${fmt(item.hit)}/${fmt(item.attempted)} · 平均耗时 ${fmt(avg)} ms · 注入 ${fmtBytes(item.bytes)}` + (item.completed ? ` · 入库 ${fmt(item.completed)}` : "")
+        : `收到 ${fmt(item.req)} 次请求，未记录网关召回查询`;
       rowEl.append(top, meter, node("small", detail));
       box.append(rowEl);
     }
@@ -731,7 +782,7 @@
     const matches = row => (!filter || row.agent === filter) && (!bankFilter.value || row.bank === bankFilter.value);
     const rows = (stats.rows ?? []).filter(matches);
     const series = (stats.series ?? []).filter(matches);
-    const nativeHandled = sum(rows, "policy", new Set(["native-active", "manual-native"]));
+    const nativeHandled = sum(rows, "policy", nativeReasons);
     const skippedPolicy = sum(rows, "policy", new Set(["policy-off", "service-agent", "legacy-excluded", "native-unsupported", "native-unknown",
       "native-profile-unknown", "native-installed-unverified", "native-history-only", "bank-unverified"]));
     const requests = sum(rows, "request", new Set(["seen"]));
@@ -740,23 +791,25 @@
     const avgLatency = attempted ? Math.round(recallMs / attempted) : null;
     const totalInjectedBytes = sumField(rows, "bytes", "injection", new Set(["applied"]));
     const metricRows = [
-      ["网关总请求", rows.length ? fmt(requests) : "—"],
-      ["交给原生", rows.length ? fmt(nativeHandled) : "—"],
-      ["跳过 / 待确认", rows.length ? fmt(skippedPolicy) : "—"],
+      ["插件收到的网关请求", rows.length ? fmt(requests) : "—"],
+      ["按原生策略跳过召回", rows.length ? fmt(nativeHandled) : "—"],
+      ["按其他策略跳过召回", rows.length ? fmt(skippedPolicy) : "—"],
       ["召回命中", rows.length ? fmt(sum(rows, "recall", new Set(["hit"]))) : "—"],
       ["召回无结果", rows.length ? fmt(sum(rows, "recall", new Set(["empty"]))) : "—"],
       ["召回失败", rows.length ? fmt(sum(rows, "recall", new Set(hardRecallFailures))) : "—"],
+      ["召回受限或取消", rows.length ? fmt(sum(rows, "recall", skippedRecallCodes)) : "—"],
       ["平均召回耗时", avgLatency !== null ? fmt(avgLatency) + " ms" : "—"],
-      ["累计注入体积", rows.length ? fmtBytes(totalInjectedBytes) : "—"],
+      ["加入请求的记忆大小", rows.length ? fmtBytes(totalInjectedBytes) : "—"],
       ["记忆注入次数", rows.length ? fmt(sum(rows, "injection", new Set(["applied"]))) : "—"],
-      ["同轮缓存复用", rows.length ? fmt(sum(rows, "recall", new Set(["reused", "restored"]))) : "—"],
-      ["其中历史变化后恢复", rows.length ? fmt(sum(rows, "recall", new Set(["restored"]))) : "—"],
-      ["已有记忆块", rows.length ? fmt(sum(rows, "recall", new Set(["already-injected"]))) : "—"],
-      ["续轮未匹配", rows.length ? fmt(sum(rows, "recall", new Set(["continuation"]))) : "—"],
+      ["同一轮复用记忆", rows.length ? fmt(sum(rows, "recall", new Set(["reused", "restored"]))) : "—"],
+      ["其中，历史变化后恢复的记忆", rows.length ? fmt(sum(rows, "recall", new Set(["restored"]))) : "—"],
+      ["请求已含记忆", rows.length ? fmt(sum(rows, "recall", new Set(["already-injected"]))) : "—"],
+      ["工具返回后未找到记忆", rows.length ? fmt(sum(rows, "recall", new Set(["continuation"]))) : "—"],
       ["写入已提交", rows.length ? fmt(sum(rows, "capture", new Set(["submitted"]))) : "—"],
-      ["写入已入库", rows.length ? fmt(sum(rows, "capture", new Set(["completed"]))) : "—"],
-      ["写入失败 / 冷却", rows.length ? fmt(sum(rows, "capture", new Set(["failed", ...failures])) + sum(rows, "recall", new Set(skippedRecallCodes))) : "—"],
-      ["写入待确认", rows.length ? fmt(sum(rows, "capture", new Set(["unconfirmed", "unknown"]))) : "—"]
+      ["写入已完成", rows.length ? fmt(sum(rows, "capture", new Set(["completed"]))) : "—"],
+      ["写入失败", rows.length ? fmt(sum(rows, "capture", new Set(["failed", ...failures]))) : "—"],
+      ["写入已取消", rows.length ? fmt(sum(rows, "capture", new Set(["cancelled"]))) : "—"],
+      ["写入结果待确认", rows.length ? fmt(sum(rows, "capture", new Set(["unconfirmed", "unknown"]))) : "—"]
     ];
     const target = $("activity-totals");
     target.replaceChildren();
@@ -770,44 +823,42 @@
     const callout = $("stats-callout");
     const nativeAll = (snapshot.agents ?? []).filter(agent => agent.activity && (!filter || agent.id === filter));
     if (filter && !rows.length && nativeAll.length) {
-      callout.textContent = "该 Agent 在此时段没有网关记录，请查看下方「原生 Hindsight 活动样本」。";
+      callout.textContent = "当前筛选条件下没有网关记录。下方的原生日志样本只按 Agent 筛选。";
       callout.hidden = false;
     } else if (requests && !attempted) {
       const parts = ["此时段收到 " + fmt(requests) + " 个网关请求，但都没有触发网关召回"];
-      if (nativeHandled) parts.push(fmt(nativeHandled) + " 次已交给原生插件");
+      if (nativeHandled) parts.push(fmt(nativeHandled) + " 次按原生策略跳过召回");
       if (skippedPolicy) parts.push(fmt(skippedPolicy) + " 次被策略跳过或待确认");
       if (!saved?.capture) parts.push("网关写入总开关当前关闭");
-      callout.textContent = parts.join(" · ") + "。原生策略只表示网关已让出处理权，实际调用请核对原生 Hook 记录。可在 Agent 页选择「测试网关召回」。";
+      callout.textContent = parts.join(" · ") + "。原生插件是否实际调用，请查看它的日志。可在 Agent 页测试网关召回。";
       callout.hidden = false;
     } else {
       callout.hidden = true;
     }
     const updatedLabel = stats.updatedAt ? " · 更新于 " + time(stats.updatedAt) : "";
     show("stats-source", (stats.source === "local"
-      ? "本地 SQLite 持久统计（按小时汇总，保留约 31 天，不含对话正文）"
-      : "内存临时样本（重启后重置，不含对话正文）") + updatedLabel);
+      ? "本机按小时汇总，保留约 31 天，不记录对话正文"
+      : "仅统计本次运行，重启后清空，不记录对话正文") + updatedLabel);
     const entries = (stats.recent ?? []).filter(event => matches(event) && (eventActionFilter === "all" || event.action === eventActionFilter));
-    const shownEntries = entries.slice(0, 60);
-    show("event-summary", entries.length ? "显示最近 " + fmt(shownEntries.length) + " 条（匹配共 " + fmt(entries.length) + " 条）" : "当前筛选范围暂无事件");
+    const names = new Map(currentRows().map(agent => [agent.id, agent.name]));
+    show("event-summary", "最近 " + fmt(stats.recent?.length || 0) + " 条事件中，" + fmt(entries.length) + " 条符合筛选条件");
     const tbody = $("event-rows");
     tbody.replaceChildren();
-    if (!shownEntries.length) messageRow(tbody, "该范围暂无事件。", 6);
-    for (const event of shownEntries) {
+    if (!entries.length) messageRow(tbody, "该范围暂无事件。", 6);
+    for (const event of entries) {
       const tr = node("tr");
       const sizePart = (event.action === "injection" || event.action === "capture" || event.action === "recall") && event.bytes > 0
         ? " · " + fmtBytes(event.bytes) : "";
       const result = (codes[event.code] || event.code) + (event.ms ? " · " + fmt(event.ms) + " ms" : "") + sizePart;
-      for (const value of [time(event.ts), event.agent, phases[event.action] ?? event.action, result, event.protocol || "—", event.bank || "—"]) tr.append(node("td", value));
+      for (const value of [time(event.ts), names.get(event.agent) || event.agent, phases[event.action] ?? event.action, result, event.protocol || "—", event.bank || "—"]) tr.append(node("td", value));
       tbody.append(tr);
     }
     const native = $("native-activity");
     native.replaceChildren();
-    const agents = nativeAll.filter(agent => !bankFilter.value || agent.native?.bank === bankFilter.value);
+    const agents = nativeAll;
     if (!agents.length) {
       native.append(node("p", snapshot.nativeLogs === false
         ? "未检测到本机 Hindsight Coding Agents 日志文件（~/.hindsight/coding-agents-logs）。"
-        : nativeAll.length && bankFilter.value
-        ? "当前记忆库筛选隐藏了按项目分库的原生记录，切回“全部记忆库”可查看。"
         : "暂无可用的原生活动记录。", "callout"));
     }
     for (const item of agents) {
@@ -901,18 +952,24 @@
 
   async function check(draft = false, background = false) {
     const button = $(draft ? "check-draft" : "check");
-    const seq = previewSeq;
+    if (button.disabled || stale) return;
+    if (!draft) $("service-check").disabled = true;
     button.disabled = true;
     if (draft) {
       $("draft-result").hidden = false;
       show("draft-result", "正在检查当前表单…");
-    } else if (!background) show("api-state", "正在检查…");
+    } else if (!background) show("api-state", "正在检查 API…");
     try {
       const result = await api("check", draft ? draftPayload() : {});
-      if (draft && seq !== previewSeq && $("draft-result").hidden) return;
+      if (draft && $("draft-result").hidden) return;
       if (result.error) {
-        if (draft) show("draft-result", optionsText[result.error] || "正在处理另一项检查，请稍后重试。", "warn");
-        else if (!background) show("api-state", "检查进行中", "warn");
+        const detail = optionsText[result.error] || "检查未完成，请稍后重试";
+        if (draft) show("draft-result", detail, "warn");
+        else {
+          checkIssue = { label: result.error === "check-busy" ? "请稍后检查 API" :
+            result.error === "invalid-options" ? "配置有误" : "API 未核实", detail };
+          renderOverview();
+        }
         return;
       }
       if (draft) {
@@ -920,13 +977,19 @@
         show("draft-result", result.field === "api_key_env" ? "密钥缺失、格式无效或服务地址与环境变量不一致。修改后请重启 Magpie。" : (optionsText[result.api] ?? result.api) + bank + (result.field ? " · " + result.field : ""),
           result.bankStatus === "accessible" ? "good" : "warn");
       } else {
+        checkIssue = undefined;
         snapshot.connection = result;
         renderOverview();
       }
     } catch {
-      show(draft ? "draft-result" : "api-state", authError() || "无法完成检查，请重新打开工作台。", "error");
+      if (draft) show("draft-result", authError() || "未能测试当前设置，请重试。", "error");
+      else {
+        checkIssue = { label: "API 未核实", detail: "工作台暂时无法完成检查，请稍后重试。" };
+        renderOverview();
+      }
     } finally {
-      button.disabled = false;
+      if (!draft) $("service-check").disabled = false;
+      button.disabled = draft && (!saved || busy);
     }
   }
 
@@ -991,7 +1054,7 @@
       }
       await reconnect();
     } catch {
-      show("status", stale ? "本地服务已重新加载，请重新打开页面。" : "保存失败，草稿仍在本页。", "error");
+      show("status", stale ? staleDraft : "保存失败，草稿仍在本页。", "error");
     } finally {
       busy = !!pendingReconnect;
       buttons();
@@ -1094,10 +1157,11 @@
         if (name && !Object.hasOwn(draftRules, name)) draftRules[name] = { recall: "gateway", capture: "gateway" };
       }
       for (const agent of snapshot.agents) {
-        if (agent.id === "unknown" || draftRules[agent.id]) continue;
+        const id = agentId(agent.id);
+        if (!id || id === "unknown" || Object.hasOwn(draftRules, id)) continue;
         const recall = agent.policy?.recall.owner === "gateway" ? "gateway" : "off";
         const capture = recall === "gateway" ? "gateway" : "off";
-        draftRules[agent.id] = { recall, capture };
+        draftRules[id] = { recall, capture };
       }
     }
     changed();
@@ -1138,7 +1202,7 @@
     }
     $("sim-run").disabled = true;
     box.hidden = false;
-    meta.replaceChildren(node("span", "正在走网关链路测试召回…"));
+    meta.replaceChildren(node("span", "正在测试网关召回…"));
     show("sim-block", "请稍候…");
     try {
       const payload = { agent, query, forceGateway };
@@ -1149,7 +1213,7 @@
         meta.append(node("span", "失败：" + (optionsText[res.error] || codes[res.error] || res.error), "state-pill"));
         if (res.bank) meta.append(node("span", "目标库：" + res.bank));
         if (res.ms) meta.append(node("span", fmt(res.ms) + " ms"));
-        show("sim-block", "本次模拟未能返回记忆。请检查 Hindsight 服务状态、超时上限或目标记忆库是否存在。");
+        show("sim-block", "未能完成查询，请根据上方提示检查连接、权限或等待时间。");
         return;
       }
       const ownerLabel = { gateway: "网关负责", native: "交给原生", off: "已关闭", pending: "待确认" }[res.policy?.recall?.owner] || "未知";
@@ -1157,28 +1221,33 @@
       if (res.policy?.recall?.reason) meta.append(node("span", explanations[res.policy.recall.reason] || res.policy.recall.reason));
       meta.append(node("span", "记忆库：" + res.bank));
       if (!res.executed) {
-        show("sim-block", "当前策略下，该 Agent 的请求不会走网关召回。勾选「强制预览网关召回」可忽略当前策略直接预览召回效果。");
+        show("sim-block", "当前策略会跳过网关召回，本次未发送查询。勾选上方选项即可单独测试一次。");
         return;
       }
-      if (res.forced) meta.append(node("span", "已强制预览", "state-pill"));
+      if (res.forced) meta.append(node("span", "仅本次忽略策略", "state-pill"));
       meta.append(node("span", "耗时 " + fmt(res.ms) + " ms"));
       meta.append(node("span", "命中 " + fmt(res.count) + " 条"));
-      meta.append(node("span", "注入 " + fmtBytes(res.bytes)));
+      meta.append(node("span", "预计加入请求 " + fmtBytes(res.bytes)));
       show("sim-block", res.block || "（查询成功，但没有匹配到相关记忆，实际请求不会被修改。）");
     } catch {
-      meta.replaceChildren(node("span", "模拟请求失败，请检查工作台服务是否在线。", "state-pill"));
+      meta.replaceChildren(node("span", "测试请求失败，请检查工作台连接。", "state-pill"));
       show("sim-block", "");
     } finally {
       $("sim-run").disabled = false;
     }
   });
-  $("manage-banks").addEventListener("click", () => panels("memories"));
+  $("manage-banks").addEventListener("click", () => {
+    panels("connection");
+    $("bank").focus();
+  });
   $("mem-goto-conn").addEventListener("click", () => panels("connection"));
   const factLabels = {
     observation: "观察总结", world: "世界知识", experience: "经验事实",
     document: "源文档", "mental-model": "心智模型", directive: "行为指令",
     page: "知识页面", operation: "后台任务", reflect: "反思问答"
   };
+  const taskNames = { batch_retain: "批量写入", retain: "写入记忆", consolidation: "整理记忆",
+    refresh_mental_model: "刷新心智模型", reflect: "反思问答" };
   const opStatusLabels = { pending: "排队中", processing: "执行中", completed: "已完成", failed: "失败", cancelled: "已取消" };
   const queryPlaceholders = {
     list: "输入关键词搜索记忆…",
@@ -1448,13 +1517,13 @@
     const tags = activeTagFilters();
     $("mem-search").disabled = true;
     show("mem-status", mode === "recall" ? "正在执行语义召回预览…"
-      : mode === "reflect" ? "正在调用 Hindsight 反思问答（需几秒到十几秒）…"
+      : mode === "reflect" ? "正在等待 Hindsight 生成回答…"
       : "正在读取记忆库…");
     try {
       if ((mode === "recall" || mode === "reflect") && (!q || !submitted)) {
         $("mem-list").replaceChildren(node("p", mode === "reflect"
           ? "提交问题后，Hindsight 会调用模型生成回答，可能产生费用。更改条件不会自动调用。"
-          : "请输入一个问题（例如“我平时偏好什么语言”），预览 Agent 实际会召回哪些记忆。", "callout"));
+          : "请输入一个问题（例如“我平时偏好什么语言”），按当前筛选条件预览这个库的召回结果。", "callout"));
         $("mem-pager").hidden = true;
         show("mem-status", "");
         return;
@@ -1489,7 +1558,7 @@
         card.dataset.type = "reflect";
         const meta = node("div", undefined, "memory-meta");
         meta.append(node("span", factLabels.reflect, "fact-pill"));
-        meta.append(node("span", "深度 " + (data.budget || "low")));
+        meta.append(node("span", "检索深度 " + ({ low: "快速", mid: "均衡", high: "深度" }[data.budget || "low"] || data.budget)));
         if (data.abstained) meta.append(node("span", "无足够依据（已拒答）", "state-pill"));
         if (data.basedOn) {
           meta.append(node("span", `引用：记忆 ${fmt(data.basedOn.memories)} · 心智模型 ${fmt(data.basedOn.mentalModels)} · 指令 ${fmt(data.basedOn.directives)}`));
@@ -1521,7 +1590,7 @@
         const savedKey = [...saved.recall_tags].sort().join(",");
         const activeKey = [...tags].sort().join(",");
         if (savedKey !== activeKey) {
-          statusMsg += "（提示：网关已配置召回标签 " + saved.recall_tags.join(", ") + "，与当前浏览器筛选不同）";
+          statusMsg += "（提示：网关已配置召回标签 " + saved.recall_tags.join(", ") + "，与此处的筛选条件不同）";
         }
       }
       show("mem-status", statusMsg);
@@ -1564,7 +1633,7 @@
           if (item.path && item.path !== item.name) meta.append(node("span", item.path));
         } else if (mode === "operations") {
           meta.append(node("span", opStatusLabels[item.status] || item.status || "未知", item.status === "failed" ? "state-pill" : "tag-pill"));
-          if (item.type) meta.append(node("span", item.type));
+          if (item.type) meta.append(node("span", taskNames[item.type] || item.type));
           if (item.itemsCount) meta.append(node("span", fmt(item.itemsCount) + " 项"));
         } else if (mode !== "documents" && item.state && item.state !== "valid") {
           meta.append(node("span", item.state, "state-pill"));
@@ -1600,7 +1669,7 @@
           card.append(node("p", item.name, "memory-text"));
           if (item.description) card.append(node("small", item.description));
         } else if (mode === "operations") {
-          card.append(node("p", `任务 ${item.id || "—"}` + (item.documentId ? ` · 文档 ${item.documentId}` : "") + (item.mentalModelId ? ` · 模型 ${item.mentalModelId}` : ""), "memory-text"));
+          card.append(node("p", `任务 ${item.id || "—"}` + (item.documentId ? ` · 文档 ${item.documentId}` : "") + (item.mentalModelId ? ` · 心智模型 ${item.mentalModelId}` : ""), "memory-text"));
           if (item.error) card.append(node("small", "错误：" + item.error));
         } else {
           card.append(node("p", item.text, "memory-text"));
@@ -1693,18 +1762,24 @@
     "api-version-unknown": "无法确认最新版本，未继续安装。请检查软件源与网络。",
     "no-port": "端口 9999 和 19999 均不可用。",
     "not-managed": "外部启动的 Web 请在原启动器中停止。",
-    "start-failed": "启动未就绪，请检查端口和 Node.js 环境。",
+    "start-failed": "Web 未能启动。请检查端口、安装包和 Node.js 环境。",
     "stop-failed": "停止超时，请重新检查状态。",
     "api-missing": "未找到 Hindsight_Server 对应的 Python 虚拟环境。",
-    "api-running": "Hindsight API (8888) 正在运行并锁定 hindsight-api.exe，请先停止 8888 服务后再更新，避免损坏虚拟环境。",
-    "api-corrupted": "检测到上次中断留下的残留目录，已暂停更新以免扩大损坏。",
+    "api-running": "API 正在运行，或安装文件无法写入。请检查服务和文件权限。",
+    "api-corrupted": "发现上次更新留下的目录。请先检查虚拟环境，再继续更新。",
     "api-timeout": "PyPI 查询或安装超时，请检查网络或代理设置后重试。",
     "api-update": "API 更新或校验失败，请检查 PyPI 连接和 Python 环境。",
     "dependency-change": "更新需要更换其他 Python 依赖，已暂停。请在维护时段手动更新。",
-    "web-update": "Web 下载失败，请检查 npm 连接。现有 Web 仍可用。",
+    "web-update": "未能安装 Web。请检查 npm 网络连接和安装目录权限。",
     "not-local": "仅支持更新本机 8888 服务。",
-    "offline": "Web 未运行。",
-    "local-failed": "本机管理脚本异常退出。",
+    "offline": "暂时无法验证控制台网页，请刷新后再打开。",
+    "web-pending": "Web 已启动，网页暂未就绪。稍后会自动刷新。",
+    "web-missing": "未找到可用的 Web 安装包。请手动启动以尝试安装。",
+    "port-changed": "上次使用的端口已不可用。请刷新状态，确认启动端口。",
+    "instance-changed": "Web 状态已变化，为避免操作其他实例，本次没有执行。请核对当前状态。",
+    "node-missing": "找不到 Node.js。请检查安装和 Magpie 的 PATH 后重试。",
+    "operation-timeout": "等待操作结果超时，请先刷新 Web 状态。",
+    "local-failed": "本机管理未能完成，请检查 Node.js 和目录权限。",
     busy: "另一项操作正在进行。",
     unsupported: "本机服务管理仅支持 Windows。"
   };
@@ -1759,8 +1834,8 @@
     } else if (web?.apiLocked) {
       const apiHasUpdate = Boolean(newerRelease(apiNew, apiCur));
       warn.textContent = apiHasUpdate
-        ? "检测到本机服务正在运行并占用 hindsight-api.exe。请在管理员 PowerShell 运行下方一行维护命令（自动停服升级、重启并校验 /health，无原始 JSON 输出）。"
-        : "检测到本机服务正在运行并占用 hindsight-api.exe。当前 API 已是最新或待核对；运行下方一行维护命令时会先检查版本，已是最新则不会停止服务。";
+        ? "API 文件被占用或没有写入权限。请先备份，再用管理员 PowerShell 执行维护命令。命令会按需停服、更新、重启并检查连接。"
+        : "API 文件被占用或没有写入权限。维护命令会先检查版本。仅更新 Web 时不会停止 API。";
       warn.hidden = false;
       $("confirm-update").disabled = true;
       const cmd = web.maintenanceCommand || "";
@@ -1787,162 +1862,231 @@
       cmdInput.value = "";
     }
   }
-  async function local(action = "status") {
-    if (pendingReconnect || stale || localAction || (action === "status" && (!visible || activePanel !== "service"))) return;
-    localAction = action !== "status";
-    const seq = ++localSeq;
-    clearTimeout(localTimer);
-    let delay = 15000;
-    const buttons = ["web-open", "web-toggle", "update", "check-updates"];
-    const message = (text, tone = "", key = "") => {
-      if (!text || (key && key === localDismissedKey)) {
-        $("local-result").hidden = true;
-        show("local-result-text", "");
-        return;
-      }
-      $("local-result").hidden = false;
-      $("local-result").dataset.tone = tone;
-      show("local-result-text", text, tone);
-      $("local-result").dataset.jobKey = key;
-    };
-    const renderProgress = job => {
-      const box = $("local-progress");
-      if (!job?.running) { box.hidden = true; return; }
-      box.hidden = false;
+  function renderWeb(state) {
+    const { online, connected, managed, port, job, available } = state;
+    const external = online && !managed;
+    const running = !!job?.running;
+    const blocked = state.error === "unsupported" || state.error === "not-local";
+    const toggle = $("web-toggle"), open = $("web-open");
+    const lost = state.interrupted;
+    let title, detail, tone = "warn";
+    if (blocked) {
+      title = "请在部署端管理";
+      detail = state.error === "unsupported" ? "此处只支持在 Windows 上管理 Web。"
+        : "仅支持本机免密 API（http://127.0.0.1:8888）。其他地址、代理或带密钥的服务，请在原部署环境管理 Web。";
+      $("local-panel").hidden = true;
+      $("managed-elsewhere").hidden = false;
+      show("managed-elsewhere", detail);
+      tone = "";
+    } else if (state.error === "expired") {
+      title = "工作台已重载";
+      detail = "请先处理本页草稿，刷新工作台后再管理 Web。";
+    } else if (state.error) {
+      title = "状态待确认";
+      detail = "暂时无法读取 Web 状态，请刷新重试。";
+    } else if (online) {
+      title = external ? "由其他程序管理" : "运行中";
+      detail = "http://127.0.0.1:" + port + "/dashboard";
+      if (state.otherApi) detail += " · 此网页连接的是其他 API";
+      else if (state.healthUnknown) detail += " · 网页可用，暂时无法确认 API 状态";
+      else if (!connected) detail += " · 网页可用，但未连上 API";
+      else tone = "good";
+      if (external) detail += " · 请在原启动器中停止";
+      if (port === 19999) detail += " · 正在使用备用端口";
+      if (managed && state.resumeUnavailable) detail += " · 重载插件后可能需要手动启动";
+    } else if (managed) {
+      title = "网页暂未就绪";
+      detail = "Web 进程还在，端口 " + port + " 暂未返回控制台。请稍后刷新，或停止后重新启动。";
+    } else if (state.uncertain) {
+      title = "端口待确认";
+      detail = available ? "另一个端口正在使用，尚未确认是否为 Hindsight。请先刷新，或在 " + available + " 上启动。"
+        : "9999 和 19999 都无法使用。请检查端口占用或系统权限后刷新。";
+    } else {
+      title = lost ? "上次运行已中断" : "未运行";
+      detail = lost ? "未检测到上次启动的 Web。可以手动重新启动。"
+        : "关闭网页服务不会停止 Hindsight API。首次启动可能需要从 npm 下载。";
+      tone = lost ? "warn" : "";
+    }
+    if (running && ["start", "stop", "resume"].includes(job.action)) {
+      title = { start: "正在启动", stop: "正在停止", resume: "正在检查上次运行" }[job.action];
+      detail = "操作完成后会自动刷新。";
+      tone = "accent";
+    }
+    show("web-state", title, tone);
+    show("web-detail", detail);
+    toggle.hidden = !!state.error || external || !managed && !available;
+    toggle.disabled = running || toggle.hidden;
+    show("web-toggle", managed ? "停止 Web" : state.uncertain && available ? "在 " + available + " 启动" : "启动 Web");
+    toggle.className = managed ? "secondary" : "";
+    open.hidden = !online || !!state.error;
+    open.disabled = open.hidden || running;
+    $("web-refresh").disabled = false;
+  }
+
+  function renderVersions(state) {
+    const { job, latest } = state;
+    const busy = !!job?.running;
+    $("local-panel").hidden = false;
+    $("managed-elsewhere").hidden = true;
+    const label = (name, current, remote) => name + " " + current +
+      (newerRelease(remote, current) ? "（可更新至 " + remote + "）" : current === remote ? "（最新）" : "");
+    const apiLabel = state.apiVersion ? label("已安装 API", state.apiVersion, latest?.api)
+      : state.apiAmbiguous ? "检测到多个 API 版本，请检查虚拟环境" : "未找到可维护的本机 API 虚拟环境";
+    const webLabel = state.installed ? label("已安装 Web", state.installed, latest?.web) : "未找到本机 Web 安装包";
+    const sameApi = state.apiVersion && state.apiRunning === state.apiVersion;
+    const running = state.apiRunning ? label("运行中 API", state.apiRunning, sameApi ? latest?.api : null) : "未能确认 API 运行版本";
+    const active = state.version && state.installed !== state.version ? " · 运行中 Web " + state.version : "";
+    show("versions", [running, sameApi ? "" : apiLabel, webLabel + active].filter(Boolean).join(" · "));
+    const apiHasUpdate = newerRelease(latest?.api, state.apiVersion);
+    const unavailable = [!latest?.api && "PyPI", !latest?.web && "npm"].filter(Boolean);
+    show("version-check", web.latestCheckedAt
+      ? "上次检查 " + new Date(web.latestCheckedAt).toLocaleString() +
+        (unavailable.length ? " · 未取得 " + unavailable.join("、") + " 的版本信息" : "")
+      : "检查更新时将访问 PyPI 和 npm。", web.latestCheckedAt && unavailable.length ? "warn" : "");
+    const hint = $("local-hint");
+    const maintBox = $("local-maint-box");
+    const maintCmd = $("local-maint-cmd");
+    if (web.apiBroken?.length) {
+      const diag = web.diagnosticCommand || "";
+      show("local-hint-text", "检测到虚拟环境残留目录（" + web.apiBroken.join(", ") + "），可能是上次更新中断导致。可运行下方只读命令检查残留位置。");
+      maintCmd.value = diag;
+      maintCmd.hidden = !diag;
+      $("copy-maint").textContent = "复制检查命令";
+      $("copy-maint").dataset.origLabel = "复制检查命令";
+      $("copy-maint").hidden = !diag;
+      $("recheck-lock").hidden = false;
+      maintBox.hidden = false;
+      hint.hidden = false;
+    } else if (web.apiLocked && apiHasUpdate) {
+      const cmd = web.maintenanceCommand || "";
+      show("local-hint-text", "API " + latest.api + " 可用。启动文件被占用或不可写。请先备份数据库，再在管理员 PowerShell 中运行维护命令。");
+      maintCmd.value = cmd;
+      maintCmd.hidden = !cmd;
+      $("copy-maint").textContent = "复制维护命令";
+      $("copy-maint").dataset.origLabel = "复制维护命令";
+      $("copy-maint").hidden = !cmd;
+      $("recheck-lock").hidden = false;
+      maintBox.hidden = false;
+      hint.hidden = false;
+    } else {
+      maintCmd.value = "";
+      maintBox.hidden = true;
+      hint.hidden = true;
+    }
+    $("check-updates").disabled = busy;
+    $("update").disabled = busy || !state.localApi || !state.apiVersion;
+    show("update", busy && job.action === "update" ? "正在更新…" : "查看更新方案");
+    if ($("update-dialog").open) renderUpdateDialog();
+  }
+
+  function localMessage(text = "", tone = "", key = "") {
+    if (key && key === localDismissedKey) text = "";
+    $("local-result").hidden = !text;
+    $("local-result").dataset.tone = tone;
+    $("local-result").dataset.jobKey = key;
+    show("local-result-text", text, tone);
+  }
+
+  function renderJob(job, state) {
+    $("local-progress").hidden = !job?.running;
+    if (job?.running) {
+      localMessage();
       const total = job.total || 1;
       const step = Math.min(total, Math.max(0, job.step || 0));
       $("job-bar").max = total;
       $("job-bar").value = step || 0.2;
-      show("job-label", job.label || progress[job.action] || "正在执行…");
-      const meta = [];
-      if (job.total > 1) meta.push("步骤 " + step + "/" + total);
-      const elapsed = formatElapsed(job.startedAt);
-      if (elapsed) meta.push(elapsed);
-      show("job-meta", meta.join(" · "));
+      show("job-label", job.label || progress[job.action] || "正在处理…");
+      show("job-meta", [total > 1 && step ? "第 " + step + " 步，共 " + total + " 步" : "",
+        formatElapsed(job.startedAt)].filter(Boolean).join(" · "));
       show("job-detail", job.detail || "");
+      return;
+    }
+    const key = job && job.action + ":" + (job.finishedAt || job.startedAt || 0);
+    // A terminal error is a report about that attempt. Never keep warning
+    // about a failed start after the same dashboard has become available.
+    if (!job || job.finishedAt && Date.now() - job.finishedAt > 120000) return localMessage();
+    if (job.error) {
+      const recovered = (["start", "resume"].includes(job.action) && state.online && state.managed)
+        || (job.action === "stop" && !state.managed && !state.uncertain);
+      if (recovered) return localMessage();
+      const text = (job.changed ? "API 已更新，重启服务后生效。" : "") +
+        (localErrors[job.error] || "本机操作未完成，请刷新后重试。") +
+        (job.detail ? " " + job.detail : "");
+      return localMessage(text, job.error === "web-pending" ? "warn" : "error", key);
+    }
+    if (job.action === "update") {
+      const webPart = job.webSkipped && state.version && state.version !== job.web
+        ? "已安装 Web " + job.web + "，重启 Web 后生效。"
+        : job.webSkipped ? "Web " + job.web + " 已是最新。"
+        : "Web " + job.web + " 已安装，下次启动生效。";
+      localMessage((job.changed ? "API 已更新至 " + job.apiVersion + "，启动服务后生效。" :
+        "API " + job.apiVersion + " 无需更新。") + webPart, "good", key);
+    } else if (job.action === "resume" && job.resumed && state.online && state.managed) {
+      localMessage("插件已重新加载，Web 控制台已恢复。", "good", key);
+    } else localMessage();
+  }
+
+  async function local(action = activePanel === "service" ? "status" : "web") {
+    const reading = action === "web" || action === "status";
+    if (pendingReconnect || stale || localAction || (reading && (!visible || document.hidden))) return;
+    const started = Date.now(), seq = ++localSeq;
+    localAction = !reading;
+    clearTimeout(localTimer);
+    let delay = 15000;
+    const disable = () => {
+      for (const id of ["web-open", "web-toggle", "update", "check-updates", "web-refresh"]) $(id).disabled = true;
     };
-    if (action !== "status") {
+    $("web-refresh").disabled = true;
+    if (!reading) {
       localDismissedKey = "";
-      for (const id of buttons) $(id).disabled = true;
-      message("");
-      renderProgress({ action, running: true, startedAt: Date.now(), step: 0, total: action === "update" ? 5 : action === "start" ? 2 : 1, label: progress[action] });
+      disable();
+      renderJob({ action, running: true, startedAt: started });
     }
     try {
-      const state = await api("local", { action });
-      if (seq !== localSeq) return;
+      const data = { action };
+      if (web?.instance && ["start", "open", "stop"].includes(action)) data.instance = web.instance;
+      const state = await api("local", data);
+      if (seq !== localSeq || stale || pendingReconnect) return;
+      // A sleep/wake cycle can complete a pre-sleep fetch long after its
+      // observation ceased to be useful. Never replay an action automatically.
+      if (Date.now() - started > 15000 || state.error === "refresh-required") {
+        disable();
+        delay = 100;
+        return;
+      }
       if (["not-local", "unsupported"].includes(state.error)) {
-        $("local-panel").hidden = true;
-        $("managed-elsewhere").hidden = false;
-        show("managed-elsewhere", "请在原部署环境管理服务。此处仅管理 Windows 本机默认端口 8888 上的免密服务。");
+        web = undefined;
+        renderWeb(state);
+        renderJob(null);
         delay = 0;
         return;
       }
-      $("managed-elsewhere").hidden = true;
-      $("local-panel").hidden = false;
       if (state.error) throw Error(state.error);
-      if (action !== "status" && action !== "latest") {
-        delay = 500;
+      if (!reading && action !== "latest") {
+        renderJob(state.job, state);
+        delay = 350;
         return;
       }
       web = state;
-      const { online, managed, connected, port, job, latest } = web;
-      const external = online && !managed;
-      const busy = !!job?.running;
-      if (busy) delay = 1000;
-      show("web-state", online ? (connected ? "运行中 · API 已连接" : "运行中 · API 未连接") :
-        managed ? "进程运行中 · 页面未就绪" : "已停止", online && connected ? "good" : "warn");
-      const primary = web.primary === "EACCES" ? "系统拒绝绑定 9999" : "9999 已占用或不可用";
-      const address = port ? "http://127.0.0.1:" + port + "/dashboard" : "";
-      show("web-detail", [address, port === 19999 ? primary : "",
-        !port ? (web.available === 9999 ? "启动端口 9999" : primary + (web.available ? "，将使用 19999" : "，备用端口也不可用")) : "",
-        external ? "由外部启动，请在原启动器中停止" : "",
-        !web.localApi ? "本机 Web 独立连接 8888" : ""].filter(Boolean).join(" · "));
-      const apiHasUpdate = newerRelease(latest?.api, web.apiVersion);
-      const webCur = web.version || web.installed || "";
-      const webHasUpdate = newerRelease(latest?.web, web.installed);
-      const apiLabel = web.localApi && !web.apiVersion
-        ? "未检测到 Hindsight_Server 虚拟环境"
-        : "本机 API 8888 " + (web.apiVersion || "版本未知") +
-          (apiHasUpdate ? "（可更新至 " + latest.api + "）" : latest?.api === web.apiVersion ? "（最新）" : "");
-      const webLabel = "Web " + (web.version || (external ? "外部运行" : web.installed || "首次启动时安装")) +
-        (web.version && web.installed && web.installed !== web.version ? " · 已安装 " + web.installed : "") +
-        (webHasUpdate ? "（可更新至 " + latest.web + "）" : latest?.web === webCur ? "（最新）" : "");
-      show("versions", apiLabel + " · " + webLabel);
-      const unavailable = [!latest?.api && "PyPI", !latest?.web && "npm"].filter(Boolean);
-      show("version-check", web.latestCheckedAt
-        ? "上次检查 " + new Date(web.latestCheckedAt).toLocaleString() +
-          (unavailable.length ? " · 未取得 " + unavailable.join("、") + " 的版本信息" : "")
-        : "检查更新时将访问 PyPI 和 npm。", web.latestCheckedAt && unavailable.length ? "warn" : "");
-      const hint = $("local-hint");
-      const maintBox = $("local-maint-box");
-      const maintCmd = $("local-maint-cmd");
-      if (web.apiBroken?.length) {
-        const diag = web.diagnosticCommand || "";
-        show("local-hint-text", "检测到虚拟环境残留目录（" + web.apiBroken.join(", ") + "），可能是上次更新中断导致。可运行下方只读命令检查残留位置。");
-        maintCmd.value = diag;
-        maintCmd.hidden = !diag;
-        $("copy-maint").textContent = "复制检查命令";
-        $("copy-maint").dataset.origLabel = "复制检查命令";
-        $("copy-maint").hidden = !diag;
-        $("recheck-lock").hidden = false;
-        maintBox.hidden = false;
-        hint.hidden = false;
-      } else if (web.apiLocked && apiHasUpdate) {
-        const cmd = web.maintenanceCommand || "";
-        show("local-hint-text", "API " + latest.api + " 可用。启动文件被占用或不可写。请先备份数据库，再在管理员 PowerShell 中运行维护命令。");
-        maintCmd.value = cmd;
-        maintCmd.hidden = !cmd;
-        $("copy-maint").textContent = "复制维护命令";
-        $("copy-maint").dataset.origLabel = "复制维护命令";
-        $("copy-maint").hidden = !cmd;
-        $("recheck-lock").hidden = false;
-        maintBox.hidden = false;
-        hint.hidden = false;
-      } else {
-        maintCmd.value = "";
-        maintBox.hidden = true;
-        hint.hidden = true;
-      }
-      show("web-toggle", managed ? "停止 Web" : "启动 Web");
-      $("web-toggle").disabled = busy || external || (!managed && !web.available);
-      $("web-open").disabled = busy || !online;
-      $("check-updates").disabled = busy;
-      $("update").disabled = busy || !web.localApi || !web.apiVersion;
-      show("update", busy && job.action === "update" ? "更新中 " + (job.step || 0) + "/" + (job.total || 5) + "…"
-        : apiHasUpdate ? "更新 API → " + latest.api
-        : webHasUpdate ? "更新 Web → " + latest.web
-        : "更新选项");
-      if ($("update-dialog").open) renderUpdateDialog();
-      renderProgress(job);
-      const jobKey = job ? job.action + ":" + (job.finishedAt || job.startedAt || 0) + ":" + (job.error || "ok") : "";
-      if (busy) message("");
-      else if (job?.error) {
-        const text = (job.changed ? "API 已更新，待重启。" : "") +
-          (localErrors[job.error] || "本机操作失败，请检查 Node.js、npm 和服务配置。") +
-          (job.detail ? " 详情：" + job.detail : "");
-        message(text, "error", jobKey);
-      } else if (job?.action === "update") {
-        const webPart = job.webSkipped && web.version && web.version !== job.web
-          ? "已安装 " + job.web + "，重启 Web 生效。"
-          : job.webSkipped ? "Web " + job.web + " 已是最新。"
-          : "Web " + job.web + " 已安装，下次启动生效。";
-        message((job.changed ? "API 已更新至 " + (job.apiVersion || web.apiVersion) + "，启动服务后生效。" :
-          "API " + (job.apiVersion || web.apiVersion) + " 无需更新。") + webPart, "good", jobKey);
-      } else message("");
+      renderWeb(state);
+      renderJob(state.job, state);
+      if (action !== "web") renderVersions(state);
+      if (state.job?.running) delay = 900;
+      else if (action === "web" && activePanel === "service") delay = 100;
     } catch (error) {
-      if (seq !== localSeq) return;
-      delay = 3000;
-      if (error.message === "busy") {
-        message(localErrors.busy, "warn");
-        return;
-      }
-      for (const id of buttons) $(id).disabled = true;
+      if (seq !== localSeq || pendingReconnect || stale) return;
+      delay = error.message === "busy" ? 750 : 3000;
+      web = undefined;
+      disable();
       $("local-progress").hidden = true;
-      show("web-state", "状态待确认", "warn");
-      message(localErrors[error.message] || "本机管理不可用，请检查 Node.js 或重新打开工作台。", "error");
+      renderWeb({ error: error.message || "unavailable" });
+      localMessage(localErrors[error.message] || (reading
+        ? "工作台没有响应。稍后会自动重试。" : "还没收到操作结果，请先刷新状态，避免重复操作。"), "warn");
     } finally {
-      if (seq === localSeq) localAction = false;
-      if (delay && seq === localSeq && !stale) localTimer = setTimeout(() => void local(), delay);
+      if (seq === localSeq) {
+        localAction = false;
+        if (delay && visible && !document.hidden && !stale && !pendingReconnect) localTimer = setTimeout(() => void local(), delay);
+      }
     }
   }
   async function copyText(text, { button, statusEl, textarea, serverCopyAction, successText = "已复制。" } = {}) {
@@ -2040,6 +2184,12 @@
   }));
   $("recheck-lock").addEventListener("click", () => void local());
   $("check-updates").addEventListener("click", () => void local("latest"));
+  $("web-refresh").addEventListener("click", () => void local());
+  window.addEventListener("pageshow", event => { if (event.persisted && visible) void local(); });
+  document.addEventListener?.("visibilitychange", () => {
+    if (!document.hidden && visible) void local();
+    else clearTimeout(localTimer);
+  });
   $("web-toggle").addEventListener("click", () => void local(web?.managed ? "stop" : "start"));
   $("web-open").addEventListener("click", () => void local("open"));
   $("update").addEventListener("click", () => {
@@ -2082,6 +2232,11 @@
   $("save").addEventListener("click", () => void save());
   $("reconnect").addEventListener("click", () => void reconnect(true));
   $("discard").addEventListener("click", async () => {
+    if (stale) {
+      dirty = false;
+      location.reload();
+      return;
+    }
     try {
       const response = await call("options.get");
       saved = response.data ?? {};
@@ -2142,6 +2297,8 @@
     }
     const panel = new URLSearchParams(location.search).get("panel");
     if (["activity", "connection", "memories", "service"].includes(panel)) panels(panel);
+    if (activePanel !== "service") void local();
+    $("back").hidden = !(parent !== window && document.referrer && /\/settings\.html(?:[?#]|$)/i.test(document.referrer));
     await refresh();
     void loadBanks();
     function checkIfDue() {
@@ -2150,7 +2307,7 @@
     }
     checkIfDue();
     setInterval(() => {
-      if (visible && !stale && !pendingReconnect) void refresh().then(checkIfDue);
+      if (visible && !document.hidden && !stale && !pendingReconnect) void refresh().then(checkIfDue);
     }, 15000);
   })();
 })();

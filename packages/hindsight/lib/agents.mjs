@@ -11,12 +11,27 @@ const KNOWN = {
   gemini: ["Gemini CLI", ".gemini"], agy: ["Antigravity CLI", ".antigravity"],
   cursor: ["Cursor", ".cursor"], copilot: ["GitHub Copilot", ".copilot"],
   codebuddy: ["CodeBuddy", ".codebuddy"], goose: ["Goose", ".config/goose"],
-  mimocode: ["MiMoCode", ".config/mimocode"], workbuddy: ["WorkBuddy", ".workbuddy"],
-  tianshu: ["TianShu", "AppData/Local/.rivet"], qoder: ["Qoder", ".qoder"],
+  mimocode: ["MiMo Code", ".config/mimocode"], workbuddy: ["WorkBuddy", ".workbuddy"],
+  tianshu: ["天枢 Tianshu", "AppData/Local/.rivet"], qoder: ["Qoder", ".qoder"],
   "qoder-cn": ["Qoder CN", ".qoder-cn"], zcode: ["ZCode", ".zcode"],
-  kimi: ["Kimi", ".kimi"], openclaw: ["OpenClaw", ".openclaw"],
+  kimi: ["Kimi Code", ".kimi"], openclaw: ["OpenClaw", ".openclaw"],
   openmausbot: ["OpenMausBot", ".openmausbot"]
 };
+// A display name must never become a routing alias or an installation hint.
+const labels = new Map([
+  ["vscode", "VS Code"], ["antigravity", "Antigravity"], ["claude-desktop", "Claude Desktop"],
+  ["hindsight", "Hindsight 服务"], ["hindsight-memory", "Hindsight Memory 服务"],
+  ["loopback", "本机回环请求"], ["python-urllib", "Python urllib 客户端"],
+  ["unknown", "未识别调用方"], ["magpie", "Magpie"]
+]);
+
+export function agentName(value) {
+  const id = agentId(value);
+  if (/^claude#[a-z0-9_-]+$/.test(id)) return "Claude Code · " + id.slice(7);
+  if (Object.hasOwn(KNOWN, id)) return KNOWN[id][0];
+  return labels.get(id) ?? value;
+}
+
 const empty = Object.freeze({ agents: [], native: {} });
 const unknown = { recall: "unknown", capture: "unknown", evidence: "unknown" };
 const unsupported = { ...unknown, evidence: "unsupported" };
@@ -382,7 +397,7 @@ export async function discoverAgents({ home = homedir(), env = process.env, conf
     agents: [...ids].slice(0, 128).map(id => {
       const item = native[id] ?? unknown;
       return {
-        id, name: KNOWN[id]?.[0] ?? id,
+        id, name: agentName(id),
         connected: connected.has(id), installed: discovered.has(id),
         mcp: mcpWired.has(id),
         native: item, activity: nativeStats[id] ?? null

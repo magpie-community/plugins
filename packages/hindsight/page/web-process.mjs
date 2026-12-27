@@ -1,7 +1,7 @@
 // Run the standalone server in its own Node process. Only this process can
 // stop itself. A stale file never authorizes killing a recycled PID.
 import { randomUUID } from "node:crypto";
-import { existsSync, writeFileSync, rmSync } from "node:fs";
+import { statSync, writeFileSync, rmSync } from "node:fs";
 import { lookup } from "node:dns/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -22,6 +22,10 @@ const marker = join(directory, id + ".json");
 writeFileSync(marker, JSON.stringify({ port: Number(port), version, pid: process.pid }), { flag: "wx" });
 process.on("exit", () => rmSync(marker, { force: true }));
 setInterval(() => {
-  if (!existsSync(marker)) process.exit(0);
+  try { statSync(marker); }
+  catch (error) {
+    // Antivirus scans and transient access denial are not requests to stop.
+    if (error.code === "ENOENT") process.exit(0);
+  }
 }, 500).unref();
 await import(pathToFileURL(server).href);

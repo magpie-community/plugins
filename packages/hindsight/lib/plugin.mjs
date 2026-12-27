@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { agentId, agentPolicy, configuration, gatewayBank } from "./config.mjs";
+import { agentId, agentPolicy, configuration, gatewayBank, policyId } from "./config.mjs";
 import { ApiError, Hindsight, recallTimeout } from "./hindsight.mjs";
 import { continuesTools, finalAnswer, memoryBlock, replyToolIds, responseTools, utf8Prefix } from "./protocol.mjs";
 import { conversationIdentity, createConversationStore, hash, hasNewUserTurn, historyText, injected, latestToolIds, replay, turnKeys, turns, userText } from "./turns.mjs";
@@ -65,7 +65,7 @@ export function createPlugin({ fetcher = fetch, nativePolicy = () => ({}), obser
 
   function record(ctx, config, action, code, extras = {}) {
     try {
-      observe({ agent: agentId(callerAgent(ctx)) || "unknown",
+      observe({ agent: policyId(config, callerAgent(ctx)) || "unknown",
         protocol: ctx.protocol, bank: config?.bank, action, code, ...extras }, config);
     } catch { /* Observability is always best effort. */ }
   }

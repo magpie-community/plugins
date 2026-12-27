@@ -1,10 +1,10 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { activity } from "../lib/activity.mjs";
-import { discoveredNative, inventory } from "../lib/agents.mjs";
+import { agentName, discoveredNative, inventory } from "../lib/agents.mjs";
 import { listBanks } from "../lib/banks.mjs";
 import { browseMemories } from "../lib/memories.mjs";
-import { agentId, agentPolicy, configuration, DEFAULTS, gatewayBank, gatewayBanks } from "../lib/config.mjs";
+import { agentId, agentPolicy, configuration, DEFAULTS, gatewayBank, gatewayBanks, policyId } from "../lib/config.mjs";
 import { ApiError, Hindsight, recallTimeout } from "../lib/hindsight.mjs";
 import { memoryBlock, utf8Prefix } from "../lib/protocol.mjs";
 import { hash } from "../lib/turns.mjs";
@@ -39,16 +39,17 @@ function authorized(req, token) {
 function configView(options, snapshot, rows, hints) {
   const config = configuration(options);
   const agents = new Map(snapshot.agents.map(agent => [agent.id, agent]));
-  for (const name of [...config.agents, ...Object.keys(config.agent_policies), ...hints, ...rows.map(row => row.agent)]) {
-    const id = agentId(name);
+  const used = new Set(hints.map(name => policyId(config, name)).filter(Boolean));
+  for (const name of [...config.agents, ...Object.keys(config.agent_policies), ...used, ...rows.map(row => row.agent)]) {
+    const id = policyId(config, name);
     if (id && agents.size < 192 && !agents.has(id))
-      agents.set(id, { id, name: id === "unknown" ? "未识别调用方" : id });
+      agents.set(id, { id, name: agentName(id) });
   }
   const data = [...agents.values()].map(agent => {
     const id = agent.id === "unknown" ? "" : agent.id;
-    const native = agent.native ?? discoveredNative(snapshot, id);
+    const native = agent.native ?? discoveredNative(snapshot, agentId(id));
     return { ...agent, native,
-      fromUsage: hints.includes(agent.id),
+      fromUsage: used.has(agent.id),
       gatewayBank: gatewayBank(config, agent.id),
       bankOverride: config.agent_mode === "legacy" ? "" : config.agent_policies[agent.id]?.bank ?? "",
       policy: agentPolicy(config, id, native)
@@ -161,7 +162,11 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
       return new Response(null, { status: ready ? 204 : 425, headers });
     }
     if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers });
-    if (!authorized(req, token)) return Response.json({ error: "forbidden" }, { status: 403, headers });
+    if (!authorized(req, token)) {
+      headers["X-Hindsight-Workbench"] = "expired";
+      headers["Access-Control-Expose-Headers"] = "X-Hindsight-Workbench";
+      return Response.json({ error: "forbidden" }, { status: 403, headers });
+    }
     const input = await readBody(req);
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       return Response.json({ error: "invalid-input" }, { status: 400, headers });
@@ -190,9 +195,9 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
         const candidate = configuration(draft(input));
         const query = utf8Prefix(typeof input.query === "string" ? input.query.trim() : "", 8192);
         if (!query) return reply({ error: "empty-query" });
-        const agent = agentId(typeof input.agent === "string" ? input.agent : "") || "claude";
+        const agent = policyId(candidate, input.agent) || "claude";
         const native = await readInventory(false);
-        const policy = agentPolicy(candidate, agent, discoveredNative(native, agent));
+        const policy = agentPolicy(candidate, agent, discoveredNative(native, agentId(agent)));
         const bank = gatewayBank(candidate, agent);
         const bankConfig = { ...candidate, bank };
         const shouldRecall = policy.recall.owner === "gateway";
@@ -245,7 +250,7 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
         } finally { probe = undefined; }
       }
       const hours = PERIODS.has(input.hours) ? input.hours : 24;
-      const hints = Array.isArray(input.hints) ? input.hints.slice(0, 40).map(agentId).filter(Boolean) : [];
+      const hints = Array.isArray(input.hints) ? input.hints.slice(0, 40).filter(name => agentId(name)) : [];
       const [native, events] = await Promise.all([readInventory(input.refresh === true), stats.summary(hours)]);
       if (path === "/api/preview") {
         const candidate = draft(input);
@@ -281,6 +286,7 @@ export function createService({ fetcher = fetch, readInventory = inventory, stat
       options = next ?? {};
       if (checked && checked.identity !== savedConnectionId()) checked = undefined;
     },
+    scheduleRecovery() { return manage.scheduleRecovery?.(() => options); },
     poll() {
       let config;
       try { config = configuration(options); } catch { return; }
@@ -305,11 +311,12 @@ export function createWorkbenchPlugin(serve = options => Bun.serve(options), ret
       // the previous process. Never block that handoff on the old listener.
       running?.close();
       service.options(options);
-      let server, timer, retry, attempts = 0;
+      let server, timer, retry, cancelRecovery, attempts = 0;
       const instance = { port, close() {
         if (running !== instance) return;
         running = undefined;
         clearTimeout(retry);
+        cancelRecovery?.();
         clearInterval(timer);
         server?.stop(true);
       } };
@@ -318,6 +325,7 @@ export function createWorkbenchPlugin(serve = options => Bun.serve(options), ret
         if (running !== instance) return;
         try {
           server = serve({ hostname: "127.0.0.1", port, fetch: service.handle });
+          cancelRecovery = service.scheduleRecovery();
           timer = setInterval(service.poll, 15000);
           timer.unref?.();
         } catch (error) {

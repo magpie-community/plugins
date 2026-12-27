@@ -183,9 +183,11 @@ test("inventory labels additional gateway agents from KNOWN", async () => {
   const configDir = join(home, ".config", "magpie");
   await mkdir(configDir, { recursive: true });
   const expected = {
-    mimocode: "MiMoCode", workbuddy: "WorkBuddy", tianshu: "TianShu",
+    mimocode: "MiMo Code", workbuddy: "WorkBuddy", tianshu: "天枢 Tianshu",
+    vscode: "VS Code", claude: "Claude Code", "claude#work": "Claude Code · work",
+    "claude-desktop": "Claude Desktop", agy: "Antigravity CLI", antigravity: "Antigravity",
     qoder: "Qoder", "qoder-cn": "Qoder CN", zcode: "ZCode",
-    kimi: "Kimi", openclaw: "OpenClaw", openmausbot: "OpenMausBot"
+    kimi: "Kimi Code", openclaw: "OpenClaw", openmausbot: "OpenMausBot"
   };
   await writeFile(join(configDir, "applied.json"), JSON.stringify(
     Object.fromEntries(Object.keys(expected).map(id => [id, {}]))

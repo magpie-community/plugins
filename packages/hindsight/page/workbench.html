@@ -18,11 +18,35 @@
         </svg>
         <h1>Hindsight Memory</h1>
       </div>
-      <button id="check" type="button" class="secondary" title="检查已保存的连接">
-        <span id="api-state">等待检查</span>
+      <button id="check" type="button" class="secondary" title="检查已保存的 API 和默认记忆库" aria-label="检查已保存的 API 和默认记忆库">
+        <span id="api-state">API 待检查</span>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg>
       </button>
     </header>
+    <section id="web-panel" class="web-panel group" aria-labelledby="web-title">
+      <div class="section-head">
+        <div class="web-summary">
+          <h2 id="web-title">Web 控制台 <span id="web-state" role="status">正在检查…</span></h2>
+          <p id="web-detail">关闭网页服务不会停止 Hindsight API。</p>
+        </div>
+        <div class="controls">
+          <button id="web-refresh" type="button" class="secondary" title="刷新 Web 状态" aria-label="刷新 Web 状态">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg>
+          </button>
+          <button id="web-toggle" type="button" class="secondary" hidden>启动 Web</button>
+          <button id="web-open" type="button" hidden>打开 Web ↗</button>
+        </div>
+      </div>
+      <div id="local-progress" class="job-progress" hidden>
+        <div class="job-head"><strong id="job-label"></strong><span id="job-meta"></span></div>
+        <progress id="job-bar" max="5" value="0"></progress>
+        <small id="job-detail"></small>
+      </div>
+      <div id="local-result" class="local-result" role="status" hidden>
+        <span id="local-result-text"></span>
+        <button id="local-result-dismiss" type="button" class="secondary compact" aria-label="关闭提示">关闭</button>
+      </div>
+    </section>
     <nav class="tabs" aria-label="工作台页面">
       <button type="button" data-panel="agents" aria-controls="panel-agents" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2 M10 3a3.5 3.5 0 1 0 .01 7A3.5 3.5 0 0 0 10 3 M17 4q5 3 0 6 M19 13q3 1 3 5"/></svg>Agent <span id="agent-count"></span></button>
       <button type="button" data-panel="memories" aria-controls="panel-memories"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6C4 1 20 1 20 6S4 11 4 6V18C4 23 20 23 20 18V6 M4 12C4 17 20 17 20 12"/></svg>记忆库</button>
@@ -39,30 +63,30 @@
           </label>
           <p id="mode-help" class="pref-caption">正在读取策略…</p>
           <label class="pref">
-            <span>允许写入<small>将问题和最终回答交给记忆库整理</small></span>
+            <span>允许网关写入<small>仅对由网关负责写入的 Agent 生效。写入内容包括用户的问题和最终回答。</small></span>
             <input id="capture" type="checkbox" role="switch">
           </label>
           <button id="manage-banks" type="button" class="pref link-row">
-            <span>默认记忆库<small id="bank-coverage"></small></span>
+            <span>更改默认记忆库<small id="bank-coverage"></small></span>
             <strong id="shared-bank">hermes</strong>
           </button>
         </div>
         <h2 class="small-title">运行概览</h2>
         <div class="group overview">
-          <article><h3>默认库</h3><strong id="bank-state">等待检查</strong><small id="bank-detail">—</small></article>
+          <article><h3>已保存的默认库</h3><strong id="bank-state">等待检查</strong><small id="bank-detail">—</small></article>
           <article><h3>网关配置</h3><strong id="hook-state">正在读取</strong><small id="hook-detail">—</small></article>
-          <article><h3>近 24 小时召回</h3><strong id="recall-state">—</strong><small id="recall-detail"></small>
+          <article><h3>近 24 小时网关召回</h3><strong id="recall-state">—</strong><small id="recall-detail"></small>
             <meter id="hit-meter" min="0" max="1" value="0" aria-label="网关召回命中率" hidden></meter>
           </article>
         </div>
       <details id="sim-panel" class="sim-panel">
         <summary>测试网关召回</summary>
-        <p class="mode-caption">按当前草稿发送一次查询，预览模型能看到的记忆。不会写入。</p>
+        <p class="mode-caption">按当前设置和 Agent 策略测试。只有执行召回时才会发送问题，测试不会写入记忆。</p>
         <form id="sim-form" class="controls filters sim-bar">
           <select id="sim-agent" aria-label="测试 Agent"></select>
           <input id="sim-query" type="search" placeholder="输入测试问题（如：我平时偏好什么代码风格？）" aria-label="测试问题">
-          <label class="toggle"><input id="sim-force" type="checkbox"> 强制预览网关召回</label>
-          <button id="sim-run" type="submit">模拟召回</button>
+          <label class="toggle"><input id="sim-force" type="checkbox"> 忽略该 Agent 的召回策略，仅测试这一次</label>
+          <button id="sim-run" type="submit">测试召回</button>
         </form>
         <div id="sim-result" class="sim-result" hidden>
           <div id="sim-meta" class="memory-meta"></div>
@@ -81,20 +105,20 @@
       <div class="controls filters">
         <input id="filter-agent" type="search" placeholder="搜索 Agent" aria-label="搜索 Agent">
         <select id="filter-policy" aria-label="筛选 Agent 状态">
-          <option value="all">全部状态</option><option value="gateway">网关负责</option><option value="native">原生负责</option>
-          <option value="pending">待确认</option><option value="unsupported">检测未覆盖</option><option value="conflict">有冲突</option>
+          <option value="all">全部状态</option><option value="gateway">网关处理</option><option value="native">原生处理</option>
+          <option value="pending">待确认</option><option value="unsupported">无法自动识别</option><option value="conflict">可能重复</option>
         </select>
         </div>
       <div class="summary-strip" aria-label="按 Agent 策略快速筛选">
         <button type="button" class="secondary" data-filter="gateway" aria-pressed="false"><strong id="count-gateway">—</strong><span>网关</span></button>
         <button type="button" class="secondary" data-filter="native" aria-pressed="false"><strong id="count-native">—</strong><span>原生</span></button>
         <button type="button" class="secondary" data-filter="pending" aria-pressed="false"><strong id="count-pending">—</strong><span>待确认</span></button>
-        <button type="button" class="secondary" data-filter="unsupported" aria-pressed="false" title="尚无原生配置检测适配；未使用的工具可忽略，需要网关召回可手动改策略"><strong id="count-unsupported">—</strong><span>未检测</span></button>
+        <button type="button" class="secondary" data-filter="unsupported" aria-pressed="false" title="暂时无法自动识别原生配置。需要网关处理时，可手动设置。"><strong id="count-unsupported">—</strong><span>无法自动识别</span></button>
         <button type="button" class="secondary" data-filter="conflict" aria-pressed="false"><strong id="count-conflict">—</strong><span>可能重复</span></button>
       </div>
         <div id="agent-rows" class="group agent-list"></div>
         <details id="unsupported-group" class="collapsed-agents" hidden>
-          <summary id="unsupported-summary">未接入原生检测且暂无活动</summary>
+          <summary id="unsupported-summary">暂不支持自动检测且无网关记录</summary>
           <div id="unsupported-rows" class="agent-list"></div>
         </details>
       </div>
@@ -156,7 +180,7 @@
         <div class="controls">
           <select id="period" aria-label="统计时间"><option value="24">最近 24 小时</option><option value="168">最近 7 天</option><option value="720">最近 30 天</option></select>
           <select id="stats-agent" aria-label="统计 Agent"><option value="">全部 Agent</option></select>
-          <select id="stats-bank" aria-label="统计 Bank"><option value="">全部记忆库</option></select>
+          <select id="stats-bank" aria-label="按记忆库筛选"><option value="">全部记忆库</option></select>
           <button id="refresh-activity" type="button" class="secondary">刷新</button>
         </div>
       </div>
@@ -183,7 +207,7 @@
         </section>
       </div>
       <div class="section-head">
-        <div><h3>最近事件流水</h3><p id="event-summary" class="mode-caption"></p></div>
+        <div><h3>最近的网关事件</h3><p id="event-summary" class="mode-caption"></p></div>
         <div class="controls" id="event-filters" aria-label="按事件类型筛选">
           <button type="button" class="secondary compact" data-event-action="all" aria-pressed="true">全部</button>
           <button type="button" class="secondary compact" data-event-action="recall" aria-pressed="false">召回</button>
@@ -198,7 +222,7 @@
         </table>
       </div>
       <div class="section-head">
-        <div><h3>原生 Hindsight 活动样本</h3><p>读取本机 Hindsight Coding Agents 近期日志（~/.hindsight/coding-agents-logs），与网关统计分开展示。</p></div>
+        <div><h3>原生 Hindsight 活动样本</h3><p>来自本机最近 30 天的部分原生日志。仅按 Agent 筛选，无法核实当时的记忆库。</p></div>
       </div>
       <div id="native-activity" class="native-list"></div>
     </section>
@@ -207,9 +231,9 @@
       <div>
         <h2 class="small-title">连接设置</h2>
         <div class="group fields">
-          <label class="field">服务根地址
+          <label class="field">Hindsight API 地址
             <input id="hindsight_api" type="url" spellcheck="false" placeholder="http://127.0.0.1:8888">
-            <small>可包含反向代理路径。省略接口末尾的 /v1。</small>
+            <small>可包含反向代理路径，末尾不用加 /v1。</small>
           </label>
           <label class="pref"><span>允许远端连接<small>召回会发送当前问题。开启写入后还会发送回答。</small></span><input id="allowRemote" type="checkbox" role="switch"></label>
           <label class="pref" id="http-option"><span>允许远端明文 HTTP<small>问题、回答和密钥都可能被读取，建议使用 HTTPS。</small></span><input id="allowInsecureHttp" type="checkbox" role="switch"></label>
@@ -218,12 +242,12 @@
             <option value="none">无需密钥</option><option value="env">环境变量</option>
           </select></label>
           <small id="auth-help" role="status" hidden></small>
-          <small id="api_key_env" hidden>在 Magpie 启动环境中设置 MAGPIE_HINDSIGHT_API_KEY 和 MAGPIE_HINDSIGHT_API_URL，再重启 Magpie。地址须与服务根地址一致，插件只保存变量名。</small>
-        <label class="field wide">默认共享记忆库
+          <small id="api_key_env" hidden>请设置环境变量 MAGPIE_HINDSIGHT_API_KEY 和 MAGPIE_HINDSIGHT_API_URL，再重启 Magpie。后者须与上方地址一致。插件只保存变量名。</small>
+        <label class="field wide">默认记忆库
           <input id="bank" type="text" maxlength="128" spellcheck="false" placeholder="hermes" list="bank-options">
           <datalist id="bank-options"></datalist>
           <small id="bank-catalog-note">正在读取已有记忆库…</small>
-          <small>可在 Agent 列表中为单个工具指定其他已有库。</small>
+          <small>在 Agent 列表中可为单个 Agent 指定其他记忆库。</small>
         </label>
           <div class="controls">
             <button id="read-banks" type="button" class="secondary">读取已有库</button>
@@ -233,19 +257,19 @@
         </div>
         <h2 class="small-title">本地工作台</h2>
         <div class="group fields">
-        <label class="field">工作台服务端口
+        <label class="field">工作台端口
           <input id="port" type="number" min="1024" max="65535">
-          <small>只影响工作台和测试。端口被占用时，可通过启动页恢复。</small>
+          <small>只影响插件工作台，API 和 Web 的端口不会改变。</small>
         </label>
-        <button id="back" type="button" class="secondary">返回启动页</button>
+        <button id="back" type="button" class="secondary" hidden>返回插件入口</button>
         </div>
       </div>
       <div>
         <h2 class="small-title">召回与写入</h2>
         <div class="group fields">
-        <label class="field">召回检索预算（Token）
+        <label class="field">单次召回上限（Token）
           <input id="recall_max_tokens" type="number" min="1" max="16384">
-          <small>单次查询最多召回多少 Token，默认 1024。</small>
+          <small>默认最多取回 1024 个 Token。</small>
         </label>
         <label class="field">检索深度
           <select id="recall_budget">
@@ -253,21 +277,21 @@
             <option value="mid">均衡（mid，更全但略慢）</option>
             <option value="high">深度（high，耗时较长）</option>
           </select>
-          <small>对应 Hindsight 原生 budget 参数，日常对话建议选快速或均衡。</small>
+          <small>日常对话用快速或均衡即可。检索越深入，通常需要等得越久。</small>
         </label>
-        <label class="field">请求总注入上限（UTF-8 字节）
+        <label class="field">每次请求可加入的记忆（字节）
           <input id="injection_max_bytes" type="number" min="1024" max="131072">
-          <small>包含当前轮与历史重放的总注入上限，默认 16384 字节。</small>
+          <small>当前和过往各轮的记忆合计，默认最多 16384 个 UTF-8 字节。</small>
         </label>
-        <label class="field">记忆重放上限（块）
+        <label class="field">保留的记忆块数
           <input id="max_replay_blocks" type="number" min="1" max="64">
-          <small>含当前轮，默认 8 块。超过数量或字节上限时成批移除较早的记忆，减少前缀变化。</small>
+          <small>默认最多 8 块，含当前轮。达到数量或大小上限时，会分批移出较早的记忆，减少对提示词缓存的影响。</small>
         </label>
         <label class="field">网关等待上限（毫秒）
           <input id="gatewayTimeoutMs" type="number" min="100" max="10000">
           <small id="timeout-help">为宿主预留 200 毫秒，召回最多等待 8000 毫秒。</small>
         </label>
-        <label class="field">仅召回指定标签（可选）
+        <label class="field">召回与写入标签（可选）
           <input id="recall_tags" type="text" placeholder="例如：project:demo, shared">
           <small>多个标签用逗号分开，写入时使用同一组标签。精确匹配时留空只召回无标签内容。</small>
         </label>
@@ -279,7 +303,7 @@
             <option value="all">命中全部标签（含无标签）</option>
             <option value="exact">精确匹配标签集合</option>
           </select>
-          <small>对应 Hindsight 原生 tags_match 参数。</small>
+          <small>只影响召回时的筛选，不会改动已保存的标签。</small>
         </label>
         <label class="field">写入整理范围
           <select id="retain_observation_scopes">
@@ -292,13 +316,13 @@
           <small>开启网关写入后，控制 Hindsight 如何把新记忆整理成观察总结。</small>
         </label>
         <div class="field">
-          <span>召回记忆类型（不勾 = 全部）</span>
+          <span>召回类型（留空表示全部）</span>
           <div class="controls">
             <label class="toggle"><input id="recall_type_observation" type="checkbox"> 观察总结</label>
             <label class="toggle"><input id="recall_type_world" type="checkbox"> 世界知识</label>
             <label class="toggle"><input id="recall_type_experience" type="checkbox"> 经验事实</label>
           </div>
-          <small>可按需限定只召回某几种事实类型，与原生 types 参数一致。</small>
+          <small>只影响网关召回，不会更改原生插件的设置。</small>
         </div>
           <label class="pref"><span>优先使用观察总结<small>去除已被总结覆盖的原始事实，需要服务器支持。</small></span><input id="recall_prefer_observations" type="checkbox" role="switch"></label>
         </div>
@@ -312,29 +336,19 @@
           <button id="service-check" class="secondary" type="button">检查连接</button>
         </div>
         <div class="pref">
-          <span>模型服务<small id="model-state" role="status">未测试。API 在线时，模型授权仍可能失效。</small></span>
+          <span>模型服务<small id="model-state" role="status">尚未测试。API 可用时，模型仍可能因授权或额度不足而无法使用。</small></span>
           <button id="test-models" type="button" class="secondary">测试模型</button>
         </div>
-        <div class="pref"><span>记忆库任务<small id="operation-state">等待检查</small></span><button type="button" id="go-operations" class="secondary">查看任务</button></div>
+        <div class="pref"><span>默认记忆库的后台任务<small id="operation-state">等待检查</small></span><button type="button" id="go-operations" class="secondary">查看任务</button></div>
       </div>
       <h2 class="small-title">本机维护</h2>
       <p id="managed-elsewhere" class="callout" hidden></p>
-    <section id="local-panel" class="web-panel group" aria-labelledby="web-title">
-      <div class="section-head">
-        <div>
-          <h2 id="web-title">本机 Web 控制台 <span id="web-state" role="status">正在检查…</span></h2>
-          <p id="web-detail">默认端口 9999 · 连接本机 API 8888</p>
-        </div>
-        <div class="controls">
-          <button id="web-toggle" type="button" class="secondary" disabled>启动 Web</button>
-          <button id="web-open" type="button" disabled>打开 Web ↗</button>
-        </div>
-      </div>
+    <section id="local-panel" class="group" aria-label="本机版本与更新" hidden>
       <div class="pref">
-        <span>版本与更新<small id="versions"></small><small id="version-check" role="status">检查更新时将访问 PyPI 和 npm。</small></span>
+        <span>本机版本<small id="versions"></small><small id="version-check" role="status">检查更新时将访问 PyPI 和 npm。</small></span>
         <div class="controls">
           <button id="check-updates" type="button" class="secondary" disabled>检查更新</button>
-          <button id="update" type="button" disabled>更新选项</button>
+          <button id="update" type="button" disabled>查看更新方案</button>
         </div>
       </div>
       <div id="local-hint" class="inline-note" hidden>
@@ -347,15 +361,6 @@
             <span id="local-copy-status" class="copy-status" role="status" aria-live="polite"></span>
           </div>
         </div>
-      </div>
-      <div id="local-progress" class="job-progress" hidden>
-        <div class="job-head"><strong id="job-label"></strong><span id="job-meta"></span></div>
-        <progress id="job-bar" max="5" value="0"></progress>
-        <small id="job-detail"></small>
-      </div>
-      <div id="local-result" class="local-result" role="status" hidden>
-        <span id="local-result-text"></span>
-        <button id="local-result-dismiss" type="button" class="secondary compact" aria-label="关闭提示">关闭</button>
       </div>
     </section>
     </section>
@@ -371,7 +376,7 @@
     <div class="controls"><button id="cancel-models" type="button" class="secondary">取消</button><button type="button" id="confirm-models">开始测试</button></div>
   </dialog>
   <dialog id="update-dialog">
-    <h2>更新本机 Hindsight</h2>
+    <h2>更新本机 API 和 Web 控制台</h2>
     <p id="update-plan">从 PyPI 更新本机虚拟环境的 Hindsight API，按需新增纯 Python 依赖，并按需更新 Web 控制台。</p>
     <p id="update-warning" class="dialog-warn" hidden></p>
     <div id="dialog-maint-box" class="command-panel" hidden>
@@ -381,7 +386,7 @@
         <span id="dialog-copy-status" class="copy-status" role="status" aria-live="polite"></span>
       </div>
     </div>
-    <p>若需替换其他现有依赖或 8888 服务正在锁定文件，预检会自动停止，不会改动现有环境。</p>
+    <p>开始前请备份数据库。插件会先检查 API，再按需安装 Web。若文件被占用或需更换其他依赖，插件会暂停更新。</p>
     <div class="controls">
       <button id="cancel-update" type="button" class="secondary">取消</button>
       <button id="confirm-update" type="button">开始更新</button>

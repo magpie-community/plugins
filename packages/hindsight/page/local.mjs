@@ -1,8 +1,9 @@
+import { readJson } from "../lib/hindsight.mjs";
 import { createServer } from "node:net";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join, dirname, isAbsolute, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -35,26 +36,82 @@ export async function webPackage() {
   }
 }
 
-async function managed() {
-  let live;
+const ticketPath = join(directory, "web-session.json");
+
+function processState(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return "unknown";
+  const { state } = processStatus(pid);
+  return state === "alive" || state === "dead" ? state : "unknown";
+}
+
+// A live PID may have been reused. Check each new marker against the actual
+// wrapper, not just the port. CLI actions run in fresh processes and recheck.
+const verified = new Map();
+async function ownerState(name, pid, port) {
+  const state = processState(pid);
+  if (state !== "alive" || process.platform !== "win32") return state;
+  if (verified.get(name) === pid) return "alive";
+  const check = "$p=Get-CimInstance Win32_Process -Filter 'ProcessId=" + pid + "' -ErrorAction Stop;" +
+    "if ($p.Name -eq 'node.exe' -and $p.CommandLine -match '[\\\\/]web-process\\.mjs\"?\\s' " +
+    "-and $p.CommandLine -match '[\\\\/]hindsight-runtime\"?\\s+\"?" + port + "\"?\\s') { 'owned' }";
+  try {
+    const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", check],
+      { env: maintenanceEnv(), timeout: 4000, windowsHide: true });
+    if (stdout.trim() !== "owned") return "unknown";
+    if (verified.size >= 4) verified.clear();
+    verified.set(name, pid);
+    return "alive";
+  } catch { return "unknown"; }
+}
+
+async function webRecords() {
+  const records = [];
   for (const name of await files(directory)) {
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$/.test(name)) continue;
     const marker = join(directory, name);
     try {
-      const info = await json(marker);
-      if (!ports.includes(info.port) || !Number.isSafeInteger(info.pid) || info.pid <= 0) continue;
-      const status = processStatus(info.pid);
-      if (status.state === "dead") {
-        // Windows can terminate the plugin's process tree without exit hooks.
-        await rm(marker, { force: true }).catch(() => {});
-        continue;
-      }
-      if (status.state === "alive" || status.state === "permission") live ??= { ...info, marker };
-    } catch {
-      /* Ignore unreadable marker files. */
-    }
+      const { port, pid, version } = await json(marker);
+      if (ports.includes(port) && Number.isSafeInteger(pid) && pid > 0)
+        records.push({ name, marker, port, pid, version, state: await ownerState(name, pid, port) });
+    } catch { /* Ignore incomplete markers. Only a control action can remove one. */ }
   }
-  return live;
+  return records;
+}
+
+// Withdraw recovery intent before acknowledging Stop to a browser. A host
+// reload can interrupt the worker before it removes the actual stop marker.
+export function cancelRecovery(instance) {
+  try {
+    if (JSON.parse(readFileSync(ticketPath, "utf8")).name === instance)
+      rmSync(ticketPath, { force: true });
+  } catch (error) {
+    if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+  }
+}
+
+// A detached Node process still belongs to the Magpie plugin host's Windows
+// job. Bind recovery to the lifetime of the *app*, not just a reusable PID.
+async function appSession() {
+  const arg = process.argv.find(a => /^--app=\d+$/.test(a));
+  const pid = Number(arg?.slice(6));
+  if (process.platform !== "win32" || !Number.isSafeInteger(pid) || pid <= 0) return "";
+  const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    "$p=Get-Process -Id " + pid + " -ErrorAction Stop; if ($p.ProcessName -eq 'magpie') { $p.StartTime.ToUniversalTime().Ticks }"],
+    { windowsHide: true, env: maintenanceEnv(), timeout: 4000 }).catch(() => ({ stdout: "" }));
+  return /^\d+$/.test(stdout.trim()) ? pid + "@" + stdout.trim() : "";
+}
+
+export async function resumeWeb({
+  session = appSession, ticket = () => json(ticketPath).catch(() => null), records = webRecords,
+  hostGone = pid => processState(pid) === "dead", consume = () => rm(ticketPath),
+  start = startWeb
+} = {}) {
+  const last = await ticket();
+  if (!last?.session || !hostGone(last.host)) return {};
+  const marker = (await records()).find(m => m.name === last.name && m.pid === last.pid && m.port === last.port);
+  if (marker?.state !== "dead" || await session() !== last.session) return {};
+  await consume();
+  return start(undefined, { resume: true, port: last.port, session: last.session });
 }
 
 export function binding(port) {
@@ -65,33 +122,73 @@ export function binding(port) {
   });
 }
 
-export async function probe(port, fetcher = fetch) {
-  const base = "http://127.0.0.1:" + port;
-  const get = path => fetcher(base + path, { redirect: "error", signal: AbortSignal.timeout(2500) });
+async function dashboard(response) {
+  if (!response.ok || !response.headers.get("content-type")?.includes("text/html") || !response.body) {
+    void response.body?.cancel().catch(() => {});
+    return false;
+  }
+  // Only the head identifies the control plane. A dashboard can be hundreds
+  // of KB; never buffer a full arbitrary response from an occupied port.
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let html = "";
   try {
-    const home = await get("/dashboard");
-    if (!home.ok || !home.headers.get("content-type")?.includes("text/html") ||
-        !/<title[^>]*>Hindsight Control Plane/i.test((await home.text()).slice(0, 65536))) return null;
-    try {
-      const health = await get("/api/health");
-      const data = await health.json();
-      if (data.service !== "hindsight-control-plane") return null;
-      return { port, connected: health.ok && data.status === "ok" && data.dataplane?.status === "connected" };
-    } catch { return { port, connected: false }; }
-  } catch { return null; }
+    while (html.length < 65536) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      html += decoder.decode(value.subarray(0, 65536 - html.length), { stream: true });
+      if (/<title[^>]*>Hindsight Control Plane/i.test(html)) return true;
+      if (/<\/head>/i.test(html)) break;
+    }
+    return false;
+  } finally { void reader.cancel().catch(() => {}); }
 }
 
-export async function inspectWeb() {
-  const [owner, installed, checks] = await Promise.all([managed(), webPackage(), Promise.all(ports.map(async port => {
-    const code = await binding(port);
-    const web = code === "free" ? null : await probe(port);
+export async function probe(port, fetcher = fetch, light = false) {
+  const base = "http://127.0.0.1:" + port;
+  const get = path => fetcher(base + path, { redirect: "error", signal: AbortSignal.timeout(2500) });
+  let result;
+  try {
+    const health = await get("/api/health");
+    const data = await readJson(health, 65536);
+    if (data.service !== "hindsight-control-plane") return null;
+    const otherApi = data.dataplane?.url && !/^http:\/\/(?:localhost|127\.0\.0\.1):8888\/?$/i.test(data.dataplane.url);
+    result = { port, connected: !otherApi && health.ok && data.status === "ok" && data.dataplane?.status === "connected",
+      ...(otherApi ? { otherApi: true } : {}) };
+    if (light) return result;
+  } catch { /* A slow API must not make a working dashboard look stopped. */ }
+  try {
+    if (await dashboard(await get("/dashboard"))) return result ?? { port, connected: false, healthUnknown: true };
+  } catch { /* Still listening, but not a verified dashboard. */ }
+  return null;
+}
+
+export async function inspectWeb({ records = webRecords, installed = webPackage, bind = binding, check = probe, light = false } = {}) {
+  const [markers, pkg, checks, ticket] = await Promise.all([records(), light ? undefined : installed(), Promise.all(ports.map(async port => {
+    const code = await bind(port);
+    const web = code === "free" ? null : await check(port, fetch, light);
     return { port, code, web };
-  }))]);
-  const web = owner ? checks.find(c => c.port === owner.port).web : checks.find(c => c.web)?.web;
+  })), records === webRecords ? json(ticketPath).catch(() => null) : null]);
+  // The wrapper writes its marker before the dashboard starts listening.
+  // Keep it stoppable during startup, but prefer a verified online dashboard.
+  for (const item of checks) {
+    item.owner = markers.find(m => m.port === item.port && m.state === "alive");
+  }
+  const selected = checks.find(c => c.web && c.owner) ?? checks.find(c => c.web)
+    ?? checks.find(c => c.owner && c.code !== "free") ?? checks.find(c => c.owner);
+  const { web, owner } = selected ?? {};
+  const uncertain = !selected && checks.some(c => c.code !== "free");
+  const available = checks.find(c => !c.owner && c.code === "free")?.port;
+  const interrupted = !selected && markers.some(m => m.state === "dead");
+  const instance = owner?.name || (web ? "external-" + web.port : available ? "free-" + available : undefined);
   return {
-    port: web?.port ?? owner?.port, online: !!web, connected: !!web?.connected, managed: !!owner,
-    primary: checks[0].code, available: checks.find(c => c.code === "free")?.port,
-    version: owner?.version, installed: installed?.version
+    port: selected?.port, online: !!web, connected: !!web?.connected, managed: !!owner,
+    ...(uncertain ? { uncertain } : {}), ...(web?.otherApi ? { otherApi: true } : {}),
+    ...(web?.healthUnknown ? { healthUnknown: true } : {}),
+    primary: checks[0].code, available, instance,
+    ...(interrupted ? { interrupted } : {}),
+    ...(owner && ticket?.name !== owner.name ? { resumeUnavailable: true } : {}),
+    version: owner?.version, installed: pkg?.version
   };
 }
 
@@ -263,17 +360,21 @@ function classifyTargets(snapshot, root) {
   return { targetPids: [...pids], active, foreign: null };
 }
 
+async function localJson(port, path, fetcher) {
+  try {
+    const res = await fetcher("http://127.0.0.1:" + port + path, { redirect: "error", signal: AbortSignal.timeout(2500) });
+    if (!res.ok) { void res.body?.cancel().catch(() => {}); return null; }
+    return await readJson(res, 65536);
+  } catch { return null; }
+}
+
+export async function runningApiVersion(port, fetcher = fetch) {
+  const info = await localJson(port, "/version", fetcher);
+  return [info?.api_version, info?.version].find(v => typeof v === "string" && v.trim())?.trim() || "";
+}
+
 export async function defaultPollHealth(port, fetcher = fetch) {
-  const base = "http://127.0.0.1:" + port;
-  const readJson = async path => {
-    try {
-      const res = await fetcher(base + path, { redirect: "error", signal: AbortSignal.timeout(2500) });
-      if (!res.ok) return null;
-      return await res.json();
-    } catch { return null; }
-  };
-  const [ver, health] = await Promise.all([readJson("/version"), readJson("/health")]);
-  const version = [ver?.version, ver?.api_version].find(v => typeof v === "string" && v.trim()) || "";
+  const [version, health] = await Promise.all([runningApiVersion(port, fetcher), localJson(port, "/health", fetcher)]);
   const status = typeof health?.status === "string" ? health.status : "";
   const database = typeof health?.database === "string" ? health.database : "";
   const ready = Boolean(version && status === "healthy" && (!database || database === "connected" || database === "healthy"));
@@ -703,21 +804,33 @@ export async function installWeb(onProgress, { step = 5, total = 5, runtimeDir =
   }
 }
 
-export async function startWeb(onProgress) {
-  emitProgress(onProgress, 1, 2, "检查端口与安装包", "正在准备本机 Web 控制台…");
+export async function startWeb(onProgress, { resume = false, port, session, instance } = {}) {
+  emitProgress(onProgress, 1, 2, "检查端口和安装包", "正在准备本机 Web 控制台…");
   const state = await inspectWeb();
-  if (state.online || state.managed) return state;
+  if (instance && instance !== state.instance) return { error: "instance-changed" };
+  if (state.online) return state;
+  if (state.managed) return { ...state, error: "web-pending" };
   if (!state.available) return { ...state, error: "no-port" };
+  if (resume && (!state.installed || (port !== state.available && await binding(port) !== "free")))
+    return { ...state, error: state.installed ? "port-changed" : "web-missing" };
+  const target = resume ? port : state.available;
   await mkdir(directory, { recursive: true });
+  for (const record of await webRecords()) {
+    if (record.state === "dead") await rm(record.marker, { force: true }).catch(() => {});
+  }
   if (!state.installed) {
     try { await installWeb(onProgress, { step: 1, total: 2 }); }
     catch (error) { return { ...state, error: "web-update", detail: cleanError(error) }; }
   }
   const pkg = await webPackage();
   if (!pkg) return { ...state, error: "web-missing" };
-  emitProgress(onProgress, 2, 2, "启动 Web 控制台", "等待 http://127.0.0.1:" + state.available + "/dashboard 就绪…");
+  emitProgress(onProgress, 2, 2, "启动 Web 控制台", "正在等待 http://127.0.0.1:" + target + "/dashboard …");
+  // Installation may have taken minutes. Check both the original port and
+  // the other dashboard again before creating a listener.
+  const fresh = await inspectWeb({ light: true });
+  if (fresh.managed || fresh.online || await binding(target) !== "free") return { error: "port-changed" };
   const child = spawn(process.execPath, ["--dns-result-order=ipv4first", fileURLToPath(new URL("web-process.mjs", import.meta.url)),
-    pkg.server, directory, String(state.available), pkg.version], {
+    pkg.server, directory, String(target), pkg.version], {
     env: maintenanceEnv(), windowsHide: true, detached: true, stdio: "ignore", cwd: directory
   });
   await new Promise((resolve, reject) => {
@@ -725,21 +838,38 @@ export async function startWeb(onProgress) {
     child.once("spawn", resolve);
   });
   child.unref();
-  for (let i = 0; i < 30 && child.exitCode === null; i++) {
+  const app = session || appSession();
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline && child.exitCode === null && !child.signalCode) {
     await delay(350);
-    if (await probe(state.available)) break;
+    if (await probe(target)) break;
   }
-  const result = await inspectWeb();
-  return result.managed && result.online ? result : { ...result, error: "start-failed" };
+  const [records, key] = await Promise.all([webRecords(), app]);
+  const result = await inspectWeb({ records: async () => records });
+  const owner = records.find(m => m.pid === child.pid && m.port === target && m.state === "alive");
+  if (!owner || !result.managed || !result.online || result.port !== target) {
+    return { ...result, error: owner ? "web-pending" : "start-failed",
+      detail: child.exitCode === null ? "" : "Web 进程退出，退出码 " + child.exitCode + "。" };
+  }
+  if (key) {
+    const ticket = { name: owner.name, pid: owner.pid, host: process.ppid, session: key, port: target };
+    await writeFile(ticketPath, JSON.stringify(ticket)).then(() => { delete result.resumeUnavailable; }, () => {});
+  }
+  return result;
 }
 
-export async function stopWeb() {
-  const owner = await managed();
+export async function stopWeb(instance) {
+  const state = await inspectWeb({ light: true });
+  if (instance && instance !== state.instance) return { error: "instance-changed" };
+  if (!state.managed) return { error: "not-managed" };
+  const owner = (await webRecords()).find(m => m.name === state.instance && m.port === state.port && m.state === "alive");
   if (!owner) return { error: "not-managed" };
+  cancelRecovery(owner.name);
+  // A marker is a request to this wrapper only. Never kill a PID or port owner.
   await rm(owner.marker);
   for (let i = 0; i < 30; i++) {
     await delay(200);
-    if (await binding(owner.port) === "free") return inspectWeb();
+    if (processState(owner.pid) === "dead") return inspectWeb({ light: true });
   }
   return { error: "stop-failed" };
 }
@@ -875,10 +1005,12 @@ export async function update(onProgress, deps = {}) {
 }
 
 async function command(action, onProgress) {
-  if (action === "status") return inspectWeb();
+  if (action === "status" || action === "web") return inspectWeb({ light: action === "web" });
   if (action === "latest") return latestVersions();
+  const instance = process.argv.find(a => a.startsWith("--instance="))?.slice(11);
   if (action === "open") {
     const web = await inspectWeb();
+    if (instance && instance !== web.instance) return { error: "instance-changed" };
     if (!web.online || !ports.includes(web.port)) return { error: "offline" };
     await run(join(process.env.SystemRoot, "System32", "rundll32.exe"),
       ["url.dll,FileProtocolHandler", "http://127.0.0.1:" + web.port + "/dashboard"],
@@ -893,12 +1025,13 @@ async function command(action, onProgress) {
   const release = await acquireOperationLock();
   if (!release) return { error: "busy" };
   try {
+    if (action === "resume") return await resumeWeb();
     if (action === "start") {
-      return await startWeb(onProgress);
+      return await startWeb(onProgress, { instance });
     }
     if (action === "stop") {
       emitProgress(onProgress, 1, 1, "正在停止 Web 控制台", "等待进程释放端口…");
-      return await stopWeb();
+      return await stopWeb(instance);
     }
     if (action === "update") return await update(onProgress);
     return { error: "invalid-action" };

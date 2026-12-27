@@ -173,6 +173,13 @@ export function gatewayBanks(config) {
   return [...new Set([config.bank, ...overrides])];
 }
 
+// Legacy lists compare raw IDs case-insensitively. Keep them distinct in
+// previews, simulations and activity, even if native detection uses an alias.
+export function policyId(config, value) {
+  const id = agentId(value);
+  return id && config?.agent_mode === "legacy" ? value.trim().toLowerCase() : id;
+}
+
 export function agentAllowed(config, agent) {
   if (config.agents.length) return typeof agent === "string" && config.agents.includes(agent.toLowerCase());
   return !legacyNativeAgents.has(String(agent ?? "").trim().toLowerCase());

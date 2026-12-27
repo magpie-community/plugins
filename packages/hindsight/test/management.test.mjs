@@ -19,6 +19,8 @@ import {
   latestVersions,
   parseLocalApiUrl,
   probe,
+  inspectWeb,
+  resumeWeb,
   runMaintain,
   runMaintainCli,
   upgradeApi
@@ -75,11 +77,133 @@ test("dashboard, service identity and API reachability are distinct checks", asy
   assert.equal(await probe(9999, async () => new Response("unrelated service")), null);
 });
 
+test("a stale marker never hides a usable second port or grants control over it", async () => {
+  const saved = { pid: 17, port: 9999, version: "old", state: "alive" };
+  const inspect = overrides => inspectWeb({
+    records: async () => [saved], installed: async () => ({ version: "current" }),
+    bind: async port => port === 9999 ? "free" : "EADDRINUSE",
+    check: async port => port === 19999 ? { port, connected: true } : null, ...overrides
+  });
+  const other = await inspect({});
+  assert.equal(other.port, 19999);
+  assert.equal(other.online, true);
+  assert.equal(other.managed, false);
+  assert.equal(other.version, undefined);
+  const owned = await inspect({ records: async () => [saved, { pid: 18, port: 19999, state: "alive", version: "real" }] });
+  assert.equal(owned.managed, true);
+  assert.equal(owned.version, "real");
+  const slow = await inspect({ bind: async () => "EADDRINUSE", check: async () => null });
+  assert.equal(slow.managed, true);
+  assert.equal(slow.online, false);
+  const occupied = await inspect({ records: async () => [], bind: async () => "EADDRINUSE", check: async () => null });
+  assert.equal(occupied.available, undefined);
+  assert.equal(occupied.uncertain, true);
+});
+
+test("a verified Web wrapper can be stopped before it listens, without offering a duplicate start", async () => {
+  const wrapper = { name: "starting.json", pid: 49, port: 9999, state: "alive" };
+  const inspect = state => inspectWeb({
+    records: async () => [{ ...wrapper, state }], light: true,
+    bind: async () => "free", check: async () => assert.fail("free ports have no dashboard")
+  });
+  const waiting = await inspect("alive");
+  assert.equal(waiting.online, false);
+  assert.equal(waiting.managed, true);
+  assert.equal(waiting.instance, wrapper.name);
+  assert.equal(waiting.port, 9999);
+  assert.notEqual(waiting.available, waiting.port);
+  const gone = await inspect("dead");
+  assert.equal(gone.interrupted, true);
+  assert.equal(gone.instance, "free-9999");
+  assert.equal((await inspect("unknown")).managed, false);
+});
+
+test("a foreign listener cannot force an unbounded Web probe or stall cancellation", async () => {
+  const oversized = { service: "hindsight-control-plane", status: "ok",
+    dataplane: { status: "connected" }, body: "x".repeat(70000) };
+  const fetcher = async url => url.endsWith("/api/health") ? Response.json(oversized) : new Response("other app");
+  assert.equal(await probe(9999, fetcher, true), null);
+  const stalled = async url => url.endsWith("/api/health") ? new Response("not JSON") :
+    new Response(new ReadableStream({ cancel: () => new Promise(() => {}) }), { status: 503 });
+  assert.equal(await Promise.race([probe(9999, stalled), wait(350, "timeout")]), null);
+});
+
+test("resume is one-shot and limited to a confirmed Web lost with the previous host of this Magpie session", async () => {
+  const ticket = { session: "123@456", pid: 45, host: 89, name: "abc", port: 9999 };
+  const owner = { name: "abc", port: 9999, pid: 45, state: "dead" };
+  const tries = [];
+  const attempt = overrides => resumeWeb({
+    session: async () => ticket.session, ticket: async () => ticket, records: async () => [owner],
+    hostGone: () => true, consume: async () => tries.push("consumed"),
+    start: async (_notify, options) => { tries.push(options); return { online: true, managed: true }; },
+    ...overrides
+  });
+  for (const overrides of [
+    { session: async () => "" }, { session: async () => "123@789" },
+    { ticket: async () => null }, { records: async () => [] }, { hostGone: () => false },
+    { records: async () => [{ ...owner, pid: 46 }] },
+    { records: async () => [{ ...owner, name: "other" }] },
+    { records: async () => [{ ...owner, state: "permission" }] },
+    { records: async () => [{ ...owner, state: "alive" }] }
+  ]) await attempt(overrides);
+  assert.deepEqual(tries, []);
+  assert.equal((await attempt({})).online, true);
+  assert.deepEqual(tries, ["consumed", { resume: true, port: 9999, session: ticket.session }]);
+});
+
+test("the host reports pending recovery immediately and cancels on close or a changed connection", async () => {
+  const calls = [];
+  const manage = createManagement(async action => {
+    calls.push(action);
+    return { online: false, interrupted: true, available: 9999, instance: "free-9999" };
+  }, "win32");
+  let options = {};
+  const schedule = () => manage.scheduleRecovery(() => options, () => true, 20);
+  const cancel = schedule();
+  const status = await manage({ action: "web" });
+  assert.equal(status.job.action, "resume");
+  assert.equal(status.job.running, true);
+  assert.equal((await manage({ action: "start", instance: status.instance })).error, "busy");
+  cancel();
+  assert.equal((await manage({ action: "web" })).job, undefined);
+  schedule();
+  options = { api_key_env: "MAGPIE_HINDSIGHT_API_KEY" };
+  await wait(40);
+  assert.equal(calls.includes("resume"), false);
+  options = {};
+  assert.equal((await manage({ action: "web" })).job, undefined);
+  schedule();
+  await wait(40);
+  assert.equal(calls.filter(call => call === "resume").length, 1);
+  assert.equal((await manage({ action: "web" })).job.running, false);
+});
+
+test("the light Web check never scans Python or queries npm and discards an old result after a job", async () => {
+  const calls = [];
+  let finish;
+  const manage = createManagement(async action => {
+    calls.push(action);
+    if (calls.length === 1) return { available: 9999, instance: "free-9999" };
+    if (action === "web" && calls.length === 2) return new Promise(resolve => { finish = resolve; });
+    return { online: true, managed: true };
+  }, "win32");
+  const { instance } = await manage({ action: "web" });
+  const before = manage({ action: "web" });
+  await manage({ action: "start", instance });
+  await wait(0);
+  const after = manage({ action: "web" });
+  finish({ online: false });
+  assert.equal((await before).error, "refresh-required");
+  assert.equal((await after).online, true);
+  assert.deepEqual(calls, ["web", "web", "start", "web"]);
+});
+
 test("management refuses arbitrary arguments, other platforms, concurrent starts and remote upgrades", async () => {
   const calls = [];
   let finish;
   const run = async action => {
     calls.push(action);
+    if (action === "web") return { available: 9999, instance: "free-9999" };
     if (action === "start") return new Promise(resolve => { finish = resolve; });
     if (action === "version") return { version: "1.2.3" };
     if (action === "latest") return { api: "1.3.3", web: "1.3.3" };
@@ -91,7 +215,8 @@ test("management refuses arbitrary arguments, other platforms, concurrent starts
   assert.equal((await createManagement(run, "linux")({ action: "start" }, {})).error, "unsupported");
   assert.equal((await manage({ action: "update" }, { hindsight_api: "https://remote.example" })).error, "not-local");
   assert.deepEqual(calls, []);
-  assert.equal((await manage({ action: "start" }, {})).job.running, true);
+  const { instance } = await manage({ action: "web" });
+  assert.equal((await manage({ action: "start", instance }, {})).job.running, true);
   assert.equal((await manage({ action: "stop" }, {})).error, "busy");
   finish({});
   await wait(0);
@@ -100,7 +225,7 @@ test("management refuses arbitrary arguments, other platforms, concurrent starts
   assert.equal(status.job.running, false);
   assert.equal(status.latest, undefined);
   assert.equal(status.latestCheckedAt, 0);
-  assert.deepEqual(calls.slice().sort(), ["start", "status", "version"]);
+  assert.deepEqual(calls.slice().sort(), ["start", "status", "version", "web"]);
 });
 
 test("local status never contacts registries and explicit checks share in-flight work", async () => {
@@ -172,7 +297,7 @@ test("every local action fails closed before inspection, job disclosure or clipb
     { hindsight_api: "http://key@127.0.0.1:8888" }, { hindsight_api: "https://localhost:8888" },
     { hindsight_api: "http://localhost:8888", api_key: "fake-key" }, { api_key_env: "MISSING_VAR" }
   ]) {
-    for (const action of ["status", "latest", "start", "stop", "open", "update", "copy-maintenance"]) {
+    for (const action of ["web", "status", "latest", "start", "stop", "open", "update", "copy-maintenance"]) {
       assert.deepEqual(await manage({ action }, config), { error: "not-local" });
     }
   }
@@ -773,4 +898,28 @@ test("installWeb cleans up leaked pending staging directory on failure", async (
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("web actions bind to the observed instance and cannot stop a replacement, use a path or call internal recovery", async () => {
+  const first = "11111111-2222-3333-4444-555555555555.json";
+  const second = "66666666-7777-8888-9999-000000000000.json";
+  let current = first;
+  const actions = [];
+  const manage = createManagement(async (action, progress, instance) => {
+    if (action === "web") return { online: true, managed: true, port: 9999, instance: current };
+    actions.push([action, instance]);
+    return {};
+  }, "win32");
+  const original = await manage({ action: "web" });
+  for (const action of ["stop", "start", "open"])
+    assert.equal((await manage({ action })).error, "instance-changed");
+  current = second;
+  await manage({ action: "web" });
+  assert.equal((await manage({ action: "stop", instance: original.instance })).error, "instance-changed");
+  for (const input of [{ action: "stop", instance: "../" + first }, { action: "stop", instance: "" },
+    { action: "open", instance: "external-22" }, { action: "resume" }, { action: "update", instance: second }])
+    assert.equal((await manage(input)).error, "invalid-action");
+  assert.deepEqual(actions, []);
+  assert.equal((await manage({ action: "stop", instance: second })).job.running, true);
+  assert.deepEqual(actions, [["stop", second]]);
 });

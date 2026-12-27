@@ -3,11 +3,18 @@ let current = {};
 let service = "";
 let connecting = false;
 let restricted = false;
+let directUrl = "";
+let configured = false;
+let initializing = false;
 window.addEventListener?.("securitypolicyviolation", event => {
   if (event.effectiveDirective === "connect-src") restricted = true;
 });
 async function launch() {
+  if (!configured) return initialize();
   if (connecting) return;
+  directUrl = "";
+  restricted = false;
+  find("direct").hidden = true;
   const port = current.port ?? 3482;
   if (!Number.isInteger(port) || port < 1024 || port > 65535) {
     find("status").textContent = "已保存的工作台端口无效，请更换端口。";
@@ -17,7 +24,8 @@ async function launch() {
   connecting = true;
   find("save-port").disabled = find("open").disabled = true;
   const base = (service || "http://127.0.0.1:" + port).replace(/\/+$/, "");
-  find("status").textContent = "正在等待本地工作台 " + base + " …";
+  find("status").textContent = "正在等待工作台启动，重载插件可能需要几十秒…";
+  let wrongService = false;
   try {
     for (let attempt = 0; attempt < 36; attempt++) {
       try {
@@ -28,18 +36,22 @@ async function launch() {
           location.assign(base + "/workbench");
           return;
         }
+        // A generic 204 or an HTML success page can belong to another app.
+        if (response.ok) { wrongService = true; break; }
       } catch { /* Magpie restarts the plugin host after a settings change. */ }
       await new Promise(resolve => setTimeout(resolve, attempt < 5 ? 400 : 1000));
-      // Some Magpie launchers have connect-src 'none'. Navigation to the
-      // declared service still works there. Let plugin handoff settle first.
-      if (restricted && attempt >= 4) {
-        location.assign(base + "/workbench");
-        return;
-      }
+      if (restricted) break;
     }
-    find("status").textContent = "工作台 " + base + " 未就绪。请重试，或更换工作台端口。此处不需要填写 API 或 Web 端口。";
-    find("recovery").open = true;
-    find("direct").hidden = false;
+    if (restricted && service && !wrongService) {
+      directUrl = base + "/workbench";
+      find("status").textContent = "Magpie 限制了连接检查。请等插件重载完成，再手动打开工作台。";
+      find("direct").hidden = false;
+    } else {
+      find("status").textContent = wrongService
+        ? "当前地址返回了其他服务的响应。请检查工作台端口是否被占用。"
+        : "暂时连不上工作台。请重试或检查工作台端口。这里不需要填写 API 或 Web 端口。";
+      find("recovery").open = true;
+    }
     find("open").textContent = "重试连接";
   } finally {
     connecting = false;
@@ -49,11 +61,12 @@ async function launch() {
 
 find("open").addEventListener("click", launch);
 find("direct").addEventListener("click", () => {
-  const port = current.port ?? 3482;
-  if (Number.isInteger(port) && port >= 1024 && port <= 65535)
-    location.assign((service || "http://127.0.0.1:" + port).replace(/\/+$/, "") + "/workbench");
+  if (directUrl && !connecting && !find("direct").hidden) location.assign(directUrl);
 });
 find("save-port").addEventListener("click", async () => {
+  if (!configured || connecting || find("save-port").disabled) return;
+  directUrl = "";
+  find("direct").hidden = true;
   const port = find("port").valueAsNumber;
   if (!Number.isInteger(port) || port < 1024 || port > 65535) {
     find("status").textContent = "请输入 1024–65535 之间的整数。";
@@ -61,7 +74,7 @@ find("save-port").addEventListener("click", async () => {
   }
   find("save-port").disabled = find("open").disabled = true;
   try {
-    current = await magpie.options.get() || {};
+    current = await window.magpie.options.get() || {};
     const next = { ...current, port };
     if (current.api_key) {
       find("legacy-auth").hidden = false;
@@ -72,10 +85,10 @@ find("save-port").addEventListener("click", async () => {
       next.api_key_env = "MAGPIE_HINDSIGHT_API_KEY";
     }
     delete next.api_key;
-    try { await magpie.options.set(next); }
+    try { await window.magpie.options.set(next); }
     catch {
       // The bridge can disappear while the plugin is being restarted.
-      const actual = await magpie.options.get().catch(() => null);
+      const actual = await window.magpie.options.get().catch(() => null);
       if (!actual || actual.port !== port || actual.api_key || actual.api_key_env !== next.api_key_env) {
         find("status").textContent = actual ? "端口更改未生效，请检查当前配置。" :
           "暂时无法确认保存结果，请重新打开插件核对端口。";
@@ -100,14 +113,39 @@ find("save-port").addEventListener("click", async () => {
   }
 });
 
-window.magpie?.ready.then(async () => {
-  service = magpie.service;
-  current = await magpie.options.get() || {};
-  find("legacy-auth").hidden = !current.api_key;
-  find("port").value = current.port ?? 3482;
-  find("save-port").disabled = false;
-  find("open").disabled = false;
-  find("status").textContent = "配置已读取。";
+async function initialize() {
+  if (initializing) return;
+  initializing = true;
+  const bridge = window.magpie;
+  find("open").disabled = true;
+  find("save-port").disabled = true;
+  find("status").textContent = "正在读取 Magpie 插件配置…";
+  let timer;
+  try {
+    if (!bridge?.ready) throw Error("bridge");
+    const read = Promise.resolve(bridge.ready).then(() => bridge.options.get());
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error("timeout")), 12000);
+    });
+    current = await Promise.race([read, timeout]) || {};
+    service = typeof bridge.service === "string" ? bridge.service : "";
+    configured = true;
+    find("legacy-auth").hidden = !current.api_key;
+    find("port").value = current.port ?? 3482;
+    find("save-port").disabled = false;
+    find("open").textContent = "打开工作台";
+    find("status").textContent = "配置已读取。";
+  } catch {
+    find("open").textContent = "重新读取配置";
+    find("status").textContent = bridge?.ready ? "暂时无法读取配置。请重试，或从 Magpie 重新打开插件。"
+      : "未连接到 Magpie。请从 Magpie 的插件页面打开，或重试连接。";
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    initializing = false;
+    find("open").disabled = false;
+  }
   const returning = globalThis.performance?.getEntriesByType("navigation")[0]?.type === "back_forward";
-  if (!returning && !new URLSearchParams(location.search).has("recovery")) launch();
-}).catch(() => { find("status").textContent = "无法读取插件配置，请从 Magpie 重新打开。"; });
+  if (configured && !returning && !new URLSearchParams(location.search).has("recovery")) await launch();
+}
+
+void initialize();
