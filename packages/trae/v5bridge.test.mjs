@@ -599,3 +599,130 @@ test("a refusal whose history entry is an object, with nothing written, is asked
   expect(body5(v5asked()[0]).input.user_message.messages[0].text_content).toContain("bash")
   expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
 })
+
+// hunterlihao's seat (plugins#3042): an enterprise's built-in model is in its
+// tenant's list, which only the console has. The fake answers as Trae did:
+// v5's own host knows no tenant list, and the console takes the bare name with
+// the model's config_source, is_custom_model and provider
+const TENANT = "TraeModel/glm-5.4"
+const CONSOLE5 = "/console/api/agent/v5/generate"
+const TENANT_LIST = [
+  { config_name: TENANT, usage: "chat_completion", config_source: 2, is_custom_model: true, status: true, display_config: { display_name: "GLM-5.4" },
+    model_detail_list: [{ model_name: TENANT, provider: "volcengine", max_tokens: 8192 }] },
+  { config_name: "glm-5.3-flash", usage: "chat_completion", config_source: 1, is_preset: true, status: true, display_config: { display_name: "GLM-5.3-Flash" },
+    model_detail_list: [{ model_name: "glm-5.3-flash__dev", max_tokens: 8192 }] },
+  { config_name: "kimi-k3.1-pro", usage: "chat_completion", config_source: 1, is_preset: true, status: true, display_config: { display_name: "Kimi-K3.1-Pro" },
+    model_detail_list: [{ model_name: "kimi-k3.1-pro__dev", max_tokens: 8192 }] },
+  { config_name: "kimi-k3.1-pro", usage: "chat_completion", config_source: 2, is_custom_model: true, status: true, display_config: { display_name: "Kimi-K3.1-Pro" },
+    model_detail_list: [{ model_name: "kimi-k3.1-pro", provider: "aliyuncs", max_tokens: 8192 }] },
+]
+const V5_FAILED = { code: 5900000, message: "V5 request failed" }
+async function enterpriseSeat(answers = [() => answered("hello")]) {
+  f = fakeTrae()
+  const CN = f.site
+  CN.hosts.console = f.origin + "/console"
+  const lists = () => json({ function_configs: [{ function: "chat_v3", config_info_list: TENANT_LIST }] })
+  f.route("POST /api/ide/v1/batch_get_detail_param", lists)
+  f.route("POST /console/api/ide/v1/batch_get_detail_param", lists)
+  let n = 0
+  const next = () => answers[Math.min(n++, answers.length - 1)]()
+  f.route("POST " + CONSOLE5, (r) => {
+    const b = body5(r)
+    // a turn that goes on names its context alone, which the host that began
+    // it has
+    if (b.context_id) return next()
+    const a = b.run_context.agent
+    const known = TENANT_LIST.find((m) => m.config_source === 2 && m.config_name === a.config_name)
+    if (!known || a.config_source !== 2) return json(V5_FAILED, 500)
+    if (a.is_custom_model !== true || a.provider !== known.model_detail_list[0].provider) return json({ code: 2001, message: "failed to get tenant model switch" }, 500)
+    return next()
+  })
+  f.route(V5, (r) => {
+    const a = body5(r).run_context?.agent
+    if (!a) return json({ code: 4000, message: "no such context" }, 400)
+    if (a.config_source === 2) return json({ code: 2001, message: "Table 'tenant_custom_model' doesn't exist" }, 500)
+    const known = TENANT_LIST.find((m) => m.config_source === 1 && m.config_name === a.config_name)
+    return known && a.is_custom_model === false && a.provider === "" ? next() : json(V5_FAILED, 500)
+  })
+  const ENT = "https://console.enterprise.trae.cn"
+  const auth = signedIn({ api: ENT, host: ENT })
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  await hooks.provider.models({ models: {} }, { auth })
+  const opts = await hooks.auth.loader(async () => auth)
+  return (body) => opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify(body) })
+}
+const v5chats = () => f.seen.filter((r) => r.path.endsWith("/api/agent/v5/generate"))
+const agentOf = ({ config_name, model_name, config_source, is_custom_model, provider }) => ({ config_name, model_name, config_source, is_custom_model, provider })
+const tenantAgent = (name, provider) => ({ config_name: name, model_name: name, config_source: 2, is_custom_model: true, provider })
+
+test("an enterprise's built-in model is asked on the console's v5 as the tenant's", async () => {
+  const send = await enterpriseSeat()
+  const res = await send({ model: TENANT, messages: HI })
+  expect(res.status).toBe(200)
+  expect((await res.json()).choices[0].message.content).toBe("hello")
+  expect(v5chats().map((r) => r.path)).toEqual([CONSOLE5])
+  expect(agentOf(body5(v5chats()[0]).run_context.agent)).toEqual(tenantAgent(TENANT, "volcengine"))
+})
+
+test("an enterprise model a preset shares its name with is asked by its bare name, the preset as a preset", async () => {
+  const send = await enterpriseSeat()
+  expect((await send({ model: "aliyuncs//kimi-k3.1-pro", messages: HI })).status).toBe(200)
+  expect((await send({ model: "kimi-k3.1-pro", messages: HI })).status).toBe(200)
+  const [ours, preset] = v5chats()
+  expect([ours.path, agentOf(body5(ours).run_context.agent)]).toEqual([CONSOLE5, tenantAgent("kimi-k3.1-pro", "aliyuncs")])
+  expect([preset.path, agentOf(body5(preset).run_context.agent)]).toEqual(["/api/agent/v5/generate",
+    { config_name: "kimi-k3.1-pro", model_name: "kimi-k3.1-pro", config_source: 1, is_custom_model: false, provider: "" }])
+})
+
+// a turn goes on in requests of its own: v5Events asks on the turn's context
+// (after a ToolSearch, or reasoning alone), and index.mjs asks for the rest of
+// a reply cut at Trae's own limit
+test("an enterprise model's turn goes on on the console too", async () => {
+  const tools = [{ type: "function", function: { name: "bash", description: "run", parameters: { type: "object", properties: { command: { type: "string" } } } } }]
+  const send = await enterpriseSeat([
+    () => v5sse([
+      ["context_config", { context_id: "ctx_1" }],
+      ["history", { history: { history_id: "h1" } }],
+      ["reasoning_delta", { delta: "hm" }],
+      ["request_completion", { status: "completed", finish_reason: "stop" }],
+    ]),
+    () => v5sse([
+      ["output_text_delta", { delta: "one " }],
+      ["token_usage", { prompt_tokens: 10, completion_tokens: 2000, total_tokens: 2010 }],
+      ["request_completion", { status: "completed", finish_reason: "length" }],
+    ]),
+    () => answered("two"),
+  ])
+  const res = await send({ model: TENANT, messages: HI, tools })
+  expect(res.status).toBe(200)
+  expect((await res.json()).choices[0].message.content).toBe("one two")
+  expect(v5chats().map((r) => r.path)).toEqual([CONSOLE5, CONSOLE5, CONSOLE5])
+  const [first, thought, rest] = v5chats().map(body5)
+  expect(thought.context_id).toBe("ctx_1")
+  for (const b of [first, rest]) expect(agentOf(b.run_context.agent)).toEqual(tenantAgent(TENANT, "volcengine"))
+})
+
+test("a v5 refusal names the host it was asked on", async () => {
+  const send = await enterpriseSeat([() => json(V5_FAILED, 500)])
+  const said = async (model) => JSON.parse(await (await send({ model, messages: HI })).text()).error.message
+  const at = f.origin.replace("http://", "")
+  const ours = await said(TENANT)
+  expect(ours).toContain(`(code 5900000); enterprise built-in model ${TENANT} asked through `)
+  expect(ours).toEndWith(` on ${at}/console`)
+  const preset = await said("glm-5.3-flash")
+  expect(preset).toContain("(code 5900000); model glm-5.3-flash asked through ")
+  expect(preset).toEndWith(` on ${at}`)
+})
+
+test("a preset's v5 request is the template's, and an enterprise's name is no alias of a preset's", () => {
+  const preset = ask()
+  expect(preset.url).toBe("https://api5-normal.mchost.guru/api/agent/v5/generate")
+  expect(agentOf(opened(preset).run_context.agent)).toEqual({ config_name: "glm-5.3-flash", model_name: "glm-5.3-flash", config_source: 1, is_custom_model: false, provider: "" })
+  expect(opened(ask({}, { model: "Doubao_1_6" })).run_context.agent.config_name).toBe("Doubao-Seed-Code")
+  const enterprise = { provider: "volcengine", host: "https://console.example" }
+  const ours = ask({}, { model: "Doubao_1_6", enterprise })
+  expect(ours.url).toBe("https://console.example/api/agent/v5/generate")
+  expect(agentOf(opened(ours).run_context.agent)).toEqual(tenantAgent("Doubao_1_6", "volcengine"))
+  // a seat that doesn't chat on the console
+  expect(ask({}, { model: "x", enterprise: { provider: "volcengine", host: "" } }).url).toBe(preset.url)
+})

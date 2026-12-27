@@ -775,6 +775,14 @@ is asked as the next function that lists it, `solo_agent` first. A host that
 answers `404` to `v5/generate` still gets its v3 `llm_utils_chat`, and isn't
 asked on v5 again in that turn.
 
+An enterprise's built-in model (`config_source` 2) is in its tenant's list,
+which `api5-normal` doesn't have. It is asked on v5 of the seat's console
+(`console.enterprise.trae.cn`) by its bare `config_name`, with
+`config_source: 2`, `is_custom_model: true` and its `provider` on the agent;
+asked as a preset it was `500 5900000` through every function (#3042,
+0.2.101). A preset on the same seat is asked as before. A refusal names the
+host v5 was asked on.
+
 The tools a request offers are the ones it declares, only the named one when
 `tool_choice` names it, and none with `"none"`. A `DeferExecuteTool` call for
 a name that isn't declared goes back to the agent under that name, never as

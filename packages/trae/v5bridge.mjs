@@ -286,7 +286,7 @@ function fitV5(messages, sees, imageIds, tools) {
 // v5Request builds the sealed v5/generate request for the chat req asked of
 // model (the config name, never its -max id) by account a. null when the
 // conversation has nothing to ask. imageIds are v5Images' ids.
-export function v5Request(req, a, site, model, { effort = "", sees = true, imageIds = null, log = null, fn = "" } = {}) {
+export function v5Request(req, a, site, model, { effort = "", sees = true, imageIds = null, log = null, fn = "", enterprise = null } = {}) {
   const tools = declaredTools(req)
   const asked = fitV5(req?.messages, sees, imageIds, tools)
   const base = wholeOf(asked)
@@ -305,11 +305,22 @@ export function v5Request(req, a, site, model, { effort = "", sees = true, image
   // config, so they are asked as Doubao-Seed-Code. (v5 never answers a turn
   // for these two names itself: progress_notice forever, no reply text.)
   const raw = String(model ?? req?.model ?? "").trim().replace(/^trae-cn\//i, "")
-  const cfg = V5_ALIAS[raw] ?? raw
+  const cfg = enterprise ? raw : (V5_ALIAS[raw] ?? raw)
   if (!cfg) return null
   const agent = t.run_context.agent
   agent.model_name = cfg
   agent.config_name = cfg
+  // an enterprise's built-in model (config_source 2) is looked up in the
+  // tenant's own list, which only its console host has: the template's
+  // fields are a Trae preset's, and it was refused with 500 5900000 as any
+  // function. Asked of the console by its bare config_name with these three
+  // it answers; api5-normal answers 2001 (no tenant_custom_model table), and
+  // so does provider//name on the console (hunterlihao's seat, plugins#3042)
+  if (enterprise) {
+    agent.config_source = 2
+    agent.is_custom_model = true
+    agent.provider = String(enterprise.provider ?? "")
+  }
   // v5 routes by the agent the request is made as: a model listed only under
   // chat_v3, solo_work_lite or builder_v3 is refused (500 5900000 "V5 request
   // failed") when asked as solo_agent. fn is the function that lists the
@@ -362,8 +373,10 @@ export function v5Request(req, a, site, model, { effort = "", sees = true, image
     cap.mcp_tools = []
   }
   const sealed = sealV5(JSON.stringify(t))
+  const host = String(enterprise?.host || site.hosts.billing).replace(/\/+$/, "")
   return {
-    url: String(site.hosts.billing).replace(/\/+$/, "") + V5_PATH,
+    host,
+    url: host + V5_PATH,
     headers: v5Headers(a, site, sealed),
     body: sealed.body,
     obj: t,

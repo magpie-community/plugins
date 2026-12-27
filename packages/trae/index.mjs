@@ -5592,6 +5592,12 @@ const makePlugin = (site) => async ({ client }) => {
   const onConsole = (host) => !!site.hosts.console && host === site.hosts.console && host !== site.hosts.api
   const consoleRefuses = (code) => String(code) === "4245"
 
+  // v5Enterprise is what v5 asks an enterprise's built-in model with beside
+  // its name (v5Request): its provider, as chatBody sends it, and the console
+  // that has it. A seat that doesn't chat on the console asks v5's own host,
+  // as for a preset. null for any other model.
+  const v5Enterprise = (entry, sent, host) => (enterpriseModel(entry) ? { provider: sent.provider, host: onConsole(host) ? host : "" } : null)
+
   // askedOf says what a refused chat asked for: the model, the functions
   // tried and the host, and whether the account's list has the model at all.
   // A model typed in by hand that the list doesn't name is the likeliest
@@ -6712,7 +6718,7 @@ const makePlugin = (site) => async ({ client }) => {
                 const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${rid} v5 ${m}`) }
                 const v5able = site.id === "trae-cn" && !v5absent
                 if (v5able && sees) v5ids ??= await imagesUp(dev, v5say)
-                const v5 = v5able ? v5Request(req, dev, site, sent.config_name || req.model, { effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say }) : null
+                const v5 = v5able ? v5Request(req, dev, site, sent.config_name || req.model, { effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, enterprise: v5Enterprise(entry, sent, host) }) : null
                 if (!v5) debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
                 // an ask that never became an answer throws, as one that never
                 // reached Trae always has: the turn is not told a model failed
@@ -6751,12 +6757,15 @@ const makePlugin = (site) => async ({ client }) => {
                   debugSent(v5.url, rid, sent)
                 }
                 const res = ask.res
+                // the host this ask went to: v5 has its own, and a refusal
+                // named the sign-in's (plugins#3042, #3046)
+                const hostAsked = v5on ? v5.host : host
                 if (traeDebug()) console.error(`trae debug: request ${rid} answered ${res.status} ${res.headers.get("content-type") ?? ""}`)
                 if (!res.ok) {
                   const text = await res.text()
                   const e = errorOf(text)
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused ${res.status} code=${e.code} message=${JSON.stringify(e.message)}`)
-                  why = keptRefusal(why, { status: v5on ? v5Status(e.code, res.status) : res.status, code: e.code, message: e.message || text.trim().slice(0, 300), host, plan: planOfText(text) })
+                  why = keptRefusal(why, { status: v5on ? v5Status(e.code, res.status) : res.status, code: e.code, message: e.message || text.trim().slice(0, 300), host: hostAsked, plan: planOfText(text) })
                   last = failure(site, why.status, why.code, why.message)
                   // v5 refuses (500 5900000) a model asked as an agent it is
                   // not listed for: the next function that lists it may take it
@@ -6772,7 +6781,7 @@ const makePlugin = (site) => async ({ client }) => {
                   const body = await res.text()
                   const e = chatError(body)
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused code=${e.code} message=${JSON.stringify(e.message)}`)
-                  why = keptRefusal(why, { status: 502, code: e.code, message: e.message, host, plan: planOfText(body) })
+                  why = keptRefusal(why, { status: 502, code: e.code, message: e.message, host: hostAsked, plan: planOfText(body) })
                   last = failure(site, why.status, why.code, why.message)
                   if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break fns }
                   if (wrongFunction(e.code)) continue fns
@@ -6784,7 +6793,7 @@ const makePlugin = (site) => async ({ client }) => {
                 const err = held.find((p) => p.error)
                 if (err) {
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused in the stream code=${err.code} message=${JSON.stringify(err.error)} extra=${JSON.stringify(err.extra ?? null)}`)
-                  why = keptRefusal(why, { status: v5on ? v5Status(err.code, 502) : 502, code: err.code, message: err.error, host, plan: err.plan ?? null })
+                  why = keptRefusal(why, { status: v5on ? v5Status(err.code, 502) : 502, code: err.code, message: err.error, host: hostAsked, plan: err.plan ?? null })
                   last = failure(site, why.status, why.code, why.message)
                   if (v5on && String(err.code) === "5900000") {
                     // another function that lists the model may take it
@@ -6837,7 +6846,7 @@ const makePlugin = (site) => async ({ client }) => {
                   const body = chatBody(again, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
                   const id = randomUUID()
                   const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${id} v5 ${m}`) }
-                  const v5again = site.id === "trae-cn" && !v5absent ? v5Request(again, dev, site, body.config_name || again.model, { effort: effortOf(levels, again.reasoning_effort ?? again.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say }) : null
+                  const v5again = site.id === "trae-cn" && !v5absent ? v5Request(again, dev, site, body.config_name || again.model, { effort: effortOf(levels, again.reasoning_effort ?? again.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, enterprise: v5Enterprise(entry, body, host) }) : null
                   if (!v5again) debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
                   // a next ask is asked again when it never became an answer,
                   // as the first one is: nothing has been read of it yet, and
