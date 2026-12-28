@@ -1164,6 +1164,89 @@ test("SenseNova 6.8 Flash chat drops only reasoning, keeps reasoning_content (ma
   expect(seen).toEqual(JSON.parse(otherBody))
 })
 
+function recursiveMimeTools() {
+  const ref = "#/$defs/GmailMessagePartRequest"
+  return [
+    { type: "function", function: { name: "lookup", parameters: { type: "object", properties: {} } } },
+    {
+      type: "function",
+      function: {
+        name: "update_draft",
+        parameters: {
+          type: "object",
+          properties: {
+            draft_id: { type: "string" },
+            payload: { anyOf: [{ $ref: ref }, { type: "null" }] },
+          },
+          required: ["draft_id"],
+          $defs: {
+            GmailMessagePartRequest: {
+              type: "object",
+              properties: {
+                mime_type: { type: "string" },
+                parts: { anyOf: [{ type: "array", items: { $ref: ref } }, { type: "null" }] },
+              },
+              required: ["mime_type"],
+            },
+          },
+        },
+      },
+    },
+  ]
+}
+
+test.each([
+  ["retry only the rejected Gmail schema", 1, false, 2, 200],
+  ["return the error after a single retry", 1, true, 2, 400],
+  ["leave an unrelated rejected tool alone", 0, true, 1, 400],
+  ["leave an accepted recursive schema alone", null, false, 1, 200],
+])("cyclic MIME validation: %s", async (_name, index, keepRejecting, attempts, expectedStatus) => {
+  const outgoing = []
+  const model = "sn-kimi-k3-2-flash"
+  const tools = recursiveMimeTools()
+  const message = "tools[" + index + "].***.parameters contains cyclic $ref"
+  startServer({
+    "/api/web/llm/v2/model_catalog": () => Response.json({
+      data: { categories: [{ models: [{ name: model }] }] },
+    }),
+    "POST /api/web/llm/v2/chat/completions": async (req) => {
+      const body = await req.json()
+      outgoing.push(body)
+      if (index !== null && (outgoing.length === 1 || keepRejecting)) {
+        return Response.json({ error: { message } }, { status: 400 })
+      }
+      return Response.json({ model, choices: [] })
+    },
+  })
+  const token = fakeJwt({ iss: "test", exp: Math.floor(Date.now() / 1000) + 3600 })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const loader = await hooks.auth.loader(async () => ({ type: "oauth", access: token, expires: Date.now() + 3600_000 }))
+  const response = await loader.fetch(loader.baseURL + "/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model, messages: [{ role: "user", content: "Reply OK." }], tools }),
+  })
+  expect(response.status).toBe(expectedStatus)
+  expect(outgoing).toHaveLength(attempts)
+  expect(outgoing[0].tools).toEqual(tools)
+  if (expectedStatus === 400) expect((await response.json()).error.message).toBe(message)
+  if (attempts === 2) {
+    const [first, retry] = outgoing
+    expect(retry.messages).toEqual(first.messages)
+    expect(retry.tools[0]).toEqual(first.tools[0])
+    expect(retry.tools[1].function.name).toBe("update_draft")
+    const parameters = retry.tools[1].function.parameters
+    expect(parameters.required).toEqual(["draft_id"])
+    expect(parameters.properties.payload.anyOf[1]).toEqual({ type: "null" })
+    expect(JSON.stringify(parameters)).not.toContain("$ref")
+    let part = parameters.properties.payload.anyOf[0]
+    for (let depth = 0; depth < 3; depth++) {
+      expect(part.required).toEqual(["mime_type"])
+      part = part.properties.parts.anyOf[0].items
+    }
+    expect(part.properties.parts.anyOf).toEqual([{ type: "array", maxItems: 0 }, { type: "null" }])
+  }
+})
+
 test("a relative URL input bypasses the optional rewrite safely and reaches fetch unchanged", async () => {
   // The reasoning hook calls new URL() on the request path. A relative/odd
   // input must not throw there: the request continues on the normal path

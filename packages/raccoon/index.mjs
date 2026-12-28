@@ -886,6 +886,53 @@ function objectParams(body) {
   return changed
 }
 
+// Raccoon can reject Gmail's recursive MIME schema even though it is valid
+// JSON Schema. Only rewrite the tool named by the upstream validation error.
+const GMAIL_PART = "GmailMessagePartRequest"
+const GMAIL_PART_REF = "#/$defs/" + GMAIL_PART
+
+async function gmailMimeRetry(response, bodyText) {
+  if (response.status !== 400) return null
+  const error = await response.clone().json().catch(() => null)
+  const message = error?.error?.message
+  const rejected = typeof message === "string"
+    ? /^tools\[(\d+)\]\.[^. ]+\.parameters contains cyclic \$ref\b/.exec(message)
+    : null
+  if (!rejected) return null
+  const index = Number(rejected[1])
+  const body = JSON.parse(bodyText)
+  const fn = body?.tools?.[index]?.function
+  const schema = fn?.parameters
+  const definition = schema?.$defs?.[GMAIL_PART]
+  const payload = schema?.properties?.payload?.anyOf
+  const partArray = definition?.properties?.parts?.anyOf?.[0]
+  if (!Array.isArray(payload) || !partArray?.items || partArray.type !== "array") return null
+  const barePartRef = (node) => node?.$ref === GMAIL_PART_REF && Object.keys(node).length === 1
+  const branch = payload.findIndex(barePartRef)
+  if (branch === -1 || !barePartRef(partArray.items)) return null
+
+  // Keep the root plus three nested MIME levels. At the last level allow an
+  // empty parts array or null, as the original schema allows for a leaf.
+  const expand = (remaining) => {
+    const part = structuredClone(definition)
+    const parts = part.properties.parts.anyOf[0]
+    if (remaining > 0) {
+      parts.items = expand(remaining - 1)
+    } else {
+      delete parts.items
+      parts.maxItems = 0
+    }
+    return part
+  }
+  payload[branch] = expand(3)
+  delete schema.$defs[GMAIL_PART]
+  if (!Object.keys(schema.$defs).length) delete schema.$defs
+  // If Gmail introduces another reference to this definition, retain the
+  // original failure until that schema also has a compatible representation.
+  if (JSON.stringify(schema).includes(JSON.stringify(GMAIL_PART_REF))) return null
+  return { index, name: fn.name, bodyText: JSON.stringify(body) }
+}
+
 // applyThinkingLevel rewrites a request body for the vendor: the level is set for
 // the effort asked for, and the effort name never goes out — the vendor reads it
 // as a different knob and thinks measurably less when it sees one, so once the
@@ -2638,7 +2685,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               if (changed) bodyText = JSON.stringify(out)
             }
 
-            const sendOnce = (cred) => {
+            const sendOnce = (cred, requestBody = bodyText) => {
               // the conversation is read from what the host sent; what goes
               // to Raccoon is the desktop client's own headers, never the
               // host's or the agent's (an agent's User-Agent, a stray x-api-key)
@@ -2655,7 +2702,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
                 ...init,
                 method: init?.method ?? req?.method ?? "POST",
                 headers,
-                body: bodyText,
+                body: requestBody,
               })
             }
 
@@ -2667,6 +2714,13 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
                 didRenew = true
                 res = await sendOnce(a)
               } catch {}
+            }
+            if (chatPath && typeof bodyText === "string") {
+              const retry = await gmailMimeRetry(res, bodyText)
+              if (retry) {
+                console.warn("raccoon: retrying cyclic Gmail MIME schema at tools[" + retry.index + "] " + retry.name)
+                res = await sendOnce(a, retry.bodyText)
+              }
             }
             const signInState = res.status === 401 ? "expired" : didRenew && res.ok ? "renewed" : "kept"
             const restricted = await restrictedAnswer(res, signInState, a?.access)
