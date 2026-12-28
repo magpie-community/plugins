@@ -4541,7 +4541,7 @@ const atMs = (at, inSec, now) => (Number(at) > 0 ? (Number(at) < 1e11 ? Number(a
 // (accessToken/refreshToken, access_token/refresh_token). Each is
 // { a, who, sealed? }: a the sign-in, who the account the file names (or
 // null). Nothing is asked of WorkBuddy here.
-function signInsIn(text) {
+function signInsIn(text, site) {
   let v
   try {
     v = JSON.parse(text)
@@ -4586,7 +4586,20 @@ function signInsIn(text) {
         who: uid ? { uid, nickname: str(o.nickname) || str(o.accountId) } : null,
       })
     }
-    for (const x of Object.values(o)) walk(x, depth + 1)
+    // A provider map can name the build even when its sign-ins omit domain.
+    // Select before renewal: asking about the other build can spend its sign-in.
+    const entries = Object.entries(o)
+    const providers = entries.filter(([key]) => /^workbuddy(?:-ai)?(?:-\d+)?$/.test(key))
+    if (providers.length) {
+      const selected = providers.filter(([key]) => key.replace(/-\d+$/, "") === site.id)
+      if (!selected.length) {
+        const other = site.ai ? SITES.workbuddy : SITES["workbuddy-ai"]
+        return out.push({ error: `this is a ${other.name} sign-in; import it under ${other.name}` })
+      }
+      for (const [, x] of selected) walk(x, depth + 1)
+      return
+    }
+    for (const [, x] of entries) walk(x, depth + 1)
   }
   walk(v, 0)
   return out.length ? out : [{ error: "no WorkBuddy sign-in in it" }]
@@ -4597,7 +4610,7 @@ function signInsIn(text) {
 function otherSite(site, a) {
   const d = str(a.domain).toLowerCase()
   if (!d) return ""
-  const cn = /(^|\.)(codebuddy\.cn|tencent\.com|qq\.com)$/.test(d)
+  const cn = /(^|\.)(workbuddy\.cn|codebuddy\.cn|tencent\.com|qq\.com)$/.test(d)
   const ai = /(^|\.)workbuddy\.ai$/.test(d)
   if (site.ai && cn) return SITES.workbuddy.name
   if (!site.ai && ai) return SITES["workbuddy-ai"].name
@@ -4612,7 +4625,7 @@ function otherSite(site, a) {
 async function importSignIns(site, texts) {
   const results = []
   for (const text of texts) {
-    for (const got of signInsIn(text)) {
+    for (const got of signInsIn(text, site)) {
       if (got.error) { results.push({ type: "failed", error: got.error }); continue }
       if (got.sealed) {
         results.push({ type: "failed", error: `${site.name} desktop keeps this sign-in encrypted (WorkBuddy 5.6 and later), which magpie can't read; sign in with "${site.name} account (browser)" instead` })
