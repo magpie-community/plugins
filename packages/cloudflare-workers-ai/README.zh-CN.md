@@ -21,7 +21,7 @@
 | magpie | 0.1.1110 及以上，或 OpenCode 1.x |
 
 Token 不需要选择任何 Zone。Free 与 Paid 两个计划均含 **每日 10,000 Neurons** 免费额度；
-有 8 个前沿模型需要 Workers Paid 或 AI Gateway 预充值（下文有标注）。
+有 9 个前沿模型需要 Workers Paid 或 AI Gateway 预充值（下文有标注）。
 
 额度卡片以数值和可切换的已用／剩余百分比显示每日免费额度，每天 UTC 00:00 重置。
 付费或尚未确认的套餐仅展示这个窗口；只有确认是 Free 的套餐才会在免费额度耗尽后停止路由。
@@ -77,13 +77,14 @@ magpie plugin logout cloudflare-workers-ai                                # 删�
 
 ## 付费专属模型
 
-8 个模型被 Cloudflare 限制在 Workers Paid 或 AI Gateway 预充值之后，名字中标注 **(Paid)**：
+9 个模型被 Cloudflare 限制在 Workers Paid 或 AI Gateway 预充值之后，名字中标注 **(Paid)**：
 
 `@cf/moonshotai/kimi-k2.6`、
 `@cf/moonshotai/kimi-k2.7-code`、`@cf/zai-org/glm-5.2`、`@cf/zai-org/glm-5.3`、
 `@cf/zai-org/glm-5.3-flash`、`@cf/deepseek-ai/deepseek-v4-flash-0731`、
 `@cf/deepseek-ai/deepseek-v4.1-flash-1017`、
-`@cf/deepseek-ai/deepseek-v4-pro-0813`
+`@cf/deepseek-ai/deepseek-v4-pro-0813`、
+`@cf/thinkingmachines/inkling-2-small`
 
 其余模型只消耗共享的每日 10,000 Neurons 额度（Paid 计划超出部分会计费），
 因此设计上不给任何模型打 free 徽章。

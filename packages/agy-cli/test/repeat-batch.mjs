@@ -12,7 +12,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
 import {
-  MESSAGES_URL, baseBody, continueWithToolResults, createBridgeKit, readSse, sleep, tick,
+  MESSAGES_URL, READ_TOOL, baseBody, continueWithToolResults, createBridgeKit, readSse, sleep, tick, usageTotal,
 } from "./testkit.mjs"
 
 async function withKit(options, fn) {
@@ -1031,6 +1031,322 @@ test("A16: under a tight budget, a mid-loop user steer beats an opening meta com
   })
 })
 
+test("A16: mid tool loop keeps a queued user steer carried beside a tool_result", async () => {
+  const steerVariants = [
+    [
+      "claude-mid-turn",
+      "The user sent a new message while you were working:\nMID LOOP STEER: keep backward-compatible exports\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.",
+    ],
+    [
+      "following-message",
+      "The user sent the following message:\nMID LOOP STEER: keep backward-compatible exports\n\nPlease address this message and continue with your tasks.",
+    ],
+    [
+      "plugin-mid-turn",
+      "The review plugin sent a message while you were working:\nMID LOOP STEER: keep backward-compatible exports",
+    ],
+    [
+      "reminder-wrapped",
+      "<system-reminder>\nThe user sent a new message while you were working:\nMID LOOP STEER: keep backward-compatible exports\n</system-reminder>",
+    ],
+  ]
+  const big = (label) => `${label} head ` + "tool output line with some words. ".repeat(560) + ` ${label} tail`
+  for (const [label, steerBlock] of steerVariants) {
+    await withSinglePromptKit({}, async (kit) => {
+      scriptedAgent(kit)
+      const messages = [
+        { role: "user", content: "ANCHOR opening request" },
+        { role: "assistant", content: "ANCHOR reply" },
+        { role: "user", content: "LOOP OPENER: refactor group router" },
+      ]
+      for (let index = 0; index < 4; index++) {
+        messages.push({ role: "assistant", content: [{ type: "tool_use", id: `toolu_qsa_${index}`, name: "Read", input: { path: `/repo/a${index}.txt` } }] })
+        const content = [{ type: "tool_result", tool_use_id: `toolu_qsa_${index}`, content: big(`qsa-${index}`) }]
+        if (index === 3) content.push({ type: "text", text: steerBlock })
+        messages.push({ role: "user", content })
+      }
+      for (let index = 0; index < 14; index++) {
+        messages.push({ role: "assistant", content: [{ type: "tool_use", id: `toolu_qsb_${index}`, name: "Read", input: { path: `/repo/b${index}.txt` } }] })
+        messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_qsb_${index}`, content: big(`qsb-${index}`) }] })
+      }
+      messages.push({ role: "assistant", content: [{ type: "tool_use", id: "toolu_qs_last", name: "Read", input: { path: "/repo/last.txt" } }] })
+      messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_qs_last", content: "LAST RESULT" }] })
+      const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: `queued-steer-${label}` }, messages })))
+      assert.equal(parsed.stopReason, "end_turn")
+      const prompt = prompts(kit).at(-1)
+      assert.ok(bytes(prompt) <= 112 * 1024, `${label}: initial prompt is ${bytes(prompt)} bytes`)
+      assert.ok(prompt.includes("Human: LOOP OPENER: refactor group router"), `${label}: loop opener is kept`)
+      assert.ok(prompt.includes("MID LOOP STEER: keep backward-compatible exports"), `${label}: queued steer beside tool_result is kept`)
+      assert.ok(prompt.indexOf("LOOP OPENER") < prompt.indexOf("MID LOOP STEER"), `${label}: steer stays after opener`)
+      assert.ok(prompt.includes("qsa-3 head") && prompt.includes("qsa-3 tail"), `${label}: steer row's tool_result is restored before older backfill`)
+      assert.ok(!prompt.includes("qsa-1 tail"), `${label}: older qsa-1 gives way so newer qsa-3 is kept`)
+      assert.ok(prompt.includes("qsb-13 tail"), `${label}: newest tail steps stay intact`)
+      assert.ok(prompt.includes("LAST RESULT"), `${label}: current turn result is kept`)
+    })
+  }
+})
+
+test("A16: mid tool loop falls back to steer-only when the steer row's tool_result does not fit remaining room", async () => {
+  await withSinglePromptKit({}, async (kit) => {
+    scriptedAgent(kit)
+    const big = (label) => `${label} head ` + "tool output line with some words. ".repeat(560) + ` ${label} tail`
+    const medium = (label) => `${label} head ` + "tail filler line with words. ".repeat(100) + ` ${label} tail`
+    // Long steer (> NUDGE_MAX_BYTES = 280) leaves pinReserve = 0, and ~3 KiB
+    // tail steps fill within ~3 KiB of the 112 KiB budget so qso-3's ~8 KiB
+    // clipped tool_result cannot fit in the leftover room.
+    const longSteer = ("MID LOOP STEER: keep backward-compatible exports across every caller, preserve existing error shapes and status codes, do not rename public symbols in the router package, and make sure every downstream consumer keeps working without any breaking contract change " + "details ".repeat(15)).trim()
+    const messages = [
+      { role: "user", content: "ANCHOR opening request" },
+      { role: "assistant", content: "ANCHOR reply" },
+      { role: "user", content: "LOOP OPENER: refactor group router" },
+    ]
+    for (let index = 0; index < 4; index++) {
+      messages.push({ role: "assistant", content: [{ type: "tool_use", id: `toolu_qso_${index}`, name: "Read", input: { path: `/repo/o${index}.txt` } }] })
+      const content = [{ type: "tool_result", tool_use_id: `toolu_qso_${index}`, content: big(`qso-${index}`) }]
+      if (index === 3) {
+        content.push({
+          type: "text",
+          text: `The user sent a new message while you were working:\n${longSteer}\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.`,
+        })
+      }
+      messages.push({ role: "user", content })
+    }
+    for (let index = 0; index < 42; index++) {
+      messages.push({ role: "assistant", content: [{ type: "tool_use", id: `toolu_qsob_${index}`, name: "Read", input: { path: `/repo/ob${index}.txt` } }] })
+      messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_qsob_${index}`, content: medium(`qsob-${index}`) }] })
+    }
+    messages.push({ role: "assistant", content: [{ type: "tool_use", id: "toolu_qso_last", name: "Read", input: { path: "/repo/last.txt" } }] })
+    messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_qso_last", content: "LAST RESULT" }] })
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "queued-steer-overflow" }, messages })))
+    assert.equal(parsed.stopReason, "end_turn")
+    const prompt = prompts(kit).at(-1)
+    assert.ok(bytes(prompt) <= 112 * 1024, `initial prompt is ${bytes(prompt)} bytes`)
+    assert.ok(prompt.includes("Human: LOOP OPENER: refactor group router"), "loop opener is kept")
+    assert.ok(prompt.includes(`Human: ${longSteer}`), "falls back to unwrapped steer-only when full tool_result does not fit")
+    assert.ok(!prompt.includes("This is how Claude Code surfaces"), "queued prompt wrapper is unwrapped in steer-only fallback")
+    assert.ok(!prompt.includes("qso-3 head"), "unfitting tool_result beside the steer is omitted")
+    assert.ok(!prompt.includes("/repo/o3.txt") && !prompt.includes("qso-2 tail"), "older steps are not backfilled behind an unfitting newer steer result")
+    assert.ok(prompt.includes("qsob-41 tail"), "newest tail steps stay intact")
+    assert.ok(prompt.includes("LAST RESULT"), "current turn result is kept")
+  })
+})
+
+test("A16: a recent queued steer beside a tool_result keeps its tool_result and backfills recent steps before it", async () => {
+  await withSinglePromptKit({}, async (kit) => {
+    scriptedAgent(kit)
+    const big = (label) => `${label} head ` + "tool output line with some words. ".repeat(560) + ` ${label} tail`
+    const messages = [
+      { role: "user", content: "ANCHOR opening request" },
+      { role: "assistant", content: "ANCHOR reply" },
+      { role: "user", content: "LOOP OPENER: refactor group router" },
+    ]
+    for (let index = 0; index < 16; index++) {
+      messages.push({ role: "assistant", content: [{ type: "tool_use", id: `toolu_qtail_${index}`, name: "Read", input: { path: `/repo/t${index}.txt` } }] })
+      const content = [{ type: "tool_result", tool_use_id: `toolu_qtail_${index}`, content: big(`qtail-${index}`) }]
+      if (index === 15) {
+        content.push({
+          type: "text",
+          text: "The user sent a new message while you were working:\nRECENT STEER: also check edge cases\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.",
+        })
+      }
+      messages.push({ role: "user", content })
+    }
+    messages.push({ role: "assistant", content: [{ type: "tool_use", id: "toolu_qtail_last", name: "Read", input: { path: "/repo/last.txt" } }] })
+    messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_qtail_last", content: "LAST RESULT" }] })
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "recent-queued-steer" }, messages })))
+    assert.equal(parsed.stopReason, "end_turn")
+    const prompt = prompts(kit).at(-1)
+    assert.ok(bytes(prompt) <= 112 * 1024, `initial prompt is ${bytes(prompt)} bytes`)
+    assert.ok(prompt.includes("Human: LOOP OPENER: refactor group router"), "loop opener is kept")
+    assert.ok(prompt.includes("RECENT STEER: also check edge cases"), "recent queued steer is kept")
+    assert.ok(prompt.includes("qtail-15 tail"), "contiguous tool_result beside recent steer is restored")
+    assert.ok(prompt.includes("qtail-14 tail"), "recent steps immediately before the steer are backfilled")
+    assert.ok(prompt.includes("LAST RESULT"), "current turn result is kept")
+  })
+})
+
+test("A16: under a tight budget, a queued steer beside an oversized tool_result beats an opening meta companion", async () => {
+  await withSinglePromptKit({ AGY_BRIDGE_MAX_PROMPT_BYTES: String(8 * 1024) }, async (kit) => {
+    scriptedAgent(kit)
+    const bigReminder = "<system-reminder>" + "r".repeat(4200) + "</system-reminder>"
+    const steer = "MID LOOP STEER: keep backward-compatible exports " + "s".repeat(900)
+    const messages = [
+      { role: "user", content: "ANCHOR opening request" },
+      { role: "assistant", content: "ANCHOR reply" },
+      { role: "user", content: "LOOP OPENER: refactor group router" },
+      { role: "user", content: bigReminder },
+      { role: "assistant", content: [{ type: "tool_use", id: "toolu_qts_0", name: "Read", input: { path: "/repo/0.txt" } }] },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "toolu_qts_0", content: "z".repeat(4000) },
+          {
+            type: "text",
+            text: `The user sent a new message while you were working:\n${steer}\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.`,
+          },
+        ],
+      },
+      { role: "assistant", content: [{ type: "tool_use", id: "toolu_qts_last", name: "Read", input: { path: "/repo/last.txt" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_qts_last", content: "y".repeat(3000) + " LAST RESULT" }] },
+    ]
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "tight-queued-steer" }, messages })))
+    assert.equal(parsed.stopReason, "end_turn")
+    const prompt = prompts(kit).at(-1)
+    assert.ok(bytes(prompt) <= 8 * 1024, `initial prompt is ${bytes(prompt)} bytes`)
+    assert.ok(prompt.includes("Human: LOOP OPENER: refactor group router"), "loop opener is kept")
+    assert.ok(prompt.includes("Human: MID LOOP STEER: keep backward-compatible exports"), "queued steer beats opening reminder")
+    assert.ok(!prompt.includes("This is how Claude Code surfaces"), "queued prompt wrapper is unwrapped in tight-budget fallback")
+    assert.ok(!prompt.includes(bigReminder), "oversized opening reminder gave way to fit the steer")
+    assert.ok(!prompt.includes("z".repeat(200)), "oversized tool_result beside the steer was dropped to fit the tight budget")
+    assert.ok(prompt.includes("LAST RESULT"))
+  })
+})
+
+test("A16: a trimmed replay after a short follow-up pins an earlier queued steer carried beside a tool_result", async () => {
+  await withSinglePromptKit({}, async (kit) => {
+    scriptedAgent(kit)
+    const big = (label) => `${label} head ` + "tool output line with some words. ".repeat(560) + ` ${label} tail`
+    const messages = [
+      { role: "user", content: "ANCHOR opening request" },
+      { role: "assistant", content: "ANCHOR reply" },
+      { role: "user", content: "TURN 2 OPENER: inspect routing table" },
+    ]
+    for (let index = 0; index < 4; index++) {
+      messages.push({ role: "assistant", content: [{ type: "tool_use", id: `toolu_qpa_${index}`, name: "Read", input: { path: `/repo/pa${index}.txt` } }] })
+      const content = [{ type: "tool_result", tool_use_id: `toolu_qpa_${index}`, content: big(`qpa-${index}`) }]
+      if (index === 3) {
+        content.push({
+          type: "text",
+          text: "The user sent a new message while you were working:\nQUEUED TASK: preserve exact error codes on retry\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.",
+        })
+      }
+      messages.push({ role: "user", content })
+    }
+    for (let index = 0; index < 14; index++) {
+      messages.push({ role: "assistant", content: [{ type: "tool_use", id: `toolu_qpb_${index}`, name: "Read", input: { path: `/repo/pb${index}.txt` } }] })
+      messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_qpb_${index}`, content: big(`qpb-${index}`) }] })
+    }
+    messages.push({ role: "assistant", content: "Paused after checking the routing table." })
+    messages.push({ role: "user", content: "继续" })
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "queued-nudge-pin" }, messages })))
+    assert.equal(parsed.stopReason, "end_turn")
+    const prompt = prompts(kit).at(-1)
+    assert.ok(bytes(prompt) <= 112 * 1024, `initial prompt is ${bytes(prompt)} bytes`)
+    assert.ok(prompt.includes("Human: QUEUED TASK: preserve exact error codes on retry"), "earlier queued steer is pinned for short follow-up")
+    assert.ok(!prompt.includes("qpa-3 head"), "oversized tool_result beside the pinned steer is not dragged in")
+    assert.ok(prompt.includes("继续"))
+  })
+})
+
+test("A16: a pinReserve-pinned queued steer contiguous with the kept tail restores its tool_result when it fits", async () => {
+  await withSinglePromptKit({}, async (kit) => {
+    scriptedAgent(kit)
+    const big = (label) => `${label} head ` + "tool output line with some words. ".repeat(560) + ` ${label} tail`
+    const messages = [
+      { role: "user", content: "ANCHOR opening request" },
+      { role: "assistant", content: "ANCHOR reply" },
+      { role: "user", content: "TURN 2 OPENER: inspect routing table" },
+    ]
+    for (let index = 0; index < 8; index++) {
+      messages.push({ role: "assistant", content: [{ type: "tool_use", id: `toolu_qca_${index}`, name: "Read", input: { path: `/repo/ca${index}.txt` } }] })
+      const content = [{ type: "tool_result", tool_use_id: `toolu_qca_${index}`, content: big(`qca-${index}`) }]
+      if (index === 7) {
+        content.push({
+          type: "text",
+          text: "The user sent a new message while you were working:\nCONTIGUOUS PIN STEER: keep exact status codes\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.",
+        })
+      }
+      messages.push({ role: "user", content })
+    }
+    // 11 clipped tail steps (~93 KiB) fit in room - pinReserve (~94 KiB) so
+    // tail[0] lands right after qca-7; pinReserve pins qca-7 as steer-only
+    // and the contiguous-tail restore loop restores its full tool_result.
+    for (let index = 0; index < 11; index++) {
+      messages.push({ role: "assistant", content: [{ type: "tool_use", id: `toolu_qcb_${index}`, name: "Read", input: { path: `/repo/cb${index}.txt` } }] })
+      messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_qcb_${index}`, content: big(`qcb-${index}`) }] })
+    }
+    messages.push({ role: "assistant", content: "Paused after checking the routing table." })
+    messages.push({ role: "user", content: "继续" })
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "queued-nudge-contiguous" }, messages })))
+    assert.equal(parsed.stopReason, "end_turn")
+    const prompt = prompts(kit).at(-1)
+    assert.ok(bytes(prompt) <= 112 * 1024, `initial prompt is ${bytes(prompt)} bytes`)
+    assert.ok(prompt.includes("CONTIGUOUS PIN STEER: keep exact status codes"), "contiguous pinReserve steer is kept")
+    assert.ok(prompt.includes("qca-7 head") && prompt.includes("qca-7 tail"), "contiguous tool_result beside pinReserve steer is restored")
+    assert.ok(prompt.includes("qcb-0 head"), "tail starts right after the pinned steer with no gap")
+    assert.ok(prompt.includes("继续"))
+  })
+})
+
+test("A16: non-steer companions beside a tool_result are not pinned as mid-loop steers", async () => {
+  const nonSteerCases = [
+    [
+      "dsh-time",
+      "Time sampled while preparing turn 19, step 5: 2026-11-13T15:35:00Z",
+      [{ type: "text", text: "Time sampled while preparing turn 19, step 5: 2026-11-13T15:35:00Z\nElapsed since the preceding step context: 10m 2s." }],
+      null,
+    ],
+    [
+      "skill-companion",
+      "SKILL_BODY_MARKER",
+      [
+        { type: "text", text: "(Re-invocation of /demo-skill — the skill instructions were previously loaded; the arguments or dynamic output below are new.)\n" },
+        { type: "text", text: "Base directory for this skill: /repo/skills/demo\n\nSKILL_BODY_MARKER: docs may quote The user sent a new message while you were working: literally." },
+      ],
+      null,
+    ],
+    [
+      "hook-output",
+      "HOOK_CONTEXT_MARKER",
+      [{ type: "text", text: "PostToolUse hook additional context: HOOK_CONTEXT_MARKER" }],
+      null,
+    ],
+    [
+      "system-reminder",
+      "REMINDER_DATE_MARKER",
+      [{ type: "text", text: "<system-reminder>\nREMINDER_DATE_MARKER: The date has changed.\n</system-reminder>" }],
+      null,
+    ],
+    [
+      "tool-result-body-quote",
+      "FILE_BODY_QUOTE_MARKER",
+      [],
+      "The user sent a new message while you were working:\nFILE_BODY_QUOTE_MARKER\n",
+    ],
+  ]
+  const big = (label) => `${label} head ` + "tool output line with some words. ".repeat(560) + ` ${label} tail`
+  for (const [label, forbiddenMarker, extraBlocks, resultPrefix] of nonSteerCases) {
+    await withSinglePromptKit({}, async (kit) => {
+      scriptedAgent(kit)
+      const messages = [
+        { role: "user", content: "ANCHOR opening request" },
+        { role: "assistant", content: "ANCHOR reply" },
+        { role: "user", content: "LOOP OPENER: refactor group router" },
+      ]
+      for (let index = 0; index < 4; index++) {
+        messages.push({ role: "assistant", content: [{ type: "tool_use", id: `toolu_nsa_${index}`, name: "Read", input: { path: `/repo/na${index}.txt` } }] })
+        const resultBody = (index === 3 && resultPrefix ? resultPrefix : "") + big(`nsa-${index}`)
+        const content = [{ type: "tool_result", tool_use_id: `toolu_nsa_${index}`, content: resultBody }]
+        if (index === 3) content.push(...extraBlocks)
+        messages.push({ role: "user", content })
+      }
+      for (let index = 0; index < 14; index++) {
+        messages.push({ role: "assistant", content: [{ type: "tool_use", id: `toolu_nsb_${index}`, name: "Read", input: { path: `/repo/nb${index}.txt` } }] })
+        messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_nsb_${index}`, content: big(`nsb-${index}`) }] })
+      }
+      messages.push({ role: "assistant", content: [{ type: "tool_use", id: "toolu_ns_last", name: "Read", input: { path: "/repo/last.txt" } }] })
+      messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_ns_last", content: "LAST RESULT" }] })
+      const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: `non-steer-${label}` }, messages })))
+      assert.equal(parsed.stopReason, "end_turn")
+      const prompt = prompts(kit).at(-1)
+      assert.ok(bytes(prompt) <= 112 * 1024, `${label}: initial prompt is ${bytes(prompt)} bytes`)
+      assert.ok(prompt.includes("Human: LOOP OPENER: refactor group router"), `${label}: loop opener is kept`)
+      assert.ok(!prompt.includes(forbiddenMarker), `${label}: non-steer companion must not be pinned as a mid-loop steer`)
+      assert.ok(prompt.includes("LAST RESULT"), `${label}: current turn result is kept`)
+    })
+  }
+})
+
 // #896: agy reports the run to its vendor unless it is told not to; the flag
 // is passed only to an agy whose own acp --help lists it.
 const TELEMETRY_HELP = "Usage of acp:\n  --disable-telemetry\n    \tdisable telemetry (default false)\n"
@@ -1171,6 +1487,106 @@ test("an empty ending is asked again in the same session, and its answer is the 
   }
 })
 
+// plugins#1805 (berwinjoule): a read_file outside the session's folder is
+// asked of the bridge as a permission, which it refuses; agy tells the model
+// the user denied it, and the model ended its reply on that. Asked again
+// with the plain empty-reply words, it told the user it had no access to
+// the project. After a refused call the words say the tool is off here.
+const TURNED_AWAY = [
+  ["a refused permission", async (agent) => {
+    const outcome = await agent.requestPermission({ toolCallId: "rf", title: "read_file(/home/u/other/notes.md)", kind: "read",
+      rawInput: { AbsolutePath: "/home/u/other/notes.md" } })
+    assert.equal(outcome?.result?.outcome?.outcome, "selected")
+    assert.equal(outcome.result.outcome.optionId, "deny")
+    await agent.thought("the user denied permission, so I should not circumvent it")
+  }],
+  ["the tool gate's hook", async (agent) => {
+    agent.update({ sessionUpdate: "tool_call", toolCallId: "hk", name: "run_command", status: "in_progress" })
+    agent.update({ sessionUpdate: "tool_call_update", toolCallId: "hk", status: "failed",
+      rawOutput: "tool call denied by pre-tool hook: run_command is turned off in this session. Use only the tools you were given." })
+    await agent.thought("I can't run that")
+  }],
+  ["a refusal with nothing after it", async (agent) => {
+    await agent.requestPermission({ toolCallId: "rf", title: "read_file(/etc/hosts)", kind: "read" })
+  }],
+]
+
+test("an empty ending after a refused built-in tool is asked again with words that say the tool is off", async () => {
+  for (const [name, turnAway] of TURNED_AWAY) {
+    await withKit({}, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        if (promptText({ prompt: agent.prompt }).includes("Your last reply was empty")) {
+          await agent.text("answered with the tools given")
+          return { stopReason: "end_turn" }
+        }
+        await turnAway(agent)
+        return { stopReason: "end_turn" }
+      }
+      const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "turned-away" },
+        messages: [{ role: "user", content: "read my notes" }] })))
+      assert.equal(parsed.error, null, name)
+      assert.equal(replyText(parsed).trim(), "answered with the tools given", name)
+      const sent = prompts(kit)
+      assert.equal(sent.length, 2, `${name}: asked once more`)
+      assert.match(sent[1], /turned off in this session/, name)
+      assert.match(sent[1], /not the user refusing/, name)
+      assert.match(sent[1], /no need to ask for workspace access/, name)
+      assert.match(sent[1], /tools you were given/, name)
+      // these words go upstream: they name neither magpie nor the vendor,
+      // nor the parts of the bridge that turned the call away
+      assert.ok(!/magpie|agy|antigravity|google|gemini|bridge|ide-tools|tool.gate|hook|mcp|plugin/i.test(sent[1]), `${name}: ${sent[1]}`)
+    })
+  }
+})
+
+test("an empty ending with no refused call is asked again with the plain words", async () => {
+  await withKit({}, async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      if (promptText({ prompt: agent.prompt }).includes("Your last reply was empty")) {
+        await agent.text("ok")
+        return { stopReason: "end_turn" }
+      }
+      await agent.thought("the next step is to read the file")
+      return { stopReason: "end_turn" }
+    }
+    await readSse(await kit.request(baseBody({ metadata: { user_id: "plain-empty" },
+      messages: [{ role: "user", content: "fix the bug" }] })))
+    const sent = prompts(kit)
+    assert.equal(sent.length, 2)
+    assert.doesNotMatch(sent[1], /turned off/)
+  })
+})
+
+test("a refused call that the model answered in text is a reply, not asked again", async () => {
+  await withKit({}, async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      await agent.requestPermission({ toolCallId: "rf", title: "read_file(/etc/hosts)", kind: "read" })
+      await agent.text("I'll answer without that file.")
+      return { stopReason: "end_turn" }
+    }
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "refused-then-said" },
+      messages: [{ role: "user", content: "read it" }] })))
+    assert.equal(parsed.error, null)
+    assert.equal(prompts(kit).length, 1)
+  })
+})
+
+test("still empty after a refused call is an error that says a tool was turned away", async () => {
+  await withKit({}, async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      await agent.requestPermission({ toolCallId: "rf", title: "read_file(/etc/hosts)", kind: "read" })
+      await agent.thought("denied")
+      return { stopReason: "end_turn" }
+    }
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "refused-twice" },
+      messages: [{ role: "user", content: "read it" }] })))
+    assert.ok(parsed.error)
+    assert.match(parsed.error.message, /no text and no tool call/)
+    assert.match(parsed.error.message, /turned away/)
+    assert.equal(prompts(kit).length, 2)
+  })
+})
+
 test("an ending still empty after asking again is an error, and the session is kept", async () => {
   await withKit({}, async (kit) => {
     let empty = true
@@ -1204,13 +1620,33 @@ test("an ending still empty after asking again is an error, and the session is k
   })
 })
 
-test("a bare empty ending, with no thinking, is a reply and is not asked again", async () => {
+test("a bare empty ending, with no thinking, is asked again like any other empty ending", async () => {
   await withKit({}, async (kit) => {
-    kit.defaultPrompt = async () => ({ stopReason: "end_turn" })
+    kit.defaultPrompt = async (agent) => {
+      if (promptText({ prompt: agent.prompt }).includes("Your last reply was empty")) {
+        await agent.text("the answer after asking again")
+      }
+      return { stopReason: "end_turn" }
+    }
     const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "bare-empty" },
       messages: [{ role: "user", content: "say nothing" }] })))
     assert.equal(parsed.error, null)
     assert.equal(parsed.stopReason, "end_turn")
+    assert.equal(replyText(parsed).trim(), "the answer after asking again")
+    assert.equal(prompts(kit).length, 2, "asked once more")
+    assert.equal(sessionsOpened(kit), 1, "in the same session, not a replay")
+  })
+})
+
+test("an ending with only agy's own retry banners and nothing after them is not asked again", async () => {
+  await withKit({}, async (kit) => {
+    // agy retried by itself already (#892, #1454): its notice is all there was
+    markerAgent(kit, [CAP_NOTICE])
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "banner-only" },
+      messages: [{ role: "user", content: "write the long answer" }] })))
+    assert.equal(parsed.error, null)
+    assert.equal(parsed.stopReason, "end_turn")
+    assert.equal(replyText(parsed), "")
     assert.equal(prompts(kit).length, 1)
   })
 })
@@ -1397,9 +1833,73 @@ test("agy's Verification Required ending fails the stream as a no-retry 403 that
     assert.equal(error.type, "permission_error")
     assert.equal(error.status, 403)
     assert.equal(error.noRetry, true)
-    assert.match(error.message, /this Google account needs to be verified: open the Antigravity app, or run `agy` in a terminal/)
+    assert.match(error.message, /this Google account needs to be verified, and agy passed on no link/)
+    assert.match(error.message, /asked on this model request, not at sign-in/)
+    // a user whose terminal agy answers is not sent there to verify
+    assert.doesNotMatch(error.message, /run `agy` in a terminal/)
     assert.ok(!text.includes("⚠"), "no banner reaches the client")
   })
+})
+
+// 0xiaoge0 on X (12-03, macOS, Codex at high on gemini-4-neon): refused
+// with "Verification Required" while `agy` in a terminal, signed in to the
+// same account, answered at Medium. agy's log keeps Google's message, and a
+// whole body's Help detail carries the link Gemini CLI opens.
+test("agy's Verification Required on a model call says Google's logged words, and the Help detail's link", async () => {
+  const link = "https://accounts.google.com/signin/continue?sarp=1&scc=1&plt=AKgnsbv"
+  const words = "PERMISSION_DENIED (code 403): To continue, verify your account."
+  const body = `{"error":{"code":403,"message":"To continue, verify your account.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED","domain":"cloudcode-pa.googleapis.com"},{"@type":"type.googleapis.com/google.rpc.Help","links":[{"description":"Verify your account","url":"${link.replace(/&/g, "\\u0026")}"},{"description":"Learn more","url":"https://support.google.com/accounts?p=al_alert"}]}]}}`
+  for (const [logged, linked] of [[words, false], [`${words}: ${body}`, true]]) {
+    await withKit({}, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        fs.appendFileSync(agyLogOf(kit), `E1203 10:21:07.481000 6120 errorreport.go:307] agent executor error: generating and executing: ${logged}\n`)
+        await agent.text(VERIFY)
+        return { stopReason: "end_turn" }
+      }
+      const response = await kit.request(baseBody({ metadata: { user_id: `verify-words-${linked}` },
+        messages: [{ role: "user", content: "hello" }], stream: false }))
+      const reply = await response.json()
+      assert.equal(response.status, 403)
+      assert.equal(reply.error.type, "permission_error")
+      assert.ok(reply.error.message.includes(`Google: "${words}`), reply.error.message)
+      if (linked) {
+        assert.ok(reply.error.message.includes(`this Google account needs to be verified: open ${link} in a browser`), reply.error.message)
+      } else {
+        assert.match(reply.error.message, /agy passed on no link/)
+        assert.doesNotMatch(reply.error.message, /run `agy` in a terminal/)
+      }
+    })
+  }
+})
+
+// sinsoul (plugins#2097, under agy-tui): Google's content safety refusal,
+// as agy logs it, behind agy's generic ending. It was a 502 api_error
+// another account was asked after, and refused again there.
+test("plugins#2097: agy's content safety refusal fails the turn as a 400 content_filter, streamed or not", async () => {
+  const logged = "A response attempt was blocked by content safety filters: The model could not generate output because the input image violates Google's [Generative AI Prohibited Use policy](https://policies.google.com/terms/generative-ai/use-policy). If you think this was an error, [send feedback](https://aistudio.google.com/docs/troubleshooting)."
+  for (const stream of [true, false]) {
+    await withKit({}, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        fs.appendFileSync(agyLogOf(kit), `E1206 10:21:07.481000 6120 errorreport.go:307] agent executor error: generating and executing: ${logged}\n`)
+        await agent.text("\n⚠ Agent execution terminated due to error.\n")
+        return { stopReason: "end_turn" }
+      }
+      const response = await kit.request(baseBody({ metadata: { user_id: `content-safety-${stream}` },
+        messages: [{ role: "user", content: "hello" }], stream }))
+      if (stream) {
+        const error = sseError(await response.text())
+        assert.equal(error.type, "content_filter")
+        assert.equal(error.status, 400)
+        assert.ok(error.message.includes(logged), error.message)
+        assert.match(error.message, /sent again unchanged it is refused again/)
+      } else {
+        assert.equal(response.status, 400)
+        const body = await response.json()
+        assert.equal(body.error.type, "content_filter")
+        assert.ok(body.error.message.includes(logged), body.error.message)
+      }
+    })
+  }
 })
 
 test("agy's Verification Required ending carries the link agy logged, as a non-stream HTTP 403", async () => {
@@ -1541,6 +2041,282 @@ test("agy's Third-party quota reached ending fails the turn as a rate limit with
   })
 })
 
+// yowynn (plugins#2371): agy's newer wording of the third-party ending,
+// once the account's 5-hour Claude and GPT allowance was used up, the line
+// as the issue gives it. It went out as the whole reply, a 200.
+const LIMIT_LINE = "⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h46m34s."
+const LIMIT = "\n" + LIMIT_LINE + "\n"
+const LIMIT_RESET = 4 * 3600 + 46 * 60 + 34
+
+test("plugins#2371: agy's 5-hour third-party usage limit ending fails the turn as a rate limit with its reset", async () => {
+  for (const chunks of [
+    [LIMIT],
+    [LIMIT.slice(0, 9), LIMIT.slice(9, 33), LIMIT.slice(33)],
+    // arsalankhan786777's split (plugins#2372), in "reached"
+    [LIMIT.slice(0, 9), LIMIT.slice(9, 40), LIMIT.slice(40)],
+    // split in its window, and in "usage limit reached"
+    [LIMIT.slice(0, 4), LIMIT.slice(4, 6), LIMIT.slice(6, 30), LIMIT.slice(30, 40), LIMIT.slice(40)],
+    [LIMIT_LINE],
+  ]) {
+    await withKit({}, async (kit) => {
+      markerAgent(kit, chunks)
+      const response = await kit.request(baseBody({ metadata: { user_id: "limit-end" },
+        messages: [{ role: "user", content: "hello" }] }))
+      const text = await response.text()
+      const error = sseError(text)
+      assert.equal(error?.type, "rate_limit_error", text)
+      // the Claude and GPT pool's words, for a magpie before 0.1.6659
+      // (plugins#2678, as agy-tui names it)
+      assert.equal(error.message, "agy bridge: Antigravity quota reached: " + LIMIT_LINE.replace(/^⚠ /, "") + " (third-party quota reached)")
+      assert.equal(error.resets_in_seconds, LIMIT_RESET)
+      assert.ok(!text.includes("⚠"), "no banner reaches the client")
+      assert.ok(!text.includes("text_delta"), "nothing of it went as the reply")
+    })
+  }
+  // after words the model wrote: they stay, the turn fails
+  await withKit({}, async (kit) => {
+    markerAgent(kit, ["Let me look", LIMIT.slice(0, 25), LIMIT.slice(25)])
+    const text = await (await kit.request(baseBody({ metadata: { user_id: "limit-partial" },
+      messages: [{ role: "user", content: "hello" }] }))).text()
+    assert.equal(replyText(await readSse(new Response(text))), "Let me look")
+    assert.equal(sseError(text)?.type, "rate_limit_error", text)
+    assert.match(sseError(text).message, /Resets in 4h46m34s\. \(third-party quota reached\)$/)
+  })
+})
+
+test("plugins#2371: agy's quota endings, old wordings and new, fail a non-stream request as an HTTP 429 with Retry-After", async () => {
+  for (const [line, reset] of [
+    [LIMIT_LINE, LIMIT_RESET],
+    [QUOTA_LINE, 3600 + 18 * 60 + 40],
+    [THIRD_PARTY_LINE, 3 * 3600 + 22 * 60 + 19],
+    // another window, a word fewer
+    ["⚠ 24-hour usage limit reached. Resets in 6d2h.", 6 * 86400 + 2 * 3600],
+  ]) {
+    await withKit({}, async (kit) => {
+      markerAgent(kit, ["\n" + line + "\n"])
+      const response = await kit.request(baseBody({ metadata: { user_id: "limit-json" },
+        messages: [{ role: "user", content: "hello" }], stream: false }))
+      const body = await response.json()
+      assert.equal(response.status, 429, JSON.stringify(body))
+      assert.equal(body.error.type, "rate_limit_error")
+      assert.equal(body.error.message, "agy bridge: Antigravity quota reached: " + line.replace(/^⚠ /, "") + (line === LIMIT_LINE ? " (third-party quota reached)" : ""))
+      assert.equal(response.headers.get("retry-after"), String(reset))
+      assert.equal(body.error.resets_in_seconds, reset)
+    })
+  }
+})
+
+test("plugins#2371: model text that mentions a usage limit is the model's, not agy's ending", async () => {
+  for (const chunks of [
+    // mid-reply, in the model's own sentence
+    ["When the window is spent, agy says the 5-hour third-party usage limit reached", " its cap, so wait for it to reset. Resets in 4h46m34s is what it showed."],
+    ["Your usage limit reached 80% today.\nYou have room left."],
+    // agy's line quoted, with more text after it
+    ["agy said\n⚠ 5-hour third-party usage", " limit reached. Resets in 1h.\nThat line is agy's, not mine."],
+    // a ⚠ line of the model's that starts like one and isn't
+    ["Note:\n⚠ 5-hour", " window: the usage limit is near."],
+    ["⚠ 5-hours of work left"],
+  ]) {
+    await withKit({}, async (kit) => {
+      markerAgent(kit, chunks)
+      const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "limit-quoted" },
+        messages: [{ role: "user", content: "what about the limit?" }] })))
+      assert.equal(parsed.error, null, JSON.stringify(chunks))
+      assert.equal(replyText(parsed), chunks.join(""))
+    })
+  }
+})
+
+// plugins#2730 (sinsoul's banners from #2728, agy 1.6.0): agy reworded
+// the plan quota ending, and words a reset later the same day without
+// "at". agy-cli knew neither, so the ending went out as the reply, a 200.
+const PLAN_SAME_DAY = "⚠ You've reached your Google AI Ultra quota limit. Resets 4:26 AM."
+const PLAN_DATED = "⚠ You've reached your Google AI Pro quota limit. Resets Dec 20 at 4:34 AM."
+// what magpie reads a model's pool refusal by: before 0.1.6659 only the
+// first (antigravityPoolQuota), a relay's the second (agyBridgeQuota)
+const OLD_POOL_QUOTA = /\b(?:individual|third-party) quota reached\b/i
+const BRIDGE_QUOTA = /\bagy(?: bridge|-tui): antigravity quota (?:or rate limit )?reached\b/i
+// the seconds from now to a local clock time, the calendar's way (a DST
+// night is not 24h): the next one, or that date's
+function localReset(now, hour, minute, month, day) {
+  const cur = new Date(now)
+  if (month !== undefined) {
+    let target = new Date(cur.getFullYear(), month, day, hour, minute, 0, 0)
+    if (target.getTime() <= now) target = new Date(cur.getFullYear() + 1, month, day, hour, minute, 0, 0)
+    return Math.ceil((target.getTime() - now) / 1000)
+  }
+  let target = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate(), hour, minute, 0, 0)
+  if (target.getTime() <= now) target = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + 1, hour, minute, 0, 0)
+  return Math.ceil((target.getTime() - now) / 1000)
+}
+
+test("plugins#2730: agy 1.6.0's plan quota ending fails the turn as a rate limit with its reset, and rests the model", async () => {
+  for (const [line, reset] of [
+    [PLAN_SAME_DAY, (now) => localReset(now, 4, 26)],
+    [PLAN_DATED, (now) => localReset(now, 4, 34, 11, 20)],
+  ]) {
+    const whole = "\n" + line + "\n"
+    for (const chunks of [
+      [whole],
+      [line],
+      // split in its opening, in the plan's name and in "quota limit"
+      [whole.slice(0, 4), whole.slice(4, 14), whole.slice(14, 36), whole.slice(36, 50), whole.slice(50)],
+      // what agy writes under it, as agy-tui sees it drawn: the link's
+      // label and link on two lines, and an Error ID
+      [whole, "Add AI credits:\nhttps://antigravity.google/g1-credits?utm_source=antigravity_cli&email=user%40example.com\n", "Error ID: 0f3c-redacted\n"],
+      // the label and link on one line, as agy writes its appeal link
+      [whole, "Upgrade to AI Ultra: https://antigravity.google/g1-upgrade?utm_campaign=argon_cli_limit\nError ID: bcbe885c-18e2-47cb-8a92-920500447403-56"],
+    ]) {
+      await withKit({}, async (kit) => {
+        markerAgent(kit, chunks)
+        const response = await kit.request(baseBody({ metadata: { user_id: "plan-end" },
+          messages: [{ role: "user", content: "hello" }] }))
+        const text = await response.text()
+        const error = sseError(text)
+        assert.equal(error?.type, "rate_limit_error", text)
+        assert.equal(error.message, "agy bridge: Antigravity quota reached: " + line.replace(/^⚠ /, "") + " (individual quota reached)")
+        assert.match(error.message, OLD_POOL_QUOTA)
+        assert.match(error.message, BRIDGE_QUOTA)
+        assert.doesNotMatch(error.message, /Add AI credits|Upgrade to AI Ultra|antigravity\.google|Error ID/)
+        assert.equal(error.resets_in_seconds, reset(kit.clock.now()), JSON.stringify(chunks))
+        assert.ok(!text.includes("⚠"), "no banner reaches the client")
+        assert.ok(!text.includes("text_delta"), "nothing of it went as the reply")
+      })
+    }
+    // not a stream: an HTTP 429, its reset as Retry-After and in the body
+    await withKit({}, async (kit) => {
+      markerAgent(kit, [whole])
+      const response = await kit.request(baseBody({ metadata: { user_id: "plan-json" },
+        messages: [{ role: "user", content: "hello" }], stream: false }))
+      const body = await response.json()
+      assert.equal(response.status, 429, JSON.stringify(body))
+      assert.equal(body.error.type, "rate_limit_error")
+      assert.equal(body.error.message, "agy bridge: Antigravity quota reached: " + line.replace(/^⚠ /, "") + " (individual quota reached)")
+      assert.equal(response.headers.get("retry-after"), String(reset(kit.clock.now())))
+      assert.equal(body.error.resets_in_seconds, reset(kit.clock.now()))
+    })
+  }
+  // after words the model wrote: they stay, the turn fails
+  await withKit({}, async (kit) => {
+    const whole = "\n" + PLAN_SAME_DAY + "\n"
+    markerAgent(kit, ["Let me look", whole.slice(0, 25), whole.slice(25)])
+    const text = await (await kit.request(baseBody({ metadata: { user_id: "plan-partial" },
+      messages: [{ role: "user", content: "hello" }] }))).text()
+    assert.equal(replyText(await readSse(new Response(text))), "Let me look")
+    assert.equal(sseError(text)?.type, "rate_limit_error", text)
+    assert.match(sseError(text).message, /Resets 4:26 AM\. \(individual quota reached\)$/)
+  })
+})
+
+test("plugins#2730: model text that quotes the plan quota ending is the model's", async () => {
+  for (const chunks of [
+    // mid-line, in the model's own sentence
+    ["agy 1.6.0 says ⚠ You've reached your Google AI Ultra", " quota limit. Resets 4:26 AM. when it is out."],
+    // on a line of its own, with the model's words after it
+    ["agy said\n⚠ You've reached your Google AI Pro quota", " limit. Resets Dec 20 at 4:34 AM.\nThat line is agy's, not mine."],
+    // a ⚠ line of the model's that starts like one and isn't
+    ["Note:\n⚠ You've reached your", " goal for today."],
+  ]) {
+    await withKit({}, async (kit) => {
+      markerAgent(kit, chunks)
+      const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "plan-quoted" },
+        messages: [{ role: "user", content: "what did agy print?" }] })))
+      assert.equal(parsed.error, null, JSON.stringify(chunks))
+      assert.equal(replyText(parsed), chunks.join(""))
+    })
+  }
+})
+
+// plugins#2857 (eveccc2010tw): a Google Workspace seat's usage limit is
+// worded by Google's server, with no reset. It went out as the reply, a
+// 200, and the other accounts were never asked.
+const WORKSPACE_LINE = "⚠ Your usage limit has been reached. Contact your administrator to enable overages."
+test("plugins#2857: a Workspace seat's usage limit ending fails the turn as a rate limit, so the next account is asked", async () => {
+  const named = "⚠ Your Google Workspace Business Plus usage limit has been reached."
+  for (const line of [WORKSPACE_LINE, named]) {
+    const whole = "\n" + line + "\n"
+    for (const chunks of [
+      [whole],
+      [line],
+      // split in its opening and at every word of the notice's own shape
+      [whole.slice(0, 4), whole.slice(4, 8), ...whole.slice(8).split(/(?<= )/)],
+      [...whole],
+      [whole, "Error ID: 0f3c-redacted\n"],
+    ]) {
+      await withKit({}, async (kit) => {
+        markerAgent(kit, chunks)
+        const text = await (await kit.request(baseBody({ metadata: { user_id: "workspace-end" },
+          messages: [{ role: "user", content: "hello" }] }))).text()
+        const error = sseError(text)
+        assert.equal(error?.type, "rate_limit_error", text)
+        assert.equal(error.message, "agy bridge: Antigravity quota reached: " + line.replace(/^⚠ /, "") + " (individual quota reached)")
+        assert.match(error.message, OLD_POOL_QUOTA)
+        assert.match(error.message, BRIDGE_QUOTA)
+        assert.equal(error.resets_in_seconds, undefined, "the notice names no reset")
+        assert.ok(!text.includes("text_delta"), "nothing of it went as the reply")
+      })
+    }
+  }
+  // not a stream: an HTTP 429, with no Retry-After made up
+  await withKit({}, async (kit) => {
+    markerAgent(kit, ["\n" + WORKSPACE_LINE + "\n"])
+    const response = await kit.request(baseBody({ metadata: { user_id: "workspace-json" },
+      messages: [{ role: "user", content: "hello" }], stream: false }))
+    const body = await response.json()
+    assert.equal(response.status, 429, JSON.stringify(body))
+    assert.equal(body.error.type, "rate_limit_error")
+    assert.equal(response.headers.get("retry-after"), null)
+  })
+})
+
+test("plugins#2857: model text that starts like the Workspace ending, or quotes it, is the model's", async () => {
+  for (const chunks of [
+    ["agy says ⚠ Your usage limit", " has been reached. when the seat is out."],
+    ["agy said\n⚠ Your usage limit has been", " reached.\nThat line is agy's, not mine."],
+    ["Note:\n⚠ Your usage limit", " is close to its end."],
+    ["⚠ Your", " tests fail on the first run."],
+  ]) {
+    await withKit({}, async (kit) => {
+      markerAgent(kit, chunks)
+      const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "workspace-quoted" },
+        messages: [{ role: "user", content: "what did agy print?" }] })))
+      assert.equal(parsed.error, null, JSON.stringify(chunks))
+      assert.equal(replyText(parsed), chunks.join(""))
+    })
+  }
+})
+
+test("plugins#2730: agy 1.6.0's resets read as agy-tui reads them, and the other notices keep their words", async () => {
+  await withKit({}, async (kit) => {
+    const { resetSeconds } = kit.module
+    const at = (h, m, day = 0) => { const d = new Date(2026, 11, 19); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + day, h, m, 0, 0) }
+    const noon = at(12, 0).getTime()
+    const secs = (target) => String(Math.ceil((target.getTime() - noon) / 1000))
+    // the issue's clock times, a same-day one past already is tomorrow's
+    assert.equal(resetSeconds("You've reached your Google AI Ultra quota limit. Resets 4:26 AM.", noon), secs(at(4, 26, 1)))
+    assert.equal(resetSeconds("Resets 5:33 PM.", noon), secs(at(17, 33)))
+    assert.equal(resetSeconds("Resets 7:36 PM.", noon), secs(at(19, 36)))
+    assert.equal(resetSeconds("You've reached your Google AI Pro quota limit. Resets Dec 20 at 4:34 AM.", noon), secs(at(4, 34, 1)))
+    assert.equal(resetSeconds("Resets at 7:36 PM.", noon), secs(at(19, 36)))
+    assert.equal(resetSeconds("Resets tomorrow at 9:51 PM.", noon), secs(at(21, 51, 1)))
+    assert.equal(resetSeconds("Resets 13:61.", noon), undefined)
+    assert.equal(resetSeconds("Resets 13:05 PM.", noon), undefined)
+    assert.equal(resetSeconds("Resets in 1h18m40s.", noon), String(3600 + 18 * 60 + 40))
+  })
+  // the third-party pool's notice keeps its own words, Gemini's is untouched
+  for (const [line, message] of [
+    [THIRD_PARTY_LINE, "agy bridge: Antigravity quota reached: " + THIRD_PARTY_LINE.replace(/^⚠ /, "")],
+    [QUOTA_LINE, "agy bridge: Antigravity quota reached: " + QUOTA_LINE.replace(/^⚠ /, "")],
+  ]) {
+    await withKit({}, async (kit) => {
+      markerAgent(kit, ["\n" + line + "\n"])
+      const text = await (await kit.request(baseBody({ metadata: { user_id: "plan-others" },
+        messages: [{ role: "user", content: "hello" }] }))).text()
+      assert.equal(sseError(text)?.message, message, text)
+    })
+  }
+})
+
 // ifccod (opencode-agy-cli-auth FORK.md, 11-18): when every retry met
 // Google's "no capacity" 503, agy ended the reply with this notice, and the
 // client got it as the whole answer, a 200 nothing behind magpie retried.
@@ -1678,6 +2454,104 @@ test("agy 1.5.10's banned-account ending fails the turn as a no-retry 403, strea
   })
 })
 
+// agy 1.5.24, a banned account (plugins#2084, yumi233): the same sentence,
+// then the appeal link agy writes under it ("Submit Appeal" is agy's own
+// label). The link after the notice made it read as the model quoting it,
+// and the whole reply was a 200 that no other account was asked after.
+const BANNED_1524 = "\n⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\n\nSubmit Appeal: https://antigravity.google.com/appeal\n"
+
+test("plugins#2084: agy 1.5.24's banned ending with its appeal link fails the turn as a no-retry 403", async () => {
+  // whole, cut inside the notice, cut inside the link's label and inside its URL
+  for (const chunks of [
+    [BANNED_1524],
+    [BANNED_1524.slice(0, 20), BANNED_1524.slice(20)],
+    [BANNED_1524.slice(0, 150), BANNED_1524.slice(150, 160), BANNED_1524.slice(160)],
+    [BANNED_1524.slice(0, -20), BANNED_1524.slice(-20, -1), BANNED_1524.slice(-1)],
+  ]) {
+    await withKit({}, async (kit) => {
+      markerAgent(kit, chunks)
+      const response = await kit.request(baseBody({ metadata: { user_id: "banned-1524" },
+        messages: [{ role: "user", content: "111" }] }))
+      const text = await response.text()
+      const error = sseError(text)
+      assert.equal(error.type, "permission_error")
+      assert.equal(error.status, 403)
+      assert.equal(error.noRetry, true)
+      assert.match(error.message, /disabled this account's access[\s\S]*Terms of Service[\s\S]*appeal/)
+      assert.ok(!text.includes("⚠") && !text.includes("Submit Appeal"), "no banner reaches the client")
+    })
+  }
+  await withKit({}, async (kit) => {
+    markerAgent(kit, [BANNED_1524.trimStart()])
+    const response = await kit.request(baseBody({ metadata: { user_id: "banned-1524-json" },
+      messages: [{ role: "user", content: "111" }], stream: false }))
+    assert.equal(response.status, 403)
+    assert.equal(response.headers.get("x-should-retry"), "false")
+    assert.equal((await response.json()).error.type, "permission_error")
+  })
+})
+
+test("plugins#2084: the model quoting the banned notice and a link, then going on, is still its reply", async () => {
+  const quoted = BANNED_1524 + "\nThat is what agy prints when Google has disabled the account."
+  await withKit({}, async (kit) => {
+    markerAgent(kit, [quoted.slice(0, 160), quoted.slice(160)])
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "banned-1524-quoted" },
+      messages: [{ role: "user", content: "what does a banned agy print?" }] })))
+    assert.equal(parsed.error, null)
+    assert.equal(replyText(parsed), quoted)
+  })
+})
+
+// yumi233 again (plugins#2084), real agy's bytes as agy-tui drew them: no
+// blank line before the link, and the error's own id on a line under it.
+// That id line made the notice read as something else after it.
+const BANNED_ERROR_ID = "\n⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\nSubmit Appeal: https://antigravity.google.com/appeal\nError ID: 39886947-5706-4b4f-8470-102255a4e128-1\n"
+
+test("plugins#2084: the banned ending with agy's Error ID line under its link fails the turn as a no-retry 403", async () => {
+  const id = BANNED_ERROR_ID.indexOf("Error ID")
+  // whole, with blank lines around the id, cut inside the id's label, right after it, inside the id, and before its newline
+  for (const chunks of [
+    [BANNED_ERROR_ID],
+    [BANNED_ERROR_ID.replace("\nError ID", "\n\nError ID").replace(/\n$/, "\n\n")],
+    [BANNED_ERROR_ID.slice(0, id + 3), BANNED_ERROR_ID.slice(id + 3)],
+    [BANNED_ERROR_ID.slice(0, id + 10), BANNED_ERROR_ID.slice(id + 10)],
+    [BANNED_ERROR_ID.slice(0, id + 15), BANNED_ERROR_ID.slice(id + 15, id + 30), BANNED_ERROR_ID.slice(id + 30)],
+    [BANNED_ERROR_ID.slice(0, -1), BANNED_ERROR_ID.slice(-1)],
+  ]) {
+    await withKit({}, async (kit) => {
+      markerAgent(kit, chunks)
+      const response = await kit.request(baseBody({ metadata: { user_id: "banned-error-id" },
+        messages: [{ role: "user", content: "111" }] }))
+      const text = await response.text()
+      const error = sseError(text)
+      assert.equal(error.type, "permission_error")
+      assert.equal(error.status, 403)
+      assert.equal(error.noRetry, true)
+      assert.match(error.message, /disabled this account's access[\s\S]*Terms of Service[\s\S]*appeal/)
+      assert.ok(!text.includes("⚠") && !text.includes("Submit Appeal") && !text.includes("Error ID"), "no banner reaches the client")
+    })
+  }
+  await withKit({}, async (kit) => {
+    markerAgent(kit, [BANNED_ERROR_ID.trimStart()])
+    const response = await kit.request(baseBody({ metadata: { user_id: "banned-error-id-json" },
+      messages: [{ role: "user", content: "111" }], stream: false }))
+    assert.equal(response.status, 403)
+    assert.equal(response.headers.get("x-should-retry"), "false")
+    assert.equal((await response.json()).error.type, "permission_error")
+  })
+})
+
+test("plugins#2084: the model quoting the notice, its link and an Error ID, then going on, is still its reply", async () => {
+  const quoted = BANNED_ERROR_ID + "That is what agy prints when Google has disabled the account."
+  await withKit({}, async (kit) => {
+    markerAgent(kit, [quoted.slice(0, 200), quoted.slice(200)])
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "banned-error-id-quoted" },
+      messages: [{ role: "user", content: "what does a banned agy print?" }] })))
+    assert.equal(parsed.error, null)
+    assert.equal(replyText(parsed), quoted)
+  })
+})
+
 // dmiedog (#1563): a suspended account's request failed with the banned
 // ending, magpie read the stream's 403 as a 502 and tried again, ten
 // times in a minute, and each try started a new agy session that asked
@@ -1725,6 +2599,81 @@ test("#1563: a disabled account's next requests are refused with no agy session,
       }
     })
   }
+})
+
+// nowayjose2022 on X (12-05): Claude Code through magpie said the account
+// was disabled while the same Google account answered in the web and in
+// the agy app. agy's own home is whichever Google account agy holds: the
+// hold of a banned account agy held before, and the agy started on it,
+// answered for the working account agy was signed in to since, and magpie
+// rested that one a month on the 403. agy's keyring here is the real
+// go-keyring value agy writes (id_token_email names the account).
+const signedIn = (email, access = "ya29." + email) => "go-keyring-base64:" + Buffer.from(JSON.stringify({
+  token: { access_token: access, refresh_token: "1//" + email, expiry: "0001-01-01T00:00:00Z" },
+  auth_method: "consumer", id_token_email: email,
+})).toString("base64") + "\n"
+
+async function postAs(kit, email, body) {
+  const loaded = await kit.plugin.auth.loader(async () => ({ type: "oauth", key: "agy", metadata: { email } }))
+  return loaded.fetch(MESSAGES_URL, { method: "POST", body: JSON.stringify(body) })
+}
+
+// agy's keyring now holds keyring, read again by the bridge (its cached
+// read lasts 30s; the first request after it may still see the old one)
+async function agyNowHolds(kit, options, keyring, email) {
+  options.storedSignIn = keyring
+  kit.clock.advance(60_000)
+  const loaded = await kit.plugin.auth.loader(async () => ({ type: "oauth", key: "agy", metadata: { email } }))
+  await loaded.fetch("agy://local/v1/messages/count_tokens", { method: "POST", body: JSON.stringify(baseBody()) })
+  for (let i = 0; i < 20; i++) await tick()
+}
+
+test("a disabled hold is the refused Google account's: agy signed in to another is asked, in an agy of its own", async () => {
+  const options = { platform: "darwin", storedSignIn: signedIn("a@example.com") }
+  await withKit(options, async (kit) => {
+    markerAgent(kit, [BANNED_1510.slice(0, 20), BANNED_1510.slice(20)])
+    const body = baseBody({ metadata: { user_id: "switch-1" }, messages: [{ role: "user", content: "hello" }] })
+    const first = await postAs(kit, "a@example.com", body)
+    assert.equal(sseError(await first.text()).status, 403)
+    assert.equal(prompts(kit).length, 1)
+    assert.equal(kit.acpSpawns.length, 1)
+    // the same account, its token renewed: still held, nothing sent
+    await agyNowHolds(kit, options, signedIn("a@example.com", "ya29.renewed"), "a@example.com")
+    const renewed = await postAs(kit, "a@example.com", body)
+    assert.equal(renewed.status, 403)
+    assert.match((await renewed.json()).error.message, /disabled this account's access/)
+    assert.equal(prompts(kit).length, 1, "a renewed sign-in of the disabled account reached Google")
+    // agy is signed in to b now (the Antigravity app, or a terminal)
+    await agyNowHolds(kit, options, signedIn("b@example.com"), "b@example.com")
+    markerAgent(kit, ["fine"])
+    const parsed = await readSse(await postAs(kit, "b@example.com", body))
+    assert.equal(parsed.error, null, JSON.stringify(parsed.error))
+    assert.equal(replyText(parsed), "fine")
+    assert.equal(prompts(kit).length, 2)
+    assert.equal(kit.acpSpawns.length, 2, "b's request went on in the agy started as a")
+  })
+})
+
+test("a conversation goes on in a new agy once agy holds another Google account, not in the one started on the first", async () => {
+  const options = { platform: "darwin", storedSignIn: signedIn("a@example.com") }
+  await withKit(options, async (kit) => {
+    markerAgent(kit, ["done"])
+    const opening = [{ role: "user", content: "hello" }]
+    const first = await readSse(await postAs(kit, "a@example.com", baseBody({ metadata: { user_id: "switch-2" }, messages: opening })))
+    assert.equal(replyText(first), "done")
+    const next = baseBody({ metadata: { user_id: "switch-2" }, messages: [...opening,
+      { role: "assistant", content: [{ type: "text", text: "done" }] }, { role: "user", content: "next" }] })
+    // a renewed token is the same account: the conversation stays in its agy
+    await agyNowHolds(kit, options, signedIn("a@example.com", "ya29.renewed"), "a@example.com")
+    assert.equal(replyText(await readSse(await postAs(kit, "a@example.com", next))), "done")
+    assert.equal(kit.acpSpawns.length, 1, "a renewed token started a new agy")
+    await agyNowHolds(kit, options, signedIn("b@example.com"), "b@example.com")
+    const later = baseBody({ metadata: { user_id: "switch-2" }, messages: [...next.messages,
+      { role: "assistant", content: [{ type: "text", text: "done" }] }, { role: "user", content: "and then" }] })
+    const parsed = await readSse(await postAs(kit, "b@example.com", later))
+    assert.equal(parsed.error, null, JSON.stringify(parsed.error))
+    assert.equal(kit.acpSpawns.length, 2, "b's request went on in the agy started as a")
+  })
 })
 
 test("#1563: the disabled hold ends after ten minutes, and the account is asked again", async () => {
@@ -2023,9 +2972,9 @@ for (const [scenario, log] of [
 
 // Magpie's quotaResetAfter in internal/gateway/routing.go.
 const quotaResetAfter = /\b(?:quota will reset after|(?:individual|third-party) quota reached\b[^\n]{0,160}?\bresets in) ((?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?)/i
-for (const [code, reset, duration] of [
-  ["code 429", "Your quota will reset after 80.5s", "80.5s"],
-  ["RESOURCE_EXHAUSTED", "Resets in 1h18m40s", "1h18m40s"],
+for (const [code, reset, duration, seconds] of [
+  ["code 429", "Your quota will reset after 80.5s", "80.5s", 81],
+  ["RESOURCE_EXHAUSTED", "Resets in 1h18m40s", "1h18m40s", 4720],
 ]) {
   test(`agy safety pre-check fallback carries its quota reset of ${duration}`, async () => {
     await withKit({ env: { AGY_BRIDGE_CAPACITY_POLL_MS: "50" } }, async (kit) => {
@@ -2038,9 +2987,12 @@ for (const [code, reset, duration] of [
       assert.equal(response.status, 429)
       const { error } = await response.json()
       assert.equal(quotaResetAfter.exec(error.message)?.[1], duration, error.message)
+      assert.equal(response.headers.get("retry-after"), String(seconds))
       assert.deepEqual(error, {
         type: "rate_limit_error",
         message: `agy bridge: Antigravity safety pre-check was rate limited (code 429). Your quota will reset after ${duration}.`,
+        // in whole seconds, rounded up (plugins#1416)
+        resets_in_seconds: seconds,
       })
       assert.ok(kit.acpLog.some(({ method }) => method === "session/cancel"))
     })
@@ -2258,6 +3210,8 @@ for (const split of [false, true]) {
           message: ending === "reset"
             ? "agy bridge: Antigravity quota reached: " + QUOTA_LINE.replace(/^⚠ /, "")
             : "agy bridge: Antigravity safety pre-check was rate limited (code 429). Your quota will reset after 2s.",
+          // the reset it names, as magpie reads a rest (plugins#1416)
+          resets_in_seconds: ending === "reset" ? 4720 : 2,
         })
         assert.equal(kit.acpLog.some(({ method }) => method === "session/cancel"), ending === "ordinary text")
       })
@@ -2334,7 +3288,7 @@ test("#1166: an agy whose acp --help lists --gemini-dir runs in the bridge's own
       const reply = await readSse(await kit.request(baseBody({ metadata: { user_id: user }, messages: [{ role: "user", content: "hello " + user }] })))
       assert.equal(reply.stopReason, "end_turn")
     }
-    const own = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "agy-home")
+    const own = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "agy-home")
     assert.equal(kit.acpSpawns.length, 2)
     for (const spawn of kit.acpSpawns) {
       const at = spawn.args.indexOf("--gemini-dir")
@@ -2378,7 +3332,7 @@ test("#1591: a file sign-in under ~/.gemini with the app's gateway on runs agy o
     scriptedAgent(kit)
     const reply = await readSse(await kit.request(baseBody({ metadata: { user_id: "file-token-gateway" }, messages: [{ role: "user", content: "hello" }] })))
     assert.equal(reply.stopReason, "end_turn")
-    const own = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "agy-own")
+    const own = path.join(kit.env.XDG_STATE_HOME, "agy-bridge", "agy-own")
     const at = kit.acpSpawns[0].args.indexOf("--gemini-dir")
     assert.ok(at >= 0 && kit.acpSpawns[0].args[at + 1] === own, kit.acpSpawns[0].args.join(" "))
     // the sign-in is agy's own file, read and renewed where it is
@@ -2625,7 +3579,11 @@ test("forked session or subagent carrying an ancestor tool_use does not hit conf
 // has an active response" seven times over.
 const SUMMARY_ASK = "Describe your most recent action in 3-5 words. Do not use tools."
 
-test("an AgentSummary beside a running worker is answered in a scope of its own", async () => {
+// plugins#2103 (joslynSmall): the ask followed by a second text part, as the
+// issue's fixture has it ("Synthetic trailing reminder"), went to the
+// worker's scope, and the sub-agent's tool result then got 503 until it was
+// done. Both shapes get the summary's scope.
+for (const [name, after] of [["", []], [", with a text part after its ask (plugins#2103)", [{ type: "text", text: "Synthetic trailing reminder" }]]]) test(`an AgentSummary beside a running worker is answered in a scope of its own${name}`, async () => {
   await withKit({}, async (kit) => {
     let release
     const gate = new Promise((resolve) => { release = resolve })
@@ -2643,7 +3601,7 @@ test("an AgentSummary beside a running worker is answered in a scope of its own"
       await agent.text(`worker got:${result?.result?.content?.[0]?.text || ""}`)
       return { stopReason: "end_turn" }
     }
-    const headers = { "x-magpie-session": "claude:worker-1545", "x-magpie-subagent": "task-1" }
+    const headers = { "x-magpie-session": `claude:worker-1545-${after.length}`, "x-magpie-subagent": "task-1" }
     const opening = baseBody({ system: "worker system", messages: [{ role: "user", content: "WORK on it" }] })
     const turn1 = await readSse(await kit.request(opening, { headers }))
     assert.equal(turn1.stopReason, "tool_use")
@@ -2652,7 +3610,7 @@ test("an AgentSummary beside a running worker is answered in a scope of its own"
     await reading
     const last = resumed.messages.at(-1)
     const summary = { ...resumed, messages: [...resumed.messages.slice(0, -1),
-      { ...last, content: [...last.content, { type: "text", text: SUMMARY_ASK }] }] }
+      { ...last, content: [...last.content, { type: "text", text: SUMMARY_ASK }, ...after] }] }
     const summaryResponse = await kit.request(summary, { headers })
     assert.equal(summaryResponse.status, 200, await summaryResponse.clone().text())
     const parsed = await readSse(summaryResponse)
@@ -2976,6 +3934,233 @@ test("a fold does not cover an edit after it, or an edit beside an old summary (
     const drops = stderr.lines.filter((row) => row.action === "drop_live")
     assert.equal(drops.length, 1, shape)
     assert.equal(drops[0].reason, "history_mismatch", shape)
+  }
+})
+
+// plugins#2490, shinnamu (agy-cli 0.1.256, a client that folds at 85% of
+// the window): a session reached 435,089 tokens read from the cache plus
+// 11,554 new, 446,643 of Gemini 4 Neon's 524,288. The client folded its
+// history to a summary and a matching tail, the bridge kept the session
+// (#1401), and the next answer reported 446,643 again: the client folded
+// again on every turn, 7 times in 9 minutes.
+const NEON = "agy-cli/gemini-4-neon"
+const SHINNAMU_USAGE = { inputTokens: 11_554, cachedReadTokens: 435_089, outputTokens: 900, totalTokens: 11_554 + 435_089 + 900 }
+const SMALL_USAGE = { inputTokens: 2_100, cachedReadTokens: 38_000, outputTokens: 900, totalTokens: 2_100 + 38_000 + 900 }
+
+async function foldAfterWindow(usage, tail, label, { model = NEON, second = "second question", override = "" } = {}) {
+  const stderr = captureStderr()
+  let opened
+  let last
+  let usageAfter
+  try {
+    await withKit({ env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: override } }, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        const text = promptText({ prompt: agent.prompt })
+        const current = text.includes("<current_turn>") ? text.slice(text.lastIndexOf("<current_turn>")) : text
+        if (current.includes("TOOL")) {
+          await agent.tool("Read", { path: `/repo/${agent.index}.txt` })
+          await agent.text("after tool")
+          return { stopReason: "end_turn" }
+        }
+        await agent.text(`answer ${agent.index}`)
+        return { stopReason: "end_turn", usage }
+      }
+      const meta = { user_id: `fold-full-${label}` }
+      const body = (messages) => baseBody({ model, metadata: meta, messages })
+      let messages = [{ role: "user", content: "TOOL read" }]
+      let parsed = await readSse(await kit.request(body(messages)))
+      const call = parsed.content.find((block) => block.type === "tool_use")
+      messages = [...messages, { role: "assistant", content: [call] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: call.id, content: "file body" }] }]
+      parsed = await readSse(await kit.request(body(messages)))
+      assert.equal(parsed.stopReason, "end_turn")
+      messages = [...messages, { role: "assistant", content: parsed.content.filter((block) => block.type === "text") },
+        { role: "user", content: second }]
+      parsed = await readSse(await kit.request(body(messages)))
+      assert.equal(parsed.stopReason, "end_turn")
+      // the window the client reads before it folds
+      assert.equal(usageTotal(parsed.usage), usage.inputTokens + usage.cachedReadTokens, label)
+      const answer = { role: "assistant", content: parsed.content.filter((block) => block.type === "text") }
+      // the client folds the first tool round; the tail after the summary is
+      // the end of what the session has, or the second question edited
+      messages = tail === "matches"
+        ? [...foldSteps(messages, 1, 3), answer, { role: "user", content: "third question" }]
+        : [...foldSteps(messages.slice(0, -1), 1, 3), { role: "user", content: "second question EDITED" }, answer,
+          { role: "user", content: "third question" }]
+      parsed = await readSse(await kit.request(body(messages)))
+      assert.equal(parsed.stopReason, "end_turn")
+      opened = sessionsOpened(kit)
+      last = prompts(kit).at(-1)
+      usageAfter = parsed.usage
+    })
+  } finally {
+    stderr.restore()
+  }
+  return { opened, last, usageAfter, rows: stderr.lines.filter((row) => row.action === "session_new") }
+}
+
+test("a client fold of a session near the model's window starts a new session from the fold (plugins#2490)", async () => {
+  const { opened, last, rows } = await foldAfterWindow(SHINNAMU_USAGE, "matches", "near the window")
+  assert.equal(opened, 2, "the fold went to a new session")
+  assert.deepEqual(rows.map((row) => row.reason), ["no_live", "history"])
+  // Neon: (524,288 - 65,536) / 2
+  assert.deepEqual(rows[1].fold_full, { window: 446_643, limit: 229_376 })
+  // seeded the normal way: the client's summary and the tail it kept
+  assert.ok(last.includes("<conversation_history>"), "the new session gets the folded history")
+  assert.ok(last.includes("[Compressed conversation section]"), "with the client's summary")
+  assert.ok(last.includes("third question"))
+})
+
+test("Neon's 1M default uses the larger fold threshold and keeps independent shrink protection", async () => {
+  const below = await foldAfterWindow(SHINNAMU_USAGE, "matches", "1M below half", { override: "100%" })
+  assert.equal(below.opened, 2, "the much smaller transcript still needs a fresh session (#2699)")
+  assert.equal(below.rows[1].fold_full.limit, undefined, "446K is below half of Neon's 1M input window")
+  assert.ok(below.rows[1].fold_full.transcript * 2 < below.rows[1].fold_full.window)
+  const usage = { ...SHINNAMU_USAGE, cachedReadTokens: 800_000, totalTokens: 812_454 }
+  const full = await foldAfterWindow(usage, "matches", "1M over half", { override: "100%" })
+  assert.equal(full.opened, 2)
+  assert.deepEqual(full.rows[1].fold_full, { window: 811_554, limit: 491_520 })
+})
+
+test("a client fold of a session well under the model's window keeps it (plugins#1401, plugins#2490)", async () => {
+  const { opened, last, rows } = await foldAfterWindow(SMALL_USAGE, "matches", "well under")
+  assert.equal(opened, 1, "the fold kept the session")
+  assert.deepEqual(rows.map((row) => row.reason), ["no_live"])
+  assert.ok(last.includes("third question"))
+  assert.ok(!last.includes("<conversation_history>"), "only the new request goes to agy")
+})
+
+test("a fold whose tail does not match is a new session at any window, not a full fold (plugins#2490)", async () => {
+  for (const [usage, label] of [[SHINNAMU_USAGE, "near the window"], [SMALL_USAGE, "well under"]]) {
+    const { opened, rows } = await foldAfterWindow(usage, "edited", `edited ${label}`)
+    assert.equal(opened, 2, label)
+    assert.deepEqual(rows.map((row) => row.reason), ["no_live", "history"], label)
+    assert.equal(rows[1].fold_full, undefined, label)
+  }
+})
+
+// plugins#2699, xiangsam (agy-cli 0.1.263, Pi 1.10.0 at contextWindow
+// 400,000 on Gemini 4 Hydrogen): the session's answer before Pi compacted
+// was 5,056 new and 193,940 read from the cache (#74). Pi compacted 76
+// messages to 20, 28,702 tokens, and the session kept through the fold read
+// 198,994 from the cache on the next answer (#76): nothing was freed.
+// foldOverfull's half of Hydrogen's own window (491,520) is past anything a
+// 400k client reaches, so the rule that catches it can't rest on a window.
+const HYDROGEN = "agy-cli/gemini-4-hydrogen"
+const XIANGSAM_USAGE = { inputTokens: 5_056, cachedReadTokens: 193_940, outputTokens: 265, totalTokens: 5_056 + 193_940 + 265 }
+
+test("a client fold that leaves under half the live window starts a new session, on a 1M model too (plugins#2699)", async () => {
+  const { opened, last, rows } = await foldAfterWindow(XIANGSAM_USAGE, "matches", "xiangsam", { model: HYDROGEN })
+  assert.equal(opened, 2, "the fold went to a new session")
+  assert.deepEqual(rows.map((row) => row.reason), ["no_live", "history"])
+  assert.equal(rows[1].fold_full.window, 198_996)
+  assert.equal(rows[1].fold_full.limit, undefined, "not over half of Hydrogen's window")
+  assert.ok(rows[1].fold_full.transcript * 2 < 198_996, JSON.stringify(rows[1].fold_full))
+  assert.ok(last.includes("<conversation_history>"), "the new session gets the folded history")
+  assert.ok(last.includes("[Compressed conversation section]"), "with the client's summary")
+})
+
+test("a client fold that keeps half the live window or more keeps the session (plugins#1401, plugins#2699)", async () => {
+  // the tail the fold keeps holds 30,000 estimated tokens, 45,000 on the
+  // scale the session learned (1.5: a 70,000 window over a request
+  // estimated at about 30,000), of a 70,000 window
+  const usage = { inputTokens: 2_000, cachedReadTokens: 68_000, outputTokens: 400, totalTokens: 70_400 }
+  const second = "second question " + "word ".repeat(24_000)
+  const { opened, rows } = await foldAfterWindow(usage, "matches", "kept half", { model: HYDROGEN, second })
+  assert.equal(opened, 1, "the fold kept the session")
+  assert.deepEqual(rows.map((row) => row.reason), ["no_live"])
+})
+
+// plugins#2205, nohzafk (gemini-4-neon): one generation made two calls,
+// [fold_tool, dispatch_worker], and agy drained them one at a time over MCP.
+// The bridge answered with fold_tool and kept agy for dispatch_worker. The
+// client folded its earlier steps, in a format of its own, before it sent
+// fold_tool's result: the history differed before the pending call, so the
+// bridge dropped the live session (drop_live history_mismatch) and replayed,
+// and dispatch_worker was gone with no word to the client.
+const FOLD_TOOL = { name: "Fold", description: "Fold earlier steps.", input_schema: { type: "object", properties: { note: { type: "string" } } } }
+const DISPATCH_TOOL = { name: "Dispatch", description: "Hand a task to a worker.", input_schema: { type: "object", properties: { task: { type: "string" } }, required: ["task"] } }
+const FOLD_SUMMARY = "<folded_steps>Read /repo/0.txt to /repo/2.txt: the build steps.</folded_steps>"
+
+function readBody(index) {
+  return `file ${index} ` + "a line of the build steps. ".repeat(40)
+}
+
+// messages before the pending Fold call: [opening, (call, result) x3]
+const FOLDS = {
+  "a summary of the client's own": (rows) => [rows[0], { role: "user", content: [{ type: "text", text: FOLD_SUMMARY }] }, ...rows.slice(5)],
+  "older steps taken out": (rows) => [rows[0], ...rows.slice(5)],
+  "every step before the pending call": (rows) => [rows[0], { role: "user", content: [{ type: "text", text: FOLD_SUMMARY }] }],
+  "tool results cleared in place": (rows) => rows.map((row) => row.role !== "user" || !Array.isArray(row.content) ? row : {
+    ...row,
+    content: row.content.map((block) => block.type === "tool_result" ? { ...block, content: "[Old tool result content cleared]" } : block),
+  }),
+}
+
+async function foldMidGeneration(label, fold, { pendingRow = (row) => row } = {}) {
+  const stderr = captureStderr()
+  const seen = []
+  let sessions
+  try {
+    await withKit({}, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        for (let step = 0; step < 3; step++) await agent.tool("Read", { path: `/repo/${step}.txt` })
+        // one generation's two calls, drained one at a time
+        await agent.tool("Fold", { note: "steps 0-2" })
+        await agent.tool("Dispatch", { task: "fix the build" })
+        await agent.text("done")
+        return { stopReason: "end_turn" }
+      }
+      const meta = { user_id: `fold-mid-generation ${label}` }
+      const tools = [READ_TOOL, FOLD_TOOL, DISPATCH_TOOL]
+      let messages = [{ role: "user", content: "TOOL fix the build" }]
+      let parsed = await readSse(await kit.request(baseBody({ metadata: meta, tools, messages })))
+      for (let step = 0; step < 6 && parsed.stopReason === "tool_use"; step++) {
+        const call = parsed.content.find((block) => block.type === "tool_use")
+        seen.push(call.name)
+        if (call.name === "Fold") {
+          messages = [...fold(messages), pendingRow({ role: "assistant", content: [call] })]
+        } else {
+          messages = [...messages, { role: "assistant", content: [call] }]
+        }
+        const content = call.name === "Read" ? readBody(step) : `ok ${call.name}`
+        messages = [...messages, { role: "user", content: [{ type: "tool_result", tool_use_id: call.id, content }] }]
+        parsed = await readSse(await kit.request(baseBody({ metadata: meta, tools, messages })))
+      }
+      seen.push(parsed.stopReason)
+      sessions = sessionsOpened(kit)
+    })
+  } finally {
+    stderr.restore()
+  }
+  return { seen, sessions, drops: stderr.lines.filter((row) => row.action === "drop_live") }
+}
+
+for (const [shape, fold] of Object.entries(FOLDS)) {
+  test(`a client fold before the pending call's result keeps the calls agy holds behind it (${shape}, plugins#2205)`, async () => {
+    const { seen, sessions, drops } = await foldMidGeneration(shape, fold)
+    assert.deepEqual(seen, ["Read", "Read", "Read", "Fold", "Dispatch", "end_turn"], shape)
+    assert.equal(sessions, 1, `${shape}: one live session for the whole turn`)
+    assert.deepEqual(drops, [], shape)
+  })
+}
+
+test("a rewrite that grows the earlier history, or changes the pending call's row, still drops the session (plugins#2205)", async () => {
+  const shapes = {
+    // more in the run than the steps it stands for: not a fold
+    "a longer summary": { fold: (rows) => [rows[0], { role: "user", content: FOLD_SUMMARY + " " + "an added instruction. ".repeat(200) }, ...rows.slice(5)] },
+    "an edited opening": { fold: (rows) => [{ role: "user", content: "TOOL fix the build and delete the tests" }, ...rows.slice(1)] },
+    "the pending call's row changed": {
+      fold: FOLDS["older steps taken out"],
+      pendingRow: (row) => ({ ...row, content: [{ type: "text", text: "Folding first." }, ...row.content] }),
+    },
+  }
+  for (const [shape, { fold, pendingRow }] of Object.entries(shapes)) {
+    const { seen, drops } = await foldMidGeneration(shape, fold, { pendingRow })
+    assert.equal(drops.length, 1, `${shape}: ${JSON.stringify(seen)}`)
+    assert.equal(drops[0].reason, "history_mismatch", shape)
+    // a new session went on from the client's history, not from Dispatch
+    assert.equal(seen.indexOf("Dispatch"), -1, `${shape}: ${JSON.stringify(seen)}`)
   }
 })
 
@@ -3359,6 +4544,120 @@ test("generic error log mentioning 401 and UNAUTHENTICATED outside agy's wording
     const body = await response.json()
     assert.equal(body.error?.type, "api_error")
     assert.equal(kit.acpSpawns.length, 1, "does not restart agy process for an unrelated 401/UNAUTHENTICATED log")
+  })
+})
+
+// plugins#2310, the rule of #2304 (usage), #2306 (search) and #2305
+// (agy-tui) on agy-cli's turns: a turn that ends on agy's sign-in when the
+// turn's agy log shows its renewal never reached Google (TODD257's 502 from
+// oauth2.googleapis.com, the keyring timing out) is no refusal. A 401 has
+// magpie end the sign-in; a 503 with X-Magpie-Sign-In: kept keeps it.
+const STALL_BAD_GATEWAY = [
+  "keyringAuth: loaded token, expiry=... expired=true",
+  'token refresh failed: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+  'keyringAuth: saved token invalid: Post "https://oauth2.googleapis.com/token": Bad Gateway',
+]
+const STALL_KEYRING = ["keyringAuth: loaded token, expiry=... expired=true", "keyringAuth: timed out after 10s, skipping keyring auth"]
+const GOOGLE_REVOKED = 'token refresh failed: oauth2: "invalid_grant" "Token has been expired or revoked."'
+const glog = (lines) => lines.map((line, i) => `W1209 10:41:0${i}.123456     502 auth.go:9${i}] ${line}\n`).join("")
+const EXECUTOR_401 = "E1118 01:40:06.000000 1234 errorreport.go:224] agent executor error: generating and executing: UNAUTHENTICATED (code 401): Request had invalid authentication credentials.\n"
+
+// A turn whose agy logs `logged` and ends on `chunks`, asked as `stream`:
+// its status, its sign-in header and its error.
+async function signInTurn(kit, { logged = "", chunks, stream, user }) {
+  let calls = 0
+  kit.defaultPrompt = async (agent) => {
+    calls++
+    if (logged) fs.appendFileSync(agyLogOf(kit), logged)
+    for (const chunk of chunks) await agent.text(chunk)
+    return { stopReason: "end_turn" }
+  }
+  const response = await kit.request(baseBody({ metadata: { user_id: user }, messages: [{ role: "user", content: "hello" }], stream }))
+  const signIn = response.headers.get("x-magpie-sign-in")
+  if (stream) {
+    const text = await response.text()
+    assert.ok(!text.includes("⚠"), "no banner reaches the client")
+    const error = sseError(text)
+    return { status: error?.status, type: error?.type, message: error?.message, signIn, calls }
+  }
+  const body = await response.json()
+  return { status: response.status, type: body.error?.type, message: body.error?.message, signIn, calls }
+}
+
+test("a turn's sign-in failure after a renewal that didn't reach Google keeps the sign-in (plugins#2310)", async () => {
+  for (const [lines, chunks, stream, logged] of [
+    [STALL_BAD_GATEWAY, [UNAUTH_ENDING], true],
+    [STALL_BAD_GATEWAY, [UNAUTH_ENDING], false],
+    [STALL_KEYRING, [AUTH_EXPIRED_ENDING.slice(0, 15), AUTH_EXPIRED_ENDING.slice(15)], false],
+    [STALL_KEYRING, [AUTH_EXPIRED_ENDING], true],
+    // agy's generic ending, with the executor's 401 in its log (#formatAgentError)
+    [STALL_BAD_GATEWAY, ["\n⚠ Agent execution terminated due to error.\n"], false, EXECUTOR_401],
+  ]) {
+    await withKit({}, async (kit) => {
+      const said = await signInTurn(kit, { logged: glog(lines) + (logged ?? ""), chunks, stream, user: `stalled-${stream}-${chunks.length}` })
+      const label = JSON.stringify({ lines, chunks, stream })
+      assert.equal(said.status, 503, label)
+      assert.equal(said.type, "api_error", label)
+      assert.match(said.message, /didn't reach Google/, label)
+      assert.doesNotMatch(said.message, /oauth2|Bad Gateway|expiry/, "agy's own lines stay out of the message")
+      // magpie reads the sign-in from the head, which only a non-stream
+      // reply's status is (a stream's head is a 200)
+      if (!stream) assert.equal(said.signIn, "kept", label)
+      assert.equal(said.calls, 2, "tried once more on a fresh agy, as a 401 is")
+      assert.equal(kit.acpSpawns.length, 2)
+    })
+  }
+})
+
+test("a renewal that stalled as agy started keeps its first turn's sign-in (plugins#2310)", async () => {
+  await withKit({ sessionNewLog: glog(STALL_KEYRING) }, async (kit) => {
+    const said = await signInTurn(kit, { chunks: [UNAUTH_ENDING], stream: false, user: "stalled-at-start" })
+    assert.equal(said.status, 503)
+    assert.equal(said.signIn, "kept")
+  })
+})
+
+test("Google's refusal beside a stalled renewal, or a 401 with no stall in the turn's log, is still the sign-in ended (plugins#2310)", async () => {
+  for (const [logged, stream] of [
+    [glog([...STALL_KEYRING, GOOGLE_REVOKED]), false],
+    [glog([...STALL_BAD_GATEWAY, GOOGLE_REVOKED]), true],
+    [glog(["keyringAuth: loaded token, expiry=... expired=true"]), false],
+  ]) {
+    await withKit({}, async (kit) => {
+      const said = await signInTurn(kit, { logged, chunks: [UNAUTH_ENDING], stream, user: `refused-${stream}` })
+      assert.equal(said.status, 401, logged)
+      assert.equal(said.type, "authentication_error", logged)
+      assert.equal(said.signIn, null, logged)
+    })
+  }
+  // a stall an earlier turn of the same agy logged, and got past, is not
+  // this turn's
+  await withKit({}, async (kit) => {
+    let calls = 0
+    kit.defaultPrompt = async (agent) => {
+      calls++
+      if (calls === 1) {
+        fs.appendFileSync(agyLogOf(kit), glog(STALL_BAD_GATEWAY))
+        await agent.text("first ok")
+      } else {
+        await agent.text(UNAUTH_ENDING)
+      }
+      return { stopReason: "end_turn" }
+    }
+    const first = await readSse(await kit.request(baseBody({ metadata: { user_id: "stall-before" }, messages: [{ role: "user", content: "hello 1" }] })))
+    assert.equal(first.error, null)
+    const response = await kit.request(baseBody({
+      metadata: { user_id: "stall-before" },
+      messages: [
+        { role: "user", content: "hello 1" },
+        { role: "assistant", content: first.content },
+        { role: "user", content: "hello 2" },
+      ],
+      stream: false,
+    }))
+    assert.equal(response.status, 401)
+    assert.equal(response.headers.get("x-magpie-sign-in"), null)
+    assert.equal(kit.acpSpawns.length, 2, "the second turn ran on the first turn's agy, then once more on a fresh one")
   })
 })
 

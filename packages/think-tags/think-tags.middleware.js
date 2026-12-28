@@ -143,31 +143,37 @@ function stripWhole(t) {
   if (!open) return t
   const close = TAGS[open]
   const rest = t.slice(lead.length + open.length)
-  const [at] = findClose({ span: 0, fence: 0, mid: false }, rest, true, close)
+  const [at] = findClose({ span: 0, fence: 0, fenceCh: "", mid: false }, rest, true, close)
   return at < 0 ? t : rest.slice(at + close.length).replace(/^\s+/, "")
 }
 
 // findClose gives where close is first outside Markdown code in s, read
 // on from the pieces before (m: the open inline span's backticks, the open
-// fence's, and whether the line is past its leading spaces), or -1 and how
-// much of the end of s to hold back for the next piece: a close tag or a
-// run of backticks that may go on there. Unless last; then nothing is
-// held. An inline span is taken to end with its line, so a stray backtick
-// can't swallow the answer. magpie's mdCode (internal/gateway/chat.go).
+// fence's length and marker char, and whether the line is past its leading
+// spaces), or -1 and how much of the end of s to hold back for the next
+// piece: a close tag or a run of fence markers that may go on there.
+// Unless last; then nothing is held. An inline span is taken to end with
+// its line, so a stray backtick can't swallow the answer. magpie's mdCode
+// (internal/gateway/chat.go).
 function findClose(m, s, last, close) {
   for (let j = 0; j < s.length; ) {
     const c = s[j]
-    if (c === "`") {
+    if (c === "`" || (c === "~" && !m.mid && m.span === 0)) {
       let k = j
-      while (k < s.length && s[k] === "`") k++
+      while (k < s.length && s[k] === c) k++
       if (k === s.length && !last) return [-1, s.length - j]
       const n = k - j
       if (m.fence > 0) {
-        if (!m.mid && n >= m.fence) m.fence = 0
+        if (!m.mid && c === m.fenceCh && n >= m.fence) {
+          m.fence = 0
+          m.fenceCh = ""
+        }
       } else if (m.span > 0) {
-        if (n === m.span) m.span = 0
-      } else if (!m.mid && n >= 3) m.fence = n
-      else m.span = n
+        if (c === "`" && n === m.span) m.span = 0
+      } else if (!m.mid && n >= 3) {
+        m.fence = n
+        m.fenceCh = c
+      } else if (c === "`") m.span = n
       m.mid = true
       j = k
     } else if (c === "\n") {
@@ -192,10 +198,10 @@ function findClose(m, s, last, close) {
 // strip is a stream's text, a piece at a time, without a thinking block at
 // its start. Its state, by stream: inside the block (and the close tag it
 // waits for), text held back that may be the start of a tag (or, inside, a
-// run of backticks), whether the text has begun, and where the block is in
-// Markdown code.
+// run of backticks or tildes), whether the text has begun, and where the
+// block is in Markdown code.
 function strip(state, key) {
-  const st = state[key] || (state[key] = { inside: false, close: "", carry: "", begun: false, trim: false, code: { span: 0, fence: 0, mid: false } })
+  const st = state[key] || (state[key] = { inside: false, close: "", carry: "", begun: false, trim: false, code: { span: 0, fence: 0, fenceCh: "", mid: false } })
   return (piece) => {
     if (st.begun) return piece
     let s = st.carry + piece

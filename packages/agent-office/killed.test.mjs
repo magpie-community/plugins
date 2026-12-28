@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { readClaude, readCodex } from "./lib/readers.mjs"
-import { createScanner } from "./lib/scan.mjs"
+import { createScanner, sources } from "./lib/scan.mjs"
 
 const dir = import.meta.dir
 const fixture = (n) => readFileSync(join(dir, "test", "killed", n), "utf8")
@@ -132,4 +132,40 @@ test("an agent at work can't be cleared", () => {
   expect(a.status).toBe("executing")
   expect(M.clearable(a.status)).toBe(false)
   expect(M.agents({ sessions: [s] }, now, { cleared: { [a.key]: a.at + 1 } }).length).toBe(1)
+})
+
+test("WorkBuddy/CodeBuddy/Qoder mark livePartial while Claude stays strict (#2444)", () => {
+  const all = sources()
+  const claude = all.find((s) => s.agent === "claude" && s.live)
+  expect(claude?.livePartial).toBeFalsy()
+  for (const agent of ["workbuddy", "codebuddy", "qoder", "qoder-cn"]) {
+    const matched = all.filter((s) => s.agent === agent && s.live)
+    expect(matched.length).toBeGreaterThan(0)
+    for (const s of matched) expect(s.livePartial).toBe(true)
+  }
+})
+
+test("partial live folder: stale session json from another run never aborts a slow running task (#2444)", () => {
+  const now = Date.now()
+  const { h } = claudeHome("claude-sigterm.jsonl", TERM_ID, [{ pid: deadPid(), sessionId: "yesterday-cli-session" }], 60e3, now)
+  const src = [{ agent: "workbuddy", kind: "claude", root: join(h, "projects"), depth: 1, match: (n) => n.endsWith(".jsonl"), live: join(h, "sessions"), livePartial: true }]
+  const [s] = createScanner({ sources: src }).scan(now)
+  expect(s.id).toBe(TERM_ID)
+  expect(s.phase).toBe("thinking")
+})
+
+test("partial live folder: a session whose own process file died or vanished is still marked aborted", () => {
+  const now = Date.now()
+  // SIGKILLed: its own pid file stays on disk with a dead pid
+  const killed = claudeHome("claude-sigkill.jsonl", KILL_ID, [{ pid: deadPid(), sessionId: KILL_ID }], 60e3, now)
+  const killedSrc = [{ agent: "workbuddy", kind: "claude", root: join(killed.h, "projects"), depth: 1, match: (n) => n.endsWith(".jsonl"), live: join(killed.h, "sessions"), livePartial: true }]
+  expect(createScanner({ sources: killedSrc }).scan(now)[0].phase).toBe("aborted")
+
+  // SIGTERMed while watching: its own pid file was seen live, then removed
+  const termed = claudeHome("claude-sigterm.jsonl", TERM_ID, [{ pid: process.pid, sessionId: TERM_ID }], 60e3, now)
+  const termedSrc = [{ agent: "workbuddy", kind: "claude", root: join(termed.h, "projects"), depth: 1, match: (n) => n.endsWith(".jsonl"), live: join(termed.h, "sessions"), livePartial: true }]
+  const sc = createScanner({ sources: termedSrc })
+  expect(sc.scan(now)[0].phase).toBe("thinking")
+  rmSync(join(termed.h, "sessions", process.pid + ".json"))
+  expect(sc.scan(now + 1500)[0].phase).toBe("aborted")
 })

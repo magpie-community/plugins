@@ -21,8 +21,8 @@ things:
   "kind": "page",
   "community": true,
   "summary": {
-    "en": "A quota card wall with expiry tiers, daily/per-provider charts, 24h cache-hit and token curves, optional remote attribution and account detail. Runs its own zero-dependency local service reading this machine's Magpie usage data; optional remote attribution queries the configured remote magpie.",
-    "zh": "额度到期卡片墙 + 每日与 provider 用量图表 + 24 小时缓存命中与 token 曲线，可选远端归因与账号明细。自带零依赖本机服务，读本机 Magpie 用量数据；远端归因会查询所配置的远端 magpie。"
+    "en": "A customizable board for a second screen: quota cards with expiry tiers, daily/per-provider charts, 24h cache-hit and token curves, live routing (agent, model, provider, masked account) and privacy masking counts. Show, hide, reorder and resize each module; the layout is kept. Runs its own zero-dependency local service reading this machine's Magpie usage, trace and masking data; optional remote attribution queries the configured remote magpie.",
+    "zh": "适合放在副屏的可自定义看板：额度到期卡片墙、每日与 provider 用量图表、24 小时缓存命中与 token 曲线、正在路由（agent、模型、provider、打码的账号）与脱敏计数。每个模块可显隐、排序、调宽窄，布局会保存。自带零依赖本机服务，读本机 Magpie 用量、路由与脱敏数据；远端归因会查询所配置的远端 magpie。"
   }
 }
 ```
@@ -34,7 +34,7 @@ requires all three texts to match).
 ## README Pages row
 
 ```md
-| [page-usage-board](packages/page-usage-board) | Full usage board: quota cards with expiry tiers, daily and per-provider charts, 24-hour cache-hit and token curves, optional remote attribution and account detail | none (the page reads nothing through the bridge; its local service reads your usage.jsonl, magpie's usage/quota API, and — for optional remote attribution — your magpie config's provider key to query the configured remote magpie) |
+| [page-usage-board](packages/page-usage-board) | Customizable usage board: quota cards with expiry tiers, daily/per-provider charts, 24h cache-hit and token curves, live routing, privacy masking counts, optional remote attribution; show, hide, reorder and resize modules | none (the page reads nothing through the bridge; its local service reads your usage.jsonl, magpie's usage/quota/trace API, magpie's masking switches and daily masking counts, and — for optional remote attribution — your magpie config's provider key to query the configured remote magpie) |
 ```
 
 ## The packaging layout

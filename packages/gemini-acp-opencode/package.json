@@ -1,0 +1,49 @@
+{
+  "name": "@magpie-community/opencode-gemini-acp-auth",
+  "version": "0.1.3",
+  "description": "Google AI Plan (OpenCode) provider plugin for Magpie and OpenCode bridging local OpenCode CLI over ACP (opencode acp)",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "mcp-server.mjs",
+    "lib/",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/install.test.mjs test/anthropic.test.mjs test/accounts.test.mjs test/opencode-cli.test.mjs test/opencode2.test.mjs test/mcp-server.test.mjs test/mcp-http.test.mjs test/acp-session.test.mjs test/bridge-mock.test.mjs test/tool-schema.test.mjs test/media.test.mjs test/history.test.mjs test/session-ledger.test.mjs",
+    "test:unit": "node --test test/install.test.mjs test/anthropic.test.mjs test/accounts.test.mjs test/opencode-cli.test.mjs test/opencode2.test.mjs test/mcp-http.test.mjs test/tool-schema.test.mjs test/media.test.mjs test/history.test.mjs test/session-ledger.test.mjs",
+    "test:integration": "node --test test/mcp-server.test.mjs test/acp-session.test.mjs test/bridge-mock.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage test/anthropic.test.mjs test/accounts.test.mjs test/opencode-cli.test.mjs test/opencode2.test.mjs test/mcp-server.test.mjs test/mcp-http.test.mjs test/acp-session.test.mjs test/bridge-mock.test.mjs test/tool-schema.test.mjs test/media.test.mjs test/history.test.mjs test/session-ledger.test.mjs",
+    "test:stress": "node test/stress.mjs",
+    "test:stress:live": "node test/stress.mjs --live",
+    "test:live": "node test/live-e2e.mjs"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "acp",
+    "gemini"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/gemini-acp-opencode"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "magpie": {
+    "maxConcurrency": 3
+  }
+}

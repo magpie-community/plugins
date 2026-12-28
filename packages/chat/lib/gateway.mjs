@@ -57,7 +57,13 @@ function candidates(opts = {}) {
   };
   push(opts.gateway || process.env.MAGPIE_CHAT_GATEWAY);
   const addr = process.env.MAGPIE_ADDR;
-  if (addr && /^[\w.-]+:\d+$/.test(addr)) push("http://" + addr);
+  if (addr) {
+    // MAGPIE_ADDR 是 host:port，不是 URL。只有未指定地址（0.0.0.0 / [::]）换成回环；
+    // [::1] 是明确的 IPv6 回环，监听在 [::1] 的网关通常不在 127.0.0.1 上（#2051）。
+    // URL 里的 IPv6 字面量要带方括号，十六进制大小写都行（[FE80::1]，#2057）。
+    const text = String(addr).trim().replace(/^(0\.0\.0\.0|\[::\]):/, "127.0.0.1:");
+    if (/^(\[[0-9a-f:.]+\]|[\w.-]+):\d+$/i.test(text)) push("http://" + text);
+  }
   for (const u of configuredGateways()) push(u);
   push(DEFAULT_GATEWAY);
   return out;

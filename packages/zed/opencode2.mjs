@@ -246,9 +246,10 @@ export function wrapFetch(next, base, options) {
     }
     for (const [k, v] of Object.entries(strings(o.headers))) headers.set(k, v)
     const send = typeof o.fetch === "function" ? o.fetch : next ?? fetch
-    if (req && init.body === undefined) {
-      const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.text()
-      return send(url, { method: req.method, headers, body, signal: init.signal ?? req.signal })
+    if (req) {
+      const method = init.method ?? req.method
+      const body = init.body !== undefined ? init.body : method === "GET" || method === "HEAD" ? undefined : await req.text()
+      return send(url, { ...init, method, headers, body, signal: init.signal ?? req.signal })
     }
     return send(url, { ...init, headers })
   }

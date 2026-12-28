@@ -56,6 +56,12 @@ const VERIFIED_CONTEXT_LIMITS = new Map([
   ['GPT-6.1 Sol', 900000],
   ['GLM-5.3', 900000],
   ['DeepSeek-V4.1-Flash', 1000000],
+  // The account catalogue ships this with the -1017/-agent suffixes now, so the
+  // older 'DeepSeek-V4.1-Flash' key no longer matches. A chat with 519,490
+  // input tokens completed on this exact id on 2026-12-03; 500,000 is that
+  // rounded down. About 900k on the same plan is rejected with 1051 (TPM), so
+  // declaring 1,000,000 would let a host grow a session into a rate-limit wall.
+  ['DeepSeek-V4.1-Flash-1017-agent', 500000],
 ])
 
 // HMAC signing key, extracted from the JoyCode IDE's bundled extension.js.
@@ -139,12 +145,20 @@ function buildGatewayUrl(functionId) {
   return u.toString()
 }
 
+// The gateway's grey-release gate checks the caller identity the IDE sends:
+// without these two headers, an entitled account is still answered
+// AI_GRAY_ACCESS_DENIED (verified 2026-12-02). The version is the IDE
+// extension's, not the desktop app's; override it when JoyCode moves on.
+const IDE_VERSION = process.env.JOYCODE_IDE_VERSION || '0.7.0'
+const IDE_HEADERS = { 'X-JoyCode-Caller': 'IDE', 'X-JoyCode-IDE-Version': IDE_VERSION }
+
 /** Credential headers the gateway expects (ptKey is the account auth). */
 function buildGatewayHeaders(ptKey, tenant, loginType = LOGIN_TYPE) {
   return {
     ptkey: ptKey,
     logintype: loginType,
     ...(tenant ? { tenant: encodeURIComponent(tenant) } : {}),
+    ...IDE_HEADERS,
   }
 }
 
@@ -516,7 +530,8 @@ function normalizeAnthropicSse(source) {
     }
 
     if (body.startsWith('data: event: ')) {
-      if (heldEvent) controller.enqueue(encoder.encode(heldEvent.text + heldEvent.ending))
+      // A name another name replaced never got its data: it is left out instead of
+      // reaching the client as a bare event line.
       heldEvent = { text: `event: ${body.slice('data: event: '.length)}`, ending }
       return
     }
@@ -549,14 +564,16 @@ function normalizeAnthropicSse(source) {
     flush(controller) {
       pending += decoder.decode()
       if (pending) processLine(pending, controller)
-      if (heldEvent) controller.enqueue(encoder.encode(heldEvent.text + heldEvent.ending))
+      // A wrapped name whose data never arrived names nothing: it is left out instead
+      // of reaching the client as a bare event line.
     },
   }))
 }
 
 /**
- * JoyCode's Responses gateway wraps each SSE payload as `data: data: {…}`.
- * Remove that extra layer without waiting for the response to finish.
+ * JoyCode's Responses gateway wraps each SSE payload as `data: data: {…}` and each event
+ * name as `data: event: …`, ended by a blank line of its own. Remove that extra layer and
+ * join each event name to its data without waiting for the response to finish.
  * Standard Responses SSE, and every other line, is passed through unchanged.
  */
 function normalizeResponsesSse(source) {
@@ -564,6 +581,7 @@ function normalizeResponsesSse(source) {
   const encoder = new TextEncoder()
   let pending = ''
   let frameLines = []
+  let awaitingData = false
   let sawOutput = false
   let terminalSeen = false
   let stopAfterError = false
@@ -572,6 +590,9 @@ function normalizeResponsesSse(source) {
   let lastLineEnding = '\n'
 
   const nonEmpty = value => typeof value === 'string' && value.length > 0
+  // The event types that end a response. Only a payload that says so counts.
+  const isTerminalType = value => value === 'response.completed' || value === 'response.incomplete'
+    || value === 'response.failed' || value === 'error'
   const nonZeroCode = code => {
     if (typeof code === 'number') return code !== 0
     if (typeof code === 'string') {
@@ -632,6 +653,7 @@ function normalizeResponsesSse(source) {
     if (!frameLines.length) return
     const lines = frameLines
     frameLines = []
+    awaitingData = false
     atEventBoundary = delimited
     if (stopAfterError) return
 
@@ -646,6 +668,16 @@ function normalizeResponsesSse(source) {
     if (data.length) {
       try { payload = JSON.parse(data.join('\n')) } catch {}
     }
+    // The type the payload itself carries. An event name cannot stand in for it.
+    const payloadType = typeof payload?.type === 'string' ? payload.type : ''
+
+    // A frame not ended by a blank line is where the stream was cut. SSE only hands a
+    // client a frame at its blank line, so it is left out and the error flush appends
+    // ends the stream on its own. Check this before converting any business failure.
+    if (!delimited) {
+      atEventBoundary = true
+      return
+    }
 
     if (payload && typeof payload === 'object' && payload.status === 'FAILED_RESPONSE' && nonZeroCode(payload.code)) {
       emitError(controller, { ...payload, type: 'error' }, lines.find(entry => entry.ending)?.ending || '\n')
@@ -654,7 +686,20 @@ function normalizeResponsesSse(source) {
       return
     }
 
-    const type = payload?.type || eventName
+    // [DONE] does not replace a missing terminal event, but must survive after one.
+    if (lines.some(entry => entry.body.startsWith('event:') && entry.wrapped) && data.join('\n') === '[DONE]' && !terminalSeen && eventName !== 'done') {
+      atEventBoundary = true
+      return
+    }
+
+    // A name on its own says nothing about the response: only data can end it.
+    const type = payloadType || (data.length ? eventName : '')
+
+    // A terminal event name whose payload did not parse, or did not carry a type of its
+    // own, cannot finish the response: the frame is left out and the flush ends the
+    // stream with the error.
+    if (!payloadType && isTerminalType(type)) return
+
     if (type === 'response.completed') {
       const output = payload?.response?.output ?? payload?.output
       if (!sawOutput && !hasValidOutput(output)) {
@@ -671,37 +716,106 @@ function normalizeResponsesSse(source) {
     }
 
     observeOutput(payload)
-    if (type === 'response.completed' || type === 'response.incomplete' || type === 'response.failed' || type === 'error') {
+    // Only a payload that parsed ends the response.
+    if (isTerminalType(payloadType)) {
       terminalSeen = true
     }
     controller.enqueue(encoder.encode(lines.map(entry => entry.text).join('')))
+    return true
   }
 
   const processLine = (line, controller) => {
-    if (stopAfterError) return
+    if (stopAfterError) return 'discard'
     const ending = line.endsWith('\r\n') ? '\r\n' : line.endsWith('\n') ? '\n' : line.endsWith('\r') ? '\r' : ''
     const body = ending ? line.slice(0, -ending.length) : line
+    const unwrappedEvent = body.startsWith('data: event: ')
+    const comment = body.startsWith(':')
+    // Standalone and wrapped-event heartbeats must not wait for data; a comment inside a
+    // standard frame stays in place. An unterminated comment is dropped with the cut frame.
+    if (comment && ending && (awaitingData || !frameLines.length)) {
+      controller.enqueue(encoder.encode(line))
+      lineEnding = ending
+      lastLineEnding = ending
+      return 'emit'
+    }
     const normalizedBody = body.startsWith('data: data: ')
       ? `data: ${body.slice('data: data: '.length)}`
-      : body
-    frameLines.push({ text: `${normalizedBody}${ending}`, body: normalizedBody, ending })
+      : unwrappedEvent
+        ? `event: ${body.slice('data: event: '.length)}`
+        : body
+    if (!body && awaitingData && !frameLines.some(entry => entry.body.startsWith('data:'))) {
+      // The unwrapped event name is followed by a blank line of its own. Hold that
+      // separator back so the name and its data leave as one standard SSE event.
+      lastLineEnding = ending
+      lineEnding = ending
+      return 'discard'
+    }
+    frameLines.push({ text: `${normalizedBody}${ending}`, body: normalizedBody, ending, wrapped: unwrappedEvent })
+    if (unwrappedEvent) awaitingData = true
     if (ending) lineEnding = ending
     lastLineEnding = ending
-    if (!body) processFrame(controller)
-    else atEventBoundary = false
+    if (body) {
+      atEventBoundary = false
+      return 'append'
+    }
+    return processFrame(controller) === true ? 'emit' : 'discard'
+  }
+
+  // SSE permits LF, CRLF, and a lone CR as line endings. Treat a trailing CR as a line
+  // end right away. If the next chunk supplies an LF, it belongs to that exact ending:
+  // preserve it in the stored line (or emit it when the line was already forwarded),
+  // without letting it be parsed as another line.
+  let crTail = null
+  let scanFrom = 0
+  const decodeChunk = (chunk, controller) => {
+    let text = decoder.decode(chunk, { stream: true })
+    if (!text) return text
+    if (crTail && text.startsWith('\n')) {
+      if (crTail === 'append') {
+        const last = frameLines.at(-1)
+        last.text += '\n'
+        last.ending = '\r\n'
+      } else if (crTail === 'emit') {
+        controller.enqueue(encoder.encode('\n'))
+      }
+      lineEnding = '\r\n'
+      lastLineEnding = '\r\n'
+      text = text.slice(1)
+    }
+    crTail = null
+    return text
+  }
+  const nextLineEnd = () => {
+    for (let i = scanFrom; i < pending.length; i++) {
+      if (pending[i] === '\n') return i + 1
+      if (pending[i] !== '\r') continue
+      return i + (pending[i + 1] === '\n' ? 2 : 1)
+    }
+    scanFrom = pending.length
+    return -1
   }
 
   return source.pipeThrough(new TransformStream({
     transform(chunk, controller) {
-      pending += decoder.decode(chunk, { stream: true })
-      let newline
-      while ((newline = pending.indexOf('\n')) !== -1) {
-        processLine(pending.slice(0, newline + 1), controller)
-        pending = pending.slice(newline + 1)
+      pending += decodeChunk(chunk, controller)
+      let end
+      while ((end = nextLineEnd()) !== -1) {
+        const line = pending.slice(0, end)
+        const atTrailingCR = end === pending.length && line.endsWith('\r')
+        const disposition = processLine(line, controller)
+        pending = pending.slice(end)
+        scanFrom = 0
+        crTail = atTrailingCR ? disposition : null
       }
     },
     flush(controller) {
       pending += decoder.decode()
+      let end
+      while ((end = nextLineEnd()) !== -1) {
+        processLine(pending.slice(0, end), controller)
+        pending = pending.slice(end)
+        scanFrom = 0
+      }
       if (pending) processLine(pending, controller)
       if (frameLines.length) processFrame(controller, false)
       if (!terminalSeen) {

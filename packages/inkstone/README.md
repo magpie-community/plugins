@@ -27,14 +27,20 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 
 | 方式 | 做什么 | 产出 |
 |---|---|---|
-| **浏览器登录（推荐）** | **零提示**：点一下就直接开窗。用**插件自己的专用浏览器 profile** 打开控制台，你在里面登录（密码 / 短信 / 扫码），登录完成后自动创建 `ink-*` API Key。**所有平台插件都自己判断登录完成并自动关窗**（Windows 读窗口标题；macOS / Linux 轮询专用 profile 的 cookie 存储，看到控制台会话就关窗——Chrome 约每 30 秒才把 cookie 写盘，所以通常在登录完成后**半分钟内**关窗，不必手动关闭，开着也行）。之后的续期/重登都静默完成 | 额度 + 模型 |
+| **浏览器登录（推荐）** | **先选浏览器**：装了两个及以上浏览器时会先问用哪个（Edge、Chrome、Chromium、Brave、Thorium，Edge 优先）；窗口在**每次新建的一次性干净 profile**里打开（不带任何已登录账号的凭据，登录谁就是谁），你在里面登录（密码 / 短信 / 扫码），登录完成后自动创建 `ink-*` API Key。**所有平台插件都自己判断登录完成并自动关窗**（每个平台都轮询 profile 的 cookie 存储，看到控制台会话就关窗——浏览器约每 30 秒才把 cookie 写盘，所以通常在登录完成后**半分钟内**关窗，不必手动关闭，开着也行；Windows 还读窗口标题，窗口先到过登录/认证页、又回到控制台才算登录完成）。登录完成后这份新 profile 接管静默续期 | 额度 + 模型 |
 | **浏览器登录 + 复用已有 Key** | 同上，但开窗前会先问一句要不要粘贴现有 Key（留空则新建） | 额度 + 模型 |
 | **仅 API Key** | 只粘贴 Key；`GET /v1/models` 探活 | 只有模型 |
-| **API Key + 控制台 token** | 粘贴 Key，再粘贴 `uaa-token=…` 那一项（DevTools → Application → Cookies，复制整条 `uaa-token=…` 即可，插件只取值） | 额度 + 模型 |
+| **API Key + 控制台 token** | 粘贴 Key，再粘贴 `uaa-token=…` 那一项（DevTools → Application → Cookies，复制整条 `uaa-token=…` 即可，插件只取值）。**没有静默续期**：粘贴的 token 没有浏览器 SSO 会话，到期后重登或再粘 | 额度 + 模型 |
 
-> 浏览器登录需要本机装有 Microsoft Edge、Google Chrome 或 Chromium（可以用 `MAGPIE_INKSTONE_BROWSER` 指定路径）。Safari 用不了：插件要在单独的浏览器 profile 里登录，Safari 不支持。没有这些浏览器时，选「仅 API Key」，或「API Key + 控制台 token」（token 可以从任何浏览器里复制，包括 Safari）。
+> 浏览器登录需要本机装有 Microsoft Edge、Google Chrome、Chromium、Brave 或 Thorium（标准安装位置：Windows 上是 Edge、Chrome、Brave、Thorium；macOS / Linux 上是 Edge、Chrome、Chromium、Brave、Thorium；可以用 `MAGPIE_INKSTONE_BROWSER` 指定路径）。Safari 用不了：插件要在单独的浏览器 profile 里登录，Safari 不支持。没有这些浏览器时，选「仅 API Key」，或「API Key + 控制台 token」（token 可以从任何浏览器里复制，包括 Safari）。
 >
 > 不读、不动你日常浏览器的任何数据：Edge/Chrome 136+ 禁止在默认用户目录上开调试端口，而且把真实 profile 从别的路径打开会清掉端砚登录态。插件的专用 profile 是唯一可行且安全的地方。
+
+### 外部 Chromium（CDP）
+
+在宿主进程设置 `INKSTONE_BROWSER_CDP=http://127.0.0.1:9222` 后，两种浏览器登录方式都会在专用 Chromium 中为每个账号打开隔离标签页。插件不使用默认上下文。调试端口请绑定回环地址，跨主机连接请使用 SSH 隧道。支持 HTTP(S) 和 WS(S) 地址，地址中不得包含用户名或密码。
+
+启用 `keep_sign_in` 后，控制台令牌临近过期时，插件在该账号的上下文中续期。Chromium 重启后，插件在新上下文中恢复已保存的 `uaa-token`，再打开控制台。只有令牌更新且 `users/validate` 确认账号身份匹配时，才保存令牌和新上下文 ID。失败时插件清理新上下文；旧令牌过期后请重新登录。取消设置该变量不会为 CDP 账号启动本机浏览器。
 
 账号的 Key 上限是 10 把，所以本插件建的 Key 名字是
 `ink-<host>-<account>-<random>`（18 字符），清理只碰这个前缀，**手动建的 Key
@@ -43,9 +49,21 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 ### 登录态复用与续期
 
 `uaa-token` 是网页登录态，不是 OAuth refresh token；平台前端没有 refresh
-逻辑。插件默认保留一个**专用浏览器 profile**，快过期时用 headless 打开控制台
-页面**静默续期**（SSO 会话还在就会换新 cookie）。关掉 `keep_sign_in` 就改成
-一次性 profile：登录完删除，过期后手动重登。
+逻辑。控制台的 SSO 会话**每个浏览器 profile 只有一份**：账号 B 登录落地就会
+顶掉 profile 里账号 A 的会话——所以插件的**登录窗口永远用一次性干净
+profile**（互不干扰，加新账号不用先登出），登录成功后这份 profile 接管
+**静默续期**：快过期时 headless 打开控制台页面（SSO 会话还在就会换新
+cookie）。
+
+由此的归属规则：**静默续期只服务最后一次浏览器登录的账号**。更早登录的
+账号 token 到期后需要重新走一次浏览器登录（续期读到别人的会话时会如实
+点名并停止，不会把别人的 token 写进你的账号）。「API Key + 控制台 token」
+粘贴登录的账号没有浏览器会话，从一开始就没有静默续期。
+
+续期失败后，这个账号 15 分钟内不再开浏览器，之后每失败一次间隔翻倍，
+最长 4 小时；SSO 会话本身没了（停在登录页），就不再续期，额度卡片提示
+重新登录。关掉 `keep_sign_in` 就改成一次性 profile：登录完删除，过期后
+手动重登。
 
 ## 模型
 
@@ -55,7 +73,7 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 - `GET /v1/models`（API Key）：这个 Key 真能调用的模型；
 - `GET /api/tokenplan/v1/public/models`（无需登录）：上下文、输入类型、能力、价格。
 
-决策模型 `intern-decision-4b` 只支持 SystemOne，不是聊天接口，不列入。
+决策模型 `intern-decision-4b`（SystemOne）不是聊天接口，不进聊天清单。插件把它登记为决策模型（`decides`），magpie 用它做路由组的 classifier，或决定路由组的模型与思考档。插件把 `{baseURL}/systemone` 转给端砚的 `/v1/systemone`，补上 noul 题的 criteria（缺了端砚会拒绝，依据是第三方接入的实测），并把 choice 的 choices 数组转成 criteria 对象。
 **不做思考强度档位**：平台明确不支持通过请求参数开启/关闭/调整思考强度
 （实测依据：2026-11 在免费三模型 `Agents-A1 / intern-s2 / Sage-A1.5` 上，
 `reasoning_effort: "high"`、`reasoning.effort: "high"`、
@@ -65,21 +83,27 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 **免费标记与倍率（magpie 专有展示字段，OpenCode 忽略）：**
 
 - `free: true`：接口价（输入与输出）都是 0 的模型——与控制台自己的免费判定
-  一致。目前是 `Agents-A1 / Atria-Dawn / Sage-A1.5 / intern-s2` 四个。
+  一致。2026-12 起书生与 Atria 系列都已标价，目前没有免费模型。
 - `rate`：**推导值**，不是平台的官方倍率（平台没有倍率概念，只有"墨点/百万
-  token"的绝对价）。归一化口径：**1000 墨点/1M 输入 token = x1**——qwen3.8-27b x0.8、deepseek-v4.1-flash-1017 x1、minimax-m3 x2.1、kimi-k2.6 x6.5、glm-5.3 x8。
+  token"的绝对价）。归一化口径：**1000 墨点/1M 输入 token = x1**，保留三位有效数字——书生-A1.5 x0.004、书生-S2.1-Flash x0.008、书生-A1.5-Taiyi x0.032、Atria-Dawn x0.08、qwen3.8-27b x0.8、deepseek-v4.1-flash x1、glm-5.3 x8、kimi-k3.1-pro x13。
   免费模型不设 rate（magpie 的 `rate: 0` 表示"未提供"，不是免费）。rate 不参与
   计费，平台实际按 token 扣墨点。
+- 价格从哪来：两者都只按控制台的公共模型接口
+  （`GET /api/tokenplan/v1/public/models`，无需登录）现算，插件里不写死任何
+  价格。每次 magpie 列模型时用它，10 分钟内读过就用读过的那份；读失败沿用上次
+  读到的价格。还没读到过时（冷启动、登录前），价格算未知，不标免费也不标倍率。
 
 ## 图片与限制
 
-平台对**单次请求里的图片**有硬性限制（2026-11 实测六个模型一致：免费
-`Agents-A1 / intern-s2 / Sage-A1.5` 与付费 `deepseek-v4.1-flash / qwen3.8-27b /
-kimi-k2.6` 全部相同）：
+平台对**单次请求里的图片**有硬性限制。体积与格式是 2026-11 早期在免费
+`Agents-A1 / intern-s2 / Sage-A1.5` 与付费 `deepseek-v4.1-flash /
+qwen3.8-27b / kimi-k2.6` 六个模型上一致的观察；张数 100 是**本地预检门槛**，
+依据 [#1303](https://github.com/magpie-community/plugins/issues/1303) 报告人在
+`Sage-S2.1-Flash` 上的实测（2026-11-18：9 张和 100 张内联被接受）：
 
 | 限制 | 数值 |
 |---|---|
-| 单请求图片张数 | ≤ **8** 张（base64 与 URL 引用都计入） |
+| 单请求图片张数（本地预检） | ≤ **100** 张（base64 与 URL 引用都计入） |
 | 单张图片体积 | ≤ **10 MB** |
 | 单请求图片总体积 | ≤ **40 MB** |
 | 支持的格式 | PNG / JPEG / WebP / GIF / BMP（SVG 等被拒） |
@@ -88,9 +112,9 @@ kimi-k2.6` 全部相同）：
 11 MB 的 base64 对应约 8.2 MB 原图，是放行的；16 MB 的 base64 对应约 12 MB
 原图，会被拒）。
 
-这些限制是**每请求**的、基于请求内容本身的——新会话、重试、换 Key 都绕不开。
-图片一旦进了会话历史，之后的每一轮请求都带着它们：超限后这个会话在这个
-平台上就持续失败，直到历史里不再引用那么多图片。
+这些限制是**每请求**的、基于请求内容本身的——重试、换 Key 都绕不开。张数
+按本次请求实际带上的图片算，重新发送的历史消息里的也算：只要后续请求仍带
+超过 100 张，这个会话就一直失败。去掉旧图片，或开一个图片更少的新会话即可。
 
 ### 超限预检
 
@@ -100,13 +124,14 @@ permitted: …`）。magpie 对这种错误的处理是**问组里的下一个�
 不休息、不计失败——也就是说，如果你把端砚放进一个多模型的组，图片超限的
 请求会自动落到组里别的模型上，任务不中断；端砚单独使用时，你会看到一条
 说明清楚原因（几张图、多大、超了哪条）的错误，而不是平台那句读不出来的
-原话。拒绝消息是中英双语的：英文主干给 magpie 匹配，中文括号给人看。
+原话。拒绝消息是中英双语的：英文主干给 magpie 匹配，中文括号给人看；张数
+超限时会提示开一个图片更少的新会话。
 
 ### 错误码对照
 
 | 端砚错误 | 含义 | 插件的处理 |
 |---|---|---|
-| `invalid_media` + "too many images in request" | 超过 8 张 | 预检拦下，不会到达平台；万一到达（如历史边缘竞态），翻译成形状错误 |
+| `invalid_media` + "too many images in request" | 上游模型拒绝了张数（它的门槛可能低于 100） | 预检拦下超过 100 的请求；万一到达，翻译成形状错误 |
 | `invalid_media` + "inline image exceeds configured byte limit" | 单张超 10 MB | 同上 |
 | `invalid_media` + "cumulative image bytes exceeded …" | 总量超 40 MB | 同上。注意这条平台原话里的 "exceeded" 会让 magpie 误判成「额度用尽」从而休息好账号——插件翻译后的文案避开了这些词 |
 | `invalid_media` + "unsupported media type" | 格式不支持（如 SVG） | 预检拦下 |
@@ -130,7 +155,8 @@ permitted: …`）。magpie 对这种错误的处理是**问组里的下一个�
 控制台首页加载时会 `POST /users/free-grant` 领当月免费墨点（幂等，没有按钮）。
 本插件**不再自动调用这个接口**；改由 magpie 的 `auth.checkin` 钩子承接：
 只有你在 magpie 里为该供应商的「签到」开启时，magpie 才会每天执行一次（幂等，
-已领取返回 `done`）。未绑定手机号返回 `ineligible`，卡片不会因此报错。
+已领取返回 `done`）。未绑定手机号，或平台没有给这个账号发放（`has_received` 为
+`false`，原因取自 `grant_check.reason`）时返回 `ineligible`，第二天再问，卡片不会因此报错。
 
 ## 安装
 
@@ -153,6 +179,8 @@ magpie plugin add @magpie-community/opencode-inkstone-auth
 
 插件不把 token 写到任何其他地方；这个 profile 只用于登录/续期，删掉它只是
 退出登录态，不影响 auth.json 里的 Key。
+
+CDP 登录不创建本机浏览器配置。账号仍保存 API Key 和 `uaaToken`，`metadata.browserContextId` 只记录隔离上下文 ID。
 
 ## OpenCode 2.x
 
@@ -185,11 +213,13 @@ MIT
 Unofficial. One console sign-in gives both the ink credits (balance, 5-hour and
 7-day windows, credit packs) and the plan's models over OpenAI Chat Completions.
 
-Four sign-in methods produce the same `intern-inkstone` account: a **zero-prompt
-browser sign-in** (one click opens the plugin's own browser profile; the plugin
-watches for the console session — the window title on Windows, the profile's
-cookie store elsewhere, where Chrome flushes cookies on a timer, so the window
-closes within about half a minute — and closes it itself, then creates an `ink-*``
+Four sign-in methods produce the same `intern-inkstone` account: a **browser
+sign-in that asks which installed browser to open when two or more of Edge,
+Chrome, Chromium, Brave and Thorium are present** (one click opens the plugin's own browser profile; the plugin
+watches for the console session — the profile's cookie store, where the browser
+flushes cookies on a timer, so the window closes within about half a minute, and on
+Windows also the window title, back on the console after the sign-in page — and
+closes it itself, then creates an `ink-*``
 API key), the same browser sign-in with an
 optional pasted key to reuse, API key only (models, no credit card), and API key
 + console token (pasted `uaa-token=…`, models and card). The sign-in window
@@ -200,21 +230,43 @@ Pruning (default on) touches only that prefix of this machine's and account's
 keys, keeps the newest two and always the key created on this sign-in; manual
 keys are never deleted. A dedicated browser profile keeps the console session
 for silent renewal (`keep_sign_in`, default on); off, each login's profile is
-deleted and an expired token needs a manual sign-in.
+deleted and an expired token needs a manual sign-in. A renewal that fails
+opens no browser for that account for 15 minutes, then twice as long after
+each failure in a row, up to 4 hours; one that finds the SSO session gone
+stops until the account signs in again or a new token is pasted.
 
-The platform caps the pictures of one request: at most **8** (base64 and URL
-references both count), **10 MB** per picture and **40 MB** together, measured
-in decoded image bytes, not base64 characters (base64 grows by 4/3). The formats
-taken are PNG, JPEG, WebP, GIF and BMP. The caps are per request and content
-based: once a session's history carries too many pictures, every later turn
-fails the same way on this platform.
+### External Chromium (CDP)
+
+Set `INKSTONE_BROWSER_CDP=http://127.0.0.1:9222` to use a dedicated external Chromium for both browser sign-in methods. Keep the debugging port on loopback or use an SSH tunnel. The endpoint may use HTTP(S) or WS(S) without embedded credentials. Each account uses an isolated tab and context. The plugin leaves the default context alone.
+
+With `keep_sign_in` enabled, renewal runs when the console token nears expiry. After Chromium restarts, the plugin restores the saved `uaa-token` in a new context before opening the console. It saves the new context ID and token only after the token changes and `users/validate` confirms the original account. On failure it discards the new context. Sign in again if the old token expires. Unsetting the endpoint never launches a local browser for these accounts.
+
+The platform caps the pictures of one request. The sizes and formats are the
+earlier (2026-11) observations, which agreed across six models — the free
+`Agents-A1 / intern-s2 / Sage-A1.5` and the paid `deepseek-v4.1-flash /
+qwen3.8-27b / kimi-k2.6`. The count of 100 is the **local preflight** threshold,
+based on the [#1303](https://github.com/magpie-community/plugins/issues/1303)
+reporter's measurement on the official endpoint with `Sage-S2.1-Flash`
+(2026-11-18: 9 and 100 inline pictures accepted):
+
+- at most **100** pictures (base64 and URL references both count);
+- **10 MB** per picture and **40 MB** together, measured in decoded image bytes,
+  not base64 characters (base64 grows by 4/3);
+- PNG, JPEG, WebP, GIF and BMP are taken.
+
+The caps are per request and content based — a retry or another key changes
+nothing. The count covers the pictures the request actually carries, including
+resubmitted history: the conversation keeps failing only while a later request
+still carries more than 100. Leave the old pictures out, or start a new
+conversation with fewer pictures.
 
 The plugin checks those caps **before** the request leaves and refuses an over-
 the-cap one locally, in the shape magpie reads as "this request's shape is
 refused" (400 + "extra inputs are not permitted: …"): magpie asks the group's
 next member, and this one rests nobody and counts no failure — in a model group
 the task moves on; alone, you get a bilingual message saying which cap the
-request passed and by how much. The plan's own image refusals, which magpie
+request passed and by how much (a count refusal also points to a new
+conversation with fewer pictures). The plan's own image refusals, which magpie
 would misread (its "cumulative image bytes exceeded …" hits magpie's quota words
 and would rest a healthy account), are translated to the same shape; the plan's
 own wording never reaches the response body. Inline images missing a `detail`
@@ -223,15 +275,26 @@ stripped from the body (one live check on the free models: each of
 `reasoning_effort`, `reasoning.effort` and `thinking.type` was answered 200 and
 left the output unchanged — an observation, not a promise for every model).
 
-`intern-decision-4b` is a SystemOne decision model, not a chat candidate. The
-plan takes no reasoning-effort controls (it silently ignores them), so the
+`intern-decision-4b` is a SystemOne decision model, not a chat candidate. It is
+listed as a decision model (`decides`); magpie uses it as a routing group's
+classifier or to pick its model and effort. The plugin forwards
+`{baseURL}/systemone` to `/v1/systemone`, fills the criteria a noul question needs
+(the platform rejects it without them, per a third-party integration), and turns
+a choice's `choices` array into the criteria object. The plan takes no
+reasoning-effort controls (it silently ignores them), so the
 plugin strips those fields. `free` marks the models the console prices at zero;
 `rate` is a derived display multiplier against 1000 ink points per 1M input
-tokens, not the platform's own (the platform has none).
+tokens, to three significant digits (书生-A1.5's 4 is x0.004), not the
+platform's own (the platform has none). Both are worked out from the
+console's public models page on every listing (read again after 10
+minutes; a failed read keeps the last prices); nothing in the plugin
+holds a price, so before the page is first read a model has neither.
 
 The daily free ink points (`POST /users/free-grant`) run through magpie's
 check-in hook when you turn it on, once a day, idempotent; an account without a
-bound phone number reports `ineligible`.
+bound phone number, or one the platform grants nothing (`has_received: false`,
+with `grant_check.reason` as why), reports `ineligible` and is asked again the
+next day.
 
 ## License
 

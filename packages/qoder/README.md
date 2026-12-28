@@ -6,10 +6,11 @@ accounts exist only on their own:
 
 | Provider id | Site | Accounts | Plugin export |
 |---|---|---|---|
-| `qoder` | qoder.com (international) | Google, GitHub or email | `QoderAuthPlugin` |
+| `qoder` | qoder.com (international) | Personal and [Enterprise](#qodercom-enterprise) accounts, with Google, GitHub or email | `QoderAuthPlugin` |
 | `qoder-cn` | qoder.cn ([Qoder CN](#qoder-cn)) | Alibaba Cloud or phone number | `QoderCNAuthPlugin` |
 | `qoder-team` | qoder.com.cn ([Qoder Teams](#qoder-teams)) | a Teams member: phone, email or the organization's SSO | `QoderTeamAuthPlugin` |
 | `qwenwork` | gateway.qwenwork.cn ([QwenWork](#qwenwork-千问办公)) | phone number or email | `QwenWorkAuthPlugin` |
+| `qwenwork-intl` | qwenwork.ai ([QwenWork Intl](#qwenwork-intl)) | phone number, email or SSO, through the desktop app's device sign-in | `QwenWorkIntlAuthPlugin` |
 | `qwenwork-enterprise` | the enterprise's own domain ([QwenWork](#qwenwork-千问办公)) | email OTP or enterprise SSO | `QwenWorkEnterpriseAuthPlugin` |
 
 What follows is about `qoder`. Qoder CN works the same way on its own
@@ -66,9 +67,9 @@ Refreshing:
   models and usage need it; magpie saves the new pair. OpenCode doesn't
   call that hook: there the job token is refreshed 5 minutes before it runs
   out, before a request, and the new pair is saved straight away.
-- Only one refresh runs at a time. A request that reads the sign-in before
-  magpie saved a renewal uses the renewed pair, and a renewal handed a pair
-  a request already spent gives what that request got.
+- Only one refresh runs at a time per account. A request that reads the
+  sign-in before magpie saved a renewal uses the renewed pair, and a renewal
+  handed a pair a request already spent gives what that request got.
 - A job token's end is what Qoder says: `expire_time` or `expires_at` (a
   date, or an epoch in seconds or milliseconds), then `expires_in`
   (milliseconds), then a day.
@@ -77,13 +78,15 @@ Refreshing:
   or another process renewed it meanwhile, else after one refresh, under the
   same lock. A token renewed less than 5 minutes ago and refused again isn't
   renewed again; the refusal is the answer.
-- A model Qoder serves that the account's listing has off or leaves out is
+- A subscription model the account's listing has off or leaves out is
   asked for the same way: the job token is renewed once (or the pair saved
   since is used) and the list read again, before the request is answered
   `unknown or disabled model`. On a job token Qoder no longer honours in
   full, the listing can have only the free models on (#484). The same
-  5-minute rule holds, and an id Qoder has never served is said unknown at
-  once, with no renewal.
+  5-minute rule holds. On a listing with organization models, only a
+  subscription model explicitly listed off triggers this check. A free-only
+  view on qoder.com can hide the whole organization catalog, so a first
+  chat with a saved key checks that view once, just as the model list does.
 - The account's model list (what magpie and its agents see) is read the
   same way (since 0.2.52): a listing with every model that costs credits
   off and the free ones on, which is what Qoder CN answers a caller it
@@ -133,7 +136,29 @@ itself.
     (since 0.2.22, #277): Qoder refuses a whole request with a result that
     answers no call before it. A result with no call left to answer goes
     as text in the user's turn.
-  - Your tools become Qoder's native function tools.
+  - Your tools become Qoder's native function tools. A model that
+    refuses a tool's schema for a `$ref` in it (Qoder CN's
+    `oa_qwen-plus-main`: "Execution failed: illegal ref") is asked again,
+    and is sent later requests that way from the start (#2887). A property
+    that is itself named `$ref`, as in SigNoz's dashboard tools, is what
+    that model refuses: the key is said in its object's description
+    instead, so the model can still write it (since 0.2.114). If it refuses
+    again, what each `$ref` names is put in its place (since 0.2.113); one
+    that names nothing in the schema, or a definition it is itself inside
+    of, is left out. Every other model gets the schema as your client
+    wrote it.
+  - A structured output (`response_format`, which magpie also makes of
+    Responses' `text.format` and Anthropic's `output_config.format`)
+    reaches the model (since 0.2.86, #1854). Qoder's request has no field
+    for it; its own CLI asks for a schema with a `StructuredOutput` tool the
+    model must call once, and so does the plugin: a `json_schema` of an
+    object, on a request with no tools of its own, goes as that one tool,
+    required, and its call's arguments come back as the answer's
+    `content`, finished `stop`, streamed or not. Text the model writes
+    beside the call is dropped; with no call, its text is the answer. With
+    tools of your own, a schema that isn't an object's, or `json_object`,
+    the format is said at the end of the system prompt ("Respond with a
+    single JSON value and nothing else, matching this JSON schema: …").
   - A call the client sent without an id gets one made from its turn, its
     place and its arguments, so it goes out the same on every request.
 - It marks the prompt for Qoder's cache as Qoder's own client does (since
@@ -173,14 +198,19 @@ itself.
   - an MD5 signature;
   - the machine id and the client's headers.
   - `Cosy-Version`: the worker runtime version that Qoder's desktop app
-    ships (1.1.96-hotfix.8 in app 0.5.20, since 0.2.75, #1560; before
-    that 1.1.69 in app 0.4.8, from 0.2.23, #281), because
+    ships (1.1.107-hotfix.5 in app 0.6.8, since 0.2.100, #2186; before
+    that 1.1.102-hotfix.6 in app 0.6.6, from 0.2.93, #2186,
+    1.1.96-hotfix.8 in app 0.5.20, from 0.2.75, #1560, and 1.1.69 in
+    app 0.4.8, from 0.2.23, #281), because
     `Cosy-ClientType` says the desktop app.
 
 **Reading the reply**
 
 - Qoder's SSE comes back as a chat completion, streamed or not, with
   reasoning and usage.
+- The credits Qoder charged the request (its usage's `credits`, after any
+  discount) go to magpie as `usage.credit`, which the Usage page shows on
+  the request's row (since 0.2.97). A usage that names none says none.
 - Tool calls Qoder writes as XML or JSON in its text become tool calls.
   Tool calls it sends the OpenAI way keep Qoder's id.
 - Two calls sent the OpenAI way at one index, each with its own id, are
@@ -212,7 +242,11 @@ itself.
 | What Qoder says | What the request returns |
 |---|---|
 | A refused sign-in (no code, or code 105) | 401 |
+| The qoder.com account or organization changed during a retry | 409; refresh the model list and select a model for the current account |
 | A quota (codes 110, 112–119, 122) | 429 |
+| An upstream model quota (Qoder 101400 with `upstream_code: insufficient_quota`) | 429 with the upstream message and `insufficient_quota`; the sign-in is kept |
+| A used-up allowance in words with a 401 or 403 ("Daily allowance exhausted…", since 0.2.95, #2332) | 429 with Qoder's words; the sign-in kept and not renewed |
+| A model's free use for the day spent, Qoder offering to go on with Credits (codes 145, 146; since 0.2.96, #2332) | 429 with Qoder's words. With the provider's **Continue with Credits** switch on (off unless you turn it on), the request is sent once more with `Cosy-Paid-Confirmed: true`, as Qoder's Continue does, and that request can spend Credits; asked again, 429. Qoder and Qoder CN |
 | A model the account's listing has off while its usage says no credits are left (since 0.2.64, #880) | 429 usage limit reached, with the credits used and the model; a model off with credits left, or whose usage can't be read, stays 400 `unknown or disabled model`, and an id Qoder never served is that 400 at once |
 | Busy or queued for the model (code 10605) | Since 0.2.28 the request waits in Qoder's queue as Qoder's client does (below), then is sent again; since 0.2.62 a streamed request is answered 200 at once and kept alive with SSE comments for up to an hour (since 0.2.71, 5 minutes when the queue hasn't moved with nothing ahead), its outcome in the stream; past the wait, 503 with `Retry-After` from Qoder's `retryAfterSeconds` (30s when it gives none). Since 0.2.40, when magpie has another candidate after this request (`x-magpie-fallback: 1`), the 503 comes at once, saying the queue and how many are ahead, and magpie asks the next. The sign-in is untouched |
 | Qoder's content safety check refusing the conversation (an HTTP 406 such as "Session blocked, Please clear context try again", or code 406) | Since 0.2.82, 400 with error type `content_filter` and code 406, Qoder's words first: magpie reads it as a refusal of the content, asks the next candidate as its refusal setting allows, and rests no account. The plugin asks Qoder once, and the sign-in is untouched |
@@ -223,6 +257,47 @@ itself.
 | A failure after the answer has started | The stream ends with an error |
 
 ## Models
+
+### Qoder.com Enterprise
+
+Since 0.2.104, **Qoder** (`qoder`) lists both personal and Enterprise
+models. Run `magpie provider refresh qoder` with your existing sign-in,
+then select the organization's model. A saved personal ID such as `dfmodel`
+can differ from the organization's key even when both entries are called
+DeepSeek-Flash.
+
+The plugin appends the enabled `organization` entries in `byok_enterprise`
+to `app` and `chat`, which can both be empty. A key already in either scene
+keeps that scene's settings. Each request uses the selected key, source and
+format, plus `enterprise_model_id` when the entry supplies it. On an
+organization's sign-in an empty list clears old picks from the catalog; a
+personal sign-in with nothing on (a Free account whose credits are spent)
+lists the plugin's declared models, named, as before 0.2.104 (since
+0.2.108, #2704). A failed read keeps the last list for that sign-in when
+available.
+
+Device and PAT sign-ins keep the organization ID and name from user info
+to separate cached catalogs. Existing sign-ins pick them up at the next
+regular token renewal. If a chat renewal finds a different organization,
+refresh the list and select a model again. The account ID stays the same.
+
+Run `magpie quota refresh qoder` to see **Shared credits**. The Enterprise
+usage page returns a link, so the plugin reads `/api/v2/quota/usage` with
+the same sign-in. `orgResourcePackage` gives the shared allowance even when
+`userQuota` is zero. If the extra read fails, the card still shows the
+Enterprise plan.
+
+magpie counts organization models against this allowance even when Qoder
+marks them `is_free`. On a mixed account, [free personal models](#free-models-when-the-credits-run-out)
+can still run after the credits are spent.
+
+magpie shows the organization's reference rate beside each model. The
+plugin prefers `price_factor` or `priceFactor`, then an active discount,
+then the badge in the description (`【0.4X】` or `[0.4X]`). These rates
+refresh with the model list. The Usage page shows the actual credits Qoder
+reports for each request.
+
+### Model names and capabilities
 
 Chat responses report the display name from the same model-list entry
 used to build the request, in both JSON completions and every SSE chunk
@@ -266,11 +341,12 @@ there), which is only what a request naming no window gets. A model listed
 with no windows keeps `max_input_tokens`.
 
 The `config` hook declares the list as it was on 2026-09-30, with the
-app's Fast from 2026-10-12:
+app's Fast from 2026-10-12 and `qmodel_latest` named Qwen4-Max (its GA,
+2026-11-21):
 
 - Ultimate, Fast, Performance, Efficient
 - Sonus, Cantus
-- Qwen3.8-Max, Qwen3.8-Flash, Qwen3.7-Max, Qwen3.7-Plus
+- Qwen3.8-Max, Qwen3.8-Flash, Qwen4-Max, Qwen3.7-Plus
 - Kimi-K3, Kimi-K2.8-Preview
 - GLM-5.3, GLM-5.3-Flash
 - DeepSeek-V4-Pro, DeepSeek-Flash
@@ -491,6 +567,26 @@ A sign-in reads the user info, and a renewal reads it again (outside the token l
 so an account stored by an earlier version shows the phone on the card at its next
 renewal. A failed read changes nothing and never costs a sign-in.
 
+## Free credits (since 0.2.99)
+
+The daily check-in's credits are added to the account's add-on credits.
+While that pool has credits left, its window says `free`, so a magpie
+group spending free quota first spends the account first, whatever its
+plan. Qoder answers one add-on pool with no split, so add-on credits
+bought in a pack count as free too. The plan's own credits never do.
+
+## Dedicated credit packages (since 0.2.91)
+
+A package in the usage's `dedicatedResourcePackages` (SOTA Exclusive
+Credits, QBot Exclusive Credits) is a window named as Qoder's own panel
+names it: the English title in its `displayLabels`, else the title it has
+in another language, else its `name` (an internal id such as
+`act-20261203-307`, #2058). What is left in it and its `expiresAt` are the
+window's `runsOut` and `runsOutAt`, so magpie says when it lapses. Each is
+spent first on one model or agent only, so it is set aside: one used up
+doesn't stop the account, and "Total credits" counts only the plan, add-on
+and shared credits.
+
 ## QwenWork (千问办公)
 
 `QwenWork` and `QwenWork 企业版` serve Alibaba's own QwenWork (qwenwork.cn)
@@ -501,7 +597,12 @@ token. The public cloud's sign-in is the desktop app's device flow, with
 A personal account's quota there has `total` and `used` null, only
 `remaining`, so the card shows what is left as its balance, with each pool
 (daily, monthly, long-term) from `/api/v1/adapter/user/wallets`, as
-QwenWork's own client reads them; no share used is made up. An account
+QwenWork's own client reads them; no share used is made up. Its balance
+window says when the next batch of credits ends and how much of it is
+left (`runsOutAt`, `runsOut`), from each live wallet's `valid_to` in
+`active_wallets`, so magpie's expiring and pace-drain routing can spend it
+first. A wallet with nothing left or past its date is skipped; one whose
+date is missing or unreadable leaves the next batch unknown. An account
 with a total keeps its used / total window, and a biz account (or the
 enterprise flagship) never asks for the wallets.
 There is no PAT and no daily check-in on it: the `pat: false` and
@@ -524,6 +625,100 @@ answers 503 there), so its list falls back to the public cloud's qwork
 models shipped in this package: flash, pro and qwen3.8-max-preview. A 503
 falls back; any other error doesn't.
 
+## QwenWork Intl
+
+`QwenWork Intl` serves the international site, qwenwork.ai — the English
+storefront with USD billing and its own docs at docs.qwenwork.ai. Its
+accounts are not the public cloud's: the two sites each run their own Ory
+issuer, and an account exists only where it was created.
+
+Its sign-in runs through the site's own device wrapper, as the desktop app's
+does, with two separate identities on the site entry:
+
+| | `qwenwork` (public cloud) | `qwenwork-intl` |
+|---|---|---|
+| issuer | qwenwork.cn | qwenwork.ai |
+| `client_id` (issuer) | `e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb` | `qwenwork-desktop-app` |
+| `redirect_uri` (issuer) | `qwenwork-cn://` | `https://gateway.qwenwork.ai/oauth/callback` |
+| device wrapper | gateway.qwenwork.cn | gateway.qwenwork.ai |
+| wrapper `client_id` | `e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb` | `cc65e5fc-05bd-4f5d-a4e8-0df19aa3d75a` |
+| wrapper `redirect_uri` | `qwenwork-cn://` | `qwenwork://` |
+| API host (chat, usage, wallets, poll, refresh) | gateway.qwenwork.cn | gateway.qwenwork.ai |
+
+The sign-in starts at `gateway.qwenwork.ai/device/selectAccounts` with the
+wrapper's `client_id` and `redirect_uri=qwenwork://` (the bare deeplink
+scheme, not the registered callback). That pair answers `302` to
+`qwenwork.ai/oauth2/auth` carrying `client_id=qwenwork-desktop-app`,
+`redirect_uri=https://gateway.qwenwork.ai/oauth/callback` and
+`scope=openid profile email offline_access qwen_work`. The registered
+callback, `qwenwork-desktop-app` itself, a missing `redirect_uri`, or any
+other pair is `400 INVALID_DEVICE_FLOW` (`field=query`,
+`reason=not_allowed`). Dynamic client registration is closed there
+(`POST https://qwenwork.ai/oauth2/register` answers 403).
+
+The wrapper is also where the poll lives:
+`gateway.qwenwork.ai/api/v1/deviceToken/poll`. It takes `nonce`, `verifier`
+and `challenge_method` and nothing else — a `client_id` beside them is
+refused as `not_allowed` — and answers `404` with an empty body until the
+browser authorizes: the same `404` the CN gateway gives a pending flow
+(which adds `x-device-flow-state: pending` on its own gateway). A 404 there
+is a wait, not a failure. `openapi.qoder.sh` does not serve it (404; its
+mounted prefix is `/sash/api/v1/`), which is why the site's API host is its
+own gateway.
+
+The wrapper's pair is also what renews the token. With a dummy refresh token
+(so this settles the request's shape, not the token),
+`POST gateway.qwenwork.ai/api/v1/deviceToken/refresh` with the wrapper's
+pair answers `401 INVALID_REFRESH_TOKEN` carrying Ory's `invalid_grant` as
+`upstreamError`; the issuer's pair is `400 INVALID_REFRESH_REQUEST` with no
+upstream, refused before it leaves. Leaving out either field is a `400`
+naming it (`missing_required_field`). So `deviceRefreshBody` sends the pair
+the wrapper minted with (`deviceClientId` / `deviceRedirect`) rather than
+the issuer pair. A real refresh token has not been carried through: the
+shape is settled, the renewal itself is not.
+
+The credit pools (`/api/v1/adapter/user/wallets`) are read from the gateway
+too. Without a token it answers `401 INVALID_TOKEN` there, and `404` to a
+path it doesn't have. `openapi.qoder.sh` says nothing about the route: it
+answers `401` to any path at all.
+
+**What is measured, and what is not.** The protocol above came from
+anonymous requests (the authorizing hop with a fresh PKCE pair, the poll with
+a nonce no browser had authorized), and the rest was then checked on a real
+Free account: the device sign-in completes, `GET
+https://gateway.qwenwork.ai/api/v1/adapter/user/account-context?include=user,plan,quota`
+answers 200 (`plan.name=Free`), the signed model list answers 200 (a bare
+bearer token is `403 Signature invalid`; the `Cosy-*` envelope this package
+signs every call with is required), and `POST /v1/chat/completions` with
+`qwork-auto` and `qwork-advanced` answers 200. A real refresh token and the
+wallets of a real account are not yet carried through.
+
+### Models
+
+The catalog is three **tiers**, and the site carries those and nothing else:
+`qwork-auto` (`Standard｜Qwen3.8-Flash`), `qwork-advanced` (`Pro`) and
+`qwork-ultimate` (`Flagship`). The gateway's `/algo/api/v2/model/list`
+fills only the `qwork` scene, and the public cloud's named ids (`flash`,
+`pro`, `qwen4-max`, `deepseek-flash`, `glm-5.3`, `kimi-k3.1-pro` and the
+rest) are `unknown or disabled model` there, so the site ships its own
+three rather than inheriting the public cloud's list.
+
+All three carry `price_factor: 0`, and on this site that is not "free". The
+factor is the multiple of credits a request costs where 0 means the plan is
+not charged per token; here it means only that no per-token surcharge is
+added on top of a subscription. Measured on one Free account: 700 credits at
+the start of a session, 552.33 after it, while every tier was listed at 0. So
+the site sets `freePricing: false`: magpie reads `is_free` alone there, and
+no tier is labelled 免费 beside a balance that is falling. The public cloud
+keeps the price-based rule, where 0× genuinely means no credits are spent.
+
+A tier is a routing pool, not a single model. The upstream answer to a
+`qwork-advanced` call echoes the tier's own name (`Pro`), the pool cannot be
+enumerated (each tier's `strategies` is null and no endpoint lists its
+candidates), and relayed answers have named models from more than one vendor
+behind these tiers. So do not read a tier's name as the base model it is
+serving at any given moment.
+
 ## Daily check-in
 
 Qoder gives credits for a daily claim (the Qoder client's campaign
@@ -538,8 +733,9 @@ which sends them as the account, on the device token (`Bearer`,
 rotated once and the page asked again.
 
 International campaigns also need Qoder's native device identity:
-`Cosy-MachineToken` and `Cosy-MachineType`. Without them, the server can
-return HTTP 200 but omit the daily claim. The plugin reads them from
+`Cosy-MachineToken` and `Cosy-MachineType`, with `Cosy-MachineCode` when
+the helper names one (since 0.2.94, as Qoder's app sends it). Without them,
+the server can return HTTP 200 but omit the daily claim. The plugin reads them from
 Qoder's own `runtime-info` helper for the signed-in uid, sharing an
 in-flight read and caching it in memory for an hour. The same identity
 goes on the list, the claim and a device-token retry; it is not saved in
@@ -556,7 +752,9 @@ the account's credentials.
   CLI's folder).
 - For another installation location, set `QODER_RUNTIME_INFO` to the
   absolute path of Qoder's installed `runtime-info` executable
-  (`runtime-info.exe` on Windows), with its accompanying SDK files.
+  (`runtime-info.exe` on Windows), with its accompanying SDK files. A
+  `.cmd` or `.bat` is run through `cmd.exe`, as Windows has no other
+  way to run one (#2606).
 - With no helper anywhere (a machine that never had Qoder desktop or
   Qoder CLI), the check-in is `ineligible` for the day, with a message
   saying to install one (or set `QODER_RUNTIME_INFO`); magpie asks again
@@ -594,6 +792,31 @@ Qoder CN's `runtime-info` for environment `0` (the international one is
 - Not tried with a real Qoder CN account: whether Qoder CN now hides the
   daily claim from a request without the identity, as the international
   site does, is inferred from its clients, not seen.
+
+Free accounts (since 0.2.88, #1926): from 2026-11-19 10:00 (Beijing)
+neither site gives the daily credits to a free (体验版) account
+([Qoder](https://docs.qoder.com/events/100credits),
+[Qoder CN](https://docs.qoder.cn/events/100credits)). When a check-in
+finds nothing to claim, for want of the device identity or because the
+list offers none, it reads the account's usage, and if the plan
+(`userType`) is `personal_standard` it is `ineligible` for the day with a
+message saying so and linking the site's page, instead of saying to
+install Qoder or that Qoder decides per device. A plan that is anything
+else, or a usage that can't be read, keeps those messages. The plan never
+stops a claim: a list that offers `CLAIMABLE` is claimed whatever the
+plan (a Qoder CN membership card, 会员卡, still gets the credits).
+- Since 0.2.90: a list that names the daily campaign without offering it
+  (`claimStatus` neither `CLAIMABLE` nor a running `CLAIMED`) was
+  "today's credits aren't offered yet", `failed` and asked again all day,
+  on a free account too (onezion12344 on #1926, a Free card on
+  qoder.com). Once no campaign listed is still to start, a free account
+  is `ineligible` with the plan's message; one still to start (before
+  10:00 Beijing) is waited for whatever the plan. A helper that is there
+  but can't be read is the plan's `ineligible` too on a free account,
+  since no identity would bring the credits.
+- Not tried with a real free account: what the campaigns list now
+  answers one is taken from the official pages and the reporters'
+  cards, not seen.
 
 - **List:** `GET <openapi>/sash/api/v1/me/campaigns`: `campaigns[]` with
   `campaignId`, `actionType`, `claimStatus` (`CLAIMABLE`, `CLAIMED`),
@@ -725,11 +948,10 @@ on a used-up account, or on a free account's "0 credits left". A list that
 can't be read leaves every model counted. QwenWork reads its usage
 elsewhere and is not changed.
 
-## Not here
+## In magpie
 
-- Qoder's usage and quota display.
-- Several accounts at once.
-- magpie's web-search stand-in.
+magpie displays the usage and quotas the plugin reports, routes requests
+across accounts and provides its own web-search stand-in.
 
 ## Credits
 

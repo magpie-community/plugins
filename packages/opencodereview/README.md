@@ -50,6 +50,10 @@ Everything else stays yours: other `custom_providers` entries, `providers`,
 `llm`, `max_tokens`, `effort`, `language`, `mcp_servers`, `rule.json` and
 sessions. magpie edits keys in place and stashes what it replaces.
 
+Reasoning effort (`effort: true` / `magpie opencodereview effort <level>`) is
+applied at magpie's gateway for requests from ocr, leaving ocr's own `effort`
+setting (review rounds) in `config.json` untouched.
+
 A `custom_providers.magpie` you had before is replaced whole while connected —
 the three fields above, and nothing else — and restored on disconnect. Its
 values come back; its formatting and comments do not. Keep a manual service you

@@ -1,15 +1,41 @@
-import { spawn } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync } from "node:fs"
-import { createServer } from "node:net"
+import { browserCandidates as installed, browserInstallations, browserName, connectCDP, openBrowser, openIsolatedTab } from "./browser-runtime.mjs"
+import { createHash } from "node:crypto"
+import { chmodSync, mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-// Local browser sign-in: a private Chrome/Edge profile, read through CDP.
+// Local browser sign-in: a private Chromium-family browser profile, read
+// through CDP.
 // The API key and console session are both obtained without asking for a password.
 const ID = "agnes"
 const BASE = "https://apihub.agnes-ai.com/v1"
 const PLATFORM = "https://platform-backend.agnes-ai.com/api"
 const LOGIN = "https://platform.agnes-ai.com/login?redirect=%2Fsettings%2FapiKeys"
+const CONSOLE_ORIGIN = new URL(LOGIN).origin
+// Agnes's China site (plugins#1858): accounts of its own at platform.agnes-ai.cn
+// (email sign-in only), models at api.agnes-ai.cn, the base URL the China
+// docs (www.agnes-ai.cn/en/docs/overview) name. apihub.agnes-ai.cn is not
+// it: that host runs the international New API build (x-new-api-version
+// master-f4f6e0a8…, as apihub.agnes-ai.com), api.agnes-ai.cn the China
+// one (master-cn-…), so a China key is refused there. Its console has no
+// /user/subscription, so it is a provider of its own, served by an API key:
+// the international console's browser sign-in and plan endpoints are not
+// assumed to exist there.
+const CN = {
+  id: "agnes-cn",
+  name: "Agnes 中国站",
+  base: "https://api.agnes-ai.cn/v1",
+  console: "https://platform.agnes-ai.cn",
+}
+// The China console's own sign-in, localStorage.token (a JWT), is what the
+// international provider asks for as its console token; pasted as the
+// China key it is never sent anywhere, and the account says what to paste.
+const CONSOLE_TOKEN = /^eyJ[\w-]*\.[\w-]+\.[\w-]*$/
+const NOT_A_KEY =
+  "That is the console's sign-in token (localStorage.token), not an API key: " +
+  "create a key on platform.agnes-ai.cn's API 密钥 page (settings/apiKeys) and sign in with it"
+// New API's unlimited key reads as this many units on its billing endpoint.
+const UNLIMITED = 100000000
 const activeChrome = new Set()
 process.once("exit", () => {
   for (const child of activeChrome) {
@@ -54,23 +80,25 @@ const MODELS = {
   },
 }
 
-function modelRow(id, runtime = false) {
+// site is CN for agnes-cn: the same model ids and limits, but no prices,
+// since Agnes's USD list prices are the international site's.
+function modelRow(id, runtime = false, site = null) {
   const known = MODELS[id]
   const image = known?.image === true
   const reasoning = known?.reasoning ?? false
   const row = {
-    ...(runtime ? { id, providerID: ID } : {}),
+    ...(runtime ? { id, providerID: site?.id ?? ID } : {}),
     name: known?.name ?? id,
     limit: { context: known?.context ?? 0, output: known?.output ?? 0 },
     reasoning,
     tool_call: true,
     modalities: { input: image ? ["text", "image"] : ["text"], output: ["text"] },
-    ...(known?.cost ? { cost: known.cost } : {}),
+    ...(known?.cost && !site ? { cost: known.cost } : {}),
   }
   if (!runtime) return row
   return {
     ...row,
-    api: { id, url: BASE, npm: "@ai-sdk/openai-compatible" },
+    api: { id, url: site?.base ?? BASE, npm: "@ai-sdk/openai-compatible" },
     status: "active",
     headers: {},
     options: {},
@@ -92,17 +120,24 @@ const DEPRECATED = new Set(["agnes-2.0-flash", "agnes-2.5-pro-alpha"])
 const isTextModel = (id) =>
   !/^agnes-(?:image|video)-/i.test(id) && !DEPRECATED.has(id.toLowerCase())
 
-async function accountModels(fetchImpl, key) {
-  return await fetchImpl(`${BASE}/models`, {
+async function accountModels(fetchImpl, key, base = BASE) {
+  return await fetchImpl(`${base}/models`, {
     headers: { authorization: `Bearer ${key}`, accept: "application/json" },
     signal: AbortSignal.timeout(15000),
     redirect: "error",
   })
 }
 
+function browserSelectEntries(paths) {
+  return browserInstallations(paths).map(({ path, label }) => ({ value: path, hint: path, label }))
+}
+
 function createPlugin({
   fetchImpl = globalThis.fetch,
   openChrome = openChromeSession,
+  client, cdpURL = process.env.AGNES_BROWSER_CDP?.trim(),
+  // test hook: the browsers this machine has, in place of the real lookup
+  browserList,
 } = {}) {
   async function platform(path, token, { method = "GET" } = {}) {
     let res
@@ -135,6 +170,42 @@ function createPlugin({
     return { data: body.data }
   }
 
+  const profileKey = (token, profile) => profile === "plan"
+    ? revealApiKey(token, platform) : revealProfileKey(token, profile, platform)
+
+  const recovering = new Map()
+  async function ensureConsole(auth, token, getAuth) {
+    const { browserContextId } = auth.metadata
+    const conn = await connectCDP(cdpURL)
+    let tab, keepContext = false
+    try {
+      const { browserContextIds } = await conn.send("Target.getBrowserContexts")
+      if (browserContextIds.includes(browserContextId)) return true
+      if (!client?.auth?.set || !(await platform("/user/self", token)).data) return false
+      // A valid console token can belong to another user. The original profile key binds it to this account.
+      if (await profileKey(token, keyProfileOf(auth)) !== apiKeyOf(auth)) return false
+      tab = await openIsolatedTab(conn, { createContext: true, url: LOGIN })
+      await tab.waitForURL(url => url.startsWith(CONSOLE_ORIGIN + "/"), { timeout: 10000 })
+      const restored = await tab.evaluate(({ origin, token }) => {
+        if (location.origin !== origin) return false
+        localStorage.setItem("token", token)
+        return true
+      }, { origin: CONSOLE_ORIGIN, token })
+      if (!restored) return false
+      await tab.goto(LOGIN)
+      await tab.waitForURL(url => url.startsWith(CONSOLE_ORIGIN + "/"), { timeout: 10000 })
+      if (await readConsoleToken(tab) !== token) return false
+      const current = await getAuth()
+      if (current?.metadata?.browserContextId !== browserContextId || apiKeyOf(current) !== apiKeyOf(auth) || consoleTokenOf(current) !== token) return false
+      const body = { ...current, metadata: { ...current.metadata, browserContextId: tab.browserContextId } }
+      const saved = await client.auth.set({ path: { id: ID }, body })
+      keepContext = !saved?.error && saved?.data !== false
+      return keepContext
+    } finally {
+      try { await tab?.close({ keepContext }) } finally { await conn.close() }
+    }
+  }
+
   async function usage(getAuth) {
     const auth = await getAuth()
     if (!apiKeyOf(auth)) return {}
@@ -147,6 +218,16 @@ function createPlugin({
           "Agnes plan usage needs the console token from platform.agnes-ai.com; add one to this account",
         signIn: "kept",
       }
+    }
+    const ctx = auth.metadata?.browserContextId
+    if (auth.type === "oauth" && ctx && cdpURL) {
+      let pending = recovering.get(ctx)
+      if (!pending) {
+        const result = ensureConsole(auth, token, getAuth).catch(() => false).finally(() => recovering.delete(ctx))
+        pending = { token, key: apiKeyOf(auth), result }
+        recovering.set(ctx, pending)
+      }
+      if (pending.token !== token || pending.key !== apiKeyOf(auth) || !await pending.result) return { plan: "Agnes API", windows: [], signIn: "kept", error: "Agnes console recovery failed; check AGNES_BROWSER_CDP or sign in again" }
     }
     const profile = keyProfileOf(auth)
     if (profile !== "plan") {
@@ -210,15 +291,36 @@ function createPlugin({
     }
   }
 
-  async function browserAuthorize(profile) {
-    const session = await openChrome(LOGIN)
+  /** 浏览器选择 prompt 的 options：本机真实存在的浏览器（Chrome 优先）。 */
+  const browserSelectOptions = cdpURL ? undefined : (() => {
+    try {
+      const list = browserList ? browserList() : browserCandidates()
+      if (Array.isArray(list) && list.length) return browserSelectEntries(list)
+    } catch {
+      /* no candidate list -> no options; browserAuthorize's error is the real message */
+    }
+    return undefined
+  })()
+
+  // One browser -> no prompt: the host draws a button per option and would
+  // only offer the single choice again. Two or more -> the user picks which
+  // one; none -> the host maps a select prompt's options list, and
+  // browserAuthorize's "not found" error is the message worth showing.
+  const browserPrompt = Array.isArray(browserSelectOptions) && browserSelectOptions.length >= 2
+    ? [{ type: "select", key: "browser", message: "Which browser should open for the sign-in?", options: browserSelectOptions }]
+    : []
+
+  async function browserAuthorize(profile, chosenBrowser) {
+    const browser = typeof chosenBrowser === "string" && chosenBrowser.trim() ? chosenBrowser.trim() : undefined
+    const session = cdpURL ? await openConsole(cdpURL) : await openChrome(LOGIN, { browser })
     return {
       url: "",
-      instructions:
-        "Sign in to Agnes in the Chrome window that just opened. Magpie will finish automatically.",
+      instructions: cdpURL ? "Sign in to Agnes in the isolated tab in your external Chromium."
+        : "Sign in to Agnes in the browser window that just opened. Magpie will finish automatically.",
       method: "auto",
       opened: true,
       callback: async () => {
+        let keepContext = false
         try {
           const token = await session.token(5 * 60 * 1000)
           if (!token) {
@@ -230,24 +332,28 @@ function createPlugin({
           const self = await platform("/user/self", token)
           if (self.lapsed) {
             try {
-              await session.evaluate('localStorage.removeItem("token")')
+              if (!cdpURL) await session.evaluate('localStorage.removeItem("token")')
             } catch {}
             return {
               type: "failed",
               error: "Agnes session expired; sign in again",
             }
           }
-          const key =
-            profile === "plan"
-              ? await revealApiKey(token, platform)
-              : await revealProfileKey(token, profile, platform)
+          const key = await profileKey(token, profile)
+          let accountId = profileLabel(profile)
+          if (cdpURL) {
+            if (!self.data || await session.token(2000) !== token) return { type: "failed", error: "Agnes sign-in could not be verified" }
+            accountId += " " + createHash("sha256").update(key).digest("hex").slice(0, 16)
+            keepContext = true
+          }
           return {
             type: "success",
             refresh: "",
             access: key,
             expires: 0,
             consoleToken: token,
-            accountId: profileLabel(profile),
+            accountId,
+            ...(cdpURL ? { metadata: { browserContextId: session.browserContextId } } : {}),
             source: "browser",
             keyProfile: profile,
           }
@@ -257,7 +363,7 @@ function createPlugin({
             error: String(error?.message ?? error).slice(0, 500),
           }
         } finally {
-          await session.close()
+          await session.close({ keepContext })
         }
       },
     }
@@ -285,17 +391,20 @@ function createPlugin({
         {
           type: "oauth",
           label: "Agnes browser sign-in (plan key)",
-          authorize: () => browserAuthorize("plan"),
+          prompts: browserPrompt,
+          authorize: (inputs) => browserAuthorize("plan", inputs?.browser),
         },
         {
           type: "oauth",
           label: "Agnes browser sign-in (personal key)",
-          authorize: () => browserAuthorize("default"),
+          prompts: browserPrompt,
+          authorize: (inputs) => browserAuthorize("default", inputs?.browser),
         },
         {
           type: "oauth",
           label: "Agnes browser sign-in (enterprise key)",
-          authorize: () => browserAuthorize("enterprise"),
+          prompts: browserPrompt,
+          authorize: (inputs) => browserAuthorize("enterprise", inputs?.browser),
         },
         {
           type: "api",
@@ -332,43 +441,163 @@ function createPlugin({
 
     provider: {
       id: ID,
-      async models(provider, { auth } = {}) {
-        const key = apiKeyOf(auth)
-        if (!key) return provider?.models ?? {}
-        let res
-        try {
-          res = await accountModels(fetchImpl, key)
-        } catch {
-          return provider?.models ?? {}
+      models: (provider, { auth } = {}) => liveModels(fetchImpl, provider, auth),
+    },
+  }
+}
+
+// The account's live text models from GET {base}/models; site is CN for
+// agnes-cn and null for the international provider.
+async function liveModels(fetchImpl, provider, auth, site = null) {
+  const key = apiKeyOf(auth)
+  if (!key) return provider?.models ?? {}
+  let res
+  try {
+    res = await accountModels(fetchImpl, key, site?.base ?? BASE)
+  } catch {
+    return provider?.models ?? {}
+  }
+  if (res.status === 401 || res.status === 403) {
+    throw Object.assign(new Error(`Agnes refused this API key (HTTP ${res.status})`), {
+      signIn: "expired",
+    })
+  }
+  if (!res.ok) return provider?.models ?? {}
+  let body
+  try {
+    body = await res.json()
+  } catch {
+    throw new Error("Agnes sent no model list")
+  }
+  if (
+    !Array.isArray(body?.data) ||
+    body.data.some((model) => typeof model?.id !== "string" || !model.id)
+  ) {
+    throw new Error("Agnes sent no model list")
+  }
+  const ids = [...new Set(body.data.map((model) => model.id).filter(isTextModel))]
+  return Object.fromEntries(ids.map((id) => [id, modelRow(id, true, site)]))
+}
+
+// agnes-cn: Agnes's China site with a pay-as-you-go API key from
+// platform.agnes-ai.cn. Its usage card shows what the key itself can read,
+// the OpenAI-style billing routes api.agnes-ai.cn answers (New API's
+// /v1/dashboard/billing/subscription and /usage), and stays quiet, with no
+// error, when they give nothing usable.
+function createChinaPlugin({ fetchImpl = globalThis.fetch } = {}) {
+  const consoleToken = (key) => CONSOLE_TOKEN.test(key)
+
+  async function billing(path, key) {
+    try {
+      const res = await fetchImpl(`${CN.base}${path}`, {
+        headers: { authorization: `Bearer ${key}`, accept: "application/json" },
+        signal: AbortSignal.timeout(15000),
+        redirect: "error",
+      })
+      if (!res.ok) return null
+      const body = await res.json()
+      return body && typeof body === "object" ? body : null
+    } catch {
+      return null
+    }
+  }
+
+  return {
+    async config(cfg) {
+      cfg.provider ??= {}
+      const was = cfg.provider[CN.id] ?? {}
+      cfg.provider[CN.id] = {
+        name: CN.name,
+        npm: "@ai-sdk/openai-compatible",
+        api: CN.base,
+        ...was,
+        models: {
+          ...Object.fromEntries(Object.keys(MODELS).map((id) => [id, modelRow(id, false, CN)])),
+          ...(was.models ?? {}),
+        },
+      }
+    },
+
+    auth: {
+      provider: CN.id,
+      methods: [
+        {
+          type: "api",
+          label: "Agnes 中国站 API key",
+          placeholder: "API 密钥 page of platform.agnes-ai.cn (not localStorage.token)",
+        },
+      ],
+      async loader(getAuth) {
+        const key = apiKeyOf(await getAuth())
+        if (!key || consoleToken(key)) return {}
+        return { baseURL: CN.base, apiKey: key }
+      },
+      async usage(getAuth) {
+        const key = apiKeyOf(await getAuth())
+        if (!key) return {}
+        if (consoleToken(key)) {
+          return { plan: "API key", windows: [], error: NOT_A_KEY, signIn: "expired" }
         }
-        if (res.status === 401 || res.status === 403) {
-          throw Object.assign(new Error(`Agnes refused this API key (HTTP ${res.status})`), {
-            signIn: "expired",
-          })
+        const [subscription, used] = await Promise.all([
+          billing("/dashboard/billing/subscription", key),
+          billing("/dashboard/billing/usage", key),
+        ])
+        const balance = keyBalanceText(subscription, used)
+        return {
+          plan: "API key",
+          ...(balance ? { balance } : {}),
+          windows: [],
+          signIn: keyRead(subscription, used) ? "renewed" : "kept",
         }
-        if (!res.ok) return provider?.models ?? {}
-        let body
-        try {
-          body = await res.json()
-        } catch {
-          throw new Error("Agnes sent no model list")
+      },
+    },
+
+    provider: {
+      id: CN.id,
+      models: async (provider, { auth } = {}) => {
+        if (consoleToken(apiKeyOf(auth))) {
+          throw Object.assign(new Error(NOT_A_KEY), { signIn: "expired" })
         }
-        if (
-          !Array.isArray(body?.data) ||
-          body.data.some((model) => typeof model?.id !== "string" || !model.id)
-        ) {
-          throw new Error("Agnes sent no model list")
-        }
-        const ids = [...new Set(body.data.map((model) => model.id).filter(isTextModel))]
-        return Object.fromEntries(ids.map((id) => [id, modelRow(id, true)]))
+        return liveModels(fetchImpl, provider, auth, CN)
       },
     },
   }
 }
 
-export const AgnesPlugin = async () => createPlugin()
+// keyRead says the key's two billing routes both answered just now, each
+// with its own figure and no error, so the key requests send (the loader's
+// apiKey) works: "renewed" takes off a lapse magpie marked before (a
+// request's 401), as agy-cli (plugins#2309) and agy-tui (0.1.96) do. Usage
+// said "kept" whatever the routes did, which left the account signed out in
+// magpie while its key read fine. billing() gives null for a 401, any other
+// failure, or a body that isn't JSON, and New API can answer 200 with an
+// error body, so none of those is a read: they still say "kept".
+function keyRead(subscription, used) {
+  const read = (body, field) => !!body && !body.error && number(body[field]) !== null && body[field] >= 0
+  return read(subscription, "hard_limit_usd") && read(used, "total_usage")
+}
+
+// keyBalanceText is what is left on a New API key or account: the total its
+// subscription route reports (hard_limit_usd, remaining plus used) less the
+// used amount its usage route reports (total_usage, in hundredths). Both
+// are in the site's own unit, which the routes don't name, so no currency
+// is shown. An unlimited key, or anything missing or odd, gives "".
+function keyBalanceText(subscription, used) {
+  const total = number(subscription?.hard_limit_usd)
+  const spent = number(used?.total_usage)
+  if (total === null || spent === null || total < 0 || spent < 0) return ""
+  if (total >= UNLIMITED) return ""
+  const left = Math.max(0, total - spent / 100)
+  return left.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+export const AgnesPlugin = async ({ client } = {}) => createPlugin({ client })
+export const AgnesCNPlugin = async () => createChinaPlugin()
 export const _internal = {
   createPlugin,
+  createChinaPlugin,
+  CN,
+  keyBalanceText,
   MODELS,
   BASE,
   PLATFORM,
@@ -383,11 +612,10 @@ export const _internal = {
   revealApiKey,
   revealProfileKey,
   balanceText,
-  browserArgs,
   browserProfileDir,
+  browserName,
+  browserCandidates,
   findBrowser,
-  cdpEvaluate,
-  cdpTarget,
   openChromeSession,
   waitForBrowserToken,
   vendorTime,
@@ -474,21 +702,6 @@ async function balanceOnlyUsage(token, profile, platform, browser) {
   }
 }
 
-function browserArgs(profile, port, url) {
-  return [
-    `--user-data-dir=${profile}`,
-    `--remote-debugging-port=${port}`,
-    "--remote-debugging-address=127.0.0.1",
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--disable-sync",
-    "--disable-default-apps",
-    "--disable-background-mode",
-    "--new-window",
-    url,
-  ]
-}
-
 function browserProfileDir(env = process.env, platform = process.platform) {
   if (env.AGNES_PROFILE) return env.AGNES_PROFILE
   if (platform === "win32") {
@@ -501,145 +714,21 @@ function browserProfileDir(env = process.env, platform = process.platform) {
   )
 }
 
-function findBrowser(platform = process.platform, env = process.env) {
-  if (env.AGNES_BROWSER && existsSync(env.AGNES_BROWSER)) return env.AGNES_BROWSER
-  const home = env.HOME || ""
-  const candidates =
-    platform === "darwin"
-      ? [
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-          "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-          "/Applications/Chromium.app/Contents/MacOS/Chromium",
-          "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-          join(home, "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-        ]
-      : platform === "win32"
-        ? [
-            join(env.PROGRAMFILES || "", "Google/Chrome/Application/chrome.exe"),
-            join(env["PROGRAMFILES(X86)"] || "", "Google/Chrome/Application/chrome.exe"),
-            join(env.LOCALAPPDATA || "", "Google/Chrome/Application/chrome.exe"),
-            join(env.PROGRAMFILES || "", "Microsoft/Edge/Application/msedge.exe"),
-            join(env["PROGRAMFILES(X86)"] || "", "Microsoft/Edge/Application/msedge.exe"),
-          ]
-        : [
-            "/usr/bin/google-chrome",
-            "/usr/bin/google-chrome-stable",
-            "/usr/bin/chromium",
-            "/usr/bin/chromium-browser",
-            "/snap/bin/chromium",
-            "/usr/bin/microsoft-edge",
-          ]
-  return candidates.find((path) => path && existsSync(path)) ?? ""
-}
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = createServer()
-    server.on("error", reject)
-    server.listen(0, "127.0.0.1", () => {
-      const port = server.address().port
-      server.close(() => resolve(port))
-    })
-  })
-}
-
-async function cdpTarget(port, targetPrefix = "https://platform.agnes-ai.com/") {
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/json/list`, {
-      signal: AbortSignal.timeout(1200),
-    })
-    if (!res.ok) return null
-    const list = await res.json()
-    return (
-      list.find(
-        (target) =>
-          target?.type === "page" &&
-          typeof target.url === "string" &&
-          target.url.startsWith(targetPrefix) &&
-          target.webSocketDebuggerUrl,
-      ) ?? null
-    )
-  } catch {
-    return null
+function browserCandidates(platform = process.platform, env = process.env, { exists } = {}) {
+  const options = { platform, env, exists }
+  if (env.AGNES_BROWSER) {
+    const picked = installed({ ...options, explicit: env.AGNES_BROWSER })
+    if (picked.length) return picked
   }
+  const paths = installed(options)
+  if (platform === "darwin") paths.sort((a, b) => Number(b.startsWith("/Applications/")) - Number(a.startsWith("/Applications/")))
+  return paths
 }
 
-function cdpEvaluate(
-  webSocketUrl,
-  expression,
-  timeout = 3000,
-  WebSocketImpl = globalThis.WebSocket,
-) {
-  return new Promise((resolve, reject) => {
-    let ws
-    try {
-      ws = new WebSocketImpl(webSocketUrl)
-    } catch (error) {
-      reject(error)
-      return
-    }
-    const timer = setTimeout(() => {
-      try {
-        ws.close()
-      } catch {}
-      reject(new Error("CDP timed out"))
-    }, timeout)
-    ws.onopen = () => {
-      ws.send(
-        JSON.stringify({
-          id: 1,
-          method: "Runtime.evaluate",
-          params: { expression, returnByValue: true },
-        }),
-      )
-    }
-    ws.onerror = () => {
-      clearTimeout(timer)
-      reject(new Error("CDP connection failed"))
-    }
-    ws.onmessage = (event) => {
-      let message
-      try {
-        message = JSON.parse(String(event.data))
-      } catch {
-        return
-      }
-      if (message.id !== 1) return
-      clearTimeout(timer)
-      try {
-        ws.close()
-      } catch {}
-      if (message.error) {
-        reject(new Error(message.error.message || "CDP evaluation failed"))
-        return
-      }
-      if (message.result?.exceptionDetails) {
-        const details = message.result.exceptionDetails
-        const text =
-          details.exception?.description ||
-          details.exception?.value ||
-          details.text ||
-          "CDP evaluation failed"
-        reject(Object.assign(new Error(String(text)), { fatal: true }))
-        return
-      }
-      resolve(message.result?.result?.value)
-    }
-  })
+function findBrowser(platform = process.platform, env = process.env, options) {
+  return browserCandidates(platform, env, options)[0] ?? ""
 }
 
-function waitForExit(child, timeoutMs) {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, timeoutMs)
-    child.once("exit", () => {
-      clearTimeout(timer)
-      resolve()
-    })
-  })
-}
-
-// Chrome can report a transient SecurityError while the login page is loading.
 async function waitForBrowserToken(
   evaluate,
   timeoutMs,
@@ -655,7 +744,7 @@ async function waitForBrowserToken(
       lastFatalText = ""
       fatalSince = 0
     } catch (error) {
-      if (error?.fatal) {
+      if (error?.code === "page_evaluate_failed") {
         const text = String(error.message ?? error)
         const now = Date.now()
         if (text !== lastFatalText) {
@@ -672,79 +761,65 @@ async function waitForBrowserToken(
   return ""
 }
 
+const readConsoleToken = tab => tab.evaluate(origin => location.origin === origin && localStorage.getItem("token"), CONSOLE_ORIGIN)
+
+async function openConsole(endpoint) {
+  const conn = await connectCDP(endpoint)
+  let tab
+  try {
+    tab = await openIsolatedTab(conn, { createContext: true, url: LOGIN })
+  } catch (error) {
+    await conn.close()
+    throw error
+  }
+  return {
+    browserContextId: tab.browserContextId,
+    token: timeout => waitForBrowserToken(async () => {
+      if (!(await tab.pages()).length) return ""
+      return readConsoleToken(tab)
+    }, timeout, { isActive: () => !tab.exited }),
+    async close({ keepContext }) {
+      try { await tab.close({ keepContext }) } finally { await conn.close() }
+    },
+  }
+}
+
 async function openChromeSession(
   url,
   {
     targetPrefix = "https://platform.agnes-ai.com/",
     profileDir = browserProfileDir(),
+    browser = findBrowser(),
+    headless = false,
   } = {},
 ) {
-  const browser = findBrowser()
   if (!browser) {
     throw new Error(
-      "Chrome or Edge was not found; set AGNES_BROWSER or use the API key sign-in",
+      "Chrome, Edge, Chromium, Brave or Thorium was not found; set AGNES_BROWSER or use the API key sign-in",
     )
   }
-  const port = await freePort()
-  const profile = profileDir
-  mkdirSync(profile, { recursive: true, mode: 0o700 })
-  try {
-    chmodSync(profile, 0o700)
-  } catch {}
-  const child = spawn(browser, browserArgs(profile, port, url), {
-    stdio: "ignore",
-    detached: false,
-  })
-  activeChrome.add(child)
-  let closed = false
-  let exited = false
-  let spawnError = ""
-  child.once("error", (error) => {
-    spawnError = String(error?.message ?? error)
-    exited = true
-  })
-  child.once("exit", () => {
-    exited = true
-  })
-  let closing = null
-  const session = {
-    profilePath: profile,
-    close,
+  mkdirSync(profileDir, { recursive: true, mode: 0o700 })
+  try { chmodSync(profileDir, 0o700) } catch {}
+  const handle = await openBrowser({ browser, profile: profileDir, url, headless, transport: "port" })
+  activeChrome.add(handle.child)
+  const match = address => address.startsWith(targetPrefix)
+  let page
+  async function evaluate(expression) {
+    if (!page || page.exited || !match(await page.url())) {
+      page = await handle.page({ match, timeout: 0 })
+    }
+    // A redirect can commit between target selection and evaluation.
+    return page.evaluate(`if (location.href.startsWith(${JSON.stringify(targetPrefix)})) { ${expression} }`)
+  }
+  return {
+    profilePath: profileDir,
     evaluate,
-    async token(timeoutMs) {
-      const token = await waitForBrowserToken(evaluate, timeoutMs, {
-        isActive: () => !closed && !exited,
-      })
-      if (spawnError) throw new Error(`Chrome failed to start: ${spawnError}`)
-      return token
+    token: timeoutMs => waitForBrowserToken(evaluate, timeoutMs, { isActive: () => !handle.exited }),
+    async close() {
+      await handle.close()
+      activeChrome.delete(handle.child)
     },
   }
-  async function evaluate(expression) {
-    const target = await cdpTarget(port, targetPrefix)
-    if (!target?.webSocketDebuggerUrl) return null
-    return await cdpEvaluate(target.webSocketDebuggerUrl, expression)
-  }
-  function close() {
-    if (closing) return closing
-    closed = true
-    closing = (async () => {
-      activeChrome.delete(child)
-      if (child.exitCode === null && child.signalCode === null) {
-        try {
-          child.kill("SIGTERM")
-        } catch {}
-        await waitForExit(child, 2000)
-      }
-      if (child.exitCode === null && child.signalCode === null) {
-        try {
-          child.kill("SIGKILL")
-        } catch {}
-        await waitForExit(child, 1000)
-      }
-    })()
-    return closing
-  }
-  return session
 }
 
 function number(value) {

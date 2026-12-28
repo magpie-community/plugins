@@ -1,0 +1,12 @@
+{
+  "name": "@magpie-community/tools-skills",
+  "version": "0.1.0",
+  "description": "Search and read agent skills as tools for every agent: the Library skills given to the calling agent, skills.sh, and SKILL.md files on GitHub",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": ["index.mjs", "skills.mjs", "README.md"],
+  "keywords": ["magpie", "magpie-tools", "mcp", "opencode", "opencode-plugin", "skills", "agent-skills", "skill-md"],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/magpie-community/plugins.git", "directory": "packages/skills" },
+  "magpie": { "permissions": ["skills:read"] }
+}

@@ -13,7 +13,9 @@
 //
 // documentText returns null for what can't be carried: a binary file the
 // user attached, and a file id from the Files API. The caller refuses it
-// with documentRefusal's words.
+// with documentRefusal's words. A PDF the user attached (base64) never
+// comes here: it is staged for agy's file reader as a video is (isMedia in
+// index.mjs, #1862).
 
 import { Buffer } from "node:buffer"
 import { TextDecoder } from "node:util"
@@ -79,6 +81,6 @@ export function documentRefusal(block) {
   const type = mediaTypeOf(src)
   return {
     what: `a ${type === "application/pdf" ? "PDF" : (type || "binary") + " file"} attached as a document`,
-    hint: "agy reads text and images, not PDFs or other files. Paste the document's text, attach its pages as images, or let the agent read the file with a tool",
+    hint: "agy reads text, images and (on Gemini) PDFs, not other files. Paste the document's text, or let the agent read the file with a tool",
   }
 }

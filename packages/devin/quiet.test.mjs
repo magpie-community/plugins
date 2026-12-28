@@ -70,7 +70,8 @@ test("frames that keep coming inside the wait are never given up", async () => {
         async pull(c) {
           await new Promise((r) => setTimeout(r, 50))
           if (++n < 12) return c.enqueue(thinkingFrame())
-          c.enqueue(_internal.frame(new Uint8Array([0x1a, 0x02, 0x68, 0x69]))) // text "hi"
+          // text "hi", and its token count (field 7: input 5, output 1)
+          c.enqueue(_internal.frame(new Uint8Array([0x1a, 0x02, 0x68, 0x69, 0x3a, 0x04, 0x10, 0x05, 0x18, 0x01])))
           const end = new TextEncoder().encode("{}")
           const f = new Uint8Array(5 + end.length)
           f[0] = 2

@@ -67,7 +67,7 @@ test("Codex's real request for DeepSeek reaches Factory without Codex's identity
   const system = b.messages[0].content
   expect(b.messages[0].role).toBe("system")
   expect(system).not.toMatch(IDENTITY)
-  expect(system.startsWith(DROID + "\nYou are a coding agent running in a terminal-based coding assistant. You are expected to be precise, safe, and helpful.\n\nYour capabilities:")).toBe(true)
+  expect(system.startsWith(DROID + "\nYou are an AI software engineering agent. You are expected to be precise, safe, and helpful.\n\nYour capabilities:")).toBe(true)
   expect(system).toContain("approval before running. More on this in the \"Sandbox and approvals\" section.\n\n# How you work")
   // the rest of Codex's prompt goes as written: its skills still say Codex
   expect(system).toContain("Create or update a Codex skill")
@@ -89,12 +89,32 @@ test("Codex's GPT prompts lose only the name, on the Responses route", async () 
   }
 })
 
+// droid 1.32.4's GPT-6.3 Astra (models.test.mjs) goes as its GPT siblings
+// do: Codex's identity out of its prompt, Droid's line first, and no
+// temperature or top_p, which droid sends an OpenAI model neither of.
+test("GPT-6.3 Astra and its Fast Mode lose Codex's identity as the other GPT models do", async () => {
+  const send = await loaded()
+  for (const model of ["gpt-6.3-astra", "gpt-6.3-astra-fast"]) {
+    for (const [prompt, want] of GPT) {
+      const i = await send(responses, { model, instructions: prompt, temperature: 0.2, top_p: 0.9, input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] }] })
+      expect(i.model).toBe(model)
+      expect(i.instructions).toBe(DROID + "\n" + want)
+      expect(i.instructions).not.toMatch(IDENTITY)
+      expect("temperature" in i).toBe(false)
+      expect("top_p" in i).toBe(false)
+      const d = await send(responses, { model, instructions: "", input: [{ type: "message", role: "developer", content: [{ type: "input_text", text: prompt }] }] })
+      expect(JSON.stringify(d)).toContain(JSON.stringify(want).slice(1, -1))
+      expect(JSON.stringify(d)).not.toMatch(IDENTITY)
+    }
+  }
+})
+
 test("Codex's prompt reads the same to Factory on the Gemini route", async () => {
   expect(JSON.parse(GEMINI).systemInstruction.parts[0].text).toMatch(IDENTITY)
   const send = await loaded()
   const g = await send(gemini, GEMINI)
   const si = g.systemInstruction.parts[0].text
-  expect(si.startsWith(DROID + "\nYou are a coding agent running in a terminal-based coding assistant. You are expected")).toBe(true)
+  expect(si.startsWith(DROID + "\nYou are an AI software engineering agent. You are expected")).toBe(true)
   expect(si).not.toMatch(IDENTITY)
   for (const [prompt, want] of GPT) {
     const r = await send(gemini, { contents: [{ role: "user", parts: [{ text: "hi" }] }], systemInstruction: { role: "user", parts: [{ text: prompt }] } })

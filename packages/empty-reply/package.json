@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/middleware-empty-reply",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Drop the end of a reasoning-only reply, so Claude Code and Codex retry instead of treating an empty turn as finished",
   "type": "module",
   "files": ["empty-reply.middleware.js", "README.md"],

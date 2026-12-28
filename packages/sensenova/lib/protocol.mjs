@@ -116,8 +116,11 @@ export function quotaHeaders(accessToken) {
   };
 }
 
-/** The browser sign-in URL (PKCE, prompt=login so a stale console session can't answer). */
-export function buildAuthorizeUrl({ challenge, state }) {
+/**
+ * The browser sign-in URL (PKCE, prompt=login so a stale console session can't
+ * answer). Recovery leaves the prompt out: the saved session is what answers.
+ */
+export function buildAuthorizeUrl({ challenge, state, prompt = "login" }) {
   const q = new URLSearchParams();
   q.set("client_id", CLIENT_ID);
   q.set("response_type", "code");
@@ -126,7 +129,7 @@ export function buildAuthorizeUrl({ challenge, state }) {
   q.set("redirect_uri", REDIRECT_URI);
   q.set("state", state);
   q.set("scope", SCOPE);
-  q.set("prompt", "login");
+  if (prompt) q.set("prompt", prompt);
   return `${authorizeUrl()}?${q.toString()}`;
 }
 

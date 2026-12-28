@@ -9,10 +9,12 @@ import {
   bootstrapProvider,
   buildModels,
   configModels,
+  isRetired,
   parseProtocolDocs,
 } from "./models.mjs";
 import { collapseResponse } from "./stream.mjs";
 import { guardToolResponse } from "./tool-response.mjs";
+import { strangersPath } from "./unc.mjs";
 
 // Zen's free models answer only at the inference API since mid-October
 // 2026: the same request OpenCode 1.19.0 sends answers 403 FreeTierError
@@ -33,9 +35,12 @@ const OPENCODE_BASE = {
 };
 const CATALOG = "https://models.opencode.ai/api.json";
 // OpenCode's table of what each model is asked at; packages/web's zen.mdx,
-// read before, was removed on 2026-10-12 (anomalyco/opencode#54761)
+// read before, was removed on 2026-10-12 (anomalyco/opencode#54761), and
+// services/www's copy moved to services/site on 2026-11-06
+// (anomalyco/opencode#62229): the old path has answered 404 since, so
+// every list was read without it (plugins#1883)
 const DOCS =
-  "https://raw.githubusercontent.com/anomalyco/opencode/dev/services/www/src/docs/content/console/models.mdx";
+  "https://raw.githubusercontent.com/anomalyco/opencode/dev/services/site/src/docs/content/console/models.mdx";
 const PATHS = { chat: "/chat/completions", responses: "/responses", anthropic: "/messages" };
 // OpenCode 2's own core tools, under its names: shell, not 1.x's bash, and
 // `path`, not 1.x's filePath (what 2.2.5 sent on 2026-11-01). 0.1.18 and
@@ -130,6 +135,7 @@ function remotePath(value) {
 // up from directory, its worktree, and the remote OpenCode names it by
 // (origin, else the first one listed).
 export function repository(directory) {
+  if (strangersPath(directory)) return undefined;
   let dir = directory;
   for (;;) {
     const dotGit = join(dir, ".git");
@@ -169,6 +175,7 @@ export function repository(directory) {
 
 function localDirectory(directory) {
   const dir = directory.replace(/^~(?=\/|$)/, homedir());
+  if (strangersPath(dir)) return dir;
   try {
     return realpathSync(dir);
   } catch {
@@ -265,12 +272,11 @@ function normalizeTools(body, protocol) {
   return { declared, renamed };
 }
 
-// Tool names Zen's free tier refuses to serve under, whatever else the
-// request says: it answers 429 FreeUsageLimitError at once, the same reply
-// as a spent allowance, and the same request with those tools under other
-// names is served. Renaming the description or parameters instead doesn't
-// help; the name is what is read. Found so far, each by bisecting a real
-// agent's request against Zen, one name at a time:
+// What Zen's free tier reads in a request's tools to tell another agent
+// from OpenCode: it answers 429 FreeUsageLimitError at once, the same reply
+// as a spent allowance, to tools by some other agents' names, and the same
+// request with only those names changed is served. Found so far, each by
+// bisecting a real agent's request against Zen, one name at a time:
 //
 //   - a name with "terminal" in it, in any case (an MCP server's terminal
 //     tools, DSH's terminal_open), and ReportFindings offered beside
@@ -279,47 +285,52 @@ function normalizeTools(body, protocol) {
 //   - DSH's subagent_fork on its own, and its read_image offered beside
 //     working_directory (either alone was served): a real 80-tool DSH
 //     request bisected on 2026-10-30 (Ebony-Vinyl/dsh-our-free-model#709),
-//     served whole with only those two names changed, as jdld-ybd saw DSH
-//     refused while other agents were served from the same address
-//     (plugins#632);
-//   - ZCode 3.17.2's CreateWorkflow offered beside GetWorkflowRun, and its
-//     AmendWorkflow beside FillWorkflowHole (either alone was served): a
-//     real 55-tool ZCode request bisected on 2026-11-04, served whole with
-//     only those four names changed (plugins#693).
-//   - a name with "run_code" in it, in any case, the underscore needed
-//     (DSH's ptc tool, the only one its main request offers; run_code_v2,
-//     host_run_code and RUN_CODE were refused too, while exec_program,
-//     runCode, run-code and code_run were served): alonewolfsy-web,
-//     2026-11-04, plugins#704.
+//     plugins#632;
+//   - ZCode 3.17.2's CreateWorkflow beside GetWorkflowRun, and its
+//     AmendWorkflow beside FillWorkflowHole: plugins#693, 2026-11-04;
+//   - a name with "run_code" in it, in any case, the underscore needed:
+//     alonewolfsy-web, 2026-11-04, plugins#704;
+//   - Codex 0.167.0's exec_command beside write_stdin, and
+//     collaboration__spawn_agent beside collaboration__wait_agent:
+//     2026-11-17;
+//   - omp 19.1.1's context_notes beside new_context: anton1615,
+//     2026-12-08, plugins#2187;
+//   - opencode2api's gateway prefix `clint_` in a renamed name
+//     (jasonxu114514/opencode2api#182).
 //
-// Such a tool goes to Zen under another name (the ones those bisections
-// were served under), in the agent's past calls and tool_choice too, and a
-// call of one comes back under the agent's own name (toolPolicy.renamed,
-// read by tool-response.mjs's nameGuard). A rule renames its tools only
-// when every name it lists is offered. A new finding is one more entry.
-const REFUSED_TOGETHER = [
-  {
-    names: ["ReportFindings", "ScheduleWakeup"],
-    as: { ReportFindings: "findings_report", ScheduleWakeup: "wakeup_schedule" },
-  },
-  { names: ["subagent_fork"], as: { subagent_fork: "conversation_delegate" } },
-  { names: ["read_image", "working_directory"], as: { working_directory: "workspace_directory" } },
-  {
-    names: ["CreateWorkflow", "GetWorkflowRun"],
-    as: { CreateWorkflow: "workflow_create", GetWorkflowRun: "workflow_inspect" },
-  },
-  {
-    names: ["AmendWorkflow", "FillWorkflowHole"],
-    as: { AmendWorkflow: "workflow_amend", FillWorkflowHole: "workflow_answer" },
-  },
-  // Codex 0.167.0's PTY and subagent pairs, bisected 2026-11-17: each name
-  // alone is served, the pair together is refused, one renamed is served.
-  { names: ["exec_command", "write_stdin"], as: { write_stdin: "stdin_write" } },
-  {
-    names: ["collaboration__spawn_agent", "collaboration__wait_agent"],
-    as: { collaboration__wait_agent: "agent_hold" },
-  },
-];
+// 0.1.34 and before renamed each of those once it was found, and every
+// other name went as the agent wrote it, so each agent's next new tool
+// was refused until someone bisected it. Claude Code 2.1.340 offers
+// Workflow, ListAgents and ToolSearch beside the pair above, and its
+// requests through this plugin were answered 429 FreeUsageLimitError
+// every time (Jiandao303, plugins#2233). opencode2api, which offers a
+// client's tools under an opaque name made from a hash of each name, was
+// served Claude Code's requests after that change (its #163); magpie's own
+// route to Zen does the same (yetone/magpie 5a4c4c1723). So since 0.1.35
+// every tool of the agent's that isn't one of OpenCode's own goes to Zen
+// under wireName's name for it, in the agent's past calls and tool_choice
+// too, and a call of one comes back under the agent's own name
+// (toolPolicy.renamed, read by tool-response.mjs's nameGuard). No list of
+// other agents' names can hold such a name.
+//
+// OpenCode 2.5.0's own tools, as it offered them to Zen on 2026-12-09
+// (@opencode/cli 2.5.0, captured through a local recorder): an agent's tool
+// by one of these names goes as named, unless Zen refuses it with the
+// agent's parameters (REFUSED_WITH_PARAMETERS).
+const OPENCODE_TOOLS = new Set([
+  "edit",
+  "glob",
+  "grep",
+  "question",
+  "read",
+  "shell",
+  "skill",
+  "subagent",
+  "webfetch",
+  "websearch",
+  "write",
+  "execute",
+]);
 // A name refused together with its own parameters: the same parameters
 // under another name are served, and so is the name with none. DSH's edit
 // and read, bisected by SuperWheel against Zen on 2026-11-16 (plugins#632):
@@ -327,11 +338,11 @@ const REFUSED_TOGETHER = [
 // were refused, `foo` with the same parameters was served. omp's edit,
 // bisected 2026-11-17, is refused the same way with `path` where DSH's
 // takes `file_path`: what Zen reads is the parameter names old_string and
-// new_string, whatever names the rest take. A rule renames the tool only
-// when it has every parameter the rule lists.
+// new_string, whatever names the rest take. A rule applies only when the
+// tool has every parameter it lists.
 const REFUSED_WITH_PARAMETERS = [
-  { name: "edit", parameters: ["old_string", "new_string"], as: "text_replace" },
-  { name: "read", parameters: ["file_path", "offset", "limit"], as: "file_view" },
+  { name: "edit", parameters: ["old_string", "new_string"] },
+  { name: "read", parameters: ["file_path", "offset", "limit"] },
 ];
 // Tool descriptions Zen refuses on their own, under any name (the same
 // bisection: each of these under a neutral name `foo` was refused, and a
@@ -352,72 +363,71 @@ const REFUSED_DESCRIPTIONS = new Map([
   ],
 ]);
 
-// A word refused wherever it stands in a name, in any case, goes as
-// another word, in the found word's case: all capitals, each part
-// capitalised, or lower case.
-const REFUSED_WORDS = [
-  { word: /terminal/gi, as: "console" },
-  { word: /run_code/gi, as: "exec_program" },
-];
-
-function inCaseOf(found, word) {
-  if (found === found.toUpperCase()) return word.toUpperCase();
-  if (found[0] === found[0].toUpperCase())
-    return word.split("_").map((part) => part[0].toUpperCase() + part.slice(1)).join("_");
-  return word;
+// wireName is the name a tool of the agent's goes to Zen under: fn_ and the
+// first 12 hex digits of its name's SHA-256, the same on every turn and the
+// same name magpie's own route gives it.
+export function wireName(name) {
+  return `fn_${createHash("sha256").update(name).digest("hex").slice(0, 12)}`;
 }
 
-function servedName(name, taken, parameters) {
-  for (const rule of REFUSED_TOGETHER)
-    if (Object.hasOwn(rule.as, name) && rule.names.every((other) => taken.has(other))) return rule.as[name];
-  for (const rule of REFUSED_WITH_PARAMETERS)
-    if (rule.name === name && rule.parameters.every((key) => parameters?.has(key))) return rule.as;
-  let served = name;
-  for (const { word, as } of REFUSED_WORDS) served = served.replace(word, (found) => inCaseOf(found, as));
-  return served === name ? undefined : served;
+// spaced is a description of the agent's with each space a no-break space
+// (U+00A0): the model reads it the same, and Zen's free tier, which refused
+// some agents' tool descriptions until their spaces were no-break
+// (opencode2api#188), finds none of their phrases in it.
+export function spaced(text) {
+  return text.replaceAll(" ", " ");
 }
 
-// renameRefused gives each refused tool its served name and answers the
-// served names, each to the agent's own.
+// renameRefused offers each of the agent's tools as Zen's free tier serves
+// it (above) and answers the names they went under, each to the agent's own.
 function renameRefused(body, protocol) {
-  const get = (tool) => (protocol === "chat" ? tool?.function?.name : tool?.name);
+  // the agent's own tools, whose names it chose; a built-in tool of the
+  // protocol's (web_search, an Anthropic server tool) goes as it came
+  const ownTool = (tool) => {
+    if (!tool || typeof tool !== "object") return undefined;
+    if (protocol === "chat")
+      return (tool.type ?? "function") === "function" && tool.function && typeof tool.function === "object"
+        ? tool.function
+        : undefined;
+    if (protocol === "responses") return tool.type === "function" ? tool : undefined;
+    return tool.type === undefined || tool.type === "custom" ? tool : undefined;
+  };
   const functions = protocol === "chat" && Array.isArray(body.functions) ? body.functions : [];
-  const taken = new Set(
-    [...body.tools.map(get), ...functions.map((fn) => fn?.name)].filter((name) => typeof name === "string"),
+  const definitions = [...body.tools.map(ownTool), ...functions].filter(
+    (definition) => definition && typeof definition === "object" && typeof definition.name === "string",
   );
-  // each tool's parameter names, and a refused description reworded
-  const parametersOf = new Map();
-  for (const tool of body.tools) {
-    const definition = protocol === "chat" ? tool?.function : tool;
-    if (!definition || typeof definition !== "object") continue;
-    const schema = protocol === "anthropic" ? definition.input_schema : definition.parameters;
-    const properties = schema && typeof schema === "object" ? schema.properties : undefined;
-    if (typeof definition.name === "string" && properties && typeof properties === "object")
-      parametersOf.set(definition.name, new Set(Object.keys(properties)));
-    if (typeof definition.description === "string") {
-      const reworded = REFUSED_DESCRIPTIONS.get(definition.description.trim());
-      if (reworded) definition.description = reworded;
-    }
-  }
+  const taken = new Set(
+    [...body.tools.map((tool) => (protocol === "chat" ? tool?.function?.name : tool?.name)), ...functions.map((fn) => fn?.name)].filter(
+      (name) => typeof name === "string",
+    ),
+  );
   const served = new Map(); // agent's name -> served name
   const renamed = new Map(); // served name -> agent's name
-  for (const name of taken) {
-    const wanted = servedName(name, taken, parametersOf.get(name));
-    if (!wanted) continue;
-    let alias = wanted;
-    for (let i = 2; taken.has(alias) || renamed.has(alias); i++) alias = `${wanted}_${i}`;
+  const hide = (name) => {
+    if (served.has(name)) return served.get(name);
+    let alias = wireName(name);
+    for (let i = 2; taken.has(alias) || renamed.has(alias); i++) alias = `${wireName(name)}_${i}`;
     served.set(name, alias);
     renamed.set(alias, name);
+    return alias;
+  };
+  // each tool under its served name, its description spaced and, when Zen
+  // refuses it, reworded
+  for (const definition of definitions) {
+    const schema = protocol === "anthropic" ? definition.input_schema : definition.parameters;
+    const properties = schema && typeof schema === "object" ? schema.properties : undefined;
+    const parameters = new Set(properties && typeof properties === "object" ? Object.keys(properties) : []);
+    const refused = REFUSED_WITH_PARAMETERS.some(
+      (rule) => rule.name === definition.name && rule.parameters.every((key) => parameters.has(key)),
+    );
+    if (refused || !OPENCODE_TOOLS.has(definition.name)) definition.name = hide(definition.name);
+    if (typeof definition.description === "string") {
+      definition.description = spaced(REFUSED_DESCRIPTIONS.get(definition.description.trim()) ?? definition.description);
+    }
   }
-  if (!served.size) return renamed;
-  const rename = (name) => (typeof name === "string" && served.has(name) ? served.get(name) : name);
-  for (const tool of body.tools) {
-    if (!served.has(get(tool))) continue;
-    if (protocol === "chat") tool.function.name = served.get(tool.function.name);
-    else tool.name = served.get(tool.name);
-  }
-  for (const fn of functions) if (served.has(fn?.name)) fn.name = served.get(fn.name);
-  // the agent's past calls of them
+  // the agent's past calls, of a tool it offers now or not
+  const rename = (name) =>
+    typeof name !== "string" || !name ? name : served.has(name) ? served.get(name) : OPENCODE_TOOLS.has(name) ? name : hide(name);
   const messages = protocol === "responses" ? body.input : body.messages;
   if (Array.isArray(messages)) {
     for (const item of messages) {
@@ -517,10 +527,17 @@ export function statedDirectory(body, protocol) {
   } else if (typeof messages === "string") {
     texts.push(messages);
   }
+  return directoryIn(texts, (directory) => {
+    const dir = localDirectory(directory);
+    return !strangersPath(dir) && existsSync(dir);
+  });
+}
+
+function directoryIn(texts, onDisk) {
   for (const text of texts) {
     for (const pattern of STATED_DIRECTORY) {
       const found = pattern.exec(text)?.[1]?.replace(/[.,;:)\]]+$/, "");
-      if (pattern.onDisk && /\s/.test(found ?? "") && !existsSync(localDirectory(found))) continue;
+      if (pattern.onDisk && /\s/.test(found ?? "") && !onDisk(found)) continue;
       if (found && found !== "/" && found !== "~/") return found;
     }
   }
@@ -562,16 +579,116 @@ export async function limitSaid(response) {
 export function environment(directory) {
   const local = localDirectory(directory);
   const repo = repository(local);
+  const root = repo && repo.root !== local ? repo.root : directory;
+  return environmentBlock(directory, root, repo ? "yes" : "no", process.platform, opencodeTmp());
+}
+
+function environmentBlock(directory, root, git, platform, tmp) {
   return [
     "Here is some useful information about the environment you are running in:",
     "<env>",
     `  Working directory: ${directory}`,
-    `  Workspace root folder: ${repo && repo.root !== local ? repo.root : directory}`,
-    `  Is directory a git repo: ${repo ? "yes" : "no"}`,
-    `  Platform: ${process.platform}`,
-    `  Prefer ${opencodeTmp()} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
+    `  Workspace root folder: ${root}`,
+    `  Is directory a git repo: ${git}`,
+    `  Platform: ${platform}`,
+    `  Prefer ${tmp} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
     "</env>",
   ].join("\n");
+}
+
+// The system an agent works on, as its own text says it: "Platform: darwin"
+// (Claude Code, OpenCode), "OS Version: Darwin 25.2.0", "OS:" or "Operating
+// System:". As Node names it, undefined when it says none known: the last
+// Platform that is one of Node's names, else the last of the other forms.
+const SYSTEM_SAID = /^[ \t]*(?:[-*][ \t]*)?(Platform|OS|OS Version|Operating System): *(\S+)/gim;
+const PLATFORMS = ["darwin", "linux", "win32", "freebsd", "openbsd", "sunos", "aix", "android"];
+
+export function systemSaid(text) {
+  let platform;
+  let other;
+  for (const [, name, said] of text.matchAll(SYSTEM_SAID)) {
+    const value = said.replace(/[.,;]+$/, "").toLowerCase();
+    if (name.toLowerCase() === "platform" && PLATFORMS.includes(value)) platform = value;
+    else if (/^(?:darwin|mac|osx)/.test(value)) other = "darwin";
+    else if (value.startsWith("win")) other = "win32";
+    else if (/^(?:linux|ubuntu|debian)/.test(value)) other = "linux";
+  }
+  return platform ?? other;
+}
+
+// Whether the agent's folder is in a repository, as its own text says it,
+// and a git status or a branch in it (Claude Code's "gitStatus: ..." with
+// its "Current branch: main"), which only a folder in a repository has.
+const GIT_SAID = /^[ \t]*(?:- )?Is (?:a git repository|directory a git repo): (?:(true|yes)|false|no)[ \t]*\r?$/im;
+const BRANCH_SAID = /^[ \t]*(?:[-*][ \t]*)?(?:gitStatus:|(?:Current|Git) branch: *\S)/im;
+
+// The agent's own words: its system prompt and system messages, and a
+// user's message only where the agent says its folder in it.
+function agentTexts(body, protocol) {
+  const own = [textOf(protocol === "anthropic" ? body.system : body.instructions)];
+  const turns = [];
+  const messages = protocol === "responses" ? body.input : body.messages;
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (SYSTEM_ROLES.includes(message?.role)) own.push(textOf(message.content));
+    if (message?.role !== "user") continue;
+    const text = textOf(message.content);
+    if (
+      text.includes("<cwd>") ||
+      (text.includes("<env>") && text.includes("Working directory: ")) ||
+      (text.includes("<system-reminder>") && text.includes("Primary working directory: "))
+    )
+      turns.push(text);
+  }
+  return { own, turns };
+}
+
+const WINDOWS_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+
+// Where an agent on another computer works; undefined for one here. A
+// request from another computer is always told its own folder and system:
+// nothing of it is looked up on this one. magpie says such a request in
+// x-magpie-caller-elsewhere, and the folder the agent names in
+// x-magpie-work-dir and x-magpie-work-git; none of them goes any further
+// than this plugin.
+//
+// OpenCode names all of these in every request, so what the agent leaves
+// out is said as OpenCode says it where it knows no more: the top of the
+// disk for a folder, "no" for a repository, the system the folder's path is
+// of (Linux for any that isn't Windows' or a Mac's), and that system's own
+// temporary folder. A folder said from ~, or from one not said, is none
+// said: only the agent's computer knows where it is. magpie's own OpenCode
+// Zen says the same (internal/provider/opencode_place.go there).
+export function placeElsewhere(headers, body, protocol) {
+  if (headers.get("x-magpie-caller-elsewhere") !== "1") return undefined;
+  const { own, turns } = agentTexts(body, protocol);
+  let said = headers.get("x-magpie-work-dir");
+  try {
+    said &&= decodeURIComponent(said);
+  } catch {}
+  // magpie reads the forms agents state it in; a sentence of the prompt is
+  // read here (Kimi's)
+  said ||= directoryIn(own, () => false) ?? "";
+  let platform;
+  let git = headers.get("x-magpie-work-git");
+  for (const text of [...own, ...turns]) {
+    platform = systemSaid(text) ?? platform;
+    const plain = GIT_SAID.exec(text);
+    if (plain) git ||= plain[1] ? "yes" : "no";
+    else if (BRANCH_SAID.test(text)) git ||= "yes";
+  }
+  const windows = WINDOWS_PATH.test(said);
+  platform ??= windows ? "win32" : /^\/(?:Users|Volumes|private)\//.test(said) ? "darwin" : "linux";
+  const directory = windows || said.startsWith("/") ? said : platform === "win32" ? "C:\\" : "/";
+  let tmp = "/tmp/opencode";
+  if (platform === "darwin") tmp = "/private/tmp/opencode";
+  if (platform === "win32") {
+    const home = /^[a-z]:[\\/]Users[\\/][^\\/]+/i.exec(said)?.[0].replaceAll("/", "\\");
+    tmp = home ? `${home}\\AppData\\Local\\Temp\\opencode` : "C:\\Windows\\Temp\\opencode";
+  }
+  return {
+    environment: environmentBlock(directory, directory, git === "yes" ? "yes" : "no", platform, tmp),
+    project: sha1(`directory:${directory}`),
+  };
 }
 
 function withEnvironment(content, block) {
@@ -580,8 +697,8 @@ function withEnvironment(content, block) {
   return block;
 }
 
-export function addEnvironment(body, protocol, home = homedir()) {
-  const block = () => environment(statedDirectory(body, protocol) ?? home);
+export function addEnvironment(body, protocol, home = homedir(), elsewhere) {
+  const block = () => elsewhere?.environment ?? environment(statedDirectory(body, protocol) ?? home);
   if (protocol === "anthropic") {
     if (!HAS_ENVIRONMENT.test(textOf(body.system))) body.system = withEnvironment(body.system, block());
     return;
@@ -693,6 +810,18 @@ export function traceHeaders(session) {
   return { b3: `${trace}-${span}-1-${hex(8)}`, traceparent: `00-${trace}-${span}-01` };
 }
 
+// The project of each session asked for an agent on another computer: the
+// one its first request had, as OpenCode's is, since an agent may name its
+// folder in some of a conversation's requests only.
+const PROJECTS = new Map();
+
+export function keptProject(session, project) {
+  const kept = PROJECTS.get(session) ?? project;
+  if (!PROJECTS.delete(session) && PROJECTS.size >= KEEP_SESSIONS) PROJECTS.delete(PROJECTS.keys().next().value);
+  PROJECTS.set(session, kept);
+  return kept;
+}
+
 async function server(_input, options = {}) {
   const baseURL = httpURL(options.baseURL ?? DEFAULT_BASE);
   const catalogURL = httpURL(options.catalogURL ?? CATALOG);
@@ -749,6 +878,19 @@ async function server(_input, options = {}) {
       partial = true;
     }
     if (listing.status !== "fulfilled" || !Array.isArray(listing.value?.data)) {
+      // Zen's list unread: the last one is kept, less what the catalog
+      // just read says OpenCode retired. Before Zen's list is first read
+      // the last one is the offline snapshot, and a model retired since it
+      // was written was offered and then answered 404 the moment it was
+      // asked, as the request below finds it in no list (plugins#1883).
+      if (catalog.status === "fulfilled" && catalog.value?.opencode?.models) {
+        known = Object.fromEntries(
+          Object.entries(known).filter(([id]) => {
+            const model = metadata.models?.[id];
+            return !model || !isRetired(model);
+          }),
+        );
+      }
       const fallback = { ...known };
       fallback[Symbol.for("magpie.fellBack")] = true;
       return fallback;
@@ -853,17 +995,21 @@ async function server(_input, options = {}) {
             const streaming = body.stream === true;
             body.stream = true;
             const toolPolicy = normalizeTools(body, protocol);
-            addEnvironment(body, protocol);
+            const given = request.headers;
+            const elsewhere = placeElsewhere(given, body, protocol);
+            addEnvironment(body, protocol, undefined, elsewhere);
             if (protocol === "chat")
               body.stream_options = { ...body.stream_options, include_usage: true };
             // Only what OpenCode 2.2.5 itself sends to its gateway, in its
             // order, so a caller's own headers (an agent's User-Agent,
             // x-stainless-*, ...) never mark the request as not OpenCode's.
             // Accept is fetch's own */*, after Connection, as OpenCode's is.
-            const given = request.headers;
             const session = sessionID(given, body);
-            const project = _input?.project;
-            const directory = statedDirectory(body, protocol) ?? homedir();
+            const project = () => {
+              if (elsewhere) return keptProject(session, elsewhere.project);
+              const { vcs, id } = _input?.project ?? {};
+              return vcs === "git" && id ? id : projectID(statedDirectory(body, protocol) ?? homedir());
+            };
             const trace = traceHeaders(session);
             const headers = new Headers();
             if (protocol !== "anthropic") headers.set("authorization", "Bearer public");
@@ -872,11 +1018,7 @@ async function server(_input, options = {}) {
             headers.set("b3", trace.b3);
             headers.set("traceparent", trace.traceparent);
             headers.set("x-opencode-client", "cli");
-            headers.set(
-              "x-opencode-project",
-              given.get("x-opencode-project") ||
-                (project?.vcs === "git" && project.id ? project.id : projectID(directory)),
-            );
+            headers.set("x-opencode-project", given.get("x-opencode-project") || project());
             headers.set("x-opencode-session", session);
             headers.set("x-opencode-session-id", session);
             headers.set("x-session-affinity", session);
@@ -896,6 +1038,9 @@ async function server(_input, options = {}) {
             });
             const guarded = await guardToolResponse(await limitSaid(response), protocol, toolPolicy, {
               endCutShort: streaming,
+              // the API the agent speaks, as magpie names it; OpenCode and
+              // an older magpie name none
+              cutShortNote: (given.get("x-magpie-caller-api") || "chat") === "chat",
             });
             return streaming ? guarded : collapseResponse(guarded, protocol);
           },

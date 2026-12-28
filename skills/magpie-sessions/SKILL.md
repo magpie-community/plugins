@@ -1,12 +1,12 @@
 ---
 name: magpie-sessions
-description: Search what was said in every coding agent's sessions on this computer through magpie (usemagpie.ai) — Claude Code's, Codex's, OpenCode's, Gemini CLI's and the others' — and read the session a hit is in. Use when the user refers to an earlier conversation, decision, fix or command ("what did we decide about X", "the session where we fixed Y", "what did Codex say yesterday"), or when an earlier session would tell you something this one doesn't.
+description: Search what was said in every agent's sessions on this computer through magpie (usemagpie.ai) — Claude Code's, Codex's, OpenCode's, Gemini CLI's and the others' — and read the session a hit is in. Use when an earlier session holds a fact this one needs and doesn't have, such as a decision, fix, command or error the user refers to ("what did we decide about X", "the session where we fixed Y", "what did Codex say yesterday"). Not for bringing back what this session already settled or deliberately dropped.
 ---
 
 # magpie sessions
 
-[magpie](https://usemagpie.ai) reads the session history of the coding
-agents on this computer (once the user has allowed each one) and keeps an
+[magpie](https://usemagpie.ai) reads the session history of the agents
+on this computer (once the user has allowed each one) and keeps an
 index of what was said in them. Search it instead of reading the agents'
 session files yourself.
 
@@ -60,6 +60,12 @@ more. An id alone is enough when only one agent has it.
 
 ## Don't
 
+- Don't use this to bring back what this session already settled or
+  deliberately dropped (cancelled, out of scope, summarized away). If the
+  user's words seem to contradict a settled decision, ask them; old
+  sessions don't decide it.
+- Don't take a hit in the session you are in for an earlier one: search
+  finds this session too.
 - Don't paste whole sessions back to the user: quote what answers their
   question and name the session (`agent:id`, title, date).
 - Sessions can hold secrets the user typed or tools printed. Don't send

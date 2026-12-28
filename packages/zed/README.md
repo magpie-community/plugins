@@ -90,7 +90,10 @@ GitHub login.
     (chat) reply that has already said something, and has no tool call
     half written, ends cut short instead, with a note saying so, a `stop`
     and `[DONE]` (#91). magpie's gateway can go on with an Anthropic or
-    Responses reply cut short, but not with a chat one.
+    Responses reply cut short, but not with a chat one. An agent that
+    doesn't speak Chat Completions itself (Claude Code, Codex) gets the
+    error there too and asks again, since 0.1.23 (#2685), with a magpie
+    that names the API the agent speaks (`x-magpie-caller-api`).
   - A 402 means the plan doesn't include Zed's hosted models, or its
     allowance is used up.
 

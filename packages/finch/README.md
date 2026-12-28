@@ -14,9 +14,18 @@ A Magpie model's display name may carry an inner provider suffix, for example `C
 
 Finch requires a known positive integer context window for every model, so `connect()` skips models whose window is unknown. If nothing eligible is left, or the selected model is not in the eligible catalog, it throws a clear error instead of writing a document Finch would reject.
 
+## Thinking levels
+
+A model's advertised `efforts` map onto Finch's thinking fields: `thinkingModes` (`["on"]`, or `["on","off"]` when `none` is offered), `reasoningLevels` (the canonical subset of `low` / `medium` / `high` / `xhigh` / `max`) and `defaultReasoningEffort`. Finch then offers exactly the strengths the gateway really has, instead of a guessed default set.
+
+Magpie hands an agent a model's efforts in the vendor's own words, so a vendor word for a level counts as that level before matching — `light` is `low` and `extra_high` is `xhigh` (Magpie's `catalog.EffortAliases`, e.g. Trae's models). The gateway fits Finch's word back to the model's own on the way out, so offering the canonical level is safe. The default is the advertised level nearest `medium`, a tie going up (Magpie's `catalog.NearestEffort`), so Finch starts a model at the level other agents start it at.
+
+`supportsThinking` / `supportsThinkingModeSwitch` are still written for Finch builds that predate these fields. `supportsThinkingModeSwitch` follows whether the model can actually turn thinking off (i.e. advertises `none`), so an older Finch never offers "off" for a model that has none. Newer builds derive both from `thinkingModes` and ignore any disagreement, so the two forms can coexist.
+
 ## Known limits
 
 - Needs Finch 1.8.1 or later: older versions don't read the integration file, so they ignore it.
+- Per-model thinking strengths need Finch 1.8.3 or later; older builds ignore the three thinking fields and fall back to `supportsThinking` / `supportsThinkingModeSwitch`.
 - Finch's MCP format is not among Magpie's `MCPFormats`, so the Library MCP section does not apply to this agent.
 
 ## Development

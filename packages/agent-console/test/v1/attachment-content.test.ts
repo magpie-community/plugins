@@ -28,10 +28,11 @@ beforeAll(() => {
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("attachmentKind", () => {
-  it("knows the four model image types, text, and the rest", () => {
+  it("knows the four model image types, text, PDF, and the rest", () => {
     for (const m of ["image/png", "image/jpeg", "image/gif", "image/webp", "IMAGE/PNG"]) expect(attachmentKind(m)).toBe("image");
     for (const m of [TEXT, "text/markdown", "application/json"]) expect(attachmentKind(m)).toBe("text");
-    for (const m of ["image/svg+xml", "image/bmp", "application/pdf", "application/octet-stream", "", undefined]) expect(attachmentKind(m)).toBe("other");
+    expect(attachmentKind("application/pdf")).toBe("pdf");
+    for (const m of ["image/svg+xml", "image/bmp", "application/octet-stream", "", undefined]) expect(attachmentKind(m)).toBe("other");
     expect(baseMime(TEXT)).toBe("text/plain");
   });
 });

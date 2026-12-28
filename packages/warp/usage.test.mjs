@@ -19,7 +19,7 @@ test("an exhausted request allowance is a limiting window with visible counts", 
   expect(window.used).toBe(100)
   expect(window.aside).toBeUndefined()
   expect(window.display).toBe("150/150 requests")
-  expect(result.signIn).toBe("kept")
+  expect(result.signIn).toBe("renewed")
 })
 
 test("bonus usage is computed from active grants, including fully spent grants", async () => {
@@ -53,4 +53,31 @@ test("client version overrides reach both request headers and GraphQL context", 
     if (old === undefined) delete process.env.MAGPIE_WARP_CLIENT_VERSION
     else process.env.MAGPIE_WARP_CLIENT_VERSION = old
   }
+})
+
+// A clean GetRequestLimitInfo read is the token requests send working now,
+// so it says "renewed" and takes off a lapse magpie marked before, as
+// agy-cli (plugins#2309) and agy-tui (0.1.96) do. It said "kept", which
+// leaves magpie's mark as it is: the account stayed signed out while its
+// allowance read fine. An answer with no user, or a failed read, keeps it.
+test("a clean usage read says renewed, so magpie's signed-out mark goes; no user or a failure keeps it", async () => {
+  const clean = await usage({ requestLimitInfo: { isUnlimited: false, requestsUsedSinceLastRefresh: 1, requestLimit: 150 } })
+  expect(clean.error).toBeUndefined()
+  expect(clean.signIn).toBe("renewed")
+  expect(clean.user).toBeUndefined()
+  expect(await usage(null)).toMatchObject({ windows: [], signIn: "kept" })
+  globalThis.fetch = async () => new Response("busy", { status: 503 })
+  const p = await w.createPlugin({ client: { auth: { set: async () => {} } } }, { readUser: async () => { throw new Error("unexpected credential read") } })
+  const failed = await p.auth.usage(async () => ({ type: "oauth", access: "fake", refresh: "fake", expires: Date.now() + 3600_000 }))
+  expect(failed.error).toMatch(/503/)
+  expect(failed.signIn).toBe("kept")
+})
+
+test("a 401 from Warp's GraphQL account query marks the sign-in expired (#2749)", async () => {
+  globalThis.fetch = async () => new Response("unauthorized", { status: 401 })
+  const p = await w.createPlugin({ client: { auth: { set: async () => {} } } }, { readUser: async () => { throw new Error("unexpected credential read") } })
+  const expired = await p.auth.usage(async () => ({ type: "oauth", access: "fake", refresh: "fake", expires: Date.now() + 3600_000 }))
+  expect(expired.error).toMatch(/401/)
+  expect(expired.windows).toEqual([])
+  expect(expired.signIn).toBe("expired")
 })

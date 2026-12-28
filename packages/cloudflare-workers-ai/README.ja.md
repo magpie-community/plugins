@@ -22,7 +22,7 @@
 | magpie | 0.1.1110 以降、または OpenCode 1.x |
 
 トークンに Zone の選択は不要。Free/Paid 両プランに **1 日 10,000 Neurons** の無料枠が
-つき、8 つのフロンティアモデルだけ Workers Paid または AI Gateway クレジットが必要です（下記の目印）。
+つき、9 つのフロンティアモデルだけ Workers Paid または AI Gateway クレジットが必要です（下記の目印）。
 
 クォータカードは毎日の無料枠を数値と使用済み／残りの切り替え可能な割合で表示し、UTC 00:00 にリセットします。
 Paid または未確認のプランでは表示のみで、Free と確認できたプランだけ無料枠を使い切るとルーティングを停止します。
@@ -78,13 +78,14 @@ magpie plugin logout cloudflare-workers-ai                           # サイン
 
 ## 有料専用モデル
 
-Workers Paid または AI Gateway クレジットが必要な 8 モデルは名前に **(Paid)** を付けます：
+Workers Paid または AI Gateway クレジットが必要な 9 モデルは名前に **(Paid)** を付けます：
 
 `@cf/moonshotai/kimi-k2.6`、
 `@cf/moonshotai/kimi-k2.7-code`、`@cf/zai-org/glm-5.2`、`@cf/zai-org/glm-5.3`、
 `@cf/zai-org/glm-5.3-flash`、`@cf/deepseek-ai/deepseek-v4-flash-0731`、
 `@cf/deepseek-ai/deepseek-v4.1-flash-1017`、
-`@cf/deepseek-ai/deepseek-v4-pro-0813` です。
+`@cf/deepseek-ai/deepseek-v4-pro-0813`、
+`@cf/thinkingmachines/inkling-2-small` です。
 
 それ以外のモデルは 1 日 10,000 Neurons の共有枠に含まれ（Paid では超過分に課金）、free バッジは付けません。
 

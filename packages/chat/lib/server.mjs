@@ -4,7 +4,7 @@
 import { selectTools } from "./tool-selection.mjs";
 import { createServer } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, extname, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -111,11 +111,41 @@ function cleanSettings(raw) {
   };
 }
 
+// 对话文件现在有两个写的人（页面收尾时存一次，页面不在时服务把回复写回去），
+// 读的人也可能正赶上另一边在写：先写到旁边的临时文件再换名，谁读都是一整份。
+async function writeWhole(p, text) {
+  const tmp = p + "." + process.pid + "." + Math.random().toString(36).slice(2, 8) + ".tmp";
+  try {
+    await writeFile(tmp, text);
+    await rename(tmp, p);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+// 删掉的对话先挪进 deleted/ 留一会儿，页面的「撤销删除」把它原样挪回来：
+// 消息、标题、更新时间（列表顺序）都还是原来的。过了这段时间就真删。
+// 删在服务这边当场发生，页面在撤销窗口里关掉也不会让对话又冒出来。
+export const KEEP_DELETED_MS = 10 * 60 * 1000;
+
 export function createStore(configDirPath) {
   const dir = dataDir(configDirPath);
   const settingsPath = join(dir, "settings.json");
   const convDir = join(dir, "conversations");
+  const deletedDir = join(dir, "deleted");
   if (!existsSync(convDir)) mkdirSync(convDir, { recursive: true });
+  // 挪进去时把修改时间改成删除的那一刻，过期就按它算
+  async function purgeDeleted() {
+    const names = await readdir(deletedDir).catch(() => []);
+    const now = Date.now();
+    for (const n of names) {
+      const p = join(deletedDir, n);
+      const st = await stat(p).catch(() => null);
+      if (st && now - st.mtimeMs >= KEEP_DELETED_MS) await rm(p, { force: true }).catch(() => {});
+    }
+  }
+  purgeDeleted();
 
   const store = {
     dir,
@@ -143,7 +173,7 @@ export function createStore(configDirPath) {
       const out = { id, title, updated: Date.now(), messages };
       const p = store.convPath(id);
       if (!p) throw new Error("bad conversation id");
-      await writeFile(p, JSON.stringify(out));
+      await writeWhole(p, JSON.stringify(out));
       return out;
     },
     async listConversations() {
@@ -169,10 +199,35 @@ export function createStore(configDirPath) {
         return b.updated - a.updated;
       }).map((item) => ({ ...item, pinned: rank.has(item.id) }));
     },
-    async removeConversation(id) {
-      const { rm } = await import("node:fs/promises");
+    deletedPath(id) {
       const p = store.convPath(id);
-      if (p) await rm(p, { force: true });
+      return p ? join(deletedDir, p.slice(convDir.length + 1)) : "";
+    },
+    async removeConversation(id) {
+      const p = store.convPath(id);
+      if (!p) return;
+      const kept = store.deletedPath(id);
+      try {
+        mkdirSync(deletedDir, { recursive: true });
+        await rename(p, kept);
+        const now = new Date();
+        await utimes(kept, now, now);
+        setTimeout(() => purgeDeleted(), KEEP_DELETED_MS + 1000).unref?.();
+      } catch (err) {
+        // 没有这个文件就是已经删了；挪不动的就直接删，删除不能因为留不下而失败
+        if (err?.code !== "ENOENT") await rm(p, { force: true });
+      }
+      await purgeDeleted();
+    },
+    // 撤销删除：还留着就原样挪回来；过期了、已经有同名对话了，都不覆盖
+    async restoreConversation(id) {
+      const p = store.convPath(id);
+      if (!p) return null;
+      await purgeDeleted();
+      const kept = store.deletedPath(id);
+      if (!existsSync(kept) || existsSync(p)) return null;
+      await rename(kept, p);
+      return readJson(p, null);
     },
   };
   return store;
@@ -381,12 +436,121 @@ export function pickServers(servers, settings) {
   return servers.filter((s) => names.includes(s.name));
 }
 
+// 一轮对话属于服务，不属于发起它的那个页面（chen 在 Discord：magpie 跑在 Docker 里、
+// 浏览器打开，新对话发出第一条，模型还在想就切去别的页面，回来对话整个没了）。
+// 以前页面一断开，这里就把发往网关的请求停掉，回复又只在页面收完时才保存，
+// 于是这轮和那条消息一起没了。现在：
+//   - 页面发送前先把对话连同这条消息存好（那条回复标着 running 和这轮的 id）；
+//   - 页面离开，这轮照样跑完，跑完由这里把回复写进那份对话；
+//   - 页面回来，GET /api/chat/running 说哪轮还在跑，GET /api/chat/attach
+//     从头重放这轮已经发出的事件，再接着往下送；停止键照旧走 /api/chat/stop。
+// 这里不会自己开新的一轮：花费跟一直开着页面等它答完一样。
+function startTurn(turns, store, body) {
+  const id = String(body.clientId || "");
+  const convId = String(body.convId || "");
+  const turn = {
+    id, convId, started: Date.now(),
+    // 有停止键（clientId）、有地方存（convId）的才在页面离开后接着跑
+    kept: Boolean(id && convId),
+    abort: new AbortController(),
+    blocks: [],            // 已经发出的 SSE 事件，给回来的页面重放
+    listeners: new Set(),  // 正在看这轮的页面
+    msg: { role: "assistant", content: "", reasoning: "", toolCalls: [], usage: null, model: String(body.model || ""), stopped: false, error: "", ms: 0, turn: id },
+    closing: false,
+    done: null,
+  };
+  turn.emit = (type, data) => {
+    if (turn.done) return;
+    recordEvent(turn.msg, type, data, turn);
+    const block = `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+    turn.blocks.push(block);
+    for (const res of turn.listeners) if (!res.writableEnded) res.write(block);
+  };
+  turn.listen = (res) => {
+    for (const block of turn.blocks) res.write(block);
+    turn.listeners.add(res);
+    res.on("close", () => turn.listeners.delete(res));
+  };
+  // 先写盘，再结束各页面的流：页面收尾（再存一次、接着发下一条）一定在这之后
+  turn.end = () => (turn.done ||= (async () => {
+    if (turn.kept && !turn.closing) await saveTurn(store, turn).catch((err) => console.error("[page-chat] 回复没存上：", err?.message || err));
+    if (turns.get(id) === turn) turns.delete(id);
+    for (const res of turn.listeners) if (!res.writableEnded) res.end();
+    turn.listeners.clear();
+  })());
+  if (id) {
+    // 同一个 clientId 又来一轮（不该有）：旧的照样能停
+    turns.get(id)?.abort.abort();
+    turns.set(id, turn);
+  }
+  return turn;
+}
+
+// 跟页面 handleEvent 一样把事件折成一条回复，页面不在时由服务写盘
+function recordEvent(m, type, d, turn) {
+  switch (type) {
+    case "round": (m.rounds ||= []).push({ content: "", toolIds: [] }); break;
+    case "start": if (d.model) m.model = d.model; break;
+    case "reasoning": m.reasoning += d.text || ""; break;
+    case "delta":
+      m.content += d.text || "";
+      if (m.rounds?.length) m.rounds[m.rounds.length - 1].content += d.text || "";
+      break;
+    case "tool":
+      if (d.phase === "error") m.toolCalls.push({ id: "tool_" + m.toolCalls.length, name: d.name || "MCP", args: "", result: d.result || "连接失败", isError: true });
+      else if (d.phase === "call") {
+        m.toolCalls.push({ id: d.id, name: d.name || "工具", args: d.args || {}, result: "", isError: false });
+        if (m.rounds?.length) m.rounds[m.rounds.length - 1].toolIds.push(d.id);
+      } else if (d.phase === "result") {
+        const c = m.toolCalls.findLast((x) => x.id === d.id) || m.toolCalls[m.toolCalls.length - 1];
+        if (c) { c.result = d.result ?? ""; c.isError = Boolean(d.isError); }
+      }
+      break;
+    case "usage": m.usage = { prompt_tokens: Number(d.prompt_tokens || 0), completion_tokens: Number(d.completion_tokens || 0), total_tokens: Number(d.total_tokens || 0) }; break;
+    case "error": m.error = d.message || "未知错误"; break;
+    case "done": m.ms = Number(d.ms || 0) || Date.now() - turn.started; if (d.stopped) m.stopped = true; break;
+  }
+}
+
+// 把这轮的回复写进页面发送时存下的那份对话：换掉标着这轮 id 的那条。
+// 对话删了、那条不在了，就什么都不写（不替用户把删掉的对话建回来）。
+async function saveTurn(store, turn) {
+  const conv = await store.getConversation(turn.convId);
+  if (!conv || !Array.isArray(conv.messages)) return;
+  const at = conv.messages.findLastIndex((m) => m?.role === "assistant" && m.turn === turn.id);
+  if (at < 0) return;
+  const m = turn.msg;
+  const out = {
+    role: "assistant", content: m.content, reasoning: m.reasoning,
+    rounds: m.rounds, toolCalls: m.toolCalls,
+    usage: m.usage || undefined, model: m.model || undefined,
+    stopped: m.stopped || undefined, error: m.error || undefined,
+    ms: m.ms || Date.now() - turn.started,
+    forageMs: m.error || m.stopped ? 0 : Date.now() - turn.started,
+    turn: turn.id,
+  };
+  const messages = conv.messages.slice();
+  messages[at] = out;
+  await store.saveConversation({ ...conv, messages });
+}
+
 // 一轮对话：可多次工具调用；把每条增量转成 SSE 发回浏览器
-async function runChat({ res, body, settings, store, options }, controllers) {
-  const clientId = String(body.clientId || "");
-  const abort = new AbortController();
-  if (clientId) controllers.set(clientId, abort);
-  res.on("close", () => { if (!res.writableEnded) abort.abort(); });
+async function runChat({ res, body, settings, store, options }, turns) {
+  const turn = startTurn(turns, store, body);
+  const abort = turn.abort;
+  turn.listen(res);
+  // 页面没给 clientId 和对话 id（旧页面、测试）：没有停止键，也没人能接回来，
+  // 断开就停，跟以前一样。
+  if (!turn.kept) res.on("close", () => { if (!res.writableEnded) abort.abort(); });
+  try {
+    await runTurn({ turn, body, settings, options });
+  } finally {
+    await turn.end();
+  }
+}
+
+async function runTurn({ turn, body, settings, options }) {
+  const abort = turn.abort;
 
   const started = Date.now();
   const model = String(body.model || settings.model || "");
@@ -398,8 +562,8 @@ async function runChat({ res, body, settings, store, options }, controllers) {
   const history = Array.isArray(body.messages) ? body.messages.filter((m) => m && (m.role === "user" || m.role === "assistant")) : [];
   // 只挂了图片/文件、没写文字的消息也算有内容
   const hasContent = history.some((m) => String(m.content ?? "").trim() || (Array.isArray(m.files) && m.files.length));
-  if (!model) { sse(res, "error", { message: "没有选模型：在右下角挑一个 magpie 的模型" }); res.end(); return; }
-  if (!history.length || !hasContent) { sse(res, "error", { message: "没有内容可发送" }); res.end(); return; }
+  if (!model) { turn.emit("error", { message: "没有选模型：在右下角挑一个 magpie 的模型" }); return; }
+  if (!history.length || !hasContent) { turn.emit("error", { message: "没有内容可发送" }); return; }
 
   // 工具：只把跟这轮问题相关的交出去。
   // GitHub 一个服务器就有 46 个工具，全塞给模型时提示词会涨到上千万 token：
@@ -416,7 +580,7 @@ async function runChat({ res, body, settings, store, options }, controllers) {
         const list = await listTools(s);
         for (const t of list) all.push({ ...t, server: s.name, name: s.name + "_" + t.name.replace(/[^\w-]/g, "_"), rawName: t.name });
       } catch (err) {
-        sse(res, "tool", { phase: "error", name: s.name, result: "无法连接 " + s.name + "：" + (err?.message || err) });
+        turn.emit("tool", { phase: "error", name: s.name, result: "无法连接 " + s.name + "：" + (err?.message || err) });
       }
     }
     const last = history[history.length - 1];
@@ -428,7 +592,7 @@ async function runChat({ res, body, settings, store, options }, controllers) {
   }
 
   const system = [await composeSystem(settings), toolsHint(tools)].filter(Boolean).join("\n\n");
-  if (toolNote) sse(res, "tool", { phase: "note", name: "tools", result: toolNote });
+  if (toolNote) turn.emit("tool", { phase: "note", name: "tools", result: toolNote });
   const messages = [];
   if (system) messages.push({ role: "system", content: system });
   for (const m of history) {
@@ -467,13 +631,13 @@ async function runChat({ res, body, settings, store, options }, controllers) {
     }
   }
 
-  sse(res, "start", { model, tools: tools.map((t) => t.name), gateway: await resolveGateway(options).catch(() => gatewayURL(options)) });
+  turn.emit("start", { model, tools: tools.map((t) => t.name), gateway: await resolveGateway(options).catch(() => gatewayURL(options)) });
 
   let usageTotal = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
   const callIds = new Set();
   try {
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-      sse(res, "round", {});
+      turn.emit("round", {});
       const payload = { model, messages, stream: true };
       if (effort) payload.reasoning_effort = effort;
       if (Number.isFinite(temperature)) payload.temperature = temperature;
@@ -486,8 +650,7 @@ async function runChat({ res, body, settings, store, options }, controllers) {
       const upstream = await chatCompletions(payload, { signal: abort.signal });
       if (!upstream.ok || !upstream.body) {
         const text = upstream.body ? (await upstream.text()).slice(0, 600) : "";
-        sse(res, "error", { message: `magpie ${upstream.status}${text ? " · " + text : ""}` });
-        res.end();
+        turn.emit("error", { message: `magpie ${upstream.status}${text ? " · " + text : ""}` });
         return;
       }
 
@@ -507,8 +670,8 @@ async function runChat({ res, body, settings, store, options }, controllers) {
         }
         if (!choice) continue;
         const d = choice.delta || {};
-        if (d.reasoning_content) { reasoning += d.reasoning_content; sse(res, "reasoning", { text: d.reasoning_content }); }
-        if (d.content) { content += d.content; sse(res, "delta", { text: d.content }); }
+        if (d.reasoning_content) { reasoning += d.reasoning_content; turn.emit("reasoning", { text: d.reasoning_content }); }
+        if (d.content) { content += d.content; turn.emit("delta", { text: d.content }); }
         for (const tc of d.tool_calls || []) calls.add(tc);
         if (choice.finish_reason) finish = choice.finish_reason;
       }
@@ -523,14 +686,14 @@ async function runChat({ res, body, settings, store, options }, controllers) {
           callIds.add(id);
           return { ...c, id };
         });
-        if (!made.length) { sse(res, "done", { ms: Date.now() - started, usage: usageTotal }); res.end(); return; }
+        if (!made.length) { turn.emit("done", { ms: Date.now() - started, usage: usageTotal }); return; }
 
         messages.push({
           role: "assistant",
           content: content || "",
           tool_calls: made.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.args || "{}" } })),
         });
-        if (content) sse(res, "delta", { text: "" });
+        if (content) turn.emit("delta", { text: "" });
 
         for (const c of made) {
           abort.signal.throwIfAborted();
@@ -538,7 +701,7 @@ async function runChat({ res, body, settings, store, options }, controllers) {
           let args = {};
           try { args = JSON.parse(c.args || "{}"); } catch { args = {}; }
           const tool = tools.find((t) => t.name === c.name) || tools.find((t) => t.rawName === c.name);
-          sse(res, "tool", { phase: "call", id, name: c.name, args });
+          turn.emit("tool", { phase: "call", id, name: c.name, args });
           let result = "", isError = false;
           if (!tool) {
             result = "没有这个工具：" + c.name; isError = true;
@@ -553,25 +716,20 @@ async function runChat({ res, body, settings, store, options }, controllers) {
             }
           }
           result = String(result).slice(0, MAX_TOOL_RESULT) || (isError ? "error" : "ok");
-          sse(res, "tool", { phase: "result", id, name: c.name, args, result, isError });
+          turn.emit("tool", { phase: "result", id, name: c.name, args, result, isError });
           messages.push({ role: "tool", tool_call_id: id, content: result });
         }
         continue; // 让模型基于工具结果继续
       }
 
-      sse(res, "usage", usageTotal);
-      sse(res, "done", { ms: Date.now() - started });
-      res.end();
+      turn.emit("usage", usageTotal);
+      turn.emit("done", { ms: Date.now() - started });
       return;
     }
-    sse(res, "error", { message: `工具调用超过 ${MAX_TOOL_ROUNDS} 轮，已停下` });
-    res.end();
+    turn.emit("error", { message: `工具调用超过 ${MAX_TOOL_ROUNDS} 轮，已停下` });
   } catch (err) {
-    if (abort.signal.aborted) { sse(res, "done", { ms: Date.now() - started, stopped: true }); }
-    else sse(res, "error", { message: String(err?.message || err) });
-    res.end();
-  } finally {
-    if (clientId) controllers.delete(clientId);
+    if (abort.signal.aborted) { turn.emit("done", { ms: Date.now() - started, stopped: true }); }
+    else turn.emit("error", { message: String(err?.message || err) });
   }
 }
 
@@ -581,7 +739,7 @@ export async function startServer({ configDir: dirArg, options = {}, bindTries =
   // MCP 全读不到。这里统一兜成真实目录。
   const dir = dirArg || configDir();
   const store = createStore(dir);
-  const controllers = new Map();
+  const turns = new Map(); // clientId → 正在跑的一轮（startTurn）
   // 0 也是合法的（让系统挑一个空闲端口，测试用）
   const want = options.port ?? process.env.MAGPIE_CHAT_PORT;
   const port = want !== undefined && want !== "" && Number.isFinite(Number(want)) ? Number(want) : 3477;
@@ -735,6 +893,11 @@ export async function startServer({ configDir: dirArg, options = {}, bindTries =
           const c = await store.getConversation(conv[1]);
           return c ? send(res, 200, c) : send(res, 404, { error: "没有这个对话" });
         }
+        const restore = /^\/api\/conversations\/([\w-]+)\/restore$/.exec(path);
+        if (restore && req.method === "POST") {
+          const c = await store.restoreConversation(restore[1]);
+          return c ? send(res, 200, c) : send(res, 404, { error: "这个对话已经找不回来了" });
+        }
         if (conv && req.method === "DELETE") {
           await store.removeConversation(conv[1]);
           return send(res, 200, { ok: true });
@@ -749,20 +912,32 @@ export async function startServer({ configDir: dirArg, options = {}, bindTries =
           if (!title) return send(res, 400, { error: "标题不能为空" });
           c.title = title;
           c.updated = Date.now();
-          await writeFile(store.convPath(conv[1]), JSON.stringify(c));
+          await writeWhole(store.convPath(conv[1]), JSON.stringify(c));
           return send(res, 200, { id: c.id, title: c.title, updated: c.updated });
         }
         if (path === "/api/chat" && req.method === "POST") {
           const body = await readBody(req);
           const settings = await store.settings();
           sseHead(res);
-          await runChat({ res, body, settings, store, options }, controllers);
+          await runChat({ res, body, settings, store, options }, turns);
+          return;
+        }
+        if (path === "/api/chat/running" && req.method === "GET") {
+          return send(res, 200, { items: [...turns.values()].filter((t) => t.kept).map((t) => ({ id: t.id, convId: t.convId, started: t.started })) });
+        }
+        if (path === "/api/chat/attach" && req.method === "GET") {
+          const t = turns.get(url.searchParams.get("id") || "");
+          // 正在收尾的那轮：等它写完盘再说结束了，页面接着读到的就是整条回复
+          if (t?.done) await t.done;
+          if (!t || !t.kept || t.done) return send(res, 404, { error: "这一轮已经结束" });
+          sseHead(res);
+          t.listen(res);
           return;
         }
         if (path === "/api/chat/stop" && req.method === "POST") {
           const body = await readBody(req).catch(() => ({}));
-          const c = controllers.get(String(body.clientId || ""));
-          if (c) c.abort();
+          const c = turns.get(String(body.clientId || ""));
+          if (c) c.abort.abort();
           return send(res, 200, { ok: Boolean(c) });
         }
         return send(res, 404, { error: "没有这个接口：" + path });
@@ -873,6 +1048,13 @@ export async function startServer({ configDir: dirArg, options = {}, bindTries =
     ready,
     server,
     store,
-    close: async () => { closed = true; await closeAll(); if (server.listening) server.close(); },
+    close: async () => {
+      closed = true;
+      // 服务停了：跑着的轮次跟着停，也不再写盘（跟进程退出一样，对话里那条回复
+      // 留着「还在回答」，页面下次打开时显示为中断）
+      for (const t of turns.values()) { t.closing = true; t.abort.abort(); }
+      await closeAll();
+      if (server.listening) server.close();
+    },
   };
 }

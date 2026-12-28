@@ -70,7 +70,7 @@ above; there is no telemetry and no other request.
 - `lib/report.mjs` holds the estimation itself and has no I/O, so the tests can call
   it directly.
 
-The service binds `127.0.0.1` only, on port 3496 by default; set `port` in the
+The service binds `127.0.0.1` only, on port 3495 by default; set `port` in the
 plugin's options to change it. `Host` must be `127.0.0.1:<port>` or
 `localhost:<port>`. Every `/api` route except `/api/ping` needs a key generated at
 each start and injected into the HTML this instance serves; that HTML is returned

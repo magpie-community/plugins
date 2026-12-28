@@ -39,7 +39,7 @@ test("a refresh keeps what the catalog leaves out of a seed model (#829)", async
     // a fresh URL, so this isn't the copy's import from before the write
     const { MODELS } = await import(pathToFileURL(join(dir, "models.mjs")).href + "?after")
     expect(Object.keys(MODELS)).toEqual(CATALOG.data.map((m) => m.id))
-    expect(MODELS["deepseek-v4.1-flash-eco"]).toEqual({ name: "DeepSeek V4.1 Flash Eco", context: 1048000, output: 232000, input: ["image"], cost: "low", capability: "advanced", efforts: ["low", "high", "max"] })
+    expect(MODELS["deepseek-v4.1-flash-eco"]).toEqual({ name: "DeepSeek V4.1 Flash Eco", context: 1048000, output: 232000, input: ["image"], cost: "low", capability: "advanced", efforts: ["none", "low", "high", "max"] })
     expect(MODELS["glm-5.3-flashx"]).toEqual({ name: "GLM 5.3 FlashX", context: 1000000, output: 232000, input: ["image", "file", "video"], cost: "medium", capability: "advanced", efforts: ["low", "high", "max"] })
     expect(MODELS["kimi-k2.7-code"].input).toEqual(["image", "video"])
     expect(MODELS["deepseek-v4-pro"].input).toBeUndefined()

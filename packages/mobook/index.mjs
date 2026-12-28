@@ -1137,22 +1137,27 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
           if (error?.signIn === 'expired') return { error: error.message, signIn: 'expired', windows: [] }
           return { error: error?.message ?? '墨滴余额读取失败', windows: [] }
         }
-        // 已消耗：读墨滴流水（flowQueryType 1 获得 / 2 消耗）。
-        // 获得 - 消耗 = 余额，所以这条流水天然就是用量进度条：分子消耗、分母获得。
+        // 只读「获得」流水（flowQueryType 1）拿发放总额与到期时间；剩余直接看余额接口。
+        // 不再读几千条消耗流水倒推每个批次剩多少——读不全就会把剩余算高。
         let ledger = null
         try {
-          ledger = await fetchLedgerTotals(cred, { accountId: balance.accountId })
+          ledger = await fetchLedgerTotals(cred, { accountId: balance.accountId, balance: balance.amount })
         } catch {
           ledger = null
         }
         const windows = []
+        const balanceAmount = Number(balance.amount || 0)
+        // 余额由哪些批次组成必须先说得清：获得流水里有未过期、却归属不上批次的行
+        // （没有 batchId），或未过期发放总额对不上余额时，墨滴用量与充值/礼包都不出——
+        // 不拿 0、也不拿少算了发放的数字冒充。
+        const known = !!ledger && !ledger.unattributed && ledger.income >= balanceAmount
         // 墨滴用量只看「还有效的额度」：分母是所有未过期批次的发放总和，
         // 分子 = 分母 − 账户当前余额（余额由 /point/getUserPointAccount 给出，过期批次的额度不进余额）。
         // 这样进度条与卡片上的余额天然对账，不做时间窗口推断。
         // 重置时间用未过期批次里最近的一个到期时间。
-        if (ledger && ledger.income > 0) {
+        if (known && ledger.income > 0) {
           const total = ledger.income ?? 0
-          const spent = Math.max(0, total - Number(balance.amount || 0))
+          const spent = Math.max(0, total - balanceAmount)
           const span = ledger.nearestExpiry > ledger.earliestCreated && ledger.earliestCreated > 0
             ? Math.round((ledger.nearestExpiry - ledger.earliestCreated) / 1000)
             : undefined
@@ -1162,39 +1167,43 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
             amount: spent,
             limit: total,
             unit: '墨滴',
-            // 到期用 runsOutAt/runsOut（「N 墨滴 将于 <时间> 过期」），不用 resetsAt（那是「重置于」，额度是逐笔过期而非整体重置）。
-            ...(ledger.nearestExpiry
-              ? {
-                  runsOutAt: new Date(ledger.nearestExpiry).toISOString(),
-                  runsOut: Math.min(total, ledger.expiringAtNearest || 0),
-                }
-              : {}),
             ...(span ? { span } : {}),
             display:
               '已用 ' + spent + ' / ' + total + ' 墨滴 · 余额 ' + balance.amount +
-              (ledger.nearestExpiry && ledger.expiringAtNearest > 0
-                ? ' · ' + ledger.expiringAtNearest + ' 墨滴将于 ' + beijingTimeLabel(ledger.nearestExpiry) + ' 过期'
+              (ledger.nearestExpiry
+                ? ' · 最近到期 ' + beijingTimeLabel(ledger.nearestExpiry)
                 : '') +
               (ledger.expiredCount > 0 ? ' · 已过期 ' + ledger.expiredCount + ' 笔' : '') +
               (ledger.truncated ? ' · 流水超出读取上限，数字为近似' : ''),
           })
         }
-        if (ledger) {
-          // 多个到期批次合并成一行：余额相加，用 runsOutAt/runsOut 标出“最早作废的一笔”，
-          // 卡片上就只剩一个到期标记，不再每个池子一行。
+        if (known) {
+          // 充值/礼包报「笔数 + 本池剩余 + 最近到期」：本池剩余是各池估算剩余之和
+          // （账户总余额减去加油站今日积分那部分，每日签到赠送计入本池），不拿总余额
+          // 冒充本池剩余——总额已在顶层 balance 与「墨滴用量」行各出现一次。
           const pools = ledger.pools ?? []
           if (pools.length) {
-            const poolBalance = pools.reduce((n, pool) => n + pool.remaining, 0)
             const first = pools[0]
+            const poolLeft = pools.reduce((n, p) => n + (Number(p.estimatedRemaining) || 0), 0)
             windows.push({
               name: '充值/礼包（' + pools.length + ' 笔）',
-              display: '剩余 ' + poolBalance + ' 墨滴',
-              balance: poolBalance,
+              display: '剩余 ' + poolLeft + ' 墨滴' +
+                (first?.expiresAt ? ' · 最近到期 ' + beijingTimeLabel(first.expiresAt) : '') +
+                (ledger.truncated ? ' · 流水超出读取上限，数字为近似' : ''),
+              balance: poolLeft,
               unit: '墨滴',
               aside: true,
-              ...(first?.expiresAt
-                ? { runsOutAt: new Date(first.expiresAt).toISOString(), runsOut: first.remaining }
-                : {}),
+            })
+          } else if (!ledger.truncated && ledger.income > 0 && (ledger.poolIncome === 0 || ledger.poolIncome >= balanceAmount)) {
+            // 池子为空时只有这些情形才说「暂无」：流水没被截断；并且池子从未有过发放
+            // （无论先扣哪一笔都是空），或池子那部分的发放总额 ≥ 余额。比较用池子那部分
+            // 的发放总额、不含加油站今日积分；盖不住余额时余额构成说不清，这一行不出。
+            windows.push({
+              name: '充值/礼包',
+              display: '暂无可用充值/礼包',
+              balance: 0,
+              unit: '墨滴',
+              aside: true,
             })
           }
         }
@@ -1228,7 +1237,7 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
         } catch {}
 
         const user = cred.name || cred.mobile || ''
-        return { ...(user ? { user } : {}), windows }
+        return { ...(user ? { user } : {}), balance: String(balance.amount) + ' 墨滴', windows }
       },
       // 每日签到：签到活动从账号实时读。
       async checkin(getAuth) {

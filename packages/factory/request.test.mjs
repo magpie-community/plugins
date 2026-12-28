@@ -520,7 +520,9 @@ test("adapts runtime context after a SessionStart hook's output, as a system mes
   expect(seen.at(-1).body).toBe(body)
 })
 
-test("adapts runtime metadata after subagent hooks and deferred tools without changing their content", async () => {
+// The deferred tools' names go on one line (plugins#2885); nothing else of
+// what comes before the environment changes.
+test("adapts runtime metadata after subagent hooks and deferred tools, whose names go on one line", async () => {
   const { l, seen } = await loaded()
   const tools = 'The following deferred tools are now available via ToolSearch. Their schemas are NOT loaded — calling them directly will fail with InputValidationError. Use ToolSearch with query "select:<name>[,<name>...]" to load tool schemas before calling them:\nRead\nTaskStop\nmcp__example__query'
   const hookBody = "Keep these hook instructions.\n\nYou are powered by the model named Hook example.\n\n" + configSkill
@@ -542,7 +544,8 @@ test("adapts runtime metadata after subagent hooks and deferred tools without ch
         for (const content of [text, [{ type: "text", text, cache_control: { type: "ephemeral" } }]]) {
           const request = { system: droid, messages: [{ role: "user", content: "OK" }, { role, content }] }
           await l.fetch(endpoint, { method: "POST", body: JSON.stringify(request) })
-          const expected = (role === "system" ? prefix.replaceAll("harness", "runtime") : prefix) + "\n\n" + adapted
+          const kept = prefix.replace("Read\nTaskStop\nmcp__example__query", "Read, TaskStop, mcp__example__query")
+          const expected = (role === "system" ? kept.replaceAll("harness", "runtime") : kept) + "\n\n" + adapted
           const output = typeof content === "string" ? expected : [{ ...content[0], text: expected }]
           expect(JSON.parse(seen.at(-1).body)).toEqual({ ...request, messages: [request.messages[0], { role, content: output }] })
           const once = seen.at(-1).body
@@ -1337,6 +1340,7 @@ test("adapts complete skill paragraphs after runtime notifications and repeated 
   for (const notice of notices) {
     const text = [notice, header, list, modes, header, list, token].join("\n\n")
     const expected = text.replaceAll(configSkill, configSkill.replace("not Claude", "not the assistant").replaceAll("harness", "runtime"))
+      .replace("\nRead\nmcp__example__query", "\nRead, mcp__example__query")
     for (const endpoint of [url, url + "/count_tokens"]) {
       for (const role of ["system", "user"]) {
         for (const content of [text, [{ type: "text", text, cache_control: { type: "ephemeral" } }]]) {

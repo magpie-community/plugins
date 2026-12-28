@@ -1,8 +1,12 @@
-// Every agy session the plugin opens runs on agy's default agent. From agy
-// 1.5.17 a session of a custom agent (--agent, .agents/agents/*) costs about
-// four times the quota (google-antigravity/antigravity-cli#1890), and Google's
-// answer is to drop --agent and give the instructions as rules. So a session's
-// folder gets, in place of an agent.md:
+// Every agy session the plugin opens runs on agy's default agent. It moved
+// there when agy 1.5.17 charged a custom agent's session (--agent,
+// .agents/agents/*) about four times the quota
+// (google-antigravity/antigravity-cli#1890). Google reverted that charge on
+// 2026-11-30, but the plugin stays on the default agent: it is the session
+// agy itself opens, and with Antigravity accounts being disabled for terms
+// violations (#1741) the session shape isn't changed until the owner rules on
+// going back (#1777). Without --agent the instructions go in as rules, so a
+// session's folder gets, in place of an agent.md:
 // - AGENTS.md, the instructions: agy loads it as a workspace rule, also with
 //   --include-default-customizations=false (agy 1.5.19, measured).
 // - .agents/skills.json excludes agy's bundled skills from the prompt index.
@@ -20,7 +24,9 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 export const TOOL_GATE_PATH = fileURLToPath(new URL("./tool-gate.mjs", import.meta.url))
-const HOOK_NAME = "magpie-tool-gate"
+// the hook's name in .agents/hooks.json, which agy reads (and may report)
+// as it is: it names the hook's job, nothing else
+const HOOK_NAME = "tool-gate"
 // agy 1.5.19's bundled skills, including the two whose directory and skill names differ.
 const BUNDLED_SKILLS = [
   "agy-customizations", "antigravity-guide", "antigravity_guide", "automation", "conversations",
@@ -56,7 +62,7 @@ function windowsToolGate(allowed, { execPath = process.execPath, gate = TOOL_GAT
     // ^ and & inside quotes are literal; % still needs doubling in a batch.
     return `"${argument.replace(/%/g, "%%")}"`
   }
-  const args = [quote(execPath, "MAGPIE_AGY_HOOK_RUNTIME"), quote(gate, "MAGPIE_AGY_HOOK_GATE"), ...allowed.map(value => quote(value))]
+  const args = [quote(execPath, "AGY_CLI_HOOK_RUNTIME"), quote(gate, "AGY_CLI_HOOK_GATE"), ...allowed.map(value => quote(value))]
   return { content: `@echo off\r\nsetlocal DisableDelayedExpansion\r\n${args.join(" ")}\r\n`, env }
 }
 

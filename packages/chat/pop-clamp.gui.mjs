@@ -40,10 +40,12 @@ for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
     const r = await page.evaluate(async () => {
       const pop = document.querySelector("#modelPop")
       const b = pop.getBoundingClientRect()
-      pop.scrollTop = 0
-      const first = pop.querySelector(".pop-item").getBoundingClientRect()
-      const p = pop.getBoundingClientRect()
-      return { top: b.top, bottom: b.bottom, vh: innerHeight, firstVisible: first.top >= p.top - 0.5 && first.bottom <= p.bottom + 0.5, scrolls: pop.scrollHeight > pop.clientHeight }
+      // since 0.1.19 the list under the filter box is what scrolls, not the whole menu
+      const list = pop.querySelector("#modelList") || pop
+      list.scrollTop = 0
+      const first = list.querySelector(".pop-item").getBoundingClientRect()
+      const p = list.getBoundingClientRect()
+      return { top: b.top, bottom: b.bottom, vh: innerHeight, firstVisible: first.top >= p.top - 0.5 && first.bottom <= p.bottom + 0.5, scrolls: list.scrollHeight > list.clientHeight }
     })
     const ok = r.top >= 0 && r.bottom <= r.vh && r.firstVisible && r.scrolls
     console.log(ok ? "ok  " : "FAIL", name, h, JSON.stringify(r))

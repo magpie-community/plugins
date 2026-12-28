@@ -1,5 +1,5 @@
 // magpie-community/plugins#352: Command Code was told "magpie" twice, as
-// the Go catalog's User-Agent and as every /alpha/generate request's
+// the Go catalog's User-Agent and as every /v1/generate request's
 // x-project-slug. Nothing that goes upstream names the app: the catalog is
 // asked as the CLI asks it (Node's fetch, "node") and the slug is the
 // working folder's name, as the CLI's (basename(cwd) || "root").
@@ -24,7 +24,7 @@ function record() {
     const body = init.body == null ? "" : typeof init.body === "string" ? init.body : new TextDecoder().decode(init.body)
     sent.push({ url, path: new URL(url).pathname, headers, body })
     const path = new URL(url).pathname
-    if (path === "/alpha/generate") return new Response(JSON.stringify({ type: "text-delta", text: "hi" }) + "\n" + finish + "\n")
+    if (path === "/v1/generate") return new Response(JSON.stringify({ type: "text-delta", text: "hi" }) + "\n" + finish + "\n")
     if (path.endsWith("/models")) return Response.json({ data: [{ id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro" }] })
     if (path.startsWith("/provider/")) return Response.json({ choices: [] })
     return new Response("", { status: 404 })
@@ -54,7 +54,7 @@ test("no request to Command Code names magpie: Go, Provider API and the catalog 
   await chat("Go")
   await chat("Pro", "/Users/me/shop")
   await _internal.goModels()
-  expect(sent.some((s) => s.path === "/alpha/generate")).toBe(true)
+  expect(sent.some((s) => s.path === "/v1/generate")).toBe(true)
   expect(sent.some((s) => s.path.endsWith("/models"))).toBe(true)
   for (const s of sent) expect(upstream(s)).not.toMatch(/magpie/i)
 })
@@ -63,7 +63,7 @@ test("the project slug is the working folder's name, as the CLI's", async () => 
   const sent = record()
   await chat("Go", "/Users/me/shop")
   await chat("Go")
-  const slugs = sent.filter((s) => s.path === "/alpha/generate").map((s) => s.headers.get("x-project-slug"))
+  const slugs = sent.filter((s) => s.path === "/v1/generate").map((s) => s.headers.get("x-project-slug"))
   expect(slugs).toEqual(["shop", basename(homedir()) || "root"])
   expect(_internal.projectSlug("/")).toBe("root")
   expect(_internal.projectSlug("C:\\Users\\me\\proj")).toBe("proj")

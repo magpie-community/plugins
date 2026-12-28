@@ -41,8 +41,9 @@ test("a chat carries no Cosy-ClientIp, and no machine token or type without a de
   expect(h["Cosy-MachineHostname"]).toBe(machineHostname(hostname()))
 })
 
-test("a chat carries the device identity's machine token and type when one is known", () => {
-  const h = chatHeaders(URL_CHAT, cred, "body", undefined, model, { "Cosy-MachineToken": "sdk-token-u1", "Cosy-MachineType": "7" })
+test("a chat carries the device identity's machine code, token and type when one is known", () => {
+  const h = chatHeaders(URL_CHAT, cred, "body", undefined, model, { "Cosy-MachineCode": "code-1", "Cosy-MachineToken": "sdk-token-u1", "Cosy-MachineType": "7" })
+  expect(h["Cosy-MachineCode"]).toBe("code-1")
   expect(h["Cosy-MachineToken"]).toBe("sdk-token-u1")
   expect(h["Cosy-MachineType"]).toBe("7")
   expect(h["Cosy-ClientIp"]).toBeUndefined()

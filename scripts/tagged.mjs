@@ -5,12 +5,13 @@
 //   GITHUB_TOKEN=... node scripts/tagged.mjs <folder with the dist branch checked out>
 // tagged.json holds {version: 1, generated, plugins: [Tagged...]}, most
 // starred first. A repository whose package.json can't be read this time
-// stays as the last file had it; a search that fails writes nothing.
+// stays as the last file had it, and so does one in a slice of the search
+// that didn't answer; a search whose first page fails writes nothing.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve, posix } from "node:path"
-import { READ, entryOf, kindOf, named } from "./tagged-kind.mjs"
+import { PLUGIN_FILE, READ, dirOf, entryOf, kindOf, named } from "./tagged-kind.mjs"
+import { keepUnnamed, searchTagged } from "./tagged-search.mjs"
 
-const TOPIC = "magpie-plugin"
 const pkgName = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/
 const out = resolve(process.argv[2] ?? "")
 if (!process.argv[2] || !existsSync(out)) {
@@ -50,27 +51,34 @@ async function get(url, h = ua) {
   throw err
 }
 
-// every page of the search; it answers 1000 results at most
-const items = []
-const listed = new Set()
-for (let page = 1; page <= 10; page++) {
-  const q = new URLSearchParams({ q: `topic:${TOPIC} archived:false fork:false`, sort: "stars", order: "desc", per_page: "100", page: String(page) })
-  const p = await (await get(`https://api.github.com/search/repositories?${q}`, headers)).json()
-  for (const it of p.items ?? []) {
-    const k = it.full_name.toLowerCase()
-    if (!listed.has(k)) {
-      listed.add(k)
-      items.push(it)
-    }
-  }
-  if ((p.items ?? []).length < 100 || page * 100 >= p.total_count) break
-}
+// every repository the search finds, in slices under its 1000-result cap
+// (tagged-search.mjs). A first page that doesn't answer throws: nothing is
+// written. A slice that doesn't answer leaves the list in part, and every
+// repository the last file had that the search didn't name is kept.
+const { items, partial } = await searchTagged({ headers })
+if (partial) console.error(`::warning::${partial.message}; keeping the last file's repositories it didn't name`)
 
 const ownIcon = (said) => {
   const ic = typeof said === "string" ? said.trim() : ""
   if (ic.length > 3 << 19) return ""
   const l = ic.toLowerCase()
   return l.startsWith("https://") || l.startsWith("data:image/") ? ic : ""
+}
+// Match ownName in magpie's internal/plugin/market.go. Reject format
+// characters before trim (it strips U+FEFF) and trim U+0085 as Go does.
+const ownName = (said) => {
+  if (typeof said !== "string" || /[\p{Cf}\p{Cs}]/u.test(said)) return ""
+  const name = said.replaceAll("\u0085", "\n").trim()
+  return Buffer.byteLength(name) <= 80 && !/\p{Cc}/u.test(name) ? name : ""
+}
+// Match ownSummary in magpie's internal/plugin/market.go.
+const ownSummary = (said) => {
+  if (!said || typeof said !== "object" || Array.isArray(said)) return undefined
+  const trim = (s) => s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
+  const valid = (s, max) => s && Buffer.byteLength(s) <= max && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(s)
+  const entries = Object.entries(said).filter(([, v]) => typeof v === "string")
+    .map(([k, v]) => [trim(k), trim(v)]).filter(([k, v]) => valid(k, 12) && valid(v, 300))
+  return entries.length ? Object.fromEntries(entries) : undefined
 }
 const repoOf = (v) => {
   let s = typeof v === "string" ? v : (v?.url ?? "")
@@ -89,7 +97,30 @@ async function read(it) {
   }
   if (it.license && it.license.spdx_id !== "NOASSERTION") t.license = it.license.spdx_id
   const branch = encodeURIComponent(it.default_branch || "HEAD")
-  const raw = (p) => `https://raw.githubusercontent.com/${it.full_name}/${branch}/${p}`
+  let raw = (p) => `https://raw.githubusercontent.com/${it.full_name}/${branch}/${p}`
+  // the folder its plugin is in, when its PLUGIN_FILE names one; a file
+  // that names none is no plugin magpie can read
+  let dir = ""
+  let said
+  try {
+    said = await (await get(raw(PLUGIN_FILE))).text()
+  } catch (e) {
+    if (!(e instanceof NotFound)) throw e
+  }
+  if (said !== undefined) {
+    try {
+      dir = dirOf(JSON.parse(said))
+    } catch {
+      dir = null
+    }
+    if (dir === null) return null
+    if (dir) {
+      const root = raw
+      raw = (p) => root(`${dir}/${p}`)
+      t.dir = dir
+      t.url = `${it.html_url}/tree/${branch}/${dir}`
+    }
+  }
   let pj
   try {
     pj = await (await get(raw("package.json"))).json()
@@ -102,8 +133,13 @@ async function read(it) {
   t.version = pj.version ?? ""
   const icon = ownIcon(pj.magpie?.icon)
   if (icon) t.icon = icon
+  let name = ownName(pj.magpie?.name)
+  let summary = ownSummary(pj.magpie?.summary)
   const kind = kindOf(pj)
-  if (kind) t.kind = kind
+  // Older clients drop unknown kinds, so keep the entry and advertise tools
+  // separately until clients understand this classification.
+  if (kind === "tools") t.toolKind = true
+  else if (kind) t.kind = kind
   // published to npm from this repository: npm's copy is installed
   let npmNames = false
   try {
@@ -111,11 +147,15 @@ async function read(it) {
     if (l.version && repoOf(l.repository).toLowerCase() === it.full_name.toLowerCase()) {
       t.spec = pj.name
       t.version = l.version
+      name = ownName(l.magpie?.name) || name
+      summary = ownSummary(l.magpie?.summary) || summary
       npmNames = !!l.main || named(l.exports)
     }
   } catch (e) {
     if (!(e instanceof NotFound)) throw e
   }
+  // a folder of a repository is installed from npm or not at all
+  if (dir && t.spec.startsWith("github:")) return null
   // installed from the repository, or from an npm copy that names no file,
   // the file it loads must be in the repository
   if (t.spec.startsWith("github:") || !npmNames) {
@@ -129,10 +169,12 @@ async function read(it) {
       }
     }
   }
+  if (name) t.name = name
+  if (summary) t.summary = summary
   return t
 }
 
-const plugins = []
+let plugins = []
 let failed = 0
 const queue = items.filter((it) => !it.archived && !it.fork && it.owner.login.toLowerCase() !== "magpie-community" && it.full_name.includes("/"))
 async function worker() {
@@ -155,6 +197,7 @@ async function worker() {
 }
 await Promise.all(Array.from({ length: 8 }, worker))
 plugins.sort((a, b) => b.stars - a.stars || a.repo.localeCompare(b.repo))
+if (partial) plugins = keepUnnamed(plugins, last, new Set(items.map((it) => it.full_name.toLowerCase())))
 if (!plugins.length) {
   console.error("no plugin read; keeping the last file")
   process.exit(1)
@@ -179,7 +222,9 @@ async function keep(t) {
   const was = before.get(t.repo.toLowerCase())
   if (existsSync(f) && was && was.pushed === t.pushed) return
   const branch = encodeURIComponent(branches.get(t.repo.toLowerCase()) ?? "HEAD")
-  for (const name of ["README.md", "readme.md", "Readme.md", "README"]) {
+  // a plugin in a folder: the folder's README, else the repository's
+  const names = ["README.md", "readme.md", "Readme.md", "README"]
+  for (const name of [...(t.dir ? names.map((n) => `${t.dir}/${n}`) : []), ...names]) {
     let r
     try {
       r = await get(`https://raw.githubusercontent.com/${t.repo}/${branch}/${name}`)

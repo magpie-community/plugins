@@ -116,4 +116,43 @@
   { "name": "responses whole: empty message becomes failed",
     "ctx": {"protocol": "responses"},
     "response": {"id": "resp_1", "object": "response", "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "content": [{"type": "output_text", "text": ""}]}]},
-    "expect_response": {"id": "resp_1", "object": "response", "status": "failed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "content": [{"type": "output_text", "text": ""}]}], "error": {"code": "empty_reply", "message": "empty reply from the model (no text; try again)"}} }]
+    "expect_response": {"id": "resp_1", "object": "response", "status": "failed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "content": [{"type": "output_text", "text": ""}]}], "error": {"code": "empty_reply", "message": "empty reply from the model (no text; try again)"}} },
+  { "name": "anthropic stream: whitespace-only text then end_turn is dropped",
+    "ctx": {"protocol": "anthropic", "stream": true},
+    "events": [
+      {"event": "content_block_start", "data": {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}},
+      {"event": "content_block_delta", "data": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " \n\n"}}},
+      {"event": "content_block_stop", "data": {"type": "content_block_stop", "index": 0}},
+      {"event": "message_delta", "data": {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": null}}},
+      {"event": "message_stop", "data": {"type": "message_stop"}}
+    ],
+    "expect_events": [
+      {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+      {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " \n\n"}},
+      {"type": "content_block_stop", "index": 0}
+    ] },
+  { "name": "anthropic stream: whitespace before real text passes",
+    "ctx": {"protocol": "anthropic", "stream": true},
+    "events": [
+      {"event": "content_block_delta", "data": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "\n"}}},
+      {"event": "content_block_delta", "data": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hello"}}},
+      {"event": "message_delta", "data": {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": null}}},
+      {"event": "message_stop", "data": {"type": "message_stop"}}
+    ] },
+  { "name": "anthropic whole: whitespace-only text becomes an error",
+    "response": {"id": "msg_1", "type": "message", "role": "assistant", "stop_reason": "end_turn", "content": [{"type": "thinking", "thinking": "Let me think about that.", "signature": ""}, {"type": "text", "text": "  \n"}]},
+    "expect_response": {"type": "error", "error": {"type": "api_error", "message": "empty reply from the model (no text; try again)"}} },
+  { "name": "responses stream: whitespace-only delta then completed is dropped",
+    "ctx": {"protocol": "responses", "stream": true},
+    "events": [
+      {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": " \n"}},
+      {"event": "response.completed", "data": {"type": "response.completed", "response": {"id": "resp_1", "object": "response", "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "content": [{"type": "output_text", "text": " \n"}]}]}}}
+    ],
+    "expect_events": [
+      {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": " \n"}
+    ] },
+  { "name": "responses whole: whitespace-only message becomes failed",
+    "ctx": {"protocol": "responses"},
+    "response": {"id": "resp_1", "object": "response", "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "content": [{"type": "output_text", "text": "\t \n"}]}]},
+    "expect_response": {"id": "resp_1", "object": "response", "status": "failed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "content": [{"type": "output_text", "text": "\t \n"}]}], "error": {"code": "empty_reply", "message": "empty reply from the model (no text; try again)"}} }
+]

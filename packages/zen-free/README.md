@@ -62,7 +62,9 @@ hour): a model Zen no longer gives free leaves it, and a new free one joins
 it. A model Zen lists as `-free` that OpenCode's catalog and docs don't
 describe yet (or can't be read) is offered too, on Chat Completions, as
 OpenCode asks a model with no package of its own. When Zen's list can't be
-read, the last list is kept. A request for a
+read, the last list is kept, less any model OpenCode's catalog has retired
+since; before Zen's list is first read, that is a snapshot of the free
+models Zen listed when this version was made. A request for a
 model that isn't free now gets a 404 naming the free ones; one made free
 since the last list is served after the list is asked again (at most once a
 minute). Availability and rate limits are set by Zen; the plugin has no
@@ -91,24 +93,26 @@ itself (`edit`, `glob`, `grep`, `read`, `shell`), described as not
 available. A call of one of them the agent doesn't have reaches the agent
 like any other.
 
-Zen's free tier also refuses some tool names outright, with `429
-FreeUsageLimitError`: a name with `terminal` in it, and `ReportFindings`
-offered beside `ScheduleWakeup`, as Claude Code desktop offers them
-(#624). Those tools go to Zen under other names of the same words
-(`mcp__ide__console_run`, `findings_report`, `wakeup_schedule`), in the
-agent's past calls and `tool_choice` too, and a call of one reaches the
-agent under its own name. DSH's `subagent_fork`, and its `read_image`
-offered beside `working_directory`, are refused the same way (#632); they
-go as `conversation_delegate` and `workspace_directory`. So is a name with
-`run_code` in it, in any case (DSH's code tool, #704); it goes as
-`exec_program`, or `exec_program_2` when the agent has an `exec_program`
-of its own.
+Zen's free tier also refuses some agents' tools outright, with `429
+FreeUsageLimitError`, the reply a spent allowance gets: a name with
+`terminal` or `run_code` in it, `ReportFindings` offered beside
+`ScheduleWakeup` as Claude Code offers them (#624), DSH's `subagent_fork`
+(#632), ZCode's workflow pairs (#693), Codex 0.167.0's `exec_command` beside
+`write_stdin` and omp's `context_notes` beside `new_context` (#2187), each
+found by bisecting a real request. Up to 0.1.34 each was renamed once it
+was found, so each agent's next new tool could be refused again, as
+Claude Code 2.1.340's requests were every time (#2233).
 
-Codex 0.167.0's `write_stdin` offered beside `exec_command`, and its
-`collaboration__wait_agent` offered beside `collaboration__spawn_agent`,
-are refused the same way: each name alone is served, the pair together is
-refused, one renamed is served (bisected 2026-11-17). They go as
-`stdin_write` and `agent_hold`.
+So every tool of the agent's that isn't one of OpenCode 2's own (`edit`,
+`glob`, `grep`, `question`, `read`, `shell`, `skill`, `subagent`,
+`webfetch`, `websearch`, `write`, `execute`) goes to Zen under `fn_` and the
+first 12 hex digits of its name's SHA-256 (`Bash` goes as
+`fn_d1e9567da9a8`), the same name on every turn and the one magpie's own
+route gives it, in the agent's past calls and `tool_choice` too. A call of
+one reaches the agent under its own name. Each description goes with its
+spaces as no-break spaces (U+00A0), which the model reads the same; its
+parameters go as they came. A tool of the protocol's own (Anthropic's
+`web_search_20250305`, Responses' `web_search`) goes as it came.
 
 DSH 0.2.2's `edit` and `read` are refused by name with their own
 parameters, and the descriptions of its `edit`, `read` and `skill` are
@@ -116,9 +120,9 @@ refused under any name (#632). Those descriptions go reworded with the
 same meaning. omp's `edit` is refused the same way as DSH's, with `path`
 where DSH's takes `file_path` (bisected 2026-11-17): what Zen reads is the
 parameter names `old_string` and `new_string`, whatever names the rest
-take. So `edit` with those two goes as `text_replace`, and `read` with
-DSH's parameters as `file_view`; the `edit` and `read` stand-ins Zen wants
-still go beside them.
+take. So `edit` with those two, and `read` with DSH's parameters, go under
+their `fn_` names too; the `edit` and `read` stand-ins Zen wants still go
+beside them.
 
 Zen's free tier also tells OpenCode's own requests by the environment
 block every OpenCode prompt ends with (`<env>`, a `Working directory:`
@@ -135,6 +139,12 @@ names none. A fixed placeholder there is refused: since 2026-10-29 Zen
 answers `Working directory: unknown`, which 0.1.15 to 0.1.17 sent, with
 that 429 at once.
 
+A request from another computer, through a magpie here, is always told its
+own folder and system: from 0.1.37 the block and the project id hold what
+its agent says of them, and for what it leaves out `/` (`C:\` on Windows)
+for the folder, "no" for a repository, and the system the folder's path is
+of. This was not tried against Zen itself.
+
 That 429's message reads as the address's free allowance spent. For a
 request Zen doesn't take for OpenCode's own it isn't: OpenCode itself is
 still served from the same address meanwhile (#1661). From 0.1.31 the
@@ -145,7 +155,10 @@ somewhere. The status, error type and headers go as Zen sent them.
 Now and then Zen closes a streamed Chat Completions reply before its
 `[DONE]`. When the reply has said something and no tool call of it is
 unfinished, it ends there as an ordinary answer, and its text says it was
-cut short; asking again goes on. A reply cut short with a tool call
+cut short; asking again goes on. An agent that doesn't speak Chat
+Completions itself (Claude Code, Codex) gets an error there and asks again
+by itself, since 0.1.38 (#2685), with a magpie that names the API the agent
+speaks (`x-magpie-caller-api`). A reply cut short with a tool call
 unfinished, with nothing said, or collapsed for a client that doesn't
 stream fails with an error naming the reply's id and how much of it came.
 An Anthropic Messages or Responses reply cut short fails too: magpie

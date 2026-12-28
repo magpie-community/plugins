@@ -563,12 +563,39 @@ const marked = {
 const messagesPlugin = async () => {
   const hooks = await DevinAuthPlugin({ magpie: { option: (p, k) => p === "devin" && k === KEEPALIVE } })
   const { fetch } = await hooks.auth.loader(async () => auth)
-  return async (req) => {
-    const res = await fetch("https://server.codeium.com/devin/v1/messages", { method: "POST", body: JSON.stringify(req) })
+  return async (req, headers = {}) => {
+    const res = await fetch("https://server.codeium.com/devin/v1/messages", { method: "POST", headers, body: JSON.stringify(req) })
     expect(res.status).toBe(200)
     await res.text()
   }
 }
+
+test("Claude Code's prompt suggestion leaves the main turn's keepalive in place", async () => {
+  devin()
+  const ask = await messagesPlugin()
+  const session = { "x-magpie-session": "cc-session" }
+  const next = (content) => ({ ...mainTurn, messages: [...mainTurn.messages, { role: "assistant", content: "done" }, { role: "user", content }] })
+  const template = "[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]\n\nReply with ONLY the suggestion, no quotes or explanation."
+
+  await ask(next(template), session)
+  expect(clock.live()).toHaveLength(0)
+  await ask(mainTurn, session)
+  const [original] = clock.live()
+  const main = sent.at(-1).msg
+  await ask(next([{ type: "text", text: template }, { type: "text", text: "Extra client instructions." }]), session)
+  expect(sent.filter((s) => !s.ping)).toHaveLength(3)
+  expect(clock.live()).toHaveLength(1)
+  expect(clock.live()[0]).toBe(original)
+  await clock.fire()
+  const ping = sent.at(-1)
+  expect(ping.ping).toBe(true)
+  expect(prompts(ping.msg).slice(0, -1).map((p) => hex(p.data))).toEqual(prompts(main).map((p) => hex(p.data)))
+
+  const [pending] = clock.live()
+  await ask(next("Explain this template: " + template), session)
+  expect(pending.cleared).toBe(true)
+  expect(clock.live()).toHaveLength(1)
+})
 
 test("a compaction request cached only as far as its system gets no pings (plugins#1727)", async () => {
   devin()

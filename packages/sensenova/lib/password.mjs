@@ -298,9 +298,18 @@ export async function passwordLogin(username, password) {
       `token exchange failed: ${cleanDetail(body.error_description ?? body.error ?? `HTTP ${tokenRes.status}`)}`,
     );
   }
+  // A session with no refresh token cannot renew itself: it reads the
+  // credits until the access token's end and then asks the user to sign in
+  // again. Said here, at the sign-in, instead of three hours later (the
+  // browser sign-in refuses this case too).
+  if (!body.refresh_token) {
+    throw new Error(
+      "the token response has no refresh_token (offline scope missing): this console session cannot renew itself",
+    );
+  }
   return {
     access: body.access_token,
-    refresh: body.refresh_token ?? "",
+    refresh: body.refresh_token,
     expires: Date.now() + (Number(body.expires_in) || 10800) * 1000,
     tokenHost: "password",
   };

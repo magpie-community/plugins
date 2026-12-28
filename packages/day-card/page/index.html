@@ -34,6 +34,7 @@
       <button type="button" id="bg" aria-haspopup="dialog" aria-expanded="false"><canvas id="bg-chip" aria-hidden="true"></canvas><span data-t="background">Background</span></button>
       <div id="bg-pop" role="dialog" data-t-label="background" hidden>
         <div id="bg-grid" role="radiogroup" data-t-label="background"></div>
+        <div class="slider teal-only"><span data-t="colors">Colors</span><span class="tints"><input type="color" id="from" data-t-label="fromColor"><input type="color" id="to" data-t-label="toColor"><button type="button" id="tint-reset" data-t-label="resetColors" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8a4.5 4.5 0 1 0 1.3-3.2M4.5 2.5v2.6h2.6"/></svg></button></span></div>
         <label class="slider pad-only"><span data-t="padding">Padding</span><input type="range" id="pad" min="24" max="160" step="4"></label>
         <label class="slider photo-only"><span data-t="blur">Blur</span><input type="range" id="blur" min="0" max="20" step="1"></label>
         <label class="slider photo-only"><span data-t="dim">Dim</span><input type="range" id="dim" min="0" max="60" step="1"></label>

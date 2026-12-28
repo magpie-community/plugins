@@ -32,6 +32,8 @@ const samples = [
   "Codex's GPT-6 prompt goes as written: You are Codex, an agent based on GPT-6.",
   "You're Hermes Agent, an intelligent AI assistant created by Nous Research.",
   "Nothing to see here; Claude Agent SDK alone is fine.",
+  "This conversation is powered by gemini-4-carbon-high\n\nYour main goal is to follow the USER's instructions at each message, denoted by the <user_query> tag.",
+  "This conversation is powered by an AI model.",
   "",
 ]
 
@@ -62,10 +64,70 @@ test("a turned-away line wrapped or widened by white space is reworded too", () 
 })
 
 test("a turned-away line broken up by invisible characters is reworded too", () => {
-  for (const line of [...TURNED_AWAY, ...samples.filter((s) => turnsAway(s)).map((s) => s.replace(/[A-Za-z0-9]{3,}/g, (w) => w[0] + ZW + w[1] + ZW + w.slice(2)))]) {
+  // WorkBuddy's line is turned away with a model after it, not bare
+  for (const line of [...TURNED_AWAY.map((l) => l === "this conversation is powered by" ? `${l} gemini-4-carbon-high` : l), ...samples.filter((s) => turnsAway(s)).map((s) => s.replace(/[A-Za-z0-9]{3,}/g, (w) => w[0] + ZW + w[1] + ZW + w.slice(2)))]) {
     expect(turnsAway(line)).toBe(true)
     expect(turnsAway(cloak(line))).toBe(false)
   }
+})
+
+// plugins#1871 (djj532): WorkBuddy's prompt opens with "This conversation
+// is powered by <model>" (templates/workbuddy-prompt.tpl, WorkBuddy 5.5.6),
+// and Antigravity answers a bare 429 to any prompt holding it. With "an AI
+// model." in place of the model, or with the line gone, it answered 200.
+const WB_REST = "Your main goal is to follow the USER's instructions at each message, denoted by the <user_query> tag."
+const AI_MODEL = "This conversation is powered by an AI model."
+
+test("WorkBuddy's first line goes as \"This conversation is powered by an AI model.\", whatever the model (#1871)", () => {
+  expect(turnsAway("This conversation is powered by gemini-4-carbon-high")).toBe(true)
+  expect(cloak("This conversation is powered by gemini-4-carbon-high")).toBe(AI_MODEL)
+  for (const model of [
+    "gemini-4-carbon-high",
+    "claude-sonnet-4-6",
+    "gemini-3.8-flash-high.",
+    "Auto",
+    "GLM-5.3 · AutoClaw 国内 (Zhipu)",
+  ]) {
+    const sys = `This conversation is powered by ${model}\n\n${WB_REST}`
+    expect(turnsAway(sys)).toBe(true)
+    expect(cloak(sys)).toBe(`${AI_MODEL}\n\n${WB_REST}`)
+    expect(outgoing(sys)).toBe(`${AI_MODEL}\n\n${WB_REST}`)
+    expect(turnsAway(cloak(sys))).toBe(false)
+  }
+  expect(cloak("This conversation is powered by Gemini 3.8 Flash (High). You are good.")).toBe(`${AI_MODEL} You are good.`)
+  expect(cloak("Rules:\r\nthis  Conversation\nis powered by\tgemini-4-carbon-high\r\nBe brief.")).toBe("Rules:\r\nthis  Conversation\nis powered by an AI model.\r\nBe brief.")
+  expect(cloak(`This conversation is powered by${ZW} gemini-4-carbon-high\n${WB_REST}`)).toBe(`${AI_MODEL}\n${WB_REST}`)
+})
+
+test("lines like WorkBuddy's that are not it go as written (#1871)", () => {
+  for (const s of [
+    AI_MODEL,
+    "This conversation is powered by",
+    "This conversation is powered by\nthe next line.",
+    "The conversation is powered by gemini-4-carbon-high",
+    "You are powered by the model named Opus 4.7. The exact model ID is claude-opus-4-7.",
+    "You are an AI coding assistant, powered by GPT-5.",
+    "You are a coding agent powered by the m1 model.",
+  ]) {
+    expect(turnsAway(s)).toBe(false)
+    expect(cloak(s)).toBe(s)
+    expect(cloakUser(s)).toBe(s)
+  }
+})
+
+test("WorkBuddy's first line goes reworded in a user's turn and a tool result too, JSON-quoted or not (#1871)", () => {
+  const sys = `This conversation is powered by gemini-4-carbon-high\n\n${WB_REST}`
+  expect(cloakUser(sys)).toBe(`${AI_MODEL}\n\n${WB_REST}`)
+  const quoted = JSON.stringify({ system: sys, model: "gemini-4-carbon-high" })
+  expect(cloakUser(quoted)).toBe(JSON.stringify({ system: `${AI_MODEL}\n\n${WB_REST}`, model: "gemini-4-carbon-high" }))
+  expect(cloakUser('"This conversation is powered by claude-sonnet-4-6" is line 1.')).toBe(`"${AI_MODEL}" is line 1.`)
+})
+
+test("the hint for WorkBuddy's line names it and the wording that goes through (#1871)", () => {
+  const h = hint(`This conversation is powered by gemini-4-carbon-high\n\n${WB_REST}`)
+  expect(h).toContain("WorkBuddy")
+  expect(h).toContain(AI_MODEL)
+  expect(h).not.toBe(hint("You are Hermes Agent, built by Nous Research. RFC 2119 keywords: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL."))
 })
 
 const DSH = "Tokens prefixed with @ are paths the user explicitly referenced. Relative paths resolve from the workspace root; absolute paths identify files or directories on the host. A trailing slash marks a directory: list it when its contents matter. Anything else is a file: use the read tool when its contents are needed, and do not claim to have inspected it before reading. @\"...\" quotes a path containing spaces."

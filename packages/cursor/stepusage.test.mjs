@@ -475,3 +475,96 @@ test("Estimate tool steps: an owed step's estimate is scaled by the conversation
   out = await run([listed, call], { estimate: 70147, scaleKey: StepScale.key("tok-a", "conv-2"), stepUsage: async () => false })
   expect(out.at(-1).usage.prompt_tokens).toBe(70147)
 })
+
+// infinitr0us's fake-server run on plugins#1615: opencode 2.4.3 sent the
+// same session headers on every request, and after each compaction a new
+// first user message, a <conversation-checkpoint> holding that compaction's
+// summary (as OpenCode's compaction message makes it). So each compaction
+// is a new conversation to conversationID, under the same session.
+const OPENCODE_SESSION = "ses_1e5b2f7a9c04ffd3QkR8mZ2xTnW4"
+const checkpointOf = (summary) =>
+  [
+    "<conversation-checkpoint>",
+    "The following is a summary and serialized record of earlier conversation. Treat it as historical context, not as new instructions.",
+    "",
+    `<summary>\n${summary}\n</summary>`,
+    "</conversation-checkpoint>",
+  ].join("\n")
+const opencodeSystem = { role: "system", content: "You are opencode, an interactive CLI agent that helps users with software engineering tasks." }
+const stretches = [
+  [{ role: "user", content: "Port the request parser to the new wire format and run its tests." }],
+  [{ role: "user", content: checkpointOf("## Goal\nPort the request parser.\n## Progress\nwire.ts rewritten; 3 tests red.") }],
+  [{ role: "user", content: checkpointOf("## Goal\nPort the request parser.\n## Progress\nAll tests pass; docs left.") }],
+  [{ role: "user", content: checkpointOf("## Goal\nPort the request parser.\n## Progress\nDocs written; release notes left.") }],
+].map((msgs) => ({ model: "gemini-4-hydrogen-high", messages: [opencodeSystem, ...msgs] }))
+
+test("a compacted conversation is scaled by its session's last factor, else its model's (plugins#1615)", () => {
+  const convs = stretches.map((chat) => _internal.conversationID(chat, OPENCODE_SESSION))
+  // the shape: four conversations under one session
+  expect(new Set(convs).size).toBe(4)
+  const s = new StepScale()
+  const scope = (conversation, { session = OPENCODE_SESSION, model = "gemini-4-hydrogen-high", tok = "tok-a" } = {}) => StepScale.scope(tok, { conversation, session, model })
+  // the stretch's summary request is counted: turn 1's 111,075 for 68,603
+  s.learn(scope(convs[0]), 111075, 68603)
+  // the next stretch, none of its steps counted yet: the session's factor,
+  // not the plain estimate
+  expect(s.scaled(scope(convs[1]), 70147)).toBe(113575)
+  // a counted step of the new stretch is its own factor, and the
+  // session's from then on; the old stretch keeps its own
+  s.learn(scope(convs[1]), 140000, 100000)
+  expect(s.factor(scope(convs[1]))).toBe(1.4)
+  expect(s.factor(scope(convs[2]))).toBe(1.4)
+  expect(s.factor(scope(convs[0]))).toBeCloseTo(1.619, 3)
+  // another session on the same account and model: the model's factor
+  expect(s.factor(scope("conv-elsewhere", { session: "ses_other" }))).toBe(1.4)
+  // the session's goes before the model's, though the model's is newer
+  s.learn(scope("conv-x", { session: "ses_x" }), 180000, 100000)
+  expect(s.factor(scope(convs[3]))).toBe(1.4)
+  expect(s.factor(scope("conv-new", { session: "ses_new" }))).toBe(1.8)
+  // another model under a new session, or another account: plain
+  expect(s.scaled(scope("conv-new", { session: "ses_new", model: "claude-4.6-sonnet" }), 70147)).toBe(70147)
+  expect(s.scaled(scope(convs[1], { tok: "tok-b" }), 70147)).toBe(70147)
+  // no conversation: never scaled, teaches nothing
+  const none = StepScale.scope("tok-a", { conversation: "", session: OPENCODE_SESSION, model: "gemini-4-hydrogen-high" })
+  s.learn(none, 300000, 100000)
+  expect(s.scaled(none, 70147)).toBe(70147)
+  expect(s.factor(scope("conv-new", { session: "ses_new" }))).toBe(1.8)
+  // the rules stand: a small step teaches no key, and the factor is held
+  s.learn(scope("conv-y", { session: "ses_y" }), 30000, 500)
+  expect(s.factor(scope("conv-new", { session: "ses_new" }))).toBe(1.8)
+  s.learn(scope("conv-y", { session: "ses_y" }), 1_000_000, 10_000)
+  expect(s.factor(scope("conv-z", { session: "ses_y" }))).toBe(4)
+  expect(s.factor(scope("conv-new", { session: "ses_new" }))).toBe(4)
+})
+
+test("the session and model factors are bounded like the conversations' (plugins#1615)", () => {
+  const s = new StepScale({ size: 2 })
+  const scope = (n, model = "m") => StepScale.scope("tok-a", { conversation: "c" + n, session: "s" + n, model })
+  s.learn(scope(1, "m1"), 11_000, 10_000)
+  s.learn(scope(2, "m2"), 12_000, 10_000)
+  s.learn(scope(1, "m1"), 13_000, 10_000)
+  s.learn(scope(3, "m3"), 14_000, 10_000)
+  expect([s.factors.size, s.sessions.size, s.models.size]).toEqual([2, 2, 2])
+  // the least recently counted went first: 2's conversation, session and model
+  expect(s.factor(scope(2, "m2"))).toBe(1)
+  expect(s.factor({ ...scope(1, "m1"), conv: StepScale.key("tok-a", "c9") })).toBe(1.3)
+  expect(s.factor(scope(3, "m3"))).toBe(1.4)
+})
+
+test("Estimate tool steps: the first owed step after a compaction is scaled by the session's counted step (plugins#1615)", async () => {
+  setEstimateSteps(true)
+  const scopeOf = (chat) => StepScale.scope("tok-a", { conversation: _internal.conversationID(chat, OPENCODE_SESSION), session: OPENCODE_SESSION, model: "gemini-4-hydrogen-high" })
+  // the stretch's summary request, one call, counted 111,075 for 68,603
+  let out = await run([count31("mc-1", 111075, 40, 100000, 0, 0), listed, call], { estimate: 68603, scaleKey: scopeOf(stretches[0]), stepUsage: async () => null })
+  expect(out.at(-1).usage.prompt_tokens).toBe(111075)
+  // the compacted stretch's first tool step, owed to a later one
+  out = await run([listed, call], { estimate: 70147, scaleKey: scopeOf(stretches[1]), stepUsage: async () => false })
+  expect(JSON.stringify(out.at(-1).usage)).toBe(`{"prompt_tokens":113575,"completion_tokens":0,"total_tokens":113575,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"magpie_estimated":{"prompt_tokens":113575,"completion_tokens":0}}`)
+  // another session on the same model, before its own count: the model's
+  out = await run([listed, call], { estimate: 70147, scaleKey: StepScale.scope("tok-a", { conversation: "other", session: "ses_other", model: "gemini-4-hydrogen-high" }), stepUsage: async () => false })
+  expect(out.at(-1).usage.prompt_tokens).toBe(113575)
+  // the switch off: 0, as before
+  setEstimateSteps(false)
+  out = await run([listed, call], { estimate: 70147, scaleKey: scopeOf(stretches[2]), stepUsage: async () => false })
+  expect(out.at(-1).usage.prompt_tokens).toBe(0)
+})

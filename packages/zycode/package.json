@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/agent-zycode",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "zycode as a magpie agent: pick one of magpie's models for it on the Agents page",
   "type": "module",
   "main": "./index.mjs",

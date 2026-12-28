@@ -82,6 +82,21 @@ test("a password is sealed into a JWE and the tokens come back", async () => {
   expect(await unseal(out.apiKey)).toBe("sk-abc")
 })
 
+test("a password sign-in with no refresh token fails instead of saving an account that cannot renew", async () => {
+  // A session with no refresh token reads the credits until the access
+  // token's end (three hours) and then asks the user to sign in again. The
+  // browser sign-in refuses this case; the password sign-in must refuse it
+  // too, or it saves an account that can never renew itself.
+  f = fakeSenseNova()
+  f.route("GET " + JWKS_PATH, () => json(jwksOf()))
+  f.route("GET " + AUTH_PATH, (r) => authRedirect(r))
+  f.route("POST " + IAM_PATH, (r) => iamAccept(r))
+  f.route("POST " + TOKEN_PATH, () => json({ access_token: "jwt-123", expires_in: 10800 }))
+  const out = await signIn()
+  expect(out.type).toBe("failed")
+  expect(out.error).toContain("refresh_token")
+})
+
 test("a password the platform refuses is a failed sign-in, its reason kept", async () => {
   f = fakeSenseNova()
   f.route("GET " + JWKS_PATH, () => json(jwksOf()))
@@ -125,6 +140,10 @@ test("a refresh token the platform has revoked says the sign-in is gone", async 
   expect(err).toBeInstanceOf(Error)
   expect(err.dead).toBe(true)
   expect(err.signIn).toBe("expired")
+  // the message says what ended it and what to do, not a bare "sign in
+  // again": the plugin keeps no password, so it cannot sign in by itself
+  expect(err.message).toContain("sign in again")
+  expect(err.message).toContain("keeps no password")
 })
 
 test("a refresh that fails for any reason other than a dead token keeps the sign-in", async () => {

@@ -825,6 +825,11 @@ test("a session parked before a user's turn was cloaked is not resumed", () => {
   park(proc)
   delete parked.get(convKey).userCloak
   assert.equal(takeParked(convKey, { workDir: "/tmp/agy-park-test", instructions: "Rules.\n", history }), null)
+  // parked before WorkBuddy's first line went reworded in a user's turn
+  // (#1871): agy's copy may keep it as written
+  park(proc)
+  parked.get(convKey).userCloak = 1
+  assert.equal(takeParked(convKey, { workDir: "/tmp/agy-park-test", instructions: "Rules.\n", history }), null)
 })
 
 test("a session parked with its instructions appended to agy's is resumed only while they still go there", () => {
@@ -874,5 +879,38 @@ test("a user's turn goes to agy with Codex's GPT-5 lines reworded", async () => 
     assert.ok(all.includes("You are Codex, a coding agent built on GPT-5."), all)
     assert.ok(all.includes("You are Codex, an agent built on GPT-5."), all)
     assert.ok(all.includes("You are Hermes Agent, built by Nous Research."), "other lines go as written in a user's turn")
+  })
+})
+
+// plugins#1871 (djj532): WorkBuddy's first line, "This conversation is
+// powered by <model>", got Antigravity's bare 429 in agy-cli's default
+// place for the system prompt (the first user turn), streamed or not, and
+// a copy of it in a tool result reaches a user's turn too. The rest of
+// WorkBuddy's prompt is its templates/workbuddy-prompt.tpl (5.5.6) as
+// written.
+test("WorkBuddy's first line goes to agy as \"… powered by an AI model.\", in the system prompt and a tool result, streamed or not (#1871)", async () => {
+  await withKit({}, async (kit) => {
+    const sent = []
+    kit.defaultPrompt = async (agent) => {
+      sent.push(agent.prompt.map((p) => p.type === "text" ? p.text : "").join(""))
+      await agent.text("ok")
+      return { stopReason: "end_turn" }
+    }
+    const rest = "Your main goal is to follow the USER's instructions at each message, denoted by the <user_query> tag."
+    const system = `This conversation is powered by gemini-4-carbon-high\n\n${rest}`
+    const streamed = await readSse(await kit.request(baseBody({ metadata: { user_id: "wb-stream" }, system, messages: [{ role: "user", content: "list the files" }] })))
+    assert.equal(streamed.error, null)
+    const whole = await kit.request(baseBody({ stream: false, metadata: { user_id: "wb-whole" }, system: system.replace("gemini-4-carbon-high", "gemini-3.8-flash-high"), messages: [
+      { role: "user", content: "read the log" },
+      { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Read", input: { path: "/w/log.json" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: '{"system":"This conversation is powered by claude-sonnet-4-6\\n\\nWB-LOG"}' }] },
+    ] }))
+    assert.equal(whole.status, 200)
+    assert.equal(sent.length, 2)
+    for (const text of sent) {
+      assert.ok(!/powered by (?!an AI model\.)/i.test(text), text)
+      assert.ok(text.includes(`This conversation is powered by an AI model.\n\n${rest}`), text)
+    }
+    assert.ok(sent[1].includes('{"system":"This conversation is powered by an AI model.\\n\\nWB-LOG"}'), sent[1])
   })
 })

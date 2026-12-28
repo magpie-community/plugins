@@ -1,7 +1,7 @@
 // Zero Data Retention (magpie-community/plugins#246): with the provider's
 // "Zero Data Retention" switch on in magpie, or CMD_ZDR=1 as for the CLI,
 // every request carries x-cmd-zdr: 1, the Provider API's and Go's
-// /alpha/generate alike (command-code 1.74.1 sends it on both, captured
+// /v1/generate alike (command-code 1.74.1 sends it on both, captured
 // through a proxy). A model no ZDR upstream serves is refused, and that
 // refusal reaches the agent as Command Code said it.
 import { afterEach, beforeEach, expect, test } from "bun:test"
@@ -22,7 +22,7 @@ afterEach(() => {
 
 // Command Code's own answers, as they came on 2026-10-19 for
 // poolside/laguna-s-2.1-free with x-cmd-zdr: 1: the Provider API's 422,
-// and /alpha/generate's error line (a 200, the error in the stream)
+// and /v1/generate's error line (a 200, the error in the stream)
 const PROVIDER_422 =
   '{"error":{"message":"This model has no zero-data-retention upstream. Remove the x-cmd-zdr header or choose a different model.","type":"invalid_request_error","code":"cmd_zdr_no_providers"}}'
 const GENERATE_LINE =
@@ -39,7 +39,7 @@ function setup(on, reply = {}) {
   globalThis.fetch = async (input, init = {}) => {
     const path = new URL(typeof input === "string" ? input : input.url ?? String(input)).pathname
     sent.push({ path, zdr: new Headers(init.headers).get("x-cmd-zdr") })
-    if (path === "/alpha/generate") return new Response(reply.generate ?? OK_LINES + "\n")
+    if (path === "/v1/generate") return new Response(reply.generate ?? OK_LINES + "\n")
     if (path.endsWith("/chat/completions")) return reply.provider ? reply.provider() : Response.json({ choices: [] })
     return new Response("", { status: 404 })
   }
@@ -87,13 +87,13 @@ test("the Provider API is sent x-cmd-zdr: 1 while the switch is on, read at each
   expect(asked).toContainEqual(["commandcode-plan", "zdr"])
 })
 
-test("a Go request to /alpha/generate carries x-cmd-zdr: 1 as the CLI's does, and none while off", async () => {
+test("a Go request to /v1/generate carries x-cmd-zdr: 1 as the CLI's does, and none while off", async () => {
   const on = { zdr: true }
   const { sent, magpie } = setup(on)
   expect((await ask(magpie, "Go")).status).toBe(200)
   on.zdr = false
   expect((await ask(magpie, "Go")).status).toBe(200)
-  expect(sent.filter((s) => s.path === "/alpha/generate").map((s) => s.zdr)).toEqual(["1", null])
+  expect(sent.filter((s) => s.path === "/v1/generate").map((s) => s.zdr)).toEqual(["1", null])
 })
 
 test("CMD_ZDR=1 turns it on as for the CLI, and only \"1\" does", async () => {
@@ -106,7 +106,7 @@ test("CMD_ZDR=1 turns it on as for the CLI, and only \"1\" does", async () => {
   await ask(undefined, "Go")
   delete process.env.CMD_ZDR
   await ask(undefined, "GOAT")
-  expect(sent.filter((s) => s.path === "/alpha/generate" || s.path.endsWith("/chat/completions")).map((s) => s.zdr)).toEqual(["1", "1", null, null, null])
+  expect(sent.filter((s) => s.path === "/v1/generate" || s.path.endsWith("/chat/completions")).map((s) => s.zdr)).toEqual(["1", "1", null, null, null])
 })
 
 test("the Provider API's 422 cmd_zdr_no_providers reaches the agent as it came", async () => {

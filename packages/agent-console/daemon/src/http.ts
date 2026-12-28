@@ -139,7 +139,9 @@ export function createHttpServer(cfg: Config, appDir: string, attachments: Attac
         return;
       }
       const data = await attachments.read(a.id);
-      send(res, 200, data ?? Buffer.alloc(0), { ...STATIC_HEADERS, "content-type": a.mime });
+      // A PDF or any other file is a download: only images and plain text are shown at this origin
+      const shown = a.mime.startsWith("image/") || a.mime.startsWith("text/");
+      send(res, 200, data ?? Buffer.alloc(0), { ...STATIC_HEADERS, "content-type": a.mime, ...(shown ? {} : { "content-disposition": "attachment" }) });
       return;
     }
 

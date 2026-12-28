@@ -7,7 +7,10 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { protocols, declaredTools, toolReply } from "./tool-fixtures.mjs";
-import { addEnvironment, environment, latestVersion, LIMIT_NOTE, projectID, statedDirectory, traceHeaders, userAgent } from "./provider.mjs";
+import { addEnvironment, environment, keptProject, latestVersion, LIMIT_NOTE, placeElsewhere, projectID, spaced, statedDirectory, systemSaid, traceHeaders, userAgent, wireName } from "./provider.mjs";
+
+// literal(text): text as a RegExp matches it, a Windows path's backslashes too.
+const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const subject = import("./index.mjs").then((module) => ({
   default: { server: module.ZenFreePlugin },
@@ -38,6 +41,9 @@ async function fixture(t, input = {}) {
           ),
         }),
       );
+    } else if (req.url === "/catalog" && state.catalog) {
+      res.writeHead(state.catalogStatus, { "content-type": "application/json" });
+      res.end(JSON.stringify(state.catalog));
     } else if (req.url === "/catalog") {
       res.writeHead(state.catalogStatus, { "content-type": "application/json" });
       res.end(
@@ -123,7 +129,16 @@ for (const { protocol, path, model } of protocols) {
           assert.doesNotMatch(text, /"name"\s*:\s*"(?:bash|read)"/);
         }
         const outbound = state.calls.at(-1).body.tools;
-        assert.deepEqual(outbound.slice(0, tools.length), tools);
+        // the agent's tools under their wire names, descriptions spaced
+        assert.deepEqual(
+          outbound.slice(0, tools.length),
+          declaredTools(protocol).map((tool) => {
+            const definition = protocol === "chat" ? tool.function : tool;
+            definition.name = wireName(definition.name);
+            definition.description = spaced(definition.description);
+            return tool;
+          }),
+        );
         for (const raw of outbound.slice(tools.length)) {
           const tool = protocol === "chat" ? raw.function : raw;
           assert.match(tool.description, /Not available\. Never call this tool\./);
@@ -198,6 +213,29 @@ for (const [input, supplied, expected] of [
   });
 }
 
+// "//." + a real path is one Windows would send elsewhere and this system finds
+test("a folder on a stranger's computer is not looked at on Windows", { skip: process.platform === "win32" }, (t) => {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "zen-unc-")));
+  const real = join(temp, "my app");
+  const was = Object.getOwnPropertyDescriptor(process, "platform");
+  t.after(() => {
+    Object.defineProperty(process, "platform", was);
+    rmSync(temp, { recursive: true, force: true });
+  });
+  mkdirSync(join(real, ".git"), { recursive: true });
+  writeFileSync(join(real, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/magpie/app.git\n');
+  const away = `//.${real}`;
+  const body = { messages: [{ role: "user", content: `<env>\n  Working directory: ${away}\n</env>` }] };
+  const sha1 = (text) => createHash("sha1").update(text).digest("hex");
+  assert.equal(projectID(away), sha1("git-remote:github.com/magpie/app"));
+  assert.equal(statedDirectory(body, "chat"), away);
+  assert.match(environment(away), /Is directory a git repo: yes/);
+  Object.defineProperty(process, "platform", { ...was, value: "win32" });
+  assert.equal(projectID(away), sha1(`directory:${away}`));
+  assert.equal(statedDirectory(body, "chat"), away.slice(0, away.indexOf(" ")));
+  assert.match(environment(away), /Is directory a git repo: no/);
+});
+
 test("names the project as OpenCode does: the stated folder, or its repository's remote", (t) => {
   const root = mkdtempSync(join(tmpdir(), "zen-project-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -225,7 +263,7 @@ test("names the project as OpenCode does: the stated folder, or its repository's
   assert.equal(projectID(join(bare, "sub")), sha1(`directory:${bare}`));
   const env = environment(join(bare, "sub"));
   assert.match(env, /Is directory a git repo: yes/);
-  assert.match(env, new RegExp(`Workspace root folder: ${bare}\\n`));
+  assert.ok(env.includes(`Workspace root folder: ${bare}\n`), env);
 });
 
 // A folder's name may hold a space (a Windows home "C:\Users\First Last").
@@ -242,14 +280,14 @@ test("a working directory with a space in its name is read whole", async (t) => 
   const body = chat("Be brief.");
   addEnvironment(body, "chat", spaced);
   assert.equal(statedDirectory(body, "chat"), spaced);
-  assert.match(body.messages[0].content, new RegExp(`Working directory: ${spaced}\n`));
+  assert.ok(body.messages[0].content.includes(`Working directory: ${spaced}\n`));
   // Codex's <cwd>, Kimi's backticks and Claude Code's line, each whole
   assert.equal(statedDirectory(chat(`<cwd>${spaced}</cwd>`), "chat"), spaced);
   assert.equal(statedDirectory(chat(`The current working directory is \`C:\\Users\\First Last\\app\`.`), "chat"), "C:\\Users\\First Last\\app");
   assert.equal(statedDirectory(chat(`Working directory: ${spaced}\r\nIs a git repo: no`), "chat"), spaced);
   // a line-ending path with a space counts only when the folder is there,
   // so words after the path on its line are not taken for part of it
-  assert.equal(statedDirectory(chat(`Working directory: ${root}/src (a git repo)`), "chat"), `${root}/src`);
+  assert.equal(statedDirectory(chat("Working directory: /srv/src (a git repo)"), "chat"), "/srv/src");
   assert.equal(statedDirectory(chat("Your working directory is /srv/app and nothing else."), "chat"), "/srv/app");
   // and the request is sent as that folder's project
   const { plugin, state, origin } = await fixture(t);
@@ -261,7 +299,7 @@ test("a working directory with a space in its name is read whole", async (t) => 
   });
   await response.text();
   assert.equal(state.calls.at(-1).headers["x-opencode-project"], projectID(spaced));
-  assert.match(state.calls.at(-1).body.messages[0].content, new RegExp(`  Working directory: ${spaced}\n`));
+  assert.ok(state.calls.at(-1).body.messages[0].content.includes(`  Working directory: ${spaced}\n`));
 });
 
 // OpenCode's version is the one its own updater is told is latest; a
@@ -498,12 +536,12 @@ test("listed free models are offered when the catalog and the docs can't be read
   const { plugin, state } = await fixture(t);
   state.catalogStatus = 503;
   state.docsStatus = 404;
-  state.ids = ["big-pickle", "step-5-preview-free", "cat-jam-free", "jev-1.13-free", "paid"];
+  state.ids = ["big-pickle", "nemotron-3.5-super-vl-free", "seaglass-alpha-free", "jev-1.13-free", "paid"];
   const models = await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
-  assert.deepEqual(Object.keys(models).sort(), ["big-pickle", "cat-jam-free", "step-5-preview-free"]);
-  assert.equal(models["step-5-preview-free"].api.npm, "@ai-sdk/openai-compatible");
-  assert.equal(models["step-5-preview-free"].name, "Step 5 Preview Free");
-  assert.equal(models["step-5-preview-free"].limit.context, 1000000);
+  assert.deepEqual(Object.keys(models).sort(), ["big-pickle", "nemotron-3.5-super-vl-free", "seaglass-alpha-free"]);
+  assert.equal(models["nemotron-3.5-super-vl-free"].api.npm, "@ai-sdk/openai-compatible");
+  assert.equal(models["nemotron-3.5-super-vl-free"].name, "Nemotron 3.5 Super VL Free");
+  assert.equal(models["nemotron-3.5-super-vl-free"].limit.context, 1048576);
   assert.equal(models[Symbol.for("magpie.fellBack")], undefined);
 });
 
@@ -538,7 +576,9 @@ test("a free model Zen lists that the catalog and the docs don't describe is off
   assert.deepEqual(Object.keys(models).sort(), zenFree);
   assert.equal(models["deepseek-v4.1-flash-free"].api.npm, "@ai-sdk/openai-compatible");
   assert.equal(models["deepseek-v4.1-flash-free"].free, true);
-  assert.equal(models["muse-spark-1.3-contributor-free"].api.npm, "@ai-sdk/openai");
+  // one the snapshot no longer describes either (Zen has retired it
+  // since) is asked as OpenCode asks a model with no package of its own
+  assert.equal(models["muse-spark-1.3-contributor-free"].api.npm, "@ai-sdk/openai-compatible");
   assert.equal(models[Symbol.for("magpie.fellBack")], undefined);
   // a request for it goes to Zen, at chat completions
   const options = await plugin.auth.loader(publicAuth);
@@ -599,10 +639,14 @@ test("forces upstream streaming, preserves existing tools and returns the SSE bo
   assert.equal(sent.headers["x-opencode-session-id"], sent.headers["x-opencode-session"]);
   assert.equal(sent.body.stream, true);
   assert.equal(sent.body.stream_options.include_usage, true);
-  assert.deepEqual(sent.body.tools[0], bash);
+  // OpenCode 2 has no bash: the agent's goes under its wire name
+  assert.deepEqual(sent.body.tools[0], {
+    type: "function",
+    function: { ...bash.function, name: wireName("bash"), description: "real\u00a0bash" },
+  });
   assert.deepEqual(
     sent.body.tools.map((tool) => tool.function.name),
-    ["bash", "edit", "glob", "grep", "read", "shell"],
+    [wireName("bash"), "edit", "glob", "grep", "read", "shell"],
   );
 });
 
@@ -729,6 +773,84 @@ test("accepts Request input and aborts a streaming request", async (t) => {
   await assert.rejects(body, /abort/i);
 });
 
+// plugins#1883 (AlanWu-lab): magpie's list had cat-jam-free,
+// longcat-2.5-preview-free, muse-spark-1.3-contributor-free,
+// space-bunny-free and step-5-preview-free, and each was answered 404 in
+// 0 to 11ms: the plugin's own "not available as an OpenCode Zen free
+// model now", since Zen's list no longer had them. They came from the
+// offline snapshot, which is the list before Zen's is first read and
+// while it can't be. Zen's /models on 2026-12-03 (ids only).
+const zenListingNow = readFileSync(
+  new URL("./fixtures/zen-models-2026-12-03.json", import.meta.url),
+  "utf8",
+);
+const retiredSince = [
+  "cat-jam-free",
+  "longcat-2.5-preview-free",
+  "muse-spark-1.3-contributor-free",
+  "space-bunny-free",
+  "step-5-preview-free",
+];
+
+test("the offline list is the free models Zen lists now, none it retired (#1883)", async (t) => {
+  const { bootstrapProvider, bootstrapProtocols } = await import("./models.mjs");
+  const listed = JSON.parse(zenListingNow).data.map((item) => item.id);
+  for (const id of Object.keys(bootstrapProvider.models)) assert.ok(listed.includes(id), id);
+  for (const id of Object.keys(bootstrapProtocols)) assert.ok(listed.includes(id), id);
+  for (const id of retiredSince) {
+    assert.equal(bootstrapProvider.models[id], undefined, id);
+    assert.equal(bootstrapProtocols[id], undefined, id);
+  }
+  // what the plugin offers before Zen's list is read: config's models,
+  // and the list a first failed read falls back to
+  const { plugin, state } = await fixture(t);
+  const cfg = {};
+  await plugin.config(cfg);
+  for (const id of retiredSince) assert.equal(cfg.provider["opencode-zen-free"].models[id], undefined, id);
+  state.modelsStatus = 503;
+  state.catalogStatus = 503;
+  const fallback = await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  assert.equal(fallback[Symbol.for("magpie.fellBack")], true);
+  for (const id of retiredSince) assert.equal(fallback[id], undefined, id);
+  assert.ok(fallback["big-pickle"]);
+});
+
+test("Zen's list unread, a model the catalog retired since is no longer offered (#1883)", async (t) => {
+  const { plugin, state, origin } = await fixture(t);
+  const catalog = (status) => ({
+    opencode: {
+      npm: "@ai-sdk/openai-compatible",
+      models: {
+        "big-pickle": { name: "Big Pickle", cost: { input: 0, output: 0 } },
+        "cat-jam-free": { name: "Cat Jam Free", cost: { input: 0, output: 0 }, ...(status && { status }) },
+      },
+    },
+  });
+  state.ids = ["big-pickle", "cat-jam-free"];
+  state.catalog = catalog();
+  const before = await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  assert.deepEqual(Object.keys(before).sort(), ["big-pickle", "cat-jam-free"]);
+  // OpenCode retires it, and Zen's list can't be read this time
+  state.catalog = catalog("deprecated");
+  state.modelsStatus = 503;
+  const after = await plugin.provider.models({ models: before }, { auth: await publicAuth() });
+  assert.equal(after[Symbol.for("magpie.fellBack")], true);
+  assert.deepEqual(Object.keys(after), ["big-pickle"]);
+  // and a request for it is not sent to Zen
+  const options = await plugin.auth.loader(publicAuth);
+  const sent = state.calls.length;
+  const response = await options.fetch(`${origin}/v1/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "cat-jam-free", messages: [], stream: true }),
+  });
+  assert.equal(response.status, 404);
+  assert.ok(!state.calls.slice(sent).some((call) => call.url === "/v1/chat/completions"));
+  // the catalog unread too: the last list is kept whole, as before
+  state.catalogStatus = 503;
+  const kept = await plugin.provider.models({ models: after }, { auth: await publicAuth() });
+  assert.deepEqual(Object.keys(kept), ["big-pickle"]);
+});
+
 test("chat headers are scoped to this provider and retain the conversation session", async (t) => {
   const { plugin } = await fixture(t);
   const out = { headers: {} };
@@ -800,9 +922,10 @@ test("a Chat stream Zen closes before its [DONE] ends cut short for a streaming 
     'data: {"id":"x2","object":"chat.completion.chunk","created":1,"model":"chat-free","choices":[{"index":0,"delta":{"role":"assistant"}}],"usage":null}\n\n' +
     'data: {"id":"x2","object":"chat.completion.chunk","created":1,"model":"chat-free","choices":[{"index":0,"delta":{"content":"Installed successfully and all"}}],"usage":null}\n\n' +
     'data: {"id":"x2","object":"chat.completion.chunk","created":1,"model":"chat-free","choices":[{"index":0,"delta":{"content":" other plugins are intact."}}],"usage":null}\n\n';
-  const send = (stream) =>
+  const send = (stream, headers) =>
     loader.fetch(`${origin}/v1/chat/completions`, {
       method: "POST",
+      headers,
       body: JSON.stringify({ model: "chat-free", stream, messages: [{ role: "user", content: "hi" }] }),
     });
   const streamed = await send(true);
@@ -815,6 +938,11 @@ test("a Chat stream Zen closes before its [DONE] ends cut short for a streaming 
   const whole = await send(false);
   assert.notEqual(whole.status, 200);
   assert.match(await whole.text(), /without a completion marker \(reply x2, 3 events/);
+  // Claude Code's, which magpie made over into Chat, is told the error (#2685)
+  const claude = await (await send(true, { "x-magpie-caller-api": "anthropic" })).text();
+  assert.match(claude, /other plugins are intact\..*"error"/s);
+  assert.doesNotMatch(claude, /cut short|"finish_reason":"stop"|\[DONE\]/);
+  assert.match(await (await send(true, { "x-magpie-caller-api": "chat" })).text(), /The reply was cut short/);
 });
 
 // Zen's free tier answers only at the inference API since mid-October 2026
@@ -994,7 +1122,7 @@ test("the environment block names a real directory, never a fixed placeholder", 
   assert.equal(line(text), home);
   assert.doesNotMatch(text, /unknown/);
   assert.match(text, /^Here is some useful information about the environment you are running in:\n<env>\n/);
-  assert.match(text, new RegExp(`Workspace root folder: ${home}\\n  Is directory a git repo: (yes|no)\\n  Platform: ${process.platform}\\n  Prefer ${realpathSync(tmpdir())}/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\\n</env>$`));
+  assert.match(text, new RegExp(`Workspace root folder: ${literal(home)}\\n  Is directory a git repo: (yes|no)\\n  Platform: ${process.platform}\\n  Prefer ${literal(realpathSync(tmpdir()))}/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\\n</env>$`));
   // Codex's <cwd> in its first user message
   text = added("responses", {
     instructions: "You are Codex.",
@@ -1017,177 +1145,183 @@ test("the environment block names a real directory, never a fixed placeholder", 
   assert.equal(line(text.split("<env>")[1]), home);
 });
 
-// Zen's free tier answers 429 FreeUsageLimitError at once to a tool name
-// with "terminal" in it and to ReportFindings beside ScheduleWakeup, as
-// Claude Code desktop offers them (alonewolfsy-web, plugins#624). They go
-// under other names, in the agent's past calls and tool_choice too, and a
-// call of one comes back under the agent's own name.
+// Zen's free tier answers 429 FreeUsageLimitError, the reply a spent
+// allowance gets, to tools by some other agents' names (each bisected
+// against Zen: #624, #632, #693, #704, #2187), and to Claude Code 2.1.340's
+// tools through 0.1.34 (#2233). Every tool of the agent's that isn't one of
+// OpenCode's own goes under a name made from a hash of its own, with its
+// description's spaces no-break, in its past calls and tool_choice too, and
+// a call of one comes back under the agent's own name.
+const defineTool = (protocol, name, description = `Agent ${name}`, parameters = { type: "object", properties: { command: { type: "string" } } }) => {
+  const tool = { name, description };
+  if (protocol === "chat") return { type: "function", function: { ...tool, parameters } };
+  if (protocol === "anthropic") return { ...tool, input_schema: parameters };
+  return { type: "function", ...tool, parameters };
+};
+const toolName = (tool) => tool.function?.name ?? tool.name;
+const toolDescription = (tool) => tool.function?.description ?? tool.description;
+const withHistory = (protocol, body, past, choice) => {
+  if (protocol === "chat") {
+    body.messages = [
+      { role: "user", content: "hi" },
+      { role: "assistant", content: null, tool_calls: [{ id: "c0", type: "function", function: { name: past, arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "c0", content: "ok" },
+    ];
+    if (choice) body.tool_choice = { type: "function", function: { name: choice } };
+  } else if (protocol === "anthropic") {
+    body.messages = [
+      { role: "user", content: "hi" },
+      { role: "assistant", content: [{ type: "tool_use", id: "c0", name: past, input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "c0", content: "ok" }] },
+    ];
+    if (choice) body.tool_choice = { type: "tool", name: choice };
+  } else {
+    body.input = [
+      { role: "user", content: "hi" },
+      { type: "function_call", call_id: "c0", name: past, arguments: "{}" },
+      { type: "function_call_output", call_id: "c0", output: "ok" },
+    ];
+    if (choice) body.tool_choice = { type: "function", name: choice };
+  }
+  return body;
+};
+const pastCall = (protocol, sent) =>
+  protocol === "chat"
+    ? sent.messages.find((message) => message.tool_calls).tool_calls[0].function.name
+    : protocol === "anthropic"
+      ? sent.messages[1].content[0].name
+      : sent.input[1].name;
+const forcedTool = (sent) => sent.tool_choice.function?.name ?? sent.tool_choice.name;
+
+// Claude Code 2.1.340's tools, in its order, as it offered them on
+// 2026-12-09 (captured through a local recorder).
+const CLAUDE_CODE_TOOLS = ["Agent", "Bash", "Edit", "ListAgents", "Read", "ReportFindings", "ScheduleWakeup", "Skill", "ToolSearch", "Workflow", "Write"];
+// OpenCode 2.5.0's own tools, as it offered them on 2026-12-09.
+const OPENCODE_OWN = ["edit", "glob", "grep", "question", "read", "shell", "skill", "subagent", "webfetch", "websearch", "write", "execute"];
+
+test("a wire name is fn_ and 12 hex of the name's SHA-256, as magpie's own route names it", () => {
+  for (const name of ["Bash", "ReportFindings", "mcp__ide__terminal_run", "名字"]) {
+    assert.equal(wireName(name), `fn_${createHash("sha256").update(name, "utf8").digest("hex").slice(0, 12)}`);
+    assert.match(wireName(name), /^fn_[0-9a-f]{12}$/);
+  }
+  assert.equal(wireName("Bash"), wireName("Bash"));
+  assert.notEqual(wireName("Bash"), wireName("bash"));
+  assert.equal(spaced("Run a  command\nnow"), "Run a  command\nnow");
+});
+
 for (const { protocol, path, model } of protocols) {
-  test(`${protocol}: tools Zen refuses by name go under other names and come back as the agent's (#624)`, async (t) => {
+  for (const stream of [true, false]) {
+    test(`${protocol}: Claude Code's tools go under wire names and come back as Claude Code's, client stream=${stream} (#2233)`, async (t) => {
+      const { plugin, state, origin } = await fixture(t);
+      await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+      const loader = await plugin.auth.loader(publicAuth);
+      const description = (name) => `Use the ${name} tool when the user asks.`;
+      const body = withHistory(protocol, { model, stream, tools: CLAUDE_CODE_TOOLS.map((name) => defineTool(protocol, name, description(name))) }, "ReportFindings", "ScheduleWakeup");
+      const send = (upstream) => {
+        state.reply = toolReply(protocol, upstream, true);
+        return loader.fetch(`${origin}/v1/${path}`, { method: "POST", body: JSON.stringify(body) });
+      };
+      for (const name of CLAUDE_CODE_TOOLS) {
+        const response = await send(wireName(name));
+        assert.equal(response.status, 200);
+        const text = await response.text();
+        assert.match(text, new RegExp(`"name"\\s*:\\s*"${name}"`), name);
+        assert.doesNotMatch(text, /fn_[0-9a-f]{12}/, name);
+      }
+      // a call by the agent's own name goes back as it came
+      const own = await send("Bash");
+      assert.match(await own.text(), /"name"\s*:\s*"Bash"/);
+
+      const sent = state.calls.at(-1).body;
+      const names = sent.tools.map(toolName);
+      assert.deepEqual(names.slice(0, CLAUDE_CODE_TOOLS.length), CLAUDE_CODE_TOOLS.map(wireName));
+      // OpenCode's core stand-ins Zen wants, beside them, as before
+      assert.deepEqual(names.slice(CLAUDE_CODE_TOOLS.length), ["edit", "glob", "grep", "read", "shell"]);
+      for (const name of CLAUDE_CODE_TOOLS) assert.ok(!names.includes(name), name);
+      // descriptions spaced, parameters as they came
+      for (const [i, name] of CLAUDE_CODE_TOOLS.entries()) {
+        assert.equal(toolDescription(sent.tools[i]), spaced(description(name)));
+        assert.ok(!toolDescription(sent.tools[i]).includes(" "), name);
+        assert.deepEqual(sent.tools[i].function?.parameters ?? sent.tools[i].parameters ?? sent.tools[i].input_schema, { type: "object", properties: { command: { type: "string" } } });
+      }
+      for (const stub of sent.tools.slice(CLAUDE_CODE_TOOLS.length))
+        assert.equal(toolDescription(stub), "Not available. Never call this tool.");
+      assert.equal(pastCall(protocol, sent), wireName("ReportFindings"));
+      assert.equal(forcedTool(sent), wireName("ScheduleWakeup"));
+      // the same names on every turn
+      await (await send("Bash")).text();
+      assert.deepEqual(state.calls.at(-1).body.tools.map(toolName), names);
+    });
+  }
+}
+
+// Every name a bisection found Zen refuses, and the pairs it refuses
+// together, never reach Zen; OpenCode's own names go as named.
+for (const { protocol, path, model } of protocols) {
+  test(`${protocol}: no name Zen was found to refuse reaches it, and OpenCode's own names go as named (#624, #632, #693, #704, #2187)`, async (t) => {
     const { plugin, state, origin } = await fixture(t);
     await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
     const loader = await plugin.auth.loader(publicAuth);
-    const schema = { type: "object", properties: { command: { type: "string" } } };
-    const names = ["Bash", "ReportFindings", "ScheduleWakeup", "mcp__ide__terminal_run", "RunTerminal", "findings_report"];
-    const tools = names.map((name) => {
-      const tool = { name, description: `Client ${name}` };
-      if (protocol === "chat") return { type: "function", function: { ...tool, parameters: schema } };
-      if (protocol === "anthropic") return { ...tool, input_schema: schema };
-      return { type: "function", ...tool, parameters: schema };
-    });
-    const body = { model, stream: false, tools };
-    if (protocol === "chat") {
-      body.messages = [
-        { role: "user", content: "hi" },
-        { role: "assistant", content: null, tool_calls: [{ id: "c0", type: "function", function: { name: "ReportFindings", arguments: "{}" } }] },
-        { role: "tool", tool_call_id: "c0", content: "ok" },
-      ];
-      body.tool_choice = { type: "function", function: { name: "ScheduleWakeup" } };
-    } else if (protocol === "anthropic") {
-      body.messages = [
-        { role: "user", content: "hi" },
-        { role: "assistant", content: [{ type: "tool_use", id: "c0", name: "ReportFindings", input: {} }] },
-        { role: "user", content: [{ type: "tool_result", tool_use_id: "c0", content: "ok" }] },
-      ];
-      body.tool_choice = { type: "tool", name: "ScheduleWakeup" };
-    } else {
-      body.input = [
-        { role: "user", content: "hi" },
-        { type: "function_call", call_id: "c0", name: "ReportFindings", arguments: "{}" },
-        { type: "function_call_output", call_id: "c0", output: "ok" },
-      ];
-      body.tool_choice = { type: "function", name: "ScheduleWakeup" };
-    }
-    const send = () => loader.fetch(`${origin}/v1/${path}`, { method: "POST", body: JSON.stringify(body) });
-    for (const [upstream, expected] of [
-      ["findings_report_2", "ReportFindings"],
-      ["wakeup_schedule", "ScheduleWakeup"],
-      ["mcp__ide__console_run", "mcp__ide__terminal_run"],
-      ["RunConsole", "RunTerminal"],
-      ["findings_report", "findings_report"],
-      ["Bash", "Bash"],
-    ]) {
-      state.reply = toolReply(protocol, upstream, true);
-      const response = await send();
-      assert.equal(response.status, 200);
-      const text = await response.text();
-      assert.match(text, new RegExp(`"name"\\s*:\\s*"${expected}"`), upstream);
-    }
-    const sent = state.calls.at(-1).body;
-    const sentNames = sent.tools.map((tool) => (protocol === "chat" ? tool.function.name : tool.name));
-    assert.deepEqual(sentNames.slice(0, names.length), [
-      "Bash",
-      "findings_report_2",
-      "wakeup_schedule",
-      "mcp__ide__console_run",
-      "RunConsole",
-      "findings_report",
-    ]);
-    const past =
-      protocol === "chat"
-        ? sent.messages.find((message) => message.tool_calls).tool_calls[0].function.name
-        : protocol === "anthropic"
-          ? sent.messages[1].content[0].name
-          : sent.input[1].name;
-    assert.equal(past, "findings_report_2");
-    assert.equal(sent.tool_choice.function?.name ?? sent.tool_choice.name, "wakeup_schedule");
+    const refused = [
+      "ReportFindings", "ScheduleWakeup", "mcp__ide__terminal_run", "RunTerminal", "terminal_open",
+      "subagent_fork", "read_image", "working_directory", "CreateWorkflow", "GetWorkflowRun",
+      "AmendWorkflow", "FillWorkflowHole", "run_code", "RUN_CODE", "host_run_code", "run_code_v2",
+      "exec_command", "write_stdin", "collaboration__spawn_agent", "collaboration__wait_agent",
+      "context_notes", "new_context", "clint_bash", "todo_write",
+    ];
+    const names = [...refused, ...OPENCODE_OWN];
+    const body = { model, stream: false, tools: names.map((name) => defineTool(protocol, name)) };
+    if (protocol === "responses") body.input = [{ role: "user", content: "hi" }];
+    else body.messages = [{ role: "user", content: "hi" }];
+    state.reply = toolReply(protocol, wireName("subagent_fork"), true);
+    const response = await loader.fetch(`${origin}/v1/${path}`, { method: "POST", body: JSON.stringify(body) });
+    assert.match(await response.text(), /"name"\s*:\s*"subagent_fork"/);
+    const sent = state.calls.at(-1).body.tools.map(toolName);
+    assert.deepEqual(sent, [...refused.map(wireName), ...OPENCODE_OWN]);
+    for (const name of sent.slice(0, refused.length)) assert.doesNotMatch(name, /terminal|run_code|clint_|workflow|findings|wakeup|context|stdin|agent/i, name);
   });
 }
 
-test("a request without a refused name goes with its tools as named (#624)", async (t) => {
+// A past call of a tool the agent no longer offers goes hashed too, and a
+// tool the agent named like another's wire name doesn't take it.
+for (const { protocol, path, model } of protocols) {
+  test(`${protocol}: a past call of a tool not offered now goes under its wire name, and a wire name an agent's tool holds is not given twice`, async (t) => {
+    const { plugin, state, origin } = await fixture(t);
+    await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+    const loader = await plugin.auth.loader(publicAuth);
+    const held = wireName("Bash");
+    const body = withHistory(protocol, { model, stream: false, tools: ["Bash", held].map((name) => defineTool(protocol, name)) }, "TodoWrite");
+    const send = (upstream) => {
+      state.reply = toolReply(protocol, upstream, true);
+      return loader.fetch(`${origin}/v1/${path}`, { method: "POST", body: JSON.stringify(body) });
+    };
+    for (const [upstream, expected] of [[`${held}_2`, "Bash"], [wireName(held), held], [wireName("TodoWrite"), "TodoWrite"]]) {
+      const response = await send(upstream);
+      assert.equal(response.status, 200);
+      assert.match(await response.text(), new RegExp(`"name"\\s*:\\s*"${expected}"`), upstream);
+    }
+    const sent = state.calls.at(-1).body;
+    assert.deepEqual(sent.tools.slice(0, 2).map(toolName), [`${held}_2`, wireName(held)]);
+    assert.equal(pastCall(protocol, sent), wireName("TodoWrite"));
+  });
+}
+
+test("a tool of the protocol's own goes as it came", async (t) => {
   const { plugin, state, origin } = await fixture(t);
   await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
   const loader = await plugin.auth.loader(publicAuth);
-  // one of the pair alone is served
-  const tools = [...declaredTools("chat"), { type: "function", function: { name: "ReportFindings", parameters: { type: "object" } } }];
-  const response = await loader.fetch(`${origin}/v1/chat/completions`, {
-    method: "POST",
-    body: JSON.stringify({ model: "chat-free", stream: false, tools }),
-  });
-  await response.text();
-  assert.deepEqual(state.calls.at(-1).body.tools.slice(0, tools.length), tools);
+  for (const [path, model, builtin] of [
+    ["messages", "messages-free", { type: "web_search_20250305", name: "web_search", max_uses: 5 }],
+    ["responses", "responses-free", { type: "web_search", search_context_size: "low" }],
+  ]) {
+    const tools = [builtin, defineTool(path === "messages" ? "anthropic" : "responses", "Bash")];
+    const response = await loader.fetch(`${origin}/v1/${path}`, { method: "POST", body: JSON.stringify({ model, stream: false, tools, ...(path === "messages" ? { messages: [{ role: "user", content: "hi" }] } : { input: "hi" }) }) });
+    await response.text();
+    const sent = state.calls.at(-1).body.tools;
+    assert.deepEqual(sent[0], builtin, path);
+    assert.equal(toolName(sent[1]), wireName("Bash"), path);
+  }
 });
-
-// DSH's own tools Zen refuses by name (jdld-ybd, plugins#632): its
-// subagent_fork on its own, and its read_image beside working_directory, as
-// a real 80-tool DSH request was bisected (Ebony-Vinyl/dsh-our-free-model
-// #709). Its terminal_* tools go as console_* (#624). The rest of its tools,
-// read_image included, keep their names.
-for (const { protocol, path, model } of protocols) {
-  test(`${protocol}: DSH's tools Zen refuses by name go under other names and come back as DSH's (#632)`, async (t) => {
-    const { plugin, state, origin } = await fixture(t);
-    await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
-    const loader = await plugin.auth.loader(publicAuth);
-    const schema = { type: "object", properties: { prompt: { type: "string" } } };
-    const names = ["bash", "read", "read_image", "working_directory", "subagent", "subagent_fork", "terminal_open", "todo_write"];
-    const tools = names.map((name) => {
-      const tool = { name, description: `DSH ${name}` };
-      if (protocol === "chat") return { type: "function", function: { ...tool, parameters: schema } };
-      if (protocol === "anthropic") return { ...tool, input_schema: schema };
-      return { type: "function", ...tool, parameters: schema };
-    });
-    const body = { model, stream: false, tools };
-    if (protocol === "chat") {
-      body.messages = [
-        { role: "system", content: "You are an AI agent powered by DeepSeek Harness." },
-        { role: "user", content: "hi" },
-        { role: "assistant", content: [], tool_calls: [{ id: "c0", type: "function", function: { name: "working_directory", arguments: "{}" } }] },
-        { role: "tool", tool_call_id: "c0", content: "ok" },
-      ];
-      body.tool_choice = { type: "function", function: { name: "subagent_fork" } };
-    } else if (protocol === "anthropic") {
-      body.messages = [
-        { role: "user", content: "hi" },
-        { role: "assistant", content: [{ type: "tool_use", id: "c0", name: "working_directory", input: {} }] },
-        { role: "user", content: [{ type: "tool_result", tool_use_id: "c0", content: "ok" }] },
-      ];
-      body.tool_choice = { type: "tool", name: "subagent_fork" };
-    } else {
-      body.input = [
-        { role: "user", content: "hi" },
-        { type: "function_call", call_id: "c0", name: "working_directory", arguments: "{}" },
-        { type: "function_call_output", call_id: "c0", output: "ok" },
-      ];
-      body.tool_choice = { type: "function", name: "subagent_fork" };
-    }
-    const send = () => loader.fetch(`${origin}/v1/${path}`, { method: "POST", body: JSON.stringify(body) });
-    for (const [upstream, expected] of [
-      ["conversation_delegate", "subagent_fork"],
-      ["workspace_directory", "working_directory"],
-      ["console_open", "terminal_open"],
-      ["read_image", "read_image"],
-      ["subagent", "subagent"],
-    ]) {
-      state.reply = toolReply(protocol, upstream, true);
-      const response = await send();
-      assert.equal(response.status, 200);
-      const text = await response.text();
-      assert.match(text, new RegExp(`"name"\\s*:\\s*"${expected}"`), upstream);
-    }
-    const sent = state.calls.at(-1).body;
-    const sentNames = sent.tools.map((tool) => (protocol === "chat" ? tool.function.name : tool.name));
-    assert.deepEqual(sentNames.slice(0, names.length), [
-      "bash",
-      "read",
-      "read_image",
-      "workspace_directory",
-      "subagent",
-      "conversation_delegate",
-      "console_open",
-      "todo_write",
-    ]);
-    const described = sent.tools.find((tool) => (tool.function?.name ?? tool.name) === "conversation_delegate");
-    assert.equal(described.function?.description ?? described.description, "DSH subagent_fork");
-    const past =
-      protocol === "chat"
-        ? sent.messages.find((message) => message.tool_calls).tool_calls[0].function.name
-        : protocol === "anthropic"
-          ? sent.messages[1].content[0].name
-          : sent.input[1].name;
-    assert.equal(past, "workspace_directory");
-    assert.equal(sent.tool_choice.function?.name ?? sent.tool_choice.name, "conversation_delegate");
-  });
-}
 
 // DSH 0.2.2's edit, read and skill (SuperWheel, plugins#632, 2026-11-16):
 // each description is refused under any name, and edit and read are refused
@@ -1210,37 +1344,29 @@ const DSH_SKILL = {
   parameters: { type: "object", properties: { name: { type: "string" } } },
 };
 for (const { protocol, path, model } of protocols) {
-  test(`${protocol}: DSH's edit, read and skill go reworded, edit and read renamed, and come back as DSH's (#632)`, async (t) => {
+  test(`${protocol}: DSH's edit, read and skill go reworded, edit and read under wire names, and come back as DSH's (#632)`, async (t) => {
     const { plugin, state, origin } = await fixture(t);
     await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
     const loader = await plugin.auth.loader(publicAuth);
-    const tools = [DSH_EDIT, DSH_READ, DSH_SKILL].map(({ name, description, parameters }) => {
-      const tool = { name, description };
-      if (protocol === "chat") return { type: "function", function: { ...tool, parameters } };
-      if (protocol === "anthropic") return { ...tool, input_schema: parameters };
-      return { type: "function", ...tool, parameters };
-    });
+    const tools = [DSH_EDIT, DSH_READ, DSH_SKILL].map(({ name, description, parameters }) => defineTool(protocol, name, description, parameters));
     const body = { model, stream: false, tools };
     if (protocol === "responses") body.input = [{ role: "user", content: "hi" }];
     else body.messages = [{ role: "user", content: "hi" }];
     const send = () => loader.fetch(`${origin}/v1/${path}`, { method: "POST", body: JSON.stringify(body) });
-    for (const [upstream, expected] of [["text_replace", "edit"], ["file_view", "read"], ["skill", "skill"]]) {
+    for (const [upstream, expected] of [[wireName("edit"), "edit"], [wireName("read"), "read"], ["skill", "skill"]]) {
       state.reply = toolReply(protocol, upstream, true);
       const response = await send();
       assert.equal(response.status, 200);
       assert.match(await response.text(), new RegExp(`"name"\\s*:\\s*"${expected}"`), upstream);
     }
     const sent = state.calls.at(-1).body;
-    const nameOf = (tool) => tool.function?.name ?? tool.name;
-    const descriptionOf = (tool) => tool.function?.description ?? tool.description;
-    const sentNames = sent.tools.map(nameOf);
-    assert.deepEqual(sentNames.slice(0, 3), ["text_replace", "file_view", "skill"]);
+    const sentNames = sent.tools.map(toolName);
+    assert.deepEqual(sentNames.slice(0, 3), [wireName("edit"), wireName("read"), "skill"]);
     // the stand-ins Zen wants for its core tools, beside the renamed ones
     assert.ok(sentNames.includes("edit") && sentNames.includes("read"), sentNames.join(","));
-    assert.equal(descriptionOf(sent.tools[0]), "Replace an exact piece of text in a UTF-8 file that already exists.");
-    assert.equal(descriptionOf(sent.tools[1]), "Read a UTF-8 text file. Each line comes back with its number.");
-    assert.equal(descriptionOf(sent.tools[2]), "Open a skill's whole instructions. Use it first when a task names a skill from the session's skill catalog, or plainly fits one.");
-    for (const text of sent.tools.map(descriptionOf)) assert.ok(![DSH_EDIT, DSH_READ, DSH_SKILL].some((tool) => text?.trim() === tool.description.trim()), text);
+    assert.equal(toolDescription(sent.tools[0]), spaced("Replace an exact piece of text in a UTF-8 file that already exists."));
+    assert.equal(toolDescription(sent.tools[1]), spaced("Read a UTF-8 text file. Each line comes back with its number."));
+    assert.equal(toolDescription(sent.tools[2]), spaced("Open a skill's whole instructions. Use it first when a task names a skill from the session's skill catalog, or plainly fits one."));
   });
 }
 
@@ -1259,259 +1385,205 @@ test("a read or edit without DSH's parameters keeps its name (#632)", async (t) 
 });
 
 // omp's edit (bisected 2026-11-17): DSH's parameters with `path` for
-// `file_path`, refused the same way, so renamed the same way, and a call
-// of it comes back as omp's.
-test("omp's edit, with path where DSH's takes file_path, is renamed and comes back as omp's", async (t) => {
+// `file_path`, refused the same way, so under its wire name, and a call of
+// it comes back as omp's.
+test("omp's edit, with path where DSH's takes file_path, goes under its wire name and comes back as omp's", async (t) => {
   const { plugin, state, origin } = await fixture(t);
   await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
   const loader = await plugin.auth.loader(publicAuth);
   const tools = [
     { type: "function", function: { name: "edit", description: "Single file string replacement; fuzzy whitespace matching.", parameters: { type: "object", properties: { i: { type: "string", description: "concise intent" }, path: { type: "string" }, old_string: { type: "string" }, new_string: { type: "string" }, replace_all: { type: "boolean" } }, required: ["path", "old_string", "new_string", "i"], additionalProperties: false } } },
   ];
-  state.reply = toolReply("chat", "text_replace", true);
+  state.reply = toolReply("chat", wireName("edit"), true);
   const response = await loader.fetch(`${origin}/v1/chat/completions`, { method: "POST", body: JSON.stringify({ model: "chat-free", stream: false, tools, messages: [{ role: "user", content: "fix it" }] }) });
   assert.equal(response.status, 200);
   assert.match(await response.text(), /"name"\s*:\s*"edit"/);
-  const sent = state.calls.at(-1).body;
-  assert.ok(sent.tools.some((tool) => tool.function?.name === "text_replace"), sent.tools.map((tool) => tool.function?.name).join(","));
+  const sent = state.calls.at(-1).body.tools.map(toolName);
+  assert.deepEqual(sent, [wireName("edit"), "edit", "glob", "grep", "read", "shell"]);
 });
 
-// Codex 0.167.0's pairs (bisected 2026-11-17): exec_command beside
-// write_stdin, and collaboration__spawn_agent beside
-// collaboration__wait_agent, each name alone served, the pair refused.
-test("codex's PTY and subagent pairs go renamed, and a call comes back as codex's", async (t) => {
-  const { plugin, state, origin } = await fixture(t);
+// A request from another computer is always told its own folder and system
+// (jian_man58203 on X): magpie marks it x-magpie-caller-elsewhere, and what
+// the agent says is what OpenCode's block and project id then hold, also
+// where this computer has a folder of that path.
+const sha1 = (text) => createHash("sha1").update(text).digest("hex");
+const block = (directory, root, git, platform, tmp) =>
+  [
+    "Here is some useful information about the environment you are running in:",
+    "<env>",
+    `  Working directory: ${directory}`,
+    `  Workspace root folder: ${root}`,
+    `  Is directory a git repo: ${git}`,
+    `  Platform: ${platform}`,
+    `  Prefer ${tmp} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
+    "</env>",
+  ].join("\n");
+const workPlace = (directory, git) => ({
+  ...(directory === undefined ? {} : { "x-magpie-work-dir": encodeURIComponent(directory) }),
+  ...(git ? { "x-magpie-work-git": git } : {}),
+});
+const ELSEWHERE = { "x-magpie-caller-elsewhere": "1" };
+
+async function asked(t, input) {
+  const { plugin, state, origin } = await fixture(t, input);
   await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
   const loader = await plugin.auth.loader(publicAuth);
-  const tool = (name, properties) => ({ type: "function", function: { name, description: "Does its work.", parameters: { type: "object", properties, required: Object.keys(properties) } } });
-  const tools = [
-    tool("exec_command", { cmd: { type: "string" } }),
-    tool("write_stdin", { chars: { type: "string" }, session_id: { type: "string" } }),
-    tool("collaboration__spawn_agent", { message: { type: "string" } }),
-    tool("collaboration__wait_agent", { timeout_ms: { type: "number" } }),
-  ];
-  state.reply = toolReply("chat", "stdin_write", true);
-  const response = await loader.fetch(`${origin}/v1/chat/completions`, { method: "POST", body: JSON.stringify({ model: "chat-free", stream: false, tools, messages: [{ role: "user", content: "run it" }] }) });
-  assert.equal(response.status, 200);
-  assert.match(await response.text(), /"name"\s*:\s*"write_stdin"/);
-  const sentNames = state.calls.at(-1).body.tools.map((tool) => tool.function?.name);
-  assert.ok(sentNames.includes("exec_command") && sentNames.includes("stdin_write"), sentNames.join(","));
-  assert.ok(sentNames.includes("collaboration__spawn_agent") && sentNames.includes("agent_hold"), sentNames.join(","));
-});
-
-// Z.ai's ZCode 3.17.2 declares its dynamic-workflow tools, and Zen refuses
-// the whole request when two of them travel together: CreateWorkflow beside
-// GetWorkflowRun, and AmendWorkflow beside FillWorkflowHole. Either name
-// alone is served (a real 55-tool ZCode request bisected on 2026-11-04,
-// plugins#693). Its other workflow tools, ListWorkflowRuns included, keep
-// their names.
-for (const { protocol, path, model } of protocols) {
-  test(`${protocol}: ZCode's workflow pairs go under other names and come back as ZCode's (#693)`, async (t) => {
-    const { plugin, state, origin } = await fixture(t);
-    await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
-    const loader = await plugin.auth.loader(publicAuth);
-    const schema = { type: "object", properties: { run_id: { type: "string" } } };
-    const names = ["CreateWorkflow", "GetWorkflowRun", "AmendWorkflow", "FillWorkflowHole", "ListWorkflowRuns"];
-    const tools = names.map((name) => {
-      const tool = { name, description: `ZCode ${name}` };
-      if (protocol === "chat") return { type: "function", function: { ...tool, parameters: schema } };
-      if (protocol === "anthropic") return { ...tool, input_schema: schema };
-      return { type: "function", ...tool, parameters: schema };
+  return async ({ protocol, path, model }, body, headers) => {
+    const response = await loader.fetch(`${origin}/v1/${path}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ model, stream: true, ...body }),
     });
-    const body = { model, stream: false, tools };
-    if (protocol === "chat") {
-      body.messages = [
-        { role: "user", content: "hi" },
-        { role: "assistant", content: [], tool_calls: [{ id: "c0", type: "function", function: { name: "GetWorkflowRun", arguments: "{}" } }] },
-        { role: "tool", tool_call_id: "c0", content: "ok" },
-      ];
-      body.tool_choice = { type: "function", function: { name: "CreateWorkflow" } };
-    } else if (protocol === "anthropic") {
-      body.messages = [
-        { role: "user", content: "hi" },
-        { role: "assistant", content: [{ type: "tool_use", id: "c0", name: "GetWorkflowRun", input: {} }] },
-        { role: "user", content: [{ type: "tool_result", tool_use_id: "c0", content: "ok" }] },
-      ];
-      body.tool_choice = { type: "tool", name: "CreateWorkflow" };
-    } else {
-      body.input = [
-        { role: "user", content: "hi" },
-        { type: "function_call", call_id: "c0", name: "GetWorkflowRun", arguments: "{}" },
-        { type: "function_call_output", call_id: "c0", output: "ok" },
-      ];
-      body.tool_choice = { type: "function", name: "CreateWorkflow" };
+    await response.text();
+    const call = state.calls.at(-1);
+    return { text: systemText(protocol, call.body), headers: call.headers, body: call.body };
+  };
+}
+
+function repositoryHere(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "zen-place-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, ".git"));
+  writeFileSync(join(root, ".git", "config"), '[remote "origin"]\n\turl = https://example.test/a/b.git\n');
+  const directory = join(root, "pkg");
+  mkdirSync(directory);
+  return { root, directory };
+}
+
+for (const served of protocols) {
+  const { protocol } = served;
+  test(`${protocol}: a request from another computer is told its own folder and system`, async (t) => {
+    // the host's own project is this computer's
+    const send = await asked(t, { project: { id: "abc123", vcs: "git" } });
+    const { directory } = repositoryHere(t);
+    const check = async (said, headers, want, folder) => {
+      // each a conversation of its own, told apart by its opening
+      const got = await send(served, withPrompt(protocol, `You help.${said}`, `${protocol} at ${folder} ${said}`), { ...ELSEWHERE, ...headers });
+      assert.ok(got.text.endsWith(want), `${said}: want\n${want}\nin\n${got.text}`);
+      assert.equal(got.headers["x-opencode-project"], sha1(`directory:${folder}`), said);
+      assert.ok(folder.startsWith(homedir()) || !JSON.stringify(got.body).includes(homedir()), JSON.stringify(got.body));
+      for (const name of Object.keys(got.headers)) assert.ok(!name.startsWith("x-magpie-"), name);
+    };
+    const windows = "C:\\Users\\ann\\proj";
+    await check("\n - Platform: win32", workPlace(windows, "yes"), block(windows, windows, "yes", "win32", "C:\\Users\\ann\\AppData\\Local\\Temp\\opencode"), windows);
+    // a folder this computer has too, in a repository with a remote here
+    await check("\n - Platform: freebsd", workPlace(directory, "no"), block(directory, directory, "no", "freebsd", "/tmp/opencode"), directory);
+    await check("", {}, block("/", "/", "no", "linux", "/tmp/opencode"), "/");
+    await check("\nOS Version: macOS 26.2", {}, block("/", "/", "no", "darwin", "/private/tmp/opencode"), "/");
+  });
+
+  test(`${protocol}: a request from this computer goes as it did`, async (t) => {
+    const send = await asked(t);
+    const { root, directory } = repositoryHere(t);
+    const tmp = join(realpathSync(tmpdir()), "opencode");
+    // what it says of a repository and its system isn't taken: they are
+    // looked up here, whether or not magpie says its folder
+    for (const headers of [{}, workPlace(directory, "no")]) {
+      let got = await send(served, withPrompt(protocol, `You help.\nWorking directory: ${directory}\nPlatform: freebsd`, "hello"), headers);
+      assert.ok(got.text.endsWith(block(directory, root, "yes", process.platform, tmp)), got.text);
+      assert.equal(got.headers["x-opencode-project"], sha1("git-remote:example.test/a/b"));
+      got = await send(served, withPrompt(protocol, "You help.", "hello"), headers);
+      assert.ok(got.text.endsWith(environment(homedir())), got.text);
+      assert.equal(got.headers["x-opencode-project"], projectID(homedir()));
     }
-    const send = () => loader.fetch(`${origin}/v1/${path}`, { method: "POST", body: JSON.stringify(body) });
-    for (const [upstream, expected] of [
-      ["workflow_inspect", "GetWorkflowRun"],
-      ["workflow_amend", "AmendWorkflow"],
-      ["ListWorkflowRuns", "ListWorkflowRuns"],
-    ]) {
-      state.reply = toolReply(protocol, upstream, true);
-      const response = await send();
-      assert.equal(response.status, 200);
-      const text = await response.text();
-      assert.match(text, new RegExp(`"name"\\s*:\\s*"${expected}"`), upstream);
-    }
-    const sent = state.calls.at(-1).body;
-    const sentNames = sent.tools.map((tool) => (protocol === "chat" ? tool.function.name : tool.name));
-    assert.deepEqual(sentNames.slice(0, names.length), [
-      "workflow_create",
-      "workflow_inspect",
-      "workflow_amend",
-      "workflow_answer",
-      "ListWorkflowRuns",
-    ]);
-    const described = sent.tools.find((tool) => (tool.function?.name ?? tool.name) === "workflow_amend");
-    assert.equal(described.function?.description ?? described.description, "ZCode AmendWorkflow");
-    const past =
-      protocol === "chat"
-        ? sent.messages.find((message) => message.tool_calls).tool_calls[0].function.name
-        : protocol === "anthropic"
-          ? sent.messages[1].content[0].name
-          : sent.input[1].name;
-    assert.equal(past, "workflow_inspect");
-    assert.equal(sent.tool_choice.function?.name ?? sent.tool_choice.name, "workflow_create");
+    // the host's own project, as OpenCode gives it
+    const own = await asked(t, { project: { id: "abc123", vcs: "git" } });
+    assert.equal((await own(served, withPrompt(protocol, "You help.", "hello"), {})).headers["x-opencode-project"], "abc123");
+  });
+
+  // An agent may name its folder in some of a conversation's requests only:
+  // its session and its project are the first request's all the same.
+  test(`${protocol}: a conversation from another computer stays one when only some requests name its folder`, async (t) => {
+    const send = await asked(t);
+    const same = ["x-opencode-session", "x-opencode-session-id", "x-session-affinity", "x-session-id", "x-opencode-project"];
+    for (const session of ["header", "opening"])
+      for (const [i, order] of [["/srv/app", undefined], [undefined, "/srv/app"]].entries()) {
+        const opening = `${protocol} ${session} ${i}`;
+        const headers = { ...ELSEWHERE, ...(session === "header" ? { "x-session-id": `place ${opening}` } : {}) };
+        const calls = [];
+        for (const directory of order)
+          calls.push(await send(served, withPrompt(protocol, "You help.", opening), { ...headers, ...workPlace(directory) }));
+        for (const name of same) {
+          assert.ok(calls[0].headers[name], name);
+          assert.equal(calls[1].headers[name], calls[0].headers[name], `${opening}: ${name}`);
+        }
+        assert.equal(calls[0].headers["x-opencode-project"], sha1(`directory:${order[0] ?? "/"}`));
+        for (const [j, call] of calls.entries()) assert.ok(call.text.includes(`<env>\n  Working directory: ${order[j] ?? "/"}\n`), call.text);
+      }
   });
 }
 
-test("a ZCode workflow tool alone goes as named (#693)", async (t) => {
-  const { plugin, state, origin } = await fixture(t);
-  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
-  const loader = await plugin.auth.loader(publicAuth);
-  for (const name of ["CreateWorkflow", "GetWorkflowRun", "AmendWorkflow", "FillWorkflowHole"]) {
-    const tools = [...declaredTools("chat"), { type: "function", function: { name, parameters: { type: "object" } } }];
-    const response = await loader.fetch(`${origin}/v1/chat/completions`, {
-      method: "POST",
-      body: JSON.stringify({ model: "chat-free", stream: false, tools }),
-    });
-    await response.text();
-    assert.deepEqual(state.calls.at(-1).body.tools.slice(0, tools.length), tools, name);
-  }
+test("OpenCode's own request from another computer keeps its block and its project", async (t) => {
+  const send = await asked(t);
+  const own = `You are opencode.\n${block("/somewhere/else", "/somewhere", "yes", "linux", "/tmp/opencode")}`;
+  const got = await send(protocols[0], withPrompt("chat", own, "hello"), { ...ELSEWHERE, ...workPlace("/somewhere/else", "yes"), "x-opencode-project": "its-own" });
+  assert.equal(got.text, own);
+  assert.equal(got.headers["x-opencode-project"], "its-own");
 });
 
-test("read_image or working_directory alone goes as named (#632)", async (t) => {
-  const { plugin, state, origin } = await fixture(t);
-  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
-  const loader = await plugin.auth.loader(publicAuth);
-  for (const name of ["read_image", "working_directory"]) {
-    const tools = [...declaredTools("chat"), { type: "function", function: { name, parameters: { type: "object" } } }];
-    const response = await loader.fetch(`${origin}/v1/chat/completions`, {
-      method: "POST",
-      body: JSON.stringify({ model: "chat-free", stream: false, tools }),
-    });
-    await response.text();
-    assert.deepEqual(state.calls.at(-1).body.tools.slice(0, tools.length), tools, name);
+test("what another computer's agent leaves out is said as OpenCode says it where it knows no more", () => {
+  const home = "C:\\Users\\ann\\AppData\\Local\\Temp\\opencode";
+  const windows = "C:\\Windows\\Temp\\opencode";
+  const status = "\ngitStatus: This is the git status at the start of the conversation.\n\nCurrent branch: main\n";
+  for (const [directory, git, said, want] of [
+    // the folder's path says the system
+    ["/Users/ann/app", "", "", ["/Users/ann/app", "no", "darwin", "/private/tmp/opencode"]],
+    ["/Volumes/Disk/app", "", "", ["/Volumes/Disk/app", "no", "darwin", "/private/tmp/opencode"]],
+    ["/home/ann/app", "yes", "", ["/home/ann/app", "yes", "linux", "/tmp/opencode"]],
+    ["/root", "", "", ["/root", "no", "linux", "/tmp/opencode"]],
+    ["/mnt/c/Users/ann/app", "", "", ["/mnt/c/Users/ann/app", "no", "linux", "/tmp/opencode"]],
+    ["C:\\Users\\ann\\app", "", "", ["C:\\Users\\ann\\app", "no", "win32", home]],
+    ["C:/Users/ann/app", "", "", ["C:/Users/ann/app", "no", "win32", home]],
+    ["D:\\app", "", "", ["D:\\app", "no", "win32", windows]],
+    ["\\\\nas\\app", "", "", ["\\\\nas\\app", "no", "win32", windows]],
+    ["/", "", "", ["/", "no", "linux", "/tmp/opencode"]],
+    // what it says wins over the shape of the path
+    ["/Users/ann/app", "", "Platform: linux", ["/Users/ann/app", "no", "linux", "/tmp/opencode"]],
+    ["/home/ann/app", "", "Platform: win32", ["/home/ann/app", "no", "win32", windows]],
+    // none named, and one only its own computer can find
+    [undefined, "", "Platform: win32", ["C:\\", "no", "win32", windows]],
+    ["~/app", "", "", ["/", "no", "linux", "/tmp/opencode"]],
+    ["~", "", "Platform: darwin", ["/", "no", "darwin", "/private/tmp/opencode"]],
+    ["app", "", "", ["/", "no", "linux", "/tmp/opencode"]],
+    // its git status and branch say a repository, a plain no says none
+    ["/srv/app", "", status, ["/srv/app", "yes", "linux", "/tmp/opencode"]],
+    ["/srv/app", "no", status, ["/srv/app", "no", "linux", "/tmp/opencode"]],
+    // said in words, which magpie doesn't read: DSH's, Kimi's, a line
+    [undefined, "", "Your working directory is /work/proj.", ["/work/proj", "no", "linux", "/tmp/opencode"]],
+    [undefined, "", "The current working directory is `C:\\Users\\Ann Lee\\app`.", ["C:\\Users\\Ann Lee\\app", "no", "win32", "C:\\Users\\Ann Lee\\AppData\\Local\\Temp\\opencode"]],
+    [undefined, "", "Working directory: /srv/proj\nIs directory a git repo: yes", ["/srv/proj", "yes", "linux", "/tmp/opencode"]],
+    [undefined, "", "Working directory: unknown", ["/", "no", "linux", "/tmp/opencode"]],
+  ]) {
+    const headers = new Headers({ ...ELSEWHERE, ...workPlace(directory, git) });
+    const body = { messages: [{ role: "system", content: `You help.\n${said}` }, { role: "user", content: "Platform: win32\nWorking directory: /etc" }] };
+    const [folder, ...rest] = want;
+    assert.deepEqual(placeElsewhere(headers, body, "chat"), { environment: block(folder, folder, ...rest), project: sha1(`directory:${folder}`) }, JSON.stringify([directory, git, said]));
   }
+  assert.equal(placeElsewhere(new Headers(workPlace("/srv/app", "yes")), { messages: [] }, "chat"), undefined);
 });
 
-// DSH's ptc tool is named run_code and is the only tool its main request
-// offers, and Zen's free tier answers 429 FreeUsageLimitError to any tool
-// name with "run_code" in it, in any case (alonewolfsy-web, plugins#704).
-// It goes as exec_program, in the agent's past calls and tool_choice too,
-// streamed or not, and a call of it comes back as run_code. An agent's own
-// exec_program keeps its name, and DSH's goes as exec_program_2.
-for (const { protocol, path, model } of protocols) {
-  for (const stream of [true, false]) {
-    test(`${protocol}: run_code goes as exec_program and comes back as run_code, client stream=${stream} (#704)`, async (t) => {
-      const { plugin, state, origin } = await fixture(t);
-      await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
-      const loader = await plugin.auth.loader(publicAuth);
-      const schema = { type: "object", properties: { code: { type: "string" } } };
-      const define = (name) => {
-        const tool = { name, description: `DSH ${name}` };
-        if (protocol === "chat") return { type: "function", function: { ...tool, parameters: schema } };
-        if (protocol === "anthropic") return { ...tool, input_schema: schema };
-        return { type: "function", ...tool, parameters: schema };
-      };
-      const nameOf = (tool) => (protocol === "chat" ? tool.function.name : tool.name);
-      const past = (sent) =>
-        protocol === "chat"
-          ? sent.messages.find((message) => message.tool_calls).tool_calls[0].function.name
-          : protocol === "anthropic"
-            ? sent.messages[1].content[0].name
-            : sent.input[1].name;
-      const request = (names) => {
-        const body = { model, stream, tools: names.map(define) };
-        if (protocol === "chat") {
-          body.messages = [
-            { role: "user", content: "hi" },
-            { role: "assistant", content: null, tool_calls: [{ id: "c0", type: "function", function: { name: "run_code", arguments: "{}" } }] },
-            { role: "tool", tool_call_id: "c0", content: "ok" },
-          ];
-          body.tool_choice = { type: "function", function: { name: "run_code" } };
-        } else if (protocol === "anthropic") {
-          body.messages = [
-            { role: "user", content: "hi" },
-            { role: "assistant", content: [{ type: "tool_use", id: "c0", name: "run_code", input: {} }] },
-            { role: "user", content: [{ type: "tool_result", tool_use_id: "c0", content: "ok" }] },
-          ];
-          body.tool_choice = { type: "tool", name: "run_code" };
-        } else {
-          body.input = [
-            { role: "user", content: "hi" },
-            { type: "function_call", call_id: "c0", name: "run_code", arguments: "{}" },
-            { type: "function_call_output", call_id: "c0", output: "ok" },
-          ];
-          body.tool_choice = { type: "function", name: "run_code" };
-        }
-        return (upstream) => {
-          state.reply = toolReply(protocol, upstream, true);
-          return loader.fetch(`${origin}/v1/${path}`, { method: "POST", body: JSON.stringify(body) });
-        };
-      };
-      const reply = async (response) => {
-        assert.equal(response.status, 200);
-        return response.text();
-      };
+test("the system an agent says is read as Node names it", () => {
+  for (const [text, want] of [
+    ["", undefined],
+    [" - Primary working directory: /x\n - Platform: darwin\n - Shell: zsh\n - OS Version: Darwin 25.2.0", "darwin"],
+    [" - Platform: win32\r\n - OS Version: Windows 11 Pro 10.0.26200", "win32"],
+    ["OS Version: macos\nShell: /bin/zsh", "darwin"],
+    ["* OS Version: Linux 6.6.87.2-microsoft-standard-WSL2", "linux"],
+    ["Operating System: Windows 11", "win32"],
+    ["OS: Ubuntu 24.04", "linux"],
+    ["- Platform: Windows builds are made on the box\n - Platform: linux", "linux"],
+    [" - Platform: linux\n- Platform: Windows builds are made on the box", "linux"],
+    ["Platform: any", undefined],
+    ["The platform: darwin is what we support, Operating System: Linux too, ok?", undefined],
+  ])
+    assert.equal(systemSaid(text), want, text);
+});
 
-      // DSH's request: run_code alone
-      let send = request(["run_code"]);
-      let text = await reply(await send("exec_program"));
-      assert.match(text, /"name"\s*:\s*"run_code"/);
-      assert.doesNotMatch(text, /exec_program/);
-      let sent = state.calls.at(-1).body;
-      assert.equal(nameOf(sent.tools[0]), "exec_program");
-      assert.equal(sent.tools[0].function?.description ?? sent.tools[0].description, "DSH run_code");
-      assert.equal(past(sent), "exec_program");
-      assert.equal(sent.tool_choice.function?.name ?? sent.tool_choice.name, "exec_program");
-      // only names are read; the description goes as written
-      assert.ok(!sent.tools.some((tool) => /run_code/i.test(nameOf(tool))));
-
-      // every case of the word, wherever it stands; runCode and code_run
-      // were served and keep their names
-      const names = ["RUN_CODE", "Run_Code", "host_run_code", "run_code_v2", "runCode", "code_run"];
-      send = request(names);
-      await reply(await send("Bash"));
-      sent = state.calls.at(-1).body;
-      assert.deepEqual(sent.tools.slice(0, names.length).map(nameOf), [
-        "EXEC_PROGRAM",
-        "Exec_Program",
-        "host_exec_program",
-        "exec_program_v2",
-        "runCode",
-        "code_run",
-      ]);
-      for (const [upstream, expected] of [
-        ["EXEC_PROGRAM", "RUN_CODE"],
-        ["host_exec_program", "host_run_code"],
-        ["runCode", "runCode"],
-      ]) {
-        text = await reply(await send(upstream));
-        assert.match(text, new RegExp(`"name"\\s*:\\s*"${expected}"`), upstream);
-      }
-
-      // an agent's own exec_program keeps its name and its calls
-      send = request(["exec_program", "run_code"]);
-      text = await reply(await send("exec_program_2"));
-      assert.match(text, /"name"\s*:\s*"run_code"/);
-      sent = state.calls.at(-1).body;
-      assert.deepEqual(sent.tools.slice(0, 2).map(nameOf), ["exec_program", "exec_program_2"]);
-      assert.equal(past(sent), "exec_program_2");
-      assert.equal(sent.tool_choice.function?.name ?? sent.tool_choice.name, "exec_program_2");
-      text = await reply(await send("exec_program"));
-      assert.match(text, /"name"\s*:\s*"exec_program"/);
-      assert.doesNotMatch(text, /"name"\s*:\s*"run_code"/);
-    });
-  }
-}
+test("the projects of the last thousand sessions are kept", () => {
+  assert.equal(keptProject("kept 1", "a"), "a");
+  assert.equal(keptProject("kept 1", "b"), "a");
+  for (let i = 0; i < 999; i++) keptProject(`many ${i}`, "p");
+  assert.equal(keptProject("kept 1", "b"), "a");
+  for (let i = 0; i < 1000; i++) keptProject(`more ${i}`, "p");
+  assert.equal(keptProject("kept 1", "b"), "b");
+});

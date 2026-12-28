@@ -124,6 +124,57 @@ test("skipAgents retains existing formats, edits names, and updates the summary"
  }
 })
 
+test("skipPhrases shows the defaults while unset, and a list the user saved stays theirs (plugins#1772)", async () => {
+ const defaults=globalThis.__nowledgeMemDefaultSkipPhrases
+ expect(defaults.length).toBeGreaterThan(0)
+ const f=await pageFixture({apiKey:"saved"}),e=f.elements
+ await e.configure.onclick()
+ expect(e["skip-phrases"].value).toBe(defaults.join("\n"))
+ const reset=f.labels["skip-phrases"].parent.children.find((child)=>child.className === "option-reset")
+ expect(reset.hidden).toBe(true)
+ // an untouched list stays unset, so it follows the defaults of later versions
+ e.space.value="space-a";await f.save()
+ expect(Object.hasOwn(f.get(),"skipPhrases")).toBe(false)
+ // clearing it saves an empty list, not the defaults
+ e["skip-phrases"].value="";e["skip-phrases"].dispatchEvent({type:"input"});await f.save()
+ expect(f.get().skipPhrases).toEqual([])
+ // after an upgrade the page opens with the user's list, and saving another field keeps it
+ const g=await pageFixture(f.get()),h=g.elements
+ await h.configure.onclick()
+ expect(h["skip-phrases"].value).toBe("")
+ h.space.value="space-b";await g.save()
+ expect(g.get().skipPhrases).toEqual([])
+ // a phrase with a comma is one phrase
+ h["skip-phrases"].value="Reply with only the title.\n  \nTranslate, please ";await g.save()
+ expect(g.get().skipPhrases).toEqual(["Reply with only the title.","Translate, please"])
+ // the reset button brings the defaults back by removing the user's list
+ const back=g.labels["skip-phrases"].parent.children.find((child)=>child.className === "option-reset")
+ expect(back.hidden).toBe(false)
+ back.onclick()
+ expect(h["skip-phrases"].value).toBe(defaults.join("\n"))
+ await g.save()
+ expect(Object.hasOwn(g.get(),"skipPhrases")).toBe(false)
+})
+
+test("a gateway key saved by the page reaches the hook: that key is left alone, another is not (plugins#1772)", async () => {
+ const f=await pageFixture({capture:true,recallRemote:true,captureRemote:true}),e=f.elements
+ await e.configure.onclick();e["skip-keys"].value="Nowledge Mem，k-old";await f.save()
+ expect(f.get().skipKeys).toEqual(["Nowledge Mem","k-old"])
+ const previousFetch=globalThis.fetch, calls=[]
+ globalThis.fetch=async (...args)=>{calls.push(args);return Response.json(String(args[0]).includes("threads/import")?{success:true,results:[{success:true}]}:[])}
+ try {
+  for (const [key,heard] of [[{id:"k-1",name:"Nowledge Mem"},false],[{id:"k-2",name:"Laptop"},true]]) {
+   reset();calls.length=0
+   const state={}, body={messages:[{role:"user",content:"hello"}]}
+   const context={protocol:"chat",origin:"gateway-key",agent:"other",key,query:"hello",session:"s",options:f.get(),state,signal:new AbortController().signal}
+   await onRequest(body,context)
+   await onResponse({choices:[{message:{role:"assistant",content:"answer"},finish_reason:"stop"}]},{...context,success:true})
+   expect(calls.length>0).toBe(heard)
+   expect(state.nowledgeMem!==undefined).toBe(heard)
+  }
+ } finally { globalThis.fetch=previousFetch;reset() }
+})
+
 test("a skipped app saved by the page reaches the hook without Mem requests", async () => {
  const f=await pageFixture({capture:true}),e=f.elements
  await e.configure.onclick();e["skip-agents"].value="Mozilla, Claude Code";await f.save()
@@ -308,8 +359,13 @@ test("settings avoid native selects and associate help with controls", async () 
  const html=await Bun.file(new URL("./page/settings.html",import.meta.url)).text()
  expect(html).not.toMatch(/<select\b/i)
  const legends=[...html.matchAll(/<legend>(.*?)<\/legend>/gs)]
- expect(legends).toHaveLength(5)
+ expect(legends).toHaveLength(4)
  for (const [,legend] of legends) expect(legend).toContain('<svg')
+ // Advanced holds what is rarely changed, folded until opened
+ const advanced=html.match(/<details class="settings-section advanced">\s*<summary>(.*?)<\/summary>(.*?)<\/details>/s)
+ expect(advanced?.[1]).toContain('<svg')
+ expect(advanced?.[1]).toContain('data-t="advanced"')
+ for (const id of ["skip-keys","skip-phrases","max-memories","insecure"]) expect(advanced[2]).toContain(`id="${id}"`)
  for (const [,references] of html.matchAll(/\baria-describedby="([^"]+)"/g))
   for (const id of references.split(/\s+/)) expect(html).toContain(`id="${id}"`)
  for (const id of ["host-agent","key-env","recall","recall-remote","context","capture","capture-remote","capture-tools","capture-filter","capture-cindy","max-memories","max-bytes","request-timeout","recall-backoff","gateway-timeout","port","insecure"])

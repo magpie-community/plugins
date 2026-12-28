@@ -9,7 +9,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
 import { InkStoneAuthPlugin } from "./index.mjs"
-import { renewSilently, signInWithBrowser } from "./lib/browser.mjs"
+import { renewSession, renewSilently, signInWithBrowser } from "./lib/browser.mjs"
 import { fakeInkStone, json, ok, fail, jwtOf, poolUsageFixture, packagesFixture } from "./fake.mjs"
 
 let fakeExe = ""
@@ -81,7 +81,7 @@ beforeAll(() => {
   profile = mkdtempSync(join(tmpdir(), "inkstone-fake-profile-"))
   // save what we override: bun test runs every file in one process, so these
   // would leak into whatever test file runs next
-  for (const key of ["MAGPIE_INKSTONE_PROFILE", "MAGPIE_INKSTONE_BROWSER", "MAGPIE_INKSTONE_LOGIN_EXIT", "FAKE_BROWSER_HOLD_COOKIE", "DISPLAY"]) {
+  for (const key of ["MAGPIE_INKSTONE_PROFILE", "MAGPIE_INKSTONE_BROWSER", "MAGPIE_INKSTONE_LOGIN_EXIT", "FAKE_BROWSER_HOLD_COOKIE", "FAKE_BROWSER_SESSION", "DISPLAY"]) {
     savedEnv[key] = process.env[key]
   }
   process.env.MAGPIE_INKSTONE_PROFILE = profile
@@ -146,6 +146,33 @@ test("the silent renewal reads the session cookie through a real CDP exchange", 
   expect(token).toBe("fake-uaa-token-for-tests")
   // a second renewal works too: the fake browser was closed and the profile is reusable
   expect(await renewSilently({ browserPath: fakeExe })).toBe("fake-uaa-token-for-tests")
+}, 30_000)
+
+// what a renewal that got no token says, so the plugin knows whether to
+// back off or to wait for a sign-in (AlanWang1027713 on X: a gone session
+// opened Chrome with every credit read)
+test("a renewal left on the login page says the session is gone", async () => {
+  process.env.FAKE_BROWSER_SESSION = "none"
+  try {
+    expect(await renewSession({ browserPath: fakeExe, timeoutMs: 1500 })).toEqual({ token: "", reason: "gone" })
+  } finally {
+    delete process.env.FAKE_BROWSER_SESSION
+  }
+}, 30_000)
+
+test("a renewal left on the browser's network error page is offline, not gone", async () => {
+  process.env.FAKE_BROWSER_SESSION = "offline"
+  try {
+    expect(await renewSession({ browserPath: fakeExe, timeoutMs: 1500 })).toEqual({ token: "", reason: "offline" })
+  } finally {
+    delete process.env.FAKE_BROWSER_SESSION
+  }
+}, 30_000)
+
+test("a browser that doesn't start is a launch failure, not a gone session", async () => {
+  const missing = join(tmpdir(), `inkstone-no-browser-${process.pid}`, "chrome")
+  expect(await renewSession({ browserPath: missing })).toEqual({ token: "", reason: "launch" })
+  expect(await renewSession({ browserPath: fakeExe })).toEqual({ token: "fake-uaa-token-for-tests", reason: "" })
 }, 30_000)
 
 test("a renewed token is written back where the api entry keeps it, under metadata", async () => {
@@ -293,3 +320,82 @@ test("off Windows an old cookie in the kept profile is not this sign-in", async 
     try { rmSync(join(profile, "Default", "Cookies"), { force: true }) } catch {}
   }
 }, 30_000)
+
+/** fake 浏览器每次启动都往 profile 里写一行启动记录；读出已解析的行。 */
+function readLaunches(dir) {
+  try {
+    return readFileSync(join(dir, "launches.jsonl"), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+  } catch {
+    return []
+  }
+}
+
+function seedUaaCookie(dir, value) {
+  try { rmSync(join(dir, "Default", "Cookies"), { force: true }) } catch {}
+  mkdirSync(join(dir, "Default"), { recursive: true })
+  const { Database } = require("bun:sqlite")
+  const db = new Database(join(dir, "Default", "Cookies"))
+  db.query("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, creation_utc INTEGER, last_update_utc INTEGER, expires_utc INTEGER)").run()
+  const old = (Date.now() - 3600_000 + 11644473600000) * 1000
+  db.query(
+    "INSERT INTO cookies (host_key, name, value, creation_utc, last_update_utc, expires_utc) VALUES ('.intern-ai.org.cn', 'uaa-token', ?, ?, ?, ?)",
+  ).run(value, old, old, old + 86400_000_000)
+  db.close()
+}
+
+test("the sign-in window runs in a fresh one-off profile, never the renewal profile", async () => {
+  // 串号的根因修复，端到端：续期 profile 里预置「上一个账号」的 SSO 会话，
+  // 然后走一次完整登录。fake 浏览器在启动时记录 profile 里是否已有
+  // uaa-token（launches.jsonl）；修复前的代码把续期 profile 直接交给登录
+  // 窗口，启动记录会带着 preexistingCookie:true（旧会话自动放行 = 串号）。
+  // 修复后窗口永远从一次性干净 profile 开始，记录必然是 false。
+  f = fakeInkStone()
+  serveKeyRoutes()
+  seedUaaCookie(profile, "previous-account")
+  try { rmSync(join(profile, "launches.jsonl"), { force: true }) } catch {}
+  const p = await pluginWithFakeBrowser()
+  const browser = p.auth.methods[0]
+  const saved = await browser.authorize({}).callback("", {})
+  expect(saved.type).toBe("success")
+  expect(saved.username).toBe("张三")
+  // 窗口的启动记录落在新 profile 里；认领后它就是续期 profile。
+  const windows = readLaunches(profile).filter((l) => !l.headless)
+  expect(windows.length).toBeGreaterThan(0)
+  for (const w of windows) {
+    expect(w.preexistingCookie).toBe(false)
+  }
+  // 登录后续期 profile 已被新会话的 profile 接管（rename 进 MAGPIE_INKSTONE_PROFILE）
+  if (process.platform !== "win32") {
+    expect(existsSync(profile)).toBe(true)
+  }
+}, 60_000)
+
+test("adding a second account does not require logging the first one out: each window starts clean", async () => {
+  // 连续两次登录（模拟「已有 A 再加 B」）：第一次登录后续期 profile 装着
+  // A 的会话（fake 写下的 uaa-token）；第二次登录的窗口仍从一次性干净
+  // profile 开始——启动记录的 preexistingCookie 必须是 false。修复前的
+  // 代码把续期 profile 交给第二次窗口，A 的会话还在里面，记录是 true。
+  f = fakeInkStone()
+  serveKeyRoutes()
+  try { rmSync(join(profile, "launches.jsonl"), { force: true }) } catch {}
+  const p = await pluginWithFakeBrowser()
+  const browser = p.auth.methods[0]
+  const first = await browser.authorize({}).callback("", {})
+  expect(first.type).toBe("success")
+  // 第一次登录后，续期 profile 里确实躺着账号的会话——没有它这个测试
+  // 测不到东西（认领失败时这里会红）。
+  expect(readLaunches(profile).some((l) => !l.headless && l.preexistingCookie === false)).toBe(true)
+  const second = await browser.authorize({}).callback("", {})
+  expect(second.type).toBe("success")
+  expect(second.username).toBe("张三")
+  // 第二次窗口的启动记录：换装把第一次的记录一并换走了，剩下的可见
+  // 启动全部来自干净 profile。
+  const windows = readLaunches(profile).filter((l) => !l.headless)
+  expect(windows.length).toBeGreaterThan(0)
+  for (const w of windows) {
+    expect(w.preexistingCookie).toBe(false)
+  }
+}, 90_000)

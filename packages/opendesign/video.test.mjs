@@ -42,8 +42,9 @@ function fakeVideoApi(handler) {
 const submit = (fetch, body = { model: "magi-2", prompt: "mist over a lake", seconds: "4", size: "1920x1080" }) =>
   handleVideoFetch(pluginVideo, request(body), { key: "sk-test", fetch, idempotencyKey: "fixed-key", retryDelay: 0 })
 
-test("the five video models are pure video models, with the official limits", () => {
+test("the six video models are pure video models, with the official limits", () => {
   expect(Object.keys(VIDEO_MODELS)).toEqual([
+    "doubao-seedance-2-6-261215",
     "doubao-seedance-2-5-260628",
     "doubao-seedance-2-5-flash-261115",
     "doubao-seedance-2-0-260128",
@@ -51,8 +52,11 @@ test("the five video models are pure video models, with the official limits", ()
     "magi-2",
   ])
   for (const [id, model] of Object.entries(videoConfigModels())) {
-    expect(model).toMatchObject({ id, name: VIDEO_MODELS[id].name, reasoning: false, tool_call: false, attachment: true, modalities: { input: ["text", "image"], output: ["video"] }, limit: { context: 0, output: 0 } })
+    expect(model).toMatchObject({ id, name: VIDEO_MODELS[id].name, reasoning: false, tool_call: false, attachment: true, modalities: { input: id === "doubao-seedance-2-6-261215" ? ["text", "image", "video"] : ["text", "image"], output: ["video"] }, limit: { context: 0, output: 0 } })
   }
+  expect(VIDEO_MODELS["doubao-seedance-2-6-261215"]).toMatchObject({ min: 4, max: 30, resolutions: ["720p", "1080p", "4K"], referenceVideos: true })
+  expect(videoConfigModels()["doubao-seedance-2-6-261215"].modalities.input).toEqual(["text", "image", "video"])
+  expect(videoConfigModels()["magi-2"].modalities.input).toEqual(["text", "image"])
   expect(VIDEO_MODELS["magi-2"]).toMatchObject({ min: 4, max: 5, images: 5, resolutions: ["1080p"] })
   expect(VIDEO_MODELS["wan-2.7"]).toMatchObject({ min: 2, max: 15, images: 1 })
 })
@@ -158,7 +162,8 @@ test("a request with any invalid image is refused before anything is uploaded or
     { model: "magi-2", prompt: "x", input_reference: png, generate_audio: false },
     { model: "magi-2", prompt: "x", input_reference: "asset_a", reference_images: [{ asset_id: "asset_b", role: "first_frame" }] },
     { model: "magi-2", prompt: "x", reference_images: [{ asset_id: "asset_a", role: "mask" }] },
-    { model: "magi-2", prompt: "x", input_reference: png, last_frame: "asset_last" },
+    { model: "magi-2", prompt: "x", input_reference: png, last_frame: "asset_last", reference_images: [{ asset_id: "asset_b", role: "last_frame" }] },
+    { model: "wan-2.7", prompt: "x", input_reference: png, last_frame: png },
     { model: "magi-2", prompt: "x", input_reference: png, reference_images: ["images/local.png"] },
   ]
   for (const body of bad) expect((await submit(api.fetch, body)).status).toBe(400)
@@ -224,7 +229,7 @@ test("reference image roles and model-specific image limits are enforced", async
   expect((await submit(api.fetch, { model: "wan-2.7", prompt: "x", reference_images: ["asset_1"] })).status).toBe(400)
   expect((await submit(api.fetch, { model: "wan-2.7", prompt: "x", input_reference: "asset_1" })).status).toBe(200)
   expect(api.sent[1].body.images).toEqual([{ asset_id: "asset_1", role: "first_frame" }])
-  expect((await submit(api.fetch, { model: "magi-2", prompt: "x", last_frame: "asset_last" })).status).toBe(400)
+  expect((await submit(api.fetch, { model: "doubao-seedance-2-5-260628", prompt: "x", input_reference: "asset_1", last_frame: "asset_last" })).status).toBe(400)
   expect((await submit(api.fetch, { model: "magi-2", prompt: "x", input_reference: "file:///secret.png" })).status).toBe(400)
   expect((await submit(api.fetch, { model: "magi-2", prompt: "x", input_reference: "data:image/gif;base64,WA==" })).status).toBe(400)
   expect(api.sent).toHaveLength(2)
@@ -312,6 +317,56 @@ test("a redirected download keeps the key on amr-link", async () => {
   expect((await handleVideoFetch(`${pluginVideo}/magi-2%3A%3Atask_1/content`, {}, { key: "sk-test", fetch: insecure.fetch })).status).toBe(502)
   expect(insecure.sent).toHaveLength(2)
   expect(insecure.sent[1].redirect).toBe("manual")
+})
+
+test("an authorized transport redirect keeps the key on amr-link", async () => {
+  const sent = []
+  const fetch = async (input, init = {}) => {
+    const headers = new Headers(init.headers)
+    const url = String(input)
+    sent.push({ url, headers, redirect: init.redirect })
+    if (url === `${BASE}/videos/tasks`) {
+      return new Response(null, { status: 302, headers: { location: `${BASE}/videos/tasks?via=1` } })
+    }
+    return reply({ task_id: "task_1", status: "queued" }, 201)
+  }
+  const send = I.transport({ key: "sk-test", fetch })
+  const res = await send("POST", "/videos/tasks", { body: { model: "magi-2" }, label: "video task submission" })
+  expect(res.status).toBe(201)
+  expect(sent.map((call) => [call.url, call.headers.get("authorization"), call.redirect])).toEqual([
+    [`${BASE}/videos/tasks`, "Bearer sk-test", "manual"],
+    [`${BASE}/videos/tasks?via=1`, "Bearer sk-test", "manual"],
+  ])
+})
+
+test("an authorized transport redirect drops the key off amr-link and refuses non-https", async () => {
+  const sent = []
+  const fetch = async (input, init = {}) => {
+    const headers = new Headers(init.headers)
+    sent.push({ url: String(input), headers, redirect: init.redirect })
+    if (String(input) === `${BASE}/videos/tasks`) {
+      return new Response(null, { status: 302, headers: { location: "https://cdn.example/videos/tasks" } })
+    }
+    return reply({ task_id: "task_1", status: "queued" }, 201)
+  }
+  const send = I.transport({ key: "sk-test", fetch })
+  const res = await send("POST", "/videos/tasks", { body: { model: "magi-2" }, label: "video task submission" })
+  expect(res.status).toBe(201)
+  expect(sent.map((call) => [call.url, call.headers.get("authorization"), call.redirect])).toEqual([
+    [`${BASE}/videos/tasks`, "Bearer sk-test", "manual"],
+    ["https://cdn.example/videos/tasks", null, "manual"],
+  ])
+
+  const insecure = []
+  const insecureFetch = async (input, init = {}) => {
+    insecure.push({ url: String(input), headers: new Headers(init.headers), redirect: init.redirect })
+    return new Response(null, { status: 302, headers: { location: "http://cdn.example/videos/tasks" } })
+  }
+  const bad = I.transport({ key: "sk-test", fetch: insecureFetch })
+  await expect(bad("POST", "/videos/tasks", { body: { model: "magi-2" }, label: "video task submission" })).rejects.toThrow(/redirected away from HTTPS/)
+  expect(insecure).toHaveLength(1)
+  expect(insecure[0].redirect).toBe("manual")
+  expect(insecure[0].headers.get("authorization")).toBe("Bearer sk-test")
 })
 
 test("upstream 4xx answers pass through, 5xx become 502, and only 401 expires the sign-in", async () => {
@@ -407,4 +462,192 @@ test("the loader serves videos and leaves ordinary chat signing unchanged", asyn
   expect(sent[1].init.headers.get("x-api-key")).toBe("sk-test")
   expect(sent[1].init.headers.get("authorization")).toBeNull()
   expect(sent[1].init.body).toBe("{}")
+})
+
+// #2008: Open Design's task API takes the roles first_frame, last_frame and
+// reference, and MAGI-2 makes a video from a first and a last frame. magpie
+// sends a last frame as last_frame, a data URL (remoteVideoBody).
+test("MAGI-2 takes a last frame: uploaded and sent with role last_frame", async () => {
+  const first = Buffer.from("FIRST")
+  const last = Buffer.from("LAST")
+  let n = 0
+  const api = fakeVideoApi((call) => {
+    if (call.url.endsWith("/uploads")) return reply({ asset_id: `asset_${++n}`, upload_url: `https://upload.example/${n}` }, 201)
+    if (call.url.startsWith("https://upload.example/")) return reply("", 200)
+    if (call.url.includes("/commit")) return reply({ status: "committed" })
+    return reply({ task_id: "vid_frames" }, 202)
+  })
+  const res = await submit(api.fetch, {
+    model: "magi-2",
+    prompt: "the cup turns to face the window",
+    input_reference: `data:image/png;base64,${first.toString("base64")}`,
+    last_frame: `data:image/png;base64,${last.toString("base64")}`,
+  })
+  expect(res.status).toBe(200)
+  expect(Buffer.from(api.sent[1].body).equals(first)).toBeTrue()
+  expect(Buffer.from(api.sent[4].body).equals(last)).toBeTrue()
+  const task = api.sent.at(-1)
+  expect(task.url).toBe(`${BASE}/videos/tasks`)
+  expect(task.body.images).toEqual([{ asset_id: "asset_1", role: "first_frame" }, { asset_id: "asset_2", role: "last_frame" }])
+
+  const alone = fakeVideoApi(() => reply({ task_id: "vid_last" }, 202))
+  expect((await submit(alone.fetch, { model: "magi-2", prompt: "x", last_frame: "asset_last" })).status).toBe(200)
+  expect((await submit(alone.fetch, { model: "magi-2", prompt: "x", reference_images: [{ asset_id: "asset_end", role: "last_frame" }] })).status).toBe(200)
+  expect(alone.sent.map((call) => call.body.images)).toEqual([[{ asset_id: "asset_last", role: "last_frame" }], [{ asset_id: "asset_end", role: "last_frame" }]])
+})
+
+test("Seedance and Wan, which Open Design gives one first frame, refuse a last frame before anything is uploaded", async () => {
+  const api = fakeVideoApi(() => reply({ asset_id: "never", upload_url: "https://upload.example/never", task_id: "never" }, 202))
+  const png = `data:image/png;base64,${Buffer.from("PNG").toString("base64")}`
+  for (const model of ["doubao-seedance-2-5-260628", "doubao-seedance-2-5-flash-261115", "doubao-seedance-2-0-260128", "wan-2.7"]) {
+    const res = await submit(api.fetch, { model, prompt: "x", input_reference: png, last_frame: png })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toContain("no last_frame")
+  }
+  const twice = await submit(api.fetch, { model: "magi-2", prompt: "x", last_frame: png, reference_images: [{ asset_id: "asset_b", role: "last_frame" }] })
+  expect(twice.status).toBe(400)
+  expect((await twice.json()).error.message).toContain("at most one last_frame")
+  expect(api.sent).toHaveLength(0)
+})
+
+
+test("Seedance 2.6 videos upload in order, preserve mixed image roles, and default the task type", async () => {
+  const uploads = ["video_a", "video_b"]
+  const api = fakeVideoApi((call) => {
+    if (call.url.endsWith("/uploads")) return reply({ asset_id: uploads.shift(), upload_url: `https://upload.example/${call.url.split("/").length}` }, 201)
+    if (call.url.startsWith("https://upload.example/")) return reply("")
+    if (call.url.endsWith("/commit")) return reply({})
+    return reply({ task_id: "seedance26" }, 202)
+  })
+  const one = `data:video/x-custom;base64,${Buffer.from("VIDEO-A").toString("base64")}`
+  const two = `data:video/whatever;base64,${Buffer.from("VIDEO-B").toString("base64")}`
+  const res = await submit(api.fetch, {
+    model: "doubao-seedance-2-6-261215",
+    prompt: "make @Video 1 and @Video 2 flow",
+    videos: [one, { asset_id: "video_existing" }, two],
+    input_reference: "image_existing",
+    resolution: "4k",
+  })
+  expect(res.status).toBe(200)
+  expect(api.sent.map((call) => call.method)).toEqual(["POST", "PUT", "POST", "POST", "PUT", "POST", "POST"])
+  expect(api.sent[0].body).toEqual({ mime_type: "video/x-custom", size_bytes: 7 })
+  expect(api.sent[3].body).toEqual({ mime_type: "video/whatever", size_bytes: 7 })
+  expect(api.sent.at(-1).body).toEqual({
+    model: "doubao-seedance-2-6-261215",
+    prompt: "make @Video 1 and @Video 2 flow",
+    omni_reference_task_type: "reference",
+    resolution: "4K",
+    videos: [{ asset_id: "video_a" }, { asset_id: "video_existing" }, { asset_id: "video_b" }],
+    images: [{ asset_id: "image_existing", role: "first_frame" }],
+  })
+})
+
+test("video prompt tokens use a non-digit boundary and task types are validated before upload", async () => {
+  const api = fakeVideoApi(() => reply({ task_id: "never" }, 202))
+  const data = { asset_id: "video_asset" }
+  const unchanged = await submit(api.fetch, { model: "doubao-seedance-2-6-261215", prompt: "use @Video 1", videos: [data] })
+  expect(unchanged.status).toBe(200)
+  expect(api.sent.at(-1).body.prompt).toBe("use @Video 1")
+  const appended = await submit(api.fetch, { model: "doubao-seedance-2-6-261215", prompt: "use @Video 10", videos: [data] })
+  expect(appended.status).toBe(200)
+  expect(api.sent.at(-1).body.prompt).toBe("use @Video 10 @Video 1")
+  const before = api.sent.length
+  expect((await submit(api.fetch, { model: "doubao-seedance-2-6-261215", prompt: "two clips", videos: [data, data] })).status).toBe(400)
+  expect((await submit(api.fetch, { model: "doubao-seedance-2-6-261215", prompt: "@Video 1", videos: [data], omni_reference_task_type: "bad" })).status).toBe(400)
+  expect(api.sent.length).toBe(before)
+})
+
+test("Seedance 2.6 without videos keeps unknown-model forwarding behavior", async () => {
+  const api = fakeVideoApi(() => reply({ task_id: "no-video" }, 202))
+  for (const body of [
+    { model: "doubao-seedance-2-6-261215", prompt: "plain" },
+    { model: "doubao-seedance-2-6-261215", prompt: "two images", reference_images: ["a", "b"] },
+    { model: "doubao-seedance-2-6-261215", prompt: "last", last_frame: "last" },
+    { model: "doubao-seedance-2-6-261215", prompt: "short", seconds: 3 },
+    { model: "doubao-seedance-2-6-261215", prompt: "odd resolution", resolution: "999p" },
+  ]) expect((await submit(api.fetch, body)).status).toBe(200)
+  expect(api.sent.map((call) => call.body)).toEqual([
+    { model: "doubao-seedance-2-6-261215", prompt: "plain" },
+    { model: "doubao-seedance-2-6-261215", prompt: "two images", images: [{ asset_id: "a", role: "reference" }, { asset_id: "b", role: "reference" }] },
+    { model: "doubao-seedance-2-6-261215", prompt: "last", images: [{ asset_id: "last", role: "last_frame" }] },
+    { model: "doubao-seedance-2-6-261215", prompt: "short", duration: 3 },
+    { model: "doubao-seedance-2-6-261215", prompt: "odd resolution", resolution: "999p" },
+  ])
+})
+
+test("video byte limits reject before any Open Design call", async () => {
+  const api = fakeVideoApi(() => reply({ task_id: "never" }, 202))
+  const tooBig = `data:video/mp4;base64,${Buffer.alloc(8_000_001).toString("base64")}`
+  expect((await submit(api.fetch, { model: "doubao-seedance-2-6-261215", prompt: "x", videos: [tooBig] })).status).toBe(400)
+  expect(api.sent).toHaveLength(0)
+})
+
+test("all caller URL video shapes are refused before any upstream call", async () => {
+  const api = fakeVideoApi(() => reply({ task_id: "never" }, 202))
+  const cases = [
+    "https://example.test/a.mp4",
+    "http://example.test/a.mp4",
+    "https//example.test/a.mp4",
+    "http:/example.test/a.mp4",
+    "ftp://example.test/a.mp4",
+    { url: "https://example.test/a.mp4" },
+    { video_url: { url: "https://example.test/a.mp4" } },
+    { type: "url", url: "https://example.test/a.mp4" },
+    { media: { url: "http://localhost/a.mp4" } },
+    { input: { url: "https://localhost/a.mp4" } },
+  ]
+  for (const video of cases) {
+    const res = await submit(api.fetch, { model: "doubao-seedance-2-6-261215", prompt: "@Video 1", videos: [video] })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toBe("reference video URLs are unsupported; send a data URL or asset_id")
+  }
+  expect(api.sent).toHaveLength(0)
+})
+
+test("video.mjs has no caller URL network client", async () => {
+  const source = await Bun.file(new URL("./video.mjs", import.meta.url)).text()
+  expect(source).not.toMatch(/node:(?:dns|net|tls|https)/)
+  expect(source).not.toContain("fetchPinnedVideo")
+  expect(source).not.toContain("addressAllowed")
+})
+
+test("video total decoded bytes are capped independently of the per-item cap", () => {
+  const video = { bytes: Buffer.alloc(8_000_000), mime: "video/custom" }
+  expect(() => I.planVideo({
+    model: "doubao-seedance-2-6-261215",
+    prompt: "@Video 1",
+    videos: [video, video, { bytes: Buffer.from("x"), mime: "video/custom" }],
+  })).toThrow(/total no more than 16000000/)
+})
+
+test("reference videos retain existing last-frame and reference-image roles", async () => {
+  const api = fakeVideoApi(() => reply({ task_id: "mixed-roles" }, 202))
+  const res = await submit(api.fetch, {
+    model: "doubao-seedance-2-6-261215",
+    prompt: "@Video 1",
+    videos: [{ asset_id: "video_asset" }],
+    last_frame: "last_asset",
+    reference_images: ["reference_asset"],
+  })
+  expect(res.status).toBe(200)
+  expect(api.sent[0].body.images).toEqual([
+    { asset_id: "reference_asset", role: "reference" },
+    { asset_id: "last_asset", role: "last_frame" },
+  ])
+})
+
+test("other models ignore a videos field", async () => {
+  const withVideos = fakeVideoApi(() => reply({ task_id: "plain" }, 202))
+  const withoutVideos = fakeVideoApi(() => reply({ task_id: "plain" }, 202))
+  const base = { model: "magi-2", prompt: "plain", seconds: 4 }
+  expect((await submit(withVideos.fetch, { ...base, videos: [{ asset_id: "ignored" }] })).status).toBe(200)
+  expect((await submit(withoutVideos.fetch, base)).status).toBe(200)
+  expect(withVideos.sent[0].body).toEqual(withoutVideos.sent[0].body)
+})
+
+test("the host config keeps Seedance 2.6 video input metadata", async () => {
+  const cfg = {}
+  await (await OpenDesignAuthPlugin({})).config(cfg)
+  expect(cfg.provider.opendesign.models["doubao-seedance-2-6-261215"].modalities.input).toEqual(["text", "image", "video"])
+  expect(cfg.provider.opendesign.models["doubao-seedance-2-5-260628"].modalities.input).toEqual(["text", "image"])
 })

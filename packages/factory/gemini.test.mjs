@@ -127,3 +127,26 @@ test("a large Gemini request opens with the model, its fields in droid's order",
   }
   expect(JSON.parse(seen[0].body).toolConfig).toEqual({ functionCallingConfig: { mode: "AUTO" } })
 })
+
+// plugins#2183 (viowai, on gcp-ai): Google answers 400 "ref loops are only
+// supported if they include optional or nullable property values … a ref
+// loop of required fields was found at
+// $defs.__schema0.anyOf.5.additionalProperties" for Codex's
+// request_environment_input, a JSON value as zod 4.6.7 writes z.json(). The
+// loop is broken (ref-loops.mjs); a schema with no loop goes as it came.
+const ZOD_JSON_TOOL = '{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"request":{"type":"string"},"value":{"$ref":"#/$defs/__schema0"},"extra":{"$ref":"#/$defs/__schema1"}},"required":["request","value"],"additionalProperties":false,"$defs":{"__schema0":{"anyOf":[{"type":"string"},{"type":"number"},{"type":"boolean"},{"type":"null"},{"type":"array","items":{"$ref":"#/$defs/__schema0"}},{"type":"object","propertyNames":{"type":"string"},"additionalProperties":{"$ref":"#/$defs/__schema0"}}]},"__schema1":{"anyOf":[{"type":"string"},{"type":"number"},{"type":"boolean"},{"type":"null"},{"type":"array","items":{"$ref":"#/$defs/__schema1"}},{"type":"object","propertyNames":{"type":"string"},"additionalProperties":{"$ref":"#/$defs/__schema1"}}]}}}'
+
+test("a tool schema whose $refs loop through required fields goes with the loop broken, any other as it came (plugins#2183)", async () => {
+  const { l, seen } = await loaded()
+  const at = "https://api.factory.ai/api/llm/g/v1/models/gemini-4-carbon:streamGenerateContent?alt=sse"
+  const looped = { ...request, tools: [{ functionDeclarations: [{ name: "request_environment_input", parametersJsonSchema: JSON.parse(ZOD_JSON_TOOL) }] }] }
+  await l.fetch(at, { method: "POST", body: JSON.stringify(looped) })
+  const want = JSON.parse(ZOD_JSON_TOOL)
+  delete want.$defs.__schema0.anyOf[5].additionalProperties
+  delete want.$defs.__schema1.anyOf[5].additionalProperties
+  expect(JSON.parse(seen[0].body).tools[0].functionDeclarations[0].parametersJsonSchema).toEqual(want)
+
+  const dag = { type: "object", properties: { a: { $ref: "#/$defs/a" }, b: { $ref: "#/$defs/a" } }, required: ["a", "b"], $defs: { a: { type: "object", additionalProperties: { type: "string" } } } }
+  await l.fetch(at, { method: "POST", body: JSON.stringify({ ...request, tools: [{ functionDeclarations: [{ name: "t", parametersJsonSchema: dag }] }] }) })
+  expect(JSON.parse(seen[1].body).tools[0].functionDeclarations[0].parametersJsonSchema).toEqual(dag)
+})

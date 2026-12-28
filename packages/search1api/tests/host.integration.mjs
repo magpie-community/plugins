@@ -73,9 +73,13 @@ async function host(t, f) {
   });
   assert.equal(init.plugins[0].error, undefined, JSON.stringify(init));
   assert.equal(init.plugins[0].tools.length, 7);
-  assert.deepEqual(init.plugins[0].searches, [
-    { id: "search1api", name: "Search1API", auth: "search1api" },
-  ]);
+  // A Magpie whose host reads pages says so (reads); an older one doesn't.
+  const [entry] = init.plugins[0].searches;
+  assert.ok(entry.reads === undefined || entry.reads === true, JSON.stringify(entry));
+  const { reads: _, ...listed } = entry;
+  assert.deepEqual(listed, { id: "search1api", name: "Search1API", auth: "search1api" });
+  assert.equal(init.plugins[0].searches.length, 1);
+  rpc.reads = entry.reads === true;
   return rpc;
 }
 
@@ -209,5 +213,37 @@ test(
       max_results: 6,
       crawl_results: 0,
     });
+  },
+);
+
+test(
+  "actual Magpie Bun host: a page is read through /crawl as the saved Search1API account",
+  { timeout: 20_000 },
+  async (t) => {
+    assert.ok(hostPath, "Set MAGPIE_HOST_PATH.");
+    const f = await fixture(t);
+    const rpc = await host(t, f);
+    if (!rpc.reads) {
+      t.skip("this Magpie's host reads no pages");
+      return;
+    }
+    f.state.crawl = {
+      crawlParameters: { url: "https://example.com/doc" },
+      results: { title: "Doc", link: "https://example.com/doc", content: "# Doc\n\nBody" },
+    };
+    const saved = await rpc("apiKey", { provider: "search1api", method: 1, key: "test-search-api-key" });
+    assert.equal(saved.ok, true);
+    const result = await rpc("read", {
+      spec: "@magpie-community/tools-search1api",
+      id: "search1api",
+      page: "https://example.com/doc",
+      account: "search1api",
+      ms: 5000,
+    });
+    assert.deepEqual(result.page, { title: "Doc", url: "https://example.com/doc", text: "# Doc\n\nBody" });
+    const call = f.calls.at(-1);
+    assert.equal(call.path, "/crawl");
+    assert.equal(call.headers.authorization, "Bearer test-search-api-key");
+    assert.deepEqual(JSON.parse(call.raw), { url: "https://example.com/doc" });
   },
 );

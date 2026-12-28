@@ -28,9 +28,9 @@ const BUILTIN_FREE = [
 test("the Credits window renews when the plan's period ends", async () => {
   globalThis.fetch = async (url) => {
     const path = new URL(String(url)).pathname
-    if (path === "/alpha/billing/subscriptions")
+    if (path === "/v1/billing/subscriptions")
       return Response.json({ success: true, data: { planId: "individual-pro-monthly", status: "active", currentPeriodEnd: "2026-11-02T08:00:00Z" } })
-    if (path === "/alpha/billing/credits") return Response.json({ credits: { monthlyCredits: 12 } })
+    if (path === "/v1/billing/credits") return Response.json({ credits: { monthlyCredits: 12 } })
     return new Response("", { status: 404 })
   }
   const hooks = await CommandCodePlugin()
@@ -42,8 +42,8 @@ test("the Credits window renews when the plan's period ends", async () => {
 test("no period end, no reset on the Credits window", async () => {
   globalThis.fetch = async (url) => {
     const path = new URL(String(url)).pathname
-    if (path === "/alpha/billing/subscriptions") return Response.json({ data: { planId: "individual-go", status: "active" } })
-    if (path === "/alpha/billing/credits") return Response.json({ credits: { monthlyCredits: 4 } })
+    if (path === "/v1/billing/subscriptions") return Response.json({ data: { planId: "individual-go", status: "active" } })
+    if (path === "/v1/billing/credits") return Response.json({ credits: { monthlyCredits: 4 } })
     return new Response("", { status: 404 })
   }
   const hooks = await CommandCodePlugin()
@@ -59,8 +59,8 @@ const listed = {
 async function modelsOf(plan) {
   globalThis.fetch = async (url) => {
     const path = new URL(String(url)).pathname
-    if (path === "/alpha/billing/subscriptions") return Response.json({ data: { planId: plan, status: "active" } })
-    if (path === "/alpha/billing/credits") return Response.json({ credits: { monthlyCredits: 1 } })
+    if (path === "/v1/billing/subscriptions") return Response.json({ data: { planId: plan, status: "active" } })
+    if (path === "/v1/billing/credits") return Response.json({ credits: { monthlyCredits: 1 } })
     if (path === "/provider/v1/models") return Response.json(listed)
     return new Response("", { status: 404 })
   }
@@ -80,7 +80,7 @@ for (const plan of ["individual-max-monthly", "individual-go"]) {
 test("the Go table's free models are free when the list can't be had", async () => {
   globalThis.fetch = async (url) => {
     const path = new URL(String(url)).pathname
-    if (path === "/alpha/billing/subscriptions") return Response.json({ data: { planId: "individual-go", status: "active" } })
+    if (path === "/v1/billing/subscriptions") return Response.json({ data: { planId: "individual-go", status: "active" } })
     return new Response("", { status: 503 })
   }
   const hooks = await CommandCodePlugin()
@@ -91,11 +91,11 @@ test("the Go table's free models are free when the list can't be had", async () 
 })
 
 // sent asks a Go chat completion with max_tokens asked and says the
-// max_tokens /alpha/generate was sent
+// max_tokens /v1/generate was sent
 async function sent(asked) {
   let body
   globalThis.fetch = async (url, init) => {
-    if (new URL(String(url)).pathname === "/alpha/generate") {
+    if (new URL(String(url)).pathname === "/v1/generate") {
       body = JSON.parse(init.body)
       return new Response(JSON.stringify({ type: "text-delta", text: "ok" }) + "\n" + JSON.stringify({ type: "finish", finishReason: "stop" }) + "\n")
     }

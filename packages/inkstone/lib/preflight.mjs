@@ -1,10 +1,10 @@
-// 请求预检：图片限制（8 张 / 单张 10MB / 总量 40MB / 格式）、detail 补齐、
+// 请求预检：图片限制（100 张 / 单张 10MB / 总量 40MB / 格式）、detail 补齐、
 // 无效参数剥离、端砚错误到宿主分类的翻译。
 //
 // 限制按**解码后的原图字节**算，不是 base64 字符串（2026-11 实测：8.24MB 原图
 // / base64 11MB → 200；12MB 原图 / base64 16MB → 400）。base64 是 4/3 膨胀，
-// 所以用 `长度 × 3/4` 反推原图。限制是平台级的：免费三个模型与付费三个模型
-// 实测一致，预检不需要按模型区分。
+// 所以用 `长度 × 3/4` 反推原图。体积与格式限制是平台级的：免费三个模型与
+// 付费三个模型实测一致，预检不需要按模型区分（张数见下）。
 //
 // 超限的拒绝在**本地**给出，不发请求。拒绝体照宿主 `shapeRefused` 的词表
 // 写（magpie 的 internal/gateway/fallback.go）：400 + "extra inputs are
@@ -14,9 +14,12 @@
 // 它们正是宿主 quotaWords/creditWords 的排除词，一出现宿主就把这个请求
 // 当配额用尽（好账号要白休息 15 分钟）而不是换下家。
 
-// 平台的图片上限（实测于 2026-11，6 个模型一致）。
+// 体积与格式是平台上限（2026-11 六个模型实测一致）。张数 100 是**本地预检**
+// 的门槛，不是逐模型量出的平台上限：依据是 #1303 在 Sage-S2.1-Flash 上的
+// 实测（2026-11-18，9 张和 100 张内联被接受）。某个模型的实际张数更低时，
+// 端砚自己会答 invalid_media "too many images"，由 translateError 翻译。
 export const IMAGE_LIMITS = {
-  count: 8,
+  count: 100,
   perImage: 10 * 1024 * 1024, // 解码后的原图字节
   total: 40 * 1024 * 1024,
 }
@@ -77,7 +80,11 @@ export function precheckImages(body) {
   }
   if (parts.length === 0) return null
   if (parts.length > IMAGE_LIMITS.count) {
-    return refused(`this request carries ${parts.length} images; this plan takes at most ${IMAGE_LIMITS.count} in one request`, `本请求带 ${parts.length} 张图片，单请求最多接受 ${IMAGE_LIMITS.count} 张`)
+    // 张数按本次请求实际带上的 messages 合计（重新发送的历史消息也算）。
+    return refused(
+      `this request contains ${parts.length} images including earlier messages; it takes at most ${IMAGE_LIMITS.count} in one request, so start a new conversation with fewer images`,
+      `本请求带 ${parts.length} 张图片（含历史消息里的图片），单请求最多接受 ${IMAGE_LIMITS.count} 张——请开一个图片更少的新会话`,
+    )
   }
   let total = 0
   for (let i = 0; i < parts.length; i++) {

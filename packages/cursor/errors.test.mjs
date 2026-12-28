@@ -135,3 +135,25 @@ test("another model's data retention policy points at the dashboard, not Fable's
   expect(got.message).toContain("open https://cursor.com/dashboard signed in")
   expect(got.message).not.toContain("claude-fable-5")
 })
+
+// Cursor can name the plan and the setting to change in a Connect
+// resource_exhausted error. Waiting for quota won't change either (#2507).
+test("a Free plan model refusal returns 403 with Cursor's instructions", () => {
+  const title = "Model unavailable on Free"
+  const detail = "Free includes Grok 4.7, Grok 4.6, and Auto with fixed settings. Switch to an included model to continue."
+  const message = title + ": " + detail
+  const expected = { status: 403, message: message + " — this model is not enabled on the Free plan with these settings" }
+  const code = "resource_exhausted"
+  for (const error of [
+    { code, message },
+    { code, message: "Error", details: [{ debug: { details: { title, detail } } }] },
+  ]) {
+    expect(failure(200, JSON.stringify({ error }))).toEqual(expected)
+  }
+  expect(failure(429, message)).toEqual(expected)
+  expect(failure(200, JSON.stringify({ code, message: title })).status).toBe(403)
+  expect(failure(401, message).status).toBe(401)
+  for (const text of ["Free usage limit reached", title + ": usage limit reached", "Model unavailable on Freeform", "Model unavailable on Free tier after quota exhaustion"]) {
+    expect(failure(200, JSON.stringify({ code, message: text })).status).toBe(429)
+  }
+})

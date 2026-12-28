@@ -1,12 +1,14 @@
 // Adapted from opencode-copilot-auth 0.0.12 (MIT, copyright SST).
-// Keep the upstream request signing and initiator detection; add magpie usage.
+// Keep the upstream request signing and initiator detection; add magpie usage,
+// and GitHub Copilot's decision models beside the chat ones (decision.mjs).
 import { HEADERS, normalizeDomain, getUrls } from "./endpoints.mjs";
 import { readUsage } from "./usage.mjs";
+import { decisionModels, decisionFetch, isDecisionCall } from "./decision.mjs";
 
 /**
  * @type {import('@opencode-ai/plugin').Plugin}
  */
-export async function CopilotAuthPlugin({ client }) {
+export async function CopilotAuthPlugin({ client, magpie }) {
   const CLIENT_ID = "Iv1.b507a08c87ecfe98";
   const RESPONSES_API_ALTERNATE_INPUT_TYPES = [
     "file_search_call",
@@ -26,7 +28,73 @@ export async function CopilotAuthPlugin({ client }) {
     "reasoning",
   ];
 
+  // The Copilot API token of the signed-in account, exchanged again once the
+  // one kept has run out. GitHub's 401 here is the OAuth token itself turned
+  // away: magpie marks the account to sign in again. Anything else (no seat,
+  // a rate limit, an outage) leaves it as it is.
+  // `turnedAway` is a token the API just refused, not to be used again.
+  async function copilotToken(info, turnedAway = "") {
+    if (info.access && info.access !== turnedAway && info.expires >= Date.now()) return info.access;
+    const domain = info.enterpriseUrl ? normalizeDomain(info.enterpriseUrl) : "github.com";
+    const urls = getUrls(domain);
+
+    const response = await fetch(urls.COPILOT_API_KEY_URL, {
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${info.refresh}`,
+        ...HEADERS,
+      },
+    });
+
+    if (!response.ok) {
+      throw Object.assign(
+        new Error(`Token refresh failed: ${response.status}`),
+        response.status === 401 ? { signIn: "expired" } : {},
+      );
+    }
+
+    const tokenData = await response.json();
+
+    // Use the hook's provider id for both deployments. The host
+    // scopes this write to the selected account (including #slots).
+    const saveProviderID = "github-copilot";
+    await client.auth.set({
+      path: {
+        id: saveProviderID,
+      },
+      body: {
+        type: "oauth",
+        refresh: info.refresh,
+        access: tokenData.token,
+        expires: tokenData.expires_at * 1000 - 5 * 60 * 1000,
+        ...(info.enterpriseUrl && {
+          enterpriseUrl: info.enterpriseUrl,
+        }),
+      },
+    });
+    info.access = tokenData.token;
+    return info.access;
+  }
+
   return {
+    // magpie's own fields: the provider serves a decision API (System One),
+    // and these two of its models answer questions rather than a
+    // conversation. The chat models come from the host's github-copilot
+    // catalog; a provider the user configured isn't written over. OpenCode
+    // has no decision API and would list the two as chat models that never
+    // answer, so they are added on magpie only.
+    config: async (cfg) => {
+      if (!magpie) return;
+      cfg.provider ??= {};
+      const provider = (cfg.provider["github-copilot"] ??= {});
+      // the catalog's own address and SDK, for a host that has no github-copilot entry
+      provider.npm ??= "@ai-sdk/openai-compatible";
+      provider.api ??= "https://api.githubcopilot.com";
+      provider.decide = true;
+      provider.models ??= {};
+      Object.assign(provider.models, decisionModels());
+    },
+
     auth: {
       provider: "github-copilot",
       usage: readUsage,
@@ -59,52 +127,16 @@ export async function CopilotAuthPlugin({ client }) {
           async fetch(input, init) {
             const info = await getAuth();
             if (info?.type !== "oauth") return fetch(input, init);
-            if (!info.access || info.expires < Date.now()) {
-              const domain = info.enterpriseUrl
-                ? normalizeDomain(info.enterpriseUrl)
-                : "github.com";
-              const urls = getUrls(domain);
-
-              const response = await fetch(urls.COPILOT_API_KEY_URL, {
-                headers: {
-                  Accept: "application/json",
-                  Authorization: `Bearer ${info.refresh}`,
-                  ...HEADERS,
-                },
+            // magpie posting a decision: by the model named, to its own endpoint
+            if (isDecisionCall(input)) {
+              return decisionFetch({
+                input,
+                init,
+                access: await copilotToken(info),
+                renew: (turnedAway) => copilotToken(info, turnedAway),
               });
-
-              if (!response.ok) {
-                // GitHub's 401 here is the OAuth token itself turned away:
-                // magpie marks the account to sign in again. Anything
-                // else (no seat, a rate limit, an outage) leaves it as
-                // it is.
-                throw Object.assign(
-                  new Error(`Token refresh failed: ${response.status}`),
-                  response.status === 401 ? { signIn: "expired" } : {},
-                );
-              }
-
-              const tokenData = await response.json();
-
-              // Use the hook's provider id for both deployments. The host
-              // scopes this write to the selected account (including #slots).
-              const saveProviderID = "github-copilot";
-              await client.auth.set({
-                path: {
-                  id: saveProviderID,
-                },
-                body: {
-                  type: "oauth",
-                  refresh: info.refresh,
-                  access: tokenData.token,
-                  expires: tokenData.expires_at * 1000 - 5 * 60 * 1000,
-                  ...(info.enterpriseUrl && {
-                    enterpriseUrl: info.enterpriseUrl,
-                  }),
-                },
-              });
-              info.access = tokenData.token;
             }
+            const access = await copilotToken(info);
             let isAgentCall = false;
             let isVisionRequest = false;
             try {
@@ -144,7 +176,7 @@ export async function CopilotAuthPlugin({ client }) {
             for (const [key, value] of Object.entries(HEADERS)) {
               headers.set(key, value);
             }
-            headers.set("Authorization", `Bearer ${info.access}`);
+            headers.set("Authorization", `Bearer ${access}`);
             headers.set("Openai-Intent", "conversation-edits");
             headers.set("X-Initiator", isAgentCall ? "agent" : "user");
             if (isVisionRequest) {

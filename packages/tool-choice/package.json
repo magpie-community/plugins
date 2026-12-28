@@ -1,0 +1,14 @@
+{
+  "name": "@magpie-community/middleware-tool-choice",
+  "version": "0.1.0",
+  "description": "Help Anthropic Messages providers follow explicit tool choices by narrowing the offered tools and appending a turn instruction",
+  "type": "module",
+  "files": ["tool-choice.middleware.js", "README.md"],
+  "keywords": ["magpie", "magpie-middleware", "tool-choice", "claude-code", "llm-gateway"],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/magpie-community/plugins.git", "directory": "packages/tool-choice" },
+  "magpie": {
+    "middleware": "./tool-choice.middleware.js",
+    "options": { "strategy": "auto" }
+  }
+}

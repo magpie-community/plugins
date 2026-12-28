@@ -164,7 +164,7 @@
   }
   function openTest() {
     const port = savedOptions.port;
-    const localService = `http://127.0.0.1:${Number.isInteger(port) && port > 0 && port <= 65535 ? port : 3481}`;
+    const localService = `http://127.0.0.1:${Number.isInteger(port) && port > 0 && port <= 65535 ? port : 3485}`;
     const target = new URL(`${magpie.service || localService}`.replace(/\/+$/, '') + '/test');
     target.searchParams.set('lang', language);
     target.searchParams.set('auto', '1');

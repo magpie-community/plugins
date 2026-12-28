@@ -84,9 +84,103 @@ function modelNames(models) {
   })
 }
 
+/** @typedef {"low" | "medium" | "high" | "xhigh" | "max"} ReasoningLevel */
+/** @typedef {"on" | "off"} ThinkingMode */
+
+/** @type {readonly ReasoningLevel[]} */
+const REASONING_LEVELS = ["low", "medium", "high", "xhigh", "max"]
+
+/**
+ * Levels some vendors name in their own words, as Magpie's `catalog.EffortAliases`
+ * (Trae's `light` and `extra_high`, which the plugin serving Trae's models lists
+ * verbatim). The gateway fits Finch's word back to the model's own on the way out
+ * (`fitEffort` → `catalog.NearestEffort`), so offering the canonical level is safe.
+ * @type {Record<string, string>}
+ */
+const EFFORT_ALIASES = { light: "low", extra_high: "xhigh" }
+
+/**
+ * Nearest level to `want` within `levels`, in `REASONING_LEVELS` order, a tie going
+ * up — Magpie's `catalog.NearestEffort` rule, so Finch starts a model at the level
+ * other agents start it at.
+ * @param {ReasoningLevel} want
+ * @param {ReasoningLevel[]} levels
+ * @returns {ReasoningLevel}
+ */
+function nearestLevel(want, levels) {
+  const at = REASONING_LEVELS.indexOf(want)
+  let best = levels[0]
+  let dist = REASONING_LEVELS.length
+  for (const level of levels) {
+    const i = REASONING_LEVELS.indexOf(level)
+    const d = Math.abs(i - at)
+    if (d < dist || (d === dist && i > at)) {
+      best = level
+      dist = d
+    }
+  }
+  return best
+}
+
+/**
+ * Map Magpie's advertised `efforts` into Finch's thinking capability fields.
+ * Emits `thinkingModes` / `reasoningLevels` / `defaultReasoningEffort` for newer
+ * Finch builds, plus the two boolean flags for builds that predate per-model
+ * thinking modes in external integrations.
+ * @param {string[] | undefined} efforts
+ * @returns {{
+ *   supportsThinking: boolean,
+ *   supportsThinkingModeSwitch?: boolean,
+ *   thinkingModes?: ThinkingMode[],
+ *   reasoningLevels?: ReasoningLevel[],
+ *   defaultReasoningEffort?: ReasoningLevel,
+ * }}
+ */
+function thinkingCapabilities(efforts) {
+  const list = Array.isArray(efforts) ? efforts : []
+  // A vendor's own word for a level counts as that level.
+  const named = list.map(effort => {
+    const word = String(effort).trim().toLowerCase()
+    return EFFORT_ALIASES[word] ?? word
+  })
+  const levels = REASONING_LEVELS.filter(level => named.includes(level))
+  if (!levels.length) {
+    return { supportsThinking: named.some(effort => effort !== "none") }
+  }
+  // `none` among the efforts is what lets thinking be turned off at all.
+  const canDisable = named.includes("none")
+  /** @type {ThinkingMode[]} */
+  const thinkingModes = canDisable ? ["on", "off"] : ["on"]
+  return {
+    supportsThinking: true,
+    // Finch ≤1.8.2 reads only the booleans and treats `supportsThinkingModeSwitch`
+    // as "the user may switch thinking on and off", so it follows `canDisable`:
+    // a model with no `none` must not offer turning thinking off. Newer builds
+    // derive it from `thinkingModes` and ignore this.
+    supportsThinkingModeSwitch: canDisable,
+    thinkingModes,
+    reasoningLevels: levels,
+    defaultReasoningEffort: nearestLevel("medium", levels),
+  }
+}
+
+/**
+ * @typedef {object} FinchModel
+ * @property {string} requestModel
+ * @property {string} name
+ * @property {boolean} enabled
+ * @property {boolean} supportsVision
+ * @property {boolean} supportsThinking
+ * @property {boolean} [supportsThinkingModeSwitch]
+ * @property {ThinkingMode[]} [thinkingModes]
+ * @property {ReasoningLevel[]} [reasoningLevels]
+ * @property {ReasoningLevel} [defaultReasoningEffort]
+ * @property {number} contextLength
+ */
+
 /**
  * @param {{ gateway: { v1: string, key: string }, models: GatewayModel[], model?: GatewayModel }} input
- * @returns {{ schemaVersion: 1, id: "magpie", name: "magpie", protocol: "openai-completions", baseUrl: string, apiKey: string, defaultModel?: string, models: { requestModel: string, name: string, enabled: boolean, supportsVision: boolean, supportsThinking: boolean, contextLength: number }[] }}
+ * @returns {{ schemaVersion: 1, id: "magpie", name: "magpie", protocol: "openai-completions", baseUrl: string, apiKey: string, defaultModel?: string, models: FinchModel[] }}
  */
 export function connect({ gateway, models, model }) {
   // Unlike PiG, Finch requires a known positive integer context window.
@@ -119,7 +213,7 @@ export function connect({ gateway, models, model }) {
       name: names[index],
       enabled: true,
       supportsVision: m.images === true,
-      supportsThinking: (m.efforts || []).length > 0,
+      ...thinkingCapabilities(m.efforts),
       contextLength: /** @type {number} */ (m.context),
     })),
   }

@@ -31,7 +31,7 @@ No options. Remove it with `magpie plugin rm required-array`.
 | OpenAI Responses | `tools[].parameters` on `type: "function"` tools |
 | Anthropic Messages | `tools[].input_schema` |
 
-It recurses into `properties`, `items`, `oneOf`/`anyOf`/`allOf` and `$defs`, up to
+It recurses into `properties`, `items`, `additionalProperties`, `patternProperties`, `oneOf`/`anyOf`/`allOf` and `$defs`, up to
 12 levels deep.
 
 - Only **missing** `required` arrays are added; existing arrays are never modified.

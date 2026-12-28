@@ -15,7 +15,7 @@ afterEach(() => {
 const s = { userId: "4242", access: "plain-access", systemId: "", org: "org-me", plan: "zed_pro", who: "octo" }
 const NOTE = "(The reply was cut short: Zed closed the stream before it finished. Ask again to go on.)"
 
-async function ask(wire, lines, stream = true) {
+async function ask(wire, lines, stream = true, headers = {}) {
   globalThis.fetch = async (url) => {
     const path = new URL(String(url)).pathname
     if (path === "/client/llm_tokens") return Response.json({ token: "llm-token" })
@@ -26,6 +26,7 @@ async function ask(wire, lines, stream = true) {
   const url = wire === "chat" ? "https://cloud.zed.dev/v1/chat/completions" : "https://cloud.zed.dev/v1/messages"
   const res = await _internal.complete(s, url, {
     method: "POST",
+    headers,
     body: JSON.stringify({ model: wire === "chat" ? "grok-4.7" : "claude-sonnet-5", stream, messages: [{ role: "user", content: "hi" }], max_tokens: 100 }),
   })
   return { status: res.status, text: await res.text() }
@@ -71,4 +72,25 @@ test("an Anthropic reply cut short still fails, for magpie's gateway to go on wi
 test("a chat reply that isn't streamed and is cut short is a 502", async () => {
   const r = await ask("chat", [chunk({ content: "Half" })], false)
   expect(r.status).toBe(502)
+})
+
+// #2685: the note and a stop are for a client that speaks Chat. Claude Code
+// and Codex, whose request magpie made over into a Chat one, end the turn on
+// them; an error they ask again on.
+test("a chat reply cut short is an error for an agent that speaks another API", async () => {
+  for (const api of ["anthropic", "responses", "gemini"]) {
+    const said = { "x-magpie-caller-api": api }
+    for (const lines of [[chunk({ content: "Half an ans" })], [chunk({ reasoning_content: "hm" })]]) {
+      const f = frames((await ask("chat", lines, true, said)).text)
+      expect(f.at(-1).error?.message).toBe("the reply ended before it was complete")
+      expect(f.some((x) => x.choices?.[0]?.finish_reason)).toBe(false)
+      expect(JSON.stringify(f)).not.toContain("cut short")
+    }
+    // one that finished and only lost its stream_ended is whole
+    const f = frames((await ask("chat", [chunk({ content: "Done." }), chunk({}, "stop")], true, said)).text)
+    expect(f.at(-1)).toBe("[DONE]")
+    expect(f.some((x) => x.error)).toBe(false)
+  }
+  const f = frames((await ask("chat", [chunk({ content: "Half" })], true, { "x-magpie-caller-api": "chat" })).text)
+  expect(f.at(-2).choices[0].finish_reason).toBe("stop")
 })

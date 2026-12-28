@@ -6,7 +6,7 @@ import { realpathSync } from "node:fs"
 
 let WorkBuddyAuthPlugin, WorkBuddyAIAuthPlugin, _internal
 beforeAll(async () => {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   ;({ WorkBuddyAuthPlugin, WorkBuddyAIAuthPlugin, _internal } = await import("./index.mjs"))
 })
 const offline = async () => { throw new Error("no network in tests") }
@@ -16,8 +16,10 @@ afterAll(() => (globalThis.fetch = real))
 afterEach(() => {
   globalThis.fetch = offline
   _internal.renewing.clear()
+  _internal.refusedRefresh.clear()
   _internal.renewed.clear()
   _internal.aheadHeld.clear()
+  _internal.agedTurns.clear()
 })
 
 const ok = (data) => new Response(JSON.stringify({ code: 0, msg: "ok", data }))
@@ -261,4 +263,39 @@ test("a failed ahead renewal keeps the old token and holds the next try", async 
   expect(second.access).toBe(stored.access)
   expect(refreshes(calls).length).toBe(1)
   expect(_internal.aheadHeld.get("workbuddy\nr1").n).toBe(1)
+})
+
+// plugins#2156: a revoked sign-in is marked, said in magpie's log with
+// WorkBuddy's words and no token, and not asked again; a transient failure
+// whose token is kept is said too, with the network's code.
+test("a revoked sign-in is marked and said in magpie's log, without a token", async () => {
+  const logs = []
+  const client = { app: { log: async (x) => logs.push(x.body) } }
+  const stored = auth({ access: tokenOf(28, 9), expires: Date.now() + 9 * 86400_000, refresh: "secret-refresh" })
+  serve(() => new Response(JSON.stringify({ code: 12153, msg: "refresh token revoked" }), { status: 401 }))
+  const first = await _internal.fresh(_internal.SITES.workbuddy, client, stored).catch((e) => e)
+  expect(first.signIn).toBe("expired")
+  expect(logs.length).toBe(1)
+  expect(logs[0]).toMatchObject({ service: "workbuddy", level: "warn" })
+  expect(logs[0].message).toContain("ahead of its end failed")
+  expect(logs[0].message).toContain("refresh token revoked")
+  expect(logs[0].message).toContain("12153")
+  // marked: the next use neither asks WorkBuddy nor logs again
+  const again = await _internal.fresh(_internal.SITES.workbuddy, client, stored).catch((e) => e)
+  expect(again.signIn).toBe("expired")
+  expect(logs.length).toBe(1)
+  // near its end, the connection reset: the network's code is said, and
+  // the token in hand is kept
+  globalThis.fetch = async () => { throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) }) }
+  // (another refresh token: the one turned away above isn't spent again)
+  const near = auth({ refresh: "secret-refresh-2", expires: Date.now() + 30 * 1000 })
+  expect((await _internal.fresh(_internal.SITES.workbuddy, client, near)).access).toBe("old")
+  expect(logs.length).toBe(2)
+  expect(logs[1].message).toContain("near its end failed: fetch failed (ECONNRESET)")
+  for (const l of logs) {
+    expect(l.message).not.toContain("secret-refresh")
+    expect(l.message).not.toContain(stored.access)
+  }
+  // without magpie's client (OpenCode) it is kept as before
+  expect((await _internal.fresh(_internal.SITES.workbuddy, null, near)).access).toBe("old")
 })

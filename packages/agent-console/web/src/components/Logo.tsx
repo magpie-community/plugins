@@ -1,4 +1,4 @@
-// Agent Console logo (same drawing as assets/icon.svg; strokes a little bolder so it still reads at 16–20px).
+// Agent Console logo (same drawing as page/icon.svg; strokes a little bolder so it still reads at 16–20px).
 export function Logo({ size = 18, className }: { size?: number; className?: string }) {
   return (
     <svg className={className} width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">

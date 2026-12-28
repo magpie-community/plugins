@@ -58,7 +58,7 @@ test("the check-in fails with the reason and spends no refresh", async () => {
   const hooks = await MiniMaxCodeGlobalAuthPlugin({ client: { auth: { set: async () => {} } } })
   const c = await hooks.auth.checkin(async () => ({ ...auth, realUserID: "u-42" }))
   expect(c.outcome).toBe("failed")
-  expect(c.message).toMatch(/^check-in: .* sent the request on to agent\.minimaxi\.com \(HTTP 307\)/)
+  expect(c.message).toMatch(/^check-in status: .* sent the request on to agent\.minimaxi\.com \(HTTP 307\)/)
   expect(c.signIn).toBeUndefined()
   expect(f.seen.some((r) => r.path === "/oauth2/token")).toBe(false)
 })

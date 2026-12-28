@@ -2,14 +2,18 @@
 import http from "node:http";
 import net from "node:net";
 import type { AddressInfo } from "node:net";
+import { freePort as freePortShared, startOnFreePort } from "../../../../scripts/free-port.mjs";
 
+// A port the kernel handed out a moment ago. Nothing keeps it: the server
+// that binds it later may find it taken by another :0 listener, so a bind
+// that follows is tried again on another port (plugins#2596).
 export async function freePort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-  const port = (server.address() as AddressInfo).port;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
+  return freePortShared();
 }
+
+// The same, for a server this test starts itself: the port is the server's
+// own from the start.
+export { startOnFreePort };
 
 // Whether the port can be bound again (used to confirm the gate has closed)
 export async function canBind(port: number): Promise<boolean> {

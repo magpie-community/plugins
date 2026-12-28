@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+- Add Gemini Decision 2 (`gemini-decision-2`, Google 2026-12-15): registered beside `gemini-decision-1` with the same facts (262,144 context, $0.10/1M input, text/image/audio/video/PDF).
+- Default model for a request naming no `gemini-decision-*` model: `gemini-decision-1` (switch off), or the newest `gemini-decision-<n>` in the fetched model list with the new provider-editor switch **Use the latest Decision model** (`use_latest_decision`, `gemini-decision-2` until a list is fetched); a `defaultModel` package option (`magpie plugin options gemini-decision '{"defaultModel":"gemini-decision-3"}'`) overrides the switch. Requests naming a model explicitly are unchanged.
+- A model named as AI Studio lists it (`models/gemini-decision-2`) is sent by its bare id, matching magpie's native handling.
+- README: magpie's native google preset now decides with both models too.
+- README: migration note — Decision 2's `noul` covers the full [0, 1] range and its `score` confidence is spread-aware, so thresholds tuned on Decision 1 need recalibrating.
+
 ## 0.1.3
 
 - Fix non-base64 data URLs (`data:text/plain,hello%20world`) being dropped: they are now percent-decoded byte-wise per RFC 2397 (`%XX` becomes byte 0xXX, a lone `%` is kept as-is) and converted to base64, so text documents in that form reach Google as text blocks instead of disappearing — including inputs like `data:text/plain,50% off` that a strict UTF-8 `decodeURIComponent` would throw on.

@@ -2175,15 +2175,17 @@ function attachmentKind(mime) {
   const m = baseMime(mime);
   if (MODEL_IMAGE_MIMES.has(m)) return "image";
   if (m.startsWith("text/") || TEXT_APP.has(m)) return "text";
+  if (m === PDF_MIME) return "pdf";
   return "other";
 }
 function pathNote(kind, file) {
   return `${kind === "image" ? "Attached image" : "Attached file"}: ${file}`;
 }
-var MODEL_IMAGE_MIMES, TEXT_APP;
+var MODEL_IMAGE_MIMES, PDF_MIME, TEXT_APP;
 var init_attachmentKinds = __esm({
   "daemon/src/util/attachmentKinds.ts"() {
     MODEL_IMAGE_MIMES = /* @__PURE__ */ new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+    PDF_MIME = "application/pdf";
     TEXT_APP = /* @__PURE__ */ new Set(["application/json", "application/xml", "application/yaml", "application/x-yaml", "application/toml", "application/javascript"]);
   }
 });
@@ -2217,24 +2219,31 @@ async function buildClaudeContent(text, attachments) {
         media.push({ type: "document", source: { type: "text", media_type: "text/plain", data }, title: basename(file), context: file });
         continue;
       }
+      if (kind === "pdf" && size <= CLAUDE_MAX_PDF_BYTES) {
+        const data = (await readFile4(file)).toString("base64");
+        media.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data }, title: basename(file), context: file });
+        continue;
+      }
     } catch (e) {
       warnings.push(`${basename(file)}: ${String(e?.message ?? e)}`);
     }
     notes.push(pathNote(kind, file));
     if (kind === "other") warnings.push(`${basename(file)} (${baseMime(a.mime) || "unknown type"}) is not an image or a text file; sent its path`);
     else if (kind === "image" && size > CLAUDE_MAX_IMAGE_BYTES) warnings.push(`${basename(file)}: ${(size / 1024 / 1024).toFixed(1)} MB, over Claude's 5 MB image limit; sent its path`);
+    else if (kind === "pdf" && size > CLAUDE_MAX_PDF_BYTES) warnings.push(`${basename(file)}: ${(size / 1024 / 1024).toFixed(1)} MB, over the ${CLAUDE_MAX_PDF_BYTES / 1024 / 1024} MB PDF limit; sent its path`);
     else if (kind === "text" && size > CLAUDE_MAX_TEXT_BYTES) warnings.push(`${basename(file)}: ${(size / 1024 / 1024).toFixed(1)} MB, too large to attach inline; sent its path`);
   }
   const fullText = [text, ...notes.length ? [notes.join("\n")] : []].filter(Boolean).join("\n\n");
   return { blocks: [...media, { type: "text", text: fullText }], warnings };
 }
-var CLAUDE_MAX_IMAGE_BYTES, CLAUDE_MAX_TEXT_BYTES;
+var CLAUDE_MAX_IMAGE_BYTES, CLAUDE_MAX_TEXT_BYTES, CLAUDE_MAX_PDF_BYTES;
 var init_content = __esm({
   "daemon/src/providers/claude/content.ts"() {
     init_attachmentRefs();
     init_attachmentKinds();
     CLAUDE_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
     CLAUDE_MAX_TEXT_BYTES = 1024 * 1024;
+    CLAUDE_MAX_PDF_BYTES = 20 * 1024 * 1024;
   }
 });
 
@@ -3198,6 +3207,7 @@ var init_provider = __esm({
       steer: false,
       // Claude doesn't support real steering — the manager queues instead (§7.2.2)
       images: true,
+      pdf: true,
       plan: true,
       questions: true,
       cost: true,
@@ -3550,6 +3560,7 @@ async function buildCodexInput(text, attachments) {
       continue;
     }
     notes.push(pathNote(kind, file));
+    if (kind === "pdf") warnings.push(`${basename2(file)}: Codex doesn't take PDFs in a message; sent its path for it to open with its own tools`);
     if (kind === "other") warnings.push(`${basename2(file)} (${baseMime(a.mime) || "unknown type"}) is not an image or a text file; sent its path`);
   }
   const fullText = [text, ...notes.length ? [notes.join("\n")] : []].filter(Boolean).join("\n\n");
@@ -4847,6 +4858,7 @@ async function buildAcpPrompt(text, attachments, caps, mentions = []) {
       } catch {
       }
     }
+    if (attachmentKind(mime) === "pdf") warnings.push(`${basename4(file)}: this Agent doesn't take PDFs in a prompt; sent its path for it to open with its own tools`);
     byPath(file, mime, size, "Attached file");
   }
   const fullText = [text, ...pathLines.length ? [pathLines.join("\n")] : []].filter(Boolean).join("\n\n");
@@ -8550,7 +8562,7 @@ function parseConfig(argv) {
   }
   if (port == null || !Number.isInteger(port) || port < 0 || port > 65535) {
     const envPort = Number(process.env.AGENT_CONSOLE_PORT || "");
-    port = Number.isInteger(envPort) && envPort >= 0 && envPort <= 65535 ? envPort : 3488;
+    port = Number.isInteger(envPort) && envPort >= 0 && envPort <= 65535 ? envPort : 3486;
   }
   const xdg = data ?? process.env.XDG_CONFIG_HOME ?? join2(homedir(), ".config");
   const dataDir = resolve(join2(xdg, "magpie", "agent-console"));
@@ -8675,7 +8687,8 @@ function createHttpServer(cfg2, appDir, attachments, hooks = {}) {
         return;
       }
       const data2 = await attachments.read(a.id);
-      send(res, 200, data2 ?? Buffer.alloc(0), { ...STATIC_HEADERS, "content-type": a.mime });
+      const shown = a.mime.startsWith("image/") || a.mime.startsWith("text/");
+      send(res, 200, data2 ?? Buffer.alloc(0), { ...STATIC_HEADERS, "content-type": a.mime, ...shown ? {} : { "content-disposition": "attachment" } });
       return;
     }
     if (origin === "opaque") {
@@ -8767,9 +8780,43 @@ var MIME2 = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".gif": "image/gif",
-  ".webp": "image/webp"
+  ".webp": "image/webp",
+  ".pdf": "application/pdf"
 };
+var PLAIN_EXT = /^\.[a-z0-9]{1,16}$/;
+var OTHER_MIME = "application/octet-stream";
+var RUNNABLE_EXT = /* @__PURE__ */ new Set([
+  ".exe",
+  ".com",
+  ".bat",
+  ".cmd",
+  ".scr",
+  ".msi",
+  ".msp",
+  ".ps1",
+  ".psm1",
+  ".vbs",
+  ".vbe",
+  ".wsf",
+  ".hta",
+  ".cpl",
+  ".pif",
+  ".lnk",
+  ".reg",
+  ".jar",
+  ".dll",
+  ".so",
+  ".dylib",
+  ".app",
+  ".command",
+  ".scpt"
+]);
 var TEXT_MIME = "text/plain; charset=utf-8";
+function mimeForExt(ext) {
+  if (MIME2[ext]) return MIME2[ext];
+  if (!ext || TEXT_EXT.has(ext)) return TEXT_MIME;
+  return OTHER_MIME;
+}
 var AttachmentStore = class {
   constructor(dir) {
     this.dir = dir;
@@ -8781,7 +8828,8 @@ var AttachmentStore = class {
     const ext = extname2(name).toLowerCase();
     if (IMG_EXT.has(ext) || TEXT_EXT.has(ext)) return ext;
     if (!ext) return ".txt";
-    return null;
+    if (RUNNABLE_EXT.has(ext)) return null;
+    return PLAIN_EXT.test(ext) ? ext : ".bin";
   }
   allowedExt(name) {
     return this.safeExt(name) !== null;
@@ -8794,7 +8842,7 @@ var AttachmentStore = class {
     const file = join5(this.dir, id2 + ext);
     await writeFile(file, data);
     this.files.set(id2, id2 + ext);
-    const mime = MIME2[ext] ?? TEXT_MIME;
+    const mime = mimeForExt(ext);
     return { id: id2, name: name || "\u672A\u547D\u540D" + ext, mime, size: data.length, path: file };
   }
   async get(id2) {
@@ -8822,7 +8870,7 @@ var AttachmentStore = class {
     const s = await stat2(p).catch(() => null);
     if (!s?.isFile()) return null;
     const ext = extname2(f).toLowerCase();
-    return { id: id2, name: f.slice(id2.length + 1) || f, mime: MIME2[ext] ?? TEXT_MIME, size: s.size, path: p };
+    return { id: id2, name: f.slice(id2.length + 1) || f, mime: mimeForExt(ext), size: s.size, path: p };
   }
   async read(id2) {
     const a = await this.get(id2);
@@ -8925,7 +8973,7 @@ var ThreadsStore = class {
   dir;
   trashDir;
   metas = /* @__PURE__ */ new Map();
-  loaded = false;
+  initialLoad;
   // Serialize meta writes: concurrent patch/appendEvent would overwrite each other (setStatus/patch/provider_session_id run concurrently in the manager)
   writeQ = Promise.resolve();
   serial(fn) {
@@ -8956,9 +9004,10 @@ var ThreadsStore = class {
   timelinePath(id2) {
     return join15(this.tdir(id2), "timeline.jsonl");
   }
-  async loadAll() {
-    if (this.loaded) return;
-    this.loaded = true;
+  loadAll() {
+    return this.initialLoad ??= this.loadFromDisk();
+  }
+  async loadFromDisk() {
     let ids = [];
     try {
       ids = (await readdir4(this.dir)).filter((d) => validId(d));
@@ -9351,6 +9400,7 @@ var SLASH_CACHE_TTL_MS = 10 * 60 * 1e3;
 var MAX_WARM_IDLE = 3;
 var DELTA_TYPES = ["assistant_delta", "reasoning_delta", "tool_output_delta"];
 var deltaKey = (type, itemId) => `${type}\0${itemId}`;
+var agentExited = () => new ApiError("agent_exited", tr("turn.agentExit"));
 var AgentManager = class {
   constructor(gw, threads, projects, settings, attachments) {
     this.gw = gw;
@@ -9425,7 +9475,7 @@ var AgentManager = class {
   /** Close every session; the returned Promise resolves once each close finishes (or fails). Callers add their own timeout. */
   shutdown() {
     if (this.recycleTimer) clearInterval(this.recycleTimer);
-    const all = [...this.runtimes.values()].map((rt) => rt.session?.close().catch(() => {
+    const all = [...this.runtimes.values()].map((rt) => (rt.sessionClosing ?? rt.session?.close())?.catch(() => {
     }));
     this.runtimes.clear();
     return Promise.all(all).then(() => {
@@ -9472,6 +9522,7 @@ var AgentManager = class {
         status: "idle",
         currentTurnId: null,
         queue: [],
+        queuePaused: false,
         pending: /* @__PURE__ */ new Map(),
         allowAlways: /* @__PURE__ */ new Set(),
         lastActivity: Date.now(),
@@ -9479,6 +9530,8 @@ var AgentManager = class {
         interruptTimer: null,
         endedTurnIds: /* @__PURE__ */ new Set(),
         starting: false,
+        turn: null,
+        sessionClosing: null,
         commands: [],
         sessionCreating: null,
         pendingText: /* @__PURE__ */ new Map(),
@@ -9510,33 +9563,27 @@ var AgentManager = class {
     }
     const rt = this.rt(threadId);
     rt.lastActivity = Date.now();
+    rt.queuePaused = false;
     const attachmentRefs = input.attachments ?? [];
-    if (meta.status === "closed" && rt.session) {
-      try {
-        await rt.session.close();
-      } catch {
-      }
-      rt.session = null;
-      rt.commands = [];
-    }
-    if (!rt.starting && rt.session === null && (rt.status === "running" || rt.status === "initializing" || rt.status === "error")) {
-      rt.status = "idle";
-    }
-    if (rt.status === "running" || rt.starting || rt.status === "initializing") {
+    if (this.turnBusy(rt) || rt.queue.length) {
       const provider = this.providerOf(meta);
-      if (behavior === "steer" && provider?.capabilities.steer && rt.session?.steer && !rt.starting) {
+      const turn = rt.turn;
+      const session = turn?.session;
+      if (behavior === "steer" && provider?.capabilities.steer && turn && session?.steer && !rt.starting && !turn.ending) {
         try {
           const images = await this.resolveAttachments(attachmentRefs);
-          await rt.session.steer({ text: withMentions(input.text, mentions), images, mentions });
-          await this.appendRaw(threadId, {
-            type: "user_message",
-            text: input.text,
-            steered: true,
-            attachments: this.attachmentLabels(attachmentRefs),
-            ...mentions.length ? { mentions } : {},
-            ...input.clientId ? { clientId: input.clientId } : {}
-          });
-          return "steered";
+          if (rt.turn === turn && !turn.ending && this.ownsSession(rt, session)) {
+            await session.steer({ text: withMentions(input.text, mentions), images, mentions });
+            await this.appendRaw(threadId, {
+              type: "user_message",
+              text: input.text,
+              steered: true,
+              attachments: this.attachmentLabels(attachmentRefs),
+              ...mentions.length ? { mentions } : {},
+              ...input.clientId ? { clientId: input.clientId } : {}
+            });
+            return "steered";
+          }
         } catch (e) {
           log("info", `thread ${threadId} \u63D2\u8BDD\u5931\u8D25\uFF0C\u6539\u4E3A\u6392\u961F\uFF1A${String(e)}`);
         }
@@ -9544,6 +9591,7 @@ var AgentManager = class {
       const q = { id: "q" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text: input.text, attachments: attachmentRefs, ...mentions.length ? { mentions } : {}, ...input.clientId ? { clientId: input.clientId } : {} };
       rt.queue.push(q);
       this.gw.publish(`thread:${threadId}`, { type: "queue", queue: rt.queue });
+      this.startQueuedTurn(rt);
       return "queued";
     }
     await this.startTurn(threadId, input.text, attachmentRefs, mentions, input.clientId);
@@ -9554,8 +9602,12 @@ var AgentManager = class {
     rt.starting = true;
     try {
       await this.startTurnInner(threadId, text, attachmentRefs, mentions, clientId);
+    } catch (err) {
+      if (!rt.turn?.ending) rt.turn = null;
+      throw err;
     } finally {
       rt.starting = false;
+      this.startQueuedTurn(rt);
     }
   }
   async startTurnInner(threadId, text, attachmentRefs, mentions, clientId) {
@@ -9563,6 +9615,8 @@ var AgentManager = class {
     const rt = this.rt(threadId);
     const allowDisabled = !!meta.providerSessionId;
     this.assertProviderAllowed(meta.provider, await this.settings.get(), { allowDisabled });
+    const turn = { session: rt.session, ending: false, exited: false };
+    rt.turn = turn;
     await this.appendRaw(threadId, {
       type: "user_message",
       text,
@@ -9575,62 +9629,90 @@ var AgentManager = class {
       await this.threads.patch(threadId, { title: trimmed.slice(0, 40), titleAuto: true });
       this.gw.publish("sidebar", { type: "thread.upsert", thread: await this.threads.get(threadId) });
     }
-    if (!rt.session) {
+    if (!turn.session) {
       await this.setStatus(threadId, "initializing");
       try {
         await this.assertProviderUsable(meta.provider, { allowDisabled });
-        await this.createSessionIfNeeded(threadId, { updateStatus: true });
+        if (turn.exited) throw agentExited();
+        turn.session = await this.createSessionIfNeeded(threadId, { updateStatus: true });
       } catch (e) {
-        await this.appendRaw(threadId, { type: "notice", level: "error", message: tr("notice.sessionStartFailed", { detail: String(e?.message ?? e) }) });
-        await this.appendRaw(threadId, { type: "turn_ended", status: "failed", error: String(e?.message ?? e) });
-        await this.threads.patch(threadId, { lastTurnStatus: "failed" });
+        if (turn.exited) throw agentExited();
+        const error = String(e?.message ?? e);
+        await this.recordTurnEnd(rt, { type: "turn_ended", turnId: "unknown", status: "failed", error }, tr("notice.sessionStartFailed", { detail: error }));
         await this.setStatus(threadId, "error");
         throw e;
       }
     }
+    const session = turn.session;
+    if (!session || !this.ownsSession(rt, session)) throw agentExited();
     await this.syncDefaultModelIfNeeded(threadId, meta, rt);
     await agentShellReady();
     if (!rt.bashHinted && bashMissingFor(meta.provider)) {
       rt.bashHinted = true;
       await this.appendRaw(threadId, { type: "notice", level: "warn", code: "bash_missing", message: tr("notice.bashMissing") });
     }
+    if (!this.ownsSession(rt, session)) throw agentExited();
     await this.setStatus(threadId, "running");
     try {
       const images = await this.resolveAttachments(attachmentRefs);
+      if (!this.ownsSession(rt, session)) throw agentExited();
       const payload = { text: withMentions(text, mentions), images, mentions };
-      await rt.session.send(payload);
+      await session.send(payload);
     } catch (e) {
-      const msg = String(e?.message ?? e);
-      await this.appendRaw(threadId, { type: "notice", level: "error", message: tr("notice.sendFailed", { detail: msg }) });
-      await this.appendRaw(threadId, { type: "turn_ended", status: "failed", error: msg });
-      await this.threads.patch(threadId, { lastTurnStatus: "failed" });
-      rt.currentTurnId = null;
-      await this.setStatus(threadId, "idle");
+      if (!this.ownsSession(rt, session)) throw agentExited();
+      const error = String(e?.message ?? e);
+      const ended = await this.recordTurnEnd(rt, { type: "turn_ended", turnId: rt.currentTurnId ?? "unknown", status: "failed", error }, tr("notice.sendFailed", { detail: error }));
+      if (ended && this.ownsSession(rt, session)) {
+        await this.setStatus(threadId, "idle");
+      }
       throw e;
     }
+    if (turn.exited) throw agentExited();
+  }
+  ownsSession(rt, session) {
+    return this.runtimes.get(rt.threadId) === rt && rt.session === session;
+  }
+  turnBusy(rt) {
+    return rt.starting || rt.turn !== null || rt.sessionClosing !== null || rt.status === "running" || rt.status === "initializing";
   }
   // ---- event pump ----
   async pumpEvents(threadId, session) {
     const rt = this.rt(threadId);
-    let ended = false;
     try {
       for await (const ev of session.events) {
+        if (!this.ownsSession(rt, session)) return;
         await this.onProviderEvent(threadId, ev);
-        if (ev.type === "turn_started") ended = false;
-        if (ev.type === "turn_ended") ended = true;
       }
     } catch (e) {
       log("warn", `thread ${threadId} \u4E8B\u4EF6\u6D41\u5F02\u5E38\uFF1A${String(e)}`);
     }
-    if (!ended && this.rt(threadId).session === session) {
-      await this.onProviderEvent(threadId, {
-        type: "turn_ended",
-        turnId: rt.currentTurnId ?? "unknown",
-        status: "failed",
-        error: tr("turn.agentExit")
-      });
-      rt.session = null;
-      await this.setStatus(threadId, "closed");
+    if (!this.ownsSession(rt, session)) return;
+    await this.retireSession(rt, "exit");
+  }
+  async retireSession(rt, cause) {
+    const { session, turn, threadId } = rt;
+    const endTurn = session !== null && turn?.session === session && !turn.ending;
+    rt.session = null;
+    rt.commands = [];
+    if (endTurn && cause === "exit") turn.exited = true;
+    rt.sessionClosing = (async () => {
+      const stopping = cause === "close" && session ? Promise.resolve().then(() => session.close()).catch(() => {
+      }) : null;
+      try {
+        if (endTurn) {
+          const turnId = rt.currentTurnId ?? "unknown";
+          await this.recordTurnEnd(rt, cause === "exit" ? { type: "turn_ended", turnId, status: "failed", error: tr("turn.agentExit") } : { type: "turn_ended", turnId, status: "interrupted" });
+        }
+      } finally {
+        if (stopping) await stopping;
+        if (this.runtimes.get(threadId) === rt) await this.setStatus(threadId, "closed");
+      }
+    })();
+    try {
+      await rt.sessionClosing;
+    } finally {
+      rt.sessionClosing = null;
+      this.startQueuedTurn(rt);
     }
   }
   async onProviderEvent(threadId, ev) {
@@ -9649,12 +9731,23 @@ var AgentManager = class {
       return;
     }
     if (ev.type === "turn_started") {
+      if (rt.turn?.ending || rt.endedTurnIds.has(ev.turnId)) return;
+      rt.turn ??= { session: rt.session, ending: false, exited: false };
       rt.currentTurnId = ev.turnId;
       await this.appendRaw(threadId, ev);
       return;
     }
+    if (ev.type === "turn_ended") {
+      const session = rt.session;
+      if (!await this.recordTurnEnd(rt, ev)) return;
+      if (session && this.ownsSession(rt, session)) await this.setStatus(threadId, "idle");
+      if (!rt.queue.length) void this.recycleIdle().catch(() => {
+      });
+      this.startQueuedTurn(rt);
+      return;
+    }
     if (ev.type === "assistant_delta" || ev.type === "reasoning_delta" || ev.type === "tool_output_delta") {
-      if (rt.deltasOnly && ev.type !== "tool_output_delta") {
+      if (rt.turn && ev.type !== "tool_output_delta") {
         const key = `${ev.type === "assistant_delta" ? "assistant" : "reasoning"}\0${ev.itemId}`;
         const prior = rt.pendingText.get(key);
         rt.pendingText.set(key, { type: ev.type === "assistant_delta" ? "assistant" : "reasoning", itemId: ev.itemId, text: (prior?.text ?? "") + ev.text });
@@ -9664,7 +9757,7 @@ var AgentManager = class {
     }
     const evItemId = ev.itemId;
     if (typeof evItemId === "string") this.flushDeltas(rt, evItemId);
-    if (rt.pendingText.size && ev.type !== "usage" && ev.type !== "assistant_message" && ev.type !== "reasoning") {
+    if (rt.deltasOnly && rt.pendingText.size && ev.type !== "usage" && ev.type !== "assistant_message" && ev.type !== "reasoning") {
       await this.persistPendingText(threadId, rt);
     }
     if (ev.type === "assistant_message" || ev.type === "reasoning") {
@@ -9722,33 +9815,45 @@ var AgentManager = class {
       await this.appendRaw(threadId, ev);
       return;
     }
-    if (ev.type === "turn_ended") {
-      if (ev.turnId && ev.turnId !== "unknown" && rt.endedTurnIds.has(ev.turnId)) return;
-      if (rt.interruptTimer) {
-        clearTimeout(rt.interruptTimer);
-        rt.interruptTimer = null;
-      }
-      if (ev.turnId && ev.turnId !== "unknown") rt.endedTurnIds.add(ev.turnId);
+    await this.appendRaw(threadId, ev);
+  }
+  async recordTurnEnd(rt, ev, notice) {
+    const turn = rt.turn;
+    if (!turn || turn.ending) return false;
+    if (ev.turnId && ev.turnId !== "unknown") {
+      if (rt.endedTurnIds.has(ev.turnId)) return false;
+      rt.endedTurnIds.add(ev.turnId);
+    }
+    turn.ending = true;
+    rt.currentTurnId = null;
+    if (rt.interruptTimer) {
+      clearTimeout(rt.interruptTimer);
+      rt.interruptTimer = null;
+    }
+    const { threadId } = rt;
+    try {
+      if (rt.pendingText.size && (rt.deltasOnly || turn.exited)) await this.persistPendingText(threadId, rt);
+      else rt.pendingText.clear();
       await this.cancelPending(threadId, rt, { tellSession: true });
       rt.coalescer.dispose();
       rt.coalescer = this.newCoalescer(threadId);
+      if (notice) await this.appendRaw(threadId, { type: "notice", level: "error", message: notice });
       await this.appendRaw(threadId, ev);
       await this.threads.patch(threadId, { lastTurnStatus: ev.status });
-      rt.currentTurnId = null;
-      if (ev.status === "failed" && rt.session && !this.alive(rt.session)) rt.session = null;
-      await this.setStatus(threadId, "idle");
-      const next = rt.queue.shift();
-      if (!next) void this.recycleIdle().catch(() => {
-      });
-      if (next) {
-        this.gw.publish(`thread:${threadId}`, { type: "queue", queue: rt.queue });
-        await this.startTurn(threadId, next.text, next.attachments, next.mentions ?? [], next.clientId).catch((e) => {
-          log("warn", `thread ${threadId} \u6392\u961F\u6D88\u606F\u542F\u52A8\u5931\u8D25\uFF1A${String(e)}`);
-        });
-      }
-      return;
+      return true;
+    } finally {
+      if (rt.turn === turn) rt.turn = null;
     }
-    await this.appendRaw(threadId, ev);
+  }
+  startQueuedTurn(rt) {
+    const { threadId } = rt;
+    if (rt.queuePaused || !rt.queue.length || this.runtimes.get(threadId) !== rt || this.turnBusy(rt)) return;
+    const next = rt.queue.shift();
+    if (!next) return;
+    this.gw.publish(`thread:${threadId}`, { type: "queue", queue: rt.queue });
+    void this.startTurn(threadId, next.text, next.attachments, next.mentions ?? [], next.clientId).catch((e) => {
+      log("warn", `thread ${threadId} \u6392\u961F\u6D88\u606F\u542F\u52A8\u5931\u8D25\uFF1A${String(e)}`);
+    });
   }
   async persistPendingText(threadId, rt) {
     const pending = [...rt.pendingText.values()];
@@ -9758,9 +9863,6 @@ var AgentManager = class {
       this.flushDeltas(rt, p.itemId);
       await this.appendRaw(threadId, { type: p.type === "assistant" ? "assistant_message" : "reasoning", itemId: p.itemId, text: p.text });
     }
-  }
-  alive(_s) {
-    return true;
   }
   // ---- respond (permission/question answers) ----
   async respond(threadId, requestId, answer) {
@@ -9830,13 +9932,17 @@ var AgentManager = class {
   // ---- interrupt ----
   async interrupt(threadId) {
     const rt = this.rt(threadId);
-    if (!rt.session || rt.status !== "running") return;
+    const session = rt.session;
+    const turn = rt.turn;
+    if (!session || !turn || rt.status !== "running") return;
     await this.cancelPending(threadId, rt, { tellSession: false });
-    await rt.session.interrupt();
+    if (!this.ownsSession(rt, session) || rt.turn !== turn || turn.ending) return;
+    await session.interrupt();
     const turnId = rt.currentTurnId;
+    if (!turnId || rt.turn !== turn || turn.ending || !this.ownsSession(rt, session)) return;
     rt.interruptTimer = setTimeout(() => {
       rt.interruptTimer = null;
-      if (rt.currentTurnId === turnId && turnId) {
+      if (rt.turn === turn && rt.currentTurnId === turnId && this.ownsSession(rt, session)) {
         void this.onProviderEvent(threadId, { type: "turn_ended", turnId, status: "interrupted" }).catch((e) => {
           log("warn", `thread ${threadId} \u6253\u65AD\u515C\u5E95\u5931\u8D25\uFF1A${String(e)}`);
         });
@@ -9894,13 +10000,14 @@ var AgentManager = class {
    */
   async syncDefaultModelIfNeeded(threadId, meta, rt) {
     if (meta.model) return;
-    if (!rt.session) return;
+    const session = rt.session;
+    if (!session) return;
     if (rt.status === "running" || rt.status === "initializing") return;
     const current = await this.resolveDefaultSessionModel(meta.provider);
-    if (current === (rt.syncedDefaultModel ?? null)) return;
+    if (!this.ownsSession(rt, session) || current === (rt.syncedDefaultModel ?? null)) return;
     try {
-      const applied = await rt.session.setModel(current);
-      if (applied !== false) rt.syncedDefaultModel = current;
+      const applied = await session.setModel(current);
+      if (applied !== false && this.ownsSession(rt, session)) rt.syncedDefaultModel = current;
     } catch (e) {
       log("warn", `thread ${threadId} sync default model failed\uFF1A${String(e)}`);
     }
@@ -9975,15 +10082,8 @@ var AgentManager = class {
   }
   async close(threadId) {
     const rt = this.rt(threadId);
-    if (rt.session) {
-      try {
-        await rt.session.close();
-      } catch {
-      }
-      rt.session = null;
-      rt.commands = [];
-    }
-    await this.setStatus(threadId, "closed");
+    rt.queuePaused = true;
+    await (rt.sessionClosing ?? this.retireSession(rt, "close"));
   }
   /** Slash commands: no session by default; only with load:true do we create a session for providers that need one to list them */
   async listCommands(threadId, opts) {
@@ -10053,6 +10153,7 @@ var AgentManager = class {
   }
   async createSessionIfNeeded(threadId, opts) {
     const rt = this.rt(threadId);
+    if (rt.sessionClosing) await rt.sessionClosing;
     if (rt.session) return rt.session;
     if (rt.sessionCreating) return rt.sessionCreating;
     const creating = this.createSessionInner(threadId, opts);
@@ -10099,8 +10200,12 @@ var AgentManager = class {
       launch
     });
     rt.syncedDefaultModel = model ? void 0 : sessionModel;
-    void this.pumpEvents(threadId, rt.session);
-    return rt.session;
+    const session = rt.session;
+    if (rt.turn && !rt.turn.session) rt.turn.session = session;
+    void this.pumpEvents(threadId, session).catch((e) => {
+      log("warn", `thread ${threadId} \u4F1A\u8BDD\u7ED3\u675F\u6E05\u7406\u5931\u8D25\uFF1A${String(e)}`);
+    });
+    return session;
   }
   async deleteThread(threadId) {
     await this.close(threadId);
@@ -10794,7 +10899,7 @@ import { homedir as homedir11 } from "node:os";
 import { basename as basename5, dirname as dirname8, isAbsolute as isAbsolute5, join as join20 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var MAGPIE_DEFAULT_PORTS = [3425, 3430];
-var GATE_DEFAULT_PORT = 3488;
+var GATE_DEFAULT_PORT = 3486;
 function portOf(addr) {
   if (!addr) return null;
   const m = /:(\d{1,5})\/?$/.exec(addr.trim());

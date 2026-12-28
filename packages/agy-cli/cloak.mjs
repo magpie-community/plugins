@@ -47,6 +47,15 @@
 // within the Claude Agent SDK" its SDK's), is turned away too (#1151,
 // KevinXC5, 3 of 3 through agy on gemini-4-hydrogen with Claude Code
 // 2.1.325); "You're …" and "This agent is …" each went through 3 of 3.
+// Since 12-02 so is WorkBuddy's first line, "This conversation is powered
+// by {{ modelName }}" (its templates/workbuddy-*-prompt.tpl, 5.5.6), with
+// whatever model the user picked in it (#1871, djj532, on a real account
+// through agy on gemini-4-carbon with "gemini-4-carbon-high", streamed or
+// not; the line in the first user turn, where agy-cli puts the system
+// prompt by default). "This conversation is powered by an AI model." and
+// the prompt without the line each went through. The model's name is the
+// rest of the line, a WorkBuddy label after it included ("GLM-5.3 ·
+// AutoClaw 国内 (Zhipu)", #466), so the line is matched to its end.
 // Codex's prompt for GPT-6 ("You are Codex, an agent based on GPT-6."),
 // the rest of Claude Code's, Gemini CLI's, Qwen Code's, Cline's, Kilo's, goose's, Amp's,
 // Droid's, Kimi CLI's, Aider's and Cursor's went through as written.
@@ -64,6 +73,7 @@ export const TURNED_AWAY = [
   "you are an ai agent powered by deepseek harness",
   "you are claude code, anthropic's official cli for claude",
   "the browser provides no implicit dom, route, or screenshot context.",
+  "this conversation is powered by",
 ]
 
 // INVISIBLE are the characters Google's check reads past: since 11-14 a
@@ -85,11 +95,17 @@ const escape = (c) => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // "RFC 2119" as it did on one line, while a missing period, a space dropped
 // after a comma or the words in another order went through (a real
 // account, 11-14). Claude Code's billing line is matched to its end, since
-// it goes whole.
+// it goes whole, and so is WorkBuddy's, whose end is the model's name: up
+// to the line's end, a quote or a backslash (a prompt quoted as JSON in a
+// tool result), or a period that ends a sentence. Its rewording, "… an AI
+// model.", is not matched again.
+const TAIL = {
+  "x-anthropic-billing-header:": "[^\\n]*\\n?",
+  "this conversation is powered by": `${INVISIBLE}*[^\\S\\n\\r]+${INVISIBLE}*(?!an ai model\\.)[^\\s"\\\\][^\\n\\r"\\\\]*?(?:\\.(?=\\s|$)|(?=[\\n\\r"\\\\]|$))`,
+}
 const lineRe = (line) => {
   const words = line.split(" ").map((w) => [...w].map(escape).join(`${INVISIBLE}*`))
-  const tail = line === "x-anthropic-billing-header:" ? "[^\\n]*\\n?" : ""
-  return new RegExp(words.join(`${INVISIBLE}*\\s+${INVISIBLE}*`) + tail, "gi")
+  return new RegExp(words.join(`${INVISIBLE}*\\s+${INVISIBLE}*`) + (TAIL[line] ?? ""), "gi")
 }
 const TURNED_AWAY_RE = TURNED_AWAY.map(lineRe)
 const has = (s, re) => {
@@ -125,6 +141,9 @@ export function turnsAway(system) {
 //     for "provides" (3 of 3 alone and in its paragraph on 11-17, #1105).
 //   - omp's RFC 2119 line goes as "key words", the RFC's own term (10 of 10
 //     on 11-14, eric_li8983 on X).
+//   - WorkBuddy's first line goes as "This conversation is powered by an AI
+//     model.", the rewording #1871 saw answered, for whichever model it
+//     names: nothing else on the line, or after it, changes.
 const youre = (line) => line.replace(/^(you)\s+are/i, "$1're")
 const SAID_AS = {
   "x-anthropic-billing-header:": () => "",
@@ -140,6 +159,7 @@ const SAID_AS = {
   "you are an ai agent powered by deepseek harness": youre,
   "you are claude code, anthropic's official cli for claude": youre,
   "the browser provides no implicit dom, route, or screenshot context.": (line) => line.replace(/provides/i, "gives"),
+  "this conversation is powered by": (line) => line.replace(/^(this\s+conversation\s+is\s+powered\s+by)[^\S\n\r]+[\s\S]*$/i, "$1 an AI model."),
 }
 
 // USER_TURNED_AWAY are the lines Antigravity also turns away in a user's
@@ -151,7 +171,10 @@ const SAID_AS = {
 // (packages/antigravity's USER_TURNED_AWAY). Everything agy-cli hands agy as
 // a prompt goes to Antigravity in a user's turn, the history it replays and
 // the tool results it renders included, so cloakUser runs over all of it.
-export const USER_TURNED_AWAY = TURNED_AWAY.filter((l) => l.startsWith("you are codex, "))
+// WorkBuddy's first line was turned away in a user's turn (#1871: the
+// system prompt goes in the first one by default), so it is reworded there
+// too, a WorkBuddy prompt quoted in a tool result included.
+export const USER_TURNED_AWAY = TURNED_AWAY.filter((l) => l.startsWith("you are codex, ") || l === "this conversation is powered by")
 
 // cloak rewords the lines of only, or of TURNED_AWAY when only is left out
 export function cloak(system, only) {
@@ -313,6 +336,9 @@ const DSH_HINT =
 const RFC_HINT =
   "Antigravity answers this 429 to the line \"RFC 2119 keywords: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL.\" that starts oh-my-pi (omp)'s system prompt, and to any prompt that has it, whatever quota is left, so it is not a quota and waiting won't help; magpie sends that line as \"RFC 2119 key words: …\", which goes through, so this one came from a copy of it that was worded another way"
 
+const WORKBUDDY_HINT =
+  "Antigravity answers this 429 to WorkBuddy's first line (\"This conversation is powered by <model>\") whatever quota is left, so it is not a quota and waiting won't help; magpie sends that line as \"This conversation is powered by an AI model.\", which goes through, so use another provider for these chats, or put one after Antigravity in a routing group"
+
 export function hint(system) {
   system = String(system ?? "")
   if (said(system, "rfc 2119 keywords: must, required, should, recommended, may, optional.")) return RFC_HINT
@@ -322,5 +348,6 @@ export function hint(system) {
   if (said(system, "you are opencode")) return OPENCODE_HINT
   if (said(system, "a coding assistant running inside pi")) return PI_HINT
   if (said(system, "you are an ai agent powered by deepseek harness") || said(system, "the browser provides no implicit dom, route, or screenshot context.")) return DSH_HINT
+  if (said(system, "this conversation is powered by")) return WORKBUDDY_HINT
   return HINT
 }

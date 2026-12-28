@@ -1,5 +1,5 @@
 // Command Code's Jev (typesafe/jev), TypeSafe's System One: a decision
-// model, which the CLI (command-code 1.88.2) asks at POST
+// model, which the CLI (command-code 1.96.1) asks at POST
 // /provider/v1/systemone with {model, state, questions} and its usual
 // headers, and which /provider/v1/models doesn't list (joeliu96872540 on
 // X: magpie couldn't get it). The plugin says the provider decides, lists
@@ -38,7 +38,7 @@ function record(reply = () => Response.json(ANSWER)) {
     sent.push({ url, path, method: init.method, headers, body })
     if (path === "/provider/v1/systemone") return reply()
     if (path === "/provider/v1/models") return Response.json({ data: [{ id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro" }] })
-    if (path === "/alpha/billing/credits") return Response.json({ credits: {} })
+    if (path === "/v1/billing/credits") return Response.json({ credits: {} })
     return new Response("", { status: 404 })
   }
   return sent
@@ -104,8 +104,9 @@ test("a question goes to /provider/v1/systemone as the CLI asks it, and its answ
   expect(Object.fromEntries(s.headers)).toEqual({
     "content-type": "application/json",
     "user-agent": "cli",
-    "x-command-code-version": "1.88.2",
+    "x-command-code-version": "1.96.1",
     "x-cli-environment": "production",
+    "x-cli-surface": "cli",
     "x-project-slug": "shop",
     "x-taste-learning": "false",
     "x-session-id": s.headers.get("x-session-id"),

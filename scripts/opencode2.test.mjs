@@ -254,6 +254,43 @@ test("a 1.x plugin's sign-in, models and requests on 2.x", async () => {
   stop()
 })
 
+test("wrapFetch preserves Request.method and Request.signal when init.body overrides it", async () => {
+  const { wrapFetch } = await import(join(packages, "trae", "opencode2.mjs"))
+  const seen = []
+  const controller = new AbortController()
+  const wrapped = wrapFetch(
+    async (url, init) => {
+      seen.push({ url, method: init.method, signal: init.signal, body: init.body, headers: Object.fromEntries(new Headers(init.headers)) })
+      return new Response("{}")
+    },
+    "https://base.invalid/v1",
+    async () => ({ baseURL: "https://real.invalid/v1", key: "sk-live", headers: { "x-extra": "1" } }),
+  )
+  const req = new Request("https://base.invalid/v1/chat/completions", {
+    method: "POST",
+    headers: { authorization: "Bearer opencode2-v1-key", "content-type": "application/json" },
+    body: JSON.stringify({ old: true }),
+    signal: controller.signal,
+  })
+  await wrapped(req, { body: JSON.stringify({ old: false }) })
+  expect(seen).toHaveLength(1)
+  expect(seen[0].url).toBe("https://real.invalid/v1/chat/completions")
+  expect(seen[0].method).toBe("POST")
+  expect(seen[0].signal).toBe(controller.signal)
+  expect(seen[0].body).toBe(JSON.stringify({ old: false }))
+  expect(seen[0].headers).toMatchObject({ authorization: "Bearer sk-live", "content-type": "application/json", "x-extra": "1" })
+
+  // init.method and init.signal still win over the Request's
+  const overrideController = new AbortController()
+  await wrapped(
+    new Request("https://base.invalid/v1/items/1", { method: "POST", body: "a", signal: controller.signal }),
+    { method: "PUT", body: "b", signal: overrideController.signal },
+  )
+  expect(seen[1].method).toBe("PUT")
+  expect(seen[1].signal).toBe(overrideController.signal)
+  expect(seen[1].body).toBe("b")
+})
+
 test("a 1.x code sign-in is a 2.x code sign-in", async () => {
   const { setup } = await import(join(packages, "trae", "opencode2.mjs"))
   const f = fakeContext()

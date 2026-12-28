@@ -1,4 +1,4 @@
-// Plugin gate: runs inside Magpie's Bun plugin host process and listens on 127.0.0.1:<port> (default 3488).
+// Plugin gate: runs inside Magpie's Bun plugin host process and listens on 127.0.0.1:<port> (default 3486).
 //
 // Two independent secrets:
 //   - gate key (key): written to page/session.js; the plugin page uses it to open the gate.

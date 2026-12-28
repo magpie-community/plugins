@@ -332,6 +332,7 @@ export async function runOneshotAgySession({
     noDefaultCustomizationsArgs,
     telemetryArgs,
     geminiDirArgs,
+    quietSummaries,
     refusalNow,
     classifyAgyFailure,
   } = deps
@@ -352,6 +353,7 @@ export async function runOneshotAgySession({
   try {
     await fs.promises.mkdir(wd, { recursive: true, mode: 0o700 })
     const own = typeof geminiDirArgs === "function" ? await geminiDirArgs(agyPath) : { dir: "", args: [] }
+    if (typeof quietSummaries === "function") await quietSummaries(own?.quiet)
     const geminiDir = own?.dir || path.join(currentHome() || os.homedir(), ".gemini")
     agyDir = path.join(geminiDir, "antigravity-cli")
     const hookEnv = await writeDefaultAgentFiles(wd, { instructions, allowed: allowedTools, geminiDir })
