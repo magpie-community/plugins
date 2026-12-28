@@ -1969,6 +1969,15 @@ const FLAGGED = [
   // model can quote it back into an assistant message, which the move to
   // the user's instructions can't reach, so it is reworded in every message.
   [/Web GUI whose URL the runtime context names\.\s+When the user refers/gi, "Web GUI whose URL the runtime context names. The interface, when the user refers"],
+  // DSH's path-preface clause: with its first two words as with it answered
+  // 400 code 11128 (or an empty 400) in a full DSH system prompt and 177-tool
+  // request on 2026-12-28, while changing only with to by passed 200.
+  // Kept to the anchor clause rather than the bare token @.
+  [/Tokens prefixed with @/g, "Tokens prefixed by @"],
+  // The refusal's bare five-digit code (11128, no hyphen) is refused in prompt
+  // text as well; restoring the hyphen (11-128) breaks the exact match.
+  // Longer digit strings are left alone, and the rule is idempotent.
+  [/(?<!\d)11128(?!\d)/g, "11-128"],
 ]
 
 function unflagged(text) {
@@ -1983,6 +1992,19 @@ function unflag(messages) {
   let changed = false
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
+    // A model can quote a refused line back into its own thinking, which goes out
+    // as reasoning (or reasoning_content before asReasoning runs below): reword it
+    // with the same words in place, never dropping the field.
+    if (m && typeof m === "object") {
+      for (const key of ["reasoning", "reasoning_content"]) {
+        if (typeof m[key] !== "string") continue
+        const rt = unflagged(m[key])
+        if (rt !== m[key]) {
+          m[key] = rt
+          changed = true
+        }
+      }
+    }
     if (typeof m?.content === "string") {
       const t = unflagged(m.content)
       if (t === m.content) continue

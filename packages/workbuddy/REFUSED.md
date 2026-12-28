@@ -96,6 +96,16 @@ out:
   DeepSeek Harness"*. A DSH prompt that still names the harness elsewhere (the checkout
   path, the Web GUI address) lets the model work it out anyway.
 
+Two more WorkBuddy chat-endpoint fingerprints, measured on 2026-12-28 and handled by `FLAGGED`:
+
+- **DSH's path-preface lead**: `Tokens prefixed with @ are paths …` — refused with `400` code `11128` (or an empty `400`)
+  when sent as part of a full DSH system prompt with its tools. Changing only `with` to `by` passes `200`.
+- **The bare error code without its hyphen**: `11128` in prompt text itself draws the refusal; putting the
+  hyphen back (`11-128`) passes. Longer numbers containing those digits are left alone.
+
+Assistant `reasoning` and `reasoning_content` are reworded with the same list as well, because a model
+can quote a refused line back inside its own thinking and `asReasoning` forwards it as `reasoning`.
+
 ## Checking a line yourself
 
 Two rules that make a probe trustworthy: fix one account that is known to pass a plain
