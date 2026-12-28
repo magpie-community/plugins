@@ -756,6 +756,14 @@ test("an enterprise seat's preset is asked on the console's v5, and one it refus
   expect(v5s.slice(0, -1).every((r) => r.path === CONSOLE5)).toBe(true)
   expect(v5s.at(-1).path).toBe("/api/agent/v5/generate")
   expect(agentOf(body5(v5s.at(-1)).run_context.agent)).toEqual(presetAgent)
+  // the billing host answered it: from now on this seat's asks of the preset
+  // go there first, the console not asked again
+  const seenBefore = f.seen.length
+  const res3 = await send({ model: "glm-5.3-flash", messages: HI })
+  expect(res3.status).toBe(200)
+  expect((await res3.json()).choices[0].message.content).toBe("again")
+  const v5s3 = f.seen.slice(seenBefore).filter((r) => r.path.endsWith("/api/agent/v5/generate"))
+  expect(v5s3.map((r) => r.path)).toEqual(["/api/agent/v5/generate"])
 })
 
 test("a preset's v5 request is the template's, and an enterprise's name is no alias of a preset's", () => {
