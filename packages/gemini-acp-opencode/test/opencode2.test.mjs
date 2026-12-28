@@ -432,8 +432,8 @@ describe("opencode2.mjs OpenCode 1.x -> 2.x adapter", () => {
         },
       },
       aisdk: {
-        hook: async (_type, fn, opts) => {
-          sdkHooks.set(opts.providerID, fn)
+        hook: async (type, fn, opts) => {
+          if (type === "sdk") sdkHooks.set(opts.providerID, fn)
         },
       },
       event: {
