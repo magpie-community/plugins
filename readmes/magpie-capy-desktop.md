@@ -1,16 +1,16 @@
 # Capy Desktop 助手 for magpie
 
-**把 Capy AI 的模型接进 magpie：三种登录方式、无头设备隧道、原生 SSE、OpenAI Responses API、会话线程复用（含子代理隔离）、图片/PDF 附件，并针对 Capy 桌面端 0.13.1 做了协议对齐。**
+**把 Capy AI 的模型接进 magpie：三种登录方式、无头设备隧道、原生 SSE、OpenAI Responses API、会话线程复用（含子代理隔离）、图片/PDF 附件，并针对 Capy 桌面端 0.14.1 做了协议对齐。**
 
 `magpie-capy-desktop` 是一个 magpie / OpenCode provider 插件，provider id 为 `capy`。它把 magpie 的 OpenAI 兼容请求转成 Capy 原生线程与 SSE，支持本机 Capy 客户端导入、浏览器登录和两框 Cookie 登录。
 
-> ⚠ **风险提示**：本项目基于对 Capy 桌面端 0.13.1 的逆向与协议对齐，属于非官方客户端。参考实现 `baiz329/magpie-capy-server` 的作者已明确警告其 Capy 账号被封。请只使用小号，不要在主账号上使用；是否使用、如何使用由你自行判断并承担风险。
+> ⚠ **风险提示**：本项目基于对 Capy 桌面端 0.14.1 的逆向与协议对齐，属于非官方客户端。参考实现 `baiz329/magpie-capy-server` 的作者已明确警告其 Capy 账号被封。请只使用小号，不要在主账号上使用；是否使用、如何使用由你自行判断并承担风险。
 
 ```text
 登录方式        3 种：本机导入 / 浏览器 CDP / 两框 Cookie
-静态模型        62 条快照 + 2 条免费广告模型
-协议对齐        UA 0.13.1、完整五项 client features、32-hex client id、IANA 时区
-设备隧道        hello 使用 desktop 0.13.1 + desktop:true + installId
+静态模型        77 条快照 + 2 条免费广告模型
+协议对齐        初始 UA 0.14.1、完整五项 client features、32-hex client id、IANA 时区
+设备隧道        hello 跟随桌面版本 + desktop:true + installId
 安全            默认 full 机器工具（可用 files/off 限制）、SSRF 防护、DPAPI、路径约束、日志脱敏
 ```
 
@@ -19,12 +19,12 @@
 ## 功能
 
 - **三种登录方式** —— Windows 本机 Capy 客户端导入（DPAPI + AES-256-GCM，只读凭据）、浏览器 CDP 登录（Chrome / Edge / Chromium / Brave）、两框 Cookie 登录（支持 Cookie-Editor JSON；缺 sessionId 时自动调用 Clerk `/v1/client` 发现 active 会话）。Clerk 换票与发现请求按桌面端原生客户端对齐：`_is_native=1`、`__clerk_api_version=2026-08-20`、`_clerk_js_version=6.43.1`、`authorization: Bearer <clientJwt>`、`priority: u=4, i`。
-- **桌面端协议对齐** —— 请求头使用 `Capy/0.13.1 Chrome/156.0.8078.100 Electron/45.3.3` UA、完整五项 `x-capy-client-features`、每账号持久化的 32 位十六进制 `x-capy-client-id`、IANA `x-capy-client-timezone`、`x-capy-client-surface: desktop` 与逐请求 `traceparent`；`/events` 与 `POST /jams/by-id` 等 store worker 端点使用 `x-capy-timezone` 且不带 client-id/sec-ch-ua，与桌面端两套请求头一致。
+- **桌面端协议对齐** —— 请求头默认使用 `Capy/0.14.1 Chrome/156.0.8078.100 Electron/45.3.3` UA、完整五项 `x-capy-client-features`、每账号持久化的 32 位十六进制 `x-capy-client-id`、IANA `x-capy-client-timezone`、`x-capy-client-surface: desktop` 与逐请求 `traceparent`；`/events` 与 `POST /jams/by-id` 等 store worker 端点使用 `x-capy-timezone` 且不带 client-id/sec-ch-ua，与桌面端两套请求头一致。
 - **realtime 优先与回退** —— 对话优先连接桌面端 realtime WebSocket（`auth` + `subscribe`，消费 `text-delta`/`reasoning-delta`/`message_user` final/`run-end`/`turn-end`）；思考内容转成 `reasoning_content` 实时输出，`message_user` 的 `tool-input-delta` 与 `tool-call` 去重补齐最终回答；带工具嗅探时 `reasoning` 立即产出，不再等正文或工具判定；整轮只有思考、没有正文/工具调用时，把已累计的思考文本作为正文回落输出，避免客户端把空回复当成失败反复重试；原生 `tool-call`（非 `message_user`）会被识别为 `native_tool`，不会触发思考回落，`turn-end settled` 也不会在原生工具待处理时提前结束流；设备工具调用由 hold/settle 工具桥挂起并转成客户端 `tool_calls`，下一轮 `role: tool` 结果回填后同一 jam 继续；未产出内容前连接失败自动回退公共 API SSE，已产出内容后断开直接报错并中断线程；请求中止或响应流取消时用独立的 5 秒超时信号调用 Capy `interrupt`（不再复用已中止的请求信号），线程创建后若信号已中止会立即 `interrupt` 并抛出 `AbortError`；连接失败退避 60 秒，可用 `MAGPIE_CAPY_REALTIME=0` 关闭。
 - **性能优化** —— 桌面版本探测后台进行，不阻塞首个请求；`createJam` 已返回 `ask` 时跳过额外 `getJam`；登录/刷新/模型列表时后台预热设备隧道（`MAGPIE_CAPY_PREWARM_DEVICE=0` 可关闭），首次对话无需等待设备连接。
 - **线程复用与子代理隔离** —— 同一账号/组织/模型/目标工作区下，按 `x-magpie-session`、`x-magpie-subagent`、`x-magpie-parent-subagent`（以及 `x-opencode-*`、`x-claude-code-*`、`x-session-id` 等回退头）为 lead、每个子代理和嵌套子代理各自维护一条 Capy 线程；会话键还包含客户端指纹（路由 + `Originator` + `User-Agent`），不同客户端共用同一会话头也不会串线程。后续请求通过 `POST /app/orgs/{orgId}/jams/{jamId}/message` 只发送新增消息，工具请求发送 delta prompt，普通请求发送最后一条 user 文本；载荷显式带 `mentions: []`、`model`/`files`/`editOf`/`switchTo`/`retryOf` 的 null 值，并在缺少 `clientKey` 时生成 UUID。线程与 `previous_response_id` 映射按账号持久化到状态目录（`threads-<account>.json`，目录 0700 / 文件 0600，原子替换），插件重启后仍可续聊；`MAGPIE_CAPY_THREAD_PERSIST=0` 可关闭。会话中途出错（实时流失败、`sendMessage` 失败、线程 `failed` 等）会保留线程映射并标记 `needsProbe`，重试时复用同一线程，不再新建线程；线程忙或等待人工处理时返回 503 `upstream_unavailable`（可重试）且不新建线程；只有线程不存在（404/410/missing）或历史前缀不匹配时才丢弃映射（普通 Chat Completions 新建线程，`previous_response_id`/`conversation` 返回 400 并提示重发完整对话历史）；同一会话的重复请求（消息完全一致）也复用同一线程。带图片/文件的中途消息会继续复用原线程，并把上传后的 `files` 随 `sendMessage` 发送。复用线程只走 realtime，避免公共 SSE 回放旧事件。`MAGPIE_CAPY_THREAD_REUSE=0` 可关闭，TTL 默认 30 分钟、最多 256 条。
 - **createJam 对齐与自动项目/工作区** —— 只发送有值字段（不显式 null），`clientKey` 默认等于 `requestId`（ULID），`model` 只带 `modelId` 与可选 `reasoningMode`/`modes`，`device` 为 `{ deviceId, workspace }`。未设置 `MAGPIE_CAPY_PROJECT_ID`/`MAGPIE_CAPY_WORKSPACE`/`MAGPIE_CAPY_DEVICE_ID` 时，按 magpie 请求头 `x-magpie-work-dir` 自动匹配 Capy 项目与设备工作区：读取 `/projects` 与 `/devices`，用最长目录前缀匹配本机已链接的文件夹，再按仓库（或项目名）匹配项目，优先选择已连接的本机桌面端设备并发送 `linked` 工作区；匹配不到时退回无项目线程。设置 `MAGPIE_CAPY_PROJECT_ID` 时走桌面端的项目端点 `POST /app/orgs/{orgId}/projects/{projectId}/jams`，不设时走无项目端点；固定环境变量仍可覆盖自动模式。`promptVariant` 默认不发（桌面端默认 `default`），需要时可用 `MAGPIE_CAPY_PROMPT_VARIANT=minimal` 显式尝试。生产版 0.13.1 不发送 `deviceGrant`，本插件同样不实现。
-- **无头设备隧道** —— WebSocket 握手带 `x-capy-device-sso-refusal: 1`；hello 使用 `clientVersion: "desktop 0.13.1"`、`desktop: true`、持久化 `installId` 与本机 `hardware` 信息（Windows 下探测 `formFactor`/`vendor`/`model`/`modelIdentifier` 及 CPU/内存/OS）；配置 `linked` 工作区时会在 hello 与 `workspaces-changed` 上报该目录，并把机器工具根目录切到该目录；支持 `session-config`、`workspaces-changed`、`ready`、`ping`/`pong` 与 10 秒客户端 ping。
+- **无头设备隧道** —— WebSocket 握手带 `x-capy-device-sso-refusal: 1`；握手与 hello 共用探测版本，初始为 `clientVersion: "desktop 0.14.1"`、`desktop: true`、持久化 `installId` 与本机 `hardware` 信息（Windows 下探测 `formFactor`/`vendor`/`model`/`modelIdentifier` 及 CPU/内存/OS）；配置 `linked` 工作区时会在 hello 与 `workspaces-changed` 上报该目录，并把机器工具根目录切到该目录；支持 `session-config`、`workspaces-changed`、`ready`、`ping`/`pong` 与 10 秒客户端 ping。
 - **账号暂停识别与退避** —— 识别 Capy 的 `capy/AccountSuspended`（App 层 403）：明确提示登录仍有效但账号被暂停，不标成登录失效；设备隧道被拒时先探测 `/app/me`，确认暂停后不重新配对，并按账号退避 60 秒再试。
 - **OpenAI 兼容层** —— `/models`、`/chat/completions`、`/responses`、原生 SSE 归一化、工具调用前缀嗅探与严格 JSON 信封、图片/PDF 附件上传、请求体 2MB 上限。流式工具调用在 reasoning 之后以 `tool_calls`/`function_call` 输出；非工具 JSON 文本在首键不是 `tool_calls` 时立即透传；SSE 响应带 `x-accel-buffering: no` 与 `no-transform`，避免中间层缓冲首字。`/responses` 支持字符串/数组 `input`、`instructions`、`function` 工具与 `tool_choice`、`reasoning.effort`、`previous_response_id`、`conversation`/`metadata`/`prompt_cache_key` 会话键；非流式返回 `response` 对象，流式输出 `response.created`/`response.output_text.delta`/`response.reasoning_summary_text.delta`/`response.function_call_arguments.delta`/`response.completed` 等事件，工具调用映射为 `function_call` 输出项。工具桥把请求里的工具定义拼进提示词，并明确要求模型只使用这些工具、不直接调用 Capy 内置工具（即使客户端工具同名也走 JSON 信封；`message_user` 是唯一允许原生调用的 Capy 工具）；提示词禁止把 `message_user` 放进 JSON 信封，流式路径还会清洗正文后的 `message_user` 信封（正文已输出则丢弃，只有信封则还原 `state: "final"` 文本），避免 JSON 混进最终回答。请求侧也会在发给 Capy 前清洗 assistant 历史里的 `message_user` 信封（只清 assistant 文本，保留 `toolCalls` 与非文本 part），避免旧历史把坏格式带回 prompt。模型返回 JSON 信封后由 opencode/magpie 执行，权限、MCP、子代理与技能管理仍走客户端。模型调用 Capy 原生设备工具时，插件走 hold/settle 工具桥：无头设备隧道挂起 `/v1/invocations`，按客户端声明的工具名/别名/关键词/`execute` 兜底映射成 `tool_calls` 返回（`bash`/`read`/`write`/`edit`/`apply_patch`/`file_read`/`file_write`/`mcp_call` 参数按客户端 schema 映射）；下一轮客户端回传 `role: tool` 结果后，插件把结果整形为 Capy 设备 handler 的真实 schema 并回填给挂起的调用，同一个 jam 继续执行，不再 `interrupt` 线程或丢弃复用绑定。`tool_choice=none`、指定工具不匹配、`parallel_tool_calls=false` 的第二个调用、缺少必需参数或客户端未声明可承接工具时返回明确的失败结果；等待超时自动失败 pending、保留线程映射并 `interrupt`（重试复用同一 jam）。`execute` 仍是云端工具，其内部 `tools.capy.bash` 等设备调用会被 hold 并映射到客户端声明的 `execute` 代码（`tools.capy.*` 改写为客户端 `tools.*`）；非设备工具（如 `wait`/`websearch`）保留延迟回退转换并遵守 `tool_choice`。工具桥请求期间无头设备隧道会拒绝该线程未声明的原生机器工具（`worktree_ensure`/`worktree_list` 除外），并返回要求改用客户端工具的提示。
 - **额度与目录** —— 余额、Token、无头设备三条额度窗口；登录后跟随 Capy 账号目录上下架；免费模型只按厂商声明。
@@ -35,7 +35,7 @@
 
 ## 模型
 
-**Anthropic / OpenAI / Google / DeepSeek / Z.ai / xAI / Mistral / Meta / Qwen / Xiaomi** 等发行商的模型在静态快照中；登录后以 Capy 账号实际目录为准。
+**Anthropic / OpenAI / Google / DeepSeek / Z.ai / xAI / Mistral / Meta / Qwen / Xiaomi** 等发行商的模型在静态快照中；登录后以 Capy 账号实际目录为准。插件按模型和计费渠道向 Magpie 提供上下文窗口。例如 GPT-5.6 Sol 使用 Codex 订阅时为 400K，使用 Capy 点数或 GitHub Copilot 时为 1.05M。
 
 | 发行商 | 代表模型 | 说明 |
 |---|---|---|
@@ -45,7 +45,7 @@
 | Z.ai | `zai/glm-5.3-flash-ads` | 免费广告模型 |
 | Particle | `particle/particle-1` | 厂商声明免费 |
 
-免费模型只按厂商声明：`particle/particle-1`、`zai/glm-5.3-flash-ads`、`deepseek/deepseek-v4.1-flash-ads`。模型目录随时上下架，完整列表以应用内 `magpie plugin list` 为准。
+插件按 Capy 公布的清单标记免费模型。广告版仅供支持地区的 Capy 网页和桌面应用使用。[Capy 模型与价格](https://docs.capy.ai/models-and-pricing)
 
 ---
 
@@ -145,7 +145,7 @@ npm pack --dry-run
 
 **为什么 `bash` 工具不可用？** 默认已启用 `full`（含 `bash`）；如果被禁用，检查是否设置了 `MAGPIE_CAPY_MACHINE_TOOLS=files` 或 `off`。`full` 会允许远端下发任意 shell 命令，请自行评估风险。
 
-**为什么模型列表和 Capy 网页不一样？** 未登录或目录拉取失败时使用 62 条静态快照 + 2 条免费广告模型；登录后跟随账号实际目录。
+**为什么模型列表和 Capy 网页不一样？** 未登录或目录拉取失败时使用 77 条静态快照 + 2 条免费广告模型；登录后跟随账号实际目录。
 
 **realtime 连接失败会怎样？** 如果还没收到任何文本（包括 realtime 未产出文本就结束），插件会自动回退公共 API SSE；如果已经输出部分文本后连接断开，会直接报错并中断线程，避免重复内容。连续连接失败会退避 60 秒；也可以设置 `MAGPIE_CAPY_REALTIME=0` 始终走公共 SSE。
 

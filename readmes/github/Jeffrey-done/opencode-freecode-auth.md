@@ -132,6 +132,15 @@ node test/translate.test.mjs   # 翻译层 / DPoP / 指纹单测
 - 网页端额度实测：17 条极简任务累计 617K tokens，每日额度仍显示 100%
   （官网不公布每日 token 数，百分比取整显示）。
 
+## 更新记录
+
+- v0.1.7（2026-12-28）：修复输入 token 统计恒为 0——上游 `message_start` 的 usage 恒为 0，真实输入只在 `message_delta.usage` 里补报；现从所有事件帧捕获 usage 并计入缓存读写，magpie 的 usage 记录能拿到真实 in/out。新增每日用量统计：按本地日期累计输入/输出/请求数（分模型）落盘 `~/.config/magpie/freecode-usage-stats.json`，`usage()` 附带今日汇总 `today`。
+
+- v0.1.6（2026-12-28）：学习同类插件（nircikt/magpie-freecode、DaBinBinah/freecode-bridge、xpse001/freecode-proxy）的公开做法：① 版本门自愈——遇 409 `client_update_required` / 403 `desktop_client_required` 自动从官方 release channel 拉最新桌面版号并重试；桌面版头升 rc.2042。② 401 会话恢复——自动续期重发一次，续期单飞防重复消耗 refresh token。③ 账号 turn 名额登记/续期/归还，与桌面端一致。④ 重试扩到 529 overloaded / 503，认 retry-after 头，额度耗尽不重试。⑤ 本地并发队列（2 路排队）。⑥ funded-models 模型目录发现，新模型自动出现。⑦ 额度 ≥90% 预警。
+
+- v0.1.5（2026-12-28）：① 客户端未指定 max_tokens 时默认给满 32768——服务端思考 token 计入输出额度但不下发，旧默认 8192 写大代码会被思考吃光、正文为空或截断（实测 16000 上限时正文 0 字）。② 账号级限速 429 `model_rate_limited` 自动按服务端明示秒数等待重试（最多 3 次、带抖动），多端共用同一账号突发撞限速时不再直接报错。
+- v0.1.4（2026-12-27）：服务端新门 `desktop_client_required`，推理请求改用桌面端引擎 UA 放行；桌面版本头升 rc.2039；浏览器登录等待放宽到 15 分钟。
+
 ## 已知限制
 
 - freecode 仍是 rc 版，协议随时可能变；插件的客户端版本头可在

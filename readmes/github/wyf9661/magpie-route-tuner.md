@@ -125,6 +125,9 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
 - **额度不够一次调用就暂停路由（供应商保持启用）**：per-provider 阈值 = 该站近期单次调用成本（`(in + out + cache_read×0.1 + cache_write×1.25) × 倍率 / 500000`，下限 $0.02），临时额度 `available` 低于它时对 `quotas.json` 的 nativeProvider 站执行 `magpie provider models <pid> none`（magpie 原生的 Select none；供应商列表上显示「仅看用量」）。**不关供应商**：卡片照常启用、余额与用量照常刷新，但它的所有模型不算 served —— 不列出、不进任何路由组/回退、也不被 `provider/model` 直连命中，所以不再发请求、不扣永久额度。暂停记录含暂停前的模型选择与 `edited`，记在 `state.tempQuotaPaused`，命令成功后立即落盘。
   - 恢复时按暂停前记下的模型选择还原（`all` / `best` / `free` / 原来的命名列表）；条件是读到新鲜的「临时额度」读数 `>= 暂停前算出的阈值`。provider 一直启用，usage 卡照常刷新（约每分钟），不需要定时唤醒。
   - 只接管本插件自己按成「仅看用量」的 provider：人工把模型选回来（`noModels` 不再是 true）或被人工 off → 放弃接管并清账（不看 `edited`，别的操作顺手保存 provider 不会让站永远停在仅看用量）；人工 off、人工 Select none 的站不接管；provider 自带 `match` 图案的站不接管（magpie 存盘时会清掉 NoModels，Select none 对它不生效，只记一次跳过原因）；`providers.json` 读不到时整轮跳过、不清记录；newapi-checkin 自己管的 tempQuota 站不碰。`stopRouting: false`（或 `stopUsd: 0`）关闭暂停路由并还原本插件暂停的站。还原保存的模型列表时，含 `+/-` 开头或 `none/best/free/all` 关键字的走 `provider set models=a,b`，避开 `provider models` 的增删/关键字语义。旧版 `state.tempQuotaOff` 仅当 `edited` 一致时 `provider on`，否则放弃接管。
+  - 暂停记录要在 provider 记录的变动里活下来：插件卸载/改名时 magpie 会把只有 picks 的记录收进 `providers.json.pluginLeft`（重装时按包名认领，包名变了就认不回），`providers.json` 里会连续几轮看不到它，但 provider 还在组里被路由。此时不清暂停记录（magpie 没记过晚于暂停时间的删除，且 `pluginLeft` 里有它、或它仍在 `magpie groups` 的成员里、或还没连续缺失 12 轮），保留并留一次日志；magpie 记了更晚的删除（用户删了它）→ 立即清；连续 12 轮找不到且不在 `pluginLeft`/组里 → 也清；清时一定打日志。**记录消失过又回来、模型是全暴露**（插件重装重建了 provider 记录，不是人工把模型选回来）→ 若没有新鲜读数证明临时额度已回到阈值以上，就重新 `provider models <id> none` 按回仅看用量，别让它带着全模型被调；这一步失败或 `noModels` 没置上时保留「曾离开」记号，下一轮继续重按，不会退化成「人工已恢复」而清账（重按成功时刷新记录里的 `at`）。组里有、`providers.json` 里没记录（插件 provider 没选过模型）的站也能按上。
+  - 日志窗口不可用（坏行、超出预算或读取期间被改写）时：本轮跳过打分、权重写入和临期置顶；不因日志无效新暂停任何临时额度站。已有的 `costUnknown` 暂停记录继续保留（不会被配置的兜底阈值放行），直到有效日志回来重新算出真实单次成本阈值，再按新阈值判断是否恢复；有效的空日志/首轮没有历史不算失败，仍按 `STOP_FLOOR` 处理，不盲停。
+  - 组权重被人工在 magpie 里改过时：本轮只记录 `weight-conflict` 并保留人工权重（不写入），同时把 live 的 routing/stays/weights 采纳进 `applied` 作为新基线，下一轮正常重新打分评估，不会每轮重复冲突。
   - `scoreGroup` 的 `depletedTemp` 仍把该站权重压到 minWeight 作第二道闸。
 - `newapi-checkin` 采集签到/grants 并管理自己 tempQuota 站的 `off`；nativeProvider 站的临时额度暂停路由与恢复由 route-tuner 负责；组配置始终由 `route-tuner` 写。
 
@@ -203,9 +206,8 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
 ## 上下文极限是本地状态
 
 `onProvider`（moejs middleware）压顶用的每站每模型上下文极限存在 `tuner-limits.mjs`——**本地状态，gitignore，不进仓库**。`plugin update` 会把它删掉（仓库里没有），但：
-- middleware 用**静态 import**；仓库提交空 stub，文件不在也不会编译失败。首轮没有快照时不压顶，hooks 写回后 bump `tuner.gateway.js` 的 mtime，触发 middleware 重编译；
-- Bun 侧 hooks 每轮（和加载时）把学到的极限及上下文开关写回这个文件，值或开关变了就 bump mtime；
-- Pirten 的“当前会话上下文已接近 250K 上限”会学习为该站模型 `250000` 上限并回写 Magpie context；“当前会话已达 100 轮上限”不会误记成模型上下文窗口。会话级新会话隔离由 Magpie 核心处理，route-tuner 不全局摘站。
+- middleware 用**动态 import**，文件不在也能编译（不再 "didn't load"），首轮 onProvider 拿不到就空着不压顶；
+- Bun 侧 hooks 每轮（和加载时）把学到的极限写回这个文件，值变了就 bump `tuner.gateway.js` 的 mtime → middleware stamp 变 → 下次请求重编译拿到新极限。
 
 ## 验证与观测
 

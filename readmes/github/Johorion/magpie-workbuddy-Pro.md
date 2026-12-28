@@ -1,5 +1,7 @@
 # WorkBuddy 双端（@johorion/magpie-workbuddy）
 
+安装：`magpie plugin add github:Johorion/magpie-workbuddy-Pro`
+
 一个包两个供应商：`workbuddy` = 国内版（copilot.tencent.com，5.12.3），`workbuddy-ai` = 国际版（www.workbuddy.ai，5.12.4）。登录方式：浏览器 / 桌面 / API Key；含登录续期、每装机设备身份、X-Trace-ID、qimei36 与请求节流。
 
 国际版（www.workbuddy.ai / 5.12.4，CLI 2.181.0）。登录方式与社区版一致（浏览器 / 桌面 / API Key），含 access token 到期自动续期（POST /v2/plugin/auth/token/refresh）。

@@ -22,13 +22,17 @@
 
 ## 模型
 
+登录后，插件会读取账号的免费模型目录，补充新模型并更新显示名称。目录暂时不可用时仍会列出以下内置模型和本地配置。选择新模型时，插件会把对应的模型 ID 传给上游。
+
 | magpie 模型 | 上游 | 说明 |
 |---|---|---|
 | `freecode/free` | DeepSeek 4.1 Flash 12-14 | 默认免费模型，每日共享额度 |
 | `freecode/muse-ember` | Muse Ember 1.1 | 每日共享额度 |
 | `freecode/gemini-neon` | Gemini Helium | 限时促销额度 |
 
-上下文 200K、输出 32K，支持工具调用与思考（reasoning）流式输出。
+插件为 DeepSeek 声明 1M 上下文，另外两个内置模型为 200K，最大输出均为 32K。实际可用长度以上游为准。支持工具调用和思考内容的流式输出。
+
+Muse Ember 和 Gemini Helium 在部分地区不可用。若返回地区限制 403，可改用 `freecode/free`。额度有剩余也可能遇到地区限制。
 
 ## 安装
 
@@ -44,14 +48,13 @@ magpie plugin add ./freecode-bridge
 magpie plugin login freecode
 ```
 
-两种登录方式：
+提供三个登录选项：
 
 1. **设备码登录（推荐）**——终端给出激活链接与设备码，在任意浏览器打开
    [freecode.sh/activate](https://freecode.sh/activate) 登录自己的 freecode
    账号并输入设备码。适合 magpie 跑在服务器/VM、浏览器在另一台机器的场景。
 2. **设备码登录（复制链接）**——同上，但 magpie 不自动打开浏览器，
-   你自己复制链接到想用的浏览器/账号里打开。多账号时用这个，
-   不会被弹到已登录的那个窗口。
+   适合需要自己选择浏览器或浏览器配置文件的情况。
 3. **浏览器登录（PKCE）**——本机起 loopback 回调，浏览器完成 Google / GitHub
    OAuth 后自动回到 magpie。
 
@@ -63,19 +66,29 @@ magpie plugin login freecode
 node login-once.mjs   # 打印激活链接，授权后自动保存
 ```
 
-登录态（access/refresh token + DPoP 私钥）只存本机 magpie 配置目录，
-插件会自动提前 5 分钟续期。
+脚本会在终端打印链接和设备码，目录可写时还会生成 `login-url.txt`。首次运行会创建配置文件，已有配置会先备份到同目录的 `plugin-auth.json.bak-freecode`。备份也含登录凭据，请勿分享。
+
+登录态（access/refresh token + DPoP 私钥）保存在本机 magpie 配置目录。插件向宿主声明提前 5 分钟续期。若请求仍收到 401，插件会尝试续期并重发一次，并发请求共用续期结果。
+
+如果设备授权被拒，请先在 [freecode 网页端](https://freecode.sh/app) 完成注册和首次设置，再申请新的设备码。
 
 ## 使用
 
 登录后在 magpie 里给 agent 选 `freecode/free` 即可。验证：
 
 ```bash
-magpie providers            # freecode ● signed in · 3 of 3 models
+magpie providers
 magpie provider test freecode
+magpie quota freecode
 ```
 
-并发上限 2（上游有 `model_account_concurrency_limited`）。
+额度页分别显示每日免费额度和 Gemini 促销周额度的已用百分比，以及上游提供的重置时间。一项查询失败时，另一项仍会显示。
+
+### 多个任务同时运行时
+
+- 每个插件实例最多同时处理 2 个推理请求，更多请求按顺序等待。取消排队中的任务后，它不会再发给上游。
+- 遇到并发繁忙或临时服务故障时，插件最多重试 2 次。服务端建议等待超过 20 秒、额度耗尽或地区受限时，直接返回错误。流式输出开始后不会自动重发。
+- 同一个 Magpie 会话沿用同一个对话标识。长回复会定期续约，完成、中断和取消时都会请求释放名额。
 
 ## 协议来源
 
@@ -127,7 +140,7 @@ IOPlatformUUID，Windows 读 MachineGuid），installation id 与桌面端共用
 单文件 ESM，无第三方依赖、无构建步骤，Node ≥ 18。
 
 ```bash
-node test/translate.test.mjs   # 翻译层 / DPoP / 指纹单测
+npm test   # 离线测试，无需账号，不消耗额度
 ```
 
 改完本地目录后在 magpie 里 off/on 插件或重启网关生效。
@@ -145,7 +158,7 @@ node test/translate.test.mjs   # 翻译层 / DPoP / 指纹单测
 
 - freecode 仍是 rc 版，协议随时可能变；插件的客户端版本头可在
   options 里覆盖：`{ "version": "0.1.0-rc.2035" }`。
-- 每日额度只显示百分比（上游 `/api/workspace/usage` 的 usedRatio），插件在 magpie 里显示每日额度与 Gemini 促销额度的已用百分比和重置时间。
+- 上游提供额度百分比，无法换算成确切的剩余 token 数。
 - 数据授权：freecode 账号的 Data licensing 默认开启，建议在
   freecode 设置里关闭后再用插件跑真实代码。
 

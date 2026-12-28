@@ -69,6 +69,7 @@ MiniMax Code 的访问令牌几小时一换、由刷新令牌自动续期，登�
 | 今日消耗 | `credits-daily.json` 的 `days[今天]` |
 | 手动签到结果 | `allkit-minimax-checkin.json`、`allkit-provider-checkin.json`（本插件发起后记录，同名账号按当天覆盖展示） |
 | 保活状态 | `allkit-provider-keepalive.json`（本插件按 tick 自检后写，不含令牌） |
+| 掉线（需重新登录） | `logins.json` 的 `lapsed`（Magpie 写的）；WorkBuddy 的掉线时刻取社区插件状态文件里的厂商拒绝时间，取不到才用 `allkit-lapsed.json` 里记的首次发现时间 |
 
 ## 常见问题
 

@@ -1,78 +1,169 @@
 # magpie-bili-guard
 
-一个常驻在 Magpie 插件宿主里的**后台看门狗插件**（基于 OpenCode 插件接口运行，不注册 provider、不改写任何请求体）：定时探测本机 billion-context（bili）代理端口是否在监听，当端口持续返回 `ECONNREFUSED`（无进程监听）时，自动以脱离父进程的方式把 `bili` 代理拉起来。
+Magpie 的 **bili 统一治理插件**。它把原先分散的端口看门狗与 Claude Code 子代理隔离 shim 收敛到同一个插件、同一个本地端口和同一套运维入口中，并为后续 bili 兼容性问题提供标准补丁扩展点。
 
-## 为什么需要它
+当前版本：**0.2.0**。
 
-当客户端（如 Claude Code、cc-haha）的 `ANTHROPIC_BASE_URL` 指向本地 bili 代理（例如 `http://127.0.0.1:18789/bili/http://127.0.0.1:3425`），而 bili 的代理进程因进程树清理、异常退出等原因被杀掉时，客户端会直接报 `API Error: Unable to connect to API (ECONNREFUSED)`。
+## 能力
 
-这种失败发生在**客户端连接 bili 的阶段**，请求根本到不了 Magpie，因此普通的 Magpie 网关中间件（`onRequest` 等请求钩子）无法拦截或修复它。本插件作为后台插件常驻在 Magpie 的插件宿主中，用定时器在带外（out-of-band）检测并恢复 bili 代理端口。
+1. **bili 进程看门狗**：探测 bili lane 端口；连续明确 `ECONNREFUSED` 后以 detached 方式拉起 bili。
+2. **Claude Code 子代理会话隔离**：主对话保持原会话；每个子代理派生稳定且互不相同的 `${parent}|sub:<hash>` 会话键，避免并行子代理污染主对话 ACP ref/fold 状态。
+3. **MCP 工具归属路由**：持久化 `tool_use.id -> sessionKey` 与唯一 witness；子代理调用 `compress` / `acp_status` 时精确路由到自己的会话，不落回主会话。
+4. **统一生命周期**：Magpie 插件宿主内运行是主模式；Magpie 未运行时可由同一代码以 standalone 恢复模式启动。两者通过健康端点互斥，不会重复监听。
+5. **统一观测与回滚**：`status`、`doctor`、`ensure`、`stop`、`revert` 均来自本插件。
 
-## 默认行为
+不修改 bili 安装包源码，不改变 `codeFingerprint`，不切换模型，不改写 `DISABLE_AUTO_COMPACT` 或 `CLAUDE_CODE_SUBAGENT_MODEL`。
 
-- **监控端口**：默认读取 `~/.local/state/billion-context/port-zone.json` 中 `lanes.claude` 的端口号；读取不到时回退到 `18789`。
-- **探测策略**：每 `10s` 对 `127.0.0.1:<port>` 做一次 TCP 连接探测（超时 `1.5s`）：
-  - 能连上：正常，不做任何操作，并重置失败计数。
-  - 明确 `ECONNREFUSED`：连续 `2` 次（默认约 20 秒）后才判定为已停止，避免在 bili 自身正常重启的几秒窗口内误启第二个实例。
-  - 连接超时或其他错误：视为“端口可能正忙”，**不拉起**，避免产生重复实例。
-- **拉起方式**：执行 `node <bili dist/index.js> start --port <端口>`，使用 `detached: true` + `windowsHide: true` 并 `unref()`，使其不随本插件宿主或普通客户端退出而被带走。同一端口冷却 `60s` 内最多尝试拉起一次，拉起后最多等待 `20s` 确认端口恢复监听。
-- **退出语义**：正常关闭 Magpie 时，已经拉起的 bili 代理会继续保留运行；如果对 Magpie 强制做整个进程树终止，新拉起的子进程可能一并结束，下次 Magpie 启动后会由本插件重新检测并拉起。
+## 拓扑
 
-## 环境要求
+```text
+Claude Code / MCP
+      |
+      v
+127.0.0.1:18790  magpie-bili-guard
+      |           ├─ watchdog（带外）
+      |           ├─ HTTP transport（带内）
+      |           └─ patch registry
+      v
+127.0.0.1:18789  billion-context (bili)
+      |
+      v
+原上游 /bili/<upstream>
+```
 
-- Windows（路径与进程隐藏逻辑按 Windows 设计）。
-- 本机已安装 Magpie，并已安装 `billion-context`（默认在全局 npm 目录 `%APPDATA%\npm\node_modules\billion-context` 查找；非默认位置可通过 `biliScript` 选项指定）。
-- 本机有 Node.js（默认从 `PATH` 查找 `node.exe`，可通过 `nodeExe` 选项指定绝对路径）。
+## 运行模式
 
-## 安装与管理
+- **plugin**：Magpie Bun 插件宿主加载 `index.mjs` 后启动。全局单例保证热重载/重复加载不重复开端口、不重复定时器；活动 SSE 连接和内存映射保留。
+- **standalone**：`cli.mjs start` 或 SessionStart 的 `ensure` 在端口无健康实例时启动。用于 Magpie 未运行或插件宿主退出后的恢复。
+- **external adoption**：插件加载时若发现同一服务已在 standalone 模式健康运行，则直接采用，不再创建第二个监听器。
 
-在 Magpie 的插件页搜索 `magpie-bili-guard` 安装，或使用 Magpie CLI：
+`ensure` 只识别本插件健康端点；若端口被其他服务占用，会明确失败并拒绝替换，不会误杀外来进程。
+
+## 安装与 Claude 接入
+
+Magpie 插件：
 
 ```powershell
 magpie plugin add magpie-bili-guard
-magpie plugin list --json
-magpie plugin off magpie-bili-guard
-magpie plugin on magpie-bili-guard
-magpie plugin rm magpie-bili-guard
+# 本机开发目录也可直接加载：
+magpie plugin add D:\agent_workspace\magpie-toder\magpie-bili-guard
 ```
 
-安装后自动开始后台监控，无需配置 provider 或改写客户端路由；原有指向 bili 的 `baseUrl` 保持不变即可。
+Claude Code 的 SessionStart 钩子：
 
-## 状态文件
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node <插件目录>/session-start-hook.mjs --magpie-bili-guard"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
 
-运行状态默认写入 `~/.cache/magpie/bili-guard/status.json`，包含：
+该钩子会：
 
-- `lastTickAt`：最近一次后台探测的时间（确认插件是否在正常心跳）；
-- `ports.<端口>.lastProbe`：最近一次探测结果（`open` / `refused` / `unknown`）；
-- `ports.<端口>.healCount`、`lastHealAt`、`lastHealOk`、`lastHealNote`：拉起的次数与最近一次结果。
+1. 原样执行 bili 官方 `claude-native-bootstrap.js`；
+2. 确保本插件运行时健康；
+3. 仅在健康成功后，把 `ANTHROPIC_BASE_URL` 与 `mcpServers.bili.env.BILI_MCP_PROXY` 钉到 guard 端口；
+4. 清理重复的 bili 原生钩子和旧 `bili-subagent-shim` 钩子，保留其他无关钩子。
 
-## 可选配置
+若 ensure 失败，保留 bili 官方写回的直连兜底，不会把 Claude 指向一个不健康的 guard 端口。
 
-通过 Magpie CLI 的 `plugin options` 传入 JSON 配置（修改后插件重新加载时生效）：
+## 常用命令
 
 ```powershell
-magpie plugin options magpie-bili-guard '{"ports":[18789],"intervalMs":10000,"graceFails":2,"cooldownMs":60000,"healTimeoutMs":20000}'
+node <插件目录>/cli.mjs ensure
+node <插件目录>/cli.mjs status
+node <插件目录>/cli.mjs doctor
+node <插件目录>/cli.mjs stop
+node <插件目录>/revert.mjs
 ```
 
-支持的字段：
+HTTP 观测：
+
+- `GET /__bili-guard/health`：本地运行时健康与身份。
+- `GET /__bili-guard/status`：完整状态、补丁计数、工具映射规模、看门狗状态。
+- `GET /__shim/status`：旧 shim 状态路径兼容别名。
+- `GET /__bili/health`：透传上游 bili 健康检查。
+
+状态目录默认：`~/.cache/magpie/bili-guard/`
+
+- `status.json`：看门狗与运行时摘要。
+- `guard.log`：运行日志，超过 5 MB 轮转为 `.1`。
+- `tool-map.journal.jsonl`：工具归属持久化日志，启动时重建并压实。
+- `tool-map.snapshot.jsonl`：关闭时快照。
+
+首次使用默认状态目录时，会非破坏性复制旧 `~/.local/state/bili-subagent-shim/tool-map.journal.jsonl`。
+
+## 配置
+
+插件 options 或 `BILI_GUARD_CONFIG` JSON 文件：
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
-| `ports` | `port-zone.json` 的 `lanes.claude`（回退 `18789`） | 要监控的端口数组；留空时恢复按 zone 文件自动读取 |
-| `intervalMs` | `10000` | 探测间隔（毫秒） |
-| `graceFails` | `2` | 连续多少次 `ECONNREFUSED` 才触发拉起 |
-| `cooldownMs` | `60000` | 同一端口两次拉起尝试之间的最小冷却时间（毫秒） |
-| `healTimeoutMs` | `20000` | 拉起后等待端口恢复监听的最长时间（毫秒） |
-| `biliScript` | 自动查找 `%APPDATA%\npm\node_modules\billion-context\dist\index.js` | `billion-context` 的 CLI 入口 `index.js` 绝对路径 |
-| `nodeExe` | 自动从 `PATH` 查找 `node.exe` | Node.js 可执行文件绝对路径 |
-| `statusFile` | `~/.cache/magpie/bili-guard/status.json` | 状态文件写入路径 |
+| `port` | `18790` | guard 监听端口 |
+| `targetPort` | zone 的 claude lane，回退 `18789` | 上游 bili 端口 |
+| `ports` | `[targetPort]` | 看门狗监控端口数组 |
+| `intervalMs` | `10000` | 看门狗探测间隔 |
+| `graceFails` | `2` | 连续 ECONNREFUSED 次数阈值 |
+| `cooldownMs` | `60000` | 同端口拉起冷却 |
+| `healTimeoutMs` | `20000` | 拉起后等待监听超时 |
+| `watchdogEnabled` | `true` | 是否启用进程看门狗 |
+| `patches.claudeSubagentIsolation` | `true` | 是否启用子代理隔离补丁 |
+| `stateDir` | `~/.cache/magpie/bili-guard` | 状态目录 |
+| `maxBodyBytes` | `96 MiB` | 请求体缓冲上限 |
+| `maxToolEntries` | `200000` | 工具 ID 映射上限 |
+| `witnessTtlMs` | `7200000` | witness 有效期 |
 
-也可以通过环境变量 `BILI_GUARD_CONFIG` 指向一个包含上述字段的 JSON 文件（插件选项 `plugin options` 的优先级高于该文件）。
+监听端口、host、stateDir 变更需要重启运行时；其他看门狗参数可随插件重载更新。
 
-## 适用边界
+## 后续 bili 问题如何追加
 
-- 只负责把“已停止监听”的 bili 代理端口重新拉起来；**不会**把配置错误的客户端地址改成 bili，也不负责解决客户端本地预检拦截（`Prompt is too long` 但请求根本没发出的情况）。
-- 若 bili 代理进程还在监听但自身内部逻辑异常（假死但仍接受 TCP 连接），TCP 探测会认为端口存活而不重启——这是有意保守的设计，避免误杀正在处理请求的代理。
+新增补丁只放入 `patches/` 并在 `patches/index.mjs` 注册，复用现有 HTTP transport、日志、状态、生命周期和测试框架。不要为每个问题新增独立代理进程或端口。
+
+详见：
+
+- [架构说明](docs/architecture.md)
+- [补丁开发规范](docs/patch-development.md)
+
+## 测试
+
+```powershell
+npm test
+# 若 PATH 中有 bun：
+npm run test:bun
+```
+
+本机 Magpie 自带 Bun 也可显式执行：
+
+```powershell
+& "$HOME/.cache/magpie/bun/1.5.0/magpie-bun.exe" test/integration.mjs
+```
+
+测试覆盖：主对话透传、并行子代理隔离、跨轮次稳定、SSE 分片、JSON 响应、MCP 精确路由、journal 重启恢复、客户端取消、插件热重载、活动流保留、端口互斥、看门狗拉起、SessionStart 收敛与回滚。
+
+## 回滚
+
+```powershell
+node <插件目录>/revert.mjs
+```
+
+恢复 Claude 聊天与 MCP 直连 bili，移除 guard/旧 shim SessionStart 钩子，恢复 bili 原生 bootstrap 钩子，并且只停止能确认属于本插件的运行时。已运行 Claude 会话需重启后读取新配置。
+
+## 边界
+
+- TCP 探测只处理明确停止监听；超时或假死不自动杀 bili，避免误伤长请求。
+- 关键会话/工具路由补丁异常时显式失败，不静默退回主会话。
+- Magpie 插件宿主整体退出会带走 plugin 模式监听器；下次 Claude SessionStart 的 `ensure` 会以 standalone 模式恢复。
+- 本插件不修复已经变成 DEAD 的历史 ref；旧会话仍需避免重试 DEAD 范围或新开会话。
 
 ## License
 

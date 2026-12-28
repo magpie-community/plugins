@@ -7,9 +7,11 @@
 ## 登录与旧站接入
 
 - **站点账号 + 密码**：按站点要求加密登录；密码只用于当次交换，不保存在 Magpie auth、插件配置、备份或日志中。
-- **AT + 用户 ID**：在该站点 provider 中以已配置站点地址和用户 ID 登录，不能把它改绑到别的站点/用户。两种账号登录方式都会核对身份，并从本站已有启用模型令牌中同步推理 key。
+- **AT + 用户 ID**：在该站点 provider 中以已配置站点地址和用户 ID 登录；每个站点可以挂多个用户身份，用户 ID 不复用其它站点配置，也不会把已有账号改绑到别的站点。面板账号登录会核对身份，并从本站已有启用模型令牌中同步推理 key。
+- **模型 API Key 直连**：直接填入站点签发的 NewAPI 模型 key（复用 `modelKey` 的 key 字母表与 `sk-` 归一化，不另造站点专属格式，也不允许使用站点管理 AT）；只读 `/v1/models` 验证可用目录，不调用面板余额、令牌列表、签到或刷新接口。直连账号没有余额/临时额度，原生签到返回非错误的 `inactive`（不参与）。
 - 首次账号登录有多个启用令牌时，必须填已有令牌 ID；重新登录会优先沿用本站该账号上次已核验的 token ID，并再次确认它仍启用且归属相同用户。插件只读取现有令牌，不创建 token、不改令牌组、不改绑旧 provider key。
-- 每个站点只保留站点账号登录（密码或 AT + 用户 ID），`auth.single = true`；不再提供“独立 API key”登录、`keyOnly` 账号或“查看 API key”操作。
+- 站点 provider 使用 `auth.single = false` 承载多个账号：同站可混合多个面板用户与多个直连 key。账号身份由站点+用户（面板）或站点+key（直连）决定，`auth.same` 据此保守判重：相同标签、不同 key 永不合并，同一 key/用户重复登录幂等；单个账号登出只影响该账号。同站额外面板账号只继承站点级签到策略（`checkinSite`、`checkinFormat`、`checkinTime`、`checkinTimeZone`），不继承主账号的 `checkinCookie`/`checkinUsername`/`checkinPassword`、管理 AT、token 选择或推理 key。
+- 仅建直连站点时，`accounts.json` 只新增可选 `directSites: [{providerId, name, siteUrl, enabled?, routeEnabled?, proxy?}]`；不写 `providers.json`、不改已有供应商 ID 与 picks。站点 URL 与 effective provider ID（含 `newapi` 旧别名）仍唯一的约束覆盖 `accounts` 与 `directSites`：已有面板站点时只能从该 provider 行添加 key，不能重复注册同一站点。内部 hub 模块支持查看、改名、停用、配置站点级代理和删除直连站点，但插件未提供这些操作的独立管理界面或 RPC 入口；删除站点前需先在 Magpie 中登出绑定到该站点的宿主登录记录，仍有绑定登录时 hub 拒绝删除且不改写 `plugin-auth.json`。旧站点在 `accounts.json` 中的记录结构与 provider ID（含 `newapi` 唯一旧别名）保持不变，无需数据迁移；升级后新增的同站额外身份只保存在宿主 `plugin-auth.json` 中。
 - 账号登录后由插件从本站已有启用模型令牌中确认推理 key，供该站点 provider 使用；普通用量读取和配置回读不展示完整 key 或 AT。
 - 对已有 19 个站点，可从 Magpie 的 **Import accounts from a file** 挑选 manager 生成的无凭据站点清单。已登录的站点账号会被保留；其余站点只导入本地引用，不复制管理 AT 或模型 key，之后须在各站 provider 中单独登录。缺少唯一 key、身份冲突或旧绑定不明时 fail closed。
 - 若旧 `newapi` provider 下**恰有一个**可与配置站点唯一匹配的登录，那个站点暂时保留 provider ID `newapi`（显示站点自己的名字），以保持旧路由组前缀仍指向同一站点；其他站点以自己的站点 ID 注册。旧聚合登录已落在多个站点或身份对不上时，插件拒绝自动分配，不猜测路由归属。

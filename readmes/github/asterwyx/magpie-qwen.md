@@ -91,37 +91,47 @@ Plugins → Discover → Unofficial, on GitHub 中。
   旧版本保存的邮箱型 `accountId` 会在下次用量读取、续期或加载登录态时自动
   迁移为上述非邮箱标识，不需要重新登录；极少数缺少手机号与 `uid` 的旧记录
   会保留原值直到下一次成功登录。
-- 带 `quota.total/used` 的账号会保留 `Credits` 百分比窗口，并给出
-  `used`（已用百分比）、`amount`（已用）、`limit`（总量）、`unit: "credits"`；
-  `display` 同时表达总量、剩余与剩余百分比。`plan.next_refresh_date` /
-  `next_due_date` 可解析时补上 `resetsAt`；刷新点正好是月初时，再按自然月
-  补 `span` / `startsAt`。
-- 上游个人账号的 `quota.total` / `quota.used` 为 `null` 时只返回
-  `remaining`；此时卡片按余额窗口展示剩余与最早到期批次，不编造总量、
-  已用或百分比。钱包接口也只返回各池余额（`total_balance`）与
+- 用量卡片只展示两个钱包窗口：`每月积分`（`monthly_credits`）与
+  `长期积分`（`longterm_credits`），金额单位统一为 `积分`。`daily_credits`
+  仍会读取并参与批次归属，但不再作为窗口展示，也不参与路由。企业账号
+  不查询钱包接口。
+- 个人账号的 `quota.total/used/remaining` 不再生成 `Credits` 百分比或
+  余额窗口，也不再有 `no credits left` 行；`plan` / `until` 仍照常展示。
+  钱包接口也返回不了任何窗口、且 quota 显示仍有余额时，不报错也不编造
+  窗口；quota 已耗尽才报 `账号未返回可用积分`。这样钱包接口
+  偶发失败不会被误报成耗尽。
+- 企业账号没有钱包接口，仍保留一个中文 `积分` 窗口：百分比窗口的
+  `display` 为 `已用 … / 共 … 积分 · 剩余 …`，余额窗口为 `… 积分`，
+  耗尽时为 `积分已用完`；不再出现英文 `Credits` / `credits` /
+  `no credits left`。这样企业卡片不会完全没有数据。
+- 钱包接口只返回各池余额（`total_balance`）与
   `active_wallets.wallets[].{balance, valid_to}`，没有总量或已用字段，
-  因此钱包窗口同样只诚实展示余额与有效期。
-- 个人账号还会查询 `/api/v1/adapter/user/wallets`，把 `daily_credits`、
-  `monthly_credits`、`longterm_credits` 的余额分别展示为带时间窗口的
-  `balance` 行。企业账号不查询钱包接口。
+  因此窗口只诚实展示余额与有效期，不编造总量、已用或百分比。
 - 用量返回只通过 `windows` 展示数据，不再设置顶层 `balance` 字段，
   卡片底部不会多出一行重复的余额。
 - 钱包窗口的时间来自 `active_wallets.wallets[].valid_to`，不额外推测：
-  - `daily`：窗口按 24 小时计（`span: 86400`），`resetsAt` 取该笔额度的
-    `valid_to`，`startsAt` 为到期前 24 小时。
   - `monthly`：`resetsAt` 取该笔额度的 `valid_to`；只有它落在月初时，
     才按“到期前一个自然月”给出 `span` / `startsAt`。
   - `long-term`：上游只给 `valid_to`，没有发放起始时间；因此
     `startsAt` 取本次读取时刻、`span` 取到实际到期的剩余秒数，不伪造
     过去的发放时间。
 - 钱包批次不带池名，按各池 `total_balance` 与批次 `balance` 的精确合计
-  归属到 `daily` / `monthly` / `long-term`；合计对不上时，只把月初到期的
-  批次作为 `monthly` 的重置点，其余池不编造时间。`valid_to` 缺失、无法解析、
-  已过期或余额不为正的批次被跳过，对应窗口只显示余额；余额为 0 的池不
-  单独显示。
-- 钱包窗口均带 `aside: true`，只用于展示，不参与 Magpie 的账号可用性判断
-  或路由排序；账号是否耗尽仍由原有 `Credits` /套餐窗口和 `quota.exceeded`
-  语义决定。
+  归属到 `daily` / `monthly` / `long-term`（`daily` 也参与对账，批次才对
+  得上）；合计对不上时，只把月初到期的批次作为 `monthly` 的重置点，其余
+  池不编造时间。`valid_to` 缺失、无法解析、已过期或余额不为正的批次被跳过，
+  对应窗口只显示余额。
+- 余额为 0 的池仍输出一个 `0 积分` 的窗口（不带 `resetsAt`），这是路由
+  判定“耗尽”的依据：Magpie 的 `Allowance.Left` 取所有窗口余额的最小值，
+  `Allowance.Full` 把 0 记作 `Used: 100`；若省略该窗口，`Left` 会读到
+  另一个仍有余额的池，账号就不会被视为耗尽。没有余额为正的池时，零窗口
+  同样会显示。
+- 两个窗口都不带 `aside: true`，即都参与 Magpie 的路由与账号可用性判断：
+  `balance` / `unit` 进入 `Allowance`，`Allowance.Left` 取两者余额的较小值；
+  `resetsAt` / `span` 进入 `Renewal`；由于窗口只带余额，Magpie 以
+  `1 / balance` 记用量百分比，余额为 0 时记为 `Used: 100`，`Full` 即按
+  该窗口的重置时间判定耗尽。余额越少，用量百分比越高：只统计使用中的账号时，
+  余额最少的账号会先被 Smart 放到 `LowShare = 90%` 之后。`daily_credits`
+  不参与路由。
 
 ## 范围
 

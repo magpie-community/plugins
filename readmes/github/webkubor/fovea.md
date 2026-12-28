@@ -8,7 +8,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f63a2.svg?style=for-the-badge)](LICENSE)
 [![Release](https://img.shields.io/badge/release-v0.2.7-2f63a2.svg?style=for-the-badge)](https://github.com/webkubor/fovea/releases)
-[![Tests](https://img.shields.io/badge/tests-91%2F91-brightgreen?style=for-the-badge)](#证据三层各管什么)
+[![Tests](https://img.shields.io/badge/tests-92%2F92-brightgreen?style=for-the-badge)](#证据三层各管什么)
 [![Platform](https://img.shields.io/badge/magpie-middleware-8a6bbf?style=for-the-badge)](https://usemagpie.ai)
 [![magpie community](https://img.shields.io/badge/magpie%20community-listed-8a6bbf?style=for-the-badge)](https://github.com/magpie-community/plugins/tree/main/packages/fovea)
 [![Runtime](https://img.shields.io/badge/runtime-moejs%20%C2%B7%20zero%20deps-4a5568?style=for-the-badge)](fovea.middleware.js)
@@ -80,7 +80,7 @@ magpie plugin options fovea '{"state_marker":"<!-- fovea:state -->"}'
 装完在 magpie 窗口 **Plugins › Fovea evidence** 打开证据页：粘贴你自己的请求 JSON，浏览器里现算前后差异（不联网、不保存正文）。想先看代码再装：
 
 ```sh
-git clone https://github.com/webkubor/fovea && cd fovea && bun test   # 91/91，无需任何依赖
+git clone https://github.com/webkubor/fovea && cd fovea && bun test   # 92/92，无需任何依赖
 ```
 
 ---
@@ -111,7 +111,7 @@ git clone https://github.com/webkubor/fovea && cd fovea && bun test   # 91/91，
 
 ## 证据三层，各管什么
 
-1. **规则正确性** —— `bun test`：91 个确定性用例（离线、零依赖）。覆盖四种形状的工具配对、protect 在两种模式下生效、代理对不劈开、document 块不动、标记幂等、连续两轮已裁前缀逐字节相同；另有 Claude Code / Codex / Chat 三种形状的整段会话探针，逐轮断言 id、签名、加密推理和缓存断点不变，缓存前缀按块断开，算上缓存比不装更便宜。`bun scripts/mutate.mjs` 把 38 处契约保护逐一改坏，每一处都必须让测试变红（CI 里跑）。
+1. **规则正确性** —— `bun test`：92 个确定性用例（离线、零依赖）。覆盖四种形状的工具配对、protect 在两种模式下生效、代理对不劈开、document 块不动、标记幂等、连续两轮已裁前缀逐字节相同；另有 Claude Code / Codex / Chat 三种形状的整段会话探针，逐轮断言 id、签名、加密推理和缓存断点不变，缓存前缀按块断开，算上缓存比不装更便宜。`bun scripts/mutate.mjs` 把 38 处契约保护逐一改坏，每一处都必须让测试变红（CI 里跑）。
 2. **同一请求确实变小** —— `bun benchmark.mjs [request.json] [options]`，或直接在证据页粘贴你的请求。合成样例：47,777 → 14,148 字符，已裁的 27 条消息逐字稳定。整段会话的量化指标（三种协议的请求体、计入缓存的成本、`cut_step` 扫描）：`bun scripts/metrics.mjs` 写出 [`promo/metrics.json`](promo/metrics.json)，推广图 [`promo/`](promo/) 的每个数字都读自这里。
 
    <details open>
@@ -129,7 +129,7 @@ git clone https://github.com/webkubor/fovea && cd fovea && bun test   # 91/91，
 
    </details>
 
-3. **真实 token / 缓存 / 费用** —— `FOVEA_GATEWAY_KEY=<临时key> bun live-benchmark.mjs`：同模型、同请求、ABBA 四连发，记录供应商返回的 input / cache_read / output token 与耗时，只看暖缓存的第二次。0.1.0 时代的一次实测：163,143 → 42,358 prompt tokens，中位延迟 7.1s → 2.5s（因历史形状与供应商缓存而异）。**账单以 `magpie usage --csv` 的 `cost_usd` 为准；字符百分比不是美元。**
+3. **真实 token / 缓存 / 费用** —— `FOVEA_GATEWAY_KEY=<临时key> FOVEA_MODEL=<模型> bun scripts/live-replay.mjs out.json`：把生成的 Chat 会话第 36–47 轮按裁剪前后各发一遍给真实模型，记录供应商返回的用量。0.2.7 出厂设置、MiniMax-M3.1-Flash、2026-12-28 跑一次的结果：输入 807,672 → 381,864 token（−53%），网关计费 $0.0225 → $0.0142（−37%）；缓存命中率 90.6% → 83.8%（12 轮里裁剪边界移动了一次），中位延迟 1.5s → 2.4s，这次没有变快。原始记录在 [`promo/live-replay.json`](promo/live-replay.json)。换模型、换会话结果会不同。**账单以 `magpie usage --csv` 的 `cost_usd` 为准；字符百分比不是美元。**
 
 <p align="center"><img src="https://cdn.jsdelivr.net/gh/webkubor/free-imgbed@main/projects/fovea/fovea-knob-zh.png" alt="cut_step 从 1 到 96 的扫描：输入成本与平均请求体随步长的变化，默认值 24 高亮；右侧是三种协议在默认参数下的结果" width="820"/></p>
 

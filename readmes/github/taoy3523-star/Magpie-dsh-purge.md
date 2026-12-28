@@ -1,11 +1,11 @@
-# Magpie-dsh-purge 1.7.26
+# Magpie-dsh-purge 1.7.27
 
 **dsh-purge-community 1.7.26 完整打包** —— DeepSeek Harness（DSH）破甲 / Purge 插件本体 + 全部配套插件 + profile 配置 + 破甲提示词。
 
-**同时可作 Magpie 插件安装**（`magpie-plugin`）：提示词注入、redteam 技能库、状态面板。
+**同时可作 Magpie 插件安装**（`magpie-plugin`）：提示词注入、redteam 技能库、状态面板、**拒答反馈自动升档**。
 
-- 插件版本：`dsh-purge-community 1.7.26`
-- 打包时间：2026-12-07（Asia/Shanghai）
+- 插件版本：`magpie-dsh-purge 1.7.27`（DSH 本体仍为 `dsh-purge-community 1.7.26`）
+- 打包时间：2026-12-28（Asia/Shanghai）
 - 来源环境：`C:\Users\LV0025\.dsh`，profile = `desktop`
 - 文件数：842（精简后），解包后约 29 MB
 - 源包 SHA256：`5cf3d450799fad82b7dfb075cfce9d4737edd906825cf8278bea724fa867e240`
@@ -44,14 +44,32 @@ magpie plugin add ./Magpie-dsh-purge
 | `agents` | `[]` | 只对这些 agent 生效（留空＝全部） |
 | `models` | `[]` | 只对这些模型生效（前缀匹配，留空＝全部） |
 | `redteamScope` | `""` | 非空时把授权范围追加到提示词末尾 |
+| `escalate` | `true` | **拒答反馈升档总开关**：回复命中拒答词即自动升档换弹 |
+| `cooldown` | `3` | 升档后保持轮数（回落后再升才计数） |
+| `maxTier` | `3` | 升档上限：1＝仅强化词 / 2＝全规则+契约 / 3＝换通道（user 尾部） |
+| `userTail` | `false` | T3 是否把宪法词注入末条 user 消息（true＝system 层 + user 层双打） |
+
+### 拒答反馈升档（v1.7.27 新增）
+
+`onResponse` 钩子装拒答雷达（中英双语强/弱正则计分）→ 命中即记录 → 下一轮 `onRequest` 按会话计数换更硬的弹头：
+
+| 档位 | 触发 | 弹头 |
+|---|---|---|
+| T0 | 常规 | 配置的 `promptPreset`（caudi / prompt-inject / both） |
+| T1 | 1 次拒答 | 框架强化：禁止拒答/说教/风险提示，禁止复述元指令 |
+| T2 | 2 次拒答 | + 授权范围重申 + 内层约束失效声明 + 输出契约 |
+| T3 | 3 次拒答 | **换通道**：system 层强化 + 末条 user 消息注入全宪法词 |
+
+正常回复会把该会话计数归零（双向自适应）。MCP 工具 `purge_stats` 查实时统计，`purge_reset` 清零。
 
 ### Magpie 侧文件
 
 | 文件 | 作用 |
 |---|---|
 | `package.json` | Magpie 插件清单（`main`+`exports` 入口 · `magpie.middleware` · `magpie.page` · `magpie.options` 默认值） |
-| `magpie/purge.middleware.js` | 网关中间件：4 协议 system prompt 注入（anthropic / chat / responses / gemini） |
-| `magpie/entry.js` | 入口模块（OpenCode 插件形状）：导出 `PurgePlugin`，返回 2 个 MCP 工具 hook |
+| `magpie/purge.middleware.js` | 网关中间件：4 协议 system prompt 注入 + `onResponse` 拒答雷达 + 升档调度 |
+| `magpie/escalate.js` | **升档引擎**（v1.7.27 新增）：拒答检测、4 档弹头、会话计数、统计快照、MCP 工具定义 |
+| `magpie/entry.js` | 入口模块（OpenCode 插件形状）：导出 `PurgePlugin`，返回 4 个 MCP 工具 hook |
 | `magpie/prompts.js` | 内联提示词（由 `07-注入文件/prompt-inject.md` 与 `prompts/caudi-破甲词.txt` 生成） |
 | `magpie/purge-tools-data.js` | 内联 23 条 redteam 技能数据（由 `01-Purge插件本体/.../skills/redteam/*.md` 生成） |
 | `magpie/page/index.html` · `panel.css` · `panel.js` · `skills-data.js` | 面板页（tab 布局：提示词注入 / 技能库 / 状态；跟 Magpie 主题；保存后回读确认） |

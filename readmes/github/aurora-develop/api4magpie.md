@@ -1,28 +1,36 @@
 # api4magpie
 
-在 Magpie 中使用 [Duck2API](https://github.com/aurora-develop/Duck2api) 和 [Aurora（GPT2api）](https://github.com/aurora-develop/GPT2api)。可让插件管理本地服务，也可连接已有 API。
+在 Magpie 中使用 Duck2API 和 GPT2api。插件注册 `duck2api` 和 `gpt2api` 两个服务商。本机托管自动下载、启动及更新服务，也可连接既有 API。
 
-## 从 GitHub 安装并启动
+## 安装
 
-在已安装 Magpie 的电脑上执行以下命令。两个登录命令分别启用本机托管模式。
+```powershell
+magpie plugin add github:aurora-develop/api4magpie#v0.3.0
+magpie plugin login duck2api 1
+magpie plugin login gpt2api 1
+magpie provider test duck2api gpt-5.4-mini
+magpie provider test gpt2api auto
+```
 
-    magpie plugin add github:aurora-develop/api4magpie
-    magpie plugin login duck2api 1
-    magpie plugin login aurora 1
+本机托管会自动生成随机服务密钥，GPT2api 使用访客模式。模型选择器使用 `duck2api/gpt-5.4-mini` 和 `gpt2api/auto`。每个服务商设置页提供独立的自动更新开关，默认开启。使用托管服务时，距上次成功检查满六小时便在后台检查对应 GitHub 正式版，校验 SHA-256，并在新进程通过启动检查后切换。
 
-Windows 用户也可解压发布页的 ZIP，在插件目录运行 `.\install.ps1`。脚本从当前目录安装，安装后请保留该目录。
+## 连接既有 API 和导入服务 Access Token
 
-在 Magpie 的模型选择器中选择 `duck2api/gpt-5.4-mini` 或 `aurora/auto`。Duck2API 自动读取实时模型列表，Aurora 本机模式使用访客聊天模型 `auto`。Duck2API 的服务商编辑页提供「默认启用 Duck.ai 联网搜索」开关。
+在 Magpie 的服务商页面选择 Duck2API 或 GPT2api，添加账号时选「连接已有 API」，填写 `http://127.0.0.1:8080/v1` 等完整地址，并填写服务端配置的 `Authorization` 密钥。免密服务填 `-`。在「从文件导入账号」中粘贴 JSON 或选择文件，单个服务使用一个对象，多个服务使用对象数组，每批最多 100 项：
 
-## 验证聊天
+```json
+{"baseURL":"http://127.0.0.1:8080/v1","serviceToken":"your-server-authorization-token"}
+```
 
-    magpie provider test duck2api gpt-5.4-mini
-    magpie provider test aurora auto
+字段名为 `baseURL` 和 `serviceToken`。Access Token 在 Magpie 账号中保存。
 
-## 连接已有 API
+## 下载和缓存
 
-在 Magpie 添加对应服务商账号时选择「连接已有 API」，填写服务地址（例如 `http://127.0.0.1:8080/v1`）和 API Key。免密服务填 `-`。此模式直接请求指定地址，服务密钥由 Magpie 保管。
+插件从 [Duck2api](https://github.com/aurora-develop/Duck2api/releases) 和 [GPT2api](https://github.com/aurora-develop/GPT2api/releases) 下载发布包。关闭自动更新后，插件继续使用已安装的版本。
 
-## 本机服务
+Windows x64 初始版本为 Duck2API 2.1.9 和 GPT2api 2.8.0。二进制保存在 `%USERPROFILE%\.cache\api4magpie\`：
 
-首次连接时，插件从 GitHub Releases 下载 Duck2api v2.1.7 和 Aurora v2.7.2 的对应平台版本，按 [releases.json](releases.json) 校验压缩包和可执行文件的 SHA-256。缓存目录为用户目录下的 `.cache/api4magpie`。每个进程独立监听 `127.0.0.1` 的空闲端口，访问密钥在启动时随机生成，仅保存在运行中的进程内。插件宿主退出时回收子进程，下次使用时自动启动。
+- `%USERPROFILE%\.cache\api4magpie\duck2api-2.1.9-windows-amd64\duck2api.exe`
+- `%USERPROFILE%\.cache\api4magpie\GPT2api-2.8.0-windows-amd64\GPT2api.exe`
+
+更新版使用按服务、版本和平台命名的独立文件夹。运行数据位于 `%USERPROFILE%\.cache\api4magpie\work\<provider>\<version>`。macOS 和 Linux 的缓存根目录为 `~/.cache/api4magpie/`。

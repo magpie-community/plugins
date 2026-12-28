@@ -104,10 +104,25 @@ node scripts/doctor.mjs --token <access>   # 再用一张令牌实测账号：�
 开发者自检：
 
 ```bash
-npm test         # 660 个用例（递归全量，含 tests/helpers）：钩子形状、签名 canonical、错误分类、多账号、签到幂等、活动行、粘贴令牌
-npm run check    # 契约 / UA / 错误码 / 文档一致性
+npm test         # 739 个用例（递归全量，含 tests/helpers）：钩子形状、签名 canonical、错误分类、多账号、签到幂等、活动行、粘贴令牌、版本四级链、429/503 退避、官方 SDK 头与会话头
+npm run check    # 契约 / UA / 错误码 / 文档一致性（50 项）
 npm run doctor
+node scripts/probe-client-version.mjs   # 官方安装包实测版本 vs 插件基线（运维/CI 用，联网）
 ```
+
+## 版本号从哪来
+
+插件要对外装的「版本画像」和官方桌面端一致，所以版本号不写死：
+
+1. `PHANTHY_CLIENT_VERSION` 环境变量（最高优先级，运维逃生口）；
+2. 本机官方客户端的版本资源自解析 —— Windows 读 exe 的 PE `FileVersion`，macOS 读 `Info.plist` 的 `CFBundleShortVersionString`，结果缓存 5 分钟，`PHANTHY_DISABLE_LOCAL_PROBE=1` 可关；
+3. 基线常量兜底（`BASE_CLIENT_VERSION`，文件里同时记 `BASE_PROBED_AT` 探测日期）。
+
+三个出站标识同源：`x-phanthy-client-version`、`x-phanthy-cli-device.cliVersion`、数据面 UA `phanthy-code-cli/<版本>`。推理面 UA 是 `claude-cli/2.1.92 (external, cli)`，那是 Anthropic 客户端自己的版本，**与桌面端版本无关**。
+
+基线漂了怎么办：跑 `node scripts/probe-client-version.mjs`，它会走「下载页 302 → 对象存储 → 只读 PE 的 `.rsrc` 节」拿到官方 latest 的真实 `FileVersion`，与基线不一致就退非 0 并打印该改哪个常量。
+
+**运行时永不做远端版本探测**：官方 sidecar 不会去查自己的下载页，插件多发一条就是官方不可能产生的出站行为，等于自报「我不是官方客户端」。
 
 ## 内置模型
 

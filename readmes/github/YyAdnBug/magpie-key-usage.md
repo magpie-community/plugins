@@ -75,7 +75,9 @@
 ## 数据从哪里来
 
 1. 首选 `magpie usage --csv --days N`。这是 Magpie 自己导出的账本，计数规则和价格都和 Magpie 一致，每一行都带调用时用的网关 Key（`caller_key_id`、`caller_key_name`）。
-2. 如果找不到可执行文件，就直接读 `~/.config/magpie/usage.jsonl`。这时网关调用没有价格，费用会标为「无价格」，不会算成 0。
+2. 仅在自动查找不到 CLI 且归档目录没有条目时，读取 `~/.config/magpie/usage.jsonl`。缺少价格的记录标为「无价格」。如果指定的 CLI 不可用、导出失败或归档覆盖不明，页面提示错误。
+
+服务按需读取，多页面共享一次导出。刷新失败时，同一查询最多显示十分钟内的旧结果，过期数据无法导出。首次打开可能比预热版本慢。详见[资源限制、迁移与回滚](docs/OPTIMIZATION.md)。
 
 插件只读数据，不改 Magpie 的配置和账本，也不读取任何凭据。唯一会主动往外发的是每日摘要，而且只有在你配置了 `digestWebhook` 之后。
 
@@ -123,7 +125,7 @@ bash scripts/install-on-server.sh                # 正式安装
   - 其他地址会收到 `{"title": "…", "text": "…"}`。
 
   webhook 地址只保存在插件选项里，页面上看不到，日志里也不会打印。
-- `digestTime`：每天几点发送（Magpie 设置的时区），默认 `09:00`。发送失败会每 15 分钟重试，原因显示在「每日摘要」里。
+- `digestTime` 指定每日发送时间，默认 `09:00`。建议在插件中明确指定业务时区。明确失败后分别等待 15 和 30 分钟，最多重试两次。若投递结果未知，先核对收件端，再按需手动补发。
 
 ## 技术栈与结构
 
@@ -158,6 +160,7 @@ tests/          vitest 测试
 npm install
 npm run check                 # 类型检查 + 测试 + 构建
 npm run build                 # 构建 dist/
+npm run --silent bench > after.json  # 合成样本与本地 API 短测
 node dist/serve.js            # 单独运行，浏览器打开 http://127.0.0.1:3517/?lang=zh
 npx vite-node scripts/demo.ts # 用模拟数据运行（端口 3518），会持续产生新调用
 ```
