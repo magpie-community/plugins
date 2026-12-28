@@ -30,7 +30,7 @@ import {
 import { DECISION_MODEL_ID, bootModels, createCatalog, decisionModel, liveRowsOf, mergeModel, publicRowsOf } from "./lib/models.mjs"
 import { systemOneFetch } from "./lib/decision.mjs"
 import { cardOf } from "./lib/quota.mjs"
-import { ensureKey, pruneKeys } from "./lib/keys.mjs"
+import { deleteKeyByName, ensureKey, pruneKeys } from "./lib/keys.mjs"
 import { precheckImages, rewriteBodyChanged, rewriteBodyObj, translateError } from "./lib/preflight.mjs"
 import {
   browserCandidates,
@@ -63,25 +63,35 @@ const apiBase = () => ENDPOINTS.api
  * 剥无效参数）→ 真发 → 错误翻译（端砚的图片错误宿主读不对，见 preflight.mjs）。
  * 只认 chat/completions 和 models 两个端点；别的原样透传。
  */
+const urlOf = (input) => (typeof input === "string" ? input : input instanceof URL ? input.href : input?.url ?? "")
+const pathOf = (url) => {
+  try {
+    return new URL(url).pathname
+  } catch {
+    return String(url ?? "").split(/[?#]/)[0]
+  }
+}
+
 function chatFetch(log = () => {}, apiKey = "") {
   const upstream = (...args) => globalThis.fetch(...args)
   return async (input, init = {}) => {
-    const url = typeof input === "string" ? input : input?.url ?? ""
-    const method = (init.method ?? (typeof input === "object" ? input?.method : undefined) ?? "GET").toUpperCase()
+    const url = urlOf(input)
+    const pathname = pathOf(url)
+    const method = (init.method ?? (typeof input === "object" && input !== null ? input?.method : undefined) ?? "GET").toUpperCase()
     // 决策（System One）：magpie 把决策请求发到 {baseURL}/systemone，由 lib/decision.mjs 转给端砚。
-    if (url.endsWith("/systemone") && method === "POST") return systemOneFetch(input, init, apiKey)
-    const isChat = url.includes("/chat/completions") && method === "POST"
+    if (pathname.endsWith("/systemone") && method === "POST") return systemOneFetch(input, init, apiKey)
+    const isChat = pathname.includes("/chat/completions") && method === "POST"
     if (!isChat) return upstream(input, init)
     // N2: a Request whose body is not JSON is read (its stream is consumed by
     // text()) and must be handed back, or upstream(input, init) sends a spent
     // body. A plain string/ArrayBuffer body needs no such thing.
-    const isRequest = typeof input === "object" && typeof input?.text === "function" && init.body === undefined
+    const isRequest = typeof input === "object" && input !== null && !(input instanceof URL) && typeof input?.text === "function" && init.body === undefined
     const raw = init.body
     let text = ""
     if (typeof raw === "string") text = raw
     else if (raw instanceof ArrayBuffer) text = new TextDecoder().decode(raw)
     else if (ArrayBuffer.isView(raw)) text = new TextDecoder().decode(raw)
-    else if (isRequest) text = await input.text().catch(() => "")
+    else if (isRequest) text = await input.text()
     if (isRequest) {
       // 第三轮 review blocking 1：Request 的流已被 text() 读掉，url/method/
       // headers/signal 必须由 init 显式携带——宿主进程里可能有别的 fetch 包装
@@ -108,22 +118,45 @@ function chatFetch(log = () => {}, apiKey = "") {
           })
         }
         // ②③改写：补 detail、剥无效参数。一字未动就保留原字节（review N1，
-        // 不再无条件重新序列化）；改过才原地改写后重新序列化。Request 的
-        // method/headers 已在上面带进 init，这条路同样成立。
+        // 不再无条件重新序列化）；改过才原地改写后重新序列化，并删掉过期的
+        // content-length，避免与新字节长度不符。
         const rewritten = rewriteBodyObj(body)
-        if (rewriteBodyChanged(rewritten)) init = { ...init, body: JSON.stringify(rewritten) }
+        if (rewriteBodyChanged(rewritten)) {
+          const headers = new Headers(init.headers)
+          headers.delete("content-length")
+          init = { ...init, headers, body: JSON.stringify(rewritten) }
+        }
       }
     }
     // N2: 若是 Request 且上面没重挂 body，把读到的字节原样交回去。
     if (isRequest && init.body === undefined) init = { ...init, body: text }
     // 真发。Request 时 url 也一起显式化（不再传被读空的对象）。
     const res = await upstream(isRequest ? input.url : input, init)
-    // ④错误翻译：端砚的图片错误码宿主读不对，换成宿主认得的形状。
-    if (!res.ok && res.status !== 429) {
+    // ④错误翻译：translateError 只处理 400/502，其它错误原样透传避免多余缓冲。
+    if (res.status === 400 || res.status === 502) {
       let said = ""
+      let readErr = null
       try {
         said = await res.text()
-      } catch {}
+      } catch (e) {
+        readErr = e
+      }
+      const headers = new Headers(res.headers)
+      // res.text() 已完成解压与解码，重建 Response 时必须去掉压缩/长度/分块头，
+      // 否则调用方会按 gzip/br 二次解压纯文本或按旧长度截断。
+      headers.delete("content-encoding")
+      headers.delete("content-length")
+      headers.delete("transfer-encoding")
+      if (readErr) {
+        const why = cleanDetail(readErr?.message ?? readErr)
+        log("warn", `inkstone: failed to read HTTP ${res.status} response body (${why})`)
+        headers.set("content-type", "application/json")
+        return new Response(JSON.stringify({ error: { message: `InkStone HTTP ${res.status}: response body could not be read (${why})` } }), {
+          status: res.status,
+          statusText: res.statusText,
+          headers,
+        })
+      }
       const translated = translateError(res.status, said, log)
       if (translated) {
         return new Response(translated.body, {
@@ -131,8 +164,8 @@ function chatFetch(log = () => {}, apiKey = "") {
           headers: { "content-type": "application/json" },
         })
       }
-      // 没翻译就还回去：body 只能读一次，用读到的重建。
-      return new Response(said, { status: res.status, statusText: res.statusText, headers: res.headers })
+      // 没翻译就还回去：body 只能读一次，用读到的重建（已剥压缩/长度头）。
+      return new Response(said, { status: res.status, statusText: res.statusText, headers })
     }
     return res
   }
@@ -317,25 +350,33 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
     if (!user || user.includes("*")) throw new Error("InkStone did not confirm the console identity")
     return `inkstone-${fingerprint(user)}`
   }
+  const tryConsoleId = (data) => {
+    try {
+      return consoleId(data)
+    } catch {
+      return ""
+    }
+  }
+  const consoleIdOf = (auth) => firstNonEmpty(auth?.consoleId, auth?.metadata?.consoleId)
 
   async function renewCdp(auth, getAuth, before) {
-    const browserContextId = auth.metadata.browserContextId
-    if (!endpoint || !browserContextId || !before || !auth.accountId) return ""
+    const browserContextId = auth.metadata?.browserContextId
+    if (!endpoint || !browserContextId || !before || !auth.accountId) return { token: "", reason: "unavailable" }
     let session, keep = false
     try {
       session = await openCdpConsole({ endpoint, browserContextId, before, url: consoleURL })
       const token = await waitForToken(session, { timeoutMs: Math.min(loginTimeoutMs, 20000), want: t => t !== before })
       const { data } = await usersValidate(token)
-      if (consoleId(data) !== auth.accountId) return ""
+      if (consoleId(data) !== auth.accountId) return { token: "", reason: "gone" }
       const current = await getAuth()
       if (current?.accountId !== auth.accountId || current.metadata?.browserContextId !== browserContextId ||
-          apiKeyOf(current) !== apiKeyOf(auth) || uaaTokenOf(current) !== before) return ""
+          apiKeyOf(current) !== apiKeyOf(auth) || uaaTokenOf(current) !== before) return { token: "", reason: "stale" }
       const next = putToken({ ...current, metadata: { ...current.metadata, browserContextId: session.browserContextId } }, token)
-      if (!await save(next)) return ""
+      if (!await save(next)) return { token: "", reason: "failed" }
       keep = true
-      return token
+      return { token, reason: "" }
     } catch {
-      return ""
+      return { token: "", reason: "failed" }
     } finally {
       await session?.close(keep).catch(() => {})
     }
@@ -357,9 +398,10 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
     const flight = (async () => {
       try {
         if (auth.metadata?.browserContextId != null) {
-          const token = await renewCdp(auth, getAuth, sign)
+          const { token, reason } = await renewCdp(auth, getAuth, sign)
           if (token) held.delete(bucket)
-          else hold(auth, sign, "failed")
+          else if (reason === "gone") hold(auth, sign, "gone")
+          else if (reason === "failed") hold(auth, sign, "failed")
           return token
         }
         const { token, reason } = await renewSessionFn({ browserPath: auth?.metadata?.browser || browserPath, log })
@@ -377,38 +419,81 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
           else hold(auth, sign, "gone")
           return ""
         }
-        // 同一个 profile 可能同时开着另一个账号的会话：续期回来的 token 不属于
-        // 本页的账号，再存回去就会串号，先核对一遍再决定。这个账号的会话也就
-        // 不在这个 profile 里了，等它重新登录。
+        // 同一个 profile 可能同时开着另一个账号的会话：续期回来的 token 必须
+        // 经 users/validate 核对归属，校验失败一律失败关闭，绝不跳过校验把未
+        // 核实 token 写进当前账号。优先比对稳定 consoleId（防同名串号），老记
+        // 录无 consoleId 时兼容比对 username。
+        const expectedConsoleId = consoleIdOf(auth)
         const expecting = firstNonEmpty(usernameOf(auth))
-        if (expecting) {
-          const holder = await usersValidate(token).catch(() => null)
+        if (expectedConsoleId || expecting) {
+          let holder
+          try {
+            holder = await usersValidate(token)
+          } catch (e) {
+            log("warn", `inkstone: could not verify the renewed session holder (${cleanDetail(e?.message ?? e)}); holding renewal`)
+            hold(auth, sign, "failed")
+            return ""
+          }
+          const holderData = holder?.data ?? {}
           const holderName = firstNonEmpty(
-            holder?.data?.name, holder?.data?.username, holder?.data?.nickname, holder?.data?.phone, holder?.data?.email,
+            holderData.name, holderData.username, holderData.nickname, holderData.phone, holderData.email,
           )
-          if (holderName && holderName !== expecting) {
-            // 串号归因：续期 profile 服务「最后一次浏览器登录」的账号。
-            //   · 本账号也是浏览器登录的 → 它的会话被后来的登录顶掉了；
-            //   · 本账号是粘贴 token 的（source:"manual"）→ 它从来没有
-            //     浏览器会话，续期天然拿不到它的 token。
-            // 恢复路径都是重新浏览器登录该账号（窗口是干净的一次性 profile）。
-            const how = auth?.source === "manual" || auth?.metadata?.source === "manual"
-              ? `this account was signed in by paste and has no browser session of its own`
-              : `the shared browser profile now holds the other account's sign-in`
-            log(
-              "warn",
-              `inkstone: the renewed session belongs to ${holderName}, not ${expecting} — ${how}; sign in again for this account`,
-            )
-            hold(auth, sign, "gone")
+          const how = auth?.source === "manual" || auth?.metadata?.source === "manual"
+            ? `this account was signed in by paste and has no browser session of its own`
+            : `the shared browser profile now holds the other account's sign-in`
+          if (expectedConsoleId) {
+            const holderId = tryConsoleId(holderData)
+            if (!holderId) {
+              log("warn", "inkstone: users/validate did not confirm a stable console identity; holding renewal")
+              hold(auth, sign, "failed")
+              return ""
+            }
+            if (holderId !== expectedConsoleId) {
+              log(
+                "warn",
+                `inkstone: the renewed session belongs to ${maskUser(holderName) || holderId}, not ${maskUser(expecting) || expectedConsoleId} — ${how}; sign in again for this account`,
+              )
+              hold(auth, sign, "gone")
+              return ""
+            }
+          } else {
+            if (!holderName) {
+              log("warn", "inkstone: users/validate returned no account identity; holding renewal")
+              hold(auth, sign, "failed")
+              return ""
+            }
+            if (holderName !== expecting) {
+              log(
+                "warn",
+                `inkstone: the renewed session belongs to ${maskUser(holderName)}, not ${maskUser(expecting)} — ${how}; sign in again for this account`,
+              )
+              hold(auth, sign, "gone")
+              return ""
+            }
+          }
+        }
+        // 保存前复核当前最新凭据：若用户在无头浏览器运行期间重新登录或粘贴了新
+        // token，绝不用旧快照把新凭据覆盖回去；克隆写入并校验 save() 返回值。
+        const current = typeof getAuth === "function" ? await getAuth().catch(() => null) : null
+        if (current) {
+          if (
+            apiKeyOf(current) !== apiKeyOf(auth) ||
+            uaaTokenOf(current) !== sign ||
+            (auth.accountId && current.accountId && current.accountId !== auth.accountId)
+          ) {
             return ""
           }
         }
+        const next = putToken(structuredClone(current ?? auth), token)
+        if (!await save(next)) {
+          log("warn", "inkstone: saving the renewed console token failed; holding renewal")
+          hold(auth, sign, "failed")
+          return ""
+        }
         held.delete(bucket)
-        putToken(auth, token)
-        await save(auth)
         // a new token that is already near its end is used, and the next
         // renewal waits for that end rather than coming with every read
-        if (!tokenFresh(token, EARLY_MS, now())) hold(auth, token, "early", jwtExp(token))
+        if (!tokenFresh(token, EARLY_MS, now())) hold(next, token, "early", jwtExp(token))
         return token
       } finally {
         renewing.delete(bucket)
@@ -584,13 +669,24 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
           const user = await usersValidate(token).catch(() => null)
           const data = user?.data ?? {}
           const username = firstNonEmpty(data.name, data.username, data.nickname, data.phone, data.email)
+          const stableId = tryConsoleId(data)
           const accountIdent = session ? consoleId(data) : username || `anon-${fingerprint(token).slice(0, 8)}`
+          const isCancelled = async () => Boolean(signal?.aborted) || (session ? !(await session.pages()).length : false)
+          if (await isCancelled()) return { type: "failed", error: "the sign-in was cancelled" }
+          let createdKeyName = ""
           const apiKey = await ensureKey(token, accountIdent, {
             apiKey: pasted,
             create: createKeyOn(),
             prune: pruneOn(),
             log,
+            onCreated: (name) => {
+              createdKeyName = name
+            },
           })
+          if (await isCancelled()) {
+            if (createdKeyName) await deleteKeyByName(token, createdKeyName, log)
+            return { type: "failed", error: "the sign-in was cancelled" }
+          }
           const result = {
             type: "success",
             access: apiKey,
@@ -601,9 +697,9 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
             accountId: session ? accountIdent : username || `inkstone-${fingerprint(apiKey)}`,
             username,
             source: "browser",
+            ...(stableId ? { consoleId: stableId } : {}),
           }
           if (session) {
-            if (signal?.aborted || !(await session.pages()).length) return { type: "failed", error: "the sign-in was cancelled" }
             result.metadata = { browserContextId: session.browserContextId }
             keep = keepSignInOn()
           } else if (exe) result.metadata = { browser: exe }
@@ -842,6 +938,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
             try {
               const user = await usersValidate(token)
               const data = user?.data ?? {}
+              const stableId = tryConsoleId(data)
               const accountId = firstNonEmpty(data.name, data.username, data.nickname, data.phone, data.email, `inkstone-${fingerprint(key)}`)
               const username = firstNonEmpty(data.name, data.username)
               // 粘贴的 token 没有浏览器 SSO 会话：续期 profile 不被这个账号
@@ -851,7 +948,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
               // 这里把话说在前头，别让用户以为粘贴完就能自动续。
               log(
                 "info",
-                `inkstone: ${username || accountId} signed in by paste — no browser session, no silent renewal for this account; the token works until it expires${username ? " (the renewal profile still serves the last browser sign-in)" : ""}`,
+                `inkstone: ${maskUser(username || accountId)} signed in by paste — no browser session, no silent renewal for this account; the token works until it expires${username ? " (the renewal profile still serves the last browser sign-in)" : ""}`,
               )
               return {
                 type: "success",
@@ -860,10 +957,11 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
                 accountId,
                 username,
                 source: "manual",
+                ...(stableId ? { consoleId: stableId } : {}),
                 // magpie keeps an api method's answers as metadata, and this
                 // metadata over them: the token read out of the paste, never
                 // the whole pasted cookie string (#826)
-                metadata: { apiKey: key, uaaToken: token, accountId, username, source: "manual" },
+                metadata: { apiKey: key, uaaToken: token, accountId, username, source: "manual", ...(stableId ? { consoleId: stableId } : {}) },
               }
             } catch (e) {
               return { type: "failed", error: cleanDetail(`console token: ${e?.message ?? e}`) }
