@@ -76,6 +76,15 @@ Magpie and is never forwarded upstream. A header value is ASCII, so a user that
 isn't (`北冥`) is sent percent-encoded (`encodeURIComponent`), which Magpie
 v0.1.2658 and later read back; an ASCII user is sent as it is.
 
+Every request the plugin makes — the model catalog, the account read and each
+sample — carries `User-Agent: page-fingerprint/<version>`. Magpie otherwise
+names a request that carries no User-Agent after the gateway key, and a provider
+kept to some agents (**Advanced → Allowed agents**) refuses that name: its models
+never reach the picker and every sample comes back 403. Add `page-fingerprint` to
+the provider's Allowed agents to let the plugin read the catalog and send the
+samples. A custom header, a client preset or the provider's own Magpie
+User-Agent setting still replaces this name where it applies.
+
 ## Custom request headers
 
 Under **Run settings → Advanced settings**, enter one `Name: value` per line.
@@ -87,7 +96,9 @@ X-Client-Name: fingerprint
 ```
 
 These headers apply to every sample in that batch, across Chat Completions,
-Responses and Messages. They are not sent to the model catalog, account reads,
+Responses and Messages, and replace the plugin's own `page-fingerprint/<version>`
+name where they name the same header. They are not sent to the model catalog,
+account reads,
 route metadata or reference downloads. Only header names are recorded in job
 history and exports; values remain in memory for the run and are not saved by
 the page. A later batch without custom headers uses the normal defaults.

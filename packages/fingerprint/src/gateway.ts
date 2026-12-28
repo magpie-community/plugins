@@ -1,5 +1,6 @@
 import type { Account, Model, Provenance } from './types';
 import { boundedText } from './http';
+import { version } from '../package.json';
 /**
  * X-Magpie-Account's value for an account. A header value is ASCII on the
  * wire and fetch refuses to send any other, so a name that isn't (北冥,
@@ -40,6 +41,11 @@ export class Gateway {
   ) {}
   headers(extra: Record<string, string> = {}) {
     return {
+      // Magpie names a request that carries no User-Agent after the gateway key,
+      // and a provider kept to some agents refuses both the catalog and the
+      // samples for that name (plugins#3047). Naming the plugin itself lets the
+      // user add page-fingerprint to Allowed agents once and get both.
+      'user-agent': `page-fingerprint/${version}`,
       'content-type': 'application/json',
       ...(this.key ? { authorization: `Bearer ${this.key}` } : {}),
       ...extra,

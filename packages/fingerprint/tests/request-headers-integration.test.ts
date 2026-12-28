@@ -153,6 +153,13 @@ test('batch headers reach every sampler protocol but never metadata, another run
       new Set(['/v1/chat/completions', '/v1/responses', '/v1/messages']),
     );
     expect(samples.slice(9).every((sample) => sample.client === null)).toBe(true);
+    // the plugin names itself on every request, so a provider kept to some
+    // agents can allow it once and get the catalog and the samples
+    expect(
+      samples
+        .slice(9)
+        .every((sample) => /^page-fingerprint\/\d+\.\d+\.\d+/.test(sample.userAgent ?? '')),
+    ).toBe(true);
     expect(metadata.every((request) => request.client === null)).toBe(true);
     expect(await (await api('bootstrap')).text()).not.toContain('run-only-value');
   } finally {

@@ -53,6 +53,28 @@ test('catalog reads cached local and remote subscription accounts without leakin
   }
 });
 
+// Magpie names a request without a User-Agent after the gateway key, and a
+// provider kept to some agents refuses that name for both the catalog and the
+// samples (plugins#3047), so the catalog asks as the plugin itself.
+test('the catalog asks as the plugin, so a provider can allow it', async () => {
+  let seen = '';
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      seen = req.headers.get('user-agent') ?? '';
+      return Response.json({ data: [{ id: 'codex/gpt-5' }] });
+    },
+  });
+  try {
+    const { models } = await new Gateway(`http://127.0.0.1:${server.port}`).catalog();
+    expect(seen).toMatch(/^page-fingerprint\/\d+\.\d+\.\d+/);
+    expect(models.map((m) => m.id)).toEqual(['codex/gpt-5']);
+  } finally {
+    server.stop(true);
+  }
+});
+
 // fetch refuses a header value that isn't ASCII (StockRabbit's 北冥,
 // plugins#615): such a name goes percent-encoded, an ASCII one as it is
 test('X-Magpie-Account carries a name that is not ASCII percent-encoded', async () => {
