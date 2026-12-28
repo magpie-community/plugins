@@ -597,6 +597,117 @@ describe("Streaming, non-streaming, tool order, and multi-turn thought signature
     })
   })
 
+  test("Responses restores parallel calls after Magpie decodes the second call's arguments", async () => {
+    const model = "gemini-4-neon"
+    const steps = [
+      { type: "thought", signature: "sig_one" },
+      { type: "function_call", id: "call_one", name: "first", arguments: {} },
+      { type: "thought", signature: "sig_two" },
+      { type: "function_call", id: "call_two", name: "second", arguments: { arguments: "{}", label: "{}" } },
+    ]
+    const requests = []
+    const plugin = _internal.createPlugin({
+      fetchImpl: async (_url, init) => {
+        requests.push(JSON.parse(init.body))
+        if (requests.length === 1) {
+          return sseResponse([
+            { event_type: "interaction.created", interaction: { id: "turn_one", model } },
+            ...steps.flatMap((step, index) => [
+              { event_type: "step.start", index, step },
+              { event_type: "step.stop", index },
+            ]),
+            { event_type: "interaction.completed", interaction: { id: "turn_one", status: "requires_action" } },
+          ])
+        }
+        return jsonResponse({ id: "turn_two", model, status: "completed", steps: [] })
+      },
+    })
+    const loaded = await plugin.auth.loader(async () => ({ type: "api", key: "test" }), {})
+    const send = (body) => loaded.fetch("https://example.com/v1/responses", {
+      method: "POST",
+      body: JSON.stringify({ model, ...body }),
+    })
+    const user = { role: "user", content: "Run both" }
+    const response = await send({
+      stream: true,
+      input: [user],
+      tools: [
+        { type: "function", name: "first", parameters: { type: "object" } },
+        {
+          type: "function",
+          name: "second",
+          parameters: {
+            type: "object",
+            properties: {
+              arguments: { type: "string", description: "A JSON object, written as JSON text." },
+              label: { type: "string" },
+            },
+          },
+        },
+      ],
+    })
+    const events = parseSseData(await response.text())
+    const { output } = events.find((event) => event.type === "response.completed").response
+    const calls = output.filter((item) => item.type === "function_call")
+    expect(calls.map((call) => call.call_id)).toEqual(["call_one", "call_two"])
+    const args = JSON.parse(calls[1].arguments)
+    expect(args).toEqual({ arguments: "{}", label: "{}" })
+    args.arguments = JSON.parse(args.arguments)
+    calls[1].arguments = JSON.stringify(args)
+    const results = calls.map((call) => ({ type: "function_call_output", call_id: call.call_id, output: "ok" }))
+    await send({ input: [user, ...calls, ...results] })
+    expect(requests[1].input.slice(1, 5)).toEqual(steps)
+    expect(requests[1].input.slice(5).map((step) => step.call_id)).toEqual(["call_one", "call_two"])
+
+    calls[1].arguments = JSON.stringify({ ...args, label: {} })
+    await send({ input: [user, ...output, ...results] })
+    expect(requests[2].input.some((step) => step.type === "thought")).toBe(false)
+    expect(requests[2].input[2].arguments).toEqual({ arguments: {}, label: {} })
+  })
+
+  test("only Magpie JSON text fields accept the decoded value from the original turn", () => {
+    const memory = createTurnMemory()
+    const model = "gemini-4-neon"
+    const objectHint = "A JSON object, written as JSON text."
+    const valueHint = "A JSON value, written as JSON text. Include the quotes of a JSON string."
+    const properties = {
+      data: { type: "string", description: `Input (${objectHint})` },
+      values: { type: "array", items: { type: "string", description: valueHint } },
+      text: { type: "string", description: `Text (${valueHint})` },
+      note: { type: "string", description: `Example: ${objectHint}` },
+      other: { type: "object", description: objectHint },
+      invalid: { type: "string", description: objectHint },
+    }
+    const tools = [{ name: "second", parameters: { type: "object", properties } }]
+    const original = {
+      data: '{"items":{}}', values: ["42", "false", "null", "[]", "bad"], text: '"42"',
+      note: "{}", other: "{}", invalid: "[]",
+    }
+    const steps = [
+      { type: "thought", signature: "sig_parallel" },
+      { type: "function_call", id: "one", name: "first", arguments: { data: "{}" } },
+      { type: "function_call", id: "two", name: "second", arguments: original },
+    ]
+    const decoded = { ...original, data: { items: {} }, values: [42, false, null, [], "bad"], text: "42" }
+    const first = { id: "one", name: "first", args: { data: "{}" } }
+    const second = { id: "two", name: "second", args: decoded }
+    const lookup = (calls, selectedModel = model) => memory.lookupTurn({ model: selectedModel, callIds: ["one", "two"], calls })
+    memory.rememberTurn({ model, steps })
+    expect(lookup([first, second])).toBeNull()
+    memory.rememberTurn({ model, steps, tools })
+    expect(lookup([first, second])).toEqual(steps)
+    expect(lookup([first, { ...second, args: original }])).toEqual(steps)
+    for (const edit of [{ data: { items: [] } }, { text: 42 }, { note: {} }, { other: {} }, { invalid: [] }]) {
+      expect(lookup([first, { ...second, args: { ...decoded, ...edit } }])).toBeNull()
+    }
+    expect(lookup([{ ...first, args: { data: {} } }, second])).toBeNull()
+    expect(lookup([first, { ...second, name: "first" }])).toBeNull()
+    expect(lookup([first, { ...second, id: "three" }])).toBeNull()
+    expect(lookup([second, first])).toBeNull()
+    expect(lookup([first])).toBeNull()
+    expect(lookup([first, second], "other-model")).toBeNull()
+  })
+
   test("memory isolates thought signatures across different models", () => {
     const memory = createTurnMemory()
     memory.rememberTurn({

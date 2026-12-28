@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-gemini-interactions-auth",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Google Gemini Interactions API (POST /interactions) provider for OpenCode and magpie: xhigh thinking, multi-hop continuation, multi-turn thought signatures, and custom compatible endpoints",
   "homepage": "https://ai.google.dev/gemini-api/docs/interactions",
   "type": "module",

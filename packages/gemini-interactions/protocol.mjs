@@ -137,6 +137,35 @@ export function fallbackThinkingLevel(sentLevel, bodyText) {
   return ""
 }
 
+const JSON_OBJECT_HINT = "A JSON object, written as JSON text."
+const JSON_VALUE_HINT = "A JSON value, written as JSON text. Include the quotes of a JSON string."
+
+function hasMagpieHint(description, hint) {
+  return description === hint || description.endsWith(` (${hint})`)
+}
+
+function decodeMagpieArguments(value, schema) {
+  if (typeof value === "string" && schema?.type === "string" && typeof schema.description === "string") {
+    const anyValue = hasMagpieHint(schema.description, JSON_VALUE_HINT)
+    if (!anyValue && !hasMagpieHint(schema.description, JSON_OBJECT_HINT)) return value
+    try {
+      const parsed = JSON.parse(value.trim())
+      return anyValue || isRecord(parsed) ? parsed : value
+    } catch {
+      return value
+    }
+  }
+  if (Array.isArray(value) && schema?.items) {
+    return value.map((item) => decodeMagpieArguments(item, schema.items))
+  }
+  if (isRecord(value) && schema?.properties) {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+      key, decodeMagpieArguments(item, schema.properties[key]),
+    ]))
+  }
+  return value
+}
+
 function deepEqualJson(left, right) {
   if (left === right) return true
   if (left === null || right === null || typeof left !== typeof right) return false
@@ -148,6 +177,7 @@ function deepEqualJson(left, right) {
     return true
   }
   if (typeof left === "object") {
+    if (Array.isArray(right)) return false
     const leftKeys = Object.keys(left)
     const rightKeys = Object.keys(right)
     if (leftKeys.length !== rightKeys.length) return false
@@ -177,7 +207,7 @@ function parseJsonObject(value) {
   throw new Error("Tool call arguments must be a JSON object")
 }
 
-function summarizeSteps(steps) {
+function summarizeSteps(steps, tools) {
   let visibleText = ""
   const calls = []
   for (const step of steps) {
@@ -189,10 +219,13 @@ function summarizeSteps(steps) {
         }
       }
     } else if (step.type === "function_call") {
+      const args = isRecord(step.arguments) ? step.arguments : {}
+      const schema = tools.find((tool) => tool.name === step.name)?.parameters
       calls.push({
         id: String(step.id ?? ""),
         name: String(step.name ?? ""),
-        args: isRecord(step.arguments) ? step.arguments : {},
+        args,
+        decodedArgs: decodeMagpieArguments(args, schema),
       })
     }
   }
@@ -207,7 +240,7 @@ function turnMatches(record, visibleText, calls) {
     const expected = record.calls[idx]
     const actual = calls[idx]
     if (expected.id !== actual.id || expected.name !== actual.name) return false
-    if (!deepEqualJson(expected.args, actual.args)) return false
+    if (!deepEqualJson(expected.args, actual.args) && !deepEqualJson(expected.decodedArgs, actual.args)) return false
   }
   return true
 }
@@ -240,11 +273,11 @@ export function createTurnMemory({ maxTurns = 512, maxThoughts = 1024 } = {}) {
     return entry.step
   }
 
-  function rememberTurn({ steps, model, sessionKey = "", messageIds = [] }) {
+  function rememberTurn({ steps, model, sessionKey = "", messageIds = [], tools = [] }) {
     if (!Array.isArray(steps) || steps.length === 0) return
     const hasThought = steps.some((step) => step?.type === "thought" && typeof step.signature === "string" && step.signature)
     if (!hasThought) return
-    const summary = summarizeSteps(steps)
+    const summary = summarizeSteps(steps, tools)
     const record = {
       model,
       steps: steps.map((step) => structuredClone(step)),
@@ -565,6 +598,7 @@ function buildInteractionsFromResponses(body, ctx) {
       }
       for (const runItem of run) {
         if (runItem.type === "reasoning") {
+          if (calls.length > 0) continue
           const cachedThought = ctx.memory?.lookupThought(runItem.id, ctx.upstreamModel)
           if (cachedThought) steps.push(structuredClone(cachedThought))
           continue
@@ -2211,6 +2245,7 @@ export async function executeInteractionsRequest({
       const finalStop = emittedAnyTool && (!outcome.stop || outcome.stop === "stop") ? "tool" : outcome.stop || "stop"
       memory?.rememberTurn({
         steps: turnSteps,
+        tools: payload.tools,
         model: upstreamModel,
         sessionKey,
         messageIds: encoder.messageIds,
