@@ -9,9 +9,9 @@ import { expect, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
 import { builtinModules } from "node:module"
 import { request } from "node:http"
-import { createServer } from "node:net"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
+import { startOnFreePort } from "../../scripts/free-port.mjs"
 
 const dir = import.meta.dir
 const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"))
@@ -33,6 +33,9 @@ test("package.json: name, page, permissions and files", () => {
   expect(pkg.files).not.toContain("page")
   expect(pkg.files).toContain("page/index.html")
   expect(pkg.files).toContain("page/boot.js")
+  // the sidebar's icon is served with the page, from the page's folder
+  expect(pkg.files).toContain(pkg.magpie.page.icon)
+  expect(pkg.magpie.page.icon.startsWith("page/")).toBe(true)
   for (const f of pkg.files) expect(f.startsWith("test") || f.startsWith("web") || f === "daemon/src").toBe(false)
 })
 
@@ -97,16 +100,6 @@ test("the host part is an OpenCode v1 server, as magpie loads a page's host part
   expect(typeof mod.default.server).toBe("function")
 })
 
-const freePort = () =>
-  new Promise((resolve, reject) => {
-    const s = createServer()
-    s.once("error", reject)
-    s.listen(0, "127.0.0.1", () => {
-      const { port } = s.address()
-      s.close(() => resolve(port))
-    })
-  })
-
 const get = (port, path, headers = {}) =>
   new Promise((resolve, reject) => {
     const r = request({ host: "127.0.0.1", port, path, headers }, (res) => {
@@ -120,12 +113,16 @@ const get = (port, path, headers = {}) =>
 
 test("the gate: Host checked, any Origin refused, the token only in the # fragment", async () => {
   const { createGate } = await import(pathToFileURL(join(dir, "lib", "gate.mjs")).href)
-  const port = await freePort()
   const key = "c".repeat(64)
   const token = "a".repeat(64)
   let opened = 0
-  const gate = createGate({ port, key, token, ensureDaemon: async () => (opened++, { port: 45678 }) })
-  await gate.listen()
+  // the gate binds the port it is given: another :0 listener may have taken
+  // it, so the bind is tried again on another port (#2596)
+  const { port, value: gate } = await startOnFreePort(async (port) => {
+    const gate = createGate({ port, key, token, ensureDaemon: async () => (opened++, { port: 45678 }) })
+    await gate.listen()
+    return gate
+  })
   try {
     expect((await get(port, `/open?k=${key}`, { host: `evil.example:${port}` })).status).toBe(421)
     expect((await get(port, `/open?k=${key}`, { origin: "null" })).status).toBe(403)

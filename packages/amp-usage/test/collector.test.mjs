@@ -83,6 +83,10 @@ test("a record settles, is imported once, and survives restart", async (t) => {
   const b = await h.collector.run();
   assert.equal(b.imported, 1);
   assert.equal(h.rows.size, 1);
+  const [reported] = h.sent[0];
+  assert.equal(reported.req, h.data.messages[0].usage.model);
+  assert.equal(reported.model, h.data.messages[0].usage.model);
+  assert.equal(reported.served, undefined);
   await h.restart();
   await h.collector.run();
   assert.equal(h.sent.length, 1);

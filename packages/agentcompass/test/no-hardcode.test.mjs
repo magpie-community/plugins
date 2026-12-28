@@ -78,8 +78,14 @@ const routeOf = (route) => ({
 // Rule 7: the same answer routes every wording alike
 // ---------------------------------------------------------------------------------------------------------------------
 
+// Each test below routes every text in the corpus: a few seconds of CPU when
+// the machine is idle, more than bun's 5s default when a full suite shares it
+// (mica at load 36 on 12 cores, plugins root suite, 2026-11-29). The bound
+// is for a real hang, not for speed.
+const CORPUS_ROOM = { timeout: 120_000 };
+
 for (const [name, profile] of Object.entries(PROFILES)) {
-  test(`same answer, any wording: hooks route alike (${name})`, async () => {
+  test(`same answer, any wording: hooks route alike (${name})`, CORPUS_ROOM, async () => {
     const run = async (text) => {
       const ctx = { state: {}, options: { ...classifierThatSays(profile), candidateModels: POOL, now: NOW, continuityStore: new SessionContinuityStore() } };
       await hookOnRequest(requestOf(text), ctx);
@@ -90,7 +96,7 @@ for (const [name, profile] of Object.entries(PROFILES)) {
     for (const text of KEYWORD_CORPUS) assert.deepEqual(await run(text), base, text.slice(0, 80));
   });
 
-  test(`same answer, any wording: middleware routes alike (${name})`, () => {
+  test(`same answer, any wording: middleware routes alike (${name})`, CORPUS_ROOM, () => {
     const run = (text) => {
       const body = requestOf(text, { profile });
       mwOnRequest(body, { state: {}, options: { candidateModels: POOL, now: NOW, continuityStore: new SessionContinuityStore() } });
@@ -102,7 +108,7 @@ for (const [name, profile] of Object.entries(PROFILES)) {
     for (const text of KEYWORD_CORPUS) assert.equal(run(text), base, text.slice(0, 80));
   });
 
-  test(`same answer, any wording: the decision provider answers alike (${name})`, async () => {
+  test(`same answer, any wording: the decision provider answers alike (${name})`, CORPUS_ROOM, async () => {
     const questions = {
       intent: { type: "choice", criteria: { debug_review: "Debugging", bounded_bulk_work: "Bulk", "none of these": "None" } },
       effort: { type: "score", criteria: ["low", "medium", "high", "xhigh"] },
@@ -119,7 +125,7 @@ for (const [name, profile] of Object.entries(PROFILES)) {
   });
 }
 
-test("any wording: a warm session is held or moved for the same reason, on later turns too", () => {
+test("any wording: a warm session is held or moved for the same reason, on later turns too", CORPUS_ROOM, () => {
   const sessions = [
     { model: "claude-haiku-5-5", effort: "low", tokens: 5000, cached: true, updatedAt: NOW - 1000 },
     { model: "claude-opus-5-5", effort: "high", tokens: 100, requestTokens: 100, updatedAt: NOW - 1000 },
@@ -146,7 +152,7 @@ test("any wording: a warm session is held or moved for the same reason, on later
   }
 });
 
-test("any wording: nothing structured in a request's facts changes with its text", () => {
+test("any wording: nothing structured in a request's facts changes with its text", CORPUS_ROOM, () => {
   const WORDS_AND_THEIR_IDENTITY = ["objective", "turnText", "lastUserText", "firstWords", "sessionKey", "scannedChars"];
   const facts = (text) => {
     const out = { ...extractRequestFacts(requestOf(text, { estimated_input_tokens: 100 }), {}) };

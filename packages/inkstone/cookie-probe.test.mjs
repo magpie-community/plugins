@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, test } from "bun:test"
-import { chromiumMicros, cookieBaseline, hostMatches, profileHasNewCookie } from "./lib/cookieProbe.mjs"
+import { chromiumMicros, cookieBaseline, cookieRows, hostMatches, profileHasNewCookie } from "./lib/cookieProbe.mjs"
 import { waitForConsoleWindow } from "./lib/browser.mjs"
 
 let dir = ""
@@ -162,5 +162,21 @@ test("off Windows with no probe the wait still ends only on exit", async () => {
     expect(how).toBe("closed")
   } finally {
     try { child.kill() } catch {}
+  }
+})
+
+// #2674: Edge and Chrome on Windows keep the cookies in Default/Network/Cookies
+test("cookieRows reads Default/Network/Cookies, where Windows' Edge keeps them", () => {
+  const dir = mkdtempSync(join(tmpdir(), "inkstone-netcookies-"))
+  try {
+    mkdirSync(join(dir, "Default", "Network"), { recursive: true })
+    const { Database } = require("bun:sqlite")
+    const db = new Database(join(dir, "Default", "Network", "Cookies"))
+    db.run("CREATE TABLE cookies (host_key TEXT, name TEXT, creation_utc INTEGER, last_update_utc INTEGER, expires_utc INTEGER)")
+    db.run("INSERT INTO cookies VALUES ('.intern-ai.org.cn', 'uaa-token', 1, 1, 0)")
+    db.close()
+    expect(cookieRows(dir).map((r) => r.name)).toEqual(["uaa-token"])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })

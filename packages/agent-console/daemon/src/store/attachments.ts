@@ -1,4 +1,7 @@
 // Attachments: write uploaded files to disk, look up paths by id.
+// Any file can be attached (#2810): images and text keep their types, a PDF is application/pdf, and every other file is
+// application/octet-stream, served as a download (an SVG or HTML file is never rendered at the daemon's origin).
+// Programs (.exe, .bat, .ps1…) are still refused.
 import { writeFile, mkdir, stat, readFile } from "node:fs/promises";
 import { join, extname } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -12,12 +15,26 @@ const MIME: Record<string, string> = {
   ".jpeg": "image/jpeg",
   ".gif": "image/gif",
   ".webp": "image/webp",
+  ".pdf": "application/pdf",
 };
+/** An extension kept on the saved file: letters and digits only, so the stored name is always id + a plain suffix */
+const PLAIN_EXT = /^\.[a-z0-9]{1,16}$/;
+const OTHER_MIME = "application/octet-stream";
+/** Programs and launchers are still refused: an attachment is something to read, never something to run */
+const RUNNABLE_EXT = new Set([".exe", ".com", ".bat", ".cmd", ".scr", ".msi", ".msp", ".ps1", ".psm1", ".vbs", ".vbe", ".wsf", ".hta",
+  ".cpl", ".pif", ".lnk", ".reg", ".jar", ".dll", ".so", ".dylib", ".app", ".command", ".scpt"]);
 
 export type Attachment = { id: string; name: string; mime: string; size: number; path: string };
 
 // Text attachments are declared UTF-8 so Chinese text isn't garbled when opened in a browser (nosniff + text/plain, so HTML is never executed)
 const TEXT_MIME = "text/plain; charset=utf-8";
+
+/** The type a saved file is served and sent as, from its extension */
+export function mimeForExt(ext: string): string {
+  if (MIME[ext]) return MIME[ext];
+  if (!ext || TEXT_EXT.has(ext)) return TEXT_MIME;
+  return OTHER_MIME;
+}
 
 export class AttachmentStore {
   // id → file name: avoids a readdir of the whole directory on every lookup (slow with many attachments)
@@ -28,7 +45,9 @@ export class AttachmentStore {
     const ext = extname(name).toLowerCase();
     if (IMG_EXT.has(ext) || TEXT_EXT.has(ext)) return ext;
     if (!ext) return ".txt";
-    return null;
+    if (RUNNABLE_EXT.has(ext)) return null;
+    // Any other file is kept too; a suffix that isn't plain (".c++") is stored as .bin, the name shown stays the user's
+    return PLAIN_EXT.test(ext) ? ext : ".bin";
   }
 
   allowedExt(name: string): boolean {
@@ -43,7 +62,7 @@ export class AttachmentStore {
     const file = join(this.dir, id + ext);
     await writeFile(file, data);
     this.files.set(id, id + ext);
-    const mime = MIME[ext] ?? TEXT_MIME;
+    const mime = mimeForExt(ext);
     return { id, name: name || "未命名" + ext, mime, size: data.length, path: file };
   }
 
@@ -72,7 +91,7 @@ export class AttachmentStore {
     const s = await stat(p).catch(() => null);
     if (!s?.isFile()) return null;
     const ext = extname(f).toLowerCase();
-    return { id, name: f.slice(id.length + 1) || f, mime: MIME[ext] ?? TEXT_MIME, size: s.size, path: p };
+    return { id, name: f.slice(id.length + 1) || f, mime: mimeForExt(ext), size: s.size, path: p };
   }
 
   async read(id: string): Promise<Buffer | null> {

@@ -48,7 +48,7 @@ export class ThreadsStore {
   private dir: string;
   private trashDir: string;
   private metas = new Map<string, ThreadMeta>();
-  private loaded = false;
+  private initialLoad?: Promise<void>;
   // Serialize meta writes: concurrent patch/appendEvent would overwrite each other (setStatus/patch/provider_session_id run concurrently in the manager)
   private writeQ: Promise<unknown> = Promise.resolve();
   private serial<T>(fn: () => Promise<T>): Promise<T> {
@@ -80,9 +80,11 @@ export class ThreadsStore {
     return join(this.tdir(id), "timeline.jsonl");
   }
 
-  private async loadAll(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
+  private loadAll(): Promise<void> {
+    return (this.initialLoad ??= this.loadFromDisk());
+  }
+
+  private async loadFromDisk(): Promise<void> {
     let ids: string[] = [];
     try {
       ids = (await readdir(this.dir)).filter((d) => validId(d));

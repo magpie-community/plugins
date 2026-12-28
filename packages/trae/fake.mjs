@@ -6,7 +6,7 @@
 // international one, whose hosts and usage page differ.
 import { _internal } from "./index.mjs"
 
-const HOST_KEYS = ["web", "auth", "api", "console", "us", "pay", "usPay"]
+const HOST_KEYS = ["web", "auth", "api", "console", "us", "pay", "usPay", "billing"]
 
 // no test reads this machine's own Trae CN client: one that wants a
 // client points ownClient.paths at a file of its own
@@ -15,13 +15,24 @@ _internal.ownClient.paths = () => []
 export function fakeTrae(siteId = "trae-cn") {
   const routes = new Map()
   const seen = []
+  let v5asks = 0
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     async fetch(req) {
       const url = new URL(req.url)
-      const text = await req.text()
-      const r = { method: req.method, path: url.pathname, query: url.searchParams, headers: req.headers, text }
+      // Trae CN's v5/generate (v5bridge.mjs) is asked first; unless a test
+      // routes it, this fake is a v3 host: it answers no route, the plugin
+      // falls back to llm_utils_chat below, and the v5 probe stays out of
+      // `seen` so the tests that check what the v3 request carried see only
+      // the v3 ones
+      if (url.pathname === "/api/agent/v5/generate") {
+        v5asks++
+        if (!routes.has("POST /api/agent/v5/generate")) return new Response("no route", { status: 404 })
+      }
+      const bytes = Buffer.from(await req.arrayBuffer())
+      const text = bytes.toString()
+      const r = { method: req.method, path: url.pathname, query: url.searchParams, headers: req.headers, text, bytes }
       if (text) try { r.json = JSON.parse(text) } catch {}
       seen.push(r)
       const h = routes.get(req.method + " " + url.pathname)
@@ -33,10 +44,15 @@ export function fakeTrae(siteId = "trae-cn") {
   const hosts = _internal.SITES[siteId].hosts
   const was = { ...hosts }
   Object.assign(hosts, { web: origin, auth: origin, api: origin, console: origin, us: origin, pay: origin, usPay: origin })
+  // a realm with a billing host of its own (Trae CN) reads the settlement
+  // there; one without it (Trae Global) must see none here either
+  if ("billing" in was) hosts.billing = origin
   return {
     origin,
     site: _internal.SITES[siteId],
     seen,
+    // how often v5/generate was asked, routed or not
+    v5asks: () => v5asks,
     route: (key, h) => routes.set(key, h),
     close() {
       server.stop(true)
@@ -44,6 +60,14 @@ export function fakeTrae(siteId = "trae-cn") {
       Object.assign(hosts, was)
     },
   }
+}
+
+// asIDE: a request that names the Trae CN IDE (site.ideClient) instead of
+// the site's own client. Every Trae CN list read asks the batch that way
+// too (plugins#2241), so a test counting list reads counts the others.
+export const asIDE = (r) => {
+  const v = _internal.SITES["trae-cn"].ideClient?.version
+  return !!v && r.headers.get("x-app-version") === v
 }
 
 export const json = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } })

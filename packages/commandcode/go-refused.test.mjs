@@ -2,7 +2,7 @@
 // subscriptions slow or failing, no plan saved with the key) was sent to the
 // Provider API, which refuses Go: "Your Go plan doesn't include API access.
 // Upgrade to Provider or higher …". That refusal now says the key is Go's:
-// the chat completion is asked again at /alpha/generate, and the plan is
+// the chat completion is asked again at /v1/generate, and the plan is
 // kept, in memory and with the key.
 import { afterEach, expect, test } from "bun:test"
 import { CommandCodePlugin, _internal } from "./index.mjs"
@@ -36,9 +36,9 @@ function setUp(provider = () => Response.json(REFUSAL, { status: 403 })) {
   globalThis.fetch = async (url) => {
     const path = new URL(String(url)).pathname
     asked.push(path)
-    if (path === "/alpha/billing/subscriptions") return new Response("", { status: 503 })
+    if (path === "/v1/billing/subscriptions") return new Response("", { status: 503 })
     if (path.startsWith("/provider/")) return provider(path)
-    if (path === "/alpha/generate") return new Response(JSON.stringify({ type: "text-delta", text: "hi" }) + "\n" + finish + "\n")
+    if (path === "/v1/generate") return new Response(JSON.stringify({ type: "text-delta", text: "hi" }) + "\n" + finish + "\n")
     return new Response("", { status: 404 })
   }
   _internal.waits.subWait = 10
@@ -58,25 +58,25 @@ const chat = (opts, path = "/provider/v1/chat/completions") =>
     body: JSON.stringify({ model: "deepseek/deepseek-v4-pro", messages: [{ role: "user", content: "hi" }] }),
   })
 
-test("a chat completion the Provider API refuses as Go's is answered at /alpha/generate", async () => {
+test("a chat completion the Provider API refuses as Go's is answered at /v1/generate", async () => {
   const asked = setUp()
   const { opts, saved } = await plugin({ type: "api", key: "go-key" })
   const res = await chat(opts)
   expect(res.status).toBe(200)
   expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
   expect((await res.json()).choices[0].message.content).toBe("hi")
-  expect(asked.filter((p) => p !== "/alpha/billing/subscriptions")).toEqual(["/provider/v1/chat/completions", "/alpha/generate"])
+  expect(asked.filter((p) => p !== "/v1/billing/subscriptions")).toEqual(["/provider/v1/chat/completions", "/v1/generate"])
   // kept with the key, as usage keeps the plan it reads
   expect(saved.map((a) => a.body.metadata)).toEqual([{ plan: "Go" }])
 })
 
-test("once refused, the key's next requests go straight to /alpha/generate", async () => {
+test("once refused, the key's next requests go straight to /v1/generate", async () => {
   const asked = setUp()
   const { opts } = await plugin({ type: "api", key: "go-key" })
   await chat(opts)
   asked.length = 0
   expect((await chat(opts)).status).toBe(200)
-  expect(asked).toEqual(["/alpha/generate"])
+  expect(asked).toEqual(["/v1/generate"])
 })
 
 test("the key's models are Go's after the refusal", async () => {
@@ -95,7 +95,7 @@ test("a refusal that isn't Go's goes on as it came", async () => {
   expect(res.status).toBe(401)
   expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
   expect((await res.json()).error.message).toBe("Invalid API key")
-  expect(asked).not.toContain("/alpha/generate")
+  expect(asked).not.toContain("/v1/generate")
   expect(saved).toEqual([])
 })
 
@@ -105,9 +105,9 @@ test("Go's refusal of another endpoint goes on as it came, and the key is Go's f
   const res = await chat(opts, "/provider/v1/messages")
   expect(res.status).toBe(403)
   expect((await res.json()).error.message).toContain("Go plan doesn't include API access")
-  expect(asked).not.toContain("/alpha/generate")
+  expect(asked).not.toContain("/v1/generate")
   expect(saved.map((a) => a.body.metadata)).toEqual([{ plan: "Go" }])
   asked.length = 0
   expect((await chat(opts)).status).toBe(200)
-  expect(asked).toEqual(["/alpha/generate"])
+  expect(asked).toEqual(["/v1/generate"])
 })

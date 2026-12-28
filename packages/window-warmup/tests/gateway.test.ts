@@ -365,6 +365,50 @@ describe("fetchCatalog", () => {
     expect(moonshot.accounts[0].id).toBe("acct-9");
   });
 
+  test("没有额度卡的订阅账号（chatgpt-api）从网关账号列表补上，没有窗口；有卡的不重复（LongC24）", async () => {
+    const gw = start({
+      models: [
+        { id: "chatgpt-api/gpt-5.2", owned_by: "chatgpt-api", reasoning: false },
+        { id: "codex/gpt-5.2", owned_by: "codex", reasoning: false },
+      ],
+      quotas: [
+        { provider: "codex", user: "a@example.com", name: "ChatGPT", windows: [{ name: "5h", used: 3, resetsAt: FUTURE }] },
+      ],
+      accounts: [
+        // OpenAI 不报 ChatGPT API 账号的额度：没有卡，只在账号列表里
+        { provider: "chatgpt-api", id: "x1", pin: "chatgpt-api/x1", kind: "account", label: "a@example.com", user: "a@example.com", on: true },
+        // 有卡的账号（大小写不同也算同一个）不再多出一项
+        { provider: "codex", id: "x2", pin: "codex/x2", kind: "account", label: "A@example.com", user: "A@example.com", on: true },
+        // key 照旧从 providers.json 来，列表里的不算账号
+        { provider: "chatgpt-api", id: "0123456789", pin: "chatgpt-api/0123456789", kind: "key", label: "k", on: true },
+        // 目录里没有的供应商不凭账号列表造出来
+        { provider: "ghost", id: "x3", pin: "ghost/x3", kind: "account", label: "g", user: "g", on: true },
+      ],
+    });
+    const catalog = await fetchCatalog(gw.base);
+    expect(catalog.providers.map((p) => p.id)).toEqual(["chatgpt-api", "codex"]);
+    const api = catalog.providers.find((p) => p.id === "chatgpt-api");
+    expect(api?.accounts).toEqual([
+      {
+        id: "a@example.com", label: "a@example.com", kind: "login", windows: [],
+        models: ["chatgpt-api/gpt-5.2"], perAccount: false, autoModel: "chatgpt-api/gpt-5.2",
+      },
+    ]);
+    const codex = catalog.providers.find((p) => p.id === "codex");
+    expect(codex?.accounts.map((a) => [a.id, a.windows.length])).toEqual([["a@example.com", 1]]);
+    // 订阅账号原样钉住（网关按 user 认）
+    expect(pinFor("chatgpt-api", "a@example.com", null, [])).toBe("a@example.com");
+  });
+
+  test("账号列表接口挂了 → 目录照常，只是没有补上的账号", async () => {
+    const gw = start({
+      models: [{ id: "chatgpt-api/gpt-5.2", owned_by: "chatgpt-api", reasoning: false }],
+    });
+    const catalog = await fetchCatalog(gw.base);
+    expect(catalog.providers.map((p) => [p.id, p.accounts.length])).toEqual([["chatgpt-api", 0]]);
+    expect(gw.requests.some((r) => r.path === "/v1/magpie/accounts")).toBe(true);
+  });
+
   test("quotas 挂了 → 目录仍可用（账号为空）", async () => {
     const gw = start({
       models: [{ id: "openai/gpt-5", owned_by: "openai", reasoning: false }],

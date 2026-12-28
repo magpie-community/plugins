@@ -274,6 +274,34 @@ export async function refreshQuotaCard(base: string, provider: string, user: str
   await requestJSON(base, `/v1/magpie/quotas/refresh?${q}`, undefined, CARD_REFRESH_TIMEOUT_MS, "POST");
 }
 
+/**
+ * 网关列出的订阅账号（GET /v1/magpie/accounts，magpie v0.1.4621 起有）：供应商 → 账号名（user）。
+ * 只取 kind 为 account 的，key 照旧从 providers.json 来。额度卡只有厂商报额度的账号才有，
+ * ChatGPT API（chatgpt-api）这类订阅没有卡，选不到账号（LongC24 on Discord）；这里补上。
+ * 只读本地配置、不问上游。旧版 magpie 没有这个接口（404）或读不出时按「没有」处理，目录照常。
+ */
+export async function fetchLogins(base: string): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  let data: unknown;
+  try {
+    data = await requestJSON(base, "/v1/magpie/accounts");
+  } catch {
+    return out;
+  }
+  for (const item of dataArray(data)) {
+    if (typeof item !== "object" || item === null) continue;
+    const a = item as Record<string, unknown>;
+    if (a.kind !== "account") continue;
+    const provider = typeof a.provider === "string" ? a.provider : "";
+    const user = typeof a.user === "string" ? a.user : "";
+    if (!provider || !user) continue;
+    const list = out.get(provider);
+    if (list) list.push(user);
+    else out.set(provider, [user]);
+  }
+  return out;
+}
+
 /** 默认读取器：进程内唯一，目录与调度器（未注入 quotasFn 时）共用同一份完整读取缓存 */
 export const fetchQuotas: QuotasFn = createQuotaReader();
 
@@ -303,14 +331,15 @@ export function modelProvider(m: RawModel): string {
 /**
  * 模型目录：模型按 owned_by（真正接住请求的一方）或 id 前缀归供应商，路由组 group/ 一律不列出。
  * 账号、窗口与每账号可选模型走统一账号规则（accounts.ts）：key 账号来自 providers.json 的
- * 指纹，订阅账号来自额度卡，key 卡只用来给 key 账号挂窗口。providers.json 读不出 → key
+ * 指纹，订阅账号来自额度卡与网关账号列表（fetchLogins），key 卡只用来给 key 账号挂窗口。providers.json 读不出 → key
  * 账号为空，目录照常返回；额度接口挂了不连累模型目录（照搬 fingerprint 的取舍）。
  * autoModel 用与调度器同一套规则在服务端算好，页面直接显示。
  */
 export async function fetchCatalog(base: string): Promise<Catalog> {
-  const [models, quotas] = await Promise.all([
+  const [models, quotas, logins] = await Promise.all([
     fetchModels(base),
     fetchQuotas(base).catch(() => ({ at: new Date(), entries: [] as QuotaEntry[] })),
+    fetchLogins(base),
   ]);
   const providers = new Map<string, CatalogProvider>();
   const rawModels = new Map<string, RawModel[]>();
@@ -344,6 +373,8 @@ export async function fetchCatalog(base: string): Promise<Catalog> {
     const built = accountsOf(p.id, {
       models: raws.map((m) => m.id),
       quotas: quotas.entries,
+      // 只挂到已有的供应商上（有模型或有额度卡的），不凭账号列表造出新供应商
+      logins: logins.get(p.id) ?? [],
       keyDir,
       cache: await readDefaultModelCache(p.id),
       chosen,

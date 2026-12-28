@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { processExists } from './proc.mjs';
 
 export async function readJSON(file) {
   try { return JSON.parse(await fs.readFile(file, 'utf8')); }
@@ -30,8 +31,7 @@ export async function withLock(stateFile, run) {
       try {
         const owner = await readJSON(lock);
         if (Number.isSafeInteger(owner?.pid) && owner.pid > 0) {
-          try { process.kill(owner.pid, 0); }
-          catch (e) { if (e.code === 'ESRCH') stale = true; }
+          stale = !processExists(owner.pid);
         }
       } catch (e) {
         if (e.code === 'ENOENT') continue;
@@ -39,7 +39,9 @@ export async function withLock(stateFile, run) {
         if (e instanceof SyntaxError) stale = Date.now() - (await fs.stat(lock)).mtimeMs > 30000;
         else throw e;
       }
-      if (!stale) throw new Error('Another Nowledge sync is running; retry shortly.');
+      // busy: another process holds the journal now, which is no failure; the
+      // adapter tries again on a later poll (startAdapter)
+      if (!stale) throw Object.assign(new Error('Another Nowledge sync is running; retry shortly.'), { code: 'ELOCKED', busy: true });
       await fs.rm(lock, { force: true });
     }
   }

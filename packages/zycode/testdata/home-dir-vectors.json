@@ -1,0 +1,298 @@
+{
+  "version": 1,
+  "spec": "docs/specs/2026-11-25-zycode-refactor-and-roadmap.md#241-配置目录单一真值规则",
+  "description": "Cross-language conformance vectors for zycode home directory resolution (RM-7). Executed by Python (pi_agent_core.home), Rust (pi-home), and TypeScript (vscode/src/core/first-run.ts).",
+  "tokens": {
+    "$ABS": "Replaced by each runner with a platform-appropriate absolute temporary base directory outside the simulated user home."
+  },
+  "vectors": [
+    {
+      "id": "zycode_home_beats_pi_home_and_grok_home",
+      "description": "ZYCODE_HOME wins over PI_HOME and GROK_HOME with leading ~ expansion.",
+      "override": null,
+      "env": {
+        "ZYCODE_HOME": "~/custom-z",
+        "PI_HOME": "~/custom-p",
+        "GROK_HOME": "~/g"
+      },
+      "existing_dirs": [],
+      "existing_files": [],
+      "expected_read": "custom-z",
+      "expected_write": "custom-z",
+      "expected_source": "ZYCODE_HOME",
+      "expected_dual_home_notice": false
+    },
+    {
+      "id": "zycode_home_trimmed_and_tilde_expanded",
+      "description": "Leading and trailing whitespace on ZYCODE_HOME is trimmed before ~ expansion.",
+      "override": null,
+      "env": {
+        "ZYCODE_HOME": "  ~/trimmed-z  ",
+        "PI_HOME": "~/custom-p",
+        "GROK_HOME": null
+      },
+      "existing_dirs": [],
+      "existing_files": [],
+      "expected_read": "trimmed-z",
+      "expected_write": "trimmed-z",
+      "expected_source": "ZYCODE_HOME",
+      "expected_dual_home_notice": false
+    },
+    {
+      "id": "zycode_home_whitespace_only_falls_through_to_pi_home",
+      "description": "Whitespace-only ZYCODE_HOME is ignored and PI_HOME is used.",
+      "override": null,
+      "env": {
+        "ZYCODE_HOME": "   \t  ",
+        "PI_HOME": "~/custom-p",
+        "GROK_HOME": "~/g"
+      },
+      "existing_dirs": [],
+      "existing_files": [],
+      "expected_read": "custom-p",
+      "expected_write": "custom-p",
+      "expected_source": "PI_HOME",
+      "expected_dual_home_notice": false
+    },
+    {
+      "id": "zycode_home_empty_falls_through_to_pi_home",
+      "description": "Empty ZYCODE_HOME falls through to PI_HOME.",
+      "override": null,
+      "env": {
+        "ZYCODE_HOME": "",
+        "PI_HOME": "~/custom-p",
+        "GROK_HOME": "~/g"
+      },
+      "existing_dirs": [],
+      "existing_files": [],
+      "expected_read": "custom-p",
+      "expected_write": "custom-p",
+      "expected_source": "PI_HOME",
+      "expected_dual_home_notice": false
+    },
+    {
+      "id": "pi_home_backslash_tilde_expanded",
+      "description": "Leading ~\\ (Windows-style separator) is expanded uniformly on all platforms.",
+      "override": null,
+      "env": {
+        "ZYCODE_HOME": null,
+        "PI_HOME": "~\\win-p",
+        "GROK_HOME": null
+      },
+      "existing_dirs": [],
+      "existing_files": [],
+      "expected_read": "win-p",
+      "expected_write": "win-p",
+      "expected_source": "PI_HOME",
+      "expected_dual_home_notice": false
+    },
+    {
+      "id": "zycode_home_bare_tilde",
+      "description": "Bare ~ expands to the user home directory itself.",
+      "override": null,
+      "env": {
+        "ZYCODE_HOME": "~",
+        "PI_HOME": null,
+        "GROK_HOME": null
+      },
+      "existing_dirs": [],
+      "existing_files": [],
+      "expected_read": "",
+      "expected_write": "",
+      "expected_source": "ZYCODE_HOME",
+      "expected_dual_home_notice": false
+    },
+    {
+      "id": "grok_home_ignored_fresh_install_uses_dot_zycode",
+      "description": "GROK_HOME is ignored; when neither ~/.zycode nor ~/.pi-python exists, Rule C selects ~/.zycode.",
+      "override": null,
+      "env": {
+        "ZYCODE_HOME": null,
+        "PI_HOME": null,
+        "GROK_HOME": "~/g"
+      },
+      "existing_dirs": [],
+      "existing_files": [],
+      "expected_read": ".zycode",
+      "expected_write": ".zycode",
+      "expected_source": "default_zycode",
+      "expected_dual_home_notice": false
+    },
+    {
+      "id": "grok_home_ignored_legacy_sticky_fallback",
+      "description": "GROK_HOME is ignored; when only ~/.pi-python exists, Rule B sticky fallback selects ~/.pi-python for read and write.",
+      "override": null,
+      "env": {
+        "ZYCODE_HOME": null,
+        "PI_HOME": null,
+        "GROK_HOME": "~/g"
+      },
+      "existing_dirs": [".pi-python"],
+      "existing_files": [],
+      "expected_read": ".pi-python",
+      "expected_write": ".pi-python",
+      "expected_source": "legacy_pi_python",
+      "expected_dual_home_notice": false
+    },
+    {
+      "id": "rule_c_fresh_install_neither_exists",
+      "description": "Rule C: fresh install with neither ~/.zycode nor ~/.pi-python resolves read and write to ~/.zycode.",
+      "override": null,
+      "env": {
+        "ZYCODE_HOME": null,
+        "PI_HOME": null,
+        "GROK_HOME": null
+      },
+      "existing_dirs": [],
+      "existing_files": [],
+      "expected_read": ".zycode",
+      "expected_write": ".zycode",
+      "expected_source": "default_zycode",
+      "expected_dual_home_notice": false
+    },
+    {
+      "id": "rule_b_sticky_fallback_to_pi_python",
+      "description": "Rule B: ~/.zycode absent and ~/.pi-python present resolves BOTH read and write to ~/.pi-python without notice.",
+      "override": null,
+      "env": {
+        "ZYCODE_HOME": null,
+        "PI_HOME": null,
+        "GROK_HOME": null
+      },
+      "existing_dirs": [".pi-python"],
+      "existing_files": [],
+      "expected_read": ".pi-python",
+      "expected_write": ".pi-python",
+      "expected_source": "legacy_pi_python",
+      "expected_dual_home_notice": false
+    },
+    {
+      "id": "rule_a_only_zycode_exists",
+      "description": "Rule A: only ~/.zycode exists -> ~/.zycode without dual-home notice.",
+      "override": null,
+      "env": {
+        "ZYCODE_HOME": null,
+        "PI_HOME": null,
+        "GROK_HOME": null
+      },
+      "existing_dirs": [".zycode"],
+      "existing_files": [],
+      "expected_read": ".zycode",
+      "expected_write": ".zycode",
+      "expected_source": "default_zycode",
+      "expected_dual_home_notice": false
+    },
+    {
+      "id": "rule_a_both_exist_emits_dual_home_notice",
+      "description": "Rule A with both ~/.zycode and ~/.pi-python present (and not migrated) -> ~/.zycode with dual_home_notice=true.",
+      "override": null,
+      "env": {
+        "ZYCODE_HOME": null,
+        "PI_HOME": null,
+        "GROK_HOME": null
+      },
+      "existing_dirs": [".zycode", ".pi-python"],
+      "existing_files": [],
+      "expected_read": ".zycode",
+      "expected_write": ".zycode",
+      "expected_source": "default_zycode",
+      "expected_dual_home_notice": true
+    },
+    {
+      "id": "rule_a_both_exist_with_migration_marker_suppresses_notice",
+      "description": "When both ~/.zycode and ~/.pi-python exist but .migrated-from-pi-python is present in ~/.zycode, dual_home_notice=false.",
+      "override": null,
+      "env": {
+        "ZYCODE_HOME": null,
+        "PI_HOME": null,
+        "GROK_HOME": null
+      },
+      "existing_dirs": [".zycode", ".pi-python"],
+      "existing_files": [".zycode/.migrated-from-pi-python"],
+      "expected_read": ".zycode",
+      "expected_write": ".zycode",
+      "expected_source": "default_zycode",
+      "expected_dual_home_notice": false
+    },
+    {
+      "id": "zycode_home_suppresses_dual_home_notice",
+      "description": "Explicit ZYCODE_HOME suppresses dual-home notice even when both default directories exist.",
+      "override": null,
+      "env": {
+        "ZYCODE_HOME": "~/custom-z",
+        "PI_HOME": null,
+        "GROK_HOME": null
+      },
+      "existing_dirs": [".zycode", ".pi-python"],
+      "existing_files": [],
+      "expected_read": "custom-z",
+      "expected_write": "custom-z",
+      "expected_source": "ZYCODE_HOME",
+      "expected_dual_home_notice": false
+    },
+    {
+      "id": "pi_home_suppresses_dual_home_notice",
+      "description": "Explicit PI_HOME suppresses dual-home notice even when both default directories exist.",
+      "override": null,
+      "env": {
+        "ZYCODE_HOME": null,
+        "PI_HOME": "~/custom-p",
+        "GROK_HOME": null
+      },
+      "existing_dirs": [".zycode", ".pi-python"],
+      "existing_files": [],
+      "expected_read": "custom-p",
+      "expected_write": "custom-p",
+      "expected_source": "PI_HOME",
+      "expected_dual_home_notice": false
+    },
+    {
+      "id": "absolute_zycode_home_beats_pi_home",
+      "description": "Absolute ZYCODE_HOME path is returned verbatim and beats PI_HOME.",
+      "override": null,
+      "env": {
+        "ZYCODE_HOME": "$ABS/abs-z",
+        "PI_HOME": "$ABS/abs-p",
+        "GROK_HOME": null
+      },
+      "existing_dirs": [],
+      "existing_files": [],
+      "expected_read": "$ABS/abs-z",
+      "expected_write": "$ABS/abs-z",
+      "expected_source": "ZYCODE_HOME",
+      "expected_dual_home_notice": false
+    },
+    {
+      "id": "explicit_override_beats_all_env_and_suppresses_notice",
+      "description": "Explicit override argument beats ZYCODE_HOME, PI_HOME, and default rules, suppressing dual-home notice.",
+      "override": "$ABS/explicit-home",
+      "env": {
+        "ZYCODE_HOME": "~/custom-z",
+        "PI_HOME": "~/custom-p",
+        "GROK_HOME": "~/g"
+      },
+      "existing_dirs": [".zycode", ".pi-python"],
+      "existing_files": [],
+      "expected_read": "$ABS/explicit-home",
+      "expected_write": "$ABS/explicit-home",
+      "expected_source": "override",
+      "expected_dual_home_notice": false
+    },
+    {
+      "id": "explicit_override_tilde_expanded",
+      "description": "Explicit override argument with leading ~/ expands against user home.",
+      "override": "~/explicit-tilde",
+      "env": {
+        "ZYCODE_HOME": "~/custom-z",
+        "PI_HOME": null,
+        "GROK_HOME": null
+      },
+      "existing_dirs": [],
+      "existing_files": [],
+      "expected_read": "explicit-tilde",
+      "expected_write": "explicit-tilde",
+      "expected_source": "override",
+      "expected_dual_home_notice": false
+    }
+  ]
+}

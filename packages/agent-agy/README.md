@@ -22,6 +22,12 @@ your `settings.json` alone:
 }
 ```
 
+A model with two or more thinking levels agy takes (low, medium, high,
+xhigh, max) is listed once more per level, `magpie/<model>:<level>` with
+that `thinkingLevel`: agy's `/effort` turns every custom model away, so the
+level is picked in agy's `/model` (or `--model magpie/<model>:high`). The
+model without a level asks the effort set on magpie's Agents row.
+
 Your own custom models from `settings.json` are carried in beside magpie's.
 agy takes the address and key of a Gemini endpoint only from how it is
 started, so magpie adds a function `agy` to your shells' profiles: it runs

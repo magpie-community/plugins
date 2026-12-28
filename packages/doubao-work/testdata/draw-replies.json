@@ -1,0 +1,87 @@
+{
+  "_": "A 工作任务's replies with pictures, built from the field names Doubao 2.38.20's own page reads (hot_update_biz.pak): gen_image_block (BLOCK_GEN_IMAGE 10010) as its tool-call list renders it, creation_block (BLOCK_CREATION 2074) and rich_media_layout_block (BLOCK_RICH_MEDIA_LAYOUT 10084) as its creation reader and download read them. Not captured from a real task.",
+  "messages": [
+    {
+      "message_id": "7612000000000000001",
+      "content_blocks_v2": [
+        { "block_type": 10000, "block_id": "b1", "content": { "text_block": { "text": "好的，我来生成两张图片。" } } },
+        {
+          "block_type": 10010,
+          "block_id": "b2",
+          "content": {
+            "gen_image_block": {
+              "summary": "生成图片",
+              "images": [
+                {
+                  "uri": "tos-cn-i-a9rns2rl98/1a2b3c.png",
+                  "thumb_url": "https://p3-flow-imagex-sign.byteimg.com/tos-cn-i-a9rns2rl98/1a2b3c.png~tplv-a9rns2rl98-web-thumb.jpeg?x-expires=1767225600&x-signature=thumb1",
+                  "full_size_url": ["https://p3-flow-imagex-sign.byteimg.com/tos-cn-i-a9rns2rl98/1a2b3c.png~tplv-a9rns2rl98-image.png?x-expires=1767225600&x-signature=full1"],
+                  "width": 2048,
+                  "height": 2048
+                },
+                {
+                  "uri": "tos-cn-i-a9rns2rl98/4d5e6f.png",
+                  "thumb_url": "https://p3-flow-imagex-sign.byteimg.com/tos-cn-i-a9rns2rl98/4d5e6f.png~tplv-a9rns2rl98-web-thumb.jpeg?x-expires=1767225600&x-signature=thumb2",
+                  "full_size_url": [],
+                  "main_site_url": "https://p3-flow-imagex-sign.byteimg.com/tos-cn-i-a9rns2rl98/4d5e6f.png~tplv-a9rns2rl98-image.png?x-expires=1767225600&x-signature=main2"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "ext": {}
+    },
+    {
+      "message_id": "7612000000000000002",
+      "content_blocks_v2": [
+        {
+          "block_type": 2074,
+          "block_id": "b3",
+          "content": {
+            "creation_block": {
+              "creations": [
+                {
+                  "type": 1,
+                  "image": {
+                    "key": "img-key-1",
+                    "status": 2,
+                    "image_thumb": { "url": "https://p9-flow-imagex-sign.byteimg.com/ocean-cloud-tos/c1.jpeg~tplv-thumb.jpeg?x-signature=t" },
+                    "image_preview": { "url": "https://p9-flow-imagex-sign.byteimg.com/ocean-cloud-tos/c1.jpeg~tplv-preview.jpeg?x-signature=p" },
+                    "image_ori": { "url": "https://p9-flow-imagex-sign.byteimg.com/ocean-cloud-tos/c1.jpeg~tplv-ori.jpeg?x-signature=o" }
+                  }
+                },
+                { "type": 1, "image": { "key": "img-key-2", "status": 3, "image_thumb": { "url": "https://p9-flow-imagex-sign.byteimg.com/ocean-cloud-tos/banned.jpeg" } } },
+                { "type": 2, "video": { "vid": "v0d00fg10000" } }
+              ]
+            }
+          }
+        },
+        {
+          "block_type": 10084,
+          "block_id": "b4",
+          "content": {
+            "rich_media_layout_block": {
+              "media": [
+                {
+                  "type": 6,
+                  "creation": {
+                    "image": {
+                      "key": "img-key-3",
+                      "image_preview_resize": { "url": "https://p26-flow-imagex-sign.byteimg.com/ocean-cloud-tos/r1.jpeg~tplv-resize.jpeg?x-signature=r" },
+                      "image_ori_raw": { "url": "https://p26-flow-imagex-sign.byteimg.com/ocean-cloud-tos/r1.png?x-signature=raw" },
+                      "image_ori": { "url": "https://p26-flow-imagex-sign.byteimg.com/ocean-cloud-tos/r1.jpeg~tplv-ori.jpeg?x-signature=o" }
+                    }
+                  }
+                },
+                { "type": 1, "image": { "url": "https://example.invalid/not-a-creation.jpeg" } }
+              ]
+            }
+          }
+        },
+        { "block_type": 10000, "block_id": "b5", "content": { "text_block": { "text": "图片已生成。" } } }
+      ],
+      "ext": { "is_finish": "1", "finish_reason_chat": "succeed" }
+    }
+  ]
+}

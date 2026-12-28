@@ -153,9 +153,12 @@ test("a page opened before the service restarts keeps working", async (t) => {
   assert.equal(await tokenOf(second), token);
 });
 
-test("a service whose lock is still held waits for it without blocking the host", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const warned = t.mock.method(console, "warn", () => {});
+// Every wait here is bounded in real time (Date.now, which the mock leaves
+// alone) and ends with the test, and the after hook puts the real setTimeout
+// back itself: bun's runner never restores a mock when a test times out or an
+// after hook hangs, and every later file's timers in the same `bun test` then
+// stop firing (plugins#1380).
+test("a service whose lock is still held waits for it without blocking the host", { timeout: 60_000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "amp-service-"));
   const port = await new Promise((resolve) => {
     const s = createNetServer().listen(0, "127.0.0.1", () => {
@@ -163,35 +166,71 @@ test("a service whose lock is still held waits for it without blocking the host"
       s.close(() => resolve(port));
     });
   });
+  let last = 0;
   const status = () =>
     new Promise((resolve) => {
       const req = request(`http://127.0.0.1:${port}/`, (res) => {
         res.resume();
-        resolve(res.statusCode);
+        resolve((last = res.statusCode));
       });
-      req.on("error", () => resolve(0));
+      req.on("error", () => resolve((last = 0)));
       req.end();
     });
+  let over = false;
+  let kill, mocked = false;
+  // acquireLock signals the PID in a lock it finds, so each signal is the
+  // plugin finding the lock held.
+  const checks = () =>
+    kill?.mock.calls.filter((c) => c.arguments[0] === process.pid && c.arguments[1] === 0).length ?? 0;
+  // Polls until ok(), ticking the mocked clock between polls when asked to: a
+  // tick fires only a timer already set, so a retry whose wait is set after
+  // one tick is fired by the next. Bun's HTTP client sets 5s socket timeouts
+  // through the same mocked setTimeout, so the plugin's waits can't be told
+  // apart by their length and counted.
+  const until = async (what, ok, { tick = false, ms = 15_000, hook = false } = {}) => {
+    const end = Date.now() + ms;
+    while (!(await ok())) {
+      if (over && !hook) throw new Error(`the test ended while waiting for ${what}`);
+      if (Date.now() > end)
+        throw new Error(`waited ${ms}ms for ${what} (last status ${last}, lock checks ${checks()})`);
+      if (tick && mocked) t.mock.timers.tick(5_000);
+      await new Promise((r) => setImmediate(r));
+    }
+  };
   // A retiring host's service, as Magpie's update restart leaves it.
   const release = await acquireLock(join(dir, "amp-usage"));
   t.after(async () => {
-    // An invalid port fails at once, after closing the service it replaces.
-    await assert.rejects(plugin.server({ directory: dir }, { port: -1 }));
-    await rm(dir, { recursive: true, force: true });
+    over = true;
+    try {
+      release();
+      // An invalid port fails at once, after closing the service it replaces.
+      // A retry still waiting on the mocked clock is ticked on, so the old
+      // service ends instead of holding this hook.
+      let settled = null;
+      plugin.server({ directory: dir }, { port: -1 }).then(
+        () => (settled = { ok: true }),
+        (e) => (settled = { error: e }),
+      );
+      await until("the old service to close", () => settled, { tick: true, ms: 10_000, hook: true });
+      assert.match(String(settled.error), /Invalid service port/);
+    } finally {
+      t.mock.timers.reset();
+      t.mock.restoreAll();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  mocked = true;
+  const warned = t.mock.method(console, "warn", () => {});
+  kill = t.mock.method(process, "kill");
   assert.deepEqual(await plugin.server({ directory: dir }, { port }), {});
   assert.equal(warned.mock.callCount(), 1);
+  assert.equal(checks(), 1);
   assert.equal(await status(), 0);
-  t.mock.timers.tick(5_000);
-  for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+  // the retry finds the lock still held and waits again
+  await until("a retry", () => checks() >= 2, { tick: true });
   assert.equal(await status(), 0);
-  await release();
-  t.mock.timers.tick(5_000);
-  let code = 0;
-  for (let i = 0; i < 200 && !code; i++) {
-    await new Promise((r) => setImmediate(r));
-    code = await status();
-  }
-  assert.equal(code, 200);
+  release();
+  await until("the service", async () => (await status()) === 200, { tick: true });
   assert.equal(warned.mock.callCount(), 1);
 });

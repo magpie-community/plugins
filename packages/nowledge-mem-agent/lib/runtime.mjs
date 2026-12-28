@@ -52,6 +52,17 @@ export async function status(config) {
   return {apiUrl:config.apiUrl,selectionFile:config.selectionFile,recoveryPending:!!journal,paused,last,enabled:c.enabled,purposes:Object.fromEntries(['default','ai_now','background'].map(p=>[p,{provider:c.purposes?.[p]?.provider??null,model:c.purposes?.[p]?.model??null}]))};
 }
 
+// A sync that fails is tried again after a wait that doubles, from pollMs up
+// to RETRY_CAP, each wait drawn from its second half so two adapters (an old
+// plugin host and its successor) drift apart. The count starts again once
+// syncs have gone well for STABLE_MS, so a backend that comes and goes keeps
+// its wait. A busy journal lock is another process syncing, not a failure:
+// it is tried again within a poll, and told only when it lasts BUSY_TELL_MS.
+export const RETRY_CAP=60000, STABLE_MS=60000, BUSY_TELL_MS=5*60000;
+
+// said is the line a sync's result is logged as
+const said=result=>`nowledge-agent: ${result.status}${result.model?` · ${result.model}`:''}${result.conflicts?.length?` · conflicts: ${result.conflicts.join(', ')}`:''}`;
+
 export async function startAdapter(input, options, dependencies={}) {
   const resolveSettings=dependencies.settings||settings;
   const readSelection=dependencies.selectionText||selectionText;
@@ -59,6 +70,8 @@ export async function startAdapter(input, options, dependencies={}) {
   const schedule=dependencies.setTimeout||setTimeout;
   const cancel=dependencies.clearTimeout||clearTimeout;
   const now=dependencies.now||Date.now;
+  const random=dependencies.random||Math.random;
+  const readStatus=dependencies.readStatus||(file=>file?readJSON(file).catch(()=>null):null);
   const initial=await resolveSettings(options);
   const directory=path.dirname(initial.selectionFile);
   await fs.mkdir(directory,{recursive:true,mode:0o700});
@@ -66,6 +79,12 @@ export async function startAdapter(input, options, dependencies={}) {
   // supplied by an integrator through selectionFile.
   if(directory===defaultDirectory)await fs.chmod(directory,0o700);
   let stopped=false, timer, previousText, previousMessage='',lastResult,nextRemoteSync=0,remoteDelay=initial.pollMs;
+  let failures=0,retryAt=0,goodSince=null,busySince=null;
+  // Magpie starts a new plugin host each time plugins change, and with it this
+  // adapter: the state the last one saw (status.json) isn't news, so it isn't
+  // logged again.
+  const last=await readStatus(initial.statusFile);
+  if(typeof last?.status==='string')previousMessage=said(last);
   const log=(level,message)=>{
     if(message===previousMessage)return;
     previousMessage=message;
@@ -81,16 +100,31 @@ export async function startAdapter(input, options, dependencies={}) {
       const text=await readSelection(config.selectionFile);
       // Magpie patches individual keys. Wait for a full quiet polling period
       // before interpreting a newly changed selection.
-      if(text!==previousText){previousText=text;nextRemoteSync=0;remoteDelay=config.pollMs;lastResult=undefined;return;}
+      if(text!==previousText){previousText=text;nextRemoteSync=0;remoteDelay=config.pollMs;lastResult=undefined;retryAt=0;return;}
+      if(now()<retryAt)return;
       if(remote&&now()<nextRemoteSync)return;
-      const result=await synchronizeOnce(config);
+      let result;
+      try { result=await synchronizeOnce(config); }
+      catch(error) {
+        if(!error?.busy)throw error;
+        busySince??=now();
+        retryAt=now()+Math.round(random()*config.pollMs);
+        if(now()-busySince>=BUSY_TELL_MS)log('warn',`nowledge-agent: ${error.message}`);
+        return;
+      }
+      busySince=null;
+      goodSince??=now();
+      if(failures&&now()-goodSince>=STABLE_MS)failures=0;
       if(remote){
         const signature=JSON.stringify(result);
         remoteDelay=signature===lastResult?Math.min(Math.max(config.pollMs,30000),remoteDelay*2):config.pollMs;
         nextRemoteSync=now()+remoteDelay;lastResult=signature;
       }
-      log(result.conflicts.length?'warn':'info',`nowledge-agent: ${result.status}${result.model?` · ${result.model}`:''}${result.conflicts.length?` · conflicts: ${result.conflicts.join(', ')}`:''}`);
+      log(result.conflicts.length?'warn':'info',said(result));
     } catch(error) {
+      busySince=null;goodSince=null;failures++;
+      const wait=Math.min(RETRY_CAP,Math.max(delay,500)*2**(failures-1));
+      retryAt=now()+Math.round(wait/2+random()*wait/2);
       if(remote){remoteDelay=Math.min(Math.max(delay,30000),Math.max(delay,remoteDelay*2));nextRemoteSync=now()+remoteDelay;}
       // Errors from our API wrapper contain no server body or credentials.
       const message=error instanceof SyntaxError?'Selection/config JSON is incomplete; waiting for a valid file.':error.code==='ENOENT'?'A configured credential file is missing.':error.message;

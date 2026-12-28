@@ -1,6 +1,13 @@
 # Checks a pull request before it is merged: the tests publish.yml runs, and
 # names any package new to npm (scripts/new-to-npm.sh). A new package
-# doesn't hold the merge: magpie installs it from the dist branch.
+# here doesn't hold the merge: magpie installs it from the dist branch.
+#
+# packages/ and registry.json hold our own plugins only: what they hold, this
+# repository distributes under @magpie-community. A new folder in packages/
+# from anyone but the repository's owner or a collaborator fails (registry.json
+# listing only packages/ is scripts/check.mjs's). A plugin from its author's
+# own repository is listed by its author, through the magpie-plugin topic on
+# GitHub (README, The market).
 name: pr
 
 on:
@@ -28,8 +35,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - name: packages new to npm
         run: scripts/new-to-npm.sh
+
+  ours-only:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: no new package from outside
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          WHO: ${{ github.event.pull_request.author_association }}
+        run: |
+          case "$WHO" in OWNER|MEMBER|COLLABORATOR) echo "$WHO: may add a package"; exit 0;; esac
+          added=$(git diff --diff-filter=A --name-only "$BASE...$HEAD" -- 'packages/*/package.json')
+          if [ -n "$added" ]; then
+            for f in $added; do echo "::error file=$f::packages/ holds magpie-community's own plugins only. Publish yours from your own repository and tag it magpie-plugin on GitHub: magpie's Plugins page lists it from there (README, The market)."; done
+            exit 1
+          fi
+          echo "no new package"

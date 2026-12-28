@@ -672,7 +672,7 @@ test("bridge request path delivers expanded schemas to MCP tools/list without in
     const cuaTool = mcpTools.find((t) => t.name === "cua_action")
 
     assert.ok(searchTool, "ToolSearch must be exposed over MCP tools/list")
-    assert.deepEqual(searchTool.inputSchema, { type: "object", properties: {} })
+    assert.deepEqual(searchTool.inputSchema, { type: "object", properties: {}, additionalProperties: true })
 
     assert.ok(cuaTool, "cua_action must be exposed over MCP tools/list")
     assert.equal(cuaTool.inputSchema.$defs, undefined)
@@ -686,4 +686,348 @@ test("bridge request path delivers expanded schemas to MCP tools/list without in
   } finally {
     await kit.dispose()
   }
+})
+
+// plugins#1140: agy drops whole tools, the largest first, past its 20,000
+// customization tokens (ceil(UTF-8 bytes / 3)). Over the bridge, a catalog
+// larger than that comes back to agy whole, with shorter descriptions.
+test("bridge tools/list keeps every tool of a catalog over agy's budget, within it", async () => {
+  const kit = await createBridgeKit()
+  try {
+    let listed = null
+    kit.prompts.push(async (agent) => {
+      listed = await agent.listTools()
+      await agent.text("checked tools")
+    })
+    const prose = (n) => "Runs the step it names and says what it did. ".repeat(n) + "Examples: step('a'), step('b')."
+    const tools = Array.from({ length: 100 }, (_, i) => ({
+      name: `big_tool_${i}`,
+      description: prose(8),
+      input_schema: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: prose(6) },
+          mode: { type: "string", enum: ["fast", "safe"], description: "How." },
+        },
+        required: ["path"],
+      },
+    }))
+    const tokens = (list) => list.reduce((n, t) => n + Math.ceil(Buffer.byteLength(JSON.stringify(t), "utf8") / 3), 0)
+    const res = await kit.request(baseBody({ tools }))
+    await readSse(res)
+    const mcpTools = listed?.result?.tools ?? []
+    assert.deepEqual(mcpTools.map((t) => t.name), tools.map((t) => t.name))
+    assert.ok(tokens(tools) > 20000, `the catalog is over agy's budget (${tokens(tools)})`)
+    assert.ok(tokens(mcpTools) <= 18000, `what agy is given fits (${tokens(mcpTools)})`)
+    for (const t of mcpTools) {
+      assert.deepEqual(t.inputSchema.required, ["path"])
+      assert.deepEqual(t.inputSchema.properties.mode.enum, ["fast", "safe"])
+      assert.equal(t.inputSchema.properties.mode.description, "How.")
+      assert.equal(t._meta?.["antigravity/alwaysLoad"], true)
+    }
+  } finally {
+    await kit.dispose()
+  }
+})
+
+// plugins#1332: agy treats an object with `properties: {}` (or no properties)
+// and omitted additionalProperties as closed. JSON Schema allows those keys.
+test("plugins#1332 open objects with empty or missing properties allow additional keys", () => {
+  const issue = {
+    type: "object",
+    properties: {
+      tool: { type: "string" },
+      arguments: {
+        type: "object",
+        description: "Arguments matching the target tool schema",
+        properties: {},
+      },
+    },
+    required: ["tool", "arguments"],
+  }
+  const expectedIssue = {
+    type: "object",
+    properties: {
+      tool: { type: "string" },
+      arguments: {
+        type: "object",
+        description: "Arguments matching the target tool schema",
+        properties: {},
+        additionalProperties: true,
+      },
+    },
+    required: ["tool", "arguments"],
+  }
+  assert.deepEqual(sanitizeInputSchema(issue), expectedIssue)
+  assert.deepEqual(fullPipeline(issue), expectedIssue)
+  assert.deepEqual(sanitizeInputSchema(sanitizeInputSchema(issue)), expectedIssue)
+
+  const open = (schema) => sanitizeInputSchema(schema)
+  assert.deepEqual(open({ type: "object", properties: {} }), {
+    type: "object", properties: {}, additionalProperties: true,
+  })
+  assert.deepEqual(open({ type: "object" }), {
+    type: "object", additionalProperties: true,
+  })
+  assert.deepEqual(open({ properties: {} }), {
+    properties: {}, additionalProperties: true,
+  })
+  assert.deepEqual(open({ type: ["object", "null"], properties: {} }), {
+    type: ["object", "null"], properties: {}, additionalProperties: true,
+  })
+  assert.deepEqual(open({ type: ["object", "null"] }), {
+    type: ["object", "null"], additionalProperties: true,
+  })
+  // An empty patternProperties map is already dropped; it does not keep the object closed.
+  assert.deepEqual(open({ type: "object", properties: {}, patternProperties: {} }), {
+    type: "object", properties: {}, additionalProperties: true,
+  })
+
+  const nested = open({
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      bag: { type: "object", properties: {} },
+      list: { type: "array", items: { type: "object", properties: {} } },
+      tuple: { type: "array", prefixItems: [{ properties: {} }] },
+      either: { anyOf: [{ type: "object", properties: {} }, { type: "string" }] },
+      one: { oneOf: [{ type: ["object", "null"], properties: {} }, { type: "integer" }] },
+      all: { allOf: [{ type: "object", properties: {} }] },
+    },
+    $defs: { Bag: { type: "object", properties: {} } },
+  })
+  assert.equal(nested.additionalProperties, false)
+  assert.equal(nested.properties.bag.additionalProperties, true)
+  assert.equal(nested.properties.list.items.additionalProperties, true)
+  assert.equal(nested.properties.tuple.prefixItems[0].additionalProperties, true)
+  assert.equal(nested.properties.either.anyOf[0].additionalProperties, true)
+  assert.equal(nested.properties.either.anyOf[1].additionalProperties, undefined)
+  assert.equal(nested.properties.one.oneOf[0].additionalProperties, true)
+  assert.deepEqual(nested.properties.one.oneOf[0].type, ["object", "null"])
+  assert.equal(nested.properties.all.allOf[0].additionalProperties, true)
+  assert.equal(nested.$defs.Bag.additionalProperties, true)
+
+  const closed = open({
+    type: "object",
+    properties: {},
+    additionalProperties: false,
+  })
+  assert.equal(closed.additionalProperties, false)
+  // unevaluatedProperties: false or a schema constrains extra keys; stamping
+  // additionalProperties: true would mark every property evaluated and bypass it.
+  const unevalClosed = open({
+    type: "object",
+    properties: {},
+    unevaluatedProperties: false,
+  })
+  assert.equal(unevalClosed.additionalProperties, undefined)
+  assert.equal(unevalClosed.unevaluatedProperties, false)
+  assert.deepEqual(
+    fullPipeline({ type: "object", unevaluatedProperties: false }),
+    { type: "object", unevaluatedProperties: false },
+  )
+  const unevalSchema = open({
+    type: "object",
+    unevaluatedProperties: { type: "string" },
+  })
+  assert.equal(unevalSchema.additionalProperties, undefined)
+  assert.deepEqual(unevalSchema.unevaluatedProperties, { type: "string" })
+  const unevalOpen = open({
+    type: "object",
+    properties: {},
+    unevaluatedProperties: true,
+  })
+  assert.equal(unevalOpen.additionalProperties, true)
+  assert.equal(unevalOpen.unevaluatedProperties, true)
+  const dict = open({
+    type: "object",
+    properties: {},
+    additionalProperties: { type: "string", minLength: 1 },
+  })
+  assert.deepEqual(dict.additionalProperties, { type: "string", minLength: 1 })
+  const nestedDict = open({
+    type: "object",
+    additionalProperties: { type: "object", properties: {} },
+  })
+  assert.deepEqual(nestedDict.additionalProperties, {
+    type: "object", properties: {}, additionalProperties: true,
+  })
+
+  const declared = open({
+    type: "object",
+    properties: { command: { type: "string" } },
+    required: ["command"],
+  })
+  assert.equal(declared.additionalProperties, undefined)
+  assert.deepEqual(declared.required, ["command"])
+  const patterned = open({
+    type: "object",
+    patternProperties: { "^[a-z]+$": { type: "number" } },
+  })
+  assert.equal(patterned.additionalProperties, undefined)
+  assert.deepEqual(patterned.patternProperties, { "^[a-z]+$": { type: "number" } })
+  const both = open({
+    type: "object",
+    properties: { known: { type: "boolean" } },
+    patternProperties: { "^x": { type: "object", properties: {} } },
+  })
+  assert.equal(both.additionalProperties, undefined)
+  assert.equal(both.properties.known.additionalProperties, undefined)
+  assert.equal(both.patternProperties["^x"].additionalProperties, true)
+
+  // Every pattern key dropped: the object is no longer a pattern map.
+  // With no declared properties, the lifted `additionalProperties: false`
+  // would still be closed to agy, so the open-object rule applies.
+  const dropped = open({
+    type: "object",
+    properties: {},
+    additionalProperties: false,
+    patternProperties: { "^(?!x)": { type: "string" } },
+  })
+  assert.equal(dropped.patternProperties, undefined)
+  assert.equal(dropped.additionalProperties, true)
+  assert.match(dropped.description, /dropped patternProperties/)
+  const droppedWithFields = open({
+    type: "object",
+    properties: { known: { type: "string" } },
+    additionalProperties: false,
+    patternProperties: { "^(?!x)": { type: "number" } },
+  })
+  assert.equal(droppedWithFields.patternProperties, undefined)
+  assert.equal(droppedWithFields.additionalProperties, undefined)
+  assert.equal(droppedWithFields.properties.known.type, "string")
+
+  assert.deepEqual(open({ type: "string" }), { type: "string" })
+  assert.deepEqual(open({ type: "null", properties: {} }), { type: "null" })
+  assert.deepEqual(open({ type: ["null"], properties: {} }), { type: ["null"], properties: {} })
+  assert.deepEqual(open({ description: "any" }), { description: "any" })
+  assert.equal(open(true), true)
+  assert.equal(open(false), false)
+})
+
+test("uppercase Gemini JSON Schema types normalize to lowercase in scalar and union positions", () => {
+  const schema = fullPipeline({
+    type: "OBJECT",
+    properties: {
+      CommandLine: { type: "STRING" },
+      WaitMsBeforeAsync: { type: "INTEGER" },
+      OptionalTag: { type: ["STRING", "NULL"] },
+      Items: { type: "ARRAY", items: { type: "BOOLEAN" } },
+      Count: { type: "NUMBER" },
+    },
+    required: ["CommandLine"],
+  })
+  assert.equal(schema.type, "object")
+  assert.equal(schema.properties.CommandLine.type, "string")
+  assert.equal(schema.properties.WaitMsBeforeAsync.type, "integer")
+  assert.deepEqual(schema.properties.OptionalTag.type, ["string", "null"])
+  assert.equal(schema.properties.Items.type, "array")
+  assert.equal(schema.properties.Items.items.type, "boolean")
+  assert.equal(schema.properties.Count.type, "number")
+})
+
+test("Gemini proto3 stringified numeric bounds coerce to numbers and invalid bounds are dropped", () => {
+  const schema = fullPipeline({
+    type: "OBJECT",
+    minProperties: "1",
+    maxProperties: "10",
+    properties: {
+      steps: {
+        type: "ARRAY",
+        minItems: "0",
+        maxItems: "12",
+        items: {
+          type: "OBJECT",
+          properties: {
+            title: { type: "STRING", minLength: "1", maxLength: "80" },
+          },
+          required: ["title"],
+        },
+      },
+      ratio: {
+        type: "NUMBER",
+        minimum: "-1.5",
+        maximum: "100",
+        exclusiveMinimum: true,
+        exclusiveMaximum: "99.5",
+        multipleOf: "0.5",
+      },
+      badBounds: {
+        type: "STRING",
+        minLength: "-2",
+        maxLength: "1.5",
+        minContains: "abc",
+        maxContains: "999999999999999999999999",
+        multipleOf: "0",
+        minimum: "   ",
+        maximum: "0x10",
+      },
+      mergedAllOf: {
+        allOf: [
+          { type: "STRING", minLength: "2", maxLength: "20" },
+          { type: "STRING", minLength: "5", maxLength: "10" },
+        ],
+      },
+      mergedUnion: {
+        anyOf: [
+          { type: "string", minLength: "2", maxLength: "8" },
+          { type: "string", minLength: "4", maxLength: "12" },
+        ],
+      },
+      uppercaseUnion: {
+        anyOf: [
+          { type: "STRING", minLength: "2" },
+          { type: "NUMBER", minimum: "1.5" },
+        ],
+      },
+      closedTuple: {
+        type: "ARRAY",
+        prefixItems: [{ type: "STRING" }, { type: "STRING" }, { type: "STRING" }],
+        items: false,
+        maxItems: "2",
+      },
+    },
+    required: ["steps"],
+  })
+
+  assert.strictEqual(schema.minProperties, 1)
+  assert.strictEqual(schema.maxProperties, 10)
+  assert.strictEqual(schema.properties.steps.minItems, 0)
+  assert.strictEqual(schema.properties.steps.maxItems, 12)
+  assert.strictEqual(schema.properties.steps.items.properties.title.minLength, 1)
+  assert.strictEqual(schema.properties.steps.items.properties.title.maxLength, 80)
+
+  assert.strictEqual(schema.properties.ratio.minimum, -1.5)
+  assert.strictEqual(schema.properties.ratio.maximum, 100)
+  assert.strictEqual(schema.properties.ratio.exclusiveMinimum, undefined)
+  assert.match(schema.properties.ratio.description, /Must be > -1\.5/)
+  assert.strictEqual(schema.properties.ratio.exclusiveMaximum, 99.5)
+  assert.strictEqual(schema.properties.ratio.multipleOf, 0.5)
+
+  assert.strictEqual(schema.properties.badBounds.minLength, undefined)
+  assert.strictEqual(schema.properties.badBounds.maxLength, undefined)
+  assert.strictEqual(schema.properties.badBounds.minContains, undefined)
+  assert.strictEqual(schema.properties.badBounds.maxContains, undefined)
+  assert.strictEqual(schema.properties.badBounds.multipleOf, undefined)
+  assert.strictEqual(schema.properties.badBounds.minimum, undefined)
+  assert.strictEqual(schema.properties.badBounds.maximum, undefined)
+
+  assert.strictEqual(schema.properties.mergedAllOf.minLength, 5)
+  assert.strictEqual(schema.properties.mergedAllOf.maxLength, 10)
+  assert.strictEqual(schema.properties.mergedUnion.minLength, 2)
+  assert.strictEqual(schema.properties.mergedUnion.maxLength, 12)
+  assert.strictEqual(schema.properties.uppercaseUnion.anyOf[0].minLength, 2)
+  assert.strictEqual(schema.properties.uppercaseUnion.anyOf[1].minimum, 1.5)
+  assert.strictEqual(schema.properties.closedTuple.maxItems, 2)
+
+  // Idempotent on an already-sanitized schema, and fullPipeline is idempotent on normalized schemas.
+  assert.deepEqual(sanitizeInputSchema(schema), schema)
+  const normalizedSub = fullPipeline({
+    type: "object",
+    properties: {
+      steps: { type: "array", maxItems: "12", items: { type: "string", minLength: "1" } },
+      ratio: { type: "number", minimum: "0", exclusiveMinimum: true, multipleOf: "0.5" },
+    },
+  })
+  assert.deepEqual(fullPipeline(normalizedSub), normalizedSub)
 })

@@ -14,6 +14,11 @@
 // - a user turn holding a tool's functionResponse and the user's text: Vertex
 //   takes the two as separate turns and answers the same "ending with a model
 //   turn" 400, so the text goes in a user turn of its own after the responses.
+// - a tool schema whose $refs loop through required fields (Codex's
+//   request_environment_input): see lib/ref-loops.mjs (#2183).
+
+import { breakToolRefLoops } from "./ref-loops.mjs"
+import { prepareThinking } from "./thinking.mjs"
 
 // What the user turn put after the model's last says: the summary the
 // compaction asked for, or to go on.
@@ -55,9 +60,18 @@ const isResponse = (part) => part?.functionResponse != null || part?.function_re
 // The user's own words: a text part that isn't a thought.
 const isSaid = (part) => typeof part?.text === "string" && part.thought !== true
 
-// harden gives body's contents in the shape Vertex takes, and whether it
-// changed them; body itself is never changed.
+// harden gives body's contents and tools in the shape Vertex takes, and
+// whether it changed them; body itself is never changed. A tool whose
+// schema's $refs loop with nothing to end them is answered 400 "ref loops
+// are only supported if they include optional or nullable property values"
+// for the whole request (#2183), so those loops are broken (lib/ref-loops.mjs).
 export function harden(body) {
+  const tooled = breakToolRefLoops(body)
+  const turns = hardenContents(tooled.body)
+  return { body: turns.body, changed: tooled.changed || turns.changed }
+}
+
+function hardenContents(body) {
   if (!body || typeof body !== "object" || !Array.isArray(body.contents) || body.contents.length === 0) return { body, changed: false }
   let changed = false
   const contents = []
@@ -86,18 +100,30 @@ export function harden(body) {
 // these rules are for.
 export const CONVERSATION_ROUTE = /:(?:generateContent|streamGenerateContent)$/
 
-// hardenRequest is the request to send. `body` is set only when this had to
-// build a new one: that string is already in memory, so a 401 retry can send
-// it again. Otherwise `request` is the one that came in, body untouched.
+// The model a request is for, as its path names it: the segment after the
+// publisher's "models/", without the ":generateContent" the route ends in.
+function modelOf(pathname) {
+  const at = pathname.lastIndexOf("/models/")
+  if (at < 0) return ""
+  const id = pathname.slice(at + "/models/".length).split(":")[0]
+  try { return decodeURIComponent(id) } catch { return id }
+}
+
+// hardenRequest is the request to send: the conversation in the shape
+// Vertex takes, and the thinking configuration the model in the path takes
+// (lib/thinking.mjs). `body` is set only when this had to build a new one:
+// that string is already in memory, so a 401 retry can send it again.
+// Otherwise `request` is the one that came in, body untouched.
 export async function hardenRequest(request) {
   if (request.method !== "POST" || !CONVERSATION_ROUTE.test(new URL(request.url).pathname)) return { request }
   const text = await request.clone().text()
   let parsed
   try { parsed = JSON.parse(text) } catch { return { request } }
   const hardened = harden(parsed)
-  if (!hardened.changed) return { request }
+  const thinking = prepareThinking(hardened.body, modelOf(new URL(request.url).pathname))
+  if (!hardened.changed && !thinking.changed) return { request }
   const headers = new Headers(request.headers)
   headers.delete("content-length")
-  const body = JSON.stringify(hardened.body)
+  const body = JSON.stringify(thinking.body)
   return { request: new Request(request, { body, headers }), body }
 }

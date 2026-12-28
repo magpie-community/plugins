@@ -4,7 +4,7 @@ import test from "node:test";
 import { Search1APIPlugin } from "../index.mjs";
 import { fixture, context } from "./helpers.mjs";
 
-test("all six tools forward arguments to the API and preserve result metadata", async (t) => {
+test("the search tools forward arguments to the API and preserve result metadata", async (t) => {
   const f = await fixture(t);
   const plugin = await Search1APIPlugin(f.input, {
     apiKey: "test-option-key",
@@ -17,6 +17,11 @@ test("all six tools forward arguments to the API and preserve result metadata", 
     "crawl",
     "sitemap",
     "trending",
+    "maps",
+    "query_dataset",
+    "social",
+    "ecommerce",
+    "deepcrawl",
     "send_feedback",
   ]);
   const cases = [

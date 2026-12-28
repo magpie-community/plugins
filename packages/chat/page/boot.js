@@ -20,13 +20,15 @@
   const DEFAULT_PORT = 3477;
   let port = DEFAULT_PORT;
   let theme = "";
+  let wall = false;
   let tokens = null;
   let service = "";
 
   try {
-    const t = await window.magpie?.ready;           // { dark, lang, tokens }
+    const t = await window.magpie?.ready;           // { dark, lang, tokens, wall }
     if (t) {
       if (typeof t.dark === "boolean") theme = t.dark ? "dark" : "light";
+      if (t.wall) wall = true;
       if (t.tokens && typeof t.tokens === "object") tokens = t.tokens;
     }
   } catch { /* 没有 bridge 就退回默认主题 */ }
@@ -50,6 +52,7 @@
 
   const q = new URLSearchParams();
   if (theme) q.set("theme", theme);
+  if (wall) q.set("wall", "1");
   if (true) {
     // 只留非空的令牌，压成一个短串；令牌本身就是 magpie 自己的 CSS 变量值。
     const slim = {};

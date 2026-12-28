@@ -65,7 +65,7 @@ test("an account with a device key signs with it, and its renewals aren't taken 
   const x = await hooks.auth.refresh(a)
   expect(f.seen[0].json.DeviceInfo.DevicePublicKey).toBe(k.devicePublicKey)
   expect(signed(f.seen[0])).toBe(true)
-  expect(x).toEqual({ access: "jwt-2", refresh: "r-1", expires: x.expires }) // its keys as they were
+  expect(x).toEqual({ access: "jwt-2", refresh: "r-1", expires: x.expires, refreshExpiresAt: 0, refreshLead: 0, refreshEndSettled: false }) // its keys as they were; the renewal named no refresh-token end
   // asked again with the sign-in from before, it gives the one it got
   expect(await hooks.auth.refresh(a)).toEqual(x)
   expect(n).toBe(1)

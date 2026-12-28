@@ -15,12 +15,25 @@ const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "fake-agy-state-"))
 const originalAutoUpdate = process.env.AGY_CLI_DISABLE_AUTO_UPDATE
 delete process.env.AGY_CLI_DISABLE_AUTO_UPDATE
 delete process.env.AGY_BRIDGE_MINIMAL_AGENT
+// Every ban-risk warning the bridge prints, from the first import on: none
+// while AGY_BRIDGE_MINIMAL_AGENT is off, one in the process once it is on.
+const minimalWarnings = []
+{
+  const write = process.stderr.write
+  process.stderr.write = function (chunk, ...args) {
+    if (String(chunk).includes('"event":"agy_bridge_warning"') && String(chunk).includes("AGY_BRIDGE_MINIMAL_AGENT")) minimalWarnings.push(String(chunk))
+    return write.call(this, chunk, ...args)
+  }
+}
 process.env.FAKE_AGY_LOG = logPath
 process.env.FAKE_AGY_STATE = stateDir
 const bridgeStateFile = path.join(stateDir, "bridge-sessions.json")
 process.env.AGY_BRIDGE_STATE_FILE = bridgeStateFile
 process.env.AGY_BRIDGE_TOOL_TIMEOUT_MS = "1000"
 process.env.AGY_BRIDGE_TURN_TIMEOUT_MS = "5000"
+// This fake agy never logs a preload of its sessions' MCP servers
+// (plugins#2297): a session with tools waits this long for it, once per agy
+process.env.AGY_BRIDGE_SESSION_MCP_MS = "50"
 
 // Windows has no POSIX mode bits (stat mirrors the owner bits into group and other),
 // so "private" is judged on the file ACL: no broad-group ACE may be present.
@@ -45,15 +58,19 @@ function windowsAclPrivate(file) {
 fs.writeFileSync(fakeAgy, String.raw`
 import { spawn } from "node:child_process"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import readline from "node:readline"
 
 const argv = process.argv.slice(2)
-const log = value => fs.appendFileSync(process.env.FAKE_AGY_LOG, JSON.stringify(value) + "\n")
+// where agy's home is (HOME, USERPROFILE on Windows) and whether it keeps
+// its sign-in in a file there (SSH_CONNECTION: agy reads it as SSH)
+const where = { home: os.homedir(), ssh: process.env.SSH_CONNECTION ?? null }
+const log = value => fs.appendFileSync(process.env.FAKE_AGY_LOG, JSON.stringify({ ...where, ...value }) + "\n")
 const send = value => process.stdout.write(JSON.stringify(value) + "\n")
 
 if (argv.includes("--version")) {
-  process.stdout.write("1.5.0\n")
+  process.stdout.write("1.5.19\n")
   process.exit(0)
 }
 if (argv.includes("/usage")) {
@@ -71,10 +88,31 @@ if (argv[0] === "acp" && argv.includes("--login")) {
   log({ type: "login-code", code: line })
   if (/^(good-code|https:\/\/antigravity\.google\/oauth-callback\?code=good-code(&.*)?)$/.test(line.trim())) {
     if (!fs.existsSync(path.join(process.env.FAKE_AGY_STATE, "login-keeps-signed-out"))) fs.rmSync(signedOut, { force: true })
+    // agy with no keyring to use keeps the sign-in in a file in its home
+    if (process.env.FAKE_AGY_FILE_EMAIL && where.ssh) {
+      const dir = path.join(where.home, ".gemini", "antigravity-cli")
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, "antigravity-oauth-token"), JSON.stringify({
+        token: { access_token: "placeholder", token_type: "Bearer", refresh_token: "1//fake", expiry: "2099-01-01T00:00:00Z" },
+        auth_method: "consumer", id_token_email: process.env.FAKE_AGY_FILE_EMAIL,
+      }))
+    }
     process.stdout.write("Logged in as test@example.com.\n")
     process.exit(0)
   }
   process.stderr.write('couldn\'t log in: token exchange failed: oauth2: "invalid_grant" "Bad Request"\n')
+  process.exit(1)
+}
+// A launcher whose helper is missing in the isolated account home.
+if (argv.includes("models") && where.ssh && process.env.FAKE_AGY_BROKEN_WRAPPER) {
+  process.stderr.write('agy: line 4: helper: No such file or directory\n')
+  process.exit(127)
+}
+// an account home whose token file Google turned away (a revoked sign-in)
+const homeToken = path.join(where.home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+if (argv.includes("models") && where.ssh && fs.existsSync(homeToken) && fs.readFileSync(homeToken, "utf8").includes("1//revoked")) {
+  log({ type: "models", revoked: true })
+  process.stderr.write('Error: oauth2: "invalid_grant" "Token has been expired or revoked."\n')
   process.exit(1)
 }
 if (argv.includes("models") && fs.existsSync(signedOut)) {
@@ -85,7 +123,15 @@ if (argv.includes("models") && fs.existsSync(signedOut)) {
 }
 if (argv.includes("models")) {
   log({ type: "models", update: process.env.AGY_CLI_DISABLE_AUTO_UPDATE })
+  // Hold file verification until the test sees all the concurrent probes.
+  const hold = path.join(process.env.FAKE_AGY_STATE, "hold-models")
+  while (fs.existsSync(hold)) await new Promise(resolve => setTimeout(resolve, 20))
   process.stdout.write("gemini-test-medium\tGemini Test (Medium)\ngemini-test-high\tGemini Test (High)\ngemini-test-low\tGemini Test (Low)\nclaude-test-medium\tClaude Test (Medium)\n")
+  process.exit(0)
+}
+if (argv[0] === "acp" && argv.includes("--help")) {
+  log({ type: "acpHelp" })
+  process.stderr.write("Usage of acp:\n  --agent string\n  --include-default-customizations\n    \tload the default customizations (default true)\n  --disable-telemetry\n    \tdisable telemetry (default false)\n")
   process.exit(0)
 }
 if (argv[0] !== "acp") {
@@ -95,7 +141,11 @@ if (argv[0] !== "acp") {
 
 const flag = name => { const index = argv.indexOf(name); return index < 0 ? null : argv[index + 1] }
 const agentName = flag("--agent")
-const agentConfig = agentName ? fs.readFileSync(path.join(process.cwd(), ".agents", "agents", agentName, "agent.md"), "utf8") : ""
+// agy's default agent (default-agent.mjs): the instructions a workspace rule, the tools a hook's
+const workspaceFile = name => { try { return fs.readFileSync(path.join(process.cwd(), name), "utf8") } catch { return "" } }
+const agentConfig = workspaceFile("AGENTS.md")
+const toolGate = (() => { try { return JSON.parse(workspaceFile(".agents/hooks.json"))["tool-gate"].PreToolUse[0] } catch { return null } })()
+const agentDefinitions = fs.existsSync(path.join(process.cwd(), ".agents", "agents"))
 const agentLog = flag("--log-file")
 const idePort = flag("--ide-mcp-port")
 const addDir = flag("--add-dir")
@@ -139,8 +189,14 @@ function connectIde() {
     let error = ""
     mcp.stderr.on("data", data => { error += data })
     mcp.on("exit", code => { if (code) log({ type: "ncExit", code, error }) })
-    readline.createInterface({ input: mcp.stdout }).on("line", line => {
+    // agy reads this pipe apart from its stdin, and later than a prompt
+    // written there on a loaded machine (plugins#1707): each line waits, in order
+    readline.createInterface({ input: mcp.stdout }).on("line", line => setTimeout(() => {
       const message = JSON.parse(line)
+      if (message.method === "ping") {
+        mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {} }) + "\n")
+        return
+      }
       if (message.method === "notifications/tools/list_changed") {
         listTools("list_changed").catch(() => {})
         return
@@ -150,7 +206,7 @@ function connectIde() {
       mcpPending.delete(message.id)
       if (message.error) waiter.reject(new Error(message.error.message))
       else waiter.resolve(message.result)
-    })
+    }, 25))
     await mcpRequest("server/discover", { _meta: { "io.modelcontextprotocol/protocolVersion": "2025-11-25" } }).catch(() => {})
     await mcpRequest("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "antigravity-client", version: "v1.0.0" } })
     mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }) + "\n")
@@ -220,6 +276,21 @@ async function invoke(name, args) {
 }
 
 const textOf = result => (result.content || []).map(part => part.text || "").join("")
+
+// A step the test steers: real agy's next model call takes far longer than
+// the bridge takes to commit the MCP result and send session/cancel, so the
+// fake waits for that cancel instead of giving it invoke's 15ms, which a
+// loaded CI runner overran (plugins#1707). The bound only turns a bridge that
+// never cancels into a red check instead of a hang.
+function untilCancelled(ms = 10_000) {
+  const scope = activePromptScope
+  if (!scope || scope.cancelled) return Promise.resolve()
+  return new Promise(resolve => {
+    const onCancel = () => { clearTimeout(timer); scope.listeners.delete(onCancel); resolve() }
+    const timer = setTimeout(() => { scope.listeners.delete(onCancel); resolve() }, ms)
+    scope.listeners.add(onCancel)
+  })
+}
 
 function finish(reply, extra = {}) {
   const cached = extra.cached || 0
@@ -339,6 +410,8 @@ async function prompt(params) {
   if (text.includes("TWOSTEP")) {
     chunk("Before two-step.\n")
     await invoke("echo", { text: "first" })
+    // the smoke test steers this one after the first call
+    if (text.includes("TWOSTEP steer")) await untilCancelled()
     await invoke("echo", { text: "second" })
     chunk("After two-step.\n")
     return finish("Before two-step.\nAfter two-step.\n")
@@ -374,13 +447,17 @@ async function prompt(params) {
     chunk("After tool search.\n")
     return finish("After tool search.\n")
   }
-  if (text.includes("TOOLSEARCHGROW")) {
+  if (text.includes("TOOLSEARCHGROW") || text.includes("can be called now: loaded_tool")) {
     // Like agy 1.5.3: a call is checked against the tools listed before this
     // prompt began; a tools/list_changed during the prompt does not reach it.
     const known = new Set(tools.map(tool => tool.name))
-    if (!text.includes("<conversation_history>")) {
+    if (text.includes("TOOLSEARCHGROW") && !text.includes("<conversation_history>")) {
       const result = await invoke("ToolSearch", { query: "select:loaded_tool" })
       if (result?.isError) return finish("ToolSearch failed")
+      // the bridge ended this step after the result: agy stops before its
+      // next model call
+      await untilCancelled()
+      if (activePromptScope?.cancelled) return finish("")
     }
     if (!known.has("loaded_tool")) {
       log({ type: "unknownTool", convId: session.id, name: "loaded_tool" })
@@ -459,7 +536,7 @@ async function handle(message) {
           sessionCapabilities: { resume: {}, close: {} },
           ...(process.env.FAKE_AGY_APPEND === "0" ? {} : { _meta: { antigravity: { systemPrompt: { append: true } } } }),
         },
-        agentInfo: { name: "Antigravity ACP Server", version: process.env.FAKE_AGY_IMAGES === "omit" ? "1.4.12" : "1.5.0" },
+        agentInfo: { name: "Antigravity ACP Server", version: "1.5.19" },
         authMethods: [],
       }
     case "session/new":
@@ -471,15 +548,19 @@ async function handle(message) {
         if (!fs.existsSync(statePath(params.sessionId))) throw { code: -32602, message: "Conversation Not Found" }
         prompts = JSON.parse(fs.readFileSync(statePath(params.sessionId), "utf8")).prompts
       }
-      session = { id: message.method === "session/new" ? "sess-" + Math.random().toString(36).slice(2, 10) : params.sessionId, prompts }
+      // letters alone: two ids are always of one key's form, as the
+      // same-opening checks need them to be (plugins#1757)
+      session = { id: message.method === "session/new" ? "sess-" + Array.from({ length: 8 }, () => "abcdefghijklmnopqrstuvwxyz"[Math.floor(Math.random() * 26)]).join("") : params.sessionId, prompts }
       model = "gemini-test-medium"
       await connectIde()
       log({
-        type: "init", pid: process.pid, convId: session.id, resumed: message.method === "session/resume", update: process.env.AGY_CLI_DISABLE_AUTO_UPDATE,
-        cwd: process.cwd(), addDir, agentConfig, clientInfo, systemAppend: params._meta?.antigravity?.systemPrompt?.append ?? null,
+        type: "init", args: argv, pid: process.pid, convId: session.id, resumed: message.method === "session/resume", update: process.env.AGY_CLI_DISABLE_AUTO_UPDATE,
+        cwd: process.cwd(), addDir, agentName, agentConfig, toolGate, agentDefinitions, clientInfo, systemAppend: params._meta?.antigravity?.systemPrompt?.append ?? null,
         tools, idePort,
       })
-      return { sessionId: session.id, models: { currentModelId: model, availableModels: [] }, configOptions: configOptions() }
+      const tier = process.env.FAKE_AGY_TIER
+      return { sessionId: session.id, models: { currentModelId: model, availableModels: [] }, configOptions: configOptions(),
+        ...(tier ? { _meta: { antigravity: { tier: { id: tier } } } } : {}) }
     }
     case "session/set_config_option": {
       log({ type: "setConfig", convId: session.id, configId: params.configId, value: params.value })
@@ -549,7 +630,7 @@ if (process.platform === "win32") {
 fs.chmodSync(wrapper, 0o755)
 process.env.AGY_PATH = wrapper
 
-const { default: pluginDefault } = await import("../index.mjs")
+const { default: pluginDefault, IMAGE_FOLLOWS } = await import("../index.mjs")
 const plugin = await pluginDefault.server({ client: null, directory: os.tmpdir() }, {})
 const loader = await plugin.auth.loader(async () => ({ key: "agy" }))
 let failures = 0
@@ -699,19 +780,24 @@ const legacyModel = "agy-cli/gemini-test-low"
 
 {
   const usage = await plugin.auth.usage(async () => ({ key: "agy" }), {})
-  check("auth.usage exposes measured CLI quota", usage.windows?.[0]?.used === 40 && usage.windows[0].name === "Gemini · 7 days")
-  check("auth.usage preserves explicit cadence and reset", usage.windows?.[0]?.span === 604800 && usage.windows[0].resetsAt === "2026-10-27T00:00:00.000Z")
-  check("auth.usage is display-only and keeps bridge auth", usage.windows?.[0]?.aside === true && usage.signIn === "kept")
+  // the pool's own window, beside any model's in it
+  const pw = usage.windows?.find(w => !w.model)
+  check("auth.usage exposes measured CLI quota", pw?.used === 40 && pw.pool === "Gemini" && pw.name === "7 days")
+  check("auth.usage preserves explicit cadence and reset", pw?.span === 604800 && pw.resetsAt === "2026-10-27T00:00:00.000Z")
+  check("auth.usage sets the pools' windows aside, its models' not, and says the sign-in works", usage.windows?.every(w => (w.aside === true) === !w.model) && usage.signIn === "renewed")
+  // agy -p /usage (checked below) names no account or plan; only a direct
+  // read does
   check("auth.usage does not invent Google account identity", !usage.user && !usage.plan)
   const calls = logs().filter(event => event.type === "usage")
   check("auth.usage uses a separate cleaned workspace", calls.length === 1 && !fs.existsSync(calls[0].cwd))
-  check("auth.usage runs only the native usage command", calls[0]?.args.includes("/usage") && calls[0]?.args.includes("magpie-usage"))
+  check("auth.usage runs only the native usage command", calls[0]?.args.includes("/usage") && !calls[0]?.args.includes("--agent"))
 }
 
 {
-  // models() serves a cached catalog and refreshes it in the background. Point
-  // AGY_PATH at a copy of the same wrapper so this probe always starts a real
-  // refresh, wait for it, then restore the original executable.
+  // models() serves the kept catalog; the user's refresh lists it again and
+  // asks agy's ACP server what it offers. Point AGY_PATH at a copy of the
+  // same wrapper so this refresh starts from no list, then restore the
+  // original executable.
   // Same directory and extension (.cmd on Windows), only a different name.
   const probeWrapper = path.join(path.dirname(wrapper), "probe-" + path.basename(wrapper))
   fs.copyFileSync(wrapper, probeWrapper)
@@ -721,7 +807,7 @@ const legacyModel = "agy-cli/gemini-test-low"
   let models = {}
   for (let attempt = 0; attempt < 50 && !(models["gemini-test"] && models["claude-test-medium"]); attempt++) {
     if (attempt) await new Promise(resolve => setTimeout(resolve, 100))
-    models = await plugin.provider.models()
+    models = await plugin.provider.models(undefined, { refresh: attempt === 0 })
   }
   const probes = logs().filter(event => event.type === "models").slice(probesBefore)
   check("directory refresh disables auto update when the user set nothing", probes.length > 0 && probes.every(event => event.update === "true"))
@@ -733,9 +819,9 @@ const legacyModel = "agy-cli/gemini-test-low"
   check("grouped model declares sorted variants", Object.keys(models["gemini-test"]?.variants || {}).join(",") === "low,medium,high")
   check("grouped model declares Magpie and OpenCode reasoning", models["gemini-test"]?.capabilities?.reasoning === true && models["gemini-test"]?.reasoning === true)
   check("Gemini models expose image input to the host", models["gemini-test"]?.capabilities?.input?.image === true)
-  // Listing asks agy's ACP server what it offers this client (a session, no
-  // prompt), so a non-Gemini model it offers is served before any request.
-  check("listing models learns what agy's ACP server offers, before any request", !!models["claude-test-medium"], Object.keys(models).join(","))
+  // A refresh asks agy's ACP server what it offers this client (a session,
+  // no prompt), so a non-Gemini model it offers is served before any request.
+  check("a refresh learns what agy's ACP server offers, before any request", !!models["claude-test-medium"], Object.keys(models).join(","))
   process.env.AGY_PATH = wrapper
   // The original executable gets its own fresh catalog before later requests route on it.
   for (let attempt = 0; attempt < 50 && !(await plugin.provider.models())["gemini-test"]; attempt++) {
@@ -748,11 +834,199 @@ const legacyModel = "agy-cli/gemini-test-low"
   const before = logs().filter(event => event.type === "models").length
   const result = await plugin.auth.methods[0].authorize()
   const probes = logs().filter(event => event.type === "models").slice(before)
-  check("sign-in is agy's Google sign-in, an oauth way", plugin.auth.methods.length === 1 && plugin.auth.methods[0].type === "oauth")
+  check("sign-in is agy's Google sign-in, an oauth way, and a way to add another account", plugin.auth.methods.length === 2 && plugin.auth.methods.every(m => m.type === "oauth"))
   check("signed in to agy already, the sign-in opens nothing", result.url === "" && result.method === "auto")
   check("signed in to agy already, the sign-in saves agy", (await result.callback())?.type === "success")
   check("authorize login probe disables auto update", probes.length === 1 && probes[0].update === "true")
   check("signed in already, agy's sign-in isn't started", !logs().some(event => event.type === "login"))
+}
+
+{
+  // tongzhenbao on X: more than one account, each with its own usage, as
+  // the old plugin had. agy keeps one sign-in where it looks for it, so the
+  // second way signs another Google account in to an agy whose home is the
+  // account's own, beside agy's own sign-in. It opens Google's link even
+  // while agy is signed in (Archivemylife on X: "Sign in again" changed
+  // nothing).
+  const savedState = process.env.XDG_STATE_HOME
+  const xdg = path.join(stateDir, "xdg-state")
+  process.env.XDG_STATE_HOME = xdg
+  process.env.FAKE_AGY_FILE_EMAIL = "second@example.com"
+  try {
+    const adder = plugin.auth.methods[1]
+    check("the second way adds another Google account", adder.type === "oauth" && /another Google account/.test(adder.label) && !/one\)/.test(adder.label), adder.label)
+    check("more than one account may be signed in", plugin.auth.single !== true)
+    const before = logs().filter(event => event.type === "login").length
+    const a = await adder.authorize()
+    check("signed in already, adding an account still opens Google's link", /^https:\/\/accounts\.google\.com\//.test(a.url ?? "") && a.method === "code", JSON.stringify(a))
+    const login = logs().filter(event => event.type === "login")
+    check("adding an account runs agy's own sign-in", login.length === before + 1)
+    const accounts = path.join(xdg, "agy-bridge", "accounts")
+    const home = login.at(-1)?.home ?? ""
+    check("the added account's agy signs in with a home of its own", path.dirname(home) === accounts, home)
+    check("the added account's agy keeps its sign-in in a file there, not the keyring", login.at(-1)?.ssh === "127.0.0.1 0 127.0.0.1 0", login.at(-1)?.ssh)
+    // Several codes may be outstanding. Finish the newer login first,
+    // then cancel a third while the original login is still waiting.
+    check("only isolated sign-ins allow parallel logins", adder.parallel === true && !plugin.auth.methods[0].parallel)
+    process.env.FAKE_AGY_FILE_EMAIL = "other@example.com"
+    const b = await adder.authorize()
+    const otherHome = lastOf("login").home
+    const other = await b.callback("good-code")
+    check("a second authorization finishes in its own home", otherHome !== home && other?.metadata?.email === "other@example.com" && other.metadata.agyHome === path.basename(otherHome))
+    await b.cancel?.()
+    const pending = await Promise.all(Array.from({ length: 7 }, () => adder.authorize()))
+    const extra = await adder.authorize()
+    check("eight links can wait and a ninth starts no child",
+      pending.every(link => link.method === "code") && extra.type === "failed" && fs.readdirSync(accounts).length === 9)
+    for (const link of [...pending, extra]) await link.cancel?.()
+    const canceled = await adder.authorize()
+    const canceledHome = lastOf("login").home
+    await canceled.cancel?.()
+    const late = await canceled.callback("good-code")
+    check("cancel drops only the canceled login's home and rejects a late code",
+      late?.type === "failed" && !fs.existsSync(canceledHome) && fs.existsSync(otherHome) && fs.existsSync(home))
+    process.env.FAKE_AGY_FILE_EMAIL = "second@example.com"
+    process.env.FAKE_AGY_TIER = "g1-pro-tier"
+    const good = await a.callback("good-code")
+    delete process.env.FAKE_AGY_TIER
+    check("the added account is saved beside agy's own, named by its Google account",
+      good?.type === "success" && good.key !== "agy" && good.metadata?.email === "second@example.com" && good.metadata?.agyHome === path.basename(home), JSON.stringify(good))
+    check("Google sign-in reports the plan of its own ACP session", good?.metadata?.plan === "Google AI Pro")
+    const second = { type: "api", key: good?.key, metadata: good?.metadata }
+
+    const usageBefore = logs().filter(event => event.type === "usage").length
+    const usage = await plugin.auth.usage(async () => second, {})
+    const usageRuns = logs().filter(event => event.type === "usage").slice(usageBefore)
+    check("the added account's usage is its own agy's", usage.windows?.length > 0 && usageRuns.length === 1 && usageRuns[0].home === home && !!usageRuns[0].ssh, JSON.stringify(usageRuns))
+
+    const secondLoader = await plugin.auth.loader(async () => second)
+    const initsBefore = inits().length
+    await readSSE(await secondLoader.fetch("agy://local/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, messages: [{ role: "user", content: "the second account " + Date.now() }] }),
+    }))
+    const secondInit = inits().slice(initsBefore).find(event => event.args.includes("--ide-mcp-port"))
+    check("the added account's requests run agy in its home", secondInit?.home === home && !!secondInit.ssh && !secondInit.args.includes("--gemini-dir"), JSON.stringify(secondInit && { home: secondInit.home, ssh: secondInit.ssh, args: secondInit.args }))
+
+    const firstBefore = inits().length
+    await readSSE(await callFetch({ model, messages: [{ role: "user", content: "the first account " + Date.now() }] }))
+    const firstInit = inits().slice(firstBefore).find(event => event.args.includes("--ide-mcp-port"))
+    check("agy's own account still runs in the user's home", firstInit?.home === os.homedir() && firstInit.ssh !== "127.0.0.1 0 127.0.0.1 0", JSON.stringify(firstInit && { home: firstInit.home, ssh: firstInit.ssh }))
+    const firstUsageBefore = logs().filter(event => event.type === "usage").length
+    await plugin.auth.usage(async () => ({ key: "agy" }), {})
+    const firstUsage = logs().filter(event => event.type === "usage").slice(firstUsageBefore)
+    check("agy's own account's usage is read in the user's home", firstUsage.length === 1 && firstUsage[0].home === os.homedir(), JSON.stringify(firstUsage))
+
+    // a sign-in that fails leaves no home behind
+    const c = await adder.authorize()
+    const failedHome = logs().filter(event => event.type === "login").at(-1)?.home ?? ""
+    const bad = await c.callback("4/wrong-code")
+    check("a failed added sign-in saves nothing and leaves no home", bad?.type === "failed" && failedHome !== home && !fs.existsSync(failedHome), JSON.stringify(bad))
+  } finally {
+    delete process.env.FAKE_AGY_FILE_EMAIL
+    if (savedState === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = savedState
+  }
+}
+
+{
+  // tongzhenbao on X: the retired Antigravity plugin's accounts move here
+  // in one go. Its sign-ins were made with Antigravity's own Google client,
+  // the one agy signs in with, so each becomes an account home whose token
+  // file is that sign-in, kept once agy lists its models with it.
+  const savedState = process.env.XDG_STATE_HOME
+  const xdg = path.join(stateDir, "xdg-import")
+  process.env.XDG_STATE_HOME = xdg
+  const accounts = path.join(xdg, "agy-bridge", "accounts")
+  try {
+    check("accounts can be brought in from a file", typeof plugin.auth.import === "function" && /Antigravity/.test(plugin.auth.importFrom) && !!plugin.auth.importFroms?.zh)
+    const old = {
+      antigravity: { type: "oauth", refresh: "1//moved-a|proj-a", access: "ya29.a", expires: 1700000000000, accountId: "moved-a@example.com" },
+      "antigravity#2": { type: "oauth", refresh: "1//revoked|proj-b", access: "", expires: 0, accountId: "revoked@example.com" },
+    }
+    const got = await plugin.auth.import([JSON.stringify(old), JSON.stringify({ type: "oauth", refresh: "1//moved-a|proj-a", accountId: "moved-a@example.com" })])
+    check("each account is tried once", Array.isArray(got) && got.length === 2, JSON.stringify(got))
+    const [moved, revoked] = got
+    check("a moved sign-in is kept as an account home, named by its email",
+      moved?.type === "success" && moved.key === `agy:${moved.metadata?.agyHome}` && moved.metadata?.email === "moved-a@example.com", JSON.stringify(moved))
+    check("an import without a tier inherits no plan from the previous login", !Object.hasOwn(moved.metadata, "plan"))
+    const home = path.join(accounts, moved?.metadata?.agyHome ?? "none")
+    const file = path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+    const kept = JSON.parse(fs.readFileSync(file, "utf8"))
+    check("its token file is agy's own shape, with the plugin's refresh token and no project",
+      kept.token?.refresh_token === "1//moved-a" && kept.token.access_token === "ya29.a" && kept.token.expiry === new Date(1700000000000).toISOString() && kept.auth_method === "consumer" && kept.id_token_email === "moved-a@example.com", JSON.stringify(kept))
+    if (process.platform !== "win32") check("the token file is the user's alone", (fs.statSync(file).mode & 0o077) === 0)
+    const probe = logs().filter(event => event.type === "models" && event.home === home)
+    check("agy was asked with it in the account's home, from the file", probe.length >= 1 && probe.every(event => event.ssh === "127.0.0.1 0 127.0.0.1 0"), JSON.stringify(probe))
+    check("a sign-in agy can't use is turned away and leaves no home",
+      revoked?.type === "failed" && revoked.accountId === "revoked@example.com" && /invalid_grant/.test(revoked.error) && fs.readdirSync(accounts).length === 1, JSON.stringify(revoked))
+
+    process.env.FAKE_AGY_BROKEN_WRAPPER = "1"
+    try {
+      const [broken] = await plugin.auth.import([JSON.stringify({ ...old.antigravity, accountId: "wrapper@example.com" })])
+      check("import explains that an isolated-home launcher failure is not a sign-in rejection",
+        broken?.type === "failed" && /could not run.*agy models/i.test(broken.error) && /AGY_PATH/.test(broken.error) && /No such file or directory/.test(broken.error) && fs.readdirSync(accounts).length === 1, JSON.stringify(broken))
+    } finally {
+      delete process.env.FAKE_AGY_BROKEN_WRAPPER
+    }
+
+    const again = await plugin.auth.import([JSON.stringify(old.antigravity)])
+    check("moved twice, an account is named again, not added twice",
+      again?.[0]?.type === "success" && again[0].key === moved.key && fs.readdirSync(accounts).length === 1, JSON.stringify(again))
+
+    const agyOwn = JSON.stringify({ token: { access_token: "ya29.c", refresh_token: "1//own-c", expiry: "2026-01-01T00:00:00Z", token_type: "Bearer" }, auth_method: "consumer", id_token_email: "own-c@example.com" })
+    process.env.FAKE_AGY_TIER = "g1-ultra-lite-tier"
+    const fromFile = await plugin.auth.import(["go-keyring-base64:" + Buffer.from(agyOwn).toString("base64")])
+    delete process.env.FAKE_AGY_TIER
+    check("agy's own stored sign-in is taken too", fromFile?.[0]?.type === "success" && fromFile[0].metadata?.email === "own-c@example.com", JSON.stringify(fromFile))
+    check("a token file import reports the plan from its ACP probe", fromFile[0].metadata.plan === "Google AI Ultra")
+
+    // A failed probe must not count as a saved login to another worker.
+    const record = (email, refresh) => JSON.stringify({ type: "oauth", accountId: email, refresh })
+    const retry = await plugin.auth.import([
+      record("retry@example.com", "1//revoked"), record("retry@example.com", "1//retry"),
+      record("RETRY@example.com", "1//again"),
+    ])
+    check("duplicate emails keep input order, retry after a failure and reuse the first success",
+      retry.length === 3 && retry[0].type === "failed" && retry[1].type === "success" && retry[2].key === retry[1].key &&
+      fs.existsSync(path.join(accounts, retry[1].metadata.agyHome)), JSON.stringify(retry))
+
+    const hold = path.join(stateDir, "hold-models")
+    const prior = fs.readdirSync(accounts).sort()
+    const probes = () => logs().filter(e => e.type === "models" && path.dirname(e.home) === accounts).length
+    const before = probes()
+    fs.writeFileSync(hold, "")
+    const controller = new AbortController()
+    const batch = Array.from({ length: 6 }, (_, i) => record("held" + i + "@example.com", "1//held" + i))
+    const importing = plugin.auth.import(batch, { signal: controller.signal }).catch(error => error)
+    let queued
+    try {
+      for (let i = 0; i < 500 && probes() - before < 4; i++) await new Promise(resolve => setTimeout(resolve, 20))
+      check("four independent probes run together and the rest wait",
+        probes() - before === 4 && fs.readdirSync(accounts).length === prior.length + 4, probes() - before)
+
+      const next = new AbortController()
+      queued = plugin.auth.import([record("queued@example.com", "1//queued")], { signal: next.signal }).catch(error => error)
+      next.abort()
+      let timer
+      const timeout = new Promise(resolve => { timer = setTimeout(resolve, 5000) })
+      check("a canceled batch stops waiting without needing a free worker", await Promise.race([queued, timeout]) === next.signal.reason)
+      clearTimeout(timer)
+    } finally {
+      controller.abort()
+      fs.rmSync(hold, { force: true })
+    }
+    const [aborted] = await Promise.all([importing, queued])
+    check("abort skips queued probes and removes only this batch's new homes",
+      aborted === controller.signal.reason && probes() - before === 4 && JSON.stringify(fs.readdirSync(accounts).sort()) === JSON.stringify(prior))
+
+    const other = await plugin.auth.import([JSON.stringify({ refresh_token: "1//someone-else", client_id: "x.apps.googleusercontent.com" }), "1//bare-token"])
+    check("a refresh token that may be another client's isn't taken", other?.type === "failed" && /no Antigravity sign-in/.test(other.error), JSON.stringify(other))
+  } finally {
+    if (savedState === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = savedState
+  }
 }
 
 {
@@ -800,6 +1074,13 @@ async function launchedModel(body) {
   check("high thinking budget selects high", await launchedModel({ model, thinking: { type: "enabled", budget_tokens: 24000 }, messages: [{ role: "user", content: "MODEL high effort" }] }) === "gemini-test-high")
   check("output effort without thinking keeps the default", await launchedModel({ model, output_config: { effort: "low" }, messages: [{ role: "user", content: "MODEL title request" }] }) === "gemini-test-high")
   check("legacy effort ids pass through unchanged", await launchedModel({ model: legacyModel, thinking: { type: "enabled", budget_tokens: 10000 }, messages: [{ role: "user", content: "MODEL legacy id" }] }) === "gemini-test-low")
+  // plugins#1540: magpie says the client's effort in X-Magpie-Effort; its
+  // Anthropic body has only a budget held under max_tokens, or no thinking.
+  const told = async (effort, body) => { await readSSE(await callFetch(body, { "X-Magpie-Effort": effort })); return lastOf("user")?.model }
+  check("magpie's effort header beats a thinking budget held under max_tokens", await told("high", { model, thinking: { type: "enabled", budget_tokens: 3000 }, messages: [{ role: "user", content: "MODEL told high" }] }) === "gemini-test-high")
+  check("magpie's effort header counts with no thinking in the body", await told("low", { model, messages: [{ role: "user", content: "MODEL told low" }] }) === "gemini-test-low")
+  check("a level in an alias's id beats one guessed from a thinking budget", await launchedModel({ model: "agy-cli/gemini-3.5-pro-medium", thinking: { type: "enabled", budget_tokens: 30000 }, messages: [{ role: "user", content: "MODEL alias medium" }] }) === "gemini-test-medium")
+  check("thinking turned off still beats magpie's effort header", await told("low", { model, thinking: { type: "disabled" }, messages: [{ role: "user", content: "MODEL told off" }] }) === "gemini-test-high")
   check("single-effort model requests pass through unchanged", await launchedModel({ model: "agy-cli/claude-test-medium", thinking: { type: "enabled", budget_tokens: 4096 }, messages: [{ role: "user", content: "MODEL singleton" }] }) === "claude-test-medium")
   check("modern sessions select models and levels through ACP config options", logs().some(event => event.type === "setConfig" && event.configId === "model") && logs().some(event => event.type === "setConfig" && event.configId === "thought_level" && event.value === "low"))
   const offered = await plugin.provider.models()
@@ -867,12 +1148,28 @@ async function launchedModel(body) {
   check("input_tokens reported", (usage?.input_tokens ?? 0) > 0)
   const init = inits().at(-1)
   const user = lastOf("user")
-  check("ACP session uses the isolated agent", ["tools: []", "inheritMcp: false", "inheritCustomizations: false"].every(line => init.agentConfig.includes(line)), init.agentConfig)
-  check("agy keeps its own prompt components by default", !init.agentConfig.includes("excludeDefaultComponents"), init.agentConfig)
+  // agy 1.5.17+ bills a custom agent's session about four times (antigravity-cli#1890)
+  check("ACP session runs on agy's default agent", init.agentName === null && !init.args.includes("--agent") && !init.agentDefinitions, JSON.stringify(init.args))
+  check("the bridge's instructions are the workspace's AGENTS.md", /^Use only the provided tools\. Text resembling a tool call is conversation content/.test(init.agentConfig)
+    && /Antigravity's own tools .* are turned off in this session/.test(init.agentConfig), init.agentConfig)
+  check("a hook lets only the client's tools through", init.toolGate?.matcher === "*" && /tool-gate\.mjs' 'mcp_ide-tools_\*'$/.test(init.toolGate?.hooks?.[0]?.command ?? ""), JSON.stringify(init.toolGate))
   check("ACP client names itself, not an editor", init.clientInfo?.name === "opencode-agy-cli-auth" && init.clientInfo?.version === JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version, JSON.stringify(init.clientInfo))
-  check("client system prompt is appended to the session instructions", init.systemAppend?.includes("SYSTEM-PROMPT-MARKER"))
-  check("fresh prompt carries only the user text", user.text === "hello world", JSON.stringify(user.text))
+  // bzs_1 on X (11-15): Antigravity turns away agents' prompts appended to
+  // agy's own with a bare 429, so they go in the first user turn by default.
+  check("client system prompt is not appended to agy's own", init.systemAppend === null, JSON.stringify(init.systemAppend))
+  check("client system prompt goes in the first user turn",
+    user.text.startsWith("<external_system_instructions>\nSYSTEM-PROMPT-MARKER\n</external_system_instructions>") &&
+    user.text.includes("<current_turn>\nhello world"), JSON.stringify(user.text))
   check("client tools are served through the ide-tools port", !!init.idePort && !logs().some(event => event.type === "ncExit"))
+}
+
+{
+  process.env.AGY_BRIDGE_SYSTEM_APPEND = "1"
+  await readSSE(await callFetch({ model, system: "APPEND-OPT-IN-MARKER", messages: [{ role: "user", content: "hello append" }] }))
+  delete process.env.AGY_BRIDGE_SYSTEM_APPEND
+  check("AGY_BRIDGE_SYSTEM_APPEND=1 appends the client system prompt to the session instructions",
+    inits().at(-1).systemAppend?.includes("APPEND-OPT-IN-MARKER"), JSON.stringify(inits().at(-1).systemAppend))
+  check("an appended system prompt leaves the prompt the user text alone", lastOf("user").text === "hello append", JSON.stringify(lastOf("user").text))
 }
 
 {
@@ -940,18 +1237,26 @@ async function launchedModel(body) {
   check("UTF-8 split inside a code point preserves text", textOf(events).includes("中文😀"), textOf(events))
 }
 
-for (const [name, system, headers, expectedDir, named] of [
-  ["local prompt", `Working directory: ${os.tmpdir()}`, {}, path.resolve(os.tmpdir()), os.tmpdir()],
-  ["remote prompt", "<cwd>/remote-mac/project</cwd>", {}, null, "/remote-mac/project"],
-  ["header precedence", "Current working directory: /remote-mac/project", { "x-magpie-work-dir": encodeURIComponent(os.tmpdir()) }, path.resolve(os.tmpdir()), os.tmpdir()],
-  ["relative prompt", "Primary working directory: relative-project", {}, null, "relative-project"],
+// The caller's directory is still described to the model.
+const project = fs.mkdtempSync(path.join(os.tmpdir(), "agy-smoke-project-"))
+for (const [name, system, headers, named] of [
+  ["local prompt", `Working directory: ${project}`, {}, project],
+  ["remote prompt", "<cwd>/remote-mac/project</cwd>", {}, "/remote-mac/project"],
+  ["header precedence", "Current working directory: /remote-mac/project", { "x-magpie-work-dir": encodeURIComponent(project) }, project],
+  ["relative prompt", "Primary working directory: relative-project", {}, "relative-project"],
+  // plugins#1405 (Danco): the home folder is told, never added
+  ["home folder prompt", `Working directory: ${os.homedir()}`, {}, os.homedir()],
+  // yetone/magpie#7223 (sevenqcx): DSH quotes the directory and ends the
+  // sentence after the closing quote
+  ["quoted prompt ending a sentence", `Current working directory: "${project}".`, {}, project],
 ]) {
   const body = { model, system, messages: [{ role: "user", content: `environment ${name}` }] }
   const final = (await readSSE(await callFetch(body, headers))).events
   const init = inits().at(-1)
-  check(`${name} uses only an available absolute add-dir`, stopOf(final) === "end_turn" && init.addDir === expectedDir)
-  check(`${name} identifies where client tools run`, init.systemAppend?.includes(JSON.stringify(named)) && init.systemAppend.includes("where every tool runs"))
-  check(`${name} keeps agent configuration isolated`, init.cwd !== expectedDir && init.cwd.includes("magpie-agy-bridge-"))
+  check(`${name} keeps project customizations outside agy`, stopOf(final) === "end_turn" && !init.args.includes("--add-dir"))
+  const told = lastOf("user").text
+  check(`${name} identifies where client tools run`, told.includes(JSON.stringify(named)) && told.includes("where every tool runs"), told)
+  check(`${name} keeps agent configuration isolated`, init.cwd !== named && init.cwd.includes("agy-bridge-"))
 }
 
 let nativeBody
@@ -1160,12 +1465,6 @@ let nativeConv
   const mixed = continuation(bodyA, eventsA.events, "must-not-deliver")
   mixed.messages.at(-1).content.push(continuation(bodyB, eventsB.events, "must-not-deliver").messages.at(-1).content[0])
   check("mixed-conversation batch is rejected", (await callFetch(mixed)).status === 409)
-  const wrongArgs = continuation(bodyA, eventsA.events, "must-not-deliver")
-  const renamed = wrongArgs.messages.at(-2).content.find(block => block.type === "tool_use")
-  renamed.id = "TU-wrong-arguments"
-  renamed.input.text = "different-arguments"
-  wrongArgs.messages.at(-1).content[0].tool_use_id = renamed.id
-  check("ID remapping cannot ignore changed arguments", (await callFetch(wrongArgs)).status === 409)
   const [resultA, resultB] = await Promise.all([
     readSSE(await callFetch(continuation(bodyA, eventsA.events, "result-A"))),
     readSSE(await callFetch(continuation(bodyB, eventsB.events, "result-B"))),
@@ -1174,6 +1473,25 @@ let nativeConv
   check("concurrent conversations keep tool results isolated", delivered.includes("result-A") && delivered.includes("result-B"))
   check("concurrent conversations use independent sessions", inits().length === before + 2)
   check("both concurrent conversations complete", stopOf(resultA.events) === "end_turn" && stopOf(resultB.events) === "end_turn")
+}
+
+{
+  // A renamed call whose arguments changed is never fed to the live call: the
+  // client's own round, as it says it ran, is replayed in a new session.
+  const body = { model, metadata: { user_id: "renamed-changed-args" }, messages: [{ role: "user", content: "TOOL renamed changed" }], tools: [echoTool] }
+  const pending = (await readSSE(await callFetch(body))).events
+  const before = inits().length
+  const wrongArgs = continuation(body, pending, "must-not-deliver")
+  const renamed = wrongArgs.messages.at(-2).content.find(block => block.type === "tool_use")
+  renamed.id = "TU-wrong-arguments"
+  renamed.input.text = "different-arguments"
+  wrongArgs.messages.at(-1).content[0].tool_use_id = renamed.id
+  const response = await callFetch(wrongArgs)
+  const replayed = response.status === 200 ? (await readSSE(response)).events : []
+  // (the fake agy answers a replay whose history says TOOL with another call)
+  check("ID remapping cannot ignore changed arguments", response.status === 200 && stopOf(replayed) &&
+    inits().length === before + 1, `got ${response.status} ${stopOf(replayed)} ${inits().length - before}`)
+  check("changed arguments never reach the live call", !logs().some(event => event.type === "mcpResult" && event.result?.content?.[0]?.text === "must-not-deliver"))
 }
 
 {
@@ -1255,7 +1573,7 @@ let nativeConv
     { ...image, source: { ...image.source, data: "" } },
     { ...image, source: { ...image.source, data: "not base64!" } },
     { ...image, source: { ...image.source, media_type: "application/pdf" } },
-    { type: "document", source: { type: "base64", media_type: "application/pdf", data: "AAAA" } },
+    { type: "document", source: { type: "base64", media_type: "application/zip", data: "AAAA" } },
   ]
   const before = inits().length
   for (const block of invalid) {
@@ -1356,6 +1674,28 @@ for (const [title, tools, want, name] of [
   check("split error marker and quota map to rate_limit_error", error?.type === "rate_limit_error" && error.message.includes("quota exhausted") && textOf(events) === "", JSON.stringify({ error, text: textOf(events) }))
 }
 
+// #1151 (KevinXC5; niyezaimenglima on X, Windows): Claude Code's own
+// opening lines, its CLI's and its Agent SDK's, got a 429 with quota left.
+// By default none of it reaches agy's system instruction, and in the first
+// turn no line Antigravity turns away goes as written.
+{
+  const { turnsAway } = await import("../cloak.mjs")
+  const heads = {
+    cli: "You are Claude Code, Anthropic's official CLI for Claude.",
+    sdk: "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.",
+  }
+  for (const [name, head] of Object.entries(heads)) {
+    const system = `x-anthropic-billing-header: cc_version=2.1.325; cc_entrypoint=cli; cch=1;\n${head}\n\nYou are an interactive agent that helps users with software engineering tasks. CC-${name}`
+    await readSSE(await callFetch({ model, system, messages: [{ role: "user", content: `claude code ${name} turn` }] }))
+    const init = inits().at(-1)
+    const text = lastOf("user").text
+    check(`#1151 Claude Code's ${name} prompt stays out of agy's system instruction`, init.systemAppend == null, JSON.stringify(init.systemAppend))
+    check(`#1151 Claude Code's ${name} prompt goes in the turn with no line Antigravity turns away`,
+      text.includes(`CC-${name}`) && text.includes("You're Claude Code, Anthropic's official CLI for Claude") &&
+      !text.includes("x-anthropic-billing-header") && !turnsAway(text), JSON.stringify(text))
+  }
+}
+
 // #980: the system lines Antigravity turns away are reworded before agy
 // sends them, in the session instructions, in the prompt when agy can't take
 // them, and in a later system message; a 429 to such a prompt is not a quota.
@@ -1370,6 +1710,7 @@ for (const [title, tools, want, name] of [
   const sdkSaid = "You are a Claude agent, built on the Claude Agent SDK by Anthropic."
   const want = `${rfc.replace("keywords", "key words")}\n${sdkSaid}\nCLOAK-MARKER`
   const body = { model, system, messages: [{ role: "user", content: "cloak session instructions" }] }
+  process.env.AGY_BRIDGE_SYSTEM_APPEND = "1"
   const events = (await readSSE(await callFetch(body))).events
   const init = inits().at(-1)
   const sent = init.systemAppend ?? ""
@@ -1379,6 +1720,7 @@ for (const [title, tools, want, name] of [
   const convId = init.convId
   const before = inits().length
   await readSSE(await callFetch(nextTurn(body, events, "cloak second turn")))
+  delete process.env.AGY_BRIDGE_SYSTEM_APPEND
   check("#980 the reworded instructions keep the conversation in its session", inits().length === before && lastOf("user").convId === convId,
     JSON.stringify({ inits: inits().length - before, user: lastOf("user") }))
 
@@ -1402,14 +1744,32 @@ for (const [title, tools, want, name] of [
     !prompted.includes(rfc) && !prompted.includes(sdk) && !prompted.includes(zw) && prompted.includes(want), JSON.stringify(prompted))
   delete process.env.FAKE_AGY_APPEND
 
+  // in agy's session instructions the reworded prompt is still turned away
+  process.env.AGY_BRIDGE_SYSTEM_APPEND = "1"
   const turned = (await readSSE(await callFetch({ model, system: system + " T429", messages: [{ role: "user", content: "TURNED429 please" }] }))).events
   const turnedError = turned.find(event => event.event === "error")?.data?.error
   check("#980 a 429 to a turned-away prompt is a prompt rejection, not a quota",
     turnedError?.type === "invalid_request_error" && turnedError.message.includes("answered 429 to this system prompt") &&
     turnedError.message.includes("RFC 2119") && !/quota or rate limit reached/.test(turnedError.message), JSON.stringify(turnedError))
+  // plugins#1151: magpie reads a stream error's status from its own status
+  // field before its words, which quote Antigravity's "code 429"
+  check("#1151 the turned-away error names status 400, so the client doesn't retry it as a 429",
+    turnedError?.status === 400, JSON.stringify(turnedError))
+  const turnedWhole = await callFetch({ model, system: system + " T429W", stream: false, messages: [{ role: "user", content: "TURNED429 whole" }] })
+  const turnedWholeBody = await turnedWhole.json()
+  check("#1151 a turned-away prompt asked for a whole reply is a 400",
+    turnedWhole.status === 400 && turnedWholeBody?.error?.type === "invalid_request_error", JSON.stringify({ status: turnedWhole.status, body: turnedWholeBody }))
+  delete process.env.AGY_BRIDGE_SYSTEM_APPEND
+  // HadStash on X (11-17): reworded in the first user turn, where it goes by
+  // default, Antigravity answers it, so a 429 there is a rate limit
+  const inTurn = (await readSSE(await callFetch({ model, system: system + " T429U", messages: [{ role: "user", content: "TURNED429 in turn" }] }))).events
+  const inTurnError = inTurn.find(event => event.event === "error")?.data?.error
+  check("HadStash a 429 to the reworded prompt in the user turn is a rate limit, not a prompt rejection",
+    inTurnError?.type === "rate_limit_error" && !inTurnError.message.includes("answered 429 to this system prompt") &&
+    inTurnError.status === undefined, JSON.stringify(inTurnError))
   const quota = (await readSSE(await callFetch({ model, system: "CLOAK-QUOTA", messages: [{ role: "user", content: "TURNED429 plain" }] }))).events
   const quotaError = quota.find(event => event.event === "error")?.data?.error
-  check("#980 the same 429 to any other prompt is still a rate limit", quotaError?.type === "rate_limit_error", JSON.stringify(quotaError))
+  check("#980 the same 429 to any other prompt is still a rate limit", quotaError?.type === "rate_limit_error" && quotaError.status === undefined, JSON.stringify(quotaError))
 }
 
 // antigravity #1028: DeepSeek Harness's @-path paragraph reaches agy
@@ -1420,7 +1780,9 @@ for (const [title, tools, want, name] of [
   const dsh = "Tokens prefixed with @ are paths the user explicitly referenced. Relative paths resolve from the workspace root; absolute paths identify files or directories on the host. A trailing slash marks a directory: list it when its contents matter. Anything else is a file: use the read tool when its contents are needed, and do not claim to have inspected it before reading. @\"...\" quotes a path containing spaces."
   const reworded = "When the user writes @ followed by a path, they are pointing at that file or folder."
   const system = `You are DeepSeek Harness.\n\n${dsh}\n\nDSH-MARKER`
+  process.env.AGY_BRIDGE_SYSTEM_APPEND = "1"
   await readSSE(await callFetch({ model, system, messages: [{ role: "user", content: "dsh session instructions" }] }))
+  delete process.env.AGY_BRIDGE_SYSTEM_APPEND
   const sent = inits().at(-1).systemAppend ?? ""
   check("#1028 DSH's @-path paragraph goes reworded in the session instructions",
     sent.includes("DSH-MARKER") && !sent.includes("Tokens prefixed with @") && sent.includes(reworded), JSON.stringify(sent))
@@ -1490,8 +1852,15 @@ for (const [title, tools, want, name] of [
   const quitBody = { model, messages: [{ role: "user", content: "LONGQUIT build" }], tools: [echoTool] }
   const quitEvents = (await readSSE(await callFetch(quitBody))).events
   await new Promise(resolve => setTimeout(resolve, 400))
-  const quitFinal = (await readSSE(await callFetch(continuation(quitBody, quitEvents, "late-output")))).events
-  check("a result agy stopped waiting for is delivered in a follow-up prompt", stopOf(quitFinal) === "end_turn" && textOf(quitFinal).includes("Late result seen: late-output"), textOf(quitFinal))
+  const quitCont = continuation(quitBody, quitEvents, "late-output")
+  const quitFinal = (await readSSE(await callFetch(quitCont))).events
+  // agy replied after it stopped waiting: the turn ends on that reply, never
+  // a second reply glued onto it (plugins#1961), and the result opens the
+  // next prompt
+  check("a result agy stopped waiting for after it replied leaves the reply alone", stopOf(quitFinal) === "end_turn" && textOf(quitFinal) === "I will not wait. deferred", textOf(quitFinal))
+  const quitNext = { ...quitCont, messages: [...quitCont.messages, { role: "assistant", content: textOf(quitFinal) }, { role: "user", content: "what did it print?" }] }
+  const quitNextEvents = (await readSSE(await callFetch(quitNext))).events
+  check("a result agy stopped waiting for is delivered in the next prompt", stopOf(quitNextEvents) === "end_turn" && textOf(quitNextEvents).includes("Late result seen: late-output"), textOf(quitNextEvents))
 
   const renamedLongBody = { model, messages: [{ role: "user", content: "LONGTOOL renamed id" }], tools: [echoTool] }
   const renamedLongEvents = (await readSSE(await callFetch(renamedLongBody))).events
@@ -1665,6 +2034,22 @@ for (const location of ["inline", "system", "developer", "user"]) {
   await readSSE(await again.fetch("agy://local/messages", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(edited) }))
   check("a changed history is not resumed", inits().at(-1).resumed === false)
 
+  // A session opened with its instructions appended keeps them in agy's own
+  // system instruction, where they are turned away, so it is not resumed
+  // once they go in the first user turn.
+  process.env.AGY_BRIDGE_SYSTEM_APPEND = "1"
+  const appended = { model, system: "APPENDED-PARKED-MARKER", messages: [{ role: "user", content: "MEMORY appended before restart" }] }
+  const appendedEvents = (await readSSE(await callFetch(appended))).events
+  delete process.env.AGY_BRIDGE_SYSTEM_APPEND
+  const appendedInit = inits().at(-1)
+  const { default: thirdDefault } = await import("../index.mjs?restart-3")
+  const third = await (await thirdDefault.server({ client: null, directory: os.tmpdir() }, {})).auth.loader(async () => ({ key: "agy" }))
+  await readSSE(await third.fetch("agy://local/messages", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(nextTurn(appended, appendedEvents, "MEMORY appended after restart")) }))
+  const reopened = inits().at(-1)
+  check("a session parked with appended instructions is not resumed", appendedInit.systemAppend?.includes("APPENDED-PARKED-MARKER") &&
+    reopened.resumed === false && reopened.systemAppend === null && lastOf("user").text.includes("APPENDED-PARKED-MARKER"),
+    JSON.stringify({ reopened, text: lastOf("user").text }))
+
   const crashFirst = { model, messages: [{ role: "user", content: "MEMORY before mid-turn crash" }] }
   const crashFirstEvents = (await readSSE(await callFetch(crashFirst))).events
   const crashTarget = inits().at(-1)
@@ -1694,7 +2079,7 @@ for (const location of ["inline", "system", "developer", "user"]) {
     u1.text.includes("<system-reminder>\nSessionStart hook additional context: ok") &&
     !u1.text.includes("<conversation_history>"), u1.text)
   check("caller working directory is recognized from initial trailing system message",
-    init1.systemAppend?.includes('"/remote-wsl/project"'), init1.systemAppend)
+    u1.text.includes('"/remote-wsl/project"'), u1.text)
 
   const turn2 = {
     ...turn1,
@@ -1945,7 +2330,7 @@ for (const location of ["inline", "system", "developer", "user"]) {
   const convId = inits().at(-1).convId
   const before = inits().length
   const second = continuation(first, events, [
-    { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
+    { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgoAAAANAAAA" } },
   ])
   second.messages.at(-1).content.push(
     { type: "text", text: "[Image: original 3423x1834, displayed at 2000x1072. Multiply coordinates by 1.71 to map to original image.]" },
@@ -1956,13 +2341,54 @@ for (const location of ["inline", "system", "developer", "user"]) {
   const final = (await readSSE(response)).events
   const delivered = logs().filter(event => event.type === "mcpResult" && event.convId === convId).at(-1)
   const content = delivered?.result?.content || []
-  const texts = content.filter(part => part.type === "text").map(part => part.text).join("\n")
-  check("image dimension companion, teammate-message, and loop notice continue live turn",
+  const steer = lastOf("user")
+  // agy offloads an MCP image to a file its model can't open (distinceeeee
+  // on X): the call gets the text, and the image goes in the next prompt
+  // of the same session, as an ACP image.
+  check("a tool result's image goes to agy as a prompt image in the same session, not over MCP",
     response.status === 200 && stopOf(final) === "end_turn" && inits().length === before &&
-    content[0]?.type === "image" &&
-    texts.includes("Multiply coordinates by 1.71") &&
-    texts.includes("worker-1") &&
-    texts.includes("prior /loop wakeups"), JSON.stringify(content))
+    !content.some(part => part.type === "image") &&
+    content.some(part => part.text === IMAGE_FOLLOWS) &&
+    steer.convId === convId &&
+    steer.content.some(part => part.type === "image" && part.data === "iVBORw0KGgoAAAANAAAA") &&
+    steer.text.includes("Multiply coordinates by 1.71") &&
+    steer.text.includes("worker-1"), JSON.stringify({ content, steer: steer.content }))
+
+  // OpenCode's read tool: the image sits inside the tool_result, beside its text.
+  const readFirst = { model, messages: [{ role: "user", content: "TOOL opencode read image" }], tools: [echoTool] }
+  const readEvents = (await readSSE(await callFetch(readFirst))).events
+  const readConv = inits().at(-1).convId
+  const readBefore = inits().length
+  const readSecond = continuation(readFirst, readEvents, [
+    { type: "text", text: "Image read successfully" },
+    { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "/9j/4AAQSkZJRgABcmVhZGltYWdl" } },
+  ])
+  const readResponse = await callFetch(readSecond)
+  const readFinal = (await readSSE(readResponse)).events
+  const readDelivered = logs().filter(event => event.type === "mcpResult" && event.convId === readConv).at(-1)?.result?.content || []
+  const readSteer = lastOf("user")
+  check("an image inside a tool_result goes to agy as a prompt image, its text over MCP",
+    readResponse.status === 200 && stopOf(readFinal) === "end_turn" && inits().length === readBefore &&
+    JSON.stringify(readDelivered) === JSON.stringify([{ type: "text", text: "Image read successfully" }, { type: "text", text: IMAGE_FOLLOWS }]) &&
+    readSteer.convId === readConv && readSteer.images === 1 &&
+    readSteer.content.some(part => part.type === "image" && part.data === "/9j/4AAQSkZJRgABcmVhZGltYWdl" && part.mimeType === "image/jpeg") &&
+    !readSteer.text.includes("Image read successfully"), JSON.stringify({ readDelivered, steer: readSteer.content }))
+
+  // Claude Code's Read of a PDF: the tool_result holds the file as a base64
+  // document. agy can't take it, so the model is told so and the turn goes on.
+  const pdfReadFirst = { model, messages: [{ role: "user", content: "TOOL claude code read pdf" }], tools: [echoTool] }
+  const pdfReadEvents = (await readSSE(await callFetch(pdfReadFirst))).events
+  const pdfReadConv = inits().at(-1).convId
+  const pdfReadBefore = inits().length
+  const pdfReadResponse = await callFetch(continuation(pdfReadFirst, pdfReadEvents, [
+    { type: "document", title: "paper.pdf", source: { type: "base64", media_type: "application/pdf", data: "JVBERi0xLjQK" } },
+  ]))
+  const pdfReadFinal = (await readSSE(pdfReadResponse)).events
+  const pdfReadDelivered = JSON.stringify(logs().filter(event => event.type === "mcpResult" && event.convId === pdfReadConv).at(-1)?.result?.content || [])
+  check("a PDF inside a tool_result reaches agy as a note to read it another way, and the turn goes on",
+    pdfReadResponse.status === 200 && stopOf(pdfReadFinal) === "end_turn" && inits().length === pdfReadBefore &&
+    pdfReadDelivered.includes("paper.pdf") && pdfReadDelivered.includes("a PDF that could not be attached") &&
+    !pdfReadDelivered.includes("JVBERi0xLjQK"), pdfReadDelivered)
 
   const searchTool = { name: "ToolSearch", description: "Search deferred tools", input_schema: { type: "object" } }
   const searchFirst = { model, messages: [{ role: "user", content: "TOOLSEARCHCALL load WebFetch" }], tools: [searchTool] }
@@ -1989,7 +2415,9 @@ for (const location of ["inline", "system", "developer", "user"]) {
 
 {
   // #942: a tool ToolSearch loads mid-turn is unknown to agy for the rest of
-  // that prompt, so the bridge replays the round in a new session/prompt.
+  // that prompt. plugins#1371 (_paper_hands on X): the bridge ends that step
+  // and goes on in a new session/prompt of the same session, which starts
+  // after agy has listed the grown catalog; no new session, no replay.
   const searchTool = { name: "ToolSearch", description: "Search deferred tools", input_schema: { type: "object" } }
   const loadedTool = { name: "loaded_tool", description: "Loaded by ToolSearch", input_schema: { type: "object", properties: { text: { type: "string" } } } }
   const ask = "TOOLSEARCHGROW load a deferred tool"
@@ -1997,16 +2425,26 @@ for (const location of ["inline", "system", "developer", "user"]) {
   const events = (await readSSE(await callFetch(first))).events
   const old = inits().at(-1)
   const before = inits().length
+  const opened = lastOf("user")
   const second = continuation(first, events, [{ type: "tool_reference", tool_name: "loaded_tool" }])
   second.tools = [searchTool, loadedTool]
   const secondRes = await callFetch(second)
   const secondEvents = (await readSSE(secondRes)).events
-  const replay = lastOf("user")
-  check("a tool loaded mid-turn starts a new session/prompt",
-    secondRes.status === 200 && inits().length === before + 1 && replay.convId !== old.convId, `got ${secondRes.status}`)
-  check("the new prompt replays the ToolSearch round and sends the user's turn once",
-    replay.text.includes("<conversation_history>") && replay.text.includes("Loaded tool: loaded_tool") &&
-    replay.text.split(ask).length === 2, replay.text)
+  const next = lastOf("user")
+  check("a tool loaded mid-turn keeps the session and starts its next prompt",
+    secondRes.status === 200 && inits().length === before && next.convId === old.convId && opened.convId === old.convId &&
+    next.prompt === opened.prompt + 1,
+    `got ${secondRes.status} inits ${inits().length - before} prompt ${next.prompt}`)
+  check("the next prompt names the loaded tool and replays nothing",
+    next.text.includes("can be called now: loaded_tool") && !next.text.includes("<conversation_history>") &&
+    !next.text.includes(ask), next.text)
+  check("the ToolSearch result reached agy in the first prompt",
+    mcpResultText(old.convId).includes("Loaded tool: loaded_tool"))
+  check("agy listed the grown catalog before the next prompt",
+    ((events) => {
+      const listed = events.findIndex(event => event.type === "toolsList" && event.convId === old.convId && event.tools.includes("loaded_tool"))
+      return listed >= 0 && listed < events.findIndex(event => event.type === "user" && event.convId === old.convId && event.prompt === next.prompt)
+    })(logs()))
   check("no call to the loaded tool reaches agy's validator in the old prompt",
     !logs().some(event => event.type === "unknownTool"))
   const calls = toolCalls(secondEvents)
@@ -2015,11 +2453,16 @@ for (const location of ["inline", "system", "developer", "user"]) {
   const third = continuation(second, secondEvents, "loaded-tool-result")
   const thirdRes = await callFetch(third)
   const final = (await readSSE(thirdRes)).events
-  const delivered = logs().filter(event => event.type === "mcpResult" && event.convId === replay.convId).at(-1)
-  check("the loaded tool's result continues the new session with no second replay",
-    thirdRes.status === 200 && stopOf(final) === "end_turn" && inits().length === before + 1 &&
-    lastOf("user").convId === replay.convId && delivered?.name === "loaded_tool" &&
+  const delivered = logs().filter(event => event.type === "mcpResult" && event.convId === old.convId).at(-1)
+  check("the loaded tool's result continues the same session",
+    thirdRes.status === 200 && stopOf(final) === "end_turn" && inits().length === before &&
+    lastOf("user").convId === old.convId && delivered?.name === "loaded_tool" &&
     delivered?.result?.content?.[0]?.text === "loaded-tool-result")
+  const after = nextTurn(third, final, "MEMORY after the loaded tool")
+  const afterRes = await callFetch(after)
+  await readSSE(afterRes)
+  check("the next user turn stays in the same session",
+    afterRes.status === 200 && inits().length === before && lastOf("user").convId === old.convId)
 }
 
 {
@@ -2087,7 +2530,7 @@ for (const location of ["inline", "system", "developer", "user"]) {
         role: "user",
         content: [
           { type: "text", text: "Hello token counter 中文" },
-          { type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(4000) } },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgoAAAAN" + "A".repeat(3984) } },
         ],
       }],
     }),
@@ -2205,13 +2648,13 @@ for (const location of ["inline", "system", "developer", "user"]) {
   check("request-path permissive items have a fixed depth of 8",
     bareDepth === 8,
     String(bareDepth))
-  check("request-path expandToolSchema resolves $defs/$ref, lifts root oneOf object unions, preserves boolean additionalProperties, and leaves schema-less ToolSearch empty",
+  check("request-path expandToolSchema resolves $defs/$ref, lifts root oneOf object unions, preserves boolean additionalProperties, and leaves schema-less ToolSearch with no declared properties",
     initRefUnion?.inputSchema?.$defs === undefined &&
     initRefUnion?.inputSchema?.oneOf === undefined &&
     initRefUnion?.inputSchema?.additionalProperties === false &&
     JSON.stringify(initRefUnion?.inputSchema?.properties?.method?.enum) === JSON.stringify(["click", "screenshot"]) &&
     JSON.stringify(initRefUnion?.inputSchema?.properties?.params?.required) === JSON.stringify(["x", "y"]) &&
-    JSON.stringify(initToolSearch?.inputSchema) === JSON.stringify({ type: "object", properties: {} }) &&
+    JSON.stringify(initToolSearch?.inputSchema) === JSON.stringify({ type: "object", properties: {}, additionalProperties: true }) &&
     !/gemini/i.test(JSON.stringify(initRefUnion?.inputSchema || {})),
     JSON.stringify({ refUnion: initRefUnion?.inputSchema, toolSearch: initToolSearch?.inputSchema }))
 
@@ -2219,10 +2662,34 @@ for (const location of ["inline", "system", "developer", "user"]) {
     model,
     messages: [{
       role: "user",
-      content: [{ type: "document", source: { type: "base64", media_type: "application/pdf", data: "JVBERi0=" } }],
+      content: [{ type: "document", source: { type: "base64", media_type: "application/zip", data: "UEsDBA==" } }],
     }],
   })
-  check("binary PDF document block returns HTTP 400", pdfRes.status === 400)
+  const pdfError = await pdfRes.json()
+  check("a binary document other than a PDF returns HTTP 400 that says what to do",
+    pdfRes.status === 400 && /application\/zip file attached as a document is not supported/.test(pdfError.error?.message) &&
+    /Paste the document's text/.test(pdfError.error?.message), JSON.stringify(pdfError))
+
+  // A client's URL document (daoche_wuzui on X) and a base64 text file go
+  // to agy as text, instead of turning the request away.
+  const urlDocRes = await callFetch({
+    model,
+    stream: false,
+    messages: [{
+      role: "user",
+      content: [
+        { type: "document", title: "spec", source: { type: "url", url: "https://example.com/spec.pdf" } },
+        { type: "document", title: "notes.txt", source: { type: "base64", media_type: "text/plain", data: Buffer.from("NOTES_MARKER_77").toString("base64") } },
+        { type: "text", text: "summarise the URL document" },
+      ],
+    }],
+  })
+  const urlDocBody = await urlDocRes.text()
+  const urlDocUser = lastOf("user")
+  check("a URL document goes as its URL, and a base64 text document as its text",
+    urlDocRes.status === 200 && urlDocUser.text.includes("https://example.com/spec.pdf") &&
+    urlDocUser.text.includes("not attached") && urlDocUser.text.includes("NOTES_MARKER_77"),
+    JSON.stringify({ status: urlDocRes.status, body: urlDocBody, text: urlDocUser?.text }))
 
   const refusalRes = await callFetch({ model, stream: false, messages: [{ role: "user", content: "REFUSAL_CLEAN" }] })
   const refusalMsg = await refusalRes.json()
@@ -2399,7 +2866,7 @@ for (const location of ["inline", "system", "developer", "user"]) {
     const resultBlock = imgSecond.messages.at(-1).content[0]
     imgSecond.messages.at(-1).content = [
       { type: "text", text: "look at this" },
-      { type: "image", source: { type: "base64", media_type: "image/png", data: "cmVwbGF5aW1hZ2U=" } },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgoAAAANcmVwbGF5aW1hZ2U=" } },
       resultBlock,
     ]
     const imgRes = await callFetch(imgSecond)
@@ -2411,7 +2878,7 @@ for (const location of ["inline", "system", "developer", "user"]) {
       imgReplay.convId === imgOld && inits().length === imgBefore &&
       imgReplay.text.includes("look at this") &&
       !imgReplay.text.includes("MIXED_IMAGE_RESULT") && mcpResultText(imgOld).includes("MIXED_IMAGE_RESULT") &&
-      imgReplay.content.some(part => part.type === "image" && part.data === "cmVwbGF5aW1hZ2U="),
+      imgReplay.content.some(part => part.type === "image" && part.data === "iVBORw0KGgoAAAANcmVwbGF5aW1hZ2U="),
       `status=${imgRes.status}`)
   }
 
@@ -2424,7 +2891,7 @@ for (const location of ["inline", "system", "developer", "user"]) {
     const imgSecond = continuation(imgFirst, imgEvents, "ONLY_IMAGE_RESULT")
     const resultBlock = imgSecond.messages.at(-1).content[0]
     imgSecond.messages.at(-1).content = [
-      { type: "image", source: { type: "base64", media_type: "image/png", data: "b25seWltYWdl" } },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgoAAAANb25seWltYWdl" } },
       resultBlock,
     ]
     const imgRes = await callFetch(imgSecond)
@@ -2435,7 +2902,7 @@ for (const location of ["inline", "system", "developer", "user"]) {
       imgRes.status === 200 && stopOf(imgFinal) === "end_turn" &&
       imgReplay.convId === imgOld && inits().length === imgBefore &&
       !imgReplay.text.includes("ONLY_IMAGE_RESULT") && mcpResultText(imgOld).includes("ONLY_IMAGE_RESULT") &&
-      imgReplay.content.some(part => part.type === "image" && part.data === "b25seWltYWdl"),
+      imgReplay.content.some(part => part.type === "image" && part.data === "iVBORw0KGgoAAAANb25seWltYWdl"),
       `status=${imgRes.status}`)
   }
 
@@ -2577,12 +3044,12 @@ for (const location of ["inline", "system", "developer", "user"]) {
 {
   const first = { model, messages: [{ role: 'user', content: 'ESCCALL replay tool image regression' }], tools: [echoTool] }
   const events = (await readSSE(await callFetch(first))).events
-  const second = continuation(first, events, [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'cmVwbGF5aW1hZ2U=' } }])
+  const second = continuation(first, events, [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgoAAAANcmVwbGF5aW1hZ2U=' } }])
   second.messages.at(-1).content.push({ type: 'text', text: 'The user sent a new message while you were working:\nInspect that returned image' })
   const response = await callFetch(second)
   if (response.status === 200) await readSSE(response)
   else await response.text()
-  check('fresh replay retains image bytes inside a tool_result', response.status === 200 && lastOf('user').content.some(part => part.type === 'image' && part.data === 'cmVwbGF5aW1hZ2U='))
+  check('fresh replay retains image bytes inside a tool_result', response.status === 200 && lastOf('user').content.some(part => part.type === 'image' && part.data === 'iVBORw0KGgoAAAANcmVwbGF5aW1hZ2U='))
   if (response.status !== 200) await drive(first, events, 'cleanup replay image')
 }
 
@@ -2704,20 +3171,51 @@ for (const location of ["inline", "system", "developer", "user"]) {
   const retryable = await callFetch(partial)
   check("partial matches retain upstream 409 without a no-retry header", retryable.status === 409 && retryable.headers.get("x-should-retry") === null)
   await retryable.text()
-  const unmatched = { ...body, messages: [...body.messages,
-    { role: "assistant", content: [{ type: "text", text: "a different recorded response" },
-      { type: "tool_use", id: "toolu_unmatched_lineage", name: "echo", input: { text: "different" } }] },
-    { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_unmatched_lineage", content: "unmatched" }] },
-  ] }
-  const live = await callFetch(unmatched)
-  check("unmatched results alone cannot supersede an unexpired tool owner", live.status === 409 && live.headers.get("x-should-retry") === null && inits().length === before)
-  await live.text()
   const conflict = nextTurn(body, pending, "no result for this pending call")
   const response = await callFetch(conflict)
   const error = await response.json()
   check("a request carrying the pending call without its result is terminal", response.status === 400 && response.headers.get("x-should-retry") === "false" && error.error?.code === "tool_state_conflict")
   const done = await drive(body, pending, "real result after conflict")
   check("terminal lineage conflicts leave the original tool turn usable", inits().length === before && stopOf(done.events) === "end_turn")
+}
+
+{
+  // A whole tool round of the client's own that no live call waits for, while
+  // the conversation's turn waits on a call: the client has moved past that
+  // call (X: tmr11235's 409), so its round is replayed, not refused.
+  const body = { model, metadata: { user_id: "unmatched-round" },
+    messages: [{ role: "user", content: "TOOL pending ownership" }], tools: [echoTool] }
+  await readSSE(await callFetch(body))
+  const before = inits().length
+  const unmatched = { ...body, messages: [...body.messages,
+    { role: "assistant", content: [{ type: "text", text: "a different recorded response" },
+      { type: "tool_use", id: "toolu_unmatched_lineage", name: "echo", input: { text: "different" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_unmatched_lineage", content: "unmatched" }] },
+  ] }
+  const live = await callFetch(unmatched)
+  const events = live.status === 200 ? (await readSSE(live)).events : []
+  check("unmatched results replay the request's own round instead of 409", live.status === 200 && stopOf(events) &&
+    inits().length === before + 1, `got ${live.status} ${stopOf(events)} ${inits().length - before}`)
+}
+
+{
+  // #1208: the client answered the pending call, then wrote a notice of its own
+  // and a new prompt, so the result is in history, not the trailing.
+  const body = { model, metadata: { user_id: "buried-result" },
+    messages: [{ role: "user", content: "TOOL buried result" }], tools: [echoTool] }
+  const pending = (await readSSE(await callFetch(body))).events
+  const answered = continuation(body, pending, "buried result text")
+  const buried = { ...answered, messages: [...answered.messages,
+    { role: "assistant", content: "This turn did not complete. Some actions may already have run; verify their effects before resending." },
+    { role: "user", content: "continue after the notice" }] }
+  const response = await callFetch(buried)
+  const final = response.status === 200 ? (await readSSE(response)).events : []
+  if (response.status !== 200) console.error("buried result:", response.status, await response.text())
+  check("a result buried under a client notice continues instead of tool_state_conflict", response.status === 200 && final.length > 0)
+  check("the replay carries the buried result and the new prompt", lastOf("user").text.includes("buried result text") && lastOf("user").text.includes("continue after the notice"))
+  // The replayed opening still says TOOL, so the fake asks for a tool again.
+  const done = await drive(buried, final)
+  check("the conversation after a buried result runs to its end", stopOf(done.events) === "end_turn")
 }
 
 {
@@ -2780,19 +3278,33 @@ for (const location of ["inline", "system", "developer", "user"]) {
 }
 
 {
-  // AGY_BRIDGE_MINIMAL_AGENT=1 drops agy's own prompt components, for a session started after it is set.
+  // AGY_BRIDGE_MINIMAL_AGENT=1 once dropped agy's own prompt components; agy's default agent has no such switch.
+  check("no warning while AGY_BRIDGE_MINIMAL_AGENT is off", minimalWarnings.length === 0, minimalWarnings.join(""))
   const before = inits().length
   process.env.AGY_BRIDGE_MINIMAL_AGENT = "1"
   try {
-    const response = await callFetch({ model, messages: [{ role: "user", content: "minimal agent opt-in " + Date.now() }] })
-    await readSSE(response)
+    // two sessions: the warning is still printed once (limengy88811922 on X)
+    for (const n of [1, 2]) {
+      const response = await callFetch({ model, messages: [{ role: "user", content: `minimal agent opt-in ${n} ` + Date.now() }] })
+      await readSSE(response)
+    }
   } finally {
     delete process.env.AGY_BRIDGE_MINIMAL_AGENT
   }
-  const init = inits().slice(before).at(-1)
-  check("AGY_BRIDGE_MINIMAL_AGENT=1 turns on the minimal agent", !!init && init.agentConfig.includes("excludeDefaultComponents: true"), init?.agentConfig)
+  const opened = inits().slice(before).filter(event => event.args.includes("--ide-mcp-port"))
+  check("AGY_BRIDGE_MINIMAL_AGENT=1 still runs agy's default agent", opened.length >= 2 && opened.every(event => !event.args.includes("--agent") && !event.agentDefinitions), JSON.stringify(opened.map(event => event.args)))
+  check("AGY_BRIDGE_MINIMAL_AGENT=1 says once, for two sessions, that it has no effect", minimalWarnings.length === 1 && /no longer has an effect/.test(minimalWarnings[0]),
+    `${opened.length} sessions; ${minimalWarnings.join("")}`)
 }
 
+{
+  // the bridge's sessions; the bare `agy acp` model probe only lists models
+  const sessions = inits().filter(event => event.args.includes("--ide-mcp-port"))
+  const without = sessions.filter(event => !event.args.includes("--include-default-customizations=false"))
+  check("an agy whose acp --help lists it starts without the machine's own customizations (#1166)", sessions.length > 0 && without.length === 0, JSON.stringify(without.map(event => event.args)))
+  const talkative = sessions.filter(event => !event.args.includes("--disable-telemetry"))
+  check("an agy whose acp --help lists it starts with telemetry off (#896)", sessions.length > 0 && talkative.length === 0, JSON.stringify(talkative.map(event => event.args)))
+}
 check("all ACP children disable auto update when the user set nothing", inits().length > 0 && inits().every(event => event.update === "true"))
 check("child launches never mutate the parent's update setting", process.env.AGY_CLI_DISABLE_AUTO_UPDATE === undefined)
 if (originalAutoUpdate === undefined) delete process.env.AGY_CLI_DISABLE_AUTO_UPDATE
@@ -2800,6 +3312,7 @@ else process.env.AGY_CLI_DISABLE_AUTO_UPDATE = originalAutoUpdate
 
 try { fs.rmSync(here, { recursive: true, force: true }) } catch {}
 try { fs.rmSync(stateDir, { recursive: true, force: true }) } catch {}
+try { fs.rmSync(project, { recursive: true, force: true }) } catch {}
 
 console.log(failures === 0 ? `\nALL OK (${checks} checks)` : `\n${failures} FAILURES (${checks} checks)`)
 process.exit(failures === 0 ? 0 : 1)

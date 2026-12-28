@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { freePort, request } from "./helpers-net.js";
+import { freePort, request, startOnFreePort } from "./helpers-net.js";
 import { launchArgv, launchFromSettings, launchKey } from "../../daemon/src/providers/launch.js";
 import { clampMode } from "../../daemon/src/providers/modes.js";
 import { parseSettingsPatch, sanitizeStored, SettingsStore } from "../../daemon/src/store/settings.js";
@@ -221,12 +221,16 @@ describe("self-heal back URL (host restart)", () => {
   });
   it("gate forwards a valid back URL only in the fragment", async () => {
     const { createGate } = await import(/* @vite-ignore */ gateUrl);
-    const port = await freePort();
     const daemonPort = await freePort();
     const key = "c".repeat(64);
     const token = "a".repeat(64);
-    const gate = createGate({ port, key, token, ensureDaemon: async () => ({ port: daemonPort }) });
-    await gate.listen();
+    // the gate binds the port it is given: another :0 listener may have
+    // taken it, so the bind is tried again on another port (#2596)
+    const { port, value: gate } = await startOnFreePort(async (port) => {
+      const gate = createGate({ port, key, token, ensureDaemon: async () => ({ port: daemonPort }) });
+      await gate.listen();
+      return gate;
+    });
     try {
       const ok = await request(port, `/open?k=${key}&theme=dark&back=${encodeURIComponent(good)}`);
       expect(ok.status).toBe(302);

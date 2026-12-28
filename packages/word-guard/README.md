@@ -14,7 +14,7 @@ Install it from magpie's **Plugins › Discover**, or with `magpie plugin add @m
 ```
 
 - **`words`.** Words matched anywhere in the text, ignoring case.
-- **`patterns`.** Regular expressions, also matched ignoring case.
+- **`patterns`.** Regular expressions, also matched ignoring case. A pattern that does not compile is ignored; the words and the other patterns still guard.
 - **`action`.** `reject` (the default) turns the request away with a 400 that names the word, in the agent's API's error shape. `mask` replaces each match with `mask` (default `***`) and sends the request on.
 - **`check`.** `last` (the default) reads only the last user message that has text, which is the turn being sent. That is what New API reads. `all` reads every user message, so a word earlier in the conversation keeps turning requests away.
 - **`replies`.** Set it to `true` to mask matches in the text that comes back as well, in every API magpie serves — Anthropic, Chat, Responses and Gemini, streamed or whole. A word split across two streamed events isn't caught.

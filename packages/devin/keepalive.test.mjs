@@ -2,8 +2,10 @@
 // devin CLI keeps it warm (cache_keepalive.rs): after a reply it sends the
 // same GetChatMessage again every 285 s with "continue" at the end and
 // max_tokens 1. The plugin does the same when its switch is on (off by
-// default), and stops on the conversation's next request, a refusal, two
-// misses in a row or its most pings (plugins#592, zelong77).
+// default), after a reply that left its prompt warm (plugins#1727), and
+// stops on the conversation's next request, a refusal, a ping that left
+// most of its prompt uncached, two misses in a row or its most pings
+// (plugins#592, zelong77).
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -526,4 +528,149 @@ test("magpie's session header keys a permission check whose merged history grew 
   expect(clock.live().length).toBe(3)
   // the same keys as Claude Code's own headers give
   expect(keepaliveKey(mainTurn, true, { "x-magpie-session": "x", "x-magpie-subagent": "a" })).toBe(keepaliveKey(mainTurn, true, { "x-claude-code-session-id": "x", "x-claude-code-agent-id": "a" }))
+})
+
+// plugins#1727 (heyduanping): a compaction request marks its system for the
+// cache and sends a long conversation after it unmarked. Its reply read
+// 6,000 tokens from the cache and 60,000 as ordinary input; any read was
+// enough to start the pings, and each ping sent the 60,000 again (60,003
+// with "continue"). A ping that read that little was followed by another,
+// as only two such pings in a row stopped them. The issue's numbers, with
+// fake timers and a fake Devin.
+const mark = { type: "ephemeral" }
+const long = "the conversation so far, word for word. ".repeat(6000) // ~240 KB, ~60k tokens
+const compaction = {
+  model: "claude-haiku-5-5",
+  max_tokens: 64,
+  system: [{ type: "text", text: "You are Claude Code.", cache_control: mark }],
+  messages: [
+    { role: "user", content: [{ type: "text", text: long }] },
+    { role: "assistant", content: [{ type: "text", text: "Done: the build passes." }] },
+    { role: "user", content: [{ type: "text", text: "Your task is to create a detailed summary of the conversation so far." }] },
+  ],
+}
+// a turn of a conversation whose last block is marked, as Claude Code marks it
+const marked = {
+  model: "claude-haiku-5-5",
+  max_tokens: 64,
+  system: [{ type: "text", text: "You are Claude Code.", cache_control: mark }],
+  messages: [
+    { role: "user", content: [{ type: "text", text: long }] },
+    { role: "assistant", content: [{ type: "text", text: "Done: the build passes." }] },
+    { role: "user", content: [{ type: "text", text: "now run the tests", cache_control: mark }] },
+  ],
+}
+const messagesPlugin = async () => {
+  const hooks = await DevinAuthPlugin({ magpie: { option: (p, k) => p === "devin" && k === KEEPALIVE } })
+  const { fetch } = await hooks.auth.loader(async () => auth)
+  return async (req, headers = {}) => {
+    const res = await fetch("https://server.codeium.com/devin/v1/messages", { method: "POST", headers, body: JSON.stringify(req) })
+    expect(res.status).toBe(200)
+    await res.text()
+  }
+}
+
+test("Claude Code's prompt suggestion leaves the main turn's keepalive in place", async () => {
+  devin()
+  const ask = await messagesPlugin()
+  const session = { "x-magpie-session": "cc-session" }
+  const next = (content) => ({ ...mainTurn, messages: [...mainTurn.messages, { role: "assistant", content: "done" }, { role: "user", content }] })
+  const template = "[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]\n\nReply with ONLY the suggestion, no quotes or explanation."
+
+  await ask(next(template), session)
+  expect(clock.live()).toHaveLength(0)
+  await ask(mainTurn, session)
+  const [original] = clock.live()
+  const main = sent.at(-1).msg
+  await ask(next([{ type: "text", text: template }, { type: "text", text: "Extra client instructions." }]), session)
+  expect(sent.filter((s) => !s.ping)).toHaveLength(3)
+  expect(clock.live()).toHaveLength(1)
+  expect(clock.live()[0]).toBe(original)
+  await clock.fire()
+  const ping = sent.at(-1)
+  expect(ping.ping).toBe(true)
+  expect(prompts(ping.msg).slice(0, -1).map((p) => hex(p.data))).toEqual(prompts(main).map((p) => hex(p.data)))
+
+  const [pending] = clock.live()
+  await ask(next("Explain this template: " + template), session)
+  expect(pending.cleared).toBe(true)
+  expect(clock.live()).toHaveLength(1)
+})
+
+test("a compaction request cached only as far as its system gets no pings (plugins#1727)", async () => {
+  devin()
+  real = () => answer({ input: 60_000, read: 6_000, write: 0 })
+  const ask = await messagesPlugin()
+  await ask(compaction)
+  expect(clock.q).toEqual([])
+  expect(_internal.keeping()).toEqual([])
+  expect(pingsSent()).toBe(0)
+})
+
+test("a request with no cache marks whose reply says most went uncached gets no pings (plugins#1727)", async () => {
+  devin()
+  // swe-2, which the client marks nothing for: only the usage tells
+  real = () => answer({ input: 60_000, read: 6_000, write: 0 })
+  const ask = await plugin(true)
+  await ask(lead())
+  expect(clock.q).toEqual([])
+  expect(_internal.keeping()).toEqual([])
+})
+
+test("a request whose last cache mark is early gets no pings, whatever the usage says (plugins#1727)", async () => {
+  devin()
+  // a reply that says little went uncached: the long tail after the
+  // system's mark is still in no cache Devin keeps for it
+  real = () => answer({ input: 10, read: 6_000, write: 0 })
+  const ask = await messagesPlugin()
+  await ask(compaction)
+  expect(clock.q).toEqual([])
+  // the tail is what estimate says of the messages after the mark
+  const msg = buildMessages(compaction, "claude-haiku-5-5", "k")
+  expect(_internal.sentOf.get(msg).unmarked).toBeGreaterThan(55_000)
+  expect(_internal.sentOf.get(buildMessages(marked, "claude-haiku-5-5", "k")).unmarked).toBe(0)
+})
+
+test("a conversation whose last block is marked and little went uncached keeps its pings (plugins#1727)", async () => {
+  devin()
+  real = () => answer({ input: 12, read: 60_000, write: 6_000 })
+  const ask = await messagesPlugin()
+  await ask(marked)
+  expect(clock.live().length).toBe(1)
+  pings.push(() => answer({ input: 3, read: 66_000 }), () => answer({ input: 3, read: 66_000 }))
+  await clock.fire()
+  await clock.fire()
+  expect(pingsSent()).toBe(2)
+  expect(clock.live().length).toBe(1)
+  // the first turn of one, all of it written to the cache, too
+  expect(_internal.warm({ input: 12, cacheRead: 0, cacheWrite: 66_000 })).toBe(true)
+  expect(_internal.warm({ input: 60_000, cacheRead: 6_000, cacheWrite: 0 })).toBe(false)
+  expect(_internal.warm({ input: 500 })).toBe(false)
+})
+
+test("a ping that left most of its prompt uncached stops them at once, not after a second (plugins#1727)", async () => {
+  devin()
+  // the reply was warm, but the ping that follows reads 6,000 and sends
+  // 60,003 as ordinary input, the issue's step 4
+  real = () => answer({ input: 12, read: 60_000, write: 6_000 })
+  const ask = await messagesPlugin()
+  await ask(marked)
+  pings.push(() => answer({ input: 60_003, read: 6_000, write: 0 }))
+  await clock.fire()
+  expect(pingsSent()).toBe(1)
+  expect(clock.live()).toEqual([])
+  expect(_internal.keeping()).toEqual([])
+})
+
+test("a ping that found the cache lapsed and wrote it again gets one more (plugins#1727)", async () => {
+  devin()
+  const ask = await plugin(true)
+  await ask(lead())
+  // read nothing, wrote the whole prompt: the next ping reads it
+  pings.push(() => answer({ input: 3, read: 0, write: 9200 }), () => answer({ input: 3, read: 9200 }))
+  await clock.fire()
+  expect(clock.live().length).toBe(1)
+  await clock.fire()
+  expect(pingsSent()).toBe(2)
+  expect(clock.live().length).toBe(1)
 })

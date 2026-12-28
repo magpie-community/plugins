@@ -672,11 +672,14 @@ async function* framesFrom(reader) {
 // still be asked again. Anthropic and Responses streams cut short fail
 // too: magpie's gateway tells such a reply from a whole one itself
 // (#370), and goes on with it where the upstream can (an Anthropic one),
-// which a made-up end here would stop.
+// which a made-up end here would stop. So does a Chat stream for an agent
+// that speaks another API, which magpie made over into Chat (#2685): Claude
+// Code and Codex ask again on the error, where the note and a stop end
+// their turn.
 export const cutShortNote =
   "(The reply was cut short: Zen closed the stream before it finished. Ask again to go on.)";
 
-function chatTrack() {
+function chatTrack(noted) {
   const open = new Set();
   const finished = new Set();
   const wrote = new Set();
@@ -705,9 +708,10 @@ function chatTrack() {
       }
     },
     // ending answers the frames that end the reply as cut short, or null
-    // when it can't be.
+    // when it can't be: it said nothing, or a choice is still open for an
+    // agent that takes no note.
     ending() {
-      if (!said) return null;
+      if (!said || (open.size && !noted)) return null;
       const choices = [...open]
         .sort((a, b) => a - b)
         .map((index) => ({
@@ -726,7 +730,7 @@ function chatTrack() {
   };
 }
 
-function guardedStream(response, protocol, checkName, endCutShort) {
+function guardedStream(response, protocol, checkName, endCutShort, noted) {
   const source = response.body?.getReader();
   // What came before a stream cut short, for its error to say (#91).
   let bytes = 0;
@@ -742,7 +746,7 @@ function guardedStream(response, protocol, checkName, endCutShort) {
     cancel: (reason) => source.cancel(reason),
   };
   const chat = protocol === "chat" ? chatBuffer(checkName) : null;
-  const track = chat && endCutShort ? chatTrack() : null;
+  const track = chat && endCutShort ? chatTrack(noted) : null;
   const snapshots = chat ? null : snapshotStream(protocol, checkName);
   let frames = reader ? framesFrom(reader) : null;
   let completed = false;
@@ -887,7 +891,9 @@ function guardedStream(response, protocol, checkName, endCutShort) {
 // options.endCutShort lets a Chat stream cut short end as one (#91): for a
 // client that streams, which has the reply's start already. A reply
 // collapsed for a client that doesn't stream fails instead, so it can be
-// asked again before anything reached the client.
+// asked again before anything reached the client. options.cutShortNote false
+// is a client that streams another API than Chat: only a stream whose every
+// choice has finished ends without its [DONE].
 export async function guardToolResponse(response, protocol, policy, options = {}) {
   if (!response.ok) return response;
   if (!["chat", "responses", "anthropic"].includes(protocol))
@@ -896,7 +902,8 @@ export async function guardToolResponse(response, protocol, policy, options = {}
   const headers = headersFor(response);
   const contentType = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
   if (contentType === "text/event-stream") {
-    return new Response(guardedStream(response, protocol, checkName, options.endCutShort === true), {
+    const noted = options.cutShortNote !== false;
+    return new Response(guardedStream(response, protocol, checkName, options.endCutShort === true, noted), {
       status: response.status,
       statusText: response.statusText,
       headers,

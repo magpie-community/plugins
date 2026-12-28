@@ -489,6 +489,7 @@ interface BootData {
   token: string;
   theme?: string;
   tokens?: string;
+  wall?: string;
   /** magpie 的界面语言（BCP-47 风格标签），页面归一后跟随 */
   lang?: string;
 }
@@ -523,6 +524,14 @@ let catalogTimer: ReturnType<typeof setInterval> | undefined;
  * 不用 sessionStorage：插件框架只有 allow-scripts（不透明源），访问 storage 会抛错
  */
 const REAUTH_PARAM = "ww-reauth";
+/**
+ * 本文档的口令被服务收下过。沙箱框架里 Chromium 不许 replaceState 去掉标记，
+ * 只看地址上的标记会让下一次宿主换代（更新、重启）也被当成刚重载过而不再恢复（plugins#1813）；
+ * 只有「重载来的、口令一次都没被收下」才算卡住
+ */
+let tokenAccepted = false;
+/** 已发起重载：同一轮里另一个被拒的请求不再重载第二次 */
+let reauthing = false;
 
 /** 给地址加上（on）或去掉重载标记，其余参数（主题、语言等）原样保留 */
 export function reauthURL(href: string, on: boolean): string {
@@ -560,6 +569,7 @@ async function apiJSON<T>(path: string, init: RequestInit = {}): Promise<T> {
   });
   const body: unknown = await res.json().catch(() => ({}));
   const reloaded = new URL(location.href).searchParams.has(REAUTH_PARAM);
+  if (res.ok) tokenAccepted = true;
   if (res.ok && reloaded) {
     try {
       history.replaceState(history.state, "", reauthURL(location.href, false));
@@ -568,7 +578,8 @@ async function apiJSON<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
   }
   if (!res.ok) {
-    if (shouldReloadOnAuthError(res.status, body, dirty, reloaded)) {
+    if (!reauthing && shouldReloadOnAuthError(res.status, body, dirty, reloaded && !tokenAccepted)) {
+      reauthing = true;
       location.replace(reauthURL(location.href, true));
     }
     const msg = (body as { error?: unknown }).error;
@@ -1644,13 +1655,17 @@ function renderFeedback(): void {
 // ---------- 启动 ----------
 
 /** 把 magpie 的深浅主题与设计令牌落到文档上；boot 数据块与主题消息两个来源共用 */
-function applyLook(dark: boolean | undefined, vars: Record<string, unknown> | null): void {
+function applyLook(dark: boolean | undefined, vars: Record<string, unknown> | null, wall?: boolean): void {
   if (dark === true) document.body.classList.add("dark");
   else if (dark === false) document.body.classList.remove("dark");
+  if (typeof wall === "boolean") document.documentElement.toggleAttribute("data-magpie-wall", wall);
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
-      if (k.startsWith("--") && typeof v === "string" && v) {
+      if (typeof v !== "string" || !v) continue;
+      if (k.startsWith("--")) {
         document.documentElement.style.setProperty(k, v);
+      } else if (/^[a-z0-9-]+$/.test(k)) {
+        document.documentElement.style.setProperty(`--magpie-${k}`, v);
       }
     }
   }
@@ -1669,7 +1684,11 @@ function decodeTokens(raw: string | undefined): Record<string, unknown> | null {
 function applyTheme(): void {
   if (!boot) return;
   // theme 缺省时 dark 传 undefined：类名维持现状，跟原先的分支行为一致
-  applyLook(boot.theme === "dark" ? true : boot.theme === "light" ? false : undefined, decodeTokens(boot.tokens));
+  applyLook(
+    boot.theme === "dark" ? true : boot.theme === "light" ? false : undefined,
+    decodeTokens(boot.tokens),
+    boot.wall === "1" ? true : undefined,
+  );
 }
 
 /** index.html 里写死的中文（标题/新建按钮/问号说明）按当前语言重写一遍；语言切换后也再调一次 */
@@ -1718,10 +1737,11 @@ function init(): void {
   window.addEventListener("message", (ev: MessageEvent) => {
     const m = ev.data as { magpie?: unknown; event?: unknown; data?: unknown } | null;
     if (!m || typeof m !== "object" || m.magpie !== 1 || m.event !== "theme") return;
-    const d = (m.data ?? {}) as { dark?: unknown; lang?: unknown; tokens?: unknown };
+    const d = (m.data ?? {}) as { dark?: unknown; lang?: unknown; tokens?: unknown; wall?: unknown };
     applyLook(
       typeof d.dark === "boolean" ? d.dark : undefined,
       d.tokens && typeof d.tokens === "object" ? (d.tokens as Record<string, unknown>) : null,
+      typeof d.wall === "boolean" ? d.wall : undefined,
     );
     if (typeof d.lang === "string" && d.lang) setLang(d.lang); // 没带的推送不动语言
     applyStaticTexts();

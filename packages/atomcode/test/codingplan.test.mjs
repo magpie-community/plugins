@@ -73,6 +73,31 @@ test("claim：三档都失败 → claimed false 且不抛出", async () => {
   assert.equal(r.message, "c");
 });
 
+test("claim：JSON 没有 message 时保留状态码与响应体的说明", async () => {
+  const { fetchImpl } = sequenceFetch([
+    { status: 400, body: JSON.stringify({ success: false, error: "没有可用计划" }) },
+    { status: 400, body: JSON.stringify({ success: false, error: "没有可用计划" }) },
+    { status: 400, body: JSON.stringify({ success: false, error: "没有可用计划" }) },
+  ]);
+  const r = await claimCodingPlan("https://gitcode.example", "tok", { fetchImpl, clientVersion: "5.2.3" });
+  assert.equal(r.claimed, false);
+  assert.equal(r.attempts[0].message, "HTTP 400: 没有可用计划");
+  assert.equal(r.message, "HTTP 400: 没有可用计划");
+});
+
+test("claim masks short credentials in attempts and the final error", async () => {
+  const token = "atk_short1234567890";
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhYmMifQ.sig";
+  const error = `bad ${token} Bearer other-value ${jwt}`;
+  const { fetchImpl } = sequenceFetch(["message", "error_description", "error"].map((field) => ({
+    status: 400, body: JSON.stringify({ success: false, [field]: error }),
+  })));
+  const result = await claimCodingPlan("https://gitcode.example", token, { fetchImpl, clientVersion: "5.2.3" });
+  const masked = "bad [redacted] Bearer [redacted] [redacted]";
+  assert.deepEqual(result.attempts.map((a) => a.message), [masked, "HTTP 400: " + masked, "HTTP 400: " + masked]);
+  assert.equal(result.message, "HTTP 400: " + masked);
+});
+
 test("planNeedsClaim：缺失/空名 → 需要领取", () => {
   assert.equal(planNeedsClaim({}), true);
   assert.equal(planNeedsClaim(null), true);
@@ -127,6 +152,34 @@ test("planNeedsClaim：expires_at 过期超 24h → 需要重领；24h 宽限内
     planNeedsClaim({ codingplan_free: { plan_name: "Lite", expires_at: "2099-01-01T00:00:00Z" } }, now),
     false,
   );
+});
+
+test("planNeedsClaim：status-v2 未生效占位套餐（remaining_days/expires_at 均为 null）→ 需要重领", () => {
+  const status = {
+    codingplan_free: {
+      plan_name: "CodingPlan Lite",
+      plan_type: null,
+      status: -1,
+      claimed_at: null,
+      expires_at: null,
+      remaining_days: null,
+      total_days: 30,
+      apply_id: null,
+    },
+    current_usage: { placeholder: true, window_tokens_used: 0, usage_percent: 0 },
+    rate_limit_windows: [],
+    audit_status: -1,
+  };
+  assert.equal(planNeedsClaim(status), true);
+  // 占位套餐只认这一种样子：有一个日期、或已领取且状态正常的都不重领
+  const plan = status.codingplan_free;
+  for (const own of [
+    { remaining_days: 12 },
+    { expires_at: "2099-01-01" },
+    { status: 1, claimed_at: "2026-12-01T10:00:00Z" },
+  ]) {
+    assert.equal(planNeedsClaim({ ...status, codingplan_free: { ...plan, ...own } }), false, JSON.stringify(own));
+  }
 });
 
 test("claim：网络异常只尝试一次，不把三档当三次重试", async () => {

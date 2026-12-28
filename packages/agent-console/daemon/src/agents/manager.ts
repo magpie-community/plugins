@@ -49,22 +49,31 @@ type PendingRequest = {
   event: ProviderEvent;
 };
 
+type ActiveTurn = {
+  session: ProviderSession | null;
+  ending: boolean;
+  exited: boolean; // EOF claimed this turn before the provider reported an end
+};
+
 type Runtime = {
   threadId: string;
   session: ProviderSession | null;
   status: ThreadMeta["status"];
   currentTurnId: string | null;
   queue: QueuedMessage[];
+  queuePaused: boolean;
   pending: Map<string, PendingRequest>;
   allowAlways: Set<string>;
   lastActivity: number;
   coalescer: Coalescer;
   interruptTimer: NodeJS.Timeout | null;
   endedTurnIds: Set<string>; // Turns that already have a turn_ended written (dedupe)
-  starting: boolean; // startTurn in progress (session is still null while it is being created)
+  starting: boolean;
+  turn: ActiveTurn | null;
+  sessionClosing: Promise<void> | null;
   commands: SlashCommand[];
   sessionCreating: Promise<ProviderSession> | null;
-  /** Text streamed as deltas only (ACP Agents): saved per segment as assistant_message / reasoning (B1) */
+  /** Incomplete streamed text. ACP saves it per segment; other providers save it if the session exits. */
   pendingText: Map<string, { type: "assistant" | "reasoning"; itemId: string; text: string }>;
   deltasOnly: boolean;
   /** 1.3: the "Git Bash not found" hint was already shown in this conversation during this daemon run */
@@ -80,6 +89,7 @@ type DeltaType = "assistant_delta" | "reasoning_delta" | "tool_output_delta";
 const DELTA_TYPES: DeltaType[] = ["assistant_delta", "reasoning_delta", "tool_output_delta"];
 // coalescer key = type + \u0000 + itemId; the three delta types coalesce separately and are pushed with their original type
 const deltaKey = (type: DeltaType, itemId: string) => `${type}\u0000${itemId}`;
+const agentExited = () => new ApiError("agent_exited", tr("turn.agentExit"));
 
 export type SendBehavior = "queue" | "steer";
 
@@ -163,7 +173,7 @@ export class AgentManager {
   /** Close every session; the returned Promise resolves once each close finishes (or fails). Callers add their own timeout. */
   shutdown(): Promise<void> {
     if (this.recycleTimer) clearInterval(this.recycleTimer);
-    const all = [...this.runtimes.values()].map((rt) => rt.session?.close().catch(() => {}));
+    const all = [...this.runtimes.values()].map((rt) => (rt.sessionClosing ?? rt.session?.close())?.catch(() => {}));
     this.runtimes.clear();
     return Promise.all(all).then(() => {});
   }
@@ -212,6 +222,7 @@ export class AgentManager {
         status: "idle",
         currentTurnId: null,
         queue: [],
+        queuePaused: false,
         pending: new Map(),
         allowAlways: new Set(),
         lastActivity: Date.now(),
@@ -219,6 +230,8 @@ export class AgentManager {
         interruptTimer: null,
         endedTurnIds: new Set(),
         starting: false,
+        turn: null,
+        sessionClosing: null,
         commands: [],
         sessionCreating: null,
         pendingText: new Map(),
@@ -253,33 +266,28 @@ export class AgentManager {
     }
     const rt = this.rt(threadId);
     rt.lastActivity = Date.now();
+    rt.queuePaused = false;
     const attachmentRefs = input.attachments ?? [];
 
-    // Closed (crash/recycle/restart recovery) → drop the old session; the next message resumes via providerSessionId
-    if (meta.status === "closed" && rt.session) {
-      try { await rt.session.close(); } catch {}
-      rt.session = null;
-      rt.commands = [];
-    }
-    if (!rt.starting && rt.session === null && (rt.status === "running" || rt.status === "initializing" || rt.status === "error")) {
-      rt.status = "idle";
-    }
-
-    if (rt.status === "running" || rt.starting || rt.status === "initializing") {
+    if (this.turnBusy(rt) || rt.queue.length) {
       const provider = this.providerOf(meta);
-      if (behavior === "steer" && provider?.capabilities.steer && rt.session?.steer && !rt.starting) {
+      const turn = rt.turn;
+      const session = turn?.session;
+      if (behavior === "steer" && provider?.capabilities.steer && turn && session?.steer && !rt.starting && !turn.ending) {
         try {
           const images = await this.resolveAttachments(attachmentRefs);
-          await rt.session.steer({ text: withMentions(input.text, mentions), images, mentions });
-          await this.appendRaw(threadId, {
-            type: "user_message",
-            text: input.text,
-            steered: true,
-            attachments: this.attachmentLabels(attachmentRefs),
-            ...(mentions.length ? { mentions } : {}),
-            ...(input.clientId ? { clientId: input.clientId } : {}),
-          });
-          return "steered";
+          if (rt.turn === turn && !turn.ending && this.ownsSession(rt, session)) {
+            await session.steer({ text: withMentions(input.text, mentions), images, mentions });
+            await this.appendRaw(threadId, {
+              type: "user_message",
+              text: input.text,
+              steered: true,
+              attachments: this.attachmentLabels(attachmentRefs),
+              ...(mentions.length ? { mentions } : {}),
+              ...(input.clientId ? { clientId: input.clientId } : {}),
+            });
+            return "steered";
+          }
         } catch (e) {
           // Steering failed (e.g. the turn hasn't really started yet) → fall back to queueing so the message isn't lost
           log("info", `thread ${threadId} 插话失败，改为排队：${String(e)}`);
@@ -288,6 +296,7 @@ export class AgentManager {
       const q: QueuedMessage = { id: "q" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text: input.text, attachments: attachmentRefs, ...(mentions.length ? { mentions } : {}), ...(input.clientId ? { clientId: input.clientId } : {}) };
       rt.queue.push(q);
       this.gw.publish(`thread:${threadId}`, { type: "queue", queue: rt.queue });
+      this.startQueuedTurn(rt);
       return "queued";
     }
 
@@ -300,12 +309,16 @@ export class AgentManager {
     rt.starting = true;
     try {
       await this.startTurnInner(threadId, text, attachmentRefs, mentions, clientId);
+    } catch (err) {
+      if (!rt.turn?.ending) rt.turn = null;
+      throw err;
     } finally {
       rt.starting = false;
+      this.startQueuedTurn(rt);
     }
   }
 
-  private async startTurnInner(threadId: string, text: string, attachmentRefs: { path: string; mime: string; name?: string }[], mentions: Mention[], clientId?: string): Promise<void> {
+  private async startTurnInner(threadId: string, text: string, attachmentRefs: { path: string; mime: string; name?: string }[], mentions: Mention[], clientId: string | undefined): Promise<void> {
     const meta = await this.mustThread(threadId);
     const rt = this.rt(threadId);
     // Conversations that already ran (have a providerSessionId) ignore "disabled": disabling only blocks new conversations
@@ -315,6 +328,8 @@ export class AgentManager {
 
     // 1.3: the user's message is persisted and pushed FIRST. It used to wait for detection (a CLI "--version" on a cold
     // cache) and the Agent start (spawn + ACP initialize/session/new), which on Windows takes seconds, so the bubble came late.
+    const turn: ActiveTurn = { session: rt.session, ending: false, exited: false };
+    rt.turn = turn;
     await this.appendRaw(threadId, {
       type: "user_message",
       text,
@@ -329,21 +344,24 @@ export class AgentManager {
       this.gw.publish("sidebar", { type: "thread.upsert", thread: await this.threads.get(threadId) });
     }
 
-    if (!rt.session) {
+    if (!turn.session) {
       await this.setStatus(threadId, "initializing");
       try {
         await this.assertProviderUsable(meta.provider, { allowDisabled });
-        await this.createSessionIfNeeded(threadId, { updateStatus: true });
+        if (turn.exited) throw agentExited();
+        turn.session = await this.createSessionIfNeeded(threadId, { updateStatus: true });
       } catch (e) {
-        await this.appendRaw(threadId, { type: "notice", level: "error", message: tr("notice.sessionStartFailed", { detail: String((e as Error)?.message ?? e) }) });
-        await this.appendRaw(threadId, { type: "turn_ended", status: "failed", error: String((e as Error)?.message ?? e) } as Partial<TimelineEvent> & { type: "turn_ended" });
-        await this.threads.patch(threadId, { lastTurnStatus: "failed" });
+        if (turn.exited) throw agentExited();
+        const error = String((e as Error)?.message ?? e);
+        await this.recordTurnEnd(rt, { type: "turn_ended", turnId: "unknown", status: "failed", error }, tr("notice.sessionStartFailed", { detail: error }));
         await this.setStatus(threadId, "error");
         throw e;
       }
     }
     // A live session needs no detection: the Agent is running (the 60 s detect cache used to re-run "--version" on later sends)
     //「默认」threads: adopt Magpie's latest default before this turn (session is still idle here)
+    const session = turn.session;
+    if (!session || !this.ownsSession(rt, session)) throw agentExited();
     await this.syncDefaultModelIfNeeded(threadId, meta, rt);
 
     // Windows without Git Bash: say so before the agent's first command fails on the WSL launcher
@@ -352,48 +370,79 @@ export class AgentManager {
       rt.bashHinted = true;
       await this.appendRaw(threadId, { type: "notice", level: "warn", code: "bash_missing", message: tr("notice.bashMissing") });
     }
+    if (!this.ownsSession(rt, session)) throw agentExited();
     await this.setStatus(threadId, "running");
     try {
       const images = await this.resolveAttachments(attachmentRefs);
+      if (!this.ownsSession(rt, session)) throw agentExited();
       const payload = { text: withMentions(text, mentions), images, mentions };
-      // No string-matching retry for 当前轮次尚未结束: ACP/Claude/Codex now clear the in-flight turn on
-      // interrupt (and ACP ties discard to each prompt() promise), so the guard should not fire after Stop.
-      await rt.session!.send(payload);
+      await session.send(payload);
     } catch (e) {
+      // The event pump owns the failure once the session has exited.
+      if (!this.ownsSession(rt, session)) throw agentExited();
       // A failed send must not leave the conversation running
-      const msg = String((e as Error)?.message ?? e);
-      await this.appendRaw(threadId, { type: "notice", level: "error", message: tr("notice.sendFailed", { detail: msg }) });
-      await this.appendRaw(threadId, { type: "turn_ended", status: "failed", error: msg } as Partial<TimelineEvent> & { type: "turn_ended" });
-      await this.threads.patch(threadId, { lastTurnStatus: "failed" });
-      rt.currentTurnId = null;
-      await this.setStatus(threadId, "idle");
+      const error = String((e as Error)?.message ?? e);
+      const ended = await this.recordTurnEnd(rt, { type: "turn_ended", turnId: rt.currentTurnId ?? "unknown", status: "failed", error }, tr("notice.sendFailed", { detail: error }));
+      if (ended && this.ownsSession(rt, session)) {
+        await this.setStatus(threadId, "idle");
+      }
       throw e;
     }
+    if (turn.exited) throw agentExited();
+  }
+
+  private ownsSession(rt: Runtime, session: ProviderSession): boolean {
+    return this.runtimes.get(rt.threadId) === rt && rt.session === session;
+  }
+
+  private turnBusy(rt: Runtime): boolean {
+    return rt.starting || rt.turn !== null || rt.sessionClosing !== null || rt.status === "running" || rt.status === "initializing";
   }
 
   // ---- event pump ----
   private async pumpEvents(threadId: string, session: ProviderSession): Promise<void> {
     const rt = this.rt(threadId);
-    let ended = false;
     try {
       for await (const ev of session.events) {
+        if (!this.ownsSession(rt, session)) return;
         await this.onProviderEvent(threadId, ev);
-        if (ev.type === "turn_started") ended = false; // A new turn started: reset (queued messages reuse the same session event stream)
-        if (ev.type === "turn_ended") ended = true;
       }
     } catch (e) {
       log("warn", `thread ${threadId} 事件流异常：${String(e)}`);
     }
-    if (!ended && this.rt(threadId).session === session) {
-      // Session exited unexpectedly: append failed
-      await this.onProviderEvent(threadId, {
-        type: "turn_ended",
-        turnId: rt.currentTurnId ?? "unknown",
-        status: "failed",
-        error: tr("turn.agentExit"),
-      });
-      rt.session = null;
-      await this.setStatus(threadId, "closed");
+    if (!this.ownsSession(rt, session)) return;
+    await this.retireSession(rt, "exit");
+  }
+
+  private async retireSession(rt: Runtime, cause: "exit" | "close"): Promise<void> {
+    const { session, turn, threadId } = rt;
+    const endTurn = session !== null && turn?.session === session && !turn.ending;
+    // Retire this session before the first write can yield to the sender.
+    rt.session = null;
+    rt.commands = [];
+    if (endTurn && cause === "exit") turn.exited = true;
+
+    rt.sessionClosing = (async () => {
+      const stopping = cause === "close" && session
+        ? Promise.resolve().then(() => session.close()).catch(() => {})
+        : null;
+      try {
+        if (endTurn) {
+          const turnId = rt.currentTurnId ?? "unknown";
+          await this.recordTurnEnd(rt, cause === "exit"
+            ? { type: "turn_ended", turnId, status: "failed", error: tr("turn.agentExit") }
+            : { type: "turn_ended", turnId, status: "interrupted" });
+        }
+      } finally {
+        if (stopping) await stopping;
+        if (this.runtimes.get(threadId) === rt) await this.setStatus(threadId, "closed");
+      }
+    })();
+    try {
+      await rt.sessionClosing;
+    } finally {
+      rt.sessionClosing = null;
+      this.startQueuedTurn(rt);
     }
   }
 
@@ -414,13 +463,23 @@ export class AgentManager {
       return;
     }
     if (ev.type === "turn_started") {
+      if (rt.turn?.ending || rt.endedTurnIds.has(ev.turnId)) return;
+      rt.turn ??= { session: rt.session, ending: false, exited: false };
       rt.currentTurnId = ev.turnId;
       await this.appendRaw(threadId, ev);
       return;
     }
+    if (ev.type === "turn_ended") {
+      const session = rt.session;
+      if (!await this.recordTurnEnd(rt, ev)) return;
+      if (session && this.ownsSession(rt, session)) await this.setStatus(threadId, "idle");
+      if (!rt.queue.length) void this.recycleIdle().catch(() => {});
+      this.startQueuedTurn(rt);
+      return;
+    }
     if (ev.type === "assistant_delta" || ev.type === "reasoning_delta" || ev.type === "tool_output_delta") {
-      // Goes through the coalescer, not persisted; Agents that never send the complete message get it saved from the deltas
-      if (rt.deltasOnly && ev.type !== "tool_output_delta") {
+      // Keep assistant text and reasoning until a complete item arrives or the session exits.
+      if (rt.turn && ev.type !== "tool_output_delta") {
         const key = `${ev.type === "assistant_delta" ? "assistant" : "reasoning"}\0${ev.itemId}`;
         const prior = rt.pendingText.get(key);
         rt.pendingText.set(key, { type: ev.type === "assistant_delta" ? "assistant" : "reasoning", itemId: ev.itemId, text: (prior?.text ?? "") + ev.text });
@@ -431,8 +490,8 @@ export class AgentManager {
     // Before persisting a complete event, flush that itemId's pending deltas first (keeps ordering)
     const evItemId = (ev as { itemId?: unknown }).itemId;
     if (typeof evItemId === "string") this.flushDeltas(rt, evItemId);
-    // Another item starts (tool call, plan, permission …) or the turn ends: the text streamed so far is complete, save it first
-    if (rt.pendingText.size && ev.type !== "usage" && ev.type !== "assistant_message" && ev.type !== "reasoning") {
+    // Another item starts (tool call, plan, permission …): the text streamed so far is complete, save it first
+    if (rt.deltasOnly && rt.pendingText.size && ev.type !== "usage" && ev.type !== "assistant_message" && ev.type !== "reasoning") {
       await this.persistPendingText(threadId, rt);
     }
     if (ev.type === "assistant_message" || ev.type === "reasoning") {
@@ -494,41 +553,52 @@ export class AgentManager {
       await this.appendRaw(threadId, ev);
       return;
     }
-    if (ev.type === "turn_ended") {
-      // End a turn only once (drop a late one from the provider after the interrupt fallback already ended it)
-      if (ev.turnId && ev.turnId !== "unknown" && rt.endedTurnIds.has(ev.turnId)) return;
-      if (rt.interruptTimer) {
-        clearTimeout(rt.interruptTimer);
-        rt.interruptTimer = null;
-      }
-      if (ev.turnId && ev.turnId !== "unknown") rt.endedTurnIds.add(ev.turnId);
-      // A request the Agent left open when its turn ended (Cursor: the model stream died with "[canceled] http/2 stream
-      // closed", the request was never answered or withdrawn) can no longer be answered: cancel it before the turn end
-      // is written. Otherwise it stays in rt.pending, threads.get hands it to the page, and the top bar says 等待授权
-      // with no card to click (the card itself shows 已取消 because the thread is idle).
+    // Everything else: persist + push
+    await this.appendRaw(threadId, ev);
+  }
+
+  private async recordTurnEnd(rt: Runtime, ev: Extract<ProviderEvent, { type: "turn_ended" }>, notice?: string): Promise<boolean> {
+    const turn = rt.turn;
+    if (!turn || turn.ending) return false;
+    // End a turn only once (drop a late one from the provider after the interrupt fallback already ended it).
+    if (ev.turnId && ev.turnId !== "unknown") {
+      if (rt.endedTurnIds.has(ev.turnId)) return false;
+      rt.endedTurnIds.add(ev.turnId);
+    }
+    // Claim the terminal event before any writes can yield to EOF, send failure or the interrupt fallback.
+    turn.ending = true;
+    rt.currentTurnId = null;
+    if (rt.interruptTimer) {
+      clearTimeout(rt.interruptTimer);
+      rt.interruptTimer = null;
+    }
+    const { threadId } = rt;
+    try {
+      if (rt.pendingText.size && (rt.deltasOnly || turn.exited)) await this.persistPendingText(threadId, rt);
+      else rt.pendingText.clear();
+      // Cancel permissions before persisting the end, so replay never shows a card waiting on a finished turn.
       await this.cancelPending(threadId, rt, { tellSession: true });
       rt.coalescer.dispose();
       rt.coalescer = this.newCoalescer(threadId);
+      if (notice) await this.appendRaw(threadId, { type: "notice", level: "error", message: notice });
       await this.appendRaw(threadId, ev);
       await this.threads.patch(threadId, { lastTurnStatus: ev.status });
-      rt.currentTurnId = null;
-      // After a failure/crash the session is dead (mock /exit) → clear it
-      if (ev.status === "failed" && rt.session && !this.alive(rt.session)) rt.session = null;
-      await this.setStatus(threadId, "idle");
-      // Next queued message
-      const next = rt.queue.shift();
-      if (!next) void this.recycleIdle().catch(() => {});
-      if (next) {
-        this.gw.publish(`thread:${threadId}`, { type: "queue", queue: rt.queue });
-        // A queued message that fails to start is only logged; it must not break the event pump (startTurn already wrote notice/turn_ended)
-        await this.startTurn(threadId, next.text, next.attachments, next.mentions ?? [], next.clientId).catch((e) => {
-          log("warn", `thread ${threadId} 排队消息启动失败：${String(e)}`);
-        });
-      }
-      return;
+      return true;
+    } finally {
+      if (rt.turn === turn) rt.turn = null;
     }
-    // Everything else: persist + push
-    await this.appendRaw(threadId, ev);
+  }
+
+  private startQueuedTurn(rt: Runtime): void {
+    const { threadId } = rt;
+    if (rt.queuePaused || !rt.queue.length || this.runtimes.get(threadId) !== rt || this.turnBusy(rt)) return;
+    const next = rt.queue.shift();
+    if (!next) return;
+    this.gw.publish(`thread:${threadId}`, { type: "queue", queue: rt.queue });
+    // Starting the next turn can wait on I/O. Keep consuming the session stream so we can observe EOF.
+    void this.startTurn(threadId, next.text, next.attachments, next.mentions ?? [], next.clientId).catch((e) => {
+      log("warn", `thread ${threadId} 排队消息启动失败：${String(e)}`);
+    });
   }
 
   private async persistPendingText(threadId: string, rt: Runtime): Promise<void> {
@@ -539,10 +609,6 @@ export class AgentManager {
       this.flushDeltas(rt, p.itemId);
       await this.appendRaw(threadId, { type: p.type === "assistant" ? "assistant_message" : "reasoning", itemId: p.itemId, text: p.text });
     }
-  }
-
-  private alive(_s: ProviderSession): boolean {
-    return true; // mock /exit closes the queue; end of the event stream is handled separately
   }
 
   // ---- respond (permission/question answers) ----
@@ -613,16 +679,20 @@ export class AgentManager {
   // ---- interrupt ----
   async interrupt(threadId: string): Promise<void> {
     const rt = this.rt(threadId);
-    if (!rt.session || rt.status !== "running") return;
+    const session = rt.session;
+    const turn = rt.turn;
+    if (!session || !turn || rt.status !== "running") return;
     // Invalidate all pending requests
     await this.cancelPending(threadId, rt, { tellSession: false });
-    await rt.session.interrupt();
+    if (!this.ownsSession(rt, session) || rt.turn !== turn || turn.ending) return;
+    await session.interrupt();
     const turnId = rt.currentTurnId;
+    if (!turnId || rt.turn !== turn || turn.ending || !this.ownsSession(rt, session)) return;
     // No turn_ended within 1 second → append interrupted
     // Use the normal turn_ended path: clear currentTurnId, write lastTurnStatus, continue the queue
     rt.interruptTimer = setTimeout(() => {
       rt.interruptTimer = null;
-      if (rt.currentTurnId === turnId && turnId) {
+      if (rt.turn === turn && rt.currentTurnId === turnId && this.ownsSession(rt, session)) {
         void this.onProviderEvent(threadId, { type: "turn_ended", turnId, status: "interrupted" }).catch((e) => {
           log("warn", `thread ${threadId} 打断兜底失败：${String(e)}`);
         });
@@ -687,17 +757,18 @@ export class AgentManager {
    */
   private async syncDefaultModelIfNeeded(threadId: string, meta: ThreadMeta, rt: Runtime): Promise<void> {
     if (meta.model) return; // explicit model pick — leave it alone
-    if (!rt.session) return;
-    // Only skip a turn that is already running / initializing. rt.starting is true for the whole
+    const session = rt.session;
+    if (!session) return;
+    // Only skip a turn that is already running / initializing. rt.starting is set for the whole
     // startTurnInner (including this sync-before-send), so it must not block adoption of a new Magpie default.
     if (rt.status === "running" || rt.status === "initializing") return;
     const current = await this.resolveDefaultSessionModel(meta.provider);
-    if (current === (rt.syncedDefaultModel ?? null)) return;
+    if (!this.ownsSession(rt, session) || current === (rt.syncedDefaultModel ?? null)) return;
     try {
-      const applied = await rt.session.setModel(current);
+      const applied = await session.setModel(current);
       // 1.3.6: ACP may skip a Magpie default that isn't in the session's model options (no blind
       // set_config_option). Don't record it as synced then, or later idle sends never retry it.
-      if (applied !== false) rt.syncedDefaultModel = current;
+      if (applied !== false && this.ownsSession(rt, session)) rt.syncedDefaultModel = current;
     } catch (e) {
       log("warn", `thread ${threadId} sync default model failed：${String(e)}`);
     }
@@ -782,14 +853,9 @@ export class AgentManager {
 
   async close(threadId: string): Promise<void> {
     const rt = this.rt(threadId);
-    if (rt.session) {
-      try {
-        await rt.session.close();
-      } catch {}
-      rt.session = null;
-      rt.commands = [];
-    }
-    await this.setStatus(threadId, "closed");
+    // Keep the queue paused until the user explicitly sends again.
+    rt.queuePaused = true;
+    await (rt.sessionClosing ?? this.retireSession(rt, "close"));
   }
 
   /** Slash commands: no session by default; only with load:true do we create a session for providers that need one to list them */
@@ -873,6 +939,7 @@ export class AgentManager {
     opts: { updateStatus: boolean },
   ): Promise<ProviderSession> {
     const rt = this.rt(threadId);
+    if (rt.sessionClosing) await rt.sessionClosing;
     if (rt.session) return rt.session;
     if (rt.sessionCreating) return rt.sessionCreating;
 
@@ -931,8 +998,13 @@ export class AgentManager {
       launch,
     });
     rt.syncedDefaultModel = model ? undefined : sessionModel;
-    void this.pumpEvents(threadId, rt.session);
-    return rt.session;
+    const session = rt.session;
+    // An Agent may exit as soon as its event stream starts.
+    if (rt.turn && !rt.turn.session) rt.turn.session = session;
+    void this.pumpEvents(threadId, session).catch((e) => {
+      log("warn", `thread ${threadId} 会话结束清理失败：${String(e)}`);
+    });
+    return session;
   }
 
   async deleteThread(threadId: string): Promise<void> {

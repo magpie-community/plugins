@@ -200,6 +200,7 @@ export async function availableModels(settings = {}) {
 // reasoning levels). Prices, modalities and the rest are decoration the
 // provider hook adds from the catalog, so they are not repeated here.
 const SEED = [
+  ["gemini-4-neon", "Gemini 4 Neon", 1048576, 65536, ["low", "medium", "high", "xhigh"]],
   ["gemini-4-argon", "Gemini 4 Argon", 1048576, 65536, ["low", "medium", "high"]],
   ["gemini-3.8-flash", "Gemini 3.8 Flash", 1048576, 65536, ["low", "medium", "high"]],
   ["gemini-3.7-flash", "Gemini 3.7 Flash", 1048576, 65536, ["low", "medium", "high"]],
@@ -213,6 +214,10 @@ const SEED = [
   ["gemini-2.5-flash", "Gemini 2.5 Flash", 1048576, 65536, []],
   ["gemini-2.5-pro", "Gemini 2.5 Pro", 1048576, 65536, []],
 ]
+
+// seedLevels is the levels the table gives a model, undefined for one it
+// doesn't have: what a request may ask it at (lib/thinking.mjs).
+export const seedLevels = (model) => SEED.find(([id]) => id === model)?.[4]
 
 // seedModels is the config hook's models: the shape a row is configured with,
 // not the shape the provider hook returns.

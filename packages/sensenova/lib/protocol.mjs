@@ -116,8 +116,11 @@ export function quotaHeaders(accessToken) {
   };
 }
 
-/** The browser sign-in URL (PKCE, prompt=login so a stale console session can't answer). */
-export function buildAuthorizeUrl({ challenge, state }) {
+/**
+ * The browser sign-in URL (PKCE, prompt=login so a stale console session can't
+ * answer). Recovery leaves the prompt out: the saved session is what answers.
+ */
+export function buildAuthorizeUrl({ challenge, state, prompt = "login" }) {
   const q = new URLSearchParams();
   q.set("client_id", CLIENT_ID);
   q.set("response_type", "code");
@@ -126,17 +129,20 @@ export function buildAuthorizeUrl({ challenge, state }) {
   q.set("redirect_uri", REDIRECT_URI);
   q.set("state", state);
   q.set("scope", SCOPE);
-  q.set("prompt", "login");
+  if (prompt) q.set("prompt", prompt);
   return `${authorizeUrl()}?${q.toString()}`;
 }
 
-export function exchangeForm(code, verifier) {
+export function exchangeForm(code, verifier, state) {
   const form = new URLSearchParams();
   form.set("grant_type", "authorization_code");
   form.set("client_id", CLIENT_ID);
   form.set("code", code);
   form.set("redirect_uri", REDIRECT_URI);
   form.set("code_verifier", verifier);
+  // Hydra rejects the code exchange without the state issued at the authorize
+  // hop ("one nonempty state required"), so echo the callback's state back.
+  if (state) form.set("state", state);
   return form;
 }
 
@@ -180,8 +186,8 @@ async function postToken(url, form, { timeoutMs = 20_000 } = {}) {
 }
 
 /** Exchange the browser's authorization code with our PKCE verifier. */
-export function exchangeCode({ code, verifier, timeoutMs }) {
-  return postToken(browserTokenUrl(), exchangeForm(code, verifier), { timeoutMs });
+export function exchangeCode({ code, verifier, state, timeoutMs }) {
+  return postToken(browserTokenUrl(), exchangeForm(code, verifier, state), { timeoutMs });
 }
 
 /** Renew a browser sign-in's token pair (Hydra rotates the refresh token). */

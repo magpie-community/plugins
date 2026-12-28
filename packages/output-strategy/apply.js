@@ -48,6 +48,8 @@ function contentIncludesMarker(content) {
 function bodyIncludesMarker(body) {
   if (contentIncludesMarker(body.instructions)) return true
   if (contentIncludesMarker(body.system)) return true
+  if (contentIncludesMarker(body.systemInstruction?.parts)) return true
+  if (contentIncludesMarker(body.system_instruction?.parts)) return true
   if (Array.isArray(body.messages)) {
     if (body.messages.some((message) => isRecord(message) && (message.role === "system" || message.role === "developer") && contentIncludesMarker(message.content))) return true
   }
@@ -105,6 +107,25 @@ function responsesInput(body, instruction) {
   return Array.isArray(body.input) ? [message, ...body.input] : [message, { role: "user", content: body.input }]
 }
 
+function placeGeminiInstruction(body, instruction) {
+  let key = null
+  if (Object.prototype.hasOwnProperty.call(body, "systemInstruction") && body.systemInstruction !== undefined && body.systemInstruction !== null) {
+    key = "systemInstruction"
+  } else if (Object.prototype.hasOwnProperty.call(body, "system_instruction") && body.system_instruction !== undefined && body.system_instruction !== null) {
+    key = "system_instruction"
+  }
+  if (!key) {
+    return { systemInstruction: { parts: [{ text: instruction }] } }
+  }
+  const existing = body[key]
+  if (!isRecord(existing)) return null
+  if (existing.parts === undefined) {
+    return { [key]: { ...existing, parts: [{ text: instruction }] } }
+  }
+  if (!Array.isArray(existing.parts)) return null
+  return { [key]: { ...existing, parts: [...existing.parts, { text: instruction }] } }
+}
+
 function appliedResult(body, appliedStyles) {
   return { body, applied: true, appliedStyles }
 }
@@ -132,6 +153,13 @@ export function applyOutputStyles(body, selection) {
         return { body, applied: false, skippedReason: "no_messages" }
       }
       return appliedResult({ ...body, input: responsesInput(body, instruction) }, resolved)
+    }
+
+    const geminiShape = (!messages || messages.length === 0) && Array.isArray(body.contents)
+    if (geminiShape) {
+      const placed = placeGeminiInstruction(body, instruction)
+      if (!placed) return { body, applied: false, skippedReason: "unsupported_system_shape" }
+      return appliedResult({ ...body, ...placed }, resolved)
     }
 
     if (!messages) return { body, applied: false, skippedReason: "no_messages" }

@@ -22,6 +22,8 @@
  * @module magpie-atomcode
  */
 
+import { randomUUID } from "node:crypto";
+
 import {
   DEFAULT_CLIENT_VERSION,
   DEFAULT_CODING_PLAN_API_URL,
@@ -29,6 +31,7 @@ import {
   DEFAULT_GATEWAY_BASE_URL,
   ICON,
   PROVIDER,
+  _internal,
   credentialsOf,
   fellBack,
   originOf,
@@ -80,6 +83,8 @@ import {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const AUTH_REFRESH_SKEW_MS = 30_000;
+// magpie renews a sign-in this long before its end (auth.refresh)
+const REFRESH_LEAD_MS = 5 * 60 * 1000;
 const USAGE_BUDGET_MS = 18_000;
 
 /**
@@ -201,6 +206,27 @@ export async function AtomCodePlugin(input = {}, options = {}) {
    * host cannot pass this comparison either.
    */
   const gatewayOrigin = originOf(opts.gatewayURL);
+
+  /**
+   * One stable conversation id per signed-in account, sent as
+   * `x-atomcode-session-id`.
+   *
+   * Since 2026-11 the upstream serves at least the glm5.3-flash model group
+   * only to requests carrying this header; the identical signed body otherwise
+   * fails with 403 "access disabled by request policy". The official client
+   * sends a stable UUID per conversation; this plugin has no conversation
+   * boundary, so one UUID per account is the closest stable analogue and keeps
+   * the gateway's prefix-cache affinity per account.
+   */
+  const sessionIds = new Map();
+  const sessionIdFor = (uid) => {
+    let id = sessionIds.get(uid);
+    if (!id) {
+      id = randomUUID();
+      sessionIds.set(uid, id);
+    }
+    return id;
+  };
 
   const log = (level, message) => {
     try {
@@ -362,7 +388,15 @@ export async function AtomCodePlugin(input = {}, options = {}) {
       throw markExpired();
     }
     const cached = refreshResults.get(credentials.refresh);
-    if (cached && Date.now() - cached.at < REFRESH_CACHE_TTL_MS) return cached.next;
+    if (cached && Date.now() - cached.at < REFRESH_CACHE_TTL_MS) {
+      // a renewal kept here whose access is near its end is renewed in turn,
+      // from its own refresh token: the asked one is spent (plugins#1909)
+      const ending = cached.next.expires && cached.next.expires - Date.now() <= REFRESH_LEAD_MS;
+      if (!ending) return cached.next;
+      if (cached.next.refresh && cached.next.refresh !== credentials.refresh) {
+        return refreshAccount({ ...credentials, ...cached.next }, { deadline });
+      }
+    }
     const pending = refreshInflight.get(credentials.refresh);
     if (pending) return pending;
     const p = (async () => {
@@ -440,17 +474,78 @@ export async function AtomCodePlugin(input = {}, options = {}) {
       }
     }
     if (typeof client?.auth?.set === "function") {
-      try {
-        await client.auth.set({ path: { id: PROVIDER }, body: updated });
-        saved = true;
-      } catch (error) {
-        log(
-          "warn",
-          `${PROVIDER}: ${fill(t.authPersistFailed, { detail: redactText(error.message) })}`,
-        );
-      }
+      if (await saveRecord(updated)) saved = true;
+      else keepUnsaved(credentials.refresh, updated);
     }
     return { updated, saved };
+  }
+
+  /**
+   * Save a renewed record, tried three times: a rotating broker has spent the
+   * token it replaces, so a record that never reaches the store signs the
+   * account out at the next start (plugins#1909). One that still fails is said
+   * in magpie's log, and saved again at the account's next use (saveUnsaved).
+   */
+  async function saveRecord(body) {
+    let why;
+    for (let i = 0; i < 3; i++) {
+      if (i) await sleep(100 * i);
+      try {
+        await client.auth.set({ path: { id: PROVIDER }, body });
+        return true;
+      } catch (error) {
+        why = error;
+      }
+    }
+    log(
+      "error",
+      `${PROVIDER}: ${fill(t.authPersistFailed, { detail: redactText(why?.message ?? why) })}`,
+    );
+    return false;
+  }
+
+  /**
+   * Renewals whose save failed, by the refresh token each spent: while the
+   * store still holds that token, the record is saved again at the account's
+   * next use. Another renewal saved meanwhile stands.
+   */
+  const unsavedRenewals = new Map();
+
+  function keepUnsaved(spent, record) {
+    if (!spent) return;
+    unsavedRenewals.delete(spent);
+    unsavedRenewals.set(spent, record);
+    while (unsavedRenewals.size > 32) {
+      unsavedRenewals.delete(unsavedRenewals.keys().next().value);
+    }
+  }
+
+  /** `raw` as stored, or the renewal a failed save left behind once it is saved now. */
+  async function saveUnsaved(raw) {
+    const spent = credentialsOf(raw)?.refresh;
+    const record = spent && unsavedRenewals.get(spent);
+    if (!record || !(await saveRecord(record))) return raw;
+    unsavedRenewals.delete(spent);
+    return record;
+  }
+
+  /**
+   * The stored sign-in when it holds a refresh token other than those spent,
+   * waiting SETTLE_MS for one; else undefined. A CLI sign-in is read from
+   * auth.toml, as the official client may have renewed it there.
+   */
+  async function storedNewer(getAuth, spent) {
+    if (typeof getAuth !== "function") return undefined;
+    for (const ms of [0, ..._internal.settleMs]) {
+      if (ms) await sleep(ms);
+      const stored = await readAuth(getAuth);
+      const credentials = credentialsOf(stored);
+      if (!credentials) continue;
+      const latest = await rereadCliAuth(stored, credentials).catch(() => undefined);
+      const refresh = latest?.credentials?.refresh;
+      if (refresh && !spent.includes(refresh)) return latest.raw;
+    }
+    return undefined;
   }
 
   async function rereadCliAuth(raw, credentials) {
@@ -483,9 +578,18 @@ export async function AtomCodePlugin(input = {}, options = {}) {
    *
    * `input` may be an auth record or `getAuth`. CLI-backed accounts re-read
    * auth.toml every time, so the official client remains the source of truth.
+   * `getAuth` re-reads the store when `input` is a record (none for a hook
+   * given only a snapshot).
    */
-  async function currentCredentials(input, { forceRefresh = false, deadline } = {}) {
+  async function currentCredentials(
+    input,
+    { forceRefresh = false, deadline, getAuth, spent = [] } = {},
+  ) {
+    const reread = typeof input === "function" ? input : getAuth;
     let raw = typeof input === "function" ? await readAuth(input) : input;
+    // a renewal whose save failed: saved now, the store still holding the
+    // token it spent
+    if (reread && unsavedRenewals.size) raw = await saveUnsaved(raw);
     let credentials = credentialsOf(raw);
     if (!credentials) return { raw, credentials: undefined, renewed: false };
 
@@ -508,7 +612,21 @@ export async function AtomCodePlugin(input = {}, options = {}) {
     try {
       next = await refreshAccount(credentials, { deadline });
     } catch (error) {
-      if (error.signIn === "expired") throw markExpired();
+      if (error.signIn === "expired") {
+        // Spent a moment ago by another process of magpie's, which saves what
+        // it got: theirs is used. Signed out only when the store still holds
+        // the refused token (plugins#1909).
+        const refused = [...spent, credentials.refresh];
+        const newer = refused.length <= 3 ? await storedNewer(reread, refused) : undefined;
+        if (!newer) throw markExpired();
+        const again = await currentCredentials(newer, {
+          forceRefresh: forceRefresh && credentialsOf(newer)?.access === credentials.access,
+          deadline,
+          getAuth: reread,
+          spent: refused,
+        });
+        return { ...again, renewed: true };
+      }
       log(
         "warn",
         `${PROVIDER}: ${fill(t.refreshFailed, { detail: redactText(error.message) })}`,
@@ -616,6 +734,21 @@ export async function AtomCodePlugin(input = {}, options = {}) {
         ...was,
         models: { ...seedModels(), ...(was.models ?? {}) },
       };
+    },
+
+    /**
+     * Magpie's per-conversation session id → the gateway's session header.
+     *
+     * `chat.headers` runs on every gateway request, and `input.sessionID`
+     * stays constant across the turns of one conversation — the same scope
+     * the official client sends under `x-atomcode-session-id`. The loader
+     * falls back to the per-account UUID on hosts or paths where this hook
+     * did not run (OpenCode entry points, older hosts).
+     */
+    "chat.headers": async (input, output) => {
+      if (input?.model?.providerID === PROVIDER && input?.sessionID) {
+        output.headers["x-atomcode-session-id"] = String(input.sessionID);
+      }
     },
 
     provider: {
@@ -980,6 +1113,13 @@ export async function AtomCodePlugin(input = {}, options = {}) {
               }
               requestHeaders.set("authorization", `Bearer ${current.access}`);
               requestHeaders.set("user-agent", userAgentOf(clientVersion));
+              // glm5.3-flash and the other reasoning groups answer 403
+              // "access disabled by request policy" without this header. The
+              // chat.headers hook fills it with magpie's per-conversation id;
+              // this per-account UUID only fills in when that did not run.
+              if (!requestHeaders.has("x-atomcode-session-id")) {
+                requestHeaders.set("x-atomcode-session-id", sessionIdFor(current.uid));
+              }
 
               const forwarded = {
                 ...(isRequest
@@ -1065,7 +1205,7 @@ export async function AtomCodePlugin(input = {}, options = {}) {
           const hit = quotaCache.get(cacheKey);
           if (hit && Date.now() - hit.at < opts.quotaTtlMs) return hit.value;
 
-          ({ raw, credentials } = await currentCredentials(raw, { deadline }));
+          ({ raw, credentials } = await currentCredentials(raw, { deadline, getAuth }));
           user = userLabel(raw);
           cacheKey = credentials?.uid ?? credentials?.access ?? "no-account";
           const refreshedHit = quotaCache.get(cacheKey);
@@ -1094,7 +1234,7 @@ export async function AtomCodePlugin(input = {}, options = {}) {
             if (!isCredentialFailure(error) || !credentials.refresh) {
               throw error;
             }
-            const retry = await currentCredentials(raw, { forceRefresh: true, deadline });
+            const retry = await currentCredentials(raw, { forceRefresh: true, deadline, getAuth });
             if (!retry.credentials?.access || retry.credentials.access === credentials.access) {
               throw error;
             }
@@ -1196,6 +1336,7 @@ export async function AtomCodePlugin(input = {}, options = {}) {
             const retry = await currentCredentials(state.raw, {
               forceRefresh: true,
               deadline,
+              getAuth,
             });
             if (!retry.credentials?.access || retry.credentials.access === credentials.access) {
               throw error;
@@ -1263,10 +1404,14 @@ export async function AtomCodePlugin(input = {}, options = {}) {
       /**
        * Token renewal before expiry — Magpie's own hook (OpenCode ignores it).
        */
-      refreshLead: 5 * 60 * 1000,
+      refreshLead: REFRESH_LEAD_MS,
       async refresh(auth) {
         const { credentials } = await currentCredentials(auth, { forceRefresh: true });
         if (!credentials?.access) throw markExpired();
+        // a renewal whose save failed is handed to magpie here, which saves
+        // what refresh gives: no need to save it again at the next use
+        const spent = credentialsOf(auth)?.refresh;
+        if (spent) unsavedRenewals.delete(spent);
         return {
           access: credentials.access,
           refresh: credentials.refresh,

@@ -41,6 +41,8 @@ Authenticated non-loopback backends require HTTPS. Redirects are rejected, and d
 
 Local configuration is checked every two seconds. For remote backends, unchanged successful checks back off to at most one every 30 seconds. The local selection file is still polled at the configured interval, so a new selection promptly restarts the quiet-period check.
 
+A check that fails (Nowledge closed, the backend unreachable) is tried again after the poll interval, then twice that each time, up to once a minute; the count starts again once checks have gone well for a minute. While another process holds the sync lock (two Magpie plugin hosts overlap for a moment while plugins update), the check is tried again within a poll and nothing is logged, unless that lasts five minutes. The plugin host's log gets a line only when the state changes, and a new plugin host doesn't repeat the state the last one logged.
+
 ## Disconnect, uninstall and recover
 
 Disconnect the **Agent row** before disabling/removing the plugin or quitting Magpie. Keep the plugin and Nowledge running until restoration finishes:

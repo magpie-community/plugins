@@ -1,0 +1,46 @@
+{
+  "name": "@magpie-community/opencode-sakana-auth",
+  "version": "0.1.4",
+  "author": "DaBin (https://github.com/DaBinBinah)",
+  "description": "OpenCode / magpie provider plugin for Sakana AI (chat.sakana.ai: Fugu Max & Namazu): cookie sign-in, NDJSON-to-SSE streaming, reasoning, and <tool_call> tool bridging (unofficial)",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "sakana",
+    "sakana-ai",
+    "fugu-max",
+    "namazu"
+  ],
+  "license": "MIT",
+  "scripts": {
+    "test": "bun test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/sakana"
+  },
+  "magpie": {
+    "name": "Sakana AI",
+    "maxConcurrency": 4,
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMwZjE3MmEiLz48cGF0aCBkPSJNMTIgMzJjOC0xMiAyMi0xNCAzNC02IDMgMiA1IDQgNiA2LTEgMi0zIDQtNiA2LTEyIDgtMjYgNi0zNC02eiIgZmlsbD0iI2VmNDQ0NCIvPjxwYXRoIGQ9Ik0xNCAzMmwtNy05djE4eiIgZmlsbD0iI2Y5NzMxNiIvPjxjaXJjbGUgY3g9IjQyIiBjeT0iMjkiIHI9IjIuNiIgZmlsbD0iI2Y4ZmFmYyIvPjxjaXJjbGUgY3g9IjQyLjgiIGN5PSIyOSIgcj0iMS4xIiBmaWxsPSIjMGYxNzJhIi8+PC9zdmc+",
+    "summary": {
+      "en": "Unofficial Sakana AI (chat.sakana.ai) provider using private web endpoints — personal use only, account risk is your own. Cookie sign-in (sakana-chat UUID, Cookie header, or JSON export) with no browser automation, exposing Fugu Max and Namazu (256K context), NDJSON-to-SSE streaming, reasoning, and <tool_call> tool bridging.",
+      "zh": "非官方 Sakana AI（chat.sakana.ai）供应商插件，走网页私有接口，仅供个人自用，账号风险自负。支持粘贴 sakana-chat Cookie（UUID、Cookie 头或扩展导出的 JSON）登录，无需浏览器自动化，提供 Fugu Max 与 Namazu（256K 上下文）、NDJSON 转 SSE 流式响应、思考模式及 <tool_call> 工具调用桥接。"
+    }
+  }
+}

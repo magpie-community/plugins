@@ -14,6 +14,20 @@ const NUMBER_BOUNDS = [
   "minimum", "maximum", "minLength", "maxLength",
   "minItems", "maxItems", "minProperties", "maxProperties",
 ]
+const DECIMAL_RE = /^\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s*$/
+
+function numericBound(key, value) {
+  if (key === "minimum" || key === "maximum") {
+    const n = typeof value === "number" ? value : (typeof value === "string" && DECIMAL_RE.test(value) ? Number(value) : NaN)
+    return Number.isFinite(n) ? n : null
+  }
+  if (typeof value === "number") return Number.isSafeInteger(value) && value >= 0 ? value : null
+  if (typeof value === "string" && /^\s*\d+\s*$/.test(value)) {
+    const n = Number(value)
+    return Number.isSafeInteger(n) && n >= 0 ? n : null
+  }
+  return null
+}
 const CONTAINER_MAPS = ["properties", "patternProperties", "dependentSchemas"]
 const BOOLEAN_OR_SCHEMA_CHILDREN = ["additionalProperties", "unevaluatedProperties", "unevaluatedItems"]
 const SCHEMA_ONLY_CHILDREN = ["propertyNames", "contains", "if", "then", "else", "not"]
@@ -265,7 +279,7 @@ function intersectSchemas(schemas) {
     out.type ??= "array"
   }
   for (const key of NUMBER_BOUNDS) {
-    const values = meaningful.map((schema) => schema[key]).filter((v) => typeof v === "number" && Number.isFinite(v))
+    const values = meaningful.map((schema) => numericBound(key, schema[key])).filter((v) => v !== null)
     if (!values.length) continue
     const lower = key === "minimum" || key.startsWith("min")
     out[key] = (lower ? Math.max : Math.min)(...values)
@@ -321,8 +335,8 @@ function unionPrimitiveBranches(nonNull, family, hasNull) {
   }
 
   for (const key of NUMBER_BOUNDS) {
-    if (!nonNull.every((b) => typeof b[key] === "number" && Number.isFinite(b[key]))) continue
-    const values = nonNull.map((b) => b[key])
+    const values = nonNull.map((b) => numericBound(key, b[key]))
+    if (values.some((v) => v === null)) continue
     const lower = key === "minimum" || key.startsWith("min")
     out[key] = (lower ? Math.min : Math.max)(...values)
   }
@@ -619,7 +633,8 @@ export function expandToolSchema(root) {
         // A closed tuple. agy ignores prefixItems, so give it the element
         // union and the tuple length instead of forbidding every element.
         const length = out.prefixItems.length
-        out.maxItems = typeof out.maxItems === "number" ? Math.min(out.maxItems, length) : length
+        const existing = numericBound("maxItems", out.maxItems)
+        out.maxItems = existing !== null ? Math.min(existing, length) : length
         out.items = structuredClone(unionPropertySchemas(out.prefixItems))
       } else {
         out.maxItems = 0

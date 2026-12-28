@@ -3,7 +3,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rm
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { appleScriptQuote, buildJumpPlan, createJumper, judgeJump, parseHerdrPanes, parsePs, parseTmuxPanes, resolveTarget, validTty, walkAncestors } from "./lib/jump.mjs"
+import { appleScriptQuote, buildJumpPlan, createJumper, due, judgeJump, parseHerdrPanes, parsePs, parseTmuxPanes, resolveTarget, sessionsSig, validTty, walkAncestors } from "./lib/jump.mjs"
 
 const dir = import.meta.dir
 const scope = {}
@@ -234,7 +234,7 @@ test("page/model.js preserves session target metadata and target fields match pa
   expect(buttons.join(" ")).not.toContain("undefined")
 })
 
-test("office.hooks.mjs imported without MAGPIE_AGENT_OFFICE_PAGE writes page/live.js and never throws", () => {
+test("office.hooks.mjs imported without MAGPIE_AGENT_OFFICE_PAGE writes page/live.js and never throws", async () => {
   const root = mkdtempSync(join(tmpdir(), "agent-office-host-probe-"))
   try {
     const home = join(root, "home")
@@ -262,9 +262,11 @@ test("office.hooks.mjs imported without MAGPIE_AGENT_OFFICE_PAGE writes page/liv
       h.stop();
       console.log(JSON.stringify({ count: snap.sessions.length, id: snap.sessions[0]?.session }));
     `
-    const r = Bun.spawnSync({ cmd: [process.execPath, "-e", code], cwd: pkgDir, env, stdout: "pipe", stderr: "pipe" })
-    expect(r.exitCode).toBe(0)
-    const out = JSON.parse(new TextDecoder().decode(r.stdout).trim())
+    // A cold Bun can take longer than the default test timeout (#2459, #2460).
+    const child = Bun.spawn({ cmd: [process.execPath, "-e", code], cwd: pkgDir, env, stdout: "pipe", stderr: "pipe", timeout: 15_000, killSignal: "SIGKILL" })
+    const [exitCode, stdout, stderr] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()])
+    expect(exitCode, stderr).toBe(0)
+    const out = JSON.parse(stdout.trim())
     expect(out).toEqual({ count: 1, id: "s1" })
     const livePath = join(pkgDir, "page", "live.js")
     expect(existsSync(livePath)).toBe(true)
@@ -273,7 +275,7 @@ test("office.hooks.mjs imported without MAGPIE_AGENT_OFFICE_PAGE writes page/liv
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
-})
+}, 20_000)
 
 test("magpie host restart on options.set executes a fresh jumpRequest once and never touches plugins.json", () => {
   if (process.platform !== "darwin") return
@@ -456,4 +458,34 @@ test("a jumpRequest stamped far ahead never fires and does not block the next cl
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+// ps reads every process (0.1 to 0.35 s a run): it runs within ttl when a
+// session comes, goes or gets another pid, and every idleTtl otherwise
+test("the collector runs again when a session or its pid changes, not when it works", () => {
+  const a = [{ key: "claude:1", session: "s1", updated: 100, phase: "tool" }]
+  const live = new Map([["s1", { pid: 42, alive: true }]])
+  const sig = sessionsSig(a, live)
+  // what the session is doing is no change
+  expect(sessionsSig([{ ...a[0], updated: 101, phase: "done" }], live)).toBe(sig)
+  // nor is the order
+  const two = [...a, { key: "codex:2", session: "s2" }]
+  expect(sessionsSig([...two].reverse(), live)).toBe(sessionsSig(two, live))
+  // a session coming or going, or its pid changing or ending, is
+  for (const [b, l] of [
+    [two, live],
+    [[], live],
+    [a, new Map([["s1", { pid: 43, alive: true }]])],
+    [a, new Map([["s1", { pid: 42, alive: false }]])],
+    [a, new Map()],
+  ]) expect(sessionsSig(b, l)).not.toBe(sig)
+  // unchanged: not before idleTtl
+  expect(due(0, 10_000, 10_000, 60_000, false)).toBe(false)
+  expect(due(0, 59_999, 10_000, 60_000, false)).toBe(false)
+  expect(due(0, 60_000, 10_000, 60_000, false)).toBe(true)
+  // changed: at ttl, not before
+  expect(due(0, 9_999, 10_000, 60_000, true)).toBe(false)
+  expect(due(0, 10_000, 10_000, 60_000, true)).toBe(true)
+  // a clock set back collects again
+  expect(due(5_000, 1_000, 10_000, 60_000, false)).toBe(true)
 })

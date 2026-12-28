@@ -7,9 +7,9 @@
 // are; an id saved from an earlier list still runs. Nothing reaches Cursor.
 import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
-import { _internal } from "./index.mjs"
+import { CursorAuthPlugin, _internal } from "./index.mjs"
 
-const { usable, request } = _internal
+const { usable, request, lists } = _internal
 const real = globalThis.fetch
 afterEach(() => (globalThis.fetch = real))
 let n = 0
@@ -267,4 +267,126 @@ test("a parameter the catalog's variants carry and the model doesn't define (cyb
   // the same model without it, as the picker has it, runs with the same params
   const plain = await list([CATALOG[0], CATALOG[1], OPUS55])
   expect(run(raw, "claude-opus-5-5@1m", "high", true)).toEqual(run(plain, "claude-opus-5-5@1m", "high", true))
+})
+
+const AUTO_ONLY_PICKER = [
+  {
+    name: "auto-smart",
+    clientDisplayName: "Auto",
+    contextTokenLimit: 200000,
+    supportsNonMaxMode: true,
+    parameterDefinitions: [{ id: "optimize_for", parameterType: en("intelligence", "balanced", "cost") }],
+    variants: [
+      { parameterValues: [{ id: "optimize_for", value: "intelligence" }], displayNameOutsidePicker: "Auto Intelligence", legacySlug: "auto-smart" },
+      { parameterValues: [{ id: "optimize_for", value: "balanced" }], isDefaultNonMaxConfig: true, displayNameOutsidePicker: "Auto Balance", legacySlug: "auto-smart" },
+      { parameterValues: [{ id: "optimize_for", value: "cost" }], displayNameOutsidePicker: "Auto Cost", legacySlug: "auto-smart" },
+    ],
+  },
+]
+
+test("kurobaRemu: GetUsableModels or scope:3 failure does not shrink a fuller list to Auto-only or drop sized models", async () => {
+  const token = tok()
+  let usableDown = false
+  let scope3Down = false
+  let asks = 0
+  globalThis.fetch = async (url, init) => {
+    const s = String(url)
+    if (s.endsWith("/agent.v1.AgentService/GetUsableModels")) {
+      if (usableDown) return new Response("timeout", { status: 504 })
+      return Response.json({ models: USABLE })
+    }
+    if (s.endsWith("/aiserver.v1.AiService/AvailableModels")) {
+      if (JSON.parse(init.body).scope === 3) {
+        if (scope3Down) return new Response("timeout", { status: 504 })
+        return Response.json({ models: CATALOG })
+      }
+      asks++
+      return Response.json({ models: AUTO_ONLY_PICKER })
+    }
+    throw new Error("unexpected " + s)
+  }
+  const full = await usable(token)
+  expect(full.some((m) => m.id === "claude-opus-5-5@300k")).toBe(true)
+  expect(full.length).toBeGreaterThan(4)
+  // Without refresh, cache hits
+  expect(await usable(token)).toBe(full)
+  expect(asks).toBe(1)
+
+  // If GetUsableModels fails on refresh, throwing keeps the fuller cached list instead of shrinking to the 4 Auto modes
+  usableDown = true
+  await expect(usable(token, { refresh: true })).rejects.toThrow()
+  expect(asks).toBe(2)
+  expect(await usable(token)).toBe(full)
+
+  // If scope:3 fails on refresh and drops sized Claude entries (@300k/@1m), throwing keeps the fuller list
+  usableDown = false
+  scope3Down = true
+  await expect(usable(token, { refresh: true })).rejects.toThrow()
+  expect(await usable(token)).toBe(full)
+
+  // Once both recover, refresh: true updates cleanly
+  scope3Down = false
+  const hooks = await CursorAuthPlugin()
+  const jwt = ["e30", Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 7200, sub: token })).toString("base64url"), "sig"].join(".")
+  const beforeAsks = asks
+  const firstModels = await hooks.provider.models({}, { auth: { type: "oauth", access: jwt, refresh: "", expires: 0 } })
+  expect("claude-opus-5-5@300k" in firstModels).toBe(true)
+  expect(asks).toBe(beforeAsks + 1)
+  // Cached within MODELS_KEEP when refresh is not set
+  await hooks.provider.models({}, { auth: { type: "oauth", access: jwt, refresh: "", expires: 0 } })
+  expect(asks).toBe(beforeAsks + 1)
+  // Explicit refresh: true bypasses MODELS_KEEP
+  await hooks.provider.models({}, { auth: { type: "oauth", access: jwt, refresh: "", expires: 0 }, refresh: true })
+  expect(asks).toBe(beforeAsks + 2)
+})
+
+test("kurobaRemu: fresh start with failed GetUsableModels and Auto-only picker throws so keepListed keeps disk cache, while genuine Auto-only succeeds", async () => {
+  const tokenFail = tok()
+  globalThis.fetch = async (url, init) => {
+    const s = String(url)
+    if (s.endsWith("/agent.v1.AgentService/GetUsableModels")) return new Response("timeout", { status: 504 })
+    if (s.endsWith("/aiserver.v1.AiService/AvailableModels")) {
+      if (JSON.parse(init.body).scope === 3) return new Response("timeout", { status: 504 })
+      return Response.json({ models: AUTO_ONLY_PICKER })
+    }
+    throw new Error("unexpected " + s)
+  }
+  await expect(usable(tokenFail)).rejects.toThrow()
+
+  // When GetUsableModels succeeds with empty list, a genuine Auto-only account still lists its 4 Auto modes
+  const tokenAuto = tok()
+  globalThis.fetch = async (url, init) => {
+    const s = String(url)
+    if (s.endsWith("/agent.v1.AgentService/GetUsableModels")) return Response.json({ models: [] })
+    if (s.endsWith("/aiserver.v1.AiService/AvailableModels")) {
+      if (JSON.parse(init.body).scope === 3) return Response.json({ models: [] })
+      return Response.json({ models: AUTO_ONLY_PICKER })
+    }
+    throw new Error("unexpected " + s)
+  }
+  const autoOnly = await usable(tokenAuto)
+  expect(autoOnly.map((m) => m.id)).toEqual(["auto-smart", "auto-smart-intelligence", "auto-smart-balanced", "auto-smart-cost"])
+
+  // A partial list (scope:3 failed on first load while picker had non-auto models) is not pinned for MODELS_KEEP
+  const tokenPartial = tok()
+  let scope3Failed = true
+  let calls = 0
+  globalThis.fetch = async (url, init) => {
+    const s = String(url)
+    if (s.endsWith("/agent.v1.AgentService/GetUsableModels")) return Response.json({ models: USABLE })
+    if (s.endsWith("/aiserver.v1.AiService/AvailableModels")) {
+      if (JSON.parse(init.body).scope === 3) {
+        return scope3Failed ? new Response("down", { status: 503 }) : Response.json({ models: CATALOG })
+      }
+      calls++
+      return Response.json({ models: PICKER })
+    }
+    throw new Error("unexpected " + s)
+  }
+  const partial = await usable(tokenPartial)
+  expect(partial.some((m) => m.id === "claude-opus-5-5@300k")).toBe(false)
+  scope3Failed = false
+  const recovered = await usable(tokenPartial)
+  expect(calls).toBe(2)
+  expect(recovered.some((m) => m.id === "claude-opus-5-5@300k")).toBe(true)
 })

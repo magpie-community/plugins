@@ -1,0 +1,41 @@
+{
+  "name": "@magpie-community/opencode-gemini-web-auth",
+  "version": "0.2.20",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "files": [
+    "index.mjs",
+    "enterprise-page.mjs",
+    "enterprise-http.mjs",
+    "files.mjs",
+    "neon-page.mjs",
+    "gemini.mjs",
+    "browser.mjs",
+    "credits.mjs",
+    "browser-runtime.mjs",
+    "proc.mjs",
+    "openai.mjs",
+    "prompt.mjs",
+    "tool-calls.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "docker/compose.yaml",
+    "README.md",
+    "LICENSE"
+  ],
+  "description": "The Gemini web app (gemini.google.com) as a model provider with local or external-CDP browser sign-in and streamed replies",
+  "magpie": {
+    "icon": "gemini-color",
+    "maxConcurrency": 2
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/gemini-web"
+  },
+  "keywords": ["magpie", "magpie-plugin", "opencode-plugin", "gemini", "gemini-web"],
+  "license": "MIT",
+  "exports": {
+    ".": "./opencode2.mjs"
+  }
+}

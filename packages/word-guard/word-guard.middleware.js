@@ -102,6 +102,9 @@ export function onResponse(body, ctx) {
 
 // matcher is one expression for every word and pattern; null for none.
 // A runtime is kept for a request's hooks, so it is built once a request.
+// A pattern that will not compile is left out rather than thrown, as in
+// block-patterns: a throwing hook passes its input as it was, so one bad
+// entry would otherwise switch the whole guard off, words included.
 let cached = null
 function matcher(o) {
   if (!o || typeof o !== "object") return null
@@ -109,8 +112,21 @@ function matcher(o) {
   if (cached && cached.key === key) return cached.re
   const parts = []
   for (const w of Array.isArray(o.words) ? o.words : []) if (typeof w === "string" && w.trim()) parts.push(w.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-  for (const p of Array.isArray(o.patterns) ? o.patterns : []) if (typeof p === "string" && p) parts.push("(?:" + p + ")")
-  const re = parts.length ? new RegExp(parts.join("|"), "gi") : null
+  for (const p of Array.isArray(o.patterns) ? o.patterns : []) {
+    if (typeof p !== "string" || !p) continue
+    try {
+      new RegExp(p)
+      parts.push("(?:" + p + ")")
+    } catch {
+      // an invalid pattern is ignored; the rest still guard
+    }
+  }
+  let re = null
+  try {
+    re = parts.length ? new RegExp(parts.join("|"), "gi") : null
+  } catch {
+    re = null
+  }
   cached = { key, re }
   return re
 }

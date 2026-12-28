@@ -38,9 +38,10 @@ beforeEach(async () => {
   threadId = meta.id;
 });
 
-afterEach(() => {
-  manager.shutdown();
-  rmSync(dir, { recursive: true, force: true });
+afterEach(async () => {
+  await manager.shutdown();
+  await threads.idle();
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -89,6 +90,8 @@ describe("AgentManager", () => {
     await waitFor(async () => (await threads.get(threadId))?.status === "running");
     await manager.send(threadId, { text: "第二条" });
     expect(manager.runtimeInfo(threadId)?.queue.length).toBe(1);
+    // The first turn can publish idle before the queued turn has started.
+    await waitFor(async () => (await events()).filter((e) => e.type === "turn_ended").length >= 2, 20000);
     await waitFor(async () => (await threads.get(threadId))?.status === "idle", 20000);
     const evs = await events();
     const users = evs.filter((e) => e.type === "user_message").map((e) => (e as { text: string }).text);

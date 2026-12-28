@@ -3,7 +3,9 @@
 An unofficial OpenCode provider plugin for GitHub Copilot on GitHub.com and
 GitHub Enterprise (including GHE.com). In magpie it also shows the account's
 premium request or credit quota: used, remaining, the included allowance and
-when it resets. It does not change the subscription or enable paid overage.
+when it resets, and serves GitHub Copilot's decision models as a System One
+decision provider on the same sign-in. It does not change the subscription or
+enable paid overage.
 
 The authentication and request implementation is adapted from
 [`opencode-copilot-auth` 0.0.12](https://www.npmjs.com/package/opencode-copilot-auth)
@@ -93,6 +95,58 @@ OpenCode ignores magpie's additional hook.
 GitHub's quota endpoint is internal and may change. An organization may not
 expose all balances to a seat; missing data is not an estimate of its budget.
 
+## Decision models
+
+GitHub Copilot's decision models answer short structured questions — yes/no,
+one of several options, a rating on a scale — with probabilities, for a
+routing group's classifier or anything that posts to the gateway's
+`/v1/systemone`. In magpie they are models of this same provider, so they use
+its sign-in, token and quota card; they are kept from agents (they give no
+text) and listed as `github-copilot/microsoft-decision-1-1` and
+`github-copilot/gpt-6-luna-decisions`.
+
+```sh
+curl -s http://127.0.0.1:3425/v1/systemone -H 'content-type: application/json' -d '{
+  "model": "github-copilot/microsoft-decision-1-1",
+  "state": "Customer support ticket: my card was charged twice and the app crashes on startup.",
+  "questions": {
+    "department": {"type": "choice", "instructions": "Which department should handle this ticket?",
+                   "criteria": {"billing": "Payments and refunds", "technical": "Product bugs and crashes"}},
+    "urgent":     {"type": "noul",   "instructions": "Is this blocking the customer right now?"},
+    "severity":   {"type": "score",  "instructions": "How severe is the issue?",
+                   "criteria": ["Cosmetic", "Workaround exists", "Fully blocked"]}
+  }
+}'
+```
+
+GitHub serves each model on its own endpoint and wire: `microsoft-decision-1-1`
+on `POST /v1/systemone` in the same System One schema magpie posts (passed
+through), and `gpt-6-luna-decisions` on `POST /v1/decisions` in OpenAI's native
+Decisions API (translated both ways, adapted from this repository's
+`openai-decisions` package). Sending a model to the other endpoint answers 400
+`no model endpoints available given user constraints`, so the plugin routes by
+model. Decision calls are metered against the account's premium requests or
+credits like any other Copilot request (two calls cost 0.9 credits on an
+individual plan, checked 2026-12-22); a 429 is passed on with its `retry-after`.
+A 401 from a decision endpoint means the short-lived Copilot token was turned
+away: the plugin exchanges it for a new one and asks once more, and a second 401
+is passed on as it is. Only a 401 on the token exchange itself marks the sign-in
+expired, as before. A decision model is `decides: true` and the provider is
+marked `decide: true`. OpenCode has no decision API, so the plugin adds the two
+models on magpie only.
+
+### Decision models: verified and not
+
+Checked with magpie 0.1.6651 and an individual plan on 2026-12-22: both models
+answered through the gateway (0.5–1.7 s), and the plugin's `bun test` covers the
+routing, the translation, the refusals and the token exchange against mocked
+GitHub responses. Not checked: the decision endpoints on GitHub Enterprise
+hosts (the decision request goes to the host magpie posted to, i.e. the
+Enterprise `copilot-api.<host>` origin), Business or Enterprise plans, and rate
+limits. GitHub marks the decision models experimental and offers them for the
+Copilot SDK and noninteractive CLI rather than direct HTTP calls; this plugin
+makes the calls the same way the chat ones are made.
+
 ## Network and credential scope
 
 The new network operation is a read of `GET /copilot_internal/user`. It sends
@@ -107,8 +161,10 @@ to the selected GitHub host's `/login/device/code` and
 `/login/oauth/access_token`. Inference token renewal sends the OAuth token to
 `/copilot_internal/v2/token` on that account's API host. Model requests use
 the Copilot inference token at `https://api.githubcopilot.com` or the
-Enterprise `https://copilot-api.<enterpriseUrl>` origin. These operations are
-separate from reading quota.
+Enterprise `https://copilot-api.<enterpriseUrl>` origin. Decision calls go to
+`/v1/systemone` or `/v1/decisions` on that same origin with the same token and
+client headers, and no other host. These operations are separate from reading
+quota.
 
 The plugin gets credentials from the host's `getAuth`; it does not scan
 credential files, a keychain or agent configurations. Only the existing
@@ -134,7 +190,8 @@ bun scripts/check.mjs copilot
 Tests use synthetic accounts, mocked vendor responses and a loopback HTTP server:
 public and Enterprise device flows, token refresh, outgoing request headers and
 body, non-OAuth passthrough, fractional credits, legacy requests, unlimited
-allowances, organization-pool credits, resets, unknown quota types and read failures.
+allowances, organization-pool credits, resets, unknown quota types and read failures,
+the decision models' config, routing, translation, refusals and token exchange.
 They read no real auth files and consume no Copilot allowance.
 The quota read test also uses an expired inference token and asserts the exact
 single OAuth quota request, no auth persistence and unchanged input credentials.

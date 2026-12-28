@@ -28,6 +28,7 @@ test("says where ocr keeps its model", () => {
     config: "~/.opencodereview/config.json",
     format: "json",
     model: "model",
+    effort: true,
   })
   // ocr sends magpie's model id as is
   expect(agent.prefix).toBeUndefined()

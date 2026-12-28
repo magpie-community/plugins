@@ -1,6 +1,7 @@
 import "./network.mjs"
+import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
-import test from "node:test"
+import test from "./serial.mjs"
 import plugin from "../index.mjs"
 import { createHash } from "node:crypto"
 import { execFile } from "node:child_process"
@@ -15,6 +16,8 @@ import { billingCurrenciesOf, consoleAccountFor, parseCreditTables, usageOf } fr
 import { availableModels, toProviderModels } from "../lib/models.mjs"
 import { assertConsoleSession } from "../lib/browser.mjs"
 import { main } from "../lib/fetch_credits.mjs"
+
+restoreFetchAfterEach()
 
 // Promise.withResolvers is Node 22. The suite still runs on Node 20.
 function deferred() {
@@ -147,6 +150,44 @@ test("a credit whose end date has passed is not spendable whatever its status sa
   assert.equal(result.remaining, 0)
 })
 
+// Google's own words: the $300 can't pay for Gemini platform (Vertex AI) for a
+// trial signed up for, or an account upgraded, on or after November 16, 2026.
+test("a free trial credit from November 16, 2026 on isn't money for Gemini, and the row says so (#2916)", () => {
+  const later = Date.parse("2026-12-24T00:00:00Z")
+  const trial = (id, start, remaining = "$300.00", scope = "Certain usage; see the terms for free trial.") =>
+    ["Welcome credit", "Available", "100%", remaining, "$300.00", "One-time", id, scope, start, "February 20, 2027"]
+  const developer = row("developer", "$100.00", "$100.00", "Available", "December 1, 2026", "December 1, 2027")
+  const read = (...rows) => parseCreditTables([{ headers, rows }], { now: later })
+
+  const both = read(trial("FreeTrial:0123", "November 22, 2026"), developer)
+  assert.equal(both.remaining, 100)
+  assert.equal(both.original, 100)
+  assert.equal(both.used, 0)
+  assert.equal(both.runsOutAt, "2027-12-01T00:00:00.000Z")
+  assert.equal(both.runsOut, 100)
+  assert.equal(both.trialUnusable, 300)
+  assert.deepEqual(both.credits.map((credit) => [credit.id, credit.eligible, credit.remaining]), [["FreeTrial:0123", false, 300], ["developer", true, 100]])
+  assert.equal(usageOf(both).windows[0].display, "$100.00 remaining / $100.00 USD, $300.00 free trial credit can't pay for Gemini")
+
+  // An upgraded account's row, the day itself, and a row told by its scope.
+  for (const only of [trial("FreeTrialUpgrade:0123", "December 2, 2026"), trial("FreeTrial:0123", "November 16, 2026"), trial("other", "November 22, 2026")]) {
+    const result = read(only)
+    assert.equal(result.remaining, 0)
+    assert.equal(result.usedPercent, 100)
+    assert.equal(result.runsOutAt, undefined)
+    assert.equal(result.trialUnusable, 300)
+  }
+  // A trial from before that day pays as it did, and so does another credit.
+  for (const pays of [trial("FreeTrial:0123", "November 15, 2026"), trial("promo", "November 22, 2026", "$300.00", "All Google Cloud services")]) {
+    const result = read(pays)
+    assert.equal(result.remaining, 300)
+    assert.equal(result.trialUnusable, undefined)
+    assert.equal(usageOf(result).windows[0].display, "$300.00 remaining / $300.00 USD")
+  }
+  // One that is spent or over has nothing to leave out.
+  assert.equal(read(trial("FreeTrial:0123", "November 22, 2026", "$0.00"), developer).trialUnusable, undefined)
+})
+
 test("the Windows command line quotes the program and every argument", () => {
   const program = "C:\\Program Files\\Google\\Cloud SDK\\google-cloud-sdk\\bin\\gcloud.cmd"
   assert.deepEqual(windowsCommand(program, ["auth", "application-default", "login"]), ["/d", "/s", "/c", `""${program}" "auth" "application-default" "login""`])
@@ -205,6 +246,32 @@ test("a Windows sign-in names gcloud by its own path, so the batch file finds it
   }
 })
 
+test("a failing Windows gcloud reports its exit code without echoing stderr", { skip: process.platform !== "win32" }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "magpie gcloud failure "))
+  const bin = join(root, "bin")
+  const previous = process.env.CLOUDSDK_ROOT_DIR
+  try {
+    await mkdir(bin)
+    await writeFile(join(bin, "gcloud.cmd"), "@echo off\r\n>&2 echo SECRET-ERROR-OUTPUT\r\nexit /b 23\r\n")
+    process.env.CLOUDSDK_ROOT_DIR = root
+    const options = { cloudsdkConfig: join(root, "empty-config") }
+    const login = await beginAdcLogin(options)
+    const check = (error) => {
+      assert.match(error.message, /exit code 23/)
+      assert.doesNotMatch(error.message, /SECRET/)
+      return true
+    }
+    await Promise.all([
+      assert.rejects(login.done, check),
+      assert.rejects(runGcloud(["config", "get-value", "project"], options), check),
+    ])
+  } finally {
+    if (previous === undefined) delete process.env.CLOUDSDK_ROOT_DIR
+    else process.env.CLOUDSDK_ROOT_DIR = previous
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("a Windows command line built this way starts the program it names", { skip: process.platform !== "win32" }, async () => {
   const script = join(tmpdir(), `magpie-windows-command-${process.pid}.cmd`)
   await writeFile(script, "@echo off\r\necho started\r\n")
@@ -254,8 +321,14 @@ test("gcloud resolves explicit and configured identities and rejects missing or 
     await assert.rejects(resolveAccount(), /No Google Cloud account/)
     await assert.rejects(resolveProject({ project: "bad/project" }), /project ID/)
     await assert.rejects(resolveAccount({ account: "--bad@example.com" }), /account email/)
-    await fixture.set({ fail: true })
-    await assert.rejects(runGcloud(["auth", "print-access-token"]), (error) => !error.message.includes("SECRET") && /gcloud auth login/.test(error.message))
+    await fixture.set({ fail: true, stderr: "ERROR: (gcloud.auth.print-access-token) You do not currently have an active account selected.\nSECRET-ERROR-OUTPUT" })
+    await assert.rejects(runGcloud(["auth", "print-access-token"]), (error) => {
+      assert.match(error.message, /exit code 1/)
+      assert.match(error.message, /no active Google Cloud account/i)
+      assert.match(error.message, /gcloud auth login/)
+      assert.doesNotMatch(error.message, /SECRET/)
+      return true
+    })
   } finally { await fixture.close() }
 })
 
@@ -426,7 +499,7 @@ test("ADC setup reads gcloud's complete consent URL and distinguishes saved ADC 
     child.stdout = new EventEmitter()
     child.stderr = new EventEmitter()
     child.kill = () => {}
-    setTimeout(() => { for (const piece of pieces) child.stderr.emit("data", piece); setTimeout(() => child.emit("exit", code), 10) }, 5)
+    setTimeout(() => { for (const piece of pieces) child.stderr.emit("data", piece); setTimeout(() => child.emit("close", code), 10) }, 5)
     return child
   }
   const missing = () => {
@@ -466,7 +539,12 @@ test("ADC setup reads gcloud's complete consent URL and distinguishes saved ADC 
       setTimeout(() => child.emit("exit", code), 40)
       return child
     }
-    const slow = (pieces) => split([...pieces, "\n"], 0)
+    const closed = (pieces, code) => {
+      const child = split(pieces, code)
+      child.once("exit", () => child.emit("close", code))
+      return child
+    }
+    const slow = (pieces) => closed([...pieces, "\n"], 0)
     const splitLogin = await beginAdcLogin({}, () => slow(["https://accounts.google.com/o/oauth2/auth?response_type=code", "&client_id=x&state=y"]))
     const splitUrl = await splitLogin.url
     await splitLogin.done
@@ -484,14 +562,25 @@ test("ADC setup reads gcloud's complete consent URL and distinguishes saved ADC 
       setTimeout(async () => {
         child.stderr.emit("data", "https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=x&state=y\n")
         await fixture.setAdc({ quota_project_id: "adc-project" })
-        child.emit("exit", 1)
+        child.emit("close", 1)
       }, 5)
       return child
     }
     await (await beginAdcLogin({}, writesThenFails)).done
     // Nothing written: that is a real failure.
     await fixture.clearAdc()
-    await assert.rejects((await beginAdcLogin({}, () => split(["https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=x&state=y\n"], 1))).done, /gcloud could not set up ADC/)
+    const failure = split(["https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=x&state=y\n"], 23)
+    failure.once("exit", (code) => {
+      failure.stderr.emit("data", "ERROR: (gcloud.auth.application-default.login) Failed to start a local webserver listening on any port between 8085 and 8185.\nSECRET-ERROR-OUTPUT\n")
+      failure.emit("close", code)
+    })
+    await assert.rejects((await beginAdcLogin({}, () => failure)).done, (error) => {
+      assert.match(error.message, /exit code 23/)
+      assert.match(error.message, /local OAuth callback server/)
+      assert.match(error.message, /gcloud auth application-default login/)
+      assert.doesNotMatch(error.message, /state=y|SECRET/)
+      return true
+    })
     await assert.rejects((await beginAdcLogin({}, missing)).done, /gcloud CLI was not found/)
   } finally { await fixture.close() }
 })
@@ -558,7 +647,7 @@ test("auto mode prefers ADC like official Vertex clients, takes its quota projec
   } finally { globalThis.fetch = original; await fixture.close() }
 })
 
-test("a sign-in resolves the Google subject before rejecting an existing ADC account", { timeout: 30000 }, async () => {
+test("a sign-in resolves the Google subject, then renews the existing ADC of that account", { timeout: 30000 }, async () => {
   const fixture = await fakeGcloud()
   let login
   const original = globalThis.fetch
@@ -583,12 +672,14 @@ test("a sign-in resolves the Google subject before rejecting an existing ADC acc
     }
     login = await startLogin({ adcRoot: root, account: "user@example.com" }, openWindow)
     const result = await login.result
-    assert.equal(result.creditsSession, "unavailable")
-    assert.match(result.warning, /already signed in|ADC already existed/i)
-    // Consent identifies the subject in a staging directory. The original ADC
-    // is never overwritten, even though another consent window was opened.
+    assert.equal(result.warning, undefined)
+    assert.equal(result.creditsSession, "ready")
+    assert.equal(result.cloudsdkConfig, own)
+    // Consent identifies the subject in a staging directory, and only then
+    // does its ADC replace the account's own, in one rename.
     assert.equal(visited.length, 1)
-    assert.equal(await readFile(join(own, "application_default_credentials.json"), "utf8").then((text) => JSON.parse(text).refresh_token), "refresh")
+    assert.equal(await readFile(join(own, "application_default_credentials.json"), "utf8").then((text) => JSON.parse(text).approved), "user@example.com")
+    assert.deepEqual(await readdir(root), ["adc-user-example-com"])
   } finally { await login?.close(); globalThis.fetch = original; await fixture.close() }
 })
 
@@ -706,7 +797,7 @@ const mockFetch = (projects = [{ projectId: "example-project", name: "Example Pr
   return { ok: false, status: 404 }
 }
 
-test("a named sign-in saves its own ADC and refuses a later duplicate", { timeout: 30000 }, async () => {
+test("a named sign-in saves its own ADC and a later one renews it", { timeout: 30000 }, async () => {
   const fixture = await fakeGcloud()
   let login
   let duplicate
@@ -728,9 +819,11 @@ test("a named sign-in saves its own ADC and refuses a later duplicate", { timeou
     assert.equal(JSON.parse(saved).approved, account)
     assert.equal(await adcDirectoryOwnedBy(account, root), own)
     duplicate = await startLogin({ adcRoot: root, account }, signInWindowOf(visited))
-    assert.match((await duplicate.result).warning, /already signed in/)
+    assert.deepEqual(await duplicate.result, {
+      project: "example-project", account, accountId: account, subject: "google-user-1", source: "gcloud", authMode: "adc", cloudsdkConfig: own, creditsSession: "ready",
+    })
     assert.equal(visited.length, 2)
-    assert.equal(await readFile(file, "utf8"), saved)
+    assert.equal(JSON.parse(await readFile(file, "utf8")).approved, account)
     assert.deepEqual(await readdir(root), ["adc-me-example-com"])
   } finally { await login?.close(); await duplicate?.close(); globalThis.fetch = original; await fixture.close() }
 })
@@ -772,9 +865,11 @@ for (const named of [true, false]) {
         assert.equal(await adcDirectoryOwnedBy(account, root), directory)
         assert.equal(await adcDirectoryToCreate(account, root), directory)
         assert.equal(await tokenProvider({ authMode: "adc", cloudsdkConfig: directory })(), account)
-        const duplicate = await signIn(account)
-        assert.equal(duplicate.project, undefined)
-        assert.match(duplicate.warning, /already signed in/)
+        // Signing in again renews the account's own ADC, never the other's.
+        const again = await signIn(account)
+        assert.equal(again.project, "example-project")
+        assert.equal(again.account, account)
+        assert.equal(again.cloudsdkConfig, directory)
       }
       assert.equal(await readFile(join(plain, "application_default_credentials.json"), "utf8"), saved)
       assert.equal(JSON.parse(await readFile(join(hashed, "application_default_credentials.json"), "utf8")).approved, second)
@@ -1027,14 +1122,16 @@ test("plugin is its own gcp-ai row, not Magpie's built-in Vertex provider", { ti
   // Fetch models, so the config hook hands over Google's current catalog. The
   // provider hook replaces it with what the signed-in project can call.
   const seeded = config.provider["gcp-ai"].models
+  assert.equal(seeded["gemini-4-neon"].name, "Gemini 4 Neon")
+  assert.deepEqual(seeded["gemini-4-neon"].variants, { low: { reasoning_effort: "low" }, medium: { reasoning_effort: "medium" }, high: { reasoning_effort: "high" }, xhigh: { reasoning_effort: "xhigh" } })
   assert.equal(seeded["gemini-4-argon"].name, "Gemini 4 Argon")
   assert.deepEqual(seeded["gemini-4-argon"].variants, { low: { reasoning_effort: "low" }, medium: { reasoning_effort: "medium" }, high: { reasoning_effort: "high" } })
   assert.equal(seeded["gemini-2.5-pro"].reasoning, false)
   // Retired models are in no list: the catalog still names them and calling one
   // answers 404, so a seed carrying them would offer models that cannot load.
   for (const gone of ["gemini-1.5-pro-002", "gemini-2.5-flash-preview-04-17", "gemini-2.5-pro-exp-03-25"]) assert.equal(seeded[gone], undefined)
-  // Twelve chat models, and no speech, image, transcription or embedding model.
-  assert.equal(Object.keys(seeded).length, 12)
+  // Thirteen chat models, and no speech, image, transcription or embedding model.
+  assert.equal(Object.keys(seeded).length, 13)
   assert.equal(Object.keys(seeded).filter((id) => /tts|embedding|transcribe|image|live|translate|nano-banana|omni/.test(id)).length, 0)
   // The provider hook is handed the whole provider info, not its models. A
   // failure must give back provider.models: handing back the object made

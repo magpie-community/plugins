@@ -10,16 +10,17 @@ import { homedir, tmpdir } from "node:os"
 import { readFileSync, realpathSync } from "node:fs"
 import { ZCodeAuthPlugin, _internal } from "./index.mjs"
 
-const { busy, spentUp, BUSY_WAITS, DEFAULT_CONCURRENCY, DEFAULT_ACCOUNTS } = _internal
+const { busy, spentUp, BUSY_WAITS, DEFAULT_CONCURRENCY } = _internal
 const WAITS = [...BUSY_WAITS]
 
 let server
 const got = []
 let answer = null // what the fake answers, when set
 beforeAll(() => {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   server = Bun.serve({
     port: 0,
+    hostname: "127.0.0.1",
     async fetch(req) {
       got.push({ path: new URL(req.url).pathname, headers: Object.fromEntries(req.headers), body: await req.text() })
       if (answer) return answer()
@@ -48,6 +49,13 @@ beforeEach(() => {
   // other suites do (dual.test.mjs)
   _internal.routes.clear()
   _internal.blocked.clear()
+  // and from no kept balance: this file's sign-in is gift-only, and a
+  // balance kept for its jwt has the request read the balance again first
+  // (aloneNames). Every file's jwt is {exp} alone, an hour from the clock's
+  // second, so this file, loaded in the same second as noplan.test.mjs's
+  // last model list, had its first request read billing/balance from this
+  // fake (#2268)
+  _internal.aloneSeen.clear()
 })
 afterEach(() => {
   globalThis.fetch = real
@@ -186,13 +194,12 @@ test("the account's cap is declared, and declared as the same number twice", asy
   expect(pkg.magpie.maxConcurrency).toBe(DEFAULT_CONCURRENCY)
 })
 
-test("two accounts at once are declared, the same number twice", async () => {
-  // 01huadalang on Discord: three ZCode accounts used at once from one
-  // address got it refused with a 405, two didn't. magpie keeps the first
-  // two of the user's list taking requests and the others in reserve
+test("no accounts at once are declared, so magpie uses every account", async () => {
+  // mathfournity on X: with maxAccounts two, a user's other gift accounts
+  // sat in reserve. The address's Start Plan requests in flight are held
+  // instead (inflight.test.mjs), over every account
   const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"))
   const hooks = await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } })
-  expect(DEFAULT_ACCOUNTS).toBe(2)
-  expect(hooks.auth.maxAccounts).toBe(DEFAULT_ACCOUNTS)
-  expect(pkg.magpie.maxAccounts).toBe(DEFAULT_ACCOUNTS)
+  expect(hooks.auth.maxAccounts).toBeUndefined()
+  expect(pkg.magpie.maxAccounts).toBeUndefined()
 })

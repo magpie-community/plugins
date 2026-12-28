@@ -14,7 +14,7 @@ import { realpathSync } from "node:fs"
 
 let ZCodeAuthPlugin, _internal
 beforeAll(async () => {
-  if (![tmpdir(), realpathSync(tmpdir())].some((t) => homedir().startsWith(t))) throw new Error("run with HOME=$(mktemp -d) bun test")
+  if (![tmpdir(), realpathSync(tmpdir())].some((t) => realpathSync(homedir()).startsWith(t))) throw new Error("run with HOME (USERPROFILE too on Windows) set to a new temp folder: HOME=$(mktemp -d) bun test")
   ;({ ZCodeAuthPlugin, _internal } = await import("./index.mjs"))
 })
 const real = globalThis.fetch
@@ -162,9 +162,9 @@ for (const status of ["active", "pending_unknown_word"]) {
     const calls = bigmodel([next(status)])
     const r = await signIn()
     expect(r.error).toBeUndefined()
-    // the balance is asked as ZCode 3.17.2 asks it: it judges by app_version
+    // the balance is asked as ZCode asks it: it judges by app_version
     const b = calls.find((c) => c.url.pathname === "/api/v1/zcode-plan/billing/balance")
-    expect(b.url.searchParams.get("app_version")).toBe("3.17.2")
+    expect(b.url.searchParams.get("app_version")).toBe("4.2.0")
     expect(r.type).toBe("success")
     const s = JSON.parse(r.refresh)
     expect(s).toMatchObject({ site: "bigmodel", plan: "Start Plan" })

@@ -15,6 +15,23 @@ const data = {
 // still be retiring a reused socket as the next test finishes; keep them
 // serial so one server's teardown cannot overlap another's.
 test("the page's service routes", { concurrency: false }, async (t) => {
+  await t.test("lets the page load its own assets from an opaque-origin frame", async (t) => {
+    const info = await startServer({ port: 0, load: async () => data });
+    t.after(async () => {
+      await info.close();
+    });
+
+    const res = await fetch(`http://127.0.0.1:${info.port}/`);
+    const csp = res.headers.get("content-security-policy");
+    const own = `http://127.0.0.1:${info.port}`;
+    // In Magpie's sandboxed frame 'self' resolves to an opaque origin, so
+    // every directive that loads a sub-resource must name the loopback origin.
+    for (const directive of ["default-src", "script-src", "style-src", "img-src", "connect-src"]) {
+      const value = csp.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${directive} `));
+      assert.ok(value?.includes(own), `${directive} must list ${own}: ${value}`);
+    }
+  });
+
   await t.test("serves a token-protected account tree", async (t) => {
     const info = await startServer({
       port: 0,

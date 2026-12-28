@@ -156,6 +156,83 @@ test("a token the console refuses is renewed and the read tried again", async ()
   expect(calls).toBe(2) // refused, renewed, tried again
 })
 
+test("a 403 from the console is renewed like a 401", async () => {
+  // the console refuses an expired session with 401 or 403; a 403 that is
+  // not renewed leaves the credit read broken until the host renews on its
+  // own, and the account's own renewal is what keeps the sign-in alive
+  f = fakeSenseNova()
+  let calls = 0
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", (r) => {
+    calls++
+    if (r.headers.get("authorization") === "Bearer tok") return json({ code: 16 }, 403)
+    return json({ plan: { name: "Free Plan" }, pools: [pool()] })
+  })
+  f.route("POST " + TOKEN_PATH, () => json({ access_token: "tok2", refresh_token: "r2", expires_in: 3600 }))
+  const u = await usage()
+  expect(u.error).toBeUndefined()
+  expect(u.signIn).toBe("renewed")
+  expect(calls).toBe(2) // refused, renewed, tried again
+})
+
+test("a 403 a renewed token gets too renews nothing more until a read passes", async () => {
+  // a 403 for another reason than the token (an account the console bars):
+  // renewed at each read, it would spend a refresh token every time
+  f = fakeSenseNova()
+  let barredNow = true
+  let renewals = 0
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", (r) =>
+    barredNow || r.headers.get("authorization") === "Bearer spent"
+      ? json({ code: 7 }, barredNow ? 403 : 401)
+      : json({ plan: { name: "Free Plan" }, pools: [pool()] }),
+  )
+  f.route("POST " + TOKEN_PATH, () => json({ access_token: "tok" + ++renewals, refresh_token: "r" + renewals, expires_in: 3600 }))
+  let saved = { type: "oauth", access: "tok", refresh: "r0", expires: Date.now() + 3600_000, accountId: "yiheng13" }
+  const plugin = await SenseNovaAuthPlugin({ client: { auth: { set: async ({ body }) => void (saved = body) } } })
+  const read = () => plugin.auth.usage(async () => saved)
+  for (let i = 0; i < 3; i++) {
+    const u = await read()
+    expect(u.signIn).toBe("kept")
+    expect(u.error).toContain("403")
+  }
+  expect(renewals).toBe(1)
+  // a 401 is still renewed: the token itself is refused then
+  barredNow = false
+  saved = { ...saved, access: "spent" }
+  expect((await read()).signIn).toBe("renewed")
+  expect(renewals).toBe(2)
+})
+
+test("a session the console ended says why, and that the plugin keeps no password", async () => {
+  // the platform ended the session: the account has to sign in again, and
+  // the message says so, with what to do (the plugin keeps no password, so
+  // it cannot sign in by itself; the browser sign-in renews itself)
+  f = fakeSenseNova()
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", () => json({ code: 16, message: "Unauthenticated" }, 401))
+  f.route("POST " + TOKEN_PATH, () => json({ error: "invalid_grant" }, 400))
+  const u = await usage()
+  expect(u.signIn).toBe("expired")
+  expect(u.error).toContain("sign in again")
+  expect(u.error).toContain("keeps no password")
+})
+
+test("a sign-in with no refresh token says the session cannot renew", async () => {
+  // an account saved without a refresh token (a password sign-in the
+  // console gave no refresh token to) reads the credits until the access
+  // token's end and then cannot renew: the message says that, not a bare
+  // "sign in again"
+  f = fakeSenseNova()
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", () => json({ code: 16 }, 401))
+  const plugin = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
+  const u = await plugin.auth.usage(async () => ({
+    type: "oauth",
+    access: "tok",
+    expires: Date.now() + 3600_000,
+    accountId: "yiheng13",
+  }))
+  expect(u.signIn).toBe("expired")
+  expect(u.error).toContain("cannot renew")
+})
+
 test("not signed in says so", async () => {
   const plugin = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } })
   const u = await plugin.auth.usage(async () => ({ type: "oauth" }))
@@ -191,4 +268,116 @@ test("a renewal that can't be saved is not reported as renewed", async () => {
   const u = await p.auth.usage(async () => ({ type: "oauth", access: "old", refresh: "r1", expires: Date.now() + 3600e3 }))
   expect(u.error).toContain("could not be saved")
   expect(u.signIn).not.toBe("renewed")
+})
+
+test("a renewal refused as spent while another process saves its own reads with theirs, not expired (plugins#1909)", async () => {
+  f = fakeSenseNova()
+  let spent = 0
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", (r) =>
+    r.headers.get("authorization") === "Bearer theirs" ? json({ plan: { name: "P" }, pools: [pool()] }) : json({ code: 16 }, 401))
+  // another process of magpie's spent r1 a moment before this one
+  f.route("POST " + TOKEN_PATH, () => (spent++, json({ error: "invalid_grant", error_description: "The provided authorization grant is invalid" }, 400)))
+  let stored = { type: "oauth", access: "old", refresh: "r1", expires: Date.now() + 3600e3, accountId: "yiheng13" }
+  const sets = []
+  const p = await SenseNovaAuthPlugin({ client: { auth: { set: async ({ body }) => { sets.push(body); stored = body } } } })
+  // and saves what it got ~300ms later
+  const t = setTimeout(() => (stored = { ...stored, access: "theirs", refresh: "r2" }), 300)
+  try {
+    const u = await p.auth.usage(async () => stored)
+    expect(u.error).toBeUndefined()
+    expect(u.signIn).not.toBe("expired")
+    expect(u.plan).toBe("P")
+    expect(spent).toBe(1)
+    expect(sets).toEqual([])
+  } finally {
+    clearTimeout(t)
+  }
+})
+
+test("a renewal whose save fails is tried three times, logged, and saved at the next use (plugins#1909)", async () => {
+  f = fakeSenseNova()
+  let spent = 0
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", (r) =>
+    r.headers.get("authorization") === "Bearer tok2" ? json({ plan: { name: "P" }, pools: [pool()] }) : json({ code: 16 }, 401))
+  f.route("POST " + TOKEN_PATH, () => (spent++, json({ access_token: "tok2", refresh_token: "r2", expires_in: 3600 })))
+  let stored = { type: "oauth", access: "old", refresh: "r1", expires: Date.now() + 3600e3, accountId: "yiheng13" }
+  const sets = []
+  const logs = []
+  let tries = 0
+  let busy = true
+  const client = {
+    app: { log: async ({ body }) => logs.push(body) },
+    auth: {
+      set: async ({ body }) => {
+        tries++
+        if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+        sets.push(body)
+        stored = body
+      },
+    },
+  }
+  const p = await SenseNovaAuthPlugin({ client })
+  const getAuth = async () => stored
+  const u1 = await p.auth.usage(getAuth)
+  expect(u1.signIn).not.toBe("renewed")
+  expect(tries).toBe(3)
+  expect(logs.length).toBe(1)
+  expect(logs[0]).toMatchObject({ service: "sensenova-token-plan", level: "error" })
+  expect(logs[0].message).toContain("EBUSY")
+  // the store still holds the spent token
+  expect(stored.refresh).toBe("r1")
+  expect(sets).toEqual([])
+  // the store works again: the next use saves the renewal, once, and reads with it
+  busy = false
+  const u2 = await p.auth.usage(getAuth)
+  expect(u2.error).toBeUndefined()
+  expect(u2.plan).toBe("P")
+  expect(sets.length).toBe(1)
+  expect(sets[0]).toMatchObject({ type: "oauth", access: "tok2", refresh: "r2", accountId: "yiheng13" })
+  const u3 = await p.auth.usage(getAuth)
+  expect(u3.error).toBeUndefined()
+  expect(sets.length).toBe(1)
+  expect(spent).toBe(1)
+  expect(logs.length).toBe(1)
+})
+
+test("auth.refresh given the spent token after a renewal whose save failed hands over that renewal, not a second spend (plugins#1909)", async () => {
+  f = fakeSenseNova()
+  let spent = 0
+  f.route("GET /lite/console/v1/tokenplan/pool-usage", (r) =>
+    r.headers.get("authorization") === "Bearer tok2" ? json({ plan: { name: "P" }, pools: [pool()] }) : json({ code: 16 }, 401))
+  // r1 is spent after the first
+  f.route("POST " + TOKEN_PATH, () =>
+    ++spent > 1
+      ? json({ error: "invalid_grant", error_description: "The provided authorization grant is invalid" }, 400)
+      : json({ access_token: "tok2", refresh_token: "r2", expires_in: 3600 }))
+  let stored = { type: "oauth", access: "old", refresh: "r1", expires: Date.now() + 3600e3, accountId: "yiheng13" }
+  const sets = []
+  let busy = true
+  const client = {
+    app: { log: async () => {} },
+    auth: {
+      set: async ({ body }) => {
+        if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+        sets.push(body)
+        stored = body
+      },
+    },
+  }
+  const p = await SenseNovaAuthPlugin({ client })
+  const getAuth = async () => stored
+  await p.auth.usage(getAuth)
+  expect(stored.refresh).toBe("r1")
+  busy = false
+  // magpie renews the stored sign-in, which still holds the spent token
+  const got = await p.auth.refresh({ ...stored })
+  expect(got).toMatchObject({ access: "tok2", refresh: "r2" })
+  expect(spent).toBe(1)
+  // magpie saves what it gave; the renewal isn't saved again after
+  stored = { ...stored, ...got }
+  const u = await p.auth.usage(getAuth)
+  expect(u.error).toBeUndefined()
+  expect(u.plan).toBe("P")
+  expect(sets).toEqual([])
+  expect(spent).toBe(1)
 })

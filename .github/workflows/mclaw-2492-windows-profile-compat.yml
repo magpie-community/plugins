@@ -1,0 +1,92 @@
+# Issue #2492 verification: does a Chromium profile made by one product expose
+# MClaw's authorization cookie when renewed by another product, on real Windows?
+#
+# Manual only. pr.yml is ubuntu-only and never exercises Windows cookie
+# encryption, so this cannot ride along with it: run this by hand when Chrome or
+# Edge changes how it stores cookies (the result is pinned to the versions the
+# run reports), or before changing MClaw's browser selection.
+#
+# The suite skips any case whose browsers are missing, and a skipped Bun test
+# still exits 0 — a green job would then prove nothing. The steps below refuse
+# to run unless both products are found, and refuse to pass unless all four
+# cases actually executed.
+name: mclaw-2492-windows-profile-compat
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: resolve both browsers and report their versions
+        shell: pwsh
+        run: |
+          # Chrome and Edge encrypt the cookie with a key from the profile's
+          # Local State; the test writes it through one product and reads it
+          # back through the other. Both must be installed or the cross cases
+          # would skip, so a missing product fails the job here.
+          $expected = [ordered]@{
+            MCLAW_TEST_CHROME = @(
+              'C:\Program Files\Google\Chrome\Application\chrome.exe',
+              'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe')
+            MCLAW_TEST_EDGE = @(
+              'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+              'C:\Program Files\Microsoft\Edge\Application\msedge.exe')
+          }
+          $missing = @()
+          foreach ($name in $expected.Keys) {
+            $found = $null
+            $candidates = @([Environment]::GetEnvironmentVariable($name, 'Process')) + $expected[$name]
+            foreach ($path in $candidates) {
+              if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) {
+                $found = (Resolve-Path -LiteralPath $path).Path
+                break
+              }
+            }
+            if (-not $found) {
+              Write-Output "MISSING $name (looked for: $($expected[$name] -join ', '))"
+              $missing += $name
+              continue
+            }
+            # --version prints nothing for these GUI executables on Windows, so
+            # report the version the file itself carries.
+            $info = (Get-Item -LiteralPath $found).VersionInfo
+            Write-Output "FOUND $name=$found product=$($info.ProductVersion) file=$($info.FileVersion)"
+            "$name=$found" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+          if ($missing.Count -gt 0) {
+            throw "The Windows cross-product test needs both Chrome and Edge; not found: $($missing -join ', '). Failing instead of running a suite that would skip the cross-product cases."
+          }
+      - name: cross-product cookie decryption
+        shell: bash
+        # A fresh HOME: the test never reads or writes a real browser profile.
+        # The output is checked because a skipped case would otherwise exit 0.
+        run: |
+          set -u
+          log="$RUNNER_TEMP/mclaw-2492.log"
+          HOME=$(mktemp -d) bun test packages/mclaw/browser-product.test.mjs 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          echo "bun exit status: $status"
+          problem=''
+          if grep -q '^(skip)' "$log"; then
+            problem='a case was skipped'
+          fi
+          if [ "$(grep -c '^(pass)' "$log")" -lt 4 ]; then
+            problem="${problem:+$problem; }fewer than 4 cases passed"
+          fi
+          for case in '[Chrome->Chrome]' '[Edge->Edge]' '[Chrome->Edge]' '[Edge->Chrome]'; do
+            grep -qF "$case" "$log" || problem="${problem:+$problem; }$case did not run"
+          done
+          grep -q '^ *0 fail' "$log" || problem="${problem:+$problem; }bun reported a failure"
+          if [ -n "$problem" ]; then
+            echo "::error::the Windows cross-product test did not fully run: $problem"
+            exit 1
+          fi
+          exit "$status"

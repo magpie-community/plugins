@@ -22,10 +22,102 @@ export const KEY_NAME_LIMIT = 20
 // Vendor text goes into logs and the account card, so it must not carry a
 // credential. Only token-shaped runs are masked; the diagnostic words stay.
 const SECRETISH =
-  /(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9._-]{10,}[A-Za-z0-9._-]*|Bearer\s+[A-Za-z0-9._~+/-]{12,}|(?:uaa[-_]?token|refresh[-_]?token|access[-_]?token|id[-_]?token)\s*[=:]\s*[A-Za-z0-9._~+/-]{12,}|sk-[A-Za-z0-9-]{8,})/gi
+  /(eyJ[A-Za-z0-9_-]{10,}(?:\.|%2[eE])[A-Za-z0-9._-]{10,}[A-Za-z0-9._%-]*|Bearer(?:\s+|%20)+(?:\*\*\*|[A-Za-z0-9._~+%/-]{12,}=*)|(?:uaa[-_]?token|refresh[-_]?token|access[-_]?token|id[-_]?token)\s*(?:[=:]|%3[dDaA])\s*(?:\*\*\*|[A-Za-z0-9._~+%/-]{12,}=*)|sk-[A-Za-z0-9-]{8,})/gi
 
-export function cleanDetail(value) {
-  return String(value ?? "").replace(SECRETISH, "***")
+const HTML_ENTITIES = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  plus: "+",
+  sol: "/",
+  equals: "=",
+  bsol: "\\",
+  percnt: "%",
+  colon: ":",
+  semi: ";",
+  comma: ",",
+  period: ".",
+  lowbar: "_",
+  hyphen: "-",
+  dash: "-",
+  tilde: "~",
+  quest: "?",
+  num: "#",
+}
+
+function decodeHtmlOnce(text) {
+  return text.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));/gi, (full, dec, hex, named) => {
+    if (dec !== undefined) {
+      const cp = Number(dec)
+      return cp >= 0x20 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    }
+    if (hex !== undefined) {
+      const cp = Number.parseInt(hex, 16)
+      return cp >= 0x20 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    }
+    return HTML_ENTITIES[named.toLowerCase()] ?? full
+  })
+}
+
+function decodeHtmlEntities(text) {
+  const s = String(text ?? "")
+  if (!s.includes("&")) return s
+  const once = decodeHtmlOnce(s)
+  return once.includes("&") ? decodeHtmlOnce(once) : once
+}
+
+function secretForms(secrets) {
+  const bases = new Set()
+  for (const raw of secrets) {
+    const s = String(raw ?? "").trim()
+    if (s.length >= 8) bases.add(s)
+    if (/%[0-9a-f]{2}/i.test(s)) {
+      try {
+        const dec = decodeURIComponent(s).trim()
+        if (dec.length >= 8) bases.add(dec)
+      } catch {}
+    }
+  }
+  const forms = new Set()
+  for (const s of bases) {
+    const jsonEsc = JSON.stringify(s).slice(1, -1)
+    const uriComp = encodeURIComponent(s)
+    const uri = encodeURI(s)
+    for (const f of [
+      s,
+      s.replaceAll("/", "\\/"),
+      jsonEsc,
+      jsonEsc.replaceAll("/", "\\/"),
+      uriComp,
+      uriComp.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()),
+      uriComp.replaceAll("%20", "+"),
+      uri,
+      uri.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()),
+    ]) {
+      if (f.length >= 8) forms.add(f)
+    }
+  }
+  return [...forms].sort((a, b) => b.length - a.length)
+}
+
+export function cleanDetail(value, ...secrets) {
+  let out = decodeHtmlEntities(value)
+  for (const form of secretForms(secrets)) out = out.replaceAll(form, "***")
+  return out.replace(SECRETISH, "***")
+}
+
+function replyDetail(text, max = 200, ...secrets) {
+  const raw = String(text ?? "").trim()
+  if (!raw) return ""
+  const head = raw.slice(0, 16384)
+  const stripped = /^\s*</.test(head)
+    ? head.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ")
+    : head
+  const masked = cleanDetail(stripped, ...secrets).replace(/\s+/g, " ").trim()
+  return masked.length > max ? `${masked.slice(0, max).trimEnd()}…` : masked
 }
 
 export class ProtocolError extends Error {
@@ -90,8 +182,12 @@ export function cookieHeaders(token, extra = {}) {
   }
 }
 
-async function readJson(res, what) {
-  const text = await res.text().catch(() => "")
+async function readJson(res, what, ...secrets) {
+  let why = ""
+  const text = await res.text().catch((e) => {
+    why = String(e?.message ?? e)
+    return ""
+  })
   let json = null
   try {
     json = text ? JSON.parse(text) : null
@@ -99,19 +195,21 @@ async function readJson(res, what) {
     /* a non-JSON body is handled by its status */
   }
   if (!res.ok) {
-    const detail = cleanDetail(
-      json?.msg || json?.message || json?.error?.message || text.slice(0, 200).trim() || `HTTP ${res.status}`,
-    )
+    const fromJson = json?.msg || json?.message || json?.error?.message
+    const detail = why
+      ? cleanDetail(`the reply couldn't be read (${why})`, ...secrets)
+      : replyDetail(fromJson || text, 200, ...secrets) || `HTTP ${res.status}`
     throw new ProtocolError(`${what}: ${detail}`, { status: res.status, code: json?.code })
   }
   if (!json || typeof json !== "object") {
-    throw new ProtocolError(`${what}: non-JSON reply`, { status: res.status })
+    // A body that couldn't be read is unknown, never an empty one (plugins#2342).
+    throw new ProtocolError(`${what}: ${why ? cleanDetail(`the reply couldn't be read (${why})`, ...secrets) : "non-JSON reply"}`, { status: res.status })
   }
   // The console answers {code:0,...} on success and a non-zero code with
   // HTTP 200 when the account or the request is the problem: surface that
   // as an error the caller can tell from a network failure.
   if (typeof json.code === "number" && json.code !== 0) {
-    throw new ProtocolError(`${what}: ${cleanDetail(json.msg || `code ${json.code}`)}`, {
+    throw new ProtocolError(`${what}: ${replyDetail(json.msg, 200, ...secrets) || `code ${json.code}`}`, {
       status: res.status,
       code: json.code,
     })
@@ -128,9 +226,9 @@ async function consoleFetch(url, token, init, what, timeoutMs = TIMEOUT_MS, auth
       signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (e) {
-    throw new ProtocolError(`${what}: ${cleanDetail(e?.message ?? e)}`)
+    throw new ProtocolError(`${what}: ${cleanDetail(e?.message ?? e, token)}`)
   }
-  return readJson(res, what)
+  return readJson(res, what, token)
 }
 
 /** GET a console API. `query` is an object of search params. */
@@ -178,7 +276,7 @@ export async function apiModels(apiKey, { timeoutMs } = {}) {
       signal: AbortSignal.timeout(timeoutMs ?? TIMEOUT_MS),
     })
   } catch (e) {
-    throw new ProtocolError(`model catalogue: ${cleanDetail(e?.message ?? e)}`)
+    throw new ProtocolError(`model catalogue: ${cleanDetail(e?.message ?? e, apiKey)}`)
   }
   if (res.status === 401 || res.status === 403) {
     throw Object.assign(new ProtocolError(`TokenPlan refused the API key (HTTP ${res.status})`, { status: res.status }), {
@@ -187,7 +285,7 @@ export async function apiModels(apiKey, { timeoutMs } = {}) {
   }
   // The raw envelope: the caller normalizes (live rows carry more than the
   // doc example shows, and the caller wants the whole body).
-  return readJson(res, "model catalogue")
+  return readJson(res, "model catalogue", apiKey)
 }
 
 /** A best-effort key check: only 401/403 says the key is invalid. */
@@ -199,7 +297,7 @@ export async function probeApiKey(apiKey, { timeoutMs = 10_000 } = {}) {
       signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (e) {
-    throw new ProtocolError(`API key probe: ${cleanDetail(e?.message ?? e)}`)
+    throw new ProtocolError(`API key probe: ${cleanDetail(e?.message ?? e, apiKey)}`)
   }
   if (res.status === 401 || res.status === 403) {
     throw new ProtocolError(`API key refused (HTTP ${res.status})`, { status: res.status })

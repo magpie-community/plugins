@@ -8,10 +8,20 @@
 //                    (Claude Desktop's Code tab and its subagents)
 //   "You are Codex, an agent based on GPT-5"         Codex's own prompt
 //   "You are Codex, a coding agent based on GPT-5"   for its GPT-5 models
-//   "Hermes Agent, an intelligent AI assistant created by Nous Research"
-//                    Hermes Agent's earlier default persona (its SOUL.md)
 //   "RFC 2119 keywords: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL."
 //                    the first line of oh-my-pi (omp)'s system prompt
+//   "You are Hermes Agent"   Hermes Agent's persona (its SOUL.md), the
+//                    current one and the earlier one
+//   "You are OpenCode"       OpenCode's prompts
+//   "You are a coding agent running in the Codex CLI"
+//                    Codex's prompt for a model it has none of its own for
+//   "a coding assistant running inside pi"   pi's default prompt
+//
+// The last four are turned away since the evening of 11-14 (Lmohn39 and
+// ZhouYimingsjtu on X), 3 of 3 or 5 of 5 each on a real account, and go
+// through as "You're …" and "running within pi". Hermes' earlier persona
+// ("…, an intelligent AI assistant created by Nous Research") is turned
+// away as "You're …" too, so its "created by" goes "built by" as before.
 //
 // (a Codex thread begun on a GPT model keeps its prompt after /model or a
 // fork onto an Antigravity one)
@@ -30,31 +40,43 @@
 // (onProvider, ctx.provider.account): every other provider, a Claude
 // subscription above all, gets the prompt as the agent wrote it.
 //
-//   {"saidAs": {}, "extraWords": [], "accounts": ["antigravity"], "off": false}
+//   {"saidAs": {}, "extraWords": [], "accounts": ["antigravity"], "providers": [], "strict": false, "off": false}
 //
 // saidAs maps more phrases to what goes instead, should Google match others.
 // extraWords are phrases still broken up with zero-width spaces, as before;
 // Google reads past that now, so prefer saidAs. accounts are the
-// subscriptions' kinds it acts on.
+// subscriptions' kinds it acts on; providers names the id of your own
+// API-key provider(s) to cloak alongside accounts.
+// strict (off by default, must be boolean true) also rewrites the extra
+// Codex CLI / Codex desktop identity sentences observed to still trigger a
+// 429 "Resource has been exhausted (e.g. check quota)." on a Gemini relay
+// even after the base "You are" -> "You're" rewrite, without modifying
+// arbitrary words in URLs, file paths, or user instructions.
 //
 // After hexiaolv's magpie-antigravity-cloak (MIT), which does the same to
 // every request whatever provider it goes to.
 
-export const lines = ["x-anthropic-billing-header:", "built on Anthropic's Claude Agent SDK", "You are Codex, an agent based on GPT-5", "You are Codex, a coding agent based on GPT-5", "Hermes Agent, an intelligent AI assistant created by Nous Research", "RFC 2119 keywords: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL."]
+export const lines = ["x-anthropic-billing-header:", "built on Anthropic's Claude Agent SDK", "You are Codex, an agent based on GPT-5", "You are Codex, a coding agent based on GPT-5", "RFC 2119 keywords: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL.", "You are Hermes Agent", "an intelligent AI assistant created by Nous Research", "You are OpenCode", "You are a coding agent running in the Codex CLI", "a coding assistant running inside pi"]
 
 // saidAs is how each line goes, given the line as it was matched with its
 // invisible characters taken out and its white space kept: Claude Code's
 // billing line not at all (no Antigravity model reads it), the Agent SDK's
 // as "built on the Claude Agent SDK by Anthropic", Codex's as "built on
-// GPT-5", Hermes' as "built by Nous Research" (as its current persona says
-// it), omp's with RFC 2119's own "key words".
+// GPT-5", omp's with RFC 2119's own "key words", Hermes', OpenCode's and
+// Codex CLI's as "You're …" (Hermes' earlier "created by" as "built by"),
+// pi's as "running within pi".
+const youre = (m) => m.replace(/^(you)\s+are/i, "$1're")
 const saidAs = [
   () => "",
   (m) => m.replace(/^(built\s+on\s+)anthropic's(\s+)(claude\s+agent\s+sdk)$/i, "$1the$2$3 by Anthropic"),
   (m) => m.replace(/based(\s+)on/i, "built$1on"),
   (m) => m.replace(/based(\s+)on/i, "built$1on"),
-  (m) => m.replace(/created(\s+)by/i, "built$1by"),
   (m) => m.replace(/(key)(words)/i, "$1 $2"),
+  youre,
+  (m) => m.replace(/created(\s+)by/i, "built$1by"),
+  youre,
+  youre,
+  (m) => m.replace(/inside/i, "within"),
 ]
 
 const zwsp = "​"
@@ -75,13 +97,35 @@ function lineRe(line, toEnd) {
   return new RegExp(words.join(`${invisible}*\\s+${invisible}*`) + (toEnd ? "[^\\n]*\\n?" : ""), "gi")
 }
 
+// Exact Codex CLI / Codex desktop harness sentences observed in a request
+// that still returned 429 "Resource has been exhausted (e.g. check quota)."
+// on a Gemini API-key relay after the base "You are" -> "You're" rewrite.
+// Matched strictly as these specific harness sentences so URLs, paths, code,
+// and user-authored prose in system/developer messages stay untouched.
+const strictSystemRules = [
+  [lineRe("You're a coding agent running in the Codex CLI", false), () => "You're a coding assistant running in this CLI"],
+  [lineRe("You are a coding agent running in the Codex CLI", false), () => "You're a coding assistant running in this CLI"],
+  [lineRe("Codex CLI is an open source project led by OpenAI.", false), () => "This CLI is an open source coding assistant project."],
+  [lineRe("Within this context, Codex refers to the open-source agentic coding interface (not the old Codex language model built by OpenAI).", false), () => "Within this context, the agent refers to the open-source agentic coding interface."],
+  [lineRe("# Codex desktop context", false), () => "# Desktop workspace context"],
+  [lineRe("You are running inside the Codex (desktop) app", false), () => "You are running inside the desktop coding app"],
+]
+
+function matchesTarget(o, provider) {
+  if (!provider) return false
+  const accounts = Array.isArray(o.accounts) && o.accounts.length ? o.accounts : ["antigravity"]
+  if (accounts.includes(provider.account)) return true
+  const providers = Array.isArray(o.providers) ? o.providers : []
+  return Boolean(provider.id && providers.includes(provider.id))
+}
+
 export function onProvider(body, ctx) {
   const o = ctx.options || {}
   if (o.off) return
-  const accounts = Array.isArray(o.accounts) && o.accounts.length ? o.accounts : ["antigravity"]
-  if (!accounts.includes(ctx.provider?.account)) return
-  const cloak = cloaker(o)
-  const cloakUser = cloaker({}, userLines)
+  if (!matchesTarget(o, ctx.provider)) return
+  const strict = o.strict === true
+  const cloak = cloaker(o, undefined, strict)
+  const cloakUser = cloaker({}, userLines, false)
   let changed = false
   const by = (f) => (s) => {
     if (typeof s !== "string") return s
@@ -164,9 +208,14 @@ function parts(list, text) {
 const userLines = [2, 3]
 
 // cloaker rewords every line where it appears, or only those of only, then
-// each of saidAs' and extraWords' phrases.
-function cloaker(o, only) {
+// each of saidAs' and extraWords' phrases. When strictSystem is true, it
+// rewrites the additional exact Codex CLI / Codex desktop sentences in
+// strictSystemRules after the base rules run.
+function cloaker(o, only, strictSystem) {
   const rules = lines.map((l, i) => [lineRe(l, i === 0), saidAs[i], i]).filter(([, , i]) => !only || only.includes(i)).map(([re, as]) => [re, as])
+  if (strictSystem) {
+    for (const pair of strictSystemRules) rules.push(pair)
+  }
   if (o.saidAs && typeof o.saidAs === "object") {
     for (const [from, to] of Object.entries(o.saidAs)) if (from.length > 1 && typeof to === "string") rules.push([lineRe(from, false), () => to])
   }

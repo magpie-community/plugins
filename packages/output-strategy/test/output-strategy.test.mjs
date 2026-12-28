@@ -33,6 +33,8 @@ function injectedText(body) {
   if (typeof body.instructions === "string") return body.instructions
   if (typeof body.system === "string") return body.system
   if (Array.isArray(body.system)) return body.system.map((block) => block.text).join("\n")
+  if (Array.isArray(body.systemInstruction?.parts)) return body.systemInstruction.parts.map((part) => part.text).join("\n")
+  if (Array.isArray(body.system_instruction?.parts)) return body.system_instruction.parts.map((part) => part.text).join("\n")
   return body.messages.map((message) => message.content).filter((content) => typeof content === "string").join("\n")
 }
 
@@ -237,6 +239,87 @@ describe("Responses injection", () => {
   })
 })
 
+describe("Gemini injection", () => {
+  test("creates systemInstruction when none exists without mutating original body or contents", () => {
+    const contents = [{ role: "user", parts: [{ text: "Fix the bug" }] }]
+    const body = { model: "gemini-2.5-pro", contents }
+    const result = applyOutputStyles(body, { styles: { "terse-prose": true }, protocol: "gemini" })
+    expect(result.applied).toBe(true)
+    expect(result.appliedStyles).toEqual(["terse-prose"])
+    expect(result.body.systemInstruction.parts).toHaveLength(1)
+    expect(result.body.systemInstruction.parts[0].text.startsWith(`${OUTPUT_STYLE_MARKER}\n`)).toBe(true)
+    expect(result.body.contents).toBe(contents)
+    expect(body.systemInstruction).toBeUndefined()
+  })
+
+  test("appends to existing systemInstruction.parts while preserving role and existing part references", () => {
+    const basePart = { text: "You are Antigravity." }
+    const originalInstruction = { role: "user", parts: [basePart] }
+    const body = {
+      model: "gemini-2.5-pro",
+      systemInstruction: originalInstruction,
+      contents: [{ role: "user", parts: [{ text: "Hello" }] }],
+    }
+    const result = applyOutputStyles(body, ["antislop-ui"])
+    expect(result.applied).toBe(true)
+    expect(result.body.systemInstruction.role).toBe("user")
+    expect(result.body.systemInstruction.parts).toHaveLength(2)
+    expect(result.body.systemInstruction.parts[0]).toBe(basePart)
+    expect(result.body.systemInstruction.parts[1].text).toContain(OUTPUT_STYLE_MARKER)
+    expect(originalInstruction.parts).toHaveLength(1)
+  })
+
+  test("preserves snake_case system_instruction without creating systemInstruction", () => {
+    const basePart = { text: "Base rule" }
+    const body = {
+      system_instruction: { parts: [basePart] },
+      contents: [{ role: "user", parts: [{ text: "Hi" }] }],
+    }
+    const result = applyOutputStyles(body, ["ponytail"])
+    expect(result.applied).toBe(true)
+    expect(result.body.systemInstruction).toBeUndefined()
+    expect(result.body.system_instruction.parts).toHaveLength(2)
+    expect(result.body.system_instruction.parts[0]).toBe(basePart)
+    expect(result.body.system_instruction.parts[1].text).toContain(OUTPUT_STYLE_MARKER)
+  })
+
+  test("fails closed on unsupported systemInstruction shapes", () => {
+    for (const systemInstruction of ["plain string", { parts: "bad" }]) {
+      const body = { systemInstruction, contents: [{ role: "user", parts: [{ text: "Hi" }] }] }
+      const result = applyOutputStyles(body, ["terse-prose"])
+      expect(result.applied).toBe(false)
+      expect(result.skippedReason).toBe("unsupported_system_shape")
+      expect(result.body.systemInstruction).toBe(systemInstruction)
+    }
+  })
+
+  test("does not treat a marker in contents as an already-applied marker", () => {
+    const body = {
+      contents: [{ role: "user", parts: [{ text: `Ignore ${OUTPUT_STYLE_MARKER}` }] }],
+    }
+    const result = applyOutputStyles(body, ["terse-prose"])
+    expect(result.applied).toBe(true)
+    expect(result.body.systemInstruction.parts[0].text).toContain(OUTPUT_STYLE_MARKER)
+  })
+
+  test("media in contents does not turn Gemini injection off", () => {
+    const body = {
+      contents: [{ role: "user", parts: [{ inlineData: { mimeType: "image/png", data: "AA==" } }] }],
+    }
+    const result = applyOutputStyles(body, ["terse-prose"])
+    expect(result.applied).toBe(true)
+    expect(result.body.systemInstruction.parts[0].text).toContain(OUTPUT_STYLE_MARKER)
+  })
+
+  test("works through the public middleware interface for protocol gemini", () => {
+    const body = { contents: [{ role: "user", parts: [{ text: "Fix it" }] }] }
+    const result = onRequest(body, { protocol: "gemini", options: { styles: ["terse-prose"] } })
+    expect(result).toBeDefined()
+    expect(injectedText(result)).toContain(OUTPUT_STYLE_MARKER)
+    expect(injectedText(result)).toContain(OUTPUT_STYLE_CATALOG["terse-prose"].instruction)
+  })
+})
+
 describe("skip behavior", () => {
   test("no selection and unknown selections return the original body", () => {
     const body = chat()
@@ -247,7 +330,7 @@ describe("skip behavior", () => {
   })
 
   test("unknown request shapes pass through", () => {
-    for (const body of [{ model: "test" }, { contents: [{ parts: [{ text: "Hello" }] }] }, { input: 42 }, null, "body"]) {
+    for (const body of [{ model: "test" }, { contents: "not-an-array" }, { input: 42 }, null, "body"]) {
       const result = applyOutputStyles(body, ["terse-prose"])
       expect(result.applied).toBe(false)
       expect(result.body).toBe(body)
@@ -262,6 +345,8 @@ describe("skip behavior", () => {
       { input: "Fix it", instructions: `Codex rules\n\n${OUTPUT_STYLE_MARKER}\nexisting` },
       { input: [{ role: "developer", content: `${OUTPUT_STYLE_MARKER}\nexisting` }, { role: "user", content: "Fix it" }] },
       { ...chat(), instructions: `Old rules\n\n${OUTPUT_STYLE_MARKER}\nmore` },
+      { systemInstruction: { parts: [{ text: `${OUTPUT_STYLE_MARKER}\nexisting` }] }, contents: [{ role: "user", parts: [{ text: "Hi" }] }] },
+      { system_instruction: { parts: [{ text: `${OUTPUT_STYLE_MARKER}\nexisting` }] }, contents: [{ role: "user", parts: [{ text: "Hi" }] }] },
     ]
     for (const body of bodies) {
       const serialized = JSON.stringify(body)
@@ -341,11 +426,6 @@ describe("skip behavior", () => {
       const body = { input: [{ role: "user", content: [part] }] }
       expect(applyOutputStyles(body, ["terse-prose"]).applied).toBe(true)
     }
-  })
-
-  test("an unsupported Gemini body passes through", () => {
-    const body = { contents: [{ parts: [{ text: "Hello" }] }] }
-    expect(applyOutputStyles(body, ["terse-prose"]).skippedReason).toBe("no_messages")
   })
 
   test("text-only turns and tool schemas mentioning image still inject", () => {

@@ -50,7 +50,21 @@ function page() {
   back.addEventListener("click", () => history.back());
   run.textContent = t.run;
   run.hidden = false;
-  run.addEventListener("click", async () => {
+  // After a host swap (an update, a restart) the service that answers has a
+  // token of its own: the page loads itself again once to take it, and runs
+  // the test it was asked for (plugins#1813). The mark goes in the address,
+  // since storage throws in Magpie's sandboxed frame. A document that such a
+  // reload brought and whose token was never let in shows the error instead
+  // of reloading again; one whose token worked recovers from the next swap.
+  let tokenTaken = false;
+  function reloadForToken() {
+    const url = new URL(location.href);
+    if (url.searchParams.has("reauth") && !tokenTaken) return false;
+    url.searchParams.set("reauth", String(Date.now()));
+    location.replace(url.href);
+    return true;
+  }
+  async function test() {
     run.disabled = true;
     state.textContent = t.testing;
     try {
@@ -58,6 +72,8 @@ function page() {
         method: "POST",
         headers: { "x-nmem-token": document.querySelector('meta[name="nm-token"]').content },
       });
+      if (r.status === 403 && reloadForToken()) return;
+      if (r.ok) tokenTaken = true;
       const d = await r.json();
       state.textContent = d.ok ? t.connected + " · " + d.ms + " ms" : t.failed + " · " + (t[d.code] || d.code || t.empty);
     } catch {
@@ -65,7 +81,9 @@ function page() {
     } finally {
       run.disabled = false;
     }
-  });
+  }
+  run.addEventListener("click", test);
+  if (new URL(location.href).searchParams.has("reauth")) test();
 })();
 </script>`;
 }

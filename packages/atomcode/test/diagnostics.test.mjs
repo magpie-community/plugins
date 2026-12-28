@@ -4,6 +4,7 @@ import { createServer, request as httpRequest } from "node:http";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { listenFree, startOnFreePort } from "../../../scripts/free-port.mjs";
 
 import { MASTER_KEY_HEX } from "../sign.mjs";
 import { createStateStore } from "../state.mjs";
@@ -16,14 +17,6 @@ import {
   runSelfCheck,
   startDiagnosticsService,
 } from "../diagnostics.mjs";
-
-async function freePort() {
-  const server = createServer();
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = server.address().port;
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
 
 function rawRequest(port, path, { method = "GET", headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
@@ -123,15 +116,21 @@ test("loopback service serves a read-only page and token-gated APIs", async () =
     windows: [{ name: "5h", used: 12, unit: "calls" }],
   });
 
-  const port = await freePort();
   const versionSource = { status: () => ({ version: "5.2.3", source: "manifest" }) };
-  const service = startDiagnosticsService({
-    port,
-    stateStore,
-    versionSource,
-    locale: "en",
-    config: { locale: "en", diagnosticsPort: port, autoClaim: true, autoVersion: false },
-    selfCheckConfig: { clientVersion: "5.2.3", masterKeyHex: MASTER_KEY_HEX },
+  // the port the service binds is one it was given a moment ago: another
+  // :0 listener may have taken it, so the bind is tried again on another
+  // one (plugins#2596)
+  const { port, value: service } = await startOnFreePort(async (port) => {
+    const service = startDiagnosticsService({
+      port,
+      stateStore,
+      versionSource,
+      locale: "en",
+      config: { locale: "en", diagnosticsPort: port, autoClaim: true, autoVersion: false },
+      selfCheckConfig: { clientVersion: "5.2.3", masterKeyHex: MASTER_KEY_HEX },
+    });
+    await service.ready;
+    return service;
   });
   try {
     assert.equal(await service.ready, service);
@@ -344,9 +343,9 @@ test("loopback service serves a read-only page and token-gated APIs", async () =
 });
 
 test("a foreign listener fails with an actionable port-conflict error", async () => {
-  const port = await freePort();
   const blocker = createServer((_req, res) => res.end("blocked"));
-  await new Promise((resolve) => blocker.listen(port, "127.0.0.1", resolve));
+  // the blocker's own port: nobody else can take it while it holds it
+  const port = await listenFree(blocker);
   const service = startDiagnosticsService({ port });
   try {
     await assert.rejects(

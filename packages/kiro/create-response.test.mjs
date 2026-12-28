@@ -207,7 +207,9 @@ test("reasoning and its signature come back as a thinking block; an incomplete r
     ],
   })
   const out = await (await generate(creds, {}, req())).json()
-  expect(out.content).toEqual([{ type: "thinking", thinking: "hmm", signature: "SIG" }, { type: "text", text: "cut" }])
+  expect(out.content[0]).toMatchObject({ type: "thinking", thinking: "hmm" })
+  expect(_internal.unsealReasoning(out.content[0].signature, _internal.reasoningScope({}, await creds(), req().model))).toEqual({ reasoningText: { text: "hmm", signature: "SIG" } })
+  expect(out.content[1]).toEqual({ type: "text", text: "cut" })
   expect(out.stop_reason).toBe("max_tokens")
 })
 
@@ -252,6 +254,18 @@ test("an error in the stream before any answer is a status magpie moves on from"
   res = await generate(creds, {}, req())
   expect(res.status).toBe(400)
   expect((await res.json()).error.message).toContain("CONTENT_LENGTH_EXCEEDS_THRESHOLD")
+})
+
+// plugins#2881: the same line, on this API too (restricted.test.mjs)
+test("a model Kiro has taken from the account is a status here too", async () => {
+  const NOTICE = "Your access to this model is restricted. You can continue using other available models. Contact support if you believe this is a mistake."
+  const filtered = { type: "response.incomplete", response: { status: "incomplete", incomplete_details: { reason: "content_filter" }, usage: {} } }
+  for (const stream of [true, false]) {
+    kiro({ answers: [sse({ type: "response.output_text.delta", delta: NOTICE.slice(0, 30) }, { type: "response.output_text.delta", delta: NOTICE.slice(30) }, filtered)] })
+    const res = await generate(creds, {}, req({ stream }))
+    expect(res.status).toBe(404)
+    expect((await res.json()).error.message).toBe("The model claude-haiku-5.5 is not available on this Kiro account: " + NOTICE)
+  }
 })
 
 test("CreateResponse's refusals read as generateAssistantResponse's", () => {

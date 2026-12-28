@@ -17,6 +17,7 @@ beforeEach(() => (_internal.QUEUE.budget = 0))
 afterEach(() => {
   globalThis.fetch = real
   _internal.QUEUE.budget = budget
+  _internal.TASKS.clear()
 })
 
 const API_CHAT = "https://api3.qoder.sh/v1/chat/completions"
@@ -29,7 +30,13 @@ const sse = (v) => new Response(`data:${JSON.stringify(v)}\n\n`, { headers: { "C
 // the plugin wrote to the account
 async function chat(reply) {
   const auth = { type: "oauth", access: "jt", refresh: "rt", expires: Date.now() + 3_600_000, accountId: "one@x", uid: "u1", machineId: "m1" }
-  globalThis.fetch = async (url) => (new URL(String(url)).pathname.endsWith("/model/list") ? json(LISTING) : reply())
+  globalThis.fetch = async (url) => {
+    const path = new URL(String(url)).pathname
+    if (path.endsWith("/model/list")) return json(LISTING)
+    // a queued request given up tells the queue's finish (queue.test.mjs)
+    if (path.endsWith("/ask/finish")) return json({ success: true })
+    return reply()
+  }
   const sets = []
   const hooks = await QoderAuthPlugin({ client: { auth: { set: async ({ body }) => sets.push(body) } } })
   const l = await hooks.auth.loader(async () => auth)
@@ -80,8 +87,10 @@ test("Qoder's other codes on a 403 aren't a lapsed sign-in either; 105 and no co
   const f = (code, message = "m") => _internal.failure(403, JSON.stringify({ code, message }))
   for (const code of ["110", "112", "113", "114", "115", "116", "117", "118", "119", "122"])
     expect(f(code, "credits used up")).toEqual({ status: 429, message: "usage limit reached: credits used up", signIn: "" })
-  for (const code of ["406", "416", "430", "80411", "80412", "100400", "100401", "100403"])
+  for (const code of ["416", "430", "80411", "80412", "100400", "100401", "100403"])
     expect(f(code, "no")).toEqual({ status: 400, message: `Qoder refused the request (${code}): no`, signIn: "" })
+  // 406 is the content safety check's (content-filter.test.mjs)
+  expect(f("406", "no")).toMatchObject({ status: 400, type: "content_filter", code: 406, signIn: "" })
   expect(f("105", "login expired")).toEqual({ status: 401, message: "the sign-in lapsed — sign in again (Qoder said 403: login expired)", lapsed: true })
   expect(_internal.failure(403, "")).toEqual({ status: 401, message: "the sign-in lapsed — sign in again", lapsed: true })
 })

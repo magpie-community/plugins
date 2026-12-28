@@ -53,7 +53,7 @@ export function parseConfig(argv: string[]): Config {
   }
   if (port == null || !Number.isInteger(port) || port < 0 || port > 65535) {
     const envPort = Number(process.env.AGENT_CONSOLE_PORT || "");
-    port = Number.isInteger(envPort) && envPort >= 0 && envPort <= 65535 ? envPort : 3488;
+    port = Number.isInteger(envPort) && envPort >= 0 && envPort <= 65535 ? envPort : 3486;
   }
   const xdg = data ?? process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config");
   const dataDir = resolve(join(xdg, "magpie", "agent-console"));

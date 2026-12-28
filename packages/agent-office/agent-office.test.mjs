@@ -57,7 +57,7 @@ test("a page magpie serves, with a host part and no reads", () => {
     if (m[1].startsWith("_magpie/")) continue
     expect(readdirSync(page)).toContain(m[1].split("?")[0])
   }
-  for (const f of ["index.html", "style.css", "agents.js", "model.js", "icons.js", "scene.js", "app.js", "icon.svg"]) expect(pkg.files).toContain(`page/${f}`)
+  for (const f of ["index.html", "style.css", "agents.js", "model.js", "icons.js", "avatar.js", "scene.js", "app.js", "icon.svg"]) expect(pkg.files).toContain(`page/${f}`)
   for (const f of ["page/icons", "lib", "office.hooks.mjs", "page/scene3d.js", "page/three.min.js", "bin", "SKILL.md"]) expect(pkg.files).toContain(f)
   expect(html).toMatch(/<script src="three\.min\.js\?v=[a-f0-9]+"><\/script>/)
   expect(html).toMatch(/<script src="scene3d\.js\?v=[a-f0-9]+"><\/script>/)
@@ -344,6 +344,11 @@ test("the host part writes what it reads, and changes no request", async () => {
   const snap = JSON.parse(live.slice("globalThis.AgentOfficeLive = ".length).replace(/;\s*$/, ""))
   const claude = snap.sessions.find((s) => s.agent === "claude")
   expect(claude).toMatchObject({ source: "files", phase: "tool", title: "Fix failing test" })
+  expect(hook.snapshot().avatar).toBeNull()
+  hook.start({ avatarEnabled: true, avatarMap: { "My Agent": { color: "#4D6BFE", shape: "star" } } })
+  expect(hook.snapshot().avatar).toEqual({ enabled: true, map: { "My Agent": { color: "#4D6BFE", shape: "star" } } })
+  hook.start({ avatarEnabled: false })
+  expect(hook.snapshot().avatar).toBeNull()
   // an agent whose files aren't read shows from the gateway
   expect(snap.sessions.find((s) => s.agent === "cursor")?.source).toBe("gateway")
   expect(live).not.toMatch(/authorization|x-api-key/i)

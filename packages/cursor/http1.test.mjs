@@ -7,8 +7,8 @@
 // here, or a port nothing listens on. Nothing reaches Cursor.
 import "./nonet.mjs" // first: no request leaves this machine
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
-import http from "node:http"
 import http2 from "node:http2"
+import { freePort, listenFree } from "../../scripts/free-port.mjs"
 import { CursorAuthPlugin, _internal } from "./index.mjs"
 
 const { fields, pb, frame, h2Blocked, open, openH1 } = _internal
@@ -42,14 +42,8 @@ const jwt = (exp) => ["e30", Buffer.from(JSON.stringify({ exp, sub: "http1-" + M
 let n = 0
 const fresh = () => ({ type: "oauth", access: jwt(Math.floor(Date.now() / 1000) + 7200 + ++n), refresh: "", expires: 0, accountId: "a@b.c" })
 
-// a port nothing listens on, for now
-async function freePort() {
-  const server = http.createServer()
-  await new Promise((r) => server.listen(0, "127.0.0.1", r))
-  const { port } = server.address()
-  await new Promise((r) => server.close(r))
-  return port
-}
+// a port nothing listens on, for now: the Run is refused there. Nothing
+// binds it later, so it is only the port itself that is asked for.
 
 const end = (body) => {
   const f = frame(Buffer.from(body))
@@ -65,7 +59,7 @@ const update = (num, body) => frame(pb().bytes(1, pb().bytes(num, body)).done())
 // "stall" takes the stream and never sends its head; "refuse" closes the
 // stream with code (REFUSED_STREAM unless told) before its head.
 // resets refuses that many streams first, whatever the mode.
-async function agent(port, mode, { resets = 0, code = http2.constants.NGHTTP2_REFUSED_STREAM } = {}) {
+async function agent(mode, { resets = 0, code = http2.constants.NGHTTP2_REFUSED_STREAM } = {}) {
   const a = { mode, runs: 0, resets, code }
   a.server = http2.createServer()
   a.server.on("stream", (stream) => {
@@ -89,7 +83,9 @@ async function agent(port, mode, { resets = 0, code = http2.constants.NGHTTP2_RE
       stream.end(end("{}"))
     })
   })
-  await new Promise((r) => a.server.listen(port, "127.0.0.1", r))
+  // the port the kernel gives this server is its own from the start: no
+  // other :0 listener can take it in between (plugins#2596)
+  a.port = await listenFree(a.server)
   return a
 }
 
@@ -103,7 +99,7 @@ const httpError = (e) =>
   typeof e.body === "string"
     ? new Response(e.body, { status: e.status, headers: { "content-type": "text/plain" } })
     : new Response(JSON.stringify(e.body), { status: e.status, headers: { "content-type": "application/json" } })
-function fakeAPI(base, { refuse, sseHttp, appendHttp, hangAppend } = {}) {
+function fakeAPI(base, { refuse, refuseAfterText, sseHttp, appendHttp, hangAppend } = {}) {
   const seen = { sse: [], appends: [] }
   const streams = new Map() // request id → RunSSE's controller
   globalThis.fetch = async (url, init = {}) => {
@@ -115,7 +111,10 @@ function fakeAPI(base, { refuse, sseHttp, appendHttp, hangAppend } = {}) {
       const id = fields(Buffer.from(init.body).subarray(5))[0].data.toString()
       seen.sse.push({ id, type: h.get("content-type"), auth: h.get("authorization"), encoding: h.get("accept-encoding") })
       if (sseHttp) return httpError(sseHttp)
-      if (refuse) return new Response(end(JSON.stringify({ error: refuse })), { headers: { "content-type": "application/connect+proto" } })
+      if (refuse) return new Response(Buffer.concat([
+        ...(refuseAfterText ? [update(1, pb().str(1, "partial answer").done())] : []),
+        end(JSON.stringify({ error: refuse })),
+      ]), { headers: { "content-type": "application/connect+proto" } })
       return new Response(new ReadableStream({ start: (c) => streams.set(id, c) }), { headers: { "content-type": "application/connect+proto" } })
     }
     if (u === "https://api2.cursor.sh/aiserver.v1.BidiService/BidiAppend") {
@@ -171,17 +170,22 @@ test("a Run whose HTTP/2 connection is refused goes as RunSSE + BidiAppend over 
 })
 
 test("refused once, then a working HTTP/2 agent: the next Run goes over HTTP/2", async () => {
-  const port = await freePort()
-  const base = `http://127.0.0.1:${port}`
+  // the first Run is refused: nothing listens on this port
+  const refused = await freePort()
+  const base = `http://127.0.0.1:${refused}`
   const seen = fakeAPI(base)
-  const auth = fresh()
   h2Tries = 0
-  const a = await ask(auth, base)
+  const a = await ask(fresh(), base)
   expect(a.body.choices[0].message.content).toBe("hi")
   expect(seen.sse).toHaveLength(1)
-  const ag = await agent(port, "answer")
+  // the agent has a port of its own, and the next Run goes to it. A token of
+  // its own: the agent's address is asked once a token, so the second Run
+  // asks again and finds the agent's port.
+  const ag = await agent("answer")
+  const agentBase = `http://127.0.0.1:${ag.port}`
+  fakeAPI(agentBase)
   try {
-    const b = await ask(auth, base)
+    const b = await ask(fresh(), agentBase)
     expect(b.body.choices[0].message.content).toBe("hi")
     expect(h2Tries).toBe(2)
     expect(ag.runs).toBe(1)
@@ -193,9 +197,8 @@ test("refused once, then a working HTTP/2 agent: the next Run goes over HTTP/2",
 
 test("no head over HTTP/2 in time keeps the Runs after it on HTTP/1.1", async () => {
   H2.wait = 200
-  const port = await freePort()
-  const base = `http://127.0.0.1:${port}`
-  const ag = await agent(port, "stall")
+  const ag = await agent("stall")
+  const base = `http://127.0.0.1:${ag.port}`
   try {
     const seen = fakeAPI(base)
     const auth = fresh()
@@ -214,9 +217,8 @@ test("no head over HTTP/2 in time keeps the Runs after it on HTTP/1.1", async ()
 
 test("a region error over HTTP/1.1 sends the Run back to HTTP/2 at the region's agent host", async () => {
   H2.wait = 200
-  const port = await freePort()
-  const base = `http://127.0.0.1:${port}`
-  const ag = await agent(port, "stall")
+  const ag = await agent("stall")
+  const base = `http://127.0.0.1:${ag.port}`
   try {
     const auth = fresh()
     fakeAPI(base)
@@ -260,6 +262,31 @@ test("an error Cursor ends RunSSE with keeps its status", async () => {
   expect(r.body.error.message).toContain("Authentication error")
 })
 
+for (const stream of [false, true]) {
+  test(`a content refusal through RunSSE keeps the sign-in and fails the request (stream=${stream})`, async () => {
+    const base = `http://127.0.0.1:${await freePort()}`
+    const message = "Unauthorized request.: The provider refused to serve this request based on the content"
+    fakeAPI(base, { refuse: { code: "unauthenticated", message }, refuseAfterText: stream })
+    const hooks = await CursorAuthPlugin()
+    const auth = fresh()
+    const loader = await hooks.auth.loader(async () => auth)
+    const response = await loader.fetch(base + "/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "grok-4.7-fast", stream, messages: [{ role: "user", content: "hello" }] }),
+    })
+    expect(response.headers.get("X-Magpie-Sign-In")).toBe("kept")
+    if (stream) {
+      const text = await response.text()
+      const errors = text.split("\n").filter((line) => line.startsWith("data: {")).map((line) => JSON.parse(line.slice(6))).filter((event) => event.error)
+      expect(errors).toHaveLength(1)
+      expect(errors[0].error).toMatchObject({ code: 400, message })
+    } else {
+      expect(response.status).toBe(400)
+      expect((await response.json()).error.message).toBe(message)
+    }
+  })
+}
+
 const SIGNED_OUT = { code: "unauthenticated", message: "Error", details: [{ debug: { error: "ERROR_NOT_LOGGED_IN", details: { title: "Authentication error", detail: "If you are logged in, try logging out and back in." } } }] }
 
 // REFUSED_STREAM comes as an error on the stream; CANCEL (and NO_ERROR)
@@ -270,9 +297,8 @@ for (const [name, code] of [
 ]) {
   test(`a stream closed before its head (${name}) falls back at once, and the next Run tries HTTP/2 again`, async () => {
     H2.wait = 2000
-    const port = await freePort()
-    const base = `http://127.0.0.1:${port}`
-    const ag = await agent(port, "refuse", { code })
+    const ag = await agent("refuse", { code })
+    const base = `http://127.0.0.1:${ag.port}`
     try {
       const seen = fakeAPI(base)
       const auth = fresh()
@@ -369,13 +395,12 @@ test("appends go up numbered in order, up to H1.atOnce at a time, as cursor-agen
 
 test("a Run cancelled while HTTP/2 opens is not counted as HTTP/2 failing", async () => {
   H2.wait = 10_000
-  const port = await freePort()
-  const ag = await agent(port, "stall")
+  const ag = await agent("stall")
   try {
     const ac = new AbortController()
     setTimeout(() => ac.abort(), 50)
     const t = Date.now()
-    const o = await open(`http://127.0.0.1:${port}`, { "x-request-id": "r-2" }, ac.signal)
+    const o = await open(`http://127.0.0.1:${ag.port}`, { "x-request-id": "r-2" }, ac.signal)
     expect(o.error?.message).toContain("cancelled")
     expect(Date.now() - t).toBeLessThan(2000)
     expect(_internal.onH1()).toBe(false)
@@ -387,9 +412,8 @@ test("a Run cancelled while HTTP/2 opens is not counted as HTTP/2 failing", asyn
 test("Runs kept on HTTP/1.1 try HTTP/2 again once H2.retryAfter has passed", async () => {
   H2.wait = 200
   H2.retryAfter = 300
-  const port = await freePort()
-  const base = `http://127.0.0.1:${port}`
-  const ag = await agent(port, "stall")
+  const ag = await agent("stall")
+  const base = `http://127.0.0.1:${ag.port}`
   try {
     fakeAPI(base)
     const auth = fresh()
@@ -409,9 +433,8 @@ test("Runs kept on HTTP/1.1 try HTTP/2 again once H2.retryAfter has passed", asy
 })
 
 test("a region error on a Run that fell back for itself alone tries HTTP/2 again too", async () => {
-  const port = await freePort()
-  const base = `http://127.0.0.1:${port}`
-  const ag = await agent(port, "answer", { resets: 1 }) // the first stream refused: that Run alone falls back
+  const ag = await agent("answer", { resets: 1 })
+  const base = `http://127.0.0.1:${ag.port}` // the first stream refused: that Run alone falls back
   try {
     const seen = fakeAPI(base, { refuse: { code: "permission_denied", message: "This team is served in its region only" } })
     const r = await ask(fresh(), base)
@@ -423,3 +446,30 @@ test("a region error on a Run that fell back for itself alone tries HTTP/2 again
     ag.server.close()
   }
 })
+
+for (const http2Config of ["HTTP2_CONFIG_FORCE_ALL_DISABLED", "HTTP2_CONFIG_FORCE_BIDI_DISABLED", 1, 3]) {
+  test(`GetServerConfig http2Config=${http2Config} routes directly to HTTP/1.1 without trying HTTP/2`, async () => {
+    const ag = await agent("answer")
+    const base = `http://127.0.0.1:${ag.port}`
+    try {
+      const seen = fakeAPI(base)
+      const prevFetch = globalThis.fetch
+      globalThis.fetch = async (url, init) => {
+        if (String(url).endsWith("/aiserver.v1.ServerConfigService/GetServerConfig")) {
+          return Response.json({ agentUrlConfig: { agentUrl: base }, http2Config })
+        }
+        return prevFetch(url, init)
+      }
+      h2Tries = 0
+      const r = await ask(fresh(), base)
+      expect(r.status).toBe(200)
+      expect(r.body.choices[0].message.content).toBe("hi")
+      expect(h2Tries).toBe(0)
+      expect(ag.runs).toBe(0)
+      expect(seen.sse).toHaveLength(1)
+      expect(_internal.onH1()).toBe(false)
+    } finally {
+      ag.server.close()
+    }
+  })
+}
