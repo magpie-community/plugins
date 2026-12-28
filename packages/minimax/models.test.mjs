@@ -142,6 +142,22 @@ test("when the list can't be had, the built-in one is given back as it came", as
   expect(await hooks.provider.models(p, { auth: undefined })).toBe(p.models)
 })
 
+// A spent sign-in is auth.refresh's to report: magpie calls it first for each
+// account and keeps the account marked from it. Asking that account for the
+// models still answers, with the built-in list, instead of failing the
+// provider's whole list for one account of a rotating pool.
+test("a signed-out account gives the built-in list back; auth.refresh still says it expired", async () => {
+  f = fakeMiniMax()
+  f.route("POST /oauth2/token", () => json({ error: "invalid_grant", error_description: "refresh token already used" }, 400))
+  f.route("GET /mavis/api/v1/models", () => json({ error: "unauthorized" }, 401))
+  const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
+  const p = await given(hooks)
+  const spent = { type: "oauth", access: "old", refresh: "spent", expires: Date.now() - 1 }
+  expect(await hooks.provider.models(p, { auth: spent })).toBe(p.models)
+  const e = await hooks.auth.refresh({ ...spent, expires: Date.now() + 60_000 }).catch((e) => e)
+  expect(e.signIn).toBe("expired")
+})
+
 // MiniMax Code's model config as it answered on 2026-12-15 (no account
 // asked, the China site): DeepSeek-Flash and M4 at 400,000 with
 // context_window_options [400000, 1000000], 1M at higher usage. magpie

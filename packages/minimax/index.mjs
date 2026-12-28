@@ -1544,8 +1544,14 @@ function makePlugin(site) {
             const ms = await liveModels(site, a.access)
             if (!ms.length) return provider.models
             return withMediaModels(Object.fromEntries(ms.map((m) => [m.id, modelOf(site, provider, m, host)])), site, provider)
-          } catch (e) {
-            if (e instanceof SignInExpired) throw e
+          } catch {
+            // A spent sign-in is magpie's to know from auth.refresh, which it
+            // calls first for every account and which answers signIn
+            // "expired"; the account stays marked. Listing the models of one
+            // such account must not fail the provider's whole list: magpie
+            // asks each account of a rotating pool and logs a throw here as
+            // the provider's own error. The built-in list is what it reads
+            // as the fallback, as it does for any other failure.
             return provider.models
           }
         },
