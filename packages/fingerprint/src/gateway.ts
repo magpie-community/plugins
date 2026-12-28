@@ -65,7 +65,7 @@ export class Gateway {
     };
     const models = (data.data || [])
       .filter((m) => {
-        if (typeof m.id !== 'string' || !m.id.includes('/') || m.id.startsWith('group/'))
+        if (typeof m.id !== 'string' || !m.id || m.id.startsWith('group/'))
           return false;
         if (/^(embedding|image|audio)(_|$)/.test(m.type || '')) return false;
         if (Array.isArray(m.modalities?.output) && !m.modalities.output.includes('text'))
@@ -82,7 +82,10 @@ export class Gateway {
       .map((m) => ({
         id: m.id,
         name: String(m.display_name || m.name || m.id),
-        provider: m.id.split('/')[0],
+        // Some Magpie catalogs expose an alias without the provider prefix.
+        // Keep the provider/model convention when it is present, and group
+        // provider-less entries under the gateway itself.
+        provider: m.id.includes('/') ? m.id.split('/')[0] : 'magpie',
         efforts: (Array.isArray(m.reasoning_levels)
           ? m.reasoning_levels
           : (m.supported_reasoning_levels || []).map((v: any) => v.effort)

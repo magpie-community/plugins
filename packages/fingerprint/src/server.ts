@@ -276,9 +276,12 @@ export async function startServer(input: Options = {}) {
         });
         provenance.provider = decodeHeaderValue(upstream.headers.get('X-Magpie-Provider'));
         provenance.model = decodeHeaderValue(upstream.headers.get('X-Magpie-Model'));
+        const expectedProvider = result.target.model.includes('/')
+          ? result.target.model.split('/')[0]
+          : undefined;
         provenance.mismatch = !!(
           (provenance.model && provenance.model !== result.target.model) ||
-          (provenance.provider && provenance.provider !== result.target.model.split('/')[0])
+          (provenance.provider && expectedProvider && provenance.provider !== expectedProvider)
         );
         if (!upstream.ok || !upstream.body) {
           await upstream.body?.cancel();
