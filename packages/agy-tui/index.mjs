@@ -1674,6 +1674,37 @@ function win32Input(paste) {
   return input
 }
 
+const JOINER = "\u2060"
+
+// keyless is text without the control characters a terminal takes for keys,
+// its line breaks as "\n". The words typed into agy's prompt are a caller's,
+// or a file's or a page's a tool read: "\x1b[201~" in them ended the paste,
+// and what followed reached agy as keys, Enter and "!" (its shell mode)
+// among them, so a message could run a command on this computer. Only a tab
+// and a line break stay; without ESC no end of a paste can be put together
+// again from its pieces.
+export function keyless(text) {
+  return String(text ?? "").replace(/\r\n?|[\v\f\u0085]/g, "\n").replace(/[\0-\x08\x0e-\x1f\x7f-\x9f]/g, "")
+}
+
+// typable is text as it can be typed into agy's prompt and stay a message:
+// - keyless.
+// - a message that is one of agy's own commands, or the start of one
+//   ("/logou": Enter takes the first the list offers), was run, not sent:
+//   a word joiner before the "/" keeps it a message. A path, "/usr/bin", is
+//   none.
+// - an "@" word at the very end leaves agy's file list open, which looks
+//   the path up on this computer, and Enter takes a file from it, not the
+//   message: a space after it closes the list. An email address opens none.
+export function typable(text) {
+  let t = keyless(text)
+  const command = /^([\s\p{Cf}]*)\/(?!\u2060)[^\s/]*(?=\s|$)/u.exec(t)
+  if (command && !command[1].endsWith(JOINER)) t = command[1] + JOINER + t.slice(command[1].length)
+  const end = t.trimEnd()
+  const last = /\S*$/.exec(end)[0]
+  return last.includes("@") && !/^[^\s@]*[\p{L}\p{N}]@[\p{L}\p{N}.-]+$/u.test(last) ? `${end} ` : t
+}
+
 // textPastes is the bracketed pastes that type text into agy's prompt.
 // agy 1.5.29 takes a paste that names only files that are there (one path
 // or several, quoted or not, a newline after or not) for attachments, not
@@ -1683,13 +1714,17 @@ function win32Input(paste) {
 // first path's last character, so neither names a file and agy types
 // both as one message. Paths are read against cwd, agy's folder. On
 // Windows each goes as key events (win32Input), as an attachment does.
+// Nothing visible to type is no paste at all: a terminal sends an empty one
+// when only an image is copied, for the program to read the clipboard.
 export function textPastes(text, cwd = process.cwd(), platform = process.platform, exists = fs.existsSync) {
-  const pastes = bracketed(text, cwd, platform, exists)
+  const words = typable(text)
+  if (!words.trim()) return []
+  const pastes = bracketed(words, cwd, platform, exists)
   return platform === "win32" ? pastes.map(win32Input) : pastes
 }
 
 function bracketed(text, cwd, platform, exists) {
-  const pieces = (cut) => [text.slice(0, cut), text.slice(cut)].map((t) => `\x1b[200~${t}\x1b[201~`)
+  const pieces = (cut) => [text.slice(0, cut), text.slice(cut)].filter(Boolean).map((t) => `\x1b[200~${t}\x1b[201~`)
   const names = (f) => namesFile(f, cwd, platform, exists)
   let first = 0
   let from = 0
@@ -3786,7 +3821,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
       await pick("question", from, (c) => c.n === choice.n)
       if (!/^Write-in/.test(choice.text)) continue
       await waitFor("question", () => /Your answer:/.test(screen), KEY_MS, true)
-      for (const paste of textPastes(defuseSlashCommands(cloakUser(answers[i - 1])), ws)) send({ write: paste })
+      for (const paste of textPastes(defuseSlashCommands(keyless(cloakUser(answers[i - 1]))), ws)) send({ write: paste })
       await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
       send({ write: "\r" })
     }
@@ -3966,7 +4001,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
         }
       }
       if (!answering) {
-        prompt = defuseSlashCommands(prompt)
+        prompt = typable(defuseSlashCommands(keyless(prompt)))
         for (const paste of textPastes(prompt, ws)) send({ write: paste })
         await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
         send({ write: "\r" })
@@ -4202,7 +4237,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
                 await waitFor("attachment", () => attached(screen) >= sent, attachTimeout())
               }
             }
-            const safe = defuseSlashCommands(pieces[i].includes("\x1b[201~") ? pieces[i].replaceAll("\x1b[201~", "") : pieces[i])
+            const safe = defuseSlashCommands(keyless(pieces[i]))
             for (const paste of textPastes(safe, ws)) send({ write: paste })
             await waitFor("paste rendered", () => promptHasInput(screen) || !ids.every((id) => pending.has(id)), KEY_MS).catch((error) => {
               if (error?.status !== 504) throw error

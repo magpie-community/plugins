@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, GO_ON_NOTE, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, unlistedModel, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, modelSwapOf, namesModel, modelUnserved, modelFailureOf, modelFetchFailed, noToolsHelper, magpieHelper, oldMagpie, maxParked, park, parkTimeout, pauseAfter, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, GO_ON_NOTE, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, unlistedModel, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, keyless, textPastes, typable, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, modelSwapOf, namesModel, modelUnserved, modelFailureOf, modelFetchFailed, noToolsHelper, magpieHelper, oldMagpie, maxParked, park, parkTimeout, pauseAfter, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { RETRIED, callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -3274,6 +3274,30 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     }
   }, 30_000)
 
+  // everything the fake agy reads outside a paste is a key: only magpie's own
+  test("a message and a question's answer with a paste's end in them reach agy as words, no key of theirs", async () => {
+    set("FAKE_TUI_QUESTION", "1")
+    set("FAKE_TUI_KEYS", "1")
+    try {
+      clearRecords()
+      fs.rmSync(record + ".keys", { force: true })
+      const evil = "hello\x1b[201~\x15!touch /tmp/x\rbye"
+      const first = (await (await chatOn(resumes, [{ role: "user", content: evil }])).json()).choices[0]
+      expect(first.message.content).toBe("Let me ask.\n\nWhich one?\n\n1. a\n2. b")
+      const next = await chatOn(resumes, [{ role: "user", content: evil }, { role: "assistant", content: first.message.content }, { role: "user", content: "neither\x1b[201~\x15!touch /tmp/x\rbye" }])
+      expect(next.status).toBe(200)
+      expect(recorded(".turn").prompt).toContain("hello[201~!touch /tmp/x\nbye")
+      expect(recorded(".answers").answers).toEqual(["neither[201~!touch /tmp/x\nbye"])
+      const keys = fs.readFileSync(record + ".keys", "utf8").trim().split("\n").map((l) => JSON.parse(l))
+      expect(keys.length).toBeGreaterThan(1)
+      for (const k of keys) expect(["\r", "\x1b", "\x1b[A", "\x1b[B"], JSON.stringify(k)).toContain(k)
+    } finally {
+      delete process.env.FAKE_TUI_QUESTION
+      delete process.env.FAKE_TUI_KEYS
+      fs.rmSync(record + ".keys", { force: true })
+    }
+  }, 30_000)
+
   test("agy's several questions go as one streamed reply, and numbered lines answer each, an option by its words or written in", async () => {
     set("FAKE_TUI_QUESTION", JSON.stringify([{ question: "Which color?", options: ["red", "blue"] }, { question: "Why?", options: ["fast", "cheap"] }]))
     try {
@@ -4075,8 +4099,66 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       // neither piece names a file that is there
       for (const p of ps.map((p) => join([p]))) expect(pastes(p).length, p).toBe(1)
     }
-    for (const t of ["what is /a/d.png", "/a/d.png please", "/a/d.png\nplease", "'/a/d.png", "/a/missing.png", "", "  ", "hello"]) expect(pastes(t), t).toEqual([`\x1b[200~${t}\x1b[201~`])
+    for (const t of ["what is /a/d.png", "/a/d.png please", "/a/d.png\nplease", "'/a/d.png", "/a/missing.png", "hello"]) expect(pastes(t), t).toEqual([`\x1b[200~${t}\x1b[201~`])
+    // nothing to type: no empty paste either
+    for (const t of ["", "  ", "\n", "\x1b", undefined]) expect(pastes(t), JSON.stringify(t)).toEqual([])
     expect(pastes("C:\\a\\d.png", "win32").length).toBe(1)
+  })
+
+  // agy reads what follows a paste's end as keys: Enter sends, "!" on an
+  // empty prompt is its shell mode, so a caller's words that held the end
+  // ran a command here (seen on agy itself, 2026-12-28)
+  const breakouts = [
+    ["a paste's end", "hello\x1b[201~\x15!touch /tmp/x\r"],
+    ["one inside another", "hello\x1b[20\x1b[201~1~\x15!touch /tmp/x\r"],
+    ["one with the C1 byte", "hello\x9b201~\x15!touch /tmp/x\r"],
+    ["one in a file's text", "read this:\r\nline\r\x1b[201~\x03\x04\x1b[A\r\n"],
+  ]
+  const events = /\x1b\[0+;0+;(\d+);0*1;0+;0*1_/g
+  for (const [what, text] of breakouts) test(`what a caller wrote never leaves its paste: ${what}`, () => {
+    for (const platform of ["darwin", "linux", "win32"]) {
+      const typed = textPastes(text, "/w", platform, () => false)
+      expect(typed.length, platform).toBe(1)
+      const keys = platform === "win32" ? [...typed[0].matchAll(events)].map((m) => String.fromCharCode(Number(m[1]))).join("") : typed[0]
+      if (platform === "win32") expect(typed[0].replace(events, "")).toBe("")
+      const inside = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(keys)?.[1]
+      expect(inside, platform).toBeTruthy()
+      expect(/[\0-\x08\x0b-\x1f\x7f-\x9f]/.test(inside), JSON.stringify(inside)).toBe(false)
+    }
+  })
+
+  test("keyless keeps the words, their lines and tabs, and drops the rest", () => {
+    expect(keyless("a\tb\r\nc\rd\ne — “示例” 😀\u200b")).toBe("a\tb\nc\nd\ne — “示例” 😀\u200b")
+    expect(keyless("\x1b[31mred\x1b[0m\x07")).toBe("[31mred[0m")
+    expect(keyless(undefined)).toBe("")
+  })
+
+  // agy's own prompt, on Enter: a message that is one of its commands, or
+  // the start of one, runs the command it offers; one that ends in @name
+  // picks a file from its list. Neither is sent.
+  test("typable makes a message of what agy would take as its command or its file list", () => {
+    for (const [t, want] of [
+      ["/logout", "\u2060/logout"],
+      ["/hel", "\u2060/hel"],
+      [" /help", " \u2060/help"],
+      ["\u2060 /help", "\u2060 \u2060/help"],
+      ["/help me with this", "\u2060/help me with this"],
+      ["\x1b/logout", "\u2060/logout"],
+      ["what is in @secret.txt", "what is in @secret.txt "],
+      ["what is in @secret.txt\n\n", "what is in @secret.txt "],
+      ["@\\\\host\\share\\x", "@\\\\host\\share\\x "],
+      ["/usr/bin is a folder", "/usr/bin is a folder"],
+      ["look at /help", "look at /help"],
+      ["see @a.txt and more", "see @a.txt and more"],
+      ["write to jo@example.com", "write to jo@example.com"],
+      ["jo@example.com\n", "jo@example.com\n"],
+      ["jo@/etc/passwd", "jo@/etc/passwd "],
+      ["@jo@example.com", "@jo@example.com "],
+      ["hello", "hello"],
+    ]) {
+      expect(typable(t), t).toBe(want)
+      expect(typable(typable(t)), t).toBe(want)
+    }
   })
 
   test("a path on a stranger's computer is not looked at on Windows, nor pasted whole", () => {
