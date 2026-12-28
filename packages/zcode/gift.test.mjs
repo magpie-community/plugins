@@ -532,6 +532,26 @@ test("a -Trial pick with no gift and nothing held says only that there is none",
   expect(sent).toHaveLength(0)
 })
 
+// plugins#3028: the balance read failed while the account still had 66% of
+// its weekend pack, and the 400 that followed rested it for 15 minutes. A
+// read that failed is unknown, not "no quota": asked again, not rested.
+test("a -Trial pick whose balance read fails is asked again instead of rested", async () => {
+  _internal.unclaimedSeen.clear()
+  const base = globalThis.fetch
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.pathname === "/api/v1/zcode-plan/billing/balance") return new Response("", { status: 500 })
+    return base(input, init)
+  }
+  const res = await send("GLM-5.3-Flash-Trial")
+  expect(res.status).toBe(503)
+  const { error } = await res.json()
+  expect(error.message).toContain("could not read this account's gifts")
+  expect(error.message).toContain("GLM-5.3-Flash-Trial")
+  expect(error.message).not.toContain("no active limited quota")
+  expect(sent).toHaveLength(0)
+})
+
 test("a -Trial pick whose feed doesn't read says only that there is none, and asks the feed again", async () => {
   balance = { server_time: now, plans: [], balances: [] }
   _internal.unclaimedSeen.clear()
