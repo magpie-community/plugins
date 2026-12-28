@@ -150,7 +150,7 @@ rate), shown as `DeepSeek-V4.1-Flash-1017`, not folded into `DeepSeek-V4.1-Flash
   ("CodeArts queued the request; try again in 20s"), and magpie asks the next.
 - Chats always go upstream as streams — CodeArts meters only streamed answers — and are folded
   back into one `chat.completion` when the caller asked for JSON.
-- Per-request credits (`officialCredit: true`, off by default): every chat turn already sends a `user-msg-id` (`msg_...`) header, which is
+- Per-request credits (off by default; switch it on in the provider's editor **Plugins › Options** as *Per-request official credits*, or set `officialCredit: true` in the options JSON): every chat turn already sends a `user-msg-id` (`msg_...`) header, which is
   the request id CodeArts' own 使用明细 lists. Once a reply finishes, the plugin asks the official
   `GET {snap}/v1/ops/credit/usage?id=<user-msg-id>&type=msg` (signed with the account's AK/SK,
   unsigned `Agent-Type: PromptCenter`) and writes the official `creditCost` into the reply's
@@ -345,7 +345,7 @@ for OfficeAce under **Settings → Usage → Plugins**.
 | `retryDelays` | `[2000,4000,6000,8000,10000]` | retry waits in ms (the last repeats) |
 | `queueBudgetMs` | `300000` | how long to wait in the gateway's queue |
 | `thinking` | `true` | `false` stops adding `thinking: { type: "enabled" }` |
-| `officialCredit` | `false` | `true` fills `usage.credit` from the official per-request credit endpoint; every turn then ends a few seconds later (at most `creditBudgetMs`) |
+| `officialCredit` | `false` | `true` fills `usage.credit` from the official per-request credit endpoint; also offered as the provider editor's *Per-request official credits* switch. Every turn then ends a few seconds later (at most `creditBudgetMs`) |
 | `creditBudgetMs` | `8000` | how long the trailing `usage` / `[DONE]` events wait for the official credit read before going out untouched |
 | `creditIntervalsMs` | `[1200,1800,2500,3000]` | retry waits in ms while the official usage record is not billed yet (spaced to stay well under the gateway's AK rate limit) |
 
@@ -456,7 +456,7 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   日期取自服务端活动列表的 `extra.endTime`，代码里没有写死，活动结束后自然不再领取；
   当天已在客户端等处领过的，返回 `done` 并带上活动列表里写的当日积分（`benefitAmount`），卡片照样显示领到多少，
   在 **设置 → 用量 → Plugins** 打开「每日自动签到」即可。
-- **逐请求官方积分（写进 `usage.credit`，默认关闭，`officialCredit: true` 打开）**：CodeArts 聊天本就在每个回合带上 `user-msg-id`（`msg_...`）请求头，
+- **逐请求官方积分（写进 `usage.credit`，默认关闭；在插件编辑页「选项」里打开「逐请求官方积分」开关，或在选项 JSON 里设 `officialCredit: true`）**：CodeArts 聊天本就在每个回合带上 `user-msg-id`（`msg_...`）请求头，
   它正是官方「套餐与用量 → 使用明细」里那列请求 id。回复流结束后，插件用账号自己的 STS AK/SK 签名调用官方
   `GET {snap}/v1/ops/credit/usage?id=<user-msg-id>&type=msg`（另带不签名的 `Agent-Type: PromptCenter`；不要 Cookie），
   把返回的官方 `creditCost` 写进响应的 `usage.credit`——magpie 原生「设置 → 用量 → 请求」页的积分列读的就是这个字段
