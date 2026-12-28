@@ -40,6 +40,19 @@ export function packageOf(npm) {
   return `aisdk:${name}`
 }
 
+// withSettings is an SDK's language model that reads a request's settings (a
+// variant's reasoningEffort, say) under key. 2.x files them under the SDK
+// package's name, which with the version packageOf gives it
+// (openai-compatible@2.0.41) is a key no SDK reads, so they were dropped.
+function withSettings(language, key) {
+  const keyed = (o) => {
+    if (!o.providerOptions) return o
+    const entries = Object.entries(o.providerOptions).map(([k, v]) => [k.includes("@") ? key : k, v])
+    return { ...o, providerOptions: Object.fromEntries(entries) }
+  }
+  return Object.assign(Object.create(language), { doStream: (o) => language.doStream(keyed(o)) })
+}
+
 // The plugins a 1.x module exports, as magpie's host and OpenCode 1.x read
 // them: a default {server} is the one plugin, else every function export
 // and every {server} object.
@@ -500,6 +513,20 @@ async function setupPlugin(ctx, fn, live) {
       { providerID: id },
     )
   }
+
+  // each model whose SDK package has a version: its settings under the key
+  // the SDK reads, openai-compatible's own being the provider's name
+  for (const id of listed)
+    await ctx.aisdk.hook(
+      "language",
+      (evt) => {
+        const sdk = /@ai-sdk\/([^/@]+)@/.exec(evt.model.package)?.[1]
+        if (!sdk) return
+        const language = evt.language ?? evt.sdk.languageModel(evt.model.modelID ?? evt.model.id)
+        evt.language = withSettings(language, sdk === "openai-compatible" ? language.providerOptionsName : sdk)
+      },
+      { providerID: id },
+    )
 
   // refresh reads the account's own list after a sign-in or a switch
   const listID = hooks.provider?.id ? String(hooks.provider.id) : undefined

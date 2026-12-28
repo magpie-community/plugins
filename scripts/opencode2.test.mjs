@@ -291,6 +291,38 @@ test("wrapFetch preserves Request.method and Request.signal when init.body overr
   expect(seen[1].body).toBe("b")
 })
 
+// 2.x names a request's settings by the SDK package, version and all
+// (openai-compatible@2.0.41), a key no SDK reads: every effort of Cursor's
+// Opus 5.6 ran at its default, high
+test("a variant's settings reach the SDK under the key it reads", async () => {
+  const { setup } = await import(join(packages, "cursor", "opencode2.mjs"))
+  const f = fakeContext()
+  const stop = await setup(f.ctx, {
+    P: async () => ({
+      config: async (cfg) => {
+        cfg.provider.acme = { npm: "@ai-sdk/openai-compatible", models: { m: {}, claude: { provider: { npm: "@ai-sdk/anthropic" } } } }
+      },
+    }),
+  })
+  const { info, models } = f.providers()[0]
+  const hook = f.hooks.find((h) => h.name === "language" && h.filter.providerID === "acme")
+  const asked = async (id, providerOptions) => {
+    const model = { package: info.package, ...models.find((m) => m.id === id) }
+    const seen = []
+    const evt = { model, options: {}, sdk: { languageModel: (modelId) => ({ modelId, providerOptionsName: "acme", doStream: async (o) => seen.push(o) }) } }
+    await hook.fn(evt)
+    expect(evt.language.modelId).toBe(id)
+    await evt.language.doStream({ prompt: [], providerOptions })
+    return seen[0]
+  }
+  expect(await asked("m", { "openai-compatible@2.0.41": { reasoningEffort: "medium" } })).toEqual({ prompt: [], providerOptions: { acme: { reasoningEffort: "medium" } } })
+  expect((await asked("claude", { "anthropic@ai-v6": { effort: "low" } })).providerOptions).toEqual({ anthropic: { effort: "low" } })
+  // a key that is right already, and a request with no settings, stay
+  expect((await asked("m", { acme: { reasoningEffort: "low" } })).providerOptions).toEqual({ acme: { reasoningEffort: "low" } })
+  expect((await asked("m", undefined)).providerOptions).toBeUndefined()
+  stop()
+})
+
 test("a 1.x code sign-in is a 2.x code sign-in", async () => {
   const { setup } = await import(join(packages, "trae", "opencode2.mjs"))
   const f = fakeContext()
