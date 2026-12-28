@@ -1,29 +1,38 @@
 # TRAE-OAuth
 
-Trae CN / Trae Global as a provider for [Magpie](https://github.com/yetone/magpie) (and OpenCode).
+Trae CN / Trae Global provider plugin for [Magpie](https://github.com/yetone/magpie) and OpenCode (`trae-oauth`, v0.3.0).
 
-npm package: `trae-oauth`. A fork of [`@magpie-community/opencode-trae-auth`](https://github.com/magpie-community/plugins/tree/main/packages/trae) 0.2.97. I made it because on Dec 26, 2026 Trae CN started answering every request from outside its own client with `403 4011 access_rejected [U002]`, and upstream decided not to carry the workarounds. The fixes are small, so here they are.
+Built on [`@magpie-community/opencode-trae-auth`](https://github.com/magpie-community/plugins/tree/main/packages/trae) (MIT). Uses Trae CN's official encrypted V5 channel (`/api/agent/v5/generate` on `api5-normal.mchost.guru`) with large-context `mode_type=2`, lossless routing-group overflow, billing settlement backfill, and hardened agent-v3 fallback.
 
-Unofficial. Not reviewed by magpie. It works as of 2026-12-27 and will probably break again the next time Trae changes something.
+## Architecture & Capabilities
 
-## What was wrong
+- **Official Encrypted V5 Primary Channel (No Spoofed Risk Headers)**
+  - Consumer Trae CN preset requests go through `POST /api/agent/v5/generate` with AES-256-GCM body sealing and Trae CN 3.4.44 (`20261222`) version headers. No `X-Helios`, `X-Medusa`, or `X-Neptune` headers are sent on `/api/agent/v5/generate` (image turns still upload via `agentv3.mjs:uploadImage` to `/api/ide/v1/get_resource_upload_url`).
+  - Enterprise Trae CN seats (`console.enterprise.trae.cn`), enterprise built-in models (`config_source=2`), and Trae Global stay on their native paths and billing pools.
+- **Large Context via `mode_type=2` + Lossless `400 context_length_exceeded` Overflow**
+  - Sets `run_context.agent.mode_type = 2` (same unit credit cost as `mode_type = 0`, with automatic per-`(model, function)` downgrade to `mode_type = 0` and 1-hour TTL cache if a model rejects it).
+  - Keeps `variables.input` and `variables.raw_input` empty on V5 and holds `current_time` to `00:00:00` of the Beijing date for stable KV-cache prefixes.
+  - Prompts up to **1,450,000 UTF-8 bytes** ride directly in `user_message.messages[0].text_content`. Prompts between **1.45 MB and 3.8 MB** automatically offload the system + earlier conversation prefix into `variables.environment_context` while keeping the active turn (and any active images) in `user_message`, bypassing Trae's 1.5 MB `4044` single-message gate and reaching **~650k+ tokens** (both English and Chinese) with full KV-cache hits. Requests past **3,800,000 bytes**—or server `4026`/`4044` responses—return HTTP `400` (`type: "invalid_request_error"`, `code: "context_length_exceeded"`) so Magpie routing groups fail over cleanly without cooling down Trae CN accounts.
+- **Tool Calling, Sub-Agent Protection & Reasoning Continuation**
+  - Handles V5 `ToolSearch → DeferExecuteTool` continuation rounds with nested argument deep-merge (preserving repeated short deltas such as `\n\n`), keyword-filtered tool search, and `declaredCall` mapping for Trae's `Task` to a client's unique sub-agent tool (returning `trae_task_unavailable` instead of looping on raw `Task` when the client has no sub-agent tool).
+  - Recovers router-rejected direct client tool calls (when Trae V5 suppresses `tool_call_delta` and writes `"Tool's name X is not available in given tool list"` into `event: history`) directly from the round's final assistant history message with zero extra round-trips, falls back to server-assembled history arguments when `DeferExecuteTool` deltas break, and retries unrecoverable/undeclared rejections in-context (up to 2 rounds) instead of silently ending with `finish_reason: "stop"`.
+  - Continues reasoning-only rounds on the same `context_id` + `history_id_list` (up to 3 rounds) with a buffered prefix deduper and per-round header/stream stall timeouts (`V5_STALL`).
+- **Billing & Prompt-Cache Settlement**
+  - Reads settled `credits` and `cache_read_token` from `/api/v1/commercial/get_session_usage` keyed by `turn.user_message_id`, populating `usage.credit`, `usage.credits`, and `usage.prompt_tokens_details.cached_tokens`.
+- **Hardening & Emergency Fallback**
+  - 4 MB UTF-8 line and event cap on both V5 and legacy SSE parsers; non-blocking reader cancel on stall/abort; enterprise direct endpoints restricted to `https:` (or loopback `http:`); diagnostic logs written to `~/.config/trae-oauth/diag.jsonl` on abnormal tool drops.
+  - Retains the hardened agent-v3 fallback (`agentv3.mjs`) for `TRAE_TRANSPORT=v3` or endpoints that return 404 on V5.
 
-Every trae-cn model failed with:
+## Configuration (Environment Variables)
 
-```
-HTTP 403 {"code":4011,"message":"access_rejected [U002]"}
-```
-
-The accounts were fine, the official Trae app still talked, signing in again didn't help. Digging through the agent-v3 wire protocol turned up a handful of gates that all return the same 4011:
-
-- `create_agent_task` wants a reasonably long `available_tool_list`. Send an empty one and you get 4011. This plugin sent `[]`. It now pads the list to 16 entries and throws away any call to a placeholder name on the way back, so the client never sees a tool it didn't declare.
-- `user_input` (the JSON field, not the prompt text) has a ~1 MiB ceiling. The old body put the whole prompt there twice, once in `query` and once in `text_content`, which made it look like a 512 KiB prompt limit. It isn't: the model reads `render_context.variables.raw_input`, which takes the full prompt (tried up to 4 MB). So the full prompt stays there, and `user_input` keeps a head+tail excerpt clamped under 950 KB.
-- Requests over 3.8 MB of prompt text get a local `400 context_length_exceeded` instead. Magpie understands that as an overflow, sends the request to another member of the routing group, and doesn't put the account in the 30-minute penalty box. Before, the oversized request got 4011, the plugin reported it as a rate limit, and both trae-cn accounts went to sleep for half an hour.
-- The plugin also sends client-shaped `X-Helios` / `X-Medusa` headers and reports itself as client 3.4.44.
-- A turn that ends empty or gets cut early is retried (up to twice) while nothing has been emitted yet. `turn_cut_early` no longer counts as an account refusal.
-- Small hardening: SSE lines capped at 4 MB, enterprise direct endpoints only over https, `uiPromptOf` won't slice a UTF-8 character in half.
-
-If you want the measurements, the audit notes and the stuff I knowingly left alone, they're in [`CHANGELOG-own.md`](CHANGELOG-own.md). The diff against 0.2.97 is [`patches.diff`](patches.diff). Upstream's own docs are kept as [`UPSTREAM-README.md`](UPSTREAM-README.md).
+| Variable | Default | Behavior |
+|---|---|---|
+| `TRAE_V5_OVERFLOW` | `error` | `error`: keep full history up to `MAGPIE_TRAE_V5_MAX_BYTES` and return `400 context_length_exceeded` above it. `clip`: trim oldest turns / head text instead of rejecting. |
+| `MAGPIE_TRAE_V5_MAX_BYTES` | `3800000` | Total UTF-8 byte ceiling for V5 prompts (above 1,450,000 bytes the earlier prefix automatically offloads to `variables.environment_context`, avoiding `4044`). |
+| `MAGPIE_TRAE_V5_INPUT_TOKENS` | *(unset)* | Optional token cap when clipping; setting a positive value switches overflow handling to `clip`. |
+| `TRAE_V5_MODE_TYPE` | `2` | Default `run_context.agent.mode_type` (`2` for Max window, `0` for standard window). |
+| `MAGPIE_TRAE_V5_STALL_MS` | `120000` | Max stream no-progress wait and continuation header/stream timeout (ms) before returning `400 V5_STALL` (initial Round 0 headers use `askTrae`'s `streamHead`). |
+| `TRAE_TRANSPORT` | *(v5)* | Set to `v3` to route consumer Trae CN requests directly through `agentv3.mjs` (3.8 MB prompt limit). |
 
 ## Install
 
@@ -31,39 +40,42 @@ If you want the measurements, the audit notes and the stuff I knowingly left alo
 magpie plugin rm @magpie-community/opencode-trae-auth@latest
 
 # pick one
-magpie plugin add github:mojingjing-git/Trae-Oauth
+magpie plugin add github:mojingjing-git/TRAE-OAuth
 # magpie plugin add trae-oauth      (npm, once published)
 # magpie plugin add F:\path\to\this\folder      (local checkout)
 ```
 
-Your existing sign-ins are reused, no need to log in again. Restart Magpie. Then tick the models you want under Trae CN and call them as `trae-cn/<model>`, or put `trae-cn/<model>` in a routing group with your other providers.
+Existing `trae-cn` / `trae-global` accounts in `~/.config/magpie/plugin-auth.json` are reused directly. Restart Magpie after installing or updating.
 
-One thing worth knowing: the `contexts` value in `providers.json` is in tokens, while Trae's `user_input` gate is in bytes. If you want everything to stay on Trae, keep the context around 100k tokens; if you leave it at 512k, the occasional giant request just overflows to another group member.
+## Testing
 
-## Things that might bite you
-
-- These are protocol compatibility hacks, not magic. If Trae tightens the checks, this stops working.
-- Fake `X-Helios` / `X-Medusa` headers are exactly what upstream didn't want to merge, since they stand in for a signature the desktop client produces. Use your own judgement and your account's terms.
-- Tested on Trae CN, Magpie 0.1.7771, Windows, mostly `deepseek-v4.1-flash-*`. Trae Global is upstream code with only the SSE cap applied.
-- Performance: there is a known quadratic path in the streamed-text tool parser (`TextTools.push`). It only matters for very long tool calls written as plain text; nothing else in the hot path is slow.
+```sh
+node --check v5bridge.mjs agentv3.mjs index.mjs opencode.mjs opencode2.mjs
+bun test v5bridge.test.mjs
+```
 
 ## Credits
 
-MIT. Based on [`magpie-community/plugins`](https://github.com/magpie-community/plugins) `packages/trae`, © 2026 magpie-community contributors, which ports parts of [`shuishuipingan/trae2api-hub`](https://github.com/shuishuipingan/trae2api-hub). See [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+MIT. Based on [`magpie-community/plugins`](https://github.com/magpie-community/plugins) `packages/trae`, © 2026 magpie-community contributors, which ports parts of [`shuishuipingan/trae2api-hub`](https://github.com/shuishuipingan/trae2api-hub). See [`LICENSE`](LICENSE), [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), and [`UPSTREAM-README.md`](UPSTREAM-README.md).
 
 ---
 
-## 中文
+## 中文说明
 
-Magpie 的 Trae CN / Trae Global 供应商，基于社区版 `@magpie-community/opencode-trae-auth@0.2.97` 的自维护 fork。
+`trae-oauth`（`0.3.0`）是面向 [Magpie](https://github.com/yetone/magpie) 与 OpenCode 的 Trae CN / Trae Global 供应商插件，默认通过 Trae CN 3.4.44 官方加密 V5 通道（`api5-normal.mchost.guru/api/agent/v5/generate`）提供服务。
 
-起因是 2026-12-26 起 Trae CN 对所有非官方客户端请求一律返回 `403 4011 access_rejected [U002]`，社区版后来虽然补了客户端头，但请求仍然会撞别的东西。这个版本修了这些：
+### 当前架构特性
 
-- `available_tool_list` 太短会被拒：现在补到 16 项，同时把占位名放回响应前过滤掉，不会把不存在的工具调用甩给 Codex。
-- `user_input` 的 JSON 超过约 1 MiB 会 4011：以前 prompt 在那儿放了两份，看起来像 512 KiB 的文本上限。实际上模型读的是 `render_context.variables`，单独放全文 4 MB 都能过。现在完整 prompt 放那里，`user_input` 只留头尾截断版（序列化后 ≤ 950 KB）。
-- 提示词超过 3.8 MB 时本地直接回 `400 context_length_exceeded`，Magpie 会按 overflow 切到路由组里别的供应商，不再把 trae-cn 冷却 30 分钟。
-- 补 `X-Helios` / `X-Medusa` 等客户端头，修空回合/断流重试，给 SSE 加 4 MB 上限，企业直连只允许 https。
+- **官方加密 V5 主通道**：个人版 Trae CN 预设模型默认走加密 V5，`/api/agent/v5/generate` 不发送 `X-Helios` / `X-Medusa` / `X-Neptune` 风控头（带图回合的图片上传沿用 `agentv3.mjs:uploadImage`）；企业版席位（`console.enterprise.trae.cn`）、企业内置模型（`config_source=2`）与 Trae Global 保持各自原有通道与计费池。
+- **大上下文与无损溢出切换**：
+  - V5 默认启用 `mode_type=2`（与 `mode_type=0` 单位积分单价一致，遇模型拒绝自动按 `(model, function)` 降级 `mode_type=0` 并缓存 1 小时），突破 `mode_type=0` 约 190k tokens 的 `4026` 压缩限制。
+  - V5 将 `variables.input` 与 `raw_input` 置空，并将 `current_time` 锚定为北京时间当日 `00:00:00`，保持跨轮 KV-Cache 前缀稳定。
+  - 提示词 ≤ **1,450,000 UTF-8 字节**时原样放入 `user_message`；处于 **1.45 MB – 3.8 MB** 区间时，自动将系统提示与早期历史分流进 `variables.environment_context`、当前最新轮（及本轮图片）留在 `user_message`，绕过单条消息 1.5 MB 的 `4044` 限制，中英文均可承接约 **650K+ tokens** 且保持缓存命中。超过 **3,800,000 字节**或服务端返回 `4026`/`4044` 时，统一返回 HTTP `400`（`code: "context_length_exceeded"`），交由 Magpie 路由组无损切换，不冷却账号。
+- **工具调用、直调恢复与推理续问**：
+  - 支持 `ToolSearch → DeferExecuteTool` 续传与嵌套 JSON 参数深度合并（保留 `\n\n` 等短重复增量），对 Trae 内置 `Task` 映射到客户端唯一子代理工具，客户端无子代理工具时返回 `trae_task_unavailable` 防止死循环。
+  - 当长对话中模型直接调用客户端已声明工具（如 `Bash`）而被 Trae V5 路由拦截、不发 `tool_call_delta` 仅写入 `event: history` 时，直接从当轮最终助手 `history` 消息零往返恢复完整工具调用；`DeferExecuteTool` 分片参数解析缺工具名时同样回退到 `history` 组装结果；遇未声明工具或不可解析拦截则在同一上下文内自动续传重试（最多 2 轮），避免被吞成 `finish_reason: "stop"` 导致提前截断。
+  - 只输出思考过程、无正文也无工具调用的回合，在同一 `context_id` 与 `history_id_list` 上自动续问（最多 3 轮），配合带确认缓冲区的思考前缀去重与单轮超时保护（`V5_STALL`）。
+- **结算与缓存命中回填**：按 `turn.user_message_id` 读取 `/api/v1/commercial/get_session_usage`，回填真实 `credits` 与 `prompt_tokens_details.cached_tokens`。
+- **安全加固与应急回退**：V5 与旧版 SSE 解析均强制 4 MB UTF-8 字节上限与非阻塞断流释放；企业直连仅允许 `https:` 或本机回环；支持通过 `TRAE_TRANSPORT=v3` 紧急切回已加固的 agent-v3 通道。
 
-安装、注意事项和英文版在上面的正文里。详细的改动记录和测量数据见 [`CHANGELOG-own.md`](CHANGELOG-own.md)，相对上游 0.2.97 的完整 diff 见 [`patches.diff`](patches.diff)。仓库内置的上游原版文档在 [`UPSTREAM-README.md`](UPSTREAM-README.md)。
-
-这不是 magpie 官方插件，也不承诺兼容性；协议变了就要再修。用不用、合不合规，自行判断。
+安装、环境变量与测试命令见上方英文部分，架构细项见 [`CHANGELOG-own.md`](CHANGELOG-own.md)。
