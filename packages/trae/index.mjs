@@ -6684,6 +6684,13 @@ const makePlugin = (site) => async ({ client }) => {
             const askedFrom = Date.now()
             const askedBefore = askedAt.get(who)
             askedAt.set(who, askedFrom)
+            // a seat that chats on its console asks its presets on the
+            // console's v5, as its client does: the console bills the seat
+            // pool, v5's own billing host the login's own credits — and since
+            // 2026-12-28 it also refuses presets the console answers
+            // (DeepSeek-V4.1-Flash-1017). A preset the console's v5 refuses
+            // for every function is asked on the billing host once
+            let v5billing = false
             for (let round = 0; round < 2; round++) {
               const host = hostOf(a)
               let refused = false
@@ -6753,7 +6760,7 @@ const makePlugin = (site) => async ({ client }) => {
                 const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${rid} v5 ${m}`) }
                 const v5able = site.id === "trae-cn" && !v5absent
                 if (v5able && sees) v5ids ??= await imagesUp(dev, v5say)
-                const v5 = v5able ? v5Request(req, dev, site, sent.config_name || req.model, { effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, enterprise: v5Enterprise(entry, sent, host) }) : null
+                const v5 = v5able ? v5Request(req, dev, site, sent.config_name || req.model, { effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, host: onConsole(host) && !v5billing ? host : "", enterprise: v5Enterprise(entry, sent, host) }) : null
                 if (!v5) debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
                 // an ask that never became an answer throws, as one that never
                 // reached Trae always has: the turn is not told a model failed
@@ -6881,7 +6888,7 @@ const makePlugin = (site) => async ({ client }) => {
                   const body = chatBody(again, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
                   const id = randomUUID()
                   const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${id} v5 ${m}`) }
-                  const v5again = site.id === "trae-cn" && !v5absent ? v5Request(again, dev, site, body.config_name || again.model, { effort: effortOf(levels, again.reasoning_effort ?? again.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, enterprise: v5Enterprise(entry, body, host) }) : null
+                  const v5again = site.id === "trae-cn" && !v5absent ? v5Request(again, dev, site, body.config_name || again.model, { effort: effortOf(levels, again.reasoning_effort ?? again.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, host: onConsole(host) && !v5billing ? host : "", enterprise: v5Enterprise(entry, body, host) }) : null
                   if (!v5again) debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
                   // a next ask is asked again when it never became an answer,
                   // as the first one is: nothing has been read of it yet, and
@@ -6945,6 +6952,12 @@ const makePlugin = (site) => async ({ client }) => {
                 }
                 return out
                 }
+              }
+              // the console's v5 refused this preset for every function: the
+              // billing host may still answer it
+              if (!refused && !v5billing && why && String(why.code) === "5900000" && onConsole(host) && !enterpriseModel(entry)) {
+                v5billing = true
+                continue
               }
               if (!refused) break
               consoleRefused.add(who)

@@ -668,10 +668,13 @@ test("an enterprise model a preset shares its name with is asked by its bare nam
   const send = await enterpriseSeat()
   expect((await send({ model: "aliyuncs//kimi-k3.1-pro", messages: HI })).status).toBe(200)
   expect((await send({ model: "kimi-k3.1-pro", messages: HI })).status).toBe(200)
-  const [ours, preset] = v5chats()
+  const [ours, ...preset] = v5chats()
   expect([ours.path, agentOf(body5(ours).run_context.agent)]).toEqual([CONSOLE5, tenantAgent("kimi-k3.1-pro", "aliyuncs")])
-  expect([preset.path, agentOf(body5(preset).run_context.agent)]).toEqual(["/api/agent/v5/generate",
-    { config_name: "kimi-k3.1-pro", model_name: "kimi-k3.1-pro", config_source: 1, is_custom_model: false, provider: "" }])
+  // the preset is asked as a preset: the console refuses it (5900000) for
+  // every function, and the billing host, asked once after, answers it
+  const agent = { config_name: "kimi-k3.1-pro", model_name: "kimi-k3.1-pro", config_source: 1, is_custom_model: false, provider: "" }
+  for (const r of preset.slice(0, -1)) expect([r.path, agentOf(body5(r).run_context.agent)]).toEqual([CONSOLE5, agent])
+  expect([preset.at(-1).path, agentOf(body5(preset.at(-1)).run_context.agent)]).toEqual(["/api/agent/v5/generate", agent])
 })
 
 // a turn goes on in requests of its own: v5Events asks on the turn's context
@@ -711,7 +714,48 @@ test("a v5 refusal names the host it was asked on", async () => {
   expect(ours).toEndWith(` on ${at}/console`)
   const preset = await said("glm-5.3-flash")
   expect(preset).toContain("(code 5900000); model glm-5.3-flash asked through ")
+  // the console refused it every function and the billing host, asked once
+  // after, too: the refusal names the host that had it last
   expect(preset).toEndWith(` on ${at}`)
+})
+
+// 2026-12-28: an enterprise seat's presets are asked on the console's v5, as
+// its client asks them — the console bills the seat pool, the billing host
+// the login's own credits, and since that day it also refuses presets the
+// console answers (DeepSeek-V4.1-Flash-1017). A preset the console's v5
+// refuses for every function is asked on the billing host once.
+test("an enterprise seat's preset is asked on the console's v5, and one it refuses for every function on the billing host", async () => {
+  f = fakeTrae()
+  const CN = f.site
+  CN.hosts.console = f.origin + "/console"
+  const lists = () => json({ function_configs: [{ function: "chat_v3", config_info_list: TENANT_LIST }] })
+  f.route("POST /api/ide/v1/batch_get_detail_param", lists)
+  f.route("POST /console/api/ide/v1/batch_get_detail_param", lists)
+  f.route("POST " + CONSOLE5, (r) => (body5(r).context_id ? json({ code: 4000, message: "no such context" }, 400) : answered("hello")))
+  const ENT = "https://console.enterprise.trae.cn"
+  const auth = signedIn({ api: ENT, host: ENT })
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  await hooks.provider.models({ models: {} }, { auth })
+  const opts = await hooks.auth.loader(async () => auth)
+  const send = (body) => opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify(body) })
+  const presetAgent = { config_name: "glm-5.3-flash", model_name: "glm-5.3-flash", config_source: 1, is_custom_model: false, provider: "" }
+  const res = await send({ model: "glm-5.3-flash", messages: HI })
+  expect(res.status).toBe(200)
+  expect((await res.json()).choices[0].message.content).toBe("hello")
+  let v5s = f.seen.filter((r) => r.path.endsWith("/api/agent/v5/generate"))
+  expect(v5s.map((r) => r.path)).toEqual([CONSOLE5])
+  expect(agentOf(body5(v5s[0]).run_context.agent)).toEqual(presetAgent)
+  // a preset the console's v5 refuses for every function is asked on the
+  // billing host once, still as a preset
+  f.route("POST " + CONSOLE5, (r) => (body5(r).context_id ? json({ code: 4000, message: "no such context" }, 400) : json(V5_FAILED, 500)))
+  f.route(V5, () => answered("again"))
+  const res2 = await send({ model: "glm-5.3-flash", messages: HI })
+  expect(res2.status).toBe(200)
+  expect((await res2.json()).choices[0].message.content).toBe("again")
+  v5s = f.seen.filter((r) => r.path.endsWith("/api/agent/v5/generate")).slice(1)
+  expect(v5s.slice(0, -1).every((r) => r.path === CONSOLE5)).toBe(true)
+  expect(v5s.at(-1).path).toBe("/api/agent/v5/generate")
+  expect(agentOf(body5(v5s.at(-1)).run_context.agent)).toEqual(presetAgent)
 })
 
 test("a preset's v5 request is the template's, and an enterprise's name is no alias of a preset's", () => {
@@ -725,4 +769,7 @@ test("a preset's v5 request is the template's, and an enterprise's name is no al
   expect(agentOf(opened(ours).run_context.agent)).toEqual(tenantAgent("Doubao_1_6", "volcengine"))
   // a seat that doesn't chat on the console
   expect(ask({}, { model: "x", enterprise: { provider: "volcengine", host: "" } }).url).toBe(preset.url)
+  // a preset the caller sends to the seat's console (index.mjs asks a chat
+  // seat's presets there, and its fallback the billing host)
+  expect(ask({}, { host: "https://console.example" }).url).toBe("https://console.example/api/agent/v5/generate")
 })
