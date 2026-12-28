@@ -736,6 +736,87 @@ all their prompts, so its cache is taken at the first prompt's share.
 `MAGPIE_TRAE_DEBUG=1` logs each task asked, how it answered and how its reply
 ended.
 
+### Trae CN's v5 channel (0.2.98)
+
+From 2026-12-26 04:41 CST Trae CN answers 4011 `access_rejected [U002]` to
+both v3 endpoints — `llm_utils_chat` and `create_agent_task` — on every
+account reported (plugins#2998), while its own app keeps chatting on the same
+account. The 3.4.44 app chats on `POST /api/agent/v5/generate` (the billing
+host `api5-normal.mchost.guru`), with its body sealed as the agent task's
+is: AES-256-GCM under the client's key, its first 8 bytes XORed with a
+random salt sent hex as `x-request-pin`, a 12-byte nonce, the request time
+(`x-requested-at`, seconds) as the additional data, and the body
+`base64(nonce || ciphertext || tag)`. v5 takes no `X-Helios` / `X-Medusa`;
+it checks the app version headers (`3.4.44`, code `20261222`) — a wrong pair
+is `500 5900000`.
+
+So a `trae-cn` chat is now asked on v5 first (`v5bridge.mjs`); the
+conversation goes as one user message in an agent-run envelope captured
+from the 3.4.44 app (`v5template.json`; the account, prompt, time, model and
+tools are filled in per request). `reasoning_effort_level` takes `light` /
+`high` / `extra_high` for low/minimal, medium/high and max/xhigh; the
+client's tools go as the MCP server `client`'s deferred tools, which the
+model loads through `ToolSearch` and calls through `DeferExecuteTool`. The
+bridge answers each `ToolSearch` round itself and continues the turn with
+the stream's `context_id` and `history_id_list`, and unwraps the calls as
+the task's are (0.2.98). Text and reasoning reach the agent as their deltas
+arrive. A round that reasoned and stopped with no answer text and no tool call
+is asked again on the same conversation with a follow-up user message, at most
+three times (0.2.100), instead of ending as an empty reply. With tools
+declared, the prompt ends with the two-step `ToolSearch` -> `DeferExecuteTool`
+form: v5 refuses a tool called by its bare name without a `tool_call_delta`
+(only a `Tool's name X is not available in given tool list` result in the next
+history, finish `tool_calls`), which reached the agent as a stop with no tool
+call. A round refused that way, or a `tool_calls` finish with no call parsed,
+is asked again on the same context with that reminder, at most twice (0.2.100).
+v5 routes by the agent the request is asked as (`solo_agent`, `chat_v3`,
+`solo_work_lite`, …): a model the request's function refuses with `500 5900000`
+is asked as the next function that lists it, `solo_agent` first. A host that
+answers `404` to `v5/generate` still gets its v3 `llm_utils_chat`, and isn't
+asked on v5 again in that turn.
+
+An enterprise's built-in model (`config_source` 2) is in its tenant's list,
+which `api5-normal` doesn't have. It is asked on v5 of the seat's console
+(`console.enterprise.trae.cn`) by its bare `config_name`, with
+`config_source: 2`, `is_custom_model: true` and its `provider` on the agent;
+asked as a preset it was `500 5900000` through every function (#3042,
+0.2.101). A preset on the same seat is asked as before. A refusal names the
+host v5 was asked on.
+
+The tools a request offers are the ones it declares, only the named one when
+`tool_choice` names it, and none with `"none"`. A `DeferExecuteTool` call for
+a name that isn't declared goes back to the agent under that name, never as
+a tool with a similar one. `max_tokens` isn't sent on v5.
+
+Pictures go up to Trae's store as the agent task's do (above), once a turn,
+and the message names them by id. When one can't go up, none is sent and the
+text says at each place that there was an image the model can't see.
+
+A turn that makes no progress for 120 s — only `progress_notice` or silence —
+ends with a `400` `V5_STALL` instead of holding the request open;
+`MAGPIE_TRAE_V5_STALL_MS` overrides the wait. Two hidden entries,
+`Doubao_1_6` and `doubao-for-auto`, are aliases of `Doubao-Seed-Code` and
+are asked as it; seven hidden entries that are not chat models (auto-routing
+channels and sub-agent models) are no longer listed.
+
+v5 compacts a prompt past ~190k input tokens, and refuses with `4026` "no
+consumed history prefix available for compaction" when the request has no
+server-side history — as a flattened v5 turn never has. The bridge keeps a
+flattened prompt under 180k input tokens (`MAGPIE_TRAE_V5_INPUT_TOKENS`
+overrides it): the oldest turns are dropped, the first message kept beside
+the newest unless it alone takes a quarter of the room, and a single message
+over the budget keeps its tail beside the system's text. The model is told that earlier messages, or
+the start of the message, were omitted. `4026` answers `400`, not a retried
+`502`.
+
+A v5 turn carries `token_usage` like the task's, and its settled record is read
+too, by the turn's own `user_message_id`: its `conversation_id` is made fresh
+for every request, so it names no record. That record is where the turn's
+cache read and credits are — v5's `token_usage` answers
+`cache_read_input_tokens` 0 while Trae bills the turn at its cache price — so
+the hit rate and the credits a v5 turn reports come from the record, as
+v3's do (0.2.99).
+
 ### When an ask doesn't become an answer
 
 An ask that never becomes an answer is asked again, up to three asks
@@ -855,6 +936,7 @@ IDE may therefore ask you to sign in again after magpie renews.
 | Trae CN's 4008 once the account's credits page, read the same Beijing day, has no pack with credits left (0.2.82, plugins#2765) | 429 with Trae's words, `(code 4008)` and `resets_at` in the error: the next 00:00 Beijing time, when the day's check-in can give credits again. magpie rests the account until then instead of asking it every 15 minutes, and asks it again sooner when a reading finds credits (a check-in, a pack bought) |
 | Trae CN's 4011 from `llm_utils_chat` while the agent task refused the same request with a code of its own (0.2.85) | the task's words and code, as a 502 or Trae's status, saying it was asked of the agent task and that `llm_utils_chat` answers the account 4011 |
 | Trae CN's 4011, on every request of an account for 30 minutes with nothing answered between, or on its first request after 30 minutes with none asked (0.2.72) | 429 saying how long, that it isn't a short rate limit, and what others found (the app works, a new sign-in doesn't help; plugins#2409), with `Retry-After: 1800`; before that, Trae's words and `(code 4011)` |
+| Trae CN's 4011 with the words `access_rejected` (0.2.97, #2998) | 429 at once saying Trae CN answers this to requests that don't come from its own app, that it isn't a rate limit, and that signing in again or another Trae CN account didn't help; `Retry-After` is 30 minutes, so a group moves on to its other providers |
 | code 1005 naming a plan (`extra` `{"plan":2}`), from any function | 403 "the model … is not available to this account's plan", naming the account's plan, the plans the model is on, up to six models the plan has, the code, the model and the functions tried; the model is left out of that account's list |
 | Anything else | Trae's message and code, as a 502 or Trae's own status. A chat's refusal with no message but an `extra` names the `extra` instead (its first 300 characters, 0.2.77, #2701): a code the plugin doesn't know (Trae CN enterprise's 4227) is an error, not a reason to move the seat onto the gateway |
 

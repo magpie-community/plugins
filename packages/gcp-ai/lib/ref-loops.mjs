@@ -41,6 +41,13 @@ const DEFS = ["$defs", "definitions"]
 
 const RANK = { required: 0, minItems: 1, additional: 2, ref: 3 }
 
+// refWork is the most work (schemas visited, keys and steps read) one
+// request's tool schemas are looked through for loops with. A schema whose
+// loops all pass through a large one costs that one's size for each loop,
+// and the plugins of every agent wait on this. A real tool's schema takes a
+// few thousand; one past the bound goes as it came.
+export const refWork = () => ({ left: 2_000_000 })
+
 const nullType = (s) => isObj(s) && (s.type === "null" || (Array.isArray(s.type) && s.type.includes("null")))
 const nullable = (s) => isObj(s) && (s.nullable === true || nullType(s) || UNIONS.slice(0, 2).some((k) => Array.isArray(s[k]) && s[k].some(nullType)))
 
@@ -60,17 +67,26 @@ function pointer(root, ref) {
 
 // The steps out of schema s that don't end a loop: [target, kind, fix].
 // kind is null for a step that passes the loop on and can't be changed.
-function steps(root, s) {
+function steps(root, s, work) {
   const out = []
+  // read counts what is about to be read of s
+  const read = (v) => {
+    work.left -= typeof v === "string" ? 1 + (v.length >> 6) : Array.isArray(v) ? v.length : isObj(v) ? Object.keys(v).length : 0
+  }
+  read(s.$ref)
+  for (const k of ["required", "items", "prefixItems", "patternProperties", ...UNIONS, ...PASS_MAP]) read(s[k])
   const add = (to, kind, fix) => { if (isObj(to)) out.push({ to, kind, fix }) }
   if (typeof s.$ref === "string") {
     const t = pointer(root, s.$ref)
     add(t, "ref", () => { delete s.$ref })
   }
   if (isObj(s.properties)) {
-    const req = Array.isArray(s.required) ? s.required : []
+    const req = new Set(Array.isArray(s.required) ? s.required : [])
+    read(s.properties)
     for (const [k, v] of Object.entries(s.properties)) {
-      if (!req.includes(k) || nullable(v)) continue
+      if (!req.has(k)) continue
+      if (isObj(v)) for (const u of ["type", "anyOf", "oneOf"]) read(v[u])
+      if (nullable(v)) continue
       add(v, "required", () => {
         const rest = s.required.filter((r) => r !== k)
         if (rest.length) s.required = rest
@@ -118,46 +134,64 @@ function schemas(root) {
   return all
 }
 
-// A loop with nothing in it that ends it, as the steps that make it, or
-// undefined when there is none.
-function findLoop(root) {
+// loopsOf looks root through for loops with nothing in them that ends them:
+// each call gives the next one, as the steps that make it, or undefined when
+// there is none left or work has run out. A schema done reaches no loop, and
+// a break only takes steps out, so it stays done: the look goes on from where
+// it found the last loop. Started over each time, 1.4 MB with 10,000 loops
+// held the plugin host for minutes.
+function loopsOf(root, work) {
+  const all = schemas(root)
+  work.left -= all.length
   const state = new Map() // schema → 1 on the path, 2 done
-  const path = [] // the steps taken to reach the schema on top
-  const at = new Map() // schema on the path → its depth in path
-  const visit = (s) => {
-    state.set(s, 1)
-    at.set(s, path.length)
-    for (const step of steps(root, s)) {
-      const st = state.get(step.to)
-      if (st === 1) return [...path.slice(at.get(step.to)), step]
-      if (st === 2) continue
-      path.push(step)
-      const loop = visit(step.to)
-      if (loop) return loop
-      path.pop()
+  let next = 0 // those before it in all are done
+  return () => {
+    const path = [] // the steps taken to reach the schema on top
+    const at = new Map() // schema on the path → its depth in path
+    const visit = (s) => {
+      state.set(s, 1)
+      at.set(s, path.length)
+      work.left--
+      for (const step of steps(root, s, work)) {
+        if (work.left < 0) return undefined
+        const st = state.get(step.to)
+        if (st === 1) return [...path.slice(at.get(step.to)), step]
+        if (st === 2) continue
+        path.push(step)
+        const loop = visit(step.to)
+        if (loop) return loop
+        path.pop()
+      }
+      state.set(s, 2)
+      at.delete(s)
+      return undefined
     }
-    state.set(s, 2)
-    at.delete(s)
+    for (; next < all.length && work.left >= 0; next++) {
+      if (state.has(all[next])) continue
+      const loop = visit(all[next])
+      if (loop) {
+        // the schemas on the path are looked at again, the loop broken
+        for (const s of at.keys()) state.delete(s)
+        return loop
+      }
+    }
     return undefined
   }
-  for (const s of schemas(root)) {
-    if (state.has(s)) continue
-    const loop = visit(s)
-    if (loop) return loop
-  }
-  return undefined
 }
 
 // breakRefLoops gives schema with every loop Vertex turns away broken, and
-// whether it changed. schema itself is never changed: a copy is.
-export function breakRefLoops(schema) {
+// whether it changed. schema itself is never changed: a copy is. One whose
+// look runs past work is given back as it came.
+export function breakRefLoops(schema, work = refWork()) {
   if (!isObj(schema) || !JSON.stringify(schema).includes('"$ref"')) return { schema, changed: false }
-  if (!findLoop(schema)) return { schema, changed: false }
+  if (work.left < 0 || !loopsOf(schema, work)()) return { schema, changed: false }
   const copy = structuredClone(schema)
+  const nextLoop = loopsOf(copy, work)
   // Each break takes one step out of the graph, so this ends; the bound only
   // guards against a schema too large to be worth it.
   for (let i = 0; i < 10000; i++) {
-    const loop = findLoop(copy)
+    const loop = nextLoop()
+    if (work.left < 0) return { schema, changed: false }
     if (!loop) break
     let pick
     for (let j = loop.length - 1; j >= 0; j--) {
@@ -183,6 +217,7 @@ const PARAMS = ["parametersJsonSchema", "parameters_json_schema", "parameters"]
 export function breakToolRefLoops(body) {
   if (!isObj(body) || !Array.isArray(body.tools)) return { body, changed: false }
   let changed = false
+  const work = refWork()
   const tools = body.tools.map((tool) => {
     if (!isObj(tool)) return tool
     let next = tool
@@ -193,7 +228,7 @@ export function breakToolRefLoops(body) {
         if (!isObj(d)) return d
         let nd = d
         for (const pk of PARAMS) {
-          const r = breakRefLoops(d[pk])
+          const r = breakRefLoops(d[pk], work)
           if (r.changed) {
             if (nd === d) nd = { ...d }
             nd[pk] = r.schema

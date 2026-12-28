@@ -2742,50 +2742,105 @@ function localRef(root, s) {
 // whole; of anyOf's and oneOf's object branches the properties are merged
 // and a field each requires stays required. A root with no type, or an
 // empty one, is an object. It reports whether it changed anything.
-function objectRoot(ps, root = ps, depth = 0) {
-  const unions = ["allOf", "anyOf", "oneOf"].filter((k) => Array.isArray(ps[k]))
+function objectRoot(ps, room = foldRoom()) {
+  const unions = unionsOf(ps)
   if (ps.type === "object" && !unions.length) return false
-  const props = ps.properties && typeof ps.properties === "object" ? ps.properties : {}
-  const required = Array.isArray(ps.required) ? [...ps.required] : []
-  for (const b0 of ps.allOf ?? []) {
-    let b = localRef(root, b0)
-    if (!b || typeof b !== "object") continue
-    if (depth < 8 && ["allOf", "anyOf", "oneOf"].some((k) => Array.isArray(b[k]))) objectRoot((b = structuredClone(b)), root, depth + 1)
-    for (const [k, v] of Object.entries(b.properties ?? {})) if (!(k in props)) props[k] = v
-    if (Array.isArray(b.required)) required.push(...b.required)
-  }
-  const branches = []
-  for (const key of ["anyOf", "oneOf"]) {
-    for (const b0 of ps[key] ?? []) {
-      let b = localRef(root, b0)
-      if (!b || typeof b !== "object") continue
-      if (depth < 8 && ["allOf", "anyOf", "oneOf"].some((k) => Array.isArray(b[k]))) objectRoot((b = structuredClone(b)), root, depth + 1)
-      if (b.type !== "object" && !b.properties) continue
-      branches.push(b)
-    }
-  }
-  const from = new Map()
-  for (const b of branches) {
-    for (const [k, v] of Object.entries(b.properties ?? {})) {
-      if (k in props) continue
-      const seen = from.get(k) ?? []
-      if (!seen.some((x) => JSON.stringify(x) === JSON.stringify(v))) seen.push(v)
-      from.set(k, seen)
-    }
-  }
-  for (const [k, list] of from) props[k] = list.length === 1 ? list[0] : { anyOf: list }
-  if (branches.length) {
-    for (const k of Object.keys(branches[0].properties ?? {})) {
-      if (branches.every((b) => Array.isArray(b.required) && b.required.includes(k))) required.push(k)
-    }
-  }
+  const own = ps.properties && typeof ps.properties === "object" ? ps.properties : {}
+  const { properties, required } = folding(room, JSON.stringify(ps).length, (work) => foldFields(ps, ps, own, 0, work))
   for (const k of unions) delete ps[k]
   ps.type = "object"
-  ps.properties = props
-  const req = [...new Set(required)].filter((k) => typeof k === "string" && k in props)
-  if (req.length) ps.required = req
+  ps.properties = properties
+  if (required.length) ps.required = required
   else delete ps.required
   return true
+}
+
+const unionsOf = (ps) => ["allOf", "anyOf", "oneOf"].filter((k) => Array.isArray(ps[k]))
+
+// foldRoom is what the tools of one request may together have read, compared
+// and written while they are folded, over four times the length of each. How
+// deep a union is followed has a bound, but not how much that comes to:
+// branches that each name the same few $defs, which name more, are five, 25,
+// 125, … of them, and 3 KB of schema held the plugin host for minutes. What a
+// branch folds to is kept, and past this room a field the branches give says
+// nothing of itself.
+const foldRoom = () => ({ left: 16 << 20 })
+
+// folding gives f the work a schema of n characters may take, and counts what
+// went over its own part out of room.
+function folding(room, n, f) {
+  const spare = Math.min(64 * 1024 + 60 * n, room.left)
+  const work = { left: 4 * n + spare, folded: new Map(), texts: new Map() }
+  const out = f(work)
+  room.left -= Math.min(spare, Math.max(0, spare - work.left))
+  return out
+}
+
+// foldFields is the properties and required fields of ps with its unions
+// folded in, the properties put into props.
+function foldFields(root, ps, props, depth, work) {
+  const required = new Set(Array.isArray(ps.required) ? ps.required : [])
+  // the branches of a union as they are named, each once (a second naming of
+  // the same one adds nothing), one that is itself a union folded first
+  const branches = (...keys) => {
+    const seen = new Set()
+    const out = []
+    for (const b0 of keys.flatMap((k) => (Array.isArray(ps[k]) ? ps[k] : []))) {
+      const b = localRef(root, b0)
+      if (!b || typeof b !== "object" || seen.has(b)) continue
+      seen.add(b)
+      work.left -= 16
+      if (work.left < 0) break
+      out.push(depth < 8 && unionsOf(b).length ? folded(b) : b)
+    }
+    return out
+  }
+  const folded = (b) => {
+    if (!work.folded.has(b)) work.folded.set(b, [])
+    const known = work.folded.get(b)
+    const own = b.properties && typeof b.properties === "object" ? { ...b.properties } : {}
+    return (known[depth] ??= { type: "object", ...foldFields(root, b, own, depth + 1, work) })
+  }
+  // whether there is room left once a branch's names are read too
+  const room = (b) => {
+    work.left -= 16 * (Object.keys(b.properties ?? {}).length + (Array.isArray(b.required) ? b.required.length : 0))
+    return work.left >= 0
+  }
+  const text = (v) => {
+    let s = work.texts.get(v)
+    if (s === undefined) {
+      s = JSON.stringify(v)
+      work.left -= s.length
+      if (v && typeof v === "object") work.texts.set(v, s)
+    }
+    return s
+  }
+  for (const b of branches("allOf")) {
+    if (!room(b)) break
+    for (const [k, v] of Object.entries(b.properties ?? {})) if (!(k in props)) props[k] = v
+    if (Array.isArray(b.required)) for (const k of b.required) required.add(k)
+  }
+  const from = new Map()
+  let common = null
+  for (const b of branches("anyOf", "oneOf")) {
+    if (b.type !== "object" && !b.properties) continue
+    if (!room(b)) break
+    for (const [k, v] of Object.entries(b.properties ?? {})) {
+      if (k in props) continue
+      if (!from.has(k)) from.set(k, new Map())
+      const said = from.get(k)
+      if (work.left >= 0 && !said.has(text(v))) said.set(text(v), v)
+    }
+    const has = new Set(Array.isArray(b.required) ? b.required : [])
+    common = (common ?? Object.keys(b.properties ?? {})).filter((k) => has.has(k))
+  }
+  const cut = work.left < 0
+  for (const [k, said] of from) {
+    const list = [...said.values()]
+    props[k] = cut ? {} : list.length === 1 ? list[0] : { anyOf: list }
+  }
+  if (!cut) for (const k of common ?? []) required.add(k)
+  return { properties: props, required: [...required].filter((k) => typeof k === "string" && k in props) }
 }
 
 // Kimi (kimi-k3.1-pro) answers 400 "Invalid request parameters" to a oneOf
@@ -2838,6 +2893,7 @@ function fitTools(b) {
     if (typeof n === "string" && NAME_OK.test(n)) taken.add(n)
   }
   const theirs = new Map()
+  const room = foldRoom()
   for (const t of b.tools) {
     const fn = t?.type === "function" || t?.function ? t.function : null
     if (!fn || typeof fn !== "object") continue
@@ -2857,7 +2913,7 @@ function fitTools(b) {
     if (fitSchema(fn.parameters)) changed = true
     if (fitShape(fn.parameters)) changed = true
     if (typeUnions(fn.parameters)) changed = true
-    if (objectRoot(fn.parameters)) changed = true
+    if (objectRoot(fn.parameters, room)) changed = true
   }
   if (theirs.size && Array.isArray(b.messages)) {
     for (const m of b.messages) {

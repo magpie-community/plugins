@@ -14,6 +14,7 @@ import {
 } from "./models.mjs";
 import { collapseResponse } from "./stream.mjs";
 import { guardToolResponse } from "./tool-response.mjs";
+import { strangersPath } from "./unc.mjs";
 
 // Zen's free models answer only at the inference API since mid-October
 // 2026: the same request OpenCode 1.19.0 sends answers 403 FreeTierError
@@ -134,6 +135,7 @@ function remotePath(value) {
 // up from directory, its worktree, and the remote OpenCode names it by
 // (origin, else the first one listed).
 export function repository(directory) {
+  if (strangersPath(directory)) return undefined;
   let dir = directory;
   for (;;) {
     const dotGit = join(dir, ".git");
@@ -173,6 +175,7 @@ export function repository(directory) {
 
 function localDirectory(directory) {
   const dir = directory.replace(/^~(?=\/|$)/, homedir());
+  if (strangersPath(dir)) return dir;
   try {
     return realpathSync(dir);
   } catch {
@@ -524,7 +527,10 @@ export function statedDirectory(body, protocol) {
   } else if (typeof messages === "string") {
     texts.push(messages);
   }
-  return directoryIn(texts, (directory) => existsSync(localDirectory(directory)));
+  return directoryIn(texts, (directory) => {
+    const dir = localDirectory(directory);
+    return !strangersPath(dir) && existsSync(dir);
+  });
 }
 
 function directoryIn(texts, onDisk) {

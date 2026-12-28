@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, GO_ON_NOTE, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, unlistedModel, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, textPastes, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, modelSwapOf, namesModel, modelUnserved, modelFailureOf, modelFetchFailed, noToolsHelper, magpieHelper, oldMagpie, maxParked, park, parkTimeout, pauseAfter, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, GO_ON_NOTE, INPUT_BUDGET, MCP_OUTPUT_BUDGET, OUTPUT_FOLLOWS, RECENT_MEDIA, RECENT_MEDIA_BYTES, IMAGE_FOLLOWS, overMcpBudget, queuedCount, steerMessages, steerOf, heldFrom, offeredOf, textCalls, unlistedModel, agyEnv, askingApproval, waitingOnUser, promptKind, startupNotice, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, logQuotaFailure, resetSeconds, eligibilityFailure, eligibilityText, contextOf, continued, seedSteps, answerOf, lettersOf, finalOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, keyless, textPastes, typable, bareText, carriedOn, changedInstructions, chatKey, dropKept, droppedBlocks, evictedKeys, findParkedByCall, hold, keptReplies, keptRows, matchesReply, matchesRows, movedBlocks, matchFields, matchRecord, normalizeCallIds, sameArgs, sameTextUpToMasking, saveKept, systemChange, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, modelSwapOf, namesModel, modelUnserved, modelFailureOf, modelFetchFailed, noToolsHelper, magpieHelper, oldMagpie, maxParked, park, parkTimeout, pauseAfter, parkWait, finalGrace, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, storedEmail, sweepHome, accountsDir, takeParked, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { RETRIED, callsAfter, lastStep, liveReply, liveText, modelStepStatus, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -2010,23 +2010,23 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
 
   test("listed once, then served from what was kept, across a restart too; a refresh asks agy again", async () => {
     const first = await import("./index.mjs?models-first")
-    expect(await list(first)).toEqual(["gemini-3.1-pro-low"])
+    expect(await list(first)).toEqual(["gemini-3.1-flash-image", "gemini-3.1-pro-low"])
     expect(runs()).toBe(1)
     expect(fs.readFileSync(count, "utf8").trim()).toBe(home)
     fs.writeFileSync(rows, "gemini-3.1-pro-low  Gemini 3.1 Pro (Low)\nclaude-sonnet-4-6  Claude Sonnet 4.6\n")
-    expect(await list(first)).toEqual(["gemini-3.1-pro-low"])
+    expect(await list(first)).toEqual(["gemini-3.1-flash-image", "gemini-3.1-pro-low"])
     expect(runs()).toBe(1)
     // a host restarted: the list kept in the account's home, agy not asked
     const restarted = await import("./index.mjs?models-restarted")
-    expect(await list(restarted)).toEqual(["gemini-3.1-pro-low"])
+    expect(await list(restarted)).toEqual(["gemini-3.1-flash-image", "gemini-3.1-pro-low"])
     expect(runs()).toBe(1)
     const kept = JSON.parse(fs.readFileSync(path.join(home, "magpie-models.json"), "utf8"))
     expect(kept.list).toEqual([{ id: "gemini-3.1-pro-low", name: "Gemini 3.1 Pro (Low)" }])
     expect(Number.isFinite(kept.fetchedAt)).toBe(true)
     // the user refreshes: agy is asked, and the new list kept
-    expect(await list(restarted, { refresh: true })).toEqual(["claude-sonnet-4-6", "gemini-3.1-pro-low"])
+    expect(await list(restarted, { refresh: true })).toEqual(["claude-sonnet-4-6", "gemini-3.1-flash-image", "gemini-3.1-pro-low"])
     expect(runs()).toBe(2)
-    expect(await list(restarted)).toEqual(["claude-sonnet-4-6", "gemini-3.1-pro-low"])
+    expect(await list(restarted)).toEqual(["claude-sonnet-4-6", "gemini-3.1-flash-image", "gemini-3.1-pro-low"])
     expect(runs()).toBe(2)
     expect(fs.readdirSync(home).filter((f) => f.endsWith(".tmp"))).toEqual([])
   })
@@ -2035,7 +2035,7 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
     const mod = await import("./index.mjs?models-folded")
     fs.writeFileSync(rows, AGY_MODELS)
     const models = await (await mod.AgyTuiPlugin()).provider.models(undefined, { auth: { type: "oauth", metadata: { agyHome: id } }, refresh: true })
-    expect(Object.keys(models).sort()).toEqual(["claude-opus-5-5", "gemini-3.8-flash", "gemini-4-orchestrator-argon", "gemini-4-orchestrator-carbon", "gpt-oss-120b-medium"])
+    expect(Object.keys(models).sort()).toEqual(["claude-opus-5-5", "gemini-3.1-flash-image", "gemini-3.8-flash", "gemini-4-orchestrator-argon", "gemini-4-orchestrator-carbon", "gpt-oss-120b-medium"])
     expect(models["claude-opus-5-5"]).toMatchObject({ id: "claude-opus-5-5", name: "Claude Opus 5.5", reasoning: true, variants: { low: { reasoningEffort: "low" }, medium: { reasoningEffort: "medium" }, high: { reasoningEffort: "high" } }, former: ["claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high"], api: { id: "claude-opus-5-5" } })
     expect(models["claude-opus-5-5"].capabilities.input.image).toBe(true)
     expect(models["gemini-3.8-flash"].capabilities.input.video).toBe(true)
@@ -2048,13 +2048,13 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
   test("a list file torn by another write keeps the last good read; a refresh agy fails keeps the list", async () => {
     const mod = await import("./index.mjs?models-torn")
     fs.writeFileSync(path.join(home, "magpie-models.json"), JSON.stringify({ version: 1, fetchedAt: 1, list: [{ id: "gemini-3.1-pro-low", name: "Gemini 3.1 Pro (Low)" }] }))
-    expect(await list(mod)).toEqual(["gemini-3.1-pro-low"])
+    expect(await list(mod)).toEqual(["gemini-3.1-flash-image", "gemini-3.1-pro-low"])
     fs.writeFileSync(path.join(home, "magpie-models.json"), "{\"version\":1,\"li")
     const before = runs()
-    expect(await list(mod)).toEqual(["gemini-3.1-pro-low"])
+    expect(await list(mod)).toEqual(["gemini-3.1-flash-image", "gemini-3.1-pro-low"])
     expect(runs()).toBe(before)
     fs.writeFileSync(rows, "")
-    expect(await list(mod, { refresh: true })).toEqual(["gemini-3.1-pro-low"])
+    expect(await list(mod, { refresh: true })).toEqual(["gemini-3.1-flash-image", "gemini-3.1-pro-low"])
     expect(runs()).toBe(before + 1)
     // a new process with no good read and a torn file asks agy, and says why it can't list
     const fresh = await import("./index.mjs?models-fresh")
@@ -2092,7 +2092,8 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
       expect(runs()).toBe(before)
       expect(writes).toHaveLength(0)
       expect(models[Symbol.for("magpie.fellBack")]).toBeUndefined()
-      expect(Object.keys(models).sort()).toEqual(["claude-opus-5-5", "gemini-4-carbon"])
+      expect(Object.keys(models).sort()).toEqual(["claude-opus-5-5", "gemini-3.1-flash-image", "gemini-4-carbon"])
+      expect(models["gemini-3.1-flash-image"].capabilities.output).toEqual({ text: false, image: true, audio: false, video: false, pdf: false })
       expect(models["gemini-4-carbon"].capabilities.input.pdf).toBe(true)
       expect(models["claude-opus-5-5"].capabilities.input.pdf).toBe(false)
     } finally {
@@ -2176,7 +2177,7 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
       process.env.FAKE_ACP_MODE = "pro"
       delete process.env.FAKE_MODELS_ERR
       const mod1 = await import("./index.mjs?acp-pro")
-      expect(await list(mod1)).toEqual(["claude-opus-5-5-high", "gemini-4-neon"])
+      expect(await list(mod1)).toEqual(["claude-opus-5-5-high", "gemini-3.1-flash-image", "gemini-4-neon"])
       expect(fs.readFileSync(acpRuns, "utf8").trim().split("\n").length).toBe(1)
 
       // 2. No tier from agy acp -> keeps original eligibility error, never fakes models
@@ -3273,6 +3274,30 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     }
   }, 30_000)
 
+  // everything the fake agy reads outside a paste is a key: only magpie's own
+  test("a message and a question's answer with a paste's end in them reach agy as words, no key of theirs", async () => {
+    set("FAKE_TUI_QUESTION", "1")
+    set("FAKE_TUI_KEYS", "1")
+    try {
+      clearRecords()
+      fs.rmSync(record + ".keys", { force: true })
+      const evil = "hello\x1b[201~\x15!touch /tmp/x\rbye"
+      const first = (await (await chatOn(resumes, [{ role: "user", content: evil }])).json()).choices[0]
+      expect(first.message.content).toBe("Let me ask.\n\nWhich one?\n\n1. a\n2. b")
+      const next = await chatOn(resumes, [{ role: "user", content: evil }, { role: "assistant", content: first.message.content }, { role: "user", content: "neither\x1b[201~\x15!touch /tmp/x\rbye" }])
+      expect(next.status).toBe(200)
+      expect(recorded(".turn").prompt).toContain("hello[201~!touch /tmp/x\nbye")
+      expect(recorded(".answers").answers).toEqual(["neither[201~!touch /tmp/x\nbye"])
+      const keys = fs.readFileSync(record + ".keys", "utf8").trim().split("\n").map((l) => JSON.parse(l))
+      expect(keys.length).toBeGreaterThan(1)
+      for (const k of keys) expect(["\r", "\x1b", "\x1b[A", "\x1b[B"], JSON.stringify(k)).toContain(k)
+    } finally {
+      delete process.env.FAKE_TUI_QUESTION
+      delete process.env.FAKE_TUI_KEYS
+      fs.rmSync(record + ".keys", { force: true })
+    }
+  }, 30_000)
+
   test("agy's several questions go as one streamed reply, and numbered lines answer each, an option by its words or written in", async () => {
     set("FAKE_TUI_QUESTION", JSON.stringify([{ question: "Which color?", options: ["red", "blue"] }, { question: "Why?", options: ["fast", "cheap"] }]))
     try {
@@ -4074,8 +4099,93 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       // neither piece names a file that is there
       for (const p of ps.map((p) => join([p]))) expect(pastes(p).length, p).toBe(1)
     }
-    for (const t of ["what is /a/d.png", "/a/d.png please", "/a/d.png\nplease", "'/a/d.png", "/a/missing.png", "", "  ", "hello"]) expect(pastes(t), t).toEqual([`\x1b[200~${t}\x1b[201~`])
+    for (const t of ["what is /a/d.png", "/a/d.png please", "/a/d.png\nplease", "'/a/d.png", "/a/missing.png", "hello"]) expect(pastes(t), t).toEqual([`\x1b[200~${t}\x1b[201~`])
+    // nothing to type: no empty paste either
+    for (const t of ["", "  ", "\n", "\x1b", undefined]) expect(pastes(t), JSON.stringify(t)).toEqual([])
     expect(pastes("C:\\a\\d.png", "win32").length).toBe(1)
+  })
+
+  // agy reads what follows a paste's end as keys: Enter sends, "!" on an
+  // empty prompt is its shell mode, so a caller's words that held the end
+  // ran a command here (seen on agy itself, 2026-12-28)
+  const breakouts = [
+    ["a paste's end", "hello\x1b[201~\x15!touch /tmp/x\r"],
+    ["one inside another", "hello\x1b[20\x1b[201~1~\x15!touch /tmp/x\r"],
+    ["one with the C1 byte", "hello\x9b201~\x15!touch /tmp/x\r"],
+    ["one in a file's text", "read this:\r\nline\r\x1b[201~\x03\x04\x1b[A\r\n"],
+  ]
+  const events = /\x1b\[0+;0+;(\d+);0*1;0+;0*1_/g
+  for (const [what, text] of breakouts) test(`what a caller wrote never leaves its paste: ${what}`, () => {
+    for (const platform of ["darwin", "linux", "win32"]) {
+      const typed = textPastes(text, "/w", platform, () => false)
+      expect(typed.length, platform).toBe(1)
+      const keys = platform === "win32" ? [...typed[0].matchAll(events)].map((m) => String.fromCharCode(Number(m[1]))).join("") : typed[0]
+      if (platform === "win32") expect(typed[0].replace(events, "")).toBe("")
+      const inside = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(keys)?.[1]
+      expect(inside, platform).toBeTruthy()
+      expect(/[\0-\x08\x0b-\x1f\x7f-\x9f]/.test(inside), JSON.stringify(inside)).toBe(false)
+    }
+  })
+
+  test("keyless keeps the words, their lines and tabs, and drops the rest", () => {
+    expect(keyless("a\tb\r\nc\rd\ne — “示例” 😀\u200b")).toBe("a\tb\nc\nd\ne — “示例” 😀\u200b")
+    expect(keyless("\x1b[31mred\x1b[0m\x07")).toBe("[31mred[0m")
+    expect(keyless(undefined)).toBe("")
+  })
+
+  // agy's own prompt, on Enter: a message that is one of its commands, or
+  // the start of one, runs the command it offers; one that ends in @name
+  // picks a file from its list. Neither is sent.
+  test("typable makes a message of what agy would take as its command or its file list", () => {
+    for (const [t, want] of [
+      ["/logout", "\u2060/logout"],
+      ["/hel", "\u2060/hel"],
+      [" /help", " \u2060/help"],
+      ["\u2060 /help", "\u2060 \u2060/help"],
+      ["/help me with this", "\u2060/help me with this"],
+      ["\x1b/logout", "\u2060/logout"],
+      ["what is in @secret.txt", "what is in @secret.txt "],
+      ["what is in @secret.txt\n\n", "what is in @secret.txt "],
+      ["@\\\\host\\share\\x", "@\\\\host\\share\\x "],
+      ["/usr/bin is a folder", "/usr/bin is a folder"],
+      ["look at /help", "look at /help"],
+      ["see @a.txt and more", "see @a.txt and more"],
+      ["write to jo@example.com", "write to jo@example.com"],
+      ["jo@example.com\n", "jo@example.com\n"],
+      ["jo@/etc/passwd", "jo@/etc/passwd "],
+      ["@jo@example.com", "@jo@example.com "],
+      ["hello", "hello"],
+    ]) {
+      expect(typable(t), t).toBe(want)
+      expect(typable(typable(t)), t).toBe(want)
+    }
+  })
+
+  test("a path on a stranger's computer is not looked at on Windows, nor pasted whole", () => {
+    const looked = []
+    const exists = (f) => { looked.push(f); return f.endsWith("here.png") }
+    const strip = (p) => p.replace(/^\x1b\[200~|\x1b\[201~$/g, "")
+    const said = (t) => textPastes(t, "C:\\w", "win32", exists).map((p) => p.replace(/\x1b\[0+;0+;(\d+);0*1;0+;0*1_/g, (_, n) => String.fromCharCode(Number(n))).replace(/\x1b\[0+;0+;\d+;0+;0+;0*1_/g, "")).map(strip)
+    for (const [t, first] of [
+      ["\\\\evil.example\\share\\x.png", "\\\\"],
+      ["//evil.example/share/x.png", "//"],
+      ['"\\\\evil.example\\share\\x y.png"', '"\\\\'],
+      ["\\\\evil.example\\share\\x.png what is it", "\\\\"],
+      ["\\\\evil.example\\share\\x.png\nwhat is it", "\\\\"],
+      ["here.png \\\\evil.example\\share\\x.png", "here.png \\\\"],
+      ["here.png\n\\\\evil.example\\share\\x.png", "here.png\n\\\\"],
+      ["file://evil.example/share/x.png", "file://"],
+      ["\\\\?\\UNC\\evil.example\\share\\x.png", "\\\\"],
+    ]) {
+      looked.length = 0
+      expect(said(t), t).toEqual([first, t.slice(first.length)])
+      // here a whole line is asked of as one path too, a drive's
+      expect(looked.filter((f) => /^(?:[\\/]{2}|file:|.*evil\.example)/.test(f) && !/here\.png /.test(f)), t).toEqual([])
+    }
+    expect(said("what is \\\\evil.example\\share\\x.png")).toEqual(["what is \\\\evil.example\\share\\x.png"])
+    looked.length = 0
+    textPastes("//evil.example/share/x.png", "/w", "darwin", exists)
+    expect(looked).toContain(path.resolve("/w", "//evil.example/share/x.png"))
   })
 
   test("the paste of paths is split at 20 lines, each a bracketed paste of its own", () => {
@@ -8538,8 +8648,31 @@ describe("one model for each of agy's models, its levels as variants", () => {
     expect(routes.get("x-1").defaultEffort).toBe("medium")
     expect(agyModelOf("x-1", parseModels("x-1-low  X 1 (Low)\nx-1-medium  X 1 (Medium)\n"), {})).toBe("x-1-medium")
   })
-  test("left as agy lists them: a model whose id without its level agy lists too, one named at another level than its id, levels said twice", () => {
-    expect(foldModels(parseModels("y-high  Y (High)\ny-low  Y (Low)\ny  Y\n")).models.map((m) => m.id)).toEqual(["y-high", "y-low", "y"])
+  // GoldenLoaf12h on X: "Gemini Helium" and its four levels, five models
+  test("a model agy lists without a level too is one all the same, and a request that names none runs that id", () => {
+    const helium = parseModels("gemini-helium  Gemini Helium\ngemini-helium-high  Gemini Helium (High)\ngemini-helium-xhigh  Gemini Helium (XHigh)\ngemini-helium-medium  Gemini Helium (Medium)\ngemini-helium-low  Gemini Helium (Low)\n")
+    for (const list of [helium, helium.toReversed()]) {
+      expect(foldModels(list).models).toEqual([{ id: "gemini-helium", name: "Gemini Helium", variants: ["low", "medium", "high", "xhigh"], former: ["gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh"] }])
+      expect(agyModelOf("gemini-helium", list, {})).toBe("gemini-helium")
+      expect(agyModelOf("gemini-helium", list, { thinking: { type: "disabled" } })).toBe("gemini-helium")
+      expect(agyModelOf("gemini-helium", list, { reasoning_effort: "none" })).toBe("gemini-helium")
+      expect(agyModelOf("gemini-helium", list, { reasoning_effort: "medium" })).toBe("gemini-helium-medium")
+      expect(agyModelOf("gemini-helium", list, {}, "max")).toBe("gemini-helium-xhigh")
+      expect(agyModelOf("gemini-helium", list, {}, "minimal")).toBe("gemini-helium-low")
+      expect(agyModelOf("gemini-helium-low", list, {}, "high")).toBe("gemini-helium-low")
+    }
+  })
+  test("one level beside the id without one is its variant when its name says it is a level", () => {
+    const one = parseModels("one  One\none-high  One (High)\n")
+    expect(foldModels(one).models).toEqual([{ id: "one", name: "One", variants: ["high"], former: ["one-high"] }])
+    expect(agyModelOf("one", one, {})).toBe("one")
+    expect(agyModelOf("one", one, {}, "low")).toBe("one-high")
+    expect(foldModels(parseModels("two  Two\ntwo-max  Two Max\n")).models.map((m) => m.id)).toEqual(["two", "two-max"])
+  })
+  test("left as agy lists them: one named at another level than its id, levels said twice, Orchestrator", () => {
+    expect(foldModels(parseModels("y-high  Y (High)\ny-low  Y (Low)\ny  Y (High)\n")).models.map((m) => m.id)).toEqual(["y-high", "y-low", "y"])
+    expect(foldModels(parseModels("y-high  Y (High)\ny-low  Y (Medium)\ny  Y\n")).models.map((m) => m.id)).toEqual(["y-high", "y-low", "y"])
+    expect(foldModels(parseModels("orchestrator-x  Orchestrator (X)\norchestrator-x-high  Orchestrator (X) (High)\norchestrator-x-low  Orchestrator (X) (Low)\n")).models).toHaveLength(3)
     // Antigravity's own config names gemini-3.5-flash-low "(Medium)"
     expect(foldModels(parseModels("gemini-3.5-flash-low  Gemini 3.5 Flash (Medium)\ngemini-3.5-flash-high  Gemini 3.5 Flash (High)\n")).models.map((m) => m.id)).toEqual(["gemini-3.5-flash-low", "gemini-3.5-flash-high"])
     expect(foldModels([{ id: "z-low", name: "Z" }, { id: "z-low", name: "Z" }]).models.map((m) => m.id)).toEqual(["z-low", "z-low"])

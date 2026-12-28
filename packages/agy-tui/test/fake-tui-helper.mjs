@@ -140,6 +140,12 @@ const pausedSays = (what) => { if (process.env.FAKE_TUI_RECORD) fs.appendFileSyn
 rl.on("line", (line) => {
   let m
   try { m = JSON.parse(line) } catch { return }
+  // FAKE_TUI_KEYS: what is typed outside a paste, which agy takes as keys: a
+  // paste ends at its first end (FAKE_TUI_RECORD.keys)
+  if (process.env.FAKE_TUI_KEYS && typeof m.write === "string") {
+    const keys = m.write.replace(/\x1b\[200~[\s\S]*?\x1b\[201~/g, "")
+    if (keys) fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.keys`, JSON.stringify(keys) + "\n")
+  }
   if (m.pause) {
     if (!paused) { paused = true; pausedSays("pause"); out({ paused: true }) }
     return

@@ -6,6 +6,7 @@
 //   leaves, which agy-tui did not look for (#2602).
 // - agySpawnSpec: how a .cmd or .bat is run on Windows. Node and Bun
 //   refuse to spawn one directly (EINVAL), so it goes through cmd.exe.
+// - windowsTreeKill: ends a spawned agy process tree on Windows.
 //
 import path from "node:path"
 
@@ -89,4 +90,12 @@ export function agySpawnSpec(file, args, platform = process.platform, env = proc
     args: ["/d", "/v:off", "/s", "/c", `"${command}"`],
     options: { windowsVerbatimArguments: true, windowsHide: true },
   }
+}
+
+// One taskkill run that ends each agy and everything it started (cmd.exe,
+// nc); null when there is nothing to end.
+export function windowsTreeKill(pids) {
+  const live = [...new Set(pids)].filter(pid => Number.isInteger(pid) && pid > 0)
+  if (!live.length) return null
+  return { file: "taskkill", args: ["/T", "/F", ...live.flatMap(pid => ["/PID", String(pid)])] }
 }
