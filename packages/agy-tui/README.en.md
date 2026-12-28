@@ -86,4 +86,5 @@ agy runs one step's calls one at a time, so while the client has one call, agy m
 - `AGY_TUI_IMAGE_DRIVER`: driver model for one-shot image generation sessions (defaults to a low-effort Gemini Flash model offered to the account, from 0.1.115).
 - `AGY_TUI_IMAGE_TIMEOUT_MS`: timeout for a single image generation session, 8 minutes by default (from 0.1.115).
 - `AGY_TUI_TELEMETRY=1`: image `agy acp` sessions pass `--disable-telemetry` by default when agy supports it; set to `1` to keep agy's default (from 0.1.115).
+- `AGY_TUI_NATIVE_SEARCH=0`: disable native `search_web` passthrough so Magpie uses its own searcher instead (enabled by default when Magpie advertises `askedOnlySearches` and `chatSearches`, from 0.1.119).
 - `AGY_TUI_KEEP=1`: keep each turn's folder (its images and videos too) and agy's conversation, to look into a problem.

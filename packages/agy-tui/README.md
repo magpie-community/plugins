@@ -86,4 +86,5 @@ agy 一步里的多个调用是一个一个执行的，所以客户端拿到一�
 - `AGY_TUI_IMAGE_DRIVER`：生图会话驱动模型（默认优先选择当前账号的 Gemini Flash 低思考档位，0.1.115 起）。
 - `AGY_TUI_IMAGE_TIMEOUT_MS`：单次生图会话的超时上限，默认 8 分钟（0.1.115 起）。
 - `AGY_TUI_TELEMETRY=1`：生图 `agy acp` 会话默认传入 `--disable-telemetry`（若该版本 agy 支持）；设为 `1` 时保留 agy 默认行为（0.1.115 起）。
+- `AGY_TUI_NATIVE_SEARCH=0`：关闭原生 `search_web` 透传，改由 Magpie 自己的搜索器处理网页搜索请求（默认开启，需 Magpie 支持 `askedOnlySearches` 与 `chatSearches`，0.1.119 起）。
 - `AGY_TUI_KEEP=1`：保留每轮的临时目录（包括图片和视频）和 agy 的对话记录，方便排查。
