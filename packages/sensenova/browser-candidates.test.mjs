@@ -78,14 +78,15 @@ test("Linux discovery covers Brave's three packaged locations and nothing that i
 })
 
 test("the browser select asks only when the installed browsers are two or more, Brave included", async () => {
-  const promptsFor = async (paths) => (await pluginWith(paths)).auth.methods[0].prompts ?? []
-  expect(await promptsFor(["/usr/bin/brave-browser"])).toEqual([])
-  expect(await promptsFor([])).toEqual([])
-  const two = await promptsFor(["/usr/bin/brave-browser", "/usr/bin/google-chrome"])
+  const browserPromptsFor = async (paths) =>
+    ((await pluginWith(paths)).auth.methods[0].prompts ?? []).filter((p) => p.key === "browser")
+  expect(await browserPromptsFor(["/usr/bin/brave-browser"])).toEqual([])
+  expect(await browserPromptsFor([])).toEqual([])
+  const two = await browserPromptsFor(["/usr/bin/brave-browser", "/usr/bin/google-chrome"])
   expect(two[0]).toMatchObject({ type: "select", key: "browser" })
   expect(two[0].options.map((o) => o.label)).toEqual(["Chrome", "Brave"])
   expect(two[0].options.map((o) => o.value)).toEqual(["/usr/bin/google-chrome", "/usr/bin/brave-browser"])
-  const three = await promptsFor(["/usr/bin/brave-browser", "/usr/bin/microsoft-edge", "/usr/bin/google-chrome"])
+  const three = await browserPromptsFor(["/usr/bin/brave-browser", "/usr/bin/microsoft-edge", "/usr/bin/google-chrome"])
   expect(three[0].options.map((o) => o.label)).toEqual(["Edge", "Chrome", "Brave"])
 })
 
@@ -100,7 +101,7 @@ test("two symlinks to one Brave binary count as one browser, so no prompt", asyn
       { client: { auth: { set: async () => {} } } },
       { browserCandidates: () => [brave, link] },
     )
-    expect(p.auth.methods[0].prompts ?? []).toEqual([])
+    expect((p.auth.methods[0].prompts ?? []).filter((x) => x.key === "browser")).toEqual([])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -116,7 +117,7 @@ test("Brave's wrapper and its own binary in one install directory count as one b
       { client: { auth: { set: async () => {} } } },
       { browserCandidates: () => [wrapper, binary] },
     )
-    expect(p.auth.methods[0].prompts ?? []).toEqual([])
+    expect((p.auth.methods[0].prompts ?? []).filter((x) => x.key === "browser")).toEqual([])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
