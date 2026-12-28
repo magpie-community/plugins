@@ -245,20 +245,33 @@ export async function CopilotAuthPlugin({ client, magpie }) {
 
             const urls = getUrls(domain);
 
-            const deviceResponse = await fetch(urls.DEVICE_CODE_URL, {
-              method: "POST",
-              headers: {
-                Accept: "application/json",
-                "Content-Type": "application/json",
-                "User-Agent": HEADERS["User-Agent"],
-              },
-              body: JSON.stringify({
-                client_id: CLIENT_ID,
-                scope: "read:user",
-              }),
-            });
+            // Signing in runs over the machine's own network for minutes: one
+            // dropped connection must not throw the whole sign-in away. Retry
+            // the device-code request on a connection failure or a 5xx.
+            let deviceResponse;
+            for (let attempt = 1; ; attempt++) {
+              try {
+                deviceResponse = await fetch(urls.DEVICE_CODE_URL, {
+                  method: "POST",
+                  headers: {
+                    Accept: "application/json",
+                    "Content-Type": "application/json",
+                    "User-Agent": HEADERS["User-Agent"],
+                  },
+                  body: JSON.stringify({
+                    client_id: CLIENT_ID,
+                    scope: "read:user",
+                  }),
+                });
+                if (deviceResponse.ok || deviceResponse.status < 500) break;
+              } catch (error) {
+                if (attempt >= 3) throw error;
+              }
+              if (attempt >= 3) break;
+              await new Promise((resolve) => setTimeout(resolve, 800 * attempt));
+            }
 
-            if (!deviceResponse.ok) {
+            if (!deviceResponse?.ok) {
               throw new Error("Failed to initiate device authorization");
             }
 
@@ -269,21 +282,32 @@ export async function CopilotAuthPlugin({ client, magpie }) {
               instructions: `Enter code: ${deviceData.user_code}`,
               method: "auto",
               callback: async () => {
+                const wait = (deviceData.interval || 5) * 1000;
+                const deadline = Date.now() + (deviceData.expires_in || 900) * 1000;
                 while (true) {
-                  const response = await fetch(urls.ACCESS_TOKEN_URL, {
-                    method: "POST",
-                    headers: {
-                      Accept: "application/json",
-                      "Content-Type": "application/json",
-                      "User-Agent": HEADERS["User-Agent"],
-                    },
-                    body: JSON.stringify({
-                      client_id: CLIENT_ID,
-                      device_code: deviceData.device_code,
-                      grant_type:
-                        "urn:ietf:params:oauth:grant-type:device_code",
-                    }),
-                  });
+                  let response;
+                  try {
+                    response = await fetch(urls.ACCESS_TOKEN_URL, {
+                      method: "POST",
+                      headers: {
+                        Accept: "application/json",
+                        "Content-Type": "application/json",
+                        "User-Agent": HEADERS["User-Agent"],
+                      },
+                      body: JSON.stringify({
+                        client_id: CLIENT_ID,
+                        device_code: deviceData.device_code,
+                        grant_type:
+                          "urn:ietf:params:oauth:grant-type:device_code",
+                      }),
+                    });
+                  } catch {
+                    // The code stays valid for minutes, so a dropped poll is
+                    // not a failed sign-in: keep waiting while the code lives.
+                    if (Date.now() >= deadline) return { type: "failed" };
+                    await new Promise((resolve) => setTimeout(resolve, wait));
+                    continue;
+                  }
 
                   if (!response.ok) return { type: "failed" };
 
@@ -305,17 +329,13 @@ export async function CopilotAuthPlugin({ client, magpie }) {
                   }
 
                   if (data.error === "authorization_pending") {
-                    await new Promise((resolve) =>
-                      setTimeout(resolve, deviceData.interval * 1000),
-                    );
+                    await new Promise((resolve) => setTimeout(resolve, wait));
                     continue;
                   }
 
                   if (data.error) return { type: "failed" };
 
-                  await new Promise((resolve) =>
-                    setTimeout(resolve, deviceData.interval * 1000),
-                  );
+                  await new Promise((resolve) => setTimeout(resolve, wait));
                   continue;
                 }
               },
