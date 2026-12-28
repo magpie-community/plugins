@@ -87,6 +87,7 @@ flowchart LR
     end
 
     subgraph Upstream["Gemini Web"]
+        REG["Regular Chat (default, saved in history)"]
         TEMP["Temporary Chat (mode=chat, low/medium/high)"]
         TASK["Native Tasks (mode=task, persistent history)"]
     end
@@ -108,6 +109,7 @@ flowchart LR
     LOCKS --> CDP
     EXTPOOL --> WRAP
     WRAP --> LOCKS
+    CDP --> REG
     CDP --> TEMP
     CDP --> TASK
 ```
@@ -160,6 +162,7 @@ flowchart TD
     NET --> NAV["Page.navigate -> gemini.google.com/app"]
     NAV --> READY["Poll ready (4x signed-out -> GW_NOT_AUTHENTICATED)"]
     READY --> MODE{"Requested Mode?"}
+    MODE -- "regular" --> SINGLE
     MODE -- "chat" --> TEMP["Enable Temporary Chat (12s settle)"]
     MODE -- "task" --> TASK["Select Native Tasks (effort=default only)"]
     MODE -- "session" --> SINGLE
@@ -260,9 +263,9 @@ gwm connect mcp --write         # Stdio MCP + Durable Tasks
 
 The legacy API ID `gemini-4-hydrogen` also recognizes the Helium (氦) option in the December 22 web UI. This is a compatibility mapping for the displayed model label.
 
-For the web UI's automatic model selection, explicitly request `gemini-auto` in Temporary Chat. Omit `reasoning_effort` or set it to `auto`. MCP callers can use `gemini_ask` with `model="gemini-auto"`, `mode="chat"`, and `effort="auto"`. The response reports Auto as the selected route; the website chooses the underlying model and thinking level. Fixed-model requests fail with `GW_SELECTION_MISMATCH` if the selection cannot be verified. During initial regular-thread rendering, the previously observed fixed selection may reappear. GWM observes that turn without exposing an answer, checks both radios after recovery, and if needed reopens the saved thread read-only to verify the submitted visible prompt text, answer, model and effort.
+For the web UI's automatic model selection, explicitly request `gemini-auto` in Temporary Chat. Omit `reasoning_effort` or set it to `auto`. MCP callers can use `gemini_ask` with `model="gemini-auto"`, `mode="chat"`, and `effort="auto"`. The response reports Auto as the selected route; the website chooses the underlying model and thinking level. Fixed-model requests fail with `GW_SELECTION_MISMATCH` if the selection cannot be verified. On the first turn of a saved conversation, the picker can briefly display its original selection, including Auto, while Gemini generates the answer. GWM withholds the answer and checks the same thread, prompt, model and thinking level after the picker recovers. If Auto remains selected when generation ends, the fixed-model request fails. GWM never switches a temporary request to a saved conversation to recover the selection.
 
-For manual model and thinking-level control, explicitly use `mode="regular"` to start an ordinary conversation saved in Gemini history. The web interface must offer the requested model and one of `low`, `medium`, or `high`, and GWM verifies the visible selection before submission and while collecting the answer. Temporary Chat may reset the selection to Auto. The default mode is still Temporary Chat. Model-only clients such as Magpie can opt in with `gemini-4-carbon-regular`, `gemini-4-neon-regular`, or `gemini-4-hydrogen-regular` and select their supported `reasoning_effort`. The local MCP and non-streaming CLI return the regular conversation’s `session_id`. Successful non-streaming HTTP requests return `X-GW-Session-Id`. Chat, Responses and Anthropic SSE place `: gwm-session-id /app/<id>` in a completion comment. Gemini SSE keeps its data-only framing unless the client sets `X-GW-Session-Receipt: 1`. SSE clients can disable the receipt comment with `X-GW-Session-Receipt: 0`. To continue using HTTP, send the base model ID and the received `X-GW-Session-Id` request header (or the `session_id` body field), with only the new turns. The gateway normalizes the explicit path and native workers sharing the lock directory reject concurrent writes to the same thread with `GW_BUSY`. The standalone remote MCP does not accept `session_id`. Regular and session requests are never automatically replayed.
+**Fixed models default to `regular`, which saves the conversation in Gemini history.** To request temporary chat, set `mode="chat"`, select a `-chat`, `-chat-high`, `-chat-med` or `-chat-low` model, or configure `GWM_DEFAULT_MODE=chat`. The `-high` suffix alone sets effort. With `mode="auto"`, a valid `[task]` prefix selects a task and other prompts use regular mode. Temporary Chat may reset the picker to Auto. Model-only clients such as Magpie can opt in with `gemini-4-carbon-regular`, `gemini-4-neon-regular`, or `gemini-4-hydrogen-regular` and select their supported `reasoning_effort`. The local MCP and non-streaming CLI return the regular conversation’s `session_id`. Successful non-streaming HTTP requests return `X-GW-Session-Id`. Chat, Responses and Anthropic SSE place `: gwm-session-id /app/<id>` in a completion comment. Gemini SSE keeps its data-only framing unless the client sets `X-GW-Session-Receipt: 1`. SSE clients can disable the receipt comment with `X-GW-Session-Receipt: 0`. To continue using HTTP, send the base model ID and the received `X-GW-Session-Id` request header (or the `session_id` body field), with only the new turns. The gateway normalizes the explicit path and native workers sharing the lock directory reject concurrent writes to the same thread with `GW_BUSY`. The standalone remote MCP does not accept `session_id`. Regular and session requests are never automatically replayed.
 
 Regular conversations can recover from transient failures and slow windows within `timeout_sec`. Before the first send, a fresh window can be retried. Once the submitted query and thread are verified, recovery reopens that same saved thread without submitting the prompt again, verifies the visible queries, model and thinking level, and returns the stable answer. GWM reserves up to a third of the total budget (at most 60 seconds by default) for recovery. `X-GW-Max-Retries: 0` disables automatic recovery and fresh-window retries.
 
@@ -274,7 +277,7 @@ Regular conversations can recover from transient failures and slow windows withi
 
 ```bash
 # Quick launch with scoped environment variables:
-gwm launch claude --model gemini-4-carbon-chat-high
+gwm launch claude --model gemini-4-carbon-regular
 # Or write permanent config via `gwm connect claude --write`
 ```
 
@@ -287,7 +290,7 @@ codex exec --skip-git-repo-check --ephemeral --sandbox read-only \
   -c 'model_providers.gwm={name="GWM",base_url="http://127.0.0.1:8765/raw/v1",wire_api="responses",request_max_retries=0,stream_max_retries=0,env_key="GWM_GATEWAY_TOKEN"}' \
   -c 'model_context_window=1000000' \
   -c 'model_auto_compact_token_limit=900000' \
-  -m gemini-4-carbon-chat-high -
+  -m gemini-4-carbon-regular -
 ```
 
 ### 3. Pi Agent (`models.json`) & AGY CLI (Native Plugin / Gemini SSE + Prompt-Ref)
@@ -312,7 +315,13 @@ Link `magpie-plugin/` (`GwmPlugin`, default console port `14330`) into Magpie's 
 
 For an existing sign-in, select the local method in **Providers → gemini-web-mcp**, enter `local` once, and enable **Local Rust Gateway**. For a remote account, enter the SSH-forwarded URL first, then enter the gateway token in the masked key field. Configured mode follows saved settings. Use a `-regular` model to request a saved chat explicitly.
 
-For a fixed level through Magpie, select e.g. `gemini-web-mcp/gemini-4-neon-regular` and choose `low`, `medium` or `high`. Hydrogen may appear as Helium or 氦 in the browser. Resuming a CLI conversation can resend its history into a new saved chat. To append to one Gemini thread, use the session receipt and base model on the GWM HTTP endpoint as described above.
+For a fixed level through Magpie, select e.g. `gemini-web-mcp/gemini-4-neon-regular` and choose `low`, `medium` or `high`. Hydrogen may appear as Helium or 氦 in the browser.
+
+#### Continuing a saved conversation
+
+- For plain text `regular` calls to `/raw/`, one gateway process recognizes Codex, Claude Code, OpenCode and Pi session headers and the AGY system conversation ID. Pi needs `compat.sendSessionAffinityHeaders` in the model configuration generated by `gwm connect pi`. Custom clients can send `X-GW-Client-Session-Id` alone. Generate a fresh random ID per conversation. Repeat that ID with the complete question/answer history and one new question. GWM checks the history digest and forwards only the new question. OpenCode title requests run separately.
+- With local stdio MCP or gateway `/mcp`, call `gemini_ask` with e.g. `{"model":"gemini-4-neon","mode":"regular","effort":"high","client_session_id":"<unique-id>","prompt":"Current question"}`. Replace the placeholder with a fresh UUID for each conversation. Repeat the ID with only the new question each turn. Keep client IDs separate from Gemini `session_id` receipts.
+- Bindings live in one process (up to 4096 IDs). Truncated or changed history and uncertain prior submissions cause `GW_SESSION_CONFLICT`. Concurrent writes to one ID return `GW_BUSY`. After restart, HTTP replays with old history fail and MCP calls using only a client ID start fresh. Save the Gemini receipt and use explicit `session` mode as above to continue across restarts. Clients without a stable ID still forward the supplied context. Automatic binding excludes tool bridging and cannot control account-level memory or personalization.
 
 Auto uses temporary chat and has no manual level. With AGY 1.6.4, Magpie 0.1.7041 translates the automatic thinking budget into `medium`, which Auto rejects. On the Magpie host, run `magpie model efforts gemini-web-mcp/gemini-auto off` once to omit the field for Auto. Use `--reset` in place of `off` to undo this setting.
 
@@ -358,7 +367,7 @@ Install the lightweight `flash_lite` subagent relay plugin via `gwm relay instal
 | `GWM_SLOTS` | `5` | Number of independent parallel browser slots (`1..12`). |
 | `GWM_PACE_FILE` | `$GWM_STATE_DIR/pace` | Shared `0600` monotonic pacing & cooldown file, enabled by default for `LocalCdpPool` (set `off` or `none` to disable; fallback alias: `GW_PACE_FILE`). |
 | `GWM_PACE_MS` | `2000` | Launch pacing base interval in milliseconds (`2000..120000`), plus the existing native jitter and shared rate-limit cooldown. |
-| `GWM_DEFAULT_MODE` | `chat` | Standalone defaults to temporary chat. New Magpie installs use `regular` for fixed models and save history with low, medium or high effort. Existing chat settings remain valid. Use task for native tasks. |
+| `GWM_DEFAULT_MODE` | `regular` | Save fixed-model conversations in Gemini history. Explicit chat settings are preserved. Set `task` for native tasks when effort is omitted. |
 | `GWM_PROXY_URL` | *(empty)* | Optional `http://` / `https://` / `socks5://` / `socks5h://` proxy URL passed to local Chromium. |
 | `GWM_TIMEOUT_SEC` | `3600` | Gateway request timeout cap (`1..7200` seconds). The default request budget is `min(3600, cap)`; explicit MCP `timeout_sec` or `X-GW-Timeout-Sec` can select another budget within the cap. |
 | `GWM_FIRST_SIGNAL_TIMEOUT_SEC` | Request budget (normally `3600`) | Silent generation watchdog; `0` disables it. Per-request override: `X-GW-First-Signal-Timeout-Sec`. |

@@ -29,6 +29,7 @@
 同步时只改 provider 的 `models`（新建 provider 时写入 `protocol/url/apiKey/timeoutMs`），保留 `agent.model`、`router`、`tools.webSearch` 和其余配置及注释。旧的 `127-0-0-1` provider 如果仍被 `router` 引用，会原地更新而不是删除。
 
 `/v1/models` 只列聊天模型；如果配置里已有、但 `/v1/models` 不再列出的模型仍被 `agent.model` / `router`（例如 `router.tokenSaver.judge` 的 decision model）等字段引用，插件会保留该模型，避免同步后 `pilotdeck.yaml` 校验失败。未被引用的旧模型会被移除。
+保留/恢复这类"孤儿"模型时，如果它是能力缺失的最小定义（只有 `capabilities.supportsThinking`/`supportsToolUse`），插件会从 `/v1/models` 的同名基础模型行继承完整能力（上下文/输出上限、thinking、多模态输入），匹配时忽略 provider 前缀（`workbuddy/kimi-k3.1-pro-highspeed` → `auto/kimi-k3.1-pro`）和 `-highspeed` 这类速度后缀；找不到同名行才回退到保证启动的最小定义。
 
 ### 能力映射
 
@@ -129,6 +130,13 @@ npm run build     # 用 Bun 把 yaml 依赖打进 dist/index.mjs，本地安装�
 ```sh
 npm publish --registry=https://registry.npmjs.org
 ```
+
+## 更新记录
+
+- **0.1.2**
+  - 孤儿模型不再写裸最小定义：从网关同名基础模型行继承完整能力，PilotDeck 上下文计量恢复正确；
+  - 配置写入改为重试式 rename 原子写，消除 PilotDeck 启动时读到半截 YAML 导致 `invalidConfiguration`（gateway exit code 1）的竞态窗口。
+- **0.1.1**：首个发布版本。
 
 ## 许可
 

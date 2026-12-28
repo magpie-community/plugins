@@ -1,6 +1,6 @@
 # Magpie Comate Auth — independent plugin
 
-当前版本为 `0.5.38`。公开下载请使用 GitHub Releases 中的正式版本。使用 Comate License 连接公共服务或企业专用地址。
+当前版本为 `0.5.39`。公开下载请使用 GitHub Releases 中的正式版本。使用 Comate License 连接公共服务或企业专用地址。
 不调用 Comate 本地服务的会话、工具执行或取消接口；云端不可用时直接报错。
 本插件独立维护，通过 Magpie 的非官方插件发现机制分发，未获官方市场审核批准。
 仓库是公开的非 fork 项目，并带有 `magpie-plugin` GitHub topic。无需 npm 发布。
@@ -12,10 +12,10 @@
 
 ### 方式一：直接安装公开插件（推荐）
 
-从 [GitHub Releases](https://github.com/PengJunchen/magpie-comate-auth/releases) 选择版本，再用 Magpie 安装该标签。以下以 `v0.5.38` 为例：
+从 [GitHub Releases](https://github.com/PengJunchen/magpie-comate-auth/releases) 选择版本，再用 Magpie 安装该标签。以下以 `v0.5.39` 为例：
 
 ```sh
-magpie plugin add 'github:PengJunchen/magpie-comate-auth#v0.5.38'
+magpie plugin add 'github:PengJunchen/magpie-comate-auth#v0.5.39'
 magpie plugin login comate
 ```
 
@@ -119,6 +119,8 @@ magpie plugin options github:PengJunchen/magpie-comate-auth '{"privateOrigin":"h
 ```
 
 设置后从 Magpie 的 Comate 模型目录选择企业端返回的模型。Harness 应使用相同的模型 ID。
+
+云端返回 `QUOTA_EXCEED` 时，插件保留登录并停止重试。企业账号的通知明确指出本月资源点已用完时，插件会提示联系企业管理员调整额度。其他额度错误不会据此推断重置日期或剩余额度。
 
 ## 工具和续聊
 

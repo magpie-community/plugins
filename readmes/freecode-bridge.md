@@ -1,7 +1,7 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/DaBinBinah/freecode-bridge/main/page/icon.png" width="96" height="96" alt="Freecode Bridge">
+  <img src="https://raw.githubusercontent.com/DaBinBinah/freecode-bridge/main/page/icon.png" width="96" height="96" alt="freecode-bridge">
 </p>
-<h1 align="center">Freecode Bridge</h1>
+<h1 align="center">freecode-bridge</h1>
 
 <p align="center">
   <a href="https://x.com/yedabinbinah"><img src="https://img.shields.io/badge/Follow-%40yedabinbinah-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow @yedabinbinah on X"></a>
@@ -36,6 +36,8 @@ Muse Ember 和 Gemini Helium 在部分地区不可用。若返回地区限制 40
 
 ## 安装
 
+使用 ZIP 安装时，先解压到固定目录，在该目录的上一级执行 `magpie plugin add ./freecode-bridge`。已配置过的账号可先运行 `magpie provider test freecode free` 验证。
+
 ```bash
 magpie plugin add github:DaBinBinah/freecode-bridge
 # 或本地目录
@@ -43,6 +45,8 @@ magpie plugin add ./freecode-bridge
 ```
 
 ## 登录
+
+Magpie 中的供应商显示为 **freecode-bridge**。登录命令和模型路径继续使用供应商 ID `freecode`，升级后可沿用原有账号和模型配置。
 
 ```bash
 magpie plugin login freecode
@@ -84,11 +88,27 @@ magpie quota freecode
 
 额度页分别显示每日免费额度和 Gemini 促销周额度的已用百分比，以及上游提供的重置时间。一项查询失败时，另一项仍会显示。
 
+### 模型测试返回 403
+
+先运行 `magpie provider test freecode free`，再用 `magpie quota refresh freecode` 单独检查额度。两项使用不同的接口，额度可查时，模型请求仍可能被拒绝。
+
+- `cloudflare_blocked` 或 `cloudflare_challenge` 表示模型接口返回了拦截页或验证页。插件会停止重试。请记录报错时间、时区和 Ray ID（如有），通过 [Freecode 官方支持](https://freecode.sh/contact) 确认访问权限。请勿发送登录凭据或完整配置。
+- `desktop_client_required` 表示 Freecode 要求使用最新版官方桌面端。请在桌面端登录并使用模型。
+- 若 Magpie 测试成功而 TRAE 仍失败，再核对 TRAE 的网关地址和模型 ID。
+
 ### 多个任务同时运行时
 
 - 每个插件实例最多同时处理 2 个推理请求，更多请求按顺序等待。取消排队中的任务后，它不会再发给上游。
 - 遇到并发繁忙或临时服务故障时，插件最多重试 2 次。服务端建议等待超过 20 秒、额度耗尽或地区受限时，直接返回错误。流式输出开始后不会自动重发。
 - 同一个 Magpie 会话沿用同一个对话标识。长回复会定期续约，完成、中断和取消时都会请求释放名额。
+
+### 0.4.1 兼容性更新
+
+- 支持 Freecode 的推理进度流，能识别排队状态、内层 HTTP 状态和后续 SSE 正文。旧的 SSE 格式仍可使用。响应中断会报告错误，插件不会自动重放已开始输出的请求。
+- `freecode/free` 保持不变。插件收到模型别名 `deepseek-4.1-flash` 时会映射到 `free`。未指定输出上限时，默认使用 32,768 tokens，客户端给出的较小值优先。
+- 统计末尾事件补报的输入、输出及缓存用量。临时过载 529 沿用现有的有限重试策略。
+
+协议兼容和用量统计参考 [Jeffrey-done/opencode-freecode-auth 0.1.8](https://github.com/Jeffrey-done/opencode-freecode-auth/tree/479e6d3a18b5c6002f47b7e1ce6d77fd672c6c97) 及 [LuckerYan/magpie-plugin-freecode](https://github.com/LuckerYan/magpie-plugin-freecode/tree/79b6c935f02e25b2ad8906f885d290e4f0eb127b)。两个项目均标注 MIT 许可。此版本沿用插件自己的 OAuth 登录，不读取桌面端会话。
 
 ## 协议来源
 
@@ -113,8 +133,8 @@ DPoP: <ES256 proof, ath=sha256(access_token)>
 x-freecode-machine-identity: <硬件指纹 base64url>
 x-freecode-installation: h1_<sha256>
 x-freecode-surface: desktop
-{"model":"free","max_tokens":8192,"stream":true,"system":"…","messages":[…],"tools":[…]}
-→ Anthropic Messages SSE
+{"model":"free","max_tokens":32768,"stream":true,"system":"…","messages":[…],"tools":[…]}
+→ 可选推理进度记录和状态行，随后为 Anthropic Messages SSE 或错误正文
 ```
 
 插件做的翻译：

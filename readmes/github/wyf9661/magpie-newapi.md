@@ -30,7 +30,7 @@
 
 站点可在 `accounts.json` 配置可选的 `checkinSite`（如 `https://checkin.example.com`；校验规则与 `siteUrl` 相同：HTTPS、无 userinfo/query/hash）：签到状态、签到领取、Turnstile sitekey 与签到临时额度改走该地址；留空时与 API 站点同源。添加站点时也会询问该字段（可留空）。
 
-签到搬进同源网页表单的站点（例如 Birdman 的 `/quest/`）可设 `checkinFormat: "quest"` 并配 `checkinCookie`（登录后的 Cookie 头，可打印 ASCII、≤4096 字符），或改配 `checkinUsername` + `checkinPassword`（两者必须同时给）——两者至少有一样；写回的新 cookie 固定带 `new_api_has_session=1` 提示位。该格式不调 `/api/user/checkin`：GET `{checkinSite 或 siteUrl}/quest/`，页面出现「已签 … 明天零点」即今日已签；否则从服务端渲染的 `form#checkin` 取 action 与隐藏字段，用 `solver` 解页面 `data-sitekey` 的 Turnstile，把 token 填进 `cf-turnstile-response` 后按 `application/x-www-form-urlencoded` POST，只跟随同源跳转并读回已签文案才算成功。`checkinCookie` 只发给签到站同源请求；`checkinFormat` 缺省为 NewAPI 标准流程。Cookie 只在 `accounts.json`/hub.update 配置，列表只回显 `checkinCookieConfigured`，不返回明文。 会话过期（401/跳转/登录墙）时，如配了 `checkinUsername` + `checkinPassword`（两者同时给，仅 quest 格式；列表只回显 `checkinLoginConfigured`），插件会用 `solver` 解 `/api/user/login` 的 Turnstile 重新登录，再用面板 access_token 调 `/quest/site-login` 换新的 `quest` cookie，写回 `accounts.json` 后重试一次签到；没配凭据时仍报 login 让用户更新 cookie。
+签到搬进同源网页表单的站点（例如 Birdman 的 `/quest/`）可设 `checkinFormat: "quest"` 并配 `checkinCookie`（登录后的 Cookie 头，可打印 ASCII、≤4096 字符），或改配 `checkinUsername` + `checkinPassword`（两者必须同时给）——两者至少有一样；写回的新 cookie 固定带 `new_api_has_session=1` 提示位。该格式不调 `/api/user/checkin`：GET `{checkinSite 或 siteUrl}/quest/`，页面出现「已签 … 明天零点」即今日已签；否则从服务端渲染的 `form#checkin` 取 action 与隐藏字段，用 `solver` 解页面 `data-sitekey` 的 Turnstile，把 token 填进 `cf-turnstile-response` 后按 `application/x-www-form-urlencoded` POST，只跟随同源跳转并读回已签文案才算成功。`checkinCookie` 只发给签到站同源请求；`checkinFormat` 缺省为 NewAPI 标准流程。Cookie 仅保存在 `accounts.json`/hub.update 配置中，列表只回显 `checkinCookieConfigured`，不返回明文。若签到 POST 已发出但无法确认结果，状态记为 `pending/verify-pending`，15 分钟内不再发第二次 POST；之后重试先 GET `/quest/` 核对，已签就结案，仍未签才允许重提。`manager.mjs status` 将该状态计入 waiting。会话过期（401/跳转/登录墙）时，如配了 `checkinUsername` + `checkinPassword`（两者同时给，仅 quest 格式；列表只回显 `checkinLoginConfigured`），插件会用 `solver` 解 `/api/user/login` 的 Turnstile 重新登录，再用面板 access_token 调 `/quest/site-login` 换新的 `quest` cookie，写回 `accounts.json` 后重试一次签到；没配凭据时仍报 login 让用户更新 cookie。
 
 ## 兼容、安全与回退
 
@@ -41,7 +41,7 @@
 - 登录产生的凭据只由 Magpie 原生锁保存；旧管理凭据仍按原来的 `0600 accounts.json` 存储。插件状态和历史不保存任何密钥。
 - 不复用管理 AT 作为推理 key，不自动新建、删除或更改绑任何 NewAPI token 或独立旧 provider；旧站 manager 的自建 provider 同步默认不启用新站，不直接编辑 Magpie 的 `providers.json`。
 - 旧 custom provider 的后台 key 同步只有在 token 明确带有与站点用户一致的 `user_id`、且现存 key 能唯一对应本站 token 时才允许；现存 key 不同、token 归属缺失/不符或候选不唯一时 fail closed，绝不自动改绑。
-- 网站 WAF/2FA 不会被脚本求解或绕过；需要时转为人工确认。**例外**：`accounts.json` 里配置了 `solver`（`{enabled, baseUrl, apiKey, timeoutSeconds}`）且签到响应明确是 new-api 的 Turnstile 中间件（`Turnstile token 为空`）时，插件会调该求解器（支持 `/solve`、`createTask/getTaskResult`、`GET /turnstile`+`/result` 三种形状）拿 token 后带 `?turnstile=` 重试一次；求解失败仍回落「需手动验证」。
+- 网站 WAF/2FA 不会由插件内部执行远端脚本或绕过；需要时转为人工确认。**例外**：`accounts.json` 里配置 `solver` 且站点明确要求 NewAPI Turnstile 时，插件可通过 `/solve`、`createTask/getTaskResult` 或 `GET /turnstile`+`/result` 取一次 token 后重试。失败结果按配置、网络、超时、HTTP 状态、空 token、求解器拒绝和站点拒绝分别分类，历史只保存固定阶段/HTTP 状态和本地提示，不保存原始响应、API key、sitekey 或 token；求解失败仍停在人工验证，不重复提交领取请求。
 - 不发合成模型请求、做端点测活或执行自动路由写入。旧配置里的临时额度 provider/route-tuner 保持原样。
 
 ## 本地开发与验证

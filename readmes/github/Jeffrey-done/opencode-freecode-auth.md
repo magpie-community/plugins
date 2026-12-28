@@ -134,6 +134,31 @@ node test/translate.test.mjs   # 翻译层 / DPoP / 指纹单测
 
 ## 更新记录
 
+- v0.1.17（2026-12-29）：登录提示与 README 补新账号说明——从未登录过 freecode 的新账号须先在 freecode.sh 网页端登录完成首次设置，否则设备授权报 not authorized。
+
+## 常见问题
+
+**新账号登录报 "You are not authorized to approve this device authorization"？**
+从未登录过 freecode 的新账号不能直接授权设备。先在浏览器打开 freecode.sh，用该账号登录、建个项目发一条提示词完成首次设置，再回 magpie 重新登录插件。老账号不受影响。
+
+- v0.1.16（2026-12-29）：hollow 第三轮审计 P0 两条修复。信封排队硬截止 10 分钟（无内层状态报错并取消上游，不无限占槽）；下游弃读也归还并发槽（翻译流结束回调，不依赖宿主读到 EOF）；message_stop 跳出外层读循环。
+
+- v0.1.15（2026-12-29）：信封等待内层状态延长至 180 秒（晚到 401/429/版本错误仍走统一恢复）；错误体限长 8KB；529/503 无提示也退避重试；用量统计改每进程独立文件、读取合并，防多进程覆盖。conversation ID 本就是每请求新建。
+
+- v0.1.14（2026-12-29）：hollow 第二轮全面审计后修 P0 三条+多项 P1/P2。失败不再假成功（非流式上游报错/断流返回 502 错误响应，流式发结构化 error 事件、不发正常 finish/[DONE]、不计成功用量）；下游取消一路传到上游 reader；上游 15 分钟无字节判定挂死收尾；message_stop 到达即完成不等 EOF；工具参数 chunk 统一 ID；stream_options.include_usage 时单独 usage chunk；统计文件结构守卫；回调解析异常守卫；slow_down 间隔只增不减；请求体校验 400。
+
+- v0.1.13（2026-12-29）：hollow 审查 P1/P2 全修。取消可中断限速退避、abort 不再报 502、renew/release 串行化；refresh 结果保留 60 秒供迟到 401 复用、清旧 refreshToken 字段；限速重试独立计数、Retry-After 支持 HTTP-date、等待超 60 秒不提前重试；SSE 解析支持 CRLF 与多行 data；chunk id/created 每轮稳定、未知工具索引不串线、初始 tool input 带上；tool_choice none 不发工具、thinking budget 严格小于 max_tokens、未知模型不静默降级；登录回调 state 不匹配忽略、超时关监听、设备轮询 slow_down 加间隔；用量统计 tmp 唯一名。去掉重复的 SSE 注释保活，只留 reasoning 心跳。
+
+- v0.1.12（2026-12-29）：修复 rc.2045 新门——带 resumable 头被服务端以 Invalid resumable attempt payload 拒绝，对话发出去一直不回复；改为只带 inference-progress + attention 头实测直通。另采纳 hollow 审查 P0：流异常/取消也归还并发槽（不再挂 flush）、无 message_stop 的提前 EOF 不再假成功、信封迟到错误改 type:error 格式可被识别。桌面版本头升 rc.2045。
+
+- v0.1.11（2026-12-29）：断连重试。还没输出正文就 ECONNRESET 等断连时直接抛错让客户端整轮重试，不再把错误塞进正文伪装正常回复；已输出一半才断仍报错收尾。
+
+- v0.1.10（2026-12-28）：思考心跳。服务端思考期不下发事件、界面像卡死；空闲超 15 秒插件发一条 reasoning 心跳（首条带已等待秒数、之后每 15 秒一个点），magpie 请求字节数与思考区都会动，能看出还活着。
+
+- v0.1.9（2026-12-28）：流式保活。服务端排队（queued）与思考期不下发任何事件，长上下文思考可达数分钟，客户端 idle timeout（如 pi-ai 600s）会掐断并反复重试。插件现在排队超 25 秒先返回流式响应、空闲每 15–20 秒发 SSE 注释保活，内层错误转 SSE error 事件。
+
+- v0.1.8（2026-12-28）：修复 rc.2043 新门 `desktop_client_required`——服务端现在要求推理走桌面端 resumable + inference-progress 协议，且 `x-freecode-conversation` 须为 `ses_freecode_chat_<32hex>` 格式（普通 UUID 会被拒）；响应为信封行格式（queued/status 行 + SSE 正文），插件已拆包。桌面版头升 rc.2043。
+
 - v0.1.7（2026-12-28）：修复输入 token 统计恒为 0——上游 `message_start` 的 usage 恒为 0，真实输入只在 `message_delta.usage` 里补报；现从所有事件帧捕获 usage 并计入缓存读写，magpie 的 usage 记录能拿到真实 in/out。新增每日用量统计：按本地日期累计输入/输出/请求数（分模型）落盘 `~/.config/magpie/freecode-usage-stats.json`，`usage()` 附带今日汇总 `today`。
 
 - v0.1.6（2026-12-28）：学习同类插件（nircikt/magpie-freecode、DaBinBinah/freecode-bridge、xpse001/freecode-proxy）的公开做法：① 版本门自愈——遇 409 `client_update_required` / 403 `desktop_client_required` 自动从官方 release channel 拉最新桌面版号并重试；桌面版头升 rc.2042。② 401 会话恢复——自动续期重发一次，续期单飞防重复消耗 refresh token。③ 账号 turn 名额登记/续期/归还，与桌面端一致。④ 重试扩到 529 overloaded / 503，认 retry-after 头，额度耗尽不重试。⑤ 本地并发队列（2 路排队）。⑥ funded-models 模型目录发现，新模型自动出现。⑦ 额度 ≥90% 预警。

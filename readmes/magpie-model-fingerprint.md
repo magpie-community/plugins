@@ -17,6 +17,7 @@ for investigation, not proof of model identity.
 ![Fingerprint workspace (explicit demo data)](docs/preview.png)
 
 - **High-Contrast Anime Discover Icon (v2.1)**: `magpie.icon` ships an inline `128×128` quantized PNG data URI (loads instantaneously even on domestic mirrors), while the in-app `page/scan-01.svg` stays monochrome and native to Magpie.
+- **Standalone Mode & Redacted Feedback Hub (v2.2)**: Run without Magpie via the single-file `model-fingerprint.exe` (GitHub Releases) or `bunx magpie-model-fingerprint`; auto-switches to **Standalone mode** directly on the External Relay tester when no Magpie gateway is running. Adds an explicit-consent **Feedback / My tickets** modal with full redacted JSON preview (`redactJobForExport`) and two-way ticket reply threads (plus web form at `shmi1y-feedback.shmi1y.workers.dev/submit?app=magpie-fingerprint`).
 - **Minimalist Full-Width Magpie-Native UI (v2.0 Architecture)**: All four tabs (**Overview**, **Manual Test**, **Auto Monitor**, **History**) share one unified full-width layout and top toolbar grammar, paired with a scroll-locked slide-over **Progress** drawer, clean account cards + detail drawer, and light/dark + Magpie 2.4+ **Liquid Glass** theme support.
 - **3 Core Test Categories, Zero Bloat**:
   - **Model Fingerprint (Standard 3 rounds)**: Identifies the exact underlying model (e.g., `gpt-6.3-astra → 5.6-luna`) with four-state normalized conclusions, Top-1/Top-2 margin, zero-request protocol & fake-streaming audit, and one-click online reference bank updates.

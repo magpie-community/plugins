@@ -102,6 +102,8 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 
 输出含密钥，只粘贴到自己的配置页。自用配置见 [`examples/selfuse.jsonc`](examples/selfuse.jsonc)。
 
+“供应商”和“模板”页支持列表、卡片两种布局。拖动条目左侧的手柄，或聚焦手柄后使用方向键调整顺序，点击“保存”提交。供应商定义顺序会影响未指定优先级的路由顺序。模板的应用顺序由各供应商的“引用模板”决定。整数型名称的显示顺序由配置页按需写入 `pageEntryOrder`。
+
 不启动 Magpie 时，安装 Bun 后运行 `npm install && npm run service`，再访问同一地址。
 
 **页面是可信管理入口，无独立密码。** 能访问页面即可看到密钥并配置签到代码。配置文件含明文密钥，请保护本机账号与备份。
@@ -113,7 +115,7 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `protocol` | `responses`、`chat` 或 `anthropic` |
 | `baseURL` | API 根地址，可为单个或数组 |
 | `key` | 密钥、多账号或密钥池 |
-| `headers` | 固定上游请求头，全局 < 模板 < 供应商按名称覆盖；签到请求同样沿用 |
+| `headers` | 按全局、模板声明顺序、供应商依次覆盖同名请求头，名称忽略大小写。经过 wafer-ts 时忽略此配置 |
 | `models` | 模型列表与别名；省略时从上游获取 |
 | `enableImageReadTool` | 将用户粘贴或上传的图片作为 `view_image` 工具结果发送，默认关闭。上游需支持在工具结果中接收图片 |
 | `maxMessages` | 消息数上限，`0` 或省略时关闭 |
@@ -128,6 +130,7 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `postCompactionEvents` | 追加时机，可选压缩后 `compaction`、轮换后 `sessionRotation` 或两者，默认仅压缩后 |
 | `contextWindowPrompt` | 节约上下文提示词，`{n}` 替换为 `maxMessages` |
 | `balance` | 余额查询方式，见[余额](#余额) |
+| `balanceUseWafer` | 通过 wafer-ts 查询余额，默认关闭 |
 | `checkin` | 签到配置，见[签到文档](docs/checkin.md) |
 | `checkinCron` | 服务自动签到时间，默认每天 00:05 |
 | `enablePack` | 省略 `compactionMode` 时启用最后的打包阶段，默认 `true` |
@@ -137,6 +140,8 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 ## 余额
 
 通过 Magpie 侧栏按账号显示余额。余额仅用于展示。
+
+在配置页的“余额查询”中开启“通过 wafer-ts 查询余额”，或在全局、模板、供应商配置中设置 `balanceUseWafer: true`。开启后，AnyRouter 会先访问首页获取动态 Cookie。签到脚本和预设的 `ctx.fetch` 默认使用 wafer-ts，忽略 `headers` 和 `checkin.headers`，保留脚本显式传入的请求头。模型列表和推理请求始终跳过 wafer-ts。
 
 | `balance` | 说明 |
 | --- | --- |
@@ -177,18 +182,20 @@ NewAPI / AnyRouter 必须填写 `balance_key`。填用户 ID 时写成 JSON：
 
 ## 接管路由
 
-开启后只向 Magpie 注册一个供应商，由服务按优先级调度上游：
+开启后只向 Magpie 注册一个供应商 `advanced-provider`，默认按优先级调度上游。
 
 ```jsonc
 "global": {
   "takeoverRouting": {
     "enabled": true,
+    "perProvider": false,
     "order": ["main", "backup"]
   }
 }
 ```
 
-- 模型清单从所有启用供应商的别名取并集。
+- 默认合并同名模型。开启「路由管理 → 分供应商路由」（`perProvider: true`）后，分别提供 `main/coder`、`backup/coder` 等模型，只在指定供应商内尝试账号和 key。页面隐藏路由优先级，关闭后恢复原顺序。
+- `metadata` 按完整公开模型 ID 匹配，例如 `main/coder`。
 - 同一会话优先使用上次成功的 key。
 - 协议不同时会转换请求，常见文本、图像与函数工具调用支持。
 - 失败时按顺序尝试下一候选。
@@ -223,6 +230,8 @@ NewAPI / AnyRouter 必须填写 `balance_key`。填用户 ID 时写成 JSON：
 ```
 
 两种会话重建方式和「使用模型压缩」共用「压缩模型」设置，可使用本次请求的模型，也可指定其他供应商和模型。只有同供应商的压缩调用会计入 `maxRequests`。
+
+客户端重发完整历史时，插件按会话和已压缩的前 N 条消息匹配缓存。编辑或回退到压缩边界之后仍可复用结果。每个会话只保留最近一次压缩结果，写入 24 小时后过期。未命中且历史超限时自动重建，单次压缩装不下时分批处理，每批接续上一批结果。
 
 使用模型压缩 Responses 历史时，如果中途插入的系统或开发者指令阻碍了整段摘要，插件会保留指令，在完整的工具调用批次之间分段。每段单独受 `summary.maxInputChars` 限制，同一供应商的每次摘要调用都计入 `maxRequests`。
 

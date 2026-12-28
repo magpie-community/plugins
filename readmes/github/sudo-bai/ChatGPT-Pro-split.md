@@ -15,7 +15,7 @@ chatgpt订阅额度切分
 插件现在最大化复用 Magpie 的网关基础设施。
 
 - Codex 登录、账号选择和周额度读取继续由 Magpie 管理。
-- 两把 Key 直接使用 Magpie 的普通 Gateway Key。插件不会生成第二套 API Key，也不读取 caller-keys.json。
+- 两把 Key 都使用 Magpie 的 Gateway Key，支持自定义和自动生成的密钥，可混合绑定。插件不读取 `caller-keys.json`，也无需在面板粘贴密钥。
 - Key 的创建、轮换、停用、模型权限和原生用量记录继续在「网关 → 网关 Key」中管理。
 - 插件只额外保存 A/B 绑定、账号级周额度分摊和待结算状态。
 - 两个客户端都必须把 Base URL 指向插件入口。直连 Magpie 原网关不会经过切分。
@@ -31,9 +31,13 @@ magpie plugin list
 
 ### 2. 在面板中绑定
 
-1. 在「网关 → 网关 Key」准备至少两把普通 Key。创建、轮换和停用都使用 Magpie 自己的页面。
+1. 在「网关 → 网关 Key」准备两把已启用、可调用模型的非临时 Key。已有的自定义 Key 可以直接使用，原有模型权限保持不变。
 2. 选择一个 ChatGPT Pro 账号。面板按 [Magpie 的套餐标识](https://github.com/yetone/magpie/blob/v0.1.7876/internal/gui/assets/app.js#L16806-L16812)识别 Pro 100（`prolite`）、Pro（`pro`）和 Pro 500（`promax`）。Free、Plus、Business 等其他套餐会显示为灰色，无法选择。账号列表没有等级时，面板显示「待核验」。
 3. 分别选择 Key A 和 Key B，点击「开启五五分账」。只有 Magpie 返回的对应账号额度卡明确标记为 Pro 且具有有效的七天周窗口时，才会建账。首次打开只读取列表，绑定过程不发起模型请求。
+
+下拉框显示名称、类型和 Key ID 末六位，密钥尾号不会传给面板。首次绑定时，从 Magpie 其他页面返回会重新读取列表，并保留仍可用的选择。也可以点「刷新列表」。
+
+**自定义 Key 的识别**　请求由 Magpie 的 `/v1/magpie/me` 验证，插件将返回的名称与 `magpie gateway-key list` 的脱敏记录匹配。Magpie 对 8 至 11 个字符的自定义 Key 只显示省略号，对更长的自定义 Key 显示末四位。若两把自定义 Key 同名且脱敏显示相同，插件无法区分它们，请先在 Magpie 把名称改成不同的值。只读、仅限浏览器、仅限 MCP、可签发子 Key 或已停用的 Key 不参与绑定。
 
 **额度切分开关** 位于面板顶部。首次绑定成功后开启。关闭时，切分入口对两把 Key 的新请求和排队请求返回 `403 split_disabled`。已经发出的请求会继续完成并结算。暂停状态、绑定和用量保存在本机账本中，重启、刷新或换 Key 都不会解除暂停。重新开启需要核验新的 Pro 周额度读数，受 Magpie 刷新间隔影响，可能需要约 30 秒。核验失败会保持暂停。
 
@@ -47,7 +51,9 @@ magpie plugin list
 | API Key | 绑定的 Magpie Key A 或 B 的完整值 |
 | 模型 | `GET /v1/models` 返回的一个 `codex/...` ID |
 
-Magpie 只在 Key 创建时显示完整值。插件不提供 Key 明文复制和恢复功能。丢失或泄露时，回到 Magpie 的 Gateway Key 页面轮换对应 Key，再在插件面板刷新绑定。
+切分入口只接受选定账号和当前 Key 都允许的 Codex 模型。同一把 Key 仍然可以在 Magpie 原网关使用其他获授权模型。直连原网关的 ChatGPT 请求无法按 A/B 归账。
+
+插件不提供 Key 明文复制和恢复功能。丢失或泄露时，在 Magpie 轮换对应 Key 并更新客户端。只要 Key ID 不变，就会保留原绑定和本周用量。
 
 ## 计量规则
 
@@ -95,7 +101,7 @@ Magpie 只在 Key 创建时显示完整值。插件不提供 Key 明文复制和
 ### 路径与端口
 
 - 默认账本在 `~/.config/magpie/weekly-split/`。若设置了绝对路径 `XDG_CONFIG_HOME`，使用其下的 `magpie/weekly-split/`。便携版可给每条管理命令附加 `--config-dir`，指向 **Magpie 配置目录本身**，例如 `node cli.mjs status --config-dir "$HOME/portable-magpie/config"`。宿主按 Magpie 提供的 `input.directory` 定位，CLI 与宿主必须指向同一份账本。
-- `ledger.sqlite` 保存账号绑定、Key 的 SHA-256 摘要、当前状态及最近 2000 条结算。`gate.sqlite` 只用于跨进程排他锁。请使用本机磁盘。插件不记录提示词或模型回复，Magpie 自身的日志与历史记录由它的设置控制。
+- `ledger.sqlite` 保存账号绑定、Magpie Key ID、当前状态及最近 2000 条结算。只有未迁移的 1.x 账本保存旧插件 Key 的摘要。`gate.sqlite` 只用于跨进程排他锁。请使用本机磁盘。插件不记录密钥明文、提示词或模型回复，Magpie 自身的日志与历史记录由它的设置控制。
 - 插件服务只监听 `127.0.0.1`。同机能访问此端口的程序可查看汇总面板，已有 Magpie Web 管理权限的用户也能通过侧栏查看。面板不显示账号、原始 Key 或聊天内容。不要直接暴露此服务和原始网关到公网。
 - 上游使用本机 HTTP，默认 `MAGPIE_ADDR=127.0.0.1:3425`，只写主机和端口。宿主由 Magpie 传入地址和本机凭据。若管理 CLI 需要认证，它优先读取 `MAGPIE_LOCAL_KEY`，然后读取 `MAGPIE_KEY`。这是原网关的配置，不能填入 A 或 B。自定义上游地址时，确保 CLI 与宿主连接同一个实例。
 

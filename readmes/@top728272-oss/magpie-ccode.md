@@ -4,31 +4,35 @@ A magpie provider plugin that exposes **CCode** (`ccode.si`) accounts to every a
 `ccode/<model>`: multiple accounts, free/pro aware, the site's free-channel rate limits enforced
 client-side, and a usage card.
 
-> Status: v0.1.0. 44 end-to-end checks green against a local mock of `api.ccode.si`: streaming
-> chat, Anthropic Messages, burst hold/release, 429 backoff, 502 retry, 401 guard, multi-account
-> rotation and the usage card. Verified live on 2026-12-03 with a free-plan key: real completions,
-> SSE streaming and Anthropic Messages through magpie's gateway, and the usage card reading the
-> account's own spend.
+> Status: v0.2.0. 52 end-to-end checks green against a local mock of `api.ccode.si`: streaming
+> chat, Anthropic Messages, the two-part app gate, burst hold/release, 429 backoff, 502 retry,
+> 401 guard, multi-account rotation and the usage card. Verified live on 2026-12-28 with a
+> free-plan key: the request passed the gate and reached the plan check, which answered 429
+> `usage_limit_reached` because the account had spent $6.97 of the new $5 monthly pool.
 
 ## Models
 
-The live catalog comes from `GET /v1/models` (60 second cache). A 2026-12-03 snapshot is built in
+The live catalog comes from `GET /v1/models` (60 second cache). A 2026-12-28 snapshot is built in
 as a fallback for the signed-out state and for catalog outages, stamped with the
 `magpie.fellBack` marker. The snapshot carries ids, display names and free flags; real context
 windows, output caps and pricing come from the live catalog.
 
-| Free pool                  | Paid                  |
-| -------------------------- | --------------------- |
-| `glm-5.4-free`             | `glm-5.4`             |
-| `glm-5.3-free`             | `glm-5.3`             |
-| `glm-5.3-flash-free`       | `glm-5.3-flash`       |
-| `deepseek-v4.1-flash-free` | `deepseek-v4.1-flash` |
-| `kimi-k3.1-pro-free`       | `kimi-k3.1-pro`       |
-| `qwen-4-max-free`          | `qwen-4-max`          |
-| `qwen-3.8-max-free`        | `qwen-3.8-max`        |
+| Free pool                       | Paid                       |
+| ------------------------------- | -------------------------- |
+| `glm-5.4-free`                  | `glm-5.4`                  |
+| `glm-5.3-free`                  | `glm-5.3`                  |
+| `glm-5.3-flash-free`            | `glm-5.3-flash`            |
+| `deepseek-v4.1-flash-free`      | `deepseek-v4.1-flash`      |
+| `deepseek-v4.1-flash-1214-free` | `deepseek-v4.1-flash-1214` |
+| `kimi-k3.1-pro-free`            | `kimi-k3.1-pro`            |
+| `qwen-4-max-free`               | `qwen-4-max`               |
+| `qwen-3.8-max-free`             | `qwen-3.8-max`             |
 
-Free is a **spendable pool, not a model whitelist**: a free key can call any model and the spend
-lands in `/v1/usage`. The plugin keeps every model visible and lets the server enforce the plan.
+The free plan is $5 of usage a month across these 8 models, refilled on three schedules ($2 every
+5 hours, $5 every week, $5 every month). Free is a **spendable pool, not a model whitelist**: the
+spend lands in `/v1/usage`. The plugin keeps every model visible and lets the server enforce the
+plan. The free allowance only works in the CCode app; a paid plan (Starter or Pro) works in other
+tools as well.
 
 The vendor's own `free: true` marks a model the free plan serves, not a model that costs nothing:
 `glm-5.4-free` is priced exactly as `glm-5.4`. Those variants carry the `free tier` tag, while
@@ -69,27 +73,34 @@ never returned in metadata; only the masked prefix is displayed.
 
 ## How it works
 
-1. **The User-Agent gate.** For free-plan keys the service answers every model request with
-   `403 permission_error / plan_required` unless the `User-Agent` header contains `Bun`. The
-   plugin always sends `User-Agent: Bun/1.4.2`, which is the runtime the official CLI is built
-   with, so one code path covers free and pro.
+1. **The two-part app gate.** For free-plan keys the service answers every model request with
+   `403 permission_error / plan_required` unless both hold: the `User-Agent` header contains
+   `Bun`, and the request opens with the CCode app system prompt (`You are CCode, an interactive
+agent that helps with software engineering tasks...`). Chat requests need it at the start of
+   the first `system` message; Anthropic `/v1/messages` needs it at the start of the top-level
+   `system` field. The plugin always sends `User-Agent: Bun/1.4.2`, and for non-pro accounts it
+   prepends the app preamble before any host system prompt (inserting a system message when the
+   host sent none). Pro accounts pass through untouched.
 2. **Request loader.** The incoming URL is never trusted as an origin: the loader rebuilds every
    request as `https://api.ccode.si/v1/<known-suffix>` (chat, messages, responses), keeps the
-   query string, injects `Authorization: Bearer`, and strips one optional `vendor/` prefix from
-   the body's `model` (`openai/gpt-5.1` becomes `gpt-5.1`). Anthropic-format requests get
-   `anthropic-version: 2023-06-01` when the host did not send it.
+   query string, injects `Authorization: Bearer`, strips one optional `vendor/` prefix from the
+   body's `model` (`openai/gpt-5.1` becomes `gpt-5.1`), and adds the app preamble described
+   above. Anthropic-format requests get `anthropic-version: 2023-06-01` when the host did not
+   send it.
 3. **Limits per account.** On first dispatch the plugin reads `GET /v1/key` (cached 5 minutes) and
    applies the account's real `rate_limits`: a 1 minute sliding window over request starts, plus a
    concurrency semaphore held from dispatch to stream end. Pro keys use whatever the server
    reports; nothing is hardcoded to the free tier.
 4. **429 and 502.** A 429 freezes new dispatches for that account until `retry-after` (or 61
-   seconds when absent) and passes the response to the host. A 502 `api_error` (upstream model
-   outage) is retried up to twice, then surfaced.
+   seconds when absent) and passes the response to the host. A 429 with code
+   `usage_limit_reached` (the monthly free pool is spent; its `retry-after` is days away) is
+   passed through without freezing the account. A 502 `api_error` (upstream model outage) is
+   retried up to twice, then surfaced.
 5. **401.** Marks the response with `X-Magpie-Sign-In: expired` and never retries another account
    behind your back, so one logical request cannot burn two accounts.
 6. **Usage card.** Two calls, cached 60 seconds: `GET /v1/key` (plan, prefix, paid credits,
    top-ups, limits, spend cap, expiry) and `GET /v1/usage` (totals plus per date/model rows). For
-   free accounts the remaining pool is derived as `$10 - spend this month`, because
+   free accounts the remaining pool is derived as `$5 - spend this month`, because
    `/v1/key.credits` tracks paid credits only and stays `0/0/0` on free.
 
 ## Rate limits and pooling
@@ -112,7 +123,7 @@ explicitly.
 One card per account, mirroring the site's own numbers:
 
 - plan and masked key prefix
-- free pool (`$9.9999 of $10.00 left`, resets at the start of the next UTC month) or paid credits
+- free pool (`$4.99 of $5.00 left`, resets at the start of the next UTC month) or paid credits
 - top-up balance, when the key has one
 - spend today / 7 days / 30 days
 - requests per minute left in the current window, with its reset time
@@ -145,7 +156,7 @@ The monthly refill anchor is approximated as the UTC calendar month start. The d
 
 Advanced, not exposed in the Options editor: `baseOrigin` (points every endpoint at a mirror or a
 test server, and moves where credentials are sent), `dataDir` (account file directory, default
-`~/.magpie-ccode`), `freePoolUsd` (free monthly pool, default `10`), `requestWindowMs` and
+`~/.magpie-ccode`), `freePoolUsd` (free monthly pool, default `5`), `requestWindowMs` and
 `backoffMs` (limiter window and 429 fallback), and the `CCODE_HOME` environment variable.
 
 ## Scripts
@@ -166,22 +177,26 @@ card. Every run writes a JSON and Markdown artifact under `artifacts/`.
 - One key per account. Dashboard (Supabase) adoption is not implemented; v1 is paste-key only.
 - The monthly free-pool anchor is the UTC calendar month start, which can be a few days off the
   dashboard's first-use + 30 days window.
-- The free pool size is a constant (`10` USD) taken from the dashboard; override it with
+- The free pool size is a constant (`5` USD) taken from the plan page; override it with
   `freePoolUsd` if the plan changes.
+- The free plan also has 5 hour ($2) and weekly ($5) sub-limits. `/v1/usage` only returns daily
+  rows, so the usage card cannot show those windows; a request can hit them while the monthly
+  estimate still shows money left.
 - `GET /v1/usage?days=` is treated as advisory: the plugin asks for 30 days and filters
   client-side, because the server returned the same window regardless of the parameter.
+- `POST /v1/responses` answered 404 on 2026-12-28; the loader still forwards it, but the service
+  does not expose that endpoint.
 - The built-in catalog snapshot has no real context windows; it only exists so the model list is
   not empty while signed out or during an outage.
 
 ## Open questions
 
-1. Exact 429 body shape and whether `retry-after` is always set. The limiter reads it when present
-   and falls back to 61 seconds.
-2. Whether `from`/`to` query parameters exist on `/v1/usage` for windows longer than 30 days.
-3. Pro-plan `rate_limits` values, and whether pro keys skip the User-Agent gate.
-4. Monthly refill anchor: calendar month versus first use + 30 days.
-5. Whether `spend_cap` and `expires_at` are populated on pro keys, and the exact 402 body for an
+1. Whether `from`/`to` query parameters exist on `/v1/usage` for windows longer than 30 days.
+2. Pro-plan `rate_limits` values, and whether pro keys skip the app gate.
+3. Monthly refill anchor: calendar month versus first use + 30 days.
+4. Whether `spend_cap` and `expires_at` are populated on pro keys, and the exact 402 body for an
    exhausted pool.
+5. Whether `/v1/responses` returns for any key or plan.
 
 ## Unofficial interop notice
 

@@ -104,7 +104,7 @@ node scripts/doctor.mjs --token <access>   # 再用一张令牌实测账号：�
 开发者自检：
 
 ```bash
-npm test         # 739 个用例（递归全量，含 tests/helpers）：钩子形状、签名 canonical、错误分类、多账号、签到幂等、活动行、粘贴令牌、版本四级链、429/503 退避、官方 SDK 头与会话头
+npm test         # 742 个用例（递归全量，含 tests/helpers）：钩子形状、签名 canonical、错误分类、多账号、签到幂等、活动行、粘贴令牌、版本四级链、429/503 退避、官方 SDK 头与会话头、运行时版本钉死
 npm run check    # 契约 / UA / 错误码 / 文档一致性（50 项）
 npm run doctor
 node scripts/probe-client-version.mjs   # 官方安装包实测版本 vs 插件基线（运维/CI 用，联网）

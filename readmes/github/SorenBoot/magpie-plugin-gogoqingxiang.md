@@ -15,7 +15,7 @@ magpie plugin login gogoqingxiang
 
 ## GitHub 仓库与发现
 
-仓库为 [SorenBoot/magpie-plugin-gogoqingxiang](https://github.com/SorenBoot/magpie-plugin-gogoqingxiang)，版本为 `0.1.6`，是独立维护的第三方插件。
+仓库为 [SorenBoot/magpie-plugin-gogoqingxiang](https://github.com/SorenBoot/magpie-plugin-gogoqingxiang)，版本为 `0.1.7`，是独立维护的第三方插件。
 
 Topics 为 `daily-checkin`、`magpie`、`magpie-plugin`、`openai-responses`、`opencode-plugin`、`gogoqingxiang`、`codex`、`claude-code`、`anthropic`。其中 `magpie-plugin` 用于 Magpie 的非官方 GitHub 插件发现，显示时间受 GitHub 索引和目录缓存刷新影响。
 
@@ -43,7 +43,9 @@ copy(JSON.stringify({
 }))
 ```
 
-`refresh_token` 可选，缺少时需要在会话过期后重新登录。会话续期通过 Magpie 保存回对应账号。模型使用 API Key，签到使用网页令牌，两种凭据分别保存。
+模型调用使用分组 API Key，签到使用网页会话。网页会话过期且无法续期时，插件仍可用已保存的 Key 查询模型。请在 Magpie 的轻享AI 账号上选择「重新登录」，用原账号完成浏览器登录后再点「立即签到」。多个账号需分别登录。
+
+模型分组暂时不可用时，其他分组仍会加载，插件会告知 Magpie 这次列表不完整。网站验证账号并同步分组 Key 后，即使所有模型目录都暂时不可用，也能保存网页登录并签到。若模型和签到同时超时，请检查供应商和账号是否单独设为直连；浏览器依赖系统代理才能访问网站时，两处都应跟随系统代理。
 
 浏览器可通过 `GOGOQINGXIANG_BROWSER` 指定可执行文件，临时目录父目录可通过 `GOGOQINGXIANG_PROFILE` 指定。默认位于用户数据目录下的 `magpie/gogoqingxiang-browser`。
 

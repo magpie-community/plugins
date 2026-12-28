@@ -22,6 +22,13 @@
 
 插件不自带模型名单：登录前显示一个文档里的示例模型占位，登录后立刻换成 `GET /models` 的真实列表。图片生成 / embedding 这类**输出不是文本**的条目会被过滤掉 —— 留在对话模型列表里只会让 agent 选中然后 400。
 
+列表按**免费优先**排：`free` 的模型排在最前，其余保持上游顺序。magpie 对没人挑过的 provider 只露出前 24 个，而账号没额度时每个付费模型都回 `402 insufficient_credits` —— 免费模型要是排在两百多位，整个 provider 看起来就像坏了。只有免费模型能用的话，也可以只暴露它一个：
+
+```sh
+magpie provider models numes none
+magpie provider models numes +deepseek-deepseek-v4.1-flash:free
+```
+
 ## 安装
 
 ```sh

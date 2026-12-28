@@ -40,6 +40,12 @@
 
 ## Pirten 的单会话 100 次累计调用上限
 
+v1.3.11 修复「接口代码里有认证头」的两种残留情况。开启脱敏后，插件在发往 Pirten 的上下文副本中整项清理常见认证头（如 Authorization 和 X-API-Key），包括空值及旧版脱敏留下的占位凭据。实际 HTTP 鉴权由网关处理。会话轻提醒按当前轮换段估算助手回复和用户互动次数，历史已结算记录由 Pirten 管理。
+
+v1.3.10 默认开启 Pirten 敏感信息自动脱敏（pirtenRedactionEnabled）。开关位于「按调用轮换」，对已启用守护的 pirten 各策略有效。折叠前在请求副本中替换历史文本、指令和工具数据中的常见密钥、令牌、数据库密码与 PEM 私钥。开启日志时仅记录脱敏类别和次数。不会修改网关实际发送的 HTTP 认证头或本地文件。原生压缩请求及带 compaction 的历史仍整包透传，二进制、加密字段不扫描。规则可能漏检或误判，不能代替凭据隔离；若仍报错，请清理敏感内容或新建会话。
+
+从 v1.3.9 起，「按调用轮换」中的 Pirten 最大输出开关默认开启，仅对供应商 ID 为 `pirten` 的普通 Responses 请求设置 max_output_tokens = 65535，覆盖客户端原值。关闭后保留客户端设置。含 compaction 标记的请求和 /compact 仍原样透传。该值是请求上限，不保证上游一定支持，也不能恢复已经截断的回复或解决 429。
+
 Pirten 会按会话标识统计单会话累计调用次数（包括 503 重试、499 中断和子代理并发请求），满 100 次会返回 `本会话累计调用已达 100 次上限`，且不支持原生上下文压缩。Codex Desktop / CLI 除了在请求体携带 `prompt_cache_key` 与 `client_metadata` 外，还会在 HTTP 请求头透传 `Session-Id`、`Thread-Id`、`X-Client-Request-Id`、`X-Codex-Window-Id`、`X-Codex-Turn-Metadata`（旧版 CLI 为 `Session_id`、`Conversation_id`、`X-Codex-Session-Id`）。仅修改 `prompt_cache_key` 后缀无法阻断旧请求头继续累计计数。
 
 群置顶公告的规则有过渡：12 月 25 日曾宣布近 20 条窗口内「廉价纯短对话同比例豁免」，12 月 27 日又预告约 12 月 28 日 04:20 切换按实际用量权重的通过率。管理员没有在群里公布新权重公式；此前邮件/面板规则仍明确列出每个独立会话的最低互动要求。因此插件保留保守提醒，不把任何短会话说成必然豁免。12 月 25 日公告还推荐 `https://api.pirten.com` 作为高速 Responses/WebSocket 线路，并将 `free.pirten.com` 保留为备用；这属于 Magpie 供应商连接配置，不由本插件改写。

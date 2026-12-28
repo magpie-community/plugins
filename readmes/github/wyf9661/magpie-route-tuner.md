@@ -167,9 +167,35 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
   "rates": { "example": 0.05 },   // 覆盖自动读到的倍率（插件 provider 没有 · Nx 标签，可用这里手工指定）
   "balances": { "example": 12.5 },      // 覆盖自动读到的 USD 余额
   "creditBalances": { "example": 391 }, // 手工覆盖 credits 剩余（quotas.json 没给时用）
-  "creditBurnRates": { "example": 430 } // 手工覆盖 credits 日均消耗
+  "creditBurnRates": { "example": 430 }, // 手工覆盖 credits 日均消耗
+  "scheduler": {
+    "groupsTimeoutMs": 180000,      // `magpie groups` 全量清单的超时；慢宿主单独放宽
+    "groupTimeoutMs": 60000,        // 单组读取/写入/读回的超时
+    "auxTimeoutMs": 60000,          // 额度 pause/resume 等辅助 CLI 超时
+    "budgetMs": 180000,             // 每轮 CLI 工作总预算；0 = 不启用
+    "maxGroupsPerTick": 6,          // 每轮最多实时检查的组数；0 = 不设上限
+    "groupReadEstimateMs": 20000,   // 单组预估耗时（实测会动态校正）；预算预留写入/读回
+    "groupWriteReserveCount": 3,    // rate/context/额度命令给组读-写-读回留的命令数
+    "budgetMarginMs": 3000,         // 预算安全余量
+    "activityMinutes": 30,          // 近期有真实请求的组优先
+    "failureMinutes": 30,           // 近期有失败尝试的组最优先
+    "prioritizeExpiring": true,     // 到期额度组优先调度，不改变 hardPriority 的写入语义
+    "maxRateReadsPerTick": 4,       // 每轮最多刷新几个过期倍率；0 = 不设上限
+    "rateReadEstimateMs": 10000,    // provider 倍率查询预算预估
+    "maxContextWritesPerTick": 4,   // 每轮最多回写几个上下文限制；0 = 不设上限
+    "contextWriteEstimateMs": 10000 // contexts CLI 写入预算预估
+  }
 }
 ```
+
+### 慢宿主调度预算
+
+单核 proot/容器宿主上一条 `magpie groups` 可能要几十秒，逐组 `magpie group <id>` 同样昂贵。`scheduler` 启用后（`budgetMs > 0` 或 `maxGroupsPerTick > 0`）：
+
+- 全量清单、单组读取、写入和读回各有独立超时；`groupsTimeoutMs` 默认 180s，不再沿用 30s 默认。
+- 每轮按**持续失败/待确认变更/临期额度** → **近期活跃组** → **冷门组**排序；上限大于 1 时冷门组在 urgent 之后轮转，上限为 1 且无 urgent 时活跃与冷门轮换。持续 urgent 组可先占满预算，其他组保持 deferred；用 `lastReport.deferred` 与 `groupSchedule.checkedAt` 观测实际覆盖进度。
+- 预算按实测 CLI 耗时动态估计，并在组预读/写入/读回、余额 pause/resume、倍率刷新、上下文回写和 `manage` reconcile 前检查；倍率失败会指数退避（5–60 分钟），避免慢宿主每轮重复扫同一站。预算不足时 deferred、下一轮继续，不会把组记成 unchanged/skipped；失败回读不触发写入。
+- 因预算/数量上限未检查的候选组记 `lastReport.deferred`，不会误记成 `unchanged` 或 `skipped`；结构性跳过仍走 `skipped`。`state.groupSchedule.checkedAt` 记录最近检查，进程重启后继续轮转。
 
 ## 组/别名管理（`manage`）
 
@@ -211,7 +237,7 @@ checkin 不再改任何组的 routing/顺序，route-tuner 也不再躲着它的
 
 ## 验证与观测
 
-`state.json` 的 `decisions` 保存每组最新计算的健康、余额因子、质量分、独立首选计数和候选权重；`applied` 才是最近成功应用的权重，两者可因抖动带而相差少量。此处不是余额历史，不能用来推算还剩几天。
+`state.json` 的 `lastReport.deferred` 是预算/数量上限推迟到下一轮的组数；`state.json` 的 `decisions` 保存每组最新计算的健康、余额因子、质量分、独立首选计数和候选权重；`applied` 才是最近成功应用的权重，两者可因抖动带而相差少量。此处不是余额历史，不能用来推算还剩几天。
 
 USD 余额仅接受一小时内有明确 USD 单位的读数；credits 余额也要求新鲜快照（同样一小时），取 `Total credits` 窗口的 `limit - amount`，同一 provider 多账号取最小剩余（不贸然求和）。未知余额保持中性，不假装为零。余额比较基准只包含当前可用比较池，并按 provider 去重；credits 与 USD 不在同一个对数均值里比较。`decisions` 里新增 `creditRemaining` / `creditBurnPerDay` / `creditRunwayDays` 便于核对。
 

@@ -13,7 +13,7 @@
   Compare model fingerprints from three number samples, and see every route's results on one board.
 </p>
 
-<p align="center" style="text-align: center;"><a href="https://www.npmjs.com/package/magpie-fingerprint-lab"><img src="https://img.shields.io/badge/npm-v0.1.5-8c9eff?labelColor=1f2328" alt="npm"></a> <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/magpie-%E2%89%A50.1.1340-8c9eff?labelColor=1f2328" alt="magpie"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8c9eff?labelColor=1f2328" alt="license"></a></p>
+<p align="center" style="text-align: center;"><a href="https://www.npmjs.com/package/magpie-fingerprint-lab"><img src="https://img.shields.io/badge/npm-v0.1.6-8c9eff?labelColor=1f2328" alt="npm"></a> <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/magpie-%E2%89%A50.1.1340-8c9eff?labelColor=1f2328" alt="magpie"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8c9eff?labelColor=1f2328" alt="license"></a></p>
 
 <p align="center" style="text-align: center;"><a href="#quick-start"><b>Install</b></a> · <a href="#features">Preview</a> · <a href="#test-a-provider-or-a-routing-group">Start testing</a> · <a href="#capability-tests">Capability tests</a> · <a href="#reading-the-results">Reading results</a> · <a href="#privacy--usage">Privacy &amp; usage</a> · <b>English</b> · <a href="README_zh.md">简体中文</a></p>
 
@@ -32,6 +32,8 @@ Relays, aggregators and pools of API keys make models easy to get, and make it h
 - **Scheduled checks**: automatic checks at an interval, with random jitter, active hours and a daily cap.
 - **Overrides**: pin a few settings for a provider or a family of models; they take precedence over presets.
 - **Notifications**: send results to the desktop, the browser, a webhook, QQ, WeCom, DingTalk, Feishu or Telegram when a check finishes.
+- **Route check**: detections through magpie's gateway check that every sample was answered by the provider, model and account under test, and give no verdict when one wasn't.
+- **Auto-disable**: turn off the model (or the whole key or signed-in account) in magpie when confidence is low, and turn it back on once re-checks recover.
 
 Detection only exchanges numbers and never touches your conversations. If you only use official APIs and never go through a relay, you probably won't need it most of the time.
 
@@ -72,6 +74,8 @@ The result shows the verdict, the measured top candidate, the confidence and the
 
 For a provider with several subscription accounts signed in to magpie (several ChatGPT accounts, for example), you can test account by account: pick one account, or "Each account once", and the request is pinned to that account through the magpie gateway. A checkup can tick the accounts to test, the board gives each tested account its own cell, and history and trends can be filtered by account. When one account behind a model is serving something else, it shows at a glance.
 
+Detections through magpie's gateway also check the route: each sample is looked up by the route id in magpie's reply, to confirm it was really answered by the provider and model under test (and the chosen account, if any). If any sample doesn't match (moved to another account or a fallback model, say), the run is marked "Failed" and its board cell is tagged "Route mismatch"; the fingerprint result it would have had is shown under the result for reference, and it never triggers auto-disable. With an older magpie that keeps no route records, only the provider and model in the reply headers are checked.
+
 <img src="docs/images/en/accounts.png" width="900" alt="Per-account detection: one model tested once on each of 5 accounts, 1 mismatches">
 
 ### Board
@@ -80,13 +84,15 @@ A provider × model grid where each cell shows the model's last 12 verdicts: lin
 
 A "Checkup" tests every model of a provider or routing group in one click. When a provider has several keys, tick the ones to use and the models are handed to the ticked keys in turn; for a subscription provider, tick accounts and each ticked account tests every model. Several checkups running at once are merged into one table on the Detect page, each with its own progress strip and its own Stop.
 
-A model that is no longer in the provider's model list is marked "Delisted": it is greyed out, can no longer be tested, and is left out of the totals, checkups and schedules, while its trend and history stay available. A run where the upstream says the model does not exist is marked "Possibly delisted".
+A model that is no longer in the provider's model list is marked "Delisted": it is greyed out, can no longer be tested, and is left out of the totals, checkups and schedules, while its trend and history stay available. A run where the upstream says the model does not exist is marked "Possibly delisted". A cell currently turned off by auto-disable is tagged "Auto-disabled", and one whose last run had a route mismatch is tagged "Route mismatch".
+
+Providers switched off in magpie are hidden by default, and schedules and routing groups skip them. In "Settings › Runtime & storage" you can show them dimmed instead: they stay listed with their records and trends, but can't be tested and are left out of the totals.
 
 <img src="docs/images/en/board.png" width="900" alt="Board: of 17 models, only gpt-6.2-sol on 星河中转 mismatches">
 
 ### History and trends
 
-Every run saves its prompts, replies, scores, request URL and header names. Filter by time range, provider, account, model, routing group, verdict and origin, overlay two runs to compare them, or export JSON (saved to your system's Downloads folder by default; you can change it in Settings).
+Every run saves its prompts, replies, scores, request URL and header names. Filter by time range, provider, account, model, routing group, verdict and origin (manual, checkup, schedule, re-check), overlay two runs to compare them, or export JSON (saved to your system's Downloads folder by default; you can change it in Settings).
 
 Pick one model (or one member of a routing group) and the trend view lays out each run's confidence and verdict over time, and counts problems by hour of day. Whether it has been stable all along, gets swapped now and then, or switched to another model from a certain day, it shows.
 
@@ -158,6 +164,23 @@ The title gives the number of problems (e.g. "3 abnormal"), and the body lists t
 
 <img src="docs/images/en/notify.png" width="900" alt="Notifications: once enabled, each channel picks which kinds of notification it receives">
 
+### Auto-disable
+
+When a detection finds low confidence for the claimed model, that model (or the whole key or signed-in account) is turned off in magpie, and turned back on once re-checks recover. Off by default; turn it on in "Settings › Auto-disable".
+
+| | |
+| :-- | :-- |
+| **Setup** | magpie's management API only takes a gateway key allowed to manage magpie: create one under "Gateway › Gateway keys" in magpie, set "Manage magpie" to "From this computer" in its menu's "Advanced" (or run `magpie gateway-key admin <id> local`), then enter it in the plugin and test the connection |
+| **What gets turned off** | By default only the model at fault: it's taken off the models that key or subscription account serves, and the rest keep working; if no model would be left, the whole key or account is turned off instead. You can choose to always turn off the whole key or account. A gateway detection with no account chosen can't tell which account answered, so it is left alone unless you tick "Allow disabling a whole provider" |
+| **When** | The claimed model's confidence stays below the threshold (50% by default) twice in a row; after the first low result the same channel is re-checked right away. Scheduled checks, checkups and manual runs can each trigger it, with scheduled checks and checkups on by default; failed runs and models outside the reference bank don't count |
+| **How long** | Until it recovers: re-checked every so often (60 minutes by default) and turned back on after reaching 75% twice in a row, for at most 24 hours. Fixed time: 6 hours by default, re-checked 10 minutes before the end and extended if still low. A whole key or account gets an end time in magpie, so magpie turns it back on even when the plugin isn't running; a single model is put back by the plugin when time is up (on its next start if it isn't running). For a subscription account, the model is put back for the length of each re-check and taken off again if it's still low |
+| **Safety** | Only models or channels the plugin turned off are turned back on; once you turn one back on or put a model back in magpie yourself, the plugin leaves it alone; a provider's last key or account in use is never turned off by default; runs with a route mismatch don't count |
+| **Notifications** | Disabling and restoring are sent to the channels with "Abnormal" or "Recovered" turned on |
+
+Channels that are off are listed at the bottom of the settings page, where you can re-check or turn them on right away; their cells on the board are tagged "Auto-disabled", and re-check runs have the origin "Re-check".
+
+<img src="docs/images/en/autooff.png" width="900" alt="Auto-disable: management key, rules and the channels currently off">
+
 ### Also
 
 - **Four API protocols**: Chat Completions, Responses, Messages and Gemini API.
@@ -175,7 +198,7 @@ The title gives the number of problems (e.g. "3 abnormal"), and the body lists t
 | **Same model line, different revision** | Looks more like another snapshot or revision of the same model line |
 | **Mismatch** | The top candidate is not in the claimed model's line |
 | **Not in bank** | The claimed model isn't in the reference bank; only the closest candidates can be listed |
-| **Failed** | The requests failed, the protocol isn't supported (with Auto, another protocol is tried first), or no sample could be scored |
+| **Failed** | The requests failed, the protocol isn't supported (with Auto, another protocol is tried first), no sample could be scored, or a sample through the gateway wasn't answered by the channel under test (route mismatch) |
 
 With several rounds, the top candidate is the majority of each round's top candidate, and the confidence is the average across rounds.
 
@@ -193,13 +216,14 @@ A verdict is a relative ranking within the reference bank. Models outside the ba
 | **Auto retry** | Off by default; set 1–3 retries in "Settings › Runtime & storage". Applies to manual runs, checkups and schedules |
 | **Record retention** | Keeps the latest 2,000 runs by default; change it in "Settings › Runtime & storage" |
 | **Drawing folder** | Where capability-test drawings are kept; your Downloads folder by default, changed in "Settings › Runtime & storage" |
+| **Switched-off providers** | Providers switched off in magpie are hidden by default; show them dimmed in "Settings › Runtime & storage" |
 
 All data stays on your machine under `<magpie config dir>/fingerprint-lab/` (the magpie config dir is usually `~/.config/magpie`). Uninstalling the plugin doesn't delete it; remove it by hand when you no longer need it:
 
 | Path | Contents |
 | :-- | :-- |
-| `state.json` | Settings, provider list (without keys), presets, overrides, schedules, client presets, notification settings, the capability test library |
-| `secrets.json` | The keys and sensitive headers of providers added by hand in this plugin, plus notification channel secrets (webhook URLs, bot tokens and the like) |
+| `state.json` | Settings, provider list (without keys), presets, overrides, schedules, client presets, notification settings, the capability test library, auto-disable settings and the channels it turned off |
+| `secrets.json` | The keys and sensitive headers of providers added by hand in this plugin, notification channel secrets (webhook URLs, bot tokens and the like), and the auto-disable management key |
 | `runs/<id>.json` | The full record of each run |
 | `runs-index.json` | Run summaries read by the board, the list and the trends |
 | `caps.json` | Capability test records (the drawings themselves live in the drawing folder) |
@@ -213,7 +237,7 @@ Only one service instance writes to a data folder at a time; an instance started
 
 The service listens only on `127.0.0.1`, checks `Host` and `Origin`, and its API requires a key generated at random on each start. The interface only shows masked keys (such as `sk-…a1b2`). No API response, log, run record or export contains a key in plain text, and keys echoed back in upstream errors are scrubbed first. For providers in magpie, keys are not copied but read from magpie on every request; subscription and plugin providers send their requests through magpie's local gateway.
 
-The plugin only contacts the API addresses of the providers you test (or magpie's local gateway), the reference bank hosts (`lm.ikale.io` / `cdn.jsdmirror.com`) and the npm registry (`registry.npmjs.org` / `registry.npmmirror.com`, for SDK updates, verified by sha512 after download). There is no telemetry; the last two can be turned off in Settings. With notifications on, it also contacts the channel addresses you add; like other secrets, channel secrets show only as "Saved" in the interface and are never sent back.
+The plugin only contacts the API addresses of the providers you test (or magpie's local gateway), the reference bank hosts (`lm.ikale.io` / `cdn.jsdmirror.com`) and the npm registry (`registry.npmjs.org` / `registry.npmmirror.com`, for SDK updates, verified by sha512 after download). There is no telemetry; the last two can be turned off in Settings. With notifications on, it also contacts the channel addresses you add; like other secrets, channel secrets show only as "Saved" in the interface and are never sent back. With auto-disable on, the plugin uses the management key you enter to call magpie's local management API, only to switch keys, accounts or providers on and off and to change which models a key or account serves; the key also shows only as "Saved".
 
 | | |
 | :-- | :-- |

@@ -5,13 +5,15 @@
     <img src=".github/assets/hero-light.svg" alt="magpie-workbuddy-turing logo and tagline" width="600" />
   </picture>
 
-  <p><strong>Fixes post-Dec 25 WorkBuddy CN <code>401</code> / <code>12153</code> sign-in drops in Magpie on macOS by minting real <code>X-Device-Token</code> headers through your locally installed <code>WorkBuddy.app</code> Turing Shield SDK.</strong></p>
+  <p><strong>Fixes post-Dec 25 WorkBuddy CN <code>401</code> / <code>12153</code> sign-in drops in Magpie on macOS and Linux (<code>x86_64</code> / WSL2) by minting real <code>X-Device-Token</code> headers through the official Turing Shield SDK.</strong></p>
 
   <p>
     <a href="https://github.com/wscffaa/magpie-workbuddy-turing/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/wscffaa/magpie-workbuddy-turing/ci.yml?style=flat-square&label=CI" alt="CI status" /></a>
     <a href="https://github.com/wscffaa/magpie-workbuddy-turing/releases"><img src="https://img.shields.io/github/v/release/wscffaa/magpie-workbuddy-turing?style=flat-square&color=2563eb" alt="Latest release" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/wscffaa/magpie-workbuddy-turing?style=flat-square&color=0f766e" alt="License" /></a>
     <img src="https://img.shields.io/badge/macOS-arm64%20%7C%20x86__64-111827?style=flat-square" alt="macOS supported" />
+    <img src="https://img.shields.io/badge/Linux-x86__64%20%7C%20WSL2-1d4ed8?style=flat-square" alt="Linux supported" />
+    <a href="#3-windows-x64-experimental"><img src="https://img.shields.io/badge/Windows%20x64-experimental-0078d4?style=flat-square" alt="Windows x64 (experimental)" /></a>
     <a href="https://linux.do"><img src="https://img.shields.io/badge/Community-LINUX%20DO-0f172a?style=flat-square" alt="LINUX DO Community" /></a>
   </p>
 
@@ -41,12 +43,13 @@
 
 ## Dec 25 Tencent Turing Shield Analysis
 
-Starting **December 25, 2026**, domestic WorkBuddy (`workbuddy`) accounts routed through Magpie began failing with a characteristic pattern: daily check-in still succeeded, but chat requests returned gateway `401` errors followed by batch `12153: refresh token revoked` sign-outs. Inspecting the `5.13.2` desktop bundle alongside gateway logs showed what changed:
+Starting **December 25, 2026**, domestic WorkBuddy (`workbuddy`) accounts routed through Magpie began failing with a characteristic pattern: daily check-in still succeeded, but chat requests returned gateway `401` errors followed by batch `12153: refresh token revoked` sign-outs. Inspecting the official `5.13.2` desktop package alongside gateway logs showed what changed:
 
 1. **Gateway enforcement of Tencent Turing Shield (`X-Device-Token`):**
-   Domestic `WorkBuddy.app` (`5.13.x`, now targeting `www.workbuddy.cn`) ships a native addon at `native/turing-sdk/build/Release/turing_sdk.node` (`TuringShield`, marked `"variant": "domestic"` in `turing-sdk-variant.json`). On outbound `chat`, `billing`, `/v3/config`, and `speech` calls, the desktop client attaches a ~1,170–1,220-character `v3:...` token (valid for ~5 minutes) in `X-Device-Token` and omits synthetic machine headers. Stock `@magpie-community/opencode-workbuddy-auth` is pure JS: it sends no `X-Device-Token` and shares a single `machineOf()` `X-Machine-ID` across accounts, triggering `401` rejections and session revocations after the Dec 25 tightening.
-2. **Why `require('turing_sdk.node')` hangs for 15 seconds in plain Node.js / Bun on macOS:**
-   On Windows, calling the native addon from a plain Node process returns a token directly. On macOS, calling `fetchDeviceToken()` outside Electron always hits its 15-second timeout: macOS `TuringShield` uses `NSURLSession` / GCD and dispatches its completion callback onto the main thread's `CFRunLoopGetMain()`. Electron pumps `CFRunLoop` automatically, whereas standalone Node.js and Magpie's bundled Bun (`libuv` `kqueue`) do not pump `CFRunLoop`, so the callback never fires.
+   Domestic `WorkBuddy` (`5.13.x`, now targeting `www.workbuddy.cn`) ships a native addon at `native/turing-sdk/build/Release/turing_sdk.node` (`TuringShield`, marked `"variant": "domestic"` in `turing-sdk-variant.json`). On outbound `chat`, `billing`, `/v3/config`, and `speech` calls, the client attaches a ~1,130–1,220-character `v3:...` token (valid for ~5 minutes) in `X-Device-Token` and omits synthetic machine headers. Stock `@magpie-community/opencode-workbuddy-auth` is pure JS: it sends no `X-Device-Token` and shares a single `machineOf()` `X-Machine-ID` across accounts, triggering `401` rejections and session revocations after the Dec 25 tightening.
+2. **Why macOS and Linux both needed dedicated runtime bridges:**
+   - **macOS (`arm64` / `x86_64`):** Calling `fetchDeviceToken()` outside Electron in plain Node.js or Bun hangs for 15 seconds because macOS `TuringShield` dispatches `NSURLSession` / GCD completion callbacks onto `CFRunLoopGetMain()`, which `libuv` (`kqueue`) does not pump. This plugin compiles a small `CFRunLoopRunInMode` helper (`shim/cfpump.c`) locally with `clang` and mints tokens in ~300–500 ms.
+   - **Linux (`x86_64` standalone / Docker / WSL2):** Tencent only ships `darwin` and `win32-x64` `TuringShield` binaries (`process.platform === 'darwin' || process.platform === 'win32'`), with no native Linux ELF `.node`. On **WSL2**, this plugin automatically reuses your Windows host's `WorkBuddy` and `node.exe` across `/mnt/c`. On **headless standalone Linux `x86_64`**, `scripts/setup-shim.sh` queries Tencent's official update feed, verifies SHA-256, extracts only the ~2 MB `native/turing-sdk` directory (discarding the installer immediately), pairs it with SHA-256-verified official `node.exe` (`v22.21.1`) under headless `wine64`, and mints genuine `v3:...` device tokens (verified end-to-end on Ubuntu 24.04 `x86_64`).
 3. **Two compounding `12153` triggers alongside the missing header:**
    - **Single-use refresh-token collisions across clients:** WorkBuddy refresh tokens are single-use. Keeping the same domestic account signed into Magpie **and** official `WorkBuddy.app`, DeepSeek Harness (DSH), or an auxiliary check-in plugin sharing `plugin-auth.json` (such as `WorkBuddy Plus` sending old `WorkBuddy/5.9.3` headers) causes concurrent token refreshes and immediate `12153` revocation.
    - **Aggressive billing sweeps & single-account RPM spikes:** Polling `/billing/meter` across all accounts every 3 minutes from one IP or pushing >20 RPM onto a single account triggers rate limiting; rapid batch re-logins during a cooldown can escalate `401` drops into `11140` credit freezes.
@@ -56,7 +59,7 @@ Starting **December 25, 2026**, domestic WorkBuddy (`workbuddy`) accounts routed
 
 - **Creating `ck_` / `pt_` API keys on free personal accounts:** `www.workbuddy.cn/profile/keys` is restricted to paid and enterprise plans.
 - **Keeping official `WorkBuddy.app` open on the same account to "keep it alive":** Accelerates single-use refresh-token collisions and signs both clients out faster.
-- **Porting Windows-only `X-Device-Token` scripts directly:** Without pumping `CFRunLoopGetMain()`, macOS calls always time out after 15 seconds.
+- **Porting Windows-only scripts directly to macOS or Linux:** macOS times out after 15 seconds without pumping `CFRunLoopGetMain()`; Linux has no ELF `turing_sdk.node`, and piping `process.stdout` from Windows `node.exe` under headless Wine throws `libuv` `EBADF` (solved here via an ephemeral `0700` file channel unlinked immediately on read).
 
 </details>
 
@@ -68,26 +71,28 @@ Starting **December 25, 2026**, domestic WorkBuddy (`workbuddy`) accounts routed
       <img src=".github/assets/showcase-magpie-ui.png" alt="Magpie plugin status and 19-hour macOS high-load verification across 4 CN accounts" width="100%" />
     </td>
     <td width="42%">
-      <h3>Verified on macOS arm64</h3>
-      <p>Compiles a small CoreFoundation <code>CFRunLoopRunInMode</code> N-API pump locally with <code>clang</code> and symlinks your own installed <code>WorkBuddy.app</code> SDK — zero proprietary binaries in this repository.</p>
+      <h3>Verified on macOS arm64 &amp; Ubuntu 24.04 x86_64</h3>
+      <p>Zero proprietary binaries are stored in this repository: macOS symlinks your locally installed <code>WorkBuddy.app</code>; standalone Linux <code>x86_64</code> fetches and SHA-256-verifies the official SDK directly from Tencent on your own machine.</p>
       <p><strong>19-hour continuous DSH run via Magpie (4 CN accounts):</strong> <strong>1.02B tokens</strong> (98.5% KV Cache hit), <strong>3,314 / 3,334 <code>HTTP 200</code></strong> (99.4%), <strong>0</strong> <code>401</code> / <code>12153</code> sign-in drops, automatic rollover from 500 base credits into Extra credits, and overnight auto check-in (+100 credits/account) confirmed.</p>
     </td>
   </tr>
 </table>
 
 > [!IMPORTANT]
-> Built on [`@magpie-community/opencode-workbuddy-auth@0.2.92`](https://github.com/magpie-community/plugins) (MIT) with only 4 domestic header-injection call sites added in `index.mjs`. No Tencent `.node` binaries or account credentials are distributed here.
+> Built on [`@magpie-community/opencode-workbuddy-auth@0.2.92`](https://github.com/magpie-community/plugins) (MIT) with only 4 domestic header-injection call sites added in `index.mjs`. No Tencent `.node` / `.dll` binaries or account credentials are distributed here.
 
 ## What This Plugin Changes
 
 | Area | Details |
 |---|---|
-| **Pumps macOS `CFRunLoop` in a child worker** | `shim/cfpump.c` drives `CFRunLoopRunInMode` inside a short-lived isolated Node subprocess (`turing-worker.cjs`) calling your local `WorkBuddy.app` SDK (~300 ms cold mint) |
+| **macOS + Linux (`x86_64` / WSL2) support** | macOS drives `CFRunLoopRunInMode` via `shim/cfpump.c`; WSL2 bridges directly to host Windows `WorkBuddy`; standalone Linux `x86_64` runs the SHA-256-verified official `win32-x64` SDK via headless `wine64` |
+| **Native Windows x64 (experimental)** | Detects the installed WorkBuddy client version and local CN SDK, with an optional Win32 message pump (`shim/winpump.c`) |
 | **4 domestic request hooks** | Attaches `X-Device-Token` on `workbuddy` (`meterAsked`, `/v3/config`, `speech`, `chat`) and removes conflicting `X-Machine-ID` / `X-Session-ID` headers |
 | **Leaves `workbuddy-ai` untouched** | International `workbuddy-ai` and API-key sessions skip device-token logic completely; non-`domestic` SDK variants fail closed |
-| **4-minute in-memory cache** | Caches the token in memory for 4 minutes (5-minute hard cap, zero disk writes, single-flight deduplication, 15s subprocess timeout) |
+| **4-minute in-memory cache** | Caches the token in memory for 4 minutes (5-minute hard cap, no persistent token files, single-flight deduplication, child-process timeout guard) |
 | **Synced with upstream `0.2.92`** | Includes bounded recursive `$ref` union folding (`foldRoom` / `folding` / `foldFields`) so deep `$defs` tool schemas finish in ~2 ms |
-| **No binary redistribution** | Ships JS and C source only (CI blocks `.node` files); compiles natively for `arm64` or `x86_64` during `install.sh` |
+| **Strict served-model guard** | Checks the upstream response `model` before relaying chunks; by default (`allow_free_alias` off), any `served != requested` mismatch cancels the stream and returns `503 model_swapped` (`X-Magpie-Sign-In: kept`) so Magpie fails over cleanly |
+| **No binary redistribution** | Ships source only (CI blocks `.node` files). macOS, Windows and WSL2 use an installed SDK. Standalone Linux downloads and verifies the SDK locally |
 
 ## How It Works
 
@@ -95,15 +100,15 @@ Starting **December 25, 2026**, domestic WorkBuddy (`workbuddy`) accounts routed
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/arch-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/arch-light.svg" />
-    <img src=".github/assets/arch-light.svg" alt="Request flow: Magpie plugin calls an isolated Node subprocess with CFRunLoop pump linked to local WorkBuddy.app native SDK" width="100%" />
+    <img src=".github/assets/arch-light.svg" alt="Request flow: Magpie plugin calls an isolated subprocess linked to the official Turing Shield SDK" width="100%" />
   </picture>
 </div>
 
 ## Quick Start
 
-**Prerequisites:** macOS (`arm64` or `x86_64`), domestic `WorkBuddy.app` installed at `/Applications/WorkBuddy.app`, Node.js `>= 20`, and Xcode Command Line Tools (`xcode-select --install`).
+### 1. macOS (`arm64` / `x86_64`)
 
-### Option 1 — Clone & one-command install (recommended)
+Prerequisites: domestic `WorkBuddy.app` installed at `/Applications/WorkBuddy.app`, Node.js `>= 20`, and Xcode Command Line Tools (`xcode-select --install`).
 
 ```bash
 git clone https://github.com/wscffaa/magpie-workbuddy-turing.git
@@ -111,15 +116,35 @@ cd magpie-workbuddy-turing
 bash install.sh
 ```
 
-`install.sh` compiles the local `CFRunLoop` helper into `~/.local/share/magpie-workbuddy-turing-shim`, symlinks your local `WorkBuddy.app` SDK, mounts the plugin into Magpie, and runs `npm run test:live`.
+### 2. Linux (`x86_64` Ubuntu / Debian & WSL2)
 
-### Option 2 — Install via Magpie CLI
+- **WSL2:** If domestic `WorkBuddy` and Node.js are installed on your Windows host, running `bash install.sh` below auto-detects `/mnt/c` and uses direct WSL2 interop (**no Wine needed**).
+- **Standalone headless Linux `x86_64` (VPS / Ubuntu / Debian):** Install `wine64` and `p7zip-full` first, then run `bash install.sh` (fetches and SHA-256-verifies the 2 MB official SDK + `node.exe` and deletes temporary archives automatically):
 
 ```bash
-magpie plugin add github:wscffaa/magpie-workbuddy-turing
-git clone --depth 1 https://github.com/wscffaa/magpie-workbuddy-turing.git /tmp/wb-turing-shim
-bash /tmp/wb-turing-shim/scripts/setup-shim.sh && rm -rf /tmp/wb-turing-shim
+# Ubuntu / Debian standalone Linux x86_64 prerequisites (skip on WSL2 with Windows WorkBuddy):
+sudo apt-get update && sudo apt-get install -y wine64 p7zip-full curl unzip python3
+
+git clone https://github.com/wscffaa/magpie-workbuddy-turing.git
+cd magpie-workbuddy-turing
+bash install.sh
 ```
+
+### 3. Windows x64 (experimental)
+
+Install WorkBuddy CN, standalone x64 Node.js `>= 20` and the Magpie CLI. **Token generation with the real Windows SDK remains unverified.**
+
+```powershell
+git clone https://github.com/wscffaa/magpie-workbuddy-turing.git
+cd magpie-workbuddy-turing
+# For a custom installation, point this variable at the folder containing resources.
+# $env:WORKBUDDY_APP_PATH = 'D:\Apps\WorkBuddy'
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+`install.ps1` sets up the shim, adds the plugin to Magpie and runs the live test. To install just the shim, run `npm run setup-shim`. Setup creates a junction to the native module directory under `resources\app.asar.unpacked\native\turing-sdk`. It builds the optional `winpump.node` with MSVC or `clang-cl` when available. Without a compiler, the Node worker calls the SDK directly.
+
+### All platforms
 
 Disable the stock plugin afterwards so both plugins do not register the same `workbuddy` provider ID:
 
@@ -129,11 +154,11 @@ magpie plugin off @magpie-community/opencode-workbuddy-auth
 
 ## Copy-to-Agent
 
-Paste this prompt into Claude Code, Codex, Antigravity, or Cursor to install and verify automatically:
+Paste this prompt into Claude Code, Codex, Antigravity, or Cursor to install and verify automatically on macOS or Linux:
 
 ```text
-Install wscffaa/magpie-workbuddy-turing into Magpie on this Mac:
-1. Check /Applications/WorkBuddy.app, node (>=20), clang, and magpie CLI exist.
+Install wscffaa/magpie-workbuddy-turing into Magpie on this machine (macOS or Linux x86_64 / WSL2):
+1. Check prerequisites: on macOS verify /Applications/WorkBuddy.app, node (>=20), and clang; on standalone Linux x86_64 verify node (>=20), python3, wine64, 7z, curl, and unzip.
 2. Clone https://github.com/wscffaa/magpie-workbuddy-turing into ~/.local/share/magpie-workbuddy-turing and run `bash install.sh`.
 3. Disable the stock @magpie-community/opencode-workbuddy-auth plugin in Magpie.
 4. Report the JSON output of `npm run test:live` without reading or printing any account tokens.
@@ -145,34 +170,39 @@ Install wscffaa/magpie-workbuddy-turing into Magpie on this Mac:
 > Keep each domestic WorkBuddy account signed in at **Magpie only**. Signing into the same account simultaneously in official `WorkBuddy.app`, DeepSeek Harness, or `magpie-workbuddy-plus` CN tasks triggers single-use refresh-token collisions (`12153`).
 
 - **Lower billing poll frequency:** set Magpie's usage refresh interval to `30` minutes (`trayUsageEvery=30`).
-- **Spread load & cap per-account bursts:** use `routing=rotate`, `maxSessions=3`, `maxRPM=4~6` (`noQueue=false`), and keep routing group `stays=auto` to retain ~97% KV Cache credit savings.
-- **Pause expired accounts:** exclude currently signed-out accounts via `magpie provider pool workbuddy --accounts <active_accounts>` so traffic does not hit local `401` bounces.
+- **Ordered overflow & gentle RPM cap:** use `routing=order` (or `rotate`), `maxSessions=2`, `maxRPM=5` (`noQueue=false`), and keep routing group `stays=auto` to retain ~97% KV Cache credit savings.
+- **Pause throttled or expired accounts:** temporarily exclude `429`-throttled or signed-out accounts via `magpie provider pool workbuddy --accounts <active_accounts>` until reset.
 
 ## FAQ
 
 <details>
-<summary><strong>Environment variables, temporary disable & uninstall</strong></summary>
+<summary><strong>Environment variables, Linux arm64 token-file mode, temporary disable &amp; uninstall</strong></summary>
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `MAGPIE_WORKBUDDY_DEVICE_TOKEN` | enabled | Set `0` / `false` / `off` to disable `X-Device-Token` attachment temporarily |
-| `WORKBUDDY_APP_PATH` | `/Applications/WorkBuddy.app` | Custom path to domestic `WorkBuddy.app` |
-| `WORKBUDDY_TURING_SHIM_DIR` | `~/.local/share/magpie-workbuddy-turing-shim` | Build output directory for `scripts/setup-shim.sh` |
-| `WORKBUDDY_TURING_SDK_DIR` | auto-detect | Explicit SDK directory override (also checks `~/.dsh/turing-sdk-macos-shim` as fallback) |
-| `WORKBUDDY_NODE_BIN` | auto-detect | Explicit Node.js binary path for the child subprocess |
+| `WORKBUDDY_APP_PATH` | `/Applications/WorkBuddy.app` on macOS, auto-detected on Windows | WorkBuddy CN installation root, e.g. `%LOCALAPPDATA%\Programs\WorkBuddy` |
+| `WORKBUDDY_TURING_SHIM_DIR` | `~/.local/share/magpie-workbuddy-turing-shim` on macOS / Linux, `%LOCALAPPDATA%\magpie-workbuddy-turing-shim` on Windows | Dedicated shim directory for setup, runtime and removal |
+| `WORKBUDDY_DEVICE_TOKEN_FILE` | unset | Takes precedence over all SDK settings at runtime. External token file path for Linux `arm64` or containers (accepts bare `v3:...` or `{"token":"v3:..."}` JSON) |
+| `WORKBUDDY_WINE_BIN` | auto-detect | Custom `wine64` binary path on standalone Linux `x86_64` |
+| `WORKBUDDY_TURING_SDK_DIR` | auto-detect | SDK or shim directory at runtime, taking precedence over `WORKBUDDY_SDK_PATH` |
+| `WORKBUDDY_SDK_PATH` | unset | Unpacked Windows `turing-sdk` directory, taking precedence over the default shim |
+| `WORKBUDDY_NODE_BIN` | auto-detect | Explicit Node.js binary path on macOS / Windows |
 | `WORKBUDDY_APP_VERSION` | `5.13.2` | Client version passed to `sdk.configure()` |
 
 - **Does this touch `workbuddy-ai` (international)?** No. `site.ai === true` and API-key sessions return before any device-token call, verified by unit tests.
-- **Remove local build files:** `bash scripts/uninstall-shim.sh` (`WorkBuddy.app` is never modified).
+- **Custom Windows shim directory?** Set `WORKBUDDY_TURING_SHIM_DIR` to an absolute local path and use the same setting during setup, Magpie startup and removal. Start with an empty directory. Setup refuses to overwrite unrecognized nonempty directories.
+- **Windows SDK variant check failed?** Check `turing-sdk-variant.json` at the SDK root and under `build\Release`. Each file present must be valid JSON and specify `"variant": "domestic"`.
+- **Remove the shim?** Run `npm run uninstall-shim` from the project directory. On Windows the PowerShell script removes only recognized shim files and the SDK junction, preserving unrelated files and WorkBuddy itself. On macOS / Linux `bash scripts/uninstall-shim.sh` removes the entire shim directory.
 - **Run unit tests (no client needed):** `npm test`.
-- **Run local token test:** `npm run test:live` (prints token prefix, length, and latency only).
+- **Run the live test?** Run `npm run test:live`. On success the JSON reports only `ok`, platform, mode, token length and timings for the first fetch and cache hit.
 
 </details>
 
 ## Community & Acknowledgments
 
 - Provider implementation and auth state management from [`@magpie-community/opencode-workbuddy-auth`](https://github.com/magpie-community/plugins) (MIT).
-- Thanks to the [LINUX DO](https://linux.do) community for `12153` troubleshooting discussions and testing feedback.
+- Thanks to the [LINUX DO](https://linux.do) community for `12153` troubleshooting discussions and Linux testing feedback.
 
 <details>
 <summary>Star History</summary>

@@ -1,26 +1,25 @@
 # magpie-orca-official-usage
 
-Magpie **page plugin** that ingests **Orca official-subscription** request token counts into your local Magpie via [`POST /v1/magpie/usage/requests`](https://usemagpie.ai/docs/integrate) (provider **`orca-official`**).
+Magpie **page plugin** that ingests **Orca official-subscription** per-request token counts into your local Magpie via [`POST /v1/magpie/usage/requests`](https://usemagpie.ai/docs/integrate) (provider **`orca-official`**).
 
-## Not automatic yet
+## How data is collected (v0.3.0)
 
-Installing the Magpie plugin **alone does not** record Cursor/Orca usage. You must:
+**Default:** the plugin **scans Cursor CLI session logs** under `%TEMP%\cursor-agent-logs-*\session-*.log` for `agent_cli.turn.outcome` lines (real `input_tokens` / `output_tokens` from `cursor-agent -p` and similar). Incremental offsets are stored next to the ledger as `<ledgerPath>.cursor-log-state.json`.
 
-1. **Wire a hook reporter** on Cursor **`hooks.stop`** (not `afterAgentResponse` on current runtime) so completed turns append token lines to the JSONL ledger ([docs/cursor-hook-setup.md](docs/cursor-hook-setup.md)).
-2. **Install and enable** this Magpie page plugin so the ledger syncs into Magpie.
+**Optional legacy:** Cursor **`hooks.stop`** (or `afterAgentResponse` on older builds) via `reporter/hook_to_ledger.mjs` — see [docs/cursor-hook-setup.md](docs/cursor-hook-setup.md). On current Orca/Cursor runtimes, **`afterAgentResponse` and `stop` do not fire in ACP mode** (`cursor-agent acp`, used by Orca chat and Orca cursor workers), and **`stop` does not fire in `-p` headless** either. Hooks are a fallback only when they actually run on your machine.
 
-Until step 1 is done, the ledger stays empty. **Supported reporter today:** Cursor **`stop`** with `status: completed` (Orca Cursor runtime 2026.12.02). Use a stable clone path such as `C:\Tools\magpie-orca-official-usage`, not a Magpie plugin cache folder that changes on reinstall. Optional `afterAgentResponse` adapter remains for compatibility.
+**ACP per-request tokens** are not available non-invasively locally; do **not** treat `store.db` context estimates or empty `GetFilteredUsageEvents` as ledger data. Use the plugin **quota overview** (`GET /api/quota`) for account-wide Cursor usage.
 
 ## Privacy
 
-- The plugin and reporter only handle **token metadata** (counts, model, agent, timestamps, request ids).
-- **No** prompts, completions, secrets, or hook tokens are read from the ledger or uploaded.
-- Sync talks to **localhost Magpie** only (`127.0.0.1:3425` by default).
+- Only **token metadata** (counts, model, timings, request ids) — no prompts, completions, secrets, or hook tokens.
+- Sync targets **localhost Magpie** by default (`127.0.0.1:3425`).
+- Quota fetch uses your local Cursor login (in-memory only); tokens are never logged or written by this plugin.
 
 ## Requirements
 
-- Magpie **≥ 0.1.1220** (ingest route)
-- Node **≥ 22** (plugin host)
+- Magpie **≥ 0.1.1220**
+- Node **≥ 22**
 - Python **3.8+** (optional, for `reporter/append_ledger.py`)
 
 ## Install (Magpie)
@@ -39,41 +38,39 @@ Open **Orca Official Usage** in the Magpie plugins sidebar.
 | `port` | `3468` | Local page service port |
 | `ledgerPath` | `%LOCALAPPDATA%/orca/magpie-official-usage.jsonl` | JSONL ledger |
 | `gateway` | auto | Magpie gateway URL |
-| `syncIntervalSec` | `30` | Background sync interval |
+| `syncIntervalSec` | `30` | Background scan + sync interval (min 10s) |
 | `providerLabel` | `orca-official` | Magpie `provider` field |
 
-Environment overrides: `ORCA_MAGPIE_LEDGER`, `ORCA_MAGPIE_GATEWAY`, `MAGPIE_GATEWAY_KEY` / `MAGPIE_API_KEY` (Bearer for non-loopback ingest).
+Environment: `ORCA_MAGPIE_LEDGER`, `ORCA_MAGPIE_GATEWAY`, `MAGPIE_GATEWAY_KEY` / `MAGPIE_API_KEY`, `CURSOR_AGENT_LOG_DIRS` (extra log dirs, `;` or `,` separated), `CURSOR_CONFIG_DIR` (for `store.db` model lookup).
 
-## Ledger + hook pipeline
+## HTTP API (local UI)
 
-1. **Cursor:** add `reporter/hook_to_ledger.mjs` (or `cursor-stop-ledger.cmd`) under **`hooks.stop`** in `~/.cursor/hooks.json` ([docs/cursor-hook-setup.md](docs/cursor-hook-setup.md)).
-2. Ledger default: `%LOCALAPPDATA%\orca\magpie-official-usage.jsonl` — schema in [docs/ledger-schema.md](docs/ledger-schema.md).
-3. Magpie plugin syncs new lines to localhost Magpie; rows show as **reported** usage.
+| Route | Method | Purpose |
+|-------|--------|---------|
+| `/api/status` | GET | Ledger, last scan, last sync, cached quota |
+| `/api/usage` | GET | Ledger rows for UI |
+| `/api/sync` | POST | Scan logs then push to Magpie |
+| `/api/scan` | POST | Scan logs only |
+| `/api/quota` | GET | Cursor account period usage (not per-request ledger) |
 
-Manual/test append: `reporter/append_ledger.py` or `echo '{...}' | node reporter/hook_to_ledger.mjs`.
+## Ledger schema
 
-Example test line:
-
-```bash
-echo '{"rid":"orca-cursor-test-1","t":"2026-12-28T04:00:00Z","agent":"cursor","model":"composer-2.5","in":100,"out":50,"cache_read":200,"source":"manual"}' | python reporter/append_ledger.py
-```
-
-## Limitations
-
-| Topic | Detail |
-|-------|--------|
-| Hook wiring | Orca-managed `hooks.json` must be edited (or chained); Orca updates may overwrite — re-merge reporter entries. |
-| Other agents | Only Cursor `afterAgentResponse` is adapted; Codex hook stdin for turn tokens not verified here. |
-| Official vs gateway | Traffic already routed through **Magpie** is counted by Magpie natively; this plugin is for **Orca official / direct-vendor** calls Magpie did not see. |
-| Cursor / Composer | Same ledger format; agent label `cursor` is recommended. |
-| Quotas | Ingested reported rows do not consume gateway key limits (Magpie #1874), but they are not Orca billing UI—they mirror what you write to the ledger. |
-| Double counting | Do not report requests that already went through Magpie gateway (check routing logs). |
+[docs/ledger-schema.md](docs/ledger-schema.md). Log-scanner rows use `source: cursor-log`, `rid: cursor-turn-<request_id>`.
 
 ## Development
 
 ```bash
+cd <repo>
 npm test
-node lib/server.mjs  # optional manual run via startServer import
+npm run check:syntax
+```
+
+Clone example:
+
+```bash
+git clone https://github.com/zhoukq-hub/magpie-orca-official-usage
+cd magpie-orca-official-usage
+npm test
 ```
 
 ## License

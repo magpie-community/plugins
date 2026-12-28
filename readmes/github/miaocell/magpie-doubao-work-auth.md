@@ -28,12 +28,12 @@
 
 ## 有预览版在找测试
 
-主线（你想从市场里装的那个）是 **0.5.8**。另外有个预览版 **0.6.0-rc.2** 在做新东西：模型 id 带 `acp-` 前缀的那些，走本机的豆包 CLI，**能读写你项目里的文件**——网页那条路的模型跑在服务端沙箱里，碰不到本地。
+主线（你想从市场里装的那个）是 **0.5.8**。另外有个预览版 **0.6.0-rc.3.1** 在做新东西：模型 id 带 `acp-` 前缀的那些，走本机的豆包 CLI，**能读写你项目里的文件**——网页那条路的模型跑在服务端沙箱里，碰不到本地。预览版至今的东西：`rc.2` 开了这条路，`rc.3` 起可以挂多个 CLI 账号（串行切换），`rc.3.1` 点了「从本机豆包 CLI 账号添加」会先检测装没装 CLI、没装可以帮装。
 
 预览版不在主线上，要自己指定 tag 装：
 
 ```sh
-magpie plugin add github:miaocell/magpie-doubao-work-auth#0.6.0-rc.2
+magpie plugin add github:miaocell/magpie-doubao-work-auth#0.6.0-rc.3.1
 ```
 
 不装它的话，0.5.8 什么都不缺，`acp-` 模型压根不会出现。两者可以来回切，账号和配置都不受影响。
@@ -64,7 +64,7 @@ doubao auth status    # 想确认的话，这条能看出登没登上
 
 这条路我很希望能有人帮忙试，原因是它全靠我自己实测：单轮、多轮、流式、工具调用、跨进程续会话都是我一个人的环境跑出来的，还没遇到第二个人的用法。**你用出问题的概率比我自测发现问题的概率大得多。**
 
-已知的取舍写在 [预览版说明](https://github.com/miaocell/magpie-doubao-work-auth/releases/tag/0.6.0-rc.2) 里，主要两条：不支持 function calling（工具由 CLI 自己决定和执行，外层 agent 插不上手）、不支持图片输入。
+已知的取舍写在 [预览版说明](https://github.com/miaocell/magpie-doubao-work-auth/releases/tag/0.6.0-rc.3.1) 里，主要两条：不支持 function calling（工具由 CLI 自己决定和执行，外层 agent 插不上手）、不支持图片输入。
 
 用着有问题、或者觉得哪里别扭，[开个 issue](https://github.com/miaocell/magpie-doubao-work-auth/issues) 就行，把报错和场景贴上来。
 

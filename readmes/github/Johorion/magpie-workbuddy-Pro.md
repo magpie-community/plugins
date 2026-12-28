@@ -2,9 +2,53 @@
 
 安装：`magpie plugin add github:Johorion/magpie-workbuddy-Pro`
 
+国内版非 API Key 请求（chat、`/v3/config`、billing meter、speech）会自动注入腾讯图灵盾 `X-Device-Token`；国际版与 API Key 跳过，找不到 WorkBuddy 5.13+ 的 Turing SDK 时自动降级为原行为，设置 `WORKBUDDY_DEVICE_TOKEN=off` 可关闭注入。
+
 一个包两个供应商：`workbuddy` = 国内版（copilot.tencent.com，5.12.3），`workbuddy-ai` = 国际版（www.workbuddy.ai，5.12.4）。登录方式：浏览器 / 桌面 / API Key；含登录续期、每装机设备身份、X-Trace-ID、qimei36 与请求节流。
 
 国际版（www.workbuddy.ai / 5.12.4，CLI 2.181.0）。登录方式与社区版一致（浏览器 / 桌面 / API Key），含 access token 到期自动续期（POST /v2/plugin/auth/token/refresh）。
+
+## 远程图灵盾签票
+
+Windows / macOS 默认优先使用本机 WorkBuddy 5.13+ 的 Turing Shield SDK。NAS / Linux 等没有 SDK 的环境，可在已安装 WorkBuddy 的 Windows 机器上运行签票服务，插件通过 HTTP 远程取票：
+
+```powershell
+# Windows 签票机（需要已安装 WorkBuddy 5.13+ 且带 domestic Turing SDK）
+$env:TURING_REMOTE_KEY='change-me-long-random'
+$env:PORT='4618'
+node scripts/turing-server.mjs
+# 也可指定 key 文件：node scripts/turing-server.mjs --key-file D:\secure\turing-key.txt
+```
+
+签票服务只依赖 Node，无第三方依赖。必须配置 key 才会启动：优先读环境变量 `TURING_REMOTE_KEY`，否则读 `--key-file <路径>`、环境变量 `TURING_REMOTE_KEY_FILE` 或脚本同目录下的 `turing-remote-key.txt`（取第一行非空内容）。`PORT`（默认 `4618`）、`HOST`（默认 `0.0.0.0`）可用环境变量或 `--port` / `--host` 覆盖。`GET /health` 无需鉴权，返回 `{ok:true, backend:"turing-sdk", ...}`；`POST /token` 必须带 `Authorization: Bearer <key>`，返回 `{ok:true, token, expiresAt}`，不记 token、不落盘。
+
+NAS / Linux 插件侧配置：
+
+```bash
+export WORKBUDDY_TURING_URL='http://<nas>:4618/token'         # 结尾不是 /token 会自动补 /token
+export WORKBUDDY_TURING_KEY='change-me-long-random'          # 可选；设置后以 Authorization: Bearer 发送
+# 关闭注入与取票：export WORKBUDDY_DEVICE_TOKEN=off
+```
+
+Windows / macOS 优先本机 SDK，找不到 SDK 时才回退远程；其他平台配置了 `WORKBUDDY_TURING_URL` 就走远程。远程失败沿用 4 分钟缓存、5 分钟硬上限、single-flight 与失败退避，最终降级为不带 `X-Device-Token` 的原请求，不阻塞请求。
+
+## NAS/Linux 自签票（Docker + Wine）
+
+NAS/Linux 也可以直接在本机构建 Wine sidecar 自签票（Linux headless Wine runner 源码来自 [wscffaa/magpie-workbuddy-turing](https://github.com/wscffaa/magpie-workbuddy-turing)，MIT）：
+
+```sh
+docker build -t workbuddy-turing-wine:local scripts/turing-wine
+docker run -d --name workbuddy-turing-wine --restart unless-stopped --security-opt seccomp=unconfined -p <host>:4618:4618 -e WORKBUDDY_TURING_KEY=<random-hex> workbuddy-turing-wine:local
+```
+
+然后插件侧配好远程地址与同一个 key：
+
+```bash
+export WORKBUDDY_TURING_URL='http://<nas>:4618/token'
+export WORKBUDDY_TURING_KEY='<same-random-hex>'
+```
+
+首次启动会自动从官方 WorkBuddy Windows 安装包下载 domestic SDK，并下载官方 Windows 版 Node（也可在构建前把自有官方 SDK 放到 `scripts/turing-wine/opt/workbuddy-turing/seed/win-sdk/native/turing-sdk/` 做可选 seed；seed 目录已 gitignore，不入库）。Wine 8 需要 Windows 10 版本设置，entrypoint 已自动处理。镜像约 1GB，空闲内存约 86MB。Wine sidecar 的容器鉴权变量是 `WORKBUDDY_TURING_KEY`（与插件侧同名；独立 Node 签票机 `scripts/turing-server.mjs` 用的是 `TURING_REMOTE_KEY`）。
 
 Signs in to the plans of WorkBuddy, Tencent's desktop agent from CodeBuddy.
 It has one provider for each of WorkBuddy's two builds:
@@ -262,11 +306,12 @@ Each chat carries WorkBuddy's headers:
   `X-Agent-Intent`, as the CLI's does; the model list, usage and speech go
   without `X-Private-Data` too.
 
-Not sent: `X-Device-Token`, which the desktop app gets from Tencent's
-native device SDK before each prompt, a `traceparent`, which the CLI
-adds only while its server-side tracing is on, and `X-Wb-Uid`, which the
-client sends on its WebFetch and knowledge-search calls only, never on a
-chat.
+`X-Device-Token` goes only on the domestic build's non-API-key requests
+(when its Turing Shield SDK can mint one; see above); WorkBuddy AI and
+API-key sessions send none. Not sent either: a `traceparent`, which the
+CLI adds only while its server-side tracing is on, and `X-Wb-Uid`, which
+the client sends on its WebFetch and knowledge-search calls only, never
+on a chat.
 
 A WorkBuddy AI chat also carries, in its body, the `extra_vars` its own
 client sends (#691): `initiator: "user"` and `growthEvent`, a JSON string
