@@ -285,6 +285,22 @@ either way. And the `-Trial` entries keep their own strict semantics —
 asking one is still an explicit pick of the gift alone, never the plan;
 a spent one answers 429 with freeFirst on, as it does without it.
 
+**Hide Agent Client's Identity.** Since 0.1.90, a Start Plan request
+whose client system prompt opens with pi's, omp's or codex CLI's
+identity sentence sends `You are a coding assistant.` in that sentence's
+place, leaving the rest of the client's system text as sent, because
+zcode.z.ai's risk control suspends an account whose request names
+another client there. Currently only pi, omp and codex CLI are covered,
+and only the opening sentence is changed. In magpie, the switch is in
+the provider's editor: Providers › ZCode, **Hide Agent Client's
+Identity** under Plugin options. It is on by default; off sends the
+opening sentence unchanged. The JSON option below turns it off too, with
+the same plugin/provider precedence as `freeFirst` above.
+
+```json
+{ "neutralOpener": false }
+```
+
 ## A few at once
 
 A plan serves one account a few requests at a time; past that, ZCode
