@@ -125,6 +125,19 @@ export function renderMessage(m) {
   return out.join("\n")
 }
 
+// lines a client sends beside tool results that say nothing to the model:
+// a hook's bare success line and token or budget counts (agy-cli's isNoise)
+const NOISE = /^(?:[A-Za-z][A-Za-z0-9_.-]*(?::\S+)? hook success:\s*(?:Success)?|<total_tokens>[^<]*<\/total_tokens>|Token usage: \S+; \S+ remaining|USD budget: \$\S+; \$\S+ remaining|Output tokens \u2014 turn: .+)\s*$/
+const noise = (text) => String(text ?? "").replace(/<\/?system-reminder>/g, "").split("\n").every((l) => !l.trim() || NOISE.test(l.trim()))
+
+// sideOf is what a user message holds beside its tool results, as a user
+// message of its own, or null when that says nothing
+export function sideOf(m) {
+  const content = blocksOf(m?.content).filter((b) => b.type !== "tool_result")
+  const said = content.some((b) => b.type === "image" || b.type === "document" || (b.type === "text" && !noise(b.text)))
+  return said ? { role: "user", content } : null
+}
+
 // imagesOf renders a message's images, including tool results, as ACP blocks.
 export function imagesOf(m) {
   const out = []
@@ -302,6 +315,11 @@ export class Writer {
     const block = this.#block("text", { type: "text", text: "" })
     block.text += t
     this.#send("content_block_delta", { type: "content_block_delta", index: this.index, delta: { type: "text_delta", text: t } })
+  }
+
+  // split starts the next text in a block of its own
+  split() {
+    if (!this.finished) this.#close()
   }
 
   thinking(t) {

@@ -1865,3 +1865,171 @@ test("failed spawn cleans up its scratch dir without leaking (#10950)", async ()
     bridge.close()
   }
 }, STARTS_MS)
+
+// text Claude Code sends beside a tool result: a message the user typed
+// while the tool ran, a system reminder, a hook's context
+const TOOLS = [{ name: "echo", description: "Echo", input_schema: { type: "object" } }]
+const askEvents = async (messages) => events(await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools: TOOLS, messages })).text())
+const ask = async (messages) => streamed1(await askEvents(messages))
+const textBlocks = (evs) => {
+  const out = []
+  for (const e of evs) {
+    if (e.type === "content_block_start" && e.content_block.type === "text") out.push("")
+    if (e.type === "content_block_delta" && e.delta.type === "text_delta") out[out.length - 1] += e.delta.text
+  }
+  return out
+}
+
+test("what comes beside a tool result reaches Vibe as the user's next message, in the same session, once", async () => {
+  const m1 = [{ role: "user", content: 'TOOL echo {"text":"hi"}' }]
+  const r1 = await ask(m1)
+  expect(r1.out.stop).toBe("tool_use")
+  const id = r1.out.tools[0].id
+  const m2 = [...m1,
+    { role: "assistant", content: [{ type: "tool_use", id, name: "echo", input: { text: "hi" } }] },
+    { role: "user", content: [
+      { type: "tool_result", tool_use_id: id, content: "pong" },
+      { type: "text", text: "<system-reminder>hook says hi</system-reminder>" },
+      { type: "text", text: "SAY noted" },
+    ] }]
+  const e2 = await askEvents(m2)
+  const r2 = streamed1(e2)
+  expect(r2.out.stop).toBe("end_turn")
+  // the follow-up's answer is a block of its own
+  expect(textBlocks(e2)).toEqual(["RESULT: pong", "noted"])
+  const ps = prompts()
+  expect(ps.length).toBe(2)
+  expect(ps[1].sessionId).toBe(ps[0].sessionId)
+  expect(ps[1].history).toBe(1)
+  expect(ps[1].text).toBe("<system-reminder>hook says hi</system-reminder>\nSAY noted")
+  expect(ps.some((p) => /magpie/i.test(p.text))).toBe(false)
+  // both prompts' calls, the tool step's reported already
+  expect(r2.usage).toEqual({ input_tokens: 110, output_tokens: 7, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0 })
+  const r3 = await ask([...m2, { role: "assistant", content: [{ type: "text", text: r2.out.text }] }, { role: "user", content: "SAY next" }])
+  expect(r3.out.text).toBe("next")
+  expect(r3.usage).toEqual({ input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+  const after = prompts()
+  expect(after.length).toBe(3)
+  expect(after[2].text).toBe("SAY next")
+  expect(after[2].history).toBe(2)
+  expect(after[2].sessionId).toBe(ps[0].sessionId)
+  expect(stubLog().filter((e) => e.kind === "in" && e.method === "_rewind/to").length).toBe(0)
+  expect(started()).toBe(1)
+})
+
+test("what comes beside several results reaches Vibe once, in order, with its image", async () => {
+  const img = { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } }
+  const m1 = [{ role: "user", content: 'TWO echo {"text":"a"} {"text":"b"} 400' }]
+  const r1 = await ask(m1)
+  const a = r1.out.tools[0]
+  const m2 = [...m1,
+    { role: "assistant", content: [{ type: "tool_use", id: a.id, name: "echo", input: a.input }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: a.id, content: "pong a" }, img, { type: "text", text: "first aside" }] }]
+  const r2 = await ask(m2)
+  expect(r2.out.stop).toBe("tool_use")
+  const b = r2.out.tools[0]
+  const m3 = [...m2,
+    { role: "assistant", content: [{ type: "tool_use", id: b.id, name: "echo", input: b.input }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: b.id, content: "pong b" }, { type: "text", text: "SAY second aside" }] }]
+  const r3 = await ask(m3)
+  expect(r3.out.stop).toBe("end_turn")
+  expect(r3.out.text).toBe("RESULTS: pong a | pong bsecond aside")
+  const ps = prompts()
+  expect(ps.length).toBe(2)
+  expect(ps[1].text).toBe("[image]\nfirst aside\n\nSAY second aside")
+  expect(ps[1].images).toBe(1)
+})
+
+test("a follow-up that calls a tool goes on through the tool loop", async () => {
+  const m1 = [{ role: "user", content: 'TOOL echo {"text":"hi"}' }]
+  const r1 = await ask(m1)
+  const id = r1.out.tools[0].id
+  const m2 = [...m1,
+    { role: "assistant", content: [{ type: "tool_use", id, name: "echo", input: { text: "hi" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "pong" }, { type: "text", text: 'TOOL echo {"text":"again"}' }] }]
+  const r2 = await ask(m2)
+  expect(r2.out.stop).toBe("tool_use")
+  expect(r2.out.text).toBe("RESULT: pong")
+  const c = r2.out.tools[0]
+  expect(c.input).toEqual({ text: "again" })
+  const r3 = await ask([...m2,
+    { role: "assistant", content: [{ type: "text", text: r2.out.text }, { type: "tool_use", id: c.id, name: "echo", input: c.input }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: c.id, content: "pong2" }] }])
+  expect(r3.out.stop).toBe("end_turn")
+  expect(r3.out.text).toBe("RESULT: pong2")
+  expect(new Set(prompts().map((p) => p.sessionId)).size).toBe(1)
+  expect(prompts().length).toBe(2)
+})
+
+test("a hook's bare success line beside a tool result costs no model call", async () => {
+  const m1 = [{ role: "user", content: 'TOOL echo {"text":"hi"}' }]
+  const r1 = await ask(m1)
+  const id = r1.out.tools[0].id
+  const r2 = await ask([...m1,
+    { role: "assistant", content: [{ type: "tool_use", id, name: "echo", input: { text: "hi" } }] },
+    { role: "user", content: [
+      { type: "tool_result", tool_use_id: id, content: "pong" },
+      { type: "text", text: "<system-reminder>\nPostToolUse:Bash hook success: Success\n</system-reminder>" },
+      { type: "text", text: "<system-reminder>\nPostToolUse:Bash hook success: Success\nPostToolUse:Bash hook success: \n</system-reminder>" },
+      { type: "text", text: "<system-reminder>Token usage: 1000/200000; 199000 remaining</system-reminder>" },
+      { type: "text", text: "  " },
+    ] }])
+  expect(r2.out.text).toBe("RESULT: pong")
+  expect(prompts().length).toBe(1)
+})
+
+test("a follow-up Vibe refuses leaves the answered turn as it was, and the next request gives Vibe the history again", async () => {
+  const m1 = [{ role: "user", content: 'TOOL echo {"text":"hi"}' }]
+  const r1 = await ask(m1)
+  const id = r1.out.tools[0].id
+  const m2 = [...m1,
+    { role: "assistant", content: [{ type: "tool_use", id, name: "echo", input: { text: "hi" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "pong" }, { type: "text", text: "LIMIT" }] }]
+  const r2 = await ask(m2)
+  // as the same request without the text beside the result answers
+  expect(r2.out.stop).toBe("end_turn")
+  expect(r2.out.text).toBe("RESULT: pong")
+  expect(r2.usage).toEqual({ input_tokens: 100, output_tokens: 4, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0 })
+  const r3 = await ask([...m2, { role: "assistant", content: [{ type: "text", text: r2.out.text }] }, { role: "user", content: "SAY next" }])
+  expect(r3.out.text).toBe("next")
+  const last = prompts().at(-1)
+  expect(last.text).toContain("[tool result (")
+  expect(last.text).toContain("LIMIT")
+})
+
+test("a turn's cache writes are its prompts' together", async () => {
+  process.env.VIBE_BRIDGE_STUB_TOOL_WRITE = "40"
+  try {
+    const m1 = [{ role: "user", content: 'TOOL echo {"text":"hi"}' }]
+    const r1 = await ask(m1)
+    const id = r1.out.tools[0].id
+    const r2 = await ask([...m1,
+      { role: "assistant", content: [{ type: "tool_use", id, name: "echo", input: { text: "hi" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "pong" }, { type: "text", text: "CACHE 50 10 7" }] }])
+    expect(r2.out.text).toBe("RESULT: pongcached")
+    expect(r2.usage.cache_creation_input_tokens).toBe(47)
+  } finally {
+    delete process.env.VIBE_BRIDGE_STUB_TOOL_WRITE
+  }
+})
+
+test("a client that leaves during the follow-up gets it again from a replay", async () => {
+  const m1 = [{ role: "user", content: 'TOOL echo {"text":"hi"}' }]
+  const r1 = await ask(m1)
+  const id = r1.out.tools[0].id
+  const m2 = [...m1,
+    { role: "assistant", content: [{ type: "tool_use", id, name: "echo", input: { text: "hi" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "pong" }, { type: "text", text: "SLOW aside" }] }]
+  const ac = new AbortController()
+  const res = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools: TOOLS, messages: m2 }, { signal: ac.signal })
+  await waitFor(() => prompts().length === 2)
+  ac.abort()
+  await waitFor(() => stubLog().some((e) => e.kind === "in" && e.method === "session/cancel"))
+  // the client sends it again (SAY in place of SLOW, which the fake would hold again)
+  const again = [...m2.slice(0, -1), { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "pong" }, { type: "text", text: "SAY aside" }] }]
+  const r3 = await ask(again)
+  expect(r3.out.text).toBe("aside")
+  const last = prompts().at(-1)
+  expect(last.text).toContain("[tool result (")
+  expect(last.text).toContain("SAY aside")
+})
