@@ -19,7 +19,7 @@
 // on CMD_ZDR=1: 1.84.0's bundle, and 1.74.1 as captured). It is on when the user turns on the provider's "Zero Data
 // Retention" switch in magpie, or when CMD_ZDR is "1" in the environment,
 // as for the CLI.
-import { breakRefLoops } from "./ref-loops.mjs"
+import { breakRefLoops, refWork } from "./ref-loops.mjs"
 import { createServer, STATUS_CODES } from "node:http"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
@@ -1205,18 +1205,62 @@ function pointerTarget(root, ref) {
   return cur
 }
 
-function googleSchema(schema) {
+// googleRoom is what the tools of one request may still have written out of
+// their $refs together, over what their schemas come to themselves, as weigh
+// counts (about 3 MB of JSON), and the work their loops are looked for with.
+const googleRoom = () => ({ left: 16 << 20, loops: refWork() })
+
+// weigh is about what v takes to walk, keep and write: a fixed cost for each
+// value and its strings.
+function weigh(v) {
+  if (typeof v === "string") return 16 + v.length
+  if (Array.isArray(v)) return v.reduce((n, e) => n + weigh(e), 16)
+  if (v !== null && typeof v === "object") return Object.entries(v).reduce((n, [k, e]) => n + k.length + weigh(e), 80)
+  return 16
+}
+
+// weighOwn is what the schema s itself keeps as it came; the schemas under it
+// weigh when they are walked.
+const weighOwn = (s) =>
+  Object.entries(s).reduce((n, [k, v]) => {
+    const under = v !== null && typeof v === "object"
+    if (under && !Array.isArray(v) && SCHEMA_MAPS.includes(k)) return n + Object.keys(v).reduce((m, name) => m + 16 + name.length, 16)
+    if (under && (SCHEMA_ONE.includes(k) || SCHEMA_LISTS.includes(k))) return n + 16 + (Array.isArray(v) ? 16 * v.length : 0)
+    return n + k.length + weigh(v)
+  }, 64)
+
+// What a $ref names is written out as far as room lets it: a few of them,
+// each naming the next from three places, came to 3^n of the last, and 2 KB
+// of schema filled the memory. As many are written out, one inside the next,
+// as there is room for: 32 deep; else two, or one; else none, each said by
+// its type alone.
+function googleSchema(schema, room = googleRoom()) {
   if (schema === null || typeof schema !== "object" || !JSON.stringify(schema).includes('"$ref"')) return schema
-  const root = schema
+  const own = weigh(schema)
+  for (const nest of [32, 2, 1]) {
+    const { out, took, fits } = writtenOut(schema, nest, 4 * own + Math.min(4 << 20, room.left))
+    room.left = Math.max(0, room.left - Math.max(0, took - own))
+    if (fits) return breakRefLoops(out, room.loops).schema
+  }
+  return breakRefLoops(writtenOut(schema, 0, Infinity).out, room.loops).schema
+}
+
+// writtenOut is root with its $refs written out nest deep, one inside the
+// next; took is what that took, as weigh counts, and fits whether it is within
+// most: out is no whole schema when it isn't.
+function writtenOut(root, nest, most) {
+  let took = 0
   const walk = (s, open, depth) => {
+    if (took > most) return null
     if (Array.isArray(s)) return s.map((v) => walk(v, open, depth))
     if (s === null || typeof s !== "object") return s
+    if ((took += weighOwn(s)) > most) return null
     let out = s
     if (typeof s.$ref === "string" && !(DEF_REF.test(s.$ref) && pointerTarget(root, s.$ref) !== undefined)) {
       const t = pointerTarget(root, s.$ref)
       if (t !== null && typeof t === "object" && !Array.isArray(t)) {
         const { $ref, ...notes } = s
-        if (open.includes($ref) || depth >= 32) return typeof t.type === "string" ? { ...notes, type: t.type } : notes
+        if (open.includes($ref) || depth >= nest) return typeof t.type === "string" ? { ...notes, type: t.type } : notes
         return walk({ ...t, ...notes }, [...open, $ref], depth + 1)
       }
     }
@@ -1228,7 +1272,8 @@ function googleSchema(schema) {
     for (const k of SCHEMA_LISTS) if (Array.isArray(out[k])) out[k] = out[k].map((v) => walk(v, open, depth))
     return out
   }
-  return breakRefLoops(walk(schema, [], 0)).schema
+  const out = walk(root, [], 0)
+  return { out, took, fits: took <= most }
 }
 
 // noSurrogatePatterns is a tool's parameters with each pattern that names
@@ -1346,12 +1391,13 @@ function generateBody(chat, place = {}) {
   }
   flush()
   const google = isGoogle(chat.model)
+  const room = googleRoom()
   const tools = (chat.tools ?? [])
     .filter((t) => t?.type === "function" && t.function?.name)
     .map((t) => ({
       name: t.function.name,
       description: t.function.description ?? "",
-      input_schema: noSurrogatePatterns(google ? googleSchema(t.function.parameters ?? { type: "object", properties: {} }) : t.function.parameters ?? { type: "object", properties: {} }),
+      input_schema: noSurrogatePatterns(google ? googleSchema(t.function.parameters ?? { type: "object", properties: {} }, room) : t.function.parameters ?? { type: "object", properties: {} }),
     }))
   const params = {
     model: chat.model,
@@ -1723,10 +1769,11 @@ function providerBody(chat) {
   }
   if (Array.isArray(chat?.tools)) {
     const google = isGoogle(chat.model)
+    const room = googleRoom()
     let changed = false
     const tools = chat.tools.map((t) => {
       const p = t?.function?.parameters
-      const g = noSurrogatePatterns(google ? googleSchema(p) : p)
+      const g = noSurrogatePatterns(google ? googleSchema(p, room) : p)
       if (g === p) return t
       changed = true
       return { ...t, function: { ...t.function, parameters: g } }
@@ -1923,11 +1970,12 @@ function responsesBody(body) {
   }
   if (Array.isArray(body.tools)) {
     const google = isGoogle(model)
+    const room = googleRoom()
     let changed = false
     const tools = body.tools.map((t) => {
       if (t?.type !== "function") return t
       const p = t.parameters
-      const g = noSurrogatePatterns(google ? googleSchema(p) : p)
+      const g = noSurrogatePatterns(google ? googleSchema(p, room) : p)
       if (g === p) return t
       changed = true
       return { ...t, parameters: g }
@@ -1994,7 +2042,7 @@ async function billingLineGone(input, init = {}) {
 
 // ---- the plugin ---------------------------------------------------------------
 
-export const _internal = { sessionOf, uuidOf, fallbacks, googleSchema, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, placeSaid, systemSaid, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH }
+export const _internal = { sessionOf, uuidOf, fallbacks, googleSchema, googleRoom, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, placeSaid, systemSaid, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH }
 
 export async function CommandCodePlugin({ client, magpie } = {}) {
   // isGo keeps a key as Go's, for its models and endpoint: in the

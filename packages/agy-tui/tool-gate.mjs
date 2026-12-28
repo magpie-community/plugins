@@ -11,6 +11,7 @@
 // Any other call is denied.
 import fs from "node:fs"
 import path from "node:path"
+import { strangersPath } from "./unc.mjs"
 
 const SAFE_PDF_NAME = /^[0-9a-f]{64}\.pdf$/
 const READ_PATH_KEYS = new Set(["Path", "AbsolutePath", "FilePath", "TargetFile", "path", "file_path", "file"])
@@ -118,7 +119,7 @@ function pdfReadAllowed(pdfDirs, name, input) {
 
 function isSafeFileInDir(dir, rawPath) {
   const candidate = decodePathArg(rawPath)
-  if (!candidate || !path.isAbsolute(candidate)) return false
+  if (!candidate || !path.isAbsolute(candidate) || strangersPath(candidate)) return false
   let realDir
   try {
     const dirStat = fs.lstatSync(dir)

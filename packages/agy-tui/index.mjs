@@ -31,6 +31,7 @@ import {
   turnsAway,
   USER_TURNED_AWAY,
 } from "./cloak.mjs"
+import { strangersPath } from "./unc.mjs"
 
 export {
   IMAGE_MODEL_ID,
@@ -1688,30 +1689,48 @@ export function textPastes(text, cwd = process.cwd(), platform = process.platfor
 }
 
 function bracketed(text, cwd, platform, exists) {
-  const one = [`\x1b[200~${text}\x1b[201~`]
+  const pieces = (cut) => [text.slice(0, cut), text.slice(cut)].map((t) => `\x1b[200~${t}\x1b[201~`)
   const names = (f) => namesFile(f, cwd, platform, exists)
-  // the end of a line's first path: the whole line when it names a file
-  // (a bare path with spaces), else its first word when every word does
-  const firstPath = (line) => {
+  let first = 0
+  let from = 0
+  for (const line of text.split("\n")) {
+    const at = from
+    from += line.length + 1
     const bare = line.trim()
-    if (names(bare)) return line.indexOf(bare) + bare.length
-    const words = [...line.matchAll(/"[^"]*"|'[^']*'|(?:\\.|[^\s"'])+/g)]
-    if (!words.length || line.replace(/"[^"]*"|'[^']*'|(?:\\.|[^\s"'])+/g, "").trim() || !words.every((w) => names(w[0]))) return -1
-    return words[0].index + words[0][0].length
+    if (!bare) continue
+    // a line's paths: the whole line when it names a file (a bare path with
+    // spaces), else its words when every word does
+    const whole = names(bare)
+    const words = whole ? [] : [...line.matchAll(/"[^"]*"|'[^']*'|(?:\\.|[^\s"'])+/g)]
+    const paths = whole ? [{ 0: bare, index: line.indexOf(bare), named: whole }] : words
+    for (const p of paths) {
+      const named = p.named ?? names(p[0])
+      if (named === AWAY) return pieces(at + p.index + awayCut(p[0]))
+      if (!named) return [pieces(text.length)[0]]
+      first ||= at + p.index + p[0].length
+    }
+    if (!whole && (!words.length || line.replace(/"[^"]*"|'[^']*'|(?:\\.|[^\s"'])+/g, "").trim())) return [pieces(text.length)[0]]
   }
-  const lines = text.split("\n")
-  const at = lines.findIndex((l) => l.trim())
-  if (at < 0 || !lines.every((l) => !l.trim() || firstPath(l) >= 0)) return one
-  const cut = Math.max(1, lines.slice(0, at).join("\n").length + (at ? 1 : 0) + firstPath(lines[at]) - 1)
-  return [`\x1b[200~${text.slice(0, cut)}\x1b[201~`, `\x1b[200~${text.slice(cut)}\x1b[201~`]
+  return first ? pieces(Math.max(1, first - 1)) : [pieces(text.length)[0]]
 }
+
+// AWAY is what namesFile says of a path on a stranger's computer
+// (strangersPath): not looked at, by agy either. \\host\share\x.png goes to
+// agy as "\\" and "host\share\x.png", which name nothing outside this computer.
+const AWAY = "away"
+const awayCut = (token) => /^[^\\/]*(?:[\\/]{2,}|[\\/])/.exec(token)?.[0].length ?? 1
 
 function namesFile(token, cwd, platform, exists) {
   let f = /^(["']).*\1$/s.test(token) ? token.slice(1, -1) : platform === "win32" ? token : token.replace(/\\(.)/g, "$1")
   if (/^file:\/\//i.test(f)) {
-    try { f = fileURLToPath(f) } catch { return false }
+    try {
+      const { hostname } = new URL(f)
+      if (hostname && strangersPath(`//${hostname}/share`, { platform })) return AWAY
+      f = fileURLToPath(f)
+    } catch { return false }
   }
   if (f === "~" || f.startsWith("~/") || (platform === "win32" && f.startsWith("~\\"))) f = path.join(os.homedir(), f.slice(1))
+  if (strangersPath(f, { platform })) return AWAY
   return f !== "" && exists(path.resolve(cwd, f))
 }
 

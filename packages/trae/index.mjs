@@ -13,6 +13,7 @@ import { createDecipheriv, createHash, generateKeyPairSync, randomBytes, randomU
 import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { flatten, offeredOf, seal, uploadImage, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
+import { v5Events, v5Images, v5Request, v5Status } from "./v5bridge.mjs"
 import { createServer, STATUS_CODES } from "node:http"
 import { homedir, release, version as osVersion } from "node:os"
 import { dirname, join } from "node:path"
@@ -855,6 +856,22 @@ function refusedLong(site, message, run, now) {
     { "Retry-After": String(REFUSED_REST / 1000) },
   )
 }
+// access_rejected is Trae CN's 4011 for a request it doesn't take for its
+// own app's (plugins#2998): from 2026-12-26 on every account met it, on
+// llm_utils_chat and on the agent task, while Trae's app went on working.
+// The words alone read as a rate limit in a 429, and people waited, signed
+// in again or bought another account for it, so the error says what it is.
+// It stays a 429 with REFUSED_REST: the account is good, and a group moves
+// on to its other providers
+const accessRejected = /access_rejected/i
+const refusedApp = (site, message, code) =>
+  errorResponse(
+    429,
+    `${site.realm}: ${message} (code ${code}): Trae CN answers this to requests that don't come from its own app, so it isn't a rate limit and waiting won't clear it. ` +
+      `It has met every account reported since 2026-12-26 (plugins#2998): signing in again or another Trae CN account didn't help, and Trae's own app still worked. Use another provider's model here meanwhile.`,
+    null,
+    { "Retry-After": String(REFUSED_REST / 1000) },
+  )
 const quotaWords = /quota|credit|insufficient|exceed|limit|额度|积分|次数|上限|用完/i
 
 // errorResponse is an OpenAI-style error, as the agent reads one; said
@@ -2212,7 +2229,21 @@ function msRefTarget(root,ref) {
   return cur;
 }
 
-const msHasRefInside=s=>JSON.stringify(s).includes('"$ref"');
+// what the tools of one request may together have read and copied while they
+// are rewritten, over four times the length of each. A $def whose fields each
+// name the one before it is three of it written out, the next nine, and 2 KB
+// of schema filled the memory; past this a $ref beside a type loses the type,
+// as one that can't be written out does, and a target with no type may be of any
+const msSchemaRoom=()=>({left:16<<20});
+
+// whether s has a $ref in it; what its copy would take is counted too. Past
+// work it can't be written out, and counts as having one
+const msHasRefInside=(s,work)=>{
+  if(work.left<0)return true;
+  const text=JSON.stringify(s);
+  work.left-=text.length;
+  return work.left<0||text.includes('"$ref"');
+};
 
 function msValueType(v) {
   if(v===null)return 'null';
@@ -2242,18 +2273,31 @@ function msEnumType(vals) {
 }
 
 // the types s can have, as its type, keywords, values or branches say;
-// undefined when they don't say
-function msSchemaTypes(root,s,depth=0) {
+// undefined when they don't say. What each says is kept in work.types: read
+// again at every $ref to it, branches of branches took 6^n
+function msSchemaTypes(root,s,work,depth=0) {
   if(depth>16||!jsIsObj(s))return undefined;
+  if(!work.types.has(s))work.types.set(s,[]);
+  const known=work.types.get(s);
+  if(!(depth in known)) {
+    work.left-=16;
+    for(const k of ['type','enum','oneOf','anyOf','allOf'])if(Array.isArray(s[k]))work.left-=s[k].length;
+    known[depth]=work.left<0?undefined:msReadTypes(root,s,work,depth);
+  }
+  return known[depth];
+}
+
+function msReadTypes(root,s,work,depth) {
   if('type' in s)return new Set([].concat(s.type).map(String));
-  if('$ref' in s){const t=msRefTarget(root,s.$ref);return t===undefined?undefined:msSchemaTypes(root,t,depth+1);}
+  if('$ref' in s){const t=msRefTarget(root,s.$ref);return t===undefined?undefined:msSchemaTypes(root,t,work,depth+1);}
   if(Array.isArray(s.enum)||'const' in s)return new Set(('const' in s?[s.const]:s.enum).map(msValueType));
   for(const k of ['oneOf','anyOf','allOf']) {
     if(!Array.isArray(s[k]))continue;
     const ts=new Set();
     for(const b of s[k]) {
-      const bt=msSchemaTypes(root,b,depth+1);
+      const bt=msSchemaTypes(root,b,work,depth+1);
       if(!bt){if(k!=='allOf')return undefined;continue;}
+      work.left-=bt.size;
       for(const t of bt)ts.add(t);
     }
     if(ts.size)return ts;
@@ -2266,11 +2310,12 @@ function msSchemaTypes(root,s,depth=0) {
   return undefined;
 }
 
-function msTypeFor(root,s) {
+function msTypeFor(root,s,work) {
   if(Array.isArray(s.enum))return msEnumType(s.enum);
   if('const' in s)return msEnumType([s.const]);
-  const ts=msSchemaTypes(root,s);
-  if(!ts||!ts.size)return [...msALL_TYPES];
+  work.types=new Map(); // a target typed since then says more
+  const ts=new Set(msSchemaTypes(root,s,work));
+  if(work.left<0||!ts.size)return [...msALL_TYPES];
   if(ts.has('integer')&&ts.has('number'))ts.delete('integer');
   const names=msALL_TYPES.filter(t=>ts.has(t));
   return names.length===1?names[0]:names;
@@ -2279,13 +2324,17 @@ function msTypeFor(root,s) {
 // the same object with type written first, as an agent would have
 const msWithType=(s,type)=>{const rest={...s};delete rest.type;for(const k of Object.keys(s))delete s[k];Object.assign(s,{type},rest);};
 
-function moonshotSchema(root) {
+function moonshotSchema(root,room=msSchemaRoom()) {
   let changed=false;
+  const n=JSON.stringify(root).length;
+  const spare=Math.min(64*1024+60*n,room.left);
+  const work={left:4*n+spare,types:new Map()};
+  const mixed=new Set(); // targets no one type fits
   // a $ref beside a type, and a type beside an anyOf
   msEachSchema(root,s=>{
     if('$ref' in s&&'type' in s) {
       const t=msRefTarget(root,s.$ref);
-      if(jsIsObj(t)&&!msHasRefInside(t)) {
+      if(jsIsObj(t)&&!msHasRefInside(t,work)) {
         const own={...s};delete own.$ref;
         for(const k of Object.keys(s))delete s[k];
         Object.assign(s,structuredClone(t),own);
@@ -2304,10 +2353,11 @@ function moonshotSchema(root) {
   msEachSchema(root,s=>{
     if(typeof s.$ref!=='string')return;
     const t=msRefTarget(root,s.$ref);
-    if(!jsIsObj(t)||'type' in t||'anyOf' in t||'$ref' in t||!Object.keys(t).length)return;
-    const typ=msTypeFor(root,t);
-    if(typ!==undefined){msWithType(t,typ);changed=true;}
+    if(!jsIsObj(t)||'type' in t||'anyOf' in t||'$ref' in t||mixed.has(t)||!Object.keys(t).length)return;
+    const typ=msTypeFor(root,t,work);
+    if(typ!==undefined){msWithType(t,typ);changed=true;} else mixed.add(t);
   });
+  room.left-=Math.min(spare,Math.max(0,spare-work.left));
   return changed;
 }
 
@@ -2316,16 +2366,18 @@ const moonshotModel = (...names) => names.some((n) => /kimi|moonshot/i.test(Stri
 
 // nativeTools are the tools as Trae names them: parameters a JSON string.
 // moonshot is whether a Kimi model takes them (moonshotSchema)
-const nativeTools = (tools, moonshot = false) =>
-  tools.map((t) => {
+const nativeTools = (tools, moonshot = false) => {
+  const room = msSchemaRoom()
+  return tools.map((t) => {
     const f = t.function ?? t
     let p = f.parameters
     if (moonshot && jsIsObj(p)) {
       p = structuredClone(p)
-      moonshotSchema(p)
+      moonshotSchema(p, room)
     }
     return { type: "function", function: { name: f.name, description: f.description ?? "", parameters: typeof p === "string" ? p : JSON.stringify(p ?? {}) } }
   })
+}
 
 // SESSION carries the conversation magpie (or OpenCode) names a request by,
 // from the chat.headers hook to the loader's fetch. It goes no further.
@@ -4635,7 +4687,7 @@ async function openai(req, it, abort, site, limit = 0, cut = 0, billing = null) 
     let usage = null
     let finish = ""
     for await (const p of it) {
-      if (p.error) return failure(site, 502, p.code, p.error)
+      if (p.error) return failure(site, v5Status(p.code, 502), p.code, p.error)
       if (p.text) text += p.text
       if (p.reasoning) reasoning += p.reasoning
       if (p.call) calls.push(p.call)
@@ -4860,6 +4912,19 @@ const enterpriseDetail = (m) => devModel(m) ?? (Array.isArray(m?.model_detail_li
 // keeps the bare name, which is what a request for it asked before.
 const TWIN = "//"
 const twinId = (m) => (String(m?.provider || enterpriseDetail(m)?.provider || "").trim() || "enterprise") + TWIN + String(m?.config_name ?? "")
+// Trae CN's lists also mark entries the picker hides (is_invisible_to_user),
+// and some of them are not chat models at all: auto-routing channels that
+// v5/generate refuses with 500 code 5900000 (glm-4.6-auto, minimax-m2-auto,
+// minimax-m2.1-auto) or sub-agent models (browser_use_subagent,
+// explore_sub_agent_v2, file_search_agent, sagitta) whose v5 turn fails with
+// code 3003 or never leaves progress_notice; Trae's own client never lists
+// them (no entry in its model list; only the harness's model -> skill
+// directory table still names sagitta). Hidden entries that v5 does answer
+// directly (glm-4.7-auto, kimi-k2, glm-5-turbo, aquila, ...) stay listed.
+const TRAE_CN_INTERNAL = new Set([
+  "glm-4.6-auto", "minimax-m2-auto", "minimax-m2.1-auto",
+  "browser_use_subagent", "explore_sub_agent_v2", "file_search_agent", "sagitta",
+])
 function chatModel(m, site) {
   const id = String(m?.config_name ?? "")
   if (!id) return false
@@ -4872,6 +4937,7 @@ function chatModel(m, site) {
   // pay-as-you-go twins of another entry (gemini-3.1-pro vs -paygo/-auto,
   // the search_agent family), not entries to pick by hand
   if (site?.hidesInvisible && m.is_invisible_to_user === true) return false
+  if (site?.id === "trae-cn" && m.is_invisible_to_user === true && TRAE_CN_INTERNAL.has(id)) return false
   return true
 }
 
@@ -5560,6 +5626,12 @@ const makePlugin = (site) => async ({ client }) => {
   // seat's console refusing chats rather than this model or function
   const onConsole = (host) => !!site.hosts.console && host === site.hosts.console && host !== site.hosts.api
   const consoleRefuses = (code) => String(code) === "4245"
+
+  // v5Enterprise is what v5 asks an enterprise's built-in model with beside
+  // its name (v5Request): its provider, as chatBody sends it, and the console
+  // that has it. A seat that doesn't chat on the console asks v5's own host,
+  // as for a preset. null for any other model.
+  const v5Enterprise = (entry, sent, host) => (enterpriseModel(entry) ? { provider: sent.provider, host: onConsole(host) ? host : "" } : null)
 
   // askedOf says what a refused chat asked for: the model, the functions
   // tried and the host, and whether the account's list has the model at all.
@@ -6615,7 +6687,33 @@ const makePlugin = (site) => async ({ client }) => {
             for (let round = 0; round < 2; round++) {
               const host = hostOf(a)
               let refused = false
-              fns: for (const fn of [...new Set(fns)]) {
+              // Trae CN's v5 (v5bridge.mjs) answers as a solo_agent turn: its
+              // ToolSearch / DeferExecuteTool bridge for the client's tools
+              // exists only there, so solo_agent is tried first when the model
+              // has it; a model it doesn't take (500 5900000) falls through to
+              // the other functions, which list models solo_agent refuses
+              // (chat_v3's kimi-k2 and qwen3-coder, solo_work_lite's glm-5-turbo…)
+              const fnOrder = site.id === "trae-cn" && fns.includes("solo_agent") ? ["solo_agent", ...fns.filter((f) => f !== "solo_agent")] : fns
+              // until the host is known to have v5 (a 404 means it doesn't),
+              // the loop asks solo_agent first; a host without v5 then starts
+              // over in the order the plugin has always used
+              let v5absent = false
+              // the pictures of the turn go up once, before v5 is asked. One
+              // that doesn't leaves the model told it can't see them
+              let v5ids = null
+              const imagesUp = async (dev, say) => {
+                const up = AbortSignal.any([ac.signal, AbortSignal.timeout(UPLOAD_WAIT)])
+                try {
+                  return await v5Images(req.messages, (image) => uploadImage(dev, site, image, { signal: up }))
+                } catch (e) {
+                  if (ac.signal.aborted) throw e
+                  say(`asked without its images, one wasn't uploaded (${e?.message ?? e})`)
+                  return new Map()
+                }
+              }
+              const fnList = () => [...new Set(v5absent ? fns : fnOrder)]
+              fns: for (let fi = 0; fi < fnList().length; fi++) {
+                const fn = fnList()[fi]
                 tried.push(fn)
                 const sent = chatBody(req, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
                 // the stored device, unless its derived device has already
@@ -6650,24 +6748,63 @@ const makePlugin = (site) => async ({ client }) => {
                 }
                 device: for (;;) {
                 const rid = randomUUID()
-                debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
+                // Trae CN: its v3 chat is refused (4011, plugins#2998), its own v5
+                // generate (v5bridge.mjs) answers
+                const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${rid} v5 ${m}`) }
+                const v5able = site.id === "trae-cn" && !v5absent
+                if (v5able && sees) v5ids ??= await imagesUp(dev, v5say)
+                const v5 = v5able ? v5Request(req, dev, site, sent.config_name || req.model, { effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, enterprise: v5Enterprise(entry, sent, host) }) : null
+                if (!v5) debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
                 // an ask that never became an answer throws, as one that never
                 // reached Trae always has: the turn is not told a model failed
                 // when the way to it did
-                const ask = await askTrae(host + "/api/agent/v3/llm_utils_chat", {
+                const askV3 = () => askTrae(host + "/api/agent/v3/llm_utils_chat", {
                   method: "POST",
                   headers: ideHeaders(dev, site, { Accept: "text/event-stream", "X-Request-ID": rid }, askAs),
                   body: JSON.stringify(sent),
                   signal: ac.signal,
                 }, { signal: ac.signal, note: rid, open: (body) => parts(sse(body), Array.isArray(req.tools) ? req.tools : []) })
+                let v5on = !!v5
+                let ask = v5
+                  ? await askTrae(v5.url, {
+                      method: "POST",
+                      headers: v5.headers,
+                      body: v5.body,
+                      signal: ac.signal,
+                    }, { signal: ac.signal, note: rid, open: (body) => parts(v5Events(body, { dev, site, v5, req, tools: Array.isArray(req.tools) ? req.tools : [], signal: ac.signal, log: v5say }), Array.isArray(req.tools) ? req.tools : []) })
+                  : await askV3()
+                // a host without the v5 endpoint (a service that predates it,
+                // the tests' fake) answers 404: its v3 chat still answers
+                if (v5 && ask.res.status === 404) {
+                  ask.res.body?.cancel?.().catch(() => {})
+                  v5on = false
+                  if (!v5absent) {
+                    v5absent = true
+                    if (fn !== fnList()[0]) {
+                      tried.pop()
+                      fi = -1
+                      continue fns
+                    }
+                  }
+                  debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
+                  ask = await askV3()
+                } else if (v5) {
+                  debugSent(v5.url, rid, sent)
+                }
                 const res = ask.res
+                // the host this ask went to: v5 has its own, and a refusal
+                // named the sign-in's (plugins#3042, #3046)
+                const hostAsked = v5on ? v5.host : host
                 if (traeDebug()) console.error(`trae debug: request ${rid} answered ${res.status} ${res.headers.get("content-type") ?? ""}`)
                 if (!res.ok) {
                   const text = await res.text()
                   const e = errorOf(text)
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused ${res.status} code=${e.code} message=${JSON.stringify(e.message)}`)
-                  why = keptRefusal(why, { status: res.status, code: e.code, message: e.message || text.trim().slice(0, 300), host, plan: planOfText(text) })
+                  why = keptRefusal(why, { status: v5on ? v5Status(e.code, res.status) : res.status, code: e.code, message: e.message || text.trim().slice(0, 300), host: hostAsked, plan: planOfText(text) })
                   last = failure(site, why.status, why.code, why.message)
+                  // v5 refuses (500 5900000) a model asked as an agent it is
+                  // not listed for: the next function that lists it may take it
+                  if (v5on && String(e.code) === "5900000") continue fns
                   if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break fns }
                   if (res.status === 400 && wrongFunction(e.code)) continue fns
                   if (flip(e.code)) continue device
@@ -6679,7 +6816,7 @@ const makePlugin = (site) => async ({ client }) => {
                   const body = await res.text()
                   const e = chatError(body)
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused code=${e.code} message=${JSON.stringify(e.message)}`)
-                  why = keptRefusal(why, { status: 502, code: e.code, message: e.message, host, plan: planOfText(body) })
+                  why = keptRefusal(why, { status: 502, code: e.code, message: e.message, host: hostAsked, plan: planOfText(body) })
                   last = failure(site, why.status, why.code, why.message)
                   if (onConsole(host) && consoleRefuses(e.code)) { refused = true; break fns }
                   if (wrongFunction(e.code)) continue fns
@@ -6691,8 +6828,14 @@ const makePlugin = (site) => async ({ client }) => {
                 const err = held.find((p) => p.error)
                 if (err) {
                   if (traeDebug()) console.error(`trae debug: request ${rid} function ${fn} refused in the stream code=${err.code} message=${JSON.stringify(err.error)} extra=${JSON.stringify(err.extra ?? null)}`)
-                  why = keptRefusal(why, { status: 502, code: err.code, message: err.error, host, plan: err.plan ?? null })
+                  why = keptRefusal(why, { status: v5on ? v5Status(err.code, 502) : 502, code: err.code, message: err.error, host: hostAsked, plan: err.plan ?? null })
                   last = failure(site, why.status, why.code, why.message)
+                  if (v5on && String(err.code) === "5900000") {
+                    // another function that lists the model may take it
+                    it.return?.()
+                    res.body.cancel?.().catch(() => {})
+                    continue fns
+                  }
                   if (onConsole(host) && consoleRefuses(err.code)) {
                     it.return?.()
                     res.body.cancel?.().catch(() => {})
@@ -6737,30 +6880,61 @@ const makePlugin = (site) => async ({ client }) => {
                   }
                   const body = chatBody(again, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
                   const id = randomUUID()
-                  debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
+                  const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${id} v5 ${m}`) }
+                  const v5again = site.id === "trae-cn" && !v5absent ? v5Request(again, dev, site, body.config_name || again.model, { effort: effortOf(levels, again.reasoning_effort ?? again.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, enterprise: v5Enterprise(entry, body, host) }) : null
+                  if (!v5again) debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
                   // a next ask is asked again when it never became an answer,
                   // as the first one is: nothing has been read of it yet, and
                   // the stream is kept alive while it waits (tune.keepEvery).
                   // open is left off: this answer's own stream reads its first
                   // event, while the request holds the header wait (askTrae)
-                  const r = (await askTrae(host + "/api/agent/v3/llm_utils_chat", {
+                  const moreV3 = () => askTrae(host + "/api/agent/v3/llm_utils_chat", {
+                    method: "POST",
+                    headers: ideHeaders(dev, site, { Accept: "text/event-stream", "X-Request-ID": id }, askAs),
+                    body: JSON.stringify(body),
+                    signal: ac.signal,
+                  }, { signal: ac.signal, note: id })
+                  let v5more = !!v5again
+                  let r = (await askTrae(v5again ? v5again.url : host + "/api/agent/v3/llm_utils_chat", v5again ? {
+                    method: "POST",
+                    headers: v5again.headers,
+                    body: v5again.body,
+                    signal: ac.signal,
+                  } : {
                     method: "POST",
                     headers: ideHeaders(dev, site, { Accept: "text/event-stream", "X-Request-ID": id }, askAs),
                     body: JSON.stringify(body),
                     signal: ac.signal,
                   }, { signal: ac.signal, note: id })).res
+                  if (v5again && r.status === 404) {
+                    r.body?.cancel?.().catch(() => {})
+                    v5more = false
+                    debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
+                    r = (await moreV3()).res
+                  } else if (v5again) {
+                    debugSent(v5again.url, id, body)
+                  }
                   if (traeDebug()) console.error(`trae debug: request ${id} answered ${r.status} ${r.headers.get("content-type") ?? ""} round=${round} wait_ms=${Date.now() - asked}`)
                   if (!r.ok || !(r.headers.get("content-type") ?? "").includes("event-stream")) {
                     r.body?.cancel?.().catch(() => {})
                     return null
                   }
-                  const p = parts(sse(r.body), Array.isArray(req.tools) ? req.tools : [])
+                  const p = v5more
+                    ? parts(v5Events(r.body, { dev, site, v5: v5again, req: again, tools: Array.isArray(req.tools) ? req.tools : [], signal: ac.signal, log: v5say }), Array.isArray(req.tools) ? req.tools : [])
+                    : parts(sse(r.body), Array.isArray(req.tools) ? req.tools : [])
                   return traeDebug() ? debugEnd(id, p, body.max_tokens || 0, cut) : p
                 }
                 // this turn's share of the conversation's record, read when the
                 // answer ends: a stream waits only a little for it, a body as
                 // long as the record may settle
-                const bill = (usage) => turnBilling(a, site, sent.session_id, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body })
+                // a v5 turn's settled record is keyed by its own
+                // user_message_id (its conversation_id is made fresh for
+                // every request), and that record is the only place the
+                // turn's cache read and credits are named: v5's token_usage
+                // answers cache_read_input_tokens 0 while Trae bills the turn
+                // at its cache price
+                const billSession = v5on ? (v5?.obj?.turn?.user_message_id ?? "") : sent.session_id
+                const bill = (usage) => turnBilling(a, site, billSession, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: !!v5on })
                 const out = await openai(req, cut ? continued(got, sent.max_tokens || 0, cut, more, req.model) : got, () => ac.abort(), site, sent.max_tokens || 0, cut, bill)
                 // a working reply proves the sign-in (even when the refresh
                 // fell back to the token already held and signIn is "kept",
@@ -6824,9 +6998,11 @@ const makePlugin = (site) => async ({ client }) => {
                 refusals.set(who, run)
               }
               const message = why.message || statusLine(why.status)
-              last = now - run.since >= REFUSED_LONG || run.idle >= REFUSED_LONG
-                ? refusedLong(site, message, run, now)
-                : errorResponse(429, `${site.realm}: ${message} (code ${why.code})`)
+              last = accessRejected.test(message)
+                ? refusedApp(site, message, why.code)
+                : now - run.since >= REFUSED_LONG || run.idle >= REFUSED_LONG
+                  ? refusedLong(site, message, run, now)
+                  : errorResponse(429, `${site.realm}: ${message} (code ${why.code})`)
             }
             if (!last.headers.has("X-Magpie-Sign-In")) last.headers.set("X-Magpie-Sign-In", signIn)
             return last

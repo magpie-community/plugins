@@ -681,17 +681,13 @@ function requiredNames(v) {
   return Array.isArray(v) ? v.filter((e) => typeof e === "string") : []
 }
 
-const distinct = (vs) => vs.filter((v, i) => vs.indexOf(v) === i)
+const distinct = (vs) => [...new Set(vs)]
 
 function ownShape(x) {
   if (x.properties != null || x.items != null) return true
   if (typeof x.type === "string") return x.type !== "null"
   if (Array.isArray(x.type)) return x.type.some((t) => t !== "null")
   return false
-}
-
-function deepEqual(a, b) {
-  return JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b))
 }
 
 function sortKeys(v) {
@@ -720,7 +716,8 @@ function foldUnion(x, resolve) {
       const bp = isObj(m.properties) ? m.properties : {}
       for (const pk of Object.keys(bp).sort()) if (!(pk in props)) props[pk] = bp[pk]
       const br = requiredNames(m.required)
-      common = branches === 0 ? [...br] : common.filter((n) => br.includes(n))
+      const has = new Set(br)
+      common = branches === 0 ? br : common.filter((n) => has.has(n))
       branches++
     }
   }
@@ -734,9 +731,71 @@ function foldUnion(x, resolve) {
 
 // plainSchema is a JSON schema cut down to what Antigravity's function
 // declarations take: an OpenAPI-style subset with no references, unions
-// or keywords outside it
-function plainSchema(root) {
+// or keywords outside it. What a $ref names is written out in its place, as
+// far as room lets it: a few of them, each naming the next from three places,
+// made 14 MB of 1.4 KB. As many are written out, one inside the next, as
+// there is room for: all of them; else those two deep, or one; else none,
+// each said by its type alone. It is a depth that is cut and not where the
+// room ran out: half a schema written out whole and half not at all says less
+function plainSchema(root, room = plainRoom()) {
   if (!isObj(root)) return root
+  if (hasRef(root)) {
+    const own = weigh(root)
+    for (const nest of [Infinity, 2, 1]) {
+      const { out, took, fits } = plainWalk(root, nest, 4 * own + Math.min(4 << 20, room.left))
+      room.left = Math.max(0, room.left - Math.max(0, took - own))
+      if (fits) return out
+    }
+  }
+  return plainWalk(root, 0, Infinity).out
+}
+
+// plainRoom is what the tools of one request may still have written out of
+// their $refs together, over what their schemas come to themselves, as weigh
+// counts: about 3 MB of JSON
+const plainRoom = () => ({ left: 16 << 20 })
+
+const hasRef = (v) => (Array.isArray(v) ? v.some(hasRef) : isObj(v) && Object.entries(v).some(([k, e]) => k === "$ref" || hasRef(e)))
+
+// weigh is about what v takes to walk, keep and write: a fixed cost for each
+// value and its strings
+function weigh(v) {
+  if (typeof v === "string") return 16 + v.length
+  if (Array.isArray(v)) return v.reduce((n, e) => n + weigh(e), 16)
+  if (isObj(v)) return Object.entries(v).reduce((n, [k, e]) => n + k.length + weigh(e), 80)
+  return 16
+}
+
+// weighPlain is what the schema x itself keeps as it came; the schemas under
+// it weigh when they are walked
+const weighPlain = (x) =>
+  Object.entries(x).reduce((n, [k, v]) => {
+    if (k === "properties") return n + (isObj(v) ? Object.keys(v).reduce((m, name) => m + 16 + name.length, 0) : 0)
+    return n + (KEEP.has(k) || ["$ref", "type", "enum", "const"].includes(k) ? weigh(v) : 16)
+  }, 64)
+
+// under is whether the place at, the texts its JSON pointer is made of from
+// the last, is the one ptr names or inside it, by whole segments. The texts
+// aren't joined: each place would hold every name above it again
+function under(at, ptr) {
+  if (ptr === "") return true
+  const texts = []
+  for (; at; at = at.up) texts.push(at.text)
+  while (texts.length) {
+    const t = texts.pop()
+    if (t.length >= ptr.length) return t.startsWith(ptr) && (t.length === ptr.length || t[ptr.length] === "/")
+    if (!ptr.startsWith(t)) return false
+    ptr = ptr.slice(t.length)
+  }
+  return false
+}
+
+// plainWalk is root as plainSchema writes it with $refs written out nest
+// deep, one inside the next; took is what that took, as weigh counts, and
+// fits whether it is within most: out is no whole schema when it isn't
+function plainWalk(root, nest, most) {
+  let took = 0
+  const spend = (n) => (took += n) <= most
   const defs = {}
   for (const k of ["$defs", "definitions"]) if (isObj(root[k])) Object.assign(defs, root[k])
   const lastSeg = (ref) => ref.slice(ref.lastIndexOf("/") + 1)
@@ -765,39 +824,44 @@ function plainSchema(root) {
   const resolve = (v) => {
     let m = isObj(v) ? v : null
     if (m && typeof m.$ref === "string") {
+      if (nest === 0 || !spend(m.$ref.length)) return null
       const [d, ok] = localRef(m.$ref)
       m = ok && isObj(d) ? d : null
+      // what allOf and foldUnion read of it
+      if (m && !spend(64 * (1 + (isObj(m.properties) ? Object.keys(m.properties).length : 0)) + weigh(m.required))) return null
     }
     return m
   }
-  const selfRef = (ref, path) => {
-    if (!ref.startsWith("#")) return false
-    const r = ref.slice(1)
-    return r === "" || path === r || path.startsWith(r + "/")
-  }
-  const refPath = (ref, path) => (ref.startsWith("#") ? ref.slice(1) : path)
+  const selfRef = (ref, path) => ref.startsWith("#") && under(path, ref.slice(1))
+  const refPath = (ref, path) => (ref.startsWith("#") ? { text: ref.slice(1) } : path)
+  const sub = (path, text) => ({ up: path, text })
   const expanding = new Set()
   const schemaTypeOf = (m) => (typeof m.type === "string" ? m.type : m.properties != null ? "object" : m.items != null ? "array" : "object")
   const oneSays = (members) => {
     let one = null
+    let said
     for (const m of members) {
       if (!isObj(m) || Object.keys(m).length === 0) continue
-      if (one && !deepEqual(one, m)) return null
+      const text = JSON.stringify(sortKeys(m))
+      if (one && text !== said) return null
       one = m
+      said = text
     }
     return one
   }
   const walk = (v, depth, path) => {
+    if (took > most) return null
     if (typeof v === "boolean") return v ? {} : null
-    if (Array.isArray(v)) return v.map((e) => walk(e, depth, path))
+    if (Array.isArray(v)) return spend(16 * v.length) ? v.map((e) => walk(e, depth, path)) : null
     if (!isObj(v)) return v
     const x = v
     if (depth > 32) return { type: "object" }
+    if (!spend(weighPlain(x))) return null
     if (typeof x.$ref === "string") {
       const ref = x.$ref
       const [d, found] = localRef(ref)
       if (!found) return { type: "object" }
-      if (expanding.has(ref) || selfRef(ref, path)) return { type: isObj(d) ? schemaTypeOf(d) : "object" }
+      if (expanding.size >= nest || expanding.has(ref) || selfRef(ref, path)) return { type: isObj(d) ? schemaTypeOf(d) : "object" }
       expanding.add(ref)
       const out = walk(d, depth + 1, refPath(ref, path))
       expanding.delete(ref)
@@ -806,18 +870,19 @@ function plainSchema(root) {
     if (Array.isArray(x.allOf)) {
       const merged = {}
       for (const [k, val] of Object.entries(x)) if (k !== "allOf") merged[k] = val
-      let required = requiredNames(x.required)
+      if (isObj(x.properties)) merged.properties = { ...x.properties }
+      const required = new Set(requiredNames(x.required))
       for (const e of x.allOf) {
-        required = [...required, ...requiredNames(resolve(e)?.required)]
-        const m = walk(e, depth + 1, path + "/allOf")
+        for (const n of requiredNames(resolve(e)?.required)) required.add(n)
+        const m = walk(e, depth + 1, sub(path, "/allOf"))
         if (!isObj(m)) continue
         for (const [k, val] of Object.entries(m)) {
           if (k === "required") continue
-          if (k === "properties") merged.properties = { ...(isObj(merged.properties) ? merged.properties : {}), ...val }
+          if (k === "properties") merged.properties = Object.assign(isObj(merged.properties) ? merged.properties : {}, val)
           else if (!(k in merged)) merged[k] = val
         }
       }
-      if (required.length) merged.required = distinct(required)
+      if (required.size) merged.required = [...required]
       return walk(merged, depth + 1, path)
     }
     if ((x.anyOf != null || x.oneOf != null) && ownShape(x)) return walk(foldUnion(x, resolve), depth + 1, path)
@@ -832,7 +897,7 @@ function plainSchema(root) {
       }
       let out = {}
       if (pick) {
-        const m = walk(pick, depth + 1, path + "/" + k)
+        const m = walk(pick, depth + 1, sub(path, "/" + k))
         if (isObj(m)) out = m
       }
       if (typeof x.description === "string" && out.description == null) out.description = x.description
@@ -864,13 +929,13 @@ function plainSchema(root) {
         if (isObj(val)) {
           for (const [pk, pv] of Object.entries(val)) {
             const at = pk.replaceAll("~", "~0").replaceAll("/", "~1")
-            const w = walk(pv, depth + 1, path + "/properties/" + at)
+            const w = walk(pv, depth + 1, sub(path, "/properties/" + at))
             if (w != null) props[pk] = w
           }
         }
         out.properties = props
       } else if (k === "items") {
-        const w = walk(val, depth + 1, path + "/items")
+        const w = walk(val, depth + 1, sub(path, "/items"))
         if (w != null) out.items = w
         else if (x.maxItems == null) {
           out.items = {}
@@ -893,7 +958,7 @@ function plainSchema(root) {
       if (out.items == null) {
         if (Array.isArray(x.prefixItems) && x.prefixItems.length) {
           const s = oneSays(x.prefixItems)
-          if (s) out.items = walk(s, depth + 1, path + "/items")
+          if (s) out.items = walk(s, depth + 1, sub(path, "/items"))
         }
         if (out.items == null) out.items = {}
       }
@@ -920,7 +985,8 @@ function plainSchema(root) {
     }
     return out
   }
-  return walk(root, 0, "")
+  const out = walk(root, 0, null)
+  return { out, took, fits: took <= most }
 }
 
 // ---- system prompts Antigravity turns away -----------------------------------------------
@@ -1231,11 +1297,12 @@ function shape(req, sent, at, effort) {
     }
     if (claude) req.contents = claudeTurns(req.contents)
   }
+  const room = plainRoom()
   for (const t of Array.isArray(req.tools) ? req.tools : []) {
     for (const d of Array.isArray(t?.functionDeclarations) ? t.functionDeclarations : []) {
       const s = d.parametersJsonSchema ?? d.parameters ?? { type: "object", properties: {} }
       delete d.parametersJsonSchema
-      d.parameters = plainSchema(structuredClone(s))
+      d.parameters = plainSchema(structuredClone(s), room)
     }
   }
   const fc = req.toolConfig?.functionCallingConfig
@@ -2338,6 +2405,7 @@ export const _internal = {
   nearestEffort,
   sentID,
   plainSchema,
+  plainRoom,
   cloak,
   turnsAway,
   hint,

@@ -1,0 +1,728 @@
+// Trae CN's v5 channel (v5bridge.mjs, plugins#2998): the sealed
+// /api/agent/v5/generate request a chat becomes, the input budget it keeps,
+// and the v5 stream read back as the v3 events parts() already takes.
+import "./nonet.mjs"
+import { afterEach, expect, test } from "bun:test"
+import { createDecipheriv } from "node:crypto"
+import { fakeTrae, json, signedIn } from "./fake.mjs"
+import { TraeCNAuthPlugin } from "./index.mjs"
+import * as bridge from "./v5bridge.mjs"
+
+const { sealV5, v5Events, v5Headers, v5Request } = bridge
+let f
+afterEach(() => { f?.close(); f = null })
+
+const A = { token: "jwt-1", uid: "u-1", deviceId: "123456789012345", machineId: "ab".repeat(32) }
+const SITE = { id: "trae-cn", appId: "app", brand: "All Series", hosts: { billing: "https://api5-normal.mchost.guru" } }
+const KEY = Buffer.from("6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955", "hex")
+
+// the client's own opening of a sealed v5 body: same key, the first 8 bytes
+// XORed with the pin, 12-byte nonce, the request time as additional data
+function openV5(body, pin, at) {
+  const raw = Buffer.from(body, "base64")
+  const key = Buffer.from(KEY)
+  const salt = Buffer.from(pin, "hex")
+  for (let i = 0; i < 8; i++) key[i] ^= salt[i]
+  const d = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12))
+  d.setAAD(Buffer.from(String(at), "ascii"))
+  d.setAuthTag(raw.subarray(raw.length - 16))
+  return JSON.parse(Buffer.concat([d.update(raw.subarray(12, raw.length - 16)), d.final()]).toString("utf8"))
+}
+
+const ask = (over = {}, opts = {}) => v5Request(
+  { model: "glm-5.3-flash", messages: [{ role: "user", content: "hi" }], ...over },
+  A, SITE, opts.model ?? over.model ?? "glm-5.3-flash", opts,
+)
+
+const opened = (v5) => openV5(v5.body, v5.headers["x-request-pin"], v5.headers["x-requested-at"])
+const textOf = (v5) => opened(v5).input.user_message.messages[0].text_content
+
+test("a chat is sealed into a v5 solo_agent request the captured key opens", () => {
+  const req = {
+    model: "glm-5.3-flash",
+    reasoning_effort: "max",
+    messages: [{ role: "system", content: "be brief" }, { role: "user", content: "say hi" }],
+  }
+  const v5 = ask(req, { effort: "max" })
+  expect(v5.url).toBe("https://api5-normal.mchost.guru/api/agent/v5/generate")
+  expect(v5.headers["x-app-version"]).toBe("3.4.44")
+  expect(v5.headers["x-app-version-code"]).toBe("20261222")
+  expect(v5.headers["x-request-pin"]).toMatch(/^[0-9a-f]{16}$/)
+  expect(v5.headers["x-requested-at"]).toMatch(/^\d+$/)
+  // v5 does not ask for the v3 risk-control headers
+  expect(v5.headers["X-Helios"]).toBeUndefined()
+  expect(v5.headers["X-Medusa"]).toBeUndefined()
+  const t = openV5(v5.body, v5.headers["x-request-pin"], v5.headers["x-requested-at"])
+  expect(t.run_context.agent.agent_type).toBe("solo_agent")
+  expect(t.run_context.agent.function).toBe("solo_agent")
+  expect(t.run_context.agent.model_name).toBe("glm-5.3-flash")
+  expect(t.run_context.agent.config_name).toBe("glm-5.3-flash")
+  expect(t.options.reasoning_effort_level).toBe("extra_high")
+  expect(t.input.user_message.messages[0].text_content).toContain("be brief")
+  expect(t.input.user_message.messages[0].text_content).toContain("say hi")
+  expect(t.history_id_list).toEqual([])
+  const vars = JSON.parse(t.run_context.base_render_context.render_context.variables)
+  expect(vars.unique_user_id).toBe(A.deviceId)
+  expect(vars.input).toContain("say hi")
+})
+
+test("effort names map onto v5's three levels", () => {
+  const level = (effort) => {
+    const v5 = ask({}, { effort })
+    return openV5(v5.body, v5.headers["x-request-pin"], v5.headers["x-requested-at"]).options.reasoning_effort_level
+  }
+  expect(level("max")).toBe("extra_high")
+  expect(level("low")).toBe("light")
+  expect(level("medium")).toBe("high")
+  expect(level("")).toBe("high")
+})
+
+test("a function other than solo_agent names the agent v5 routes by", () => {
+  const v5 = ask({}, { fn: "solo_work_lite" })
+  const t = openV5(v5.body, v5.headers["x-request-pin"], v5.headers["x-requested-at"])
+  expect(t.run_context.agent.agent_type).toBe("solo_work_lite")
+  expect(t.run_context.agent.agent_name).toBe("solo_work_lite")
+})
+
+test("declared tools ride as the client's deferred MCP tools", () => {
+  const tools = [{ type: "function", function: { name: "read", description: "read a file", parameters: { type: "object", properties: { path: { type: "string" } } } } }]
+  const v5 = ask({ tools })
+  const t = openV5(v5.body, v5.headers["x-request-pin"], v5.headers["x-requested-at"])
+  const cap = t.run_context.capabilities
+  expect(cap.available_tool_list).toEqual(["ToolSearch", "DeferExecuteTool"])
+  expect(cap.mcp_tool_names).toEqual({ client: ["read"] })
+  expect(cap.mcp_tools[0].tools[0].name).toBe("read")
+  expect(v5.tools).toEqual(["read"])
+  const none = ask({ tools, tool_choice: "none" })
+  const tn = openV5(none.body, none.headers["x-request-pin"], none.headers["x-requested-at"])
+  expect(tn.run_context.capabilities.mcp_tools).toEqual([])
+})
+
+test("the hidden Seed-Code aliases are asked as Doubao-Seed-Code", () => {
+  for (const name of ["Doubao_1_6", "doubao-for-auto"]) {
+    const v5 = ask({ model: name }, { model: name })
+    const t = openV5(v5.body, v5.headers["x-request-pin"], v5.headers["x-requested-at"])
+    expect(t.run_context.agent.model_name).toBe("Doubao-Seed-Code")
+  }
+})
+
+test("a conversation over v5's input budget drops the oldest turns, the newest stays", () => {
+  const messages = [{ role: "system", content: "sys" }, { role: "user", content: "the task" }]
+  for (let i = 0; i < 60; i++) {
+    messages.push({ role: "user", content: `turn ${i} ` + "x".repeat(20000) })
+    messages.push({ role: "assistant", content: `answer ${i} ` + "y".repeat(20000) })
+  }
+  messages.push({ role: "user", content: "final question" })
+  const v5 = ask({ messages })
+  const text = openV5(v5.body, v5.headers["x-request-pin"], v5.headers["x-requested-at"]).input.user_message.messages[0].text_content
+  expect(text).toContain("Earlier messages were omitted")
+  expect(text).toContain("the task")
+  expect(text).toContain("final question")
+  expect(text.length).toBeLessThan(1_200_000)
+  expect(text).not.toContain("turn 0 ")
+  // a short conversation is left whole
+  const small = ask({ messages: [{ role: "user", content: "hello" }] })
+  const st = openV5(small.body, small.headers["x-request-pin"], small.headers["x-requested-at"]).input.user_message.messages[0].text_content
+  expect(st).toBe("User: hello")
+})
+
+test("a single message over the budget keeps its tail", () => {
+  const v5 = ask({ messages: [{ role: "user", content: "head-marker " + "文".repeat(400000) + " tail-marker" }] })
+  const text = openV5(v5.body, v5.headers["x-request-pin"], v5.headers["x-requested-at"]).input.user_message.messages[0].text_content
+  expect(text).toContain("tail-marker")
+  expect(text).not.toContain("head-marker")
+  expect(text.length).toBeLessThan(340000)
+})
+
+test("what is left out is said without the word limit or a number", () => {
+  const long = ask({ messages: [{ role: "user", content: "first" }, { role: "assistant", content: "x".repeat(1_000_000) }, { role: "user", content: "last" }] })
+  const cut = ask({ messages: [{ role: "user", content: "文".repeat(400000) }] })
+  for (const [text, note] of [[textOf(long), /\[[^\]]*omitted[^\]]*\]/], [textOf(cut).slice(0, 300), /^\[[^\]]*\]/]]) {
+    const said = text.match(note)?.[0] ?? ""
+    expect(said).toMatch(/omitted/)
+    expect(said).not.toMatch(/flatten|budget|limit|token|\d/i)
+  }
+})
+
+test("a conversation of thousands of messages is fitted in one pass", () => {
+  const messages = [{ role: "user", content: "the task" }]
+  // the case that took 9s when every kept message was read again for each next one
+  for (let i = 0; i < 6000; i++) messages.push({ role: i % 2 ? "user" : "assistant", content: `turn ${i} ` + "看一下这个文件的内容再改 ok".repeat(4) })
+  messages.push({ role: "user", content: "final question" })
+  const t0 = performance.now()
+  const text = textOf(ask({ messages }))
+  const took = performance.now() - t0
+  expect(text).toContain("the task")
+  expect(text).toContain("final question")
+  expect(text).toContain("turn 5999 ")
+  expect(text).not.toContain("turn 0 ")
+  // most of the budget is used
+  expect(text.length).toBeGreaterThan(200_000)
+  expect(took).toBeLessThan(3000)
+}, 180_000)
+
+test("the system's text stays when one message alone is over the budget", () => {
+  const text = textOf(ask({ messages: [
+    { role: "system", content: "answer in French" },
+    { role: "user", content: "head-marker " + "文".repeat(400000) + " tail-marker" },
+  ] }))
+  expect(text).toContain("answer in French")
+  expect(text).toContain("tail-marker")
+  expect(text).not.toContain("head-marker")
+  expect(text.length).toBeLessThan(340000)
+})
+
+test("a named tool_choice offers that tool alone", () => {
+  const tools = ["read", "bash"].map((name) => ({ type: "function", function: { name, parameters: { type: "object", properties: {} } } }))
+  const v5 = ask({ tools, tool_choice: { type: "function", function: { name: "bash" } } })
+  expect(v5.tools).toEqual(["bash"])
+  expect(opened(v5).run_context.capabilities.mcp_tool_names).toEqual({ client: ["bash"] })
+})
+
+const PIXEL = "data:image/png;base64,"
+const seeing = (...datas) => [{ role: "user", content: [{ type: "text", text: "what colour?" }, ...datas.map((d) => ({ type: "image_url", image_url: { url: PIXEL + d } }))] }]
+
+test("pictures are named by the ids they got, in their order", async () => {
+  const messages = seeing("iVBORw0KGgpA", "iVBORw0KGgpB")
+  const names = new Map([["iVBORw0KGgpA", "store/a"], ["iVBORw0KGgpB", "store/b"]])
+  const imageIds = await bridge.v5Images(messages, async (image) => names.get(Buffer.from(image.data).toString("base64")))
+  const sent = opened(ask({ messages }, { imageIds })).input.user_message.messages
+  expect(sent.slice(1)).toEqual([{ type: "image", image_id: "store/a" }, { type: "image", image_id: "store/b" }])
+  expect(sent[0].text_content).toContain("what colour?")
+})
+
+test("a picture that has no id is said to be one the model can't see", () => {
+  for (const imageIds of [null, new Map()]) {
+    const sent = opened(ask({ messages: seeing("iVBORw0KGgpC") }, { imageIds })).input.user_message.messages
+    expect(sent).toHaveLength(1)
+    expect(sent[0].text_content).toContain("what colour?")
+    expect(sent[0].text_content).toMatch(/image.*can't see/i)
+  }
+})
+
+const wire = (pairs) => pairs.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify({ event, ...data })}\n\n`).join("")
+// v5Events reads the response body (a byte stream), as res.body is
+const sse = (pairs) => new Response(wire(pairs), { headers: { "content-type": "text/event-stream" } }).body
+const collect = async (body, v5, extra = {}) => {
+  const out = []
+  for await (const e of v5Events(body, { dev: A, site: SITE, v5, ...extra })) out.push(e)
+  return out
+}
+
+test("v5Events streams text and reasoning as they arrive, and ends with its usage and done", async () => {
+  const v5 = ask()
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["reasoning_delta", { delta: "thinking " }],
+    ["output_text_delta", { delta: "Hel" }],
+    ["output_text_delta", { delta: "lo" }],
+    ["token_usage", { prompt_tokens: 12, completion_tokens: 2, total_tokens: 14 }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5)
+  expect(ev.filter((e) => e.event === "output" && e.data.response !== undefined).map((e) => e.data.response).join("")).toBe("Hello")
+  expect(ev.find((e) => e.event === "output" && e.data.reasoning_content)?.data.reasoning_content).toBe("thinking ")
+  expect(ev.find((e) => e.event === "token_usage")?.data).toMatchObject({ prompt_tokens: 12, completion_tokens: 2, total_tokens: 14 })
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
+})
+
+test("a completed turn without a finish reason is a stop", async () => {
+  const v5 = ask()
+  const ev = await collect(sse([
+    ["output_text_delta", { delta: "ok" }],
+    ["request_completion", { status: "completed" }],
+  ]), v5)
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
+})
+
+test("a declared tool called directly comes back as its tool call", async () => {
+  const tools = [{ type: "function", function: { name: "read", parameters: { type: "object", properties: { path: { type: "string" } } } } }]
+  const v5 = ask({ tools })
+  const ev = await collect(sse([
+    ["tool_call_delta", { tool_call_id: "tc1", tool_name: "read", arguments_delta: '{"path":"a.txt"}' }],
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), v5, { req: { tools }, tools })
+  const call = ev.find((e) => e.event === "output" && e.data.tool_calls)?.data.tool_calls
+  expect(call).toHaveLength(1)
+  expect(call[0].function.name).toBe("read")
+  expect(JSON.parse(call[0].function.arguments)).toEqual({ path: "a.txt" })
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "tool_calls" } })
+})
+
+test("DeferExecuteTool arguments split across tool_call_delta pieces are joined at any depth", async () => {
+  const tools = [{ type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } }]
+  const v5 = ask({ tools })
+  // the fragments the v5 stream sends for one multi-line bash command: one
+  // delta per piece, each a whole object carrying a piece of params.command
+  const pieces = [
+    { params: "", toolName: "bash" },
+    { params: { command: "python3 - <<'EOF" } },
+    { params: { command: "'\nfor i in range(1," } },
+    { params: { command: " 6):\n    print(i)\nEOF" } },
+  ]
+  const ev = await collect(sse([
+    ...pieces.map((p) => ["tool_call_delta", { tool_call_id: "tc1", tool_name: "DeferExecuteTool", arguments_delta: JSON.stringify(p) }]),
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), v5, { req: { tools }, tools })
+  const call = ev.find((e) => e.event === "output" && e.data.tool_calls)?.data.tool_calls
+  expect(call).toHaveLength(1)
+  expect(call[0].function.name).toBe("bash")
+  expect(JSON.parse(call[0].function.arguments)).toEqual({ command: "python3 - <<'EOF'\nfor i in range(1, 6):\n    print(i)\nEOF" })
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "tool_calls" } })
+})
+
+test("arguments cut anywhere in their JSON text are joined", async () => {
+  const tools = [{ type: "function", function: { name: "bash", parameters: { type: "object", properties: { command: { type: "string" } } } } }]
+  const args = JSON.stringify({ toolName: "bash", params: { command: "echo \"a\nb\"" } })
+  const pieces = args.match(/[^]{1,7}/g)
+  const ev = await collect(sse([
+    ...pieces.map((p) => ["tool_call_delta", { tool_call_id: "tc1", tool_name: "DeferExecuteTool", arguments_delta: p }]),
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), ask({ tools }), { req: { tools }, tools })
+  const [call] = ev.find((e) => e.event === "output" && e.data.tool_calls)?.data.tool_calls ?? []
+  expect(call?.function.name).toBe("bash")
+  expect(JSON.parse(call.function.arguments)).toEqual({ command: "echo \"a\nb\"" })
+})
+
+test("a call to a tool that isn't declared is never run as one with a similar name", async () => {
+  const tools = [{ type: "function", function: { name: "kill_bash", parameters: { type: "object", properties: {} } } }]
+  const ev = await collect(sse([
+    ["tool_call_delta", { tool_call_id: "tc1", tool_name: "DeferExecuteTool", arguments_delta: JSON.stringify({ toolName: "Bash", params: { command: "ls" } }) }],
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), ask({ tools }), { req: { tools }, tools })
+  const [call] = ev.find((e) => e.event === "output" && e.data.tool_calls)?.data.tool_calls ?? []
+  expect(call?.function.name).toBe("Bash")
+})
+
+// the plugin itself, over a host that has v5
+const V5 = "POST /api/agent/v5/generate"
+const HI = [{ role: "user", content: "hi" }]
+const v5sse = (pairs) => new Response(wire(pairs), { headers: { "content-type": "text/event-stream" } })
+const answered = (text) => v5sse([["output_text_delta", { delta: text }], ["request_completion", { status: "completed", finish_reason: "stop" }]])
+async function plugin() {
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  const opts = await hooks.auth.loader(async () => signedIn())
+  return (body) => opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify(body) })
+}
+const body5 = (r) => openV5(r.text, r.headers.get("x-request-pin"), r.headers.get("x-requested-at"))
+
+test("a picture goes up to Trae's store and the v5 message names it", async () => {
+  f = fakeTrae()
+  f.route("POST /api/ide/v1/get_resource_upload_url", () => json({ session_key: "sk", store_infos: [{ auth: "key", store_uri: "store/1" }], upload_hosts: [f.origin] }))
+  f.route("PUT /store/1", () => json({ code: 2000 }))
+  f.route("POST /api/ide/v1/commit_resource_upload_result", () => json({ Result: { success_oids: [] } }))
+  f.route(V5, () => answered("blue"))
+  const send = await plugin()
+  const res = await send({ model: "doubao-seed-1.8", messages: seeing("iVBORw0KGgpD") })
+  expect(res.status).toBe(200)
+  expect((await res.json()).choices[0].message.content).toBe("blue")
+  const asks = f.seen.filter((r) => r.path === "/api/agent/v5/generate")
+  expect(asks).toHaveLength(1)
+  expect(body5(asks[0]).input.user_message.messages.slice(1)).toEqual([{ type: "image", image_id: "store/1" }])
+  expect(f.seen.filter((r) => r.path === "/store/1")[0].bytes.toString("base64")).toBe("iVBORw0KGgpD")
+})
+
+test("a picture Trae's store refuses is told to the model, not dropped", async () => {
+  f = fakeTrae()
+  f.route("POST /api/ide/v1/get_resource_upload_url", () => new Response("down", { status: 503 }))
+  f.route(V5, () => answered("which image?"))
+  const send = await plugin()
+  const res = await send({ model: "doubao-seed-1.8", messages: seeing("iVBORw0KGgpE") })
+  expect(res.status).toBe(200)
+  const sent = body5(f.seen.find((r) => r.path === "/api/agent/v5/generate")).input.user_message.messages
+  expect(sent).toHaveLength(1)
+  expect(sent[0].text_content).toMatch(/image.*can't see/i)
+})
+
+test("a prompt v5 finds too long is a 400, streamed or not", async () => {
+  for (const stream of [false, true]) {
+    f?.close()
+    f = fakeTrae()
+    f.route(V5, () => v5sse([["error", { code: 4026, message: "no consumed history prefix available for compaction" }]]))
+    const send = await plugin()
+    const res = await send({ model: "glm-5", stream, messages: HI })
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain("no consumed history prefix")
+  }
+})
+
+test("a host without v5 is asked for it once in a turn", async () => {
+  f = fakeTrae()
+  f.route("POST /api/agent/v3/llm_utils_chat", () => new Response("no", { status: 500 }))
+  const send = await plugin()
+  await send({ model: "glm-5", messages: HI })
+  expect(f.seen.filter((r) => r.path === "/api/agent/v3/llm_utils_chat").length).toBeGreaterThan(0)
+  expect(f.v5asks()).toBe(1)
+})
+
+test("a v5 error event reaches the plugin with its code", async () => {
+  const v5 = ask()
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["error", { code: 4026, message: "no consumed history prefix available for compaction" }],
+  ]), v5)
+  expect(ev).toEqual([{ event: "error", data: { code: 4026, message: "no consumed history prefix available for compaction" } }])
+})
+
+test("a stream that ends before request_completion is an error, not an answer", async () => {
+  const v5 = ask()
+  const ev = await collect(sse([["output_text_delta", { delta: "cut" }]]), v5)
+  expect(ev.at(-1)?.event).toBe("error")
+})
+
+test("a v5 turn that stops with a status other than completed keeps the status", async () => {
+  const v5 = ask()
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["request_completion", { status: "compaction_required" }],
+  ]), v5)
+  expect(ev.at(-1)?.event).toBe("error")
+  expect(ev.at(-1)?.data?.message).toContain("compaction_required")
+  expect(ev.at(-1)?.data?.code).toBe("V5_COMPACTION_REQUIRED")
+})
+
+test("code and tool output count at their measured token cost, so a dense conversation is fitted", () => {
+  // 250k ASCII chars of JSON-ish text measure ~0.36 a char on v5 (~90k
+  // tokens); at the old 0.2 it read as 50k and two of these slipped over
+  const dense = '{"k":1234567890,"v":"abcdefghij"},'.repeat(8000)
+  const messages = [{ role: "user", content: "the task" }]
+  for (let i = 0; i < 6; i++) messages.push({ role: i % 2 ? "assistant" : "user", content: `turn ${i} ` + dense })
+  messages.push({ role: "user", content: "final question" })
+  const text = textOf(ask({ messages }))
+  expect(text).toContain("final question")
+  expect(text.length).toBeLessThan(700_000)
+})
+
+test("sealV5 puts the salt in the pin header's key and the time in the AAD", () => {
+  const sealed = sealV5('{"a":1}')
+  const headers = v5Headers(A, SITE, sealed)
+  expect(headers["x-request-pin"]).toBe(sealed.pin)
+  expect(headers["x-requested-at"]).toBe(sealed.at)
+  expect(openV5(sealed.body, headers["x-request-pin"], headers["x-requested-at"])).toEqual({ a: 1 })
+})
+
+test("a v5 turn's cache read and credits come from its settled record, keyed by user_message_id (0.2.99)", async () => {
+  // v5's token_usage answers cache_read_input_tokens 0 while Trae bills the
+  // turn at its cache price, and the record that says what it read is the
+  // turn's own: its conversation_id is made fresh for every request, so the
+  // record is asked by user_message_id
+  f = fakeTrae()
+  const U = "POST /api/v1/commercial/get_session_usage"
+  const COUNT = { prompt_tokens: 2906, completion_tokens: 2, total_tokens: 2908, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+  let umid = ""
+  f.route(V5, (r) => {
+    umid = body5(r).turn.user_message_id
+    f.route(U, (q) => {
+      const settled = String(q.json?.session_id ?? "") === umid
+      return json({ code: 0, user_usage_group_by_session: {
+        credits_float: settled ? 0.01 : 0,
+        extra_info: settled
+          ? { cache_read_token: 2816, cache_write_token: 0, cache_creation_input_tokens: 0, input_token: 2906, output_token: 2 }
+          : { cache_read_token: 0, cache_write_token: 0, input_token: 0, output_token: 0 },
+        model_name: settled ? "DeepSeek-V4.1-Flash" : "",
+      } })
+    })
+    return v5sse([["token_usage", COUNT], ["output_text_delta", { delta: "OK" }], ["request_completion", { status: "completed", finish_reason: "stop" }]])
+  })
+  const send = await plugin()
+  const res = await send({ model: "deepseek-v4.1-flash", messages: HI })
+  expect(res.status).toBe(200)
+  const usage = (await res.json()).usage
+  // the record's cache_read_token, not the stream's 0
+  expect(usage.prompt_tokens_details).toEqual({ cached_tokens: 2816 })
+  expect(usage.magpie_cache_unknown).toBeUndefined()
+  // and its credits, which v5's own count names none of
+  expect(usage.credits).toBeCloseTo(0.01, 6)
+  expect(f.seen.filter((r) => r.path === "/api/v1/commercial/get_session_usage").map((r) => r.json.session_id)).toEqual([umid])
+})
+
+// a round that reasoned and stopped with no answer text and no tool call is
+// asked again with a follow-up user_message on the stream's context_id +
+// history_id_list, as the v3 path does with THINK_ON
+const fakeV5 = () => {
+  const site = { ...SITE, hosts: { billing: f.origin } }
+  const v5 = v5Request({ model: "glm-5.3-flash", messages: HI }, A, site, "glm-5.3-flash", {})
+  return { site, v5 }
+}
+const v5asked = () => f.seen.filter((r) => r.path === "/api/agent/v5/generate")
+
+test("a round that reasons and writes nothing is asked again on the same context", async () => {
+  f = fakeTrae()
+  f.route(V5, () => v5sse([
+    ["output_text_delta", { delta: "the answer" }],
+    ["token_usage", { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]))
+  const { site, v5 } = fakeV5()
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["history", { history: { history_id: "h1" } }],
+    ["reasoning_delta", { delta: "thinking only" }],
+    ["token_usage", { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14, reasoning_tokens: 4 }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5, { site })
+  expect(ev.filter((e) => e.event === "output" && e.data.response).map((e) => e.data.response).join("")).toBe("the answer")
+  const asks = v5asked()
+  expect(asks).toHaveLength(1)
+  const again = body5(asks[0])
+  expect(again.context_id).toBe("ctx_1")
+  expect(again.history_id_list).toEqual(["h1"])
+  expect(again.input.user_message.messages[0].text_content).toMatch(/reasoning only/i)
+  expect(ev.find((e) => e.event === "token_usage")?.data).toMatchObject({ prompt_tokens: 10, completion_tokens: 7, total_tokens: 17 })
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
+})
+
+test("a model that reasons only is asked again at most three times", async () => {
+  f = fakeTrae()
+  f.route(V5, () => v5sse([
+    ["reasoning_delta", { delta: "still thinking" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]))
+  const { site, v5 } = fakeV5()
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["reasoning_delta", { delta: "thinking only" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5, { site })
+  expect(v5asked()).toHaveLength(3)
+  expect(ev.some((e) => e.event === "output" && e.data.response)).toBe(false)
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
+})
+
+test("a round that wrote text is not asked again", async () => {
+  f = fakeTrae()
+  f.route(V5, () => answered("should not be asked"))
+  const { site, v5 } = fakeV5()
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["output_text_delta", { delta: "done" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5, { site })
+  expect(v5asked()).toHaveLength(0)
+  expect(ev.filter((e) => e.event === "output" && e.data.response).map((e) => e.data.response).join("")).toBe("done")
+})
+
+test("a round with no context_id is not asked again", async () => {
+  f = fakeTrae()
+  f.route(V5, () => answered("nope"))
+  const { site, v5 } = fakeV5()
+  const ev = await collect(sse([
+    ["reasoning_delta", { delta: "thinking only" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5, { site })
+  expect(v5asked()).toHaveLength(0)
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
+})
+
+test("a chat with tools tells the model the ToolSearch -> DeferExecuteTool form", () => {
+  const tools = [{ type: "function", function: { name: "bash", description: "run a shell command", parameters: { type: "object", properties: { command: { type: "string" } } } } }]
+  const text = textOf(ask({ messages: [{ role: "user", content: "list files" }], tools }))
+  expect(text).toContain("[Tool use in this session]")
+  expect(text).toContain('ToolSearch({"tool_names":["bash"]})')
+  expect(text).toContain('DeferExecuteTool({"toolName":"bash"')
+  expect(textOf(ask({ messages: [{ role: "user", content: "hello" }] }))).not.toContain("ToolSearch")
+})
+
+test("a bare-name tool call v5 refuses is asked again through ToolSearch", async () => {
+  f = fakeTrae()
+  let n = 0
+  f.route(V5, () => {
+    n++
+    if (n === 1) return v5sse([
+      ["tool_call_delta", { tool_call_id: "tc1", tool_name: "bash", arguments_delta: '{"command":"ls"}' }],
+      ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+    ])
+    return v5sse([
+      ["reasoning_delta", { delta: "make the call" }],
+      ["request_completion", { status: "completed", finish_reason: "stop" }],
+    ])
+  })
+  const tools = [{ type: "function", function: { name: "bash", description: "run a shell command", parameters: { type: "object", properties: { command: { type: "string" } } } } }]
+  const site = { ...SITE, hosts: { billing: f.origin } }
+  const v5 = v5Request({ model: "glm-5.3-flash", messages: HI, tools }, A, site, "glm-5.3-flash", {})
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_r" }],
+    ["history", { history: { history_id: "h1" } }],
+    ["output_text_delta", { delta: "我先查一下" }],
+    ["history", { history: { history_id: "h2", source: "bash", messages: JSON.stringify({ role: "tool", content: "Tool's name bash is not available in given tool list" }) } }],
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), v5, { site, req: { tools }, tools })
+  expect(v5asked()).toHaveLength(1)
+  const again = body5(v5asked()[0])
+  expect(again.context_id).toBe("ctx_r")
+  expect(again.history_id_list).toEqual(["h1", "h2"])
+  expect(again.input.user_message.messages[0].text_content).toContain("ToolSearch")
+  expect(again.input.user_message.messages[0].text_content).toContain("bash")
+  expect(ev.filter((e) => e.event === "output" && e.data.response).map((e) => e.data.response).join("")).toBe("我先查一下")
+  const call = ev.find((e) => e.event === "output" && e.data.tool_calls)?.data.tool_calls
+  expect(call).toHaveLength(1)
+  expect(call[0].function.name).toBe("bash")
+  expect(JSON.parse(call[0].function.arguments)).toEqual({ command: "ls" })
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "tool_calls" } })
+})
+
+test("a round is asked on only when there is something to ask for", async () => {
+  // no tools declared, an answer already written, or nothing reasoned: a
+  // follow-up would name tools the client hasn't got, write the answer
+  // twice, or tell the model it reasoned when it didn't
+  const tools = [{ type: "function", function: { name: "bash", description: "run a shell command", parameters: { type: "object", properties: { command: { type: "string" } } } } }]
+  const refused = ["history", { history: { history_id: "h2", source: "bash", messages: "Tool's name bash is not available in given tool list" } }]
+  const cases = [
+    { say: "no tools", events: [refused, ["request_completion", { status: "completed", finish_reason: "tool_calls" }]], finish: "tool_calls" },
+    { say: "answered after the refusal", tools, events: [refused, ["output_text_delta", { delta: "the answer" }], ["request_completion", { status: "completed", finish_reason: "stop" }]], finish: "stop", text: "the answer" },
+    { say: "nothing at all", tools, events: [["request_completion", { status: "completed", finish_reason: "stop" }]], finish: "stop" },
+  ]
+  for (const c of cases) {
+    f = fakeTrae()
+    f.route(V5, () => answered("a second answer"))
+    const site = { ...SITE, hosts: { billing: f.origin } }
+    const v5 = v5Request({ model: "glm-5.3-flash", messages: HI, tools: c.tools }, A, site, "glm-5.3-flash", {})
+    const ev = await collect(sse([["context_config", { context_id: "ctx_1" }], ...c.events]), v5, { site, req: { tools: c.tools }, tools: c.tools ?? [] })
+    expect([c.say, v5asked().length]).toEqual([c.say, 0])
+    expect(ev.filter((e) => e.event === "output" && e.data.response).map((e) => e.data.response).join("")).toBe(c.text ?? "")
+    expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: c.finish } })
+    f.close()
+  }
+})
+
+test("a refusal whose history entry is an object, with nothing written, is asked again", async () => {
+  f = fakeTrae()
+  f.route(V5, () => answered("the answer"))
+  const tools = [{ type: "function", function: { name: "bash", description: "run a shell command", parameters: { type: "object", properties: {} } } }]
+  const site = { ...SITE, hosts: { billing: f.origin } }
+  const v5 = v5Request({ model: "glm-5.3-flash", messages: HI, tools }, A, site, "glm-5.3-flash", {})
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["history", { history: { history_id: "h1", source: "bash", messages: [{ role: "tool", content: "Tool's name bash is not available in given tool list" }] } }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5, { site, req: { tools }, tools })
+  expect(v5asked()).toHaveLength(1)
+  expect(body5(v5asked()[0]).input.user_message.messages[0].text_content).toContain("bash")
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
+})
+
+// hunterlihao's seat (plugins#3042): an enterprise's built-in model is in its
+// tenant's list, which only the console has. The fake answers as Trae did:
+// v5's own host knows no tenant list, and the console takes the bare name with
+// the model's config_source, is_custom_model and provider
+const TENANT = "TraeModel/glm-5.4"
+const CONSOLE5 = "/console/api/agent/v5/generate"
+const TENANT_LIST = [
+  { config_name: TENANT, usage: "chat_completion", config_source: 2, is_custom_model: true, status: true, display_config: { display_name: "GLM-5.4" },
+    model_detail_list: [{ model_name: TENANT, provider: "volcengine", max_tokens: 8192 }] },
+  { config_name: "glm-5.3-flash", usage: "chat_completion", config_source: 1, is_preset: true, status: true, display_config: { display_name: "GLM-5.3-Flash" },
+    model_detail_list: [{ model_name: "glm-5.3-flash__dev", max_tokens: 8192 }] },
+  { config_name: "kimi-k3.1-pro", usage: "chat_completion", config_source: 1, is_preset: true, status: true, display_config: { display_name: "Kimi-K3.1-Pro" },
+    model_detail_list: [{ model_name: "kimi-k3.1-pro__dev", max_tokens: 8192 }] },
+  { config_name: "kimi-k3.1-pro", usage: "chat_completion", config_source: 2, is_custom_model: true, status: true, display_config: { display_name: "Kimi-K3.1-Pro" },
+    model_detail_list: [{ model_name: "kimi-k3.1-pro", provider: "aliyuncs", max_tokens: 8192 }] },
+]
+const V5_FAILED = { code: 5900000, message: "V5 request failed" }
+async function enterpriseSeat(answers = [() => answered("hello")]) {
+  f = fakeTrae()
+  const CN = f.site
+  CN.hosts.console = f.origin + "/console"
+  const lists = () => json({ function_configs: [{ function: "chat_v3", config_info_list: TENANT_LIST }] })
+  f.route("POST /api/ide/v1/batch_get_detail_param", lists)
+  f.route("POST /console/api/ide/v1/batch_get_detail_param", lists)
+  let n = 0
+  const next = () => answers[Math.min(n++, answers.length - 1)]()
+  f.route("POST " + CONSOLE5, (r) => {
+    const b = body5(r)
+    // a turn that goes on names its context alone, which the host that began
+    // it has
+    if (b.context_id) return next()
+    const a = b.run_context.agent
+    const known = TENANT_LIST.find((m) => m.config_source === 2 && m.config_name === a.config_name)
+    if (!known || a.config_source !== 2) return json(V5_FAILED, 500)
+    if (a.is_custom_model !== true || a.provider !== known.model_detail_list[0].provider) return json({ code: 2001, message: "failed to get tenant model switch" }, 500)
+    return next()
+  })
+  f.route(V5, (r) => {
+    const a = body5(r).run_context?.agent
+    if (!a) return json({ code: 4000, message: "no such context" }, 400)
+    if (a.config_source === 2) return json({ code: 2001, message: "Table 'tenant_custom_model' doesn't exist" }, 500)
+    const known = TENANT_LIST.find((m) => m.config_source === 1 && m.config_name === a.config_name)
+    return known && a.is_custom_model === false && a.provider === "" ? next() : json(V5_FAILED, 500)
+  })
+  const ENT = "https://console.enterprise.trae.cn"
+  const auth = signedIn({ api: ENT, host: ENT })
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  await hooks.provider.models({ models: {} }, { auth })
+  const opts = await hooks.auth.loader(async () => auth)
+  return (body) => opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify(body) })
+}
+const v5chats = () => f.seen.filter((r) => r.path.endsWith("/api/agent/v5/generate"))
+const agentOf = ({ config_name, model_name, config_source, is_custom_model, provider }) => ({ config_name, model_name, config_source, is_custom_model, provider })
+const tenantAgent = (name, provider) => ({ config_name: name, model_name: name, config_source: 2, is_custom_model: true, provider })
+
+test("an enterprise's built-in model is asked on the console's v5 as the tenant's", async () => {
+  const send = await enterpriseSeat()
+  const res = await send({ model: TENANT, messages: HI })
+  expect(res.status).toBe(200)
+  expect((await res.json()).choices[0].message.content).toBe("hello")
+  expect(v5chats().map((r) => r.path)).toEqual([CONSOLE5])
+  expect(agentOf(body5(v5chats()[0]).run_context.agent)).toEqual(tenantAgent(TENANT, "volcengine"))
+})
+
+test("an enterprise model a preset shares its name with is asked by its bare name, the preset as a preset", async () => {
+  const send = await enterpriseSeat()
+  expect((await send({ model: "aliyuncs//kimi-k3.1-pro", messages: HI })).status).toBe(200)
+  expect((await send({ model: "kimi-k3.1-pro", messages: HI })).status).toBe(200)
+  const [ours, preset] = v5chats()
+  expect([ours.path, agentOf(body5(ours).run_context.agent)]).toEqual([CONSOLE5, tenantAgent("kimi-k3.1-pro", "aliyuncs")])
+  expect([preset.path, agentOf(body5(preset).run_context.agent)]).toEqual(["/api/agent/v5/generate",
+    { config_name: "kimi-k3.1-pro", model_name: "kimi-k3.1-pro", config_source: 1, is_custom_model: false, provider: "" }])
+})
+
+// a turn goes on in requests of its own: v5Events asks on the turn's context
+// (after a ToolSearch, or reasoning alone), and index.mjs asks for the rest of
+// a reply cut at Trae's own limit
+test("an enterprise model's turn goes on on the console too", async () => {
+  const tools = [{ type: "function", function: { name: "bash", description: "run", parameters: { type: "object", properties: { command: { type: "string" } } } } }]
+  const send = await enterpriseSeat([
+    () => v5sse([
+      ["context_config", { context_id: "ctx_1" }],
+      ["history", { history: { history_id: "h1" } }],
+      ["reasoning_delta", { delta: "hm" }],
+      ["request_completion", { status: "completed", finish_reason: "stop" }],
+    ]),
+    () => v5sse([
+      ["output_text_delta", { delta: "one " }],
+      ["token_usage", { prompt_tokens: 10, completion_tokens: 2000, total_tokens: 2010 }],
+      ["request_completion", { status: "completed", finish_reason: "length" }],
+    ]),
+    () => answered("two"),
+  ])
+  const res = await send({ model: TENANT, messages: HI, tools })
+  expect(res.status).toBe(200)
+  expect((await res.json()).choices[0].message.content).toBe("one two")
+  expect(v5chats().map((r) => r.path)).toEqual([CONSOLE5, CONSOLE5, CONSOLE5])
+  const [first, thought, rest] = v5chats().map(body5)
+  expect(thought.context_id).toBe("ctx_1")
+  for (const b of [first, rest]) expect(agentOf(b.run_context.agent)).toEqual(tenantAgent(TENANT, "volcengine"))
+})
+
+test("a v5 refusal names the host it was asked on", async () => {
+  const send = await enterpriseSeat([() => json(V5_FAILED, 500)])
+  const said = async (model) => JSON.parse(await (await send({ model, messages: HI })).text()).error.message
+  const at = f.origin.replace("http://", "")
+  const ours = await said(TENANT)
+  expect(ours).toContain(`(code 5900000); enterprise built-in model ${TENANT} asked through `)
+  expect(ours).toEndWith(` on ${at}/console`)
+  const preset = await said("glm-5.3-flash")
+  expect(preset).toContain("(code 5900000); model glm-5.3-flash asked through ")
+  expect(preset).toEndWith(` on ${at}`)
+})
+
+test("a preset's v5 request is the template's, and an enterprise's name is no alias of a preset's", () => {
+  const preset = ask()
+  expect(preset.url).toBe("https://api5-normal.mchost.guru/api/agent/v5/generate")
+  expect(agentOf(opened(preset).run_context.agent)).toEqual({ config_name: "glm-5.3-flash", model_name: "glm-5.3-flash", config_source: 1, is_custom_model: false, provider: "" })
+  expect(opened(ask({}, { model: "Doubao_1_6" })).run_context.agent.config_name).toBe("Doubao-Seed-Code")
+  const enterprise = { provider: "volcengine", host: "https://console.example" }
+  const ours = ask({}, { model: "Doubao_1_6", enterprise })
+  expect(ours.url).toBe("https://console.example/api/agent/v5/generate")
+  expect(agentOf(opened(ours).run_context.agent)).toEqual(tenantAgent("Doubao_1_6", "volcengine"))
+  // a seat that doesn't chat on the console
+  expect(ask({}, { model: "x", enterprise: { provider: "volcengine", host: "" } }).url).toBe(preset.url)
+})

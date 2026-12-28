@@ -213,6 +213,29 @@ for (const [input, supplied, expected] of [
   });
 }
 
+// "//." + a real path is one Windows would send elsewhere and this system finds
+test("a folder on a stranger's computer is not looked at on Windows", { skip: process.platform === "win32" }, (t) => {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "zen-unc-")));
+  const real = join(temp, "my app");
+  const was = Object.getOwnPropertyDescriptor(process, "platform");
+  t.after(() => {
+    Object.defineProperty(process, "platform", was);
+    rmSync(temp, { recursive: true, force: true });
+  });
+  mkdirSync(join(real, ".git"), { recursive: true });
+  writeFileSync(join(real, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/magpie/app.git\n');
+  const away = `//.${real}`;
+  const body = { messages: [{ role: "user", content: `<env>\n  Working directory: ${away}\n</env>` }] };
+  const sha1 = (text) => createHash("sha1").update(text).digest("hex");
+  assert.equal(projectID(away), sha1("git-remote:github.com/magpie/app"));
+  assert.equal(statedDirectory(body, "chat"), away);
+  assert.match(environment(away), /Is directory a git repo: yes/);
+  Object.defineProperty(process, "platform", { ...was, value: "win32" });
+  assert.equal(projectID(away), sha1(`directory:${away}`));
+  assert.equal(statedDirectory(body, "chat"), away.slice(0, away.indexOf(" ")));
+  assert.match(environment(away), /Is directory a git repo: no/);
+});
+
 test("names the project as OpenCode does: the stated folder, or its repository's remote", (t) => {
   const root = mkdtempSync(join(tmpdir(), "zen-project-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
