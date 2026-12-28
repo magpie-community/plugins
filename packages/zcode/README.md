@@ -219,7 +219,11 @@ whose bucket is spent or blocked answers 429 without touching the
 coding plan; when the gift answers a trial entry with a quota error
 (code 1113 "Insufficient balance or no resource package", code 1005
 "exceed quota limit", which it can answer inside an HTTP 200) that too
-becomes a 429 and keeps the entry off for a minute. Any other gift
+becomes a 429 and keeps the entry off for a minute. A gift read that
+failed is asked again (503) with its reason, never told as a trial entry
+that has no quota: that 400 rested an account for 15 minutes with 66% of
+its pack left (#3028). An expired sign-in answers 401 with its own
+words, so the account is signed in again rather than rested. Any other gift
 answer (its 405, its 401, its 5xx) goes on as it came: the user picked
 the gift, so the coding plan is not spent behind their back. Every other
 429 counts as spent — Z.ai's 1302/1303 rate limits among them — while the
