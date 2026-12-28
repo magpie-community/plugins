@@ -355,7 +355,7 @@ for (const [shape, wrap] of [["wrapped in data", (v) => ({ data: v })], ["bare",
       expect(usage.balance).toBe("2098.63 credits (daily 98.6 · long-term 2000)")
       // a balance with no share made up, and the day's wallet next to end
       // at the moment held (#1784)
-      expect(usage.windows).toEqual([{ name: "Credits", balance: 2098.6336, unit: "credits", display: "2098.63 credits", runsOutAt: "2026-10-25T16:00:00.000Z", runsOut: 98.6035 }])
+      expect(usage.windows).toEqual([{ name: "Credits", balance: 2098.6336, unit: "credits", display: "2098.63 credits", runsOutAt: "2026-10-25T16:00:00.000Z", resetsAt: "2026-10-25T16:00:00.000Z", runsOut: 98.6035 }])
       const w = seen.find((r) => r.url.endsWith("/api/v1/adapter/user/wallets"))
       expect(w?.headers.Authorization).toBe("Bearer dt")
       expect(seen.some((r) => r.url.includes("/sash/"))).toBe(false)
@@ -409,7 +409,7 @@ test("the wallets' batch that ends first is on the balance window: the day's bef
   // the #385 reporter's wallets, read the evening before the daily one ends
   const usage = await usageAt("2026-10-25T20:00:00+08:00", WALLETS, 2098.6336)
   expect(usage.balance).toBe("2098.63 credits (daily 98.6 · long-term 2000)")
-  expect(usage.windows).toEqual([{ name: "Credits", balance: 2098.6336, unit: "credits", display: "2098.63 credits", runsOutAt: "2026-10-25T16:00:00.000Z", runsOut: 98.6035 }])
+  expect(usage.windows).toEqual([{ name: "Credits", balance: 2098.6336, unit: "credits", display: "2098.63 credits", runsOutAt: "2026-10-25T16:00:00.000Z", resetsAt: "2026-10-25T16:00:00.000Z", runsOut: 98.6035 }])
 })
 
 test("a wallet whose valid_to has passed is skipped: the long-term grant is next (#1784)", async () => {
@@ -431,7 +431,7 @@ test("the reporter's month and long-term credits: the month's 100 end first, the
   }
   const usage = await usageAt("2026-12-01T10:00:00+08:00", wallets, 239.49)
   expect(usage.balance).toBe("239.49 credits (monthly 100 · long-term 139.49)")
-  expect(usage.windows).toEqual([{ name: "Credits", balance: 239.49, unit: "credits", display: "239.49 credits", runsOutAt: "2026-12-31T15:59:59.000Z", runsOut: 100 }])
+  expect(usage.windows).toEqual([{ name: "Credits", balance: 239.49, unit: "credits", display: "239.49 credits", runsOutAt: "2026-12-31T15:59:59.000Z", resetsAt: "2026-12-31T15:59:59.000Z", runsOut: 100 }])
   // once the month's have been spent to 0, the long-term grant is next
   wallets.active_wallets.wallets[1].balance = 0
   const spent = await usageAt("2026-12-01T10:00:00+08:00", wallets, 139.49)

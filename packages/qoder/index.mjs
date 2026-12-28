@@ -4007,7 +4007,10 @@ const parseAccountContext = (ctx, wallets) => {
         const next = wallets ? nextLapse(wallets, Date.now()) : null
         out.windows = [{
           name: "Credits", balance: remaining, unit: "credits", display: `${num(remaining)} credits`,
-          ...(next ? { runsOutAt: new Date(next.at).toISOString(), runsOut: Math.min(remaining, next.left) } : {}),
+          // resetsAt mirrors the expiry: the wallets do not renew, but magpie's
+          // routing page shows a window's date beside "N% used" from its reset
+          // (renews), so the expiry is given there too.
+          ...(next ? { runsOutAt: new Date(next.at).toISOString(), resetsAt: new Date(next.at).toISOString(), runsOut: Math.min(remaining, next.left) } : {}),
         }]
       }
     }
