@@ -25,6 +25,8 @@ section { margin-bottom: 24px; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 9px 12px; min-height: 40px; }
 .row + .row, .fields { border-top: 1px solid var(--line); }
 .row > label, .row > .name { flex: 1 1 auto; min-width: 0; }
+.origin-id { display: inline-block; margin-inline-start: 8px; font-size: 12px; color: var(--muted); }
+.origin-hint { margin: 6px 12px 0; font-size: 12px; color: var(--muted); }
 .chan + .chan { margin-top: 8px; }
 .chan-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
 .chan-head .title { font-weight: 600; flex: 1; }

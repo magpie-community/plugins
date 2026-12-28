@@ -32,7 +32,22 @@ A *turn* starts when your own words reach the model, and ends when the model ans
 - Claude Code's background agents belong to the turn that launched them. When the Agent tool answers "Async agent launched successfully", the main conversation may stop and say it's waiting: that sends nothing. When the agent finishes, Claude Code resumes the main conversation with a notification (`[SYSTEM NOTIFICATION - NOT USER INPUT]`); that isn't your words (even with other `<system-reminder>` blocks beside it), so it doesn't start a new turn, and the push comes when the main conversation ends with no agent still out, timed from your message. Agents are tracked by their tool-use id and agent id, so a retried request or an agent that notifies twice is counted once. A notification that names a tool-use id ends that call only; one that names only the agent ends every call it is out under. A notification whose `<note>` says the agent will notify again — it stopped with background work of its own still running ("the result below may be interim"), or messages sent to it came too late and it is being resumed with them — doesn't count as its end: the turn waits for the next one, which may carry only the agent's id. Only the `<note>` is read for this, never the agent's own `<result>`, which may quote the same words. `SendMessage` to an agent that has finished resumes it in the background (its result has `resumedAgentId`), and holds the turn the same way until the agent notifies again, under the `SendMessage` call's id: the agent's earlier calls are done, so a late notification of an earlier run doesn't end the resumed one; a message queued for an agent still at work launches nothing new. An agent that keeps background work of its own running for good (a dev server) holds the turn that launched it until it stops, or until your next message: you've seen its interim report, so once you write again it holds nothing and later turns push as usual (its final notification, if it ever comes, is then harmless). Requests from an agent that starts after its parent stopped are still a subagent's (for up to 2 hours). The same holds for a notification that arrives with a tool result while the main conversation is still working, and for the Workflow tool, which always runs in the background. Background Bash commands (`run_in_background`) notify the same way but don't hold the turn, since a dev server never stops: a main conversation that stops while one runs ends its turn.
 - A failure push waits `failureHoldSeconds` (60 by default) and is dropped if the conversation goes on, since agents retry 429s and 5xx on their own and Esc reaches magpie as a failure too.
 - One push per conversation per `cooldownSeconds`.
-- Only requests magpie marks as `local` by default: an agent on this computer that uses no gateway key. Requests with a named gateway key (`gateway-key`, which may be a friend's, and includes magpie's sharing key) and requests from another device (`remote`) are left out unless `allOrigins` is on.
+- By default, only `local` requests count on hosts that report a request source. If magpie set up your agent and you never get a push, see **Request sources** below.
+
+## Request sources
+
+In **Notify → Request sources**, turn on the sources to count, then **Save**. For an agent on this computer using magpie's own sharing key, select `local` and `magpie-key` (`"origins": ["local", "magpie-key"]`). You don't have to include other people's keys or devices.
+
+| Source | What magpie reports |
+| --- | --- |
+| `local` | Direct loopback request without a gateway key. |
+| `magpie-key` | Magpie's own sharing key used on this computer. Rely on this distinction only with magpie 0.1.2210 or newer ([#530](https://github.com/magpie-community/plugins/issues/530)). |
+| `gateway-key` | Any other named gateway key, even on this computer, or the sharing key used elsewhere. |
+| `remote` | Other remote or forwarded requests. |
+
+`origins` applies to turns, not account alerts. An empty list disables turn pushes. An explicit list takes precedence over `allOrigins` and never matches missing or unknown sources. Without `origins`, the old behavior stays: `local` and requests from older hosts that omit the source count, or every request if `allOrigins` is true. The first edit to a source switch sets an explicit list and clears `allOrigins` when you save.
+
+If you share the gateway, `gateway-key` or `remote` may include other people's turns. Leave `includeText` off to keep their replies out of the push.
 
 ## Accounts to sign in again
 
@@ -72,7 +87,8 @@ The plugin has a page in magpie's sidebar (Plugins group): add, edit and pause c
   "errors": true,                  // push a turn that ends in a failed request
   "failureHoldSeconds": 60,        // wait this long before a failure push; a retry cancels it
   "agents": [],                    // empty: every agent; else only these ids ("claude", "codex", …)
-  "allOrigins": false,             // also gateway-key and remote requests
+  // "origins": ["local", "magpie-key"], // optional; [] disables turn notifications
+  "allOrigins": false,             // legacy: all sources, only if origins is absent
   "includeText": false,            // add the start of the model's last answer
   "maxTextLength": 200,
   "accounts": true,                // push an account that needs signing in again

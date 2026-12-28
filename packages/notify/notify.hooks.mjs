@@ -114,11 +114,14 @@ function hash(s) {
   return (h >>> 0).toString(36)
 }
 
-// magpie's request origins (gatewayOrigin): "local" is an agent on this
-// computer with no gateway key; "gateway-key" is any named key, which may be
-// someone else's; "remote" is another device. Only "local" counts as yours,
-// unless allOrigins.
-const ownOrigin = (ctx, o) => o.allOrigins || ctx?.origin == null || ctx.origin === "local"
+// An explicit selection wins over a saved allOrigins, even when empty.
+// Only magpie-key distinguishes this computer's sharing key from other keys.
+const origins = ["local", "magpie-key", "gateway-key", "remote"]
+function acceptsOrigin(origin, o) {
+  // Older hosts sometimes supplied no origin. Preserve that only for legacy options.
+  if (!("origins" in o)) return o.allOrigins === true || origin == null || origin === "local"
+  return Array.isArray(o.origins) && origins.includes(origin) && o.origins.includes(origin)
+}
 
 function forget(key) {
   const t = turns.get(key)
@@ -153,7 +156,7 @@ function compacted(base, t) {
 export function onRequest(body, ctx) {
   try {
     const o = options(ctx?.options)
-    if (!o.channels.length || !ownOrigin(ctx, o)) return undefined
+    if (!o.channels.length || !acceptsOrigin(ctx?.origin, o)) return undefined
     if (o.agents.length && !o.agents.includes(ctx?.agent ?? "")) return undefined
     const base = baseOf(ctx)
     if (!base) return undefined

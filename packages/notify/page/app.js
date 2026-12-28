@@ -103,6 +103,45 @@
     return row
   }
 
+  var ORIGINS = {
+    local: "This computer, no gateway key",
+    "magpie-key": "This computer, magpie's sharing key",
+    "gateway-key": "Other gateway keys or a sharing key used elsewhere",
+    remote: "Other remote or forwarded requests"
+  }
+  function originSection() {
+    var section = el("section")
+    section.appendChild(el("div", "head")).appendChild(el("h2", "", t("Request sources")))
+    var box = el("div", "box"), hint = el("div", "origin-hint")
+    var keys = Object.keys(ORIGINS)
+    // Leave legacy options untouched until a source switch is used.
+    var selected = keys.filter(function (key) {
+      if (!("origins" in draft)) return draft.allOrigins === true || key === "local"
+      return Array.isArray(draft.origins) && draft.origins.includes(key)
+    })
+    hint.setAttribute("role", "status")
+    function explain() {
+      if (!selected.length) hint.textContent = t("No turn notifications. Account alerts are separate.")
+      else if (selected.includes("gateway-key") || selected.includes("remote")) hint.textContent = t("These sources may include other people's replies.")
+      else hint.textContent = selected.includes("magpie-key") ? "" : t("If magpie set up your agent, include its sharing key.")
+    }
+    keys.forEach(function (key) {
+      var row = el("div", "row"), label = t(ORIGINS[key])
+      var name = el("span", "name", label)
+      name.appendChild(el("code", "origin-id", key))
+      row.append(name, toggle(selected.includes(key), label + " (" + key + ")", function (on) {
+        selected = keys.filter(function (k) { return k === key ? on : selected.includes(k) })
+        draft.origins = selected
+        draft.allOrigins = false
+        explain(); change()
+      }))
+      box.appendChild(row)
+    })
+    explain()
+    section.append(box, hint)
+    return section
+  }
+
   function missing(c) {
     var k = KINDS[c.type]
     return !k || k.fields.some(function (f) { return f[3] && (c[f[0]] == null || String(c[f[0]]).trim() === "") })
@@ -189,6 +228,7 @@
     if (!draft.channels.length) ch.appendChild(el("div", "box empty", t("No channel yet. Nothing is sent.")))
     draft.channels.forEach(function (c, i) { ch.appendChild(channel(c, i)) })
     root.appendChild(ch)
+    root.appendChild(originSection())
 
     var w = el("section")
     w.appendChild(el("div", "head")).appendChild(el("h2", "", t("When to send")))
@@ -198,7 +238,6 @@
     box.appendChild(switchRow("Turns that end in an error", "errors"))
     box.appendChild(switchRow("Account needs signing in again", "accounts"))
     box.appendChild(switchRow("Include the start of the reply", "includeText"))
-    box.appendChild(switchRow("Also gateway-key and remote requests", "allOrigins"))
     var ag = el("div", "row")
     var al = el("label", "", t("Only these agents (ids, comma separated)"))
     var ai = el("input"); ai.type = "text"; ai.placeholder = "claude, codex"; ai.style.maxWidth = "200px"; ai.spellcheck = false
