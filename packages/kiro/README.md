@@ -445,6 +445,43 @@ switches off, the regions' plan credits are spent before any overage. With
 a switch on, every request stays in its region, into that region's overage
 too, while the other region's plan credits go unused.
 
+## Pacing and rests
+
+Kiro suspends accounts it takes for automated use: a 403
+`TEMPORARILY_SUSPENDED`, "We detected unusual user activity". Every call
+made while an account is suspended is another refusal on it, so where
+magpie's sessions share one account the plugin paces its calls and rests a
+suspended account. OpenCode's own session is left as it was.
+
+Each account (magpie's `accountId`, else the profile ARN) has at most
+`maxConcurrent` calls in flight, including the time Kiro is still
+streaming its answer, and starts a call at least `minGapMs` to
+`minGapMs + jitterMs` after the last. Earlier starts are counted over the
+last minute, hour and day, up to `maxPerMinute`, `maxPerHour` and
+`maxPerDay`. A wait past a minute (an hour's or a day's cap, or 65
+seconds) is answered with a 429 and `Retry-After` rather than held, for
+magpie to rest the account itself.
+
+A 403 whose body says the account is suspended (`TEMPORARILY_SUSPENDED`,
+"temporarily suspended", "unusual user activity") rests it for `suspendMs`
+(72 hours by default) without refreshing the token or retrying. While it
+rests, requests for that account are answered 403 without asking Kiro, and
+`auth.usage` and `provider.models` read nothing from Kiro either. The rest
+is kept in `$XDG_CONFIG_HOME/magpie/kiro-guard.json` (usually
+`~/.config/magpie/kiro-guard.json`) under `accounts.<account>.until`, so it
+survives restarts. Editing that entry to a past time, or deleting it,
+clears the rest at once without restarting magpie.
+
+The limits are magpie package options under `guard`; omitted keys keep
+their defaults:
+
+```json
+{"guard": {"maxConcurrent": 2, "minGapMs": 800, "jitterMs": 400, "maxPerMinute": 20, "maxPerHour": 180, "maxPerDay": 600, "suspendMs": 259200000}}
+```
+
+`magpie plugin options @magpie-community/opencode-kiro-auth '<json>'` sets
+them (magpie's Plugins page shows the same example).
+
 ## Not included
 
 - Switching between several accounts. OpenCode keeps one sign-in per
