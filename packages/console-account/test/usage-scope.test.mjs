@@ -118,3 +118,15 @@ test("overlapping host reads never substitute models across members, workspaces 
     assert.deepEqual(Object.keys(await older), ["original"])
   }
 })
+
+test("a failed newer discovery does not discard a successful pricing update", async () => {
+  const { discover, exclusions } = fixture()
+  const a = account("a")
+  await discover(a, list(row("promo")))
+  let release
+  const older = discover(a, new Promise((resolve) => { release = resolve }))
+  await assert.rejects(discover(a, new Response(null, { status: 503 })), /503/)
+  release(list(row("promo", 1)))
+  await older
+  assert.deepEqual(await exclusions(a, { fellBack: true }), [])
+})

@@ -223,17 +223,17 @@ test("standalone discovery retains scoped configured models on transient failure
   await assert.rejects(discover({ ...a, refresh: "new-refresh" }), /503/)
   await assert.rejects(discover(a, AbortSignal.abort()), { name: "AbortError" })
   status = 403
-  await assert.rejects(discover(a), /403/)
+  assert.deepEqual(await discover(a), {})
   status = 503
   await assert.rejects(discover(a), /503/)
   status = 200
   await discover(a)
   status = 401
-  await assert.rejects(discover(a), (e) => e.signIn === "expired")
+  assert.deepEqual(await discover(a), {})
   status = 503
   await assert.rejects(discover(a), /503/)
   globalThis.fetch = async (url) => new Response(null, { status: url.endsWith("/models") ? 503 : 401 })
-  await assert.rejects(discover(a), (e) => e.signIn === "expired")
+  assert.deepEqual(await discover(a), {})
 })
 
 test("a late older discovery cannot replace the newer cached configuration", async () => {
@@ -749,4 +749,69 @@ test("Go plan names and renewal state require recognized, unambiguous status", a
   status.product = "go"
   status.access.endsAt = "tomorrow"
   assert.equal((await usage()).until, undefined)
+})
+
+test("tiered cache writes use the lowest listed price in discovery and startup models", async () => {
+  const { modelOf } = await import("../opencode2.mjs")
+  for (const mode of ["go", "console"]) {
+    const rows = catalog(mode)
+    const cfg = {}
+    const plugin = makePlugin(mode)
+    await plugin.config(cfg)
+    const provider = cfg.provider[plugin.provider.id]
+    const models = buildModels(rows, mode)
+    let checked = 0
+    for (const row of rows) {
+      const write = row.cost.text.input.cache?.write
+      if (!models[row.id] || typeof write !== "object") continue
+      const expected = Math.min(...Object.values(write))
+      assert.equal(provider.models[row.id].cost.cache_write, expected)
+      assert.equal(modelOf(plugin.provider.id, provider, row.id, models[row.id]).cost[0].cache.write, expected)
+      checked++
+    }
+    assert.ok(checked > 0)
+  }
+})
+
+test("OpenCode 2 drops its saved list after a workspace denial, including on a later outage", async () => {
+  const { setup } = await import("../opencode2.mjs")
+  const id = "opencode-go-account"
+  let status = 200, render, send, models
+  const events = {
+    [Symbol.asyncIterator]() { return this },
+    next() { return new Promise((resolve) => { send = resolve }) },
+  }
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  globalThis.fetch = async (url) => url.endsWith("/models")
+    ? Response.json({ data: [chatRow("allowed")] })
+    : Response.json({}, { status })
+  const stop = await setup({
+    integration: {
+      transform() {},
+      connection: {
+        active: async () => ({ type: "credential", id: "a" }),
+        resolve: async () => ({ type: "oauth", metadata: { v1: auth() } }),
+      },
+    },
+    provider: {
+      transform(fn) { render = fn },
+      reload() { render({ add(value) { models = value.models.map((m) => m.id) } }) },
+    },
+    aisdk: { hook() {} },
+    event: { subscribe: () => events },
+  }, { go: entry.OpenCodeGoAccountPlugin })
+  try {
+    await tick()
+    assert.deepEqual(models, ["allowed"])
+    for (const code of [401, 503, 200, 403, 503, 200]) {
+      status = code
+      models = undefined
+      send({ value: { type: "credential.switched", data: { integrationID: id } } })
+      await tick()
+      assert.deepEqual(models, code === 200 ? ["allowed"] : [])
+    }
+  } finally {
+    stop()
+    send({ done: true })
+  }
 })

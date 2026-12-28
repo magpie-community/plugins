@@ -258,6 +258,12 @@ function usableCatalogRow(row) {
     (object(cache.write) && Object.keys(cache.write).length > 0 && Object.values(cache.write).every(nonnegative))
 }
 
+// Hosts expose one write price. Use the lowest advertised tier as a lower bound.
+function cacheWritePrice(write) {
+  if (object(write)) return Object.values(write).reduce((a, b) => Math.min(a, b))
+  return write
+}
+
 function applyOverrides(models, remote, spec) {
   const config = remote?.providers?.[spec.upstream]
   for (const id of Object.keys(models)) {
@@ -328,7 +334,7 @@ export function buildModels(rows, mode, remote) {
         attachment: (Array.isArray(row.modalities?.input) ? row.modalities.input : []).some((m) => typeof m === "string" && m !== "text"),
         input: modalities(row.modalities?.input), output: modalities(row.modalities?.output), interleaved: false,
       },
-      cost: { input: text?.input?.price ?? 0, output: text?.output?.price ?? 0, cache: { read: text?.input?.cache?.read ?? 0, ...(typeof text?.input?.cache?.write === "number" ? { write: text.input.cache.write } : {}) } },
+      cost: { input: text?.input?.price ?? 0, output: text?.output?.price ?? 0, cache: { read: text?.input?.cache?.read ?? 0, ...(text.input.cache?.write !== undefined ? { write: cacheWritePrice(text.input.cache.write) } : {}) } },
       options: {}, headers: {}, variants: variants(protocol, row.capabilities?.reasoning),
     }
   }
@@ -419,13 +425,17 @@ export function makePlugin(mode, input = {}) {
   }
   function beginListing(auth) {
     const key = quotaScope(auth)
-    // Each request owns its own slot. A later request detaches the old slot,
-    // so a late response can never overwrite a newer list, even after eviction.
-    const slot = { ids: freeByAccount.get(key)?.ids }
+    // Overlapping reads share a slot. Eviction detaches it from future reads.
+    const slot = freeByAccount.get(key) ?? { attempt: 0 }
     freeByAccount.delete(key)
     freeByAccount.set(key, slot)
     if (freeByAccount.size > 32) freeByAccount.delete(freeByAccount.keys().next().value)
     return slot
+  }
+  function rememberFreeModels(slot, attempt, models) {
+    if (!slot || slot.attempt > attempt) return
+    slot.attempt = attempt
+    slot.ids = freeIDs(models)
   }
   const activeListings = new Map()
   function configuredModels(catalog, remote) {
@@ -455,6 +465,7 @@ export function makePlugin(mode, input = {}) {
         name: spec.name, npm: "@ai-sdk/openai-compatible", api: `${ORIGIN}${spec.root}/openai/v1`,
         models: Object.fromEntries(Object.entries(bootstrap).map(([id, m]) => [id, {
           name: m.name, provider: { api: m.api.url, npm: m.api.npm }, limit: m.limit,
+          cost: { input: m.cost.input, output: m.cost.output, cache_read: m.cost.cache.read, cache_write: m.cost.cache.write },
           ...(m.free ? { free: true } : {}),
           ...(m.temperature !== undefined ? { temperature: m.temperature } : {}),
           variants: m.variants,
@@ -553,7 +564,15 @@ export function makePlugin(mode, input = {}) {
       id: spec.id,
       async models(provider, { auth, signal } = {}) {
         if (auth?.type !== "oauth") { discoveryScope = undefined; discoveryAttempt++; return provider.models }
-        auth = await current(async () => auth)
+        try {
+          auth = await current(async () => auth)
+        } catch (e) {
+          if (input.magpie || e.signIn !== "expired") throw e
+          discoveryScope = undefined
+          discoveryAttempt++
+          if (auth.metadata?.orgID) discoveryCache.delete(credentialScope(auth))
+          return {}
+        }
         const scope = credentialScope(auth)
         discoveryScope = scope
         const attempt = ++discoveryAttempt
@@ -577,7 +596,7 @@ export function makePlugin(mode, input = {}) {
             if (attempt < group.latest) return group.models
             group.latest = attempt
             group.models = configured
-            if (listing) listing.ids = freeIDs(configured)
+            rememberFreeModels(listing, attempt, configured)
             return configured
           } finally {
             if (--group.pending === 0) activeListings.delete(key)
@@ -589,7 +608,12 @@ export function makePlugin(mode, input = {}) {
         if (failures.length) {
           const authFailure = results[1].status === "rejected" && (results[1].reason?.signIn === "expired" || results[1].reason?.status === 403)
           const transient = (e) => e?.name === "TimeoutError" || e?.status === 408 || e?.status === 429 || (e?.status >= 500 && e?.status <= 599)
-          if (authFailure) discoveryCache.delete(scope)
+          if (authFailure) {
+            // The standalone adapter reuses its previous list on throws.
+            // Publish an empty list so it also forgets revoked models.
+            discoveryCache.delete(scope)
+            return {}
+          }
           const catalog = results[0].status === "fulfilled" && results[0].value
           const models = Array.isArray(catalog?.data) && catalog.data.length ? buildModels(catalog.data, mode) : undefined
           const validCatalog = models && Object.keys(models).length
@@ -599,7 +623,7 @@ export function makePlugin(mode, input = {}) {
             for (const id of Object.keys(models)) if (!approved.has(id)) delete models[id]
             return models
           }
-          throw authFailure ? results[1].reason : failures[0]
+          throw failures[0]
         }
         const configured = configuredModels(results[0].value, results[1].value)
         if (discoveryScope === scope && discoveryAttempt === attempt) {
@@ -607,7 +631,7 @@ export function makePlugin(mode, input = {}) {
           discoveryCache.set(scope, new Set(Object.keys(configured)))
           if (discoveryCache.size > 8) discoveryCache.delete(discoveryCache.keys().next().value)
         }
-        if (listing) listing.ids = freeIDs(configured)
+        rememberFreeModels(listing, attempt, configured)
         return configured
       },
     },
