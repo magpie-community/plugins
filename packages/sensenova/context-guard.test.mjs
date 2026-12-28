@@ -256,6 +256,21 @@ test("readBodyText supports a Request clone", async () => {
   expect((await req.json()).model).toEqual("m");
 });
 
+test("readBodyText handles a ReadableStream body and estimateNeed ignores non-array messages/tool_calls", async () => {
+  const stream = new ReadableStream({
+    start(c) {
+      c.enqueue(new TextEncoder().encode(JSON.stringify({ model: "m", messages: "bad" })));
+      c.close();
+    },
+  });
+  const init = { method: "POST", body: stream };
+  const text = await readBodyText("/v1/chat/completions", init);
+  expect(JSON.parse(text).model).toBe("m");
+  expect(init.body).toBe(text);
+  expect(() => estimateNeed({ messages: "not-an-array" })).not.toThrow();
+  expect(() => estimateNeed({ messages: [{ role: "assistant", tool_calls: "not-an-array" }] })).not.toThrow();
+});
+
 // --- boundary / adversarial cases (added after red-green calibration) ---
 
 test("boundary: nothing is judged before sending; a generic 400 is still classified", async () => {
