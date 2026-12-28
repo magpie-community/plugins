@@ -42,6 +42,13 @@ function spilledSession(relative) {
   return relative.split(/[\\/]/)[1]
 }
 
+function fileURIPath(file) {
+  try {
+    const name = decodeURIComponent(new URL(file).pathname)
+    return /^\/[A-Za-z]:[\\/]/.test(name) ? name.slice(1) : name
+  } catch { return null }
+}
+
 // The real path of a spilled output that file names, null for any other
 // file, for one of a session not in sessions, and for a link out of agy's
 // folder or out of that session's own.
@@ -49,8 +56,8 @@ function spilledFile(agyDir, file, sessions) {
   if (!sessions?.size) return null
   if (typeof file !== "string" || !file) return null
   if (/^file:\/\//i.test(file)) {
-    try { file = decodeURIComponent(new URL(file).pathname) } catch { return null }
-    if (/^\/[A-Za-z]:[\\/]/.test(file)) file = file.slice(1)
+    file = fileURIPath(file)
+    if (!file) return null
   }
   if (!path.isAbsolute(file)) return null
   const session = spilledSession(path.relative(agyDir, path.resolve(file)))
@@ -185,6 +192,25 @@ function strings(value, key = "", out = []) {
   else if (Array.isArray(value)) for (const item of value) strings(item, key, out)
   else if (value && typeof value === "object") for (const [k, v] of Object.entries(value)) strings(v, k, out)
   return out
+}
+
+// A plan may mention a file before agy creates it. Recognize its private
+// directory even in a command or file URI, without probing the filesystem.
+// Only spilledOutput at the real callback checks ownership and reads it.
+const BRAIN_PATH = /(?:^|\/)brain\/[^/]+\/\.system_generated(?:\/|$)/i
+function hasBrainPath(text) {
+  if (!text || !/\.system_generated/i.test(text)) return false
+  const slash = text.replaceAll("\\", "/")
+  return BRAIN_PATH.test(slash) || BRAIN_PATH.test(path.posix.normalize(slash.trim()))
+}
+
+export function mayReferenceSpill(args) {
+  return strings(args).some(({ value }) => {
+    if (hasBrainPath(value)) return true
+    if (/^file:\/\//i.test(value.trim())) return hasBrainPath(fileURIPath(value.trim()))
+    if (!value.includes("%")) return false
+    try { return hasBrainPath(decodeURIComponent(value)) } catch { return false }
+  })
 }
 
 // The spilled outputs a command or code names, by the folder's path in it.

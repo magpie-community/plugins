@@ -886,3 +886,94 @@ test("a late-results prompt cannot take a saved result for a call the prior prom
     assert.equal(kit.turns[0].proc.historyInvalid, true)
   })
 })
+
+// Each group lists the plan positions returned in one HTTP reply. A local
+// output appears only when agy makes the real read, never during planning.
+for (const [layout, groups] of [
+  [["run", "run", "run", "local", "run"], [[0, 1, 2], [4]]],
+  [["run", "run", "local", "run", "run"], [[0, 1], [3, 4]]],
+  [["local", "local", "run", "run", "local"], [[2, 3]]],
+  [["run", "cat", "run", "run", "local", "run", "run"], [[0], [2, 3], [5, 6]]],
+  [["run", "run", "missing", "run", "run"], [[0, 1], [2, 3, 4]]],
+  [["run", "grep", "project", "run"], [[0, 1, 2, 3]]],
+]) {
+  test(`batching around saved output: ${layout.join(", ")}`, async () => {
+    await withKit(async (kit) => {
+      const replies = []
+      let calls
+      kit.prompts.push(async (agent) => {
+        const [proc] = kit.module.__agyTestAllProcs
+        const output = i => path.join(proc.agyDir, "brain", agent.sessionId, ".system_generated", "steps", String(i), "output.txt")
+        calls = layout.map((kind, i) => {
+          if (kind === "run" || kind === "grep") {
+            const command = kind === "grep" ? "grep '.system_generated' src/file" : "echo " + i
+            return { name: "run_command", args: { command } }
+          }
+          if (kind === "cat") return { name: "run_command", args: { command: `cat "${output(i)}"` } }
+          const file = kind === "project" ? path.join(kit.home, "project", ".system_generated", "config.json") : output(i)
+          return { name: "read_file", args: { path: file } }
+        })
+        const tool_calls = calls.map(({ name, args }) => ({ name: "mcp_ide-tools_" + name, args }))
+        append(kit, agent.sessionId, { ...timedPlan, tool_calls })
+        for (const [i, { name, args }] of calls.entries()) {
+          if (layout[i] === "local" || layout[i] === "cat") {
+            fs.mkdirSync(path.dirname(output(i)), { recursive: true })
+            fs.writeFileSync(output(i), "local " + i)
+          }
+          const { result } = await agent.tool(name, args)
+          replies.push(result.content[0].text)
+        }
+        await agent.text("done")
+      })
+      const tools = [
+        { ...READ_TOOL, name: "read_file" },
+        { name: "run_command", input_schema: { type: "object", properties: { command: { type: "string" } } } },
+      ]
+      let body = baseBody({ tools })
+      for (const group of groups) {
+        const step = await readSse(await kit.request(body))
+        assert.deepEqual(step.content.map(c => ({ name: c.name, args: c.input })), group.map(i => calls[i]))
+        body = continueWithToolResults(body, step, (_, i) => "client " + group[i])
+        body.messages.at(-1).content.reverse()
+      }
+      assert.equal((await readSse(await kit.request(body))).stopReason, "end_turn")
+      assert.deepEqual(replies, layout.map((kind, i) =>
+        kind === "local" ? "     1\tlocal " + i : kind === "cat" ? "local " + i : "client " + i))
+      assert.equal(kit.promptSerial, 1)
+      assert.equal(kit.sessionSerial, 1)
+    })
+  })
+}
+
+for (const [why, change] of [
+  ["skipped saved read", null],
+  ["changed plan timestamp", row => ({ ...row, created_at: "2026-01-01T00:00:01Z" })],
+  ["rewritten prefix at the same step and timestamp", row => ({ ...row, tool_calls: [read("/other"), ...row.tool_calls.slice(1)] })],
+]) {
+  test(`no early suffix after a ${why}`, async () => {
+    await withKit(async kit => {
+      kit.prompts.push(async agent => {
+        const [proc] = kit.module.__agyTestAllProcs
+        const file = path.join(proc.agyDir, "brain", agent.sessionId, ".system_generated", "steps", "1", "output.txt")
+        const row = { ...timedPlan, tool_calls: ["/a", "/b", file, "/c", "/d"].map(read) }
+        append(kit, agent.sessionId, row)
+        for (const path of ["/a", "/b"]) await agent.tool("Read", { path })
+        if (change) {
+          append(kit, agent.sessionId, change(row))
+          fs.mkdirSync(path.dirname(file), { recursive: true })
+          fs.writeFileSync(file, "local")
+          await agent.tool("Read", { path: file })
+        }
+        await agent.tool("Read", { path: "/c" })
+        await agent.text("done")
+      })
+      let body = baseBody()
+      for (const files of [["/a", "/b"], ["/c"]]) {
+        const step = await readSse(await kit.request(body))
+        assert.deepEqual(step.content.map(c => c.input.path), files)
+        body = continueWithToolResults(body, step, c => c.input.path)
+      }
+      assert.equal((await readSse(await kit.request(body))).stopReason, "end_turn")
+    })
+  })
+}

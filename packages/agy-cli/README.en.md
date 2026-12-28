@@ -211,6 +211,13 @@ until agy requests the same tool and arguments. Unexpected real calls take
 the ordinary MCP path. A temporarily unreadable plan does not reissue an
 outstanding action whose result the bridge already holds.
 
+Mentioning `.system_generated` in ordinary text does not prevent batching.
+A reference to agy's `brain/<session>/.system_generated/` folder stops
+early dispatch at that call. The bridge checks file ownership only when
+agy actually asks. After a local read, the remaining tools can form a
+new group. A read that goes to the client can lead that group instead.
+Each group must still match the same generation, full plan and call order.
+
 Keep the original IDs on both calls and results. The client can reorder
 calls or results when IDs, names and arguments agree. For rewritten IDs,
 the ordinary history matcher can pair calls by name, arguments and order,

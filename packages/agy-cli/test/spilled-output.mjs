@@ -2,7 +2,27 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
+import { mayReferenceSpill } from "../spilled.mjs"
 import { baseBody, createBridgeKit, readSse } from "./testkit.mjs"
+
+test("a planned spill is recognized by its path before the file exists", () => {
+  const file = "brain/s1/.system_generated/steps/4/output.txt"
+  for (const args of [
+    { path: "C:\\agy\\" + file.replaceAll("/", "\\") },
+    { command: `head -12 "/tmp/agy/${file}"` },
+    { uri: "file:///tmp/agy/brain/s1/%2Esystem_generated/steps/4/output.txt" },
+    { uri: "file:///tmp/agy/brain/s1/%2Esystem_generated/steps/4/output.txt?percent=100%" },
+    { input: { command: ["cat", "/tmp/agy/" + file] } },
+    { path: "/tmp/agy/brain/s1/other/../.system_generated/steps/4/output.txt" },
+    { uri: "file:///tmp/agy/brain/s1/.system_generated/steps/%ZZ" },
+  ]) assert.equal(mayReferenceSpill(args), true, JSON.stringify(args))
+  for (const args of [
+    { path: "/project/.system_generated/config.json" },
+    { command: "grep '.system_generated' src/file" },
+    { command: "echo .system_generated" },
+    { content: "An ordinary file may mention .system_generated in its text." },
+  ]) assert.equal(mayReferenceSpill(args), false, JSON.stringify(args))
+})
 
 // agy cut a tool result short and saved the whole of it in its own folder,
 // where the client (on another machine than magpie in Docker, Dani Ariyanto

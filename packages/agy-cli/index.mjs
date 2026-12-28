@@ -5916,16 +5916,15 @@ class Proc {
       skipToolPlan(turn.toolPlanCursor)
       return []
     }
-    const before = turn.toolPlanCursor.step
     const calls = plannedTools(turn.toolPlanCursor, this, emitted, IDE_TOOL_PREFIX, clientToolInput)
-    // Without a fresh row for a parallel group we cannot rule out seeing
-    // its delayed transcript when the next generation starts.
-    if (emitted.length > 1 && turn.toolPlanCursor.step === before) turn.toolPlanCursor.skipNext = true
     if (!calls.length) return []
     // agy can repeat a slow call to pick up its saved result. Sending
     // that poll to the client as a fresh tool could execute it twice.
     if (turn.calls.some(old => old.deferred && !old.lateDelivered &&
-      calls.some(call => matchesPlannedTool(call, old.name, old.arguments, true)))) return []
+      calls.some(call => matchesPlannedTool(call, old.name, old.arguments, true)))) {
+      turn.toolPlanCursor.offset = 0
+      return []
+    }
     for (const call of calls) {
       call.id = "toolu_" + randomUUID().replace(/-/g, "").slice(0, 24)
       call.mcpSeen = false
@@ -5968,6 +5967,7 @@ class Proc {
     args = restoreSlashCommands(args, this.slashCommands)
     const tool = this.tools.find((item) => item.name === name)
     if (!tool) throw new Error(`agy bridge: undeclared tool ${name}`)
+    const restoredSummary = !!(turn.toolPlanCursor && tool.inputSchema?.properties?.toolSummary && !Object.hasOwn(args, "toolSummary"))
     // the model is told the names it calls them by
     const spilled = spilledOutput(this.agyDir, agyToolName(name), args, {
       readTool: agyToolName((this.tools.find((item) => /^(?:read|read_file|view|view_file)$/i.test(item.name)) ??
@@ -5977,6 +5977,12 @@ class Proc {
       sessions: sessionsHeld(this),
     })
     if (spilled) {
+      // A server-side read produces no client tool event. Count its real
+      // callback so the next client group can resume at the right slot.
+      if (turn.toolPlanCursor && !turn.toolBatch) {
+        const read = { name, arguments: clientToolInput(tool, args), restoredSummary }
+        plannedTools(turn.toolPlanCursor, this, [read], IDE_TOOL_PREFIX, clientToolInput, { local: true })
+      }
       socket.end(JSON.stringify({ result: spilled }) + "\n")
       return null
     }
@@ -5985,7 +5991,6 @@ class Proc {
       this.#runHostedToolCall(turn, hosted, args, socket)
       return null
     }
-    const restoredSummary = !!(turn.toolPlanCursor && tool.inputSchema?.properties?.toolSummary && !Object.hasOwn(args, "toolSummary"))
     args = clientToolInput(tool, args)
     const signature = stableJSON(args)
     // A planned tool may retain the summary that agy stripped from the
@@ -6008,6 +6013,7 @@ class Proc {
           // through normally. Keep a matching outstanding ID so a saved
           // action isn't sent twice, but don't resume an uncertain history.
           turn.batchSkipped = true
+          turn.toolPlanCursor.offset = 0
           logBridgeEvent(this, turn, "batch_tools", "callback_fallback", {}, { matched: !!planned })
         }
       }

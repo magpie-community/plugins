@@ -4,6 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { restoreSlashCommands } from "./cloak.mjs"
+import { mayReferenceSpill } from "./spilled.mjs"
 
 const MAX_BYTES = 256 * 1024
 const MAX_CALLS = 16
@@ -53,7 +54,13 @@ export function toolPlanCursor(proc) {
   if (!proc.agyDir || typeof proc.sessionId !== "string" || !/^[a-zA-Z0-9_-]+$/.test(proc.sessionId)) return null
   const file = path.join(proc.agyDir, "brain", proc.sessionId, ".system_generated", "logs", "transcript_full.jsonl")
   const row = latest(file)
-  return row && { file, step: row.step_index, key: plannerKey(row) }
+  return row && { file, step: row.step_index, key: plannerKey(row), offset: 0 }
+}
+
+function samePlan(cursor, row) {
+  return row?.type === "PLANNER_RESPONSE" && row.status === "DONE" &&
+    row.step_index === cursor.step && plannerKey(row) === cursor.key &&
+    isDeepStrictEqual(row.tool_calls, cursor.calls)
 }
 
 // agy can keep a descriptive toolSummary in the transcript but strip it
@@ -75,6 +82,9 @@ export function matchesPlannedTool(call, name, args, ignoreSummary) {
 // to it. Consume that row without pre-sending any of its calls.
 export function skipToolPlan(cursor) {
   const row = latest(cursor.file)
+  const split = cursor.offset && samePlan(cursor, row)
+  cursor.offset = 0
+  if (split) return
   if (!row || row.step_index <= cursor.step) {
     cursor.skipNext = true
     return
@@ -84,20 +94,32 @@ export function skipToolPlan(cursor) {
   cursor.skipNext = false
 }
 
-export function plannedTools(cursor, proc, emitted, prefix, clientToolInput) {
+// Only a split plan can be visited more than once. Consume the saved
+// position up front: a missing row, mismatch or rewrite ends this plan.
+export function plannedTools(cursor, proc, emitted, prefix, clientToolInput, { local = false } = {}) {
   const row = latest(cursor.file)
-  if (!row || row.step_index <= cursor.step) return []
-  cursor.step = row.step_index
-  const key = plannerKey(row)
-  if (!key || key === cursor.key) return []
-  cursor.key = key
-  if (cursor.skipNext) {
-    cursor.skipNext = false
-    return []
+  const start = row?.step_index === cursor.step ? cursor.offset : 0
+  cursor.offset = 0
+  if (start) {
+    if (!samePlan(cursor, row)) return []
+  } else {
+    if (!row || row.step_index <= cursor.step) {
+      if (emitted.length > 1) cursor.skipNext = true
+      return []
+    }
+    cursor.step = row.step_index
+    const key = plannerKey(row)
+    if (!key || key === cursor.key) return []
+    cursor.key = key
+    if (cursor.skipNext) {
+      cursor.skipNext = false
+      return []
+    }
   }
   const calls = row.tool_calls
+  const after = start + emitted.length
   if (row.type !== "PLANNER_RESPONSE" || row.status !== "DONE" ||
-    !Array.isArray(calls) || calls.length <= emitted.length || calls.length > MAX_CALLS) return []
+    !Array.isArray(calls) || calls.length <= after || calls.length > MAX_CALLS) return []
 
   const plan = []
   for (const entry of calls) {
@@ -109,10 +131,8 @@ export function plannedTools(cursor, proc, emitted, prefix, clientToolInput) {
     const args = entry.args
     if (!tool || !args || typeof args !== "object" || Array.isArray(args) ||
       args.waitForPreviousTools || args.wait_for_previous_tools || entry.waitForPreviousTools || entry.wait_for_previous_tools) return []
-    // agy consumes its own toolSummary before invoking MCP. Never expose
-    // the bridge's local spilled-output paths or guess at duplicate calls.
+    // agy consumes its own toolSummary before invoking MCP.
     const { toolSummary, ...rest } = args
-    if (JSON.stringify(rest).includes(".system_generated")) return []
     const raw = tool.inputSchema?.properties?.toolSummary ? args : rest
     const input = clientToolInput(tool, restoreSlashCommands(raw, proc.slashCommands))
     // Two calls differing only in their summaries can be indistinguishable
@@ -120,11 +140,16 @@ export function plannedTools(cursor, proc, emitted, prefix, clientToolInput) {
     if (plan.some(c => matchesPlannedTool(c, name, input, true))) return []
     plan.push({ name, arguments: input })
   }
-  // agy can send several real calls together, then wait for their results
-  // before sending the rest. Verify the entire prefix in order.
-  if (!emitted.every((c, i) => matchesPlannedTool(plan[i], c.name, c.arguments, c.restoredSummary))) return []
+  // Check every real call from this segment in order. A local read is
+  // accounted for here but never opens a client response on its own.
+  if (!emitted.every((c, i) => matchesPlannedTool(plan[start + i], c.name, c.arguments, c.restoredSummary))) return []
+  let end = after
+  if (!local) {
+    while (end < plan.length && !mayReferenceSpill(plan[end].arguments)) end++
+  }
   cursor.calls = calls
-  return plan.slice(emitted.length)
+  if (end < plan.length) cursor.offset = end
+  return plan.slice(after, end)
 }
 
 // Only a confirmed new generation can legitimately repeat an action.
@@ -137,7 +162,5 @@ export function plannerState(cursor) {
   // A newer generation owns its real callbacks even while its full plan
   // is being written. Only completed plans can supply additional calls.
   if (row.step_index > cursor.step && key !== cursor.key) return "next"
-  if (row.status !== "DONE") return "unknown"
-  if (row.step_index === cursor.step && key === cursor.key && isDeepStrictEqual(row.tool_calls, cursor.calls)) return "same"
-  return "unknown"
+  return samePlan(cursor, row) ? "same" : "unknown"
 }
