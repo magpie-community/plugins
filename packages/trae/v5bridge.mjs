@@ -525,14 +525,30 @@ function cleanUsage(u) {
 // delta), where agentv3's mergeArgs only joins top-level strings: a nested
 // value would be replaced by its last piece. mergeV5Value joins strings at
 // any depth the same way (a piece that starts with what is already there is
-// the cumulative form), and merges plain objects key by key.
+// the cumulative form), and merges plain objects key by key. v5 also sends
+// arrays as sparse diffs (elements already sent come back as {} placeholders
+// before the one still being written), so arrays merge by index and an empty
+// placeholder keeps what is already at that index.
 function mergeV5Value(dst, src) {
   for (const [k, v] of Object.entries(src)) {
     const cur = dst[k]
     if (typeof v === "string") dst[k] = typeof cur === "string" && cur ? (v.startsWith(cur) ? v : cur + v) : v
-    else if (v && typeof v === "object" && !Array.isArray(v))
+    else if (v && typeof v === "object" && !Array.isArray(v)) {
+      if (!Object.keys(v).length && cur !== undefined) continue
       dst[k] = mergeV5Value(cur && typeof cur === "object" && !Array.isArray(cur) ? cur : {}, v)
-    else dst[k] = v
+    } else if (Array.isArray(v)) {
+      const next = Array.isArray(cur) ? cur.slice() : []
+      for (let i = 0; i < v.length; i++) {
+        const item = v[i]
+        const prev = next[i]
+        if (item && typeof item === "object" && !Array.isArray(item)) {
+          if (!Object.keys(item).length && prev !== undefined) continue
+          next[i] = mergeV5Value(prev && typeof prev === "object" && !Array.isArray(prev) ? prev : {}, item)
+        } else if (typeof item === "string") next[i] = typeof prev === "string" && prev ? (item.startsWith(prev) ? item : prev + item) : item
+        else next[i] = item
+      }
+      dst[k] = next
+    } else dst[k] = v
   }
   return dst
 }
