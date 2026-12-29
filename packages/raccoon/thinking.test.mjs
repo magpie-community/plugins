@@ -518,3 +518,122 @@ test("objectParams leaves a body whose tools all name a type as it was", () => {
   expect(objectParams({ messages: [] })).toBe(false)
   expect(objectParams(null)).toBe(false)
 })
+
+// plugins#3066: a tool whose parameters recurse through $refs (a Gmail draft's
+// MIME parts) is refused before generation — 400 "tools[60].***.parameters
+// contains cyclic $ref" — and one such tool failed the whole turn. The
+// recursion is cut where the vendor's client stops it, and the request asked
+// once more with every other tool as the host sent it.
+test("a tool schema that recurses is cut and the request asked once more", async () => {
+  const ref = "#/$defs/GmailMessagePartRequest"
+  const draft = {
+    type: "function",
+    function: {
+      name: "update_draft",
+      parameters: {
+        type: "object",
+        required: ["draft_id"],
+        properties: {
+          draft_id: { type: "string" },
+          payload: { anyOf: [{ $ref: ref }, { type: "null" }] },
+        },
+        $defs: {
+          GmailMessagePartRequest: {
+            type: "object",
+            required: ["mime_type"],
+            properties: {
+              mime_type: { type: "string" },
+              parts: { anyOf: [{ type: "array", items: { $ref: ref } }, { type: "null" }] },
+            },
+          },
+        },
+      },
+    },
+  }
+  const plain = {
+    type: "function",
+    function: { name: "read_file", parameters: { type: "object", properties: { path: { type: "string" } } } },
+  }
+  const bodies = []
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const u = new URL(req.url)
+      if (u.pathname.endsWith("/model_catalog")) {
+        return Response.json({ code: 0, data: { categories: [{ type: "chat", models: [{ name: "sn-qwen4-max" }] }] } })
+      }
+      if (u.pathname.endsWith("/chat/completions")) {
+        bodies.push(await req.json())
+        if (bodies.length === 1) {
+          return Response.json({ error: { message: "tools[1].***.parameters contains cyclic $ref" } }, { status: 400 })
+        }
+        return Response.json({ choices: [{ message: { content: "ok" } }] })
+      }
+      return new Response("{}", { status: 404 })
+    },
+  })
+  const prev = process.env.RACCOON_MAIN_SITE_URL
+  process.env.RACCOON_MAIN_SITE_URL = `http://127.0.0.1:${server.port}`
+  try {
+    const loaded = await loaderFor()
+    const res = await loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({
+        model: "sn-qwen4-max",
+        messages: [{ role: "user", content: "Reply OK." }],
+        tools: [plain, draft],
+      }),
+    })
+    expect(res.status).toBe(200)
+    expect(bodies).toHaveLength(2)
+    expect(bodies[0].tools[1]).toEqual(draft)
+    const cut = bodies[1].tools[1].function.parameters
+    expect(JSON.stringify(cut)).not.toContain("$ref")
+    expect(cut.properties.draft_id).toEqual({ type: "string" })
+    expect(cut.properties.payload.anyOf[1]).toEqual({ type: "null" })
+    expect(bodies[1].tools[0]).toEqual(plain)
+  } finally {
+    server.stop(true)
+    if (prev === undefined) delete process.env.RACCOON_MAIN_SITE_URL
+    else process.env.RACCOON_MAIN_SITE_URL = prev
+  }
+})
+
+test("a 400 that isn't about a cyclic $ref goes on without a second ask", async () => {
+  const bodies = []
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const u = new URL(req.url)
+      if (u.pathname.endsWith("/model_catalog")) {
+        return Response.json({ code: 0, data: { categories: [{ type: "chat", models: [{ name: "sn-qwen4-max" }] }] } })
+      }
+      if (u.pathname.endsWith("/chat/completions")) {
+        bodies.push(await req.json())
+        return Response.json({ error: { message: "the request's content was refused" } }, { status: 400 })
+      }
+      return new Response("{}", { status: 404 })
+    },
+  })
+  const prev = process.env.RACCOON_MAIN_SITE_URL
+  process.env.RACCOON_MAIN_SITE_URL = `http://127.0.0.1:${server.port}`
+  try {
+    const loaded = await loaderFor()
+    const res = await loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({
+        model: "sn-qwen4-max",
+        messages: [{ role: "user", content: "Reply OK." }],
+        tools: [{ type: "function", function: { name: "read_file", parameters: { type: "object", properties: {} } } }],
+      }),
+    })
+    expect(res.status).toBe(400)
+    expect(bodies).toHaveLength(1)
+  } finally {
+    server.stop(true)
+    if (prev === undefined) delete process.env.RACCOON_MAIN_SITE_URL
+    else process.env.RACCOON_MAIN_SITE_URL = prev
+  }
+})

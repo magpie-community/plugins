@@ -886,6 +886,73 @@ function objectParams(body) {
   return changed
 }
 
+// A tool schema whose $refs lead back into themselves is refused before
+// generation: 400 "tools[60].***.parameters contains cyclic $ref" (plugins#3066,
+// a Gmail draft tool's recursive MIME parts). One such tool fails the whole turn
+// though every other tool is usable, so the recursion is cut where the vendor's
+// own client stops it and the request asked once more. Only a tool that really
+// carries a cycle is rewritten; a schema without one, and every other tool in
+// the body, goes out as it came.
+const CYCLE_DEPTH = 4
+
+// refAt resolves a local JSON pointer ("#/$defs/X") inside root.
+function refAt(root, ref) {
+  if (typeof ref !== "string" || !ref.startsWith("#/")) return null
+  let cur = root
+  for (const raw of ref.slice(2).split("/")) {
+    const key = decodeURIComponent(raw).replace(/~1/g, "/").replace(/~0/g, "~")
+    if (!cur || typeof cur !== "object" || !Object.hasOwn(cur, key)) return null
+    cur = cur[key]
+  }
+  return cur && typeof cur === "object" ? cur : null
+}
+
+// cyclicAt says whether node's $refs lead back to one already open above it.
+function cyclicAt(node, root, open = []) {
+  if (Array.isArray(node)) return node.some((x) => cyclicAt(x, root, open))
+  if (!node || typeof node !== "object") return false
+  const ref = typeof node.$ref === "string" ? node.$ref : ""
+  if (ref) {
+    if (open.includes(ref)) return true
+    const target = refAt(root, ref)
+    return target ? cyclicAt(target, root, [...open, ref]) : false
+  }
+  return Object.values(node).some((v) => cyclicAt(v, root, open))
+}
+
+// unroll expands node's $refs, cutting the chain after hops expansions with an
+// object where it would otherwise go on for ever.
+function unroll(node, root, hops = 0) {
+  if (Array.isArray(node)) return node.map((v) => unroll(v, root, hops))
+  if (!node || typeof node !== "object") return node
+  const ref = typeof node.$ref === "string" ? node.$ref : ""
+  if (ref) {
+    const target = refAt(root, ref)
+    if (!target) return node
+    if (hops >= CYCLE_DEPTH) return { type: "object" }
+    const { $ref: _ref, ...rest } = node
+    return { ...unroll(target, root, hops + 1), ...rest }
+  }
+  const out = {}
+  for (const [key, value] of Object.entries(node)) out[key] = unroll(value, root, hops)
+  return out
+}
+
+// uncycleTools cuts the recursion of every tool schema that carries one.
+// Returns whether the body changed.
+function uncycleTools(body) {
+  if (!body || typeof body !== "object" || !Array.isArray(body.tools)) return false
+  let changed = false
+  for (const tool of body.tools) {
+    const fn = tool && typeof tool === "object" ? tool.function : null
+    const p = fn && typeof fn === "object" ? fn.parameters : undefined
+    if (!p || typeof p !== "object" || Array.isArray(p) || !cyclicAt(p, p)) continue
+    fn.parameters = unroll(p, p)
+    changed = true
+  }
+  return changed
+}
+
 // applyThinkingLevel rewrites a request body for the vendor: the level is set for
 // the effort asked for, and the effort name never goes out — the vendor reads it
 // as a different knob and thinks measurably less when it sees one, so once the
@@ -2660,6 +2727,16 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
             }
 
             let res = await sendOnce(a)
+            // one tool whose schema recurses fails the turn before it is
+            // generated (plugins#3066): the recursion is cut and the request
+            // asked once more, with every other tool as the host sent it
+            if (chatPath && res.status === 400 && Array.isArray(parsedBody?.tools)) {
+              const said = await res.clone().text().catch(() => "")
+              if (/cyclic \$ref/i.test(said) && uncycleTools(parsedBody)) {
+                bodyText = JSON.stringify(parsedBody)
+                res = await sendOnce(a)
+              }
+            }
             if (res.status === 401 && a.refresh && a.source !== "desktop") {
               try {
                 const retryAuth = await currentAuth(client, a, true, { getAuth })
