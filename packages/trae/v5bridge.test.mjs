@@ -4,7 +4,7 @@
 import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
 import { createDecipheriv } from "node:crypto"
-import { fakeTrae, json, signedIn } from "./fake.mjs"
+import { fakeTrae, json, signedIn, sse as v3sse } from "./fake.mjs"
 import { TraeCNAuthPlugin } from "./index.mjs"
 import * as bridge from "./v5bridge.mjs"
 
@@ -781,3 +781,65 @@ test("a preset's v5 request is the template's, and an enterprise's name is no al
   // seat's presets there, and its fallback the billing host)
   expect(ask({}, { host: "https://console.example" }).url).toBe("https://console.example/api/agent/v5/generate")
 })
+
+// plugins#3086: since 2026-12-29 v5 turns some enterprise seats' tokens away
+// (401, code 1001) while the console reads their allowance with the same token
+// and its llm_utils_chat answers their presets
+const SIGNED_OUT = { code: 1001, message: "We're sorry, but we are not able to authenticate you." }
+const CONSOLE3 = "/console/api/agent/v3/llm_utils_chat"
+const QUOTA = "POST /console/trae/gtm/tob/api/v1/config/get_personal_quota"
+const chatPaths = () => f.seen.map((r) => r.path).filter((p) => p.endsWith("/v5/generate") || p.endsWith("/llm_utils_chat"))
+
+test("an enterprise seat's preset v5 turns away as signed out is asked on the console's llm_utils_chat", async () => {
+  const send = await enterpriseSeat([() => json(SIGNED_OUT, 401)])
+  f.route("POST " + CONSOLE3, () => v3sse([["output", { response: "from v3" }], ["done", {}]]))
+  const res = await send({ model: "glm-5.3-flash", messages: HI })
+  expect(res.status).toBe(200)
+  expect(res.headers.get("X-Magpie-Sign-In")).toBe("renewed")
+  expect((await res.json()).choices[0].message.content).toBe("from v3")
+  // the console's v5, then the billing host's, then the console's v3
+  expect([...new Set(chatPaths())]).toEqual([CONSOLE5, "/api/agent/v5/generate", CONSOLE3])
+  // the next request of the model goes where it was answered
+  f.seen.length = 0
+  expect((await send({ model: "glm-5.3-flash", messages: HI })).status).toBe(200)
+  expect(chatPaths()).toEqual([CONSOLE3])
+  // a model that wasn't asked there yet is asked on v5 first
+  f.seen.length = 0
+  expect((await send({ model: "kimi-k3.1-pro", messages: HI })).status).toBe(200)
+  expect(chatPaths()[0]).toBe(CONSOLE5)
+})
+
+test("a seat whose llm_utils_chat stops answering is asked on v5 again", async () => {
+  let v5 = () => json(SIGNED_OUT, 401)
+  const send = await enterpriseSeat([() => v5()])
+  let v3 = () => v3sse([["output", { response: "from v3" }], ["done", {}]])
+  f.route("POST " + CONSOLE3, () => v3())
+  expect((await send({ model: "glm-5.3-flash", messages: HI })).status).toBe(200)
+  v3 = () => json({ code: 5900000, message: "failed" }, 500)
+  v5 = () => answered("from v5")
+  expect((await send({ model: "glm-5.3-flash", messages: HI })).status).not.toBe(200)
+  f.seen.length = 0
+  const res = await send({ model: "glm-5.3-flash", messages: HI })
+  expect((await res.json()).choices[0].message.content).toBe("from v5")
+  expect(chatPaths()).not.toContain(CONSOLE3)
+})
+
+for (const [how, quota, status, signIn] of [
+  ["whose allowance is still read is a 403, not signed out", () => json({ code: 0, message: "success", user_model_quota: {} }), 403, "renewed"],
+  ["whose allowance is refused too is signed out", () => json(SIGNED_OUT, 401), 401, "expired"],
+  ["whose allowance can't be read is signed out, as before", () => json({ message: "oops" }, 500), 401, "expired"],
+]) {
+  test(`an enterprise seat turned away everywhere ${how}`, async () => {
+    const send = await enterpriseSeat([() => json(SIGNED_OUT, 401)])
+    f.route("POST " + CONSOLE3, () => json(SIGNED_OUT, 401))
+    f.route(QUOTA, quota)
+    const res = await send({ model: "glm-5.3-flash", messages: HI })
+    expect(res.status).toBe(status)
+    expect(res.headers.get("X-Magpie-Sign-In")).toBe(signIn)
+    const said = (await res.json()).error.message
+    if (status === 403) {
+      expect(said).toContain("signing in again doesn't help")
+      expect(said).toContain("code 1001")
+    } else expect(said).toContain("sign in again")
+  })
+}

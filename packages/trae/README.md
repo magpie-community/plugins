@@ -922,7 +922,10 @@ The account is marked for a new sign-in in these cases:
 
 - the refresh token is turned away;
 - a request is answered 401, or with a code that means the sign-in lapsed:
-  1001 for both realms, and 20101 for Trae Global.
+  1001 for both realms, and 20101 for Trae Global. An enterprise seat of
+  Trae CN is not marked when its console still reads the seat's allowance
+  with the same token: Trae then refuses the chats, not the sign-in
+  (plugins#3086).
 
 Trae signs other clients out of an account when its token is renewed. The
 IDE may therefore ask you to sign in again after magpie renews.
@@ -932,6 +935,7 @@ IDE may therefore ask you to sign in again after magpie renews.
 | Trae's answer | What the agent gets |
 | --- | --- |
 | 401 / code 1001 (both), 20101 (Global) | 401, and the account is marked for a new sign-in |
+| 401 / code 1001 from v5 for an enterprise seat of Trae CN (0.2.104, plugins#3086) | the same request asked once on the console's `llm_utils_chat`; when that answers, the seat's requests for that model go there first for an hour. When it is turned away too and the console still reads the seat's allowance, a 403 saying Trae refuses the account's chats and that signing in again doesn't help; the account is not marked |
 | code 4008 / 1005 / 4011 (quota, plan, rate limit; both) | 429 |
 | Trae CN's 4008 once the account's credits page, read the same Beijing day, has no pack with credits left (0.2.82, plugins#2765) | 429 with Trae's words, `(code 4008)` and `resets_at` in the error: the next 00:00 Beijing time, when the day's check-in can give credits again. magpie rests the account until then instead of asking it every 15 minutes, and asks it again sooner when a reading finds credits (a check-in, a pack bought) |
 | Trae CN's 4011 from `llm_utils_chat` while the agent task refused the same request with a code of its own (0.2.85) | the task's words and code, as a 502 or Trae's status, saying it was asked of the agent task and that `llm_utils_chat` answers the account 4011 |

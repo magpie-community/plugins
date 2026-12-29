@@ -830,10 +830,9 @@ const taskRefusedRequest = (w, site) =>
 // whose agent task answered instead chats on the task before
 // llm_utils_chat is asked first again
 const V3_HOLD = 60 * 60 * 1000
-// V5_BILLING_HOLD is how long an enterprise seat's preset that the console's
-// v5 refused (5900000) for every function and the billing host answered is
-// asked on the billing host first
-const V5_BILLING_HOLD = 60 * 60 * 1000
+// SEAT_VIA_HOLD is how long an enterprise seat's model that its console's v5
+// refused is asked first where it was answered instead (seatVia)
+const SEAT_VIA_HOLD = 60 * 60 * 1000
 // UPLOAD_WAIT is how long the images of a turn have to go up before the
 // agent task is asked (agentv3.mjs)
 const UPLOAD_WAIT = 30_000
@@ -5463,11 +5462,13 @@ const makePlugin = (site) => async ({ client }) => {
   // its chats go to the task first, and llm_utils_chat is asked again
   // after, in case Trae lets it chat there again.
   const onV3 = new Map()
-  // v5Billed: when a chat seat's preset was last asked on the billing host
-  // after the console's v5 refused it (5900000) for every function, by
-  // account and model (who|base). For V5_BILLING_HOLD from then its asks of
-  // that preset go there first, without asking the console again.
-  const v5Billed = new Map()
+  // seatVia: where a seat that chats on its console was answered after the
+  // console's v5 refused it, by account and model (who|base): "billing", a
+  // preset refused 5900000 for every function and answered by v5's billing
+  // host, or "v3", one whose v5 turned the seat's token away (401, code 1001)
+  // and the console's own llm_utils_chat answered (plugins#3086). For
+  // SEAT_VIA_HOLD from then the model is asked there first.
+  const seatVia = new Map()
   // the chat function whose model list has each model, and the __dev
   // model it names there
   const listedBy = new Map()
@@ -5867,6 +5868,23 @@ const makePlugin = (site) => async ({ client }) => {
     const res = await fetch(url, { method: "POST", headers: ideHeaders(a, site, { Accept: "application/json" }, client), body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) })
     const text = await res.text()
     return { status: res.status, text, v: parseJSON(text) }
+  }
+
+  // seatSignedIn says whether an enterprise seat whose chat was turned away
+  // as signed out (401, code 1001) is signed in after all: its console still
+  // reads the seat's allowance with the same token. Since 2026-12-29 Trae CN
+  // refuses some seats' chats so, freshly signed in too, and signing in again
+  // changes nothing (plugins#3086). false when the console turns the token
+  // away as well, or the read fails: nothing then says the refusal is wrong.
+  const seatSignedIn = async (a) => {
+    if (site.id !== "trae-cn" || !isEnterprise(a, site)) return false
+    try {
+      const r = await post(a, site.hosts.console + site.usage.ent.quota.path, {})
+      const { code } = errorOf(r.v)
+      return r.status === 200 && !!r.v && (!code || String(code) === "0")
+    } catch {
+      return false
+    }
   }
 
   // ownRequest sends a request for one of Trae CN's own JSON pages as the
@@ -6698,12 +6716,19 @@ const makePlugin = (site) => async ({ client }) => {
             // pool, v5's own billing host the login's own credits — and since
             // 2026-12-28 it also refuses presets the console answers
             // (DeepSeek-V4.1-Flash-1017). A preset the console's v5 refuses
-            // for every function is asked on the billing host once, and is
-            // asked there first for V5_BILLING_HOLD from then (v5Billed)
-            const v5key = `${who}|${base}`
-            let v5billing = onConsole(hostOf(a)) && !enterpriseModel(entry) && Date.now() - (v5Billed.get(v5key) ?? -Infinity) < V5_BILLING_HOLD
-            let v5fell = false
-            for (let round = 0; round < 2; round++) {
+            // for every function is asked on the billing host once, and a
+            // model whose v5 turns the seat's token away on the console's
+            // llm_utils_chat once; the one that answers is asked first for
+            // SEAT_VIA_HOLD (seatVia)
+            const viaKey = `${who}|${base}`
+            const kept = onConsole(hostOf(a)) ? seatVia.get(viaKey) : null
+            const via = kept && Date.now() - kept.at < SEAT_VIA_HOLD ? kept.via : ""
+            let v5billing = via === "billing" && !enterpriseModel(entry)
+            let v3only = via === "v3"
+            let fell = ""
+            // the asks above, and the console refusing the seat's chats
+            // (4245), each happen once
+            for (let round = 0; round < 4; round++) {
               const host = hostOf(a)
               let refused = false
               // Trae CN's v5 (v5bridge.mjs) answers as a solo_agent turn: its
@@ -6716,7 +6741,7 @@ const makePlugin = (site) => async ({ client }) => {
               // until the host is known to have v5 (a 404 means it doesn't),
               // the loop asks solo_agent first; a host without v5 then starts
               // over in the order the plugin has always used
-              let v5absent = false
+              let v5absent = v3only
               // the pictures of the turn go up once, before v5 is asked. One
               // that doesn't leaves the model told it can't see them
               let v5ids = null
@@ -6878,10 +6903,7 @@ const makePlugin = (site) => async ({ client }) => {
                 if (dev !== a) shaped.add(who)
                 fnOf.set(who, fn)
                 refusals.delete(who)
-                if (v5on && onConsole(host)) {
-                  if (v5fell) v5Billed.set(v5key, Date.now())
-                  else if (!v5billing) v5Billed.delete(v5key)
-                }
+                if (fell && onConsole(host)) seatVia.set(viaKey, { via: fell, at: Date.now() })
                 const cut = enterpriseModel(entry) ? TRAE_CUT : 0
                 const answer = done ? held : chain(held, it)
                 const got = traeDebug() ? debugEnd(rid, answer, sent.max_tokens || 0, cut) : answer
@@ -6971,15 +6993,23 @@ const makePlugin = (site) => async ({ client }) => {
               }
               // the console's v5 refused this preset for every function: the
               // billing host may still answer it
-              if (!refused && !v5billing && why && String(why.code) === "5900000" && onConsole(host) && !enterpriseModel(entry)) {
+              if (!refused && !v5billing && !v5absent && why && String(why.code) === "5900000" && onConsole(host) && !enterpriseModel(entry)) {
                 v5billing = true
-                v5fell = true
+                fell = "billing"
                 continue
               }
-              // the billing host didn't answer this preset either: the console
-              // is asked first again next time
-              if (v5billing) v5Billed.delete(v5key)
+              // v5 turned the seat's token away, on the console or on the
+              // billing host: the console's llm_utils_chat may still take it
+              if (!refused && !v5absent && why && last.status === 401 && onConsole(host)) {
+                v3only = true
+                fell = "v3"
+                continue
+              }
+              // where it was answered before didn't answer now: the console's
+              // v5 is asked first again next time
+              seatVia.delete(viaKey)
               if (!refused) break
+              v3only = false
               consoleRefused.add(who)
               a = { ...a, consoleChat: false }
               await save(toAuth(a, site))
@@ -6995,7 +7025,12 @@ const makePlugin = (site) => async ({ client }) => {
                 return out
               }
             }
-            if (why?.plan != null && last.status !== 401) {
+            if (why && last.status === 401 && await seatSignedIn(a)) {
+              // a 403, not a 401: the seat's sign-in is good, so it isn't
+              // marked for a new one, and a gateway asks its next account
+              last = errorResponse(403, `${site.realm} refuses this enterprise account's chats: ${why.message || statusLine(why.status)} (code ${why.code || why.status}); its sign-in still works, as its usage is read, so signing in again doesn't help; ${await askedOf(a, base, entry, [...new Set(tried)], why.host)}`, "renewed")
+            }
+            else if (why?.plan != null && last.status !== 401) {
               // the model this plan doesn't have: kept out of this account's
               // list from now on, and the answer says which plans have it
               // and which models this one does
