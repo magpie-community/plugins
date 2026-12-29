@@ -329,6 +329,23 @@ test("DeferExecuteTool nested arrays sent as sparse index-aligned diffs merge wi
   })
 })
 
+test("an array inside an array is a sparse diff too, and a value that isn't text is kept", async () => {
+  const tools = [{ type: "function", function: { name: "plot", parameters: { type: "object", properties: { rows: { type: "array" } } } } }]
+  const ev = await collect(sse([
+    ...[
+      { params: { rows: [["na"]], sizes: [1], on: true } },
+      { params: { rows: [["me", "a"]], sizes: [null, 2] } },
+      { params: { rows: [[], ["b"]] } },
+      { params: { rows: [[], ["", { deep: ["c"] }]], on: null } },
+      { params: { rows: [{}, ["", { deep: ["", "d"] }]] }, toolName: "plot" },
+    ].map((p) => ["tool_call_delta", { tool_call_id: "tc1", tool_name: "DeferExecuteTool", arguments_delta: JSON.stringify(p) }]),
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), ask({ tools }), { req: { tools }, tools })
+  const [call] = ev.find((e) => e.event === "output" && e.data.tool_calls).data.tool_calls
+  expect(call.function.name).toBe("plot")
+  expect(JSON.parse(call.function.arguments)).toEqual({ rows: [["name", "a"], ["b", { deep: ["c", "d"] }]], sizes: [1, 2], on: true })
+})
+
 test("a call to a tool that isn't declared is never run as one with a similar name", async () => {
   const tools = [{ type: "function", function: { name: "kill_bash", parameters: { type: "object", properties: {} } } }]
   const ev = await collect(sse([
