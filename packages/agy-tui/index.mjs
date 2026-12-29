@@ -97,11 +97,11 @@ const RESTART_NOTE = "A notice that your subagents and background tasks have bee
 function sessionInstructions(withTools, pdfDir, noticeNote) {
   if (!withTools) {
     return pdfDir
-      ? `Answer in text. Every tool is turned off in this session except read_file, which is enabled only to read the attached PDF files under ${pdfDir}. Read any attached PDF with read_file before answering.`
+      ? `Answer in text. Every tool is turned off in this session except read_file, which is enabled only to read the attached document files under ${pdfDir}. Read any attached document with read_file before answering.`
       : INSTRUCTIONS
   }
   const own = pdfDir
-    ? `agy's own tools are turned off in this session except read_file, which is enabled only to read the attached PDF files under ${pdfDir}. Read any attached PDF with read_file before answering.`
+    ? `agy's own tools are turned off in this session except read_file, which is enabled only to read the attached document files under ${pdfDir}. Read any attached document with read_file before answering.`
     : "agy's own tools are turned off in this session."
   return [own, TOOL_INSTRUCTIONS, ...(noticeNote ? [RESTART_NOTE] : [])].join(" ")
 }
@@ -1007,15 +1007,55 @@ export const MEDIA_TYPES = {
 }
 const SAME_TYPE = { "image/jpg": "image/jpeg", "image/tif": "image/tiff", "video/avi": "video/x-msvideo", "video/msvideo": "video/x-msvideo", "video/mov": "video/quicktime" }
 export const PDF_TYPE = "application/pdf"
+export const OFFICE_TYPES = {
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+  "application/msword": "doc",
+  "application/vnd.ms-excel": "xls",
+  "application/vnd.ms-powerpoint": "ppt",
+  "application/vnd.oasis.opendocument.text": "odt",
+  "application/vnd.oasis.opendocument.spreadsheet": "ods",
+  "application/vnd.oasis.opendocument.presentation": "odp",
+}
+const OFFICE_LABELS = {
+  docx: "Word document",
+  doc: "Word document",
+  odt: "OpenDocument text file",
+  xlsx: "Excel spreadsheet",
+  xls: "Excel spreadsheet",
+  ods: "OpenDocument spreadsheet",
+  pptx: "PowerPoint presentation",
+  ppt: "PowerPoint presentation",
+  odp: "OpenDocument presentation",
+}
+const ZIP_OFFICE_EXTS = new Set(["docx", "xlsx", "pptx", "odt", "ods", "odp"])
+const OLE_OFFICE_EXTS = new Set(["doc", "xls", "ppt"])
+const OLE_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])
 const MB = 1024 * 1024
 export const PDF_MAX_BYTES = 20 * MB
 export const PDF_MAX_COUNT = 10
-const isPdfType = (type) => String(type ?? "").split(";")[0].trim().toLowerCase() === PDF_TYPE
-const maxBytes = (type) => (isPdfType(type) ? PDF_MAX_BYTES : (type.startsWith("video/") ? 50 : 10) * MB)
-const kindOf = (type) => (isPdfType(type) ? "pdf" : type.startsWith("video/") ? "video" : "image")
+const normType = (type) => String(type ?? "").split(";")[0].trim().toLowerCase()
+const isPdfType = (type) => normType(type) === PDF_TYPE
+const isOfficeType = (type) => Object.hasOwn(OFFICE_TYPES, normType(type))
+const isStagedDocType = (type) => isPdfType(type) || isOfficeType(type)
+const stagedExtOf = (type) => (isPdfType(type) ? "pdf" : OFFICE_TYPES[normType(type)])
+const maxBytes = (type) => (isStagedDocType(type) ? PDF_MAX_BYTES : (type.startsWith("video/") ? 50 : 10) * MB)
+const kindOf = (type) => (isPdfType(type) ? "pdf" : isOfficeType(type) ? "office" : type.startsWith("video/") ? "video" : "image")
 const TAKES = "agy's prompt attaches images (PNG, JPEG, GIF, WebP, BMP, TIFF, SVG) and videos (MP4, MOV, WebM, AVI) only"
 const sanitizePdfName = (name) => path.basename(String(name ?? "")).replace(/[\x00-\x1f\x7f[\]"'`\\]/g, "").replace(/\s+/g, " ").trim().slice(0, 80)
 const isValidPdfBytes = (data) => Buffer.isBuffer(data) && data.length >= 5 && data.subarray(0, 1024).includes("%PDF-")
+function isValidOfficeBytes(type, data) {
+  if (!Buffer.isBuffer(data)) return false
+  const ext = OFFICE_TYPES[normType(type)]
+  if (ZIP_OFFICE_EXTS.has(ext)) {
+    return data.length >= 4 && data[0] === 0x50 && data[1] === 0x4b && data[2] === 0x03 && data[3] === 0x04
+  }
+  if (OLE_OFFICE_EXTS.has(ext)) {
+    return data.length >= 8 && data.subarray(0, 8).equals(OLE_MAGIC)
+  }
+  return false
+}
 // where an image or a video sat in the conversation, in the text pasted
 // with it
 const mediaMark = (kind, n) => `[${kind === "video" ? "Video" : "Image"} ${n}]`
@@ -1042,26 +1082,31 @@ function named(type) {
 }
 
 // mediaOf is a data: URL's image, video, or (when allowPdf is set, for file
-// parts) PDF, or a refusal: agy is given a file, so a link elsewhere would
-// have to be fetched for it.
+// parts) PDF/Office document, or a refusal: agy is given a file, so a link
+// elsewhere would have to be fetched for it.
 function mediaOf(url, mediaType, { allowPdf = false, filename = "" } = {}) {
   const m = /^data:([^;,]*)((?:;[^;,]*)*),(.*)$/s.exec(String(url ?? ""))
   if (!m) throw unfit(`agy-tui takes images and videos sent inline (a data: URL), not a link to one`)
   let type = (m[1].trim() || String(mediaType ?? "").trim()).split(";")[0].trim().toLowerCase()
   type = SAME_TYPE[type] ?? type
-  const pdf = allowPdf && type === PDF_TYPE
-  if (!pdf && !MEDIA_TYPES[type]) throw unfit(`${TAKES}; the message has ${named(type)}`)
+  const pdf = allowPdf && isPdfType(type)
+  const office = allowPdf && isOfficeType(type)
+  const doc = pdf || office
+  if (!doc && !MEDIA_TYPES[type]) throw unfit(`${TAKES}; the message has ${named(type)}`)
   const base64 = /;base64$/i.test(m[2])
+  const label = pdf ? "PDF" : office ? "Office document" : kindOf(type)
+  const article = pdf ? "a PDF" : office ? "an Office document" : kindOf(type) === "video" ? "a video" : "an image"
   let data
   try {
     data = base64 ? Buffer.from(m[3], "base64") : Buffer.from(decodeURIComponent(m[3]), "utf8")
   } catch {
-    throw refuse(`the message has ${pdf ? "a PDF" : kindOf(type) === "video" ? "a video" : "an image"} that can't be read`)
+    throw refuse(`the message has ${article} that can't be read`)
   }
-  if (!data.length) throw refuse(`the message has an empty ${pdf ? "PDF" : kindOf(type)}`)
+  if (!data.length) throw refuse(`the message has an empty ${label}`)
   if (pdf && !isValidPdfBytes(data)) throw refuse("the message has a PDF that can't be read")
-  if (data.length > maxBytes(type)) throw unfit(`${pdf ? "a PDF" : kindOf(type) === "video" ? "a video" : "an image"} is ${Math.ceil(data.length / MB)} MB; agy ${pdf ? "takes" : "attaches"} up to ${maxBytes(type) / MB} MB of one`)
-  return pdf ? { type, data, hash: createHash("sha256").update(data).digest("hex"), filename: sanitizePdfName(filename) } : { type, data }
+  if (office && !isValidOfficeBytes(type, data)) throw refuse("the message has an Office document that can't be read")
+  if (data.length > maxBytes(type)) throw unfit(`${article} is ${Math.ceil(data.length / MB)} MB; agy ${doc ? "takes" : "attaches"} up to ${maxBytes(type) / MB} MB of one`)
+  return doc ? { type, ext: stagedExtOf(type), data, hash: createHash("sha256").update(data).digest("hex"), filename: sanitizePdfName(filename) } : { type, data }
 }
 
 // the type agy gives a file of this name, as mimeTypeFromPath does
@@ -1069,6 +1114,8 @@ function typeByName(name) {
   const ext = path.extname(String(name ?? "")).slice(1).toLowerCase()
   if (!ext) return undefined
   if (ext === "pdf") return PDF_TYPE
+  const officeMime = Object.keys(OFFICE_TYPES).find((t) => OFFICE_TYPES[t] === ext)
+  if (officeMime) return officeMime
   return { jpeg: "image/jpeg", tif: "image/tiff" }[ext] ?? Object.keys(MEDIA_TYPES).find((t) => MEDIA_TYPES[t] === ext)
 }
 
@@ -1084,35 +1131,54 @@ function fileOf(part) {
   }
   if (src.startsWith("data:")) return mediaOf(src, type, { allowPdf: true, filename })
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(src)) {
-    if (type !== PDF_TYPE && !MEDIA_TYPES[SAME_TYPE[type] ?? type]) throw unfit(`${TAKES}; the message has ${named(type)}`)
-    if (type === PDF_TYPE) throw unfit(`agy-tui takes PDFs sent inline (base64 data: URL), not a link to one`)
+    if (!isStagedDocType(type) && !MEDIA_TYPES[SAME_TYPE[type] ?? type]) throw unfit(`${TAKES}; the message has ${named(type)}`)
+    if (isPdfType(type)) throw unfit(`agy-tui takes PDFs sent inline (base64 data: URL), not a link to one`)
+    if (isOfficeType(type)) throw unfit(`agy-tui takes Office documents sent inline (base64 data: URL), not a link to one`)
     return mediaOf(src)
   }
   return mediaOf(`data:${type};base64,${src}`, type, { allowPdf: true, filename })
 }
 
-// isPdfPart identifies a PDF file part from metadata/header alone, without
-// decoding base64 or validating bytes, so older turns' malformed/oversized/
-// URL-only PDFs can be skipped cleanly in earlierMedia without poisoning
-// future turns or wasting CPU.
-function isPdfPart(part) {
-  if (!part || (part.type !== "file" && part.type !== "input_file")) return false
+// stagedDocKindOf identifies a PDF or Office file part from metadata/header
+// alone, without decoding base64 or validating bytes, so older turns'
+// malformed/oversized/URL-only documents can be skipped cleanly in
+// earlierMedia without poisoning future turns or wasting CPU.
+function stagedDocKindOf(part) {
+  if (!part || (part.type !== "file" && part.type !== "input_file")) return null
   const f = part.type === "input_file" ? part : part.file ?? part
-  const declared = String(f.mediaType ?? f.media_type ?? f.mime_type ?? typeByName(f.filename) ?? "").split(";")[0].trim().toLowerCase()
-  if (declared === PDF_TYPE) return true
+  const declared = normType(f.mediaType ?? f.media_type ?? f.mime_type ?? typeByName(f.filename) ?? "")
+  if (isPdfType(declared)) return "pdf"
+  if (isOfficeType(declared)) return "office"
   const src = f.file_data ?? f.data ?? f.file_url ?? f.url
-  return typeof src === "string" && /^data:\s*application\/pdf(?:\s*[;,]|$)/i.test(src.trim())
+  if (typeof src === "string") {
+    const dm = /^data:\s*([^;,\s]+)/i.exec(src.trim())
+    if (dm) {
+      const dataType = normType(dm[1])
+      if (isPdfType(dataType)) return "pdf"
+      if (isOfficeType(dataType)) return "office"
+    }
+  }
+  return null
 }
 
-function hasCurrentPdf(messages) {
-  if (!Array.isArray(messages)) return false
+function currentStagedDocKind(messages) {
+  if (!Array.isArray(messages)) return null
   const last = messages.findLastIndex((m) => m?.role === "assistant")
+  let sawPdf = false
+  let sawOffice = false
   for (let i = last + 1; i < messages.length; i++) {
     const m = messages[i]
     if (m?.role !== "user" && m?.role !== "tool") continue
-    if (Array.isArray(m.content) && m.content.some(isPdfPart)) return true
+    if (!Array.isArray(m.content)) continue
+    for (const part of m.content) {
+      const k = stagedDocKindOf(part)
+      if (k === "pdf") sawPdf = true
+      else if (k === "office") sawOffice = true
+    }
   }
-  return false
+  if (sawOffice && !sawPdf) return "office"
+  if (sawPdf) return "pdf"
+  return null
 }
 
 // mediaPart is the image or video a message's part is, or null for a part
@@ -1184,11 +1250,13 @@ export function earlierMedia(messages) {
   for (let i = last; i >= 0; i--) {
     const parts = Array.isArray(messages[i]?.content) ? messages[i].content : []
     for (let j = Math.min(parts.length, i === last ? end : Infinity) - 1; j >= 0; j--) {
-      // Older turns' PDFs are always skipped by metadata alone (never decoded
-      // or re-staged), so a malformed, oversized, or URL-only PDF in an
-      // earlier turn never poisons later turns and read_file stays least-privilege.
-      if (isPdfPart(parts[j])) {
-        skip.set(parts[j], "PDF")
+      // Older turns' PDFs and Office documents are always skipped by metadata
+      // alone (never decoded or re-staged), so a malformed, oversized, or
+      // URL-only document in an earlier turn never poisons later turns and
+      // read_file stays least-privilege.
+      const earlierDoc = stagedDocKindOf(parts[j])
+      if (earlierDoc) {
+        skip.set(parts[j], earlierDoc === "pdf" ? "PDF" : "Office document")
         continue
       }
       let m
@@ -1199,8 +1267,8 @@ export function earlierMedia(messages) {
         continue
       }
       if (!m) continue
-      if (kindOf(m.type) === "pdf") {
-        skip.set(parts[j], "PDF")
+      if (kindOf(m.type) === "pdf" || kindOf(m.type) === "office") {
+        skip.set(parts[j], kindOf(m.type) === "pdf" ? "PDF" : "Office document")
         continue
       }
       if (!full && n < RECENT_MEDIA && size + m.data.length <= RECENT_MEDIA_BYTES) {
@@ -1227,16 +1295,20 @@ function partsOf(content, media, { allowPdf = true } = {}) {
   if (!Array.isArray(content)) return ""
   const out = []
   const add = (m) => {
-    if (kindOf(m.type) === "pdf") {
-      if (!allowPdf) throw unfit(`${TAKES}; the message has a PDF`)
-      if (media.pdfs.length >= PDF_MAX_COUNT) throw unfit(`too many PDFs in one message (max ${PDF_MAX_COUNT})`)
+    const k = kindOf(m.type)
+    if (k === "pdf" || k === "office") {
+      if (!allowPdf) throw unfit(`${TAKES}; the message has ${k === "pdf" ? "a PDF" : named(m.type)}`)
+      if (media.pdfs.length >= PDF_MAX_COUNT) {
+        const hasOffice = k === "office" || media.pdfs.some((d) => kindOf(d.type) === "office")
+        throw unfit(`too many ${hasOffice ? "documents" : "PDFs"} in one message (max ${PDF_MAX_COUNT})`)
+      }
       const placeholder = `__MAGPIE_PDF_${media.pdfNonce}_${media.pdfs.length}__`
       media.pdfs.push({ ...m, placeholder })
       out.push(placeholder)
       return
     }
     media.push(m)
-    out.push(mediaMark(kindOf(m.type), media.filter((x) => kindOf(x.type) === kindOf(m.type)).length))
+    out.push(mediaMark(k, media.filter((x) => kindOf(x.type) === k).length))
   }
   for (const part of content) {
     const type = part?.type
@@ -1515,15 +1587,16 @@ export function seedSteps(messages, budget = INPUT_BUDGET) {
   const typed = users(newest.text)
   const prompt = typed.pop()
   for (const text of typed) steps.push({ role: "user", text })
-  // Never write internal PDF placeholders into the persisted conversation DB:
-  // stagePdfs() prepends the real staged paths into `prompt` for any PDF whose
-  // placeholder landed in an earlier chunked step.
+  // Never write internal document placeholders into the persisted conversation DB:
+  // stagePdfs() prepends the real staged paths into `prompt` for any PDF/Office
+  // file whose placeholder landed in an earlier chunked step.
   if (media.pdfs.length) {
     for (const step of steps) {
       if (typeof step.text !== "string") continue
-      for (const pdf of media.pdfs) {
-        if (step.text.includes(pdf.placeholder)) {
-          step.text = step.text.replaceAll(pdf.placeholder, () => "[an attached PDF, provided in the current message]")
+      for (const doc of media.pdfs) {
+        if (step.text.includes(doc.placeholder)) {
+          const what = kindOf(doc.type) === "pdf" ? "PDF" : "document"
+          step.text = step.text.replaceAll(doc.placeholder, () => `[an attached ${what}, provided in the current message]`)
         }
       }
     }
@@ -1557,9 +1630,9 @@ export function writeMedia(dir, media) {
   })
 }
 
-// stagePdfs writes a turn's PDFs atomically into dir as <sha256>.pdf (never
-// following symlinks) and replaces each placeholder in prompt with an
-// explicit read_file instruction pointing at the staged file.
+// stagePdfs writes a turn's PDF and Office documents atomically into dir as
+// <sha256>.<ext> (never following symlinks) and replaces each placeholder in
+// prompt with an explicit read_file instruction pointing at the staged file.
 export function stagePdfs(dir, pdfs, prompt) {
   if (!pdfs?.length) return prompt
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -1570,17 +1643,21 @@ export function stagePdfs(dir, pdfs, prompt) {
   const realDir = fs.realpathSync(dir)
   let out = prompt
   const extra = []
-  for (const pdf of pdfs) {
-    const file = path.join(realDir, `${pdf.hash}.pdf`)
+  for (const doc of pdfs) {
+    const ext = doc.ext ?? stagedExtOf(doc.type)
+    if (!/^[0-9a-f]{64}$/.test(String(doc.hash ?? "")) || (ext !== "pdf" && !Object.hasOwn(OFFICE_LABELS, ext))) {
+      throw new Error("invalid staged document metadata")
+    }
+    const file = path.join(realDir, `${doc.hash}.${ext}`)
     if (fs.existsSync(file)) {
       const st = fs.lstatSync(file)
-      if (st.isSymbolicLink() || !st.isFile()) throw new Error("staged PDF path is not a regular file")
+      if (st.isSymbolicLink() || !st.isFile()) throw new Error("staged document path is not a regular file")
     } else {
       const part = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.part`
       let fd
       try {
         fd = fs.openSync(part, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600)
-        fs.writeFileSync(fd, pdf.data)
+        fs.writeFileSync(fd, doc.data)
         fs.closeSync(fd)
         fd = undefined
         fs.renameSync(part, file)
@@ -1590,10 +1667,11 @@ export function stagePdfs(dir, pdfs, prompt) {
         throw err
       }
     }
-    const label = pdf.filename ? ` (${pdf.filename})` : ""
-    const note = `[The user attached a PDF${label}: ${file}. Read it with read_file before answering.]`
-    if (pdf.placeholder && out.includes(pdf.placeholder)) {
-      out = out.replaceAll(pdf.placeholder, () => note)
+    const label = doc.filename ? ` (${doc.filename})` : ""
+    const kindText = ext === "pdf" ? "a PDF" : `a${/^[aeiou]/i.test(OFFICE_LABELS[ext]) ? "n" : ""} ${OFFICE_LABELS[ext]}`
+    const note = `[The user attached ${kindText}${label}: ${file}. Read it with read_file before answering.]`
+    if (doc.placeholder && out.includes(doc.placeholder)) {
+      out = out.replaceAll(doc.placeholder, () => note)
     } else {
       extra.push(note)
     }
@@ -7189,15 +7267,19 @@ export async function handle(home, input, init = {}) {
     const start = async (c) => {
       const { prompt, media, pdfs = [] } = c ?? paste
       // agy attaches a video for any model, but only Gemini's see one;
-      // similarly only Gemini models accept read_file's multimodal PDF return
+      // similarly only Gemini models accept read_file's multimodal document return
       if (media.some((m) => kindOf(m.type) === "video") && !/^gemini-/.test(model)) throw unfit(`${model || "this model"} takes no video; a Gemini model does`)
-      if (pdfs.length && !/^gemini-/.test(model)) throw unfit(`${model || "this model"} takes no PDF; a Gemini model does`)
+      if (pdfs.length && !/^gemini-/.test(model)) {
+        const onlyOffice = pdfs.every((d) => kindOf(d.type) === "office")
+        throw unfit(`${model || "this model"} takes no ${onlyOffice ? "Office documents" : "PDF"}; a Gemini model does`)
+      }
       return startTurn({ agy, home, model: agyModel, prompt, media, pdfs, tools, signal, conversation: c?.id ?? null, place: c?.place ?? null, cleared: c?.cleared ?? 0, messages, scope })
     }
-    // Reject non-Gemini PDF requests before carriedOn()/rebuild() can consume
-    // a kept session checkpoint or write a seeded conversation store.
-    if (!/^gemini-/.test(model) && hasCurrentPdf(messages)) {
-      throw unfit(`${model || "this model"} takes no PDF; a Gemini model does`)
+    // Reject non-Gemini PDF/Office requests before carriedOn()/rebuild() can
+    // consume a kept session checkpoint or write a seeded conversation store.
+    const currentDoc = !/^gemini-/.test(model) ? currentStagedDocKind(messages) : null
+    if (currentDoc) {
+      throw unfit(`${model || "this model"} takes no ${currentDoc === "office" ? "Office documents" : "PDF"}; a Gemini model does`)
     }
     // Local state is an optimization. A different worker can start from
     // the request history alone, even if agy has lost a retained session.
@@ -7247,8 +7329,8 @@ export function modelEntry(m, env = process.env) {
     // (lijiho96940561 on X, dsh)
     ...(m.variants?.length ? { reasoning: true } : {}),
     // Gemini's and Claude's see the images agy attaches, as agy-cli says,
-    // and Gemini's the videos and staged PDFs too
-    ...(/^(?:gemini-|claude-)/.test(m.id) ? { attachment: true, input: { text: true, image: true, video: m.id.startsWith("gemini-"), audio: false, pdf: m.id.startsWith("gemini-") }, output: { text: true } } : {}),
+    // and Gemini's the videos and staged PDF/Office documents too
+    ...(/^(?:gemini-|claude-)/.test(m.id) ? { attachment: true, input: { text: true, image: true, video: m.id.startsWith("gemini-"), audio: false, pdf: m.id.startsWith("gemini-"), office: m.id.startsWith("gemini-") }, output: { text: true } } : {}),
   }
   return {
     id: m.id,

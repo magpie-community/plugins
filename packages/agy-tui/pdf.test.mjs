@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url"
 import {
   AGY_DENIED,
   AGY_DENIED_WITH_PDF,
+  OFFICE_TYPES,
   PDF_MAX_BYTES,
   PDF_MAX_COUNT,
   PDF_TYPE,
@@ -362,13 +363,13 @@ describe.skipIf(isWin)("handle() end-to-end PDF staging and least-privilege perm
     // fake-tui-helper invokes the PreToolUse hook with run_command: must still be denied!
     expect(recPdf.hook[0].decision).toBe("deny")
     expect(recPdf.hooks).toContain(`--pdf-dir=${expectedAtt}`)
-    expect(recPdf.agentsMd).toContain(`except read_file, which is enabled only to read the attached PDF files under ${expectedAtt}`)
+    expect(recPdf.agentsMd).toContain(`except read_file, which is enabled only to read the attached document files under ${expectedAtt}`)
     const replyPdf = await resPdf.json()
     expect(replyPdf.choices[0].message.content).toBe("the fake's answer")
 
     // without tools nothing is said of agy's restart notice; with the user's
-    // tools the same PDF text says it isn't about them
-    const readsOnly = `is turned off in this session except read_file, which is enabled only to read the attached PDF files under ${expectedAtt}. Read any attached PDF with read_file before answering.`
+    // tools the same document text says it isn't about them
+    const readsOnly = `is turned off in this session except read_file, which is enabled only to read the attached document files under ${expectedAtt}. Read any attached document with read_file before answering.`
     expect(recPdf.agentsMd).toBe(`Answer in text. Every tool ${readsOnly}\n`)
     fs.rmSync(record, { force: true })
     const resTools = await handle(home, "agy-tui://local/chat/completions", {
@@ -382,7 +383,7 @@ describe.skipIf(isWin)("handle() end-to-end PDF staging and least-privilege perm
     expect(resTools.status).toBe(200)
     await resTools.text()
     const recTools = JSON.parse(fs.readFileSync(record, "utf8"))
-    expect(recTools.agentsMd).toBe(`agy's own tools are turned off in this session except read_file, which is enabled only to read the attached PDF files under ${path.join(recTools.dir, "attachments")}. Read any attached PDF with read_file before answering. The user's tools are given to you as mcp_tools_<name>: each is the tool the conversation calls <name>, run on the user's computer. Call them when the task needs one. A notice that your subagents and background tasks have been stopped due to a server restart is about agy's own process only: the user's tools, and any work started with them, were not stopped by it, so don't stop or start any of that work again because of it.\n`)
+    expect(recTools.agentsMd).toBe(`agy's own tools are turned off in this session except read_file, which is enabled only to read the attached document files under ${path.join(recTools.dir, "attachments")}. Read any attached document with read_file before answering. The user's tools are given to you as mcp_tools_<name>: each is the tool the conversation calls <name>, run on the user's computer. Call them when the task needs one. A notice that your subagents and background tasks have been stopped due to a server restart is about agy's own process only: the user's tools, and any work started with them, were not stopped by it, so don't stop or start any of that work again because of it.\n`)
 
     // 2. Normal text turn on Gemini: read_file(*) stays denied and no --pdf-dir
     fs.rmSync(record, { force: true })
