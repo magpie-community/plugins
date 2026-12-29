@@ -58,12 +58,77 @@ import { fileURLToPath } from "node:url"
 import { randomBytes } from "node:crypto"
 import { AcpConnection, AcpError, spawnAcp } from "./acp.mjs"
 import {
-  Writer, jsonError, conversationKey, freshPrompt, hash, hashMessages, nextPrompt, openingOf, prefixHashes, toolsOf, blocksOf, sideOf,
+  Writer, jsonError, conversationKey, freshPrompt, hash, hashMessages, nextPrompt, openingOf, prefixHashes, refusal, toolsOf, blocksOf, sideOf,
+  VIBE_BUILTINS,
 } from "./anthropic.mjs"
 import { command, oldVibeError, vibeTooOld } from "./platform.mjs"
 import { processExists } from "./proc.mjs"
 
 const MCP_SERVER = fileURLToPath(new URL("./mcp-server.mjs", import.meta.url))
+
+// Vibe refuses a call of its own bash, read_file, write_file or edit with a
+// bare "tool_denied", which doesn't say what to call instead. Vibe asks a
+// hook of its home before it refuses, and gives the model the hook's reason,
+// so each built-in has one that prints the answer for the conversation it
+// runs in: a file in that conversation's own folder, the hook's cwd. With no
+// file the hook fails and Vibe refuses as before. A hook is matched by the
+// tool's full name: a bare "bash" would match the client's own tool too.
+const HOOKS_MARK = "# Written by the Mistral Vibe plugin"
+const refusalFile = (builtin) => `.refused-${builtin.name}.json`
+
+export function hooksToml(windows = process.platform === "win32") {
+  // On Windows the hook's shell is cmd, PowerShell or Git Bash, and findstr
+  // prints a file the same way in all three.
+  const print = windows ? 'findstr "^" ' : "cat "
+  return HOOKS_MARK + ": what a refused call of Vibe's own tools says.\n" + VIBE_BUILTINS.map((b) => `
+[[hooks]]
+name = "refused-${b.name}"
+type = "pre_tool"
+match = "${b.tool}"
+command = '${print}${refusalFile(b)}'
+timeout = 10
+`).join("")
+}
+
+// writeHooks puts the hooks in Vibe's home, unless someone wrote their own.
+function writeHooks(vibeHome) {
+  if (!vibeHome) return
+  const file = path.join(vibeHome, "hooks.toml")
+  const want = hooksToml()
+  try {
+    let have = null
+    try {
+      have = fs.readFileSync(file, "utf8")
+    } catch (e) {
+      if (e.code !== "ENOENT") throw e
+    }
+    if (have === want || (have?.trim() && !have.startsWith(HOOKS_MARK))) return
+    const tmp = `${file}.${process.pid}-${randomBytes(4).toString("hex")}`
+    fs.writeFileSync(tmp, want)
+    fs.renameSync(tmp, file)
+  } catch (e) {
+    console.error(`mistral-vibe: ${file} can't be written, a refused tool call won't say what to call instead: ${e.message}`)
+  }
+}
+
+// writeRefusals puts what each hook prints in a conversation's folder.
+function writeRefusals(cwd, tools, host) {
+  // ASCII only: PowerShell reads and writes a program's output in the
+  // computer's own code page
+  const line = (b, about) => JSON.stringify({ decision: "deny", reason: refusal(b, tools, host, about) })
+    .replace(/[\u007f-\uffff]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"))
+  for (const b of VIBE_BUILTINS) {
+    let said = line(b, true)
+    // findstr reads no line over 8191 characters
+    if (said.length > 8000) said = line(b, false)
+    try {
+      fs.writeFileSync(path.join(cwd, refusalFile(b)), said + "\n")
+    } catch (e) {
+      console.error(`mistral-vibe: a refused ${b.name} call won't say what to call instead: ${e.message}`)
+      return
+    }
+  }
+}
 const DISABLED_LOG_PREFIX = "vibe-session-logging-disabled-"
 const RUN_DIR_RE = /^p(\d+)-/
 
@@ -550,6 +615,7 @@ class Worker {
     }
     if (b.closed) throw new Error("the plugin is closing")
     fs.mkdirSync(b.tmpRoot, { recursive: true })
+    writeHooks(b.vibeHome)
     // Keep each vibe-acp's cwd and TMPDIR inside vibeHome/tmp rather than
     // global /tmp (often a 64 MiB tmpfs in Docker), so vibe-acp's
     // vibe-session-logging-disabled-* dirs never exhaust /tmp and are
@@ -674,6 +740,7 @@ class Worker {
     conv.turn.check()
     if (this.retiring) throw this.retiring
     this.earlyUsage = new Map()
+    writeRefusals(conv.cwd, conv.tools, conv.host)
     try {
       const s = await this.conn.request("session/new", { cwd: conv.cwd, mcpServers }, 60_000)
       if (conv.turn.error) throw conv.turn.error

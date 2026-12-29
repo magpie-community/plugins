@@ -13,6 +13,11 @@
 //                         in an earlier message, call this tool when a
 //                         new prompt replays that message with a tool result
 //   ASKBASH               ask to run bash, and answer what was chosen
+//   CALL <tool>           what the model reads after a call of that tool, by
+//                         its full name (file_system.bash, mcp_host.bash):
+//                         the reason of the hook in VIBE_HOME/hooks.toml that
+//                         denies it, "tool_denied" for a tool that isn't
+//                         enabled, else "ran"
 //   LIMIT                 fail as an exhausted Vibe allowance
 //   SLOW [<text>]         emit text and wait for session/cancel
 //   CACHE <in> <read> <write>
@@ -68,12 +73,39 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 
 if (process.argv.includes("--version")) {
   process.stdout.write(`vibe-acp ${process.env.VIBE_BRIDGE_STUB_VERSION || "3.2.0"}\n`)
   process.exit(0)
+}
+
+// refused is what a call of a tool gives the model, by the pre_tool hooks of
+// VIBE_HOME and the enabled tools. As vibe-acp 3.2.0 does, a hook's match is
+// a glob or "re:" pattern over the tool's full name, its last part and the
+// name with "_" for ".", whatever the case (_hook_matcher.py); its command is
+// a shell line run in the session's folder, and one that fails is passed over
+// (_foreign_hooks.py).
+function refused(tool, cwd) {
+  let toml = ""
+  try {
+    toml = fs.readFileSync(path.join(process.env.VIBE_HOME || ".", "hooks.toml"), "utf8")
+  } catch {}
+  const names = [tool, tool.split(".").at(-1), tool.replaceAll(".", "_")]
+  for (const block of toml.split("[[hooks]]").slice(1)) {
+    const field = (k) => new RegExp(`^${k} = (?:"([^"]*)"|'([^']*)')$`, "m").exec(block)?.slice(1).find((v) => v !== undefined)
+    const match = field("match") ?? "*"
+    const re = match.startsWith("re:") ? new RegExp(`^(?:${match.slice(3)})$`, "i")
+      : new RegExp("^" + match.replace(/[.+^${}()|\\]/g, "\\$&").replaceAll("*", ".*").replaceAll("?", ".") + "$", "i")
+    if (field("type") !== "pre_tool" || !names.some((n) => re.test(n))) continue
+    const run = spawnSync(field("command"), { cwd, shell: true, encoding: "utf8", input: JSON.stringify({ hook_event_name: "pre_tool", cwd, tool_name: tool }) })
+    if (run.status !== 0) continue
+    if (run.stdout.length > 8191) continue // more than findstr reads
+    const said = JSON.parse(run.stdout)
+    if (said.decision === "deny") return said.reason
+  }
+  return tool.startsWith("mcp_") ? "ran" : "tool_denied"
 }
 
 const LOG = process.env.VIBE_BRIDGE_STUB_LOG || ""
@@ -246,6 +278,10 @@ async function prompt(id, p) {
     update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: last.slice(5) || "working" } })
     return
   }
+  if (last.startsWith("CALL ")) {
+    update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: refused(last.slice(5).trim(), s.cwd) } })
+    return done()
+  }
   if (last === "ASKBASH") {
     const callId = "effect-" + randomUUID()
     update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: callId, title: "bash", kind: "execute", status: "pending", rawInput: { command: "ls" }, _meta: { tool_name: "bash" } })
@@ -362,7 +398,7 @@ async function handle(m) {
         fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({ sessionId }))
       }
       const first = models()[0]
-      const s = { model: first.value, thinking: first._meta.thinking_levels.at(-1), mode: "accept-edits", history: [] }
+      const s = { model: first.value, thinking: first._meta.thinking_levels.at(-1), mode: "accept-edits", history: [], cwd: p.cwd }
       sessions.set(sessionId, s)
       const host = p.mcpServers?.find((conf) => conf.command)
       if (host) {

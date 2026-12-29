@@ -23,7 +23,7 @@ process.env.VIBE_ACTIVE_MODEL = "users-own"
 process.env.MISTRAL_API_KEY = "users-own-key"
 
 const plugin = await import("./index.mjs")
-const { Bridge } = await import("./relay.mjs")
+const { Bridge, hooksToml } = await import("./relay.mjs")
 const { readUsage, budgetWindow } = await import("./usage.mjs")
 const { startSignIn, under } = await import("./signin.mjs")
 const { ensureVibeAcp, installVibeAcp, assetFor, noteVibeVersion, resolveVibeAcp } = await import("./install.mjs")
@@ -1754,19 +1754,89 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
 }, STARTS_MS)
 
-test("toolsDoc steers models to tools.mcp_host.Bash instead of Vibe's blocked built-in bash", () => {
+test("the prompt says Vibe's own tools are refused and names the client's tool for each", () => {
   const tools = toolsOf({
     tools: [
+      { name: "Glob", description: "Find files", input_schema: { type: "object" } },
       { name: "Read", description: "Read file", input_schema: { type: "object" } },
       { name: "Bash", description: "Run shell command", input_schema: { type: "object" } },
+      { name: "Edit", description: "Edit file", input_schema: { type: "object" } },
+      { name: "Write", description: "Write file", input_schema: { type: "object" } },
     ],
   })
-  const prompt = freshPrompt({ messages: [{ role: "user", content: "check server" }] }, tools)
-  const text = prompt[0].text
-  expect(text).toContain("return await tools.mcp_host.Bash(")
+  const text = freshPrompt({ messages: [{ role: "user", content: "check server" }] }, tools, "host_1")[0].text
+  expect(text).toContain("return await tools.mcp_host_1.Bash(")
   expect(text).toContain("Never call Vibe's own top-level built-in tools")
-  expect(text).toContain("call `tools.mcp_host.Bash` instead of the built-in tool of the same name")
+  expect(text).toContain("`tools.mcp_host_1.Bash` instead of `bash`, `tools.mcp_host_1.Read` instead of `read_file`, `tools.mcp_host_1.Write` instead of `write_file`, `tools.mcp_host_1.Edit` instead of `edit`")
 })
+
+const CODE_TOOLS = [
+  { name: "Bash", description: "Run a command", input_schema: { type: "object", required: ["command"], properties: {
+    command: { type: "string", description: "The command" }, timeout: { type: "number", description: "Milliseconds, \u6700\u591a 600000" } } } },
+  { name: "Read", description: "Read a file", input_schema: { type: "object", required: ["file_path"], properties: { file_path: { type: "string" } } } },
+]
+
+// what the model reads after a call of a tool, by the fake's CALL
+async function called(bridge, key, tool, tools) {
+  const r = await bridge.handle({ model: "mistral-medium-3.5", system: "s " + tool, tools, messages: [{ role: "user", content: "CALL " + tool }] }, { apiKey: key })
+  expect(r.status).toBe(200)
+  return (await r.json()).content.filter((b) => b.type === "text").map((b) => b.text).join("")
+}
+
+for (const sessionsPerProc of [1, 4]) {
+  test(`a refused call of Vibe's own tool says which of the client's tools to call (${sessionsPerProc} a process)`, async () => {
+    const vibeHome = path.join(tmp, "home-refused-" + sessionsPerProc)
+    const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome, sessionsPerProc })
+    const key = "k-refused-" + sessionsPerProc
+    try {
+      const bash = await called(bridge, key, "file_system.bash", CODE_TOOLS)
+      expect(bash).toMatch(/Call `tools\.mcp_host(_\d)?\.Bash` from run_typescript instead/)
+      expect(bash).toContain("- `command` (string, required): The command")
+      expect(bash).toContain("- `timeout` (number): Milliseconds, \u6700\u591a 600000")
+      expect(await called(bridge, key, "file_system.read_file", CODE_TOOLS)).toContain("- `file_path` (string, required)")
+      expect(await called(bridge, key, "process.start", CODE_TOOLS)).toMatch(/`process_start` is turned off.*\.Bash`/)
+      // no tool of the client's for that job: the ones it has
+      expect(await called(bridge, key, "file_system.write_file", CODE_TOOLS)).toMatch(/called from run_typescript: Bash, Read\.$/)
+      expect(await called(bridge, key, "file_system.edit", [])).toContain("This conversation has no tools: answer in text.")
+      // findstr reads no line over 8191 characters: long descriptions go
+      const long = (n, text) => [{ name: "Bash", description: "", input_schema: { type: "object",
+        properties: Object.fromEntries(Array.from({ length: n }, (_, i) => ["arg" + i, { type: "string", description: text }])) } }]
+      expect(await called(bridge, key, "file_system.bash", long(20, "\u8bf4".repeat(200)))).toMatch(/- `arg0` \(string\)\n[^]*- `arg19` \(string\)$/)
+      // nor is an emoji cut in half
+      expect(await called(bridge, key, "file_system.bash", long(1, "x".repeat(158) + "\u{1f600}".repeat(9)))).toMatch(/- `arg0` \(string\): x{158}\u2026$/)
+      // the client's own tools go by the same short names
+      for (const name of ["bash", "edit", "write_file", "read_file", "process_start"]) {
+        const own = [{ name, description: "", input_schema: { type: "object" } }]
+        expect(await called(bridge, key, "mcp_host." + name, own)).toBe("ran")
+      }
+    } finally {
+      bridge.close()
+    }
+  }, STARTS_MS)
+}
+
+test("hooks someone wrote in Vibe's home stay; older ones of the plugin's are written again", async () => {
+  const vibeHome = path.join(tmp, "home-hooks")
+  const file = path.join(vibeHome, "hooks.toml")
+  fs.mkdirSync(vibeHome, { recursive: true })
+  const turn = async (key) => {
+    const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome })
+    try {
+      return await called(bridge, key, "file_system.bash", CODE_TOOLS)
+    } finally {
+      bridge.close()
+    }
+  }
+  const own = '[[hooks]]\nname = "mine"\ntype = "post_agent"\ncommand = "true"\n'
+  fs.writeFileSync(file, own)
+  expect(await turn("k-hooks-1")).toBe("tool_denied")
+  expect(fs.readFileSync(file, "utf8")).toBe(own)
+  fs.writeFileSync(file, "# Written by the Mistral Vibe plugin: older\n")
+  expect(await turn("k-hooks-2")).toContain(".Bash`")
+  expect(fs.readFileSync(file, "utf8")).toBe(hooksToml())
+  expect(hooksToml(true)).toContain(`command = 'findstr "^" .refused-bash.json'`)
+  expect(hooksToml(false)).toContain("command = 'cat .refused-bash.json'")
+}, STARTS_MS)
 
 test("isolates vibe-acp TMPDIR under vibeHome/tmp and removes vibe-session-logging-disabled-* on kill (#10950)", async () => {
   const vibeHome = path.join(tmp, "home-10950-kill")
