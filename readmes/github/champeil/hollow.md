@@ -1,21 +1,21 @@
 # Hollow API
 
 A [magpie](https://usemagpie.ai) provider plugin for
-[Hollow API](https://hollow.kz.ci) — a new-api based relay with a
-**$500 daily free allowance** (resets 00:00 UTC) plus whatever extra
+[Hollow API](https://hollowapi.cv) — a new-api based relay with a
+**daily free allowance** (resets 00:00 UTC) plus whatever extra
 balance the account holds (referral credit, Gold balance for Premium
 models).
 
 > **用量说明 / Note on usage figures.** Hollow 开放了远程获取用量的接口
 > （`GET /api/usage/token/`，用 API key 鉴权），所以用量是服务器的真实
 > 数字、实时读取，不需要本地统计，也不会为了显示用量额外发聊天请求。
-> 每天 500 美元免费额度在 UTC 零点重置，额外额度（邀请奖励、Gold
+> 每日免费额度在 UTC 零点重置，额外额度（邀请奖励、Gold
 > 余额等）一并计入窗口显示。
 >
 > Hollow exposes usage remotely (`GET /api/usage/token/`, authenticated
 > with the API key), so the figures are the server's own, read in real
 > time — no local counting, and no probe chat spent just to display them.
-> The $500 daily free allowance resets at 00:00 UTC; extra balance
+> The daily free allowance resets at 00:00 UTC; extra balance
 > (referral credit, Gold, …) is included in the same window.
 
 What the plugin adds beyond a plain `providers.json` entry:
@@ -30,7 +30,8 @@ What the plugin adds beyond a plain `providers.json` entry:
   and the next key takes over. A 429 (upstream concurrency, or
   gpt-6.3-astra's 3 RPM) passes through untouched.
 - **Models from the account.** The free group (gpt-6-luna, gpt-6.1-sol,
-  gpt-6.2-sol, gpt-6.3-astra) is declared up front; the signed-in
+  gpt-6.2-sol, gpt-5.4-mini, claude-haiku-5-5, mistral-small-2603,
+  tinfoil/gemma4-31b, tinfoil/gpt-oss-120b) is declared up front; the signed-in
   account's own `/v1/models` listing replaces it, so Premium/Gold models
   the key can reach show up too. Context is the advertised 2M virtual
   window.
@@ -46,15 +47,17 @@ magpie plugin login hollow
 ```
 
 Then pick e.g. `hollow/gpt-6.2-sol` as an agent's model. Keys come from
-<https://hollow.kz.ci/keys> (`sk-…`); the entered key is checked against
+<https://hollowapi.cv/keys> (`sk-…`); the entered key is checked against
 `/v1/models` before magpie saves it in `plugin-auth.json` (mode 600),
 and adding another key creates another account for rotation.
 
 ## Notes
 
-- Free-model base rates in the model table are the announced floors;
-  dynamic load multipliers (1x/1.5x/2.5x) apply upstream.
-- gpt-6.3-astra has its own $90/day allowance and 3 RPM per user.
+- Free-model costs in the model table come from `/api/pricing`
+  (checked 2026-12-29 at hollowapi.cv).
+- The daily allowance figure differs between Hollow's docs ($100) and
+  its announcements ($250); the plugin reads the real balance from the
+  server either way.
 - One account per person is the usual relay rule; multi-account rotation
   is magpie's generic mechanism — check Hollow's terms before relying
   on several accounts.

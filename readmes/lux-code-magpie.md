@@ -34,9 +34,9 @@ Magpie's `/v1` — the same thing `@weeeeekdy/pi-magpie` does inside Lux itself.
 
 ## Brand assets
 
-- `lux-logo.svg` — the mark (viewfinder corners + stippled light beam), vector source
+- `lux-logo.svg` — the mark (viewfinder corners + a linear-gradient light beam, with the 4x4 Pi grid inside), vector source
 - `lux-social-banner.svg` / `.png` — GitHub social preview (1280×640)
-- `icon.png` — 512×512 raster of the mark, transparent background
+- `icon.png` — 512×512 raster of the mark (white background)
 
 ## License
 

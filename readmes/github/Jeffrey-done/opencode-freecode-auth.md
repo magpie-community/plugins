@@ -134,6 +134,8 @@ node test/translate.test.mjs   # 翻译层 / DPoP / 指纹单测
 
 ## 更新记录
 
+- v0.1.18（2026-12-29）：服务端新门——推理须带 `x-freecode-resumable: 1`，否则 403 desktop_client_required（与 rc.2045 桌面端逻辑一致：resumable 头常带，resume-id/protocol 只在 body gzip 压缩时带，带了反而报 Invalid resumable attempt payload）。
+
 - v0.1.17（2026-12-29）：登录提示与 README 补新账号说明——从未登录过 freecode 的新账号须先在 freecode.sh 网页端登录完成首次设置，否则设备授权报 not authorized。
 
 ## 常见问题

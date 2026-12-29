@@ -88,6 +88,10 @@ magpie quota freecode
 
 额度页分别显示每日免费额度和 Gemini 促销周额度的已用百分比，以及上游提供的重置时间。一项查询失败时，另一项仍会显示。
 
+### 模型测试返回 400，提示 Invalid resumable attempt payload
+
+旧版插件声明了断点续传能力，却没有提供恢复请求所需的数据。升级到 0.4.2 后重载插件，再运行 `magpie provider test freecode free`。这个错误通常无需重新登录。
+
 ### 模型测试返回 403
 
 先运行 `magpie provider test freecode free`，再用 `magpie quota refresh freecode` 单独检查额度。两项使用不同的接口，额度可查时，模型请求仍可能被拒绝。
@@ -101,6 +105,13 @@ magpie quota freecode
 - 每个插件实例最多同时处理 2 个推理请求，更多请求按顺序等待。取消排队中的任务后，它不会再发给上游。
 - 遇到并发繁忙或临时服务故障时，插件最多重试 2 次。服务端建议等待超过 20 秒、额度耗尽或地区受限时，直接返回错误。流式输出开始后不会自动重发。
 - 同一个 Magpie 会话沿用同一个对话标识。长回复会定期续约，完成、中断和取消时都会请求释放名额。
+
+### 0.4.2 兼容性更新
+
+- 参考 [Jeffrey-done 的续传修复](https://github.com/Jeffrey-done/opencode-freecode-auth/commit/badfd9e4dcf1dde9f1f34517bb57b4fd64f79a3a) 和 [0.1.17 的流式处理](https://github.com/Jeffrey-done/opencode-freecode-auth/tree/f733644d30748287e81829c253328d39465dc82f)，保留推理排队进度，移除未实现的断点续传请求头。仍使用插件自己的登录流程。
+- 收到进度流后最多等待 10 分钟获取推理状态。开始流式回复后，空闲时通过 SSE 注释保活，连续 15 分钟没有上游数据时取消请求并释放并发名额。
+- 同一条回复共用一个 ID，支持多行 SSE 数据和单独的用量统计帧。并行工具调用按编号拼接参数，支持工具在首帧传入完整参数。
+- 浏览器收到无关回调时继续等待有效登录，设备码登录增加首次设置提示。
 
 ### 0.4.1 兼容性更新
 

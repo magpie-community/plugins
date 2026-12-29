@@ -11,7 +11,7 @@
 <h1 align="center">opencode-teleagent-auth</h1>
 
 <p align="center">
-  把本机登录的 <b>TeleAgent</b>（天翼 AI 星辰超级智能体桌面端）的 5 个模型接进 <b>magpie</b>（OpenCode）。
+  把本机登录的 <b>TeleAgent</b>（天翼 AI 星辰超级智能体桌面端）的模型接进 <b>magpie</b>（OpenCode）。
   <br>
   复用桌面端已有登录态，<b>不需要注册新账号、不需要 API key</b>。
 </p>
@@ -23,7 +23,8 @@
 
 ## ✨ 特性
 
-- **5 个官方模型**：智能 / 旗舰 / 极速 / 轻量 / 轻速，上下文 400K / 100K，带图片输入与积分倍率
+- **模型目录跟着桌面端走**：直接读桌面端账号配置里的模型目录（30 秒缓存），
+  官方上新模型（如 DeepSeek）后**不用等插件发版**，选择器与请求拦截自动跟上
 - **无 API key 登录**：读本机 TeleAgent 登录态（macOS 钥匙串 / Windows DPAPI），点一下「读取本机登录态」
 - **请求现场签名**：每请求现读 token、现签两步 HMAC，带设备指纹，与桌面端内核一致
 - **OpenAI 兼容**：真流式、多轮、工具调用、`reasoning_content` 思维链原样交给 magpie
@@ -35,19 +36,33 @@
 
 ## 模型
 
+模型清单**不是写死的**：插件读桌面端账号配置
+`~/.config/TeleAgent/users/<scope>/TeleAgent.jsonc` 的 `provider.NewApi.models`
+（客户端真正在用的目录，含窗口上限），并尊重它的 `blacklist`（已下架的 id 不暴露）。
+桌面端上了新模型，最多 30 秒后 magpie 的模型列表就能看到；读不到配置时回退到
+收录时的保底清单。内部安全模型（`tele-safety-answer`）始终不暴露。
+
+收录时（2026-12）的目录如下，窗口上限以桌面端当前目录为准：
+
 | modelID | 名称 | 上下文 | 输出 | 图片 | 积分倍率 |
 |---|---|---|---|---|---|
-| `chat-pro` | 智能 | 400K | 65536 | ✅ | x0.6 |
-| `chat-flagship` | 旗舰 | 400K | 65536 | ❌ | x1.0 |
-| `chat-flash` | 极速 | 400K | 65536 | ✅ | x0.2 |
+| `chat-pro` | 智能 | 1M | 65536 | ✅ | x0.6 |
+| `chat-flagship` | 旗舰 | 1M | 65536 | ❌ | x1.0 |
+| `chat-flash` | 极速 | 1M | 65536 | ✅ | x0.2 |
+| `xing4.1-preview` | Xing4.1-Preview | 1M（输入 896K） | 128000 | ❌ | 限时免费 |
+| `qwen4-max` | Qwen4-Max | 1M | 65536 | ❌ | x2.1 |
+| `kimi-k3.1-pro-a` | Kimi K3.1 Pro | 1M | 65536 | ❌ | x4.3 |
+| `deepseek-v4.1-flash-1214-53zmyk` | DeepSeek V4.1 Flash 1214 | 1M | 65536 | ❌ | 未实测 |
 | `chat-lite` | 轻量 | 100K | 16384 | ❌ | x0.5 |
 | `chat-nano` | 轻速 | 100K | 16384 | ❌ | x0.1 |
 
-在 magpie 里显示为 `智能 · x0.6`，倍率来自 TeleAgent 自己的模型目录。倍率是积分消耗倍率，
-**不是折扣**；输出上限前三个是 65536，`chat-lite` / `chat-nano` 是 16384。
+在 magpie 里显示为 `智能 · x0.6`，倍率是实测记录的积分消耗倍率，**不是折扣**；
+目录新增、尚无实测记录的模型不带倍率后缀（按上游默认计费，`magpie quota` 可查余额）。
 
 图片支持是实测结论，不是上游目录的声明：`chat-lite` 会给 200 但答非所问，`chat-nano` 报
 `is not a multimodal model`，`chat-flagship` 报 `1210`，所以都按「不支持」声明。
+**目录新增的模型一律先按「不支持图片」处理**（保守：本地拦截，不发给上游挨 400），
+实测确认后再在 `lib/catalog.mjs` 的覆盖表里放开。
 
 ## 前置条件
 
@@ -302,7 +317,8 @@ sig = hex(HMAC-SHA256(key, msg))
 | `lib/installation.mjs` | Windows/macOS 安装路径、ASAR 内容与版本读取 |
 | `lib/sign.mjs` | 两步 HMAC、请求头组装、按账号签名的 fetch |
 | `lib/guard.mjs` | 并发 / 每分钟 / 熔断 / 空闲回调 |
-| `lib/models.mjs` | 5 个模型目录与 `buildModels()` |
+| `lib/catalog.mjs` | 活目录：读桌面端账号配置的模型清单（30 秒缓存、blacklist、实测覆盖、保底清单） |
+| `lib/models.mjs` | 目录 → OpenCode `Model`（`buildModels()`）与视觉判定 |
 | `lib/apikey.mjs` | 网关 apiKey 四级解析 |
 | `lib/portal.mjs` | 积分与签到（网络与 sqlite 可注入） |
 | `docs/PROTOCOL.md` | 协议笔记：签名 / 凭据 / portal / 封号复盘（本仓库唯一知识来源） |

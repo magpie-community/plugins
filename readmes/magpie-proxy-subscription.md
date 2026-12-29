@@ -24,24 +24,24 @@ A third-party Magpie plugin for managing proxy subscriptions and dedicated proxy
 
 ## 当前版本
 
-`0.1.0-rc.2` 已在 GitHub 预发布。当前源码候选为 `0.1.0-rc.3`，增加 npm 分发和快捷安装，旧归档及标签保持不变。各渠道发布状态与验证结果见 [npm 发布记录](docs/npm-publishing.md)和[发布检查表](docs/release-checklist.md)。
+当前源码版本为 `0.1.0`，首个稳定版本。查看 [0.1.0 发布说明](docs/releases/0.1.0.md)、[GitHub Releases](https://github.com/fx-an/magpie-proxy-subscription/releases)或 [npm 版本记录](https://www.npmjs.com/package/magpie-proxy-subscription?activeTab=versions)。
 
 ## 功能
 
 - **代理**页管理订阅、节点、运行代理与默认代理。支持自动订阅名称、部分导入、搜索筛选、紧凑滚动列表及节点延迟测试。
 - **账号配置**页选择账号和节点，保存时自动准备代理。支持恢复原代理，保留独立账号和供应商代理的优先级。
 - 内置下载固定官方 Mihomo `v1.19.35`，也支持离线导入，校验归档及可执行文件。插件包不包含内核。
-- 支持 HTTP、SOCKS5、VLESS TCP、Hysteria2 和 AnyTLS 的受支持参数。具体格式及限制见[发布说明](docs/release-notes-0.1.0.md)。
+- 支持 HTTP、SOCKS5、VLESS TCP、Hysteria2 和 AnyTLS 的受支持参数。具体格式及限制见[包内说明](plugin/README.md#支持范围)。
 - 节点批量测速共用一个临时内核，最多 10 路并发。账号代理另有 HTTPS 连接验证。
 - 后台重启后恢复已确认且仍启用的账号出口及匹配的默认代理。订阅更新显示节点改名、参数变化和移除，确认后保留端口与绑定更新。
 - 管理页免密码，内嵌页和本机浏览器入口共享配置。帮助和高级操作集中在弹窗。
 
 ## 快捷安装
 
-候选版本的 npm 来源为 `npm:magpie-proxy-subscription@next`。首次发包完成后，可在 Magpie 的 **插件 → 添加插件** 中输入该来源，或运行以下命令。
+稳定版已提供 [GitHub Release](https://github.com/fx-an/magpie-proxy-subscription/releases/tag/v0.1.0)。npm 自动上传遇到授权错误，恢复进度见[发布检查表](docs/release-checklist.md)。在 npm 的版本记录确认 `0.1.0` 可用后，可在 Magpie 的 **插件 → 添加插件** 输入 `npm:magpie-proxy-subscription@0.1.0`，或运行以下命令。
 
 ```sh
-magpie plugin add npm:magpie-proxy-subscription@next
+magpie plugin add npm:magpie-proxy-subscription@0.1.0
 ```
 
 仓库源码也支持 GitHub 来源。
@@ -58,7 +58,7 @@ magpie plugin add github:fx-an/magpie-proxy-subscription
 
 安装后打开 **插件 → 代理订阅**，添加订阅，再到「账号配置」连接账号并选择节点。首次需要内核时点击「下载并安装」即可。无需手工解压、另装 Node.js、执行 `npm install`、填写四个能力开关或设置管理密码。
 
-GitHub 入口跟随已合入 main 的源码，已发布的 `rc.2` 归档仍按[离线安装步骤](docs/install-upgrade-remove.md#离线归档安装含已发布-rc2)操作。旧安装中明确关闭的能力继续保持关闭。升级、卸载和端口冲突处理见[完整安装说明](docs/install-upgrade-remove.md)。
+GitHub 入口跟随 main。使用 GitHub Release 的归档时，请按[离线安装步骤](docs/install-upgrade-remove.md#离线归档安装)核对校验值并安装。旧安装中明确关闭的能力继续保持关闭。升级、卸载和端口冲突处理见[完整安装说明](docs/install-upgrade-remove.md)。
 
 ## 权限与限制
 
@@ -69,7 +69,7 @@ GitHub 入口跟随已合入 main 的源码，已发布的 `rc.2` 归档仍按[�
 - 插件代理失败时拒绝连接。Magpie 自身的账号池、路由与故障转移仍按其配置执行。测速成功不保证模型服务可用或出口 IP 固定。
 - 新版本或未知账号结构可能只能读取，写入会被拒绝。跨平台固定宿主验证与本机新版本实验分别记录。
 
-详情见[隐私与权限](docs/privacy-and-permissions.md)、[发布说明和已知限制](docs/release-notes-0.1.0.md)、[恢复与订阅变化](docs/runtime-recovery-and-subscription-changes.md)。
+详情见[隐私与权限](docs/privacy-and-permissions.md)、[发布说明和已知限制](docs/releases/0.1.0.md)、[恢复与订阅变化](docs/runtime-recovery-and-subscription-changes.md)。
 
 ## 验证与开发
 
@@ -97,7 +97,7 @@ npm ci --prefix plugin --ignore-scripts --no-audit --no-fund
 
 - 本项目由社区独立维护，与 Magpie、Mihomo 及任何订阅或模型服务提供方不存在隶属、合作或背书关系，相关名称和商标归各自权利人所有。
 - 本项目仅提供本地代理配置和订阅管理工具，不提供代理节点、订阅服务、AI 账号或访问授权。请仅使用有权使用的订阅和账号，并遵守适用法律法规、所在网络的使用规则及相关服务条款。
-- 当前仍处于候选版本阶段，软件按 MIT 许可证「按原样」提供。请自行评估使用风险；项目不保证网络连通、出口地区、匿名性、账号安全或第三方服务持续可用，完整担保与责任限制以 [LICENSE](LICENSE) 为准。
+- 软件按 MIT 许可证「按原样」提供。请自行评估使用风险；项目不保证网络连通、出口地区、匿名性、账号安全或第三方服务持续可用，完整担保与责任限制以 [LICENSE](LICENSE) 为准。
 - 订阅和代理由第三方控制，可能发生失效、节点变更或流量记录。选择可信服务方并保留目标站点的 TLS 证书校验；本机管理页应仅在可信电脑上使用。
 - 节点测速成功仅代表当次检测结果，不代表实际带宽、所有站点或模型可用，也不能作为隐私、安全或账号风控的保证。修改账号或默认代理前请阅读权限说明，并保留原配置和恢复材料。
 - 提交问题、日志或截图前，请移除订阅完整地址与令牌、节点服务器与凭据、账号邮箱与标识、管理密钥、带认证的代理地址及个人路径。本文截图仅使用隔离环境中的演示数据。

@@ -1,8 +1,8 @@
 # TRAE-OAuth
 
-Trae CN / Trae Global provider plugin for [Magpie](https://github.com/yetone/magpie) and OpenCode (`trae-oauth`, v0.3.1).
+Trae CN / Trae Global provider plugin for [Magpie](https://github.com/yetone/magpie) and OpenCode (`trae-oauth`, v0.4.0).
 
-Built on [`@magpie-community/opencode-trae-auth`](https://github.com/magpie-community/plugins/tree/main/packages/trae) (MIT). Uses Trae CN's official encrypted V5 channel (`/api/agent/v5/generate` on `api5-normal.mchost.guru`) with large-context `mode_type=2`, lossless routing-group overflow, billing settlement backfill, and hardened agent-v3 fallback.
+Built on [`@magpie-community/opencode-trae-auth`](https://github.com/magpie-community/plugins/tree/main/packages/trae) (MIT). Uses Trae CN's official encrypted V5 channel (`/api/agent/v5/generate` on `api5-normal.mchost.guru`) with a **hybrid stateful engine** (`context_id` + `history_id_list` + `tool_results` + `user_followup`, backed by bounded active-turn reasoning replay on stateless cold starts), large-context `mode_type=2`, lossless routing-group overflow, delta billing settlement, and hardened agent-v3 fallback.
 
 ## Architecture & Capabilities
 
@@ -13,6 +13,11 @@ Built on [`@magpie-community/opencode-trae-auth`](https://github.com/magpie-comm
   - Sets `run_context.agent.mode_type = 2` (same unit credit cost as `mode_type = 0`, with automatic per-`(model, function)` downgrade to `mode_type = 0` and 1-hour TTL cache if a model rejects it).
   - Keeps `variables.input` and `variables.raw_input` empty on V5 and holds `current_time` to `00:00:00` of the Beijing date for stable KV-cache prefixes.
   - Prompts up to **1,450,000 UTF-8 bytes** ride directly in `user_message.messages[0].text_content`. Prompts between **1.45 MB and 3.8 MB** automatically offload the system + earlier conversation prefix into `variables.environment_context` while keeping the active turn (and any active images) in `user_message`, bypassing Trae's 1.5 MB `4044` single-message gate and reaching **~650k+ tokens** (both English and Chinese) with full KV-cache hits. Requests past **3,800,000 bytes**—or server `4026`/`4044` responses—return HTTP `400` (`type: "invalid_request_error"`, `code: "context_length_exceeded"`) so Magpie routing groups fail over cleanly without cooling down Trae CN accounts.
+- **Hybrid Native Stateful V5 Engine + Active-Turn Reasoning Fallback**
+  - Maintains a per-plugin-instance LRU checkpoint store (`v5session.mjs`, 1,024 immutable checkpoints, 2-hour idle TTL) indexed by `(account, device, model, function, modeType, sees)` + canonical SHA-256 post-reply prefix hashes.
+  - **Same-turn tool loops (`tool_results`)**: reuses `(context_id, history_id_list, turn)` to answer single or parallel `DeferExecuteTool` calls incrementally—preserving Trae's cloud-native interleaved `reasoning_content`, eliminating repeated `ToolSearch` round-trips, supporting inline `ToolResult.images` (`data:image/*;base64,...` up to 1 MB, falling back cleanly to TOS upload for oversized/remote images), and folding trailing `<system-reminder>` user messages without breaking tool chains.
+  - **Cross-turn follow-ups (`user_followup`)**: reuses `conversation_id` + `history_id_list` with a fresh `user_message_id` and updated `run_context` (omitting stale `context_id`), keeping full server-side history, zero extra `ToolSearch` rounds, dynamic tool/effort updates, and per-turn billing isolation. Supports native `history_id_list` rollback on client edit/retry.
+  - **Transparent self-healing & cold-start reasoning replay**: pre-stream stateful rejections (`5100013`, `4001`, `4026`, `4044`, `5900000`, `missing_history`) invalidate the stale session and retry once as `fresh` before `mode_type=2` downgrade or function-miss caches can be affected. On `fresh` cold starts (account/provider switch or failover), replays bounded active-turn `reasoning_content` (default cap 48,000 chars) strictly after the last real user message.
 - **Tool Calling, Sub-Agent Protection & Reasoning Continuation**
   - Handles V5 `ToolSearch → DeferExecuteTool` continuation rounds with nested argument deep-merge (preserving repeated short deltas such as `\n\n`), keyword-filtered tool search, and `declaredCall` mapping for Trae's `Task` to a client's unique sub-agent tool (returning `trae_task_unavailable` instead of looping on raw `Task` when the client has no sub-agent tool).
   - Surfaces a deterministic one-line capability note inside the system prefix when vision is enabled (`sees = true`) and the client declares a built-in local image reader (such as `Read` with image support or `view_image`), compensating for Trae V5's deferred loading hiding tool descriptions on the initial turn without perturbing KV-cache prefixes (disable via `TRAE_V5_VISION_HINT=0`).
@@ -33,6 +38,9 @@ Built on [`@magpie-community/opencode-trae-auth`](https://github.com/magpie-comm
 | `MAGPIE_TRAE_V5_INPUT_TOKENS` | *(unset)* | Optional token cap when clipping; setting a positive value switches overflow handling to `clip`. |
 | `TRAE_V5_MODE_TYPE` | `2` | Default `run_context.agent.mode_type` (`2` for Max window, `0` for standard window). |
 | `TRAE_V5_VISION_HINT` | `on` | Injects a deterministic system-prefix note naming deferred built-in local image readers (e.g. `Read`, `view_image`) when vision is enabled; set to `0` / `off` to disable. |
+| `TRAE_V5_STATEFUL` | `on` | Reuses Trae V5 cloud sessions (`context_id` + `history_id_list` + `tool_results` / `user_followup`); set to `0` / `off` to force stateless mode. |
+| `TRAE_V5_REASONING_REPLAY` | `on` | Replays active-turn `reasoning_content` on stateless/cold-start V5 turns; set to `0` / `off` to disable. |
+| `TRAE_V5_REASONING_MAX_CHARS` | `48000` | Character budget for active-turn `reasoning_content` replay on stateless/cold-start V5 turns. |
 | `MAGPIE_TRAE_V5_STALL_MS` | `120000` | Max stream no-progress wait and continuation header/stream timeout (ms) before returning `400 V5_STALL` (initial Round 0 headers use `askTrae`'s `streamHead`). |
 | `TRAE_TRANSPORT` | *(v5)* | Set to `v3` to route consumer Trae CN requests directly through `agentv3.mjs` (3.8 MB prompt limit). |
 
@@ -52,7 +60,7 @@ Existing `trae-cn` / `trae-global` accounts in `~/.config/magpie/plugin-auth.jso
 ## Testing
 
 ```sh
-node --check v5bridge.mjs agentv3.mjs index.mjs opencode.mjs opencode2.mjs
+node --check v5session.mjs v5bridge.mjs agentv3.mjs index.mjs opencode.mjs opencode2.mjs
 bun test v5bridge.test.mjs
 ```
 
@@ -64,11 +72,16 @@ MIT. Based on [`magpie-community/plugins`](https://github.com/magpie-community/p
 
 ## 中文说明
 
-`trae-oauth`（`0.3.1`）是面向 [Magpie](https://github.com/yetone/magpie) 与 OpenCode 的 Trae CN / Trae Global 供应商插件，默认通过 Trae CN 3.4.44 官方加密 V5 通道（`api5-normal.mchost.guru/api/agent/v5/generate`）提供服务。
+`trae-oauth`（`0.4.0`）是面向 [Magpie](https://github.com/yetone/magpie) 与 OpenCode 的 Trae CN / Trae Global 供应商插件，默认通过 Trae CN 3.4.44 官方加密 V5 通道（`api5-normal.mchost.guru/api/agent/v5/generate`）提供混合有状态与大上下文服务。
 
 ### 当前架构特性
 
-- **官方加密 V5 主通道**：个人版 Trae CN 预设模型默认走加密 V5，`/api/agent/v5/generate` 不发送 `X-Helios` / `X-Medusa` / `X-Neptune` 风控头（带图回合的图片上传沿用 `agentv3.mjs:uploadImage`）；企业版席位（`console.enterprise.trae.cn`）、企业内置模型（`config_source=2`）与 Trae Global 保持各自原有通道与计费池。
+- **官方加密 V5 混合有状态主通道**：
+  - 个人版 Trae CN 预设模型默认走加密 V5，`/api/agent/v5/generate` 不发送 `X-Helios` / `X-Medusa` / `X-Neptune` 风控头；企业版席位（`console.enterprise.trae.cn`）、企业内置模型（`config_source=2`）与 Trae Global 保持各自原有通道与计费池。
+  - 通过 `v5session.mjs` 维护按 `(account, device, model, fn, modeType, sees)` + 规范化消息后置前缀 SHA-256 索引的不可变 LRU 检查点缓存（1024 项，2 小时活跃 TTL）：
+    - **同回合工具循环（`tool_results`）**：复用 `(context_id, history_id_list, turn)` 增量回传单/并行 `DeferExecuteTool` 结果，云端原生延续 `reasoning_content`、免重复 `ToolSearch`、支持 ≤1 MB 工具内联传图（`ToolResult.images`，超限/外链自动退回无状态 TOS 直传）并自动折叠尾部 `<system-reminder>` 消息。
+    - **跨用户新回合（`user_followup`）**：复用 `conversation_id` 与 `history_id_list`、生成全新 `user_message_id` 与最新 `run_context`（不带旧 `context_id`），支持动态变更工具与思考强度、独立结算以及编辑重试时的原生 `history_id_list` 回滚。
+    - **自愈重试与冷启动兜底**：开流前遇云端状态失效自动作废并透明重发 `fresh`（不污染 `mode_type=2` 降级与 `v5FnMiss` 缓存）；无状态首跳/切账号时自动回传受长度上限保护的当前活跃回合 `reasoning_content`（默认上限 48,000 字符），可通过 `TRAE_V5_STATEFUL=0` / `TRAE_V5_REASONING_REPLAY=0` 关闭。
 - **大上下文与无损溢出切换**：
   - V5 默认启用 `mode_type=2`（与 `mode_type=0` 单位积分单价一致，遇模型拒绝自动按 `(model, function)` 降级 `mode_type=0` 并缓存 1 小时），突破 `mode_type=0` 约 190k tokens 的 `4026` 压缩限制。
   - V5 将 `variables.input` 与 `raw_input` 置空，并将 `current_time` 锚定为北京时间当日 `00:00:00`，保持跨轮 KV-Cache 前缀稳定。
