@@ -10221,15 +10221,58 @@ const MAGPIE_IMAGE_PLACEHOLDERS = new Set([
   "[An earlier image was omitted here to keep this request within the model's image limit.]",
   "[This image is omitted here; the same image appears again later in this conversation.]",
 ])
+// Hermes Agent takes the images out of older tool results once a chat has many
+// (agent/compaction/media.py _strip_images_from_tool_msg). An image in a list
+// becomes this text. A result of its own multimodal kind (vision_analyze)
+// becomes one string whole, its texts gone with the image: HERMES_FLATTENED
+// and up to 200 characters of the tool's summary (plugins#3108).
+const HERMES_IMAGE_REMOVED = "[screenshot removed to save context]"
+const HERMES_FLATTENED = "[screenshot removed] "
+const HERMES_SUMMARY_MAX = 200
 
 function isImagePlaceholder(text) {
   if (typeof text !== "string") return false
   const trimmed = text.trim()
-  return IMAGE_SLIM_RE.test(trimmed) || MAGPIE_IMAGE_PLACEHOLDERS.has(trimmed)
+  return IMAGE_SLIM_RE.test(trimmed) || MAGPIE_IMAGE_PLACEHOLDERS.has(trimmed) || trimmed === HERMES_IMAGE_REMOVED
 }
 
 function isImageSlot(block) {
   return block?.type === "image" || (block?.type === "text" && isImagePlaceholder(block.text))
+}
+
+// Whether a tool result is what Hermes leaves of one with an image, as one
+// string or as the one text block a gateway makes of it.
+function isHermesFlattened(block) {
+  const content = block?.content
+  const text = Array.isArray(content) && content.length === 1 && content[0]?.type === "text" ? content[0].text : content
+  return typeof text === "string" && text.startsWith(HERMES_FLATTENED) &&
+    [...text.slice(HERMES_FLATTENED.length)].length <= HERMES_SUMMARY_MAX
+}
+
+// The two histories with each tool result Hermes flattened left empty on both
+// sides, or as they are when there is none. Only a result that had an image,
+// or its placeholder, is taken for flattened; everything else in its message
+// is still compared.
+function withoutHermesFlattened(expected, actual) {
+  const results = (message) => Array.isArray(message?.content) ? message.content.filter((block) => block?.type === "tool_result") : []
+  const gone = new Set()
+  actual.forEach((message, i) => {
+    const theirs = results(message)
+    if (!theirs.some(isHermesFlattened)) return
+    const mine = results(expected[i])
+    if (mine.length !== theirs.length) return
+    theirs.forEach((block, k) => {
+      if (!isHermesFlattened(block) || !Array.isArray(mine[k].content) || !mine[k].content.some(isImageSlot)) return
+      gone.add(block)
+      gone.add(mine[k])
+    })
+  })
+  if (!gone.size) return [expected, actual]
+  const emptied = (messages) => messages.map((message) => !Array.isArray(message?.content) ? message : {
+    ...message,
+    content: message.content.map((block) => gone.has(block) ? { ...block, content: [] } : block),
+  })
+  return [emptied(expected), emptied(actual)]
 }
 
 // How many images a message has where they were, each counted as an image or
@@ -10266,6 +10309,7 @@ function withoutImages(messages) {
 // taken out of an earlier message is still a changed history.
 function sameHistoryUpToImages(expected, actual) {
   if (!Array.isArray(expected) || !Array.isArray(actual) || expected.length !== actual.length) return false
+  ;[expected, actual] = withoutHermesFlattened(expected, actual)
   if (expected.some((message, i) => imageSlots(message) !== imageSlots(actual[i]))) return false
   const a = withoutImages(expected)
   const b = withoutImages(actual)

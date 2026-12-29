@@ -133,8 +133,9 @@ channel: Antigravity's models over ACP. The differences:
   cancelled before the model answers it, up to the model's window
   (`AGY_BRIDGE_MAX_REPLAY_BYTES`); the model is told when older history had
   to be left out. When magpie's image-slim swaps an earlier image for its
-  placeholder (on Codex, a whole view_image output for one line of text), or
-  magpie leaves one out to fit a size or image limit, the session holds.
+  placeholder (on Codex, a whole view_image output for one line of text),
+  magpie leaves one out to fit a size or image limit, or Hermes swaps the image
+  in an older tool result for a line of text, the session holds.
   So does a client that cuts its earlier history down while a tool call is
   pending (folds steps into a summary of its own, takes older steps out, or
   clears old tool results): the calls agy still holds from the same model
