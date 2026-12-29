@@ -367,17 +367,28 @@ export function v5Request(req, a, site, model, { effort = "", sees = true, image
   // a continuation must be on the very transcript the context was built from:
   // the system/developer messages, the turns already sent and the tools are
   // fingerprinted; a transcript that changed in between starts fresh
-  const digestOf = (list) => createHash("sha256").update(JSON.stringify([sysMsgs, list, [...tools.keys()]])).digest("hex")
+  const digestOf = (list) => createHash("sha256").update(JSON.stringify([sysMsgs, list, [...tools.values()]])).digest("hex")
   const convKey = conv ? `${String(a?.uid ?? a?.name ?? "")}|${conv}|${cfg}|${String(fn || "").trim()}|${isMax ? "max" : "dev"}|${h5}` : ""
   const prior = convKey ? v5SessionGet(convKey) : null
   let cont = null
   if (prior && prior.contextId && prior.hist?.length && prior.turnCount > 0 && prior.digest === digestOf(turns.slice(0, prior.turnCount))) {
+    // the one turn the context holds between the known ones and what is new:
+    // the model's own reply, with the text and the calls it made
+    const between = turns[prior.turnCount]
+    const reply = prior.reply ?? { text: "", calls: [] }
+    const calls = (Array.isArray(between?.tool_calls) ? between.tool_calls : []).map((c) => String(c?.id ?? "")).filter(Boolean)
+    const sameReply = String(between?.role ?? "").toLowerCase() === "assistant"
+      && v5MsgText(between?.content).trim() === String(reply.text ?? "").trim()
+      && calls.length === (reply.calls?.length ?? 0) && calls.every((id) => reply.calls.includes(id))
     let cut = turns.length
     while (cut > 0 && String(turns[cut - 1]?.role ?? "").toLowerCase() === "tool") cut--
     const trailing = turns.slice(cut)
     const lastRole = String(turns[turns.length - 1]?.role ?? "").toLowerCase()
     const pending = prior.pending ?? {}
-    if (trailing.length && trailing.some((m) => pending[String(m.tool_call_id ?? "")]) && !trailing.some((m) => v5HasImage(m.content))) {
+    const tids = trailing.map((m) => String(m.tool_call_id ?? ""))
+    if (sameReply && cut === prior.turnCount + 1 && trailing.length > 0
+      && tids.every((id) => pending[id]) && Object.keys(pending).every((id) => tids.includes(id))
+      && !trailing.some((m) => v5HasImage(m.content))) {
       cont = {
         kind: "tool_results",
         input: { tool_results: { results: trailing.map((m) => {
@@ -386,7 +397,7 @@ export function v5Request(req, a, site, model, { effort = "", sees = true, image
           return { tool_call_id: tid, tool_name: pending[tid] ?? String(m.name ?? ""), status: m.is_error ? "error" : "success", content: txt, output: txt, is_truncated: false }
         }) } },
       }
-    } else if (lastRole === "user" && turns.length === prior.turnCount + 2 && !v5HasImage(turns[turns.length - 1].content)) {
+    } else if (sameReply && lastRole === "user" && turns.length === prior.turnCount + 2 && !v5HasImage(turns[turns.length - 1].content)) {
       cont = {
         kind: "user_followup",
         input: { user_message: { messages: [{ type: "text", text_content: v5MsgText(turns[turns.length - 1].content) || "Continue." }] } },
@@ -694,9 +705,16 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
   const sessionKey = v5.sessionKey || ""
   const hasTools = tools.size > 0
   const say = (m) => { if (log) { try { log(m) } catch {} } }
-  const ctxState = { ctx: "", hist: [] }
+  // a continuation's body already carries the conversation's context_id and
+  // history ids: the rounds after the first (continueTurn, tool rounds) must
+  // keep them, not start from what this turn's stream alone gave
+  const ctxState = {
+    ctx: String(v5.obj?.context_id ?? ""),
+    hist: Array.isArray(v5.obj?.history_id_list) ? [...v5.obj.history_id_list] : [],
+  }
   let resp = { body, status: 200 }
   let anyOut = false
+  let outText = ""
   // a turn the client cancels mid-stream: the aborted fetch alone may leave
   // v5 generating (and billing) on the server; tell it to stop
   let completed = false
@@ -715,7 +733,9 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
     if (!sessionKey || !ctxState.ctx || !ctxState.hist.length) return
     const st = (!v5.reset && v5SessionGet(sessionKey)) || { hist: [], pending: {}, turnCount: 0 }
     st.contextId = ctxState.ctx
-    for (const h of ctxState.hist) if (!st.hist.includes(h)) st.hist.push(h)
+    // the list already holds the earlier turns' ids (a continuation starts
+    // from them) and any replaces_history_ids applied this turn
+    st.hist = [...ctxState.hist]
     st.conversationId = turn?.conversation_id ?? st.conversationId
     st.userMessageId = turn?.user_message_id ?? st.userMessageId
     st.agentRunId = turn?.agent_run_id ?? st.agentRunId
@@ -723,6 +743,7 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
     if (v5.digest) st.digest = v5.digest
     st.pending = {}
     for (const c of calls ?? []) if (c?.id) st.pending[c.id] = c.name ?? ""
+    st.reply = { text: outText, calls: (calls ?? []).map((c) => String(c?.id ?? "")).filter(Boolean) }
     v5SessionPut(sessionKey, st)
   }
   let agg = null
@@ -845,6 +866,7 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
       if (event === "output_text_delta") {
         if (typeof d.delta === "string" && d.delta) {
           if (d.delta.trim()) saidText = true
+          outText += d.delta
           for (const s of held) { anyOut = true; yield { event: "output", data: { reasoning_content: s } } }
           held = []
           anyOut = true

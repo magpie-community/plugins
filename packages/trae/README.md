@@ -841,8 +841,10 @@ results as `tool_results`, or the new user message as `user_message` —
 instead of flattening the whole transcript again. A continuation is taken
 only when the transcript still matches what the context was built from (a
 digest of the system/developer messages, the turns already sent and the
-declared tools) and when what is new carries no picture; otherwise the turn
-starts fresh. The context stays on Trae's side and grows past one request's
+declared tools), when the turn in between is the reply the model gave (its
+text and tool calls), when every tool result answers a call of that reply
+and every call has its result, and when what is new carries no picture;
+otherwise the turn starts fresh. The context stays on Trae's side and grows past one request's
 budget: 220k -> 437k -> 655k -> 872k prompt tokens were answered in a row on
 one conversation. ~1.09M ends `compaction_required`: the stored context is
 dropped and the turn answers `400` (`V5_COMPACTION_REQUIRED`), so the client

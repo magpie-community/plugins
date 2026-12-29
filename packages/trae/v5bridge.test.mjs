@@ -1245,3 +1245,130 @@ test("a history entry that replaces others drops them from the list", async () =
   expect(t2.cont).toBe("user_followup")
   expect(opened(t2).history_id_list).toEqual(["h3"])
 })
+
+test("a continued turn's later rounds keep the earlier history ids and context", async () => {
+  const tools = [{ type: "function", function: { name: "read", parameters: { type: "object", properties: { path: { type: "string" } } } } }]
+  f = fakeTrae()
+  f.route(V5, () => v5sse([["output_text_delta", { delta: "the answer" }], ["request_completion", { status: "completed", finish_reason: "stop" }]]))
+  const site = { ...SITE, hosts: { billing: f.origin } }
+  const conv = "hr-" + Math.random()
+  const u1 = { role: "user", content: "read a.txt" }
+  const t1 = v5Request({ model: "glm-5.3-flash", tools, messages: [u1] }, A, site, "glm-5.3-flash", { conv })
+  await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["history", { history: { history_id: "h1" } }],
+    ["output_text_delta", { delta: "OK" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), t1, { req: { tools }, tools })
+  const t2 = v5Request({ model: "glm-5.3-flash", tools, messages: [u1, { role: "assistant", content: "OK" }, { role: "user", content: "now read b.txt" }] }, A, site, "glm-5.3-flash", { conv })
+  expect(t2.cont).toBe("user_followup")
+  // the continuation's own stream: no context_config, history h2, then a ToolSearch round
+  const ev = await collect(sse([
+    ["history", { history: { history_id: "h2" } }],
+    ["reasoning_delta", { delta: "let me look it up" }],
+    ["tool_call_delta", { tool_call_id: "tc1", tool_name: "ToolSearch", arguments_delta: '{"tool_names":["read"]}' }],
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), t2, { site, req: { tools }, tools })
+  expect(ev.filter((e) => e.event === "output" && e.data.response).map((e) => e.data.response).join("")).toBe("the answer")
+  const asked = v5asked()
+  expect(asked).toHaveLength(1)
+  const b = body5(asked[0])
+  expect(b.context_id).toBe("ctx_1")
+  expect(b.history_id_list).toEqual(["h1", "h2"])
+})
+
+test("replaces_history_ids on a continued turn reaches the stored list", async () => {
+  const conv = "rr-" + Math.random()
+  const u1 = { role: "user", content: "hello again" }
+  const t1 = v5Request({ model: "glm-5.3-flash", messages: [u1] }, A, SITE, "glm-5.3-flash", { conv })
+  await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["history", { history: { history_id: "h1" } }],
+    ["output_text_delta", { delta: "OK" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), t1)
+  const t2 = v5Request({ model: "glm-5.3-flash", messages: [u1, { role: "assistant", content: "OK" }, { role: "user", content: "next" }] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(t2.cont).toBe("user_followup")
+  await collect(sse([
+    ["history", { history: { history_id: "h3" }, replaces_history_ids: ["h1"] }],
+    ["output_text_delta", { delta: "OK" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), t2)
+  const t3 = v5Request({ model: "glm-5.3-flash", messages: [u1, { role: "assistant", content: "OK" }, { role: "user", content: "next" }, { role: "assistant", content: "OK" }, { role: "user", content: "more" }] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(t3.cont).toBe("user_followup")
+  expect(opened(t3).history_id_list).toEqual(["h3"])
+})
+
+test("a turn whose reply was changed does not continue the old context", async () => {
+  const conv = "rp-" + Math.random()
+  const u1 = { role: "user", content: "remember ZEBRA-7" }
+  const t1 = v5Request({ model: "glm-5.3-flash", messages: [u1] }, A, SITE, "glm-5.3-flash", { conv })
+  await collect(sse([
+    ["context_config", { context_id: "ctx_7" }],
+    ["history", { history: { history_id: "h7" } }],
+    ["output_text_delta", { delta: "OK" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), t1)
+  const edited = v5Request({ model: "glm-5.3-flash", messages: [u1, { role: "assistant", content: "something else" }, { role: "user", content: "next" }] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(edited.cont).toBeUndefined()
+})
+
+test("a tool result after an unseen user message starts fresh", async () => {
+  const tools = [{ type: "function", function: { name: "read", parameters: { type: "object", properties: { path: { type: "string" } } } } }]
+  const conv = "ex-" + Math.random()
+  const u1 = { role: "user", content: "read a.txt" }
+  const t1 = v5Request({ model: "glm-5.3-flash", tools, messages: [u1] }, A, SITE, "glm-5.3-flash", { conv })
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_e" }],
+    ["history", { history: { history_id: "h_e" } }],
+    ["tool_call_delta", { tool_call_id: "tc1", tool_name: "DeferExecuteTool", arguments_delta: JSON.stringify({ toolName: "read", params: { path: "a.txt" } }) }],
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), t1, { req: { tools }, tools })
+  const call = ev.find((e) => e.event === "output" && e.data.tool_calls)?.data.tool_calls[0]
+  const t2 = v5Request({ model: "glm-5.3-flash", tools, messages: [
+    u1,
+    { role: "assistant", content: "OK" },
+    { role: "user", content: "only the top 5 lines" },
+    { role: "assistant", content: null, tool_calls: [{ id: call.id, type: "function", function: { name: "read", arguments: call.function.arguments } }] },
+    { role: "tool", tool_call_id: call.id, content: "hello" },
+  ] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(t2.cont).toBeUndefined()
+})
+
+test("a tool result for a call the context does not know starts fresh", async () => {
+  const tools = [{ type: "function", function: { name: "read", parameters: { type: "object", properties: { path: { type: "string" } } } } }]
+  const conv = "tr2-" + Math.random()
+  const u1 = { role: "user", content: "read two files" }
+  const t1 = v5Request({ model: "glm-5.3-flash", tools, messages: [u1] }, A, SITE, "glm-5.3-flash", { conv })
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_t" }],
+    ["history", { history: { history_id: "h_t" } }],
+    ["tool_call_delta", { tool_call_id: "tc1", tool_name: "DeferExecuteTool", arguments_delta: JSON.stringify({ toolName: "read", params: { path: "a.txt" } }) }],
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), t1, { req: { tools }, tools })
+  const call = ev.find((e) => e.event === "output" && e.data.tool_calls)?.data.tool_calls[0]
+  const t2 = v5Request({ model: "glm-5.3-flash", tools, messages: [
+    u1,
+    { role: "assistant", content: null, tool_calls: [{ id: call.id, type: "function", function: { name: "read", arguments: call.function.arguments } }] },
+    { role: "tool", tool_call_id: call.id, content: "hello" },
+    { role: "tool", tool_call_id: "call_unknown", content: "??" },
+  ] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(t2.cont).toBeUndefined()
+})
+
+test("a tool whose schema changed starts fresh", async () => {
+  const tool = (desc) => [{ type: "function", function: { name: "read", description: desc, parameters: { type: "object", properties: { path: { type: "string" } } } } }]
+  const conv = "ts-" + Math.random()
+  const u1 = { role: "user", content: "read it" }
+  const t1 = v5Request({ model: "glm-5.3-flash", tools: tool("read a file"), messages: [u1] }, A, SITE, "glm-5.3-flash", { conv })
+  await collect(sse([
+    ["context_config", { context_id: "ctx_s" }],
+    ["history", { history: { history_id: "h_s" } }],
+    ["output_text_delta", { delta: "OK" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), t1, { req: { tools: tool("read a file") }, tools: tool("read a file") })
+  const same = v5Request({ model: "glm-5.3-flash", tools: tool("read a file"), messages: [u1, { role: "assistant", content: "OK" }, { role: "user", content: "next" }] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(same.cont).toBe("user_followup")
+  const changed = v5Request({ model: "glm-5.3-flash", tools: tool("read a file (v2)"), messages: [u1, { role: "assistant", content: "OK" }, { role: "user", content: "next" }] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(changed.cont).toBeUndefined()
+})
