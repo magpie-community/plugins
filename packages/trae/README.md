@@ -287,7 +287,9 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
     `usage.credits`): magpie's ledger reads the singular `credit`, as kiro
     reports it (yetone/magpie#4328), and its
     `extra_info.cache_read_token` fills `cached_tokens` when `token_usage`
-    named no cache read (0.2.58). A cache count the stream did name wins;
+    named no cache read (0.2.58). A record that counts 0 read leaves the
+    cache unknown: since 12-28 Trae CN settles every turn with 0 while it
+    charges the cache price (#3102, 0.2.109). A cache count the stream did name wins;
     a refused or failed lookup leaves the answer unchanged. The host is
     `TRAE_USAGE_API_HOST` when set, else the realm's own — and Trae CN is the
     one realm that has one: Trae Global's commercial host is not known

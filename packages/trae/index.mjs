@@ -4679,6 +4679,9 @@ function failure(site, status, code, message, ctx = "") {
 // the settled turn record fills the two readings token_usage leaves out: the
 // credits the turn spent and the cache it really read. A cache the stream
 // named wins; the commercial count is only used when the stream gave none.
+// A record that counts 0 read says no more than a stream that does (tokensOf):
+// since 12-28 Trae CN settles every turn with cache_read_token 0 while its
+// credits are the cache price's, so it stays unknown, not a 0% (#3102).
 function withBilling(usage, bill) {
   if (!usage || !bill) return usage
   // magpie's ledger reads the settled charge as `credit` (singular) on the
@@ -4688,7 +4691,7 @@ function withBilling(usage, bill) {
     usage.credit = bill.credits
     usage.credits = bill.credits
   }
-  if (bill.cacheRead != null && !usage.prompt_tokens_details?.cached_tokens && !usage.cache_read_input_tokens) {
+  if (bill.cacheRead > 0 && !usage.prompt_tokens_details?.cached_tokens && !usage.cache_read_input_tokens) {
     usage.prompt_tokens_details = { ...(usage.prompt_tokens_details ?? {}), cached_tokens: bill.cacheRead }
     delete usage.magpie_cache_unknown
   }

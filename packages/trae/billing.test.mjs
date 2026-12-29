@@ -28,11 +28,11 @@ const ZERO_CACHE = { prompt_tokens: 12000, completion_tokens: 300, total_tokens:
 // the record a conversation of n settled turns has: Trae's own credits for
 // them (credits_by_source, a string, where credits_float rounds a small
 // charge to 0), its cache and token totals
-const record = (n) => ({
+const record = (n, read = 4096) => ({
   user_usage_group_by_session: {
     credits_float: 0,
     credits_by_source: { trae: (0.12 * n).toFixed(5) },
-    extra_info: { cache_read_token: 4096 * n, input_token: 12000 * n, output_token: 300 * n },
+    extra_info: { cache_read_token: read * n, input_token: 12000 * n, output_token: 300 * n },
     usage_group_details: [{ group_key: "default", credits_by_source: { trae: (0.12 * n).toFixed(5) } }],
   },
 })
@@ -40,7 +40,7 @@ const record = (n) => ({
 // serve answers n turns of one conversation with a cut-free reply, and the
 // record those turns come to
 let seq = 0
-function serve({ stream = false, cache = 0, session = "ses_" + ++seq } = {}) {
+function serve({ stream = false, cache = 0, read, session = "ses_" + ++seq } = {}) {
   f = fakeTrae()
   const turns = new Map()
   f.route("POST /api/agent/v3/llm_utils_chat", (r) => {
@@ -50,7 +50,7 @@ function serve({ stream = false, cache = 0, session = "ses_" + ++seq } = {}) {
   })
   f.route("POST /api/v1/commercial/get_session_usage", (r) => {
     expect(r.headers.get("authorization")).toBe("Cloud-IDE-JWT jwt-1")
-    return json(record(turns.get(r.json.session_id) ?? 1))
+    return json(record(turns.get(r.json.session_id) ?? 1, read))
   })
   return { stream, session, turn: () => ask({ model: "glm-5", stream, messages: [{ role: "user", content: "hi" }] }, { session }) }
 }
@@ -75,6 +75,20 @@ for (const stream of [false, true]) {
     expect(usage.credit).toBe(0.12)
     expect(usage.prompt_tokens_details.cached_tokens).toBe(4096)
     expect(usage.magpie_cache_unknown).toBeUndefined()
+  })
+}
+
+// Trae CN since 12-28: every settled turn counts 0 read, and is charged the
+// cache price (plugins#3102: 536 of 540 turns of a day, all with credits)
+for (const stream of [false, true]) {
+  test(`a record that counts 0 read is charged, and its cache unknown (${stream ? "streamed" : "one body"})`, async () => {
+    const s = serve({ stream, read: 0 })
+    for (const turn of [1, 2]) {
+      const usage = await usageOf(await s.turn())
+      expect([turn, usage.credit]).toEqual([turn, 0.12])
+      expect(usage.prompt_tokens_details?.cached_tokens).toBeUndefined()
+      expect(usage.magpie_cache_unknown).toBe(true)
+    }
   })
 }
 

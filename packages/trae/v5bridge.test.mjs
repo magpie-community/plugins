@@ -463,7 +463,7 @@ test("sealV5 puts the salt in the pin header's key and the time in the AAD", () 
   expect(openV5(sealed.body, headers["x-request-pin"], headers["x-requested-at"])).toEqual({ a: 1 })
 })
 
-test("a v5 turn's cache read and credits come from its settled record, keyed by user_message_id (0.2.99)", async () => {
+for (const read of [2816, 0]) test(`a v5 turn's cache read and credits come from its settled record, keyed by user_message_id (0.2.99): ${read} read`, async () => {
   // v5's token_usage answers cache_read_input_tokens 0 while Trae bills the
   // turn at its cache price, and the record that says what it read is the
   // turn's own: its conversation_id is made fresh for every request, so the
@@ -479,7 +479,7 @@ test("a v5 turn's cache read and credits come from its settled record, keyed by 
       return json({ code: 0, user_usage_group_by_session: {
         credits_float: settled ? 0.01 : 0,
         extra_info: settled
-          ? { cache_read_token: 2816, cache_write_token: 0, cache_creation_input_tokens: 0, input_token: 2906, output_token: 2 }
+          ? { cache_read_token: read, cache_write_token: 0, cache_creation_input_tokens: 0, input_token: 2906, output_token: 2 }
           : { cache_read_token: 0, cache_write_token: 0, input_token: 0, output_token: 0 },
         model_name: settled ? "DeepSeek-V4.1-Flash" : "",
       } })
@@ -490,9 +490,10 @@ test("a v5 turn's cache read and credits come from its settled record, keyed by 
   const res = await send({ model: "deepseek-v4.1-flash", messages: HI })
   expect(res.status).toBe(200)
   const usage = (await res.json()).usage
-  // the record's cache_read_token, not the stream's 0
-  expect(usage.prompt_tokens_details).toEqual({ cached_tokens: 2816 })
-  expect(usage.magpie_cache_unknown).toBeUndefined()
+  // the record's cache_read_token, not the stream's 0; a record's own 0 says
+  // no more than the stream's (plugins#3102)
+  expect(usage.prompt_tokens_details).toEqual(read ? { cached_tokens: read } : undefined)
+  expect(usage.magpie_cache_unknown).toBe(read ? undefined : true)
   // and its credits, which v5's own count names none of
   expect(usage.credits).toBeCloseTo(0.01, 6)
   expect(f.seen.filter((r) => r.path === "/api/v1/commercial/get_session_usage").map((r) => r.json.session_id)).toEqual([umid])
