@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.42
+
+- Go's requests (`/v1/generate`, System One and web search) say they come
+  from command-code 1.100.3, the CLI npm has now, instead of 1.96.1.
+  Command Code turned away CLIs older than 1.96.0 about a week after that
+  release (`403 upgrade_required`), and eleven versions have shipped since
+  1.96.1. The plain CLI's headers and request body are the same in 1.100.3,
+  so only the number moves.
+
 ## 0.1.41
 
 - A Google model's tool schema whose parts name each other several times

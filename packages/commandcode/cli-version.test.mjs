@@ -1,7 +1,7 @@
 // Command Code refuses a Go key from a CLI older than 1.96.0: 403
 // upgrade_required "This version of Command Code is no longer supported".
 // The plugin speaks for the CLI, so every /v1/generate request carries a
-// current x-command-code-version and x-cli-surface, as command-code 1.96.1
+// current x-command-code-version and x-cli-surface, as command-code 1.100.3
 // sends them, and asks /v1/generate rather than /alpha/generate.
 import { afterEach, expect, test } from "bun:test"
 import { CommandCodePlugin, _internal } from "./index.mjs"

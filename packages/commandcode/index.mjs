@@ -10,7 +10,7 @@
 // Responses at /provider/v1, Anthropic's Messages at /provider/v1/messages,
 // the key in Authorization and x-api-key. Go's key has no Provider API: it
 // is only taken where the CLI itself asks, POST /v1/generate, in the
-// CLI's own format (command-code 1.96.1), which the fetch here writes from
+// CLI's own format (command-code 1.100.3), which the fetch here writes from
 // the chat completion OpenCode sends and turns back into one.
 //
 // Zero Data Retention (commandcode.ai/docs/resources/zdr) is asked for as
@@ -30,14 +30,14 @@ const ID = "commandcode-plan"
 const API = "https://api.commandcode.ai"
 const STUDIO = "https://commandcode.ai"
 const BASE = API + "/provider/v1"
-const CLI_VERSION = "1.96.1"
+const CLI_VERSION = "1.100.3"
 const MAX_TOKENS = 64000 // the CLI's max_tokens when none is asked
 // MAX_OUTPUT is the most max_tokens Command Code takes at /v1/generate,
 // for any model: more is refused, the whole request with it ("Too big:
 // expected number to be <=200000 at params.max_tokens") — magpie's
 // CommandCodeMaxOutput
 const MAX_OUTPUT = 200_000
-// TypeSafe's System One, as the CLI asks it (command-code 1.96.1:
+// TypeSafe's System One, as the CLI asks it (command-code 1.100.3:
 // SYSTEM_ONE_ROUTE "/provider/v1/systemone", SYSTEM_ONE_MODELS
 // ["typesafe/jev"]): a decision model, which answers typed questions
 // ({state, questions}) with probabilities and holds no conversation. Its
@@ -45,7 +45,7 @@ const MAX_OUTPUT = 200_000
 // whose request this is, sent as its x-command-code-version.
 const JEV = "typesafe/jev"
 const SYSTEM_ONE = BASE + "/systemone"
-const SYSTEM_ONE_CLI = "1.96.1"
+const SYSTEM_ONE_CLI = "1.100.3"
 // the CLI's resolveSystemOneModel table
 const JEV_NAMES = { jev: JEV, "jev-latest": JEV, [JEV]: JEV, "typesafe-ai/jev": JEV }
 const JEV_MODEL = { id: JEV, name: "Jev", context: 0, decides: true }
@@ -966,7 +966,7 @@ async function liveKey(auth) {
 // CommandCode-Session-Id (commandcode.ai/docs/provider#session-id); from
 // 2026-12-23 a GOAT, Pro or Max request with none is refused (400
 // session_id_required). The CLI sends its session's id as x-session-id
-// on /v1/generate (command-code 1.100.0's buildCommandAuthHeaders).
+// on /v1/generate (command-code 1.100.3's buildCommandAuthHeaders).
 const SESSION_ID = "commandcode-session-id"
 // CONVERSATION carries the conversation OpenCode or magpie names a request
 // by (chat.headers' sessionID: magpie's X-Magpie-Conversation) from the
@@ -1817,7 +1817,7 @@ async function systemOne(key, init, input, place, zdr) {
 // headers (buildCommandAuthHeaders, x-cmd-zdr: 1 under ZDR) and {query,
 // numResults, allowedDomains?, blockedDomains?}, numResults 1 to 10, 5
 // when none is asked (createWebSearchTool and clampNumResults, the same in
-// command-code 1.96.1). It answers {results: [{title, url,
+// command-code 1.100.3). It answers {results: [{title, url,
 // snippet}]}; the CLI lists those and nothing else, and so does this.
 const WEB_SEARCH = API + "/v1/web-search"
 const SEARCH_MIN_QUERY = 2
