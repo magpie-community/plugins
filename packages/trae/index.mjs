@@ -4367,19 +4367,28 @@ function reasoned(model, rounds, cut, why = "") {
   return `${who}wrote no answer: it spent ${rounds} round${rounds === 1 ? "" : "s"} in a row only reasoning, each cut at Trae's ${cut}-token round limit for enterprise models${why ? `, and the next ask ${why}` : ""}. Try a shorter task or another model.`
 }
 
-// addUsage is two asks' usage as one: each ask is billed on its own, so
-// both its prompt and its reply count
+// addUsage is a cut reply's usage over the asks continued made of it: each ask
+// re-reads the same prompt (plus what the earlier asks wrote), so the prompt
+// and the cache read are the first ask's, while what was written and thought
+// is all of the asks together (turnUsage, #2860). A later ask's cache read
+// belongs to its larger prompt, so mixing it with the first prompt can read
+// as cache >= prompt. Cache is named once, in the first ask's shape; only a
+// first ask that named no cache keeps magpie_cache_unknown.
 function addUsage(a, b) {
   if (!a) return b
   if (!b) return a
-  const out = {
-    prompt_tokens: a.prompt_tokens + b.prompt_tokens,
-    completion_tokens: a.completion_tokens + b.completion_tokens,
-    total_tokens: a.total_tokens + b.total_tokens,
+  const prompt = Number(a.prompt_tokens) || 0
+  const completion = (Number(a.completion_tokens) || 0) + (Number(b.completion_tokens) || 0)
+  const out = { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion }
+  const read = Math.max(Number(a.prompt_tokens_details?.cached_tokens) || 0, Number(a.cache_read_input_tokens) || 0)
+  if (a.prompt_tokens_details) {
+    out.prompt_tokens_details = { ...a.prompt_tokens_details, cached_tokens: read }
+  } else if (read) {
+    out.cache_read_input_tokens = read
   }
-  const cached = (u) => Number(u.prompt_tokens_details?.cached_tokens) || 0
-  if (a.prompt_tokens_details || b.prompt_tokens_details) out.prompt_tokens_details = { cached_tokens: cached(a) + cached(b) }
-  if (a.magpie_cache_unknown || b.magpie_cache_unknown) out.magpie_cache_unknown = true
+  const thought = (Number(a.completion_tokens_details?.reasoning_tokens) || 0) + (Number(b.completion_tokens_details?.reasoning_tokens) || 0)
+  if (a.completion_tokens_details || b.completion_tokens_details) out.completion_tokens_details = { reasoning_tokens: thought }
+  if (!read && a.magpie_cache_unknown) out.magpie_cache_unknown = true
   return out
 }
 
@@ -4406,8 +4415,9 @@ function addUsage(a, b) {
 // writes it whole.
 // A later round that fails (an error, a stream broken off, nothing written
 // short of the cut) ends the asking: the text written stays, and the reply
-// ends for length, not as an error. The usage sent is every round's
-// together; a reply still cut at the end ends for length.
+// ends for length, not as an error. The usage sent is the rounds' together
+// over the first round's prompt (addUsage); a reply still cut at the end ends
+// for length.
 async function* continued(answer, limit, cut, more, model = "") {
   let text = ""
   let total = null

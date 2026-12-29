@@ -534,6 +534,29 @@ test("a round that reasons and writes nothing is asked again on the same context
   expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
 })
 
+test("a ToolSearch round's cache read stays with the first prompt's", async () => {
+  f = fakeTrae()
+  f.route(V5, () => v5sse([
+    ["tool_call_delta", { tool_call_id: "lc1", tool_name: "lookup_item", arguments_delta: '{"id":"ZX-900"}' }],
+    ["token_usage", { prompt_tokens: 15030, completion_tokens: 81, cache_read_input_tokens: 14592, cache_creation_input_tokens: 0, reasoning_tokens: 15 }],
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]))
+  const tools = [{ type: "function", function: { name: "lookup_item", description: "look up an item", parameters: { type: "object", properties: { id: { type: "string" } } } } }]
+  const site = { ...SITE, hosts: { billing: f.origin } }
+  const v5 = v5Request({ model: "deepseek-v4.1-flash", messages: HI, tools }, A, site, "deepseek-v4.1-flash", {})
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_ts" }],
+    ["history", { history: { history_id: "h1" } }],
+    ["tool_call_delta", { tool_call_id: "ts1", tool_name: "ToolSearch", arguments_delta: '{"tool_names":["lookup_item"]}' }],
+    ["token_usage", { prompt_tokens: 14503, completion_tokens: 103, cache_read_input_tokens: 14464, cache_creation_input_tokens: 0, reasoning_tokens: 60 }],
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), v5, { site, req: { tools }, tools })
+  expect(v5asked()).toHaveLength(1)
+  const tu = ev.find((e) => e.event === "token_usage")?.data
+  expect(tu).toMatchObject({ prompt_tokens: 14503, completion_tokens: 184, total_tokens: 14687, cache_read_input_tokens: 14464 })
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "tool_calls" } })
+})
+
 test("a model that reasons only is asked again at most three times", async () => {
   f = fakeTrae()
   f.route(V5, () => v5sse([

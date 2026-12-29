@@ -617,12 +617,14 @@ function sumUsage(acc, u) {
   const cw = Number(u.cache_creation_input_tokens) || 0
   if (!acc) return { prompt_tokens: p, completion_tokens: c, total_tokens: p + c, cache_read_input_tokens: cr, cache_creation_input_tokens: cw, reasoning_tokens: r }
   // the prompt of the first call is the turn's prompt, later calls carry it
-  // again plus what the turn wrote since; what was written is all of theirs
+  // again plus what the turn wrote since; what was written is all of theirs,
+  // while what the cache read (and wrote) is the first call's (turnUsage): a
+  // later call's cache read can pass the first prompt's size, and read beside
+  // prompt_tokens under cache_read_input_tokens that makes magpie count the
+  // prompt twice
   acc.completion_tokens += c
   acc.total_tokens = acc.prompt_tokens + acc.completion_tokens
   acc.reasoning_tokens += r
-  acc.cache_read_input_tokens = Math.max(acc.cache_read_input_tokens, cr)
-  acc.cache_creation_input_tokens = Math.max(acc.cache_creation_input_tokens, cw)
   return acc
 }
 
