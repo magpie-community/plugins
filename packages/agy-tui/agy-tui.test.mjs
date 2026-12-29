@@ -7594,6 +7594,53 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       }
     }, 60_000)
 
+    // plugins#2999: on a busy machine the closed call's agy hadn't gone
+    // yet when the chat's next message came
+    test("a call given up whose agy is slow to go: the chat's next message waits for it, and goes on in the same conversation", async () => {
+      set("AGY_TUI_MAX_PARKED", "1")
+      try {
+        const one = { headers: { "x-magpie-session": "slow-one" } }
+        const m = [user("slow one")]
+        const a = (await send(answered("slow answer"), m, one)).message
+        const id = madeId()
+        const asked = [...m, a, user("slow two")]
+        expect((await send({ ...READ, FAKE_TUI_EXIT_MS: "3000" }, asked, one)).message.tool_calls).toHaveLength(1)
+        expect(carriedTo()).toBe(id)
+        await send(READ, [user("a chat beside the slow one")], { headers: { "x-magpie-session": "slow-two" } })
+        await send(answered("slow again"), [...asked, user("slow three")], one)
+        expect(carriedTo()).toBe(id)
+        const { prompt } = turnRec()
+        expect(prompt).toContain("slow two")
+        expect(prompt).toContain("slow three")
+        expect(prompt).not.toContain("slow one")
+      } finally {
+        delete process.env.AGY_TUI_MAX_PARKED
+      }
+    }, 60_000)
+
+    test("a stopped turn whose agy is slow to go: the next message, sent at once, goes on in the same conversation", async () => {
+      const m = [user("left slow one")]
+      const a = (await send(answered("left slow answer"), m)).message
+      const id = madeId()
+      const asked = [...m, a, user("left slow two")]
+      await send({ ...READ, FAKE_TUI_CALL_GROW_MS: "20000", FAKE_TUI_EXIT_MS: "3000" }, asked, {
+        stream: true,
+        on: async (going, cut) => {
+          going.catch(() => {})
+          const end = Date.now() + 8_000
+          while (!fs.existsSync(`${record}.turn`) && Date.now() < end) await new Promise((r) => setTimeout(r, 20))
+          await new Promise((r) => setTimeout(r, 1200))
+          return { heard: await cutOff(going, cut) }
+        },
+      })
+      expect(carriedTo()).toBe(id)
+      await send(answered("left slow again"), [...asked, user("left slow three")])
+      expect(carriedTo()).toBe(id)
+      const { prompt } = turnRec()
+      expect(prompt).toContain("left slow three")
+      expect(prompt).not.toContain("left slow one")
+    }, 60_000)
+
     test("a call cut off while its arguments came was never the client's: the next message goes on without it", async () => {
       const m = [user("half a call")]
       const left = await send({ ...READ, FAKE_TUI_CALL_GROW_MS: "20000" }, m, {

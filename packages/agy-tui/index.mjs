@@ -130,6 +130,24 @@ const leaving = (p) => {
   return p.finally(() => going.delete(p))
 }
 
+// closing is the turns told to end (close) that haven't yet, by the
+// conversation they have open. A call given up on, its room taken by
+// another (park), leaves its agy with the conversation until it has gone;
+// a message that comes back to the conversation meanwhile waits for it
+// (restored), else it would find it open and start one of its own, the
+// whole chat typed in again (plugins#2999).
+const closing = new Map()
+function closes(id, ends) {
+  if (!id || !ends) return
+  const turns = closing.get(id) ?? new Set()
+  closing.set(id, turns)
+  const done = Promise.resolve(ends).then(() => {}, () => {}).then(() => {
+    turns.delete(done)
+    if (!turns.size && closing.get(id) === turns) closing.delete(id)
+  })
+  turns.add(done)
+}
+
 // settled is when every turn's agy has gone and its files with it, the
 // spares' too
 export async function settled() {
@@ -4472,13 +4490,16 @@ async function launch({ agy, home, model, tools = [], search = false, helper = m
       },
       watch,
       conversation: () => found?.id,
-      close: () => cleanup(),
+      close: () => {
+        cleanup()
+        closes(found?.id, ends)
+      },
       // holds agy stopped while the turn waits for a call's result
       // (park): any line sent after lets it run again
       pause: () => { if (!cleaning) send({ pause: true }) },
     }
 
-    ;(async () => {
+    const ends = (async () => {
       let last
       let polled = 0
       // the turn ended on agy's transcript with its screen drawn wrong
@@ -6648,7 +6669,9 @@ async function restored(home, list, key, e, signal = null) {
   if (signal?.aborted) throw new Failure(499, "the request was cancelled")
   const id = e.id
   const since = () => [...list].filter(([k, o]) => k !== key && o.id === id)
-  // their turns' agys gone first, all but the ones left waiting (spares)
+  // their turns' agys gone first, all but the ones left waiting (spares),
+  // and one closed that the list doesn't have
+  await raceAbort(Promise.all([...(closing.get(id) ?? [])]), signal)
   await raceAbort(Promise.all([e.ready, ...since().map(([, o]) => o.ready)]), signal)
   const stagePromise = stageSnapshotOffThread(home, id)
   let stage
