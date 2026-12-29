@@ -933,3 +933,315 @@ for (const [how, quota, status, signIn] of [
     } else expect(said).toContain("sign in again")
   })
 }
+
+// ---- Max, cross-turn continuation, and the discovery round's reasoning ----
+
+test("a -max model asks for the Max window: mode_type 2, after_compaction, and a larger input budget", () => {
+  const max = opened(ask({ model: "glm-5.3-flash-max" }, { model: "glm-5.3-flash" }))
+  expect(max.run_context.agent.mode_type).toBe(2)
+  expect(max.after_compaction).toBe(true)
+  const plain = opened(ask())
+  expect(plain.run_context.agent.mode_type).toBe(0)
+  expect(plain.after_compaction).toBeUndefined()
+  // a conversation that overruns the default 180k budget but fits the Max
+  // one (295k) is kept whole for a -max model and fitted for any other
+  const dense = '{"k":1234567890,"v":"abcdefghij"},'.repeat(6800)
+  const messages = [{ role: "user", content: "the task" }]
+  for (let i = 0; i < 2; i++) messages.push({ role: i ? "assistant" : "user", content: `turn ${i} ` + dense })
+  messages.push({ role: "user", content: "final question" })
+  expect(textOf(ask({ messages, model: "glm-5.3-flash-max" }, { model: "glm-5.3-flash" }))).not.toContain("Earlier messages were omitted")
+  expect(textOf(ask({ messages }))).toContain("Earlier messages were omitted")
+})
+
+test("a follow-up turn on the same conversation continues on its context_id instead of resending the transcript", async () => {
+  const conv = "fu-" + Math.random()
+  const u1 = { role: "user", content: "remember ZEBRA-1" }
+  const t1 = v5Request({ model: "glm-5.3-flash-max", messages: [u1] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(t1.cont).toBeUndefined()
+  expect(t1.reset).toBe(true)
+  await collect(sse([
+    ["context_config", { context_id: "ctx_9" }],
+    ["history", { history: { history_id: "h1" } }],
+    ["output_text_delta", { delta: "OK" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), t1)
+  const t2 = v5Request({ model: "glm-5.3-flash-max", messages: [u1, { role: "assistant", content: "OK" }, { role: "user", content: "what was the code?" }] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(t2.cont).toBe("user_followup")
+  const b = opened(t2)
+  expect(b.context_id).toBe("ctx_9")
+  expect(b.history_id_list).toEqual(["h1"])
+  expect(b.input.user_message.messages).toEqual([{ type: "text", text_content: "what was the code?" }])
+  expect(b.after_compaction).toBe(true)
+  expect(b.run_context).toBeUndefined()
+  // the whole-transcript body is kept for a fallback
+  expect(opened(t2.fresh).input.user_message.messages[0].text_content).toContain("remember ZEBRA-1")
+})
+
+test("a tool result goes on the conversation's context too", async () => {
+  const tools = [{ type: "function", function: { name: "read", parameters: { type: "object", properties: { path: { type: "string" } } } } }]
+  const conv = "tr-" + Math.random()
+  const u1 = { role: "user", content: "read a.txt" }
+  const t1 = v5Request({ model: "glm-5.3-flash", messages: [u1], tools }, A, SITE, "glm-5.3-flash", { conv })
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_2" }],
+    ["history", { history: { history_id: "h2" } }],
+    ["tool_call_delta", { tool_call_id: "tc1", tool_name: "DeferExecuteTool", arguments_delta: JSON.stringify({ toolName: "read", params: { path: "a.txt" } }) }],
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), t1, { req: { tools }, tools })
+  const call = ev.find((e) => e.event === "output" && e.data.tool_calls)?.data.tool_calls[0]
+  const t2 = v5Request({ model: "glm-5.3-flash", tools, messages: [
+    u1,
+    { role: "assistant", content: null, tool_calls: [{ id: call.id, type: "function", function: { name: "read", arguments: call.function.arguments } }] },
+    { role: "tool", tool_call_id: call.id, content: "hello" },
+  ] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(t2.cont).toBe("tool_results")
+  const b = opened(t2)
+  expect(b.context_id).toBe("ctx_2")
+  expect(b.history_id_list).toEqual(["h2"])
+  expect(b.input.tool_results.results[0]).toMatchObject({ tool_call_id: call.id, tool_name: "DeferExecuteTool", status: "success", content: "hello" })
+})
+
+test("a continuation the server no longer knows falls back to the whole transcript", async () => {
+  f = fakeTrae()
+  f.route(V5, () => v5sse([["output_text_delta", { delta: "the answer" }], ["request_completion", { status: "completed", finish_reason: "stop" }]]))
+  const site = { ...SITE, hosts: { billing: f.origin } }
+  const conv = "fb-" + Math.random()
+  const u1 = { role: "user", content: "remember ZEBRA-2" }
+  const t1 = v5Request({ model: "glm-5.3-flash", messages: [u1] }, A, site, "glm-5.3-flash", { conv })
+  await collect(sse([
+    ["context_config", { context_id: "ctx_old" }],
+    ["history", { history: { history_id: "h_old" } }],
+    ["output_text_delta", { delta: "OK" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), t1)
+  const t2 = v5Request({ model: "glm-5.3-flash", messages: [u1, { role: "assistant", content: "OK" }, { role: "user", content: "what was the code?" }] }, A, site, "glm-5.3-flash", { conv })
+  expect(t2.cont).toBe("user_followup")
+  const ev = await collect(sse([["error", { code: 4000, message: "context not found" }]]), t2, { site })
+  expect(ev.filter((e) => e.event === "output" && e.data.response).map((e) => e.data.response).join("")).toBe("the answer")
+  const asked = v5asked()
+  expect(asked).toHaveLength(1)
+  const b = body5(asked[0])
+  expect(b.context_id).toBeUndefined()
+  expect(b.input.user_message.messages[0].text_content).toContain("remember ZEBRA-2")
+  expect(b.input.user_message.messages[0].text_content).toContain("what was the code?")
+})
+
+test("a fresh turn starts the conversation's state over, so old history ids are not carried on", async () => {
+  const conv = "rs-" + Math.random()
+  const t1 = v5Request({ model: "glm-5.3-flash", messages: [{ role: "user", content: "first start" }] }, A, SITE, "glm-5.3-flash", { conv })
+  await collect(sse([
+    ["context_config", { context_id: "ctx_old" }],
+    ["history", { history: { history_id: "h_old" } }],
+    ["output_text_delta", { delta: "OK" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), t1)
+  const t2 = v5Request({ model: "glm-5.3-flash", messages: [{ role: "user", content: "a different start" }] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(t2.cont).toBeUndefined()
+  expect(t2.reset).toBe(true)
+  await collect(sse([
+    ["context_config", { context_id: "ctx_new" }],
+    ["history", { history: { history_id: "h_new" } }],
+    ["output_text_delta", { delta: "OK" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), t2)
+  const t3 = v5Request({ model: "glm-5.3-flash", messages: [{ role: "user", content: "a different start" }, { role: "assistant", content: "OK" }, { role: "user", content: "next" }] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(t3.cont).toBe("user_followup")
+  const b = opened(t3)
+  expect(b.context_id).toBe("ctx_new")
+  expect(b.history_id_list).toEqual(["h_new"])
+})
+
+test("a ToolSearch round's reasoning is held back; the answer round's reasoning is sent", async () => {
+  const tools = [{ type: "function", function: { name: "read", parameters: { type: "object", properties: { path: { type: "string" } } } } }]
+  f = fakeTrae()
+  // the ToolSearch round comes from the body below; the round it asks for
+  // (the continuation) is the one fakeTrae answers
+  f.route(V5, () => v5sse([
+    ["reasoning_delta", { delta: "now the answer." }],
+    ["output_text_delta", { delta: "the answer" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]))
+  const site = { ...SITE, hosts: { billing: f.origin } }
+  const v5 = v5Request({ model: "glm-5.3-flash", messages: HI, tools }, A, site, "glm-5.3-flash", {})
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_1" }],
+    ["history", { history: { history_id: "h1" } }],
+    ["reasoning_delta", { delta: "I should look for the tool first." }],
+    ["tool_call_delta", { tool_call_id: "tc1", tool_name: "ToolSearch", arguments_delta: '{"tool_names":["read"]}' }],
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), v5, { req: { tools }, tools, site })
+  const reasoning = ev.filter((e) => e.event === "output" && e.data.reasoning_content).map((e) => e.data.reasoning_content).join("")
+  expect(reasoning).toBe("now the answer.")
+  expect(ev.filter((e) => e.event === "output" && e.data.response).map((e) => e.data.response).join("")).toBe("the answer")
+  expect(v5asked()).toHaveLength(1)
+})
+
+test("a sub-agent's own stream is not the client's answer", async () => {
+  const v5 = ask()
+  const ev = await collect(sse([
+    ["reasoning_delta", { delta: "sub thought", parent_agent_run_id: "arun_x" }],
+    ["output_text_delta", { delta: "sub text", parent_agent_run_id: "arun_x" }],
+    ["output_text_delta", { delta: "the answer" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5)
+  expect(ev.filter((e) => e.event === "output").map((e) => e.data.response ?? e.data.reasoning_content).join("")).toBe("the answer")
+})
+
+test("a v5 turn that needs compaction is a 400, so no other function is asked", () => {
+  expect(bridge.v5Status("V5_COMPACTION_REQUIRED", 502)).toBe(400)
+  expect(bridge.v5Status("4026", 502)).toBe(400)
+  expect(bridge.v5Status("V5_STALL", 500)).toBe(400)
+  expect(bridge.v5Status(null, 502)).toBe(502)
+})
+
+test("the plugin's next turn on a conversation continues on its context", async () => {
+  f = fakeTrae()
+  let n = 0
+  f.route(V5, () => (n++ === 0
+    ? v5sse([
+        ["context_config", { context_id: "ctx_p" }],
+        ["history", { history: { history_id: "hp1" } }],
+        ["output_text_delta", { delta: "OK" }],
+        ["request_completion", { status: "completed", finish_reason: "stop" }],
+      ])
+    : answered("ZEBRA-3")))
+  const send = await plugin()
+  const u1 = { role: "user", content: "remember ZEBRA-3 please" }
+  const r1 = await send({ model: "glm-5.3-flash", messages: [u1] })
+  expect(r1.status).toBe(200)
+  expect((await r1.json()).choices[0].message.content).toBe("OK")
+  const r2 = await send({ model: "glm-5.3-flash", messages: [u1, { role: "assistant", content: "OK" }, { role: "user", content: "what was the code?" }] })
+  expect(r2.status).toBe(200)
+  expect((await r2.json()).choices[0].message.content).toBe("ZEBRA-3")
+  const asks = v5asked()
+  expect(asks).toHaveLength(2)
+  const second = body5(asks[1])
+  expect(second.context_id).toBe("ctx_p")
+  expect(second.history_id_list).toEqual(["hp1"])
+  expect(second.input.user_message.messages[0].text_content).toBe("what was the code?")
+})
+
+test("a continuation that outgrew the window answers 400 and drops the context", async () => {
+  f = fakeTrae()
+  const site = { ...SITE, hosts: { billing: f.origin } }
+  const conv = "cmp-" + Math.random()
+  const u1 = { role: "user", content: "remember ZEBRA-4" }
+  const t1 = v5Request({ model: "glm-5.3-flash", messages: [u1] }, A, site, "glm-5.3-flash", { conv })
+  await collect(sse([
+    ["context_config", { context_id: "ctx_c" }],
+    ["history", { history: { history_id: "h_c" } }],
+    ["output_text_delta", { delta: "OK" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), t1)
+  const t2 = v5Request({ model: "glm-5.3-flash", messages: [u1, { role: "assistant", content: "OK" }, { role: "user", content: "and now?" }] }, A, site, "glm-5.3-flash", { conv })
+  expect(t2.cont).toBe("user_followup")
+  const ev = await collect(sse([["request_completion", { status: "compaction_required" }]]), t2, { site })
+  expect(ev.at(-1)).toEqual({ event: "error", data: { code: "V5_COMPACTION_REQUIRED", message: "Trae's v5 turn ended as compaction_required" } })
+  expect(bridge.v5Status(ev.at(-1).data.code, 502)).toBe(400)
+  // nothing is asked again with a truncated transcript: the client compacts
+  expect(v5asked()).toHaveLength(0)
+  // the dead context is forgotten: the next turn starts fresh
+  const t3 = v5Request({ model: "glm-5.3-flash", messages: [u1, { role: "assistant", content: "OK" }, { role: "user", content: "and now?" }, { role: "assistant", content: "x" }, { role: "user", content: "more" }] }, A, site, "glm-5.3-flash", { conv })
+  expect(t3.cont).toBeUndefined()
+})
+test("a cancelled turn tells v5 to stop the run", async () => {
+  f = fakeTrae()
+  f.route("POST /api/agent/v5/stop", () => json({ code: 0 }))
+  const site = { ...SITE, hosts: { billing: f.origin } }
+  const v5 = v5Request({ model: "glm-5.3-flash", messages: HI }, A, site, "glm-5.3-flash", {})
+  const ac = new AbortController()
+  const enc = new TextEncoder()
+  const body = new ReadableStream({
+    start(c) {
+      c.enqueue(enc.encode(wire([["context_config", { context_id: "ctx_stop" }], ["output_text_delta", { delta: "hi" }]])))
+    },
+  })
+  const it = v5Events(body, { dev: A, site, v5, signal: ac.signal })
+  expect((await it.next()).value).toEqual({ event: "output", data: { response: "hi" } })
+  ac.abort()
+  await it.return?.()
+  for (let i = 0; i < 20 && !f.seen.some((r) => r.path === "/api/agent/v5/stop"); i++) await new Promise((r) => setTimeout(r, 25))
+  const stops = f.seen.filter((r) => r.path === "/api/agent/v5/stop")
+  expect(stops).toHaveLength(1)
+  expect(body5(stops[0])).toEqual({ context_id: "ctx_stop", action: "cancel" })
+})
+
+test("a turn that finished is not stopped", async () => {
+  f = fakeTrae()
+  f.route("POST /api/agent/v5/stop", () => json({ code: 0 }))
+  const site = { ...SITE, hosts: { billing: f.origin } }
+  const v5 = v5Request({ model: "glm-5.3-flash", messages: HI }, A, site, "glm-5.3-flash", {})
+  const ac = new AbortController()
+  await collect(sse([
+    ["context_config", { context_id: "ctx_done" }],
+    ["output_text_delta", { delta: "hi" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), v5, { site, signal: ac.signal })
+  ac.abort()
+  await new Promise((r) => setTimeout(r, 50))
+  expect(f.seen.filter((r) => r.path === "/api/agent/v5/stop")).toHaveLength(0)
+})
+
+test("an explicit max flag asks the Max window whatever the model is called", () => {
+  const plain = opened(ask({ model: "qwen3.8-max" }, { model: "qwen3.8-max", max: false }))
+  expect(plain.run_context.agent.mode_type).toBe(0)
+  expect(plain.after_compaction).toBeUndefined()
+  const widened = opened(ask({ model: "deepseek-v4.1-flash" }, { model: "deepseek-v4.1-flash", max: true }))
+  expect(widened.run_context.agent.mode_type).toBe(2)
+  expect(widened.after_compaction).toBe(true)
+})
+
+test("a turn whose transcript changed does not continue the old context", async () => {
+  const conv = "dg-" + Math.random()
+  const u1 = { role: "user", content: "remember ZEBRA-5" }
+  const t1 = v5Request({ model: "glm-5.3-flash", messages: [u1] }, A, SITE, "glm-5.3-flash", { conv })
+  await collect(sse([
+    ["context_config", { context_id: "ctx_d" }],
+    ["history", { history: { history_id: "h_d" } }],
+    ["output_text_delta", { delta: "OK" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), t1)
+  // same shape, but the earlier turn was edited
+  const edited = v5Request({ model: "glm-5.3-flash", messages: [{ role: "user", content: "remember ZEBRA-5 (edited)" }, { role: "assistant", content: "OK" }, { role: "user", content: "what was the code?" }] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(edited.cont).toBeUndefined()
+  expect(edited.reset).toBe(true)
+  // a developer message injected in between also starts fresh
+  const injected = v5Request({ model: "glm-5.3-flash", messages: [u1, { role: "developer", content: "new reminder" }, { role: "assistant", content: "OK" }, { role: "user", content: "what was the code?" }] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(injected.cont).toBeUndefined()
+  // the tools changing does too
+  const tools = [{ type: "function", function: { name: "read", parameters: { type: "object", properties: { path: { type: "string" } } } } }]
+  const retooled = v5Request({ model: "glm-5.3-flash", tools, messages: [u1, { role: "assistant", content: "OK" }, { role: "user", content: "what was the code?" }] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(retooled.cont).toBeUndefined()
+})
+
+test("a follow-up with a picture starts fresh instead of dropping it", async () => {
+  const conv = "img-" + Math.random()
+  const u1 = { role: "user", content: "remember ZEBRA-6" }
+  const t1 = v5Request({ model: "glm-5.3-flash", messages: [u1] }, A, SITE, "glm-5.3-flash", { conv })
+  await collect(sse([
+    ["context_config", { context_id: "ctx_i" }],
+    ["history", { history: { history_id: "h_i" } }],
+    ["output_text_delta", { delta: "OK" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), t1)
+  const pic = { role: "user", content: [{ type: "text", text: "what colour is this?" }, { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgpD" } }] }
+  const t2 = v5Request({ model: "glm-5.3-flash", messages: [u1, { role: "assistant", content: "OK" }, pic] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(t2.cont).toBeUndefined()
+  expect(t2.reset).toBe(true)
+})
+
+test("a history entry that replaces others drops them from the list", async () => {
+  const conv = "rep-" + Math.random()
+  const t1 = v5Request({ model: "glm-5.3-flash", messages: [{ role: "user", content: "hello there" }] }, A, SITE, "glm-5.3-flash", { conv })
+  await collect(sse([
+    ["context_config", { context_id: "ctx_r" }],
+    ["history", { history: { history_id: "h1" } }],
+    ["history", { history: { history_id: "h2" } }],
+    ["history", { history: { history_id: "h3" }, replaces_history_ids: ["h1", "h2"] }],
+    ["output_text_delta", { delta: "OK" }],
+    ["request_completion", { status: "completed", finish_reason: "stop" }],
+  ]), t1)
+  const t2 = v5Request({ model: "glm-5.3-flash", messages: [{ role: "user", content: "hello there" }, { role: "assistant", content: "OK" }, { role: "user", content: "next" }] }, A, SITE, "glm-5.3-flash", { conv })
+  expect(t2.cont).toBe("user_followup")
+  expect(opened(t2).history_id_list).toEqual(["h3"])
+})

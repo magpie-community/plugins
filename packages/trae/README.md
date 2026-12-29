@@ -824,6 +824,45 @@ cache read and credits are — v5's `token_usage` answers
 the hit rate and the credits a v5 turn reports come from the record, as
 v3's do (0.2.99).
 
+A model the plugin's list gives the Max window — a `-max` variant, or a base
+entry measured serving it (`WIDENED`) — is asked in it: the agent's
+`mode_type` 2, and `after_compaction: true` so v5 doesn't compact a
+conversation it has no history for; its flattened prompt may then use up to
+520k estimated tokens instead of 180k (at 0.4 a character that stays under
+v5's 1,500,000-character single-message cap, `4044`). Measured on
+deepseek-v4.1-flash-1214-max: 473,682 prompt tokens answered in one request,
+and 291,020 for a 1.5M-character prompt earlier.
+
+A conversation's v5 context is kept between turns: the bridge remembers the
+stream's `context_id` and `history_id_list` per conversation (in memory, 30
+minutes, the 64 most recent; keyed by account, conversation, model, function
+and Max flag) and asks the next turn as a continuation — the trailing tool
+results as `tool_results`, or the new user message as `user_message` —
+instead of flattening the whole transcript again. A continuation is taken
+only when the transcript still matches what the context was built from (a
+digest of the system/developer messages, the turns already sent and the
+declared tools) and when what is new carries no picture; otherwise the turn
+starts fresh. The context stays on Trae's side and grows past one request's
+budget: 220k -> 437k -> 655k -> 872k prompt tokens were answered in a row on
+one conversation. ~1.09M ends `compaction_required`: the stored context is
+dropped and the turn answers `400` (`V5_COMPACTION_REQUIRED`), so the client
+compacts instead of being handed a quietly truncated transcript. A
+continuation the server no longer knows (an error before any output, or a
+non-2xx) is asked again with the whole transcript; a turn that starts fresh
+starts the conversation's state over, so no old history ids are carried on.
+A `history` entry with `replaces_history_ids` drops those ids from the list.
+
+A turn the client cancels mid-stream (the request's signal aborts before
+the turn completed) sends `POST /api/agent/v5/stop` with the stream's
+`context_id` and `action: "cancel"`, so v5 doesn't keep generating (and
+billing) the run on its side.
+
+With tools declared, the reasoning of a ToolSearch round is held back and
+dropped when the round only searched (as the agent task's `visible()` does);
+a round that answers or makes the client's call sends its reasoning, and a
+long or slow stream (4096 characters, 2 s) goes out at once. Events carrying
+`parent_agent_run_id` are another run's and are skipped.
+
 ### When an ask doesn't become an answer
 
 An ask that never becomes an answer is asked again, up to three asks

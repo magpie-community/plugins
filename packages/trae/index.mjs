@@ -6796,8 +6796,11 @@ const makePlugin = (site) => async ({ client }) => {
                 // generate (v5bridge.mjs) answers
                 const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${rid} v5 ${m}`) }
                 const v5able = site.id === "trae-cn" && !v5absent
+                // the Max window: a -max variant, or a base entry the list
+                // widens to the Max window (WIDENED)
+                const v5Max = !!max || (WIDENED[site.id]?.has(String(base).toLowerCase()) ?? false)
                 if (v5able && sees) v5ids ??= await imagesUp(dev, v5say)
-                const v5 = v5able ? v5Request(req, dev, site, sent.config_name || req.model, { effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, host: onConsole(host) && !v5billing ? host : "", enterprise: v5Enterprise(entry, sent, host) }) : null
+                const v5 = v5able ? v5Request(req, dev, site, sent.config_name || req.model, { effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, host: onConsole(host) && !v5billing ? host : "", enterprise: v5Enterprise(entry, sent, host), conv: session, max: v5Max }) : null
                 if (!v5) debugSent(host + "/api/agent/v3/llm_utils_chat", rid, sent)
                 // an ask that never became an answer throws, as one that never
                 // reached Trae always has: the turn is not told a model failed
@@ -6817,6 +6820,19 @@ const makePlugin = (site) => async ({ client }) => {
                       signal: ac.signal,
                     }, { signal: ac.signal, note: rid, open: (body) => parts(v5Events(body, { dev, site, v5, req, tools: Array.isArray(req.tools) ? req.tools : [], signal: ac.signal, log: v5say }), Array.isArray(req.tools) ? req.tools : []) })
                   : await askV3()
+                // a continuation the server no longer takes (its context or
+                // history expired, or was dropped): ask again with the whole
+                // transcript
+                if (v5 && v5.cont && v5.fresh && !ask.res.ok) {
+                  ask.res.body?.cancel?.().catch(() => {})
+                  const whole5 = { ...v5, cont: null, fresh: null, reset: true, obj: v5.fresh.obj ?? v5.obj }
+                  ask = await askTrae(v5.url, {
+                    method: "POST",
+                    headers: v5.fresh.headers,
+                    body: v5.fresh.body,
+                    signal: ac.signal,
+                  }, { signal: ac.signal, note: rid, open: (body) => parts(v5Events(body, { dev, site, v5: whole5, req, tools: Array.isArray(req.tools) ? req.tools : [], signal: ac.signal, log: v5say }), Array.isArray(req.tools) ? req.tools : []) })
+                }
                 // a host without the v5 endpoint (a service that predates it,
                 // the tests' fake) answers 404: its v3 chat still answers
                 if (v5 && ask.res.status === 404) {
@@ -6926,7 +6942,7 @@ const makePlugin = (site) => async ({ client }) => {
                   const body = chatBody(again, fn, named?.fn === fn || max ? named.name : "", named?.fn === fn || max ? named.most : 0, max, session, sees, levels, entry)
                   const id = randomUUID()
                   const v5say = (m) => { if (traeDebug()) console.error(`trae debug: request ${id} v5 ${m}`) }
-                  const v5again = site.id === "trae-cn" && !v5absent ? v5Request(again, dev, site, body.config_name || again.model, { effort: effortOf(levels, again.reasoning_effort ?? again.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, host: onConsole(host) && !v5billing ? host : "", enterprise: v5Enterprise(entry, body, host) }) : null
+                  const v5again = site.id === "trae-cn" && !v5absent ? v5Request(again, dev, site, body.config_name || again.model, { effort: effortOf(levels, again.reasoning_effort ?? again.reasoningEffort) || "", sees, imageIds: v5ids, fn, log: v5say, host: onConsole(host) && !v5billing ? host : "", enterprise: v5Enterprise(entry, body, host), max: v5Max }) : null
                   if (!v5again) debugSent(host + "/api/agent/v3/llm_utils_chat", id, body)
                   // a next ask is asked again when it never became an answer,
                   // as the first one is: nothing has been read of it yet, and
