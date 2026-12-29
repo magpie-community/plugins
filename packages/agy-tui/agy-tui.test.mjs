@@ -1665,7 +1665,7 @@ describe("a kept chat matched tolerantly", () => {
   // a turn as the list on disk has it, read back by a new process: the
   // hashes alone, no words
   const fromDisk = (before, reply) => {
-    const saved = JSON.parse(JSON.stringify({ ...keptReplies([reply]), ...matchRecord({ scope: "a".repeat(64), ...keptReplies([reply]), ...keptRows(before, [reply]) }) }))
+    const saved = JSON.parse(JSON.stringify({ ...keptReplies([reply], before), ...matchRecord({ scope: "a".repeat(64), ...keptReplies([reply], before), ...keptRows(before, [reply]) }) }))
     return { replies: saved.replies, ...matchFields(saved) }
   }
   const carriesFromDisk = (before, reply, after, afterReply = reply) => {
@@ -1776,6 +1776,119 @@ describe("a kept chat matched tolerantly", () => {
     strip("plan", () => expect(matchesReply(kept, "Here is the plan.")).toBe(false))
     strip("alma_notification,plan", () => expect(matchesReply(kept, "Here is the plan.")).toBe(false))
     strip("alma_notification", () => expect(matchesReply(kept, "Here is the plan.")).toBe(true))
+  })
+
+  test("hosted server-side web_search/web_fetch calls omitted on the next turn carry on in memory and after reload, including merged preamble text", () => {
+    const wsCall = (id, query, content = null) => ({
+      role: "assistant",
+      content,
+      tool_calls: [{ id, type: "function", function: { name: "web_search", arguments: JSON.stringify({ query }) } }],
+    })
+    const wfCall = (id, url, content = null) => ({
+      role: "assistant",
+      content,
+      tool_calls: [{ id, type: "function", function: { name: "web_fetch", arguments: JSON.stringify({ url }) } }],
+    })
+    const toolRes = (id, content) => ({ role: "tool", tool_call_id: id, content })
+
+    // Single web_search without preamble text
+    const oneSearch = [...earlier, u("search gemini caching"), wsCall("s1", "gemini caching"), toolRes("s1", "1. Caching docs")]
+    expect(carries(oneSearch, "Gemini caches prefixes automatically.", [...earlier, u("search gemini caching")])).toBe(true)
+    expect(carriesFromDisk(oneSearch, "Gemini caches prefixes automatically.", [...earlier, u("search gemini caching")])).toBe(true)
+    // Still matches when client keeps the search call & result
+    expect(carries(oneSearch, "Gemini caches prefixes automatically.", oneSearch)).toBe(true)
+
+    // Single web_search WITH preamble commentary merged into next turn's assistant text
+    const withPreamble = [...earlier, u("search gemini caching"), wsCall("s1", "gemini caching", "Searching Gemini caching docs."), toolRes("s1", "1. Caching docs")]
+    const finalAnswer = "\n\nGemini 4 uses implicit caching with 95% discount."
+    const mergedAnswer = "Searching Gemini caching docs.\n\nGemini 4 uses implicit caching with 95% discount."
+    expect(carries(withPreamble, finalAnswer, [...earlier, u("search gemini caching")], mergedAnswer)).toBe(true)
+    expect(carriesFromDisk(withPreamble, finalAnswer, [...earlier, u("search gemini caching")], mergedAnswer)).toBe(true)
+    // Edited reply still fails safely
+    expect(carries(withPreamble, finalAnswer, [...earlier, u("search gemini caching")], "Edited answer.")).toBe(false)
+    expect(carriesFromDisk(withPreamble, finalAnswer, [...earlier, u("search gemini caching")], "Edited answer.")).toBe(false)
+
+    // Multi-step sequential + parallel web_search / web_fetch
+    const multi = [
+      ...earlier,
+      u("research topic"),
+      {
+        role: "assistant",
+        content: "Checking two sources.",
+        tool_calls: [
+          { id: "s1", type: "function", function: { name: "web_search", arguments: '{"query":"a"}' } },
+          { id: "s2", type: "function", function: { name: "web_search", arguments: '{"query":"b"}' } },
+        ],
+      },
+      toolRes("s1", "res a"),
+      toolRes("s2", "res b"),
+      wfCall("f1", "https://example.com", "Reading page."),
+      toolRes("f1", "page body"),
+    ]
+    expect(carries(multi, "Summary.", [...earlier, u("research topic")], "Checking two sources. Reading page. Summary.")).toBe(true)
+    expect(carriesFromDisk(multi, "Summary.", [...earlier, u("research topic")], "Checking two sources. Reading page. Summary.")).toBe(true)
+
+    // Mixed turn: client tool kept + trailing web_search omitted
+    const mixed = [...earlier, u("read and search"), asked, result("file body"), wsCall("s1", "q", "Searching now."), toolRes("s1", "web body")]
+    expect(carries(mixed, "Combined answer.", [...earlier, u("read and search"), asked, result("file body")], "Searching now. Combined answer.")).toBe(true)
+    expect(carriesFromDisk(mixed, "Combined answer.", [...earlier, u("read and search"), asked, result("file body")], "Searching now. Combined answer.")).toBe(true)
+
+    // Inserted steering user message alongside omitted web_search
+    const kept = { ...keptReplies(["done"], oneSearch), ...keptRows(oneSearch, ["done"]) }
+    expect(matchesRows(kept, [...earlier, u("search gemini caching"), u("be concise")], [], { inserted: true })).toBe(true)
+
+    // Negative: omitting a normal client tool or mixed hosted+client assistant call must NOT match
+    const normalTool = [...earlier, u("read a.txt"), asked, result("file body")]
+    expect(carries(normalTool, "done", [...earlier, u("read a.txt")])).toBe(false)
+    const mixedSingleMsg = [
+      ...earlier,
+      u("both"),
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          { id: "s1", type: "function", function: { name: "web_search", arguments: '{"query":"a"}' } },
+          { id: "c1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } },
+        ],
+      },
+      toolRes("s1", "web"),
+      toolRes("c1", "file"),
+    ]
+    expect(keptRows(mixedSingleMsg, ["done"]).hosted).toBeUndefined()
+    expect(carries(mixedSingleMsg, "done", [...earlier, u("both")])).toBe(false)
+
+    // Negative: historical mismatch before turn (i < turn) must NOT match
+    expect(carries(oneSearch, "Gemini caches prefixes automatically.", [sys, u("different first question"), earlier[2], u("search gemini caching")])).toBe(false)
+
+    // Disk validation rejects malformed hosted indexes
+    const rec = matchRecord({ scope: "a".repeat(64), ...keptRows(oneSearch, ["ok"]) })
+    expect(rec.hosted).toEqual([4])
+    expect(matchFields(JSON.parse(JSON.stringify(rec))).hosted).toEqual([4])
+    for (const badHosted of [[0], [3], [5], [99], ["4"], []]) {
+      expect(matchFields({ ...JSON.parse(JSON.stringify(rec)), hosted: badHosted }).hosted).toBeUndefined()
+    }
+  })
+
+  test("AGY_TUI_TRACE_CARRY=1 logs anchor -1 when scanning reaches a leading system or developer message without a match", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-trace-carry-"))
+    const prev = process.env.AGY_TUI_TRACE_CARRY
+    const origErr = console.error
+    const logged = []
+    process.env.AGY_TUI_TRACE_CARRY = "1"
+    console.error = (...args) => logged.push(args.join(" "))
+    try {
+      const seed = [sys, u("old question")]
+      saveKept(dir, new Map([[chatKey(seed), { id: "11111111-1111-1111-1111-111111111111", at: Date.now(), ...keptReplies(["old answer"], seed), scope: "a".repeat(64), ...keptRows(seed, ["old answer"]) }]]))
+      const res = await carriedOn(dir, [sys, u("unrelated"), { role: "assistant", content: "other" }, u("follow up")], { agy: "fake", tools: [] })
+      expect(res).toBeNull()
+      const trace = logged.map((l) => { try { return JSON.parse(l) } catch { return null } }).find((o) => o?.event === "carry")
+      expect(trace).toEqual({ plugin: "agy-tui", event: "carry", messages: 4, anchor: -1 })
+    } finally {
+      console.error = origErr
+      if (prev == null) delete process.env.AGY_TUI_TRACE_CARRY
+      else process.env.AGY_TUI_TRACE_CARRY = prev
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test("evictedKeys reserves 8 slots of 32 for multi-turn chats (6+ messages) while dropping expired entries first", () => {

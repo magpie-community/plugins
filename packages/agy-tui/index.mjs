@@ -5627,6 +5627,46 @@ function clearedBy(was, now) {
   return Math.max(0, rowSize(was) - rowSize(now))
 }
 
+// Searches and page reads magpie runs itself for a model that has none
+// (web_search, web_fetch) are calls and results the client never has: its
+// next request comes without them, and may have what the model said before
+// one joined to the answer (plugins#3091). So a kept chat's last turn
+// matches with such a step left out whole, never a call of the client's
+// own, or one asked for beside one.
+const HOSTED_TOOL_NAME_RE = /^web_(?:search|fetch)(?:_preview)?(?:_\d{8}|_latest)?$/
+const isHostedToolRow = (row) => row[0] === "assistant" && row[2].length > 0 && row[2].every((c) => HOSTED_TOOL_NAME_RE.test(c[1]))
+
+// what the model said before each such step at the turn's end, in order
+function hostedTurnPreambles(rows, turn) {
+  const preambles = []
+  let i = rows.length - 1
+  while (i >= turn) {
+    if (rows[i][0] !== "tool") break
+    while (i >= turn && rows[i][0] === "tool") i--
+    if (i < turn || !isHostedToolRow(rows[i])) break
+    const text = typeof rows[i][1] === "string" ? rows[i][1].trim() : ""
+    if (text) preambles.push(text)
+    i--
+  }
+  return preambles.reverse()
+}
+
+// the turn's answers, and each with those words before it, as a client that
+// joins them has it
+function repliesWithHostedPreambles(rows, turn, replies) {
+  const preambles = hostedTurnPreambles(rows, turn)
+  if (!preambles.length) return replies
+  const out = [...replies]
+  for (const r of replies) {
+    if (!r) continue
+    const text = typeof r === "string" ? r : replyText(r)
+    if (!text) continue
+    out.push([...preambles, text].join(" "))
+    out.push([...preambles, text].join(""))
+  }
+  return out
+}
+
 // keptRows is what the list keeps in memory to match a chat tolerantly:
 // each message's hash, and the words of as many as fit, the last turn's
 // first, then (AGY_TUI_CARRY_SYSTEM_DIFF) the system messages' to tell
@@ -5635,6 +5675,10 @@ export function keptRows(messages, replies) {
   const rows = messages.map(rowOf)
   const hashes = rows.map(rowHash)
   const turn = lastTurnStart(rows)
+  const hosted = []
+  for (let i = turn; i < rows.length - 1; i++) {
+    if (isHostedToolRow(rows[i]) && rows[i + 1][0] === "tool") hosted.push(i)
+  }
   // the last turn's user and tool messages without their blocks
   const bare = rows.map((r, i) => {
     if (i < turn || (r[0] !== "user" && r[0] !== "tool")) return null
@@ -5650,9 +5694,10 @@ export function keptRows(messages, replies) {
   // next request is matched on (AGY_TUI_CARRY_DROPPED_LINES)
   for (let i = rows.length - 1; i >= turn; i--) if (fits(JSON.stringify(rows[i]).length)) texts[i] = rows[i]
   if (systemDiff()) for (let i = 0; i < turn; i++) if (rows[i][0] === "system" && fits(JSON.stringify(rows[i]).length)) texts[i] = rows[i]
-  const answers = [...new Set(replies.filter(Boolean).map(replyText))].filter((r) => fits(r.length))
+  const allReplies = repliesWithHostedPreambles(rows, turn, replies)
+  const answers = [...new Set(allReplies.filter(Boolean).map(replyText))].filter((r) => fits(r.length))
   for (let i = turn - 1; i >= 0; i--) if (texts[i] == null && fits(JSON.stringify(rows[i]).length)) texts[i] = rows[i]
-  return { hashes, roles: rows.map((r) => r[0]), texts, turn, answers, bare }
+  return { hashes, roles: rows.map((r) => r[0]), texts, turn, answers, bare, ...(hosted.length ? { hosted } : {}) }
 }
 
 // a chat's messages up to its answer carry on a kept one's: earlier
@@ -5675,7 +5720,7 @@ export function matchesRows(kept, messages, changes = [], { inserted = false } =
 // keeps it) are new: every kept message still there, in its order, as it
 // was or a little changed. Anything else put there (an answer, a call, a
 // tool's result, a system message), or one before the last turn, isn't.
-function rowsMatched({ hashes, roles, texts, turn, bare, cleared: before = 0 }, rows, rowHashes, changes = [], inserted = false) {
+function rowsMatched({ hashes, roles, texts, turn, bare, hosted, cleared: before = 0 }, rows, rowHashes, changes = [], inserted = false) {
   if ((!inserted && rows.length > hashes.length) || rows.length < turn) return null
   const same = (i, k) => hashes[i] === rowHashes[k] || (texts?.[i] != null && sameFrame(texts[i], rows[k]) && sameContentUpToMasking(texts[i][1], rows[k][1]))
   const changed = (i, k) => {
@@ -5704,6 +5749,11 @@ function rowsMatched({ hashes, roles, texts, turn, bare, cleared: before = 0 }, 
     // a note after a tool's results, of blocks that close themselves alone
     if (roles[i] === "user" && roles[i - 1] === "tool" && (bare?.[i] === NOTHING_SAID || (e && !e[2].length && typeof e[1] === "string" && droppedBlocks(e[1], "")))) {
       i++
+      continue
+    }
+    if (hosted?.includes(i) && roles[i] === "assistant" && roles[i + 1] === "tool") {
+      i++
+      while (i < hashes.length && roles[i] === "tool") i++
       continue
     }
     if (!user(k)) return null
@@ -5758,8 +5808,12 @@ export function matchesReply(kept, content) {
 // keptReplies is how a turn's answers are matched by hash: each one's
 // replyKey and, with AGY_TUI_STRIP_REPLY_TAGS set, each one's without its
 // trailing blocks of those tags, under the tags named (matchesReply)
-export function keptReplies(replies) {
-  const answers = replies.filter(Boolean)
+export function keptReplies(replies, messages = null) {
+  const source = Array.isArray(messages) ? (() => {
+    const rows = messages.map(rowOf)
+    return repliesWithHostedPreambles(rows, lastTurnStart(rows), replies)
+  })() : replies
+  const answers = source.filter(Boolean)
   const out = { replies: [...new Set(answers.map(replyKey))] }
   const tags = strippedReplyTags()
   if (!tags.length) return out
@@ -5773,7 +5827,7 @@ export function keptReplies(replies) {
 const HASH = /^[0-9a-f]{64}$/
 export function matchRecord(e) {
   const out = {}
-  for (const name of ["scope", "hashes", "roles", "turn", "bare", "stripped", "stopped", "base", "cleared"]) if (e?.[name] !== undefined) out[name] = e[name]
+  for (const name of ["scope", "hashes", "roles", "turn", "bare", "hosted", "stripped", "stopped", "base", "cleared"]) if (e?.[name] !== undefined) out[name] = e[name]
   return out
 }
 export function matchFields(e) {
@@ -5782,12 +5836,13 @@ export function matchFields(e) {
   const roles = Array.isArray(e?.roles) && e.roles.length === n && e.roles.every((r) => typeof r === "string") ? e.roles : null
   const bare = Array.isArray(e?.bare) && e.bare.length === n && e.bare.every((h) => h === null || HASH.test(h)) ? e.bare : null
   const turn = Number.isInteger(e?.turn) && e.turn >= 0 && e.turn <= n ? e.turn : null
+  const hosted = turn != null && roles && Array.isArray(e?.hosted) && e.hosted.length > 0 && e.hosted.every((i) => Number.isInteger(i) && i >= turn && i < n - 1 && roles[i] === "assistant" && roles[i + 1] === "tool") ? e.hosted : null
   const stripped = typeof e?.stripped?.tags === "string" && Array.isArray(e.stripped.replies) && e.stripped.replies.every((h) => HASH.test(h)) ? { tags: e.stripped.tags, replies: e.stripped.replies } : null
   return {
     ...(stripped ? { stripped } : {}),
     ...(Number.isInteger(e?.cleared) && e.cleared > 0 ? { cleared: e.cleared } : {}),
     ...(e?.stopped === "step" || e?.stopped === "message" ? { stopped: e.stopped, base: Number.isInteger(e.base) ? e.base : null } : {}),
-    ...(typeof e?.scope === "string" && HASH.test(e.scope) && hashes && roles && bare && turn != null ? { scope: e.scope, hashes, roles, bare, turn } : {}),
+    ...(typeof e?.scope === "string" && HASH.test(e.scope) && hashes && roles && bare && turn != null ? { scope: e.scope, hashes, roles, bare, turn, ...(hosted ? { hosted } : {}) } : {}),
   }
 }
 
@@ -6096,7 +6151,8 @@ function keep(home, scope, messages, id, replies, place, spare, gone, more = {})
     if (old.id !== id) dropKept(home, list, old)
     else if (old.lent) dropSnapshot(home, id)
   }
-  const e = { id, ...keptReplies(replies), at: Date.now(), place, spare, cloak: CLOAK_VERSION, ready: Promise.resolve(gone).catch(() => {}), scope: sha(scope), ...keptRows(normalizeCallIds(messages), replies), ...more }
+  const normalized = normalizeCallIds(messages)
+  const e = { id, ...keptReplies(replies, normalized), at: Date.now(), place, spare, cloak: CLOAK_VERSION, ready: Promise.resolve(gone).catch(() => {}), scope: sha(scope), ...keptRows(normalized, replies), ...more }
   list.set(key, e)
   prune(home, list)
   saveKept(home, list)
@@ -6276,7 +6332,7 @@ export async function carriedOn(home, messages, { agy, model, tools, scope = "",
   let at = messages.length
   while (!found && --at >= 0) {
     const m = messages[at]
-    if (m?.role === "system" || m?.role === "developer") return null
+    if (m?.role === "system" || m?.role === "developer") break
     if (m?.role !== "assistant") {
       do found = stoppedAt(list, scope, messages, views, at, older)
       while (found && !(await cutShort(home, list, found[0], found[1], signal)))
