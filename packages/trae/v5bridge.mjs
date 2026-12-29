@@ -25,6 +25,7 @@ import { createCipheriv, createHash, randomBytes, randomUUID } from "node:crypto
 import { flatten, offeredOf } from "./agentv3.mjs"
 
 export const V5_PATH = "/api/agent/v5/generate"
+export const V5_STOP_PATH = "/api/agent/v5/stop"
 export const V5_CLIENT = { version: "3.4.44", code: "20261222" }
 const BASE_KEY = Buffer.from("6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955", "hex")
 const TEMPLATE_TEXT = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "v5template.json"), "utf8")
@@ -244,12 +245,12 @@ const CUT_START = "[The start of this message was omitted.]\n"
 
 // fitV5 is readV5 within the budget. Every message is counted once, so a long
 // conversation costs its length, not its square.
-function fitV5(messages, sees, imageIds, tools) {
+function fitV5(messages, sees, imageIds, tools, limit = INPUT_TOKENS) {
   const read = (list) => readV5(list, sees, imageIds)
   const all = read(messages)
   // tool schemas ride the request as mcp_tools; JSON is token-dense
   const toolText = tools.size ? JSON.stringify([...tools.values()]) : ""
-  const budget = Math.max(INPUT_TOKENS - Math.ceil(toolText.length * 0.35) - 200, Math.ceil(INPUT_TOKENS / 4))
+  const budget = Math.max(limit - Math.ceil(toolText.length * 0.35) - 200, Math.ceil(limit / 4))
   if (v5Tokens(wholeOf(all)) <= budget || !Array.isArray(messages)) return all
   const msgs = messages.filter((m) => m && typeof m === "object")
   const isSys = (m) => /^(system|developer)$/i.test(String(m.role ?? ""))
@@ -286,9 +287,58 @@ function fitV5(messages, sees, imageIds, tools) {
 // v5Request builds the sealed v5/generate request for the chat req asked of
 // model (the config name, never its -max id) by account a. null when the
 // conversation has nothing to ask. imageIds are v5Images' ids.
-export function v5Request(req, a, site, model, { effort = "", sees = true, imageIds = null, log = null, fn = "", host = "", enterprise = null } = {}) {
+// Cross-turn continuation: v5 keeps a conversation server-side under a
+// context_id + history_id_list, so a follow-up turn can send only what is new
+// (tool results, or the next user message) instead of the whole transcript.
+// The transcript already sent stops counting against the per-request input
+// cap, which is what lets a long conversation go past it. State lives in
+// memory for the plugin host's lifetime; a miss sends the whole transcript.
+const V5_SESSION_TTL = 30 * 60 * 1000
+const V5_SESSION_MAX = 64
+const v5Sessions = new Map()
+
+function v5SessionGet(key) {
+  const st = v5Sessions.get(key)
+  if (!st) return null
+  if (Date.now() - st.at > V5_SESSION_TTL) { v5Sessions.delete(key); return null }
+  return st
+}
+
+function v5SessionPut(key, st) {
+  st.at = Date.now()
+  v5Sessions.delete(key)
+  v5Sessions.set(key, st)
+  while (v5Sessions.size > V5_SESSION_MAX) v5Sessions.delete(v5Sessions.keys().next().value)
+}
+
+function v5Forget(key) {
+  if (key) v5Sessions.delete(key)
+}
+
+function v5MsgText(content) {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return content == null ? "" : String(content)
+  return content.map((c) => (typeof c === "string" ? c : c && typeof c.text === "string" ? c.text : "")).filter(Boolean).join("\n")
+}
+
+// a message carrying a picture: a continuation sends text only, so a turn
+// with one starts fresh instead
+function v5HasImage(content) {
+  if (!Array.isArray(content)) return false
+  return content.some((p) => p && typeof p === "object" && (p.type === "image_url" || p.type === "image" || p.type === "input_image" || p.image_url || p.image_id))
+}
+
+export function v5Request(req, a, site, model, { effort = "", sees = true, imageIds = null, log = null, fn = "", host = "", enterprise = null, conv = "", max = null } = {}) {
   const tools = declaredTools(req)
-  const asked = fitV5(req?.messages, sees, imageIds, tools)
+  // a Max model: mode_type 2 in the agent asks for the 1M window, and
+  // after_compaction makes v5 skip its own compaction (4026 with no history
+  // to compact). max comes from the plugin's model list — a -max variant, or
+  // a base entry widened to the Max window — because a model whose own name
+  // ends in -max (qwen3.8-max, kimi-k3-max) is a config of its own. Measured
+  // with the Max window: 473,682 prompt tokens answered, 1,500,000 chars is
+  // v5's own single-message cap (4044); 520k estimated tokens stay under it
+  const isMax = max ?? /-max$/i.test(String(req?.model ?? ""))
+  const asked = fitV5(req?.messages, sees, imageIds, tools, isMax ? 520000 : INPUT_TOKENS)
   const base = wholeOf(asked)
   if (!base.trim()) return null
   const prompt = base + (tools.size ? toolRule(tools) : "")
@@ -307,9 +357,58 @@ export function v5Request(req, a, site, model, { effort = "", sees = true, image
   const raw = String(model ?? req?.model ?? "").trim().replace(/^trae-cn\//i, "")
   const cfg = enterprise ? raw : (V5_ALIAS[raw] ?? raw)
   if (!cfg) return null
+  // a preset is asked on the host the caller names (a seat that chats on its
+  // console asks its presets there, billing the seat pool; the billing host
+  // is the fallback), else v5's own
+  const h5 = String((enterprise ? enterprise.host : host) || site.hosts.billing).replace(/\/+$/, "")
+  const msgs = Array.isArray(req?.messages) ? req.messages : []
+  const sysMsgs = msgs.filter((m) => m && /^(system|developer)$/i.test(String(m.role ?? "")))
+  const turns = msgs.filter((m) => m && !/^(system|developer)$/i.test(String(m.role ?? "")))
+  // a continuation must be on the very transcript the context was built from:
+  // the system/developer messages, the turns already sent and the tools are
+  // fingerprinted; a transcript that changed in between starts fresh
+  const digestOf = (list) => createHash("sha256").update(JSON.stringify([sysMsgs, list, [...tools.values()]])).digest("hex")
+  const convKey = conv ? `${String(a?.uid ?? a?.name ?? "")}|${conv}|${cfg}|${String(fn || "").trim()}|${isMax ? "max" : "dev"}|${h5}` : ""
+  const prior = convKey ? v5SessionGet(convKey) : null
+  let cont = null
+  if (prior && prior.contextId && prior.hist?.length && prior.turnCount > 0 && prior.digest === digestOf(turns.slice(0, prior.turnCount))) {
+    // the one turn the context holds between the known ones and what is new:
+    // the model's own reply, with the text and the calls it made
+    const between = turns[prior.turnCount]
+    const reply = prior.reply ?? { text: "", calls: [] }
+    const calls = (Array.isArray(between?.tool_calls) ? between.tool_calls : []).map((c) => String(c?.id ?? "")).filter(Boolean)
+    const sameReply = String(between?.role ?? "").toLowerCase() === "assistant"
+      && v5MsgText(between?.content).trim() === String(reply.text ?? "").trim()
+      && calls.length === (reply.calls?.length ?? 0) && calls.every((id) => reply.calls.includes(id))
+    let cut = turns.length
+    while (cut > 0 && String(turns[cut - 1]?.role ?? "").toLowerCase() === "tool") cut--
+    const trailing = turns.slice(cut)
+    const lastRole = String(turns[turns.length - 1]?.role ?? "").toLowerCase()
+    const pending = prior.pending ?? {}
+    const tids = trailing.map((m) => String(m.tool_call_id ?? ""))
+    if (sameReply && cut === prior.turnCount + 1 && trailing.length > 0
+      && tids.every((id) => pending[id]) && Object.keys(pending).every((id) => tids.includes(id))
+      && !trailing.some((m) => v5HasImage(m.content))) {
+      cont = {
+        kind: "tool_results",
+        input: { tool_results: { results: trailing.map((m) => {
+          const tid = String(m.tool_call_id ?? "")
+          const txt = v5MsgText(m.content)
+          return { tool_call_id: tid, tool_name: pending[tid] ?? String(m.name ?? ""), status: m.is_error ? "error" : "success", content: txt, output: txt, is_truncated: false }
+        }) } },
+      }
+    } else if (sameReply && lastRole === "user" && turns.length === prior.turnCount + 2 && !v5HasImage(turns[turns.length - 1].content)) {
+      cont = {
+        kind: "user_followup",
+        input: { user_message: { messages: [{ type: "text", text_content: v5MsgText(turns[turns.length - 1].content) || "Continue." }] } },
+      }
+    }
+  }
+  const digest = digestOf(turns)
   const agent = t.run_context.agent
   agent.model_name = cfg
   agent.config_name = cfg
+  if (isMax) agent.mode_type = 2
   // an enterprise's built-in model (config_source 2) is looked up in the
   // tenant's own list, which only its console host has: the template's
   // fields are a Trae preset's, and it was refused with 500 5900000 as any
@@ -339,6 +438,7 @@ export function v5Request(req, a, site, model, { effort = "", sees = true, image
   um.materials.chat_memory_context = { user_profile: null, project_memory: null, recent_topics: [] }
   um.materials.session_initial_items = null
   t.history_id_list = []
+  if (isMax) t.after_compaction = true
   const rc = t.run_context.base_render_context.render_context
   const v = JSON.parse(rc.variables)
   const clock = beijingClock()
@@ -372,19 +472,36 @@ export function v5Request(req, a, site, model, { effort = "", sees = true, image
     cap.mcp_tool_names = {}
     cap.mcp_tools = []
   }
+  const url = h5 + V5_PATH
   const sealed = sealV5(JSON.stringify(t))
-  // a preset is asked on the host the caller names (a seat that chats on its
-  // console asks its presets there, billing the seat pool; the billing host
-  // is the fallback), else v5's own
-  const h5 = String((enterprise ? enterprise.host : host) || site.hosts.billing).replace(/\/+$/, "")
+  const reqBase = { host: h5, url, cfg, tools: [...tools.keys()], sessionKey: convKey, turnCount: turns.length, digest }
+  if (cont) {
+    // the delta request: the template carries the conversation's server-side
+    // context_id and history ids, input holds only what is new
+    const ct = JSON.parse(TEMPLATE_TEXT)
+    ct.turn = { user_message_id: prior.userMessageId, conversation_id: prior.conversationId, agent_run_id: prior.agentRunId, session_id: prior.conversationId }
+    ct.context_id = prior.contextId
+    ct.history_id_list = [...prior.hist]
+    ct.input = cont.input
+    delete ct.run_context
+    ct.options.reasoning_effort_level = levelOf(effort)
+    if (isMax) ct.after_compaction = true
+    const csealed = sealV5(JSON.stringify(ct))
+    return {
+      ...reqBase,
+      headers: v5Headers(a, site, csealed),
+      body: csealed.body,
+      obj: ct,
+      cont: cont.kind,
+      fresh: { headers: v5Headers(a, site, sealed), body: sealed.body, obj: t },
+    }
+  }
   return {
-    host: h5,
-    url: h5 + V5_PATH,
+    ...reqBase,
     headers: v5Headers(a, site, sealed),
     body: sealed.body,
     obj: t,
-    cfg,
-    tools: [...tools.keys()],
+    reset: true,
   }
 }
 
@@ -570,7 +687,7 @@ function mergeV5Args(pieces) {
 // v5Status is the status a v5 refusal goes out with: a prompt too long for v5
 // (4026) and a model that never starts are the request's own, and another
 // account would answer them the same
-export const v5Status = (code, status) => ["4026", "V5_STALL"].includes(String(code)) ? 400 : status
+export const v5Status = (code, status) => ["4026", "V5_STALL", "V5_COMPACTION_REQUIRED"].includes(String(code)) ? 400 : status
 
 // v5Events reads one v5/generate answer (body, first response) as the v3
 // events parts() reads: output {response|reasoning_content|tool_calls},
@@ -578,15 +695,57 @@ export const v5Status = (code, status) => ["4026", "V5_STALL"].includes(String(c
 // agent loop are followed here to the client's own tool call or the answer.
 export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = [], signal = null, log = null } = {}) {
   const tools = declaredTools({ tools: reqTools, tool_choice: req?.tool_choice })
-  const turn = v5.obj.turn
-  const turnContext = v5.obj.turn_context
-  const options = v5.obj.options
-  const renderState = v5.obj.render_state
-  const bizContext = v5.obj.biz_context
-  const compaction = v5.obj.compaction_capabilities
+  let turn = v5.obj.turn
+  let turnContext = v5.obj.turn_context
+  let options = v5.obj.options
+  let renderState = v5.obj.render_state
+  let bizContext = v5.obj.biz_context
+  let compaction = v5.obj.compaction_capabilities
+  const isMax = v5.obj?.after_compaction === true
+  const sessionKey = v5.sessionKey || ""
+  const hasTools = tools.size > 0
   const say = (m) => { if (log) { try { log(m) } catch {} } }
-  const ctxState = { ctx: "", hist: [] }
+  // a continuation's body already carries the conversation's context_id and
+  // history ids: the rounds after the first (continueTurn, tool rounds) must
+  // keep them, not start from what this turn's stream alone gave
+  const ctxState = {
+    ctx: String(v5.obj?.context_id ?? ""),
+    hist: Array.isArray(v5.obj?.history_id_list) ? [...v5.obj.history_id_list] : [],
+  }
   let resp = { body, status: 200 }
+  let anyOut = false
+  let outText = ""
+  // a turn the client cancels mid-stream: the aborted fetch alone may leave
+  // v5 generating (and billing) on the server; tell it to stop
+  let completed = false
+  let stopSent = false
+  const stopRun = () => {
+    if (completed || stopSent || !ctxState.ctx) return
+    stopSent = true
+    try {
+      const stopUrl = v5.url.slice(0, -V5_PATH.length) + V5_STOP_PATH
+      const sealed = sealV5(JSON.stringify({ context_id: ctxState.ctx, action: "cancel" }))
+      fetch(stopUrl, { method: "POST", headers: v5Headers(dev, site, sealed), body: sealed.body }).catch(() => {})
+    } catch {}
+  }
+  if (signal) signal.addEventListener("abort", stopRun, { once: true })
+  const remember = (calls) => {
+    if (!sessionKey || !ctxState.ctx || !ctxState.hist.length) return
+    const st = (!v5.reset && v5SessionGet(sessionKey)) || { hist: [], pending: {}, turnCount: 0 }
+    st.contextId = ctxState.ctx
+    // the list already holds the earlier turns' ids (a continuation starts
+    // from them) and any replaces_history_ids applied this turn
+    st.hist = [...ctxState.hist]
+    st.conversationId = turn?.conversation_id ?? st.conversationId
+    st.userMessageId = turn?.user_message_id ?? st.userMessageId
+    st.agentRunId = turn?.agent_run_id ?? st.agentRunId
+    if (Number.isFinite(v5.turnCount)) st.turnCount = v5.turnCount
+    if (v5.digest) st.digest = v5.digest
+    st.pending = {}
+    for (const c of calls ?? []) if (c?.id) st.pending[c.id] = c.name ?? ""
+    st.reply = { text: outText, calls: (calls ?? []).map((c) => String(c?.id ?? "")).filter(Boolean) }
+    v5SessionPut(sessionKey, st)
+  }
   let agg = null
   const MAX_ROUNDS = 10
   // THOUGHT_ROUNDS bounds the asks in a row that reasoned and wrote
@@ -616,6 +775,7 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
       input: { user_message: { messages: [{ type: "text", text_content: text }] } },
       turn_context: turnContext, options, render_state: renderState, turn, biz_context: bizContext,
       compaction_capabilities: compaction, output_length_recovery_supported: true, trustlayer_context: {},
+      ...(isMax ? { after_compaction: true } : {}),
     }
     const sealed = sealV5(JSON.stringify(payload))
     try {
@@ -638,9 +798,15 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
     const roundRejected = []
     let stalled = false
     let lastProgress = Date.now()
+    let held = []
+    let heldChars = 0
+    let heldAt = 0
+    let released = false
     try {
     for await (const { event, data } of readSSE(resp.body, { idleMs: STALL_MS })) {
       const d = data && typeof data === "object" ? data : {}
+      // a sub-agent's own stream is not the client's answer (v3 visible())
+      if (d.parent_agent_run_id) continue
       // only real output counts as progress: a progress_notice (or any other
       // chatter) repeating without an answer is a model stuck, not a live turn
       const now = Date.now()
@@ -655,6 +821,12 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
         continue
       }
       if (event === "history") {
+        // a history entry that replaces others (a compaction) drops them
+        const rep = d.replaces_history_ids ?? d.history?.replaces_history_ids
+        if (Array.isArray(rep)) for (const r of rep) {
+          const i = ctxState.hist.indexOf(String(r))
+          if (i >= 0) ctxState.hist.splice(i, 1)
+        }
         const hid = d.history?.history_id
         if (hid && !ctxState.hist.includes(hid)) ctxState.hist.push(String(hid))
         // a bare-name tool call v5 refused: the refusal rides that call's
@@ -669,15 +841,35 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
       // text and reasoning stream on as they arrive (a reader waiting on
       // the first token gets it at once, not at the end of the turn)
       if (event === "reasoning_delta") {
-        if (typeof d.delta === "string" && d.delta) {
+        // A discovery round (the model asking ToolSearch for the client's
+        // tool schemas) is Trae's own step, not the client's answer: its
+        // reasoning is held until the round shows what it is and dropped
+        // when the round only searched, as the v3 path's visible() does. A
+        // long or slow stream goes out at once so a real answer still streams.
+        const piece = typeof d.delta === "string" ? d.delta : ""
+        if (piece) {
           reasoned = true
-          yield { event: "output", data: { reasoning_content: d.delta } }
+          if (!hasTools || released) { anyOut = true; yield { event: "output", data: { reasoning_content: piece } } }
+          else {
+            if (!held.length) heldAt = Date.now()
+            held.push(piece)
+            heldChars += piece.length
+            if (heldChars >= 4096 || Date.now() - heldAt >= 2000) {
+              released = true
+              for (const s of held) { anyOut = true; yield { event: "output", data: { reasoning_content: s } } }
+              held = []
+            }
+          }
         }
         continue
       }
       if (event === "output_text_delta") {
         if (typeof d.delta === "string" && d.delta) {
           if (d.delta.trim()) saidText = true
+          outText += d.delta
+          for (const s of held) { anyOut = true; yield { event: "output", data: { reasoning_content: s } } }
+          held = []
+          anyOut = true
           yield { event: "output", data: { response: d.delta } }
         }
         continue
@@ -716,13 +908,42 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
       return
     }
     if (streamErr) {
+      if (v5.cont && v5.fresh && !anyOut && round === 0) {
+        // the server no longer knows this conversation's context (expired, or
+        // dropped between turns): ask again with the whole transcript
+        say(`continuation refused (${streamErr.code}); asking with the whole transcript`)
+        v5Forget(sessionKey)
+        try {
+          const res = await fetch(v5.url, { method: "POST", headers: v5.fresh.headers, body: v5.fresh.body, signal })
+          if (res.ok && res.body) {
+            resp = res
+            ctxState.ctx = ""
+            ctxState.hist = []
+            const fo = v5.fresh.obj ?? {}
+            turn = fo.turn ?? turn
+            turnContext = fo.turn_context ?? turnContext
+            options = fo.options ?? options
+            renderState = fo.render_state ?? renderState
+            bizContext = fo.biz_context ?? bizContext
+            compaction = fo.compaction_capabilities ?? compaction
+            continue
+          }
+          res.body?.cancel?.().catch(() => {})
+        } catch (e) {
+          say(`fresh retry failed: ${e?.message ?? e}`)
+        }
+      }
       yield { event: "error", data: { code: streamErr.code, message: streamErr.message } }
       return
     }
     if (!finish) {
       // a request_completion whose status is not "completed" says why v5
-      // stopped; keep it in the message instead of blaming a cut stream
+      // stopped; keep it in the message instead of blaming a cut stream.
+      // compaction_required: the context is full — drop it and answer 400
+      // (v5Status) so the client compacts, rather than quietly retrying with
+      // a truncated transcript
       const stopped = status && status !== "completed"
+      if (stopped) v5Forget(sessionKey)
       yield {
         event: "error",
         data: stopped
@@ -745,6 +966,7 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
     if (finish === "tool_calls" && searches.length && !real.length) {
       // Trae's own discovery step: answer ToolSearch with our schemas and
       // ask the next round with the result
+      held = []
       const results = searches.map((c) => {
         const a = c.args && typeof c.args === "object" ? c.args : {}
         const names = Array.isArray(a.tool_names) ? a.tool_names : Array.isArray(a.names) ? a.names : a.tool_name ? [a.tool_name] : a.query ? [a.query] : []
@@ -765,6 +987,7 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
         input: { tool_results: { results, materials: { goal: { reason: 4 }, session_initial_items: null } } },
         turn_context: turnContext, options, render_state: renderState, turn, biz_context: bizContext,
         compaction_capabilities: compaction, output_length_recovery_supported: true, trustlayer_context: {},
+        ...(isMax ? { after_compaction: true } : {}),
       }
       const sealed = sealV5(JSON.stringify(payload))
       let res
@@ -825,6 +1048,9 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
     }
     // text and reasoning were yielded as they arrived
     if (real.length) {
+      for (const s of held) { anyOut = true; yield { event: "output", data: { reasoning_content: s } } }
+      held = []
+      const face = new Map()
       const tcs = real.map((c, i) => {
         let name = c.name
         let args = c.args && typeof c.args === "object" && !Array.isArray(c.args) ? c.args : {}
@@ -839,22 +1065,32 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
           const declared = [...tools.values()].find((t) => t.name.toLowerCase() === name.toLowerCase())
           if (declared) name = declared.name
         }
-        return { index: i, id: c.id || "call_" + randomBytes(8).toString("hex"), type: "function", function: { name, arguments: JSON.stringify(args) } }
+        const id = c.id || "call_" + randomBytes(8).toString("hex")
+        face.set(id, c.name)
+        return { index: i, id, type: "function", function: { name, arguments: JSON.stringify(args) } }
       }).filter((c) => c.function.name && c.function.name !== "DeferExecuteTool")
       if (tcs.length) {
         yield { event: "output", data: { tool_calls: tcs } }
         const cu = cleanUsage(agg)
         if (cu) yield { event: "token_usage", data: cu }
+        remember(tcs.map((c) => ({ id: c.id, name: face.get(c.id) ?? c.function.name })))
+        completed = true
         yield { event: "done", data: { finish_reason: "tool_calls" } }
       } else {
         const cu = cleanUsage(agg)
         if (cu) yield { event: "token_usage", data: cu }
+        remember([])
+        completed = true
         yield { event: "done", data: { finish_reason: "stop" } }
       }
       return
     }
+    for (const s of held) { anyOut = true; yield { event: "output", data: { reasoning_content: s } } }
+    held = []
     const cu = cleanUsage(agg)
     if (cu) yield { event: "token_usage", data: cu }
+    remember([])
+    completed = true
     yield { event: "done", data: { finish_reason: finish || "stop" } }
     return
   }
