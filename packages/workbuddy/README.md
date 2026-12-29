@@ -11,6 +11,44 @@ It has one provider for each of WorkBuddy's two builds:
 The package exports `WorkBuddyAuthPlugin` (`workbuddy`) and
 `WorkBuddyAIAuthPlugin` (`workbuddy-ai`).
 
+## Device token (China build)
+
+WorkBuddy's China desktop uses Tencent's native Turing Shield SDK to mint a short-lived
+`X-Device-Token` (a `v3:...` value, about 5 minutes) for chat, billing/check-in,
+`/v3/config` model discovery and speech. The plugin can attach that header by calling
+the locally installed official SDK in a short-lived child process (15s watchdog,
+4-minute in-memory cache, single-flight), never bundling or downloading any vendor
+binary. It is attached only to the China build's four paths; `workbuddy-ai` and API-key
+sessions are never touched. When a token is attached, the conflicting `X-Machine-ID`
+and `X-Session-ID` headers are removed.
+
+Nothing is injected unless a local SDK is found. To prepare one:
+
+- **macOS / Linux x86_64 / WSL2:** `bun packages/workbuddy/scripts/setup-shim.mjs`
+  (or `bash packages/workbuddy/scripts/setup-shim.sh`). On macOS this compiles a tiny
+  CoreFoundation run-loop pump so the SDK's async completion can run outside Electron.
+  On standalone Linux x86_64 it fetches the official Windows SDK through Tencent's
+  update endpoint, verifies SHA-256, and runs it under headless `wine64`.
+- **Windows x64:** `node packages/workbuddy/scripts/setup-shim.mjs` links the installed
+  WorkBuddy CN SDK into a dedicated shim directory and optionally builds a Win32
+  message pump. Undo either setup with `scripts/uninstall-shim.mjs`.
+
+Environment overrides:
+
+| Variable | Purpose |
+|---|---|
+| `MAGPIE_WORKBUDDY_DEVICE_TOKEN=0` | Kill switch: disable injection without reinstalling |
+| `WORKBUDDY_APP_PATH` | Path to the China WorkBuddy installation |
+| `WORKBUDDY_TURING_SDK_DIR` / `WORKBUDDY_SDK_PATH` | Explicit SDK or shim directory |
+| `WORKBUDDY_DEVICE_TOKEN_FILE` | Read a synced `v3:...` token or `{"token":"v3:..."}` file instead of calling the SDK |
+| `WORKBUDDY_TURING_SHIM_DIR` | Dedicated shim directory (default under `~/.local/share` or `%LOCALAPPDATA%`) |
+| `WORKBUDDY_NODE_BIN` / `WORKBUDDY_WINE_BIN` / `WORKBUDDY_APP_VERSION` | Runtime executable and version overrides |
+
+The SDK variant must be `domestic` at both its root and `build/Release` when the
+marker is present; a conflicting, corrupt or non-domestic marker stops token minting.
+A single WorkBuddy account must stay signed in at one client only: refreshing the same
+single-use refresh token from two clients can still revoke the session (`12153`).
+
 ## Signing in
 
 - **Account (browser).** Opens Tencent's sign-in page for the build, the
@@ -344,8 +382,13 @@ Each chat carries WorkBuddy's headers:
   `X-Agent-Intent`, as the CLI's does; the model list, usage and speech go
   without `X-Private-Data` too.
 
-Not sent: `X-Device-Token`, which the desktop app gets from Tencent's
-native device SDK before each prompt, a `traceparent`, which the CLI
+For the China build the plugin also attaches `X-Device-Token` when the
+local WorkBuddy desktop's official Turing device SDK is available (see
+"Device token" below) and drops the conflicting `X-Machine-ID` and
+`X-Session-ID` headers only when that token was attached. WorkBuddy AI
+never gets a device token.
+
+Not sent: a `traceparent`, which the CLI
 adds only while its server-side tracing is on, and `X-Wb-Uid`, which the
 client sends on its WebFetch and knowledge-search calls only, never on a
 chat.
@@ -943,8 +986,9 @@ workbuddy-ai/5.12.5 Chrome/138.0.7204.251 Electron/37.10.3
 Safari/537.36`, the Mac's or Windows' platform text), and its credit reads
 (the summary and the paid and free package lists) with `Accept-Language:
 en`; the plugin does the same on WorkBuddy AI (#2732). Its desktop's
-Turing device token (`X-Device-Token`) can't be made outside the app and
-isn't sent. The China build's check-in and credit reads keep
+Turing device token (`X-Device-Token`) is never sent to the international
+endpoint. The China build attaches the local device token when configured;
+its check-in and credit reads keep
 `WorkBuddy/<app>` and no language: they weren't read from its installer.
 A request that gets no answer at all leaves the hook as a thrown error, so
 magpie retries it on its 1-minute offline backoff rather than the 30-minute

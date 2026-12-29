@@ -1,0 +1,5 @@
+{
+  "name": "workbuddy-turing-sdk-macos-runloop-shim",
+  "private": true,
+  "main": "./index.cjs"
+}
