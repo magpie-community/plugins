@@ -293,7 +293,7 @@ test("WorkBuddy AI checks in through its own /v2 meter, as China does", async ()
   expect(c.headers.get("x-user-id")).toBe("u")
   // from 5.12.0 both check-in calls carry the desktop's Electron user
   // agent (plugins#2732), not the WorkBuddy/<app> of its credit reads
-  const electron = (os) => `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.12.5 workbuddy-ai/5.12.5 Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36`
+  const electron = (os) => `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) WorkBuddyAI/5.13.4 workbuddy-ai/5.13.4 Chrome/138.0.7204.251 Electron/37.10.3 Safari/537.36`
   const agent = electron(process.platform === "darwin" ? "Macintosh; Intel Mac OS X 10_15_7" : "Windows NT 10.0; Win64; x64")
   expect(calls.map((c) => c.headers.get("user-agent"))).toEqual([agent, agent])
   expect(c.headers.get("accept-language")).toBe(null)
@@ -312,7 +312,7 @@ test("WorkBuddy AI checks in through its own /v2 meter, as China does", async ()
   expect(await checkinOf(WorkBuddyAIAuthPlugin, auth)).toEqual({ outcome: "ineligible", message: "WorkBuddy AI's check-in takes WorkBuddy AI's own app" })
   // the credits read is the desktop's: WorkBuddy/<app>, in English
   const read = refused.find((c) => c.url.pathname === "/billing/meter/get-user-resource-summary")
-  expect(read.headers.get("user-agent")).toBe("WorkBuddy/5.12.5")
+  expect(read.headers.get("user-agent")).toBe("WorkBuddy/5.13.4")
   expect(read.headers.get("accept-language")).toBe("en")
 })
 

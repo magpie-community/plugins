@@ -73,7 +73,7 @@ test("a free WorkBuddy AI account, at its own site and domain", async () => {
   // WorkBuddy AI's desktop asks its credit reads in English (plugins#2732)
   // with the WorkBuddy/<app> it asks every credit read with
   expect(calls[0].headers.get("accept-language")).toBe("en")
-  expect(calls[0].headers.get("user-agent")).toBe("WorkBuddy/5.12.5")
+  expect(calls[0].headers.get("user-agent")).toBe("WorkBuddy/5.13.4")
   expect(calls[0].headers.get("x-domain")).toBe("www.codebuddy.ai")
 })
 
