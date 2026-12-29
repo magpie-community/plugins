@@ -711,6 +711,77 @@ test("usageFromStatistics: the soonest check-in credits to lapse show on the bon
   assert.equal(x.soonestLapse(x.grantBatches([grants[0]])), undefined)
 })
 
+test("an exhausted check-in doesn't stamp its date on the campaign's expiring credits", () => {
+  const now = Date.now()
+  const day = 86_400_000
+  const grants = [
+    { at: new Date(now - 2 * day).toISOString(), credit: 50, expiresAt: new Date(now + 1 * day).toISOString() },
+    { at: new Date(now - 3 * day).toISOString(), credit: 1000, expiresAt: new Date(now - 1 * day).toISOString() },
+  ]
+  const campaignEnd = "2026-12-31T15:59:59.000Z" // 12/31 23:59 Beijing
+  const stats = (amount, remain, expiring) => ({
+    end_date: "2027-01-22",
+    metrics: [
+      { name: "usageTotalPackageCredit", package_credit_amount: amount, package_credit_remain: remain, package_credit_expiring_amount: expiring },
+      { name: "usageBonusPackageCredit", package_credit_amount: amount, package_credit_remain: remain, package_credit_expiring_amount: expiring },
+    ],
+  })
+  const read = (s) => {
+    const usage = x.usageFromStatistics(s, undefined, { grants, now, campaignEndAt: Date.parse(campaignEnd) })
+    return [usage.windows.find((w) => w.name === "总积分"), usage.windows.find((w) => w.name === "赠送积分包")]
+  }
+  const [total, bonus] = read(stats(14050, 13995.97, 9995.97))
+  assert.equal(bonus.runsOutAt, campaignEnd, "the 50-credit check-in cannot date 9995.97 credits")
+  assert.equal(bonus.runsOut, 9995.97)
+  assert.equal(total.runsOutAt, campaignEnd)
+  assert.equal(total.runsOut, 9995.97)
+  // Usage grows, the vendor's expiring falls, and the yellow line follows.
+  const [total2, bonus2] = read(stats(14050, 13900, 9900))
+  assert.equal(bonus2.runsOut, 9900)
+  assert.equal(total2.runsOut, 9900)
+})
+
+test("campaignExpiryAt picks the campaign closest to the expiring total", () => {
+  const now = Date.parse("2026-12-27T00:00:00Z")
+  const items = [
+    { campaignId: 2, benefitAmount: 4000, extra: { endTime: "2026-12-30T16:00:00Z" } },
+    { campaignId: 34, benefitAmount: 50, extra: { endTime: "2026-12-31T15:59:59Z" } },
+    { campaignId: 25, benefitAmount: 10000, extra: { endTime: "2026-12-31T15:59:59Z" } },
+  ]
+  assert.equal(x.campaignExpiryAt(items, 9988.05, now), Date.parse("2026-12-31T15:59:59Z"))
+  assert.equal(x.campaignExpiryAt(items, 0, now), undefined)
+  assert.equal(x.campaignExpiryAt([], 9988.05, now), undefined)
+})
+
+test("when the ledger has no live batch left, expiring credits still show on the card until the campaign ends", () => {
+  const now = Date.now()
+  const day = 86_400_000
+  const grants = [{ at: new Date(now - 5 * day).toISOString(), credit: 1000, expiresAt: new Date(now - 1 * day).toISOString() }]
+  const campaignEnd = "2026-12-31T15:59:59.000Z"
+  const usage = x.usageFromStatistics({
+    end_date: "2027-01-22",
+    metrics: [
+      { name: "usageTotalPackageCredit", package_credit_amount: 14050, package_credit_remain: 13995.97, package_credit_expiring_amount: 9995.97 },
+      { name: "usageBonusPackageCredit", package_credit_amount: 14050, package_credit_remain: 13995.97, package_credit_expiring_amount: 9995.97 },
+    ],
+  }, undefined, { grants, now, campaignEndAt: Date.parse(campaignEnd) })
+  const total = usage.windows.find((w) => w.name === "总积分")
+  const bonus = usage.windows.find((w) => w.name === "赠送积分包")
+  assert.equal(bonus.runsOutAt, campaignEnd)
+  assert.equal(bonus.runsOut, 9995.97)
+  assert.equal(total.runsOutAt, campaignEnd)
+  assert.equal(total.runsOut, 9995.97)
+  // Nothing expiring: no lapse line at all.
+  const spent = x.usageFromStatistics({
+    end_date: "2027-01-22",
+    metrics: [
+      { name: "usageTotalPackageCredit", package_credit_amount: 14050, package_credit_remain: 13995.97, package_credit_expiring_amount: 0 },
+      { name: "usageBonusPackageCredit", package_credit_amount: 14050, package_credit_remain: 13995.97, package_credit_expiring_amount: 0 },
+    ],
+  }, undefined, { grants, now })
+  assert.equal(spent.windows.find((w) => w.name === "总积分").runsOutAt, undefined)
+})
+
 // #982 (KiMelody), two accounts read 2026-11-11 in Beijing, the numbers as
 // filed. B's ledger grant is the last check-in to the millisecond; the vendor
 // said nothing is about to lapse on either.

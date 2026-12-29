@@ -2766,17 +2766,43 @@ const grantBatches = (grants) =>
   }))
 
 /**
- * What of one bucket lapses soonest, apart from a reset: its own batches'
- * soonest lapse, never more than the bucket has left (a batch's own counter
- * can lag the bucket's). Estimated batches say only when; how much is the
- * vendor's own expiring amount, so with none said nothing lapses (#982).
+ * What of one bucket lapses soonest, apart from a reset. When the ledger is
+ * estimated, the vendor's own `expiring` count is the amount (it falls with
+ * usage), and the ledger only says when — and only when its live batches can
+ * actually account for that amount. Otherwise the campaign's own end date
+ * (`fallbackAt`) says when, so an exhausted 50-credit check-in never stamps a
+ * false date on thousands of credits from another campaign. Real vendor
+ * batches keep their own per-batch counters.
  */
-function bucketLapse(batches, remain, expiring, now) {
+function bucketLapse(batches, remain, expiring, now, fallbackAt) {
   const lapse = soonestLapse(batches, now)
+  if ((batches ?? []).some((b) => b.estimated)) {
+    const credit = Math.min(remain, expiring ?? 0)
+    const at = lapse && lapse.credit >= credit ? lapse.at : fallbackAt
+    return credit > 0 && at ? { at, credit } : undefined
+  }
   if (!lapse) return undefined
-  const cap = batches.some((b) => b.estimated) ? Math.min(remain, expiring ?? 0) : remain
-  const credit = Math.min(lapse.credit, cap)
+  const credit = Math.min(lapse.credit, remain)
   return credit > 0 ? { at: lapse.at, credit } : undefined
+}
+
+/**
+ * The end date of the campaign that best matches the vendor's expiring total
+ * (from the signed `/v1/ops/delivery?channel=IDE`), for estimated ledgers that
+ * don't carry their own batch dates. Undefined when no campaign fits.
+ */
+function campaignExpiryAt(items, expiring, now = Date.now()) {
+  if (!Array.isArray(items) || !(expiring > 0)) return undefined
+  let best
+  for (const item of items) {
+    const rec = asRecord(item)
+    const amount = num(rec.benefitAmount)
+    const end = vendorDate(asRecord(rec.extra).endTime)
+    if (!(amount > 0) || !end || end <= now || amount < expiring * 0.5) continue
+    const gap = Math.abs(amount - expiring)
+    if (!best || gap < best.gap) best = { gap, at: end }
+  }
+  return best?.at
 }
 
 // ---- the check-in ledger -----------------------------------------------------
@@ -3363,7 +3389,7 @@ function tokenWindows(metrics, data, station, gated) {
  * `end_date`. A window's `runsOut` is only credit its own remainder holds:
  * none when that is 0, or when nothing in it lapses (#982).
  */
-function usageFromStatistics(raw, benefitRaw, { batches, grants, benefitIds, now = Date.now(), station = STATIONS.mainland } = {}) {
+function usageFromStatistics(raw, benefitRaw, { batches, grants, benefitIds, now = Date.now(), station = STATIONS.mainland, campaignEndAt } = {}) {
   let data = raw
   if (raw && typeof raw.code === "number") {
     if (raw.code !== 0) return { error: firstOf(raw.message, raw.msg, `CodeArts code ${raw.code}`), windows: [] }
@@ -3411,7 +3437,7 @@ function usageFromStatistics(raw, benefitRaw, { batches, grants, benefitIds, now
     if (!Object.values(PACKAGE_TYPE_METRICS).includes(rec.name)) continue
     const said = rec.package_credit_expiring_amount
     const expiring = said === undefined || said === null || said === "" ? undefined : num(said)
-    const lapse = bucketLapse(known.filter((b) => b.metric === rec.name), Math.max(0, num(rec.package_credit_remain)), expiring, now)
+    const lapse = bucketLapse(known.filter((b) => b.metric === rec.name), Math.max(0, num(rec.package_credit_remain)), expiring, now, campaignEndAt ?? reset)
     if (lapse) lapses.set(rec.name, lapse)
   }
   const soonest = lapses.size ? Math.min(...[...lapses.values()].map((l) => l.at)) : undefined
@@ -4559,11 +4585,30 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
             if (read) state.batches = read
             state.batchesAt = Date.now()
           }
+          // An estimated check-in ledger only says when its own small grants
+          // lapse; the campaign end date covers the rest (the 10,000-credit
+          // 套餐升级有礼 batches, etc.) without a second signature round on a
+          // normal batch read.
+          let campaignEndAt
+          if (station === STATIONS.mainland && !state.batches) {
+            const stats = safeJson(text)
+            const expiring = Math.max(
+              ...(Array.isArray(asRecord(stats).metrics) ? asRecord(stats).metrics : [])
+                .filter((m) => m?.name === TOTAL_CREDIT_METRIC)
+                .map((m) => num(m.package_credit_expiring_amount)),
+              0,
+            )
+            if (expiring > 0) {
+              const listed = await snapRequest("GET", OPS_DELIVERY_URL, cred, fetcher).catch(() => null)
+              campaignEndAt = campaignExpiryAt(asRecord(listed?.data).items, expiring)
+            }
+          }
           const usage = usageFromStatistics(safeJson(text), benefitText === undefined ? undefined : safeJson(benefitText), {
             batches: state.batches,
             grants: readGrants(ledgerPath, await ledgerKey(cred)),
             benefitIds: state.benefit ? [...state.benefit] : BENEFIT_MODEL_FALLBACK,
             station,
+            campaignEndAt,
           })
           // The card names the account by its phone, not by IAM's `hw…` id or
           // its URN — read once here for an account whose credential predates
@@ -4675,6 +4720,7 @@ export const _internal = {
   canonicalQuery, beijingDay, nextBeijingMidnight, vendorDate, creditRateOf,
   claimBenefit, ensureBenefitClaimed, parseAgentModel, fetchAgentModels,
   readGrants, recordGrant, readUnconfirmed, recordUnconfirmed, grantExpiry, grantBatches, soonestLapse, bucketLapse, fetchCreditBatches,
+  campaignExpiryAt,
   PACKAGE_CREDIT_PAGE_URL, OPS_CREDIT_OVERVIEW_URL, OPS_CREDIT_CAMPAIGN_URL,
   toBytes, isBenefitModel, prepareChatBody, signedFetch, signedGet,
   TOOL_NAME_LIMIT, cutToolName, shortenToolNames, restoreToolNames, restoreToolNamesInStream,
@@ -6163,5 +6209,3 @@ export const _officeace = {
   renewalGates, withOfficeAceMaas, persistOfficeAceRecord,
   OFFICEACE_ICON,
 }
-
-
