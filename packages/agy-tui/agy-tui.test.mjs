@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test"
 import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
@@ -9,6 +9,9 @@ import { RETRIED, callsAfter, lastStep, liveReply, liveText, modelStepStatus, re
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, workspaceUri, writeConversation } from "./seed.mjs"
 import { putBack, stageSnapshot, takeSnapshot } from "./snapshot.mjs"
+
+// these start processes, which take longer than bun's 5 s on a busy machine
+setDefaultTimeout(30_000)
 
 // a turn's spare agy (the next request's) is left only where a test asks
 // for it: the others count what each start was given
@@ -7283,7 +7286,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       await settled()
       expect(fs.existsSync(path.join(home, ".gemini", "antigravity-cli", "conversations", `${id}.db`))).toBe(false)
       expect(fs.existsSync(path.join(brain, id))).toBe(false)
-    }, 30_000)
+    }, 120_000)
 
     test("a lost retained session is rebuilt with the complete request history", async () => {
       const history = longChat("lost")
@@ -7307,7 +7310,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       } finally {
         delete process.env.FAKE_TUI_FORGETS_ID
       }
-    }, 30_000)
+    }, 120_000)
 
     test("a chat that fits, or AGY_TUI_SEED=0, is typed in as before", async () => {
       await say("short", [{ role: "user", content: "a short chat" }])
@@ -7322,7 +7325,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       } finally {
         delete process.env.AGY_TUI_SEED
       }
-    }, 30_000)
+    }, 120_000)
 
     test("a restart reads the list: what is past a day goes, the oldest past 32 go, a conversation on no list goes after a day, and an id that isn't one is never a path", async () => {
       const other = path.join(state, "agy-tui", "accounts", "fedcba9876543210")

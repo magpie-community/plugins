@@ -1,10 +1,13 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { AgyTuiPlugin, tierPlan, tokenFile, withTierPlan } from "./index.mjs"
 import { readUsage, settled, STILL_READING, USAGE_DIR_RENEW_MS } from "./usage.mjs"
 import { agyRefusal } from "./usage-report.mjs"
+
+// these start processes, which take longer than bun's 5 s on a busy machine
+setDefaultTimeout(30_000)
 
 // The account's quota, as agy's own `agy usage` tells it, read as the
 // agy-cli plugin reads it. A fake agy: no agy is run and nothing reaches

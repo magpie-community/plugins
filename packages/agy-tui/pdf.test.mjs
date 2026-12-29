@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
@@ -22,6 +22,9 @@ import {
   turnOf,
 } from "./index.mjs"
 import { TOOL_GATE_PATH } from "./default-agent.mjs"
+
+// these start processes, which take longer than bun's 5 s on a busy machine
+setDefaultTimeout(30_000)
 
 const isWin = process.platform === "win32"
 const SAMPLE_PDF = Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n")

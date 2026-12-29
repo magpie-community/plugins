@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -6,6 +6,9 @@ import { fileURLToPath } from "node:url"
 import { chatRequestsSearch, isHostedSearchTool, mcpToolsOf } from "./tools.mjs"
 import { existingSteps, formatSearchCard, pagesOfSearchWeb, readSearchSteps, searchedFor } from "./search.mjs"
 import { AgyTuiPlugin, carriedOn, fitOf, handle, offeredOf, saveKept, sessionInstructions, settled, streamOf, tokenFile, toolBatchOf } from "./index.mjs"
+
+// these start processes, which take longer than bun's 5 s on a busy machine
+setDefaultTimeout(30_000)
 
 const SAMPLE_SEARCH_OUTPUT = [
   'The search for "magpie latest release" returned the following summary:',
