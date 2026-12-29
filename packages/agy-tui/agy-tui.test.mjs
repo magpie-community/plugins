@@ -5202,6 +5202,30 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     }
   }, 60_000)
 
+  // plugins#3041: magpie hands the plugin a body as the client sent it, or
+  // re-encoded with every object's keys sorted when it lowers a group
+  // member's reply limit. The same tools in the other key order are the
+  // same tools: the parked agy takes the result.
+  test("a call's result whose tools come with their keys in another order goes on in the parked agy (#3041)", async () => {
+    const reordered = { function: { parameters: { required: ["path"], properties: { path: { type: "string" } }, type: "object" }, description: "Read a file", name: "read" }, type: "function" }
+    expect(JSON.stringify(reordered)).not.toBe(JSON.stringify(READ))
+    expect(reordered).toEqual(READ)
+    await withCall(async () => {
+      const first = (await (await call({ messages: asked })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      delete process.env.FAKE_TUI_CALL
+      const res = await call({ tools: [reordered], messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }] })
+      expect(res.status).toBe(200)
+      const second = (await res.json()).choices[0]
+      expect(second.finish_reason).toBe("stop")
+      expect(second.message.content).toBe("the fake's answer after the tool")
+      // the parked agy got the result, and no new agy was started
+      expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))).toEqual({ id: "call_fake1", content: "hello from a.txt", isError: false })
+      expect(JSON.parse(fs.readFileSync(record, "utf8")).dir).toBe(r.dir)
+    })
+  }, 30_000)
+
   test("a tool result with video is replayed when the waiting MCP call cannot carry it", async () => {
     await withCall(async () => {
       const first = (await (await call({ messages: asked })).json()).choices[0]

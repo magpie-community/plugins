@@ -3178,7 +3178,7 @@ const spares = new Map()
 const closingSpares = new Map()
 
 function spareKey({ agy, home, model, tools, helper, conversation, scope = "", readPdf = false }) {
-  return sha(JSON.stringify([agy, home, model ?? "", tools, helper ?? "", conversation ?? "", scope, Boolean(readPdf)]))
+  return sha(stableJSON([agy, home, model ?? "", tools, helper ?? "", conversation ?? "", scope, Boolean(readPdf)]))
 }
 
 // fitOf is what an agy was started with that a request has to ask the same
@@ -3188,7 +3188,20 @@ function spareKey({ agy, home, model, tools, helper, conversation, scope = "", r
 // since the parked agy cannot call newly added tools) closes the parked
 // turn and replays in a fresh agy.
 export function fitOf(model, tools) {
-  return sha(JSON.stringify([model ?? "", tools ?? []]))
+  return sha(stableJSON([model ?? "", tools ?? []]))
+}
+
+// stableJSON is JSON.stringify with every object's keys in sorted order, so
+// the same tools hash the same whichever order their keys came in. magpie
+// hands a plugin the body as the client sent it, or re-encoded with its keys
+// sorted when it lowers a group member's reply limit, and a parked turn or a
+// spare keyed by JSON.stringify's order was lost when the order changed
+// (plugins#3041). Arrays keep their order.
+function stableJSON(value) {
+  return JSON.stringify(value, (_key, v) =>
+    v && typeof v === "object" && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype
+      ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]]))
+      : v)
 }
 
 async function takeSpare(key, signal = null) {
