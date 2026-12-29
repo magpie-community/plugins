@@ -283,6 +283,52 @@ test("arguments cut anywhere in their JSON text are joined", async () => {
   expect(JSON.parse(call.function.arguments)).toEqual({ command: "echo \"a\nb\"" })
 })
 
+test("DeferExecuteTool nested arrays sent as sparse index-aligned diffs merge without losing earlier items", async () => {
+  const tools = [{ type: "function", function: { name: "AskUserQuestion", parameters: { type: "object", properties: { questions: { type: "array" } } } } }]
+  const v5 = ask({ tools })
+  // verbatim arguments_delta strings captured from a trae-cn v5 stream: each
+  // piece is a whole JSON object, items already sent come back as {} placeholders
+  // before the one still being written, strings arrive one fragment at a time
+  // ("5到" then "10小时"), and toolName arrives in the last piece
+  const deltas = [
+    "{\"params\":{\"questions\":[{\"header\":\"考证动机\",\"multiSelect\":false,\"options\":[{\"description\":\"希望通过软考高级资格认定获得职称或满足单位聘任高级职称的条件\",\"label\":\"评职称与聘任\"},{\"description\":\"为了在城市落户、积分入户或申请人才政策补贴等用途\"}]}]}}",
+    "{\"params\":{\"questions\":[{\"options\":[{},{\"description\":\"而考取证书\",\"label\":\"积分落户与政策福利\"},{\"description\":\"希望借助信息系统项目管理师的学习提升项目管理能力并实现岗位晋升或转型\",\"label\":\"职业晋升与能力提升\"},{\"description\":\"单位有明确的持证要求，或者所在项目投标需要相应资质证书\",\"label\":\"单位要求或招投标需要\"}],\"question\":\"你考取软考高级信息系统项目管理师（高项）证书的主要动机是什么？\"},{\"header\":\"目标考期\",\"multiSelect\":false,\"options\":[{\"description\":\"计划参加最近的一次上半年考试，备考周期相对紧凑，\"}]}]}}",
+    "{\"params\":{\"questions\":[{},{\"options\":[{\"description\":\"需要尽快进入高强度复习状态\",\"label\":\"2027年上半年（5月左右）\"},{\"description\":\"计划参加2027年下半年考试，拥有约半年以上的准备时间，可以安排更系统的学习\",\"label\":\"2027年下半年（11月左右）\"},{\"description\":\"目标定在2028年或更晚的考期，目前以提前了解考试内容和打基础为主\",\"label\":\"2028年或更晚\"},{\"description\":\"还没有确定具体考期，想先根据备考难度和自己的基础评估后再决定\",\"label\":\"暂未确定\"}],\"question\":\"你计划参加哪一次\"}]}}",
+    "{\"params\":{\"questions\":[{},{\"question\":\"软考高项考试？\"},{\"header\":\"现有基础\",\"multiSelect\":false,\"options\":[{\"description\":\"没有IT或项目管理相关经验，对信息系统、项目管理十大知识域等内容几乎不了解\",\"label\":\"零基础新手\"},{\"description\":\"从事IT技术或相关岗位，但对项目管理理论体系不熟悉，未系统接触过软考知识\",\"label\":\"有IT背景但无项目管理经验\"},{\"description\":\"目前从事项目管理工作或有带项目经验，对进度、成本、质量等管理流程有一定了解\",\"label\":\"有项目管理实践经验\"},{\"description\":\"之前参加过软\"}]}]}}",
+    "{\"params\":{\"questions\":[{},{},{\"options\":[{},{},{},{\"description\":\"考中级或高级考试，熟悉部分教材内容和考试题型，有实战经验\",\"label\":\"考过软考或有一定备考经验\"}],\"question\":\"你目前的知识基础和项目管理相关经验如何？\"},{\"header\":\"每周可投入时间\",\"multiSelect\":false,\"options\":[{\"description\":\"工作较忙或家庭事务较多，只能利用少量碎片时间学习，需要高效精简的备考计划\",\"label\":\"5小时以内\"},{\"description\":\"可以每天抽出1小时左右并在周末适当加量，能够稳步推进教材和真题学习\",\"label\":\"5到\"}]}]}}",
+    "{\"params\":{\"questions\":[{},{},{},{\"options\":[{},{\"label\":\"10小时\"},{\"description\":\"每天有较充裕的学习时间，周末也能集中复习，可以兼顾视频课、刷题和论文练习\",\"label\":\"10到20小时\"},{\"description\":\"处于脱产或时间非常自由的状态，可以进行高强度、全日制的系统备考\",\"label\":\"20小时以上\"}],\"question\":\"备考期间你每周大约能投入多少小时用于学习？\"}]},\"toolName\":\"AskUserQuestion\"}"
+]
+  const ev = await collect(sse([
+    ...deltas.map((d) => ["tool_call_delta", { tool_call_id: "tc1", tool_name: "DeferExecuteTool", arguments_delta: d }]),
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), v5, { req: { tools }, tools })
+  const call = ev.find((e) => e.event === "output" && e.data.tool_calls)?.data.tool_calls
+  expect(call).toHaveLength(1)
+  expect(call[0].function.name).toBe("AskUserQuestion")
+  const { questions } = JSON.parse(call[0].function.arguments)
+  expect(questions).toHaveLength(4)
+  for (const q of questions) {
+    expect(q.header.length).toBeGreaterThan(0)
+    expect(q.question.length).toBeGreaterThan(0)
+    expect(q.options).toHaveLength(4)
+    for (const o of q.options) {
+      expect(o.label.length).toBeGreaterThan(0)
+      expect(o.description.length).toBeGreaterThan(0)
+    }
+  }
+  expect(questions[0].options[1]).toEqual({
+    description: "为了在城市落户、积分入户或申请人才政策补贴等用途而考取证书",
+    label: "积分落户与政策福利",
+  })
+  expect(questions[1].question).toBe("你计划参加哪一次软考高项考试？")
+  expect(questions[1].options[0].label).toBe("2027年上半年（5月左右）")
+  expect(questions[2].options[3].description).toBe("之前参加过软考中级或高级考试，熟悉部分教材内容和考试题型，有实战经验")
+  expect(questions[3].options[1]).toEqual({
+    description: "可以每天抽出1小时左右并在周末适当加量，能够稳步推进教材和真题学习",
+    label: "5到10小时",
+  })
+})
+
 test("a call to a tool that isn't declared is never run as one with a similar name", async () => {
   const tools = [{ type: "function", function: { name: "kill_bash", parameters: { type: "object", properties: {} } } }]
   const ev = await collect(sse([
@@ -558,6 +604,33 @@ test("a bare-name tool call v5 refuses is asked again through ToolSearch", async
   expect(call[0].function.name).toBe("bash")
   expect(JSON.parse(call[0].function.arguments)).toEqual({ command: "ls" })
   expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "tool_calls" } })
+})
+
+test("a ToolSearch whose tool_names array arrives in pieces returns every name", async () => {
+  f = fakeTrae()
+  f.route(V5, () => answered("done"))
+  const names = ["read", "edit", "write", "bash"]
+  const tools = names.map((name) => ({ type: "function", function: { name, description: "tool " + name, parameters: { type: "object", properties: {} } } }))
+  const { site, v5 } = fakeV5()
+  const ev = await collect(sse([
+    ["context_config", { context_id: "ctx_ts" }],
+    ["history", { history: { history_id: "h1" } }],
+    // already-sent names come back as "" placeholders before the new one
+    ...[
+      { tool_names: ["read"] },
+      { tool_names: ["", "edit"] },
+      { tool_names: ["", "", "write"] },
+      { tool_names: ["", "", "", "bash"] },
+    ].map((p) => ["tool_call_delta", { tool_call_id: "ts1", tool_name: "ToolSearch", arguments_delta: JSON.stringify(p) }]),
+    ["request_completion", { status: "completed", finish_reason: "tool_calls" }],
+  ]), v5, { site, req: { tools }, tools })
+  expect(ev.at(-1)).toEqual({ event: "done", data: { finish_reason: "stop" } })
+  const asks = v5asked()
+  expect(asks).toHaveLength(1)
+  const results = body5(asks[0]).input.tool_results.results
+  expect(results).toHaveLength(1)
+  expect(results[0].content).toStartWith("Found 4 tool(s).")
+  for (const n of names) expect(results[0].content).toContain("## " + n + "\n")
 })
 
 test("a round is asked on only when there is something to ask for", async () => {

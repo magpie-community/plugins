@@ -788,6 +788,13 @@ The tools a request offers are the ones it declares, only the named one when
 a name that isn't declared goes back to the agent under that name, never as
 a tool with a similar one. `max_tokens` isn't sent on v5.
 
+A `tool_call_delta` piece can also be its own JSON object whose arrays are
+index-aligned diffs (`{}` placeholders for items already sent before the one
+still being written, string fragments for that one). `mergeV5Value` merges
+arrays by index rather than replacing them, so an `AskUserQuestion` call keeps
+every question and option (whole, not left with `{}` placeholders) and a
+multi-name `ToolSearch` keeps every name in `tool_names` (#3075, 0.2.105).
+
 Pictures go up to Trae's store as the agent task's do (above), once a turn,
 and the message names them by id. When one can't go up, none is sent and the
 text says at each place that there was an image the model can't see.
