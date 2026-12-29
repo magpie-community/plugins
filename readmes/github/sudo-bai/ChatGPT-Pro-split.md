@@ -4,13 +4,50 @@ chatgpt订阅额度切分
 
 [在 Magpie 中打开](https://usemagpie.ai/p/github/sudo-bai/ChatGPT-pro-split) · [下载发布包](https://github.com/sudo-bai/ChatGPT-pro-split/releases/latest) · [查看窄屏面板](docs/panel-mobile.png) · [反馈问题](https://github.com/sudo-bai/ChatGPT-pro-split/issues)
 
-把同一账号的周额度分给自己的两个本地客户端。新一周从零用量开始时，Key A、Key B 各有整周的 **50%**。每笔请求结算后，达到上限的 Key 再发模型请求会得到 **HTTP 429**。另一把 Key 在自己和账号都还有余额时继续使用。两把 Key 不互借余额，也没有本地五小时滚动窗口。为分清每笔消耗，请求串行进行，连续短请求通常需要等待约 30 秒。
+把同一账号的周额度分给自己的两台设备。新一周从零用量开始时，Key A、Key B 各有整周的 **50%**。每笔请求结算后，达到上限的 Key 再发模型请求会被拦截（通常为 **HTTP 429**，已开始的流见下文）。另一把 Key 在自己和账号都还有余额时继续使用。两把 Key 不互借余额，也没有本地五小时滚动窗口。为分清每笔消耗，请求串行进行，连续短请求通常需要等待约 30 秒。
 
 **精度边界**　插件能按已确认的账本拦截下一笔请求。Magpie 提供的是账号级已用百分比，无法在请求前得知它会消耗多少。最后一笔可能超过上限，取整和上报延迟也会影响归属。首次启用时如果本周已经用了 20%，两把 Key 各分得整周的 40%。
 
 **使用范围**　[OpenAI 的 Pro 套餐说明](https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers)列明 Pro 100 的 ChatGPT 和 Codex 共享周额度，没有五小时上限。[模型和功能仍可能有各自限制](https://help.openai.com/en/articles/20001516-managing-usage-with-gpt-6-astra-in-chatgpt-and-codex)。[个人账号限本人使用](https://help.openai.com/en/articles/10471989-openai-account-sharing-policy)，[使用条款](https://openai.com/policies/terms-of-use/)禁止把账号提供给他人。两把本地 Key 不产生额外席位或 OpenAI API 额度。多人使用请分别使用自己的账号或获授权的独立席位。
 
-## 启用方式
+## 用原网关的 HTTPS /v1 切分同一个 Pro
+
+只在运行 Magpie 的机器登录 Codex。两台客户端沿用同一个 HTTPS 网关地址，各自只保存一把 Magpie Key。域名必须已经指向这台 Magpie 的原网关，反向代理需要保留 Authorization 和流式响应。不要公开插件的 3489 端口。此功能不创建域名、隧道或代理规则。
+
+1. 下载 2.3.0 的 ZIP，解压到网关机器的固定位置，在解压出的 `chatgpt-pro-split` 目录运行 `magpie plugin add "$PWD"`。旧版先按下方「更新」说明备份和停用，避免同时加载两个副本。
+2. 在 Magpie 登录个人 Pro，刷新 Codex 模型和周额度。在「网关 → 网关 Key」准备两把本人专用的普通 Key，可使用已有自定义 Key。仅支持无分组、无管理权限、无账号限制、无别名和预算的 Key，模型权限应为全部、`codex/*` 或对应的 A/B 供应商。
+3. 从侧栏打开插件，展开「绑定账号与 A/B 网关 Key」。选择账号和两把 Key，把「接入方式」设为「原网关 /v1 · 创建 A/B 供应商」，然后保存。插件确认 Pro 周窗口后自动分账，注册两个供应商并收窄权限。新周自动重算，不需要再次登录或重新绑定。已有账本会保留本周用量和暂停状态。
+4. 等面板显示「原网关 · A/B 分账」，再分别用两把 Key 查看 `GET /v1/models`，选择列表中的完整模型 ID。不要将 OpenAI 登录文件、Magpie 本机管理凭据或另一把 Key 带到公司电脑。
+
+| 客户端 | 模型 ID 示例 | 认证 |
+| --- | --- | --- |
+| 个人电脑 | `chatgpt-pro-a/gpt-5.5` | Key A |
+| 公司电脑 | `chatgpt-pro-b/gpt-5.5` | Key B |
+
+**保存会修改两把 Key 的原生权限。** 每把只保留自己的供应商模型，同时关闭 MCP、远程记忆、全局用量、账号额度可见性和 Key 签发。CLI 逐条写入，无法一次性回滚。配置失败时插件拒绝分账调用，但尚未修改的 Key 可能仍可直调原始模型，先停用并检查两把 Key，再启用并重新保存。暂停、换绑和卸载都不会恢复原权限。换绑后请停用旧 Key。直接模式不能在面板切回本机模式，退出时先停用专用 Key 和插件，按需在 Magpie 手动重新配置权限。不要重新开放原始 Codex 模型、别名或其他通往该账号的路由，否则这些调用不受分账约束。
+
+**兼容性。** 支持 Responses 和 Chat Completions，请使用无状态请求。Magpie 的插件供应商路径拒绝单独的 `/v1/responses/compact`（HTTP 400），依赖服务端压缩的客户端可能需要另开对话。短请求之间可能等待约 30 秒，请留足超时时间。网关发出 keepalive 后 HTTP 状态可能已经是 200，客户端必须检查 SSE 的 `response.failed` 事件。分账详情从网关机器的插件侧栏查看。模型列表在保存绑定时同步，原账号更新模型后可重新保存。
+
+## 原网关 /v1 权限检查（独立登录的只读工具）
+
+直连原网关的客户端可以沿用现有 Base URL。打开侧栏的「原网关 /v1 · Key 权限与预算」，选择两把不同的普通 Key，再点「检查原网关权限」。无需绑定本机账本或运行初始化命令。检查只读取 Magpie 的账号列表和脱敏 Key 配置，不创建供应商、不改权限，也不会发起模型调用。更改设置后需要重新检查。
+
+两人各自使用获授权的独立登录时，可以在 Magpie「网关 → 网关 Key」核对以下配置。
+
+| 项目 | Key A | Key B |
+| --- | --- | --- |
+| Codex 账号 | 仅指定 A 自己的登录 | 仅指定 B 自己的登录 |
+| 模型权限 | 已有全模型权限时，显式保留 `*/*` | 仅允许 `codex/*`，核对模型别名 |
+| 周预算 | 仅统计 `codex/*` | 仅统计 `codex/*` |
+
+指定账号后留空模型规则可能会收窄可用供应商。请保留已有的权限边界，避免给受限 Key 扩权。另请核对 B 的 MCP、记忆、全局用量和账号额度可见性。面板只显示当前配置摘要，无法核实登录归属。权限组、管理 Key、重名账号或复杂规则需要在 Magpie 里核对。
+
+固定的 token 或估算费用预算可分别按 Key 计数。达到预算后，网关拒绝后续匹配该范围的调用，在途请求仍可能超出上限。
+
+- **重置时间**　Magpie 可以让固定预算[跟随指定账号的 Weekly 窗口重置](https://github.com/yetone/magpie/blob/v0.1.7929/internal/access/limit.go#L54-L61)。请分别核对预算所跟随的账号和 Key 指定的登录。选择[自然周](https://github.com/yetone/magpie/blob/v0.1.7929/internal/access/limit.go#L361-L383)时，预算按 Magpie 的时区和每日起始时刻从周一开始，可能和订阅重置时间不同。
+- **百分比限制**　固定预算无法直接换算成订阅百分比。[账号停止阈值](https://github.com/yetone/magpie/blob/v0.1.7929/internal/budget/account_stop_test.go#L14-L19)按整个账号的累计用量触发。给同一账号的两把 Key 都设 50%，账号用到一半时两把都会停止。
+
+## 本机额度切分的启用方式
 
 插件现在最大化复用 Magpie 的网关基础设施。
 
@@ -18,7 +55,7 @@ chatgpt订阅额度切分
 - 两把 Key 都使用 Magpie 的 Gateway Key，支持自定义和自动生成的密钥，可混合绑定。插件不读取 `caller-keys.json`，也无需在面板粘贴密钥。
 - Key 的创建、轮换、停用、模型权限和原生用量记录继续在「网关 → 网关 Key」中管理。
 - 插件只额外保存 A/B 绑定、账号级周额度分摊和待结算状态。
-- 两个客户端都必须把 Base URL 指向插件入口。直连 Magpie 原网关不会经过切分。
+- 以下步骤只适用于「本机入口」模式。此模式的两台客户端都需要访问本机插件入口。
 
 ### 1. 安装插件
 
@@ -73,7 +110,7 @@ magpie plugin list
 5. **外部用量。** 首次读数和无待结算请求时发现的增量计入“其他用量”。在插件请求期间或读数缓存期使用网页、原网关，消耗可能记到正在结算的 Key。上报延迟也可能使增量记到下一笔。若需要尽量接近五五分，同一时段尽量只使用这一个账本，核对 Magpie 的自动预热、额外 credits 与自动重置设置。插件不主动购买额度或触发额外重置。若上游已启用额外计费，正在执行的请求仍可能产生费用。
 6. **更新周期。** 本地时钟走到重置时间只会使旧快照失效。读数时间跨过旧截止点，且新截止点至少比原来晚七天减 90 秒时，才建立新周。新周首个读数中已有的用量算作其他用量，包括跨周请求无法拆清的部分。全空闲账号允许在首次使用时推迟截止点，不丢掉第一笔。提前恢复额度、换套餐或重置日期异常时，可能暂停到正常周窗口重新确认。
 
-## 接口与本机管理
+## 本机入口的接口与管理
 
 | 方法与路径 | 行为 |
 | --- | --- |
@@ -102,7 +139,7 @@ magpie plugin list
 
 - 默认账本在 `~/.config/magpie/weekly-split/`。若设置了绝对路径 `XDG_CONFIG_HOME`，使用其下的 `magpie/weekly-split/`。便携版可给每条管理命令附加 `--config-dir`，指向 **Magpie 配置目录本身**，例如 `node cli.mjs status --config-dir "$HOME/portable-magpie/config"`。宿主按 Magpie 提供的 `input.directory` 定位，CLI 与宿主必须指向同一份账本。
 - `ledger.sqlite` 保存账号绑定、Magpie Key ID、当前状态及最近 2000 条结算。只有未迁移的 1.x 账本保存旧插件 Key 的摘要。`gate.sqlite` 只用于跨进程排他锁。请使用本机磁盘。插件不记录密钥明文、提示词或模型回复，Magpie 自身的日志与历史记录由它的设置控制。
-- 插件服务只监听 `127.0.0.1`。同机能访问此端口的程序可查看汇总面板，已有 Magpie Web 管理权限的用户也能通过侧栏查看。面板不显示账号、原始 Key 或聊天内容。不要直接暴露此服务和原始网关到公网。
+- 插件服务只监听 `127.0.0.1`。同机能访问此端口的程序可查看汇总面板，汇总面板不显示账号、原始 Key 或聊天内容。获授权的 Magpie 侧栏还会显示账号、Key 名称和 ID 末六位。不要直接暴露此服务和原始网关到公网。
 - 上游使用本机 HTTP，默认 `MAGPIE_ADDR=127.0.0.1:3425`，只写主机和端口。宿主由 Magpie 传入地址和本机凭据。若管理 CLI 需要认证，它优先读取 `MAGPIE_LOCAL_KEY`，然后读取 `MAGPIE_KEY`。这是原网关的配置，不能填入 A 或 B。自定义上游地址时，确保 CLI 与宿主连接同一个实例。
 
 若 3489 已被占用，可等正在处理的请求完成后运行下列命令，随后同步修改客户端的 Base URL 和面板地址。插件端口不能与原网关端口相同。下文的插件管理命令以 GitHub 安装为例，本地目录安装时请在插件目录中将 `github:sudo-bai/ChatGPT-pro-split` 替换为 `"$PWD"`。
@@ -154,10 +191,14 @@ node --test --test-reporter=spec test/*.test.mjs
 bun test test/*.test.mjs
 ```
 
-完整联调需要相邻目录中的 [Magpie v0.1.7906 源码](https://github.com/yetone/magpie/tree/v0.1.7906)、Go、Node.js、Bun 和该版本的 Go 依赖。脚本通过 Go overlay 临时加载测试，不改动上游源文件。使用真实 Magpie 网关和 Bun 宿主，模拟两个本机测试账号及 Codex 供应商。验证选中第二个账号、三条模型路径共用账本和两次超限请求均不触达供应商。使用真实刷新节流，运行约 91 秒，首次编译另计。请勿在测试期间改动插件文件。
+完整联调需要匹配的 Magpie 源码和 CLI（[v0.1.7876](https://github.com/yetone/magpie/tree/v0.1.7876) 或 [v0.1.7929](https://github.com/yetone/magpie/tree/v0.1.7929)）、Go、Node.js、Bun 和该版本的 Go 依赖。第二个参数省略时使用 PATH 中的 `magpie`。脚本通过 Go overlay 临时加载测试，不改动上游源文件。测试使用本机模拟账号和供应商，请勿在测试期间改动插件文件。
+
+- `TestDirectSplit` 用原生网关验证 A/B 供应商、跨 Key 和原始 Codex 拦截、Key 轮换、流式失败、独立超限和用量归属。
+- `TestNativeSeparateAccounts` 在原网关分别测试自然周和账号 Weekly 窗口，验证两份独立登录、按 Key 生效的 Codex 周预算和其他供应商权限。此路径由 Magpie 执行限额。
+- `TestWeeklySplitPlugin` 在 Bun 宿主中验证只读检查不会改动 Key 或调用模型，再验证原有本机分账入口的三条模型路径、额度结算和超限拒绝。真实刷新节流需要约 91 秒，首次编译另计。
 
 ```bash
-bash test/integration/check.sh ../magpie
+bash test/integration/check.sh ../magpie /path/to/magpie
 ```
 
 代码采用 [MIT 许可](LICENSE)。

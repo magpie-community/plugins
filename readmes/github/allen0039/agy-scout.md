@@ -19,7 +19,10 @@
   - 冷却去重、静音时段与手动静音控制。
 - **Telegram Bot (`internal/notify`)**：
   - 多车队共享 `bot_token` 自动去重长轮询（避免 409 Conflict），配置变更热重载；
-  - 支持 `/help`、`/status`、`/me`、`/members`、`/official`、`/digest`、`/mute` 指令；
+  - 启动时按作用域自动注册原生 `/` 命令菜单（私聊全量 / 群聊隐藏隐私指令）；
+  - 消息卡片内联快捷交互栏（告警/日报不覆盖原文、查询卡片原地刷新与切视图、管理员/个人一键静音、多车队选择器）；
+  - 私聊底部常驻快捷键盘栏（`/menu` 唤出、`/menu hide` 收起，群聊绝不下发），支持 `/official` 与 `/mute` 无参点选向导；
+  - 支持 `/help`、`/menu`、`/status`、`/me`、`/members`、`/official`、`/digest`、`/mute`、`/bind`、`/unbind`、`/notify` 指令；
   - 每日定时汇总报告（按 `daily_digest:<YYYY-MM-DD>` 去重）。
 - **三端采集客户端**：Go Agent、Orca 插件、Magpie 插件统一支持极简 3 参数上车（`server_url` + `carpool_code` + `email`）。
 - **安全与权限边界**：网页取消 `bind-self` 手动认领入口，仅保留 `owner` 与只读 `viewer` 会话；所有管理接口严格校验 `owner` 权限并防止跨车队越权；CSP / CSRF / no-store / IP 限流全覆盖。

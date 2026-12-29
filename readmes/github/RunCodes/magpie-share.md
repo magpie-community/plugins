@@ -1,0 +1,151 @@
+# magpie-share
+
+共享你的 magpie 给任何人使用 —— 无需公网 IP，无需 VPN，无需 frp。
+
+## 工作原理
+
+```
+你的 magpie (家里)                云服务器                    用户
+┌──────────────┐            ┌──────────────┐            ┌──────┐
+│  magpie      │◄─ WS ────►│   relay      │◄─ HTTP ───►│ 用户  │
+│ 127.0.0.1    │            │ :8443 (WS)   │            │      │
+│  :3425       │            │ :9001 (HTTP) │            └──────┘
+└──────────────┘            └──────────────┘
+```
+
+1. 你在家里装 magpie-share 插件，输入用户名密码登录
+2. 插件通过 WebSocket 连接到云服务器的 relay
+3. 别人访问云服务器上的 magpie（或其他消费者），请求通过 relay 转发到你家里的 magpie
+4. 你家里的 magpie 调用 DeepSeek 等 API，结果原路返回
+
+**不需要公网 IP，不需要 frp/ngrok 内网穿透，不需要 EasyTier/VPN 组网。**
+
+## 安装
+
+### 1. 部署 relay（云服务器，一台即可）
+
+```bash
+# 上传 relay.js 到服务器
+scp relay.js root@你的服务器IP:/opt/magpie-relay/
+
+# 创建 systemd 服务
+cat > /etc/systemd/system/magpie-relay.service << 'EOF'
+[Unit]
+Description=Magpie Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/magpie-relay
+ExecStart=/usr/local/bin/node relay.js
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now magpie-relay
+
+# 开放防火墙端口
+firewall-cmd --add-port=8443/tcp --permanent  # WebSocket
+firewall-cmd --add-port=8444/tcp --permanent  # 注册/登录 API
+firewall-cmd --reload
+```
+
+服务器需要 Node.js 18+ 和 `ws` 包：
+```bash
+npm install ws
+```
+
+### 2. 安装插件（你的电脑）
+
+在 magpie 中打开「发现 → 非官方插件 → GitHub」，搜索 `magpie-share`，点击安装。
+
+或通过 CLI：
+```bash
+magpie plugin add https://github.com/RunCodes/magpie-share \
+  --option relay=ws://你的服务器IP:8443
+```
+
+### 3. 登录
+
+打开 magpie → 插件 → magpie-share → 点击 **登录** → 输入用户名和密码。
+
+- 首次登录：自动注册账号
+- 之后重启：自动用 token 连接，无需再次输入密码
+
+### 4. 配置消费者（云服务器上的 magpie）
+
+云服务器上的 magpie 添加 remote-magpie provider，指向 relay：
+
+```json
+{
+  "providers": [
+    {
+      "id": "你的用户名",
+      "name": "Remote magpie",
+      "icon": "magpie",
+      "preset": "remote-magpie",
+      "chat": "http://127.0.0.1:9001/v1",
+      "responses": "http://127.0.0.1:9001/v1",
+      "anthropic": "http://127.0.0.1:9001",
+      "decide": "http://127.0.0.1:9001/v1"
+    }
+  ]
+}
+```
+
+端口号是 relay 分配给你的，登录成功后会显示。
+
+## 端口说明
+
+| 端口 | 用途 | 对外 |
+|------|------|------|
+| 8443 | WebSocket（插件连接） | 是 |
+| 8444 | 注册/登录 API | 是 |
+| 9001+ | HTTP 代理（每个用户一个） | 否，仅 127.0.0.1 |
+
+## relay API
+
+```bash
+# 注册
+curl -X POST http://服务器:8444/api/register \
+  -H "content-type: application/json" \
+  -d '{"username":"myuser","password":"mypass"}'
+
+# 登录
+curl -X POST http://服务器:8444/api/login \
+  -H "content-type: application/json" \
+  -d '{"username":"myuser","password":"mypass"}'
+```
+
+返回 `{"token":"xxx","port":9001}`。
+
+## 自建 relay
+
+relay 代码在 `relay.js`，配置通过环境变量：
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| RELAY_WS_PORT | 8443 | WebSocket 端口 |
+| RELAY_API_PORT | 8444 | 注册/登录 API 端口 |
+| RELAY_USERS_FILE | users.json | 用户数据文件 |
+
+用户数据保存在 `users.json`，密码用 scrypt 哈希。
+
+## 常见问题
+
+**Q: 为什么要 relay，为什么不直接 P2P？**
+A: 你家里的电脑大概率没有公网 IP，NAT 打洞不稳定。通过云服务器中转是最可靠的方案，延迟也就多几十毫秒。
+
+**Q: relay 服务器配置要求？**
+A: 最低 1C1G。relay 只转发流量不处理数据，带宽消耗等于实际 API 调用量。
+
+**Q: 安全性？**
+A: WebSocket 通信走 token 认证。密码 scrypt 哈希存储。建议用 HTTPS + Nginx 反代（生产环境）。
+
+**Q: 一个 relay 能服务多少用户？**
+A: 理论上数千。每个用户一个端口，每个请求一个 WebSocket 消息。

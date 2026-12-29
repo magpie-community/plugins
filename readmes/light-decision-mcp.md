@@ -60,7 +60,7 @@ Runs on `127.0.0.1` only (CSRF-protected, zero Magpie required) with live backen
 
 ### Magpie Embedded Settings Page
 
-Automatically registered alongside the 6 MCP tools when installed as a Magpie plugin — matches Magpie's light/dark theme and language with zero background daemon.
+Automatically registered alongside the 6 MCP tools when installed as a Magpie **plugin** — runs a detached loopback page service (`http://127.0.0.1:4396` by default, with a self-exit watchdog) so live model probing and full config management work directly inside Magpie's left sidebar (**Light Decision**), matching Magpie's light/dark theme and language. The `status` tool also returns `admin_ui.url` for quick discovery.
 
 <details>
   <summary>Magpie Plugin Settings Page Screenshot</summary>
@@ -76,12 +76,14 @@ Automatically registered alongside the 6 MCP tools when installed as a Magpie pl
 ### 1. Install as a Magpie Plugin (Recommended)
 
 ```bash
-# From GitHub (after publishing)
-magpie plugin add github:light-cheng/Light-Decision-MCP
+# From GitHub (recommended; --yes skips the non-interactive local-service prompt)
+magpie plugin add --yes github:light-cheng/Light-Decision-MCP
 
 # Or from a local checkout
-magpie plugin add /absolute/path/to/Light-Decision-MCP
+magpie plugin add --yes /absolute/path/to/Light-Decision-MCP
 ```
+
+> **Note (Plugin vs. Library MCP on a new machine):** Installing only a stdio entry via **Magpie → Library → MCP** (`magpie library mcp add`) registers the tools **without** the left-sidebar **Light Decision** management page. Also, plugin-generated MCP entries are marked `local: true` and do not sync the plugin itself across machines—run `magpie plugin add --yes ...` on every machine where you want the sidebar page (`http://127.0.0.1:4396`).
 
 Verify registration:
 
@@ -146,7 +148,7 @@ magpie library mcp add light-decision-mcp node /absolute/path/to/Light-Decision-
 ### 3. Standalone Web Admin UI, Magpie Page, Key Management & Setup Wizard
 
 - **Standalone Local Web Admin UI (No Magpie Required)**: Run `node ./bin/cli.mjs ui` (or `npm run ui`) to open a loopback-only (`127.0.0.1:4395`, CSRF-protected) browser console with live backend & circuit-breaker monitoring, custom third-party gateway editing, 0600/Keychain direct-key management, live decision playground, hardware recommendations, and one-click MCP client config snippets. Changes hot-reload automatically into running stdio MCP / Magpie instances.
-- **Inside Magpie App**: Open the built-in **Light Decision** plugin page in Magpie's sidebar/pages tab for quick theme-matched routing & model controls with zero daemon process.
+- **Inside Magpie App**: Open the built-in **Light Decision** plugin page in Magpie's left sidebar (backed by the auto-started loopback service at `http://127.0.0.1:4396` with a self-exit watchdog) for live model probing and full routing/config management. Call the `status` tool at any time to retrieve `admin_ui.url`.
 - **Direct Provider Keys (e.g. Perplexity Decisions, or standalone stdio)**:
 
 ```bash
@@ -244,7 +246,7 @@ Example `~/.config/light-decision-mcp/config.json` (**no plaintext API keys**—
 | `yes_no` | Single binary (`noul`) judgment | `state`, `question`, optional `true_description`, `false_description`, routing & `images` |
 | `score` | Single ordered-rubric rating (lowest first) | `state`, `question`, `levels`, optional routing & `images` |
 | `decide_batch` | Evaluate the same `questions` across up to 64 `states` (≤512 total items) with bounded concurrency | `states`, `questions`, optional routing |
-| `status` | Read-only health, circuit-breaker, available models & capabilities probe | Optional filters: `backend`, `data_destination`, `multimodal` |
+| `status` | Read-only health, circuit-breaker, available models, capabilities & `admin_ui` (active local Admin UI URL, Magpie sidebar location, CLI commands) | Optional filters: `backend`, `data_destination`, `multimodal` |
 
 ### Unified Response Shape
 

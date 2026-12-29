@@ -10,7 +10,7 @@
 
 基于 [DaBinBinah/magpie-AWS-Quick-bridge](https://github.com/DaBinBinah/magpie-AWS-Quick-bridge) **v0.3.21** 的二开版，优先服务 **Agent2API 和 Magpie 的个人账号**。保留上游 OAuth、线程、附件和本地网关实现，融合其他参考项目的安全退避与兼容经验。协议为 **GPL-3.0-only**，完整来源见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-本版主要改进：工具调用 JSON 的有限修复与停住兜底（参数正文未转义引号按 JSON 续写判断，未闭合字符串内嵌套标记不执行；未调用但误用了未获准的 Quick 自带工具或正文只在句首/分句首预告读文件时自动追问一次，显式开启的自带联网搜索和实际读取本轮上传附件路径的只读文件工具除外）；默认总请求超时 **1h**（读空闲仍为 **2m**）；单账号默认并发 **2**；刷新单飞；内容审核拒绝不自动重发；凭据请求校验目标域名并禁止重定向；适配 Agent2API 的托管 WebSocket 代理。
+本版主要改进：长对话超出 64 KB 时**分段发送**到同一线程，单条超长消息（含最新工具结果）也先完整分段再考虑压缩，不再把整段对话当附件上传（避免 Quick 判成伪造历史/提示词注入），仅保留 `long_context:"attach"` 兼容开关；分段回执校验 `STORED-n`；默认用 JSON `need_tool` 代码块调用客户端工具，且只把整条回复就是一个独立 JSON 调用块当作工具调用，正文里的格式示例、数组/混合数组示例保留为文字（`tool_convention:"json"`，旧 XML 标记写法仍解析）；新线程重放历史时只用高置信度规则剔除历史 assistant 的客户端工具机制拒答（第一人称明确否认客户端工具机制或否认“已完成的工作”语义优先于工作词判断；正常工作报告、测试结论、协议示例和计划保留），保留用户指令与真实工具结果；续接线程上的桥接拒答用开头 320 字符统一探测，仅续接线程启用探测缓存（首次请求/新线程/`stateful:false` 直接流式输出思考与正文），未输出可见内容时丢弃旧线程并换新线程重试一次（流式 `header_wait` 后仍可在同一 SSE 内接管新流，新流不再重复发送 role 事件；已有可见输出后正常返回并丢弃线程），不再在同一线程追问；移除 OpenCode 2 的 `# Your Model` 等客户端身份/模型名块；工具调用 JSON 的有限修复与停住兜底；默认总请求超时 **1h**（读空闲仍为 **2m**）；单账号默认并发 **2**；刷新单飞；内容审核拒绝不自动重发；凭据请求校验目标域名并禁止重定向；适配 Agent2API 的托管 WebSocket 代理。
 
 **不保证不封号。** 不轮换设备 ID、不伪造登录态、不绕过内容审核。`app_version` 保留当前上游的 `1.2.4660`，未从旧项目恢复指纹，也不宣称它是 AWS 最新版本。
 
@@ -110,7 +110,7 @@ Key 用 `bun bin/cli.mjs status` 查看，仅在自己的终端使用，不要�
 - 多轮对话接着上一轮的线程走，只发新增的内容；客户端用 `x-session-id`、`x-session-affinity` 这类请求头标出的会话各走各的线程，开头相同的两个对话不会串；不带工具的附带请求（如生成标题、检查任务是否完成）另开线程，不占用主对话的线程
 - 内容审核拒绝直接返回 `400 content_filter`，开流后以错误帧返回，不自动重发；单轮只思考不输出被服务端中途截断时，默认在同一线程续写 1 次，长时间只思考仍被截断则返回 422
 - 每个账号带一个固定的设备 ID 连接 Amazon Quick，而不是空值（`stable_device_id` 设为 `false` 可关）
-- Amazon Quick 每条消息最多 64 KB：工具很多、提示词很长时会自动压缩工具说明和系统提示词，很长的对话内容和图片转成附件，保证发得出去
+- Amazon Quick 每条消息最多 64 KB：工具很多、提示词很长时会自动压缩工具说明和系统提示词；仍放不下的长对话**分段发送**到同一线程（不是附件），只有图片、PDF 和用户发的文件才转为附件
 - 图片、PDF 会作为附件发给 Amazon Quick：包括 Claude Code 读到的截图和 PDF（工具结果和 `document` 块）、Codex 和 OpenCode 发的文件，以及 `https://…` 形式的图片地址（先下载，最大 10 MB，不下载本机和内网地址）。只有个人账号支持，Gateway 企业账号仍然只发占位文字
 - 额度查询，模型列表按账号实际开通的来
 - 额度用完时返回 429，并带上额度恢复还要多久（最长按 6 小时算，到点再问一次），Magpie 会让这个账号休息到那时，先用别的账号；报错里也写明是哪种额度、多久恢复（写成 Magpie 能识别的 “try again in 3h 32m”）；Amazon Quick 不说什么时候恢复时，按 30 分钟后再问一次算
@@ -128,7 +128,7 @@ Key 用 `bun bin/cli.mjs status` 查看，仅在自己的终端使用，不要�
 - Agent2API/Magpie 的并发默认值均为 2；用户在供应商设置里手动指定的值会覆盖默认值。本地独立网关不提供额外并发队列。
 - Amazon Quick 每轮会带上它自己的一大段系统提示词，所以 token 数看起来很大；额度按它的 credits 算。
 
-运行回归：`bun run test`（普通 `bun test`，当前 209 项、7 个文件）。本次快照在 Windows Bun 1.4.2 上连续 3 次全部通过；异步失败断言使用 Node 标准库，避免该版本 Bun 的 WebSocket/Promise matcher 崩溃，不需要修改生产参数。Windows CC Switch 长链接仅验证了原生 argv，尚未实际唤起或导入。复核证据见 [docs/AUDIT.md](docs/AUDIT.md)，全部选项见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)，安全边界见 [SECURITY.md](SECURITY.md)。
+运行回归：`bun run test`（普通 `bun test`，当前 227 项、7 个文件）。本次快照在 Windows Bun 1.4.2 上本地模拟服务全部通过；未以真实账号做线上验证。Windows CC Switch 长链接仅验证了原生 argv，尚未实际唤起或导入。复核证据见 [docs/AUDIT.md](docs/AUDIT.md)，全部选项见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)，安全边界见 [SECURITY.md](SECURITY.md)。
 
 ## 找我
 

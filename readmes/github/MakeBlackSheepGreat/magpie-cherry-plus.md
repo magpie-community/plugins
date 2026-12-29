@@ -4,14 +4,16 @@
 
 Magpie 是唯一需要运行的程序。Cherry Studio 不需要保持运行；浏览器登录完成后，Cherry Studio 可以关闭、退出甚至卸载。只有“导入已有 Cherry Studio 登录”的兼容路径才会接触官方客户端的 `cherry-account.json`。
 
-> 非官方社区插件，与 Cherry Studio、Cherry AI、Magpie 官方无隶属关系。`0.2.0` 是独立浏览器直连实现；`0.1.0` 的本机 `:23333` 网关桥接已被替代。
+ > 非官方社区插件，与 Cherry Studio、Cherry AI、Magpie 官方无隶属关系。`0.2.x` 是独立浏览器直连实现；`0.1.0` 的本机 `:23333` 网关桥接已被替代。
 
 ## 安装、拉起浏览器登录、使用
 
 ```powershell
-magpie plugin add github:MakeBlackSheepGreat/magpie-cherry-plus
+magpie plugin add magpie-cherry-plus
 magpie plugin login cherry-plus
 ```
+
+也可以直接从 GitHub 安装：`magpie plugin add github:MakeBlackSheepGreat/magpie-cherry-plus`，或克隆后就地加载（见下）。
 
 `magpie plugin login cherry-plus` 会让 Magpie 打开默认浏览器到 `accounts.cherryai.com.cn/desktop/authorize`。若浏览器已有 Cherry 登录，会自动确认；否则在浏览器里输入账号并确认授权。完成后浏览器显示“Cherry Plus 登录完成”，命令行输出：
 
@@ -25,7 +27,7 @@ magpie plugin login cherry-plus
 
 ```powershell
 magpie plugin logout cherry-plus
-magpie plugin add github:MakeBlackSheepGreat/magpie-cherry-plus
+magpie plugin add magpie-cherry-plus
 magpie plugin login cherry-plus
 ```
 
@@ -121,6 +123,7 @@ Remove-Item Env:CHERRY_PLUS_ACCOUNT_NAME
 
 - access token 实测 `expires_in=600` 秒。`refreshLead=120` 秒，由 Magpie 在到期前调用插件 `auth.refresh` 并持久化。
 - refresh 旋转 access 与 refresh；失败/网络断连/`409 REQUEST_REPLAYED` 在服务端短宽限内用新时间戳和请求 id 重签名重试。错误不带响应体或令牌。
+- loader 每次请求都重新读取宿主当前的 auth；若携带旧 access 的请求返回 401，而宿主已轮换出不同的 access，会用同一请求体与幂等键重放一次。仍失败则把 401 原样返回，不循环重试。
 - 插件对**浏览器创建的独立会话**不读写 Cherry Studio 凭证文件。`auth.refresh` 只更新 Magpie 私有登录记录。
 - 对可选导入的会话才同步镜像回 `cherry-account.json`，并存在上述双客户端并发限制。
 - 会话被服务端撤销/彻底过期时，重新运行 `magpie plugin login cherry-plus` 再做一次浏览器授权即可。
@@ -154,8 +157,8 @@ Remove-Item Env:CHERRY_PLUS_ACCOUNT_NAME
 | 浏览器授权后超时/报窗口未登录 | 在打开的浏览器中登录或确认 Cherry Cloud；不要关闭浏览器标签，直到看到“Cherry Plus 登录完成”。重试登录会生成新的 `state` 与设备密钥。 |
 | 首次解析签名耗时较长或失败 | Windows 便携版首次约 12 秒只读解包；确保 `%TEMP%` 有足够空间。安装版通常直接读 `app.asar` 更快。也可设 `CHERRY_STUDIO_APP_ASAR` 指向官方 `app.asar`。若本机已有 `cherry-account.json`，自动回退导入；若两者均无，则无法完成首次登录握手。 |
 | 卡片没有账号名 / 暂无额度 | 旧版 `0.1.x` 占位记录没有账号与 usage。`magpie plugin logout cherry-plus` 后升级并重新 login。默认显示 Cloud 脱敏标签；用 `CHERRY_PLUS_ACCOUNT_NAME` 指定本地别名。 |
-| 仍报 `23333` 连接失败 | 运行旧桥接代码或旧登录。确认更新到 `0.2.0`，`magpie plugin --json` 中 API 是 `https://cloud.cherryai.com.cn/v1`。 |
-| HTTP 401 `AUTH_REQUIRED` / `SESSION_EXPIRED` | 等待 Magpie 自动 refresh；被标记需重新登录时重跑 `magpie plugin login cherry-plus`。导入模式若原会话 revoked，需要重新在 Cherry Studio 登录后再导入。 |
+| 仍报 `23333` 连接失败 | 运行旧桥接代码或旧登录。确认更新到 `0.2.2`，`magpie plugin --json` 中 API 是 `https://cloud.cherryai.com.cn/v1`。 |
+| HTTP 401 `AUTH_REQUIRED` / `SESSION_EXPIRED` | 轮换瞬间失效的在途请求会由 loader 自动用新 auth 重放一次；若仍失败或会话被撤销/过期，重跑 `magpie plugin login cherry-plus`。导入模式若原会话 revoked，需要重新在 Cherry Studio 登录后再导入。 |
 | HTTP 429/QUOTA_EXHAUSTED | 服务端额度或限流决定；查看 Magpie 额度卡/Cherry 原页面，插件不重放计费请求。 |
 | 模型返回 400 `Invalid model format` | 使用当前版本映射的 `api.id`；检查 `magpie plugin --json` 的 `apiId`。不要给原始 id 添加旧网关的 `cherryai-subscription:` 前缀。 |
 
@@ -167,6 +170,17 @@ Remove-Item Env:CHERRY_PLUS_ACCOUNT_NAME
 npm test
 npm run check
 ```
+
+### 发布到 npm
+
+包名是 `magpie-cherry-plus`，`publishConfig` 已指向 `https://registry.npmjs.org/` 且为 public。首次发布（尚无包时 OIDC 不可用）需要本机登录后手动执行：
+
+```powershell
+npm login --registry=https://registry.npmjs.org
+npm publish
+```
+
+首次发布后，在 npmjs.com 的包设置里添加 Trusted Publisher（GitHub Actions / `MakeBlackSheepGreat` / `magpie-cherry-plus` / `publish.yml`），之后推送 `v*` tag 会由 `.github/workflows/publish.yml` 自动发布，不需要保存长期 token。
 
 ```text
 index.mjs                唯一导出 CherryPlusPlugin；测试通过 ._internal 取辅助函数

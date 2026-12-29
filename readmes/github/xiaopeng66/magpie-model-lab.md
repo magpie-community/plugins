@@ -20,7 +20,7 @@ magpie plugin add github:xiaopeng66/magpie-model-lab
 
 需要固定安装时，可在命令末尾附加对应的发行标签。发现列表受 GitHub 索引和缓存影响，暂时搜不到时可使用命令安装。当前发布渠道为 GitHub，npm 暂未上线。
 
-也可下载发行页面中的 ZIP，核对同页 SHA-256 校验文件后解压到固定目录。在插件页添加**直接包含 `package.json` 的文件夹**，或在该目录运行 `magpie plugin add .`。Windows 安装脚本及渠道规则见发布与发现指南。[GitHub Releases](https://github.com/xiaopeng66/magpie-model-lab/releases) · [发布与发现指南](docs/publishing.md)
+也可从 [GitHub Releases](https://github.com/xiaopeng66/magpie-model-lab/releases) 下载完整安装包 `magpie-pelican-bench-<版本>.zip`，核对同名 `.zip.sha256` 校验文件后解压到固定目录。在插件页添加**直接包含 `package.json` 的文件夹**，或在该目录运行 `magpie plugin add .`。安装、Docker 试用和开发测试使用同一个 ZIP。[发布与发现指南](docs/publishing.md)
 
 **Docker 独立试用**：在解压目录运行 `docker compose -f tools/compose.yaml up -d`，首次自动准备 Bun 并安装插件。仅发布本机 `127.0.0.1:3431`，使用独立卷，不会读取已有实例的模型。登录、离线运行时和已有容器升级见 [Docker 安装与验证](docs/runtime-verification.md#docker-安装与验证)。
 

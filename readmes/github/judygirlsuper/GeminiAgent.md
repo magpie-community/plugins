@@ -45,6 +45,22 @@ bash scripts/build_native.sh
 ./bin/gemini-agent-ax self-test
 ```
 
+### 2b. Windows 11 (24H2+) Support
+Windows uses the official `%LOCALAPPDATA%\Google\Gemini\Gemini.exe` (Electron + `GeminiConnector.exe`) via a zero-dependency native COM UIA helper (`native_win/*.cs` compiled by built-in `.NET Framework 4.8` `csc.exe` into `gemini-agent-uia.exe`), **no clipboard writes, no global `SendInput` keystrokes, no CDP, and no `app.asar` patching**:
+- **State & IPC**: `%LOCALAPPDATA%\gemini-agent\state` protected with current-user NTFS DACL; loopback `127.0.0.1` + 256-bit bearer token daemon auth; `LockFileEx` single-instance lock; Win32 handle-pinned reparse-point checks blocking both symlinks and NTFS junctions.
+- **Read-only metadata**: `%LOCALAPPDATA%\Gemini\connected_folders.json`, `%LOCALAPPDATA%\Google\Gemini\Config\account_config` (protobuf field 4), and `%LOCALAPPDATA%\Google\Gemini\logs\gemini.log` (`[turn_lifecycle]` wake signal).
+- **Concurrency**: Defaults to `max_concurrent_tasks = 1` on Windows to keep a single window safely locked onto one active conversation (`RootWebArea` URL verification). Keep the Gemini main window un-minimized (it can stay behind other windows) with the left sidebar expanded.
+- **Job-contained CLI runners**: Stdio MCP hosts keep `mcp_server` (and its child supervisor daemon) alive across the session automatically. In CI or agent command runners that set `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` on each shell invocation, use `gemini-agent run ...` (single-process synchronous wait) or host `gemini-agent daemon run` as a persistent background service before calling async `submit`.
+
+```powershell
+# Build and self-test the Windows UIA helper
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_native.ps1
+
+# Read-only health check & MCP preview (requires Python 3.9+ x64)
+python -m gemini_agent.cli doctor --json
+python -m gemini_agent.cli setup-agent --agent antigravity --dry-run --json
+```
+
 ### 3. Configure macOS Accessibility & Authorized Folders
 1. **Authorize Workspace Folders in `Gemini.app`**:
    - Open `Gemini.app` and connect your workspace directory (connecting a shared parent folder such as `~/Projects` avoids repeating authorization per subproject).

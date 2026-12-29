@@ -2,7 +2,7 @@
 
 通过 Magpie 原生 `search` hook 注册 **69 个独立搜索来源**和 **1 个聚合来源**，共 **70 个搜索入口**；另有 10 个平台来源与 29 个领域垂直来源通过 `platform_search` / `domain_search` 调用。无需为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
 
-当前版本：`0.17.0`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.6.7`（提交 `7f62dac`）；完整变更见 [`CHANGELOG.md`](CHANGELOG.md)。
+当前版本：`0.17.1`。最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `1.6.7`（提交 `7f62dac`）；完整变更见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ## 功能概览
 
@@ -96,8 +96,8 @@ git clone https://github.com/stanlylove/magpie-free-search.git
 | DeepSeek 官方搜索 | `deepseek-official` | <https://platform.deepseek.com/api_keys> |
 | Google 自定义搜索 | `google` | <https://developers.google.com/custom-search/v1/overview> |
 | Yandex 搜索 API | `yandex` | <https://aistudio.yandex.cloud> |
-| 知乎 · 全网 | `zhihu_global` | <https://developer.zhihu.com> |
-| 知乎 · 站内 | `zhihu_site` | <https://developer.zhihu.com> |
+| 知乎 · 全网 | `zhihu-global` | <https://developer.zhihu.com> |
+| 知乎 · 站内 | `zhihu-site` | <https://developer.zhihu.com> |
 | OpenAI 模型内置搜索 | `openai` | <https://platform.openai.com/api-keys> |
 | Gemini 模型内置搜索 | `gemini` | <https://aistudio.google.com/apikey> |
 | Claude 模型内置搜索 | `claude` | <https://console.anthropic.com/settings/keys> |
@@ -217,7 +217,7 @@ node --check page/app.js
 node --test test.mjs
 ```
 
-当前 184 项离线测试全部通过。测试使用 mock `fetch`，不会消耗真实供应商额度；MCP 自检测试使用临时目录，不写真实 Magpie 配置。
+当前 185 项离线测试全部通过。测试使用 mock `fetch`，不会消耗真实供应商额度；MCP 自检测试使用临时目录，不写真实 Magpie 配置。
 
 ## 故障排查
 

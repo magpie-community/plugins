@@ -79,14 +79,20 @@ bun --no-env-file test
 
 测试使用合成凭据、注入的请求函数或 loopback 服务，不会登录真实 Google 账号，也不会消耗真实额度。
 
-## CLIProxyAPI v8.1.27 适配记录
+## CLIProxyAPI v8.1.40 适配记录
 
-当前本地修复版为 `0.1.8`。默认 HTTP `User-Agent` 与 CLIProxyAPI v8.1.27 的 Hub 回退值逐字一致：`antigravity/hub/2.40.0 (aidev_client; os_type=darwin; arch=arm64; cl=1042482837)`。依赖注入提供的安全自定义 User-Agent 仍按既有优先级生效，控制字符值回退到默认值。
+当前本地修复版为 `0.1.9`。适配基线为本机 CLIProxyAPI v8.1.40（tag commit `d7cf8b619c3f817540e4b9ec5761bf1eec1cf7b2`）。默认 Hub `User-Agent` 与其回退值逐字一致：`antigravity/hub/2.40.0 (aidev_client; os_type=darwin; arch=arm64; cl=1042482837)`。依赖注入提供的安全自定义 User-Agent 仍按既有优先级生效，控制字符值回退到默认值。
 
-以 CLIProxyAPI `v8.1.18`（`4b6f627dd4bd86c76248fd5f3e1fbbc01545bdc2`）为基线，对照 `v8.1.27`（`466d4c96b57575601b078317a09e5ee12a142f54`）。适配范围为 Magpie 的 Google SDK 插件接口。
+本次按 v8.1.40 的 Google 出站行为核对 URL、query、headers、JSON 字段和回放/重试规则，适配范围仍限于 Magpie 插件出站契约。
 
 - Claude 历史工具调用和结果按轮次配对，只补缺失的 ID，保留已有非空字符串。生成、流式和计数共用同一套规则。
 - 手动刷新后，Gemini 家族可从账号目录中的可用变体生成。请求中的 `thinkingLevel` 优先于宿主档位。合成家族缺少匹配档位时，依次选择 `high`、`medium`、`xhigh`、`low`、`max`、`minimal`、`tiered`。旧 ID 和有效别名通过 `former` 保留。目录中明确禁用的搜索能力在刷新、缓存和请求中均受约束。
-- 处理 Gemini `generationConfig.imageConfig`、图片 MIME 类型和 SSE 错误帧。已开始的流保留原 HTTP 状态，错误码在事件内传递。默认 Hub UA 格式和回退值与 CLIProxyAPI v8.1.27 一致，并用于生成、流式、计数、模型发现、额度查询、loadCodeAssist 和带 scope 的 AICode token 刷新。普通 OAuth refresh-token 请求按 CLIProxyAPI v8.1.27 的实现留空 UA，由 HTTP transport 提供默认值。CLIProxyAPI 还会尝试动态获取更新版本；插件仅使用 2.40.0 / CL 1042482837 回退值。格式一致不保证线上一定接受，也不构成账号安全保证。生成请求的 CCPA body 中，`userAgent` 为协议值 `antigravity`；计数请求按协议不包含该字段。
+- 处理 Gemini `generationConfig.imageConfig`、图片 MIME 类型和 SSE 错误帧。已开始的流保留原 HTTP 状态，错误码在事件内传递。默认 Hub UA 格式和回退值与 CLIProxyAPI v8.1.40 一致，并用于生成、流式、计数、模型发现、额度查询、loadCodeAssist 和带 scope 的 AICode token 刷新。普通 OAuth refresh-token 请求按 v8.1.40 的实现留空 UA，由 HTTP transport 提供默认值。CLIProxyAPI 还会尝试动态获取更新版本；插件仅使用 2.40.0 / CL 1042482837 回退值。格式一致不保证线上一定接受，也不构成账号安全保证。生成请求的 CCPA body 中，`userAgent` 为协议值 `antigravity`；计数请求按协议不包含该字段。Bun fetch 在 loopback parity fixture 中仍会自动加入 `Accept: */*` 等传输层默认头；CPA 的 Go client 不主动发送该头，插件无法通过 `Request` 完全控制 Bun 的默认传输头，测试将其与协议头分开记录。
+
+- 默认浏览器登录使用 Unified OAuth client，并显式请求 CPA 的六项 scope。若授权码交换被 Google 以 scope / organization policy refusal 拒绝，会重试不含 `aicode` 的五项业务 scope；成功但省略 scope 的 Unified refresh 按 RFC 6749 §5.1 记录本次明确请求的 scope。保存 `oauth_client`、`scope`、`aicode_scope_granted` 和 `account_track` 元数据；旧凭据没有 Unified 标记时仍按原 OAuth client refresh，不重写其存储结构。
+- Unified 推理的可信 Cloud Code `v1internal` 请求携带 `X-Aicode-Account-Track`，AICode 请求不携带该头。loadCodeAssist 的 discovery body 保持 `metadata.ideType=ANTIGRAVITY`、`mode=FULL_ELIGIBILITY_CHECK`；onboarding 使用经过校验的 Cloud Code endpoint，operation name 仍限制在 `operations/...` 路径。账号凭据仍由 Magpie 存储和账号锁管理，代理仍由宿主注入。
+- Claude 5.6 structured-output schema 转成 systemInstruction 的 JSON 约束提示，并删除不兼容的 native schema 字段及强制工具模式。`systemInstruction` 仍由 JavaScript `JSON.stringify` 编码：值按 JSON 语义比较，回归测试同时确认 `<`、`>`、`&` 保持字面 wire 字节；没有为了模仿 Go writer 更换序列化器。
+- Thought-signature replay 保留调用体/ID 的所有权校验，隔离 `toolCall` / `toolResponse` 上的 signature，并在相应工具类型 400 上清除当前 owner/session/model 的缓存。Gemini 每个连续 functionCall 组最多注入一个 skip sentinel；Claude 不接收 Gemini sentinel。
+- Bun fetch 的传输层细节不能由插件完全控制：未显式设置 UA 的普通 OAuth token 请求会由运行时生成 `Bun/<version>`（loopback fixture 已验证），而 CPA Go `net/http` 会生成 Go transport UA；插件不伪造或另造传输 UA。对请求方法、URL、headers/body、手动重定向等应用层字段则以注入 fetch fixture 验证。自定义代理依然只由 Magpie host transport 注入。
 
 授权沿用 Magpie 的账号锁和按需刷新。未引入代理服务器的后台调度、账号切换、跨账号签名复用或 OpenAI 图片接口。离线回归仅验证模拟响应及本地宿主契约，不代表真实服务已接受请求或账号具备相关权限。可将 `MAGPIE_SRC` 设为本地 Magpie 源码根目录，运行上述测试时一并加载其 `internal/plugin/host.js`。

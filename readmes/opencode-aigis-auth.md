@@ -19,6 +19,12 @@ magpie plugin login aigis
 
 在提供商中选择「神盾 Aigis」，依次输入网关地址和 Key。用 `magpie quota aigis --json` 核对用量。Pace 需要有效的窗口起止时间。到期提醒需要在 Magpie 设置提前量，提示金额按先偿债后的净额估算。重叠套餐和多维限额供展示，实际准入由 Aigis 判断。
 
+#### 并发与排队
+
+运行 `magpie provider refresh aigis` 刷新模型目录。支持 `auth.maxConcurrency` 的 Magpie 会按账号分别排队，手动设置的账号或提供商并发优先。插件只在各已知账号都返回相同正整数时提供默认值（Magpie 最多 1000）；上限不同、旧网关未提供或无法确定时，请按账号手动设置。刷新用量不会更新并发。
+
+这是跨模型的总上限，不是剩余槽位。多个 Key、其他设备可能共用额度；单模型限制、不同套餐和上游忙仍可能触发 429。
+
 #### Gemini 原生协议
 
 从插件 0.2.2 起，Magpie 和 OpenCode 只为 Gemini 模型使用原生协议。网关目录未确认原生路由可达时，插件会隐藏该模型。其他模型的协议保持不变。
@@ -88,6 +94,10 @@ This package discovers the models available to your Aigis API key. Use a gateway
 - **Magpie**. Install with `magpie plugin add opencode-aigis-auth` or point the command at a local build directory. Run `magpie plugin login aigis` and enter the gateway URL and key. Check `magpie quota aigis --json`. Enable reminders in Magpie to receive expiry notifications. The expiring amount accounts for outstanding debt. Aigis makes the final admission decision.
 - **OpenCode 2.2.5**. Use the `plugins` example above. Run `opencode auth login aigis` and `opencode models`. For a local build, specify the absolute plugin directory.
 - **OpenCode 1.19.6**. Use the `plugin` and `provider` example above. Set `AIG_BASE_URL` and `AIG_API_KEY` for discovery at startup, then run `opencode models aigis`. Interactive login alone requires preconfigured models. On older gateways, use the static OpenCode configuration from the Aigis portal.
+
+### Magpie concurrency
+
+Run `magpie provider refresh aigis` to refresh the catalog. When all known accounts report the same positive limit, the plugin supplies it as Magpie's per-account default (up to 1000). Manual settings take precedence. With different or missing limits, set each account manually. Usage refresh does not update the limit. Shared capacity, individual models, plans and upstream load can still cause 429 responses.
 
 ### Gemini routing
 

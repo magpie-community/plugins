@@ -1,11 +1,14 @@
 # 腾讯 Marvis · magpie 供应商插件
 
+> [!NOTE]
+> **本仓库为个人自用维护。** 优先推荐使用 [zhuweiyou/magpie-marvis](https://github.com/zhuweiyou/magpie-marvis)（`magpie plugin add @zhuweiyou/magpie-marvis`）——它功能更全、更新更勤。本仓库只保留作者自用所需，不保证及时跟进上游协议。
+
 把**腾讯 Marvis**（应用宝 AI 助手）的模型网关接进 [magpie](https://usemagpie.ai) / OpenCode —— 不用粘贴 API key，用你的 **QQ / 微信** 登录。
 
 > 非官方插件，与腾讯无关。Marvis 是腾讯的产品，本插件只是把本机已登录的 Marvis 会话接到 magpie。
 > 许可与第三方署名见 [LICENSE](./LICENSE)、[NOTICE.md](./NOTICE.md)、[THIRD-PARTY.md](./THIRD-PARTY.md)。
 >
-> **维护状态：正常维护。** 上游若改协议，本仓库会跟着修；问题请提 issue。
+> **维护状态：个人自用。** 优先推荐 [zhuweiyou/magpie-marvis](https://github.com/zhuweiyou/magpie-marvis)；上游若改协议，本仓库视自用需要跟进。
 
 ---
 
@@ -24,10 +27,11 @@
 
 ## 特性
 
-- **10 个模型槽位**：`deepseek-v4.1-flash-official`（**默认 / 优先派遣**）、`deepseek-v4.1-flash-external`、`deepseek-v4.1-flash-router`、`deepseek-v4-pro-external`、`auto`（`main-auto` 动态路由）、`deepseek-v4-flash-volcengine`、`hy4`、`hy4-flash`、`HY-Vision-2.0-instruct`、`qwen3-vision`。
+- **11 个模型槽位（10 个对话 + 1 个文生图）**：`deepseek-v4.1-flash-official`（**默认 / 优先派遣**）、`deepseek-v4.1-flash-external`、`deepseek-v4.1-flash-router`、`deepseek-v4-flash-official`、`auto`（`main-auto` 动态路由）、`deepseek-v4-flash-volcengine`、`hy4`、`hy4-flash`、`HY-Vision-2.0-instruct`、`qwen3-vision`、`marvis-image`（文生图）。
 - **图片能力**（2026-12-19 实测）：
-  - 原生支持图片：`deepseek-v4.1-flash-official`、`deepseek-v4.1-flash-external`、`deepseek-v4.1-flash-router`、`deepseek-v4-pro-external`、`hy4`、`hy4-flash`、`HY-Vision-2.0-instruct`、`qwen3-vision`
+  - 原生支持图片：`deepseek-v4.1-flash-official`、`deepseek-v4.1-flash-external`、`deepseek-v4.1-flash-router`、`deepseek-v4-flash-official`、`hy4`、`hy4-flash`、`HY-Vision-2.0-instruct`、`qwen3-vision`
   - 不支持图片：`deepseek-v4-flash-volcengine`、`main-auto`（动态路由，落点不保证原生识图）；插件不做视觉桥接
+- **文生图**：`marvis-image` 走 `/v1/images/generations`（Marvis A2A `vedas.image`），返回 OpenAI images 形状的 `b64_json`；详见下文「文生图」。
 - **流式** SSE、**思考** `reasoning_content`、**工具调用** function calling、**系统提示词**可替换。
 - **多账号**：QQ / 微信 OAuth、从本机 Marvis 导入、从客户端登录日志导入、无浏览器粘贴回调登录。
 - **面板设置「设备凭证」**：供应商卡片面板里可填写 36 位 hex 的 qimei36；打开设置时默认填入本机 Marvis 客户端的 qimei36（可直接复制到 Linux / Docker 手动填写），留空或保持本机值 = 自动从客户端读取，环境变量 `MARVIS_QIMEI36` 优先级更高。
@@ -69,15 +73,17 @@ magpie plugin add pigman18/magpie-marvis
 | `deepseek-v4.1-flash-official` | 同名 | ✅ **优先派遣** | ✅ 原生 | vision + tools + reasoning（low/high/max） |
 | `deepseek-v4.1-flash-external` | 同名 |  | ✅ 原生 | vision + tools + reasoning（low/high/max） |
 | `deepseek-v4.1-flash-router` | 同名 |  | ✅ 原生 | vision + tools + reasoning（low/high/max） |
-| `deepseek-v4-pro-external` | 同名 |  | ✅ 原生 | vision + tools + reasoning（low/high/max） |
+| `deepseek-v4-flash-official` | 同名 |  | ✅ 原生 | vision + tools + reasoning（low/high/max）；思考量偏大，首字可能较慢 |
 | `main-auto` | `auto` |  | ❌ 不保证 | 服务端按难度动态路由（L1/L2）；工具 + 思考 |
 | `deepseek-v4-flash-volcengine` | 同名 |  | ❌ 纯文本 | 工具 + 思考（low/high/max）；不支持图片 |
 | `hy4` | 同名 |  | ✅ 原生 | vision + tools + reasoning（low/high/max） |
 | `hy4-flash` | 同名 |  | ✅ 原生 | vision + tools + reasoning（low/high/max） |
 | `hunyuan-turbos-vision` | `HY-Vision-2.0-instruct` |  | ✅ 原生 | 仅 vision（无工具/思考） |
 | `venus-vision-llm` | `qwen3-vision` |  | ✅ 原生 | vision + tools（无思考） |
+| `marvis-image` | 同名 |  | — | 文生图（`/v1/images/generations`）；不能当对话模型用 |
 
 - **优先派遣**：`deepseek-v4.1-flash-official` 是插件默认模型（`DEFAULT_MODEL`）并排第一；缺省/未指定模型时优先使用它。
+- 0.5.0 新增的 `deepseek-v4-flash-official` 与 `marvis-image` 文生图移植自 [zhuweiyou/magpie-marvis](https://github.com/zhuweiyou/magpie-marvis) 的模型表；其 2026-12-29 实测去掉了只转发到同一后端的旧槽位（pro-external / pro-official / hy3-preview-agent-real / 4 个 `*-auto`），本仓库同步去掉。
 - 0.4.0 是全新实现：不再兼容旧版 18 槽位、旧模型显示名、旧数字下标别名或旧请求形状。
 - `main-auto` 没有固定模型；实际落点看响应头/流式首帧。
 
@@ -116,20 +122,36 @@ magpie plugin add pigman18/magpie-marvis
 
 视觉桥接已移除；插件**只做图片输入格式归一**（URL / 裸 base64 / Anthropic image 转成 data URI），不再自动调用其他视觉模型生成描述。
 
-- 原生支持图片的槽位：`deepseek-v4.1-flash-official`、`deepseek-v4.1-flash-external`、`hy4`、`hy4-flash`、`HY-Vision-2.0-instruct`、`qwen3-vision`。
+- 原生支持图片的槽位：`deepseek-v4.1-flash-official`、`deepseek-v4.1-flash-external`、`deepseek-v4.1-flash-router`、`deepseek-v4-flash-official`、`hy4`、`hy4-flash`、`HY-Vision-2.0-instruct`、`qwen3-vision`。
 - 不支持图片的槽位：`deepseek-v4-flash-volcengine`、`main-auto`（动态路由）。
+- 0.5.0 新增的 `deepseek-v4-flash-official` 按模型表声明支持 vision。
 - 图片输入无法转换（无效/私网 URL/超过 20 MiB 等）时，本地返回 `400 invalid_image`。
 - 需要看图请直接选择原生视觉槽位；插件不再提供「视觉模型」面板或 `400 vision_model_required` 闸门。
 
 ---
 
-## 首行改写（可选）
+## 文生图
 
-被上游内容过滤 403 拦截时，可只替换 system 提示词的**第一行**。首行文本由插件内置维护，固定为官方客户端 `main-auto` / `agent_chat` 抓包日志中的 `# 角色定位`，不再读取用户自定义文本：
+`marvis-image` 是图像生成模型，走 `/v1/images/generations`（OpenAI images 形状），不走 `/v1/chat/completions`（对话里选它会本地 404，提示去「图像生成」）。
+
+- 在 magpie 的「设置 → 模型 → 生图模型」里选 `marvis-image`；也可直接调用 `http://127.0.0.1:3425/v1/images/generations`。
+- 后端是 Marvis 的 A2A `vedas.image`（`/marvis-vedas-image/rpc`）：`SendStreamingMessage` 提交（SSE 取 `task.id`）→ `GetTask` 轮询 → 下载产物，返回 `{"created":…,"data":[{"b64_json":"…"}]}`（PNG base64）；这条链路不用 uskey / MarvisExt。
+- `size` 写 `宽x高`（如 `1024x1024`；`auto`/空 = 上游自定），尺寸只通过提示词文字里的「尺寸 WxH」传给上游。
+- `n` 最多 4（逐个串行生成，时间翻倍）；512×512 实测约 50 秒，尺寸越大越慢（上游实测）。
+- 不支持 `/images/edits`（返回 400）。
+- 错误分流：402/3000001 → 429 `quota_exhausted`；401 → 401 `sign_in_expired`；403 4100404 → 403 `risk_blocked`；403 4100406 → 403 `content_filtered`；上游失败/超时 → 502/504。
+
+---
+
+## system 折叠与首行改写
+
+上游返回 `403` + `4100406 非法请求`（上游不接受 system 角色里的非空白文本，与首行写什么无关）时，插件把 `system` / `developer` 折叠成 `user` 角色后重试一次：`messages[]` 里的 system / developer 原位改成 user（原文一字不改、消息不动），顶层 `system`（/v1/messages）与 `instructions`（/v1/responses）折入首条 user。代价是失去原生 system 的优先级保护。
+
+其他 403 内容过滤（响应里没有 4100406）仍走首行改写：只替换 system 提示词的**第一行**。首行文本由插件内置维护，固定为官方客户端 `main-auto` / `agent_chat` 抓包日志中的 `# 角色定位`，不再读取用户自定义文本：
 
 | 选项 | 默认 | 说明 |
 |---|---|---|
-| `first_line_fallback`（被拒绝时改写首行） | **开** | 403 时用内置首行重试一次 |
+| `first_line_fallback`（被拒绝时改写首行） | **开** | 403 且不是 4100406 时用内置首行重试一次 |
 | `first_line_always`（每个请求都改写） | 关 | 每个请求都替换为内置首行（会先确认） |
 
 设置面板只保留设备凭证（qimei36）编辑，不再显示「首行文本」输入项。开关本身点一下立即生效。
@@ -177,7 +199,7 @@ Marvis 免费账号每天 **1000 万计费 token**：
 - 先确认：**最新版 Marvis 客户端已安装并登录**、`qimei36` 可读取、`MARVIS_USKEY_MODE` 正确；再只发**一次**请求验证，不要连续重试或并发压测。
 - 如果仍然 `4100404`：停用并等待冷却（数分钟到数小时，严重时 1–3 天），先在本机官方客户端确认恢复。
 - 官方客户端当前仍可用原生 Beacon 协议；插件默认用纯 JS 本地 uskey。两者实现不同，真实风控下的放行情况以直连实测为准。
-- 其他排错：`503 header_unavailable` = qimei36/出票缺失；`401` = 登录态过期（重新登录）；`403 非法请求` = 内容过滤（可看首行改写）。
+- 其他排错：`503 header_unavailable` = qimei36/出票缺失；`401` = 登录态过期（重新登录）；`403 非法请求` = 内容过滤（`4100406` 走 system 折叠重试；其余看首行改写）。
 
 详细说明见 [FIX-4100404.md](./FIX-4100404.md)。
 
@@ -198,7 +220,7 @@ Marvis 免费账号每天 **1000 万计费 token**：
 
 ```bash
 node scripts/check.mjs      # 合规检查
-node --test                 # 离线语义测试（232 条）
+node --test                 # 离线语义测试（272 条）
 node --test tests/e2e-live.test.mjs  # 真实网关端到端（需有效登录态）
 node scripts/probe-served-model.mjs  # 直连探测实际服务模型（只读账号，不改配置）
 node scripts/modelprint-local.mjs --models ...  # 指纹探针（需要最新 Marvis 客户端）
