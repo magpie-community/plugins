@@ -85,8 +85,9 @@ export async function installVibeAcp({ signal, env = process.env, home = os.home
   if (sum !== asset.sha256) throw new Error("the vibe-acp download isn't the release Mistral published (its SHA-256 differs): nothing was installed")
   const root = dataDir(env, home)
   fs.mkdirSync(root, { recursive: true })
+  dropLeftovers(env, home)
   const final = path.dirname(ownVibeAcpPath(env, home))
-  const tag = randomBytes(6).toString("hex")
+  const tag = `${process.pid}-${randomBytes(6).toString("hex")}`
   const archive = path.join(root, `.download-${tag}-${asset.name}`)
   const staging = path.join(root, `.unpack-${tag}`)
   try {
@@ -104,6 +105,46 @@ export async function installVibeAcp({ signal, env = process.env, home = os.home
     fs.rmSync(staging, { recursive: true, force: true })
   }
   return ownVibeAcpPath(env, home)
+}
+
+// An install whose process was stopped part way (magpie quit, or a test
+// command gave up waiting) never reaches its finally, so its archive and
+// half-unpacked folder (about 150 MB and up to 450 MB) stayed in the plugin's
+// folder for good. Each now carries the pid of the process installing it, and
+// one whose process is gone is dropped when the plugin loads or installs.
+// One named before 0.1.30, with no pid, goes once it is an hour old, as does
+// any that old: no install runs that long.
+const LEFTOVER = /^\.(?:download|unpack)-(?:(\d+)-)?[0-9a-f]{12}(?:-|$)/
+const LEFTOVER_AGE_MS = 60 * 60_000
+
+function running(pid) {
+  if (pid === process.pid) return true
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === "EPERM"
+  }
+}
+
+export function dropLeftovers(env = process.env, home = os.homedir(), { now = Date.now(), alive = running } = {}) {
+  const root = dataDir(env, home)
+  let names
+  try {
+    names = fs.readdirSync(root)
+  } catch {
+    return
+  }
+  for (const name of names) {
+    const m = LEFTOVER.exec(name)
+    if (!m) continue
+    const file = path.join(root, name)
+    try {
+      const old = now - fs.statSync(file).mtimeMs >= LEFTOVER_AGE_MS
+      if (!old && (!m[1] || alive(Number(m[1])))) continue
+      fs.rmSync(file, { recursive: true, force: true })
+    } catch {}
+  }
 }
 
 // olderOwnCopies lists the folders the plugin installed for an earlier
@@ -298,6 +339,7 @@ function installOnce({ signal, env = process.env, home = os.homedir(), install =
 // installed when VIBE_ACP_PATH is set or a usable vibe-acp is on PATH.
 export async function upgradeOwnCopy({ env = process.env, home = os.homedir(), install = installVibeAcp } = {}) {
   try {
+    dropLeftovers(env, home)
     if (!olderOwnCopies(env, home).length) return false
     const found = await resolveVibeAcp({ env, home })
     if (found.file || found.explicit) return false
