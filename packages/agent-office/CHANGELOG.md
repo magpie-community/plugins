@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.24 · 2026-12-29
+
+### Fixes
+
+- **The page loads live.js from one address, not a new one every second.** A page kept visible for hours stopped refreshing, and WebView2 had a compiled code-cache entry for every script URL it had run: 30,040 of them in 8 h 22 min, about 60 a minute ([#3032](https://github.com/magpie-community/plugins/issues/3032)). The look every second still happens, with the address `live.js`; both hosts answer it with `no-cache` (magpie revalidates by Last-Modified) or `no-store` (the CLI server), so a changed file is still read within the second, and the code cache holds one entry instead of one a second.
+
 ## 0.3.22 · 2026-12-21
 
 ### Performance
