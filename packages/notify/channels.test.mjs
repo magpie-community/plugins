@@ -1,5 +1,10 @@
-import { test, expect, beforeEach, afterEach } from "bun:test"
+import { test, expect, beforeEach, afterEach, afterAll } from "bun:test"
 import { createServer } from "node:net"
+import { createServer as createTlsServer, TLSSocket } from "node:tls"
+import { readFileSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { execFileSync } from "node:child_process"
 import { send, usable, buildSmtp } from "./channels.mjs"
 
 const realFetch = globalThis.fetch
@@ -17,6 +22,40 @@ beforeEach(() => {
   }
 })
 afterEach(() => { globalThis.fetch = realFetch })
+
+const b64 = (s) => Buffer.from(s, "utf8").toString("base64")
+
+// A throwaway self-signed certificate for the local TLS servers; made with
+// openssl at test start (like mail-watch), so a machine without openssl
+// skips the TLS tests instead of failing.
+const certDir = mkdtempSync(join(tmpdir(), "notify-smtp-test-"))
+let cert = null
+try {
+  const keyPath = join(certDir, "key.pem"), certPath = join(certDir, "cert.pem")
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-keyout", keyPath, "-out", certPath, "-days", "2", "-nodes", "-subj", "/CN=localhost"], { stdio: "ignore" })
+  cert = { key: readFileSync(keyPath), cert: readFileSync(certPath) }
+} catch {}
+afterAll(() => rmSync(certDir, { recursive: true, force: true }))
+
+// The client verifies certificates by default; these local servers present a
+// self-signed one, so the check is turned off for the duration of a test and
+// restored after (bun test runs every package in one process).
+async function withSelfSigned(fn) {
+  const prev = process.env.NODE_TLS_REJECT_UNAUTHORIZED
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
+  try { return await fn() } finally {
+    if (prev === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED
+    else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prev
+  }
+}
+
+async function until(fn, ms = 2000) {
+  const start = Date.now()
+  while (!fn()) {
+    if (Date.now() - start > ms) throw new Error("timed out waiting for the verb")
+    await new Promise((r) => setTimeout(r, 10))
+  }
+}
 
 test("all 12 added channels post their documented shape", async () => {
   await send({ type: "pushplus", token: "tk", topic: "grp" }, m)
@@ -65,13 +104,90 @@ test("all 12 added channels post their documented shape", async () => {
   expect(calls.at(-1).body).toBe("token=pt&user=pu&title=T&message=T%0AB")
 })
 
-test("HTTP status-code conventions: WxPusher 1000 and Pushover status 1 are success", async () => {
+test("each channel reads its own success code: WxPusher 1000, Pushover status 1, OneBot retcode 0, the rest code 0/200", async () => {
+  // WxPusher: 1000 is success, any other number is a business error
   answer = () => Response.json({ code: 1000 })
   expect((await send({ type: "wxpusher", appToken: "AT_x" }, m)).ok).toBe(true)
+  answer = () => Response.json({ code: 0 })
+  expect((await send({ type: "wxpusher", appToken: "AT_x" }, m)).ok).toBe(false)
+  answer = () => Response.json({ code: 1001, msg: "bad appToken" })
+  const wx = await send({ type: "wxpusher", appToken: "AT_x" }, m)
+  expect(wx.ok).toBe(false)
+  expect(wx.error).toContain("bad appToken")
+
+  // Pushover: status 1 is success, status 0 is refusal
   answer = () => Response.json({ status: 1 })
   expect((await send({ type: "pushover", token: "t", user: "u" }, m)).ok).toBe(true)
-  answer = () => Response.json({ code: 400, msg: "bad key" })
-  expect((await send({ type: "pushplus", token: "x" }, m)).ok).toBe(false)
+  answer = () => Response.json({ status: 0, errors: { token: "invalid application token" } })
+  const po = await send({ type: "pushover", token: "t", user: "u" }, m)
+  expect(po.ok).toBe(false)
+  expect(po.error).toContain("invalid application token")
+
+  // OneBot 11: retcode 0 is success; a non-zero retcode is an error even when it is 1000
+  answer = () => Response.json({ status: "ok", retcode: 0, data: {} })
+  expect((await send({ type: "onebot", server: "http://127.0.0.1:5700", target: "1" }, m)).ok).toBe(true)
+  answer = () => Response.json({ status: "failed", retcode: 1400 })
+  expect((await send({ type: "onebot", server: "http://127.0.0.1:5700", target: "1" }, m)).ok).toBe(false)
+  answer = () => Response.json({ status: "failed", retcode: 1000, message: "bad" })
+  expect((await send({ type: "onebot", server: "http://127.0.0.1:5700", target: "1" }, m)).ok).toBe(false)
+
+  // PushPlus: code 200 is success; code 1 is "token is invalid", not a success
+  answer = () => Response.json({ code: 200, msg: "执行成功" })
+  expect((await send({ type: "pushplus", token: "tk" }, m)).ok).toBe(true)
+  answer = () => Response.json({ code: 1, msg: "token不存在" })
+  expect((await send({ type: "pushplus", token: "tk" }, m)).ok).toBe(false)
+
+  // PushDeer / Qmsg / KOOK: code 0 is success, code 1 is an error (1 used to pass for every channel)
+  for (const cfg of [
+    { type: "pushdeer", pushKey: "pk" },
+    { type: "qmsg", key: "qk" },
+    { type: "kook", token: "kt", targetId: "id" },
+  ]) {
+    answer = () => Response.json({ code: 0 })
+    expect((await send(cfg, m)).ok, cfg.type + " ok").toBe(true)
+    answer = () => Response.json({ code: 1, msg: "nope" })
+    expect((await send(cfg, m)).ok, cfg.type + " code 1").toBe(false)
+  }
+
+  // a channel with the ordinary rule still rejects errcode 1 (the global relaxation is gone)
+  answer = () => Response.json({ errcode: 1, errmsg: "nope" })
+  expect((await send({ type: "dingtalk", webhook: "https://d" }, m)).ok).toBe(false)
+})
+
+test("Slack's plain ok, Discord's 204 and Matrix's event_id are success; HTTP errors are not", async () => {
+  answer = () => new Response("ok", { status: 200 })
+  expect((await send({ type: "slack", url: "https://hooks.slack.com/services/x" }, m)).ok).toBe(true)
+  answer = () => new Response("invalid_payload", { status: 400 })
+  expect((await send({ type: "slack", url: "https://hooks.slack.com/services/x" }, m)).ok).toBe(false)
+
+  answer = () => new Response(null, { status: 204 })
+  expect((await send({ type: "discord", url: "https://discord.com/api/webhooks/1/x" }, m)).ok).toBe(true)
+  answer = () => Response.json({ code: 50035, message: "Invalid Form Body" }, { status: 400 })
+  expect((await send({ type: "discord", url: "https://discord.com/api/webhooks/1/x" }, m)).ok).toBe(false)
+
+  answer = () => Response.json({ event_id: "$e" })
+  expect((await send({ type: "matrix", server: "https://m", roomId: "!a:b", token: "t" }, m)).ok).toBe(true)
+  answer = () => Response.json({ errcode: "M_FORBIDDEN", error: "nope" }, { status: 403 })
+  expect((await send({ type: "matrix", server: "https://m", roomId: "!a:b", token: "t" }, m)).ok).toBe(false)
+
+  answer = () => new Response("not found", { status: 404 })
+  expect((await send({ type: "meow", nickname: "n" }, m)).ok).toBe(false)
+})
+
+test("a failed request never echoes credentials from the endpoint URL in its error", async () => {
+  answer = () => { throw new Error("cannot reach https://user:secret@hooks.example/x?token=SECRET123&key=kk") }
+  const r = await send({ type: "webhook", url: "https://hooks.example/x" }, m)
+  expect(r.ok).toBe(false)
+  expect(r.error).not.toContain("secret")
+  expect(r.error).not.toContain("SECRET123")
+  expect(r.error).not.toContain("user:pass")
+  expect(r.error).toContain("[redacted]")
+
+  // a service error body that echoes a token-bearing URL is redacted too
+  answer = () => Response.json({ code: 400, msg: "failed: https://h.example/x?token=SECRET123" })
+  const r2 = await send({ type: "pushplus", token: "tk" }, m)
+  expect(r2.ok).toBe(false)
+  expect(r2.error).not.toContain("SECRET123")
 })
 
 test("all 21 channels from PR#2 are usable when configured", () => {
@@ -104,6 +220,26 @@ test("all 21 channels from PR#2 are usable when configured", () => {
   expect(usable({ type: "smtp", host: "h", port: 465, from: "a@b.com" })).toBe(false)
 })
 
+test("every one of the 20 HTTP channels reports success on its own success body and failure on an error status", async () => {
+  const cfgs = [
+    { type: "ntfy", topic: "x" }, { type: "bark", key: "k" }, { type: "gotify", server: "https://g", token: "t" },
+    { type: "serverchan", key: "SCT1" }, { type: "feishu", webhook: "https://f" }, { type: "dingtalk", webhook: "https://d" },
+    { type: "wecom", webhook: "https://w" }, { type: "telegram", token: "1:a", chatId: 1 }, { type: "webhook", url: "https://h" },
+    { type: "pushplus", token: "t" }, { type: "slack", url: "https://s" }, { type: "discord", url: "https://d" },
+    { type: "wxpusher", appToken: "AT_1" }, { type: "pushdeer", pushKey: "p" }, { type: "qmsg", key: "k" },
+    { type: "meow", nickname: "n" }, { type: "kook", token: "t", targetId: "id" },
+    { type: "onebot", server: "http://127.0.0.1:5700", target: "1" },
+    { type: "matrix", server: "https://m", roomId: "!a:b", token: "t" },
+    { type: "pushover", token: "t", user: "u" },
+  ]
+  for (const cfg of cfgs) {
+    answer = () => Response.json({})
+    expect((await send(cfg, m)).ok, cfg.type + " empty 200").toBe(true)
+    answer = () => new Response("denied", { status: 401 })
+    expect((await send(cfg, m)).ok, cfg.type + " HTTP 401").toBe(false)
+  }
+})
+
 const smtpPlan = (extra = {}) => buildSmtp({ host: "smtp.example.com", port: 465, from: "Notify <a@b.com>", to: "c@d.com, E <e@f.com>", ...extra }, m)
 
 test("SMTP plan rejects CRLF injection and bad ports; builds envelope + base64 MIME", () => {
@@ -112,64 +248,193 @@ test("SMTP plan rejects CRLF injection and bad ports; builds envelope + base64 M
   expect(p.to).toEqual(["c@d.com", "e@f.com"])
   expect(p.secure).toBe("starttls")
   expect(p.data).toContain("From: Notify <a@b.com>")
-  expect(p.data).toContain(`Subject: =?UTF-8?B?${Buffer.from("T", "utf8").toString("base64")}?=`)
-  expect(p.data).toContain(Buffer.from("T\nB", "utf8").toString("base64"))
+  expect(p.data).toContain(`Subject: =?UTF-8?B?${b64("T")}?=`)
+  expect(p.data).toContain(b64("T\nB"))
   expect(() => smtpPlan({ from: "a@b.com\r\nBcc: x@y.com" })).toThrow()
   expect(() => smtpPlan({ to: "a@b.com>, <x@y.com" })).toThrow()
   expect(() => smtpPlan({ port: 70000 })).toThrow()
 })
 
-async function fakeSmtp() {
-  const lines = []
-  const server = createServer((socket) => {
-    let buffer = ""
-    // One reply per client command, in order; once in DATA, wait for "."
-    const replies = [
-      "250-magpie\r\n250 AUTH LOGIN\r\n", // EHLO
-      "334 user ok\r\n",                  // AUTH LOGIN
-      "334 pass ok\r\n",                  // username
-      "235 ok\r\n",                       // password
-      "250 ok\r\n",                       // MAIL FROM
-      "250 ok\r\n",                       // RCPT TO
-      "354 go\r\n",                       // DATA
-    ]
-    let step = 0
-    let inData = false
-    socket.write("220 hello\r\n")
-    socket.on("data", (chunk) => {
-      buffer += chunk.toString("utf8")
-      let i = buffer.indexOf("\n")
-      while (i >= 0) {
-        const line = buffer.slice(0, i + 1)
-        buffer = buffer.slice(i + 1)
-        const clean = line.replace(/\r?\n$/, "")
-        lines.push(clean)
-        if (inData) {
-          if (clean === ".") { inData = false; socket.write("250 queued\r\n") }
-        } else {
-          socket.write(replies[step++])
-          if (clean === "DATA") inData = true
-        }
-        i = buffer.indexOf("\n")
-      }
-    })
-  })
-  server.on("error", () => {})
-  await new Promise((r) => server.listen(0, "127.0.0.1", r))
-  return { server, lines }
-}
-
-test("SMTP delivery walks AUTH LOGIN, MAIL/RCPT envelope, dot-stuffing, QUIT", async () => {
-  const { server, lines } = await fakeSmtp()
-  const r = await send({ type: "smtp", host: "127.0.0.1", port: server.address().port, secure: "none", user: "u", pass: "p", from: "A <a@b.com>", to: "c@d.com" }, m)
-  server.closeAllConnections?.()
-  await new Promise((res) => server.close(res))
-  expect(r.ok, JSON.stringify(r)).toBe(true)
-  expect(lines[0]).toBe("EHLO magpie-notify")
-  expect(lines.slice(1, 4)).toEqual(["AUTH LOGIN", Buffer.from("u").toString("base64"), Buffer.from("p").toString("base64")])
-  expect(lines).toContain("MAIL FROM:<a@b.com>")
-  expect(lines).toContain("RCPT TO:<c@d.com>")
-  expect(lines).toContain("DATA")
-  expect(lines).toContain(".")
+test("SMTP recipients accept quoted display names with commas, and refuse an empty entry", () => {
+  const p = smtpPlan({ to: '"Foo, Bar" <a@b.com>; second@c.com' })
+  expect(p.to).toEqual(["a@b.com", "second@c.com"])
+  expect(p.data).toContain('To: "Foo, Bar" <a@b.com>, second@c.com')
+  // a comma inside the quoted name does not split the recipient
+  expect(smtpPlan({ to: '"Doe, John" <j@d.com>, k@e.com' }).to).toEqual(["j@d.com", "k@e.com"])
+  expect(() => smtpPlan({ to: "a@b.com,,c@d.com" })).toThrow()
+  expect(() => smtpPlan({ to: "a@b.com," })).toThrow()
 })
 
+test("SMTP plan refuses half an AUTH pair, an unknown secure mode and a bad port", () => {
+  expect(() => smtpPlan({ user: "u" })).toThrow(/user and pass/)
+  expect(() => smtpPlan({ pass: "p" })).toThrow(/user and pass/)
+  expect(smtpPlan({ user: "u", pass: "p" }).secure).toBe("ssl")
+  expect(smtpPlan({}).secure).toBe("ssl")
+  expect(smtpPlan({ secure: "starttls" }).secure).toBe("starttls")
+  expect(() => smtpPlan({ secure: "tls" })).toThrow(/secure/)
+  expect(() => smtpPlan({ port: 0 })).toThrow(/port/)
+  expect(() => smtpPlan({ port: "abc" })).toThrow(/port/)
+})
+
+// ---- fake SMTP servers -----------------------------------------------------
+
+function smtpDialog(sock, log, opts = {}) {
+  let buf = "", inData = false, authStep = 0
+  const where = opts.where ?? "plain"
+  const onData = (chunk) => {
+    buf += chunk.toString("utf8")
+    let i
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const raw = buf.slice(0, i + 1)
+      buf = buf.slice(i + 1)
+      const line = raw.replace(/\r?\n$/, "")
+      if (inData) {
+        if (line === ".") { inData = false; sock.write("250 queued\r\n") }
+        else log.data += line + "\n"
+        continue
+      }
+      log.lines.push({ where, line })
+      if (line.startsWith("EHLO") || line.startsWith("HELO")) sock.write("250-fake\r\n250 AUTH LOGIN\r\n")
+      else if (line === "STARTTLS") {
+        if (opts.failTls) { sock.write("220 ready\r\n"); setTimeout(() => sock.destroy(), 10); return }
+        if (!opts.starttls) { sock.write("502 no tls\r\n"); return }
+        sock.write("220 ready\r\n")
+        sock.removeListener("data", onData)
+        const secure = new TLSSocket(sock, { isServer: true, key: cert.key, cert: cert.cert })
+        secure.on("error", () => {})
+        smtpDialog(secure, log, { ...opts, where: "tls", starttls: false })
+        return
+      } else if (authStep === 1) { authStep = 2; sock.write("334 " + b64("Password:") + "\r\n") }
+      else if (authStep === 2) { authStep = 0; sock.write("235 ok\r\n") }
+      else if (line === "AUTH LOGIN") { authStep = 1; sock.write("334 " + b64("Username:") + "\r\n") }
+      else if (line.startsWith("MAIL FROM")) sock.write("250 ok\r\n")
+      else if (line.startsWith("RCPT TO")) sock.write("250 ok\r\n")
+      else if (line === "DATA") { inData = true; log.dataWhere = where; sock.write("354 go\r\n") }
+      else if (line === "QUIT") { sock.write("221 bye\r\n"); setTimeout(() => sock.end(), 10) }
+      else sock.write("250 ok\r\n")
+    }
+  }
+  sock.on("data", onData)
+}
+
+function startSmtp(opts = {}) {
+  const log = { lines: [], data: "", dataWhere: null }
+  const sockets = new Set()
+  const onConn = (sock) => {
+    sockets.add(sock)
+    sock.on("close", () => sockets.delete(sock))
+    sock.on("error", () => {})
+    if (opts.silent) return // accept the connection and never speak
+    sock.write("220 fake ready\r\n")
+    if (opts.closeAfterGreeting) { setTimeout(() => sock.destroy(), 10); return }
+    smtpDialog(sock, log, { ...opts, where: opts.ssl ? "tls" : "plain" })
+  }
+  const server = opts.ssl && cert ? createTlsServer({ key: cert.key, cert: cert.cert }, onConn) : createServer(onConn)
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve({
+      port: server.address().port,
+      log,
+      close() {
+        for (const s of sockets) s.destroy()
+        return new Promise((r) => server.close(() => r()))
+      },
+    }))
+  })
+}
+
+test("SMTP none-mode delivery walks AUTH LOGIN, MAIL/RCPT envelopes and QUIT", async () => {
+  const s = await startSmtp({})
+  try {
+    const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", user: "u", pass: "p", from: "A <a@b.com>", to: "c@d.com, E <e@f.com>" }, m)
+    expect(r.ok, JSON.stringify(r)).toBe(true)
+    await until(() => s.log.lines.some((l) => l.line === "QUIT"))
+    expect(s.log.lines.filter((l) => l.where === "plain").map((l) => l.line)).toEqual([
+      "EHLO magpie-notify", "AUTH LOGIN", b64("u"), b64("p"),
+      "MAIL FROM:<a@b.com>", "RCPT TO:<c@d.com>", "RCPT TO:<e@f.com>", "DATA", "QUIT",
+    ])
+    expect(s.log.data).toContain(b64("T\nB"))
+    expect(s.log.dataWhere).toBe("plain")
+  } finally { await s.close() }
+})
+
+test("SMTP SSL delivery runs the whole session over TLS, with AUTH and the mail", async () => {
+  if (!cert) return
+  await withSelfSigned(async () => {
+    const s = await startSmtp({ ssl: true })
+    try {
+      const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "ssl", user: "u", pass: "p", from: "A <a@b.com>", to: "c@d.com" }, m)
+      expect(r.ok, JSON.stringify(r)).toBe(true)
+      await until(() => s.log.lines.some((l) => l.line === "QUIT"))
+      expect(s.log.lines.filter((l) => l.where === "tls").map((l) => l.line)).toEqual([
+        "EHLO magpie-notify", "AUTH LOGIN", b64("u"), b64("p"),
+        "MAIL FROM:<a@b.com>", "RCPT TO:<c@d.com>", "DATA", "QUIT",
+      ])
+      expect(s.log.data).toContain(b64("T\nB"))
+      expect(s.log.dataWhere).toBe("tls")
+    } finally { await s.close() }
+  })
+})
+
+test("SMTP STARTTLS upgrades before EHLO/AUTH/MAIL and every later verb rides the TLS socket", async () => {
+  if (!cert) return
+  await withSelfSigned(async () => {
+    const s = await startSmtp({ starttls: true })
+    try {
+      const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "starttls", user: "u", pass: "p", from: "A <a@b.com>", to: "c@d.com, E <e@f.com>" }, m)
+      expect(r.ok, JSON.stringify(r)).toBe(true)
+      await until(() => s.log.lines.some((l) => l.line === "QUIT"))
+      const plain = s.log.lines.filter((l) => l.where === "plain").map((l) => l.line)
+      const tlsLines = s.log.lines.filter((l) => l.where === "tls").map((l) => l.line)
+      // the plaintext side hears only the greeting handshake; nothing after STARTTLS
+      expect(plain).toEqual(["EHLO magpie-notify", "STARTTLS"])
+      expect(tlsLines).toEqual([
+        "EHLO magpie-notify", "AUTH LOGIN", b64("u"), b64("p"),
+        "MAIL FROM:<a@b.com>", "RCPT TO:<c@d.com>", "RCPT TO:<e@f.com>", "DATA", "QUIT",
+      ])
+      expect(s.log.dataWhere).toBe("tls")
+      expect(s.log.data).toContain(b64("T\nB"))
+    } finally { await s.close() }
+  })
+})
+
+test("SMTP STARTTLS handshake failure returns failure, never success", async () => {
+  if (!cert) return
+  await withSelfSigned(async () => {
+    const s = await startSmtp({ starttls: true, failTls: true })
+    try {
+      const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "starttls", from: "a@b.com", to: "c@d.com" }, m)
+      expect(r.ok).toBe(false)
+      expect(String(r.error).length).toBeGreaterThan(0)
+      // after the failed handshake no plaintext AUTH/MAIL/QUIT was ever sent
+      expect(s.log.lines.some((l) => /^(AUTH|MAIL FROM|RCPT TO|DATA|QUIT)/.test(l.line))).toBe(false)
+    } finally { await s.close() }
+  })
+})
+
+test("a server that drops the connection after the greeting fails the send cleanly", async () => {
+  const s = await startSmtp({ closeAfterGreeting: true })
+  try {
+    const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", from: "a@b.com", to: "c@d.com" }, m)
+    expect(r.ok).toBe(false)
+  } finally { await s.close() }
+})
+
+test("an SMTP server that never answers times the send out", async () => {
+  const s = await startSmtp({ silent: true })
+  try {
+    const t0 = Date.now()
+    const r = await send({ type: "smtp", host: "127.0.0.1", port: s.port, secure: "none", from: "a@b.com", to: "c@d.com" }, m)
+    expect(r.ok).toBe(false)
+    expect(r.error).toContain("timed out")
+    expect(Date.now() - t0).toBeGreaterThan(9000)
+  } finally { await s.close() }
+}, 15000)
+
+test("an SMTP channel with only one of user/pass is refused, not sent with an empty secret", async () => {
+  const r = await send({ type: "smtp", host: "127.0.0.1", port: 1, secure: "none", user: "u", from: "a@b.com", to: "c@d.com" }, m)
+  expect(r.ok).toBe(false)
+  expect(r.error).toContain("user and pass")
+  const r2 = await send({ type: "smtp", host: "127.0.0.1", port: 1, secure: "none", pass: "p", from: "a@b.com", to: "c@d.com" }, m)
+  expect(r2.ok).toBe(false)
+  expect(r2.error).toContain("user and pass")
+})

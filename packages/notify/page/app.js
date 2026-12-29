@@ -18,6 +18,7 @@
     dingtalk: { name: "DingTalk", fields: [["webhook", "Webhook URL", "secret", 1], ["secret", "Secret", "secret"]] },
     wecom: { name: "WeCom", fields: [["webhook", "Webhook URL", "secret", 1]] },
     telegram: { name: "Telegram", fields: [["token", "Token", "secret", 1], ["chatId", "Chat ID", "text", 1]] },
+    webhook: { name: "Custom webhook", fields: [["url", "Webhook URL", "text", 1]] },
     pushplus: { name: "PushPlus", fields: [["token", "Token", "secret", 1], ["topic", "Topic", "text"]] },
     slack: { name: "Slack", fields: [["url", "Webhook URL", "secret", 1]] },
     discord: { name: "Discord", fields: [["url", "Webhook URL", "secret", 1]] },
