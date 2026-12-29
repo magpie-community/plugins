@@ -26,6 +26,7 @@ import { parseRequestHeaders } from '../src/request-headers';
 import { headerPresets, presetHeaderText } from '../src/header-presets';
 import { embedded, subscribeTheme } from './magpie';
 import { AppMenu } from './AppMenu';
+import { errorText, shortfallText } from './errors';
 import { localeFor, type Locale } from './locale';
 import './vendor/magpie-ui.css';
 import './style.css';
@@ -690,7 +691,7 @@ function App() {
         {error && (
           <div className="notice error" role="alert">
             <WarningCircle size={18} />
-            <span>{error}</span>
+            <span>{errorText(t.locale, error)}</span>
             <button onClick={load} aria-label={localize(t, '重新连接', '重新連線', 'Reconnect')}>
               <ArrowClockwise size={16} />
             </button>
@@ -764,7 +765,11 @@ function App() {
                   </span>
                 )}
                 {!checkingBank && boot.bankUpdate?.state === 'failed' && (
-                  <span className="bank-error" role="status" title={boot.bankUpdate.error}>
+                  <span
+                    className="bank-error"
+                    role="status"
+                    title={errorText(t.locale, boot.bankUpdate.error || '')}
+                  >
                     {localize(
                       t,
                       boot.bank
@@ -1020,7 +1025,7 @@ function App() {
                     </p>
                     {headerConfig.error && (
                       <p className="muted-line" id="request-headers-error" role="alert">
-                        {headerConfig.error}
+                        {errorText(t.locale, headerConfig.error)}
                       </p>
                     )}
                     <label>
@@ -1239,7 +1244,7 @@ function JobView({
       )}
       {job.error && (
         <div className="notice error" role="alert">
-          {job.error}
+          {errorText(t.locale, job.error)}
         </div>
       )}
       <details className="challenge-details">
@@ -1340,6 +1345,7 @@ function ResultRow({
   const analysis = r.analysis;
   const candidates = analysis?.results || [];
   const decision = analysis?.decision;
+  const shortfall = terminal(r.state) ? shortfallText(t.locale, r.samples) : '';
   return (
     <div className={`result-card ${r.state}`}>
       <button
@@ -1362,6 +1368,7 @@ function ResultRow({
           <small>
             {r.target.account ? `${r.target.accountName || r.target.account} · ` : ''}
             {r.api} · {stateLabel(t, r.state)}
+            {shortfall && ` · ${shortfall}`}
           </small>
         </span>
         <span className="result-label">
@@ -1427,7 +1434,7 @@ function ResultRow({
               )}
             </p>
           )}
-          {r.error && <p className="notice error">{r.error}</p>}
+          {r.error && <p className="notice error">{errorText(t.locale, r.error)}</p>}
           {strict &&
             !analysis &&
             r.state === 'failed' &&
@@ -1464,7 +1471,7 @@ function ResultRow({
                 {r.provenance[i]?.mismatch && (
                   <em>{localize(t, '实际路由已变化', '實際路由已變更', 'Route changed')}</em>
                 )}
-                {sample.error && <small>{sample.error}</small>}
+                {sample.error && <small>{errorText(t.locale, sample.error)}</small>}
               </div>
             ))}
           </div>
