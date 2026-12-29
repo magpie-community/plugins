@@ -1,3 +1,5 @@
+import { MAX_SSE_FRAME, SampleFailure } from './sample-failure';
+
 /** Preserve upstream bytes; supply the SDK's sentinel only after an explicit
  * successful finish and a clean EOF. Some OpenAI-compatible gateways omit it. */
 export function normalizeChatStream(
@@ -37,7 +39,8 @@ export function normalizeChatStream(
       frame(buffer.slice(0, boundary.index));
       buffer = buffer.slice(boundary.index + boundary[0].length);
     }
-    if (buffer.length > 100000) throw new Error('SSE frame exceeded the response limit.');
+    if (buffer.length > MAX_SSE_FRAME)
+      throw new SampleFailure('One SSE frame exceeded the 4 MiB limit.', 'over_limit');
   };
   return body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({

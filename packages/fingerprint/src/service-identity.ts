@@ -92,6 +92,7 @@ export function serviceIdentity(input: Options = {}) {
     bankSource: opt.bankSource || null,
     demo: opt.demo,
     autoCheckBank: opt.autoCheckBank,
+    maxSampleBytes: opt.maxSampleBytes,
     uiDir: opt.uiDir ? resolve(opt.uiDir) : null,
   };
   return {

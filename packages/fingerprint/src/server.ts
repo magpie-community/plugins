@@ -12,6 +12,7 @@ import { Gateway, accountHeader, decodeHeaderValue } from './gateway';
 import { Store } from './store';
 import { boundedText, BodyTooLargeError } from './http';
 import { normalizeChatStream } from './sse';
+import { MAX_SAMPLE_TEXT, MAX_SSE_FRAME, SampleFailure } from './sample-failure';
 import { requestHeaders } from './request-headers';
 import {
   BANK_CHECK_INTERVAL_MS,
@@ -30,6 +31,7 @@ import type {
   Job,
   Model,
   Provenance,
+  Sample,
   TargetResult,
   RunRequest,
 } from './types';
@@ -46,8 +48,11 @@ type SampleTicket = {
   result: TargetResult;
   index: number;
   secret: string;
-  controller: AbortController;
+  /** Aborted when the job is cancelled or its target runs out of time. */
+  signal: AbortSignal;
   used: boolean;
+  /** The first reason this service ended the sample, which its reader can't see. */
+  failure?: Pick<Sample, 'error' | 'failure'>;
   done: Promise<void>;
   finish: () => void;
   headers: Record<string, string>;
@@ -204,15 +209,26 @@ export async function startServer(input: Options = {}) {
         /^\/sample\/([\w-]+)\/v1\/(responses|chat\/completions|messages)$/,
       );
       const ticket = match ? tickets.get(match[1]) : undefined;
-      if (!ticket || req.method !== 'POST' || ticket.used || ticket.controller.signal.aborted)
+      if (!ticket || req.method !== 'POST' || ticket.used)
         return new Response('Unknown sample', { status: 404 });
       const key =
         req.headers.get('authorization')?.replace(/^Bearer /, '') ||
         req.headers.get('x-api-key') ||
         '';
       if (!equal(key, ticket.secret)) return new Response('Unauthorized', { status: 401 });
+      const { job, result, index, signal } = ticket;
+      const failed = (e: unknown) => {
+        const cause: unknown = signal.aborted ? signal.reason : e;
+        return (ticket.failure ??= {
+          error: gateway.redact(cause),
+          ...(cause instanceof SampleFailure ? { failure: cause.kind } : {}),
+        });
+      };
+      if (signal.aborted) {
+        failed(signal.reason);
+        return new Response('Unknown sample', { status: 404 });
+      }
       ticket.used = true;
-      const { job, result, index, controller } = ticket;
       const provenance: Provenance = {
         session: `fp-${uuid()}`,
         requestedModel: result.target.model,
@@ -258,7 +274,7 @@ export async function startServer(input: Options = {}) {
           method: 'POST',
           headers,
           body: payload,
-          signal: controller.signal,
+          signal,
           redirect: 'error',
           timeout: false,
         });
@@ -298,8 +314,11 @@ export async function startServer(input: Options = {}) {
           const sample = result.samples[index];
           if (!sample) return;
           totalBytes += bytes.byteLength;
-          if (totalBytes > 2 * 1024 * 1024)
-            throw new Error('Sample exceeded the 2 MiB response limit.');
+          if (totalBytes > opt.maxSampleBytes)
+            throw new SampleFailure(
+              `Sample exceeded the ${+(opt.maxSampleBytes / 1024 / 1024).toFixed(1)} MiB response limit (maxSampleBytes), reasoning included.`,
+              'over_limit',
+            );
           sample.state = 'streaming';
           sample.first_byte_ms ??= Date.now() - startedAt;
           lineBuffer += decoder.decode(bytes, { stream: true });
@@ -319,8 +338,13 @@ export async function startServer(input: Options = {}) {
               /* SSE metadata and [DONE] are not sample text. */
             }
           }
-          if (text.length > 100000 || lineBuffer.length > 100000)
-            throw new Error('Sample text exceeded the response limit.');
+          if (text.length > MAX_SAMPLE_TEXT)
+            throw new SampleFailure(
+              'Sample text exceeded the 100,000 character limit.',
+              'over_limit',
+            );
+          if (lineBuffer.length > MAX_SSE_FRAME)
+            throw new SampleFailure('One SSE line exceeded the 4 MiB limit.', 'over_limit');
           sample.raw_text = text;
           sample.count = parseNumbers(text).length;
           if (Date.now() - lastEmit > 150) {
@@ -341,6 +365,7 @@ export async function startServer(input: Options = {}) {
                 out.enqueue(chunk.value);
               }
             } catch (e) {
+              failed(e);
               await reader.cancel().catch(() => {});
               if (!ended) {
                 ended = true;
@@ -364,17 +389,9 @@ export async function startServer(input: Options = {}) {
           },
         });
       } catch (e) {
+        const { error } = failed(e);
         await finish();
-        return json(
-          {
-            error: {
-              message: controller.signal.aborted
-                ? 'Detection cancelled or deadline exceeded.'
-                : gateway.redact(e),
-            },
-          },
-          502,
-        );
+        return json({ error: { message: error } }, 502);
       }
     },
   });
@@ -382,10 +399,6 @@ export async function startServer(input: Options = {}) {
   async function launch(job: Job, engine?: Detector, headers: Record<string, string> = {}) {
     const controller = new AbortController();
     active.set(job.id, controller);
-    const timer = setTimeout(
-      () => controller.abort(new Error('Job deadline exceeded')),
-      job.config.deadlineSeconds * 1000,
-    );
     try {
       if (opt.demo) {
         job.demo = true;
@@ -435,7 +448,7 @@ export async function startServer(input: Options = {}) {
         await runJob(job, {
           detector: engine,
           signal: controller.signal,
-          sampleEndpoint: (result, index) => {
+          sampleEndpoint: (result, index, signal) => {
             const id = uuid();
             let finish!: () => void;
             const done = new Promise<void>((r) => {
@@ -446,7 +459,7 @@ export async function startServer(input: Options = {}) {
               result,
               index,
               secret: randomBytes(32).toString('hex'),
-              controller,
+              signal,
               used: false,
               done,
               finish,
@@ -463,6 +476,11 @@ export async function startServer(input: Options = {}) {
               (t) => t.job === job && t.result === result && t.index === index,
             );
             if (entry?.used) await Promise.race([entry.done, Bun.sleep(3500)]);
+            const sample = result.samples[index];
+            if (entry?.failure && !['complete', 'truncated'].includes(sample.state)) {
+              Object.assign(sample, entry.failure);
+              if (controller.signal.aborted) sample.state = 'cancelled';
+            }
           },
           onUpdate: () => persist(job),
         });
@@ -472,7 +490,6 @@ export async function startServer(input: Options = {}) {
       job.error = gateway.redact(e);
       job.finishedAt = new Date().toISOString();
     } finally {
-      clearTimeout(timer);
       active.delete(job.id);
       if (controller.signal.aborted && !job.error)
         job.error = errorText(controller.signal.reason || 'Cancelled');

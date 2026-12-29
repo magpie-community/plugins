@@ -184,7 +184,10 @@ The detector reports model-family evidence, not identity authentication.
 
 ## Options and persistence
 
-Plugin options accept `port`, `gateway`, `apiKey`, `dataDir`, `bankSource` and `autoCheckBank`.
+Plugin options accept `port`, `gateway`, `apiKey`, `dataDir`, `bankSource`, `autoCheckBank`
+and `maxSampleBytes`. `maxSampleBytes` (or `MAGPIE_FINGERPRINT_MAX_SAMPLE_BYTES`) is
+how many raw reply bytes one sample may take, streamed reasoning included: 33554432
+(32 MiB) by default, 1 MiB to 1 GiB.
 Keep the API key in the service environment when possible. `MAGPIE_FINGERPRINT_DATA_DIR`
 overrides persistence; `MAGPIE_FINGERPRINT_BANK_SOURCE` can point to a local bank
 directory for fully offline scoring. Each batch retains its loaded detector instance.
@@ -215,14 +218,22 @@ checks and detector replacement use one coordinated path.
 
 Jobs are stored as atomic JSON files with owner-only permissions. The current limit
 is 200 batches, 24 targets per batch, three concurrent targets and three concurrent
-samples per target. The batch deadline is 10–900 seconds. Restarted unfinished jobs
+samples per target. The deadline is 10–900 seconds for each target, counted from when
+that target starts; waiting for its turn isn't counted. A target that runs out of
+time fails, and the rest of the batch goes on. Restarted unfinished jobs
 become `interrupted`; already received raw replies remain available.
+
+A sample's `error` is the first reason it ended. When this service ended it, `failure`
+is `over_limit` (raw bytes over `maxSampleBytes`, over 100,000 characters of text, or
+one SSE frame over 4 MiB) or `deadline`. With `strict` on, a target is scored only
+when all three samples are complete, and its `error` quotes the first that isn't.
+With it off, the samples that can be used are scored.
 
 The SDK's `requestSample` does not accept a transport or external abort signal.
 A second loopback-only listener provides one-shot, authenticated, job-bound sample
 URLs. It forwards only the prescribed model/protocol to the configured gateway,
 adds session/account headers, records provenance, and binds upstream fetches to
-the job controller. It cannot be reached through the page service proxy.
+the job and to its target's deadline. It cannot be reached through the page service proxy.
 
 The page's relative asset/API URLs also work under Magpie's remote proxy prefix.
 Exports provide JSON text and clipboard/manual-copy fallback because Magpie's

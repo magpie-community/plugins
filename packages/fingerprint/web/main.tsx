@@ -123,7 +123,7 @@ const zh: Text = {
   strict: '完整样本',
   targetParallel: '模型并行',
   sampleParallel: '样本并行',
-  deadline: '超时（秒）',
+  deadline: '每模型超时（秒）',
   estimated: '预计请求',
   live: '实时进度',
   results: '检测结果',
@@ -159,7 +159,7 @@ const zhHant: Text = {
   strict: '完整樣本',
   targetParallel: '模型並行',
   sampleParallel: '樣本並行',
-  deadline: '逾時（秒）',
+  deadline: '每模型逾時（秒）',
   estimated: '預計請求',
   live: '即時進度',
   results: '檢測結果',
@@ -195,7 +195,7 @@ const en: Text = {
   strict: 'Complete samples',
   targetParallel: 'Model parallelism',
   sampleParallel: 'Sample parallelism',
-  deadline: 'Deadline (sec)',
+  deadline: 'Deadline per model (sec)',
   estimated: 'Estimated requests',
   live: 'Live progress',
   results: 'Results',
@@ -233,6 +233,8 @@ const stateLabel = (t: Text, state: string) =>
           : '序列不符合检测假设',
     complete: t.locale === 'en' ? 'Complete' : t.locale === 'zh-Hant' ? '完成' : '完成',
     truncated: t.locale === 'en' ? 'Truncated' : t.locale === 'zh-Hant' ? '已截斷' : '已截断',
+    over_limit: t.locale === 'en' ? 'Over limit' : '超出上限',
+    deadline: t.locale === 'en' ? 'Out of time' : t.locale === 'zh-Hant' ? '已逾時' : '已超时',
     waiting: t.locale === 'en' ? 'Waiting' : t.locale === 'zh-Hant' ? '等待回應' : '等待响应',
     streaming: t.locale === 'en' ? 'Streaming' : t.locale === 'zh-Hant' ? '接收中' : '接收中',
   })[state] || state;
@@ -1263,6 +1265,7 @@ function JobView({
           key={r.id}
           r={r}
           demo={job.demo}
+          strict={job.config.strict}
           t={t}
           expanded={expanded === r.id}
           toggle={() => setExpanded(expanded === r.id ? null : r.id)}
@@ -1321,12 +1324,14 @@ function JobView({
 function ResultRow({
   r,
   demo,
+  strict,
   t,
   expanded,
   toggle,
 }: {
   r: TargetResult;
   demo?: boolean;
+  strict: boolean;
   t: Text;
   expanded: boolean;
   toggle: () => void;
@@ -1423,6 +1428,20 @@ function ResultRow({
             </p>
           )}
           {r.error && <p className="notice error">{r.error}</p>}
+          {strict &&
+            !analysis &&
+            r.state === 'failed' &&
+            !r.provenance.some((item) => item.mismatch) &&
+            r.samples.some((sample) => ['complete', 'truncated'].includes(sample.state)) && (
+              <p className="evidence-note">
+                {localize(
+                  t,
+                  '关闭「要求 3 条样本均完整」后重新检测，未全部完成时也会用可用样本评分。',
+                  '關閉「要求 3 條樣本均完整」後重新檢測，未全部完成時也會用可用樣本評分。',
+                  'Turn off “Require all three samples” and run again to score the samples that can be used.',
+                )}
+              </p>
+            )}
           <div className="sample-grid">
             {r.samples.map((sample, i) => (
               <div className="sample-tile" key={i}>
@@ -1430,7 +1449,9 @@ function ResultRow({
                   <b>
                     {localize(t, '采样', '取樣', 'Sample')} {i + 1}
                   </b>
-                  <span className={`status ${sample.state}`}>{stateLabel(t, sample.state)}</span>
+                  <span className={`status ${sample.state}`}>
+                    {stateLabel(t, sample.failure || sample.state)}
+                  </span>
                 </header>
                 <strong>
                   {sample.count}
