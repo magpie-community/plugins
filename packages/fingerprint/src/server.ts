@@ -769,9 +769,124 @@ export async function startServer(input: Options = {}) {
               lang: url.searchParams.get('lang') || '',
             }).replaceAll('<', '\\u003c');
             const nonce = randomBytes(16).toString('base64');
+            const startupScript = `
+(() => {
+  const timeoutMs = 8000;
+  const trackedLinks = new Set();
+  let finished = false;
+  let timedOut = false;
+  let initialized = false;
+  let timer;
+  let rootObserver;
+  let headObserver;
+
+  const queryTheme = window.__FINGERPRINT__?.theme;
+  let selectedTheme = queryTheme;
+  if (window.parent === window) {
+    try {
+      selectedTheme = localStorage.getItem('fp-theme') || selectedTheme;
+    } catch {}
+  }
+  if (selectedTheme !== 'light' && selectedTheme !== 'dark') {
+    selectedTheme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  document.documentElement.dataset.theme = selectedTheme;
+
+  function trackStylesheets() {
+    for (const link of document.querySelectorAll(
+      'link[rel="preload"][as="style"], link[rel="stylesheet"]',
+    )) {
+      if (trackedLinks.has(link)) continue;
+      trackedLinks.add(link);
+      link.addEventListener('load', scheduleCheck);
+      if (link.rel === 'preload') link.rel = 'stylesheet';
+    }
+  }
+
+  function cssApplied() {
+    const links = document.querySelectorAll(
+      'link[rel="preload"][as="style"], link[rel="stylesheet"]',
+    );
+    if (links.length) {
+      for (const link of links) if (!link.sheet) return false;
+      return true;
+    }
+    return document.querySelectorAll('style').length > 0;
+  }
+
+  function finish() {
+    if (finished) return;
+    const root = document.getElementById('root');
+    if (!root || !root.firstChild || !cssApplied()) return;
+    finished = true;
+    clearTimeout(timer);
+    if (rootObserver) rootObserver.disconnect();
+    if (headObserver) headObserver.disconnect();
+    root.style.removeProperty('visibility');
+    document.getElementById('fingerprint-boot')?.remove();
+  }
+
+  function checkReady() {
+    if (finished) return;
+    trackStylesheets();
+    finish();
+  }
+
+  function scheduleCheck() {
+    checkReady();
+    setTimeout(checkReady, 0);
+    setTimeout(checkReady, 100);
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(checkReady);
+  }
+
+  function showFailure() {
+    if (finished) return;
+    timedOut = true;
+    const shell = document.getElementById('fingerprint-boot');
+    if (!shell) return;
+    shell.setAttribute('aria-busy', 'false');
+    const message = document.getElementById('fingerprint-boot-message');
+    if (message)
+      message.textContent =
+        '界面加载超时，请检查连接后重试。 / Failed to load the interface. Check your connection and retry.';
+    const retry = document.getElementById('fingerprint-boot-reload');
+    if (retry) retry.style.display = 'inline-flex';
+  }
+
+  function observeRoot() {
+    const root = document.getElementById('root');
+    if (!root || rootObserver || typeof MutationObserver !== 'function') return;
+    rootObserver = new MutationObserver(scheduleCheck);
+    rootObserver.observe(root, { childList: true });
+  }
+
+  function observeHead() {
+    if (headObserver || !document.head || typeof MutationObserver !== 'function') return;
+    headObserver = new MutationObserver(scheduleCheck);
+    headObserver.observe(document.head, { childList: true, subtree: true });
+  }
+
+  function initialize() {
+    if (initialized) return;
+    initialized = true;
+    trackStylesheets();
+    observeHead();
+    observeRoot();
+    if (timedOut) showFailure();
+    scheduleCheck();
+  }
+
+  timer = setTimeout(showFailure, timeoutMs);
+  trackStylesheets();
+  observeHead();
+  scheduleCheck();
+  if (document.readyState === 'loading')
+    document.addEventListener('DOMContentLoaded', initialize, { once: true });
+  else initialize();
+})();`;
             html = html.replace(
               '</head>',
-              `<script nonce="${nonce}">window.__FINGERPRINT__=${boot}</script></head>`,
+              `<script nonce="${nonce}">window.__FINGERPRINT__=${boot}</script><script nonce="${nonce}">${startupScript}</script></head>`,
             );
             return new Response(html, {
               headers: {
@@ -795,6 +910,9 @@ export async function startServer(input: Options = {}) {
             return new Response('Not found', { status: 404 });
           const asset = Bun.file(file);
           if (!(await asset.exists())) return new Response('Not found', { status: 404 });
+          const immutableAsset = /^\/assets\/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css)$/.test(
+            url.pathname,
+          );
           const mime: Record<string, string> = {
             '.js': 'text/javascript',
             '.css': 'text/css',
@@ -807,6 +925,9 @@ export async function startServer(input: Options = {}) {
               'content-type': mime[extname(file)] || 'application/octet-stream',
               'access-control-allow-origin': '*',
               'x-content-type-options': 'nosniff',
+              ...(immutableAsset
+                ? { 'cache-control': 'private, max-age=31536000, immutable' }
+                : {}),
             },
           });
         } catch (e) {

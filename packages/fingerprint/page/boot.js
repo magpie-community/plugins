@@ -1,11 +1,4 @@
 (() => {
-  const staticRefresh = document.getElementById('magpie-static-service-refresh');
-  if (staticRefresh) {
-    // Removing a parsed meta refresh alone does not cancel its scheduled navigation.
-    window.stop();
-    staticRefresh.remove();
-  }
-
   const messages = {
     en: {
       title: 'Fingerprint',
@@ -98,17 +91,11 @@
     let service = window.magpie?.service;
     let localFallback = '';
     if (!service) {
-      // This computer's window: wails://localhost on macOS and Linux,
-      // http://wails.localhost on Windows (Wails v3, WebView2).
+      const protocol = String(location.protocol || new URL(location.href).protocol).toLowerCase();
       const host = String(location.hostname || '')
         .toLowerCase()
         .replace(/^\[|\]$/g, '');
-      const local =
-        !host ||
-        host === 'localhost' ||
-        host.endsWith('.localhost') ||
-        host === '::1' ||
-        /^127\./.test(host);
+      const local = protocol === 'wails:' || host === 'wails.localhost';
       if (!local) {
         status.textContent = text.remote;
         return;

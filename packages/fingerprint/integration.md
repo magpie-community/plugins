@@ -21,6 +21,14 @@ WebKitGTK, magpie's Linux window, matches nothing to it there, so a policy of
 `'self'` alone loads no script and the page stays blank. The launcher origin changes
 only the document policy; the API bearer token and Host/Origin checks still apply.
 
+When the bridge supplies no service, the launcher automatically falls back to
+loopback only in a Wails desktop URL: the `wails:` scheme
+(`wails://localhost` on macOS and Linux) or the reserved
+`wails.localhost` host (Windows/WebView2). Plain HTTP(S) launchers are treated
+as remote even when their host is `localhost`, `127.0.0.1` or `::1`, because
+that can also be `magpie web` reached through SSH port forwarding. The choice
+uses the browser-provided scheme and host rather than a query-string hint.
+
 On Windows, a TCP port can be in an excluded range. Check
 `netsh interface ipv4 show excludedportrange protocol=tcp` and the Magpie
 plugin host log if the service cannot bind. Bun can report a Windows exclusion
@@ -34,12 +42,15 @@ didn't answer" message instead means the page did not complete the initial
 host handshake; inspect the host log and
 page loading errors to identify its cause.
 
-If the launcher scripts cannot load at all, static HTML attempts to open the
-default loopback service after six seconds and also shows a manual recovery
-link. This path cannot read plugin options: change `3488` in the link if you
-configured another port. When `boot.js` does load, it cancels this static
-navigation before waiting for the bridge, so a slow handshake cannot override
-a custom port or Magpie's remote service URL.
+If the launcher scripts cannot load at all, static HTML shows a clearly
+desktop-only manual loopback link and tells remote-browser users to reload the
+page or reopen Fingerprint from Magpie. It never navigates automatically. This
+path cannot read plugin options: change `3488` in the link if you configured
+another port. On an older Wails WebView2 host where both
+`_magpie/bridge.js` and `boot.js` are disabled, recovery now takes one manual
+click instead of automatic navigation after six seconds. Stock Magpie serves
+the same static HTML to desktop and remote browsers, so retaining automatic
+no-JS navigation only on desktop would require a host-side distinction.
 
 ## UI integration
 
