@@ -13,7 +13,8 @@ import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, 
 import { canSeed, chunks, experimentsState, logMarks, mendStores, pruneSummaryStore, pruneSummaryStoreOffThread, resumed, turnLog, writeConversation } from "./seed.mjs"
 import { RENEWAL_STALLED, stalledRenewal } from "./renewal.mjs"
 import { MAX_SNAPSHOTS, dropSnapshot, dropStage, hasSnapshot, putBack, stageSnapshot, stageSnapshotOffThread, sweepSnapshots, takeSnapshot, takeSnapshotOffThread } from "./snapshot.mjs"
-import { mcpToolsOf, unfit } from "./tools.mjs"
+import { chatRequestsSearch, isHostedSearchTool, mcpToolsOf, unfit } from "./tools.mjs"
+import { existingSteps, formatSearchCard, readSearchSteps } from "./search.mjs"
 import { bareName, clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
 import { readUsage } from "./usage.mjs"
@@ -92,17 +93,32 @@ const TOOL_INSTRUCTIONS = `The user's tools are given to you as ${MCP_FUNCTIONS.
 // client. Models took it for theirs, and stopped or started again work that
 // was going well (distinceeeee on X).
 const RESTART_NOTE = "A notice that your subagents and background tasks have been stopped due to a server restart is about agy's own process only: the user's tools, and any work started with them, were not stopped by it, so don't stop or start any of that work again because of it."
+const nativeSearchOn = () => !/^(?:0|false|off|no)$/i.test(process.env.AGY_TUI_NATIVE_SEARCH || "")
+
 // noticeNote: false for a conversation that began before RESTART_NOTE was
 // in this text, which goes on with the words it began with (launch).
-function sessionInstructions(withTools, pdfDir, noticeNote) {
+export function sessionInstructions(withTools, pdfDir, noticeNote, search = false) {
   if (!withTools) {
+    if (pdfDir && search) {
+      return `Every tool is turned off in this session except read_file (enabled only to read the attached document files under ${pdfDir}) and search_web (which searches the web when the user's request needs it). Read any attached document with read_file before answering.`
+    }
+    if (search) {
+      return "Every tool is turned off in this session except search_web, which searches the web when the user's request needs it."
+    }
     return pdfDir
       ? `Answer in text. Every tool is turned off in this session except read_file, which is enabled only to read the attached document files under ${pdfDir}. Read any attached document with read_file before answering.`
       : INSTRUCTIONS
   }
-  const own = pdfDir
-    ? `agy's own tools are turned off in this session except read_file, which is enabled only to read the attached document files under ${pdfDir}. Read any attached document with read_file before answering.`
-    : "agy's own tools are turned off in this session."
+  let own
+  if (pdfDir && search) {
+    own = `agy's own tools are turned off in this session except read_file (enabled only to read the attached document files under ${pdfDir}) and search_web (which searches the web when the user's request needs it). Read any attached document with read_file before answering.`
+  } else if (search) {
+    own = "agy's own tools are turned off in this session except search_web, which searches the web when the user's request needs it."
+  } else if (pdfDir) {
+    own = `agy's own tools are turned off in this session except read_file, which is enabled only to read the attached document files under ${pdfDir}. Read any attached document with read_file before answering.`
+  } else {
+    own = "agy's own tools are turned off in this session."
+  }
   return [own, TOOL_INSTRUCTIONS, ...(noticeNote ? [RESTART_NOTE] : [])].join(" ")
 }
 
@@ -2111,7 +2127,7 @@ const AGY_STRIPPED_SET = new Set(AGY_STRIPPED_ARGS)
 // alone cannot tell us if another call belongs to the same generation.
 // Each entry keeps both its normalized identity and the raw transcript args
 // so clientCall can restore model-supplied values agy stripped before MCP.
-function toolBatchOf(brain, id, after) {
+export function toolBatchOf(brain, id, after) {
   if (!id) return null
   let lines
   try { lines = fs.readFileSync(transcriptOf(brain, id), "utf8").trimEnd().split("\n") } catch { return null }
@@ -2120,7 +2136,7 @@ function toolBatchOf(brain, id, after) {
     try { row = JSON.parse(line) } catch { continue }
     if (row.type !== "PLANNER_RESPONSE") continue
     if (row.status !== "DONE" || !Number.isInteger(row.step_index) || row.step_index <= after || !row.tool_calls?.length) return null
-    const clientCalls = row.tool_calls.filter((call) => call?.name !== "read_file" && call?.name !== "view_file")
+    const clientCalls = row.tool_calls.filter((call) => call?.name !== "read_file" && call?.name !== "view_file" && call?.name !== "search_web")
     if (!clientCalls.length) return null
     return {
       step: row.step_index,
@@ -3302,9 +3318,9 @@ function raceAbort(promise, signal) {
   })
 }
 
-export async function startTurn({ agy, home, model, prompt, media = [], pdfs = [], tools = [], signal, helper = magpieHelper(), conversation = null, messages = null, place = null, cleared = 0, scope = "" }) {
+export async function startTurn({ agy, home, model, prompt, media = [], pdfs = [], tools = [], search = false, signal, helper = magpieHelper(), conversation = null, messages = null, place = null, cleared = 0, scope = "" }) {
   const readPdf = Boolean(pdfs?.length)
-  const opts = { agy, home, model, tools, helper, conversation, place, scope, readPdf }
+  const opts = { agy, home, model, tools, search: Boolean(search), helper, conversation, place, scope, readPdf }
   const key = spareKey(opts)
   let turn = null
   const spare = readPdf ? null : await takeSpare(key, signal)
@@ -3338,18 +3354,19 @@ const MAX_SPARES = 3
 const spares = new Map()
 const closingSpares = new Map()
 
-function spareKey({ agy, home, model, tools, helper, conversation, scope = "", readPdf = false }) {
-  return sha(stableJSON([agy, home, model ?? "", tools, helper ?? "", conversation ?? "", scope, Boolean(readPdf)]))
+function spareKey({ agy, home, model, tools, search = false, helper, conversation, scope = "", readPdf = false }) {
+  return sha(stableJSON([agy, home, model ?? "", tools, helper ?? "", conversation ?? "", scope, Boolean(readPdf), Boolean(search)]))
 }
 
 // fitOf is what an agy was started with that a request has to ask the same
-// of to go on in it, as spareKey has them: the model at its level, and the
-// tools. A parked turn goes on only for a request that fits it; another
-// model, level or set of tools (including a tool list that grew mid-turn,
-// since the parked agy cannot call newly added tools) closes the parked
-// turn and replays in a fresh agy.
-export function fitOf(model, tools) {
-  return sha(stableJSON([model ?? "", tools ?? []]))
+// of to go on in it, as spareKey has them: the model at its level, the
+// tools, and whether agy's own search_web is on. A parked turn goes on only
+// for a request that fits it; another model, level, search setting or set of
+// tools (including a tool list that grew mid-turn, since the parked agy
+// cannot call newly added tools) closes the parked turn and replays in a
+// fresh agy.
+export function fitOf(model, tools, search = false) {
+  return sha(stableJSON(search ? [model ?? "", tools ?? [], true] : [model ?? "", tools ?? []]))
 }
 
 // stableJSON is JSON.stringify with every object's keys in sorted order, so
@@ -3441,11 +3458,12 @@ function folderAt(want, prefix) {
 // `place`), and resolves at once: begin({ prompt, media, signal, messages
 // }) waits until it is at its prompt, types the request in and resolves
 // with the turn
-async function launch({ agy, home, model, tools = [], helper = magpieHelper(), conversation = null, place = null, scope = "", readPdf = false }) {
+async function launch({ agy, home, model, tools = [], search = false, helper = magpieHelper(), conversation = null, place = null, scope = "", readPdf = false }) {
   if (!helper) throw new Failure(501, oldMagpie(TUI_HELPER_MAGPIE, "has a terminal for agy"))
   settleHome(home)
   mendHome(home)
   const withTools = tools.length > 0
+  const allowSearch = Boolean(search)
   const clients = clientNames(tools)
   // the tools (by the name agy has them under) whose schema declares any
   // agy-stripped metadata parameter (toolSummary on every agy, and
@@ -3476,8 +3494,8 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
   try {
     if (pdfDir) fs.mkdirSync(pdfDir, { recursive: true, mode: 0o700 })
     hookEnv = await writeDefaultAgentFiles(ws, {
-      instructions: sessionInstructions(withTools, pdfDir, noticeNote),
-      allowed: withTools ? [MCP_FUNCTIONS] : [],
+      instructions: sessionInstructions(withTools, pdfDir, noticeNote, allowSearch),
+      allowed: [...(withTools ? [MCP_FUNCTIONS] : []), ...(allowSearch ? ["search_web"] : [])],
       geminiDir: path.join(home, ".gemini"),
       pdfDir,
     })
@@ -3944,7 +3962,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
     // exist; keep waiting through transient fetch failures until "ready" or
     // timeout, then fail with 503 so magpie retries or fails over.
     let state = null
-    const needsWorkspace = withTools || readPdf
+    const needsWorkspace = withTools || readPdf || allowSearch
     const timeoutMs = experimentsTimeout(needsWorkspace)
     try {
       await waitFor("experiments", () => {
@@ -4036,7 +4054,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
     prompt = req.prompt
     const media = req.media ?? []
     const pdfs = req.pdfs ?? []
-    live = { text: "", thinking: "", listeners: new Set() }
+    live = { text: "", thinking: "", searches: [], listeners: new Set() }
     watch(req.signal)
     try {
       await booted
@@ -4077,6 +4095,9 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
       checkedResume = true
     }
     stepFrom = null
+    const seenSearchSteps = allowSearch && activeConversation ? existingSteps(brain, activeConversation) : new Set()
+    let searchSince = 0
+    const readSteps = new Map()
     if (activeConversation) {
       // what the conversation has already, before this turn's message
       from = { id: activeConversation, line: transcriptLines(brain, activeConversation) }
@@ -4178,7 +4199,10 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
         prompt = typable(defuseSlashCommands(keyless(prompt)))
         for (const paste of textPastes(prompt, ws)) send({ write: paste })
         await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
+        searchSince = Date.now() - 1_000
         send({ write: "\r" })
+      } else {
+        searchSince = Date.now() - 1_000
       }
       // agy has the message once it is in a turn, or its transcript has it
       // (a turn that failed at once may never draw "esc to cancel"); a
@@ -4229,6 +4253,20 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
     let batchStep = stepBase
     let previousCalls = []
     let usageMissing = false
+    let stepSearches = 0
+    const collectSearches = () => {
+      if (!allowSearch || !found?.id) return
+      const items = readSearchSteps(brain, found.id, { skip: seenSearchSteps, since: searchSince, read: readSteps })
+      if (!items.length) return
+      stepSearches += items.length
+      for (const item of items) live.searches.push(formatSearchCard(item))
+      progressAt = Date.now()
+      for (const fn of live.listeners) fn()
+    }
+    const withSearchUsage = (usage) => {
+      const base = usage ?? { magpie_usage_state: "unavailable" }
+      return stepSearches > 0 ? { ...base, magpie_searches: stepSearches } : base
+    }
     // agy strips toolSummary (and on <= 1.5.29 also explanation, toolAction,
     // waitForPreviousTools) before calling the MCP server, while keeping the
     // model's full args in transcript_full.jsonl. Restore any declared stripped
@@ -4296,17 +4334,18 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
           if (pos >= 0) matchedArgs[idx] = previousCalls.splice(pos, 1)[0].args
         })
       }
+      collectSearches()
       const usage = await spent()
       usageMissing = !usage
       recordHealthyTurn(model, stepStartedAt, bare429Entries.size ? poisonKey(model, turn.messages) : "")
-      return { calls: calls.map((call, idx) => clientCall(call, matchedArgs[idx])), usage: usage ?? { magpie_usage_state: "unavailable" } }
+      return { calls: calls.map((call, idx) => clientCall(call, matchedArgs[idx])), usage: withSearchUsage(usage) }
     }
     const turn = {
       live,
       home,
       scope,
-      // the model and tools its agy runs with (fitOf)
-      fit: fitOf(model, tools),
+      // the model, tools, and native search setting its agy runs with (fitOf)
+      fit: fitOf(model, tools, allowSearch),
       // the request's chat, which the conversation is kept under once the
       // turn answers (handle gives each request's that goes on with it)
       messages: req.messages ?? null,
@@ -4316,6 +4355,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
       // before this one
       sent: "",
       thought: "",
+      searchesSent: 0,
       // images or oversized text extracted from earlier results of a serial
       // tool batch, held until agy is waiting on the step's last call
       heldSteers: [],
@@ -4340,6 +4380,10 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
         if (!replies.every(({ id }) => pending.has(id))) return false
         until = Date.now() + turnTimeout()
         stepStartedAt = Date.now()
+        searchSince = Date.now() - 1_000
+        stepSearches = 0
+        live.searches.length = 0
+        turn.searchesSent = 0
         logMark = logMarks(home, ws, logsBefore)
         progressAt = Date.now()
         retryingScreen = false
@@ -4527,6 +4571,7 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
               if (Date.now() - polled >= LIVE_POLL_MS) {
                 polled = Date.now()
                 if (!found?.id) look()
+                collectSearches()
                 if (found?.id && storeBaselineKnown) {
                   const now = Date.now()
                   const sig = liveSig(found.id)
@@ -4626,13 +4671,14 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
         if (ending) throw signInKept(ending, `${logText}\n${tail}`, home)
         if (needEnding) throw new Failure(502, `agy answered nothing${tail ? `:\n${tail}` : ""}`)
         // the whole of it, read before the conversation goes
+        collectSearches()
         if (storeBaselineKnown && found?.id) publish(liveReply(home, found.id, stepBase, retried()))
         const qs = asked ? questionsOf(brain, found?.id, screen) : []
         const more = asked
           ? (qs.length ? questionText(qs) : screenTail(screen, 12))
           : declined.length ? declinedNote(declined) : ""
         const base = found?.answer ?? ""
-        last = { text: joined(base, more), base, more, usage: await spent() ?? { magpie_usage_state: "unavailable" } }
+        last = { text: joined(base, more), base, more, usage: withSearchUsage(await spent()) }
         recordHealthyTurn(model, stepStartedAt, bare429Entries.size ? poisonKey(model, turn.messages) : "")
       } catch (error) {
         const key = error?.bare429 && !error.retryAfter ? poisonKey(model, turn.messages) : ""
@@ -4650,16 +4696,16 @@ async function launch({ agy, home, model, tools = [], helper = magpieHelper(), c
         const answered = Boolean(resumable && last.text && CONVERSATION_ID.test(id ?? "") && turn.messages && carrying() && !turn.historyCut)
         if (answered) {
           activeConversation = id
-          const next = { agy, home, model, tools, helper, conversation: id, scope, readPdf: false }
+          const next = { agy, home, model, tools, search: allowSearch, helper, conversation: id, scope, readPdf: false }
           const key = spareKey(next)
           // agy waiting at its question is kept for the answer, spares or
           // not: one started again has it cancelled
           // one whose screen is drawn wrong would wait for its prompt again
           // Never keep a readPdf terminal alive as a spare past its own turn.
           const reused = !readPdf && !ended && !cleaning && !drifted && leaveSpare(key, next, terminal, promptKind(screen) === "question")
-          keep(home, scope, turn.messages, id, [last.text, joined(since(turn, live.text), last.more)], { ws, ownHome, ...(noticeNote ? { noticeNote } : {}) }, reused ? key : null, reused ? null : leaving(cleanup()), { cleared: turn.cleared || undefined })
+          keep(home, scope, turn.messages, id, [last.text, joined(since(turn, live.text), last.more)], { ws, ownHome, ...(noticeNote ? { noticeNote } : {}) }, reused ? key : null, reused ? null : leaving(cleanup()), { cleared: turn.cleared || undefined, ...(allowSearch ? { search: true } : {}) })
         } else if (resumable && !readPdf && CONVERSATION_ID.test(id ?? "") && turn.messages && carrying() && !turn.historyCut &&
-          keepStopped(home, scope, turn.messages, id, last.error, { first: !stepFrom, base: askedFrom, cleared: turn.cleared || undefined }, { ws, ownHome, ...(noticeNote ? { noticeNote } : {}) }, (last) => leaving(last ? cleanup().then(() => forgetOwned(id)) : cleanup()))) {
+          keepStopped(home, scope, turn.messages, id, last.error, { first: !stepFrom, base: askedFrom, cleared: turn.cleared || undefined, search: allowSearch }, { ws, ownHome, ...(noticeNote ? { noticeNote } : {}) }, (last) => leaving(last ? cleanup().then(() => forgetOwned(id)) : cleanup()))) {
           // kept, for the request that comes again
         } else {
           await leaving(cleanup().then(() => forgetOwned(id)))
@@ -6052,7 +6098,7 @@ export function saveKept(home, list) {
   const file = path.join(home, KEPT_FILE)
   const tmp = `${file}.${process.pid}.tmp`
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ server: MCP_SERVER, kept: [...list].map(([key, e]) => ({ key, id: e.id, replies: e.replies, at: e.at, place: e.place, ...(e.cloak ? { cloak: e.cloak } : {}), ...(e.lent ? { lent: true } : {}), ...matchRecord(e) })) }), { mode: 0o600 })
+    fs.writeFileSync(tmp, JSON.stringify({ server: MCP_SERVER, kept: [...list].map(([key, e]) => ({ key, id: e.id, replies: e.replies, at: e.at, place: e.place, ...(e.cloak ? { cloak: e.cloak } : {}), ...(e.lent ? { lent: true } : {}), ...(e.search ? { search: true } : {}), ...matchRecord(e) })) }), { mode: 0o600 })
     fs.renameSync(tmp, file)
   } catch {
     try { fs.rmSync(tmp, { force: true }) } catch {}
@@ -6238,7 +6284,7 @@ function keptOf(home) {
       // a lent checkpoint whose snapshot is gone has nothing to give
       if (e.lent === true && !hasSnapshot(home, e.id)) continue
       // no agy of this process has had it: nothing to wait for (plugins#2589)
-      list.set(e.key, { id: e.id, ready: Promise.resolve(), replies: e.replies.filter((r) => typeof r === "string"), at: e.at, place, ...(Number.isInteger(e.cloak) ? { cloak: e.cloak } : {}), ...(e.lent === true ? { lent: true } : {}), ...matchFields(e) })
+      list.set(e.key, { id: e.id, ready: Promise.resolve(), replies: e.replies.filter((r) => typeof r === "string"), at: e.at, place, ...(Number.isInteger(e.cloak) ? { cloak: e.cloak } : {}), ...(e.lent === true ? { lent: true } : {}), ...(e.search === true ? { search: true } : {}), ...matchFields(e) })
       // never another turn's answer
       claimed.add(e.id)
     }
@@ -6342,7 +6388,7 @@ const wholeTurn = (n) => n >= 8 && Number.isInteger(Math.log2(n))
 // forgets it). first: it stopped at the turn's own message, before any
 // call's result; base: the last step the conversation had before the
 // request (lent).
-function keepStopped(home, scope, messages, id, error, { first, base, cleared }, place, close) {
+function keepStopped(home, scope, messages, id, error, { first, base, cleared, search = false }, place, close) {
   const list = keptOf(home)
   const mine = [...list].filter(([, e]) => e.id === id && e.stopped)
   if (!goesOn(error)) {
@@ -6362,7 +6408,7 @@ function keepStopped(home, scope, messages, id, error, { first, base, cleared },
     before.ready = Promise.all([before.ready, close(true)]).then(() => {}, () => {})
     return true
   }
-  keep(home, scope, messages, id, [], place, null, close(false), { stopped: first ? "message" : "step", base, cleared })
+  keep(home, scope, messages, id, [], place, null, close(false), { stopped: first ? "message" : "step", base, cleared, ...(search ? { search: true } : {}) })
   return true
 }
 
@@ -6388,11 +6434,11 @@ function traceCarry(fields) {
 // where that answer left it, never one put back from its snapshot (lent):
 // that answer's conversation went on in another chat since, whose next
 // turn would lose it.
-function anchored(list, scope, messages, views, j, older) {
+function anchored(list, scope, messages, views, j, older, search = false) {
   const answer = messages[j]
   // one without hashes (read back from an older list) only as it was, at
-  // the newest answer
-  const fits = (o) => (!older || !o.lent) && (o.hashes ? o.turn <= j : !older)
+  // the newest answer; native search_web capability must match the session
+  const fits = (o) => Boolean(o.search) === Boolean(search) && (!older || !o.lent) && (o.hashes ? o.turn <= j : !older)
   const entries = [...list].filter(([, o]) => !o.claiming && fits(o))
   if (!entries.length) return null
   // the chat's key, only when one could be kept under it: a long chat's
@@ -6428,10 +6474,10 @@ function anchored(list, scope, messages, views, j, older) {
 // after it is new to the conversation; when nothing does, the request is
 // the one that failed, come again: one that failed at its own message is
 // left to the answer before it, which is put back and sent it again.
-function stoppedAt(list, scope, messages, views, j, older) {
+function stoppedAt(list, scope, messages, views, j, older, search = false) {
   const scoped = sha(scope)
   for (const [k, o] of [...list].reverse()) {
-    if (!o.stopped || !o.hashes || o.scope !== scoped || o.claiming || (older && o.lent)) continue
+    if (!o.stopped || !o.hashes || o.scope !== scoped || o.claiming || (older && o.lent) || Boolean(o.search) !== Boolean(search)) continue
     if (o.stopped === "message" && j === messages.length - 1) continue
     for (const [rows, hashes] of views) {
       const changes = []
@@ -6480,7 +6526,7 @@ async function cutShort(home, list, key, e, signal) {
 // A system message after it is a conversation of its own.
 // The conversation counts as open (holding) until release() is called,
 // once its agy has it.
-export async function carriedOn(home, messages, { agy, model, tools, scope = "", signal = null }) {
+export async function carriedOn(home, messages, { agy, model, tools, search = false, scope = "", signal = null }) {
   if (!carrying() || !Array.isArray(messages)) return null
   if (signal?.aborted) throw new Failure(499, "the request was cancelled")
   const list = keptOf(home)
@@ -6499,11 +6545,11 @@ export async function carriedOn(home, messages, { agy, model, tools, scope = "",
     const m = messages[at]
     if (m?.role === "system" || m?.role === "developer") break
     if (m?.role !== "assistant") {
-      do found = stoppedAt(list, scope, messages, views, at, older)
+      do found = stoppedAt(list, scope, messages, views, at, older, search)
       while (found && !(await cutShort(home, list, found[0], found[1], signal)))
       continue
     }
-    if (!(Array.isArray(m.tool_calls) && m.tool_calls.length)) found = anchored(list, scope, messages, views, at, older)
+    if (!(Array.isArray(m.tool_calls) && m.tool_calls.length)) found = anchored(list, scope, messages, views, at, older, search)
     older = true
   }
   if (!found) {
@@ -6530,7 +6576,7 @@ export async function carriedOn(home, messages, { agy, model, tools, scope = "",
   try {
     const id = e.lent
       ? await restored(home, list, key, e, signal)
-      : await lent(home, list, key, e, { agy, model, tools, scope, signal, readPdf: Boolean(pdfs.length) })
+      : await lent(home, list, key, e, { agy, model, tools, search, scope, signal, readPdf: Boolean(pdfs.length) })
     if (signal?.aborted) throw new Failure(499, "the request was cancelled")
     // open from here, before anything else can come between
     return id ? { id, prompt, media, pdfs, place: e.place ?? null, cleared, release: hold(id) } : null
@@ -6544,7 +6590,7 @@ export async function carriedOn(home, messages, { agy, model, tools, scope = "",
 // The checkpoint lent before it, the one this conversation went on from,
 // is the past now and goes. With no snapshot (too large, or one that
 // couldn't be taken), the checkpoint is taken off the list, as before.
-async function lent(home, list, key, e, { agy, model, tools, scope, signal = null, readPdf = false }) {
+async function lent(home, list, key, e, { agy, model, tools, search = false, scope, signal = null, readPdf = false }) {
   if (signal?.aborted) throw new Failure(499, "the request was cancelled")
   // the agy of the turn that kept it gone, and its spare, when it isn't
   // one this request takes, before another agy opens the conversation
@@ -6556,7 +6602,7 @@ async function lent(home, list, key, e, { agy, model, tools, scope, signal = nul
   }
   const spare = e.spare
   e.spare = null
-  if (spare && (readPdf || spare !== spareKey({ agy, home, model, tools, helper: magpieHelper(), conversation: e.id, scope, readPdf }))) {
+  if (spare && (readPdf || spare !== spareKey({ agy, home, model, tools, search, helper: magpieHelper(), conversation: e.id, scope, readPdf }))) {
     await raceAbort(dropSpare(spare), signal)
   }
   if (!fs.existsSync(path.join(brainOf(home), e.id))) {
@@ -6822,6 +6868,7 @@ function stopped(turn, calls) {
   turn.watch(null)
   turn.sent = turn.live.text
   turn.thought = turn.live.thinking
+  turn.searchesSent = turn.live.searches?.length ?? 0
   park(calls, turn)
 }
 
@@ -6858,9 +6905,9 @@ const CALLED_LINE = /^\[called ([A-Za-z0-9_.:-]+) (\{.*\}) as [A-Za-z0-9_.:-]{1,
 export function offeredOf(body) {
   const list = Array.isArray(body?.tools) ? body.tools : []
   const choice = body?.tool_choice
-  if (choice === "none" || choice?.type === "none") return new Set()
+  if (choice === "none" || choice?.type === "none" || isHostedSearchTool(choice)) return new Set()
   const selected = choice?.type === "function" ? choice.function?.name ?? choice.name : null
-  return new Set(list.map((e) => (e?.function ?? e)?.name).filter((n) => typeof n === "string" && (!selected || n === selected)))
+  return new Set(list.filter((e) => !isHostedSearchTool(e)).map((e) => (e?.function ?? e)?.name).filter((n) => typeof n === "string" && (!selected || n === selected)))
 }
 
 // summarizedOf is the client tool names whose schema declares or requires
@@ -6868,10 +6915,11 @@ export function offeredOf(body) {
 function summarizedOf(body) {
   const list = Array.isArray(body?.tools) ? body.tools : []
   const choice = body?.tool_choice
-  if (choice === "none" || choice?.type === "none") return new Set()
+  if (choice === "none" || choice?.type === "none" || isHostedSearchTool(choice)) return new Set()
   const selected = choice?.type === "function" ? choice.function?.name ?? choice.name : null
   const out = new Set()
   for (const entry of list) {
+    if (isHostedSearchTool(entry)) continue
     const fn = entry?.function ?? entry
     const name = fn?.name
     if (typeof name !== "string" || (selected && name !== selected)) continue
@@ -6960,11 +7008,12 @@ function keepEvery() {
 // writes it (turn.live), each piece once; at the end, what the store has
 // whole, or, with nothing read from it, the transcript's answer; at a call,
 // the call.
-export function streamOf(id, model, turn, parallel = true, offered = new Set(), summarized = new Set()) {
+export function streamOf(id, model, turn, parallel = true, offered = new Set(), summarized = new Set(), searchCards = false) {
   const { live } = turn
   const enc = new TextEncoder()
   const created = Math.floor(Date.now() / 1000)
   const chunk = (delta, finish = null, usage = null) => `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finish }], ...(usage ? { usage } : {}) })}\n\n`
+  const searchChunk = (card) => `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [], magpie_search: card })}\n\n`
   let keep
   let listen
   let quiet = 0
@@ -6980,6 +7029,17 @@ export function streamOf(id, model, turn, parallel = true, offered = new Set(), 
       // the store's bytes as of the last thing the client heard: what grows
       // past them with no word is a call's arguments being written
       let pulsed = live.bytes ?? 0
+      const flushSearches = () => {
+        if (!searchCards || !Array.isArray(live.searches)) return
+        let idx = Number.isInteger(turn.searchesSent) ? turn.searchesSent : 0
+        while (idx < live.searches.length) {
+          try { c.enqueue(enc.encode(searchChunk(live.searches[idx]))) } catch { return }
+          idx++
+          turn.searchesSent = idx
+          quiet = Date.now()
+          pulsed = live.bytes ?? 0
+        }
+      }
       // only what continues what was sent: agy writing a reply over is
       // left to the end. The thinking goes as it comes, as
       // reasoning_content, so a model that thinks a while before its first
@@ -6987,6 +7047,7 @@ export function streamOf(id, model, turn, parallel = true, offered = new Set(), 
       // what may be a call written as text waits for the reply's end
       // (textCalls), unless whole is said
       const send = (whole = false) => {
+        flushSearches()
         const think = since(turn, live.thinking, turn.thought)
         if (think.length > thought.length && think.startsWith(thought)) {
           try { c.enqueue(enc.encode(chunk({ reasoning_content: think.slice(thought.length) }))) } catch { return }
@@ -7133,27 +7194,28 @@ function trustedNext(home, scope, messages) {
 // told is a turn whose one stop is a reply agy didn't write
 function told(text) {
   return {
-    live: { text: "", thinking: "", listeners: new Set() },
+    live: { text: "", thinking: "", searches: [], listeners: new Set() },
     sent: "",
     thought: "",
+    searchesSent: 0,
     next: async () => ({ text, base: text, usage: { magpie_usage_state: "unavailable" } }),
     watch() {},
     close() {},
   }
 }
 
-function respond(id, model, turn, body) {
+function respond(id, model, turn, body, searchCards = false) {
   const parallel = body.parallel_tool_calls !== false
   const offered = offeredOf(body)
   const summarized = summarizedOf(body)
-  if (body.stream) return new Response(streamOf(id, model, turn, parallel, offered, summarized), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
+  if (body.stream) return new Response(streamOf(id, model, turn, parallel, offered, summarized, searchCards), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
   return answered(id, model, turn, parallel, offered, summarized).then(
     (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }),
     (error) => failureResponse(error),
   )
 }
 
-export async function handle(home, input, init = {}) {
+export async function handle(home, input, init = {}, { chatSearches = false, searchCards = false } = {}) {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url || ""
   const imgKind = imageRoute(url)
   if (!imgKind && !/\/chat\/completions(?:$|[?#])/.test(url)) return jsonError(404, `agy-tui serves chat completions and images, not ${url}`)
@@ -7217,6 +7279,7 @@ export async function handle(home, input, init = {}) {
   // now, so a list taken away is no reason to refuse
   const unlisted = kept && unlistedModel(agyModel, readModelList(home))
   if (unlisted) return failureResponse(modelUnserved(model, unlisted))
+  const nativeSearch = chatSearches && nativeSearchOn() && chatRequestsSearch(body)
   const poisoned = checkPoisonedRequest(agyModel, body.messages)
   if (poisoned) return jsonError(poisoned.status, poisoned.message, poisoned.headers, poisoned.kind)
   // Chat translation can put a user message immediately after a tool result.
@@ -7251,7 +7314,7 @@ export async function handle(home, input, init = {}) {
     let fits = false
     if (waiting && !waiting.ended) {
       try {
-        fits = waiting.fit === fitOf(agyModel, mcpToolsOf(body))
+        fits = waiting.fit === fitOf(agyModel, mcpToolsOf(body, { nativeSearch }), nativeSearch)
       } catch {
         // tools the request can't have: the replay below says why
       }
@@ -7355,7 +7418,7 @@ export async function handle(home, input, init = {}) {
         waiting.watch(signal)
         const steerTag = imaged || hasHeldImage ? "image" : "output"
         traceToolContinuation(id, "resumed", cut ? "history_cut" : steeredNow ? `${steerTag}_steered` : heldSteerNow ? `${steerTag}_held` : fallback ? "unnamed_call" : undefined, waiting.conversation())
-        return respond(id, model, waiting, body)
+        return respond(id, model, waiting, body, searchCards)
       }
       traceToolContinuation(
         id,
@@ -7384,14 +7447,14 @@ export async function handle(home, input, init = {}) {
   let messages = null
   let release = null
   try {
-    const tools = mcpToolsOf(body)
+    const tools = mcpToolsOf(body, { nativeSearch })
     messages = continued(body.messages)
     const trust = trustedNext(home, scope, messages)
     if (trust && !trust.yes) {
       trust.terminal.close()
-      return respond(id, model, told(NOT_TRUSTED), body)
+      return respond(id, model, told(NOT_TRUSTED), body, searchCards)
     }
-    if (trust) return respond(id, model, await trust.terminal.begin({ prompt: trust.prompt, media: trust.media, pdfs: trust.pdfs, signal, messages, trust: true }), body)
+    if (trust) return respond(id, model, await trust.terminal.begin({ prompt: trust.prompt, media: trust.media, pdfs: trust.pdfs, signal, messages, trust: true }), body, searchCards)
     const resumable = (await agyHelp(agy)).includes("--conversation")
     let paste = null
     const rebuild = () => {
@@ -7416,7 +7479,7 @@ export async function handle(home, input, init = {}) {
         const onlyOffice = pdfs.every((d) => kindOf(d.type) === "office")
         throw unfit(`${model || "this model"} takes no ${onlyOffice ? "Office documents" : "PDF"}; a Gemini model does`)
       }
-      return startTurn({ agy, home, model: agyModel, prompt, media, pdfs, tools, signal, conversation: c?.id ?? null, place: c?.place ?? null, cleared: c?.cleared ?? 0, messages, scope })
+      return startTurn({ agy, home, model: agyModel, prompt, media, pdfs, tools, search: nativeSearch, signal, conversation: c?.id ?? null, place: c?.place ?? null, cleared: c?.cleared ?? 0, messages, scope })
     }
     // Reject non-Gemini PDF/Office requests before carriedOn()/rebuild() can
     // consume a kept session checkpoint or write a seeded conversation store.
@@ -7426,7 +7489,7 @@ export async function handle(home, input, init = {}) {
     }
     // Local state is an optimization. A different worker can start from
     // the request history alone, even if agy has lost a retained session.
-    carried = resumable ? await carriedOn(home, messages, { agy, model: agyModel, tools, scope, signal }) : null
+    carried = resumable ? await carriedOn(home, messages, { agy, model: agyModel, tools, search: nativeSearch, scope, signal }) : null
     release = carried?.release ?? null
     carried ??= rebuild()
     for (;;) {
@@ -7445,7 +7508,7 @@ export async function handle(home, input, init = {}) {
       }
     }
   } catch (error) {
-    if (error.trusting) return respond(id, model, told(holdTrusting(home, scope, messages, error.trusting)), body)
+    if (error.trusting) return respond(id, model, told(holdTrusting(home, scope, messages, error.trusting)), body, searchCards)
     // a conversation taken for a turn that never began is in a state
     // nothing knows
     if (carried) forget(brainOf(home), carried.id)
@@ -7454,7 +7517,7 @@ export async function handle(home, input, init = {}) {
     // its agy has it open now, or never will
     release?.()
   }
-  return respond(id, model, turn, body)
+  return respond(id, model, turn, body, searchCards)
 }
 
 // ---- the plugin
@@ -7525,7 +7588,9 @@ function signIn(agy) {
   })
 }
 
-export const AgyTuiPlugin = async ({ client } = {}) => {
+export const AgyTuiPlugin = async ({ client, magpie } = {}) => {
+  const chatSearches = () => magpie?.askedOnlySearches === true && magpie?.chatSearches === true && nativeSearchOn()
+  const searchCards = magpie?.searchCards === true
   // the copy of agy the plugin installed (agyOrInstall, auth.cli) stays at
   // the version Antigravity's manifest names, as agy-cli's does
   if (installOnNeed) keepAgyCurrent(() => lookForAgy())
@@ -7643,14 +7708,14 @@ export const AgyTuiPlugin = async ({ client } = {}) => {
         return {
           baseURL: "agy-tui://local",
           apiKey: "agy-tui",
-          fetch: (input, init) => handle(home, input, init),
+          fetch: (input, init) => handle(home, input, init, { chatSearches: chatSearches(), searchCards }),
         }
       },
     },
     config: async (cfg) => {
       cfg.provider ??= {}
       const was = cfg.provider[PROVIDER_ID] ?? {}
-      cfg.provider[PROVIDER_ID] = { npm: NPM, ...was, name: was.name || PROVIDER_NAME }
+      cfg.provider[PROVIDER_ID] = { npm: NPM, ...was, name: was.name || PROVIDER_NAME, ...(chatSearches() ? { searches: true } : {}) }
     },
     provider: {
       id: PROVIDER_ID,
