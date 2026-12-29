@@ -10,6 +10,7 @@ import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { processExists } from "./proc.mjs"
 import { command, dataDir, exeName, oldVibeError, ownVibeAcpPath, parseVersion, VIBE_VERSION, vibeAcpCandidates, vibeSpawnSpec, vibeTooOld } from "./platform.mjs"
 
 export const VIBE_MANUAL = "uv tool install mistral-vibe"
@@ -117,15 +118,9 @@ export async function installVibeAcp({ signal, env = process.env, home = os.home
 const LEFTOVER = /^\.(?:download|unpack)-(?:(\d+)-)?[0-9a-f]{12}(?:-|$)/
 const LEFTOVER_AGE_MS = 60 * 60_000
 
-function running(pid) {
-  if (pid === process.pid) return true
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error?.code === "EPERM"
-  }
-}
+// A pid counts as gone only when the system says so (no such process, or a
+// zombie); one it can't tell about is kept.
+const running = (pid) => pid === process.pid || processExists(pid)
 
 export function dropLeftovers(env = process.env, home = os.homedir(), { now = Date.now(), alive = running } = {}) {
   const root = dataDir(env, home)
