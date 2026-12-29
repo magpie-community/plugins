@@ -85,6 +85,16 @@ export async function startServer(input: Options = {}) {
     emit(job);
     await store.save(job);
   };
+  // A batch's end is told before its last save is on disk, and only then does it leave
+  // `active`. A caller acting on that end waits for it here rather than being refused.
+  const stillRunning = async (only?: string) => {
+    for (;;) {
+      const left = [...active.keys()].filter((id) => !only || id === only);
+      if (!left.length) return false;
+      if (left.some((id) => !isTerminal(store.jobs.get(id)!))) return true;
+      await Bun.sleep(5);
+    }
+  };
   // Only checkBankUpdate writes the snapshot. Running jobs keep their own detector.
   async function loadBank(mode: 'cached' | 'download', remote?: RemoteBank) {
     const temporary = mode === 'download' && !localSource;
@@ -572,7 +582,7 @@ export async function startServer(input: Options = {}) {
               response = json({ models, accounts });
             } else if (path === '/api/jobs' && req.method === 'GET') response = json(store.list());
             else if (path === '/api/jobs' && req.method === 'POST') {
-              if (active.size || creatingJob)
+              if (creatingJob || (await stillRunning()) || creatingJob)
                 return json({ error: 'A detection batch is already running.' }, 409, cors);
               creatingJob = true;
               try {
@@ -726,7 +736,7 @@ export async function startServer(input: Options = {}) {
                 });
               } else if (!m![2] && req.method === 'GET') response = json(job);
               else if (!m![2] && req.method === 'DELETE') {
-                if (active.has(job.id))
+                if (await stillRunning(job.id))
                   return json({ error: 'Cancel the running batch before deleting it.' }, 409, cors);
                 await store.remove(job.id);
                 response = json({ ok: true });
