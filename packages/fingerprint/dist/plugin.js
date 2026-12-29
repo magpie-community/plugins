@@ -22,6 +22,18 @@ data: ${JSON.stringify(be)}
   let rootObserver;
   let headObserver;
 
+  const queryTheme = window.__FINGERPRINT__?.theme;
+  let selectedTheme = queryTheme;
+  if (window.parent === window) {
+    try {
+      selectedTheme = localStorage.getItem('fp-theme') || selectedTheme;
+    } catch {}
+  }
+  if (selectedTheme !== 'light' && selectedTheme !== 'dark') {
+    selectedTheme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  document.documentElement.dataset.theme = selectedTheme;
+
   function trackStylesheets() {
     for (const link of document.querySelectorAll(
       'link[rel="preload"][as="style"], link[rel="stylesheet"]',
