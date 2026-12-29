@@ -3178,7 +3178,7 @@ const spares = new Map()
 const closingSpares = new Map()
 
 function spareKey({ agy, home, model, tools, helper, conversation, scope = "", readPdf = false }) {
-  return sha(JSON.stringify([agy, home, model ?? "", tools, helper ?? "", conversation ?? "", scope, Boolean(readPdf)]))
+  return sha(stableJSON([agy, home, model ?? "", tools, helper ?? "", conversation ?? "", scope, Boolean(readPdf)]))
 }
 
 // fitOf is what an agy was started with that a request has to ask the same
@@ -3188,7 +3188,20 @@ function spareKey({ agy, home, model, tools, helper, conversation, scope = "", r
 // since the parked agy cannot call newly added tools) closes the parked
 // turn and replays in a fresh agy.
 export function fitOf(model, tools) {
-  return sha(JSON.stringify([model ?? "", tools ?? []]))
+  return sha(stableJSON([model ?? "", tools ?? []]))
+}
+
+// stableJSON is JSON.stringify with every object's keys in sorted order, so
+// the same tools and message history hash the same whichever order their
+// keys came in. magpie hands a plugin the body as the client sent it, or
+// re-encoded with its keys sorted when it lowers a group member's reply
+// limit, and a parked turn or a spare keyed by JSON.stringify's order was
+// lost when the order changed (plugins#3041). Arrays keep their order.
+function stableJSON(value) {
+  return JSON.stringify(value, (_key, v) =>
+    v && typeof v === "object" && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype
+      ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]]))
+      : v)
 }
 
 async function takeSpare(key, signal = null) {
@@ -5084,17 +5097,17 @@ const brainOf = (home) => path.join(home, ".gemini", "antigravity-cli", "brain")
 // file by its bytes' hash
 function contentKey(c) {
   if (typeof c === "string") return c.trim()
-  if (!Array.isArray(c)) return c == null ? "" : JSON.stringify(c)
+  if (!Array.isArray(c)) return c == null ? "" : stableJSON(c)
   const text = (p) => p?.type === "text" || p?.type === "input_text"
   if (c.every(text)) return c.map((p) => String(p.text ?? "")).join("\n").trim()
   return c.map((p) => {
     if (text(p)) return String(p.text ?? "").trim()
     const { cache_control, ...rest } = p ?? {}
-    return { [String(p?.type)]: sha(JSON.stringify(rest)) }
+    return { [String(p?.type)]: sha(stableJSON(rest)) }
   })
 }
 
-const argsKey = (a) => { try { return JSON.stringify(JSON.parse(a)) } catch { return String(a ?? "") } }
+const argsKey = (a) => { try { return stableJSON(JSON.parse(a)) } catch { return String(a ?? "") } }
 
 // a message as a chat is kept under it: its role, content, calls and the
 // call it answers, nothing a client adds beside them (reasoning, cache

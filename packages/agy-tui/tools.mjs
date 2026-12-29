@@ -9,7 +9,7 @@
 import { ensureGeminiArrayItems } from "./array-items.mjs"
 import { sanitizePatternFields } from "./re2-pattern.mjs"
 import { fitTools } from "./tool-budget.mjs"
-import { expandToolSchema } from "./tool-schema.mjs"
+import { expandToolSchema, hintJSON } from "./tool-schema.mjs"
 import { noted, shortenTools } from "./tool-names.mjs"
 
 const refuse = (message) => Object.assign(new Error(message), { status: 400 })
@@ -168,14 +168,14 @@ function sanitizeInputSchema(schema) {
       out.enum.some((item) => typeof item !== "string" || item.length === 0)
     if (invalidEnum) {
       if (out.enum.length) {
-        appendSchemaHint(out, `Allowed values: ${out.enum.map((item) => JSON.stringify(item)).join(", ")}`)
+        appendSchemaHint(out, `Allowed values: ${out.enum.map((item) => hintJSON(item)).join(", ")}`)
       }
       delete out.enum
     }
   }
 
   if (out.const !== undefined && (typeof out.const !== "string" || out.const.length === 0 || (resolvedType && resolvedType !== "string"))) {
-    appendSchemaHint(out, `Must equal: ${JSON.stringify(out.const)}`)
+    appendSchemaHint(out, `Must equal: ${hintJSON(out.const)}`)
     delete out.const
   }
 
