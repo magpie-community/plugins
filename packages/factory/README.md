@@ -263,6 +263,16 @@ turn is in what the agent sends every turn (its prompt, instruction files,
 skills or tools); turn skills, MCP servers and plugins off, then on again a
 few at a time, to find which.
 
+## OpenCode
+
+OpenCode 2.x opens its system prompt with "You are an AI agent running in
+OpenCode, a coding agent harness.", which Factory refuses whole (403
+content_policy_rejected on every model, with the tools already renamed in
+full). The plugin sends that sentence as "You are an AI agent."; only that
+sentence, at the start of a line of a system or developer prompt, changes.
+The rest of OpenCode's prompt, its skill list and the user's own words go as
+written.
+
 ## Codex
 
 Codex names itself in its prompt's fixed identity sentences, as dsh does.
