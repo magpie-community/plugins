@@ -626,6 +626,14 @@ answers 503 there), so its list falls back to the public cloud's qwork
 models shipped in this package: flash, pro and qwen3.8-max-preview. A 503
 falls back; any other error doesn't.
 
+Its listing carries no `thinking_config`, so no level was offered. Since 0.2.119 a
+public-cloud row with no efforts of its own is published with `none`, `low`, `medium`,
+`high`, `xhigh` and `max`, and a request that names one sends it
+([#3037](https://github.com/magpie-community/plugins/issues/3037)). A row that is not
+marked reasoning still sends `enable_thinking: false` when no level is named. A row
+already marked reasoning still thinks in that case. Intl and the enterprise are
+unchanged. A row with a `thinking_config` of its own still decides for itself.
+
 ## QwenWork Intl
 
 `QwenWork Intl` serves the international site, qwenwork.ai — the English

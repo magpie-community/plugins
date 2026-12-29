@@ -825,3 +825,54 @@ test("qwenwork-intl's refresh carries the wrapper's pair, the only one the gatew
   // no cookie, no machine identity, nothing else the wrapper would refuse
   expect(Object.keys(body).sort()).toEqual(["client_id", "redirect_uri", "refresh_token", "target"])
 })
+
+// plugins#3037 / #3087: public QwenWork's listing marks every row
+// is_reasoning false and carries no thinking_config. A named level is
+// published and sent. A request that names none stays enable_thinking
+// false. Intl and the enterprise share the scene and are not given levels.
+test("a public qwenwork row that says nothing about thinking is published with levels, and a request that names none stays off", async () => {
+  const { mod, pub } = await load()
+  const restore = mock()
+  const row = { key: "deepseek-flash", display_name: "DeepSeek Flash", is_vl: false, is_reasoning: false, max_input_tokens: 4096 }
+  answer = async () => new Response(JSON.stringify({ qwork: [
+    row,
+    { key: "glm-5.4", display_name: "GLM 5.4", is_vl: false, is_reasoning: false, max_input_tokens: 4096,
+      thinking_config: { enabled: { efforts: { low: { is_default: true }, high: {} } } } },
+  ] }), { status: 200 })
+  try {
+    const models = await pub.provider.models({ models: {} }, { auth: pubCred() })
+    expect(models["deepseek-flash"].capabilities.reasoning).toBe(true)
+    expect(Object.keys(models["deepseek-flash"].variants)).toEqual(["none", "low", "medium", "high", "xhigh", "max"])
+    // a row with a thinking_config of its own decides for itself
+    expect(Object.keys(models["glm-5.4"].variants)).toEqual(["low", "high"])
+    const site = mod._internal.SITES.qwenwork
+    const m = mod._internal.modelInfo(row, site)
+    const chat = { model: "deepseek-flash", messages: [{ role: "user", content: "hi" }] }
+    const bare = mod._internal.qoderBody(chat, m, "", undefined, site)
+    expect(bare.parameters.enable_thinking).toBe(false)
+    expect(bare.parameters).not.toHaveProperty("reasoning_effort")
+    const high = mod._internal.qoderBody({ ...chat, reasoning_effort: "high" }, m, "", undefined, site)
+    expect(high.parameters).toMatchObject({ enable_thinking: true, reasoning_effort: "high" })
+    const none = mod._internal.qoderBody({ ...chat, reasoning_effort: "none" }, m, "", undefined, site)
+    expect(none.parameters.enable_thinking).toBe(false)
+    expect(none.parameters).not.toHaveProperty("reasoning_effort")
+    expect(high.model_config.is_reasoning).toBe(true)
+    expect(bare.model_config.is_reasoning).toBe(false)
+    // a row the listing already marks as reasoning keeps thinking on when
+    // nothing is named, and a named level is what leaves the plugin
+    const thinker = { key: "qwen3.8-flash", display_name: "Qwen3.8 Flash", is_vl: false, is_reasoning: true, max_input_tokens: 4096 }
+    const tm = mod._internal.modelInfo(thinker, site)
+    const bareThink = mod._internal.qoderBody({ model: thinker.key, messages: chat.messages }, tm, "", undefined, site)
+    expect(bareThink.parameters.enable_thinking).toBe(true)
+    expect(bareThink.parameters).not.toHaveProperty("reasoning_effort")
+    const highThink = mod._internal.qoderBody({ model: thinker.key, messages: chat.messages, reasoning_effort: "high" }, tm, "", undefined, site)
+    expect(highThink.parameters).toMatchObject({ enable_thinking: true, reasoning_effort: "high" })
+    for (const id of ["qwenwork-intl", "qwenwork-enterprise"]) {
+      const other = mod._internal.modelInfo(row, mod._internal.SITES[id])
+      expect(other.thinks).toBe(false)
+      expect(other.efforts).toEqual([])
+    }
+  } finally {
+    restore()
+  }
+})

@@ -1067,6 +1067,11 @@ function windowsOf(raw) {
   return { windows, defaultWindow: def }
 }
 
+// QWORK_EFFORTS are the levels public QwenWork is offered when its listing
+// says nothing about thinking: the six its sibling sites publish (#3037).
+// Whether the gateway honors one is measured per account, not assumed here.
+const QWORK_EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"]
+
 // modelInfo reads one entry of the account's listing: its efforts and
 // default from thinking_config (is_reasoning alone when it has none), and
 // its context: the largest window it offers (windowsOf), since a request
@@ -1104,6 +1109,22 @@ function modelInfo(raw, site) {
       }
       const rank = (s) => (EFFORT_ORDER.includes(s) ? EFFORT_ORDER.indexOf(s) : EFFORT_ORDER.length)
       m.efforts.sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0))
+    }
+  }
+  // Public QwenWork publishes no efforts of its own (#3037). A named level
+  // is sent. A row that was not reasoning stays enable_thinking false until
+  // one is named, which is what main sends for it (#3087); a row already
+  // marked reasoning still thinks when nothing is named. Intl and the
+  // enterprise share the qwork scene and are left out: they were not measured.
+  // A row with a thinking_config of its own has already decided for itself.
+  if (site?.id === "qwenwork" && !(tc && typeof tc === "object") && !m.efforts.length) {
+    m.efforts = [...QWORK_EFFORTS]
+    if (!m.thinks) {
+      m.thinks = true
+      m.thinksWhenAsked = true
+      // modelConfig sends is_reasoning only when the row says so. A level
+      // asked of a row that said nothing would otherwise go out with it false.
+      m.config = { ...raw, is_reasoning: true }
     }
   }
   return m
@@ -1284,6 +1305,9 @@ function effortFor(asked, m, budget = 0) {
   if (want === "" && budget > 0 && budget <= SMALL_BUDGET) want = "none"
   if (!m.thinks || (want === "none" && !m.alwaysThinks)) return [false, ""]
   if (!m.efforts.length) return [true, ""]
+  // thinksWhenAsked (public QwenWork): nothing named stays off. Turning it
+  // on here would change every request that names no level (#3087).
+  if (want === "" && m.thinksWhenAsked) return [false, ""]
   if (want === "") return [true, m.defaultEffort]
   if (want === "none") return [true, m.efforts[0]]
   return [true, fitEffort(want, m.efforts)]
