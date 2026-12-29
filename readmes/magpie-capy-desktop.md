@@ -1,4 +1,4 @@
-# Capy Desktop 助手 for magpie
+# Capy 助手 for magpie
 
 **把 Capy AI 的模型接进 magpie：三种登录方式、无头设备隧道、原生 SSE、OpenAI Responses API、会话线程复用（含子代理隔离）、图片/PDF 附件，并针对 Capy 桌面端 0.14.1 做了协议对齐。**
 
@@ -51,7 +51,7 @@
 
 ## 登录
 
-在 magpie 的供应商卡片里选择 `Capy Desktop 助手`，然后选择一种登录方式：
+在 magpie 的供应商卡片里选择 `Capy 助手`，然后选择一种登录方式：
 
 1. **从本机 Capy 客户端导入** —— 只支持 Windows；读取 `%APPDATA%\Capy` 下的登录凭据，用 DPAPI 解出 AES key 后解密 `clientJwt`，不启动桌面端，不输出凭据。
 2. **浏览器登录** —— 插件启动临时 Chromium profile 打开 Capy 登录页，通过 CDP 读取 Clerk 会话与 `__client` Cookie；登录完成后自动关闭浏览器并清理临时目录。
@@ -63,7 +63,7 @@
 
 ## 安装
 
-在 magpie 的 **插件 → 发现** 搜 `Capy Desktop 助手` 或 `magpie-capy-desktop`，点**安装**。
+在 magpie 的 **插件 → 发现** 搜 `Capy 助手` 或 `magpie-capy-desktop`，点**安装**。
 
 ### 命令行
 
@@ -89,7 +89,7 @@ cd ~/.config/magpie/plugins && ~/.cache/magpie/bun/1.4.4/magpie-bun.exe install
 ```bash
 magpie plugin list
 # magpie-capy-desktop  on
-#   capy (Capy Desktop 助手, 64 models)  signed in as <账号>
+#   capy (Capy 助手, 64 models)  signed in as <账号>
 ```
 
 ### 开发与检查
@@ -128,7 +128,9 @@ npm pack --dry-run
 | `MAGPIE_CAPY_STATE_DIR` | 设备状态目录 |
 | `MAGPIE_CAPY_DEVICE_NAME` | 设备显示名 |
 | `MAGPIE_CAPY_WORKTREE_BASE` | 无头设备 worktree 根目录 |
-| `MAGPIE_CAPY_BROWSER` | 浏览器登录使用的浏览器可执行文件 |
+| `MAGPIE_CAPY_BROWSER` | 手动登录和后台加载线程页使用的 Chromium 可执行文件路径 |
+| `MAGPIE_CAPY_OPEN_ON_ADS` | 设为 `1` 后，广告校验触发时用静音无头浏览器加载线程页，加载后手动重试 |
+| `MAGPIE_CAPY_WAIT_ON_ADS` | 设为 `1` 后，自动在后台加载线程页并等待续跑，默认最多等 90 秒。两个开关均默认关闭，自动续跑只需开启这一项 |
 | `MAGPIE_CAPY_BASH` | `bash` 机器工具使用的 shell |
 
 ---

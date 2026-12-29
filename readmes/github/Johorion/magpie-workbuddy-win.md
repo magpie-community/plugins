@@ -1,9 +1,10 @@
-﻿# WorkBuddy 双端（@johorion/magpie-workbuddy 0.3.15 · Windows 专用版）
+# WorkBuddy 双端（@johorion/magpie-workbuddy 0.3.15 · Windows 专用版）
 
 > **本仓库是 Windows 专用版**，基于 NAS 上运行的 `@johorion/magpie-workbuddy 0.3.15` 修改：面板、模型表、登录/续期/签到逻辑保持不变，Windows 上自动发现官方 WorkBuddy 客户端安装位置，并补齐 `call()`（OAuth state/token/refresh/login-account）上的 X-Device-Token 注入（支持 `D:\AI\workbuddy\versions\<版本>`、注册表 `HKCU\...\Run\WorkBuddy.WorkBuddy` 指向的路径以及常见的 `%LOCALAPPDATA%\Programs\WorkBuddy` 等），直接调用本机官方 `turing_sdk.node` 签发 `X-Device-Token`，不需要环境变量、不需要 shim、不需要远程签票服务。
 >
 > - 本机实测：`D:\AI\workbuddy\versions\5.13.2\resources\app.asar.unpacked\native\turing-sdk`（variant=domestic）可签发 `v3:` token（1274 字符，约 1.1 秒；缓存命中 0ms）。
 > - magpie 用 bun 跑插件时会从 PATH / `Program Files\nodejs` 找 `node.exe` 来跑 turing-worker；也可用 `WORKBUDDY_NODE_BIN` 指定。
+> - **按账号隔离设备令牌**（0.3.15-win.3）：每个账号有自己的缓存槽；调用官方 SDK 时子进程使用独立的 `USERPROFILE/LOCALAPPDATA/APPDATA/TEMP` 存储根（默认 `%LOCALAPPDATA%\magpie-workbuddy-turing\profiles\<uid>-<hash>`），SDK 会在各自目录下生成独立的 `TuringShield` 设备档案，多账号不再共用一枚 `X-Device-Token`。本机实测两个不同 uid 分别生成独立档案目录、各自签出不同的 `v3:` token（约 1.8–2s，缓存命中 0ms）。`WORKBUDDY_TURING_ACCOUNT_ISOLATION=off` 可回退为共用根；`WORKBUDDY_TURING_PROFILE_DIR` 可改档案根目录。
 > - 可选覆盖：`WORKBUDDY_TURING_SDK_DIR`（指定 domestic SDK 目录）、`WORKBUDDY_APP_PATH`（指定客户端根目录，会扫描其 `versions\*`）、`WORKBUDDY_TURING_URL`（远程签票兜底）、`WORKBUDDY_DEVICE_TOKEN=off`（关闭注入）。
 > - 安装：`magpie plugin add "D:\项目\反代\magpie-workbuddy-win"` 或 `magpie plugin add github:Johorion/magpie-workbuddy-win`。
 

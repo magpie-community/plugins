@@ -21,6 +21,7 @@
   3. **手动贴 License**：去 [个人中心](https://comate.baidu.com/zh/user) 复制 License 贴进来就行。
   4. **贴百度 Cookie（可选）**：顺便解锁积分余额卡片，随时看剩余积分。
 - **自动拉最新模型**：每次自动从官方拉你账号能用的模型（DeepSeek V4、Kimi K3、GLM-5、ERNIE 5.5、MiniMax M3 等），上下文长度和积分倍率自动同步。
+- **支持免费的 Auto-Free**：积分用完后，可以选官方免费的轻量模型 Auto-Free 继续用，不支持图片，每小时有限额；也可以在插件设置里打开「积分用完自动切到 Auto-Free」，默认关闭
 - **该有的能力都有**：流式输出、深度思考、看图、调工具（支持 XML 和虚拟 MCP 两种模式）、多轮对话自动续接（省流量也更快）。
 - **也能脱离 Magpie 单独用**：自带本地 OpenAI 接口代理，想接别的客户端直接起一个就能用。
 - **零依赖**：纯 ESM 写法，装上就能跑，支持 Bun 和 Node.js ≥ 18。
@@ -30,7 +31,7 @@
 ### 在 Magpie 里用
 
 ```bash
-magpie plugin add github:DaBinBinah/baidu-comate-bridge
+magpie plugin add baidu-comate-bridge
 ```
 
 装好后在 Magpie 供应商里选 **文心快码 Comate**，点「官网一键设备授权」登一下就能开始用。
@@ -42,7 +43,7 @@ COMATE_LICENSE=<你的License> PORT=8181 node bin/baidu-comate-api.mjs
 # 接口地址：http://127.0.0.1:8181/v1
 ```
 
-如果本机已经登录过 Comate 客户端，不传 `COMATE_LICENSE` 也能自动读取。
+如果本机已经登录过 Comate 客户端，不传 `COMATE_LICENSE` 也能自动读取。想在积分用完时自动切到 Auto-Free，加上 `COMATE_AUTO_FREE=true`。
 
 ## 本地测试
 
@@ -60,6 +61,7 @@ Unofficial Magpie / OpenCode provider plugin and standalone OpenAI-compatible pr
 - **Why Comate**: 25,000 points/month (~1B tokens, shared with Baidu DuMate Pro) with stable speed and full-strength models.
 - **Zero runtime dependencies** (pure ESM, Bun & Node.js ≥ 18).
 - **4 sign-in options**: official one-click device authorization, local Comate.app / Magpie credential reuse, manual License paste, and optional Baidu Cookie paste (for the points balance card).
+- **Auto-Free**: once your points run out, pick Comate's free lightweight Auto-Free model (no images, hourly allowance), or let an opt-in setting (`COMATE_AUTO_FREE=true` for the proxy) switch to it automatically.
 - **Capabilities**: live model catalog (with context window and point multiplier), multi-turn session reuse, XML / virtual MCP tool calling, inline image input, and a standalone `baidu-comate-api` OpenAI proxy.
 - **Disclaimer**: Uses Comate's private SaaS endpoints for personal use only; account risk is your own.
 

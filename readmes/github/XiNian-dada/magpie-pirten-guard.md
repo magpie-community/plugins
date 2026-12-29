@@ -34,7 +34,7 @@
   - 监控页「Pirten 防护与缓存」通过原子写入的 `page/data.js` 展示脱敏计数、SHA-256 前 8 位轮次进度、**≥80 轮收尾提醒**、媒体缓存用量与近期拦截样本，兼容 `connect-src 'none'` 沙箱，不含正文、密钥、别名 UUID 或原会话 ID。
   - 侧边页「插件配置（本机保存）」通过 `_magpie/bridge.js` 直接读写本机插件选项（带输入校验、保留未知字段与 `1.1s` 冷却防抖，私有 `redactTerms` / `redactPatterns` 绝不写入 `page/data.js` 或仓库）。
 - [lib/relay.mjs](lib/relay.mjs) + [bin/pirten-relay.mjs](bin/pirten-relay.mjs)（本地回环中继，亦可独立运行 Node.js >= 22）：
-  - 仅绑定 `127.0.0.1`，拒绝带 `Origin` 的浏览器请求（403）和缺失 `Authorization` 的请求（401），带并发上限（默认 32）与优雅排空关闭（`drainTimeoutMs: 15000`）。
+  - 仅绑定 `127.0.0.1`，拒绝带 `Origin` 的浏览器请求（403）和缺失 `Authorization` 的请求（401），带并发上限（默认 64）与优雅排空关闭（`drainTimeoutMs: 15000`）；稳态计数合并异步落盘、流式转发前释放请求体缓冲以降低常驻内存。
   - **开放路径**：
     - `POST /v1/responses`：会话轮次计数与可选内联媒体预处理。
     - `GET /v1/models` 与 `GET /v1/models/:id`：白名单原样透传上游模型列表（保留 query 与 `Authorization`，拒绝路径遍历，不计入会话轮次也不触发媒体处理）。

@@ -66,6 +66,7 @@ DSH 通过 LlmAdapter 认识 provider。这个插件注册了两类 provider：
 - 插件装到 `~/.dsh/cuckoo/magpie/plugins`，用 DSH 自带运行时的 pnpm 安装；数据目录 `~/.dsh/cuckoo/magpie/`。
 - 加载器是独立 Node 子进程（`lib/magpie/loader-host.js`），按 OpenCode 1.x 插件约定调用 auth / provider.models / loader.fetch；不依赖 magpie 本体，也不读写 magpie 的数据。
 - 每个账号注册一条路由 `cuckoo-magpie-<providerId>`，模型 id 用插件原生的 id；支持 Anthropic Messages / OpenAI Chat Completions / OpenAI Responses 三种线协议（按模型的 npm 分派）。
+- provider 展示名直接使用插件 `config.provider[id].name`（`lib/magpie/display-name.js` 仅做「插件 name → 回退 provider id」通用回退），不做任何按 provider id 写死的内置展示名映射或 locale 翻译；插件原始 `name` 与 provider id 不变。
 - 只做 provider 反代：不支持 magpie 的 middleware / tools / page / agent 插件；usage / checkin / options 留到之后。
 
 ## 开发

@@ -1,6 +1,6 @@
 # Melete for Magpie
 
-**Melete 2026.12.23 · Mneme Pro · 0.9.22**
+**Melete 2026.12.30 · Mneme Pro · 0.9.24**
 
 [简体中文](README.zh-CN.md) · English · [Español](README.es.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Русский](README.ru.md) · [Português](README.pt.md)
 
@@ -22,7 +22,7 @@ All editions share the four-mirror framework: how you use AI, how AI performed, 
 
 ### Fictional example
 
-![Fictional example · Melete](docs/demo/en.png)
+![Fictional example · Melete](https://raw.githubusercontent.com/yancanny/magpie-plugin-melete/main/docs/demo/en.png)
 
 - **I tried to cut a meeting and ended up rehearsing five conversations with AI.**
 - **I ran an A/B test overnight. The agent had set up both groups the same way.**

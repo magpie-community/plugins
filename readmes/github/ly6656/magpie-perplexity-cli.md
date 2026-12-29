@@ -1,6 +1,19 @@
+<div align="center">
+
+![magpie-perplexity-cli](./docs/assets/banner.png)
+
 # magpie-perplexity-cli
 
+[![version](https://img.shields.io/badge/version-0.2.1-14b8a6)](./package.json)
+[![license](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
+[![Node](https://img.shields.io/badge/Node-%3E%3D22-22c55e)](https://nodejs.org)
+[![tests](https://img.shields.io/badge/tests-node%20--test-blue)](#测试)
+
 [English](#english) · [中文](#中文)
+
+</div>
+
+---
 
 ## English
 
@@ -9,6 +22,17 @@
 > **Check the terms yourself before using it.** Perplexity's [Acceptable Use Policy](https://www.perplexity.ai/hub/legal/aup) and [Terms of Service](https://www.perplexity.ai/hub/legal/terms-of-service) restrict, among other things, products similar to or substituting for its services, and any use the terms don't expressly permit. Whether this plugin is allowed is not settled here. Your account could be limited or suspended, and you carry that risk.
 
 A [Magpie](#requirements) provider plugin that runs the official [Perplexity CLI](https://github.com/perplexityai/perplexity) and serves its models as `perplexity-cli/<model>` on Magpie's OpenAI-compatible Chat Completions endpoint.
+
+```mermaid
+flowchart LR
+    C[Client] --> M[Magpie provider]
+    M --> P[Plugin: prompt + tools + history]
+    P --> CLI[perplexity cloud session]
+    CLI -->|tool_call text| T[Client-side tool execution]
+    T --> M
+    CLI -->|text + media| M
+```
+
 
 ### How it works
 

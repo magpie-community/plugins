@@ -81,7 +81,7 @@ bun --no-env-file test
 
 ## CLIProxyAPI v8.1.40 适配记录
 
-当前本地修复版为 `0.1.9`。适配基线为本机 CLIProxyAPI v8.1.40（tag commit `d7cf8b619c3f817540e4b9ec5761bf1eec1cf7b2`）。默认 Hub `User-Agent` 与其回退值逐字一致：`antigravity/hub/2.40.0 (aidev_client; os_type=darwin; arch=arm64; cl=1042482837)`。依赖注入提供的安全自定义 User-Agent 仍按既有优先级生效，控制字符值回退到默认值。
+当前修复版为 `0.1.10`。除适配 CLIProxyAPI v8.1.40 外，模型用量窗现在会向 Magpie 主仓传递池成员识别字段，让宿主可按本机请求记录估算整窗 token 和价格。适配基线为本机 CLIProxyAPI v8.1.40（tag commit `d7cf8b619c3f817540e4b9ec5761bf1eec1cf7b2`）。默认 Hub `User-Agent` 与其回退值逐字一致：`antigravity/hub/2.40.0 (aidev_client; os_type=darwin; arch=arm64; cl=1042482837)`。依赖注入提供的安全自定义 User-Agent 仍按既有优先级生效，控制字符值回退到默认值。
 
 本次按 v8.1.40 的 Google 出站行为核对 URL、query、headers、JSON 字段和回放/重试规则，适配范围仍限于 Magpie 插件出站契约。
 

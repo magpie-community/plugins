@@ -30,11 +30,12 @@
 
 ### 100 次累计调用
 
-- 主会话和各个编码子代理独立复用各自的别名。触发调用、轮次或上下文边界时，只有对应线程更换别名。
-- 撞到 100 次错误时，仅在尚未向客户端输出任何内容的前提下，强制换别名并重试，最多再试 2 次。
+- 每个账号和线程独立复用会话别名。普通压缩沿用当前会话。远程质量记录缺少可靠的会话 ID，插件不会按轮数或结算时间推断 `pass` 并切换会话。
+- 收到 100 次调用或 100 轮上限时，仅在尚未输出、所有工具调用均已配对且末条对话是真实用户请求时交接一次。新会话首包保留指令，将本地任务摘要和当前请求合成一条用户消息。旧助手回复和工具调用只作为摘要中的文字出现。
+- 工具执行中触限时返回 400，提示用任务摘要和下一步请求开启新会话。客户端再次发送完整历史时，插件核对交接位置及摘要与请求的指纹，匹配后仅接续交接点之后的对话。无法核实时停止转发。
 - 同步改写 headers、`prompt_cache_key`、`client_metadata`、`metadata` 和嵌套的 `x-codex-turn-metadata`。
 - 保留独立请求 ID、`installation_id` 等无关字段；轮换时移除 `x-codex-turn-state`。
-- 并发请求同时撞限时复用同一个新别名，避免重复翻倍轮换。
+- 并发请求同时撞限时，只有交接内容一致的请求才能复用同一个新别名。
 
 ### 100 轮对话
 
@@ -42,31 +43,34 @@
 - 同一会话追加消息时，插件校验上次折叠或裁剪时整份脱敏输入的 SHA-256，复用匹配的归档前缀。原输入被编辑、再次达到轮数或预算上限、需要强制恢复时重新计算。上游的实际缓存命中率还取决于模型、工具、指令和缓存键等因素。
 - 保留工具调用与工具结果的配对，包括 `tool_search_call` / `tool_search_output`；动态 Codex developer 上下文、重复注入的提示和 `<tools>` / `<model_catalog_change>` 通知不会阻断折叠。
 - Codex Responses Lite 的 `additional_tools`（工具声明）固定在请求开头原样保留，不会进入归档；`agent_message` 作为子代理消息随历史归档，不会阻断折叠。
-- 撞到 100 轮错误时，以最近 4 轮为目标强制折叠并换别名重试一次；为保持工具配对，实际可能保留略多于 4 轮。
+- 折叠时优先保留最近两次真实用户提问及各自的文本回复。环境通知、压缩摘要和检查点不算作提问。
 - `system`、固定的 `developer`、首次出现的 Codex `# AGENTS.md instructions` 指令消息和展开的旧摘要保持原位，在长会话折叠与预算裁剪中均不被揉进检查点。插件会检查固定指令前后各段的轮数和预算。指令插在工具调用和结果之间时，优先保留整组。若分段折叠后仍超出轮数阈值，已完成的旧调用和结果会在各自原位转为历史记录，未完成的调用继续保留。
 - 归档记录会移除 `encrypted_content`、`encrypted_function_args`、`installation_id`、`x-codex-installation-id`、`internal_chat_message_metadata_passthrough` 等不透明或内部字段，并把 `pirten_ref:v1:` 文本引用替换为占位符；旧 checkpoint 再次经过插件时也会清理，近期原生 reasoning 的有效字段保持不变。
 
 ### 250K 上下文
 
-- 发送前按 200K 输入 token 预算估算，估算对中文和代码留出更保守的余量；超过时启用**有损预算裁剪**，把旧检查点展开后重新归档，压缩 reasoning 摘要、工具参数/输出和 `tool_search_output` 工具定义；当历史本身达到 14 轮及以上时，优先通过摘录尾部超大工具输出保住至少 14 轮可见尾部（加上当前回复 ≥ 15 轮），避免长会话被一刀裁破 Pirten 的 15 轮合格线。
+- 发送前按 200K 输入 token 预算估算，对中文和代码留出余量。超过预算时展开旧检查点重新归档，压缩旧推理摘要、工具参数、输出和 `tool_search_output` 工具定义。最近 15 轮优先保留，必要时先摘录工具输出，再缩短超长文本回复并保留首尾。
 - 固定指令两侧的历史共用一份预算。归档时优先保留首末任务和最近的用户消息，必要时截取超长文本的首尾，并记录省略条数。原生工具调用与结果成对保留。
 - 旧 reasoning 密文、内联图片/媒体和体积过大的内联文本不会继续堆在预算归档里；发往 Pirten 前所有媒体块都会替换为文本占位，避免「本站只收文本」400。
-- 撞到 250K 错误时记录该会话的收紧预算，强制折叠后换别名重试，最多再试 2 次。
+- 撞到 250K 错误时记录该会话的收紧预算，在原会话中重新折叠，最多再试 2 次。
 - 确定性恢复耗尽返回 HTTP 400 `invalid_request`。网络异常和首字前读流异常返回 503 `upstream_unavailable`。
 
 ### 上下文压缩、无效引用与推理完整性
 
 - Magpie 的 unary `/responses/compact` 端点不交给插件 provider；实际链路是 Magpie 让 Codex 在普通 `/responses` 上用 `compaction_trigger` 或标准摘要提示压缩，再由插件接管。`compaction_trigger` 会被放进 `tools: []` 的摘要请求，插件在没有顶层或内联工具声明时识别这类请求；若 loader 直接收到 `/responses/compact`，也走同一处理，不转发给 Pirten。Pirten 不支持原生上下文压缩，因此默认 `compactionMode: "local"` 在本地生成确定性交接摘要；设为 `compactionMode: "model"` 时，会先清理全部压缩元数据、媒体、旧压缩项和工具声明，把历史编码成文本检查点并通过本机 Magpie 网关的普通 `POST /v1/responses` 调用配置的非 Pirten `<provider>/<model>`，再把模型文本包装成 Codex 可消费的摘要响应。路由组或 fallback 回落到本插件时只返回本地摘要，不再转发给 Pirten。上游失败、空回复、不完整响应或异常时回退本地摘要。普通指令中的摘要相关文字按常规对话处理。
 - 历史回放里的 `type: "compaction"` / `compaction_summary` 会展开为纯文本用户消息（支持 `magpie1:` 摘要），`context_management` 中的 compaction 配置和 `x-codex-turn-metadata` 里的压缩标记在出站前移除。
+- 客户端回传本插件刚生成的摘要时，仅在账号、会话别名和摘要正文全部匹配时补回最近的真实问答及已配对工具记录，跳过客户端已保留的尾部。每个插件实例在内存中最多保留 16 份脱敏记录，每份最多 48K 估算 token，有效期 2 小时。重启后可校验交接指纹，原始问答只能从客户端提供的历史中取得。
 - Codex 按实际加载的模型目录和客户端设置决定何时压缩。例如，`magpie-models.json` 列出 256,000 tokens、有效比例 95% 时，回合后阈值 `model_post_turn_compact_threshold_percent = 80` 对应约 194,560 tokens。其他自动压缩上限也可能提前触发。插件出站预算单独按 200K 估算。
 - 撞到 `invalid_vault_reference` / `历史上下文引用无效` 时，清理所有历史引用后沿用原 alias 重试一次；撞到 `Incomplete reasoning settings...` 时，清理 reasoning 项后沿用原 alias 重试一次。每次错误类型最多重试一次，耗尽返回 400 `invalid_request`。
-- 撞到上游敏感内容拦截（`检测到请求包含疑似真实密钥/私钥/凭据`）时，插件已在出站前完成自动脱敏；仍被拦截则在原会话启用更强脱敏重试一次，耗尽返回 400 `invalid_request`。
+- 上游拦截敏感内容时，插件在原会话先加强脱敏，仍被拦截时再省略旧工具输出（含检查点内的输出）。每步只在正文有变化时重试一次。多次提问时保留最近一次提问后的工具结果，单次长任务保留最后一组工具结果，调用与结果的配对关系始终保留。
+- 恢复成功后，插件用会话别名和历史指纹校验后续请求，只对匹配的前缀复用处理方式。恢复记录在内存中最多保留 16 条，有效期 2 小时。仍失败时返回 400 `invalid_request`，列出至多 5 个本地命中的字段、规则和长度。上游实际命中原因需另行核实。可在 Magpie 切换模型继续，插件选项 `redactSecrets: false` 仅关闭本地内置文本规则。
 - 请求自动确保 `include` 包含 `reasoning.encrypted_content`，保留已有 `include` 项且不重复添加；原样保留 `reasoning` 对象及 `disabled`、`persistent` 等客户端档位。
 
 ### 编码请求校验
 
-- 主会话和编码子代理都必须提供有效输入、编码指令和至少一个可用的编码工具声明（支持顶层 `tools` 与内联 `additional_tools`）。`tool_choice: "none"` 仍是合法请求，只要工具声明完整即可通过。
-- 标题生成、采样、记忆整理、自动审查等后台任务即使带有子代理标记，也会在本地返回 400 `invalid_request`，跳过上游调用和会话状态写入。请在 Magpie 的 Agents 页面为这些任务选择其他模型。
+- 主会话、编码子代理和 Codex 自动审批 Guardian 都必须提供有效输入、编码指令和至少一个可用的编码工具声明（支持顶层 `tools` 与内联 `additional_tools`）。`tool_choice: "none"` 仍是合法请求，只要工具声明完整即可通过。
+- Guardian 会按独立编码子代理放行并隔离自身线程别名；它不会写入主会话别名，也不会触发静默补轮次。其结构化输出约束 `text.format` 原样交给上游，是否执行由上游模型决定。
+- 标题生成、采样、记忆整理、普通审查等后台任务即使带有子代理标记，也会在本地返回 400 `invalid_request`，跳过上游调用和会话状态写入。请在 Magpie 的 Agents 页面为这些任务选择其他模型。
 - 工具调用与工具结果必须按 ID 和类型一一配对。缺少结果、重复调用 ID 或结果类型不匹配时在本地返回 400，待客户端补齐后再在原会话重试。
 
 ### 流式响应
@@ -100,6 +104,14 @@ LongRun 识别 `collab_spawn`、`thread_spawn`、`agent_job` 和 `subagent`。�
 
 如果领队是 ChatGPT 模型，Codex 仍会密封子代理任务，而 Pirten 无法解密。请在 Magpie 的 Agents 页面开启 **Codex subagents on any model** 并新开线程，或把子代理模型设为 ChatGPT 账号模型；已经密封的旧线程无法恢复，只能从非 ChatGPT 领队重新派生子代理。
 
+### Codex 自动审批 Guardian
+
+Codex 的 `approval_policy = "on-request"` 与 `approvals_reviewer = "auto_review"` 会通过内部 Guardian 会话发起结构化只读审查。LongRun 要求 `thread_source` 或 `turn_trigger` 为 `guardian_review`，或存在 `x-codex-guardian: reviewer`。具备审批标记时可同时携带 `x-openai-subagent` 或 `subagent_kind` 为 `guardian` / `guardian_review`、`request_kind` 为 `guardian_review` / `auto_review`。普通 `request_kind: review` 仍会触发拦截。
+
+排查审批时，可为插件运行进程设置 `NODE_DEBUG=pirten-longrun`。来源日志只记录已知字段、枚举和分类结果，未知值显示为 `other`。
+
+如果希望把自动审批与主模型隔离，可在 Magpie 的 Agents 页面把自动审查模型设为非 Pirten 模型（例如 `auto/deepseek-v4.1-flash`），或把 `approvals_reviewer` 改为 `"user"` 退回人工审批。`config.toml` 的 `review_model` 只影响 `/review`，不控制 Guardian 自动审批；Codex 也不会因为 Guardian 收到 400/404 或 5xx/429 就自动切换到另一个模型，插件无法代为完成跨模型回退。
+
 ## 状态目录
 
 插件不写 Magpie 自己的配置或缓存目录。默认状态位置：
@@ -118,6 +130,7 @@ MAGPIE_PIRTEN_LONGRUN_DIR=/path/to/private/state
 - 原始会话身份的 SHA-256
 - 随机 UUID 别名
 - 使用次数与更新时间
+- 发生交接后保存对话中的交接位置、摘要和请求的联合指纹，以及交接后最近一次压缩摘要的指纹
 
 不会保存 API key、请求正文或原始 session ID。状态目录使用 `0700`、状态文件使用 `0600`，拒绝符号链接或非普通文件；写入使用短期锁文件与原子替换，最多 1024 个会话、24 小时过期。如果现有文件损坏，插件会在内存中继续工作但不会覆盖它。
 

@@ -1,192 +1,102 @@
 # magpie-kt-agent
 
-A [magpie](https://usemagpie.ai) **agent plugin** for
-[KohakuTerrarium](https://github.com/Kohaku-Lab/KohakuTerrarium) (`kt`).
+Pick a model for [KohakuTerrarium](https://terrarium.kohaku-lab.org/) (KT) on
+[Magpie’s Agents page](https://usemagpie.ai/docs/plugins#agent-plugins) or with
+`magpie kt`. Version 0.2.0 targets [KT 3.0.0](https://github.com/Kohaku-Lab/KohakuTerrarium/releases/tag/v3.0.0).
+Tested with Magpie 0.1.7890 on Windows.
 
-kt is not one of magpie's built-in agents, so without this plugin its model has
-to be maintained by hand in `~/.kohakuterrarium/llm_profiles.yaml`. With it, kt
-gets a row on magpie's Agents page: pick a model there — in the app or with
-`magpie kt …` — and magpie writes the gateway address, the model and its
-reasoning level into kt's own config. Switching magpie out puts every key back
-the way it was.
+[中文说明](#中文说明)
 
-```powershell
-magpie plugin add github:FHfanshu/magpie-kt-agent
-magpie kt auto/deepseek-v4.1-flash     # or pick it in the app's Agents tab
-magpie kt default                      # magpie out again
-```
+## Install and use
 
-- [Requirements](#requirements)
-- [Install](#install)
-- [Use](#use)
-- [What magpie writes](#what-magpie-writes)
-- [How the mapping works](#how-the-mapping-works)
-- [Caveats](#caveats)
-- [Uninstall](#uninstall)
-- [中文说明](#中文说明)
-
-## Requirements
-
-| | |
-|---|---|
-| magpie | v0.1.3008 or newer (agent plugins) — checked on 0.1.1416 |
-| kt | KohakuTerrarium 2.x, on `PATH` as `kt` |
-| Gateway | magpie running locally, `http://127.0.0.1:3425` |
-
-kt's CLI goes through magpie's gateway, so the magpie app (or `magpie serve`)
-has to be running: without it every kt request is a connection refused.
-
-## Install
-
-From GitHub — magpie fetches the repository with Bun and reads `magpie.agent`
-from `package.json`:
+If you used 0.1.x, see [Upgrading](#upgrading-from-01x) first. Start Magpie or
+`magpie serve` and use a model listed by `magpie models kt`.
 
 ```powershell
 magpie plugin add github:FHfanshu/magpie-kt-agent
+magpie models kt
+magpie kt auto/deepseek-v4.1-flash
+kt model show magpie-kt/kt
 ```
 
-A single file, if you keep your own copy (no `package.json` needed):
+The row appears when `kt` is on PATH or `~/.kohakuterrarium` exists. Reopen Magpie
+if the row is missing. Start a **new KT session** to use the selection. Installing
+alone leaves the current model in place.
+
+The plugin uses `~/.kohakuterrarium/llm_profiles.yaml`. It sets `default_model` to
+`magpie-kt/kt` and manages `backends.magpie-kt` and `presets.magpie-kt.kt`.
+Keep these two entries for the plugin. Your existing `magpie` provider and its
+presets keep their own gateway and credentials.
+
+- KT 3 can use a local Magpie gateway without a key. If the gateway requires
+  authentication or you run KT 2.2, select a model first and run
+  `kt login magpie-kt` with a **gateway key**. The plugin never writes a key
+  into the model file or copies one from another provider.
+- A gateway ID such as `auto/deepseek-v4.1-flash` is stored as the model value.
+  Known context sizes set both `max_context` and `context_window`. Missing context
+  and output limits fall back to 500,000 and 65,536 tokens respectively.
+- The default reasoning effort is `high` for IDs containing `flash` and `medium`
+  otherwise, only if listed by the model. Select another advertised level in KT
+  with a selector such as `magpie-kt/kt@reasoning=low`. The OpenAI-compatible
+  backend sends it as `extra_body.reasoning_effort`.
+
+## Upgrading from 0.1.x
+
+1. If connected, run `magpie kt disconnect` **before** removing the old plugin.
+   This restores the previous default and the original `magpie` gateway.
+2. If the old plugin left an empty `kt: {}` under `presets.magpie`, back up
+   `llm_profiles.yaml` and remove just that empty entry. KT 3 rejects it when
+   saving settings. Keep any preset that contains a model.
+3. Remove the old plugin with `magpie plugin rm github:FHfanshu/magpie-kt-agent`
+   (or its original local path), then install and select a model as above.
+   Update explicit references to the plugin preset from `magpie/kt` to `magpie-kt/kt`.
+
+## Disconnect or uninstall
 
 ```powershell
-magpie plugin add C:\Users\you\.config\magpie\agents\kt.agent.js
-```
-
-The row appears when either `kt` resolves on `PATH` or `~/.kohakuterrarium`
-exists. A magpie that is already running keeps the plugin list it loaded: turn
-the plugin off and on in **Plugins**, or restart the app.
-
-## Use
-
-```powershell
-magpie ls                 # kt among the agents, with its config path
-magpie kt                 # what kt is set to
-magpie models kt          # every model kt can be given
-magpie kt auto/gpt-6.1-sol
-magpie kt default         # back to what kt had before this plugin
-```
-
-In the app it is one row on **Agents**: click the model, choose one, and the
-reasoning slider where the model has levels. `magpie kt default` is the same as
-switching the row off.
-
-**kt reads its config when a session starts.** Open a new kt session after a
-switch; a running one keeps the model it began with.
-
-## What magpie writes
-
-`~/.kohakuterrarium/llm_profiles.yaml`:
-
-| key | value |
-|---|---|
-| `default_model` | `magpie/kt` |
-| `backends.magpie.backend_type` | `openai` |
-| `backends.magpie.base_url` | `gateway.v1`, i.e. `http://127.0.0.1:3425/v1` |
-| `backends.magpie.api_key_env` | `MAGPIE_API_KEY` |
-| `backends.magpie.provider_name` | `magpie` |
-| `presets.magpie.kt.model` | the picked gateway model id, e.g. `auto/deepseek-v4.1-flash` |
-| `presets.magpie.kt.max_context` | the model's context window |
-| `presets.magpie.kt.max_output` | the model's output limit |
-| `presets.magpie.kt.extra_body` | `{reasoning_effort: high}` for a `flash` model, `{reasoning_effort: medium}` for any other, `{}` when it offers neither |
-
-Nothing else in the file is touched: comments, ordering and every other
-`presets.magpie.*` entry survive, so `kt run --llm magpie/glm-flash` keeps
-working.
-
-## How the mapping works
-
-**Two names, one model.** kt's model reference is `<backend>/<preset>`, split on
-the **first** `/` only — so `magpie/kt` is backend `magpie`, preset `kt`. The
-preset is deliberately a plain short name, and the gateway model id is only ever
-a YAML *value*.
-
-That is what `model: "presets.magpie.kt.model"` and
-`connect() → default_model: "magpie/kt"` are for. magpie writes the picked id at
-the preset's `model` field; the fixed `default_model` points at that preset.
-Naming the preset after the model id instead would break: magpie writes **dotted
-key paths**, and model ids carry dots of their own (`gpt-6.1-sol`,
-`deepseek-v4.1-flash`), so a path segment taken from an id would split in the
-wrong place.
-
-**Reasoning goes in `extra_body`.** kt's OpenAI-shaped backend ignores a
-top-level `reasoning_effort`; only `extra_body` is merged into the request body
-unchanged and reaches the provider through the gateway. The map is written whole
-rather than as `extra_body.reasoning_effort`, so a model that offers neither
-level clears the previous one instead of leaving it set, and so switching the
-plugin off removes the key with it.
-
-**Effort follows one rule: `flash` → `high`, everything else → `medium`.** The
-level is only written when the model lists it; a model with no reasoning levels
-gets an empty map rather than a parameter it would reject.
-
-**The request key is kt's own.** kt never takes a literal key from this file,
-only the env var a backend names, so `MAGPIE_API_KEY` in
-`~/.kohakuterrarium/api_keys.yaml` stays what kt sends. magpie's per-agent
-gateway key therefore cannot be written here, and the local gateway accepts any
-token — the cost is that `magpie usage` does not attribute kt's requests to `kt`.
-
-## Caveats
-
-- **Defaults move.** kt starts on `magpie/kt` (whatever magpie gave the row), not
-  on whatever it used before. `magpie kt default` restores the old
-  `default_model`.
-- **Switching off leaves `presets.magpie.kt: {}`.** magpie restores every key it
-  wrote but does not prune the now-empty outer map. It is inert — the preset has
-  no model and `default_model` is back on its old value — delete the two lines
-  by hand if they annoy you.
-- **Only one preset is managed.** The plugin does not mirror magpie's whole
-  catalog into kt; it keeps the single preset the row points at.
-- **`magpie kt` prints `magpie/auto/…`, kt stores `magpie/kt`.** magpie renders
-  an agent's model as `provider/model`; kt's reference is the preset. Both name
-  the same thing.
-- Not affiliated with magpie or KohakuTerrarium; just a plugin both accept.
-
-## Uninstall
-
-```powershell
-magpie kt default                            # restore kt's config first
+magpie kt disconnect
+# Optional, to remove the plugin as well
 magpie plugin rm github:FHfanshu/magpie-kt-agent
 ```
 
-Check the result with `kt doctor` — it prints `✓ llm resolves (…)` for whatever
-`default_model` currently is.
-
----
+Disconnecting restores the previous default and removes the managed preset as
+a unit. An empty provider section `magpie-kt: {}` can remain under `presets`.
+KT 3 can save this layout. Run `npm test` in the checkout for the mapping tests
+(no dependencies).
 
 ## 中文说明
 
-给 [magpie](https://usemagpie.ai) 的 **agent 插件**：把
-[KohakuTerrarium](https://github.com/Kohaku-Lab/KohakuTerrarium)（kt）加进
-magpie 的 Agents 页。
+这个插件让你在 Magpie 的 Agents 页或命令行里给 KohakuTerrarium 选模型。
+0.2.0 已用 Windows 上的 Magpie 0.1.7890 和 KT 3.0.0 验证。
 
-kt 不是 magpie 的内置 agent，没有这个插件就只能手工维护
-`~/.kohakuterrarium/llm_profiles.yaml`。装上之后，模型在 magpie 里选（界面或
-`magpie kt …`），magpie 负责把网关地址、模型和思考档位写进 kt 自己的配置；把
-magpie 摘掉时每个 key 都还原成原来的值。
+### 从 0.1.x 升级
+
+旧插件仍在接管模型时，先执行 `magpie kt disconnect` 恢复原来的默认模型和网关，
+再用 `magpie plugin rm github:FHfanshu/magpie-kt-agent` 卸载。通过本地文件安装的，
+卸载时改用原路径。
+
+如果旧版在 `~/.kohakuterrarium/llm_profiles.yaml` 的 `presets.magpie` 下留下了
+`kt: {}`，KT 3 保存设置时会报错。先备份文件，只删除这个空条目，保留有模型的预设。
+显式引用旧插件预设的地方需将 `magpie/kt` 改成 `magpie-kt/kt`。
+
+### 安装和使用
+
+保持 Magpie 运行。下面的模型只是示例，以 `magpie models kt` 列出的 ID 为准。
 
 ```powershell
 magpie plugin add github:FHfanshu/magpie-kt-agent
-magpie kt auto/deepseek-v4.1-flash     # 或直接在 App 的 Agents 页点 kt 那一行
-magpie kt default                      # 把 magpie 摘掉，恢复原配置
+magpie models kt
+magpie kt auto/deepseek-v4.1-flash
+kt model show magpie-kt/kt
 ```
 
-**写入的 key**（`~/.kohakuterrarium/llm_profiles.yaml`）：`default_model:
-magpie/kt`、`backends.magpie.*`（`openai` / `gateway.v1` / `MAGPIE_API_KEY` /
-`magpie`）、`presets.magpie.kt.{model,max_context,max_output,extra_body}`。
-其余 `presets.magpie.*` 与注释、顺序都不动。
+只安装不会切换当前模型。如果 Agents 页没有出现 KohakuTerrarium，重新打开 Magpie。
+选好模型后，在 KT **新建会话**使用。运行 `magpie kt disconnect` 可恢复原来的默认模型。
 
-**为什么预设名是 `kt` 而不是模型 id**：magpie 的写入器按点分路径定位 key，而
-网关模型 id 自己带点（`gpt-6.1-sol`、`auto/deepseek-v4.1-flash`），拿 id 当路径段
-会被拆错位。所以 `model` 指向 `presets.magpie.kt.model`（值可以是任意 id），
-`connect()` 再把 `default_model` 固定写成 `magpie/kt`。kt 的引用是
-`<backend>/<preset>`，只按第一个 `/` 切，所以一定能解析到。
-
-**思考档位必须走 `extra_body`**：kt 的 openai 型 backend 不读顶层
-`reasoning_effort`，只有 `extra_body` 会原样进请求体。整块 map 写入，换模型时
-不会留下上一档的残留。档位规则：**`flash` 模型用 `high`，其余用 `medium`**；模型
-本身没列这一档时不写，避免发它不认识的参数。
-
-**注意**：① kt 只在**新会话**读配置；② 摘除后 magpie 会留下惰性的
-`presets.magpie.kt: {}`（写入器不剪空 map），删两行即可；③ kt 只认
-`api_key_env` 指定的环境变量，magpie 的 per-agent gateway key 写不进来，所以
-`magpie usage` 不会把请求记在 `kt` 名下；④ magpie 必须处于运行状态，否则 kt 全部
-请求都是 connection refused。
+- 插件管理独立的 `backends.magpie-kt` 和 `presets.magpie-kt.kt`，原有 `magpie`
+  服务商和手动添加的模型继续使用各自的配置。
+- KT 3 可以免密连接本机网关。网关要求认证或使用 KT 2.2 时，选好模型后用
+  `kt login magpie-kt` 单独保存网关密钥。插件不会把密钥写进模型配置。
+- 名称含 `flash` 的模型默认选 `high`，其他模型默认选 `medium`。模型没有该档时
+  省略默认值。可在 KT 里选择模型支持的其他档位，如 `magpie-kt/kt@reasoning=low`。
+- 断开后可能留下空的服务商分组 `presets.magpie-kt: {}`。KT 3 可以正常保存这种配置。

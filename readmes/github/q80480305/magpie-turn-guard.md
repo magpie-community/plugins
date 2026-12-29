@@ -28,7 +28,7 @@
 3. **按轮数压缩时有两种模式可选**
    - **锚点摘要压缩续跑 (`checkpoint`，默认推荐)**：当轮数超过 `maxTurns`（默认 `85` 轮）时，保留全部 `system`/`developer` 提示词与初始任务，把前 `55` 轮折叠为结构化交接摘要（完整保留全部用户中途补充指令、最新 `update_plan` / `goal` 状态、已改文件清单、子代理汇报与关键命令结果），并原样保留最近 `30+` 轮完整工具上下文与 `call_id` 配对。采用固定步长分段锚点，后续连续 55 轮前缀完全固定，最大化命中上游 Prompt Cache。
    - **轻量新会话交接 (`handoff`)**：快到上限时自动生成精简会话交接单、轮换 `prompt_cache_key` 会话缓存键，并仅携带最近 `12` 轮活跃工具链，等效无感开启新会话继续任务。
-4. **已卡死在 100 轮的旧会话可直接复活**：开启插件后，此前已经报 100 轮错误的会话直接点重试或发送“继续”即可自动折叠并恢复执行。
+4. **Pirten 的 100 次限制按服务端累计调用计算**。达到上限后需新建会话。下方客户端工具可在上限前接力。
 
 ## OpenMinds 的 32 万 token 上限
 
@@ -40,6 +40,24 @@
 
 ## Pirten 合规保护与官方交接方案
 
+### 在 Magpie 面板启用 Codex 自动续跑
+
+自动续跑读取交接轮次的推理强度，通过 Codex CLI 的 `--effort` 继承；缺失时使用客户端默认值。桌面草稿不设置强度。
+
+**授权预检**：选中 Pirten 并开启保护后，显式 pirten/ 模型的文本请求在路由前检查部分受限许可证、专有保密声明及版权与保留权利组合。命中时拒发整次请求（403），不改写版权声明。可能误报或漏报，无法覆盖路由别名、压缩端点、图片或已发送内容。先在本地核实商业训练及转许可权限，避免把依赖源码、网页原文或保密内容放入工具输出。参见 [Pirten 授权协议](https://free.pirten.com/contribute)。
+
+**桌面交接（macOS）** 勾选「交接时打开 Codex 桌面新对话」时，默认只预填草稿。再勾选「全自动」，插件会用原项目、供应商和模型执行一次 CLI 续跑，然后通过 [Codex 官方链接](https://developers.openai.com/codex/app/commands/) 打开已启动的会话，不需要点击发送。桌面打开失败不重发，实时同步与停止能力取决于客户端。仅适用于开启监听后的新交接。
+
+每个目录独立监听自己的 `HANDOFF.md`，续跑使用该项目原有的模型和工作目录。重复路径和指向同一目录的符号链接只启动一个监听器。旧版单路径配置可直接沿用。不同项目可并行续跑，仍受 Pirten 账号并发限制。同一目录的多个会话共用一个交接文件，请避免同时交接。
+
+首次使用时，在「百轮守护」打开总开关和 Pirten 保护，选中 `pirten`，填入一个或多个可信 Git 项目根目录的绝对路径，每行一个，勾选「启用 Pirten 交接监听」。等待自动保存，在 `magpie log` 确认「已开始监听 Pirten 交接」。需要本机 macOS 或 Linux、Python 3.9+ 和 Codex CLI。保持 Magpie 插件宿主运行即可。
+
+- 仅在原会话使用直连供应商 ID `pirten` 或 Magpie 明确的 `pirten/模型名` 时使用。聚合路由和其他别名无法确认目标，监听器会跳过。请在同一 Codex 配置环境运行。
+- 助手按规则写入包含目标、已完成、验证、下一步、约束的五节 `HANDOFF.md`，并以规则中的交接提示正常结束。监听器检查启动后的文件变更和当前项目的本地 Codex 会话记录。旧文件、中断、普通完成均不会启动续跑。请避免同一项目同时进行多个交接。
+- 插件宿主在缺少交接规则时将 Pirten 规则追加至项目 `AGENTS.md`，新开 Codex 会话加载。关闭开关会停止后续监听，项目规则保留。助手需在服务端上限前写好交接文件并正常结束。
+- 未勾选桌面模式时，后台用 `codex exec` 创建独立 CLI 会话，沿用项目、供应商和模型，使用 workspace-write 沙箱。需要审批时可用日志中的会话 ID 执行 `codex resume <会话ID>` 接手。每次有效交接仅启动一次，结束后继续等待下一份交接。
+- 监听器在本机核对 Codex 会话记录，保存项目锁及交接文件哈希。交接文件请排除隐私和凭据。旧版宿主或手动调试可在插件目录执行 `./ctl.sh pirten-auto --prompt-project`，此命令仅监听一次。
+
 遵循 Pirten 管理员提醒（不建议使用会自动折叠历史消息、改写请求体或篡改会话标识的第三方插件/中间件），**`v1.3.12` 已彻底移除旧版按调用轮换会话 ID、轮换边界历史折叠、质量提醒注入与 `sync-headers` 请求头覆写逻辑**。OpenMinds、OmniAi 及其他供应商的既有策略完全不受影响。
 
 当前插件对 `pirten` 仅保留合规、低侵入保护（均可在「Pirten 合规保护」卡片中独立开关）：
@@ -48,10 +66,10 @@
 2. **保护 Responses `compaction` 引用（Issue #6）**：任何 `/compact` 请求或 `input` 含 `type: "compaction"` 项的 Pirten 请求都会 100% 原样透传，避免破坏服务端 vault 引用。
 3. **敏感凭据与误复制历史引用脱敏（`pirtenRedactionEnabled`，默认开启）**：在发往 Pirten 的请求副本中清理常见 API Key、Token、数据库密码、PEM 私钥、代码/日志中残留的认证头（如 `Authorization`、`X-API-Key`，含空值与占位凭据）以及误复制进纯文本的 `pirten_ref:` 引用；同时保留 Magpie 原生占位符（`{{...}}`）与 JSON 64 位长整型精度，不触碰 `reasoning.encrypted_content`、二进制字段、实际 HTTP 认证头或本地文件。开启日志时仅记录脱敏类别和次数，不输出明文。规则不能替代凭据隔离，若仍报错请清理敏感内容或新开会话。
 4. **Responses 最大输出 65,535 tokens（`pirtenOutputLimitEnabled`，默认开启）**：仅对 `pirten` 的普通 Responses 请求设置 `max_output_tokens = 65535`；关闭后若无脱敏内容则请求体零改动。含 `compaction` 标记的请求、`/compact` 及非 Responses 协议均原样透传。
-5. **只读交接预警与一键安装官方客户端交接规则**：受 Magpie 网关中间件无本地文件写入权限及 Pirten 禁止改写请求体的双重要求，中间件本身**不会自动写入 `HANDOFF.md` 或改写历史**；开启日志时仅只读监测当前会话轮次与估算体积，在达到 Pirten 官方交接点（78 轮 / 180K tokens）以及插件自定义的临近上限预警点（92 轮 / 230K tokens）时于 `magpie log` 输出提示。配合 `./ctl.sh pirten-handoff --fix-config` 可一键将 Pirten 官方 6 条避坑与 78~80 轮 `HANDOFF.md` 交接规则（[`https://free.pirten.com/handoff`](https://free.pirten.com/handoff)）安全写入 `~/.codex/AGENTS.md` 与 `~/.codex/skills/session-handoff/SKILL.md`，并在 `~/.codex/config.toml` 顶层补齐 `approvals_reviewer = "user"`，由编程客户端助手按规则在本地落盘 `HANDOFF.md`（仅对 Pirten 会话生效，不影响其他供应商）。
+5. **只读交接预警与一键安装官方客户端交接规则**：受 Magpie 网关中间件无本地文件写入权限及 Pirten 禁止改写请求体的双重要求，中间件本身**不会自动写入 `HANDOFF.md` 或改写历史**；开启日志时仅只读监测当前会话轮次与估算体积，在达到 Pirten 官方交接点（78 轮 / 180K tokens）以及插件自定义的临近上限预警点（92 轮 / 230K tokens）时于 `magpie log` 输出提示。配合 `./ctl.sh pirten-handoff --fix-config` 可一键将 Pirten 官方 6 条避坑与 78~80 轮 `HANDOFF.md` 交接规则（[`https://free.pirten.com/handoff`](https://free.pirten.com/handoff)）安全写入 `~/.codex/AGENTS.md` 与 `~/.codex/skills/session-handoff/SKILL.md`，并在 `~/.codex/config.toml` 顶层补齐 `approvals_reviewer = "user"`，由编程客户端助手按规则在本地落盘 `HANDOFF.md`（规则限定 Pirten，顶层审批设置全局生效）。
 
 ```bash
-# 一键安装 Pirten 官方 78~80 轮 HANDOFF.md 交接规则并补齐 approvals_reviewer = "user"
+# 安装规则并设置 Codex 全局审批人，影响此配置下所有供应商。只安装规则可省略 --fix-config
 ./ctl.sh pirten-handoff --fix-config
 
 # 仅检查本地客户端是否已配置官方交接规则（只读）
@@ -59,7 +77,7 @@
 ```
 
 > **Pirten 合格率与官方交接建议**：
-> 1. Pirten 服务端硬限制单会话累计 **100 次调用**与 **250K 输入上下文**，且严禁插件篡改会话标识或折叠历史；**官方唯一合规防撞顶方案**是在客户端配置 [`https://free.pirten.com/handoff`](https://free.pirten.com/handoff) 规则，在 **78~80 轮**或 **180K~200K tokens** 时由客户端助手按规则写入 `HANDOFF.md` 并提示开新会话继续（插件中间件仅做 `magpie log` 只读预警，不写本地文件；新会话首句发送：`请先阅读项目根目录的 HANDOFF.md，核对当前代码与进度后，直接从「下一步」继续完成剩余任务。`）。
+> 1. Pirten 服务端硬限制单会话累计 **100 次调用**与 **250K 输入上下文**，且严禁插件篡改会话标识或折叠历史；**官方交接建议**是在客户端配置 [`https://free.pirten.com/handoff`](https://free.pirten.com/handoff) 规则，在 **78~80 轮**或 **180K~200K tokens** 时由客户端助手按规则写入 `HANDOFF.md` 并提示开新会话继续（插件中间件仅做 `magpie log` 只读预警，不写本地文件；新会话首句发送：`请先阅读项目根目录的 HANDOFF.md，核对当前代码与进度后，直接从「下一步」继续完成剩余任务。`）。
 > 2. 每个独立会话在同一窗口完成端到端开发与验证，满足 **15–100 轮助手/工具回复**、**≥2 轮真实用户互动**并等待回复完整结束。并行使用子代理时各自负责独立模块，不要重复派发同一任务或相同提示词。
 > 3. 遇到额度提示或 `429` 时先查看 `/usage` 并稍等后重试；若持续每次立即 `429`，停止连续重试并保存报错截图供 Pirten 排查。
 > 4. Pirten 仅支持 OpenAI Responses 协议（`/v1/responses`）与纯文本，不支持图片输入；图片任务请改用支持图片的供应商。关闭客户端自动压缩且不要对 Pirten 使用 `/compact`。
@@ -99,7 +117,7 @@ magpie plugin add ./magpie-turn-guard
 - **从旧仓库名迁移**：仓库已从 `q80480305/xingchi-turn-guard` 更名为 `q80480305/magpie-turn-guard`。GitHub 会自动重定向旧地址；如需彻底切换为新标识，可在 Magpie 移除旧条目后执行 `magpie plugin add github:q80480305/magpie-turn-guard`。
 - **从 ZIP 或本地目录安装**时，请下载新包并替换原目录中的插件文件。固定到特定提交的安装也不会跟随默认分支更新。
 - **自动审查与短后台请求**：插件只能改写送往供应商的单次请求，不能把 Codex 自动审查/回顾或其他后台请求合并为用户会话，也不能让服务端把它们重新分类。群里有人提到自动回顾出现「用户 2 轮、助手 0 轮」记录，但我们未看到管理员对这一具体来源的答复，不能断定一定由自动回顾造成。若 Magpie/Codex 将这类独立请求路由至 Pirten，它们仍可能成为独立短会话；请检查相应的审查/子代理模型路由，必要时改走其他供应商。不要让插件伪造轮次或静默丢弃请求。
-- **桌面端界面刷新说明**：Magpie 后端会立即热加载修改后的中间件代码，但桌面端对已打开过的插件页会保留 `<iframe>` 缓存（离开页面 10 分钟后才会自动卸载）。本地更新文件后若左侧「百轮守护」页仍显示旧界面，在 **扩展 › 插件** 把「百轮守护」先关再开（约 2 秒，不断网关），即可立刻看到标题旁的新版本号（如 `v1.4.0`）与最新界面。
+- **桌面端界面刷新说明**：Magpie 后端会立即热加载修改后的中间件代码，但桌面端对已打开过的插件页会保留 `<iframe>` 缓存（离开页面 10 分钟后才会自动卸载）。本地更新文件后若左侧「百轮守护」页仍显示旧界面，在 **扩展 › 插件** 把「百轮守护」先关再开（约 2 秒，不断网关），即可立刻看到标题旁的新版本号（如 `v1.4.3`）与最新界面。
 
 详见 [Magpie 插件更新说明](https://usemagpie.ai/docs/zh/plugins)。
 

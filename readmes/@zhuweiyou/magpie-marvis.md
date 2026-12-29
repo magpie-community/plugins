@@ -32,16 +32,6 @@ magpie provider on marvis
 
 ## 提供的模型
 
-> [!IMPORTANT]
-> **模型实际对应关系与上下文上限**
->
-> - `deepseek-v4-flash-official` 实际是 `deepseek-v4.1-flash-1214`
-> - `deepseek-v4.1-flash-official` 实际是 `deepseek-v4.1-flash-1017`
->
-> 若用最新版插件时遇到 429（限流 / 风控），请把你的 Agent 上下文上限调到 **500K**（实测稳定）；上下文到 900K+ 时会触发 429。
->
-> 插件不再使用基于时间的长冷却，改为设备级请求闸门（同设备 2 并发、5 秒 2 个发起点，其余排队），避免上游已恢复后仍被本地锁死。
-
 模型列表（模型列表里以 `marvis/` 开头，模型名就是上游 `api.id`）：
 
 - `deepseek-v4.1-flash-external`
@@ -61,6 +51,14 @@ magpie provider on marvis
 - `browser-auto`
 - `app-auto`
 - `marvis-image`（文生图，在 magpie 的「生图模型」里用，不走对话）
+
+> [!IMPORTANT]
+> **模型对应关系与不可用时的处理**
+>
+> - `deepseek-v4-flash-official` 实际是 `deepseek-v4.1-flash-1214`
+> - `deepseek-v4.1-flash-official` 实际是 `deepseek-v4.1-flash-1017`
+>
+> 若用最新版插件时不可用，尝试在供应商设置里打开 **「总是注入官方 system」**（`official_system_always`）。
 
 ## 文生图
 
@@ -89,8 +87,3 @@ curl -s http://127.0.0.1:3425/v1/images/generations \
 - `n` 最多 4（逐个排队生成，时间翻倍）
 - 不支持 `/images/edits`（返回 400）；Magpie Image 的 `reference_images` 编辑/合成也不可用
 - 在对话里选 `marvis-image` 会返回本地 404（提示去「生图模型」里选）
-
-## 常见问题
-
-- **`429 risk_blocked`（4100404）**：上游设备级风控拦截，不是登录失效。插件不再做基于时间的长冷却，只保留设备级请求闸门（同一设备 2 并发、5 秒内最多 2 个发起点，超出的排队等待），撞到风控后 fail-fast，交回宿主换号或稍后重试；别连续重试，建议在供应商设置里把每分钟请求数（maxRPM）设为 20 左右。
-- **登录过期**：重新走一遍「添加账号」的登录方式。

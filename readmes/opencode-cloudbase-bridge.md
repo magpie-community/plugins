@@ -8,6 +8,8 @@
 </p>
 <p align="center">👋 作者 <b>DaBin</b>，欢迎在 X（推特）关注我，第一时间获取插件更新，也欢迎交流和反馈！</p>
 
+<p align="center">⭐ If it helps you, please <a href="https://github.com/DaBinBinah/cloudbase-bridge"><b>star it on GitHub</b></a>. 觉得好用，请到 GitHub 点个 Star（页面右上角的五角星）！</p>
+
 <p align="center">[English](README.md) | [简体中文](README.zh-CN.md) · **GitHub**: [DaBinBinah/cloudbase-bridge](https://github.com/DaBinBinah/cloudbase-bridge)</p>
 
 In one sentence: use Tencent CloudBase models inside [Magpie](https://usemagpie.ai).
@@ -60,7 +62,7 @@ The general text models in the [official list](https://docs.cloudbase.net/ai/ava
 
 To find out, the plugin sends each model a request without any content. CloudBase checks the switch and answers without generating anything.
 
-Thinking levels (optional) follow the official documentation, for example Off, Low and High for `hy4-flash` and `hy4`. If you choose none, the model uses its own default.
+**Thinking is off by default**, so Hunyuan and DeepSeek answer directly. In testing the same question took `hy4` about 3 s instead of 14–15 s, and `hy4-flash` about 1.4 s instead of 4 s, with far fewer output tokens. For hard problems, turn on **Let models think** in the plugin panel and refresh the model list; the thinking levels then appear. GLM, `kimi-k3` and Step cannot turn thinking off, and for the remaining models the plugin sends no thinking setting.
 
 **Roughly how many tokens are 40,000 points?**
 
@@ -85,7 +87,7 @@ More fixes are in [`docs/troubleshooting.md`](https://github.com/DaBinBinah/clou
 
 ## Good to know
 
-- The personal plan ran one request at a time in testing, so parallel agents wait in line;
+- Up to 3 requests run at once; further ones wait in line. The personal plan was not rate-limited at that number in testing, with conversations of about 30,000 tokens;
 - agent loops resend the whole conversation at every step and use points quickly. Compact long conversations;
 - the account card in Magpie shows the resource points used in this billing cycle, when they reset, and when the plan ends. The figures come from Tencent Cloud billing and can lag, so the console has the final word; the international region is not supported yet. To read them, the plugin trades the API Key for a temporary credential of about 30 minutes, uses it only for queries, and never saves it;
 - image input works where the model supports it, up to about 13 MB per request; video and files are not forwarded;
@@ -98,7 +100,8 @@ Set them with `magpie plugin options opencode-cloudbase-bridge '{"option": value
 | Option | What it does | Default |
 | --- | --- | --- |
 | `rate_limit_fallback` | after two 429s on `hy4`, retry on the cheaper `hy4-flash`; never the other way round. Also a switch in the plugin panel | on |
-| `maxConcurrency` | requests running at once. Keep 1 on the personal plan | 1 |
+| `thinking` | let Hunyuan and DeepSeek think before answering: slower, more points. Also a switch in the plugin panel | off |
+| `maxConcurrency` | requests running at once, 1–10. Lower it if you are rate-limited often | 3 |
 | `timeoutMs` | how long nothing may arrive before a request times out. A long reply that keeps arriving is not cut off | 150000 |
 | `queueTimeoutMs` | how long a request may wait in line; `0` means no limit | 90000 |
 | `historyImages` | how many of the agent's own screenshots stay in the history; images you attach are always kept; `0` keeps all | 2 |
