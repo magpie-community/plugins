@@ -15,16 +15,24 @@ SenseNova（商汤日日新）**Token Plan** 的积分额度与模型，接进 O
 
 | 方式 | 做什么 | 需要 |
 |---|---|---|
-| **浏览器登录（会创建 API Key），首选** | 起一个一次性 Chromium 窗口，在窗口里登录控制台（密码、短信码或扫码均可）。插件在 OAuth 回调落地时截住 `code`，随后复用或创建本账号的 Token Plan API Key | 有 Edge、Chrome、Chromium、Brave 或 Thorium 的桌面环境（标准安装位置，Windows 上还会认其中被设为默认浏览器的那个，装在哪都行；装了两个及以上时先问用哪个；也可以在插件选项 `browser` 里填浏览器的可执行文件或所在文件夹，填了就只用它） |
-| **账号密码** | 控制台自己的 OIDC 授权码流，密码在本机封成 JWE 后才离开，明文不上网、不落盘。可同时粘贴一个已有的 API Key | 无（无头可用） |
-| **仅 API Key** | 只用粘贴的 key 服务模型；额度不可见 | 一个 API Key |
+| **浏览器登录（看额度；留空新建 Key，粘贴则复用），首选** | 起一个一次性 Chromium 窗口，在窗口里登录控制台（密码、短信码或扫码均可）。插件在 OAuth 回调落地时截住 `code`；可粘贴已有 API Key 直接复用，留空则新建 `magpie-*` API Key（控制台列表当前返回脱敏值，留空无法自动复用旧 Key） | 有 Edge、Chrome、Chromium、Brave 或 Thorium 的桌面环境（标准安装位置，Windows 上还会认其中被设为默认浏览器的那个，装在哪都行；装了两个及以上时先问用哪个；也可以在插件选项 `browser` 里填浏览器的可执行文件或所在文件夹，填了就只用它） |
+| **账号密码登录（无头环境备用，不保存密码）** | 控制台自己的 OIDC 授权码流，密码在本机封成 JWE 后才离开，明文不上网、不落盘。可同时粘贴一个已有的 API Key | 无（无头可用） |
+| **仅 API Key（长期可用；不显示额度）** | 只用粘贴的 key 服务模型；不受控制台约 2.3 天会话上限影响，额度不可见 | 一个 API Key |
 
 账号密码登录必须拿到控制台的 `refresh_token`：服务端不返回时登录会直接失败，
 不会再留下一个 access token 过期后读不到额度、也永远续不了期的账号。控制台用
 401 或 403 拒绝过期会话，额度读取在两者上都会续期一次。
 
-会话真的结束（平台不再接受这个登录态）时，插件会说明是什么结束的、该怎么做：
-插件从不保存密码，所以不能自己重新登录；浏览器登录会用保存的会话静默续期。
+**平台会话寿命与解耦**：商汤对单次控制台 OAuth 会话（无论浏览器登录还是账号密码登录，
+共用同一套 `client_id=nova` 会话）存在约 **54–58 小时（~2.3 天）** 的绝对上限；
+浏览器登录保存的 `oauth2_authentication_session` cookie 有效期为 **3 小时**。
+插件从不保存密码，因此超过平台上限后无法自动续期额度会话。
+**但模型调用走的是长期有效的 API Key，不受 OAuth 会话过期影响**：只要账号里已有
+`apiKey`，额度会话返回 `invalid_grant` 后，插件会返回 `signIn: "kept"`（而非
+`expired`），账号保持在线、不降级路由、也不再重复打刷新接口或弹出无头浏览器；
+只在额度卡片提示重新登录恢复额度查看。没有 `apiKey` 的纯 OAuth 账号仍会标记过期。
+重新登录时可直接粘贴已有 API Key 复用，避免重复新建 Key（控制台列表接口当前返回带 `*` 脱敏的 `api_key`，留空无法自动取回旧明文，会新建一个 Key；如需限制旧 Key 数量可开启下方的 **Prune old magpie API keys**）。
+此外，账号已有可用 `apiKey` 且收到 `invalid_grant` 时，插件不再于冷启动时拉起无头浏览器兜底，直接静默并等待下次手动登录。
 
 设置 `SENSENOVA_BROWSER_CDP` 后，浏览器登录改为连接这个专用 Chromium
 （`http(s)://` 或 `ws(s)://`，不能带用户名密码），不再启动本机浏览器。
@@ -65,7 +73,7 @@ Flash-Lite。
 ## 模型
 
 模型列表是**账号目录 ∩ 计划覆盖**：计划不覆盖的模型（平台会回 403）不会列出。
-目录请求返回 403 时保留已声明的模型（401 才算登录失效、清空）。DeepSeek 系列的输出上限用实测值（393,216 / 384,000，2026-10-29 在真实账号上
+目录请求返回 403 时保留已声明的模型（401 才算登录失效、清空）。`deepseek-flash` 的输出上限用实测值（393,216，2026-10-29 在真实账号上
 测到），而不是目录里偏保守的 `max_output_length`。没有 API Key 的账号不列
 模型；被平台拒绝的 key 也不列。官方文档逐个写明档位的模型给文档里的档位
 （`sensenova-6.9-flash` none/low/high/max，`sensenova-6.8-flash-lite` none/low/medium/high/max，`sensenova-6.8-flash` none/low/high/max，`deepseek-flash`
@@ -143,9 +151,22 @@ server returns none the sign-in fails outright, so no account is saved that
 reads credits for three hours and then can never renew. The console refuses an
 expired session with 401 or 403; a credit read renews once on either.
 
-When the session really ends (the platform no longer accepts it), the plugin
-says what ended it and what to do: it keeps no password, so it cannot sign in
-by itself; the browser sign-in renews itself from the session it saved.
+When the console OAuth session ends, **models keep running as long as the account
+holds an API key**: SenseNova caps a console OAuth session (`client_id=nova`,
+shared by both browser and password sign-in) at roughly **54–58 hours (~2.3 days)**
+regardless of how often the refresh token rotates, and the saved
+`oauth2_authentication_session` cookie lasts **3 hours**. The plugin keeps no
+password, so it cannot renew past that server-side cap. When `invalid_grant`
+happens on an account that has a usable API key, `usage` answers `signIn: "kept"`
+and `refresh` stays silent (no retry loop, no headless popup) so the account is
+not marked lapsed or demoted in routing; only the credit card asks to sign in
+again. Accounts without an API key are still marked `signIn: "expired"`.
+Browser sign-in now accepts an optional existing `sk-...` API key to reuse it
+without creating a new key (the console's list endpoint currently returns masked
+`api_key` values containing `*`, so leaving the field empty cannot recover an
+old plaintext key and creates a new one; enable `prune_old_keys` to cap old
+`magpie-*` keys). On `invalid_grant`, accounts with a usable API key also skip
+local headless browser recovery so restarts do not spawn timed-out browsers.
 
 `SENSENOVA_BROWSER_CDP` switches browser sign-in to that dedicated Chromium
 (`http(s)://` or `ws(s)://`, no credentials in the URL) and never launches a
