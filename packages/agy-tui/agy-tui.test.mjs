@@ -5226,6 +5226,30 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  // plugins#3041: the body magpie re-encodes sorts the keys of the history's
+  // image parts too; the parked agy still takes the result
+  test("a call's result whose history has an image with keys in another order goes on in the parked agy (#3041)", async () => {
+    const history = [{ role: "user", content: [
+      { type: "text", text: "read a.txt for me" },
+      { type: "image_url", image_url: { url: pngURL, detail: "high" } },
+    ] }]
+    await withCall(async () => {
+      const first = (await (await call({ messages: history })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      delete process.env.FAKE_TUI_CALL
+      const keyOrder = (v) => Array.isArray(v) ? v.map(keyOrder) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, keyOrder(v[k])])) : v
+      const messages = [...history, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }]
+      const res = await call(keyOrder({ tools: [READ], messages }))
+      expect(res.status).toBe(200)
+      const second = (await res.json()).choices[0]
+      expect(second.finish_reason).toBe("stop")
+      expect(second.message.content).toBe("the fake's answer after the tool")
+      expect(JSON.parse(fs.readFileSync(record + ".result", "utf8"))).toEqual({ id: "call_fake1", content: "hello from a.txt", isError: false })
+      expect(JSON.parse(fs.readFileSync(record, "utf8")).dir).toBe(r.dir)
+    })
+  }, 30_000)
+
   test("a tool result with video is replayed when the waiting MCP call cannot carry it", async () => {
     await withCall(async () => {
       const first = (await (await call({ messages: asked })).json()).choices[0]

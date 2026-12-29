@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { fitOf } from "./index.mjs"
+import { chatKey, fitOf, parkedPrefixMatches } from "./index.mjs"
 import { mcpToolsOf } from "./tools.mjs"
 
 // plugins#3041: the same tools, once as the client wrote them and once with
@@ -43,4 +43,86 @@ test("fitOf keeps an array's order inside a schema apart", () => {
   const two = structuredClone(one)
   two.tools[0].function.parameters.required = ["b", "a"]
   expect(fitOf("m", mcpToolsOf(two))).not.toBe(fitOf("m", mcpToolsOf(one)))
+})
+
+// contentKey and argsKey: the same re-encoding also changes the key order of
+// image parts and other non-text content in the chat's history (plugins#3041)
+const nextCall = [
+  { role: "assistant", content: "", tool_calls: [{ id: "call_2", type: "function", function: { name: "bash", arguments: "{}" } }] },
+  { role: "tool", tool_call_id: "call_2", content: "done" },
+]
+const imageChat = (url = "data:image/png;base64,AAAA", detail = "high") => [
+  { role: "system", content: "be helpful" },
+  { role: "user", content: [
+    { type: "text", text: "inspect screenshot" },
+    { type: "image_url", image_url: { url, detail }, cache_control: { type: "ephemeral" } },
+    { type: "file", file: { filename: "notes.txt", file_data: "data:text/plain;base64,AAAA" } },
+  ] },
+]
+
+test("image and other non-text parts match whatever order their keys came in (#3041)", () => {
+  const before = imageChat()
+  const after = sorted(before)
+  expect(JSON.stringify(after)).not.toBe(JSON.stringify(before))
+  expect(chatKey(after)).toBe(chatKey(before))
+  expect(parkedPrefixMatches(before, [...after, ...nextCall])).toBe(true)
+
+  // another image, another detail or parts in another order are still a change
+  expect(chatKey(sorted(imageChat("data:image/png;base64,BBBB")))).not.toBe(chatKey(before))
+  expect(parkedPrefixMatches(before, [...sorted(imageChat("data:image/png;base64,BBBB")), ...nextCall])).toBe(false)
+  expect(chatKey(imageChat(undefined, "low"))).not.toBe(chatKey(before))
+  const reversed = structuredClone(before)
+  reversed[1].content.reverse()
+  expect(chatKey(reversed)).not.toBe(chatKey(before))
+})
+
+test("object content matches whatever order its keys came in (#3041)", () => {
+  const before = [{ role: "user", content: { type: "image_url", image_url: { url: "data:image/png;base64,AAAA", detail: "high" }, extra: undefined } }]
+  const after = [{ role: "user", content: { image_url: { detail: "high", url: "data:image/png;base64,AAAA" }, type: "image_url" } }]
+  expect(chatKey(after)).toBe(chatKey(before))
+  expect(parkedPrefixMatches(before, [...after, ...nextCall])).toBe(true)
+  const changed = structuredClone(after)
+  changed[0].content.image_url.detail = "low"
+  expect(chatKey(changed)).not.toBe(chatKey(before))
+  expect(parkedPrefixMatches(before, [...changed, ...nextCall])).toBe(false)
+
+  const scalar = (content) => chatKey([{ role: "user", content }])
+  expect(scalar(null)).toBe(scalar(""))
+  expect(scalar({ a: 1 })).not.toBe(scalar({ a: "1" }))
+  expect(scalar({ a: null })).not.toBe(scalar({ a: false }))
+})
+
+test("tool call arguments match whatever order their keys came in (#3041)", () => {
+  const chat = (args) => [
+    { role: "user", content: "read a.ts" },
+    { role: "assistant", content: "", tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: args } }] },
+    { role: "tool", tool_call_id: "call_1", content: "ok" },
+  ]
+  const before = chat('{"path":"a.ts","options":{"limit":10,"lines":[1,2]}}')
+  const after = chat('{"options":{"lines":[1,2],"limit":10},"path":"a.ts"}')
+  expect(chatKey(after)).toBe(chatKey(before))
+  expect(parkedPrefixMatches(before, [...sorted(after), ...nextCall])).toBe(true)
+
+  for (const changed of [
+    '{"options":{"lines":[1,2],"limit":11},"path":"a.ts"}',
+    '{"options":{"lines":[2,1],"limit":10},"path":"a.ts"}',
+    '{"options":{"lines":[1,2],"limit":10},"path":"b.ts"}',
+  ]) {
+    expect(chatKey(chat(changed))).not.toBe(chatKey(before))
+    expect(parkedPrefixMatches(before, [...chat(changed), ...nextCall])).toBe(false)
+  }
+
+  // arguments that aren't JSON are still compared as written
+  expect(chatKey(chat("not json"))).toBe(chatKey(chat("not json")))
+  expect(chatKey(chat("not json"))).not.toBe(chatKey(chat("other text")))
+  // an own __proto__ key stays a key
+  expect(chatKey(chat('{"b":1,"__proto__":{"x":1}}'))).toBe(chatKey(chat('{"__proto__":{"x":1},"b":1}')))
+  expect(chatKey(chat('{"__proto__":{"x":1},"b":1}'))).not.toBe(chatKey(chat('{"b":1}')))
+})
+
+test("fitOf serializes empty and primitive values as JSON does", () => {
+  expect(fitOf("m", [{ name: "a", description: undefined }])).toBe(fitOf("m", [{ name: "a" }]))
+  expect(fitOf("m", [{ enum: ["a", undefined, null, 1, true, false] }])).toBe(fitOf("m", [{ enum: ["a", null, null, 1, true, false] }]))
+  expect(fitOf("m", [{ enum: ["a", null] }])).not.toBe(fitOf("m", [{ enum: [null, "a"] }]))
+  expect(fitOf("m", [{ a: null }])).not.toBe(fitOf("m", [{ a: 0 }]))
 })
