@@ -10,10 +10,10 @@
 //   config()         → the provider, its package, base URL and models
 //   provider.models  → the signed-in account's own model list
 //   auth.loader      → each request's base URL, key, headers and fetch
+//   chat.headers     → each request's session headers (via session http.request)
 //
-// What 2.x has no place for is left out: chat.headers and chat.params
-// (2.x's sdk hook doesn't carry the session), magpie's usage and checkin,
-// tools and events.
+// What 2.x has no place for is left out: chat.params, magpie's usage and
+// checkin, tools and events.
 //
 // scripts/opencode2.mjs is the one copy that is edited. Every package that
 // has it carries the same bytes as packages/<name>/opencode2.mjs, and
@@ -500,6 +500,28 @@ async function setupPlugin(ctx, fn, live) {
       { providerID: id },
     )
   }
+
+  // chat.headers: forward per-request headers (e.g. session id for prompt
+  // cache affinity / checkpoint resume) via 2.x's session http.request hook
+  if (typeof hooks["chat.headers"] === "function" && typeof ctx.session?.hook === "function")
+    for (const id of new Set([...listed, ...own]))
+      await ctx.session.hook(
+        "http.request",
+        async (evt) => {
+          const output = { headers: {} }
+          await hooks["chat.headers"](
+            {
+              sessionID: evt.sessionID,
+              agent: evt.agent,
+              model: { ...(evt.model ?? {}), providerID: evt.model?.providerID ?? id },
+              provider: { info: { id } },
+            },
+            output,
+          )
+          for (const [k, v] of Object.entries(strings(output.headers))) evt.request.headers.set(k, v)
+        },
+        { providerID: id },
+      )
 
   // refresh reads the account's own list after a sign-in or a switch
   const listID = hooks.provider?.id ? String(hooks.provider.id) : undefined

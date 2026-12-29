@@ -62,6 +62,7 @@ function fakeContext() {
     },
     model: { reload: async () => void reloads.model++ },
     aisdk: { hook: async (name, fn, filter) => hooks.push({ name, fn, filter }) },
+    session: { hook: async (name, fn, filter) => hooks.push({ name, fn, filter }) },
     storage: { get: async (k) => storage.get(k), set: async (k, v) => void storage.set(k, v) },
     event: {
       async *subscribe() {
@@ -446,5 +447,17 @@ test("an account whose list was never read gets the bundled list when its read f
   f.emit({ type: "credential.switched", data: { integrationID: "ws", credentialID: "cred_c" } })
   await until(() => f.reloads.model === 2)
   expect(f.providers()[0].models.map((m) => m.name)).toEqual(["M1", "M2", "M3"])
+  stop()
+})
+
+test("chat.headers forwards session headers via session http.request hook", async () => {
+  const { setup } = await import(join(packages, "cursor", "opencode2.mjs"))
+  const f = fakeContext()
+  const stop = await setup(f.ctx)
+  const hook = f.hooks.find((h) => h.name === "http.request" && h.filter?.providerID === "cursor")
+  expect(hook).toBeDefined()
+  const req = new Request("https://api2.cursor.sh/v1/chat/completions", { method: "POST" })
+  await hook.fn({ sessionID: "ses_abc123", model: { id: "auto-smart-intelligence" }, request: req })
+  expect(req.headers.get("x-magpie-cursor-session")).toBe("ses_abc123")
   stop()
 })
