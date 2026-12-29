@@ -286,7 +286,7 @@ function fitV5(messages, sees, imageIds, tools) {
 // v5Request builds the sealed v5/generate request for the chat req asked of
 // model (the config name, never its -max id) by account a. null when the
 // conversation has nothing to ask. imageIds are v5Images' ids.
-export function v5Request(req, a, site, model, { effort = "", sees = true, imageIds = null, log = null, fn = "", enterprise = null } = {}) {
+export function v5Request(req, a, site, model, { effort = "", sees = true, imageIds = null, log = null, fn = "", host = "", enterprise = null } = {}) {
   const tools = declaredTools(req)
   const asked = fitV5(req?.messages, sees, imageIds, tools)
   const base = wholeOf(asked)
@@ -373,10 +373,13 @@ export function v5Request(req, a, site, model, { effort = "", sees = true, image
     cap.mcp_tools = []
   }
   const sealed = sealV5(JSON.stringify(t))
-  const host = String(enterprise?.host || site.hosts.billing).replace(/\/+$/, "")
+  // a preset is asked on the host the caller names (a seat that chats on its
+  // console asks its presets there, billing the seat pool; the billing host
+  // is the fallback), else v5's own
+  const h5 = String((enterprise ? enterprise.host : host) || site.hosts.billing).replace(/\/+$/, "")
   return {
-    host,
-    url: host + V5_PATH,
+    host: h5,
+    url: h5 + V5_PATH,
     headers: v5Headers(a, site, sealed),
     body: sealed.body,
     obj: t,
