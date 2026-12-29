@@ -13,7 +13,7 @@ import { createDecipheriv, createHash, generateKeyPairSync, randomBytes, randomU
 import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { flatten, offeredOf, seal, uploadImage, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
-import { v5Events, v5Images, v5Request, v5Status } from "./v5bridge.mjs"
+import { V5Text, v5Events, v5Images, v5Request, v5Status } from "./v5bridge.mjs"
 import { createServer, STATUS_CODES } from "node:http"
 import { homedir, release, version as osVersion } from "node:os"
 import { dirname, join } from "node:path"
@@ -4539,13 +4539,27 @@ class Thoughts {
 // parts turns Trae's events into what the answer is made of: text,
 // reasoning, tool calls, the token counts, the finish, or an error. tools
 // are the request's, a call to one named otherwise going on under its name.
-async function* parts(events, tools = []) {
-  const tt = new TextTools(tools)
+// v5text, on a v5 turn, takes the calls the text holds to Trae's own tools,
+// which no client is to see (V5Text).
+async function* parts(events, tools = [], v5text = null) {
+  const reader = () => new TextTools(v5text ? v5text.offered : tools)
+  let tt = reader()
   const nc = new NativeCalls()
   const th = new Thoughts()
   const call = (c) => {
     const name = toolNamed(c.name, tools)
     return { call: { ...c, name, arguments: unwrapped(c.arguments, name, tools) } }
+  }
+  const read = function* (r, end = false) {
+    const t = r.reasoning && th.add(r.reasoning)
+    if (t) yield { reasoning: t }
+    const said = v5text ? v5text.read(r.text, end) : { text: r.text, calls: [] }
+    if (said.text) yield { text: said.text }
+    for (const c of [...said.calls, ...r.calls]) {
+      const got = v5text ? v5text.take(c) : c
+      if (got) yield call({ ...got, id: callId() })
+    }
+    if (r.error) yield { error: r.error, code: null }
   }
   let finish = ""
   // with MAGPIE_TRAE_DEBUG, what Trae sent that nothing here reads: the
@@ -4559,6 +4573,15 @@ async function* parts(events, tools = []) {
       const name = eventName(event)
       const d = data && typeof data === "object" ? data : {}
       if (data === "[DONE]") break
+      // a round of the turn is over: what its text still held back is
+      // read before v5Events decides whether to ask for another
+      if (name === "v5_round") {
+        const r = tt.push("", true)
+        yield* read(r, true)
+        if (r.error) return
+        tt = reader()
+        continue
+      }
       if (unread) {
         if (!ANSWER.has(name) && !["error", "token_usage", "done", "response_done", "stream_done"].includes(name)) note(`event:${name}`, JSON.stringify(data ?? "").length)
         else if (ANSWER.has(name)) {
@@ -4601,14 +4624,8 @@ async function* parts(events, tools = []) {
       if (/^(Building prompt:|Completed building prompt)/.test(text)) text = ""
       if (text) {
         const r = tt.push(text)
-        const t = r.reasoning && th.add(r.reasoning)
-        if (t) yield { reasoning: t }
-        if (r.text) yield { text: r.text }
-        for (const c of r.calls) yield call({ ...c, id: callId() })
-        if (r.error) {
-          yield { error: r.error, code: null }
-          return
-        }
+        yield* read(r)
+        if (r.error) return
       }
       for (const tc of Array.isArray(d.tool_calls) ? d.tool_calls : []) nc.push(tc)
       const u = tokensOf(d.usage)
@@ -4616,14 +4633,8 @@ async function* parts(events, tools = []) {
       finish = finishOf(d) || finish
     }
     const r = tt.push("", true)
-    const t = r.reasoning && th.add(r.reasoning)
-    if (t) yield { reasoning: t }
-    if (r.text) yield { text: r.text }
-    for (const c of r.calls) yield call({ ...c, id: callId() })
-    if (r.error) {
-      yield { error: r.error, code: null }
-      return
-    }
+    yield* read(r, true)
+    if (r.error) return
     for (const c of nc.take(tools)) yield call(c)
     if (finish) yield { finish }
   } finally {
@@ -6821,6 +6832,11 @@ const makePlugin = (site) => async ({ client }) => {
                   body: JSON.stringify(sent),
                   signal: ac.signal,
                 }, { signal: ac.signal, note: rid, open: (body) => parts(sse(body), Array.isArray(req.tools) ? req.tools : []) })
+                const v5Parts = (body, v5, asked = req) => {
+                  const tools = Array.isArray(req.tools) ? req.tools : []
+                  const text = new V5Text({ tools, tool_choice: asked?.tool_choice })
+                  return parts(v5Events(body, { dev, site, v5, req: asked, tools, text, signal: ac.signal, log: v5say }), tools, text)
+                }
                 let v5on = !!v5
                 let ask = v5
                   ? await askTrae(v5.url, {
@@ -6828,7 +6844,7 @@ const makePlugin = (site) => async ({ client }) => {
                       headers: v5.headers,
                       body: v5.body,
                       signal: ac.signal,
-                    }, { signal: ac.signal, note: rid, open: (body) => parts(v5Events(body, { dev, site, v5, req, tools: Array.isArray(req.tools) ? req.tools : [], signal: ac.signal, log: v5say }), Array.isArray(req.tools) ? req.tools : []) })
+                    }, { signal: ac.signal, note: rid, open: (body) => v5Parts(body, v5) })
                   : await askV3()
                 // a continuation the server no longer takes (its context or
                 // history expired, or was dropped): ask again with the whole
@@ -6841,7 +6857,7 @@ const makePlugin = (site) => async ({ client }) => {
                     headers: v5.fresh.headers,
                     body: v5.fresh.body,
                     signal: ac.signal,
-                  }, { signal: ac.signal, note: rid, open: (body) => parts(v5Events(body, { dev, site, v5: whole5, req, tools: Array.isArray(req.tools) ? req.tools : [], signal: ac.signal, log: v5say }), Array.isArray(req.tools) ? req.tools : []) })
+                  }, { signal: ac.signal, note: rid, open: (body) => v5Parts(body, whole5) })
                 }
                 // a host without the v5 endpoint (a service that predates it,
                 // the tests' fake) answers 404: its v3 chat still answers
@@ -6991,7 +7007,7 @@ const makePlugin = (site) => async ({ client }) => {
                     return null
                   }
                   const p = v5more
-                    ? parts(v5Events(r.body, { dev, site, v5: v5again, req: again, tools: Array.isArray(req.tools) ? req.tools : [], signal: ac.signal, log: v5say }), Array.isArray(req.tools) ? req.tools : [])
+                    ? v5Parts(r.body, v5again, again)
                     : parts(sse(r.body), Array.isArray(req.tools) ? req.tools : [])
                   return traeDebug() ? debugEnd(id, p, body.max_tokens || 0, cut) : p
                 }

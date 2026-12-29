@@ -607,6 +607,158 @@ function toolSearchText(names, tools) {
   return `Found ${items.length} tool(s). Use DeferExecuteTool to invoke them.\n\n` + items.join("\n\n")
 }
 
+// searchedNames are the tools a ToolSearch call asks about
+function searchedNames(a) {
+  return Array.isArray(a.tool_names) ? a.tool_names : Array.isArray(a.names) ? a.names : a.tool_name ? [a.tool_name] : a.query ? [a.query] : []
+}
+
+// deferred is the call a DeferExecuteTool makes: the client's tool it
+// names, or that name itself when the client has none like it
+function deferred(args, tools) {
+  const tn = String(args.toolName ?? args.tool_name ?? args.name ?? "").trim()
+  let params = args.params ?? args.arguments ?? args.input ?? args.args ?? {}
+  if (typeof params === "string") { try { params = JSON.parse(params) } catch { params = { input: params } } }
+  if (!params || typeof params !== "object" || Array.isArray(params)) params = {}
+  return { name: resolveDeclared(tools, tn)?.name ?? tn, args: params }
+}
+
+// PROMPTED is a call written in the form the prompt shows (toolRule), on a
+// line of its own: ToolSearch({…}), numbered or not
+const PROMPTED = /^[ \t]*(?:\d{1,2}[.)][ \t]*)?(ToolSearch|DeferExecuteTool)[ \t]*\([ \t]*(?=\{)/
+
+// prompting tells a line that may still become one
+function prompting(line) {
+  const rest = line.replace(/^[ \t]*(?:\d{1,2}[.)]?[ \t]*)?/, "")
+  return ["ToolSearch", "DeferExecuteTool"].some((name) => name.startsWith(rest) ||
+    (rest.startsWith(name) && /^[ \t]*(?:\([ \t]*)?$/.test(rest.slice(name.length))))
+}
+
+// objectEnds is where the JSON object at from ends, -1 when it isn't whole
+function objectEnds(s, from) {
+  let depth = 0
+  let str = false
+  for (let k = from; k < s.length; k++) {
+    const ch = s[k]
+    if (str) {
+      if (ch === "\\") k++
+      else if (ch === '"') str = false
+    } else if (ch === '"') str = true
+    else if (ch === "{") depth++
+    else if (ch === "}" && --depth === 0) return k + 1
+  }
+  return -1
+}
+
+// V5Text is what a round's answer text holds of Trae's own two tools. The
+// prompt has the model call ToolSearch, then DeferExecuteTool (toolRule); a
+// model that writes the call in its text instead of making it had the
+// agent asked to run a ToolSearch, which it doesn't have (plugins#3103,
+// #3111). parts() hands take() every call it reads in the text: a
+// DeferExecuteTool is the tool it names, a ToolSearch is kept for the end
+// of the round, where v5Events answers it as it does one that was made.
+export class V5Text {
+  constructor(req) {
+    const list = Array.isArray(req?.tools) ? req.tools : []
+    this.tools = declaredTools({ tools: list, tool_choice: req?.tool_choice })
+    // what the text's reader is told the request has: without the two
+    // names it leaves some forms of the call in the text
+    this.offered = !list.length ? list : [...list, ...["ToolSearch", "DeferExecuteTool"]
+      .filter((name) => !this.tools.has(name))
+      .map((name) => ({ type: "function", function: { name, parameters: { type: "object", properties: {} } } }))]
+    this.round()
+  }
+
+  // round gives what the round's text held, and starts the next
+  round() {
+    const was = { searched: this.searched, names: this.names, called: this.called, said: this.said }
+    this.searched = false
+    this.names = []
+    this.called = false
+    this.said = ""
+    this.buf = "" // the text not sent yet: a line that may be a call
+    this.line = "" // what the line it continues has sent
+    this.fenced = false // in a code block
+    this.past = false // right after a call: its ) and the blank after it are dropped
+    return was
+  }
+
+  // read is a piece of the answer's text without the calls written the way
+  // the prompt shows them, and those calls. Such a line is held until it is
+  // whole; in a code block, or with arguments that don't parse, it is text.
+  read(s, end = false) {
+    if (!this.offered.length) {
+      this.said += s
+      return { text: s, calls: [] }
+    }
+    this.buf += s
+    let text = ""
+    const calls = []
+    const send = (n) => {
+      const t = this.buf.slice(0, n)
+      this.buf = this.buf.slice(n)
+      text += t
+      for (const part of t.split(/(?<=\n)/)) {
+        this.line += part
+        if (!part.endsWith("\n")) continue
+        if (/^[ \t]*(```|~~~)/.test(this.line)) this.fenced = !this.fenced
+        this.line = ""
+      }
+    }
+    while (this.buf) {
+      if (this.past) {
+        this.buf = this.buf.replace(/^[\s);]+/, "")
+        if (!this.buf) break
+        this.past = false
+      }
+      const eol = this.buf.indexOf("\n") + 1
+      const m = this.line || this.fenced ? null : PROMPTED.exec(this.buf)
+      if (m && this.ours(m[1], {}, "")) {
+        const close = objectEnds(this.buf, m[0].length)
+        if (close < 0 && !end) break
+        let args = null
+        if (close > 0) { try { args = JSON.parse(this.buf.slice(m[0].length, close)) } catch {} }
+        if (args) {
+          calls.push({ name: m[1], arguments: JSON.stringify(args) })
+          this.buf = this.buf.slice(close)
+          this.past = true
+          continue
+        }
+      } else if (!eol && !end && !this.line && !this.fenced && prompting(this.buf)) break
+      send(eol || this.buf.length)
+    }
+    this.said += text
+    return { text, calls }
+  }
+
+  // ours tells Trae's tool from the client's own of that name (Claude Code
+  // has a ToolSearch): by the argument only Trae's takes
+  ours(name, args, arg) {
+    const own = resolveDeclared(this.tools, name)
+    return !own || (args[arg] !== undefined && !own.parameters?.properties?.[arg])
+  }
+
+  // take is the call to send on for one read in the text, null for none
+  take(c) {
+    let args = c.arguments
+    if (typeof args === "string") { try { args = JSON.parse(args) } catch { args = {} } }
+    if (!args || typeof args !== "object" || Array.isArray(args)) args = {}
+    const name = normName(c.name)
+    if (name === "toolsearch" && this.ours(c.name, args, "tool_names")) {
+      this.searched = true
+      this.names.push(...searchedNames(args))
+      return null
+    }
+    if (name === "deferexecutetool" && this.ours(c.name, args, "toolName")) {
+      const d = deferred(args, this.tools)
+      if (d.name) return this.take({ ...c, name: d.name, arguments: JSON.stringify(d.args) })
+      this.searched = true
+      return null
+    }
+    this.called = true
+    return c
+  }
+}
+
 function sumUsage(acc, u) {
   if (!u || typeof u !== "object") return acc
   const p = Number(u.prompt_tokens) || 0
@@ -695,7 +847,7 @@ export const v5Status = (code, status) => ["4026", "V5_STALL", "V5_COMPACTION_RE
 // events parts() reads: output {response|reasoning_content|tool_calls},
 // token_usage, done, error. ToolSearch/DeferExecuteTool rounds of the v5
 // agent loop are followed here to the client's own tool call or the answer.
-export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = [], signal = null, log = null } = {}) {
+export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = [], text = null, signal = null, log = null } = {}) {
   const tools = declaredTools({ tools: reqTools, tool_choice: req?.tool_choice })
   let turn = v5.obj.turn
   let turnContext = v5.obj.turn_context
@@ -798,6 +950,7 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
     let streamErr = null
     const calls = new Map()
     const roundRejected = []
+    const saidBefore = saidText, outBefore = outText
     let stalled = false
     let lastProgress = Date.now()
     let held = []
@@ -955,9 +1108,18 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
       return
     }
     agg = sumUsage(agg, usage)
-    const parsed = [...calls.values()].filter((c) => c.name).map((c) => ({
-      id: c.id, name: c.name, target: c.target, args: mergeV5Args(c.pieces),
-    }))
+    // the calls this round wrote in its text, once parts() has read it all
+    if (text) yield { event: "v5_round", data: {} }
+    const wrote = text?.round()
+    const parsed = [...calls.values()].filter((c) => c.name).map((c) => {
+      const args = mergeV5Args(c.pieces)
+      // a search asked for through DeferExecuteTool is still Trae's own
+      if (c.name === "DeferExecuteTool" && args && typeof args === "object") {
+        const d = deferred(args, tools)
+        if (normName(d.name) === "toolsearch" && !tools.has(d.name)) return { id: c.id, name: "ToolSearch", made: c.name, target: c.target, args: d.args }
+      }
+      return { id: c.id, name: c.name, target: c.target, args }
+    })
     const isReal = (c) => {
       if (c.name === "DeferExecuteTool") return true
       if (c.name === "ToolSearch") return false
@@ -971,10 +1133,10 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
       held = []
       const results = searches.map((c) => {
         const a = c.args && typeof c.args === "object" ? c.args : {}
-        const names = Array.isArray(a.tool_names) ? a.tool_names : Array.isArray(a.names) ? a.names : a.tool_name ? [a.tool_name] : a.query ? [a.query] : []
+        const names = searchedNames(a)
         return {
           tool_call_id: c.id || "call_" + randomBytes(8).toString("hex"),
-          tool_name: "ToolSearch", status: "success",
+          tool_name: c.made ?? "ToolSearch", status: "success",
           content: toolSearchText(names, tools), is_truncated: false,
         }
       })
@@ -1014,6 +1176,27 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
       yield { event: "error", data: { code: null, message: `Trae CN v5 called a tool this client did not declare: ${names}` } }
       return
     }
+    // a ToolSearch written in the text: answer it on the same context, as
+    // a made one is. Nothing of it went to the client, so a model that
+    // keeps writing it and says nothing else ends as an error, for the
+    // gateway to fail over on, not as an empty reply.
+    if (wrote?.searched && !wrote.called && !real.length) {
+      saidText = saidBefore || !!wrote.said.trim()
+      outText = outBefore + wrote.said
+      if (toolRounds < REJECT_ROUNDS) {
+        toolRounds++
+        const next = await continueTurn(`${toolSearchText(wrote.names, tools)}\n\nThis answers the ToolSearch call you wrote in the text of your reply. A call written as text is not run: make the next one as a real tool call, DeferExecuteTool with "toolName" and "params".`)
+        if (next) {
+          say(`round ${round + 1}: ToolSearch written as text, answered (${toolRounds}/${REJECT_ROUNDS})`)
+          resp = next
+          continue
+        }
+      }
+      if (!saidText) {
+        yield { event: "error", data: { code: null, message: "Trae CN's model wrote its own ToolSearch step as text and made no tool call" } }
+        return
+      }
+    }
     // a bare-name tool call v5 refused (or a tool_calls finish with no call
     // parsed at all): the client would see a turn that stopped with no tool
     // call. Ask the same context to make the call through ToolSearch ->
@@ -1021,7 +1204,7 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
     // Only when the client has tools, or the model is told to use one that
     // isn't there; and a round that went on after the refusal to write its
     // answer and stop is an answer, not to be written a second time.
-    if (!real.length && tools.size && (finish === "tool_calls" || (roundRejected.length && !saidText)) && toolRounds < REJECT_ROUNDS) {
+    if (!real.length && !wrote?.called && tools.size && (finish === "tool_calls" || (roundRejected.length && !saidText)) && toolRounds < REJECT_ROUNDS) {
       toolRounds++
       const named = roundRejected.slice(0, 3)
       const text = named.length
@@ -1057,12 +1240,9 @@ export async function* v5Events(body, { dev, site, v5, req, tools: reqTools = []
         let name = c.name
         let args = c.args && typeof c.args === "object" && !Array.isArray(c.args) ? c.args : {}
         if (name === "DeferExecuteTool") {
-          const tn = String(args.toolName ?? args.tool_name ?? args.name ?? "").trim()
-          let params = args.params ?? args.arguments ?? args.input ?? args.args ?? {}
-          if (typeof params === "string") { try { params = JSON.parse(params) } catch { params = { input: params } } }
-          if (!params || typeof params !== "object" || Array.isArray(params)) params = {}
-          name = resolveDeclared(tools, tn)?.name ?? (tn || name)
-          args = params
+          const d = deferred(args, tools)
+          name = d.name || name
+          args = d.args
         } else {
           const declared = [...tools.values()].find((t) => t.name.toLowerCase() === name.toLowerCase())
           if (declared) name = declared.name

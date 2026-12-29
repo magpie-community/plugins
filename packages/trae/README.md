@@ -769,6 +769,16 @@ form: v5 refuses a tool called by its bare name without a `tool_call_delta`
 history, finish `tool_calls`), which reached the agent as a stop with no tool
 call. A round refused that way, or a `tool_calls` finish with no call parsed,
 is asked again on the same context with that reminder, at most twice (0.2.100).
+A model can also write those two calls in its text, as `<tool_call>`, `<invoke>`
+or DeepSeek's blocks or as the prompt shows them (`1. ToolSearch({…})`). They
+are read as the calls they are: a written `ToolSearch` is answered on the same
+context like a native one and a written `DeferExecuteTool` is unwrapped, unless
+the request declares a tool of that name. Before, the client was handed a
+`ToolSearch` it doesn't have (#3103, 0.2.108). A model that writes only the
+search three times ends as an error. In a code block or inside a sentence the
+prompt's form stays text. The v3 agent task unwraps a written
+`DeferExecuteTool` too, and drops a written call to another of Trae's own loop
+tools, as it does a native one.
 v5 routes by the agent the request is asked as (`solo_agent`, `chat_v3`,
 `solo_work_lite`, …): a model the request's function refuses with `500 5900000`
 is asked as the next function that lists it, `solo_agent` first. A host that
